@@ -94,7 +94,7 @@ const CONTEXT_EFFECTS: [Anchor; 2] = [
     },
 ];
 
-pub const UNMATCHED_IDENTITY: u64 = 1 << 63;
+pub(crate) const UNMATCHED_IDENTITY: u64 = 1 << 63;
 
 const READER_ALIASES_1_20: &[(u64, u64)] = &[
     (0x069e_6173_54fc_a662, 0xc01e_c718_f322_8de3),
@@ -197,11 +197,11 @@ impl RegistryTables {
             .or_else(|| self.context_effect_names.get(&vtable).copied())
     }
 
-    pub fn identities_matched(&self) -> bool {
+    pub(crate) fn identities_matched(&self) -> bool {
         self.unmatched.is_empty()
     }
 
-    pub fn unmatched_identities(&self) -> usize {
+    pub(crate) fn unmatched_identities(&self) -> usize {
         self.unmatched.len()
     }
 

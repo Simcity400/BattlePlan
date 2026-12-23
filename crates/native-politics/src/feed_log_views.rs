@@ -18,16 +18,16 @@ use widget_models::table::{Figure, Kind, Status, StatusMark, TableBuilder, Table
 use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
 use crate::feed_view::{COUNTRY_EVENT, EventShown, NEWS_EVENT, picture_of, shown_text};
 
-pub const NO_DECISIONS: &str = "No Matching Decisions";
-pub const NO_DECISIONS_UNFILTERED: &str = "No Decisions";
+pub(crate) const NO_DECISIONS: &str = "No Matching Decisions";
+pub(crate) const NO_DECISIONS_UNFILTERED: &str = "No Decisions";
 pub const NO_CHOICES: &str = "No Matching Events";
-pub const NO_CHOICES_UNFILTERED: &str = "No Events";
-pub const EVENT_DETAIL: &str = crate::feed_view::DETAIL;
+pub(crate) const NO_CHOICES_UNFILTERED: &str = "No Events";
+pub(crate) const EVENT_DETAIL: &str = crate::feed_view::DETAIL;
 pub const VIEW: &str = "View";
-pub const SINCE_FIRED: &str = "Since Fired";
+pub(crate) const SINCE_FIRED: &str = "Since Fired";
 pub const EXPIRES: &str = "Expires";
-pub const CHOSEN_AFTER: &str = "Chosen";
-pub const EXPIRED_AFTER: &str = "Expired";
+pub(crate) const CHOSEN_AFTER: &str = "Chosen";
+pub(crate) const EXPIRED_AFTER: &str = "Expired";
 const THE_DAY_IT_FIRED: &str = "The day it fired";
 const UNDER_A_DAY: &str = "Under a day";
 const NOT_A_READING: &str = "The log holds no reading here";
@@ -49,17 +49,17 @@ pub const STATUSES: [(OptionSpec, &[&str]); 7] = [
     (shown_on(kinds::REMOVED, "Removed"), &[feed_logs::REMOVED_WORD]),
 ];
 
-pub const EVENT_KINDS: [(OptionSpec, &str); 2] = [(shown_on(kinds::COUNTRY_EVENTS, "Country Events"), COUNTRY_EVENT), (shown_on(kinds::WORLD_NEWS, "News Events"), NEWS_EVENT)];
+pub(crate) const EVENT_KINDS: [(OptionSpec, &str); 2] = [(shown_on(kinds::COUNTRY_EVENTS, "Country Events"), COUNTRY_EVENT), (shown_on(kinds::WORLD_NEWS, "News Events"), NEWS_EVENT)];
 
-pub const AWAITING_ONLY: OptionSpec = OptionSpec { name: "awaiting", label: "Awaiting Choice Only", kind: OptionKind::Toggle { default: false } };
+pub(crate) const AWAITING_ONLY: OptionSpec = OptionSpec { name: "awaiting", label: "Awaiting Choice Only", kind: OptionKind::Toggle { default: false } };
 
-pub const DECISION_ORDER: OptionSpec = OptionSpec {
+pub(crate) const DECISION_ORDER: OptionSpec = OptionSpec {
     name: views::log::ORDER,
     label: "Sort By",
     kind: OptionKind::Choice { choices: &[(views::log::DATE, "Date"), ("country", "Country"), ("decision", "Decision"), ("cost", "Cost"), ("status", "Status")], default: views::log::DATE },
 };
 
-pub const CHOICE_ORDER: OptionSpec = OptionSpec {
+pub(crate) const CHOICE_ORDER: OptionSpec = OptionSpec {
     name: views::log::ORDER,
     label: "Sort By",
     kind: OptionKind::Choice { choices: &[(views::log::DATE, "Date"), ("country", "Country"), ("event", "Event"), ("choice", "Choice")], default: views::log::DATE },
@@ -247,7 +247,7 @@ fn known(words: &str) -> TextValue {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ChoiceState {
+pub(crate) enum ChoiceState {
     Chosen { at: i32 },
     Awaiting { due: Option<i32> },
     Expired { at: i32 },
@@ -261,7 +261,7 @@ fn int_hour(cell: Option<&Cell>) -> Option<i32> {
     }
 }
 
-pub fn choice_state(cells: &[Cell]) -> ChoiceState {
+pub(crate) fn choice_state(cells: &[Cell]) -> ChoiceState {
     let resolved = int_hour(cells.get(choice::RESOLVED));
     match (text(&cells[choice::OPTION]), resolved) {
         (TextValue::NotApplicable(why), _) if why.as_str() == feed_logs::AWAITING => ChoiceState::Awaiting { due: int_hour(cells.get(choice::EXPIRES)) },
@@ -272,7 +272,7 @@ pub fn choice_state(cells: &[Cell]) -> ChoiceState {
     }
 }
 
-pub fn choice_words(state: &ChoiceState, option: TextValue) -> TextValue {
+pub(crate) fn choice_words(state: &ChoiceState, option: TextValue) -> TextValue {
     match state {
         ChoiceState::Awaiting { .. } => known(feed_logs::AWAITING),
         ChoiceState::Expired { .. } => known(feed_logs::EXPIRED),
@@ -405,7 +405,7 @@ fn decision_tips(o: &dataset::log::Occurrence, hour: i32) -> Vec<TipLine> {
     tips
 }
 
-pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
@@ -493,7 +493,7 @@ fn event_shown(cells: &[Cell], state: &ChoiceState, receiver: Option<&Who>) -> O
     })
 }
 
-pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
@@ -581,7 +581,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     t.build().map_err(views::not_built)
 }
 
-pub static DECISIONS_VIEW: View = View {
+pub(crate) static DECISIONS_VIEW: View = View {
     kind: "decisions",
     view: "default",
     title: "Decisions",
@@ -593,7 +593,7 @@ pub static DECISIONS_VIEW: View = View {
     program: Program::Log(LogProgram { project: decisions_table, filter: decision_filter, sift: decision_sift }),
 };
 
-pub static CHOICES_VIEW: View = View {
+pub(crate) static CHOICES_VIEW: View = View {
     kind: "event-choices",
     view: "default",
     title: "Event Choices",

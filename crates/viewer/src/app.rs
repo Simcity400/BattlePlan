@@ -1,4 +1,5 @@
 use crate::map_views::CounterView;
+use clicks::{Act, ClickFrame};
 use dashboard_core::protocol::CameraMode;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -62,6 +63,7 @@ pub(crate) mod combat_rows;
 mod drop;
 pub(crate) mod faction_highlight;
 mod ground_click;
+mod clicks;
 mod held_clicks;
 mod raid_details;
 
@@ -73,6 +75,7 @@ mod hover_report;
 pub(crate) mod map_keys;
 mod map_report;
 mod observe;
+mod overlay_frame;
 mod switch_trace;
 pub(crate) mod hover_rows;
 pub(crate) mod fly;
@@ -93,7 +96,7 @@ mod hud;
 mod walk;
 
 const MAP_INPUT_OWNER: &str = "map camera input owner";
-pub const MAP_COULD_NOT_OPEN: &str = "Map Couldn’t Open";
+pub(crate) const MAP_COULD_NOT_OPEN: &str = "Map Couldn’t Open";
 
 const SETTLES: u32 = 8;
 
@@ -271,7 +274,7 @@ fn pace_profiled_frame() -> Duration {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct View {
+pub struct View {
     pub camera: Camera,
     pub viewport: [u32; 2],
     pub ui_scale: f32,
@@ -560,6 +563,7 @@ pub struct Viewer {
     scene_build: Option<residency::SceneBuild>,
     trees_work: residency::TreesWork,
     scene_parts: Option<residency::LateParts>,
+    late_works: viewer_world::late_work::LateWorks,
     scene_part_refusals: Vec<String>,
     scene_error: Option<String>,
     scene_target: Presented,
@@ -645,6 +649,7 @@ pub struct Viewer {
     frame_head: viewer_native_gui::frame_head::FrameHead,
     animation_seek: bool,
     playhead_map: Option<viewer_playback::side::SideThread>,
+    engaged: Option<Arc<viewer_playback::on_reader::OnReader>>,
     playhead_refused: Option<String>,
     playhead_for: Option<replay_data::BranchId>,
     playhead_opened: bool,
@@ -841,6 +846,7 @@ pub(crate) fn load_scene_in_order(
             .filter(|&part| !scene.has_part(part))
             .collect();
         scene.expect_parts(&missing);
+        let coming_trains = std::sync::Mutex::new(scene.take_coming_trains());
         let _ = maker.set(scene.maker());
         let _ = startup_parts.set(missing);
         let parts = startup_parts.get().map_or(&[][..], Vec::as_slice);
@@ -853,6 +859,14 @@ pub(crate) fn load_scene_in_order(
                     let _entered = parts_stop.enter();
                     content_reader_layers::stop::check()?;
                     let _stage = viewer_runtime::load_record::stage(part.name());
+                    if part == Part::Trains
+                        && let Some(trains) = coming_trains.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+                    {
+                        viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Normal);
+                        if let Some(made) = arrived(&trains)? {
+                            return Ok((part, Ok(viewer_world::scene::parts::Prepared::trains(made))));
+                        }
+                    }
                     let maker = maker.get().expect("the first scene made the maker");
                     let prepared = late_input(document, part)
                         .and_then(|input| maker.prepare(device, queue, input))
@@ -867,6 +881,17 @@ pub(crate) fn load_scene_in_order(
         document.release_loading();
     }
     built
+}
+
+fn arrived(trains: &viewer_world::scene::ComingTrains) -> std::io::Result<Option<viewer_world::scene::MadeTrains>> {
+    use std::sync::mpsc::RecvTimeoutError;
+    loop {
+        match trains.made.recv_timeout(std::time::Duration::from_millis(20)) {
+            Ok(made) => return Ok(Some(made)),
+            Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            Err(RecvTimeoutError::Timeout) => content_reader_layers::stop::check()?,
+        }
+    }
 }
 
 fn late_input(
@@ -1354,6 +1379,7 @@ impl Viewer {
             scene_build: None,
             trees_work: Default::default(),
             scene_parts: None,
+            late_works: Default::default(),
             scene_part_refusals: Vec::new(),
             scene_error: None,
             scene_target: Presented::default(),
@@ -1371,6 +1397,7 @@ impl Viewer {
             frame_head: Default::default(),
             animation_seek: false,
             playhead_map: None,
+            engaged: None,
             playhead_opened: false,
             seek_owed: false,
             overlay_hour: None,
@@ -1881,9 +1908,13 @@ impl Viewer {
         self.export_projection.is_some() || self.exported.is_some()
     }
 
+    pub(crate) fn typing(&self) -> bool {
+        !self.picker.hidden && self.picker.find.typing()
+    }
+
     pub(crate) fn holds_playback_keys(&self) -> bool {
         self.map_keys.holds()
-            || (!self.picker.hidden && self.picker.find.typing())
+            || self.typing()
             || self.input.captured()
             || self.camera_mode == dashboard_core::protocol::CameraMode::Walk
     }
@@ -2100,7 +2131,17 @@ impl Viewer {
         self.status_look = Some(Box::new((tokens.clone(), *styles)));
     }
 
+    pub(crate) fn take_engaged(&mut self, on: Arc<viewer_playback::on_reader::OnReader>) {
+        if let Some(side) = &self.playhead_map {
+            side.take_engaged(Arc::clone(&on));
+        }
+        self.engaged = Some(on);
+    }
+
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
+        if let Some(on) = &self.engaged {
+            side.take_engaged(Arc::clone(on));
+        }
         self.playhead_map = Some(side);
         if let Some(hosted) = &mut self.hosted {
             let epoch = self.playhead_map.as_ref().map(|side| side.clock().epoch());
@@ -2724,8 +2765,13 @@ impl Viewer {
         }
     }
 
-    fn complete_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback) {
-        if self.shown_whole || !self.playhead.is_some_and(|head| self.picture_whole(head, self.playing)) {
+    fn awaits_drawn_trains(&self, railway_cutoff: f32) -> bool {
+        self.scene.as_ref().is_some_and(|scene| scene.awaits(Part::Trains))
+            && self.camera.iter().chain(self.zoom.target().iter()).any(|camera| camera.height < railway_cutoff || !matches!(camera.pose, viewer_gpu::camera::Pose::Map))
+    }
+
+    fn complete_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, railway_cutoff: f32) {
+        if self.shown_whole || self.awaits_drawn_trains(railway_cutoff) || !self.playhead.is_some_and(|head| self.picture_whole(head, self.playing)) {
             return;
         }
         self.shown_whole = true;
@@ -2738,10 +2784,10 @@ impl Viewer {
         }
     }
 
-    fn finish_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, art_busy: bool, overlay_fresh: bool) -> bool {
+    fn finish_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, railway_cutoff: f32, art_busy: bool, overlay_fresh: bool) -> bool {
         let loaded = self.load_complete(art_busy, overlay_fresh);
         if self.dashboard_map || self.tile_map || loaded {
-            self.complete_first_picture(playback);
+            self.complete_first_picture(playback, railway_cutoff);
         }
         loaded && (self.dashboard_map || self.shown_whole)
     }
@@ -2804,6 +2850,9 @@ impl Viewer {
     }
 
     pub(crate) fn place_camera(&mut self, placement: Placement) {
+        if self.document.is_none() && self.loading.is_none() {
+            self.options.camera = Some(placement);
+        }
         if self.camera != Some(placement) || !self.camera_manual {
             self.camera = Some(placement);
             self.camera_manual = true;
@@ -3078,7 +3127,7 @@ impl Viewer {
     }
 
     pub(crate) fn battle_source(&self) -> Option<(Arc<crate::document::Content>, Arc<viewer_playback::on_reader::OnReader>)> {
-        self.document.as_ref().map(|document| (Arc::clone(&document.content), document.playback.recording().clone()))
+        self.document.as_ref().map(|document| (Arc::clone(&document.content), self.engaged.as_ref().unwrap_or_else(|| document.playback.recording()).clone()))
     }
 
 
@@ -3302,6 +3351,8 @@ impl Viewer {
                     .shared_pool
                     .as_ref()
                     .map_or_else(Default::default, |pool| pool.workers()),
+                camera: self.camera.or(self.options.camera),
+                late_works: self.late_works.clone(),
             }
         });
         let spawned = content_load::start(
@@ -3661,6 +3712,7 @@ impl Viewer {
                 }
                 self.close_playhead();
                 self.scene_error = None;
+                self.late_works.add(document.content.late_work());
                 drop(self.replace_document(Some(document)));
                 self.installed();
                 self.uploaded = Uploaded::default();
@@ -5234,7 +5286,7 @@ impl Viewer {
                 self.walk.sample_figure(
                     key,
                     || {
-                        let entity = read.walk(head, None, |frame| document.unit_models.infantry_entity(frame, ours))?;
+                        let entity = read.walk(head, |frame| document.unit_models.infantry_entity(frame, ours))?;
                         Some(Box::new(move || {
                             let content = weak.upgrade().ok_or_else(|| "the walk recording closed".to_owned())?;
                             content.unit_models.bake_infantry(entity?)
@@ -5846,7 +5898,7 @@ impl Viewer {
                             let branch = head_rows::branch(live_of(&self.playhead_map), document);
                             let key = self.head_rows.walk_hour(head).map(|hour| (branch, hour, perspective.clone()));
                             if let Some(key) = key.filter(|key| self.walk.stale(key))
-                                && let Some(figure) = vision.and_then(|vision| self.head_rows.walk(head, None, |frame| document.unit_models.infantry_figure(frame, vision.ours())))
+                                && let Some(figure) = vision.and_then(|vision| self.head_rows.walk(head, |frame| document.unit_models.infantry_figure(frame, vision.ours())))
                             {
                                 self.walk.set_figure(key, figure);
                             }
@@ -5997,22 +6049,21 @@ impl Viewer {
         let seen = self.shown_vision().ok();
         let head = head_rows::head(live_of(&self.playhead_map));
         let branch = head_rows::branch(live_of(&self.playhead_map), document);
-        let frame = None;
         if let Some(ours) = seen.as_ref().map(|vision| vision.ours()) {
             if self.unit_selection.units().is_empty() {
                 self.unit_selection.context(branch);
             } else {
-                self.head_rows.units(head, frame, |frame| self.unit_selection.observe(branch, frame));
+                self.head_rows.units(head, |frame| self.unit_selection.observe(branch, frame));
             }
             if self.air_selection.wings().is_empty() && self.air_selection.bases().is_empty() {
                 self.air_selection.context(branch);
             } else {
-                self.head_rows.air(head, frame, |frame| self.air_selection.observe(branch, ours, frame));
+                self.head_rows.air(head, |frame| self.air_selection.observe(branch, ours, frame));
             }
             if self.fleet_selection.fleets().is_empty() {
                 self.fleet_selection.context(branch);
             } else {
-                self.head_rows.fleets(head, frame, |frame| self.fleet_selection.observe(branch, frame));
+                self.head_rows.fleets(head, |frame| self.fleet_selection.observe(branch, frame));
             }
         }
         self.counter_view.selected = Arc::clone(self.unit_selection.units());
@@ -6269,7 +6320,7 @@ impl Viewer {
             let head = head_rows::head(live_of(&self.playhead_map));
             let clock_speed = self
                 .head_rows
-                .map(head, frame, viewer_unit_reads::counter_move::MovementFrame::clock_speed)
+                .map(head, viewer_unit_reads::counter_move::MovementFrame::clock_speed)
                 .flatten();
             let clock_lost = clock_speed.is_none()
                 && (self.overlay.as_ref().is_some_and(Batch::moves)
@@ -6384,7 +6435,7 @@ impl Viewer {
                     let mut arrows = |frame: &replay_frame::frame::DecodedFrame| {
                         crate::document::select_movement(scene, &state.device, &state.queue, &document.content, frame, ours, selected)
                     };
-                    let moved = if selected.is_empty() { Some(arrows(now.frame)) } else { self.head_rows.arrows(head, frame, arrows) };
+                    let moved = if selected.is_empty() { Some(arrows(now.frame)) } else { self.head_rows.arrows(head, arrows) };
                     if let Some(Err(error)) = moved {
                         self.overlay_loading.push(format!("the selection's movement arrows: {error}"));
                     }
@@ -6664,18 +6715,7 @@ impl Viewer {
             let rows = self.overlay_frame.clone().unwrap_or_else(|| Arc::clone(&rows));
             let tables = self.overlay_tables.clone().unwrap_or_else(|| Arc::clone(&tables));
             let now = crate::document::Hour::new(&document.content, &rows, 0.0).with_air_rosters(Some(document.playback.air_rosters())).with_moved_hours(Arc::clone(&self.overlay_moved));
-            {
-                let (identity, (made, kept)) = (tables.identity(), tables.counters().lookups());
-                let (before_made, before_kept) = match self.overlay_lookups {
-                    Some((held, made, kept)) if held == identity => (made, kept),
-                    _ => (0, 0),
-                };
-                viewer_runtime::redraws::note("lookups.made", made.saturating_sub(before_made));
-                viewer_runtime::redraws::note("lookups.kept", kept.saturating_sub(before_kept));
-                viewer_runtime::view_record::add("overlay", "lookups_made", made.saturating_sub(before_made));
-                viewer_runtime::view_record::add("overlay", "lookups_kept", kept.saturating_sub(before_kept));
-                self.overlay_lookups = Some((identity, made, kept));
-            }
+            self.note_overlay_lookups(&tables);
             if let (Some((shown_branch, shown_hour)), Some((branch, drawn))) = (self.overlay_shown, self.layers_on_screen())
                 && (shown_branch != branch || shown_hour != drawn)
             {
@@ -6696,57 +6736,8 @@ impl Viewer {
                 }
                 ctx.request_repaint();
             }
-            let presented = (overlay_camera, pixels, ui_scale.to_bits(), self.overlay_written, at);
-            self.looks = if map_layers
-                && overlay_camera.free().is_some()
-                && let Some(sprites) = self.overlay.as_ref()
-            {
-                if self.free_presented == Some(presented) && self.looks.is_some() {
-                    viewer_runtime::redraws::note("free.placed_kept", 1);
-                    self.looks.take()
-                } else {
-                    let _span = viewer_gpu::profiling::span("overlay_free_present");
-                    viewer_runtime::redraws::note("free.placed", 1);
-                    let ground = free_icons::Ground {
-                        field: document.assets.height_field(),
-                        sight: document.assets.terrain_sight(),
-                    };
-                    self.free_presented = Some(presented);
-                    let mut looks = free_icons::present(
-                        &overlay_camera,
-                        pixels,
-                        ui_scale,
-                        Some(&ground),
-                        sprites,
-                        at,
-                        &mut self.free_overlay,
-                    );
-                    if pinned.is_none() && !self.saves_a_frame() && self.camera_mode != CameraMode::Map
-                        && let Some((textures, pages)) = self.scene.as_ref().and_then(|scene| {
-                            scene.defer_free_sprite_art(&mut self.free_overlay, &mut looks)
-                        })
-                    {
-                        self.free_presented = None;
-                        let in_flight = self.free_icon_prefetch.as_ref().is_some_and(|done| {
-                            done.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty)
-                        });
-                        if !in_flight && !pages.is_empty() {
-                            let (done, pending) = std::sync::mpsc::channel();
-                            let wake = ctx.clone();
-                            if self.worker_pool().is_ok_and(|pool| pool.try_submit(Box::new(move || {
-                                if let Some(textures) = textures.upgrade() {
-                                    textures.warm_pages(&pages);
-                                }
-                                drop(done);
-                                wake.request_repaint();
-                            }), || {})) {
-                                self.free_icon_prefetch = Some(pending);
-                            }
-                        }
-                        ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                    }
-                    Some(looks)
-                }
+            self.looks = if map_layers {
+                self.present_free_icons(ctx, document, overlay_camera, pixels, ui_scale, at)
             } else {
                 self.free_presented = None;
                 None
@@ -6925,191 +6916,12 @@ impl Viewer {
                 }
             }
             clicks.sort_by_key(|(order, _)| *order);
-            self.answer_held(document, frame, ctx);
-            let mut closed = false;
-            for (order, click) in clicks {
-                use viewer_combat::picker::Control;
-                let modifiers = modifiers_at(order);
-                match click {
-                    Act::Dismiss => {
-                        if self.picker.open != viewer_combat::picker::Open::None {
-                            self.picker.open = viewer_combat::picker::Open::None;
-                            closed = true;
-                        }
-                    }
-                    Act::Counter(unit) => {
-                        let hit = self
-                            .counter_report
-                            .unit_hits
-                            .iter()
-                            .position(|hit| hit.units().next() == Some(unit));
-                        if hit.is_some() {
-                            let before = Arc::clone(self.unit_selection.units());
-                            self.click_units(hit, modifiers.shift, ctx);
-                            self.selection_added(document, &before, ours, frame, order);
-                        }
-                    }
-                    Act::Box(from, to) => self.select_box(document, from, to, ours, frame, modifiers, ctx, order),
-                    Act::Map(point) => {
-                        self.map_click_at = Some(point);
-                        if self.map_hit(point).is_none() {
-                            match self.model_at(document, point, true) {
-                                Ok(Some(picked)) => {
-                                    self.click_model(document, picked, ours, frame, modifiers.shift, ctx, order);
-                                    continue;
-                                }
-                                Err(why) => {
-                                    self.selection_input.refuse(why);
-                                    continue;
-                                }
-                                Ok(None) => {}
-                            }
-                        }
-                        if modifiers.ctrl
-                            && self.map_hit(point).is_none()
-                            && let Some(province) = pick(&camera, point.map(|value| value * ui_scale), pixels, &document.map, document.assets.heightmap_texels())?
-                            && self.ctrl_click(document, frame, ours, province, modifiers.shift, ctx)
-                        {
-                            ctx.request_repaint();
-                            continue;
-                        }
-                        let ground_blocked = modifiers.shift
-                            && !(self.unit_selection.units().is_empty() && self.fleet_selection.fleets().is_empty() && self.air_selection.wings().is_empty());
-                        if matches!(self.shown_mode(), viewer_map_modes::map_mode::MapMode::Stock(viewer_map_modes::map_mode::Stock::Diplomacy))
-                            && !ground_blocked
-                            && self.map_hit(point).is_none()
-                            && let Some(province) = pick(
-                                &camera,
-                                point.map(|value| value * ui_scale),
-                                pixels,
-                                &document.map,
-                                document.assets.heightmap_texels(),
-                            )?
-                            && let Some(country) = self.counter_report.perspective.province_controller(province)
-                            && self.diplomatic_selected != Some(country)
-                        {
-                            self.diplomatic_selected = Some(country);
-                            ctx.request_repaint();
-                        }
-                        match self.map_hit(point) {
-                            Some(MapHit::NavalMission(index))
-                                if self.counter_report.naval_mission_hits[index].mission != 0 =>
-                            {
-                                let Some(viewer) = self.viewing(ours, "the naval mission's members") else { continue };
-                                let hit = &self.counter_report.naval_mission_hits[index];
-                                let click = held_clicks::Click::NavalMission { viewer, region: hit.region, mission: hit.mission, rect: hit.rect, layer: hit.layer, order };
-                                self.click(document, click, frame, ctx);
-                            }
-                            Some(MapHit::Base(index))
-                                if self.counter_report.air_grid_hits.contains_key(&index) =>
-                            {
-                                if let Some(members) =
-                                    self.counter_report.air_grid_hits[&index].members.clone()
-                                {
-                                    let shift = modifiers.shift;
-                                    self.click(document, held_clicks::Click::AirGrid { members, shift }, frame, ctx);
-                                }
-                            }
-                            Some(MapHit::Base(index))
-                                if self.counter_report.air_base_hits.contains_key(&index) =>
-                            {
-                                let (province, kind) = self.counter_report.air_base_hits[&index];
-                                let shift = modifiers.shift;
-                                let Some(viewer) = self.viewing(ours, "the air base's target") else { continue };
-                                self.click(document, held_clicks::Click::AirBase { viewer, province, kind, shift }, frame, ctx);
-                            }
-                            Some(MapHit::Base(index))
-                                if self.counter_report.naval_base_hits.contains_key(&index) =>
-                            {
-                                if modifiers.shift || modifiers.ctrl {
-                                    continue;
-                                }
-                                let province = self.counter_report.naval_base_hits[&index];
-                                let Some(viewer) = self.viewing(ours, "the naval base's task forces") else { continue };
-                                let base = &self.counter_report.base_hits[index];
-                                let click = held_clicks::Click::NavalBase { viewer, province, rect: base.rect, layer: base.layer };
-                                self.click(document, click, frame, ctx);
-                            }
-                            Some(MapHit::AirMission(index)) => {
-                                use viewer_counter_kit::AirMissionClick;
-                                let hit = &self.counter_report.air_mission_hits[index];
-                                let mission = match hit.part.click() {
-                                    AirMissionClick::SelectMission(mission) => mission,
-                                    AirMissionClick::Nothing => continue,
-                                    AirMissionClick::OpenRegion => {
-                                        self.combat.open_at(viewer_engagements::combat_selection::Selection::AirRegion(hit.region), Some(point));
-                                        continue;
-                                    }
-                                };
-                                let region = hit.region;
-                                let shift = modifiers.shift;
-                                let Some(viewer) = self.viewing(ours, "the air mission's members") else { continue };
-                                self.click(document, held_clicks::Click::AirMission { viewer, region, mission, shift }, frame, ctx);
-                            }
-                            Some(MapHit::Combat(index)) => self
-                                .combat
-                                .open_at(self.counter_report.combat_hits[index].selection, Some(point)),
-                            Some(MapHit::Raid) => {
-                                let Some(hit) = self.raid_hit(point).cloned() else {
-                                    continue;
-                                };
-                                let viewer_raids::map::raids::tooltips::Key::Offer(targets) = &hit.key else {
-                                    continue;
-                                };
-                                if !raid_details::opens(self.counter_view.raid_details.as_ref().map(|(province, _)| *province), hit.province) {
-                                    self.counter_view.raid_details = None;
-                                } else {
-                                    let Some(viewer) = self.viewing(ours, "the raid targets' details") else { continue };
-                                    let click = held_clicks::Click::Raid { viewer, province: hit.province, targets: Arc::clone(targets) };
-                                    self.click(document, click, frame, ctx);
-                                }
-                                ctx.request_repaint();
-                            }
-                            None if ground_blocked => {}
-                            None => {
-                                self.click_units(None, modifiers.shift, ctx);
-                                let Some(province) = pick(
-                                    &camera,
-                                    point.map(|v| v * ui_scale),
-                                    pixels,
-                                    &document.map,
-                                    document.assets.heightmap_texels(),
-                                )?
-                                else {
-                                    continue;
-                                };
-                                self.select_province(document, frame, province, ctx);
-                            }
-                            _ => {}
-                        }
-                    }
-                    Act::Picker(Control::Entry(_) | Control::SlotEntry(_) | Control::Default, _)
-                        if closed => {}
-                    Act::Picker(control, secondary) => {
-                        self.picker_click(document, &control, secondary);
-                    }
-                    Act::Keyed(key) => {
-                        if let Some(window) = &drawn {
-                            self.combat.press(window, &key);
-                        }
-                    }
-                    Act::Combat(at) => {
-                        if let Some(window) = &drawn {
-                            let (path, rect, _) = &window.clicks[at];
-                            self.combat.set_modifiers(modifiers.shift, modifiers.ctrl);
-                            self.combat.click(window, path, *rect);
-                        }
-                    }
-                    Act::Confirmation(control) => self.confirmation_click(control),
-                    Act::AirOrder(point, under) => {
-                        let shift = modifiers.shift;
-                        let pick_at = |point: [f32; 2]| {
-                            pick(&camera, point.map(|value| value * ui_scale), pixels, &document.map, document.assets.heightmap_texels()).ok().flatten()
-                        };
-                        self.air_order(document, point, under, order, shift, pick_at, ctx);
-                    }
-                }
-            }
+            self.answer_held(document, ctx);
+            self.answer_clicks(
+                document,
+                clicks,
+                &ClickFrame { ctx, ours, camera: &camera, pixels, ui_scale, window: drawn.as_ref(), modifiers: frame_modifiers, change_modifiers: &change_modifiers },
+            )?;
             self.interface_sounds[frame_sounds..].sort_by_key(|sound| sound.order);
             let mut drawn = drawn;
             if let Some(picker_drawn) = &picker_drawn {
@@ -7222,24 +7034,7 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|capture| capture.remaining == 0)
             {
-                let inventory = |inputs: &hover_rows::Inputs, report: &CounterReport| {
-                    let key = inputs.key(hover_rows::What::Capture, [report.land_hovers.as_ptr() as usize ^ report.land_hovers.len(), report.task_force_hovers.as_ptr() as usize ^ report.task_force_port_hovers.as_ptr() as usize]);
-                    let task_forces: Vec<_> = report.task_force_hovers.iter().filter(|hover| hover.supported).cloned().collect();
-                    let ports: Vec<_> = report.task_force_port_hovers.iter().filter(|hover| hover.supported && hover.has_tooltip()).cloned().collect();
-                    let (inputs, land) = (inputs.clone(), report.land_hovers.clone());
-                    (key, move |_: &hover_rows::Caches| inputs.capture(land.clone(), task_forces.clone(), ports.clone()))
-                };
-                let made = match (self.rows_head(), self.shown_vision()) {
-                    (Some(views), Ok(vision)) => {
-                        let (key, job) = inventory(&self.hover_inputs(document, &vision, ctx), &self.counter_report);
-                        self.hover_rows.wait(hover_rows::Family::Capture, &views, key, job)
-                    }
-                    _ => None,
-                };
-                for (reason, &count) in made.iter().flat_map(|text| text.refused.iter()) {
-                    let current = tooltip_refused.entry(reason.clone()).or_default();
-                    *current = (*current).max(count);
-                }
+                self.captured_hovers(ctx, document, &mut tooltip_refused);
             }
             self.hover_rows.end_frame(self.capture.is_some());
             for (reason, count) in self.hover_rows.loading().into_iter().chain(self.combat_rows.loading()) {
@@ -7552,7 +7347,7 @@ impl Viewer {
                 let mut arrows = |frame: &replay_frame::frame::DecodedFrame| {
                     crate::document::select_movement(scene, &state.device, &state.queue, &document.content, frame, ours, selected)
                 };
-                let moved = if selected.is_empty() { Some(arrows(now.frame)) } else { self.head_rows.arrows(head, frame, arrows) };
+                let moved = if selected.is_empty() { Some(arrows(now.frame)) } else { self.head_rows.arrows(head, arrows) };
                 if let Some(Err(error)) = moved {
                     self.overlay_loading.push(format!("the selection's movement arrows: {error}"));
                 }
@@ -7964,7 +7759,7 @@ impl Viewer {
             None => true,
         };
         let art_busy = document.icons.lazy.busy();
-        if self.finish_first_picture(&mut document.playback, art_busy, overlay_fresh) {
+        if self.finish_first_picture(&mut document.playback, document.content.map_defines.railway_cutoff, art_busy, overlay_fresh) {
             if let Some(scene) = &mut self.scene {
                 scene.enable_deferred_sprite_builds();
             }
@@ -8174,17 +7969,6 @@ fn audio_mix(
     }
 }
 
-enum Act {
-    Picker(viewer_combat::picker::Control, bool),
-    Keyed(String),
-    Combat(usize),
-    Dismiss,
-    Confirmation(viewer_combat::confirmation::Control),
-    AirOrder([f32; 2], Option<air_orders::Under>),
-    Counter(Unit),
-    Map([f32; 2]),
-    Box([f32; 2], [f32; 2]),
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Holder {
@@ -8518,6 +8302,7 @@ impl Viewer {
         let dropper = self.dropper.take();
         let worker_pool = self.worker_pool.take();
         let shared_pool = self.shared_pool.take();
+        let late_works = std::mem::take(&mut self.late_works);
         Box::new(move || {
             drop(scene_build);
             trees_work.shutdown();
@@ -8543,6 +8328,7 @@ impl Viewer {
             if let Some(loading) = loading {
                 loading.shutdown();
             }
+            late_works.finish();
             if let Some(dropper) = dropper {
                 dropper.flush();
             }

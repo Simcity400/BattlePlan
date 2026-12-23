@@ -15,41 +15,41 @@ use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub const COL_DATE: usize = 0;
-pub const COL_BATTLE: usize = 1;
-pub const COL_ATTACKER: usize = 2;
-pub const COL_DEFENDER: usize = 3;
-pub const COL_ATTACKER_SHIPS: usize = 4;
-pub const COL_DEFENDER_SHIPS: usize = 5;
-pub const COL_ATTACKER_CONVOYS: usize = 6;
-pub const COL_DEFENDER_CONVOYS: usize = 7;
-pub const COL_ATTACKER_SUNK: usize = 8;
-pub const COL_DEFENDER_SUNK: usize = 9;
-pub const COL_ATTACKER_CONVOYS_SUNK: usize = 10;
-pub const COL_DEFENDER_CONVOYS_SUNK: usize = 11;
-pub const COL_ATTACKER_IC: usize = 12;
-pub const COL_DEFENDER_IC: usize = 13;
+pub(crate) const COL_BATTLE: usize = 1;
+pub(crate) const COL_ATTACKER: usize = 2;
+pub(crate) const COL_DEFENDER: usize = 3;
+pub(crate) const COL_ATTACKER_SHIPS: usize = 4;
+pub(crate) const COL_DEFENDER_SHIPS: usize = 5;
+pub(crate) const COL_ATTACKER_CONVOYS: usize = 6;
+pub(crate) const COL_DEFENDER_CONVOYS: usize = 7;
+pub(crate) const COL_ATTACKER_SUNK: usize = 8;
+pub(crate) const COL_DEFENDER_SUNK: usize = 9;
+pub(crate) const COL_ATTACKER_CONVOYS_SUNK: usize = 10;
+pub(crate) const COL_DEFENDER_CONVOYS_SUNK: usize = 11;
+pub(crate) const COL_ATTACKER_IC: usize = 12;
+pub(crate) const COL_DEFENDER_IC: usize = 13;
 pub const COL_RESULT: usize = 14;
 pub const COL_COUNTRY: usize = 15;
-pub const COL_BATTLE_KEY: usize = 16;
+pub(crate) const COL_BATTLE_KEY: usize = 16;
 
 pub fn battle_key(occurrence: &Occurrence) -> Option<NavalBattleKey> {
     occurrence.cells.get(COL_BATTLE_KEY)?.key().and_then(|key| NavalBattleKey::parse(key.as_str()))
 }
 
-pub const KEY_COUNTRY: &str = "country";
+pub(crate) const KEY_COUNTRY: &str = "country";
 pub const FIXED5: u8 = 5;
-pub const STATUS_ONGOING: &str = "Ongoing";
-pub const STATUS_ATTACKER_WON: &str = "Attacker Won";
-pub const STATUS_DEFENDER_WON: &str = "Defender Won";
+pub(crate) const STATUS_ONGOING: &str = "Ongoing";
+pub(crate) const STATUS_ATTACKER_WON: &str = "Attacker Won";
+pub(crate) const STATUS_DEFENDER_WON: &str = "Defender Won";
 pub const STATUS_ENDED: &str = "Ended";
 
-pub const LIVE_LOSSES_BOUND: &str = "Observed losses so far: a lower bound until the battle result is recorded";
-pub const LOCATION_MISSING: &str = "Battle location was not recorded";
-pub const SHIPS_MISSING: &str = "Engaged ships were not recorded";
-pub const CONVOYS_MISSING: &str = "Engaged convoys were not recorded";
-pub const SUNK_MISSING: &str = "Ships sunk were not recorded";
-pub const CONVOYS_SUNK_MISSING: &str = "Convoys sunk were not recorded";
-pub const IC_MISSING: &str = "IC lost was not recorded";
+pub(crate) const LIVE_LOSSES_BOUND: &str = "Observed losses so far: a lower bound until the battle result is recorded";
+pub(crate) const LOCATION_MISSING: &str = "Battle location was not recorded";
+pub(crate) const SHIPS_MISSING: &str = "Engaged ships were not recorded";
+pub(crate) const CONVOYS_MISSING: &str = "Engaged convoys were not recorded";
+pub(crate) const SUNK_MISSING: &str = "Ships sunk were not recorded";
+pub(crate) const CONVOYS_SUNK_MISSING: &str = "Convoys sunk were not recorded";
+pub(crate) const IC_MISSING: &str = "IC lost was not recorded";
 const SUNK_FLAG: i64 = 0x20;
 
 pub static BATTLES_LOG: Descriptor = Descriptor {

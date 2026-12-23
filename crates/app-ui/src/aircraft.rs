@@ -14,27 +14,27 @@ use crate::menu::{Menu, build};
 use crate::icons::Icon;
 
 pub const AIRCRAFT: &str = "Aircraft";
-pub const FREE_CAMERA_LABEL: &str = "Free Camera";
+pub(crate) const FREE_CAMERA_LABEL: &str = "Free Camera";
 pub const FREE_CAMERA: &str = "Choose an aircraft";
-pub const CHOOSE_AIRCRAFT: &str = "Choose an aircraft";
-pub const SEARCH_PLACEHOLDER: &str = "Search Aircraft, Equipment Or Country";
-pub const SEARCH_LABEL: &str = "Search aircraft";
-pub const ORIGINS_LABEL: &str = "Where the aircraft come from";
-pub const ALL_ORIGINS: &str = "All";
+pub(crate) const CHOOSE_AIRCRAFT: &str = "Choose an aircraft";
+pub(crate) const SEARCH_PLACEHOLDER: &str = "Search Aircraft, Equipment Or Country";
+pub(crate) const SEARCH_LABEL: &str = "Search aircraft";
+pub(crate) const ORIGINS_LABEL: &str = "Where the aircraft come from";
+pub(crate) const ALL_ORIGINS: &str = "All";
 pub const VANILLA: &str = "Vanilla";
-pub const MODDED: &str = "Modded";
-pub const INCLUDE_ALL_INSTALLED_MODS: &str = "Include all installed mods";
-pub const READING_AIRCRAFT: &str = crate::missing::BUSY;
-pub const NO_MATCH: &str = "No Matching Aircraft";
-pub const NO_ORIGIN_MATCH: &str = "No Aircraft From Here";
+pub(crate) const MODDED: &str = "Modded";
+pub(crate) const INCLUDE_ALL_INSTALLED_MODS: &str = "Include all installed mods";
+pub(crate) const READING_AIRCRAFT: &str = crate::missing::BUSY;
+pub(crate) const NO_MATCH: &str = "No Matching Aircraft";
+pub(crate) const NO_ORIGIN_MATCH: &str = "No Aircraft From Here";
 pub const NO_AIRCRAFT: &str = "No Aircraft";
-pub const NO_ANIMATION: &str = "No animation";
+pub(crate) const NO_ANIMATION: &str = "No animation";
 pub const CANT_BE_FLOWN: &str = "Can’t be flown";
-pub const EJECT_LABEL: &str = "Go back to the free camera";
-pub const CLOSE_LABEL: &str = "Close the aircraft list";
-pub const CLICK_TO_EJECT: &str = "Click again to go back to the free camera";
+pub(crate) const EJECT_LABEL: &str = "Go back to the free camera";
+pub(crate) const CLOSE_LABEL: &str = "Close the aircraft list";
+pub(crate) const CLICK_TO_EJECT: &str = "Click again to go back to the free camera";
 pub use app_base::aircraft_state::NO_GAME_FOLDERS;
-pub const AIRCRAFT_LIST: &str = "Aircraft List";
+pub(crate) const AIRCRAFT_LIST: &str = "Aircraft List";
 
 pub fn trigger_id() -> Id {
     Id::new("aircraft_picker_trigger")
@@ -56,7 +56,7 @@ pub fn close_id() -> Id {
     Id::new("aircraft_picker_close")
 }
 
-pub fn retry_id() -> Id {
+pub(crate) fn retry_id() -> Id {
     Id::new("aircraft_picker_retry")
 }
 
@@ -82,7 +82,7 @@ fn opener_id() -> Id {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TriggerState {
+pub(crate) enum TriggerState {
     Free,
     Loading,
     Ready,
@@ -95,7 +95,7 @@ pub struct StatusLine {
     pub alert: bool,
 }
 
-pub fn trigger_state(chosen: Option<&str>, status: Option<&AircraftStatus>) -> TriggerState {
+pub(crate) fn trigger_state(chosen: Option<&str>, status: Option<&AircraftStatus>) -> TriggerState {
     let Some(name) = chosen else { return TriggerState::Free };
     match status.filter(|status| status.aircraft.as_deref() == Some(name)) {
         Some(status) => match status.state {
@@ -155,7 +155,7 @@ pub fn chip(camera: &Camera, view: &View<'_>) -> crate::frame::AircraftChip {
     crate::frame::AircraftChip { title: title.unwrap_or_else(|| FREE_CAMERA_LABEL.to_owned()), spoken, tip, open: view.open, dot }
 }
 
-pub fn anchor_at(ctx: &egui::Context, rect: Rect, open: bool, opener: Id) {
+pub(crate) fn anchor_at(ctx: &egui::Context, rect: Rect, open: bool, opener: Id) {
     ctx.data_mut(|data| {
         data.insert_temp(trigger_rect_id(), rect);
         data.insert_temp(opener_id(), opener);
@@ -221,7 +221,7 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>,
     }
 }
 
-pub const COULD_NOT_LOAD: &str = "Couldn’t load aircraft.";
+pub(crate) const COULD_NOT_LOAD: &str = "Couldn’t load aircraft.";
 
 fn header_bar(m: &mut Menu<'_>, camera: &Camera, acts: &mut Vec<Act>) {
     let c = m.kit.c;
@@ -444,4 +444,4 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
     }
 }
 
-pub const LOADING_MARK: &str = "…";
+pub(crate) const LOADING_MARK: &str = "…";

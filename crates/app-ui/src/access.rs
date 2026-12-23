@@ -5,6 +5,7 @@ use app_base::ui_types::Act;
 use egui::accesskit::{Action, ActionRequest, NodeId, Role};
 
 const DETAILS_PUBLISHED: &str = "detail access published";
+const DETAILS_COVER: &str = "details cover";
 
 fn labelled(ui: &egui::Ui, role: Role, label: &str, value: Option<&str>, bounds: egui::Rect, actionable: bool) {
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -57,7 +58,7 @@ pub fn join(ui: &mut egui::Ui, editing: bool) {
     }
 }
 
-pub fn edit_node(ui: &egui::Ui, label: &str, value: Option<&str>, stepped: bool) {
+pub(crate) fn edit_node(ui: &egui::Ui, label: &str, value: Option<&str>, stepped: bool) {
     let bounds = ui.max_rect();
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
         node.set_role(Role::Button);
@@ -99,6 +100,8 @@ pub fn windows(ui: &mut egui::Ui, windows: &[Window], ppp: f32, acts: &mut Vec<A
         let rect = window.rect.intersect(area);
         let mut held = region.new_child(egui::UiBuilder::new().id(egui::Id::new((DETAILS, id.0))).max_rect(rect).accessibility_parent(region.unique_id()));
         labelled(&held, Role::Dialog, &window.title, None, rect, false);
+        let cover = held.interact(rect, egui::Id::new((DETAILS_COVER, id.0)), egui::Sense::CLICK | egui::Sense::DRAG);
+        ui.ctx().accesskit_node_builder(cover.id, |node| node.set_role(Role::GenericContainer));
         if requested(ui, held.unique_id(), Action::Focus) {
             acts.push(Act::FocusDetail { id });
         }

@@ -11,7 +11,7 @@ use widget_data::{Format, Text, TextValue, Value};
 use crate::contributions::{
     AIR_DAMAGE, CASUALTIES, CONVOY_DAMAGE, EQUIPMENT_DAMAGE, LEND_LEASE_RECEIVED, LEND_LEASE_SENT, OCCUPATION, PARTICIPATION, SHIP_DAMAGE, STRATEGIC_BOMBING, UNKNOWN_CASUALTIES,
 };
-pub use crate::war_choice::{NO_SHARE, NO_WAR, UNATTRIBUTED};
+pub use crate::war_choice::{NO_SHARE, UNATTRIBUTED};
 use crate::contribution_sides::raw_value;
 use crate::war_choice::{MemberRow, SelectedWar, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
 
@@ -28,7 +28,7 @@ pub const MEASURES: [(&str, &str); 10] = [
     ("participation", "War Participation"),
 ];
 
-pub const MEASURE_INDEX: [usize; 10] = [
+pub(crate) const MEASURE_INDEX: [usize; 10] = [
     EQUIPMENT_DAMAGE,
     OCCUPATION,
     AIR_DAMAGE,
@@ -160,7 +160,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
     b.build().map_err(views::not_built)
 }
 
-pub static MEASURE_VIEW: View = View {
+pub(crate) static MEASURE_VIEW: View = View {
     kind: "war-contribution",
     view: "measure",
     title: "War Contribution",

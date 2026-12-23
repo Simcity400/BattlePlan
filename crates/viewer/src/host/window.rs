@@ -24,7 +24,7 @@ pub(crate) enum Input {
     Close,
 }
 
-pub(crate) enum Request {
+pub enum Request {
     Attach(egui::Context),
     Renew(mpsc::SyncSender<Result<wgpu::Surface<'static>, String>>),
     Output(Box<egui::PlatformOutput>),

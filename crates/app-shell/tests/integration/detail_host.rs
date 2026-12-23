@@ -292,7 +292,7 @@ fn only_loaded_links_are_actions(bench: &mut Bench) {
 #[test]
 fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change() {
     use app_shell::details::game::{self, Campaign, Games, Job, Reply, Step};
-    use viewer_window_host::{GameWindowError, Service};
+    use viewer_window_host::{GameWindowError, Service, WindowCache, WindowCacheKey};
 
     let folder = std::env::temp_dir().join(format!("bp-game-window-content-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -332,6 +332,7 @@ fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_conten
     let early = ask(&mut games).expect("an opened window asks even before the folders are chosen");
     assert!(games.scope().is_none(), "and nothing is kept without them");
     assert!(games.composed(answer(&early, "choose the folders")));
+    assert!(games.take_let_go().is_none(), "and there is no store yet to trim");
     let titled = ask(&mut games).expect("a refused window asks once more, for its title");
     assert_eq!(titled.refused.as_deref(), Some("choose the folders"));
     assert!(games.composed(answer(&titled, "no title either")));
@@ -343,12 +344,17 @@ fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_conten
     let second = follow(&mut games).expect("changed content is asked for again");
     assert!(first.cancel.load(std::sync::atomic::Ordering::SeqCst), "the answer under way is called off");
     assert!(!games.composed(answer(&first, "from the old content")), "and refused if it still arrives");
+    assert_eq!(second.started_over, 1);
+    assert!(games.composed(Reply { result: Err(GameWindowError::Cancelled), ..answer(&second, "") }));
+    let second = follow(&mut games).expect("a window whose files changed while it was put together asks again");
+    assert_eq!(second.started_over, game::START_OVER, "and is shown as the files stand once it has started over often enough");
     assert!(games.composed(answer(&second, "from the new content")));
+    assert!(games.take_let_go().is_some() && games.take_let_go().is_none(), "each answer lets go of what it replaces, once");
     assert_eq!(games.get(id).unwrap().refusal(), Some("from the new content"));
     campaign.reload_content();
     let third = follow(&mut games).expect("a finished window asks again too");
     assert_eq!(games.get(id).unwrap().refusal(), None);
-    assert!(third.epoch > second.epoch);
+    assert!(third.epoch > second.epoch && third.started_over == 0);
 
     let kept = Arc::clone(games.scope().unwrap());
     let release_maps = || [&campaign, &other].map(|reader| reader.native().release_map());
@@ -386,11 +392,20 @@ fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_conten
     }
     assert!(!retired.is_finished(), "a retiring device waits for the load on it");
     drop(working);
-    assert!(retired.join().unwrap(), "and goes on once that is done");
-    let hanging = Arc::new(Service::default());
-    let _stuck = hanging.enter();
-    hanging.abandon();
-    assert!(!hanging.close(), "a closing app does not wait for a load that hangs");
+    retired.join().expect("and goes on once that is done");
+
+    let key = |window: &str| WindowCacheKey { source_id: "1".into(), revision: "r1".into(), game_dir: folder.clone(), user_dir: folder.clone(), visual_revision: String::new(), language: String::new(), force_pow2_textures: false, art_stack: [0; 32], window: window.into() };
+    let mut windows = WindowCache::new(100);
+    let mut kept_after = |loaded: Option<&'static str>, in_use: &[&str]| {
+        if let Some(window) = loaded {
+            windows.insert(key(window), window, 50);
+        }
+        windows.shed(|held| in_use.contains(held))
+    };
+    assert!(kept_after(Some("open"), &["open"]).is_empty() && kept_after(Some("closed"), &["open", "closed"]).is_empty());
+    assert_eq!(kept_after(Some("new"), &["open", "new"]), ["closed"], "a full store gives up the window that is closed, though it is the newer one");
+    assert!(kept_after(Some("newest"), &["open", "new", "newest"]).is_empty(), "and none that is in use");
+    assert_eq!(kept_after(None, &["newest"]), ["open"], "closing windows alone brings it back under its limit: the oldest go, no more than it takes");
     drop((campaign, other));
     let _ = std::fs::remove_dir_all(&folder);
 }

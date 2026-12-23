@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 struct Dir(PathBuf);
@@ -62,4 +62,26 @@ fn program() -> Command {
     let mut command = Command::new(common::battleplan());
     command.env("BATTLEPLAN_CLI_SHIM", "1");
     command
+}
+
+#[test]
+fn recordings_read_in_turn_from_one_data_folder_keep_their_own_names() {
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-data-cli-names-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let data = root.0.join("data").display().to_string();
+    let recordings = [("zedland", 701, "Zedland"), ("alpha", 801, "Alpha")].map(|(file, country, name)| {
+        let path = root.0.join(format!("{file}.battleplan"));
+        let hour = common::player_campaign(&path, b"data-cli-names", "1936.1.1", country);
+        (path.display().to_string(), hour.to_string(), name)
+    });
+    for (recording, hour, name) in recordings.iter().chain(&recordings) {
+        let read = envelope(&cli(&["data", "read", recording, "world.countries", "--hour", hour, "--data", &data]));
+        let rows = read["result"]["readings"][0]["rows"].as_array().unwrap_or_else(|| panic!("a reading at the hour asked: {read}"));
+        let shown = rows.iter().find(|row| row[0].as_str().is_some_and(|key| key.starts_with("ZZA"))).map(|row| &row[1]);
+        assert_eq!(shown, Some(&serde_json::json!(name)), "{recording}: {rows:?}");
+    }
+    let kept = common::files_in(Path::new(&data));
+    assert!(kept.iter().any(|file| file.ends_with("localisation/packed.bin")), "the text is kept for the next read: {kept:?}");
+    assert!(!kept.iter().any(|file| file.to_string_lossy().contains(".tmp.")), "nothing half written is left: {kept:?}");
 }

@@ -41,7 +41,7 @@ pub static DATASET: Dataset = Dataset { descriptor: &STAT_PANELS, inputs: &[], s
 const PANEL_SPAN: i64 = 100_000;
 const NO_DIRECTION: &str = "The game's designers give this stat no better direction";
 
-pub fn stat_label(text: &str) -> &str {
+pub(crate) fn stat_label(text: &str) -> &str {
     text.trim_end_matches(|c: char| c == ':' || c.is_whitespace()).trim_start()
 }
 
@@ -63,7 +63,7 @@ fn direction(higher: bool) -> Cell {
     Cell::Value(Value::known(Fixed::from(i64::from(higher))))
 }
 
-pub struct StatPanels {
+pub(crate) struct StatPanels {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     shown: Shown<u32>,

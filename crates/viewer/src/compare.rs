@@ -10,11 +10,11 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-pub const GAME_UI_WIDTH: u32 = 2560;
-pub const GAME_UI_HEIGHT: u32 = 1440;
-pub const GAME_UI_WIDE_WIDTH: u32 = 3440;
+pub(crate) const GAME_UI_WIDTH: u32 = 2560;
+pub(crate) const GAME_UI_HEIGHT: u32 = 1440;
+pub(crate) const GAME_UI_WIDE_WIDTH: u32 = 3440;
 
-pub const GAME_UI_EXCLUSIONS: [Rect; 4] = [
+pub(crate) const GAME_UI_EXCLUSIONS: [Rect; 4] = [
     Rect {
         x: 0,
         y: 0,
@@ -41,7 +41,7 @@ pub const GAME_UI_EXCLUSIONS: [Rect; 4] = [
     },
 ];
 
-pub const GAME_UI_WIDE_EXCLUSIONS: [Rect; 5] = [
+pub(crate) const GAME_UI_WIDE_EXCLUSIONS: [Rect; 5] = [
     Rect {
         x: 0,
         y: 0,
@@ -74,7 +74,7 @@ pub const GAME_UI_WIDE_EXCLUSIONS: [Rect; 5] = [
     },
 ];
 
-pub fn game_ui_exclusions(width: u32, height: u32) -> Option<&'static [Rect]> {
+pub(crate) fn game_ui_exclusions(width: u32, height: u32) -> Option<&'static [Rect]> {
     match (width, height) {
         (GAME_UI_WIDTH, GAME_UI_HEIGHT) => Some(&GAME_UI_EXCLUSIONS),
         (GAME_UI_WIDE_WIDTH, GAME_UI_HEIGHT) => Some(&GAME_UI_WIDE_EXCLUSIONS),
@@ -82,12 +82,12 @@ pub fn game_ui_exclusions(width: u32, height: u32) -> Option<&'static [Rect]> {
     }
 }
 
-pub const DIFF_AMPLIFICATION: u16 = 4;
-pub const DIFF_MASKED: [u8; 3] = [128, 128, 128];
+pub(crate) const DIFF_AMPLIFICATION: u16 = 4;
+pub(crate) const DIFF_MASKED: [u8; 3] = [128, 128, 128];
 
 const SSIM_WINDOW: usize = 11;
 const SSIM_SIGMA: f64 = 1.5;
-pub const SSIM_LEVELS: usize = 3;
+pub(crate) const SSIM_LEVELS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
@@ -133,7 +133,7 @@ impl Image {
         Some(self.at(y as usize * self.width as usize + x as usize))
     }
 
-    pub fn same_size(&self, other: &Self) -> bool {
+    pub(crate) fn same_size(&self, other: &Self) -> bool {
         self.width == other.width && self.height == other.height
     }
 
@@ -143,7 +143,7 @@ impl Image {
     }
 }
 
-pub fn upscale(image: &Image, factor: f64) -> io::Result<Image> {
+pub(crate) fn upscale(image: &Image, factor: f64) -> io::Result<Image> {
     if !factor.is_finite() || factor <= 0.0 {
         return Err(invalid("the upscale factor must be finite and positive"));
     }
@@ -333,7 +333,7 @@ impl Mask {
         }
     }
 
-    pub fn exclude_rect(&mut self, rect: Rect) {
+    pub(crate) fn exclude_rect(&mut self, rect: Rect) {
         let left = rect.x.min(self.width) as usize;
         let right = rect.right().min(self.width) as usize;
         let bottom = rect.bottom().min(self.height);
@@ -359,7 +359,7 @@ impl Mask {
         self.height
     }
 
-    pub fn included_pixels(&self) -> u64 {
+    pub(crate) fn included_pixels(&self) -> u64 {
         self.included.iter().filter(|included| **included).count() as u64
     }
 }
@@ -762,7 +762,7 @@ pub fn compare(
     })
 }
 
-pub fn diff_image(game: &Image, viewer: &Image, mask: &Mask) -> io::Result<Image> {
+pub(crate) fn diff_image(game: &Image, viewer: &Image, mask: &Mask) -> io::Result<Image> {
     check_sizes(game, viewer, mask)?;
     let mut rgb = Vec::with_capacity(game.rgb().len());
     for y in 0..game.height() {
@@ -790,7 +790,7 @@ fn show(value: Option<f64>) -> String {
 }
 
 impl Report {
-    pub fn to_text(&self) -> String {
+    pub(crate) fn to_text(&self) -> String {
         let mut text = String::new();
         text.push_str(&format!("width={}\n", self.width));
         text.push_str(&format!("height={}\n", self.height));

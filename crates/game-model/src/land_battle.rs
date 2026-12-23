@@ -14,11 +14,11 @@ pub const PROGRESS_NOT_RECORDED: &str = "Progress not recorded";
 pub const RESULT_NOT_RECORDED: &str = "Battle result not recorded";
 pub const TERRAIN_PROVINCE_MISSING: &str = "Province not recorded";
 pub const NO_EQUIPMENT_READ: &str = "No equipment read reached this hour.";
-pub const COUNTRIES_GAP: &str = "The battle’s countries are not recorded at this hour.";
-pub const COUNTRIES_INCOMPLETE: &str = "The recording does not list every country on this side.";
+pub(crate) const COUNTRIES_GAP: &str = "The battle’s countries are not recorded at this hour.";
+pub(crate) const COUNTRIES_INCOMPLETE: &str = "The recording does not list every country on this side.";
 pub const END_HOUR_MISSING: &str = "The recording does not give an ending hour.";
-pub const DESIGN_NAME_MISSING: &str = "Name not recorded";
-pub const GAP_RESULT_REASON: &str = "The recording does not cover this hour of the battle.";
+pub(crate) const DESIGN_NAME_MISSING: &str = "Name not recorded";
+pub(crate) const GAP_RESULT_REASON: &str = "The recording does not cover this hour of the battle.";
 
 pub const FIXED5_DECIMALS: u8 = 5;
 pub const FIXED5_SCALE: i128 = 100_000;
@@ -61,31 +61,6 @@ pub fn total_ic_fixed5(items: &[(i64, Option<i64>)]) -> Option<i64> {
         total = total.checked_add(part)?;
     }
     i64::try_from(total).ok()
-}
-
-pub fn format_whole_fixed5(raw: i64) -> String {
-    let neg = raw < 0;
-    let abs = i128::from(raw).abs();
-    let rounded = (abs + FIXED5_SCALE / 2) / FIXED5_SCALE;
-    if neg && rounded != 0 {
-        format!("-{rounded}")
-    } else {
-        rounded.to_string()
-    }
-}
-
-pub fn format_exact_fixed5(raw: i64) -> String {
-    let neg = raw < 0;
-    let abs = i128::from(raw).abs();
-    let whole = abs / FIXED5_SCALE;
-    let frac = abs % FIXED5_SCALE;
-    let sign = if neg && abs != 0 { "-" } else { "" };
-    if frac == 0 {
-        return format!("{sign}{whole}");
-    }
-    let frac_str = format!("{frac:05}");
-    let trimmed = frac_str.trim_end_matches('0');
-    format!("{sign}{whole}.{trimmed}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -261,7 +236,7 @@ fn merge_side_equipment(entries: &[EquipmentEntry], named: &dyn Fn(u64) -> Optio
 }
 
 impl LandBattleCourse {
-    pub fn has_terminal_by(&self, as_of: i32) -> bool {
+    pub(crate) fn has_terminal_by(&self, as_of: i32) -> bool {
         self.reads.iter().any(|read| read.terminal && read.hour <= as_of)
     }
 
@@ -281,7 +256,7 @@ impl LandBattleCourse {
         ended && local_hour >= span.last
     }
 
-    pub fn run_covering(&self, hour: i32) -> Option<&CourseRun> {
+    pub(crate) fn run_covering(&self, hour: i32) -> Option<&CourseRun> {
         self.runs.iter().find(|run| run.first_hour <= hour && hour <= run.last_hour)
     }
 
@@ -412,7 +387,7 @@ impl LandBattleCourse {
         }
     }
 
-    pub fn covered_spans(&self) -> Vec<HourSpan> {
+    pub(crate) fn covered_spans(&self) -> Vec<HourSpan> {
         let mut raw: Vec<HourSpan> = self
             .runs
             .iter()
@@ -426,56 +401,9 @@ impl LandBattleCourse {
         merge_spans(raw)
     }
 
-    pub fn missing_spans(&self, from: i32, until: i32) -> Vec<HourSpan> {
-        if from > until {
-            return Vec::new();
-        }
-        let covered = merge_spans(
-            self.runs
-                .iter()
-                .filter_map(|run| HourSpan::new(run.first_hour, run.last_hour)),
-        );
-        let mut missing = Vec::new();
-        let mut next = from;
-        for span in covered {
-            if span.first > until {
-                break;
-            }
-            if span.first > next
-                && let Some(gap) = HourSpan::new(next, (span.first - 1).min(until))
-            {
-                missing.push(gap);
-            }
-            next = next.max(span.last.saturating_add(1));
-        }
-        if next <= until
-            && let Some(gap) = HourSpan::new(next, until)
-        {
-            missing.push(gap);
-        }
-        missing
-    }
-
     pub fn casualty_series(&self, at: i32) -> [Vec<ChartRun>; 2] {
         let covered = self.covered_spans();
         [0, 1].map(|side| step_series(self.reads.iter().map(|read| (read.hour, read.manpower[side].as_ref().ok().copied())), at, &covered))
-    }
-
-    pub fn progress_at(&self, local_hour: i32, as_of: i32) -> Figure<i64> {
-        if self.run_covering(local_hour).is_none() {
-            return Figure::Missing(NOT_AT_THIS_HOUR.to_owned());
-        }
-        let reach = local_hour.min(as_of);
-        match self.progress.iter().take_while(|read| read.hour <= reach).last() {
-            Some(ProgressRead { attacker: Ok(value), .. }) => Figure::Known { value: *value, so_far: false },
-            Some(ProgressRead { attacker: Err(why), .. }) => Figure::Missing(why.clone()),
-            None => Figure::Missing(PROGRESS_NOT_RECORDED.to_owned()),
-        }
-    }
-
-    pub fn progress_series(&self, at: i32) -> Vec<ChartRun> {
-        let live = merge_spans(self.runs.iter().filter_map(|run| HourSpan::new(run.first_hour, run.last_hour)));
-        step_series(self.progress.iter().map(|read| (read.hour, read.attacker.as_ref().ok().copied())), at, &live)
     }
 
     pub fn division_series(&self, at: i32) -> [Vec<ChartRun>; 2] {

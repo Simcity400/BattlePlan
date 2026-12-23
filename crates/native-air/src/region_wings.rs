@@ -9,7 +9,7 @@ use widget_data::{Fixed, Format, Value};
 
 pub const WINGS: ColumnSpec = ColumnSpec::new("wings", CellKind::Value, "Air wings whose mission is in this strategic region").label("Air Wings").unit("Wings");
 
-pub static REGION_WINGS: Descriptor = Descriptor {
+pub(crate) static REGION_WINGS: Descriptor = Descriptor {
     name: "air.region-wings",
     version: 1,
     title: "Air wings by strategic region",
@@ -33,7 +33,7 @@ pub static DATASET: Dataset = Dataset {
 
 const COUNT_MISSING: &str = "The air wing count of this region was not recorded at this hour";
 
-pub struct RegionWings {
+pub(crate) struct RegionWings {
     shown: Shown<u32>,
     field: usize,
     stale: bool,

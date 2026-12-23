@@ -99,7 +99,7 @@ pub struct BarsState {
     pub expanded: bool,
 }
 
-pub fn sorted_by(spec: &BarsSpec, state: &BarsState) -> Option<(Head, Direction)> {
+pub(crate) fn sorted_by(spec: &BarsSpec, state: &BarsState) -> Option<(Head, Direction)> {
     state.sort.or(spec.order.map(|h| (h, Direction::Descending))).filter(|_| spec.form == Form::Paired)
 }
 
@@ -609,7 +609,7 @@ pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
     foot_drawing(model, None, false)
 }
 
-pub fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> widget_core::frame::Foot {
+pub(crate) fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> widget_core::frame::Foot {
     let spec = &model.spec.0;
     if model.rows.is_empty() {
         return widget_core::frame::Foot::total(spec.total.clone());
@@ -719,7 +719,7 @@ impl BarsLayout {
         Some(self.slots.get(at).copied().unwrap_or(at))
     }
 
-    pub fn model_row(&self, slot: usize) -> usize {
+    pub(crate) fn model_row(&self, slot: usize) -> usize {
         let at = self.order.get(slot).copied().unwrap_or(slot);
         self.drawn.get(at).copied().unwrap_or(at)
     }
@@ -1572,8 +1572,8 @@ fn ordered(model: &BarsModel, cols: &Cols, drawn: &[usize], sort: Option<(Head, 
     order
 }
 
-pub const SWATCH_LEFT: Paint = Paint::Series(1);
-pub const SWATCH_RIGHT: Paint = Paint::Series(0);
+pub(crate) const SWATCH_LEFT: Paint = Paint::Series(1);
+pub(crate) const SWATCH_RIGHT: Paint = Paint::Series(0);
 
 struct HeadRow<'a, 'b> {
     cx: &'a Ctx<'b>,
@@ -3097,7 +3097,7 @@ fn printed(f: &Facts<'_>, readout_shown: bool) -> Vec<String> {
     }
 }
 
-pub fn printed_facts(f: &Facts<'_>, readout_shown: bool) -> widget_core::tooltip::Seen {
+pub(crate) fn printed_facts(f: &Facts<'_>, readout_shown: bool) -> widget_core::tooltip::Seen {
     use crate::facts::fact as of;
     let mut seen = widget_core::tooltip::Seen::new();
     match &f.shape {
@@ -3127,7 +3127,7 @@ pub fn printed_facts(f: &Facts<'_>, readout_shown: bool) -> widget_core::tooltip
 
 
 
-pub const UNDRAWABLE: &str = "This row's figures are too large or too small to draw.";
+pub(crate) const UNDRAWABLE: &str = "This row's figures are too large or too small to draw.";
 
 fn rect_finite(r: &Rect) -> bool {
     [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite())

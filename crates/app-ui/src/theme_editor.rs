@@ -12,38 +12,38 @@ use crate::icons::Icon;
 use crate::menu::build::{Segments, Steps};
 use crate::menu::{Kind as Mark, Look, Menu, build};
 
-pub const EDIT_THEME: &str = "Edit Theme";
+pub(crate) const EDIT_THEME: &str = "Edit Theme";
 pub const CREATE_THEME: &str = "Create Theme";
-pub const SAVE_CHANGES: &str = "Save Changes";
+pub(crate) const SAVE_CHANGES: &str = "Save Changes";
 pub const CANCEL: &str = "Cancel";
 pub const INSPECT: &str = "Inspect";
 pub const MINIMISE: &str = "Minimise";
 pub const RESTORE: &str = "Restore";
 pub const CLOSE: &str = "Close";
 pub const NAME: &str = "Name";
-pub const COLOURS: &str = "Colours";
-pub const SIMPLE: &str = "Simple";
+pub(crate) const COLOURS: &str = "Colours";
+pub(crate) const SIMPLE: &str = "Simple";
 pub const ADVANCED: &str = "Advanced";
 pub const FILTER: &str = "Filter Colours";
 pub const BACKGROUND: &str = "Background";
 pub const ACCENT: &str = "Accent";
-pub const GLOW: &str = "Glow";
+pub(crate) const GLOW: &str = "Glow";
 pub const CONTRAST: &str = "Contrast";
 pub const DERIVED: &str = "Derived";
-pub const CHART_COLOURS: &str = "Chart Colours";
-pub const MORE_SERIES: &str = "More";
-pub const FEWER_SERIES: &str = "Fewer";
+pub(crate) const CHART_COLOURS: &str = "Chart Colours";
+pub(crate) const MORE_SERIES: &str = "More";
+pub(crate) const FEWER_SERIES: &str = "Fewer";
 pub const COLOUR_BLIND_SAFE_LABEL: &str = "Colour-Blind Safe";
-pub const COLOUR_BLIND_SAFE: &str = "Neighbouring chart colours stay apart for colour-blind viewers.";
-pub const BACK_TO_DERIVED: &str = "Back To Derived";
-pub const STYLE: &str = "Style";
-pub const BACKDROP: &str = "Backdrop";
-pub const MAIN_VIEW: &str = "Main View Backdrop";
+pub(crate) const COLOUR_BLIND_SAFE: &str = "Neighbouring chart colours stay apart for colour-blind viewers.";
+pub(crate) const BACK_TO_DERIVED: &str = "Back To Derived";
+pub(crate) const STYLE: &str = "Style";
+pub(crate) const BACKDROP: &str = "Backdrop";
+pub(crate) const MAIN_VIEW: &str = "Main View Backdrop";
 pub const AMBIENT: &str = "Ambient";
 pub const SOLID: &str = "Solid";
 pub const IMAGE: &str = "Image";
 pub const SAME: &str = "Same";
-pub const SAME_TIP: &str = "The main view shows the window’s backdrop.";
+pub(crate) const SAME_TIP: &str = "The main view shows the window’s backdrop.";
 pub const DIM: &str = "Dim";
 pub const BLUR: &str = "Blur";
 pub const BACKDROP_IMAGE: &str = "Backdrop Image";
@@ -54,22 +54,22 @@ pub const CLEAR_NOT_YET: &str = "Not Available Yet";
 pub const PATTERN: &str = "Pattern";
 pub const PANELS: &str = "Panels";
 pub const GLASS: &str = "Widget Glass";
-pub const CORNERS: &str = "Corners";
-pub const EACH_CORNER: &str = "Each Corner";
-pub const FONTS: &str = "Fonts";
-pub const FIND_FONT: &str = "Find A Font";
+pub(crate) const CORNERS: &str = "Corners";
+pub(crate) const EACH_CORNER: &str = "Each Corner";
+pub(crate) const FONTS: &str = "Fonts";
+pub(crate) const FIND_FONT: &str = "Find A Font";
 pub const ROUND: &str = "Round";
 pub const CHOOSE_A_COLOUR: &str = "Choose A Colour";
 pub const HEX: &str = "HEX";
-pub const HUE: &str = "Hue";
+pub(crate) const HUE: &str = "Hue";
 pub const MODE: &str = "Mode";
 pub const HALF: &str = "Light Or Dark";
 pub const LIGHT: &str = "Light";
 pub const DARK: &str = "Dark";
 pub const ADD: &str = "Add";
-pub const ADD_VARIANT_TIP: &str = "Add this variant, starting from the other variant’s accent and glow.";
+pub(crate) const ADD_VARIANT_TIP: &str = "Add this variant, starting from the other variant’s accent and glow.";
 pub const DISCARD: &str = "Discard Changes";
-pub const DISCARD_UNNAMED: &str = "Discard this theme’s changes?";
+pub(crate) const DISCARD_UNNAMED: &str = "Discard this theme’s changes?";
 pub const SATURATION: &str = "Saturation";
 pub const VALUE: &str = "Value";
 const DEGREES_HIGH: f64 = chrome_controls::access::DEGREES;
@@ -79,7 +79,7 @@ const PLANE_STEP: f32 = (1.0 / chrome_controls::access::PERCENT) as f32;
 pub const RGB: &str = "RGB";
 pub const OPACITY: &str = "Opacity";
 
-pub fn shown_series() -> usize {
+pub(crate) fn shown_series() -> usize {
     scene_style::BuiltInTheme::all().iter().flat_map(|theme| theme.halves.iter().map(|half| half.series.len())).max().unwrap_or_default()
 }
 
@@ -108,7 +108,7 @@ pub fn role_label(role: ColourRole) -> String {
     role.name().split('-').map(|word| word.chars().next().map(|first| first.to_uppercase().chain(word.chars().skip(1)).collect::<String>()).unwrap_or_default()).collect::<Vec<_>>().join(" ")
 }
 
-pub fn uses_label(count: usize) -> String {
+pub(crate) fn uses_label(count: usize) -> String {
     widget_core::format::counted(count, "Use", "Uses")
 }
 
@@ -178,7 +178,7 @@ fn reference_half(half: Half) -> &'static ThemeHalf {
     .unwrap_or_else(|| unreachable!("every built-in theme has both variants"))
 }
 
-pub fn new_variant(theme: &Theme, half: Half) -> Theme {
+pub(crate) fn new_variant(theme: &Theme, half: Half) -> Theme {
     let mut values = reference_half(half).clone();
     if let Some(other) = theme.half(half.other()) {
         values.accent.clone_from(&other.accent);

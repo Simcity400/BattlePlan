@@ -19,23 +19,23 @@ use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 use widget_models::heat::LanesModel;
 
 pub const CLEAR: i64 = 0;
-pub const ARCTIC_WATER: i64 = 1;
-pub const LIGHT_RAIN: i64 = 2;
+pub(crate) const ARCTIC_WATER: i64 = 1;
+pub(crate) const LIGHT_RAIN: i64 = 2;
 pub const SNOW: i64 = 3;
-pub const HEAVY_RAIN: i64 = 4;
-pub const SANDSTORM: i64 = 5;
+pub(crate) const HEAVY_RAIN: i64 = 4;
+pub(crate) const SANDSTORM: i64 = 5;
 pub const BLIZZARD: i64 = 6;
 
-pub const COL_CONDITION: &str = "condition";
+pub(crate) const COL_CONDITION: &str = "condition";
 pub const ABSENT: &str = "Weather was not recorded for this region at this hour";
-pub const FLAGS_MISSING: &str = "The region's weather condition flags were not recorded at this hour";
-pub const REGION_MISSING: &str = "This region is not in the recording's game content";
+pub(crate) const FLAGS_MISSING: &str = "The region's weather condition flags were not recorded at this hour";
+pub(crate) const REGION_MISSING: &str = "This region is not in the recording's game content";
 
 pub const REGION_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial naming why").label("Region");
-pub const UNUSED_PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "Not used by this dataset: always empty, as a strategic region has no recorded colour").label("Colour");
-pub const UNUSED_ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Not used by this dataset: always empty, as a strategic region has no recorded flag").label("Art");
+pub(crate) const UNUSED_PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "Not used by this dataset: always empty, as a strategic region has no recorded colour").label("Colour");
+pub(crate) const UNUSED_ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Not used by this dataset: always empty, as a strategic region has no recorded flag").label("Art");
 
-pub const CONDITION: ColumnSpec = ColumnSpec::new(COL_CONDITION, CellKind::Value, "Dominant recorded weather condition in the strategic region (0 clear, 1 arctic water, 2 light rain, 3 snow, 4 heavy rain, 5 sandstorm, 6 blizzard)").label("Condition");
+pub(crate) const CONDITION: ColumnSpec = ColumnSpec::new(COL_CONDITION, CellKind::Value, "Dominant recorded weather condition in the strategic region (0 clear, 1 arctic water, 2 light rain, 3 snow, 4 heavy rain, 5 sandstorm, 6 blizzard)").label("Condition");
 
 pub static WEATHER: Descriptor = Descriptor {
     name: "world.weather",
@@ -81,7 +81,7 @@ pub(crate) fn no_region(region: u32, definitions: &Definitions) -> bool {
     region == 0 && matches!(definitions.strategic_region(0), Ok(None))
 }
 
-pub fn unshown_region(region: u32, definitions: &Definitions, show_hidden: bool) -> bool {
+pub(crate) fn unshown_region(region: u32, definitions: &Definitions, show_hidden: bool) -> bool {
     no_region(region, definitions) || (!show_hidden && matches!(definitions.strategic_region_empty(region), Ok(true)))
 }
 
@@ -97,7 +97,7 @@ pub(crate) fn region_name(region: u32, names: &Names, definitions: &Definitions)
     }
 }
 
-pub fn condition_code(light_rain: Option<i64>, heavy_rain: Option<i64>, snow: Option<i64>, blizzard: Option<i64>, sandstorm: Option<i64>, arctic_water: Option<i64>) -> Option<i64> {
+pub(crate) fn condition_code(light_rain: Option<i64>, heavy_rain: Option<i64>, snow: Option<i64>, blizzard: Option<i64>, sandstorm: Option<i64>, arctic_water: Option<i64>) -> Option<i64> {
     let (Some(lr), Some(hr), Some(sn), Some(bl), Some(ss), Some(aw)) = (light_rain, heavy_rain, snow, blizzard, sandstorm, arctic_water) else {
         return None;
     };

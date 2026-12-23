@@ -64,15 +64,6 @@ pub fn regional_rows(frame: &DecodedFrame, region: u32) -> Fact<Vec<&NavalSuprem
     Ok(rows)
 }
 
-#[cfg(feature = "test-support")]
-pub fn control_sums(
-    frame: &DecodedFrame,
-    viewer: u32,
-    region: u32,
-    links: &BTreeMap<u32, u32>,
-) -> Fact<(i64, i64)> {
-    control_rows(frame, viewer, &regional_rows(frame, region)?, links)
-}
 pub struct World<'a> {
     frame: &'a DecodedFrame,
     links: &'a BTreeMap<u32, u32>,
@@ -305,15 +296,6 @@ impl<'w, 'a> ControlContext<'w, 'a> {
         Ok((ratio_friendly, ratio_enemy))
     }
 }
-#[cfg(feature = "test-support")]
-fn control_rows(
-    frame: &DecodedFrame,
-    viewer: u32,
-    rows: &[&NavalSupremacyRow],
-    links: &BTreeMap<u32, u32>,
-) -> Fact<(i64, i64)> {
-    ControlContext::new(frame, viewer, links).rows(rows)
-}
 
 fn rows_of(frame: &DecodedFrame, country: u32, kind: u8) -> Fact<&[AirCountryRelationRow]> {
     let rows = frame
@@ -345,7 +327,7 @@ pub fn control(friendly: i64, enemy: i64, minimum: i64, ratio: i64) -> Fact<u8> 
     game_base::naval_supremacy::control(friendly, enemy, minimum, ratio).map_err(str::to_owned)
 }
 
-fn family(
+pub fn family(
     frame: &DecodedFrame,
     links: &BTreeMap<u32, u32>,
     source: u32,

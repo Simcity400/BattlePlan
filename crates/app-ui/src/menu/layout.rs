@@ -26,7 +26,7 @@ pub struct Scrolled {
     pub offset_across: f32,
 }
 
-pub fn across_id(id: Id) -> Id {
+pub(crate) fn across_id(id: Id) -> Id {
     id.with("scroll across")
 }
 
@@ -136,7 +136,7 @@ impl Text<'_> {
         lines
     }
 
-    pub fn path_lines<'a>(&self, path: &'a str, role: TypeRole, room: f32) -> Vec<&'a str> {
+    pub(crate) fn path_lines<'a>(&self, path: &'a str, role: TypeRole, room: f32) -> Vec<&'a str> {
         let mut lines = Vec::new();
         let mut start = 0;
         let mut end = 0;

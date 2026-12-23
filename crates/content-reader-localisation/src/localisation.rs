@@ -213,7 +213,7 @@ impl Localisation {
         self.entries.for_each_uncached(visit);
     }
 
-    pub fn keep_compressed(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(crate) fn keep_compressed(&self, out: &mut Vec<u8>) -> io::Result<()> {
         use content_reader_layers::kept::{CompressedTable, put_bytes, put_texts};
         put_bytes(out, self.language.as_bytes());
         put_texts(out, &self.logged);
@@ -235,7 +235,7 @@ impl Localisation {
         Ok(())
     }
 
-    pub fn from_kept_compressed(bytes: &[u8], at: usize) -> io::Result<(Self, usize)> {
+    pub(crate) fn from_kept_compressed(bytes: &[u8], at: usize) -> io::Result<(Self, usize)> {
         let shared = std::sync::Arc::new(bytes[at..].to_vec());
         let mut input = content_reader_layers::kept::Input::new(&shared, 0);
         let language = input.text()?;
@@ -711,7 +711,7 @@ impl Directives {
     }
 }
 
-pub fn crt_case(byte: u8, upper: bool) -> u8 {
+pub(crate) fn crt_case(byte: u8, upper: bool) -> u8 {
     if upper {
         byte.to_ascii_uppercase()
     } else {
@@ -955,12 +955,12 @@ pub fn scripted(text: &str, view: View, offline: bool) -> Result<(String, Option
     }
 }
 
-pub const UNRECORDED_NAME: &str = "\u{2039}name\u{203a}";
-pub const UNRECORDED_ADJECTIVE: &str = "\u{2039}adjective\u{203a}";
-pub const UNRECORDED_VALUE: &str = "\u{2039}value\u{203a}";
-pub const UNRECORDED_TEXT: &str = "\u{2039}text\u{203a}";
+pub(crate) const UNRECORDED_NAME: &str = "\u{2039}name\u{203a}";
+pub(crate) const UNRECORDED_ADJECTIVE: &str = "\u{2039}adjective\u{203a}";
+pub(crate) const UNRECORDED_VALUE: &str = "\u{2039}value\u{203a}";
+pub(crate) const UNRECORDED_TEXT: &str = "\u{2039}text\u{203a}";
 
-pub fn unrecorded_part(expression: &str) -> &'static str {
+pub(crate) fn unrecorded_part(expression: &str) -> &'static str {
     let inner = expression.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     if inner.starts_with('?') {
         UNRECORDED_VALUE
@@ -1418,7 +1418,7 @@ pub fn read_shared(
     Ok(built)
 }
 
-pub fn declared_languages(layers: &ResolvedLayers) -> io::Result<Vec<String>> {
+pub(crate) fn declared_languages(layers: &ResolvedLayers) -> io::Result<Vec<String>> {
     let bytes = layers
         .read(LANGUAGE_LIST)
         .map_err(|error| io::Error::new(error.kind(), format!("{LANGUAGE_LIST}: {error}")))?;
@@ -1668,12 +1668,21 @@ fn packed_cache_key(
     hasher.finish()
 }
 
+fn packed_path(layers: &ResolvedLayers, cache_dir: &std::path::Path) -> std::path::PathBuf {
+    let saved = layers.saved_in(cache_dir);
+    if layers.recorded_cache_digest() == layers.context_digest() {
+        saved.entry("localisation", "packed")
+    } else {
+        saved.recorded_entry("localisation", "packed")
+    }
+}
+
 fn load_packed_localisation(
     layers: &ResolvedLayers,
     cache_dir: &std::path::Path,
     key: content_reader_layers::disk_cache::Digest,
 ) -> Option<Localisation> {
-    let path = content_reader_layers::disk_cache::entry_path(cache_dir, "localisation", "packed");
+    let path = packed_path(layers, cache_dir);
     layers.cached_entry_at(&path, PACKED_LOC_VERSION, key, |arc, offset| {
         let (loc, end) = Localisation::from_kept_compressed(arc, offset).ok()?;
         (end == arc.len()).then_some(loc)
@@ -1681,12 +1690,13 @@ fn load_packed_localisation(
 }
 
 fn save_packed_localisation(
+    layers: &ResolvedLayers,
     cache_dir: &std::path::Path,
     key: content_reader_layers::disk_cache::Digest,
     witnesses: &content_reader_layers::disk_cache::Witnesses,
     loc: &Localisation,
 ) {
-    let path = content_reader_layers::disk_cache::entry_path(cache_dir, "localisation", "packed");
+    let path = packed_path(layers, cache_dir);
     let mut payload = Vec::new();
     if loc.keep_compressed(&mut payload).is_ok() {
         content_reader_layers::disk_cache::write_witnessed(path, PACKED_LOC_VERSION, key, witnesses, &payload);
@@ -1699,14 +1709,12 @@ pub fn read_cached(
     cache_dir: &std::path::Path,
 ) -> io::Result<Localisation> {
     let language = carried(layers, language);
-    let Some((program, build)) = build() else {
+    let Some((program, build)) = build().filter(|_| !cache_dir.as_os_str().is_empty()) else {
         return read(layers, language);
     };
     let build = *build;
-    let context = layers.context_digest();
-    let use_packed = !cache_dir.as_os_str().is_empty()
-        && context != [0u8; 32]
-        && !layers.shows_visual_mods();
+    let context = layers.recorded_cache_digest();
+    let use_packed = context != [0u8; 32] && !layers.shows_visual_mods();
     let packed_key = use_packed.then(|| packed_cache_key(&context, build, language));
     if let Some(key) = packed_key {
         if let Some(hit) = load_packed_localisation(layers, cache_dir, key) {
@@ -1714,7 +1722,7 @@ pub fn read_cached(
         }
         let (built, witnesses) = layers.witnessed(|layers| read(layers, language));
         let packed = built?.packed()?;
-        save_packed_localisation(cache_dir, key, &witnesses, &packed);
+        save_packed_localisation(layers, cache_dir, key, &witnesses, &packed);
         return Ok(packed);
     }
     let path = cache_dir.join(format!("localisation-{language}-{program}.bin"));

@@ -223,7 +223,7 @@ const PREFERRED_FALLBACKS: &[&str] = &[
     "Arial",
 ];
 
-pub(crate) struct Face {
+pub struct Face {
     pub data: FontData,
     pub index: u32,
     pub shaper: harfrust::ShaperData,
@@ -260,7 +260,7 @@ impl Face {
         })
     }
 
-    pub fn shaping_font(&self) -> harfrust::FontRef<'_> {
+    pub(crate) fn shaping_font(&self) -> harfrust::FontRef<'_> {
         harfrust::FontRef::from_index((*self.data).as_ref(), self.index).expect("shaping face parsed at load")
     }
 
@@ -276,7 +276,7 @@ impl Face {
         self.font().charmap().map(c).is_some_and(|g| g.to_u32() != 0)
     }
 
-    pub fn covers_cluster(&self, cluster: &[char]) -> bool {
+    pub(crate) fn covers_cluster(&self, cluster: &[char]) -> bool {
         charmap_covers(&self.font().charmap(), cluster)
     }
 }
@@ -355,6 +355,11 @@ impl Catalogue {
         Arc::clone(SYSTEM.get_or_init(|| {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
+            for id in db.faces().map(|face| face.id).collect::<Vec<_>>() {
+                if Catalogue::shared(&mut db, id).is_none() {
+                    db.remove_face(id);
+                }
+            }
             with_theme_faces(&mut db);
             Arc::new(Catalogue::over(db))
         }))
@@ -362,6 +367,11 @@ impl Catalogue {
 
     pub fn system_ready() -> Option<Arc<Catalogue>> {
         SYSTEM.get().cloned()
+    }
+
+    pub fn bundles(families: &crate::Families) -> bool {
+        let bundled = Self::bundled_shared();
+        families.iter().flatten().all(|name| bundled.family(name).is_some())
     }
 
     #[cfg(windows)]
@@ -487,7 +497,7 @@ impl Catalogue {
     }
 }
 
-pub(crate) enum Source {
+pub enum Source {
     Bundled,
     System,
     Given(Arc<Catalogue>),
@@ -549,7 +559,7 @@ impl Fonts {
         true
     }
 
-    pub fn first_cached(&self, family: TypeFamily, weight: f32) -> Option<Option<u16>> {
+    pub(crate) fn first_cached(&self, family: TypeFamily, weight: f32) -> Option<Option<u16>> {
         let at = family.index();
         if self.chosen[at].is_none() {
             return Some(None);
@@ -606,7 +616,7 @@ impl Fonts {
         Some(idx)
     }
 
-    pub fn face_for_cached(&self, c: char, current: Option<u16>, first: Option<u16>) -> Option<Option<u16>> {
+    pub(crate) fn face_for_cached(&self, c: char, current: Option<u16>, first: Option<u16>) -> Option<Option<u16>> {
         if let Some(first) = first
             && self.faces[usize::from(first)].covers(c)
         {
@@ -623,7 +633,7 @@ impl Fonts {
         (0..self.bundled).find(|&i| self.faces[i].covers(c)).map(|i| Some(i as u16))
     }
 
-    pub fn face_for_cluster_cached(&self, cluster: &[char], current: Option<u16>, first: Option<u16>) -> Option<Option<u16>> {
+    pub(crate) fn face_for_cluster_cached(&self, cluster: &[char], current: Option<u16>, first: Option<u16>) -> Option<Option<u16>> {
         let all = |f: &Face| f.covers_cluster(cluster);
         if let Some(first) = first
             && all(&self.faces[usize::from(first)])
@@ -638,7 +648,7 @@ impl Fonts {
         (0..self.bundled).find(|&i| all(&self.faces[i])).map(|i| Some(i as u16))
     }
 
-    pub fn face_for(&mut self, c: char, current: Option<u16>, first: Option<u16>) -> Option<u16> {
+    pub(crate) fn face_for(&mut self, c: char, current: Option<u16>, first: Option<u16>) -> Option<u16> {
         if let Some(first) = first
             && self.faces[usize::from(first)].covers(c)
         {
@@ -657,7 +667,7 @@ impl Fonts {
         found
     }
 
-    pub fn face_for_cluster(&mut self, cluster: &[char], current: Option<u16>, first: Option<u16>) -> Option<u16> {
+    pub(crate) fn face_for_cluster(&mut self, cluster: &[char], current: Option<u16>, first: Option<u16>) -> Option<u16> {
         let all = |f: &Face| f.covers_cluster(cluster);
         if let Some(first) = first
             && all(&self.faces[usize::from(first)])

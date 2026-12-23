@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io};
+use std::{collections::BTreeMap, io};
 
 use viewer_gpu::line_lod;
 
@@ -8,8 +8,8 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-pub const WIDE_SMOOTHING_RADIUS: usize = 6;
-pub const MAX_CHUNK_VERTICES: usize = 65536;
+pub(crate) const WIDE_SMOOTHING_RADIUS: usize = 6;
+pub(crate) const MAX_CHUNK_VERTICES: usize = 65536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BorderClass {
@@ -42,7 +42,7 @@ impl BorderClass {
         }
     }
 
-    pub fn texture_name(self) -> &'static str {
+    pub(crate) fn texture_name(self) -> &'static str {
         match self {
             BorderClass::Province => "province",
             BorderClass::State => "state",
@@ -54,7 +54,7 @@ impl BorderClass {
     }
 }
 
-pub fn class_alpha(
+pub(crate) fn class_alpha(
     class: BorderClass,
     camera_height: f32,
     fades: [[f32; 2]; 2],
@@ -195,7 +195,7 @@ impl BorderMesh {
         guard.coarse_chunks = Vec::new();
     }
 
-    pub fn vertices_released(&self) -> bool {
+    pub(crate) fn vertices_released(&self) -> bool {
         self.chunk_count > 0 && self.with_vertices(|v| v.chunks.is_empty())
     }
 
@@ -284,11 +284,11 @@ impl BorderMeshes {
         self.hidden.release_vertices();
     }
 
-    pub fn vertices_released(&self) -> bool {
+    pub(crate) fn vertices_released(&self) -> bool {
         self.meshes.iter().any(BorderMesh::vertices_released) || self.hidden.vertices_released()
     }
 
-    pub fn reload_if_released(&self) -> io::Result<Option<BorderMeshes>> {
+    pub(crate) fn reload_if_released(&self) -> io::Result<Option<BorderMeshes>> {
         if !self.vertices_released() {
             return Ok(None);
         }
@@ -306,20 +306,19 @@ pub fn trace(
 ) -> io::Result<Trace> {
     map.validate()?;
     let components = BoundaryComponents::new(map);
-    let mut done =
-        vec![false; components.components.iter().copied().max().unwrap_or(0) as usize + 1];
+    let mut done = vec![false; components.regions.len() + 1];
     let mut polylines = Vec::new();
     let offsets = [[-1, 0], [0, -1], [1, 0], [0, 1]];
     let width = map.width as i32;
     let height = map.height as i32;
     let index = |x: i32, z: i32| ((height - 1 - z) * width + x) as usize;
     let inside = |x: i32, z: i32| x >= 0 && x < width && z >= 0 && z < height;
-    for z in 0..height {
-        for x in 0..width {
-            let component = components.components[index(x, z)];
-            if done[component as usize] {
-                continue;
-            }
+    for run in &components.runs {
+        let (component, z) = (run.component, run.z as i32);
+        if done[component as usize] {
+            continue;
+        }
+        for x in run.start as i32..run.end as i32 {
             let Some(start_direction) = [1, 2, 3, 0].into_iter().find(|&d| {
                 let [dx, dz] = offsets[d];
                 inside(x + dx, z + dz) && components.components[index(x + dx, z + dz)] != component
@@ -430,6 +429,7 @@ pub fn trace(
                     },
                 ));
             }
+            break;
         }
     }
     polylines.reverse();
@@ -449,7 +449,7 @@ pub fn trace(
     Ok(Trace {
         polylines,
         hidden,
-        one_pixel_provinces: one_pixel_provinces(map),
+        one_pixel_provinces: components.one_pixel_provinces(),
     })
 }
 
@@ -764,67 +764,79 @@ fn neighbour(strip: &[[f32; 2]], index: isize, closed: bool) -> [f32; 2] {
     extend(strip, index, false)
 }
 
-fn one_pixel_provinces(map: &ProvinceMap) -> Vec<u32> {
-    let mut counts: HashMap<u32, u32> = HashMap::new();
-    for &id in map.ids {
-        *counts.entry(id).or_insert(0) += 1;
-    }
-    let mut degenerate: Vec<u32> = counts
-        .into_iter()
-        .filter(|&(_, count)| count == 1)
-        .map(|(id, _)| id)
-        .collect();
-    degenerate.sort_unstable();
-    degenerate
+struct Run {
+    z: u32,
+    start: u32,
+    end: u32,
+    component: u32,
+}
+
+struct Region {
+    province: u32,
+    pixels: u64,
 }
 
 struct BoundaryComponents {
     components: Vec<u32>,
+    runs: Vec<Run>,
+    regions: Vec<Region>,
     width: usize,
     height: usize,
 }
 
 impl BoundaryComponents {
     fn new(map: &ProvinceMap) -> Self {
-        let width = map.width as usize;
-        let height = map.height as usize;
-        let mut components = vec![0; width * height];
-        let mut stack = Vec::new();
-        let mut label = 0;
-        for y in (0..height).rev() {
-            for x in 0..width {
-                let start = y * width + x;
-                if components[start] != 0 {
-                    continue;
+        let (width, height) = (map.width as usize, map.height as usize);
+        let province = |run: &Run| map.ids[(height - 1 - run.z as usize) * width + run.start as usize];
+        let mut runs: Vec<Run> = Vec::new();
+        let mut parents: Vec<u32> = Vec::new();
+        let mut below = 0..0;
+        for z in 0..height {
+            let first = runs.len();
+            let mut under = below.clone();
+            for (span, id) in map.row_runs(height - 1 - z) {
+                let at = runs.len() as u32;
+                parents.push(at);
+                while under.start < under.end && runs[under.start].end as usize <= span.start {
+                    under.start += 1;
                 }
-                label += 1;
-                components[start] = label;
-                stack.push(start);
-                while let Some(index) = stack.pop() {
-                    let x = index % width;
-                    let y = index / width;
-                    for next in [
-                        (x > 0).then(|| index - 1),
-                        (x + 1 < width).then(|| index + 1),
-                        (y > 0).then(|| index - width),
-                        (y + 1 < height).then(|| index + width),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        if components[next] == 0 && map.ids[next] == map.ids[start] {
-                            components[next] = label;
-                            stack.push(next);
-                        }
+                for other in under.clone() {
+                    if runs[other].start as usize >= span.end {
+                        break;
+                    }
+                    if province(&runs[other]) == id {
+                        join(&mut parents, at, other as u32);
                     }
                 }
+                runs.push(Run { z: z as u32, start: span.start as u32, end: span.end as u32, component: 0 });
             }
+            below = first..runs.len();
         }
-        Self {
-            components,
-            width,
-            height,
+        let mut components = vec![0; width * height];
+        let mut regions: Vec<Region> = Vec::new();
+        for at in 0..runs.len() {
+            let root = root_of(&mut parents, at as u32) as usize;
+            let (z, start, end) = (runs[at].z as usize, runs[at].start as usize, runs[at].end as usize);
+            if root == at {
+                regions.push(Region { province: province(&runs[at]), pixels: 0 });
+                runs[at].component = regions.len() as u32;
+            } else {
+                runs[at].component = runs[root].component;
+            }
+            let component = runs[at].component;
+            regions[component as usize - 1].pixels += (end - start) as u64;
+            let line = (height - 1 - z) * width;
+            components[line + start..line + end].fill(component);
         }
+        Self { components, runs, regions, width, height }
+    }
+
+    fn one_pixel_provinces(&self) -> Vec<u32> {
+        let mut pixels: BTreeMap<u32, u64> = BTreeMap::new();
+        for region in &self.regions {
+            *pixels.entry(region.province).or_default() += region.pixels;
+        }
+        pixels.into_iter().filter(|&(_, count)| count == 1).map(|(id, _)| id).collect()
     }
 
     fn is_junction(&self, corner: [u32; 2]) -> bool {
@@ -848,4 +860,17 @@ impl BoundaryComponents {
         }
         distinct > 2
     }
+}
+
+fn root_of(parents: &mut [u32], mut at: u32) -> u32 {
+    while parents[at as usize] != at {
+        parents[at as usize] = parents[parents[at as usize] as usize];
+        at = parents[at as usize];
+    }
+    at
+}
+
+fn join(parents: &mut [u32], a: u32, b: u32) {
+    let (a, b) = (root_of(parents, a), root_of(parents, b));
+    parents[a.max(b) as usize] = a.min(b);
 }

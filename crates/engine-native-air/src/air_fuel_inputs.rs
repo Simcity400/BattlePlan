@@ -274,7 +274,7 @@ impl<'a, M: Memory> Reader<'a, M> {
         let _ = self.wing_observation(pool, wing, false);
     }
 
-    pub fn wing_with_planes(
+    pub(crate) fn wing_with_planes(
         &mut self,
         pool: &mut PoolRead,
         wing: usize,

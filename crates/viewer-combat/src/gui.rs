@@ -42,7 +42,7 @@ pub struct Windows {
     settled: bool,
 }
 
-pub(crate) struct Retained {
+pub struct Retained {
     name: String,
     pub(crate) instance: Instance,
     entries: BTreeMap<String, Retained>,
@@ -89,12 +89,12 @@ impl Row<'_> {
     }
 }
 
-pub(crate) struct Group<'a> {
+pub struct Group<'a> {
     pub(crate) path: String,
     pub(crate) rows: Vec<Row<'a>>,
 }
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     pub(crate) layout: Layout,
     pub(crate) items: Vec<Vec<Part>>,
     pub(crate) hovers: Vec<Hover>,

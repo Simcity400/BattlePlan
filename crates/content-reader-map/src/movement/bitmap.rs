@@ -1,19 +1,19 @@
 
-use std::io;
+use std::{borrow::Cow, io};
 
 use content_reader_parser::fields::invalid;
 
-pub(crate) struct NativeBitmap {
+pub(crate) struct NativeBitmap<'a> {
     pub width: usize,
     pub height: usize,
     pub bits: u16,
-    components: usize,
+    pub components: usize,
     pitch: usize,
-    bytes: Vec<u8>,
+    bytes: Cow<'a, [u8]>,
 }
 
-impl NativeBitmap {
-    pub(crate) fn decode(data: &[u8]) -> io::Result<Self> {
+impl<'a> NativeBitmap<'a> {
+    pub(crate) fn decode(data: &'a [u8]) -> io::Result<Self> {
         let head = data
             .get(..54)
             .ok_or_else(|| invalid("BMP is shorter than the native 54-byte header"))?;
@@ -51,13 +51,12 @@ impl NativeBitmap {
             (row + 3) & !3
         };
         let advance = if pitch < 1 { padded } else { pitch };
-        let allocation = pitch * i64::from(height) + 7;
-        let written = advance * i64::from(height - 1) + padded;
-        if allocation > i64::from(i32::MAX) || allocation < written {
-            return Err(invalid(format!(
-                "a {width}x{height} {bits}-bit BMP exceeds the native row storage"
-            )));
-        }
+        let stored = || {
+            let allocation = pitch.checked_mul(i64::from(height))?.checked_add(7)?;
+            let written = advance.checked_mul(i64::from(height - 1))?.checked_add(padded)?;
+            (allocation <= i64::from(i32::MAX) && allocation >= written).then_some(written)
+        };
+        let written = stored().ok_or_else(|| invalid(format!("a {width}x{height} {bits}-bit BMP exceeds the native row storage")))?;
         let start = if bits == 24 {
             54
         } else {
@@ -66,6 +65,16 @@ impl NativeBitmap {
         let (advance, padded, height) = (advance as usize, padded as usize, height as usize);
         if start + padded * height > data.len() {
             return Err(invalid("BMP is short of its native pixel rows"));
+        }
+        if bits == 24 || padded == advance {
+            return Ok(Self {
+                width: width as usize,
+                height,
+                bits,
+                components: components as usize,
+                pitch: padded,
+                bytes: Cow::Borrowed(&data[start..start + padded * height]),
+            });
         }
         let mut bytes = vec![0; written as usize];
         if padded > 0 {
@@ -81,8 +90,12 @@ impl NativeBitmap {
             bits,
             components: components as usize,
             pitch: advance,
-            bytes,
+            bytes: Cow::Owned(bytes),
         })
+    }
+
+    pub(crate) fn stores_rows(&self) -> bool {
+        self.pitch != 0
     }
 
     pub(crate) fn require_rgb(&self) -> io::Result<()> {
@@ -96,25 +109,15 @@ impl NativeBitmap {
         }
     }
 
-    fn at(&self, x: usize, y: usize, length: usize) -> io::Result<&[u8]> {
-        let at = y * self.pitch + x * self.components;
+    pub(crate) fn byte(&self, x: usize, y: usize) -> io::Result<u8> {
         self.bytes
-            .get(at..at + length)
+            .get(y * self.pitch + x * self.components)
+            .copied()
             .ok_or_else(|| invalid("pixel reads outside the native bitmap storage"))
     }
 
-    pub(super) fn byte(&self, x: usize, y: usize) -> io::Result<u8> {
-        Ok(self.at(x, y, 1)?[0])
-    }
-
-    pub(crate) fn rgb(&self, x: usize, y: usize) -> io::Result<[u8; 3]> {
-        let [b, g, r] = self.at(x, y, 3)?.try_into().unwrap();
-        Ok([r, g, b])
-    }
-
-    pub(crate) fn rgb_row(&self, y: usize) -> impl Iterator<Item = [u8; 3]> + '_ {
+    pub(crate) fn row(&self, y: usize) -> &[u8] {
         let start = y * self.pitch;
-        let end = start + (self.width - 1) * self.components + 3;
-        self.bytes[start..end].windows(3).step_by(self.components).map(|pixel| [pixel[2], pixel[1], pixel[0]])
+        &self.bytes[start..start + (self.width - 1) * self.components + 3]
     }
 }

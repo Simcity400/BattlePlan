@@ -655,7 +655,7 @@ pub fn list_box_rows(
     list_box_rows_as(element, smooth, rows, current, resources, bindings)
 }
 
-pub fn list_box_rows_as(
+pub(crate) fn list_box_rows_as(
     element: &Element,
     smooth: bool,
     rows: &[[i32; 2]],

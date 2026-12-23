@@ -11,17 +11,17 @@ use crate::menu::build::{self, Height};
 use crate::menu::{Kind as Mark, Menu};
 
 pub const FIND: &str = "Find An Action Or Key";
-pub const NO_MATCH: &str = "No Matching Actions";
-pub const RESET_ALL: &str = "Reset All";
-pub const PRESS_KEYS: &str = "Press Keys";
+pub(crate) const NO_MATCH: &str = "No Matching Actions";
+pub(crate) const RESET_ALL: &str = "Reset All";
+pub(crate) const PRESS_KEYS: &str = "Press Keys";
 pub const NONE: &str = "None";
 pub const NOT_READ: &str = "Not Read";
 pub const OR: &str = "or";
 pub const CANCEL: &str = "Cancel";
-pub const MOVE_KEY: &str = "Move Key";
-pub const RESET_TO_DEFAULT: &str = "Reset To Default";
-pub const RESET_TO_GAME_DEFAULT: &str = "Reset To Game Default";
-pub const ADD_KEY: &str = "Add A Key";
+pub(crate) const MOVE_KEY: &str = "Move Key";
+pub(crate) const RESET_TO_DEFAULT: &str = "Reset To Default";
+pub(crate) const RESET_TO_GAME_DEFAULT: &str = "Reset To Game Default";
+pub(crate) const ADD_KEY: &str = "Add A Key";
 
 pub fn count(shown: usize) -> String {
     widget_core::format::counted(shown, "Action", "Actions")
@@ -31,7 +31,7 @@ pub fn changed_count(count: usize) -> String {
     format!("{count} Changed")
 }
 
-pub fn reset_all_title(count: usize) -> String {
+pub(crate) fn reset_all_title(count: usize) -> String {
     if count == 1 { "Reset 1 changed key?".to_owned() } else { format!("Reset all {count} changed keys?") }
 }
 
@@ -39,18 +39,18 @@ pub fn path(action: Action) -> String {
     format!("{} › {}", action.section().label(), action.label())
 }
 
-pub fn change_name(action: Action, chord: Option<Chord>) -> String {
+pub(crate) fn change_name(action: Action, chord: Option<Chord>) -> String {
     match chord {
         Some(chord) => format!("Change {}, {chord}", action.label()),
         None => format!("Change {}, {NONE}", action.label()),
     }
 }
 
-pub fn outside_tip(winner: Action, other: Action) -> String {
+pub(crate) fn outside_tip(winner: Action, other: Action) -> String {
     format!("Also {}. {} Wins.", other.label(), winner.label())
 }
 
-pub fn reset_tip(action: Action, default: &Bound) -> String {
+pub(crate) fn reset_tip(action: Action, default: &Bound) -> String {
     let lead = if action.from_game() { RESET_TO_GAME_DEFAULT } else { RESET_TO_DEFAULT };
     match default.chords() {
         [] => lead.to_owned(),

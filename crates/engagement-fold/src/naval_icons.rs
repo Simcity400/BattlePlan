@@ -7,7 +7,7 @@ use replay_data::{rows::NavalCombatDetailsRow, rows::NavalCombatShipRow, rows::t
 use replay_frame::frame::Tables;
 use std::{collections::BTreeMap, io};
 
-const CENSUS_FIELDS: u64 = replay_data::rows::mask::<NavalCombatShipRow>(&[
+pub const CENSUS_FIELDS: u64 = replay_data::rows::mask::<NavalCombatShipRow>(&[
     "ship",
     "member_source",
     "group_index",
@@ -16,7 +16,7 @@ const CENSUS_FIELDS: u64 = replay_data::rows::mask::<NavalCombatShipRow>(&[
     "formation_flags",
 ]);
 
-pub fn naval_icon_hour<F: Tables + ?Sized>(
+pub(crate) fn naval_icon_hour<F: Tables + ?Sized>(
     frame: &F,
     flag: &dyn Fn(u64) -> Engaged,
 ) -> io::Result<IconHour> {

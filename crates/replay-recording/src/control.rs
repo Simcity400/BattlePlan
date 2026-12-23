@@ -3,8 +3,8 @@ use std::io;
 
 use crate::command_packet::Layout;
 
-pub const PLAYER_COMMANDS: u8 = 10;
-pub const EARLIER_PLAYER_COMMANDS: u8 = 9;
+pub(crate) const PLAYER_COMMANDS: u8 = 10;
+pub(crate) const EARLIER_PLAYER_COMMANDS: u8 = 9;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlRecord {

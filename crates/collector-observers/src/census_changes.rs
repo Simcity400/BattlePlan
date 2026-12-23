@@ -75,9 +75,6 @@ impl Changes for WatchRegistry {
 }
 
 pub fn forwarded(site: Site) -> Option<Notification<'static>> {
-    if !cfg!(feature = "census_changes") {
-        return None;
-    }
     FORWARDED[site as usize].fetch_add(1, Ordering::Relaxed);
     Some(CENSUS.notify(0))
 }
@@ -89,8 +86,7 @@ pub fn forwarder(family: Forwarder, enabled: bool) {
 
 fn observe() {
     CENSUS.set_enabled(
-        cfg!(feature = "census_changes")
-            && ENABLED.iter().all(|enabled| enabled.load(Ordering::SeqCst)),
+        ENABLED.iter().all(|enabled| enabled.load(Ordering::SeqCst)),
     );
 }
 
@@ -132,8 +128,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "census_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|site| crate::located(base, site.rva).is_ok())
         {
@@ -214,7 +209,6 @@ callback!(set_operative_reference, 7);
 mod tests {
     use super::*;
 
-    #[cfg(feature = "census_changes")]
     #[test]
     fn every_forwarder_enables_and_each_writer_moves_the_token() {
         ENABLED[0].store(true, Ordering::SeqCst);

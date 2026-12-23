@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 pub const FILL: f32 = 0.9;
 pub const HALF: f32 = 0.5;
-pub const FINAL_SCALE: f32 = 0.8;
+pub(crate) const FINAL_SCALE: f32 = 0.8;
 pub const NUDGE: f32 = 3.0;
-pub const AXIS_BIAS: f32 = 1.2;
-pub const FONT_SIZE_CONV: f32 = 20.0;
-pub const FADE_START: f32 = 0.7;
-pub const MAX_SPACES: usize = 19;
-pub const RUN_NEAR_BIAS: f32 = 1.4;
+pub(crate) const AXIS_BIAS: f32 = 1.2;
+pub(crate) const FONT_SIZE_CONV: f32 = 20.0;
+pub(crate) const FADE_START: f32 = 0.7;
+pub(crate) const MAX_SPACES: usize = 19;
+pub(crate) const RUN_NEAR_BIAS: f32 = 1.4;
 
 const TANGENT_STEP: f32 = 0.01;
 const MIN_PIXEL: f32 = i64::MIN as f32;
@@ -33,36 +33,13 @@ pub fn scan_province_bounds(map: &ProvinceMap<'_>) -> HashMap<u32, ProvinceBound
     }
     let max_id = map.ids.iter().copied().max().unwrap_or(0) as usize;
     let mut flat: Vec<Option<ProvinceBounds>> = vec![None; max_id + 1];
-    let width = map.width as usize;
     for y in 0..map.height {
-        let row = &map.ids[y as usize * width..(y as usize + 1) * width];
-        for (x_idx, &id) in row.iter().enumerate() {
-            let x = x_idx as u32;
-            let slot = &mut flat[id as usize];
-            match slot {
-                Some(b) => {
-                    if x < b.min_x {
-                        b.min_x = x;
-                    }
-                    if x > b.max_x {
-                        b.max_x = x;
-                    }
-                    if y < b.min_y {
-                        b.min_y = y;
-                    }
-                    if y > b.max_y {
-                        b.max_y = y;
-                    }
-                }
-                None => {
-                    *slot = Some(ProvinceBounds {
-                        min_x: x,
-                        min_y: y,
-                        max_x: x,
-                        max_y: y,
-                    });
-                }
-            }
+        for (span, id) in map.row_runs(y as usize) {
+            let (first, last) = (span.start as u32, span.end as u32 - 1);
+            let b = flat[id as usize].get_or_insert(ProvinceBounds { min_x: first, min_y: y, max_x: last, max_y: y });
+            b.min_x = b.min_x.min(first);
+            b.max_x = b.max_x.max(last);
+            b.max_y = y;
         }
     }
     let mut bounds = HashMap::with_capacity(flat.iter().filter(|entry| entry.is_some()).count());
@@ -101,7 +78,7 @@ pub struct PlacedName {
     pub spaces_inserted: usize,
 }
 
-pub fn label_alpha(layer_alpha: f32) -> f32 {
+pub(crate) fn label_alpha(layer_alpha: f32) -> f32 {
     let max_d2 = f32::MAX;
     let span = max_d2 - max_d2 * FADE_START * FADE_START;
     ((max_d2 / span) * layer_alpha).clamp(0.0, 1.0)
@@ -117,7 +94,7 @@ pub struct ProvinceMoments {
     pub syy: u64,
 }
 
-pub fn scan_province_moments(map: &ProvinceMap<'_>) -> Vec<ProvinceMoments> {
+pub(crate) fn scan_province_moments(map: &ProvinceMap<'_>) -> Vec<ProvinceMoments> {
     if !map.is_well_formed() || map.width > 65_536 || map.height > 65_536 {
         return Vec::new();
     }
@@ -126,27 +103,26 @@ pub fn scan_province_moments(map: &ProvinceMap<'_>) -> Vec<ProvinceMoments> {
         return Vec::new();
     }
     let mut moments = vec![ProvinceMoments::default(); max_id + 1];
-    let width = map.width as usize;
-    let height = map.height;
-    for y in 0..height {
-        let y_coord = u64::from(height - 1 - y);
-        let yy = y_coord * y_coord;
-        let row = &map.ids[y as usize * width..(y as usize + 1) * width];
-        for (x_idx, &id) in row.iter().enumerate() {
+    let sum_below = |x: u64| x * x.saturating_sub(1) / 2;
+    let squares_below = |x: u64| x * x.saturating_sub(1) * (2 * x).saturating_sub(1) / 6;
+    for y in 0..map.height {
+        let y_coord = u64::from(map.height - 1 - y);
+        for (span, id) in map.row_runs(y as usize) {
+            let (start, end) = (span.start as u64, span.end as u64);
+            let (n, sx) = (end - start, sum_below(end) - sum_below(start));
             let m = &mut moments[id as usize];
-            let x = x_idx as u64;
-            m.n += 1;
-            m.sx += x;
-            m.sy += y_coord;
-            m.sxy += x * y_coord;
-            m.sxx += x * x;
-            m.syy += yy;
+            m.n += n as u32;
+            m.sx += sx;
+            m.sy += n * y_coord;
+            m.sxy += sx * y_coord;
+            m.sxx += squares_below(end) - squares_below(start);
+            m.syy += n * y_coord * y_coord;
         }
     }
     moments
 }
 
-pub fn id_bitset(ids: impl Iterator<Item = u32>) -> Option<Vec<u64>> {
+pub(crate) fn id_bitset(ids: impl Iterator<Item = u32>) -> Option<Vec<u64>> {
     let mut max_id = 0u32;
     let mut collected = Vec::new();
     for id in ids {
@@ -199,7 +175,7 @@ pub fn place_name(input: &NameInput<'_>, metrics: &dyn GlyphMetrics) -> Option<P
     place_name_with_moments(input, metrics, None, None)
 }
 
-pub fn place_name_with_moments(
+pub(crate) fn place_name_with_moments(
     input: &NameInput<'_>,
     metrics: &dyn GlyphMetrics,
     moments: Option<&[ProvinceMoments]>,

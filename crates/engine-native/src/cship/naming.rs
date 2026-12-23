@@ -11,13 +11,13 @@ pub struct NamingOperands {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct ShipNamesAndCrew {
+pub(crate) struct ShipNamesAndCrew {
     pub name: Option<cname_group_member::Span>,
     pub naming: Option<NamingOperands>,
     pub crew: Option<[i32; 2]>,
 }
 
-pub struct EquipmentMemo {
+pub(crate) struct EquipmentMemo {
     entries: [(usize, u64); 256],
 }
 
@@ -119,7 +119,7 @@ fn naming_from_member(
     clippy::too_many_arguments,
     reason = "Decodes one pre-fetched ship naming member header with per-walk equipment memo."
 )]
-pub fn decode_batched_names_and_crew(
+pub(crate) fn decode_batched_names_and_crew(
     memory: &impl Memory,
     base: usize,
     member_ptr: usize,
@@ -218,7 +218,7 @@ pub fn naming(
     clippy::too_many_arguments,
     reason = "Combines ship cached name, naming operands, and crew reads into one scatter and member fetch."
 )]
-pub fn capture_names_and_crew(
+pub(crate) fn capture_names_and_crew(
     memory: &impl Memory,
     base: usize,
     pointer: usize,

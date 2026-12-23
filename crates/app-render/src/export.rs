@@ -40,8 +40,8 @@ mod map;
 pub use map::FOLLOW_MARGIN;
 mod stamp;
 
-pub use previews::{Preview, PreviewDone, PreviewTask, PreviewWorker, Previews};
-pub use map::{MAP, MAP_STALLED, QUIET_TURNS};
+pub use previews::{Preview, PreviewTask, PreviewWorker, Previews};
+pub use map::MAP;
 
 pub use app_base::export_meta::{CANCELLED, CROP_MAP_ONLY, NO_AUDIO_SOURCE, NO_MAP_AUDIO, grid, refused};
 pub const STUCK: &str = "The export page kept waiting with nothing left to ask";
@@ -50,7 +50,7 @@ pub const EMPTY: &str = "The export holds no frame";
 pub const OTHER_FRAME: &str = "The readback belongs to another frame";
 pub const UNSETTLED: &str = "The frame was drawn before it was ready";
 
-pub const IDLE_TURNS: u32 = 8;
+pub(crate) const IDLE_TURNS: u32 = 8;
 const POLL: Duration = Duration::from_millis(50);
 const TRACK: TrackId = TrackId(1);
 
@@ -91,7 +91,7 @@ pub enum Media {
 
 pub use video_export::loops::Encoding as LoopEncoding;
 
-pub fn loop_encoding(config: &app_state::export::ExportConfig, plan: Option<video_export::size_plan::LoopPlan>) -> LoopEncoding {
+pub(crate) fn loop_encoding(config: &app_state::export::ExportConfig, plan: Option<video_export::size_plan::LoopPlan>) -> LoopEncoding {
     let quality = export_quality(config.quality);
     match config.output {
         app_state::export::Output::Loop(app_state::export::LoopFormat::Webp) => LoopEncoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: plan.and_then(|plan| plan.frame_bytes).map(|bytes| bytes as usize) },
@@ -103,7 +103,7 @@ fn export_quality(quality: app_state::export::Quality) -> video_export::Quality 
     app_base::export_plan::quality(quality)
 }
 
-pub fn loop_schedule(config: &app_state::export::ExportConfig) -> ScheduleRequest {
+pub(crate) fn loop_schedule(config: &app_state::export::ExportConfig) -> ScheduleRequest {
     let ways = if config.seam == app_state::export::Seam::PingPong { 2.0 } else { 1.0 };
     ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.loop_fps, hours_per_second: config.hours_per_second * ways, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds }
 }
@@ -1505,11 +1505,11 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     }
 }
 
-pub fn gif_over(limit_mb: f64, size: [u32; 2]) -> String {
+pub(crate) fn gif_over(limit_mb: f64, size: [u32; 2]) -> String {
     format!("This loop is over {} as a GIF at {} × {}", app_state::export::megabytes_label(limit_mb), size[0], size[1])
 }
 
-pub fn webp_over(limit_mb: f64, size: [u32; 2]) -> String {
+pub(crate) fn webp_over(limit_mb: f64, size: [u32; 2]) -> String {
     format!("This loop is over {} as a WebP at {} × {}", app_state::export::megabytes_label(limit_mb), size[0], size[1])
 }
 

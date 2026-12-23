@@ -25,12 +25,12 @@ pub const READS: [views::Read; 7] = [
 ];
 
 
-pub const LAW_ADOPTED: &str = "Law adopted";
-pub const ADVISOR_APPOINTED: &str = "Advisor appointed";
-pub const FOCUS_COMPLETED: &str = "Focus completed";
-pub const FACTION_FOUNDED: &str = "Faction founded";
-pub const FACTION_JOINED: &str = "Joined faction";
-pub const FACTION_LEFT: &str = "Left faction";
+pub(crate) const LAW_ADOPTED: &str = "Law adopted";
+pub(crate) const ADVISOR_APPOINTED: &str = "Advisor appointed";
+pub(crate) const FOCUS_COMPLETED: &str = "Focus completed";
+pub(crate) const FACTION_FOUNDED: &str = "Faction founded";
+pub(crate) const FACTION_JOINED: &str = "Joined faction";
+pub(crate) const FACTION_LEFT: &str = "Left faction";
 
 const RESTEPPED: &str = "A stability marker's source changed for the chosen country, so the chart is projected again";
 const UNREASONED: &str = "The recording gives no reason.";

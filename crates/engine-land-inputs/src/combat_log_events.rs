@@ -46,15 +46,15 @@ pub const OBSERVER_FLAGS: usize = 0x2e8;
 pub const OBSERVER_GROUPS: usize = 8;
 pub const ACTIVITY_SIZE: usize = 0x88;
 pub const ACTIVITY_GROUP: usize = 8;
-pub const ACTIVITY_TEMPLATES: usize = 0x10;
+pub(crate) const ACTIVITY_TEMPLATES: usize = 0x10;
 pub const ACTIVITY_DAMAGE_ENTRIES: usize = 0x28;
 pub const ACTIVITY_EQUIPMENT_POOL: usize = 0x40;
-pub const ACTIVITY_DEALER: usize = 0x80;
-pub const ACTIVITY_TAKER: usize = 0x84;
-pub const DAMAGE_FROM: usize = 8;
-pub const DAMAGE_RECEIVER: usize = 12;
+pub(crate) const ACTIVITY_DEALER: usize = 0x80;
+pub(crate) const ACTIVITY_TAKER: usize = 0x84;
+pub(crate) const DAMAGE_FROM: usize = 8;
+pub(crate) const DAMAGE_RECEIVER: usize = 12;
 pub const DAMAGE_TO: usize = 16;
-pub const DAMAGE_VALUE: usize = 24;
+pub(crate) const DAMAGE_VALUE: usize = 24;
 pub const ACTIVITY_VTABLE_RVA: Rva = Rva(0x029d_a080);
 pub const DAMAGE_VTABLE_RVA: Rva = Rva(0x029d_a030);
 
@@ -449,7 +449,7 @@ pub fn battle(
     }
     Ok(())
 }
-pub fn side_data(
+pub(crate) fn side_data(
     memory: &impl Memory,
     base: usize,
     bytes: &[u8],

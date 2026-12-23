@@ -217,7 +217,7 @@ pub fn visit_tooltip_keys(
     Ok(())
 }
 
-pub fn count_tooltip_keys(memory: &impl engine_native_memory::Memory, pointer: usize) -> Result<TooltipRead, &'static str> {
+pub(crate) fn count_tooltip_keys(memory: &impl engine_native_memory::Memory, pointer: usize) -> Result<TooltipRead, &'static str> {
     copy_tooltip_keys_buffer(memory, pointer, engine_native_memory::walk::Buffer::Count)
 }
 

@@ -66,9 +66,9 @@ impl Event for FilesEvent {
 pub fn label(from: &std::path::Path) -> String {
     from.file_stem().map(|stem| stem.to_string_lossy().trim().to_owned()).filter(|stem| !stem.is_empty()).unwrap_or_else(|| "Image".to_owned())
 }
-pub const WAIT_FOR_FILE: &str = "Another file is still being read or written. Wait for it, or cancel it.";
+pub(crate) const WAIT_FOR_FILE: &str = "Another file is still being read or written. Wait for it, or cancel it.";
 
-pub fn job_name(job: &Job) -> &'static str {
+pub(crate) fn job_name(job: &Job) -> &'static str {
     match job {
         Job::ImportTheme { .. } => "theme import",
         Job::ExportTheme { .. } => "theme export",
@@ -76,7 +76,7 @@ pub fn job_name(job: &Job) -> &'static str {
     }
 }
 
-pub fn not_chosen(label: &str, backdrop: bool) -> String {
+pub(crate) fn not_chosen(label: &str, backdrop: bool) -> String {
     if backdrop {
         format!("“{label}” was added to your backdrop images but not used, because the backdrop changed or the theme closed while it was copied. Choose it under Backdrop to use it.")
     } else {
@@ -84,7 +84,7 @@ pub fn not_chosen(label: &str, backdrop: bool) -> String {
     }
 }
 
-pub fn not_opened(theme: &str) -> String {
+pub(crate) fn not_opened(theme: &str) -> String {
     format!("The theme “{theme}” was imported but not opened, because another theme is being edited. Finish or cancel that one, then import “{theme}” again.")
 }
 
@@ -105,6 +105,10 @@ impl Default for FileJobs {
 impl FileJobs {
     pub fn state(&self) -> &Files {
         &self.state
+    }
+
+    pub fn saving(&self) -> bool {
+        matches!(&self.state, Files::Busy { job: Job::ExportTheme { .. } | Job::StoreImage { .. }, .. })
     }
 
     pub fn job(&self) -> Option<&Job> {

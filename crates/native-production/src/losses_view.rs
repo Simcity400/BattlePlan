@@ -26,7 +26,7 @@ pub const SPLIT_BY: OptionSpec = OptionSpec {
     label: "Split By",
     kind: OptionKind::Choice { choices: &[("branch", "Equipment"), ("cause", "Cause")], default: "branch" },
 };
-pub const LAND_SOURCE: OptionSpec = OptionSpec {
+pub(crate) const LAND_SOURCE: OptionSpec = OptionSpec {
     name: "land-source",
     label: "Land Losses",
     kind: OptionKind::Choice { choices: &[("destruction", "Every Destruction"), ("combat-log", "Game's Combat Log")], default: "destruction" }
@@ -41,10 +41,10 @@ const EQUIPMENT: Look = Look::country("Equipment Losses", "Lost", CHOOSE, NONE).
 const AIR: Look = Look::country("Air Equipment Losses", "Lost", CHOOSE, NONE).unit("IC").nothing("No Air Equipment Losses");
 const NAVAL: Look = Look::country("Naval Equipment Losses", "Lost", CHOOSE, NONE).unit("Dockyard IC").nothing("No Naval Equipment Losses");
 
-pub const FORMED_WITHOUT_IC: &str = "This recording's equipment losses were written without their production cost";
+pub(crate) const FORMED_WITHOUT_IC: &str = "This recording's equipment losses were written without their production cost";
 const UNKNOWN_BRANCH: &str = "Some losses have no recorded production category and cannot be assigned to a branch.";
 pub const UNITS: &str = "Units";
-pub const AVERAGE_COST: &str = "Average Production Cost";
+pub(crate) const AVERAGE_COST: &str = "Average Production Cost";
 const CONVOY: &str = "Convoy";
 
 fn text(t: &Table, row: usize, column: Option<usize>) -> Option<String> {

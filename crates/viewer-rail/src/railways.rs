@@ -31,8 +31,8 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-pub const RAIL_WIDTH: f32 = 1.0;
-pub const RAILROAD_TEXTURE: &str = "gfx/models/supply/railroad.dds";
+pub(crate) const RAIL_WIDTH: f32 = 1.0;
+pub(crate) const RAILROAD_TEXTURE: &str = "gfx/models/supply/railroad.dds";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RailFade {
@@ -41,7 +41,7 @@ pub struct RailFade {
 }
 
 impl RailFade {
-    pub const TRAINS_VISIBLE: f32 = 0.001;
+    pub(crate) const TRAINS_VISIBLE: f32 = 0.001;
 
     pub fn update(&mut self, camera: &Camera, time: f32) -> f32 {
         let above = camera.height >= camera.defines.railway_cutoff;
@@ -61,6 +61,10 @@ impl RailFade {
         }
         self.last = Some(time);
         self.alpha
+    }
+
+    pub fn hold(&mut self, time: f32) {
+        *self = Self { alpha: 0.0, last: Some(time) };
     }
 
     pub fn trains_visible(&self) -> bool {
@@ -255,7 +259,7 @@ struct ProvinceRun {
     samples: usize,
 }
 
-pub struct RailBase {
+pub(crate) struct RailBase {
     owner: Arc<()>,
     network: Arc<RailNetwork>,
     runs: Vec<ProvinceRun>,
@@ -1008,7 +1012,7 @@ impl RailGeometry {
         }
     }
 
-    pub fn train_route(
+    pub(crate) fn train_route(
         &self,
         path: &[u32],
         network: &RailNetwork,
@@ -1372,7 +1376,7 @@ impl Bridges {
 }
 
 
-pub fn strip_indices(runs: &[Range<u32>]) -> Vec<u32> {
+pub(crate) fn strip_indices(runs: &[Range<u32>]) -> Vec<u32> {
     let mut indices =
         Vec::with_capacity(runs.iter().map(|run| run.len() + 1).sum::<usize>());
     for run in runs {

@@ -28,7 +28,7 @@ pub const TARGETS: [Rva; 2] = [
     cnaval_combat_results::MERGE_RVA,
 ];
 
-pub const CONSTRUCTOR: Site = Site {
+pub(crate) const CONSTRUCTOR: Site = Site {
     name: "naval_combat_constructor",
     rva: Rva(0x0165_e980),
     span: 16,

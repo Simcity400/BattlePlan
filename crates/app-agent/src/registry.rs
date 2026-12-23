@@ -260,7 +260,7 @@ impl Command {
         }
     }
 
-    pub fn needs_one_of(&self) -> &'static [&'static str] {
+    pub(crate) fn needs_one_of(&self) -> &'static [&'static str] {
         match self.name {
             "app drag" => &["to", "by"],
             "app wait" => &["shown", "gone", "pictured", "seconds"],
@@ -287,7 +287,7 @@ impl Command {
         all
     }
 
-    pub fn effect_line(&self) -> String {
+    pub(crate) fn effect_line(&self) -> String {
         if self.unstable() {
             return match self.effect {
                 Effect::Records => "Effect: records the game standalone into --out (developer tool, unstable). Refused while the tray app is recording.".into(),
@@ -310,7 +310,7 @@ pub const GLOBAL: [Arg; 6] = [
     Arg::switch("help", "help for the command; with --json, its schema entry"),
     Arg::switch("json", "with --help, print the command's schema entry"),
     Arg::switch("pretty", "indent the JSON reply"),
-    Arg::flag("data", Kind::Path, "the BattlePlan data folder treated as the user's (default the user's own); read, never written"),
+    Arg::flag("data", Kind::Path, "the BattlePlan data folder treated as the user's (default the user's own); read, and never written but for its caches"),
     Arg::switch("progress", "write JSON progress lines to stderr for long commands"),
     Arg::flag("schema-version", Kind::Int, "the schema version the caller expects; another is refused by name"),
 ];
@@ -534,7 +534,7 @@ pub fn defs() -> Value {
     })
 }
 
-pub const COMMON_ERRORS: [(&str, Class, &str); 7] = [
+pub(crate) const COMMON_ERRORS: [(&str, Class, &str); 7] = [
     ("args.missing", Class::Usage, "a needed argument is missing"),
     ("args.unknown", Class::Usage, "the command has no such argument"),
     ("args.invalid", Class::Usage, "an argument has a value it can't take, or two arguments conflict"),
@@ -655,7 +655,7 @@ fn dev(name: &'static str, summary: &'static str, notes: &'static str, example: 
 
 const UNSTABLE: &str = "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.";
 
-pub const WIDGET_STATES: &[&str] = &["default", "compact", "hover", "expanded", "playing"];
+pub(crate) const WIDGET_STATES: &[&str] = &["default", "compact", "hover", "expanded", "playing"];
 
 fn widgets() -> Command {
     Command {

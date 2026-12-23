@@ -13,21 +13,21 @@ use widget_data::{Art, Fixed, Format, Reason, TextValue, Value};
 use crate::organisations::{OrgColumns, known_text, lookup_organisation, spell_token, stirred};
 
 pub const DESIGN_NAME: ColumnSpec = ColumnSpec::new(NAME.key, CellKind::Text, "The design's name at the hour, from the recording's own design definitions and localisation, or not recorded naming why");
-pub const DESIGN_ART: ColumnSpec = ColumnSpec::new(ART.key, CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools; a named placeholder when no picture matches");
+pub(crate) const DESIGN_ART: ColumnSpec = ColumnSpec::new(ART.key, CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools; a named placeholder when no picture matches");
 pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Text, "The design's underlying equipment type name from LexicalTokens and recorded localisation").label("Equipment");
 pub const FAMILY: ColumnSpec = ColumnSpec::new("family", CellKind::Text, "The equipment type the design's model belongs to (its archetype in the recorded equipment definitions), named by the recorded localisation; the model's own name when it has no archetype").label("Equipment Type");
 pub const CURRENT: &str = "Current";
 pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "Whether the design is Current or Obsolete at this hour (VariantDefinitions.obsolete)").label("State");
-pub const CUSTOMISABLE: ColumnSpec = ColumnSpec::new("customisable", CellKind::Value, "One when the game lets the design be customised: the recording holds module (VariantModules) or upgrade (VariantUpgrades) rows for it; zero when it holds neither").label("Customisable");
+pub(crate) const CUSTOMISABLE: ColumnSpec = ColumnSpec::new("customisable", CellKind::Value, "One when the game lets the design be customised: the recording holds module (VariantModules) or upgrade (VariantUpgrades) rows for it; zero when it holds neither").label("Customisable");
 pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "The design's production cost in IC with its design company's bonuses, as the game caches it (VariantStats build cost)").label("Cost").unit("IC").decimals(2);
 pub const RELIABILITY: ColumnSpec = ColumnSpec::new("reliability", CellKind::Value, "The design's reliability as the game caches it (VariantStats reliability), a fraction").label("Reliability");
 pub const MIO: ColumnSpec = ColumnSpec::new("mio", CellKind::Text, "The design company that built the design (VariantStats.organisation), named as production.organisations names it; not applicable when no design company built it, not recorded with the reason when the design's stats or the organisation are not recorded").label("Design Company");
-pub const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "The design company's icon as production.organisations draws it; empty when no design company built the design or its icon is not known");
+pub(crate) const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "The design company's icon as production.organisations draws it; empty when no design company built the design or its icon is not known");
 pub const SPEED: ColumnSpec = ColumnSpec::new("speed", CellKind::Value, "The design's maximum speed as the game caches it: km/h for land and air equipment (VariantStats maximum speed), knots for a ship (its naval speed in the design's own stat cache, as the production screen's design tooltip gives it); not recorded naming why when the recording was made before every design's stat cache was recorded").label("Speed");
 
 pub const UNLISTED: &str = "The game's production tooltip does not list this stat for the design: its value is zero";
 
-pub fn as_listed(value: Value) -> Value {
+pub(crate) fn as_listed(value: Value) -> Value {
     match value {
         Value::Zero => Value::NotApplicable(reason(UNLISTED)),
         other => other,
@@ -396,7 +396,7 @@ fn hash_cell(h1: &mut u64, h2: &mut u64, cell: &Cell) {
     }
 }
 
-pub struct EquipmentDesigns {
+pub(crate) struct EquipmentDesigns {
     names: Arc<Names>,
     designs: Designs,
     creator_col: usize,

@@ -15,14 +15,14 @@ use widget_data::{Art, Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const LAW: &str = "Law";
 pub const ADVISOR: &str = "Advisor";
-pub const SLOTTED: &str = "Idea";
-pub const SPIRIT: &str = "National spirit";
+pub(crate) const SLOTTED: &str = "Idea";
+pub(crate) const SPIRIT: &str = "National spirit";
 pub const OTHER: &str = "Other idea";
 
-pub const SPIRIT_TYPE_UNREAD: &str = "The recording's game content does not give this idea's category a type, so it is listed as a national spirit";
-pub const NOT_IN_CONTENT: &str = "The idea is not defined in the recording's content, so its category is not known";
-pub const NAMED_BY_COUNTRY: &str = "This idea is named through its country, which is not known here, so its game name is shown";
-pub const ADVISOR_NAME: &str = "The character in this advisor seat was not found in the recording, so the idea's game name is shown";
+pub(crate) const SPIRIT_TYPE_UNREAD: &str = "The recording's game content does not give this idea's category a type, so it is listed as a national spirit";
+pub(crate) const NOT_IN_CONTENT: &str = "The idea is not defined in the recording's content, so its category is not known";
+pub(crate) const NAMED_BY_COUNTRY: &str = "This idea is named through its country, which is not known here, so its game name is shown";
+pub(crate) const ADVISOR_NAME: &str = "The character in this advisor seat was not found in the recording, so the idea's game name is shown";
 pub const NO_SLOT: &str = "This idea fills no seat";
 pub const UNCATEGORISED: &str = "No idea category in the recording's game content has this seat";
 pub const SHARED_KEY: &str = "Two ideas share one name in the recording, so neither is named";
@@ -78,7 +78,7 @@ pub const CATEGORY: ColumnSpec = ColumnSpec::new("category", CellKind::Text, "Th
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Text, "The localised name of the slot or advisor seat the idea fills, as the recording's content names the idea's group or the recording names the seat; not applicable for an idea filling no slot").label("Slot");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "The idea's sprite or advisor's small portrait from the recording's own content; empty where none is declared").label("Icon");
 pub const CATEGORY_KEY: ColumnSpec = ColumnSpec::new("category-key", CellKind::Text, "The authored idea-category token holding the idea or advisor seat; not recorded naming why").label("Category Key");
-pub const SLOT_KEY: ColumnSpec = ColumnSpec::new("slot-key", CellKind::Text, "The authored slot or advisor-seat token the idea fills; not applicable for an idea filling no slot").label("Slot Key");
+pub(crate) const SLOT_KEY: ColumnSpec = ColumnSpec::new("slot-key", CellKind::Text, "The authored slot or advisor-seat token the idea fills; not applicable for an idea filling no slot").label("Slot Key");
 pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Text, "The localised description of the idea from the recording's own content; empty where none is authored").label("Description");
 
 pub static NAMES: Descriptor = Descriptor {
@@ -128,7 +128,7 @@ pub static ACTIVE: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while who holds each tag, ActiveIdeas or HiredAdvisors is not complete; an idea held across such hours keeps its since hour, as the game does not end it unseen; a session gap, or a load that missed hours, begins every holding again as held before; a load that missed none carries each holding's since hour",
 };
 
-pub static ACTIVE_DATASET: Dataset = Dataset {
+pub(crate) static ACTIVE_DATASET: Dataset = Dataset {
     descriptor: &ACTIVE,
     inputs: &TABLE_INPUTS,
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["category", "slot", "description"])),
@@ -159,7 +159,7 @@ pub static CATEGORIES: Descriptor = Descriptor {
     missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read idea categories",
 };
 
-pub static CATEGORIES_DATASET: Dataset = Dataset {
+pub(crate) static CATEGORIES_DATASET: Dataset = Dataset {
     descriptor: &CATEGORIES,
     inputs: &[],
     stored: Stored::Nothing,
@@ -168,23 +168,23 @@ pub static CATEGORIES_DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(IdeaCategoriesFold::new(facts)),
 };
 
-pub const NAME_AT: usize = 0;
-pub const KIND_AT: usize = 1;
-pub const NAMES_ART_AT: usize = 4;
-pub const NAMES_CATEGORY_KEY_AT: usize = 5;
-pub const NAMES_SLOT_KEY_AT: usize = 6;
+pub(crate) const NAME_AT: usize = 0;
+pub(crate) const KIND_AT: usize = 1;
+pub(crate) const NAMES_ART_AT: usize = 4;
+pub(crate) const NAMES_CATEGORY_KEY_AT: usize = 5;
+pub(crate) const NAMES_SLOT_KEY_AT: usize = 6;
 
-pub const SINCE_AT: usize = 4;
-pub const HELD_BEFORE_AT: usize = 5;
-pub const ACTIVE_ART_AT: usize = 6;
-pub const ACTIVE_DESCRIPTION_AT: usize = 9;
+pub(crate) const SINCE_AT: usize = 4;
+pub(crate) const HELD_BEFORE_AT: usize = 5;
+pub(crate) const ACTIVE_ART_AT: usize = 6;
+pub(crate) const ACTIVE_DESCRIPTION_AT: usize = 9;
 
-pub const CAT_NAME_AT: usize = 0;
-pub const CAT_PARENT_AT: usize = 1;
-pub const CAT_SLOT_AT: usize = 2;
-pub const CAT_SLOT_NAME_AT: usize = 3;
-pub const CAT_SEATS_AT: usize = 5;
-pub const CAT_ORDER_AT: usize = 6;
+pub(crate) const CAT_NAME_AT: usize = 0;
+pub(crate) const CAT_PARENT_AT: usize = 1;
+pub(crate) const CAT_SLOT_AT: usize = 2;
+pub(crate) const CAT_SLOT_NAME_AT: usize = 3;
+pub(crate) const CAT_SEATS_AT: usize = 5;
+pub(crate) const CAT_ORDER_AT: usize = 6;
 
 
 pub fn idea_of(token: &str) -> u32 {
@@ -199,11 +199,11 @@ pub const fn run_slot(key: u64) -> u32 {
     (key >> 32) as u32
 }
 
-pub const fn run_idea(key: u64) -> u32 {
+pub(crate) const fn run_idea(key: u64) -> u32 {
     key as u32
 }
 
-pub const fn advisor_character_id(run_id: i64) -> Option<u32> {
+pub(crate) const fn advisor_character_id(run_id: i64) -> Option<u32> {
     if run_id > 0 && run_id <= (u32::MAX as i64) + 1 {
         Some((run_id - 1) as u32)
     } else {
@@ -211,7 +211,7 @@ pub const fn advisor_character_id(run_id: i64) -> Option<u32> {
     }
 }
 
-pub fn is_spirit(kind: &TextValue) -> bool {
+pub(crate) fn is_spirit(kind: &TextValue) -> bool {
     match kind {
         TextValue::Known(text) | TextValue::Partial { text, .. } => text.as_str() == SPIRIT,
         TextValue::NotRecorded(_) | TextValue::NotApplicable(_) | TextValue::Pending(_) => true,
@@ -776,7 +776,7 @@ fn open_runs(_: &Instance, _: &Facts) -> Box<dyn Stream> {
 }
 
 #[derive(Default)]
-pub struct IdeaRuns {
+pub(crate) struct IdeaRuns {
     out: HistoryOut,
     holding: Holding,
     book: Book,
@@ -997,7 +997,7 @@ fn unreadable(_: CodecError) -> String {
     "Ideas could not be read from the recording".to_owned()
 }
 
-pub struct IdeaTable {
+pub(crate) struct IdeaTable {
     mode: Mode,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -1245,8 +1245,8 @@ impl IdeaTable {
             definitions: Arc::clone(&facts.definitions),
             scripted: Arc::clone(&facts.scripted),
             show_hidden: facts.show_hidden,
-            shown_names: Shown::compact(columns(&NAMES)),
-            shown_held: Shown::compact(columns(&ACTIVE)),
+            shown_names: Shown::full(columns(&NAMES)),
+            shown_held: Shown::full(columns(&ACTIVE)),
             book: Book::new(),
             appearance_fields: APPEARANCE_FIELDS.map(|f| fold::column(TableId::CountryAppearance, f)),
             character_fields: CHARACTER_FIELDS.map(|f| fold::column(TableId::Characters, f)),
@@ -2039,7 +2039,7 @@ impl Fold for IdeaTable {
     }
 }
 
-pub struct IdeaCategoriesFold {
+pub(crate) struct IdeaCategoriesFold {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     shown: Shown<u32>,

@@ -12,46 +12,38 @@ use std::{
 
 pub(crate) mod checkpoint;
 mod tables;
-pub use tables::{HourFrame, Reading, Rowset, RowsetIter, Tables};
+pub use tables::{HourFrame, Reading, Rowset, Tables};
 mod decoder;
 mod hour_input;
-pub use hour_input::{ChangeDiscontinuity, HourChanges, HourInput, TableChanges};
+pub use hour_input::{HourChanges, HourInput, TableChanges};
 #[cfg(any(feature = "capture", feature = "test-support"))]
 mod encoder;
-pub mod endpoint_step;
 pub mod kept;
-mod log;
-pub use log::{FrameLog, LoggedFrames};
 mod provenance;
 mod source;
 pub use source::{
-    CommandAllocation, CommandAllocations, DecodedSource, Division, DivisionName, DivisionNames,
+    CommandAllocations, DecodedSource, Division, DivisionName, DivisionNames,
     Divisions, Leader, Leaders, OperandStatus, Province, Provinces, RecordedSource, Rows,
-    SharedCharacters, SharedLexical,
+    SharedLexical,
 };
 #[doc(hidden)]
 pub mod recorded;
-pub use recorded::{FrameSource, IntoRecordedFrame, RecordedFrame, RecordedTables};
+pub use recorded::FrameSource;
 mod undeclared;
-pub use undeclared::{Discovery, NOT_DECLARED, discovering, discovering_fields, discovering_projections, discovering_within, not_declared, outside_reads, reading, undeclared_reads};
+pub use undeclared::{Discovery, NOT_DECLARED, discovering, discovering_fields, discovering_within, not_declared, reading};
 mod wire;
 
-#[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub use self::decoder::count_unselected;
+pub use self::decoder::not_selected;
+pub(crate) use self::decoder::NOT_SELECTED;
 #[doc(hidden)]
-pub use self::decoder::{
-    NOT_SELECTED, advance_public_table, advance_public_table_reusing, advance_table,
-    keyframe_update, not_selected,
-};
-#[doc(hidden)]
-pub use self::wire::{decode_recorded_update, decode_update};
+pub use self::wire::decode_update;
 pub use self::{
-    decoder::{FrameAdvance, FrameDecoder, Spare, Spares},
+    decoder::{FrameDecoder, Spare},
 };
 #[cfg(any(feature = "capture", feature = "test-support"))]
 pub use encoder::{
-    BaselineRetention, FrameContext, FrameEncoder, PreparedFrame, Retired, TableSegment,
+    BaselineRetention, FrameEncoder, PreparedFrame, Retired, TableSegment,
 };
 use engine_allocation as allocation;
 
@@ -80,9 +72,6 @@ impl Metrics {
         stored
     }
 
-    pub fn table_times_recorded(&self) -> bool {
-        !self.table_ns.contains(&READ_TIME_NOT_RECORDED)
-    }
 }
 
 impl Default for Metrics {
@@ -587,7 +576,7 @@ pub mod view_reads {
         read()
     }
 
-    pub fn recording_rows() -> bool {
+    pub(crate) fn recording_rows() -> bool {
         RECORDING.with(Cell::get) && ROWS_WANTED.with(Cell::get) > 0
     }
 
@@ -637,23 +626,6 @@ pub mod view_reads {
         }
         SAMPLES.with(|samples| *samples.borrow_mut() = outer);
         (value, inner)
-    }
-
-    pub(crate) fn note_walked(table: TableId) {
-        if RECORDING.with(Cell::get) {
-            WALKED.with(|walked| {
-                let mut walked = walked.borrow_mut();
-                if !walked.contains(&table) {
-                    walked.push(table);
-                }
-            });
-        }
-    }
-
-    pub fn credit_walked(tables: &[TableId]) {
-        for &table in tables {
-            note_walked(table);
-        }
     }
 
     pub fn record_reads<T>(compute: impl FnOnce() -> T) -> (T, Reads) {
@@ -784,18 +756,13 @@ pub struct DecodedFrame {
     pub metrics: Metrics,
 }
 
-fn split_shared_tables(
-    frame: Arc<DecodedFrame>,
-) -> (endpoint_step::Point, [SharedView; TABLE_COUNT]) {
-    let point = endpoint_step::Point {
-        branch: frame.branch,
-        hour: frame.hour,
-    };
+fn split_shared_tables(frame: Arc<DecodedFrame>) -> (Hour, [SharedView; TABLE_COUNT]) {
+    let hour = frame.hour;
     let tables = match Arc::try_unwrap(frame) {
         Ok(frame) => frame.tables,
         Err(frame) => std::array::from_fn(|index| frame.tables[index].clone()),
     };
-    (point, tables)
+    (hour, tables)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -962,12 +929,6 @@ impl EncodedFrame {
     pub fn into_spool_record(mut self) -> io::Result<Vec<u8>> {
         self.bytes[crate::envelope::RECORD_HEADER_BYTES] = 2;
         crate::envelope::seal_record(self.bytes)
-    }
-
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn record_storage(&self) -> (*const u8, usize) {
-        (self.bytes.as_ptr(), self.bytes.capacity())
     }
 
     pub fn decode(&self) -> io::Result<Frame> {

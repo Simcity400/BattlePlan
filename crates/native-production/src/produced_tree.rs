@@ -14,7 +14,7 @@ use crate::tree::{SCALE, Sum};
 pub mod country;
 
 pub const MISSED: &str = "A load missed hours, so every total is at least its amount.";
-pub const NO_PURPOSE: &str = "The recording does not say whether this production line made new equipment or converted it.";
+pub(crate) const NO_PURPOSE: &str = "The recording does not say whether this production line made new equipment or converted it.";
 const NO_TYPE: &str = "The recording holds no equipment type for this design.";
 const NO_NAME: &str = "The recording holds no name for this design.";
 const COUNTRY_RECORDED: i128 = 1;
@@ -28,7 +28,7 @@ pub const DESIGN: &str = "d:";
 const ROCKET: &str = "r:";
 pub const OTHER: &str = "o:";
 pub const NEW: &str = "new";
-pub const CONVERSIONS: &str = "conversions";
+pub(crate) const CONVERSIONS: &str = "conversions";
 pub const REFITS: &str = "refits";
 
 
@@ -375,7 +375,7 @@ fn sum_of(values: impl IntoIterator<Item = Value>) -> Value {
 pub type Resolved = Vec<(Node, Vec<Arc<str>>)>;
 
 impl Produced {
-    pub fn factory_of(&self, node: &Node) -> Option<Factory> {
+    pub(crate) fn factory_of(&self, node: &Node) -> Option<Factory> {
         match node {
             Node::Top => None,
             Node::Category(c) => Some(c.factory()),
@@ -468,7 +468,7 @@ pub fn title_of(produced: &Produced, nodes: &[Node], widget: &str) -> String {
     }
 }
 
-pub fn step_id(produced: &Produced, node: &Node) -> Arc<str> {
+pub(crate) fn step_id(produced: &Produced, node: &Node) -> Arc<str> {
     match node {
         Node::Top => Arc::from(""),
         Node::Category(c) => Arc::from(format!("{CATEGORY}{}", c.token())),
@@ -477,8 +477,8 @@ pub fn step_id(produced: &Produced, node: &Node) -> Arc<str> {
     }
 }
 
-pub const GROWS: f64 = 2.0 / 3.0;
-pub const CLOSES: f64 = 0.62;
+pub(crate) const GROWS: f64 = 2.0 / 3.0;
+pub(crate) const CLOSES: f64 = 0.62;
 
 impl Scope<'_> {
     fn counted(&self, leaf: &Leaf) -> bool {
@@ -757,7 +757,7 @@ fn kind_index(node: &Node) -> Option<usize> {
     }
 }
 
-pub fn path_id(produced: &Produced, path: &[Node]) -> Arc<str> {
+pub(crate) fn path_id(produced: &Produced, path: &[Node]) -> Arc<str> {
     let ids: Vec<Arc<str>> = path.iter().skip(1).map(|n| step_id(produced, n)).collect();
     Arc::from(ids.join("/"))
 }

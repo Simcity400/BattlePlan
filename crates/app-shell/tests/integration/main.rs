@@ -5,6 +5,8 @@ extern crate dev_dylib_app as _;
 
 extern crate self as app_shell;
 
+use dashboard_widgets;
+
 #[path = "../../src/startup.rs"]
 mod startup;
 pub use startup::install;

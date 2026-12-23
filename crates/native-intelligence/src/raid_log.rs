@@ -14,7 +14,7 @@ use replay_data::rows::{RaidRow, RaidScope, TableId};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
-pub static RAID_LOG: Descriptor = Descriptor {
+pub(crate) static RAID_LOG: Descriptor = Descriptor {
     name: "intelligence.raid-log",
     version: 7,
     title: "Raid log",
@@ -39,7 +39,7 @@ pub static RAID_LOG: Descriptor = Descriptor {
 pub const DATE: usize = 0;
 pub const RAID_TYPE: usize = 1;
 pub const RAIDER: usize = 2;
-pub const VICTIM: usize = 3;
+pub(crate) const VICTIM: usize = 3;
 pub const PLACE: usize = 4;
 pub const PREPARATION: usize = 5;
 pub const STATUS: usize = 6;
@@ -54,15 +54,15 @@ pub const OUTCOME_FAILURE: i32 = 1;
 pub const OUTCOME_LIMITED_SUCCESS: i32 = 2;
 pub const OUTCOME_CANCELED: i32 = 5;
 
-pub const STATUS_ASSEMBLING: &str = "Assembling";
-pub const STATUS_PREPARING: &str = "Preparing";
-pub const STATUS_PREPARED: &str = "Ready To Launch";
-pub const STATUS_IN_PROGRESS: &str = "In Progress";
-pub const STATUS_FAILED: &str = "Failed";
-pub const STATUS_LIMITED_SUCCESS: &str = "Limited Success";
-pub const STATUS_SUCCEEDED: &str = "Succeeded";
-pub const STATUS_CRITICAL_SUCCESS: &str = "Critical Success";
-pub const STATUS_CANCELLED: &str = "Cancelled";
+pub(crate) const STATUS_ASSEMBLING: &str = "Assembling";
+pub(crate) const STATUS_PREPARING: &str = "Preparing";
+pub(crate) const STATUS_PREPARED: &str = "Ready To Launch";
+pub(crate) const STATUS_IN_PROGRESS: &str = "In Progress";
+pub(crate) const STATUS_FAILED: &str = "Failed";
+pub(crate) const STATUS_LIMITED_SUCCESS: &str = "Limited Success";
+pub(crate) const STATUS_SUCCEEDED: &str = "Succeeded";
+pub(crate) const STATUS_CRITICAL_SUCCESS: &str = "Critical Success";
+pub(crate) const STATUS_CANCELLED: &str = "Cancelled";
 
 const TYPE_NOT_RECORDED: &str = "The raid's type is not recorded";
 const TARGET_NOT_RECORDED: &str = "The raid's target country is not recorded";
@@ -111,7 +111,7 @@ fn known_text(s: &str) -> TextValue {
     TextValue::Known(Text::new(s).expect("fixed raid word"))
 }
 
-pub fn raid_status(phase: i32, outcome: i32) -> TextValue {
+pub(crate) fn raid_status(phase: i32, outcome: i32) -> TextValue {
     if phase == PHASE_ENDED {
         match outcome {
             OUTCOME_FAILURE => known_text(STATUS_FAILED),
@@ -234,7 +234,7 @@ impl RaidEpisode {
     }
 }
 
-pub struct RaidLog {
+pub(crate) struct RaidLog {
     out: LogOut,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -608,6 +608,10 @@ impl RaidLog {
 }
 
 impl Stream for RaidLog {
+    fn next_wake(&self) -> Option<i32> {
+        None
+    }
+
     fn joined(&mut self, seam: dataset::fold::Seam) {
         self.out.joined(seam);
     }

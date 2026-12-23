@@ -520,7 +520,7 @@ pub fn walk(
     walk_cached(memory, base, state, output, goals, scores, &mut cache)
 }
 
-pub fn walk_cached(
+pub(crate) fn walk_cached(
     memory: &impl Memory,
     base: usize,
     state: usize,

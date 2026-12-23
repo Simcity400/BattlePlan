@@ -16,18 +16,18 @@ use crate::faction_pools::reject_scripted;
 use crate::factions::{FACTION, columns, key, link, text};
 
 pub const SECTION: ColumnSpec = ColumnSpec::new("section", CellKind::Text, "Which section of the card the row belongs to: rule or upgrade");
-pub const SUBTITLE: ColumnSpec = ColumnSpec::new("subtitle", CellKind::List, "Where the upgrade comes from, in parts: Shared doctrine, Shared programme, Faction minimum and its upgrade group, or the member and its upgrade group");
+pub(crate) const SUBTITLE: ColumnSpec = ColumnSpec::new("subtitle", CellKind::List, "Where the upgrade comes from, in parts: Shared doctrine, Shared programme, Faction minimum and its upgrade group, or the member and its upgrade group");
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour when the rule or upgrade began, or why when it began is not recorded").label("Since");
 pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Value, "1 where the rule or upgrade's start was not seen, because it was already held when the branch's tables were first read or was first seen after hours they were not, so its since hour is not when it began; else 0").label("Held Before");
 
-pub const RULE_SECTION: &str = "rule";
-pub const UPGRADE_SECTION: &str = "upgrade";
-pub const RULES_STATUS_KEY: &str = "status/rules";
-pub const UPGRADES_STATUS_KEY: &str = "status/upgrades";
+pub(crate) const RULE_SECTION: &str = "rule";
+pub(crate) const UPGRADE_SECTION: &str = "upgrade";
+pub(crate) const RULES_STATUS_KEY: &str = "status/rules";
+pub(crate) const UPGRADES_STATUS_KEY: &str = "status/upgrades";
 
-pub const SINCE_UNRECORDED: &str = "It began in hours that were not recorded, so when is not recorded";
+pub(crate) const SINCE_UNRECORDED: &str = "It began in hours that were not recorded, so when is not recorded";
 
-pub static FACTION_RULES: Descriptor = Descriptor {
+pub(crate) static FACTION_RULES: Descriptor = Descriptor {
     name: "wars.faction-rules",
     version: 5,
     title: "Faction upgrades and rules",
@@ -435,7 +435,7 @@ impl FactionRules {
             canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
         };
         Self {
-            shown: Shown::new(columns(&FACTION_RULES)),
+            shown: Shown::full(columns(&FACTION_RULES)),
             fields,
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),

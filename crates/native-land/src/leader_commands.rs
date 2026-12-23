@@ -38,8 +38,8 @@ pub static DATASET: StreamDataset = StreamDataset {
     stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::None, dataset::form::Served::Hours)),
 };
 
-pub const KIND_COL: ColumnSpec = ColumnSpec::new("kind", CellKind::Text, "army, army-group, fleet, or trait").label("Kind");
-pub const NAME_COLUMNS: [ColumnSpec; 3] = [NAME, KIND_COL, ART];
+pub(crate) const KIND_COL: ColumnSpec = ColumnSpec::new("kind", CellKind::Text, "army, army-group, fleet, or trait").label("Kind");
+pub(crate) const NAME_COLUMNS: [ColumnSpec; 3] = [NAME, KIND_COL, ART];
 
 pub static LEADER_COMMAND_NAMES: Descriptor = Descriptor {
     name: "land.leader-command-names",
@@ -66,27 +66,27 @@ pub static NAMES_DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(LeaderCommandNamesFold::new(Arc::clone(&facts.names))),
 };
 
-pub const SHARED_LANE: &str = "Two formations are drawn together here, so which commander led each at this hour is not recorded";
+pub(crate) const SHARED_LANE: &str = "Two formations are drawn together here, so which commander led each at this hour is not recorded";
 
-pub fn is_trait_key(key: u64) -> bool {
+pub(crate) fn is_trait_key(key: u64) -> bool {
     (key >> 63) != 0
 }
 
-pub fn command_kind_of(key: u64) -> u8 {
+pub(crate) fn command_kind_of(key: u64) -> u8 {
     ((key >> 61) & 0b11) as u8
 }
 
-pub fn command_source_of(key: u64) -> u8 {
+pub(crate) fn command_source_of(key: u64) -> u8 {
     ((key >> 60) & 1) as u8
 }
 
-pub fn command_key(source: u8, kind: u8, formation: u64) -> u64 {
+pub(crate) fn command_key(source: u8, kind: u8, formation: u64) -> u64 {
     let low_mask = (1u64 << 60) - 1;
     let folded = if formation <= low_mask { formation } else { (formation ^ (formation >> 60).wrapping_mul(0x9e37_79b9_7f4a_7c15)) & low_mask };
     (u64::from(kind & 0b11) << 61) | (u64::from(source & 1) << 60) | folded
 }
 
-pub fn trait_key(leader: u64, token_id: u32, class: u8) -> u64 {
+pub(crate) fn trait_key(leader: u64, token_id: u32, class: u8) -> u64 {
     let mut x = leader ^ (u64::from(token_id).wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ (u64::from(class).wrapping_mul(0xbf58_476d_1ce4_e5b9));
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -94,27 +94,27 @@ pub fn trait_key(leader: u64, token_id: u32, class: u8) -> u64 {
     (1u64 << 63) | (x & ((1u64 << 63) - 1))
 }
 
-pub fn trait_id(token_id: u32, class: u8) -> i64 {
+pub(crate) fn trait_id(token_id: u32, class: u8) -> i64 {
     ((u64::from(class) << 32) | u64::from(token_id)) as i64
 }
 
-pub fn trait_token_of(id: i64) -> u32 {
+pub(crate) fn trait_token_of(id: i64) -> u32 {
     (id as u64 & 0xFFFF_FFFF) as u32
 }
 
-pub fn trait_class_of(id: i64) -> u8 {
+pub(crate) fn trait_class_of(id: i64) -> u8 {
     ((id as u64 >> 32) & 0xFF) as u8
 }
 
-pub fn formation_row_key(source: u8, formation: u64) -> String {
+pub(crate) fn formation_row_key(source: u8, formation: u64) -> String {
     format!("c:{source}:{formation}")
 }
 
-pub fn trait_row_key(token_id: u32) -> String {
+pub(crate) fn trait_row_key(token_id: u32) -> String {
     format!("t:{token_id}")
 }
 
-pub struct LeaderCommandsFold {
+pub(crate) struct LeaderCommandsFold {
     out: HistoryOut,
     leader_col: usize,
     first_col: usize,
@@ -361,7 +361,7 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
     Some(Named::Cells(cells))
 }
 
-pub struct LeaderCommandNamesFold {
+pub(crate) struct LeaderCommandNamesFold {
     names: Arc<Names>,
     shown: Shown<(u8, u8, u64)>,
     remembered: Kept<(u8, u8, u64), (String, Vec<Cell>)>,
@@ -392,7 +392,7 @@ impl LeaderCommandNamesFold {
         let columns = NAME_COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect();
         Self {
             names,
-            shown: Shown::compact(columns),
+            shown: Shown::full(columns),
             remembered: Kept::new(),
             kind_col: fold::column(TableId::LeaderCommandSpans, "kind"),
             name_col: fold::column(TableId::LeaderCommandSpans, "name"),

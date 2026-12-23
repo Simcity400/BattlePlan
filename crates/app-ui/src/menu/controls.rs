@@ -24,7 +24,7 @@ pub struct Search {
 
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FieldExtras<'a> {
+pub(crate) struct FieldExtras<'a> {
     pub icon: Option<Icon>,
     pub unit: Option<&'a str>,
     pub refused: bool,
@@ -83,7 +83,7 @@ pub enum Height {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct RowState<'a> {
+pub(crate) struct RowState<'a> {
     pub selected: bool,
     pub danger: bool,
     pub check: bool,
@@ -95,7 +95,7 @@ impl RowState<'_> {
         Self { selected, check: true, ..Self::default() }
     }
 
-    pub fn label_role(self) -> TypeRole {
+    pub(crate) fn label_role(self) -> TypeRole {
         scene::row_font(self.selected)
     }
 }
@@ -173,11 +173,11 @@ impl Menu<'_> {
         self.range_sized(id, value, steps, label, availability, false, true)
     }
 
-    pub fn range_wide(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>) -> Response {
+    pub(crate) fn range_wide(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>) -> Response {
         self.range_sized(id, value, steps, label, availability, true, true)
     }
 
-    pub fn range_typed(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str, availability: Availability<'_>) -> Response {
+    pub(crate) fn range_typed(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str, availability: Availability<'_>) -> Response {
         let (low, high, step) = (steps.low, steps.high, steps.step.max(f64::EPSILON));
         let snap = |v: f64| (low + ((v - low) / step).round() * step).clamp(low, high);
         let before = *value;
@@ -259,7 +259,7 @@ impl Menu<'_> {
         self.held_tip(response, availability)
     }
 
-    pub fn segments_fit_row(&self, room: f32, label: &str, labels: &[&str]) -> bool {
+    pub(crate) fn segments_fit_row(&self, room: f32, label: &str, labels: &[&str]) -> bool {
         let face = self.kit.segment();
         let row = self.kit.row();
         let options = labels.iter().map(|text| self.width(text, self.kit.c.tab_font) + face.pad_x + face.pad_x).sum::<f32>();
@@ -427,15 +427,15 @@ impl Menu<'_> {
         chosen
     }
 
-    pub fn select_trigger(&mut self, id: Id, label: &str, shown: &str, width: Option<f32>, open: bool) -> Response {
+    pub(crate) fn select_trigger(&mut self, id: Id, label: &str, shown: &str, width: Option<f32>, open: bool) -> Response {
         self.select_trigger_warned(id, label, shown, width, open, None)
     }
 
-    pub fn select_trigger_warned(&mut self, id: Id, label: &str, shown: &str, width: Option<f32>, open: bool, warn: Option<&str>) -> Response {
+    pub(crate) fn select_trigger_warned(&mut self, id: Id, label: &str, shown: &str, width: Option<f32>, open: bool, warn: Option<&str>) -> Response {
         self.select_face(id, label, shown, width, open, (warn, None))
     }
 
-    pub fn select_flag(&mut self, id: Id, label: &str, shown: &str, flag: Option<&widget_core::Art>, open: bool) -> Response {
+    pub(crate) fn select_flag(&mut self, id: Id, label: &str, shown: &str, flag: Option<&widget_core::Art>, open: bool) -> Response {
         self.select_face(id, label, shown, None, open, (None, flag))
     }
 
@@ -465,7 +465,7 @@ impl Menu<'_> {
         }
     }
 
-    pub fn menu_row<R>(&mut self, id: Id, state: &RowState<'_>, style: Style, f: impl FnOnce(&mut Self, &Response) -> R) -> (Response, R) {
+    pub(crate) fn menu_row<R>(&mut self, id: Id, state: &RowState<'_>, style: Style, f: impl FnOnce(&mut Self, &Response) -> R) -> (Response, R) {
         let RowState { selected, danger, check, availability } = *state;
         let (response, inner) = self.hit(id, Look::Row { checked: selected, danger }, sense(availability, Sense::click()), style, |m, response| {
             let inner = f(m, response);
@@ -487,7 +487,7 @@ impl Menu<'_> {
         }
     }
 
-    pub fn choice_row(&mut self, id: Id, label: &str, chosen: bool, warn: Option<&str>, availability: Availability<'_>) -> Response {
+    pub(crate) fn choice_row(&mut self, id: Id, label: &str, chosen: bool, warn: Option<&str>, availability: Availability<'_>) -> Response {
         let c = self.kit.c;
         let style = Style { min_size: Size { width: auto(), height: length(self.kit.menu.row_height) }, padding: pad(self.kit.menu.pad_x, self.kit.menu.pad_y), ..row(self.kit.menu.gap) };
         let state = RowState { availability, ..RowState::choice(chosen) };
@@ -517,7 +517,7 @@ impl Menu<'_> {
         self.item_as(id, item)
     }
 
-    pub fn item_as(&mut self, id: Id, item: &MenuItem<'_>) -> Response {
+    pub(crate) fn item_as(&mut self, id: Id, item: &MenuItem<'_>) -> Response {
         let spacing = self.kit.menu;
         let c = self.kit.c;
         let (shown, held) = match item.hint.filter(|hint| !hint.is_empty()) {
@@ -554,7 +554,7 @@ impl Menu<'_> {
         response
     }
 
-    pub fn keycaps(&mut self, chord: app_state::keys::Chord, density: chrome_controls::Density, matched: &[bool]) {
+    pub(crate) fn keycaps(&mut self, chord: app_state::keys::Chord, density: chrome_controls::Density, matched: &[bool]) {
         let c = self.kit.c;
         let caps = chrome_controls::metrics::keycap(&c, density);
         self.boxed(Style { flex_shrink: 0.0, ..row(caps.gap) }, |m| {
@@ -567,7 +567,7 @@ impl Menu<'_> {
         });
     }
 
-    pub fn key_group(&mut self, id: Id, chord: app_state::keys::Chord, name: &str, matched: &[bool], opacity: f32) -> Response {
+    pub(crate) fn key_group(&mut self, id: Id, chord: app_state::keys::Chord, name: &str, matched: &[bool], opacity: f32) -> Response {
         let c = self.kit.c;
         let caps = chrome_controls::metrics::keycap(&c, chrome_controls::Density::Regular);
         let (response, ()) = self.hit(id, Look::KeyGroup, Sense::click(), Style { flex_shrink: 0.0, ..row(caps.gap) }, |m, response| {
@@ -648,7 +648,7 @@ impl Menu<'_> {
         self.labelled_as(label, role, ink, control)
     }
 
-    pub fn labelled_part<R>(&mut self, label: &str, control: impl FnOnce(&mut Self) -> R) -> R {
+    pub(crate) fn labelled_part<R>(&mut self, label: &str, control: impl FnOnce(&mut Self) -> R) -> R {
         let ink = self.kit.c.quiet_ink;
         self.labelled_as(label, TypeRole::Body, ink, control)
     }
@@ -657,7 +657,7 @@ impl Menu<'_> {
         self.lines_labelled(label, role, ink, None, control)
     }
 
-    pub fn labelled_noted<R>(&mut self, label: &str, note: &str, control: impl FnOnce(&mut Self) -> R) -> R {
+    pub(crate) fn labelled_noted<R>(&mut self, label: &str, note: &str, control: impl FnOnce(&mut Self) -> R) -> R {
         let (role, ink) = (self.kit.row().label, self.kit.c.overlay_ink);
         self.lines_labelled(label, role, ink, Some(note), control)
     }
@@ -689,18 +689,18 @@ impl Menu<'_> {
         })
     }
 
-    pub fn setting_row<R>(&mut self, label: &str, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
+    pub(crate) fn setting_row<R>(&mut self, label: &str, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
         let style = self.row_style(height);
         self.boxed(style, |m| m.labelled(label, control))
     }
 
-    pub fn edited_dot(&mut self) {
+    pub(crate) fn edited_dot(&mut self) {
         let c = self.kit.c;
         let dot = c.calendar_dot_size;
         self.add(centred(fixed(dot, dot)), Kind::Shape { fill: Some(c.guide_line), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
     }
 
-    pub fn edited_label(&mut self, id: Id, label: &str, role: TypeRole, ink: ColourRole, edited: Option<&str>) -> bool {
+    pub(crate) fn edited_label(&mut self, id: Id, label: &str, role: TypeRole, ink: ColourRole, edited: Option<&str>) -> bool {
         let c = self.kit.c;
         let mut used = false;
         self.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(c.button_gap)) }, |m| {
@@ -715,7 +715,7 @@ impl Menu<'_> {
         used
     }
 
-    pub fn setting_row_edited<R>(&mut self, id: Id, label: &str, edited: Option<&str>, control: impl FnOnce(&mut Self) -> R) -> (bool, R) {
+    pub(crate) fn setting_row_edited<R>(&mut self, id: Id, label: &str, edited: Option<&str>, control: impl FnOnce(&mut Self) -> R) -> (bool, R) {
         let c = self.kit.c;
         let style = self.row_style(Height::Row);
         let (role, ink, gap) = (self.kit.row().label, c.overlay_ink, self.kit.row().gap);
@@ -728,7 +728,7 @@ impl Menu<'_> {
         })
     }
 
-    pub fn caption_edited(&mut self, id: Id, text: &str, edited: Option<&str>) -> bool {
+    pub(crate) fn caption_edited(&mut self, id: Id, text: &str, edited: Option<&str>) -> bool {
         let c = self.kit.c;
         if edited.is_none() {
             self.caption(text);
@@ -738,14 +738,14 @@ impl Menu<'_> {
         self.boxed(style, |m| m.edited_label(id, text, c.group_font, c.group_ink, edited))
     }
 
-    pub fn setting_row_sub<R>(&mut self, label: &str, sub: Option<&str>, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
+    pub(crate) fn setting_row_sub<R>(&mut self, label: &str, sub: Option<&str>, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
         let ink = self.kit.c.overlay_ink;
         let style = self.row_style(height);
         let role = if height == Height::Form { TypeRole::Body } else { self.kit.row().label };
         self.boxed(style, |m| m.lines_labelled(label, role, ink, sub, control))
     }
 
-    pub fn setting_row_with<L, R>(&mut self, id: Id, label: &str, part: bool, lead: impl FnOnce(&mut Self) -> L, control: impl FnOnce(&mut Self) -> R) -> (L, R) {
+    pub(crate) fn setting_row_with<L, R>(&mut self, id: Id, label: &str, part: bool, lead: impl FnOnce(&mut Self) -> L, control: impl FnOnce(&mut Self) -> R) -> (L, R) {
         let c = self.kit.c;
         let metrics = self.kit.row();
         let style = Style { min_size: Size { width: auto(), height: length(metrics.height) }, padding: pad(metrics.pad_x, 0.0), ..row(metrics.gap) };
@@ -759,7 +759,7 @@ impl Menu<'_> {
         })
     }
 
-    pub fn row_style(&self, height: Height) -> Style {
+    pub(crate) fn row_style(&self, height: Height) -> Style {
         let metrics = self.kit.row();
         let (min, pad_y) = match height {
             Height::Row => (metrics.height, metrics.pad_y),
@@ -774,7 +774,7 @@ impl Menu<'_> {
         self.button_as(id, kind, size, None, label, true)
     }
 
-    pub fn button_as(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
+    pub(crate) fn button_as(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
         self.button_held(id, kind, size, icon, label, Availability::held_if(!enabled, ""))
     }
 
@@ -782,7 +782,7 @@ impl Menu<'_> {
         self.button_held(id, ButtonKind::Link, ButtonSize::Small, None, label, Availability::Open)
     }
 
-    pub fn button_held(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str, availability: Availability<'_>) -> Response {
+    pub(crate) fn button_held(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str, availability: Availability<'_>) -> Response {
         let c = self.kit.c;
         let metrics = self.kit.button(size);
         let glyph = match size {
@@ -820,7 +820,7 @@ impl Menu<'_> {
         self.icon_button_sized(id, icon, label, size, danger, availability)
     }
 
-    pub fn status_icon(&mut self, id: Id, icon: Icon, label: &str) {
+    pub(crate) fn status_icon(&mut self, id: Id, icon: Icon, label: &str) {
         let size = self.kit.icon_button();
         let sense = Sense::hover() | Sense::focusable_noninteractive();
         let (response, ()) = self.hit(id, Look::Bare, sense, centred(fixed(size.hit, size.hit)), |m, _| {
@@ -830,7 +830,7 @@ impl Menu<'_> {
         kit_ui::reason_tip(response, &self.kit, label);
     }
 
-    pub fn icon_button_cued(&mut self, id: Id, icon: Icon, label: &str, cue: Option<&str>) -> Response {
+    pub(crate) fn icon_button_cued(&mut self, id: Id, icon: Icon, label: &str, cue: Option<&str>) -> Response {
         let Some(cue) = cue else { return self.icon_button(id, icon, label, false, Availability::Open) };
         let size = self.kit.icon_button();
         let (response, ()) = self.hit(id, Look::Ghost { danger: false }, Sense::click(), centred(fixed(size.hit, size.hit)), |m, response| {
@@ -845,7 +845,7 @@ impl Menu<'_> {
         kit_ui::on_hover_tooltip(response, &self.kit, &format!("{label} · {cue}"), false)
     }
 
-    pub fn icon_button_sized(&mut self, id: Id, icon: Icon, label: &str, size: chrome_controls::metrics::IconButton, danger: bool, availability: Availability<'_>) -> Response {
+    pub(crate) fn icon_button_sized(&mut self, id: Id, icon: Icon, label: &str, size: chrome_controls::metrics::IconButton, danger: bool, availability: Availability<'_>) -> Response {
         let open = availability.open();
         let (response, ()) = self.hit(id, Look::Ghost { danger }, sense(availability, Sense::click()), centred(fixed(size.hit, size.hit)), |m, response| {
             let live = chrome_controls::scene::Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring: focus::ring(response), held: !open, ..Default::default() };
@@ -857,7 +857,7 @@ impl Menu<'_> {
         kit_ui::on_hover_tooltip(response, &self.kit, tip, false)
     }
 
-    pub fn colour_button(&mut self, id: Id, size: f32, colour: Option<scene_marks::Color>, label: &str) -> Response {
+    pub(crate) fn colour_button(&mut self, id: Id, size: f32, colour: Option<scene_marks::Color>, label: &str) -> Response {
         let (response, ()) = self.hit(id, Look::Swatch { colour }, Sense::click(), fixed(size, size), |_, _| {});
         access::button(&response, label, Availability::Open);
         response
@@ -878,7 +878,7 @@ impl Menu<'_> {
         }).0
     }
 
-    pub fn heading_with<R>(&mut self, actions: PopoverHeadingActions<'_>, title: impl FnOnce(&mut Self) -> R) -> (PopoverHeadingOutcome, R) {
+    pub(crate) fn heading_with<R>(&mut self, actions: PopoverHeadingActions<'_>, title: impl FnOnce(&mut Self) -> R) -> (PopoverHeadingOutcome, R) {
         let c = self.kit.c;
         let mut out = PopoverHeadingOutcome::default();
         let base = self.auto_id();
@@ -915,11 +915,11 @@ impl Menu<'_> {
         self.field_with(id, text, name, placeholder, FieldExtras { icon, unit: None, refused: false })
     }
 
-    pub fn field_with(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, extras: FieldExtras<'_>) -> Response {
+    pub(crate) fn field_with(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, extras: FieldExtras<'_>) -> Response {
         self.input(id, text, name, placeholder, extras, false)
     }
 
-    pub fn title_field(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str) -> Response {
+    pub(crate) fn title_field(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str) -> Response {
         self.input(id, text, name, placeholder, FieldExtras::default(), true)
     }
 
@@ -970,7 +970,7 @@ impl Menu<'_> {
         self.search_control(id, text, name, placeholder, hint, look)
     }
 
-    pub fn search_field(&mut self, id: Id, text: &mut String, name: &str) -> Search {
+    pub(crate) fn search_field(&mut self, id: Id, text: &mut String, name: &str) -> Search {
         self.search_control(id, text, name, name, None, Look::Field)
     }
 
@@ -1023,7 +1023,7 @@ impl Menu<'_> {
         Search { field, cleared }
     }
 
-    pub fn title_toggle(&mut self, id: Id, label: &str, text: &str, open: bool, style: Style) -> Response {
+    pub(crate) fn title_toggle(&mut self, id: Id, label: &str, text: &str, open: bool, style: Style) -> Response {
         let c = self.kit.c;
         let glyph = self.kit.icon_button().glyph;
         let (response, ()) = self.hit(id, Look::Ghost { danger: false }, Sense::click(), style, |m, _| {
@@ -1042,7 +1042,7 @@ impl Menu<'_> {
         }
     }
 
-    pub fn icon_toggle(&mut self, id: Id, icon: Icon, label: &str, pressed: bool, availability: Availability<'_>) -> Response {
+    pub(crate) fn icon_toggle(&mut self, id: Id, icon: Icon, label: &str, pressed: bool, availability: Availability<'_>) -> Response {
         let c = self.kit.c;
         let size = self.kit.icon_button();
         let open = availability.open();
@@ -1055,7 +1055,7 @@ impl Menu<'_> {
         kit_ui::on_hover_tooltip(response, &self.kit, tip, false)
     }
 
-    pub fn quiet_trigger(&mut self, id: Id, label: &str, shown: &str, role: TypeRole, open: bool, availability: Availability<'_>) -> Response {
+    pub(crate) fn quiet_trigger(&mut self, id: Id, label: &str, shown: &str, role: TypeRole, open: bool, availability: Availability<'_>) -> Response {
         let c = self.kit.c;
         let button = self.kit.button(ButtonSize::Small);
         let glyph = self.kit.icon_button().glyph;
@@ -1069,7 +1069,7 @@ impl Menu<'_> {
         trigger
     }
 
-    pub fn disclosure_button(&mut self, id: Id, label: &str, open: bool) -> Response {
+    pub(crate) fn disclosure_button(&mut self, id: Id, label: &str, open: bool) -> Response {
         let c = self.kit.c;
         let button = self.kit.button(ButtonSize::Small);
         let glyph = self.kit.icon_button().glyph;
@@ -1083,7 +1083,7 @@ impl Menu<'_> {
         response
     }
 
-    pub fn underline_tab(&mut self, id: Id, label: &str, current: bool, height: f32) -> Response {
+    pub(crate) fn underline_tab(&mut self, id: Id, label: &str, current: bool, height: f32) -> Response {
         let c = self.kit.c;
         let radius = self.kit.tokens.radius.get(c.chip_radius);
         let (response, ()) = self.hit(id, Look::Bare, Sense::click(), Style { size: Size { width: auto(), height: length(height) }, ..centred(row(0.0)) }, |m, response| {
@@ -1094,7 +1094,7 @@ impl Menu<'_> {
         response
     }
 
-    pub fn nav_row(&mut self, id: Id, current: bool, availability: Availability<'_>, style: Style, f: impl FnOnce(&mut Self)) -> Response {
+    pub(crate) fn nav_row(&mut self, id: Id, current: bool, availability: Availability<'_>, style: Style, f: impl FnOnce(&mut Self)) -> Response {
         let (response, ()) = self.hit(id, Look::NavItem { current }, sense(availability, Sense::click()), style, |m, _| f(m));
         response
     }
@@ -1111,13 +1111,7 @@ impl Menu<'_> {
         response
     }
 
-    pub fn segment_face(&mut self, id: Id, selected: bool, label: &str, style: Style, f: impl FnOnce(&mut Self)) -> Response {
-        let (response, ()) = self.hit(id, Look::Segment { selected, sliding: false }, Sense::click(), style, |m, _| f(m));
-        access::choice(&response, label, selected, Availability::Open);
-        response
-    }
-
-    pub fn field_face(&mut self, id: Id, lit: bool, style: Style, f: impl FnOnce(&mut Self)) -> Response {
+    pub(crate) fn field_face(&mut self, id: Id, lit: bool, style: Style, f: impl FnOnce(&mut Self)) -> Response {
         let (response, ()) = self.hit(id, Look::Field, Sense::click(), style, |m, _| f(m));
         self.light(id, lit);
         response

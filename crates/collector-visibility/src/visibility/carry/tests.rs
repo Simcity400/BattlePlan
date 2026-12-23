@@ -1,4 +1,3 @@
-#![cfg(feature = "visibility_changes")]
 use super::*;
 use crate::country_input_changes::Domain;
 use engine_native::{ccountry, cgame_state};

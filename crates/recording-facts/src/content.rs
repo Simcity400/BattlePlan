@@ -1,14 +1,15 @@
 use content_reader_key_names::key_name_products::shared_key_names;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::thread::JoinHandle;
 
 use content_reader_events::events::LazyEvents;
 use content_reader_key_names::characters::{self, StaticCharacters};
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{Pack, PackLayer, PackSource};
-use content_reader_layers::content::{LayerRole, Loading, ResolveOptions, ResolvedContent, playback_shared};
+use content_reader_layers::content::{FoldersSeen, LayerRole, Loading, ResolveOptions, ResolvedContent, playback_shared};
 use content_reader_politics::ideas::{CharacterCatalogue, IdeaCatalogue, IdeaContent, IdeaTags, StaticIdeas};
 use content_reader_politics::names::NameLists;
 use content_reader_localisation::localisation::{self, Localisation};
@@ -120,9 +121,10 @@ impl Heavy {
 
 struct Mounted {
     dirs: (PathBuf, PathBuf),
-    epoch: u64,
+    epoch: AtomicU64,
     install_backed: AtomicBool,
     opened: OnceLock<Result<Arc<Opened>, String>>,
+    first_look: OnceLock<Option<(FoldersSeen, JoinHandle<()>)>>,
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
     idea_tags: OnceLock<Result<Arc<IdeaTags>, String>>,
     heavy: RwLock<Arc<Heavy>>,
@@ -132,9 +134,10 @@ impl Mounted {
     fn new(dirs: (PathBuf, PathBuf), epoch: u64) -> Self {
         Self {
             dirs,
-            epoch,
+            epoch: AtomicU64::new(epoch),
             install_backed: AtomicBool::new(false),
             opened: OnceLock::new(),
+            first_look: OnceLock::new(),
             localisation: OnceLock::new(),
             idea_tags: OnceLock::new(),
             heavy: RwLock::default(),
@@ -146,7 +149,7 @@ impl Mounted {
     }
 }
 
-pub(crate) struct Content {
+pub struct Content {
     pack: FactSlice,
     unread: Mutex<BTreeSet<String>>,
     identity: Identity,
@@ -154,6 +157,8 @@ pub(crate) struct Content {
     holding: AtomicBool,
     mounted: RwLock<Arc<Mounted>>,
 }
+
+const HELD: u64 = u64::MAX;
 
 impl Content {
     pub(crate) fn new(pack: FactSlice, identity: Identity) -> Self {
@@ -183,7 +188,7 @@ impl Content {
                 let effective = content_reader_layers::install_dirs();
                 return (held.dirs != effective).then_some(effective);
             }
-            if held.epoch != epoch {
+            if ![epoch, HELD].contains(&held.epoch.load(Ordering::Acquire)) {
                 let next = content_reader_layers::install_dirs();
                 if held.dirs != next {
                     return Some(next);
@@ -315,15 +320,63 @@ impl Content {
         language.strip_prefix("l_").unwrap_or(language)
     }
 
-    pub(crate) fn each_unread(&self, each: impl FnMut(&String)) {
-        self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter().for_each(each);
+    pub(crate) fn lacking(&self) -> Option<[u8; 32]> {
+        match self.opened() {
+            Err(why) => Some(*blake3::hash(why.as_bytes()).as_bytes()),
+            Ok(opened) => opened.content.as_recorded().err().map(|_| opened.content.layers.context_digest()),
+        }
+    }
+
+    pub(crate) fn is_unsound(&self) -> bool {
+        matches!(self.current_mounted().opened.get(), Some(Ok(opened)) if opened.content.layers.is_unsound())
+    }
+
+    pub(crate) fn hold(&self) {
+        self.current_mounted().epoch.store(HELD, Ordering::Release);
+    }
+
+    pub(crate) fn watch(&self) {
+        let mounted = self.current_mounted();
+        let Some(Ok(opened)) = mounted.opened.get() else { return };
+        mounted.first_look.get_or_init(|| {
+            let content = Arc::clone(&opened.content);
+            let armed = content.layers.watch_folders();
+            let look = move || drop(content.layers.admit_generation());
+            Some((armed, std::thread::Builder::new().name("battleplan content look".into()).spawn(look).ok()?))
+        });
+    }
+
+    pub(crate) fn is_as_read(&self) -> bool {
+        let mounted = self.current_mounted();
+        match mounted.opened.get() {
+            None => true,
+            Some(Err(_)) => false,
+            Some(Ok(opened)) => {
+                let layers = &opened.content.layers;
+                let looking = mounted.first_look.get().and_then(Option::as_ref).is_some_and(|(armed, look)| !look.is_finished() && !layers.folders_may_have_changed_since(armed));
+                !layers.is_unsound() && opened.content.as_recorded().is_ok() && (looking || layers.admit_generation().is_ok())
+            }
+        }
+    }
+
+    pub(crate) fn digest(&self, hash: &mut blake3::Hasher) {
+        let mut field = |bytes: &[u8]| {
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        if let Some(lacking) = self.lacking() {
+            field(&lacking);
+        }
+        for why in self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            field(why.as_bytes());
+        }
     }
 
     fn localised(&self) -> Result<Arc<Localisation>, String> {
         let mounted = self.mounted();
         mounted.localisation.get_or_init(|| {
             let opened = self.opened_in(&mounted)?;
-            let dir = cache_dir();
+            let dir = content_reader_layers::hash_cache_dir();
             let result = executable_tables::scope(opened.tables, || {
                 localisation::read_shared(&opened.content.layers, self.language(), |layers, language| {
                     if dir.as_os_str().is_empty() {

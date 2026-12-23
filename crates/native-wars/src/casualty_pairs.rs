@@ -24,7 +24,7 @@ pub const DEALT: ColumnSpec = ColumnSpec::new(
 .unit("Casualties");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "On an owner row, the canonical holder slot of the country identity").label("Slot");
 
-pub static CASUALTY_PAIRS: Descriptor = Descriptor {
+pub(crate) static CASUALTY_PAIRS: Descriptor = Descriptor {
     name: "wars.casualty-pairs",
     version: 3,
     title: "Casualties between countries",
@@ -51,8 +51,8 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(CasualtyPairs::new(facts), facts, DATASET.inputs),
 };
 
-pub const NOT_AT_WAR: &str = "Not at war";
-pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
+pub(crate) const NOT_AT_WAR: &str = "Not at war";
+pub(crate) const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum RowId {
@@ -111,7 +111,7 @@ pub fn table_columns() -> Vec<Column> {
     ]
 }
 
-pub struct CasualtyPairs {
+pub(crate) struct CasualtyPairs {
     shown: Shown<RowId>,
     identities: Arc<Identities>,
     book: IdentityBook,
@@ -126,7 +126,7 @@ pub struct CasualtyPairs {
 impl CasualtyPairs {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::compact(table_columns()),
+            shown: Shown::full(table_columns()),
             identities: Arc::clone(&facts.identities),
             book: IdentityBook::new(),
             lives: BranchLives::new(),

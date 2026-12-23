@@ -8,7 +8,7 @@ use crate::out::Out;
 
 pub use widget_data::frame::{BACK_TO, COUNTRIES, Count, Cut, Drill, Foot, Lead, Phrase, ROWS, Scope, TOTAL, Total, count_words, counted_scope, shown_more};
 
-pub const MORE_PATH: &str = "\u{2026}";
+pub(crate) const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,17 +100,17 @@ pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
     (!said.is_empty()).then(|| Scope::of(said.into_iter().map(Phrase::said)))
 }
 
-pub fn shown_measure<'a>(content: &'a FrameContent, l: &FrameLayout) -> Option<&'a str> {
+pub(crate) fn shown_measure<'a>(content: &'a FrameContent, l: &FrameLayout) -> Option<&'a str> {
     let Look::Chip { text: Some(text), .. } = &l.measure.as_ref()?.look else { return None };
     content.measure.as_deref().filter(|_| !text.truncated)
 }
 
-pub fn header_words(content: &FrameContent, l: &FrameLayout, body_heading: Option<&str>) -> Vec<String> {
+pub(crate) fn header_words(content: &FrameContent, l: &FrameLayout, body_heading: Option<&str>) -> Vec<String> {
     let measure = shown_measure(content, l).map(str::to_owned);
     std::iter::once(content.title.clone()).chain(body_heading.map(str::to_owned)).chain(measure).chain(l.controls.iter().filter_map(|p| p.label.clone())).filter(|w| !w.is_empty()).collect()
 }
 
-pub fn said_once(scope: Option<Scope>, header: &[String], unit: Option<&str>) -> Option<Scope> {
+pub(crate) fn said_once(scope: Option<Scope>, header: &[String], unit: Option<&str>) -> Option<Scope> {
     let scope = scope?;
     let said = |words: &str| {
         header.iter().any(|said| said.eq_ignore_ascii_case(words) || said.rsplit_once(": ").is_some_and(|(_, last)| last.eq_ignore_ascii_case(words)))
@@ -129,7 +129,7 @@ pub fn said_once(scope: Option<Scope>, header: &[String], unit: Option<&str>) ->
     (!phrases.is_empty()).then(|| Scope { phrases, ..scope })
 }
 
-pub fn foot_height(content: &FootContent<'_>, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn foot_height(content: &FootContent<'_>, cx: &Ctx<'_>) -> f32 {
     let f = &cx.styles.frame;
     match content.rows() {
         0 => 0.0,
@@ -371,7 +371,7 @@ fn say_total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, area: Rect) {
     out.node(Node::new(Key::of(("frame", "total", "said")), Role::Label, area).name(TOTAL.to_owned()).value(total.printed(), total.said()));
 }
 
-pub fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {
+pub(crate) fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {
     use crate::tooltip::{TipRow, TipValue, Tooltip};
     let value = TipValue::Figure(total.figure_words(false).into_iter().skip(1).map(|(t, _)| t).collect::<Vec<_>>().join(" "));
     Tooltip::new(String::new(), None, vec![TipRow::new(TOTAL, value).strong()], anchor)
@@ -478,14 +478,14 @@ pub fn register(frame: FrameImpl) {
     let _ = FRAME_IMPL.set(frame);
 }
 
-pub fn layout_in(content: &FrameContent, (width, height): (f32, f32), show_summary: bool, column: Option<f32>, cx: &Ctx<'_>) -> FrameLayout {
+pub(crate) fn layout_in(content: &FrameContent, (width, height): (f32, f32), show_summary: bool, column: Option<f32>, cx: &Ctx<'_>) -> FrameLayout {
     match column.filter(|c| *c < width) {
         Some(c) => FrameLayout { width, ..layout(content, c, height, show_summary, cx).shifted(f32::midpoint(width - c, 0.0).round()) },
         None => layout(content, width, height, show_summary, cx),
     }
 }
 
-pub fn layout_spanning(content: &FrameContent, (width, height): (f32, f32), show_summary: bool, column: Option<f32>, cx: &Ctx<'_>) -> FrameLayout {
+pub(crate) fn layout_spanning(content: &FrameContent, (width, height): (f32, f32), show_summary: bool, column: Option<f32>, cx: &Ctx<'_>) -> FrameLayout {
     match column.filter(|c| *c < width) {
         Some(c) => {
             let shift = if cx.tokens.appearance.centred { f32::midpoint(width - c, 0.0).round() } else { 0.0 };

@@ -47,25 +47,25 @@ pub const LABEL: ColumnSpec = ColumnSpec::new(
     "War rows: the war's name as the game builds it from the war relation it is represented by, the instigator's war goal type and the countries' names and adjectives, read through the recorded content",
 )
 .label("War");
-pub const VIEWPOINT: ColumnSpec = ColumnSpec::new("viewpoint", CellKind::Value, "War rows: the canonical holder slot of the recording client's country, whose side is side 0").label("Viewpoint");
-pub const VIEWPOINT_ATTACKS: ColumnSpec = ColumnSpec::new(
+pub(crate) const VIEWPOINT: ColumnSpec = ColumnSpec::new("viewpoint", CellKind::Value, "War rows: the canonical holder slot of the recording client's country, whose side is side 0").label("Viewpoint");
+pub(crate) const VIEWPOINT_ATTACKS: ColumnSpec = ColumnSpec::new(
     "viewpoint-attacks",
     CellKind::Value,
     "War rows: 1 when the recording client's side holds the instigator of the war relation the war is represented by, 0 when it defends",
 )
 .label("Recording Client Attacks");
-pub const INSTIGATOR: ColumnSpec = ColumnSpec::new("instigator", CellKind::Value, "War rows: the canonical holder slot of the instigator of the war relation the war is represented by").label("Instigator");
+pub(crate) const INSTIGATOR: ColumnSpec = ColumnSpec::new("instigator", CellKind::Value, "War rows: the canonical holder slot of the instigator of the war relation the war is represented by").label("Instigator");
 pub const DEFENDER: ColumnSpec = ColumnSpec::new("defender", CellKind::Value, "War rows: the canonical holder slot of the other country of the war relation the war is represented by").label("Defender");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "Capitulation rows: the capitulated country's canonical holder slot").label("Slot");
 pub const HOUR: ColumnSpec = ColumnSpec::new("hour", CellKind::Value, "Capitulation rows: the game hour the country capitulated, as recorded").label("Capitulated");
 
-pub const WAR_ROW: &str = "war";
-pub const CAPITULATION_ROW: &str = "capitulation";
+pub(crate) const WAR_ROW: &str = "war";
+pub(crate) const CAPITULATION_ROW: &str = "capitulation";
 
 pub const COLUMNS: [ColumnSpec; 12] = [KIND, WAR, LABEL, VIEWPOINT, VIEWPOINT_ATTACKS, INSTIGATOR, DEFENDER, NAME, PAINT, ART, TAG, SLOT];
 const LAST_COLUMNS: [ColumnSpec; 1] = [HOUR];
 
-pub static WAR_LABELS: Descriptor = Descriptor {
+pub(crate) static WAR_LABELS: Descriptor = Descriptor {
     name: "wars.war-labels",
     version: 2,
     title: "War labels",
@@ -93,7 +93,7 @@ const OWNED_COLUMNS: [&str; 5] = ["first_country", "second_country", "retired", 
 const GOAL_COLUMNS: [&str; 6] = ["resolved", "type_token", "state_count", "first_state", "country_count", "first_country"];
 const APPEARANCE_COLUMNS: [&str; 4] = ["name_tag", "cosmetic_tag", "leader_ideology", "overlord"];
 
-pub const LABEL_INPUTS: [Input; 17] = [
+pub(crate) const LABEL_INPUTS: [Input; 17] = [
     war_view::INPUTS[0],
     war_view::INPUTS[1],
     war_view::INPUTS[2],
@@ -122,18 +122,18 @@ pub static LABELS: Dataset = Dataset {
     open: |_, facts| fold::lent(WarLabels::new(facts), facts, &LABEL_INPUTS),
 };
 
-pub const NO_REPRESENTATIVE: &str = "The war relation this war is represented by is not known (a member's war overview score is not recorded), so its name is not recorded";
-pub const NO_OWNED_GOALS: &str = "Not recorded: the representative relation's owned goal list";
-pub const NO_GOAL: &str = "Not recorded: the instigator's first war goal";
-pub const NO_PREFIX: &str = "Not recorded: the war name prefix";
-pub const RESERVED_GOAL: &str = "The war goal names the reserved country, whose name this label does not read";
-pub const OVERLORD_LOOP: &str = "The country's overlords lead back to the country itself";
+pub(crate) const NO_REPRESENTATIVE: &str = "The war relation this war is represented by is not known (a member's war overview score is not recorded), so its name is not recorded";
+pub(crate) const NO_OWNED_GOALS: &str = "Not recorded: the representative relation's owned goal list";
+pub(crate) const NO_GOAL: &str = "Not recorded: the instigator's first war goal";
+pub(crate) const NO_PREFIX: &str = "Not recorded: the war name prefix";
+pub(crate) const RESERVED_GOAL: &str = "The war goal names the reserved country, whose name this label does not read";
+pub(crate) const OVERLORD_LOOP: &str = "The country's overlords lead back to the country itself";
 
 pub fn lane(id: WarId) -> u64 {
     id.rank()
 }
 
-pub fn war_of(lane: u64) -> WarId {
+pub(crate) fn war_of(lane: u64) -> WarId {
     WarId { first_hour: ((lane >> 32) as u32 ^ 0x8000_0000).cast_signed(), number: lane as u32 }
 }
 
@@ -152,7 +152,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn hour(&mut self, at: &Hour<'_>) -> Result<Seen, String> {
+    pub fn hour(&mut self, at: &Hour<'_>) -> Result<Arc<Seen>, String> {
         self.follow.step(&self.reader, at)
     }
 
@@ -190,10 +190,11 @@ fn sides(war: &War) -> [(i64, &[u32]); 2] {
 }
 
 #[derive(Default)]
-pub struct WarParticipants {
+pub(crate) struct WarParticipants {
     out: HistoryOut,
     watch: Watch,
     placed: Kept<u64, (u64, i64)>,
+    presented: Option<Arc<Seen>>,
 }
 
 const PLACED_PART: u8 = handover::OWN;
@@ -211,6 +212,7 @@ fn placed_of(r: &mut WireReader<'_>) -> Result<(u64, i64), CodecError> {
 impl WarParticipants {
     fn dark(&mut self, dark: Dark) {
         self.placed.clear();
+        self.presented = None;
         self.out.dark(dark);
     }
 }
@@ -223,6 +225,9 @@ impl Stream for WarParticipants {
             Err(why) => return self.dark(Dark::Blind(Arc::from(why))),
         };
         let was_dark = self.out.lit();
+        if !was_dark && self.presented.as_ref().is_some_and(|presented| Arc::ptr_eq(presented, &seen)) {
+            return;
+        }
         let mut next: BTreeMap<u64, (u64, i64)> = BTreeMap::new();
         for war in &seen.wars {
             for (side, members) in sides(war) {
@@ -247,6 +252,7 @@ impl Stream for WarParticipants {
                 self.placed.insert(key, placed);
             }
         }
+        self.presented = Some(seen);
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
@@ -274,6 +280,7 @@ impl Stream for WarParticipants {
         handover::claimed(records, &parts)?;
         self.out.import(handover::HISTORY, records)?;
         self.placed.import(PLACED_PART, records, placed_of)?;
+        self.presented = None;
         self.watch.import(PARTICIPANTS_WATCH_PART, records)
     }
 
@@ -471,7 +478,7 @@ fn keys_of(r: &mut WireReader<'_>) -> Result<Vec<Arc<str>>, CodecError> {
     r.list(|r| r.str())
 }
 
-pub struct Labeller {
+pub(crate) struct Labeller {
     fields: Fields,
     lexicon: Lexicon,
     names: Arc<dataset::Names>,
@@ -705,7 +712,7 @@ impl Labeller {
 
 }
 
-pub struct WarLabels {
+pub(crate) struct WarLabels {
     shown: Shown<u64>,
     watch: Watch,
     fields: Fields,
@@ -715,6 +722,8 @@ pub struct WarLabels {
     capitulation_ids: HashMap<String, u64>,
     capitulation_rows: Kept<u64, Arc<str>>,
     previous: Option<i32>,
+    rowed: Option<Arc<Seen>>,
+    coming: Option<i32>,
     told: Scalars,
     keyed: Keyed,
 }
@@ -995,7 +1004,7 @@ fn complete(at: &Hour<'_>, index: usize) -> Result<(), widget_data::missing::Mis
 impl WarLabels {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(columns()),
+            shown: Shown::full(columns()),
             watch: Watch::default(),
             fields: Fields::new(),
             labeller: Labeller::new(facts),
@@ -1004,6 +1013,8 @@ impl WarLabels {
             capitulation_ids: HashMap::new(),
             capitulation_rows: Kept::new(),
             previous: None,
+            rowed: None,
+            coming: None,
             told: Scalars::default(),
             keyed: Keyed::default(),
         }
@@ -1088,6 +1099,7 @@ impl WarLabels {
         } else {
             Vec::new()
         };
+        self.coming = capitulated.iter().map(|&(_, hour)| hour).filter(|&hour| hour > at.hour).min();
         let mut raws: Vec<u32> = seen.read.ids.values().copied().collect();
         raws.extend(capitulated.iter().map(|&(raw, _)| raw));
         let known: Vec<(u32, Identity)> = raws.into_iter().filter_map(|raw| Some((raw, identity(raw)?))).collect();
@@ -1124,6 +1136,7 @@ impl WarLabels {
     fn unseen(&mut self) {
         self.capitulations.forget_identities();
         self.previous = None;
+        self.rowed = None;
     }
 }
 
@@ -1138,12 +1151,17 @@ impl Fold for WarLabels {
             Ok(seen) => {
                 let quiet = Labeller::quiet(at, self.previous);
                 self.follow_spans(&seen, at.hour);
+                if quiet && at.all_inputs_quiet() && self.coming.is_none_or(|coming| at.hour < coming) && self.rowed.as_ref().is_some_and(|rowed| Arc::ptr_eq(rowed, &seen)) {
+                    self.previous = Some(at.hour);
+                    return;
+                }
                 for war in &seen.wars {
                     self.war_row(at, &seen, war, quiet);
                 }
                 self.labeller.retain(&seen);
                 self.capitulations(at, &seen);
                 self.previous = Some(at.hour);
+                self.rowed = Some(seen);
             }
             Err(_) => self.unseen(),
         }

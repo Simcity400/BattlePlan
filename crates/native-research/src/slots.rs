@@ -10,34 +10,34 @@ use replay_data::rows::{ResearchAssignmentRow, ResearchModifierRow as M, TableId
 use widget_data::model::{Cell, Column, Paint, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
-pub const PROGRESS_GAME_DECIMALS: u8 = 1;
+pub(crate) const PROGRESS_GAME_DECIMALS: u8 = 1;
 
 pub const COL_SLOT: &str = "slot";
 pub const COL_STATUS: &str = "status";
 pub const COL_NAME: &str = "name";
 pub const COL_ART: &str = "art";
 pub const COL_PROGRESS: &str = "progress";
-pub const COL_DAYS_LEFT: &str = "days-left";
-pub const COL_BANKED_DAYS: &str = "banked-days";
-pub const COL_BANK_LIMIT: &str = "bank-limit";
-pub const COL_READ_HOUR: &str = "read-hour";
-pub const COL_TOKEN: &str = "token";
-pub const COL_FOLDER_KEY: &str = "folder-key";
-pub const COL_FOLDER_NAME: &str = "folder-name";
-pub const COL_ORDINAL: &str = "ordinal";
+pub(crate) const COL_DAYS_LEFT: &str = "days-left";
+pub(crate) const COL_BANKED_DAYS: &str = "banked-days";
+pub(crate) const COL_BANK_LIMIT: &str = "bank-limit";
+pub(crate) const COL_READ_HOUR: &str = "read-hour";
+pub(crate) const COL_TOKEN: &str = "token";
+pub(crate) const COL_FOLDER_KEY: &str = "folder-key";
+pub(crate) const COL_FOLDER_NAME: &str = "folder-name";
+pub(crate) const COL_ORDINAL: &str = "ordinal";
 
-pub const STATUS_RESEARCHING: &str = "Researching";
-pub const STATUS_IDLE: &str = "Idle";
+pub(crate) const STATUS_RESEARCHING: &str = "Researching";
+pub(crate) const STATUS_IDLE: &str = "Idle";
 
-pub const NO_COVERAGE: &str = "No research read covers this hour";
-pub const NO_READ: &str = "No research read of this country is recorded";
-pub const NO_READ_BY_HOUR: &str = "No research read of this country is recorded by this hour";
-pub const SLOTS_SPLIT_READ: &str = "This country's research slots were not read at the same hour";
-pub const SLOTS_UNREAD: &str = "Research in these slots was not recorded";
-pub const SLOTS_INVALID: &str = "Research in these slots could not be read";
+pub(crate) const NO_COVERAGE: &str = "No research read covers this hour";
+pub(crate) const NO_READ: &str = "No research read of this country is recorded";
+pub(crate) const NO_READ_BY_HOUR: &str = "No research read of this country is recorded by this hour";
+pub(crate) const SLOTS_SPLIT_READ: &str = "This country's research slots were not read at the same hour";
+pub(crate) const SLOTS_UNREAD: &str = "Research in these slots was not recorded";
+pub(crate) const SLOTS_INVALID: &str = "Research in these slots could not be read";
 pub const PROGRESS_NOT_RECORDED: &str = "Research progress was not recorded";
-pub const DAYS_LEFT_NOT_RECORDED: &str = "Days left estimate was not recorded";
-pub const IDLE_NOT_APPLICABLE: &str = "Slot is idle";
+pub(crate) const DAYS_LEFT_NOT_RECORDED: &str = "Days left estimate was not recorded";
+pub(crate) const IDLE_NOT_APPLICABLE: &str = "Slot is idle";
 
 const INPUTS_TABLE: u32 = TableId::ResearchInputs.index() as u32;
 const MODIFIERS_TABLE: u32 = TableId::ResearchModifiers.index() as u32;
@@ -85,7 +85,7 @@ pub static FOLDERS: Descriptor = Descriptor {
     missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read research folders",
 };
 
-pub static FOLDERS_DATASET: Dataset = Dataset {
+pub(crate) static FOLDERS_DATASET: Dataset = Dataset {
     descriptor: &FOLDERS,
     inputs: &[],
     stored: Stored::Nothing,
@@ -215,7 +215,7 @@ pub fn base_cost(cost_debug: u8, cost_raw: i64, cost_scale_raw: i64) -> Option<i
     (cost > 0 && cost <= i128::from(i64::MAX)).then_some(cost)
 }
 
-pub fn progress_thousandths(progress_raw: i64, base_cost: i128) -> Option<i64> {
+pub(crate) fn progress_thousandths(progress_raw: i64, base_cost: i128) -> Option<i64> {
     if base_cost <= 0 || progress_raw < 0 {
         return None;
     }
@@ -525,7 +525,7 @@ impl TechResolution {
     }
 }
 
-pub const FOLDERS_UNDECIDED: &str = "Whether these research folders show is decided by availability triggers naming a condition other than the recorded DLC set, which is not evaluated here, so where each later folder stands is not recorded";
+pub(crate) const FOLDERS_UNDECIDED: &str = "Whether these research folders show is decided by availability triggers naming a condition other than the recorded DLC set, which is not evaluated here, so where each later folder stands is not recorded";
 
 struct Listed {
     shown: Vec<(String, Option<usize>)>,
@@ -617,7 +617,7 @@ fn keyed(token: &str, why: &str) -> TextValue {
     Text::new(token).map_or_else(|_| TextValue::NotRecorded(reason(why)), |text| TextValue::Partial { text, reason: reason(why), bound: widget_data::Bound::Partial })
 }
 
-pub fn folders_columns() -> Vec<Column> {
+pub(crate) fn folders_columns() -> Vec<Column> {
     FOLDERS
         .columns
         .iter()
@@ -628,7 +628,7 @@ pub fn folders_columns() -> Vec<Column> {
         .collect()
 }
 
-pub struct ResearchFolders {
+pub(crate) struct ResearchFolders {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     shown: Shown<u32>,

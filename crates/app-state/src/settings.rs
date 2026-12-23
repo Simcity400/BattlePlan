@@ -409,9 +409,9 @@ impl Theme {
     }
 }
 
-pub const NO_VARIANT: &str = "A theme needs a light or a dark variant.";
+pub(crate) const NO_VARIANT: &str = "A theme needs a light or a dark variant.";
 
-pub fn no_variant(half: Half) -> String {
+pub(crate) fn no_variant(half: Half) -> String {
     format!("This theme has no {} variant. Add one first.", half.word())
 }
 
@@ -445,11 +445,18 @@ pub struct IconStyle {
     pub icon: Option<Icon>,
 }
 
+pub const MAP_ICON: &str = "map";
+pub const ANALYTICS_ICON: &str = "analytics";
+pub const LIBRARY_ICON: &str = "library";
+
+pub fn page_icon(id: &crate::layout::PageId) -> String {
+    format!("page:{}", id.0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
     pub shown: bool,
     pub width: u16,
-    pub library_open: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -542,7 +549,7 @@ fn map_muted() -> bool {
 }
 
 pub const PLACE_WHOLE: u16 = 10_000;
-pub const BAD_OVERLAY_PLACE: &str = "The full-screen controls are placed within the screen.";
+pub(crate) const BAD_OVERLAY_PLACE: &str = "The full-screen controls are placed within the screen.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlayPlace {
@@ -675,7 +682,7 @@ pub struct CatalogueView {
     pub columns: GalleryColumns,
 }
 
-pub const DEFAULT_THEME: &str = "battleplan";
+pub(crate) const DEFAULT_THEME: &str = "battleplan";
 pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<u16> = 200..=400;
 
 impl Default for Settings {
@@ -698,7 +705,7 @@ impl Default for Settings {
             widget_icons: BTreeMap::new(),
             themes: Vec::new(),
             backdrops: Vec::new(),
-            sidebar: Sidebar { shown: true, width: 232, library_open: true },
+            sidebar: Sidebar { shown: true, width: 232 },
             folders: Folders::default(),
             review_folders: false,
             map: MapSettings { vsync: true, interface_scale: DEFAULT_INTERFACE_SCALE, map_scale: Some(UNSCALED), frame_limit: None, fog: true, diagnostics: false, muted: map_muted(), choices: crate::map_settings::MapChoices::default(), overlay: None },
@@ -723,7 +730,7 @@ const INTERFACE_BASE_PERCENT: u16 = 90;
 pub const INTERFACE_SCALES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 pub type Room = [u32; 2];
 
-pub const SMALLEST_LAYOUT: Room = [800, 600];
+pub(crate) const SMALLEST_LAYOUT: Room = [800, 600];
 
 fn interface_basis_points(scale: u16) -> u32 {
     u32::from(scale) * u32::from(INTERFACE_BASE_PERCENT)
@@ -837,14 +844,14 @@ impl Document for Settings {
     }
 }
 
-pub const NAME_A_THEME: &str = "Enter a theme name.";
+pub(crate) const NAME_A_THEME: &str = "Enter a theme name.";
 pub const CLEAR_NOT_AVAILABLE: &str = "A clear backdrop isn’t available yet. Choose another backdrop to save this theme.";
 
 pub fn built_in(name: &str) -> String {
     format!("“{name}” is the name of a built-in theme. Choose another name.")
 }
 
-pub fn theme_taken(name: &str) -> String {
+pub(crate) fn theme_taken(name: &str) -> String {
     format!("“{name}” is already a theme. Choose another name.")
 }
 

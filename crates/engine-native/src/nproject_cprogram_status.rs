@@ -16,7 +16,7 @@ pub const PROJECT_POOL: usize = 0x18;
 pub const PROGRAMS: usize = 0x20;
 pub const BREAKTHROUGH: usize = 0x50;
 pub const BATCH: usize = 64;
-pub const BLOCK_LEN: usize = 0x68;
+pub(crate) const BLOCK_LEN: usize = 0x68;
 
 const PTR_FIELDS: [RecordField; 1] = [RecordField {
     source_offset: ccountry::PROGRAM_STATUS,

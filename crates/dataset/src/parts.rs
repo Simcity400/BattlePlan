@@ -11,7 +11,7 @@ pub const PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "The par
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "The part's art, when the recording names one");
 pub const VALUE: &str = "value";
 
-pub const SERIES_FROM: u32 = 1 << 31;
+pub(crate) const SERIES_FROM: u32 = 1 << 31;
 pub const UNSPLIT: u32 = SERIES_FROM;
 pub const UNSPLIT_NAME: &str = "Parts";
 pub const SHARED_ID: &str = "Two parts could not be told apart at this hour";

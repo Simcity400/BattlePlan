@@ -5,7 +5,7 @@ use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x02a9_9980);
 pub const STRIDE: usize = 0x18;
-pub const CAUSE_TYPE: usize = 0x08;
+pub(crate) const CAUSE_TYPE: usize = 0x08;
 pub const AMOUNT: usize = 0x10;
 pub const UPDATE_RVA: Rva = Rva(0x019e_fa30);
 

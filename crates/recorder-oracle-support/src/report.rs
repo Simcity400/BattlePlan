@@ -16,7 +16,7 @@ fn contained_refusal(reason: &str) -> bool {
     reason.contains("spool validation failed: ") || reason.contains("hook family ")
 }
 
-pub fn group_tables(name: &str) -> Vec<TableId> {
+pub(crate) fn group_tables(name: &str) -> Vec<TableId> {
     let last = name.rsplit(' ').next().unwrap_or(name);
     match last {
         "IntelSourcePools" => vec![TableId::IntelSources, TableId::IntelContributions],
@@ -53,13 +53,13 @@ pub fn daily_read(frame: &DecodedFrame, table: TableId) -> bool {
     frame.tables[table.index()].sampled_at() == Some(frame.hour) || frame.metrics.table_ns[table.index()] != 0
 }
 
-pub fn retired_table(table: TableId) -> bool {
+pub(crate) fn retired_table(table: TableId) -> bool {
     replay_data::format::FormatVersion::CURRENT
         .table_refusal(table)
         .is_some()
 }
 
-pub fn recorded_table_counts(frame: &DecodedFrame) -> BTreeMap<TableId, Result<usize, String>> {
+pub(crate) fn recorded_table_counts(frame: &DecodedFrame) -> BTreeMap<TableId, Result<usize, String>> {
     TableId::ALL
         .into_iter()
         .map(|table| {
@@ -172,7 +172,7 @@ impl Report {
         }
     }
 
-    pub fn content_warning(&self) -> Option<String> {
+    pub(crate) fn content_warning(&self) -> Option<String> {
         self.content_reads
             .as_ref()
             .and_then(|reads| reads.warning())
@@ -225,7 +225,7 @@ impl Report {
         }
     }
 
-    pub fn carried_group(&self, name: &str) -> Option<Option<Hour>> {
+    pub(crate) fn carried_group(&self, name: &str) -> Option<Option<Hour>> {
         let read_hours = self.read_hours.as_ref()?;
         if self.full_refresh() {
             return None;
@@ -405,7 +405,7 @@ impl Report {
         ));
     }
 
-    pub fn difference_lines(&self) -> Vec<String> {
+    pub(crate) fn difference_lines(&self) -> Vec<String> {
         if self.differences.is_empty() {
             return Vec::new();
         }
@@ -427,7 +427,7 @@ impl Report {
         lines
     }
 
-    pub fn limitation_lines(&self) -> impl Iterator<Item = String> + '_ {
+    pub(crate) fn limitation_lines(&self) -> impl Iterator<Item = String> + '_ {
         std::iter::once("Limitations:".to_owned()).chain(self.limitations.iter().flat_map(
             |(reason, subjects)| {
                 std::iter::once(format!("  {reason}: {} entries", subjects.len()))
@@ -572,7 +572,7 @@ impl Report {
         }
     }
 
-    pub fn display_precision_lines(&self) -> Vec<String> {
+    pub(crate) fn display_precision_lines(&self) -> Vec<String> {
         if self.display_compared.is_empty() {
             return Vec::new();
         }
@@ -614,7 +614,7 @@ impl Report {
         }
     }
 
-    pub fn coverage_line(&self) -> String {
+    pub(crate) fn coverage_line(&self) -> String {
         let mut line = format!(
             "Comparison status for recorded-format coverage: {}; {} table availability issues; {} failed or skipped comparison groups; {} groups with membership exclusions",
             if self.unavailable_tables() == 0
@@ -646,7 +646,7 @@ impl Report {
         line
     }
 
-    pub fn format_line(format: replay_data::format::FormatVersion) -> String {
+    pub(crate) fn format_line(format: replay_data::format::FormatVersion) -> String {
         let tables = TableId::ALL
             .into_iter()
             .filter(|&table| !retired_table(table))

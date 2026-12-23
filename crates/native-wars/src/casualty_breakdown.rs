@@ -22,7 +22,7 @@ use crate::casualty_totals::{IdentityBook, LAST_HOUR, hour_of, identity as total
 use crate::war_history::{self, Labeller, Watch};
 use crate::war_view::{self, WarId, key_of};
 
-pub const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
+pub(crate) const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
     VALUE,
     CellKind::Value,
     "Personnel casualties taken by the owning country, broken down by war and attacking enemy",
@@ -32,7 +32,7 @@ pub const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
 
 pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAKEN_VALUE, COMPOSITION, LAST_HOUR];
 
-pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
+pub(crate) static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     name: "wars.casualty-breakdown",
     version: 4,
     title: "Casualties breakdown",
@@ -83,21 +83,21 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const WAR_UNREAD: &str = "~unread";
-pub const WAR_NOT_READ: &str = "~war:not-read";
+pub(crate) const WAR_NOT_READ: &str = "~war:not-read";
 const WAR_BUCKET: &str = "~war:";
-pub const OWN_PREFIX: &str = "own:";
-pub const OWN_WAR: &str = "Grouped as this country's own war overview groups its wars. The game names a war only in the recording country's war overview, so this one is named by its enemies.";
+pub(crate) const OWN_PREFIX: &str = "own:";
+pub(crate) const OWN_WAR: &str = "Grouped as this country's own war overview groups its wars. The game names a war only in the recording country's war overview, so this one is named by its enemies.";
 const OWN_UNNAMED: &str = "The game names a war only in the recording country's war overview, and this war is not in it";
 const NOT_READ_NAME: &str = "Not Recorded";
 const STATUS_OWNER: &str = "~status";
 const STATUS_NAME: &str = "Casualties Status";
-pub const LIST_IN_PART: &str = "The game's war casualty list was only partly recorded";
-pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
-pub const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
+pub(crate) const LIST_IN_PART: &str = "The game's war casualty list was only partly recorded";
+pub(crate) const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
+pub(crate) const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
 pub const TOO_LARGE: &str = "These casualties pass the largest figure the breakdown holds";
 const UNNAMED_ENEMY: &str = "Country not named at this hour";
-pub const UNNAMED_OPPONENT: &str = "Unnamed Opponent";
-pub const UNNAMED_WAR: &str = "Unnamed War";
+pub(crate) const UNNAMED_OPPONENT: &str = "Unnamed Opponent";
+pub(crate) const UNNAMED_WAR: &str = "Unnamed War";
 
 fn unnamed_opponent() -> TextValue {
     opponent(TextValue::NotRecorded(reason(UNNAMED_ENEMY)))
@@ -342,9 +342,6 @@ fn parts_cells(
     owner: &str,
     part: Option<&str>,
     parent: Option<&str>,
-    name: TextValue,
-    paint: Option<Paint>,
-    art: Option<Art>,
     value: Value,
     composition: Option<TextValue>,
     last_hour: Option<i32>,
@@ -353,9 +350,9 @@ fn parts_cells(
         text_cell(Some(owner)),
         text_cell(part),
         text_cell(parent),
-        Cell::Text(name),
-        paint.map_or(Cell::Empty, Cell::Paint),
-        art.map_or(Cell::Empty, Cell::Art),
+        Cell::Empty,
+        Cell::Empty,
+        Cell::Empty,
         Cell::Value(value),
         composition.map_or(Cell::Empty, Cell::Text),
         last_hour.map_or(Cell::Empty, |h| count(Some(i64::from(h)), None, None)),
@@ -420,9 +417,8 @@ fn parts_key(owner: &str, part: Option<&str>, parent: Option<&str>) -> RowKey {
     }
 }
 
-pub struct CasualtyBreakdownFold {
+pub(crate) struct CasualtyBreakdownFold {
     shown: Shown<RowId>,
-    identities: Arc<Identities>,
     book: IdentityBook,
     watch: Watch,
     labeller: Labeller,
@@ -450,8 +446,7 @@ pub struct CasualtyBreakdownFold {
 impl CasualtyBreakdownFold {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(table_columns()),
-            identities: Arc::clone(&facts.identities),
+            shown: Shown::full(table_columns()),
             book: IdentityBook::new(),
             watch: Watch::default(),
             labeller: Labeller::new(facts),
@@ -771,16 +766,8 @@ impl CasualtyBreakdownFold {
         keyed_rows: &mut HashSet<RowKey>,
     ) {
         let Some(owner_rec) = self.book.get(owner_id).cloned() else { return };
-        let (Some(owner_key), Some(owner_cells)) = (self.book.row_key(owner_id, held), self.book.cells(owner_id, held, &self.identities, hour)) else {
-            return;
-        };
+        let Some(owner_key) = self.book.row_key(owner_id, held) else { return };
         let owner_str = owner_key.as_str().to_owned();
-        let owner_name = match &owner_cells[0] {
-            Cell::Text(t) => t.clone(),
-            _ => TextValue::NotRecorded(reason(NO_NAME)),
-        };
-        let owner_paint = owner_cells[1].paint();
-        let owner_art = owner_cells[2].art().cloned();
         let owner_last = (!owner_rec.live).then_some(owner_rec.last_hour);
         let totals_issue = self.totals_refusal.as_deref().or_else(|| self.partial_ids.contains_key(&owner_id).then_some(LIST_IN_PART));
 
@@ -832,9 +819,7 @@ impl CasualtyBreakdownFold {
         }
 
         let mut whole_sum: Result<i128, String> = Ok(0);
-        let mut named_wars: Vec<(RowId, RowKey, Vec<Cell>, WarNaming)> = Vec::with_capacity(wars.len());
         for (bucket, enemies) in &wars {
-            let mut naming = WarNaming { key: bucket.key(), name: war_name(&bucket.key()), enemies: Vec::with_capacity(enemies.len()) };
             let war_key = bucket.key();
             let mut war_sum: Result<i128, String> = Ok(0);
             for (&enemy_id, (amount, ended_last, _)) in enemies {
@@ -853,40 +838,27 @@ impl CasualtyBreakdownFold {
                     },
                     Err(why) => Value::NotRecorded(reason(why)),
                 };
-                let (enemy_row_id, enemy_part, name_key, [name_cell, paint_cell, art_cell], enemy_last_hour) = match self.book.get(enemy_id) {
+                let (enemy_row_id, enemy_part, name_key, enemy_last_hour) = match self.book.get(enemy_id) {
                     Some(enemy_rec) => {
                         let enemy_key = self.book.row_key(enemy_id, held).map_or_else(|| format!("#{}", enemy_id.0), |k| k.as_str().to_owned());
                         let at_hour = ended_last.unwrap_or(hour);
-                        let (name_key, cells) = if enemy_rec.live && ended_last.is_none() {
-                            let cells = match self.book.cells(enemy_id, held, &self.identities, hour) {
-                                Some([n, p, a, _]) => [n, p, a],
-                                None => self.identities.at_slot(&enemy_rec.tag, enemy_rec.slot, at_hour).cells(),
-                            };
-                            (NameKey::Code(LIVE_ENEMY), cells)
+                        let name_key = if enemy_rec.live && ended_last.is_none() {
+                            NameKey::Code(LIVE_ENEMY)
                         } else {
                             let at = at_hour.min(if enemy_rec.live { hour } else { enemy_rec.last_hour });
-                            let name_key = NameKey::List(vec![NameKey::Recorded(Arc::from(&*enemy_rec.tag)), NameKey::Hour(at)]);
-                            let cells = self.identities.at_slot(&enemy_rec.tag, enemy_rec.slot, at).cells();
-                            (name_key, cells)
+                            NameKey::List(vec![NameKey::Recorded(Arc::from(&*enemy_rec.tag)), NameKey::Hour(at)])
                         };
                         let departed_hour = (!enemy_rec.live).then_some(enemy_rec.last_hour);
-                        (EnemyId::Witnessed(enemy_rec.slot, enemy_rec.ordinal), enemy_key, name_key, cells, departed_hour)
+                        (EnemyId::Witnessed(enemy_rec.slot, enemy_rec.ordinal), enemy_key, name_key, departed_hour)
                     }
                     None => {
-                        let name_key = NameKey::Code(UNNAMED);
-                        (EnemyId::Unnamed(enemy_id.0), format!("#{}", enemy_id.0), name_key, [Cell::Empty, Cell::Empty, Cell::Empty], *ended_last)
+                        (EnemyId::Unnamed(enemy_id.0), format!("#{}", enemy_id.0), NameKey::Code(UNNAMED), *ended_last)
                     }
                 };
-                let enemy_name = match name_cell {
-                    Cell::Text(t) => opponent(t),
-                    _ => unnamed_opponent(),
-                };
-                let (enemy_paint, enemy_art) = (paint_cell.paint(), art_cell.art().cloned());
                 let comp = ended_last.map(|h| known_text(&format!("Last fought {}", format_day(h))));
                 let rid = RowId::Enemy(owner_rec.slot, owner_rec.ordinal, *bucket, enemy_row_id);
                 next.insert(rid);
-                naming.enemies.push((enemy_part.clone(), enemy_name.clone(), enemy_val.clone()));
-                let cells = parts_cells(&owner_str, Some(&enemy_part), Some(&war_key), enemy_name, enemy_paint, enemy_art, enemy_val, comp, enemy_last_hour);
+                let cells = parts_cells(&owner_str, Some(&enemy_part), Some(&war_key), enemy_val, comp, enemy_last_hour);
                 let row_key = parts_key(&owner_str, Some(&enemy_part), Some(&war_key));
                 self.keyed.set(&row_key, name_key);
                 keyed_rows.insert(row_key.clone());
@@ -918,19 +890,12 @@ impl CasualtyBreakdownFold {
             next.insert(rid);
             let row_key = parts_key(&owner_str, Some(&war_key), None);
             if let WarBucket::Client(id) = bucket
-                && let Some((label, key)) = self.labels.get(id)
+                && let Some((_, key)) = self.labels.get(id)
             {
-                naming.name = label.clone();
                 self.keyed.set(&row_key, key.clone());
                 keyed_rows.insert(row_key.clone());
             }
-            let cells = parts_cells(&owner_str, Some(&war_key), None, naming.name.clone(), None, None, war_val, war_comp, None);
-            named_wars.push((rid, row_key, cells, naming));
-        }
-        let (placed, namings): (Vec<_>, Vec<_>) = named_wars.into_iter().map(|(rid, row_key, cells, naming)| ((rid, row_key, cells), naming)).unzip();
-        for ((rid, row_key, mut cells), name) in placed.into_iter().zip(war_names(namings)) {
-            cells[3] = Cell::Text(name);
-            self.shown.set(rid, row_key, cells);
+            self.shown.set(rid, row_key, parts_cells(&owner_str, Some(&war_key), None, war_val, war_comp, None));
         }
 
         if let Some(why) = &self.truncated {
@@ -939,9 +904,6 @@ impl CasualtyBreakdownFold {
             let cells = parts_cells(
                 &owner_str,
                 Some(WAR_UNREAD),
-                None,
-                war_name(WAR_UNREAD),
-                None,
                 None,
                 Value::NotRecorded(reason(why)),
                 Some(known_text(why)),
@@ -968,7 +930,7 @@ impl CasualtyBreakdownFold {
         };
         let rid = RowId::Whole(owner_rec.slot, owner_rec.ordinal);
         next.insert(rid);
-        let cells = parts_cells(&owner_str, None, None, owner_name, owner_paint, owner_art, whole_val, whole_comp, owner_last);
+        let cells = parts_cells(&owner_str, None, None, whole_val, whole_comp, owner_last);
         self.shown.set(rid, parts_key(&owner_str, None, None), cells);
     }
 
@@ -1001,9 +963,6 @@ impl CasualtyBreakdownFold {
         if let Some(why) = self.truncated.as_deref().or(self.totals_refusal.as_deref()) {
             let cells = parts_cells(
                 STATUS_OWNER,
-                None,
-                None,
-                known_text(STATUS_NAME),
                 None,
                 None,
                 Value::NotRecorded(reason(why)),
@@ -1221,14 +1180,14 @@ pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By"
 const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &crate::casualty_pairs::CASUALTY_PAIRS, params: &[] }, views::series::HOLDERS];
 
 pub const TITLE: &str = "War Casualty Breakdown";
-pub const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
+pub(crate) const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
 
 pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
     (kind == BASE.kind && option == SPLIT_BY.name && choice == Some("war") && chosen(MEASURE.name).as_deref() == Some("dealt")).then_some(RECORDED_BY_ENEMY_ONLY)
 }
 pub const CASUALTIES: &str = "Casualties";
-pub const TAKEN_FROM: &str = "Taken From";
-pub const DEALT_TO: &str = "Dealt To";
+pub(crate) const TAKEN_FROM: &str = "Taken From";
+pub(crate) const DEALT_TO: &str = "Dealt To";
 
 fn cell_text<'t>(t: &'t Table, row: usize, col: usize) -> Option<&'t str> {
     t.cell(row, col).text().and_then(TextValue::text).map(|s| s.as_str())
@@ -1415,7 +1374,7 @@ fn enemies_name(children: &[(String, TextValue, Value)], unnamed: &str) -> TextV
 
 pub(crate) const NO_CASUALTIES: &str = "No War Casualties";
 
-pub fn war_year(key: &str) -> Option<String> {
+pub(crate) fn war_year(key: &str) -> Option<String> {
     let id = key.strip_prefix(OWN_PREFIX).unwrap_or(key);
     let hour = id.split_once('.')?.0.parse::<i32>().ok()?;
     widget_data::date::date_parts(hour).map(|d| d.year)

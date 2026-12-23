@@ -156,11 +156,11 @@ impl<C: PartialEq> PartialEq for Table<C> {
     }
 }
 
-pub const UNKNOWN_ROW: &str = "the change names a row the table does not hold";
+pub(crate) const UNKNOWN_ROW: &str = "the change names a row the table does not hold";
 pub const UNKNOWN_COLUMN: &str = "the change names a column the table does not have";
 pub const DUPLICATE_KEY: &str = "two rows share one key";
 pub const TWICE: &str = "the change names one row twice";
-pub const WRONG_WIDTH: &str = "a row holds the wrong number of cells";
+pub(crate) const WRONG_WIDTH: &str = "a row holds the wrong number of cells";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableError {

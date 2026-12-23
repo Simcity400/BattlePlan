@@ -1,6 +1,6 @@
 use crate::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 
-pub const NULL_ELECTION_HOUR: i32 = HOUR_EPOCH + DAYS_PER_YEAR * HOURS_PER_DAY;
+pub(crate) const NULL_ELECTION_HOUR: i32 = HOUR_EPOCH + DAYS_PER_YEAR * HOURS_PER_DAY;
 pub const RESET_LAST_ELECTION: i32 = HOUR_EPOCH - DAYS_PER_YEAR * HOURS_PER_DAY;
 
 pub fn needs_election_cache(last: i32) -> bool {
@@ -11,7 +11,7 @@ pub fn last_election(last: i32) -> Option<i32> {
     (!needs_election_cache(last)).then_some(last)
 }
 
-pub fn election_date(last: i32, interval: i32) -> i32 {
+pub(crate) fn election_date(last: i32, interval: i32) -> i32 {
     fn parts(hour: i32) -> (i32, i32, i32) {
         let days = hour.wrapping_sub(HOUR_EPOCH) / HOURS_PER_DAY;
         let ordinal = days % DAYS_PER_YEAR;

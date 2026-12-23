@@ -28,7 +28,7 @@ pub fn icon_key(kind: usize, combat: u64) -> u128 {
 }
 
 pub const PLAYER_KEY: u128 = PLAYER << PART;
-pub const BORROWED_KEY: u128 = BORROWED << PART;
+pub(crate) const BORROWED_KEY: u128 = BORROWED << PART;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AtHour {
@@ -53,24 +53,10 @@ impl AtHour {
     }
 
     pub fn rows_of(fold: &Recording) -> BTreeMap<u128, i64> {
-        let mut rows = BTreeMap::new();
-        for kind in 0..KINDS {
-            for ((combat, side), value) in fold.sides(kind) {
-                rows.insert(side_key(kind, combat, side), i64::from(value.code()));
-            }
-        }
-        for kind in 0..ICON_KINDS {
-            for (&combat, kept) in fold.icons(kind) {
-                rows.insert(icon_key(kind, combat), kept.number());
-            }
-        }
-        if let Some(player) = fold.player() {
-            rows.insert(PLAYER_KEY, i64::from(player));
-        }
-        if fold.borrowed() {
-            rows.insert(BORROWED_KEY, 1);
-        }
-        rows
+        let sides = (0..KINDS).flat_map(|kind| fold.sides(kind).map(move |((combat, side), value)| (side_key(kind, combat, side), i64::from(value.code()))));
+        let icons = (0..ICON_KINDS).flat_map(|kind| fold.icons(kind).iter().map(move |(&combat, kept)| (icon_key(kind, combat), kept.number())));
+        let player = fold.player().map(|player| (PLAYER_KEY, i64::from(player)));
+        sides.chain(icons).chain(player).chain(fold.borrowed().then_some((BORROWED_KEY, 1))).collect()
     }
 
     pub fn rows(&self) -> BTreeMap<u128, i64> {

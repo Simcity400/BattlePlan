@@ -77,15 +77,15 @@ impl World {
         (index % 4 == 1).then_some(UNIT + index * 0x2000)
     }
 
-    pub fn leader_head(index: usize) -> usize {
+    pub(crate) fn leader_head(index: usize) -> usize {
         LEADER_HEAD + index * 0x40
     }
 
-    pub fn leader_role(index: usize) -> usize {
+    pub(crate) fn leader_role(index: usize) -> usize {
         LEADER_ROLE + index * 0x200
     }
 
-    pub fn advisor_head(index: usize) -> usize {
+    pub(crate) fn advisor_head(index: usize) -> usize {
         ADVISOR_HEAD + index * 0x40
     }
 

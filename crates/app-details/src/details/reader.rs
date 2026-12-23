@@ -21,11 +21,11 @@ pub const FACTION: &str = war_windows::FACTION;
 const SIZE: (f32, f32) = (400.0, 480.0);
 pub(super) const NOWHERE: scene_marks::Rect = scene_marks::Rect::new(0.0, 0.0, 0.0, 0.0);
 
-pub const SPEC: Spec = Spec { endpoint: FACTION, size: SIZE, fit: Fit::Anchored, pauses: false };
+pub(crate) const SPEC: Spec = Spec { endpoint: FACTION, size: SIZE, fit: Fit::Anchored, pauses: false };
 
-pub const NOT_IN_LOG: &str = "the occurrence is not in the log at this hour";
+pub(crate) const NOT_IN_LOG: &str = "the occurrence is not in the log at this hour";
 pub const NO_ROW: &str = "the row is not in the dataset at this hour";
-pub const BAD_SUBJECT: &str = "the window's subject does not name a row";
+pub(crate) const BAD_SUBJECT: &str = "the window's subject does not name a row";
 pub const NO_READER: &str = "the recording is not open on a reader";
 pub const NOT_HISTORY: &str = "the dataset did not answer a history window";
 
@@ -213,6 +213,12 @@ pub struct Readers {
 }
 
 impl Readers {
+    pub fn renew(&mut self) {
+        for held in self.held.values_mut() {
+            *held = Held { hour: i32::MIN, ticket: 0, waiting: false, handle: None, links: std::mem::take(&mut held.links) };
+        }
+    }
+
     pub fn follow(&mut self, details: &Details) -> Vec<Job> {
         let open: Vec<&app_state::details::Window> = details.windows().iter().filter(|window| hosted(&window.endpoint)).collect();
         self.held.retain(|id, _| open.iter().any(|window| window.id == *id));

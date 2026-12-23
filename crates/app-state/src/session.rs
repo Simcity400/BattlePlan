@@ -94,7 +94,7 @@ impl Recording {
         self.branches.iter().flat_map(|branch| &branch.joins).find(|join| join.segment == segment)
     }
 
-    pub fn join_key(&self, segment: &str) -> String {
+    pub(crate) fn join_key(&self, segment: &str) -> String {
         format!("{}:{segment}", self.origin)
     }
 
@@ -168,6 +168,8 @@ pub enum CampaignEvent {
     Superseded { revision: String, hour: Option<i32> },
     #[serde(skip)]
     AnalyticsUpdated { from_revision: String, recording: Recording },
+    #[serde(skip)]
+    LevelsRead { revision: String, levels: Box<crate::speeds::MapLevels> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,9 +194,9 @@ pub fn inverted(branch: &Branch) -> String {
     format!("This recording can’t be shown: its history {} runs from hour {} to hour {}, which ends before it starts.", branch.id, branch.extent.first, branch.extent.last)
 }
 
-pub const NO_HOURS: &str = "This recording holds no recorded hours yet.";
+pub(crate) const NO_HOURS: &str = "This recording holds no recorded hours yet.";
 pub const NO_HISTORY: &str = "That history isn’t in this recording. Choose one the recording lists.";
-pub const NOT_IN_NEWEST: &str = "The recorder rewrote this recording, and its newest revision no longer holds the history and hour that were shown.";
+pub(crate) const NOT_IN_NEWEST: &str = "The recorder rewrote this recording, and its newest revision no longer holds the history and hour that were shown.";
 pub const NO_JOIN: &str ="That play can’t go on from there. Choose one of the plays the recording lists.";
 
 impl Default for Slot {
@@ -395,6 +397,14 @@ impl Machine for Slot {
                 }
                 Outcome::none()
             }
+            (Campaign::Open { .. }, CampaignEvent::LevelsRead { revision, levels }) => {
+                let Campaign::Open { recording, .. } = &mut self.state else { return Outcome::Ignored(Ignored::NotNow) };
+                if recording.revision != revision {
+                    return Outcome::Ignored(Ignored::Stale);
+                }
+                recording.map_levels = levels;
+                Outcome::none()
+            }
             (Campaign::Open { recording: held, branch, joins, following: None, .. }, CampaignEvent::AnalyticsUpdated { from_revision, recording }) => {
                 if held.revision != from_revision || held.id != recording.id || held.origin != recording.origin || recording.check().is_err() || recording.branch(*branch).is_none() {
                     return Outcome::Ignored(Ignored::Stale);
@@ -432,7 +442,7 @@ pub struct Campaigns {
     shown: Option<Role>,
 }
 
-pub const STILL_OPENING: &str = "That recording is still opening. Choose it again once it has loaded.";
+pub(crate) const STILL_OPENING: &str = "That recording is still opening. Choose it again once it has loaded.";
 pub const NOT_OPENED: &str = "That recording couldn’t be opened. The notice above the dashboard or the sidebar shows why.";
 pub const NO_CAMPAIGN: &str = "No campaign is loaded in that slot. Load one from the library first.";
 
@@ -621,7 +631,7 @@ pub enum NoteEdit {
     DropColourSet(String),
 }
 
-pub const NAME_A_SET: &str = "Enter a name for the colour set.";
+pub(crate) const NAME_A_SET: &str = "Enter a name for the colour set.";
 
 impl Document for CampaignNotes {
     const NAME: &'static str = "campaign notes";

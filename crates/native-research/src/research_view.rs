@@ -85,7 +85,7 @@ pub(crate) fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<(
     Ok((tag.to_owned(), labels, country))
 }
 
-pub fn researching(name: &TextValue, progress: Option<&str>) -> TextValue {
+pub(crate) fn researching(name: &TextValue, progress: Option<&str>) -> TextValue {
     let Some(figure) = progress.filter(|f| !f.trim().is_empty()) else {
         return name.clone();
     };
@@ -209,7 +209,7 @@ pub struct Folder {
     pub name: Option<TextValue>,
 }
 
-pub fn tech_folders_map(beside: &Beside<'_>) -> BTreeMap<u64, Folder> {
+pub(crate) fn tech_folders_map(beside: &Beside<'_>) -> BTreeMap<u64, Folder> {
     let mut map = BTreeMap::new();
     let Some(Side::Read(state)) = beside.of(&TECHNOLOGIES) else {
         return map;
@@ -234,19 +234,19 @@ pub fn tech_folders_map(beside: &Beside<'_>) -> BTreeMap<u64, Folder> {
 }
 
 pub const STATUS: &str = "Status";
-pub const TOOK: &str = "Took";
-pub const STARTED_IN: &str = "Started in";
+pub(crate) const TOOK: &str = "Took";
+pub(crate) const STARTED_IN: &str = "Started in";
 pub const IN_PROGRESS: &str = "In Progress";
 pub const COMPLETED: &str = "Completed";
 pub const SWITCHED: &str = "Switched";
 pub const OUTCOME_NOT_RECORDED: &str = "Outcome not recorded";
 pub const IDLE: &str = "Idle";
 pub const OPENED: &str = "Opened";
-pub const NOT_YET_OPENED: &str = "Not yet opened";
+pub(crate) const NOT_YET_OPENED: &str = "Not yet opened";
 pub const PROGRESS: &str = "Progress";
 pub const READ: &str = "Read";
 pub const CATEGORY: &str = "Category";
-pub const NO_RESEARCH: &str = "No Research Recorded";
+pub(crate) const NO_RESEARCH: &str = "No Research Recorded";
 pub const SAVED: &str = "Saved progress";
 pub(crate) const PROGRESS_UNREAD: &str = "Research progress was not recorded";
 
@@ -259,7 +259,7 @@ fn progress_text(thousandths: i64) -> TextValue {
 pub const CLOSED: &str = "Closed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Ended {
+pub struct Ended {
     pub(crate) by: i32,
     pub(crate) ending: Ending,
     seen: i32,

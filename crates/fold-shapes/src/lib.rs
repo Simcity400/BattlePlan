@@ -7,7 +7,7 @@ pub mod table;
 
 pub use carry::Carry;
 pub use encode::Encode;
-pub use log::{Amend, Entry, LogBreach, LogForm, Logged, Occurrence};
+pub use log::{Amend, Entry, LogForm, Logged, Occurrence};
 pub use points::{Hour, Points};
-pub use spans::{Open, Span, SpanForm, SpanWriter};
-pub use table::{Breach, Mode, Numeric, Table, TableForm, TableWriter};
+pub use spans::{Open, Span, SpanForm};
+pub use table::{Mode, Numeric, Table, TableForm, TableWriter};

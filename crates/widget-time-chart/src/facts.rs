@@ -111,7 +111,7 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
     Some(Said { name: name_of(model.name(key)), at, span, label: &spec.measure, text, measured, tone, gap: false, range })
 }
 
-pub fn said_hovered<'a>(model: &'a TimeChartModel, exact: Option<&'a Exactly>, key: &RowKey, hour: i32) -> Option<Said<'a>> {
+pub(crate) fn said_hovered<'a>(model: &'a TimeChartModel, exact: Option<&'a Exactly>, key: &RowKey, hour: i32) -> Option<Said<'a>> {
     match Exactly::at(exact, hour).map(|e| &e.read) {
         Some(Ok(read)) if read.has_line(key) => said_at(read, key, hour),
         Some(Err(why)) if model.has_line(key) => {
@@ -122,7 +122,7 @@ pub fn said_hovered<'a>(model: &'a TimeChartModel, exact: Option<&'a Exactly>, k
     }
 }
 
-pub fn said_last<'a>(model: &'a TimeChartModel, key: &RowKey) -> Option<Said<'a>> {
+pub(crate) fn said_last<'a>(model: &'a TimeChartModel, key: &RowKey) -> Option<Said<'a>> {
     said_at(model, key, model.hour())
 }
 
@@ -170,7 +170,7 @@ impl Said<'_> {
     }
 }
 
-pub fn end_piece(h: Trace<'_>, shift: u32, b: u64, head: f32, last: bool) -> Option<Piece> {
+pub(crate) fn end_piece(h: Trace<'_>, shift: u32, b: u64, head: f32, last: bool) -> Option<Piece> {
     let sum = h.bucket(shift, b);
     if sum.is_empty() {
         return None;
@@ -195,15 +195,15 @@ fn measured(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<((
     Some(((w0, w1), ((w0.floor() as u64).min(head) >> shift, (w1.floor() as u64).min(head) >> shift), head))
 }
 
-pub fn hold_hours(model: &TimeChartModel, window: (f32, f32), shift: u32) -> (u64, u64) {
+pub(crate) fn hold_hours(model: &TimeChartModel, window: (f32, f32), shift: u32) -> (u64, u64) {
     measured(model, window, shift).map_or((0, 0), |(_, (b0, b1), head)| (b0 << shift, if b1 < head >> shift { b1 << shift } else { u64::MAX }))
 }
 
-pub fn known_over(model: &TimeChartModel, (a, z): (u64, u64)) -> bool {
+pub(crate) fn known_over(model: &TimeChartModel, (a, z): (u64, u64)) -> bool {
     model.known(model.hour_of(a), model.hour_of(z.saturating_sub(1).max(a)).min(model.hour()))
 }
 
-pub fn lit_gaps(model: &TimeChartModel) -> Vec<(u64, u64)> {
+pub(crate) fn lit_gaps(model: &TimeChartModel) -> Vec<(u64, u64)> {
     let covered = model.covered();
     model
         .dark_spans()
@@ -216,7 +216,7 @@ pub fn lit_gaps(model: &TimeChartModel) -> Vec<(u64, u64)> {
         .collect()
 }
 
-pub fn runs_hold_alike(model: &TimeChartModel, key: &RowKey, gaps: &[(u64, u64)], a: u64, b: u64) -> bool {
+pub(crate) fn runs_hold_alike(model: &TimeChartModel, key: &RowKey, gaps: &[(u64, u64)], a: u64, b: u64) -> bool {
     let (a, z) = (a.min(b), a.max(b));
     if a == z {
         return true;
@@ -231,7 +231,7 @@ pub fn runs_hold_alike(model: &TimeChartModel, key: &RowKey, gaps: &[(u64, u64)]
     runs <= 1 && !gaps.iter().any(|&(ga, gz)| inside(ga) || inside(gz))
 }
 
-pub fn data_extent(model: &TimeChartModel, form: Form, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
+pub(crate) fn data_extent(model: &TimeChartModel, form: Form, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
     let covered = model.covered();
     let ((w0, w1), (b0, b1), head) = measured(model, window, shift)?;
     let headf = head as f32;
@@ -310,7 +310,7 @@ pub fn data_extent(model: &TimeChartModel, form: Form, window: (f32, f32), shift
     }
 }
 
-pub fn positive_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
+pub(crate) fn positive_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
     let (_, (first, last), _) = measured(model, window, shift)?;
     let count = usize::try_from(last - first + 1).unwrap_or(0);
     let mut sums = Vec::with_capacity(count);
@@ -420,7 +420,7 @@ pub fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bo
     matches!(here, Some(Answer::At { .. })) && next.answer(key, at) == here && matches!(next.answer(key, na), Some(Answer::At { .. })) && next.change_hour(key, at, true).is_none_or(|c| c >= na)
 }
 
-pub fn bands_at(model: &TimeChartModel, share: bool, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
+pub(crate) fn bands_at(model: &TimeChartModel, share: bool, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
     let none = vec![None; model.visible_keys().filter(|k| model.role(k) != Role::Part).count()];
     let mut values: Vec<Option<f64>> = Vec::with_capacity(none.len());
     for key in model.visible_keys().filter(|k| model.role(k) != Role::Part) {
@@ -471,13 +471,13 @@ fn stacked_now<'a>(model: &TimeChartModel, keys: impl Iterator<Item = &'a RowKey
     Some(out)
 }
 
-pub fn stack_total(model: &TimeChartModel) -> Value {
+pub(crate) fn stack_total(model: &TimeChartModel) -> Value {
     let unread = || Value::NotRecorded(Reason::new(STACK_UNREAD).expect("fixed reason"));
     let Some(values) = stacked_now(model, model.visible_keys()) else { return unread() };
     values.iter().try_fold(Fixed::ZERO, |sum, (_, v)| sum.checked_add(*v).ok()).map_or_else(unread, Value::known)
 }
 
-pub fn share_texts<'a>(model: &TimeChartModel, keys: impl Iterator<Item = &'a RowKey>) -> Vec<(RowKey, String)> {
+pub(crate) fn share_texts<'a>(model: &TimeChartModel, keys: impl Iterator<Item = &'a RowKey>) -> Vec<(RowKey, String)> {
     let Some(values) = stacked_now(model, keys) else { return Vec::new() };
     if values.iter().any(|(_, v)| v.is_negative()) {
         return Vec::new();
@@ -492,4 +492,4 @@ pub fn share_texts<'a>(model: &TimeChartModel, keys: impl Iterator<Item = &'a Ro
         .collect()
 }
 
-pub const STACK_UNREAD: &str = "A layer of this stack is not recorded at this hour, so its total is not known.";
+pub(crate) const STACK_UNREAD: &str = "A layer of this stack is not recorded at this hour, so its total is not known.";

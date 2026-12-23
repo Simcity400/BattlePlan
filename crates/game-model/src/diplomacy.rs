@@ -1,22 +1,22 @@
 use engine_reference_values::fixed_tokens::FixedToken;
 
-pub const NAVAL_BLOCKADE: u32 = FixedToken::NavalBlockadeRelation.id();
+pub(crate) const NAVAL_BLOCKADE: u32 = FixedToken::NavalBlockadeRelation.id();
 pub const AIR_BASE_ACCESS: u32 = FixedToken::AirBaseAccessRelation.id();
-pub const OFFER_AIR_BASE_ACCESS: u32 = FixedToken::OfferAirBaseAccessRelation.id();
+pub(crate) const OFFER_AIR_BASE_ACCESS: u32 = FixedToken::OfferAirBaseAccessRelation.id();
 pub const GUARANTEE: u32 = FixedToken::GuaranteeRelation.id();
 pub const MILITARY_ACCESS: u32 = FixedToken::MilitaryAccessRelation.id();
-pub const OFFER_MILITARY_ACCESS: u32 = FixedToken::OfferMilitaryAccessRelation.id();
-pub const IMPROVE_RELATIONS: u32 = FixedToken::ImproveRelationsRelation.id();
-pub const NON_AGGRESSION_PACT: u32 = FixedToken::NonAggressionPactRelation.id();
-pub const BOOST_PARTY_POPULARITY: u32 = FixedToken::BoostPartyPopularityRelation.id();
+pub(crate) const OFFER_MILITARY_ACCESS: u32 = FixedToken::OfferMilitaryAccessRelation.id();
+pub(crate) const IMPROVE_RELATIONS: u32 = FixedToken::ImproveRelationsRelation.id();
+pub(crate) const NON_AGGRESSION_PACT: u32 = FixedToken::NonAggressionPactRelation.id();
+pub(crate) const BOOST_PARTY_POPULARITY: u32 = FixedToken::BoostPartyPopularityRelation.id();
 pub const LEND_LEASE: u32 = FixedToken::LendLeaseRelation.id();
-pub const EMBARGO: u32 = FixedToken::EmbargoRelation.id();
-pub const EQUIPMENT_PURCHASE: u32 = FixedToken::EquipmentPurchaseRelation.id();
-pub const MARKET_ACCESS_RIGHTS: u32 = FixedToken::MarketAccessRightsRelation.id();
+pub(crate) const EMBARGO: u32 = FixedToken::EmbargoRelation.id();
+pub(crate) const EQUIPMENT_PURCHASE: u32 = FixedToken::EquipmentPurchaseRelation.id();
+pub(crate) const MARKET_ACCESS_RIGHTS: u32 = FixedToken::MarketAccessRightsRelation.id();
 pub const ATTACHE: u32 = FixedToken::AttacheRelation.id();
 pub const DOCKING_RIGHTS: u32 = FixedToken::DockingRightsRelation.id();
-pub const OFFER_DOCKING_RIGHTS: u32 = FixedToken::OfferDockingRightsRelation.id();
-pub const LICENCE_PRODUCTION_ACCESS: u32 = FixedToken::LicenceProductionAccessRelation.id();
+pub(crate) const OFFER_DOCKING_RIGHTS: u32 = FixedToken::OfferDockingRightsRelation.id();
+pub(crate) const LICENCE_PRODUCTION_ACCESS: u32 = FixedToken::LicenceProductionAccessRelation.id();
 
 pub const RELATIONS: [FixedToken; 17] = [
     FixedToken::NavalBlockadeRelation,
@@ -51,7 +51,7 @@ pub const PACT_TOKENS: [u32; 10] = [
     MARKET_ACCESS_RIGHTS,
 ];
 
-pub const MARKET_ACCESS_TITLE: &str = "INTERNATIONAL_MARKET_MARKET_ACCESS_OVERVIEW_TITLE";
+pub(crate) const MARKET_ACCESS_TITLE: &str = "INTERNATIONAL_MARKET_MARKET_ACCESS_OVERVIEW_TITLE";
 
 pub fn shown_title_key(token: u32) -> Option<&'static str> {
     (token == MARKET_ACCESS_RIGHTS).then_some(MARKET_ACCESS_TITLE)
@@ -99,7 +99,7 @@ pub fn pact_kind_words(token: u32) -> Option<&'static str> {
     })
 }
 
-pub fn is_elsewhere_pact(token: u32) -> bool {
+pub(crate) fn is_elsewhere_pact(token: u32) -> bool {
     matches!(token, LEND_LEASE | EQUIPMENT_PURCHASE | IMPROVE_RELATIONS)
 }
 

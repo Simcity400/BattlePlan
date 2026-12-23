@@ -10,7 +10,7 @@ pub mod col {
     pub const NAME: &str = "name";
     pub const ART: &str = "art";
     pub const PAIR: &str = "pair";
-    pub const PAIR_ART: &str = "pair.art";
+    pub(crate) const PAIR_ART: &str = "pair.art";
     pub const SUB: &str = "sub";
     pub const SECTION: &str = "section";
     pub const COUNT: &str = "section.count";
@@ -18,12 +18,12 @@ pub mod col {
     pub const ACTION: &str = "action";
     pub const VALUE: &str = "value";
     pub const MAX: &str = "max";
-    pub const NOTE: &str = "note";
-    pub const SHORT_NOTE: &str = "note:short";
+    pub(crate) const NOTE: &str = "note";
+    pub(crate) const SHORT_NOTE: &str = "note:short";
     pub const TICK: &str = "tick:";
     pub const LABEL: &str = ":label";
     pub const FACT: &str = "fact:";
-    pub const CHIP: &str = "chip";
+    pub(crate) const CHIP: &str = "chip";
     pub const LINE: &str = "line";
 
     pub fn tick(k: usize) -> String {
@@ -143,7 +143,7 @@ fn kind_of(key: &str) -> Kind {
 const BASE: &[&str] = &[col::NAME, col::ART, col::PAIR, col::PAIR_ART, col::SUB, col::SECTION, col::COUNT, col::CAPTION, col::ACTION, col::VALUE, col::MAX];
 const NOTE_AT: usize = BASE.len();
 
-pub fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
+pub(crate) fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
     let mut seen = HashSet::with_capacity(columns.len());
     for c in columns {
         if !seen.insert(&*c.key) {
@@ -175,7 +175,7 @@ fn fits(kind: Kind, cell: &Cell) -> bool {
     matches!((kind, cell), (_, Cell::Empty) | (Kind::Text, Cell::Text(_)) | (Kind::Art, Cell::Art(_)) | (Kind::Value, Cell::Value(_)) | (Kind::Key, Cell::Key(_)))
 }
 
-pub fn check_row(columns: &[Column], row: &Row) -> Result<(), BuildError> {
+pub(crate) fn check_row(columns: &[Column], row: &Row) -> Result<(), BuildError> {
     let mut heading = false;
     let mut reading = false;
     let mut chip = false;
@@ -463,11 +463,6 @@ impl MeterBuilder {
     pub fn chip_label(&mut self, label: &str) -> &mut Self {
         self.chip_label = label.into();
         self
-    }
-
-    pub fn collapsed_section(&mut self, key: &str, title: TextValue) -> HeadingMut<'_> {
-        self.spec.collapsed.push(RowKey::from(key));
-        self.section(key, title)
     }
 
     pub fn section(&mut self, key: &str, title: TextValue) -> HeadingMut<'_> {

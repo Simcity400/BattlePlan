@@ -282,7 +282,7 @@ fn runs_of(r: &mut Reader<'_>) -> Result<Vec<(i32, TextValue)>, CodecError> {
 impl FactionNames {
     pub fn with(definitions: Arc<Definitions>) -> Self {
         Self {
-            shown: Shown::new(names_columns()),
+            shown: Shown::full(names_columns()),
             definitions,
             lexicon: Lexicon::default(),
             runs: Kept::new(),
@@ -399,7 +399,7 @@ impl Fold for FactionNames {
     }
 }
 
-pub fn name_runs(names: &State) -> BTreeMap<u64, Vec<(i32, TextValue)>> {
+pub(crate) fn name_runs(names: &State) -> BTreeMap<u64, Vec<(i32, TextValue)>> {
     let mut raw: BTreeMap<u64, Vec<(i32, u32, TextValue)>> = BTreeMap::new();
     if names.missing.is_some() {
         return BTreeMap::new();

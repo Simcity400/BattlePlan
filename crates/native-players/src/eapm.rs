@@ -13,7 +13,7 @@ use widget_models::time_chart::TimeChartModel;
 use crate::apm::{ABSENT, APM, AXIS_PARAM, EAPM, ORDERS, PAUSED, PAUSED_PARAM, PLAYED, PLAYER, PLAYER_APM, SERIES_DECIMALS};
 
 pub const TIME: OptionSpec = OptionSpec { name: "time", label: "Time", kind: OptionKind::Choice { choices: &[("real", "Real Time"), ("game", "Game Time")], default: "real" } };
-pub const INCLUDE_PAUSED: OptionSpec = OptionSpec { name: "includePaused", label: "Include Paused", kind: OptionKind::Toggle { default: false } };
+pub(crate) const INCLUDE_PAUSED: OptionSpec = OptionSpec { name: "includePaused", label: "Include Paused", kind: OptionKind::Toggle { default: false } };
 
 const COUNTED: Param = Param::Toggle { option: INCLUDE_PAUSED.name, on: "counted", off: "left-out" };
 const READS: &[Read] = &[Read { dataset: &APM, params: &[(PAUSED_PARAM.name, COUNTED)] }, LABELS];
@@ -31,15 +31,15 @@ fn look(options: &Options) -> &'static Look {
     if included(options) { &LOOK_PAUSED } else { &LOOK }
 }
 
-pub const LAST_MINUTE: &str = "Rate Over The Last Minute Of Play";
-pub const EACH_HOUR: &str = "Each Game Hour's Own Rate";
-pub const SINCE_START: &str = "Since This History Began";
+pub(crate) const LAST_MINUTE: &str = "Rate Over The Last Minute Of Play";
+pub(crate) const EACH_HOUR: &str = "Each Game Hour's Own Rate";
+pub(crate) const SINCE_START: &str = "Since This History Began";
 
 fn statistic(options: &Options) -> &'static str {
     look(options).measure
 }
 
-pub fn graph_basis(options: &Options) -> String {
+pub(crate) fn graph_basis(options: &Options) -> String {
     let basis = if options.choice(TIME.name) == "game" { EACH_HOUR } else { LAST_MINUTE };
     format!("{} \u{b7} {basis}", statistic(options))
 }

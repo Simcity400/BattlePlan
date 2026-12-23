@@ -9,7 +9,7 @@ pub const STATE: usize = 0x1c;
 pub const STATE_ACTIVE: i32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Record {
+pub struct Record {
     pub definition: usize,
     pub days: i32,
     pub lifecycle: i32,

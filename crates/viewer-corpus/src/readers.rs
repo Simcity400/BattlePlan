@@ -157,7 +157,7 @@ fn gui_refusal(log: &mut Log, reader: &str, file: &str, refusal: &Refusal) {
     ));
 }
 
-pub fn run_sounds(
+pub(crate) fn run_sounds(
     content: content_reader_layers::GatheredContent,
     values: Option<super::values::Writer>,
 ) -> (Vec<ReaderRun>, Vec<Diagnostic>, super::report::StateHistory) {

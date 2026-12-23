@@ -14,7 +14,7 @@ use widget_data::{Text, TextValue, Value};
 
 use crate::places::{STATE_COLUMNS, state_key, state_text};
 
-pub static PEACE_LOG: Descriptor = Descriptor {
+pub(crate) static PEACE_LOG: Descriptor = Descriptor {
     name: "diplomacy.peace-log",
     version: 4,
     title: "Peace deals",
@@ -40,9 +40,9 @@ pub static PEACE_LOG: Descriptor = Descriptor {
 pub const DATE: usize = 0;
 pub const KIND: usize = 1;
 pub const WINNER: usize = 2;
-pub const WINNER_ART: usize = 3;
-pub const LOSER: usize = 4;
-pub const LOSER_ART: usize = 5;
+pub(crate) const WINNER_ART: usize = 3;
+pub(crate) const LOSER: usize = 4;
+pub(crate) const LOSER_ART: usize = 5;
 pub const TERMS: usize = 6;
 pub const SIDES: usize = 7;
 pub const COUNTRY: usize = 8;
@@ -51,13 +51,13 @@ pub const PEACE: &str = "Peace";
 pub const WHITE_PEACE: &str = "White Peace";
 pub const NOT_CAPTURED: &str = "Not captured";
 pub const UNHELD: &str = "This country was not held when the peace was settled";
-pub const NO_WINNER: &str = "The settlement lists no winner";
-pub const NO_LOSER: &str = "The settlement lists no loser";
-pub const NO_GIVER: &str = "The recording does not say which country gave this state up";
-pub const SHIP_UNNAMED: &str = "The recording does not name the ship this term handed over";
-pub const TERM_UNNAMED: &str = "The recording does not say what this term handed over";
-pub const WHITE_PEACE_TERMS: &str = "A white peace hands nothing over";
-pub const ONE_ROW: &str = "Not applicable to a single term";
+pub(crate) const NO_WINNER: &str = "The settlement lists no winner";
+pub(crate) const NO_LOSER: &str = "The settlement lists no loser";
+pub(crate) const NO_GIVER: &str = "The recording does not say which country gave this state up";
+pub(crate) const SHIP_UNNAMED: &str = "The recording does not name the ship this term handed over";
+pub(crate) const TERM_UNNAMED: &str = "The recording does not say what this term handed over";
+pub(crate) const WHITE_PEACE_TERMS: &str = "A white peace hands nothing over";
+pub(crate) const ONE_ROW: &str = "Not applicable to a single term";
 pub const UNREADABLE: &str = "This peace settlement was not recorded in full";
 
 const FIELDS: [&str; 8] = ["hour", "winners", "losers", "actions", "transfers", "subjects", "failure", "omitted"];
@@ -278,7 +278,7 @@ struct Settlement {
     terms: Result<Vec<Handed>, String>,
 }
 
-pub struct PeaceLog {
+pub(crate) struct PeaceLog {
     out: LogOut,
     fields: [usize; 8],
     states: [usize; 2],

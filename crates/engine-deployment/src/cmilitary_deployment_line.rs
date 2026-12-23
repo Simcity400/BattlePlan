@@ -42,7 +42,7 @@ pub struct Children {
     pub manpower: [Array; 2],
 }
 
-pub(crate) struct Read {
+pub struct Read {
     pub row: Option<Row>,
     pub children: Children,
     pub used: usize,

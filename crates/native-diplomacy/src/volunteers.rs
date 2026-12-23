@@ -9,9 +9,9 @@ use widget_data::{Fixed, Format, Value};
 
 pub const COL_FROM: &str = "from";
 pub const COL_TO: &str = "to";
-pub const COL_DIVISIONS: &str = "divisions";
-pub const COL_VOLUNTEERS: &str = "part:volunteers";
-pub const COL_EXPEDITIONARIES: &str = "part:expeditionaries";
+pub(crate) const COL_DIVISIONS: &str = "divisions";
+pub(crate) const COL_VOLUNTEERS: &str = "part:volunteers";
+pub(crate) const COL_EXPEDITIONARIES: &str = "part:expeditionaries";
 
 pub const NOT_RECORDED: &str = "A sender's divisions were not recorded at this hour";
 pub const UNLINKED: &str = "Which country these forces serve with, or come from, was not recorded at this hour";

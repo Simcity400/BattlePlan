@@ -868,7 +868,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     })
 }
 
-pub fn end_name(m: &FlowModel, cols: &Cols, plan: &Plan, end: &End) -> String {
+pub(crate) fn end_name(m: &FlowModel, cols: &Cols, plan: &Plan, end: &End) -> String {
     match end {
         End::Node(k) => m.nodes.position(k).and_then(|i| m.nodes.cell(i, cols.name).text()).map_or_else(|| k.as_str().to_owned(), |t| name_of(t).drawn),
         End::Others(_) => others_label(m, plan.position(end).map_or(0, |p| plan.entries[p].members.len())),

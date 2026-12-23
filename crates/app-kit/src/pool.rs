@@ -11,24 +11,23 @@ thread_local! {
     static FRAME_THREAD: Cell<bool> = const { Cell::new(false) };
 }
 
-pub const ON_THE_FRAME_THREAD: &str = "a file or a store was touched on the frame thread; that work belongs on the pool";
+pub(crate) const ON_THE_FRAME_THREAD: &str = "a file or a store was touched on the frame thread; that work belongs on the pool";
 
-pub struct InFrame(());
+pub struct InFrame(bool);
 
 impl InFrame {
     pub fn enter() -> Self {
-        FRAME_THREAD.set(true);
-        Self(())
+        Self(FRAME_THREAD.replace(true))
     }
 }
 
 impl Drop for InFrame {
     fn drop(&mut self) {
-        FRAME_THREAD.set(false);
+        FRAME_THREAD.set(self.0);
     }
 }
 
-pub fn is_frame_thread() -> bool {
+pub(crate) fn is_frame_thread() -> bool {
     FRAME_THREAD.get()
 }
 
@@ -45,10 +44,10 @@ pub fn touched_on_frame() -> u64 {
     ON_FRAME.load(Ordering::Relaxed)
 }
 
-pub const PANICKED: &str = "a background job failed unexpectedly";
-pub const INJECTED: &str = "the script made this job fail";
+pub(crate) const PANICKED: &str = "a background job failed unexpectedly";
+pub(crate) const INJECTED: &str = "the script made this job fail";
 
-pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     let said = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
     format!("{PANICKED}: {said}")
 }
@@ -211,6 +210,18 @@ impl<D: Send + 'static> Pool<D> {
         } else {
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
         }
+    }
+
+    pub fn run_apart(&self, name: &str, task: impl FnOnce() -> Option<D> + Send + 'static) {
+        let (finished, ringer, wake, sent) = (self.finished.clone(), self.ringer.clone(), Arc::clone(&self.wake), Arc::clone(&self.sent));
+        let _ = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+            let Some(done) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).ok().flatten() else { return };
+            sent.fetch_add(1, Ordering::Release);
+            if finished.send(Some(done)).is_ok() {
+                ringer.ring();
+                wake();
+            }
+        });
     }
 
     pub fn run_each(&mut self, name: String, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {

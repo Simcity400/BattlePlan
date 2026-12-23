@@ -81,11 +81,11 @@ impl From<PathBuf> for Launch {
     }
 }
 
-pub fn no_launch_branch(branch: u64) -> String {
+pub(crate) fn no_launch_branch(branch: u64) -> String {
     format!("This recording holds no history {branch}, so --branch is not used.")
 }
 
-pub fn no_launch_hour(branch: u64, hour: i32) -> String {
+pub(crate) fn no_launch_hour(branch: u64, hour: i32) -> String {
     format!("History {branch} of this recording holds no hour {hour}, so --hour is not used.")
 }
 
@@ -182,7 +182,7 @@ pub enum AppEffect {
 }
 
 impl AppEvent {
-    pub fn while_leaving(&self) -> bool {
+    pub(crate) fn while_leaving(&self) -> bool {
         use crate::machine::Event;
         match self {
             AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::RecordingKey(_) | AppEvent::GameKeys(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Room(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
@@ -240,11 +240,11 @@ pub struct MapWrite {
     pub unsaved: Vec<crate::map_settings::Choice>,
 }
 
-pub const NOTHING_TO_EXPORT: &str = "Open a campaign to export it.";
-pub const WAIT_FOR_IMPORT: &str = "A theme is being imported. Wait for it to open, or cancel it, before editing another.";
+pub(crate) const NOTHING_TO_EXPORT: &str = "Open a campaign to export it.";
+pub(crate) const WAIT_FOR_IMPORT: &str = "A theme is being imported. Wait for it to open, or cancel it, before editing another.";
 pub const FINISH_THEME: &str = "Finish the theme you are editing first.";
-pub const OPEN_TO_CHOOSE_A_PLAY: &str = "Open that recording first: a play is chosen from the ones it lists.";
-pub const NOTHING_TO_POP_OUT: &str = "Open a campaign to pop out its map.";
+pub(crate) const OPEN_TO_CHOOSE_A_PLAY: &str = "Open that recording first: a play is chosen from the ones it lists.";
+pub(crate) const NOTHING_TO_POP_OUT: &str = "Open a campaign to pop out its map.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {
@@ -779,9 +779,9 @@ impl App {
         let writes = [(Settings::NAME, self.settings.status()), (PagesDocument::NAME, self.layouts.status()), (CampaignNotes::NAME, self.notes.status())];
         items.extend(writes.into_iter().filter_map(|(document, status)| pending(status).map(|state| Item::Write { document, state })));
         let file = match self.files.state() {
-            crate::files::Files::Busy { job, .. } => Some((job, Pending::InFlight)),
+            crate::files::Files::Busy { job, .. } if self.files.saving() => Some((job, Pending::InFlight)),
             crate::files::Files::Failed { job, .. } => Some((job, Pending::Failed)),
-            crate::files::Files::Idle => None,
+            crate::files::Files::Busy { .. } | crate::files::Files::Idle => None,
         };
         items.extend(file.map(|(job, state)| Item::File { job: crate::files::job_name(job), state }));
         items.extend(match self.export.state() {
@@ -922,7 +922,7 @@ impl App {
         }
     }
 
-    pub fn map_input(&self) -> Option<Surface> {
+    pub(crate) fn map_input(&self) -> Option<Surface> {
         if !matches!(self.map.state(), crate::map::MapView::Ready { .. }) {
             return None;
         }

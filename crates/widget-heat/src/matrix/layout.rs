@@ -236,18 +236,18 @@ impl MatrixLayout {
         Some(Rect::new(self.geo.body.x0, y, self.geo.grid.x0, y + self.geo.ch))
     }
 
-    pub fn margin_rect(&self, model: &MatrixModel, row: &RowKey) -> Option<Rect> {
+    pub(crate) fn margin_rect(&self, model: &MatrixModel, row: &RowKey) -> Option<Rect> {
         let head = self.head_rect(model, row)?;
         let m = self.geo.margin?;
         Some(Rect::new(m.x0, head.y0, m.x1, head.y1))
     }
 
-    pub fn margin_head_rect(&self) -> Option<Rect> {
+    pub(crate) fn margin_head_rect(&self) -> Option<Rect> {
         let margin = self.geo.margin?;
         Some(Rect::new(margin.x0, self.geo.top, margin.x1, margin.y0))
     }
 
-    pub fn column_rect(&self, model: &MatrixModel, column: &str) -> Option<Rect> {
+    pub(crate) fn column_rect(&self, model: &MatrixModel, column: &str) -> Option<Rect> {
         let x = self.column_x(model, column)?;
         Some(Rect::new(x, self.geo.top, x + self.geo.cw, self.geo.grid.y0))
     }
@@ -380,12 +380,12 @@ pub fn figure(v: &Value, format: &widget_core::Format, compact: bool, cx: &Ctx<'
     widget_core::format::format_value(v, &short, &widget_core::format::FormatOptions::default()).map_or_else(|_| legend::compact_text(v, &short).0, |f| f.drawn)
 }
 
-pub fn rest_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Option<(String, bool)> {
+pub(crate) fn rest_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Option<(String, bool)> {
     let mg = m.spec.0.margin.as_ref()?;
     facts::rest_of(m, i).map(|v| (figure(&v, &mg.format, compact, cx), !v.is_zero()))
 }
 
-pub fn margin_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Option<String> {
+pub(crate) fn margin_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Option<String> {
     let mg = m.spec.0.margin.as_ref()?;
     let base = |name: &str| m.rows.column(name).and_then(|c| m.rows.get(i, c)).map(MCell::base);
     if let Some(text) = base(col::TRAILING).and_then(Cell::text) {
@@ -1012,7 +1012,7 @@ enum Tie {
     Exact(widget_core::Fixed),
 }
 
-pub fn held_ties(model: &MatrixModel, before: &[RowKey], compact: bool, cx: &Ctx<'_>) -> Option<MatrixModel> {
+pub(crate) fn held_ties(model: &MatrixModel, before: &[RowKey], compact: bool, cx: &Ctx<'_>) -> Option<MatrixModel> {
     let at = model.rows.column(col::TIE)?;
     let value = |i: usize, name: &str| model.rows.column(name).and_then(|c| model.rows.get(i, c)).and_then(|c| c.base().value());
     let tie = |i: usize| {
@@ -1051,14 +1051,14 @@ fn dragged_order(model: &MatrixModel, state: &MatrixState, geo: &Geo) -> Option<
     Some(order)
 }
 
-pub fn pair_name(model: &MatrixModel, row: &RowKey, column: &str) -> String {
+pub(crate) fn pair_name(model: &MatrixModel, row: &RowKey, column: &str) -> String {
     let name = |n: Option<String>, key: &str| n.unwrap_or_else(|| key.split_once('#').map_or(key, |(t, _)| t).to_owned());
     let from = name(model.rows.position(row).map(|i| facts::row_head(model, i).name.drawn), row.as_str());
     let to = name(model.columns.position(&RowKey::from(column)).map(|c| facts::column_head(model, c).name.drawn), column);
     format!("{from} \u{2192} {to}")
 }
 
-pub fn drilled_model(model: &MatrixModel, state: &MatrixState) -> Option<Valid<BreakdownModel>> {
+pub(crate) fn drilled_model(model: &MatrixModel, state: &MatrixState) -> Option<Valid<BreakdownModel>> {
     let (row, column) = state.drill.as_ref()?;
     let drill = model.spec.0.drill.as_ref()?;
     let i = model.rows.position(row);
@@ -1082,7 +1082,7 @@ pub fn drilled_model(model: &MatrixModel, state: &MatrixState) -> Option<Valid<B
     b.build().ok()
 }
 
-pub fn parts_state(state: &MatrixState) -> BreakdownState {
+pub(crate) fn parts_state(state: &MatrixState) -> BreakdownState {
     let mut s = state.parts.clone();
     s.every = state.expanded;
     let step = Step::Row(RowKey::from(PAIR));
@@ -1428,6 +1428,6 @@ fn squared_fit(base: &MatrixModel, whole: &Census, geo: &Geo, state: &MatrixStat
     Some(best)
 }
 
-pub fn ramp_kind(layout: &MatrixLayout) -> RampKind {
+pub(crate) fn ramp_kind(layout: &MatrixLayout) -> RampKind {
     legend::kind_of(layout.census.span.ramp)
 }

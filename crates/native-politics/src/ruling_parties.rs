@@ -12,7 +12,7 @@ use views::series::part_key;
 
 use crate::parties::party_part;
 
-pub static RULING_PARTIES: Descriptor = Descriptor {
+pub(crate) static RULING_PARTIES: Descriptor = Descriptor {
     name: "politics.ruling-party",
     version: 2,
     title: "Ruling party by country",
@@ -37,11 +37,11 @@ pub fn run_slot(key: u64) -> u32 {
     (key >> 32) as u32
 }
 
-pub fn run_part(key: u64) -> u32 {
+pub(crate) fn run_part(key: u64) -> u32 {
     key as u32
 }
 
-pub struct RulingParties {
+pub(crate) struct RulingParties {
     definitions: Arc<Definitions>,
     out: HistoryOut,
     holding: Holding,

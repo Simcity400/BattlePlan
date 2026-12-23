@@ -127,17 +127,55 @@ fn note_columns_read(inputs: &Inputs, columns: &mut Vec<(Recorded, u64)>) -> boo
     known
 }
 
-fn tables_to_reload(held: &HeldFrame, own: &[(Recorded, u64)], known: bool) -> Vec<(Recorded, u64)> {
-    held.loaded
-        .iter()
-        .filter_map(|&(table, loaded)| {
-            let full = table_full_mask(table);
-            let read = if known { own.iter().find(|(read, _)| *read == table)?.1 & full } else { full };
-            let refused = matches!(*held.frame.tables[table.index()], TableView::Unavailable { .. });
-            let wanted = if refused { read } else { loaded | read };
-            (wanted != loaded).then_some((table, wanted))
-        })
-        .collect()
+type Masks = Vec<(Recorded, u64)>;
+
+fn mask_of(masks: &[(Recorded, u64)], table: Recorded) -> Option<u64> {
+    masks.iter().find(|(held, _)| *held == table).map(|&(_, mask)| mask)
+}
+
+#[derive(Default)]
+struct Passes {
+    tried: Vec<(Masks, Masks)>,
+    pinned: Vec<Recorded>,
+}
+
+impl Passes {
+    fn wanted(&self, held: &HeldFrame, read: &[(Recorded, u64)]) -> Masks {
+        let mut wanted: Masks = held.loaded
+            .iter()
+            .map(|&(table, loaded)| match mask_of(read, table) {
+                None => (table, loaded),
+                Some(read) if held.refused(table) && !self.pinned.contains(&table) => (table, read & table_full_mask(table)),
+                Some(read) => (table, loaded | read & table_full_mask(table)),
+            })
+            .collect();
+        wanted.sort_unstable_by_key(|(table, _)| table.index());
+        wanted
+    }
+
+    fn next(&mut self, held: &HeldFrame, mut read: Masks) -> Option<Masks> {
+        let mut loaded = held.loaded.clone();
+        loaded.sort_unstable_by_key(|(table, _)| table.index());
+        let mut wanted = self.wanted(held, &read);
+        if wanted == loaded {
+            return None;
+        }
+        self.tried.push((loaded.clone(), read.clone()));
+        if let Some(from) = self.tried.iter().position(|(masks, _)| *masks == wanted) {
+            let round = self.tried.split_off(from);
+            self.tried.clear();
+            for &(table, mask) in &wanted {
+                if round.iter().any(|(masks, _)| mask_of(masks, table) != Some(mask)) {
+                    self.pinned.push(table);
+                    for fields in round.iter().filter_map(|(_, earlier)| mask_of(earlier, table)) {
+                        add_columns(&mut read, table, fields);
+                    }
+                }
+            }
+            wanted = self.wanted(held, &read);
+        }
+        (wanted != loaded).then_some(wanted)
+    }
 }
 
 struct HeldFrame {
@@ -155,6 +193,10 @@ struct HeldFrame {
 impl HeldFrame {
     fn unread(revision: recording::Revision, hour: i32) -> Self {
         Self { revision, hour, branch: None, frame: scoped::unread(hour), loaded: Vec::new(), seen_fields: Vec::new(), cache: HashMap::new(), cache_bytes: 0, watched: Vec::new() }
+    }
+
+    fn refused(&self, table: Recorded) -> bool {
+        matches!(*self.frame.tables[table.index()], TableView::Unavailable { .. })
     }
 
     fn clear_loaded(&mut self) {
@@ -256,16 +298,13 @@ impl HeldFrame {
             self.clear_cache();
             return Ok(());
         }
-        let mut kept_loaded = Vec::with_capacity(self.loaded.len());
-        self.loaded.clear();
-        for (table, query_mask) in queried_masks {
-            if let Some(changed) = changes.changed_fields(table) {
-                kept_loaded.push((table, query_mask & !changed));
-            } else {
-                scoped::evict(&mut self.frame, table);
+        let loaded = std::mem::take(&mut self.loaded);
+        for ((table, query_mask), (_, valid_mask)) in queried_masks.into_iter().zip(loaded) {
+            match changes.changed_fields(table).map(|changed| query_mask & !changed) {
+                Some(kept) if kept == valid_mask || !self.refused(table) => self.loaded.push((table, kept)),
+                _ => scoped::evict(&mut self.frame, table),
             }
         }
-        self.loaded = kept_loaded;
         if self.cache.is_empty() {
             return Ok(());
         }
@@ -409,8 +448,7 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, held: &mut Hel
         }
     }
     let at = At { revision: reader.revision(), line: line.id, hour: held.hour };
-    let mut own = Vec::new();
-    let mut known = true;
+    let mut passes = Passes::default();
     loop {
         let mut loaded = std::mem::take(&mut held.loaded);
         let seen_snapshot = &held.seen_fields;
@@ -442,9 +480,17 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, held: &mut Hel
         }
         match expanded {
             Ok((result, inputs)) => {
-                known &= inputs.as_ref().is_some_and(|inputs| note_columns_read(inputs, &mut own));
-                let reload = tables_to_reload(held, &own, known);
-                if !reload.is_empty() {
+                let Some(inputs) = inputs else {
+                    return Err(result.err().unwrap_or_else(|| scoped::not_evaluated(key, "its tables did not resolve")));
+                };
+                let mut own = Vec::new();
+                let read = if note_columns_read(&inputs, &mut own) {
+                    own.clone()
+                } else {
+                    held.loaded.iter().map(|&(table, _)| (table, table_full_mask(table))).collect()
+                };
+                if let Some(mut reload) = passes.next(held, read) {
+                    reload.retain(|&(table, mask)| mask_of(&held.loaded, table) != Some(mask));
                     for &(table, _) in &reload {
                         held.loaded.retain(|&(held_table, _)| held_table != table);
                         scoped::evict(&mut held.frame, table);
@@ -454,30 +500,30 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, held: &mut Hel
                     }
                     continue;
                 }
-                if let Some(inputs) = inputs {
-                    for &(table, fields) in &own {
-                        add_columns(&mut held.seen_fields, table, fields);
+                for &(table, fields) in &own {
+                    add_columns(&mut held.seen_fields, table, fields);
+                }
+                if let Some(learned) = learned {
+                    let mut guard = learned.lock().unwrap_or_else(PoisonError::into_inner);
+                    for &(table, mask) in &held.seen_fields {
+                        *guard.entry(table).or_insert(0) |= mask;
                     }
-                    if let Some(learned) = learned {
-                        let mut guard = learned.lock().unwrap_or_else(PoisonError::into_inner);
-                        for &(table, mask) in &held.seen_fields {
-                            *guard.entry(table).or_insert(0) |= mask;
+                }
+                if passes.pinned.is_empty()
+                    && let Some(footprint) = inputs.footprint()
+                {
+                    let footprint_copy = footprint.to_vec();
+                    let entry = CachedExpansion { inputs, result: result.clone() };
+                    let entry_bytes = cache_entry_bytes(&cache_key, &entry);
+                    if entry_bytes <= FRAME_CACHE_BYTES {
+                        if held.cache.len() >= CACHE_CAP || held.cache_bytes.saturating_add(entry_bytes) > FRAME_CACHE_BYTES {
+                            held.clear_cache();
                         }
-                    }
-                    if let Some(footprint) = inputs.footprint() {
-                        let footprint_copy = footprint.to_vec();
-                        let entry = CachedExpansion { inputs, result: result.clone() };
-                        let entry_bytes = cache_entry_bytes(&cache_key, &entry);
-                        if entry_bytes <= FRAME_CACHE_BYTES {
-                            if held.cache.len() >= CACHE_CAP || held.cache_bytes.saturating_add(entry_bytes) > FRAME_CACHE_BYTES {
-                                held.clear_cache();
-                            }
-                            watch_footprint(&mut held.watched, &footprint_copy);
-                            if let Some(prev) = held.cache.insert(cache_key.clone(), entry) {
-                                held.cache_bytes = held.cache_bytes.saturating_sub(cache_entry_bytes(&cache_key, &prev));
-                            }
-                            held.cache_bytes = held.cache_bytes.saturating_add(entry_bytes);
+                        watch_footprint(&mut held.watched, &footprint_copy);
+                        if let Some(prev) = held.cache.insert(cache_key.clone(), entry) {
+                            held.cache_bytes = held.cache_bytes.saturating_sub(cache_entry_bytes(&cache_key, &prev));
                         }
+                        held.cache_bytes = held.cache_bytes.saturating_add(entry_bytes);
                     }
                 }
                 return result;

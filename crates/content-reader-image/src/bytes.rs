@@ -125,7 +125,7 @@ impl Bytes {
         self.origin.as_ref()?.owner.upgrade()?.downcast().ok()
     }
 
-    pub fn into_vec(self) -> Vec<u8> {
+    pub(crate) fn into_vec(self) -> Vec<u8> {
         if self.range == (0..self.storage.bytes.len()) {
             match Arc::try_unwrap(self.storage) {
                 Ok(storage) => storage.bytes,

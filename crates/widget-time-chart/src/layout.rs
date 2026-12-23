@@ -438,7 +438,7 @@ impl PartialEq for Readout {
     }
 }
 
-pub fn chunk_origin(l: &ChartLayout, chunk: u64) -> u64 {
+pub(crate) fn chunk_origin(l: &ChartLayout, chunk: u64) -> u64 {
     ((chunk * l.chunk) << l.shift) / l.grain * l.grain
 }
 
@@ -502,8 +502,8 @@ pub struct Plot {
 }
 
 impl Plot {
-    pub const ONLY: Plot = Plot { ns: "tc", lower_plot_bottom: None, shared_legend: false, form: None, margins: (0.0, 0.0) };
-    pub const UNDER: Plot = Plot { ns: "tc-under", form: Some(Form::Stacked), ..Self::ONLY };
+    pub(crate) const ONLY: Plot = Plot { ns: "tc", lower_plot_bottom: None, shared_legend: false, form: None, margins: (0.0, 0.0) };
+    pub(crate) const UNDER: Plot = Plot { ns: "tc-under", form: Some(Form::Stacked), ..Self::ONLY };
 
     pub fn dates(self) -> bool {
         self.lower_plot_bottom.is_none()
@@ -567,7 +567,7 @@ pub fn jumped(before: &TimeChartModel, now: &TimeChartModel, hours: u32) -> bool
 }
 
 impl ChartLayout {
-    pub fn to_px(&self, at: f32) -> f32 {
+    pub(crate) fn to_px(&self, at: f32) -> f32 {
         self.plot.x0 + (at - self.window.0) * self.px_per_hour
     }
 
@@ -591,7 +591,7 @@ impl ChartLayout {
         self.lines.iter().find(|l| &l.key == key)
     }
 
-    pub fn tick_shown(&self, hour: i32) -> bool {
+    pub(crate) fn tick_shown(&self, hour: i32) -> bool {
         !self.hidden_ticks.contains(&hour)
     }
 
@@ -904,7 +904,7 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
 }
 
 pub const SINCE: &str = "Since";
-pub const LOG_SCALE: &str = "Log Scale";
+pub(crate) const LOG_SCALE: &str = "Log Scale";
 fn log_shown(model: &TimeChartModel, zoom: Option<Zoom>) -> bool {
     let spec = model.spec();
     if !(spec.log && spec.form == Form::Lines && spec.axis.full.is_none() && spec.months.is_none()) {

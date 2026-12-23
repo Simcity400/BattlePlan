@@ -6,7 +6,7 @@ use viewer_native_gui::native_text::COLOR;
 
 pub const ONE: i64 = 100_000;
 
-pub const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
+pub(crate) const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
 
 const CENTRED: u8 = 0x12;
 
@@ -22,7 +22,7 @@ pub fn visible(height: f32, defines: &IntelDefines) -> bool {
     height < defines.cutoff()
 }
 
-pub fn container_point(screen: [f32; 2], size: [i32; 2], offset: [i32; 2]) -> [i32; 2] {
+pub(crate) fn container_point(screen: [f32; 2], size: [i32; 2], offset: [i32; 2]) -> [i32; 2] {
     let point = viewer_native_gui::icon_windows::point(screen, size, CENTRED);
     [
         point[0].wrapping_add(offset[0]),
@@ -30,7 +30,7 @@ pub fn container_point(screen: [f32; 2], size: [i32; 2], offset: [i32; 2]) -> [i
     ]
 }
 
-pub fn activity_level(activity: i64, defines: &ActivityDefines) -> usize {
+pub(crate) fn activity_level(activity: i64, defines: &ActivityDefines) -> usize {
     let mut level = 0;
     while defines
         .thresholds
@@ -42,11 +42,11 @@ pub fn activity_level(activity: i64, defines: &ActivityDefines) -> usize {
     level
 }
 
-pub fn activity_color(level: usize, defines: &ActivityDefines) -> [f32; 4] {
+pub(crate) fn activity_color(level: usize, defines: &ActivityDefines) -> [f32; 4] {
     defines.colors.get(level).copied().unwrap_or(MAGENTA)
 }
 
-pub fn counter_contributions(
+pub(crate) fn counter_contributions(
     row: &RaidIntelInputRow,
     d: &CounterDefines,
 ) -> Result<Vec<(u64, i64)>, String> {
@@ -58,7 +58,7 @@ pub fn counter_contributions(
     )
 }
 
-pub fn counter_rating(row: &RaidIntelInputRow, d: &CounterDefines) -> Result<i64, String> {
+pub(crate) fn counter_rating(row: &RaidIntelInputRow, d: &CounterDefines) -> Result<i64, String> {
     match row.strategic_present {
         0 => Ok(0),
         1 => {
@@ -101,7 +101,7 @@ pub fn round_whole(value: i64) -> i64 {
     }
 }
 
-pub fn root_out_base(base: i64, country: i64, operative: i64, nationality: i64) -> i64 {
+pub(crate) fn root_out_base(base: i64, country: i64, operative: i64, nationality: i64) -> i64 {
     times(
         base,
         ONE.wrapping_add(country)
@@ -111,7 +111,7 @@ pub fn root_out_base(base: i64, country: i64, operative: i64, nationality: i64) 
     .max(0)
 }
 
-pub fn root_out_stacked(operatives: &[(u64, i64)], factor: i64) -> Vec<(u64, i64)> {
+pub(crate) fn root_out_stacked(operatives: &[(u64, i64)], factor: i64) -> Vec<(u64, i64)> {
     let mut unique: Vec<(u64, i64)> = Vec::with_capacity(operatives.len());
     for &(handle, value) in operatives {
         if !unique.iter().any(|(seen, _)| *seen == handle) {
@@ -144,7 +144,7 @@ pub fn elapsed_days(start: i32, hour: i32) -> i32 {
     day(hour).wrapping_sub(day(start))
 }
 
-pub fn operation_state(row: &OperationRow, hour: i32) -> OperationState {
+pub(crate) fn operation_state(row: &OperationRow, hour: i32) -> OperationState {
     if row.terminal != 0 {
         OperationState::Finished
     } else if row.duration_days == 0 {
@@ -215,7 +215,7 @@ pub fn percent(value: i64) -> String {
     game_base::fixed5::fixed5_percent(value, 0, true)
 }
 
-pub fn percent_points(value: i64) -> String {
+pub(crate) fn percent_points(value: i64) -> String {
     game_base::fixed5::fixed5_percent(value, 0, false)
 }
 
@@ -223,7 +223,7 @@ pub fn coloured(code: char, text: &str) -> String {
     format!("{COLOR}{code}{text}{COLOR}!")
 }
 
-pub fn cooldown_text(remaining_hours: i32, day_unit: &str, hour_unit: &str) -> String {
+pub(crate) fn cooldown_text(remaining_hours: i32, day_unit: &str, hour_unit: &str) -> String {
     let days = remaining_hours / 24;
     if days >= 1 {
         coloured('Y', &format!("{days}{day_unit}"))
@@ -232,7 +232,7 @@ pub fn cooldown_text(remaining_hours: i32, day_unit: &str, hour_unit: &str) -> S
     }
 }
 
-pub fn gain_frame(gain: i64) -> i32 {
+pub(crate) fn gain_frame(gain: i64) -> i32 {
     match gain.signum() {
         1 => 1,
         -1 => 2,
@@ -240,7 +240,7 @@ pub fn gain_frame(gain: i64) -> i32 {
     }
 }
 
-pub fn ideology_share(matching: i64, total: i64) -> i64 {
+pub(crate) fn ideology_share(matching: i64, total: i64) -> i64 {
     if total == 0 {
         return 0;
     }

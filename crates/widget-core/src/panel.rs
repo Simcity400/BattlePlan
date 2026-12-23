@@ -1680,7 +1680,7 @@ impl<F: Family> Panel<F> {
         self.body_input(cx, Input::Focus { on })
     }
 
-    pub fn body_rect(&self) -> Option<Rect> {
+    pub(crate) fn body_rect(&self) -> Option<Rect> {
         self.frame_layout.as_ref().map(|l| l.body)
     }
 

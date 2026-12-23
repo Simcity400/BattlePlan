@@ -3,6 +3,7 @@ mod dashboard_pass;
 mod effects;
 mod frame;
 mod replies;
+mod shared_folders;
 mod shutdown;
 mod startup;
 
@@ -36,22 +37,22 @@ use crate::input::Routed;
 use crate::io::{self, Documents, Reader};
 use crate::passes::Pass;
 use crate::pool::{InFrame, Pool};
+use shared_folders::SharedKnown;
 
 pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
-pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
-pub const FILE_JOB: &str = "file job";
-pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
-pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
-pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
-pub const SCRAMBLE_SHIFT: u32 = 33;
+pub(crate) const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
+pub(crate) const FILE_JOB: &str = "file job";
+pub(crate) const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
+pub(crate) const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
+pub(crate) const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
+pub(crate) const SCRAMBLE_SHIFT: u32 = 33;
 pub const NOT_SETTLED: &str = "BattlePlan could not finish saving before it closed";
 pub const NOT_SAVED: &str = "BattlePlan closed, but its last save failed";
 pub const HELD_BY_SCRIPT: &str = "held by the script";
 pub const UNFINISHED: &str = "BattlePlan stopped waiting at its closing deadline for";
 pub use app_base::publish::UNCONFIRMED_BY_SCRIPT;
 pub const FINISH_SECONDS: u64 = 10;
-#[cfg(not(windows))]
-const EXIT_GPU_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const SAVES_AT_ONCE: usize = 2;
 pub type Pixels = [u32; 2];
 
 fn undrawn(what: &str, why: &app_capture::capture::CaptureError) -> String {
@@ -104,26 +105,6 @@ pub struct Folders {
 }
 
 pub const SHARED_FOLDERS: &str = "shared folders";
-const SHARED_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
-
-#[derive(Clone, Debug, Default, PartialEq)]
-struct SharedKnown {
-    user: Option<PathBuf>,
-    recordings: Option<PathBuf>,
-    detected_user: Option<PathBuf>,
-    stamp: replay_settings::shared_folders::Stamp,
-    checked: Option<std::time::Instant>,
-}
-
-impl SharedKnown {
-    fn of(store: &replay_settings::shared_folders::Store, read: &replay_settings::shared_folders::Read) -> Self {
-        Self { user: read.folders.user.clone(), recordings: Some(store.effective_recordings(&read.folders)), detected_user: None, stamp: store.stamp(), checked: None }
-    }
-
-    fn folders(&self) -> app_state::settings::Folders {
-        app_state::settings::Folders { game: None, user: self.user.clone(), recordings: self.recordings.clone() }
-    }
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
@@ -156,13 +137,18 @@ type RecycledGpu = (Gpu, Option<Vec<u8>>);
 #[derive(Default)]
 struct GpuRecycle {
     pending: Option<std::sync::mpsc::Receiver<Result<RecycledGpu, String>>>,
+    recycling: Option<std::thread::JoinHandle<()>>,
     ready: Option<RecycledGpu>,
     retiring: Vec<std::thread::JoinHandle<()>>,
     windows: Vec<Arc<viewer_window_host::Service>>,
-    leaving: Vec<std::sync::Weak<viewer_window_host::Service>>,
+    ending: Arc<()>,
 }
 
 impl GpuRecycle {
+    fn maps_ending(&self) -> usize {
+        Arc::strong_count(&self.ending) - 1
+    }
+
     fn start(&mut self, teardown: Box<dyn FnOnce() + Send>, gpu: &Gpu, cache_path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) {
         if self.pending.is_some() {
             self.run_teardown(teardown);
@@ -171,11 +157,13 @@ impl GpuRecycle {
         let instance = gpu.instance().clone();
         let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
-        if std::thread::Builder::new()
+        let ending = Arc::clone(&self.ending);
+        if let Ok(handle) = std::thread::Builder::new()
             .name("battleplan gpu recycle".into())
             .spawn(move || {
                 viewer_runtime::worker_priority::background_priority();
                 teardown();
+                drop(ending);
                 content_reader_layers::release_playback_caches();
                 content_reader_layers::disk_cache::flush_async();
                 shader_pipeline::artwork::release_caches();
@@ -187,17 +175,19 @@ impl GpuRecycle {
                 wake();
                 engine_heap::purge_all();
             })
-            .is_ok()
         {
             self.pending = Some(rx);
+            self.recycling = Some(handle);
         }
     }
 
     fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
         self.retiring.retain(|handle| !handle.is_finished());
+        let ending = Arc::clone(&self.ending);
         if let Ok(handle) = std::thread::Builder::new().name("battleplan map teardown".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
             teardown();
+            drop(ending);
             content_reader_layers::release_playback_caches();
             content_reader_layers::disk_cache::flush_async();
             shader_pipeline::artwork::release_caches();
@@ -241,13 +231,13 @@ impl GpuRecycle {
     fn retire(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.retiring.retain(|handle| !handle.is_finished());
         let windows = std::mem::take(&mut self.windows);
-        self.leaving.retain(|service| service.strong_count() > 0);
-        self.leaving.extend(windows.iter().map(Arc::downgrade));
+        let (recycling, earlier) = (self.recycling.take(), std::mem::take(&mut self.retiring));
         if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
-            if !windows.iter().all(|service| service.close()) {
-                return;
+            for handle in recycling.into_iter().chain(earlier) {
+                let _ = handle.join();
             }
+            windows.iter().for_each(|service| service.close());
             drop(windows);
             viewer::embed::drop_device(old.device());
             old.queue().submit(std::iter::empty());
@@ -279,12 +269,6 @@ impl GpuRecycle {
         for handle in self.retiring.drain(..) {
             let _ = handle.join();
         }
-    }
-
-    fn shutdown(&mut self) {
-        self.pending = None;
-        self.leaving.iter().filter_map(std::sync::Weak::upgrade).for_each(|service| service.abandon());
-        self.wait_retire();
     }
 }
 
@@ -330,7 +314,7 @@ struct StartupPrewarm {
     want_groups: bool,
 }
 
-pub(crate) type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
+pub type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
 
 fn load_prewarmed_art(reader: &Arc<Reader>, art_folders: (PathBuf, PathBuf, PathBuf, io::Guard)) -> PrewarmedArt {
     let (game, user, cache, guard) = art_folders;
@@ -524,18 +508,20 @@ pub(crate) struct AgentFile {
     pub folder: Option<crate::settings_page::Folder>,
 }
 
-enum Picker {
-    Window,
-    Given(Option<PathBuf>),
+type Gate = Arc<(Mutex<bool>, std::sync::Condvar)>;
+
+fn released(gate: &Gate) {
+    let mut waiting = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+    while *waiting {
+        waiting = gate.1.wait(waiting).unwrap_or_else(PoisonError::into_inner);
+    }
 }
 
-impl Picker {
-    fn or(self, window: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
-        match self {
-            Picker::Window => window(),
-            Picker::Given(path) => path,
-        }
-    }
+type KeyFolders = (Option<PathBuf>, Option<PathBuf>, bool);
+
+fn file_bytes(path: &Path) -> Option<u64> {
+    crate::pool::off_frame();
+    std::fs::metadata(path).ok().map(|held| held.len())
 }
 
 pub enum Done {
@@ -546,7 +532,9 @@ pub enum Done {
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     App(Box<AppEvent>),
     Flags(Result<app_state::library::Flags, String>),
-    Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
+    Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String>, shared: Option<Result<shared_folders::Shared, String>> },
+    SharedFolders(Box<shared_folders::Seen>),
+    GameKeys { wanted: Arc<KeyFolders>, read: crate::input::GameKeybinds },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
     Skipped { generation: u64, ask: u64, requests: Vec<dashboard_engine::Request> },
@@ -569,6 +557,7 @@ pub enum Done {
     GameSettings { asked: (PathBuf, Option<PathBuf>), result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
     VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
+    Levels { role: Role, content_gen: u64, revision: String, levels: app_state::speeds::MapLevels },
     Countries { scope: CountryScope, picker: bool, result: Result<(Arc<[crate::header::Country]>, (i32, i32)), String> },
     ChromeArt { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
     HeaderShield { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
@@ -590,8 +579,8 @@ pub enum Done {
     ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
     MapStill { work: video_export::Work, result: Result<app_capture::Shot, String> },
     BattleBackdrop { id: app_state::details::DetailId, key: crate::details::battle::BackdropKey, result: Result<app_capture::Shot, String> },
-    Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
-    ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
+    Exported { token: Token, result: Result<(crate::export::Finished, Option<u64>), (String, Option<Box<crate::export::Held>>)> },
+    ExportPartial { token: Token, result: Result<(crate::publish::MediaPublished, Option<u64>), String> },
     ExportProbed(Option<String>),
     EncodersProbed { backend: app_state::settings::ExportBackend, found: app_base::chrome_host::Encoders },
     EncoderPicked(Option<PathBuf>),
@@ -763,6 +752,24 @@ struct AnalyticsRefresh {
     work: RefreshWork,
 }
 
+fn hold(pool: &mut Pool<Done>, holding: &mut Option<Gate>, held: bool) {
+    if let Some(gate) = holding.take() {
+        *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        gate.1.notify_all();
+    }
+    if held {
+        let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
+        for _ in 0..pool.threads() {
+            let gate = Arc::clone(&gate);
+            pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
+                released(&gate);
+                Done::Held
+            }, |_| Done::Held);
+        }
+        *holding = Some(gate);
+    }
+}
+
 fn join_refresh_handles(
     active: &mut BTreeMap<Role, AnalyticsRefresh>,
     cancelled: &mut Vec<std::thread::JoinHandle<()>>,
@@ -786,7 +793,7 @@ impl crate::export::Watch for Progressing {
     }
 }
 
-pub const NOT_OPEN: &str = "The recording to export is no longer open";
+pub(crate) const NOT_OPEN: &str = "The recording to export is no longer open";
 
 enum Installed {
     Unasked,
@@ -1143,6 +1150,7 @@ pub struct Shell {
     pub(crate) lists: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
+    saves: Pool<Done>,
     pub(crate) published: crate::publish::Shared,
     opening: BTreeMap<Role, OpeningProgress>,
     analytics_refreshes: BTreeMap<Role, AnalyticsRefresh>,
@@ -1156,6 +1164,7 @@ pub struct Shell {
     export_preview_gen: u64,
     export_preview_render_ms: Option<f64>,
     paused_analytics: bool,
+    content_changed: std::collections::BTreeSet<Role>,
     backdrop_pixels: Vec<crate::theme_file::Pixels>,
     main_rect: Option<scene_marks::Rect>,
     map_still: Option<MapStillHeld>,
@@ -1174,7 +1183,8 @@ pub struct Shell {
     export_need: Option<SizeProbe>,
     encoders: Option<(app_state::settings::ExportBackend, Option<app_base::chrome_host::Encoders>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
-    held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    held_pool: Option<Gate>,
+    held_saves: Option<Gate>,
     finish_budget: std::time::Duration,
     answer_wait: Option<std::time::Duration>,
     first_frame_drawn: bool,
@@ -1198,7 +1208,9 @@ pub struct Shell {
     map_framed: f64,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
-    keybinds: Option<((Option<std::path::PathBuf>, Option<std::path::PathBuf>, bool), crate::input::GameKeybinds)>,
+    keybinds: Option<(KeyFolders, crate::input::GameKeybinds)>,
+    keybinds_asked: Option<Arc<KeyFolders>>,
+    campaign_releases: Arc<std::sync::atomic::AtomicU64>,
     game_buttons: crate::input::CampaignRead<crate::input::ButtonRead>,
     campaign_keybinds: crate::input::CampaignRead<crate::input::GameKeybinds>,
     keys_cached: Option<(
@@ -1213,7 +1225,7 @@ pub struct Shell {
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: BTreeMap<Role, CountryScope>,
     picker_countries: Option<(CountryScope, Arc<[crate::header::Country]>)>,
-    pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, crate::groups::Held)>,
+    pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, u64, crate::groups::Held)>,
     groups_asked: std::collections::BTreeSet<(Role, u64)>,
     choice_rows: HeldChoices,
     export_rows: HeldChoices,
@@ -1278,7 +1290,6 @@ pub struct Shell {
     reader_windows: crate::details::reader::Readers,
     gpu_recycle: GpuRecycle,
     last_trim: std::time::Instant,
-    cache_writer: Option<std::thread::JoinHandle<()>>,
     keep_shared_caches: bool,
     exit: bool,
 }
@@ -1298,7 +1309,7 @@ fn zoom(app: &App) -> f32 {
 }
 
 
-pub fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
+pub(crate) fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
     let interval = 1.0 / f64::from(limit?);
     (since < interval).then_some(interval - since)
 }
@@ -1366,7 +1377,7 @@ fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
 
 const ART_HELD_SECONDS: f64 = 1.5;
 
-pub const UNKNOWN_DISPLAY_RATE: f64 = 60.0;
+pub(crate) const UNKNOWN_DISPLAY_RATE: f64 = 60.0;
 
 pub fn frame_rate(settings: &app_state::settings::Settings, display: Option<f64>) -> f64 {
     match settings.appearance.frame_rate {
@@ -1445,6 +1456,7 @@ pub struct PreparedShell {
     text: Arc<TextSystem>,
     dashboard: Dashboard,
     pool: Pool<Done>,
+    saves: Pool<Done>,
     opening: BTreeMap<Role, OpeningProgress>,
     lists: u64,
     startup_listing: bool,
@@ -1543,8 +1555,12 @@ impl Shell {
         &self.app
     }
 
-    pub fn enable_trace(&mut self) {
+    pub(crate) fn enable_trace(&mut self) {
         self.trace = true;
+    }
+
+    pub fn whole_tree(&self) -> Option<egui::accesskit::TreeUpdate> {
+        self.chrome.whole_tree()
     }
 
     pub fn find_node_id(&self, label: &str) -> Option<egui::accesskit::NodeId> {
@@ -1556,7 +1572,13 @@ impl Shell {
     }
 
     pub fn in_flight(&self) -> u64 {
-        self.pool.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
+        self.pool.in_flight() + self.saves.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
+    }
+
+    fn collect_finished(&mut self) {
+        self.held.extend(self.pool.finished());
+        self.held.extend(self.saves.finished());
+        self.drain_export_preview_done();
     }
 
     fn drain_export_preview_done(&mut self) {
@@ -1606,10 +1628,9 @@ impl Shell {
             let result = done.unwrap_or_else(|| Err(std::io::Error::other("analytics refresh worker stopped")));
             self.finish_analytics_refresh(role, entry.from_revision, result);
         }
-        while self.pool.in_flight() > 0 {
-            match self.pool.wait_one() {
-                Some(done) => self.held.push(done),
-                None => break,
+        for pool in [&mut self.pool, &mut self.saves] {
+            while let Some(done) = pool.wait_one() {
+                self.held.push(done);
             }
         }
         if let Some(worker) = &self.export_preview_worker {
@@ -1631,7 +1652,7 @@ impl Shell {
         engine_heap::purge_all();
     }
 
-    pub fn release_all_caches(&mut self) {
+    pub(crate) fn release_all_caches(&mut self) {
         self.tab_prewarm.reset(None);
         self.renderer.release_page_cache();
         content_reader_layers::release_playback_caches();
@@ -1641,14 +1662,13 @@ impl Shell {
         recording::release_scratch();
     }
 
-    pub fn fail_jobs(&mut self, jobs: u32) {
+    pub(crate) fn fail_jobs(&mut self, jobs: u32) {
         self.pool.fail_next(jobs);
     }
 
     pub fn scramble(&mut self, seed: u64) {
         self.settle();
-        self.held.extend(self.pool.finished());
-        self.drain_export_preview_done();
+        self.collect_finished();
         let mut state = seed;
         for at in (1..self.held.len()).rev() {
             state = state.wrapping_mul(SCRAMBLE_MULTIPLIER).wrapping_add(SCRAMBLE_INCREMENT);
@@ -1672,11 +1692,11 @@ impl Shell {
         shutdown::finish(self)
     }
 
-    pub fn finish_within(&mut self, budget: std::time::Duration) {
+    pub(crate) fn finish_within(&mut self, budget: std::time::Duration) {
         self.finish_budget = budget;
     }
 
-    pub fn answer_within(&mut self, budget: std::time::Duration) {
+    pub(crate) fn answer_within(&mut self, budget: std::time::Duration) {
         self.answer_wait = Some(budget);
     }
 
@@ -1708,27 +1728,24 @@ impl Shell {
         self.dashboard.offer();
     }
 
-    pub fn bind_close_coordinator(&mut self, coordinator: Arc<crate::update_host::CloseCoordinator>) {
+    pub(crate) fn bind_close_coordinator(&mut self, coordinator: Arc<crate::update_host::CloseCoordinator>) {
         self.updates.bind_interactive(coordinator);
     }
 
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
         self.previews.close();
-        if let Some(mut worker) = self.export_preview_worker.take() {
-            worker.shutdown();
-        }
-        self.clear_export_texture();
-        self.export_shot = None;
+        viewer::embed::hold_late_parts(false);
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }
-        self.gpu_recycle.shutdown();
-        if let Some(writer) = self.cache_writer.take() {
-            let _ = writer.join();
-        }
-        #[cfg(not(windows))]
-        let _ = self.gpu.device().poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(EXIT_GPU_WAIT) });
+    }
+
+    pub fn leave(mut self) {
+        self.shutdown();
+        video_export::ffmpeg::stop_probes();
+        self.export_held = None;
+        std::mem::forget(self);
     }
 
     pub fn turn(&mut self, input: FrameInput, window: &Window, target: impl FnOnce(&Gpu) -> Option<wgpu::SurfaceTexture>) -> (Turn, FrameOutput, Option<wgpu::SurfaceTexture>) {
@@ -1753,7 +1770,7 @@ impl Shell {
         (Turn::Drawn, output, Some(texture))
     }
 
-    pub fn turn_offscreen(&mut self, input: FrameInput, window: &Window, texture: &wgpu::Texture) -> (Turn, FrameOutput) {
+    pub(crate) fn turn_offscreen(&mut self, input: FrameInput, window: &Window, texture: &wgpu::Texture) -> (Turn, FrameOutput) {
         if let Some(why) = self.gpu.lost() {
             return (Turn::DeviceLost, self.lost_turn(input, why));
         }
@@ -1769,7 +1786,7 @@ impl Shell {
         (Turn::Drawn, frame::draw(self, input, Some(texture)))
     }
 
-    pub fn turn_without_draw(&mut self, input: FrameInput, window: &Window) -> (Turn, FrameOutput) {
+    pub(crate) fn turn_without_draw(&mut self, input: FrameInput, window: &Window) -> (Turn, FrameOutput) {
         if let Some(why) = self.gpu.lost() {
             return (Turn::DeviceLost, self.lost_turn(input, why));
         }
@@ -1811,8 +1828,8 @@ impl Shell {
     }
 
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
-        self.held.extend(self.pool.finished());
-        self.drain_export_preview_done();
+        let _in = InFrame::enter();
+        self.collect_finished();
         self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
@@ -1913,12 +1930,12 @@ impl Shell {
         FrameOutput { exit: self.exit, platform: None }
     }
 
-    pub fn display_rate(&mut self, hz: Option<f64>) {
+    pub(crate) fn display_rate(&mut self, hz: Option<f64>) {
         self.display_rate = hz;
         viewer_runtime::display_refresh::pace_at(frame_rate(self.app.settings().value(), self.display_rate));
     }
 
-    pub fn system_theme(&mut self, dark: bool) {
+    pub(crate) fn system_theme(&mut self, dark: bool) {
         let (reduced, glass) = (crate::style::system_reduced_motion(), crate::style::system_transparency());
         if (self.system_dark, self.system_reduced, self.system_glass) != (dark, reduced, glass) {
             (self.system_dark, self.system_reduced, self.system_glass) = (dark, reduced, glass);
@@ -1926,7 +1943,7 @@ impl Shell {
         }
     }
 
-    pub fn take_grab(&mut self) -> Option<bool> {
+    pub(crate) fn take_grab(&mut self) -> Option<bool> {
         self.cursor_grab.take()
     }
 
@@ -1934,7 +1951,7 @@ impl Shell {
         &self.gpu
     }
 
-    pub fn gpu_info(&self) -> wgpu::AdapterInfo {
+    pub(crate) fn gpu_info(&self) -> wgpu::AdapterInfo {
         self.gpu.map.adapter.get_info()
     }
 
@@ -1950,16 +1967,21 @@ impl Shell {
         }
     }
 
-    pub fn mark_device_lost(&self, why: &str) {
+    pub(crate) fn mark_device_lost(&self, why: &str) {
         self.gpu.mark_lost(why);
     }
 
-    pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
-        let (gpu, cache) = self.gpu_recycle.poll()?;
-        if self.map.holds_scene() {
+    fn still_wanted(&mut self, (gpu, cache): RecycledGpu) -> Option<RecycledGpu> {
+        if self.map.holds_scene() || gpu.instance() != self.gpu.instance() {
             self.gpu_recycle.retire(gpu, None, None);
             return None;
         }
+        Some((gpu, cache))
+    }
+
+    pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
+        let recycled = self.gpu_recycle.poll()?;
+        let (gpu, cache) = self.still_wanted(recycled)?;
         if self.dashboard.patched || self.dashboard.turning() || self.chrome.moving() {
             self.gpu_recycle.park_ready((gpu, cache));
             self.redraw = true;
@@ -1969,16 +1991,16 @@ impl Shell {
     }
 
     pub fn wait_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
-        let (gpu, cache) = self.gpu_recycle.wait_open()?;
-        if self.map.holds_scene() {
-            self.gpu_recycle.retire(gpu, None, None);
-            return None;
-        }
-        Some((gpu, cache))
+        let recycled = self.gpu_recycle.wait_open()?;
+        self.still_wanted(recycled)
     }
 
-    pub fn retire_gpu_async(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
+    pub(crate) fn retire_gpu_async(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.gpu_recycle.retire(old, old_instance, prev_shared);
+    }
+
+    pub fn maps_ending(&self) -> usize {
+        self.gpu_recycle.maps_ending()
     }
 
     pub fn wait_gpu_retire(&mut self) {
@@ -1997,6 +2019,9 @@ impl Shell {
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
+        for teardown in self.map.take_teardowns() {
+            self.gpu_recycle.run_teardown(teardown);
+        }
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
             let place = self.app.map_place().unwrap_or(MapSurface::Page);
@@ -2004,7 +2029,7 @@ impl Shell {
         }
     }
 
-    pub fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
+    pub(crate) fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
         self.previews.cancel_superseded(&app_state::export::Exporting::Idle, None);
         if let Some(worker) = &self.export_preview_worker {
             worker.clear_sync();
@@ -2173,7 +2198,7 @@ impl Shell {
         let settings = self.previewed();
         self.renderer.set_tier(if crate::style::glass(&settings, self.system_glass) { scene_style::GlassTier::Full } else { scene_style::GlassTier::Solid });
         let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), self.pixels_per_point);
-        if self.look == look {
+        if self.look == look || (self.first_frame_drawn && scene_text::Catalogue::system_ready().is_none() && !scene_text::Catalogue::bundles(&look.families)) {
             return;
         }
         let grounds = |theme: &app_state::settings::Theme| (theme.style.backdrop.clone(), theme.style.main.as_ref().map(|main| main.backdrop.clone()));
@@ -2609,7 +2634,8 @@ impl Shell {
 
     fn ask_groups(&mut self, role: Role) {
         let Some((reader, branch)) = self.groups_source(role).map(|(reader, branch)| (Arc::clone(reader), branch)) else { return };
-        if self.groups_of(role).is_some() || !self.groups_asked.insert((role, branch)) {
+        let current = self.groups_of(role).is_some() && self.groups.get(&role).is_some_and(|(_, content_gen, ..)| *content_gen == reader.content_generation());
+        if current || !self.groups_asked.insert((role, branch)) {
             return;
         }
         let content_gen = reader.content_generation();
@@ -2619,7 +2645,7 @@ impl Shell {
 
     pub(crate) fn groups_of(&self, role: Role) -> Option<&crate::groups::Held> {
         let (reader, branch) = self.groups_source(role)?;
-        self.groups.get(&role).filter(|(held, at, _)| held.ptr_eq(&Arc::downgrade(reader)) && *at == branch).map(|(_, _, groups)| groups)
+        self.groups.get(&role).filter(|(held, _, at, _)| held.ptr_eq(&Arc::downgrade(reader)) && *at == branch).map(|(.., groups)| groups)
     }
 
     fn group_hour(&self, reads: app_state::layout::Reads, time: app_state::layout::TimeMode) -> Option<i32> {
@@ -2964,11 +2990,12 @@ impl Shell {
         Some(crate::arrange::RowChoices { placement, options, groups, countries, hour, within })
     }
 
-    fn picker(&mut self, writes: bool) -> Picker {
+    fn picker(&mut self, writes: bool) -> crate::io::Picker {
+        use crate::io::Picker;
         let Some(file) = &mut self.agent_file else { return Picker::Window };
         file.asked = true;
-        if writes && file.path.is_some() && file.unwritable.is_some() {
-            file.refused = file.unwritable.take();
+        if writes && file.path.is_some() && (file.refused.is_some() || file.unwritable.is_some()) {
+            file.refused = file.refused.take().or_else(|| file.unwritable.take());
             return Picker::Given(None);
         }
         Picker::Given(file.path.clone())
@@ -2984,7 +3011,7 @@ impl Shell {
         self.pool.run(move || {
             let game = folder == crate::settings_page::Folder::Game;
             let title = if game { dashboard_core::config::MISSING_GAME } else { folder.label() };
-            let path = picker.or(|| crate::io::pick_folder(title, start.as_deref()));
+            let path = crate::io::pick_folder(picker, title, start.as_deref());
             if game && path.as_deref().is_some_and(|path| !crate::detect::game_installed(path)) {
                 return Done::InvalidGame;
             }
@@ -3267,6 +3294,19 @@ impl Shell {
         dashboard_core::protocol::MapOptions { country: country.map(str::to_owned), country_slot, fog: false, picker_hidden: true, ..Default::default() }
     }
 
+    fn ask_keybinds(&mut self, wanted: KeyFolders) {
+        let asked = Arc::new(wanted);
+        let failed = Arc::clone(&asked);
+        self.keybinds_asked = Some(Arc::clone(&asked));
+        self.pool.run(
+            move || {
+                crate::pool::off_frame();
+                Done::GameKeys { read: crate::input::read_keybinds(asked.0.as_deref(), asked.1.as_deref()), wanted: asked }
+            },
+            move |why| Done::GameKeys { wanted: failed, read: Err(why) },
+        );
+    }
+
     fn keys_pass(&mut self) {
         let folders = self.app.folders();
         let wanted = (folders.game, folders.user, self.app.location() == Location::Settings(app_state::app::Section::KeyBindings));
@@ -3285,15 +3325,21 @@ impl Shell {
         }
         let campaign_owned = campaign.map(str::to_owned);
         let overrides_owned = overrides.clone();
+        let of_wanted = |held: &KeyFolders| (&held.0, &held.1) == (&wanted.0, &wanted.1);
+        self.keybinds_asked = self.keybinds_asked.take().filter(|asked| of_wanted(asked));
         if self.keybinds.as_ref().is_none_or(|(held, _)| *held != wanted) {
-            let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
-            self.keybinds = Some((wanted.clone(), read));
+            if !self.first_frame_drawn {
+                let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
+                self.keybinds = Some((wanted.clone(), read));
+            } else if self.keybinds_asked.is_none() {
+                self.ask_keybinds(wanted.clone());
+            }
         }
-        let Some((_, installed)) = &self.keybinds else { return };
+        let installed = self.keybinds.as_ref().filter(|(held, _)| of_wanted(held)).map(|(_, read)| read);
         let read = self.map.game_buttons();
         let buttons = self.game_buttons.follow(campaign_owned.as_deref(), read);
         let layered = self.map.game_keybinds();
-        let keybinds = self.campaign_keybinds.follow(campaign_owned.as_deref(), layered).unwrap_or(installed);
+        let keybinds = self.campaign_keybinds.follow(campaign_owned.as_deref(), layered).or(installed);
         let modes = buttons.and_then(|read| read.as_ref().ok()).map(|read| crate::input::slot_modes(read)).unwrap_or_default();
         let game = app_state::keys::GameKeys { defaults: crate::input::game_defaults(buttons, keybinds), modes };
         if game.defaults != *self.app.game_keys() || (1..=app_state::keys::MAP_SLOTS).any(|slot| game.modes.get(&slot).map(String::as_str) != self.app.slot_mode(slot)) {
@@ -3737,7 +3783,7 @@ impl Shell {
         let (branch, extent, player) = (branch.id, branch.extent, branch.player_slot);
         let reader = self.readers.get(&role)?;
         let cached = reader.cached_countries(branch);
-        if cached.is_none() {
+        if reader.current_countries(branch).is_none() {
             let scope = CountryScope::at(role, reader, branch, hour);
             self.ask_countries(scope, Arc::clone(reader), false);
         }
@@ -3887,19 +3933,19 @@ impl Shell {
         }
     }
 
-    pub fn take_popout(&mut self) -> Vec<app_state::map::PopOutEffect> {
+    pub(crate) fn take_popout(&mut self) -> Vec<app_state::map::PopOutEffect> {
         std::mem::take(&mut self.popout_asks)
     }
 
-    pub fn ask_window(&mut self, ask: crate::chrome::WindowAsk) {
+    pub(crate) fn ask_window(&mut self, ask: crate::chrome::WindowAsk) {
         self.window_asks.push(ask);
     }
 
-    pub fn take_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
+    pub(crate) fn take_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
         std::mem::take(&mut self.window_asks)
     }
 
-    pub fn set_full_screen(&mut self, at: Option<FullScreen>) {
+    pub(crate) fn set_full_screen(&mut self, at: Option<FullScreen>) {
         if self.full_screen != at {
             self.full_screen = at;
             self.routing.escape = None;
@@ -3949,6 +3995,7 @@ impl Shell {
         let mut layers: Vec<Layer<'_>> = vec![Layer::Sprite { pass: &mut apart_pass, clip: None }];
         if which == FullScreen::Main {
             layers.push(Layer::Above { renderer: 0 });
+            layers.push(Layer::Overlay { renderer: 0 });
         }
         if let Some(id) = menus {
             layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![id]), clip: None });
@@ -3969,7 +4016,7 @@ impl Shell {
         }
     }
 
-    pub fn window_maximised(&mut self, maximised: bool) {
+    pub(crate) fn window_maximised(&mut self, maximised: bool) {
         if self.maximised != maximised {
             self.maximised = maximised;
             self.redraw = true;
@@ -4203,15 +4250,15 @@ impl Shell {
         self.frame_wants.extend(wants);
     }
 
-    pub fn popout_awaits(&self, token: Token) -> bool {
+    pub(crate) fn popout_awaits(&self, token: Token) -> bool {
         app_state::Machine::awaiting(self.app.popout()).contains(&token)
     }
 
-    pub fn grab_in_popout(&self) -> bool {
+    pub(crate) fn grab_in_popout(&self) -> bool {
         self.app.input().grab() == Some(Surface::Map(1))
     }
 
-    pub fn popout_turn(&mut self, frame: crate::popout::PopOutFrame, texture: Option<&wgpu::Texture>) -> crate::popout::PopOutOutput {
+    pub(crate) fn popout_turn(&mut self, frame: crate::popout::PopOutFrame, texture: Option<&wgpu::Texture>) -> crate::popout::PopOutOutput {
         use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
         if self.app.map_place() != Some(MapSurface::PopOut) || frame.size[0] == 0 || frame.size[1] == 0 {
             return crate::popout::PopOutOutput::default();
@@ -4367,7 +4414,7 @@ impl Shell {
         output
     }
 
-    pub fn take_popout_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
+    pub(crate) fn take_popout_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
         std::mem::take(&mut self.popout_window_asks)
     }
 
@@ -4677,14 +4724,10 @@ impl Shell {
         match hit {
             Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
             _ => {
-                let mut saved = None;
                 if let Some(held) = self.battles.get_mut(id)
                     && held.press(hit)
-                    && crate::details::battle::Held::saves(hit)
+                    && let Some(battle) = held.saved(&self.app.settings().value().windows.battle, hit)
                 {
-                    saved = Some(held.saved(&self.app.settings().value().windows.battle));
-                }
-                if let Some(battle) = saved {
                     let mut next = self.app.settings().value().clone();
                     next.windows.battle = battle;
                     self.act(AppEvent::Settings(next));
@@ -4985,7 +5028,7 @@ impl Shell {
         }
     }
 
-    pub fn detail_census(&self) -> crate::details::Census {
+    pub(crate) fn detail_census(&self) -> crate::details::Census {
         self.details.census().plus(self.battles.census()).plus(self.games.census()).plus(self.leaders.census())
     }
 
@@ -6223,11 +6266,11 @@ impl Shell {
         );
     }
 
-    pub fn watched_folder(&self) -> Option<&Path> {
+    pub(crate) fn watched_folder(&self) -> Option<&Path> {
         self.watcher.as_ref().map(|watcher| watcher.folder.as_path())
     }
 
-    pub fn visible_widgets(&self) -> usize {
+    pub(crate) fn visible_widgets(&self) -> usize {
         self.dashboard.visible()
     }
 
@@ -6235,7 +6278,7 @@ impl Shell {
         self.chrome.find(label)
     }
 
-    pub fn pressable(&self, label: &str, at: Option<egui::Pos2>) -> Result<egui::Pos2, String> {
+    pub(crate) fn pressable(&self, label: &str, at: Option<egui::Pos2>) -> Result<egui::Pos2, String> {
         let at = at.ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
         if !self.chrome.context().content_rect().contains(at) {
             return Err(format!("“{label}” is not on screen: it is outside the window, so a press would press nothing."));
@@ -6397,7 +6440,7 @@ impl Shell {
             return;
         }
         let Some(key) = SizeProbe::key(job) else { return };
-        let named = job.destination.clone().unwrap_or_else(|| std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), job)));
+        let named = std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), job));
         let probed = app_state::export::Job { destination: Some(named), ..job.clone() };
         let (Ok(inputs), Some(reader)) = (self.export_inputs(&probed), self.export_reader(&probed)) else { return };
         let queued = self.previews.queue_size_probe();
@@ -6471,7 +6514,7 @@ impl Shell {
                 };
                 let name = crate::export::dialog::job_of(&self.app).map_or(name, |job| crate::export::dialog::file_name(self.app.pages(), job));
                 let picker = self.picker(true);
-                self.pool.run(move || Done::ExportPicked { token, path: picker.or(|| crate::io::pick_media(title, &name, output.extension())) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
+                self.pool.run(move || Done::ExportPicked { token, path: crate::io::pick_media(picker, title, &name, output.extension()) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
             }
             ExportEffect::RenderPreview { token, job } => {
                 let job = *job;
@@ -6516,7 +6559,7 @@ impl Shell {
                 self.exporting = Some(Exporting { token, control: control.clone(), progress });
                 self.export_jobs += 1;
                 let work = video_export::Work { job: self.export_jobs, generation: 1 };
-                self.pool.run_named(
+                self.saves.run_named(
                     "video export".to_owned(),
                     move || {
                         let result = crate::export::freeze(inputs, &reader).map_err(|why| (why, None)).and_then(|recipe| {
@@ -6527,7 +6570,7 @@ impl Shell {
                                 crate::export::Stopped::Failed { why, partial, .. } => (why, partial),
                             })
                         });
-                        Done::Exported { token, result }
+                        Done::Exported { token, result: result.map(|finished| { let bytes = file_bytes(&finished.path); (finished, bytes) }) }
                     },
                     move |why| Done::Exported { token, result: Err((why, None)) },
                 );
@@ -6540,7 +6583,7 @@ impl Shell {
             ExportEffect::SavePartial { token, .. } => match self.export_held.take() {
                 Some((held_token, held)) if held_token == token => {
                     let published = Arc::clone(&self.published);
-                    self.pool.run(move || Done::ExportPartial { token, result: (*held).publish(&published) }, move |why| Done::ExportPartial { token, result: Err(why) });
+                    self.saves.run_named("video export kept".to_owned(), move || Done::ExportPartial { token, result: (*held).publish(&published).map(|saved| { let bytes = file_bytes(&saved.path); (saved, bytes) }) }, move |why| Done::ExportPartial { token, result: Err(why) });
                 }
                 other => {
                     self.export_held = other;
@@ -6779,21 +6822,11 @@ impl Shell {
     ) {
         let engaged_arrived = ready_groups.is_some_and(|groups| groups.contains("map.engaged"))
             || (outgoing.is_none_or(|old| !Self::reader_has_engaged(old)) && Self::reader_has_engaged(new_reader));
-        if !engaged_arrived {
-            return;
-        }
-        self.map.end_parked();
-        for teardown in self.map.take_teardowns() {
-            self.gpu_recycle.run_teardown(teardown);
-        }
-        if let Some(surface) = self.app.map_place()
-            && (self.map.is_open() || self.map.loading())
-            && self.app.map().showing().is_some_and(|showing| {
-                new_reader.holds(&showing.recording, &showing.revision, &showing.joins)
-            })
-        {
-            self.drain([AppEvent::Map(surface, MapEvent::Retry)].into());
-            self.redraw = true;
+        if engaged_arrived {
+            self.map.take_engaged(
+                |showing| new_reader.holds(&showing.recording, &showing.revision, &showing.joins),
+                || new_reader.map_source().ok().map(|(on, _)| on),
+            );
         }
     }
 
@@ -6820,7 +6853,7 @@ impl Shell {
         {
             scope.reader = new_weak.clone();
         }
-        if let Some((held, _, _)) = self.groups.get_mut(&role)
+        if let Some((held, ..)) = self.groups.get_mut(&role)
             && held.ptr_eq(&old_weak)
         {
             *held = new_weak;
@@ -6860,6 +6893,7 @@ impl Shell {
         let Campaign::Open { recording, joins, .. } = slot.state() else { return };
         let (path, joins, from_revision) = (reader.path(), joins.clone(), recording.revision.clone());
         let priority_groups = self.priority_groups_for(role);
+        let content_changed = self.content_changed.contains(&role);
         let reader = Arc::clone(reader);
         let live_reader = Arc::new(std::sync::Mutex::new(Arc::clone(&reader)));
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6874,7 +6908,7 @@ impl Shell {
         let tx_shard = tx.clone();
         let cancel_shard = Arc::clone(&cancel);
         let going = recording::Generation::new(0);
-        let going_shard = going.clone();
+        let (going_shard, going_rows) = (going.clone(), going.clone());
         let shard_reader = Arc::clone(&live_reader);
         let on_shard_ready = Arc::new(move |shard_path: PathBuf, groups: Vec<String>| {
             if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
@@ -6914,7 +6948,7 @@ impl Shell {
                 published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
             priority_groups,
-            on_shard_ready: Some(on_shard_ready),
+            on_shard_ready: (!content_changed).then_some(on_shard_ready),
             cache_root: Some(self.folders.content_cache.join("form-cache")),
             ..Default::default()
         };
@@ -6923,7 +6957,12 @@ impl Shell {
             let result = job_priority::confined(|| {
                 job_priority::background_thread();
                 job_priority::lowest_thread();
-                io::refresh_analytics(&path, &reader, &joins, &control, on_waiting)
+                let refreshed = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
+                if content_changed && let Ok(Ok((_, reader))) = &refreshed {
+                    let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
+                    reader.native().keep_rows(&by_rows, &going_rows);
+                }
+                refreshed
             });
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
@@ -6933,6 +6972,52 @@ impl Shell {
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
+    }
+
+    fn change_content(&mut self, (game, user): (PathBuf, PathBuf)) {
+        let before = content_reader_layers::install_dirs();
+        let open: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
+        for (_, reader) in open.iter().filter(|(_, reader)| !reader.native().holds_complete_analytics()) {
+            reader.native().hold_content(&before);
+        }
+        content_reader_layers::set_install_dirs(game, user);
+        content_reader_layers::release_playback_caches();
+        self.groups_asked.clear();
+        self.countries_failed.clear();
+        self.countries_asked.clear();
+        for (role, reader) in open {
+            if !reader.native().holds_complete_analytics() {
+                self.content_changed.insert(role);
+                self.queue_analytics_refresh(role, &reader, false);
+                continue;
+            }
+            reader.reload_content();
+            if let Some(Campaign::Open { recording, .. }) = self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
+                let (recording, reader, content_gen) = (recording.clone(), Arc::clone(&reader), reader.content_generation());
+                let (revision, failed) = (recording.revision.clone(), recording.revision.clone());
+                self.pool.run(
+                    move || Done::Levels { role, content_gen, revision, levels: crate::io::map_levels(reader.native(), &recording) },
+                    move |why| Done::Levels { role, content_gen, revision: failed, levels: app_state::speeds::MapLevels::Missing(why) },
+                );
+            }
+            self.show_content(role);
+        }
+        self.readers_rev = self.readers_rev.wrapping_add(1);
+        self.art.retry();
+        self.redraw = true;
+    }
+
+    fn show_content(&mut self, role: Role) {
+        self.picker_countries = None;
+        self.presets_loaded = None;
+        self.presets_asked = None;
+        self.prewarmed.remove(&role);
+        self.tab_prewarm.reset(None);
+        self.details.forget();
+        self.battles.forget();
+        self.leaders.renew();
+        self.reader_windows.renew();
+        self.dashboard.renew(role);
     }
 
     fn start_next_refresh(&mut self) {
@@ -6998,6 +7083,8 @@ impl Shell {
             Ok(Ok((updated, _))) if updated.origin != current.origin => Ok(Err(recorder_forms::recorded::Views::NotUpdated(io::CHANGED_WHILE_OPENING.to_owned()))),
             result => result,
         };
+        let interrupted = result.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::Interrupted);
+        let content_changed = !interrupted && self.content_changed.remove(&role);
         match result {
             Ok(Ok((new_recording, new_reader))) => {
                 dashboard_base::stamps::first("analytics: current");
@@ -7011,7 +7098,16 @@ impl Shell {
                 self.drain(queue);
                 if stale.is_none() {
                     self.dashboard.set_analytics_updating(role, None);
-                    self.dashboard.refresh_not_up_to_date(role);
+                    if content_changed {
+                        if let Some((_, content_gen, branch, groups)) = self.groups.get_mut(&role)
+                            && let Some(read) = new_reader.native().cached_memberships(*branch)
+                        {
+                            (*content_gen, *groups) = (new_reader.content_generation(), read);
+                        }
+                        self.show_content(role);
+                    } else {
+                        self.dashboard.refresh_not_up_to_date(role);
+                    }
                     self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, None);
                     self.redraw = true;
                 }
@@ -7083,6 +7179,7 @@ impl Shell {
                     match reader.native().views() {
                         recorder_forms::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
                         recorder_forms::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                        _ if self.content_changed.contains(&role) => self.queue_analytics_refresh(role, &reader, false),
                         _ => {}
                     }
                 }
@@ -7134,7 +7231,7 @@ impl Shell {
         }
     }
 
-    pub fn frames_drawn(&self) -> u64 {
+    pub(crate) fn frames_drawn(&self) -> u64 {
         self.counts.frames
     }
 
@@ -7146,11 +7243,11 @@ impl Shell {
         zoom(&self.app)
     }
 
-    pub fn drawn_zoom(&self) -> f32 {
+    pub(crate) fn drawn_zoom(&self) -> f32 {
         self.drawn_zoom
     }
 
-    pub fn explicit_data(&self) -> bool {
+    pub(crate) fn explicit_data(&self) -> bool {
         self.folders.explicit_data
     }
 
@@ -7162,7 +7259,7 @@ impl Shell {
         }
     }
 
-    pub fn set_scratch(&mut self, folder: PathBuf) {
+    pub(crate) fn set_scratch(&mut self, folder: PathBuf) {
         self.scratch = Some(folder);
     }
 
@@ -7192,47 +7289,40 @@ impl Shell {
         std::fs::rename(from, to).map_err(|error| format!("{}: {error}", from.display()))
     }
 
-    pub fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
+    pub(crate) fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
         self.require_explicit_data("replace-on-open")?;
         self.confine(&from, false)?;
         self.replace_on_open = Some(from);
         Ok(())
     }
 
-    pub fn unconfirm_writes(&self, writes: u32) {
+    pub(crate) fn unconfirm_writes(&self, writes: u32) {
         self.published.unconfirm_next(writes);
     }
 
-    pub fn fail_writes(&self, writes: u32) {
+    pub(crate) fn fail_writes(&self, writes: u32) {
         self.published.fail_next(writes);
     }
 
     pub fn hold_pool(&mut self, held: bool) {
-        if let Some(gate) = self.held_pool.take() {
-            *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
-            gate.1.notify_all();
-        }
+        hold(&mut self.pool, &mut self.held_pool, false);
         if held {
-            let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
-            for _ in 0..self.pool.threads() {
-                let gate = Arc::clone(&gate);
-                self.pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
-                    let mut waiting = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
-                    while *waiting {
-                        waiting = gate.1.wait(waiting).unwrap_or_else(PoisonError::into_inner);
-                    }
-                    Done::Held
-                }, |_| Done::Held);
+            while self.shared_known.checking() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            self.held_pool = Some(gate);
+            hold(&mut self.pool, &mut self.held_pool, true);
         }
+    }
+
+    pub fn hold_saves(&mut self, held: bool) {
+        hold(&mut self.saves, &mut self.held_saves, held);
     }
 
     pub fn hold_previews(&self) {
         self.previews.hold();
     }
 
-    pub fn retry_widget(&mut self, index: usize) -> bool {
+    pub(crate) fn retry_widget(&mut self, index: usize) -> bool {
         self.dashboard.retry(index)
     }
 
@@ -7288,60 +7378,6 @@ impl Shell {
             .collect()
     }
 
-    fn share_folders(&mut self, folders: &app_state::settings::Folders) {
-        let known = &self.shared_known;
-        let recordings = folders.recordings.clone().filter(|chosen| known.recordings.as_ref().is_none_or(|known| !replay_settings::recorder_settings::same_path(known, chosen)));
-        let user = (folders.user != known.user && folders.user != known.detected_user).then(|| folders.user.clone());
-        if recordings.is_none() && user.is_none() {
-            return;
-        }
-        if let Some(chosen) = &recordings {
-            self.shared_known.recordings = Some(chosen.clone());
-        }
-        if let Some(user) = &user {
-            self.shared_known.user.clone_from(user);
-        }
-        let store = self.folders.shared.clone();
-        let default = store.default_recordings.clone();
-        let written = store.change(move |shared| {
-            if let Some(chosen) = recordings {
-                shared.choose_recordings(chosen, &default)?;
-            }
-            if let Some(user) = user {
-                shared.user = user;
-            }
-            Ok(())
-        });
-        match written {
-            Ok(_) => self.shared_known.stamp = store.stamp(),
-            Err(error) => self.post(About::Fact(SHARED_FOLDERS.into()), format!("Folders Not Shared: BattlePlan Recorder keeps its earlier folders until this saves. {error}"), Dismissal::ByUser),
-        }
-    }
-
-    fn follow_shared_folders(&mut self) {
-        let now = std::time::Instant::now();
-        if self.shared_known.checked.is_some_and(|checked| now.saturating_duration_since(checked) < SHARED_CHECK) {
-            return;
-        }
-        self.shared_known.checked = Some(now);
-        let stamp = self.folders.shared.stamp();
-        if stamp == self.shared_known.stamp {
-            return;
-        }
-        self.shared_known.stamp = stamp;
-        let Ok(read) = self.folders.shared.read() else { return };
-        let next = SharedKnown { detected_user: self.shared_known.detected_user.clone(), checked: Some(now), ..SharedKnown::of(&self.folders.shared, &read) };
-        if (next.user.as_ref(), next.recordings.as_ref()) == (self.shared_known.user.as_ref(), self.shared_known.recordings.as_ref()) {
-            return;
-        }
-        let mut shared = next.folders();
-        if shared.user.is_none() {
-            shared.user.clone_from(&next.detected_user);
-        }
-        self.shared_known = next;
-        self.act(AppEvent::FoldersShared(shared));
-    }
-
     fn post(&mut self, about: About, text: String, dismissal: Dismissal) {
         self.drain([AppEvent::Notice(NoticeEvent::Post { about, text, dismissal })].into());
     }
@@ -7375,7 +7411,7 @@ impl Shell {
         }
     }
 
-    fn write<T: Document + Send + 'static>(&mut self, doc: Doc, token: Token, document: Stored<T>) {
+    fn write<T: Document + Send + 'static>(&mut self, doc: Doc, token: Token, document: Stored<T>, share: Option<shared_folders::Save>) {
         let (path, request) = match doc {
             Doc::Settings => (self.folders.documents.settings.clone(), app_state::snapshot::Request::Settings),
             Doc::Layouts => (self.folders.documents.layouts.clone(), app_state::snapshot::Request::Layouts),
@@ -7392,28 +7428,30 @@ impl Shell {
             _ => None,
         };
         let lane_path = path.clone();
+        let sharing = share.is_some();
         let run = move || {
+            let shared = share.map(|share| share());
             let result = io::write(&published, &path, &document, &stop).and_then(|warning| match channel_write {
                 Some(write) => write().map(|shared_warning| warning.or(shared_warning)),
                 None => Ok(warning),
             });
-            Done::Written { doc, token, destination, result }
+            Done::Written { doc, token, destination, result, shared }
         };
         self.lane.push(crate::lane::Job {
-            destination: lane_path, request, token, label, run: Box::new(run),
-            failed: Box::new(move |why| Done::Written { doc, token, destination: failed, result: Err(why) }),
+            destination: lane_path, request, token, label, saves: true, run: Box::new(run),
+            failed: Box::new(move |why| Done::Written { doc, token, destination: failed, shared: sharing.then(|| Err(why.clone())), result: Err(why) }),
             stopped,
         });
         self.pump();
     }
 
-    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str, run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> (FilesEvent, Option<String>) + Send>) {
+    fn file_job(&mut self, token: Token, destination: PathBuf, (what, saves): (&str, bool), run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> (FilesEvent, Option<String>) + Send>) {
         let label = format!("{what} {} {token:?}", destination.display());
         let done = destination.clone();
         let failed = destination.clone();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (stop, published) = (Arc::clone(&stopped), Arc::clone(&self.published));
-        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || {
+        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, saves, run: Box::new(move || {
             let (event, warning) = run(&published, &stop);
             Done::Filed { destination: done, event, warning }
         }), failed: Box::new(move |why| Done::Filed { destination: failed, event: FilesEvent::NotDone { token, why }, warning: None }), stopped });
@@ -7424,11 +7462,12 @@ impl Shell {
         let awaiting = self.app.snapshot().awaiting;
         for job in self.lane.next(|request, token| awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == token)) {
             self.dispatched.push((job.request, job.token, Arc::clone(&job.stopped)));
-            self.pool.run_named(job.label, job.run, job.failed);
+            let workers = if job.saves { &mut self.saves } else { &mut self.pool };
+            workers.run_named(job.label, job.run, job.failed);
         }
     }
 
-    pub fn hold_files(&mut self, held: bool) {
+    pub(crate) fn hold_files(&mut self, held: bool) {
         self.lane.hold(held);
         if !held {
             self.pump();
@@ -7517,9 +7556,8 @@ impl Shell {
         if let Some((token, progress)) = progressed {
             self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
         }
-        self.drain_export_preview_done();
-        let mut done = std::mem::take(&mut self.held);
-        done.extend(self.pool.finished());
+        self.collect_finished();
+        let done = std::mem::take(&mut self.held);
         let received = !done.is_empty();
         for one in done {
             replies::apply(self, one);
@@ -7558,7 +7596,7 @@ impl Shell {
         }
     }
 
-    pub fn routed_hover(&self) -> Option<Surface> {
+    pub(crate) fn routed_hover(&self) -> Option<Surface> {
         self.routing.hovered
     }
 
@@ -7566,7 +7604,7 @@ impl Shell {
         self.time
     }
 
-    pub fn frame_cpu_ns(&self) -> u64 {
+    pub(crate) fn frame_cpu_ns(&self) -> u64 {
         self.passes.frame_ns()
     }
 
@@ -7575,10 +7613,10 @@ impl Shell {
     }
 
     pub fn pool_cpu_ns(&self) -> u64 {
-        self.pool.cpu_ns()
+        self.pool.cpu_ns() + self.saves.cpu_ns()
     }
 
-    pub fn data_roots(&self) -> &[PathBuf] {
+    pub(crate) fn data_roots(&self) -> &[PathBuf] {
         &self.folders.roots
     }
 
@@ -7586,7 +7624,7 @@ impl Shell {
         self.renderer.tier().blurs()
     }
 
-    pub fn renderer_memory(&self) -> scene_render::MemoryStats {
+    pub(crate) fn renderer_memory(&self) -> scene_render::MemoryStats {
         self.renderer.memory()
     }
 
@@ -7735,6 +7773,15 @@ impl Shell {
     fn games_pass(&mut self) {
         use crate::details::game::Step;
         self.games.close_gone(self.app.details(), &mut self.renderer);
+        if let Some(service) = self.games.take_let_go().filter(|service| service.over_budget()) {
+            self.pool.run(
+                move || {
+                    service.trim();
+                    Done::Held
+                },
+                |_| Done::Held,
+            );
+        }
         let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
         if !any_game_window && !self.games.keeps_any() {
             return;

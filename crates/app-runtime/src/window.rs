@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -5,6 +6,7 @@ use std::time::{Duration, Instant};
 use app_capture::present::{Acquired, SurfaceAction, SurfaceState};
 use app_state::app::AppEvent;
 use app_state::leaving::Leave;
+use egui::accesskit::{ActivationHandler, Node, Role, Tree, TreeId, TreeUpdate};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
@@ -60,13 +62,13 @@ pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the set
 pub const CLICK_LOST: &str = "A native click did not come back to the window";
 pub const DRAWS_ALWAYS: &str = "A “draw” step is for the headless driver; a window draws and presents every frame it turns";
 const POPOUT_SHOT_HEADLESS: &str = "A pop-out shot is taken in a headless run, where the pop-out draws offscreen";
-pub const POPOUT_HEADLESS: &str = "A “popout-lost” step is for the headless driver; a window’s pop-out is lost by the system";
-pub const MEASURES_HEADLESS: &str = "A measurement step runs only with --headless, where the script paces the frames it times.";
+pub(crate) const POPOUT_HEADLESS: &str = "A “popout-lost” step is for the headless driver; a window’s pop-out is lost by the system";
+pub(crate) const MEASURES_HEADLESS: &str = "A measurement step runs only with --headless, where the script paces the frames it times.";
 const DELIVERY_FRAMES: u64 = 120;
 
 pub type Build = Box<dyn FnOnce(Gpu, crate::gpu_startup::PreparedGpu, [u32; 2], f32) -> Result<Shell, String> + Send>;
 
-pub struct DeferredWake {
+pub(crate) struct DeferredWake {
     sender: Mutex<Option<Sender<Message>>>,
     pending: std::sync::atomic::AtomicBool,
 }
@@ -273,6 +275,7 @@ enum Message {
     Maximised(bool),
     FullScreen(Option<crate::shell::FullScreen>),
     Redraw,
+    Read,
     Wake,
     Open(std::path::PathBuf),
     Arrived(crate::instance::Asked),
@@ -284,6 +287,7 @@ enum Message {
 
 enum Back {
     Platform(Box<egui::PlatformOutput>),
+    WholeTree(Box<TreeUpdate>),
     Access(egui_winit::accesskit_winit::Event),
     Resize([u32; 2]),
     Click(egui::Pos2),
@@ -313,7 +317,7 @@ struct Popped {
     lost: SurfaceState,
 }
 
-pub fn next_monitor(count: usize, at: Option<usize>) -> Option<usize> {
+pub(crate) fn next_monitor(count: usize, at: Option<usize>) -> Option<usize> {
     (count > 1).then(|| at.map_or(0, |at| (at + 1) % count))
 }
 
@@ -332,6 +336,22 @@ fn configure_popout(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> R
     Ok(())
 }
 
+fn remake_popout(held: &mut Popped, instance: &wgpu::Instance, gpu: &Gpu) -> Result<(), String> {
+    held.surface = instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string())?;
+    configure_popout(&held.surface, gpu, held.state.size)?;
+    held.configured = held.state.size;
+    started_anew(gpu, &mut held.lost).map_err(|why| format!("{}: {why}", crate::map::POPOUT_STOPPED))
+}
+
+fn started_anew(gpu: &Gpu, state: &mut SurfaceState) -> Result<(), &'static str> {
+    if gpu.lost().is_some()
+        && let SurfaceAction::End(why) = state.after(Acquired::Validation, true)
+    {
+        return Err(why);
+    }
+    Ok(())
+}
+
 impl From<egui_winit::accesskit_winit::Event> for Back {
     fn from(event: egui_winit::accesskit_winit::Event) -> Self {
         Back::Access(event)
@@ -341,6 +361,48 @@ impl From<egui_winit::accesskit_winit::Event> for Back {
 pub struct Stats {
     pub frames: u64,
     pub frame_cpu_ns: u64,
+}
+
+struct Asking {
+    whole: Arc<AtomicBool>,
+    sender: Sender<Message>,
+}
+
+impl ActivationHandler for Asking {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        self.whole.store(true, Ordering::Release);
+        drop(self.sender.send(Message::Read));
+        None
+    }
+}
+
+#[derive(Default)]
+struct Reader {
+    wants_whole: Arc<AtomicBool>,
+}
+
+impl Reader {
+    fn of(state: &mut egui_winit::State, event_loop: &ActiveEventLoop, window: &Winit, sender: &Sender<Message>, proxy: &EventLoopProxy<Back>) -> Self {
+        let reader = Self::default();
+        let asking = Asking { whole: Arc::clone(&reader.wants_whole), sender: sender.clone() };
+        state.accesskit = Some(egui_winit::accesskit_winit::Adapter::with_mixed_handlers(event_loop, window, asking, proxy.clone()));
+        reader
+    }
+
+    fn tell(&self, state: &mut egui_winit::State, update: TreeUpdate, whole: bool) {
+        let Some(adapter) = &mut state.accesskit else { return };
+        if whole {
+            self.wants_whole.store(false, Ordering::Release);
+        } else if self.wants_whole.load(Ordering::Acquire) {
+            return;
+        }
+        adapter.update_if_active(|| if whole || !self.wants_whole.load(Ordering::Acquire) { update } else { empty_window() });
+    }
+}
+
+fn empty_window() -> TreeUpdate {
+    let root = egui::accesskit_root_id().accesskit_id();
+    TreeUpdate { nodes: vec![(root, Node::new(Role::Window))], tree: Some(Tree::new(root)), tree_id: TreeId::ROOT, focus: root }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,6 +431,7 @@ struct Main {
     size: [u32; 2],
     window: Option<Arc<Winit>>,
     state: Option<egui_winit::State>,
+    reader: Reader,
     sender: Option<Sender<Message>>,
     failed: Arc<Mutex<Option<String>>>,
     proxy: EventLoopProxy<Back>,
@@ -458,7 +521,7 @@ impl ApplicationHandler<Back> for Main {
         let state = dashboard_base::stamps::span("window: egui_winit", || {
             let ctx = egui::Context::default();
             let mut state = egui_winit::State::new(ctx, egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
-            state.init_accesskit(event_loop, &window, self.proxy.clone());
+            self.reader = Reader::of(&mut state, event_loop, &window, &sender, &self.proxy);
             state
         });
         crate::update_host::follow_window(&window, Arc::clone(&self.close));
@@ -512,6 +575,9 @@ impl ApplicationHandler<Back> for Main {
                     output.cursor_icon = egui::CursorIcon::None;
                 }
                 if let Some((window, state)) = &mut self.popout {
+                    if let (Some(adapter), Some(update)) = (&mut state.accesskit, output.accesskit_update.take()) {
+                        adapter.update_if_active(|| focused_within(update));
+                    }
                     state.handle_platform_output(window, *output);
                 }
             }
@@ -568,7 +634,15 @@ impl ApplicationHandler<Back> for Main {
                     state.handle_platform_output(&overlay.window, egui::PlatformOutput { cursor_icon: output.cursor_icon, ..Default::default() });
                 }
                 if let (Some(state), Some(window)) = (&mut self.state, &self.window) {
+                    if let Some(update) = output.accesskit_update.take() {
+                        self.reader.tell(state, update, false);
+                    }
                     state.handle_platform_output(window, *output);
+                }
+            }
+            Back::WholeTree(tree) => {
+                if let Some(state) = &mut self.state {
+                    self.reader.tell(state, *tree, true);
                 }
             }
             Back::Access(event) => {
@@ -863,11 +937,12 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let mut popped: Option<Popped> = None;
     let mut controls = std::collections::VecDeque::new();
     let mut arrived = Vec::new();
+    let mut whole_due = false;
     let last_user = std::cell::Cell::new(Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now));
     let mut agents = crate::agent::window::Agents::default();
     let mut turns = || -> Result<(), String> {
     loop {
-        let receive = |message: Message, shell: &mut Shell, state: &mut Window, popped: &mut Option<Popped>, controls: &mut std::collections::VecDeque<crate::instance::Control>, arrived: &mut Vec<crate::instance::Asked>, pending: &mut FrameInput| match message {
+        let receive = |message: Message, shell: &mut Shell, state: &mut Window, popped: &mut Option<Popped>, controls: &mut std::collections::VecDeque<crate::instance::Control>, arrived: &mut Vec<crate::instance::Asked>, whole_due: &mut bool, pending: &mut FrameInput| match message {
             Message::Events(FullScreen::Main, more) => {
                 if more.iter().any(crate::agent::window::user_input) {
                     last_user.set(Instant::now());
@@ -890,6 +965,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             Message::Maximised(on) => shell.window_maximised(on),
             Message::FullScreen(at) => shell.set_full_screen(at),
             Message::Redraw | Message::Wake => pending.redraw = true,
+            Message::Read => *whole_due = true,
             Message::Open(path) => pending.app.push(opening(path)),
             Message::Arrived(asked) => arrived.push(asked),
             Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
@@ -946,7 +1022,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         let carried = !pending.events.is_empty() || popped.as_ref().is_some_and(|held| !held.events.is_empty());
         if !carried {
             let answered = answer_arrived(&mut arrived, &mut shell);
-            let waiting = (!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle;
+            let waiting = shell.gpu().lost().is_none() && ((!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle);
             let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
             let timeout = if !waiting || answered {
                 Duration::ZERO
@@ -957,7 +1033,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             } else {
                 Duration::from_secs_f64(longest)
             };
-            let mut take = |message| receive(message, &mut shell, &mut state, &mut popped, &mut controls, &mut arrived, &mut pending);
+            let mut take = |message| receive(message, &mut shell, &mut state, &mut popped, &mut controls, &mut arrived, &mut whole_due, &mut pending);
             match inputs.recv_timeout(timeout) {
                 Ok(message) => take(message),
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -989,7 +1065,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 answer_arrived(&mut arrived, shell);
                 for message in inputs.try_iter() {
                     let closing = matches!(message, Message::Close(FullScreen::Main));
-                    receive(message, shell, &mut state, &mut popped, &mut controls, &mut arrived, &mut pending);
+                    receive(message, shell, &mut state, &mut popped, &mut controls, &mut arrived, &mut whole_due, &mut pending);
                     if closing {
                         controls.clear();
                         cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -1027,7 +1103,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 if stepped == Turn::DeviceLost {
                     return Err("the graphics device was lost".to_owned());
                 }
-                after_frame(shell, output.platform, &mut popped, &instance, proxy, &mut pending.app)?;
+                after_frame(shell, output.platform, &mut popped, &mut whole_due, &instance, proxy, &mut pending.app)?;
                 popout.replace(popout_of(&popped));
                 if output.exit {
                     cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -1070,23 +1146,13 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         let main_visible = state.visible();
         let shown = drawing_state(&state, popped.as_ref());
         let mut acquired: Option<Acquired> = None;
-        let (now_turned, output, texture) = shell.turn(input, &shown, |_| {
+        let (now_turned, output, texture) = shell.turn(input, &shown, |gpu| {
             if !main_visible {
                 return None;
             }
-            match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
-                wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                    action = SurfaceAction::DrawThenReconfigure;
-                    Some(texture)
-                }
-                other => {
-                    let got = Acquired::of(&other);
-                    acquired = Some(got);
-                    action = lost.after(got);
-                    None
-                }
-            }
+            let (got, then, texture) = acquire(&surface, &mut lost, gpu);
+            (acquired, action) = (Some(got), then);
+            texture
         });
         turned = now_turned;
         if std::mem::take(&mut shell.agent_stop) {
@@ -1116,15 +1182,12 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
                 configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                 configured = (state.size, shell.vsync());
-                if let Some(held) = popped.as_mut() {
-                    let remade = next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
-                    match remade {
-                        Ok(remade) => {
-                            held.surface = remade;
-                            held.configured = held.state.size;
-                        }
-                        Err(why) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
-                    }
+                started_anew(shell.gpu(), &mut lost).map_err(|why| format!("The window can’t be drawn any more: {why}"))?;
+                if let Some(held) = popped.as_mut()
+                    && let Err(why) = remake_popout(held, &next_instance, shell.gpu())
+                {
+                    pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why }));
+                    popped = None;
                 }
                 let old_instance = std::mem::replace(&mut instance, next_instance);
                 shell.retire_gpu_async(old, Some(old_instance), prev_shared);
@@ -1143,18 +1206,10 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                     }
                     configured = (state.size, shell.vsync());
                     if let Some(held) = popped.as_mut() {
-                        let remade = configure_popout(&held.surface, shell.gpu(), held.state.size)
-                            .map(|()| None)
-                            .or_else(|_| next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| Some(remade))));
-                        match remade {
-                            Ok(Some(remade)) => {
-                                held.surface = remade;
-                                held.configured = held.state.size;
-                            }
-                            Ok(None) => {
-                                held.configured = held.state.size;
-                            }
-                            Err(why) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
+                        let kept = configure_popout(&held.surface, shell.gpu(), held.state.size).map(|()| held.configured = held.state.size);
+                        if let Err(why) = kept.or_else(|_| remake_popout(held, &next_instance, shell.gpu())) {
+                            pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why }));
+                            popped = None;
                         }
                     }
                     let old_instance = std::mem::replace(&mut instance, next_instance);
@@ -1171,7 +1226,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 SurfaceAction::End(why) => return Err(format!("The window can’t be drawn any more: {why}")),
             },
         }
-        after_frame(&mut shell, output.platform, &mut popped, &instance, proxy, &mut pending.app)?;
+        after_frame(&mut shell, output.platform, &mut popped, &mut whole_due, &instance, proxy, &mut pending.app)?;
         if output.exit {
             return Ok(());
         }
@@ -1180,9 +1235,10 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let turned = turns();
     close.leave();
     drop((inputs, controls, arrived, agents));
-    let end = || {
+    std::mem::forget((surface, popped));
+    let end = move || {
         let ended = shell.end(pending.app, pending.events);
-        shell.shutdown();
+        shell.leave();
         ended
     };
     #[cfg(windows)]
@@ -1219,11 +1275,19 @@ fn drawing_state(main: &Window, popped: Option<&Popped>) -> Window {
     Window { minimised: main.minimised && !popout_visible, occluded: main.occluded && !popout_visible, size }
 }
 
-fn after_frame(shell: &mut Shell, platform: Option<egui::PlatformOutput>, popped: &mut Option<Popped>, instance: &wgpu::Instance, proxy: &EventLoopProxy<Back>, app: &mut Vec<AppEvent>) -> Result<(), String> {
+fn after_frame(shell: &mut Shell, platform: Option<egui::PlatformOutput>, popped: &mut Option<Popped>, whole_due: &mut bool, instance: &wgpu::Instance, proxy: &EventLoopProxy<Back>, app: &mut Vec<AppEvent>) -> Result<(), String> {
     if let Some(platform) = platform {
         let _ = proxy.send_event(Back::Platform(Box::new(platform)));
     }
-    if let Some(held) = popped.as_mut() {
+    if *whole_due
+        && let Some(tree) = shell.whole_tree()
+    {
+        *whole_due = false;
+        let _ = proxy.send_event(Back::WholeTree(Box::new(tree)));
+    }
+    if let Some(held) = popped.as_mut()
+        && shell.gpu().lost().is_none()
+    {
         popout_turn(shell, held, instance, proxy, app)?;
     }
     for ask in shell.take_window_asks() {
@@ -1253,6 +1317,21 @@ fn after_frame(shell: &mut Shell, platform: Option<egui::PlatformOutput>, popped
     Ok(())
 }
 
+fn acquire(surface: &wgpu::Surface<'_>, state: &mut SurfaceState, gpu: &Gpu) -> (Acquired, SurfaceAction, Option<wgpu::SurfaceTexture>) {
+    let current = surface.get_current_texture();
+    fetched(current, state, gpu.lost().is_some())
+}
+
+pub fn fetched(current: wgpu::CurrentSurfaceTexture, state: &mut SurfaceState, device_lost: bool) -> (Acquired, SurfaceAction, Option<wgpu::SurfaceTexture>) {
+    let got = Acquired::of(&current);
+    let action = state.after(got, device_lost);
+    let texture = match current {
+        wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Some(texture),
+        _ => None,
+    };
+    (got, action, texture)
+}
+
 fn frame_elapsed(last: &mut Instant, now: Instant) -> f64 {
     now.saturating_duration_since(std::mem::replace(last, now)).as_secs_f64()
 }
@@ -1266,30 +1345,23 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
         }
         held.configured = held.state.size;
     }
-    let mut action = SurfaceAction::Draw;
-    let texture = if visible {
-        match held.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
-            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                action = SurfaceAction::DrawThenReconfigure;
-                Some(texture)
-            }
-            other => {
-                action = held.lost.after(Acquired::of(&other));
-                None
-            }
-        }
+    let (action, texture) = if visible {
+        let (_, action, texture) = acquire(&held.surface, &mut held.lost, shell.gpu());
+        (action, texture)
     } else {
-        None
+        (SurfaceAction::Draw, None)
     };
-    let end = crate::input::turn_end(&held.events);
-    let frame = crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible, maximised: held.window.is_maximized(), events: held.events.drain(..end).collect() };
-    let out = shell.popout_turn(frame, texture.as_ref().map(|texture| &texture.texture));
-    if let Some(texture) = texture
-        && out.drawn
-    {
-        held.window.pre_present_notify();
-        shell.gpu().queue().present(texture);
+    let mut out = crate::popout::PopOutOutput::default();
+    if shell.gpu().lost().is_none() {
+        let end = crate::input::turn_end(&held.events);
+        let frame = crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible, maximised: held.window.is_maximized(), events: held.events.drain(..end).collect() };
+        out = shell.popout_turn(frame, texture.as_ref().map(|texture| &texture.texture));
+        if let Some(texture) = texture
+            && out.drawn
+        {
+            held.window.pre_present_notify();
+            shell.gpu().queue().present(texture);
+        }
     }
     match action {
         SurfaceAction::Draw | SurfaceAction::Skip => {}
@@ -1306,7 +1378,16 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
     Ok(())
 }
 
-pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Step>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
+fn focused_within(mut tree: TreeUpdate) -> TreeUpdate {
+    if let Some(top) = &tree.tree
+        && !tree.nodes.iter().any(|(id, _)| *id == tree.focus)
+    {
+        tree.focus = top.root;
+    }
+    tree
+}
+
+pub(crate) fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Step>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
     let close = Arc::new(crate::update_host::CloseCoordinator::interactive());
@@ -1315,7 +1396,7 @@ pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::Prep
         arrivals.wake_with(move || drop(proxy.send_event(Back::Arrived)));
         arrivals.refuse_when(move || leaving.takes_no_more());
     }
-    let mut main = Main { build: Some(build), prepared_gpu: Some(prepared_gpu), wake, script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals, asked_at: None };
+    let mut main = Main { build: Some(build), prepared_gpu: Some(prepared_gpu), wake, script, title, size, window: None, state: None, reader: Reader::default(), sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals, asked_at: None };
     let ran = event_loop.run_app(&mut main).map_err(|error| error.to_string());
     if let Some(arrivals) = &main.arrivals {
         arrivals.close();
@@ -1398,9 +1479,9 @@ fn native_click(window: &Winit, at: egui::Pos2) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-pub const OS_CLICK_WAYLAND: &str = "os-click has no native driver on Wayland, which gives a client no way to post input to its own window; run the windowed script under X11 (DISPLAY set, WAYLAND_DISPLAY unset)";
+pub(crate) const OS_CLICK_WAYLAND: &str = "os-click has no native driver on Wayland, which gives a client no way to post input to its own window; run the windowed script under X11 (DISPLAY set, WAYLAND_DISPLAY unset)";
 #[cfg(target_os = "linux")]
-pub const OS_CLICK_NO_XTEST: &str = "os-click needs the X server's XTEST extension, which this display does not offer";
+pub(crate) const OS_CLICK_NO_XTEST: &str = "os-click needs the X server's XTEST extension, which this display does not offer";
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn native_click(_: &Winit, _: egui::Pos2) -> Result<(), String> {

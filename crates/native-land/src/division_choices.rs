@@ -22,13 +22,13 @@ use crate::template::{self, ICON_FIELDS, NAME_FIELDS, NO_TEMPLATE};
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that last owned the division (its expeditionary owner when lent)").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country that last owned the division").label("Flag");
 pub const TEMPLATE: ColumnSpec = ColumnSpec::new("template", CellKind::Text, "The division's template name").label("Template");
-pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while the division is active on the map, 0 once removed or no longer observed").label("Active");
+pub(crate) const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while the division is active on the map, 0 once removed or no longer observed").label("Active");
 pub const REMOVED: ColumnSpec = ColumnSpec::new("removed", CellKind::Text, "Why the division left service when removed, or not applicable while active").label("Status");
-pub const LAST_SEEN: ColumnSpec = ColumnSpec::new("last-seen", CellKind::Value, "The last game hour a removed division was observed on the map; not applicable while active").label("Last Seen");
+pub(crate) const LAST_SEEN: ColumnSpec = ColumnSpec::new("last-seen", CellKind::Value, "The last game hour a removed division was observed on the map; not applicable while active").label("Last Seen");
 pub const MEDALS: ColumnSpec = ColumnSpec::new("medals", CellKind::Value, "The division's recorded medal total").label("Medals").unit("Medals");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Manpower-normalised division experience, fixed-point with five decimals").label("Experience").decimals(5);
 pub const LEVEL: ColumnSpec = ColumnSpec::new("level", CellKind::Value, "Zero-based experience level from NMilitary.UNIT_EXP_LEVELS").label("Level");
-pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name").label("Experience Level");
+pub(crate) const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name").label("Experience Level");
 pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "Casualties taken by the division as shown on its panel").label("Casualties").unit("Casualties");
 pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men killed by the division in recorded battles since the branch began, across loads, rounded to whole men: DivisionKills.killed_raw of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Kills").unit("Casualties");
 pub const AWARDS: ColumnSpec = ColumnSpec::new("awards", CellKind::Text, "Summary of the division's identified medals and counts").label("Honours");
@@ -36,7 +36,7 @@ pub const RECORD: ColumnSpec = ColumnSpec::new("record", CellKind::Value, "How m
 
 pub const COLUMNS: [ColumnSpec; 16] = [NAME, ART, COUNTRY, FLAG, TEMPLATE, SERVING, REMOVED, LAST_SEEN, MEDALS, EXPERIENCE, LEVEL, LEVEL_NAME, CASUALTIES, KILLED, AWARDS, RECORD];
 
-pub static DIVISION_CHOICES_DESC: Descriptor = Descriptor {
+pub(crate) static DIVISION_CHOICES_DESC: Descriptor = Descriptor {
     name: "land.division-choices",
     version: 3,
     title: "Division choices",
@@ -85,10 +85,10 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["template", "level-name", "awards"])),
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(DivisionChoices::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(DivisionChoices::with_definitions(Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub static DIVISION_CHOICES: Choices = Choices {
+pub(crate) static DIVISION_CHOICES: Choices = Choices {
     dataset: &DIVISION_CHOICES_DESC,
     key: "",
     label: NAME.key,
@@ -102,7 +102,7 @@ pub static DIVISION_CHOICES: Choices = Choices {
 
 pub const NO_DIVISIONS: &str = "This country has no divisions at this hour";
 
-pub fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
+pub(crate) fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -121,7 +121,7 @@ pub fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result
     Ok(Followed::Row(most.map(|(_, row)| t.rows()[row].key.as_str().to_owned()).into_iter().collect()))
 }
 
-pub const DIVISION_OPTION: OptionSpec = OptionSpec {
+pub(crate) const DIVISION_OPTION: OptionSpec = OptionSpec {
     name: "division",
     label: "Division",
     kind: OptionKind::Row(&DIVISION_CHOICES),
@@ -130,6 +130,7 @@ pub const DIVISION_OPTION: OptionSpec = OptionSpec {
 const ACTIVE_STATUS: &str = "Division is active on the map";
 const REMOVED_UNKNOWN: &str = "Division is no longer on the map; removal cause was not recorded";
 const NO_OWNER: &str = "This division's country is not known at this hour";
+const NAMED_WHEN_READ: &str = "Named from its key when the row is read";
 const CASUALTIES_MISSING: &str = "The division's casualties taken were not recorded at this hour";
 const EXPERIENCE_MISSING: &str = "The division's experience was not recorded at this hour";
 const MANPOWER_MISSING: &str = "The division's manpower was not recorded at this hour";
@@ -370,8 +371,8 @@ fn remembered_of(r: &mut Reader<'_>) -> Result<EncodedRemembered, CodecError> {
 }
 
 pub struct DivisionChoices {
-    names: Arc<Names>,
     definitions: Arc<Definitions>,
+    levels: Option<division_name::Thresholds>,
     shown: Shown<u64>,
     active: Kept<u64, ActiveDivision>,
     by_template: HashMap<u64, BTreeSet<u64>>,
@@ -531,7 +532,7 @@ pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, asked: i32) -> Opt
 }
 
 impl DivisionChoices {
-    pub fn with_definitions(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    pub fn with_definitions(definitions: Arc<Definitions>) -> Self {
         let columns = COLUMNS
             .iter()
             .map(|c| match c.key {
@@ -541,9 +542,9 @@ impl DivisionChoices {
             })
             .collect();
         Self {
-            names,
             definitions,
-            shown: Shown::compact(columns),
+            levels: None,
+            shown: Shown::full(columns),
             active: Kept::new(),
             by_template: HashMap::new(),
             medals: Kept::new(),
@@ -837,28 +838,26 @@ impl DivisionChoices {
             at.input(LEXICAL),
         );
         let placed = self.resolve_owner(active.owner, &links, held);
-        let (country, flag, owner_tag, flag_key) = match placed {
+        let (country, owner_tag, flag_key) = match placed {
             Some((slot, country)) => (
                 match &country.cells[3] {
                     Cell::Text(tv) => tv.clone(),
                     _ => TextValue::NotRecorded(reason(NO_OWNER)),
                 },
-                country.cells[2].clone(),
                 template::tag(held, slot),
                 match country.key.as_str().split_once('#') {
                     Some((tag, _)) if !tag.is_empty() => NameKey::Recorded(Arc::from(tag)),
                     _ => NameKey::Code(NO_FLAG),
                 },
             ),
-            None => (TextValue::NotRecorded(reason(NO_OWNER)), Cell::Empty, None, NameKey::Code(NO_FLAG)),
+            None => (TextValue::NotRecorded(reason(NO_OWNER)), None, NameKey::Code(NO_FLAG)),
         };
-        let unread_template = |why: &str| (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(Arc::from(why))]));
-        let (template_name, template_key) = match templates.find(u128::from(active.template)).filter(|_| templates.complete()) {
+        let unread_template = |why: &str| NameKey::List(vec![NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(Arc::from(why))]);
+        let template_key = match templates.find(u128::from(active.template)).filter(|_| templates.complete()) {
             Some(slot) => {
                 let (name, key) = (templates.text(self.template[0], slot), templates.text(self.template[1], slot));
                 let tag = owner_tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)));
-                let template_key = NameKey::List(vec![NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name.unwrap_or_default().into()), NameKey::Bytes(key.unwrap_or_default().into())]);
-                (template::name(&self.names, owner_tag, name, key), template_key)
+                NameKey::List(vec![NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name.unwrap_or_default().into()), NameKey::Bytes(key.unwrap_or_default().into())])
             }
             None if templates.complete() => unread_template(NO_TEMPLATE),
             None => unread_template(&templates.refused("The division's template is")),
@@ -870,7 +869,6 @@ impl DivisionChoices {
                 NameKey::Id(icons.number(self.icon[2], slot).unwrap_or(-1) as u64),
             ])
         });
-        let art = icon_art(&icon_key).unwrap_or(Cell::Empty);
 
         let status_slot = status.find(u128::from(id)).filter(|&slot| status.witnessed(slot));
         let army = match status_slot {
@@ -882,7 +880,6 @@ impl DivisionChoices {
             })),
         };
         let army_key = army.key();
-        let name = division_name::text_or_partial(division_name::army_name(&self.definitions, army), || name_fallback(&template_name, id));
         let casualties = match status_slot {
             Some(slot) => status.number(self.status[3], slot).map_or_else(|| Value::NotRecorded(reason(CASUALTIES_MISSING)), |n| Value::known(Fixed::integer(i128::from(n)))),
             None if status.complete() => Value::NotRecorded(reason(CASUALTIES_MISSING)),
@@ -902,7 +899,11 @@ impl DivisionChoices {
             None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
             None => (Err(land_inputs.refused("The division's manpower is"))).map_err(String::from),
         };
-        let (experience, level, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
+        let levels = self.levels.get_or_insert_with(|| division_name::experience_thresholds(&self.definitions));
+        let (experience, level) = match division_name::graded_experience(experience_raw, manpower_read, levels) {
+            Ok((experience, level)) => (experience, division_name::level_value(&level)),
+            Err(why) => (Value::NotRecorded(reason(&why)), Value::NotRecorded(reason(&why))),
+        };
         let level_key = match &level {
             Value::Known(n) => NameKey::Id(u64::try_from(n.get().units()).unwrap_or(0)),
             Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => NameKey::Recorded(Arc::from(why.as_str())),
@@ -919,7 +920,6 @@ impl DivisionChoices {
                 None => (Value::NotRecorded(reason(HISTORY_UNREAD)), awards_unread(HISTORY_UNREAD)),
             }
         };
-        let awards = awards_text(&self.names, &awards_key).unwrap_or_else(|| TextValue::NotRecorded(reason(HISTORY_UNREAD)));
         let record = if history.complete() {
             let entries = self.career.get(&id).map_or(0, BTreeSet::len) + self.awards.get(&id).map_or(0, BTreeMap::len);
             Value::known(Fixed::integer(i128::try_from(entries).unwrap_or(i128::MAX)))
@@ -932,22 +932,23 @@ impl DivisionChoices {
 
         let killed = killed(&self.bank, &kills, self.kills, id);
 
+        let read_later = TextValue::NotRecorded(reason(NAMED_WHEN_READ));
         let next = Remembered {
-            name,
-            art,
+            name: read_later.clone(),
+            art: Cell::Empty,
             country,
-            flag,
-            template: template_name,
+            flag: Cell::Empty,
+            template: read_later.clone(),
             serving: 1,
             removed: TextValue::NotApplicable(reason(ACTIVE_STATUS)),
             last_seen: Value::NotApplicable(reason(ACTIVE_STATUS)),
             medals,
             experience,
             level,
-            level_name,
+            level_name: read_later.clone(),
             casualties,
             killed,
-            awards,
+            awards: read_later,
             record,
         };
         let encoded = EncodedRemembered::encode(&next);

@@ -14,7 +14,7 @@ pub mod temperature;
 
 const PATH: &str = "common/weather.txt";
 
-pub const EFFECT_KINDS: [&str; 5] = ["rain_light", "rain_heavy", "snow", "blizzard", "sandstorm"];
+pub(crate) const EFFECT_KINDS: [&str; 5] = ["rain_light", "rain_heavy", "snow", "blizzard", "sandstorm"];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EffectPair {

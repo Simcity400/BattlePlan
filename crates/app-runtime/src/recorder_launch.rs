@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NE
 
 pub const RECORDER: &str = "battleplan-recorder.exe";
 pub const HELD: &str = "BattlePlan Recorder wasn’t started with BattlePlan: whatever opened BattlePlan would close the recorder with it, ending a recording. Start BattlePlan Recorder from the Start menu, or turn on Start with Windows in its settings.";
-pub const NOT_STARTED: &str = "BattlePlan Recorder couldn’t start";
+pub(crate) const NOT_STARTED: &str = "BattlePlan Recorder couldn’t start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {

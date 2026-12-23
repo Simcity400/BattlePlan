@@ -192,7 +192,7 @@ pub const STATE: &str = "State";
 pub const PROGRESS: &str = "Progress";
 pub const READ: &str = "Read";
 pub const IN_PROGRESS: &str = "In Progress";
-pub const NOT_IN_PROGRESS: &str = "Not In Progress";
+pub(crate) const NOT_IN_PROGRESS: &str = "Not In Progress";
 
 
 
@@ -387,7 +387,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     Ok(())
 }
 
-pub static HISTORY_VIEW: View = View {
+pub(crate) static HISTORY_VIEW: View = View {
     kind: "special-projects",
     view: "history",
     title: "Special Projects",

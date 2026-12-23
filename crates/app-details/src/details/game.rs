@@ -40,7 +40,7 @@ pub const DESIGNER: &str = native_production::designs_view::DETAIL;
 pub const ORGANISATION: &str = native_production::organisations_view::DETAIL;
 pub const EVENT: &str = native_politics::feed_view::DETAIL;
 pub const DIVISION: &str = native_land::template_view::DETAIL;
-pub const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, EVENT, DIVISION];
+pub(crate) const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, EVENT, DIVISION];
 
 pub fn open_template(details: &Details, subject: &str, hour: i32) -> Option<DetailId> {
     use native_land::template_view::TemplateShown;
@@ -59,7 +59,7 @@ pub const KINDS: &[Kind] = &[
     Kind { spec: spec_of(DIVISION, (1000.0, 640.0)), title: "Division Designer", subject: Subject::Division },
 ];
 
-pub const fn spec_of(endpoint: &'static str, size: (f32, f32)) -> Spec {
+pub(crate) const fn spec_of(endpoint: &'static str, size: (f32, f32)) -> Spec {
     Spec { endpoint, size, fit: Fit::Centred, pauses: false }
 }
 
@@ -121,7 +121,7 @@ pub fn control(region: &GameWindowRegion) -> Option<Control> {
     region.tooltip.as_ref().map(|_| Control::Note)
 }
 
-pub fn pressed_view(region: &GameWindowRegion, view: String, modifiers: Modifiers) -> String {
+pub(crate) fn pressed_view(region: &GameWindowRegion, view: String, modifiers: Modifiers) -> String {
     if modifiers == Modifiers::default() {
         return view;
     }
@@ -193,7 +193,7 @@ pub fn region_at(regions: &[GameWindowRegion], at: [f32; 2], wheel: bool) -> Opt
 }
 
 #[derive(Default)]
-pub struct TipClock {
+pub(crate) struct TipClock {
     hover: HoverState,
     shown: Option<usize>,
     point: Option<[f32; 2]>,
@@ -228,7 +228,7 @@ impl TipClock {
     }
 }
 
-pub fn handovers(details: &Details, kind_of: impl Fn(&str) -> bool) -> Vec<(DetailId, DetailId, (f32, f32))> {
+pub(crate) fn handovers(details: &Details, kind_of: impl Fn(&str) -> bool) -> Vec<(DetailId, DetailId, (f32, f32))> {
     let windows = details.windows();
     let mut out = Vec::new();
     for (at, newer) in windows.iter().enumerate().rev() {
@@ -256,6 +256,7 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
     pub frames: Option<Arc<Frames>>,
     pub refused: Option<String>,
+    pub started_over: u8,
 }
 
 pub struct Reply {
@@ -306,6 +307,7 @@ pub struct Held {
     view: View,
     epoch: u64,
     asked: Option<Asking>,
+    started_over: u8,
     answered: Option<(u64, i32)>,
     pub shown: Option<Shown>,
     note: Option<String>,
@@ -356,10 +358,25 @@ impl DesignVersions {
             DESIGNER => subject.to_owned(),
             _ => return None,
         };
-        let copies = designs.iter().filter(|design| {
-            design.recording == recording && design.branch == branch && design.source == source
-        }).cloned().collect();
-        Some(Self { recording: recording.to_owned(), branch, source, copies, selected: 0 })
+        let mut versions = Self { recording: recording.to_owned(), branch, source, copies: Vec::new(), selected: 0 };
+        versions.follow(designs);
+        Some(versions)
+    }
+
+    pub fn follow(&mut self, designs: &[CustomDesign]) -> Option<bool> {
+        let ours = || designs.iter().filter(|design| design.recording == self.recording && design.branch == self.branch && design.source == self.source);
+        if ours().eq(&self.copies) {
+            return None;
+        }
+        let shown = self.selected().cloned();
+        let copies: Vec<CustomDesign> = ours().cloned().collect();
+        let same = |held: &CustomDesign, copy: &CustomDesign| (held.hour, &held.edit) == (copy.hour, &copy.edit);
+        let place = self.selected.wrapping_sub(1);
+        let kept = |held: &CustomDesign| copies.len() == self.copies.len() && copies.get(place).is_some_and(|copy| same(held, copy));
+        let find = |held: &CustomDesign| if kept(held) { Some(place) } else { copies.iter().position(|copy| copy == held).or_else(|| copies.iter().position(|copy| same(held, copy))) };
+        self.selected = shown.as_ref().and_then(find).map_or(0, |at| at + 1);
+        self.copies = copies;
+        Some(self.selected() != shown.as_ref())
     }
 
     pub fn selected(&self) -> Option<&CustomDesign> {
@@ -393,6 +410,7 @@ impl Held {
             view: View { unlocked_only, ..View::default() },
             epoch: 0,
             asked: None,
+            started_over: 0,
             answered: None,
             shown: None,
             note: Some(READING.to_owned()),
@@ -580,6 +598,7 @@ impl Held {
     fn restart(&mut self) {
         if let Some(asking) = self.asked.take() {
             asking.cancel.store(true, Ordering::SeqCst);
+            self.started_over = self.started_over.saturating_add(1);
         }
         self.answered = None;
         self.refused = None;
@@ -619,17 +638,17 @@ impl Held {
         self.scroll_to(&scroll.list, scrolled(&scroll, steps * scroll.step.max(1.0)))
     }
 
-    pub fn page_by(&mut self, region: usize, pages: f32) -> bool {
+    pub(crate) fn page_by(&mut self, region: usize, pages: f32) -> bool {
         let Some(scroll) = self.regions().get(region).and_then(|region| region.scroll.clone()) else { return false };
         self.scroll_to(&scroll.list, scrolled(&scroll, pages * page(&scroll)))
     }
 
-    pub fn scroll_end(&mut self, region: usize, end: bool) -> bool {
+    pub(crate) fn scroll_end(&mut self, region: usize, end: bool) -> bool {
         let Some(scroll) = self.regions().get(region).and_then(|region| region.scroll.clone()) else { return false };
         self.scroll_to(&scroll.list, if end { scroll.range.max(0.0) } else { 0.0 })
     }
 
-    pub fn show_view(&mut self, view: &str) -> bool {
+    pub(crate) fn show_view(&mut self, view: &str) -> bool {
         if self.view.sub_view.as_deref() == Some(view) {
             return false;
         }
@@ -783,7 +802,7 @@ impl Held {
         self.shown.as_ref().and_then(|shown| shown.composition.tooltip_defines.as_ref().ok()).map_or([0.0; 3], |defines| defines.timing)
     }
 
-    pub fn step_tip(&mut self, now: Instant) {
+    pub(crate) fn step_tip(&mut self, now: Instant) {
         let timing = self.timing();
         let hovered = self.hover.and_then(|at| {
             let region = self.regions().get(at)?;
@@ -793,7 +812,7 @@ impl Held {
         self.timed = self.clock.step(pointed, now, timing);
     }
 
-    pub fn tip_due(&self, now: Instant) -> Option<Duration> {
+    pub(crate) fn tip_due(&self, now: Instant) -> Option<Duration> {
         self.shown.as_ref()?;
         self.clock.due(now, self.timing())
     }
@@ -877,7 +896,7 @@ impl Held {
         }
     }
 
-    pub fn focus_order(&self) -> Vec<Hit> {
+    pub(crate) fn focus_order(&self) -> Vec<Hit> {
         let own = self.own_close();
         let mut order = if own { vec![Hit::Close] } else { Vec::new() };
         if !self.view.draft && self.design_version().is_some_and(|(_, copies)| copies > 0) {
@@ -967,7 +986,7 @@ pub fn panel_origin(body: Rect, logical: [u32; 2], scale: f32) -> [f32; 2] {
     [(body.x0 + ((body.width() - width) / 2.0).max(0.0)).round(), body.y0.round()]
 }
 
-pub fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Option<Area> {
+pub(crate) fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Option<Area> {
     let [w, h] = logical.map(|side| side.max(1) as f32);
     let shrink = viewport.map_or(1.0, |view| (view.w / w).min(view.h / h)).min(1.0);
     let (w, h) = ((w * shrink).floor().max(1.0), (h * shrink).floor().max(1.0));
@@ -994,6 +1013,7 @@ pub struct Games {
     service: Option<Arc<Service>>,
     scopes: Vec<Arc<Scope>>,
     scopes_made: u64,
+    let_go: bool,
     shown: Option<Arc<Scope>>,
     unlocked_only: bool,
 }
@@ -1015,7 +1035,7 @@ pub struct Pane<'a> {
 
 impl Games {
     pub fn with_kinds(kinds: &'static [Kind]) -> Self {
-        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, scopes: Vec::new(), scopes_made: 0, shown: None, unlocked_only: true }
+        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, scopes: Vec::new(), scopes_made: 0, let_go: false, shown: None, unlocked_only: true }
     }
 
     pub fn kind(&self, endpoint: &str) -> Option<&'static Kind> {
@@ -1107,6 +1127,10 @@ impl Games {
         self.held.get_mut(&id)
     }
 
+    pub fn take_let_go(&mut self) -> Option<Arc<Service>> {
+        std::mem::take(&mut self.let_go).then(|| self.service.clone()).flatten()
+    }
+
     pub fn close_gone(&mut self, details: &Details, renderer: &mut Renderer) {
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !details.windows().iter().any(|window| window.id == **id)).copied().collect();
         for id in &gone {
@@ -1119,6 +1143,7 @@ impl Games {
                 }
             }
         }
+        self.let_go |= !gone.is_empty();
         if !gone.is_empty()
             && self.held.is_empty()
             && let Some(scope) = self.shown.as_ref().filter(|scope| !scope.is_whole())
@@ -1148,6 +1173,14 @@ impl Games {
             }
             if held.versions.is_none() && matches!(window.endpoint.as_str(), DIVISION | DESIGNER) {
                 held.versions = DesignVersions::new(&window.endpoint, &held.subject, recording, branch, designs);
+            }
+            if !held.view.draft
+                && let Some(other) = held.versions.as_mut().and_then(|versions| versions.follow(designs))
+            {
+                held.drawn = None;
+                if other {
+                    held.restore_design();
+                }
             }
             let target = held.versions.as_ref().and_then(DesignVersions::selected).map_or(window.hour, |copy| copy.hour);
             if window.endpoint != EVENT && !held.view.draft && held.target_hour != target {
@@ -1182,6 +1215,7 @@ impl Games {
                 cancel,
                 frames: held.frames.clone(),
                 refused,
+                started_over: held.started_over,
             })));
         }
         steps
@@ -1203,6 +1237,7 @@ impl Games {
     }
 
     pub fn composed(&mut self, reply: Reply) -> bool {
+        self.let_go = true;
         let Some(held) = self.held.get_mut(&reply.id) else { return false };
         let Some(asking) = &held.asked else { return false };
         if (asking.epoch, asking.hour) != (reply.epoch, reply.hour) || (asking.scale - reply.scale).abs() >= f32::EPSILON {
@@ -1211,8 +1246,10 @@ impl Games {
         let (cancelled, naming) = (asking.cancel.load(Ordering::SeqCst), asking.naming);
         held.asked = None;
         if cancelled || reply.epoch != held.epoch || matches!(reply.result, Err(GameWindowError::Cancelled)) {
+            held.started_over = held.started_over.saturating_add(u8::from(!cancelled));
             return true;
         }
+        held.started_over = 0;
         held.committing = false;
         held.drawn = None;
         held.failed = None;
@@ -1561,7 +1598,7 @@ pub fn hour_text(hour: i32) -> String {
     widget_data::date::format_date_time(hour)
 }
 
-pub fn tooltip_line(region: &GameWindowRegion) -> Option<String> {
+pub(crate) fn tooltip_line(region: &GameWindowRegion) -> Option<String> {
     let tip = region.tooltip.as_ref()?;
     let parts: Vec<&str> = [Some(tip.title.as_str()), tip.body.as_deref(), tip.detail.as_deref()].into_iter().flatten().filter(|part| !part.trim().is_empty()).collect();
     (!parts.is_empty()).then(|| parts.join("\n"))
@@ -1630,6 +1667,7 @@ fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::B
     (hooks().lay)(look, size)
 }
 
+pub const START_OVER: u8 = 2;
 pub const CONTENT_CHANGING: &str = "The game’s files changed while the window was reading them. Open it again.";
 
 pub struct Campaign {
@@ -1710,5 +1748,10 @@ pub fn run(job: &Job, service: &Service, scope: &Scope, reader: &Reader, definit
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
     }
-    window.compose(service, &art, &facts, &job.view, &job.cancel).map(Arc::new)
+    let composition = window.compose(service, &art, &facts, &job.view, &job.cancel)?;
+    if job.started_over < START_OVER && !art.is_current() {
+        scope.retired.store(true, Ordering::SeqCst);
+        return Err(GameWindowError::Cancelled);
+    }
+    Ok(Arc::new(composition))
 }

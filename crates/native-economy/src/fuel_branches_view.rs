@@ -16,13 +16,13 @@ use crate::fuel_consumers::{FUEL_CONSUMERS, PRIORITY, RECEIVED, REQUESTED, consu
 use views::common::chosen_slot;
 
 pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
-pub const NONE_REQUESTED: &str = "No fuel requested";
-pub const NO_FUEL_REQUESTED: &str = "No Fuel Requested";
+pub(crate) const NONE_REQUESTED: &str = "No fuel requested";
+pub(crate) const NO_FUEL_REQUESTED: &str = "No Fuel Requested";
 pub const NEED: &str = "Need";
 const PRIORITY_LABEL: &str = "Priority";
 const NO_NAME: &str = "Branch name not recorded";
 const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
-pub const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel Decimals", kind: OptionKind::decimals(0) };
+pub(crate) const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel Decimals", kind: OptionKind::decimals(0) };
 
 fn fuel_format(options: &Options) -> Format {
     match options.count(FUEL_DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0) {
@@ -106,7 +106,7 @@ fn need_words(need: &Value, format: &Format) -> TextValue {
     }
 }
 
-pub static BARS_VIEW: View = View {
+pub(crate) static BARS_VIEW: View = View {
     kind: "fuel-branches",
     view: "bars",
     title: "Fuel By Branch",
@@ -132,7 +132,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
     series::step(&look(), &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)
 }
 
-pub static TIME_VIEW: View = View {
+pub(crate) static TIME_VIEW: View = View {
     kind: "fuel-branches",
     view: "time",
     title: "Fuel By Branch",

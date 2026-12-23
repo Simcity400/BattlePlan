@@ -12,9 +12,9 @@ use widget_data::value::Reason;
 use widget_data::{Art, TextValue, Value};
 
 use crate::leader_career::{
-    ATTACK, COUNTRY as CAREER_COUNTRY, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_KIND, LOST, MAX_SKILL, PARENT, RANK,
+    ATTACK, COUNTRY as CAREER_COUNTRY, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_KIND, LOST, MAX_SKILL, RANK,
     REQUIRED, ROW_KIND, ROW_TRAINING, ROW_TRAIT, SERVICE_BEFORE, SERVICE_SINCE, SKILL, THIRD, TRAINING_STATUS, TRAIT_GAINED, TRAIT_HELD_BEFORE,
-    TRAITS_STATUS, WON,
+    TRAITS_STATUS, WON, rows_below,
 };
 use crate::leader_choices::{
     COMPONENTS_SUM, COUNTRY as CHOICE_COUNTRY, FOUGHT as CHOICE_FOUGHT, KIND as CHOICE_KIND, SERVING, SKILL as CHOICE_SKILL, WON as CHOICE_WON,
@@ -27,13 +27,13 @@ pub const DETAIL: &str = "leaders:dossier";
 
 pub const INVALID_REFERENCE: &str = "That item names no recorded commander.";
 pub const NOT_SERVING: &str = "This commander is not serving at this hour";
-pub const MISSING_CAREER_COLUMN: &str = "This commander's career was not read";
-pub const PORTRAIT_NOT_RECORDED: &str = "Portrait not recorded";
-pub const ASSIGNMENTS_NOT_READ: &str = "Commander assignments were not read";
-pub const ASSIGNMENTS_NOT_HISTORY: &str = "Commander assignments over time were not read";
-pub const COMMAND_NAMES_NOT_READ: &str = "Formation names were not read";
-pub const UNNAMED_FORMATION: &str = "The formation's name was not recorded";
-pub const UNNAMED_TRAIT: &str = "The trait's name was not recorded";
+pub(crate) const MISSING_CAREER_COLUMN: &str = "This commander's career was not read";
+pub(crate) const PORTRAIT_NOT_RECORDED: &str = "Portrait not recorded";
+pub(crate) const ASSIGNMENTS_NOT_READ: &str = "Commander assignments were not read";
+pub(crate) const ASSIGNMENTS_NOT_HISTORY: &str = "Commander assignments over time were not read";
+pub(crate) const COMMAND_NAMES_NOT_READ: &str = "Formation names were not read";
+pub(crate) const UNNAMED_FORMATION: &str = "The formation's name was not recorded";
+pub(crate) const UNNAMED_TRAIT: &str = "The trait's name was not recorded";
 pub const UNREASONED: &str = "The recording gives no reason.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -484,7 +484,6 @@ pub fn build_dossier(
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| MISSING_CAREER_COLUMN.to_owned());
     let (
-        parent_c,
         kind_c,
         name_c,
         art_c,
@@ -508,7 +507,6 @@ pub fn build_dossier(
         traits_status_c,
         training_status_c,
     ) = (
-        at(PARENT.key)?,
         at(ROW_KIND.key)?,
         at(NAME.key)?,
         at(ART.key)?,
@@ -587,10 +585,7 @@ pub fn build_dossier(
 
     let mut held_traits = Vec::new();
     let mut training_rows = Vec::new();
-    for r in 0..t.len() {
-        if known_str(t.cell(r, parent_c)) != Some(trimmed) {
-            continue;
-        }
+    for r in rows_below(t, row) {
         match known_str(t.cell(r, kind_c)) {
             Some(ROW_TRAIT) => {
                 let tname = cell_text(t.cell(r, name_c), UNNAMED_TRAIT);

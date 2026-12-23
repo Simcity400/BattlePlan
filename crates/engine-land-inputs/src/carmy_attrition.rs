@@ -78,17 +78,17 @@ pub struct Border {
     pub factor: Field<i64>,
 }
 
-pub const SOURCE_COUNT: usize = 10;
-pub const UPKEEP_SOURCE: usize = 0;
-pub const STATE_SOURCE: usize = 1;
-pub const WEATHER_SOURCE: usize = 2;
-pub const HEAT_SOURCE: usize = 3;
+pub(crate) const SOURCE_COUNT: usize = 10;
+pub(crate) const UPKEEP_SOURCE: usize = 0;
+pub(crate) const STATE_SOURCE: usize = 1;
+pub(crate) const WEATHER_SOURCE: usize = 2;
+pub(crate) const HEAT_SOURCE: usize = 3;
 #[cfg(test)]
-pub const HEAT_COUNTRY_SOURCE: usize = 4;
+pub(crate) const HEAT_COUNTRY_SOURCE: usize = 4;
 #[cfg(test)]
-pub const HEAT_LEADER_SOURCE: usize = 5;
-pub const WINTER_SOURCE: usize = 6;
-pub const WINTER_LEADER_SOURCE: usize = 8;
+pub(crate) const HEAT_LEADER_SOURCE: usize = 5;
+pub(crate) const WINTER_SOURCE: usize = 6;
+pub(crate) const WINTER_LEADER_SOURCE: usize = 8;
 pub const COUNTRY_SOURCE: usize = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,7 +435,7 @@ pub fn capture(
     capture_with_acclimatization(memory, base, game_state, seed, exercising, None)
 }
 
-pub fn capture_with_acclimatization(
+pub(crate) fn capture_with_acclimatization(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -454,7 +454,7 @@ pub fn capture_with_acclimatization(
     )
 }
 
-pub fn capture_memoized(
+pub(crate) fn capture_memoized(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -847,7 +847,7 @@ fn weather_accumulator(
     at(record, sweather_per_province::MODIFIERS).map(Some)
 }
 
-pub fn fresh_acclimatization(
+pub(crate) fn fresh_acclimatization(
     memory: &impl Memory,
     base: usize,
     seed: &carmy::DivisionSeed,

@@ -51,7 +51,7 @@ fn leaders(t: &Table, metric: &str) -> Vec<Arc<str>> {
         .collect()
 }
 
-pub const TEMPLATES_OPTION: OptionSpec = OptionSpec { name: "templates", label: "Templates", kind: OptionKind::Rows(&TEMPLATE_CHOICES) };
+pub(crate) const TEMPLATES_OPTION: OptionSpec = OptionSpec { name: "templates", label: "Templates", kind: OptionKind::Rows(&TEMPLATE_CHOICES) };
 
 const READS: &[Read] = &[
     Read { dataset: &STAT_PANELS, params: &[] },

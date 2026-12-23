@@ -46,9 +46,6 @@ impl<V> Points<V> {
         self.hours.iter().copied().zip(&self.values)
     }
 
-    pub fn changes_after(&self, hour: Hour) -> usize {
-        self.hours.len() - self.hours.partition_point(|&h| h <= hour)
-    }
 }
 
 impl<V: Encode> Encode for Points<V> {

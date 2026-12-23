@@ -88,7 +88,7 @@ impl Viewer {
             }
             _ => return,
         };
-        self.click(document, super::held_clicks::Click::AirOrder { region, wings, shift, order }, None, ctx);
+        self.click(document, super::held_clicks::Click::AirOrder { region, wings, shift, order }, ctx);
     }
 
     pub(super) fn confirmation_keys(

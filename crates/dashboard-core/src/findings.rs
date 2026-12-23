@@ -72,7 +72,4 @@ impl Finding {
         Self::new(kind.into(), subject, message)
     }
 
-    pub fn aggregate_reason(&self) -> Option<&str> {
-        self.aggregate_reason.as_deref()
-    }
 }

@@ -30,7 +30,7 @@ pub const NO_KEY: &str = "Factor name not recorded";
 const OUT_OF_RANGE: &str = "The recorded part is out of range";
 const UNHELD: &str = "Some stability parts belong to a country that holds no tag at this hour; they are left out";
 
-pub static STABILITY_PARTS: Descriptor = Descriptor {
+pub(crate) static STABILITY_PARTS: Descriptor = Descriptor {
     name: "politics.stability-parts",
     version: 3,
     title: "What makes up a country's stability and war support at the hour",

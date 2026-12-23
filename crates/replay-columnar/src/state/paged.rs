@@ -499,19 +499,6 @@ impl<T: Copy> Paged<T> {
             .sum()
     }
 
-    pub fn common_bytes(&self, other: &Self) -> usize {
-        self.pages
-            .iter()
-            .zip(&other.pages)
-            .filter_map(|(mine, theirs)| match (mine, theirs) {
-                (SlotPage::Dense(mine), SlotPage::Dense(theirs)) if Arc::ptr_eq(mine, theirs) => {
-                    Some(page_bytes(mine))
-                }
-                _ => None,
-            })
-            .sum()
-    }
-
     pub(crate) fn downgrade(&self) -> io::Result<WeakPaged<T>> {
         Ok(WeakPaged {
             pages: engine_allocation::collect_vec(self.pages.iter().map(|slot| match slot {
@@ -679,10 +666,6 @@ impl PagedBits {
         self.words.shared_bytes(&other.words)
     }
 
-    pub fn common_bytes(&self, other: &Self) -> usize {
-        self.words.common_bytes(&other.words)
-    }
-
     pub(crate) fn downgrade(&self) -> io::Result<WeakPaged<u64>> {
         self.words.downgrade()
     }
@@ -773,10 +756,6 @@ impl Bools {
         self.bits.shared_bytes(&other.bits)
     }
 
-    pub fn common_bytes(&self, other: &Self) -> usize {
-        self.bits.common_bytes(&other.bits)
-    }
-
     pub(crate) fn downgrade(&self) -> io::Result<(WeakPaged<u64>, usize)> {
         Ok((self.bits.downgrade()?, self.len))
     }
@@ -787,7 +766,7 @@ impl Bools {
 }
 
 #[derive(Debug)]
-pub(crate) struct ListPage<T> {
+pub struct ListPage<T> {
     ends: Vec<u32>,
     items: Vec<T>,
 }
@@ -1234,17 +1213,6 @@ impl<T: Copy> Lists<T> {
                 {
                     Some(mine.bytes())
                 }
-                _ => None,
-            })
-            .sum()
-    }
-
-    pub fn common_bytes(&self, other: &Self) -> usize {
-        self.pages
-            .iter()
-            .zip(&other.pages)
-            .filter_map(|(mine, theirs)| match (mine, theirs) {
-                (Some(mine), Some(theirs)) if Arc::ptr_eq(mine, theirs) => Some(mine.bytes()),
                 _ => None,
             })
             .sum()

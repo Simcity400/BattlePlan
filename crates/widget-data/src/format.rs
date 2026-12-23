@@ -5,7 +5,7 @@ use crate::fixed::{Fixed, Ratio};
 use crate::missing::{BUSY, BLANK_VALUE};
 use crate::value::{Reason, TextValue, Value};
 
-pub const PENDING_SPOKEN: &str = "Loading";
+pub(crate) const PENDING_SPOKEN: &str = "Loading";
 pub const AT_LEAST: &str = "+";
 pub const MINUS: char = '\u{2212}';
 pub const DEFAULT_PERCENT_DECIMALS: u8 = 1;
@@ -577,7 +577,7 @@ pub fn format_rational_nearest(numerator: i128, denominator: i128, options: Rati
     if rounded == 0 && numerator != 0 { format_rational(numerator, denominator, options) } else { format_rational(rounded, step, options) }
 }
 
-pub fn format_exact_rational(
+pub(crate) fn format_exact_rational(
     raw: i128,
     denominator: i128,
     signed: bool,
@@ -638,7 +638,7 @@ pub fn format_share_ratio(numerator: i128, denominator: i128) -> Result<String, 
     Ok(whole_share(hundred < denominator, doubled / doubled_whole))
 }
 
-pub fn prints_whole_share(numerator: i128, denominator: i128) -> bool {
+pub(crate) fn prints_whole_share(numerator: i128, denominator: i128) -> bool {
     match (numerator.checked_mul(100), denominator.checked_mul(2)) {
         _ if numerator == 0 || numerator == denominator => true,
         (Some(hundred), Some(doubled_whole)) if denominator > 0 && hundred >= denominator => hundred.checked_mul(2).and_then(|h| h.checked_add(denominator)).is_some_and(|doubled| doubled / doubled_whole < 100),
@@ -715,7 +715,7 @@ fn exact_clock(value: Fixed) -> String {
     out
 }
 
-pub fn format_share(share: Fixed) -> Result<String, FormatError> {
+pub(crate) fn format_share(share: Fixed) -> Result<String, FormatError> {
     let denominator = 10_i128.pow(u32::from(share.scale()));
     format_share_ratio(share.units(), denominator)
 }

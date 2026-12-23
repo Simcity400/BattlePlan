@@ -27,18 +27,16 @@ mod carried;
 #[cfg(feature = "test-support")]
 pub use carried::{write, write_to};
 
-pub const EQUIPMENT_VERSION: u32 = 1;
+pub(crate) const EQUIPMENT_VERSION: u32 = 1;
 
 const MAGIC: &[u8; 4] = b"H4FP";
 const VERSION: u16 = 1;
 const ART_POLICY: u32 = 1;
-pub const INSTALL_BACKED_POLICY: u32 = 2;
+pub(crate) const INSTALL_BACKED_POLICY: u32 = 2;
 const CHUNK_BYTES: usize = 2 << 20;
 pub(crate) const KEPT_CHUNKS: usize = 1;
 pub(crate) const LOADING_KEPT_CHUNKS: usize = 16;
 const MAX_MANIFEST: usize = 1 << 30;
-
-static FACTS_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("fact-pack");
 
 thread_local! {
     static FACT_DECOMPRESSOR: RefCell<Option<engine_allocation::zstd::Decompressor>> = const { RefCell::new(None) };
@@ -55,7 +53,7 @@ fn decompress_fact_into(compressed: &[u8], raw_len: usize, out: &mut Vec<u8>) ->
         let mut guard = slot.borrow_mut();
         let decompressor = match guard.as_mut() {
             Some(existing) => existing,
-            None => guard.insert(engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?),
+            None => guard.insert(engine_allocation::zstd::Decompressor::new()?),
         };
         out.clear();
         out.reserve_exact(raw_len);
@@ -64,7 +62,7 @@ fn decompress_fact_into(compressed: &[u8], raw_len: usize, out: &mut Vec<u8>) ->
     })
 }
 
-pub fn is_art(path: &[u8]) -> bool {
+pub(crate) fn is_art(path: &[u8]) -> bool {
     is_art_under(ART_POLICY, path)
 }
 
@@ -742,7 +740,7 @@ impl Pack {
         self
     }
 
-    pub fn set_keeps(&self, chunks: usize) {
+    pub(crate) fn set_keeps(&self, chunks: usize) {
         let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
         self.keeps.store(chunks, Ordering::Release);
         while kept.len() > chunks {
@@ -803,7 +801,7 @@ impl Pack {
             .clone()
     }
 
-    pub fn is_art(&self, path: &[u8]) -> bool {
+    pub(crate) fn is_art(&self, path: &[u8]) -> bool {
         is_art_under(self.art_policy, path)
     }
 
@@ -815,7 +813,7 @@ impl Pack {
         is_art_under_lower(self.art_policy, lower)
     }
 
-    pub fn language_name(&self) -> &str {
+    pub(crate) fn language_name(&self) -> &str {
         self.language.strip_prefix("l_").unwrap_or(&self.language)
     }
 
@@ -1071,7 +1069,7 @@ impl Pack {
 pub(super) fn read_layer_file(layer: &ResolvedLayer, path: &[u8]) -> io::Result<Vec<u8>> {
     match &layer.source {
         LayerSource::Folder(root) => {
-            let (mut file, _) = super::folder_file(root, super::folder_text(path)?)?;
+            let mut file = super::opened_file(root, super::folder_text(path)?)?;
             let mut bytes = Vec::new();
             std::io::Read::read_to_end(&mut file, &mut bytes)?;
             Ok(bytes)

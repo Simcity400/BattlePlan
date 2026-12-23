@@ -195,27 +195,16 @@ pub(super) struct Graph {
     loading: Arc<AtomicBool>,
     scoped: Arc<AtomicBool>,
     pub stale: Arc<AtomicBool>,
+    unreadable: Arc<AtomicBool>,
     pub snapshots: Arc<Mutex<BTreeMap<std::path::PathBuf, super::generation::Snapshot>>>,
+    pub(super) listings: Arc<super::folder::Shared>,
+    pub(super) load: Option<Arc<super::listed::Load>>,
     users: Arc<Mutex<usize>>,
 }
 
 impl Default for Graph {
     fn default() -> Self {
-        super::generation::current().map_or_else(Self::fresh, |current| Self {
-            state: Arc::clone(&current.state),
-            product_selection: Arc::clone(&current.product_selection),
-            witnesses: Arc::clone(&current.witnesses),
-            changes: Arc::clone(&current.changes),
-            watches: Arc::clone(&current.watches),
-            arming_lock: Arc::clone(&current.arming_lock),
-            watches_ready: Arc::clone(&current.watches_ready),
-            inventories: Arc::clone(&current.inventories),
-            loading: Arc::clone(&current.loading),
-            scoped: Arc::clone(&current.scoped),
-            stale: Arc::clone(&current.stale),
-            snapshots: Arc::clone(&current.snapshots),
-            users: Arc::clone(&current.users),
-        })
+        super::generation::current().map_or_else(Self::fresh, |current| current.shared(None))
     }
 }
 
@@ -255,6 +244,35 @@ pub struct Counts {
 }
 
 impl Graph {
+    pub(super) fn shared(&self, load: Option<Arc<super::listed::Load>>) -> Self {
+        Self {
+            state: Arc::clone(&self.state),
+            product_selection: Arc::clone(&self.product_selection),
+            witnesses: Arc::clone(&self.witnesses),
+            changes: Arc::clone(&self.changes),
+            watches: Arc::clone(&self.watches),
+            arming_lock: Arc::clone(&self.arming_lock),
+            watches_ready: Arc::clone(&self.watches_ready),
+            inventories: Arc::clone(&self.inventories),
+            loading: Arc::clone(&self.loading),
+            scoped: Arc::clone(&self.scoped),
+            stale: Arc::clone(&self.stale),
+            unreadable: Arc::clone(&self.unreadable),
+            snapshots: Arc::clone(&self.snapshots),
+            listings: Arc::clone(&self.listings),
+            load,
+            users: Arc::clone(&self.users),
+        }
+    }
+
+    pub(super) fn open_load(&self) -> Option<Arc<super::listed::Load>> {
+        self.load.clone().or_else(|| self.current_load())
+    }
+
+    pub(super) fn current_load(&self) -> Option<Arc<super::listed::Load>> {
+        super::generation::current().filter(|current| Arc::ptr_eq(&current.state, &self.state))?.load.clone()
+    }
+
     pub(super) fn fresh() -> Self {
         Self {
             state: Arc::default(),
@@ -268,7 +286,10 @@ impl Graph {
             loading: Arc::new(AtomicBool::new(false)),
             scoped: Arc::new(AtomicBool::new(false)),
             stale: Arc::new(AtomicBool::new(false)),
+            unreadable: Arc::new(AtomicBool::new(false)),
             snapshots: Arc::default(),
+            listings: Arc::default(),
+            load: None,
             users: Arc::default(),
         }
     }
@@ -316,6 +337,10 @@ impl Graph {
             self.scoped.store(true, Ordering::Release);
             self.loading.store(true, Ordering::Release);
         }
+        self.arm_watches();
+    }
+
+    pub(super) fn arm_watches(&self) {
         if !self.watches_ready.load(Ordering::Acquire) {
             self.arm_pending_watches_with(|root, subtree| self.changes.watch_root(root, subtree));
         }
@@ -742,6 +767,7 @@ impl Graph {
             return Ok(());
         }
         self.stale.store(true, Ordering::Release);
+        FAILED.fetch_add(1, Ordering::Relaxed);
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -749,6 +775,14 @@ impl Graph {
                 node.key.parser, node.key.schema
             ),
         ))
+    }
+
+    pub(super) fn is_unsound(&self) -> bool {
+        self.unreadable.load(Ordering::Acquire) || self.stale.load(Ordering::Acquire)
+    }
+
+    pub(super) fn mark_unreadable(&self) {
+        self.unreadable.store(true, Ordering::Release);
     }
 
     pub(super) fn validate(&self, force: bool) -> io::Result<()> {
@@ -784,6 +818,15 @@ impl Graph {
         let _building = Building(&node.building);
         node.builds.fetch_add(1, Ordering::Relaxed);
         let (value, reads, diagnostics) = build(node);
+        if let Err(error) = &value
+            && error.kind() != io::ErrorKind::NotFound
+            && !crate::is_content_error(error)
+        {
+            FAILED.fetch_add(1, Ordering::Relaxed);
+            if !matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::Interrupted | io::ErrorKind::Unsupported) {
+                self.mark_unreadable();
+            }
+        }
         let content = content_digest(&node.key, &reads);
         let metadata = Arc::new(Metadata {
             request: node.request(),
@@ -959,6 +1002,12 @@ fn read_otherwise(before: &[ContentRead], after: &[ContentRead]) -> bool {
         .iter()
         .filter_map(found)
         .any(|(file, found)| before.get(&file).is_some_and(|before| *before != found))
+}
+
+static FAILED: AtomicU64 = AtomicU64::new(0);
+
+pub fn failed_reads() -> u64 {
+    FAILED.load(Ordering::Relaxed)
 }
 
 fn content_digest(key: &Key, reads: &[ContentRead]) -> Digest {

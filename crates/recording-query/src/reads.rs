@@ -84,10 +84,6 @@ impl SampledAt {
         reads.binary_search_by_key(&owner, |&(held, _)| held).ok().map(|at| reads[at].1)
     }
 
-    pub fn for_owner(&self, owner: u32) -> Option<Hour> {
-        self.slice_read(owner).or_else(|| self.sampled.for_owner(owner))
-    }
-
     pub fn read_owner(&self, owner: u32) -> bool {
         if self.refresh != Refresh::Sliced || self.whole || !self.read {
             return self.read;

@@ -95,7 +95,7 @@ pub fn withheld(population: &Population, what: &str) -> Option<String> {
 
 pub use widget_data::format::counted as plural;
 
-pub fn bar_figure(v: Value) -> Figure {
+pub(crate) fn bar_figure(v: Value) -> Figure {
     match &v {
         Value::NotApplicable(_) => Figure::of(v),
         _ => {
@@ -105,13 +105,13 @@ pub fn bar_figure(v: Value) -> Figure {
     }
 }
 
-pub const SHIP_KEYS: [&str; 7] = ["name_source", "hull", "maximum", "design", "class", "task_force", "policy"];
+pub(crate) const SHIP_KEYS: [&str; 7] = ["name_source", "hull", "maximum", "design", "class", "task_force", "policy"];
 
 fn hull_format() -> Format {
     Format::Number(NumberFormat::new(2))
 }
 
-pub fn ship_tips(t: &Table, row: usize, c: &[usize]) -> Vec<TipLine> {
+pub(crate) fn ship_tips(t: &Table, row: usize, c: &[usize]) -> Vec<TipLine> {
     vec![
         TipLine::text("Name", text(t, row, c[0])).divider(),
         TipLine::value("Hull strength", value(t, row, c[1]), hull_format()),

@@ -241,7 +241,7 @@ impl Journal {
             },
         })
     }
-    pub fn finish_text(
+    pub(crate) fn finish_text(
         &mut self,
         index: Option<usize>,
         mut attempted: TextAttempt,
@@ -261,7 +261,7 @@ impl Journal {
             *target = attempted;
         }
     }
-    pub fn text_attempt(&self, index: Option<usize>) -> Option<TextAttempt> {
+    pub(crate) fn text_attempt(&self, index: Option<usize>) -> Option<TextAttempt> {
         match self.occurrences.get(index?)? {
             Occurrence::Text { attempted, .. } => Some(*attempted),
             _ => None,

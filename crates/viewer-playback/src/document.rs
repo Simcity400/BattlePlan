@@ -110,6 +110,7 @@ pub type VisualFallback<'a> = (
     &'a BTreeMap<crate::visual_fallback::FallbackKey, crate::visual_fallback::Decision>,
 );
 
+const MOUNTS_PER_LOAD: usize = 3;
 const UNDRAWN: &str = "The map is not drawn: its settings, counters and map icons are read from the game's files through ";
 
 fn decided(
@@ -140,9 +141,7 @@ trait Opening {
 impl Opening for crate::on_reader::OnReader {
     fn refresh_content(&self, options: &ResolveOptions) -> io::Result<Arc<content_reader_layers::content::ResolvedContent>> {
         let _generation = content_reader_layers::content::Generation::enter();
-        let fresh = Arc::new(self.content(options)?);
-        fresh.layers.admit_generation()?;
-        Ok(fresh)
+        self.content(options).map(Arc::new)
     }
 
     fn warnings(&self) -> Vec<String> {
@@ -202,24 +201,52 @@ fn deferred_load<T: 'static>(tables: Option<engine_executable::executable_tables
     })
 }
 
-fn eager_deferred_load<T: Send + Sync + 'static>(
-    eager: bool,
+fn read_or_why<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    viewer_runtime::errors::caught(read).unwrap_or_else(|why| Err(io::Error::other(format!("reading its files ended in a fault: {why}"))))
+}
+
+fn deferred_read<T: 'static>(
     tables: Option<engine_executable::executable_tables::Tables>,
     stage: &'static str,
-    load: impl FnOnce() -> T + Send + 'static,
-) -> viewer_runtime::deferred::Deferred<T> {
+    read: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> viewer_runtime::deferred::Deferred<io::Result<T>> {
+    deferred_load(tables, stage, move || read_or_why(read))
+}
+
+fn eager_deferred_read<T: Send + Sync + 'static>(
+    (eager, late): (bool, &viewer_world::late_work::LateWorkOwner),
+    tables: Option<engine_executable::executable_tables::Tables>,
+    stage: &'static str,
+    read: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> viewer_runtime::deferred::Deferred<io::Result<T>> {
     if eager {
-        let stop = content_reader_layers::stop::current();
-        viewer_runtime::deferred::Deferred::spawn(stage, move || {
-            let _entered = stop.as_ref().map(content_reader_layers::stop::Stop::enter);
+        let late = late.work();
+        viewer_runtime::deferred::Deferred::spawn(stage, content_reader_layers::content::carry_generation(move || {
+            let _entered = late.enter();
             engine_executable::executable_tables::scope(tables, || {
                 let _stage = viewer_runtime::load_record::stage(stage);
-                load()
+                read_or_why(read)
             })
-        })
+        }))
     } else {
-        deferred_load(tables, stage, load)
+        deferred_read(tables, stage, read)
     }
+}
+
+fn trace_borders(
+    map: &map::MapData,
+    regions: &std::collections::BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
+    heightmap: &content_reader_image::IndexedImage,
+    states: &std::collections::BTreeMap<u32, content_reader_states::states::StateDefinition>,
+    adjacencies: &[content_reader_map::adjacencies::Adjacency],
+    width: f32,
+) -> io::Result<(Vec<StraitVertex>, borders::BorderMeshes)> {
+    let heights = HeightField { width: heightmap.width, height: heightmap.height, values: &heightmap.indices };
+    let topology = Topology::new(map, states, regions, adjacencies)?;
+    let straits = strait_quads(adjacencies, map, &|province| !topology.is_water(province))?;
+    let provinces = ProvinceMap { width: map.width, height: map.height, ids: &map.province_ids };
+    let meshes = borders::build(&provinces, &|a, b| topology.trace_class(a, b), &|province| topology.is_water(province), &heights, width)?;
+    Ok((straits, meshes))
 }
 
 fn load_sprawl(
@@ -254,6 +281,8 @@ pub struct ScenePrebuild {
     pub queue: wgpu::Queue,
     pub graphics: dashboard_core::protocol::MapGraphics,
     pub workers: viewer_runtime::parallel::Workers,
+    pub camera: Option<viewer_gpu::camera::Placement>,
+    pub late_works: viewer_world::late_work::LateWorks,
 }
 
 type DeferredAudio = viewer_runtime::deferred::Deferred<Option<Arc<viewer_audio::Source>>>;
@@ -302,8 +331,9 @@ pub struct Content {
     loading: content_reader_layers::content::Loading,
     first_frame_reported: std::sync::atomic::AtomicBool,
     prebuilt_scene: std::sync::Mutex<
-        Option<std::thread::JoinHandle<io::Result<viewer_world::scene::PrebuiltScene>>>,
+        Option<std::sync::mpsc::Receiver<io::Result<viewer_world::scene::PrebuiltScene>>>,
     >,
+    late: viewer_world::late_work::LateWorkOwner,
     scene: SceneContent,
     pub counters: Arc<CounterContent>,
     pub combat: Arc<combat::Content>,
@@ -663,7 +693,7 @@ pub struct Still {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MadeBy {
+pub(crate) enum MadeBy {
     Today,
     Left,
     Layer(u64),
@@ -779,7 +809,7 @@ impl DumpOverlay<'_> {
         Ok(count)
     }
 
-    pub fn refuse_settlement(&mut self, retries: Vec<Retry>) {
+    pub(crate) fn refuse_settlement(&mut self, retries: Vec<Retry>) {
         self.settlement_warnings = retries.iter().map(Retry::warning).collect();
     }
 
@@ -901,7 +931,7 @@ pub trait IconHost {
     ) -> viewer_map_icons::occupation_icons::PreparedOccupationIcons;
 }
 
-pub struct LaidIcons {
+pub(crate) struct LaidIcons {
     pub(crate) resource_icons: viewer_map_icons::resource_icons::PreparedResourceIcons,
     pub(crate) occupation_icons: viewer_map_icons::occupation_icons::PreparedOccupationIcons,
     pub(crate) resource_icons_by: MadeBy,
@@ -920,16 +950,16 @@ impl Default for LaidIcons {
 }
 
 impl LaidIcons {
-    pub fn resource_icons_by(&self) -> MadeBy {
+    pub(crate) fn resource_icons_by(&self) -> MadeBy {
         self.resource_icons_by
     }
 
-    pub fn occupation_icons_by(&self) -> MadeBy {
+    pub(crate) fn occupation_icons_by(&self) -> MadeBy {
         self.occupation_icons_by
     }
 
     #[expect(clippy::too_many_arguments, reason = "the camera, view and layer product")]
-    pub fn replace_resource_icons(
+    pub(crate) fn replace_resource_icons(
         &mut self,
         hour: &impl IconHost,
         camera: Camera,
@@ -944,7 +974,7 @@ impl LaidIcons {
     }
 
     #[expect(clippy::too_many_arguments, reason = "the camera, viewing country, mode and layer product")]
-    pub fn replace_occupation_icons(
+    pub(crate) fn replace_occupation_icons(
         &mut self,
         hour: &impl IconHost,
         camera: Camera,
@@ -1475,23 +1505,6 @@ impl PreparedOverlay {
         )
     }
 
-    pub fn resource_icons_by(&self) -> MadeBy {
-        self.laid_icons.resource_icons_by()
-    }
-
-    pub fn occupation_icons_by(&self) -> MadeBy {
-        self.laid_icons.occupation_icons_by()
-    }
-
-    pub fn replace_resource_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, icons: &viewer_map_icons::resource_icons::HourIcons, version: u64) {
-        self.laid_icons.replace_resource_icons(hour, camera, viewport, ui_scale, self.counter_view.visibility, icons, version);
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the camera, the viewing country and the layer's product")]
-    pub fn replace_occupation_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, country: u32, marks: &viewer_map_icons::occupation_icons::Marks, version: u64) {
-        self.laid_icons.replace_occupation_icons(hour, camera, viewport, ui_scale, self.counter_view.occupation, country, marks, version);
-    }
-
     pub(crate) fn counter_view(&self) -> &CounterView {
         &self.counter_view
     }
@@ -1597,33 +1610,17 @@ pub fn select_movement(
     Ok(())
 }
 
-fn begin_post_load(
-    first_frame_reported: &std::sync::atomic::AtomicBool,
-    audio: &DeferredAudio,
-    queue_audio: impl FnOnce(DeferredAudio),
-) -> bool {
-    if first_frame_reported.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        return false;
-    }
-    if !audio.is_ready() {
-        queue_audio(audio.clone());
-    }
-    true
-}
-
 impl Content {
     pub fn take_prebuilt_scene(
         &self,
         device: &wgpu::Device,
         graphics: dashboard_core::protocol::MapGraphics,
     ) -> io::Result<Option<viewer_world::scene::PrebuiltScene>> {
-        let handle = lock(&self.prebuilt_scene)
-            .take();
-        let Some(handle) = handle else {
+        let Some(prebuilt) = lock(&self.prebuilt_scene).take() else {
             return Ok(None);
         };
-        let prebuilt = handle
-            .join()
+        let prebuilt = prebuilt
+            .recv()
             .map_err(|_| io::Error::other("map scene prebuild panicked"))??;
         Ok(prebuilt.matches(device, graphics.samples).then_some(prebuilt))
     }
@@ -1636,10 +1633,14 @@ impl Content {
         self.audio.get().as_ref()
     }
 
-    pub fn deferred_audio_content(
+    pub(crate) fn deferred_audio_content(
         &self,
     ) -> Option<Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>> {
         Some(Arc::clone(&self.audio_content))
+    }
+
+    pub fn late_work(&self) -> viewer_world::late_work::LateWork {
+        self.late.work()
     }
 
     pub fn release_loading(&self) {
@@ -1650,24 +1651,46 @@ impl Content {
         shader_pipeline::artwork::release_caches();
     }
 
-    pub fn finish_loading(&self) -> bool {
-        if !begin_post_load(&self.first_frame_reported, &self.audio, |audio| {
-            let textures = self.scene_textures.clone();
-            let windows = Arc::clone(&self.icons.counters.window_cache);
-            let _ = std::thread::Builder::new()
-                .name("map audio".into())
-                .spawn(move || {
-                    let _ = audio.get();
-                    textures.release_loading_caches();
-                    windows.release_loading_caches();
-                    content_reader_layers::release_playback_caches();
-                });
-        }) {
+    fn behind_the_picture(self: &Arc<Self>, work: impl FnOnce(&std::sync::Weak<Self>) + Send + 'static) {
+        let held = Arc::downgrade(self);
+        match std::thread::Builder::new().name("map release".into()).spawn(move || work(&held)) {
+            Ok(thread) => self.late.work().release_by(thread),
+            Err(_) => {
+                self.loading.release_sources();
+                self.release_loading();
+            }
+        }
+    }
+
+    pub fn finish_loading(self: &Arc<Self>) -> bool {
+        if self.first_frame_reported.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return false;
         }
-        self.release_loading();
-        self.border_meshes.release_vertices();
-        self.river_mesh.release();
+        let (late, audio) = (self.late.work(), self.audio.clone());
+        let read_sounds = !audio.is_ready();
+        if read_sounds {
+            let work = late.clone();
+            if let Ok(thread) = std::thread::Builder::new().name("map audio".into()).spawn(move || {
+                let _entered = work.enter();
+                let _ = audio.get();
+            }) {
+                late.sounds_by(thread);
+            }
+        }
+        self.behind_the_picture(move |held| {
+            late.finish_scene();
+            if let Some(content) = held.upgrade() {
+                content.release_loading();
+                content.border_meshes.release_vertices();
+                content.river_mesh.release();
+            }
+            if read_sounds {
+                late.finish_sounds();
+                if let Some(content) = held.upgrade() {
+                    content.release_loading();
+                }
+            }
+        });
         crate::perf_log::first_complete();
         let _post_load = crate::perf_log::StartupSpan::new("content_post_load");
         if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {
@@ -1762,6 +1785,7 @@ impl Document {
             opening.content_shared(options)?
         });
         let mut first_pass = true;
+        let mut mounts = 1;
         let document = until_current(
             || {
                 loop {
@@ -1779,7 +1803,10 @@ impl Document {
                         current = opening.refresh_content(options)?;
                         *resolved.borrow_mut() = Arc::clone(&current);
                     }
-                    let _generation = current.layers.enter_generation();
+                    let settles = mounts < MOUNTS_PER_LOAD;
+                    let mut loading = current.as_ref().clone();
+                    let _load = if settles { loading.layers.enter_load() } else { loading.layers.enter_load_as_it_stands() };
+                    let options = &if settles { options.clone() } else { ResolveOptions { cache_dir: std::path::PathBuf::new(), ..options.clone() } };
                     let _stage = viewer_runtime::load_record::stage("document");
                     let document = Self::load_shared_once(
                         path,
@@ -1787,7 +1814,7 @@ impl Document {
                         allow_unverified,
                         initial,
                         opening,
-                        Arc::clone(&current),
+                        Arc::new(loading),
                         visual_mods,
                         texture_quality,
                         visual_fallback,
@@ -1799,11 +1826,10 @@ impl Document {
                             content_reader_layers::stop::check()?;
                             let _validation =
                                 crate::perf_log::StartupSpan::new("failed_generation_validation");
-                            if !current.layers.generation_is_current()
-                                || current.layers.validate_generation().is_err()
+                            if settles
+                                && (!current.layers.generation_is_current() || current.layers.validate_generation().is_err())
                             {
-                                let fresh = opening.refresh_content(options)?;
-                                *resolved.borrow_mut() = fresh;
+                                mounts += 1;
                                 continue;
                             }
                             return Err(error);
@@ -1821,11 +1847,12 @@ impl Document {
                 visual_revision_now(options, opening.recorded().identity(), visual_mods)
             },
         )?;
-        {
+        document.content.behind_the_picture(|held| {
+            let Some(content) = held.upgrade() else { return };
             let _sources = crate::perf_log::StartupSpan::new("source_release");
-            document.content.loading.release_sources();
-            document.content.release_loading();
-        }
+            content.loading.release_sources();
+            content.release_loading();
+        });
         Ok(document)
     }
 
@@ -2031,7 +2058,6 @@ impl Document {
             let settings = content_reader_settings::settings::read_keys(&options.user_dir)?;
             let decode = settings.texture_decode();
             let map_cache = crate::derived_cache::MapCache::new(
-                &options.cache_dir,
                 &content.layers,
                 &game_version,
                 &recorded_language,
@@ -2062,7 +2088,7 @@ impl Document {
                     let (map, regions) = map_and_regions?;
                     product_loader
                         .reads
-                        .operand_bytes(b"cached/map", &map_cache.recorded_key().0);
+                        .operand_bytes(b"cached/map", map_cache.recorded_key().bytes());
                     Ok(((Arc::new(map), regions), terrain?, Arc::new(defines?)))
                 })?;
             for reason in &terrain.skipped {
@@ -2201,20 +2227,36 @@ impl Document {
             let (river_mesh_tx, river_mesh_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
+            let (textures_tx, textures_rx) = prebuild_active
+                .then(|| std::sync::mpsc::sync_channel(1))
+                .unzip();
+            let (assets_tx, assets_rx) = prebuild_active
+                .then(|| std::sync::mpsc::sync_channel(1))
+                .unzip();
+            let (icons_tx, icons_rx) = prebuild_active
+                .then(|| std::sync::mpsc::sync_channel(1))
+                .unzip();
             let (orders_tx, orders_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
             let (frame_assets_tx, frame_assets_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
-            let eager_trains = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.supply_trains());
+            let trains_first = prebuild_gpu.as_ref().and_then(|p| p.camera).is_some_and(|camera| {
+                camera.height < map_defines.railway_cutoff || !matches!(camera.pose, viewer_gpu::camera::Pose::Map)
+            });
+            let eager_trains = trains_first && prebuild_gpu.as_ref().is_some_and(|p| p.graphics.supply_trains());
             let eager_rails = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.rails());
             let eager_weather = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.weather);
+            let late = viewer_world::late_work::LateWorkOwner::default();
+            if let Some(prebuild) = &prebuild_gpu {
+                prebuild.late_works.add(late.work());
+            }
             let trains = {
                 let d_layers = content.layers.clone();
                 let d_defines = Arc::clone(&defines);
                 let d_art = Arc::clone(&art_defines);
-                eager_deferred_load(eager_trains, tables, "deferred.trains", move || {
+                eager_deferred_read((eager_trains, &late), tables, "deferred.trains", move || {
                     d_layers.artwork("supply trains", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();
@@ -2226,7 +2268,7 @@ impl Document {
             let rail_assets = {
                 let d_layers = content.layers.clone();
                 let map_size = [map.width, map.height];
-                eager_deferred_load(eager_rails, tables, "deferred.rail_assets", move || {
+                eager_deferred_read((eager_rails, &late), tables, "deferred.rail_assets", move || {
                     d_layers.artwork("railways", |stack| RailAssets::load(stack, map_size, decode))
                 })
             };
@@ -2236,7 +2278,7 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_regions = Arc::clone(&regions);
-                eager_deferred_load(eager_weather, tables, "deferred.weather", move || {
+                eager_deferred_read((eager_weather, &late), tables, "deferred.weather", move || {
                     let region_provinces =
                         viewer_weather_effects::weather_effects::RegionProvinces::new(
                             &d_regions,
@@ -2263,7 +2305,7 @@ impl Document {
                 dag.add(&[], move || {
                     let _stage = viewer_runtime::load_record::stage("wave1.icons");
                     let _startup = crate::perf_log::StartupSpan::new("document_icons");
-                    let loaded = layers.artwork("map icons and interface", |stack| {
+                    let mut loaded = layers.artwork("map icons and interface", |stack| {
                         MapIcons::load_core_with_products(
                             Some(product_loader),
                             stack,
@@ -2276,59 +2318,40 @@ impl Document {
                             viewer_native_gui::lazy_icons::LazyTextures::new(),
                         )
                     })?;
-                    Ok(loaded)
+                    let images = std::mem::take(&mut loaded.images);
+                    Ok((loaded, std::sync::Mutex::new(images)))
                 })
             };
-            let h_assets = {
+            let h_bitmaps = {
                 let size = MapSize::of(&map);
-                let map_cache = &map_cache;
-                let terrain = &terrain;
-                let default_map = &default_map;
-                let defines = &defines;
-                let art_defines = &art_defines;
+                let (map_cache, terrain, default_map) = (&map_cache, &terrain, &default_map);
+                dag.add(&[], move || {
+                    let _stage = viewer_runtime::load_record::stage("assets.bitmaps");
+                    map_cache.asset_bitmaps(|| viewer_world::map_assets::load_asset_bitmaps(Some(product_loader), layers, size, terrain, default_map))
+                })
+            };
+            let h_shaders = {
+                let size = MapSize::of(&map);
+                let (defines, art_defines) = (&defines, &art_defines);
                 dag.add(&[], move || {
                     let _stage = viewer_runtime::load_record::stage("wave1.assets");
                     let _startup = crate::perf_log::StartupSpan::new("document_assets");
-                    let mut warnings = Vec::new();
-                    let loaded = std::thread::scope(|scope| {
-                        let bitmaps = content_reader_layers::parallel::spawn(scope, || {
-                            let _stage = viewer_runtime::load_record::stage("assets.bitmaps");
-                            map_cache.asset_bitmaps(|| {
-                                viewer_world::map_assets::load_asset_bitmaps(
-                                    Some(product_loader), layers, size, terrain, default_map,
-                                )
-                            })
-                        });
-                        let bitmaps = std::cell::Cell::new(Some(bitmaps));
-                        let loaded = viewer_world::map_assets::load_with_products_and_bitmaps(
-                            layers, defines, art_defines, size, default_map,
-                            || content_reader_layers::parallel::join(bitmaps.take().expect("the asset bitmaps are joined once")),
-                            &mut warnings, texture_quality, decode,
-                        );
-                        if let Some(unjoined) = bitmaps.take() {
-                            let _ = content_reader_layers::parallel::join(unjoined);
-                        }
-                        loaded
-                    })?;
-                    Ok((loaded, warnings))
+                    viewer_world::map_assets::Shaders::load(layers, defines, art_defines, size, decode).map(|shaders| std::sync::Mutex::new(Some(shaders)))
                 })
             };
-            dag.run()?;
-            let mut icons = h_icons.take()?;
-            let ((assets, mut scene_sources, masks), mut joined_warnings) = h_assets.take()?;
-            let assets = Arc::new(assets);
-            scene_sources.icon_images = std::mem::take(&mut icons.images);
-            let scene_textures = viewer_world::scene::TextureCache::new(scene_sources);
-            let viewer_world::scene_content::LoadMasks { rivers, perm_snow, .. } = masks;
-            layers.release_parsers(&[
-                "GUI definitions before inheritance",
-                "source bytes",
-                "resolved bytes",
-                "native texture decoding",
-            ]);
-            layers.release_parsers(PALETTE_PARSERS);
-            content_reader_layers::stop::check()?;
-            let mut dag = content_reader_layers::parallel::dag::Dag::default();
+            let h_assets = {
+                let (h_bitmaps, h_shaders) = (h_bitmaps.clone(), h_shaders.clone());
+                dag.add(&[h_bitmaps.id(), h_shaders.id()], move || {
+                    let shaders = lock(h_shaders.read()?).take().ok_or_else(|| io::Error::other("the map's shaders were already taken"))?;
+                    let mut warnings = Vec::new();
+                    let (assets, masks) = shaders.with_bitmaps(h_bitmaps.read()?.clone(), &mut warnings);
+                    let assets = Arc::new(assets);
+                    if let Some(tx) = assets_tx {
+                        let _ = tx.send(Arc::clone(&assets));
+                    }
+                    Ok((assets, masks, warnings))
+                })
+            };
             let h_audio = {
                 let slot = Arc::clone(&audio_content_slot);
                 let audio_defines = Arc::clone(&defines);
@@ -2385,12 +2408,15 @@ impl Document {
                     })
                 })
             };
-            dag.add(&[], || {
-                let _stage = viewer_runtime::load_record::stage("assets.terrain_sight");
-                let _startup = crate::perf_log::StartupSpan::new("terrain_sight");
-                assets.terrain_sight();
-                Ok(())
-            });
+            {
+                let h_assets = h_assets.clone();
+                dag.add(&[h_assets.id()], move || {
+                    let _stage = viewer_runtime::load_record::stage("assets.terrain_sight");
+                    let _startup = crate::perf_log::StartupSpan::new("terrain_sight");
+                    h_assets.read()?.0.terrain_sight();
+                    Ok(())
+                });
+            }
             let political_gpu = viewer_map_modes::political_gpu::Cache::default();
             let h_intel_cells = {
                 let map = &*map;
@@ -2565,9 +2591,10 @@ impl Document {
             });
             let h_initial_flags = {
                 let playback = h_initial.clone();
-                let flags = Arc::clone(&icons.counters.flags);
-                dag.add(&[playback.id()], move || {
+                let h_icons = h_icons.clone();
+                dag.add(&[playback.id(), h_icons.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.initial_flags");
+                    let flags = Arc::clone(&h_icons.read()?.0.counters.flags);
                     let (playback_lock, flag_frame) = playback.read()?;
                     let keys = if let Some(crate::map_source::Current::Frame(frame)) = flag_frame {
                         counters::initial_flags::initial_small_flag_keys(frame).ok()
@@ -2603,7 +2630,7 @@ impl Document {
                     })?;
                     product_loader
                         .reads
-                        .operand_bytes(b"cached/movement", &map_cache.recorded_key().0);
+                        .operand_bytes(b"cached/movement", map_cache.recorded_key().bytes());
                     let movement_defines =
                         content_reader_map::movement::MovementDefines::read(defines)?;
                     Ok(std::sync::Mutex::new(Some(
@@ -2617,10 +2644,11 @@ impl Document {
             let h_movement = {
                 let regions = &*regions;
                 let h_movement_map = h_movement_map;
-                let icons = &icons;
+                let h_icons = h_icons.clone();
                 let h_counters = h_counters.clone();
-                dag.add(&[h_movement_map.id(), h_counters.id()], move || {
+                dag.add(&[h_movement_map.id(), h_counters.id(), h_icons.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.movement");
+                    let (icons, _) = h_icons.read()?;
                     let counters = h_counters.read()?;
                     let mut movement = h_movement_map
                         .read()?
@@ -2706,43 +2734,29 @@ impl Document {
                 })
             };
             let h_borders = {
-                let (map, regions) = (&*map, &*regions);
+                let (map, regions) = (&map, &regions);
                 let map_cache = &map_cache;
-                let heightmap = &assets.heightmap;
+                let h_bitmaps = h_bitmaps.clone();
                 let h_borders_in = h_borders_in.clone();
-                dag.add(&[h_borders_in.id()], move || {
+                dag.add(&[h_borders_in.id(), h_bitmaps.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.borders");
+                    let heightmap = &h_bitmaps.read()?.heightmap;
                     let started = Instant::now();
                     let (straits, border_meshes) =
                         map_cache.borders(map_defines.border_width, || {
-                            let heights = HeightField {
-                                width: heightmap.width,
-                                height: heightmap.height,
-                                values: &heightmap.indices,
-                            };
                             let (_, (states, _), adjacencies) = h_borders_in.read()?;
-                            let topology =
-                                Topology::new(map, states.definitions(), regions, &adjacencies)?;
-                            let straits = strait_quads(&adjacencies, map, &|province| {
-                                !topology.is_water(province)
-                            })?;
-                            let border_meshes = borders::build(
-                                &ProvinceMap {
-                                    width: map.width,
-                                    height: map.height,
-                                    ids: &map.province_ids,
-                                },
-                                &|a, b| topology.trace_class(a, b),
-                                &|province| topology.is_water(province),
-                                &heights,
-                                map_defines.border_width,
-                            )?;
-                            Ok((straits, border_meshes))
+                            trace_borders(map, regions, heightmap, states.definitions(), &adjacencies, map_defines.border_width)
                         })?;
                     let border_width = map_defines.border_width;
-                    let border_meshes = if map_cache.dir().is_some() {
+                    let border_meshes = if map_cache.saves() {
+                        let (_, (states, _), adjacencies) = h_borders_in.read()?;
+                        let (definitions, adjacencies) = (states.definitions().clone(), adjacencies.clone());
+                        let (map, regions, heightmap) = (Arc::clone(map), Arc::clone(regions), Arc::clone(heightmap));
                         let reload_cache = map_cache.clone();
-                        border_meshes.with_reload(move || reload_cache.borders_from_disk(border_width))
+                        border_meshes.with_reload(move || {
+                            let traced = |_| trace_borders(&map, &regions, &heightmap, &definitions, &adjacencies, border_width).map(|(_, meshes)| meshes);
+                            reload_cache.borders_from_disk(border_width).or_else(traced)
+                        })
                     } else {
                         border_meshes
                     };
@@ -2762,11 +2776,12 @@ impl Document {
             };
             let h_rivers = {
                 let (defines, art_defines) = (&defines, &art_defines);
-                let heightmap = &assets.heightmap;
-                let rivers = &rivers;
+                let h_bitmaps = h_bitmaps.clone();
                 let rivers_path = format!("map/{}", default_map.rivers);
-                dag.add(&[], move || -> io::Result<_> {
+                dag.add(&[h_bitmaps.id()], move || -> io::Result<_> {
                     let _stage = viewer_runtime::load_record::stage("wave2.rivers");
+                    let bitmaps = h_bitmaps.read()?;
+                    let (heightmap, rivers) = (&bitmaps.heightmap, &bitmaps.rivers);
                     let heights = HeightField {
                         width: heightmap.width,
                         height: heightmap.height,
@@ -2820,10 +2835,11 @@ impl Document {
                 })
             };
             let h_frame = {
-                let heightmap = &assets.heightmap;
+                let h_bitmaps = h_bitmaps.clone();
                 let product_loader = &product_loader;
-                dag.add(&[], move || {
+                dag.add(&[h_bitmaps.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave1.frame");
+                    let heightmap = &h_bitmaps.read()?.heightmap;
                     let trigger_loader = map_content::loader::TriggerLoader::new(layers, Some(product_loader));
                     let dlcs = trigger_loader.dlcs()?;
                     let tag_aliases = Arc::new(trigger_loader.tag_aliases()?);
@@ -2873,9 +2889,10 @@ impl Document {
             let h_snow = {
                 let map = Arc::clone(&map);
                 let map_cache = &map_cache;
-                let perm_snow = &perm_snow;
-                dag.add(&[], move || {
+                let h_bitmaps = h_bitmaps.clone();
+                dag.add(&[h_bitmaps.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.snow");
+                    let perm_snow = &h_bitmaps.read()?.perm_snow;
                     let cells = map_cache
                         .snow_cells(|| map_snow::SnowCells::new(&map, perm_snow))?;
                     Ok(map_products::display::PreparedSnowCells::prepare(
@@ -2897,33 +2914,62 @@ impl Document {
             });
             content_reader_layers::stop::check()?;
             let products_stage = viewer_runtime::load_record::stage("products");
-            let prebuilt_scene_slot = Arc::new(std::sync::Mutex::new(None));
+            let mut prebuilt_scene = None;
+            let h_scene_textures = {
+                let h_bitmaps = h_bitmaps.clone();
+                let default_map = &default_map;
+                dag.add(&[h_bitmaps.id()], move || {
+                    let bitmaps = h_bitmaps.read()?;
+                    let reader = viewer_world::scene_content::TerrainReader::new(layers, default_map, bitmaps, texture_quality, decode)?;
+                    let scene_textures = viewer_world::scene::TextureCache::new(reader);
+                    if let Some(tx) = textures_tx {
+                        let _ = tx.send((Arc::clone(&bitmaps.heightmap), scene_textures.clone()));
+                    }
+                    Ok(scene_textures)
+                })
+            };
+            {
+                let (h_icons, h_scene_textures) = (h_icons.clone(), h_scene_textures.clone());
+                dag.add(&[h_icons.id(), h_scene_textures.id()], move || {
+                    let (icons, images) = h_icons.read()?;
+                    h_scene_textures.read()?.give_icons(std::mem::take(&mut *lock(images)));
+                    if let Some(tx) = icons_tx {
+                        let _ = tx.send(viewer_world::scene::IconParts {
+                            effects: icons.counters.gui.effects().into_iter().chain(icons.combat.gui.effects()).collect(),
+                            lazy: Arc::clone(&icons.lazy),
+                            warm_pages: icons.fonts.map.texture_indices().collect(),
+                        });
+                    }
+                    Ok(())
+                });
+            }
             if let (
                 Some(prebuild),
+                Some(textures),
+                Some(assets),
+                Some(icons),
                 Some(borders),
                 Some(river_assets),
                 Some(river_mesh),
                 Some(orders),
                 Some(frame),
             ) = (
-                prebuild_gpu.as_ref(),
+                prebuild_gpu,
+                textures_rx,
+                assets_rx,
+                icons_rx,
                 borders_rx,
                 river_assets_rx,
                 river_mesh_rx,
                 orders_rx,
                 frame_assets_rx,
             ) {
-                let prebuild = prebuild.clone();
-                let pre_map = Arc::clone(&map);
-                let pre_regions = Arc::clone(&regions);
-                let pre_political = political_gpu.clone();
+                let (pre_map, pre_regions, pre_political) = (Arc::clone(&map), Arc::clone(&regions), political_gpu.clone());
                 let field = map_defines.gradient_field;
                 let channels = viewer_world::scene::PrebuildChannels {
-                    assets: Arc::clone(&assets),
-                    scene_textures: scene_textures.clone(),
-                    effects: icons.counters.gui.effects().into_iter().chain(icons.combat.gui.effects()).collect(),
-                    lazy: Arc::clone(&icons.lazy),
-                    warm_pages: icons.fonts.map.texture_indices().collect(),
+                    textures,
+                    assets,
+                    icons,
                     borders,
                     river_assets,
                     river_mesh,
@@ -2932,10 +2978,14 @@ impl Document {
                     rail_assets: prebuild.graphics.rails().then(|| rail_assets.clone()),
                     weather_effects: prebuild.graphics.weather.then(|| weather_effects.clone()),
                     trains: prebuild.graphics.supply_trains().then(|| trains.clone()),
+                    trains_first,
                 };
-                if let Ok(handle) = std::thread::Builder::new()
+                let (hand_over, prebuilt) = std::sync::mpsc::sync_channel(1);
+                let work = late.work();
+                if let Ok(thread) = std::thread::Builder::new()
                     .name("map scene prebuild".into())
-                    .spawn(move || {
+                    .spawn(content_reader_layers::content::carry_generation(move || {
+                        let _entered = work.enter();
                         engine_executable::executable_tables::scope(tables, || {
                             viewer_world::scene::PrebuiltScene::build(
                                 prebuild.device,
@@ -2947,25 +2997,35 @@ impl Document {
                                 &pre_regions,
                                 &field,
                                 &pre_political,
-                            )
+                                &work,
+                                |scene| {
+                                    let _ = hand_over.send(scene);
+                                },
+                            );
                         })
-                    })
+                    }))
                 {
-                    *prebuilt_scene_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                    late.work().scene_by(thread);
+                    prebuilt_scene = Some(prebuilt);
                 }
             }
             dag.run()?;
             drop(products_stage);
+            let (icons, _) = h_icons.take()?;
+            let (assets, masks, mut joined_warnings) = h_assets.take()?;
+            drop((h_bitmaps.take()?, h_shaders.take()?));
+            let scene_textures = h_scene_textures.take()?;
             let mut raid_assets = h_raids.take()?;
             let (audio, audio_notes) = h_audio.take()?;
             content.layers.release_parsers(&[
+                "GUI definitions before inheritance",
                 "source bytes",
                 "resolved bytes",
                 "binary asset grammar",
                 "native texture decoding",
                 "palette bitmap decoding",
             ]);
-            drop((rivers, perm_snow));
+            drop(masks);
             let crate::map_icons::LoadedCoreIcons {
                 combat: mut combat_assets,
                 images: _,
@@ -3077,7 +3137,7 @@ impl Document {
                 let d_layers = content.layers.clone();
                 let d_defines = Arc::clone(&defines);
                 let d_art = Arc::clone(&art_defines);
-                deferred_load(tables, "deferred.bridges", move || {
+                deferred_read(tables, "deferred.bridges", move || {
                     d_layers.artwork("railway bridges", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();
@@ -3091,7 +3151,7 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_regions = Arc::clone(&regions);
-                deferred_load(tables, "deferred.aircraft", move || {
+                deferred_read(tables, "deferred.aircraft", move || {
                     d_layers.artwork("aircraft", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();
@@ -3138,7 +3198,7 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_loader = product_loader.clone();
-                deferred_load(tables, "deferred.mapbuildings", move || {
+                deferred_read(tables, "deferred.mapbuildings", move || {
                     d_layers.artwork("map buildings", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();
@@ -3160,7 +3220,7 @@ impl Document {
                 let d_assets = Arc::clone(&assets);
                 let d_rivers_path = rivers_path.clone();
                 let d_trees_path = trees_path;
-                deferred_load(tables, "deferred.trees", move || {
+                deferred_read(tables, "deferred.trees", move || {
                     let d_trees = content_reader_map::terrain_images::read_indexed_image(
                         &d_layers,
                         &d_trees_path,
@@ -3200,7 +3260,7 @@ impl Document {
                 let d_map = Arc::clone(&map);
                 let d_assets = Arc::clone(&assets);
                 let d_rivers_path = rivers_path.clone();
-                deferred_load(tables, "deferred.sprawl", move || {
+                deferred_read(tables, "deferred.sprawl", move || {
                     let (cities, city_styles) = content_reader_map::cities::read(&d_layers)?;
                     let d_rivers = content_reader_map::terrain_images::read_indexed_image(
                         &d_layers,
@@ -3229,7 +3289,7 @@ impl Document {
                 let d_assets = Arc::clone(&assets);
                 let d_rivers_path = rivers_path;
                 let d_building_types = Arc::clone(&building_types);
-                deferred_load(tables, "deferred.railgeom", move || {
+                deferred_read(tables, "deferred.railgeom", move || {
                     let buildings_read = content_reader_map::positions::read_buildings(&d_layers)?;
                     let d_rivers = content_reader_map::terrain_images::read_indexed_image(
                         &d_layers,
@@ -3738,11 +3798,6 @@ impl Document {
                 let _s = viewer_runtime::load_record::stage("rest.seal");
                 products.seal_bindings()?;
             }
-            {
-                let _s = viewer_runtime::load_record::stage("rest.admit");
-                let _validation = crate::perf_log::StartupSpan::new("generation_validation");
-                content.layers.admit_generation()?;
-            }
             let loading = content.layers.loading();
             if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {
                 let counts = serde_json::json!({
@@ -3750,6 +3805,11 @@ impl Document {
                     "graph": content.layers.content_counts(),
                 });
                 std::fs::write(path, serde_json::to_vec(&counts).map_err(io::Error::other)?)?;
+            }
+            {
+                let _s = viewer_runtime::load_record::stage("rest.admit");
+                let _validation = crate::perf_log::StartupSpan::new("generation_validation");
+                content.layers.end_load()?;
             }
             let content = Content {
                 scene: SceneContent {
@@ -3775,10 +3835,8 @@ impl Document {
                 },
                 loading,
                 first_frame_reported: std::sync::atomic::AtomicBool::new(false),
-                prebuilt_scene: std::sync::Mutex::new(
-                    lock(&prebuilt_scene_slot)
-                        .take(),
-                ),
+                prebuilt_scene: std::sync::Mutex::new(prebuilt_scene),
+                late,
                 resource_icons,
                 adjacency_icons,
                 trade_routes,
@@ -4054,7 +4112,7 @@ impl OverlayAir {
 }
 
 impl OverlayTables {
-    pub fn warm_counter_flags(&self, assets: &counters::CounterAssets) {
+    pub(crate) fn warm_counter_flags(&self, assets: &counters::CounterAssets) {
         self.counters.warm_flags(assets);
     }
 
@@ -4096,7 +4154,7 @@ impl OverlayTables {
         &self.vision
     }
 
-    pub fn set_labels(&mut self, labels: &Arc<map_display_data::landscape::Labels>, ours: u32) -> bool {
+    pub(crate) fn set_labels(&mut self, labels: &Arc<map_display_data::landscape::Labels>, ours: u32) -> bool {
         if Arc::ptr_eq(&self.labels, labels) || ours != self.built_for.2 {
             return false;
         }
@@ -4104,7 +4162,7 @@ impl OverlayTables {
         true
     }
 
-    pub fn set_intel(&mut self, intel: &Arc<intel_icons::IntelIcons>) -> bool {
+    pub(crate) fn set_intel(&mut self, intel: &Arc<intel_icons::IntelIcons>) -> bool {
         if matches!(&self.intel, IntelPart::Made(held) if Arc::ptr_eq(held, intel)) || intel.built_for.is_some_and(|(_, _, ours)| ours != self.built_for.2) {
             return false;
         }
@@ -4179,7 +4237,7 @@ impl<'a> Hour<'a> {
         self.air_ranges_from(self.frame, viewer, selected)
     }
 
-    pub fn air_ranges_from(
+    pub(crate) fn air_ranges_from(
         &self,
         frame: &DecodedFrame,
         viewer: u32,
@@ -4266,7 +4324,7 @@ impl<'a> Hour<'a> {
         self.product_hour.labels(ours)
     }
 
-    pub fn rail_product(&self) -> io::Result<Arc<map_products::landscape::RailProduct>> {
+    pub(crate) fn rail_product(&self) -> io::Result<Arc<map_products::landscape::RailProduct>> {
         self.product_hour
             .rails(self.rail_geometry.try_load()?, self.bridges.try_load()?)
     }
@@ -4404,7 +4462,7 @@ impl<'a> Hour<'a> {
         )
     }
 
-    pub fn orders_and_convoys(
+    pub(crate) fn orders_and_convoys(
         &self,
         perspective: &perspective::Choice,
         show_allied: bool,
@@ -4415,7 +4473,7 @@ impl<'a> Hour<'a> {
         self.orders_and_convoys_with(perspective, show_allied, false, false)
     }
 
-    pub fn orders_and_convoys_with(
+    pub(crate) fn orders_and_convoys_with(
         &self,
         perspective: &perspective::Choice,
         show_allied: bool,
@@ -4493,7 +4551,7 @@ impl<'a> Hour<'a> {
         self.air_orders_from(self.frame, viewer, selected, selected_wings)
     }
 
-    pub fn air_orders_from(
+    pub(crate) fn air_orders_from(
         &self,
         frame: &DecodedFrame,
         viewer: u32,
@@ -4662,7 +4720,7 @@ impl<'a> Hour<'a> {
         )
     }
 
-    pub fn prepare_unit_models(
+    pub(crate) fn prepare_unit_models(
         &self,
         perspective: &perspective::Choice,
     ) -> io::Result<viewer_unit_models::unit_models::PreparedModels> {
@@ -4672,7 +4730,7 @@ impl<'a> Hour<'a> {
         })
     }
 
-    pub fn prepare_unit_models_without_land(
+    pub(crate) fn prepare_unit_models_without_land(
         &self,
         perspective: &perspective::Choice,
         naval: bool,
@@ -4985,7 +5043,7 @@ impl<'a> Hour<'a> {
         }
     }
 
-    pub fn hour_tables(
+    pub(crate) fn hour_tables(
         &self,
         perspective: &perspective::Choice,
         engaged: Option<&crate::engaged_index::EngagedIndex>,
@@ -4999,7 +5057,7 @@ impl<'a> Hour<'a> {
         raids::icons(&self.icons.raids, self.frame, ours, &paths)
     }
 
-    pub fn hour_tables_with_raids(
+    pub(crate) fn hour_tables_with_raids(
         &self,
         perspective: &perspective::Choice,
         raids: Arc<raids::RaidIcons>,
@@ -5011,7 +5069,7 @@ impl<'a> Hour<'a> {
         self.hour_tables_layered(perspective, raids, engaged, left_out, false, spans, radar)
     }
 
-    pub fn hour_tables_layered(
+    pub(crate) fn hour_tables_layered(
         &self,
         perspective: &perspective::Choice,
         raids: Arc<raids::RaidIcons>,

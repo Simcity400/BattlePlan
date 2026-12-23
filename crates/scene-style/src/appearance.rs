@@ -36,7 +36,7 @@ pub struct Appearance {
 impl Appearance {
     pub const REFERENCE: Self = Self::of(&BUILT_IN_THEMES[0].style, ChartMotion::Smooth);
     pub const GLASS: RangeInclusive<f32> = RangeInclusive::new(GLASS_SETTING.min, GLASS_SETTING.max);
-    pub const CHROME_GLASS: RangeInclusive<f32> = RangeInclusive::new(CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max);
+    pub(crate) const CHROME_GLASS: RangeInclusive<f32> = RangeInclusive::new(CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max);
     pub const OPACITY: RangeInclusive<u8> = 50..=100;
     pub const SATURATION: RangeInclusive<f32> = 0.5..=2.0;
 

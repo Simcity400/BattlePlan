@@ -167,7 +167,19 @@ impl MapView {
         Ok(())
     }
 
-    pub fn end_parked(&mut self) {
+    pub fn take_engaged(&mut self, shows: impl Fn(&app_state::map::Showing) -> bool, read: impl FnOnce() -> Option<Arc<embed::on_reader::OnReader>>) {
+        let parked = self.parked.as_mut().map(|parked| (&parked.given, &mut parked.held));
+        let mut maps = self.given.as_ref().zip(self.held.as_mut()).into_iter().chain(parked).filter(|(given, _)| shows(&given.showing)).peekable();
+        if maps.peek().is_some()
+            && let Some(on) = read()
+        {
+            for (_, held) in maps {
+                held.map.take_engaged(Arc::clone(&on));
+            }
+        }
+    }
+
+    fn end_parked(&mut self) {
         if let Some(parked) = self.parked.take() {
             self.destroyed += 1;
             self.teardowns.push(parked.held.map.into_teardown());
@@ -250,6 +262,10 @@ impl MapView {
 
     pub fn mode_shown(&self) -> Option<String> {
         self.held.as_ref()?.map.mode_shown()
+    }
+
+    pub fn land_battles(&self) -> Option<(usize, bool)> {
+        self.held.as_ref()?.map.land_battles().map(|battles| (battles.count, battles.indexed))
     }
 
     pub fn has_province(&self, id: u32) -> bool {
@@ -348,12 +364,13 @@ impl MapView {
     }
 
     pub fn lose_device(&mut self) -> Option<Token> {
-        if self.parked.take().is_some() {
-            self.destroyed += 1;
-        }
-        let token = self.held.as_ref().map(|held| held.token);
-        self.drop_held();
-        token
+        self.end_parked();
+        self.refused = None;
+        self.layers_refused = None;
+        let held = self.held.take()?;
+        self.destroyed += 1;
+        self.teardowns.push(held.map.into_teardown());
+        Some(held.token)
     }
 
     pub fn showing(&self) -> Option<Showing> {
@@ -400,6 +417,10 @@ impl MapView {
 
     pub fn holds_focus(&self) -> bool {
         self.held.as_ref().is_some_and(|held| held.map.holds_focus())
+    }
+
+    pub fn typing(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.typing())
     }
 
     pub fn holds_playback_keys(&self) -> bool {

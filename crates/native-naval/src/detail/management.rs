@@ -62,21 +62,21 @@ pub const PORTS: &str = "ports";
 
 pub const NONE: &str = "None";
 pub const ANY_CLASS: &str = "Any class";
-pub const REPAIR_POLICY: &str = "NAVY_REPAIR_POLICY_";
-pub const DOCKYARD_POLICY: &str = "NAVY_DOCKYARD_REPAIR_POLICY_";
+pub(crate) const REPAIR_POLICY: &str = "NAVY_REPAIR_POLICY_";
+pub(crate) const DOCKYARD_POLICY: &str = "NAVY_DOCKYARD_REPAIR_POLICY_";
 const GRADED: std::ops::RangeInclusive<i64> = 1..=3;
 
-pub const NO_BUDGET: &str = "Naval repairs were not recorded for this country at this hour";
+pub(crate) const NO_BUDGET: &str = "Naval repairs were not recorded for this country at this hour";
 pub const NO_SETTINGS: &str = "This task force's orders were not recorded at this hour";
-pub const NO_FLEET_SETTING: &str = "Repairs were not recorded for this fleet at this hour";
-pub const NO_LINE: &str = "This refit line's daily output was not recorded";
+pub(crate) const NO_FLEET_SETTING: &str = "Repairs were not recorded for this fleet at this hour";
+pub(crate) const NO_LINE: &str = "This refit line's daily output was not recorded";
 pub const NO_NAME: &str = "The name is not recorded";
 pub const NOT_TEXT: &str = "The recorded name is not text";
 pub const NO_TOKEN: &str = "This name was not recorded";
 pub const NO_DESIGN: &str = "The design is not recorded";
 const NO_MISSION: &str = "The mission is not one the game names";
 const NO_WORDS: &str = "The game's text has no words for this setting";
-pub const NOT_A_SHIP: &str = "This ship is not recorded at this hour";
+pub(crate) const NOT_A_SHIP: &str = "This ship is not recorded at this hour";
 pub const NO_MAXIMUM: &str = "Maximum ship strength not recorded";
 const UNPLACED: &str = "Some fleets, task forces or ports are left out because their country is not known at this hour";
 const OUT_OF_RANGE: &str = "The recorded amount is out of range";
@@ -241,7 +241,7 @@ struct Columns {
     line: [usize; 4],
 }
 
-pub struct Management {
+pub(crate) struct Management {
     shown: Shown<Id>,
     names: Arc<Names>,
     definitions: Arc<Definitions>,

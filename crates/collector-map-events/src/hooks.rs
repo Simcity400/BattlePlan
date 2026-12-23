@@ -446,7 +446,7 @@ unsafe extern "system-unwind" fn resistance_activity(
     result
 }
 
-pub fn building_shows(client: u8, text: u8, reason: u32, before: i64, after: i64) -> bool {
+pub(crate) fn building_shows(client: u8, text: u8, reason: u32, before: i64, after: i64) -> bool {
     client != 0 && text != 0 && reason != 0 && after < before
 }
 

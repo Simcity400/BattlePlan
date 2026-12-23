@@ -11,19 +11,18 @@ use crate::icons::Icon;
 use crate::menu::build::{Height, Steps};
 use crate::menu::{Menu, build};
 
-pub const ANTI_ALIASING: &str = "Anti-Aliasing";
-pub const TEXTURE_QUALITY: &str = "Texture Quality";
-pub const SOUND: &str = "Sound";
+pub(crate) const ANTI_ALIASING: &str = "Anti-Aliasing";
+pub(crate) const TEXTURE_QUALITY: &str = "Texture Quality";
 pub const NOT_SAVED: &str = "Not Saved";
-pub const GAME_SETTINGS: &str = "Game Settings";
-pub const REVERT_TITLE: &str = "Revert To Your Game Settings?";
-pub const REVERT: &str = "Revert";
+pub(crate) const GAME_SETTINGS: &str = "Game Settings";
+pub(crate) const REVERT_TITLE: &str = "Revert To Your Game Settings?";
+pub(crate) const REVERT: &str = "Revert";
 pub const CANCEL: &str = "Cancel";
-pub const GAME_UNREAD: &str = "Couldn’t read your game’s graphics settings.";
-pub const FOLLOWING_GAME: &str = "Following The Game";
+pub(crate) const GAME_UNREAD: &str = "Couldn’t read your game’s graphics settings.";
+pub(crate) const FOLLOWING_GAME: &str = "Following The Game";
 pub use crate::map_gear::FOG_OF_WAR;
 
-pub const QUALITY: &[(Switch, &str)] = &[
+pub(crate) const QUALITY: &[(Switch, &str)] = &[
     (Switch::FullResolution, "Full Map Resolution"),
     (Switch::HighGfxShaders, "High-Quality Shaders"),
     (Switch::WaterReflections, "Water Reflections"),
@@ -113,7 +112,7 @@ pub const GROUPS: &[(&str, &[Item])] = &[
     ]),
 ];
 
-pub const AIR_MISSIONS_TITLE: &str = "Aircraft Missions";
+pub(crate) const AIR_MISSIONS_TITLE: &str = "Aircraft Missions";
 pub const AIR_MISSIONS: &[(Switch, &str)] = &[
     (Switch::AirPatrols, "Patrol Flights"),
     (Switch::AirReconnaissance, "Reconnaissance Flights"),
@@ -125,7 +124,7 @@ pub const AIR_MISSIONS: &[(Switch, &str)] = &[
     (Switch::AirMissiles, "Missiles"),
 ];
 
-pub const SOUNDS: &[(Sound, &str)] = &[
+pub(crate) const SOUNDS: &[(Sound, &str)] = &[
     (Sound::Master, "Master Volume"),
     (Sound::Ambient, "Ambient Volume"),
     (Sound::Units, "Unit Volume"),
@@ -141,7 +140,7 @@ pub fn parts() -> impl Iterator<Item = (&'static str, &'static [(Switch, &'stati
     GROUPS.iter().flat_map(|(_, items)| items.iter()).filter(|item| !item.parts.is_empty()).map(|item| (item.label, item.parts)).chain(std::iter::once((AIR_MISSIONS_TITLE, AIR_MISSIONS)))
 }
 
-pub fn switch_label(switch: Switch) -> &'static str {
+pub(crate) fn switch_label(switch: Switch) -> &'static str {
     let groups = GROUPS.iter().flat_map(|(_, items)| items.iter()).flat_map(|item| std::iter::once((item.switch, item.label)).chain(item.parts.iter().copied()));
     QUALITY.iter().copied().chain(groups).chain(AIR_MISSIONS.iter().copied()).find(|(held, _)| *held == switch).map_or("", |(_, label)| label)
 }
@@ -180,7 +179,7 @@ pub fn failure_text(write: &MapWrite) -> Option<String> {
     Some(text)
 }
 
-pub fn samples_label(samples: u32) -> String {
+pub(crate) fn samples_label(samples: u32) -> String {
     if samples <= 1 { "Off".to_owned() } else { format!("{samples}× MSAA") }
 }
 
@@ -218,7 +217,7 @@ pub fn retry() -> AppEvent {
     AppEvent::SettingsWrite(SaveEvent::Retry)
 }
 
-pub fn switch_value(global: &Global, switch: Switch) -> Option<bool> {
+pub(crate) fn switch_value(global: &Global, switch: Switch) -> Option<bool> {
     global.shown(switch)
 }
 
@@ -231,7 +230,7 @@ fn availability(global: &Global, switch: Switch, held: Option<&str>) -> Option<S
     held.map(str::to_owned).or_else(|| global.shown(switch).is_none().then(|| GAME_UNREAD.to_owned()))
 }
 
-pub fn switch_control(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, held: Option<&str>, acts: &mut Vec<Act>) -> egui::Response {
+pub(crate) fn switch_control(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, held: Option<&str>, acts: &mut Vec<Act>) -> egui::Response {
     switch_control_as(m, global, switch, label, egui::Id::new(("map switch", switch)), held, acts)
 }
 
@@ -247,13 +246,13 @@ fn switch_control_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &
     flip.response
 }
 
-pub fn samples_options(global: &Global, supported: Option<&[u32]>) -> Vec<(Option<u8>, String)> {
+pub(crate) fn samples_options(global: &Global, supported: Option<&[u32]>) -> Vec<(Option<u8>, String)> {
     let mut options = vec![(None, format!("Default ({})", samples_label(global.parent.graphics.samples)))];
     options.extend(app_state::map_settings::SAMPLE_COUNTS.iter().filter(|count| supported.is_none_or(|supported| supported.contains(&u32::from(**count)))).map(|count| (Some(*count), samples_label(u32::from(*count)))));
     options
 }
 
-pub fn texture_options(global: &Global) -> Vec<(Option<Texture>, String)> {
+pub(crate) fn texture_options(global: &Global) -> Vec<(Option<Texture>, String)> {
     let shown = crate::map_settings::texture(global.parent.graphics.texture_quality);
     let parent = TEXTURES.iter().find(|(texture, _)| *texture == shown).map_or("", |(_, name)| name);
     let mut options = vec![(None, format!("Default ({parent})"))];
@@ -261,11 +260,11 @@ pub fn texture_options(global: &Global) -> Vec<(Option<Texture>, String)> {
     options
 }
 
-pub fn volume_text(value: f64) -> String {
+pub(crate) fn volume_text(value: f64) -> String {
     crate::settings_page::percent_readout(value / f64::from(app_state::map_settings::LOUDEST) * chrome_controls::access::PERCENT)
 }
 
-pub fn volume_control(m: &mut Menu<'_>, global: &Global, sound: Sound, label: &str, acts: &mut Vec<Act>) {
+pub(crate) fn volume_control(m: &mut Menu<'_>, global: &Global, sound: Sound, label: &str, acts: &mut Vec<Act>) {
     let value = global.own.volumes.get(&sound).copied().map_or_else(|| crate::map_settings::volume(&global.parent.audio, sound), f32::from);
     let id = egui::Id::new(("map volume", sound));
     let ctx = m.ctx();
@@ -286,35 +285,35 @@ pub fn volume_control(m: &mut Menu<'_>, global: &Global, sound: Sound, label: &s
     }
 }
 
-pub fn switch_row_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, id: egui::Id, acts: &mut Vec<Act>) -> egui::Response {
+pub(crate) fn switch_row_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, id: egui::Id, acts: &mut Vec<Act>) -> egui::Response {
     m.setting_row(&global.label(label, Choice::Switch(switch)), Height::Row, |m| switch_control_as(m, global, switch, label, id, None, acts))
 }
 
-pub const MAP_SETTINGS_NOT_SAVED: &str = "Map Settings Not Saved";
-pub const MODS_UNAVAILABLE: &str = "Mods Unavailable";
-pub const FOLDERS_UNSET: &str = "Folders Not Set";
-pub const GAME_SETTINGS_UNREADABLE: &str = "Game Settings Unreadable";
+pub(crate) const MAP_SETTINGS_NOT_SAVED: &str = "Map Settings Not Saved";
+pub(crate) const MODS_UNAVAILABLE: &str = "Mods Unavailable";
+pub(crate) const FOLDERS_UNSET: &str = "Folders Not Set";
+pub(crate) const GAME_SETTINGS_UNREADABLE: &str = "Game Settings Unreadable";
 
 pub fn failure(m: &mut Menu<'_>, id: egui::Id, shown: &kit_ui::Status<'_>, recover: Act, acts: &mut Vec<Act>) {
     let press = m.status(id, shown);
     acts.extend(kit_ui::status_act(press, shown, || Some(recover)));
 }
 
-pub fn unsaved_status<'a>(write: &'a MapWrite, reason: &'a str) -> kit_ui::Status<'a> {
+pub(crate) fn unsaved_status<'a>(write: &'a MapWrite, reason: &'a str) -> kit_ui::Status<'a> {
     kit_ui::Status::failed(MAP_SETTINGS_NOT_SAVED).action(crate::chrome::TRY_AGAIN).reason(reason).details(write.why.as_deref().unwrap_or_default())
 }
 
-pub fn unsaved_line(m: &mut Menu<'_>, write: &MapWrite, acts: &mut Vec<Act>) {
+pub(crate) fn unsaved_line(m: &mut Menu<'_>, write: &MapWrite, acts: &mut Vec<Act>) {
     if let Some(reason) = failure_text(write) {
         failure(m, egui::Id::new("map settings not saved"), &unsaved_status(write, &reason), Act::app(retry()), acts);
     }
 }
 
-pub fn mods_failed(m: &mut Menu<'_>, why: &str, acts: &mut Vec<Act>) {
+pub(crate) fn mods_failed(m: &mut Menu<'_>, why: &str, acts: &mut Vec<Act>) {
     failure(m, egui::Id::new("visual mods failed"), &chrome_controls::status::failure(MODS_UNAVAILABLE, crate::chrome::TRY_AGAIN, why), Act::RefreshVisualMods, acts);
 }
 
-pub fn folders_unset(m: &mut Menu<'_>, acts: &mut Vec<Act>) {
+pub(crate) fn folders_unset(m: &mut Menu<'_>, acts: &mut Vec<Act>) {
     let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, FOLDERS_UNSET).action(crate::chrome::OPEN_FOLDER_SETTINGS).reason(crate::map_mods::NO_FOLDERS);
     failure(m, egui::Id::new("visual mods folders unset"), &shown, Act::app(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::Folders))), acts);
 }

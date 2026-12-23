@@ -11,7 +11,7 @@ use crate::{Beside, CountryScope, OptionKind, OptionSpec, Options};
 pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) } };
 pub const TOP_CHOICES: &[u32] = &[5, 10, 15, 20];
 pub const SHOWN: OptionSpec = OptionSpec { kind: OptionKind::Count { min: 1, max: 1_500, default: Some(9) }, ..TOP };
-pub const SHOWN_CHOICES: &[u32] = &[5, 9, 15];
+pub(crate) const SHOWN_CHOICES: &[u32] = &[5, 9, 15];
 
 pub fn top_choices(spec: &OptionSpec) -> &'static [u32] {
     if *spec == SHOWN { SHOWN_CHOICES } else { TOP_CHOICES }
@@ -36,7 +36,7 @@ pub const SCOPE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[(SELECTED, "Selected Country"), (EVERY, "Every Country"), (CHOSEN, "Chosen Countries")], default: SELECTED },
 };
 
-pub const COUNTRY_ABSENT: &str = "Country Not Present";
+pub(crate) const COUNTRY_ABSENT: &str = "Country Not Present";
 
 pub const BANKED_DAYS_NOT_RECORDED: &str = "Banked days were not recorded";
 
@@ -60,7 +60,7 @@ pub fn shared_tag() -> crate::Blocked {
     Blocked::Choose(Ask::control(Action::ChooseCountry))
 }
 
-pub const LEVEL_GONE: &str = "Level Not Found";
+pub(crate) const LEVEL_GONE: &str = "Level Not Found";
 
 pub fn leave(label: &str) -> widget_data::body::Action {
     widget_data::body::Action::Back(std::sync::Arc::from(if label.is_empty() { "Back".to_owned() } else { format!("Leave {label}") }))

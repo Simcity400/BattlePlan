@@ -51,7 +51,7 @@ pub fn word(cell: &Cell) -> Vec<u8> {
     buf
 }
 
-pub fn word_into(cell: &Cell, out: &mut Vec<u8>) {
+pub(crate) fn word_into(cell: &Cell, out: &mut Vec<u8>) {
     out.clear();
     out.push(WORD);
     let mut w = Writer { bytes: std::mem::take(out) };
@@ -59,7 +59,7 @@ pub fn word_into(cell: &Cell, out: &mut Vec<u8>) {
     *out = w.bytes;
 }
 
-pub fn split_into<'a>(cell: &Cell, out: &'a mut Vec<u8>) -> Option<(i64, &'a [u8])> {
+pub(crate) fn split_into<'a>(cell: &Cell, out: &'a mut Vec<u8>) -> Option<(i64, &'a [u8])> {
     match cell {
         Cell::Value(Value::Zero) => Some((0, &KNOWN_STATUS[..])),
         Cell::Value(Value::Known(n)) => integer(n.get()).map(|n| (n, &KNOWN_STATUS[..])),
@@ -113,7 +113,7 @@ pub fn population(population: &Population) -> Vec<u8> {
     w.bytes
 }
 
-pub fn population_of(bytes: &[u8]) -> Result<Population, CodecError> {
+pub(crate) fn population_of(bytes: &[u8]) -> Result<Population, CodecError> {
     let mut r = Reader::new(bytes);
     let why = |r: &mut Reader<'_>| r.str().and_then(|text| Reason::new(text).map_err(|_| CodecError::BadNumber));
     let refused = r.opt(why)?;

@@ -33,48 +33,48 @@ use dataset::source::u32_of;
 
 pub mod code {
     pub const WAR_DECLARED: u8 = 0;
-    pub const WAR_JOINED: u8 = 1;
-    pub const CIVIL_WAR_TRANSFERRED: u8 = 2;
+    pub(crate) const WAR_JOINED: u8 = 1;
+    pub(crate) const CIVIL_WAR_TRANSFERRED: u8 = 2;
     pub const ANNEXED: u8 = 3;
-    pub const WAR_ENDED: u8 = 4;
+    pub(crate) const WAR_ENDED: u8 = 4;
     pub const RELEASED: u8 = 5;
     pub const STATE_TRANSFERRED: u8 = 6;
     pub const PEACE_CONFERENCE: u8 = 7;
-    pub const SCRIPT_EVENT: u8 = 8;
-    pub const NEWS_EVENT: u8 = 9;
-    pub const EVENT_OPTION: u8 = 10;
-    pub const DECISION_SELECTED: u8 = 11;
-    pub const DECISION_REMOVED: u8 = 12;
-    pub const DECISION_CANCELLED: u8 = 13;
-    pub const DECISION_TIMED_OUT: u8 = 14;
-    pub const MISSION_ACTIVATED: u8 = 15;
-    pub const DECISION_COMPLETED: u8 = 16;
+    pub(crate) const SCRIPT_EVENT: u8 = 8;
+    pub(crate) const NEWS_EVENT: u8 = 9;
+    pub(crate) const EVENT_OPTION: u8 = 10;
+    pub(crate) const DECISION_SELECTED: u8 = 11;
+    pub(crate) const DECISION_REMOVED: u8 = 12;
+    pub(crate) const DECISION_CANCELLED: u8 = 13;
+    pub(crate) const DECISION_TIMED_OUT: u8 = 14;
+    pub(crate) const MISSION_ACTIVATED: u8 = 15;
+    pub(crate) const DECISION_COMPLETED: u8 = 16;
 }
 
-pub const WARS_PEACE: &str = "Wars & peace";
+pub(crate) const WARS_PEACE: &str = "Wars & peace";
 pub const DIPLOMACY: &str = "Diplomacy";
 pub const POLITICS: &str = "Politics";
-pub const MILESTONES: &str = "Milestones";
+pub(crate) const MILESTONES: &str = "Milestones";
 
 pub const WAR_STARTED: &str = "War started";
 pub const CAPITULATED: &str = "Capitulated";
 pub const PEACE: &str = "Peace";
-pub const FACTION_JOINED: &str = "Joined faction";
-pub const FACTION_LEFT: &str = "Left faction";
+pub(crate) const FACTION_JOINED: &str = "Joined faction";
+pub(crate) const FACTION_LEFT: &str = "Left faction";
 pub const BECAME_SUBJECT: &str = "Became subject";
-pub const PROJECT_FINISHED: &str = "Project finished";
+pub(crate) const PROJECT_FINISHED: &str = "Project finished";
 pub const NUCLEAR_STRIKE: &str = "Nuclear strike";
-pub const AIR_ACE_EVENT: &str = "Air ace event";
-pub const ACE_UNTOLD: &str = "Whether this country event is an air ace event is not known";
+pub(crate) const AIR_ACE_EVENT: &str = "Air ace event";
+pub(crate) const ACE_UNTOLD: &str = "Whether this country event is an air ace event is not known";
 
-pub const NO_ITEM: &str = "This kind of event names no item";
+pub(crate) const NO_ITEM: &str = "This kind of event names no item";
 pub const NO_ROLE: &str = "No country in this role";
-pub const NOT_AN_EFFECT: &str = "Not applicable to an event's detail";
+pub(crate) const NOT_AN_EFFECT: &str = "Not applicable to an event's detail";
 pub const NOT_A_FIGURE: &str = "This detail is not a figure";
 pub const NO_STATE: &str = "The struck province has no state, so no owner";
-pub const NO_PRESENTATION: &str = "The window's content was not recorded";
-pub const DATED_FROM_READ: &str = "Dated at the read that saw it; the recording dates its start separately";
-pub const GUARANTEE_TAGS_DIFFERED: &str = "Dated at the read that saw it because both countries did not hold the same tags at the recorded start";
+pub(crate) const NO_PRESENTATION: &str = "The window's content was not recorded";
+pub(crate) const DATED_FROM_READ: &str = "Dated at the read that saw it; the recording dates its start separately";
+pub(crate) const GUARANTEE_TAGS_DIFFERED: &str = "Dated at the read that saw it because both countries did not hold the same tags at the recorded start";
 
 const FACTION_NO_ROW: &str = "This faction's name was not recorded at this hour, so it is shown by number";
 const NO_LINK: &str = "This country was not recorded at this hour";
@@ -221,7 +221,7 @@ pub mod column {
 mod source_order {
     pub const FEED: u8 = 0;
     pub const STRIKE: u8 = 1;
-    pub const WAR_START: u8 = 2;
+    pub(crate) const WAR_START: u8 = 2;
     pub const CAPITULATION: u8 = 3;
     pub const PEACE: u8 = 4;
     pub const FACTION: u8 = 5;
@@ -356,7 +356,7 @@ fn words(text: &str) -> TextValue {
     Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(NO_TOKEN)), TextValue::Known)
 }
 
-fn partial(text: &str, why: &str) -> TextValue {
+pub(crate) fn partial(text: &str, why: &str) -> TextValue {
     match Text::new(text) {
         Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
         Err(_) => TextValue::NotRecorded(reason(why)),
@@ -380,11 +380,11 @@ fn unrecorded(why: &str) -> Cell {
 }
 
 mod words {
-    pub const NO_ITEM: u8 = 1;
+    pub(crate) const NO_ITEM: u8 = 1;
     pub const EVENT: u8 = 2;
     pub const DECISION: u8 = 3;
     pub const WINDOW: u8 = 4;
-    pub const WEAPON: u8 = 5;
+    pub(crate) const WEAPON: u8 = 5;
     pub const FACTION: u8 = 6;
     pub const PROJECT: u8 = 7;
     pub const STATE: u8 = 8;
@@ -1132,11 +1132,8 @@ impl DerivedFields {
 
 pub struct Feed {
     out: LogOut,
-    names: Arc<Names>,
-    scripted: Arc<Scripted>,
     definitions: Arc<Definitions>,
     show_hidden: bool,
-    tenures: Arc<Tenures>,
     holders: HolderHistory,
     rescan: bool,
     keyed: Keyed,
@@ -1234,11 +1231,8 @@ impl Feed {
     fn new(facts: &Facts) -> Self {
         Self {
             out: LogOut::new(&FEED_LOG),
-            names: Arc::clone(&facts.names),
-            scripted: Arc::clone(&facts.scripted),
             definitions: Arc::clone(&facts.definitions),
             show_hidden: facts.show_hidden,
-            tenures: Arc::clone(&facts.tenures),
             holders: HolderHistory::default(),
             rescan: false,
             keyed: Keyed::default(),
@@ -1280,10 +1274,6 @@ impl Feed {
             first: None,
             told: Default::default(),
         }
-    }
-
-    fn context(&self) -> Context<'_> {
-        Context { names: &self.names, scripted: &self.scripted, definitions: &self.definitions, tenures: &self.tenures }
     }
 
     fn within(&self, hour: i32, now: i32) -> bool {
@@ -2544,43 +2534,36 @@ impl Feed {
     }
 
     fn build_cells(&self, occurrence: Occurrence) -> (Vec<Cell>, Vec<Child>, Vec<u64>, NameKey) {
-        let context = self.context();
         let blank = || not_applicable(NOT_AN_EFFECT);
-        let said = |key: &NameKey| context.words(key).expect("a feed key the fold just made reads");
-        let date = context.date(&occurrence.dated).expect("a feed date key the fold just made reads");
-        let (event, art) = said(&occurrence.event);
         let cells = vec![
-            Cell::Int(i64::from(date)),
+            Cell::Empty,
             Cell::Text(occurrence.kind),
             Cell::Text(words(occurrence.category)),
-            Cell::Text(event),
+            Cell::Empty,
             occurrence.parties[0].cell(),
             occurrence.parties[1].cell(),
             not_applicable(NOT_A_FIGURE),
             Cell::Empty,
-            art,
+            Cell::Empty,
         ];
         let named = NameKey::List(vec![occurrence.dated, occurrence.event]);
         let children = occurrence
             .details
             .into_iter()
-            .map(|detail| {
-                let (text, _) = said(&detail.text);
-                Child {
-                    hour: detail.hour,
-                    cells: vec![
-                        Cell::Int(i64::from(detail.hour)),
-                        Cell::Text(words(detail.what)),
-                        blank(),
-                        Cell::Text(text),
-                        detail.party.map_or_else(blank, |party| party.cell()),
-                        blank(),
-                        detail.amount,
-                        Cell::Empty,
-                        Cell::Empty,
-                    ],
-                    named: Some(detail.text),
-                }
+            .map(|detail| Child {
+                hour: detail.hour,
+                cells: vec![
+                    Cell::Int(i64::from(detail.hour)),
+                    Cell::Text(words(detail.what)),
+                    blank(),
+                    Cell::Empty,
+                    detail.party.map_or_else(blank, |party| party.cell()),
+                    blank(),
+                    detail.amount,
+                    Cell::Empty,
+                    Cell::Empty,
+                ],
+                named: Some(detail.text),
             })
             .collect();
         let slots: Vec<u64> = occurrence.involved.into_iter().map(u64::from).collect();

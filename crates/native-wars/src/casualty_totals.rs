@@ -43,7 +43,7 @@ pub const LAST_HOUR: ColumnSpec = ColumnSpec::new(
 )
 .label("Last Active Hour");
 
-pub static CASUALTY_TOTALS: Descriptor = Descriptor {
+pub(crate) static CASUALTY_TOTALS: Descriptor = Descriptor {
     name: "wars.casualty-totals",
     version: 3,
     title: "Casualties by country",
@@ -72,11 +72,11 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(CasualtyTotals::new(facts), facts, DATASET.inputs),
 };
 
-pub const NO_WAR_SINCE_GAP: &str = "This country was in no war the recording read, but the recording missed hours in which it may have fought";
+pub(crate) const NO_WAR_SINCE_GAP: &str = "This country was in no war the recording read, but the recording missed hours in which it may have fought";
 pub const PARTIAL: &str = "Part of this country's war history fell in a recording gap, so its casualties may be higher than shown";
-pub const NOT_SUMMED: &str = "The recording could not sum this country's casualties at this hour";
-pub const UNKNOWN_NOT_RECORDED: &str = "Casualties from unknown attackers could not be told apart from the war relations' counters at this hour";
-pub const UNKNOWN_UNREAD: &str = "Casualties from unknown attackers in hours the recording did not read are not counted";
+pub(crate) const NOT_SUMMED: &str = "The recording could not sum this country's casualties at this hour";
+pub(crate) const UNKNOWN_NOT_RECORDED: &str = "Casualties from unknown attackers could not be told apart from the war relations' counters at this hour";
+pub(crate) const UNKNOWN_UNREAD: &str = "Casualties from unknown attackers in hours the recording did not read are not counted";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Witnessed {
@@ -92,12 +92,12 @@ impl Witnessed {
         (u64::from(self.slot) << 32) | u64::from(self.ordinal)
     }
 
-    pub fn entity_id(&self) -> u64 {
+    pub(crate) fn entity_id(&self) -> u64 {
         (u64::from(self.ordinal) << 32) | u64::from(self.slot)
     }
 }
 
-pub struct IdentityBook {
+pub(crate) struct IdentityBook {
     tag_col: usize,
     name_col: usize,
     tags: Kept<u32, Arc<str>>,
@@ -114,7 +114,7 @@ pub fn number_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
     u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
 }
 
-pub fn one_record<T>(records: &[(u128, Vec<u8>)], part: u8, what: &str, take: impl FnOnce(&mut Reader<'_>) -> Result<T, CodecError>) -> Result<T, String> {
+pub(crate) fn one_record<T>(records: &[(u128, Vec<u8>)], part: u8, what: &str, take: impl FnOnce(&mut Reader<'_>) -> Result<T, CodecError>) -> Result<T, String> {
     let mut found = handover::of(records, part);
     let (Some((0, bytes)), None) = (found.next(), found.next()) else {
         return Err(format!("the handed-over {what} are not one record"));
@@ -597,7 +597,7 @@ const UNKNOWN_PART: u8 = handover::OWN + 9;
 impl CasualtyTotals {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(table_columns()),
+            shown: Shown::full(table_columns()),
             identities: Arc::clone(&facts.identities),
             book: IdentityBook::new(),
             lives: BranchLives::new(),

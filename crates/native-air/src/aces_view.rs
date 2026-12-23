@@ -26,12 +26,12 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
-pub const AIRCRAFT_LISTED: usize = 3;
+pub(crate) const AIRCRAFT_LISTED: usize = 3;
 pub const EVERY_COUNTRY: &str = "Every Country";
 const AIRCRAFT_SPLIT: &str = " \u{b7} ";
 const NO_AIRCRAFT: &str = "None";
 
-pub fn aircraft_list(planes: &[TextValue]) -> TextValue {
+pub(crate) fn aircraft_list(planes: &[TextValue]) -> TextValue {
     if planes.is_empty() {
         return known(NO_AIRCRAFT);
     }
@@ -86,7 +86,7 @@ fn tag_of(t: &Table, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killed, killer] = [

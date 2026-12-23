@@ -16,7 +16,7 @@ use crate::headless::{Driver, Woken};
 use crate::shell::{Gpu, Shell};
 
 pub const COMMAND: &str = "session-host";
-pub const NO_GPU: u8 = 3;
+pub(crate) const NO_GPU: u8 = 3;
 pub const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 
 struct Options {
@@ -390,15 +390,25 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), Unhosted> {
     let game = options.game.clone().or_else(|| saved.game.clone());
     let detected = if game.is_none() || user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
     let args = crate::args::Args { data: Some(data), headless: true, game: options.game.clone().or_else(|| saved.game.is_none().then_some(detected.game).flatten()), user: user.or(detected.user), ..crate::args::Args::default() };
-    let (folders, set_aside) = crate::entry::folders(&args, chosen)?;
+    let (folders, set_aside) = crate::entry::folders(&args, crate::entry::enter(chosen)?)?;
     let overrides = crate::entry::overrides(&args, set_aside);
-    viewer_runtime::parallel::name_shared_pool();
-    let instance = viewer::embed::instance();
-    let gpu = Gpu::new(&instance, None, None).map_err(|why| Unhosted { why, exit: NO_GPU })?;
+    let prepared_gpu = crate::gpu_startup::prepare_single_threaded(&folders.data);
+    let woken = Woken::default();
+    let (size, scale, wake) = (options.size, options.scale, woken.wake());
+    let (prepared, gpu) = std::thread::scope(|scope| {
+        let preparing = std::thread::Builder::new()
+            .name("battleplan prep".into())
+            .stack_size(crate::window::FRAME_STACK)
+            .spawn_scoped(scope, move || Shell::prepare(folders, &overrides, size, scale, wake))
+            .map_err(|error| error.to_string())?;
+        let gpu = Gpu::open_headless().map_err(|why| Unhosted { why, exit: NO_GPU })?;
+        let prepared = preparing.join().map_err(|_| "The shell preparation stopped unexpectedly.".to_owned())??;
+        Ok::<_, Unhosted>((prepared, gpu))
+    })?;
     let info = gpu.map.adapter.get_info();
     let gpu_json = json!({ "adapter": info.name, "backend": format!("{:?}", info.backend).to_lowercase(), "software": info.device_type == wgpu::DeviceType::Cpu });
-    let woken = Woken::default();
-    let mut shell = Shell::new(gpu, folders, &overrides, options.size, options.scale, woken.wake())?;
+    let instance = gpu.instance().clone();
+    let mut shell = Shell::assemble(prepared, gpu, Some(prepared_gpu), options.size, options.scale)?;
     shell.agent_file = Some(crate::shell::AgentFile::default());
     let driver = Driver::new(&shell, options.size, options.scale, woken, instance);
     if let Some(scheme) = &options.scheme {
@@ -491,7 +501,7 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, mut frames: Headless, gpu: Val
     }
     let Headless { mut shell, .. } = frames;
     let ended = shell.end(Vec::new(), Vec::new());
-    shell.shutdown();
+    shell.leave();
     if pipe_lost {
         return Err("the session ended because no request could reach it".into());
     }

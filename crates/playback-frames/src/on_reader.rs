@@ -26,7 +26,7 @@ impl PackSource for SliceFacts {
     }
 }
 
-pub const NO_FACTS: &str = "this recording carries no game facts, so its map cannot be drawn";
+pub(crate) const NO_FACTS: &str = "this recording carries no game facts, so its map cannot be drawn";
 pub const UNRECORDED: &str = "hour was not recorded";
 
 impl OnReader {

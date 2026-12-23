@@ -29,7 +29,7 @@ pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear
 
 pub const MEASURES: [ColumnSpec; 10] = [MANPOWER, STATES, PLANES, SHIPS, PRODUCED, POLITICAL_POWER, COMMAND_POWER, STABILITY, WAR_SUPPORT, NUKES];
 
-pub static SCOREBOARD: Descriptor = Descriptor {
+pub(crate) static SCOREBOARD: Descriptor = Descriptor {
     name: "wars.scoreboard",
     version: 8,
     title: "Scoreboard measures by country",
@@ -289,7 +289,7 @@ pub struct Scoreboard {
 
 impl Default for Scoreboard {
     fn default() -> Self {
-        Self { shown: Shown::new(table_columns()), measures: measures(), refused: None, seen: u64::MAX, aliases: fold::CountryAliases::default(), bank: Banked::default(), uncounted: Uncounted::new(), told: handover::Scalars::default() }
+        Self { shown: Shown::full(table_columns()), measures: measures(), refused: None, seen: u64::MAX, aliases: fold::CountryAliases::default(), bank: Banked::default(), uncounted: Uncounted::new(), told: handover::Scalars::default() }
     }
 }
 

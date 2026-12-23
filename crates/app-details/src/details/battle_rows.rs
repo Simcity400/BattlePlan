@@ -103,7 +103,7 @@ fn localise(names: &Names, token: &str) -> String {
 }
 
 impl BattleRows {
-    pub fn take_hour(&mut self, walk: &Walk, hour: i32, framed: &Framed, names: &Names) {
+    pub(crate) fn take_hour(&mut self, walk: &Walk, hour: i32, framed: &Framed, names: &Names) {
         let frame = match framed {
             Framed::Frame(frame) => Some(frame.as_ref()),
             _ => None,

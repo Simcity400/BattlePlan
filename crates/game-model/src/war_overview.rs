@@ -535,9 +535,9 @@ pub fn extra_name<E>(extra_exists: bool, allied: impl Fn(u32) -> Result<bool, E>
     }
 }
 
-pub const NAME_ARGUMENTS: [&str; 5] = ["FIRST", "SECOND", "FIRST_COUNTRY", "SECOND_COUNTRY", "ORDER"];
-pub const NAME_STATE: &str = "STATE";
-pub const NAME_COUNTRY: [&str; 2] = ["COUNTRY", "COUNTRY_ADJ"];
+pub(crate) const NAME_ARGUMENTS: [&str; 5] = ["FIRST", "SECOND", "FIRST_COUNTRY", "SECOND_COUNTRY", "ORDER"];
+pub(crate) const NAME_STATE: &str = "STATE";
+pub(crate) const NAME_COUNTRY: [&str; 2] = ["COUNTRY", "COUNTRY_ADJ"];
 pub const ADJECTIVE: &str = "_ADJ";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -747,7 +747,7 @@ pub fn permyriad(part: i128, whole: i128) -> Option<u32> {
     u32::try_from((part.abs() * 20_000 + whole) / (whole * 2)).ok()
 }
 
-pub const PARTICIPATION_WHOLE: i128 = 100_000;
+pub(crate) const PARTICIPATION_WHOLE: i128 = 100_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeasureMember<T> {

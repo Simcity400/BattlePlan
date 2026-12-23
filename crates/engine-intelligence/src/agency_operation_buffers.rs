@@ -8,7 +8,7 @@ use engine_native::{cprovince, cstate};
 use engine_native::{creference_registry, modifier_definition::NamedKey};
 
 pub const BUFFER_RVA: Rva = Rva(0x033e_b190);
-pub const BUCKET_OFFSETS: [usize; 5] = [0x00, 0x48, 0x18, 0x30, 0x60];
+pub(crate) const BUCKET_OFFSETS: [usize; 5] = [0x00, 0x48, 0x18, 0x30, 0x60];
 pub const REVISION: usize = 0xa8;
 pub const SPEED: &[u8] = b"intelligence_operation_speed";
 

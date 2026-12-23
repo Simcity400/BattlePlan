@@ -25,7 +25,7 @@ const NAMED: [&str; 4] = [PART.key, PARENT.key, NAME.key, PAINT.key];
 const SCALE: u8 = 5;
 const ONE: i64 = 100_000;
 
-pub static CIVILIAN_USE: Descriptor = Descriptor {
+pub(crate) static CIVILIAN_USE: Descriptor = Descriptor {
     name: "production.civilian-use",
     version: 4,
     title: "Civilian factory use",
@@ -73,7 +73,7 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const CONSTRUCTION: &str = "construction";
-pub const NATIONAL_PROJECTS: &str = "national-projects";
+pub(crate) const NATIONAL_PROJECTS: &str = "national-projects";
 pub const NEW: &str = "new";
 pub const REPAIR: &str = "repair";
 pub const UNSPLIT: &str = "~unsplit";
@@ -93,10 +93,10 @@ const MID_SHIFT: u32 = 56;
 const UNSPLIT_MID: u64 = 15;
 const MID_MASK: u64 = (1 << MID_SHIFT) - 1;
 
-pub const STARVED: &str = "The game gave National Projects fewer factories than its sources ask for, and does not say which source went short";
+pub(crate) const STARVED: &str = "The game gave National Projects fewer factories than its sources ask for, and does not say which source went short";
 pub const OTHER: &str = "other";
-pub const UNNAMED_USE: &str = "The game counts these civilian factories in use but names no consumer, construction line or transfer for them at this hour";
-pub const CONSTRUCTION_UNMATCHED: &str = "The factories the recording read on the construction lines do not add up to the game's construction total at this hour";
+pub(crate) const UNNAMED_USE: &str = "The game counts these civilian factories in use but names no consumer, construction line or transfer for them at this hour";
+pub(crate) const CONSTRUCTION_UNMATCHED: &str = "The factories the recording read on the construction lines do not add up to the game's construction total at this hour";
 
 const fn top_code(top: usize) -> u64 {
     (top as u64 + 1) << TOP_SHIFT

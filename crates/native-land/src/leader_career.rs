@@ -13,47 +13,47 @@ use game_model::leader_career::{
     fold_trait_date, maximum_skill, required_experience_raw, step_service_start, trait_experience_kind,
 };
 use replay_data::rows::TableId;
-use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Table, Writer};
 use widget_data::{Format, TextValue, Value};
 
 use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
-use crate::leaders::{BattleBank, COMBAT_SIDES, battle_columns, battle_counts, battles_joined, hold_battles, integer, person, portrait_key, rank, side_columns};
+use crate::leaders::{BattleBank, COMBAT_SIDES, battle_columns, battle_counts, battles_joined, hold_battles, integer, portrait_key, rank, side_columns};
 
-pub const ROW_LEADER: &str = "leader";
-pub const ROW_TRAIT: &str = "trait";
-pub const ROW_TRAINING: &str = "training";
+pub(crate) const ROW_LEADER: &str = "leader";
+pub(crate) const ROW_TRAIT: &str = "trait";
+pub(crate) const ROW_TRAINING: &str = "training";
 
-pub const SERVICE_SINCE: &str = "since";
-pub const SERVICE_BEFORE: &str = "before";
-pub const SERVICE_UNKNOWN: &str = "unknown";
+pub(crate) const SERVICE_SINCE: &str = "since";
+pub(crate) const SERVICE_BEFORE: &str = "before";
+pub(crate) const SERVICE_UNKNOWN: &str = "unknown";
 
-pub const TRAIT_HELD_BEFORE: &str = "held-before";
-pub const TRAIT_GAINED: &str = "gained";
-pub const TRAIT_FIRST_OBSERVED: &str = "first-observed";
+pub(crate) const TRAIT_HELD_BEFORE: &str = "held-before";
+pub(crate) const TRAIT_GAINED: &str = "gained";
+pub(crate) const TRAIT_FIRST_OBSERVED: &str = "first-observed";
 
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a commander row; the commander's 64-bit reference on trait and training rows");
-pub const ROW_KIND: ColumnSpec = ColumnSpec::new("row-kind", CellKind::Text, "leader, trait, or training");
+pub(crate) const ROW_KIND: ColumnSpec = ColumnSpec::new("row-kind", CellKind::Text, "leader, trait, or training");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "Commander name, held trait name, or trait-in-training name").label("Name");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Commander portrait on a leader row; trait sprite on a trait or training row");
 pub const RANK: ColumnSpec = ColumnSpec::new("rank", CellKind::Text, "Commander rank text from the recording's localisation").label("Rank");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "Country tag served by the commander").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "Country flag").label("Flag");
-pub const LEADER_KIND: ColumnSpec = ColumnSpec::new("leader-kind", CellKind::Value, "1 for army, 2 for navy").label("Force");
+pub(crate) const LEADER_KIND: ColumnSpec = ColumnSpec::new("leader-kind", CellKind::Value, "1 for army, 2 for navy").label("Force");
 pub const SKILL: ColumnSpec = ColumnSpec::new("skill", CellKind::Value, "Commander skill level").label("Skill");
-pub const MAX_SKILL: ColumnSpec = ColumnSpec::new("max-skill", CellKind::Value, "Maximum skill level from recorded skill definitions").label("Max Skill");
+pub(crate) const MAX_SKILL: ColumnSpec = ColumnSpec::new("max-skill", CellKind::Value, "Maximum skill level from recorded skill definitions").label("Max Skill");
 pub const ATTACK: ColumnSpec = ColumnSpec::new("attack", CellKind::Value, "Attack skill").label("Attack");
 pub const DEFENSE: ColumnSpec = ColumnSpec::new("defense", CellKind::Value, "Defense skill").label("Defense");
 pub const THIRD: ColumnSpec = ColumnSpec::new("third", CellKind::Value, "Planning (army) or maneuvering (navy)").label("Third");
-pub const FOURTH: ColumnSpec = ColumnSpec::new("fourth", CellKind::Value, "Logistics (army) or coordination (navy)").label("Fourth");
+pub(crate) const FOURTH: ColumnSpec = ColumnSpec::new("fourth", CellKind::Value, "Logistics (army) or coordination (navy)").label("Fourth");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Commander or trait-training raw fixed5 experience").label("Experience");
 pub const REQUIRED: ColumnSpec = ColumnSpec::new("required", CellKind::Value, "Required raw fixed5 experience for the next skill level or trait").label("Required");
-pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, and to the land and naval combats the commander led when the branch began, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
+pub(crate) const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, and to the land and naval combats the commander led when the branch began, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
 pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Won");
 pub const LOST: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Battles lost since the branch began, across loads: LeaderBattleTotals.lost of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Lost");
-pub const DATE_KIND: ColumnSpec = ColumnSpec::new("date-kind", CellKind::Text, "On a leader row: since, before, or unknown; on a trait row: held-before, gained, or first-observed");
-pub const DATE_HOUR: ColumnSpec = ColumnSpec::new("date-hour", CellKind::Value, "Service-start hour on a leader row, or trait date hour on a trait row").label("Date");
-pub const TRAITS_STATUS: ColumnSpec = ColumnSpec::new("traits-status", CellKind::Text, "Empty when UnitLeaderTraits is complete; otherwise the refusal reason");
-pub const TRAINING_STATUS: ColumnSpec = ColumnSpec::new("training-status", CellKind::Text, "Empty when UnitLeaderTraitExperience is complete; otherwise the refusal reason");
+pub(crate) const DATE_KIND: ColumnSpec = ColumnSpec::new("date-kind", CellKind::Text, "On a leader row: since, before, or unknown; on a trait row: held-before, gained, or first-observed");
+pub(crate) const DATE_HOUR: ColumnSpec = ColumnSpec::new("date-hour", CellKind::Value, "Service-start hour on a leader row, or trait date hour on a trait row").label("Date");
+pub(crate) const TRAITS_STATUS: ColumnSpec = ColumnSpec::new("traits-status", CellKind::Text, "Empty when UnitLeaderTraits is complete; otherwise the refusal reason");
+pub(crate) const TRAINING_STATUS: ColumnSpec = ColumnSpec::new("training-status", CellKind::Text, "Empty when UnitLeaderTraitExperience is complete; otherwise the refusal reason");
 pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "On a leader row, the commander's character id (UnitLeaders.character_id), as Characters, AdvisorRoles and politics.advisor-modifiers key the character");
 pub const CATEGORY: ColumnSpec = ColumnSpec::new("category", CellKind::Value, "On a leader row, the commander's leader category (UnitLeaders.category): 0 field marshal, 1 corps commander, 2 navy, as land.leader-skill-values keys its skill tables");
 
@@ -136,7 +136,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["rank"])),
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(LeaderCareerFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(LeaderCareerFold::new(Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const SKILL_MISSING: &str = "The commander's skill was not recorded at this hour";
@@ -319,7 +319,6 @@ fn relink(index: &mut HashMap<u32, Vec<u64>>, handle: u64, old: &[u32], new: &[u
 }
 
 pub struct LeaderCareerFold {
-    names: Arc<Names>,
     definitions: Arc<Definitions>,
     lexicon: Lexicon,
     shown: Shown<(u64, u8, u32)>,
@@ -363,6 +362,11 @@ const NO_FLAG: u8 = 0;
 const NO_TAG: u8 = 0;
 const NO_TOKEN: u8 = 1;
 const UNSPELLED_TRAINING: &str = "This trait's name was not recorded";
+
+pub fn rows_below(table: &Table, leader: usize) -> impl Iterator<Item = usize> {
+    let key = table.rows()[leader].key.as_str();
+    (leader + 1..table.len()).take_while(move |&row| table.rows()[row].key.as_str().strip_prefix(key).is_some_and(|rest| rest.starts_with('/')))
+}
 
 fn tag_key(tag: Option<&str>) -> NameKey {
     tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)))
@@ -429,7 +433,7 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Optio
 }
 
 impl LeaderCareerFold {
-    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    pub fn new(definitions: Arc<Definitions>) -> Self {
         let columns = COLUMNS
             .iter()
             .map(|c| match c.kind {
@@ -438,10 +442,9 @@ impl LeaderCareerFold {
             })
             .collect();
         Self {
-            names,
             definitions,
             lexicon: Lexicon::default(),
-            shown: Shown::compact(columns),
+            shown: Shown::full(columns),
             leaders: HashMap::new(),
             by_character: HashMap::new(),
             by_owner: HashMap::new(),
@@ -692,26 +695,24 @@ impl LeaderCareerFold {
             None
         };
         if (flags & DIRTY_LEADER) != 0 {
-            let (flag, tag_cell, flag_key) = match placed {
+            let (tag_cell, flag_key) = match placed {
                 Some(country) => {
                     let tag_cell = country.cells[3].clone();
                     let flag_key = match country.key.as_str().split_once('#') {
                         Some((tag, _)) if !tag.is_empty() => NameKey::Recorded(Arc::from(tag)),
                         _ => NameKey::Code(NO_FLAG),
                     };
-                    (country.cells[2].clone(), tag_cell, flag_key)
+                    (tag_cell, flag_key)
                 }
-                None => (Cell::Empty, Cell::Text(TextValue::NotRecorded(reason(NO_OWNER))), NameKey::Code(NO_FLAG)),
+                None => (Cell::Text(TextValue::NotRecorded(reason(NO_OWNER))), NameKey::Code(NO_FLAG)),
             };
             let characters = at.input(3);
-            let (name, name_key) = if characters.complete() {
-                let character = crate::leaders::person_of(&characters, self.character, leader.character);
-                (person(&self.names, character), token_key(character))
+            let name_key = if characters.complete() {
+                token_key(crate::leaders::person_of(&characters, self.character, leader.character))
             } else {
-                unread_name(&characters.refused("The commander's name is"))
+                unread_name(&characters.refused("The commander's name is")).1
             };
             let art_key = portrait_key(&at.input(4), self.portraits, leader.character, leader.kind).unwrap_or(NameKey::Code(NO_PORTRAIT));
-            let portrait = commander_art(&art_key).unwrap_or(Cell::Empty);
             let (skill_val, max_skill_val, next_req_val) = match leader.skill {
                 None => {
                     let why = reason(SKILL_MISSING);
@@ -764,11 +765,11 @@ impl LeaderCareerFold {
             let cells = vec![
                 Cell::Empty,
                 known_text(ROW_LEADER),
-                Cell::Text(name),
-                portrait,
-                Cell::Text(rank(&self.names, leader.kind, leader.category)),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
                 tag_cell,
-                flag,
+                Cell::Empty,
                 Cell::Value(integer(i64::from(leader.kind))),
                 Cell::Value(skill_val),
                 Cell::Value(max_skill_val),
@@ -809,7 +810,6 @@ impl LeaderCareerFold {
             }
             for (ord, tok_id) in held_traits {
                 let tok = self.trait_bytes(tok_id);
-                let (tname, tart) = held_trait_cells(&self.names, &self.definitions, tok, plain_tag.as_deref());
                 let trait_key = NameKey::List(vec![NameKey::Code(TRAIT_ROW), NameKey::Bytes(tok.into()), tag_key(plain_tag.as_deref())]);
                 let (dkind, dhour) = match self.trait_dates.get(&(handle, tok_id)).copied() {
                     Some((h, class)) => (known_text(date_class_text(class)), Cell::Value(integer(i64::from(h)))),
@@ -818,8 +818,6 @@ impl LeaderCareerFold {
                 let mut row = vec![Cell::Empty; COLUMNS.len()];
                 row[0] = known_text(&key);
                 row[1] = known_text(ROW_TRAIT);
-                row[2] = tname;
-                row[3] = tart;
                 row[19] = dkind;
                 row[20] = dhour;
                 let trait_row = RowKey::new(format!("{key}/t/{ord}"));
@@ -852,7 +850,6 @@ impl LeaderCareerFold {
                 read_tokens.extend(token);
                 let found = token.map(|id| self.lexicon.spelling(&tokens_in, id));
                 let spelled = token.zip(found.as_ref()).map(|(id, found)| Spelled::of(found, id));
-                let tname = training_name(&self.names, &self.definitions, spelled, plain_tag.as_deref());
                 let req = match spelled {
                     Some(Spelled::Spelling(spelling)) => match self.definitions.leader_trait_required(spelling) {
                         Ok(Some(pts)) => integer(required_experience_raw(pts)),
@@ -866,8 +863,6 @@ impl LeaderCareerFold {
                 let mut row = vec![Cell::Empty; COLUMNS.len()];
                 row[0] = known_text(&key);
                 row[1] = known_text(ROW_TRAINING);
-                row[2] = Cell::Text(tname);
-                row[3] = training_art(spelled);
                 row[14] = Cell::Value(integer(entry.experience));
                 row[15] = Cell::Value(req);
                 let training_row = RowKey::new(format!("{key}/x/{ord}"));

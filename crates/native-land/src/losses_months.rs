@@ -14,9 +14,9 @@ use game_model::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGT
 use replay_data::rows::TableId;
 use views::series::part_key;
 
-pub const GROUND_PART: u32 = 0;
-pub const AIR_PART: u32 = 1;
-pub const NAVY_PART: u32 = 2;
+pub(crate) const GROUND_PART: u32 = 0;
+pub(crate) const AIR_PART: u32 = 1;
+pub(crate) const NAVY_PART: u32 = 2;
 
 pub const ABSENT: &str = "This country was not held at this hour";
 const DATE_NOT_RECORDED: &str = "A manpower loss had no recorded date at this hour";
@@ -24,7 +24,7 @@ const GROUND_NOT_RECORDED: &str = "Ground manpower losses were not recorded at t
 const AIR_NOT_RECORDED: &str = "Air manpower losses were not recorded at this hour";
 const NAVY_NOT_RECORDED: &str = "Navy manpower losses were not recorded at this hour";
 
-pub const GROUND_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const GROUND_COL: ColumnSpec = ColumnSpec::new(
     "ground",
     CellKind::Value,
     "Army manpower lost to enemy ground forces in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
@@ -32,7 +32,7 @@ pub const GROUND_COL: ColumnSpec = ColumnSpec::new(
 .label("Enemy Ground Forces")
 .unit("Casualties");
 
-pub const AIR_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const AIR_COL: ColumnSpec = ColumnSpec::new(
     "air",
     CellKind::Value,
     "Army manpower lost to enemy aircraft in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
@@ -40,7 +40,7 @@ pub const AIR_COL: ColumnSpec = ColumnSpec::new(
 .label("Enemy Aircraft")
 .unit("Casualties");
 
-pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const NAVY_COL: ColumnSpec = ColumnSpec::new(
     "navy",
     CellKind::Value,
     "Army manpower lost to the enemy navy in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
@@ -48,7 +48,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
 .label("Enemy Navy")
 .unit("Casualties");
 
-pub static LOSSES_MONTHS: Descriptor = Descriptor {
+pub(crate) static LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.losses-months",
     version: 7,
     title: "Army manpower losses by month and source",
@@ -56,7 +56,7 @@ pub static LOSSES_MONTHS: Descriptor = Descriptor {
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the loss source (0 ground, 1 air, 2 navy)",
     columns: &[GROUND_COL, AIR_COL, NAVY_COL],
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[],
     missing: "The hour is dark while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a combat log row without a recorded date or loss count makes that country's source not recorded with its reason; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; the game writes only a combat a player's country fights in into the combat logs, so at an hour a slot is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's, or Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, the slot reads at least what the log holds for its month so far, and not recorded where the log holds nothing, with that reason",
 };
@@ -129,13 +129,15 @@ fn decode_manpower_key(key: u128) -> (u32, u32, u32) {
     ((key >> 64) as u32, (key >> 32) as u32, key as u32)
 }
 
-pub struct LossesMonths {
+pub(crate) struct LossesMonths {
     out: SeriesOut,
     holding: Holding,
     links: HashMap<u32, u32>,
     armies: HashMap<u64, bool>,
     groups: BTreeSet<(u32, u64)>,
     manpower: BTreeMap<(u32, u32, u32), ManpowerRow>,
+    active: HashMap<(u32, u32), u32>,
+    armies_of: HashMap<u32, Vec<(u32, u32)>>,
     last_month: Option<i32>,
     stale: bool,
     month: Option<(i32, i32)>,
@@ -158,6 +160,8 @@ impl LossesMonths {
             armies: HashMap::new(),
             groups: BTreeSet::new(),
             manpower: BTreeMap::new(),
+            active: HashMap::new(),
+            armies_of: HashMap::new(),
             last_month: None,
             stale: true,
             month: None,
@@ -224,46 +228,39 @@ impl LossesMonths {
         self.stale = true;
     }
 
-    fn active_armies(&self) -> HashMap<(u32, u32), u32> {
-        let mut active = HashMap::new();
+    fn list_active_armies(&mut self) {
+        self.active.clear();
+        self.armies_of.clear();
         for &(country, handle) in &self.groups {
             if self.armies.get(&handle) != Some(&false) {
                 continue;
             }
             if let Some(&slot) = self.links.get(&country) {
-                active.insert((country, (handle >> 32) as u32), slot);
-            }
-        }
-        active
-    }
-
-    fn emit_all(&mut self, month: i32) {
-        let active = self.active_armies();
-        let mut totals: HashMap<u32, [Result<i32, &'static str>; 3]> = HashMap::new();
-        for (&(country, group, _), entry) in &self.manpower {
-            let Some(&slot) = active.get(&(country, group)) else {
-                continue;
-            };
-            if !self.holding.held(slot) {
-                continue;
-            }
-            let Some(date) = entry.date else {
-                totals.insert(slot, [Err(DATE_NOT_RECORDED); 3]);
-                continue;
-            };
-            if month_bucket(date) != month {
-                continue;
-            }
-            let acc = totals.entry(slot).or_insert([Ok(0); 3]);
-            let reasons = [GROUND_NOT_RECORDED, AIR_NOT_RECORDED, NAVY_NOT_RECORDED];
-            for idx in 0..3 {
-                match (acc[idx], entry.losses[idx]) {
-                    (Ok(sum), Some(val)) => acc[idx] = Ok(sum.wrapping_add(val)),
-                    (Ok(_), None) => acc[idx] = Err(reasons[idx]),
-                    (Err(_), _) => {}
+                let army = (country, (handle >> 32) as u32);
+                if self.active.insert(army, slot).is_none() {
+                    self.armies_of.entry(slot).or_default().push(army);
                 }
             }
         }
+    }
+
+    fn losses_of(&self, slot: u32, month: i32) -> [Result<i32, &'static str>; 3] {
+        let mut sums = [Ok(0_i32); 3];
+        for &(country, army) in self.armies_of.get(&slot).into_iter().flatten() {
+            for (_, entry) in self.manpower.range((country, army, 0)..=(country, army, u32::MAX)) {
+                let Some(date) = entry.date else { return [Err(DATE_NOT_RECORDED); 3] };
+                if month_bucket(date) != month {
+                    continue;
+                }
+                for ((sum, lost), why) in sums.iter_mut().zip(entry.losses).zip([GROUND_NOT_RECORDED, AIR_NOT_RECORDED, NAVY_NOT_RECORDED]) {
+                    *sum = sum.and_then(|sum| lost.map(|lost| sum.wrapping_add(lost)).ok_or(why));
+                }
+            }
+        }
+        sums
+    }
+
+    fn emit_all(&mut self, month: i32) {
         let live: BTreeSet<u32> = self.holding.slots().into_iter().filter(|&slot| self.holding.held(slot)).collect();
         let gone: Vec<u64> = self
             .out
@@ -276,15 +273,19 @@ impl LossesMonths {
         for key in gone {
             self.out.gone(key);
         }
-        for slot in live {
-            let values = totals.get(&slot).copied().unwrap_or([Ok(0); 3]);
+        self.emit(live, month);
+    }
+
+    fn emit(&mut self, slots: BTreeSet<u32>, month: i32) {
+        let late = self.read_late();
+        for slot in slots {
             let keys = [
                 part_key(u64::from(slot), GROUND_PART),
                 part_key(u64::from(slot), AIR_PART),
                 part_key(u64::from(slot), NAVY_PART),
             ];
-            let unlogged = if self.read_late() { Some(READ_LATE) } else { self.unlogged.get(&slot).map(|&unread| if unread { LOGGING_UNREAD } else { NOT_LOGGED }) };
-            for (key, value) in keys.into_iter().zip(values) {
+            let unlogged = if late { Some(READ_LATE) } else { self.unlogged.get(&slot).map(|&unread| if unread { LOGGING_UNREAD } else { NOT_LOGGED }) };
+            for (key, value) in keys.into_iter().zip(self.losses_of(slot, month)) {
                 let reading = match (value, unlogged) {
                     (Ok(0), Some(why)) => Reading::Missing(Arc::from(why)),
                     (Ok(v), Some(why)) => Reading::AtLeast(i64::from(v), Arc::from(why)),
@@ -317,6 +318,7 @@ impl Stream for LossesMonths {
         }
 
         let mut dirty = self.stale || !rekeyed.is_empty() || started;
+        let mut moved: BTreeSet<(u32, u32)> = BTreeSet::new();
 
         if links.whole || self.stale {
             self.links = links
@@ -391,12 +393,14 @@ impl Stream for LossesMonths {
             dirty = true;
         } else {
             for &(_, key) in manpower.deleted() {
-                self.manpower.remove(&decode_manpower_key(key));
-                dirty = true;
+                let (country, army, leader) = decode_manpower_key(key);
+                self.manpower.remove(&(country, army, leader));
+                moved.insert((country, army));
             }
             for (row, key) in manpower.touched() {
-                self.manpower.insert(decode_manpower_key(key), read_manpower(&manpower, self.mp_cols, row));
-                dirty = true;
+                let (country, army, leader) = decode_manpower_key(key);
+                self.manpower.insert((country, army, leader), read_manpower(&manpower, self.mp_cols, row));
+                moved.insert((country, army));
             }
         }
         self.stale = false;
@@ -415,7 +419,11 @@ impl Stream for LossesMonths {
 
         let lit = self.out.lit();
         if lit || dirty {
+            self.list_active_armies();
             self.emit_all(month);
+        } else {
+            let slots = moved.iter().filter_map(|army| self.active.get(army).copied()).filter(|&slot| self.holding.held(slot)).collect();
+            self.emit(slots, month);
         }
     }
 

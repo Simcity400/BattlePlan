@@ -68,12 +68,7 @@ pub(crate) fn leave_driver_shaders_to(child: &mut std::process::Command) {
     }
 }
 
-pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
-    let shared = replay_settings::shared_folders::Store::in_folders(&chosen).map_err(|error| error.to_string())?;
-    let (roots, set_aside) = disjoint(args, &chosen, &shared)?;
-    if args.headless {
-        crate::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
-    }
+pub(crate) fn enter(chosen: platform::Folders) -> Result<&'static platform::Folders, String> {
     let entered = platform::enter(chosen).map_err(|error| error.to_string())?;
     if let Some(dir) = &test_shader_cache() {
         let shared = entered.clone().with_cache(dir);
@@ -81,11 +76,20 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
     } else {
         shader_pipeline::cache::persist_in(entered);
     }
-    let data = entered.cache().map_err(|error| error.to_string())?;
-    let config = entered.config().map_err(|error| error.to_string())?;
-    let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
+    Ok(entered)
+}
+
+pub(crate) fn folders(args: &Args, chosen: &platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
+    let shared = replay_settings::shared_folders::Store::in_folders(chosen).map_err(|error| error.to_string())?;
+    let (roots, set_aside) = disjoint(args, chosen, &shared)?;
+    let config = chosen.config().map_err(|error| error.to_string())?;
+    if args.headless {
+        crate::io::hold_instance(&config)?;
+    }
+    let data = chosen.cache().map_err(|error| error.to_string())?;
+    let content_cache = dashboard_core::config::Config::content_cache_dir_in(chosen).map_err(|error| error.to_string())?;
     let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
-    let recorder_settings = replay_settings::recorder_settings::RecorderSettings::path_in(entered).map_err(|error| error.to_string())?;
+    let recorder_settings = replay_settings::recorder_settings::RecorderSettings::path_in(chosen).map_err(|error| error.to_string())?;
     Ok((Folders { data, content_cache, documents: crate::io::Documents::under(&config), roots, explicit_data, recorder_settings, shared }, set_aside))
 }
 
@@ -196,7 +200,7 @@ fn run(args: Args) -> Result<(), String> {
     };
     #[cfg(windows)]
     let recorder_folders = chosen.clone();
-    let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, chosen))?;
+    let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, enter(chosen)?))?;
     if cfg!(windows) || folders.explicit_data {
         keep_driver_shaders_in(&folders.data);
     }
@@ -279,7 +283,7 @@ fn encoder_worker(_: Vec<OsString>) -> u8 {
 
 const COMMANDS: [(&str, bool, Command); 1] = [(video_export::mf_worker::WORKER_ARG, false, encoder_worker)];
 
-pub fn is_agent_command(first: &std::ffi::OsStr) -> bool {
+pub(crate) fn is_agent_command(first: &std::ffi::OsStr) -> bool {
     let Some(first) = first.to_str() else { return false };
     matches!(first, "export-video" | "help" | crate::agent::host::COMMAND) || app_agent::registry::COMMANDS.iter().any(|command| command.words()[0] == first)
 }
@@ -293,10 +297,27 @@ pub fn cli() -> ExitCode {
     read_weather();
     dashboard_base::stamps::start();
     platform::meter::anchor();
-    ExitCode::from(crate::agent::cli(std::env::args_os().skip(1).collect()))
+    ended(crate::agent::cli(std::env::args_os().skip(1).collect()))
+}
+
+#[cfg(target_os = "linux")]
+pub fn ended(code: u8) -> ExitCode {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    // SAFETY: _exit takes a plain number, reads no memory of this process and never returns.
+    unsafe { libc::_exit(i32::from(code)) }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn ended(code: u8) -> ExitCode {
+    ExitCode::from(code)
 }
 
 pub fn main() -> ExitCode {
+    ended(started())
+}
+
+fn started() -> u8 {
     read_weather();
     dashboard_base::stamps::start();
     platform::meter::anchor();
@@ -306,23 +327,23 @@ pub fn main() -> ExitCode {
         if console_command {
             console::attach();
         }
-        return ExitCode::from(command(raw.collect()));
+        return command(raw.collect());
     }
     if raw.peek().is_some_and(|first| is_agent_command(first)) {
         engine_heap::return_freed_memory_promptly();
         console::attach();
-        return ExitCode::from(crate::agent::cli(raw.collect()));
+        return crate::agent::cli(raw.collect());
     }
     engine_heap::return_freed_memory_promptly();
     let parsed = match args::parse(raw) {
         Ok(Asked::Run(parsed)) => *parsed,
         Ok(Asked::Help) => {
             console::show(Stream::Out, args::USAGE);
-            return ExitCode::SUCCESS;
+            return 0;
         }
         Err(why) => {
             console::show(Stream::Err, &format!("battleplan: {why}"));
-            return ExitCode::from(2);
+            return 2;
         }
     };
     if parsed.headless {
@@ -330,10 +351,10 @@ pub fn main() -> ExitCode {
         reached("headless run started");
     }
     match run(parsed) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(why) => {
             console::show(Stream::Err, &format!("battleplan: {why}"));
-            ExitCode::FAILURE
+            1
         }
     }
 }

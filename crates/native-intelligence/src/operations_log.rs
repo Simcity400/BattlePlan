@@ -14,7 +14,7 @@ use replay_data::rows::{OperationCompletionRow, TableId};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
-pub static OPERATIONS_LOG: Descriptor = Descriptor {
+pub(crate) static OPERATIONS_LOG: Descriptor = Descriptor {
     name: "intelligence.operations-log",
     version: 7,
     title: "Espionage operations",
@@ -55,13 +55,13 @@ pub const COUNTRY: usize = 10;
 pub const PHASES: usize = 11;
 pub const PHASE: usize = 12;
 
-pub const STATUS_PREPARING: &str = "Preparing";
-pub const STATUS_RUNNING: &str = "Running";
-pub const STATUS_COMPLETED: &str = "Completed";
+pub(crate) const STATUS_PREPARING: &str = "Preparing";
+pub(crate) const STATUS_RUNNING: &str = "Running";
+pub(crate) const STATUS_COMPLETED: &str = "Completed";
 pub const STATUS_ENDED: &str = "Ended";
 
 pub const NOT_COMPLETED: &str = "Operation has not completed";
-pub const NOT_PREPARING: &str = "Not preparing";
+pub(crate) const NOT_PREPARING: &str = "Not preparing";
 const NO_PARTY: &str = "This operation's country is not known at this hour";
 const NO_PREP: &str = "Preparation was not recorded";
 const NO_COMP_OUTCOME: &str = "Operation outcome was not recorded because operation completions were not complete";
@@ -112,7 +112,7 @@ fn known_text(s: &str) -> TextValue {
     TextValue::Known(Text::new(s).expect("fixed operation word"))
 }
 
-pub fn preparation_percent(current: i64, required: i64) -> Option<i32> {
+pub(crate) fn preparation_percent(current: i64, required: i64) -> Option<i32> {
     let ratio = if required == 0 {
         0
     } else if [i64::MIN, i64::MIN + 1, i64::MAX].contains(&current) {
@@ -363,7 +363,7 @@ impl OpEpisode {
     }
 }
 
-pub struct OperationsLog {
+pub(crate) struct OperationsLog {
     out: LogOut,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -604,6 +604,11 @@ impl OperationsLog {
 }
 
 impl Stream for OperationsLog {
+    fn next_wake(&self) -> Option<i32> {
+        let counts_phases = |raw: &RawOp| !raw.terminal && raw.duration_days.is_some_and(|days| days != 0) && raw.phase_count.is_some_and(|count| count > 0);
+        (self.joined.is_some() || self.live_ops.values().any(counts_phases)).then_some(i32::MIN)
+    }
+
     fn joined(&mut self, seam: Seam) {
         self.out.joined(seam);
         self.joined = Some(seam);

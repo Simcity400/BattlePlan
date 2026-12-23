@@ -194,11 +194,11 @@ impl MonthsPlace {
 
 pub const UNREAD_KEY: &str = widget_core::body::STATE_NOT_RECORDED;
 
-pub fn unread_entry(cx: &Ctx<'_>) -> widget_core::paint::LegendEntry {
+pub(crate) fn unread_entry(cx: &Ctx<'_>) -> widget_core::paint::LegendEntry {
     widget_core::paint::LegendEntry { pattern: widget_core::paint::Pattern::Hatched, ..widget_core::paint::LegendEntry::new(UNREAD_KEY, cx.ink(cx.styles.legend.missing_swatch_mark)) }
 }
 
-pub fn is_unread_entry(e: &widget_core::paint::LegendEntry) -> bool {
+pub(crate) fn is_unread_entry(e: &widget_core::paint::LegendEntry) -> bool {
     e.pattern == widget_core::paint::Pattern::Hatched && e.id.is_none() && e.label == UNREAD_KEY
 }
 
@@ -211,7 +211,7 @@ pub fn title(col: &MonthCol, columns: Columns) -> String {
     }
 }
 
-pub fn span_title(first: &MonthCol, last: &MonthCol, columns: Columns) -> String {
+pub(crate) fn span_title(first: &MonthCol, last: &MonthCol, columns: Columns) -> String {
     let ((y0, m0), (y1, m1)) = (month_year(first.month), month_year(last.last));
     match columns {
         Columns::Years if y0 == y1 => y0.to_string(),
@@ -279,7 +279,7 @@ fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], mon
     MonthCol { month, last: month, hour, open, dark: None, read: !parts.is_empty(), parts, missing, unread, outside, from, partial, stamp: Stamp::fresh() }
 }
 
-pub fn months_shown(model: &TimeChartModel, window: (f32, f32)) -> (i32, i32) {
+pub(crate) fn months_shown(model: &TimeChartModel, window: (f32, f32)) -> (i32, i32) {
     let at = |offset: f32| model.origin().saturating_add(offset.max(0.0) as i32);
     let (first, last) = (month_index(model.first()), month_index(model.hour()));
     let a = month_index(at(window.0)).clamp(first, last);
@@ -287,7 +287,7 @@ pub fn months_shown(model: &TimeChartModel, window: (f32, f32)) -> (i32, i32) {
     (a, z)
 }
 
-pub fn shown_for(columns: Columns, (a, z): (i32, i32)) -> (i32, i32) {
+pub(crate) fn shown_for(columns: Columns, (a, z): (i32, i32)) -> (i32, i32) {
     match columns {
         Columns::Year(year) => {
             let (jan, dec) = year_months(year);
@@ -297,8 +297,8 @@ pub fn shown_for(columns: Columns, (a, z): (i32, i32)) -> (i32, i32) {
     }
 }
 
-pub const PART_UNREAD: &str = "Some months shown were not wholly read, so the total is at least this";
-pub const NONE_READ: &str = "No month shown holds a recorded reading";
+pub(crate) const PART_UNREAD: &str = "Some months shown were not wholly read, so the total is at least this";
+pub(crate) const NONE_READ: &str = "No month shown holds a recorded reading";
 pub const TOO_LARGE: &str = "The months' figures are too large to add together";
 
 fn with_coverage(sum: Value, incomplete: bool) -> Value {

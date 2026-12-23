@@ -1,7 +1,7 @@
 use crate::codec;
 use crate::engaged::{self, Continuity, Engaged, HourSides};
 use crate::icons::{self, IconFold, IconHour, Kept};
-use crate::naval_icons::naval_icon_hour;
+use crate::naval_icons::{self, naval_icon_hour};
 use crate::read::{available, whole};
 use crate::sides::{self, recorded_bytes};
 use replay_data::{Hour, rows::{TableId, TableSchema, tables}};
@@ -18,12 +18,12 @@ pub const LAND_ICON: usize = 0;
 pub const NAVAL_ICON: usize = 1;
 pub const ICON_KINDS: usize = 2;
 
-pub const SIDE_TABLES: [&[TableId]; KINDS] = [
+pub(crate) const SIDE_TABLES: [&[TableId]; KINDS] = [
     &[TableId::LandCombats, TableId::LandCombatSides],
     &[TableId::NavalCombats, TableId::NavalCombatDetails, TableId::NavalCombatParticipants, TableId::TaskForces],
 ];
 
-pub const ICON_TABLES: [TableId; 5] = [
+pub(crate) const ICON_TABLES: [TableId; 5] = [
     TableId::LandCombats,
     TableId::LandCombatSides,
     TableId::NavalCombats,
@@ -31,7 +31,7 @@ pub const ICON_TABLES: [TableId; 5] = [
     TableId::NavalCombatDetails,
 ];
 
-pub const VIEWER_TABLES: [TableId; 12] = [
+pub(crate) const VIEWER_TABLES: [TableId; 12] = [
     TableId::Campaign,
     TableId::CountryLinks,
     TableId::Countries,
@@ -55,6 +55,10 @@ pub fn tables() -> Vec<TableId> {
     tables.sort_by_key(|table| table.index());
     tables.dedup();
     tables
+}
+
+pub fn fields_read(table: TableId) -> u64 {
+    if table == TableId::NavalCombatShips { naval_icons::CENSUS_FIELDS } else { u64::MAX }
 }
 
 pub fn icon_source(kind: usize) -> usize {

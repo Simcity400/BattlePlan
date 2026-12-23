@@ -10,7 +10,7 @@ use viewer_combat::{
 };
 
 #[derive(Default)]
-pub struct MapKeys {
+pub(crate) struct MapKeys {
     pub focus: Focus,
     pub stops: Vec<Stop>,
     pub ring: bool,
@@ -21,12 +21,12 @@ pub struct MapKeys {
 }
 
 impl MapKeys {
-    pub fn to_points(&self, rect: [f32; 4]) -> Option<egui::Rect> {
+    pub(crate) fn to_points(&self, rect: [f32; 4]) -> Option<egui::Rect> {
         let (origin, per) = self.points?;
         Some(egui::Rect::from_min_size(origin + egui::vec2(rect[0], rect[1]) * per, egui::vec2(rect[2], rect[3]) * per))
     }
 
-    pub fn ring_rect(&self) -> Option<egui::Rect> {
+    pub(crate) fn ring_rect(&self) -> Option<egui::Rect> {
         self.ring.then(|| self.focus.stop(&self.stops)).flatten().and_then(|stop| self.to_points(stop.rect))
     }
 
@@ -160,7 +160,7 @@ impl Viewer {
             self.map_keys.names = Some((content, size, names));
         }
         let authored = self.map_keys.names.as_ref().map(|(_, _, names)| names.as_slice()).unwrap_or_default();
-        let results = self.picker.find.results();
+        let results = self.picker.find.names();
         let (slots, modes) = self.picker.mode_names();
         let name = |control: &Control| -> String {
             match control {
@@ -203,6 +203,10 @@ impl Viewer {
 
     pub(super) fn map_access(&mut self, ctx: &egui::Context, canvas: egui::Id, mut child: impl FnMut(egui::Id, egui::Rect)) {
         use egui::accesskit::{Action, Role};
+        ctx.accesskit_node_builder(canvas, |node| {
+            node.set_role(Role::Canvas);
+            node.set_label("Map Surface");
+        });
         let focused = self.map_keys.focus.focused().cloned();
         let mut active = None;
         let mut focus = None;

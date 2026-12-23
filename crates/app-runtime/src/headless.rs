@@ -8,7 +8,7 @@ use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
 
 const WAIT_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 
-pub const NO_POPOUT_TO_SHOOT: &str = "No pop-out window is open to shoot";
+pub(crate) const NO_POPOUT_TO_SHOOT: &str = "No pop-out window is open to shoot";
 
 pub struct Offscreen {
     pub texture: wgpu::Texture,
@@ -38,7 +38,7 @@ pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_capture::Shot, Str
     read_region(gpu, texture, [0, 0, texture.width(), texture.height()], None)
 }
 
-pub fn read_region(gpu: &Gpu, texture: &wgpu::Texture, clip: [u32; 4], mut staging: Option<&mut Option<(wgpu::Buffer, u64)>>) -> Result<app_capture::Shot, String> {
+pub(crate) fn read_region(gpu: &Gpu, texture: &wgpu::Texture, clip: [u32; 4], mut staging: Option<&mut Option<(wgpu::Buffer, u64)>>) -> Result<app_capture::Shot, String> {
     let [x, y, width, height] = clip;
     if width == 0 || height == 0 || x.saturating_add(width) > texture.width() || y.saturating_add(height) > texture.height() {
         return Err(format!("readback {x},{y},{width},{height} is not inside {}x{}", texture.width(), texture.height()));
@@ -94,7 +94,7 @@ pub fn read_region(gpu: &Gpu, texture: &wgpu::Texture, clip: [u32; 4], mut stagi
     Ok(shot)
 }
 
-pub fn read_premultiplied(gpu: &Gpu, texture: &wgpu::Texture, clip: crate::headless::draw::PixelClip) -> Result<Vec<u8>, String> {
+pub(crate) fn read_premultiplied(gpu: &Gpu, texture: &wgpu::Texture, clip: crate::headless::draw::PixelClip) -> Result<Vec<u8>, String> {
     let (width, height) = (clip.width, clip.height);
     let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor { label: Some("full-screen controls readback"), size: u64::from(stride * height), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
@@ -123,7 +123,7 @@ pub fn read_premultiplied(gpu: &Gpu, texture: &wgpu::Texture, clip: crate::headl
     Ok(out)
 }
 
-pub const PRESS_FRAMES: u32 = 8;
+pub(crate) const PRESS_FRAMES: u32 = 8;
 
 pub struct Run<'a> {
     pub woken: &'a Woken,
@@ -134,7 +134,7 @@ pub struct Run<'a> {
     pub pixels_per_point: f32,
 }
 
-pub fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
+pub(crate) fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
     shell.confine(path, false)?;
     output_snapshot(shell, path)
 }
@@ -150,7 +150,7 @@ fn unconfirmed(path: &Path, warning: Option<String>) {
     }
 }
 
-pub fn write_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(), String> {
+pub(crate) fn write_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(), String> {
     shell.confine(path, false)?;
     output_shot(shell, shot, path)
 }
@@ -159,7 +159,7 @@ fn output_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(
     crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
 }
 
-pub const POPOUT_SIZE: [u32; 2] = [640, 360];
+pub(crate) const POPOUT_SIZE: [u32; 2] = [640, 360];
 
 pub struct Driver {
     pub target: Offscreen,
@@ -255,6 +255,21 @@ impl Driver {
         }
     }
 
+    fn rest(&mut self, shell: &mut Shell, seconds: f64, app: &mut Vec<app_state::app::AppEvent>, events: &mut Vec<egui::Event>, reached: impl Fn(&Shell) -> bool) -> Result<bool, String> {
+        let began = std::time::Instant::now();
+        let mut last = began;
+        while !reached(shell) {
+            if (last - began).as_secs_f64() >= seconds {
+                return Ok(false);
+            }
+            std::thread::sleep(WAIT_FRAME);
+            let now = std::time::Instant::now();
+            self.turn(shell, (now - last).as_secs_f64(), app, events)?;
+            last = now;
+        }
+        Ok(true)
+    }
+
     pub fn draw_once(&mut self, shell: &mut Shell, app: &mut Vec<app_state::app::AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
         let was = self.drawing;
         self.drawing = true;
@@ -280,14 +295,14 @@ impl Driver {
         read_region(shell.gpu(), &self.target.texture, [0, 0, size[0], size[1]], Some(&mut self.staging))
     }
 
-    pub fn shot_region(&mut self, shell: &Shell, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
+    pub(crate) fn shot_region(&mut self, shell: &Shell, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
         if !self.drawn {
             return Err("the offscreen target holds no drawn frame".to_owned());
         }
         read_region(shell.gpu(), &self.target.texture, clip, Some(&mut self.staging))
     }
 
-    pub fn popout_shot(&self, shell: &Shell) -> Result<app_capture::Shot, String> {
+    pub(crate) fn popout_shot(&self, shell: &Shell) -> Result<app_capture::Shot, String> {
         self.popout.as_ref().map(|(_, held)| held.shot(shell.gpu())).ok_or_else(|| NO_POPOUT_TO_SHOOT.to_owned())?
     }
 }
@@ -355,6 +370,30 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     driver.turn(&mut shell, 1.0 / 60.0, &mut app, &mut events)?;
                 }
             }
+            Some(Step::RestUntil { label, seconds }) => {
+                if !driver.rest(&mut shell, seconds, &mut app, &mut events, |shell| shell.find(&label).is_some())? {
+                    return Err(format!("“{label}” did not appear within {seconds} seconds of rest."));
+                }
+            }
+            Some(Step::UntilSnapshot { at, is, seconds }) => {
+                if !driver.rest(&mut shell, seconds, &mut app, &mut events, |shell| crate::snapshot::snapshot(shell).pointer(&at) == Some(&is))? {
+                    let now = crate::snapshot::snapshot(&shell).pointer(&at).cloned().unwrap_or_default();
+                    return Err(format!("{at} is {now} after {seconds} seconds of rest, not {is}."));
+                }
+            }
+            Some(Step::UntilMapParts { seen, seconds }) => {
+                let began = std::time::Instant::now();
+                let mut last = began;
+                while !seen.seen() {
+                    if (last - began).as_secs_f64() > seconds {
+                        return Err(format!("The map’s held parts were not {seen:?} within {seconds} seconds."));
+                    }
+                    std::thread::sleep(WAIT_FRAME);
+                    let now = std::time::Instant::now();
+                    driver.turn(&mut shell, (now - last).as_secs_f64(), &mut app, &mut events)?;
+                    last = now;
+                }
+            }
             Some(Step::Resize(size)) => driver.resize(&shell, size),
             Some(Step::Frames { count, dt }) => {
                 for _ in 0..count {
@@ -362,14 +401,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 }
             }
             Some(Step::Wait(millis)) => {
-                let until = std::time::Instant::now() + std::time::Duration::from_millis(millis);
-                let mut last = std::time::Instant::now();
-                while std::time::Instant::now() < until {
-                    std::thread::sleep(WAIT_FRAME);
-                    let now = std::time::Instant::now();
-                    driver.turn(&mut shell, (now - last).as_secs_f64(), &mut app, &mut events)?;
-                    last = now;
-                }
+                driver.rest(&mut shell, std::time::Duration::from_millis(millis).as_secs_f64(), &mut app, &mut events, |_| false)?;
             }
             Some(Step::Settle) => {
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
@@ -455,7 +487,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     let shot = run.shot.map_or(Ok(()), |path| driver.shot(&shell).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));
-    shell.shutdown();
+    shell.leave();
     let failures: Vec<String> = [played, finished, shot, snapshot].into_iter().filter_map(Result::err).collect();
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
@@ -472,7 +504,7 @@ impl Woken {
         })
     }
 
-    pub fn wake_now(&self) {
+    pub(crate) fn wake_now(&self) {
         *self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
         self.0.1.notify_one();
     }

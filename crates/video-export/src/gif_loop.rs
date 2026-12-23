@@ -1,10 +1,9 @@
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::path::Path;
 
 use crate::loops::centiseconds;
 
-pub const NEUQUANT_SAMPLE: i32 = 10;
+pub(crate) const NEUQUANT_SAMPLE: i32 = 10;
 
 pub struct GifLoop<W: Write> {
     encoder: gif::Encoder<W>,
@@ -27,9 +26,6 @@ fn gif_error(error: gif::EncodingError) -> io::Error {
 }
 
 impl GifLoop<BufWriter<File>> {
-    pub fn create(path: &Path, size: [u32; 2], fps: u32, colours: u32, dither: bool) -> io::Result<Self> {
-        GifLoop::new(BufWriter::new(File::create(path)?), size, fps, colours, dither)
-    }
 }
 
 impl<W: Write> GifLoop<W> {
@@ -66,7 +62,7 @@ impl<W: Write> GifLoop<W> {
     }
 }
 
-pub fn quantize(rgba: &[u8], width: usize, colours: u32, dither: bool) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn quantize(rgba: &[u8], width: usize, colours: u32, dither: bool) -> (Vec<u8>, Vec<u8>) {
     let quant = color_quant::NeuQuant::new(NEUQUANT_SAMPLE, colours as usize, rgba);
     let palette: Vec<u8> = quant.color_map_rgb();
     if !dither {

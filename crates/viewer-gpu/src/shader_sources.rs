@@ -16,7 +16,7 @@ pub fn library(
 ) -> (shader_pipeline::library::Library, Vec<String>) {
     let defines = globals(map, decode);
     (
-        shader_pipeline::library::Library::new(Arc::new(layers.clone())),
+        shader_pipeline::library::Library::new(Arc::new(layers.clone())).with_edit(crate::zero_work::edit),
         defines,
     )
 }
@@ -114,7 +114,7 @@ fn graph<B: Clone + AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_
 }
 
 #[derive(Debug, Default)]
-pub struct Audit {
+pub(crate) struct Audit {
     pub lines: Vec<String>,
     pub affected_passes: usize,
 }

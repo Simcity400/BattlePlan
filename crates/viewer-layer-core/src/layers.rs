@@ -12,7 +12,6 @@ use std::{
         atomic::{AtomicBool, AtomicI64, Ordering},
     },
 };
-use viewer_engagements::engagement_history::History;
 use viewer_gpu::{camera::MapSize, province_admission::Admission};
 use viewer_foundation::perspective;
 use viewer_map_modes::map_mode::MapMode;
@@ -36,7 +35,7 @@ pub struct View {
 }
 
 impl View {
-    pub fn same_declaration(&self, other: &Self) -> bool {
+    pub(crate) fn same_declaration(&self, other: &Self) -> bool {
         let unplaced = |view: &Self| Self { camera_height: 0.0, camera: None, target: None, viewport: [0; 2], projection: viewer_gpu::camera::Projection::FitHeight, ..view.clone() };
         unplaced(self) == unplaced(other)
     }
@@ -626,7 +625,7 @@ impl<P> Fed<P> {
         self.due.put(self.applied);
     }
 
-    pub fn applied_through(&mut self, hour: Hour) {
+    pub(crate) fn applied_through(&mut self, hour: Hour) {
         self.backward = self.applied.is_some_and(|prev| hour < prev);
         self.applied = Some(hour);
         self.due.put(self.applied);
@@ -739,7 +738,7 @@ impl<'a> Sight<'a> {
         Some(dx * dx + dz * dz <= (hearing + reach) * (hearing + reach))
     }
 
-    pub fn province_heard(&self, province: u32, hearing: Option<f32>) -> Option<bool> {
+    pub(crate) fn province_heard(&self, province: u32, hearing: Option<f32>) -> Option<bool> {
         let (eye, hearing) = (self.eye?, hearing?);
         let Some(&[min_x, min_z, max_x, max_z]) = self.content?.bounds.get(&province) else { return Some(false) };
         let [dx, dz] = [eye[0] - eye[0].clamp(min_x, max_x), eye[2] - eye[2].clamp(min_z, max_z)];
@@ -856,7 +855,7 @@ impl Dirty {
         self.list.first().map(|&(_, frame)| frame)
     }
 
-    pub fn settle_bounded(&mut self, limit: usize, mut each: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+    pub(crate) fn settle_bounded(&mut self, limit: usize, mut each: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
         let target = self.list.len().min(limit);
         let mut done = 0;
         while done < target {
@@ -892,20 +891,16 @@ pub enum KeptAt {
 }
 
 impl KeptAt {
-    pub fn of(index: Option<(&Arc<History>, replay_data::BranchId)>, head: Option<Hour>, viewer: u32) -> Self {
-        match (index, head) {
-            (Some((history, branch)), Some(head)) => Self::At(head, history.provenance(branch, head, viewer)),
-            _ => Self::Unindexed,
-        }
+    pub fn of(index: &crate::engagements::Index, head: Option<Hour>, viewer: u32) -> Self {
+        head.map_or(Self::Unindexed, |head| Self::At(head, index.history.provenance(index.branch, head, viewer)))
     }
 
-    pub fn advance(self, now: Self, index: Option<(&Arc<History>, replay_data::BranchId)>, kind: usize, viewer: u32) -> Option<Vec<u64>> {
+    pub fn advance(self, now: Self, index: &crate::engagements::Index, kind: usize, viewer: u32) -> Option<Vec<u64>> {
         match (self, now) {
             (Self::Unindexed, Self::Unindexed) => Some(Vec::new()),
             (Self::At(from, held), Self::At(head, found)) if held == found => match found {
                 viewer_engagements::engagement_history::Provenance::Indexed => {
-                    let (history, branch) = index?;
-                    history.icons_changed(kind, branch, from, head, viewer)
+                    index.history.icons_changed(kind, index.branch, from, head, viewer)
                 }
                 _ => Some(Vec::new()),
             },
@@ -1134,7 +1129,7 @@ impl<'a> Inputs<'a> {
         io::Error::new(io::ErrorKind::InvalidData, format!("The {} layer is refused: {why}", self.layer))
     }
 
-    pub fn into_tables(self) -> BTreeMap<usize, Read> {
+    pub(crate) fn into_tables(self) -> BTreeMap<usize, Read> {
         self.tables
     }
 

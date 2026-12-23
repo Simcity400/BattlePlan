@@ -92,7 +92,7 @@ impl Read {
     }
 }
 
-pub fn level_for(shift: u32) -> Option<usize> {
+pub(crate) fn level_for(shift: u32) -> Option<usize> {
     LEVELS.iter().rposition(|&l| l <= shift)
 }
 

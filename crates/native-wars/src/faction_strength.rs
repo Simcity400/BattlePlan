@@ -13,7 +13,7 @@ use crate::factions::link;
 pub const ABSENT: &str = "The faction has no member at this hour";
 pub const NOT_WHOLE: &str = "A member's factory count does not fit a whole number the game shows";
 pub const OVERFLOW: &str = "The faction's total does not fit a number the chart can show";
-pub const TERRITORY_MISSING: &str = "The faction's territory was not recorded at this hour: a member's territory, or who belongs to the faction, was not recorded";
+pub(crate) const TERRITORY_MISSING: &str = "The faction's territory was not recorded at this hour: a member's territory, or who belongs to the faction, was not recorded";
 
 pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "With measure factories, the faction's members' factories under the chosen count, summed over its members at the hour: count free gives each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade; count built gives every built factory, damaged ones included; count topBar gives built factories less damaged ones and those given away, as the game's top bar does; with measure territory, the faction's territory under the chosen territory measure and rule, as FactionTotals sums it over its members")
     .label("Available Factories")
@@ -33,7 +33,7 @@ pub const COUNT_PARAM: ParamSpec = ParamSpec {
     meaning: "With measure factories, which factory count to sum: available (free), built, or the top bar's",
 };
 
-pub const TERRITORY_MEASURE_PARAM: ParamSpec = ParamSpec {
+pub(crate) const TERRITORY_MEASURE_PARAM: ParamSpec = ParamSpec {
     name: "territoryMeasure",
     choices: &["states", "provinces", "victoryPoints", "area"],
     default: "states",
@@ -47,7 +47,7 @@ pub const RULE_PARAM: ParamSpec = ParamSpec {
     meaning: "With measure territory, which territorial rule to count: controlled or owned",
 };
 
-pub static FACTION_STRENGTH: Descriptor = Descriptor {
+pub(crate) static FACTION_STRENGTH: Descriptor = Descriptor {
     name: dataset::factions::STRENGTH,
     version: 2,
     title: "Faction strength",
@@ -137,7 +137,7 @@ pub fn member_count(count: Count, figures: [Option<i64>; 17]) -> Result<i64, Unk
     }
 }
 
-pub struct FactionStrength {
+pub(crate) struct FactionStrength {
     out: SeriesOut,
     holding: Holding,
     faction: usize,

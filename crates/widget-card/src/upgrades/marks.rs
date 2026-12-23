@@ -13,7 +13,7 @@ use widget_models::upgrades::{Branch, Figure, Held, Upgrade, UpgradesModel};
 use super::layout::{Latest, Size, UpgradesLayout, UpgradesState, UpgradesTarget};
 
 pub const BRANCHES: &str = "Agency Branches";
-pub const LATEST: &str = "Latest Upgrade";
+pub(crate) const LATEST: &str = "Latest Upgrade";
 
 pub fn list_key() -> Key {
     Key::of(("upgrades", "list"))
@@ -55,7 +55,7 @@ fn shown(f: &Formatted, font: TypeRole, ink: ColourRole, cx: &Ctx<'_>) -> Piece 
     }
 }
 
-pub fn figure_pieces(fig: &Figure, cx: &Ctx<'_>) -> Vec<Piece> {
+pub(crate) fn figure_pieces(fig: &Figure, cx: &Ctx<'_>) -> Vec<Piece> {
     let st = &cx.styles.upgrades;
     let value = printed(&fig.value, &fig.format);
     let mut pieces = vec![shown(&value, st.figure_font, st.figure_ink, cx)];
@@ -88,10 +88,10 @@ fn put(out: &mut Option<&mut Out<UpgradesTarget>>, key: Key, pieces: &[Piece], x
     }
 }
 
-pub const FACT_STATUS: &str = "status";
+pub(crate) const FACT_STATUS: &str = "status";
 pub const FACT_FIGURE: &str = "lead figure";
-pub const FACT_LATEST: &str = "latest";
-pub const FACT_UPGRADES: &str = "upgrades";
+pub(crate) const FACT_LATEST: &str = "latest";
+pub(crate) const FACT_UPGRADES: &str = "upgrades";
 
 fn said(pieces: &[Piece]) -> String {
     pieces.iter().map(|p| p.text.as_str()).collect()
@@ -123,7 +123,7 @@ pub fn state(upgrade: &Upgrade, created: bool) -> State {
     }
 }
 
-pub fn medallion<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, upgrade: &Upgrade, state: State, cx: &Ctx<'_>) {
+pub(crate) fn medallion<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, upgrade: &Upgrade, state: State, cx: &Ctx<'_>) {
     let st = &cx.styles.upgrades;
     let tone = match state {
         State::Held => Tone::FULL,
@@ -161,7 +161,7 @@ fn ring<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, fract
     }
 }
 
-pub fn level_words(upgrade: &Upgrade) -> Option<String> {
+pub(crate) fn level_words(upgrade: &Upgrade) -> Option<String> {
     (upgrade.levels > 1).then(|| format!("{}/{}", count(&super::layout::held_value(upgrade)).drawn, upgrade.levels))
 }
 
@@ -189,7 +189,7 @@ fn owned<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, cx: 
     widget_core::icons::draw(out, key.child("check"), Rect::new(badge.x0 + inset, badge.y0 + inset, badge.x1 - inset, badge.y1 - inset), widget_core::icons::Icon::Check, check);
 }
 
-pub fn progress_words(upgrade: &Upgrade) -> Option<String> {
+pub(crate) fn progress_words(upgrade: &Upgrade) -> Option<String> {
     let work = upgrade.work.as_ref()?;
     let percent = work.fraction().map(|f| widget_core::format::format_whole_percent(f64::from(f)));
     let level = work.target().filter(|_| upgrade.levels > 1).map(|n| format!("Level {n}"));
@@ -273,11 +273,11 @@ fn totals(branches: &[Branch]) -> (Value, Value) {
     (held, Value::known(widget_core::Fixed::integer(of)))
 }
 
-pub fn branch_totals(branch: &Branch) -> (Value, Value) {
+pub(crate) fn branch_totals(branch: &Branch) -> (Value, Value) {
     totals(std::slice::from_ref(branch))
 }
 
-pub fn all_totals(branches: &[Branch]) -> (Value, Value) {
+pub(crate) fn all_totals(branches: &[Branch]) -> (Value, Value) {
     totals(branches)
 }
 
@@ -472,7 +472,7 @@ pub fn right_side(model: &UpgradesModel, size: Size, latest: Option<Latest>, rec
     }
 }
 
-pub fn latest_words(upgrade: &Upgrade, level: usize) -> Option<String> {
+pub(crate) fn latest_words(upgrade: &Upgrade, level: usize) -> Option<String> {
     let Held::Levels(levels) = &upgrade.held else { return None };
     let reached = levels.get(level)?;
     let hour = reached.measured().and_then(|h| i32::try_from(h.trunc()).ok())?;

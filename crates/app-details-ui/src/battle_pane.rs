@@ -204,6 +204,7 @@ impl Pen<'_, '_> {
     }
 
     fn fold(&mut self, section: Section, title: &str, count: Option<String>, segments: Option<(&[String], u8)>, open: bool) -> bool {
+        debug_assert_eq!(segments.map_or(0, |(labels, _)| labels.len()), section.choices().len());
         self.end_fold();
         let height = self.c.battle_fold_height;
         let top = self.y;

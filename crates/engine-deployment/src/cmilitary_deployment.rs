@@ -23,7 +23,6 @@ pub const FIXED_POINT_SCALE: i64 = 100_000;
 pub const CONSTRUCT_RVA: Rva = Rva(0x00d4_6d40);
 
 pub const SIDE_HAVE: u8 = 0;
-pub const SIDE_NEED: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fields {

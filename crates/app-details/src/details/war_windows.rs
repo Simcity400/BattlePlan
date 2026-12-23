@@ -16,7 +16,7 @@ use crate::missing::BLANK_VALUE;
 pub const FACTION: &str = dataset::factions::DETAIL;
 
 pub const FOUNDED: &str = "Founded";
-pub const DISSOLVED: &str = "Dissolved";
+pub(crate) const DISSOLVED: &str = "Dissolved";
 pub const LEADER: &str = "Leader";
 pub const MANIFEST_LABEL: &str = "Manifest";
 pub const MEMBERS: &str = "Members";

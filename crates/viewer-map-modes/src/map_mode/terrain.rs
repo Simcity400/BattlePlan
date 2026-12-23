@@ -8,7 +8,7 @@ use content_reader_regions::regions::StrategicRegion;
 use map_display_data::landscape::{ModeLayer, Style};
 use super::pack;
 
-pub const TERRAIN_GRADIENT: u8 = 127;
+pub(crate) const TERRAIN_GRADIENT: u8 = 127;
 const LAND: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

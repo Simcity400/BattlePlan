@@ -19,14 +19,14 @@ use crate::war_choice::{MemberRow, NO_SHARE, UNREAD, WAR_OPTION, as_of_text, dat
 use crate::war_history::{CAPITULATION_ROW, HOUR, KIND, PARTICIPANTS, SLOT, WAR_LABELS, run_slot};
 
 const NOT_SUMMED: &str = "Not Summed";
-pub const PARTICIPATION_IS_A_SHARE: &str = "Participation is already each country's share of its side";
+pub(crate) const PARTICIPATION_IS_A_SHARE: &str = "Participation is already each country's share of its side";
 pub const JOINED: &str = "Joined";
 pub const LEFT: &str = "Left";
 pub const CAPITULATED: &str = "Capitulated";
-pub const JOINED_BEFORE: &str = "It joined the war before the recorded hours";
-pub const LEFT_UNSEEN: &str = "It left the war inside a recording gap";
-pub const NO_MEMBERSHIP: &str = "No membership of this war is recorded for this country up to this hour";
-pub const NO_PARTICIPANTS: &str = "The war's participants (wars.participants) were not read";
+pub(crate) const JOINED_BEFORE: &str = "It joined the war before the recorded hours";
+pub(crate) const LEFT_UNSEEN: &str = "It left the war inside a recording gap";
+pub(crate) const NO_MEMBERSHIP: &str = "No membership of this war is recorded for this country up to this hour";
+pub(crate) const NO_PARTICIPANTS: &str = "The war's participants (wars.participants) were not read";
 
 const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS, Read { dataset: &PARTICIPANTS, params: &[] }];
 
@@ -84,7 +84,7 @@ struct SideMeasure {
     column: usize,
 }
 
-pub const SIDES_MEASURES: [(&str, &str, &str, usize); 10] = [
+pub(crate) const SIDES_MEASURES: [(&str, &str, &str, usize); 10] = [
     ("participation", "Participation", "War Participation", PARTICIPATION),
     ("equipment-damage", "Equipment", "Equipment Destroyed", EQUIPMENT_DAMAGE),
     ("occupation", "Territory", "Territory Occupied", OCCUPATION),
@@ -251,7 +251,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
     b.build().map_err(views::not_built)
 }
 
-pub static SIDES_VIEW: View = View {
+pub(crate) static SIDES_VIEW: View = View {
     kind: "war-contribution",
     view: "sides",
     title: "War Contribution",

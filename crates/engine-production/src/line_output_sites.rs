@@ -28,7 +28,7 @@ pub struct EntrySite {
     pub rva: Rva,
 }
 
-pub const PRODUCERS: [&str; 4] = ["military", "naval", "railway gun", "ship refit"];
+pub(crate) const PRODUCERS: [&str; 4] = ["military", "naval", "railway gun", "ship refit"];
 
 pub const CREDIT: HookSite = HookSite {
     name: "credit",
@@ -59,13 +59,13 @@ pub const ROCKET_ADVANCE: EntrySite = EntrySite {
 
 pub const ROCKET_DELIVERY_RETURN: Rva = Rva(0x00ff_5a7a);
 pub const ROCKET_VTABLE: Rva = Rva(0x029f_8a98);
-pub const ROCKET_STATUS: usize = 0x38;
-pub const ROCKET_VARIANT: usize = 0x40;
+pub(crate) const ROCKET_STATUS: usize = 0x38;
+pub(crate) const ROCKET_VARIANT: usize = 0x40;
 pub const ROCKET_SPEED: usize = 0x60;
 
 pub const UNIT_SCALE: i64 = 100_000;
 
-pub const ROCKET_LINES: usize = 0x88;
+pub(crate) const ROCKET_LINES: usize = 0x88;
 
 pub fn output_events_per_pass(
     memory: &impl Memory,
@@ -369,7 +369,7 @@ pub fn producing_country(
     )
 }
 
-pub fn owning_country(
+pub(crate) fn owning_country(
     memory: &impl Memory,
     base: usize,
     line: usize,

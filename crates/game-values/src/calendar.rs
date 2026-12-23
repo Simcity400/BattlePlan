@@ -134,10 +134,6 @@ pub fn year_months(year: i32) -> (i32, i32) {
     (year * months, year * months + months - 1)
 }
 
-pub fn opens_quarter(month: u8) -> bool {
-    matches!(month, 1 | 4 | 7 | 10)
-}
-
 pub fn year_in_century(year: i32) -> i32 {
     year.rem_euclid(100)
 }

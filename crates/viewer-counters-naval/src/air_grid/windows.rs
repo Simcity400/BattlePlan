@@ -236,7 +236,7 @@ impl View {
         )
     }
     #[expect(clippy::too_many_arguments, reason = "the owner, the drawn grid and its names, the resources, the frame's tick and layer, its holder and the report")]
-    pub fn compose_held(
+    pub(crate) fn compose_held(
         &mut self,
         owner: u32,
         drawn: &Drawn,

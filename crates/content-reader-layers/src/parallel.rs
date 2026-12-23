@@ -9,15 +9,6 @@ pub fn map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<
     map_entering(items, || caller.clone().enter(), work)
 }
 
-pub(crate) fn map_with_limit<T: Sync, R: Send>(
-    items: &[T],
-    max_workers: usize,
-    work: impl Fn(&T) -> R + Sync,
-) -> Vec<R> {
-    let caller = job_priority::Caller::current();
-    map_entering_with_limit(items, max_workers, || caller.clone().enter(), work)
-}
-
 pub fn map_entering<T: Sync, R: Send>(
     items: &[T],
     enter: impl Fn() + Sync,
@@ -202,7 +193,6 @@ fn map_entering_with_limit<T: Sync, R: Send>(
     }
     let next = AtomicUsize::new(0);
     let diagnostics = crate::content::diagnostics::Context::capture();
-    let memory = engine_allocation::labels::current();
     let strict = crate::content::is_strict();
     let cpu_contexts: std::sync::Mutex<Vec<job_priority::accounting::Context>> =
         std::sync::Mutex::new(
@@ -241,7 +231,6 @@ fn map_entering_with_limit<T: Sync, R: Send>(
             let _gen = generation_state.enter();
             let _stop = stop_state.enter();
             let _pcpu = cpu_state.enter();
-            let _memory = engine_allocation::labels::resume(memory);
             let _strict = crate::content::enter_strict(strict);
             let helper_cpu = cpu_contexts
                 .lock()
@@ -291,11 +280,9 @@ fn carried<T>(work: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
     let caller_prio = current_os_thread_priority();
     let cpu = job_priority::accounting::Context::capture();
     let diagnostics = crate::content::diagnostics::Context::capture();
-    let memory = engine_allocation::labels::current();
     let strict = crate::content::is_strict();
     crate::content::generation::carry(crate::stop::carry(cpu::carry(move || {
         let _prio = TempOsThreadPriority::set_if_lower(caller_prio);
-        let _memory = engine_allocation::labels::resume(memory);
         let _strict = crate::content::enter_strict(strict);
         diagnostics.enter(|| {
             let _cpu = cpu.enter("content helper");

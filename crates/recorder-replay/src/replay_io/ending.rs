@@ -25,20 +25,11 @@ use std::{
     time::Instant,
 };
 
-pub fn finalize_session(session_dir: &Path, replay_dir: &Path, writers: fn() -> Writers) -> Result<Vec<PathBuf>> {
-    let finalized = finalize_session_outcome(session_dir, replay_dir, writers)?;
-    if finalized.errors.is_empty() {
-        Ok(finalized.replays)
-    } else {
-        Err(finalized.errors.join("\n"))
-    }
-}
-
 pub fn finalize_session_outcome(session_dir: &Path, replay_dir: &Path, writers: fn() -> Writers) -> Result<Finalized> {
     finalize_session_outcome_with_progress(session_dir, replay_dir, &|| Ok(()), writers)
 }
 
-pub fn finalize_session_outcome_with_progress(
+pub(crate) fn finalize_session_outcome_with_progress(
     session_dir: &Path,
     replay_dir: &Path,
     progress: &dyn Fn() -> std::io::Result<()>,

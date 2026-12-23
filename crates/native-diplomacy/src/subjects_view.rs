@@ -18,14 +18,14 @@ pub const ORDER: OptionSpec = OptionSpec {
     label: "Overlords",
     kind: OptionKind::Choice { choices: &[("first", "First Subject"), ("subjects", "Most Subjects"), ("name", "Name")], default: "first" },
 };
-pub const ORDER_SUBJECTS: OptionSpec =
+pub(crate) const ORDER_SUBJECTS: OptionSpec =
     OptionSpec { name: "subjects", label: "Subjects", kind: OptionKind::Choice { choices: &[("since", "Date Became Subject"), ("name", "Name")], default: "since" } };
-pub const FORMER: OptionSpec = OptionSpec { name: "ended", label: "Former Subjects", kind: OptionKind::Toggle { default: true } };
-pub const LEVEL_NAMES: OptionSpec = OptionSpec { name: "names", label: "Level Names In Bars", kind: OptionKind::Toggle { default: true } };
+pub(crate) const FORMER: OptionSpec = OptionSpec { name: "ended", label: "Former Subjects", kind: OptionKind::Toggle { default: true } };
+pub(crate) const LEVEL_NAMES: OptionSpec = OptionSpec { name: "names", label: "Level Names In Bars", kind: OptionKind::Toggle { default: true } };
 
 pub const LEVEL: &str = "Level";
 pub const STATUS: &str = "Status";
-pub const LEVEL_UNNAMED: &str = "No name for this autonomy level at this hour";
+pub(crate) const LEVEL_UNNAMED: &str = "No name for this autonomy level at this hour";
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so it cannot filter by country.";
 const UNREASONED: &str = "The recording gives no reason.";

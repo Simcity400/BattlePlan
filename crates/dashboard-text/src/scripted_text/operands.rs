@@ -89,7 +89,7 @@ pub(super) fn country_text(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Country {
+pub struct Country {
     pub(crate) tag: Result<String, String>,
     pub(crate) naming: Result<Naming, String>,
 }
@@ -131,7 +131,7 @@ impl<'de> Deserialize<'de> for Country {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Value {
+pub enum Value {
     Country(u32),
     Entry(Option<(Vec<u8>, u32)>),
     Number(i64),
@@ -706,13 +706,11 @@ impl<'r> Recorded<'r> {
         let caller = job_priority::Caller::current();
         let cpu = replay_frame::cpu::Context::capture();
         let diagnostics = content_reader_layers::content::diagnostics::Context::capture();
-        let memory = engine_allocation::labels::current();
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .name("scripted-localisation".into())
                 .stack_size(MAX_SCRIPTED_NESTING * 64 * 1024)
                 .spawn_scoped_carried(scope, move || {
-                    let _memory = engine_allocation::labels::resume(memory);
                     diagnostics.enter(|| {
                         let _cpu = cpu.enter("scripted localisation");
                         caller.enter();

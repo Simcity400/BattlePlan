@@ -8,28 +8,28 @@ pub use widget_data::model::Darkness;
 use widget_data::value::{Reason, Text};
 use widget_data::{Art, TextValue};
 
-pub const SEP: char = '\u{1f}';
+pub(crate) const SEP: char = '\u{1f}';
 
 pub mod col {
     pub const NAME: &str = "name";
     pub const SUB: &str = "sub";
     pub const KIND: &str = "kind";
     pub const PARENT: &str = "parent";
-    pub const OPENS: &str = "opens";
+    pub(crate) const OPENS: &str = "opens";
     pub const FLAG: &str = "flag";
     pub const ICON: &str = "icon";
     pub const TONE: &str = "tone";
-    pub const SWATCH: &str = "swatch";
+    pub(crate) const SWATCH: &str = "swatch";
     pub const PAIR: &str = "pair";
-    pub const PAIR_FLAG: &str = "pair.flag";
+    pub(crate) const PAIR_FLAG: &str = "pair.flag";
     pub const OUTCOME: &str = "outcome";
     pub const BLANK: &str = "blank";
     pub const DETAIL: &str = "detail";
     pub const SUBJECT: &str = "subject";
-    pub const SUB_ICON: &str = "sub.icon";
-    pub const SUB_FROM: &str = "sub.from";
-    pub const SUB_TO: &str = "sub.to";
-    pub const SUB_NAME: &str = "sub.name";
+    pub(crate) const SUB_ICON: &str = "sub.icon";
+    pub(crate) const SUB_FROM: &str = "sub.from";
+    pub(crate) const SUB_TO: &str = "sub.to";
+    pub(crate) const SUB_NAME: &str = "sub.name";
 
     pub const LANE: &str = "lane";
     pub const START: &str = "start";
@@ -453,7 +453,7 @@ fn check_lane(lanes: &Table, i: usize) -> Result<(), BuildError> {
     Ok(())
 }
 
-pub fn check_lanes(lanes: &Table) -> Result<(), BuildError> {
+pub(crate) fn check_lanes(lanes: &Table) -> Result<(), BuildError> {
     columns_are(lanes.columns(), LANES, true)?;
     (0..lanes.len()).try_for_each(|i| check_lane(lanes, i))
 }
@@ -884,7 +884,7 @@ impl RunMut<'_> {
     }
 }
 
-pub const NOTHING_YET: &str = "Nothing Yet";
+pub(crate) const NOTHING_YET: &str = "Nothing Yet";
 
 impl TimelineBuilder {
     pub fn new(hour: i32, first: i32) -> Self {
@@ -909,11 +909,6 @@ impl TimelineBuilder {
 
     pub fn empty(&mut self, sentence: Text) -> &mut Self {
         self.spec.empty = Some(sentence);
-        self
-    }
-
-    pub fn blank_when_empty(&mut self) -> &mut Self {
-        self.spec.empty = None;
         self
     }
 

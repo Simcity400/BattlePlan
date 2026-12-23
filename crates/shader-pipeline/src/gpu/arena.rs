@@ -97,7 +97,7 @@ impl Arena {
         Self::with_chunk(device, CHUNK)
     }
 
-    pub fn with_chunk(device: &wgpu::Device, chunk_size: u64) -> Self {
+    pub(crate) fn with_chunk(device: &wgpu::Device, chunk_size: u64) -> Self {
         Self {
             watch_motion: Default::default(),
             device: device.clone(),

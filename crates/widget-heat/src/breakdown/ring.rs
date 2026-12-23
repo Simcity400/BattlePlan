@@ -10,7 +10,7 @@ use crate::breakdown::level::{self, Colour, Shown};
 
 const START: f32 = -FRAC_PI_2;
 
-pub fn dial_size(c: &Cx<'_, '_>, room: Rect) -> f32 {
+pub(crate) fn dial_size(c: &Cx<'_, '_>, room: Rect) -> f32 {
     let st = &c.cx.styles.breakdown;
     let want = match c.size {
         Size::Wide => (room.height() * st.ring_height_ratio).max(st.ring_wide),

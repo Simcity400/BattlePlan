@@ -301,6 +301,7 @@ pub struct Source {
     bind: TimeBind,
     pub asked: Vec<Asked>,
     stale: Vec<(Asked, u64)>,
+    renewing: bool,
     taken: u64,
     took_late: Option<(u64, i32)>,
     pub answers: Vec<Answered>,
@@ -316,7 +317,7 @@ pub struct Source {
 
 impl Source {
     fn new(id: SourceId, instance: Instance, scope: Option<Scope>, bind: TimeBind, late: u64) -> Self {
-        Source { id, instance, scope, bind, asked: Vec::new(), stale: Vec::new(), taken: 0, took_late: None, answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None, posed: None, stretch: 0 }
+        Source { id, instance, scope, bind, asked: Vec::new(), stale: Vec::new(), renewing: false, taken: 0, took_late: None, answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None, posed: None, stretch: 0 }
     }
 
     fn restretch(&mut self) {
@@ -371,6 +372,10 @@ impl Source {
         self.answers.iter().find(|a| a.hour == hour)
     }
 
+    fn is_answered(&self, hour: i32) -> bool {
+        self.answer(hour).is_some_and(|answered| !matches!(answered.answer, Answer::Retried | Answer::Skipped | Answer::Nothing))
+    }
+
     fn at(&self, slot: i32, hour: i32) -> i32 {
         let within = |h: &i32| (slot..=hour).contains(h);
         let answered = self.answers.iter().filter(|a| !matches!(a.answer, Answer::Skipped)).map(|a| a.hour).filter(within).max();
@@ -389,7 +394,7 @@ impl Source {
         }
     }
 
-    pub fn verdict_for(&self, hour: i32, generation: u64) -> Option<&Verdict> {
+    pub(crate) fn verdict_for(&self, hour: i32, generation: u64) -> Option<&Verdict> {
         self.verdict.as_ref().filter(|f| f.hour == hour && f.generation == generation).map(|f| &f.verdict)
     }
 
@@ -463,6 +468,7 @@ fn lookahead(grid: i32, stride: i32, position: f64, per_frame: f64, late: u64, l
     out.into_iter().filter_map(|h| i32::try_from(h).ok()).collect()
 }
 
+const REPLACED: u64 = u64::MAX;
 const STALE_KEPT: usize = 2 * (AHEAD + 1);
 
 fn late(source: &mut Source, request: &Request, found: Found, generation: u64) -> bool {
@@ -730,6 +736,7 @@ impl Engine {
             let id = source.id;
             if source.bind != TimeBind::Follow {
                 let Some(at) = source.fixed_target(extent) else {
+                    source.renewing = false;
                     retired_answers.append(&mut source.answers);
                     source.asked.clear();
                     retired_ahead.append(&mut source.ahead);
@@ -756,6 +763,7 @@ impl Engine {
                         j += 1;
                     }
                 }
+                source.renewing &= !source.is_answered(at);
                 if source.quiet {
                     continue;
                 }
@@ -766,6 +774,7 @@ impl Engine {
                 continue;
             }
             if self.outside {
+                source.renewing = false;
                 source.asked.clear();
                 retired_ahead.append(&mut source.ahead);
                 continue;
@@ -775,6 +784,7 @@ impl Engine {
             }
             let at = source.at(cadence.slot, cadence.hour);
             out.due.extend(source.settle(at, cadence.hour, generation).into_iter().map(|r| (id, r)));
+            source.renewing &= !source.is_answered(at);
             let unanswered = source.asked.iter().filter(|a| a.hour < kept).map(|a| shown - a.shown + 1).max();
             source.late = source.late.max(unanswered.unwrap_or(0));
             let slot = Some((grid, cadence.stride, generation));
@@ -931,6 +941,28 @@ impl Engine {
             self.publish();
         }
         cleared
+    }
+
+    pub fn renew(&mut self) {
+        for source in &mut self.sources {
+            source.renewing |= !source.answers.is_empty() || source.picture.is_some() || source.verdict.is_some();
+            if let Some(old) = &mut source.picture {
+                old.generation = REPLACED;
+            }
+            source.took_late = None;
+            crate::retire::drop_bg((source.verdict.take(), std::mem::take(&mut source.ahead)));
+            for answered in &mut source.answers {
+                crate::retire::drop_bg(std::mem::replace(&mut answered.answer, Answer::Retried));
+            }
+            source.asked.clear();
+            source.stale.clear();
+            source.restretch();
+        }
+        self.publish();
+    }
+
+    pub fn is_renewing(&self, source: SourceId) -> bool {
+        self.get(source).renewing
     }
 
     pub fn retry_not_up_to_date(&mut self, source: SourceId) -> bool {

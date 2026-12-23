@@ -15,7 +15,7 @@ impl ResolvedLayers {
         version: u32,
         build: impl FnOnce(&Self) -> io::Result<T>,
     ) -> io::Result<T> {
-        self.cached_content_in(&self.context, namespace, name, version, build)
+        self.cached_content_in(false, namespace, name, version, build)
     }
 
     pub fn cached_recorded_content<T: Serialize + DeserializeOwned>(
@@ -25,12 +25,12 @@ impl ResolvedLayers {
         version: u32,
         build: impl FnOnce(&Self) -> io::Result<T>,
     ) -> io::Result<T> {
-        self.cached_content_in(&self.recorded_cache_digest(), namespace, name, version, build)
+        self.cached_content_in(true, namespace, name, version, build)
     }
 
     fn cached_content_in<T: Serialize + DeserializeOwned>(
         &self,
-        context: &[u8; 32],
+        recorded: bool,
         namespace: &str,
         name: &str,
         version: u32,
@@ -40,7 +40,11 @@ impl ResolvedLayers {
         hasher.update_str(namespace);
         hasher.update_str(name);
         hasher.update_u32(version);
-        hasher.update_fixed(context);
+        if recorded {
+            hasher.update_recorded(self);
+        } else {
+            hasher.update_fixed(&self.context);
+        }
         hasher.update_u8(u8::from(super::is_strict()));
         self.cached_serde(namespace, name, version, hasher.finish(), build)
     }
@@ -147,27 +151,11 @@ impl ResolvedLayers {
     }
 
     pub fn cache_entry_path_for(&self, namespace: &str, name: &str, key: Digest) -> Option<PathBuf> {
-        (self.context != [0; 32])
-            .then(|| self.cache_dir())
-            .flatten()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| {
-                let tag = u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8]));
-                let scoped = format!("{name}-{tag:016x}");
-                disk_cache::entry_path(&dir, namespace, &scoped)
-            })
+        self.saved().map(|saved| saved.keyed(namespace, name, key))
     }
 
     pub fn cache_entry_path(&self, namespace: &str, name: &str) -> Option<PathBuf> {
-        (self.context != [0; 32])
-            .then(|| self.cache_dir())
-            .flatten()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| {
-                let tag = u64::from_le_bytes(self.context[..8].try_into().unwrap_or([0; 8]));
-                let scoped = format!("{name}-{tag:016x}");
-                disk_cache::entry_path(&dir, namespace, &scoped)
-            })
+        self.cache_entry_path_for(namespace, name, Digest::of(self.context))
     }
 
     pub fn cached_entry<T>(
@@ -192,7 +180,7 @@ impl ResolvedLayers {
         let (witnesses, bytes, at) = disk_cache::read_witnessed(path, version, key, tracing)?;
         let value = decode(&bytes, at)?;
         if tracing {
-            for witness in witnesses.0 {
+            for witness in witnesses.reads {
                 self.trace_read(
                     &witness.path,
                     witness.layer.and_then(|layer| usize::try_from(layer).ok()),
@@ -204,6 +192,7 @@ impl ResolvedLayers {
     }
 
     pub fn witnessed<T>(&self, build: impl FnOnce(&Self) -> T) -> (T, Witnesses) {
+        let standing = self.standing();
         let reads = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&reads);
         let original = self.read_trace.clone();
@@ -223,7 +212,7 @@ impl ResolvedLayers {
         let value = build(&reader);
         drop(reader);
         let reads = std::mem::take(&mut *reads.lock().unwrap_or_else(|error| error.into_inner()));
-        (value, Witnesses(reads))
+        (value, Witnesses { reads, standing })
     }
 }
 

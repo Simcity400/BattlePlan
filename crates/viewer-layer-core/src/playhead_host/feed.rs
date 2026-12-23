@@ -4,13 +4,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use playhead::{Clock, Step};
-use recording::Generation;
+use recording::{Generation, Line, Reader};
 use replay_data::{BranchId, Hour};
+use viewer_engagements::engagement_history::History;
 use viewer_unit_reads::counter_move::MovedHours;
 
 use super::ahead::LookAhead;
 use super::at_hour::{HourTables, Moved, Unread};
-use super::engaged_form::EngagedForm;
+use super::engaged_form::FollowedForm;
 use super::mirror::{Mirrors, Notes};
 use super::{Anchors, Clocks, MapClock, lock, step_rate};
 use crate::layers::{Layers, Read};
@@ -243,7 +244,8 @@ pub struct ReaderFeed {
     tables: HourTables,
     branch: BranchId,
     generation: Generation,
-    engaged: Option<EngagedForm>,
+    history: Arc<History>,
+    engaged: Option<FollowedForm>,
     engaged_at: Option<Hour>,
     declared: BTreeMap<usize, Read>,
     ahead: Option<LookAhead>,
@@ -264,12 +266,14 @@ pub enum Fed {
 }
 
 impl ReaderFeed {
-    pub fn new(clock: Arc<ReaderClock>, tables: HourTables, branch: BranchId, engaged: Option<EngagedForm>) -> Self {
+    pub fn new(clock: Arc<ReaderClock>, tables: HourTables, branch: BranchId, history: Arc<History>) -> Self {
+        let engaged = FollowedForm::of(&history, tables.reader(), tables.line());
         Self {
             clock,
             tables,
             branch,
             generation: Generation::new(0),
+            history,
             engaged,
             engaged_at: None,
             declared: BTreeMap::new(),
@@ -285,6 +289,27 @@ impl ReaderFeed {
         }
     }
 
+    pub fn take_engaged(&mut self, reader: &Reader, line: &Line) {
+        if reader.revision() == self.tables.reader().revision()
+            && line.id == self.tables.line().id
+            && let Some(engaged) = FollowedForm::of(&self.history, reader, line)
+        {
+            (self.engaged, self.engaged_at) = (Some(engaged), None);
+        }
+    }
+
+    fn fill_engaged(&mut self, head: Hour, deadline: Option<Instant>) -> Result<bool, String> {
+        let Some(engaged) = self.engaged.as_ref().filter(|_| self.engaged_at != Some(head)) else { return Ok(true) };
+        match engaged.fill(self.branch, head, &self.generation, deadline) {
+            Ok(()) => {
+                self.engaged_at = Some(head);
+                Ok(true)
+            }
+            Err(Unread::NotReady) => Ok(false),
+            Err(unread) => Err(unreadable(head, &unread)),
+        }
+    }
+
     pub fn enable_ahead(&mut self) {
         if self.ahead.is_none() {
             let last = self.clock.range().1;
@@ -292,7 +317,7 @@ impl ReaderFeed {
         }
     }
 
-    pub fn composing_superseded(&self, composing_hour: Option<Hour>, epoch: u64) -> bool {
+    pub(crate) fn composing_superseded(&self, composing_hour: Option<Hour>, epoch: u64) -> bool {
         let now = Instant::now();
         let (decided, held) = self.clock.state(now);
         if decided == epoch {
@@ -317,15 +342,11 @@ impl ReaderFeed {
         self.branch
     }
 
-    pub fn late(&self) -> u64 {
-        self.late
-    }
-
-    pub fn late_run(&self) -> u32 {
+    pub(crate) fn late_run(&self) -> u32 {
         self.late_run
     }
 
-    pub fn set_blocking(&mut self, blocking: bool) -> bool {
+    pub(crate) fn set_blocking(&mut self, blocking: bool) -> bool {
         std::mem::replace(&mut self.blocking, blocking)
     }
 
@@ -356,7 +377,7 @@ impl ReaderFeed {
         self.tables.lend(mirrors);
     }
 
-    pub fn effective_stride(&self) -> Hour {
+    pub(crate) fn effective_stride(&self) -> Hour {
         super::ahead::boosted_stride(self.clock.stride(), self.stride_boost)
     }
 
@@ -371,7 +392,7 @@ impl ReaderFeed {
         if !still || self.tables.hour() != Some(head) {
             self.tables.resume_following();
             if let Some(engaged) = &mut self.engaged {
-                engaged.resume_following(self.tables.reader(), self.tables.line());
+                engaged.resume_following();
             }
         }
         let fed = self.fed(head, applied, mirrors, notes, moving, scope)?;
@@ -524,6 +545,9 @@ impl ReaderFeed {
             .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let moving_list = moving_columns(moving);
         if !sought && shown == Some(head) {
+            if !self.fill_engaged(head, deadline)? {
+                return Ok(Fed::Late);
+            }
             if self.tables.hour() == Some(head) {
                 if playing
                     && !scrubbing
@@ -557,14 +581,8 @@ impl ReaderFeed {
             && shown.is_some_and(|from| from < head)
             && self.ahead.is_some();
         if can_use_ahead {
-            if let Some(engaged) = self.engaged.as_ref().filter(|_| self.engaged_at != Some(head)) {
-                match engaged.fill(self.tables.reader(), self.tables.line(), self.branch, head, &self.generation, deadline) {
-                    Ok(()) => self.engaged_at = Some(head),
-                    Err(Unread::NotReady) => {
-                        return Ok(Fed::Late);
-                    }
-                    Err(unread) => return Err(unreadable(head, &unread)),
-                }
+            if !self.fill_engaged(head, deadline)? {
+                return Ok(Fed::Late);
             }
             if let (Some(scope), Some(from), Some(ahead)) = (scope.as_ref(), shown.filter(|&from| from < head), self.ahead.as_ref()) {
                 let require_snapshot = self.tables.uniform_hour(scope.essential) != Some(from);
@@ -614,13 +632,11 @@ impl ReaderFeed {
         let only = scope.as_ref().map(|scope| scope.essential);
         self.tables.lend(mirrors);
         let (engaged_res, moved) = if let Some(engaged) = self.engaged.as_ref().filter(|_| self.engaged_at != Some(head)) {
-            let reader = self.tables.reader().clone();
-            let line = self.tables.line().clone();
             let branch = self.branch;
             let generation = &self.generation;
             let tables = &mut self.tables;
             std::thread::scope(|s| {
-                let mut filling = Some(job_priority::spawn_in(s, move || engaged.fill(&reader, &line, branch, head, generation, deadline)));
+                let mut filling = Some(job_priority::spawn_in(s, move || engaged.fill(branch, head, generation, deadline)));
                 let mut join = || filling.take().map_or(Ok(()), |handle| handle.join().expect("engaged fill thread"));
                 let mut engaged_res = None;
                 let moved = tables.advance_with(head, generation, deadline, notes, only, &moving_list, sought, &mut || engaged_res.insert(join()).clone());

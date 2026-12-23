@@ -251,7 +251,7 @@ impl Notes {
     }
 }
 
-pub struct SeenCopy {
+pub(crate) struct SeenCopy {
     bytes: Option<(Vec<u32>, Vec<u8>)>,
     parts: Parts,
 }
@@ -272,7 +272,7 @@ impl SeenCopy {
         self.make_after(None).0
     }
 
-    pub fn make_after(self, before: Option<&Made>) -> (Seen, Option<Made>) {
+    pub(crate) fn make_after(self, before: Option<&Made>) -> (Seen, Option<Made>) {
         use viewer_foundation::perspective::values::Values;
         let Self { bytes, mut parts } = self;
         let Some((present, bytes)) = bytes else { return (Seen::from_parts(parts), None) };
@@ -642,7 +642,7 @@ impl Vision {
         }))
     }
 
-    pub fn shown_copy(&self) -> Result<SeenCopy, String> {
+    pub(crate) fn shown_copy(&self) -> Result<SeenCopy, String> {
         if self.fold.published() == crate::layers::Published::Nothing {
             return Err("the vision layer has published nothing yet".into());
         }

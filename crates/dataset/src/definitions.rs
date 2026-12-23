@@ -890,6 +890,22 @@ pub trait DefinitionSource: Send + Sync {
         false
     }
 
+    fn lacking(&self) -> Option<[u8; 32]> {
+        None
+    }
+
+    fn is_unsound(&self) -> bool {
+        false
+    }
+
+    fn hold(&self) {}
+
+    fn watch(&self) {}
+
+    fn is_as_read(&self) -> bool {
+        true
+    }
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -1364,6 +1380,33 @@ impl Definitions {
 
     pub fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
         self.source()?.leader_skill_values()
+    }
+
+    pub fn lacking(&self) -> Option<[u8; 32]> {
+        match &self.backing {
+            Backing::Unavailable(reason) => Some(*blake3::hash(reason.as_bytes()).as_bytes()),
+            Backing::Source(source) => source.lacking(),
+        }
+    }
+
+    pub fn is_unsound(&self) -> bool {
+        self.source().is_ok_and(DefinitionSource::is_unsound)
+    }
+
+    pub fn hold(&self) {
+        if let Ok(source) = self.source() {
+            source.hold();
+        }
+    }
+
+    pub fn watch(&self) {
+        if let Ok(source) = self.source() {
+            source.watch();
+        }
+    }
+
+    pub fn is_as_read(&self) -> bool {
+        self.source().is_ok_and(DefinitionSource::is_as_read) || matches!(self.backing, Backing::Unavailable(_))
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {

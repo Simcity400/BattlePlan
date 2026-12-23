@@ -12,21 +12,21 @@ pub const COL_FROM: &str = "from";
 pub const COL_TO: &str = "to";
 pub const COL_PROGRESS: &str = "progress";
 pub const COL_STATUS: &str = "status";
-pub const COL_AMOUNT: &str = "amount";
-pub const COL_THRESHOLD: &str = "threshold";
-pub const COL_BONUS_DAYS: &str = "bonus-days";
-pub const COL_STARTED: &str = "started";
-pub const COL_BROKEN_AT: &str = "broken-at";
+pub(crate) const COL_AMOUNT: &str = "amount";
+pub(crate) const COL_THRESHOLD: &str = "threshold";
+pub(crate) const COL_BONUS_DAYS: &str = "bonus-days";
+pub(crate) const COL_STARTED: &str = "started";
+pub(crate) const COL_BROKEN_AT: &str = "broken-at";
 
-pub const STATUS_BROKEN: &str = "Broken";
-pub const STATUS_DECRYPTING: &str = "Decrypting";
-pub const STATUS_PAUSED: &str = "Paused";
+pub(crate) const STATUS_BROKEN: &str = "Broken";
+pub(crate) const STATUS_DECRYPTING: &str = "Decrypting";
+pub(crate) const STATUS_PAUSED: &str = "Paused";
 
-pub const NO_ATTEMPT: &str = "No decryption attempt at this hour";
-pub const NO_BONUS: &str = "No decryption bonus active";
-pub const NO_CURRENT_ATTEMPT: &str = "No attempt on this cipher is under way";
-pub const NOT_BROKEN: &str = "The current attempt has not broken this cipher";
-pub const SEEN_LATE: &str = "The recording first saw this at this hour, after an hour it did not read or an attempt it did not see begin, so it happened no later than this";
+pub(crate) const NO_ATTEMPT: &str = "No decryption attempt at this hour";
+pub(crate) const NO_BONUS: &str = "No decryption bonus active";
+pub(crate) const NO_CURRENT_ATTEMPT: &str = "No attempt on this cipher is under way";
+pub(crate) const NOT_BROKEN: &str = "The current attempt has not broken this cipher";
+pub(crate) const SEEN_LATE: &str = "The recording first saw this at this hour, after an hour it did not read or an attempt it did not see begin, so it happened no later than this";
 const UNPLACED_WHY: &str = "Some ciphers could not be placed on a country at this hour";
 const NO_STRENGTH: &str = "The target's cryptology strength was not recorded";
 const NO_TARGET_ROW: &str = "The target's intelligence was not recorded at this hour";
@@ -69,7 +69,7 @@ const FIXED5_ONE: i64 = 100_000;
 const FIXED5_HALF: i64 = 50_000;
 const FIXED5_SCALE: u8 = 5;
 
-pub static DECRYPTION: Descriptor = Descriptor {
+pub(crate) static DECRYPTION: Descriptor = Descriptor {
     name: "intelligence.decryption",
     version: 3,
     title: "Decryption ciphers",
@@ -276,7 +276,7 @@ fn seen_cell(seen: Option<Seen>, none: &str) -> Cell {
     })
 }
 
-pub struct DecryptionFold {
+pub(crate) struct DecryptionFold {
     shown: Shown<u64>,
     defines: Result<CipherDefines, String>,
     link_col: usize,
@@ -302,7 +302,7 @@ pub struct DecryptionFold {
 impl DecryptionFold {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(table_columns()),
+            shown: Shown::full(table_columns()),
             defines: CipherDefines::read(&facts.definitions).map_err(|_| "The game's cipher rules could not be read from the recording".to_owned()),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             crypto_cols: CRYPTO_FIELDS.map(|name| fold::column(TableId::Cryptology, name)),

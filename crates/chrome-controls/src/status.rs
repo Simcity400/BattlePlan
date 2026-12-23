@@ -5,7 +5,7 @@ use crate::button::{Kind, Size, button};
 use crate::text::{colour, radius, styled_text};
 
 pub const DETAILS: &str = "Details";
-pub const HIDE_DETAILS: &str = "Hide Details";
+pub(crate) const HIDE_DETAILS: &str = "Hide Details";
 pub const COPY_DETAILS: &str = "Copy Details";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -91,7 +91,7 @@ pub fn short_reason(technical: &str) -> Option<&str> {
     first.split_once(": ").map(|(head, _)| head.trim()).filter(|head| plain(head))
 }
 
-pub fn io_cause(error: &std::io::Error) -> Option<&'static str> {
+pub(crate) fn io_cause(error: &std::io::Error) -> Option<&'static str> {
     use std::io::ErrorKind;
     match (error.kind(), error.raw_os_error()) {
         (_, Some(32 | 33)) => Some("Another program is using the file."),
@@ -124,7 +124,7 @@ pub type Tip<'a> = &'a dyn Fn(Response, &str) -> Response;
 pub type MarkPainter<'a> = &'a dyn Fn(&Painter, Rect, Color32);
 pub type BusyPainter<'a> = &'a dyn Fn(&Ui, Rect);
 
-pub fn plain_tip(response: Response, text: &str) -> Response {
+pub(crate) fn plain_tip(response: Response, text: &str) -> Response {
     response.on_hover_text(text)
 }
 
