@@ -123,7 +123,6 @@ pub struct Page {
     refilter_all: bool,
     budget: u64,
     now: i32,
-    stacks: Vec<Vec<usize>>,
     frames: u64,
     pending: Vec<(u64, u64)>,
     snapping: Vec<u64>,
@@ -308,7 +307,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, now: 0, stacks: Vec::new(), frames: 0, pending: Vec::new(), snapping: Vec::new(), costs: Vec::new(), admitted_at: Vec::new(), spawn: None, measure: None, analytics_updating: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, now: 0, frames: 0, pending: Vec::new(), snapping: Vec::new(), costs: Vec::new(), admitted_at: Vec::new(), spawn: None, measure: None, analytics_updating: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -316,7 +315,6 @@ impl Page {
     pub fn arrange(&mut self, placements: Vec<Placement>) -> Result<(), ViewError> {
         let sources = placements.iter().map(source_of).collect::<Result<Vec<_>, _>>()?;
         let old_times = std::mem::take(&mut self.times);
-        self.stacks.clear();
         let mut old: Vec<Option<(Box<dyn Hosted>, TimeBind)>> = std::mem::take(&mut self.widgets).into_iter().zip(old_times).map(Some).collect();
         for (placement, (instance, scope, beside)) in placements.into_iter().zip(sources) {
             let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|(w, _)| w.placement().key == placement.key)).and_then(Option::take);
@@ -490,17 +488,8 @@ impl Page {
         self.succeed(widget, next, self.times[widget]);
     }
 
-    pub fn set_stacks(&mut self, stacks: Vec<Vec<usize>>) {
-        for (at, widget) in self.widgets.iter_mut().enumerate() {
-            if !stacks.iter().flatten().any(|held| *held == at) {
-                widget.release(true);
-            }
-        }
-        self.stacks = stacks;
-    }
-
-    fn answered_together(&self, stack: &[usize]) -> bool {
-        stack.iter().all(|&at| self.widgets[at].whole())
+    pub fn drop_old(&mut self, widget: usize) {
+        self.widgets[widget].follow(None);
     }
 
     pub fn showing(&self, widget: usize) -> crate::hosted::Showing<'_> {
@@ -618,8 +607,7 @@ impl Page {
     }
 
     pub fn due(&self) -> Option<f32> {
-        let handing_over = self.stacks.iter().any(|stack| self.answered_together(stack) && stack.iter().any(|&at| !self.showing(at).answered));
-        self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.view().due()).chain(handing_over.then_some(0.0)).reduce(f32::min)
+        self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.view().due()).reduce(f32::min)
     }
 
     pub fn scrolling(&self) -> bool {
@@ -1289,15 +1277,6 @@ impl Page {
         stats.refilter_moves = refilter_moves;
         let frame = self.frames;
         self.frames += 1;
-        for stack in &self.stacks {
-            if stack.first().is_some_and(|&top| self.widgets[top].bare()) {
-                stack.iter().for_each(|&at| self.widgets[at].follow(None));
-            }
-            let together = self.answered_together(stack);
-            for &at in stack {
-                self.widgets[at].release(together);
-            }
-        }
         let mut tasks = Vec::with_capacity(self.widgets.len());
         for (index, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();

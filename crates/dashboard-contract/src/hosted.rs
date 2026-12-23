@@ -154,6 +154,13 @@ pub struct Showing<'a> {
     pub time: TimeBind,
     pub hour: Option<i32>,
     pub answered: bool,
+    pub own: &'a Body,
+}
+
+impl<'a> Showing<'a> {
+    pub fn body(&self) -> &'a Body {
+        if self.answered || matches!(self.own, Body::UpdatingAnalytics { .. }) { self.own } else { &Body::Waiting }
+    }
 }
 
 pub trait Hosted: Send {
@@ -186,12 +193,6 @@ pub trait Hosted: Send {
     fn stand(&mut self);
 
     fn stands(&self) -> bool;
-
-    fn whole(&self) -> bool;
-
-    fn bare(&self) -> bool;
-
-    fn release(&mut self, together: bool);
 
     fn set_analytics_updating(&mut self, updating: Option<(Option<String>, String)>);
 

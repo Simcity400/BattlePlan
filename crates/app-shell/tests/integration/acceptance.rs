@@ -7953,41 +7953,6 @@ fn a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header
 }
 
 #[test]
-fn a_widget_showing_two_views_changes_both_to_another_country_in_the_same_frame() {
-    app_shell::install();
-    use app_state::layout::{Cell, PlacementId, Share, Stacked};
-    let run = Run::new("stacked-together");
-    let recording = run.recording("campaign");
-    let mut factories = place_view("factories", "country", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(1, 2), h: 16 });
-    factories.stack = ["country", "sources"].map(|view| Stacked { view: view.into(), weight: 1000 }).into();
-    pages_file(&run, &custom_page(vec![factories]));
-    let begun = || [opened(&recording), vec![frames(2), json!("settle"), frames(2)]].concat();
-    let probe = run.play(script([begun()]), &[]);
-    let countries = probe["countries"]["list"].as_array().cloned().unwrap_or_default();
-    assert!(countries.len() >= 2, "the recording names two countries to follow: {countries:?}");
-    let pick = |country: &Value| app(json!({ "Header": [0, { "Pick": { "tag": country["tag"], "slot": country["slot"] } }] }));
-    let shot = |at: usize| run.path(&format!("frame{at}.json"));
-    let watched = (0..12).flat_map(|at| [frames(1), json!({ "snapshot": shot(at) })]).collect();
-    let end = run.play(script([begun(), vec![pick(&countries[0])], settled(run.path("first.json")), vec![pick(&countries[1])], watched, settled(run.path("second.json"))]), &[]);
-    let panes = |snapshot: &Value| [1, u64::from(app_runtime::dashboard::stacked(PlacementId(1), 1).0)].map(|at| widget(snapshot, at).clone());
-    let chosen = |country: &Value| json!({ "Country": country["tag"] });
-    for (name, country) in [("first.json", &countries[0]), ("second.json", &countries[1])] {
-        for pane in panes(&run.snapshot(name)) {
-            assert_eq!((&pane["answered"], &pane["resolved"]["country"]), (&json!(true), &chosen(country)), "{name}: {pane:#}");
-        }
-    }
-    let first = panes(&run.snapshot("first.json"));
-    for at in 0..12 {
-        let [top, below] = panes(&run.snapshot(&format!("frame{at}.json")));
-        assert_eq!(top["answered"], below["answered"], "frame {at} after the choice shows the figures of one country");
-        if top["answered"] == false {
-            assert_eq!(top["country"], first[0]["country"], "frame {at}: the old figures keep the old country's name");
-        }
-    }
-    assert_ne!(panes(&end)[0]["country"], first[0]["country"]);
-}
-
-#[test]
 fn a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_and_asks_again_when_the_country_changes() {
     app_shell::install();
     let run = Run::new("rows-asked");

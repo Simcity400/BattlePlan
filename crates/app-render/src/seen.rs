@@ -258,7 +258,7 @@ impl Seen {
                     }
                     let drawn_view = (open == Some(widget.placement)).then(|| dashboard.drawn_view(at)).flatten();
                     let names_countries = open != Some(widget.placement) || dashboard.names_countries(at);
-                    Some(Spot { names_countries, answered: held.answered, placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view, sibling: drawn_sibling })
+                    Some(Spot { names_countries, answered: held.answered, placement: widget.placement, title: held.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view, sibling: drawn_sibling })
                 })
                 .collect();
         }

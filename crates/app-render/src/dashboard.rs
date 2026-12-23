@@ -487,8 +487,8 @@ pub fn stack_owner(placement: PlacementId) -> Option<PlacementId> {
     app_base::stack::owner_of(placement).map(|(owner, _)| owner)
 }
 
-fn stack_of(placement: PlacementId) -> PlacementId {
-    stack_owner(placement).unwrap_or(placement)
+fn in_stack(placement: &Placement) -> bool {
+    placement.stack.len() > 1 || stack_owner(placement.id).is_some()
 }
 
 pub(crate) fn stack_bands(rects: &BTreeMap<PlacementId, Rect>) -> BTreeMap<PlacementId, f32> {
@@ -768,8 +768,8 @@ impl Dashboard {
             .iter()
             .filter(|widget| !turning && content.waiting.contains(&widget.placement))
             .filter(|widget| {
-                let track = content.placements.iter().find(|placement| placement.id == widget.placement).and_then(|placement| part_of(content, placement).flatten());
-                match (&widget.drawn, track) {
+                let Some(placement) = content.placements.iter().find(|placement| placement.id == widget.placement && !in_stack(placement)) else { return false };
+                match (&widget.drawn, part_of(content, placement).flatten()) {
                     (Drawn::Engine(_), None) => true,
                     (Drawn::Part(held, _), Some(track)) => self.parts.get(*held).is_some_and(|held| held.track.same_base(&content.compared[track])),
                     _ => false,
@@ -943,26 +943,13 @@ impl Dashboard {
 
     fn bind_shown(&mut self) {
         let Some(content) = self.content.as_ref() else { return };
-        let mut stacks: BTreeMap<(Option<usize>, PlacementId), Vec<usize>> = BTreeMap::new();
         for widget in &self.widgets {
-            let at = match widget.drawn {
-                Drawn::Engine(index) => (None, index),
-                Drawn::Part(part, index) => (Some(part), index),
-                Drawn::Alone(_) => continue,
-            };
-            stacks.entry((at.0, stack_of(widget.placement))).or_default().push(at.1);
-            if content.waiting.contains(&widget.placement)
-                && let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn)
-            {
+            let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) else { continue };
+            if content.placements.iter().any(|placement| placement.id == widget.placement && in_stack(placement)) {
+                page.drop_old(index);
+            } else if content.waiting.contains(&widget.placement) {
                 page.stand(index);
             }
-        }
-        let of = |held: Option<usize>| stacks.iter().filter(|((part, _), stack)| *part == held && stack.len() > 1).map(|(_, stack)| stack.clone()).collect();
-        if let Some(page) = self.page.as_mut() {
-            page.set_stacks(of(None));
-        }
-        for (at, part) in self.parts.iter_mut().enumerate() {
-            part.page.set_stacks(of(Some(at)));
         }
     }
 
@@ -1204,15 +1191,11 @@ impl Dashboard {
         for widget in &mut self.widgets {
             let rect = Rect::new(widget.rect.x0, widget.rect.y0 - offset, widget.rect.x1, widget.rect.y1 - offset);
             widget.hidden = widget.excluded || (!is_preview(widget.placement) && !rect.intersects(&area));
-        }
-        let on_screen: std::collections::BTreeSet<PlacementId> = self.widgets.iter().filter(|widget| !widget.hidden).map(|widget| stack_of(widget.placement)).collect();
-        for widget in &self.widgets {
-            let shown = on_screen.contains(&stack_of(widget.placement));
             match widget.drawn {
-                Drawn::Engine(index) => main_updates.push((index, shown)),
+                Drawn::Engine(index) => main_updates.push((index, !widget.hidden)),
                 Drawn::Part(part, index) => {
                     if let Some(updates) = part_updates.get_mut(part) {
-                        updates.push((index, shown));
+                        updates.push((index, !widget.hidden));
                     }
                 }
                 Drawn::Alone(_) => {}
@@ -1587,8 +1570,7 @@ impl Dashboard {
     pub fn body(&self, at: usize) -> Option<&Body> {
         match &self.widgets.get(at)?.drawn {
             Drawn::Alone(panel) => Some(panel.body()),
-            _ if self.showing(at).is_some_and(|showing| !showing.answered) => Some(&Body::Waiting),
-            _ => self.hosted(at).map(|hosted| hosted.view().body()),
+            _ => self.showing(at).map(|showing| showing.body()),
         }
     }
 
@@ -1692,7 +1674,7 @@ impl Dashboard {
 
     fn saved_as(&self, at: usize) -> Option<PlacementId> {
         let placement = self.widgets.get(at)?.placement;
-        Some(stack_of(placement))
+        Some(stack_owner(placement).unwrap_or(placement))
     }
 
     fn table_saved(&self, at: usize) -> Option<(PlacementId, widget_models::table::Saved)> {

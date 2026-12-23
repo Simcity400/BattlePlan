@@ -338,7 +338,6 @@ pub struct Widget<P: Projection> {
     before: Option<Box<dyn Hosted>>,
     left: Option<(TimeBind, i32)>,
     idle: bool,
-    tied: bool,
 }
 
 fn undrilled<T>(before: &mut dyn Hosted, act: impl FnOnce(&mut dyn Hosted) -> T) -> T {
@@ -519,7 +518,6 @@ where
             before: None,
             left: None,
             idle: false,
-            tied: false,
         })
     }
 
@@ -767,7 +765,7 @@ where
     }
 
     fn retire_before(&mut self) {
-        if self.before.is_some() && !self.tied && !self.panel.loading() {
+        if self.before.is_some() && !self.panel.loading() {
             retire::drop_bg(self.before.take());
             self.cut = true;
         }
@@ -1037,8 +1035,8 @@ where
 
     fn showing(&self, time: TimeBind) -> Showing<'_> {
         match self.before.as_ref() {
-            Some(before) => before.showing(time),
-            None => Showing { placement: &self.placement, presentation: &self.presentation, time: self.left.map_or(time, |(time, _)| time), hour: self.pictured, answered: self.left.is_none() },
+            Some(before) => Showing { own: self.panel.body(), ..before.showing(time) },
+            None => Showing { placement: &self.placement, presentation: &self.presentation, time: self.left.map_or(time, |(time, _)| time), hour: self.pictured, answered: self.left.is_none(), own: self.panel.body() },
         }
     }
 
@@ -1093,19 +1091,6 @@ where
 
     fn stands(&self) -> bool {
         self.idle
-    }
-
-    fn whole(&self) -> bool {
-        self.before.is_none() || !self.panel.loading()
-    }
-
-    fn bare(&self) -> bool {
-        self.before.is_none() && self.panel.loading()
-    }
-
-    fn release(&mut self, together: bool) {
-        self.tied = !together;
-        self.retire_before();
     }
 
     fn sides(&self) -> &[SourceId] {

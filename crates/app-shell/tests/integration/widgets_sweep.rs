@@ -4766,6 +4766,24 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         assert!(!names.iter().any(|name| name.contains("Rifles of")), "{names:?}");
     }
 
+    choose(&mut page, first);
+    let asked = frame(&mut page);
+    answer(&mut page, asked, reading(first));
+    frame(&mut page);
+    page.set_analytics_updating(Some((None, "Made by an older version".into())));
+    choose(&mut page, second);
+    let asked = frame(&mut page);
+    assert_eq!(page.showing(0).body(), &Body::Waiting);
+    answer(&mut page, asked, Found::NotUpToDate("Made by an older version".into()));
+    frame(&mut page);
+    shows_only(&page, first, &[second], "the new choice needs analytics that are being updated");
+    let own = page.showing(0).body();
+    assert!(!page.showing(0).answered && matches!(own, Body::UpdatingAnalytics { .. }), "{own:?}");
+    assert!(app_runtime::measure::standing(Some(own), None, |_| false).settled(), "the update that this widget waits for does not wait for the widget");
+    page.set_analytics_updating(None);
+    frame(&mut page);
+    assert!(page.showing(0).answered && matches!(page.showing(0).body(), Body::NotUpToDate { .. }));
+
     choose(&mut page, second);
     let asked = frame(&mut page);
     answer(&mut page, asked, reading(second));
@@ -4837,88 +4855,6 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     answer(&mut page, asked, reading(first));
     frame(&mut page);
     assert_eq!((said(&page).1.as_str(), page.showing(0).answered), ("Losses of the Pact", true), "the group's name comes with the group's figures");
-}
-
-#[test]
-fn two_views_under_one_header_give_up_their_old_pictures_in_the_same_frame_whichever_answers_first() {
-    use dashboard_engine::{Clock, Delivery, Found, Page, Placement, Presentation, Request};
-    use scene_marks::Fades;
-    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
-    use views::OptionValue;
-    use widget_core::Ctx;
-
-    app_shell::install();
-    dashboard_widgets::install();
-    let text = scene_text::TextSystem::bundled_only();
-    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
-    let styles = FamilyStyles::at(Scale::ONE);
-    let cx = Ctx::new(&tokens, &styles, &text, 1);
-    let clock = Clock { position: 10.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 1 };
-    let show = |page: &mut Page, country: &str| {
-        let pane = |key: u64, source: &str| {
-            let view = catalogue::view("equipment-losses", "parts").unwrap();
-            let options = view.options([("country".into(), OptionValue::Country(Some(country.into()))), ("land-source".into(), OptionValue::Choice(source.into()))]).unwrap();
-            Placement { key, view, options, rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
-        };
-        page.arrange(vec![pane(0, "destruction"), pane(1, "combat-log")]).unwrap();
-        for at in 0..2 {
-            page.set_presentation(at, Presentation { title: Some(country.into()), ..Presentation::default() });
-        }
-        page.set_stacks(vec![vec![0, 1]]);
-    };
-    let frame = |page: &mut Page| -> Vec<Request> {
-        let asked = page.requests(&clock);
-        page.update(&cx, &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
-        asked
-    };
-    let answer = |page: &mut Page, asked: Vec<Request>| {
-        for request in asked {
-            page.deliver(Delivery { request, found: Found::NotShown("Not drawn here".into()) });
-        }
-    };
-    let titles = |page: &Page| [0, 1].map(|at| page.hosted(at).view().frame().title.clone());
-
-    for early in [0, 1] {
-        let mut page = Page::new(Vec::new(), timeline::Span::new(0, 24).unwrap()).unwrap();
-        show(&mut page, "AAA");
-        let asked = frame(&mut page);
-        answer(&mut page, asked);
-        frame(&mut page);
-        assert!([0, 1].iter().all(|&at| page.showing(at).answered));
-        show(&mut page, "BBB");
-        let source = page.hosted(early).source();
-        let (soon, late): (Vec<_>, Vec<_>) = frame(&mut page).into_iter().partition(|request| request.source == source);
-        assert!(!soon.is_empty() && !late.is_empty(), "each view asks a question of its own");
-        answer(&mut page, soon);
-        for _ in 0..3 {
-            frame(&mut page);
-            assert_eq!(titles(&page), ["AAA", "AAA"], "only one of the two has its answer");
-        }
-        assert!(page.hosted(early).whole() && !page.hosted(1 - early).whole());
-        answer(&mut page, late);
-        frame(&mut page);
-        assert_eq!((titles(&page), page.due()), (["AAA", "AAA"].map(String::from), Some(0.0)), "both are ready, and the page asks for the frame that shows them");
-        frame(&mut page);
-        assert_eq!(titles(&page), ["BBB", "BBB"]);
-        assert!([0, 1].iter().all(|&at| page.showing(at).answered) && page.due() != Some(0.0));
-
-        show(&mut page, "CCC");
-        let (soon, _): (Vec<_>, Vec<_>) = frame(&mut page).into_iter().partition(|request| request.source == page.hosted(early).source());
-        answer(&mut page, soon);
-        frame(&mut page);
-        page.set_stacks(Vec::new());
-        assert!(page.showing(early).answered && !page.showing(1 - early).answered, "views with headers of their own wait for nobody");
-    }
-
-    let mut page = Page::new(Vec::new(), timeline::Span::new(0, 24).unwrap()).unwrap();
-    show(&mut page, "AAA");
-    let (_, below): (Vec<_>, Vec<_>) = frame(&mut page).into_iter().partition(|request| request.source == page.hosted(0).source());
-    answer(&mut page, below);
-    frame(&mut page);
-    assert!(page.hosted(0).bare() && !page.hosted(1).bare(), "only the lower view has been read");
-    show(&mut page, "BBB");
-    frame(&mut page);
-    assert_eq!(titles(&page), ["BBB", "BBB"], "the header already names the new country, so nothing of the old one stays under it");
 }
 
 #[test]
