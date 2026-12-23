@@ -42,7 +42,7 @@ const MAX_QUEUED_FRAMES: u64 = 4;
 const ENCODER_STALL: std::time::Duration = std::time::Duration::from_secs(30);
 const H264_PROFILE_MAIN: u32 = 77;
 const MF_VERSION: u32 = (MF_SDK_VERSION << 16) | MF_API_VERSION;
-const AMD_VENDOR: u32 = 0x1002;
+const AMD_PCI_VENDOR: u32 = 4098;
 
 type FnMfStartup = unsafe extern "system" fn(u32, u32) -> HRESULT;
 type FnMfShutdown = unsafe extern "system" fn() -> HRESULT;
@@ -171,7 +171,7 @@ impl Drop for SessionGuard {
 }
 
 fn keep_amd_helper_loaded() -> Option<()> {
-    // SAFETY: dxgi.dll is a system library and stays loaded for the life of this process.
+    // SAFETY: this system library stays loaded for the life of this process.
     let dxgi = unsafe { LoadLibraryW(w!("dxgi.dll")) }.ok()?;
     let create_factory: FnCreateDxgiFactory = load_symbol(dxgi, s!("CreateDXGIFactory1")).ok()?;
     let (wanted, mut factory) = (IDXGIFactory1::IID, None);
@@ -179,12 +179,12 @@ fn keep_amd_helper_loaded() -> Option<()> {
     unsafe { create_factory(&raw const wanted, &raw mut factory) }.ok().ok()?;
     let factory = factory?;
     // SAFETY: enumerating and describing the adapters of a live factory.
-    let of_amd = |adapter: &IDXGIAdapter1| unsafe { adapter.GetDesc1() }.is_ok_and(|told| told.VendorId == AMD_VENDOR);
+    let of_amd = |adapter: &IDXGIAdapter1| unsafe { adapter.GetDesc1() }.is_ok_and(|told| told.VendorId == AMD_PCI_VENDOR);
     // SAFETY: EnumAdapters1 fails past the last adapter, which ends the walk.
     let adapter = (0..).map_while(|at| unsafe { factory.EnumAdapters1(at) }.ok()).find(of_amd)?;
-    // SAFETY: d3d11.dll is a system library and stays loaded for the life of this process.
-    let d3d11 = unsafe { LoadLibraryW(w!("d3d11.dll")) }.ok()?;
-    let create_device: FnCreateD3d11Device = load_symbol(d3d11, s!("D3D11CreateDevice")).ok()?;
+    // SAFETY: this system library stays loaded for the life of this process.
+    let direct3d = unsafe { LoadLibraryW(w!("d3d11.dll")) }.ok()?;
+    let create_device: FnCreateD3d11Device = load_symbol(direct3d, s!("D3D11CreateDevice")).ok()?;
     let mut device = None;
     // SAFETY: adapter is live, device is a valid out-pointer and every other pointer is optional.
     let made = unsafe {
