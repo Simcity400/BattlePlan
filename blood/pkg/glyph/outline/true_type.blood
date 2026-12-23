@@ -1,0 +1,370 @@
+/// Outlines made of points on and off the curve (the table `glyf`), scaled as FreeType scales them without hints.
+namespace glyph.outline
+
+/// How deep parts of parts go, how many parts a glyph has in all, and how many points. More is a damaged font.
+priv const DEEPEST: u32 = 32
+priv const MOST_PARTS: u32 = 2048
+priv const MOST_POINTS: u64 = 65535
+
+priv const ON_CURVE: u8 = 1
+
+priv const WORDS: u16 = 0x0001
+priv const OFFSETS: u16 = 0x0002
+priv const SCALED: u16 = 0x0008
+priv const MORE: u16 = 0x0020
+priv const SCALED_BOTH: u16 = 0x0040
+priv const TURNED: u16 = 0x0080
+priv const OWN_METRICS: u16 = 0x0200
+priv const SCALED_OFFSET: u16 = 0x0800
+priv const UNSCALED_OFFSET: u16 = 0x1000
+
+/// The points found so far, in 26.6 pixels. Behind those of the glyph read last lie its four phantom points.
+priv struct Points26 { x: Vec<i32>, y: Vec<i32>, flags: Vec<u8>, ends: Vec<u16>, count: u64, phantom_x: [i32; 4], phantom_y: [i32; 4] }
+
+/// A glyph's bytes, empty for one that draws nothing.
+priv fn Font.glyph_data(font: Font, glyph: u32) -> [u8] from { font } fails { Broken } {
+    let at = glyph.to_u64()
+    let (from, to) = if font.long_loca { (u32_at(font.loca, at * 4)?.to_u64(), u32_at(font.loca, at * 4 + 4)?.to_u64()) } else { (u16_at(font.loca, at * 2)?.to_u64() * 2, u16_at(font.loca, at * 2 + 2)?.to_u64() * 2) }
+    if from == to { return font.glyf[0..0] }
+    if to < from { fail Broken {} }
+    let data = part(font.glyf, from, to - from)?
+    if data.len() < (if i16_at(data, 0)? >= 0 { 12 } else { 10 }) { fail Broken {} }
+    data
+}
+
+/// One part of a composite glyph.
+@derive(Copy)
+priv struct Part { flags: u16, glyph: u32, first: i32, second: i32, xx: i16, yx: i16, xy: i16, yy: i16 }
+
+/// The parts up to the first damaged one.
+priv fn parts_of(data: [u8]) -> Vec<Part> {
+    let found: Vec<Part> = []
+    let at: u64 = 10
+    loop {
+        let next = (try read_part(data, mut at)).ok()
+        let .Some(one) = next else { break }
+        found.push(one)
+        if one.flags & MORE == 0 { break }
+    }
+    found
+}
+priv fn read_part(data: [u8], mut at: u64) -> Part fails { Broken } {
+    let flags = u16_at(data, at)?
+    let one = Part { flags, glyph: u16_at(data, at + 2)?.to_u32(), first: 0, second: 0, xx: 0x4000, yx: 0, xy: 0, yy: 0x4000 }
+    at += 4
+    if flags & WORDS != 0 {
+        one.first = if flags & OFFSETS != 0 { i16_at(data, at)?.to_i32() } else { u16_at(data, at)?.to_i32() }
+        one.second = if flags & OFFSETS != 0 { i16_at(data, at + 2)?.to_i32() } else { u16_at(data, at + 2)?.to_i32() }
+        at += 4
+    } else {
+        one.first = if flags & OFFSETS != 0 { u8_at(data, at)?.to_i8().to_i32() } else { u8_at(data, at)?.to_i32() }
+        one.second = if flags & OFFSETS != 0 { u8_at(data, at + 1)?.to_i8().to_i32() } else { u8_at(data, at + 1)?.to_i32() }
+        at += 2
+    }
+    if flags & SCALED != 0 {
+        one.xx = i16_at(data, at)?
+        one.yy = one.xx
+        at += 2
+    } else if flags & SCALED_BOTH != 0 {
+        one.xx = i16_at(data, at)?
+        one.yy = i16_at(data, at + 2)?
+        at += 4
+    } else if flags & TURNED != 0 {
+        one.xx = i16_at(data, at)?
+        one.yx = i16_at(data, at + 2)?
+        one.xy = i16_at(data, at + 4)?
+        one.yy = i16_at(data, at + 6)?
+        at += 8
+    }
+    one
+}
+
+priv fn points_in(data: [u8]) -> u64 {
+    let contours = (i16_at(data, 0) ?? 0).to_u64()
+    if contours == 0 || contours > 0x7fff { return 0 }
+    let last = u16_at(data, 8 + contours * 2) ?? { return 0 }
+    last.to_u64() + 1
+}
+
+/// Counts the points of a glyph and all its parts, and refuses one that is damaged or without end.
+priv fn Font.count_points(font: Font, glyph: u32, depth: u32, mut parts: u32) -> u64 fails { Broken } {
+    let data = font.glyph_data(glyph)?
+    if data.len() == 0 { return 0 }
+    if depth > DEEPEST { fail Broken {} }
+    if i16_at(data, 0)? >= 0 { return points_in(data) }
+    let sum: u64 = 0
+    for one in parts_of(data) {
+        if font.glyph_data(one.glyph)?.len() == 0 { continue }
+        parts += 1
+        if parts > MOST_PARTS { fail Broken {} }
+        let more = font.count_points(one.glyph, depth + 1, mut parts)?
+        sum += more
+        if sum > MOST_POINTS { fail Broken {} }
+    }
+    sum
+}
+
+/// The glyph whose metrics a glyph uses, and how many points or parts that one has.
+priv fn metrics_glyph(font: Font, glyph: u32, depth: u32) -> (u32, u64) fails { Broken } {
+    if depth > 64 { fail Broken {} }
+    let data = font.glyph_data(glyph)?
+    if data.len() == 0 { return (glyph, 0) }
+    if i16_at(data, 0)? >= 0 { return (glyph, points_in(data)) }
+    let parts = parts_of(data)
+    let own = glyph
+    for one in parts { if one.flags & OWN_METRICS != 0 { own = one.glyph } }
+    if own == glyph { (glyph, parts.len()) } else { metrics_glyph(font, own, depth + 1)? }
+}
+
+/// Adds the outline of a glyph to `path`. What was drawn before a fault stays, as in the Rust app.
+priv fn true_type(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) fails { Broken } {
+    let parts: u32 = 0
+    let count = font.count_points(glyph, 0, mut parts)? + 4
+    let points = Points26 { x: [0 for _ in 0..count], y: [0 for _ in 0..count], flags: [0 for _ in 0..count], ends: [], count: 0, phantom_x: [0, 0, 0, 0], phantom_y: [0, 0, 0, 0] }
+    font.load(glyph, scale(font, size), place, 0, mut points)?
+    // The first phantom point is where the glyph starts, so it goes to 0.
+    let start_x = points.phantom_x[0]
+    if start_x != 0 { for x in mut points.x { x = wrapping(x, 0 - start_x) } }
+    let start: u64 = 0
+    for end in points.ends {
+        let end = end.to_u64()
+        if end < start || end >= points.count { fail Broken {} }
+        trace(points, start, end, mut path)
+        start = end + 1
+    }
+}
+
+priv fn Font.load(font: Font, glyph: u32, scale: i32, place: [i16], depth: u32, mut points: Points26) fails { Broken } {
+    if depth > DEEPEST { fail Broken {} }
+    let data = font.glyph_data(glyph)?
+    let (left, top) = if data.len() == 0 { (0i32, 0i32) } else { (i16_at(data, 2)?.to_i32(), i16_at(data, 8)?.to_i32()) }
+    let ascent = (i16_at(font.os2, 68) ?? 0).to_i32()
+    let descent = (i16_at(font.os2, 70) ?? 0).to_i32()
+    let start = left - bearing(font, glyph)
+    points.phantom_x = [start, start + advance(font, glyph), 0, 0]
+    points.phantom_y = [0, 0, top + (ascent - top), top + (ascent - top) - (ascent - descent)]
+    if data.len() == 0 { font.load_empty(glyph, scale, place, mut points) }
+    else if i16_at(data, 0)? >= 0 { font.load_simple(glyph, data, scale, place, mut points)? }
+    else { font.load_parts(glyph, data, scale, place, depth, mut points)? }
+}
+
+@overflow(wrap)
+priv fn Font.load_empty(font: Font, glyph: u32, scale: i32, place: [i16], mut points: Points26) {
+    if font.gvar.len() > 0 && place.len() > 0 {
+        let (own, count) = metrics_glyph(font, glyph, 0) catch { Broken {} => (glyph, 0u64) }
+        let (dx, dy) = part_moves(font, own, place, count + 4)
+        for i in 0..2u64 {
+            points.phantom_x[i] += whole(dx[count + i])
+            points.phantom_y[i] += whole(dy[count + i])
+        }
+    }
+    for i in 0..4u64 {
+        points.phantom_x[i] = fixed_mul(points.phantom_x[i], scale)
+        points.phantom_y[i] = fixed_mul(points.phantom_y[i], scale)
+    }
+}
+
+@overflow(wrap)
+priv fn Font.load_simple(font: Font, glyph: u32, data: [u8], scale: i32, place: [i16], mut points: Points26) fails { Broken } {
+    let first = points.count
+    let count = points_in(data)
+    if first + count + 4 > points.x.len() { fail Broken {} }
+    let contours = i16_at(data, 0)?.to_u64()
+    let xs: Vec<i32> = [0 for _ in 0..count + 4]
+    let ys: Vec<i32> = [0 for _ in 0..count + 4]
+    let codes = 12 + contours * 2 + u16_at(data, 10 + contours * 2)?.to_u64()
+    read_points(rest(data, codes) ?? data[0..0], count, mut xs, mut ys, first, mut points.flags)?
+    let ends: Vec<u16> = []
+    let last: u16 = 0
+    for i in 0..contours {
+        let end = u16_at(data, 10 + i * 2)?
+        if end < last { fail Broken {} }
+        last = end
+        ends.push(end)
+    }
+    points.count += count
+    for i in 0..4u64 {
+        xs[count + i] = points.phantom_x[i]
+        ys[count + i] = points.phantom_y[i]
+        points.flags[first + count + i] = 0
+    }
+    let moves: Option<(Vec<i32>, Vec<i32>)> = if font.gvar.len() > 0 && place.len() > 0 { (try point_moves(font, glyph, place, xs, ys, ends)).ok() } else { .None }
+    if moves is .Some((dx, dy)) {
+        // The advance table takes whole units, so its fonts get whole units for the phantom points as well.
+        let rough = if font.hvar.len() > 0 { count } else { count + 4 }
+        for i in 0..count + 4 {
+            points.x[first + i] = moved(xs[i], if i < rough { (dx[i] + 0x200) >> 10 } else { whole(dx[i]) << 6 }, scale)
+            points.y[first + i] = moved(ys[i], if i < rough { (dy[i] + 0x200) >> 10 } else { whole(dy[i]) << 6 }, scale)
+        }
+    } else {
+        for i in 0..count + 4 {
+            points.x[first + i] = fixed_mul(xs[i], scale)
+            points.y[first + i] = fixed_mul(ys[i], scale)
+        }
+    }
+    for i in 0..4u64 {
+        points.phantom_x[i] = points.x[first + count + i]
+        points.phantom_y[i] = points.y[first + count + i]
+    }
+    for end in ends { points.ends.push(end + first.to_u16()) }
+}
+
+/// A coordinate in font units with its move in 26.6 of a unit, as 26.6 pixels.
+@inline @overflow(wrap)
+priv fn moved(at: i32, move_by: i32, scale: i32) -> i32 { (fixed_mul((at << 6) + move_by, scale) + 32) >> 6 }
+
+@overflow(wrap)
+priv fn read_points(data: [u8], count: u64, mut xs: Vec<i32>, mut ys: Vec<i32>, first: u64, mut flags: Vec<u8>) fails { Broken } {
+    if count == 0 { return }
+    let at: u64 = 0
+    let i: u64 = 0
+    // Data that ends among the flags leaves the rest of them at 0.
+    while i < count && at < data.len() {
+        let flag = data[at]
+        at += 1
+        let run: u64 = 1
+        if flag & 0x08 != 0 {
+            run = std.num.min(u8_at(data, at)?.to_u64() + 1, count - i)
+            at += 1
+        }
+        for k in 0..run { flags[first + i + k] = flag }
+        i += run
+    }
+    for k in i..count { flags[first + k] = 0 }
+    let here: i32 = 0
+    for i in 0..count {
+        here += read_step(data, mut at, flags[first + i] & 0x02 != 0, flags[first + i] & 0x10 != 0)?
+        xs[i] = here
+    }
+    here = 0
+    for i in 0..count {
+        here += read_step(data, mut at, flags[first + i] & 0x04 != 0, flags[first + i] & 0x20 != 0)?
+        ys[i] = here
+        flags[first + i] = flags[first + i] & ON_CURVE
+    }
+}
+priv fn read_step(data: [u8], mut at: u64, short: bool, same: bool) -> i32 fails { Broken } {
+    if short {
+        let step = u8_at(data, at)?.to_i32()
+        at += 1
+        return if same { step } else { 0 - step }
+    }
+    if same { return 0 }
+    let step = i16_at(data, at)?.to_i32()
+    at += 2
+    step
+}
+
+@overflow(wrap)
+priv fn Font.load_parts(font: Font, glyph: u32, data: [u8], scale: i32, place: [i16], depth: u32, mut points: Points26) fails { Broken } {
+    let base = points.count
+    let parts = parts_of(data)
+    let moves: Option<(Vec<i32>, Vec<i32>)> = .None
+    if font.gvar.len() > 0 && place.len() > 0 {
+        let (dx, dy) = part_moves(font, glyph, place, parts.len() + 4)
+        for i in 0..4u64 {
+            points.phantom_x[i] += whole(dx[parts.len() + i])
+            points.phantom_y[i] += whole(dy[parts.len() + i])
+        }
+        moves = .Some((move dx, move dy))
+    }
+    for i in 0..4u64 {
+        points.phantom_x[i] = fixed_mul(points.phantom_x[i], scale)
+        points.phantom_y[i] = fixed_mul(points.phantom_y[i], scale)
+    }
+    for i in 0..parts.len() {
+        let one = parts[i]
+        let kept_x = points.phantom_x
+        let kept_y = points.phantom_y
+        let start = points.count
+        font.load(one.glyph, scale, place, depth + 1, mut points)?
+        let end = points.count
+        if one.flags & OWN_METRICS == 0 {
+            points.phantom_x = kept_x
+            points.phantom_y = kept_y
+        }
+        let (xx, yx, xy, yy) = (from_f2dot14(one.xx), from_f2dot14(one.yx), from_f2dot14(one.xy), from_f2dot14(one.yy))
+        let turned = one.flags & (SCALED | SCALED_BOTH | TURNED) != 0
+        if turned {
+            for k in start..end {
+                let (x, y) = (points.x[k], points.y[k])
+                points.x[k] = fixed_mul(x, xx) + fixed_mul(y, xy)
+                points.y[k] = fixed_mul(x, yx) + fixed_mul(y, yy)
+            }
+        }
+        let by_x: i32 = 0
+        let by_y: i32 = 0
+        if one.flags & OFFSETS != 0 {
+            by_x = one.first
+            by_y = one.second
+            if turned && one.flags & (SCALED_OFFSET | UNSCALED_OFFSET) == SCALED_OFFSET {
+                by_x = fixed_mul(by_x, length(xx, xy))
+                by_y = fixed_mul(by_y, length(yy, yx))
+            }
+            if moves is .Some((dx, dy)) {
+                by_x += whole(dx[i])
+                by_y += whole(dy[i])
+            }
+            by_x = fixed_mul(by_x, scale)
+            by_y = fixed_mul(by_y, scale)
+        } else {
+            // The part is hung by one of its points on a point that is already there.
+            let on = base + one.first.to_u64()
+            let own = start + one.second.to_u64()
+            if on >= points.x.len() || own >= points.x.len() { fail Broken {} }
+            by_x = points.x[on] - points.x[own]
+            by_y = points.y[on] - points.y[own]
+        }
+        if by_x != 0 || by_y != 0 {
+            for k in start..end {
+                points.x[k] += by_x
+                points.y[k] += by_y
+            }
+        }
+    }
+}
+
+/// FreeType's quick length of a vector.
+@overflow(wrap)
+priv fn length(a: i32, b: i32) -> i32 {
+    let (a, b) = (if a < 0 { 0 - a } else { a }, if b < 0 { 0 - b } else { b })
+    if a > b { a + ((3 * b) >> 3) } else { b + ((3 * a) >> 3) }
+}
+
+@inline priv fn pixels(at: i32) -> f32 { at.to_f32() * (1.0f32 / 64.0f32) }
+@inline @overflow(wrap) priv fn halfway(a: i32, b: i32) -> i32 { (a + b) / 2 }
+
+/// Walks one contour. Two points off the curve have one on it halfway between them.
+priv fn trace(points: Points26, first: u64, last: u64, mut path: Path) {
+    let from = first
+    let to = last + 1
+    let start_x = points.x[first]
+    let start_y = points.y[first]
+    if points.flags[first] & ON_CURVE != 0 { from = first + 1 }
+    else if points.flags[last] & ON_CURVE != 0 {
+        start_x = points.x[last]
+        start_y = points.y[last]
+        to = last
+    } else {
+        start_x = halfway(points.x[last], start_x)
+        start_y = halfway(points.y[last], start_y)
+    }
+    move_to(mut path, pixels(start_x), pixels(start_y))
+    let held = false
+    let held_x: i32 = 0
+    let held_y: i32 = 0
+    for i in from..to {
+        let (x, y) = (points.x[i], points.y[i])
+        if points.flags[i] & ON_CURVE != 0 {
+            if held { quad_to(mut path, pixels(held_x), pixels(held_y), pixels(x), pixels(y)) } else { line_to(mut path, pixels(x), pixels(y)) }
+            held = false
+        } else {
+            if held { quad_to(mut path, pixels(held_x), pixels(held_y), pixels(halfway(held_x, x)), pixels(halfway(held_y, y))) }
+            held = true
+            held_x = x
+            held_y = y
+        }
+    }
+    if held { quad_to(mut path, pixels(held_x), pixels(held_y), pixels(start_x), pixels(start_y)) }
+    close(mut path)
+}

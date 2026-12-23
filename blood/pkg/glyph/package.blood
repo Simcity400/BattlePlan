@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: ["hb_*"]
         common: Link {
-            c_sources: ["native/harfbuzz.cc"]
+            c_sources: ["native/shaper.cc"]
             include_dirs: ["native/harfbuzz/src"]
             c_flags: ["-std=c++17", "-w"]
         }

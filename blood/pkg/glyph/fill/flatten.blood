@@ -1,0 +1,258 @@
+/// Curves as short lines, no further from the curve than a quarter of a pixel. The arithmetic is vello's.
+namespace glyph.fill
+
+@derive(Copy) priv struct Line { x0: f32, y0: f32, x1: f32, y1: f32 }
+
+priv const TOLERANCE: f64 = 0.25
+priv const TOLERANCE_ROOT: f64 = 0.5
+priv const TOLERANCE_SQUARE: f64 = 0.0625
+priv const MOST_QUADS: u64 = 16
+
+/// `a * b + c`, rounded once on a processor with that instruction and twice on an older one. The Rust app does the same, so
+/// its masks differ from computer to computer in places, and ours have to follow.
+@inline
+priv fn mul_add(fused: bool, a: f32, b: f32, c: f32) -> f32 { if fused { std.f32.fma(a, b, c) } else { a * b + c } }
+
+/// Turns a path into lines. What lies beyond the right, the top or the bottom of the mask can't show and is left out.
+priv struct Flattener {
+    fused: bool
+    right: f64
+    bottom: f64
+    lines: Vec<Line>
+    last_x: f32
+    last_y: f32
+    broken: bool
+    /// The points of the curve at hand.
+    points: Vec<(f32, f32)>
+}
+
+priv fn Flattener.move_to(mut f: Flattener, p: glyph.outline.Point) {
+    if p.x.is_nan() || p.y.is_nan() { f.broken = true }
+    f.last_x = p.x.to_f32()
+    f.last_y = p.y.to_f32()
+}
+priv fn Flattener.line_to(mut f: Flattener, p: glyph.outline.Point) {
+    if p.x.is_nan() || p.y.is_nan() { f.broken = true }
+    f.line32(p.x.to_f32(), p.y.to_f32())
+}
+@inline
+priv fn Flattener.line32(mut f: Flattener, x: f32, y: f32) {
+    f.lines.push(Line { x0: f.last_x, y0: f.last_y, x1: x, y1: y })
+    f.last_x = x
+    f.last_y = y
+}
+
+/// Flattens `steps`, moved by whole pixels, into `f.lines`. A path with a number that is none draws nothing.
+priv fn Flattener.run(mut f: Flattener, steps: [glyph.outline.Step], by_x: f64, by_y: f64) {
+    f.lines.clear()
+    f.broken = false
+    if steps.len() == 0 { return }
+    let .Move(first) = steps[0] else { return }
+    let start = moved(first, by_x, by_y)
+    let last = start
+    f.move_to(start)
+    for step in steps[1..] {
+        match step {
+            .Move(p) => {
+                if last != start { f.line_to(start) }
+                start = moved(p, by_x, by_y)
+                last = start
+                f.move_to(start)
+            }
+            .Line(p) => {
+                last = moved(p, by_x, by_y)
+                f.line_to(last)
+            }
+            .Quad(b, c) => {
+                let q = Quad { a: last, b: moved(b, by_x, by_y), c: moved(c, by_x, by_y) }
+                f.quad(q)
+                last = q.c
+            }
+            .Cubic(b, c, d) => {
+                let whole = Cubic { a: last, b: moved(b, by_x, by_y), c: moved(c, by_x, by_y), d: moved(d, by_x, by_y) }
+                f.cubic(whole)
+                last = whole.d
+            }
+            .Close => if last != start {
+                f.line_to(start)
+                last = start
+            }
+        }
+    }
+    if last != start { f.line_to(start) }
+    if f.broken { f.lines.clear() }
+}
+
+/// As the transform of a drawing would move it, the sign of a zero included.
+@inline priv fn moved(p: glyph.outline.Point, x: f64, y: f64) -> glyph.outline.Point { at(1.0 * p.x + 0.0 * p.y + x, 0.0 * p.x + 1.0 * p.y + y) }
+
+priv fn Flattener.quad(mut f: Flattener, q: Quad) {
+    if (q.a.x > f.right && q.b.x > f.right && q.c.x > f.right) || (q.a.y < 0.0 && q.b.y < 0.0 && q.c.y < 0.0) || (q.a.y > f.bottom && q.b.y > f.bottom && q.c.y > f.bottom) {
+        f.move_to(q.c)
+        return
+    }
+    if (q.a.x < 0.0 && q.b.x < 0.0 && q.c.x < 0.0) || from_line(q.a, q.c, q.b) <= 4.0 * TOLERANCE_SQUARE {
+        f.line_to(q.c)
+        return
+    }
+    let d01 = minus(q.b, q.a)
+    let d12 = minus(q.c, q.b)
+    let dd = minus(d01, d12)
+    let cross = cross(minus(q.c, q.a), dd)
+    let x0 = dot(d01, dd) * (1.0 / cross)
+    let x2 = dot(d12, dd) * (1.0 / cross)
+    let scale = (cross / (length(dd) * (x2 - x0))).abs()
+    let a0 = parabola(x0)
+    let a2 = parabola(x2)
+    let value: f64 = 0.0
+    if scale.is_finite() {
+        let da = (a2 - a0).abs()
+        let root = scale.sqrt()
+        value = if x0.to_bits() >> 63 == x2.to_bits() >> 63 { da * root } else { TOLERANCE_ROOT * da / parabola(TOLERANCE_ROOT / root) }
+    }
+    let u0 = parabola_back(a0)
+    let u2 = parabola_back(a2)
+    let u_scale = 1.0 / (u2 - u0)
+    let n = std.num.max((0.5 / TOLERANCE_ROOT * value).ceil().to_u64(), 1)
+    let step = 1.0 / n.to_f64()
+    for i in 1..n {
+        let a = a0 + (a2 - a0) * (i.to_f64() * step)
+        f.line_to(on_quad(q, (parabola_back(a) - u0) * u_scale))
+    }
+    f.line_to(q.c)
+}
+
+priv fn parabola(x: f64) -> f64 {
+    let d: f64 = 0.67
+    x / (1.0 - d + (d * d * (d * d) + 0.25 * x * x).sqrt().sqrt())
+}
+priv fn parabola_back(x: f64) -> f64 {
+    let b: f64 = 0.39
+    x * (1.0 - b + (b * b + 0.25 * x * x).sqrt())
+}
+@inline priv fn parabola32(fused: bool, x: f32) -> f32 { x / (mul_add(fused, 0.25f32, x * x, 0.201_511_2f32).sqrt().sqrt() + (1.0f32 - 0.67f32)) }
+@inline priv fn parabola_back32(fused: bool, x: f32) -> f32 { x * ((1.0f32 - 0.39f32) + mul_add(fused, 0.25f32, x * x, 0.39f32 * 0.39f32).sqrt()) }
+
+/// A cubic curve as up to sixteen quadratic ones, and those as lines.
+priv fn Flattener.cubic(mut f: Flattener, c: Cubic) {
+    if (c.a.x > f.right && c.b.x > f.right && c.c.x > f.right && c.d.x > f.right) || (c.a.y < 0.0 && c.b.y < 0.0 && c.c.y < 0.0 && c.d.y < 0.0) || (c.a.y > f.bottom && c.b.y > f.bottom && c.c.y > f.bottom && c.d.y > f.bottom) {
+        f.move_to(c.d)
+        return
+    }
+    if (c.a.x < 0.0 && c.b.x < 0.0 && c.c.x < 0.0 && c.d.x < 0.0) || std.num.max(from_line(c.a, c.d, c.b), from_line(c.a, c.d, c.c)) <= 16.0 / 9.0 * TOLERANCE_SQUARE {
+        f.line_to(c.d)
+        return
+    }
+    let fused = f.fused
+    let quads = quads_for(c)
+    let even_x: [f32; 20] = [0.0; 20]
+    let even_y: [f32; 20] = [0.0; 20]
+    let odd_x: [f32; 16] = [0.0; 16]
+    let odd_y: [f32; 16] = [0.0; 16]
+    sample(fused, c.a.x.to_f32(), c.b.x.to_f32(), c.c.x.to_f32(), c.d.x.to_f32(), quads, mut even_x, mut odd_x)
+    sample(fused, c.a.y.to_f32(), c.b.y.to_f32(), c.c.y.to_f32(), c.d.y.to_f32(), quads, mut even_y, mut odd_y)
+    let starts: [f32; 16] = [0.0; 16]
+    let steps: [f32; 16] = [0.0; 16]
+    let u0: [f32; 16] = [0.0; 16]
+    let u_scale: [f32; 16] = [0.0; 16]
+    let values: [f32; 16] = [0.0; 16]
+    let root = (0.25f32 * (1.0f32 - 0.1f32)).sqrt()
+    let sum: f32 = 0.0
+    for i in 0..quads {
+        let (x0, y0) = (even_x[i], even_y[i])
+        let (x2, y2) = (even_x[i + 1], even_y[i + 1])
+        let x1 = mul_add(fused, x2, -0.5f32, mul_add(fused, odd_x[i], 2.0f32, x0 * -0.5f32))
+        let y1 = mul_add(fused, y2, -0.5f32, mul_add(fused, odd_y[i], 2.0f32, y0 * -0.5f32))
+        odd_x[i] = x1
+        odd_y[i] = y1
+        let (d01x, d01y) = (x1 - x0, y1 - y0)
+        let (d12x, d12y) = (x2 - x1, y2 - y1)
+        let (ddx, ddy) = (d01x - d12x, d01y - d12y)
+        let cross = mul_add(fused, ddx, -(d01y + d12y), (d01x + d12x) * ddy)
+        let p0 = mul_add(fused, d12y, ddy, d12x * ddx) / cross
+        let p2 = mul_add(fused, d01y, ddy, d01x * ddx) / cross
+        let scale = (cross / (mul_add(fused, ddy, ddy, ddx * ddx).sqrt() * (p2 - p0))).abs()
+        let a0 = parabola32(fused, p0)
+        let a2 = parabola32(fused, p2)
+        let da = a2 - a0
+        let scale_root = scale.sqrt()
+        let value = if (p0.to_bits() | p2.to_bits()) >> 31 == 0 { da.abs() * scale_root } else { root * da.abs() / parabola32(fused, root / scale_root) }
+        if !value.is_finite() { value = 0.0 }
+        starts[i] = a0
+        steps[i] = da
+        u0[i] = parabola_back32(fused, a0)
+        u_scale[i] = 1.0f32 / (parabola_back32(fused, a2) - u0[i])
+        values[i] = value
+        sum += value
+    }
+    let n = std.num.max((0.5f32 * sum / root).ceil().to_u64(), 1)
+    f.points.clear()
+    for _ in 0..n + 4 { f.points.push((0.0f32, 0.0f32)) }
+    let step = sum / n.to_f32()
+    let over = 1.0f32 / step
+    let so_far: f32 = 0.0
+    let first: u64 = 0
+    let base: f32 = 0.0
+    for i in 0..quads {
+        so_far += values[i]
+        let here = so_far * over
+        let next = 1.0f32 + here.floor()
+        let end = next.to_u64()
+        if end > first {
+            let dx = step / values[i]
+            let x0 = base * dx
+            let (ax, ay) = (mul_add(fused, odd_x[i], -2.0f32, even_x[i]) + even_x[i + 1], mul_add(fused, odd_y[i], -2.0f32, even_y[i]) + even_y[i + 1])
+            let (bx, by) = ((odd_x[i] - even_x[i]) * 2.0f32, (odd_y[i] - even_y[i]) * 2.0f32)
+            for lane in 0..std.num.min(end - first, 4) {
+                let a = mul_add(fused, steps[i], mul_add(fused, lane.to_f32(), dx, x0), starts[i])
+                let place = first + lane
+                while place < end && place < f.points.len() {
+                    let t = (parabola_back32(fused, a) - u0[i]) * u_scale[i]
+                    f.points[place] = (mul_add(fused, mul_add(fused, ax, t, bx), t, even_x[i]), mul_add(fused, mul_add(fused, ay, t, by), t, even_y[i]))
+                    a += 4.0f32 * dx * steps[i]
+                    place += 4
+                }
+            }
+        }
+        base = next - here
+        first = end
+    }
+    f.points[n] = (even_x[quads], even_y[quads])
+    for i in 1..n + 1 {
+        let (x, y) = f.points[i]
+        if x.is_nan() || y.is_nan() { f.broken = true }
+        f.line32(x, y)
+    }
+}
+
+/// How many quadratic curves stand in for a cubic one.
+priv fn quads_for(c: Cubic) -> u64 {
+    let near = (0.25f32 * 0.1f32).to_f64()
+    let most = 432.0 * near * near
+    let apart = square(minus(minus(times(c.c, 3.0), c.d), minus(times(c.b, 3.0), c.a))) / most
+    for i in 1..MOST_QUADS {
+        let n = i.to_f64()
+        if apart <= n * n * n * n * n * n { return i }
+    }
+    MOST_QUADS
+}
+
+/// One coordinate at the ends and the middles of `n` equal stretches of a cubic curve.
+priv fn sample(fused: bool, p0: f32, p1: f32, p2: f32, p3: f32, n: u64, mut even: [f32; 20], mut odd: [f32; 16]) {
+    let a = mul_add(fused, p1 - p2, 3.0f32, p3 - p0)
+    let b = mul_add(fused, p1, -2.0f32, p0 + p2) * 3.0f32
+    let c = (p1 - p0) * 3.0f32
+    let dt = 0.5f32 / n.to_f32()
+    let step = 4.0f32 * dt
+    for lane in 0..4u64 {
+        let t = lane.to_f32() * dt
+        let i = lane / 2
+        while i < n {
+            let value = mul_add(fused, mul_add(fused, mul_add(fused, a, t, b), t, c), t, p0)
+            if lane % 2 == 0 { even[i] = value } else { odd[i] = value }
+            t += step
+            i += 2
+        }
+    }
+    even[n] = p3
+}

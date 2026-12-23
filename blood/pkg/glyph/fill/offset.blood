@@ -1,0 +1,292 @@
+/// A curve at a fixed distance from a cubic one, as kurbo works it out: draw an arc, measure how far off it is, better it
+/// twice, and halve the curve where that is not enough.
+namespace glyph.fill
+
+/// The curve, its speed, the distance, and the sum whose sign tells where the offset curve turns back on itself.
+priv struct Offset { c: Cubic, q: Quad, d: f64, c0: f64, c1: f64, c2: f64, tolerance: f64 }
+
+/// The stretch of the curve at hand: its ends, the directions there, and whether it turns back.
+@derive(Copy)
+priv struct Stretch { t0: f64, t1: f64, tan0: glyph.outline.Point, tan1: glyph.outline.Point, cusp0: f64, cusp1: f64, depth: u32 }
+
+priv const SAMPLES: u64 = 8
+priv const NINTH: f64 = 1.0 / 9.0
+/// Where a stretch turns back exactly at its end, the sign counts and not the size.
+priv const CUSP: f64 = 1e-12
+/// More halving than this happens only to numbers beyond all measure.
+priv const DEEPEST: u32 = 8
+
+priv struct Errors { worst: f64, normals: [glyph.outline.Point; 8], off: [glyph.outline.Point; 8] }
+
+/// Adds the curves that run beside `c` to `into`, without the point where they start.
+priv fn offset_cubic(c: Cubic, d: f64, tolerance: f64, mut into: Vec<glyph.outline.Step>) needs { sys.maths.C64 } {
+    let steady = without_cusp(c, tolerance * 0.25)
+    let q = speed_of(steady)
+    let twice = 2.0 * d
+    let p1xp0 = cross(q.b, q.a)
+    let p2xp0 = cross(q.c, q.a)
+    let p2xp1 = cross(q.c, q.b)
+    let offset = Offset { c: steady, q, d, c0: twice * p1xp0, c1: twice * (p2xp0 - 2.0 * p1xp0), c2: twice * (p2xp1 - p2xp0 + p1xp0), tolerance }
+    let (tan0, tan1) = cubic_ends(c)
+    let whole = Stretch { t0: 0.0, t1: 1.0, tan0: normalized(tan0), tan1: normalized(tan1), cusp0: end_cusp(q.a, offset.c0), cusp1: end_cusp(q.c, offset.c0 + offset.c1 + offset.c2), depth: 0 }
+    offset.draw(whole, mut into)
+}
+
+priv fn end_cusp(tangent: glyph.outline.Point, y: f64) -> f64 {
+    let over = 1.0 / length(tangent).max(1e-12)
+    y * (over * over * over) + 1.0
+}
+
+priv fn Offset.cusp(o: Offset, t: f64) -> f64 {
+    let ds2 = square(on_quad(o.q, t))
+    ((o.c2 * t + o.c1) * t + o.c0) / (ds2 * ds2.sqrt()) + 1.0
+}
+
+priv fn Offset.draw(o: Offset, s: Stretch, mut into: Vec<glyph.outline.Step>) needs { sys.maths.C64 } {
+    if s.cusp0 * s.cusp1 < 0.0 {
+        let t = o.turning_point(s)
+        let tangent = normalized(on_quad(o.q, t))
+        o.halve(s, t, tangent, CUSP.copysign(s.cusp0), CUSP.copysign(s.cusp1), mut into)
+        return
+    }
+    // The arc from the first direction to the last.
+    let angle = sys.maths.C64.atan2(cross(s.tan1, s.tan0), dot(s.tan1, s.tan0))
+    let a = 2.0 / 3.0 / (1.0 + sys.maths.C64.cos(0.5 * angle)) * 2.0 * sys.maths.C64.sin(0.5 * angle)
+    let b = -a
+    let dt = (s.t1 - s.t0) * NINTH
+    let ts: [f64; 8] = [0.0; 8]
+    for i in 0..SAMPLES { ts[i] = s.t0 + (i + 1).to_f64() * dt }
+    let limit = o.tolerance * o.tolerance
+    let best = o.apply(s, a, b)
+    let errors = o.measure(s, best, mut ts)
+    for _ in 0..2u32 {
+        if errors.worst <= limit { break }
+        let (a2, b2) = o.better(s, a, b, errors)
+        let next = o.apply(s, a2, b2)
+        let after = o.measure(s, next, mut ts)
+        if after.worst >= errors.worst { break }
+        errors = after
+        a = a2
+        b = b2
+        best = next
+    }
+    if s.depth < DEEPEST && errors.worst > limit {
+        let (t, tangent) = o.middle(s)
+        let cusp = o.cusp(t)
+        o.halve(s, t, tangent, cusp, cusp, mut into)
+    } else { into.push(.Cubic(best.b, best.c, best.d)) }
+}
+
+priv fn Offset.halve(o: Offset, s: Stretch, t: f64, tangent: glyph.outline.Point, before: f64, after: f64, mut into: Vec<glyph.outline.Step>) needs { sys.maths.C64 } {
+    o.draw(Stretch { t0: s.t0, t1: t, tan0: s.tan0, tan1: tangent, cusp0: s.cusp0, cusp1: before, depth: s.depth + 1 }, mut into)
+    o.draw(Stretch { t0: t, t1: s.t1, tan0: tangent, tan1: s.tan1, cusp0: after, cusp1: s.cusp1, depth: s.depth + 1 }, mut into)
+}
+
+/// Where the offset curve turns back, by the ITP method.
+priv fn Offset.turning_point(o: Offset, s: Stretch) -> f64 needs { sys.maths.C64 } {
+    let sign: f64 = if s.cusp1.to_bits() >> 63 == 0 { 1.0 } else { -1.0 }
+    let (a, b) = (s.t0, s.t1)
+    let (ya, yb) = (sign * s.cusp0, sign * s.cusp1)
+    let k1 = 0.2 / (b - a)
+    let epsilon: f64 = 1e-12
+    let halvings = (sys.maths.C64.log2((b - a) / epsilon).ceil() - 1.0).max(0.0).to_u64()
+    let scaled = epsilon * (1u64 << (1 + halvings)).to_f64()
+    while b - a > 2.0 * epsilon {
+        let mid = 0.5 * (a + b)
+        let r = scaled - 0.5 * (b - a)
+        let xf = (yb * a - ya * b) / (yb - ya)
+        let sigma = mid - xf
+        let delta = k1 * ((b - a) * (b - a))
+        let xt = if delta <= (mid - xf).abs() { xf + delta.copysign(sigma) } else { mid }
+        let x = if (xt - mid).abs() <= r { xt } else { mid - r.copysign(sigma) }
+        let y = sign * o.cusp(x)
+        if y > 0.0 {
+            b = x
+            yb = y
+        } else if y < 0.0 {
+            a = x
+            ya = y
+        } else { return 0.5 * (x + x) }
+        scaled *= 0.5
+    }
+    0.5 * (a + b)
+}
+
+priv fn Offset.apply(o: Offset, s: Stretch, a: f64, b: f64) -> Cubic {
+    let third = 1.0 / 3.0 * (s.t1 - s.t0)
+    let p0 = plus(on_cubic(o.c, s.t0), times(quarter_turn(s.tan0), o.d))
+    let l0 = third * length(on_quad(o.q, s.t0)) + a * o.d
+    let p1 = if l0 * s.cusp0 > 0.0 { plus(p0, times(s.tan0, l0)) } else { p0 }
+    let p3 = plus(on_cubic(o.c, s.t1), times(quarter_turn(s.tan1), o.d))
+    let l1 = third * length(on_quad(o.q, s.t1)) - b * o.d
+    let p2 = if l1 * s.cusp1 > 0.0 { minus(p3, times(s.tan1, l1)) } else { p3 }
+    Cubic { a: p0, b: p1, c: p2, d: p3 }
+}
+
+/// How far `near` is from the true curve at eight places. Moves the places in `ts` towards those that lie opposite.
+priv fn Offset.measure(o: Offset, s: Stretch, near: Cubic, mut ts: [f64; 8]) -> Errors {
+    let speed = speed_of(near)
+    let errors = Errors { worst: 0.0, normals: [ORIGIN; 8], off: [ORIGIN; 8] }
+    let side: f64 = if s.cusp0.to_bits() >> 63 == 0 { 1.0 } else { -1.0 }
+    for i in 0..SAMPLES {
+        let ta = (i + 1).to_f64() * NINTH
+        let t = ts[i]
+        let p = on_cubic(o.c, t)
+        let pa = on_cubic(near, ta)
+        let tangent = on_quad(speed, ta)
+        t += dot(tangent, minus(pa, p)) / dot(tangent, on_quad(o.q, t))
+        t = t.max(s.t0).min(s.t1)
+        ts[i] = t
+        let normal = times(quarter_turn(normalized(tangent)), side)
+        errors.normals[i] = normal
+        let off = minus(pa, plus(on_cubic(o.c, t), times(normal, o.d)))
+        errors.off[i] = off
+        let apart = square(off)
+        if !apart.is_finite() { apart = 1e12 }
+        errors.worst = apart.max(errors.worst)
+    }
+    errors
+}
+
+/// Better lengths for the two arms, by least squares.
+priv fn Offset.better(o: Offset, s: Stretch, a: f64, b: f64, errors: Errors) -> (f64, f64) {
+    let blend: f64 = 1e-3
+    let (aa, ab, ac, bb, bc) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for i in 0..SAMPLES {
+        let n = errors.normals[i]
+        let off = errors.off[i]
+        let c_n = dot(off, n)
+        let c_t = cross(off, n)
+        let a_n = weight(i) * dot(s.tan0, n)
+        let a_t = weight(i) * cross(s.tan0, n)
+        let b_n = weight(SAMPLES - 1 - i) * dot(s.tan1, n)
+        let b_t = weight(SAMPLES - 1 - i) * cross(s.tan1, n)
+        aa += a_n * a_n + blend * (a_t * a_t)
+        ab += a_n * b_n + blend * a_t * b_t
+        ac += a_n * c_n + blend * a_t * c_t
+        bb += b_n * b_n + blend * (b_t * b_t)
+        bc += b_n * c_n + blend * b_t * c_t
+    }
+    let over = 1.0 / (o.d * (aa * bb - ab * ab))
+    (a - over * (ac * bb - ab * bc), b - over * (aa * bc - ac * ab))
+}
+priv fn weight(i: u64) -> f64 {
+    let t = (i + 1).to_f64() / 9.0
+    let m = 1.0 - t
+    3.0 * m * t * m
+}
+
+/// Where to halve a stretch, and the direction there: half way in `t`, or where the direction is half way.
+priv fn Offset.middle(o: Offset, s: Stretch) -> (f64, glyph.outline.Point) needs { sys.maths.C64 } {
+    let t = 0.5 * (s.t0 + s.t1)
+    let here = on_quad(o.q, t)
+    let x0 = cross(s.tan0, here).abs()
+    let x1 = cross(s.tan1, here).abs()
+    if x0 > 0.1 * x1 && x1 > 0.1 * x0 { return (t, normalized(here)) }
+    let chord = minus(on_cubic(o.c, s.t1), on_cubic(o.c, s.t0))
+    if cross(chord, s.tan0) * cross(chord, s.tan1) < 0.0 {
+        if o.facing(s.tan0, s.t0, s.t1, plus(s.tan0, s.tan1), false) is .Some(found) { return found }
+    }
+    // The curve bends both ways: halve the sum of its turns.
+    let tangents: [glyph.outline.Point; 4] = [ORIGIN; 4]
+    let ts: [f64; 4] = [0.0; 4]
+    let count: u64 = 1
+    tangents[0] = s.tan0
+    ts[0] = s.t0
+    let bends = bends_of(o.c)
+    for i in 0..bends.count.to_u64() {
+        let bend = bends.all[i]
+        if bend > s.t0 && bend < s.t1 {
+            tangents[count] = on_quad(o.q, bend)
+            ts[count] = bend
+            count += 1
+        }
+    }
+    tangents[count] = s.tan1
+    ts[count] = s.t1
+    let turns: [f64; 3] = [0.0; 3]
+    let sum: f64 = 0.0
+    for i in 0..count {
+        turns[i] = sys.maths.C64.atan2(cross(tangents[i], tangents[i + 1]), dot(tangents[i], tangents[i + 1]))
+        sum += turns[i].abs()
+    }
+    let left = sum * 0.5
+    let i: u64 = 0
+    while i + 1 < count && turns[i].abs() < left {
+        left -= turns[i].abs()
+        i += 1
+    }
+    let turn = left.copysign(turns[i])
+    let (sin, cos) = (sys.maths.C64.sin(turn), sys.maths.C64.cos(turn))
+    let base = tangents[i]
+    let wanted = at(base.x * cos - base.y * sin, base.x * sin + base.y * cos)
+    o.facing(if i == 0 { s.tan0 } else { normalized(base) }, ts[i], ts[i + 1], wanted, true) ?? (t, normalized(here))
+}
+
+/// Where between `t0` and `t1` the curve runs in the direction `wanted`. With `force` there is always an answer.
+priv fn Offset.facing(o: Offset, tan0: glyph.outline.Point, t0: f64, t1: f64, wanted: glyph.outline.Point, force: bool) -> Option<(f64, glyph.outline.Point)> {
+    let z0 = cross(wanted, o.q.a)
+    let z1 = cross(wanted, o.q.b)
+    let z2 = cross(wanted, o.q.c)
+    let roots = quadratic_roots(z0, 2.0 * (z1 - z0), z2 - z1 - (z1 - z0))
+    let t: f64 = 0.0
+    let found: u32 = 0
+    for i in 0..roots.count.to_u64() {
+        if roots.all[i] >= t0 && roots.all[i] <= t1 {
+            t = roots.all[i]
+            found += 1
+        }
+    }
+    if found != 1 {
+        if !force { return .None }
+        t = if square(on_quad(o.q, t0)) > square(on_quad(o.q, t1)) { t1 } else { t0 }
+    }
+    let here = on_quad(o.q, t)
+    let tangent = if found == 1 && square(here) >= 1e-12 { normalized(here) } else if square(wanted) >= 1e-12 { normalized(wanted) } else { quarter_turn(tan0) }
+    .Some((t, tangent))
+}
+
+/// Where a cubic curve bends neither way.
+priv fn bends_of(c: Cubic) -> Roots {
+    let a = minus(c.b, c.a)
+    let b = minus(minus(c.c, c.b), a)
+    let d = minus(minus(c.d, c.a), times(minus(c.c, c.b), 3.0))
+    let roots = quadratic_roots(cross(a, b), cross(a, d), cross(b, d))
+    let found = NO_ROOTS
+    for i in 0..roots.count.to_u64() { if roots.all[i] >= 0.0 && roots.all[i] <= 1.0 { found.push(roots.all[i]) } }
+    found
+}
+
+/// Moves the control points of a curve that all but stops on its way, so that it does not.
+priv fn without_cusp(c: Cubic, size: f64) -> Cubic needs { sys.maths.C64 } {
+    let d01 = minus(c.b, c.a)
+    let d02 = minus(c.c, c.a)
+    let d03 = minus(c.d, c.a)
+    let d12 = minus(c.c, c.b)
+    let d23 = minus(c.d, c.c)
+    let det_012 = cross(d01, d02)
+    let det_123 = cross(d12, d23)
+    let det_013 = cross(d01, d03)
+    let det_023 = cross(d02, d03)
+    if !(det_012 * det_123 > 0.0 && det_012 * det_013 < 0.0 && det_012 * det_023 < 0.0) { return c }
+    let q = speed_of(c)
+    let (t, distance) = nearest_origin(q)
+    let slope_a = times(minus(q.b, q.a), 2.0)
+    let slope_b = times(minus(q.c, q.b), 2.0)
+    let turn = cross(on_quad(q, t), plus(slope_a, times(minus(slope_b, slope_a), t)))
+    let bound = turn * size
+    if !(distance * distance * distance <= bound * bound) { return c }
+    let a = 3.0 * det_012 + det_023 - 2.0 * det_013
+    let b = -3.0 * det_012 + det_013
+    let steady = c
+    let l01 = length(d01)
+    let l23 = length(d23)
+    if b * b - 4.0 * a * det_012 > 0.0 {
+        if l01 > 2.0 * size { steady.b = minus(c.b, times(d01, size / l01)) }
+        if l23 > 2.0 * size { steady.c = plus(c.c, times(d23, size / l23)) }
+    } else {
+        steady.b = plus(c.b, times(d01, size / l01))
+        steady.c = minus(c.c, times(d23, size / l23))
+    }
+    steady
+}
