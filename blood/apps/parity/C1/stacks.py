@@ -90,7 +90,7 @@ def path_of(name):
 broken = user("broken", [
     "mod/whole.mod", "mod/replacing.mod", "mod/gone.mod", "mod/nowhere.mod", "mod/both.mod", "mod/neither.mod", "mod/syntax.mod", "mod/unnamed.mod", "mod/none.mod",
     "mod/sub/deep.mod", "other/whole.mod", "mod/whole.txt", "../mod/up.mod", "MOD/upper.mod", "mod/stored.mod", "mod/packed.mod", "mod/cut.mod", "mod/noise.mod", "mod/comment.mod",
-    "mod/twice.mod", "mod/below.mod", "mod/damaged.mod", "mod/locked.mod", "mod/relative.mod", "mod/badid.mod", "mod/same1.mod", "mod/same2.mod", "mod/bytes.mod"], ["dlc/dlc004_off/dlc004.dlc"])
+    "mod/twice.mod", "mod/below.mod", "mod/damaged.mod", "mod/locked.mod", "mod/relative.mod", "mod/badid.mod", "mod/same1.mod", "mod/same2.mod", "mod/bytes.mod", "mod/blank.mod", "mod/letters.mod", "mod/hidden.mod"], ["dlc/dlc004_off/dlc004.dlc"])
 descriptor(broken, "whole.mod", "Whole", f'path="{path_of("whole")}"\nversion="1.2"\n')
 descriptor(broken, "replacing.mod", "Replacing", f'path="{path_of("replacing")}/"\nreplace_path="common/ideas"\nreplace_path="Events/"\n')
 descriptor(broken, "nowhere.mod", "Nowhere", f'path="{path_of("nowhere")}"\n')
@@ -109,6 +109,11 @@ descriptor(broken, "same1.mod", "Same", f'path="{path_of("none")}"\nremote_file_
 descriptor(broken, "same2.mod", "Same", f'path="{path_of("none")}"\nremote_file_id="42"\n')
 descriptor(broken, "bytes.mod", "Bytes", "")
 put(broken / "mod/bytes.mod", b'name="B\xffytes"\npath="' + path_of("none").encode() + b'"\n')
+# Where Rust's text rules part from Blood's own: a blank outside ASCII, a sigma that ends a word, letters nobody sees.
+descriptor(broken, "blank.mod", "Blank", f'path="{path_of("none")}"\nremote_file_id="\u00a0"\n')
+descriptor(broken, "letters.mod", "Letters", 'path="mod/\u039f\u0394\u039f\u03a3"\n')
+put(broken / "mod/\u03bf\u03b4\u03bf\u03c3/common/letters.txt", "letters")
+descriptor(broken, "hidden.mod", "Hidden", f'path="{path_of("none")}/a\u0600b\u2066c\u00adn/../../x"\n')
 put(broken / "common/loose.txt", "the player's own")
 
 clash = user("clash", ["mod/clash.mod"])
@@ -194,6 +199,10 @@ descriptor(looks, "loop.mod", "Loop", f'path="{path_of("none")}"\ndependencies={
 descriptor(looks, "nowhere.mod", "Nowhere", f'path="{path_of("nowhere")}"\n')
 descriptor(looks, "bad.mod", "Bad", "tags={ ")
 descriptor(looks, "empty.mod", None, f'path="{path_of("replacing")}"\n')
+descriptor(looks, "sigma1.mod", "\u03bf\u03b4\u03bf\u03c3", f'path="{path_of("none")}"\n')
+descriptor(looks, "sigma2.mod", "\u039f\u0394\u039f\u03a3", f'path="{path_of("order_a")}"\n')
+descriptor(looks, "dot1.mod", "ix", f'path="{path_of("order_b")}"\n')
+descriptor(looks, "dot2.mod", "\u0130a", f'path="{path_of("order_c")}"\n')
 looked = ["mod/look.mod", "mod/zip.mod", "mod/zip.mod,mod/look.mod", "mod/look.mod,mod/zip.mod,mod/map.mod,mod/gone.mod,mod/nowhere.mod,mod/bad.mod,mod/loop.mod,mod/same.mod", "mod/look.mod,mod/twin.mod", "mod/empty.mod", ""]
 rows = [(small, work / "vanilla", looks, ";".join(looked), ""), (small, ordered, looks, ";".join(looked[:4]), "9=Look,zip.mod=Zip"), (small, ordered, ordered, "mod/a.mod;mod/b.mod,mod/g.mod", ""), (small, work / "vanilla", broken, "mod/whole.mod,mod/replacing.mod,mod/stored.mod,mod/cut.mod,mod/twice.mod,mod/locked.mod", "")]
 (packs / "visual.list").write_text("".join("\t".join(str(x).replace("\\", "/") for x in row) + "\n" for row in rows), encoding="utf-8", newline="\n")
