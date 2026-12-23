@@ -1,0 +1,40 @@
+commit     2db3bf5e69 (only this file and C1.toml came after it)
+reference  19f46a0997, built in the checkout blood-reference; for the file of content hashes main at 236b92d96d, because its form is that of #2137
+compiler   the pin of blood/toolchain/pin.toml, still without our patches, BLOOD_CPU=generic, release. The patched compiler
+           (its stage of 03:41 on 2026-12-24) accepts pkg/content and apps/parity/C1 in `check`
+reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+
+python blood/apps/parity/C1/stacks.py WORK GAME MOD
+python blood/apps/parity/C1/compare.py --without-tables --rust BUILD --work WORK --game GAME --mod MOD --blood PROGRAM
+    cursors: 0 of 1200 lines differ
+    defines: 0 of 163306 lines differ
+    packs: 0 of 42097 lines differ (real, damaged and made-up)
+    textures: 0 of 39031 lines differ
+    pictures: 0 of 105877 lines differ
+    grammar: 0 of 34047 lines differ
+    numbers: 0 of 559295 lines differ
+    visual: 0 of 3660 lines differ
+    packs: 0 of 1703 lines differ (made-up packs whose files define names)
+    mounts: 0 of 12670 lines differ
+    recorded: 0 of 19700 lines differ
+python blood/apps/parity/C1/hashes.py --rust BUILD_OF_MAIN --work WORK --blood PROGRAM --game GAME
+    new: 87 lines, 0 differ
+    found: 277 lines, 0 differ
+    changed: 22 lines, 0 differ
+    impossible date: 22 lines, 0 differ
+    uninstalled: 9 lines, 0 differ
+    game: 82 lines, 0 differ
+    hashes: 0 of 42484 lines and rows differ
+Joined with blood/C2 at da80089dcc in a trial checkout, without --without-tables: recorded: 0 of 19717 lines differ
+
+wrong values: 11, one or two at a time, all found: rounding of ties and a colour word (parser), a block colour (image); the mount order, which
+spelling counts, the place of visual mods, a note about the order, the reach's depth and alias, and a stamp that ignores the
+change time (layers); half a unit in fixed5 (defines_values).
+BLOOD_RT_SCRUB=1: hashes, visual, packs and recorded with this program, and cursors, defines, mounts, grammar and numbers with that of
+ff7df5bc4d: 0 differ. BLOOD_RT_GUARD=1: hashes, visual, packs (made-up) and numbers with this program, cursors, defines and mounts with that
+of ff7df5bc4d: 0 differ. Not finished with GUARD: grammar (stopped after 20 minutes) and recorded. Neither was run on textures and pictures.
+unit tests: the five Rust crates have none.
+catch_unwind: content-reader-layers/src/parallel.rs (twice) and parallel/dag.rs become std.tasks.par_map with failures as values, and a
+trap ends the program; content/facts/carried.rs is a writer for tests and is not ported.
+Linux: not compared.
+speed: not timed.
