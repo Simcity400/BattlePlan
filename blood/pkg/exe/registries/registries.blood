@@ -1,0 +1,425 @@
+/// The triggers and effects of the game's script language: which class reads each word. The game registers them in code,
+/// so they are found by following that code, and each class is mapped onto its counterpart in the reference build.
+namespace exe.registries
+
+priv const ENTRY_FACTORY: u32 = 8
+priv const TRIGGER_VALUE_READER: u32 = 40
+priv const TRIGGER_KEY_READER: u32 = 48
+priv const TRIGGER_SCOPE_MASK: u32 = 112
+priv const EFFECT_VALUE_READER: u32 = 24
+priv const EFFECT_KEY_READER: u32 = 32
+
+priv const TRIGGER_ENTRY: exe.program.Hashed = exe.program.Hashed { len: 20, fnv: 0xa663d7d6fe7f1da5 }
+priv const EFFECT_ENTRY: exe.program.Hashed = exe.program.Hashed { len: 19, fnv: 0x31c287a54eef8cbe }
+
+/// A class of the game that the registries stand on.
+@derive(Copy, Eq)
+priv enum Base { Trigger, AssignTrigger, IntegerComparison, ValueComparison, Effect, ContextEffect, ScriptedEffect }
+priv const BASES: [Base; 7] = [.Trigger, .AssignTrigger, .Effect, .IntegerComparison, .ValueComparison, .ContextEffect, .ScriptedEffect]
+priv fn text_of(base: Base) -> exe.program.Hashed {
+    match base {
+        .Trigger => exe.program.Hashed { len: 14, fnv: 0xca718c196690dae2 }
+        .AssignTrigger => exe.program.Hashed { len: 26, fnv: 0xe0a7399faa73c7af }
+        .IntegerComparison => exe.program.Hashed { len: 17, fnv: 0xae16fcd95957b39d }
+        .ValueComparison => exe.program.Hashed { len: 19, fnv: 0x666727962e04ae8d }
+        .Effect => exe.program.Hashed { len: 13, fnv: 0x460da4801231ad57 }
+        .ContextEffect => exe.program.Hashed { len: 20, fnv: 0xdd2d190e7137c56c }
+        .ScriptedEffect => exe.program.Hashed { len: 21, fnv: 0xbb1b503a9fc6ec09 }
+    }
+}
+priv fn what(base: Base) -> str {
+    match base {
+        .Trigger => "the trigger base class"
+        .AssignTrigger => "the assign trigger class"
+        .IntegerComparison => "the integer comparison trigger class"
+        .ValueComparison => "the value comparison trigger class"
+        .Effect => "the effect base class"
+        .ContextEffect => "the context effect class"
+        .ScriptedEffect => "the scripted effect class"
+    }
+}
+
+/// In an identity: this build's reader or class has no counterpart, and the rest is its place in this build.
+pub const UNMATCHED_IDENTITY: u64 = 1u64 << 63
+
+/// How a trigger reads its value.
+@derive(Copy, Eq)
+pub enum TriggerReader { Assign, Comparison, Body, Own(u64) }
+
+/// The lists of triggers and of effects are each in the order of the words' numbers.
+pub struct RegistryTables {
+    pub triggers: Vec<(u32, str)>
+    /// (word, the scopes it may stand in, its reader).
+    pub trigger_classes: Vec<(u32, u32, TriggerReader)>
+    pub trigger_key_readers: Vec<(u32, u64)>
+    pub effects: Vec<(u32, str)>
+    /// (word, value reader, key reader).
+    pub effect_classes: Vec<(u32, u64, u64)>
+    /// (word, class, identity), see `exe.effects`.
+    pub effect_identities: Vec<(u32, str, u64)>
+    /// Classes of effects without a word of their own, by identity.
+    pub context_effect_names: std.BTreeMap<u64, str>
+    /// Identities without a counterpart, with a number that is the same on every run for one build.
+    pub unmatched: std.BTreeMap<u64, u64>
+}
+
+pub fn RegistryTables.empty() -> RegistryTables {
+    RegistryTables { triggers: [], trigger_classes: [], trigger_key_readers: [], effects: [], effect_classes: [], effect_identities: [], context_effect_names: std.BTreeMap.new(), unmatched: std.BTreeMap.new() }
+}
+
+priv fn letters(value: u64) -> str {
+    let text = exe.build.hexadecimal(value)
+    "${text[2..]}"
+}
+/// An identity as the content digest writes it: with its stand-in if it has no counterpart.
+priv fn identity_text(tables: RegistryTables, value: u64) -> str {
+    let .Some(stand_in) = tables.unmatched.get_view(value) else { return letters(value) }
+    let text = "?"
+    let digits = letters(stand_in)
+    for _ in digits.len()..16 { text.push("0") }
+    text.push(digits)
+    text
+}
+
+pub fn RegistryTables.content_digest(tables: RegistryTables) -> [u8; 32] {
+    let text = ""
+    for i in 0..tables.triggers.len() {
+        let (_, mask, reader) = tables.trigger_classes[i]
+        let shown = match reader { .Assign => "assign", .Comparison => "comparison", .Body => "body", .Own(value) => identity_text(tables, value) }
+        text.push("trigger\t${tables.triggers[i].0}\t${tables.triggers[i].1}\t$mask\t$shown\t${identity_text(tables, tables.trigger_key_readers[i].1)}\n")
+    }
+    for i in 0..tables.effects.len() {
+        let (_, value, key) = tables.effect_classes[i]
+        text.push("effect\t${tables.effects[i].0}\t${tables.effects[i].1}\t${tables.effect_identities[i].1}\t${identity_text(tables, tables.effect_identities[i].2)}\t${identity_text(tables, value)}\t${identity_text(tables, key)}\n")
+    }
+    for (identity, name) in tables.context_effect_names.entries_cloned() { text.push("context\t$name\t${identity_text(tables, identity)}\n") }
+    std.crypto.sha256(text)
+}
+
+/// The class of an effect by its identity.
+pub fn RegistryTables.effect_class_name(tables: RegistryTables, identity: u64) -> Option<str> {
+    for i in 0..tables.effect_identities.len() {
+        if tables.effect_identities[i].2 == identity { return .Some(tables.effect_identities[i].1.clone()) }
+    }
+    tables.context_effect_names.get_cloned(identity)
+}
+
+pub fn RegistryTables.decode(program: exe.program.Program, keywords: exe.keywords.KeywordTables, identity: exe.build.Identity) -> RegistryTables fails { exe.Invalid } {
+    let is_1_20 = exe.build.BUILD_1_20_1.matches(identity) || identity.is_postern_1_20_2()
+    keywords.verify_registry_ids(is_1_20)?
+    let raw = read_registries(program, keywords)?
+    let code = Fingerprints { memo: Map.new() }
+    if layout(program, mut code, raw.trigger_base)? != TRIGGER_LAYOUT { fail other_layout("triggers") }
+    if layout(program, mut code, raw.effect_base)? != EFFECT_LAYOUT { fail other_layout("effects") }
+
+    let identities = Identities { code: move code, ambiguous: raw.ambiguous.clone(), unmatched: std.BTreeMap.new(), is_1_20 }
+    for (class, reader) in [(raw.assign_class.clone(), raw.assign), (raw.comparison_class.clone(), raw.comparison), (raw.body_class.clone(), raw.body)] {
+        let _ = function_identity(program, mut identities, class, TRIGGER_VALUE_READER, reader)
+    }
+    let tables = RegistryTables.empty()
+    for row in raw.triggers {
+        if scope_mask(row.token) is .Some(mask) && mask != row.mask {
+            fail invalid("trigger classes: keyword ${row.token}: scope mask ${exe.build.hexadecimal(row.mask.to_u64())} differs from the reference build's ${exe.build.hexadecimal(mask.to_u64())}, whose scope bits readers assume")
+        }
+        let reader: TriggerReader = if row.value == raw.assign { .Assign }
+            else if row.value == raw.comparison { .Comparison }
+            else if row.value == raw.body { .Body }
+            else { .Own(function_identity(program, mut identities, row.class, TRIGGER_VALUE_READER, row.value)) }
+        let key = function_identity(program, mut identities, row.class, TRIGGER_KEY_READER, row.key)
+        tables.triggers.push((row.token, row.name.clone()))
+        tables.trigger_classes.push((row.token, row.mask, reader))
+        tables.trigger_key_readers.push((row.token, key))
+    }
+    for row in raw.effects {
+        let value = function_identity(program, mut identities, row.class, EFFECT_VALUE_READER, row.value)
+        let key = function_identity(program, mut identities, row.class, EFFECT_KEY_READER, row.key)
+        let class = class_identity(mut identities, row.class, row.vtable)
+        tables.effects.push((row.token, row.name.clone()))
+        tables.effect_classes.push((row.token, value, key))
+        tables.effect_identities.push((row.token, project_class_name(canonical(row.class))?, class))
+    }
+    for (class, vtable) in raw.contexts {
+        let identity = class_identity(mut identities, class, vtable)
+        tables.context_effect_names.insert(identity, project_class_name(canonical(class))?)
+    }
+    tables.unmatched = std.mem.replace(mut identities.unmatched, std.BTreeMap.new())
+    tables
+}
+priv fn other_layout(table: str) -> exe.Invalid {
+    invalid("$table: the base class's virtual functions differ from the reference build, so its reader slots are unconfirmed")
+}
+
+/// A word with the class that reads it. `mask` is 0 for an effect.
+priv struct Row { token: u32, name: str, class: str, vtable: u32, value: u32, key: u32, mask: u32 }
+
+/// The registries as this build has them.
+priv struct Raw {
+    triggers: Vec<Row>
+    effects: Vec<Row>
+    trigger_base: u32
+    effect_base: u32
+    /// The readers that many triggers share, and the classes they come from.
+    assign: u32
+    comparison: u32
+    body: u32
+    assign_class: str
+    comparison_class: str
+    body_class: str
+    contexts: Vec<(str, u32)>
+    /// Hashes of class names that several classes share.
+    ambiguous: Set<u64>
+}
+
+priv struct Classes { rows: Vec<(str, u32)> }
+/// The class and its method table.
+priv fn class_of(classes: Classes, base: Base) -> (str, u32) fails { exe.Invalid } {
+    for (name, vtable) in classes.rows { if text_of(base).matches(name) { return (name.clone(), vtable) } }
+    fail invalid("registries: ${what(base)} has no virtual table")
+}
+priv fn entry_classes(classes: Classes, prefix: exe.program.Hashed) -> Vec<u32> {
+    let entries: Vec<u32> = [row.1 for row in classes.rows if prefix.is_prefix_of(row.0)]
+    entries.sort()
+    entries
+}
+
+priv fn read_registries(program: exe.program.Program, keywords: exe.keywords.KeywordTables) -> Raw fails { exe.Invalid } {
+    let classes = primary_vtables(program)?
+    let trigger_entries = entry_classes(classes, TRIGGER_ENTRY)
+    let effect_entries = entry_classes(classes, EFFECT_ENTRY)
+    let located = locate_registrations(program, trigger_entries, effect_entries)?
+    let trigger_sites = call_sites(program, located.trigger)?
+    let effect_sites = call_sites(program, located.effect)?
+    let triggers = registrations(program, located.allocation, located.trigger, trigger_sites, "triggers")?
+    let effects = registrations(program, located.allocation, located.effect, effect_sites, "effects")?
+
+    let (body_class, trigger_base) = class_of(classes, .Trigger)?
+    let (_, effect_base) = class_of(classes, .Effect)?
+    let body = reader_at(program, trigger_base, TRIGGER_VALUE_READER)?
+    let (assign_class, assign_table) = class_of(classes, .AssignTrigger)?
+    let assign = reader_at(program, assign_table, TRIGGER_VALUE_READER)?
+    let (comparison_class, integer_table) = class_of(classes, .IntegerComparison)?
+    let comparison = reader_at(program, integer_table, TRIGGER_VALUE_READER)?
+    let (_, value_table) = class_of(classes, .ValueComparison)?
+    if comparison != reader_at(program, value_table, TRIGGER_VALUE_READER)? { fail invalid("trigger classes: the comparison classes inherit different readers") }
+    if assign == body || comparison == body || comparison == assign { fail invalid("trigger classes: the assign, comparison and body readers are not distinct") }
+
+    let raw = Raw { triggers: [], effects: [], trigger_base, effect_base, assign, comparison, body, assign_class, comparison_class, body_class, contexts: [], ambiguous: Set.new() }
+    let factories = Factories { allocation: located.allocation, cache: Map.new(), visiting: Set.new() }
+    for (token, entry) in triggers.entries_cloned() {
+        let name = word(keywords, token, "triggers")?
+        let (vtable, class) = registered_class(program, mut factories, trigger_entries, entry, TRIGGER_ENTRY, .Trigger) catch {
+            exe.Invalid { why } => fail invalid("triggers: keyword $token: $why")
+        }
+        let mask = reader_at(program, vtable, TRIGGER_SCOPE_MASK)?
+        raw.triggers.push(Row {
+            token
+            name
+            class
+            vtable
+            value: reader_at(program, vtable, TRIGGER_VALUE_READER)?
+            key: reader_at(program, vtable, TRIGGER_KEY_READER)?
+            mask: constant_return(program, mask)?
+        })
+    }
+    for (token, entry) in effects.entries_cloned() {
+        let name = word(keywords, token, "effects")?
+        let (vtable, class) = registered_class(program, mut factories, effect_entries, entry, EFFECT_ENTRY, .Effect) catch {
+            exe.Invalid { why } => fail invalid("effects: keyword $token: $why")
+        }
+        raw.effects.push(Row {
+            token
+            name
+            class
+            vtable
+            value: reader_at(program, vtable, EFFECT_VALUE_READER)?
+            key: reader_at(program, vtable, EFFECT_KEY_READER)?
+            mask: 0
+        })
+    }
+    for base in [Base.ContextEffect, Base.ScriptedEffect] {
+        let (_, vtable) = class_of(classes, base)?
+        if !derives(program, vtable, .Effect)? { fail invalid("effects: ${what(base)} does not derive from the effect base class") }
+        raw.contexts.push((decorated_name(program, vtable)?, vtable))
+    }
+    let first: Map<u64, u32> = Map.new()
+    for row in raw.triggers { note_class(mut first, mut raw.ambiguous, row.class, row.vtable) }
+    for row in raw.effects { note_class(mut first, mut raw.ambiguous, row.class, row.vtable) }
+    for (class, vtable) in raw.contexts { note_class(mut first, mut raw.ambiguous, class, vtable) }
+    raw
+}
+priv fn note_class(mut first: Map<u64, u32>, mut ambiguous: Set<u64>, class: str, vtable: u32) {
+    let hash = name_hash(class)
+    if first.lookup(hash) is .Some(before) {
+        if before != vtable { let _ = ambiguous.insert(hash) }
+    } else { first.insert(hash, vtable) }
+}
+
+/// The class that a registration's entry makes, which must be the one its own name says.
+priv fn registered_class(program: exe.program.Program, mut factories: Factories, entries: [u32], entry: u32, prefix: exe.program.Hashed, base: Base) -> (u32, str) fails { exe.Invalid } {
+    if !holds(entries, entry) { fail invalid("registration entry is not a registry entry class") }
+    let decorated = decorated_name(program, entry)?
+    if !prefix.is_prefix_of(decorated) || !decorated.ends_with("@@") || decorated.len() < prefix.len + 2 { fail invalid("registration entry class names no class") }
+    let argument: view str = decorated[prefix.len..decorated.len() - 2]
+    let vtable = made_object(program, mut factories, entry)?
+    let class = decorated_name(program, vtable)?
+    if !class.starts_with(".?A") || class[3..] != argument { fail invalid("registry factory returns a class other than the one its entry names") }
+    if !derives(program, vtable, base)? { fail invalid("registered class does not derive from the registry base class") }
+    (vtable, class)
+}
+
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+priv fn holds(sorted: [u32], value: u32) -> bool {
+    let low: u64 = 0
+    let high = sorted.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if sorted[middle] < value { low = middle + 1 } else { high = middle }
+    }
+    low < sorted.len() && sorted[low] == value
+}
+priv fn offset(rva: u32, by: u32) -> u32 fails { exe.Invalid } { rva.checked_add(by) catch { std.Overflow {} => fail invalid("registry address overflow") } }
+
+priv fn word(keywords: exe.keywords.KeywordTables, token: u32, table: str) -> str fails { exe.Invalid } {
+    if keywords.by_id(token) is .Some(name) { return name.to_owned() }
+    fail invalid("$table: unknown keyword $token")
+}
+
+priv fn code_pointer(program: exe.program.Program, rva: u32) -> u64 fails { exe.Invalid } {
+    let address = program.u64_at(rva)?
+    if !program.is_code(program.rva_of(address)?) { fail invalid("registry reader is outside executable sections") }
+    address
+}
+/// The function at one place of a method table.
+priv fn reader_at(program: exe.program.Program, vtable: u32, by: u32) -> u32 fails { exe.Invalid } {
+    program.rva_of(code_pointer(program, offset(vtable, by)?)?)?
+}
+priv fn is_vtable(program: exe.program.Program, address: u64) -> bool {
+    let .Ok(rva) = try program.rva_of(address) else { return false }
+    (try code_pointer(program, rva)).is_ok()
+}
+priv fn direct_target(program: exe.program.Program, instruction: x86.Instruction) -> Option<u32> fails { exe.Invalid } {
+    if !(instruction.mnemonic() is .Call | .Jmp) || !(instruction.op0_kind() is .NearBranch64 | .NearBranch32) { return .None }
+    .Some(program.rva_of(instruction.near_branch_target())?)
+}
+
+/// The classes of the registries with their first method tables.
+priv fn primary_vtables(program: exe.program.Program) -> Classes fails { exe.Invalid } {
+    let locators: Map<str, u32> = Map.new()
+    let rows: Vec<(str, u32)> = []
+    for class in program.classes() {
+        if class.offset != 0 { continue }
+        let .Ok(bytes) = try program.type_name(class.descriptor) else { continue }
+        if !is_wanted(bytes) { continue }
+        let name = program.text(class.descriptor + 16)?
+        if locators.lookup(name) is .Some(locator) {
+            fail invalid(if locator != class.locator { "registries: class identity $name is not unique" } else { "registries: class identity $name has several virtual tables" })
+        }
+        locators.insert(name.clone(), class.locator)
+        rows.push((move name, class.vtable))
+    }
+    Classes { rows }
+}
+priv fn is_wanted(name: [u8]) -> bool {
+    if TRIGGER_ENTRY.is_prefix_of(name) || EFFECT_ENTRY.is_prefix_of(name) { return true }
+    for base in BASES { if text_of(base).matches(name) { return true } }
+    false
+}
+
+priv fn locator_of(program: exe.program.Program, vtable: u32) -> u32 fails { exe.Invalid } {
+    if vtable < 8 { fail invalid("class identity address underflow") }
+    let locator = program.rva_of(program.u64_at(vtable - 8)?)?
+    let _ = program.bytes_at(locator, 24)?
+    if program.u32_at(locator)? != 1 || program.u32_at(offset(locator, 20)?)? != locator { fail invalid("class identity locator is inconsistent") }
+    locator
+}
+priv fn decorated_name(program: exe.program.Program, vtable: u32) -> str fails { exe.Invalid } {
+    let locator = locator_of(program, vtable)?
+    let descriptor = program.u32_at(offset(locator, 12)?)?
+    let _ = program.bytes_at(descriptor, 16)?
+    let hierarchy = program.u32_at(offset(locator, 16)?)?
+    let _ = program.bytes_at(hierarchy, 16)?
+    program.text(offset(descriptor, 16)?)?
+}
+/// Whether the class of a method table is or stems from `base`.
+priv fn derives(program: exe.program.Program, vtable: u32, base: Base) -> bool fails { exe.Invalid } {
+    let hierarchy = program.u32_at(offset(locator_of(program, vtable)?, 16)?)?
+    let count = program.u32_at(offset(hierarchy, 8)?)?.to_u64()
+    let array = program.u32_at(offset(hierarchy, 12)?)?
+    let entries = program.bytes_at(array, count * 4)?
+    for i in 0..count {
+        let descriptor = program.u32_at(std.bytes.load_u32_le(entries, i * 4))?
+        if text_of(base).matches(program.text_bytes(offset(descriptor, 16)?)?) { return true }
+    }
+    false
+}
+
+/// The first eight bytes of a class name's SHA-256.
+priv fn name_hash(name: str) -> u64 { truncated(std.crypto.sha256(canonical(name))) }
+priv fn truncated(digest: [u8; 32]) -> u64 { std.bytes.load_u64_le(digest, 0) }
+/// The name without the number that the compiler gives a file's own names, which changes with every build.
+priv fn canonical(decorated: str) -> str {
+    let result = ""
+    let from: u64 = 0
+    loop {
+        let at = decorated.find_from("?A0x", from) catch { NotFound {} => break }
+        result.push(decorated[from..at + 2])
+        from = at + 4
+        while from < decorated.len() && std.text.is_ascii_hexdigit(decorated.byte(from)) { from += 1 }
+    }
+    result.push(decorated[from..])
+    result
+}
+
+/// The class of a method table as our code and the recording name it.
+pub fn class_name(program: exe.program.Program, vtable: u32) -> str fails { exe.Invalid } { project_class_name(decorated_name(program, vtable)?)? }
+
+priv fn project_class_name(decorated: str) -> str fails { exe.Invalid } {
+    let is_class = decorated.starts_with(".?AV") || decorated.starts_with(".?AU")
+    if !is_class || decorated.len() < 7 || !decorated.ends_with("@@") { fail invalid("unsupported class identity decoration") }
+    let raw = "${decorated[4..decorated.len() - 2]}"
+    for i in 0..raw.len() { if raw.byte(i) < 0x20 || raw.byte(i) >= 0x7f { fail invalid("unsupported class identity decoration") } }
+    if raw.starts_with("?$$") {
+        let at = raw.find("@") catch { NotFound {} => fail invalid("invalid template class identity") }
+        let name: view str = raw[2..at]
+        if !is_identifier(name) { fail invalid("invalid template class identity") }
+        return "$name<>"
+    }
+    let parts: Vec<str> = raw.split("@")
+    for part in parts { if !is_identifier(part) { return raw } }
+    parts.reverse()
+    std.text.join(parts, "::")
+}
+priv fn is_identifier(value: str) -> bool {
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        let is_letter = std.text.is_ascii_alpha(byte) || byte == '_'
+        if !is_letter && (i == 0 || !std.text.is_ascii_digit(byte)) { return false }
+    }
+    value.len() > 0
+}
+
+/// The number a function returns in any case.
+priv fn constant_return(program: exe.program.Program, function: u32) -> u32 fails { exe.Invalid } {
+    let result: Option<u32> = .None
+    for instruction in function_body(program, function)? {
+        let mnemonic = instruction.mnemonic()
+        if mnemonic == .Mov && instruction.op0_kind() == .Register && instruction.op0_register() == .EAX && instruction.op1_kind() == .Immediate32 {
+            result = .Some(instruction.immediate32())
+        } else if mnemonic == .Xor && instruction.op0_register() == .EAX && instruction.op1_kind() == .Register && instruction.op1_register() == .EAX {
+            result = .Some(0)
+        } else if mnemonic == .Ret {
+            if result is .Some(value) { return value }
+            fail invalid("trigger scope mask has no constant result")
+        } else if !(mnemonic is .Nop | .Int3) { fail invalid("trigger scope mask has an unsupported getter") }
+    }
+    fail invalid("trigger scope mask has no return")
+}
+priv fn scope_mask(token: u32) -> Option<u32> {
+    let low: u64 = 0
+    let high = SCOPE_MASKS.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if SCOPE_MASKS[middle].0 < token { low = middle + 1 } else { high = middle }
+    }
+    if low < SCOPE_MASKS.len() && SCOPE_MASKS[low].0 == token { .Some(SCOPE_MASKS[low].1) } else { .None }
+}
