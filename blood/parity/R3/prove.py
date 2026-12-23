@@ -1,13 +1,13 @@
 """Shows that the reader of blood/pkg/record reads recordings as the Rust app does (Python 3.11+).
 
-    python blood/parity/R3/prove.py PROOFS --cli EXE --r3 EXE [--spain FILE] [--work DIR] [--only PART]
+    python blood/parity/R3/prove.py PROOFS --cli EXE --r3 EXE [--spain FILE] [--work DIR] [--only PART] [--short]
 
 EXE are `battleplan_cli.main` and `parity_r3.main`, built. PROOFS holds `recording/recordings`, `recording/expected` and
 `spain/expected`: recordings, and what the real programs of 19f46a0997 and of the last nightly of format 1 said about them.
 None of that may lie in the repository. FILE is the campaign that is still in format 1.
 
-Prints PASS or FAIL for each check and leaves the answers in DIR. PART is recording or spain. On Linux the longest
-recordings are left out, because the bridge to the Windows disk is slow.
+Prints PASS or FAIL for each check and leaves the answers in DIR. PART is recording or spain. --short leaves out the
+three longest recordings.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -42,7 +42,7 @@ class Proof:
         self.cli, self.r3 = options.cli.resolve(), options.r3.resolve()
         self.recordings, self.expected = options.proofs / "recording" / "recordings", options.proofs / "recording" / "expected"
         self.digests, self.spain = options.proofs / "spain" / "expected", options.spain
-        self.work, self.failed, self.checks = options.work, 0, 0
+        self.work, self.short, self.failed, self.checks = options.work, options.short, 0, 0
         self.pool = ThreadPoolExecutor(AT_ONCE)
 
     def say(self, what, good, why=""):
@@ -78,7 +78,7 @@ class Proof:
             same = answer.stdout == self.words(f"{name}.txt") and answer.returncode == self.code(name)
             return None if same else name
 
-        cases = lines_of("queries.txt")
+        cases = [line for line in lines_of("queries.txt") if not (self.short and "|long" in line)]
         self.say_all("dev inspect --characters equals the real program", len(cases), [name for name in self.pool.map(differs, cases) if name])
 
     def words(self, name):
@@ -97,7 +97,7 @@ class Proof:
                     wrong.append(f"{name}.{form}")
             return wrong
 
-        names = [*SHORT, "long7"] if LINUX else [*SHORT, "long7", "long6", "long8"]
+        names = SHORT if self.short else [*SHORT, "long7", "long6", "long8"]
         self.say_all("dev sizes, plain and as JSON, equals the real program", 2 * len(names), sum(self.pool.map(differs, names), []))
         old = ["old2", "old4", "old5"]
         self.say_all("formats 2, 4 and 5 are refused in the real program's words", 2 * len(old), sum(self.pool.map(differs, old), []))
@@ -113,17 +113,17 @@ class Proof:
             answer = self.run(self.r3, "cells", self.recording(name), *run)
             return None if answer.stdout == (self.expected / "cells" / f"{'-'.join([stem, *run])}.txt").read_bytes() else stem
 
-        cases = [(name, []) for name in [*SHORT, "lowest6", *MADE, "made/made-extremes"]] + [("long8", ["6"])]
+        cases = [(name, []) for name in [*SHORT, "lowest6", *MADE, "made/made-extremes"]] + ([] if self.short else [("long8", ["6"])])
         self.say_all("cells at three hours of each epoch equal the app's own reader", len(cases), [name for name in self.pool.map(differs, cases) if name])
         several = rb"none damaged: [1-9]\d* packed, [1-9]\d* lz4, [1-9]\d* zstd,"
-        for name, pattern in [("fixture8", several)] + ([] if LINUX else [("long8", rb"none damaged: .* [1-9]\d* zstd on another")]):
+        for name, pattern in [("fixture8", several)] + ([] if self.short else [("long8", rb"none damaged: .* [1-9]\d* zstd on another")]):
             whole = self.run(self.r3, "verify", self.recording(name)).stdout
             self.say(f"{name} reads whole and uses those codecs: {whole.decode().strip()}", re.search(pattern, whole))
 
     def damage(self):
         cases = [line.split("|") for line in lines_of("damage.txt")]
-        if LINUX:
-            cases = [case for case in cases if case[1] in ("fixture8", "open8", "loads8")]
+        if self.short:
+            cases = [case for case in cases if case[1] in SHORT]
         by_recording = {}
         for case in cases:
             by_recording.setdefault(case[1], []).append(case)
@@ -188,12 +188,12 @@ class Proof:
         self.say(f"{what}: {len(wanted.splitlines())} lines equal", wanted and answer.read_bytes() == wanted, f"see {answer}")
 
     def every_change(self):
-        names = [*SHORT, *MADE] if LINUX else [*SHORT, *MADE, "long6", "long8", "long7"]
+        names = [*SHORT, *MADE] if self.short else [*SHORT, *MADE, "long6", "long8", "long7"]
         kept = self.pool.map(lambda name: self.keep(f"digests-{Path(name).name}", "digests", self.recording(name)), names)
         for name, answer in zip(names, kept):
             self.equal(f"every change of every cell of {name}", answer, Path(name).name)
         self.equal("every cell of a short format 1 recording, as written", self.keep("old1", "digests", self.recording("old1"), "--as-written"), "old1")
-        names = [*SHORT, *MADE] if LINUX else [*SHORT, *MADE, "long8"]
+        names = [*SHORT, *MADE] if self.short else [*SHORT, *MADE, "long8"]
         kept = self.pool.map(lambda name: self.keep(f"own-{Path(name).name}", "digests", self.recording(name), "--own-zstd"), names)
         self.say_all("Blood's own zstd decoder reads the same", len(names),
                      [name for name, answer in zip(names, kept) if answer.read_bytes() != (self.work / f"digests-{Path(name).name}.txt").read_bytes()])
@@ -279,7 +279,10 @@ def main():
     parser.add_argument("--spain", type=Path)
     parser.add_argument("--work", type=Path)
     parser.add_argument("--only", choices=["recording", "spain"])
+    parser.add_argument("--short", action="store_true")
     options = parser.parse_args()
+    if options.short and options.spain:
+        parser.error("the campaign is compared with its long copies, which --short leaves out")
     options.work = options.work or Path(tempfile.mkdtemp(prefix="parity-r3-"))
     options.work.mkdir(parents=True, exist_ok=True)
     options.work, options.proofs = options.work.resolve(), options.proofs.resolve()
