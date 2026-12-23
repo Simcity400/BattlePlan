@@ -9,6 +9,7 @@ pub extern service X11 {
     @indirect fn let_go(function: u64, display: u64, time: u64) -> i32;
     @indirect fn atom(function: u64, display: u64, name: std.ffi.CStr, only_known: i32) -> u64;
     @indirect fn send(function: u64, display: u64, window: u64, propagate: i32, mask: i64, mut message: Message) -> i32;
+    @indirect fn send_release(function: u64, display: u64, window: u64, propagate: i32, mask: i64, mut release: Release) -> i32;
     @indirect fn flush(function: u64, display: u64) -> i32;
     @indirect fn translate(function: u64, display: u64, from: u64, to: u64, x: i32, y: i32, mut there_x: i32, mut there_y: i32, mut child: u64) -> i32;
     @indirect fn can_fake(function: u64, display: u64, mut event: i32, mut error: i32, mut major: i32, mut minor: i32) -> i32;
@@ -21,6 +22,14 @@ pub extern service X11 {
 pub struct Message {
     pub kind: i32 = 33, pub serial: u64 = 0, pub sent: i32 = 0, pub display: u64, pub window: u64, pub name: u64, pub format: i32 = 32
     pub words: [i64; 5], pub rest: [u64; 12] = [0; 12]
+}
+
+/// `XButtonEvent` in an `XEvent`: the left button goes up.
+@repr(C) @derive(Copy)
+pub struct Release {
+    pub kind: i32 = 5, pub serial: u64 = 0, pub sent: i32 = 0, pub display: u64, pub window: u64, pub root: u64, pub under: u64 = 0, pub time: u64 = 0
+    pub x: i32, pub y: i32, pub root_x: i32, pub root_y: i32, pub state: u32 = 0x100, pub button: u32 = 1, pub same_screen: i32 = 1
+    pub rest: [u64; 12] = [0; 12]
 }
 
 /// Something to do with a window of X11.
@@ -78,6 +87,9 @@ priv fn drag_on_x11(library: u64, display: u64, at: u64, direction: i64) needs {
     let message = Message { display, window: at, name, words: [x.to_i64(), y.to_i64(), direction, 1, 1] }
     // `SubstructureRedirectMask | SubstructureNotifyMask`.
     let _ = X11.send(find(library, c"XSendEvent"), display, root, 0, 0x18_0000, mut message)
+    // The window manager keeps the release to itself. Without one SDL would take the next press for the same one.
+    let release = Release { display, window: at, root, x: inside_x, y: inside_y, root_x: x, root_y: y }
+    let _ = X11.send_release(find(library, c"XSendEvent"), display, at, 0, 0, mut release)
 }
 
 priv fn click_on_x11(library: u64, display: u64, at: u64, x: i32, y: i32) -> Option<str> needs { window.sdl.Sdl, X11 } {

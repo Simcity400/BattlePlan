@@ -117,7 +117,11 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
         match kind {
             window.sdl.CLOSE_REQUESTED => ear.tell(.CloseAsked(id))
             window.sdl.EXPOSED => { if reported.one == 0 { ear.tell(.Redraw(id)) } }
-            window.sdl.MOUSE_ENTER => ear.point(at)
+            window.sdl.MOUSE_ENTER => {
+                ear.point(at)
+                // On X11 SDL knows where it came in but says so only with the next move.
+                if ear.windows[at].held is .Free && ear.asked_pointer(at) is .Some((x, y)) { ear.pointer_at(at, x, y, mut events) }
+            }
             window.sdl.MOUSE_LEAVE => { if !(std.os.target() is .Windows) { ear.windows[at].reader.left(mut events) } }
             window.sdl.FOCUS_GAINED => {
                 ear.windows[at].reader.focused(true, mut events)
@@ -159,7 +163,8 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
                         events.push(.Pulled(window.input.Point { x: motion.by_x, y: motion.by_y }))
                     } else {
                         let density = window.sdl.Sdl.density(ear.windows[at].handle)
-                        ear.pointer_at(at, motion.x * density, motion.y * density, mut events)
+                        let (x, y) = (motion.x * density, motion.y * density)
+                        if !ear.only_at_the_edge(at, x, y, motion.buttons) { ear.pointer_at(at, x, y, mut events) }
                     }
                 }
             }
@@ -205,6 +210,24 @@ const PEN: u32 = 0xffff_fffe
 
 /// On Windows the mouse is read from the window's messages (`pointed`); a pen comes only through SDL.
 priv fn from_pointer(which: u32) -> bool { !(std.os.target() is .Windows) || which == PEN }
+
+/// Where the pointer really is in a window of X11, in pixels. `.None` elsewhere and when it is not inside.
+priv fn Ear.asked_pointer(ear: Ear, at: u64) -> Option<(f32, f32)> needs { window.sdl.Sdl } {
+    if std.os.target() is .Windows || wayland() { return .None }
+    let (x, y, left, top): (f32, f32, i32, i32) = (0.0, 0.0, 0, 0)
+    let _ = window.sdl.Sdl.pointer(mut x, mut y)
+    let _ = window.sdl.Sdl.position(ear.windows[at].handle, mut left, mut top)
+    let (inside_x, inside_y, size) = (x - left.to_f32(), y - top.to_f32(), ear.windows[at].shape.size)
+    if inside_x < 0.0 || inside_y < 0.0 || inside_x >= size.width.to_f32() || inside_y >= size.height.to_f32() { return .None }
+    .Some((inside_x, inside_y))
+}
+
+/// On X11 SDL reports a pointer that leaves as one that stops at the edge.
+priv fn Ear.only_at_the_edge(ear: Ear, at: u64, x: f32, y: f32, buttons: u32) -> bool needs { window.sdl.Sdl } {
+    let size = ear.windows[at].shape.size
+    let edge = x <= 0.0 || y <= 0.0 || x >= size.width.to_f32() - 1.0 || y >= size.height.to_f32() - 1.0
+    edge && buttons == 0 && !(std.os.target() is .Windows) && !wayland() && ear.asked_pointer(at).is_none()
+}
 
 /// The pointer is at these pixels of the window, or moved there while it is held.
 pub fn Ear.pointer_at(mut ear: Ear, at: u64, x: f32, y: f32, mut events: Vec<window.input.Event>) needs { window.sdl.Sdl } {

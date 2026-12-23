@@ -2,8 +2,9 @@
 
 Starts an X server and a window manager (openbox) that nobody sees, sends both programs the same input through XTEST with
 xdotool, and prints what differs: `keys` compares every event, `shapes` what the X server holds of the window in each state,
-`copy` what another program is given when it pastes a file. Needs Xvfb, openbox, xdotool, xprop, xwininfo and xclip.
+`grab` how a press on our own title bar or corner moves and resizes it, `copy` what another program is given when it pastes a file. Needs Xvfb, openbox, xdotool, xprop, xwininfo and xclip.
 """
+import difflib
 import os
 from pathlib import Path
 import re
@@ -74,6 +75,7 @@ key F11
 key F12
 key Menu
 say number block
+key Num_Lock
 key KP_1
 key KP_Add
 key KP_Subtract
@@ -132,7 +134,18 @@ def keys(program):
                 run("xdotool", what, *rest.split())
             time.sleep(0.04)
         time.sleep(0.3)
-    out = list(lines)
+    out = []
+    for line in lines:
+        # On X11 winit tells of a modifier after the key that brought it, on Windows before it; ours does so everywhere. Every
+        # other line says which were held.
+        if line.startswith("mods "):
+            continue
+        if re.match(r"key (Shift|Control|Alt)(Left|Right) ", line):
+            line = line.split(" ctrl=")[0]
+        # Under openbox winit reports moves and turns of the wheel twice, once from each of the two pointers of X11.
+        if out and line == out[-1] and line.startswith(("moved ", "wheel ")):
+            continue
+        out.append(line)
     process.kill()
     listener.join(5)
     return out
@@ -161,8 +174,40 @@ def shapes(program):
             seen += 1
             time.sleep(0.25)
             at = window()
-            out += [steps[seen - 1], held(at) if at else "no window"]
+            state = held(at) if at else "no window"
+            if steps[seen - 1] in ("-- show", "-- resize"):
+                # winit forgets where a window is to open; ours opens there.
+                state = state.partition(" ")[2]
+            out += [steps[seen - 1], state]
         time.sleep(0.01)
+    listener.join(5)
+    return out
+
+
+def grab(program):
+    """Moves the window by its inside and resizes it by its corner, and says where window and pointer are afterwards."""
+    process, lines, ready, listener = begin([program, "grab"])
+    ready.wait(20)
+    time.sleep(0.6)
+    at = window()
+    out = []
+    if at:
+        run("xdotool", "windowmove", "--sync", at, "100", "100")
+        for name, start, end in [("move", (300, 200), (420, 260)), ("resize", (840, 540), (910, 590))]:
+            run("xdotool", "mousemove", *map(str, start))
+            time.sleep(0.2)
+            run("xdotool", "mousedown", "1")
+            time.sleep(0.2)
+            for part in range(1, 6):
+                run("xdotool", "mousemove", *(str(a + (b - a) * part // 5) for a, b in zip(start, end)))
+                time.sleep(0.05)
+            run("xdotool", "mouseup", "1")
+            time.sleep(0.4)
+            # One more step, so that the program says where the pointer is in the window now.
+            run("xdotool", "mousemove_relative", "--", "-3", "-3")
+            time.sleep(0.2)
+            out += [f"-- {name}", held(at), *[line for line in lines if line.startswith("at ")][-1:], *[line for line in lines if line.startswith("refused")]]
+    process.kill()
     listener.join(5)
     return out
 
@@ -194,19 +239,19 @@ def main(arguments):
     time.sleep(1)
     compared = differ = count = 0
     try:
-        for name, case in [("keys", keys), ("shapes", shapes), ("copy", copy)]:
+        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("copy", copy)]:
             if wanted and name not in wanted:
                 continue
             left, right = case(rust), case(blood)
             for side, lines in (("rust", left), ("blood", right)):
                 (work / f"{name}.{side}.txt").write_text("\n".join(lines))
-            wrong = [(at, a, b) for at, (a, b) in enumerate(zip(left + [""] * (len(right) - len(left)), right + [""] * (len(left) - len(right)))) if a != b]
+            wrong = [line for line in difflib.unified_diff(left, right, "rust", "blood", lineterm="", n=0) if not line.startswith(("---", "+++", "@@"))]
             if not left:
-                wrong.append((0, "the Rust program printed nothing", ""))
+                wrong.append("the Rust program printed nothing")
             count, compared, differ = count + 1, compared + len(left), differ + len(wrong)
             print(f"{name}: {len(left)} lines, {len(wrong)} differ")
-            for at, a, b in wrong[:12]:
-                print(f"  line {at + 1}\n    rust  {a}\n    blood {b}")
+            for line in wrong[:16]:
+                print(f"  {line}")
     finally:
         manager.kill()
         server.kill()

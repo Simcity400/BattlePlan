@@ -3,6 +3,7 @@
 ///   x7 keys              prints what arrives until the window is closed; `drive.py` sends the input
 ///   x7 speak FILE        shows the nodes of a file to screen readers and prints what they ask; `reader.py` is one
 ///   x7 sound [FILE]      plays silence, or noise into a file, and compares what arrived there
+///   x7 grab              a press moves the window, one near the lower right corner resizes it; prints size and pointer
 ///   x7 overlay           lays the controls over a full screen and paints them
 ///   x7 names             prints the keys
 ///   x7 copy FILE         puts a file on the clipboard
@@ -57,6 +58,7 @@ priv fn work_of(
         "keys" => keys(asks, told, bell)
         "speak" => speak(given[1], asks, told, bell)
         "drag" => drag(asks, told, bell)
+        "grab" => grab(asks, told, bell)
         "overlay" => overlay(asks, told, bell)
         "tray" => tray(given[1], asks, told, bell)
         "pick" => pick(given, asks, told, bell)
@@ -186,6 +188,24 @@ priv fn pick(given: Vec<str>, asks: std.sync.Channel<window.Ask>, told: std.sync
         if next is .Picked { ticket: 7, picked } {
             say(match picked { .Path(path) => path, .Nothing => "nothing", .Failed { why } => "failed: $why" })
             return
+        }
+    }
+}
+
+priv fn grab(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, std.sys.Stdio } {
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    bell.ask(asks, .Show(MAIN))
+    while (try told.recv()).ok() is .Some(next) {
+        match next {
+            .Opened { .. } => say("ready")
+            .Shaped { shape, .. } => say("size ${shape.size.width}x${shape.size.height}")
+            .Input { event: .Moved(at), .. } => say("at ${at.x} ${at.y}")
+            .Input { event: .Button { at, button: .Primary, pressed: true, .. }, .. } =>
+                bell.ask(asks, if at.x > 500.0 && at.y > 300.0 { .DragEdge { window: MAIN, edge: .SouthEast } } else { .Drag(MAIN) })
+            .Refused { ask, why } => say("refused $ask: $why")
+            .CloseAsked(_) => { return }
+            _ => {}
         }
     }
 }

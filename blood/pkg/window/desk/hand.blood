@@ -6,6 +6,8 @@ pub linear struct Hand {
     ear: u64
     bell: u64
     windows: Vec<Open>
+    /// The number of the second listener on Wayland, or 0.
+    seats: u64
     /// The number of the icon at the clock, or 0.
     icon: u64
     left: bool
@@ -228,7 +230,7 @@ priv fn Hand.open(mut hand: Hand, id: window.Id, wish: window.Wish) needs { wind
     if over.is_some() { ear.covering = true }
     ear.tell(.Opened { window: id, native, shape })
     std.hot.box_put(hand.ear, move ear)
-    if windows { listen_to_pointer(address, hand.ear) }
+    if windows { listen_to_pointer(address, hand.ear) } else if hand.seats == 0 && wayland() { hand.seats = listen_to_seats(handle) }
 }
 
 /// `IACE_IGNORENOCONTEXT` is not set, so a window without a context loses the one it had. `IACE_DEFAULT` gives it back.
@@ -268,6 +270,13 @@ priv fn Hand.drag(hand: Hand, id: window.Id, edge: Option<window.Edge>) needs { 
         } else { 2 }
         window.win32.drag(hand.windows[at].native, part, hand.windows[at].frame)
     } else {
+        if wayland() {
+            let edges: u64 = if edge is .Some(edge) {
+                match edge { .North => 1, .South => 2, .West => 4, .NorthWest => 5, .SouthWest => 6, .East => 8, .NorthEast => 9, .SouthEast => 10 }
+            } else { 0 }
+            if !drag_on_wayland(hand.seats, hand.windows[at].handle, edges) { hand.refuse("Drag", "no press of a button is known") }
+            return
+        }
         let direction: i64 = if edge is .Some(edge) {
             match edge { .NorthWest => 0, .North => 1, .NorthEast => 2, .East => 3, .SouthEast => 4, .South => 5, .SouthWest => 6, .West => 7 }
         } else { 8 }
@@ -371,7 +380,7 @@ pub fn set_up(move told: std.sync.Sink<window.Told>, move asks: std.sync.Receive
     made.look_at_screens()
     made.tell(.Theme { dark: dark() })
     let ear = match std.hot.try_box_new_shared(move made) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }
-    let hand = match std.hot.try_box_new_shared(Hand { asks: move asks, ear, bell, windows: [], icon: 0, left: false }) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }
+    let hand = match std.hot.try_box_new_shared(Hand { asks: move asks, ear, bell, windows: [], seats: 0, icon: 0, left: false }) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }
     // `std.hot` has room for 65,536 boxes.
     assert ear != 0 && hand != 0
     window.sdl.Sdl.set_filter(.Some(window.Callbacks.heard()), ear)
@@ -397,6 +406,7 @@ pub fn clear_away(hand: u64, bell: u64) needs { window.System } {
     window.sdl.Sdl.set_filter(.None, 0)
     let held: Hand = std.hot.box_into_inner(hand)
     while held.windows.len() > 0 { held.close_window(held.windows.len() - 1) }
+    leave_seats(held.seats)
     take_down(bell)
     let ear: Ear = std.hot.box_into_inner(held.ear)
     ear.close()

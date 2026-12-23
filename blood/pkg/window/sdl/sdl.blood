@@ -220,6 +220,9 @@ pub shareable extern service Sdl {
     fn set_relative(window: Window, on: bool) -> bool = "SDL_SetWindowRelativeMouseMode"
     fn warp(window: Window, x: f32, y: f32) = "SDL_WarpMouseInWindow"
 
+    /// Where the pointer is on the screens; asks the system when it may have moved. The answer is the buttons.
+    fn pointer(mut x: f32, mut y: f32) -> u32 = "SDL_GetGlobalMouseState"
+
     fn start_text(window: Window) -> bool = "SDL_StartTextInput"
     fn stop_text(window: Window) -> bool = "SDL_StopTextInput"
     fn set_text_area(window: Window, mut area: Rect, cursor: i32) -> bool = "SDL_SetTextInputArea"
@@ -243,8 +246,9 @@ pub shareable extern service Sdl {
     fn driver() -> Option<std.ffi.CStr> = "SDL_GetCurrentVideoDriver"
 
     fn set_clipboard(text: std.ffi.CStr) -> bool = "SDL_SetClipboardText"
-    /// `give` gets `user`, the kind of data and where to put its length, and answers with the data; `done` ends it.
-    fn offer_clipboard(give: std.ffi.CFn<u64>, done: std.ffi.CFn<u64>, user: u64, @ptr kinds: [std.ffi.CStr], count: u64) -> bool = "SDL_SetClipboardData"
+    /// `give` gets `user`, the kind of data and where to put its length, and answers with the data; `done` ends it. `kinds`
+    /// are addresses of texts, which SDL copies.
+    fn offer_clipboard(give: std.ffi.CFn<u64>, done: std.ffi.CFn<u64>, user: u64, @ptr kinds: [u64], count: u64) -> bool = "SDL_SetClipboardData"
     /// Owned by the caller, who gives it to `free`.
     fn clipboard() -> Option<std.ffi.CStr> = "SDL_GetClipboardText"
 

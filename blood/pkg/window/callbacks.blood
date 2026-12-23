@@ -13,6 +13,11 @@ pub shareable extern service Callbacks {
     @c_symbol("window_reader_asks") fn reader_asks() -> std.ffi.CFn<u64>
     @c_symbol("window_reader_gets") fn reader_gets() -> std.ffi.CFn<u64>
     @c_symbol("window_on_x11") fn on_x11() -> std.ffi.CFn<u64>
+    @c_symbol("window_on_wayland") fn on_wayland() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_global") fn wayland_global() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_seat") fn wayland_seat() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_button") fn wayland_button() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_nothing") fn wayland_nothing() -> std.ffi.CFn<u64>
     @c_symbol("window_pasted") fn pasted() -> std.ffi.CFn<u64>
     @c_symbol("window_copied_over") fn copied_over() -> std.ffi.CFn<u64>
     @c_symbol("window_dialog") fn dialog() -> std.ffi.CFn<u64>

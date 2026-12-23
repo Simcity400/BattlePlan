@@ -1,0 +1,16 @@
+--- a/src/video/x11/SDL_x11xinput2.c
++++ b/src/video/x11/SDL_x11xinput2.c
+@@ -681,6 +681,13 @@
+             int x_ticks = 0, y_ticks = 0;
+ 
+             if (xev->deviceid != videodata->xinput_master_pointer_device) {
++                /* A window manager that looks at clicks first (openbox) holds the master's report back and passes it on
++                 * after the slave's, so a click would count twice. Take buttons from the master, the wheel from the slave.
++                 */
++                if (!X11_IsWheelEvent(button, &x_ticks, &y_ticks)) {
++                    break;
++                }
++
+                 /* Ignore slave button events on non-focused windows, as they can arrive before FocusIn events,
+                  * or result in focus being incorrectly set while a grab is active.
+                  */

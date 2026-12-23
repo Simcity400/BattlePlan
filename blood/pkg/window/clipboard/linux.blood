@@ -41,13 +41,11 @@ priv fn resolved(path: str) -> Option<str> needs { Files } {
 
 priv fn set_file_on_linux(path: str) needs { window.System } fails { window.Failed } {
     let .Some(full) = resolved(path) else { fail window.Failed { why: "$path could not be opened" } }
-    let kept = window.sdl.keep_text(address(full))
-    provide { std.mem.Arena } {
-        if !window.sdl.Sdl.offer_clipboard(window.Callbacks.pasted(), window.Callbacks.copied_over(), kept, [c"text/uri-list"], 1) {
-            window.sdl.Sdl.free(kept)
-            fail window.Failed { why: window.sdl.why() }
-        }
-    }
+    let (kept, kind) = (window.sdl.keep_text(address(full)), window.sdl.keep_text("text/uri-list"))
+    let offered = window.sdl.Sdl.offer_clipboard(window.Callbacks.pasted(), window.Callbacks.copied_over(), kept, [kind], 1)
+    window.sdl.Sdl.free(kind)
+    // Also after a failure SDL holds on to the text until the next offer or its end, and frees it then.
+    if !offered { fail window.Failed { why: window.sdl.why() } }
 }
 
 /// Another program pastes. The answer is the address of the text and its length.

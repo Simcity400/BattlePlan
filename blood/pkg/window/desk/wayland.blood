@@ -1,0 +1,155 @@
+/// Moving and resizing a window with the pointer on Wayland. The compositor wants the number of the press that began it, and
+/// SDL keeps that to itself. So we listen to the pointer a second time, only for that number. The library is the one that SDL
+/// has loaded already.
+namespace window.desk
+
+/// Only a function that C calls can provide this, because it takes `std.Unsafe`.
+pub extern service Wayland {
+    /// A request: which object, which request, what it makes if anything, and its arguments of eight bytes each.
+    @indirect fn ask(function: u64, object: u64, request: u32, makes: u64, version: u32, flags: u32, @ptr mut given: [u64]) -> u64;
+    @indirect fn listen(function: u64, object: u64, table: u64, user: u64) -> i32;
+    @indirect fn version(function: u64, object: u64) -> u32;
+    @indirect fn destroy(function: u64, object: u64);
+    @indirect fn flush(function: u64, display: u64) -> i32;
+}
+
+/// What the second listener knows. It lives as long as the desk.
+pub struct Seats {
+    priv library: u64
+    priv display: u64
+    /// Everything we made, the newest last.
+    priv objects: Vec<u64>
+    /// Each pointer with its seat.
+    priv pointers: Vec<(u64, u64)>
+    /// Tables of functions that the library keeps looking at.
+    priv tables: Vec<u64>
+    /// The seat of the last press and the press's number.
+    priv pressed: Option<(u64, u64)>
+    priv wish: Wish
+}
+
+pub enum Wish {
+    Listen
+    /// `xdg_toplevel.resize_edge`; 0 moves the window.
+    Drag { toplevel: u64, edges: u64 }
+    End
+}
+
+/// `wl_seat.capability.pointer` and `wl_pointer.button_state.pressed`.
+const HAS_POINTER: u32 = 1
+const PRESSED: u32 = 1
+
+/// Starts to listen. The number that finds the listener again, or 0 when there is no Wayland.
+priv fn listen_to_seats(handle: window.sdl.Window) -> u64 needs { window.System } {
+    let display = window.sdl.Sdl.address(window.sdl.Sdl.window_properties(handle), c"SDL.window.wayland.display", 0)
+    let library = window.sdl.Sdl.load_library(c"libwayland-client.so.0")
+    if display == 0 || library == 0 { return 0 }
+    let seats = Seats { library, display, objects: [], pointers: [], tables: [], pressed: .None, wish: .Listen }
+    let number = match std.hot.try_box_new_shared(move seats) { .Ok(number) => number, .Err(_) => 0 }
+    let _ = window.sdl.Sdl.run_on_main_thread(window.Callbacks.on_wayland(), number, true)
+    number
+}
+
+/// Has the compositor move the window or the edges. `false` when no press is known.
+priv fn drag_on_wayland(number: u64, handle: window.sdl.Window, edges: u64) -> bool needs { window.System } {
+    let toplevel = window.sdl.Sdl.address(window.sdl.Sdl.window_properties(handle), c"SDL.window.wayland.xdg_toplevel", 0)
+    if number == 0 || toplevel == 0 { return false }
+    let ready = std.hot.with_box_mut(number) { mut seats: Seats =>
+        seats.wish = .Drag { toplevel, edges }
+        seats.pressed.is_some()
+    }
+    if ready { let _ = window.sdl.Sdl.run_on_main_thread(window.Callbacks.on_wayland(), number, true) }
+    ready
+}
+
+priv fn leave_seats(number: u64) needs { window.System } {
+    if number == 0 { return }
+    std.hot.with_box_mut(number) { mut seats: Seats => { seats.wish = .End } }
+    let _ = window.sdl.Sdl.run_on_main_thread(window.Callbacks.on_wayland(), number, true)
+    let seats: Seats = std.hot.box_into_inner(number)
+    for table in seats.tables { window.sdl.Sdl.free(table) }
+}
+
+@c_fn("window_on_wayland")
+pub fn grant(number: u64) {
+    provide { window.System, std.Unsafe } { provide { Wayland } {
+        let seats: Seats = std.hot.box_take(number)
+        match seats.wish {
+            .Listen => {
+                // `wl_display.get_registry`.
+                let registry = seats.made(seats.display, 1, c"wl_registry_interface", 1, [0])
+                seats.hear(registry, [window.Callbacks.wayland_global().raw(), window.Callbacks.wayland_nothing().raw()], number)
+            }
+            .Drag { toplevel, edges } => {
+                if seats.pressed is .Some((seat, serial)) {
+                    let version = Wayland.version(find(seats.library, c"wl_proxy_get_version"), toplevel)
+                    let given: [u64; 3] = [seat, serial, edges]
+                    let _ = Wayland.ask(find(seats.library, c"wl_proxy_marshal_array_flags"), toplevel, if edges == 0 { 5 } else { 6 }, 0, version, 0, mut given)
+                }
+            }
+            .End => {
+                while (try seats.objects.pop()).ok() is .Some(object) { Wayland.destroy(find(seats.library, c"wl_proxy_destroy"), object) }
+            }
+        }
+        let _ = Wayland.flush(find(seats.library, c"wl_display_flush"), seats.display)
+        std.hot.box_put(number, move seats)
+    } }
+}
+
+/// Asks an object for a new one and keeps it. The interfaces are tables in the library.
+priv fn Seats.made(mut seats: Seats, from: u64, request: u32, interface: std.ffi.CStr, version: u32, given: Vec<u64>) -> u64 needs { window.sdl.Sdl, Wayland } {
+    let arguments = given.clone()
+    let object = Wayland.ask(find(seats.library, c"wl_proxy_marshal_array_flags"), from, request, find(seats.library, interface), version, 0, mut arguments)
+    if object != 0 { seats.objects.push(object) }
+    object
+}
+
+priv fn Seats.hear(mut seats: Seats, object: u64, functions: Vec<u64>, number: u64) needs { window.sdl.Sdl, Wayland } {
+    if object == 0 { return }
+    let .Some(table) = window.sdl.Sdl.allocate(functions.len() * 8) else { return }
+    window.sdl.Sdl.copy_addresses(table.raw(), functions, functions.len() * 8)
+    seats.tables.push(table.raw())
+    let _ = Wayland.listen(find(seats.library, c"wl_proxy_add_listener"), object, table.raw(), number)
+}
+
+/// The compositor names what it has. We want every seat, in its first version.
+@c_fn("window_wayland_global")
+pub fn wayland_global(number: u64, registry: u64, name: u32, interface: u64, _version: u32) {
+    provide { window.System, std.Unsafe } { provide { Wayland } {
+        if window.sdl.text_at(interface) != "wl_seat" { return }
+        let seats: Seats = std.hot.box_take(number)
+        // `wl_registry.bind`: the number, the interface by name, the version and the new object.
+        let seat = seats.made(registry, 0, c"wl_seat_interface", 1, [name.to_u64(), interface, 1, 0])
+        seats.hear(seat, [window.Callbacks.wayland_seat().raw(), window.Callbacks.wayland_nothing().raw()], number)
+        std.hot.box_put(number, move seats)
+    } }
+}
+
+/// The seat has a pointer now, or no longer. One that comes again gets another listener; the old one stays silent.
+@c_fn("window_wayland_seat")
+pub fn wayland_seat(number: u64, seat: u64, has: u32) {
+    if has & HAS_POINTER == 0 { return }
+    provide { window.System, std.Unsafe } { provide { Wayland } {
+        let seats: Seats = std.hot.box_take(number)
+        // `wl_seat.get_pointer`.
+        let pointer = seats.made(seat, 0, c"wl_pointer_interface", 1, [0])
+        seats.pointers.push((pointer, seat))
+        let nothing = window.Callbacks.wayland_nothing().raw()
+        seats.hear(pointer, [nothing, nothing, nothing, window.Callbacks.wayland_button().raw(), nothing], number)
+        std.hot.box_put(number, move seats)
+    } }
+}
+
+@c_fn("window_wayland_button")
+pub fn wayland_button(number: u64, pointer: u64, serial: u32, _time: u32, _button: u32, state: u32) {
+    if state != PRESSED { return }
+    std.hot.with_box_mut(number) { mut seats: Seats =>
+        for i in 0..seats.pointers.len() {
+            if seats.pointers[i].0 == pointer { seats.pressed = .Some((seats.pointers[i].1, serial.to_u64())) }
+        }
+    }
+}
+
+/// For what the listener does not care about. C's callers may pass more than a function takes.
+@c_fn("window_wayland_nothing")
+pub fn wayland_nothing(_number: u64) {}
