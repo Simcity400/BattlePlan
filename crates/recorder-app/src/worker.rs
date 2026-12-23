@@ -1382,7 +1382,8 @@ impl Recorder {
             Err(error) => return self.fail(app, &error, false),
         };
         let automatic = settings.record_every_campaign;
-        let opening = loaded.as_ref().map(|loaded| {
+        let playing = loaded.as_ref().filter(|_| !probe.is_some_and(Probe::at_the_main_menu));
+        let opening = playing.map(|loaded| {
             let recording = targets::recording(&target, &loaded.campaign);
             let bytes = recording
                 .as_ref()
@@ -1399,7 +1400,7 @@ impl Recorder {
             if !inner.trying {
                 inner.sticky = None;
             }
-            inner.loaded = opening.as_ref().map(|(loaded, ..)| (loaded.campaign.clone(), loaded.load));
+            inner.loaded = loaded.as_ref().map(|loaded| (loaded.campaign.clone(), loaded.load));
             inner.seen = false;
             inner.hours = 0;
             inner.earlier = None;
@@ -1487,6 +1488,7 @@ impl Recorder {
                     session.display()
                 );
                 writes_into.replace(target.to_path_buf());
+                self.update(app, |inner| inner.snapshot.phase = Phase::Connecting);
             }
             Stage::Restarting { reason } => {
                 println!(
@@ -1809,7 +1811,8 @@ impl Recorder {
         let ended = Ended::failed(error, started);
         recordings_changed(app);
         self.update(app, |inner| {
-            let stopped = inner.stop_asked.is_some() && !started;
+            let left_the_menu = !inner.trying && inner.snapshot.phase == Phase::WaitingForCampaign && controller::game_left(error);
+            let stopped = inner.stop_asked.is_some() && !started || left_the_menu;
             let problem = (!stopped).then_some(problem);
             inner.capturing = false;
             inner.session = None;
@@ -1869,6 +1872,7 @@ fn loaded_live(mut live: snapshot::Live, loaded: Option<LoadedCampaign>) -> snap
     let Some(loaded) = loaded else { return live };
     if live.campaign.as_deref() != Some(loaded.campaign.as_str()) {
         live.campaign = Some(loaded.campaign);
+        live.first_hour = None;
         live.flag_keys = None;
     }
     live.hour = Some(loaded.hour);
@@ -1916,6 +1920,7 @@ fn fold_live(
         snapshot.name = name;
         snapshot.continued = recording.continued;
         snapshot.recording = recording.current.map(|path| path.display().to_string());
+        snapshot.first_hour = live.first_hour;
         snapshot.hour = live.hour.or(snapshot.hour);
         snapshot.saved_bytes = earlier;
         snapshot.spool_bytes = live.spool_bytes;
