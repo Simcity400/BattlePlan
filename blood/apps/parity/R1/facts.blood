@@ -1,0 +1,240 @@
+/// What vectors.rs wrote down of the Rust app's answers, asked again of our code. Its inputs stand in the same files.
+namespace parity_r1
+
+/// Says how many lines were equal, and shows the first that are not.
+priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.Bytes) -> bool {
+    let ours = got.split("\n")
+    let wrong: u64 = 0
+    for i in 0..std.num.max(wanted.len(), ours.len()) {
+        let want: str = if i < wanted.len() { wanted[i].clone() } else { "<no line>" }
+        let have: str = if i < ours.len() { ours[i].clone() } else { "<no line>" }
+        if want != have {
+            wrong += 1
+            if wrong <= 5 { out.push_str("$part line ${i + 1}\n  rust  $want\n  blood $have\n") }
+        }
+    }
+    out.push_str("$part: ${wanted.len()} lines, $wrong differ\n")
+    wrong == 0 && wanted.len() > 1
+}
+
+fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let good = true
+    for part in ["tables", "damage", "identities", "witnesses", "sums"] {
+        let text = std.sys.Fs.read_text("$folder/$part.rust") catch { _ => {
+            out.push_str("$part: not there\n")
+            good = false
+            continue
+        } }
+        let lines = text.split("\n")
+        let ours: str = match part {
+            "tables" => table_facts()
+            "damage" => damage_facts(folder, lines)
+            "identities" => identity_facts(lines)
+            "witnesses" => witness_facts(lines)
+            _ => sum_facts(lines)
+        }
+        let same = compare_lines(part, lines, ours, mut out)
+        if !same { good = false }
+    }
+    good
+}
+
+priv fn bit(held: bool) -> str { if held { "1" } else { "0" } }
+
+priv fn table_facts() -> str {
+    let out: str = ""
+    for id in 0..record.tables.TABLE_COUNT {
+        let table = record.tables.Table.of(id.to_u16()) ?? .Clock
+        let slot = if table.refresh_slot() is .Some(slot) { "$slot" } else { "-" }
+        out.push("$id ${table.name()}\t${table.words()}\t${table.field_words("hit_points_raw")}\t${table.key_bits()}\t${table.cadence().text()}\t$slot\t")
+        for hour in -30i32..30 { out.push(bit(table.is_refresh(hour))) }
+        out.push("\t${bit(table.is_derived())}${bit(table.is_log())}${bit(table.is_sliced())}${bit(table.is_staggered())}${bit(table.should_walk(7, false))}${bit(table.should_walk(7, true))}")
+        out.push("${bit(table.is_recorded_in(.Full))}${bit(table.is_recorded_in(.Map))}${bit(table.is_stored_once())}${bit(table.holds_packet_hours())}\t${table.retired_refusal() ?? ""}\n")
+    }
+    for owner in [0u32, 1, 23, 24, 25, 1000, std.u32.MAX] {
+        for hour in [-25i32, -1, 0, 1, 23, 24, 60_000_000] { out.push("slice $owner $hour ${record.tables.slice_of(owner)} ${record.tables.slice_active(owner, hour, false)}\n") }
+    }
+    for field in record.tables.RETIRED_FIELDS { out.push("retired ${field.table.name()} ${field.column} ${field.name}\n") }
+    out.push("map omits ${record.tables.MAP_OMITS}\n")
+    out
+}
+
+priv const HEX: str = "0123456789abcdef"
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let out: str = ""
+    for byte in bytes {
+        out.push(HEX[(byte >> 4).to_u64()..(byte >> 4).to_u64() + 1])
+        out.push(HEX[(byte & 15).to_u64()..(byte & 15).to_u64() + 1])
+    }
+    out
+}
+
+priv fn digit(letter: u8) -> u8 { if letter >= 'a' { letter - 'a' + 10 } else { letter - '0' } }
+priv fn bytes_of(hex: str) -> Vec<u8> { [(digit(hex.byte(i * 2)) << 4) | digit(hex.byte(i * 2 + 1)) for i in 0..hex.len() / 2] }
+priv fn number(text: str) -> u64 { std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX } }
+
+/// The checksum and length of what rows are written as again.
+priv fn written(rows: record.tables.TableRows) -> str {
+    let out = std.bytes.Bytes.new()
+    rows.put(mut out) catch { record.Invalid { .. } => return "unwritable" }
+    let sum = std.hash.crc32(out)
+    let head: [u8; 4] = [(sum >> 24).to_u8(), (sum >> 16).to_u8(), (sum >> 8).to_u8(), sum.to_u8()]
+    "${hex_of(head)} ${out.len()}"
+}
+
+priv fn said(read: Result<record.tables.TableRows, record.Invalid>) -> str { if read is .Ok(rows) { written(rows) } else { "refused" } }
+
+priv fn damage_facts(folder: str, lines: Vec<str>) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for line in lines {
+        if line.is_empty() { continue }
+        let fields = line.split("\t")
+        let name = fields[0].clone()
+        out.push(name)
+        let table: record.tables.Table = .Clock
+        for id in 0..record.tables.TABLE_COUNT { if (record.tables.Table.of(id.to_u16()) ?? .Clock).name() == name { table = record.tables.Table.of(id.to_u16()) ?? .Clock } }
+        let given = try { take_vectors(std.sys.Fs.read("$folder/rows/$name.rows")?)? } catch { _ => {
+            out.push("\tno rows\n")
+            continue
+        } }
+        // Each damage is four fields: where the rows are changed, where the changes are, and what came of both.
+        for i in 0..(fields.len() - 1) / 4 {
+            let results: Vec<str> = []
+            for which in 0u64..2 {
+                let how = fields[1 + i * 4 + which].split(" ")
+                let (place, by) = (number(how[1]), number(how[2]).to_u8())
+                out.push("\t${fields[1 + i * 4 + which]}")
+                if which == 0 {
+                    given.new[place] ^= by
+                    results.push(said(try whole_rows(table, given.new_count, given.new)))
+                    given.new[place] ^= by
+                } else {
+                    given.changes[place] ^= by
+                    results.push(said(try changed(table, given)))
+                    given.changes[place] ^= by
+                }
+            }
+            // Where the Rust app stops, anything but a stop is right.
+            out.push("\t${results[0]}\t${if fields[4 + i * 4] == "stopped" { "stopped" } else { results[1].clone() }}")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn whole_rows(table: record.tables.Table, count: u64, bytes: [u8]) -> record.tables.TableRows fails { record.Invalid } {
+    let at: u64 = 0
+    let rows = record.tables.TableRows.take(table, count, bytes, mut at)?
+    record.codec.finish(bytes, at)?
+    rows
+}
+
+priv fn list_of(text: str) -> Vec<str> { if text == "" { [] } else { text.split(",") } }
+
+priv fn roster_of(text: str) -> record.identity.Roster {
+    let parts = text.split("|")
+    record.identity.Roster { dlc: list_of(parts[0]), mods: list_of(parts[1]) }
+}
+
+priv fn identity_of(fields: Vec<str>) -> record.identity.Identity {
+    let layers = roster_of(fields[3])
+    let (launcher, memory) = (roster_of(fields[6]), roster_of(fields[7]))
+    let verification: record.identity.Verification = match fields[4].clone() {
+        "unchecked" => .Unchecked
+        "verified" => .Verified { launcher, memory }
+        "unverified" => .Unverified { reason: fields[5].clone(), launcher, memory }
+        _ => .Partial { reason: fields[5].clone(), launcher, memory, loaded: record.identity.Loaded { unproven: roster_of(fields[8]), absent: roster_of(fields[9]), order: roster_of(fields[10]), shadowed: roster_of(fields[11]) } }
+    }
+    record.identity.Identity {
+        game_version: fields[1].clone(), exe_hash: [1; 32], exe_size: number(fields[2]), vanilla_hash: [2; 32]
+        dlc: [record.identity.Dlc { id: id.clone(), hash: [3; 32], declared_checksum: .None } for id in layers.dlc]
+        mods: [record.identity.Mod { id: id.clone(), display_name: "mod $id", declared_version: "", hash: [4; 32] } for id in layers.mods]
+        coverage_policy: 1, language: "l_english", recorder_version: "0.1.0", collector_hash: [5; 32], verification
+    }
+}
+
+priv fn shown(roster: record.identity.Roster) -> str { "${std.text.join(roster.dlc, ",")}|${std.text.join(roster.mods, ",")}" }
+
+priv fn told(identity: record.identity.Identity) -> str {
+    let none = record.identity.Roster.empty()
+    let (kind, why, launcher, memory) = match identity.verification {
+        .Unchecked => ("unchecked", "", none.clone(), none.clone())
+        .Verified { launcher, memory } => ("verified", "", launcher.clone(), memory.clone())
+        .Unverified { reason, launcher, memory } => ("unverified", reason.clone(), launcher.clone(), memory.clone())
+        .Partial { reason, launcher, memory, .. } => ("partial", reason.clone(), launcher.clone(), memory.clone())
+    }
+    let loaded = identity.verification.loaded() ?? record.identity.Loaded.nothing()
+    let lists: Vec<str> = [shown(launcher), shown(memory), shown(loaded.unproven), shown(loaded.absent), shown(loaded.order), shown(loaded.shadowed)]
+    "${identity.game_version}\t${identity.exe_size}\t${shown(identity.roster())}\t$kind\t$why\t${std.text.join(lists, "\t")}"
+}
+
+priv fn identity_facts(lines: Vec<str>) -> str {
+    let out: str = ""
+    let ids = [line.split("\t")[1].clone() for line in lines if line.starts_with("id\t")]
+    let first: Option<record.identity.Identity> = .None
+    let sessions: Vec<record.identity.Identity> = []
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.is_empty() || line.starts_with("=") { continue }
+        let fields = line.split("\t")
+        out.push("$line\n")
+        if fields[0] == "id" {
+            let id = fields[1].clone()
+            out.push("= ${record.identity.layer_id_is_valid(id)} ${record.identity.mod_id_key(id)} ")
+            for other in ids { out.push(bit(record.identity.same_mod_id(id, other))) }
+            out.push("\n")
+            continue
+        }
+        if fields[0] == "first" {
+            first = .Some(identity_of(fields))
+            sessions.clear()
+        } else { sessions.push(identity_of(fields)) }
+        if i + 1 < lines.len() && lines[i + 1].starts_with("=") && first is .Some(identity) {
+            let valid: str = "valid"
+            if (try identity.check()) is .Err(record.Invalid { why }) { valid = why.clone() }
+            out.push("= $valid\n= ${told(identity.with_sessions_loaded(sessions))}\n= ")
+            for session in sessions { out.push(bit(identity.same_content(session))) }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn witness_facts(lines: Vec<str>) -> str {
+    let bytes: Vec<u8> = [0u8 for _ in 0..record.witness.BYTES]
+    record.witness.prepare_into(7, 9, mut bytes)
+    let out: str = "${hex_of(bytes)}\n"
+    for i in 1..lines.len() {
+        if lines[i].is_empty() { continue }
+        let fields = lines[i].split("\t")
+        let stored = bytes_of(fields[0])
+        let read = try record.witness.TerminalWitness.decode(stored)
+        let count = if (try record.witness.bundle_count(stored)).ok() is .Some(count) { "$count" } else { "-" }
+        let prepared = (try record.witness.decode_prepared(stored)).is_ok()
+        match read {
+            .Ok(witness) => {
+                witness.encode_into(mut bytes)
+                // Whether the Rust side read what it had written is its own affair.
+                out.push("${fields[0]}\t${fields[1]}\t$count\t${hex_of(bytes)}\t$prepared\n")
+            }
+            .Err(record.Invalid { why }) => out.push("${fields[0]}\t$why\t$count\t-\t$prepared\n")
+        }
+    }
+    out
+}
+
+priv fn sum_facts(lines: Vec<str>) -> str {
+    let out: str = ""
+    for line in lines {
+        if line.is_empty() { continue }
+        let fields = line.split("\t")
+        let raw: [Option<i64>; 14] = [Option.None; 14]
+        let given = fields[0].split(" ")
+        for i in 0u64..14 { if given[i] != "-" { raw[i] = (try std.num.parse_i64(given[i])).ok() } }
+        let measured = record.tables.derived.FuelDayRow.measures(raw)
+        let shown = [if value is .Some(held) { "$held" } else { "-" } for value in measured]
+        out.push("${fields[0]}\t${std.text.join(shown, " ")}\n")
+    }
+    out
+}

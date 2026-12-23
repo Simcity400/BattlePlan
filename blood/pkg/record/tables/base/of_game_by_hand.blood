@@ -21,6 +21,11 @@ impl record.rows.Cell for game.values.equipment_destruction.Cause {
     }
 }
 
+impl record.rows.KeyPart for game.values.equipment_destruction.Cause {
+    fn bits(x: game.values.equipment_destruction.Cause) -> uint.U128 { record.rows.code_bits(x) }
+    fn from_bits(bits: uint.U128) -> game.values.equipment_destruction.Cause { record.rows.code_from_bits(bits, DESTRUCTION_CAUSES) }
+}
+
 /// 255 stands for none. A new row holds `Unknown`, not none, as in the Rust app: the first change of the column is
 /// written as the difference from 0.
 impl record.rows.Cell for Option<game.values.equipment_destruction.Cause> {
@@ -81,7 +86,7 @@ pub fn printed_tree(nodes: [game.values.modifier_breakdown.Node]) -> Vec<game.va
     let _ = print_node(nodes, mut next, true, mut printed)
     if nodes[0].children != 0 && printed[0].children == 0 {
         printed[0].children = 1
-        printed.push(game.values.modifier_breakdown.Node {})
+        printed.push(std.Default.default())
     }
     printed
 }
@@ -91,7 +96,7 @@ priv fn print_node(nodes: [game.values.modifier_breakdown.Node], mut next: u64, 
     let place = next
     next += 1
     let start = printed.len()
-    printed.push(game.values.modifier_breakdown.Node {})
+    printed.push(std.Default.default())
     let kept: u32 = 0
     for _ in 0..nodes[place].children {
         let shown = print_node(nodes, mut next, false, mut printed)
@@ -208,7 +213,7 @@ impl record.rows.Value for game.values.fuel_demand.RequestedOperand {
         let effective = raw ?? 0
         if flags & 4 != 0 {
             effective = record.codec.take_zigzag(bytes, mut at)?
-            if effective == raw ?? 0 { fail record.Invalid { why: "noncanonical fuel demand modifier effective value" } }
+            if effective == (raw ?? 0) { fail record.Invalid { why: "noncanonical fuel demand modifier effective value" } }
         }
         game.values.fuel_demand.RequestedOperand { raw, present: flags & 1 != 0, effective }
     }
@@ -250,7 +255,7 @@ priv fn take_sparse<T: record.rows.Value>(mut values: [T], bytes: [u8], mut at: 
 
 /// What the fuel a wing needs is worked out from.
 impl record.rows.Value for game.values.fuel_demand.AirInputs {
-    fn zero() -> game.values.fuel_demand.AirInputs { game.values.fuel_demand.AirInputs {} }
+    fn zero() -> game.values.fuel_demand.AirInputs { std.Default.default() }
     fn put(x: game.values.fuel_demand.AirInputs, mut out: std.bytes.Bytes) fails { record.Invalid } {
         let flags = record.rows.flag(x.reached, 0) | record.rows.flag(x.override_resolved, 1) | record.rows.flag_of(x.mission_first, 2)
             | record.rows.flag_of(x.mission_selected, 3) | record.rows.flag_of(x.mask, 4) | record.rows.flag_of(x.veto, 5) | record.rows.flag_of(x.counter, 6)
@@ -292,7 +297,9 @@ impl record.rows.Value for game.values.fuel_demand.AirInputs {
     fn take(bytes: [u8], mut at: u64) -> game.values.fuel_demand.AirInputs fails { record.Invalid } {
         let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
         if flags >> 29 != 0 { fail record.Invalid { why: "invalid air fuel demand input flags" } }
-        let x = game.values.fuel_demand.AirInputs { reached: flags & 1 != 0, override_resolved: flags & 2 != 0 }
+        let x: game.values.fuel_demand.AirInputs = std.Default.default()
+        x.reached = flags & 1 != 0
+        x.override_resolved = flags & 2 != 0
         x.mission_first = record.rows.take_held(flags, 2, bytes, mut at, ZERO_FIELD)?
         x.mission_selected = record.rows.take_held(flags, 3, bytes, mut at, ZERO_FIELD)?
         x.mask = record.rows.take_held(flags, 4, bytes, mut at, ZERO_FIELD)?

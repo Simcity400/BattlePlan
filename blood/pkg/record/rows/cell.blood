@@ -136,7 +136,8 @@ impl Cell for str {
         cells.push(.Value, 0)
     }
     fn take(cells: Cells, column: u64) -> str fails { record.Invalid } {
-        std.text.from_utf8_slice(cells.value(column)?) catch { std.Malformed { .. } => fail record.Invalid { why: "invalid UTF-8 string" } }
+        let stored = cells.value(column)?
+        std.text.from_utf8_slice(stored) catch { std.Malformed { .. } => fail record.Invalid { why: "invalid UTF-8 string" } }
     }
 }
 

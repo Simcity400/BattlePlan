@@ -57,7 +57,7 @@ pub fn take_rows<T: Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {}
         let key = take_key<T>(before, bytes, mut at)?
         cells.clear()
         for kind in kinds { take_whole(kind, bytes, mut at, mut cells)? }
-        let row: T = Row.blank(key)
+        let row: T = blank_row(key)?
         Row.take_cells(mut row, all, cells)?
         Row.settle(mut row)
         rows.push(move row)
@@ -68,8 +68,7 @@ pub fn take_rows<T: Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {}
 
 /// The row of a key from its cells. Columns that `mask` leaves out stay blank.
 pub fn row_from_cells<T: Row>(key: uint.U128, mask: u64, cells: Cells) -> T from {} fails { record.Invalid } {
-    check_key<T>(key)?
-    let row: T = Row.blank(key)
+    let row: T = blank_row(key)?
     Row.take_cells(mut row, mask, cells)?
     Row.settle(mut row)
     Row.check_read(row, mask)?
@@ -265,7 +264,7 @@ pub fn take_changes_onto<T: Row>(move old: Vec<T>, bytes: [u8], mut at: u64) -> 
 
 priv fn inserted<T: Row>(change: Change, all: u64, kinds: [Kind], bytes: [u8], mut cells: Cells, mut old: Cells) -> T from {} fails { record.Invalid } {
     if change.mask != all { fail record.Invalid { why: "inserted row requires every field" } }
-    let row: T = Row.blank(change.key)
+    let row: T = blank_row(change.key)?
     apply_change(mut row, change, false, kinds, bytes, mut cells, mut old)?
     row
 }

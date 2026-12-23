@@ -1,0 +1,45 @@
+namespace record.identity
+
+priv fn stack(verification: Verification) -> Identity {
+    Identity {
+        game_version: "1.2.3", exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32]
+        dlc: [Dlc { id: "dlc_alpha", hash: [3; 32], declared_checksum: .None }]
+        mods: [for_id("2819901234"), for_id("Local mod.mod"), for_id("77")]
+        coverage_policy: COVERAGE_POLICY_VERSION, language: "l_english", recorder_version: "0.1.0", collector_hash: [4; 32], verification: verification.clone()
+    }
+}
+priv fn for_id(id: str) -> Mod { Mod { id: id.clone(), display_name: "A mod", declared_version: "", hash: [5; 32] } }
+priv fn rosters() -> Roster { stack(.Unchecked).roster() }
+priv fn mods(ids: Vec<str>) -> Roster { Roster { dlc: [], mods: ids.clone() } }
+
+test "a mod's number is the same with zeros before it" {
+    assert same_mod_id("0077", "77") && same_mod_id("0", "000") && !same_mod_id("77", "770") && !same_mod_id("077a", "77a")
+    assert mod_id_key("0") == "0" && mod_id_key("") == "" && mod_id_key("Local mod.mod") == "Local mod.mod"
+    assert layer_id_is_valid("Local mod.mod") && !layer_id_is_valid("a/b") && !layer_id_is_valid("..") && !layer_id_is_valid(" ") && !layer_id_is_valid("a\u{1}")
+}
+
+test "an identity is checked against its own layers" {
+    stack(.Verified { launcher: rosters(), memory: rosters() }).check()?
+    assert (try stack(.Verified { launcher: rosters(), memory: mods(["77"]) }).check()) is .Err(_)
+    assert (try stack(.Unverified { reason: "", launcher: rosters(), memory: rosters() }).check()) is .Err(_)
+    let twice = stack(.Unchecked)
+    twice.mods.push(for_id("077"))
+    assert (try twice.check()) is .Err(record.Invalid { why }) && why == "duplicate content layer id"
+    let loaded = Loaded.nothing()
+    loaded.order = mods(["77", "2819901234"])
+    assert (try stack(.Partial { reason: "why", launcher: rosters(), memory: rosters(), loaded: loaded.clone() }).check()) is .Err(record.Invalid { why }) && why == "the game's mount order does not name each mounted layer once"
+    loaded.absent = mods(["Local mod.mod"])
+    stack(.Partial { reason: "why", launcher: rosters(), memory: rosters(), loaded }).check()?
+}
+
+test "a layer that two sessions loaded differently is unproven" {
+    let loaded = Loaded.nothing()
+    loaded.absent = mods(["77"])
+    let whole = stack(.Verified { launcher: rosters(), memory: rosters() })
+    let part = stack(.Partial { reason: "77 was not loaded", launcher: rosters(), memory: rosters(), loaded })
+    let merged = whole.with_sessions_loaded([part.clone(), whole.clone()])
+    assert merged.verification.loaded() is .Some(held) && held.is_unproven(false, "077") && held.is_shadowed(false, "77") && !held.is_absent(false, "77")
+    assert merged.verification is .Partial { reason, .. } && reason == "77 was not loaded; sessions of this recording loaded mod 77 differently, so what they carry is withheld"
+    assert whole.with_sessions_loaded([whole.clone(), stack(.Unchecked)]) == whole
+    merged.check()?
+}

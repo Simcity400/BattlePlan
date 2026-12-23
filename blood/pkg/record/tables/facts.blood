@@ -19,7 +19,8 @@ pub fn Table.words(table: Table) -> str {
         let after = if at + 1 == name.len() { 0u8 } else { name.byte(at + 1) }
         let starts = is_upper(letter) && (is_lower(before) || is_digit(before) || (is_upper(before) && is_lower(after)))
         if starts || (is_digit(letter) && (is_upper(before) || is_lower(before))) { words.push(" ") }
-        words.push(std.text.ascii_lower_str(name[at..at + 1]))
+        let small: str = std.text.ascii_lower_str(name[at..at + 1])
+        words.push(small)
     }
     words
 }

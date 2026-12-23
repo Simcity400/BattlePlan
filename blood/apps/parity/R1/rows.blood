@@ -146,5 +146,8 @@ priv fn changed(table: record.tables.Table, given: Vectors) -> record.tables.Tab
     let at: u64 = 0
     let old = record.tables.TableRows.take(table, given.old_count, given.old, mut at)?
     at = 0
-    old.take_changes_onto(given.changes, mut at)?
+    let new = old.take_changes_onto(given.changes, mut at)?
+    record.codec.finish(given.changes, at)?
+    new.check()?
+    new
 }

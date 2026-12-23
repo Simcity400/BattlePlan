@@ -1,0 +1,316 @@
+/// What a recording was made with: the game, its DLC and mods in the order they were loaded, and how sure that is.
+namespace record.identity
+
+pub const COVERAGE_POLICY_VERSION: u32 = 1
+/// Stands for the hash of a layer whose content was not read.
+pub const WITHHELD_LAYER_HASH: str = "withheld: content not hashed\0\0\0\0"
+
+@derive(Eq)
+pub struct Dlc { pub id: str, pub hash: [u8; 32], pub declared_checksum: Option<str> }
+
+@derive(Eq)
+pub struct Mod { pub id: str, pub display_name: str, pub declared_version: str, pub hash: [u8; 32] }
+
+/// Layers by their names, in order.
+@derive(Eq)
+pub struct Roster { pub dlc: Vec<str>, pub mods: Vec<str> }
+
+pub fn Roster.empty() -> Roster { Roster { dlc: [], mods: [] } }
+
+/// What the game's own loading says about the layers.
+@derive(Eq)
+pub struct Loaded {
+    /// The recorder could not tell whether these were loaded as they are on the disk.
+    pub unproven: Roster
+    /// The launcher named these, and the game did not load them.
+    pub absent: Roster
+    /// The order the game loaded them in. Empty: as the launcher named them.
+    pub order: Roster
+    /// These became unproven after their content had been packed.
+    pub shadowed: Roster
+}
+
+pub fn Loaded.nothing() -> Loaded { Loaded { unproven: Roster.empty(), absent: Roster.empty(), order: Roster.empty(), shadowed: Roster.empty() } }
+
+/// Whether the collector found in memory what the launcher had asked for.
+@derive(Eq)
+pub enum Verification {
+    Unchecked
+    Verified { launcher: Roster, memory: Roster }
+    Unverified { reason: str, launcher: Roster, memory: Roster }
+    Partial { reason: str, launcher: Roster, memory: Roster, loaded: Loaded }
+}
+
+@derive(Eq)
+pub struct Identity {
+    pub game_version: str
+    pub exe_hash: [u8; 32]
+    pub exe_size: u64
+    pub vanilla_hash: [u8; 32]
+    pub dlc: Vec<Dlc>
+    pub mods: Vec<Mod>
+    pub coverage_policy: u32
+    pub language: str
+    pub recorder_version: str
+    pub collector_hash: [u8; 32]
+    pub verification: Verification
+}
+
+/// When in an hour the collector reads.
+@derive(Copy, Eq)
+pub enum SampleBoundary { AfterHourlyUpdate, EndOfHour }
+
+pub fn SampleBoundary.name(boundary: SampleBoundary) -> str { if boundary == .AfterHourlyUpdate { "after_hourly_update" } else { "end_of_hour" } }
+pub fn SampleBoundary.byte(boundary: SampleBoundary) -> u8 { if boundary == .AfterHourlyUpdate { 0 } else { 1 } }
+pub fn SampleBoundary.from_byte(byte: u8) -> SampleBoundary fails { record.Invalid } {
+    match byte {
+        0 => .AfterHourlyUpdate
+        1 => .EndOfHour
+        _ => fail record.Invalid { why: "unknown session sample boundary" }
+    }
+}
+
+/// A mod's id without the zeros before a number: the workshop writes them now and then.
+pub fn mod_id_key(id: str) -> view str from { id } {
+    for i in 0..id.len() { if id.byte(i) < '0' || id.byte(i) > '9' { return id } }
+    let start: u64 = 0
+    while start + 1 < id.len() && id.byte(start) == '0' { start += 1 }
+    id[start..id.len()]
+}
+
+pub fn same_mod_id(left: str, right: str) -> bool { mod_id_key(left) == mod_id_key(right) }
+
+/// Whether two ids name the same layer. Only a mod's id has two spellings.
+priv fn same_id(dlc: bool, left: str, right: str) -> bool { if dlc { left == right } else { same_mod_id(left, right) } }
+
+priv fn lists(ids: [str], dlc: bool, id: str) -> bool { place_of(ids, dlc, id).is_some() }
+
+priv fn place_of(ids: [str], dlc: bool, id: str) -> Option<u64> {
+    for i in 0..ids.len() { if same_id(dlc, ids[i], id) { return .Some(i) } }
+    .None
+}
+
+priv fn Roster.of(roster: Roster, dlc: bool) -> [str] from { roster } { if dlc { roster.dlc.view_of() } else { roster.mods.view_of() } }
+
+pub fn Loaded.is_unproven(loaded: Loaded, dlc: bool, id: str) -> bool { lists(loaded.unproven.of(dlc), dlc, id) }
+pub fn Loaded.is_absent(loaded: Loaded, dlc: bool, id: str) -> bool { lists(loaded.absent.of(dlc), dlc, id) }
+pub fn Loaded.is_shadowed(loaded: Loaded, dlc: bool, id: str) -> bool { lists(loaded.shadowed.of(dlc), dlc, id) }
+
+pub fn Verification.loaded(verification: Verification) -> Option<Loaded> { if verification is .Partial { loaded, .. } { .Some(loaded.clone()) } else { .None } }
+
+/// Why nothing of the content can be trusted, if that is so.
+pub fn Verification.whole_stack_reason(verification: Verification) -> Option<str> {
+    match verification {
+        .Verified { .. } | .Partial { .. } => .None
+        .Unverified { reason, .. } => .Some(reason.clone())
+        .Unchecked => .Some("the collector did not verify the loaded content roster")
+    }
+}
+
+pub fn Identity.roster(identity: Identity) -> Roster { Roster { dlc: [layer.id.clone() for layer in identity.dlc], mods: [layer.id.clone() for layer in identity.mods] } }
+
+/// The same game, layers and language. Who recorded it and how sure it is does not count.
+pub fn Identity.same_content(a: Identity, b: Identity) -> bool {
+    a.game_version == b.game_version && a.exe_hash == b.exe_hash && a.exe_size == b.exe_size && a.vanilla_hash == b.vanilla_hash
+        && a.dlc == b.dlc && a.mods == b.mods && a.coverage_policy == b.coverage_policy && a.language == b.language
+}
+
+// Joining sessions
+
+/// The layers that were loaded, in order. What either side says is absent is left out.
+priv fn effective(loaded: Loaded, dlc: bool, expected: Vec<str>, other: Loaded) -> Vec<str> {
+    let order = loaded.order.of(dlc)
+    let ids = if order.len() == 0 { expected.clone() } else { order.to_vec() }
+    [id.clone() for id in ids if !loaded.is_absent(dlc, id) && !other.is_absent(dlc, id)]
+}
+
+priv fn without(ids: Vec<str>, dlc: bool, id: str) -> Vec<str> { [held.clone() for held in ids if !same_id(dlc, held, id)] }
+
+/// Makes `held` say of one kind of layer only what `theirs` agrees with. A layer they differ on becomes unproven, and is
+/// named in `unsettled` when `theirs` did not know that itself.
+priv fn settle_kind(mut held: Loaded, theirs: Loaded, dlc: bool, ids: Vec<str>, mut unsettled: Vec<str>) {
+    let before = effective(held, dlc, ids, Loaded.nothing())
+    let ours = effective(held, dlc, ids, theirs)
+    let others = effective(theirs, dlc, ids, held)
+    let differing = [id.clone() for id in ids if held.is_absent(dlc, id) != theirs.is_absent(dlc, id)]
+    for i in 0..std.num.min(ours.len(), others.len()) {
+        if ours[i] != others[i] {
+            differing.push(ours[i].clone())
+            differing.push(others[i].clone())
+        }
+    }
+    for id in theirs.unproven.of(dlc) { if lists(ids, dlc, id) { differing.push(id.clone()) } }
+
+    let absent = held.absent.of(dlc).to_vec()
+    let unproven = held.unproven.of(dlc).to_vec()
+    let shadowed = held.shadowed.of(dlc).to_vec()
+    for id in differing {
+        // Rust compares every id as a mod's here, also a DLC's.
+        let mounted = !lists(absent, false, id)
+        absent = without(absent, false, id)
+        if !lists(unproven, false, id) {
+            if !theirs.is_unproven(dlc, id) { unsettled.push("${if dlc { "DLC" } else { "mod" }} $id") }
+            if mounted { shadowed.push(id.clone()) }
+            unproven.push(id.clone())
+        }
+    }
+    let order = held.order.of(dlc).to_vec()
+    let observed = theirs.order.of(dlc)
+    if !order.is_empty() || observed.len() != 0 {
+        if order.is_empty() { order = before }
+        order = completed(move order, if observed.len() == 0 { ids.clone() } else { observed.to_vec() }, absent, dlc, ids)
+    }
+    if dlc {
+        held.absent.dlc = absent
+        held.unproven.dlc = unproven
+        held.shadowed.dlc = shadowed
+        held.order.dlc = order
+    } else {
+        held.absent.mods = absent
+        held.unproven.mods = unproven
+        held.shadowed.mods = shadowed
+        held.order.mods = order
+    }
+}
+
+/// `order` with every layer that is not absent. One that was missing goes behind the nearest one before it in `reference`.
+priv fn completed(move order: Vec<str>, reference: Vec<str>, absent: Vec<str>, dlc: bool, ids: Vec<str>) -> Vec<str> {
+    for id in ids {
+        if lists(absent, dlc, id) || lists(order, dlc, id) { continue }
+        let at = place_of(reference, dlc, id) ?? reference.len()
+        let after: u64 = 0
+        while at > 0 {
+            at -= 1
+            if place_of(order, dlc, reference[at]) is .Some(place) {
+                after = place + 1
+                break
+            }
+        }
+        // `after` is at most the length, where alone an insert can fail.
+        order.insert(after, id.clone()) catch { std.NotFound {} => order.push(id.clone()) }
+    }
+    order
+}
+
+/// What holds for a recording whose sessions were loaded in different ways: only what all of them agree on.
+pub fn Identity.with_sessions_loaded(identity: Identity, sessions: [Identity]) -> Identity {
+    let merged = identity.clone()
+    let ids = identity.roster()
+    for session in sessions {
+        let theirs = Loaded.nothing()
+        let said: Option<str> = .None
+        let rosters = (Roster.empty(), Roster.empty())
+        match session.verification {
+            .Partial { reason, launcher, memory, loaded } => {
+                theirs = loaded.clone()
+                said = .Some(reason.clone())
+                rosters = (launcher.clone(), memory.clone())
+            }
+            .Verified { launcher, memory } => { rosters = (launcher.clone(), memory.clone()) }
+            .Unverified { .. } | .Unchecked => continue
+        }
+        let held = Loaded.nothing()
+        let told: str = ""
+        match merged.verification {
+            .Partial { reason, launcher, memory, loaded } => {
+                held = loaded.clone()
+                told = reason.clone()
+                rosters = (launcher.clone(), memory.clone())
+            }
+            .Verified { .. } => if theirs == Loaded.nothing() { continue }
+            .Unverified { .. } | .Unchecked => continue
+        }
+        let unsettled: Vec<str> = []
+        settle_kind(mut held, theirs, true, ids.dlc, mut unsettled)
+        settle_kind(mut held, theirs, false, ids.mods, mut unsettled)
+        let reasons: Vec<str> = []
+        if said is .Some(reason) { reasons.push(reason) }
+        if !unsettled.is_empty() { reasons.push("sessions of this recording loaded ${std.text.join(unsettled, ", ")} differently, so what they carry is withheld") }
+        for reason in reasons {
+            if told.contains(reason) { continue }
+            if told != "" { told.push("; ") }
+            told.push(reason)
+        }
+        merged.verification = .Partial { reason: told, launcher: rosters.0, memory: rosters.1, loaded: held }
+    }
+    merged
+}
+
+// Checking
+
+priv fn check_text(value: str) fails { record.Invalid } {
+    if game.text.trim(value) == "" || value.contains("\0") { fail record.Invalid { why: "identity field is empty or contains NUL" } }
+}
+
+/// One name, never a path: it is joined with folders later.
+priv fn check_layer_id(id: str) fails { record.Invalid } {
+    check_text(id)?
+    let wrong = id == "." || id == ".."
+    for letter in id.chars() { if letter < 32 || (letter >= 127 && letter < 160) || letter == '/' || letter == '\\' || letter == ':' { wrong = true } }
+    if wrong { fail record.Invalid { why: "layer id must be one logical identifier, without a path" } }
+}
+
+pub fn layer_id_is_valid(id: str) -> bool { (try check_layer_id(id)).is_ok() }
+
+priv fn check_ids(ids: Vec<str>, dlc: bool) fails { record.Invalid } {
+    for id in ids { check_layer_id(id)? }
+    for i in 0..ids.len() { for j in 0..i { if same_id(dlc, ids[i], ids[j]) { fail record.Invalid { why: "duplicate content layer id" } } } }
+}
+
+pub fn Roster.check(roster: Roster) fails { record.Invalid } {
+    check_ids(roster.dlc, true)?
+    check_ids(roster.mods, false)?
+}
+
+pub fn Identity.check(identity: Identity) fails { record.Invalid } {
+    check_text(identity.game_version)?
+    check_text(identity.language)?
+    check_text(identity.recorder_version)?
+    if identity.exe_size == 0 { fail record.Invalid { why: "game executable size is zero" } }
+    let layers = identity.roster()
+    layers.check()?
+    for layer in identity.mods { check_text(layer.display_name)? }
+    match identity.verification {
+        .Unchecked => ()
+        .Verified { launcher, memory } => {
+            launcher.check()?
+            memory.check()?
+            if launcher != memory || launcher != layers { fail record.Invalid { why: "verified rosters do not match the ordered content layers" } }
+        }
+        .Unverified { reason, launcher, memory } => {
+            check_text(reason)?
+            launcher.check()?
+            memory.check()?
+        }
+        .Partial { reason, launcher, memory, loaded } => {
+            check_text(reason)?
+            launcher.check()?
+            memory.check()?
+            loaded.check(layers)?
+        }
+    }
+}
+
+priv fn Loaded.check(loaded: Loaded, layers: Roster) fails { record.Invalid } {
+    for roster in [loaded.unproven.clone(), loaded.absent.clone(), loaded.order.clone(), loaded.shadowed.clone()] {
+        roster.check()?
+        for dlc in [true, false] {
+            for id in roster.of(dlc) { if !lists(layers.of(dlc), dlc, id) { fail record.Invalid { why: "a content layer the game's loading names is not one of the session's layers" } } }
+        }
+    }
+    for dlc in [true, false] {
+        for id in loaded.absent.of(dlc) { if loaded.is_unproven(dlc, id) { fail record.Invalid { why: "a content layer is both absent and unproven" } } }
+    }
+    for dlc in [true, false] {
+        for id in loaded.shadowed.of(dlc) { if !loaded.is_unproven(dlc, id) { fail record.Invalid { why: "a layer packed before it became unproven is not unproven" } } }
+    }
+    for dlc in [true, false] {
+        let order = loaded.order.of(dlc)
+        if order.len() == 0 { continue }
+        let mounted: u64 = 0
+        for id in layers.of(dlc) { if !loaded.is_absent(dlc, id) { mounted += 1 } }
+        let named = order.len() == mounted
+        for id in order { if loaded.is_absent(dlc, id) { named = false } }
+        if !named { fail record.Invalid { why: "the game's mount order does not name each mounted layer once" } }
+    }
+}

@@ -1,4 +1,4 @@
-/// Writes `record.rows.Cell` for an enum that a column keeps as a number.
+/// Writes `record.rows.Cell` and `record.rows.KeyPart` for an enum that a column or a key keeps as a number.
 namespace record.rows
 
 @budget(max_steps: 4000000)
@@ -33,6 +33,26 @@ priv fn plan_code(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
         std.meta.ImplFn { name: "take", overflow: .Default, body: quote { $take_code($cells, $column, $cases, $refusal)? } },
         // The compiler can't test an impl whose derive leaves out a method that the trait has a body for.
         std.meta.ImplFn { name: "may_lack", overflow: .Default, body: quote { false } },
+    ]
+    std.meta.emit(b, functions)
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_key_code(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_key_code(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn plan_key_code(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let cases = s.variants().len()
+    if cases == 0 { fail std.meta.Refused { field: "", reason: "only an enum without values can be a number: write `impl record.rows.KeyPart` for anything else" } }
+    let b = std.meta.builder(s)
+    let code_bits = std.meta.declared_use(s, "record.rows.code_bits")?
+    let code_from_bits = std.meta.declared_use(s, "record.rows.code_from_bits")?
+    let x = std.meta.param(mut b, 0)
+    let functions: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "bits", overflow: .Default, body: quote { $code_bits($x) } },
+        std.meta.ImplFn { name: "from_bits", overflow: .Default, body: quote { $code_from_bits($x, $cases) } },
     ]
     std.meta.emit(b, functions)
 }

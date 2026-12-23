@@ -56,7 +56,9 @@ pub fn stepped_column<T: Cell>(name: str, step: Step) -> Column { Column { name:
 pub fn nested_column<T: Value>(name: str) -> Column { Column { name: name.clone(), kind: .Opaque, step: .None, may_lack: (try Value.lacking<T>()).is_ok() } }
 pub fn skip_cell(mut cells: Cells) { cells.push(.Absent, 0) }
 
-/// A key field, as the part of the key it fills.
+/// A key field, as the part of the key it fills. An enum whose cases count from 0 derives it; a number that names no case
+/// becomes the first one, and the key that then no longer fits its row is refused.
+@deriver(record.rows.derive_key_code, uses: [record.rows.code_bits, record.rows.code_from_bits])
 pub trait KeyPart {
     fn bits(x: Self) -> uint.U128
     fn from_bits(bits: uint.U128) -> Self
@@ -79,6 +81,9 @@ impl KeyPart for Option<u64> {
     fn from_bits(bits: uint.U128) -> Option<u64> { if bits.shr(64).is_odd() { .Some(bits.low_u64()) } else { .None } }
 }
 
+pub fn code_bits<T: std.arena.Ordinal>(x: T) -> uint.U128 { uint.U128.from_u64(std.arena.Ordinal.index(x)) }
+pub fn code_from_bits<T: std.arena.Ordinal>(bits: uint.U128, cases: u64) -> T { std.arena.Ordinal.of(if bits.lt(uint.U128.from_u64(cases)) { bits.low_u64() } else { 0 }) }
+
 /// The derive builds, reads and checks keys with these four.
 pub fn empty_key() -> uint.U128 { uint.U128.ZERO }
 pub fn with_key_part<T: KeyPart>(key: uint.U128, x: T, shift: u64) -> uint.U128 { key.bit_or(KeyPart.bits(x).shl(shift)) }
@@ -96,6 +101,14 @@ pub fn check_key<T: Row>(key: uint.U128) fails { record.Invalid } {
     let bits = Row.key_bits<T>()
     if bits == 0 && !key.is_zero() { fail record.Invalid { why: "singleton row key must be zero" } }
     if bits < 128 && !key.shr(bits).is_zero() { fail record.Invalid { why: "row key exceeds native width" } }
+}
+
+/// The row of a key with every column blank. Refuses a key that no row has.
+pub fn blank_row<T: Row>(key: uint.U128) -> T from {} fails { record.Invalid } {
+    check_key<T>(key)?
+    let row: T = Row.blank(key)
+    if Row.key(row) != key { fail record.Invalid { why: "no row has this key" } }
+    row
 }
 
 /// One bit for each column of `T`.
