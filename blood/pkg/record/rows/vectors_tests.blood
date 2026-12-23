@@ -39,11 +39,11 @@ priv fn check_vectors<T: Row + std.Eq>(name: str) needs { std.sys.Fs, std.test.A
 test "supply node rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.land.SupplyNodeRow>("supply_node")? } }
 test "division rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.land.DivisionRow>("division")? } }
 test "ship rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.naval.ShipRow>("ship")? } }
-test "combat participant rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.naval.CombatParticipantRow>("combat_participant")? } }
+test "combat participant rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.naval.NavalCombatParticipantRow>("combat_participant")? } }
 
-test "land combat rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.land.CombatRow>("land_combat")? } }
-test "building rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.world.BuildingRow>("building")? } }
-test "transfer rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.world.AirTransferInputRow>("transfer")? } }
+test "land combat rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.land.LandCombatRow>("land_combat")? } }
+test "building rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.economy.BuildingRow>("building")? } }
+test "transfer rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.air.AirTransferInputRow>("transfer")? } }
 test "controller rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.world.HumanControllerRow>("controller")? } }
 test "a table of one row has the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.world.CampaignRow>("campaign")? } }
 

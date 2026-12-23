@@ -1,0 +1,91 @@
+namespace record.rows
+
+/// Keys of 40 bits: the owner, then 8 bits of its own.
+@derive(Eq, Copy, Row)
+@Row(key_bits: 40)
+struct OwnedRow { @Row(key_shift: 8) owner: u32, @Row(key_shift: 0) place: u8, amount: i64, flag: bool }
+
+@overflow(wrap)
+priv fn next(mut seed: u64) -> u64 {
+    seed ^= seed << 13
+    seed ^= seed >> 7
+    seed ^= seed << 17
+    seed * 0x2545_f491_4f6c_dd1d
+}
+
+/// Some rows of the owners 0 to 9 and the highest, in key order.
+priv fn owned(mut seed: u64, owners: u32 -> bool) -> Vec<OwnedRow> {
+    let rows: Vec<OwnedRow> = []
+    for owner in [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, std.u32.MAX] {
+        for place in 0u8..6 {
+            let drawn = next(mut seed)
+            if owners(owner) && drawn % 3 != 0 { rows.push(OwnedRow { owner, place, amount: ((drawn >> 20) % 3).to_i64(), flag: drawn >> 30 & 1 != 0 }) }
+        }
+    }
+    rows
+}
+
+/// What the table must be afterwards, the slow way.
+priv fn merged_plainly(slice: Slice<OwnedRow>, old: [OwnedRow]) -> Vec<OwnedRow> {
+    let rows = [row for row in old if !slice.covers(Row.key(row))]
+    for row in slice.rows { rows.push(row) }
+    rows.sort_by { a, b => Row.key(a).cmp(Row.key(b)) }
+    rows
+}
+
+priv fn agrees(slice: Slice<OwnedRow>, old: Vec<OwnedRow>) needs { std.test.Asserts } fails { record.Invalid } {
+    slice.check()?
+    let wanted = merged_plainly(slice, old)
+    let whole = std.bytes.Bytes.new()
+    let some = put_changes_from(wanted, old, mut whole)?
+    let part = std.bytes.Bytes.new()
+    assert slice.put_changes(old, mut part)? == some
+    assert part.view_of() == whole.view_of()
+    let (rows, replaced) = slice.clone().apply(old.clone())?
+    assert rows == wanted
+    assert replaced == [row for row in old if slice.covers(Row.key(row))]
+    let at: u64 = 0
+    assert take_changes_onto(old.clone(), part, mut at)? == wanted
+}
+
+test "a slice changes what its merge into the table changes" {
+    let seed: u64 = 7
+    for _ in 0..200 {
+        let old = owned(mut seed, { _ => true })
+        let drawn = next(mut seed)
+        let fresh = owned(mut seed, { owner => (drawn >> (owner % 11)) & 1 != 0 })
+        let owners = Slice.of_owners(old, fresh.clone(), { owner => (drawn >> (owner % 11)) & 1 != 0 }, { owner => owner % 5 != 4 })?
+        agrees(owners, old)?
+        let less = Slice.of_changed_owners(old, fresh.clone(), { owner => (drawn >> (owner % 11)) & 1 != 0 }, { owner => owner % 5 != 4 })?
+        agrees(less, old)?
+        assert merged_plainly(less, old) == merged_plainly(owners, old)
+        let (listed, after) = Slice.of_listed_owners(owners_of(old), fresh, { owner => (drawn >> (owner % 11)) & 1 != 0 }, { owner => owner % 3 == 0 }, { owner => owner % 5 != 4 })?
+        agrees(listed, old)?
+        for owner in owners_of(merged_plainly(listed, old)) { assert after.contains(owner) }
+        let ranges: Vec<KeyRange> = [KeyRange { from: uint.U128.from_u64(0x103), until: uint.U128.from_u64(0x302) }, KeyRange { from: uint.U128.from_u64(0x500), until: uint.U128.from_u64(0x504) }]
+        let inside = [row for row in owned(mut seed, { owner => owner < 6 }) if ranges[0].contains(Row.key(row)) || ranges[1].contains(Row.key(row))]
+        agrees(Slice.of_ranges(ranges, inside), old)?
+    }
+}
+
+test "a slice that contradicts itself is refused" {
+    let row = OwnedRow { owner: 3, place: 1, amount: 5, flag: false }
+    let other = OwnedRow { owner: 2, place: 1, amount: 5, flag: false }
+    let key = Row.key(row)
+    let refused: Vec<Slice<OwnedRow>> = [
+        Slice.of_keys([], [row])
+        Slice.of_keys([key, key], [row])
+        Slice.of_keys([Row.key(other), key], [row, other])
+        Slice { owners: [3], ranges: [], keys: [key], kept: [], rows: [row] }
+        Slice { owners: [3, 2], ranges: [], keys: [], kept: [], rows: [row] }
+        Slice { owners: [], ranges: [], keys: [key], kept: [1, 2], rows: [row] }
+        Slice.of_ranges([KeyRange { from: key, until: key }], [])
+    ]
+    for slice in refused { assert (try slice.check()) is .Err(_) }
+    let nothing: Vec<OwnedRow> = []
+    let alone: Vec<OwnedRow> = [row]
+    assert (try Slice.of_owners(nothing, move alone, { _ => false }, { _ => true })) is .Err(record.Invalid { why }) && why == UNREAD_OWNER
+    let kept: Slice<OwnedRow> = Slice { owners: [], ranges: [], keys: [key], kept: [1], rows: [row] }
+    kept.check()?
+    assert (try kept.apply([])) is .Err(_)
+}

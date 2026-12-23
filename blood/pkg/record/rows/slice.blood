@@ -1,0 +1,230 @@
+/// Rows of a table that was read in part. The collector reads big tables a part an hour, or only the rows it heard of.
+namespace record.rows
+
+/// A stretch of keys. `until` is the first key behind it.
+@derive(Copy, Eq)
+pub struct KeyRange { pub from: uint.U128, pub until: uint.U128 }
+
+pub fn KeyRange.contains(range: KeyRange, key: uint.U128) -> bool { !key.lt(range.from) && key.lt(range.until) }
+
+/// Which part was read, and what is there now. A row of that part which is not in `rows` is gone. The rest of the table
+/// is as it was. A part is named by owners, by ranges, by single keys, or by owners and keys that do not overlap.
+@derive(Eq)
+pub struct Slice<T> {
+    /// Every row of these owners was read. A row's owner is the highest 32 bits of its key.
+    pub owners: Vec<u32>
+    pub ranges: Vec<KeyRange>
+    pub keys: Vec<uint.U128>
+    /// The columns of each of `rows` that nobody read, because they are known to be as before, a bit for each. Empty: every
+    /// column was read. Only whoever stores columns can take such a slice.
+    pub kept: Vec<u64>
+    pub rows: Vec<T>
+}
+
+pub fn Slice.of_keys<T>(move keys: Vec<uint.U128>, move rows: Vec<T>) -> Slice<T> { Slice { owners: [], ranges: [], keys, kept: [], rows } }
+pub fn Slice.of_ranges<T>(move ranges: Vec<KeyRange>, move rows: Vec<T>) -> Slice<T> { Slice { owners: [], ranges, keys: [], kept: [], rows } }
+
+priv const UNREAD_OWNER: str = "sliced read holds an unread owner's row or is not in key order"
+
+/// The owner of a row, by its key.
+pub fn owner_of<T: Row>(key: uint.U128) -> u32 { key.shr(Row.key_bits<T>().saturating_sub(32)).low_u64().to_u32() }
+
+/// The first key of an owner.
+priv fn first_key<T: Row>(owner: u64) -> uint.U128 { uint.U128.from_u64(owner).shl(Row.key_bits<T>().saturating_sub(32)) }
+
+/// The owners of rows in key order, each once.
+pub fn owners_of<T: Row>(rows: [T]) -> Vec<u32> {
+    let owners: Vec<u32> = []
+    for row in rows {
+        let owner = owner_of<T>(Row.key(row))
+        if owners.is_empty() || owners[owners.len() - 1] != owner { owners.push(owner) }
+    }
+    owners
+}
+
+/// Refuses rows of owners that nobody read, or rows out of order.
+priv fn check_owners<T: Row>(rows: [T], read: u32 -> bool) fails { record.Invalid } {
+    for i in 0..rows.len() {
+        let key = Row.key(rows[i])
+        if i != 0 && !Row.key(rows[i - 1]).lt(key) { fail record.Invalid { why: UNREAD_OWNER } }
+        let owner = owner_of<T>(key)
+        if (i == 0 || owner_of<T>(Row.key(rows[i - 1])) != owner) && !read(owner) { fail record.Invalid { why: UNREAD_OWNER } }
+    }
+}
+
+/// Two rising lists as one, without the owners of `before` that `keep` leaves out.
+priv fn merged_owners(before: [u32], fresh: [u32], keep: u32 -> bool) -> Vec<u32> {
+    let owners: Vec<u32> = Vec.with_capacity(before.len() + fresh.len())
+    let next: u64 = 0
+    for owner in fresh {
+        while next < before.len() && before[next] <= owner {
+            if before[next] < owner && keep(before[next]) { owners.push(before[next]) }
+            next += 1
+        }
+        owners.push(owner)
+    }
+    while next < before.len() {
+        if keep(before[next]) { owners.push(before[next]) }
+        next += 1
+    }
+    owners
+}
+
+/// The rows of every owner that was read, `rows`. `live` says which owners still exist: the rows of the others go too.
+pub fn Slice.of_owners<T: Row>(previous: [T], move rows: Vec<T>, read: u32 -> bool, live: u32 -> bool) -> Slice<T> fails { record.Invalid } {
+    check_owners(rows, read)?
+    let owners = merged_owners(owners_of(previous), owners_of(rows), { owner => read(owner) || !live(owner) })
+    Slice { owners, ranges: [], keys: [], kept: [], rows }
+}
+
+/// The same, reduced to the rows that came, went or differ.
+pub fn Slice.of_changed_owners<T: Row + std.Eq>(previous: [T], move rows: Vec<T>, read: u32 -> bool, live: u32 -> bool) -> Slice<T> fails { record.Invalid } {
+    let whole = Slice.of_owners(previous, move rows, read, live)?
+    let changes = whole.changes(previous)?
+    let keys: Vec<uint.U128> = []
+    let gone: u64 = 0
+    let changed: u64 = 0
+    let kept: Vec<T> = []
+    let place: u64 = 0
+    let Slice { rows, .. } = move whole
+    for row in move rows {
+        if changed < changes.changed.len() && changes.changed[changed].row == place {
+            let key = Row.key(row)
+            while gone < changes.gone.len() && changes.gone[gone].lt(key) {
+                keys.push(changes.gone[gone])
+                gone += 1
+            }
+            keys.push(key)
+            kept.push(move row)
+            changed += 1
+        }
+        place += 1
+    }
+    while gone < changes.gone.len() {
+        keys.push(changes.gone[gone])
+        gone += 1
+    }
+    Slice.of_keys(move keys, move kept)
+}
+
+/// The slice of a table of which only the owners are known, `previous`, and the owners it has afterwards. Of an owner
+/// that is `carried` only the rows given here were read; its others stay.
+pub fn Slice.of_listed_owners<T: Row>(previous: [u32], move rows: Vec<T>, read: u32 -> bool, carried: u32 -> bool, live: u32 -> bool) -> (Slice<T>, Vec<u32>) fails { record.Invalid } {
+    check_owners(rows, read)?
+    let fresh = owners_of(rows)
+    let whole = [owner for owner in fresh if !(carried(owner) && live(owner))]
+    let keys: Vec<uint.U128> = []
+    for row in rows {
+        let key = Row.key(row)
+        let owner = owner_of<T>(key)
+        if carried(owner) && live(owner) { keys.push(key) }
+    }
+    let owners = merged_owners(previous, whole, { owner => (read(owner) && !(carried(owner) && live(owner))) || !live(owner) })
+    let next = merged_owners(previous, fresh, { owner => (!read(owner) || carried(owner)) && live(owner) })
+    (Slice { owners, ranges: [], keys, kept: [], rows }, next)
+}
+
+/// Whether the slice says what becomes of the row with this key.
+pub fn Slice.covers<T: Row>(slice: Slice<T>, key: uint.U128) -> bool {
+    if lists(slice.owners, owner_of<T>(key)) || find_key(slice.keys, key).is_ok() { return true }
+    for range in slice.ranges { if range.contains(key) { return true } }
+    false
+}
+
+/// Whether a rising list holds the owner.
+priv fn lists(owners: [u32], owner: u32) -> bool { (try std.slice.binary_search_by(owners, { held => held.cmp(owner) })).is_ok() }
+
+/// The place of a key in a rising list, or where it would stand.
+priv fn find_key(keys: [uint.U128], key: uint.U128) -> Result<u64, u64> {
+    let (low, high) = (0u64, keys.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if keys[middle].lt(key) { low = middle + 1 } else { high = middle }
+    }
+    if low < keys.len() && keys[low] == key { .Ok(low) } else { .Err(low) }
+}
+
+/// Refuses a slice that says a thing twice, is not in order, or holds a row outside the part it names.
+pub fn Slice.check<T: Row>(slice: Slice<T>) fails { record.Invalid } {
+    let named = !slice.owners.is_empty() || !slice.keys.is_empty()
+    if named && !slice.ranges.is_empty() { fail record.Invalid { why: "a slice names its part by ranges or by owners and keys" } }
+    if !slice.kept.is_empty() && slice.kept.len() != slice.rows.len() { fail record.Invalid { why: "a slice keeps columns of other rows than it holds" } }
+    for i in 1..std.num.max(slice.owners.len(), 1) { if slice.owners[i - 1] >= slice.owners[i] { fail record.Invalid { why: "a slice's owners do not rise" } } }
+    for i in 0..slice.keys.len() {
+        if i != 0 && !slice.keys[i - 1].lt(slice.keys[i]) { fail record.Invalid { why: "invalid key update" } }
+        if lists(slice.owners, owner_of<T>(slice.keys[i])) { fail record.Invalid { why: "invalid key update" } }
+    }
+    for i in 0..slice.ranges.len() {
+        let range = slice.ranges[i]
+        if !range.from.lt(range.until) || (i != 0 && range.from.lt(slice.ranges[i - 1].until)) { fail record.Invalid { why: "invalid certified key ranges" } }
+    }
+    for i in 0..slice.rows.len() {
+        let key = Row.key(slice.rows[i])
+        if i != 0 && !Row.key(slice.rows[i - 1]).lt(key) { fail record.Invalid { why: "a slice's rows are not in key order" } }
+        if !slice.covers(key) { fail record.Invalid { why: "slice update holds an unlisted owner's row" } }
+    }
+}
+
+/// The places of the rows of `old` that the slice covers, as stretches in order.
+priv fn Slice.stretches<T: Row>(slice: Slice<T>, old: [T]) -> Vec<(u64, u64)> {
+    let found: Vec<(u64, u64)> = []
+    for range in slice.ranges { found.push((place_of(old, range.from), place_of(old, range.until))) }
+    let next: u64 = 0
+    for owner in slice.owners {
+        let from = first_key<T>(owner.to_u64())
+        while next < slice.keys.len() && slice.keys[next].lt(from) {
+            push_row(mut found, old, slice.keys[next])
+            next += 1
+        }
+        // The owner behind the last one has no key: its first would not fit.
+        found.push((place_of(old, from), if owner == std.u32.MAX { old.len() } else { place_of(old, first_key<T>(owner.to_u64() + 1)) }))
+    }
+    while next < slice.keys.len() {
+        push_row(mut found, old, slice.keys[next])
+        next += 1
+    }
+    found
+}
+
+priv fn place_of<T: Row>(rows: [T], key: uint.U128) -> u64 { match find_row(rows, key) { .Ok(at) => at, .Err(at) => at } }
+
+priv fn push_row<T: Row>(mut found: Vec<(u64, u64)>, old: [T], key: uint.U128) { if find_row(old, key) is .Ok(at) { found.push((at, at + 1)) } }
+
+/// What the slice changes in the table it is for.
+pub fn Slice.changes<T: Row + std.Eq>(slice: Slice<T>, old: [T]) -> RowChanges fails { record.Invalid } {
+    slice.check()?
+    compare_rows(slice.rows, old, slice.stretches(old))
+}
+
+/// Writes what the slice changes, as `put_changes_from` writes it for whole tables. False when it changes nothing.
+pub fn Slice.put_changes<T: Row + std.Eq>(slice: Slice<T>, old: [T], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    if !slice.kept.is_empty() { fail record.Invalid { why: "invalid key update" } }
+    put_row_changes(slice.changes(old)?, slice.rows, old, mut out)?
+}
+
+/// The table with the slice in it, and the rows that stood there before.
+pub fn Slice.apply<T: Row>(move slice: Slice<T>, move rows: Vec<T>) -> (Vec<T>, Vec<T>) fails { record.Invalid } {
+    if !slice.kept.is_empty() { fail record.Invalid { why: "invalid key update" } }
+    slice.check()?
+    let stretches = slice.stretches(rows)
+    let Slice { rows: fresh, .. } = move slice
+    let replaced: Vec<T> = []
+    let merged = Vec.with_capacity<T>(rows.len() + fresh.len())
+    fresh.reverse()
+    let (place, next) = (0u64, 0u64)
+    for row in move rows {
+        while next < stretches.len() && stretches[next].1 <= place { next += 1 }
+        let covered = next < stretches.len() && stretches[next].0 <= place
+        place += 1
+        if covered {
+            replaced.push(move row)
+            continue
+        }
+        let key = Row.key(row)
+        while !fresh.is_empty() && Row.key(fresh[fresh.len() - 1]).lt(key) { if (try fresh.pop()).ok() is .Some(new) { merged.push(new) } }
+        merged.push(move row)
+    }
+    fresh.reverse()
+    merged.append_move(move fresh)
+    (merged, replaced)
+}

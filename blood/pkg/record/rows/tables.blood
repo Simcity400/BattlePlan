@@ -100,98 +100,93 @@ pub fn round_rows<T: Row>(mut rows: [T]) fails { record.Invalid } {
     }
 }
 
-/// What turned `old` into `rows`: the changed columns of each changed row, then the keys that went.
-/// Both lists are in key order. False when nothing changed.
-pub fn put_changes_from<T: Row>(rows: [T], old: [T], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
-    let _ = record.codec.count_u32(rows.len())?
-    let _ = record.codec.count_u32(old.len())?
-    let writer = ChangeWriter.new<T>(mut out)
-    let gone: Vec<uint.U128> = []
-    let was: u64 = 0
-    for row in rows {
-        let key = Row.key(row)
-        while was < old.len() && Row.key(old[was]).lt(key) {
-            gone.push(Row.key(old[was]))
-            was += 1
+/// A row that is new or differs. Places count from 0.
+@derive(Copy, Eq)
+pub struct ChangedRow {
+    pub row: u64
+    /// Where it stood before, if it did.
+    pub before: Option<u64>
+    /// One bit for each column that differs, all of them for a new row.
+    pub columns: u64
+}
+
+/// What lies between two states of a table: rows in key order, then the keys that went.
+@derive(Eq)
+pub struct RowChanges { pub changed: Vec<ChangedRow>, pub gone: Vec<uint.U128> }
+
+pub fn changed_rows<T: Row>(rows: [T], old: [T]) -> RowChanges { compare_rows(rows, old, [(0, old.len())]) }
+
+/// Compares `rows` with those rows of `old` that lie in the stretches.
+priv fn compare_rows<T: Row>(rows: [T], old: [T], stretches: [(u64, u64)]) -> RowChanges {
+    let all = all_columns<T>()
+    let found = RowChanges { changed: [], gone: [] }
+    let at: u64 = 0
+    for (from, until) in stretches {
+        for before in from..until {
+            let key = Row.key(old[before])
+            while at < rows.len() && Row.key(rows[at]).lt(key) {
+                found.changed.push(ChangedRow { row: at, before: .None, columns: all })
+                at += 1
+            }
+            if at < rows.len() && Row.key(rows[at]) == key {
+                let columns = Row.differing(rows[at], old[before])
+                if columns != 0 { found.changed.push(ChangedRow { row: at, before: .Some(before), columns }) }
+                at += 1
+            } else { found.gone.push(key) }
         }
-        if was < old.len() && Row.key(old[was]) == key {
-            writer.put(row, old[was..was + 1], mut out)?
-            was += 1
-        } else { writer.put(row, old[was..was], mut out)? }
     }
-    for row in old[was..] { gone.push(Row.key(row)) }
-    writer.finish(gone, mut out)?
-}
-
-/// The rows of `rows` at the places `at`, which are new contents of rows that `old` already has there. No row comes or
-/// goes. False when nothing changed.
-pub fn put_replaced<T: Row>(rows: [T], old: [T], at: [u64], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
-    let right = rows.len() == at.len()
-    for i in 0..std.num.min(rows.len(), at.len()) {
-        if (i != 0 && at[i - 1] >= at[i]) || at[i] >= old.len() || Row.key(rows[i]) != Row.key(old[at[i]]) { right = false; break }
+    while at < rows.len() {
+        found.changed.push(ChangedRow { row: at, before: .None, columns: all })
+        at += 1
     }
-    if !right { fail record.Invalid { why: "replacement rows must name unique ascending baseline positions with unchanged keys" } }
-    let _ = record.codec.count_u32(rows.len())?
-    let writer = ChangeWriter.new<T>(mut out)
-    for i in 0..rows.len() { writer.put(rows[i], old[at[i]..at[i] + 1], mut out)? }
-    writer.finish([], mut out)?
+    found
 }
 
-/// Writes changed rows behind a count that is filled in at the end.
-priv struct ChangeWriter {
-    kinds: Vec<Kind>
-    numbers: u64
-    count_at: u64
-    count: u64
-    key: uint.U128
-    cells: Cells
-    old: Cells
-}
+/// Writes what turned `old` into `rows`: the changed columns of each changed row, then the keys that went.
+/// Both lists are in key order. False when nothing changed.
+pub fn put_changes_from<T: Row>(rows: [T], old: [T], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } { put_row_changes(changed_rows(rows, old), rows, old, mut out)? }
 
-priv fn ChangeWriter.new<T: Row>(mut out: std.bytes.Bytes) -> ChangeWriter {
+/// Writes the changes that `changed_rows` found between the same lists.
+pub fn put_row_changes<T: Row>(changes: RowChanges, rows: [T], old: [T], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
     let kinds = kinds_of<T>()
+    let all = full_mask(kinds.len())
+    let numbers = number_columns(kinds)
+    let cells = Cells.new()
+    let past = Cells.new()
+    out.push_u32_le(record.codec.count_u32(changes.changed.len())?)
+    let last = uint.U128.ZERO
+    for change in changes.changed {
+        let row = rows[change.row]
+        let key = Row.key(row)
+        Row.check_read(row, all)?
+        check_key<T>(key)?
+        cells.clear()
+        Row.put_cells(row, change.columns, mut cells)?
+        past.clear()
+        if change.before is .Some(before) {
+            Row.check_read(old[before], all)?
+            // Only a number is written as a difference.
+            Row.put_cells(old[before], change.columns & numbers, mut past)?
+        } else { for _ in kinds { skip_cell(mut past) } }
+        put_key(mut out, key, last)?
+        for byte in 0..(kinds.len() + 7) / 8 { out.push_byte((change.columns >> (byte * 8)).to_u8()) }
+        for i in 0..kinds.len() { if change.columns >> i & 1 != 0 { put_change(kinds[i], cells, past, i, mut out)? } }
+        last = key
+    }
+    out.push_u32_le(record.codec.count_u32(changes.gone.len())?)
+    last = uint.U128.ZERO
+    for key in changes.gone {
+        put_key(mut out, key, last)?
+        last = key
+    }
+    !changes.changed.is_empty() || !changes.gone.is_empty()
+}
+
+/// One bit for each column that holds numbers.
+priv fn number_columns(kinds: [Kind]) -> u64 {
     let numbers: u64 = 0
     for i in 0..kinds.len() { if kinds[i].is_number() { numbers |= 1u64 << i } }
-    let count_at = out.len()
-    out.push_u32_le(0)
-    ChangeWriter { kinds, numbers, count_at, count: 0, key: uint.U128.ZERO, cells: Cells.new(), old: Cells.new() }
-}
-
-/// Appends the columns of a row that differ from the row before, which `before` holds alone. Empty: the row is new.
-priv fn ChangeWriter.put<T: Row>(mut writer: ChangeWriter, row: T, before: [T], mut out: std.bytes.Bytes) fails { record.Invalid } {
-    let all = full_mask(writer.kinds.len())
-    let mask = if before.len() == 0 { all } else { Row.differing(row, before[0]) }
-    if mask == 0 { return }
-    Row.check_read(row, all)?
-    let key = Row.key(row)
-    check_key<T>(key)?
-    writer.cells.clear()
-    Row.put_cells(row, mask, mut writer.cells)?
-    writer.old.clear()
-    if before.len() != 0 {
-        Row.check_read(before[0], all)?
-        // Only a number is written as a difference.
-        Row.put_cells(before[0], mask & writer.numbers, mut writer.old)?
-    } else { for _ in writer.kinds { skip_cell(mut writer.old) } }
-    put_key(mut out, key, writer.key)?
-    for byte in 0..(writer.kinds.len() + 7) / 8 { out.push_byte((mask >> (byte * 8)).to_u8()) }
-    for i in 0..writer.kinds.len() {
-        if mask >> i & 1 != 0 { put_change(writer.kinds[i], writer.cells, writer.old, i, mut out)? }
-    }
-    writer.key = key
-    writer.count += 1
-}
-
-/// Ends the changes with the keys that went. False when there was nothing to write.
-priv fn ChangeWriter.finish(writer: ChangeWriter, gone: [uint.U128], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
-    out.put_u32_le(writer.count_at, record.codec.count_u32(writer.count)?)
-    out.push_u32_le(record.codec.count_u32(gone.len())?)
-    let before = uint.U128.ZERO
-    for key in gone {
-        record.codec.push_varint(mut out, key.wrapping_sub(before))
-        before = key
-    }
-    writer.count != 0 || gone.len() != 0
+    numbers
 }
 
 /// One changed row as it lies in the bytes: which columns, and where they begin.
@@ -222,10 +217,8 @@ priv fn take_changes<T: Row>(kinds: [Kind], bytes: [u8], mut at: u64) -> Changes
 
 /// Reads the columns of one change into `row`, which holds what the change was made from.
 priv fn apply_change<T: Row>(mut row: T, change: Change, known: bool, kinds: [Kind], bytes: [u8], mut cells: Cells, mut old: Cells) fails { record.Invalid } {
-    let numbers: u64 = 0
-    for i in 0..kinds.len() { if kinds[i].is_number() { numbers |= 1u64 << i } }
     old.clear()
-    if known { Row.put_cells(row, change.mask & numbers, mut old)? } else { for _ in kinds { skip_cell(mut old) } }
+    if known { Row.put_cells(row, change.mask & number_columns(kinds), mut old)? } else { for _ in kinds { skip_cell(mut old) } }
     cells.clear()
     let at = change.at
     for i in 0..kinds.len() {
