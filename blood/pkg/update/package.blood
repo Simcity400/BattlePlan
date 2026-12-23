@@ -1,0 +1,19 @@
+/// Finds, checks and installs newer versions of BattlePlan, and lets setup and the other app ask whether it may.
+Package {
+    name: "update"
+    caps: [.Fs, .Env, .Clock, .Scheduler, .Stdio, .Net]
+    test_caps: [.Fs, .Env]
+    ffi: Ffi {
+        symbols: ["crypto_sign_ed25519_verify_detached", "crypto_generichash_blake2b", "crypto_hash_sha256"]
+        common: Link {
+            c_sources: [
+                "native/sodium/crypto_core/ed25519/ref10/ed25519_ref10.c", "native/sodium/crypto_generichash/blake2b/ref/blake2b-compress-ref.c", "native/sodium/crypto_generichash/blake2b/ref/blake2b-ref.c",
+                "native/sodium/crypto_generichash/blake2b/ref/generichash_blake2b.c", "native/sodium/crypto_hash/sha256/cp/hash_sha256_cp.c", "native/sodium/crypto_hash/sha512/cp/hash_sha512_cp.c",
+                "native/sodium/crypto_sign/ed25519/ref10/open.c", "native/sodium/crypto_sign/ed25519/ref10/sign.c", "native/sodium/crypto_verify/verify.c", "native/sodium.c",
+            ]
+            include_dirs: ["native/sodium/include/sodium", "native/sodium/include/sodium/private", "native/sodium/include"]
+            c_flags: ["-std=c17", "-w", "-DSODIUM_STATIC", "-DCONFIGURED=1", "-DNATIVE_LITTLE_ENDIAN=1"]
+        }
+    }
+    deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
+}

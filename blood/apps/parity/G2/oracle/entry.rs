@@ -3,6 +3,8 @@
 #[path = "agent.rs"]
 mod oracle_agent;
 mod reach;
+#[path = "update.rs"]
+mod oracle_update;
 
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
@@ -16,6 +18,15 @@ fn main() {
         "endpoint" => oracle_agent::endpoint(word(1), &words[2..]),
         "folders" => oracle_agent::folders(word(1), &words[2..]),
         "place" => oracle_agent::place(),
+        "update" => oracle_update::cases(word(1), word(2)),
+        "updates" => oracle_update::updates(word(1), &words[2..]),
+        "texts" => oracle_update::texts(),
+        #[cfg(windows)]
+        "stage" => oracle_update::stage(word(1), word(2), word(3)),
+        #[cfg(windows)]
+        "control" => oracle_update::control(word(1), word(2)),
+        #[cfg(windows)]
+        "query" => oracle_update::query(word(1)),
         other => panic!("g2-oracle has no command {other}"),
     }
 }

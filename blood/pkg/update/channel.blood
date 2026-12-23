@@ -1,0 +1,56 @@
+/// Which releases somebody wants, kept in `updates.json` in the data folder for both apps.
+namespace update
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Channel { Stable, Nightly }
+
+pub fn Channel.name(channel: Channel) -> str { if channel == .Stable { "stable" } else { "nightly" } }
+
+pub fn channel_path(data_dir: str) -> str { game.text.join_path(data_dir, "updates.json") }
+
+/// Why the choice can't be read or kept, for a person.
+@derive(Eq)
+pub struct Unsaved { pub why: str }
+
+/// The saved choice, or `.None` when nobody has chosen.
+pub fn load_channel(data_dir: str) -> Option<Channel> needs { std.sys.Fs, sys.errors.Native } fails { Unsaved } {
+    let path = channel_path(data_dir)
+    let bytes = std.sys.Fs.read(path) catch { error => {
+        if error.kind == .NotFound { return .None }
+        fail Unsaved { why: "$path couldn’t be read: ${file_error(error)}" }
+    } }
+    read_channel(bytes) catch { unread => fail Unsaved { why: "$path couldn’t be read: ${unread.text()}" } }
+}
+/// What `updates.json` says.
+pub fn read_channel(bytes: [u8]) -> Option<Channel> fails { game.json.Unread } {
+    let r = game.json.Reader.new()
+    let form = r.form(bytes, "Saved", ["channel"])?
+    let channel: Option<Channel> = .None
+    while form.next(mut r, bytes)?.is_some() {
+        if !r.null(bytes)? { channel = .Some(if r.choice(bytes, ["stable", "nightly"])? == 0 { .Stable } else { .Nightly }) }
+    }
+    form.close(mut r)
+    r.end(bytes)?
+    channel
+}
+
+/// The bytes of `updates.json` for a choice. The app writes them with its other settings.
+pub fn channel_bytes(channel: Channel) -> Vec<u8> { std.bytes.of_str("{\n  \"channel\": \"${channel.name()}\"\n}") }
+
+/// What Rust prints for an error of a file.
+fn file_error(error: std.sys.IoError) -> str needs { sys.errors.Native } {
+    let windows = std.os.target() is .Windows
+    match error.kind {
+        .NotFound => sys.errors.text(2)
+        .Denied => sys.errors.text(if windows { 5 } else { 13 })
+        .Exists => sys.errors.text(if windows { 183 } else { 17 })
+        .NotDir => sys.errors.text(if windows { 267 } else { 20 })
+        .IsDir => sys.errors.text(if windows { 5 } else { 21 })
+        .Other { code } => if windows { error.kind.message() } else { sys.errors.text(code.to_u32()) }
+        _ => error.kind.message()
+    }
+}
+
+/// What the name of the program says about its version.
+pub fn channel_label(version: str) -> str { if version.contains("-nightly.") { "Nightly" } else { "Alpha" } }

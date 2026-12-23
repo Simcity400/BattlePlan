@@ -1,0 +1,121 @@
+/// What a channel offers: the newest version, what changed in it, and for each system a package.
+namespace update.feed
+
+/// The key that packages are signed with, as minisign writes it, in base64.
+pub const PUBLIC_KEY: str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE3MjdGMTgxRUY2MjExN0QKUldSOUVXTHZnZkVuRjZ4QnVzbEx1QWMyaFg4SEEyek54M25VNHMyYUs4VUlhSnhRRUcxOWU1L2kK"
+/// The longest feed that is read.
+pub const MAX_FEED_BYTES: u64 = 4 * 1024 * 1024
+
+/// The kind of package that this installation takes.
+@derive(Eq)
+pub struct Package {
+    /// Its name in the feed, and in words.
+    pub key: str
+    pub named: str
+    /// Whether the feed has to name its hash and size.
+    pub digest: bool
+    /// The first version that can follow this one.
+    pub floor: Option<update.version.Version>
+}
+
+@derive(Eq, std.Json)
+pub struct Highlight { pub label: str, pub detail: str }
+@derive(Eq, std.Json)
+pub struct Pull { pub number: u64, pub title: str }
+@derive(Eq, std.Json)
+pub struct ReleaseNotes {
+    pub version: str
+    /// The version before it.
+    pub since: Option<str>
+    pub date: Option<str>
+    pub changes: u32
+    pub highlights: Option<Vec<Highlight>>
+    pub more: Option<u32>
+    pub pulls: Vec<Pull>
+}
+
+/// A version that can be installed.
+@derive(Eq)
+pub struct Release {
+    pub version: str
+    /// What changed since the installed version, the newest first.
+    pub releases: Vec<ReleaseNotes>
+    /// Whether some of the changes are not told.
+    pub unlisted: bool
+    pub older: bool
+    pub url: str
+    pub signature: str
+    pub sha256: Option<Vec<u8>>
+    pub bytes: Option<u64>
+}
+
+/// Why there is nothing to offer.
+@derive(Eq)
+pub enum Unoffered {
+    NoStableRelease
+    Feed { why: str }
+    /// The offered version can't follow this one.
+    Incompatible { version: str, min_native: str }
+}
+
+/// Whether an address may be asked. Plain HTTP only to this computer, and only in tests.
+pub fn allowed_url(url: str, plain_loopback: bool) -> bool { url.starts_with("https://") || (plain_loopback && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:"))) }
+
+/// Reads a feed. `.None`: nothing newer. `switching`: the channel was changed, and any other version will do.
+pub fn parse_offer(body: [u8], package: Package, current: update.version.Version, switching: bool, plain_loopback: bool) -> Option<Release> fails { Unoffered } {
+    let manifest = Manifest.read(body) catch { unread => fail .Feed { why: "it isn’t a release: ${unread.text()}" } }
+    let version = update.version.Version.parse(manifest.version) catch { update.version.Unversioned { why } => fail .Feed { why: "its version ${manifest.version} isn’t valid: $why" } }
+    let order = version.cmp(current)
+    if order != .Greater && !(switching && order != .Equal) { return .None }
+    if package.floor is .Some(floor) && floor.is_after(version) { fail .Incompatible { version: manifest.version.clone(), min_native: floor.text() } }
+    let (shown, named) = (version.text(), package.named.clone())
+    let .Some(entry) = manifest.platforms.get_view(package.key) else { fail .Feed { why: "its release $shown has no $named" } }
+    let entry = Entry.read(entry) catch { game.json.Unread { why, .. } => fail .Feed { why: "its release $shown’s $named entry isn’t valid: $why" } }
+    if !allowed_url(entry.url, plain_loopback) { fail .Feed { why: "its release $shown is not offered over HTTPS: ${entry.url}" } }
+    let sha256: Option<Vec<u8>> = .None
+    if entry.sha256 is .Some(text) {
+        sha256 = hex_digest(text)
+        if sha256.is_none() { fail .Feed { why: "its release $shown’s $named SHA-256 ${game.text.quoted(text)} isn’t 64 hex digits" } }
+    }
+    if entry.bytes == .Some(0) { fail .Feed { why: "its release $shown’s $named declares no bytes" } }
+    if package.digest && (sha256.is_none() || entry.bytes.is_none()) { fail .Feed { why: "its release $shown’s $named doesn’t declare its SHA-256 and size" } }
+    let (releases, unlisted) = listed(manifest.releases, version, current)
+    .Some(Release { version: manifest.version.clone(), releases, unlisted, older: order == .Less, url: entry.url, signature: entry.signature, sha256, bytes: entry.bytes })
+}
+
+/// The notes between the two versions, and whether some are missing.
+priv fn listed(history: Vec<ReleaseNotes>, offered: update.version.Version, current: update.version.Version) -> (Vec<ReleaseNotes>, bool) {
+    let back = current.is_after(offered)
+    let kept: Vec<(update.version.Version, ReleaseNotes)> = []
+    for notes in history {
+        let .Ok(version) = try update.version.Version.parse(notes.version) else { continue }
+        if if back { version == offered } else { version.is_after(current) && !version.is_after(offered) } { kept.push((version, notes.clone())) }
+    }
+    kept.sort_by { a, b => b.0.cmp(a.0) }
+    let unlisted = kept.is_empty()
+    if offered.is_after(current) {
+        for (_, notes) in kept {
+            let .Some(since) = notes.since else { continue }
+            match (try update.version.Version.parse(since)) {
+                .Ok(since) => { if since.is_after(current) && !kept.any({ held => held.0 == since }) { unlisted = true } }
+                .Err(_) => unlisted = true
+            }
+        }
+    }
+    ([notes.clone() for (_, notes) in kept], unlisted)
+}
+
+/// 64 digits to the base of 16. A `+` before a digit counts as none, as in Rust's `from_str_radix`.
+priv fn hex_digest(text: str) -> Option<Vec<u8>> {
+    let given: [u8] = text
+    if given.len() != 64 { return .None }
+    let digest: Vec<u8> = []
+    for i in 0..32u64 {
+        let high: u8 = if given[i * 2] == '+' { 0 } else { hex(given[i * 2])? }
+        digest.push(high * 16 + hex(given[i * 2 + 1])?)
+    }
+    .Some(digest)
+}
+priv fn hex(byte: u8) -> Option<u8> {
+    if byte >= '0' && byte <= '9' { .Some(byte - '0') } else if byte >= 'a' && byte <= 'f' { .Some(byte - 'a' + 10) } else if byte >= 'A' && byte <= 'F' { .Some(byte - 'A' + 10) } else { .None }
+}

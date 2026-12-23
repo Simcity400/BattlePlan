@@ -1,0 +1,17 @@
+# libsodium: the audited Ed25519 check, BLAKE2b and SHA-256 that updates are verified with. minisign, whose signatures these are,
+# is built on the same library. pkg/update/package.blood builds the few files that takes, and native/sodium.c the three small
+# helpers they call, because libsodium's own file for those needs its random numbers and locked memory.
+version = "1.0.20"
+address = "https://download.libsodium.org/libsodium/releases/libsodium-1.0.20.tar.gz"
+sha256 = "ebb65ef6ca439333c2bb41a0c1990587288da07f6c7fd07cb3a18cc18d30ce19"
+into = "pkg/update/native/sodium"
+
+[take]    # folder or file of the archive = its place
+"libsodium-1.0.20/LICENSE" = "LICENSE"
+"libsodium-1.0.20/src/libsodium/include" = "include"
+"libsodium-1.0.20/src/libsodium/crypto_core/ed25519/ref10" = "crypto_core/ed25519/ref10"
+"libsodium-1.0.20/src/libsodium/crypto_generichash/blake2b/ref" = "crypto_generichash/blake2b/ref"
+"libsodium-1.0.20/src/libsodium/crypto_hash/sha256/cp" = "crypto_hash/sha256/cp"
+"libsodium-1.0.20/src/libsodium/crypto_hash/sha512/cp" = "crypto_hash/sha512/cp"
+"libsodium-1.0.20/src/libsodium/crypto_sign/ed25519/ref10" = "crypto_sign/ed25519/ref10"
+"libsodium-1.0.20/src/libsodium/crypto_verify" = "crypto_verify"

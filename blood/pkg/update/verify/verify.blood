@@ -1,0 +1,113 @@
+/// Whether a package is the one that BattlePlan's makers signed: a minisign signature, checked with libsodium.
+namespace update.verify
+
+pub shareable extern service Sodium {
+    fn check(@ptr signature: [u8], message: [u8], @ptr key: [u8]) -> i32 = "crypto_sign_ed25519_verify_detached"
+    fn blake2b(mut digest: [u8], message: [u8], key: [u8]) -> i32 = "crypto_generichash_blake2b"
+    fn sha256(@ptr mut digest: [u8], message: [u8]) -> i32 = "crypto_hash_sha256"
+}
+
+/// Why a package is not to be trusted. `why` goes on after `Update 1.2.3 couldn’t be downloaded: `.
+@derive(Eq)
+pub struct Untrusted { pub why: str }
+
+const WHOLE_FILE: str = "its signature signs the whole file rather than its BLAKE2b-512 hash, which this updater refuses"
+const ENCODING: str = "Invalid encoding in minisign data"
+const ALGORITHM: str = "This signature algorithm is not supported by this implementation"
+const WRONG: str = "The signature verification failed"
+const TRUSTED: str = "trusted comment: "
+
+priv struct Key { id: Vec<u8>, key: Vec<u8> }
+priv struct Signature { id: Vec<u8>, over_package: Vec<u8>, comment: str, over_comment: Vec<u8>, of_hash: bool }
+
+/// `key` is the public key as the build carries it. The package has to be as long as its feed says, have the hash that its feed
+/// says, carry the signature of the key, and be signed for the version that its feed offers.
+pub fn package(key: str, release: update.feed.Release, package: [u8]) needs { Sodium } fails { Untrusted } {
+    let written = minisign_text(key, "public key")?
+    let key = read_key(written) catch { Untrusted { why } => fail Untrusted { why: "this build’s updater key isn’t valid: $why" } }
+    let written = minisign_text(release.signature, "signature")?
+    let signature = read_signature(written) catch { Untrusted { why } => fail Untrusted { why: "its signature isn’t valid: $why" } }
+    if key.id != signature.id { fail Untrusted { why: "it failed signature verification: The signature was created with a different key than the one provided" } }
+    if !signature.of_hash { fail Untrusted { why: WHOLE_FILE } }
+    if release.bytes is .Some(bytes) && bytes != package.len() { fail Untrusted { why: "it is ${package.len()} bytes, not the $bytes its feed declares" } }
+    if release.sha256 is .Some(wanted) {
+        let digest: Vec<u8> = [0 for _ in 0..32u64]
+        if Sodium.sha256(mut digest, package) != 0 || digest != wanted { fail Untrusted { why: "its SHA-256 isn’t the one its feed declares" } }
+    }
+    let hash: Vec<u8> = [0 for _ in 0..64u64]
+    let hashed = Sodium.blake2b(mut hash, package, []) == 0
+    if !hashed || !is_signed(hash, signature.over_package, key) || !is_signed(joined(signature.over_package, signature.comment), signature.over_comment, key) {
+        fail Untrusted { why: "it failed signature verification: $WRONG" }
+    }
+    let signed: Option<str> = .None
+    for field in signature.comment.split("\t") {
+        if signed.is_none() && field.starts_with("version:") { signed = .Some("${field["version:".len()..]}") }
+    }
+    let .Some(signed) = signed else { fail Untrusted { why: "its signature names no version, which this updater requires" } }
+    let (bound, offered) = ((try update.version.Version.parse(signed)).ok(), (try update.version.Version.parse(release.version)).ok())
+    if bound.is_none() || bound != offered { fail Untrusted { why: "its signature is for version $signed, not the ${release.version} its feed offers" } }
+}
+
+priv fn is_signed(message: [u8], signature: [u8], key: Key) -> bool needs { Sodium } {
+    assert signature.len() == 64 && key.key.len() == 32
+    Sodium.check(signature, message, key.key) == 0
+}
+priv fn joined(bytes: Vec<u8>, text: str) -> Vec<u8> {
+    let all = bytes.clone()
+    all.append_copy(std.bytes.of_str(text))
+    all
+}
+
+priv fn minisign_text(encoded: str, what: str) -> str fails { Untrusted } {
+    let text: Option<str> = .None
+    if from_base64(game.text.trim(encoded).to_owned()) is .Some(bytes) { text = (try std.bytes.to_str(bytes)).ok() }
+    text ?? fail Untrusted { why: "its $what isn’t base64-wrapped minisign text" }
+}
+
+priv fn read_key(text: str) -> Key fails { Untrusted } {
+    let lines = game.text.lines(text)
+    if lines.len() < 2 { fail Untrusted { why: ENCODING } }
+    let bytes = taken(lines[1].to_owned(), 42)?
+    // `Ed`, and for the hash `ED`.
+    if bytes[0] != 'E' || (bytes[1] != 'd' && bytes[1] != 'D') { fail Untrusted { why: ALGORITHM } }
+    Key { id: bytes.slice(2, 10), key: bytes.slice(10, 42) }
+}
+priv fn read_signature(text: str) -> Signature fails { Untrusted } {
+    let lines = game.text.lines(text)
+    if lines.len() < 2 { fail Untrusted { why: ENCODING } }
+    let bytes = taken(lines[1].to_owned(), 74)?
+    if lines.len() < 4 { fail Untrusted { why: ENCODING } }
+    let over_comment = taken(lines[3].to_owned(), 64)?
+    let comment = lines[2].to_owned()
+    if !comment.starts_with(TRUSTED) { fail Untrusted { why: ENCODING } }
+    if bytes[0] != 'E' || (bytes[1] != 'd' && bytes[1] != 'D') { fail Untrusted { why: ALGORITHM } }
+    Signature { id: bytes.slice(2, 10), over_package: bytes.slice(10, 74), comment: "${comment[TRUSTED.len()..]}", over_comment, of_hash: bytes[1] == 'D' }
+}
+/// So many bytes from base64.
+priv fn taken(line: str, length: u64) -> Vec<u8> fails { Untrusted } {
+    let bytes = from_base64(line) ?? fail Untrusted { why: ENCODING }
+    if bytes.len() != length { fail Untrusted { why: ENCODING } }
+    bytes
+}
+
+/// Base64 as it has to be: whole groups of four, `=` only where they are needed, and no bits left over.
+pub fn from_base64(text: str) -> Option<Vec<u8>> {
+    let given: [u8] = text
+    if given.len() % 4 != 0 { return .None }
+    let bytes: Vec<u8> = []
+    for group in 0..given.len() / 4 {
+        let (bits, letters): (u32, u64) = (0, 0)
+        for i in 0..4u64 {
+            let letter = given[group * 4 + i]
+            if letter == '=' && group * 4 + 4 == given.len() && i >= 2 && (i == 3 || given[group * 4 + 3] == '=') { break }
+            let value: u8 = if letter >= 'A' && letter <= 'Z' { letter - 'A' } else if letter >= 'a' && letter <= 'z' { letter - 'a' + 26 } else if letter >= '0' && letter <= '9' { letter - '0' + 52 } else if letter == '+' { 62 } else if letter == '/' { 63 } else { return .None }
+            bits = bits * 64 + value.to_u32()
+            letters += 1
+        }
+        let spare = (4 - letters).to_u32()
+        for _ in 0..spare { bits = bits * 64 }
+        if spare > 0 && bits % (if spare == 1 { 256u32 } else { 65536u32 }) != 0 { return .None }
+        for i in 0..3 - spare { bytes.push(((bits >> (16 - i * 8)) & 255).to_u8()) }
+    }
+    .Some(bytes)
+}

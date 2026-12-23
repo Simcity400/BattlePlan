@@ -162,7 +162,7 @@ fn folders(below: str, steps: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } {
             }
             "file" => done(try std.sys.write_text(game.text.join_path(agent.sessions.run_folder(folder, run), "file.txt"), "x"), { _ => "()" })
             "discard" | "remove" | "drop" => {
-                let .Some(at) = at else { say("$step: nothing held"); continue }
+                let .Some(at) = at else { say("$step: false"); continue }
                 let _ = try names.remove(at)
                 let .Ok(held) = try holds.remove(at) else { continue }
                 if words[0] == "drop" { held.release(); "true" } else if words[0] == "remove" { done(try held.remove(), { _ => "()" }) } else { done(try held.discard_run(run), { _ => "()" }) }

@@ -85,10 +85,7 @@ pub fn Reader.whole(mut r: Reader, bytes: [u8], wanted: str, most: u64) -> u64 f
     if signed.is_some() && text != "-0" { fail r.refusal(bytes, "invalid value: integer `$text`, expected $wanted") }
     let number: f64 = std.num.parse_f64(text) ?? std.f64.INFINITY
     if !std.f64.is_finite(number) { fail r.refusal(bytes, "number out of range") }
-    let shown: str = ""
-    game.text.push_display(mut shown, number)
-    if !shown.contains(".") { shown.push(".0") }
-    fail r.refusal(bytes, "invalid type: floating point `$shown`, expected $wanted")
+    fail r.refusal(bytes, "invalid type: floating point `${std.json.encode(number)}`, expected $wanted")
 }
 
 /// One word out of a few: its place among them.
@@ -147,7 +144,7 @@ priv fn Reader.unexpected(mut r: Reader, bytes: [u8], wanted: str) -> Unread {
 }
 priv fn Reader.found(mut r: Reader, bytes: [u8]) -> str fails { Unread } {
     let mark = r.here(bytes)
-    if mark == 'n' { r.word(bytes, "null")?; return "unit value" }
+    if mark == 'n' { r.word(bytes, "null")?; return "null" }
     if mark == 't' { r.word(bytes, "true")?; return "boolean `true`" }
     if mark == 'f' { r.word(bytes, "false")?; return "boolean `false`" }
     if mark == '[' { return "sequence" }
@@ -234,4 +231,10 @@ priv fn Reader.pass_number(mut r: Reader, bytes: [u8]) fails { Unread } {
     if r.at < bytes.len() { r.at += 1 }
     if !is_digit(digit) { fail r.refusal(bytes, "invalid number") }
     while is_digit(r.here(bytes)) { r.at += 1 }
+}
+
+/// What stands for a field that may be null and was left out. A list can't leave anything out.
+pub fn Form.absent<T>(form: Form, r: Reader, bytes: [u8], at: u64) -> Option<T> fails { Unread } {
+    if form.is_list { fail form.missing(r, bytes, at) }
+    .None
 }

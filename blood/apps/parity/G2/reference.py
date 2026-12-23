@@ -14,6 +14,13 @@ ROOT = HERE.parents[3]
 VERSION = "0.1.1-nightly.20261220.5000"
 
 
+STAGE = """
+pub(crate) fn stage_for_tests(root: &Path, version: &str, package: &[u8]) -> Result<String, String> {
+    stage_exclusive(root, version, package).map(|staged| staged.path.display().to_string())
+}
+"""
+
+
 def lay_out():
     app, crate = ROOT / "crates" / "app-update", ROOT / "crates" / "g2-oracle"
     shutil.rmtree(crate, ignore_errors=True)
@@ -22,6 +29,9 @@ def lay_out():
     shutil.copyfile(HERE / "oracle" / "Cargo.toml", crate / "Cargo.toml")
     (crate / "src" / "main.rs").write_text((app / "src" / "lib.rs").read_text(encoding="utf-8") + (HERE / "oracle" / "entry.rs").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     (crate / "src" / "lib.rs").unlink()
+    # What is private to the module for Windows, for the command `stage`.
+    windows = crate / "src" / "windows" / "mod.rs"
+    windows.write_text(windows.read_text(encoding="utf-8") + STAGE, encoding="utf-8", newline="\n")
     for file in (HERE / "oracle").glob("*.rs"):
         if file.name != "entry.rs":
             shutil.copyfile(file, crate / "src" / file.name)

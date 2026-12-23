@@ -86,9 +86,12 @@ def talk(program, groups, steps, end="\n"):
     return lines + ["stderr " + err, f"exit {ran.returncode}"]
 
 
+answered = 0
 for groups in ([], ["dev", "app", "session"], ["schema"]):
     # Tools run beside the reading of messages, so their answers may come in another order.
-    answers = {side: sorted(talk(program, groups, quick)) if "dev" in groups else talk(program, groups, quick) for side, program in sides.items()}
+    whole = [*quick, answered]
+    answers = {side: sorted(talk(program, groups, whole)) if "dev" in groups else talk(program, groups, quick) for side, program in sides.items()}
+    answered = len(answers["rust"]) - 2
     differ(f"mcp {groups}", answers["rust"], answers["blood"])
 answers = {side: talk(program, [], quick, "\r\n") for side, program in sides.items()}
 differ("mcp with \\r\\n", answers["rust"], answers["blood"])

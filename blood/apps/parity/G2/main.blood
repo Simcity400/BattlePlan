@@ -9,6 +9,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
             "cases" => cases(word[1], word[2])?
             "whole" => whole(word[1])?
             "place" => place()
+            "update" => provide { update.verify.Sodium } { update_cases(word[1], word[2])? }
             "mcp" => provide { Echo } { mcp(words.slice(1, words.len())) }
             "serve" => serve(word[1], std.num.parse_u64(word[2]) ?? 1)
             "ask" => ask(word[1], word[2])?

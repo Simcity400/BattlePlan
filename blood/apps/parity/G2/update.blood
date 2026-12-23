@@ -1,0 +1,76 @@
+/// The updater: one JSON object a line in, one line out. See oracle/update.rs.
+namespace parity_g2
+
+priv fn hex(bytes: [u8]) -> str {
+    let out: str = ""
+    for byte in bytes { std.text.push_hex_u64(mut out, byte.to_u64(), 2) }
+    out
+}
+priv fn unhex(text: str) -> Vec<u8> { std.text.from_hex(text) ?? [] }
+
+fn shown_release(found: update.feed.Release) -> std.json.Value {
+    object([
+        ("version", text(found.version)), ("releases", sys.json.value(found.releases)), ("unlisted", yes(found.unlisted)), ("older", yes(found.older)), ("url", text(found.url)), ("signature", text(found.signature)),
+        ("sha256", if found.sha256 is .Some(digest) { text(hex(digest)) } else { .Null }), ("bytes", if found.bytes is .Some(bytes) { whole_number(bytes) } else { .Null }),
+    ])
+}
+priv fn package_of(system: str, floor: Option<str>) -> update.feed.Package {
+    let (key, named, digest): (str, str, bool) = match system { "appimage" => ("appimage-x86_64", "AppImage", true), "deb" => ("deb-amd64", "Debian package", true), _ => ("windows-x86_64", "Windows build", false) }
+    update.feed.Package { key, named, digest, floor: if floor is .Some(floor) { (try update.version.Version.parse(floor)).ok() } else { .None } }
+}
+
+priv fn update_case(asks: std.json.Value) -> std.json.Value needs { update.verify.Sodium, std.sys.Fs, std.sys.Env, sys.errors.Native } {
+    match word(asks, "do") {
+        "version" => match (try update.version.Version.parse(word(asks, "text"))) {
+            .Ok(version) => list([whole_number(version.major), whole_number(version.minor), whole_number(version.patch), text(version.pre), text(version.build), text(version.text())])
+            .Err(refused) => text(refused.why)
+        }
+        "order" => {
+            let (a, b) = ((try update.version.Version.parse(word(asks, "a"))).ok(), (try update.version.Version.parse(word(asks, "b"))).ok())
+            if a is .Some(a) && b is .Some(b) { game.json.of_i64(match a.cmp(b) { .Less => -1, .Equal => 0, .Greater => 1 }) } else { .Null }
+        }
+        "offer" => {
+            let .Ok(current) = try update.version.Version.parse(word(asks, "current")) else { return .Null }
+            let package = package_of(word(asks, "system"), game.json.text_at(asks, "floor"))
+            match (try update.feed.parse_offer(std.bytes.of_str(word(asks, "body")), package, current, game.json.bool_at(asks, "switching") ?? false, game.json.bool_at(asks, "loopback") ?? false)) {
+                .Ok(found) => object([("offer", if found is .Some(found) { shown_release(found) } else { .Null })])
+                .Err(.NoStableRelease) => text("none")
+                .Err(.Feed { why }) => object([("feed", text(why))])
+                .Err(.Incompatible { version, min_native }) => object([("incompatible", text(version)), ("floor", text(min_native))])
+            }
+        }
+        "verify" => {
+            let held = game.json.copy_at(asks, "release")
+            let release = update.feed.Release {
+                version: word(held, "version"), releases: [], unlisted: false, older: false, url: "", signature: word(held, "signature")
+                sha256: if game.json.text_at(held, "sha256") is .Some(digest) { .Some(unhex(digest)) } else { .None }, bytes: game.json.u64_at(held, "bytes")
+            }
+            match (try update.verify.package(word(asks, "key"), release, update.verify.from_base64(word(asks, "package")) ?? [])) {
+                .Ok(_) => text("trusted")
+                .Err(update.verify.Untrusted { why }) => object([("refused", text(why))])
+            }
+        }
+        "base64" => if update.verify.from_base64(word(asks, "text")) is .Some(bytes) { text(hex(bytes)) } else { .Null }
+        "channel" => match (try update.read_channel(std.bytes.of_str(word(asks, "text")))) {
+            .Ok(channel) => if channel is .Some(channel) { text(channel.name()) } else { .Null }
+            .Err(unread) => object([("refused", text("${update.channel_path("FOLDER")} couldn’t be read: ${unread.text()}"))])
+        }
+        "save" => texts([update.channel_path("x"), std.text.from_utf8_lossy(update.channel_bytes(if word(asks, "channel") == "nightly" { .Nightly } else { .Stable }))])
+        "allowed" => list([yes(update.feed.allowed_url(word(asks, "url"), true)), yes(update.feed.allowed_url(word(asks, "url"), false))])
+        "label" => text(update.channel_label(word(asks, "text")))
+        "missing" => match (try update.load_channel(word(asks, "folder"))) {
+            .Ok(channel) => if channel is .Some(channel) { text(channel.name()) } else { .Null }
+            .Err(update.Unsaved { why }) => object([("refused", text(why))])
+        }
+        other => text("no case is called $other")
+    }
+}
+
+fn update_cases(from: str, to: str) needs { update.verify.Sodium, std.sys.Fs, std.sys.Env, sys.errors.Native } fails { std.sys.IoError } {
+    let out: str = ""
+    for line in std.text.from_utf8_lossy(std.sys.Fs.read(from)?).split("\n") {
+        if line.is_empty() { continue }
+        out.push("${sys.json.text(update_case(game.json.read(std.bytes.of_str(line)) ?? .Null))}\n")
+    }
+    std.sys.write_text(to, out)?
+}

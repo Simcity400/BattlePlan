@@ -1,0 +1,130 @@
+/// The feed's own form. A feed that is none is refused with the words that serde has in the Rust app.
+namespace update.feed
+
+priv const U32: u64 = 0xffff_ffff
+priv const U64: u64 = 0xffff_ffff_ffff_ffff
+
+priv struct Manifest { version: str, releases: Vec<ReleaseNotes>, platforms: std.json.Value }
+
+fn Manifest.read(body: [u8]) -> Manifest fails { game.json.Unread } {
+    let r = game.json.Reader.new()
+    let form = r.form(body, "Manifest", ["version", "releases", "platforms"])?
+    let (version, releases, platforms): (Option<str>, Vec<ReleaseNotes>, Option<std.json.Value>) = (.None, [], .None)
+    while form.next(mut r, body)? is .Some(at) {
+        match at {
+            0 => version = .Some(r.text(body)?)
+            1 => {
+                r.list(body)?
+                let first = true
+                while r.item(body, mut first)? { releases.push(read_notes(mut r, body)?) }
+            }
+            _ => platforms = .Some(r.members(body)?)
+        }
+    }
+    form.close(mut r)
+    let version = version ?? fail form.missing(r, body, 0)
+    let platforms = platforms ?? fail form.missing(r, body, 2)
+    r.end(body)?
+    Manifest { version, releases, platforms }
+}
+
+priv fn read_notes(mut r: game.json.Reader, body: [u8]) -> ReleaseNotes fails { game.json.Unread } {
+    let form = r.form(body, "ReleaseNotes", ["version", "since", "date", "changes", "highlights", "more", "pulls"])?
+    let (version, since, date): (Option<str>, Option<Option<str>>, Option<Option<str>>) = (.None, .None, .None)
+    let (changes, highlights): (Option<u64>, Option<Option<Vec<Highlight>>>) = (.None, .None)
+    let (more, pulls): (Option<Option<u32>>, Option<Vec<Pull>>) = (.None, .None)
+    while form.next(mut r, body)? is .Some(at) {
+        match at {
+            0 => version = .Some(r.text(body)?)
+            1 => since = .Some(if r.null(body)? { .None } else { .Some(r.text(body)?) })
+            2 => date = .Some(if r.null(body)? { .None } else { .Some(r.text(body)?) })
+            3 => changes = .Some(r.whole(body, "u32", U32)?)
+            4 => highlights = .Some(if r.null(body)? { .None } else { .Some(read_highlights(mut r, body)?) })
+            5 => more = .Some(if r.null(body)? { .None } else { .Some(r.whole(body, "u32", U32)?.to_u32()) })
+            _ => pulls = .Some(read_pulls(mut r, body)?)
+        }
+    }
+    form.close(mut r)
+    // An object may leave out what may be null; a list has to have all.
+    ReleaseNotes {
+        version: version ?? fail form.missing(r, body, 0)
+        since: since ?? form.absent<str>(r, body, 1)?
+        date: date ?? form.absent<str>(r, body, 2)?
+        changes: (changes ?? fail form.missing(r, body, 3)).to_u32()
+        highlights: highlights ?? form.absent<Vec<Highlight>>(r, body, 4)?
+        more: more ?? form.absent<u32>(r, body, 5)?
+        pulls: pulls ?? fail form.missing(r, body, 6)
+    }
+}
+priv fn read_highlights(mut r: game.json.Reader, body: [u8]) -> Vec<Highlight> fails { game.json.Unread } {
+    let (all, first): (Vec<Highlight>, bool) = ([], true)
+    r.list(body)?
+    while r.item(body, mut first)? {
+        let form = r.form(body, "Highlight", ["label", "detail"])?
+        let (label, detail): (Option<str>, Option<str>) = (.None, .None)
+        while form.next(mut r, body)? is .Some(at) { if at == 0 { label = .Some(r.text(body)?) } else { detail = .Some(r.text(body)?) } }
+        form.close(mut r)
+        all.push(Highlight { label: label ?? fail form.missing(r, body, 0), detail: detail ?? fail form.missing(r, body, 1) })
+    }
+    all
+}
+priv fn read_pulls(mut r: game.json.Reader, body: [u8]) -> Vec<Pull> fails { game.json.Unread } {
+    let (all, first): (Vec<Pull>, bool) = ([], true)
+    r.list(body)?
+    while r.item(body, mut first)? {
+        let form = r.form(body, "Pull", ["number", "title"])?
+        let (number, title): (Option<u64>, Option<str>) = (.None, .None)
+        while form.next(mut r, body)? is .Some(at) { if at == 0 { number = .Some(r.whole(body, "u64", U64)?) } else { title = .Some(r.text(body)?) } }
+        form.close(mut r)
+        all.push(Pull { number: number ?? fail form.missing(r, body, 0), title: title ?? fail form.missing(r, body, 1) })
+    }
+    all
+}
+
+/// One system's package.
+priv struct Entry { url: str, signature: str, sha256: Option<str>, bytes: Option<u64> }
+
+/// From a value that was read already, so nobody knows where a refusal lies.
+fn Entry.read(value: std.json.Value) -> Entry fails { game.json.Unread } {
+    let entry: (Option<str>, Option<str>, Option<str>, Option<u64>) = (.None, .None, .None, .None)
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                match keys[i] {
+                    "url" => entry.0 = .Some(a_text(values[i])?)
+                    "signature" => entry.1 = .Some(a_text(values[i])?)
+                    "sha256" => entry.2 = if values[i].is_null() { .None } else { .Some(a_text(values[i])?) }
+                    "bytes" => entry.3 = if values[i].is_null() { .None } else { .Some(a_number(values[i])?) }
+                    _ => {}
+                }
+            }
+            if entry.0 is .None { fail game.json.Unread { why: "missing field `url`" } }
+            if entry.1 is .None { fail game.json.Unread { why: "missing field `signature`" } }
+        }
+        .List { items } => {
+            if items.len() > 0 { entry.0 = .Some(a_text(items[0])?) }
+            if items.len() > 1 { entry.1 = .Some(a_text(items[1])?) } else { fail game.json.Unread { why: "invalid length ${items.len()}, expected struct Entry with 4 elements" } }
+            if items.len() > 2 && !items[2].is_null() { entry.2 = .Some(a_text(items[2])?) }
+            if items.len() > 3 && !items[3].is_null() { entry.3 = .Some(a_number(items[3])?) }
+            if items.len() > 4 { fail game.json.Unread { why: "invalid length ${items.len()}, expected fewer elements in array" } }
+        }
+        _ => { fail other_type(value, "struct Entry") }
+    }
+    Entry { url: entry.0 ?? "", signature: entry.1 ?? "", sha256: entry.2, bytes: entry.3 }
+}
+priv fn a_text(value: std.json.Value) -> str fails { game.json.Unread } { value.as_str() ?? fail other_type(value, "a string") }
+priv fn a_number(value: std.json.Value) -> u64 fails { game.json.Unread } {
+    if !value.is_number() { fail other_type(value, "u64") }
+    value.as_u64() ?? fail game.json.Unread { why: "invalid number" }
+}
+priv fn other_type(value: std.json.Value, wanted: str) -> game.json.Unread {
+    let found = match value {
+        .Null => "null"
+        .Bool { value } => "boolean `$value`"
+        .Number { .. } => "number"
+        .Str { value } => "string ${game.text.quoted(value)}"
+        .List { .. } => "sequence"
+        .Object { .. } => "map"
+    }
+    game.json.Unread { why: "invalid type: $found, expected $wanted" }
+}
