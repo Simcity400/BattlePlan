@@ -38,7 +38,11 @@ impl<M: Memory> Hour<'_, M> {
                 EarlyStep::Inputs => {
                     self.finish_inputs(closed_inputs.take().expect("closed input handoff"));
                 }
-                EarlyStep::Ships => self.finish_ships(),
+                EarlyStep::Ships => {
+                    if !self.finish_ships() {
+                        self.queue_ship_details();
+                    }
+                }
                 EarlyStep::Countries => self.finish_countries(),
                 EarlyStep::Characters => self.finish_character_roster(),
                 EarlyStep::Wings => self.finish_wings(),
@@ -493,7 +497,7 @@ impl<M: Memory> Hour<'_, M> {
     }
 
     #[inline(never)]
-    fn finish_ships(&mut self) {
+    fn finish_ships(&mut self) -> bool {
         // SAFETY: this thread still owns the live acquisition boundary.
         let (mut request, mut report) = unsafe {
             join_job!(
@@ -522,21 +526,22 @@ impl<M: Memory> Hour<'_, M> {
             .naval
             .ticks
             .map(|cost| self.shared.ns(cost as i64));
-        self.jobs.ship_details = match dispatched {
-            Some(parts) => parts.map(|pending| {
-                pending.map(|pending| {
-                    PendingAcquisition::adopted(self.batch.adopt_presentation_ticket(pending))
-                })
-            }),
-            None => self.queue_ship_details(),
-        };
         self.done.ships = true;
+        let Some(parts) = dispatched else {
+            return false;
+        };
+        self.jobs.ship_details = parts.map(|pending| {
+            pending.map(|pending| {
+                PendingAcquisition::adopted(self.batch.adopt_presentation_ticket(pending))
+            })
+        });
+        true
     }
 
     #[inline(never)]
-    fn queue_ship_details(&mut self) -> [Queued; SHIP_PARTS] {
+    fn queue_ship_details(&mut self) {
         self.batch.hold();
-        let pending = self
+        self.jobs.ship_details = self
             .frame
             .extended
             .take_ship_model_parts(&self.countries, self.shared.base)
@@ -546,7 +551,6 @@ impl<M: Memory> Hour<'_, M> {
                 })
             });
         self.batch.release();
-        pending
     }
 
     #[inline(never)]
