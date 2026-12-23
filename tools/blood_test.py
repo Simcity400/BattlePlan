@@ -189,6 +189,8 @@ class Tickets(Shared):
         self.assertEqual(tickets.held(), set())
         with take(self.folder, ["timing"], "outer"), take(self.folder, ["heavy", "card"], "inner"):
             self.assertTrue((self.folder / "QUIET").exists())
+            (self.folder / "QUIET").write_text("the lead goes on timing")
+        self.assertTrue((self.folder / "QUIET").exists(), "somebody else's file is not the ticket's to remove")
 
     def test_a_long_job_pauses_between_its_steps_while_a_quiet_file_made_by_hand_is_there(self):
         quiet = self.folder / "QUIET"

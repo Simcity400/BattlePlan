@@ -1,0 +1,35 @@
+/// When the parts of a start or a load began and what they took, for the measuring tools. The first 4,096 are kept.
+namespace sys.process
+
+@derive(Eq)
+pub struct Stamp { pub name: str, pub at_ns: u64, pub took_ns: u64, pub cpu_ns: u64, pub lane: str }
+
+pub shareable service Stamps {
+    /// `once`: only the first of its name counts.
+    fn keep(name: str, lane: str, began: Began, once: bool)
+    fn taken() -> Vec<Stamp>
+}
+@derive(Copy)
+pub struct Began { priv at: u64, priv cpu: u64 }
+
+/// Keeps nothing.
+pub layer Stamps.Off: Stamps {
+    fn keep(name: str, lane: str, began: Began, once: bool) {}
+    fn taken() -> Vec<Stamp> { [] }
+}
+/// `started`: the clock's time that counts as zero.
+pub layer Stamps.Live(started: u64): Stamps needs { Native, std.sys.Clock } {
+    let held: Mutex<Vec<Stamp>> = Mutex.new<Vec<Stamp>>(empty())
+    fn keep(name: str, lane: str, began: Began, once: bool) {
+        let now = std.sys.Clock.now()
+        let cpu = Native.thread_ns()
+        let stamp = Stamp { name: name.clone(), at_ns: began.at.saturating_sub(started), took_ns: now.saturating_sub(began.at), cpu_ns: cpu.saturating_sub(began.cpu), lane: lane.clone() }
+        held.with { mut stamps => add(mut stamps, stamp, once) }
+    }
+    fn taken() -> Vec<Stamp> { held.with { mut stamps => stamps.clone() } }
+}
+priv fn empty() -> Vec<Stamp> { [] }
+priv fn add(mut stamps: Vec<Stamp>, stamp: Stamp, once: bool) {
+    if stamps.len() >= 4096 || (once && stamps.any({ held => held.name == stamp.name })) { return }
+    stamps.push(stamp.clone())
+}

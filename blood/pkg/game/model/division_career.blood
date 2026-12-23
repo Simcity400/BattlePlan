@@ -1,0 +1,100 @@
+/// A division's history, experience and kills, as the game counts and words them.
+namespace game.model.division_career
+
+pub const KILLS_UNKNOWN: str = "A battle exit's losses or pending damage was not recorded, so this division's kills are not known from then on"
+
+/// The lists of a division's history.
+pub const HISTORY_SUMMARY: u8 = 0
+pub const HISTORY_CAREER: u8 = 1
+pub const HISTORY_AWARDS: u8 = 2
+
+pub const HISTORY_OPERATION: i32 = 12
+pub const HISTORY_OPERATION_EXCELLED: i32 = 13
+priv const HISTORY_CUSTOM: i32 = 16
+priv const HISTORY_NAVAL_COMBAT: i32 = 23
+priv const HISTORY_NAVAL_COMBAT_EXCELLED: i32 = 24
+
+pub const BATTLE_TITLE: str = "Land Battle"
+pub const STATUS_TOOK_PART: str = "Took Part"
+
+/// Whole men, from the game's 1/100,000.
+pub fn enemy_killed_men(raw: i64) -> i64 { raw.saturating_add(50_000) / 100_000 }
+pub fn manpower_sum(amounts: [i32]) -> i32 {
+    let sum: i32 = 0
+    for amount in amounts { sum = sum.wrapping_add(amount) }
+    sum
+}
+/// Experience per man. Wraps like the game's own.
+@overflow(wrap)
+pub fn normalized_experience(experience: i64, manpower: i32) -> i64 {
+    if manpower < 1 { return 0 }
+    if experience.to_u64() + 0x7fff_ffff_ffff_fffe >= 0xffff_ffff_ffff_fffd { 0xffff_ffff } else { experience * 100_000 / (manpower.to_i64() * 100_000) }
+}
+/// How many thresholds the experience has reached.
+pub fn experience_level(thresholds: [i64], experience: i64) -> i32 fails { game.Refused } {
+    if thresholds.len() == 0 { fail game.Refused { why: "NMilitary.UNIT_EXP_LEVELS is empty" } }
+    let level: u64 = 0
+    while level < thresholds.len() && thresholds[level] <= experience { level += 1 }
+    level.to_i32()
+}
+pub fn experience_level_key(level: i32) -> str { "UNIT_LEVEL_$level" }
+/// Awards that the game counts but the recording does not name.
+pub fn unidentified_awards(total: i32, identified: u32) -> Option<u32> { if total >= 0 && total.to_u32() > identified { .Some(total.to_u32() - identified) } else { .None } }
+
+/// A history row's key holds the division, the list and the place in it.
+pub fn history_division(key: uint.U128) -> u64 { key.shr(34).low_u64() }
+pub fn history_list(key: uint.U128) -> u8 { ((key.low_u64() >> 32) & 3).to_u8() }
+pub fn history_ordinal(key: uint.U128) -> u32 { key.low_u64().to_u32() }
+
+pub fn history_status(award: bool, kind: i32) -> Option<str> {
+    if award { return .Some("Awarded") }
+    match kind {
+        HISTORY_OPERATION | HISTORY_NAVAL_COMBAT => .Some(STATUS_TOOK_PART)
+        HISTORY_OPERATION_EXCELLED | HISTORY_NAVAL_COMBAT_EXCELLED => .Some("Cited")
+        _ => .None
+    }
+}
+
+/// The game's texts for its kinds of events. Two kinds have none.
+priv const EVENT_KEYS: [str; 25] = [
+    "CONQUERED_PROVINCE_HISTORY"
+    "UNIT_KILL_HISTORY"
+    "COMMANDER_PROMOTED_HISTORY"
+    "NEW_COMMANDER_HISTORY"
+    "INVASION_SUCCESS_HISTORY"
+    "PROVINCE_LIBERATED_HISTORY"
+    "CORE_LIBERATED_HISTORY"
+    "HIGH_VP_HISTORY"
+    "AIRFIELD_HISTORY"
+    "CAPITAL_HISTORY"
+    "PARADROP_HISTORY"
+    "UNIT_RENAMED_HISTORY"
+    "WAS_ON_OPERATION_HISTORY"
+    "WAS_ON_OPERATION_EXCELLED_HISTORY"
+    "RECEIVED_MANY_CASUALTIES_HISTORY"
+    "RAID_HISTORY"
+    ""
+    ""
+    "CAPTAIN_PROMOTED_HISTORY"
+    "NEW_CAPTAIN_HISTORY"
+    "SHIP_LAUNCHED_HISTORY"
+    "SHIP_RENAMED_HISTORY"
+    "SHIP_REFITTED_HISTORY"
+    "WAS_IN_NAVAL_COMBAT_HISTORY"
+    "WAS_IN_NAVAL_COMBAT_EXCELLED_HISTORY"
+]
+/// An event that a mod words itself brings its own key.
+pub fn history_event_key(kind: i32, custom_name: [u8]) -> Vec<u8> fails { game.Refused } {
+    if kind == HISTORY_CUSTOM { return custom_name.to_vec() }
+    if kind < 0 || kind >= 25 || EVENT_KEYS[kind.to_u64()] == "" { fail game.Refused { why: "division history event kind $kind has no ordinary description" } }
+    std.bytes.of_str(EVENT_KEYS[kind.to_u64()])
+}
+
+/// The one country of a side, when all its divisions are its own.
+pub fn single_side_country(primary: [u32], secondary: [u32]) -> Option<u32> {
+    if primary.len() + secondary.len() == 0 { return .None }
+    let first = if primary.len() > 0 { primary[0] } else { secondary[0] }
+    for other in primary { if other != first { return .None } }
+    for other in secondary { if other != first { return .None } }
+    .Some(first)
+}

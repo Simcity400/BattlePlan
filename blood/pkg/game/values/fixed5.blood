@@ -1,0 +1,71 @@
+/// The game's fixed-point numbers, 100,000 for one: powers, and the text the game writes for them.
+/// `game.number` has `SCALE`, `fraction` and `log`.
+namespace game.values.fixed5
+
+pub const SCALE: i64 = 100_000
+priv const TRAPS: str = "native fixed5 fraction traps"
+
+pub fn fraction(numerator: i64, denominator: i64) -> i64 fails { game.Refused } {
+    game.number.fraction(numerator, denominator) catch { game.number.Trapped {} => fail game.Refused { why: TRAPS } }
+}
+pub fn log(value: i64) -> i64 fails { game.Refused } {
+    game.number.log(value) catch { game.number.Trapped {} => fail game.Refused { why: TRAPS } }
+}
+/// Wraps, as the game's does.
+@overflow(wrap)
+pub fn exp(value: i64) -> i64 fails { game.Refused } {
+    let (term, sum, divisor): (i64, i64, i32) = (SCALE, SCALE, 1)
+    loop {
+        let factor = fraction(value, divisor.to_i64() * SCALE)?
+        divisor += 1
+        term = factor * term / SCALE
+        sum += term
+        if term == 0 { return sum }
+    }
+}
+/// The game looks at the lowest bit of the exponent to give a negative base its sign back.
+@overflow(wrap)
+pub fn power(base: i64, exponent: i64) -> i64 fails { game.Refused } {
+    let logarithm = log(if base < 0 { - base } else { base })?
+    let value = exp(logarithm * exponent / SCALE)?
+    if base < 0 && exponent & 1 != 0 { - value } else { value }
+}
+
+/// `trim` leaves out zeros at the end. The decimals are cut, not rounded. The whole part keeps 32 bits.
+@overflow(wrap)
+pub fn format_fixed5(value: i64, trim: bool, precision: u8) -> str {
+    let magnitude = if value < 0 { - value } else { value }
+    let text = if value < 0 { "-" } else { "" }
+    std.text.push_i64(mut text, (magnitude / SCALE).to_i32().to_i64())
+    let rest = magnitude % SCALE
+    if precision == 0 || (rest == 0 && trim) { return text }
+    let digits: str = ""
+    std.text.push_i64(mut digits, rest + SCALE)
+    let end = std.num.min(precision.to_u64() + 1, digits.len())
+    if trim && precision <= 5 { while end > 1 && digits.byte(end - 1) == '0' { end -= 1 } }
+    if trim && precision <= 5 && end == 1 { return text }
+    text.push(".")
+    text.push(digits[1..end])
+    text
+}
+/// A negative precision trims.
+pub fn fixed5_to_string(value: i64, precision: i32) -> str {
+    if precision < 0 { format_fixed5(value, true, 5) } else { format_fixed5(value, false, std.num.min(precision, 5).to_u8()) }
+}
+pub fn fixed5_percent(value: i64, precision: i32, times_hundred: bool) -> str {
+    let text = fixed5_to_string(if times_hundred { value.wrapping_mul(100) } else { value }, precision)
+    text.push("%")
+    text
+}
+/// The whole number and as many decimals as it needs: `12.5`.
+pub fn trimmed(magnitude: u64) -> str {
+    let text = "${magnitude / 100_000}"
+    let rest = magnitude % 100_000
+    if rest == 0 { return text }
+    let digits = "${rest + 100_000}"
+    let end = digits.len()
+    while digits.byte(end - 1) == '0' { end -= 1 }
+    text.push(".")
+    text.push(digits[1..end])
+    text
+}
