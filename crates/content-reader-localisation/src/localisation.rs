@@ -1668,35 +1668,31 @@ fn packed_cache_key(
     hasher.finish()
 }
 
-fn packed_path(layers: &ResolvedLayers, cache_dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let saved = layers.saved_in(cache_dir)?;
-    Some(if layers.recorded_cache_digest() == layers.context_digest() {
+fn packed_path(layers: &ResolvedLayers, saved: &content_reader_layers::saved::SavedIn) -> std::path::PathBuf {
+    if layers.recorded_cache_digest() == layers.context_digest() {
         saved.entry("localisation", "packed")
     } else {
         saved.recorded_entry("localisation", "packed")
-    })
+    }
 }
 
 fn load_packed_localisation(
     layers: &ResolvedLayers,
-    cache_dir: &std::path::Path,
+    path: &std::path::Path,
     key: content_reader_layers::disk_cache::Digest,
 ) -> Option<Localisation> {
-    let path = packed_path(layers, cache_dir)?;
-    layers.cached_entry_at(&path, PACKED_LOC_VERSION, key, |arc, offset| {
+    layers.cached_entry_at(path, PACKED_LOC_VERSION, key, |arc, offset| {
         let (loc, end) = Localisation::from_kept_compressed(arc, offset).ok()?;
         (end == arc.len()).then_some(loc)
     })
 }
 
 fn save_packed_localisation(
-    layers: &ResolvedLayers,
-    cache_dir: &std::path::Path,
+    path: std::path::PathBuf,
     key: content_reader_layers::disk_cache::Digest,
     witnesses: &content_reader_layers::disk_cache::Witnesses,
     loc: &Localisation,
 ) {
-    let Some(path) = packed_path(layers, cache_dir) else { return };
     let mut payload = Vec::new();
     if loc.keep_compressed(&mut payload).is_ok() {
         content_reader_layers::disk_cache::write_witnessed(path, PACKED_LOC_VERSION, key, witnesses, &payload);
@@ -1717,12 +1713,16 @@ pub fn read_cached(
     let use_packed = context != [0u8; 32] && !layers.shows_visual_mods();
     let packed_key = use_packed.then(|| packed_cache_key(&context, build, language));
     if let Some(key) = packed_key {
-        if let Some(hit) = load_packed_localisation(layers, cache_dir, key) {
+        let saved = layers.saved_in(cache_dir);
+        let path = saved.as_ref().map(|saved| packed_path(layers, saved));
+        if let Some(hit) = path.as_deref().and_then(|path| load_packed_localisation(layers, path, key)) {
             return Ok(hit);
         }
         let (built, witnesses) = layers.witnessed(|layers| read(layers, language));
         let packed = built?.packed()?;
-        save_packed_localisation(layers, cache_dir, key, &witnesses, &packed);
+        if let Some(path) = path {
+            save_packed_localisation(path, key, &witnesses, &packed);
+        }
         return Ok(packed);
     }
     let path = cache_dir.join(format!("localisation-{language}-{program}.bin"));

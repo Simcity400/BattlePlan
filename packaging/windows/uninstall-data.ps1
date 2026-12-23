@@ -39,6 +39,7 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
         if ($Rules.Settings -and $item.Name -match "^($($Rules.Settings))\.json(\.[0-9]+\.[0-9]+\.tmp)?$") {
             $owned = $RemoveSettings -eq '1' -or $item.Extension -eq '.tmp'
         }
+        $owned = $owned -or ($Rules.Empty -and $item.Length -eq 0 -and $item.Name -match "^($($Rules.Empty))$")
         if ($owned -or ($Rules.MapEntries -and $item.Name -match "^($($Rules.MapEntries))$" -and (Test-MapCache $item))) {
             $item.Delete()
         }
@@ -58,12 +59,12 @@ $contentFolders = @{
     } }
     'map-cache' = @{ Children = @{
         '(?!stacks$)[\w-]+' = @{ Files = $cutOff; MapEntries = '.*\.bin' }
-        'stacks' = @{ Children = @{ '[a-f0-9]{16}' = @{
-            Children = @{
-                'recorded' = @{ Children = $savedMapData }
-                'installed-([a-f0-9]{16}|none)' = @{ MapEntries = '\.in-use|\.used-by-[a-f0-9]{16}'; Children = $savedMapData }
-            }
-        } } }
+        'stacks' = @{ Children = @{
+            '\.locks' = @{ Empty = '[a-f0-9]{3}' }
+            '[a-f0-9]{16}' = @{ Children = @{
+                'recorded|installed-([a-f0-9]{16}(-([a-f0-9]{16}|none))?|none)' = @{ Children = $savedMapData }
+            } }
+        } }
     } }
 }
 $desktopFiles = "$cutOff|" + 'instance\.lock|library-index\.json|gpu-startup\.json|scene-pipeline-cache\.bin|(library-index|gpu-startup|scene-pipeline-cache)\.tmp\.[0-9]+'

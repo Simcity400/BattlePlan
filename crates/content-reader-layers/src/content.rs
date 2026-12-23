@@ -3683,6 +3683,10 @@ impl ResolvedLayers {
     }
 
     pub fn saved_in(&self, cache_dir: &Path) -> Option<crate::saved::SavedIn> {
+        if self.layers.iter().any(|layer| layer.facts.is_some()) { self.saved() } else { self.place_in(cache_dir) }
+    }
+
+    fn place_in(&self, cache_dir: &Path) -> Option<crate::saved::SavedIn> {
         let own = || self.layers.iter().filter(|layer| layer.overlay.is_none());
         let recorded = own().find_map(|layer| layer.facts.as_ref()).map(|facts| {
             let mut stack = blake3::Hasher::new();
@@ -4411,7 +4415,7 @@ impl ResolvedLayers {
     }
 
     pub fn set_cache_dir(&self, dir: &Path) {
-        self.save_in((!dir.as_os_str().is_empty()).then(|| Some((dir.to_owned(), self.saved_in(dir)?))).flatten());
+        self.save_in((!dir.as_os_str().is_empty()).then(|| Some((dir.to_owned(), self.place_in(dir)?))).flatten());
     }
 
     pub fn cache_dir(&self) -> Option<PathBuf> {

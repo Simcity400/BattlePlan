@@ -816,7 +816,6 @@ fn campaigns_with_other_versions_of_a_mod_each_keep_their_saved_data() {
 }
 
 const FOREIGN: &[u8] = b"original";
-const MARK: &[u8] = b"BPCACHE\x01";
 
 fn put(file: PathBuf, bytes: &[u8]) -> PathBuf {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -836,7 +835,7 @@ fn below(folder: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
             if path.is_dir() {
                 folders.push(path);
             } else {
-                found.insert(path.clone(), std::fs::metadata(&path).unwrap().modified().unwrap());
+                found.extend(std::fs::metadata(&path).and_then(|file| file.modified()).ok().map(|written| (path, written)));
             }
         }
     }
@@ -897,7 +896,7 @@ fn what_was_saved_for_files_from_before_an_update_goes_once_nobody_uses_it_and_n
     let (away, _) = tidied(&campaign.mount_from(&root.0.join("nowhere")));
     assert!(before.join("derived/map_regions.bin").exists() && after.exists(), "a reader without the game removes nothing");
     assert_eq!(tidied(&updated), (after.clone(), false));
-    for gone in [before.join("derived/map_regions.bin"), left_behind, before.join(".in-use")] {
+    for gone in [before.join("derived/map_regions.bin"), left_behind] {
         assert!(!gone.exists(), "nobody uses it any more: {}", gone.display());
     }
     assert!(after.join("derived/map_regions.bin").exists() && away.join("derived/map_regions.bin").exists());
@@ -905,13 +904,11 @@ fn what_was_saved_for_files_from_before_an_update_goes_once_nobody_uses_it_and_n
         assert!(file.exists(), "{} is not ours to remove", file.display());
     }
 
-    drop(updated);
-    std::fs::write(after.join(".in-use"), FOREIGN).unwrap();
     update("ideas = { zz_c = { } }");
-    let (third, _) = tidied(&campaign.mount());
-    assert_ne!(third, after);
-    assert!(after.join("derived/map_regions.bin").exists(), "a folder whose mark is somebody else's is left alone");
-    assert_eq!(std::fs::read(after.join(".in-use")).unwrap(), FOREIGN);
+    let (newest, _) = tidied(&campaign.mount());
+    assert_ne!(newest, after);
+    assert_eq!(tidied(&updated), (after, false), "a clean-up of an older load");
+    assert!(newest.join("derived/map_regions.bin").exists(), "leaves what came after it");
 }
 
 #[test]
@@ -930,33 +927,41 @@ fn two_installations_keep_what_the_other_one_uses() {
         assert_eq!(tidied(&campaign.mount_from(&game)), (first.clone(), false), "used in turns, neither builds again");
         assert_eq!(tidied(&campaign.mount_from(&other)), (second.clone(), false));
     }
-    let shared = put(first.join(".used-by-0123456789abcdef"), MARK);
     let_the_file_clock_move_on(&root.0);
     std::fs::write(game.join("zz_update.txt"), "an update").unwrap();
     std::fs::write(game.join(MOD_IDEAS), "ideas = { zz_b = { } }").unwrap();
     let (updated, _) = tidied(&campaign.mount_from(&game));
     assert_ne!(updated, first);
-    assert!(first.join("derived/map_regions.bin").exists() && shared.exists(), "a third installation has the same files as the first had");
-    assert_eq!(below(&first).keys().filter(|file| file.file_name().unwrap().to_string_lossy().starts_with(".used-by-")).count(), 1, "the updated one no longer counts");
+    assert!(!first.exists() && second.join("derived/map_regions.bin").exists(), "an update is the updated one's alone");
 }
 
 #[test]
-fn a_map_that_meets_the_clean_up_at_work_runs_without_saved_data() {
-    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-at-work-{}", std::process::id())));
+fn nothing_is_saved_or_read_without_the_lock() {
+    const NAMES: &str = "mods/zz/localisation/english/zz_l_english.yml";
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-lock-{}", std::process::id())));
     let files = mod_files(&root.0);
-    let campaign = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
-    let (state, _) = tidied(&campaign.mount());
-    let mark = state.join(".in-use");
-    let removing = std::fs::File::options().read(true).write(true).open(&mark).unwrap();
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(NAMES, "\u{feff}l_english:\n zz_bird:0 \"Kestrel\"\n")]).collect();
+    let campaign = Installed::new(&root.0, &files, |_| {});
+    let names = || {
+        let content = campaign.mount();
+        content_reader_localisation::localisation::read_cached(&content.layers, "english", &campaign.options.cache_dir).unwrap();
+        content.layers.saved().is_some()
+    };
+    drop(campaign.mount());
+    let locks: Vec<PathBuf> = below(&campaign.options.cache_dir.join("map-cache/stacks/.locks")).into_keys().collect();
+    let [lock] = &locks[..] else { panic!("one folder, one lock: {locks:?}") };
+    let removing = std::fs::File::options().write(true).open(lock).unwrap();
     removing.lock().unwrap();
-    assert!(campaign.mount().layers.saved().is_none(), "it neither waits nor saves into a folder that is going");
-    std::fs::remove_file(&mark).unwrap();
+    assert!(!names(), "a map that meets the clean-up at work does not wait");
+    assert!(campaign.kept("localisation").is_empty(), "and the names are not saved behind its back");
+    removing.unlock().unwrap();
+    assert!(names());
     let content = campaign.mount();
-    assert!(content.layers.saved().is_some(), "the lock on a file that is gone holds nobody up");
-    let another = std::fs::File::options().read(true).write(true).open(&mark).unwrap();
-    assert!(another.try_lock().is_err(), "and the new mark is held");
-    drop(removing);
-    assert!(another.try_lock().is_err(), "also once the old one is let go");
+    assert_eq!(campaign.kept("localisation").len(), 1);
+    assert!(removing.try_lock().is_err(), "whoever has the content open holds the lock");
+    drop(content);
+    assert!(removing.try_lock().is_ok());
+    assert_eq!(std::fs::metadata(lock).unwrap().len(), 0);
 }
 
 #[test]
@@ -965,13 +970,14 @@ fn nothing_is_removed_where_a_link_leads_elsewhere() {
     let files = mod_files(&root.0);
     let campaign = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
     let (state, _) = tidied(&campaign.mount());
-    let (outdated, stack, cache) = (state.with_file_name("installed-0123456789abcdef"), state.parent().unwrap().to_owned(), campaign.options.cache_dir.clone());
+    let (stack, cache) = (state.parent().unwrap().to_owned(), campaign.options.cache_dir.clone());
+    let game = state.file_name().unwrap().to_str().unwrap().rsplit_once('-').unwrap().1;
+    let outdated = stack.join(format!("installed-0123456789abcdef-{game}"));
     copied(&state, &outdated);
     let data = outdated.join("derived").join("map_regions.bin");
     let map_cache = cache.join("map-cache");
     for (round, link) in [outdated.join("derived"), outdated.clone(), stack, map_cache.join("stacks"), map_cache, cache].iter().enumerate() {
         let elsewhere = root.0.join(format!("elsewhere-{round}"));
-        let held = if round == 0 { copied(&outdated, &elsewhere.with_extension("copy")); Some(elsewhere.with_extension("copy")) } else { None };
         std::fs::rename(link, &elsewhere).unwrap();
         crate::acceptance::link_folder(link, &elsewhere);
         tidied(&campaign.mount());
@@ -981,21 +987,7 @@ fn nothing_is_removed_where_a_link_leads_elsewhere() {
         #[cfg(not(windows))]
         std::fs::remove_file(link).unwrap();
         std::fs::rename(&elsewhere, link).unwrap();
-        if let Some(held) = held {
-            copied(&held, &outdated);
-        }
     }
-    let mark = outdated.join(".in-use");
-    std::fs::remove_file(&mark).unwrap();
-    std::fs::create_dir_all(root.0.join("mark")).unwrap();
-    crate::acceptance::link_folder(&mark, &root.0.join("mark"));
-    tidied(&campaign.mount());
-    assert!(data.exists(), "a link in the mark's place");
-    #[cfg(windows)]
-    std::fs::remove_dir(&mark).unwrap();
-    #[cfg(not(windows))]
-    std::fs::remove_file(&mark).unwrap();
-    put(mark, MARK);
     tidied(&campaign.mount());
     assert!(!outdated.exists(), "without a link it goes");
 }
@@ -1023,7 +1015,7 @@ fn after_a_game_update_the_map_loads_and_one_state_is_left_which_another_campaig
         }
         panic!("{what}: {:#?}\n{}", states(), session.log_tail());
     };
-    let has_models = |files: &BTreeMap<PathBuf, std::time::SystemTime>| files.keys().any(|file| file.parent().is_some_and(|folder| folder.ends_with("mesh")));
+    let has_models = |files: &BTreeMap<PathBuf, std::time::SystemTime>| files.keys().any(|file| file.extension() == Some(OsStr::new("bin")) && file.parent().is_some_and(|folder| folder.ends_with("mesh")));
     let stop = || session.ok(&["session", "stop", "--all"]);
     let (first, second) = (session.folder.join("first.battleplan"), session.folder.join("second.battleplan"));
     let game = world(&first);

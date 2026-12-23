@@ -1,26 +1,23 @@
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
-    io::{Read as _, Write as _},
+    io::{self, Read as _},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use crate::disk_cache::{CACHE_ROOT, Digest, HEADER_LEN, MAGIC, WITNESSED_MAGIC, run_on_writer};
+use crate::disk_cache::{CACHE_ROOT, Digest, HEADER_LEN, MAGIC, WITNESSED_MAGIC, run_on_writer, written_by};
 
 const STACKS: &str = "stacks";
+const LOCKS: &str = ".locks";
 const RECORDED: &str = "recorded";
 const INSTALLED: &str = "installed-";
-const NOT_INSTALLED: &str = "none";
-const IN_USE: &str = ".in-use";
-const USED_BY: &str = ".used-by-";
-const TRIES: usize = 3;
+const NONE: &str = "none";
 
 #[derive(Clone, Debug)]
 pub struct SavedIn {
-    stack: Option<PathBuf>,
     recorded: PathBuf,
     installed: PathBuf,
-    installation: Option<String>,
+    outdated: Vec<PathBuf>,
     in_use: Option<Arc<File>>,
 }
 
@@ -33,20 +30,24 @@ impl SavedIn {
     pub(crate) fn of(cache_dir: &Path, recorded: Option<[u8; 32]>, files: Option<&InstalledFiles>) -> Option<Self> {
         let root = cache_dir.join(CACHE_ROOT);
         let Some(recorded) = recorded else {
-            return Some(Self { stack: None, recorded: root.clone(), installed: root, installation: None, in_use: None });
+            return Some(Self { recorded: root.clone(), installed: root, outdated: Vec::new(), in_use: None });
         };
         let stack = root.join(STACKS).join(tag(recorded));
-        let installed = stack.join(format!("{INSTALLED}{}", files.map_or_else(|| NOT_INSTALLED.to_owned(), |files| tag(files.digest))));
-        let installation = files.and_then(|files| files.game).map(tag);
-        let in_use = match hold(&installed) {
-            Hold::Locked(mark) => Some(Arc::new(mark)),
-            Hold::Without => None,
-            Hold::BeingRemoved => return None,
+        let game = files.and_then(|files| files.game).map(tag);
+        let name = files.map_or_else(|| NONE.to_owned(), |files| format!("{}-{}", tag(files.digest), game.as_deref().unwrap_or(NONE)));
+        let installed = stack.join(format!("{INSTALLED}{name}"));
+        let lock = lock_of(&installed).ok()?;
+        let in_use = match lock.try_lock_shared() {
+            Ok(()) => Some(Arc::new(lock)),
+            Err(TryLockError::Error(error)) if means_no_locks(&error) => None,
+            Err(_) => return None,
         };
-        if in_use.is_some() && let Some(installation) = &installation {
-            create_mark(&installed.join(format!("{USED_BY}{installation}")));
-        }
-        Some(Self { stack: Some(stack), recorded: root.join(STACKS).join(tag(recorded)).join(RECORDED), installed, installation, in_use })
+        let is_older = |state: &Path| {
+            let files = game.as_ref().and_then(|game| named(state).strip_prefix(INSTALLED)?.strip_suffix(game.as_str())?.strip_suffix('-'));
+            *state != *installed && files.is_some_and(is_tag)
+        };
+        let outdated = folders(&stack).filter(|state| is_older(state)).collect();
+        Some(Self { recorded: stack.join(RECORDED), installed, outdated, in_use })
     }
 
     pub fn entry(&self, namespace: &str, name: &str) -> PathBuf {
@@ -67,128 +68,58 @@ impl SavedIn {
     }
 
     pub fn tidy_after_load(self) {
-        let Self { stack: Some(stack), installed, installation: Some(installation), .. } = self else { return };
-        if crate::stop::requested() {
-            return;
-        }
-        run_on_writer(move || {
-            if !stack.ancestors().take(4).all(is_plain_folder) {
-                return;
-            }
-            for state in folders(&stack).filter(|state| *state != installed && named(state).strip_prefix(INSTALLED).is_some_and(is_tag)) {
-                leave(&state, &installation);
-            }
-        });
-    }
-}
-
-enum Hold {
-    Locked(File),
-    Without,
-    BeingRemoved,
-}
-
-fn hold(state: &Path) -> Hold {
-    let path = state.join(IN_USE);
-    for _ in 0..TRIES {
-        if fs::create_dir_all(state).is_err() {
-            return Hold::Without;
-        }
-        let Some(mark) = create_mark(&path).or_else(|| open_plain(&path)) else { return Hold::Without };
-        match mark.try_lock_shared() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Hold::BeingRemoved,
-            Err(TryLockError::Error(_)) => return Hold::Without,
-        }
-        match is_still_at(&mark, &path) {
-            Some(true) if is_mark(&mark) => return Hold::Locked(mark),
-            Some(false) => {}
-            _ => return Hold::Without,
+        let outdated = self.outdated;
+        if !outdated.is_empty() && !crate::stop::requested() {
+            run_on_writer(move || outdated.iter().for_each(|state| remove_unused(state)));
         }
     }
-    Hold::BeingRemoved
 }
 
-fn take(state: &Path) -> Option<File> {
-    let path = state.join(IN_USE);
-    let mark = open_plain(&path)?;
-    (is_mark(&mark) && mark.try_lock().is_ok() && is_still_at(&mark, &path) == Some(true)).then_some(mark)
+fn lock_of(state: &Path) -> io::Result<File> {
+    let stack = state.parent().expect("a state lies in its stack");
+    let locks = stack.with_file_name(LOCKS);
+    fs::create_dir_all(&locks)?;
+    let slot = blake3::hash(format!("{}/{}", named(stack), named(state)).as_bytes()).to_hex();
+    OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(&slot[..3]))
 }
 
-fn leave(state: &Path, installation: &str) {
-    let own = state.join(format!("{USED_BY}{installation}"));
-    if !open_plain(&own).is_some_and(|own| is_mark(&own)) {
+fn means_no_locks(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    let unsupported = {
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+        error.raw_os_error().is_some_and(|code| [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED].contains(&code.cast_unsigned()))
+    };
+    #[cfg(not(windows))]
+    let unsupported = error.kind() == io::ErrorKind::Unsupported;
+    unsupported
+}
+
+fn remove_unused(state: &Path) {
+    if !state.ancestors().take(5).all(is_plain_folder) {
         return;
     }
-    let Some(taken) = take(state) else { return };
-    if held(state).any(|path| path != own && named(&path).starts_with(USED_BY)) {
-        let _ = fs::remove_file(own);
+    let Ok(lock) = lock_of(state) else { return };
+    if lock.try_lock().is_err() {
         return;
     }
     for namespace in folders(state) {
         for file in files(&namespace).filter(|file| is_ours(file)) {
             let _ = fs::remove_file(file);
         }
-        if is_plain_folder(&namespace) {
-            let _ = fs::remove_dir(namespace);
-        }
+        remove_empty(&namespace);
     }
-    let _ = fs::remove_file(own);
-    let _ = fs::remove_file(state.join(IN_USE));
-    drop(taken);
-    if is_plain_folder(state) {
-        let _ = fs::remove_dir(state);
+    remove_empty(state);
+}
+
+fn remove_empty(folder: &Path) {
+    if is_plain_folder(folder) {
+        let _ = fs::remove_dir(folder);
     }
-}
-
-fn create_mark(path: &Path) -> Option<File> {
-    let mut mark = OpenOptions::new().create_new(true).read(true).write(true).open(path).ok()?;
-    mark.write_all(&MAGIC).ok()?;
-    Some(mark)
-}
-
-fn open_plain(path: &Path) -> Option<File> {
-    plain(path).filter(fs::Metadata::is_file)?;
-    OpenOptions::new().read(true).write(true).open(path).ok()
-}
-
-fn is_mark(mark: &File) -> bool {
-    use std::io::{Seek as _, SeekFrom};
-    let (mut mark, mut found) = (mark, Vec::new());
-    mark.seek(SeekFrom::Start(0)).is_ok() && mark.take(MAGIC.len() as u64 + 1).read_to_end(&mut found).is_ok() && found == MAGIC
-}
-
-#[cfg(windows)]
-fn is_still_at(mark: &File, path: &Path) -> Option<bool> {
-    use std::os::windows::{fs::OpenOptionsExt as _, io::AsRawHandle as _};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo, GetFileInformationByHandleEx};
-
-    let identity = |file: &File| {
-        let mut identity = FILE_ID_INFO::default();
-        // SAFETY: the handle is borrowed from an open file, and the call fills one live local structure of the size it is told.
-        let known = unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileIdInfo, (&raw mut identity).cast(), size_of::<FILE_ID_INFO>() as u32) };
-        (known != 0).then_some((identity.VolumeSerialNumber, identity.FileId.Identifier))
-    };
-    let held = identity(mark)?;
-    match OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path) {
-        Ok(found) => Some(identity(&found)? == held),
-        Err(_) => Some(false),
-    }
-}
-
-#[cfg(unix)]
-fn is_still_at(mark: &File, path: &Path) -> Option<bool> {
-    use std::os::unix::fs::MetadataExt as _;
-    let held = mark.metadata().ok()?;
-    Some(fs::symlink_metadata(path).is_ok_and(|found| (found.dev(), found.ino()) == (held.dev(), held.ino())))
 }
 
 fn is_ours(file: &Path) -> bool {
     let name = named(file);
-    let length = if let Some((program, count)) = name.strip_prefix(".tmp.").and_then(|numbers| numbers.split_once('.')) {
-        if !is_number(program) || !is_number(count) {
-            return false;
-        }
+    let length = if written_by(name).is_some() {
         MAGIC.len()
     } else if name.strip_suffix(".bin").is_some_and(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))) {
         HEADER_LEN
@@ -198,10 +129,6 @@ fn is_ours(file: &Path) -> bool {
     let mut head = Vec::with_capacity(HEADER_LEN);
     let read = File::open(file).and_then(|file| file.take(HEADER_LEN as u64).read_to_end(&mut head));
     read.is_ok() && head.len() >= length && [MAGIC, WITNESSED_MAGIC].iter().any(|magic| head.starts_with(magic))
-}
-
-fn is_number(text: &str) -> bool {
-    text.parse::<u64>().is_ok_and(|number| number.to_string() == text)
 }
 
 fn is_tag(text: &str) -> bool {
