@@ -32,7 +32,10 @@ priv fn print_all(what: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fail
         loop {
             let next = engine.trace.Replay.next() catch { halt => fail Failure { text: "$path: ${halt.text()}" } }
             let .Some(step) = next else { break }
+            let before = engine.trace.Replay.told()
             if what == "calls" { push_call(mut lines, step)? } else if what == "marks" { opinions.follow(mut lines, step)? } else { push_fuel(mut lines, step)? }
+            let after = engine.trace.Replay.told()
+            if after.exact > before.exact && after.carried == before.carried && what == "fuel" { std.sys.Stdio.eprintln("hour ${step.hour}: the collector read all of it at this hour") }
             if lines.len() > 0x10_0000 { flush(mut lines)? }
         }
         flush(mut lines)?
