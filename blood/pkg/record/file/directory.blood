@@ -1,0 +1,460 @@
+/// The root, the run list and the run directories: what the recording holds and where.
+namespace record.file
+
+pub struct NamedExtent {
+    pub name: str
+    pub extent: Extent
+}
+
+/// A pack of facts, and the version of its own layout.
+pub struct FactExtent {
+    pub name: str
+    pub format: u32
+    pub extent: Extent
+}
+
+/// A table worked out from the recorded ones, or one of the recorder's own.
+pub struct Form {
+    pub name: str
+    pub kind: u8
+    pub carry: u8
+    pub seed: u8
+    pub carry_table: bool
+    pub version: u32
+    /// Whether it can be worked out again from the recorded tables.
+    pub derived: bool
+}
+
+pub struct Root {
+    /// How often the recording was committed.
+    pub revision: u64
+    pub facts: Vec<FactExtent>
+    /// By form number.
+    pub forms: Vec<Form>
+    /// The list of runs that will not change any more.
+    pub finished: Option<Extent>
+    pub open: Vec<RunRef>
+    pub named: Vec<NamedExtent>
+}
+
+pub struct RunRef {
+    pub run: u32
+    pub first: i32
+    pub through: i32
+    pub directory: Option<Extent>
+    /// The newest directory page of a run that is still being written.
+    pub page: Option<Extent>
+}
+
+@derive(Copy, Eq)
+pub enum TableId {
+    Recorded(u16)
+    Form(u16)
+    Carry(u16)
+}
+
+@derive(Copy, Eq)
+pub enum Field {
+    Alive
+    Read
+    Value(u16)
+    Slot
+}
+
+@derive(Copy, Eq)
+pub enum ColumnKind { Number, Bytes }
+
+pub fn ColumnKind.from_tag(tag: u8) -> Option<ColumnKind> {
+    match tag {
+        0 => .Some(.Number)
+        1 => .Some(.Bytes)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum CaptureMode { Full, Map }
+
+pub fn CaptureMode.from_tag(tag: u8) -> Option<CaptureMode> {
+    match tag {
+        0 => .Some(.Full)
+        1 => .Some(.Map)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Standing {
+    Complete
+    Truncated { missing: u32 }
+    Unavailable { reason: u32 }
+    NotRecorded { reason: u32 }
+    Withheld { reason: u32 }
+}
+
+@derive(Copy)
+pub struct StandingRun {
+    pub from: i32
+    pub standing: Standing
+}
+
+pub struct ColumnDirectory {
+    pub field: Field
+    pub kind: ColumnKind
+    /// How often the writer expected it to change: 0 hourly, 1 daily, 2 rarely.
+    pub class: u8
+    pub coding: Coding
+    /// One page of epochs for each finished year of the run.
+    pub years: Vec<Option<Extent>>
+    /// The epochs that are in no year page yet.
+    pub recent: EpochList
+}
+
+@derive(Copy)
+pub struct KeyBlock {
+    pub first: u32
+    pub count: u32
+    pub section: SectionRef
+}
+
+@derive(Copy)
+pub struct LogBlock {
+    pub first_row: u64
+    pub rows: u32
+    pub section: SectionRef
+}
+
+/// Later changes of log rows.
+@derive(Copy)
+pub struct AmendmentBlock {
+    pub count: u32
+    pub extent: Extent
+}
+
+@derive(Copy, Eq)
+pub enum Shape { State, Log }
+
+/// When the recorder read a table.
+@derive(Copy, Eq)
+pub enum Refresh {
+    Hourly
+    Daily { slot: u32 }
+    Sliced
+    Static
+}
+
+pub struct TableDirectory {
+    pub table: TableId
+    pub shape: Shape
+    /// Whether the rows are numbered by where they lie on the map and not by birth.
+    pub spatial: bool
+    pub refresh: Refresh
+    /// Whether the recorder may leave rows out when there are too many.
+    pub truncatable: bool
+    pub capture: CaptureMode
+    /// The value column that holds the owner of a row.
+    pub owner: Option<u16>
+    pub keys: u32
+    pub key_blocks: Vec<KeyBlock>
+    pub standings: Vec<StandingRun>
+    pub columns: Vec<ColumnDirectory>
+    pub log_blocks: Vec<LogBlock>
+    pub amendments: Vec<AmendmentBlock>
+}
+
+/// A run this one may continue, and how sure that is: 0 by the counters, 1 the only one, 2 the same
+/// process, 3 nothing was recorded about it, 4 not confirmed.
+@derive(Copy)
+pub struct Parent {
+    pub run: u32
+    pub hour: i32
+    pub evidence: u8
+}
+
+/// How a run started.
+pub struct RunStart {
+    pub first: i32
+    /// 0 a new game, 1 a load, 2 a branch, 3 a gap, 4 a jump of the world, 5 a continuation, 6 after a crash.
+    pub reason: u8
+    pub join: Option<Parent>
+    /// Whether the run it joins handed over its totals.
+    pub carried: bool
+    pub candidates: Vec<Parent>
+    pub branch: Option<u64>
+    pub loaded: Option<i32>
+}
+
+pub fn RunStart.nowhere() -> RunStart { RunStart { first: 0, reason: 0, join: .None, carried: false, candidates: [], branch: .None, loaded: .None } }
+
+pub struct RunDirectory {
+    pub run: u32
+    pub start: RunStart
+    pub first: i32
+    pub through: i32
+    pub finished: bool
+    pub lexicon: Vec<Extent>
+    pub tables: Vec<TableDirectory>
+}
+
+/// The directory of a run before anything of it is written.
+pub fn RunDirectory.starting(run: u32, move start: RunStart) -> RunDirectory {
+    RunDirectory { run, first: start.first, through: start.first, start: move start, finished: false, lexicon: [], tables: [] }
+}
+
+pub fn Root.decode(raw: [u8]) -> Root fails { Refused } {
+    let c = open_section(.Root, raw)?
+    let revision = c.varint()?
+    let facts: Vec<FactExtent> = []
+    for _ in 0..c.count()? {
+        let name = read_name(mut c, "names a fact pack in text that is not UTF-8")?
+        let format = c.count32()?
+        facts.push(FactExtent { name, format, extent: Extent.read(mut c)? })
+    }
+    let forms: Vec<Form> = []
+    for _ in 0..c.count()? { forms.push(read_form(mut c)?) }
+    let finished = Extent.read_optional(mut c)?
+    let open = read_run_refs(mut c)?
+    let named: Vec<NamedExtent> = []
+    for _ in 0..c.count()? {
+        let name = read_name(mut c, "names a section in text that is not UTF-8")?
+        named.push(NamedExtent { name, extent: Extent.read(mut c)? })
+    }
+    skip_extensions(mut c)?
+    c.finish("the root")?
+    Root { revision, facts, forms, finished, open, named }
+}
+
+priv fn read_name(mut c: Cursor, detail: str) -> str fails { Refused } {
+    std.text.from_utf8_slice(c.blob()?) catch {
+        std.Malformed { .. } => fail damaged("the root", detail)
+        _ => ?
+    }
+}
+
+priv fn read_form(mut c: Cursor) -> Form fails { Refused } {
+    let what = "a form's declaration"
+    let name = std.text.from_utf8_slice(c.blob()?) catch {
+        std.Malformed { .. } => fail damaged(what, "has a name that is not UTF-8")
+        _ => ?
+    }
+    let kind = c.u8()?
+    if kind > 3 { fail damaged(what, "names an unknown form") }
+    let carry = c.u8()?
+    if carry > 5 { fail damaged(what, "names an unknown carry law") }
+    let seed = c.u8()?
+    if seed > 1 { fail damaged(what, "names an unknown seed") }
+    let carry_table = c.flag()?
+    let version = c.count32()?
+    let derived = c.flag()?
+    skip_extensions(mut c)?
+    Form { name, kind, carry, seed, carry_table, version, derived }
+}
+
+priv fn skip_extensions(mut c: Cursor) fails { Refused } {
+    for _ in 0..c.count()? {
+        let _tag = c.u8()?
+        let _body = c.blob()?
+    }
+}
+
+priv fn read_run_refs(mut c: Cursor) -> Vec<RunRef> fails { Refused } {
+    let runs: Vec<RunRef> = []
+    for _ in 0..c.count()? {
+        let run = c.count32()?
+        let first = c.hour()?
+        let through = c.hour()?
+        let directory = Extent.read_optional(mut c)?
+        runs.push(RunRef { run, first, through, directory, page: Extent.read_optional(mut c)? })
+    }
+    runs
+}
+
+pub fn decode_run_list(raw: [u8]) -> Vec<RunRef> fails { Refused } {
+    let c = open_section(.RunList, raw)?
+    let runs = read_run_refs(mut c)?
+    c.finish("a run list")?
+    runs
+}
+
+pub fn RunDirectory.decode(raw: [u8], coding: Coding) -> RunDirectory fails { Refused } {
+    let c = open_section(.RunDirectory, raw)?
+    let run = c.count32()?
+    let directory = RunDirectory.starting(run, read_run_start(mut c)?)
+    directory.through = c.hour()?
+    directory.finished = c.flag()?
+    for _ in 0..c.count()? { directory.lexicon.push(Extent.read(mut c)?) }
+    let tables = c.count()?
+    directory.tables.reserve(c.room_for(tables))
+    for _ in 0..tables { directory.tables.push(read_table(mut c, coding)?) }
+    skip_extensions(mut c)?
+    c.finish("a run directory")?
+    directory
+}
+
+pub fn RunDirectory.holds(directory: RunDirectory, hour: i32) -> bool { directory.first <= hour && hour <= directory.through }
+
+pub fn RunDirectory.table(directory: RunDirectory, table: TableId) -> Option<view TableDirectory> {
+    let .Some(at) = directory.tables.find_index({ held => held.table == table }) else { return .None }
+    directory.tables.get_view(at)
+}
+
+priv fn read_run_start(mut c: Cursor) -> RunStart fails { Refused } {
+    let start = RunStart.nowhere()
+    start.first = c.hour()?
+    start.reason = c.u8()?
+    if start.reason > 6 { fail damaged("a run's start", "names an unknown reason") }
+    if c.flag()? {
+        start.join = .Some(read_parent(mut c)?)
+        start.carried = c.flag()?
+    }
+    for _ in 0..c.count()? { start.candidates.push(read_parent(mut c)?) }
+    if c.flag()? { start.branch = .Some(c.varint()?) }
+    if c.flag()? { start.loaded = .Some(c.hour()?) }
+    start
+}
+
+priv fn read_parent(mut c: Cursor) -> Parent fails { Refused } {
+    let run = c.count32()?
+    let hour = c.hour()?
+    let evidence = c.u8()?
+    if evidence > 4 { fail damaged("a run's start", "names unknown evidence") }
+    Parent { run, hour, evidence }
+}
+
+priv fn read_table(mut c: Cursor, coding: Coding) -> TableDirectory fails { Refused } {
+    let table = read_declaration(mut c, coding)?
+    table.keys = c.count32()?
+    read_key_blocks(mut c, coding, mut table.key_blocks)?
+    table.standings = read_standings(mut c)?
+    for column in mut table.columns {
+        let years = c.count()?
+        column.years.reserve(c.room_for(years))
+        for _ in 0..years { column.years.push(Extent.read_optional(mut c)?) }
+        column.recent = EpochList.read(mut c, column.coding)?
+    }
+    read_log(mut c, coding, mut table)?
+    table
+}
+
+priv fn read_key_blocks(mut c: Cursor, coding: Coding, mut blocks: Vec<KeyBlock>) fails { Refused } {
+    for _ in 0..c.count()? {
+        let first = c.count32()?
+        let count = c.count32()?
+        blocks.push(KeyBlock { first, count, section: SectionRef.read(mut c, coding, "a key block", "pack")? })
+    }
+}
+
+/// Reads where a log table's rows and their later changes are.
+priv fn read_log(mut c: Cursor, coding: Coding, mut table: TableDirectory) fails { Refused } {
+    for _ in 0..c.count()? {
+        let first_row = c.varint()?
+        let rows = c.count32()?
+        let _first = c.hour()?
+        let _last = c.hour()?
+        table.log_blocks.push(LogBlock { first_row, rows, section: SectionRef.read(mut c, coding, "a log block", "pack")? })
+    }
+    for _ in 0..c.count()? {
+        let _first = c.hour()?
+        let _last = c.hour()?
+        let _low = c.varint()?
+        let _high = c.varint()?
+        let count = c.count32()?
+        table.amendments.push(AmendmentBlock { count, extent: Extent.read(mut c)? })
+    }
+}
+
+/// Reads a table's declaration into a directory that holds nothing yet.
+priv fn read_declaration(mut c: Cursor, coding: Coding) -> TableDirectory fails { Refused } {
+    let space = c.u8()?
+    let id = c.varint()?
+    if id > std.u16.MAX.to_u64() { fail undeclared("names a table out of range") }
+    let table: TableId = match space {
+        0 => .Recorded(id.to_u16())
+        1 => .Form(id.to_u16())
+        2 => .Carry(id.to_u16())
+        _ => fail undeclared("names an unknown kind of table")
+    }
+    let shape = c.u8()?
+    if shape > 1 { fail undeclared("names an unknown shape") }
+    let order = c.u8()?
+    if order > 1 { fail undeclared("names an unknown key order") }
+    let refresh: Refresh = match c.u8()? {
+        0 => .Hourly
+        1 => .Daily { slot: c.count32()? }
+        2 => .Sliced
+        3 => .Static
+        _ => fail undeclared("names an unknown refresh")
+    }
+    let truncatable = c.flag()?
+    let .Some(capture) = CaptureMode.from_tag(c.u8()?) else { fail undeclared("names an unknown capture mode") }
+    let owner: Option<u16> = .None
+    if c.flag()? {
+        let field = c.varint()?
+        if field > std.u16.MAX.to_u64() { fail undeclared("names an owner field out of range") }
+        owner = .Some(field.to_u16())
+    }
+    let count = c.count()?
+    let columns: Vec<ColumnDirectory> = Vec.with_capacity(c.room_for(count))
+    for _ in 0..count { columns.push(read_column(mut c, table, coding)?) }
+    skip_extensions(mut c)?
+    let shape: Shape = if shape == 0 { .State } else { .Log }
+    TableDirectory { table, shape, spatial: order == 1, refresh, truncatable, capture, owner, keys: 0, key_blocks: [], standings: [], columns, log_blocks: [], amendments: [] }
+}
+
+@cold
+priv fn undeclared(detail: str) -> Refused { damaged("a table's declaration", detail) }
+
+priv fn read_column(mut c: Cursor, table: TableId, coding: Coding) -> ColumnDirectory fails { Refused } {
+    let field: Field = match c.u8()? {
+        0 => .Alive
+        1 => .Read
+        2 => {
+            let index = c.varint()?
+            if index > std.u16.MAX.to_u64() { fail undeclared("names a field out of range") }
+            .Value(index.to_u16())
+        }
+        3 => .Slot
+        _ => fail undeclared("names an unknown field")
+    }
+    let .Some(kind) = ColumnKind.from_tag(c.u8()?) else { fail undeclared("names an unknown column kind") }
+    let class = c.u8()?
+    if class > 2 { fail undeclared("names an unknown column class") }
+    ColumnDirectory { field, kind, class, coding: coding.in_column(table, field), years: [], recent: EpochList.new() }
+}
+
+priv fn read_standings(mut c: Cursor) -> Vec<StandingRun> fails { Refused } {
+    let runs: Vec<StandingRun> = []
+    let hour: i64 = 0
+    for _ in 0..c.count()? {
+        hour = hour.wrapping_add(c.zigzag()?)
+        let from = hour_of(hour, "a table standing", "names an hour out of range")?
+        runs.push(StandingRun { from, standing: Standing.read(mut c)? })
+    }
+    runs
+}
+
+pub fn Standing.read(mut c: Cursor) -> Standing fails { Refused } {
+    match c.u8()? {
+        0 => .Complete
+        1 => .Truncated { missing: c.count32()? }
+        2 => .Unavailable { reason: c.count32()? }
+        3 => .NotRecorded { reason: c.count32()? }
+        4 => .Withheld { reason: c.count32()? }
+        _ => fail damaged("a table standing", "names an unknown standing")
+    }
+}
+
+/// How the table stands at `hour`: the last standing that started by then.
+pub fn TableDirectory.standing_at(table: TableDirectory, hour: i32) -> Standing {
+    let held: Standing = .Complete
+    for run in table.standings {
+        if run.from > hour { break }
+        held = run.standing
+    }
+    held
+}
+
+pub fn TableDirectory.column(table: TableDirectory, field: Field) -> Option<view ColumnDirectory> {
+    let .Some(at) = table.columns.find_index({ column => column.field == field }) else { return .None }
+    table.columns.get_view(at)
+}

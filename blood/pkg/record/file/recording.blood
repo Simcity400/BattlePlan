@@ -1,0 +1,75 @@
+/// An opened recording: all of its runs, words and records are known to be readable.
+namespace record.file
+
+/// One continuous stretch of recorded hours.
+pub struct Run {
+    pub directory: RunDirectory
+    /// The reasons that standings and missing cells name, by number.
+    pub words: Vec<str>
+}
+
+pub linear struct Recording {
+    pub container: Container
+    /// By run number.
+    pub runs: Vec<Run>
+    pub records: Records
+}
+
+/// Why a recording did not open.
+pub enum NotOpened {
+    /// The file or one of the recorder's own entries cannot be read.
+    File(Refused)
+    /// The file opens, but a run or a fact pack in it cannot be read.
+    Contents(Refused)
+}
+
+/// The words the app shows for it.
+pub fn NotOpened.text(refused: NotOpened) -> str {
+    match refused {
+        .File(why) => why.text()
+        .Contents(why) => why.named_text()
+    }
+}
+
+/// Opens the newest whole revision of the recording at `path`. Damage in any run refuses all of it: whoever
+/// asks about a damaged recording learns that it is damaged. Later revisions that are damaged refuse nothing, as in the
+/// Rust app: `container.damaged_roots` counts them, and whoever shows the recording has to say so.
+pub fn Recording.open(path: str, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
+    let container = Container.open(path, .Today) catch { refused => fail .File(refused) }
+    errdefer container.close()
+    container.check_resume(mut unpacker) catch { refused => fail .File(refused) }
+    let runs = container.every_run() catch { refused => fail .Contents(refused) }
+    container.check_facts() catch { refused => fail .Contents(refused) }
+    let records = container.records(mut unpacker) catch { refused => fail .File(refused) }
+    Recording { container: move container, runs, records }
+}
+
+pub fn Recording.close(move recording: Recording) needs { std.sys.Fs } {
+    let Recording { container, .. } = move recording
+    container.close()
+}
+
+/// Reads the runs side by side. When several are damaged, the first by number is the one that is told.
+priv fn Container.every_run(container: Container) -> Vec<Run> needs { Reading, std.tasks.Tasks } fails { Refused } {
+    let read = std.tasks.par_map(container.runs) { listed => try container.read_run(listed) }
+    let runs: Vec<Run> = Vec.with_capacity(read.len())
+    for result in move read { runs.push((move result)?) }
+    runs
+}
+
+pub fn Container.read_run(container: Container, listed: RunRef) -> Run needs { Reading } fails { Refused } {
+    let unpacker = Unpacker.open()
+    defer unpacker.close()
+    let directory = container.run_directory(listed, mut unpacker)?
+    let words = container.lexicon(directory, mut unpacker)?
+    Run { directory, words }
+}
+
+/// The run that holds `hour` of `branch`.
+pub fn Recording.run_holding(recording: Recording, branch: u64, hour: i32) -> Option<view Run> {
+    if !recording.records.branches.any({ start => start.branch == branch }) { return .None }
+    let .Some(at) = recording.runs.find_index({ run => run.directory.holds(hour) && recording.records.branch_of(run.directory.run) == .Some(branch) }) else {
+        return .None
+    }
+    recording.runs.get_view(at)
+}

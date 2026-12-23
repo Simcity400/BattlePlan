@@ -1,0 +1,106 @@
+/// Directory pages: what a run that is still being written added to its directory.
+namespace record.file
+
+/// The directory of one run, brought up to date with its pages.
+pub fn Container.run_directory(container: Container, run: RunRef, mut unpacker: Unpacker) -> RunDirectory needs { Reading } fails { Refused } {
+    let .Some(extent) = run.directory else { fail damaged("the root", "names run ${run.run} without its directory") }
+    let directory = RunDirectory.decode(container.section(extent, mut unpacker)?, container.coding())?
+    let pages: Vec<Vec<u8>> = []
+    let next = run.page
+    while next is .Some(extent) {
+        let raw = container.section(extent, mut unpacker)?
+        next = previous_page(raw)?
+        pages.push(move raw)
+    }
+    while pages.try_pop() is .Some(page) { directory.apply(page, container.coding())? }
+    if directory.run != run.run { fail damaged("a run directory", "names run ${directory.run} where run ${run.run} was asked") }
+    directory
+}
+
+/// The page written before this one.
+pub fn previous_page(raw: [u8]) -> Option<Extent> fails { Refused } {
+    let c = open_section(.DirectoryPage, raw)?
+    Extent.read_optional(mut c)?
+}
+
+fn RunDirectory.apply(mut directory: RunDirectory, raw: [u8], coding: Coding) fails { Refused } {
+    let c = open_section(.DirectoryPage, raw)?
+    let _previous = Extent.read_optional(mut c)?
+    directory.through = std.num.max(directory.through, c.hour()?)
+    if c.flag()? { directory.finished = true }
+    if Extent.read_optional(mut c)? is .Some(lexicon) { directory.lexicon.push(lexicon) }
+    for _ in 0..c.count()? { directory.apply_table(mut c, coding)? }
+    c.finish("a directory page")?
+    for table in mut directory.tables {
+        for column in mut table.columns { column.recent.stretch(directory.through) }
+    }
+}
+
+priv fn RunDirectory.apply_table(mut directory: RunDirectory, mut c: Cursor, coding: Coding) fails { Refused } {
+    let at = c.count()?
+    if c.flag()? {
+        let declared = read_declaration(mut c, coding)?
+        if at == directory.tables.len() { directory.tables.push(move declared) }
+    } else if at == directory.tables.len() {
+        fail damaged(PAGE, "adds a table without its declaration")
+    }
+    if at >= directory.tables.len() { fail damaged(PAGE, "names a table it never declared") }
+    let run_first = directory.first
+    apply_to_table(mut c, coding, run_first, mut directory.tables[at])?
+}
+
+const PAGE: str = "a directory page"
+
+priv fn apply_to_table(mut c: Cursor, coding: Coding, run_first: i32, mut table: TableDirectory) fails { Refused } {
+    table.keys = std.num.max(table.keys, c.count32()?)
+    read_key_blocks(mut c, coding, mut table.key_blocks)?
+    for run in read_standings(mut c)? { table.add_standing(run) }
+    for _ in 0..c.count()? {
+        let at = table.column_at(c.count()?)?
+        table.columns[at].recent.read_entry(mut c, table.columns[at].coding)?
+    }
+    for _ in 0..c.count()? {
+        let at = table.column_at(c.count()?)?
+        continue_epoch(mut c, coding, mut table.columns[at].recent)?
+    }
+    for _ in 0..c.count()? {
+        let at = table.column_at(c.count()?)?
+        let year = c.count32()?
+        if year > year_of(run_first, std.i32.MAX) { fail damaged(PAGE, "names a year out of range") }
+        table.columns[at].add_year(run_first, year, Extent.read(mut c)?)
+    }
+    read_log(mut c, coding, mut table)?
+}
+
+priv fn TableDirectory.column_at(table: TableDirectory, column: u64) -> u64 fails { Refused } {
+    if column >= table.columns.len() { fail damaged(PAGE, "names a column out of range") }
+    column
+}
+
+priv fn continue_epoch(mut c: Cursor, coding: Coding, mut recent: EpochList) fails { Refused } {
+    let first = c.hour()?
+    let through = c.hour()?
+    let closed = c.flag()?
+    let part: Option<EpochPart> = if c.flag()? { .Some(EpochPart.read(mut c, coding, first)?) } else { .None }
+    recent.continue_open(first, part, through, closed)?
+}
+
+priv fn ColumnDirectory.add_year(mut column: ColumnDirectory, run_first: i32, year: u32, page: Extent) {
+    while column.years.len() <= year.to_u64() { column.years.push(.None) }
+    column.years[year.to_u64()] = .Some(page)
+    column.recent.drop_year(run_first, year)
+}
+
+/// Adds a standing, merging it with the one before when nothing changed.
+priv fn TableDirectory.add_standing(mut table: TableDirectory, run: StandingRun) {
+    let count = table.standings.len()
+    if count > 0 {
+        let last = table.standings[count - 1]
+        if last.standing == run.standing { return }
+        if last.from == run.from {
+            table.standings.truncate(count - 1)
+            if count > 1 && table.standings[count - 2].standing == run.standing { return }
+        }
+    }
+    table.standings.push(run)
+}
