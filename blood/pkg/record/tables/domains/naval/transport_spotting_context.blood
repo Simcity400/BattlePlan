@@ -1,0 +1,8 @@
+/// Where a transport is looked for.
+namespace record.tables.domains.naval
+
+@derive(Eq, record.rows.Value)
+pub struct TransportRadarCounts {
+    pub signed_count: i32
+    pub counts: Option<Vec<i32>>
+}
