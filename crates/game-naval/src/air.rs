@@ -77,6 +77,12 @@ fn flights(wings: &[Wing]) -> Vec<Flight> {
     flights
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Squadron {
+    pub planes: i32,
+    pub grounded: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Air<'a> {
     rules: &'a Rules,
@@ -99,10 +105,6 @@ impl<'a> Air<'a> {
         let planes = [0, 1].map(|side: usize| wings.sides[side].iter().map(|wing| wing.planes).collect());
         let flights = [0, 1].map(|side: usize| flights(&wings.sides[side]));
         Self { rules, wings, phase, attacker, hours: 0, darkness: 0, traffic_change: 0, strike_change: 0, planes, flights, joined: [0; 2], searched: [0; 2], lost: [0; 2] }
-    }
-
-    pub fn planes(&self, side: usize) -> impl Iterator<Item = i32> + '_ {
-        self.planes[side].iter().copied()
     }
 
     fn embarked(&self, side: usize, ship: usize) -> i64 {
@@ -441,6 +443,32 @@ impl Battle<'_> {
         self.air.flights[side][at].joined
     }
 
+    pub(crate) fn squadrons(&self, side: usize) -> Vec<Squadron> {
+        let mut squadrons: Vec<_> = self.air.planes[side].iter().map(|&planes| Squadron { planes, grounded: false }).collect();
+        for (at, flight) in self.air.flights[side].iter().enumerate() {
+            let grounded = flight.carrier.is_some_and(|ship| self.air.sortie(side, at, &self.members[side][ship]) < SCALE / 2);
+            for &wing in &flight.wings {
+                squadrons[wing].grounded = grounded;
+            }
+        }
+        squadrons
+    }
+
+    pub(crate) fn room(&self, side: usize) -> i64 {
+        let rules = self.rules();
+        let foe = 1 - side;
+        let aloft: i32 = (0..self.air.flights[side].len())
+            .filter(|&at| self.air.flights[side][at].carrier.is_some_and(|ship| self.members[side][ship].phase.fighting()))
+            .map(|at| self.air.flying(side, at))
+            .sum();
+        let silhouette = i32::try_from(self.silhouette(foe)).unwrap_or(i32::MAX).max(rules.uncrowded_planes);
+        if silhouette < aloft {
+            ratio(SCALE, i64::from(aloft - silhouette) * rules.crowded_sky_penalty + SCALE)
+        } else {
+            SCALE
+        }
+    }
+
     pub(crate) fn strikes(&mut self, side: usize) -> bool {
         let rules = self.rules();
         let period = (rules.air_delay * 2).max(1);
@@ -448,16 +476,7 @@ impl Battle<'_> {
             return false;
         }
         let foe = 1 - side;
-        let aloft: i32 = (0..self.air.flights[side].len())
-            .filter(|&at| self.air.flights[side][at].carrier.is_some_and(|ship| self.members[side][ship].phase.fighting()))
-            .map(|at| self.air.flying(side, at))
-            .sum();
-        let silhouette = i32::try_from(self.silhouette(foe)).unwrap_or(i32::MAX).max(rules.uncrowded_planes);
-        let room = if silhouette < aloft {
-            ratio(SCALE, i64::from(aloft - silhouette) * rules.crowded_sky_penalty + SCALE)
-        } else {
-            SCALE
-        };
+        let room = self.room(side);
         let strength: i64 = self.members[foe]
             .iter()
             .zip(&self.plan().sides[foe].ships)

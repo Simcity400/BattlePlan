@@ -1,4 +1,4 @@
-use crate::air::{Air, Wings};
+use crate::air::{Air, Squadron, Wings};
 use crate::battle::{Battle, Cause, Firepower, Phase, Standing};
 use crate::dice::Dice;
 use crate::encounter::{Contact, Hunt};
@@ -51,7 +51,8 @@ pub struct Frame {
     pub balance: i64,
     pub standing: [Standing; 2],
     pub ships: [Vec<Sight>; 2],
-    pub planes: [Vec<i32>; 2],
+    pub squadrons: [Vec<Squadron>; 2],
+    pub crowded: [bool; 2],
     pub firepower: [Firepower; 2],
 }
 
@@ -74,7 +75,8 @@ fn frame(battle: &Battle<'_>) -> Frame {
                 })
                 .collect()
         }),
-        planes: [0, 1].map(|side: usize| battle.air.planes(side).collect()),
+        squadrons: [0, 1].map(|side: usize| battle.squadrons(side)),
+        crowded: [0, 1].map(|side: usize| battle.room(side) < SCALE),
         firepower: [0, 1].map(|side: usize| battle.firepower(side)),
     }
 }

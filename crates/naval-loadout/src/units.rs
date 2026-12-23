@@ -1,4 +1,4 @@
-use content_reader_key_names::unit_leader::sub_unit_files;
+use content_reader_key_names::unit_leader::{SubUnit, SubUnits, sub_unit_files, sub_units};
 use content_reader_layers::ResolvedLayers;
 use content_reader_parser::parser::{self, Item};
 use content_reader_script::equipment_stats::{stat_metadata, unit_bonus_stat_index};
@@ -14,6 +14,7 @@ pub type StatList = BTreeMap<usize, i64>;
 pub struct UnitType {
     pub key: String,
     pub sprite: String,
+    pub rank: [i32; 2],
     pub role: Role,
     pub categories: BTreeSet<String>,
     pub needs: Vec<String>,
@@ -108,7 +109,15 @@ fn needed_modules(items: &[Item], into: &mut BTreeSet<String>) {
     }
 }
 
-fn unit(item: &Item, key: String) -> io::Result<Option<UnitType>> {
+fn rank(listed: &SubUnits, key: &str) -> [i32; 2] {
+    let at = match listed.get(key) {
+        SubUnit::Index(at) => i32::try_from(at).unwrap_or(i32::MAX),
+        SubUnit::Unknown | SubUnit::Uncertain(_) => -1,
+    };
+    [listed.category(key.as_bytes()).unwrap_or_default() as i32, at]
+}
+
+fn unit(item: &Item, key: String, listed: &SubUnits) -> io::Result<Option<UnitType>> {
     let fields = block(item);
     let mut categories = BTreeSet::new();
     let (mut needs, mut modules, mut parts) = (Vec::new(), BTreeSet::new(), Vec::new());
@@ -132,6 +141,7 @@ fn unit(item: &Item, key: String) -> io::Result<Option<UnitType>> {
     }
     Ok(role(&categories).map(|role| UnitType {
         sprite,
+        rank: rank(listed, &key),
         role,
         categories,
         needs,
@@ -190,13 +200,14 @@ pub struct Units {
 pub fn read(layers: &ResolvedLayers) -> io::Result<Units> {
     stat_metadata().map_err(io::Error::other)?;
     let mut units = Units::default();
+    let listed = sub_units(layers)?;
     for path in sub_unit_files(layers)? {
         let document = parser::parse(&path.read(layers)?).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
         for root in &document.items {
             for item in block(root) {
                 let Some(key) = word(item) else { continue };
                 if root.keyword_is("sub_units") {
-                    if let Some(unit) = unit(item, key.clone())? {
+                    if let Some(unit) = unit(item, key.clone(), &listed)? {
                         units.types.insert(key, unit);
                     }
                 } else if root.keyword_is("critical_parts") {

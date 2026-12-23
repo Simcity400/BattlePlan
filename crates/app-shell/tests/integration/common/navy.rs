@@ -373,6 +373,8 @@ const PRODUCTION: &[(&str, &str)] =
 
 const DOCTRINES: &[(&str, &str)] = &[("DEFAULT_REWARD_MASTERY", "110")];
 
+const GRAPHICS: &[(&str, &str)] = &[("PRIDE_OF_THE_FLEET_MODULATE", "{ 0.5, 0.25, 1.0, 1.0 }")];
+
 const HULLS: &str = "equipments = {
 	zz_battle_hull = {
 		is_archetype = yes
@@ -771,6 +773,7 @@ const NAMES: &[(&str, &str)] = &[
     (OWN, OWN_NAME),
     (RIVAL, RIVAL_NAME),
     ("ZZ_REGION_SEA", "Quarter Sea"),
+    ("rain_heavy_icon", "GFX_navalcombat_ship_icon_zz_submarine:2"),
     ("zz_battle_hull_1", "Slab Hull"),
     ("zz_cruise_hull_1", "Rover Hull"),
     ("zz_picket_hull_1", "Picket Hull"),
@@ -820,13 +823,15 @@ fn window() -> String {
     let icon = |name: &str, sprite: &str| format!("iconType = {{ name = \"{name}\" {} spriteType = \"{sprite}\" }}", at(0, 0));
     let entry = [icon("icon", "GFX_navalcombat_ship_icon_zz_battleship"), label("desc_left"), label("desc_right")].concat();
     format!(
-        "guiTypes = {{\ncontainerWindowType = {{ name = \"navalcombatview\" {} size = {{ width = 640 height = 480 }} background = {{ name = \"Background\" spriteType = \"GFX_zz_counter\" }}\n{}containerWindowType = {{ name = \"battle_window\" {} size = {{ width = 640 height = 270 }}\n{} }}\n{} }}\ncontainerWindowType = {{ name = \"navalcombat_ship_entry\" {} size = {{ width = 1 height = 3 }} {entry} }}\n}}\n",
+        "guiTypes = {{\ncontainerWindowType = {{ name = \"navalcombatview\" {} size = {{ width = 640 height = 480 }} background = {{ name = \"Background\" spriteType = \"GFX_zz_counter\" }}\n{}containerWindowType = {{ name = \"battle_window\" {} size = {{ width = 640 height = 270 }}\n{} }}\n{} }}\ncontainerWindowType = {{ name = \"navalcombat_ship_entry\" {} size = {{ width = 1 height = 3 }} {entry} }}\ncontainerWindowType = {{ name = \"naval_region_modifier_entry\" {} size = {{ width = 20 height = 20 }} {} }}\n}}\n",
         at(0, 0),
-        holder("header_container", 0, &label("naval_battle_title")),
+        holder("header_container", 0, &[label("naval_battle_title"), icon("carrier_penalty_attacker", "GFX_navalcombat_ship_icon_zz_battleship"), icon("carrier_penalty_defender", "GFX_navalcombat_ship_icon_zz_battleship"), grid("modifier_grid", 540)].concat()),
         at(0, 90),
         battle.concat(),
         holder("bottom_wnd", 380, &sides(&|x| grid("grid", x))),
         at(0, 0),
+        at(0, 0),
+        icon("icon", "GFX_navalcombat_ship_icon_zz_submarine"),
     )
 }
 
@@ -838,7 +843,7 @@ pub fn gun_mod() -> synthetic_game::Mod {
 
 fn defines() -> String {
     let mut text = String::new();
-    for (section, held) in [("NNavy", NAVY), ("NAir", AIR), ("NMilitary", MILITARY), ("NIntel", INTEL), ("NProduction", PRODUCTION), ("NDoctrines", DOCTRINES)] {
+    for (section, held) in [("NNavy", NAVY), ("NAir", AIR), ("NMilitary", MILITARY), ("NIntel", INTEL), ("NProduction", PRODUCTION), ("NDoctrines", DOCTRINES), ("NGraphics", GRAPHICS)] {
         writeln!(text, "NDefines.{section} = NDefines.{section} or {{}}").expect("writing to a String cannot fail");
         for (key, value) in held {
             writeln!(text, "NDefines.{section}.{key} = {value}").expect("writing to a String cannot fail");

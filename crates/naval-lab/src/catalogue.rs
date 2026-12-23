@@ -494,6 +494,13 @@ impl Shelves<'_> {
         aces
     }
 
+    fn unseen_traits(raw: &[Item]) -> BTreeSet<String> {
+        let is = |item: &Item, name: &str, wanted: &str| field(block(item), name).and_then(word).is_some_and(|held| held.eq_ignore_ascii_case(wanted));
+        let traits = raw.iter().filter(|root| root.keyword_is("leader_traits")).flat_map(block);
+        let unseen = traits.filter(|item| is(item, "trait_type", "personality_trait") || is(item, "show_in_combat", "no"));
+        unseen.filter_map(|item| Some(lower(&item.keyword()?.folded()))).collect()
+    }
+
     fn traits(&self, raw: &[Item], terrains: &[Named]) -> Vec<Named> {
         let kinds: BTreeMap<String, Vec<String>> = raw
             .iter()
@@ -606,6 +613,7 @@ impl Lab {
             catalogue.spirits = shelves.spirits(&ideas, &mut catalogue.notes);
             catalogue.terrains = shelves.terrains();
             catalogue.traits = shelves.traits(&leaders, &catalogue.terrains);
+            catalogue.unseen_traits = Shelves::unseen_traits(&leaders);
             catalogue.parts = shelves.parts();
             catalogue.medals = shelves.medals();
             catalogue.aces = shelves.aces();

@@ -378,10 +378,12 @@ fn each_hour_of_the_typical_battle_counts_only_what_is_there() {
     let bench = Bench::new("sim-hours");
     let mut battle = versus(&[(BATTLESHIP, 2), (DESTROYER, 4)], &[(BATTLESHIP, 2), (DESTROYER, 4)]);
     battle["sides"][1]["convoys"] = json!(5);
+    battle["conditions"]["attacker"] = json!("Own");
     let nation = &mut battle["sides"][0]["nations"][0];
     let mut late = nation["forces"][0].clone();
     late["ships"] = json!([{ "design": CARRIER, "count": 1 }]);
     late["arrives"] = json!(6);
+    late["stance"] = json!(0);
     nation["forces"].as_array_mut().unwrap().push(late);
     nation["planes"] = json!([{ "name": "Kite", "planes": 40, "fighter": false, "carrier": true, "strike_attack": SCALE, "strike_targeting": SCALE, "air_attack": 0, "air_defence": SCALE, "agility": SCALE, "speed": SCALE }]);
     let hours = bench.run("hours", &battle)["hours"].clone();
@@ -390,8 +392,13 @@ fn each_hour_of_the_typical_battle_counts_only_what_is_there() {
     let guns = |hour: &Value| number(&hour["sides"][0]["firepower"]["heavyGuns"]);
     assert!(!standing(&hours[0], 0, "engaged") && guns(&hours[0]) == 0.0, "ships waiting to engage add no guns: {:#}", hours[0]);
     assert!(hours.iter().any(|hour| standing(hour, 0, "engaged") && guns(hour) > 0.0), "engaged ships do");
-    let planes = |hour: &Value| hour["sides"][0]["planes"][0][1].as_u64().unwrap();
+    let planes = |hour: &Value| hour["sides"][0]["planes"][0]["full"].as_u64().unwrap();
     assert!(planes(&hours[0]) == 0 && hours.iter().any(|hour| planes(hour) == 40), "planes show once their carrier has arrived");
+    let grounded = |held: bool| hours.iter().filter(|hour| planes(hour) > 0).any(|hour| hour["sides"][0]["planes"][0]["grounded"] == held);
+    assert!(grounded(true) && grounded(false), "a cautious carrier keeps most planes aboard until the first hours are over");
+    let crowded = |hours: &[Value]| hours.iter().any(|hour| hour["sides"][0]["crowded"] == true);
+    battle["sides"][0]["nations"][0]["planes"][0]["planes"] = json!(400);
+    assert!(!crowded(hours) && crowded(bench.run("crowded", &battle)["hours"].as_array().unwrap()), "only more planes than the enemy fleet leaves room for are too many");
     let convoys = |hour: &Value| hour["sides"][1]["tokens"].as_array().unwrap().iter().filter(|token| token["class"].is_null()).map(|token| token["count"].as_u64().unwrap()).sum::<u64>();
     assert!(hours.iter().all(|hour| convoys(hour) == 5), "every convoy is accounted for, whatever becomes of it");
 }
@@ -724,6 +731,8 @@ fn with_a_recording_open_the_page_starts_with_two_starting_navies_already_fighti
     assert!(!figures(&seen).is_empty(), "they have already fought: {seen:?}");
     assert!(shows(&seen, PLAY) && !shows(&seen, NOT_DRAWN), "a typical battle can be played in the game's battle window: {seen:?}");
     assert!(seen.iter().any(|text| text.lines().filter(|line| line.ends_with(" Anvil")).count() == 2), "the window shows each side's battleships: {seen:?}");
+    let row = |wanted: &str| seen.iter().find_map(|text| text.lines().position(|line| line == wanted)).unwrap_or_else(|| panic!("the window has a row of {wanted}: {seen:?}"));
+    assert!(row("5 Picket") < row("1 Picket 2"), "ships of the kind the game lists last stand first: {seen:?}");
     let report = bench.sim("run", &["ZZA:1936 vs ZZB:1936"])["report"].clone();
     let ships = [0, 1].map(|side: usize| classes(&report, side).iter().map(|class| (class["name"].as_str().unwrap(), class["count"].as_u64().unwrap())).collect::<Vec<_>>());
     assert_eq!(ships, [vec![("Anvil", 3), ("Picket", 8)], vec![("Anvil", 2), ("Picket", 5), ("Picket 2", 1)]], "the starting navies come from the game's history");
@@ -734,6 +743,7 @@ fn every_ship_and_plane_in_the_battle_window_faces_the_enemy_until_it_leaves() {
     use content_reader_layers::ResolveOptions;
     use content_reader_layers::content::{GatherOptions, ResolvedContent, gather};
     use viewer_game_windows::facts::{Art, Asked, Facts, View, Window};
+    use viewer_window_host::Composition;
     use viewer_window_host::naval_battle::{Column, Figures, Planes, Ships, Shown, Side};
 
     const FRAME: usize = 20;
@@ -754,27 +764,40 @@ fn every_ship_and_plane_in_the_battle_window_faces_the_enemy_until_it_leaves() {
         decode: Default::default(),
         warnings: Vec::new(),
     };
-    let ships = |kind: &str, leaving: bool| Ships { column: Column::Battle, sprite: format!("zz_{kind}"), count: 1, strength: 100, organisation: 100, escape: None, leaving, pride: false, flag: None, title: kind.into() };
-    let side = || Side {
+    let ships = |kind: &str, leaving: bool| Ships { column: Column::Battle, sprite: format!("zz_{kind}"), count: 1, strength: 100, organisation: 100, escape: None, leaving, pride: kind == "battleship", unknown: kind == "carrier", flag: None, title: kind.into() };
+    let side = |crowded: bool| Side {
         admiral: None,
         flag: None,
         figures: Figures::default(),
+        crowded,
         ships: vec![ships("battleship", false), ships("destroyer", false), ships("carrier", false), ships("submarine", true)],
-        planes: vec![Planes { icons: vec!["GFX_navalcombat_ship_icon_zz_cruiser".into()], flying: 1, full: 1, title: "planes".into() }],
+        planes: vec![Planes { icons: vec!["GFX_navalcombat_ship_icon_zz_cruiser".into()], flying: 1, full: 1, grounded: true, flag: None, title: "planes".into() }],
     };
-    let shown = Shown { title: "Facing".into(), terrain: "zz_deeps".into(), night: false, weather: Vec::new(), balance: 50, sides: [side(), side()] };
-    let asked = Asked { kind: "naval battle".into(), subject: String::new(), source_id: "facing".into(), revision: "1".into(), branch: 0, hour: 0 };
-    let facts = Facts::new(asked, None, shown, Vec::new());
-    let (view, cancel) = (View { scale: 1.0, ..View::default() }, std::sync::atomic::AtomicBool::new(false));
-    let window = viewer_game_windows::naval_battle::NAVAL_BATTLE.compose(&Default::default(), &art, &facts, &view, &cancel).unwrap_or_else(|why| panic!("the window is laid out: {why}"));
+    let composed = |weather: Vec<String>, sides: [Side; 2]| {
+        let shown = Shown { title: "Facing".into(), terrain: "zz_deeps".into(), night: false, weather, balance: 50, sides };
+        let asked = Asked { kind: "naval battle".into(), subject: String::new(), source_id: "facing".into(), revision: "1".into(), branch: 0, hour: 0 };
+        let facts = Facts::new(asked, None, shown, Vec::new());
+        let (view, cancel) = (View { scale: 1.0, ..View::default() }, std::sync::atomic::AtomicBool::new(false));
+        viewer_game_windows::naval_battle::NAVAL_BATTLE.compose(&Default::default(), &art, &facts, &view, &cancel).unwrap_or_else(|why| panic!("the window is laid out: {why}"))
+    };
+    let icons = |window: &Composition| -> Vec<(f32, f32, f32)> {
+        window.batch.quads.iter().filter_map(|quad| quad.exact.as_ref()).filter_map(|exact| Some((exact.corners[0][0], exact.native.as_ref()?))).filter(|(_, picture)| picture.path.ends_with("icon")).map(|(x, picture)| (x, picture.constants[FRAME], picture.constants[FRAME + 2])).collect()
+    };
+    let window = composed(Vec::new(), [side(true), side(false)]);
     let middle = window.logical_size[0] as f32 / 2.0;
-    let drawn: Vec<(f32, f32, f32)> = window.batch.quads.iter().filter_map(|quad| quad.exact.as_ref()).filter_map(|exact| Some((exact.corners[0][0], exact.native.as_ref()?))).filter(|(_, picture)| picture.path.ends_with("icon")).map(|(x, picture)| (x, picture.constants[FRAME], picture.constants[FRAME + 2])).collect();
+    let drawn = icons(&window);
     let rightward = |left: bool| {
         let held: Vec<bool> = drawn.iter().filter(|(x, from, next)| (*x < middle) == left && (next - from - 0.5).abs() < 0.01).map(|(_, from, _)| *from > 0.25).collect();
         (held.iter().filter(|right| **right).count(), held.len())
     };
     assert_eq!(rightward(true), (4, 5), "on the left all but the one leaving face right: {middle} {drawn:?}");
     assert_eq!(rightward(false), (1, 5), "on the right only the one leaving faces right: {drawn:?}");
+    let shades = |name: &str| window.batch.quads.iter().filter(|quad| quad.exact.as_ref().and_then(|exact| exact.native.as_ref()).is_some_and(|picture| picture.path.ends_with(name))).map(|quad| quad.color).collect::<Vec<_>>();
+    assert_eq!([shades("carrier_penalty_attacker"), shades("carrier_penalty_defender")].concat(), [[1.0; 4], [1.0, 1.0, 1.0, 0.5]], "the planes warning is faint until too many planes are up");
+    assert_eq!(shades("icon").iter().filter(|shade| **shade != [1.0; 4]).count(), 2, "each side's pride of the fleet, and no other ship, has its own colour: {:?}", shades("icon"));
+    let empty = || Side { ships: Vec::new(), planes: Vec::new(), ..side(false) };
+    let badges = icons(&composed(vec!["weather_rain_heavy".into()], [empty(), empty()]));
+    assert!(badges.len() == 1 && badges[0].1 > 0.25, "heavy rain shows its own picture from the row of weather pictures: {badges:?}");
     let _ = std::fs::remove_dir_all(&folder);
 }
 

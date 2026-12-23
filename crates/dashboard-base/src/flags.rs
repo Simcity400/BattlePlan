@@ -441,8 +441,13 @@ impl Flags {
     }
 
     pub fn load(&self, key: &str, [width, height]: [u32; 2]) -> Result<Image, Unavailable> {
-        let (asset, set, image) = self.find(key, &[FlagSet::Normal, FlagSet::Medium, FlagSet::Small])?;
-        let fallback = (set != FlagSet::Normal).then(|| format!("no decodable normal-size flag for {key}; {asset} is resampled instead"));
+        let (sets, wanted) = if [width, height] == self.cells[2] {
+            ([FlagSet::Small, FlagSet::Normal, FlagSet::Medium], "small")
+        } else {
+            ([FlagSet::Normal, FlagSet::Medium, FlagSet::Small], "normal")
+        };
+        let (asset, set, image) = self.find(key, &sets)?;
+        let fallback = (set != sets[0]).then(|| format!("no decodable {wanted}-size flag for {key}; {asset} is resampled instead"));
         let image = content_reader_image::resample::resample(&*image, width.max(1), height.max(1));
         Ok(Image { name: asset, width: image.width, height: image.height, rgba: image.pixels, fallback })
     }

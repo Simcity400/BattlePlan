@@ -162,6 +162,8 @@ pub struct Catalogue {
     pub subdoctrines: Vec<Subdoctrine>,
     pub spirits: Vec<Spirit>,
     pub traits: Vec<Named>,
+    #[serde(default)]
+    pub unseen_traits: BTreeSet<String>,
     pub terrains: Vec<Named>,
     #[serde(default)]
     pub parts: Vec<Named>,

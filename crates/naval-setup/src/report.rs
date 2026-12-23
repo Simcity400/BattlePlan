@@ -63,6 +63,7 @@ pub struct ClassReport {
     pub design: usize,
     pub name: String,
     pub sprite: String,
+    pub rank: [i32; 2],
     pub role: Role,
     pub count: u32,
     pub cost: f64,
@@ -96,6 +97,7 @@ pub struct SideReport {
 #[serde(rename_all = "camelCase")]
 pub struct WingReport {
     pub name: String,
+    pub nation: usize,
     pub icons: Vec<String>,
 }
 
@@ -122,6 +124,15 @@ pub struct Token {
     pub strength: f64,
     pub organisation: f64,
     pub escape: f64,
+    pub last: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Flying {
+    pub now: u32,
+    pub full: u32,
+    pub grounded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -131,7 +142,8 @@ pub struct SideHour {
     pub screening: f64,
     pub rear_screening: f64,
     pub firepower: Firepower,
-    pub planes: Vec<[u32; 2]>,
+    pub planes: Vec<Flying>,
+    pub crowded: bool,
     pub tokens: Vec<Token>,
 }
 

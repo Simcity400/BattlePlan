@@ -1,6 +1,8 @@
 use crate::native_gui::{self, Resources, lifecycle::Instance};
+use content_reader_defines::defines::Defines;
 use content_reader_gui::gui::native::Element;
 use content_reader_parser::crt::truncate_f32;
+use viewer_gpu::gradient_math::hsv_to_rgb;
 
 pub const TEMPLATE: &str = "navalcombat_ship_entry";
 
@@ -141,6 +143,29 @@ pub fn fit(
         }
     }
     size
+}
+
+pub fn pride_color(defines: &Defines) -> Result<[f32; 4], String> {
+    let values = defines
+        .numbers("NGraphics", "PRIDE_OF_THE_FLEET_MODULATE")
+        .map_err(|error| error.to_string())?;
+    let mut color = match values[..values.len().min(4)] {
+        [h, s, v] => {
+            let [r, g, b] = hsv_to_rgb([h as f32, s as f32, v as f32]);
+            [r, g, b, 1.0]
+        }
+        [r, g, b, a] => [r as f32, g as f32, b as f32, a as f32],
+        _ => return Err("NDefines.NGraphics.PRIDE_OF_THE_FLEET_MODULATE requires three HSV or four RGBA numbers".into()),
+    };
+    for channel in &mut color[..3] {
+        *channel = channel.powf(2.2);
+    }
+    if !color.iter().all(|channel| channel.is_finite()) {
+        return Err(
+            "NDefines.NGraphics.PRIDE_OF_THE_FLEET_MODULATE produces nonfinite RGBA".into(),
+        );
+    }
+    Ok(color)
 }
 
 pub fn picture_names(terrain: Option<&str>, night: bool, weather: &str, ongoing: bool) -> Vec<String> {

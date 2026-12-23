@@ -1417,7 +1417,7 @@ impl Assets {
             convoy_weapon_bound,
             naval_defines,
             naval_escape_defines,
-            naval_result_pride_color: super::naval_results::pride_color(defines),
+            naval_result_pride_color: viewer_native_gui::naval_window::pride_color(defines),
             naval_escape_screening,
             naval_air_groups,
             naval_weather_modifiers,
