@@ -1,0 +1,256 @@
+/// Which wings stand at which base: every base has a table of countries, each country there its pools of planes of
+/// one kind, and each pool its wings.
+namespace engine.air
+
+/// The wings of a country at a base: `wings_len` from `wings_start` on.
+@derive(Copy, Eq)
+pub struct RegistrationRow { pub base: u64, pub slot: u32, pub capacity_raw: i64, pub wings_start: u64, pub wings_len: u64 }
+
+pub struct RegistrationBuffers { pub registrations: Vec<RegistrationRow> = [], pub wings: Vec<u64> = [] }
+
+/// `dense_bases` were read through their short list of countries, `reused_bases` were taken over.
+@derive(Eq)
+pub struct RegistrationWalk { pub outcome: engine.memory.Outcome, pub dense_bases: u64, pub reused_bases: u64 }
+
+/// With `dense` a base's short list of countries is followed in place of its table, where the list is sound.
+@derive(Copy)
+pub struct SlotMode { pub dense: bool = false }
+
+/// The longest list that is followed.
+pub const AirBase.DENSE_BOUND: u64 = 64
+
+/// Why a base's list of countries is not followed.
+@derive(Copy, Eq)
+pub enum DenseRefusal { Header, LongerThanSlots, OverBound, Entry, Container, Country, SlotRange, SharedSlot, Stale }
+pub const DenseRefusal.ALL: [DenseRefusal; 9] = [.Header, .LongerThanSlots, .OverBound, .Entry, .Container, .Country, .SlotRange, .SharedSlot, .Stale]
+
+pub fn DenseRefusal.reason(refusal: DenseRefusal) -> str {
+    match refusal {
+        .Header => "dense container list unreadable or invalid"
+        .LongerThanSlots => "dense container list longer than the slot vector"
+        .OverBound => "dense container list beyond the fast-path bound"
+        .Entry => "dense container list entry null or listed twice"
+        .Container => "listed container identity or span unreadable"
+        .Country => "listed container country names no country slot"
+        .SlotRange => "listed container slot beyond the slot vector"
+        .SharedSlot => "two listed containers name one slot"
+        .Stale => "listed container is not at the slot its country names"
+    }
+}
+
+/// The base's list of countries by their slots in its table, or why it cannot stand for the table.
+fn dense_plan(base: engine.memory.Object<engine.parts.AirBase>, containers: engine.memory.List, lists: [engine.memory.List; 2]) -> Vec<DenseEntry> needs { engine.memory.Game } fails { DenseRefusal } {
+    let countries = lists[0]
+    let links = lists[1]
+    let .Some(dense) = engine.memory.List.read(base.address_of(engine.parts.AirBase.REGISTERED_CONTAINERS), 8) else { fail .Header }
+    if dense.count > containers.count { fail .LongerThanSlots }
+    if dense.count.to_u64() > AirBase.DENSE_BOUND { fail .OverBound }
+    let pointers = pointers_at(dense, 0, dense.count, "") catch { engine.memory.Refused { .. } => fail .Header }
+    let .Some(table) = exe.sites.at(engine.parts.CountryAirContainer.VTABLE_RVA) else { fail .Container }
+    let entries: Vec<DenseEntry> = []
+    for address in pointers {
+        if address == 0 { fail .Entry }
+        for entry in entries { if entry.container == address { fail .Entry } }
+        let container: engine.memory.Object<engine.parts.CountryAirContainer> = engine.memory.Object { address }
+        if engine.memory.read<u64>(address) != .Some(table) { fail .Container }
+        let span = container_span(container, "") catch { engine.memory.Refused { .. } => fail .Container }
+        let country = std.bytes.load_u32_le(span, 0)
+        let slot: u32 = 0
+        if country != 0 {
+            let .Some(link) = links.element(country, 4) else { fail .Country }
+            slot = engine.memory.read<u32>(link) ?? std.u32.MAX
+            if slot >= countries.count { fail .Country }
+        }
+        let .Some(at) = containers.element(slot, 8) else { fail .SlotRange }
+        for entry in entries { if entry.slot == slot { fail .SharedSlot } }
+        if engine.memory.read<u64>(at) != .Some(address) { fail .Stale }
+        entries.push(DenseEntry { slot, container: address })
+    }
+    entries.sort_by { a, b => a.slot.cmp(b.slot) }
+    entries
+}
+
+/// What the walk over all bases keeps from one to the next.
+priv struct RegistrationState { countries: view engine.country.CountryReader, resolved: Resolved, slots: SlotMode, dense_bases: u64 = 0, reused_bases: u64 = 0 }
+
+/// The wings at every base.
+pub fn AirBase.walk_registrations(game_state: u64, mut buffers: RegistrationBuffers) -> RegistrationWalk needs { engine.memory.Game } {
+    let none = NoReuse {}
+    AirBase.walk_registrations_planned(game_state, mut buffers, SlotMode {}, mut none)
+}
+pub fn AirBase.walk_registrations_planned<R: RegistrationReuse>(game_state: u64, mut buffers: RegistrationBuffers, slots: SlotMode, mut reuse: R) -> RegistrationWalk needs { engine.memory.Game } {
+    let before = (buffers.registrations.len(), buffers.wings.len())
+    let countries = engine.country.CountryReader.new(game_state) catch { engine.memory.Refused { why } => return RegistrationWalk { outcome: .Unavailable(why.clone()), dense_bases: 0, reused_bases: 0 } }
+    let state = RegistrationState { countries, resolved: Resolved.new(), slots }
+    let carrier = CarrierCapture.new(game_state, countries)
+    let result = try walk_bases(game_state, mut buffers, .None, mut carrier, mut state, mut reuse)
+    finished(result, mut buffers, before, state)
+}
+/// The same, and `carrier` hears of the bases on ships. `base_rows` are the rows of `AirBase.walk`.
+pub fn AirBase.walk_registrations_with_carrier<R: RegistrationReuse>(game_state: u64, mut buffers: RegistrationBuffers, base_rows: [AirBaseRow], mut carrier: CarrierCapture, slots: SlotMode, mut reuse: R) -> RegistrationWalk needs { engine.memory.Game } {
+    let before = (buffers.registrations.len(), buffers.wings.len())
+    let countries = engine.country.CountryReader.new(game_state) catch { engine.memory.Refused { why } => {
+        carrier.finish_walk()
+        return RegistrationWalk { outcome: .Unavailable(why.clone()), dense_bases: 0, reused_bases: 0 }
+    } }
+    let state = RegistrationState { countries, resolved: Resolved.new(), slots }
+    let result = try walk_bases(game_state, mut buffers, .Some(base_rows), mut carrier, mut state, mut reuse)
+    carrier.finish_walk()
+    finished(result, mut buffers, before, state)
+}
+priv fn finished(result: Result<(), engine.memory.Refused>, mut buffers: RegistrationBuffers, before: (u64, u64), state: RegistrationState) -> RegistrationWalk {
+    if result.is_err() { buffers.wings.truncate(before.1) }
+    RegistrationWalk { outcome: engine.memory.Outcome.of(result, mut buffers.registrations, before.0), dense_bases: state.dense_bases, reused_bases: state.reused_bases }
+}
+
+/// `base_rows` is `.None` when nobody asks for the carriers. Then `carrier` hears of no base, and does nothing.
+priv fn walk_bases<R: RegistrationReuse>(game_state: u64, mut buffers: RegistrationBuffers, base_rows: Option<[AirBaseRow]>, mut carrier: CarrierCapture, mut state: RegistrationState, mut reuse: R) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = air_manager(game_state)?
+    let table = site(engine.parts.AirBase.VTABLE_RVA, "module address overflow")?
+    let ordinal: u64 = 0
+    for (roster, by_state) in AirBase.ROSTERS {
+        list_of(manager, roster, 8, NO_BASE_LIST)?.pointers(NO_BASE_POINTER) { _, pointer =>
+            if pointer == 0 {
+                if !by_state { return refused("stateless air base roster contains null base")? }
+                return
+            }
+            let identity: [u8; 16] = [0; 16]
+            if !engine.memory.read_bytes(pointer, mut identity) { return refused("air base identity unreadable")? }
+            if std.bytes.load_u64_le(identity, 0) != table { return refused("air base vtable mismatch")? }
+            let handle = std.bytes.load_u64_le(identity, engine.parts.AirBase.HANDLE.offset)
+            if handle == 0 { return refused("nonnull air base has null handle")? }
+            if base_rows is .Some(rows) {
+                carrier.begin_base(pointer, handle, !by_state)
+                if ordinal < rows.len() && rows[ordinal].id == handle { carrier.authenticated_base(rows[ordinal]) }
+            }
+            ordinal += 1
+            if !by_state { read_registrations(pointer, handle, mut buffers, mut carrier, mut state, mut reuse, false)? }
+            else if !reuse_registrations(pointer, handle, mut buffers, mut state, mut reuse) { read_registrations(pointer, handle, mut buffers, mut carrier, mut state, mut reuse, true)? }
+        }?
+    }
+}
+
+priv const NO_CONTAINER: str = "air base container pointer unreadable or address overflow"
+
+/// Reads a base. `reuse` hears of it when `is_kept`.
+priv fn read_registrations<R: RegistrationReuse>(pointer: u64, handle: u64, mut buffers: RegistrationBuffers, mut carrier: CarrierCapture, mut state: RegistrationState, mut reuse: R, is_kept: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if is_kept { reuse.begin(handle, pointer) }
+    let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: pointer }
+    let first_row = buffers.registrations.len()
+    let first_wing = buffers.wings.len()
+    let containers = list_of(base, engine.parts.AirBase.COUNTRY_CONTAINERS, 8, "air base container table unreadable or invalid")?
+    carrier.indexed_header(containers.count)
+    let plan: Option<Vec<DenseEntry>> = .None
+    if state.slots.dense { plan = (try dense_plan(base, containers, state.countries.arrays())).ok() }
+    if plan is .Some(entries) {
+        state.dense_bases += 1
+        for entry in entries { read_container(entry.container, entry.slot, handle, mut buffers, mut carrier, mut state, mut reuse, is_kept)? }
+    } else {
+        containers.pointers(NO_CONTAINER) { slot, container =>
+            if container != 0 { read_container(container, slot, handle, mut buffers, mut carrier, mut state, mut reuse, is_kept)? }
+        }?
+    }
+    carrier.finish_base(true)
+    if !is_kept { return }
+    reuse.walked(WalkedBase {
+        slots: containers.count, sought_plan: state.slots.dense, plan: move plan
+        rows: buffers.registrations[first_row..].to_vec(), wings_start: first_wing, wings: buffers.wings[first_wing..].to_vec()
+    })
+}
+
+/// The planes of one country at a base.
+priv fn read_container<R: RegistrationReuse>(address: u64, slot: u32, base: u64, mut buffers: RegistrationBuffers, mut carrier: CarrierCapture, mut state: RegistrationState, mut reuse: R, is_kept: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let container: engine.memory.Object<engine.parts.CountryAirContainer> = engine.memory.Object { address }
+    check_base(container, engine.parts.CountryAirContainer.VTABLE_RVA)?
+    let (country, capacity_raw, fuel) = AirBase.container_words(container_span(container, "air base container country unreadable")?)
+    if slot == 0 {
+        if country != 0 && state.countries.link(country)?.is_some() { return refused("air base container at the reserved slot is linked to a country slot")? }
+    } else if state.resolved.country(state.countries, country)?.canonical_slot != slot { return refused("air base container country differs from its slot")? }
+    carrier.indexed_container(country, slot, address)
+    carrier.begin_registration(fuel)
+    let pools = list_of(container, engine.parts.CountryAirContainer.POOLS, 8, "air container pool vector unreadable or invalid")?
+    carrier.registration_header(pools.count)
+    let wings_start = buffers.wings.len()
+    let first: u32 = 0
+    while first < pools.count {
+        let page = full_page(pools, first, "air container pool pointer unreadable or null")?
+        first += page.len().to_u32()
+        read_pools(page, mut buffers, mut carrier)?
+    }
+    let wings_len = buffers.wings.len() - wings_start
+    buffers.registrations.push(RegistrationRow { base, slot, capacity_raw, wings_start, wings_len })
+    if is_kept { reuse.container(country) }
+    carrier.finish_registration(.Some(wings_len))
+}
+
+/// The next pointers of a list, none of which may be 0.
+priv fn full_page(list: engine.memory.List, first: u32, why: str) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let page = pointers_at(list, first, std.num.min(list.count - first, PAGE), why)?
+    for pointer in page { if pointer == 0 { return refused(why)? } }
+    page
+}
+
+priv const AirBase.POOL: engine.memory.Shape<engine.parts.AirWingPool> = engine.memory.Shape.new([TABLE, part(engine.parts.AirWingPool.WINGS, 16)])
+/// Both method tables of a wing, its reference and its pool.
+priv const AirBase.WING: engine.memory.Shape<engine.parts.AirWing> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 32 }, part(engine.parts.AirWing.POOL, 8)])
+
+priv fn read_pools(page: Vec<u64>, mut buffers: RegistrationBuffers, mut carrier: CarrierCapture) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let overflow = "module address overflow"
+    let pool_table = site(engine.parts.AirWingPool.VTABLE_RVA, overflow)?
+    let wing_table = site(engine.parts.AirWing.VTABLE_RVA, overflow)?
+    let second_table = site(engine.parts.AirWing.SECONDARY_VTABLE_RVA, overflow)?
+    let rows = engine.memory.gather(page.clone(), AirBase.POOL)
+    for i in 0..rows.len() {
+        let known = if rows.is_whole(i) { table_of(rows, i) } else { engine.memory.read<u64>(page[i]) }
+        if known != .Some(pool_table) { return refused(BASE_MISMATCH)? }
+        let members = need(list_in(rows, i, engine.parts.AirWingPool.WINGS, 8), "air pool wing vector unreadable or invalid")?
+        carrier.begin_pool(page[i], members)
+        let first: u32 = 0
+        while first < members.count {
+            let planes = full_page(members, first, "air pool wing pointer unreadable or null")?
+            first += planes.len().to_u32()
+            let wings = engine.memory.gather(planes.clone(), AirBase.WING)
+            for k in 0..wings.len() {
+                if !wings.is_whole(k) { return refused("air pool wing identity unreadable")? }
+                if table_of(wings, k) != .Some(wing_table) || wings.get(k, engine.memory.Field<engine.parts.AirWing, u64> { offset: engine.parts.AirWing.SECONDARY.offset }) != .Some(second_table) {
+                    return refused("air pool wing vtable mismatch")?
+                }
+                if wings.get(k, engine.parts.AirWing.POOL) != .Some(page[i]) { return refused("registered air wing backlink differs from containing pool")? }
+                let wing = wings.get(k, engine.parts.AirWing.REFERENCE_TYPE) ?? 0
+                if wing == 0 { return refused("registered air wing has a null reference handle")? }
+                carrier.wing(planes[k])
+                buffers.wings.push(wing)
+            }
+        }
+        carrier.finish_pool()
+    }
+}
+
+/// Takes a base over as it was held. False when it has to be read.
+priv fn reuse_registrations<R: RegistrationReuse>(pointer: u64, handle: u64, mut buffers: RegistrationBuffers, mut state: RegistrationState, mut reuse: R) -> bool needs { engine.memory.Game } {
+    let is_trusted = reuse.is_trusted(handle, pointer)
+    let .Some(held) = reuse.previous(handle, pointer) else { return false }
+    if held.output.sought_plan != state.slots.dense || held.countries.len() != held.output.rows.len() { return false }
+    if !is_trusted && !stands(engine.memory.Object { address: pointer }, held.output, state) { return false }
+    for i in 0..held.countries.len() {
+        let country = held.countries[i]
+        let slot = held.output.rows[i].slot
+        let still = if slot == 0 { country == 0 || (try state.countries.link(country)).ok() == .Some(Option<u32>.None) }
+            else if (try state.resolved.country(state.countries, country)).ok() is .Some(found) { found.canonical_slot == slot } else { false }
+        if !still { return false }
+    }
+    let first_wing = buffers.wings.len()
+    for row in held.output.rows { buffers.registrations.push(RegistrationRow { wings_start: row.wings_start + first_wing, ..row }) }
+    buffers.wings.append_copy(held.output.wings)
+    if held.output.plan.is_some() { state.dense_bases += 1 }
+    state.reused_bases += 1
+    reuse.reused(handle, pointer)
+    true
+}
+/// Whether the base's table and list are as they were.
+priv fn stands(base: engine.memory.Object<engine.parts.AirBase>, output: WalkedBase, state: RegistrationState) -> bool needs { engine.memory.Game } {
+    let .Some(containers) = engine.memory.List.read(base.address_of(engine.parts.AirBase.COUNTRY_CONTAINERS), 8) else { return false }
+    if containers.count != output.slots { return false }
+    let plan: Option<Vec<DenseEntry>> = if state.slots.dense { (try dense_plan(base, containers, state.countries.arrays())).ok() } else { .None }
+    plan == output.plan
+}

@@ -53,7 +53,7 @@ fn Made.countries(mut made: Made, count: u32, aliases: u32) {
         made.u64(slots + slot.to_u64() * 8, country)
         made.u32(links + slot.to_u64() * 4, slot)
         made.table(country, engine.country.Country.VTABLE_RVA)
-        made.u32(country + engine.country.Country.ID, slot)
+        made.u32(country + engine.country.Country.ID.offset, slot)
     }
     for alias in 0..aliases { made.u32(links + (count + alias).to_u64() * 4, count - 1) }
 }

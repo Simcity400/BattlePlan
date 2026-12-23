@@ -1,44 +1,129 @@
+/// The game's air bases, `CAirBase`: those of a state, its rocket and gun sites, and those on ships.
 namespace engine.air
 
 @derive(Copy)
 pub struct AirBase {}
 
-pub const AirBase.CONTAINER_SPAN: u64 = 72
-
+/// `state` is missing for a base on a ship, whose reference is `host`.
 @derive(Copy, Eq)
 pub struct AirBaseRow { pub id: u64, pub state: Option<u32>, pub province: Option<u32>, pub host: u64, pub capacity: i32, pub kind: i32 }
 
-@derive(Copy, Eq)
-pub struct DenseEntry { pub slot: u32, pub container: u64 }
+/// The manager's four lists of bases, and whether a base stands at the number of its state there.
+const AirBase.ROSTERS: [(engine.memory.Field<engine.parts.StrategicAirManager, engine.memory.Place>, bool); 4] = [
+    (engine.parts.StrategicAirManager.STATE_AIR_BASES, true)
+    (engine.parts.StrategicAirManager.STATE_ROCKET_BASES, true)
+    (engine.parts.StrategicAirManager.STATE_GUN_BASES, true)
+    (engine.parts.StrategicAirManager.STATELESS_AIR_BASES, false)
+]
 
-@derive(Copy, Eq)
-pub enum DenseRefusal { Header, LongerThanSlots, OverBound, Entry, Container, Country, SlotRange, SharedSlot, Stale }
-
-pub struct PoolDatabase {}
-
-pub struct RegistrationBuffers { pub registrations: Vec<RegistrationRow>, pub wings: Vec<u64>, pub resolved: Vec<Option<engine.memory.Country>> }
-
-@derive(Copy, Eq)
-pub struct RegistrationRow { pub base: u64, pub slot: u32, pub capacity_raw: i64, pub wings_start: u64, pub wings_len: u64 }
-
-@derive(Eq)
-pub struct RegistrationWalk {
-    pub outcome: engine.memory.Outcome
-    pub wings_len: u64
-    pub required_wings: u64
-    pub required_links: u64
-    pub required_bases: u64
-    pub required_indexed: u64
-    pub required_pools: u64
-    pub dense_bases: u64
-    pub reused_bases: u64
+priv const BASE_MISMATCH: str = "air base or linked object vtable mismatch"
+priv const NO_BASE_LIST: str = "air base roster unreadable or invalid"
+priv const NO_BASE_POINTER: str = "air base roster pointer unreadable or address overflow"
+priv fn check_base<Of>(object: engine.memory.Object<Of>, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(object, table, "module address overflow", BASE_MISMATCH)?
+}
+priv fn air_manager(game_state: u64) -> engine.memory.Object<engine.parts.StrategicAirManager> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let manager: engine.memory.Object<engine.parts.StrategicAirManager> = field(state, engine.world.GameState.STRATEGIC_AIR_MANAGER, "air base pointer unreadable or address overflow")?
+    check_base(manager, engine.parts.StrategicAirManager.VTABLE_RVA)?
+    manager
 }
 
-@derive(Copy)
-pub struct SlotMode { pub dense: bool }
+/// Every base, in the order of the manager's lists.
+pub fn AirBase.walk(game_state: u64, mut output: Vec<AirBaseRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = air_manager(game_state)?
+    let lists: Vec<(engine.memory.List, bool)> = []
+    for (roster, by_state) in AirBase.ROSTERS { lists.push((list_of(manager, roster, 8, NO_BASE_LIST)?, by_state)) }
+    for (list, by_state) in lists {
+        list.pointers(NO_BASE_POINTER) { index, pointer =>
+            if pointer != 0 { output.push(base_row(pointer, if by_state { .Some(index) } else { .None })?) }
+            else if !by_state { return refused("stateless air base roster contains null base")? }
+        }?
+    }
+}
 
-pub fn AirBase.carrier_demand(state: u64) -> CarrierDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirBase.state_pool_inputs_with_database(image: u64, move registration: IndexedContainer, pool: u64, members: engine.memory.List, wings_start: u64, countries: engine.country.CountryReader, mut resolved: [Option<engine.memory.Country>], mut database: PoolDatabase) -> CarrierPool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirBase.walk_registrations(game_state: u64, mut buffers: RegistrationBuffers) -> RegistrationWalk needs { engine.memory.Game } { sys.missing() }
-pub fn DenseRefusal.reason(refusal: DenseRefusal) -> str { sys.missing() }
-pub fn AirBaseRow.key(row: AirBaseRow) -> u64 { sys.missing() }
+priv fn base_row(pointer: u64, state_slot: Option<u32>) -> AirBaseRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: pointer }
+    let no_identity = "air base vtable mismatch or identity unreadable"
+    let identity: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(pointer, mut identity) || std.bytes.load_u64_le(identity, 0) != site(engine.parts.AirBase.VTABLE_RVA, "module address overflow")? { return refused(no_identity)? }
+    let id = std.bytes.load_u64_le(identity, engine.parts.AirBase.HANDLE.offset)
+    if id == 0 { return refused("nonnull air base has null handle")? }
+    let no_fields = "air base fields unreadable or address overflow"
+    let host = base.expect(engine.parts.AirBase.HOST_REFERENCE, no_fields)?
+    let home: engine.memory.Object<engine.world.State> = field(base, engine.parts.AirBase.STATE, no_fields)?
+    let place: engine.memory.Object<engine.world.Province> = field(base, engine.parts.AirBase.PROVINCE, no_fields)?
+    let capacity = base.expect(engine.parts.AirBase.CAPACITY, no_fields)?
+    let kind = base.expect(engine.parts.AirBase.KIND, no_fields)?
+    let state: Option<u32> = .None
+    if home.address != 0 {
+        check_base(home, engine.world.State.VTABLE_RVA)?
+        state = .Some(field(home, engine.world.State.ID, "air base state id unreadable")?)
+    }
+    if state != state_slot { return refused("air base state differs from roster slot")? }
+    if state.is_none() && host == 0 { return refused("stateless air base has no host reference")? }
+    let province: Option<u32> = .None
+    if place.address != 0 {
+        check_base(place, engine.world.Province.VTABLE_RVA)?
+        if home.address != 0 && word(place, engine.world.Province.STATE, "air base pointer unreadable or address overflow")? != home.address {
+            return refused("air base province belongs to another state")?
+        }
+        province = .Some(place.expect(engine.world.Province.ID, "air base province id unreadable")?)
+    }
+    AirBaseRow { id, state, province, host, capacity, kind }
+}
+
+/// The part of a country's planes at a base from its country on, as it is copied whole.
+pub const AirBase.CONTAINER_SPAN: u64 = engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset + 8 - engine.parts.CountryAirContainer.COUNTRY.offset
+
+/// The country, the capacity and the fuel out of such a copy.
+pub fn AirBase.container_words(span: [u8]) -> (u32, i64, ContainerFuel) {
+    let from = engine.parts.CountryAirContainer.COUNTRY.offset
+    (
+        std.bytes.load_u32_le(span, 0),
+        std.bytes.load_i64_le(span, engine.parts.CountryAirContainer.CAPACITY_RAW.offset - from),
+        ContainerFuel {
+            demand: .Ok(std.bytes.load_i64_le(span, engine.parts.CountryAirContainer.FUEL_DEMAND_RAW.offset - from))
+            allocated: .Ok(std.bytes.load_i64_le(span, engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset - from))
+        }
+    )
+}
+priv fn container_span(container: engine.memory.Object<engine.parts.CountryAirContainer>, why: str) -> [u8; 72] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let span: [u8; 72] = [0; 72]
+    if !engine.memory.read_bytes(container.address_of(engine.parts.CountryAirContainer.COUNTRY), mut span) { return refused(why)? }
+    span
+}
+
+/// A pool of a base of a state, without what it burns.
+pub fn AirBase.state_pool(registration: IndexedContainer, pool: u64, members: engine.memory.List, wings_start: u64, countries: engine.country.CountryReader, mut resolved: Resolved, mut database: PoolDatabase) -> CarrierPool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known = pool_metadata(PoolObservation { pointer: pool, registration, members, wings_start }, countries, mut resolved, mut database)?
+    CarrierPool { type_index: known.type_index, subunit_index: known.subunit_index, wings_start, wings_len: members.count, fuel: AirFuelInputsPacket {} }
+}
+
+/// The countries whose planes stand at a base of a state, in the game's order.
+pub fn AirBase.state_country_order(pointer: u64, source: AirBaseRow, countries: engine.country.CountryReader, mut resolved: Resolved, mut output: Vec<CountryOccurrence>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: pointer }
+    let identity: [u8; 16] = [0; 16]
+    let table = exe.sites.at(engine.parts.AirBase.VTABLE_RVA) ?? 0
+    if !engine.memory.read_bytes(pointer, mut identity) || table == 0 || std.bytes.load_u64_le(identity, 0) != table
+        || std.bytes.load_u64_le(identity, engine.parts.AirBase.HANDLE.offset) != source.id || source.state.is_none() {
+        return refused("state air-base summary identity mismatch")?
+    }
+    let dense = list_of(base, engine.parts.AirBase.REGISTERED_CONTAINERS, 8, NO_BASE_LIST)?
+    let indexed = list_of(base, engine.parts.AirBase.COUNTRY_CONTAINERS, 8, NO_BASE_LIST)?
+    for address in pointers_at(dense, 0, dense.count, "state air-base dense snapshot unreadable")? {
+        if address == 0 { return refused("state air-base dense occurrence is null")? }
+        let container: engine.memory.Object<engine.parts.CountryAirContainer> = engine.memory.Object { address }
+        check_base(container, engine.parts.CountryAirContainer.VTABLE_RVA)?
+        let (country, _, _) = AirBase.container_words(container_span(container, "state air-base container country snapshot unreadable")?)
+        let slot = resolved.slot(countries, country)?
+        let at = need(indexed.element(slot, 8), "state air-base dense country slot is outside its index")?
+        if engine.memory.read<u64>(at) != .Some(address) { return refused("state air-base dense country differs from its indexed container")? }
+        output.push(CountryOccurrence { country, slot })
+    }
+}
+/// Whether each of these countries still has the slot that it had.
+pub fn AirBase.verify_country_occurrences(countries: engine.country.CountryReader, mut resolved: Resolved, items: [CountryOccurrence]) -> bool needs { engine.memory.Game } {
+    for item in items { if (try resolved.slot(countries, item.country)).ok() != .Some(item.slot) { return false } }
+    true
+}

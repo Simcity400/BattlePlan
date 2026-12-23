@@ -1,78 +1,200 @@
+/// The planes on carriers: for every base that belongs to a ship its name, the countries whose planes stand there, and
+/// for each of them the pools with what they burn. It is told what the walk over all bases finds, step by step, and
+/// reads only what that walk does not.
 namespace engine.air
 
+/// `countries` and `host_name` say where the lists of `CarrierRows` have this base's part.
 @derive(Eq)
-pub struct CarrierBase {
-    pub base: u64
-    pub countries: Result<(u64, u64), engine.memory.Refused>
-    pub host_name: Result<Option<(u64, u64)>, engine.memory.Refused>
-}
+pub struct CarrierBase { pub base: u64, pub countries: Result<engine.memory.Span, engine.memory.Refused>, pub host_name: Result<Option<engine.memory.Span>, engine.memory.Refused> }
 
-pub struct CarrierBuffers {
-    pub bases: Vec<CarrierBase>
-    pub registrations: Vec<CarrierRegistration>
-    pub pools: Vec<CarrierPool>
-    pub countries: Vec<CountryOccurrence>
-    pub names: Vec<u8>
-    pub indexed: Vec<Option<IndexedContainer>>
-    pub resolved: Vec<Option<engine.memory.Country>>
-    pub country_terms: Vec<CountryTerms>
-    pub aces: Vec<AceSlot>
-    pub forecasts: Vec<ForecastSlot>
-}
+/// The planes of one country at a base, and where its pools are.
+@derive(Eq)
+pub struct CarrierRegistration { pub base: u64, pub country: u32, pub slot: u32, pub fuel: ContainerFuel, pub pools: Result<engine.memory.Span, engine.memory.Refused> }
 
-pub struct CarrierCapture {}
+/// Planes of one kind. Their wings are `wings_len` from `wings_start` on among those of the registration.
+@derive(Eq)
+pub struct CarrierPool { pub type_index: i32, pub subunit_index: u32, pub wings_start: u64, pub wings_len: u32, pub fuel: AirFuelInputsPacket }
 
 @derive(Eq)
-pub struct CarrierDemand {
-    pub bases: u64
-    pub registrations: u64
-    pub pools: u64
-    pub countries: u64
-    pub name_bytes: u64
-    pub indexed: u64
-    pub resolved: u64
-    pub country_terms: u64
-    pub aces: u64
-    pub forecasts: u64
-    pub raw_spans: u64
-    pub raw_bytes: u64
-    pub failure: Option<str>
+pub struct CarrierRows {
+    pub bases: Vec<CarrierBase> = []
+    pub registrations: Vec<CarrierRegistration> = []
+    pub pools: Vec<CarrierPool> = []
+    pub countries: Vec<CountryOccurrence> = []
+    pub names: Vec<u8> = []
 }
 
-@derive(Copy, Eq)
-pub struct CarrierLengths { pub bases: u64, pub registrations: u64, pub pools: u64, pub countries: u64, pub names: u64 }
+/// The base that is being read.
+priv struct BaseRead {
+    pointer: u64 = 0
+    handle: u64 = 0
+    /// Slots of its table, and whether every country in it was understood.
+    slots: u32 = 0
+    is_complete: bool = false
+    registration: Option<IndexedContainer> = .None
+    pools_start: u64 = 0
+    pools_failure: Option<str> = .None
+    expected_pools: Option<u32> = .None
+    seen_pools: u32 = 0
+    consumed_wings: u64 = 0
+}
+/// The pool that is being read. Without `fuel` it was refused, for `failure`.
+priv struct PoolRead { metadata: PoolMetadata, fuel: PoolFuel, failure: Option<str>, start: u64, members: engine.memory.List, seen: u32 }
 
-@derive(Eq)
-pub struct CarrierPool {
-    pub type_index: i32
-    pub subunit_index: u32
-    pub wings_start: u64
-    pub wings_len: u32
-    pub fuel: AirFuelInputsPacket
-    pub planes_raw: Option<i32>
+pub struct CarrierCapture {
+    pub rows: CarrierRows
+    priv countries: view engine.country.CountryReader
+    priv resolved: Resolved
+    priv database: PoolDatabase
+    priv references: engine.equipment.ScopedResolver
+    priv fuel: AirFuelReader
+    priv indexed: Map<u32, IndexedContainer>
+    priv base: BaseRead
+    priv in_base: bool
+    /// At most one.
+    priv pools: Vec<PoolRead>
 }
 
-@derive(Eq)
-pub struct CarrierRegistration {
-    pub base: u64
-    pub country: u32
-    pub slot: u32
-    pub fuel: ContainerFuel
-    pub pools: Result<(u64, u64), engine.memory.Refused>
+pub fn CarrierCapture.new(game_state: u64, countries: engine.country.CountryReader) -> CarrierCapture from { countries } needs { engine.memory.Game } {
+    CarrierCapture {
+        rows: CarrierRows {}, countries, resolved: Resolved.new(), database: PoolDatabase {}
+        references: engine.equipment.ScopedResolver.new(), fuel: AirFuelReader.new(game_state, countries)
+        indexed: Map.new(), base: BaseRead {}, in_base: false, pools: []
+    }
 }
 
-pub fn CarrierCapture.new(image: u64, game_state: u64, countries: engine.country.CountryReader, mut buffers: CarrierBuffers) -> CarrierCapture needs { engine.memory.Game } { sys.missing() }
-pub fn CarrierCapture.lengths(capture: CarrierCapture) -> CarrierLengths { sys.missing() }
-pub fn CarrierCapture.demand(capture: CarrierCapture) -> CarrierDemand { sys.missing() }
-pub fn CarrierCapture.begin_base(mut capture: CarrierCapture, pointer: u64, handle: u64, host_base: bool) { sys.missing() }
-pub fn CarrierCapture.indexed_header(mut capture: CarrierCapture, indexed_count: u32) { sys.missing() }
-pub fn CarrierCapture.authenticated_base(mut capture: CarrierCapture, source: AirBaseRow) { sys.missing() }
-pub fn CarrierCapture.indexed_container(mut capture: CarrierCapture, country: u32, slot: u32, pointer: u64) { sys.missing() }
-pub fn CarrierCapture.begin_registration(mut capture: CarrierCapture, move fuel: ContainerFuel) { sys.missing() }
-pub fn CarrierCapture.registration_header(mut capture: CarrierCapture, pool_count: u32) { sys.missing() }
-pub fn CarrierCapture.begin_pool(mut capture: CarrierCapture, pointer: u64, members: engine.memory.List) { sys.missing() }
-pub fn CarrierCapture.wing(mut capture: CarrierCapture, pointer: u64) { sys.missing() }
-pub fn CarrierCapture.finish_pool(mut capture: CarrierCapture) { sys.missing() }
-pub fn CarrierCapture.finish_registration(mut capture: CarrierCapture, accepted_wings: Option<u64>) { sys.missing() }
-pub fn CarrierCapture.finish_base(mut capture: CarrierCapture, original_complete: bool) { sys.missing() }
-pub fn CarrierCapture.finish_walk(mut capture: CarrierCapture) { sys.missing() }
+priv fn refusal<T>(why: str) -> Result<T, engine.memory.Refused> { .Err(engine.memory.Refused { why: why.clone() }) }
+
+/// The first reason counts.
+priv fn BaseRead.fail_pools(mut base: BaseRead, why: str) { if base.pools_failure.is_none() { base.pools_failure = .Some(why.clone()) } }
+
+/// The walk comes to the next base. Those that belong to no ship are left out.
+pub fn CarrierCapture.begin_base(mut capture: CarrierCapture, pointer: u64, handle: u64, is_on_ship: bool) needs { engine.memory.Game } {
+    capture.finish_base(false)
+    if !is_on_ship { return }
+    capture.rows.bases.push(CarrierBase { base: handle, countries: refusal("carrier base not observed"), host_name: refusal("carrier base row not admitted") })
+    capture.base = BaseRead { pointer, handle, pools_start: capture.rows.pools.len() }
+    capture.in_base = true
+}
+
+/// How many slots the base's table has.
+pub fn CarrierCapture.indexed_header(mut capture: CarrierCapture, slots: u32) {
+    if !capture.in_base { return }
+    capture.indexed.clear()
+    capture.base.slots = slots
+    capture.base.is_complete = true
+}
+
+/// The row that the walk made of the base earlier in the hour.
+pub fn CarrierCapture.authenticated_base(mut capture: CarrierCapture, source: AirBaseRow) needs { engine.memory.Game } {
+    if !capture.in_base || source.id != capture.base.handle || source.state.is_some() { return }
+    let before = capture.rows.names.len()
+    let name = try host_name(source, mut capture.references, mut capture.rows.names)
+    if name.is_err() { capture.rows.names.truncate(before) }
+    let last = capture.rows.bases.len() - 1
+    capture.rows.bases[last].host_name = move name
+}
+
+/// The planes of a country that the table has at `slot`.
+pub fn CarrierCapture.indexed_container(mut capture: CarrierCapture, country: u32, slot: u32, pointer: u64) {
+    if !capture.in_base { return }
+    if slot >= capture.base.slots || pointer == 0 {
+        capture.base.is_complete = false
+        return
+    }
+    let found = IndexedContainer { base: capture.base.handle, pointer, country, slot }
+    capture.indexed.insert(slot, found)
+    capture.base.registration = .Some(found)
+}
+
+pub fn CarrierCapture.begin_registration(mut capture: CarrierCapture, move fuel: ContainerFuel) {
+    if !capture.in_base { return }
+    let .Some(found) = capture.base.registration else { return }
+    capture.pools.clear()
+    capture.base.pools_start = capture.rows.pools.len()
+    capture.base.pools_failure = .None
+    capture.base.expected_pools = .None
+    capture.base.seen_pools = 0
+    capture.base.consumed_wings = 0
+    capture.rows.registrations.push(CarrierRegistration { base: found.base, country: found.country, slot: found.slot, fuel, pools: refusal("carrier registration membership incomplete") })
+}
+
+pub fn CarrierCapture.registration_header(mut capture: CarrierCapture, pool_count: u32) {
+    if capture.in_base && capture.base.registration.is_some() { capture.base.expected_pools = .Some(pool_count) }
+}
+
+pub fn CarrierCapture.begin_pool(mut capture: CarrierCapture, pointer: u64, members: engine.memory.List) needs { engine.memory.Game } {
+    if !capture.in_base { return }
+    let .Some(registration) = capture.base.registration else { return }
+    if capture.pools.len() != 0 { capture.base.fail_pools("carrier previous pool membership incomplete") }
+    capture.pools.clear()
+    capture.base.seen_pools += 1
+    let start = capture.base.consumed_wings
+    let found = try pool_metadata(PoolObservation { pointer, registration, members, wings_start: start }, capture.countries, mut capture.resolved, mut capture.database)
+    let metadata = PoolMetadata { owner: 0, definition: 0, type_index: 0, subunit_index: 0 }
+    let failure: Option<str> = .None
+    match found {
+        .Ok(known) => { metadata = known }
+        .Err(refused) => { failure = .Some(refused.why.clone()) }
+    }
+    let input = FuelPool { pointer, owner: metadata.owner, base_reference: registration.base, definition: metadata.definition, wing_count: members.count }
+    let fuel = if failure.is_none() { capture.fuel.begin_pool(input) } else { PoolFuel.none(input) }
+    capture.pools.push(PoolRead { metadata, fuel: move fuel, failure: move failure, start, members, seen: 0 })
+}
+
+/// The next wing of the pool.
+pub fn CarrierCapture.wing(mut capture: CarrierCapture, pointer: u64) needs { engine.memory.Game } {
+    if !capture.in_base || capture.pools.len() == 0 { return }
+    capture.pools[0].seen += 1
+    capture.base.consumed_wings += 1
+    if capture.pools[0].failure.is_none() { capture.fuel.wing(mut capture.pools[0].fuel, pointer) }
+}
+
+pub fn CarrierCapture.finish_pool(mut capture: CarrierCapture) {
+    if !capture.in_base { return }
+    let .Some(pool) = capture.pools.try_pop() else { return }
+    let PoolRead { metadata, fuel, failure, start, members, seen } = move pool
+    if failure is .Some(why) { capture.base.fail_pools(why) }
+    else if seen != members.count { capture.base.fail_pools("carrier pool membership incomplete") }
+    else { capture.rows.pools.push(CarrierPool { type_index: metadata.type_index, subunit_index: metadata.subunit_index, wings_start: start, wings_len: seen, fuel: fuel.finish() }) }
+}
+
+/// `accepted_wings` is how many wings the walk took over for this country, or `.None` when it gave the country up.
+pub fn CarrierCapture.finish_registration(mut capture: CarrierCapture, accepted_wings: Option<u64>) {
+    if !capture.in_base || capture.base.registration.is_none() { return }
+    capture.base.registration = .None
+    if capture.pools.len() != 0 { capture.base.fail_pools("carrier pool membership incomplete") }
+    capture.pools.clear()
+    if capture.base.expected_pools != .Some(capture.base.seen_pools) { capture.base.fail_pools("carrier registration pool census incomplete") }
+    if accepted_wings != .Some(capture.base.consumed_wings) { capture.base.fail_pools("carrier registration membership not admitted") }
+    let start = capture.base.pools_start
+    let last = capture.rows.registrations.len() - 1
+    if capture.base.pools_failure is .Some(why) {
+        capture.rows.registrations[last].pools = refusal(why)
+        capture.rows.pools.truncate(start)
+    } else {
+        capture.rows.registrations[last].pools = .Ok(engine.memory.Span { start, length: capture.rows.pools.len() - start })
+    }
+}
+
+/// `is_whole` says whether the walk understood the whole base.
+pub fn CarrierCapture.finish_base(mut capture: CarrierCapture, is_whole: bool) needs { engine.memory.Game } {
+    capture.finish_registration(.None)
+    if !capture.in_base { return }
+    capture.in_base = false
+    let last = capture.rows.bases.len() - 1
+    if !is_whole || !capture.base.is_complete {
+        capture.rows.bases[last].countries = refusal("carrier indexed registrations incomplete")
+        return
+    }
+    let start = capture.rows.countries.len()
+    let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: capture.base.pointer }
+    let read = try dense_countries(base, capture.base.handle, capture.countries, mut capture.resolved, capture.indexed, mut capture.rows.countries)
+    if read is .Err(refused) {
+        capture.rows.countries.truncate(start)
+        capture.rows.bases[last].countries = refusal(refused.why)
+    } else { capture.rows.bases[last].countries = .Ok(engine.memory.Span { start, length: capture.rows.countries.len() - start }) }
+}
+
+/// The walk is over, also when it stopped early.
+pub fn CarrierCapture.finish_walk(mut capture: CarrierCapture) needs { engine.memory.Game } { capture.finish_base(false) }
