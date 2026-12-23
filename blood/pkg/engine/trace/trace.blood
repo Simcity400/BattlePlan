@@ -6,7 +6,8 @@
 /// spans u32, refused u32, payload length u32; the body; for each span the gap to the end of the one before
 /// it u64; for each its length u32; for each refused read its address u64; for each its length u32; the
 /// bytes of all spans, each XORed with what was last read at that address (0 where nothing was), even if the
-/// game refused a read there since. All refused reads of a place stand in its first step.
+/// game refused a read there since. All refused reads of a place stand in its first step, and those of a step
+/// of kind `Late` in that step. The next step's bytes are XORed as if there had been none of that kind.
 namespace engine.trace
 
 /// Why a comparison over a trace ends early.
@@ -52,6 +53,9 @@ pub enum Kind {
     Loose
     /// key of a site u64, its address u64, for every site
     Sites
+    /// what the thread of the step before it read in its hook only after other threads had gone on: it holds at
+    /// this place alone, and for all others the same reads follow at their own place
+    Late
 }
 
 priv fn kind_of(word: u32) -> Kind fails { Halt } {
@@ -70,6 +74,7 @@ priv fn kind_of(word: u32) -> Kind fails { Halt } {
         100 => .More
         101 => .Loose
         102 => .Sites
+        103 => .Late
         _ => fail .Damaged { why: "a step of an unknown kind" }
     }
 }

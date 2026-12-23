@@ -229,3 +229,66 @@ priv fn read_all(file: Vec<u8>) -> u64 fails { Halt } {
     }
     places
 }
+
+/// A capture; then a thread in a hook reads one stretch at once and, after another thread's event, a second one
+/// that has changed since the capture, one that was never read, and one that the game refuses.
+priv fn trace_with_late_reads() -> Vec<u8> {
+    let block: Vec<u8> = []
+    push_step(mut block, 0, 102, -1, [], [], [])
+    push_step(mut block, 1, 8, 100, [], [
+        engine.memory.Stretch { address: 0x7000, bytes: [i.to_u8() + 1 for i in 0u64..16] }
+        engine.memory.Stretch { address: 0x7020, bytes: [1, 2, 3, 4] }
+    ], [(0x9000, 8)])
+    push_step(mut block, 2, 3, 100, [], [engine.memory.Stretch { address: 0x7000, bytes: [0, 0, 0, 0, 0, 0, 0, 0] }], [])
+    push_step(mut block, 2, 103, 100, [], [
+        engine.memory.Stretch { address: 0x7008, bytes: [0x80, 0, 0, 0, 0, 0, 0, 0] }
+        engine.memory.Stretch { address: 0x8000, bytes: [7, 7] }
+        engine.memory.Stretch { address: 0x9000, bytes: [5, 5] }
+    ], [(0x7020, 4)])
+    push_step(mut block, 3, 3, 100, [], [], [])
+    push_step(mut block, 3, 101, 100, [], [
+        engine.memory.Stretch { address: 0x7008, bytes: [0x80, 0, 0, 0, 0, 0, 0, 0] }
+        engine.memory.Stretch { address: 0x8000, bytes: [7, 7] }
+        engine.memory.Stretch { address: 0x9000, bytes: [5, 5] }
+    ], [(0x7020, 4)])
+    push_step(mut block, 4, 3, 100, [], [], [])
+    file_of([block])
+}
+
+test "a hook sees what its thread read late, the others only from there on" {
+    provide { Replayed(File.open(trace_with_late_reads())?) } {
+        let _ = Replay.next()?
+        let _ = Replay.next()?
+        // At the hook: both stretches together, the new byte in them, the stretch nobody read before, the refusal.
+        let both: [u8; 16] = [0; 16]
+        assert engine.memory.Memory.copy(0x7000, mut both)
+        assert both == [1u8, 2, 3, 4, 5, 6, 7, 8, 0x89, 10, 11, 12, 13, 14, 15, 16]
+        assert engine.memory.Memory.word(0x8000, 2) is .Some(0x0707)
+        assert engine.memory.Memory.word(0x9000, 2) is .Some(0x0505)
+        assert engine.memory.Memory.word(0x7020, 4) is .None
+        assert Replay.told().exact == 3 && Replay.told().refused == 1 && Replay.older().is_empty()
+        // At the other thread's event nothing of it has happened.
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x7008, 1) is .Some(9)
+        assert engine.memory.Memory.word(0x7020, 4) is .Some(0x0403_0201)
+        assert engine.memory.Memory.word(0x9000, 8) is .None
+        assert Replay.told().carried == 2 && Replay.told().refused_earlier == 1
+        assert Replay.older() == [Older { number: 3, hour: 100, reads: 3, address: 0x7008, length: 1 }]
+        // From the place of the reads on it has.
+        let _ = Replay.next()?
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x7008, 1) is .Some(0x89)
+        assert engine.memory.Memory.word(0x8000, 2) is .Some(0x0707)
+        assert engine.memory.Memory.word(0x7020, 4) is .None
+        assert Replay.told().changed_later == 1
+        assert Replay.next()? is .None
+    }
+}
+
+test "a late read of others is a hole until its place" {
+    provide { Replayed(File.open(trace_with_late_reads())?) } {
+        for _ in 0u64..3 { let _ = Replay.next()? }
+        assert engine.memory.Memory.word(0x8000, 2) is .None
+        assert halt_text(try Replay.next()) == "not in the trace: 2 bytes at 0x8000, place 3, hour 100"
+    }
+}
