@@ -1,0 +1,2 @@
+ideas = { country = { zz_text = { name = "ok" } } zz_group = { } }
+ideas = { country = { "zzé" = { } zz_picture = { picture = "é" } } "é" = { } }

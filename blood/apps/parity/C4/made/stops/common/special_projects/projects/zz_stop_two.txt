@@ -1,0 +1,1 @@
+zz_project = { resource_cost = { zz_unknown { a = b } } }

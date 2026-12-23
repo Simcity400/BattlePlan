@@ -1,0 +1,2 @@
+zz_sub = { name = zz track = zz_track xor = { zz_sub_two } rewards = { zz_reward = { mastery = 0.5 enable_tactic = zz_first modifier = { stability_factor = 0.1 } description = zz } zz_reward_two = { mastery = x effect = { add_political_power = 1 } infantry = { soft_attack = 0.1 } stability_factor = 0.3 } } }
+zz_sub_two = { track = { zz_track zz_none zz_track_three } reward_gfx = a allow_in_multiple_tracks = yes }

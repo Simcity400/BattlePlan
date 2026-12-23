@@ -1,0 +1,2 @@
+GER = { male = { names = { A } surnames = { B } } }
+any { x = { every { a = b } } }

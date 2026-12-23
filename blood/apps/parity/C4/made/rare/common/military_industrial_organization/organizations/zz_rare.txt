@@ -1,0 +1,22 @@
+zz_base = {
+	name = zz_base_name icon = GFX_base background = GFX_background equipment_type = { infantry_equipment } research_categories = { infantry_weapons } allowed = { tag = GER } visible = { always = yes } available = { tag = GER }
+	tree_header_text = { text = zz_header x = 3 } tree_header_text = { x = 4 }
+	initial_trait = { name = zz_first equipment_bonus = { build_cost_ic = 0.1 } organization_modifier = { military_industrial_organization_research_bonus = 0.1 custom_modifier_tooltip = zz_a custom_modifier_tooltip = zz_b custom_modifier_tooltip = zz_c } }
+	trait = { token = zz_one name = zz_one_name icon = GFX_one position = { x = 1 y = 2 } equipment_bonus = { build_cost_ic = 0.1 build_cost_ic = 0.5 reliability = 0.1 no_such = 1 } production_bonus = { production_cost_factor = -0.1 } organization_modifier = { stability_factor = 0.5 } special_trait_background = yes limit_to_equipment_type = { infantry_equipment } }
+	trait = { token = zz_two relative_position_id = zz_one position = { x = -1 y = 3 } parent = { traits = { zz_one } } equipment_bonus = { reliability = 0.1 } equipment_bonus = { reliability = 0.2 production_cost_factor = 1 } equipment_bonus = { reliability = 0.3 } }
+	trait = { token = zz_three relative_position_id = zz_two parent = { traits = { zz_one zz_two } num_parents_needed = 2 } any_parent = { zz_one zz_two } all_parents = { zz_one zz_two } mutually_exclusive = { zz_two } available = { always = yes } visible = { always = no } }
+	trait = { token = zz_four relative_position_id = zz_five } trait = { token = zz_five relative_position_id = zz_four } trait = { token = zz_six relative_position_id = zz_nowhere position = { x = 9 y = 9 } }
+}
+zz_child = {
+	include = zz_base delete_included_values = { icon visible name research_categories } name = zz_child_name
+	initial_trait = { delete_included_values = { name equipment_bonus } }
+	override_trait = { token = zz_one delete_included_values = { name icon position equipment_bonus organization_modifier limit_to_equipment_type } production_bonus = { production_capacity_factor = 0.1 } }
+	override_trait = { token = zz_two name = zz_two_child organization_modifier = { } } override_trait = { token = zz_not_there }
+	remove_trait = { zz_three } add_trait = { token = zz_seven parent = { traits = { zz_one } } } trait = { token = zz_four name = zz_four_child }
+}
+zz_grandchild = { include = zz_child initial_trait = { } }
+zz_plain_child = { include = zz_base delete_included_values = { initial_trait available background equipment_type tree_header_text } }
+zz_third = { include = zz_plain_child }
+zz_orphan = { include = zz_no_parent name = zz_orphan_name }
+zz_early = { include = zz_late } zz_late = { name = zz_late_name initial_trait = { name = zz_late_first } }
+zz_early_two = { include = zz_grandchild delete_included_values = { name } }

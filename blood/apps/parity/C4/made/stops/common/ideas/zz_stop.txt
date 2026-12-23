@@ -1,0 +1,1 @@
+ideas = { country = { zz_before = { } zz_rules = { rule = { override = { 9999 = X } } } zz_after = { } } }

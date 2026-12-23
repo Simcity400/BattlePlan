@@ -1,0 +1,2 @@
+zz_policy = { visible = { any_war_participation = { a = b } } }
+zz_after = { }

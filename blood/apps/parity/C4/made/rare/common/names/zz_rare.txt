@@ -1,0 +1,3 @@
+GER_x = { male = { names = { Zed "Two Words" Ünal } surnames = { One Two Three } } female = { names = { A } surnames = { B } } }
+SOV = { male = { names = { Lone } } }
+ABC = { female = { names = { Only } surnames = { Women } } }

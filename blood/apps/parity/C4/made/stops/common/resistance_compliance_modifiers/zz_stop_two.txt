@@ -1,0 +1,1 @@
+zz_modifier = { state_modifier = { zz_unknown { a = b } stability_factor { c = d } } }

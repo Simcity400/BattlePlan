@@ -1,0 +1,14 @@
+zz_possible = { input = game:all_possible_countries }
+zz_states = { input = game:all_states operators = { owned_states } }
+zz_controlled = { input = game:scope operators = { controlled_states } }
+zz_subjects = { input = game:scope operators = { country_and_all_subjects limit = { always = yes } } }
+zz_members = { input = game:scope operators = { faction_members } }
+zz_loop = { input = collection:zz_loop_two }
+zz_loop_two = { input = collection:zz_loop name = zz_name }
+zz_constant = { input = constant:zz.b name = { localization_key = zz_key VALUE = 4 } }
+zz_nowhere = { input = collection:zz_none operators = { owned_states } }
+zz_odd = { input = something }
+zz_bare = { operators = { faction_members } }
+zz_limit = { input = game:all_countries operators = { limit = { tag = GER } } }
+zz_twice = { input = game:scope }
+zz_twice = { input = game:scope }

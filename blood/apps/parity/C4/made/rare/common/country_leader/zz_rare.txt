@@ -1,0 +1,2 @@
+leader_traits = { zz_trait = { command_power = 5 command_power = x command_cap_increase = 1 command_cap_cost = 2 random = no sprite = 3 available = { always = yes } ai_strategy = { type = conquer id = GER value = 3 } ai_will_do = { factor = 0 } equipment_bonus = { infantry_equipment = { build_cost_ic = zz instant = yes } } targeted_modifier = { tag = FRA cic_to_target_factor = zz } targeted_modifier = { } stability_factor = 0.1 stability_factor = zz custom_modifier_tooltip = zz_tt } zz_trait = { stability_factor = 0.5 }  }
+other = { }

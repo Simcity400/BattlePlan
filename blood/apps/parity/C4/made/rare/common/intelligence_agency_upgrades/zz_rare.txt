@@ -1,0 +1,4 @@
+zz_branch = { zz_upgrade = { picture = GFX_a frame = 3 level = { modifier = { stability_factor = 0.1 } complete_effect = { add_political_power = 1 } } level = { } ai_will_do = { base = 1 } modifiers_during_progress = { stability_factor = 0.1 } } }
+zz_branch_two = { zz_upgrade = { level = { } level = { } level = { } } zz_other = { } }
+zz_branch = { zz_upgrade = { picture = GFX_later } zz_more = { odd = 4 } }
+ 

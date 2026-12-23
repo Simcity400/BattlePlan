@@ -1,0 +1,6 @@
+zz_dynamic = {
+	icon = "GFX_zz" enable = { always = yes } remove_trigger = { always = no } attacker_modifier = yes
+	stability_factor = 0.1 war_support_factor = zz_variable political_power_factor = constant:zz.b name = x data = y no_such_modifier = 0.2 no_such_other = zz_variable
+	custom_modifier_tooltip = zz_tt hidden_modifier = { army_attack_factor = 0.1 } added_modifier = { army_defence_factor = zz }
+	"political_power_gain" = 1
+}

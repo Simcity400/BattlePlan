@@ -1,0 +1,4 @@
+zz_folder = { name = zz_name tab_gfx = GFX_t ledger = army allowed = { always = yes } odd = 3 }
+zz_folder = { name = { localization_key = zz X = 3 } }
+zz_bar = { name = "a|b" }
+zz_bare = { }

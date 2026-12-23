@@ -1,0 +1,2 @@
+zz_balance = { range = { id = a modifier = { stability_factor = "ok" } } }
+zz_balance_two = { range = { id = b modifier = { "stabilityé" = 1 } } }

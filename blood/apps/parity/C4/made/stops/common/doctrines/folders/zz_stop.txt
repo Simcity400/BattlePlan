@@ -1,0 +1,1 @@
+zz_folder = { allowed = { any_war_participation = { a = b } } }

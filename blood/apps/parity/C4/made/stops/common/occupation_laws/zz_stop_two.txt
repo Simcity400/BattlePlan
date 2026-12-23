@@ -1,0 +1,3 @@
+zz_law_two = { tooltip = a }
+zz_bytes = { icon = "a:3" tooltip = "é" }
+"é" = { }

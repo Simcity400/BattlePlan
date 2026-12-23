@@ -1,0 +1,2 @@
+zz_six = { trait = { limit_to_equipment_type = { a { b } } } }
+zz_seven = { trait = { name = "é" } }

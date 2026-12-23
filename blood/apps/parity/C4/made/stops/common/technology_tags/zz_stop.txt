@@ -1,0 +1,1 @@
+technology_folders = { zz_folder = { available = { any_war_participation = { a = b } } } }

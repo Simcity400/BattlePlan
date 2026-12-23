@@ -1,0 +1,4 @@
+zz_trait = { name = "" modifier = { stability_factor = 0.1 } specialization = { specialization_land } available = { always = yes } icon = GFX_a }
+zz_trait = { name = again }
+zz_named = { name = zz_name }
+ 

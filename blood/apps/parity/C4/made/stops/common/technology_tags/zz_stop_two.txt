@@ -1,0 +1,2 @@
+technology_folders = { zz_fine = { } }
+technology_folders = { "é" = { } }

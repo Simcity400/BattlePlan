@@ -1,0 +1,2 @@
+zz_static = { stability_factor = 0.1 stability_factor = 0.2 hidden_modifier = { war_support_factor = 0.3 } added_modifier = { political_power_factor = 0.1 } }
+zz_renamed = { key = zz_other_name political_power_factor = 1 }

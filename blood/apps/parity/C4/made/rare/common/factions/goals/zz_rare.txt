@@ -1,0 +1,3 @@
+zz_goal = { name = zz description = { localization_key = zz X = 4 } category = zz_c group = zz_g is_goal = maybe is_repeatable = yes }
+zz_goal = { name = again }
+zz_goal_in = { name = other }

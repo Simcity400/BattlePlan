@@ -1,0 +1,2 @@
+other = { }
+unit_medals = { zz_medal = { icon = GFX_a frame = 3 frame = x cost = 5 officer_xp = { base = 3 } unit_modifiers = { stability_factor = 0.1 } leader_modifiers = { } ship_modifiers = { war_support_factor = 0.1 } one_time_effect = { add_experience = 1 } available = { always = yes } } zz_medal_two = { frame = +4 } }

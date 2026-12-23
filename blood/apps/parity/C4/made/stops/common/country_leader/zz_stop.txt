@@ -1,0 +1,1 @@
+leader_traits = { zz_fine = { } zz_odd = { ai_strategy = { odd = 3 } } zz_after = { } }

@@ -1,0 +1,2 @@
+zz_template = { name = zz }
+zz_bytes = { name = { localization_key = zz "é" = 4 } }

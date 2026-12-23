@@ -1,0 +1,2 @@
+unit_medals = { zz_b = { unit_modifiers = { zz_unknown { a = b } } } }
+unit_medals = { zz_bytes = { unit_modifiers = { stability_factor = "é" } ship_modifiers = { "aé" = 1 } } }

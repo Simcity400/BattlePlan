@@ -1,0 +1,2 @@
+technologies = { zz_g = { } }
+technologies = { "zzé" = { } }
