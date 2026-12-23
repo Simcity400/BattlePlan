@@ -1136,15 +1136,7 @@ impl History {
             self.reset(None);
         }
         let delta = self.last.map_or(0.0, |previous| (time - previous).max(0.0));
-        let patrol = Frame {
-            delta,
-            scale_delta: delta,
-            gates,
-            shown: [land_shown, ship_shown],
-            arrows: arrows_shown,
-            steady: self.steady,
-        };
-        self.patrols.advance(camera, viewport, patrol, &mut self.epoch);
+        self.patrols.advance((camera, viewport), delta, gates, self.steady, &mut self.epoch);
         let placed = if !self.any_shown
             && !land_shown
             && !ship_shown

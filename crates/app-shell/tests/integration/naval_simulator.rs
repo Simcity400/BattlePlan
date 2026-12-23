@@ -845,7 +845,7 @@ fn the_battle_window_tells_about_what_is_pointed_at_and_disengage_orders_the_fle
     let bounds: Vec<f64> = window("window")["bounds"].as_array().unwrap().iter().map(number).collect();
     let point = |x: f64, y: f64| [bounds[0] + x, bounds[1] + y];
     let button = point(f64::from(navy::DISENGAGE_AT) + 1.0, 1.0);
-    for (name, [x, y]) in [("battleships", point(102.0, 94.0)), ("destroyers", point(202.0, 94.0)), ("disengage", button), ("away", [2.0, 2.0])] {
+    for (name, [x, y]) in [("battleships", point(101.0, 91.0)), ("destroyers", point(201.0, 91.0)), ("disengage", button), ("away", [2.0, 2.0])] {
         steps.push(json!({ "move": { "x": x, "y": y } }));
         steps.extend(settled());
         steps.push(page.snapshot(name));

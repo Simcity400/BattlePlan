@@ -105,9 +105,9 @@ pub(crate) fn read(quarters: &Quarters<'_>, starts: &[Starts<'_>], tags: &[Strin
             }
         }
         for (what, mission, convoys, found) in [
-            ("surface raiders", Mission::ConvoyRaiding, 0, raiders(&powers)),
+            ("raiders", Mission::ConvoyRaiding, 0, raiders(&powers)),
             ("submarine pack", Mission::ConvoyRaiding, 0, typical(&powers, false, |roles, _| roles.iter().eq([&Role::Submarine]))),
-            ("convoy with escorts", Mission::ConvoyEscort, CONVOY, typical(&powers, true, |roles, _| roles.iter().eq([&Role::Screen]))),
+            ("convoy", Mission::ConvoyEscort, CONVOY, typical(&powers, true, |roles, _| roles.iter().eq([&Role::Screen]))),
         ] {
             if let Some(Found { power, at, .. }) = found {
                 let side = Side { convoys, ..power.side(quarters, &[at], mission) };

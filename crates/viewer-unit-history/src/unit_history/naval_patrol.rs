@@ -1,8 +1,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use super::{Frame, MESH_FORWARD_OFFSET, ModelInstance, MovementDelta};
+use super::{MESH_FORWARD_OFFSET, ModelInstance, MovementDelta};
 use viewer_gpu::{camera::Camera, province_admission::Admission};
 use viewer_models::entity_animation::{MOVE, Random};
+use viewer_unit_reads::model_admission::Gates;
 
 const SHIPS_PER_REGION: usize = 8;
 const START_TRIES: usize = 5;
@@ -127,7 +128,7 @@ impl History {
         self.regions.values().any(|region| region.shown && !region.ships.is_empty())
     }
 
-    pub(super) fn advance(&mut self, camera: Camera, viewport: [u32; 2], frame: Frame, identity: &mut u32) {
+    pub(super) fn advance(&mut self, (camera, viewport): (Camera, [u32; 2]), delta: f32, gates: Gates, steady: bool, identity: &mut u32) {
         let Sources { waters, regions } = &self.sources;
         if regions.is_empty() {
             return;
@@ -139,8 +140,8 @@ impl History {
             let region = self.regions.entry(id).or_insert_with(|| Region { random: Random::new(id), ships: Vec::new(), shown: false });
             region.shown = seas.iter().any(|&province| view.admits_province(&self.bounds, province));
             if region.shown {
-                region.crew(waters, seas, missions, width, frame.steady, identity);
-                region.sail(waters, width, frame);
+                region.crew(waters, seas, missions, width, steady, identity);
+                region.sail(waters, width, delta, gates);
             }
         }
     }
@@ -258,7 +259,7 @@ impl Region {
         best.1
     }
 
-    fn sail(&mut self, waters: &Waters, width: f32, Frame { delta, gates, .. }: Frame) {
+    fn sail(&mut self, waters: &Waters, width: f32, delta: f32, gates: Gates) {
         let step = delta.min(LONGEST_FRAME) * gates.mission_speed;
         for index in 0..self.ships.len() {
             let mut ship = self.ships[index];

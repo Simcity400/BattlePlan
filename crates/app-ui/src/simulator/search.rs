@@ -81,7 +81,7 @@ fn settings(m: &mut Menu<'_>, desk: &mut Desk<'_>, width: f32) {
             ("Admiral", hunt.free.admiral, |hunt, to| hunt.free.admiral = to),
             ("Navy Spirits", hunt.free.spirits, |hunt, to| hunt.free.spirits = to),
         ];
-        parts::grid(m, width, c.simulator_condition_width, locks, |m, (label, on, set)| {
+        parts::grid(m, width, f32::midpoint(width, 0.0) - c.settings_row_pad_x - c.simulator_gap, locks, |m, (label, on, set)| {
             if let Some(to) = parts::check(m, id.with(("free", label)), label, on) {
                 hunted(desk, |hunt| set(hunt, to));
             }

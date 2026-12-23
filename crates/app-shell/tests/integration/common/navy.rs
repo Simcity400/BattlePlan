@@ -800,6 +800,7 @@ const NAMES: &[(&str, &str)] = &[
     ("zz_deeps", "Zed Deeps"),
     ("ocean", "Zed Ocean"),
     ("DISENGAGE_FROM_COMBAT", "Break Off"),
+    ("NAVAL_COMBAT_SHIP_TOOLTIP", "$NAME|W$ $STATUS|Y$: "),
     ("DISENGAGE_FROM_COMBAT_DONE", "Breaking Off"),
 ];
 
