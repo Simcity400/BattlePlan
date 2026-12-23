@@ -11,7 +11,7 @@ priv const ATTACK_NIGHT: engine.memory.Field<ArmyLeader, i64> = engine.memory.Fi
 /// The two sets, and where the list of values begins in each.
 pub const ArmyLeader.MOVEMENT_MODIFIER: engine.memory.Field<ArmyLeader, engine.memory.Place> = engine.memory.Field { offset: 0x408 }
 pub const ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER: engine.memory.Field<ArmyLeader, engine.memory.Place> = engine.memory.Field { offset: 0x4c8 }
-pub const ArmyLeader.MODIFIER_ACCUMULATOR: u64 = 0x10
+pub const ArmyLeader.MODIFIER_ACCUMULATOR: engine.memory.Field<ArmyLeader, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
 pub const ArmyLeader.ATTACK: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf58 }
 pub const ArmyLeader.DEFENSE: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf68 }
 pub const ArmyLeader.PLANNING: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf78 }
@@ -155,7 +155,7 @@ priv fn LeaderMemo.block_of(mut memo: LeaderMemo, army: u64, group: u64, class: 
     let .Some(kind) = class else { return refused(LEADER_FIELD)? }
     let is_separate_hq = kind == game.values.native.land_combat.DIVISION_CLASS && memo.is_separate(army, group)?
     let modifier = if is_separate_hq { ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER } else { ArmyLeader.MOVEMENT_MODIFIER }
-    .Some(MovementBlock { accumulator: leader.wrapping_add(modifier.offset + ArmyLeader.MODIFIER_ACCUMULATOR), is_separate_hq })
+    .Some(MovementBlock { accumulator: leader.wrapping_add(modifier.offset + ArmyLeader.MODIFIER_ACCUMULATOR.offset), is_separate_hq })
 }
 
 /// Whether a division's order is another one than that of its army's headquarters.
