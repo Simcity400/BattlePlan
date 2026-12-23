@@ -225,6 +225,14 @@ impl<D: Send + 'static> Pool<D> {
     }
 
     pub fn run_each(&mut self, name: String, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {
+        self.each(name, task, |pool, task| pool.push_task(task, true));
+    }
+
+    pub fn run_each_apart(&mut self, name: &str, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {
+        self.each(name.to_owned(), task, |_, task| std::thread::Builder::new().name(name.to_owned()).stack_size(FRAME_STACK).spawn(move || drop(task())).is_ok());
+    }
+
+    fn each(&mut self, name: String, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static, start: impl FnOnce(&Self, Task<D>) -> bool) {
         let (doing, id) = (Arc::clone(&self.doing), self.sent.load(Ordering::Relaxed) ^ (1 << 63));
         self.doing.lock().unwrap_or_else(PoisonError::into_inner).push((id, name));
         let (finished, ringer, wake, sent, active) = (self.finished.clone(), self.ringer.clone(), Arc::clone(&self.wake), Arc::clone(&self.sent), Arc::clone(&self.active_lanes));
@@ -247,7 +255,7 @@ impl<D: Send + 'static> Pool<D> {
             wake();
             None
         };
-        if !self.push_task(Box::new(guarded), true) {
+        if !start(self, Box::new(guarded)) {
             self.active_lanes.fetch_sub(1, Ordering::Relaxed);
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
         }

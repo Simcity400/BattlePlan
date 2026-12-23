@@ -1636,7 +1636,9 @@ impl Shell {
         let held = self.app.settings().value().folders.clone();
         let mut left: std::collections::BTreeSet<Option<PathBuf>> = [(folders.game, held.game), (folders.user, held.user), (folders.recordings, held.recordings)].into_iter().filter(|(chosen, held)| chosen != held).map(|(chosen, _)| chosen).collect();
         let answers = self.answers.clone();
-        self.saves.run_each("chosen folder".to_owned(), move |emit| {
+        let gate = self.held_saves.clone();
+        self.saves.run_each_apart("chosen folder", move |emit| {
+            gate.iter().for_each(released);
             let mut say = |folder: Option<PathBuf>, found: FolderFound| emit(Done::App(Box::new(AppEvent::FolderChecked { token, folder, found })));
             if left.remove(&None) {
                 say(None, FolderFound::Taken);
