@@ -66,7 +66,7 @@ def rust():
 
 
 def tag(line):
-    return re.match(rb"[a-z ]*?(?= [-!x0-9]|$)", line).group().decode()
+    return re.match(rb"[a-z ]*?(?= [-!x0-9A-Z]|$)", line).group().decode()
 
 
 def sections(side):
