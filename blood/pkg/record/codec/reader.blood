@@ -1,0 +1,75 @@
+/// Reading the recording's number and byte forms. Each reader takes the bytes and moves `at` past
+/// what it read. The bytes stay a parameter of their own: a struct that holds a slice cannot be
+/// passed `mut` through a trait.
+namespace record.codec
+
+pub fn take(bytes: [u8], mut at: u64, count: u64) -> [u8] from { bytes } fails { record.Invalid } {
+    if at > bytes.len() || count > bytes.len() - at { fail record.Invalid { why: "truncated field" } }
+    let from = at
+    at += count
+    bytes[from..from + count]
+}
+
+@inline
+pub fn take_byte(bytes: [u8], mut at: u64) -> u8 fails { record.Invalid } {
+    if at >= bytes.len() { fail record.Invalid { why: "truncated field" } }
+    at += 1
+    bytes[at - 1]
+}
+
+pub fn take_u32_le(bytes: [u8], mut at: u64) -> u32 fails { record.Invalid } {
+    std.bytes.load_u32_le(take(bytes, mut at, 4)?, 0)
+}
+
+/// A whole number in seven-bit groups, lowest first. Refuses a longer spelling than needed.
+pub fn take_varint(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+    if at < bytes.len() && bytes[at] < 0x80 { return uint.U128.from_u8(take_byte(bytes, mut at)?) }
+    take_groups(bytes, mut at)?
+}
+
+priv fn take_groups(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+    let value = uint.U128.ZERO
+    for index in 0u64..19 {
+        let byte = take_byte(bytes, mut at)?
+        let payload = byte & 0x7f
+        if index == 18 && (payload > 3 || byte >= 0x80) { fail record.Invalid { why: "varint exceeds u128" } }
+        value = value.bit_or(uint.U128.from_u8(payload).shl(index * 7))
+        if byte < 0x80 {
+            if index != 0 && payload == 0 { fail record.Invalid { why: "noncanonical overlong varint" } }
+            return value
+        }
+    }
+    fail record.Invalid { why: "varint exceeds u128" }
+}
+
+pub fn take_varint_u64(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    let value = take_varint(bytes, mut at)?
+    if value.high_u64() != 0 { fail record.Invalid { why: "varint exceeds u64" } }
+    value.low_u64()
+}
+
+pub fn take_varint_u32(bytes: [u8], mut at: u64) -> u32 fails { record.Invalid } {
+    let value = take_varint(bytes, mut at)?
+    if value.high_u64() != 0 || value.low_u64() > std.u32.MAX.to_u64() { fail record.Invalid { why: "varint exceeds u32" } }
+    value.low_u64().to_u32()
+}
+
+pub fn take_zigzag(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } {
+    let value = take_varint_u64(bytes, mut at)?
+    (value >> 1).to_i64() ^ (0i64).wrapping_sub((value & 1).to_i64())
+}
+
+pub fn take_zigzag_i32(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } {
+    let value = take_varint_u32(bytes, mut at)?
+    (value >> 1).to_i32() ^ (0i32).wrapping_sub((value & 1).to_i32())
+}
+
+/// Two halves, each a varint, high half first: object handles have small halves.
+pub fn take_handle(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    let high = take_varint_u32(bytes, mut at)?.to_u64()
+    (high << 32) | take_varint_u32(bytes, mut at)?.to_u64()
+}
+
+pub fn finish(bytes: [u8], at: u64) fails { record.Invalid } {
+    if at != bytes.len() { fail record.Invalid { why: "trailing bytes" } }
+}

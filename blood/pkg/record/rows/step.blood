@@ -1,0 +1,36 @@
+/// Rounding a stored amount to the step the game shows it in.
+namespace record.rows
+
+@derive(Copy, Eq, std.Name)
+pub enum Rounding { TowardZero, TowardZeroNonzero, HalfAwayFromZero, HalfAwayFromZeroNonzero }
+
+/// `raw` is the step in stored units: 10_000 is a tenth of a game value with five decimals.
+@derive(Copy, Eq)
+pub struct Step { pub raw: i64, pub rounding: Rounding }
+
+/// Values that mean something other than an amount. A step leaves them alone.
+@inline
+priv fn is_sentinel(value: i64) -> bool { value <= std.i64.MIN + 1 || value == std.i64.MAX }
+
+pub fn Step.units(step: Step, value: i64) -> i64 {
+    if is_sentinel(value) { return value }
+    let raw = step.raw.to_u64()
+    let magnitude = value.unsigned_abs()
+    let truncated = magnitude / raw
+    let half_up = truncated + (if 2 * (magnitude % raw) >= raw { 1 } else { 0 })
+    let quotient = match step.rounding {
+        .TowardZero => truncated
+        .TowardZeroNonzero => if magnitude != 0 && truncated == 0 { 1 } else { truncated }
+        .HalfAwayFromZero => half_up
+        .HalfAwayFromZeroNonzero => if magnitude != 0 && half_up == 0 { 1 } else { half_up }
+    }
+    if quotient * raw > std.i64.MAX.to_u64() { quotient -= 1 }
+    if value < 0 { - quotient.to_i64() } else { quotient.to_i64() }
+}
+
+pub fn Step.value(step: Step, units: i64) -> i64 fails { record.Invalid } {
+    if is_sentinel(units) { return units }
+    let value = units.checked_mul(step.raw) catch { std.Overflow {} => std.i64.MAX }
+    if is_sentinel(value) { fail record.Invalid { why: "display step value exceeds native range" } }
+    value
+}

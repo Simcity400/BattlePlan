@@ -1,0 +1,7 @@
+/// The command line.
+Package {
+    name: "battleplan_cli"
+    entry: "battleplan_cli.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler] }, Dep { name: "codec", allow_ffi: true }]
+}

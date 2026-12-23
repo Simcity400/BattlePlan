@@ -1,0 +1,118 @@
+/// The codings of format 1, for the places where later formats write the same thing in another way.
+///
+/// The container, the directories and the snapshots are the same but for two things: nothing shares a
+/// section, so no name has a slot, and a snapshot uses only two of its flags. What is read here ends in
+/// the same types, so nothing above the decoders knows which format it reads.
+namespace record.file
+
+/// How a recording writes its keys, its changes and its logs, and what becomes of a column's cells.
+@derive(Copy, Eq)
+pub enum Coding {
+    /// Formats 6 to 8.
+    Compact
+    /// Format 1.
+    Early { rewrite: Rewrite }
+}
+
+@inline
+pub fn Coding.is_early(coding: Coding) -> bool { coding != .Compact }
+
+@inline
+pub fn Coding.rewrite(coding: Coding) -> Rewrite { if coding is .Early { rewrite } { rewrite } else { .Nothing } }
+
+/// The coding of one column, when this is the coding of its recording.
+pub fn Coding.in_column(coding: Coding, table: TableId, field: Field) -> Coding {
+    if coding is .Early { rewrite } && rewrite == .ByColumn { .Early { rewrite: Rewrite.of(table, field) } } else { coding }
+}
+
+/// Reads `count` keys, each the difference from the one before as a 128-bit varint, onto the end of `keys`.
+fn read_early_keys(mut c: Cursor, count: u64, mut keys: Vec<Key>) fails { Refused } {
+    keys.reserve(std.num.min(count, c.remaining()))
+    let key = Key { high: 0, low: 0 }
+    for _ in 0..count {
+        key = key.plus(read_wide_zigzag(mut c)?)
+        keys.push(key)
+    }
+}
+
+@overflow(wrap)
+priv fn Key.plus(key: Key, step: Key) -> Key {
+    let low = key.low + step.low
+    let carried: u64 = if low < key.low { 1 } else { 0 }
+    Key { high: key.high + step.high + carried, low }
+}
+
+@overflow(wrap)
+priv fn read_wide_zigzag(mut c: Cursor) -> Key fails { Refused } {
+    let high: u64 = 0
+    let low: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let byte = c.u8()?
+        if shift == 126 && byte > 3 { fail damaged("a section", "holds a key wider than 128 bits") }
+        let bits = (byte & 0x7f).to_u64()
+        if shift < 64 {
+            low |= bits << shift
+            if shift > 57 { high |= bits >> (64 - shift) }
+        } else {
+            high |= bits << (shift - 64)
+        }
+        if byte < 0x80 { break }
+        shift += 7
+        if shift > 126 { fail damaged("a section", "holds a key wider than 128 bits") }
+    }
+    let sign: u64 = 0 - (low & 1)
+    Key { high: (high >> 1) ^ sign, low: ((low >> 1) | (high << 63)) ^ sign }
+}
+
+/// Replays a run of changes, which format 1 always writes hour by hour.
+///
+/// The plane keeps the bytes of format 1, because the next edit builds on them. The watcher hears of today's.
+fn Plane.replay_early<W: Watcher>(mut plane: Plane, raw: [u8], rewrite: Rewrite, replay: Replay, mut watcher: W) fails { Refused } {
+    let c = Cursor.over(raw)
+    skip_days(mut c, replay.changes)?
+    let groups = read_due_groups(mut c, replay)?
+    let rows = read_early_rows(mut c, groups, replay.changes)?
+    let marks = Marks.flagged(c, replay.changes)?
+    c.skip(1 + marks.bits.len())?
+    let numbers: Vec<i64> = []
+    let due = rows.len()
+    read_packed_numbers(mut c, marks.carried(0, replay.changes), marks.carried(0, due), mut numbers)?
+    let run = HourRun { groups, rows, marks, numbers }
+    if plane.kind == .Number {
+        plane.replay_hour_numbers(run, rewrite, mut watcher)
+        c.finish(CHANGE_RUN)?
+    } else {
+        plane.replay_inline_edits(mut c, run, rewrite, mut watcher)?
+        if due == replay.changes { c.finish(CHANGE_RUN)? }
+    }
+}
+
+/// Passes the number of changes of each day, which only served to find an hour sooner.
+priv fn skip_days(mut c: Cursor, changes: u64) fails { Refused } {
+    let total: u64 = 0
+    for _ in 0..c.count()? {
+        total = total.saturating_add(c.varint()?)
+        if total > changes { fail damaged(CHANGE_RUN, "counts beyond its changes") }
+    }
+}
+
+/// Reads the rows of the due changes, packed at one width. Each hour's rows start over.
+priv fn read_early_rows(mut c: Cursor, groups: [HourGroup], changes: u64) -> Vec<u64> fails { Refused } {
+    let due: u64 = 0
+    for group in groups { due += group.held }
+    let steps: Vec<i64> = []
+    read_packed(mut c, 0, changes, due, mut steps)?
+    let rows: Vec<u64> = Vec.with_capacity(due)
+    let next: u64 = 0
+    for group in groups {
+        let row: u64 = 0
+        for _ in 0..group.held {
+            row = row.saturating_add(steps[next].to_u64())
+            if row > std.u32.MAX.to_u64() { fail damaged(CHANGE_RUN, "names a key out of range") }
+            rows.push(row)
+            next += 1
+        }
+    }
+    rows
+}
