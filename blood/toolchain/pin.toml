@@ -1,0 +1,7 @@
+upstream = "v0.0.19"
+commit = "2d107f137191b2c89b36998034017627a48fbf34"
+patches = []
+
+[win32]
+toolchain = "f523a025b98652f7ae9daffee133a5fa811527dffa5b93769aacb76c3daa4924"
+compiler = "bf4e553cf9e8b4a84e1b8069803d96d5db1f37bbb1cdd64c908d8863cc5bb55b"
