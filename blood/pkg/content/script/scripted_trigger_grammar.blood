@@ -86,7 +86,7 @@ priv fn ScriptedTriggers.note(mut triggers: ScriptedTriggers, path: str, read: c
 }
 
 pub fn parse(words: content.script.Vocabulary, files: [(str, Vec<u8>)], names: content.script.key_names.KeyNames) -> ScriptedTriggers {
-    let triggers: ScriptedTriggers = .default()
+    let triggers = ScriptedTriggers.default()
     for file in files { triggers.read_names(words, file.1, file.0) }
     let known: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
     triggers.templates.for_each { folded, _ => let _ = known.insert(folded.clone()) }

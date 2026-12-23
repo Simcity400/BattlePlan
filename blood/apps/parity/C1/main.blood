@@ -15,6 +15,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "textures" => provide { sys.maths.C } { textures(args[1], mut out)? }
             "pictures" => provide { sys.maths.C } { pictures(args[1], mut out)? }
             "cursors" => cursors(args[1], mut out)?
+            "mounts" => provide { std.tasks.PoolTasks } { mounts(args[1], mut out)? }
             _ => {
                 std.sys.Stdio.eprintln("no comparison called ${args[0]}")
                 return 2
@@ -486,4 +487,132 @@ fn cursors(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std
             out.push_byte('\n')
         }
     }
+}
+
+/// The system's own words are left out on both sides.
+fn unsystem(text: str) -> str {
+    let out = text.clone()
+    for kind in [std.sys.IoKind.NotFound, std.sys.IoKind.Denied, std.sys.IoKind.IsDir, std.sys.IoKind.NotDir, std.sys.IoKind.Invalid] { out = out.replace(kind.message(), "<system>") }
+    let line = std.bytes.Bytes.new()
+    push_line_text(mut line, out)
+    line.to_str() ?? "?"
+}
+fn quoted(text: str) -> str {
+    let out = ""
+    content.push_quoted(mut out, text)
+    out
+}
+fn quoted_list(texts: Vec<str>) -> str {
+    let all: Vec<str> = []
+    for text in texts { all.push(quoted(text)) }
+    "[${std.text.join(all, ", ")}]"
+}
+fn hex(bytes: [u8]) -> str {
+    let out = ""
+    for byte in bytes { content.push_hex_byte(mut out, byte) }
+    out
+}
+fn sha16(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    hex(digest[..8])
+}
+fn refusal(failure: content.Failure) -> str { "!${failure.cause == .NotFound} ${unsystem(failure.why)}" }
+fn listed(paths: Vec<Vec<u8>>) -> str {
+    let all = std.bytes.Bytes.new()
+    let shown: Vec<str> = []
+    for at in 0..paths.len() {
+        all.push_bytes(paths[at])
+        all.push_byte('\n')
+        if at < 60 { shown.push(std.text.from_utf8_lossy(paths[at])) }
+    }
+    "${paths.len()} ${sha16(all)} ${std.text.join(shown, " ")}"
+}
+fn told_paths(result: Result<Vec<Vec<u8>>, content.Failure>) -> str { match result { .Ok(paths) => listed(paths), .Err(failure) => refusal(failure) } }
+fn told_bytes(result: Result<Vec<u8>, content.Failure>) -> str { match result { .Ok(bytes) => sha16(bytes), .Err(failure) => refusal(failure) } }
+fn told_layer(layer: Option<u64>) -> str { if layer is .Some(layer) { "Some($layer)" } else { "None" } }
+
+fn mounts(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
+    let work = std.path.parent(list.replace("\\", "/")) ?? "."
+    let requests = std.sys.Fs.read_text("$work/requests.list")?.lines()
+    for line in std.sys.Fs.read_text(list)?.lines() {
+        let parts = line.split("\t")
+        out.push_str("== ${parts[0]} ${parts[1]}\n")
+        let told = try stack(parts, "$work/cache", requests, mut out)
+        if told is .Err(failure) { out.push_str("refused ${unsystem(failure.why)}\n") }
+    }
+}
+fn stack(parts: Vec<str>, cache: str, requests: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let (mount, gathered) = content.layers.gather(content.layers.GatherOptions { game_dir: parts[0].clone(), user_dir: parts[1].clone(), cache_dir: cache.clone(), dlc_order: .None })?
+    mounted(mount.layers(), gathered, requests, std.num.parse_u64(parts[2]) ?? 1, mut out)
+    let _ = mount.close()
+}
+fn mounted(layers: content.layers.Layers, found: content.layers.Gathered, requests: Vec<str>, step: u64, mut out: std.bytes.Bytes) needs { content.Reading } {
+    out.push_str("vanilla ${hex(found.vanilla_hash)} ${found.language}\n")
+    for dlc in found.dlc { out.push_str("dlc ${dlc.id} ${hex(dlc.hash)} ${if dlc.declared_checksum is .Some(sum) { "Some(${quoted(sum)})" } else { "None" }}\n") }
+    for one in found.mods { out.push_str("mod ${one.id} ${hex(one.hash)} | ${unsystem(one.display_name)} | ${unsystem(one.declared_version)}\n") }
+    for note in found.order_notes { out.push_str("note ${unsystem(note.text)} | ${if note.layers is .Some((dlc, mods)) { "Some((${quoted_list(dlc)}, ${quoted_list(mods)}))" } else { "None" }}\n") }
+    for path in found.expected_mounts { out.push_str("mount ${unsystem(path)}\n") }
+    for kind in found.mount_layers {
+        let text: str = if kind is .Some(kind) { match kind { .Dlc(id) => "dlc $id", .Mod(id) => "mod $id" } } else { "-" }
+        out.push_str("kind $text\n")
+    }
+    for name in found.mod_descriptors { out.push_str("descriptor $name\n") }
+    for (at, why) in found.withheld { out.push_str("withheld $at ${unsystem(why)}\n") }
+    for (at, why) in found.withheld_causes { out.push_str("cause $at ${unsystem(why)}\n") }
+    let effective = try layers.effective_paths()
+    let whole: str = match effective {
+        .Ok(paths) => {
+            let all: Vec<Vec<u8>> = []
+            for (path, layer) in paths {
+                let one = path.clone()
+                for byte in std.bytes.of_str(" $layer") { one.push(byte) }
+                all.push(one)
+            }
+            listed(all)
+        }
+        .Err(failure) => refusal(failure)
+    }
+    out.push_str("effective | $whole\n")
+    let shown = layers.art_paths()
+    out.push_str("art | ${listed(shown)}\n")
+    for at in 0..shown.len() {
+        if at % step != 0 { continue }
+        out.push_str("file ${std.text.from_utf8_lossy(shown[at])} | ${told_layer(layers.layer_index(shown[at]))} | ${told_bytes(try layers.read(shown[at]))}\n")
+    }
+    for request in requests {
+        let source = try layers.art_file_source(request)
+        let art: str = match source {
+            .Ok(source) => match source { .Missing => "missing", .Unmounted { layer, reason } => "unmounted $layer ${unsystem(reason)}", .Mounted { layer, path } => "mounted $layer ${std.text.from_utf8_lossy(path)}" }
+            .Err(failure) => refusal(failure)
+        }
+        let read = try layers.read_art_file(request)
+        let taken: str = match read { .Ok(read) => match read { .Mounted { bytes, .. } => sha16(bytes), _ => "-" }, .Err(failure) => refusal(failure) }
+        let has = try layers.has(request)
+        let has_text: str = match has { .Ok(has) => "$has", .Err(failure) => refusal(failure) }
+        let located = try layers.locate_uncovered(request)
+        let located_text: str = match located { .Ok(layer) => told_layer(layer), .Err(failure) => refusal(failure) }
+        out.push_str("ask ${quoted(request)} | ${told_bytes(try layers.read(request))} | ${told_bytes(try layers.read_uncovered(request))} | $has_text | ${told_layer(layers.layer_index(request))} | $located_text | $art | $taken\n")
+    }
+    let asked: Vec<(str, Vec<str>)> = [("gfx", [".gfx", ".asset"]), ("interface", [".gfx", ".gui"]), ("Interface", [".GUI"]), ("common", [".txt"]), ("common/ideas", [".txt"]), ("events", [".txt"]), ("history/states", [".txt"]), ("sound", [".asset"]), ("music", [".asset", ".txt"]), ("map", [".map", ".txt"]), ("none", [".x"]), ("gfx", ["gfx"]), ("a/../b", [".x"])]
+    for (folder, endings) in asked {
+        out.push_str("descriptors $folder ${quoted_list(endings)} | ${told_paths(try layers.descriptor_paths(folder, endings))}\n")
+        out.push_str("directory $folder | ${told_paths(try layers.directory_files(folder, endings[0]))}\n")
+    }
+    for folder in ["common/ideas/", "common/", "events/", "history/states/", "interface/", "gfx/flags/", "Common/Ideas/"] {
+        out.push_str("listed $folder | ${told_paths(try layers.listed(folder, ""))}\n")
+        out.push_str("suffix $folder | ${told_paths(try layers.listed(folder, ".TXT"))}\n")
+        out.push_str("scripts $folder | ${told_paths(try content.layers.script_files(layers, folder, ".txt"))}\n")
+        out.push_str("database $folder | ${told_paths(try content.layers.database_paths(layers, folder))}\n")
+        out.push_str("order $folder | ${listed(content.layers.load_order(folder, ".txt", shown))}\n")
+    }
+    for name in ["gfx/flags/GER.tga", "gfx/flags/GER.dds", "gfx\\flags\\GER.png", "gfx//flags//none.dds", "gfx/flags/GER", "", "map/terrain/colormap.tga", "gfx/interface/three.x"] {
+        let located = try content.layers.textures.locate_texture(layers, name)
+        let text: str = match located { .Ok(found) => match found { .Ok((path, layer)) => "$path $layer", .Err(refused) => unsystem(refused.why()) }, .Err(failure) => refusal(failure) }
+        out.push_str("texture ${quoted(name)} | $text\n")
+    }
+    let book = content.layers.Notebook.new()
+    let _ = try layers.noting(book).read_uncovered("launcher.txt")
+    let lines: Vec<str> = []
+    book.close().append_to(mut lines)
+    out.push_str("told | ${quoted_list(lines)}\n")
 }

@@ -47,7 +47,7 @@ pub fn KeyNames.at(names: KeyNames, point: Point) -> KeyNames {
             early.aliases.clear()
             early.characters.clear()
             early.sub_units = .None
-            early.counts = .default()
+            early.counts = content.script.trigger_keys.CountTriggerNames.default()
             early.province_buildings.clear()
             early.effects.terrains.clear()
             early.effects.terrains_gap = .None
@@ -110,7 +110,7 @@ pub fn load_key(words: content.script.Vocabulary, names: Option<view KeyNames>, 
     let keyword = field.keyword_bytes()
     if keyword is .Some(word) {
         if content.parser.same_word(word, "else") || content.parser.same_word(word, "else_if") { return .Conditional }
-        match try registered(words, word) {
+        match (try registered(words, word)) {
             .Ok(found) => if found is .Some(load) { return load }
             .Err(refused) => return .Unknown(refused.why)
         }
@@ -128,7 +128,7 @@ pub fn load_key(words: content.script.Vocabulary, names: Option<view KeyNames>, 
     }
     if keyword is .Some(word) {
         let .Some(names) = names else { return .Unknown(UNNAMED) }
-        match try names.counts.count_kind(words, word) {
+        match (try names.counts.count_kind(words, word)) {
             .Ok(found) => if found is .Some(_) { return if unless_scope is .Some(why) { .Unknown(why.clone()) } else { .OneValue } }
             .Err(refused) => return .Unknown(refused.why)
         }

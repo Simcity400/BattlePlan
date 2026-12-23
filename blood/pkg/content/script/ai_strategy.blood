@@ -88,13 +88,13 @@ pub fn Shaper.new(words: content.script.Vocabulary, names: Option<view content.s
 
 pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
     if node is .Trigger(node) { return shaper.triggers.shape(node, field).map({ node => Node.Trigger(node) }) }
-    match try shaper.strategy(field) { .Ok(shape) => shape, .Err(refused) => .Unsettled(refused.why) }
+    match (try shaper.strategy(field)) { .Ok(shape) => shape, .Err(refused) => .Unsettled(refused.why) }
 }
 
 priv fn Shaper.strategy(mut shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> fails { content.Refused } {
     match field.word() {
         "type" => {
-            let types = listed(shaper.words.auxiliaries()?.ai_strategy_types)?
+            let types = listed(shaper.words.auxiliary.ai_strategy_types)?
             if find_word(field.value, types) is .Some(kind) {
                 shaper.kind = kind.to_i32()
                 if helper(shaper.kind) is .Some(helper) { shaper.context = .Allocated(helper) }
@@ -105,7 +105,7 @@ priv fn Shaper.strategy(mut shaper: Shaper, field: content.script.native.Field) 
         }
         "value" => .One
         "id" => {
-            let tables = shaper.words.auxiliaries()?
+            let tables = shaper.words.auxiliary
             if find_word(field.value, listed(tables.selectors)?) is .Some(_) || std.bytes.starts_with(field.value.c_str(), b"event_target:") { return .One }
             if shaper.kind == MISSION_STRATEGY { return one_of(field, tables.missions)? }
             if shaper.kind == NAVAL_DOMINANCE_STRATEGY && field.value.is_number() { shaper.set_index(content.parser.decimal_i32(field.value.c_str())) }
@@ -153,8 +153,8 @@ priv fn Shaper.specific(shaper: Shaper, field: content.script.native.Field) -> c
         .One => .One
         .Values => .ValueList
         .Trigger => .Body(Node.Trigger(.Trigger))
-        .OrderType => one_of(field, shaper.words.auxiliaries()?.order_types)?
-        .ExecutionType => one_of(field, shaper.words.auxiliaries()?.execution_types)?
+        .OrderType => one_of(field, shaper.words.auxiliary.order_types)?
+        .ExecutionType => one_of(field, shaper.words.auxiliary.execution_types)?
         .Tag => {
             if !field.skips_block() { return .Skip }
             let .Some(names) = shaper.names else { return .Unsettled("AI strategy country tags were not supplied") }

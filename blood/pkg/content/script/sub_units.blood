@@ -65,7 +65,7 @@ priv fn SubUnits.facts(units: SubUnits, name: [u8]) -> view Facts from { units }
     }
     facts
 }
-priv fn known<T>(fact: Result<T, str>) -> T fails { content.Refused } { match fact { .Ok(value) => value.clone(), .Err(why) => fail content.Refused { why: why.clone() } } }
+priv fn known<T: std.Clone>(fact: Result<T, str>) -> T fails { content.Refused } { match fact { .Ok(value) => value.clone(), .Err(why) => fail content.Refused { why: why.clone() } } }
 
 pub fn SubUnits.air_wing(units: SubUnits, name: [u8]) -> AirWing fails { content.Refused } { known(units.facts(name)?.air_wing)? }
 pub fn SubUnits.artillery(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { known(units.facts(name)?.artillery)? }
@@ -108,7 +108,7 @@ pub fn SubUnits.warnings(units: SubUnits) -> [str] from { units } { units.warnin
 /// The category as its first file writes it.
 pub fn SubUnits.category_name(units: SubUnits, token: content.parser.Token) -> Option<str> fails { content.Refused } {
     let .Name(name) = token else { return .None }
-    if units.category_spellings.get_view(name) is .Some(spelling) { return .Some(text_or(content.parser.c_string(spelling), "sub-unit category ${content.script.native.lossy(spelling)}")?) }
+    if units.category_spellings.get_view(name) is .Some(spelling) { return .Some(text_or(content.parser.c_string(spelling.view_of()), "sub-unit category ${content.script.native.lossy(spelling.view_of())}")?) }
     if units.uncertain is .Some(why) { fail content.Refused { why: "sub-unit category lookup is uncertain: $why" } }
     .None
 }
@@ -121,7 +121,7 @@ pub fn SubUnits.name(units: SubUnits, index: u32) -> Option<Result<str, str>> {
     let found: Option<Vec<u8>> = .None
     units.indices.for_each { _, named => if found is .None && named.1 == index { found = .Some(named.0.clone()) } }
     let .Some(spelling) = found else { return .None }
-    match try text_or(spelling, "sub-unit ${content.script.native.lossy(spelling)}'s name") { .Ok(name) => .Some(.Ok(name)), .Err(refused) => .Some(.Err(refused.why)) }
+    match (try text_or(spelling, "sub-unit ${content.script.native.lossy(spelling)}'s name")) { .Ok(name) => .Some(.Ok(name)), .Err(refused) => .Some(.Err(refused.why)) }
 }
 /// The unit that the game knows by this word; empty if there is none.
 pub fn SubUnits.token_name(units: SubUnits, token: content.parser.Token) -> str fails { content.Refused } {
@@ -195,7 +195,7 @@ pub fn parse_file(words: content.script.Vocabulary, bytes: [u8], path: str) -> P
     ParsedSubUnitFile { categories, modifier_names, entries, keys, misreads, unsettled }
 }
 priv fn support_bit(words: content.script.Vocabulary) -> Result<u64, str> {
-    match try content.script.equipment_stats.category_mask(words, "support") {
+    match (try content.script.equipment_stats.category_mask(words, "support")) {
         .Ok(mask) => if mask is .Some(bit) { .Ok(bit) } else { .Err("the recorded equipment categories define no support category") }
         .Err(refused) => .Err(refused.why)
     }
@@ -206,7 +206,7 @@ priv fn category_of(words: content.script.Vocabulary, text: [u8], kind: content.
 }
 priv fn parse_entry(words: content.script.Vocabulary, entry: content.parser.Item, scalar_categories: u64, support_bit: Result<u64, str>) -> Parsed {
     let unit: Vec<u8> = if entry.key is .Some(key) { identity(key) } else { [] }
-    let parsed = Parsed { unit, artillery: false, special_forces: false, categories: scalar_categories, air_wing: .default(), group: .None, support_bit: support_bit.clone() }
+    let parsed = Parsed { unit, artillery: false, special_forces: false, categories: scalar_categories, air_wing: AirWing.default(), group: .None, support_bit: support_bit.clone() }
     let .Some(fields) = entry.value.items() else { return parsed }
     for field in fields {
         let word = if field.keyword() is .Some(keyword) { content.script.native.fold_word(keyword) } else { "" }

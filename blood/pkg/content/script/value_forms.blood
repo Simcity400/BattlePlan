@@ -3,11 +3,11 @@ namespace content.script.effect_keys.value_readers
 
 /// Where the address of a block's reader stands: with the reader of the value or with that of the keys.
 @derive(Copy)
-priv enum LoopSource { Inline, ClassKey }
-priv fn LoopSource.address(source: LoopSource, value: u64, key: u64) -> u64 { match source { .Inline => value, .ClassKey => key } }
+enum LoopSource { Inline, ClassKey }
+fn LoopSource.address(source: LoopSource, value: u64, key: u64) -> u64 { match source { .Inline => value, .ClassKey => key } }
 
 @derive(Copy)
-priv enum Form {
+enum Form {
     One
     SkipIfOpen
     Current
@@ -23,7 +23,7 @@ priv enum Form {
     Ideas
     Localization
 }
-priv fn value_form(reader: u64) -> Option<Form> {
+fn value_form(reader: u64) -> Option<Form> {
     match reader {
         0x140309040 => .Some(.SkipIfOpen)
         0x1403C3C50 | 0x1404B58B0 | 0x1403C1E00 | 0x1403C3660 | 0x1403C3BB0 | 0x1404B5B60 => .Some(.One)
@@ -47,7 +47,7 @@ priv fn value_form(reader: u64) -> Option<Form> {
 
 /// Blocks with keys of their own.
 @derive(Copy)
-priv enum OwnReader {
+enum OwnReader {
     CaptureGeneral
     ReleaseGeneral
     ScientistRole
@@ -102,7 +102,7 @@ priv enum OwnReader {
     PeaceConference
     Doctrine
 }
-priv fn own_reader(address: u64, class: [u8]) -> Option<OwnReader> {
+fn own_reader(address: u64, class: [u8]) -> Option<OwnReader> {
     match address {
         0x140311140 => .Some(.CaptureGeneral)
         0x140311180 => .Some(.ReleaseGeneral)
@@ -163,7 +163,7 @@ priv fn own_reader(address: u64, class: [u8]) -> Option<OwnReader> {
 
 /// How a key of a block is read.
 @derive(Copy)
-priv enum OwnValue {
+enum OwnValue {
     One
     Object(Node)
     ObjectIfOpen(Node)
@@ -180,7 +180,7 @@ priv enum OwnValue {
     OperativeState
     Deferred
 }
-priv fn OwnReader.value(reader: OwnReader, key: str) -> Option<OwnValue> {
+fn OwnReader.value(reader: OwnReader, key: str) -> Option<OwnValue> {
     match reader {
         .CaptureGeneral => match key { "province" | "country" => .Some(.One), _ => .None }
         .ReleaseGeneral => match key { "target" | "province" => .Some(.One), _ => .None }
@@ -235,8 +235,8 @@ priv fn OwnReader.value(reader: OwnReader, key: str) -> Option<OwnValue> {
 
 /// What the effects inside a block are asked of.
 @derive(Copy)
-priv enum ScopePolicy { Set(content.script.scopes.ScopeKind), Any, Preserve, Unknown }
-priv fn scope_policy(reader: u64) -> ScopePolicy {
+enum ScopePolicy { Set(content.script.scopes.ScopeKind), Any, Preserve, Unknown }
+fn scope_policy(reader: u64) -> ScopePolicy {
     match reader {
         0x14030F870 | 0x14030F9D0 | 0x14143CF50 | 0x14143D0D0 => .Set(.Character)
         0x1403205a0 | 0x140320700 => .Set(.PurchaseContract)

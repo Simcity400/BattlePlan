@@ -107,15 +107,17 @@ priv fn find_in(layer: Layer, index: u64, path: [u8], lower: [u8]) -> Option<Hit
         }
         .Folder(root) => {
             if !names_file(path) { return .None }
-            if find_member(layer.inventory, lower) is .Some(member) { return .Some(Hit { layer: index, member: .Some(member), path: layer.inventory.members[member].path.clone(), password: .None }) }
+            if find_member(layer.inventory, lower) is .Some(member) {
+                let own = layer.inventory.members[member].path.clone()
+                if layer.inventory.members[member].covered || is_file(joined(root, text_of(own)?)) { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None }) }
+            }
             let text = std.text.from_utf8_slice(path) catch { std.Malformed {} => return .None }
             let asked = joined(root, text)
             if !is_file(asked) { return .None }
-            // The file system knows the file by another spelling, or it came after the layer was read.
+            // Another spelling, a file that no walk has seen, or one that came after the walk.
             let real = canonical(asked)?
-            let top = joined(root, "")
-            if !real.starts_with(top) { fail content.Failure.invalid("folder file resolves outside its layer: $real") }
-            let own = normalize_path(cut(real, top.len(), real.len()))?
+            if !real.starts_with(joined(root, "")) { fail content.Failure.invalid("folder file resolves outside its layer: $real") }
+            let own = std.bytes.of_str(spelled(root, text) ?? text)
             if !covered(own) { return .Some(Hit { layer: index, member: .None, path: own, password: .None }) }
             let .Some(member) = find_member(layer.inventory, content.parser.lower(own)) else { fail changed(own) }
             if layer.inventory.members[member].path.view_of() != own.view_of() { fail changed(own) }
@@ -135,7 +137,7 @@ priv fn not_found(path: [u8]) -> content.Failure { content.Failure.not_found(dis
 priv fn load(layer: Layer, hit: Hit) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     let bytes: Vec<u8> = match layer.source {
         .Folder(root) => whole_file(joined(root, text_of(hit.path)?)) catch { content.Failure { cause, why } => {
-            if cause == .NotFound && hit.member is .Some(_) { fail changed(hit.path) }
+            if cause == .NotFound && hit.member is .Some(member) && layer.inventory.members[member].covered { fail changed(hit.path) }
             fail content.Failure { cause, why }
         } }
         .Archive(path) => {

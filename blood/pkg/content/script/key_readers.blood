@@ -98,7 +98,7 @@ pub fn OwnToken.shape(move token: OwnToken) -> content.script.native.Shape<()> {
 pub fn value_shape(words: content.script.Vocabulary, value: u64, field: content.script.native.Field) -> Option<OwnToken> {
     if value != STRATEGIC_LOCATION_VALUE { return .None }
     let .Some(keyword) = field.keyword_bytes() else { return .None }
-    match try words.effect(keyword) {
+    match (try words.effect(keyword)) {
         .Ok(token) => if token is .Some(token) { .Some(.Token(token)) } else { .None }
         .Err(refused) => .Some(.Unknown(refused.why))
     }
@@ -176,7 +176,7 @@ pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native
             _ => .Skip
         }
         .Helper(helper) => shaper.keys(helper.reader(), field)
-        .Keys => match try reader(shaper.words, shaper.token) {
+        .Keys => match (try reader(shaper.words, shaper.token)) {
             .Ok(reader) => if reader is .Some(reader) { shaper.keys(reader, field) } else { .Unsettled("effect token ${shaper.token} has no ported key reader in the recorded effect registry") }
             .Err(refused) => .Unsettled(refused.why)
         }
@@ -211,7 +211,7 @@ priv fn Shaper.keys(mut shaper: Shaper, reader: content.script.effect_keys.key_r
                 .Popularities => popularities(shaper.names, field)
                 .RandomListMember => if field.key.c_str().len() == 0 { .Skip } else { .Object(Node.Helper(.RandomListMember)) }
                 .UnitBonus => content.script.effect_keys.key_readers.unit_bonus.shape(shaper.words, shaper.names, .Bonus, field).map({ node => Node.UnitBonus(node) })
-                .PoliticalPartyScript => match try shaper.words.fixed(.PoliticalPartyEffect) { .Ok(token) => .EffectKeys(token), .Err(refused) => .Unsettled(refused.why) }
+                .PoliticalPartyScript => match (try shaper.words.fixed(.PoliticalPartyEffect)) { .Ok(token) => .EffectKeys(token), .Err(refused) => .Unsettled(refused.why) }
                 .EquipmentStatRegistry => registry_shape(shaper.words, shaper.names, .EquipmentBonus, field)
                 .ModifierRegistry => registry_shape(shaper.words, shaper.names, .Modifier, field)
                 .EquipmentUpgrade => shaper.upgrade(field)
@@ -221,7 +221,7 @@ priv fn Shaper.keys(mut shaper: Shaper, reader: content.script.effect_keys.key_r
     }
 }
 
-priv fn Shaper.effect(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> { content.script.effect_keys.shape(shaper.words, shaper.names, field).over(Node.Keys) }
+priv fn Shaper.effect(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> { content.script.effect_keys.shape(shaper.words, shaper.names, field).map({ _ => Node.Keys }) }
 
 priv fn Shaper.value(shaper: Shaper, value: content.script.effect_keys.key_readers.grammar.ValueReader, field: content.script.native.Field) -> content.script.native.Shape<Node> {
     let opens = field.opens()
@@ -331,7 +331,7 @@ priv fn registry_shape(words: content.script.Vocabulary, names: Option<view cont
     if node == .EquipmentBonus {
         let .Some(keyword) = field.keyword() else { return .Skip }
         if keyword.view_of() == b"instant" { return .One }
-        return match try content.script.equipment_stats.stat_index(words, keyword) {
+        return match (try content.script.equipment_stats.stat_index(words, keyword)) {
             .Ok(stat) => if stat is .Some(_) { .One } else { .Skip }
             .Err(refused) => .Unsettled(refused.why)
         }
@@ -362,7 +362,7 @@ priv fn popularities(names: Option<view content.script.key_names.KeyNames>, fiel
     let why = "no recorded country or alias roster for scoped fallback"
     if field.keyword() is .Some(keyword) {
         if names is .Some(names) {
-            match try names.counts.is_ideology(keyword) {
+            match (try names.counts.is_ideology(keyword)) {
                 .Ok(said) => { ideology = .Some(said) }
                 .Err(refused) => {
                     ideology = .None

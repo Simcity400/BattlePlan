@@ -102,7 +102,7 @@ priv fn class_shape(words: content.script.Vocabulary, readers: (u64, u64), field
 
 /// How a field is read where effects stand.
 pub fn shape(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, field: content.script.native.Field) -> content.script.native.Shape<()> {
-    match try shaped(words, names, field) {
+    match (try shaped(words, names, field)) {
         .Ok(shape) => shape
         .Err(refused) => .Reported { kind: .Refused, report: "an effect is read without its effect readers, so what it does is not known: ${refused.why}", read: content.script.native.untraced_plain(field) }
     }

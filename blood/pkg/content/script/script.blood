@@ -6,7 +6,8 @@ namespace content.script
 pub struct Vocabulary {
     pub keywords: Result<exe.keywords.KeywordTables, exe.Withheld>
     pub registries: Result<exe.registries.RegistryTables, exe.Withheld>
-    pub auxiliary: Result<Auxiliary, exe.Withheld>
+    pub auxiliary: Auxiliary
+    priv has_auxiliary: bool
     pub variables: Result<exe.variables.VariableTables, exe.Withheld>
     /// From the names in small letters to their numbers.
     priv triggers: Map<str, u32>
@@ -16,6 +17,20 @@ pub struct Vocabulary {
 }
 
 /// Equipment, strategies and rules. Each list can be missing alone.
+pub fn Auxiliary.missing(withheld: exe.Withheld) -> Auxiliary {
+    Auxiliary {
+        equipment_categories: .Err(withheld.clone())
+        category_names: .Err(withheld.clone())
+        stat_metadata: .Err(withheld.clone())
+        ai_strategy_types: .Err(withheld.clone())
+        missions: .Err(withheld.clone())
+        equipment_missions: .Err(withheld.clone())
+        execution_types: .Err(withheld.clone())
+        order_types: .Err(withheld.clone())
+        selectors: .Err(withheld.clone())
+        category_families: .Err(withheld.clone())
+    }
+}
 pub struct Auxiliary {
     /// (word, mask, name).
     pub equipment_categories: Result<Vec<(u32, u64, str)>, exe.Withheld>
@@ -41,13 +56,15 @@ pub fn Vocabulary.new(move keywords: Result<exe.keywords.KeywordTables, exe.With
     if registries is .Ok(tables) {
         index_names(tables.triggers, mut triggers)
         index_names(tables.effects, mut effects)
-        if auxiliary is .Ok(other) && other.equipment_categories is .Ok(categories) {
+        if auxiliary is .Ok(lists) && lists.equipment_categories is .Ok(categories) {
             for category in categories {
                 if find_word(tables.triggers, category.0) is .None { let _ = counted_equipment.insert(category.2.clone()) }
             }
         }
     }
-    Vocabulary { keywords, registries, auxiliary, variables, triggers, effects, counted_equipment }
+    let has_auxiliary = auxiliary is .Ok(_)
+    let auxiliary = match move auxiliary { .Ok(lists) => lists, .Err(withheld) => Auxiliary.missing(withheld) }
+    Vocabulary { keywords, registries, auxiliary, has_auxiliary, variables, triggers, effects, counted_equipment }
 }
 /// For work that knows no build of the game: every part is missing.
 pub fn Vocabulary.none() -> Vocabulary {
@@ -77,9 +94,6 @@ pub fn Vocabulary.registry(words: Vocabulary) -> view exe.registries.RegistryTab
         .Ok(tables) => tables
         .Err(withheld) => fail content.Refused { why: "The recording's trigger and effect registries are unavailable, so its scripts are not read: $withheld" }
     }
-}
-pub fn Vocabulary.auxiliaries(words: Vocabulary) -> view Auxiliary from { words } fails { content.Refused } {
-    match words.auxiliary { .Ok(tables) => tables, .Err(withheld) => fail refused(withheld) }
 }
 
 /// The number of the trigger, if it is one; letters may differ in case.
@@ -137,17 +151,10 @@ pub fn Vocabulary.is_fixed(words: Vocabulary, id: u32, token: game.values.fixed_
 
 /// Which tables are known: keywords, registries, equipment and rules, variables, stats. Part of a result's identity.
 pub fn availability(words: Vocabulary) -> [u8; 5] {
-    let flag = (words.keywords is .Ok(_), words.registries is .Ok(_), words.auxiliary is .Ok(_), words.variables is .Ok(_), (try content.script.equipment_stats.verified(words)).is_ok())
+    let flag = (words.keywords is .Ok(_), words.registries is .Ok(_), words.has_auxiliary, words.variables is .Ok(_), (try content.script.equipment_stats.verified(words)).is_ok())
     [yes(flag.0), yes(flag.1), yes(flag.2), yes(flag.3), yes(flag.4)]
 }
 priv fn yes(said: bool) -> u8 { if said { 1 } else { 0 } }
-/// Why the equipment categories are not known, if so.
-pub fn Vocabulary.auxiliary_error(words: Vocabulary) -> Option<str> {
-    match words.auxiliary {
-        .Ok(tables) => match tables.equipment_categories { .Ok(_) => .None, .Err(withheld) => .Some("$withheld") }
-        .Err(withheld) => .Some("$withheld")
-    }
-}
 /// What Rust says about bytes that are no text.
 pub fn utf8_error(bytes: [u8]) -> str {
     let at: u64 = 0

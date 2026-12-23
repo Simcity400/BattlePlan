@@ -185,14 +185,14 @@ pub fn Modifiers.listed(modifiers: Modifiers) -> Vec<view Modifier> from { modif
 }
 
 pub fn values(items: [content.parser.Item]) -> Modifiers {
-    let result: Modifiers = .default()
+    let result = Modifiers.default()
     result.read_all(items)
     result
 }
 pub fn targeted(items: [content.parser.Item]) -> TargetedModifier {
     let tag: Option<str> = .None
     let operand: Option<Vec<u8>> = .None
-    let modifiers: Modifiers = .default()
+    let modifiers = Modifiers.default()
     for item in items {
         if item.keyword_is("key") || item.keyword_is("tag") {
             let text = modifiers.unheld.keep("a targeted modifier's tag", try item.value.read_str())

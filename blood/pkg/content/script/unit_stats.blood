@@ -8,7 +8,7 @@ pub fn stat_key(words: content.script.Vocabulary, key: [u8], terrains: std.BTree
     if key.len() == 0 { return .Unknown }
     let word = content.script.native.lossy(key)
     if word == "transport" { return .Transport }
-    match try content.script.equipment_stats.unit_bonus_stat_index(words, key) {
+    match (try content.script.equipment_stats.unit_bonus_stat_index(words, key)) {
         .Ok(stat) => if stat is .Some(_) { return .Scalar }
         .Err(refused) => return .Withheld(refused.why)
     }

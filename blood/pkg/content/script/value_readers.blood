@@ -79,7 +79,7 @@ priv fn string_scalar(words: content.script.Vocabulary, field: content.script.na
     if !field.fresh { return .Deferred }
     if field.value.kind == .Quoted { return .One }
     if field.value.kind != .Bare || field.value.is_number() { return .Block }
-    match try words.keyword_table() {
+    match (try words.keyword_table()) {
         .Ok(tables) => if tables.static_keyword(field.value.c_str()) is .None { .Deferred } else { .Block }
         .Err(refused) => .Withheld(refused.why)
     }
@@ -138,8 +138,8 @@ priv fn inline_description_fields(address: u64, item: content.parser.Item, name:
     kept
 }
 
-priv fn OwnReader.falls_back_to_effect(reader: OwnReader) -> bool { reader is .Popularity | .Resistance | .RemoveResistance | .CompleteFocus | .Agency | .Doctrine }
-priv fn OwnReader.is_event(reader: OwnReader) -> bool { reader is .OperativeEvent | .Event }
+fn OwnReader.falls_back_to_effect(reader: OwnReader) -> bool { reader is .Popularity | .Resistance | .RemoveResistance | .CompleteFocus | .Agency | .Doctrine }
+fn OwnReader.is_event(reader: OwnReader) -> bool { reader is .OperativeEvent | .Event }
 
 pub struct Shaper {
     address: u64
@@ -210,7 +210,7 @@ priv fn Shaper.field(mut shaper: Shaper, address: u64, reader: OwnReader, field:
         }
     }
 }
-priv fn Shaper.effect(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> { content.script.effect_keys.shape(shaper.words, shaper.names, field).over(Node.Root) }
+priv fn Shaper.effect(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> { content.script.effect_keys.shape(shaper.words, shaper.names, field).map({ _ => Node.Root }) }
 
 priv fn misread(report: str) -> content.script.native.Shape<Node> { .Reported { kind: .Misread, report: report.clone(), read: .Skip } }
 
