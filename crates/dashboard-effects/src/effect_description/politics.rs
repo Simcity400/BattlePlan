@@ -6,7 +6,6 @@ const AGENCY_CREATED: u64 = mask::<replay_data::rows::IntelligenceAgencyRow>(&["
 
 mod content;
 mod rules;
-pub(super) use content::PoliticsContent;
 
 pub(super) const NULL_IDEOLOGY: &str = Evaluator::NULL_IDEOLOGY;
 
@@ -20,7 +19,7 @@ impl Renderer<'_, '_, '_> {
         let names = self
             .context
             .content
-            .key_names
+            .key_names()
             .ok_or_else(|| self.content_gap("effect key names"))?;
         if names.counts.is_ideology(operand)? {
             let world = match self.context.expansion.and_then(|scopes| scopes.world()) {

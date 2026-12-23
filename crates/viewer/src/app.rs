@@ -34,7 +34,7 @@ use viewer_gpu::profiling::sweep as profiling_sweep;
 use viewer_runtime::retirement::Dropper;
 use viewer_foundation::tooltip_text::Tooltip;
 use viewer_runtime::unit_handle::Unit;
-use viewer_world::scene::Scene;
+use viewer_world::scene::{Clock, Scene};
 use viewer_layer_core::playhead_host::lock;
 use viewer_world::scene::parts::Part;
 use crate::{Config, Options, document::{Document, InitialHour}, render};
@@ -54,6 +54,7 @@ use map_display_data::landscape::Placements;
 use viewer_native_gui::sprites::Batch;
 use viewer_map_icons::labels::LabelReport;
 use viewer_map_text::name_pass::{LayerFade, StrategicNames};
+use viewer_unit_models::trade_routes::ConvoyStart;
 use viewer_world::scene::{Overlay, Request};
 
 mod air_orders;
@@ -572,7 +573,7 @@ pub struct Viewer {
     camera_manual: bool,
     before_battle: Option<(Option<Placement>, bool)>,
     settled_poses: bool,
-    settled_capture: bool,
+    settled_capture: (bool, bool),
     held_view: Option<HeldView>,
     zoom: Motion,
     camera_mode: CameraMode,
@@ -677,6 +678,8 @@ pub struct Viewer {
     convoy_refused: BTreeMap<String, usize>,
     placements: Option<Arc<Placements>>,
     fade: Option<LayerFade>,
+    film_fade: Option<(f64, LayerFade)>,
+    pub(crate) film_starts: bool,
     hovered_name_region: Option<u32>,
     last_frame: Instant,
     camera_step: Option<f32>,
@@ -1300,7 +1303,7 @@ impl Viewer {
             camera: options.camera,
             camera_manual: options.camera.is_some(),
             before_battle: None,
-            settled_capture: false,
+            settled_capture: (false, false),
             settled_poses: false,
             held_view: None,
             zoom: Motion::default(),
@@ -1426,6 +1429,8 @@ impl Viewer {
             convoy_refused: BTreeMap::new(),
             placements: None,
             fade: None,
+            film_fade: None,
+            film_starts: true,
             hovered_name_region: None,
             last_frame: Instant::now(),
             camera_step: None,
@@ -4876,7 +4881,7 @@ impl Viewer {
     ) -> Result<Shown<'static>, String> {
         let _other_cost = replay_frame::cpu::scope("frame.refresh", Some("other"));
         let initial_load = !self.shown_whole && !self.dashboard_map;
-        let whole = self.options.window_dump || self.capture.as_ref().is_some_and(|capture| !capture.paced);
+        let whole = self.options.window_dump || self.for_export() || self.capture.as_ref().is_some_and(|capture| !capture.paced);
         let _art = (whole || initial_load).then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
         let _budget = viewer_runtime::frame_budget::begin(!(whole || initial_load));
         let map_timer = Instant::now();
@@ -5420,11 +5425,19 @@ impl Viewer {
         self.escape_kept |= escape && (held_pointer || self.start_pick.choosing());
         self.escape_find |= escape && find_visible;
         let paused_motion = self.paused_motion();
+        let film_time = self.for_export().then(|| ctx.input(|input| input.time));
+        let film_clock = match film_time {
+            None => Clock::Live,
+            Some(_) if self.film_starts => Clock::FilmStart,
+            Some(_) => Clock::Film,
+        };
         let presentation_time = self
             .capture
             .as_ref()
             .and_then(|capture| capture.time)
-            .map_or_else(|| self.started.elapsed().as_secs_f64(), f64::from);
+            .map(f64::from)
+            .or(film_time)
+            .unwrap_or_else(|| self.started.elapsed().as_secs_f64());
         let animation_time = presentation_time as f32;
         let ambient_time = self.ambient_time_at(presentation_time);
         let prepared = self.combat_prepared().map_err(|error| error.to_string())?;
@@ -5695,7 +5708,7 @@ impl Viewer {
         }
         let frame_delta = self
             .camera_step
-            .unwrap_or_else(|| self.last_frame.elapsed().as_secs_f32().min(1.0 / 20.0));
+            .unwrap_or_else(|| if film_time.is_some() { 0.0 } else { self.last_frame.elapsed().as_secs_f32().min(1.0 / 20.0) });
         self.last_frame = Instant::now();
         let owner = egui::Id::new(MAP_INPUT_OWNER);
         if slot.pressed_on {
@@ -6013,17 +6026,22 @@ impl Viewer {
         laps.lap("panel_camera");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.movers", Some("other"));
+        let for_export = self.for_export();
         let scene = self.scene.as_mut().expect("created above");
         let saving = self.options.window_dump
             || self
                 .capture
                 .as_ref()
                 .is_some_and(|capture| capture.remaining == 0);
-        if saving != self.settled_capture {
-            scene.settle_builds(saving);
-            self.settled_capture = saving;
+        let whole = saving || for_export;
+        let grown = saving || film_clock == Clock::FilmStart;
+        if (whole, grown) != self.settled_capture {
+            scene.settle_builds(whole);
+            scene.settle_growth(grown);
+            self.settled_capture = (whole, grown);
         }
-        let stopped = saving
+        scene.set_clock(film_clock);
+        let stopped = whole
             || (!self.playing
                 && !self.zoom_moving
                 && self.mode_transition.is_none()
@@ -6067,7 +6085,8 @@ impl Viewer {
                 let heights = document.content.heights();
                 let mut units = prepared.raid_units(unit_models, Some((&heights, tick)));
                 self.convoy_refused.clear();
-                units.extend(prepared.convoy_units(
+                units.extend(prepared.convoy_units_from(
+                    if film_time.is_some() { ConvoyStart::Repeatable } else { ConvoyStart::Fresh },
                     unit_models,
                     ambient_time,
                     &|x, z| heights.surface_height(x, z),
@@ -6082,10 +6101,15 @@ impl Viewer {
         laps.lap("movers_place");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.selection", Some("other"));
-        let fade = self
-            .fade
-            .get_or_insert_with(|| LayerFade::instant(camera))
-            .step(camera, frame_delta);
+        let aimed = LayerFade::instant(camera);
+        let fade = match film_time {
+            None => self.fade.unwrap_or(aimed).step(camera, frame_delta),
+            Some(now) => match (self.film_fade.replace((now, aimed)), self.fade) {
+                (Some((last, _)), Some(fade)) if now > last => fade.step(camera, (now - last) as f32),
+                (Some((last, held)), Some(fade)) if now == last && held == aimed => fade,
+                _ => aimed,
+            },
+        };
         self.fade = Some(fade);
         laps.lap("names_fade");
         let seen = self.shown_vision().ok();
@@ -6499,6 +6523,8 @@ impl Viewer {
                                 clock_speed,
                                 speeds: document.content.counters.defines.movement_speeds,
                                 steady: self.options.window_dump,
+                                film: film_time.is_some(),
+                                starts: film_clock == Clock::FilmStart,
                             },
                             schedule.in_view_set(),
                             schedule.in_view_version(),
@@ -7229,6 +7255,9 @@ impl Viewer {
         scene.track_paused_motion((paused_motion == PausedMotion::Live).then_some(shown_hour));
         if let Some(field) = layered_radar.as_deref().or(self.prepared_overlay.as_ref().map(|prepared| &*prepared.radar)) {
             apply(scene, SceneInput::SetRadar { field, shown: self.picker.radar, hovered: hovered_radar })?;
+            if film_time.is_some() {
+                scene.repeat_radars();
+            }
         }
         let (plan, raids, routes) = layered.as_ref().map_or((None, None, None), |layered| (layered.plan.clone(), layered.raids.clone(), layered.routes));
         let mut air = None;
@@ -7807,7 +7836,9 @@ impl Viewer {
         };
         let art_busy = document.icons.lazy.busy();
         if self.finish_first_picture(&mut document.playback, document.content.map_defines.railway_cutoff, art_busy, overlay_fresh) {
-            if let Some(scene) = &mut self.scene {
+            if !self.for_export()
+                && let Some(scene) = &mut self.scene
+            {
                 scene.enable_deferred_sprite_builds();
             }
             document.content.finish_loading();

@@ -587,6 +587,7 @@ dependencies = [
  "playback-clock",
  "recorder-derive",
  "recorder-forms",
+ "recorder-platform",
  "recorder-replay",
  "recording",
  "recording-format",
@@ -4635,6 +4636,7 @@ version = "0.1.0"
 dependencies = [
  "dashboard-contract",
  "dataset",
+ "rayon",
  "recorder-forms",
  "recording",
  "recording-facts",
@@ -11657,7 +11659,6 @@ dependencies = [
  "egui-wgpu",
  "engagement-fold",
  "engine-executable",
- "job-priority",
  "map-content",
  "map-display-data",
  "map-products",

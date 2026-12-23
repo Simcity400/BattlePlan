@@ -500,8 +500,6 @@ pub trait EffectDescriber: std::any::Any + Send + Sync {
         graph: &mut EventScopes,
         refused: &mut Vec<String>,
     ) -> Result<String, String>;
-
-    fn prepare_static_modifiers(&self, content: &ScriptedContent) -> Result<(), String>;
 }
 
 pub type EffectDescriberFactory = fn() -> Box<dyn EffectDescriber>;

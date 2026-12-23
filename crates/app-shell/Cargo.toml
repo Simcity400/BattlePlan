@@ -101,6 +101,7 @@ widget-timeline.workspace = true
 winit.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+recorder-platform.workspace = true
 recorder-replay.workspace = true
 
 [lints]

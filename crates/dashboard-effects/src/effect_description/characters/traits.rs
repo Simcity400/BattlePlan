@@ -46,8 +46,8 @@ impl Renderer<'_, '_, '_> {
     pub(in crate::effect_description) fn char_unit_catalogue(
         &self,
     ) -> Result<Cow<'_, Leaders<String>>, String> {
-        let content = self.character_content()?;
-        let leaders = content.unit_leaders.as_ref().map_err(Clone::clone)?;
+        let content = self.sources()?;
+        let leaders = content.unit_leaders()?;
         if !leaders.conditional() {
             return Ok(Cow::Borrowed(leaders));
         }
@@ -367,11 +367,8 @@ impl Renderer<'_, '_, '_> {
         if !definition.sub_units.is_empty() {
             let database = self
                 .context
-                .text
-                .content()
-                .effects()?
-                .key_names
-                .as_ref()
+                .content
+                .key_names()
                 .ok_or_else(|| self.content_gap("effect key names"))?
                 .sub_units
                 .as_ref()

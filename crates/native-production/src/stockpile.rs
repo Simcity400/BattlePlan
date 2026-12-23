@@ -39,7 +39,7 @@ pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
     version: 12,
     title: "Equipment stockpile",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named as the game names it (its own name, else its equipment localised for its origin country, else for its creator's original tag, with its variant name appended where the design asks), and listed while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design); the companion series is keyed by (slot << 32) | part, where the part is the token for units stored in hundred-thousandths, and the token with bit 31 set (SHARE) for the surplus or shortage as a share of the need: Balance over Need in hundredths of a percent, rounded half away from zero",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,

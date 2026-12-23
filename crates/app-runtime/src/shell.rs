@@ -477,18 +477,18 @@ fn prewarm_analytics(
                     let wanted_w = wanted.clone();
                     scope.spawn(move || {
                         if pass == 0 {
-                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver(&win_asks, &wanted_w))
+                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver_ahead(&win_asks, &wanted_w))
                         } else {
-                            live_w.deliver(&win_asks, &wanted_w)
+                            live_w.deliver_ahead(&win_asks, &wanted_w)
                         }
                     })
                 });
                 let tbl_out = if tbl_asks.is_empty() {
                     Vec::new()
                 } else if pass == 0 {
-                    dashboard_base::stamps::span("prewarm: tables", || live.deliver(&tbl_asks, &wanted))
+                    dashboard_base::stamps::span("prewarm: tables", || live.deliver_ahead(&tbl_asks, &wanted))
                 } else {
-                    live.deliver(&tbl_asks, &wanted)
+                    live.deliver_ahead(&tbl_asks, &wanted)
                 };
                 let win_out = t_win.and_then(|t| t.join().ok()).unwrap_or_default();
                 for delivery in tbl_out.into_iter().chain(win_out) {
@@ -1273,6 +1273,7 @@ pub struct Shell {
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
     pub(crate) details: crate::details::Host,
+    texts: crate::details::game_text::Texts,
     aircraft: crate::details::aircraft::AircraftPicker,
     battles: crate::details::battle::Battles,
     naval_hover: app_state::details::Reads<game_model::naval_battle::NavalBattleDetail>,
@@ -5146,11 +5147,13 @@ impl Shell {
     }
 
     fn reader_windows_pass(&mut self) {
+        self.texts.keep(self.readers.values());
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let branch = branch.id;
-        for job in self.reader_windows.follow(self.app.details()) {
+        for mut job in self.reader_windows.follow(self.app.details()) {
+            job.owner = crate::details::projects::kind(&job.endpoint).map(|_| self.texts.of(&reader));
             let reader = Arc::clone(&reader);
             let (id, ticket, hour) = (job.id, job.ticket, job.hour);
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
@@ -7000,6 +7003,7 @@ impl Shell {
 
     fn rebind_reader_caches(&mut self, role: Role, outgoing: Option<&Arc<Reader>>, new_reader: &Arc<Reader>) {
         let Some(outgoing) = outgoing else { return };
+        self.texts.rebind(outgoing, new_reader);
         let old_weak = Arc::downgrade(outgoing);
         let new_weak = Arc::downgrade(new_reader);
         if let Some((scope, _)) = self.countries.get_mut(&role)

@@ -15,10 +15,7 @@ impl Renderer<'_, '_, '_> {
         let token = std::str::from_utf8(token).map_err(|_| "project definition is not UTF-8")?;
         let cached = self.context.text.content().effects()?;
         let database = cached
-            .characters
-            .special_projects
-            .as_ref()
-            .map_err(Clone::clone)?;
+            .special_projects()?;
         if let Some(why) = &database.unsettled {
             return Err(why.clone());
         }
@@ -118,12 +115,10 @@ impl Renderer<'_, '_, '_> {
             self.context.localisation,
             self.context.text.recorded_language(),
             || {
-                let cached = self.context.text.content().effects()?;
                 self.withheld_whole("division name groups")?;
                 self.context
                     .content
-                    .division_names
-                    .or(cached.division_names.as_ref())
+                    .division_names()
                     .ok_or_else(|| self.content_gap("division name groups"))
             },
         )

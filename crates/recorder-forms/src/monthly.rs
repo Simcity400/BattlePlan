@@ -483,8 +483,6 @@ fn build_timeline(
                 .collect()
         })
         .unwrap_or_default();
-    let mut readings = crate::rewind::Readings::default();
-    readings.request(registration.descriptor().name);
 
     let mut stretches_meta: Vec<StretchMeta> = Vec::with_capacity(line.stretches.len());
     let mut checkpoints: Vec<MonthCheckpoint> = Vec::new();
@@ -500,28 +498,21 @@ fn build_timeline(
         let mut carried_join: Option<CarriedSeam> = None;
         let mut gap_before = false;
         if let Some(prev) = prev_stretch {
-            let join_info = file.and_then(|f| {
+            let join = file.and_then(|file| {
                 let child_dir = runs_by_id.get(&stretch.run)?;
-                let join = child_dir.start.join.filter(|j| j.carried && j.parent == prev.run)?;
-                let parent_dir = runs_by_id.get(&join.parent)?;
-                let read = (join.hour - 1).min(parent_dir.through);
-                let load_hour_follows = recording::links::rereads(f, parent_dir, child_dir, join.hour);
-                let verified = readings.verified(reader, f, parent_dir, child_dir, join.hour).unwrap_or_default();
-                let take_load = takes_up_load && (load_hour_follows || verified.covers(registration.descriptor().name));
+                let join = child_dir.start.join.filter(|join| join.carried && join.parent == prev.run)?;
+                Some((file, runs_by_id.get(&join.parent)?, child_dir, join.hour))
+            });
+            if let Some((file, parent_dir, child_dir, join_hour)) = join {
+                let take_load = takes_up_load && crate::rewind::load_hour_follows(reader, file, parent_dir, child_dir, join_hour, registration.descriptor().name)?;
                 let (handed, seam) = if take_load {
                     let first = child_dir.start.first;
                     (first, dataset::fold::Seam { last: first, first, handed: first })
                 } else {
+                    let read = (join_hour - 1).min(parent_dir.through);
                     (read, dataset::fold::Seam { last: parent_dir.through, first: child_dir.start.first, handed: read })
                 };
-                Some(CarriedSeam {
-                    parent_run: parent_dir.run,
-                    handed_hour: handed,
-                    take_load_hour: take_load,
-                    seam,
-                })
-            });
-            if let Some(cj) = join_info {
+                let cj = CarriedSeam { parent_run: parent_dir.run, handed_hour: handed, take_load_hour: take_load, seam };
                 if cj.take_load_hour && cj.handed_hour > prev.last {
                     let alone = Choices { parents: BTreeMap::from([(cj.parent_run, None)]) };
                     let parent_line = reader.line(u64::from(cj.parent_run.0), &alone)?;
