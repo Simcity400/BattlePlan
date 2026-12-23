@@ -8,7 +8,7 @@ pub const BuildingTemplate.DATABASE_ORDINAL: engine.memory.Field<BuildingTemplat
 pub const BuildingTemplate.LOOKUP_ENABLED_CANDIDATE: engine.memory.Field<BuildingTemplate, u8> = engine.memory.Field { offset: 0x20 }
 pub const BuildingTemplate.MOVEMENT_FORT_WEIGHT: engine.memory.Field<BuildingTemplate, i32> = engine.memory.Field { offset: 0x308 }
 pub const BuildingTemplate.NULL_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2861a70 }
-pub const BuildingTemplate.SCOPE: engine.memory.Field<BuildingTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x2bc }
+pub const BuildingTemplate.SCOPE: engine.memory.Field<BuildingTemplate, i32> = engine.memory.Field { offset: 0x2bc }
 pub const BuildingTemplate.SIZE: u64 = 0x510
 pub const BuildingTemplate.TYPE_ID: engine.memory.Field<BuildingTemplate, u32> = engine.memory.Field { offset: 0x8 }
 pub const BuildingTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2861988 }

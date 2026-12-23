@@ -25,4 +25,4 @@ pub fn ProvinceControllerAreasOutput.clear(mut output: ProvinceControllerAreasOu
 pub fn ProvinceControllerAreasStore.new() -> ProvinceControllerAreasStore { sys.missing() }
 pub fn ProvinceControllerAreasStore.forget(mut store: ProvinceControllerAreasStore) { sys.missing() }
 pub fn ProvinceControllerAreasStore.allocated_bytes(store: ProvinceControllerAreasStore) -> u64 { sys.missing() }
-pub fn ProvinceControllerAreasStore.capture(mut store: ProvinceControllerAreasStore, mut rows: [game.values.script_flag.Row], pointers: [ProvinceControllerAreasPointers], mut output: ProvinceControllerAreasOutput, take: Option<[u64; 2]>) -> ProvinceControllerAreasCounts needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProvinceControllerAreasStore.capture(mut store: ProvinceControllerAreasStore, mut rows: [ProvinceRow], pointers: [ProvinceControllerAreasPointers], mut output: ProvinceControllerAreasOutput, take: Option<[u64; 2]>) -> ProvinceControllerAreasCounts needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

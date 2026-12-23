@@ -3,9 +3,9 @@ namespace engine.research
 @derive(Copy)
 pub struct SubunitDesigns {}
 
-pub enum DesignSelection { Read, Share, Carry(HeldDesigns), Confirm }
+pub enum DesignSelection { Read, Share { confirm: Option<DeploymentStatusDeployment> }, Carry(HeldDesigns), Confirm { deployment: DeploymentStatusDeployment, held: HeldDesigns } }
 
-pub struct DesignVisit { pub country: engine.memory.Country, pub rows: (u64, u64), pub read: bool }
+pub struct DesignVisit { pub country: engine.memory.Country, pub deployment: Option<DeploymentStatusDeployment>, pub rows: (u64, u64), pub read: bool }
 
 pub struct HeldDesigns {
     pub rows: Vec<SubunitDesignsRow>

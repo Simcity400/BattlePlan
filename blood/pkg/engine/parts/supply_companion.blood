@@ -3,9 +3,9 @@ namespace engine.parts
 @derive(Copy)
 pub struct SupplyCompanion {}
 
-pub const SupplyCompanion.NODES: engine.memory.Field<SupplyCompanion, engine.memory.Place> = engine.memory.Field { offset: 0xb8 }
+pub const SupplyCompanion.NODES: engine.memory.Field<SupplyCompanion, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
 pub const SupplyCompanion.NODE_CAPACITY: engine.memory.Field<SupplyCompanion, engine.memory.Place> = engine.memory.Field { offset: 0xc0 }
-pub const SupplyCompanion.RELATED_CONTROLLERS: engine.memory.Field<SupplyCompanion, engine.memory.Place> = engine.memory.Field { offset: 0xd0 }
+pub const SupplyCompanion.RELATED_CONTROLLERS: engine.memory.Field<SupplyCompanion, engine.memory.List> = engine.memory.Field { offset: 0xd0 }
 pub const SupplyCompanion.REQUIRED_TRAINS: engine.memory.Field<SupplyCompanion, i32> = engine.memory.Field { offset: 0x140 }
 pub const SupplyCompanion.REQUIRED_TRUCKS_RAW: engine.memory.Field<SupplyCompanion, i64> = engine.memory.Field { offset: 0x130 }
 pub const SupplyCompanion.ROUTES_SUBTYPE_ZERO: engine.memory.Field<SupplyCompanion, engine.memory.Place> = engine.memory.Field { offset: 0x2c0 }

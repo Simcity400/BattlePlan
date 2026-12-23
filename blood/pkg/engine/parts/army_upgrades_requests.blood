@@ -4,12 +4,12 @@ namespace engine.parts
 pub struct ArmyUpgradesRequests {}
 
 pub const ArmyUpgradesRequests.ARMY: engine.memory.Field<ArmyUpgradesRequests, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
-pub const ArmyUpgradesRequests.DELIVERIES_DATA: engine.memory.Field<ArmyUpgradesRequests, engine.memory.Place> = engine.memory.Field { offset: 0x48 }
+pub const ArmyUpgradesRequests.DELIVERIES_DATA: engine.memory.Field<ArmyUpgradesRequests, engine.memory.List> = engine.memory.Field { offset: 0x48 }
 pub const ArmyUpgradesRequests.DELIVERY_ENTRY_STRIDE: u64 = 0x8
 pub const ArmyUpgradesRequests.IN_ARMY_REQUESTS: engine.memory.Field<ArmyUpgradesRequests, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
 pub const ArmyUpgradesRequests.PERSISTENT_SUBOBJECT: engine.memory.Field<ArmyUpgradesRequests, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
 pub const ArmyUpgradesRequests.PERSISTENT_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a4b9d8 }
-pub const ArmyUpgradesRequests.PRIORITY: engine.memory.Field<ArmyUpgradesRequests, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-pub const ArmyUpgradesRequests.REQUESTS_DATA: engine.memory.Field<ArmyUpgradesRequests, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
+pub const ArmyUpgradesRequests.PRIORITY: engine.memory.Field<ArmyUpgradesRequests, u32> = engine.memory.Field { offset: 0x8 }
+pub const ArmyUpgradesRequests.REQUESTS_DATA: engine.memory.Field<ArmyUpgradesRequests, engine.memory.List> = engine.memory.Field { offset: 0x30 }
 pub const ArmyUpgradesRequests.STATUS: engine.memory.Field<ArmyUpgradesRequests, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
 pub const ArmyUpgradesRequests.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a4b9a0 }

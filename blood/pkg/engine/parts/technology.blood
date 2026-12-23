@@ -8,4 +8,4 @@ pub const Technology.LISTENERS: engine.memory.Field<Technology, engine.memory.Li
 pub const Technology.LISTENER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f17f0 }
 pub const Technology.PENDING_LISTENERS: engine.memory.Field<Technology, u64> = engine.memory.Field { offset: 0x30 }
 pub const Technology.STATUS: engine.memory.Field<Technology, engine.memory.List> = engine.memory.Field { offset: 0x158 }
-pub const Technology.TEMPLATE: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x160 }
+pub const Technology.TEMPLATE: engine.memory.Field<Technology, u64> = engine.memory.Field { offset: 0x160 }

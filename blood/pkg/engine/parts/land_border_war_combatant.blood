@@ -5,6 +5,6 @@ pub struct LandBorderWarCombatant {}
 
 pub const LandBorderWarCombatant.COUNTRY: engine.memory.Field<LandBorderWarCombatant, i32> = engine.memory.Field { offset: 0x4c0 }
 pub const LandBorderWarCombatant.LOSE_EVENT: engine.memory.Field<LandBorderWarCombatant, engine.memory.Text> = engine.memory.Field { offset: 0x520 }
-pub const LandBorderWarCombatant.STATE: engine.memory.Field<LandBorderWarCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x4c8 }
+pub const LandBorderWarCombatant.STATE: engine.memory.Field<LandBorderWarCombatant, u64> = engine.memory.Field { offset: 0x4c8 }
 pub const LandBorderWarCombatant.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a372e8 }
 pub const LandBorderWarCombatant.WIN_EVENT: engine.memory.Field<LandBorderWarCombatant, engine.memory.Text> = engine.memory.Field { offset: 0x500 }
