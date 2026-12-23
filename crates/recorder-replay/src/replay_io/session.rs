@@ -1062,6 +1062,9 @@ impl Live {
         let wrote = own.is_some();
         note_discard_locked(&campaign_dir, replay_dir, campaign, dropped, own.clone())?;
         finish_discard(&campaign_dir, replay_dir, campaign, own)?;
+        if dropped == Discarded::Unsaved && let Some(own) = held.own_place() {
+            cut(&own, campaign, Keep::Saved)?;
+        }
         self.campaigns.remove(campaign);
         Ok(wrote)
     }
@@ -1220,12 +1223,14 @@ fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: N
         held.game_saved = None;
         let placed = NamesLock::wait(replay_dir)
             .map_err(|error| failure(replay_dir, error))
-            .and_then(|_lock| match recording_of(held.own_place(), replay_dir, campaign)? {
-                Some(path) if !is_unsaved_recording(&path) => {
-                    let named = Named::Ended { through: Some(hour), observed: Some(&held.observed) };
-                    place(replay_dir, campaign, &path, naming, &named).map(Some)
-                }
-                _ => Ok(None),
+            .and_then(|_lock| {
+                let path = match held.wrote() {
+                    Some(wrote) => wrote.now(),
+                    None => locate(replay_dir, campaign)?,
+                };
+                let Some(path) = path.filter(|path| !is_unsaved_recording(path)) else { return Ok(None) };
+                let named = Named::Ended { through: Some(hour), observed: Some(&held.observed) };
+                place(replay_dir, campaign, &path, naming, &named).map(Some)
             });
         match placed {
             Ok(Some((path, unrenamed))) => {
@@ -1258,7 +1263,10 @@ fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: N
     let renaming = matches!(named, Named::Saved(_));
     let placed = NamesLock::wait(replay_dir)
         .map_err(|error| failure(replay_dir, error))
-        .and_then(|_lock| place(replay_dir, campaign, writer.path(), naming, &named));
+        .and_then(|_lock| {
+            let path = writer.wrote().now().ok_or("where its file is now is not known")?;
+            place(replay_dir, campaign, &path, naming, &named)
+        });
     match placed {
         Ok((path, unrenamed)) => {
             if path != writer.path() {

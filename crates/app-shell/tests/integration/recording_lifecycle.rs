@@ -3,7 +3,7 @@ use crate::common::{self, recorder, recovery};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
-use recorder_replay::replay_io::{Destination, Discarded, Live, Naming, finalize_session_ahead};
+use recorder_replay::replay_io::{Destination, Discarded, Live, Naming, finalize_session_ahead, save_waiting};
 use replay::campaign::recorded::Recorded;
 
 const HOURS: i32 = 48;
@@ -147,18 +147,23 @@ struct Session {
     folder: PathBuf,
     settings: PathBuf,
     live: Live,
+    auto_save: bool,
 }
 
 impl Session {
     fn begin(root: &Folder, campaign: &recorder::Campaign, name: &str) -> Self {
         let output = root.0.join(name);
         let folder = campaign.spool(&output, (0..60).chain(90..120), true);
-        let mut live = Live::new(recorder_derive::writers);
-        live.cadence(4, 1);
-        let mut session = Self { settings: output.join("recorder-settings.json"), output, folder, live };
+        let mut session = Self::taken_up(output, folder, true);
         session.go_on(40);
         assert_eq!(run_starts(&session.now()).len(), 1, "the first run is under way");
         session
+    }
+
+    fn taken_up(output: PathBuf, folder: PathBuf, auto_save: bool) -> Self {
+        let mut live = Live::new(recorder_derive::writers);
+        live.cadence(4, 1);
+        Self { settings: output.join("recorder-settings.json"), output, folder, live, auto_save }
     }
 
     fn go_on(&mut self, records: usize) {
@@ -168,7 +173,7 @@ impl Session {
             taken.get() > records
         };
         let naming = Naming { localisation: None, settings: &self.settings, report: None };
-        self.live.advance(&self.folder, &self.output, &|_: &str| true, naming, &stop).unwrap_or_else(|why| panic!("the recorder could not write the session's hours: {why}"));
+        self.live.advance(&self.folder, &self.output, &|_: &str| self.auto_save, naming, &stop).unwrap_or_else(|why| panic!("the recorder could not write the session's hours: {why}"));
     }
 
     fn saved_at(&mut self, hour: i32, records: usize) {
@@ -186,6 +191,11 @@ impl Session {
         let moved = there.join("moved.battleplan");
         std::fs::rename(self.now(), &moved).unwrap();
         moved
+    }
+
+    fn discard(&mut self, dropped: Discarded) {
+        let own = self.live.discard(&self.folder, &self.output, recorder::CAMPAIGN, dropped).unwrap_or_else(|why| panic!("{why}"));
+        assert!(own, "the session has a file of its own to discard");
     }
 
     fn older_copy(&self, of: &Path) -> (PathBuf, Vec<u8>) {
@@ -285,8 +295,41 @@ fn a_recording_moved_away_while_it_is_written_is_followed_and_an_older_copy_is_l
     let moved = session.moved_to("elsewhere");
     let (copy, copied) = session.older_copy(&moved);
     session.go_on(40);
-    assert!(session.live.discard(&session.folder, &session.output, recorder::CAMPAIGN, Discarded::Session).unwrap_or_else(|why| panic!("{why}")), "the session has a file of its own to discard");
+    session.discard(Discarded::Session);
     assert!(!moved.exists() && std::fs::read(copy).unwrap() == copied, "what is discarded is the file of this session, not the copy");
+
+    let mut session = Session::begin(&root, &campaign, "put back");
+    let old = session.now();
+    let moved = session.moved_to("$Recycle.Bin");
+    std::fs::copy(&moved, &old).unwrap();
+    let copied = std::fs::read(&old).unwrap();
+    session.saved_at(50, 40);
+    assert!(moved.is_file() && std::fs::read(&old).is_ok_and(|now| now == copied), "a file put back under the old name keeps it when the game saves");
+}
+
+#[test]
+fn discarding_what_is_unsaved_takes_along_what_already_waited_before_the_session() {
+    app_shell::install();
+    let root = Folder::new("waited-before");
+    let campaign = recorder::Campaign::new(&root.0);
+    let newest = |path: &Path| Recorded::open_newest(path).unwrap().hour_span();
+
+    let mut earlier = Session::begin(&root, &campaign, "waiting");
+    let recording = earlier.now();
+    let saved = hours(&recording);
+    earlier.auto_save = false;
+    earlier.go_on(usize::MAX);
+    assert_eq!((hours(&recording), newest(&recording)), (saved, Some((0, 119))), "the hours since the last save wait");
+
+    let Session { output, .. } = earlier;
+    let mut session = Session::taken_up(output.clone(), output.join("sessions").join("session-2"), false);
+    campaign.go_on_in_another_journal(&session.folder, 120..150);
+    session.go_on(usize::MAX);
+    assert_eq!((hours(&recording), newest(&recording)), (saved, Some((0, 149))), "and the next session's hours wait with them");
+    session.discard(Discarded::Unsaved);
+    let naming = Naming { localisation: None, settings: &session.settings, report: None };
+    let kept = save_waiting(&output, recorder::CAMPAIGN, naming).unwrap_or_else(|why| panic!("{why}")).expect("what was saved is still there");
+    assert_eq!((hours(&kept), newest(&kept)), (saved, saved), "a later save brings nothing back");
 }
 
 #[test]
