@@ -480,26 +480,51 @@ fn naval(r: &mut Draws, o: &mut String) {
     l!(o, "country text damaged", text, decode_country_side(&text));
 }
 
+fn world_of(r: &mut Draws) -> (u32, war_overview::World) {
+    use war_overview::*;
+    let count = 3 + r.below(6) as u32;
+    let mut world = World::default();
+    for a in 0..count {
+        for b in a + 1..count {
+            let listed = r.one_in(2);
+            let active = listed && !r.one_in(5);
+            if listed { world.owned.entry(a).or_default().push(b); world.owned.entry(b).or_default().push(a); }
+            if listed && r.one_in(20) { world.owned.entry(a).or_default().push(b); }
+            if active {
+                world.adjacent.entry(a).or_default().push(b);
+                world.adjacent.entry(b).or_default().push(a);
+                world.relations.insert((a, b), if r.one_in(2) { Relation { first_country: a, second_country: b, start_hour: r.below(4) as i32, first_was_instigator: r.below(2) as u8 } } else { Relation { first_country: b, second_country: a, start_hour: r.below(4) as i32, first_was_instigator: r.below(2) as u8 } });
+            }
+        }
+        if !r.one_in(3) { world.factions.insert(a, r.below(3)); }
+        if !r.one_in(40) { world.scores.insert(a, Score { major: if r.one_in(60) { 2 } else { r.below(2) as u8 }, divisions: r.below(4) as i32, factories: r.below(3) as i32, view_subject: r.below(2) as u8, score_available: u8::from(!r.one_in(30)) }); }
+    }
+    (count, world)
+}
+
+fn torn(r: &mut Draws, o: &mut String) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let (count, mut world) = world_of(r);
+    for a in 0..count {
+        for b in a + 1..count {
+            if r.one_in(6) { world.relations.remove(&(a, b)); }
+        }
+    }
+    for view in 0..count.min(4) {
+        for (blob, pairs) in world.grouping(view).blobs {
+            let mut blob = blob;
+            match r.below(6) { 0 => drop(blob.first.remove(0)), 1 => drop(blob.second.pop()), _ => () }
+            let mut orders = Vec::new();
+            let named = catch_unwind(AssertUnwindSafe(|| world.representative(&blob, &pairs, &mut orders))).unwrap_or_else(|_| Err("stops".to_owned()));
+            l!(o, "torn", blob.first, blob.second, pairs, named, orders.iter().map(|order| (order.first, order.second, order.order as i8)).collect::<Vec<_>>());
+        }
+    }
+}
+
 pub fn wars(r: &mut Draws, o: &mut String) {
     use war_overview::*;
     for round in 0..6000 {
-        let count = 3 + r.below(6) as u32;
-        let mut world = World::default();
-        for a in 0..count {
-            for b in a + 1..count {
-                let listed = r.one_in(2);
-                let active = listed && !r.one_in(5);
-                if listed { world.owned.entry(a).or_default().push(b); world.owned.entry(b).or_default().push(a); }
-                if listed && r.one_in(20) { world.owned.entry(a).or_default().push(b); }
-                if active {
-                    world.adjacent.entry(a).or_default().push(b);
-                    world.adjacent.entry(b).or_default().push(a);
-                    world.relations.insert((a, b), if r.one_in(2) { Relation { first_country: a, second_country: b, start_hour: r.below(4) as i32, first_was_instigator: r.below(2) as u8 } } else { Relation { first_country: b, second_country: a, start_hour: r.below(4) as i32, first_was_instigator: r.below(2) as u8 } });
-                }
-            }
-            if !r.one_in(3) { world.factions.insert(a, r.below(3)); }
-            if !r.one_in(40) { world.scores.insert(a, Score { major: if r.one_in(60) { 2 } else { r.below(2) as u8 }, divisions: r.below(4) as i32, factories: r.below(3) as i32, view_subject: r.below(2) as u8, score_available: u8::from(!r.one_in(30)) }); }
-        }
+        let (count, world) = world_of(r);
         for view in 0..count.min(4) {
             let group = world.grouping(view);
             let mut countries: Vec<u32> = group.countries.iter().copied().collect();
@@ -564,6 +589,7 @@ pub fn wars(r: &mut Draws, o: &mut String) {
 
         transitions(r, o);
     }
+    for _ in 0..3000 { torn(r, o); }
 }
 
 fn transitions(r: &mut Draws, o: &mut String) {
