@@ -1828,7 +1828,7 @@ fn stint(readings: &mut Vec<(i32, Value)>, all: &[(i32, Value)], from: i32, to: 
     if !carried && let Some(value) = held_at(all, from) {
         readings.push((from, value));
     }
-    readings.extend(all.iter().filter(|(at, _)| *at > from && *at <= to).cloned());
+    readings.extend(all.iter().filter(|(at, _)| (*at > from || carried && *at == from) && *at <= to).cloned());
 }
 
 fn settled(mut readings: Vec<(i32, Value)>) -> Vec<(i32, Value)> {

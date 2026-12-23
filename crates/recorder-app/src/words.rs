@@ -31,6 +31,7 @@ pub(crate) const DISK_FULL: &str = "Disk Full";
 pub(crate) const NOT_CONNECTED: &str = "Couldn\u{2019}t Connect To The Game";
 pub(crate) const NOT_YET: &str = "Not Recording Yet";
 pub(crate) const KEEPS_TRYING: &str = "BattlePlan couldn\u{2019}t connect to the game. It keeps trying while the game runs.";
+pub(crate) const NEW_FILE: &str = "New File Started";
 pub(crate) const ANOTHER_RECORDER: &str = "Another Recorder Is Connected";
 pub(crate) const NOTHING_RECORDED: &str = "Nothing Recorded";
 pub(crate) const NAME_NOT_APPLIED: &str = "Name Not Applied";
@@ -38,13 +39,10 @@ pub(crate) const FOLDERS_UNREADABLE: &str = "Folders Unreadable";
 pub(crate) const RECORDING_WITH_GAPS: &str = "Recording With Gaps";
 pub(crate) const LAST_SESSION: &str = "Last Session";
 pub(crate) const NO_RECORDINGS_YET: &str = "No Recordings Yet";
+pub const RECORDINGS_APPEAR: &str = "Saved recordings appear here.";
 pub(crate) const FALLING_BEHIND: &str = "Falling Behind";
 pub(crate) const FALLING_BEHIND_REASON: &str = "The newest hours aren\u{2019}t written yet. Nothing is lost unless this keeps growing. Slow the game to let it catch up.";
 pub(crate) const UNRECOGNISED_BUILD: &str = "Unrecognised Game Build";
-
-pub fn saved_in(folder: &str) -> String {
-    format!("Recordings are saved in {}.", folder_name(folder))
-}
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -143,6 +141,13 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
         }
     };
     notice.details(error)
+}
+
+pub(crate) fn not_continued(refused: &recorder::controller::NotContinued) -> Notice {
+    Notice::new(Tone::Quiet, NEW_FILE)
+        .problem(Problem::NewFile)
+        .reason("The earlier recording couldn\u{2019}t be continued. It is still there.")
+        .details(refused.reason.as_str())
 }
 
 pub(crate) fn never_connected(notice: &Notice) -> Notice {

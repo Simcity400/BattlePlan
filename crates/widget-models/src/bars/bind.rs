@@ -157,8 +157,8 @@ pub fn top_by(n: u32, measure: &str) -> widget_data::frame::Phrase {
     widget_data::frame::Phrase::ranked(Some(widget_data::frame::Lead::Top(n)), measure)
 }
 
-pub fn chosen_by(measure: &str) -> widget_data::frame::Phrase {
-    widget_data::frame::Phrase::ranked(Some(widget_data::frame::Lead::Chosen), measure)
+pub fn ranked_by(chosen: bool, measure: &str) -> widget_data::frame::Phrase {
+    widget_data::frame::Phrase::ranked(chosen.then_some(widget_data::frame::Lead::Chosen), measure)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -602,7 +602,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                     b.ordered_by(Head::Left);
                 }
                 if bind.only.is_some() || bind.top.is_none() {
-                    b.foot([chosen_by(left)]);
+                    b.foot([ranked_by(bind.only.is_some(), left)]);
                 }
             }
             for pick in order(bind, table, (l, &[r], false), name, chosen, &mut nothing) {

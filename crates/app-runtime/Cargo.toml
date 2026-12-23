@@ -63,6 +63,7 @@ viewer-combat = { path = "../viewer-combat" }
 viewer-window-host.workspace = true
 viewer-runtime.workspace = true
 views.workspace = true
+log = "0.4.34"
 wgpu = "30.0.1"
 widget-core.workspace = true
 widget-models.workspace = true

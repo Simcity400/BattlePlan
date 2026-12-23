@@ -86,7 +86,7 @@ impl Config {
 
 
     pub fn content_cache_dir_in(folders: &platform::Folders) -> io::Result<PathBuf> {
-        Ok(folders.cache()?.join("viewer"))
+        folders.content_cache()
     }
 
 }

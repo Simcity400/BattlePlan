@@ -7,6 +7,7 @@ use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown};
+use game_base::naval_orders::{engagement_name, mission_name};
 use game_model::naval_management as rules;
 use game_model::naval_yards::ship_maximum;
 use replay_data::rows::{ShipCounterInputs, TableId};
@@ -32,6 +33,10 @@ pub const QUEUED: i64 = 8;
 pub const KIND: &str = "kind";
 pub const PLACE: &str = "place";
 pub const POLICY: &str = "policy";
+pub const FLEET_OF: &str = "fleet";
+pub const MISSION: &str = "mission";
+pub const ENGAGEMENT: &str = "engagement";
+pub const CLASS: &str = "class";
 pub const DESIGN: &str = "design";
 pub const AFTER: &str = "after";
 pub const TEMPLATE: &str = "template";
@@ -59,15 +64,18 @@ pub const NONE: &str = "None";
 pub const ANY_CLASS: &str = "Any class";
 pub(crate) const REPAIR_POLICY: &str = "NAVY_REPAIR_POLICY_";
 pub(crate) const DOCKYARD_POLICY: &str = "NAVY_DOCKYARD_REPAIR_POLICY_";
+const GRADED: std::ops::RangeInclusive<i64> = 1..=3;
 
 pub(crate) const NO_BUDGET: &str = "Naval repairs were not recorded for this country at this hour";
-pub const NO_SETTINGS: &str = "Repairs were not recorded for this task force at this hour";
+pub const NO_SETTINGS: &str = "This task force's orders were not recorded at this hour";
 pub(crate) const NO_FLEET_SETTING: &str = "Repairs were not recorded for this fleet at this hour";
 pub(crate) const NO_LINE: &str = "This refit line's daily output was not recorded";
 pub const NO_NAME: &str = "The name is not recorded";
 pub const NOT_TEXT: &str = "The recorded name is not text";
 pub const NO_TOKEN: &str = "This name was not recorded";
 pub const NO_DESIGN: &str = "The design is not recorded";
+const NO_MISSION: &str = "The mission is not one the game names";
+const NO_WORDS: &str = "The game's text has no words for this setting";
 pub(crate) const NOT_A_SHIP: &str = "This ship is not recorded at this hour";
 pub const NO_MAXIMUM: &str = "Maximum ship strength not recorded";
 const UNPLACED: &str = "Some fleets, task forces or ports are left out because their country is not known at this hour";
@@ -76,7 +84,7 @@ const NOT_HERE: &str = "Not shown here";
 
 pub static NAVAL_MANAGEMENT: Descriptor = Descriptor {
     name: "naval.management",
-    version: 3,
+    version: 4,
     title: "A country's standing naval orders at the hour",
     shape: Shape::Table,
     key: "<slot> the country; <slot>/f<fleet>; <slot>/t<task force>, with /d<ordinal> each repair detachment, /c<kind>.<ordinal> each composition entry (kind 0 intended, 1 composition count) and /s<ship> each ship on a refit line; <slot>/p<province> each repair port, with /q<ordinal> each ship queued there",
@@ -84,7 +92,11 @@ pub static NAVAL_MANAGEMENT: Descriptor = Descriptor {
         ColumnSpec::new(NAME.key, CellKind::Text, "Fleet and task force: the game's stored name, as stored; port: the province's name; detachment: the detached task force's name; composition: the ship class, the sub-unit at that index of the recording's sub-unit database localised (no entry: its token), or Any class; refit and queued ship: the ship's own recorded name, else its design's").label("Name"),
         ColumnSpec::new(KIND, CellKind::Value, "0 country, 1 fleet, 2 task force, 3 repair detachment, 4 intended class, 5 composition count, 6 ship on a refit line, 7 repair port, 8 ship queued for repair").label("Kind"),
         ColumnSpec::new(PLACE, CellKind::Text, "Fleet: its home base; task force: its repair target, where one is set; named by the province name rule").label("Place"),
-        ColumnSpec::new(POLICY, CellKind::Text, "Task force: NAVY_REPAIR_POLICY_<repair mode>; port: NAVY_DOCKYARD_REPAIR_POLICY_<priority>; through the recording's localisation, a key with no entry shows itself").label("Repair Priority"),
+        ColumnSpec::new(POLICY, CellKind::Text, "Task force: NAVY_REPAIR_POLICY_<repair mode>; port: NAVY_DOCKYARD_REPAIR_POLICY_<priority>; the first line through the recording's localisation, a level without the words the three levels share; a key with no entry is not recorded").label("Repair Priority"),
+        ColumnSpec::new(FLEET_OF, CellKind::Value, "Task force: its fleet's recorded id").label("Fleet"),
+        ColumnSpec::new(MISSION, CellKind::Text, "Task force: its mission, NAVAL_MISSION_NAME_<mission> through the recording's localisation").label("Mission"),
+        ColumnSpec::new(ENGAGEMENT, CellKind::Text, "Task force: its engagement rule, SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_<rule + 1> through the recording's localisation").label("Engagement"),
+        ColumnSpec::new(CLASS, CellKind::Text, "Composition entry: the sub-unit's own spelling; empty for any class").label("Class"),
         ColumnSpec::new(DESIGN, CellKind::Text, "Task force: its refit design; ship on a refit line: the line's design from its last daily record; None for no design").label("Refit Design"),
         ColumnSpec::new(AFTER, CellKind::Text, "Task force: its refit design after repair; None for no design").label("After Repair"),
         ColumnSpec::new(TEMPLATE, CellKind::Text, "Task force: its AI composition, the chosen token's spelling localised (no entry: the spelling); empty while none is chosen").label("AI Composition"),
@@ -165,8 +177,8 @@ const INPUTS: [Input; 33] = [
     Input { table: TableId::NavalRepairCountries, columns: &BUDGET_FIELDS, keyed: true },
     Input { table: TableId::Fleets, columns: &["owner", "home_base", "name"], keyed: true },
     Input { table: TableId::NavalRepairFleets, columns: &["automated_homebase"], keyed: true },
-    Input { table: TableId::TaskForces, columns: &["roster_owner"], keyed: true },
-    Input { table: TableId::TaskForceCounterInputs, columns: &["name"], keyed: true },
+    Input { table: TableId::TaskForces, columns: &["roster_owner", "fleet", "mission"], keyed: true },
+    Input { table: TableId::TaskForceCounterInputs, columns: &["name", "engagement_rule"], keyed: true },
     Input { table: TableId::NavalRepairTaskForces, columns: &SETTING_FIELDS, keyed: true },
     Input { table: TableId::NavalRepairChildren, columns: &["child"], keyed: false },
     Input { table: TableId::NavalTaskForceComposition, columns: &COMPOSITION_FIELDS, keyed: false },
@@ -183,6 +195,10 @@ pub static QUERY: Dataset = Dataset {
     series: false,
     open: |_, facts| fold::lent(Management::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
 };
+
+pub fn fleet_key(slot: u32, fleet: u64) -> RowKey {
+    RowKey::new(format!("{slot}/f{fleet}"))
+}
 
 pub fn country_key(slot: u32) -> RowKey {
     RowKey::new(slot.to_string())
@@ -213,6 +229,9 @@ struct Columns {
     fleet: [usize; 3],
     automated: usize,
     roster: usize,
+    fleet_of: usize,
+    mission: usize,
+    engagement: usize,
     task_name: usize,
     setting: [usize; 8],
     child: usize,
@@ -257,6 +276,31 @@ fn known(text: &str) -> TextValue {
 
 pub fn localised(names: &Names, key: &str) -> TextValue {
     names.text(key)
+}
+
+fn worded(names: &Names, key: &str) -> TextValue {
+    match localised(names, key) {
+        TextValue::Known(text) if text.as_str() == key => TextValue::NotRecorded(reason(NO_WORDS)),
+        text => text,
+    }
+}
+
+fn first_line(text: &TextValue) -> Option<&str> {
+    text.text()?.as_str().lines().next()
+}
+
+fn shared_words(lines: &[&str]) -> usize {
+    let Some((first, rest)) = lines.split_first() else { return 0 };
+    let same = first.char_indices().find(|&(at, letter)| rest.iter().any(|line| line.get(at..).is_none_or(|line| !line.starts_with(letter)))).map_or(first.len(), |(at, _)| at);
+    first[..same].char_indices().rfind(|(_, letter)| letter.is_whitespace()).map_or(0, |(at, space)| at + space.len_utf8())
+}
+
+fn graded(names: &Names, key: &str, grade: i64) -> TextValue {
+    let own = worded(names, &format!("{key}{grade}"));
+    let Some(line) = first_line(&own) else { return own };
+    let grades: Vec<TextValue> = GRADED.filter(|_| GRADED.contains(&grade)).map(|grade| worded(names, &format!("{key}{grade}"))).collect();
+    let lines: Vec<&str> = grades.iter().filter_map(first_line).collect();
+    known(line[shared_words(&lines)..].trim_end_matches('.'))
 }
 
 pub fn stored(bytes: Option<&[u8]>) -> TextValue {
@@ -343,6 +387,9 @@ impl Management {
                 fleet: ["owner", "home_base", "name"].map(|f| c(TableId::Fleets, f)),
                 automated: c(TableId::NavalRepairFleets, "automated_homebase"),
                 roster: c(TableId::TaskForces, "roster_owner"),
+                fleet_of: c(TableId::TaskForces, "fleet"),
+                mission: c(TableId::TaskForces, "mission"),
+                engagement: c(TableId::TaskForceCounterInputs, "engagement_rule"),
                 task_name: c(TableId::TaskForceCounterInputs, "name"),
                 setting: SETTING_FIELDS.map(|f| c(TableId::NavalRepairTaskForces, f)),
                 child: c(TableId::NavalRepairChildren, "child"),
@@ -453,7 +500,7 @@ impl Management {
                 out.text(PLACE, home.map_or_else(|| TextValue::NotRecorded(reason(NO_NAME)), |province| self.places.port(at, held, &self.designs, province)));
                 let setting = found(&fleet_settings, u128::from(id));
                 out.value(AUTOMATIC, number_of(&fleet_settings, self.c.automated, setting, &absent(&fleet_settings, NO_FLEET_SETTING)));
-                rows.insert(Id::Fleet(slot, id), (RowKey::new(format!("{slot}/f{id}")), out.cells));
+                rows.insert(Id::Fleet(slot, id), (fleet_key(slot, id), out.cells));
             }
         }
 
@@ -493,13 +540,18 @@ impl Management {
                 *task_count.entry(slot).or_default() += 1;
                 let mut out = Row::new(self.task_name(&names, task), TASK_FORCE);
                 out.value(SHIPS, if ships_in.complete() { whole(i64::from(counts.get(&task).copied().unwrap_or(0))) } else { Value::NotRecorded(reason(&ships_in.refusal())) });
+                out.value(FLEET_OF, number_of(&tasks, self.c.fleet_of, Some(row), NO_SETTINGS));
+                let mission = tasks.number(self.c.mission, row).and_then(|mission| u32::try_from(mission).ok()).and_then(mission_name);
+                out.text(MISSION, mission.map_or_else(|| TextValue::NotRecorded(reason(NO_MISSION)), |key| worded(&self.names, key)));
+                let rule = found(&names, u128::from(task)).and_then(|row| names.number(self.c.engagement, row)).and_then(|rule| i32::try_from(rule).ok());
+                out.text(ENGAGEMENT, rule.map_or_else(|| TextValue::NotRecorded(reason(&absent(&names, NO_SETTINGS))), |rule| worded(&self.names, &engagement_name(rule))));
                 let setting = found(&settings, u128::from(task));
                 let why = absent(&settings, NO_SETTINGS);
                 let columns = self.c.setting;
                 let field = |at: usize| setting.and_then(|row| settings.number(columns[at], row));
                 match setting {
                     Some(_) => {
-                        out.text(POLICY, field(0).map_or_else(|| TextValue::NotRecorded(reason(&why)), |mode| localised(&self.names, &format!("{REPAIR_POLICY}{mode}"))));
+                        out.text(POLICY, field(0).map_or_else(|| TextValue::NotRecorded(reason(&why)), |mode| graded(&self.names, REPAIR_POLICY, mode)));
                         out.value(SPLIT, number_of(&settings, self.c.setting[1], setting, &why));
                         out.value(REINFORCE, number_of(&settings, self.c.setting[3], setting, &why));
                         let refit = self.design(at, held, field(4));
@@ -541,6 +593,9 @@ impl Management {
                 for &(kind, ordinal, row) in entries_of.get(&task).into_iter().flatten() {
                     let number = |at: usize| composition.number(self.c.composition[at], row);
                     let mut out = Row::new(self.class(number(0)), if kind == 0 { INTENDED } else { COUNTED });
+                    if let Some(Ok(Some(token))) = number(0).and_then(|index| u32::try_from(index).ok()).map(|index| self.definitions.sub_unit_name(index)) {
+                        out.text(CLASS, known(&token));
+                    }
                     for (key, at) in [(SHIPS, 3), (ROLE, 1), (PREFERENCE, 2)] {
                         out.value(key, number(at).map_or_else(|| Value::NotRecorded(reason(NO_NAME)), whole));
                     }
@@ -593,7 +648,7 @@ impl Management {
                 listed.insert(slot);
                 *port_count.entry(slot).or_default() += 1;
                 let mut out = Row::new(self.places.port(at, held, &self.designs, province), PORT);
-                out.text(POLICY, repairs.number(self.c.priority, repair).map_or_else(|| TextValue::NotRecorded(reason(NO_NAME)), |priority| localised(&self.names, &format!("{DOCKYARD_POLICY}{priority}"))));
+                out.text(POLICY, repairs.number(self.c.priority, repair).map_or_else(|| TextValue::NotRecorded(reason(NO_NAME)), |priority| graded(&self.names, DOCKYARD_POLICY, priority)));
                 out.value(USED, number_of(&repairs, self.c.allocated, Some(repair), NO_NAME));
                 rows.insert(Id::Port(slot, province, 0), (RowKey::new(format!("{slot}/p{province}")), out.cells));
                 for &(ordinal, ship) in queues.get(&province).into_iter().flatten() {

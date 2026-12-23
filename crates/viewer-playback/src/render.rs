@@ -123,7 +123,7 @@ pub fn render_banner(
     let [width, height] = targets.size();
     let context = egui::Context::default();
     let look = viewer_frame::export_marks::Look::default();
-    let marks = viewer_frame::export_marks::Marks::Plates { look: &look, size: [width, height], scale: 1.0, unverified: Some(text), date: None, cut: None };
+    let banner = viewer_frame::export_marks::Banner { look: &look, width: width as f32, text };
     let mut output = viewer_frame::export_marks::paint(
         &context,
         egui::RawInput {
@@ -133,7 +133,7 @@ pub fn render_banner(
             )),
             ..Default::default()
         },
-        &marks,
+        &banner,
     );
     let jobs = context.tessellate(output.shapes, output.pixels_per_point);
     let screen = egui_wgpu::ScreenDescriptor {

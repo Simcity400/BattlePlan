@@ -492,6 +492,12 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
     assert_eq!(left, ["page.png"], "the stage was published over the confirmed file and nothing else was left");
 }
 
+fn text_size(panel: &Value, size: u32) -> Vec<Value> {
+    let field = panel["accessibility"].as_array().unwrap().iter().find(|node| node["label"] == app_shell::popovers::TEXT_SIZE && node["role"] == "TextInput").and_then(rect).expect("the text size can be typed");
+    let press = json!({ "click": { "x": (field[0] + field[2]) / 2.0, "y": (field[1] + field[3]) / 2.0 } });
+    vec![press, frames(2), json!({ "key": { "name": "a", "ctrl": true } }), json!({ "text": size.to_string() }), json!({ "key": { "name": "Enter" } }), frames(10)]
+}
+
 #[test]
 fn an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_left() {
     app_shell::install();
@@ -507,7 +513,6 @@ fn an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_le
     assert_eq!(opened_at["previewHour"], 30, "the preview opens on the hour being watched, not the first recorded one");
     assert_eq!((ids(&opened_at), opened_at["size"].clone()), (vec![1, 2], json!([1920, 1080])), "a page small enough to read is exported whole");
     assert_eq!(probe["exportPreview"]["selected"], 1, "a row of the export's contents opens that widget's settings");
-    let larger = format!("{} {}", app_shell::menu::controls::INCREASE, app_shell::popovers::TEXT_SIZE);
     let tile = |snapshot: &Value, title: &str| {
         let nodes = snapshot["accessibility"].as_array().unwrap();
         let node = nodes.iter().rfind(|node| node["label"].as_str() == Some(title) && node["role"] == "Button").unwrap_or_else(|| panic!("{title} is a tile of the preview"));
@@ -519,7 +524,7 @@ fn an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_le
         script([
             vec![seek(30), frames(2), page(), frames(20)],
             press("Factories Settings"),
-            press(&larger),
+            text_size(&probe, 101),
             vec![snapshot("larger.json")],
             press("Back To Export Settings"),
             vec![snapshot("back.json"), click, frames(5), json!({ "key": { "name": "ArrowRight" } }), frames(5), snapshot("swapped.json"), json!({ "key": { "name": "z", "ctrl": true } }), frames(5), snapshot("undone.json"), json!({ "key": { "name": "y", "ctrl": true } }), frames(5)],
@@ -554,16 +559,19 @@ fn an_export_only_resized_reopens_that_way_and_a_preset_brings_back_its_widgets_
     pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
     let page = || app(json!({ "ExportOf": { "Page": fixture::PAGE } }));
     let snapshot = |name: &str| json!({ "snapshot": run.path(name) });
-    let larger = json!({ "press": format!("{} {}", app_shell::menu::controls::INCREASE, app_shell::popovers::TEXT_SIZE) });
     let preset = |event: &str| app(json!({ "ExportPreset": { event: "Mine" } }));
     let tile = |shot: &Value| shot["accessibility"].as_array().unwrap().iter().rfind(|node| node["label"] == "Factories" && node["role"] == "Button").and_then(rect).expect("the widget is a tile of the preview");
-    let at = tile(&run.play(script([opened(&recording), vec![frames(2), page(), frames(20), snapshot("opened.json")]]), &[]));
+    let panel = run.play(script([opened(&recording), vec![frames(2), page(), frames(20), snapshot("opened.json"), json!({ "press": "Factories Settings" }), frames(20)]]), &[]);
+    let at = tile(&run.snapshot("opened.json"));
     run.play(
         script([
             vec![frames(2), page(), frames(20), json!({ "click": { "x": (at[0] + at[2]) / 2.0, "y": (at[1] + at[3]) / 2.0 } }), frames(10)],
             vec![json!({ "key": { "name": "ArrowRight", "shift": true } }), frames(20), snapshot("resized.json")],
             vec![app(json!({ "Export": "Dismiss" })), frames(10), page(), frames(20), snapshot("reopened.json"), json!({ "press": "Factories Settings" }), frames(20)],
-            vec![larger.clone(), frames(10), preset("Save"), frames(5), larger, frames(10), snapshot("larger.json"), preset("Use"), frames(20), snapshot("preset.json")],
+            text_size(&panel, 101),
+            vec![preset("Save"), frames(5)],
+            text_size(&panel, 102),
+            vec![snapshot("larger.json"), preset("Use"), frames(20), snapshot("preset.json")],
         ]),
         &["--recording", &recording],
     );
@@ -691,31 +699,58 @@ fn a_graphics_driver_that_fails_while_a_picture_is_fetched_is_started_anew_and_o
 }
 
 #[test]
+fn a_window_the_driver_refuses_is_tried_again_then_made_anew_and_given_up_only_after_a_while() {
+    use app_capture::present::{Refused, SET_UP_WITHIN, SurfaceState};
+    let mut window = SurfaceState::default();
+    let first = std::time::Duration::ZERO;
+    assert_eq!(window.refused(first), Refused::Again, "other work on the graphics card is no reason to give the picture up");
+    assert_eq!(window.refused(first + SET_UP_WITHIN / 2), Refused::Anew);
+    window.set_up();
+    assert_eq!(window.refused(first + SET_UP_WITHIN), Refused::Again, "a window that was set up starts from the beginning");
+    assert_eq!(window.refused(first + SET_UP_WITHIN * 2), Refused::End, "a window that is refused for good ends with its reason");
+}
+
+#[test]
+fn the_graphics_device_after_a_loss_is_never_taken_for_the_lost_one() {
+    let lost = app_shell::shell::Gpu::open_headless().unwrap();
+    let next = app_shell::shell::Gpu::open_after(&lost).unwrap();
+    assert!(next.device() != lost.device(), "what is kept for the lost device is not handed to the new one");
+    let third = app_shell::shell::Gpu::open_after(&next).unwrap();
+    assert!(third.device() != next.device());
+}
+
+#[test]
 fn a_popped_out_map_stays_open_when_the_graphics_device_is_lost() {
+    const LOSSES: u64 = 5;
     app_shell::install();
-    let run = Run::new("popped-lost");
-    let recording = run.recording("campaign");
-    let script_path = run.dir.join("popped.json");
-    let steps = script([vec![
-        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
-        app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }),
-        json!("device-lost"), frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
-    ]]);
-    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-    let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(battleplan());
-    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
-    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
-        command.env(name, &elsewhere);
+    let drivers: &[Option<&str>] = if cfg!(windows) { &[None, Some("dx12")] } else { &[None] };
+    for driver in drivers {
+        let run = Run::new(&format!("popped-lost-{}", driver.unwrap_or("usual")));
+        let recording = run.recording("campaign");
+        let script_path = run.dir.join("popped.json");
+        let steps = script([vec![
+            json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
+            app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }), app(json!({ "Playback": "Toggle" })),
+        ], (0..LOSSES).flat_map(|_| [frames(6), json!("device-lost")]).collect(), vec![
+            frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
+        ]]);
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let elsewhere = run.dir.join("elsewhere");
+        let mut command = Command::new(battleplan());
+        command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+        command.envs(driver.map(|driver| ("WGPU_BACKEND", driver)));
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally ({driver:?}): {}", said(&out));
+        let losses = ["before.json", "after.json"].map(|name| {
+            let seen = run.snapshot(name);
+            assert_eq!(seen["app"]["popout"]["state"], "open", "{driver:?}, {name}: {:#}", seen["app"]["popout"]);
+            seen["frames"]["deviceLosses"].as_u64().unwrap()
+        });
+        assert_eq!(losses[1], losses[0] + LOSSES, "{driver:?}: the device really was lost each time while the map was popped out");
     }
-    let out = command.output().unwrap();
-    assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally: {}", said(&out));
-    let losses = ["before.json", "after.json"].map(|name| {
-        let seen = run.snapshot(name);
-        assert_eq!(seen["app"]["popout"]["state"], "open", "{name}: {:#}", seen["app"]["popout"]);
-        seen["frames"]["deviceLosses"].as_u64().unwrap()
-    });
-    assert_eq!(losses[1], losses[0] + 1, "the device really was lost while the map was popped out");
 }
 
 #[test]
@@ -735,6 +770,18 @@ fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_win
     assert_ne!(lost["app"]["map"]["state"], "ready", "the map made on the lost device is gone: {:#}", lost["app"]["map"]);
     assert!(end["frames"]["drawn"].as_u64().unwrap() > lost["frames"]["drawn"].as_u64().unwrap(), "frames are drawn again on the new device");
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_map_without_a_paradox_user_folder_does_not_ask_for_the_game_folder() {
+    app_shell::install();
+    let run = Run::new("map-without-user");
+    let (recording, game) = (run.recording("campaign"), run.dir.join("game"));
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("hoi4.exe"), b"").unwrap();
+    let failed = json!({ "until-snapshot": { "at": "/app/map/state", "is": "failed", "seconds": 60.0 } });
+    let end = run.play(script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), failed, frames(2)]]), &["--game", game.to_str().unwrap()]);
+    assert_eq!(end["app"]["map"]["why"], dashboard_core::config::MISSING_USER, "the map names the folder that is missing: {:#}", end["app"]["map"]);
 }
 
 #[test]
@@ -863,7 +910,7 @@ fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before
     let over = |window: u64, at: [f64; 4]| [vec![app(json!({ "Details": { "Resize": { "id": window, "rect": { "x": at[0] - 200.0, "y": at[1] - 60.0, "w": 700.0, "h": 160.0 } } } }))], rest()].concat();
     let press = |at: [f64; 4]| [vec![json!({ "click": { "x": middle(at)[0], "y": middle(at)[1] } })], rest()].concat();
     let steps = script([
-        [opened(&recording), vec![app(json!({ "Go": "Map" })), a_window(&known)], rest(), over(1, row), seen("window")].concat(),
+        [opened(&recording), vec![app(json!({ "Go": "Map" })), a_battle(&known)], rest(), over(1, row), seen("window")].concat(),
         [menu(), seen("menu"), escape(), seen("escaped"), menu(), press(row), seen("pressed"), escape()].concat(),
         [vec![app(json!({ "PopOut": "Open" }))], rest(), over(1, button), menu(), seen("covering"), press(button), seen("beside")].concat(),
     ]);
@@ -886,6 +933,127 @@ fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before
     assert!(!on("beside.json", ALL_MAP_SETTINGS), "a press on the window beside the menu closes the menu");
     window("beside.json");
     assert!(on("beside.json", BRING_BACK), "and does not reach the button under the window");
+}
+
+#[test]
+fn a_window_that_is_still_being_read_is_named_takes_no_key_and_is_shown_when_the_read_does_not_answer() {
+    use app_shell::details::{battle, game, leaders, projects, reader};
+    app_shell::install();
+    let run = Run::new("window-waits");
+    let recording = run.recording("campaign");
+    let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
+    let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], vec![frames(2), json!("settle"), frames(2)]]), &folders);
+    let kinds = [battle::LAND, battle::NAVAL, battle::SINKING, leaders::DETAIL, reader::FACTION, projects::PROJECT, game::DESIGNER, game::ORGANISATION, game::EVENT, game::DIVISION];
+    let title = |kind: usize| battle::title_for(kinds[kind]).or_else(|| game::title(kinds[kind])).or_else(|| reader::title(kinds[kind])).unwrap_or(leaders::TITLE);
+    let seen = |kind: usize, name: &str| json!({ "snapshot": run.path(&format!("{name}-{kind}.json")) });
+    let escape = || vec![json!({ "key": { "name": "Escape" } }), frames(2)];
+    let late = (app_state::details::PATIENCE * 1000.0) as u64 + 200;
+    let each = (0..kinds.len()).flat_map(|kind| {
+        let mut open = a_window(&known);
+        let window = &mut open["app"]["Details"]["Open"];
+        (window["endpoint"], window["subject"], window["title"]) = (json!(kinds[kind]), json!("1"), json!(title(kind)));
+        [
+            vec![seen(kind, "before"), open.clone(), json!({ "frames": { "count": 1, "dt": 60.0 } }), frames(2), seen(kind, "waiting")],
+            escape(),
+            vec![seen(kind, "ended"), open.clone(), frames(3), json!({ "click": { "x": 640.0, "y": 60.0 } }), frames(2), seen(kind, "left")],
+            vec![open, json!({ "wait": late }), frames(3), seen(kind, "late")],
+            escape(),
+            vec![seen(kind, "closed")],
+        ]
+    });
+    run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(2), json!("hold-pool")]].into_iter().chain(each).chain([vec![json!("release-pool")]])), &folders);
+    for kind in 0..kinds.len() {
+        let state = |name: &str| {
+            let snapshot = run.snapshot(&format!("{name}-{kind}.json"));
+            let dialogs = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").count();
+            (find(&snapshot, &format!("Opening {}", title(kind))).is_some(), dialogs, snapshot["focus"].as_str().unwrap().starts_with("Detail"))
+        };
+        let of = title(kind);
+        assert_eq!(state("before"), (false, 0, false), "{of}");
+        assert_eq!(state("waiting"), (true, 0, false), "{of} is named while nothing is seen of it, and the keyboard stays where it was, however long the app had slept before the press");
+        assert_eq!(state("ended"), (false, 0, false), "Escape ends the waiting for {of}");
+        assert_eq!(state("left"), (false, 0, false), "and so does a press elsewhere");
+        assert_eq!(state("late"), (false, 1, true), "a read that does not answer leaves nobody without {of}, and it has the keyboard");
+        assert_eq!(state("closed"), (false, 0, false), "{of} is closed by Escape");
+    }
+}
+
+#[test]
+fn a_press_held_while_a_window_appears_still_does_what_it_says_and_the_window_takes_the_keyboard_after_it() {
+    use app_state::layout::{Cell, OptionValue, Share};
+    use replay_data::rows::{DivisionTemplateIconRow, DivisionTemplateRow, FactionMemberRow, FactionRow, Recorded, TableId, TableRows, TemplateSettings};
+    use replay_frame::frame::TableView;
+    app_shell::install();
+    let run = Run::unscaled("held-press");
+    let recording = run.dir.join("templates.battleplan");
+    const NAMES: [&str; 2] = ["Walkers", "Riders"];
+    const FACTION: &str = "Zenith Accord";
+    dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..24, 0)], &|_, frame| {
+        let templates = || (0u32..).zip(NAMES).map(|(at, name)| (at, u64::from(at) + 7, name));
+        let named = templates().map(|(_, template, name)| DivisionTemplateRow { template, owner: 701, name: name.as_bytes().to_vec(), ..Default::default() }).collect();
+        let set = templates().map(|(at, template, _)| DivisionTemplateIconRow { template, settings: Recorded::Value(Some(std::sync::Arc::new(TemplateSettings { roster_ordinal: at, ..Default::default() }))), ..Default::default() }).collect();
+        let factions = vec![FactionRow { id: 1, name: FACTION.as_bytes().to_vec(), ..Default::default() }];
+        let members = vec![FactionMemberRow { country: 701, faction: 1, ordinal: 0 }];
+        for (table, rows) in [(TableId::DivisionTemplates, TableRows::DivisionTemplates(named)), (TableId::DivisionTemplateIcons, TableRows::DivisionTemplateIcons(set)), (TableId::Factions, TableRows::Factions(factions)), (TableId::FactionMembers, TableRows::FactionMembers(members))] {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        }
+    });
+    let recording = recording.to_string_lossy().into_owned();
+    let mut table = place_view("division-template", "default", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 });
+    table.options.insert("country".into(), OptionValue::Country(Some("ZZA".into())));
+    let timeline = place_view("factions", "default", 2, Cell { x: Share::new(2, 3), y: 0, w: Share::new(1, 3), h: 10 });
+    pages_file(&run, &custom_page(vec![table, timeline]));
+    let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
+    let rest = || vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
+    let probe = run.play(script([opened(&recording), rest()]), &folders);
+    let place = |placement: u64, role: &str, name: &str| -> [f64; 4] {
+        let nodes = widget(&probe, placement)["semantics"].clone();
+        let node = nodes.as_array().unwrap().iter().find(|node| node["role"] == role && node["name"].as_str().is_some_and(|said| said.contains(name))).unwrap_or_else(|| panic!("{name} is a {role} on the page: {nodes:#}"));
+        serde_json::from_value(node["shown"].clone()).unwrap()
+    };
+    let rows = NAMES.map(|name| place(1, "Row", name));
+    let at = |[x0, y0, x1, y1]: [f64; 4]| json!({ "x": f64::midpoint(x0, x1), "y": f64::midpoint(y0, y1) });
+    let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
+    let title = app_shell::details::game::title(app_shell::details::game::DIVISION).unwrap();
+    let steps = script([
+        opened(&recording),
+        rest(),
+        seen("rest"),
+        vec![json!("hold-pool"), json!({ "click": at(rows[1]) }), frames(3), json!({ "click": at(place(2, "ListItem", FACTION)) }), frames(3)],
+        seen("replaced"),
+        vec![json!({ "key": { "name": "Escape" } }), frames(2)],
+        seen("given-up"),
+        vec![json!({ "click": at(rows[1]) }), json!({ "click": at(rows[1]) }), frames(3)],
+        seen("doubled"),
+        vec![json!({ "key": { "name": "Escape" } }), frames(2)],
+        vec![json!({ "click": at(rows[0]) }), frames(20)],
+        seen("waiting"),
+        vec![json!({ "down": at(rows[1]) }), frames(2), json!("release-pool"), json!({ "rest-until": { "label": title, "seconds": 60 } }), frames(3)],
+        seen("held"),
+        vec![json!("hold-pool"), json!({ "up": at(rows[1]) }), frames(3)],
+        seen("released"),
+        vec![json!({ "key": { "name": "Escape" } }), frames(2)],
+        seen("escaped"),
+        vec![json!("release-pool")],
+    ]);
+    run.play(steps, &folders);
+    let opening = |name: &str| labels(&run.snapshot(&format!("{name}.json"))).into_iter().find(|label| label.starts_with("Opening "));
+    let faction = app_shell::details::reader::title(app_shell::details::reader::FACTION).unwrap();
+    assert_eq!(opening("replaced"), Some(format!("Opening {faction}")), "the window asked for last is the one that is on its way");
+    assert_eq!(opening("given-up"), None, "and the one asked for before does not wait behind it");
+    assert_eq!(opening("doubled"), Some(format!("Opening {title}")), "a double click asks for the same window twice and does not cancel it");
+    let looks = |name: &str| rows.map(|row| pixels(&run, name, row.map(|side| side.round() as usize)));
+    let (before, waiting) = (looks("rest"), looks("waiting"));
+    assert_eq!([waiting[0] != before[0], waiting[1] != before[1]], [true, false], "the row under the pointer stays lit after the click, and only that one");
+    let state = |name: &str| {
+        let snapshot = run.snapshot(&format!("{name}.json"));
+        let dialogs = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").count();
+        (find(&snapshot, &format!("Opening {title}")).is_some(), dialogs, snapshot["focus"].as_str().unwrap().starts_with("Detail"))
+    };
+    assert_eq!(state("waiting"), (true, 0, false));
+    assert_eq!(state("held"), (false, 1, false), "the window appears under the held button and leaves the keyboard where it is");
+    assert_eq!(state("released"), (true, 1, true), "the press opens the second row's window, and the first one has the keyboard now");
+    assert_eq!(state("escaped"), (false, 1, true), "Escape ends the waiting and leaves the first window");
 }
 
 #[test]
@@ -1824,19 +1992,21 @@ fn hovering_directly_on_a_cut_line_brings_that_country_into_the_card_in_its_plac
     app_shell::install();
     let run = Run::unscaled("tooltip-on-line");
     let recording = run.dir.join("many.battleplan");
-    const TAGS: [&str; 10] = ["TAA", "TAB", "TAC", "TAD", "TAE", "TAF", "TAG", "TAH", "TAI", "TAJ"];
-    let ids: Vec<u32> = (0..10).map(|at| 900 + at).collect();
-    let countries: Vec<dashboard_base::test_fixtures::NamedCountry> = ids.iter().zip(TAGS).enumerate().map(|(at, (&id, tag))| dashboard_base::test_fixtures::NamedCountry { slot: id, id, tag, name_tag: "", colour: [0.2 + 0.07 * at as f32, 0.4, 0.6], group: "calm", military: 1 }).collect();
+    const TAGS: [&str; 15] = ["TAA", "TAB", "TAC", "TAD", "TAE", "TAF", "TAG", "TAH", "TAI", "TAJ", "TAK", "TAL", "TAM", "TAN", "TAO"];
+    let ids: Vec<u32> = (0..15).map(|at| 900 + at).collect();
+    let countries: Vec<dashboard_base::test_fixtures::NamedCountry> = ids.iter().zip(TAGS).enumerate().map(|(at, (&id, tag))| dashboard_base::test_fixtures::NamedCountry { slot: id, id, tag, name_tag: "", colour: [0.2 + 0.05 * at as f32, 0.4, 0.6], group: "calm", military: 1 }).collect();
     dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..24, 0)], &|hour, frame| {
         let named = dashboard_base::test_fixtures::named_frame(hour, &countries);
         for table in [TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance] {
             frame.tables[table.index()] = named.tables[table.index()].clone();
         }
-        let rows: Vec<CountryFactoriesRow> = ids.iter().enumerate().map(|(at, &id)| CountryFactoriesRow { country: id, civilian_total_raw: i64::from(40 - 3 * i32::try_from(at).unwrap()) * 100_000, ..Default::default() }).collect();
+        let rows: Vec<CountryFactoriesRow> = ids.iter().enumerate().map(|(at, &id)| CountryFactoriesRow { country: id, civilian_total_raw: i64::from(60 - 3 * i32::try_from(at).unwrap()) * 100_000, ..Default::default() }).collect();
         frame.tables[TableId::CountryFactories.index()] = TableView::Complete(TableRows::CountryFactories(rows)).into();
     });
     let recording = recording.to_string_lossy().into_owned();
-    pages_file(&run, &fixture::of(&[("factories", "lines")]));
+    let mut document = fixture::of(&[("factories", "lines")]);
+    document.pages[0].layout_mut().placements[0].options.insert("top".into(), app_state::layout::OptionValue::Count(Some(15)));
+    pages_file(&run, &document);
     let most = usize::try_from(scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE).styles().chrome.tooltip_rows_count).unwrap();
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let rect: Vec<f64> = widget(&probe, 1)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
@@ -3367,29 +3537,75 @@ fn themes_import_export_and_images_store_with_every_failure_named() {
 }
 
 #[test]
-fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
+fn an_unreadable_theme_imports_previews_and_saves_as_it_was_set() {
     app_shell::install();
-    let run = Run::new("theme-gate");
+    use app_shell::theme_editor::{ACCENT, COLOUR_BLIND_SAFE_LABEL, CREATE_THEME, HEX, INSPECT};
+    let run = Run::new("theme-unreadable");
     let glaring = run.dir.join("glaring.json");
     std::fs::write(&glaring, serde_json::to_vec(&theme_file("Glaring", "#ffffff")).unwrap()).unwrap();
     let mut draft = serde_json::to_value(app_state::look::built_in_theme(app_state::look::reference())).unwrap();
     draft["id"] = json!("theme-9");
     draft["name"] = json!("Draft");
-    draft["dark"]["series"] = json!({ "0": draft["dark"]["canvas"] });
-    let theme = serde_json::from_value(draft.clone()).unwrap();
-    let why = app_state::look::derive(&theme, scene_style::Mode::Dark, app_state::settings::ChartMotion::Smooth).expect_err("the draft falls below the mark floor");
-    let end = run.play(script([vec![
-        frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("gate.json") }),
-        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), json!({ "until": { "label": app_shell::theme_editor::INSPECT, "frames": 120 } }), frames(2), json!({ "press": app_shell::components::DETAILS }), frames(2), json!({ "snapshot": run.path("draft.json") }),
-        app(json!({ "Theme": "Cancel" })), frames(2),
-    ]]), &[]);
-    let files = run.snapshot("gate.json")["fileFailure"].as_str().unwrap_or("").to_owned();
-    assert!(files.contains("can’t be used"), "a dark theme on a white canvas is refused by the gate's own reason: {files}");
-    assert_eq!(run.snapshot("draft.json")["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
-    assert_eq!(end["themeInUse"]["id"], "battleplan", "and the chosen theme again after Cancel");
-    let draft = run.snapshot("draft.json");
-    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.contains(&why)).unwrap_or_else(|| panic!("the editor's gate report must include {why:?}: {:?}", notices(&draft)));
-    assert!(refusal.contains("dark") && refusal.contains("3:1"), "with the pair, its ratio and the floor: {refusal}");
+    draft["dark"]["series"] = json!({ "0": "#101820", "1": "#101820" });
+    draft["dark"]["colours"] = json!({ "text-primary": draft["dark"]["canvas"], "accent": "rgba(16,24,32,0.25)", "table-hover": "#445566" });
+    let create = || vec![json!({ "press": CREATE_THEME }), frames(2), json!("settle"), frames(2)];
+    let end = run.play(script([
+        vec![frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), json!({ "until": { "label": INSPECT, "frames": 120 } }), frames(2), json!({ "snapshot": run.path("glaring.json.seen") })],
+        create(),
+        vec![app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), json!({ "until": { "label": INSPECT, "frames": 120 } }), frames(2), json!({ "snapshot": run.path("draft.json") })],
+        vec![json!({ "press": format!("{ACCENT} {HEX}") }), frames(2), json!({ "key": { "name": "A", "ctrl": true } }), json!({ "text": "rgba(17,34,51,0.25)" }), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)],
+        create(),
+    ]), &[]);
+    let (glaring, draft) = (run.snapshot("glaring.json.seen"), run.snapshot("draft.json"));
+    assert_eq!(glaring["fileFailure"].as_str().unwrap_or(""), "", "a dark theme on a white canvas is imported");
+    assert_eq!(draft["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft, though it names a colour older versions drew");
+    for seen in [&glaring, &draft, &end] {
+        assert_eq!(notices(seen), Vec::<String>::new(), "nothing is said against it");
+    }
+    let ticked = |seen: &Value| seen["accessibility"].as_array().unwrap().iter().any(|n| [&n["value"], &n["label"]].iter().any(|t| t.as_str() == Some(COLOUR_BLIND_SAFE_LABEL)));
+    assert!(ticked(&glaring) && !ticked(&draft), "the tick shows only while neighbouring chart colours are apart");
+    let themes = end["documents"]["settings"]["themes"].as_array().unwrap();
+    let saved = |name: &str| themes.iter().find(|theme| theme["name"] == name).unwrap_or_else(|| panic!("{name} is saved: {themes:?}"));
+    assert_eq!(saved("Glaring")["dark"]["canvas"], "#ffffff");
+    assert_eq!((&saved("Draft")["dark"]["accent"], &saved("Draft")["dark"]["series"]["1"]), (&json!("#112233"), &json!("#101820")), "the accent has no opacity to keep");
+}
+
+#[test]
+fn every_theme_a_user_can_set_is_drawn_in_its_own_colours_glass_and_opacity() {
+    app_shell::install();
+    use app_state::settings::{ChartMotion, Half};
+    use scene_style::{ColourRole, FloatingSurface, Mode};
+    let sheer = |hex: &str| app_state::look::colour_text(scene_style::Colour::new(scene_style::Srgb8::from_hex(hex).unwrap(), 0.125));
+    let greys = ["#000000", "#ffffff", "#777777", "#767676", "#ff0000", "#00ff00"];
+    for (mode, half) in [(Mode::Dark, Half::Dark), (Mode::Light, Half::Light)] {
+        for (at, canvas) in greys.into_iter().enumerate() {
+            for accent in greys {
+                for contrast in [*app_state::look::CONTRAST.start(), *app_state::look::CONTRAST.end()] {
+                    let mut theme = app_state::look::built_in_theme(app_state::look::reference());
+                    theme.style.glass = *app_state::look::GLASS.start();
+                    theme.style.opacity = FloatingSurface::ALL.into_iter().fold(theme.style.opacity, |opacity, kind| opacity.with(kind, *scene_style::Appearance::OPACITY.start()));
+                    let values = theme.half_mut(half).unwrap();
+                    (values.canvas, values.accent, values.glow, values.contrast) = (canvas.into(), accent.into(), accent.into(), contrast);
+                    if at % 2 == 1 {
+                        values.series = (0..4).map(|slot| (slot, canvas.to_owned())).collect();
+                        values.colours = [("text-primary", canvas.to_owned()), ("accent", sheer(accent)), ("surface-canvas", sheer(canvas))].map(|(name, colour)| (name.to_owned(), colour)).into();
+                    }
+                    let what = format!("{mode:?} canvas {canvas} accent {accent} contrast {contrast}");
+                    let drawn = app_state::look::derive(&theme, mode, ChartMotion::Smooth).unwrap_or_else(|why| panic!("{what}: {why}"));
+                    let styled = app_shell::style::styled(&drawn, 1.0).unwrap_or_else(|why| panic!("{what}: {why}"));
+                    let shown = |role: ColourRole| app_state::look::colour_text(styled.tokens.colour(role));
+                    assert_eq!(shown(ColourRole::SurfaceCanvas), canvas, "{what}");
+                    if at % 2 == 1 {
+                        assert_eq!((shown(ColourRole::TextPrimary), shown(ColourRole::Accent)), (canvas.to_owned(), sheer(accent)), "{what}");
+                    }
+                    assert_eq!(drawn.appearance().glass, f32::from(theme.style.glass), "{what}");
+                    for kind in FloatingSurface::ALL {
+                        assert_eq!(styled.tokens.floating_material(kind).tint.alpha, f32::from(theme.style.opacity.get(kind)) / 100.0, "{what} {kind:?}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -3601,19 +3817,18 @@ fn a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_val
 }
 
 #[test]
-fn a_refused_custom_theme_falls_back_to_the_built_in_one_and_names_why() {
+fn a_damaged_custom_theme_falls_back_to_the_built_in_one_and_names_why() {
     app_shell::install();
     use app_state::settings::Settings;
-    let run = Run::new("refused-keeps-appearance");
-    let mut dim = app_state::look::built_in_theme(app_state::look::reference());
-    dim.id = "too-dim".into();
-    dim.name = "Too dim".into();
-    dim.dark.as_deref_mut().unwrap().canvas = "#101820".into();
-    dim.dark.as_deref_mut().unwrap().colours.insert("text-primary".into(), "#202830".into());
-    let mut changed = Settings::default().with_theme(dim, None);
-    changed.appearance.theme = "too-dim".into();
+    let run = Run::new("damaged-keeps-appearance");
+    let mut damaged = app_state::look::built_in_theme(app_state::look::reference());
+    damaged.id = "damaged".into();
+    damaged.name = "Damaged".into();
+    damaged.dark.as_deref_mut().unwrap().canvas = "#10182".into();
+    let mut changed = Settings::default().with_theme(damaged, None);
+    changed.appearance.theme = "damaged".into();
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(3)]]), &[]);
-    assert!(notices(&end).iter().any(|text| text.contains("Too dim") && text.contains(":1")), "the theme was refused by name: {:?}", notices(&end));
+    assert!(notices(&end).iter().any(|text| text.contains("Damaged") && text.contains("#10182")), "the theme that cannot be read is named: {:?}", notices(&end));
 }
 
 #[test]
@@ -4776,6 +4991,67 @@ fn a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_a
     assert_eq!(shared(&run).user, Some(chosen), "saving again keeps the folder");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_reached_over_the_network_that_holds_the_data_is_refused_when_chosen_and_set_aside_when_saved() {
+    use std::path::{Component, Prefix};
+    app_shell::install();
+    let run = Run::new("network-alias");
+    let mut parts = run.dir.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else { panic!("a test folder on a drive: {}", run.dir.display()) };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else { panic!("a test folder on a drive: {}", run.dir.display()) };
+    let alias = Path::new(&format!(r"\\localhost\{}$\", char::from(drive))).join(parts.filter(|part| matches!(part, Component::Normal(_))).collect::<PathBuf>());
+    if !alias.is_dir() {
+        eprintln!("this computer does not share its own drives, so {} cannot be asked", alias.display());
+        return;
+    }
+    let answered = |at: &str, is: Value| vec![frames(2), json!({ "until-snapshot": { "at": at, "is": is, "seconds": 60.0 } }), json!("settle"), frames(2)];
+    let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Recordings Folder", &alias.to_string_lossy()), answered("/app/awaiting", json!([]))]), &[]);
+    assert_ne!(end["app"]["settings"]["folders"]["recordings"], json!(alias), "the folder is not taken: {:#}", end["app"]["settings"]["folders"]);
+    assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
+
+    share_folders(&run, Some(&alias), None);
+    let end = run.play(script([answered("/app/library/state", json!("no-folder"))]), &[]);
+    assert!(notices(&end).iter().any(|text| text.contains(app_state::app::SET_ASIDE)), "the same folder, saved earlier, is set aside: {:?}", notices(&end));
+    assert_eq!((&end["app"]["library"]["state"], &end["library"]["watching"]), (&json!("no-folder"), &Value::Null), "and nothing is read from it");
+    assert_eq!(shared(&run).recordings, Some(alias), "the saved setting itself is left as it was");
+}
+
+#[test]
+fn a_saved_folder_found_to_hold_the_data_after_the_start_is_set_aside_then() {
+    app_shell::install();
+    let run = Run::new("set-aside-later");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    share_folders(&run, Some(&library), None);
+    let rest = || vec![frames(2), json!("settle"), frames(1)];
+    let end = run.play(script([rest(), vec![json!({ "snapshot": run.path("used.json") }), app(json!({ "FolderAside": library }))], rest()]), &[]);
+    let used = run.snapshot("used.json");
+    assert_eq!((&used["app"]["library"]["state"], &used["library"]["watching"]), (&json!("listed"), &json!(library)), "the folder is used until its check answers");
+    let set_aside: Vec<String> = notices(&end).into_iter().filter(|text| text.contains(app_state::app::SET_ASIDE)).collect();
+    assert!(set_aside.len() == 1 && set_aside[0].contains("recordings folder") && set_aside[0].contains(&*library.to_string_lossy()), "the notice says which saved folder was set aside: {:?}", notices(&end));
+    assert_eq!((&end["app"]["library"]["state"], &end["library"]["watching"]), (&json!("no-folder"), &Value::Null), "nothing more is read from it");
+    assert_eq!(shared(&run).recordings, Some(library), "the saved setting itself is left as it was");
+}
+
+#[test]
+fn a_chosen_folder_that_is_refused_does_not_take_another_one_with_it() {
+    app_shell::install();
+    let run = Run::new("two-folders");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let end = run.play(script([
+        past_first_run(),
+        vec![json!({ "press": "Settings" }), frames(2), json!("hold-saves")],
+        type_folder("Paradox User Folder", &run.dir.to_string_lossy()),
+        type_folder("Recordings Folder", &library.to_string_lossy()),
+        vec![frames(2), json!("release-saves"), frames(1), json!("settle"), frames(2)],
+    ]), &[]);
+    let folders = &end["app"]["settings"]["folders"];
+    assert_eq!((&folders["user"], &folders["recordings"]), (&Value::Null, &json!(library)), "only the folder that holds the data is refused: {:?}", notices(&end));
+    assert!(notices(&end).iter().any(|text| text.starts_with(&*run.dir.to_string_lossy()) && text.contains(app_shell::publish::DATA_INSIDE)), "and the notice names it: {:?}", notices(&end));
+}
+
 #[test]
 fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     app_shell::install();
@@ -5412,28 +5688,33 @@ fn worst_over_backdrop(tokens: &scene_style::Tokens, bands: &[scene_style::Colou
 }
 
 fn reported(theme: &scene_style::Theme, name: &str) -> f64 {
-    f64::from(theme.gate_report().text.iter().find(|ink| ink.name == name).unwrap_or_else(|| panic!("{name} is reported")).worst)
+    f64::from(theme.gate_report().expect("a theme that reads").text.iter().find(|ink| ink.name == name).unwrap_or_else(|| panic!("{name} is reported")).worst)
 }
 
 #[test]
-fn default_dark_surfaces_are_black_and_choice_labels_read_on_every_preset() {
+fn default_surfaces_rise_from_the_page_and_choice_labels_read_on_every_preset() {
     app_shell::install();
     use app_state::settings::Settings;
-    use scene_style::{GlassSurface, Mode, Srgb8};
+    use scene_style::{GlassSurface, Mode};
     let mut settings = Settings::default();
-    let dark = app_shell::style::theme(&settings, Mode::Dark).unwrap();
-    let tokens = app_shell::style::styled(&dark, 1.0).unwrap().tokens;
-    let black = Srgb8::new(0, 0, 0);
-    assert_eq!(tokens.backdrop().canvas.srgb, black);
-    assert!(tokens.backdrop().lights.iter().all(|light| light.alpha == 0.0));
-    for surface in GlassSurface::ALL {
-        let material = tokens.material(surface);
-        assert_eq!((material.tint.srgb, material.flat_tint.srgb), (black, black), "{surface:?}");
-    }
+    let light_of = |mode: Mode| {
+        let theme = app_shell::style::theme(&settings, mode).unwrap();
+        let tokens = app_shell::style::styled(&theme, 1.0).unwrap().tokens;
+        assert!(tokens.backdrop().lights.iter().all(|light| light.alpha == 0.0), "{mode:?}");
+        let page = composite(tokens.backdrop().canvas, [0.0; 3]);
+        let over = |surface: GlassSurface| composite(tokens.material(surface).tint, page);
+        [page, over(GlassSurface::Chrome), over(GlassSurface::Panel), over(GlassSurface::Overlay)].map(|c| c.iter().sum::<f64>())
+    };
+    let dark = light_of(Mode::Dark);
+    assert!(dark.is_sorted_by(|below, above| below < above), "page, chrome, panel, floating: {dark:?}");
+    let light = light_of(Mode::Light);
+    assert!(light.is_sorted(), "page, chrome, panel, floating: {light:?}");
     for preset in app_state::look::built_ins() {
         settings.appearance.theme = preset.id.to_owned();
         for mode in [Mode::Light, Mode::Dark] {
             let theme = app_shell::style::theme(&settings, mode).unwrap_or_else(|reason| panic!("{} {mode:?}: {reason}", preset.name));
+            theme.gate_report().unwrap_or_else(|reason| panic!("{} {mode:?} does not read: {reason}", preset.name));
+            assert!(theme.series().colour_blind_safe(), "{} {mode:?}", preset.name);
             for role in ["chrome.tabInk", "chrome.tabSelectedInk"] {
                 let contrast = reported(&theme, role);
                 assert!(contrast >= 4.5, "{} {mode:?} {role} contrast {contrast}", preset.name);
@@ -6007,6 +6288,193 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
     assert!(done.status.success(), "a recording added to the recreated root appears without another manual refresh: {}", String::from_utf8_lossy(&done.stderr));
 }
 
+struct OutsideChanges {
+    child: std::process::Child,
+    out: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl OutsideChanges {
+    fn start(run: &Run, library: &Path, name: &str, steps: Value) -> Self {
+        let (script_path, elsewhere) = (run.dir.join(name), run.dir.join("elsewhere"));
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let mut command = Command::new(battleplan());
+        command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(library).arg("--game").arg(run.path("no-game")).arg("--user").arg(run.path("no-user")).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self { child, out }
+    }
+
+    fn at(&mut self, stage: &str, change: impl FnOnce()) {
+        use std::io::{BufRead, Write};
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), stage);
+        change();
+        self.child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    }
+
+    fn end(self) {
+        let done = self.child.wait_with_output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    }
+}
+
+fn outside(stage: &str) -> Vec<Value> {
+    vec![json!({ "say": stage }), json!("wait-input")]
+}
+
+fn appears(label: &str) -> Value {
+    json!({ "rest-until": { "label": label, "seconds": 60.0 } })
+}
+
+fn becomes(at: &str, is: Value) -> Value {
+    json!({ "until-snapshot": { "at": at, "is": is, "seconds": 60.0 } })
+}
+
+fn campaign_hex(campaign: &str) -> String {
+    campaign.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn row_at(snapshot: &Value, label: &str) -> [f64; 4] {
+    rect(find(snapshot, label).unwrap_or_else(|| panic!("{label} is on screen: {:?}", labels(snapshot)))).unwrap()
+}
+
+fn point_at(row: [f64; 4]) -> Value {
+    json!({ "move": { "x": row[0].midpoint(row[2]), "y": row[1].midpoint(row[3]) } })
+}
+
+#[test]
+fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_again() {
+    app_shell::install();
+    const QUIET: usize = 12;
+    let run = Run::new("folder-changes");
+    let library = run.dir.join("library");
+    let file = |name: &str| library.join(format!("{name}.battleplan"));
+    let id = campaign_hex;
+    std::fs::create_dir_all(library.join("older")).unwrap();
+    let quiet: Vec<String> = (0..QUIET).map(|at| format!("quiet {at:02}")).collect();
+    for name in ["alpha", "bravo", "older/charlie"].into_iter().chain(quiet.iter().map(String::as_str)) {
+        synthetic_of(&file(name), format!("campaign-{name}").as_bytes());
+    }
+    let settled = || vec![frames(2), json!("settle"), frames(2)];
+    let started = || [vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" }))], settled(), settled()].concat();
+    let shot = |name: &str| json!({ "snapshot": run.path(name) });
+
+    OutsideChanges::start(&run, &library, "probe.script.json", script([started(), vec![shot("probe.json")]])).end();
+    let third = row_at(&run.snapshot("probe.json"), "charlie");
+
+    let rename = json!({ "Edits": { "Do": { "Rename": { "recording": id("campaign-bravo"), "path": file("bravo"), "name": "renamed" } } } });
+    let mut app_running = OutsideChanges::start(&run, &library, "changes.script.json", script([
+        started(),
+        vec![shot("before.json")],
+        outside("written"),
+        vec![appears("echo"), becomes("/app/library/entries/1/id", json!(id("campaign-other")))],
+        settled(),
+        vec![app(rename)],
+        settled(),
+        vec![shot("written.json"), app(json!({ "Edits": "Dismiss" }))],
+        outside("changed"),
+        vec![appears("delta"), becomes("/app/library/entries/2/id", json!(id("campaign-second")))],
+        settled(),
+        vec![point_at(third), frames(3), shot("changed.json")],
+        outside("gone"),
+        vec![appears(app_shell::chrome::NO_LONGER_HERE)],
+        settled(),
+        vec![shot("held.json")],
+        outside("back"),
+        vec![appears("alpha")],
+        settled(),
+        vec![shot("back.json")],
+        outside("gone again"),
+        vec![appears(app_shell::chrome::NO_LONGER_HERE)],
+        settled(),
+        vec![json!({ "move": { "x": 640.0, "y": 1.0 } }), frames(3), shot("let-go.json")],
+    ]));
+    let mut recorder = None;
+    app_running.at("written", || {
+        use std::io::Write;
+        let mut writing = std::fs::File::options().append(true).open(file("alpha")).unwrap();
+        writing.write_all(&[0; 4096]).unwrap();
+        recorder = Some(writing);
+        synthetic_of(&file("bravo"), b"campaign-other");
+        synthetic_of(&file("echo"), b"campaign-echo");
+    });
+    app_running.at("changed", || {
+        drop(recorder.take());
+        std::fs::rename(library.join("older"), library.join("newer")).unwrap();
+        synthetic_of(&file("quiet 00"), b"campaign-quiet 00");
+        std::fs::rename(file("quiet 00"), file("Quiet 00")).unwrap();
+        synthetic_of(&file("echo"), b"campaign-second");
+        std::fs::remove_file(file("bravo")).unwrap();
+        synthetic_of(&file("delta"), b"campaign-delta");
+    });
+    app_running.at("gone", || std::fs::remove_file(file("alpha")).unwrap());
+    app_running.at("back", || synthetic_of(&file("alpha"), b"campaign-alpha"));
+    app_running.at("gone again", || std::fs::remove_file(file("alpha")).unwrap());
+    app_running.end();
+
+    let [before, written, changed, held, back, let_go] = ["before.json", "written.json", "changed.json", "held.json", "back.json", "let-go.json"].map(|name| run.snapshot(name));
+    let entries = |end: &Value| -> Vec<(String, String)> {
+        let named = |entry: &Value| Path::new(entry["path"].as_str().unwrap()).strip_prefix(&library).unwrap().with_extension("").to_string_lossy().replace('\\', "/");
+        end["app"]["library"]["entries"].as_array().unwrap().iter().map(|entry| (named(entry), entry["id"].as_str().unwrap().to_owned())).collect()
+    };
+    let with_quiet = |first: &[(&str, &str)]| -> Vec<(String, String)> { first.iter().map(|(name, campaign)| ((*name).to_owned(), id(campaign))).chain(quiet.iter().map(|name| (name.clone(), id(&format!("campaign-{name}"))))).collect() };
+    let opened = |end: &Value| end["library"]["opened"].as_u64().unwrap();
+    assert_eq!(entries(&before), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-bravo"), ("older/charlie", "campaign-older/charlie")]));
+    assert_eq!(entries(&written), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-other"), ("echo", "campaign-echo"), ("older/charlie", "campaign-older/charlie")]), "a recording that is being written keeps its campaign, one that was replaced has the new one");
+    assert!(opened(&written) - opened(&before) < entries(&before).len() as u64, "and only what was written is opened: {} and {}", opened(&before), opened(&written));
+    assert_eq!(written["app"]["library"]["edit"]["why"], json!(app_base::library_ops::OTHER_CAMPAIGN), "a rename meant for the campaign that was there before is refused");
+
+    let mut moved = with_quiet(&[("alpha", "campaign-alpha"), ("delta", "campaign-delta"), ("echo", "campaign-second"), ("newer/charlie", "campaign-older/charlie")]);
+    moved[4].0 = "Quiet 00".into();
+    assert_eq!(entries(&changed), moved, "a new recording, a renamed folder, a changed spelling and a deleted file are followed, and a file written just before its spelling changed stands there once");
+    assert!([&written, &changed, &held, &back, &let_go].iter().all(|end| end["library"]["lists"] == before["library"]["lists"]), "without listing the folder again");
+
+    let echo = row_at(&changed, "echo");
+    assert_eq!((row_at(&held, "echo"), row_at(&back, "echo")), (echo, echo), "a row stays where it is while the pointer is on the list");
+    assert!(find(&held, "alpha").is_none(), "but the recording that is gone can no longer be used");
+    assert_eq!(row_at(&back, "alpha"), row_at(&changed, "alpha"), "and has its old place when it is back");
+    assert!(row_at(&let_go, "echo")[1] < echo[1] && find(&let_go, app_shell::chrome::NO_LONGER_HERE).is_none(), "the gap closes when the pointer leaves");
+}
+
+#[test]
+fn a_pinned_recording_that_turns_up_does_not_push_the_rows_under_the_pointer_away() {
+    app_shell::install();
+    let run = Run::new("pins-arrive");
+    let library = run.dir.join("library");
+    let file = |name: &str| library.join(format!("{name}.battleplan"));
+    std::fs::create_dir_all(&library).unwrap();
+    for name in ["open", "middle"] {
+        synthetic_of(&file(name), format!("campaign-{name}").as_bytes());
+    }
+    let pin = |name: &str| app(json!({ "Note": { "Pin": [campaign_hex(&format!("campaign-{name}")), file(name), true] } }));
+    let settled = || vec![frames(2), json!("settle"), frames(2)];
+    let started = || [vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Load": file("open") })), json!("settle"), frames(1), pin("middle"), pin("early")], settled(), settled()].concat();
+    let shot = |name: &str| json!({ "snapshot": run.path(name) });
+
+    OutsideChanges::start(&run, &library, "probe.script.json", script([started(), vec![shot("probe.json")]])).end();
+    let middle = row_at(&run.snapshot("probe.json"), "middle");
+
+    let mut app_running = OutsideChanges::start(&run, &library, "pins.script.json", script([
+        started(),
+        vec![point_at(middle), frames(3), shot("before.json")],
+        outside("arrives"),
+        vec![becomes("/app/library/entries/0/id", json!(campaign_hex("campaign-early")))],
+        settled(),
+        vec![shot("held.json"), json!({ "move": { "x": 640.0, "y": 1.0 } }), frames(3), shot("let-go.json")],
+    ]));
+    app_running.at("arrives", || synthetic_of(&file("early"), b"campaign-early"));
+    app_running.end();
+
+    let [before, held, let_go] = ["before.json", "held.json", "let-go.json"].map(|name| run.snapshot(name));
+    assert_eq!(row_at(&before, "middle"), middle);
+    assert_eq!((row_at(&held, "middle"), find(&held, "early").is_none()), (middle, true), "the row under the pointer stays where it is");
+    assert!(row_at(&let_go, "early")[1] < row_at(&let_go, "middle")[1], "and the pinned recording takes its place above it when the pointer leaves");
+}
+
 #[test]
 fn replace_on_open_preserves_an_unopened_capture_in_the_default_profile() {
     app_shell::install();
@@ -6181,8 +6649,36 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
 
     assert!(end["popover"].is_null(), "picking a country closes the popover");
     assert_eq!(widget(&end, 1)["body"], "picture", "the tile now draws its data: {:#}", widget(&end, 1));
-    let sem_names: Vec<&str> = widget(&end, 1)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    let sem_names: Vec<&str> = widget(&end, 1)["semantics"].as_array().unwrap().iter().flat_map(|n| [n["name"].as_str(), n["value"].as_str()]).flatten().collect();
     assert!(sem_names.iter().any(|n| n.contains("Zedland")), "the drawn tile names Zedland: {sem_names:?}");
+}
+
+#[test]
+fn the_scoreboard_lists_every_measure_once_and_a_switch_adds_or_removes_its_column() {
+    app_shell::install();
+    let run = Run::unscaled("scoreboard-measures");
+    let recording = run.recording("campaign");
+    pages_file(&run, &fixture::of(&[("scoreboard", "default")]));
+    let press = |label: &str| vec![json!({ "press": label }), frames(3), json!("settle"), frames(3)];
+    let end = run.play(script([
+        opened(&recording),
+        vec![frames(3), json!("settle"), frames(3)],
+        press("Configure Scoreboard"),
+        press("Columns"),
+        vec![json!({ "snapshot": run.path("listed.json") })],
+        press("Show Nukes"),
+        press("Show Stability"),
+        vec![json!({ "snapshot": run.path("added.json") })],
+        press("Hide Nukes"),
+        press("Hide Stability"),
+    ]), &[]);
+    let off = |snapshot: &Value| ["Show Nukes", "Show Stability"].iter().all(|label| find(snapshot, label).is_some());
+    let listed = run.snapshot("listed.json");
+    assert!(find(&listed, "Measures").is_none(), "one list holds the measures and the columns");
+    assert!(find(&listed, "Hide Factories").is_some() && off(&listed));
+    let added = run.snapshot("added.json");
+    assert!(["Hide Nukes", "Hide Stability"].iter().all(|label| find(&added, label).is_some()), "a measure that is on can always be turned off, recorded or not");
+    assert!(off(&end), "and its switch goes back");
 }
 
 #[test]
@@ -6236,7 +6732,7 @@ fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_countr
     assert_eq!(widget(&clicked, 2)["body"], "choose", "the unpinned card still awaits a header choice");
     assert!(find(&end, &format!("{HEADER}: Zedland (ZZA)")).is_some(), "choosing Zedland in the header sets the country");
     assert_eq!(widget(&end, 2)["body"], "picture", "the unpinned card receives Zedland from the header: {:#}", widget(&end, 2));
-    let following_names: Vec<&str> = widget(&end, 2)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    let following_names: Vec<&str> = widget(&end, 2)["semantics"].as_array().unwrap().iter().flat_map(|n| [n["name"].as_str(), n["value"].as_str()]).flatten().collect();
     assert!(following_names.iter().any(|n| n.contains("Zedland")), "unpinned card draws Zedland: {following_names:?}");
     let pinned_names: Vec<&str> = widget(&end, 3)["semantics"].as_array().unwrap().iter().flat_map(|n| [n["name"].as_str(), n["value"].as_str()]).flatten().collect();
     assert!(pinned_names.iter().any(|n| n.contains("Bexmark") && n.contains("Pinned")), "pinned card stays on Bexmark: {pinned_names:?}");
@@ -7039,6 +7535,8 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     for shown in [app_shell::chrome::NO_CAMPAIGN, PITCH, FIND_GAME, BROWSE, CHANGE, GET_STARTED, OPEN_SIDEBAR, MINIMISE, MAXIMISE] {
         assert!(find(&welcome, shown).is_some(), "the first view is a welcome with the folder checklist; missing {shown}: {:?}", labels(&welcome));
     }
+    let actions: Vec<f64> = [FIND_GAME, BROWSE, CHANGE].iter().map(|name| rect(find(&welcome, name).unwrap()).map(|at| at[2] - at[0]).unwrap()).collect();
+    assert!(actions.iter().all(|width| (width - actions[0]).abs() < 0.6), "the three folder buttons are one width: {actions:?}");
     let sidebar = run.snapshot("sidebar.json");
     let shortcut = run.snapshot("shortcut.json");
     for item in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY] {
@@ -7161,6 +7659,51 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
     let about = run.snapshot("updates.json");
     assert_eq!(about["app"]["location"], json!({ "Settings": "About" }));
     assert_eq!(end["app"]["location"], json!({ "Settings": { "Map": "Layers" } }), "search Enter jumps to the matching Map page");
+}
+
+#[test]
+fn settings_search_ranks_titles_first_and_opens_the_row_that_holds_a_part() {
+    app_shell::install();
+    use app_shell::settings_page::{NO_SETTINGS_MATCH, SEARCH_SETTINGS_LABEL};
+    let run = Run::new("settings-search-order");
+    let find_all = |query: &str| vec![json!({ "press": SEARCH_SETTINGS_LABEL }), frames(1), json!({ "text": query }), frames(3), json!({ "snapshot": run.path(&format!("{query}.json")) }), json!({ "key": { "name": "Escape" } }), frames(2)];
+    let end = run.play(script([
+        vec![frames(2), json!({ "press": "Settings" }), frames(2)],
+        find_all("country"),
+        find_all("rivers"),
+        find_all("graphics"),
+        find_all("zzzz"),
+        vec![json!({ "press": SEARCH_SETTINGS_LABEL }), frames(1), json!({ "text": "supply trains" }), frames(3), json!({ "key": { "name": "Enter" } }), frames(30), json!("settle"), frames(4)],
+    ]), &[]);
+    let results = |query: &str| labels(&run.snapshot(&format!("{query}.json"))).into_iter().filter(|label| label.contains(" \u{b7} ") && !label.starts_with("Map \u{b7} ")).collect::<Vec<_>>();
+    let country = results("country");
+    assert_eq!(country[..2], ["Country Names \u{b7} Widgets", "Country Colours \u{b7} Widgets"], "titles that start with the words come first: {country:?}");
+    assert!(country.contains(&"Country Names \u{b7} Layers".to_owned()), "the map's own switch is found too: {country:?}");
+    assert_eq!(results("rivers"), ["Rivers \u{b7} Layers"], "a map layer is found by its own name");
+    assert!(results("graphics").len() > 5, "a page's name lists what the page holds");
+    assert!(results("zzzz").is_empty() && labels(&run.snapshot("zzzz.json")).iter().any(|label| label == NO_SETTINGS_MATCH));
+    assert_eq!(end["app"]["location"], json!({ "Settings": { "Map": "Layers" } }));
+    assert!(find(&end, "Supply Trains").is_some(), "the row that holds the part opens: {:?}", labels(&end));
+}
+
+#[test]
+fn the_theme_editor_shows_every_opacity_whole_and_lines_its_swatches_up() {
+    app_shell::install();
+    let run = Run::new("theme-editor-fields");
+    let recording = run.recording("campaign");
+    let mut draft = serde_json::to_value(app_state::look::built_in_theme(app_state::look::reference())).unwrap();
+    draft["id"] = json!("theme-9");
+    let end = run.play(script([
+        opened(&recording),
+        vec![app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), app(json!({ "Go": "Analytics" })), json!({ "until": { "label": app_shell::theme_editor::INSPECT, "frames": 120 } }), frames(2)],
+        vec![json!({ "press": app_shell::theme_editor::ADVANCED }), frames(20), json!("settle"), frames(4)],
+    ]), &[]);
+    let nodes = end["accessibility"].as_array().unwrap();
+    let placed = |wanted: &dyn Fn(&str) -> bool| nodes.iter().filter(|node| node["label"].as_str().is_some_and(wanted)).filter_map(rect).collect::<Vec<_>>();
+    let swatches = placed(&|label| label.starts_with(app_shell::theme_editor::CHOOSE_A_COLOUR));
+    assert!(swatches.len() > 5 && swatches.iter().all(|at| (at[0] - swatches[0][0]).abs() < 0.6), "every swatch starts at one line: {swatches:?}");
+    let (hexes, opacities) = (placed(&|label| label.ends_with(" HEX")), placed(&|label| label.ends_with(" Opacity")));
+    assert!(!opacities.is_empty() && opacities.iter().all(|at| at[2] - at[0] > (hexes[1][2] - hexes[1][0]) * 0.4), "an opacity has room for 100%: {opacities:?} beside {hexes:?}");
 }
 
 #[test]
@@ -7788,6 +8331,36 @@ fn a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header
     assert!((share - weighed).abs() < 0.02, "each view keeps its least height and the race takes three quarters of the rest, by their weights: {share}, not {weighed}");
     let headers = labels(&probe).into_iter().filter(|label| label.starts_with("Configure ")).count();
     assert_eq!(headers, 1, "one header carries the widget's controls; the stacked view has none of its own");
+}
+
+#[test]
+fn a_widget_that_waits_counts_from_the_choice_and_not_from_the_rest_before_it() {
+    app_shell::install();
+    use app_state::layout::{Cell, Share};
+    let run = Run::new("waits-from-the-choice");
+    let recording = run.recording("campaign");
+    pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 })]));
+    let opened_page = || [opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle")]].concat();
+    let probe = run.play(script([opened_page()]), &[]);
+    let ((first, last), now) = (extent(&probe), probe["app"]["playback"]["hour"].as_i64().unwrap());
+    let other = if now == first { last } else { first };
+    let answered = run.play(
+        script([
+            opened_page(),
+            vec![json!({ "frames": { "count": 3, "dt": 1.0 } }), json!("hold-pool"), app(json!({ "Frames": { "Set": [1, { "Time": { "Pin": other } }] } }))],
+            vec![frames(18), json!({ "snapshot": run.path("asked.json") }), frames(30), json!({ "snapshot": run.path("waited.json") }), json!("release-pool"), frames(2), json!("settle"), frames(2)],
+        ]),
+        &[],
+    );
+    let state = |snapshot: &Value| {
+        let widget = widget(snapshot, 1);
+        let reads = widget["semantics"].as_array().unwrap().iter().any(|node| node["name"].as_str().is_some_and(|name| name.contains(": time, ") && name.ends_with(", reading")));
+        (widget["answered"].as_bool().unwrap(), reads)
+    };
+    assert_eq!(widget(&probe, 1)["body"], "picture");
+    assert_eq!(state(&run.snapshot("asked.json")), (false, false), "0.3 s after the choice nothing says yet that the widget reads, though the app had rested for three seconds before it");
+    assert_eq!(state(&run.snapshot("waited.json")), (false, true), "0.8 s after the choice the old picture says so");
+    assert_eq!(state(&answered), (true, false));
 }
 
 #[test]

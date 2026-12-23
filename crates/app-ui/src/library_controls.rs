@@ -17,7 +17,7 @@ pub(crate) const UNLOAD: &str = "Unload";
 pub(crate) const CAMPAIGN_NAME: &str = "Campaign Name";
 pub(crate) const CAMPAIGN_ACTIONS: &str = "Campaign Actions";
 pub(crate) const CAMPAIGN_FLAG: &str = "Campaign Flag";
-pub use app_base::library_ops::{FLAGS, NAME_REFUSED, NOT_A_CAMPAIGN, NOT_A_RECORDING, RECORDER_SAVING, RECORDER_WRITING};
+pub use app_base::library_ops::{FLAGS, NAME_REFUSED, IN_USE, NOT_A_CAMPAIGN, NOT_A_RECORDING, OTHER_CAMPAIGN, RECORDER_SAVING};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowAction {

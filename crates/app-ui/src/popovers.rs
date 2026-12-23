@@ -27,7 +27,8 @@ pub(crate) const CURRENT_CAMPAIGN: &str = "Current Campaign";
 pub(crate) const OPEN_CAMPAIGNS: &str = "Open";
 pub(crate) const OPEN_ANOTHER: &str = "Open Another Recording";
 pub(crate) const FIND_RECORDING: &str = "Find A Recording";
-pub const NO_MATCHING_RECORDINGS: &str = "No matching recordings.";
+pub const NO_MATCHING_RECORDINGS: &str = "No Matching Recordings";
+pub const NO_LONGER_HERE: &str = "No Longer In This Folder";
 pub(crate) const ALL_OPEN: &str = "All Recordings Open";
 pub(crate) const READING_FOLDER: &str = "Reading your recordings folder…";
 pub(crate) const CHOOSE_CAMPAIGN: &str = "Choose the Widget’s Campaign";
@@ -409,7 +410,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held, spot.sibling.as_ref()), (&folded(spot, placement, entry), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held, spot.sibling.as_ref(), spot.names_countries), (&folded(spot, placement, entry), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
             Popover::View => view_menu(m, placement, spot.drawn_view.as_ref(), acts, &set),
             Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, spot.drawn_view.as_ref(), acts, &set),
             Popover::Time => time(m, app, placement, entry, None, acts, &set),
@@ -550,7 +551,8 @@ fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
 }
 
 fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Option<String> {
-    if let Some(placement) = app.pages().placement(spot.placement)
+    if spot.answered
+        && let Some(placement) = app.pages().placement(spot.placement)
         && let Some(entry) = app.pages().catalogue().view(&placement.view)
         && let Some(option) = entry.options.iter().find(|opt| opt.kind == OptionKind::Countries)
         && let Some(OptionValue::Countries(tags)) = placement.options.get(&option.name)
@@ -564,7 +566,15 @@ fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChoo
     spot.controls.country_label.clone()
 }
 
+pub fn drawn_reading(controls: &app_base::ui_types::SpotControls, answered: bool) -> Option<String> {
+    let drawn = [&controls.measure_label, &controls.country_label, &controls.time_label];
+    (!answered).then(|| drawn.into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join(" · "))
+}
+
 fn time_reading(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> String {
+    if let Some(drawn) = drawn_reading(&spot.controls, spot.answered) {
+        return drawn;
+    }
     let measure = app.pages().placement(spot.placement).and_then(|placement| crate::catalogue::measure_label(&placement.view, &placement.options));
     let scope = country_tooltip_text(kit, app, spot, chooser).or_else(|| folded_country(app, spot, chooser));
     let time = time_tooltip_text(app, spot);
@@ -1012,7 +1022,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChooser
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held, sibling): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption], Option<&Placement>), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held, sibling, names_countries): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption], Option<&Placement>, bool), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let id = placement.id;
     let catalogue = app.pages().catalogue();
     let reset = catalogue.reset_target(placement).is_some_and(|target| target != *placement).then_some(RESET_WIDGET);
@@ -1061,7 +1071,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     m.separator();
     folded_rows(m, placement, chooser, folded, acts);
-    option_rows(m, catalogue, placement, entry, chooser, table, (drilled, held), acts, set);
+    option_rows(m, catalogue, placement, entry, chooser, table, (drilled, held, names_countries, !folded.0.is_empty()), acts, set);
     add_rows(m, placement, entry, acts);
     m.separator();
     campaign_field(m, app, placement, acts, set);
@@ -1071,12 +1081,13 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
 }
 
 #[expect(clippy::too_many_arguments, reason = "a page widget and an export's own copy list the same options through one function")]
-fn option_rows(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn option_rows(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held, names_countries, headed): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption], bool, bool), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let id = placement.id;
     let resolved = catalogue.resolved(placement);
     let chosen = with_path(&resolved, drilled, &placement.root);
     let control = |m: &mut Menu<'_>, option: &OptionEntry| option_control(m, &placement.view, option, resolved.get(&option.name), &chosen, held_why(held, &option.name), inherit(catalogue, placement, option).as_ref());
-    let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &resolved).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
+    let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &resolved).into_iter().filter(|option| in_settings(&placement.view, option) && (names_countries || option.name != views::common::NAMES.name)).partition(|option| in_chart(&placement.view, option));
+    let listed = headed || !data.is_empty();
     let (kinds, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::kinds::section(&option.name).is_some());
     let (typed, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| matches!(option.kind, OptionKind::Text { .. }));
     for option in typed {
@@ -1107,8 +1118,15 @@ fn option_rows(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, place
             acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
-    if !measures.is_empty() && let Some(change) = toggle_group(m, id, "Measures", measures, &resolved, None) {
+    let measured: Vec<crate::table_menu::Measured<'_>> = measures
+        .iter()
+        .map(|option| crate::table_menu::Measured { label: &option.label, option: &option.name, on: matches!(resolved.get(&option.name), Some(OptionValue::Toggle(true))) })
+        .collect();
+    if !measures.is_empty() && table.is_none_or(|menu| !menu.heads) && let Some(change) = toggle_group(m, id, "Measures", measures.iter().copied(), &resolved, None) {
         acts.push(set(change));
+    }
+    if table.is_none() && listed && !chart.is_empty() {
+        m.separator();
     }
     match table {
         Some(menu) => {
@@ -1118,9 +1136,10 @@ fn option_rows(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, place
             let group = option_group_id(id, crate::table_menu::COLUMNS);
             let was_open = open_group(&ctx, id) == Some(group);
             if menu.heads {
-                let on = menu.columns.iter().filter(|column| column.shown).count();
-                if option_group(m, id, crate::table_menu::COLUMNS, on, menu.columns.len(), reveal) {
-                    crate::table_menu::columns(m, menu, acts, set);
+                let on = menu.columns.iter().filter(|column| column.shown && !column.cramped).count();
+                let off = measured.iter().filter(|one| !one.on).count();
+                if option_group(m, id, crate::table_menu::COLUMNS, on, menu.columns.len() + off, reveal) {
+                    crate::table_menu::columns(m, menu, &measured, acts, set);
                 }
             }
             if !reveal || (was_open && m.reveal_top(group)) {
@@ -1132,14 +1151,14 @@ fn option_rows(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, place
                 acts,
                 set,
                 |m, acts| {
-                    for option in &chart {
+                    for option in &highlight {
                         if let Some(value) = control(m, option) {
                             acts.push(set(Change::Option(option.name.clone(), value)));
                         }
                     }
                 },
                 |m, acts| {
-                    for option in &highlight {
+                    for option in &chart {
                         if let Some(value) = control(m, option) {
                             acts.push(set(Change::Option(option.name.clone(), value)));
                         }
@@ -1239,7 +1258,9 @@ pub(crate) fn tile_settings(m: &mut Menu<'_>, app: &App, placement: &Placement, 
     let c = m.kit.c;
     let ctx = m.ctx();
     let drawn = facts.and_then(|facts| facts.drawn_view.as_ref());
-    for popover in tile_offers(placement, entry) {
+    let offers = tile_offers(placement, entry);
+    let offered = !offers.is_empty();
+    for popover in offers {
         let label = control_name(popover, placement);
         let shown = offer_shown(catalogue, placement, entry, chooser, drawn, popover);
         let id = Id::new(("export tile offer", placement.id.0, popover as u8));
@@ -1272,7 +1293,7 @@ pub(crate) fn tile_settings(m: &mut Menu<'_>, app: &App, placement: &Placement, 
         });
     }
     let held = facts.map_or(&[][..], |facts| &facts.held[..]);
-    option_rows(m, catalogue, placement, entry, chooser, facts.and_then(|facts| facts.table.as_ref()), (None, held), acts, set);
+    option_rows(m, catalogue, placement, entry, chooser, facts.and_then(|facts| facts.table.as_ref()), (None, held, facts.is_none_or(|facts| facts.names_countries), offered), acts, set);
     if let Some(zoom) = zoom_row(m, placement, TEXT_SIZE) {
         acts.push(set(Change::Zoom(zoom)));
     }
@@ -1401,14 +1422,9 @@ pub(crate) fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEn
             toggle_option(m, &option.label, *default, value, held.or_else(|| greyed(view, &option.name, None, &lookup)), inherit)
         }
         OptionKind::Count { min, max, default } => {
-            let tip = inherit.and_then(Inherit::tip);
-            if m.caption_edited(Id::new(("use default", option.label.as_str())), &option.label, tip.as_deref()) {
-                return inherit.map(|inherit| inherit.value.clone());
-            }
-            count_option(m, &option.label, *min, *max, *default, value)
+            count_option(m, &option.label, *min..=*max, *default, value, inherit)
         }
         OptionKind::Number { min, max } => {
-            m.caption(&option.label);
             number_option(m, &option.label, *min..=*max, value)
         }
         OptionKind::Text { max } => text_option(m, &option.label, *max, value),
@@ -1628,20 +1644,33 @@ fn count_text(value: f64) -> String {
     (value.round() as u32).to_string()
 }
 
-
-fn count_option(m: &mut Menu<'_>, label: &str, min: u32, max: u32, default: Option<u32>, value: Option<&OptionValue>) -> Option<OptionValue> {
+fn count_option(m: &mut Menu<'_>, label: &str, range: std::ops::RangeInclusive<u32>, default: Option<u32>, value: Option<&OptionValue>, inherit: Option<&Inherit>) -> Option<OptionValue> {
+    let (min, max) = (*range.start(), *range.end());
     let current = match value {
         Some(OptionValue::Count(count)) => *count,
         _ => default,
     };
-    let mut shown = f64::from(current.unwrap_or(min));
-    let steps = Steps { low: f64::from(min), high: f64::from(max), step: 1.0, text: &count_text };
-    let response = padded(m, |m| m.row(m.kit.menu.gap, |m| m.range(Id::new(("count option", label)), &mut shown, &steps, label, Availability::Open)));
-    let next = Some(shown.round() as u32);
-    (response.changed() && next != current).then_some(OptionValue::Count(next))
+    let id = Id::new(("count option", label));
+    let tip = inherit.and_then(Inherit::tip);
+    let few = max - min < m.kit.c.popover_inline_view_count;
+    let (used, next) = m.setting_row_edited(id.with("use default"), label, tip.as_deref(), |m| {
+        if few {
+            let labels: Vec<String> = range.clone().map(|n| n.to_string()).collect();
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let at = current.and_then(|n| range.clone().position(|m| m == n));
+            return m.segments(id, &Segments::new(label, &labels, at)).and_then(|at| range.clone().nth(at));
+        }
+        let mut shown = f64::from(current.unwrap_or(min));
+        let steps = Steps { low: f64::from(min), high: f64::from(max), step: 1.0, text: &count_text };
+        m.range(id, &mut shown, &steps, label, Availability::Open).changed().then(|| shown.round() as u32)
+    });
+    if used {
+        return inherit.map(|inherit| inherit.value.clone());
+    }
+    next.filter(|next| Some(*next) != current).map(|next| OptionValue::Count(Some(next)))
 }
 
-pub(crate) const NUMBER_UNSET: &str = "Empty Fits The Data";
+pub(crate) const NUMBER_UNSET: &str = "Auto";
 
 fn number_option(m: &mut Menu<'_>, label: &str, range: std::ops::RangeInclusive<i64>, value: Option<&OptionValue>) -> Option<OptionValue> {
     let current = match value {
@@ -1652,7 +1681,8 @@ fn number_option(m: &mut Menu<'_>, label: &str, range: std::ops::RangeInclusive<
     let id = Id::new(("number option", label));
     let saved = || current.map(|n| n.to_string()).unwrap_or_default();
     let mut text = ctx.data(|data| data.get_temp::<String>(id)).unwrap_or_else(saved);
-    let field = padded(m, |m| m.field(id, &mut text, label, NUMBER_UNSET, None));
+    let width = m.kit.c.settings_frame_limit_width;
+    let field = m.setting_row(label, Height::Row, |m| m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(width), height: taffy::prelude::auto() }, ..build::row(0.0) }, |m| m.field(id, &mut text, label, NUMBER_UNSET, None)));
     let next = if field.lost_focus() { number_entered(&text, &range) } else { None };
     if field.has_focus() {
         ctx.data_mut(|data| data.insert_temp(id, text));
@@ -2348,7 +2378,7 @@ fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, h
                             let anchor = calendar_id.with(name);
                             m.boxed(build::grow(build::column(c.menu_item_gap)), |m| {
                                 m.text(name, TypeRole::Label, c.overlay_quiet_ink);
-                                if calendar::trigger(m, anchor, name, &widget_core::date::format_date_time(hour), None, open).clicked() {
+                                if calendar::trigger(m, anchor, name, &widget_core::date::format_day(hour), None, open).clicked() {
                                     calendar::open_range(&ctx, calendar_id, anchor, from, to, end, b);
                                 }
                             });

@@ -336,7 +336,7 @@ fn card_parts(
                 row(vec![k(&names.a), k(&names.d)], "Turn"),
                 row(vec![k(&names.q), k(&names.e)], "Slow Down / Speed Up"),
                 row(vec![k("Mouse")], match view { flight::View::Chase => "Orbit", flight::View::Nose => "Look Around" }),
-                row(vec![k(&names.c)], "Center Camera"),
+                row(vec![k(&names.c)], "Centre Camera"),
                 row(vec![k("Ctrl")], "Boost"),
                 row(vec![k(&names.v)], next_view),
             ];

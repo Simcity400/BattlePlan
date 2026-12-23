@@ -3,11 +3,14 @@ use std::path::{Path, PathBuf};
 
 use dashboard_engine::live::{Generation, Live, WindowAsk};
 use dataset::level::{Bucket, Held, RECORDED};
+use dataset::parts::UNSPLIT;
 use dataset::{Instance, stream::Dark};
 use recorder_forms::recorded::OpenControl;
+use views::{Beside, OptionValue, Program, Side};
+use widget_models::time_chart::Answer;
 
 use crate::common;
-use crate::common::charts::{CEASED, GUNS, HAULERS, RIFLES, SHARE, STOCK_LAST, TRUCKS, UNREAD, ZZA, ZZB, at, lines, lines_of_stock_table, read_live, stock_table, unlike_the_hours_alone, untrue_in_spite_of_gaps};
+use crate::common::charts::{CEASED, GUNS, HAULERS, MILITARY_FACTORIES, PEACE, POOL_GROWS, PRODUCTION_FIRST, PRODUCTION_LAST, RIFLES, SHARE, STOCK_LAST, STRANGERS_PEACE, TRUCKS, UNREAD, ZZA, ZZB, at, lines, lines_of_stock_table, read_live, stock_table, unlike_the_hours_alone, untrue_in_spite_of_gaps};
 
 struct Folder(PathBuf);
 
@@ -72,10 +75,41 @@ fn a_stockpile_chart_says_at_every_hour_what_its_table_says() {
     let why = |hour: i32| held(hour, ZZA, GUNS | SHARE);
     assert!(why(35) != why(36) && why(35) == why(38) && missing(35, ZZA, GUNS | SHARE) && missing(36, ZZA, GUNS | SHARE), "guns have no share for another reason in the hours in which the country has no needs at all");
     assert!(missing(8, ZZA, RIFLES) && !missing(8, ZZB, RIFLES) && !missing(10, ZZA, RIFLES), "designs without a type hold back their own country's types while they hold some");
+    let types_unread = Held::Missing("The type of some of this country's equipment couldn't be read at this hour.".into());
+    let unread = |hour: i32| [ZZA, ZZB].map(|slot| held(hour, slot, UNSPLIT).as_ref() == Some(&types_unread));
+    assert_eq!([6, 8, 10, 11, 16, 17, 20, 21].map(unread), [[false; 2], [true, false], [false; 2], [false; 2], [false; 2], [true; 2], [true; 2], [false; 2]], "a country says that its types could not be read while it holds something without one, and no other country does");
     assert!(missing(13, ZZB, RIFLES) && !missing(13, ZZA, RIFLES), "a convoy pool no type can be given holds back its own country's types");
     let countries = |hour: i32| at(&whole, hour).into_keys().filter(|&key| key != RECORDED).map(|key| key >> 32).collect::<BTreeSet<_>>();
     assert_eq!([*CEASED.start() - 1, *CEASED.start(), *CEASED.end(), *CEASED.end() + 1].map(|hour| countries(hour).len()), [2, 1, 1, 2], "a country leaves and comes back at hours when nothing else moves");
     assert_eq!([held(46, ZZB, HAULERS), held(50, ZZB, HAULERS)], [None, Some(Held::Value(700_000))], "a convoy type first named while the chart was refused takes the pool");
+}
+
+#[test]
+fn a_stockpile_chart_shows_an_amount_that_changes_where_its_hourly_points_begin() {
+    let _readers = common::recording_readers();
+    let folder = Folder::new("edge");
+    let path = folder.0.join("stock.battleplan");
+    common::charts::stock_of_two_countries(&path);
+    let live = opened(&path, &folder.0.join("cache"));
+    let view = catalogue::view("equipment-stockpile", "time").unwrap();
+    let Program::TimeChart(chart) = view.program else { panic!("the stockpile over time is a chart") };
+    let options = view.options([("country".to_owned(), OptionValue::Country(Some("ZZB".into())))]).unwrap();
+    let sides: Vec<Side> = view.beside().iter().map(|read| Side::Read(stock_table(&live, &read.dataset.instance(read.dataset.defaults()), POOL_GROWS))).collect();
+    let convoys = |px: u32| {
+        let scope = views::Scope { trailing: None, px, zoom: None, log: None };
+        let slice = live.windows(&[WindowAsk { instance: stockpile(), at: live.at(POOL_GROWS), scope }], &Generation::default()).remove(0).unwrap().slice;
+        let model = (chart.project)(&options, &slice, &Beside::new(view.beside(), &sides), POOL_GROWS).unwrap();
+        let held: Vec<i128> = model
+            .keys()
+            .filter(|key| key.as_str().split('@').next() == Some(&format!("part{HAULERS}")))
+            .filter_map(|key| match model.answer(key, POOL_GROWS) {
+                Some(Answer::At { value, .. }) => value.exact().map(|held| held.trunc()),
+                _ => None,
+            })
+            .collect();
+        (1 << slice.window.shift(), held)
+    };
+    assert_eq!([convoys(512), convoys(16)], [(1, vec![9]), (4, vec![9])], "the convoys at the hour the pool grew, with an hour and with four hours to a point; that hour is the first of its four");
 }
 
 #[test]
@@ -129,6 +163,7 @@ fn a_chart_read_over_a_range_says_at_every_hour_what_it_says_for_that_hour_alone
         ("every-table", (|path| common::charts::every_table_with_a_load(path, true)) as fn(&Path), 1),
         ("stock", common::charts::stock_of_two_countries, 1),
         ("daily", |path| common::charts::daily_production(path, true), 35),
+        ("war", common::charts::war_that_ends, 1),
     ] {
         let path = folder.0.join(name).with_extension("battleplan");
         write(&path);
@@ -142,8 +177,39 @@ fn a_chart_read_over_a_range_says_at_every_hour_what_it_says_for_that_hour_alone
         }
     }
     assert!(unlike.is_empty(), "{} figures differ, the first of them: {:#?}", unlike.len(), &unlike[..unlike.len().min(12)]);
-    let least = ["land.army", "politics.command-power", "politics.parties", "production.produced", "production.stockpile", "wars.occupiers", "world.weather", "world.weather-modifiers"];
+    let least = ["air.superiority-sides", "land.army", "politics.command-power", "politics.parties", "production.produced", "production.stockpile", "wars.occupiers", "world.weather", "world.weather-modifiers"];
     assert!(least.iter().all(|name| drew.contains(name)), "charts that show a figure in one of the recordings: {drew:?}");
+}
+
+#[test]
+fn the_sides_of_a_war_change_at_the_hour_it_ends_though_nothing_else_moves() {
+    let _readers = common::recording_readers();
+    let folder = Folder::new("war");
+    let path = folder.0.join("war.battleplan");
+    common::charts::war_that_ends(&path);
+    let live = opened(&path, &folder.0.join("cache"));
+    let descriptor = catalogue::dataset("air.superiority-sides").unwrap().descriptor();
+    let whole = lines(&live, &descriptor.instance(descriptor.defaults()), 0..=39);
+    let refused = [STRANGERS_PEACE - 1, STRANGERS_PEACE].map(|hour| matches!(at(&whole, hour).get(&RECORDED), Some(Held::Dark(_))));
+    assert_eq!(refused, [true, false], "the sides are not known while a country without a slot is at war, and known from the hour that war ends");
+    let shown = [PEACE - 2, PEACE - 1, PEACE, PEACE + 1].map(|hour| at(&whole, hour));
+    let sides = shown.each_ref().map(|lines| lines.keys().filter(|&&key| key != RECORDED).count());
+    assert!(sides == [2, 2, 3, 3], "two allies are one side until the war ends, and two sides after it: {shown:#?}");
+}
+
+#[test]
+fn what_factories_made_in_a_day_is_not_said_from_a_running_total_that_is_itself_incomplete() {
+    let _readers = common::recording_readers();
+    let folder = Folder::new("unplaced");
+    let path = folder.0.join("daily.battleplan");
+    common::charts::daily_production(&path, false);
+    let live = opened(&path, &folder.0.join("cache"));
+    let descriptor = catalogue::dataset("production.produced").unwrap().descriptor();
+    let instance = descriptor.instance(descriptor.params([("count", "ic"), ("measure", "day")]).unwrap());
+    let whole = lines(&live, &instance, PRODUCTION_FIRST..=PRODUCTION_LAST);
+    let held = |part: u32| at(&whole, PRODUCTION_FIRST + 5 * 24).remove(&views::series::part_key(ZZA, part));
+    assert!(matches!(held(RIFLES), Some(Held::Value(_))), "what was made of a type is known: {:?}", held(RIFLES));
+    assert!(matches!(held(MILITARY_FACTORIES), Some(Held::Missing(why)) if why.ends_with("in this period is not known")), "one type's factories are not known, so neither is what the military factories made in the day: {:?}", held(MILITARY_FACTORIES));
 }
 
 #[test]
