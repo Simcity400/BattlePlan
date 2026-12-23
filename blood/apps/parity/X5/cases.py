@@ -325,6 +325,40 @@ def twisted(rng, data):
     return bytes(data)
 
 
+def small_blocks(rng, data):
+    """Blocks of one to four coefficients across, which the colours stored smaller than the picture get enlarged at once."""
+    data = bytearray(data)
+    found = dict((kind, at) for kind, at in markers(data))
+    frame, scan = found.get(0xC0) or found.get(0xC1), found[0xDA]
+    if not frame: return None
+    side = rng.randrange(1, 5)
+    data[frame - 1] = rng.choice([0xC1, 0xC9])
+    data[scan + 3 + 2 * data[scan + 2] + 1] = side * side - 1
+    if data[frame + 7] == 3:
+        for c, factors in enumerate(rng.choice([(0x22, 0x11, 0x11), (0x21, 0x11, 0x11), (0x12, 0x11, 0x11), (0x22, 0x21, 0x12), (0x41, 0x11, 0x21), (0x14, 0x11, 0x12), (0x42, 0x11, 0x11), (0x22, 0x11, 0x21)])):
+            data[frame + 9 + 3 * c] = factors
+    return bytes(data)
+
+
+def named_colours(rng, data):
+    """The three colours under the ids that mean red, green and blue, or wide YCC, sometimes with the marker that says red and blue are
+    stored less green."""
+    data = bytearray(data)
+    found = markers(data)
+    frame, scan = next((at for kind, at in found if kind in (0xC0, 0xC1, 0xC2)), None), next((at for kind, at in found if kind == 0xDA), None)
+    if frame is None or data[frame + 7] != 3 or data[scan + 2] != 3: return None
+    ids = rng.choice([(0x52, 0x47, 0x42), (0x52, 0x47, 0x42), (1, 0x22, 0x23), (0x72, 0x67, 0x62), (4, 5, 6), (1, 1, 2)])
+    for c, name in enumerate(ids): data[frame + 8 + 3 * c] = data[scan + 3 + 2 * c] = name
+    if rng.random() < 0.6:
+        content = bytearray(struct.pack(">HBHBBBBBHHBHHBHH", 24, 13, 255, 3, ids[1], ids[0], ids[2], 0x80, 0, 0, 0, 1, 0, 0, 1, 0))
+        if rng.random() < 0.3: content[rng.randrange(len(content))] ^= 1
+        data[scan - 2:scan - 2] = b"\xff\xf8" + content
+    if rng.random() < 0.5:   # without the JFIF marker, Adobe's counts
+        app = next((at for kind, at in found if kind == 0xE0), None)
+        if app: data[app - 1] = 0xE1
+    return bytes(data)
+
+
 def jpeg(rng):
     files = game(".jpg", ".jpeg")
     for size, path in files:
@@ -336,6 +370,8 @@ def jpeg(rng):
         yield "jpeg", "-", path, "-"
         for recipe in damage(rng, len(data), 2): yield "jpeg", "-", path, recipe
         for turn in range(3): yield "jpeg", "-", made(f"jpeg/{i}-{turn}.jpg", twisted(rng, data)), "-"
+        for name, other in [("small", small_blocks(rng, data)), ("colour", named_colours(rng, data))]:
+            if other: yield "jpeg", "-", made(f"jpeg/{i}-{name}.jpg", other), "-"
 
 
 def pixels(rng):
