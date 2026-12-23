@@ -8,6 +8,8 @@ Package {
         Dep { name: "exe", caps: [.Fs, .Scheduler] }
         Dep { name: "game" }
         Dep { name: "sys", allow_ffi: true }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
         Dep { name: "parity_c2", caps: [.Env, .Fs, .Stdio, .Scheduler] }
     ]
 }

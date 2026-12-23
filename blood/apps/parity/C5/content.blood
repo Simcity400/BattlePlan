@@ -1,0 +1,283 @@
+/// The kind `content`: what our readers make of the game's files and of a mod's, in the words of `content.rs`.
+namespace parity_c5
+
+fn listed<T>(items: [T], between: str, show: (T) -> str) -> str {
+    let all: Vec<str> = []
+    for item in items { all.push(show(item)) }
+    std.text.join(all, between)
+}
+fn debug_i32(value: Option<i32>) -> str { if value is .Some(value) { "Some($value)" } else { "None" } }
+fn debug_i64(value: Option<i64>) -> str { if value is .Some(value) { "Some($value)" } else { "None" } }
+fn debug_i64s(values: [i64]) -> str { "[${listed(values, ", ", { value => "$value" })}]" }
+fn debug_i32s(values: [i32]) -> str { "[${listed(values, ", ", { value => "$value" })}]" }
+fn debug_bits(values: [f32]) -> str { "[${listed(values, ", ", { value => bits(value) })}]" }
+fn debug_set(texts: [str]) -> str { "{${listed(texts, ", ", { text => game.text.quoted(text) })}}" }
+fn line_of(text: Option<str>) -> str { if text is .Some(text) { one_line(text) } else { "-" } }
+fn cost_of(cost: Option<f64>) -> str { if cost is .Some(cost) { "${cost.to_bits()}" } else { "-" } }
+fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+fn notes(mut out: std.bytes.Bytes, what: str, notes: [content.parser.Diagnostic]) { for note in notes { out.push_str("$what note | ${parity_c2.kind_name(note.kind)} | ${one_line(note.text)}\n") } }
+fn answer(seed: u64, items: [content.parser.Item]) -> bool {
+    let bytes = std.bytes.Bytes.new()
+    parity_c2.push_items(mut bytes, items)
+    mixed(seed, 200, bytes.view_of().len(), items.len()) % 2 == 0
+}
+fn items_of(items: [content.parser.Item]) -> str { parity_c2.show_items(items) }
+
+fn cases(key: content.script.scripted_keys.ScriptedKey) -> str { listed(key.cases, "; ", { own => "${one_line(own.key)}:${if own.trigger is .Some(items) { items_of(items) } else { "-" }}" }) }
+fn icon_of(focus: content.focus.FocusDefinition, alternate: Option<bool>) -> str {
+    let icon = try focus.icon(alternate, { items => answer(5, items) })
+    match icon { .Ok(icon) => if icon is .Some(icon) { "$icon" } else { "-" }, .Err(refusal) => refused(refusal.why) }
+}
+fn show_focus(focus: content.focus.FocusDefinition) -> str {
+    let icons = "${icon_of(focus, .Some(false))} / ${icon_of(focus, .Some(true))} / ${icon_of(focus, .None)}"
+    let head = "${one_line(focus.localisation)} | ${one_line(focus.description)} | ${cost_of(focus.cost)} | ${line_of(focus.icon)}"
+    "$head ${yes(focus.scripted_icon)} ${yes(focus.icon_present)} ${yes(focus.alternate_icon_present)} | ${cases(focus.icons)} | ${cases(focus.alternate_icons)} | $icons | ${quoted_list(focus.button_sprite_overrides("a_token", .Some("GER")))}"
+}
+fn show_static(focus: content.focus.StaticFocus, id: str) -> str {
+    let icon = match focus.icon { .Chosen(icon) => some_text(icon), .TriggerDependent(key) => "by trigger ${key.cases.len()}", .Error(why) => "!$why" }
+    let named = focus.localisation(id).to_owned()
+    "${one_line(named)} ${cost_of(focus.cost)} ${yes(focus.icon_present)} $icon ${quoted_list(focus.button_sprite_overrides(id, .None))}"
+}
+fn focuses(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let days = try content.focus.point_days(layers)
+    out.push_str("days | ${match days { .Ok(days) => cost_of(days), .Err(failure) => refused(failure.why) }}\n")
+    let (all, told) = content.focus.read(layers, names)?
+    notes(mut out, "focus", told)
+    let (national, own) = content.focus.read_national(layers, names)?
+    out.push_str("national | ${national.ids().len()} ${own.len()}\n")
+    for database in [content.focus.Database.National, content.focus.Database.Continuous] {
+        let called = match database { .National => "National", .Continuous => "Continuous" }
+        let shown = content.focus.read_static(layers, database, names)?
+        for id in all.ids_in(database) {
+            let focus = try all.get_in(database, id)
+            out.push_str("focus $called $id | ${match focus { .Ok(focus) => if focus is .Some(focus) { show_focus(focus) } else { "-" }, .Err(gap) => refused(gap.text()) }}\n")
+            let still = try shown.get(id)
+            out.push_str("still $called $id | ${match still { .Ok(focus) => if focus is .Some(focus) { show_static(focus, id) } else { "-" }, .Err(gap) => refused(gap.text()) }}\n")
+        }
+        out.push_str("known $called | ${all.known_in(database).len()}\n")
+    }
+    let ids = all.ids().to_vec_cloned()
+    ids.push("no such focus")
+    for id in ids {
+        let focus = try all.get(id)
+        out.push_str("either $id | ${match focus { .Ok(focus) => if focus is .Some(focus) { one_line(focus.localisation) } else { "-" }, .Err(why) => refused(why.text()) }}\n")
+    }
+}
+
+fn show_target(target: content.raids.TargetType) -> str {
+    match target {
+        .Provinces(ids) => "provinces [${listed(ids, ", ", { id => "$id" })}]"
+        .Building(b) => "building ${quoted_list(b.types)} ${quoted_list(b.tags)} ${debug_i32(b.minimum_level)} ${debug_i32(b.maximum_level)} ${yes(b.is_coastal)}"
+        .State { ids, triggers } => "state [${listed(ids, ", ", { id => "$id" })}] ${items_of(triggers)}"
+        .CapturedArmyLeader => "leader"
+    }
+}
+fn amounts(pairs: [(str, i32)]) -> str { "[${listed(pairs, ", ", { pair => "(${game.text.quoted(pair.0)}, ${pair.1})" })}]" }
+fn show_source(source: content.raids.SourceKind) -> str { match source { .AirBase => "AirBase", .RocketSite => "RocketSite", .NavalBase => "NavalBase", .Carrier => "Carrier", .Submarine => "Submarine" } }
+fn show_requirement(own: content.raids.UnitRequirement) -> str {
+    let battalions = listed(own.battalions, ", ", { b => "${b.name} ${debug_i32(b.min)} ${debug_i32(b.max)}" })
+    let equipment = listed(own.equipment, ", ", { e => "${quoted_list(e.types)} [${listed(e.modules, ", ", { some => quoted_list(some) })}] ${debug_i32(e.min)} ${debug_i32(e.max)}" })
+    "$battalions + $equipment"
+}
+fn show_raid(kind: content.raids.RaidType) -> Vec<str> {
+    let t: view content.raids.tooltips.Definition = kind.tooltip
+    let model: view content.raids.RaidUnitModel = kind.unit_model
+    let own: Vec<str> = []
+    own.push("${line_of(kind.category)} ${line_of(kind.custom_map_icon)} ${kind.base_icon()} ${line_of(kind.icon(.Some("inf"), { name => mixed(1, 201, name.len(), 0) % 2 == 0 }))}")
+    own.push("${items_of(kind.allowed)} / ${items_of(kind.visible)} / ${items_of(kind.show_target)} / ${items_of(kind.available)} / ${items_of(kind.launchable)} / ${items_of(kind.launchable_from)}")
+    own.push("${yes(kind.fire_only_once)} ${yes(kind.any_province)} ${listed(kind.target_types, "; ", { target => show_target(target) })}")
+    own.push("${kind.command_power_raw} ${amounts(kind.essential_equipment)} ${kind.nukes} ${amounts(kind.additional_equipment)} ${kind.additional_nukes} ${yes(kind.thermonuclear)}")
+    own.push("[${listed(kind.starting_point.types, ", ", { source => show_source(source) })}] ${quoted_list(kind.starting_point.building_types)} ${yes(kind.starting_point.allow_faction_buildings)}")
+    own.push(listed(kind.unit_requirements, "; ", { one => show_requirement(one) }))
+    own.push("${debug_i64(kind.max_distance_raw)} ${kind.range_factor_raw} ${yes(kind.unlimited_ai_range)} ${kind.speed_multiplier_raw} ${kind.arrow.arrow_type()}")
+    own.push("${model.equipment} ${line_of(model.entity)} ${line_of(model.default_entity)} ${model.start_offset_raw} ${model.scale_raw}")
+    own.push(listed(kind.unit_animations, ", ", { stage => "${stage.state} ${line_of(stage.intro)} ${stage.at_progress_raw}" }))
+    own.push("${t.days_to_prepare} ${t.target_loc_key} ${t.success.base} ${line_of(t.refused)} ${quoted_list(t.misreads)}")
+    own.push(listed(t.success.modifiers, "; ", { m => "${m.name} ${m.weight} ${m.reference} ${m.start_weight} ${m.start_reference} ${items_of(m.custom)}" }))
+    own
+}
+fn show_path(p: content.raids.PathArrowDefines) -> str { "${p.subdivisions} ${bits(p.sharp_turn_smoothness)} ${yes(p.use_midpoints)}" }
+fn show_looks(d: content.raids.RaidGraphicsDefines) -> str {
+    let floats: Vec<f32> = []
+    for color in [d.preparing_color, d.ready_color, d.active_color] { for x in color { floats.push(x) } }
+    for x in [d.ballistic_shape, d.ballistic_max_height, d.ballistic_max_segment_length, d.air_height, d.air_source_steepness, d.air_source_length, d.air_target_steepness, d.air_target_length, d.air_max_segment_length, d.unit_base_scale] { floats.push(x) }
+    for x in d.unit_offset { floats.push(x) }
+    "${debug_bits(floats)} ${d.ballistic_max_segments} ${d.air_max_segments} ${show_path(d.naval)} ${show_path(d.land)} ${d.speed_multiplier_raw}"
+}
+fn raids_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, products: content.names.key_name_products.KeyNameProducts) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let catalog = content.raids.read(layers, products.names, products.equipment, products.buildings ?? content.names.buildings.Buildings.default())?
+    catalog.categories.for_each { name, category => out.push_str("raid category $name | ${category.name} | ${items_of(category.visible)} | ${items_of(category.available)} | ${yes(category.free_targeting)}\n") }
+    for kind in catalog.types { out.push_str("raid ${kind.name} | ${std.text.join(show_raid(kind), " | ")}\n") }
+    for name in catalog.refused { out.push_str("raid refused | $name\n") }
+    for (name, why) in catalog.unsupported { out.push_str("raid unsupported | $name | ${one_line(why)}\n") }
+    for kind in catalog.uncertain { out.push_str("raid uncertain | ${kind.name} | ${parity_c2.kind_name(kind.kind)} | ${one_line(kind.reason)} | ${listed(kind.declarations, " // ", { kind => std.text.join(show_raid(kind), " / ") })}\n") }
+    notes(mut out, "raid", catalog.misreads)
+    let caps = try catalog.essential_caps(products.equipment)
+    let shown: Vec<str> = []
+    if caps is .Ok(caps) { caps.for_each { name, most => shown.push("${lossy(name)} $most") } }
+    out.push_str("raid caps | ${match caps { .Ok(_) => std.text.join(shown, ", "), .Err(refusal) => refused(refusal.why) }}\n")
+    let numbers = content.defines.read(layers)?
+    let looks = try content.raids.RaidGraphicsDefines.read(numbers)
+    out.push_str("raid looks | ${match looks { .Ok(looks) => show_looks(looks), .Err(failure) => refused(failure.why) }}\n")
+    let groups = content.raids.names.Groups.read(layers, products.names)?
+    notes(mut out, "name group", groups.warnings)
+    for (name, why) in groups.refused() { out.push_str("name group refused | $name | $why\n") }
+    for key in ["GER_INF_01", "GER_Inf_01", "USA_INF_01", "SOV_INF_01", "no such group", ""] {
+        for order in [-1i32, 0, 1, 3, 77] {
+            for ordered in [false, true] {
+                let name = try groups.name(key, order, ordered)
+                out.push_str("name $key $order ${yes(ordered)} | ${match name { .Ok(name) => one_line(name), .Err(refusal) => refused(refusal.why) }}\n")
+            }
+        }
+    }
+}
+
+fn small_ones(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let all = content.units.abilities.read(layers, names)?
+    notes(mut out, "ability", all.warnings)
+    all.definitions.for_each { token, definition =>
+        let adjusters = listed(definition.adjusters, ", ", { a => "${a.key} ${a.attack} ${a.defence} ${a.movement}" })
+        let modifiers = listed(definition.modifiers, " ", { m => parity_c2.show_modifiers(m) })
+        let effects = listed(definition.effects, " / ", { items => items_of(items) })
+        out.push_str("ability ${lossy(token)} | ${some_text(all.sprite(token))} ${some_text(all.name_key(token))} ${lossy(definition.description)} | $modifiers | $adjusters | $effects\n")
+    }
+    let categories = content.units.state_categories.read(layers, names)?
+    for note in categories.notes { out.push_str("category note | ${one_line(note)}\n") }
+    let asked: Vec<Vec<u8>> = categories.names.clone()
+    asked.push(std.bytes.of_str("none such"))
+    for name in asked {
+        let upper = std.text.ascii_upper_str(lossy(name))
+        let found = try categories.find(upper)
+        let color = try categories.color(name)
+        let named = match found { .Ok(found) => if found is .Some(found) { lossy(found) } else { "-" }, .Err(refusal) => refused(refusal.why) }
+        let shown = match color { .Ok(color) => if color is .Some(color) { debug_bits(color) } else { "-" }, .Err(refusal) => refused(refusal.why) }
+        out.push_str("category ${lossy(name)} | $named | $shown\n")
+    }
+    let areas = content.tables.province_area.ProvinceAreas.read(layers)?
+    let sum: i64 = 0
+    let told = std.bytes.Bytes.new()
+    for area in areas.land {
+        sum += area
+        told.push_str("$area ")
+    }
+    out.push_str("areas | ${areas.land.len()} $sum ${parity_c2.sha(told.view_of())}\n")
+    let sea = try content.tables.naval_combat_defines.read(layers)
+    out.push_str("sea | ${match sea { .Ok(sea) => show_sea(sea), .Err(failure) => refused(failure.why) }}\n")
+    let default_map = content.map.terrain.read_default_map(layers)?
+    let provinces = content.map.load_definitions(layers)?
+    let continents = content.graphics.equipment_graphics.context.Content.load(layers, default_map, provinces, content.defines.read(layers)?, names)?
+    for state in 0u32..1_200 {
+        let continent = try continents.state_continent(state)
+        out.push_str("continent $state | ${match continent { .Ok(name) => some_text(name), .Err(refusal) => refused(refusal.why) }}\n")
+    }
+}
+fn show_sea(d: content.tables.naval_combat_defines.Defines) -> str {
+    let piercing = match d.piercing { .Ok(p) => "${debug_i64s(p.thresholds)} ${debug_i64s(p.critical_values)}", .Err(why) => refused(why) }
+    let factors = "[${debug_i64(d.mission_factor(-1))}, ${debug_i64(d.mission_factor(0))}, ${debug_i64(d.mission_factor(2))}, ${debug_i64(d.mission_factor(99))}]"
+    let head = "${debug_i64s(d.summary_fixed)} ${debug_i32s(d.summary_integer)} ${debug_i32s(d.silhouette_planes)} ${d.screen_cap_reduction_factor} ${d.plane_stacking_penalty_effect}"
+    "$head ${debug_i64s(d.sortie_stance_ratios)} ${d.base_carrier_sortie_efficiency} ${d.selected_sortie_initial_time} $piercing ${debug_i64s(d.positioning_impacts)} $factors"
+}
+
+fn show_branch(branch: content.graphics.equipment_graphics.CandidateBranch) -> str { "${yes(branch.truncated)} ${branch.items.len()} ${std.text.join(branch.items, " ")}" }
+fn show_plan(plan: content.graphics.equipment_graphics.SinglePlan) -> str {
+    let resolved = try plan.resolve({ item => mixed(3, 202, item.len(), if item.len() == 0 { 0 } else { std.bytes.of_str(item)[0].to_u64() }) % 3 == 0 })
+    "${listed(plan.branches, " // ", { branch => show_branch(branch) })} | ${line_of(plan.ambiguity)} | ${match resolved { .Ok(item) => line_of(item), .Err(refusal) => refused(refusal.why) }}"
+}
+struct Broken { why: str }
+fn some_kind(mut random: Random, kinds: [str]) -> str {
+    let name = pick(mut random, kinds)
+    if random.below(8) == 0 { std.text.ascii_upper_str(name) } else { name }
+}
+fn some_context(mut random: Random, kinds: [str], countries: [str], continents: [str]) -> content.graphics.equipment_graphics.Context {
+    let equipment = some_kind(mut random, kinds)
+    let archetype: Option<str> = .None
+    if random.below(2) == 0 { archetype = .Some(some_kind(mut random, kinds)) }
+    let relative: Option<str> = .None
+    if random.below(3) == 0 { relative = .Some(if random.below(4) == 0 { equipment.clone() } else { some_kind(mut random, kinds) }) }
+    let relative_archetype: Option<str> = .None
+    if random.below(2) == 0 { relative_archetype = .Some(some_kind(mut random, kinds)) }
+    let subunit: Option<str> = match random.below(3) { 0 => .None, 1 => .Some("infantry"), _ => .Some("Light_Armor") }
+    let ideology: Option<str> = match random.below(4) { 0 => .None, 1 => .Some("fascism"), 2 => .Some("Communism"), _ => .Some("democratic") }
+    let culture: Option<str> = match random.below(3) { 0 => .None, 1 => .Some("western_european_gfx"), _ => .Some("asian_gfx") }
+    let country: Option<str> = .None
+    if random.below(6) > 0 { country = .Some(pick(mut random, countries)) }
+    let faction_tags: Vec<str> = []
+    for _ in 0..random.below(3) { faction_tags.push(pick(mut random, countries)) }
+    let capital_continent: Result<Option<str>, str> = match random.below(4) { 0 => .Err("the capital is unknown"), 1 => .Ok(.None), _ => .Ok(.Some(pick(mut random, continents))) }
+    let family: Option<(str, Option<str>)> = if relative is .Some(name) { .Some((name, relative_archetype)) } else { .None }
+    content.graphics.equipment_graphics.Context { equipment, archetype, family, subunit, ideology, culture, country, faction_tags, capital_continent }
+}
+fn has_dlc(turn: u64, name: str) -> Option<bool> {
+    let x = mixed(turn, 203, name.len(), 0) % 9
+    if x == 0 { .None } else { .Some(x % 2 == 0) }
+}
+fn broken_at_times(turn: u64, name: str) -> Option<str> fails { Broken } {
+    let x = mixed(turn, 206, name.len(), 0) % 12
+    if x == 0 { fail Broken { why: "$name is broken" } }
+    if x <= 5 { .Some(name.clone()) } else { .None }
+}
+fn first_icon(own: content.graphics.equipment_graphics.Content, context: content.graphics.equipment_graphics.Context, turn: u64) -> str {
+    let first = own.find_icon_known_continent<str>(context, { name => has_dlc(turn, name) }, { name => broken_at_times(turn, name)? }) catch {
+        content.Refused { why } => return refused(why)
+        Broken { why } => return refused(why)
+    }
+    line_of(first)
+}
+fn push_pools(mut out: std.bytes.Bytes, own: content.graphics.equipment_graphics.Content, turn: u64, mut random: Random, kinds: [str], countries: [str], continents: [str]) {
+    let context = some_context(mut random, kinds, countries, continents)
+    let models = try own.lookup(context, { name => has_dlc(turn, name) }, { name => mixed(turn, 204, name.len(), 0) % 4 > 0 })
+    out.push_str("$turn models ${context.equipment} ${some_text(context.country)} | ${match models { .Ok(all) => listed(all, " ", { one => "${one.entity} ${one.weight}" }), .Err(refusal) => refused(refusal.why) }}\n")
+    let plan = try own.lookup_icon_plan(context, { name => has_dlc(turn, name) })
+    out.push_str("$turn icons | ${match plan { .Ok(plan) => show_plan(plan), .Err(refusal) => refused(refusal.why) }}\n")
+    let override = try own.aircraft_override(context, { _, items => content.graphics.equipment_graphics.dlc_limit(items, { name => has_dlc(turn, name) }) }, { name => mixed(turn, 205, name.len(), 0) % 3 == 0 })
+    out.push_str("$turn own | ${match override { .Ok(name) => line_of(name), .Err(refusal) => refused(refusal.why) }}\n")
+    out.push_str("$turn first | ${first_icon(own, context, turn)}\n")
+    out.push_str("$turn continents | ${quoted_list(own.relevant_icon_continents(context, { name => has_dlc(turn, name) }))}\n")
+    let assumed: Option<str> = .None
+    if random.below(3) > 0 { assumed = .Some(pick(mut random, continents)) }
+    let branch = try own.lookup_icon_branch(context, assumed, { name => has_dlc(turn, name) })
+    out.push_str("$turn branch | ${match branch { .Ok(branch) => show_branch(branch), .Err(refusal) => refused(refusal.why) }}\n")
+}
+fn pools(mut out: std.bytes.Bytes, layers: content.layers.Layers, key_names: content.script.key_names.KeyNames) needs { content.Reading } fails { content.Failure } {
+    let default_map = content.map.terrain.read_default_map(layers)?
+    let warnings: Vec<str> = []
+    let names = content.graphics.equipment_graphics.Names.read(layers, default_map, mut warnings)?
+    for warning in warnings { out.push_str("pool warning | ${one_line(warning)}\n") }
+    let countries = names.countries.to_vec_cloned()
+    let continents = names.continents.to_vec_cloned()
+    out.push_str("pool names | ${debug_set(countries)} | ${debug_set(continents)}\n")
+    let own = content.graphics.equipment_graphics.Content.load(layers, names, .Some(key_names))?
+    let kinds: std.BTreeSet<str> = std.BTreeSet.new()
+    for model in own.models() {
+        out.push_str("model | ${model.bucket.text()} | ${model.equipment} | ${model.file} | ${model.model}\n")
+        let _ = kinds.insert(model.equipment.clone())
+    }
+    for (file, why) in own.refusals() { out.push_str("pool refusal | $file | ${one_line(why)}\n") }
+    let random = Random { state: 0x1212_3434_5656_7878 }
+    let every = kinds.to_vec_cloned()
+    for turn in 0u64..20_000 { push_pools(mut out, own, turn, mut random, every, countries, continents) }
+}
+
+fn show_binds(binds: content.settings.keybinds.Keybinds) -> str {
+    let all: Vec<str> = []
+    binds.named.for_each { name, bind => all.push("(${game.text.quoted(name)}, ${game.text.quoted(bind.file)}, ${quoted_list(bind.keys)})") }
+    "[${std.text.join(all, ", ")}] ${quoted_list(binds.notices)}"
+}
+
+fn content_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, user: str) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers))?
+    focuses(mut out, layers, products.names)?
+    raids_told(mut out, layers, products)?
+    small_ones(mut out, layers, products.names)?
+    pools(mut out, layers, products.names)?
+    let binds = try content.settings.keybinds.read_layered(layers, user)
+    out.push_str("layered binds | ${match binds { .Ok(binds) => show_binds(binds), .Err(refusal) => refused(refusal.why) }}\n")
+}
+/// Mounts the game with the mods of a user folder and answers.
+fn mounted(mut out: std.bytes.Bytes, move words: content.script.Vocabulary, work: str, game: str, stack: str) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
+    let user = "$work/stacks/$stack"
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$work/cache", dlc_order: .None })?
+    mount.words = words
+    defer { let _ = mount.close() }
+    content_told(mut out, mount.layers(), user)?
+}
