@@ -16,18 +16,20 @@ priv fn stock_number(run: u32, key: i64, at: i64) -> Option<i64> {
     .Some(at * (key + 1) + (at / 7) % 5 + apart(run))
 }
 
-/// A column's cells at an hour, from the epoch that answers for it.
-priv fn cells_then(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> Plane needs { Reading } fails { Refused } {
+/// The epoch that answers for an hour and its parts, looked for from the hour's own year back.
+priv fn answering(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> (EpochEntry, Vec<EpochPart>) needs { Reading } fails { Refused } {
     let year = year_of(directory.first, hour)
     loop {
         let list = container.epochs_of_year(column, directory.first, year, mut unpacker)?
-        if list.holding(hour) is .Some(entry) {
-            let parts = list.parts_of(entry)
-            return container.sections([part.section.extent for part in parts], mut unpacker).cells_at(entry, parts, hour)?
-        }
+        if list.holding(hour) is .Some(entry) { return (entry, list.parts_of(entry).to_vec()) }
         if year == 0 { fail damaged("a column", "has no epoch for hour $hour") }
         year -= 1
     }
+}
+
+priv fn cells_then(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> Plane needs { Reading } fails { Refused } {
+    let (entry, parts) = answering(container, directory, column, hour, mut unpacker)?
+    container.sections([part.section.extent for part in parts], mut unpacker).cells_at(entry, parts, hour)?
 }
 
 /// Compares the first column of two tables at an hour with what was written, and returns how many cells there are.
@@ -61,7 +63,7 @@ priv fn check_cells(container: Container, directory: RunDirectory, hour: i32, mu
 }
 
 /// Every epoch of a run stands once and in order, only the last one of a column is open, and none is when the run has ended.
-/// Returns in how many hours one closes and the next one opens. Then the one that closes answers.
+/// Returns in how many hours one closes and the next one of its year opens. Then the one that closes answers.
 priv fn check_epochs(container: Container, directory: RunDirectory, mut unpacker: Unpacker) -> u64 needs { Reading, std.test.Asserts } fails { Refused } {
     let shared: u64 = 0
     for table in directory.tables {
@@ -75,13 +77,13 @@ priv fn check_epochs(container: Container, directory: RunDirectory, mut unpacker
                 for entry in list.entries {
                     if before is .Some(last) {
                         assert last.closed && last.first < entry.first && last.last <= entry.first
+                        if last.last == entry.first && year_of(directory.first, last.first) == year_of(directory.first, entry.first) {
+                            let (answers, _) = answering(container, directory, column, entry.first, mut unpacker)?
+                            assert answers.first == last.first
+                            shared += 1
+                        }
                     }
                     before = .Some(entry)
-                }
-                for i in 1..std.num.max(list.entries.len(), 1) {
-                    if list.entries[i - 1].last != list.entries[i].first { continue }
-                    shared += 1
-                    assert list.holding(list.entries[i].first) is .Some(answers) && answers.first == list.entries[i - 1].first
                 }
             }
             assert before is .Some(last) && (last.closed || !directory.finished)
