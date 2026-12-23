@@ -28,11 +28,14 @@ pub fn slow_reads(milliseconds: u64) {
     SLOWED_MS.store(milliseconds, Ordering::Relaxed);
 }
 
-fn read_slowly(deadline: Option<Instant>) {
-    let by = Duration::from_millis(SLOWED_MS.load(Ordering::Relaxed));
-    if !by.is_zero() {
-        std::thread::sleep(deadline.map_or(by, |until| by.min(until.saturating_duration_since(Instant::now()))));
+fn read_slowly(deadline: Option<Instant>) -> Result<(), Unread> {
+    let takes = Duration::from_millis(SLOWED_MS.load(Ordering::Relaxed));
+    if takes.is_zero() {
+        return Ok(());
     }
+    let given = deadline.map_or(takes, |until| until.saturating_duration_since(Instant::now()));
+    std::thread::sleep(takes.min(given));
+    if given < takes { Err(Unread::NotReady) } else { Ok(()) }
 }
 
 fn same_stretch(line: &Line, a: Hour, b: Hour) -> bool {
@@ -662,7 +665,7 @@ impl HourTables {
         read_work.state_tables_read += state_tables_asked;
         read_work.columns_read += columns_asked_count;
         let _first_read = (*seek == 0 && shown.is_none()).then(|| viewer_runtime::load_record::stage("side.first_read"));
-        read_slowly(deadline);
+        read_slowly(deadline)?;
         let mut answers = batch.run(deadline);
         drop(_first_read);
         let mut answered: Vec<Option<Answer<'_>>> = Vec::with_capacity(declared.len());

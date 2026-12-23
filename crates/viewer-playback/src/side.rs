@@ -806,6 +806,7 @@ fn advance(shared: &Shared) {
         if turn.stop {
             return;
         }
+        turn.side.set_pictured(shared.pictured.load(Ordering::Acquire));
         if let Some(on) = lock(&shared.engaged).take()
             && let Some(line) = turn.side.branch().and_then(|branch| on.line(branch))
         {

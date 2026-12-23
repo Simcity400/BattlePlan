@@ -11,7 +11,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         json!({ "recording": given.showing.recording.0, "revision": given.showing.revision, "joins": given.showing.joins, "branch": branch, "pieces": given.pieces(branch) })
     });
     let showing = shell.map.showing().map(|showing| json!({ "recording": showing.recording.0, "shown": showing.shown.map(|(branch, hour, stale)| json!({ "branch": branch, "hour": hour, "stale": stale })) }));
-    let waits = shell.map.report().map(|report| json!({ "picture": report.waiting, "side": report.side, "countersHour": report.counters.hour }));
+    let waits = shell.map.report().map(|report| json!({ "picture": report.waiting, "side": report.side }));
     let land_battles = shell.map.land_battles().map(|(count, indexed)| json!({ "count": count, "indexed": indexed }));
     let widgets: Vec<Value> = shell
         .dashboard
