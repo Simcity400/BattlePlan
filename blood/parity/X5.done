@@ -14,7 +14,8 @@ python compare.py x5-oracle X5 WORK lz4 inflate png encode picture jpeg wave mad
     wave: 15096 cases, 6771 of them refused, 0 where Rust stops, 0 differ
     madeogg: 9202 cases, 7125 of them refused, 0 where Rust stops, 0 differ
     ogg: 1485 cases, 592 of them refused, 0 where Rust stops, 0 differ
-Among them every .tga .bmp .ico .jpg .wav and .ogg of the game's copy, but only a sample of its .png files.
+Among them, whole, every picture and sound of the game's copy but DDS, which is C1's: 6,895 .tga, 980 .png, 100 .jpg and .jpeg,
+11 .ico, 10 .bmp, 4,896 .wav, 165 .ogg.
 
 python compare.py x5-oracle X5 WORK zstd
     zstd: 760 cases, 0 of them refused, 0 where Rust stops, 41 differ
