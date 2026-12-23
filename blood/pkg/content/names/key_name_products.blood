@@ -24,14 +24,18 @@ priv fn provincial_of(buildings: content.names.buildings.Buildings, name: str, b
 }
 priv fn folded(name: str) -> Vec<u8> { content.parser.lower(std.bytes.of_str(name)) }
 
-pub fn count_trigger_names(buildings: content.names.buildings.Buildings, ideologies: content.names.ideologies.Ideologies, resources: content.names.resources.Resources) -> content.script.trigger_keys.CountTriggerNames {
-    let counts = content.script.trigger_keys.CountTriggerNames.default()
+/// The buildings, and which of them stand in a province. Names that differ only in their letters' case are one name.
+priv fn add_buildings(mut counts: content.script.trigger_keys.CountTriggerNames, buildings: content.names.buildings.Buildings) {
     buildings.types.for_each { name, building =>
         let own = provincial_of(buildings, name, building)
         let key = folded(name)
         let _ = counts.buildings.insert(key.clone())
         if counts.provincial.get_cloned(key) is .Some(known) { if known != own { counts.provincial.insert(key, .None) } } else { counts.provincial.insert(key, own) }
     }
+}
+pub fn count_trigger_names(buildings: content.names.buildings.Buildings, ideologies: content.names.ideologies.Ideologies, resources: content.names.resources.Resources) -> content.script.trigger_keys.CountTriggerNames {
+    let counts = content.script.trigger_keys.CountTriggerNames.default()
+    add_buildings(mut counts, buildings)
     let (groups, gap) = ideologies.groups()
     for group in groups {
         let _ = counts.ideologies.insert(folded(group.token))
@@ -68,10 +72,8 @@ pub fn KeyNameProducts.read(layers: content.layers.Layers, defines: Result<conte
     let buildings = buildings_of(layers, names)?
     let (effects, equipment) = read_effect_names(layers, names)?
     if buildings is .Some(buildings) {
-        buildings.types.for_each { name, building =>
-            let _ = names.counts.buildings.insert(folded(name))
-            names.province_buildings.insert(folded(name), provincial_of(buildings, name, building))
-        }
+        add_buildings(mut names.counts, buildings)
+        buildings.types.for_each { name, building => names.province_buildings.insert(folded(name), provincial_of(buildings, name, building)) }
     }
     names.effects = effects
     KeyNameProducts { names, buildings, equipment }

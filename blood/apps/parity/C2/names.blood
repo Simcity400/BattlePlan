@@ -227,6 +227,7 @@ fn told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: str) need
     let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(own.clone()))?
     let names: view content.script.key_names.KeyNames = products.names
     names_text(mut out, names)
+    out.push_str("trigger counts | true\n")
     if names.sub_units is .Some(units) { for line in show_units(units).split("\n") { if !line.is_empty() { out.push_str("unit | ${short(line)}\n") } } }
     small_names(mut out, layers, own, names)?
     if products.buildings is .Some(buildings) { show_buildings(mut out, "building", buildings, own) }
