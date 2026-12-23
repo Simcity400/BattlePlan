@@ -511,6 +511,7 @@ dependencies = [
  "game-model",
  "job-priority",
  "libc",
+ "log",
  "native-land",
  "native-naval",
  "platform",
