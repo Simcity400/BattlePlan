@@ -1,13 +1,14 @@
-/// Writes `record.rows.Value` for a struct from its fields, in declaration order.
+/// Writes `record.rows.Value` for a struct from its fields, in declaration order, or for an enum from its number.
 namespace record.rows
 
-@budget(max_steps: 4000000)
+@budget(max_steps: 20000000)
 pub fn derive_value(s: std.meta.Schema) -> std.meta.DerivePlan {
     try { plan_value(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
 }
 
 priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     std.meta.check_target_non_linear(s)?
+    if s.variants().len() != 0 { return plan_coded(s)? }
     let fields = s.fields()
     if fields.len() == 0 || fields.len() > 64 { fail std.meta.Refused { field: "", reason: "a nested value has 1 to 64 fields" } }
     let b = std.meta.builder(s)
@@ -15,9 +16,16 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let put_mask = std.meta.declared_use(s, "record.rows.put_mask")?
     let take_mask = std.meta.declared_use(s, "record.rows.take_mask")?
     let refuse_zero = std.meta.declared_use(s, "record.rows.refuse_zero")?
+    let refuse_left_out = std.meta.declared_use(s, "record.rows.refuse_left_out")?
+    let stepped = std.meta.declared_use(s, "record.rows.Stepped")?
+    let step_type = std.meta.declared_use(s, "record.rows.Step")?
+    let rounding_type = std.meta.declared_use(s, "record.rows.Rounding")?
+    let never_lacking = std.meta.declared_use(s, "record.rows.never_lacking")?
     let zeros: Vec<std.meta.FieldInit> = []
     let taken: Vec<std.meta.FieldInit> = []
     let is_zero = quote { true }
+    let has_zero = quote { true }
+    let has_steps = quote { false }
     let mask = quote { 0u64 }
     let puts: Vec<std.meta.Expr> = []
     let count = fields.len()
@@ -25,21 +33,48 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         let f = fields[i]
         let ty = f.ty
         let name = f.name.clone()
+        let raw = std.meta.attr_int(f.attrs, "step", 0)?
+        let rounding = std.meta.attr_variant(f.attrs, "rounding")?
+        if (raw != 0) != rounding.is_some() || (raw != 0 && raw < 2) { fail std.meta.Refused { field: name.clone(), reason: "write `step`, 2 or more stored units, together with `rounding`" } }
         let x = std.meta.param(mut b, 0)
         let bit = 1u64 << i
         zeros.push(std.meta.FieldInit { name: name.clone(), value: quote { $value.zero::<$(ty)>() } })
-        is_zero = quote { $is_zero && $value.is_zero($x.$name) }
-        mask = quote { $mask | (if $value.is_zero($x.$name) { 0u64 } else { $bit }) }
+        has_zero = quote { $has_zero && $value.has_zero::<$(ty)>() }
+        has_steps = if raw != 0 { quote { true } } else { quote { $has_steps || $value.has_steps::<$(ty)>() } }
+        // What stands in the bytes: the field, or its number of steps.
+        let kept = if rounding is .Some(way) {
+            let step = step_expr(mut b, step_type, rounding_type, raw, way)
+            quote { $stepped.units($x.$name, $step) }
+        } else { quote { $x.$name } }
+        is_zero = quote { $is_zero && $value.is_zero($kept) }
+        mask = quote { $mask | (if $value.is_zero($kept) { 0u64 } else { $bit }) }
         let out = std.meta.param(mut b, 1)
-        puts.push(quote { if !$value.is_zero($x.$name) { $value.put($x.$name, mut $out)? } })
+        puts.push(quote { if !$value.is_zero($kept) { $value.put($kept, mut $out)? } })
         let bytes = std.meta.param(mut b, 0)
         let at = std.meta.param(mut b, 1)
         let held = std.meta.local(mut b, "held")
-        let read = quote {
-            if $held & $bit == 0 { $value.zero::<$(ty)>() } else {
-                let item: $(ty) = $value.take($bytes, mut $at)?;
-                $refuse_zero($value.is_zero(item))?;
-                item
+        let read = if rounding is .Some(way) {
+            let step = step_expr(mut b, step_type, rounding_type, raw, way)
+            quote {
+                if $held & $bit == 0 {
+                    $refuse_left_out($value.has_zero::<$(ty)>())?;
+                    $value.zero::<$(ty)>()
+                } else {
+                    let item: $(ty) = $value.take($bytes, mut $at)?;
+                    $refuse_zero($value.is_zero(item))?;
+                    $stepped.value(item, $step)?
+                }
+            }
+        } else {
+            quote {
+                if $held & $bit == 0 {
+                    $refuse_left_out($value.has_zero::<$(ty)>())?;
+                    $value.zero::<$(ty)>()
+                } else {
+                    let item: $(ty) = $value.take($bytes, mut $at)?;
+                    $refuse_zero($value.is_zero(item))?;
+                    item
+                }
             }
         }
         taken.push(std.meta.FieldInit { name, value: read })
@@ -55,9 +90,48 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     // The quotes add to `b`, so they come before `emit` reads it.
     let functions: Vec<std.meta.ImplFn> = [
         std.meta.ImplFn { name: "zero", overflow: .Default, body: quote { $target { ..$zeros } } },
+        std.meta.ImplFn { name: "has_zero", overflow: .Default, body: has_zero },
         std.meta.ImplFn { name: "is_zero", overflow: .Default, body: is_zero },
         std.meta.ImplFn { name: "put", overflow: .Default, body: quote { $put_mask(mut $out, $mask); ..$puts; } },
         std.meta.ImplFn { name: "take", overflow: .Default, body: take },
+        std.meta.ImplFn { name: "has_steps", overflow: .Default, body: has_steps },
+        // The compiler can't test an impl whose derive leaves out a method that the trait has a body for.
+        std.meta.ImplFn { name: "least", overflow: .Default, body: quote { 1u64 } },
+        std.meta.ImplFn { name: "is_restored", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "is_lacking", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "lacking", overflow: .Default, body: quote { $never_lacking()? } },
+    ]
+    std.meta.emit(b, functions)
+}
+
+/// The step of a column or field, as derived code writes it.
+priv fn step_expr(mut b: std.meta.Builder, step: std.meta.Def, rounding: std.meta.Def, raw: i64, way: str) -> std.meta.Expr {
+    let size = std.meta.push_expr(mut b, std.meta.ExprNode.LitI64 { value: raw })
+    let named = way.clone()
+    quote { $step { raw: $size, rounding: $rounding.$named {} } }
+}
+
+priv fn plan_coded(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let cell = std.meta.declared_use(s, "record.rows.Cell")?
+    let put_coded = std.meta.declared_use(s, "record.rows.put_coded")?
+    let take_coded = std.meta.declared_use(s, "record.rows.take_coded")?
+    let never_lacking = std.meta.declared_use(s, "record.rows.never_lacking")?
+    let x = std.meta.param(mut b, 0)
+    let out = std.meta.param(mut b, 1)
+    let bytes = std.meta.param(mut b, 0)
+    let at = std.meta.param(mut b, 1)
+    let functions: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "zero", overflow: .Default, body: quote { $cell.blank() } },
+        std.meta.ImplFn { name: "put", overflow: .Default, body: quote { $put_coded($x, mut $out)? } },
+        std.meta.ImplFn { name: "take", overflow: .Default, body: quote { $take_coded($bytes, mut $at)? } },
+        std.meta.ImplFn { name: "has_zero", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "is_zero", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "has_steps", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "least", overflow: .Default, body: quote { 1u64 } },
+        std.meta.ImplFn { name: "is_restored", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "is_lacking", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "lacking", overflow: .Default, body: quote { $never_lacking()? } },
     ]
     std.meta.emit(b, functions)
 }

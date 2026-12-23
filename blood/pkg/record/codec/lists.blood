@@ -1,0 +1,159 @@
+/// The short forms that some nested values use for their lists.
+namespace record.codec
+
+/// Refuses a count of items that can't fit into the `left` bytes. `least` is the fewest bytes an item takes.
+pub fn check_count(count: u64, least: u64, left: u64) fails { record.Invalid } {
+    if count != 0 && (least == 0 || count > left / least) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+}
+
+pub fn take_count(bytes: [u8], mut at: u64, least: u64) -> u64 fails { record.Invalid } {
+    let count = take_varint_u32(bytes, mut at)?.to_u64()
+    check_count(count, least, bytes.len() - at)?
+    count
+}
+
+pub fn push_count(mut out: std.bytes.Bytes, count: u64) fails { record.Invalid } { push_varint_u64(mut out, count_u32(count)?.to_u64()) }
+
+/// Bytes behind their count.
+pub fn push_counted(mut out: std.bytes.Bytes, bytes: [u8]) fails { record.Invalid } {
+    push_count(mut out, bytes.len())?
+    out.push_bytes(bytes)
+}
+
+pub fn take_counted(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { record.Invalid } {
+    let count = take_count(bytes, mut at, 1)?
+    take(bytes, mut at, count)?
+}
+
+/// Object handles. When all have the same high half, it stands once and the low halves as differences.
+pub fn push_handles(mut out: std.bytes.Bytes, handles: [u64]) fails { record.Invalid } {
+    if handles.len() == 0 {
+        out.push_byte(0)
+        return
+    }
+    let count = count_u32(handles.len())?.to_u64()
+    let high = handles[0] >> 32
+    let alike = same_high(handles)
+    push_varint_u64(mut out, (count << 1) | (if alike { 1 } else { 0 }))
+    if !alike {
+        for handle in handles { push_handle(mut out, handle) }
+        return
+    }
+    push_varint_u64(mut out, high)
+    let before = (handles[0] & 0xffff_ffff).to_i64()
+    push_varint_u64(mut out, before.to_u64())
+    for handle in handles[1..] {
+        let low = (handle & 0xffff_ffff).to_i64()
+        push_zigzag(mut out, low - before)
+        before = low
+    }
+}
+
+priv fn same_high(handles: [u64]) -> bool {
+    for handle in handles {
+        if handle >> 32 != handles[0] >> 32 { return false }
+    }
+    true
+}
+
+pub fn take_handles(bytes: [u8], mut at: u64) -> Vec<u64> fails { record.Invalid } {
+    let header = take_varint_u64(bytes, mut at)?
+    if header == 0 { return [] }
+    let alike = header & 1 != 0
+    let count = header >> 1
+    if count == 0 { fail record.Invalid { why: "noncanonical empty handle list" } }
+    let _ = count_u32(count)?
+    if count > (bytes.len() - at) / (if alike { 1 } else { 2 }) { fail record.Invalid { why: "collection length exceeds remaining payload" } }
+    let handles: Vec<u64> = Vec.with_capacity(count)
+    if !alike {
+        for _ in 0..count { handles.push(take_handle(bytes, mut at)?) }
+        if same_high(handles) { fail record.Invalid { why: "noncanonical handle list encoding" } }
+        return handles
+    }
+    let high = take_varint_u32(bytes, mut at)?.to_u64() << 32
+    let low = take_varint_u32(bytes, mut at)?
+    handles.push(high | low.to_u64())
+    for _ in 1..count {
+        low = moved(low, take_zigzag(bytes, mut at)?, "handle list delta out of u32 range")?
+        handles.push(high | low.to_u64())
+    }
+    handles
+}
+
+/// `from` moved by a difference that was read, or a refusal when no u32 comes out.
+pub fn moved(from: u32, by: i64, refusal: str) -> u32 fails { record.Invalid } {
+    let to = from.to_i64().checked_add(by) catch { std.Overflow {} => -1 }
+    if to < 0 || to > std.u32.MAX.to_i64() { fail record.Invalid { why: refusal.clone() } }
+    to.to_u32()
+}
+
+/// Numbers that mostly rise by little: the first one, then differences.
+pub fn push_rising(mut out: std.bytes.Bytes, values: [u32]) fails { record.Invalid } {
+    push_count(mut out, values.len())?
+    if values.len() == 0 { return }
+    push_varint_u64(mut out, values[0].to_u64())
+    for i in 1..values.len() { push_zigzag(mut out, values[i].to_i64() - values[i - 1].to_i64()) }
+}
+
+pub fn take_rising(bytes: [u8], mut at: u64) -> Vec<u32> fails { record.Invalid } {
+    let count = take_count(bytes, mut at, 1)?
+    if count == 0 { return [] }
+    let values: Vec<u32> = Vec.with_capacity(count)
+    let last = take_varint_u32(bytes, mut at)?
+    values.push(last)
+    for _ in 1..count {
+        last = moved(last, take_zigzag(bytes, mut at)?, "u32 delta out of range")?
+        values.push(last)
+    }
+    values
+}
+
+/// The longest list that keeps only its numbers other than zero. A reader makes room for the whole list, so a damaged
+/// length must not ask for more.
+const SPARSE_LENGTH: u64 = 1_048_576
+
+/// Numbers that are mostly zero: how many, how many of them are not zero, then each of those behind its distance.
+pub fn push_sparse(mut out: std.bytes.Bytes, values: [i64]) fails { record.Invalid } {
+    push_count(mut out, values.len())?
+    if values.len() == 0 { return }
+    if values.len() > SPARSE_LENGTH {
+        push_varint_u64(mut out, values.len() + 1)
+        for value in values { push_zigzag(mut out, value) }
+        return
+    }
+    let held: u64 = 0
+    for value in values { if value != 0 { held += 1 } }
+    push_varint_u64(mut out, held)
+    let next: u64 = 0
+    for i in 0..values.len() {
+        if values[i] == 0 { continue }
+        push_varint_u64(mut out, i - next)
+        push_zigzag(mut out, values[i])
+        next = i + 1
+    }
+}
+
+pub fn take_sparse(bytes: [u8], mut at: u64) -> Vec<i64> fails { record.Invalid } {
+    let count = take_varint_u32(bytes, mut at)?.to_u64()
+    if count == 0 { return [] }
+    let held = take_varint_u64(bytes, mut at)?
+    let left = bytes.len() - at
+    if held == count + 1 {
+        if count <= SPARSE_LENGTH || count > left { fail record.Invalid { why: "sparse i64 vector length out of range" } }
+        let whole: Vec<i64> = Vec.with_capacity(count)
+        for _ in 0..count { whole.push(take_zigzag(bytes, mut at)?) }
+        return whole
+    }
+    if held > count || count > SPARSE_LENGTH || held > left / 2 { fail record.Invalid { why: "sparse i64 vector length out of range" } }
+    let values: Vec<i64> = [0i64 for _ in 0..count]
+    let next: u64 = 0
+    for _ in 0..held {
+        next += take_varint_u32(bytes, mut at)?.to_u64()
+        if next >= count { fail record.Invalid { why: "sparse i64 vector index out of range" } }
+        let value = take_zigzag(bytes, mut at)?
+        if value == 0 { fail record.Invalid { why: "noncanonical zero sparse i64 vector entry" } }
+        values[next] = value
+        next += 1
+    }
+    values
+}

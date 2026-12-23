@@ -1,0 +1,289 @@
+/// The rows of a table, written whole and as changes. Keys rise from row to row.
+namespace record.rows
+
+/// The next key of a list that stores each key as its distance from the one before.
+priv fn take_key<T: Row>(before: uint.U128, bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+    let distance = record.codec.take_varint(bytes, mut at)?
+    let key = before.checked_add(distance) catch { std.Overflow {} => fail record.Invalid { why: "row key addition overflow" } }
+    check_key<T>(key)?
+    key
+}
+
+priv fn put_key(mut out: std.bytes.Bytes, key: uint.U128, before: uint.U128) fails { record.Invalid } {
+    if key.lt(before) { fail record.Invalid { why: "row keys decreased" } }
+    record.codec.push_varint(mut out, key.wrapping_sub(before))
+}
+
+priv fn kinds_of<T: Row>() -> Vec<Kind> { [column.kind for column in Row.columns<T>()] }
+
+/// Refuses rows that no table can hold: a key that does not fit or does not rise, or a rule that a row breaks.
+pub fn check_rows<T: Row>(rows: [T]) fails { record.Invalid } {
+    let all = all_columns<T>()
+    let before = uint.U128.ZERO
+    for i in 0..rows.len() {
+        let key = Row.key(rows[i])
+        check_key<T>(key)?
+        Row.check_read(rows[i], all)?
+        if i != 0 && !before.lt(key) { fail record.Invalid { why: "table rows must have matching types and unique ascending keys" } }
+        before = key
+    }
+}
+
+/// `rows` whole, in key order: each key as its distance from the one before, then its columns.
+pub fn put_rows<T: Row>(rows: [T], mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let kinds = kinds_of<T>()
+    let all = full_mask(kinds.len())
+    let cells = Cells.new()
+    let before = uint.U128.ZERO
+    for row in rows {
+        Row.check_read(row, all)?
+        let key = Row.key(row)
+        check_key<T>(key)?
+        put_key(mut out, key, before)?
+        cells.clear()
+        Row.put_cells(row, all, mut cells)?
+        for i in 0..kinds.len() { put_whole(kinds[i], cells, i, mut out)? }
+        before = key
+    }
+}
+
+pub fn take_rows<T: Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {} fails { record.Invalid } {
+    let kinds = kinds_of<T>()
+    let all = full_mask(kinds.len())
+    let cells = Cells.new()
+    let rows: Vec<T> = []
+    let before = uint.U128.ZERO
+    for _ in 0..count {
+        let key = take_key<T>(before, bytes, mut at)?
+        cells.clear()
+        for kind in kinds { take_whole(kind, bytes, mut at, mut cells)? }
+        let row: T = Row.blank(key)
+        Row.take_cells(mut row, all, cells)?
+        Row.settle(mut row)
+        rows.push(move row)
+        before = key
+    }
+    rows
+}
+
+/// The row of a key from its cells. Columns that `mask` leaves out stay blank.
+pub fn row_from_cells<T: Row>(key: uint.U128, mask: u64, cells: Cells) -> T from {} fails { record.Invalid } {
+    check_key<T>(key)?
+    let row: T = Row.blank(key)
+    Row.take_cells(mut row, mask, cells)?
+    Row.settle(mut row)
+    Row.check_read(row, mask)?
+    row
+}
+
+/// The columns that a row can't tell, a bit for each.
+pub fn unrecorded<T: Row>(row: T) -> u64 fails { record.Invalid } {
+    let cells = Cells.new()
+    Row.put_cells(row, std.u64.MAX, mut cells)?
+    let mask: u64 = 0
+    for i in 0..cells.len() { if cells.states[i] == .Unrecorded { mask |= 1u64 << i } }
+    mask
+}
+
+/// Brings every number to the step it is stored in, as if the rows had been written and read again. The recorder does it
+/// before it compares two hours, so that a change too small to be stored is none.
+pub fn round_rows<T: Row>(mut rows: [T]) fails { record.Invalid } {
+    if !Row.has_steps<T>() { return }
+    let stepped: u64 = 0
+    let columns = Row.columns<T>()
+    for i in 0..columns.len() { if columns[i].step.is_some() || columns[i].kind == .Opaque { stepped |= 1u64 << i } }
+    let cells = Cells.new()
+    for i in 0..rows.len() {
+        cells.clear()
+        Row.put_cells(rows[i], stepped, mut cells)?
+        Row.take_cells(mut rows[i], stepped, cells)?
+    }
+}
+
+/// What turned `old` into `rows`: the changed columns of each changed row, then the keys that went.
+/// Both lists are in key order. False when nothing changed.
+pub fn put_changes_from<T: Row>(rows: [T], old: [T], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    let _ = record.codec.count_u32(rows.len())?
+    let _ = record.codec.count_u32(old.len())?
+    let writer = ChangeWriter.new<T>(mut out)
+    let gone: Vec<uint.U128> = []
+    let was: u64 = 0
+    for row in rows {
+        let key = Row.key(row)
+        while was < old.len() && Row.key(old[was]).lt(key) {
+            gone.push(Row.key(old[was]))
+            was += 1
+        }
+        if was < old.len() && Row.key(old[was]) == key {
+            writer.put(row, old[was..was + 1], mut out)?
+            was += 1
+        } else { writer.put(row, old[was..was], mut out)? }
+    }
+    for row in old[was..] { gone.push(Row.key(row)) }
+    writer.finish(gone, mut out)?
+}
+
+/// The rows of `rows` at the places `at`, which are new contents of rows that `old` already has there. No row comes or
+/// goes. False when nothing changed.
+pub fn put_replaced<T: Row>(rows: [T], old: [T], at: [u64], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    let right = rows.len() == at.len()
+    for i in 0..std.num.min(rows.len(), at.len()) {
+        if (i != 0 && at[i - 1] >= at[i]) || at[i] >= old.len() || Row.key(rows[i]) != Row.key(old[at[i]]) { right = false; break }
+    }
+    if !right { fail record.Invalid { why: "replacement rows must name unique ascending baseline positions with unchanged keys" } }
+    let _ = record.codec.count_u32(rows.len())?
+    let writer = ChangeWriter.new<T>(mut out)
+    for i in 0..rows.len() { writer.put(rows[i], old[at[i]..at[i] + 1], mut out)? }
+    writer.finish([], mut out)?
+}
+
+/// Writes changed rows behind a count that is filled in at the end.
+priv struct ChangeWriter {
+    kinds: Vec<Kind>
+    numbers: u64
+    count_at: u64
+    count: u64
+    key: uint.U128
+    cells: Cells
+    old: Cells
+}
+
+priv fn ChangeWriter.new<T: Row>(mut out: std.bytes.Bytes) -> ChangeWriter {
+    let kinds = kinds_of<T>()
+    let numbers: u64 = 0
+    for i in 0..kinds.len() { if kinds[i].is_number() { numbers |= 1u64 << i } }
+    let count_at = out.len()
+    out.push_u32_le(0)
+    ChangeWriter { kinds, numbers, count_at, count: 0, key: uint.U128.ZERO, cells: Cells.new(), old: Cells.new() }
+}
+
+/// Appends the columns of a row that differ from the row before, which `before` holds alone. Empty: the row is new.
+priv fn ChangeWriter.put<T: Row>(mut writer: ChangeWriter, row: T, before: [T], mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let all = full_mask(writer.kinds.len())
+    let mask = if before.len() == 0 { all } else { Row.differing(row, before[0]) }
+    if mask == 0 { return }
+    Row.check_read(row, all)?
+    let key = Row.key(row)
+    check_key<T>(key)?
+    writer.cells.clear()
+    Row.put_cells(row, mask, mut writer.cells)?
+    writer.old.clear()
+    if before.len() != 0 {
+        Row.check_read(before[0], all)?
+        // Only a number is written as a difference.
+        Row.put_cells(before[0], mask & writer.numbers, mut writer.old)?
+    } else { for _ in writer.kinds { skip_cell(mut writer.old) } }
+    put_key(mut out, key, writer.key)?
+    for byte in 0..(writer.kinds.len() + 7) / 8 { out.push_byte((mask >> (byte * 8)).to_u8()) }
+    for i in 0..writer.kinds.len() {
+        if mask >> i & 1 != 0 { put_change(writer.kinds[i], writer.cells, writer.old, i, mut out)? }
+    }
+    writer.key = key
+    writer.count += 1
+}
+
+/// Ends the changes with the keys that went. False when there was nothing to write.
+priv fn ChangeWriter.finish(writer: ChangeWriter, gone: [uint.U128], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    out.put_u32_le(writer.count_at, record.codec.count_u32(writer.count)?)
+    out.push_u32_le(record.codec.count_u32(gone.len())?)
+    let before = uint.U128.ZERO
+    for key in gone {
+        record.codec.push_varint(mut out, key.wrapping_sub(before))
+        before = key
+    }
+    writer.count != 0 || gone.len() != 0
+}
+
+/// One changed row as it lies in the bytes: which columns, and where they begin.
+priv struct Change { key: uint.U128, mask: u64, at: u64 }
+
+/// Changes that were found whole. Their columns are read when they meet their rows.
+priv struct Changes { changed: Vec<Change>, gone: Vec<uint.U128> }
+
+priv fn take_changes<T: Row>(kinds: [Kind], bytes: [u8], mut at: u64) -> Changes fails { record.Invalid } {
+    let found = Changes { changed: [], gone: [] }
+    let all = full_mask(kinds.len())
+    let key = uint.U128.ZERO
+    for _ in 0..record.codec.take_u32_le(bytes, mut at)? {
+        key = take_key<T>(key, bytes, mut at)?
+        let mask: u64 = 0
+        for byte in 0..(kinds.len() + 7) / 8 { mask |= record.codec.take_byte(bytes, mut at)?.to_u64() << (byte * 8) }
+        if mask == 0 || mask & ~all != 0 { fail record.Invalid { why: "delta field mask is empty or has unknown bits" } }
+        found.changed.push(Change { key, mask, at })
+        for i in 0..kinds.len() { if mask >> i & 1 != 0 { skip_change(kinds[i], bytes, mut at)? } }
+    }
+    key = uint.U128.ZERO
+    for _ in 0..record.codec.take_u32_le(bytes, mut at)? {
+        key = take_key<T>(key, bytes, mut at)?
+        found.gone.push(key)
+    }
+    found
+}
+
+/// Reads the columns of one change into `row`, which holds what the change was made from.
+priv fn apply_change<T: Row>(mut row: T, change: Change, known: bool, kinds: [Kind], bytes: [u8], mut cells: Cells, mut old: Cells) fails { record.Invalid } {
+    let numbers: u64 = 0
+    for i in 0..kinds.len() { if kinds[i].is_number() { numbers |= 1u64 << i } }
+    old.clear()
+    if known { Row.put_cells(row, change.mask & numbers, mut old)? } else { for _ in kinds { skip_cell(mut old) } }
+    cells.clear()
+    let at = change.at
+    for i in 0..kinds.len() {
+        if change.mask >> i & 1 == 0 { skip_cell(mut cells) } else { take_change(kinds[i], old, i, bytes, mut at, mut cells)? }
+    }
+    Row.take_cells(mut row, change.mask, cells)?
+    Row.settle(mut row)
+}
+
+/// `old` with the changes that `put_changes_from` wrote.
+pub fn take_changes_onto<T: Row>(move old: Vec<T>, bytes: [u8], mut at: u64) -> Vec<T> fails { record.Invalid } {
+    let kinds = kinds_of<T>()
+    let all = full_mask(kinds.len())
+    let changes = take_changes<T>(kinds, bytes, mut at)?
+    let cells = Cells.new()
+    let before = Cells.new()
+    let rows = Vec.with_capacity<T>(old.len() + changes.changed.len())
+    let next: u64 = 0
+    let gone: u64 = 0
+    for row in move old {
+        let key = Row.key(row)
+        if gone < changes.gone.len() && changes.gone[gone].lt(key) { fail record.Invalid { why: "delta deletes an absent key" } }
+        while next < changes.changed.len() && changes.changed[next].key.lt(key) {
+            rows.push(inserted<T>(changes.changed[next], all, kinds, bytes, mut cells, mut before)?)
+            next += 1
+        }
+        if gone < changes.gone.len() && changes.gone[gone] == key {
+            gone += 1
+            continue
+        }
+        if next < changes.changed.len() && changes.changed[next].key == key {
+            apply_change(mut row, changes.changed[next], true, kinds, bytes, mut cells, mut before)?
+            next += 1
+        }
+        rows.push(move row)
+    }
+    if gone < changes.gone.len() { fail record.Invalid { why: "delta deletes an absent key" } }
+    while next < changes.changed.len() {
+        rows.push(inserted<T>(changes.changed[next], all, kinds, bytes, mut cells, mut before)?)
+        next += 1
+    }
+    rows
+}
+
+priv fn inserted<T: Row>(change: Change, all: u64, kinds: [Kind], bytes: [u8], mut cells: Cells, mut old: Cells) -> T from {} fails { record.Invalid } {
+    if change.mask != all { fail record.Invalid { why: "inserted row requires every field" } }
+    let row: T = Row.blank(change.key)
+    apply_change(mut row, change, false, kinds, bytes, mut cells, mut old)?
+    row
+}
+
+/// The place of the row with `key`, or where it would stand.
+pub fn find_row<T: Row>(rows: [T], key: uint.U128) -> Result<u64, u64> {
+    let low: u64 = 0
+    let high = rows.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if Row.key(rows[middle]).lt(key) { low = middle + 1 } else { high = middle }
+    }
+    if low < rows.len() && Row.key(rows[low]) == key { .Ok(low) } else { .Err(low) }
+}

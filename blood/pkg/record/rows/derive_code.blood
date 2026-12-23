@@ -1,0 +1,38 @@
+/// Writes `record.rows.Cell` for an enum that a column keeps as a number.
+namespace record.rows
+
+@budget(max_steps: 4000000)
+pub fn derive_code(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_code(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn plan_code(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let cases = s.variants().len()
+    if cases == 0 { fail std.meta.Refused { field: "", reason: "only an enum without values can be a number: write `impl record.rows.Cell` for anything else" } }
+    let head = std.meta.def_attrs(s, s.target)
+    let named = std.meta.attr_variant(head, "kind")? ?? ""
+    let refusal = std.meta.attr_str(head, "refusal", "")?
+    if named != "U8" && named != "U16" { fail std.meta.Refused { field: "", reason: "write `@record.rows.Cell(kind: .U8, refusal: ..)`, or `.U16`" } }
+    if refusal == "" { fail std.meta.Refused { field: "", reason: "`refusal` says what is wrong with a number that names no case" } }
+    if named == "U8" && cases > 256 { fail std.meta.Refused { field: "", reason: "more than 256 cases need `kind: .U16`" } }
+    let b = std.meta.builder(s)
+    let kind = std.meta.declared_use(s, "record.rows.Kind")?
+    let first_code = std.meta.declared_use(s, "record.rows.first_code")?
+    let put_code = std.meta.declared_use(s, "record.rows.put_code")?
+    let take_code = std.meta.declared_use(s, "record.rows.take_code")?
+    let x = std.meta.param(mut b, 0)
+    let out = std.meta.param(mut b, 1)
+    let cells = std.meta.param(mut b, 0)
+    let column = std.meta.param(mut b, 1)
+    // The quotes add to `b`, so they come before `emit` reads it.
+    let functions: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "kind", overflow: .Default, body: quote { $kind.$named {} } },
+        std.meta.ImplFn { name: "blank", overflow: .Default, body: quote { $first_code() } },
+        std.meta.ImplFn { name: "put", overflow: .Default, body: quote { $put_code($x, mut $out) } },
+        std.meta.ImplFn { name: "take", overflow: .Default, body: quote { $take_code($cells, $column, $cases, $refusal)? } },
+        // The compiler can't test an impl whose derive leaves out a method that the trait has a body for.
+        std.meta.ImplFn { name: "may_lack", overflow: .Default, body: quote { false } },
+    ]
+    std.meta.emit(b, functions)
+}

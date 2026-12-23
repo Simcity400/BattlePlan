@@ -1,229 +1,217 @@
-/// What one column can hold: how it is written whole, and how it is written as a change.
+/// How a field of a row becomes the cell of its column, and back.
 namespace record.rows
-
-@derive(Copy, Eq, std.Name)
-pub enum Kind { U8, I8, U16, I16, U32, I32, U64, I64, Bool, OptionalI32, OptionalU32, OptionalI64, OptionalU64, Bytes, U32List, U64List, Opaque }
 
 /// One column of a table, in stored order.
 @derive(Eq)
-pub struct Column { pub name: str, pub kind: Kind, pub step: Option<Step> }
+pub struct Column {
+    pub name: str
+    pub kind: Kind
+    pub step: Option<Step>
+    /// Whether a row can say that this column is not recorded. In any other column such a cell refuses its table.
+    pub may_lack: bool
+}
 
-/// A number's change is `new - old` in zigzag groups. Lists, text and nested values are written whole.
+/// On an enum that a column keeps as a number: its cases count from 0 in order.
+pub struct CodeAttrs {
+    /// U8 or U16.
+    pub kind: Kind = .Opaque
+    /// What is said about a number that names no case.
+    pub refusal: str = ""
+}
+
+@deriver(record.rows.derive_code, attrs: record.rows.CodeAttrs, uses: [record.rows.Kind, record.rows.first_code, record.rows.put_code, record.rows.take_code])
 pub trait Cell {
     fn kind() -> Kind
     fn blank() -> Self from {}
-    fn put(x: Self, mut out: std.bytes.Bytes) fails { record.Invalid }
-    fn take(bytes: [u8], mut at: u64) -> Self from {} fails { record.Invalid }
-    fn put_change(x: Self, old: Self, mut out: std.bytes.Bytes) fails { record.Invalid }
-    fn take_change(old: Self, bytes: [u8], mut at: u64) -> Self from {} fails { record.Invalid }
-}
-
-/// `new - old` needs 65 bits, so it travels as its sign and its size.
-priv fn push_difference(mut out: std.bytes.Bytes, less: bool, size: u64) {
-    if size >> 63 == 0 {
-        record.codec.push_varint_u64(mut out, if less { size * 2 - 1 } else { size * 2 })
-    } else {
-        let twice = uint.U128.from_u64(size).shl(1)
-        record.codec.push_varint(mut out, if less { twice.wrapping_sub(uint.U128.ONE) } else { twice })
-    }
-}
-
-/// The sign and size `push_difference` wrote, refused when no value of the column could differ so much.
-priv fn take_difference(bytes: [u8], mut at: u64, limit: u64) -> (bool, u64) fails { record.Invalid } {
-    let coded = record.codec.take_varint(bytes, mut at)?
-    let less = coded.is_odd()
-    let size = coded.shr(1).wrapping_add(if less { uint.U128.ONE } else { uint.U128.ZERO })
-    if size.gt(uint.U128.from_u64(limit)) { fail record.Invalid { why: "numeric difference exceeds native field range" } }
-    (less, size.low_u64())
-}
-
-priv fn put_signed(new: i64, old: i64, mut out: std.bytes.Bytes) {
-    if new < old { push_difference(mut out, true, old.wrapping_sub(new).to_u64()) } else { push_difference(mut out, false, new.wrapping_sub(old).to_u64()) }
-}
-
-priv fn put_unsigned(new: u64, old: u64, mut out: std.bytes.Bytes) {
-    if new < old { push_difference(mut out, true, old - new) } else { push_difference(mut out, false, new - old) }
-}
-
-priv fn take_signed(old: i64, low: i64, high: i64, bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } {
-    let (less, size) = take_difference(bytes, mut at, high.wrapping_sub(low).to_u64())?
-    let room = if less { old.wrapping_sub(low).to_u64() } else { high.wrapping_sub(old).to_u64() }
-    if size > room { fail record.Invalid { why: "numeric delta exceeds native field range" } }
-    if less { old.wrapping_sub(size.to_i64()) } else { old.wrapping_add(size.to_i64()) }
-}
-
-priv fn take_unsigned(old: u64, high: u64, bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
-    let (less, size) = take_difference(bytes, mut at, high)?
-    if size > (if less { old } else { high - old }) { fail record.Invalid { why: "numeric delta exceeds native field range" } }
-    if less { old - size } else { old + size }
+    /// Appends the cell of the next column.
+    fn put(x: Self, mut cells: Cells) fails { record.Invalid }
+    fn take(cells: Cells, column: u64) -> Self from {} fails { record.Invalid }
+    fn may_lack() -> bool { false }
 }
 
 impl Cell for u8 {
     fn kind() -> Kind { .U8 }
     fn blank() -> u8 { 0 }
-    fn put(x: u8, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> u8 fails { record.Invalid } { Value.take(bytes, mut at)? }
-    fn put_change(x: u8, old: u8, mut out: std.bytes.Bytes) fails { record.Invalid } { put_unsigned(x.to_u64(), old.to_u64(), mut out) }
-    fn take_change(old: u8, bytes: [u8], mut at: u64) -> u8 fails { record.Invalid } { take_unsigned(old.to_u64(), 0xff, bytes, mut at)?.to_u8() }
+    fn put(x: u8, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> u8 fails { record.Invalid } { cells.number(column)?.to_u8() }
 }
 
 impl Cell for i8 {
     fn kind() -> Kind { .I8 }
     fn blank() -> i8 { 0 }
-    fn put(x: i8, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> i8 fails { record.Invalid } { Value.take(bytes, mut at)? }
-    fn put_change(x: i8, old: i8, mut out: std.bytes.Bytes) fails { record.Invalid } { put_signed(x.to_i64(), old.to_i64(), mut out) }
-    fn take_change(old: i8, bytes: [u8], mut at: u64) -> i8 fails { record.Invalid } { take_signed(old.to_i64(), -0x80, 0x7f, bytes, mut at)?.to_i8() }
+    fn put(x: i8, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> i8 fails { record.Invalid } { cells.number(column)?.to_i8() }
 }
 
 impl Cell for u16 {
     fn kind() -> Kind { .U16 }
     fn blank() -> u16 { 0 }
-    fn put(x: u16, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> u16 fails { record.Invalid } { Value.take(bytes, mut at)? }
-    fn put_change(x: u16, old: u16, mut out: std.bytes.Bytes) fails { record.Invalid } { put_unsigned(x.to_u64(), old.to_u64(), mut out) }
-    fn take_change(old: u16, bytes: [u8], mut at: u64) -> u16 fails { record.Invalid } { take_unsigned(old.to_u64(), 0xffff, bytes, mut at)?.to_u16() }
+    fn put(x: u16, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> u16 fails { record.Invalid } { cells.number(column)?.to_u16() }
 }
 
 impl Cell for i16 {
     fn kind() -> Kind { .I16 }
     fn blank() -> i16 { 0 }
-    fn put(x: i16, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> i16 fails { record.Invalid } { Value.take(bytes, mut at)? }
-    fn put_change(x: i16, old: i16, mut out: std.bytes.Bytes) fails { record.Invalid } { put_signed(x.to_i64(), old.to_i64(), mut out) }
-    fn take_change(old: i16, bytes: [u8], mut at: u64) -> i16 fails { record.Invalid } { take_signed(old.to_i64(), -0x8000, 0x7fff, bytes, mut at)?.to_i16() }
+    fn put(x: i16, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> i16 fails { record.Invalid } { cells.number(column)?.to_i16() }
 }
 
 impl Cell for u32 {
     fn kind() -> Kind { .U32 }
     fn blank() -> u32 { 0 }
-    fn put(x: u32, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> u32 fails { record.Invalid } { Value.take(bytes, mut at)? }
-    fn put_change(x: u32, old: u32, mut out: std.bytes.Bytes) fails { record.Invalid } { put_unsigned(x.to_u64(), old.to_u64(), mut out) }
-    fn take_change(old: u32, bytes: [u8], mut at: u64) -> u32 fails { record.Invalid } { take_unsigned(old.to_u64(), 0xffff_ffff, bytes, mut at)?.to_u32() }
-}
-
-impl Cell for u64 {
-    fn kind() -> Kind { .U64 }
-    fn blank() -> u64 { 0 }
-    fn put(x: u64, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } { Value.take(bytes, mut at)? }
-    fn put_change(x: u64, old: u64, mut out: std.bytes.Bytes) fails { record.Invalid } { put_unsigned(x, old, mut out) }
-    fn take_change(old: u64, bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } { take_unsigned(old, std.u64.MAX, bytes, mut at)? }
+    fn put(x: u32, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> u32 fails { record.Invalid } { cells.number(column)?.to_u32() }
 }
 
 impl Cell for i32 {
     fn kind() -> Kind { .I32 }
     fn blank() -> i32 { 0 }
-    fn put(x: i32, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { Value.take(bytes, mut at)? }
-    fn put_change(x: i32, old: i32, mut out: std.bytes.Bytes) fails { record.Invalid } { put_signed(x.to_i64(), old.to_i64(), mut out) }
-    fn take_change(old: i32, bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } {
-        take_signed(old.to_i64(), std.i32.MIN.to_i64(), std.i32.MAX.to_i64(), bytes, mut at)?.to_i32()
-    }
+    fn put(x: i32, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> i32 fails { record.Invalid } { cells.number(column)?.to_i32() }
+}
+
+impl Cell for u64 {
+    fn kind() -> Kind { .U64 }
+    fn blank() -> u64 { 0 }
+    fn put(x: u64, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> u64 fails { record.Invalid } { cells.number(column)?.to_u64() }
 }
 
 impl Cell for i64 {
     fn kind() -> Kind { .I64 }
     fn blank() -> i64 { 0 }
-    fn put(x: i64, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } { Value.take(bytes, mut at)? }
-    fn put_change(x: i64, old: i64, mut out: std.bytes.Bytes) fails { record.Invalid } { put_signed(x, old, mut out) }
-    fn take_change(old: i64, bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } { take_signed(old, std.i64.MIN, std.i64.MAX, bytes, mut at)? }
+    fn put(x: i64, mut cells: Cells) fails { record.Invalid } { cells.push_number(x) }
+    fn take(cells: Cells, column: u64) -> i64 fails { record.Invalid } { cells.number(column)? }
 }
 
 impl Cell for bool {
     fn kind() -> Kind { .Bool }
     fn blank() -> bool { false }
-    fn put(x: bool, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> bool fails { record.Invalid } { Value.take(bytes, mut at)? }
-    fn put_change(x: bool, old: bool, mut out: std.bytes.Bytes) fails { record.Invalid } { put_unsigned(if x { 1 } else { 0 }, if old { 1 } else { 0 }, mut out) }
-    fn take_change(old: bool, bytes: [u8], mut at: u64) -> bool fails { record.Invalid } { take_unsigned(if old { 1 } else { 0 }, 1, bytes, mut at)? == 1 }
+    fn put(x: bool, mut cells: Cells) fails { record.Invalid } { cells.push_number(if x { 1 } else { 0 }) }
+    fn take(cells: Cells, column: u64) -> bool fails { record.Invalid } { cells.number(column)? != 0 }
 }
 
-/// The four numbers that a column may leave out. Any other optional value is `nested`, so an `Option` of
-/// something else does not compile without it.
-pub trait MayBeAbsent { fn optional_kind() -> Kind }
-impl MayBeAbsent for i32 { fn optional_kind() -> Kind { .OptionalI32 } }
-impl MayBeAbsent for u32 { fn optional_kind() -> Kind { .OptionalU32 } }
-impl MayBeAbsent for i64 { fn optional_kind() -> Kind { .OptionalI64 } }
-impl MayBeAbsent for u64 { fn optional_kind() -> Kind { .OptionalU64 } }
-
-/// A tag byte, then the number or its change from the old one or zero.
-impl<T: Cell + Value + MayBeAbsent + std.Copy> Cell for Option<T> {
-    fn kind() -> Kind { MayBeAbsent.optional_kind<T>() }
-    fn blank() -> Option<T> { .None }
-    fn put(x: Option<T>, mut out: std.bytes.Bytes) fails { record.Invalid } { Value.put(x, mut out)? }
-    fn take(bytes: [u8], mut at: u64) -> Option<T> fails { record.Invalid } {
-        match record.codec.take_byte(bytes, mut at)? {
-            0 => .None
-            1 => .Some(Value.take(bytes, mut at)?)
-            _ => fail record.Invalid { why: "invalid optional integer tag" }
-        }
-    }
-    fn put_change(x: Option<T>, old: Option<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
-        let .Some(value) = x else {
-            out.push_byte(0)
-            return
-        }
-        out.push_byte(1)
-        Cell.put_change(value, old ?? Cell.blank(), mut out)?
-    }
-    fn take_change(old: Option<T>, bytes: [u8], mut at: u64) -> Option<T> fails { record.Invalid } {
-        match record.codec.take_byte(bytes, mut at)? {
-            0 => .None
-            1 => .Some(Cell.take_change(old ?? Cell.blank(), bytes, mut at)?)
-            _ => fail record.Invalid { why: "invalid optional integer tag" }
-        }
-    }
+impl Cell for Option<i32> {
+    fn kind() -> Kind { .OptionalI32 }
+    fn blank() -> Option<i32> { .None }
+    fn put(x: Option<i32>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
+    fn take(cells: Cells, column: u64) -> Option<i32> fails { record.Invalid } { if cells.optional(column)? is .Some(value) { .Some(value.to_i32()) } else { .None } }
 }
 
-/// Bytes stand behind their count.
+impl Cell for Option<u32> {
+    fn kind() -> Kind { .OptionalU32 }
+    fn blank() -> Option<u32> { .None }
+    fn put(x: Option<u32>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
+    fn take(cells: Cells, column: u64) -> Option<u32> fails { record.Invalid } { if cells.optional(column)? is .Some(value) { .Some(value.to_u32()) } else { .None } }
+}
+
+impl Cell for Option<i64> {
+    fn kind() -> Kind { .OptionalI64 }
+    fn blank() -> Option<i64> { .None }
+    fn put(x: Option<i64>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(x) }
+    fn take(cells: Cells, column: u64) -> Option<i64> fails { record.Invalid } { cells.optional(column)? }
+}
+
+impl Cell for Option<u64> {
+    fn kind() -> Kind { .OptionalU64 }
+    fn blank() -> Option<u64> { .None }
+    fn put(x: Option<u64>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
+    fn take(cells: Cells, column: u64) -> Option<u64> fails { record.Invalid } { if cells.optional(column)? is .Some(value) { .Some(value.to_u64()) } else { .None } }
+}
+
 impl Cell for Vec<u8> {
     fn kind() -> Kind { .Bytes }
     fn blank() -> Vec<u8> { [] }
-    fn put(x: Vec<u8>, mut out: std.bytes.Bytes) fails { record.Invalid } {
-        out.push_u32_le(record.codec.count_u32(x.len())?)
-        out.push_bytes(x)
+    fn put(x: Vec<u8>, mut cells: Cells) fails { record.Invalid } { cells.push_bytes(x) }
+    fn take(cells: Cells, column: u64) -> Vec<u8> fails { record.Invalid } { cells.value(column)?.to_vec() }
+}
+
+/// A text column refuses bytes that are not text.
+impl Cell for str {
+    fn kind() -> Kind { .Bytes }
+    fn blank() -> str { "" }
+    fn put(x: str, mut cells: Cells) fails { record.Invalid } {
+        cells.heap.push_str(x)
+        cells.push(.Value, 0)
     }
-    fn take(bytes: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } {
-        let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
-        record.codec.take(bytes, mut at, count)?.to_vec()
+    fn take(cells: Cells, column: u64) -> str fails { record.Invalid } {
+        std.text.from_utf8_slice(cells.value(column)?) catch { std.Malformed { .. } => fail record.Invalid { why: "invalid UTF-8 string" } }
     }
-    fn put_change(x: Vec<u8>, _old: Vec<u8>, mut out: std.bytes.Bytes) fails { record.Invalid } { Cell.put(x, mut out)? }
-    fn take_change(_old: Vec<u8>, bytes: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } { Cell.take(bytes, mut at)? }
 }
 
 impl Cell for Vec<u32> {
     fn kind() -> Kind { .U32List }
     fn blank() -> Vec<u32> { [] }
-    fn put(x: Vec<u32>, mut out: std.bytes.Bytes) fails { record.Invalid } {
-        out.push_u32_le(record.codec.count_u32(x.len())?)
-        for item in x { out.push_u32_le(item) }
+    fn put(x: Vec<u32>, mut cells: Cells) fails { record.Invalid } {
+        for item in x { cells.heap.push_u32_le(item) }
+        cells.push(.Value, 0)
     }
-    fn take(bytes: [u8], mut at: u64) -> Vec<u32> fails { record.Invalid } {
-        let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
-        if count > (bytes.len() - at) / 4 { fail record.Invalid { why: "collection length exceeds remaining payload" } }
-        let stored = record.codec.take(bytes, mut at, count * 4)?
-        [std.bytes.load_u32_le(stored, i * 4) for i in 0..count]
+    fn take(cells: Cells, column: u64) -> Vec<u32> fails { record.Invalid } {
+        let stored = cells.value(column)?
+        [std.bytes.load_u32_le(stored, i * 4) for i in 0..stored.len() / 4]
     }
-    fn put_change(x: Vec<u32>, _old: Vec<u32>, mut out: std.bytes.Bytes) fails { record.Invalid } { Cell.put(x, mut out)? }
-    fn take_change(_old: Vec<u32>, bytes: [u8], mut at: u64) -> Vec<u32> fails { record.Invalid } { Cell.take(bytes, mut at)? }
 }
 
 impl Cell for Vec<u64> {
     fn kind() -> Kind { .U64List }
     fn blank() -> Vec<u64> { [] }
-    fn put(x: Vec<u64>, mut out: std.bytes.Bytes) fails { record.Invalid } {
-        out.push_u32_le(record.codec.count_u32(x.len())?)
-        for item in x { out.push_u64_le(item) }
+    fn put(x: Vec<u64>, mut cells: Cells) fails { record.Invalid } {
+        for item in x { cells.heap.push_u64_le(item) }
+        cells.push(.Value, 0)
     }
-    fn take(bytes: [u8], mut at: u64) -> Vec<u64> fails { record.Invalid } {
-        let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
-        if count > (bytes.len() - at) / 8 { fail record.Invalid { why: "collection length exceeds remaining payload" } }
-        let stored = record.codec.take(bytes, mut at, count * 8)?
-        [std.bytes.load_u64_le(stored, i * 8) for i in 0..count]
+    fn take(cells: Cells, column: u64) -> Vec<u64> fails { record.Invalid } {
+        let stored = cells.value(column)?
+        [std.bytes.load_u64_le(stored, i * 8) for i in 0..stored.len() / 8]
     }
-    fn put_change(x: Vec<u64>, _old: Vec<u64>, mut out: std.bytes.Bytes) fails { record.Invalid } { Cell.put(x, mut out)? }
-    fn take_change(_old: Vec<u64>, bytes: [u8], mut at: u64) -> Vec<u64> fails { record.Invalid } { Cell.take(bytes, mut at)? }
+}
+
+/// A column with a step is stored in steps.
+pub trait Stepped {
+    fn units(x: Self, step: Step) -> Self from {}
+    fn value(units: Self, step: Step) -> Self from {} fails { record.Invalid }
+}
+impl Stepped for i64 {
+    fn units(x: i64, step: Step) -> i64 { step.units(x) }
+    fn value(units: i64, step: Step) -> i64 fails { record.Invalid } { step.value(units)? }
+}
+impl Stepped for Option<i64> {
+    fn units(x: Option<i64>, step: Step) -> Option<i64> { if x is .Some(value) { .Some(step.units(value)) } else { .None } }
+    fn value(units: Option<i64>, step: Step) -> Option<i64> fails { record.Invalid } { if units is .Some(value) { .Some(step.value(value)?) } else { .None } }
+}
+impl Stepped for [i64; 2] {
+    fn units(x: [i64; 2], step: Step) -> [i64; 2] { [step.units(x[0]), step.units(x[1])] }
+    fn value(units: [i64; 2], step: Step) -> [i64; 2] fails { record.Invalid } { [step.value(units[0])?, step.value(units[1])?] }
+}
+
+/// A column with `nested` keeps a value of any shape as bytes.
+pub fn put_nested<T: Value>(x: T, mut cells: Cells) fails { record.Invalid } {
+    if Value.is_lacking(x) {
+        // Rust writes a value of a restored kind that is not recorded as no bytes, and any other as a gap.
+        cells.push(if Value.is_restored<T>() { record.file.State.Value } else { record.file.State.Unrecorded }, 0)
+        return
+    }
+    Value.put(x, mut cells.heap)?
+    cells.push(.Value, 0)
+}
+
+pub fn take_nested<T: Value>(cells: Cells, column: u64) -> T from {} fails { record.Invalid } {
+    if cells.states[column] is .Unrecorded | .Absent { return Value.lacking<T>()? }
+    let stored = cells.value(column)?
+    if stored.len() == 0 && Value.is_restored<T>() { return Value.lacking<T>()? }
+    let at: u64 = 0
+    let value: T = Value.take(stored, mut at)?
+    record.codec.finish(stored, at)?
+    value
+}
+
+/// The three that the derive of an enum calls.
+pub fn first_code<T: std.arena.Ordinal>() -> T from {} { std.arena.Ordinal.of(0) }
+
+pub fn put_code<T: std.arena.Ordinal>(x: T, mut cells: Cells) { cells.push_number(std.arena.Ordinal.index(x).to_i64()) }
+
+pub fn take_code<T: std.arena.Ordinal>(cells: Cells, column: u64, cases: u64, refusal: str) -> T from {} fails { record.Invalid } {
+    let number = cells.number(column)?.to_u64()
+    if number >= cases { fail record.Invalid { why: refusal.clone() } }
+    std.arena.Ordinal.of(number)
 }
