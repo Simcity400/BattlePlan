@@ -24,6 +24,7 @@ pub enum WheelUnit {
 pub enum MapWork {
     Trains,
     Layers,
+    Buildings,
 }
 
 impl MapWork {
@@ -31,6 +32,7 @@ impl MapWork {
         match self {
             Self::Trains => &viewer::embed::TRAINS,
             Self::Layers => &viewer::embed::LAYERS,
+            Self::Buildings => &viewer::embed::BUILDINGS,
         }
     }
 

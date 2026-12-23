@@ -111,6 +111,7 @@ impl Viewer {
             mode_line: plain(&super::picker::mode_line(&button)),
             layers_hour: side.and_then(|side| side.on_screen()).and_then(|on| on.drawn),
             layers,
+            orders_drawn: picture.is_some_and(|(_, hour, _)| self.layered_orders(hour).is_some_and(|orders| orders.plan.is_some())),
             province,
             counters: Counters { hour: self.overlay_hour(), land: report.land_counters, naval: report.naval_counters, land_combats: report.land_combats, naval_combats: report.naval_combats, question_marked: report.no_intel_counters, unplaced: report.unanchored, units },
             warnings: self.warnings_with(document, lines).into_iter().map(|line| plain(&line)).collect(),
@@ -144,6 +145,9 @@ impl Viewer {
         }
         if side.mode_on_screen() != Some(&self.map_mode) {
             waiting.push(format!("the layers show the mode {}, not {}", side.mode_on_screen().map_or_else(|| "none".to_owned(), |shown| shown.token()), self.map_mode.token()));
+        }
+        if self.buildings_coming(side) {
+            waiting.push("the models of the buildings are still being read".to_owned());
         }
         if side.has_lagging_buildings() && !side.buildings_view_matches(&self.layer_view()) {
             waiting.push("the buildings layer was made for another view".to_owned());

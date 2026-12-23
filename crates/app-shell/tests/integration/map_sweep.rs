@@ -640,3 +640,74 @@ fn a_map_ended_before_its_first_picture_never_holds_the_window_while_its_layers_
     assert_eq!(closed["ending"], 1, "the map ends behind the window, once its layers let go: {closed:#}\n{}", run.told());
     assert_eq!(ended["ending"], 0, "then it is gone: {ended:#}\n{}", run.told());
 }
+
+#[test]
+fn a_paused_map_follows_the_wheel_and_keeps_what_it_shows_while_its_buildings_are_read_or_put_together() {
+    use serde_json::json;
+
+    const BUILDINGS_BELOW: f64 = 30.0;
+    const WATER: f64 = 9.5;
+    let define = format!("NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = {BUILDINGS_BELOW}\nNDefines.NGraphics.CITY_SPRAWL_SHRINK_DISTANCE = 1\nNDefines.NGraphics.CAMERA_ZOOM_SPEED = 20\n");
+    let variant = common::map::Variant { files: &[("common/defines/zz_buildings.lua", &define)], ..Default::default() };
+    let run = Scripted::run_with("held-buildings", &variant, |folder| {
+        let seen = |name: &str| vec![json!({ "snapshot": folder.join(name).to_string_lossy() })];
+        let frames = |count: u32| vec![json!({ "frames": { "count": count, "dt": 1.0 / 60.0 } })];
+        let wheel = |lines: f64| vec![json!({ "wheel": { "x": 640.0, "y": 360.0, "dy": lines, "unit": "line" } })];
+        let whole = || vec![json!({ "until-snapshot": { "at": "/map/unfinished", "is": [], "seconds": 60.0 } })];
+        let zoom = |lines: f64| [std::iter::repeat_with(|| [wheel(lines), frames(3)].concat()).take(20).flatten().collect(), frames(60)].concat();
+        let hold = || vec![json!({ "hold-map": "buildings" })];
+        let while_held = |work: &str| {
+            [
+                zoom(1.0),
+                vec![json!({ "until-map": { "held": "buildings", "seen": "reached", "seconds": 60.0 } })],
+                seen(&format!("{work}-near.json")),
+                wheel(-1.0),
+                frames(2),
+                seen(&format!("{work}-next.json")),
+                frames(60),
+                seen(&format!("{work}-held.json")),
+                vec![json!({ "release-map": "buildings" })],
+                whole(),
+                frames(10),
+                seen(&format!("{work}-whole.json")),
+            ]
+            .concat()
+        };
+        [
+            vec![json!("settle")],
+            hold(),
+            vec![json!({ "app": { "Go": "Map" } })],
+            whole(),
+            frames(10),
+            seen("opened.json"),
+            while_held("read"),
+            zoom(-1.0),
+            whole(),
+            seen("away.json"),
+            hold(),
+            while_held("built"),
+        ]
+        .concat()
+    });
+    let map = |name: &str| run.snapshot(name)["map"].take();
+    let height = |map: &Value| map["camera"][2].as_f64().unwrap_or_else(|| panic!("the map is drawn from somewhere: {map:#}\n{}", run.told()));
+    let has_buildings = |map: &Value| map["drawn"]["layers"].as_array().is_some_and(|layers| layers.iter().any(|layer| layer == "buildings"));
+    let beside_buildings = |map: &Value| {
+        let layers: Vec<Value> = map["drawn"]["layers"].as_array().into_iter().flatten().filter(|layer| *layer != "buildings").cloned().collect();
+        (layers, map["drawn"]["orders"].clone(), map["drawn"]["landCounters"].clone())
+    };
+    let limit = BUILDINGS_BELOW + WATER;
+    let (opened, away) = (map("opened.json"), map("away.json"));
+    assert!(height(&opened) > limit && height(&away) > limit, "the map opens, and zooms out again, above the height its buildings are drawn from: {opened:#} and {away:#}");
+    assert_eq!(opened["drawn"]["orders"], true, "the opened map has its orders: {opened:#}\n{}", run.told());
+    for work in ["read", "built"] {
+        let [near, next, held, whole] = ["near", "next", "held", "whole"].map(|at| map(&format!("{work}-{at}.json")));
+        assert!(height(&near) < limit, "{work}: the wheel brings the camera down past that height while the buildings are held: {near:#}\n{}", run.told());
+        assert!(height(&next) > height(&near), "{work}: a wheel step moves the camera within two frames: {near:#} and {next:#}\n{}", run.told());
+        assert_ne!(held["unfinished"], json!([]), "{work}: the picture is not called whole without its buildings: {held:#}");
+        assert_eq!(held["drawn"]["orders"], true, "{work}: the orders stay on the map meanwhile: {held:#}\n{}", run.told());
+        assert_eq!(height(&held), height(&whole), "{work}: both pictures are drawn from the same place");
+        assert_eq!(beside_buildings(&held), beside_buildings(&whole), "{work}: nothing but the buildings was missing: {held:#}\n{}", run.told());
+        assert!(has_buildings(&whole), "{work}: the buildings are drawn once they are there: {whole:#}\n{}", run.told());
+    }
+}
