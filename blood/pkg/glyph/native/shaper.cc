@@ -17,16 +17,10 @@
 #define HB_NO_SETLOCALE
 #define HB_NO_STYLE
 
-// The change of a kern between two weights is rounded away from zero when it lies halfway, as harfrust does it, which laid the
-// text of the Rust app. HarfBuzz rounds it up, with a macro in place of C's function. Everywhere else both round up.
+// Below, HarfBuzz is bent in four places to what harfrust does, which laid the text of the Rust app.
 #include "hb.hh"
-#include "hb-face.hh"
-#undef roundf
-#include "hb-font.hh"
-#define roundf(x) _hb_roundf(x)
 
 // Forms that a font swaps in for some weights: harfrust does not look for them where every axis is at its usual place.
-#include "hb-ot-layout.hh"
 static void glyph_find_forms(hb_face_t *face, hb_tag_t table, const int *place, unsigned axes, unsigned *found) {
   bool usual = true;
   for (unsigned i = 0; i < axes; i++) usual = usual && !place[i];
@@ -36,6 +30,13 @@ static void glyph_find_forms(hb_face_t *face, hb_tag_t table, const int *place, 
 #define hb_ot_layout_table_find_feature_variations glyph_find_forms
 #include "hb-ot-shape.hh"
 #undef hb_ot_layout_table_find_feature_variations
+
+// The change of a kern between two weights is rounded away from zero when it lies halfway.
+// HarfBuzz rounds it up, with a macro in place of C's function. Everywhere else both round up.
+#include "hb-face.hh"
+#undef roundf
+#include "hb-font.hh"
+#define roundf(x) _hb_roundf(x)
 
 // harfrust leaves the order of signs in a syllable that is built on a symbol, where HarfBuzz moves its vowels to the front.
 // The list of the syllables to put in order is the only place that asks for the flag of a kind of syllable.
