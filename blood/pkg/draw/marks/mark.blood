@@ -3,7 +3,7 @@ namespace draw.marks
 
 /// One thing drawn: a box, a letter, a line. 64 bytes. What `a`, `f` and `b` hold depends on the kind; `f` is where a
 /// moving mark comes from.
-@repr(C) @derive(Copy)
+@repr(C, nopad) @derive(Copy)
 pub struct Mark {
     pub a: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
     pub f: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
@@ -52,7 +52,7 @@ pub const HATCHED: u8 = 2
 pub const HORIZONTAL_SUBPIXEL: u8 = 2
 
 /// Where a slot's marks are drawn, and how strongly. 80 bytes.
-@repr(C) @derive(Copy)
+@repr(C, nopad) @derive(Copy)
 pub struct Slot {
     pub translate: [f32; 2] = [0.0f32, 0.0f32]
     pub scale: [f32; 2] = [1.0f32, 1.0f32]

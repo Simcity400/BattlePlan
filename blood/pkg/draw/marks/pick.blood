@@ -6,7 +6,7 @@ namespace draw.marks
 pub struct Hit { pub key: Key, pub act: draw.acts.Act, pub rect: Rect, pub local: Point }
 
 /// A mark with an owner. `bounds` holds it wherever a moving mark is on its way.
-pub struct Region { key: Key, act: draw.acts.Act, reach: Reach, laid: Option<Rect>, state: u32, count: u64, bounds: Option<Rect> }
+pub struct Region { key: Key, reach: Reach, laid: Option<Rect>, state: u32, count: u64, bounds: Option<Rect> }
 /// They are listed when first asked for after a build.
 pub struct Regions { priv list: Vec<Region>, pub is_built: bool, pub has_bounds: bool, priv is_swept: bool, priv fraction: u32 }
 pub fn Regions.new() -> Regions { Regions { list: [], is_built: false, has_bounds: false, is_swept: false, fraction: 0 } }
@@ -267,7 +267,7 @@ priv fn Sheet.list_regions(mut sheet: Sheet) {
         let i = s.to_u64()
         if sheet.states[i].owner is .Some(owner) {
             let count = sheet.states[i].pool.len() - sheet.numbers.leaving(sheet.states[i].key)
-            sheet.regions.list.push(Region { key: owner.key, act: owner.act.clone(), reach: owner.reach, laid: sheet.states[i].laid, state: s, count, bounds: .None })
+            sheet.regions.list.push(Region { key: owner.key, reach: owner.reach, laid: sheet.states[i].laid, state: s, count, bounds: .None })
         }
     }
     sheet.regions.is_built = true
@@ -332,11 +332,12 @@ pub fn Sheet.pick(mut sheet: Sheet, p: Point) -> Option<Hit> needs { sys.maths.C
             if sheet.region_holding(r, p) is .Some(t) {
                 let key = sheet.regions.list[r].key
                 let rect = sheet.owned_extent(key) ?? Rect { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
-                return .Some(Hit { key, act: sheet.regions.list[r].act.clone(), rect, local: t.local(p) })
+                let act: draw.acts.Act = if sheet.states[sheet.regions.list[r].state.to_u64()].owner is .Some(owner) { owner.act.clone() } else { .Named }
+                return .Some(Hit { key, act: move act, rect, local: t.local(p) })
             }
         }
     }
-    let (above, next) = (sheet.items.len(), sheet.fading.len())
+    let (above, next) = (sheet.parts.len(), sheet.fading.len())
     loop {
         while next > 0 && sheet.fading[next - 1].above.to_u64() == above {
             next -= 1
@@ -344,11 +345,11 @@ pub fn Sheet.pick(mut sheet: Sheet, p: Point) -> Option<Hit> needs { sys.maths.C
         }
         if above == 0 { return .None }
         above -= 1
-        let count = sheet.items[above].hits.len()
+        let count = sheet.parts[above].hits.len()
         for back in 0..count {
             let h = count - 1 - back
-            let clip = clip_rect_of(sheet, sheet.items[above].hits[h].clip)
-            if sheet.box_holding(sheet.items[above].hits[h], clip, p) is .Some(hit) { return .Some(hit.clone()) }
+            let clip = clip_rect_of(sheet, sheet.parts[above].hits[h].clip)
+            if sheet.box_holding(sheet.parts[above].hits[h], clip, p) is .Some(hit) { return .Some(hit.clone()) }
         }
     }
 }
@@ -403,7 +404,7 @@ priv fn Sheet.box_holding(sheet: Sheet, h: BuiltHit, clip: Option<Rect>, p: Poin
 pub fn Sheet.extent(mut sheet: Sheet, key: Key) -> Option<Rect> needs { sys.maths.C } {
     sheet.list_regions()
     if sheet.owned_extent(key) is .Some(rect) { return .Some(rect) }
-    let (above, next) = (sheet.items.len(), sheet.fading.len())
+    let (above, next) = (sheet.parts.len(), sheet.fading.len())
     loop {
         while next > 0 && sheet.fading[next - 1].above.to_u64() == above {
             next -= 1
@@ -411,11 +412,11 @@ pub fn Sheet.extent(mut sheet: Sheet, key: Key) -> Option<Rect> needs { sys.math
         }
         if above == 0 { return .None }
         above -= 1
-        let count = sheet.items[above].hits.len()
+        let count = sheet.parts[above].hits.len()
         for back in 0..count {
             let h = count - 1 - back
-            if sheet.items[above].hits[h].key != key { continue }
-            if sheet.box_extent(sheet.items[above].hits[h], clip_rect_of(sheet, sheet.items[above].hits[h].clip)) is .Some(rect) { return .Some(rect) }
+            if sheet.parts[above].hits[h].key != key { continue }
+            if sheet.box_extent(sheet.parts[above].hits[h], clip_rect_of(sheet, sheet.parts[above].hits[h].clip)) is .Some(rect) { return .Some(rect) }
         }
     }
 }
@@ -429,7 +430,7 @@ pub fn Sheet.hit_keys(mut sheet: Sheet) -> Vec<Key> {
     sheet.list_regions()
     let out: Vec<Key> = []
     for owned in sheet.regions.list { out.push(owned.key) }
-    for item in sheet.items { for h in item.hits { out.push(h.key) } }
+    for item in sheet.parts { for h in item.hits { out.push(h.key) } }
     for f in sheet.fading { out.push(f.hit.key) }
     out
 }

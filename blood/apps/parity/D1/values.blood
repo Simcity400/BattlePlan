@@ -17,6 +17,11 @@ pub fn key_answers(cases: str, mut out: str) {
                 answer = "${draw.marks.Key.of(text).bits} ${draw.marks.Key { bits: 5 }.child(text).bits}"
                 put_line(mut out, words, 2, answer)
             }
+            "after" => {
+                let zeros: Vec<u8> = Vec.filled(number(words[1]), 0)
+                answer = "${draw.marks.Key.of((zeros, words[2].clone())).bits}"
+                put_line(mut out, words, 3, answer)
+            }
             "pair" => {
                 let text = words[1].clone()
                 let n = number(words[2]).to_u32()

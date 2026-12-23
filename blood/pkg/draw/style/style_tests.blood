@@ -1,0 +1,80 @@
+/// One case for each rule of the look. That every value equals the design is `python tools/design.py check`.
+namespace draw.style
+
+priv fn is_near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-4 }
+
+test "a colour survives its text, and what is no colour is refused" {
+    let orange = Srgb8 { r: 0xff, g: 0x80, b: 0x0a }
+    assert orange.to_hex() == "#ff800a" && Srgb8.from_hex("#ff800a")? == orange
+    for wrong in ["", "#", "#ff800", "#ff800g", "#ff800aa"] { assert (try Srgb8.from_hex(wrong)).is_err() }
+}
+
+test "contrast runs from 1 to 21" {
+    provide { sys.maths.C64 } {
+        let (white, black) = (Srgb8 { r: 255, g: 255, b: 255 }, Srgb8 { r: 0, g: 0, b: 0 })
+        assert is_near(contrast_ratio(white, black).to_f64(), 21.0) && contrast_ratio(black, white) == contrast_ratio(white, black)
+        assert contrast_ratio(white, white) == 1.0
+        // Through Oklab and back every channel is the same.
+        let teal = Srgb8 { r: 12, g: 140, b: 130 }
+        assert teal.oklch().srgb() == teal
+    }
+}
+
+test "a motion begins at 0 and ends at 1, whatever its curve" {
+    provide { sys.maths.C64 } {
+        let curve = CubicBezier { x1: 0.2, y1: 0.0, x2: 0.0, y2: 1.0 }
+        for easing in [Easing.CubicBezier(curve), .Spring(SPRING_OMEGA_SETTLE)] {
+            let motion = Motion { duration_ms: 200, easing }
+            assert motion.progress(0.0) == 0.0 && motion.progress(0.05) > 0.0 && motion.progress(0.2) > 0.98
+        }
+        assert Motion { duration_ms: 0, easing: .CubicBezier(curve) }.progress(0.0) == 1.0
+        // Without a curve it is there at once.
+        assert Motion { duration_ms: 200, easing: .None }.progress(0.0) == 1.0
+    }
+}
+
+test "a spring comes to rest at its goal and does not swing past it" {
+    provide { sys.maths.C64 } {
+        let spring = Spring.settling_in(0.3, SPRING_OMEGA_SETTLE)
+        let follower = Follower { position: 0.0 }
+        for _ in 0..200 {
+            let next = spring.step(follower, 10.0, 0.016)
+            assert next.position >= follower.position && next.position <= 10.0
+            follower = next
+        }
+        assert follower == Follower { position: 10.0, velocity: 0.0 }
+    }
+}
+
+test "a page glides to its goal and lands on it" {
+    provide { sys.maths.C } {
+        let at: f32 = 0.0
+        let frames: u64 = 0
+        while at != 300.0 {
+            let next = glide_step(at, 300.0, 0.016, 0.08, scroll_eps(1.0), false)
+            assert next > at
+            at = next
+            frames += 1
+        }
+        assert frames > 10 && frames < 120
+        assert glide_step(5.0, 300.0, 0.0, 0.08, 0.25, false) == 5.0
+    }
+}
+
+test "a scale is a number above 0" {
+    for wrong in [0.0f32, -1.0, std.f32.NAN, std.f32.INFINITY] { assert (try Scale.from_factor(wrong)).is_err() }
+    let scale = Scale.from_factor(1.25)?
+    assert scale.px(8.0) == 10.0 && scale.logical(10.0) == 8.0
+}
+
+test "both built-in looks pass their own gate" {
+    provide { sys.maths.C64 } {
+        let design = Design.built_in()
+        for theme in design.built {
+            let _ = theme.gate_report(design)?
+        }
+        // One whose text has the colour of its page does not.
+        let inputs = design.built[1].inputs
+        assert (try Theme.overridden(design, inputs, Overrides { colours: [(.TextPrimary, Colour.opaque(inputs.canvas))], series: [] })).is_err()
+    }
+}

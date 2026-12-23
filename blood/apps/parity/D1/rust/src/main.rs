@@ -48,7 +48,7 @@ fn main() {
         fs::write(folder.join(format!("{name}_wgsl.txt")), text).unwrap();
     }
     // What both sides obey, and what the Rust scene answers.
-    let scripts: Vec<Vec<String>> = (1..=400).map(marks::script).collect();
+    let scripts: Vec<Vec<String>> = (1..=400).map(marks::script).chain((501..=560).map(marks::leaving)).chain((601..=640).map(marks::rapid)).chain([marks::crowded()]).collect();
     fs::write(folder.join("marks.in"), scripts.iter().flatten().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
     fs::write(folder.join("marks.txt"), scripts.iter().map(|s| marks::run(s)).collect::<String>()).unwrap();
     fs::write(folder.join("controls.txt"), controls::cases()).unwrap();

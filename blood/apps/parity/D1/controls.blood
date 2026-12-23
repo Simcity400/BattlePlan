@@ -69,6 +69,51 @@ priv fn answer_control(design: draw.style.Design, looks: [Look], drawings: draw.
             let name = w.word()
             for role in draw.style.ColourRole.ALL { if role.name() == name { put_vec_colourrole(mut answer, draw.controls.roles_drawing(tokens, [draw.marks.Rgba.from_colour(tokens.colour.get(role)).bits, 0])) } }
         }
+        "keycap" => {
+            let c = looks[w.n()].styles.chrome
+            let density: draw.controls.Density = if w.word() == "Regular" { .Regular } else { .Menu }
+            put_typerole(mut answer, draw.controls.keycap_font(c, density, if w.at < w.list.len() { w.word() } else { "" }))
+        }
+        "fades" => {
+            let fades = draw.controls.played_fades(looks[w.n()].tokens, w.f())
+            answer = "${bits(fades.enter)} ${bits(fades.exit)}"
+        }
+        "logical" => {
+            let scale = looks[w.n()].tokens.scale
+            let n = w.f()
+            answer = "${bits(scale.logical(n))} ${bits(draw.style.scroll_eps(n))} ${bits(draw.style.scroll_drift_eps())}"
+        }
+        "tip" => {
+            let shown: Option<str> = if words[1] == "-" { .None } else { .Some(words[1].clone()) }
+            put_option_str(mut answer, draw.controls.tip_that_adds(shown, words[2]))
+            put_line(mut out, words, 3, answer)
+            return true
+        }
+        "chords" => {
+            let chords = if words[1].is_empty() { [] } else { words[1].split(",") }
+            put_line(mut out, words, 2, draw.controls.spoken_chords(chords))
+            return true
+        }
+        "owns" => {
+            let typography = draw.style.Typography { own: [false, true, false, true, false] }
+            let families: [glyph.TypeFamily; 5] = [.Interface, .Display, .Tables, .Diagnostics, .Figures]
+            answer = "[${std.text.join(["${typography.owns(family)}" for family in families], ", ")}]"
+        }
+        "look" => {
+            let size = [w.n().to_u32(), w.n().to_u32()]
+            let pixels: Vec<u8> = []
+            if w.at < w.list.len() {
+                let digits = w.word()
+                for i in 0..digits.len() / 2 { pixels.push(hex("${digits[2 * i..2 * i + 2]}").to_u8()) }
+            }
+            answer = "none"
+            if draw.icons.ArtLook.of(size, pixels) is .Some(look) {
+                let c = look.content
+                answer = "[${look.size[0]}, ${look.size[1]}] ${bits(look.luminance)} ${look.opaque} [${c[0]}, ${c[1]}, ${c[2]}, ${c[3]}]"
+            }
+            put_line(mut out, words, 2, answer)
+            return true
+        }
         "held" => {
             put_option_str(mut answer, draw.controls.Availability.held_if(true, "why").reason())
             answer.push(" ")
@@ -204,9 +249,9 @@ priv fn renumbered(mut numbers: Map<u32, u64>, id: glyph.GlyphId) -> u64 {
     numbers.insert(id.number, next)
     next
 }
-priv const WORDS: [str; 23] = [
+priv const WORDS: [str; 30] = [
     "1,234", "12.5K", "-7", "−42%", "+3.75M", "1.2.3", "99 of 100", "", " 5 ", "0", "12:30", "Production Lines", "‹name›", "‹adjective› Army of ‹name›", "a ‹ b", "‹value› per day", "Łódź ‹text›", "7,500 ‹value›", "‹value›‹value›",
-    "The 1st Panzer Division", "3×4", "‹nam", "1234567890123",
+    "The 1st Panzer Division", "3×4", "‹nam", "1234567890123", "\u{a0}12", "12\u{202f}", "\u{2003}7.5K\u{a0}", "+-", "1,2‹value›", "8", "−\u{a0}5",
 ]
 priv fn answer_text(tokens: draw.style.Tokens, words: [str], mut numbers: Map<u32, u64>, mut out: str) needs { draw.text.Measure } {
     match words[0] {
@@ -221,7 +266,7 @@ priv fn answer_text(tokens: draw.style.Tokens, words: [str], mut numbers: Map<u3
         "words" => {
             let text = words[1].clone()
             let ends = ["$end" for end in draw.text.cuts(text)]
-            put_line(mut out, words, 2, "\"${draw.text.in_words(text)}\" [${std.text.join(ends, ", ")}] ${draw.text.holds_unrecorded(text)}")
+            put_line(mut out, words, 2, "${game.text.quoted(draw.text.in_words(text))} [${std.text.join(ends, ", ")}] ${draw.text.holds_unrecorded(text)}")
         }
         "widest" => {
             let style = style_of(tokens, words[1])
@@ -236,7 +281,7 @@ priv fn answer_text(tokens: draw.style.Tokens, words: [str], mut numbers: Map<u3
             for p in line.pills { answer.push(" pill ${p.first} ${p.end} ${bits(p.lead)} ${bits(p.width)} ${bits(p.radius)}") }
             if line.digits is .Some(digits) {
                 answer.push(" digits")
-                for g in digits.get() { let n = renumbered(mut numbers, g); answer.push(" $n") }
+                for g in digits { let n = renumbered(mut numbers, g); answer.push(" $n") }
             }
             put_line(mut out, words, 4, answer)
         }

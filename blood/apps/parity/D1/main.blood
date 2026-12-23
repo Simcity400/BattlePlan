@@ -3,10 +3,6 @@ namespace parity_d1
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() == 1 && args[0] == "steady" {
-        provide { sys.maths.C } { std.sys.Stdio.write_out(steady_answer()) catch { std.sys.IoError { .. } => return 1 } }
-        return 0
-    }
     if args.len() != 3 || args[1] != "--out" {
         std.sys.Stdio.eprintln("usage: parity_d1 REFERENCE --out OUT")
         return 2

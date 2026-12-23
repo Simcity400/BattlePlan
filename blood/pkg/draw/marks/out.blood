@@ -69,6 +69,8 @@ priv fn Reach.bits(reach: Reach) -> [u32; 8] {
 /// Makes marks a place that can be hit under a key of its own.
 @derive(Eq)
 pub struct Owner { pub key: Key, pub reach: Reach = Reach {}, pub act: draw.acts.Act = .Named }
+priv fn is_same_owner(a: Owner, b: Owner) -> bool { a.key == b.key && a.reach.bits() == b.reach.bits() && a.act == b.act }
+priv const NO_OWNER: u32 = 0xffff_ffff
 
 pub const SLOT_LIMIT: u64 = 65535
 pub const CLIP_LIMIT: u64 = 65535
@@ -80,8 +82,12 @@ priv const RAW_SLOT: u8 = 1
 priv const RAW_CLIP: u8 = 2
 priv const RAW_PARENT: u8 = 4
 
-pub enum BuiltKind { Shape, Text, Number(Option<Box<[glyph.GlyphId; 10]>>) }
-pub struct BuiltMark { pub key: Key, pub slot: u16, pub kind: BuiltKind, pub start: u32, pub len: u32, pub owner: Option<Owner>, pub laid: Option<Rect> }
+/// A number names the set in `Out.digits` that it can roll through.
+@derive(Copy, Eq)
+pub enum BuiltKind { Shape, Text, Number(Option<u32>) }
+/// `owner` is a place in `Out.owners`.
+@derive(Copy)
+pub struct BuiltMark { pub key: Key, pub slot: u16, pub kind: BuiltKind, pub start: u32, pub len: u32, pub owner: Option<u32>, pub laid: Option<Rect> }
 pub struct BuiltHit { pub key: Key, pub slot: u16, pub clip: u16, pub rect: Tween<Rect>, pub act: draw.acts.Act }
 pub struct BuiltNode { pub said: draw.acts.Said, pub slot: u16, pub clip: u16, pub parent: Option<Key> }
 /// A part, or a stretch of loose marks between parts, and where its things begin.
@@ -98,15 +104,15 @@ priv enum NodeUse { Absent, Live(u64), Alias(Key), Stale }
 priv struct Pick { slot: SlotId = SlotId {}, clip: ClipId = ClipId {}, parent: Option<NodeId> = .None, raw: u8 = 0 }
 /// The same by key, to be compared from one build to the next.
 @derive(Copy, Eq)
-priv struct Context { slot: Option<Key> = .None, slot_refused: bool = false, clip: Option<ClipBits> = .None, clip_refused: bool = false, parent: Option<Key> = .None, parent_refused: bool = false, owner: Option<(Key, [u32; 8])> = .None }
-/// A part as it was built last.
+priv struct Context { slot: Option<Key> = .None, slot_refused: bool = false, clip: Option<ClipBits> = .None, clip_refused: bool = false, parent: Option<Key> = .None, parent_refused: bool = false }
+/// A part as it was built last. `owner` is a place in the owners of that build, or `NO_OWNER`.
 @derive(Copy)
-priv struct Committed { stamp: Stamp, context: Context, clips: (u64, u64), slots: (u64, u64), uses: (u64, u64), keepable: bool, kept: bool, built: u64, owned: u64 }
+priv struct Committed { stamp: Stamp, context: Context, owner: u32, clips: (u64, u64), slots: (u64, u64), uses: (u64, u64), keepable: bool, kept: bool, built: u64, owned: u64 }
 /// How much there was at a moment, to go back to it.
 @derive(Copy)
 priv struct Checkpoint { marks: u64 = 0, records: u64 = 0, hits: u64 = 0, nodes: u64 = 0, clips: u64 = 0, slots: u64 = 0, undo: u64 = 0, claimed: u64 = 0 }
 @derive(Copy)
-priv struct Open { key: Key = Key {}, stamp: Stamp = Stamp { bits: 0 }, body: u32 = 0, entry: Pick = Pick {}, context: Context = Context {}, at: Checkpoint = Checkpoint {}, declared: u64 = 0, uses: u64 = 0, writes: u64 = 0, item: u64 = 0, owned: u64 = 0, fault: bool = false, raw: bool = false, duplicate: bool = false }
+priv struct Open { key: Key = Key {}, stamp: Stamp = Stamp { bits: 0 }, body: u32 = 0, entry: Pick = Pick {}, context: Context = Context {}, owner: u32 = 0xffff_ffff, at: Checkpoint = Checkpoint {}, declared: u64 = 0, uses: u64 = 0, writes: u64 = 0, item: u64 = 0, owned: u64 = 0, fault: bool = false, raw: bool = false, duplicate: bool = false }
 @derive(Copy)
 priv struct Join { key: Key = Key {}, slot: Option<SlotId> = .None, started: bool = false, at: Checkpoint = Checkpoint {}, pick: Pick = Pick {}, fault: bool = false }
 
@@ -127,12 +133,16 @@ pub struct Out {
     pub hits: Vec<BuiltHit>
     pub nodes: Vec<BuiltNode>
     pub items: Vec<BuiltItem>
+    /// The owners marks name.
+    pub owners: Vec<Owner>
     pub faults: Vec<Fault>
     pub hour: Option<i32>
     /// The items that were built and not kept.
     pub fresh: Vec<u32>
     pub kept: u64
     pub dropped: Vec<Key>
+    /// The digits that numbers roll through, once for each look a number of this sheet ever had.
+    pub digits: Vec<[glyph.GlyphId; 10]>
     priv refused_slots: Vec<(Key, FaultKind)>
     priv refused_clips: Vec<ClipBits>
     priv aliases: Vec<Key>
@@ -152,6 +162,8 @@ pub struct Out {
     priv owned: u64
     priv pick: Pick
     priv owner: Option<Owner>
+    /// Its place in `owners`, once something of this build named it.
+    priv owner_at: u32
     priv is_open: bool
     priv open: Open
     priv is_joining: bool
@@ -168,6 +180,7 @@ pub struct Out {
     priv committed: Map<Key, Committed>
     priv pending: Map<Key, Committed>
     priv committed_clips: Vec<Rect>
+    priv committed_owners: Vec<Owner>
     priv declared: Vec<(Key, Transform)>
     priv committed_declared: Vec<(Key, Transform)>
     priv uses: Vec<Key>
@@ -183,10 +196,10 @@ pub struct Out {
 
 pub fn Out.new() -> Out {
     Out {
-        marks: [], records: [], slots: [], rides: [], paces: [], clips: [], hits: [], nodes: [], items: [], faults: [], hour: .None, fresh: [], kept: 0, dropped: [], refused_slots: [], refused_clips: [], aliases: [],
+        marks: [], records: [], slots: [], rides: [], paces: [], clips: [], hits: [], nodes: [], items: [], owners: [], faults: [], hour: .None, fresh: [], kept: 0, dropped: [], digits: [], refused_slots: [], refused_clips: [], aliases: [],
         slot_at: Map.new(), slot_body: [], slot_epoch: [], clip_at: Map.new(), clip_body: [], clip_epoch: [], mark_at: Set.new(), node_at: Map.new(), node_epoch: [],
-        epoch: 0, build_epoch: 0, owned: 0, pick: Pick {}, owner: .None, is_open: false, open: Open {}, is_joining: false, join: Join {}, loose: false, skipping: false, bodies: 0, undo: [], joints: [], verified: 0, broken: false,
-        build_no: 0, committed: Map.new(), pending: Map.new(), committed_clips: [], declared: [], committed_declared: [], uses: [], committed_uses: [], mark_owner: Map.new(), node_owner: Map.new(), owner_writes: [], claimed: Set.new(), claimed_new: [],
+        epoch: 0, build_epoch: 0, owned: 0, pick: Pick {}, owner: .None, owner_at: NO_OWNER, is_open: false, open: Open {}, is_joining: false, join: Join {}, loose: false, skipping: false, bodies: 0, undo: [], joints: [], verified: 0, broken: false,
+        build_no: 0, committed: Map.new(), pending: Map.new(), committed_clips: [], committed_owners: [], declared: [], committed_declared: [], uses: [], committed_uses: [], mark_owner: Map.new(), node_owner: Map.new(), owner_writes: [], claimed: Set.new(), claimed_new: [],
     }
 }
 
@@ -308,7 +321,23 @@ pub fn Out.set_parent(mut out: Out, parent: Option<NodeId>) {
     out.pick.raw |= RAW_PARENT
 }
 /// Marks from here on can be hit under this owner. Answers who had them before.
-pub fn Out.own(mut out: Out, move owner: Option<Owner>) -> Option<Owner> { std.mem.replace(mut out.owner, move owner) }
+pub fn Out.own(mut out: Out, move owner: Option<Owner>) -> Option<Owner> {
+    out.owner_at = NO_OWNER
+    std.mem.replace(mut out.owner, move owner)
+}
+/// The place of the present owner among those of this build.
+priv fn Out.owner_place(mut out: Out) -> u32 {
+    if out.owner_at == NO_OWNER && out.owner is .Some(owner) {
+        out.owners.push(owner.clone())
+        out.owner_at = (out.owners.len() - 1).to_u32()
+    }
+    out.owner_at
+}
+/// Whether the present owner is the one at `at` of the last build, what pressing it does included.
+priv fn Out.is_owned_as(out: Out, at: u32) -> bool {
+    let .Some(owner) = out.owner else { return at == NO_OWNER }
+    at != NO_OWNER && is_same_owner(owner, out.committed_owners[at.to_u64()])
+}
 /// The hour the sheet shows, which nodes that speak of "the clock" say.
 pub fn Out.clock(mut out: Out, hour: i32) { out.hour = .Some(hour) }
 
@@ -351,7 +380,6 @@ priv fn Out.context(out: Out) -> Context {
     if slot is .None { } else { context.slot = .Some(out.slot_key(p.slot)) }
     if clip is .None { } else { context.clip = .Some(out.clip_key(p.clip)) }
     if p.parent is .Some(n) { context.parent_refused = n.id == NO_NODE || out.node_handle(n) is .Stale }
-    if out.owner is .Some(owner) { context.owner = .Some((owner.key, owner.reach.bits())) }
     context
 }
 
@@ -476,7 +504,7 @@ priv fn Out.is_part_kept(mut out: Out, key: Key, stamp: Stamp) -> bool {
     let item = out.items.len()
     let entry = BuiltItem { part: .Some((key, stamp)), kept: false, marks: out.marks.len().to_u32(), hits: out.hits.len().to_u32(), nodes: out.nodes.len().to_u32() }
     if last is .Some(c) {
-        let fits = c.keepable && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && clips == c.clips.0 && !out.claimed.contains(key)
+        let fits = c.keepable && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && out.is_owned_as(c.owner) && clips == c.clips.0 && !out.claimed.contains(key)
         if fits && out.uses_hold(c) && out.replay_fits(c) && out.prefix_holds(clips) {
             out.items.push(BuiltItem { kept: true, ..entry })
             out.kept += 1
@@ -490,7 +518,8 @@ priv fn Out.is_part_kept(mut out: Out, key: Key, stamp: Stamp) -> bool {
     out.pick.raw = 0
     out.is_open = true
     let at = out.checkpoint()
-    out.open = Open { key, stamp, body: out.bodies, entry: out.pick, context, at, declared: out.declared.len(), uses: out.uses.len(), writes: out.owner_writes.len(), item, owned: 0, fault: duplicate, raw: false, duplicate }
+    let owner = out.owner_place()
+    out.open = Open { key, stamp, body: out.bodies, entry: out.pick, context, owner, at, declared: out.declared.len(), uses: out.uses.len(), writes: out.owner_writes.len(), item, owned: 0, fault: duplicate, raw: false, duplicate }
     if duplicate { out.faults.push(Fault { kind: .DuplicatePart, key, dropped: .Some(key) }) }
     false
 }
@@ -538,7 +567,8 @@ priv fn Out.replay(mut out: Out, key: Key, c: Committed) {
         out.uses.push(used)
     }
     out.owned += c.owned
-    let now = Committed { slots: (slots, out.declared.len()), uses: (uses, out.uses.len()), kept: true, ..c }
+    let owner = out.owner_place()
+    let now = Committed { owner, slots: (slots, out.declared.len()), uses: (uses, out.uses.len()), kept: true, ..c }
     out.pending.insert(key, now)
 }
 priv fn Out.end_part(mut out: Out) {
@@ -560,7 +590,7 @@ priv fn Out.end_part(mut out: Out) {
     }
     if open.duplicate { return }
     let record = Committed {
-        stamp: open.stamp, context: open.context, clips: (open.at.clips, out.clips.len()), slots: (open.declared, out.declared.len()), uses: (open.uses, out.uses.len()),
+        stamp: open.stamp, context: open.context, owner: open.owner, clips: (open.at.clips, out.clips.len()), slots: (open.declared, out.declared.len()), uses: (open.uses, out.uses.len()),
         keepable: !open.fault && !open.raw, kept: false, built: out.build_no, owned: open.owned,
     }
     out.pending.insert(open.key, record)
@@ -635,6 +665,7 @@ priv fn is_join_member(mut out: Out, key: Key) -> bool {
 pub fn Out.forget(mut out: Out) {
     out.committed.clear()
     out.committed_clips.clear()
+    out.committed_owners.clear()
     out.committed_declared.clear()
     out.committed_uses.clear()
     out.mark_owner.clear()
@@ -653,6 +684,7 @@ pub fn Out.clear(mut out: Out) {
     out.hits.clear()
     out.nodes.clear()
     out.items.clear()
+    out.owners.clear()
     out.faults.clear()
     out.hour = .None
     out.fresh.clear()
@@ -673,6 +705,7 @@ pub fn Out.clear(mut out: Out) {
     out.owned = 0
     out.pick = Pick {}
     out.owner = .None
+    out.owner_at = NO_OWNER
     out.is_open = false
     out.is_joining = false
     out.loose = false
@@ -696,6 +729,7 @@ pub fn Out.commit(mut out: Out) {
     std.mem.swap(mut out.committed, mut out.pending)
     out.committed_clips.clear()
     for clip in out.clips { out.committed_clips.push(clip) }
+    std.mem.swap(mut out.committed_owners, mut out.owners)
     std.mem.swap(mut out.committed_declared, mut out.declared)
     std.mem.swap(mut out.committed_uses, mut out.uses)
     let build_no = out.build_no
@@ -719,12 +753,12 @@ priv fn begin_loose(mut out: Out) {
 }
 priv fn begin_shape(mut out: Out, key: Key) { begin_mark(mut out, key, .Shape, .None) }
 /// Starts the mark that the next records belong to; without one they are skipped.
-priv fn begin_mark(mut out: Out, key: Key, move kind: BuiltKind, laid: Option<Rect>) {
+priv fn begin_mark(mut out: Out, key: Key, kind: BuiltKind, laid: Option<Rect>) {
     out.skipping = true
     begin_loose(mut out)
     if !admits(mut out, .None) || !is_join_member(mut out, key) { return }
     let name = key
-    let of = move kind
+    let of = kind
     if out.is_joining {
         if out.join.started { out.skipping = false; return }
         out.join.started = true
@@ -733,7 +767,8 @@ priv fn begin_mark(mut out: Out, key: Key, move kind: BuiltKind, laid: Option<Re
     }
     if !out.claim_mark(name) { tell_fault(mut out, .DuplicateMark, name); return }
     out.skipping = false
-    out.marks.push(BuiltMark { key: name, slot: out.pick.slot.id.to_u16(), kind: move of, start: out.records.len().to_u32(), len: 0, owner: out.owner.clone(), laid })
+    let owner = out.owner_place()
+    out.marks.push(BuiltMark { key: name, slot: out.pick.slot.id.to_u16(), kind: of, start: out.records.len().to_u32(), len: 0, owner: if owner == NO_OWNER { .None } else { .Some(owner) }, laid })
 }
 priv fn push_mark(mut out: Out, record: Mark) {
     if out.skipping { return }

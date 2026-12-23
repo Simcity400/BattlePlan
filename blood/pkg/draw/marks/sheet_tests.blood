@@ -1,0 +1,255 @@
+/// One case for each rule of a sheet.
+namespace draw.marks
+
+priv const RED: Rgba = Rgba { bits: 0xff00_00ff }
+priv const GREEN: Rgba = Rgba { bits: 0xff00_ff00 }
+priv fn key(bits: u64) -> Key { Key { bits } }
+priv fn stamp(bits: u64) -> Stamp { Stamp { bits } }
+priv fn box_at(x: f32, y: f32) -> Rect { Rect.from_size(x, y, 20.0, 20.0) }
+priv fn put_box(mut out: Out, bits: u64, rect: Rect) { out.rect(key(bits), rect, RectStyle.filled(RED)) }
+/// A line of digits, each letter numbered 700 and more, so that digits can roll.
+priv fn number_line(value: u64) -> draw.text.Line {
+    let digits: [glyph.GlyphId; 10] = [glyph.GlyphId { number: 700 }; 10]
+    for i in 0..10 { digits[i] = glyph.GlyphId { number: 700 + i.to_u32() } }
+    let text = "$value"
+    let line = draw.text.Line { is_number: true, digits: .Some(digits), width: text.len().to_f32() * 7.0, ascent: 10.0, descent: 3.0 }
+    for i in 0..text.len() { line.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: 700 + (text.byte(i) - '0').to_u32() }, x: i.to_i32() * 7, y: 0 }) }
+    line
+}
+priv fn letters_of(sheet: Sheet) -> Vec<u32> { [item.0.color2 for item in sheet.draw_list()] }
+priv const QUICK: draw.style.Motion = draw.style.Motion { duration_ms: 200, easing: .None }
+
+test "a part with an equal stamp is not built again, and one with another is" {
+    let sheet = Sheet.new()
+    let built: u64 = 0
+    for version in [1u64, 1, 2] {
+        sheet.out.part(key(1), stamp(version)) { out =>
+            built += 1
+            put_box(mut out, 10, box_at(0.0, 0.0))
+        }
+        sheet.settle(Fades.NONE)
+        assert sheet.draw_list().len() == 1
+    }
+    assert built == 2
+}
+
+test "a part is built again when pressing its owner would do something else" {
+    provide { sys.maths.C } {
+        let sheet = Sheet.new()
+        for country in [1u64, 2, 2, 3] {
+            let _ = sheet.out.own(.Some(Owner { key: key(5), act: .LikePlace(key(country)) }))
+            sheet.out.part(key(1), stamp(1)) { out => put_box(mut out, 10, box_at(0.0, 0.0)) }
+            sheet.settle(Fades.NONE)
+            let hit = sheet.pick(Point { x: 5.0, y: 5.0 })
+            assert hit is .Some(_)
+            if hit is .Some(found) { assert found.key == key(5) && found.act == .LikePlace(key(country)) }
+        }
+    }
+}
+
+test "a mark that is named twice is told and drawn once" {
+    let sheet = Sheet.new()
+    put_box(mut sheet.out, 10, box_at(0.0, 0.0))
+    put_box(mut sheet.out, 10, box_at(50.0, 0.0))
+    sheet.settle(Fades.NONE)
+    assert sheet.draw_list().len() == 1
+    assert faults_text(sheet.faults()) == "1: duplicate mark key Key(10)"
+}
+
+test "what was picked once is found where its slot moved, also when it rides on another" {
+    provide { sys.maths.C } {
+        let sheet = Sheet.new()
+        let _ = sheet.out.slot(key(1), Transform.IDENTITY)
+        let _ = sheet.out.ride(key(2), key(1), Transform.IDENTITY)
+        for slot in [1u64, 2] {
+            let _ = sheet.out.select_slot(key(slot))
+            let _ = sheet.out.own(.Some(Owner { key: key(100 + slot) }))
+            put_box(mut sheet.out, slot, box_at(100.0 * slot.to_f32(), 0.0))
+        }
+        sheet.settle(Fades.NONE)
+        assert (sheet.pick(Point { x: 205.0, y: 5.0 })).is_some()
+        assert sheet.set_transform(key(1), Transform.moving(0.0, 300.0))
+        for slot in [1u64, 2] {
+            assert sheet.pick(Point { x: 100.0 * slot.to_f32() + 5.0, y: 5.0 }) is .None
+            let hit = sheet.pick(Point { x: 100.0 * slot.to_f32() + 5.0, y: 305.0 })
+            if hit is .Some(found) { assert found.key == key(100 + slot) } else { assert false }
+        }
+    }
+}
+
+test "what was picked once follows its clip" {
+    provide { sys.maths.C } {
+        let sheet = Sheet.new()
+        let clip = sheet.out.moving_clip(Rect.of(0.0, 0.0, 20.0, 5.0))
+        sheet.out.set_clip(clip)
+        let _ = sheet.out.own(.Some(Owner { key: key(5) }))
+        put_box(mut sheet.out, 1, box_at(0.0, 0.0))
+        sheet.settle(Fades.NONE)
+        assert sheet.pick(Point { x: 5.0, y: 15.0 }) is .None
+        sheet.set_clip_bounds(clip, Rect.of(0.0, 10.0, 20.0, 20.0))
+        assert sheet.pick(Point { x: 5.0, y: 2.0 }) is .None
+        assert (sheet.pick(Point { x: 5.0, y: 15.0 })).is_some()
+    }
+}
+
+test "a slot that leaves can be hit until it has half faded, below what is drawn above it" {
+    provide { sys.maths.C } {
+        let sheet = Sheet.new()
+        for turn in 0u64..2 {
+            for row in [1u64, 2, 3] {
+                if turn == 1 && row == 2 { continue }
+                let _ = sheet.out.slot(key(row), Transform.IDENTITY)
+                sheet.out.part(key(10 + row), stamp(1)) { out =>
+                    let _ = out.select_slot(key(row))
+                    put_box(mut out, row, box_at(0.0, 0.0))
+                    // The third covers only half of the second.
+                    out.hit(key(20 + row), if row == 3 { Rect.of(0.0, 0.0, 10.0, 20.0) } else { box_at(0.0, 0.0) }, .Named)
+                }
+            }
+            sheet.settle(Fades { enter: 0.0, exit: 1.0 })
+        }
+        for step in [(0.0f32, 22u64), (0.4, 22), (0.2, 21)] {
+            sheet.advance(step.0)
+            let (left, right) = (sheet.pick(Point { x: 5.0, y: 5.0 }), sheet.pick(Point { x: 15.0, y: 5.0 }))
+            if left is .Some(hit) { assert hit.key == key(23) } else { assert false }
+            if right is .Some(hit) { assert hit.key == key(step.1) } else { assert false }
+        }
+        sheet.advance(1.0)
+        assert sheet.draw_list().len() == 2 && sheet.is_settled()
+    }
+}
+
+test "digits roll to a later hour's number and jump to an earlier one's" {
+    provide { sys.maths.C64 } {
+        let sheet = Sheet.new()
+        let _ = sheet.play_numbers(0.0, .Some(QUICK), true)
+        for step in [(1i32, 100u64), (2, 200), (1, 300)] {
+            sheet.out.clock(step.0)
+            sheet.out.text(key(1), Point {}, number_line(step.1), RED)
+            sheet.settle(Fades.NONE)
+            if step.1 == 200 {
+                assert letters_of(sheet) == [702, 700, 700]
+                assert sheet.play_numbers(0.1, .Some(QUICK), true)
+                assert letters_of(sheet) != [702, 700, 700]
+                assert !sheet.play_numbers(0.2, .Some(QUICK), true)
+                assert letters_of(sheet) == [702, 700, 700]
+            } else { assert !sheet.play_numbers(0.0, .Some(QUICK), true) }
+        }
+        assert letters_of(sheet) == [703, 700, 700]
+    }
+}
+
+test "a number that changes again within a quarter of a second does not fade a second time" {
+    provide { sys.maths.C64 } {
+        // How long it rests after the second change, and whether the third fades.
+        for rest in [(0.2f32, false), (0.3, true)] {
+            let sheet = Sheet.new()
+            let _ = sheet.play_numbers(0.0, .Some(QUICK), true)
+            let fades: Vec<bool> = []
+            // From a number to its neighbour digits don't roll.
+            for step in [(5u64, 0.01f32), (6, 0.01), (7, rest.0), (8, 0.0)] {
+                sheet.out.clock(step.0.to_i32())
+                sheet.out.text(key(1), Point {}, number_line(step.0), RED)
+                sheet.settle(Fades.NONE)
+                fades.push(!sheet.is_settled())
+                let _ = sheet.play_numbers(step.1, .Some(QUICK), true)
+            }
+            assert fades == [false, true, false, rest.1]
+        }
+    }
+}
+
+test "a circle of spoken nodes is cut, told, and the clock's hour is that of the sheet" {
+    let sheet = Sheet.new()
+    sheet.out.clock(77)
+    let _ = sheet.out.say(draw.acts.Said { key: key(1), role: .Group, bounds: box_at(0.0, 0.0), hour: .Clock })
+    let _ = sheet.out.say_in(draw.acts.Said { key: key(2), role: .Row, bounds: box_at(0.0, 0.0), name: "‹name› lost" }, key(1))
+    let _ = sheet.out.say_in(draw.acts.Said { key: key(3), role: .Row, bounds: box_at(0.0, 0.0) }, key(4))
+    let _ = sheet.out.say_in(draw.acts.Said { key: key(4), role: .Row, bounds: box_at(0.0, 0.0) }, key(3))
+    sheet.settle(Fades.NONE)
+    let spoken = sheet.spoken()
+    assert [node.parent for node in spoken] == [.None, .Some(0), .Some(3), .None]
+    assert [node.hour for node in spoken] == [.Some(77), .Some(77), .None, .None]
+    assert spoken[1].said.name == "name lost"
+    assert faults_text(sheet.faults()) == "1: a parent cycle, cut at the named node, which keeps everything but its parent Key(4)"
+    sheet.keep_faults([Fault { kind: .SlotLimit, key: key(9), dropped: .None }])
+    assert sheet.faults().len() == 2
+    sheet.set_hour(80)
+    assert (sheet.spoken())[1].hour == .Some(80)
+}
+
+test "changes tell what was written, once" {
+    let sheet = Sheet.new()
+    let changes = Changes {}
+    put_box(mut sheet.out, 1, box_at(0.0, 0.0))
+    put_box(mut sheet.out, 2, box_at(30.0, 0.0))
+    sheet.settle(Fades.NONE)
+    sheet.take_changes(mut changes)
+    assert changes.marks == [Run { first: 0, count: 3 }] && changes.marks_len == .Some(3)
+    sheet.take_changes(mut changes)
+    assert changes.is_empty()
+    put_box(mut sheet.out, 1, box_at(0.0, 0.0))
+    sheet.out.rect(key(2), box_at(30.0, 0.0), RectStyle.filled(GREEN))
+    sheet.settle(Fades.NONE)
+    sheet.take_changes(mut changes)
+    assert changes.marks == [Run { first: 2, count: 1 }] && changes.order.is_empty()
+    sheet.resend()
+    sheet.take_changes(mut changes)
+    assert changes.marks == [Run { first: 0, count: 3 }] && changes.look
+}
+
+// Memory.
+
+/// Forty rows, each with a box, a rolling number, a line, a place to hit, an owner and two spoken nodes.
+priv fn put_rows(mut out: Out, lines: [draw.text.Line], hour: i32, turned: bool) needs { sys.maths.C } {
+    out.clock(hour)
+    for i in 0u64..40 {
+        let row = if turned { 39 - i } else { i }
+        let _ = out.slot(key(row), Transform.moving(0.0, row.to_f32() * 20.0))
+        out.part(key(1000 + row), stamp(hour.to_u64())) { out =>
+            let _ = out.select_slot(key(row))
+            let _ = out.own(.Some(Owner { key: key(2000 + row), act: .LikePlace(key(row)) }))
+            put_box(mut out, 3000 + row, box_at(hour.to_f32(), 0.0))
+            let _ = out.own(.None)
+            out.text(key(4000 + row), Point { x: 4.0, y: 14.0 }, lines[(row + hour.to_u64()) % lines.len()], GREEN)
+            out.line(key(5000 + row), Point { x: 0.0, y: 18.0 }, Point { x: 100.0, y: 18.0 }, 1.0, RED)
+            out.hit(key(6000 + row), box_at(0.0, 0.0), .Named)
+            let said = out.say(draw.acts.Said { key: key(7000 + row), role: .Row, bounds: box_at(0.0, 0.0) })
+            let _ = out.say_below(draw.acts.Said { key: key(8000 + row), role: .Cell, bounds: box_at(0.0, 0.0), hour: .At(hour) }, said)
+        }
+    }
+}
+/// How often each turn took memory.
+priv fn memory_of_turns(numbers: [u64], reorders: bool, fade: bool) -> Vec<u64> needs { sys.maths.C, sys.maths.C64 } {
+    let lines = [number_line(value) for value in numbers]
+    let sheet = Sheet.new()
+    let changes = Changes {}
+    let areas: Vec<Rect> = []
+    let counts: Vec<u64> = Vec.with_capacity(64)
+    let _ = sheet.play_numbers(0.0, .Some(QUICK), fade)
+    for turn in 0..24 {
+        let before = std.perf.heap_allocs()
+        put_rows(mut sheet.out, lines, turn, reorders && turn % 2 == 1)
+        sheet.settle(Fades.NONE)
+        for _ in 0..3 {
+            let _ = sheet.play_numbers(0.04, .Some(QUICK), fade)
+            sheet.take_changes(mut changes)
+            sheet.take_areas(mut areas) { _ => Rect { x0: 0.0, y0: -9.0, x1: 7.0, y1: 1.0 } }
+        }
+        let _ = sheet.pick(Point { x: 5.0, y: 45.0 })
+        let _ = sheet.faults()
+        counts.push(std.perf.heap_allocs() - before)
+    }
+    counts
+}
+test "after its first turns a sheet takes no more memory" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        for reorders in [false, true] {
+            // Numbers that roll, and numbers that fade because they have another length.
+            for numbers in [[100u64, 200, 450, 900], [7, 1200, 31, 45_000]] {
+                let counts = memory_of_turns(numbers, reorders, true)
+                for turn in 12u64..24 { assert counts[turn] == 0 }
+            }
+        }
+    }
+}
