@@ -108,6 +108,43 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules(r"python tools/dev.py run --game --label l -- powershell -File tools/smoke.ps1 -Action Launch -ContinueLastSave"), [])
         self.assertEqual(rules(r"powershell -File tools\smoke.ps1 -Action Smoke"), [])
 
+        self.assertEqual(rules(r"python tools/blood.py ticket game -- powershell -File tools/smoke.ps1 -Action Launch -ContinueLastSave"), [])
+        self.assertEqual(rules(r"python tools/blood.py ticket heavy,game --why pan -- powershell -File tools/smoke.ps1 -Action Launch"), [])
+        self.assertEqual(rules(r"python tools/blood.py ticket heavy --why game -- powershell -File tools/smoke.ps1 -Action Launch"), ["game-lock"])
+
+    def test_the_game_itself_is_started_only_under_the_lock(self):
+        self.assertEqual(rules(r"& 'D:\copy of the game\hoi4.exe' -debug"), ["game-lock"])
+        self.assertEqual(rules("Start-Process D:/game/hoi4.exe"), ["game-lock"])
+        self.assertEqual(rules("steam -applaunch 394360"), ["game-lock"])
+        self.assertEqual(rules("start steam://rungameid/394360"), ["game-lock"])
+        self.assertEqual(rules("python tools/blood.py ticket game -- D:/game/hoi4.exe -debug"), [])
+        self.assertEqual(rules("nice -n 10 python tools/blood.py ticket game -- steam -applaunch 394360"), [])
+        for command in ("$p = Start-Process D:/game/hoi4.exe -PassThru", "$p = (Start-Process D:/game/hoi4.exe -PassThru).Id",
+                        "if (-not (Get-Process hoi4)) { Start-Process D:/game/hoi4.exe }", "Invoke-Item D:/game/hoi4.exe", "cd D:/game && ./hoi4.exe",
+                        "FOO=1 D:/game/hoi4.exe -debug", "env FOO='a b' D:/game/hoi4.exe", "nohup D:/game/hoi4.exe &", "nice -n 10 timeout 60s D:/game/hoi4.exe",
+                        r"/d/Hearts\ of\ Iron\ IV/hoi4.exe -debug", "powershell -Command D:/game/hoi4.exe", "powershell -NoProfile -Command \"& 'D:/my game/hoi4.exe'\"",
+                        "bash -lc 'cd /d/game && ./hoi4.exe'", 'cmd /c start "" "D:/game/hoi4.exe"', "$exe = 'D:/game/hoi4.exe'; Start-Process $exe",
+                        "$env:EXE = 'D:/game/hoi4.exe'; & $env:EXE -debug", 'exe=/d/game/hoi4.exe; nohup "${exe}" &', "python tools/blood.py ticket heavy -- D:/game/hoi4.exe",
+                        "python tools/blood.py ticket timing --why 'a -- b' -- bash -c D:/game/hoi4.exe", "python tools/dev.py run --label l -- D:/game/hoi4.exe"):
+            self.assertEqual(rules(command), ["game-lock"], command)
+
+    def test_the_file_of_the_game_can_be_read(self):
+        for command in ("ls D:/game/hoi4.exe", "grep 394360 tools/check-game-content.py", "nice -n 10 sha256sum D:/game/hoi4.exe", "HOI4_EXE=D:/game/hoi4.exe bash run.sh",
+                        "bash run.sh D:/game/hoi4.exe", "bash -c 'ls -l D:/game/hoi4.exe'", "powershell -File tools/x.ps1 -GameExe D:/game/hoi4.exe",
+                        "$exe = 'D:/game/hoi4.exe'; (Get-Item $exe).VersionInfo", "$p = Get-Process hoi4; if ($p) { 'it runs' }", "$OBJDUMP -d D:/game/hoi4.exe",
+                        "python tools/blood.py run exe.main -- D:/game/hoi4.exe", "python tools/blood.py ticket heavy -- python tools/sites.py D:/game/hoi4.exe",
+                        "$p = Start-Process python -ArgumentList 'tools/blood.py ticket game -- D:/game/hoi4.exe' -PassThru"):
+            self.assertEqual(rules(command), [], command)
+
+    def test_the_blood_compiler_runs_only_through_its_tool(self):
+        for command in ("blood check", "blood.exe test pkg/game", r"& .\toolchain\blood.exe build cli.main -o cli.exe", "nice -n 10 timeout 60 blood lint pkg/sys",
+                        "BLOOD_JOBS=2 blood --all-errors check", "blood --db store run k7.main", "bdev bootstrap --seed blood.exe",
+                        "python tools/blood.py ticket heavy -- blood check"):
+            self.assertEqual(rules(command), ["blood-entry"], command)
+        for command in ("python tools/blood.py check", "python tools/blood.py build cli --dev", "python tools/blood.py ticket heavy -- python tools/cargo.py build --release -p app-shell",
+                        "cd blood && ls pkg", "git add blood", "git diff --stat main -- blood", "grep -rn check blood", "blood --version"):
+            self.assertEqual(rules(command), [], command)
+
     def test_each_segment_of_a_chain_is_checked(self):
         self.assertEqual(rules("git status && git stash; cargo check"), ["git-stash", "cargo-check"])
         self.assertEqual(rules('git commit -m "no git stash here; cargo check"'), [])
