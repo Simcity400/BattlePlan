@@ -204,7 +204,7 @@ pub struct Chrome {
     inspect: Option<app_base::chrome_host::InspectAsk>,
     editor: Vec<egui::Rect>,
     previews: Vec<crate::add_widgets::Preview>,
-    measure: Option<Arc<widget_core::ctx::Pilled>>,
+    measure: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     pub causes: Vec<String>,
 }
 
@@ -310,9 +310,7 @@ impl Chrome {
         }
         self.ctx.set_theme(if tokens.mode == scene_style::Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light });
         self.kit = Kit::new(tokens, styles, reduced);
-        if let Some(held) = self.measure.take() {
-            self.measure_with(Arc::clone(&held.0));
-        }
+        self.remeasure();
     }
 
     pub fn refont(&mut self, families: &scene_text::Families) {
@@ -326,6 +324,7 @@ impl Chrome {
             None
         };
         self.ctx.set_fonts(crate::style::fonts_for(families, catalogue.as_deref()));
+        self.remeasure();
     }
 
     pub fn kit(&self) -> &Kit {
@@ -333,7 +332,14 @@ impl Chrome {
     }
 
     pub fn measure_with(&mut self, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>) {
-        self.measure = Some(Arc::new(widget_core::ctx::Pilled(text, widget_core::ctx::PillLook::of(&self.kit.tokens))));
+        self.measure = Some(text);
+        self.remeasure();
+    }
+
+    fn remeasure(&self) {
+        if let Some(text) = &self.measure {
+            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
+        }
     }
 
     pub fn menus(&self) -> &[crate::menu::Sheet] {
@@ -567,9 +573,6 @@ impl Chrome {
             return out;
         }
         self.kept = None;
-        if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::clone(text) as _);
-        }
         let mut access_acts = Vec::new();
         if let Some(area) = self.area {
             self.published.acts(shown.semantics, area, pixels_per_point * zoom, &events, &mut access_acts);
@@ -893,9 +896,6 @@ impl Chrome {
         viewport.focused = Some(focused);
         let kit = self.kit.clone();
         let mut acts = Vec::new();
-        if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::clone(text) as _);
-        }
         let overlay = &mut self.overlay;
         let mut central = screen;
         let output = self.ctx.run_ui(raw, |ui| {
