@@ -219,11 +219,19 @@ fn places(xs: Vec<u64>) -> str { "[${std.text.join(["$x" for x in xs], ", ")}]" 
 fn told_consists(name: str, table: std.BTreeMap<str, content.gui.train_gfx.Consist>, mut out: std.bytes.Bytes) { table.for_each { key, x => out.push_str("consist $name $key ${place(x.wagon_0)} ${place(x.wagon_1)} ${place(x.wagon_2)} ${place(x.wagon_last)} ${places(x.wagons)} ${places(x.fixed())}\n") } }
 fn trains(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
     let roster = content.map.mesh.descriptors.Roster.read(layers)?
-    let cultures = content.gui.train_gfx.cultures(layers)?
+    let known = try content.gui.train_gfx.cultures(layers)
+    let cultures = match move known { .Ok(own) => own, .Err(failure) => {
+        failed(mut out, "cultures", failure)
+        return
+    } }
     out.push_str("cultures {${std.text.join([game.text.quoted(own) for own in cultures.to_vec_cloned()], ", ")}}\n")
     let tags: Set<str> = Set.new()
     for tag in ["GER", "SOV", "ENG", "USA", "FRA", "ITA", "JAP"] { let _ = tags.insert(tag.clone()) }
-    let database = content.gui.train_gfx.Database.read(layers, content.gui.train_gfx.Registries { tags, cultures, roster })?
+    let read = try content.gui.train_gfx.Database.read(layers, content.gui.train_gfx.Registries { tags, cultures, roster })
+    let database = match move read { .Ok(own) => own, .Err(failure) => {
+        failed(mut out, "trains", failure)
+        return
+    } }
     for x in database.wagons {
         let d = Dump.new()
         d.floats([x.scale, x.rotation, x.length])

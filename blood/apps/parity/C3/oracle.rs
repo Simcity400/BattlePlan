@@ -1044,9 +1044,10 @@ fn shaders(stack: &ResolvedLayers, out: &mut String) {
         }
     }
     let roster = mesh::Roster::read(stack).unwrap();
-    let cultures = train_gfx::cultures(stack).unwrap();
+    let cultures = match train_gfx::cultures(stack) { Ok(own) => own, Err(error) => return failed(out, "cultures", &error) };
     out.push_str(&format!("cultures {cultures:?}\n"));
-    let database = train_gfx::Database::read(stack, &train_gfx::Registries { is_tag: &|tag| ["GER", "SOV", "ENG", "USA", "FRA", "ITA", "JAP"].contains(&tag), cultures: &cultures, has_entity: &|name| roster.has_entity(name) }).unwrap();
+    let read = train_gfx::Database::read(stack, &train_gfx::Registries { is_tag: &|tag| ["GER", "SOV", "ENG", "USA", "FRA", "ITA", "JAP"].contains(&tag), cultures: &cultures, has_entity: &|name| roster.has_entity(name) });
+    let database = match read { Ok(own) => own, Err(error) => return failed(out, "trains", &error) };
     for x in &database.wagons { let mut d = Dump::default(); d.floats(&[x.scale, x.rotation, x.length]); d.floats(&x.shift); out.push_str(&format!("wagon {} {}\n", x.entity, d.shown())); }
     for (name, table) in std::iter::once(("default", &database.default)).chain(database.countries.iter().map(|(a, b)| (a.as_str(), b))).chain(database.cultures.iter().map(|(a, b)| (a.as_str(), b))) { for (key, x) in table { out.push_str(&format!("consist {name} {key} {:?} {:?} {:?} {:?} {:?} {:?}\n", x.wagon_0, x.wagon_1, x.wagon_2, x.wagon_last, x.wagons, x.fixed().collect::<Vec<_>>())); } }
     for line in &database.diagnostics { out.push_str(&format!("train note {}\n", one_line(line))); }
