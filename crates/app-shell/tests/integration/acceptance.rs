@@ -699,31 +699,58 @@ fn a_graphics_driver_that_fails_while_a_picture_is_fetched_is_started_anew_and_o
 }
 
 #[test]
+fn a_window_the_driver_refuses_is_tried_again_then_made_anew_and_given_up_only_after_a_while() {
+    use app_capture::present::{Refused, SET_UP_WITHIN, SurfaceState};
+    let mut window = SurfaceState::default();
+    let first = std::time::Duration::ZERO;
+    assert_eq!(window.refused(first), Refused::Again, "other work on the graphics card is no reason to give the picture up");
+    assert_eq!(window.refused(first + SET_UP_WITHIN / 2), Refused::Anew);
+    window.set_up();
+    assert_eq!(window.refused(first + SET_UP_WITHIN), Refused::Again, "a window that was set up starts from the beginning");
+    assert_eq!(window.refused(first + SET_UP_WITHIN * 2), Refused::End, "a window that is refused for good ends with its reason");
+}
+
+#[test]
+fn the_graphics_device_after_a_loss_is_never_taken_for_the_lost_one() {
+    let lost = app_shell::shell::Gpu::open_headless().unwrap();
+    let next = app_shell::shell::Gpu::open_after(&lost).unwrap();
+    assert!(next.device() != lost.device(), "what is kept for the lost device is not handed to the new one");
+    let third = app_shell::shell::Gpu::open_after(&next).unwrap();
+    assert!(third.device() != next.device());
+}
+
+#[test]
 fn a_popped_out_map_stays_open_when_the_graphics_device_is_lost() {
+    const LOSSES: u64 = 5;
     app_shell::install();
-    let run = Run::new("popped-lost");
-    let recording = run.recording("campaign");
-    let script_path = run.dir.join("popped.json");
-    let steps = script([vec![
-        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
-        app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }),
-        json!("device-lost"), frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
-    ]]);
-    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-    let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(battleplan());
-    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
-    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
-        command.env(name, &elsewhere);
+    let drivers: &[Option<&str>] = if cfg!(windows) { &[None, Some("dx12")] } else { &[None] };
+    for driver in drivers {
+        let run = Run::new(&format!("popped-lost-{}", driver.unwrap_or("usual")));
+        let recording = run.recording("campaign");
+        let script_path = run.dir.join("popped.json");
+        let steps = script([vec![
+            json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
+            app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }), app(json!({ "Playback": "Toggle" })),
+        ], (0..LOSSES).flat_map(|_| [frames(6), json!("device-lost")]).collect(), vec![
+            frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
+        ]]);
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let elsewhere = run.dir.join("elsewhere");
+        let mut command = Command::new(battleplan());
+        command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+        command.envs(driver.map(|driver| ("WGPU_BACKEND", driver)));
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally ({driver:?}): {}", said(&out));
+        let losses = ["before.json", "after.json"].map(|name| {
+            let seen = run.snapshot(name);
+            assert_eq!(seen["app"]["popout"]["state"], "open", "{driver:?}, {name}: {:#}", seen["app"]["popout"]);
+            seen["frames"]["deviceLosses"].as_u64().unwrap()
+        });
+        assert_eq!(losses[1], losses[0] + LOSSES, "{driver:?}: the device really was lost each time while the map was popped out");
     }
-    let out = command.output().unwrap();
-    assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally: {}", said(&out));
-    let losses = ["before.json", "after.json"].map(|name| {
-        let seen = run.snapshot(name);
-        assert_eq!(seen["app"]["popout"]["state"], "open", "{name}: {:#}", seen["app"]["popout"]);
-        seen["frames"]["deviceLosses"].as_u64().unwrap()
-    });
-    assert_eq!(losses[1], losses[0] + 1, "the device really was lost while the map was popped out");
 }
 
 #[test]

@@ -7,6 +7,8 @@ pub use epoch::{ALL_CHUNKS, CHUNK, ChunkRange, Codec, EpochEntry, EpochPart, Epo
 pub use ids::{ColumnId, Field, FormId, HOURS_A_DAY, HOURS_A_YEAR, Hour, Key, Ordinal, ReasonId, RunId, StringId, TableId, year_of};
 pub use read_at::ReadAt;
 
+pub const UNREADABLE: &str = "unreadable";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Carry {
     None,
