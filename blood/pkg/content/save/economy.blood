@@ -207,6 +207,452 @@ pub struct LoopWindow {
     pub data: Option<Vec<content.parser.Decimal>>
 }
 
-pub fn FuelQuantity.parse(bytes: [u8]) -> FuelQuantity fails { content.Failure } { sys.missing() }
-pub fn FuelQuantity.raw(fuel_quantity: FuelQuantity) -> i64 fails { content.Failure } { sys.missing() }
-pub fn LoopWindow.record(loop_window: LoopWindow, slot: u64, fields: u64) -> Vec<i64> fails { content.Failure } { sys.missing() }
+/// Reads a saved amount of fuel, whose text the game rounds from a binary fraction.
+pub fn FuelQuantity.parse(bytes: [u8]) -> FuelQuantity fails { content.Failure } {
+    if bytes == b"--281474976710656.00000" { fail content.save.invalid("native fixed15 text serializer cannot represent i64::MIN as a valid decimal") }
+    let negative = bytes.len() > 0 && bytes[0] == '-'
+    let unsigned = if negative || bytes.len() > 0 && bytes[0] == '+' { bytes[1..] } else { bytes }
+    let dot = std.bytes.find_byte(unsigned, 0, unsigned.len(), '.')
+    let integer = unsigned[..dot]
+    let fraction = if dot < unsigned.len() { unsigned[dot + 1..] } else { unsigned[dot..] }
+    if integer.len() == 0 || !digits(integer) || !digits(fraction) || dot < unsigned.len() && fraction.len() == 0 { fail content.save.invalid("invalid saved fixed15 quantity") }
+    for at in 5..fraction.len() { if fraction[at] != '0' { fail content.save.invalid("fixed15 quantity exceeds save formatter precision") } }
+    let numerator = game.number.Wide.ZERO
+    for digit in integer { numerator = with_digit(numerator, digit - '0')? }
+    for at in 0u64..5 { numerator = with_digit(numerator, if at < fraction.len() { fraction[at] - '0' } else { 0 })? }
+    FuelQuantity { decimal_numerator: if negative { game.number.Wide.ZERO.wrapping_sub(numerator) } else { numerator }, lexeme: bytes.to_vec() }
+}
+priv fn digits(bytes: [u8]) -> bool {
+    for byte in bytes { if byte < '0' || byte > '9' { return false } }
+    true
+}
+priv fn with_digit(number: game.number.Wide, digit: u8) -> game.number.Wide fails { content.Failure } {
+    let tenfold = number.checked_mul(game.number.Wide.from_i64(10)) catch { std.Overflow {} => fail too_long() }
+    tenfold.checked_add(game.number.Wide.from_i64(digit.to_i64())) catch { std.Overflow {} => fail too_long() }
+}
+priv fn too_long() -> content.Failure { content.save.invalid("saved fixed15 quantity exceeds i128") }
+
+/// The game's own number: parts of 1/32,768. Refuses a text the game could not have written.
+pub fn FuelQuantity.raw(fuel_quantity: FuelQuantity) -> i64 fails { content.Failure } {
+    let numerator = fuel_quantity.decimal_numerator
+    let magnitude = if numerator.is_negative() {
+        game.number.Wide.ZERO.checked_sub(numerator) catch { std.Overflow {} => fail content.save.invalid("saved fixed15 magnitude exceeds i128") }
+    } else { numerator }
+    let (parts, units) = (game.number.Wide.from_i64(32_768), game.number.Wide.from_i64(100_000))
+    let scaled = magnitude.checked_mul(parts) catch { std.Overflow {} => fail content.save.invalid("saved fixed15 quantity exceeds native range") }
+    let whole = scaled.checked_div(units) catch { std.Overflow {} => fail no_preimage() }
+    let rest = scaled.checked_rem(units) catch { std.Overflow {} => fail no_preimage() }
+    if rest != game.number.Wide.ZERO { whole = whole.wrapping_add(game.number.Wide.from_i64(1)) }
+    let raw = whole.to_i64() catch { std.Overflow {} => fail no_preimage() }
+    let back = whole.wrapping_mul(units).checked_div(parts) catch { std.Overflow {} => fail no_preimage() }
+    if back != magnitude { fail no_preimage() }
+    if numerator.is_negative() { - raw } else { raw }
+}
+priv fn no_preimage() -> content.Failure { content.save.invalid("saved fixed15 decimal has no exact supported native preimage") }
+
+/// The values of one record of a window; zeros when the window holds nothing yet.
+pub fn LoopWindow.record(loop_window: LoopWindow, slot: u64, fields: u64) -> Vec<i64> fails { content.Failure } {
+    if loop_window.max_elements < 0 { fail content.save.invalid("save logistics window has a negative capacity") }
+    let records = loop_window.max_elements.to_u64()
+    if slot >= records { fail content.save.invalid("save logistics slot is outside its window") }
+    let values: Vec<i64> = []
+    let .Some(data) = loop_window.data else {
+        for _ in 0..fields { values.push(0) }
+        return values
+    }
+    let expected = (try records.checked_mul(fields)).ok()
+    if expected != .Some(data.len()) { fail content.save.invalid("save logistics data is not the window's records of the expected size") }
+    for at in slot * fields..(slot + 1) * fields { values.push(data[at].raw) }
+    values
+}
+
+pub fn convoy_counts(fields: content.save.Fields) -> ConvoyCounts fails { content.Failure } {
+    let .Some(subscriber) = fields.block("convoys_subscriber")? else { return ConvoyCounts { assigned: 0, required: 0 } }
+    ConvoyCounts { assigned: subscriber.required_int("convoys")?, required: subscriber.required_int("total")? }
+}
+/// A number that must be there.
+pub fn amount(fields: content.save.Fields, key: str) -> content.parser.Decimal fails { content.Failure } { content.save.needed(fields.decimal(key)?, "save economy lacks $key")? }
+priv fn fixed15(fields: content.save.Fields, key: str) -> Option<i64> fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(FuelQuantity.parse(content.save.scalar(value)?)?.raw()?) } else { .None }
+}
+
+/// Reads the entries of a block that its writer always puts in the same order.
+priv struct Sequence {
+    items: content.save.Fields
+    at: u64
+    name: str
+}
+priv fn Sequence.new(items: content.save.Fields, name: str) -> Sequence from { items } { Sequence { items, at: 0, name: name.clone() } }
+/// The place of the next entry, which must have this key.
+priv fn Sequence.next(mut sequence: Sequence, key: str) -> u64 fails { content.Failure } {
+    let at = sequence.at
+    if at >= sequence.items.len() { fail content.save.invalid("save ${sequence.name} ends before its $key") }
+    let item = sequence.items.items[at]
+    if !item.has_key(key) {
+        let found = if item.key is .Some(own) { std.text.from_utf8_lossy(own) } else { "an anonymous value" }
+        fail content.save.invalid("save ${sequence.name} has $found where its writer puts $key")
+    }
+    sequence.at = at + 1
+    at
+}
+priv fn Sequence.is_next(sequence: Sequence, key: str) -> bool { sequence.at < sequence.items.len() && sequence.items.items[sequence.at].has_key(key) }
+priv fn Sequence.quantity(mut sequence: Sequence, key: str) -> FuelQuantity fails { content.Failure } {
+    let at = sequence.next(key)?
+    FuelQuantity.parse(sequence.items.scalar_at(at)?)?
+}
+priv fn Sequence.decimal(mut sequence: Sequence, key: str) -> content.parser.Decimal fails { content.Failure } {
+    let at = sequence.next(key)?
+    sequence.items.decimal_at(at)?
+}
+priv fn Sequence.int<T: content.save.Whole>(mut sequence: Sequence, key: str) -> T fails { content.Failure } {
+    let at = sequence.next(key)?
+    sequence.items.int_at(at)?
+}
+priv fn Sequence.end(sequence: Sequence) fails { content.Failure } {
+    if sequence.at < sequence.items.len() { fail content.save.invalid("save ${sequence.name} continues after its writer's last field") }
+}
+
+priv const HISTORY_RING: i32 = 24
+priv fn parse_fuel(items: content.save.Fields) -> Fuel fails { content.Failure } {
+    let fields = Sequence.new(items, "fuel_status")
+    let current = fields.quantity("fuel")?
+    let maximum = fields.quantity("max_fuel")?
+    let gain = fields.decimal("fuel_gain")?
+    let cost = fields.decimal("fuel_cost")?
+    let gain_per_oil = fields.decimal("fuel_gain_per_oil")?
+    let gain_from_states = fields.decimal("fuel_gain_from_states")?
+    let lend_lease_gain = fields.quantity("fuel_gain_from_lend_lease")?
+    let lend_lease_consumption = fields.quantity("fuel_consumption_from_lend_lease")?
+    let consumers: Vec<FuelConsumer> = []
+    while fields.is_next("fuel_consumer_data") {
+        let at = fields.next("fuel_consumer_data")?
+        let entry = Sequence.new(items.inside(at)?, "fuel_consumer_data")
+        let index: u32 = entry.int("index")?
+        if index.to_u64() != consumers.len() { fail content.save.invalid("save fuel_consumer_data index is not its array position") }
+        let priority: i32 = entry.int("priority")?
+        let received = entry.decimal("received")?
+        let requested = entry.decimal("requested")?
+        consumers.push(FuelConsumer { index, priority, received, requested })
+        entry.end()?
+    }
+    let history_index: i32 = fields.int("history_index")?
+    let remaining_hours: i32 = fields.int("remaining_hours")?
+    let history: Vec<FuelHistory> = []
+    for expected in -1..HISTORY_RING {
+        let at = fields.next("history")?
+        history.push(fuel_history(items.inside(at)?, expected)?)
+    }
+    fields.end()?
+    Fuel { current, maximum, gain, cost, gain_per_oil, gain_from_states, lend_lease_gain, lend_lease_consumption, consumers, history_index, remaining_hours, history }
+}
+priv fn fuel_history(items: content.save.Fields, expected: i32) -> FuelHistory fails { content.Failure } {
+    let entry = Sequence.new(items, "fuel history")
+    let index: i32 = entry.int("index")?
+    if index != expected { fail content.save.invalid("save fuel history index $index where its writer puts $expected") }
+    let fuel = entry.quantity("fuel")?
+    let consumed = entry.quantity("consumed")?
+    let gain = entry.decimal("fuel_gain")?
+    let other = entry.quantity("other")?
+    let requested_at = entry.next("requested")?
+    let requested = consumer_values(items, requested_at)?
+    let received_at = entry.next("received")?
+    let received = consumer_values(items, received_at)?
+    entry.end()?
+    FuelHistory { index, fuel, consumed, gain, other, requested, received }
+}
+priv fn consumer_values(items: content.save.Fields, at: u64) -> [content.parser.Decimal; 3] fails { content.Failure } {
+    let values = items.inside(at)?
+    let keyed = false
+    for item in values.items { keyed = keyed || item.key is .Some(_) }
+    if values.len() != 3 || keyed { fail content.save.invalid("save fuel history list is not three anonymous values") }
+    [values.decimal_at(0)?, values.decimal_at(1)?, values.decimal_at(2)?]
+}
+
+priv fn parse_logistics(items: content.save.Fields) -> Logistics fails { content.Failure } {
+    if items.len() == 0 { return .Empty }
+    let fields = Sequence.new(items, "logistics")
+    let series: std.BTreeMap<u32, LoopHistory> = std.BTreeMap.new()
+    let last: Option<u32> = .None
+    let first = fields.next("history")?
+    let all = items.inside(first)?
+    for at in 0..all.len() {
+        let index: u32 = content.save.integer(all.key_at(at, "save logistics series lacks its index")?)?
+        if last is .Some(last) && last >= index { fail content.save.invalid("save logistics series are not in index order") }
+        last = .Some(index)
+        series.insert(index, loop_history(all.inside(at)?)?)
+    }
+    fields.end()?
+    .History(series)
+}
+priv fn loop_history(items: content.save.Fields) -> LoopHistory fails { content.Failure } {
+    let history = Sequence.new(items, "logistics series")
+    let queue_at = history.next("history_queue")?
+    let queued = items.inside(queue_at)?
+    history.end()?
+    let queue = Sequence.new(queued, "logistics history_queue")
+    let first_at = queue.next("0")?
+    let first = parse_window(queued.inside(first_at)?)?
+    let second_at = queue.next("1")?
+    let second = parse_window(queued.inside(second_at)?)?
+    let third_at = queue.next("2")?
+    let third = parse_window(queued.inside(third_at)?)?
+    queue.end()?
+    LoopHistory { windows: [first, second, third] }
+}
+priv fn parse_window(items: content.save.Fields) -> LoopWindow fails { content.Failure } {
+    let fields = Sequence.new(items, "logistics window")
+    let max_elements: i32 = fields.int("max_elements")?
+    let offset: i32 = fields.int("offset")?
+    let full_at = fields.next("is_full")?
+    let is_full = content.save.boolean_of(items.items[full_at].value)?
+    let data: Option<Vec<content.parser.Decimal>> = .None
+    if fields.is_next("data") {
+        let at = fields.next("data")?
+        let values = items.inside(at)?
+        for item in values.items { if item.key is .Some(_) { fail content.save.invalid("save logistics data holds a keyed value") } }
+        let list: Vec<content.parser.Decimal> = []
+        for place in 0..values.len() { list.push(values.decimal_at(place)?) }
+        data = .Some(list)
+    }
+    fields.end()?
+    LoopWindow { max_elements, offset, is_full, data }
+}
+
+priv fn parse_experience(items: content.save.Fields) -> Option<Experience> fails { content.Failure } {
+    let .Some(status) = items.block("experience_status")? else { return .None }
+    .Some(Experience {
+        army_raw: fixed15(status, "army_experience")?
+        army_daily_raw: fixed15(status, "army_experience_daily")?
+        army_daily_training_raw: fixed15(status, "army_experience_daily_training")?
+        navy_raw: fixed15(status, "navy_experience")?
+        navy_daily_raw: fixed15(status, "navy_experience_daily")?
+        navy_daily_training_raw: fixed15(status, "navy_experience_daily_training")?
+        air_raw: fixed15(status, "air_experience")?
+        air_daily_raw: fixed15(status, "air_experience_daily")?
+        armies_for_training_raw: content.save.needed(fixed15(status, "num_armies_for_training")?, "experience status lacks num_armies_for_training")?
+    })
+}
+
+/// A supply node: its province and its kind.
+priv fn node_id(items: content.save.Fields) -> (i32, i32) fails { content.Failure } {
+    if items.len() != 2 { fail content.save.invalid("supply node id must contain exactly two signed integers") }
+    if items.items[0].key is .Some(_) || items.items[1].key is .Some(_) { fail content.save.invalid("supply node id contains a keyed value") }
+    let province: i32 = items.int_at(0)?
+    let kind: i32 = items.int_at(1)?
+    (province, kind)
+}
+priv fn parse_supply(items: content.save.Fields) -> Supply fails { content.Failure } {
+    let motorization: Vec<Motorization> = []
+    if items.block("settings")? is .Some(nodes) {
+        for node_index in 0..nodes.len() {
+            if !nodes.items[node_index].has_key(b"node") { fail content.save.invalid("unexpected supply settings entry") }
+            let node = nodes.inside(node_index)?
+            let (province, node_type) = node_id(node.required_block("id")?)?
+            let settings = node.required_block("data")?.required_block("motorization_level")?
+            for entry in 0..settings.len() {
+                let actor = settings.filled_key_at(entry, "motorization setting lacks country tag")?.to_vec()
+                motorization.push(Motorization {
+                    node_index: content.save.ordinal(node_index, "supply node index exceeds u32")?
+                    map_entry_index: content.save.ordinal(entry, "motorization index exceeds u32")?
+                    province
+                    node_type
+                    actor
+                    level: settings.int_at(entry)?
+                })
+            }
+        }
+    }
+    let disrupted: Vec<Disrupted> = []
+    if items.block("disrupted_supply")? is .Some(nodes) {
+        for at in 0..nodes.len() {
+            if !nodes.items[at].has_key(b"node") { fail content.save.invalid("unexpected disrupted supply entry") }
+            let node = nodes.inside(at)?
+            let (province, node_type) = node_id(node.required_block("id")?)?
+            disrupted.push(Disrupted { province, node_type, value: amount(node, "value")? })
+        }
+    }
+    let temp_nodes: Vec<TemporaryNode> = []
+    if items.block("temp_nodes")? is .Some(nodes) {
+        for at in 0..nodes.len() {
+            nodes.unnamed(at, "temporary supply node must be an anonymous block")?
+            let fields = nodes.inside(at)?
+            temp_nodes.push(TemporaryNode {
+                ordinal: content.save.ordinal(at, "temporary supply node ordinal exceeds u32")?
+                province: fields.required_int("province")?
+                base: fields.needed_flag("base", "temporary supply node lacks base")?
+            })
+        }
+    }
+    let foreign_homebases: Vec<ForeignHomebase> = []
+    if items.block("foreign_homebase_nodes")? is .Some(nodes) { for at in 0..nodes.len() { foreign_homebases.push(foreign_homebase(nodes, at)?) } }
+    Supply { motorization, disrupted, foreign_homebases, temp_nodes }
+}
+priv fn foreign_homebase(nodes: content.save.Fields, at: u64) -> ForeignHomebase fails { content.Failure } {
+    nodes.unnamed(at, "foreign homebase entry must be an anonymous pair")?
+    let pair = nodes.inside(at)?
+    if pair.len() != 2 { fail content.save.invalid("foreign homebase entry must contain province and value") }
+    if pair.items[0].key is .Some(_) || pair.items[1].key is .Some(_) { fail content.save.invalid("foreign homebase pair contains keyed entry") }
+    let fields = pair.inside(1)?
+    let province: i32 = pair.int_at(0)?
+    let inner: i32 = fields.required_int("province")?
+    ForeignHomebase {
+        ordinal: content.save.ordinal(at, "foreign homebase ordinal exceeds u32")?
+        province: province.to_u32()
+        inner_province: inner.to_u32()
+        supply: amount(fields, "supply")?
+        start: amount(fields, "start")?
+        penalty: amount(fields, "penalty")?
+        duration: amount(fields, "duration")?
+        hours: amount(fields, "hours")?
+        decay: amount(fields, "decay")?
+        base: fields.needed_flag("base", "foreign homebase lacks base")?
+        source: content.save.needed(fields.bytes("add")?, "text foreign homebase lacks add source field")?
+    }
+}
+
+priv fn parse_purchases(root: content.save.Fields) -> Option<std.BTreeMap<u64, Purchase>> fails { content.Failure } {
+    let .Some(market) = root.block("equipment_market")? else { return .None }
+    let purchases: std.BTreeMap<u64, Purchase> = std.BTreeMap.new()
+    let contracts = market.required_block("contracts")?
+    for at in 0..contracts.len() {
+        if !contracts.items[at].has_key(b"purchase_contract") { fail content.save.invalid("unexpected purchase contract entry") }
+        let fields = contracts.inside(at)?
+        let id = fields.required_handle("id", "purchase contract lacks id")?
+        let draft = fields.required_block("contract_definition")?.required_block("contract_draft")?
+        let route = fields.required_block("delivery_route_handler")?
+        let client = route.required_block("convoy_client")?
+        let delivery = fields.required_block("contract_delivery_state")?
+        let meta = fields.required_block("contract_meta")?
+        let purchase = Purchase {
+            id
+            seller: draft.required("seller")?
+            buyer: draft.required("buyer")?
+            speed: draft.required_int("speed")?
+            client: ContractClient {
+                id: client.required_handle("id", "contract convoy client lacks id")?
+                efficiency: amount(client, "efficiency")?
+                efficiency_due_to_lost_convoys: amount(client, "efficiency_due_to_lost_convoys")?
+                request: client.int("request")?
+                convoys: convoy_counts(client)?
+            }
+            route_efficiency_sum: amount(route, "efficiency")?
+            route_days: route.required_int("days")?
+            factory_cic_progress: amount(delivery, "factory_cic_progress")?
+            equipment_transfer_progress: amount(delivery, "equipment_transfer_progress")?
+            collected: amount(delivery, "collected")?
+            completed_deliveries: meta.required_int("completed")?
+        }
+        content.save.insert_unique(mut purchases, id, purchase, "duplicate full purchase contract handle")?
+    }
+    .Some(purchases)
+}
+
+priv fn resource_pool(items: content.save.Fields) -> Vec<(Vec<u8>, content.parser.Decimal)> fails { content.Failure } {
+    let pool: Vec<(Vec<u8>, content.parser.Decimal)> = []
+    for at in 0..items.len() {
+        let resource = items.filled_key_at(at, "saved resource pool entry lacks a resource")?.to_vec()
+        pool.push((resource, items.decimal_at(at)?))
+    }
+    pool
+}
+priv fn required_resources(fields: content.save.Fields, key: str) -> Vec<(Vec<u8>, content.parser.Decimal)> fails { content.Failure } {
+    let .Some(inside) = fields.value(key)? else { fail content.save.invalid("saved country resources lack $key") }
+    resource_pool(content.save.block_of(inside)?)?
+}
+priv fn pool_of_three(items: content.save.Fields, at: u64) -> Vec<(Vec<u8>, content.parser.Decimal)> fails { content.Failure } {
+    items.unnamed(at, "saved to_use pool is keyed")?
+    resource_pool(items.inside(at)?)?
+}
+priv fn parse_pools(fields: content.save.Fields) -> ResourcePools fails { content.Failure } {
+    let .Some(used) = fields.block("to_use")? else { fail content.save.invalid("saved country resources lack to_use") }
+    if used.len() != 3 { fail content.save.invalid("saved to_use does not hold three pools") }
+    let first = pool_of_three(used, 0)?
+    let second = pool_of_three(used, 1)?
+    let third = pool_of_three(used, 2)?
+    ResourcePools {
+        produced: required_resources(fields, "produced")?
+        transfer_overlord_subject: required_resources(fields, "transfer_overlord_subject")?
+        imported: required_resources(fields, "imported")?
+        to_use: [first, second, third]
+        to_export: required_resources(fields, "to_export")?
+        base_export: required_resources(fields, "base_export")?
+        exported: required_resources(fields, "exported")?
+    }
+}
+priv fn parse_exports(resources: content.save.Fields) -> Vec<ResourceExchange> fails { content.Failure } {
+    let exports: Vec<ResourceExchange> = []
+    for at in resources.places("export") {
+        let fields = resources.inside(at)?
+        exports.push(ResourceExchange {
+            id: fields.required_handle("id", "resource exchange lacks id")?
+            receiver: fields.bytes("receiver")?
+            resource: fields.bytes("resource")?
+            efficiency: amount(fields, "efficiency")?
+            efficiency_due_to_lost_convoys: amount(fields, "efficiency_due_to_lost_convoys")?
+            request: fields.int("request")?
+            delivered: amount(fields, "delivered")?
+            required_cic: fields.required_int("required_cic")?
+            lended_cic: fields.required_int("lended_cic")?
+            convoys: convoy_counts(fields)?
+        })
+    }
+    exports
+}
+priv fn parse_lend_lease(resources: content.save.Fields) -> Vec<LendLease> fails { content.Failure } {
+    let exchanges: Vec<LendLease> = []
+    for at in resources.places("lend_lease") {
+        let fields = resources.inside(at)?
+        exchanges.push(LendLease {
+            terms: content.save.economy.market.lease(fields)?
+            id: fields.required_handle("id", "lend-lease exchange lacks id")?
+            receiver: fields.required("receiver")?
+            efficiency: amount(fields, "efficiency")?
+            efficiency_due_to_lost_convoys: amount(fields, "efficiency_due_to_lost_convoys")?
+            request: fields.int("request")?
+            convoys: convoy_counts(fields)?
+            delivered: content.save.production.required_pool(fields, "total_delivered")?
+            sunk: content.save.production.required_pool(fields, "equipment_sunk")?
+        })
+    }
+    exchanges
+}
+priv fn parse_supply_root(root: content.save.Fields) -> Option<std.BTreeMap<Vec<u8>, Supply>> fails { content.Failure } {
+    let .Some(system) = root.block("supply_system_2")? else { return .None }
+    let systems: std.BTreeMap<Vec<u8>, Supply> = std.BTreeMap.new()
+    let countries = system.required_block("countries")?
+    for at in 0..countries.len() {
+        let tag = countries.filled_key_at(at, "supply country lacks tag")?.to_vec()
+        content.save.insert_unique(mut systems, tag, parse_supply(countries.inside(at)?)?, "duplicate supply country in save")?
+    }
+    .Some(systems)
+}
+
+priv fn country(fields: content.save.Fields) -> Country fails { content.Failure } {
+    let resources = fields.block("resources")?
+    let fuel: Option<Fuel> = .None
+    if fields.block("fuel_status")? is .Some(status) { fuel = .Some(parse_fuel(status)?) }
+    let market = content.save.economy.market.country(fields)?
+    let experience = parse_experience(fields)?
+    let exports: Option<Vec<ResourceExchange>> = .None
+    let lend_lease: Option<Vec<LendLease>> = .None
+    let pools: Option<ResourcePools> = .None
+    if resources is .Some(held) {
+        exports = .Some(parse_exports(held)?)
+        lend_lease = .Some(parse_lend_lease(held)?)
+        pools = .Some(parse_pools(held)?)
+    }
+    let logistics: Option<Logistics> = .None
+    if fields.block("logistics")? is .Some(inside) { logistics = .Some(parse_logistics(inside)?) }
+    Country { market, fuel, experience, exports, pools, logistics, lend_lease }
+}
+pub fn read(root: content.save.Fields, countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    countries.require()?
+    let held: std.BTreeMap<Vec<u8>, Country> = std.BTreeMap.new()
+    for index in 0..countries.len() {
+        let tag = content.save.filled_key(countries.at(index), "save economy country lacks tag")?.to_vec()
+        content.save.insert_unique(mut held, tag, country(content.save.block_of(countries.at(index).value)?)?, "duplicate economy country tag in save")?
+    }
+    let supply = parse_supply_root(root)?
+    let purchases = parse_purchases(root)?
+    Pack { countries: held, supply, purchases, market_terms: content.save.economy.market.terms(root)? }
+}

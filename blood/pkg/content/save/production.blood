@@ -259,6 +259,7 @@ pub struct ManpowerValue {
 pub fn pool(items: content.save.Fields, key: str) -> Option<Pool> fails { content.Failure } {
     if items.block(key)? is .Some(inside) { .Some(parse_pool(inside)?) } else { .None }
 }
+pub fn required_pool(items: content.save.Fields, key: str) -> Pool fails { content.Failure } { parse_pool(items.required_block(key)?)? }
 pub fn parse_pool(items: content.save.Fields) -> Pool fails { content.Failure } {
     let equipment: Vec<Equipment> = []
     for at in items.places("equipment") {
@@ -363,10 +364,6 @@ priv fn named(items: Option<content.save.Fields>, why: str) -> Option<Vec<(Vec<u
     }
     .Some(list)
 }
-priv fn equipment_roster(items: content.save.Fields, key: str) -> Option<Vec<u64>> fails { content.Failure } {
-    if items.value(key)? is .Some(value) { .Some(content.save.economy.equipment_roster(value)?) } else { .None }
-}
-
 priv fn parse_production(items: content.save.Fields) -> Production fails { content.Failure } {
     let container = items.block("production_licenses")?
     if container is .Some(inside) {
@@ -634,4 +631,55 @@ pub fn parse_delivery(items: content.save.Fields) -> Delivery fails { content.Fa
     let begun = status is .Some(1)
     if begun != progress is .Some(_) { fail content.save.invalid("saved upgrade delivery must carry progress exactly when status is 1") }
     Delivery { status, progress, total_progress: items.decimal("total_progress")?, produced: parse_pool(items.required_block("produced")?)? }
+}
+
+priv fn equipment_roster(items: content.save.Fields, key: str) -> Option<Vec<u64>> fails { content.Failure } {
+    let .Some(inside) = items.block(key)? else { return .None }
+    let list: Vec<u64> = []
+    for at in 0..inside.len() {
+        if !inside.items[at].has_key(b"equipment") { fail content.save.invalid("saved equipment roster has an unmodelled field") }
+        list.push(inside.handle_at(at)?)
+    }
+    .Some(list)
+}
+priv fn organisation(key: [u8], items: content.save.Fields) -> Organisation fails { content.Failure } {
+    let history: Vec<OrganisationHistory> = []
+    for at in items.places("history") {
+        let fields = items.inside(at)?
+        let variant = fields.required_handle("equipment", "saved organisation history lacks its equipment")?
+        let data = fields.required_block("data")?
+        history.push(OrganisationHistory { variant, units: data.required_int("units")?, design_date: data.game_date("date")? })
+    }
+    Organisation { key: key.to_vec(), id: items.object_id()?, name: items.bytes("name")?, icon: items.bytes("icon")?, history, details: organisation_details(items)? }
+}
+priv fn organisation_details(items: content.save.Fields) -> OrganisationDetails fails { content.Failure } {
+    let fixed: std.BTreeMap<Vec<u8>, content.parser.Decimal> = std.BTreeMap.new()
+    let amounts: [str; 5] = ["research_bonus", "funds", "research_assign_cost", "production_assign_cost", "add_mio_funds_gain_factor"]
+    for key in amounts { if items.decimal(key)? is .Some(amount) { fixed.insert(std.bytes.of_str(key), amount) } }
+    let integers: std.BTreeMap<Vec<u8>, i32> = std.BTreeMap.new()
+    let counts: [str; 4] = ["task_capacity", "size", "points", "design_team_change_cost"]
+    for key in counts {
+        let number: Option<i32> = items.int(key)?
+        if number is .Some(number) { integers.insert(std.bytes.of_str(key), number) }
+    }
+    let upgrades = items.boolean("upgrades")?
+    let unlocked: Vec<Vec<u8>> = []
+    for at in items.places("unlocked") { unlocked.push(items.inside(at)?.required("trait")?) }
+    let queued: Vec<Vec<u8>> = []
+    for at in items.places("queued_trait") { queued.push(items.inside(at)?.required("trait")?) }
+    let allowed_policies: Vec<Vec<u8>> = if items.block("allowed_policies")? is .Some(inside) { scalars(inside)? } else { [] }
+    let policy = items.bytes("policy")?
+    let cooldown = items.game_date("cooldown")?
+    let variables: Option<content.save.intel.Variables> = .None
+    if items.block("variables")? is .Some(inside) {
+        let held = content.save.intel.parse_variables(inside)?
+        for at in inside.places("random") {
+            if inside.items[at].value.items() is .None { held.entries.push(content.save.intel.Variable { name: b"random", value: inside.decimal_at(at)? }) }
+        }
+        held.reserved_entries = 0
+        variables = .Some(held)
+    }
+    let flags: Option<Vec<content.save.intel.Flag>> = .None
+    if items.block("flags")? is .Some(inside) { flags = .Some(content.save.intel.parse_flags(inside)?) }
+    OrganisationDetails { fixed, integers, upgrades, unlocked, queued, allowed_policies, policy, cooldown, variables, flags }
 }
