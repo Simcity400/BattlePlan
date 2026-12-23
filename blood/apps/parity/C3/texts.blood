@@ -1,0 +1,221 @@
+/// The kind `texts`: every language, every text, and made ones.
+namespace parity_c3
+
+fn told_cause(cause: content.texts.localisation.Cause) -> str {
+    match cause { .CutInsideCharacter => "cut", .NotText => "no text", .Float32Precision { precision } => "precision $precision", .Withheld(why) => "withheld $why" }
+}
+fn told(text: Result<str, content.texts.localisation.Unlocalised>) -> str { match text { .Ok(text) => "+$text", .Err(refused) => "!${refused.why()} (${told_cause(refused.cause)})" } }
+fn or_why(text: Result<str, content.Refused>) -> str { match text { .Ok(text) => text.clone(), .Err(refused) => "!${refused.why}" } }
+
+/// A value for an argument: 0 text, 1 whole, 2 float, 3 fixed.
+struct Value { kind: u64, text: str, number: i64 }
+fn Value.made(mut random: Random) -> Value {
+    let words = ["", "Berlin", "\u{e9}t\u{e9}", "a\0b", "ZZ", "x y z", "\u{4e2d}\u{6587}"]
+    let edges: [i64; 18] = [0, 1, -1, 999, 1000, -1000, 99_999, 100_000, 1_234_567, -7_654_321, 2_147_483_647, -2_147_483_648, 50_000, 149_999, 99_999_999, 123_456_789_012, std.i64.MIN, std.i64.MAX]
+    let number: i64 = 0
+    if random.below(3) == 0 { number = edges[random.below(18)] } else {
+        let raw = random.next().to_i64()
+        let places = random.below(64)
+        number = raw >> places.to_i64()
+    }
+    let kind = random.below(4)
+    Value { kind, text: words[random.below(7)].clone(), number }
+}
+fn Value.argument(value: Value) -> content.texts.localisation.Argument {
+    match value.kind { 0 => .Text(value.text.clone()), 1 => .Int32(value.number.to_i32()), 2 => .Float32(value.number.to_u32()), _ => .Fixed5(value.number) }
+}
+fn made_format(mut random: Random) -> str {
+    let letters: [u8] = "%*+-0123456789=U^_l~RGYbwH"
+    let out: Vec<u8> = []
+    let count = random.below(6)
+    for _ in 0..count { out.push(letters[random.below(26)]) }
+    std.text.from_utf8_lossy(out)
+}
+fn told_notes(mut d: Dump, notes: Vec<str>) { for note in notes { d.text(note) } }
+fn maybe_text(mut d: Dump, x: Option<str>) {
+    d.flag(x is .Some(_))
+    if x is .Some(own) { d.text(own) }
+}
+
+fn texts(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let random = Random { state: 4242 }
+    letters(mut out)
+    for wanted in [Option<str>.None, .Some("l_german"), .Some("l_nope"), .Some("german")] {
+        let chosen = try content.texts.localisation.selected_language(layers, wanted)
+        out.push_str("selected ${one_line(match chosen { .Ok(name) => name.clone(), .Err(failure) => "!${failure.why}" })}\n")
+    }
+    for language in ["english", "braz_por", "german", "french", "spanish", "polish", "russian", "japanese", "simp_chinese", "korean"] {
+        let read = try content.texts.localisation.read(layers, language)
+        match read {
+            .Ok(all) => language_told(all, mut random, mut out)
+            .Err(failure) => out.push_str("language $language !${one_line(failure.why)}\n")
+        }
+    }
+    formats(mut random, mut out)
+    circles(mut random, mut out)
+    files(layers, mut random, mut out)?
+}
+fn letters(mut out: std.bytes.Bytes) {
+    let runs: Vec<u32> = []
+    let before = false
+    for code in 0u32..0x11_0000 {
+        let now = if std.text.Char.check(code) is .Some(character) { std.text.is_alphanumeric(character) } else { false }
+        if now != before {
+            runs.push(code)
+            before = now
+        }
+    }
+    let at: u64 = 0
+    while at < runs.len() {
+        let end = std.num.min(at + 40, runs.len())
+        out.push_str("letters ${numbers(runs.view_of()[at..end])}\n")
+        at = end
+    }
+}
+fn language_told(all: content.texts.localisation.Localisation, mut random: Random, mut out: std.bytes.Bytes) {
+    out.push_str("language ${all.language} ${all.len()} ${all.logged.len()} ${all.refused.len()} ${all.duplicates.len()}\n")
+    for line in all.logged { out.push_str("logged ${one_line(line)}\n") }
+    for line in all.refused { out.push_str("refused ${one_line(line)}\n") }
+    for line in all.duplicates { out.push_str("duplicate ${one_line(line)}\n") }
+    let d = Dump.new()
+    let at: u64 = 0
+    all.for_each { key, value =>
+        d.text(key)
+        d.text(value)
+        let (text, notes) = all.localise_with_fallbacks(key, [])
+        d.text(told(text))
+        told_notes(mut d, notes)
+        d.text(or_why(try content.texts.localisation.localised(all, key, .Plain)))
+        d.text(or_why(try content.texts.localisation.localised(all, key, .Scripted)))
+        maybe_text(mut d, content.texts.localisation.elide_scripted(value))
+        for piece in content.texts.localisation.pieces(value) { d.text(piece.describe()) }
+        if value.contains("$") && at % 3 == 0 { filled(mut d, all, key, value, mut random) }
+        if at % 50 == 49 || at + 1 == all.len() {
+            out.push_str("keys to $key ${d.shown()}\n")
+            d.bytes.clear()
+        }
+        at += 1
+    }
+    for key in ["", "no_such_key", "NO SUCH $$KEY$$"] {
+        let held: str = if all.get(key) is .Some(text) { "Some(${game.text.quoted(text)})" } else { "None" }
+        out.push_str("${game.text.quoted(key)} $held ${all.defines(key)} ${one_line(told(try all.localise(key)))}\n")
+    }
+}
+/// A text with a value for each of its own references.
+fn filled(mut d: Dump, all: content.texts.localisation.Localisation, key: str, value: str, mut random: Random) {
+    let parts = value.split("$")
+    let names: Vec<str> = []
+    let part: u64 = 1
+    while part < parts.len() {
+        names.push(parts[part].split("|")[0].clone())
+        part += 2
+    }
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = []
+    for name in names {
+        let made = Value.made(mut random)
+        arguments.push((name.clone(), made.argument()))
+    }
+    let (text, notes) = all.localise_with_fallbacks(key, arguments)
+    d.text(told(text))
+    told_notes(mut d, notes)
+    let bytes = all.localise_bytes(key, arguments) ?? []
+    d.held(bytes)
+    for name in names {
+        let format = content.texts.localisation.argument_format(value, name)
+        d.flag(format is .Some(_))
+        if format is .Some(own) { d.text(own) }
+    }
+}
+fn formats(mut random: Random, mut out: std.bytes.Bytes) {
+    for _ in 0..60_000 {
+        let value = Value.made(mut random)
+        let format = made_format(mut random)
+        let read = try content.texts.localisation.format_argument(value.argument(), format)
+        let shown: str = match read { .Ok(text) => text.clone(), .Err(cause) => "!${told_cause(cause)}" }
+        out.push_str("format ${value.kind} ${game.text.quoted(value.text)} ${value.number} $format | ${one_line(shown)}")
+        out.push_str(" | ${one_line(content.texts.localisation.format_scripted_variable(value.number, .Some(std.bytes.of_str(format))))} | ${content.texts.localisation.format_scripted_variable(value.number, .None)}\n")
+    }
+}
+fn circles(mut random: Random, mut out: std.bytes.Bytes) {
+    let bits = ["$$A$$", "$$B$$", "$$C$$", "$$D$$", "$$", "$$$$", "$$A", "text", " ", "\u{a7}R", "\u{a7}!", "@GER", "@@", "\u{a3}icon|3 ", "\u{a4}", "{1}", "[Root.GetName]", "[", "]", "$$N|%2$$", "$$N|+=1$$", "\u{e9}", "\u{4e2d}", "\0", "\u{20}\u{a0}"]
+    for turn in 0u64..12_000 {
+        let long = turn % 40 == 0
+        let pairs: Vec<(str, str)> = []
+        for key in ["A", "B", "C", "D"] {
+            let value = ""
+            let count = random.below(if long { 900 } else { 7 })
+            for _ in 0..count { value.push(bits[random.below(25)]) }
+            pairs.push((key.clone(), value))
+        }
+        let shown: str = if long { "" } else { std.text.join([pair.1.clone() for pair in pairs], "~") }
+        let made = try content.texts.localisation.Localisation.from_pairs("", pairs)
+        let .Ok(plain) = move made else { return }
+        let all = plain
+        if turn % 5 == 0 {
+            let which = random.below(3)
+            all = all.withholding(if which == 0 { "A" } else if which == 1 { "C" } else { "" }, "nobody knows")
+        }
+        let value = Value.made(mut random)
+        let arguments = [("N", value.argument())]
+        let d = Dump.new()
+        for key in ["A", "B", "C", "D", "E"] { circle(mut d, all, key, arguments, turn) }
+        out.push_str("made $turn ${one_line(shown).replace("\0", "0")} ${d.shown()}\n")
+    }
+}
+fn circle(mut d: Dump, all: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)], turn: u64) {
+    let (text, notes) = all.localise_with_fallbacks(key, arguments)
+    d.text(told(text))
+    told_notes(mut d, notes)
+    let bytes = try all.localise_bytes(key, [])
+    d.flag(bytes is .Ok(_))
+    if bytes is .Ok(own) { d.held(own) }
+    match all.localise_with_deferred(key, arguments, ["X", "D", "N"]) { .Told(own) => d.text(told(own)), .Needs(at) => d.text("needs $at") }
+    d.text(or_why(try content.texts.localisation.localised(all, key, .Plain)))
+    d.text(or_why(try content.texts.localisation.localised(all, key, .Scripted)))
+    let raw: str = if all.get(key) is .Some(own) { own.to_owned() } else { "" }
+    maybe_text(mut d, content.texts.localisation.elide_scripted(raw))
+    d.text(or_why(try content.texts.localisation.display_text(raw)))
+    for piece in content.texts.localisation.pieces(raw) {
+        d.text(piece.describe())
+        if piece is .Icon(name) {
+            let (names, frame) = content.texts.localisation.icon_lookup(name)
+            d.held(names[0])
+            d.flag(frame is .Some(_))
+            if frame is .Some(at) { d.i32(at) }
+        }
+    }
+    d.text(content.texts.localisation.crt_case_text(raw, turn % 2 == 0, turn % 3 == 0))
+    for offline in [false, true] {
+        let shown = try content.texts.localisation.scripted(raw, .Scripted, offline)
+        d.text(match shown { .Ok(own) => "${own.0} ${if own.1 is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }}", .Err(refused) => refused.why.clone() })
+    }
+    d.flag(all.defines(key))
+    d.flag(all.reaches_withheld(key))
+    d.flag(all.withheld(key) is .Some(_))
+}
+fn files(layers: content.layers.Layers, mut random: Random, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let paths = layers.descriptor_paths("localisation", [".yml"])?
+    let marks: [u8] = b"\"\\\n\r: #0nltT\xff\xc2\0{@$\x14\xa7"
+    let heads = ["l_english:\n", " l_german: \r\n", "l_english:0 \n"]
+    for turn in 0..9_000 {
+        let bytes = layers.read_uncovered(paths[random.below(paths.len())])?
+        if bytes.is_empty() { continue }
+        let from = random.below(bytes.len())
+        let piece: Vec<u8> = []
+        if random.below(12) != 0 { piece.push_bytes(b"\xef\xbb\xbf") }
+        if random.below(12) != 0 { piece.push_str(heads[random.below(3)]) }
+        piece.push_bytes(bytes.view_of()[from..std.num.min(from + 900, bytes.len())])
+        let changes = random.below(4)
+        for _ in 0..changes {
+            let at = random.below(piece.len())
+            piece[at] = marks[random.below(marks.len())]
+        }
+        let parsed = content.texts.localisation.parse_file(piece, "english")
+        let d = Dump.new()
+        for (key, value) in parsed.entries {
+            d.text(key)
+            d.text(value)
+        }
+        out.push_str("file $turn ${parsed.entries.len()} ${d.shown()} | ${one_line(std.text.join([std.text.join(parsed.logged, " / "), std.text.join(parsed.refused, " / ")], " | "))}\n")
+    }
+}

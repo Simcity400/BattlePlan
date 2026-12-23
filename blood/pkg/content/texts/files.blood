@@ -1,0 +1,276 @@
+/// The game's text files, read line by line as the game reads them.
+namespace content.texts.localisation
+
+/// Puts control bytes in place of the signs that begin something; two of one kind stand for the sign.
+priv fn store(text: str) -> str {
+    let out = ""
+    // The sign that was seen and may still turn out to be the first of two.
+    let held: u32 = 0
+    for own in text.chars() {
+        let character: u32 = own
+        if held != 0 {
+            let first = held
+            held = 0
+            if character == first {
+                std.text.push_char(mut out, own)
+                continue
+            }
+            std.text.push_char(mut out, std.text.Char(control(first)))
+        }
+        if control(character) != 0 { held = character } else { std.text.push_char(mut out, own) }
+    }
+    if held != 0 { std.text.push_char(mut out, std.text.Char(control(held))) }
+    out
+}
+/// The control byte for the signs of a colour, a flag, an icon, a currency and a bracket.
+priv fn control(character: u32) -> u32 { match character { 0xa7 => 0x11, '@' => 0x12, 0xa3 => 0x13, 0xa4 => 0x14, '{' => 0x1a, _ => 0 } }
+
+/// What a file says in one language.
+pub struct ParsedFile {
+    pub entries: Vec<(str, str)>
+    pub logged: Vec<str>
+    pub refused: Vec<str>
+    /// Every language header, in any language.
+    pub headers: Vec<str>
+}
+
+priv fn is_space(c: u32) -> bool { c >= 9 && c <= 13 || c == 0x14 || c >= 0x1c && c <= 0x20 || c == 0xa0 || c == 0x2007 || c == 0x202f }
+priv fn in_key(byte: u8) -> bool { byte >= '0' && byte <= '9' || byte >= 'A' && byte <= 'Z' || byte >= 'a' && byte <= 'z' || byte is '\'' | '-' | '.' | '_' }
+/// The place of the first character from `at` on that is no space.
+priv fn after_spaces(text: str, at: u64) -> u64 {
+    let from = at
+    while from < text.len() {
+        if !is_space(std.text.decode_char(text, from).c) { break }
+        from = after(text, from, 1)
+    }
+    from
+}
+/// How many characters a piece of a text has.
+priv fn characters(text: str, from: u64, to: u64) -> u64 {
+    let bytes: [u8] = text
+    let count: u64 = 0
+    for at in from..to { if bytes[at] < 0x80 || bytes[at] >= 0xc0 { count += 1 } }
+    count
+}
+
+pub fn parse_file(bytes: [u8], language: str) -> ParsedFile {
+    let parsed = ParsedFile { entries: [], logged: [], refused: [], headers: [] }
+    if bytes.is_empty() { return parsed }
+    if !std.bytes.starts_with(bytes, b"\xef\xbb\xbf") {
+        parsed.logged.push("1: localisation files require UTF-8 with a leading BOM")
+        parsed.logged.push("1: leading UTF-8 BOM is missing; file skipped")
+        return parsed
+    }
+    let any_header = false
+    let keep = false
+    let text = ""
+    let at: u64 = 3
+    let number: u32 = 0
+    while at < bytes.len() {
+        number += 1
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        let length = end - at
+        // A line that is no text leaves the game with the line before it.
+        if std.bytes.is_valid_utf8(bytes[at..end]) { text = std.text.from_utf8_lossy(bytes[at..end]) } else { parsed.logged.push("$number: line is not valid UTF-8; previous decoded line reused") }
+        at = end + 1
+        let line: [u8] = text
+        let start = after_spaces(text, 0)
+        let before = characters(text, 0, start)
+        if start < line.len() && line[start] == '#' || before == length { continue }
+        let key_end = start
+        while key_end < line.len() && in_key(line[key_end]) { key_end += 1 }
+        let column = before + key_end - start + 1
+        if key_end == start {
+            parsed.logged.push("$number: invalid localisation key at column $column; remainder skipped")
+            break
+        }
+        if key_end == line.len() || line[key_end] != ':' {
+            parsed.logged.push("$number: key is missing its colon at column $column; remainder skipped")
+            break
+        }
+        let key: str = text[start..key_end].clone()
+        let value = key_end + 1
+        while value < line.len() && line[value] >= '0' && line[value] <= '9' { value += 1 }
+        value = after_spaces(text, value)
+        if value == line.len() {
+            keep = key.starts_with("l_") && key[2..] == language
+            any_header = true
+            parsed.headers.push(key)
+            continue
+        }
+        if line[value] != '"' {
+            parsed.logged.push("$number: value is missing its opening quote at column ${before + characters(text, start, value) + 1}; remainder skipped")
+            break
+        }
+        if !any_header {
+            parsed.refused.push("$number: entry $key precedes any language header; language context is uninitialized and the remainder is refused")
+            break
+        }
+        let from = value + 1
+        // The last quote of the line ends the value, whatever stands behind it.
+        let last = if std.bytes.rfind_byte(line[from..], '"') is .Some(own) { from + own } else { from }
+        let decoded = decode(text[from..last], before + characters(text, start, from), number, mut parsed.logged)
+        if keep { parsed.entries.push((key, decoded)) }
+    }
+    parsed
+}
+/// A value without its strokes, up to the first zero.
+priv fn decode(body: str, column: u64, line: u32, mut logged: Vec<str>) -> str {
+    let out = ""
+    let at: u64 = 0
+    let escaped = false
+    for own in body.chars() {
+        let character: u32 = own
+        if escaped {
+            escaped = false
+            match character {
+                '"' | '\\' => std.text.push_char(mut out, own)
+                'n' | 'N' => out.push("\n")
+                't' | 'T' => out.push("\t")
+                _ => {
+                    logged.push("$line: unsupported escape character $character at column ${column + at + 1}; escape kept without backslash")
+                    std.text.push_char(mut out, own)
+                }
+            }
+        } else if character == '\\' {
+            escaped = true
+        } else {
+            std.text.push_char(mut out, own)
+        }
+        at += 1
+    }
+    if escaped { out.push("\\") }
+    let bytes: [u8] = out
+    store(out[..std.bytes.find_byte(bytes, 0, bytes.len(), 0)])
+}
+
+/// The language a recording carries its texts in, where it differs from the one asked for.
+priv fn carried(layers: content.layers.Layers, language: str) -> str {
+    let .Some(own) = layers.recorded_language() else { return language.clone() }
+    if own != language { layers.notes.add { mut notes => let _ = notes.shaders.insert("Text is shown in $own, the language this recording was made in: it carries no $language text.") } }
+    own.to_owned()
+}
+
+/// A text file: files in a folder `replace` come last, then lower layers before higher ones.
+@derive(Eq, Ord)
+priv struct TextFile { replaces: bool, layer: u64, path: Vec<u8> }
+priv fn text_files(layers: content.layers.Layers, language: str) -> Vec<TextFile> fails { content.Failure } {
+    let fine = !language.is_empty()
+    for byte in std.bytes.of_str(language) { if !(byte >= 'a' && byte <= 'z' || byte == '_') { fine = false } }
+    if !fine { fail content.Failure.content("unsupported language name ${game.text.quoted(language)}") }
+    let files: Vec<TextFile> = []
+    for (path, layer) in layers.effective_paths()? { add_file(mut files, path, layer) }
+    for (path, layer) in layers.unproven_paths() { add_file(mut files, path, layer) }
+    files.sort()
+    files
+}
+priv fn add_file(mut files: Vec<TextFile>, path: [u8], layer: u64) {
+    if path.len() < 17 || !content.parser.same_word(path[..13], b"localisation/") || !content.parser.same_word(path[path.len() - 4..], b".yml") { return }
+    let (replaces, from) = (false, 0u64)
+    while from <= path.len() {
+        let to = std.bytes.find_byte(path, from, path.len(), '/')
+        if content.parser.same_word(path[from..to], b"replace") { replaces = true }
+        from = to + 1
+    }
+    files.push(TextFile { replaces, layer, path: path.to_vec() })
+}
+/// Reads every text file once, for whoever records what a result was made from.
+pub fn observe_files(layers: content.layers.Layers, language: str) needs { content.Reading } fails { content.Failure } {
+    let paths: Vec<Vec<u8>> = [file.path.clone() for file in text_files(layers, carried(layers, language))? if layers.unproven_layer(file.layer) is .None]
+    let _ = layers.scan_paths(paths, false, { _, _ => 0u8 })?
+}
+
+/// A text with the first plain file that has it; none for one that only a `replace` file has.
+priv struct Kept { file: Option<u64>, value: str }
+priv fn read_one(layers: content.layers.Layers, file: TextFile, language: str) -> ParsedFile needs { content.Reading } fails { content.Failure } {
+    let path = content.layers.normalize_path(file.path)?
+    parse_file(if layers.unproven_layer(file.layer) is .Some(_) { layers.read_unproven(file.layer, path)? } else { layers.read(path)? }, language)
+}
+
+/// Every text of the stack. The first file that has a text counts, but one in a `replace` folder goes over all.
+pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } {
+    let own = carried(layers, language)
+    let files = text_files(layers, own)?
+    let map: Map<str, Kept> = Map.new()
+    let (logged, refused, duplicates): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    // Texts of layers that the game did not prove it loaded.
+    let unproven: std.BTreeMap<u64, std.BTreeSet<str>> = std.BTreeMap.new()
+    let from: u64 = 0
+    while from < files.len() {
+        layers.check_stop()?
+        let to = std.num.min(from + 64, files.len())
+        let read = std.tasks.par_map(files.view_of()[from..to]) { file => try read_one(layers, file, own) }
+        for at in from..to {
+            let parsed = match read[at - from] { .Ok(told) => told, .Err(failure) => fail failure.clone() }
+            let shown = std.text.from_utf8_lossy(files[at].path)
+            if layers.unproven_layer(files[at].layer) is .Some(_) {
+                add_keys(mut unproven, files[at].layer, parsed.entries)
+                continue
+            }
+            for (key, value) in parsed.entries {
+                let before = map.index_of(key) catch { std.NotFound {} => std.u64.MAX }
+                if before == std.u64.MAX {
+                    map.insert(key.clone(), Kept { file: if files[at].replaces { .None } else { .Some(at) }, value: value.clone() })
+                    continue
+                }
+                let kept = map.values_view()[before].file
+                if files[at].replaces {
+                    map.insert(key.clone(), Kept { file: kept, value: value.clone() })
+                } else if kept is .Some(first) {
+                    duplicates.push("$key ${std.text.from_utf8_lossy(files[first].path)} $shown")
+                } else {
+                    map.insert(key.clone(), Kept { file: .Some(at), value: value.clone() })
+                }
+            }
+            for line in parsed.logged { logged.push("$shown:$line") }
+            for line in parsed.refused { refused.push("$shown:$line") }
+        }
+        from = to
+    }
+    let reach = content.layers.reach.of(layers)
+    for (layer, below, path) in reach.text_copies() { add_keys(mut unproven, layer, parse_file(layers.read_copy(below, path)?, own).entries) }
+    let withheld: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for missed in reach.text_misses() {
+        let why: Option<str> = match missed { .Folder { why } => .Some(why.clone()), .File { path, layer, why } => if in_language(layers, layer, path, own) { .Some(why.clone()) } else { .None } }
+        if why is .Some(told) && !withheld.contains("") { withheld.insert("", "the text is not recorded: $told") }
+    }
+    for (layer, keys) in unproven.entries_cloned() {
+        let name = layers.layer(layer).name()
+        let why: str = if layers.unproven_layer(layer) is .Some(told) { told.to_owned() } else { "" }
+        keys.for_each { key =>
+            let _ = map.remove(key)
+            if !withheld.contains(key) { withheld.insert(key.clone(), "the text $key is withheld: $name defines it, and $why") }
+        }
+        refused.push("${keys.len()} texts that $name defines are withheld: $why")
+    }
+    let entries: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (key, kept) in move map.into_entries() { entries.insert(key, kept.value) }
+    let out = content.texts.localisation.Localisation.packed_from(own, entries)?
+    out.logged = logged
+    out.refused = refused
+    out.duplicates = duplicates
+    out.withheld = withheld.entries_cloned()
+    out
+}
+priv fn add_keys(mut unproven: std.BTreeMap<u64, std.BTreeSet<str>>, layer: u64, entries: Vec<(str, str)>) {
+    let keys = unproven.remove(layer) ?? std.BTreeSet.new()
+    for (key, _) in entries { let _ = keys.insert(key.clone()) }
+    unproven.insert(layer, keys)
+}
+/// Whether a file may have texts of the language: it says so, it says nothing, or it cannot be read.
+priv fn in_language(layers: content.layers.Layers, layer: u64, path: [u8], language: str) -> bool needs { content.Reading } {
+    let bytes = layers.read_unproven(layer, path) catch { content.Failure { .. } => return true }
+    let headers = parse_file(bytes, language).headers
+    headers.is_empty() || headers.contains("l_$language")
+}
+
+/// The language the game shows for the player's setting: the one asked for, or the first the game has.
+pub fn selected_language(layers: content.layers.Layers, requested: Option<str>) -> str needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(LANGUAGE_LIST) catch { failure => fail content.map.movement.within(failure, LANGUAGE_LIST) }
+    let parsed = parse_file(bytes, "")
+    let declared: Vec<str> = []
+    for header in parsed.headers { if header.starts_with("l_") && header.len() > 2 { declared.push(header[2..].clone()) } }
+    if declared.is_empty() { fail content.Failure.content("$LANGUAGE_LIST declares no language${if parsed.logged.len() > 0 { " (line ${parsed.logged[0]})" } else { "" }}") }
+    if requested is .Some(wanted) { for name in declared { if wanted == "l_$name" { return name.clone() } } }
+    declared[0].clone()
+}

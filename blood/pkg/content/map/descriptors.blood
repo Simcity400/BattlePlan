@@ -144,7 +144,7 @@ pub struct InheritedEntity {
     pub states: std.BTreeMap<str, Vec<view EntityState>>
     pub get_state_from_parent: Option<bool>
     pub locators: std.BTreeMap<str, view Locator>
-    pub game_data: Option<view Result<EntityGameData, str>>
+    pub game_data: Option<Result<EntityGameData, str>>
     pub sources: Vec<view Vec<u8>>
 }
 
@@ -228,12 +228,12 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
             let source: view Vec<u8> = own.sources[at]
             out.sources.push(source)
         }
-        if out.mesh is .None && own.mesh is .Some(mesh) { out.mesh = .Some(mesh) }
-        if out.unbound_mesh is .None && own.unbound_mesh is .Some(mesh) { out.unbound_mesh = .Some(mesh) }
+        if out.mesh is .None { out.mesh = lent(own.mesh) }
+        if out.unbound_mesh is .None { out.unbound_mesh = lent(own.unbound_mesh) }
         if out.scale is .None { out.scale = own.scale }
         if own.clone is .None { out.cull_radius = own.cull_radius }
-        if out.game_data is .None && own.game_data is .Some(data) { out.game_data = .Some(data) }
-        if out.default_state is .None && own.default_state is .Some(state) { out.default_state = .Some(state) }
+        if out.game_data is .None { out.game_data = own_data(own.game_data) }
+        if out.default_state is .None { out.default_state = lent(own.default_state) }
         if out.get_state_from_parent is .None { out.get_state_from_parent = own.get_state_from_parent }
         for at in 0..own.locators.len() {
             if !out.locators.contains(own.locators[at].0) {
@@ -242,12 +242,18 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
             }
         }
         // A state the clone declares replaces all of that name it would have from its parent.
-        let fresh: Map<str, Vec<view EntityState>> = Map.new()
-        for at in 0..own.states.len() {
-            let state: view EntityState = own.states[at]
-            if !out.states.contains(state.name) { fresh.push_entry(state.name.clone(), state) }
+        let fresh: Vec<str> = []
+        for state in own.states { if !out.states.contains(state.name) && !fresh.contains(state.name) { fresh.push(state.name.clone()) } }
+        for name in fresh {
+            let variants: Vec<view EntityState> = []
+            for at in 0..own.states.len() {
+                if own.states[at].name == name {
+                    let state: view EntityState = own.states[at]
+                    variants.push(state)
+                }
+            }
+            out.states.insert(name.clone(), variants)
         }
-        for (name, variants) in move fresh.into_entries() { out.states.insert(name, variants) }
     }
     let link = chain.len()
     while link > 0 {
@@ -262,6 +268,8 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
     }
     .Some(out)
 }
+priv fn lent(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }
+priv fn own_data(data: Option<Result<EntityGameData, str>>) -> Option<Result<EntityGameData, str>> { data.clone() }
 /// The model of an entity, or of a mesh where no entity has the name.
 pub fn DescriptorView.resolve_entity(descriptors: DescriptorView, name: str) -> Option<ResolvedEntity> from { descriptors } {
     let .Some(inherited) = descriptors.inherit(name) else {
@@ -342,8 +350,10 @@ priv fn Roster.refused_below(roster: Roster, descriptors: DescriptorView, entity
         }
     }
     above.push(entity.clone())
-    for attachment in inherited.attachments {
-        if roster.refused_below(descriptors, attachment.entity, mut above) is .Some(reason) { return .Some("its attached entity ${attachment.entity} is refused: $reason") }
+    let children: Vec<str> = [own.entity.clone() for own in inherited.attachments]
+    for child in children {
+        let below = roster.refused_below(descriptors, child, mut above)
+        if below is .Some(reason) { return .Some("its attached entity $child is refused: $reason") }
     }
     above.truncate(above.len() - 1)
     .None
