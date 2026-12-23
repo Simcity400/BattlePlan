@@ -1,0 +1,25 @@
+namespace engine.army
+
+fn models_in(move image: engine.memory.Image, seeds: Vec<DivisionSeed>) -> (Vec<ModelInputsRow>, u32) fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let rows: Vec<ModelInputsRow> = []
+        let training = ModelInputsRow.capture(WORLD, seeds, .Rows(seeds.len()), mut rows)?
+        (move rows, training)
+    }
+}
+
+test "what a division's model is chosen by is the same as in its state, and each part may be missing alone" {
+    let scene = climate_world((SHOWN, 9_000_000), (OTHER, 8_000_000))
+    scene.u8(G1 + 0x19d, 1)
+    let seed = first_seed(scene)
+    let row = state_in(scene)?
+    let whole = ModelInputsRow { division: row.division, model_number: .Some(row.model_number), camouflage: row.camouflage, exercising: .Some(row.exercising) }
+    assert whole.camouflage == .Some(ArmyCamouflage { category: .Some(7) }) && whole.exercising == .Some(1)
+    assert models_in(scene.image(), [seed.clone()])? == ([whole], 1)
+    assert models_in(scene.torn([WAY]), [seed.clone()])? == ([ModelInputsRow { camouflage: .None, ..whole }], 1)
+    assert models_in(scene.torn([G1 + 0x19d]), [seed.clone()])? == ([ModelInputsRow { exercising: .None, ..whole }], 0)
+    // The countries are needed only to tell who plays them.
+    assert models_in(scene.torn([WORLD + 0x310]), [seed.clone()])? == ([ModelInputsRow { exercising: .None, ..whole }], 1)
+    let other = DivisionSeed { handle: .Some(1), ..seed.clone() }
+    assert models_in(scene.image(), [other, seed.clone()])? == ([ModelInputsRow { division: seed.division }, whole], 1)
+}

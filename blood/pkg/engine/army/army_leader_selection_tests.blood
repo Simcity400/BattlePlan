@@ -1,0 +1,41 @@
+namespace engine.army
+
+/// Remembers one commander and one army, and counts what was read of others.
+layer HeldSelection(leader: u64, group: u64, read: view std.cell.Cell<u64>): SelectionCarry {
+    fn leader(asked: u64) -> Option<u64> { if asked == leader { .Some(77) } else { .None } }
+    fn group(asked: u64) -> Option<GroupFields> { if asked == group { .Some(GroupFields { leader: GENERAL, training: 1, hq_provider: 0 }) } else { .None } }
+    fn group_read(_group: u64, fields: GroupFields) { read.set(read.get() * 10 + (if fields.leader == GENERAL { 1 } else { 2 })) }
+}
+
+test "each division gets its army's commander, and what is remembered is not read" {
+    let scene = commanded_scene()
+    scene.u8(HIS_ARMY + 0x19d, 1)
+    scene.u64(GENERAL + UnitLeader.TYPE.offset, reference(3, UnitLeader.REFERENCE_TYPE))
+    let division = DivisionSeed { orders_group: .Some(HIS_ARMY), class: .Some(0), ..DivisionSeed.of(FIELD_DIVISION, 1) }
+    let nobody = DivisionSeed { orders_group: .Some(0), ..division.clone() }
+    let ordinary: Option<MovementBlock> = .Some(MovementBlock { accumulator: 0x4418, is_separate_hq: false })
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let read: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+        let seeds: Vec<DivisionSeed> = [division.clone(), nobody, division.clone()]
+        provide { HeldSelection(0, 0, read) } {
+            assert ArmyLeader.capture_selections(mut seeds) == SelectionCounts { groups: 1, leaders: 1 }
+        }
+        assert read.get() == 1
+        assert seeds[0].selected == .Some(ArmyLeaderSelected { leader: .Some(.Ok(GENERAL)), handle: .Some(reference(3, UnitLeader.REFERENCE_TYPE)), block: .Ok(ordinary), training: .Some(.Ok(1)) })
+        assert seeds[2].selected == seeds[0].selected
+        assert seeds[1].selected == .Some(ArmyLeaderSelected { leader: .None, handle: .None, block: .Ok(.None), training: .None })
+    }
+    // The army and the commander are gone: only what is remembered can answer.
+    let empty = Scene.new(0x1000, 0x10)
+    empty.features(0)
+    provide { engine.memory.Memory.Recorded(empty.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let read: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+        let seeds: Vec<DivisionSeed> = [division]
+        provide { HeldSelection(GENERAL, HIS_ARMY, read) } {
+            assert ArmyLeader.capture_selections(mut seeds) == SelectionCounts { groups: 1, carried_groups: 1, leaders: 1, carried: 1 }
+        }
+        assert read.get() == 0
+        let selected = seeds[0].selected ?? { fail engine.memory.Refused { why: "nobody was selected" } }
+        assert selected.handle == .Some(77) && selected.training == .Some(.Ok(1)) && selected.leader == .Some(.Ok(GENERAL))
+    }
+}

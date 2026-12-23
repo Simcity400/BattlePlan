@@ -33,6 +33,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
     let seeds = number(args[3])?
     let rate = number(args[4])?
     let holes = Holes.by_hour(read_file(std.path.join(std.path.parent(args[5]) ?? "", "holes.rust"))?.into_str() ?? "", captures)
+    let made = Made.by_seed(read_file(std.path.join(std.path.parent(args[5]) ?? "", "made.rust"))?.into_str() ?? "", seeds)
     let recorded = read_file(args[1])?
     let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
     let game = read_file(args[0])?
@@ -47,7 +48,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             if step.kind != .GateClosed || step.what != 1 { continue }
             let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
             out.push("hour ${step.hour}\n")
-            provide { Damaged(0, rate, holes[done]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.army.MembershipSignals.Nothing, engine.army.SelectionCarry.Nothing } {
+            provide { Damaged(0, rate, holes[done], made[0]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.army.MembershipSignals.Nothing, engine.army.SelectionCarry.Nothing } {
                 push_hour(state, step.hour, mut out)
             }
             done += 1
@@ -57,7 +58,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             if undamaged is .Err(halt) { std.sys.Stdio.eprintln(halt.text()) }
             for seed in 1..=seeds {
                 out.push("seed $seed\n")
-                provide { Damaged(seed, rate, holes[0]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.army.MembershipSignals.Nothing, engine.army.SelectionCarry.Nothing } {
+                provide { Damaged(seed, rate, holes[0], made[seed]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.army.MembershipSignals.Nothing, engine.army.SelectionCarry.Nothing } {
                     push_hour(state, step.hour, mut out)
                 }
             }
