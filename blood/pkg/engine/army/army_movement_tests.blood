@@ -1,0 +1,84 @@
+namespace engine.army
+
+fn speed_keys(scene: Scene, mut keys: Vec<u32>) fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { Army.movement_speed_keys(T1, mut keys)? }
+}
+test "a template's speed goes by its first battalion, then by the battalion's categories in order" {
+    let scene = small_world()
+    let battalion: u64 = 0x1_a000
+    scene.u64(T1 + 0x1a8, battalion)
+    scene.table(battalion, SubUnitDefinition.VTABLE_RVA)
+    scene.u32(battalion + 0x5d8, 0x31)
+    scene.pointers(battalion + 0x508, 0x2_c000, [0x2_c100, 0x2_c200, 0x2_c100, 0x2_c300])
+    scene.u32(0x2_c100 + 0x60, 0x40)
+    scene.u32(0x2_c300 + 0x60, 0x41)
+    let keys: Vec<u32> = [7]
+    speed_keys(scene, mut keys)?
+    assert keys == [7, 0x31, 0x40, 0x40, 0x41]
+    scene.u32(battalion + 0x5d8, 0)
+    keys.clear()
+    speed_keys(scene, mut keys)?
+    assert keys == [0x40, 0x40, 0x41]
+    scene.u64(0x2_c000 + 24, 0x7fff_0000)
+    assert (try speed_keys(scene, mut keys)).is_err()
+    scene.u32(battalion + 0x508 + 12, 5)
+    assert (try speed_keys(scene, mut keys)).is_err()
+    assert keys == [0x40, 0x40, 0x41]
+}
+
+const LENDER: u64 = 0x5000
+const BORROWER: u64 = 0x7000
+const LAND: u64 = 0x1_a000
+const BUCKETS: u64 = 0x1_b000
+const VALUES: u64 = 0x1_c000
+const RAILWAY: u32 = game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT
+const FRIENDS_RAILWAY: u32 = game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT_FOR_CONTROLLER
+
+/// A division of country 3 lent to country 2 in a state that country 2 controls. The state closes its railways to all but
+/// its controller's friends, for whom 17 is said.
+fn railway_world() -> Scene {
+    let scene = small_world()
+    scene.definitions(0x3_0000)
+    scene.table(LAND, engine.world.State.VTABLE_RVA)
+    scene.u32(LAND + 0xcc, 2)
+    scene.u64(LAND + 0x8d0, BUCKETS)
+    scene.u8(LAND + 0x8d0 + 16, 1)
+    scene.modifiers(LAND + 0x558, VALUES, [(RAILWAY, 0), (FRIENDS_RAILWAY, 17)])
+    scene
+}
+fn railway_in(move image: engine.memory.Image, owner: u32, roster: Option<u32>) -> Result<game.values.strategic_action.StrategicRedeploymentInputs, game.values.strategic_action.StrategicActionFailure> {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        try Army.strategic_redeployment_inputs(WORLD, owner, if owner == 2 { BORROWER } else { LENDER }, roster) { .Ok(LAND) }
+    }
+}
+
+test "the railways go by the country, then by the state's word for the lender, then by its controller's" {
+    let scene = railway_world()
+    let all = game.values.strategic_action.StrategicRedeploymentInputs { country_modifier: 0, state_modifier: .Some(0), friendly_state_modifier: .Some(17) }
+    assert railway_in(scene.image(), 2, .Some(3)) == .Ok(all)
+    // The state has its own modifiers for the slot of country 3, whichever number of it is asked for.
+    scene.u8(BUCKETS + 4, 1)
+    scene.u32(BUCKETS + 8, 1)
+    scene.modifiers(BUCKETS + 0x20, VALUES + 0x100, [(RAILWAY, -9)])
+    assert railway_in(scene.torn([LAND + 0x558, LAND + 0xcc]), 2, .Some(3)) == .Ok(game.values.strategic_action.StrategicRedeploymentInputs { state_modifier: .Some(-9), friendly_state_modifier: .None, ..all })
+    assert railway_in(scene.image(), 2, .Some(1))?.state_modifier == .Some(-9)
+    scene.u32(BUCKETS + 8, 2)
+    assert railway_in(scene.image(), 2, .Some(3)) == .Ok(all)
+}
+
+test "what the country forbids is settled before the state is looked at" {
+    let scene = railway_world()
+    scene.modifiers(BORROWER + 0x5b8, VALUES + 0x200, [(RAILWAY, std.i64.MIN)])
+    let settled_by = game.values.strategic_action.StrategicRedeploymentInputs { country_modifier: std.i64.MIN, state_modifier: .None, friendly_state_modifier: .None }
+    assert railway_in(scene.torn([LAND, LAND + 0x558]), 2, .Some(3)) == .Ok(settled_by)
+    scene.modifiers(LENDER + 0x5b8, VALUES + 0x200, [(RAILWAY, 21)])
+    assert railway_in(scene.image(), 3, .Some(3))?.country_modifier == 21
+}
+
+test "each part that is not known has its own word" {
+    let scene = railway_world()
+    assert railway_in(scene.torn([VALUES + 24]), 2, .Some(3)) == .Err(.FriendlyStateModifier)
+    assert railway_in(scene.torn([VALUES + 8]), 2, .Some(3)) == .Err(.StateModifier)
+    assert railway_in(scene.torn([BORROWER + 0x5b8]), 2, .Some(3)) == .Err(.CountryModifier)
+    assert railway_in(scene.torn([LAND + 0xcc]), 2, .Some(3)) == .Err(.Friendly)
+}

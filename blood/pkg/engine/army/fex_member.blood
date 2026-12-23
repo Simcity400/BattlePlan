@@ -14,7 +14,7 @@ pub const FexMember.ATTRIBUTION_NAME: engine.memory.Field<FexMember, engine.memo
 pub const FexMember.STATE: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0xe0 }
 pub const FexMember.ARRIVAL_HOURS: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0xe4 }
 pub const FexMember.GROUP: engine.memory.Field<FexMember, u64> = engine.memory.Field { offset: 0xe8 }
-pub const FexMember.DAMAGE_ENTRIES: engine.memory.Field<FexMember, engine.memory.List> = engine.memory.Field { offset: 0x108 }
+pub const FexMember.DAMAGE_ENTRIES: u64 = 0x108
 pub const FexMember.BATTLE_SLOT: engine.memory.Field<FexMember, i32> = engine.memory.Field { offset: 0x120 }
 pub const FexMember.RECEIVED_CRITICALS: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0x124 }
 pub const FexMember.EVACUATION_STATE: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0x128 }

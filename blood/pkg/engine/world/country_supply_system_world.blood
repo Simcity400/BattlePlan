@@ -1,27 +1,83 @@
+/// The supply of the whole world, `CSupplySystem`, which has a system for each country.
 namespace engine.world
 
 @derive(Copy)
 pub struct CountrySupplySystemWorld {}
 
-pub const CountrySupplySystemWorld.COUNTRY_COMPANION_DATA: engine.memory.Field<CountrySupplySystemWorld, engine.memory.List> = engine.memory.Field { offset: 0x120 }
-pub const CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA: engine.memory.Field<CountrySupplySystemWorld, engine.memory.List> = engine.memory.Field { offset: 0x108 }
+priv const CountrySupplySystemWorld.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f02b8 }
+priv const CountrySupplySystemWorld.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f02e0 }
 pub const CountrySupplySystemWorld.PROVINCE_DATA: engine.memory.Field<CountrySupplySystemWorld, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+/// For each country the countries whose supply it may use.
+pub const CountrySupplySystemWorld.FOREIGN_SOURCES: engine.memory.Field<CountrySupplySystemWorld, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+pub const CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA: engine.memory.Field<CountrySupplySystemWorld, engine.memory.List> = engine.memory.Field { offset: 0x108 }
+pub const CountrySupplySystemWorld.COUNTRY_COMPANION_DATA: engine.memory.Field<CountrySupplySystemWorld, engine.memory.List> = engine.memory.Field { offset: 0x120 }
 
-pub struct CountrySupplySystemWorldReader {}
+/// Where the supply system of the game lies.
+pub fn CountrySupplySystemWorld.read_root(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = target(engine.memory.Object<GameState> { address: game_state }.read(GameState.SUPPLY_SYSTEM), "supply system pointer unreadable or null")?
+    let primary = site(CountrySupplySystemWorld.VTABLE_RVA, NO_TABLE)?
+    let secondary = site(CountrySupplySystemWorld.SECONDARY_VTABLE_RVA, NO_TABLE)?
+    let tables: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(pointer, mut tables) { fail engine.memory.Refused { why: "supply system vtables unreadable" } }
+    if std.bytes.load_u64_le(tables, 0) != primary || std.bytes.load_u64_le(tables, 8) != secondary { fail engine.memory.Refused { why: "supply system vtable mismatch" } }
+    pointer
+}
 
+/// The supply of a country, and the record beside it that the game keeps apart.
 @derive(Copy)
 pub struct CountrySystem { pub pointer: u64, pub country: engine.memory.Country, pub companion: u64 }
 
-pub fn CountrySupplySystemWorld.read_root(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.new(game_state: u64) -> CountrySupplySystemWorldReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.province_count(reader: CountrySupplySystemWorldReader) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.regions(reader: CountrySupplySystemWorldReader, mut output: Vec<WeatherManagerRegionWeatherRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.custom_sea(reader: CountrySupplySystemWorldReader, region_id: i32, count: u32) -> Vec<i16> fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.provinces(reader: CountrySupplySystemWorldReader, mut output: Vec<WeatherManagerProvinceWeatherRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.movement_record(reader: CountrySupplySystemWorldReader, id: i32, area: bool) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.manager(reader: CountrySupplySystemWorldReader, mut output: Vec<ManagerRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.counts(reader: CountrySupplySystemWorldReader) -> [u64; 2] { sys.missing() }
-pub fn CountrySupplySystemWorldReader.sources(reader: CountrySupplySystemWorldReader, mut output: Vec<ThreatSourceRow>, mut reasons: Vec<u8>) -> SourceOutcome needs { engine.memory.Game } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.count(reader: CountrySupplySystemWorldReader) -> u32 { sys.missing() }
-pub fn CountrySupplySystemWorldReader.country(reader: CountrySupplySystemWorldReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystemWorldReader.at(reader: CountrySupplySystemWorldReader, slot: u32) -> Option<CountrySystem> fails { engine.memory.Refused } { sys.missing() }
+pub struct CountrySupplySystemWorldReader {
+    priv countries: engine.country.CountryReader
+    priv slots: engine.memory.List
+    priv systems: engine.memory.List
+    priv companions: engine.memory.List
+    priv root: u64
+    priv primary: u64
+    priv secondary: u64
+}
+
+pub fn CountrySupplySystemWorldReader.new(game_state: u64) -> CountrySupplySystemWorldReader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let root = CountrySupplySystemWorld.read_root(game_state)?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let slots = some(engine.memory.Object<GameState> { address: game_state }.list(GameState.COUNTRIES, 8), "country array unreadable or invalid")?
+    let world = engine.memory.Object<CountrySupplySystemWorld> { address: root }
+    let systems = some(world.list(CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA, 8), "country supply array unreadable or invalid")?
+    let companions = some(world.list(CountrySupplySystemWorld.COUNTRY_COMPANION_DATA, engine.parts.SupplyCompanion.STRIDE), "country supply companion array unreadable or invalid")?
+    if systems.count != countries.count() || companions.count != countries.count() { fail engine.memory.Refused { why: "country supply array counts differ from country slots" } }
+    let primary = site(CountrySupplySystem.VTABLE_RVA, NO_TABLE)?
+    let secondary = site(CountrySupplySystem.SECONDARY_VTABLE_RVA, NO_TABLE)?
+    CountrySupplySystemWorldReader { countries: move countries, slots, systems, companions, root, primary, secondary }
+}
+pub fn CountrySupplySystemWorldReader.count(reader: CountrySupplySystemWorldReader) -> u32 { reader.systems.count }
+pub fn CountrySupplySystemWorldReader.root(reader: CountrySupplySystemWorldReader) -> u64 { reader.root }
+pub fn CountrySupplySystemWorldReader.country(reader: CountrySupplySystemWorldReader, slot: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } { reader.countries.at(slot)? }
+pub fn CountrySupplySystemWorldReader.resolve_country(reader: CountrySupplySystemWorldReader, raw: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } { reader.countries.resolve(raw)? }
+/// The slot of a country's number, 0 for nobody, `.None` for a number that no country has.
+pub fn CountrySupplySystemWorldReader.canonical_slot(reader: CountrySupplySystemWorldReader, raw: u32) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } { if raw == 0 { .Some(0) } else { reader.countries.link(raw)? } }
+/// Whether two numbers mean the same country. Two that no country has do.
+pub fn CountrySupplySystemWorldReader.same_country(reader: CountrySupplySystemWorldReader, left: u32, right: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if left == right { return true }
+    if left == 0 || right == 0 { return false }
+    let slot = reader.canonical_slot(left)?
+    slot == reader.canonical_slot(right)?
+}
+
+/// The supply of the country in a slot, `.None` when no country has the slot as its own.
+pub fn CountrySupplySystemWorldReader.at(reader: CountrySupplySystemWorldReader, slot: u32) -> Option<CountrySystem> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if slot == 0 { fail engine.memory.Refused { why: "country supply sentinel is not a country" } }
+    let pointer = some(engine.memory.read<u64>(reader.systems.element(slot, 8) ?? 0), "country supply slot unreadable")?
+    if some(engine.memory.read<u64>(reader.slots.element(slot, 8) ?? 0), "supply country slot unreadable")? == 0 {
+        if pointer != 0 { fail engine.memory.Refused { why: "country supply has no country" } }
+        return .None
+    }
+    let .Some(country) = reader.countries.at(slot)? else { return .None }
+    if pointer == 0 { fail engine.memory.Refused { why: "country has no supply system" } }
+    let companion = some(reader.companions.element(slot, engine.parts.SupplyCompanion.STRIDE), "country supply companion address overflow")?
+    let tables: [u8; 16] = [0; 16]
+    let owners: [u8; 24] = [0; 24]
+    if !engine.memory.read_bytes(pointer, mut tables) || !engine.memory.read_bytes(engine.memory.Object<CountrySupplySystem> { address: pointer }.address_of(CountrySupplySystem.SUPPLY_SYSTEM), mut owners) { fail engine.memory.Refused { why: "country supply authentication fields unreadable" } }
+    if std.bytes.load_u64_le(tables, 0) != reader.primary || std.bytes.load_u64_le(tables, 8) != reader.secondary { fail engine.memory.Refused { why: "country supply vtable mismatch" } }
+    if std.bytes.load_u64_le(owners, 0) != reader.root || std.bytes.load_u64_le(owners, 8) != country.pointer || std.bytes.load_u64_le(owners, 16) != companion { fail engine.memory.Refused { why: "country supply ownership mismatch" } }
+    .Some(CountrySystem { pointer, country, companion })
+}
