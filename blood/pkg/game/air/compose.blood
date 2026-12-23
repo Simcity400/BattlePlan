@@ -1,0 +1,75 @@
+/// What the map and its lists say about the air over a region: whose side, by which country's eyes, with which row.
+namespace game.air
+
+/// One country's scores in a region. `raw` is the number of its recorded row.
+@derive(Eq)
+pub struct Pair { pub tag: str, pub raw: u32, pub friendly: i64, pub enemy: i64 }
+
+/// What an hour's recording can tell about the scores.
+pub struct Operands {
+    pub identity_known: bool
+    /// Countries that exist.
+    pub present: Set<str>
+    /// Countries whose scores were read, also where they have none.
+    pub witnessed: Set<str>
+    /// Countries whose scores can't be trusted.
+    pub invalid: Set<str>
+    pub complete: bool
+    pub unresolved: bool
+}
+pub fn Operands.new() -> Operands { Operands { identity_known: false, present: Set.new(), witnessed: Set.new(), invalid: Set.new(), complete: false, unresolved: false } }
+
+@derive(Eq)
+pub enum Cell { Reason(str), Sides(SidesCell), View { side: Option<u32>, leader: Option<str>, row: Option<u32> } }
+
+/// The sides are given by their place in the roster.
+@derive(Eq)
+pub struct Part { pub side: u32, pub tag: str, pub raw: u32 }
+@derive(Eq)
+pub struct Viewpoint { pub side: u32, pub tag: str }
+@derive(Eq)
+pub struct SidesCell {
+    pub parts: Vec<Part> = []
+    pub viewpoints: Vec<Viewpoint> = []
+    pub unknown: Vec<u32> = []
+    pub no_air_object: Vec<u32> = []
+    pub filtered: bool = false
+    pub excluded: u64 = 0
+}
+
+@derive(Eq)
+pub enum View { Sides, Side(Option<u32>), Country(str) }
+
+@derive(Copy, Eq)
+priv struct Membership { collective: Option<u32>, lone: Option<u32> }
+
+/// The sides of an hour, ready to be looked up by country.
+pub struct Roster { priv sides: Vec<AssignedSide>, priv members: Map<str, Membership>, priv collectives: Vec<u32> }
+
+pub fn Roster.new(move sides: Vec<AssignedSide>) -> Roster { sys.missing() }
+pub fn Roster.sides(roster: Roster) -> [AssignedSide] { roster.sides }
+
+@derive(Copy, Eq)
+priv enum State { Identity, NoSides, Absent, Side(u32), Country, Sides }
+
+/// One question about one hour. The regions are asked one by one; the pairs of each ascend by tag.
+pub struct Compose {
+    priv roster: Option<view Roster>
+    priv operands: view Operands
+    priv country: str
+    priv state: State
+    priv complete: bool
+    /// The sides that show even where they have no score, or nothing when that can't be known.
+    priv shown: Option<Vec<u32>>
+    priv excluded: u64
+}
+
+pub fn Compose.new(roster: Option<view Roster>, operands: view Operands, move view: View) -> Compose from { roster, operands } { sys.missing() }
+pub fn Compose.excluded(compose: Compose) -> u64 { compose.excluded }
+pub fn Compose.cell(compose: Compose, area: [Pair]) -> Cell { sys.missing() }
+/// All sides' scores together.
+pub fn Compose.activity(compose: Compose, area: [Pair]) -> uint.U128 { sys.missing() }
+/// Each side with a score above zero, by its place in the roster.
+pub fn Compose.scores(compose: Compose, area: [Pair]) -> Vec<(u32, u64)> { sys.missing() }
+/// Every side that shows somewhere, in the order in which it is first met.
+pub fn Compose.uses(compose: Compose, areas: [Vec<Pair>]) -> Vec<u32> { sys.missing() }

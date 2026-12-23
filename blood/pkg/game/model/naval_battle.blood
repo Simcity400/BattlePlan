@@ -1,0 +1,133 @@
+/// A naval battle over its hours: fleets, ships sunk and how it ended.
+namespace game.model.naval_battle
+
+pub const SHIPS_NOT_RECORDED: str = "Engaged ships were not recorded"
+priv const CONVOYS_NOT_RECORDED: str = "Engaged convoys were not recorded"
+priv const SHIPS_SUNK_NOT_RECORDED: str = "Ships sunk were not recorded"
+priv const CONVOYS_SUNK_NOT_RECORDED: str = "Convoys sunk were not recorded"
+priv const IC_NOT_RECORDED: str = "IC lost was not recorded"
+pub const LOSSES_SO_FAR: str = "Observed losses so far; actual losses may be higher until the battle result is recorded."
+pub const FLEETS_NOT_RECORDED: str = "Fleet identities not recorded"
+pub const RESULT_NOT_RECORDED: str = "Result not recorded"
+pub const NOT_AT_THIS_HOUR: str = "Not recorded at this hour"
+pub const LOCATION_NOT_RECORDED: str = "Battle location was not recorded"
+
+@derive(Copy, Eq, Hash)
+pub enum NavalBattleStatus { Ongoing, AttackerWon, DefenderWon, Unknown }
+pub fn NavalBattleStatus.name(status: NavalBattleStatus) -> str {
+    match status {
+        .Ongoing => "Ongoing"
+        .AttackerWon => "Attacker Won"
+        .DefenderWon => "Defender Won"
+        .Unknown => "Ended"
+    }
+}
+pub fn NavalBattleStatus.named(text: str) -> NavalBattleStatus {
+    match text {
+        "Ongoing" => .Ongoing
+        "Attacker Won" => .AttackerWon
+        "Defender Won" => .DefenderWon
+        _ => .Unknown
+    }
+}
+@derive(Eq)
+pub enum NavalResultAt { Ongoing, UnderWay, AttackerWon, DefenderWon, Unknown { reason: str }, Gap { reason: str } }
+
+/// In every pair the attacker comes first. `resulted`: the game's own result was there.
+@derive(Eq)
+pub struct NavalCourseRead {
+    pub hour: i32
+    pub status: NavalBattleStatus
+    pub resulted: bool
+    pub ships: [Option<u32>; 2]
+    pub convoys: [Option<u32>; 2]
+    pub ships_sunk: [Option<u32>; 2]
+    pub convoys_sunk: [Option<u32>; 2]
+    pub ic_fixed5: [Option<i64>; 2]
+    pub countries: [Vec<u32>; 2]
+    pub countries_missing: [Option<str>; 2]
+}
+@derive(Eq)
+pub struct NavalSideFigures {
+    pub ships: game.model.land_battle.Figure<u32>
+    pub convoys: game.model.land_battle.Figure<u32>
+    pub ships_sunk: game.model.land_battle.Figure<u32>
+    pub convoys_sunk: game.model.land_battle.Figure<u32>
+    pub ic_fixed5: game.model.land_battle.Figure<i64>
+}
+@derive(Eq)
+pub struct NavalFleetSide { pub names: Vec<str>, pub unknown: Option<str> }
+pub fn NavalFleetSide.unknown(reason: str) -> NavalFleetSide { NavalFleetSide { names: [], unknown: .Some(reason.clone()) } }
+@derive(Eq)
+pub struct NavalFleetRead { pub hour: i32, pub sides: [NavalFleetSide; 2] }
+/// `known_at`: the first hour whose recording tells of the sinking.
+@derive(Eq)
+pub struct NavalNamedShip { pub sink_hour: i32, pub known_at: i32, pub name: Option<str>, pub class_name: Option<str>, pub cause: Option<str>, pub cause_missing: Option<str> }
+
+/// The reads and fleet reads ascend by hour.
+@derive(Eq)
+pub struct NavalBattleDetail {
+    pub key: game.model.battle_link.NavalBattleKey
+    pub start_hour: i32
+    pub end_hour: Option<i32>
+    pub end_seen: bool
+    pub province: Option<u32>
+    pub port_strike: bool
+    pub place: Option<str>
+    pub place_missing: Option<str>
+    pub status: NavalBattleStatus
+    pub result_hour: Option<i32>
+    pub final_countries: [Vec<u32>; 2]
+    pub final_countries_missing: [Option<str>; 2]
+    pub reads: Vec<NavalCourseRead>
+    pub fleet_reads: Vec<NavalFleetRead>
+    pub named_ships: Vec<NavalNamedShip>
+    pub ship_read: Option<i32>
+    pub gaps: Vec<game.model.battle_link.HourSpan>
+    pub unavailable: Option<str>
+}
+@derive(Eq)
+pub struct SinkingSummary {
+    pub occurrence: game.model.battle_link.OccurrenceId
+    pub sink_hour: i32
+    pub ship: Option<str>
+    pub ship_missing: Option<str>
+    pub class_name: Option<str>
+    pub class_missing: Option<str>
+    pub victim_slot: Option<u32>
+    pub victim_missing: Option<str>
+    pub killer_slot: Option<u32>
+    pub killer_missing: Option<str>
+    pub sea_zone: Option<str>
+    pub sea_zone_missing: Option<str>
+    pub cause: Option<str>
+    pub cause_missing: Option<str>
+    pub combat_ref: Option<u64>
+    pub battle_missing: Option<str>
+}
+
+/// `sinking:HOUR@BORN.ID`.
+pub fn encode_sinking_subject(sink_hour: i32, occurrence: game.model.battle_link.OccurrenceId) -> str { "sinking:$sink_hour@${occurrence.born}.${occurrence.id}" }
+pub fn parse_sinking_subject(subject: str) -> Option<(i32, game.model.battle_link.OccurrenceId)> { sys.missing() }
+
+/// The end, unless it lies after `as_of`.
+pub fn NavalBattleDetail.gated_end_hour(battle: NavalBattleDetail, as_of: i32) -> Option<i32> { if battle.end_hour is .Some(hour) && hour <= as_of { .Some(hour) } else { .None } }
+pub fn NavalBattleDetail.in_gap(battle: NavalBattleDetail, hour: i32) -> bool { battle.gaps.any({ gap => gap.contains(hour) }) }
+/// Whether the battle is over at `local_hour`, the last one of `span`.
+pub fn NavalBattleDetail.settled(battle: NavalBattleDetail, local_hour: i32, span: Option<game.model.battle_link.HourSpan>, as_of: i32) -> bool { sys.missing() }
+/// The place of the last read that counts at the hour.
+pub fn NavalBattleDetail.read_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> Option<u64> { sys.missing() }
+pub fn NavalBattleDetail.countries_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> [game.model.land_battle.SideCountries; 2] { sys.missing() }
+pub fn NavalBattleDetail.figures_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> [NavalSideFigures; 2] { sys.missing() }
+pub fn NavalBattleDetail.result_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> NavalResultAt { sys.missing() }
+/// The fleets and the hour they were read.
+pub fn NavalBattleDetail.fleets_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> (Option<i32>, [NavalFleetSide; 2]) { sys.missing() }
+/// The ships known to be sunk by then, by the hour they sank: their places in `named_ships`. And the hour of the last read.
+pub fn NavalBattleDetail.named_ships_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> (Option<i32>, Vec<u64>) { sys.missing() }
+
+/// `fl:name;name|reason`.
+pub fn encode_fleet_side(side: NavalFleetSide) -> str { sys.missing() }
+pub fn decode_fleet_side(raw: str) -> Option<NavalFleetSide> { sys.missing() }
+/// `cn:slot,slot|reason`.
+pub fn encode_country_side(slots: [u32], missing: Option<str>) -> str { sys.missing() }
+pub fn decode_country_side(raw: str) -> Option<(Vec<u32>, Option<str>)> { sys.missing() }

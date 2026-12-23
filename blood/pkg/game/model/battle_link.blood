@@ -1,0 +1,133 @@
+/// Which battle a sinking, a log row or a result belongs to, and which hours of it can be played.
+namespace game.model.battle_link
+
+pub const NO_BATTLE_FOR_SINKING: str = "The recording names no battle for this sinking"
+priv const AMBIGUOUS_BATTLE: str = "More than one battle with this reference was live then"
+pub const BATTLE_NOT_RECORDED_AT_HOUR: str = "The battle wasn't recorded at this hour"
+pub const PLACE_NOT_RECORDED: str = "Place not recorded"
+pub const LEAD_ATTACKER_NOT_RECORDED: str = "The recording does not name the battle's primary attacker"
+pub const LEAD_TAG_NOT_RECORDED: str = "The recording does not name the attacker's country"
+priv const NO_PLAYABLE_HOURS: str = "The recording has no hours of this battle to play"
+pub const OCCURRENCE_KEY_MISSING: str = "The log row carries no recorded battle key"
+
+/// One branch of one state of a recording.
+@derive(Eq, Ord, Hash)
+pub struct Scope { pub revision: str, pub branch: u64 }
+/// A row of a log: the hour it was born and its number.
+@derive(Copy, Eq, Ord, Hash)
+pub struct OccurrenceId { pub born: i32, pub id: u64 }
+@derive(Copy, Eq, Ord, Hash)
+pub enum BattleKind { Land, Naval }
+
+/// Both ends belong to it.
+@derive(Copy, Eq, Ord, Hash)
+pub struct HourSpan { pub first: i32, pub last: i32 }
+
+pub fn HourSpan.new(first: i32, last: i32) -> Option<HourSpan> { if first <= last { .Some(HourSpan { first, last }) } else { .None } }
+pub fn HourSpan.contains(span: HourSpan, hour: i32) -> bool { span.first <= hour && hour <= span.last }
+
+/// Sorted, with those that touch or overlap made one. Empty ones are left out.
+pub fn merge_spans(spans: [HourSpan]) -> Vec<HourSpan> { sys.missing() }
+/// The hours from `open_from` on that are known: up to `as_of_hour` or the first dark run.
+pub fn clamp_open_span(open_from: i32, as_of_hour: i32, dark_runs: [HourSpan]) -> Option<HourSpan> { sys.missing() }
+
+/// `first:last` pairs with commas between them.
+pub fn encode_spans(spans: [HourSpan]) -> str { std.text.join(["${span.first}:${span.last}" for span in spans], ",") }
+pub fn parse_spans(text: str) -> Option<Vec<HourSpan>> { sys.missing() }
+
+/// `result_only_hour`: the battle is known from its result alone, written at that hour.
+@derive(Copy, Eq, Ord, Hash)
+pub struct LandBattleKey { pub combat: u64, pub start_hour: i32, pub result_only_hour: Option<i32> }
+pub fn LandBattleKey.encode(key: LandBattleKey) -> str { sys.missing() }
+pub fn LandBattleKey.parse(text: str) -> Option<LandBattleKey> { sys.missing() }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum NavalBattleKey { Live { combat: u64, first_hour: i32 }, Result { id: u64 } }
+pub fn NavalBattleKey.encode(key: NavalBattleKey) -> str { sys.missing() }
+pub fn NavalBattleKey.parse(text: str) -> Option<NavalBattleKey> { sys.missing() }
+
+/// A combat that a sinking names. Never 0.
+@derive(Copy, Eq, Ord, Hash)
+pub struct NavalCombatRef { pub combat: u64 }
+pub fn NavalCombatRef.encode(reference: NavalCombatRef) -> str { "combat-ref:${reference.combat}" }
+pub fn NavalCombatRef.parse(text: str) -> Option<NavalCombatRef> { sys.missing() }
+
+/// `from_hour`: the first hour whose recording holds the result. `result_hour`: the hour the game wrote into it.
+@derive(Copy, Eq, Ord, Hash)
+pub struct ResultRef { pub id: u64, pub from_hour: i32, pub result_hour: i32 }
+pub fn ResultRef.encode(result: ResultRef) -> str { "${result.id}:${result.from_hour}:${result.result_hour}" }
+pub fn ResultRef.parse(text: str) -> Option<ResultRef> { sys.missing() }
+pub fn ResultRef.available_from(result: ResultRef) -> i32 { std.num.max(result.from_hour, result.result_hour) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct SourceSpan { pub combat: u64, pub start_hour: i32, pub end_hour: i32 }
+pub fn encode_source_spans(spans: [SourceSpan]) -> str { std.text.join(["${span.combat}:${span.start_hour}:${span.end_hour}" for span in spans], ",") }
+pub fn parse_source_spans(text: str) -> Option<Vec<SourceSpan>> { sys.missing() }
+
+/// A stretch in which a combat's number was in use.
+@derive(Copy, Eq)
+pub struct LiveIncarnation { pub first_hour: i32, pub last_hour: i32, pub deletion_hour: Option<i32> }
+/// A result, and the hours of one combat that it sums up.
+@derive(Copy, Eq)
+pub struct ResultSourceLink { pub result_id: u64, pub result_hour: i32, pub from_hour: i32, pub start_hour: i32, pub end_hour: i32 }
+
+@derive(Copy, Eq, Hash)
+pub enum SinkingLinkRefusal { NoBattle, Ambiguous, NotRecordedAtHour }
+pub fn SinkingLinkRefusal.message(refusal: SinkingLinkRefusal) -> str {
+    match refusal {
+        .NoBattle => NO_BATTLE_FOR_SINKING
+        .Ambiguous => AMBIGUOUS_BATTLE
+        .NotRecordedAtHour => BATTLE_NOT_RECORDED_AT_HOUR
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SinkingLink { pub combat: u64, pub live_first_hour: Option<i32>, pub result: Option<ResultRef> }
+@derive(Copy, Eq)
+pub enum SinkingMatch { Linked(SinkingLink), Unlinked(SinkingLinkRefusal) }
+
+/// The hour a combat vanished, if the recording proves it: both hours list all combats and no new one took its number.
+pub fn proven_deletion_hour(gone: bool, last_hour: i32, as_of_hour: i32, combats_complete_at_last: bool, combats_complete_at_next: bool, restarted_at_next: bool) -> Option<i32> { sys.missing() }
+/// The one battle that was live, or had just ended, when a ship sank.
+pub fn resolve_sinking(combat: u64, sink_hour: i32, incarnations: [LiveIncarnation], result_links: [ResultSourceLink]) -> SinkingMatch { sys.missing() }
+/// What of it is known at an earlier hour, and the hour at which more will be.
+pub fn gate_sinking_at_hour(matched: SinkingMatch, as_of_hour: i32) -> (SinkingMatch, Option<i32>) { sys.missing() }
+
+/// Whose eyes a battle is watched with.
+@derive(Eq)
+pub struct Observer { pub slot: u32, pub tag: str }
+@derive(Copy, Eq, Hash)
+pub enum CombatSelection { Land(u64), Naval(u64), NavalResult(u64) }
+
+/// A battle as a list links to it.
+@derive(Eq)
+pub struct BattleLink {
+    pub scope: Scope
+    pub occurrence: OccurrenceId
+    pub kind: BattleKind
+    pub combat: Option<u64>
+    pub live_spans: Vec<HourSpan>
+    pub province: Option<u32>
+    pub lead_slot: Option<u32>
+    pub lead_tag: Option<str>
+    pub lead_missing: Option<str>
+    pub result: Option<ResultRef>
+    pub start_hour: i32
+    pub end_hour: Option<i32>
+    pub end_seen: bool
+    pub within_hour: bool
+}
+/// The same battle as it stands at one hour: later facts are left out.
+@derive(Eq)
+pub struct BattleSelection { pub link: BattleLink, pub as_of_hour: i32, pub playback_span: Option<HourSpan>, pub initial_hour: i32 }
+
+@derive(Eq)
+pub enum LinkResolution { Linked(BattleLink), Unlinked { scope: Scope, occurrence: OccurrenceId, reason: str } }
+
+pub fn BattleLink.observer(link: BattleLink) -> Observer fails { game.Refused } { sys.missing() }
+pub fn BattleLink.at_hour(link: BattleLink, as_of_hour: i32, branch_span: HourSpan, initial_hour: Option<i32>) -> BattleSelection fails { game.Refused } { sys.missing() }
+pub fn BattleSelection.observer(selection: BattleSelection) -> Observer fails { game.Refused } { selection.link.observer()? }
+/// What to show at an hour of the battle's own time line.
+pub fn BattleSelection.selection_at(selection: BattleSelection, local_hour: i32) -> CombatSelection fails { game.Refused } { sys.missing() }
+/// Why the battle can't be opened at that hour, or nothing.
+pub fn BattleSelection.battle_tab_refusal(selection: BattleSelection, local_hour: i32) -> Option<str> { sys.missing() }

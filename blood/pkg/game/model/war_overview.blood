@@ -1,0 +1,170 @@
+/// The game's war overview: which countries fight which as one war, what it is called and who did how much in it.
+namespace game.model.war_overview
+
+/// Two countries, the smaller number first.
+pub fn pair(a: u32, b: u32) -> (u32, u32) { if a < b { (a, b) } else { (b, a) } }
+
+@derive(Copy, Eq, Hash, Default)
+pub struct Relation { pub first_country: u32, pub second_country: u32, pub start_hour: i32, pub first_was_instigator: u8 }
+pub fn Relation.instigator(relation: Relation) -> u32 { if relation.first_was_instigator != 0 { relation.first_country } else { relation.second_country } }
+/// Who began the war, against whom, and on which side of the relation the goals of the first stand.
+pub fn naming_sides(relation: Relation) -> (u32, u32, u32) {
+    if relation.first_was_instigator != 0 { (relation.first_country, relation.second_country, 0) } else { (relation.second_country, relation.first_country, 1) }
+}
+
+@derive(Copy, Eq, Hash, Default)
+pub struct Score { pub major: u8, pub divisions: i32, pub factories: i32, pub view_subject: u8, pub score_available: u8 }
+/// Two neighbours of a sorted side, and how their scores compared: what the order of the game's own sort rests on.
+@derive(Copy, Eq)
+pub struct ScoreOrder { pub first: u32, pub second: u32, pub order: Ordering }
+
+/// The wars of an hour. `owned`: each country's enemies as the game lists them. `adjacent`: those it fights now.
+pub struct World {
+    pub owned: Map<u32, Vec<u32>>
+    pub relations: Map<(u32, u32), Relation>
+    pub adjacent: Map<u32, Vec<u32>>
+    pub factions: Map<u32, u64>
+    pub scores: Map<u32, Score>
+}
+pub fn World.new() -> World { World { owned: Map.new(), relations: Map.new(), adjacent: Map.new(), factions: Map.new(), scores: Map.new() } }
+
+/// A war as the overview draws it: everybody on the first side against everybody on the second.
+@derive(Eq)
+pub struct Blob { pub first: Vec<u32>, pub second: Vec<u32> }
+@derive(Eq)
+pub struct GroupedBlob { pub blob: Blob, pub pairs: Vec<(u32, u32)> }
+/// `countries`: everybody the grouping looked at.
+pub struct Grouping { pub view: u32, pub countries: Set<u32>, pub blobs: Vec<GroupedBlob> }
+
+pub fn World.active(world: World, a: u32, b: u32) -> bool { world.relations.contains(pair(a, b)) }
+pub fn World.same_faction(world: World, a: u32, b: u32) -> bool {
+    let own = world.factions.get(a) ?? 0
+    own != 0 && (world.factions.get(b) ?? 0) == own
+}
+pub fn World.blobs(world: World, view: u32) -> Vec<Blob> { sys.missing() }
+pub fn World.grouping(world: World, view: u32) -> Grouping { sys.missing() }
+/// The wars between the two sides.
+pub fn World.inside(world: World, blob: Blob) -> Vec<(u32, u32)> { sys.missing() }
+/// Whether the country is a major one, and its size.
+pub fn World.score(world: World, country: u32) -> (u8, i32) fails { game.Refused } { sys.missing() }
+/// The war that names the whole blob. `orders` gets every comparison the choice rested on.
+pub fn World.representative(world: World, blob: Blob, pairs: [(u32, u32)], mut orders: Vec<ScoreOrder>) -> (u32, u32) fails { game.Refused } { sys.missing() }
+/// Whether the game counts `target` to the viewer's own side when it names a war.
+pub fn World.allied(world: World, view: u32, recorded_view: Option<u32>, target: u32) -> bool fails { game.Refused } { sys.missing() }
+
+/// A war that was open the hour before, by its number and the relations it held.
+pub struct OpenWar<K> { pub id: u64, pub relations: Vec<K> }
+/// A group seen now, and the relation that names it.
+pub struct SeenGroup<K> { pub relations: Vec<K>, pub representative: Option<K> }
+/// The number of the war that each group goes on. New ones count on from `wars`.
+pub fn assignment<K: std.Eq + std.Hash + std.Clone>(wars: u64, open: [OpenWar<K>], current: [SeenGroup<K>]) -> Vec<u64> { sys.missing() }
+
+/// Two sides of a war. `T` is what stands for a country.
+@derive(Eq)
+pub struct Sides<T> { pub first: Vec<T>, pub second: Vec<T> }
+/// All groups as one, each country once, in the order in which they come.
+pub fn merge_sides<T: std.Eq + std.Hash + std.Clone>(groups: [Sides<T>]) -> Sides<T> { sys.missing() }
+/// The largest of the game's own groups that lies within the merged one, or nothing when one of them is the same.
+pub fn contribution_group<T: std.Eq + std.Hash>(merged: Sides<T>, native: [Sides<T>]) -> Option<u64> { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct Candidate { pub active: bool, pub participants: u64, pub last: i32, pub id: u64 }
+/// The war to show first: one that goes on, then the largest, the latest and the first in number.
+pub fn main_war(candidates: [Candidate]) -> Option<Candidate> { sys.missing() }
+
+pub fn goal_count(first_goal_count: u32, second_goal_count: u32, side: u32) -> u32 { if side == 0 { first_goal_count } else { second_goal_count } }
+pub fn goal_key(owner: u32, ordinal: u32, side: u32) -> uint.U128 { uint.U128.from_halves((owner.to_u64() << 32) | ordinal.to_u64(), side.to_u64() << 32) }
+
+/// The keys under which the game looks for a war's name: with both tags and once more the defender's, with both tags,
+/// or with none.
+@derive(Eq)
+pub struct NameKeys { pub prefix: str, pub both: str, pub extra: str }
+pub fn NameKeys.new(prefix: str, override_key: Option<str>, instigator_tag: str, defender_tag: str) -> NameKeys {
+    let chosen = if override_key is .Some(own) && own != "" { own.clone() } else { prefix.clone() }
+    let both = "${chosen}_${instigator_tag}_$defender_tag"
+    let extra = "${both}_$defender_tag"
+    NameKeys { prefix: chosen, both, extra }
+}
+pub fn NameKeys.chosen(keys: NameKeys, extra: bool, pair_exists: bool) -> str { if extra { keys.extra.clone() } else if pair_exists { keys.both.clone() } else { keys.prefix.clone() } }
+/// Whether the longest key counts: it must exist, and one of the two countries must stand with the viewer.
+pub fn extra_name(extra_exists: bool, allied: u32 -> bool fails E, instigator: u32, defender: u32) -> bool fails E { extra_exists && (allied(instigator)? || allied(defender)?) }
+
+pub const ADJECTIVE: str = "_ADJ"
+
+/// The first goal of a war as recorded. `resolved`: the game knew it.
+@derive(Copy, Eq, Hash, Default)
+pub struct WarGoal { pub resolved: u8, pub type_token: u32, pub state_count: u32, pub first_state: u32, pub country_count: u32, pub first_country: u32 }
+@derive(Copy, Eq, Hash)
+pub enum GoalCountry { Reserved, Raw(u32) }
+pub fn WarGoal.names(goal: WarGoal) -> bool { goal.resolved != 0 }
+pub fn WarGoal.state(goal: WarGoal) -> Option<u32> { if goal.state_count != 0 { .Some(goal.first_state) } else { .None } }
+pub fn WarGoal.country(goal: WarGoal) -> Option<GoalCountry> {
+    if goal.resolved == 0 || goal.country_count == 0 { return .None }
+    .Some(if goal.first_country == 0 { .Reserved } else { .Raw(goal.first_country) })
+}
+
+/// What the game puts into a war's name. `country`: its name and its adjective.
+@derive(Eq)
+pub struct NameArguments { pub first: str, pub second: str, pub first_country: str, pub second_country: str, pub state: Option<str>, pub country: Option<(str, str)> }
+pub fn NameArguments.pairs(names: NameArguments) -> Vec<game.values.localisation.Argument> { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum Capitulated<T> { New(T, i32), Again, Unobserved, Unknown }
+/// Tells each capitulation once, also when a tag passes to another country. `T` is what a country is known by.
+pub struct Capitulations<T> { priv since: Map<u32, (T, i32)>, priv seen: Set<(T, i32)> }
+pub fn Capitulations.new<T>() -> Capitulations<T> { Capitulations { since: Map.new(), seen: Set.new() } }
+pub fn Capitulations.forget_identities<T>(mut held: Capitulations<T>) { held.since = Map.new() }
+/// Who holds each raw number at this hour. `restart`: nothing before it counts.
+pub fn Capitulations.identities<T: std.Eq + std.Hash + std.Clone>(mut capitulations: Capitulations<T>, holders: [(u32, T)], hour: i32, restart: bool) { sys.missing() }
+pub fn Capitulations.see<T: std.Eq + std.Hash + std.Clone>(mut capitulations: Capitulations<T>, raw: u32, capitulated: i32, hour: i32) -> Capitulated<T> { sys.missing() }
+pub fn capitulated_during(first: i32, last: i32, capitulated: i32) -> bool { first <= capitulated && capitulated <= last }
+
+/// Who a side is called after: the viewer if it is one of them, else a representative among those who joined first.
+/// `members`: each with the hour it joined.
+pub fn side_lead<T: std.Copy + std.Eq>(members: [(T, i32)], viewpoint: Option<T>, representative: [T]) -> Option<T> { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum Ending<T> { Ongoing, LastRecorded, Capitulated { side: u64, lead: T, hour: i32 }, Ended }
+/// `sides`: each side's lead, and whether it lost. `capitulations`: who gave up and when.
+pub fn ending<T: std.Copy + std.Eq>(ongoing: bool, end_unseen: bool, sides: [(Option<T>, bool); 2], capitulations: [(T, i32)]) -> Ending<T> { sys.missing() }
+
+pub const LEND_LEASE_SECTION: str = "NMilitary"
+pub const LEND_LEASE_FACTORS: [str; 4] = [
+    "WAR_SCORE_LEND_LEASE_GIVEN_IC_FACTOR"
+    "WAR_SCORE_LEND_LEASE_GIVEN_FUEL_FACTOR"
+    "WAR_SCORE_LEND_LEASE_RECEIVED_IC_FACTOR"
+    "WAR_SCORE_LEND_LEASE_RECEIVED_FUEL_FACTOR"
+]
+
+/// The recorded score rows of one country against another.
+@derive(Copy, Eq)
+pub enum Ledger { One(game.values.war_participation.Scores), Ambiguous, Missing }
+@derive(Copy, Eq)
+pub enum LedgerGap { Ambiguous, Missing }
+/// The scores of each country of a side: against everybody it fights, and what it sent to and got from its allies.
+pub fn score_side(
+    own: [u32],
+    opponents: [u32],
+    active: (u32, u32) -> bool,
+    ledger: (u32, u32) -> Ledger,
+    history: (u32, u32) -> game.values.war_participation.DeliveryHistory,
+    breakdown: (Vec<game.values.war_participation.Scores>, Vec<game.values.war_participation.DeliveryHistory>) -> game.values.war_participation.Scores,
+) -> Result<Vec<game.values.war_participation.Scores>, LedgerGap> { sys.missing() }
+
+/// Hundredths of a percent, rounded. The sign of `part` does not count.
+pub fn permyriad(part: game.number.Wide, whole: game.number.Wide) -> Option<u32> { sys.missing() }
+
+/// A country's value; `unknown` is what of it could not be told.
+@derive(Eq)
+pub struct Measured<T> { pub who: T, pub value: i64, pub unknown: i64 }
+@derive(Eq)
+pub struct MeasureMember<T> { pub who: T, pub value: i64, pub share_of_side: Option<u32>, pub share_of_war: Option<u32>, pub partial: bool }
+@derive(Eq)
+pub struct MeasureSide<T> { pub total: Option<game.number.Wide>, pub share_of_war: Option<u32>, pub partial: bool, pub members: Vec<MeasureMember<T>> }
+
+/// The sum without the signs.
+pub fn magnitude(values: [i64]) -> game.number.Wide { sys.missing() }
+/// What both sides did together, where that can be said.
+pub fn war_total(complete: bool, participation: bool, viewpoint: game.number.Wide, opposing: game.number.Wide) -> Option<game.number.Wide> { sys.missing() }
+/// A side's countries, the largest value first, with their shares. `participation`: the values are shares themselves, of 1/100,000.
+pub fn measure_side<T: std.Clone>(members: [Measured<T>], participation: bool, war_total: Option<game.number.Wide>) -> MeasureSide<T> { sys.missing() }
