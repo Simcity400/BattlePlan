@@ -372,7 +372,8 @@ fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one
         (0..SIZE[1])
             .flat_map(|y| (0..SIZE[0]).map(move |x| (x, y)))
             .flat_map(|(x, y)| {
-                let moving = (20..34).contains(&y) && (at * 2..at * 2 + 14).contains(&x);
+                let far_corner = x >= 92 && y >= 52 && at % 2 == 1;
+                let moving = far_corner || (2..12).contains(&y) && (at * 2..at * 2 + 14).contains(&x);
                 let [r, g, b] = if moving { [220, 40, 60] } else { [90 + x, 120 + y, 150].map(|level| level.saturating_sub(at * 2) as u8) };
                 [r, g, b, 255]
             })

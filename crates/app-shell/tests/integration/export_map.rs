@@ -148,14 +148,17 @@ fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_wh
     let recording = session.folder.join("map.battleplan");
     let game = common::map::world(&recording);
     let profile = session.profile(&game);
-    let film = |name: &str, camera: [&str; 2]| {
+    let film = |name: &str, camera: &[&str]| {
         let out = session.folder.join(name);
-        session.ok(&["export", recording.to_str().unwrap(), "--target", "map", "--from", "0", "--to", "1", "--fps", "10", "--speed", "1", camera[0], camera[1], "--size", "320x180", "--date-stamp", "off", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+        let film = ["export", recording.to_str().unwrap(), "--target", "map", "--from", "0", "--to", "1", "--fps", "10", "--speed", "1", "--size", "320x180", "--date-stamp", "off", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
+        session.ok(&[&film[..], camera].concat());
         std::fs::read(&out).unwrap()
     };
-    let fixed = film("fixed.gif", ["--camera", "16,16,60"]);
-    assert!(fixed != film("whole.gif", ["--camera", "32,32,120"]), "the camera decides what the film shows");
-    assert!(fixed == film("scripted.gif", ["--framing", "0:16,16,60"]), "one framing is a camera that stands still, from the first frame on");
+    let fixed = film("fixed.gif", &["--camera", "16,16,60"]);
+    assert!(fixed != film("whole.gif", &["--camera", "32,32,120"]), "the camera decides what the film shows");
+    let scripted = film("scripted.gif", &["--framing", "0:16,16,60"]);
+    assert!(fixed == scripted, "one framing is a camera that stands still, from the first frame on");
+    assert!(scripted == film("scripted-crop.gif", &["--framing", "0:16,16,60", "--crop", "0.25,0.25,0.5,0.5"]), "a crop belongs to a fixed camera and does not move a scripted one in its first frame");
 }
 
 const TOWN_FILES: [(&str, &str); 6] = [
