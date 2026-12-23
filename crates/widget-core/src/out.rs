@@ -915,8 +915,8 @@ impl<T: Hash + Clone> Out<T> {
         !self.picture.wants.art.is_empty() && self.picture.art.iter().any(|art| art.moved(atlas))
     }
 
-    pub(crate) fn shows_art(&self, handle: &str) -> bool {
-        self.picture.art.iter().any(|art| art.shown && *art.handle == *handle)
+    pub(crate) fn shown_art(&self) -> HashSet<&str> {
+        self.picture.art.iter().filter(|art| art.shown).map(|art| &*art.handle).collect()
     }
 
     pub(crate) fn redraw_art(&mut self, atlas: &dyn ArtAtlas) -> Vec<Key> {

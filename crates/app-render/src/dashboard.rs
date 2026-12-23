@@ -1164,8 +1164,15 @@ impl Dashboard {
     }
 
     pub fn wanted_art(&self) -> Vec<(std::sync::Arc<str>, scene_marks::ArtSize)> {
-        let hosted = self.widgets.iter().filter(|widget| !widget.hidden).filter_map(|widget| self.page_of(&widget.drawn));
-        hosted.flat_map(|(page, index)| page.hosted(index).wants()).cloned().collect()
+        self.widgets.iter().filter(|widget| !widget.hidden).flat_map(|widget| self.wishes(&widget.drawn)).cloned().collect()
+    }
+
+    fn wishes<'a>(&'a self, drawn: &'a Drawn) -> &'a [(std::sync::Arc<str>, scene_marks::ArtSize)] {
+        match (drawn, self.page_of(drawn)) {
+            (Drawn::Alone(panel), _) => &panel.picture().wants.art,
+            (_, Some((page, index))) => page.hosted(index).wants(),
+            _ => &[],
+        }
     }
 
     pub fn tooltips(&self) -> Vec<(usize, widget_core::tooltip::Tooltip)> {
@@ -2079,8 +2086,15 @@ impl Export {
     }
 
     pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
-        let drawn = self.widgets.iter().filter_map(|widget| if let Drawn::Engine(index) = widget.drawn { Some(index) } else { None });
-        drawn.flat_map(|index| self.page.hosted(index).wants()).cloned().collect()
+        self.widgets.iter().flat_map(|widget| self.wishes(&widget.drawn)).cloned().collect()
+    }
+
+    fn wishes<'a>(&'a self, drawn: &'a Drawn) -> &'a [(Arc<str>, scene_marks::ArtSize)] {
+        match drawn {
+            Drawn::Engine(index) => self.page.hosted(*index).wants(),
+            Drawn::Alone(panel) => &panel.picture().wants.art,
+            Drawn::Part(..) => &[],
+        }
     }
 
     pub fn body(&self, key: u64) -> Option<&Body> {
@@ -2129,8 +2143,7 @@ impl Export {
         }
         let mut art = Vec::new();
         for widget in &self.widgets {
-            let Drawn::Engine(index) = widget.drawn else { continue };
-            for (handle, _) in self.page.hosted(index).wants().iter().filter(|(handle, size)| !cx.art.settled(handle, *size)) {
+            for (handle, _) in self.wishes(&widget.drawn).iter().filter(|(handle, size)| !cx.art.settled(handle, *size)) {
                 art.push(readiness::Waiting { placement: PlacementKey(widget.key), on: Wait::Art(Arc::clone(handle)) });
             }
         }

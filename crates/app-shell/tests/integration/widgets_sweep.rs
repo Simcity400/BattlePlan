@@ -4562,6 +4562,7 @@ impl widget_core::art::ArtAtlas for ArrivingArt {
 
 fn arrives_as_if_always_there<F: widget_core::Family>(model: impl Fn() -> widget_core::Valid<F::Model>, broken: &[&str]) {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::art::ArtAtlas;
     use widget_core::panel::PanelView;
     use widget_core::{Body, Clock, Ctx, FrameContent, Panel, Subject};
 
@@ -4606,6 +4607,7 @@ fn arrives_as_if_always_there<F: widget_core::Family>(model: impl Fn() -> widget
             for other in [size.map(|edge| edge.div_ceil(2)), size.map(|edge| edge * 3)] {
                 late.arrive(handle, other);
                 draw(&mut waited, &late);
+                assert!(late.settled(handle, *size) || waited.picture().wants.art.contains(&(handle.clone(), *size)), "{handle} at {size:?} is no longer asked for once {other:?} has come");
             }
         }
         lands(&late, handle, *size);

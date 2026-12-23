@@ -1810,7 +1810,8 @@ impl<F: Family> PanelView for Panel<F> {
     }
 
     fn drawn(&self) -> Vec<crate::fact::Drawn> {
-        let shown = |art: &crate::Art| self.out.shows_art(&art.handle);
+        let drawn = self.out.shown_art();
+        let shown = |art: &crate::Art| drawn.contains(&*art.handle);
         let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| [F::drawn(model, layout), F::unshown(model, layout, &shown)].concat());
         d.sort();
         d
