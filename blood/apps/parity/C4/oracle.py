@@ -11,7 +11,7 @@ import subprocess
 HERE = Path(__file__).parent
 TREE = HERE.parents[3]
 SAVE = ["content_reader_defines", "content_reader_save_core", "content_reader_layers", "content_reader_map", "content_reader_parser", "content_reader_states", "replay_data", "content_reader_key_names"]
-ORACLE = [*SAVE, "content_reader_military", "content_reader_politics", "content_reader_image", "engine_executable", "sha2"]
+ORACLE = [*SAVE, "content_reader_localisation", "content_reader_script", "content_reader_military", "content_reader_politics", "content_reader_image", "engine_executable", "sha2"]
 
 
 def newest(build, name):

@@ -1,4 +1,4 @@
-/// What a special project gives, and the numbers it is worked out from.
+/// What a special project gives.
 namespace content.military.special_projects.output
 
 @derive(Eq, Default)
@@ -27,51 +27,4 @@ pub fn Output.read(mut output: Output, value: content.parser.Value) {
             _ => ()
         }
     }
-}
-
-/// The number that a constant of the content stands for. `suffix` names a part of it.
-priv fn constant(field: content.parser.Item, suffix: Option<str>, constants: Option<content.script.script_constants.Constants>) -> Option<i32> fails { content.Refused } {
-    let bytes = content.parser.c_string(field.value.read_string() ?? []).to_vec()
-    let _ = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "project integer constant is not UTF-8" } }
-    let prefix = "constant:"
-    let from: u64 = if std.bytes.starts_with(bytes, prefix) { prefix.len() } else { 0 }
-    let text = std.text.from_utf8_lossy(bytes[from..])
-    let parts: Vec<str> = text.split(".")
-    if suffix is .Some(suffix) { parts.push(suffix.clone()) }
-    let .Some(constants) = constants else { fail content.Refused { why: "project integer constant catalogue is unavailable" } }
-    constants.integer(parts)?
-}
-/// The days until the prototype, as the last value that the game could read says.
-pub fn Project.prototype_time(project: content.military.special_projects.Project, constants: Option<content.script.script_constants.Constants>) -> i32 fails { content.Refused } {
-    let stored: i32 = 0
-    for field in project.prototype_time {
-        match content.parser.scan_i32(field.value.read_string() ?? []) {
-            .Stored(value) => { stored = value }
-            .End => ()
-            .NoMatch => { if constant(field, .None, constants)? is .Some(value) { stored = value } }
-        }
-    }
-    stored
-}
-/// The least and the greatest complexity; `default` for a range that makes no sense.
-pub fn Project.complexity(project: content.military.special_projects.Project, constants: Option<content.script.script_constants.Constants>, default: i32) -> (i32, i32) fails { content.Refused } {
-    let min = default
-    let max = default
-    for field in project.complexity {
-        if field.value is .Block(fields) {
-            for own in fields {
-                if content.parser.scan_i32(own.value.read_string() ?? []) is .Stored(value) {
-                    if own.keyword_is("min") { min = value } else if own.keyword_is("max") { max = value }
-                }
-            }
-        } else {
-            if constant(field, .Some("min"), constants)? is .Some(value) { min = value }
-            if constant(field, .Some("max"), constants)? is .Some(value) { max = value }
-        }
-        if min == 0 && max == 0 || min < 0 && max <= 0 || max < min {
-            min = default
-            max = default
-        }
-    }
-    (min, max)
 }

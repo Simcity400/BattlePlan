@@ -80,7 +80,7 @@ priv fn Decision.spelled(decision: Decision, bytes: [u8], what: str) -> str fail
 }
 
 /// A file that is read only in part: a decision whose name stands in the rest may be defined there.
-priv struct Cut { file: u64, why: str, partial: Option<Vec<u8>>, tail: Vec<u8> }
+struct Cut { file: u64, why: str, partial: Option<Vec<u8>>, tail: Vec<u8> }
 priv fn is_word_byte(byte: u8) -> bool { byte >= '0' && byte <= '9' || byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte == '_' }
 priv fn Cut.withholds(cut: Cut, key: [u8]) -> bool {
     if cut.partial is .Some(partial) && partial.view_of() == key { return true }

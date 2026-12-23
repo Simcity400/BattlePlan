@@ -500,7 +500,7 @@ priv fn Database.apply(mut database: Database, move declared: Vec<Declared>) -> 
             .Category(category) => database.tags.categories.push(category)
             .Group(occurrence) => {
                 let Occurrence { name, identity: own, path, law, designer, ideas, advisors: held, .. } = move occurrence
-                for advisor in held { advisors.merge(advisor) }
+                for advisor in move held { advisors.merge(advisor) }
                 let existing: Option<u64> = .None
                 if own is .Some(id) { for at in 0..database.groups.len() { if existing is .None && database.groups[at].identity is .Some(other) && other == id { existing = .Some(at) } } }
                 if path == .Again && existing is .Some(group) {

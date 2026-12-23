@@ -1,0 +1,677 @@
+/// Our answers to what `content.rs` asks of the readers of politics and of military content. The functions `NAME_line`,
+/// `NAME_seal`, `NAME_found` and `NAME_got` are made by shows.py.
+namespace parity_c4
+
+/// `TraitName` as both sides can tell it.
+struct TraitShown {
+    token: str
+    name: str
+    icon: str
+    position: Option<[i32; 2]>
+    relative_position: Option<str>
+    parents: Vec<content.military.mio_traits.ParentGroup>
+    mutually_exclusive: Vec<str>
+    equipment_types: Vec<Vec<u8>>
+    special_background: bool
+    available: Vec<content.parser.Item>
+    visible: Vec<content.parser.Item>
+    bonuses: Vec<content.military.mio_traits.Bonus>
+    organisation_modifiers: content.script.modifiers.Modifiers
+    resolved: Vec<Result<content.script.modifiers.Modifiers, str>>
+    candidates: Vec<str>
+}
+
+fn say(mut out: std.bytes.Bytes, title: str, name: str, what: str) {
+    let line = ""
+    content.push_quoted(mut line, name)
+    line.push(" | ")
+    content.push_quoted(mut line, what)
+    out.push_str("$title | $line\n")
+}
+fn sealed(shown: std.bytes.Bytes) -> str {
+    let digest = std.crypto.sha256(shown)
+    let out = ""
+    for at in 0u64..8 { content.push_hex_byte(mut out, digest[at]) }
+    out
+}
+/// An answer that depends on nothing but the question, so that both sides give the same.
+fn verdict(text: [u8], seed: u64) -> u8 { std.crypto.sha256(text)[0].wrapping_add(seed.to_u8()) % 5 }
+fn upper(text: str) -> str { std.text.ascii_upper_str(text) }
+fn settled<T>(move x: Result<T, content.parser.Gap>) -> Result<T, content.Refused> { match move x { .Ok(own) => .Ok(own), .Err(gap) => .Err(content.Refused { why: gap.text() }) } }
+
+struct Ask { names: std.BTreeMap<str, Vec<str>> }
+fn Ask.read(path: str) -> Ask needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let ask = Ask { names: std.BTreeMap.new() }
+    let folder = ""
+    let names: Vec<str> = []
+    for line in std.sys.Fs.read_text(path)?.split("\n") {
+        let cut = line.split("\t")
+        if cut.len() != 2 { continue }
+        if cut[0] != folder {
+            ask.names.insert(folder, names.clone())
+            names.clear()
+            folder = "${cut[0]}"
+        }
+        names.push("${cut[1]}")
+    }
+    ask.names.insert(folder, names)
+    ask
+}
+fn Ask.of(ask: Ask, folder: str) -> Vec<str> { ask.names.get_cloned(folder) ?? [] }
+/// The last name of each `outer.inner`.
+fn Ask.last(ask: Ask, folder: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in ask.of(folder) { names.push(own_name(name)) }
+    names
+}
+fn own_name(name: str) -> str {
+    let parts: Vec<str> = name.split(".")
+    "${parts[parts.len() - 1]}"
+}
+
+fn rules_of(path: str) -> Vec<exe.auxiliary.Rule> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let rules: Vec<exe.auxiliary.Rule> = []
+    for line in std.sys.Fs.read_text(path)?.split("\n") {
+        let cut = line.split("\t")
+        if cut.len() == 4 { rules.push(exe.auxiliary.Rule { name: "${cut[2]}", label: "${cut[3]}", is_default: cut[0] == "true", fulfilled: cut[1] == "true" }) }
+    }
+    rules
+}
+
+/// Everything that is asked of one user folder.
+fn content_lines(layers: content.layers.Layers, ask: Ask, move rules: Vec<exe.auxiliary.Rule>, mut out: std.bytes.Bytes) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let defines = content.defines.read(layers)?
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone()))?
+    let given = Given { names: products.names, equipment: products.equipment, defines, rules }
+    politics(layers, given, ask, mut out)?
+    military(layers, given, ask, mut out)
+}
+struct Given { names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, defines: content.defines_values.Defines, rules: Vec<exe.auxiliary.Rule> }
+
+fn politics(layers: content.layers.Layers, given: Given, ask: Ask, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let words = layers.words()
+    match (try content.politics.autonomy.read(layers, given.names)) {
+        .Ok(read) => {
+            autonomy_line(mut out, "autonomy", read.0)
+            notes_line(mut out, "autonomy notes", read.1)
+            order_line(mut out, "autonomy order", read.0.ordered())
+            gap_line(mut out, "autonomy gap", read.0.gap())
+            for name in ask.last("common/autonomous_states") { autonomy_state_found(mut out, "autonomy", name, settled(try read.0.get(name))) }
+        }
+        .Err(failure) => say(mut out, "autonomy", "", "!${failure.why}")
+    }
+    match (try content.politics.collections.read(layers, given.names)) {
+        .Ok(database) => {
+            collections_line(mut out, "collections", database)
+            for name in ask.of("common/collections") {
+                let item = content.parser.Item { key: .None, key_quoted: false, operator: .Equals, value: .Scalar(std.bytes.of_str(name)), kind: .Bare }
+                let input = content.parser.Item { key: .Some(std.bytes.of_str("input")), value: .Scalar(std.bytes.of_str("collection:$name")), ..item.clone() }
+                let around = content.parser.Item { key: .Some(std.bytes.of_str("every_collection")), value: .Block([input.clone()]), kind: .Open, ..item.clone() }
+                collection_got(mut out, "collection", name, try content.politics.collections.compile(item, .Some(database)))
+                collection_got(mut out, "collection", name, try content.politics.collections.compile(item, .None))
+                collection_got(mut out, "collection input", name, try content.politics.collections.compile(input, .Some(database)))
+                collection_got(mut out, "collection input", name, try content.politics.collections.compile(input, .None))
+                collection_got(mut out, "collection around", name, try content.politics.collections.compile(around, .Some(database)))
+                collection_got(mut out, "collection around", name, try content.politics.collections.compile(around, .None))
+            }
+        }
+        .Err(failure) => say(mut out, "collections", "", "!${failure.why}")
+    }
+    match (try content.politics.country_scorers.read(layers, given.names)) {
+        .Ok(database) => {
+            scorers_line(mut out, "scorers", database)
+            for name in ask.of("common/scorers/country") { scorer_found(mut out, "scorer", name, try database.get(name)) }
+        }
+        .Err(failure) => say(mut out, "scorers", "", "!${failure.why}")
+    }
+    decision_lines(mut out, "decisions", try content.politics.decisions.read(layers, given.names), ask)
+    decision_lines(mut out, "decisions stripped", try content.politics.decisions.read_stripped(layers, given.names), ask)
+    match (try content.politics.dynamic_modifiers.read(layers, given.names)) {
+        .Ok(database) => dynamic_lines(mut out, database, ask)
+        .Err(failure) => say(mut out, "dynamic", "", "!${failure.why}")
+    }
+    match (try content.politics.faction_goals.read(layers, given.names)) {
+        .Ok(catalog) => {
+            goals_line(mut out, "goals", catalog)
+            for folder in ["common/factions/goals", "common/factions/templates"] { for name in ask.of(folder) { goal_found(mut out, "goal", name, try catalog.get(name)) } }
+        }
+        .Err(failure) => say(mut out, "goals", "", "!${failure.why}")
+    }
+    let localisation = content.texts.localisation.read(layers, "english")?
+    match (try content.politics.faction_templates.read(layers, given.names)) {
+        .Ok(catalog) => template_lines(mut out, catalog, localisation, ask)
+        .Err(failure) => say(mut out, "templates", "", "!${failure.why}")
+    }
+    match (try content.politics.faction_upgrades.read(layers, given.names)) {
+        .Ok(catalog) => {
+            upgrades_line(mut out, "upgrades", catalog)
+            for name in ask.of("common/factions/member_upgrades") {
+                upgrade_got(mut out, "upgrade", name, try catalog.upgrade(name))
+                upgrade_group_got(mut out, "upgrade group", name, try catalog.group(name))
+                bytes_got(mut out, "upgrade name", name, try catalog.screen_name(name))
+            }
+        }
+        .Err(failure) => say(mut out, "upgrades", "", "!${failure.why}")
+    }
+    let lists = content.politics.names.read(layers)?
+    names_line(mut out, "names", lists)
+    let officers = given.defines.strings("NCharacter", "OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU")?
+    texts_line(mut out, "officers", officers)
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = .Ok(given.rules.clone())
+    match (try content.politics.ideas.read_tags(layers, given.names, rules)) {
+        .Ok(tags) => {
+            idea_tags_line(mut out, "idea tags", tags)
+            idea_categories_line(mut out, "idea tags", tags.categories())
+            for name in ask.last("common/idea_tags") { idea_tag_found(mut out, "idea tag", name, settled(try tags.resolve(name))) }
+        }
+        .Err(failure) => say(mut out, "idea tags", "", "!${failure.why}")
+    }
+    match (try content.politics.ideas.read(layers, given.names, rules, officers)) {
+        .Ok(read) => {
+            ideas_line(mut out, "ideas", read.0)
+            notes_line(mut out, "idea notes", read.2)
+            tokens_line(mut out, "advisors", read.1.advisor_tokens())
+            idea_lines(mut out, read.0, lists, localisation, ask)
+        }
+        .Err(failure) => say(mut out, "ideas", "", "!${failure.why}")
+    }
+    match (try content.politics.occupation_laws.read(layers, given.names)) {
+        .Ok(laws) => {
+            laws_line(mut out, "laws", (laws.definitions.clone(), laws.warnings.clone()))
+            for name in ask.of("common/occupation_laws") { law_found(mut out, "law", name, try laws.find(name)) }
+        }
+        .Err(failure) => say(mut out, "laws", "", "!${failure.why}")
+    }
+    match (try content.politics.occupation_modifiers.read(layers, given.names)) {
+        .Ok(definitions) => {
+            compliance_line(mut out, "compliance", definitions)
+            for name in ask.of("common/resistance_compliance_modifiers") {
+                let core: Option<bool> = if (try definitions.find(name)) is .Ok(.Some(definition)) { .Some(definition.kind.is_core()) } else { .None }
+                if core is .Some(core) { flag_line(mut out, "compliance core", core) }
+                compliance_modifier_found(mut out, "compliance", name, try definitions.find(name))
+            }
+        }
+        .Err(failure) => say(mut out, "compliance", "", "!${failure.why}")
+    }
+    match (try content.politics.opinion_modifiers.read(layers, given.defines)) {
+        .Ok(database) => {
+            opinions_line(mut out, "opinions", (database.definitions.clone(), database.notes.clone()))
+            for name in ask.last("common/opinion_modifiers") { opinion_found(mut out, "opinion", name, try database.find(name)) }
+        }
+        .Err(failure) => say(mut out, "opinions", "", "!${failure.why}")
+    }
+    balance_lines(mut out, "power balance", try content.politics.power_balance.read(layers, given.names, given.rules, { key => content.script.modifiers.registered(words, key, .Some(given.names)) }), ask)
+    balance_lines(mut out, "power balance texts", try content.politics.power_balance.read_descriptions(layers, given.names, given.rules), ask)
+    match (try content.politics.script_constants.read(layers)) {
+        .Ok(constants) => {
+            for name in ask.of("common/script_constants") {
+                let parts: Vec<str> = name.split(".")
+                int_found(mut out, "constant", name, try constants.integer(parts))
+                long_found(mut out, "constant fixed", name, try constants.fixed(parts))
+                constant_collection_found(mut out, "constant collection", name, try constants.collection(parts))
+            }
+        }
+        .Err(failure) => say(mut out, "constants", "", "!${failure.why}")
+    }
+    static_lines(layers, given.names, ask.of("common/modifiers"), mut out)
+}
+fn decision_lines(mut out: std.bytes.Bytes, title: str, move read: Result<content.politics.decisions.Database, content.Failure>, ask: Ask) {
+    let database = match move read {
+        .Ok(database) => database
+        .Err(failure) => {
+            say(mut out, title, "", "!${failure.why}")
+            return
+        }
+    }
+    database.entries.for_each { id, decision => decision_entry_line(mut out, title, (id.clone(), decision.clone())) }
+    let rest = database.clone()
+    rest.entries.clear()
+    decisions_line(mut out, title, rest)
+    match (try database.roster()) { .Ok(all) => count_line(mut out, title, all.len()), .Err(refused) => say(mut out, title, "roster", "!${refused.why}") }
+    for name in ask.last("common/decisions") {
+        held_found(mut out, "decision category", name, try database.category(name))
+        decision_found(mut out, "decision", name, try database.decision(name))
+        let decision: Option<content.politics.decisions.Decision> = if (try database.decision(name)) is .Ok(.Some(decision)) { .Some(decision.to_owned()) } else { .None }
+        let .Some(decision) = decision else { continue }
+        for seed in 0u64..3 {
+            let cosmetic = match seed { 0 => "", 1 => "GER_x", _ => "ABC" }
+            text_got(mut out, "decision name", name, try decision.name_key("GER", cosmetic, "fascism", { key => verdict(key, seed) == 0 }))
+            let selected: Option<str> = match seed { 0 => .None, 1 => .Some(""), _ => .Some("own") }
+            texts_got(mut out, "decision sprites", name, try decision.sprite_candidates(selected))
+        }
+    }
+}
+fn dynamic_lines(mut out: std.bytes.Bytes, database: content.politics.dynamic_modifiers.Database, ask: Ask) {
+    dynamics_line(mut out, "dynamic", database.definitions)
+    texts_line(mut out, "dynamic notes", database.notes)
+    for name in ask.of("common/dynamic_modifiers") {
+        let known: Option<content.politics.dynamic_modifiers.Dynamic> = if (try database.find(name)) is .Ok(.Some(dynamic)) { .Some(dynamic.to_owned()) } else { .None }
+        if known is .Some(dynamic) {
+            for seed in 0u64..3 {
+                let checked = try dynamic.check_description({ key => match verdict(std.bytes.of_str(std.text.from_utf8_lossy(key)), seed) { 0 => .Ok(false), 1 => .Err("not recorded"), _ => .Ok(true) } })
+                say(mut out, "dynamic description", name, match checked { .Ok(_) => "none", .Err(refused) => "!${refused.why}" })
+            }
+        }
+        dynamic_found(mut out, "dynamic", name, try database.find(name))
+    }
+}
+fn template_lines(mut out: std.bytes.Bytes, catalog: content.politics.faction_templates.Catalog, localisation: content.texts.localisation.Localisation, ask: Ask) {
+    templates_line(mut out, "templates", catalog)
+    for name in ask.of("common/factions/templates") {
+        bound_found(mut out, "template", name, try catalog.get(name))
+        held_found(mut out, "template icon", name, try catalog.icon(name))
+        let known: Option<content.script.localization_binding.BoundLocalization> = if (try catalog.get(name)) is .Ok(.Some(bound)) { .Some(bound.to_owned()) } else { .None }
+        let .Some(bound) = known else { continue }
+        for seed in 0u64..3 {
+            let text = bound_text(bound, localisation, seed) catch { content.Refused { why } => "!$why" }
+            say(mut out, "template name", name, text)
+        }
+    }
+}
+fn bound_text(bound: content.script.localization_binding.BoundLocalization, localisation: content.texts.localisation.Localisation, seed: u64) -> str fails { content.Refused } {
+    content.politics.faction_templates.bound_name(bound, localisation, { key => match verdict(std.bytes.of_str(std.text.from_utf8_lossy(key)), seed) { 0 => .None, 1 => fail content.Refused { why: "no token" }, n => .Some(n.to_u32()) } })?
+}
+fn idea_lines(mut out: std.bytes.Bytes, ideas: content.politics.ideas.IdeaContent, lists: content.politics.names.NameLists, localisation: content.texts.localisation.Localisation, ask: Ask) {
+    lent_tokens_line(mut out, "idea tokens", ideas.tokens())
+    let fixed = ideas.to_static_lookup()
+    for name in ask.last("common/ideas") {
+        let known: Option<content.politics.ideas.Idea> = if (try ideas.idea(name)) is .Ok(.Some(idea)) { .Some(idea.to_owned()) } else { .None }
+        if known is .Some(idea) {
+            idea_sprite_line(mut out, "idea sprite", (idea.sprite(), idea.sprite_candidates(.None), idea.sprite_candidates(.Some("GER"))))
+            for slot in 0u32..3 {
+                let look: Option<content.politics.idea_names.CountryLook> = match slot {
+                    0 => .None
+                    1 => .Some(content.politics.idea_names.CountryLook { name_tag: "GER", original_or_own_tag: .Ok("GER"), cosmetic_tag: "", civil_war: .Ok(false) })
+                    _ => .Some(content.politics.idea_names.CountryLook { name_tag: "SOV", original_or_own_tag: .Err("no original tag"), cosmetic_tag: "GER_x", civil_war: .Err("no wars") })
+                }
+                let country = content.politics.idea_names.IdeaCountry { tag: "GER", slot: slot * 7 + 1, look }
+                idea_name_got(mut out, "idea name", name, try content.politics.idea_names.idea_name(ideas, lists, localisation, name, country))
+                idea_name_got(mut out, "idea name fixed", name, try content.politics.idea_names.idea_name_static(fixed, lists, localisation, name, country))
+            }
+        }
+        idea_found(mut out, "idea", name, settled(try ideas.idea(name)))
+        fixed_idea(mut out, fixed, name)
+    }
+    for name in ask.last("common/idea_tags") {
+        let laws = ideas.laws(name)
+        let tokens: Vec<str> = [idea.token.clone() for idea in laws.0]
+        idea_laws_line(mut out, "idea laws", (name.clone(), tokens, laws.1))
+    }
+}
+fn fixed_idea(mut out: std.bytes.Bytes, fixed: content.politics.ideas.StaticIdeas, name: str) {
+    match (try fixed.idea(name)) {
+        .Ok(found) => {
+            if found is .Some(idea) {
+                fixed_idea_line(mut out, "fixed idea", (idea.token.clone(), idea.group, fixed.group_of(idea), idea.name.clone(), idea.picture.clone(), idea.law, idea.designer, idea.level, idea.position, idea.sprite(), idea.sprite_candidates(.Some("GER"))))
+                say(mut out, "fixed idea", name, text_seal(idea.token))
+            } else {
+                say(mut out, "fixed idea", name, "none")
+            }
+        }
+        .Err(gap) => say(mut out, "fixed idea", name, "!${gap.text()}")
+    }
+}
+fn balance_lines(mut out: std.bytes.Bytes, title: str, move read: Result<content.politics.power_balance.Database, content.Failure>, ask: Ask) {
+    let database = match move read {
+        .Ok(database) => database
+        .Err(failure) => {
+            say(mut out, title, "", "!${failure.why}")
+            return
+        }
+    }
+    texts_line(mut out, title, database.notes)
+    let all = ask.last("common/bop")
+    for name in all {
+        balance_line(mut out, title, (name.clone(), database.definition(name), database.ranges(name)))
+        let step: u64 = if database.ranges(name) is .Some(_) { 1 } else { 40 }
+        for at in 0..all.len() { if at % step == 0 { range_found(mut out, title, "$name/${all[at]}", try database.range(name, all[at])) } }
+    }
+}
+fn static_lines(layers: content.layers.Layers, names: content.script.key_names.KeyNames, asked: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading } {
+    match (try content.politics.static_modifiers.read_identifiers(layers, names, asked)) {
+        .Ok(found) => identifiers_line(mut out, "static identifiers", found)
+        .Err(failure) => say(mut out, "static identifiers", "", "!${failure.why}")
+    }
+    match (try content.politics.static_modifiers.read_blocks(layers, names, asked)) {
+        .Ok(blocks) => {
+            static_blocks_line(mut out, "static blocks", blocks)
+            let requests: Vec<content.politics.static_modifiers.Request> = []
+            for at in 0..asked.len() {
+                if blocks.blocks[at] is .Ok(block) { for value in block.values { requests.push(content.politics.static_modifiers.Request { modifier: asked[at].clone(), key: value.key.clone() }) } }
+                requests.push(content.politics.static_modifiers.Request { modifier: asked[at].clone(), key: "no_such_key" })
+            }
+            match (try content.politics.static_modifiers.read(layers, names, requests)) {
+                .Ok(values) => static_values_line(mut out, "static values", values)
+                .Err(failure) => say(mut out, "static values", "", "!${failure.why}")
+            }
+        }
+        .Err(failure) => say(mut out, "static blocks", "", "!${failure.why}")
+    }
+    match (try content.politics.static_modifiers.Descriptions.read(layers, names)) {
+        .Ok(descriptions) => {
+            for name in asked { static_text_got(mut out, "static text", name, try descriptions.get(layers.words(), name)) }
+            texts_line(mut out, "static texts", descriptions.notes())
+        }
+        .Err(failure) => {
+            for name in asked { say(mut out, "static text", name, "!${failure.why}") }
+        }
+    }
+}
+
+fn military(layers: content.layers.Layers, given: Given, ask: Ask, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let words = layers.words()
+    match (try content.military.combat_tactics.read(layers, given.names)) { .Ok(database) => tactics_line(mut out, "tactics", database), .Err(failure) => say(mut out, "tactics", "", "!${failure.why}") }
+    match (try content.military.doctrines.read(layers, given.names, given.equipment)) { .Ok(database) => doctrine_lines(mut out, database, ask), .Err(failure) => say(mut out, "doctrines", "", "!${failure.why}") }
+    match (try content.military.industrial_organisations.read(layers, given.names)) {
+        .Ok(database) => {
+            organisation_templates_line(mut out, "templates of organisations", (database.templates.clone(), database.policies.clone(), database.notes.clone()))
+            for name in ask.of("common/military_industrial_organization") {
+                organisation_template_got(mut out, "template of organisation", name, try database.template(name))
+                let shown: Result<(Vec<u8>, Option<Vec<u8>>), content.Refused> = match (try database.display_fields(name)) { .Ok(fields) => .Ok((fields.name.clone(), fields.initial_trait_name.clone())), .Err(refused) => .Err(refused) }
+                organisation_names_got(mut out, "names of organisation", name, shown)
+                policy_got(mut out, "policy", name, try database.policies.policy(name))
+            }
+        }
+        .Err(failure) => say(mut out, "templates of organisations", "", "!${failure.why}")
+    }
+    match (try content.military.mio_traits.read(layers, given.names)) { .Ok(catalog) => organisation_lines(mut out, catalog, ask), .Err(failure) => say(mut out, "organisations", "", "!${failure.why}") }
+    intelligence_lines(layers, given.names, ask, mut out)
+    match (try content.military.leader_traits.read(layers, given.names)) {
+        .Ok(read) => {
+            traits_line(mut out, "traits", read.0)
+            notes_line(mut out, "trait notes", read.1)
+            let at: u32 = 0
+            for name in ask.last("common/country_leader") {
+                leader_trait_found(mut out, "leader trait", name, settled(try read.0.get(name)))
+                small_found(mut out, "leader trait number", name, settled(try read.0.first_ordinal(name)))
+                leader_trait_found(mut out, "leader trait token", name, settled(try read.0.by_token(content.parser.Token.c_str(name))))
+                leader_trait_found(mut out, "leader trait at", name, .Ok(read.0.by_ordinal(at)))
+                at += 1
+            }
+        }
+        .Err(failure) => say(mut out, "traits", "", "!${failure.why}")
+    }
+    match (try content.military.scientist_traits.read(layers, given.names)) {
+        .Ok(read) => {
+            notes_line(mut out, "scientists", read.1)
+            for name in ask.of("common/scientist_traits") {
+                let known: Option<content.military.scientist_traits.ScientistTrait> = if (try read.0.get(name)) is .Ok(.Some(found)) { .Some(found.to_owned()) } else { .None }
+                if known is .Some(found) {
+                    scientist_trait_line(mut out, "scientist trait", found)
+                    text_got(mut out, "scientist trait key", name, try found.display_key())
+                }
+                scientist_trait_found(mut out, "scientist trait", name, try read.0.get(name))
+            }
+        }
+        .Err(failure) => say(mut out, "scientists", "", "!${failure.why}")
+    }
+    let constants: Option<content.script.script_constants.Constants> = try content.politics.script_constants.read(layers)
+    match (try content.military.special_projects.Catalog.read(layers, given.names)) { .Ok(catalog) => project_lines(mut out, catalog, constants, ask), .Err(failure) => say(mut out, "projects", "", "!${failure.why}") }
+    technology_lines(layers, given, ask, mut out)
+    match (try content.military.technology_sharing.read(layers, given.names)) {
+        .Ok(read) => {
+            sharing_line(mut out, "sharing", (read.groups.clone(), read.refusals.clone(), read.warnings.clone()))
+            let names: Vec<str> = []
+            read.groups.for_each { _, group => names.push(upper(group.token)) }
+            names.push("no_such_group")
+            for name in names { sharing_group_found(mut out, "sharing", name, try read.group(name)) }
+        }
+        .Err(failure) => say(mut out, "sharing", "", "!${failure.why}")
+    }
+    match (try content.military.unit_medals.Medals.load(layers, given.names, { key => content.script.modifiers.registered(words, key, .Some(given.names)) })) {
+        .Ok(medals) => {
+            medals_line(mut out, "medals", medals)
+            let at: i32 = 0
+            for name in ask.last("common/unit_medals") {
+                let place = at - 1
+                for own in 0..medals.definitions.len() {
+                    if content.parser.same_word(medals.definitions[own].name, name) {
+                        place = own.to_i32() + 1
+                        break
+                    }
+                }
+                medal_got(mut out, "medal", name, try medals.get(place, name))
+                at += 1
+            }
+        }
+        .Err(failure) => say(mut out, "medals", "", "!${failure.why}")
+    }
+}
+
+fn trait_shown(organisation: str, own: content.military.mio_traits.TraitName) -> TraitShown {
+    let resolved: Vec<Result<content.script.modifiers.Modifiers, str>> = []
+    for seed in 0u64..3 {
+        resolved.push(match (try trait_resolved(own, seed)) { .Ok(modifiers) => .Ok(modifiers), .Err(refused) => .Err(refused.why) })
+    }
+    let candidates = own.name_candidates(organisation, own.token, .None)
+    for name in own.name_candidates(organisation, "other", .Some("GER")) { candidates.push(name.clone()) }
+    TraitShown {
+        token: own.token.clone(), name: own.name.clone(), icon: own.icon.clone(), position: own.position, relative_position: own.relative_position.clone(), parents: own.parents.clone()
+        mutually_exclusive: own.mutually_exclusive.clone(), equipment_types: own.equipment_types.clone(), special_background: own.special_background, available: own.available().to_vec(), visible: own.visible().to_vec()
+        bonuses: own.bonuses.clone(), organisation_modifiers: own.organisation_modifiers.clone(), resolved, candidates
+    }
+}
+fn trait_resolved(own: content.military.mio_traits.TraitName, seed: u64) -> content.script.modifiers.Modifiers fails { content.Refused } {
+    own.resolved_organisation_modifiers({ name => match verdict(name, seed) { 0 => fail content.Refused { why: "$name is not known" }, n => n % 2 == 0 } })?
+}
+fn organisation_lines(mut out: std.bytes.Bytes, catalog: content.military.mio_traits.Catalog, ask: Ask) {
+    organisations_line(mut out, "organisations", (catalog.refusals.clone(), catalog.warnings.clone()))
+    for name in ask.of("common/military_industrial_organization") {
+        match (try catalog.tree(name)) {
+            .Ok(found) => if found is .Some(tree) { tree_lines(mut out, catalog, name, tree) } else { say(mut out, "organisation", name, "none") }
+            .Err(refused) => say(mut out, "organisation", name, "!${refused.why}")
+        }
+    }
+}
+fn tree_lines(mut out: std.bytes.Bytes, catalog: content.military.mio_traits.Catalog, name: str, tree: content.military.mio_traits.Tree) {
+    organisation_line(mut out, "organisation", (name.clone(), tree.available, tree.visible, tree.equipment_types, tree.research_categories, tree.background, tree.icon, tree.tree_header_texts))
+    let first: Option<TraitShown> = if tree.initial is .Some(own) { .Some(trait_shown(name, own)) } else { .None }
+    first_trait_line(mut out, "organisation first", first)
+    for own in tree.traits {
+        organisation_trait_line(mut out, "organisation trait", trait_shown(name, own))
+        place_found(mut out, "trait place", own.token, try catalog.position(name, own.token))
+        match (try catalog.trait_definition(name, upper(own.token))) {
+            .Ok(found) => say(mut out, "trait", own.token, if found is .Some(found) { organisation_trait_seal(trait_shown(name, found)) } else { "none" })
+            .Err(refused) => say(mut out, "trait", own.token, "!${refused.why}")
+        }
+    }
+    place_found(mut out, "trait place", "no_such_trait", try catalog.position(name, "no_such_trait"))
+    match (try catalog.trait_definition(name, "no_such_trait")) {
+        .Ok(found) => say(mut out, "trait", "no_such_trait", if found is .Some(found) { text_seal(found.token) } else { "none" })
+        .Err(refused) => say(mut out, "trait", "no_such_trait", "!${refused.why}")
+    }
+}
+
+fn intelligence_lines(layers: content.layers.Layers, names: content.script.key_names.KeyNames, ask: Ask, mut out: std.bytes.Bytes) needs { content.Reading } {
+    match (try content.military.intelligence.read(layers, names)) {
+        .Ok(read) => {
+            operations_line(mut out, "operations", (read.operations.clone(), read.operation_refusals.clone(), read.notes.clone(), read.warnings.clone()))
+            for name in ask.of("common/operations") { operation_found(mut out, "operation", name, try read.operation(name)) }
+        }
+        .Err(failure) => say(mut out, "operations", "", "!${failure.why}")
+    }
+    match (try content.military.intelligence.read_operation_tokens(layers, names)) {
+        .Ok(read) => {
+            operation_tokens_line(mut out, "operation tokens", (read.definitions.clone(), read.refusals.clone(), read.warnings.clone()))
+            for name in ask.of("common/operation_tokens") { operation_token_found(mut out, "operation token", name, try read.token(name)) }
+        }
+        .Err(failure) => say(mut out, "operation tokens", "", "!${failure.why}")
+    }
+    match (try content.military.intelligence.read_operation_phases(layers, names)) {
+        .Ok(read) => {
+            operation_phases_line(mut out, "operation phases", (read.definitions.clone(), read.refusals.clone(), read.warnings.clone()))
+            for name in ask.of("common/operation_phases") {
+                let picture: Option<str> = if (try read.phase(name)) is .Ok(.Some(phase)) { .Some("${phase.map_sprite()}") } else { .None }
+                if picture is .Some(picture) { text_line(mut out, "phase picture", picture) }
+                operation_phase_found(mut out, "operation phase", name, try read.phase(name))
+            }
+        }
+        .Err(failure) => say(mut out, "operation phases", "", "!${failure.why}")
+    }
+    match (try content.military.intelligence.read_agency_upgrades(layers, names)) {
+        .Ok(read) => {
+            agency_line(mut out, "agency", (read.branches.clone(), read.definitions.clone(), read.branch_definitions.clone(), read.refusals.clone(), read.warnings.clone()))
+            for name in ask.of("common/intelligence_agency_upgrades") {
+                let dot = std.bytes.find_byte(name, 0, name.len(), '.')
+                let branch = if dot < name.len() { "${name[..dot]}" } else { "" }
+                let token = if dot < name.len() { "${name[dot + 1..]}" } else { name.clone() }
+                agency_upgrade_found(mut out, "agency", name, try read.upgrade(token))
+                agency_upgrade_found(mut out, "agency", name, try read.global_upgrade(token))
+                agency_upgrade_found(mut out, "agency branch", name, try read.branch_upgrade(branch, token))
+                agency_upgrades_got(mut out, "agency branches", name, try read.upgrade_branches(token))
+            }
+        }
+        .Err(failure) => say(mut out, "agency", "", "!${failure.why}")
+    }
+}
+
+fn doctrine_lines(mut out: std.bytes.Bytes, database: content.military.doctrines.Database, ask: Ask) {
+    doctrines_line(mut out, "doctrines", (database.entries.clone(), database.grand.clone(), database.sub.clone(), database.tracks.clone()))
+    doctrine_sources_line(mut out, "doctrine sources", database.tactic_sources)
+    doctrine_looks_line(mut out, "doctrine looks", (database.folder_order.clone(), database.folder_presentations.clone(), database.grand_presentations.clone(), database.sub_presentations.clone(), database.track_presentations.clone()))
+    texts_line(mut out, "doctrine notes", database.notes)
+    for name in ask.of("common/doctrines") {
+        for kind in 0u8..3 {
+            doctrine_look_found(mut out, "doctrine look", name, try database.presentation(kind, name))
+            doctrine_name_found(mut out, "doctrine name", name, try database.name(kind, name))
+        }
+        doctrine_look_found(mut out, "doctrine folder look", name, try database.folder_presentation(name))
+        for name in [name.clone(), "${name}_doctrine"] {
+            doctrine_folder_found(mut out, "doctrine folder", name, try database.folder(name))
+            doctrine_folder_found(mut out, "doctrine folder exact", name, try database.folder_exact(name))
+        }
+    }
+    if database.technologies is .Some(catalog) { technology_catalogue(mut out, catalog, ask) }
+}
+fn technology_catalogue(mut out: std.bytes.Bytes, catalog: content.military.technology.descriptions.Catalog, ask: Ask) {
+    for at in 0..catalog.definitions.len() {
+        technology_line(mut out, "technology", catalog.definitions[at])
+        technology_found(mut out, "technology at", "$at", try catalog.template(at.to_i32(), catalog.definitions[at].id))
+    }
+    technology_catalogue_line(mut out, "technology catalogue", (catalog.categories.clone(), catalog.tactics.clone(), catalog.effect_refusal.clone(), catalog.notes.clone(), catalog.refusal.clone()))
+    for name in ask.last("common/technologies") { technology_found(mut out, "technology", name, try catalog.get(name)) }
+    for name in ask.last("common/technology_tags") { held_found(mut out, "technology category", name, try catalog.category(name)) }
+    let names: Vec<str> = []
+    catalog.categories.for_each { _, name => names.push(upper(std.text.from_utf8_lossy(name))) }
+    for name in names { held_found(mut out, "technology category", name, try catalog.category(name)) }
+}
+
+fn project_lines(mut out: std.bytes.Bytes, catalog: content.military.special_projects.Catalog, constants: Option<content.script.script_constants.Constants>, ask: Ask) {
+    projects_line(mut out, "projects", catalog)
+    for entry in move catalog.projects.entries_cloned() {
+        let (name, project) = entry
+        for known in [true, false] {
+            let given: Option<content.script.script_constants.Constants> = if known { constants.clone() } else { .None }
+            whole_got(mut out, "project time", name, try project.prototype_time(given))
+            pair_got(mut out, "project complexity", name, try project.complexity(given, 7))
+        }
+        for at in 0..project.reward_order.len() {
+            let token = match project.reward_order[at] { .Inline(own) => own.token.clone(), .Reference(token) => upper(token.key()) }
+            reward_got(mut out, "project reward", token, try catalog.reward_named(upper(name), token))
+            reward_got(mut out, "project reward at", token, try catalog.reward_at(name, at.to_u32(), token))
+            reward_got(mut out, "project reward at", token, try catalog.reward_at(name, at.to_u32() + 1, token))
+        }
+        reward_got(mut out, "project reward", "no_such_reward", try catalog.reward_named(name, "no_such_reward"))
+    }
+    reward_got(mut out, "project reward", "no_such_project", try catalog.reward_named("no_such_project", "a"))
+    let order: Result<Vec<str>, content.Refused> = match (try catalog.specializations_in_order()) { .Ok(order) => .Ok(order.to_vec()), .Err(refused) => .Err(refused) }
+    texts_got(mut out, "specializations", "", order)
+    for name in ask.of("common/special_projects") { lent_text_found(mut out, "specialization", name, try catalog.specialization(content.parser.Token.c_str(name))) }
+    let state: u32 = 1
+    let counts: Vec<u64> = []
+    for count in 0u64..60 { counts.push(count) }
+    for count in [100u64, 300u64, 1000u64, 5000u64] { counts.push(count) }
+    for count in counts {
+        let tokens: Vec<u32> = []
+        for _ in 0..count {
+            state = stepped(state)
+            tokens.push(if count % 2 == 0 { state >> 8 } else { state >> 26 })
+        }
+        numbers_line(mut out, "specialization order", content.military.special_projects.specialization_order(tokens))
+    }
+}
+@overflow(wrap)
+fn stepped(state: u32) -> u32 { state * 1_664_525 + 1_013_904_223 }
+
+fn evaluated(items: [content.parser.Item], seed: u64) -> Result<bool, content.Refused> {
+    let shown = std.bytes.Bytes.new()
+    items_shown(mut shown, items.to_vec())
+    match verdict(shown, seed) { 0 => .Err(content.Refused { why: "not decided" }), n => .Ok(n % 2 == 0) }
+}
+fn named_by(name: str, seed: u64) -> Result<Option<str>, content.Refused> {
+    match verdict(name, seed) { 0 => .Err(content.Refused { why: "$name is not known" }), 1 => .Ok(.None), 2 => .Ok(.Some("shared")), _ => .Ok(.Some(upper(name))) }
+}
+fn technology_lines(layers: content.layers.Layers, given: Given, ask: Ask, mut out: std.bytes.Bytes) needs { content.Reading } {
+    match (try content.military.technology.Database.read(layers, given.names, given.equipment)) {
+        .Ok(database) => {
+            for template in database.definitions { template_line(mut out, "template", template) }
+            technologies_line(mut out, "technologies", (database.tokens.clone(), database.equipment_warnings.clone(), database.inventory_warnings.clone(), database.unread.clone(), database.equipment()))
+            for template in database.definitions {
+                if template.presentation is .Ok(presentation) {
+                    for seed in 0u64..10 {
+                        texts_got(mut out, "template children", template.token, try presentation.children({ items => evaluated(items, seed) }, { name => named_by(name, seed) }))
+                        text_got(mut out, "template name", template.token, try presentation.name({ items => evaluated(items, seed) }, { name => named_by(name, seed) }))
+                    }
+                }
+            }
+        }
+        .Err(failure) => say(mut out, "technologies", "", "!${failure.why}")
+    }
+    presentations(mut out)
+    match (try content.military.technology.read_folders(layers, given.names)) {
+        .Ok(folders) => {
+            technology_folders_line(mut out, "technology folders", folders)
+            let some: std.BTreeSet<str> = std.BTreeSet.new()
+            for name in ["No Step Back", "By Blood Alone", "Man the Guns", "Arms Against Tyranny"] { let _ = some.insert(name.clone()) }
+            let none: std.BTreeSet<str> = std.BTreeSet.new()
+            for folder in folders.folders { folder_shown_line(mut out, "technology folder", (folder.shown(some), folder.shown(none))) }
+        }
+        .Err(failure) => say(mut out, "technology folders", "", "!${failure.why}")
+    }
+    for seed in 0u64..5 {
+        match (try content.military.technology.read_enablers(layers, given.names, given.equipment, { items => evaluated(items, seed) })) {
+            .Ok(enablers) => {
+                enablers_line(mut out, "enablers", enablers)
+                for name in ask.last("common/units/equipment") { enabler_found(mut out, "enabler", name, try enablers.single(name)) }
+            }
+            .Err(failure) => say(mut out, "enablers", "", "!${failure.why}")
+        }
+    }
+}
+
+struct Dice { state: u32 }
+fn Dice.below(mut dice: Dice, n: u32) -> u32 {
+    dice.state = stepped(dice.state)
+    (dice.state >> 16) % n
+}
+/// Technologies made up of few names and conditions, because real ones hardly ever have two of a name.
+fn presentations(mut out: std.bytes.Bytes) {
+    let dice = Dice { state: 7 }
+    let names: [str; 6] = ["gun", "Gun", "GUN", "tank", "Tank", "plane"]
+    for at in 0u64..4000 {
+        let equipment: Vec<content.military.technology.EquipmentName> = []
+        let pieces = dice.below(6)
+        for _ in 0..pieces {
+            let name = names[dice.below(6).to_u64()].clone()
+            let limits: Vec<Vec<content.parser.Item>> = []
+            let conditions = dice.below(3)
+            for _ in 0..conditions {
+                let digit = '0' + dice.below(5).to_u8()
+                limits.push([content.parser.Item { key: .None, key_quoted: false, operator: .Equals, value: .Scalar([digit]), kind: .Bare }])
+            }
+            equipment.push(content.military.technology.EquipmentName { name, limits })
+        }
+        let force_small = dice.below(20) == 0
+        let own = content.military.technology.PresentationName { template: "tech", equipment, force_small }
+        let asked: Vec<str> = []
+        let children: Result<Vec<str>, str> = match (try own.children({ items => condition(items[0]) }, { name =>
+            asked.push(name.clone())
+            named_by(name, at / 100)
+        })) { .Ok(children) => .Ok(children), .Err(refused) => .Err(refused.why) }
+        made_up_line(mut out, "made up", (children, asked))
+    }
+}
+fn condition(item: content.parser.Item) -> Result<bool, content.Refused> {
+    let digit = content.politics.scalar_or_empty(item.value)[0]
+    if digit == '0' { .Ok(false) } else if digit == '1' { .Ok(true) } else { .Err(content.Refused { why: "open $digit" }) }
+}
