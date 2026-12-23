@@ -272,7 +272,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let Some(party) = selected else {
             return Ok(None);
         };
-        let leaders = self.character_table::<tables::PartyLeaders>(0)?;
+        let leaders = self.character_table::<tables::PartyLeaders>(PARTY_LEADER)?;
         let Some(key) = leaders
             .keys()
             .filter(|&key| {
@@ -285,7 +285,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         if key as u32 != 0 {
             return Err("party leaders lacks first native vector entry".into());
         }
-        keyed(&leaders.with_mask(PARTY_LEADER), key)
+        keyed(&leaders, key)
     }
 
     pub(super) fn char_country_leader_display_name(
