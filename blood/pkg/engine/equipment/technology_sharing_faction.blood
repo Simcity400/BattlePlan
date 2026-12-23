@@ -3,11 +3,11 @@ namespace engine.equipment
 
 @derive(Copy)
 pub struct TechnologySharingFaction {}
-priv const TechnologySharingFaction.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2ac66b8 }
-priv const TechnologySharingFaction.BASE: engine.memory.Field<TechnologySharingFaction, i64> = engine.memory.Field { offset: 0x10 }
-priv const TechnologySharingFaction.COUNTRIES: engine.memory.Field<TechnologySharingFaction, engine.memory.List> = engine.memory.Field { offset: 0x18 }
-priv const TechnologySharingFaction.BONUSES: engine.memory.Field<TechnologySharingFaction, engine.memory.List> = engine.memory.Field { offset: 0x30 }
-priv const TechnologySharingFaction.OWNER: engine.memory.Field<TechnologySharingFaction, u64> = engine.memory.Field { offset: 0x48 }
+const TechnologySharingFaction.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2ac66b8 }
+const TechnologySharingFaction.BASE: engine.memory.Field<TechnologySharingFaction, i64> = engine.memory.Field { offset: 0x10 }
+const TechnologySharingFaction.COUNTRIES: engine.memory.Field<TechnologySharingFaction, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+const TechnologySharingFaction.BONUSES: engine.memory.Field<TechnologySharingFaction, engine.memory.List> = engine.memory.Field { offset: 0x30 }
+const TechnologySharingFaction.OWNER: engine.memory.Field<TechnologySharingFaction, u64> = engine.memory.Field { offset: 0x48 }
 
 @derive(Eq, Default)
 pub struct TechnologySharingFactionSnapshot { pub base_raw: i64, pub countries: Vec<u32>, pub bonuses: Vec<i64> }

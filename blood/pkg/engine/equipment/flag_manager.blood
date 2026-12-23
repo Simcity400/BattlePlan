@@ -5,26 +5,26 @@ namespace engine.equipment
 pub struct FlagManager {}
 
 /// The manager's method table, and the rows with how many there are and how many fit.
-priv const FlagManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9d98 }
-priv const FlagManager.ROWS: engine.memory.Field<FlagManager, u64> = engine.memory.Field { offset: 0x08 }
-priv const FlagManager.SLOT_COUNT: engine.memory.Field<FlagManager, i32> = engine.memory.Field { offset: 0x10 }
-priv const FlagManager.ENTRY_COUNT: engine.memory.Field<FlagManager, i32> = engine.memory.Field { offset: 0x14 }
+const FlagManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9d98 }
+const FlagManager.ROWS: engine.memory.Field<FlagManager, u64> = engine.memory.Field { offset: 0x08 }
+const FlagManager.SLOT_COUNT: engine.memory.Field<FlagManager, i32> = engine.memory.Field { offset: 0x10 }
+const FlagManager.ENTRY_COUNT: engine.memory.Field<FlagManager, i32> = engine.memory.Field { offset: 0x14 }
 /// The bytes that `FlagManager.read_header` reads.
 pub const FlagManager.HEADER: u64 = 24
 
 @derive(Copy)
-priv struct ScriptFlag {}
-priv const ScriptFlag.STRIDE: u64 = 0x30
-priv const ScriptFlag.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x279f310 }
-priv const ScriptFlag.TOKEN_ID: engine.memory.Field<ScriptFlag, u32> = engine.memory.Field { offset: 0x08 }
-priv const ScriptFlag.DATE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27963d0 }
-priv const ScriptFlag.DATE: engine.memory.Field<ScriptFlag, u64> = engine.memory.Field { offset: 0x10 }
-priv const ScriptFlag.SET_HOUR: engine.memory.Field<ScriptFlag, i32> = engine.memory.Field { offset: 0x18 }
-priv const ScriptFlag.DATE_SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2796400 }
-priv const ScriptFlag.DATE_SECONDARY: engine.memory.Field<ScriptFlag, u64> = engine.memory.Field { offset: 0x20 }
-priv const ScriptFlag.VALUE: engine.memory.Field<ScriptFlag, i16> = engine.memory.Field { offset: 0x28 }
-priv const ScriptFlag.REMAINING_DAYS: engine.memory.Field<ScriptFlag, i16> = engine.memory.Field { offset: 0x2a }
-priv const ScriptFlag.FIELDS: engine.memory.Shape<ScriptFlag> = engine.memory.Shape.new([
+struct ScriptFlag {}
+const ScriptFlag.STRIDE: u64 = 0x30
+const ScriptFlag.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x279f310 }
+const ScriptFlag.TOKEN_ID: engine.memory.Field<ScriptFlag, u32> = engine.memory.Field { offset: 0x08 }
+const ScriptFlag.DATE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27963d0 }
+const ScriptFlag.DATE: engine.memory.Field<ScriptFlag, u64> = engine.memory.Field { offset: 0x10 }
+const ScriptFlag.SET_HOUR: engine.memory.Field<ScriptFlag, i32> = engine.memory.Field { offset: 0x18 }
+const ScriptFlag.DATE_SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2796400 }
+const ScriptFlag.DATE_SECONDARY: engine.memory.Field<ScriptFlag, u64> = engine.memory.Field { offset: 0x20 }
+const ScriptFlag.VALUE: engine.memory.Field<ScriptFlag, i16> = engine.memory.Field { offset: 0x28 }
+const ScriptFlag.REMAINING_DAYS: engine.memory.Field<ScriptFlag, i16> = engine.memory.Field { offset: 0x2a }
+const ScriptFlag.FIELDS: engine.memory.Shape<ScriptFlag> = engine.memory.Shape.new([
     engine.memory.Part { from: 0, length: 12 }
     engine.memory.Part { from: 0x10, length: 12 }
     engine.memory.Part { from: 0x20, length: 12 }

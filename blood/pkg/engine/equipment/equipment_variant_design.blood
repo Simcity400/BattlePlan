@@ -62,7 +62,7 @@ pub struct DesignSourceLinks { pub direct: Vec<u64>, pub provider: Option<(u32, 
 
 /// A bonus that a design got from an idea or a trait, `CSpecificEquipmentBonus`, and one that a country has a name for.
 @derive(Copy)
-priv struct BonusSource {}
+struct BonusSource {}
 const BonusSource.SPECIFIC_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27969f0 }
 const BonusSource.TRAIT_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2867878 }
 const BonusSource.STATS: engine.memory.Field<BonusSource, engine.memory.List> = engine.memory.Field { offset: 0x40 }
@@ -70,7 +70,7 @@ const BonusSource.TERRAIN: engine.memory.Field<BonusSource, engine.memory.List> 
 const BonusSource.IDEA: engine.memory.Field<BonusSource, u64> = engine.memory.Field { offset: 0x78 }
 const BonusSource.TRAIT_NAME: engine.memory.Field<BonusSource, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
 @derive(Copy)
-priv struct NamedBonus {}
+struct NamedBonus {}
 const NamedBonus.STRIDE: u64 = 200
 const NamedBonus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ecff8 }
 const NamedBonus.SPECIFIC: engine.memory.Field<NamedBonus, BonusSource> = engine.memory.Field { offset: 0x08 }
