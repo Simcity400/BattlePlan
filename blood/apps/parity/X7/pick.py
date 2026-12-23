@@ -23,7 +23,10 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 
 def text_of(window):
     text = ctypes.create_unicode_buffer(1024)
-    user32.SendMessageTimeoutW(window, 0x0D, 1024, ctypes.addressof(text), 0, 2000, None)
+    # One that is too busy to answer must not count as one without a text.
+    ctypes.set_last_error(0)
+    if not user32.SendMessageTimeoutW(window, 0x0D, 1024, ctypes.addressof(text), 0, 60000, ctypes.byref(ctypes.c_size_t())):
+        raise ctypes.WinError(ctypes.get_last_error(), "a window did not say its text")
     return text.value
 
 
@@ -72,7 +75,7 @@ def main(arguments):
         if answer not in ("ok", "cancel"):
             field = [child for child in children(dialog) if class_of(child) == "Edit" and user32.IsWindowVisible(child)][-1]
             wanted = ctypes.create_unicode_buffer(answer)
-            user32.SendMessageTimeoutW(field, 0x0C, 0, ctypes.addressof(wanted), 0, 2000, None)
+            user32.SendMessageTimeoutW(field, 0x0C, 0, ctypes.addressof(wanted), 0, 60000, None)
         user32.PostMessageW(dialog, 0x111, 2 if answer == "cancel" else 1, 0)
         second = wait_for(desktop, [dialog], 1.5)
         if second:
