@@ -45,18 +45,18 @@ priv fn change_of(h: u64, seed: u64) -> Option<(u64, u64)> {
     }
 }
 
-/// Seed 0 changes nothing.
-layer Damaged(seed: u64, rate: u64, holes: view Holes): engine.memory.Memory needs { engine.memory.Memory } {
+/// Seed 0 changes nothing but what `graft` does.
+layer Damaged(seed: u64, rate: u64, holes: view Holes, graft: view Graft): engine.memory.Memory needs { engine.memory.Memory } {
     fn word(address: u64, width: u64) -> Option<u64> {
         let bytes: [u8; 8] = [0; 8]
-        if read_damaged(address, mut bytes[..width], seed, rate, holes) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+        if read_damaged(address, mut bytes[..width], seed, rate, holes, graft) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
     }
-    fn copy(address: u64, mut to: [u8]) -> bool { read_damaged(address, mut to, seed, rate, holes) }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_damaged(address, mut to, seed, rate, holes, graft) }
     fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
         for i in 0..objects.len() {
             let at = i * stride
             for part in parts {
-                if objects[i] == 0 || !read_damaged(objects[i].wrapping_add(part.from), mut to[at..at + part.length], seed, rate, holes) { return i }
+                if objects[i] == 0 || !read_damaged(objects[i].wrapping_add(part.from), mut to[at..at + part.length], seed, rate, holes, graft) { return i }
                 at += part.length
             }
         }
@@ -64,11 +64,11 @@ layer Damaged(seed: u64, rate: u64, holes: view Holes): engine.memory.Memory nee
     }
 }
 
-priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64, holes: Holes) -> bool needs { engine.memory.Memory } {
+priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64, holes: Holes, graft: Graft) -> bool needs { engine.memory.Memory } {
     let length = to.len()
     if length == 0 { return true }
     if !engine.memory.is_readable_range(address, length) { return false }
-    if seed == 0 { return !holes.is_inside(address, length) && engine.memory.Memory.copy(address, mut to) }
+    if seed == 0 { return !holes.is_inside(address, length) && graft.fill(address, mut to) }
     let changes: Vec<(u64, u64, u64)> = []
     for word in address / 8..=(address + length - 1) / 8 {
         let h = mixed(word, seed)
@@ -76,7 +76,7 @@ priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64, holes: Ho
         let .Some((keep, turn)) = change_of(h, seed) else { return false }
         changes.push((word, keep, turn))
     }
-    if !engine.memory.Memory.copy(address, mut to) { return false }
+    if !graft.fill(address, mut to) { return false }
     for (word, keep, turn) in changes {
         for i in 0..length {
             let place = address + i

@@ -54,7 +54,7 @@ test "power at sea: a carrier's size, and what is held of a kind while it is sai
     let made = MadeGame.new(0x6000)
     made.put_u64(KIND, engine.equipment.EquipmentType.VTABLE_RVA.at)
     made.put_u64(KIND + engine.equipment.EquipmentType.ARCHETYPE.original, KIND)
-    made.put_u64(KIND + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.offset, 1)
+    made.put_u64(KIND + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, 1)
     made.put_u64(KIND + DOMINANCE_WEIGHT.original, 321)
     for (offset, value) in [(NAVAL_SPEED.offset, 11i64), (NAVAL_RANGE.offset, 22), (HEAVY_ATTACK.offset, 33), (CARRIER_SIZE.original, 44), (CARRIER_SIZE.original + 8, 55)] { made.put_i64(DESIGN + offset, value) }
     made.put_u64(DESIGN + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.original, 0x80)
