@@ -911,7 +911,7 @@ impl Buckets for FromReader<'_> {
             return Err(format!("{} asked a window outside its line", self.cells.instance));
         }
         let cache_key = (buckets.end - buckets.start >= 4)
-            .then(|| self.on.told_in().map(|dir| (dir, shut_cache_key(self.on, &self.cells.instance, self.cells.series.descriptor.version, shift, &buckets))))
+            .then(|| self.on.told_in().map(|dir| (dir, shut_cache_key(self.on, &self.cells.instance, recorder_forms::version_of_answers(self.cells.series.descriptor), shift, &buckets))))
             .flatten();
         if let Some((dir, key)) = &cache_key
             && let Some(raw) = recorder_forms::local_cache::read_verified_blob(dir, "shut", key)
@@ -930,7 +930,7 @@ impl Buckets for FromReader<'_> {
         let coverage = coverages_of(&timeline, span, shift, buckets);
         let shut = ShutChunks { chunks, coverage };
         if let Some((dir, key)) = cache_key
-            && key == shut_cache_key(self.on, &self.cells.instance, self.cells.series.descriptor.version, shift, &range)
+            && key == shut_cache_key(self.on, &self.cells.instance, recorder_forms::version_of_answers(self.cells.series.descriptor), shift, &range)
             && let Some(encoded) = encode_shut_chunks(&shut)
         {
             recorder_forms::local_cache::write_verified_blob(&dir, "shut", &key, &encoded);

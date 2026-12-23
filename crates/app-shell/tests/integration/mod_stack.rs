@@ -549,6 +549,34 @@ fn what_was_worked_out_without_the_game_is_shown_first_when_the_campaign_is_open
 }
 
 #[test]
+fn a_dataset_that_says_it_reads_no_content_is_not_handed_any() {
+    use dataset::{Facts, Registration};
+    use std::sync::Arc;
+
+    app_shell::install();
+    let kept_content = |registration: Registration| {
+        recorder_forms::instances(registration.descriptor()).iter().any(|instance| {
+            let facts = Facts::default();
+            let kept = || Arc::strong_count(&facts.definitions) > 1 || Arc::strong_count(&facts.groups) > 1;
+            match registration {
+                Registration::Chain(dataset) => {
+                    let _open = (dataset.open)(instance, &facts);
+                    kept()
+                }
+                Registration::Stream(dataset) => {
+                    let _open = (dataset.open)(instance, &facts);
+                    kept()
+                }
+            }
+        })
+    };
+    let (reading, not_reading): (Vec<Registration>, Vec<Registration>) = catalogue::datasets().partition(|registration| registration.descriptor().content);
+    let handed = |of: &[Registration]| of.iter().filter(|registration| kept_content(**registration)).map(|registration| registration.descriptor().name).collect::<Vec<_>>();
+    assert_eq!(handed(&not_reading), Vec::<&str>::new(), "these keep the game's definitions or unit groups, so they can answer from them, and say that they read no content");
+    assert!(handed(&reading).contains(&"production.produced"), "a dataset that reads content is seen to keep it");
+}
+
+#[test]
 fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
     const PICTURE: &str = "gfx/interface/zz_kestrel.dds";
     app_shell::install();
