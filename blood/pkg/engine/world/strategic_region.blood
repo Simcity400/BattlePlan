@@ -28,7 +28,7 @@ pub fn StrategicRegion.postern_offset(offset: u64) -> u64 needs { exe.sites.Site
 /// The number of a region, or `.None` for the null pointer.
 pub fn StrategicRegion.id(pointer: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if pointer == 0 { return .None }
-    let expected = table(StrategicRegion.VTABLE_RVA, "strategic region module address overflow")?
+    let expected = site(StrategicRegion.VTABLE_RVA, "strategic region module address overflow")?
     let identity = engine.memory.read<u64>(pointer)
     let id = engine.memory.Object<StrategicRegion> { address: pointer }.read(StrategicRegion.ID)
     if identity.is_none() || id.is_none() { fail engine.memory.Refused { why: "strategic region identity or id unreadable" } }

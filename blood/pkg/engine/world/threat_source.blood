@@ -28,7 +28,7 @@ pub struct ThreatSourceRow {
 
 /// Reads a source, and pushes its reason onto `reasons`.
 priv fn threat_source_row(ordinal: u32, pointer: u64, mut reasons: Vec<u8>) -> ThreatSourceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let expected = table(ThreatSource.VTABLE_RVA, "threat source module address overflow")?
+    let expected = site(ThreatSource.VTABLE_RVA, "threat source module address overflow")?
     let head: [u8; 0x34] = [0; 0x34]
     if !engine.memory.read_bytes(pointer, mut head) { fail engine.memory.Refused { why: "threat source fields unreadable" } }
     if std.bytes.load_u64_le(head, 0) != expected { fail engine.memory.Refused { why: "threat source vtable mismatch" } }

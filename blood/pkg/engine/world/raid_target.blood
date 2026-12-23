@@ -79,12 +79,12 @@ priv fn raided_building(address: u64) -> (u32, u64) needs { engine.memory.Game }
     let own = some(engine.memory.read<u64>(address), why)?
     let kind = building.expect(Building.TYPE_ID, why)?
     let status = building.expect(Building.BUILDING_STATUS, why)?
-    if own != table(Building.VTABLE_RVA, NO_TABLE)? { return refused(why)? }
+    if own != site(Building.VTABLE_RVA, NO_TABLE)? { return refused(why)? }
     (kind, target(.Some(status), "raid target building status unreadable or null")?)
 }
 priv fn raided_place(address: u64) -> ProvinceBuildingsIdentity needs { engine.memory.Game } fails { engine.memory.Refused } {
     let status = engine.memory.Object<ProvinceBuildings> { address }
-    if engine.memory.read<u64>(address) != .Some(table(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "raid target building status vtable mismatch" } }
+    if engine.memory.read<u64>(address) != .Some(site(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "raid target building status vtable mismatch" } }
     let why = "raid target building location unreadable"
     ProvinceBuildingsIdentity {
         location: status.expect(ProvinceBuildings.ID, why)?
@@ -96,7 +96,7 @@ priv fn raided_province(address: u64, why: str) -> u32 needs { engine.memory.Gam
 /// The number of an object, 0 for the null pointer.
 priv fn raided_object<T>(object: engine.memory.Object<T>, own_table: exe.Rva, id: engine.memory.Field<T, u32>, why: str) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if object.address == 0 { return 0 }
-    let expected = table(own_table, NO_TABLE)?
+    let expected = site(own_table, NO_TABLE)?
     let own = some(engine.memory.read<u64>(object.address), why)?
     let id = object.expect(id, why)?
     if own != expected { return refused(why)? }

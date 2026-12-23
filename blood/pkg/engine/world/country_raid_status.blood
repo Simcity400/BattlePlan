@@ -63,7 +63,7 @@ priv fn copy_table(from: u64, stride: u64, count: u64, parts: [engine.memory.Par
 
 /// The raids of the country in slot `ordinal`, from a copy.
 pub fn CountryRaidStatus.parse_row(record: [u8], ordinal: u32, countries: engine.country.CountryReader) -> (CountryRaidStatusRow, CountryRaidStatusChildren) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if std.bytes.load_u64_le(record, 0) != table(CountryRaidStatus.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "raid parent vtable mismatch" } }
+    if std.bytes.load_u64_le(record, 0) != site(CountryRaidStatus.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "raid parent vtable mismatch" } }
     let country = std.bytes.load_u32_le(record, 8).to_i32()
     if CountryRaidStatus.authenticate_country(countries, country)? is .Some(slot) && slot != ordinal { fail engine.memory.Refused { why: "raid parent country differs from canonical slot" } }
     let cooldowns = some(engine.memory.List.from_header(record[60..], COOLDOWN_STRIDE), "raid cooldown array invalid")?
@@ -76,7 +76,7 @@ pub fn CountryRaidStatus.parse_row(record: [u8], ordinal: u32, countries: engine
 
 /// The keyword of a kind of raid.
 pub fn CountryRaidStatus.type_token(definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let expected = table(RaidDatabase.TYPE_VTABLE_RVA, NO_TABLE)?
+    let expected = site(RaidDatabase.TYPE_VTABLE_RVA, NO_TABLE)?
     let identity: [u8; 12] = [0; 12]
     if !engine.memory.read_bytes(definition, mut identity) { fail engine.memory.Refused { why: "raid type unreadable" } }
     if std.bytes.load_u64_le(identity, 0) != expected { fail engine.memory.Refused { why: "raid type vtable mismatch" } }
@@ -104,7 +104,7 @@ pub fn CountryRaidStatus.copy_cooldowns(cooldowns: engine.memory.List, first: u3
 
 /// The kind of raid, its target and the days it still rests, from a copy.
 pub fn CountryRaidStatus.parse_cooldown(record: [u8], mut tokens: TypeTokens) -> (u32, RaidTargetRow, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if std.bytes.load_u64_le(record, 0) != table(CountryRaidStatus.COOLDOWN_VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "raid cooldown vtable mismatch" } }
+    if std.bytes.load_u64_le(record, 0) != site(CountryRaidStatus.COOLDOWN_VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "raid cooldown vtable mismatch" } }
     let definition = target(.Some(std.bytes.load_u64_le(record, 8)), "raid cooldown type null")?
     let token = tokens.token(definition)?
     let row = raid_target_row(record[16..16 + RAID_TARGET_BYTES])?

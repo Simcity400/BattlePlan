@@ -32,12 +32,12 @@ pub fn StrategicAir.visit(game_state: u64, visitor: (StrategicAirRoot) -> () fai
 pub fn StrategicAir.visit_with_slots(game_state: u64, visitor: (StrategicAirRoot) -> () fails E, observer: (SlotObservation) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let countries = engine.country.CountryReader.new(game_state)?
     let manager = some(engine.memory.Object<GameState> { address: game_state }.read(GameState.STRATEGIC_AIR_MANAGER), "strategic air manager pointer unreadable or address overflow")?
-    let expected = table(engine.parts.StrategicAirManager.VTABLE_RVA, "strategic air manager vtable address overflow")?
+    let expected = site(engine.parts.StrategicAirManager.VTABLE_RVA, "strategic air manager vtable address overflow")?
     if manager == 0 || engine.memory.read<u64>(manager) != .Some(expected) { fail engine.memory.Refused { why: "strategic air manager vtable unreadable or mismatched" } }
     let slots = some(engine.memory.Object<engine.parts.StrategicAirManager> { address: manager }.list(engine.parts.StrategicAirManager.COUNTRY_AIR, 8), "strategic air country roster unreadable or invalid")?
     if slots.count == 0 { fail engine.memory.Refused { why: "strategic air manager has no country slots" } }
     observer(.Domain(slots.count))
-    let air_table = table(StrategicAir.VTABLE_RVA, "strategic air country vtable address overflow")?
+    let air_table = site(StrategicAir.VTABLE_RVA, "strategic air country vtable address overflow")?
     slots.pages("strategic air country pointer unreadable or address overflow") { first, page =>
         let airs = engine.memory.gather([pointer for pointer in page if pointer != 0], AIR_IDENTITY)
         let at: u64 = 0
