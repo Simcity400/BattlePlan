@@ -1,9 +1,18 @@
+/// The names of raids' units, by group.
 namespace content.raids.names
 
-pub struct Groups {
-    pub warnings: Vec<content.map.states.Diagnostic>
-}
+pub struct Groups { priv database: content.texts.division_names.Database, pub warnings: Vec<content.parser.Diagnostic> }
 
-pub fn Groups.read(layers: content.layers.Layers) -> Groups needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Groups.refused(groups: Groups) -> Vec<(view str, view str)> from { groups } { sys.missing() }
-pub fn Groups.name(groups: Groups, key: str, order: i32, ordered: bool) -> str fails { content.Refused } { sys.missing() }
+pub fn Groups.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Groups needs { content.Reading } fails { content.Failure } {
+    let (database, warnings) = content.texts.division_names.read_directories(layers, content.texts.division_names.DIRECTORIES, names)?
+    Groups { database, warnings }
+}
+/// Groups whose file could not be read, and why.
+pub fn Groups.refused(groups: Groups) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for name in groups.database.refused() { out.push(((try std.text.from_utf8_slice(name)).ok() ?? "<non-UTF-8 name>", "a name file that declares or could declare it was refused")) }
+    out
+}
+pub fn Groups.name(groups: Groups, key: str, order: i32, ordered: bool) -> str fails { content.Refused } {
+    groups.database.resolve_any(key, order, ordered) catch { content.Refused { why } => fail content.Refused { why: "name group $key: $why" } }
+}

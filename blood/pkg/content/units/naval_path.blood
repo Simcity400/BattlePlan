@@ -1,5 +1,7 @@
+/// Ways over the sea: from one sea zone to the next, and the distances between harbours that the game keeps.
 namespace content.units.naval_path
 
+/// The way from one sea zone into another. Without a free one every crossing's rule counts, or none.
 @derive(Default)
 pub struct RegionEdge {
     pub to: u32
@@ -7,9 +9,152 @@ pub struct RegionEdge {
     pub rules: Vec<Option<str>>
 }
 
-pub struct Distances {}
+pub fn region_edges(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, members: std.BTreeMap<u32, Vec<u32>>, region_of: std.BTreeMap<u32, u32>) -> std.BTreeMap<u32, Vec<RegionEdge>> {
+    let made: std.BTreeMap<u32, Vec<RegionEdge>> = std.BTreeMap.new()
+    members.for_each { zone, provinces =>
+        let edges: Vec<RegionEdge> = []
+        for province in provinces {
+            let .Some(neighbours) = graph.edges.get_view(province) else { continue }
+            for neighbour in neighbours {
+                let to = neighbour.0
+                let .Some(next) = region_of.get_cloned(to) else { continue }
+                if next == zone { continue }
+                let at = place_of(mut edges, next)
+                if is_sea(geometry, province) && is_sea(geometry, to) { add_way(mut edges[at], graph.crossing(province, to)) }
+            }
+        }
+        made.insert(zone, edges)
+    }
+    made
+}
+priv fn place_of(mut edges: Vec<RegionEdge>, zone: u32) -> u64 {
+    for at in 0..edges.len() { if edges[at].to == zone { return at } }
+    edges.push(RegionEdge { to: zone, unrestricted: false, rules: [] })
+    edges.len() - 1
+}
+priv fn is_sea(geometry: content.map.province_geometry.ProvinceGeometry, province: u32) -> bool { if geometry.kind_flags(province) is .Some(kind) { kind == 0 } else { false } }
+priv fn add_way(mut edge: RegionEdge, crossing: Option<view content.map.province_graph.Crossing>) {
+    if crossing is .Some(between) {
+        if between.kind == content.map.adjacencies.SEA_CROSSING || between.rule is .Some(_) {
+            if !edge.unrestricted { edge.rules.push(between.rule.clone()) }
+            return
+        }
+    }
+    edge.unrestricted = true
+    edge.rules.clear()
+}
 
-pub fn region_edges(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, members: std.BTreeMap<u32, Vec<u32>>, region_of: std.BTreeMap<u32, u32>) -> std.BTreeMap<u32, Vec<RegionEdge>> { sys.missing() }
-pub fn region_reaches(edges: std.BTreeMap<u32, Vec<RegionEdge>>, sea: std.BTreeSet<u32>, r#from: u32, to: u32, admits: (str) -> bool fails E) -> bool fails { content.Refused, E } { sys.missing() }
-pub fn Distances.new(geometry: content.map.province_geometry.ProvinceGeometry, ports: std.BTreeMap<u32, u32>) -> Distances { sys.missing() }
-pub fn Distances.distance(mut distances: Distances, graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, r#from: u32, to: u32) -> i64 fails { content.Refused } { sys.missing() }
+/// Whether a fleet gets from one zone to the other where `admits` says which rules let it pass.
+pub fn region_reaches(edges: std.BTreeMap<u32, Vec<RegionEdge>>, sea: std.BTreeSet<u32>, from: u32, to: u32, admits: (str) -> bool fails E) -> bool fails { E } {
+    if from == to { return true }
+    let seen: Set<u32> = Set.new()
+    seen.insert(from)
+    let queue: Vec<u32> = [from]
+    let head: u64 = 0
+    while head < queue.len() {
+        let at = queue[head]
+        head += 1
+        let .Some(ways) = edges.get_view(at) else { continue }
+        for way in ways {
+            if !seen.insert(way.to) || !sea.contains(way.to) { continue }
+            if way.unrestricted || any_rule_admits(way.rules, admits)? {
+                if way.to == to { return true }
+                queue.push(way.to)
+            }
+        }
+    }
+    false
+}
+priv fn any_rule_admits(rules: [Option<str>], admits: (str) -> bool fails E) -> bool fails E {
+    for rule in rules {
+        if rule is .Some(name) { if admits(name)? { return true } } else { return true }
+    }
+    false
+}
+
+/// What the game shows for harbours without a way between them.
+priv const UNREACHED: i64 = 6_553_500_000
+
+/// The game's table of distances over the sea, made row by row when one is asked for.
+pub struct Distances {
+    priv ports: std.BTreeMap<u32, u32>
+    /// Sea provinces and those with a harbour, sorted.
+    priv indexed: Vec<u32>
+    priv rows: Map<u32, Result<std.BTreeMap<u32, i64>, str>>
+}
+pub fn Distances.new(geometry: content.map.province_geometry.ProvinceGeometry, ports: std.BTreeMap<u32, u32>) -> Distances {
+    let indexed: Vec<u32> = []
+    geometry.centroids.for_each { id, _ => if id != 0 && (is_sea(geometry, id) || (ports.get_cloned(id) ?? 0) != 0) { indexed.push(id) } }
+    Distances { ports: ports.clone(), indexed, rows: Map.new() }
+}
+pub fn Distances.distance(mut distances: Distances, graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, from: u32, to: u32) -> i64 fails { content.Refused } {
+    if distances.sea_of(geometry, from) is .Some(source) && distances.sea_of(geometry, to) is .Some(target) { return distances.mapped_distance(graph, geometry, source, target)? }
+    let .Some(straight) = geometry.wrapped_distance(from, to) else { fail content.Refused { why: "naval distance province $from/$to is undefined" } }
+    straight
+}
+/// The province itself if it is sea, otherwise the sea before its harbour.
+priv fn Distances.sea_of(distances: Distances, geometry: content.map.province_geometry.ProvinceGeometry, id: u32) -> Option<u32> {
+    let .Some(kind) = geometry.kind_flags(id) else { return .None }
+    if kind == 0 { return .Some(id) }
+    let port = distances.ports.get_cloned(id) ?? 0
+    if port == 0 { .None } else { .Some(port) }
+}
+priv fn Distances.mapped_distance(mut distances: Distances, graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, from: u32, to: u32) -> i64 fails { content.Refused } {
+    if from == to { return 0 }
+    let .Some(source) = distances.stored_as(from) else { return UNREACHED }
+    let .Some(target) = distances.stored_as(to) else { return UNREACHED }
+    if !distances.rows.contains(source) {
+        let row = try distances.relax(graph, geometry, source)
+        distances.rows.insert(source, match move row { .Ok(row) => .Ok(row), .Err(refusal) => .Err(refusal.why) })
+    }
+    if distances.rows.get_view(source) is .Some(row) {
+        match row {
+            .Ok(far) => return far.get_cloned(target) ?? UNREACHED
+            .Err(why) => fail content.Refused { why: why.clone() }
+        }
+    }
+    UNREACHED
+}
+/// The province the game has at its place, which it keeps in 16 bits with a sign.
+priv fn Distances.stored_as(distances: Distances, id: u32) -> Option<u32> {
+    let at = distances.indexed.binary_search(id) catch { std.NotFound {} => return .None }
+    let short = at.to_i16()
+    if short < 0 { .None } else { .Some(distances.indexed[short.to_u64()]) }
+}
+priv fn Distances.relax(distances: Distances, graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, source: u32) -> std.BTreeMap<u32, i64> fails { content.Refused } {
+    let far: Map<u32, i64> = Map.new()
+    far.insert(source, 0)
+    let queue: Vec<u32> = [source]
+    let head: u64 = 0
+    while head < queue.len() {
+        let from = queue[head]
+        head += 1
+        let distance = far.get_cloned(from) ?? 0
+        let .Some(neighbours) = graph.edges.get_view(from) else { continue }
+        // The count of neighbours has 16 bits with a sign in the game.
+        let count = neighbours.len().to_i16()
+        for at in 0..(if count < 0 { 0 } else { count.to_u64() }) {
+            let (to, stored) = neighbours[at]
+            if (try distances.indexed.binary_search(to)) is .Err(_) || distances.needs_harbour(geometry, from, to) || distances.needs_harbour(geometry, to, from) { continue }
+            if geometry.kind_flags(to) is .None { fail content.Refused { why: "naval distance neighbour $to is undefined" } }
+            let .Some(wide) = stored else { fail content.Refused { why: "naval distance edge $from/$to: ${graph.unavailable_reason(from, to)}" } }
+            let raw = wide.to_i32()
+            if raw < 0 { fail content.Refused { why: "naval distance edge $from/$to has negative narrowed distance $raw" } }
+            let next = distance.wrapping_add(raw.to_i64())
+            let better = if far.get_cloned(to) is .Some(old) { old < 0 || next < old } else { true }
+            if better {
+                far.insert(to, next)
+                queue.push(to)
+            }
+        }
+    }
+    let row: std.BTreeMap<u32, i64> = std.BTreeMap.new()
+    far.for_each { id, value => row.insert(id, (value / 100_000).to_u16().to_i64() * 100_000) }
+    row
+}
+/// Land is left and entered only through its own harbour.
+priv fn Distances.needs_harbour(distances: Distances, geometry: content.map.province_geometry.ProvinceGeometry, land: u32, sea: u32) -> bool {
+    let .Some(kind) = geometry.kind_flags(land) else { return false }
+    if kind & 1 == 0 { return false }
+    if distances.ports.get_cloned(land) is .Some(port) { port != sea } else { true }
+}

@@ -1,4 +1,19 @@
+/// What the tooltip of a raid shows: how long it takes to prepare, and what its success depends on.
 namespace content.raids.tooltips
+
+@derive(Eq, Default)
+pub struct Definition {
+    pub days_to_prepare: i32
+    pub target_loc_key: str
+    pub success: Formula
+    /// Why the tooltip can't be read; what stood before that is kept.
+    pub refused: Option<str>
+    pub misreads: Vec<str>
+}
+
+/// In the game's fixed numbers.
+@derive(Eq, Default)
+pub struct Formula { pub base: i64, pub modifiers: Vec<Modifier> }
 
 @derive(Eq)
 pub struct Modifier {
@@ -7,20 +22,73 @@ pub struct Modifier {
     pub reference: i64
     pub start_weight: i64
     pub start_reference: i64
+    /// The other fields, for a modifier that the game does not know itself.
     pub custom: Vec<content.parser.Item>
 }
 
-@derive(Eq, Default)
-pub struct Definition {
-    pub days_to_prepare: i32
-    pub target_loc_key: str
-    pub success: Formula
-    pub refused: Option<str>
-    pub misreads: Vec<str>
+pub const STANDARD: [str; 15] = [
+    "strategic_bomber", "air_defence", "strength", "interception", "experience", "organisation", "anti_air", "recon"
+    "intel", "radar", "air_agility", "air_superiority", "reliability", "resistance", "enemy_units"
+]
+/// The game's own modifier of this name, in small letters.
+pub fn standard(name: str) -> Option<str> {
+    for own in STANDARD { if own == name { return .Some(own) } }
+    .None
 }
 
-@derive(Eq, Default)
-pub struct Formula {
-    pub base: i64
-    pub modifiers: Vec<Modifier>
+pub fn read(items: [content.parser.Item]) -> Definition {
+    let out: Definition = .default()
+    read_into(items, mut out) catch { content.Failure { why, .. } => { out.refused = .Some(why) } }
+    out
+}
+priv fn read_into(items: [content.parser.Item], mut out: Definition) fails { content.Failure } {
+    for item in items {
+        if item.keyword_is("days_to_prepare") {
+            content.raids.integer(item.value, mut out.days_to_prepare)
+        } else if item.keyword_is("target_loc_key") {
+            out.target_loc_key = content.raids.text(item.value, "target_loc_key")?
+        } else if item.keyword_is("success_factors") {
+            for factor in content.fields.block(item.value, "success_factors")? {
+                if !factor.keyword_is("success") { continue }
+                for term in content.fields.block(factor.value, "success_factors.success")? { read_term(term, mut out)? }
+            }
+        }
+    }
+}
+priv fn read_term(term: content.parser.Item, mut out: Definition) fails { content.Failure } {
+    let name = content.fields.key_str(term, "success formula")?
+    if term.keyword_is("base") {
+        content.raids.fixed(term.value, mut out.success.base)
+        return
+    }
+    let class: Option<str> = if term.keyword() is .Some(key) { standard(std.text.from_utf8_lossy(content.parser.lower(key))) } else { .None }
+    let own = class is .Some(_)
+    let body = content.fields.block(term.value, name)?
+    if !own && !has_modifier(body) {
+        out.misreads.push("success formula ${game.text.quoted(name)}: a custom modifier whose formula has no modifier is recorded as an error and dropped")
+        return
+    }
+    let modifier = Modifier { name: class ?? name, weight: 0, reference: 100_000, start_weight: 0, start_reference: 0, custom: [] }
+    for field in body {
+        if field.keyword_is("weight") {
+            content.raids.fixed(field.value, mut modifier.weight)
+        } else if field.keyword_is("reference") {
+            content.raids.fixed(field.value, mut modifier.reference)
+        } else if field.keyword_is("start_weight") {
+            content.raids.fixed(field.value, mut modifier.start_weight)
+        } else if field.keyword_is("start_reference") {
+            content.raids.fixed(field.value, mut modifier.start_reference)
+        } else if !own {
+            modifier.custom.push(field.clone())
+        }
+    }
+    out.success.modifiers.push(modifier)
+}
+priv fn has_modifier(body: [content.parser.Item]) -> bool {
+    for field in body {
+        if !field.keyword_is("formula") { continue }
+        let .Some(entries) = field.value.items() else { continue }
+        for entry in entries { if entry.keyword_is("modifier") { return true } }
+    }
+    false
 }

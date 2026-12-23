@@ -1,12 +1,17 @@
+/// The national and the continuous focuses of the game's scripts.
 namespace content.focus
 
-@derive(Eq)
-pub struct Focuses {}
+/// The picture the game takes for a focus without one.
+pub const UNKNOWN_ICON: str = "GFX_goal_unknown"
+
+@derive(Copy, Eq)
+pub enum Database { National, Continuous }
 
 @derive(Eq, Default)
 pub struct FocusDefinition {
     pub localisation: str
     pub description: str
+    /// In points; nothing if the script gives none that the game takes.
     pub cost: Option<f64>
     pub icon: Option<str>
     pub scripted_icon: bool
@@ -16,46 +21,388 @@ pub struct FocusDefinition {
     pub alternate_icon_present: bool
 }
 
-@derive(Copy, Eq)
-pub enum Database {
-    National
-    Continuous
+/// One database, and which of its names a file that could not be read may define otherwise.
+@derive(Eq)
+priv struct Store { definitions: std.BTreeMap<str, FocusDefinition>, coverage: content.parser.Coverage }
+priv fn Store.new() -> Store { Store { definitions: std.BTreeMap.new(), coverage: .default() } }
+priv fn Store.get(store: Store, id: str) -> Option<view FocusDefinition> from { store } fails { content.parser.Gap } {
+    if store.coverage.unknown(id) is .Some(gap) { fail gap.clone() }
+    store.definitions.get_view(id)
 }
 
 @derive(Eq)
-pub struct StaticFocuses {}
+pub struct Focuses { priv national: Store, priv continuous: Store }
 
 @derive(Eq)
 pub enum Unknown {
     Gap(content.parser.Gap)
+    /// Both databases define the name, and not alike.
     Ambiguous
 }
+pub fn Unknown.text(unknown: Unknown) -> str {
+    match unknown {
+        .Gap(gap) => gap.text()
+        .Ambiguous => "the national and continuous focus databases define it differently, and which one is meant is not given"
+    }
+}
 
+priv fn Focuses.store(focuses: Focuses, database: Database) -> view Store from { focuses } { match database { .National => focuses.national, .Continuous => focuses.continuous } }
+
+pub fn Focuses.get_in(focuses: Focuses, database: Database, id: str) -> Option<view FocusDefinition> from { focuses } fails { content.parser.Gap } { focuses.store(database).get(id)? }
+/// The focus of either database, where both do not contradict each other.
+pub fn Focuses.get(focuses: Focuses, id: str) -> Option<view FocusDefinition> from { focuses } fails { Unknown } {
+    let national = focuses.national.get(id) catch { gap => fail .Gap(gap) }
+    let continuous = focuses.continuous.get(id) catch { gap => fail .Gap(gap) }
+    if national is .Some(first) {
+        if continuous is .Some(second) { if first != second { fail .Ambiguous } }
+        return .Some(first)
+    }
+    continuous
+}
+/// Every name, sorted.
+pub fn Focuses.ids(focuses: Focuses) -> std.BTreeSet<str> {
+    let ids: std.BTreeSet<str> = std.BTreeSet.new()
+    focuses.national.definitions.for_each { id, _ => let _ = ids.insert(id.clone()) }
+    focuses.continuous.definitions.for_each { id, _ => let _ = ids.insert(id.clone()) }
+    ids
+}
+pub fn Focuses.ids_in(focuses: Focuses, database: Database) -> Vec<str> { focuses.store(database).definitions.keys_cloned() }
+/// Hands on every definition of a database that no unread file may change.
+pub fn Focuses.for_each_known_in(focuses: Focuses, database: Database, visit: (FocusDefinition) -> () fails E) fails E {
+    let store = focuses.store(database)
+    store.definitions.for_each({ id, definition => if store.coverage.unknown(id) is .None { visit(definition)? } })?
+}
+
+/// The picture. `alternate` is whether the focus window shows the other set, if that is known.
+pub fn FocusDefinition.icon(definition: FocusDefinition, alternate: Option<bool>, evaluate: ([content.parser.Item]) -> bool fails E) -> Option<view str> from { definition } fails { content.Refused, E } {
+    if !definition.alternate_icon_present { return definition.icons.select(evaluate)? }
+    if alternate is .Some(shown) { return if shown { definition.alternate_icons.select(evaluate)? } else { definition.icons.select(evaluate)? } }
+    let normal = definition.icons.select(evaluate)?
+    let other = definition.alternate_icons.select(evaluate)?
+    let same = (if normal is .Some(own) { own } else { UNKNOWN_ICON }) == (if other is .Some(own) { own } else { UNKNOWN_ICON })
+    if !same { fail content.Refused { why: "focus alternate icon: focus-window mode is not recorded" } }
+    normal
+}
+/// The sprites that take the place of the picture on a button, the first that exists.
+pub fn FocusDefinition.button_sprite_overrides(definition: FocusDefinition, token: str, tag: Option<str>) -> Vec<str> { button_sprites(definition.icon_present, token, tag) }
+priv fn button_sprites(icon_present: bool, token: str, tag: Option<str>) -> Vec<str> {
+    if !icon_present { return [] }
+    let sprites: Vec<str> = []
+    if tag is .Some(tag) { sprites.push("GFX_${tag}_$token") }
+    sprites.push("GFX_$token")
+    sprites
+}
+
+/// What the app needs of a focus while nobody evaluates triggers.
 @derive(Eq)
 pub struct StaticFocus {
+    /// Where it is not the focus's own name.
+    priv localisation: Option<str>
     pub cost: Option<f64>
     pub icon_present: bool
     pub icon: StaticIcon
 }
-
 @derive(Eq)
 pub enum StaticIcon {
     Chosen(Option<str>)
     TriggerDependent(content.script.scripted_keys.ScriptedKey)
     Error(str)
 }
+pub fn StaticFocus.localisation(focus: StaticFocus, id: str) -> view str from { focus, id } { if focus.localisation is .Some(own) { own } else { id } }
+pub fn StaticFocus.button_sprite_overrides(focus: StaticFocus, token: str, tag: Option<str>) -> Vec<str> { button_sprites(focus.icon_present, token, tag) }
 
-pub const UNKNOWN_ICON: str = "GFX_goal_unknown"
+@derive(Eq)
+pub struct StaticFocuses { priv entries: std.BTreeMap<str, StaticFocus>, priv coverage: content.parser.Coverage }
+pub fn StaticFocuses.get(focuses: StaticFocuses, id: str) -> Option<view StaticFocus> from { focuses } fails { content.parser.Gap } {
+    if focuses.coverage.unknown(id) is .Some(gap) { fail gap.clone() }
+    focuses.entries.get_view(id)
+}
+priv struct Undecided {}
+pub fn Focuses.to_static_lookup(focuses: Focuses, database: Database) -> StaticFocuses {
+    let store = focuses.store(database)
+    let entries: std.BTreeMap<str, StaticFocus> = std.BTreeMap.new()
+    store.definitions.for_each { id, definition =>
+        let localisation: Option<str> = if definition.localisation == id { .None } else { .Some(definition.localisation.clone()) }
+        entries.insert(id.clone(), StaticFocus { localisation, cost: definition.cost, icon_present: definition.icon_present, icon: static_icon(definition) })
+    }
+    StaticFocuses { entries, coverage: store.coverage.clone() }
+}
+/// Without anybody to ask only an empty trigger holds.
+priv fn static_icon(definition: FocusDefinition) -> StaticIcon {
+    let chosen = definition.icon(.Some(false), { trigger => holds_empty(trigger)? }) catch {
+        Undecided {} => return .TriggerDependent(definition.icons.clone())
+        content.Refused { why } => return .Error(why)
+    }
+    if chosen is .Some(sprite) { .Chosen(.Some(sprite.to_owned())) } else { .Chosen(.None) }
+}
+priv fn holds_empty(trigger: [content.parser.Item]) -> bool fails { Undecided } { if trigger.len() == 0 { true } else { fail Undecided {} } }
 
-pub fn point_days(layers: content.layers.Layers) -> Option<f64> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Focuses, Vec<content.map.states.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_national(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Focuses, Vec<content.map.states.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_static(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames) -> StaticFocuses needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Focuses.to_static_lookup(focuses: Focuses, database: Database) -> StaticFocuses { sys.missing() }
-pub fn Focuses.get_in(focuses: Focuses, database: Database, id: str) -> Option<view FocusDefinition> from { focuses, id } fails { content.parser.Gap } { sys.missing() }
-pub fn Focuses.get(focuses: Focuses, id: str) -> Option<view FocusDefinition> from { focuses, id } fails { Unknown } { sys.missing() }
-pub fn FocusDefinition.icon(focus_definition: FocusDefinition, alternate: Option<bool>, evaluate: ([content.parser.Item]) -> bool fails E) -> Option<view str> from { focus_definition } fails { content.Refused, E } { sys.missing() }
-pub fn FocusDefinition.button_sprite_overrides(focus_definition: FocusDefinition, token: str, tag: Option<str>) -> Vec<str> { sys.missing() }
-pub fn StaticFocuses.get(static_focuses: StaticFocuses, id: str) -> Option<view StaticFocus> from { static_focuses, id } fails { content.parser.Gap } { sys.missing() }
-pub fn StaticFocus.localisation(static_focus: StaticFocus, id: str) -> view str from { static_focus, id } { sys.missing() }
-pub fn StaticFocus.button_sprite_overrides(static_focus: StaticFocus, token: str, tag: Option<str>) -> Vec<str> { sys.missing() }
+@derive(Copy)
+priv enum Node { NationalFile, ContinuousFile, Tree, Palette, Focus, Joint, Continuous, Dependency, Offset, Position, Shortcut, Inlay, Priorities, Style, Mtth, Modifier(content.script.modifiers.Node) }
+
+/// Why a file gives no focuses.
+pub struct Unread { pub kind: content.parser.DiagnosticKind, pub why: str }
+
+priv const LEAF_KEYS: [str; 14] = ["id", "x", "y", "text", "overlay", "cost", "historical", "dynamic", "cancelable", "cancel_if_invalid", "continue_if_invalid", "available_if_capitulated", "relative_position_id", "enable_automatic_bypass"]
+
+/// How the game reads a field of these files.
+priv fn shape(node: Node, field: content.script.native.Field, mut undecided: Vec<content.script.modifiers.Undecided>, mut refused: Vec<str>) -> content.script.native.Shape<Node> {
+    let word = field.word()
+    match node {
+        .NationalFile => match word {
+            "focus_tree" => .Object(.Tree)
+            "shared_focus" => .Object(.Focus)
+            "joint_focus" => .Object(.Joint)
+            "search_filter_prios" => .Object(.Priorities)
+            "style" => .Object(.Style)
+            _ => .Skip
+        }
+        .ContinuousFile => if word == "continuous_focus_palette" { .Object(.Palette) } else { .Skip }
+        .Tree => match word {
+            "focus" => .Object(.Focus)
+            "search_filter_prios" => .Object(.Priorities)
+            "country" => .Object(.Mtth)
+            "shortcut" => .Object(.Shortcut)
+            "inlay_window" => .Object(.Inlay)
+            "initial_show_position" => .Object(.Position)
+            "continuous_focus_position" => if field.opens() { .RawList } else { .Skip }
+            "id" | "default" | "reset_on_civilwar" | "shared_focus" | "joint_focus" | "alternate_icon_set" => .One
+            _ => .Skip
+        }
+        .Palette => match word {
+            "focus" => .Object(.Continuous)
+            "country" => .Object(.Mtth)
+            "position" => if field.opens() { .RawList } else { .Skip }
+            "id" | "default" | "reset_on_civilwar" => .One
+            _ => .Skip
+        }
+        .Focus => focus_shape(field, word, false)
+        .Joint => focus_shape(field, word, true)
+        .Continuous => match word {
+            "icon" => .ScriptedKey
+            "ai_will_do" => .Object(.Mtth)
+            "available" | "enabled" | "enable" => .Trigger
+            "select_effect" | "cancel_effect" | "daily_reward" => .EffectIn(content.script.scopes.ScopeKind.Country.bit())
+            "modifier" => .Object(.Modifier(.Modifier))
+            "id" | "text" | "idea" | "daily_cost" | "available_if_capitulated" | "supports_ai_strategy" => .One
+            _ => .Skip
+        }
+        .Dependency => if word == "or" || word == "focus" { .One } else { .Skip }
+        .Offset => match word { "trigger" => .Trigger, "x" | "y" => .One, _ => .Skip }
+        .Position => match word { "offset" => .Object(.Offset), "x" | "y" | "focus" => .One, _ => .Skip }
+        .Shortcut => match word { "trigger" => .Trigger, "name" | "target" | "scroll_wheel_factor" => .One, _ => .Skip }
+        .Inlay => match word {
+            "override_position" => .Object(.Offset)
+            "id" => .One
+            "position" => {
+                if !field.opens() { refused.push("focus inlay_window position at line ${field.key.line}: not a block") }
+                .RawList
+            }
+            _ => .Skip
+        }
+        .Priorities => {
+            if field.opens() { refused.push("focus search_filter_prios ${std.text.from_utf8_lossy(field.key.text)}: block value") }
+            .One
+        }
+        .Style => match word {
+            "name" | "default" | "available" | "unavailable" | "completed" | "current" => .One
+            _ => {
+                refused.push("focus style field ${std.text.from_utf8_lossy(field.key.text)}: unsupported native nonterminating dispatch")
+                .Skip
+            }
+        }
+        .Mtth => content.script.native.mean_time_to_happen(field)
+        .Modifier(inner) => content.script.modifiers.shape(inner, field, { _ => .None }, mut undecided).map({ inner => Node.Modifier(inner) })
+    }
+}
+priv fn focus_shape(field: content.script.native.Field, word: str, joint: bool) -> content.script.native.Shape<Node> {
+    for leaf in LEAF_KEYS { if word == leaf { return .One } }
+    match word {
+        "text_icon" | "bypass_if_unavailable" => .One
+        "search_filter_prios" => .Object(.Priorities)
+        "prerequisite" | "mutually_exclusive" => .Object(.Dependency)
+        "offset" => .Object(.Offset)
+        "icon" | "alternate_icon" => .ScriptedKey
+        "ai_will_do" => .Object(.Mtth)
+        "cancel" | "available" | "bypass" | "historical_ai" | "allow_branch" => .Trigger
+        "joint_trigger" => if joint { .Trigger } else { .Skip }
+        "completion_reward" | "bypass_effect" | "select_effect" | "on_uncomplete" => .EffectIn(content.script.scopes.ScopeKind.Country.bit())
+        "complete_tooltip" => .EffectIn(0)
+        "completion_reward_joint_originator" | "completion_reward_joint_member" => if joint { .EffectIn(content.script.scopes.ScopeKind.Country.bit()) } else { .Skip }
+        "search_filters" => if field.opens() { .List } else { .One }
+        "will_lead_to_war_with" => if field.opens() { .Skip } else { .One }
+        _ => .Skip
+    }
+}
+
+/// The focuses of one file, and what the game reads otherwise than it was written.
+pub fn parse(words: content.script.Vocabulary, input: [u8], database: Database, names: content.script.key_names.KeyNames) -> (std.BTreeMap<str, FocusDefinition>, Vec<content.parser.Diagnostic>) fails { Unread } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let refused: Vec<str> = []
+    let national = database == .National
+    let top: Node = if national { .NationalFile } else { .ContinuousFile }
+    let document = content.script.native.read(words, input, if national { .SkipMark } else { .KeepMark }, .Persistent(top), .Some(names), { node, field => shape(node, field, mut undecided, mut refused) })
+    if document.unsettled is .Some(cause) { fail Unread { kind: cause.kind, why: "focus: ${cause.text()}" } }
+    if undecided.len() > 0 { fail Unread { kind: .Unsettled, why: "focus: ${undecided[0].text()}" } }
+    if refused.len() > 0 { fail Unread { kind: .Refused, why: refused[0].clone() } }
+    check_vectors(document.items, false) catch { content.Failure { why, .. } => fail Unread { kind: .Unsupported, why } }
+    let found: std.BTreeMap<str, FocusDefinition> = std.BTreeMap.new()
+    for item in document.items {
+        let ours = if national { item.keyword_is("focus_tree") || item.keyword_is("shared_focus") || item.keyword_is("joint_focus") } else { item.keyword_is("continuous_focus_palette") }
+        if ours { collect(item, mut found) catch { content.Failure { why, .. } => fail Unread { kind: .Refused, why } } }
+    }
+    let notes: Vec<content.parser.Diagnostic> = []
+    for note in document.misreads { notes.push(content.parser.Diagnostic { kind: note.kind, text: note.text() }) }
+    (found, notes)
+}
+
+/// A position is two numbers or `x = .. y = ..`; other forms are not understood.
+priv fn check_vectors(items: [content.parser.Item], inlay: bool) fails { content.Failure } {
+    for item in items {
+        let .Some(inside) = item.value.items() else { continue }
+        if item.keyword_is("position") || item.keyword_is("continuous_focus_position") {
+            let pair = !inlay && inside.len() == 2 && inside[0].number() && inside[1].number()
+            let named = inside.len() == 6 && is_word(inside[0], "x") && is_equals(inside[1]) && inside[2].number() && is_word(inside[3], "y") && is_equals(inside[4]) && inside[5].number()
+            if !pair && !named { fail content.Failure.content("focus ${item.key_str() ?? ""}: unsupported vector form") }
+        } else if item.keyword_is("focus_tree") || item.keyword_is("continuous_focus_palette") {
+            check_vectors(inside, false)?
+        } else if item.keyword_is("inlay_window") {
+            check_vectors(inside, true)?
+        }
+    }
+}
+priv fn is_word(item: content.parser.Item, word: str) -> bool { if item.value.scalar() is .Some(text) { content.parser.same_word(content.parser.c_string(text), word) } else { false } }
+priv fn is_equals(item: content.parser.Item) -> bool { if item.value.scalar() is .Some(text) { text == b"=" } else { false } }
+
+priv fn collect(item: content.parser.Item, mut found: std.BTreeMap<str, FocusDefinition>) fails { content.Failure } {
+    let .Some(inside) = item.value.items() else { return }
+    if item.keyword_is("focus_tree") || item.keyword_is("continuous_focus_palette") {
+        for inner in inside { collect(inner, mut found)? }
+        return
+    }
+    if !item.keyword_is("focus") && !item.keyword_is("shared_focus") && !item.keyword_is("joint_focus") { return }
+    let .Some(id) = scalar(inside, "id")? else { fail content.Failure.content("focus definition has no id") }
+    let localisation = scalar(inside, "text")? ?? id.clone()
+    let definition: FocusDefinition = .default()
+    for field in inside {
+        let added: Result<(), content.Refused> = if field.keyword_is("icon") {
+            definition.icon_present = true
+            try definition.icons.append(field.value)
+        } else if field.keyword_is("alternate_icon") {
+            definition.alternate_icon_present = true
+            try definition.alternate_icons.append(field.value)
+        } else { .Ok(()) }
+        if added is .Err(refusal) { fail content.Failure.content("focus $id icon: ${refusal.why}") }
+    }
+    if definition.icons.cases.len() > 0 && definition.icons.cases[0].trigger is .None { definition.icon = .Some(definition.icons.cases[0].key.clone()) }
+    for case in definition.icons.cases { if case.trigger is .Some(_) { definition.scripted_icon = true } }
+    definition.cost = cost_of(inside)
+    definition.description = "${localisation}_desc"
+    definition.localisation = localisation
+    found.insert(id, definition)
+}
+/// The last field of the name.
+priv fn scalar(items: [content.parser.Item], key: str) -> Option<str> fails { content.Failure } {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if items[at].keyword_is(key) { return .Some(items[at].value.read_str() catch { why => fail content.Failure.content("focus $key: ${why.why()}") }) }
+    }
+    .None
+}
+/// The last cost that is a number, if the game takes it.
+priv fn cost_of(items: [content.parser.Item]) -> Option<f64> {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if !items[at].keyword_is("cost") { continue }
+        let .Some(text) = items[at].value.scalar() else { continue }
+        if content.parser.script_fixed5(text) is .Some(raw) { return if raw >= 0 { .Some(raw.to_f64() / 100_000.0) } else { .None } }
+    }
+    .None
+}
+
+/// Days for a point of a focus's cost, if the defines can be read.
+pub fn point_days(layers: content.layers.Layers) -> Option<f64> needs { content.Reading } fails { content.Failure } {
+    let defines = content.defines.read(layers) catch {
+        content.Failure { cause: .Content, .. } => return .None
+        content.Failure { cause: .Invalid, .. } => return .None
+        _ => ?
+    }
+    let days = defines.number("NFocus", "FOCUS_POINT_DAYS") catch { content.Failure { .. } => return .None }
+    if days.is_finite() && days > 0.0 { .Some(days) } else { .None }
+}
+
+/// What a file told besides its focuses.
+priv struct FileNotes { layer: u64, path: Vec<u8>, notes: Vec<content.parser.Diagnostic> }
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Focuses, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let (national, files) = read_store(layers, .National, names)?
+    let (continuous, more) = read_store(layers, .Continuous, names)?
+    for file in move more { files.push(file) }
+    files.sort_by { a, b => by_layer(a.layer, a.path, b.layer, b.path) }
+    (Focuses { national, continuous }, all_notes(files))
+}
+pub fn read_national(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Focuses, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let (national, files) = read_store(layers, .National, names)?
+    (Focuses { national, continuous: Store.new() }, all_notes(files))
+}
+pub fn read_static(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames) -> StaticFocuses needs { content.Reading } fails { content.Failure } {
+    let (store, _) = read_store(layers, database, names)?
+    let focuses = if database == .National { Focuses { national: store, continuous: Store.new() } } else { Focuses { national: Store.new(), continuous: store } }
+    focuses.to_static_lookup(database)
+}
+priv fn all_notes(files: [FileNotes]) -> Vec<content.parser.Diagnostic> {
+    let all: Vec<content.parser.Diagnostic> = []
+    for file in files { for note in file.notes { all.push(note.clone()) } }
+    all
+}
+priv fn by_layer(a_layer: u64, a_path: [u8], b_layer: u64, b_path: [u8]) -> Ordering {
+    if a_layer != b_layer { a_layer.cmp(b_layer) } else { a_path.cmp(b_path) }
+}
+
+/// The files of a database in the game's order: a lower layer first, then by path.
+priv fn database_paths(layers: content.layers.Layers, database: Database) -> Vec<(u64, Vec<u8>)> fails { content.Failure } {
+    let folder = if database == .National { "common/national_focus/" } else { "common/continuous_focus/" }
+    let paths: Vec<(u64, Vec<u8>)> = []
+    for found in layers.effective_paths()? {
+        let path: [u8] = found.0
+        if path.len() >= folder.len() && content.parser.same_word(path[..folder.len()], folder) && std.bytes.ends_with(path, b".txt") { paths.push((found.1, path.to_vec())) }
+    }
+    paths.sort_by { a, b => by_layer(a.0, a.1, b.0, b.1) }
+    paths
+}
+priv fn read_store(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames) -> (Store, Vec<FileNotes>) needs { content.Reading } fails { content.Failure } {
+    let store = Store.new()
+    let files: Vec<FileNotes> = []
+    let paths = database_paths(layers, database)?
+    let read = std.tasks.par_map(paths) { path => try read_file(layers, path.1, database, names) }
+    for at in 0..paths.len() {
+        let name = content.layers.display(paths[at].1)
+        let notes: Vec<content.parser.Diagnostic> = []
+        store.coverage.next_file()
+        match read[at] {
+            .Ok(parsed) => match parsed {
+                .Ok(parsed) => {
+                    parsed.0.for_each { id, definition =>
+                        store.coverage.replace(id)
+                        store.definitions.insert(id.clone(), definition.clone())
+                    }
+                    for note in parsed.1 { notes.push(content.parser.Diagnostic { kind: note.kind, text: "$name: ${note.text}" }) }
+                }
+                .Err(unread) => {
+                    store.coverage.gap(name, unread.why.clone())
+                    notes.push(content.parser.Diagnostic { kind: unread.kind, text: "Focus definitions unavailable in $name: ${unread.why}" })
+                }
+            }
+            .Err(failure) => fail failure.clone()
+        }
+        if notes.len() > 0 { files.push(FileNotes { layer: paths[at].0, path: paths[at].1.clone(), notes }) }
+    }
+    (store, files)
+}
+/// A file that can't be read ends everything; one that is wrong leaves a gap.
+priv fn read_file(layers: content.layers.Layers, path: [u8], database: Database, names: content.script.key_names.KeyNames) -> Result<(std.BTreeMap<str, FocusDefinition>, Vec<content.parser.Diagnostic>), Unread> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    try parse(layers.words(), bytes, database, names)
+}

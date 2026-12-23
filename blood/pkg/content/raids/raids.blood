@@ -1,3 +1,4 @@
+/// The raids of the content: what each kind may strike, with what and from where, and how it looks on the map.
 namespace content.raids
 
 @derive(Eq)
@@ -114,7 +115,7 @@ pub struct Catalog {
     pub categories: std.BTreeMap<str, RaidCategory>
     pub refused: Vec<str>
     pub unsupported: Vec<(str, str)>
-    pub misreads: Vec<content.map.states.Diagnostic>
+    pub misreads: Vec<content.parser.Diagnostic>
     pub uncertain: Vec<UncertainType>
     pub withheld: Option<str>
 }
@@ -168,11 +169,546 @@ pub struct UncertainType {
     pub declarations: Vec<RaidType>
 }
 
-pub fn read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn RaidType.base_icon(raid_type: RaidType) -> str { sys.missing() }
-pub fn RaidType.icon(raid_type: RaidType, template: Option<str>, known: (str) -> bool) -> Option<str> { sys.missing() }
-pub fn RaidArrowKind.parse(keyword: str) -> Option<RaidArrowKind> { sys.missing() }
-pub fn RaidArrowKind.arrow_type(move raid_arrow_kind: RaidArrowKind) -> view str from { raid_arrow_kind } { sys.missing() }
-pub fn RaidGraphicsDefines.read(defines: content.sound.Defines) -> RaidGraphicsDefines fails { content.Failure } { sys.missing() }
-pub fn Catalog.get(catalog: Catalog, name: str) -> Option<view RaidType> from { catalog, name } { sys.missing() }
-pub fn Catalog.essential_caps(catalog: Catalog, equipment: content.names.equipment.Database) -> std.BTreeMap<Vec<u8>, i32> fails { content.Refused } { sys.missing() }
+pub fn RaidArrowKind.parse(keyword: str) -> Option<RaidArrowKind> {
+    match keyword { "line" => .Some(.Line), "ballistic" => .Some(.Ballistic), "air" => .Some(.Air), "naval" => .Some(.Naval), "land" => .Some(.Land), _ => .None }
+}
+pub fn RaidArrowKind.arrow_type(kind: RaidArrowKind) -> str {
+    match kind { .Line => "active_raid_line", .Ballistic => "active_raid_ballistic", .Air => "active_raid_air", .Naval => "active_raid_naval", .Land => "active_raid_land" }
+}
+
+pub fn RaidType.base_icon(kind: RaidType) -> str {
+    if kind.custom_map_icon is .Some(icon) && icon.len() > 0 { icon.clone() } else { "GFX_raid_type_icon_${kind.name}" }
+}
+/// The picture on the map, the one of the unit's template first.
+pub fn RaidType.icon(kind: RaidType, template: Option<str>, known: (str) -> bool) -> Option<str> {
+    let base = kind.base_icon()
+    if template is .Some(template) && template.len() > 0 {
+        let special = "${base}_$template"
+        if known(special) { return .Some(special) }
+    } else {}
+    if known(base) { .Some(base) } else { .None }
+}
+
+pub fn Catalog.get(catalog: Catalog, name: str) -> Option<view RaidType> from { catalog } {
+    for at in 0..catalog.types.len() { if catalog.types[at].name == name { return .Some(catalog.types[at]) } }
+    .None
+}
+/// The most that any raid needs of each kind of equipment.
+pub fn Catalog.essential_caps(catalog: Catalog, equipment: content.names.equipment.Database) -> std.BTreeMap<Vec<u8>, i32> fails { content.Refused } {
+    if catalog.withheld is .Some(why) { fail content.Refused { why: why.clone() } }
+    if catalog.refused.len() > 0 { fail content.Refused { why: "raid type ${catalog.refused[0]} is declared twice" } }
+    if catalog.unsupported.len() > 0 { fail content.Refused { why: "raid type ${catalog.unsupported[0].0} is unsupported: ${catalog.unsupported[0].1}" } }
+    let caps: std.BTreeMap<Vec<u8>, i32> = std.BTreeMap.new()
+    for kind in catalog.types {
+        for needed in kind.essential_equipment {
+            let (name, amount) = needed
+            let .Some(listed) = equipment.named(name) else { fail content.Refused { why: "essential equipment $name is not in the content" } }
+            let .Some(archetype) = listed.archetype else { fail content.Refused { why: "essential equipment $name has no archetype in the content" } }
+            let family = equipment.equipment[archetype].name.clone()
+            let most = caps.get_cloned(family) ?? amount
+            caps.insert(family, std.num.max(most, amount))
+        }
+    }
+    caps
+}
+
+pub fn text(value: content.parser.Value, what: str) -> str fails { content.Failure } {
+    value.read_str() catch { refused => fail content.Failure.content("$what: ${refused.why()}") }
+}
+priv fn bytes_of(value: content.parser.Value) -> [u8] from { value } { if value.scalar() is .Some(bytes) { bytes } else { "" } }
+/// These keep what they had where the text is no value of theirs.
+pub fn integer(value: content.parser.Value, mut slot: i32) { if content.parser.scan_i32(bytes_of(value)) is .Stored(read) { slot = read } }
+pub fn fixed(value: content.parser.Value, mut slot: i64) { if content.parser.script_fixed5(bytes_of(value)) is .Some(read) { slot = read } }
+priv fn boolean(value: content.parser.Value, mut slot: bool) { if value.scalar() is .Some(bytes) && content.parser.read_bool(bytes) is .Some(read) { slot = read } }
+priv fn scanned(value: content.parser.Value) -> u32 { (content.parser.scan_i32(bytes_of(value)).stored() ?? 0).to_u32() }
+
+priv fn fields(value: content.parser.Value) -> [content.parser.Item] from { value } { if value.items() is .Some(items) { items } else { [] } }
+/// The key in small letters, if the game looks it up.
+priv fn word(item: content.parser.Item) -> str { if item.keyword() is .Some(key) { std.text.from_utf8_lossy(content.parser.lower(key)) } else { "" } }
+
+priv fn names(value: content.parser.Value, what: str) -> Vec<str> fails { content.Failure } {
+    let .Block(items) = value else { return [text(value, what)?] }
+    let out: Vec<str> = []
+    for item in items { out.push(text(item.value, what)?) }
+    out
+}
+priv fn append(mut out: Vec<content.parser.Item>, value: content.parser.Value) { for item in fields(value) { out.push(item.clone()) } }
+
+priv fn category(name: str, items: [content.parser.Item]) -> RaidCategory {
+    let out: RaidCategory = .default()
+    out.name = name.clone()
+    for item in items {
+        match word(item) {
+            "visible" => append(mut out.visible, item.value)
+            "available" => append(mut out.available, item.value)
+            "free_targeting" => boolean(item.value, mut out.free_targeting)
+            _ => ()
+        }
+    }
+    out
+}
+
+/// The least and the most of something. A text that is no number would leave the game with one nobody knows.
+priv fn bounds(value: content.parser.Value, mut min: Option<i32>, mut max: Option<i32>, what: str) fails { content.Failure } {
+    for item in fields(value) {
+        match word(item) {
+            "min" => { min = .Some(certain(item.value, what)?) }
+            "max" => { max = .Some(certain(item.value, what)?) }
+            _ => ()
+        }
+    }
+}
+priv fn certain(value: content.parser.Value, what: str) -> i32 fails { content.Failure } {
+    let .Stored(read) = content.parser.scan_i32(bytes_of(value)) else { fail content.Failure.content("$what: unsupported indeterminate integer") }
+    read
+}
+
+/// What a raid may strike, and whether any province will do.
+priv fn target_types(items: [content.parser.Item], name: str) -> (Vec<TargetType>, bool) fails { content.Failure } {
+    let what = "raid $name target_type"
+    let any_province = false
+    let provinces: Vec<u32> = []
+    let building: BuildingSelector = .default()
+    let state_ids: Vec<u32> = []
+    let state: Vec<content.parser.Item> = []
+    let captured = false
+    for selector in items {
+        if !selector.keyword_is("target_type") { continue }
+        for item in fields(selector.value) {
+            let any = if item.value_keyword() is .Some(said) { said == "any" } else { false }
+            match word(item) {
+                "province" => {
+                    if any { any_province = true } else if item.value is .Block(entries) {
+                        for entry in entries { provinces.push(scanned(entry.value)) }
+                    } else {
+                        provinces.push(scanned(item.value))
+                    }
+                }
+                "state" => {
+                    if any { () } else if item.value is .Block(_) { append(mut state, item.value) } else { state_ids.push(content.parser.decimal_i32(bytes_of(item.value)).to_u32()) }
+                }
+                "building" => select_building(item.value, mut building, what)?
+                "captured_army_leader" => boolean(item.value, mut captured)
+                _ => ()
+            }
+        }
+    }
+    let out: Vec<TargetType> = []
+    if building.types.len() > 0 || building.tags.len() > 0 { out.push(.Building(building)) }
+    if provinces.len() > 0 { out.push(.Provinces(provinces)) }
+    if state_ids.len() > 0 || state.len() > 0 { out.push(.State { ids: state_ids, triggers: state }) }
+    if captured { out.push(.CapturedArmyLeader) }
+    (out, any_province)
+}
+priv fn select_building(value: content.parser.Value, mut building: BuildingSelector, what: str) fails { content.Failure } {
+    for field in fields(value) {
+        match word(field) {
+            "type" => for name in names(field.value, what)? { building.types.push(name.clone()) }
+            "tags" => for name in names(field.value, what)? { building.tags.push(name.clone()) }
+            "level" => bounds(field.value, mut building.minimum_level, mut building.maximum_level, what)?
+            "is_coastal" => boolean(field.value, mut building.is_coastal)
+            _ => ()
+        }
+    }
+}
+
+priv fn unit_requirement(value: content.parser.Value, what: str) -> UnitRequirement fails { content.Failure } {
+    let out: UnitRequirement = .default()
+    for item in fields(value) {
+        match word(item) {
+            "battalion_types" => for battalion in fields(item.value) {
+                let .Some(key) = battalion.keyword() else { fail content.Failure.content("$what: unsupported quoted battalion type ${game.text.quoted(battalion.key_str() ?? "")}") }
+                if holds_battalion(out.battalions, key) { continue }
+                let read = BattalionRequirement { name: content.fields.key_str(battalion, what)?, min: .None, max: .None }
+                bounds(battalion.value, mut read.min, mut read.max, what)?
+                out.battalions.push(read)
+            }
+            "equipment" => {
+                let read: EquipmentRequirement = .default()
+                for field in fields(item.value) {
+                    match word(field) {
+                        "type" => { read.types = names(field.value, what)? }
+                        "modules" => read.modules.push(names(field.value, what)?)
+                        "amount" => bounds(field.value, mut read.min, mut read.max, what)?
+                        _ => ()
+                    }
+                }
+                out.equipment.push(read)
+            }
+            _ => ()
+        }
+    }
+    out
+}
+priv fn holds_battalion(battalions: [BattalionRequirement], name: [u8]) -> bool {
+    for held in battalions { if content.parser.same_word(held.name, name) { return true } }
+    false
+}
+
+priv fn starting_point(items: [content.parser.Item], what: str) -> StartingPoint fails { content.Failure } {
+    let out: StartingPoint = .default()
+    for point in items {
+        if !point.keyword_is("starting_point") { continue }
+        for field in fields(point.value) {
+            match word(field) {
+                "types" => for entry in fields(field.value) {
+                    match entry.value_keyword() ?? "" {
+                        "air_base" => out.types.push(.AirBase)
+                        "rocket_site" => out.types.push(.RocketSite)
+                        "naval_base" => out.types.push(.NavalBase)
+                        "carrier" => out.types.push(.Carrier)
+                        "submarine" => out.types.push(.Submarine)
+                        "building" => fail content.Failure.content("$what: unsupported starting point kind building")
+                        _ => ()
+                    }
+                }
+                "building_types" => for entry in fields(field.value) { if entry.value_keyword() is .Some(name) { out.building_types.push(name) } }
+                "allow_faction_buildings" => boolean(field.value, mut out.allow_faction_buildings)
+                _ => ()
+            }
+        }
+    }
+    out
+}
+
+priv fn arrow(items: [content.parser.Item]) -> RaidArrowKind {
+    let out: RaidArrowKind = .Line
+    for block in items {
+        if !block.keyword_is("arrow") { continue }
+        for field in fields(block.value) { if field.keyword_is("type") && RaidArrowKind.parse(field.value_keyword() ?? "") is .Some(kind) { out = kind } }
+    }
+    out
+}
+
+/// The equipment categories that have models of their own for raids.
+priv const MODEL_CATEGORIES: u64 = 0x1f_0037_fc00
+
+priv fn unit_model(words: content.script.Vocabulary, items: [content.parser.Item], what: str) -> RaidUnitModel fails { content.Failure } {
+    let out = RaidUnitModel { equipment: 0, entity: .None, default_entity: .None, start_offset_raw: 0, scale_raw: 100_000 }
+    for block in items {
+        if !block.keyword_is("unit_model") { continue }
+        for field in fields(block.value) {
+            match word(field) {
+                "equipment" => {
+                    let mask: u64 = 0
+                    if field.value_keyword() is .Some(name) {
+                        mask = content.script.equipment_stats.category_mask(words, name) catch { content.Refused { why } => fail content.Failure.content("$what: unit_model equipment: $why") } ?? 0
+                    }
+                    out.equipment = if mask & MODEL_CATEGORIES == mask { mask } else { 0 }
+                }
+                "entity" => { out.entity = .Some(text(field.value, what)?) }
+                "default_entity" => { out.default_entity = .Some(text(field.value, what)?) }
+                "start_offset" => fixed(field.value, mut out.start_offset_raw)
+                "scale" => fixed(field.value, mut out.scale_raw)
+                _ => ()
+            }
+        }
+    }
+    out
+}
+
+priv fn unit_animations(items: [content.parser.Item], what: str) -> Vec<RaidAnimationStage> fails { content.Failure } {
+    let out: Vec<RaidAnimationStage> = []
+    for animations in items {
+        if !animations.keyword_is("unit_animations") { continue }
+        for stage in fields(animations.value) {
+            if !stage.keyword_is("stage") { continue }
+            let read: RaidAnimationStage = .default()
+            for item in fields(stage.value) {
+                match word(item) {
+                    "state" => { read.state = text(item.value, what)? }
+                    "intro" => { read.intro = .Some(text(item.value, what)?) }
+                    "at_progress" => fixed(item.value, mut read.at_progress_raw)
+                    _ => ()
+                }
+            }
+            out.push(read)
+        }
+    }
+    out
+}
+
+priv fn raid_type(words: content.script.Vocabulary, name: str, items: [content.parser.Item], equipment: EquipmentNames) -> RaidType fails { content.Failure } {
+    let what = "raid $name"
+    let (target_types, any_province) = target_types(items, name)?
+    let kind = RaidType {
+        name: name.clone()
+        tooltip: content.raids.tooltips.read(items)
+        category: .None
+        custom_map_icon: .None
+        allowed: []
+        visible: []
+        show_target: []
+        available: []
+        launchable: []
+        launchable_from: []
+        fire_only_once: false
+        any_province
+        target_types
+        command_power_raw: 0
+        essential_equipment: []
+        nukes: 0
+        additional_equipment: []
+        additional_nukes: 0
+        thermonuclear: false
+        starting_point: starting_point(items, what)?
+        unit_requirements: []
+        max_distance_raw: .None
+        range_factor_raw: 0
+        unlimited_ai_range: false
+        arrow: arrow(items)
+        unit_model: unit_model(words, items, what)?
+        speed_multiplier_raw: 100_000
+        unit_animations: unit_animations(items, what)?
+    }
+    for item in items { raid_field(item, mut kind, equipment, what)? }
+    kind
+}
+priv fn raid_field(item: content.parser.Item, mut kind: RaidType, equipment: EquipmentNames, what: str) fails { content.Failure } {
+    match word(item) {
+        "category" => { kind.category = .Some(text(item.value, what)?) }
+        "custom_map_icon" => { kind.custom_map_icon = .Some(text(item.value, what)?) }
+        "allowed" => append(mut kind.allowed, item.value)
+        "visible" => append(mut kind.visible, item.value)
+        "show_target" => append(mut kind.show_target, item.value)
+        "available" => append(mut kind.available, item.value)
+        "launchable" => append(mut kind.launchable, item.value)
+        "launchable_from" => append(mut kind.launchable_from, item.value)
+        "fire_only_once" => boolean(item.value, mut kind.fire_only_once)
+        "unlimited_ai_range" => boolean(item.value, mut kind.unlimited_ai_range)
+        "command_power" => fixed(item.value, mut kind.command_power_raw)
+        "range_factor" => fixed(item.value, mut kind.range_factor_raw)
+        "speed_multiplier" => fixed(item.value, mut kind.speed_multiplier_raw)
+        "max_distance" => {
+            let read: i64 = 0
+            fixed(item.value, mut read)
+            kind.max_distance_raw = .Some(read)
+        }
+        "nuke_type" => { kind.thermonuclear = (item.value_keyword() ?? "") == "thermonuclear_bomb" }
+        "essential_equipment" => equipment_pool(item.value, equipment, mut kind.essential_equipment, mut kind.nukes)?
+        "additional_equipment" => equipment_pool(item.value, equipment, mut kind.additional_equipment, mut kind.additional_nukes)?
+        "unit_requirements" => kind.unit_requirements.push(unit_requirement(item.value, what)?)
+        _ => ()
+    }
+}
+/// Amounts of equipment; names that the content lacks are left out.
+priv fn equipment_pool(value: content.parser.Value, equipment: EquipmentNames, mut pool: Vec<(str, i32)>, mut nukes: i32) fails { content.Failure } {
+    for item in fields(value) {
+        let .Some(written) = item.keyword() else { continue }
+        let key = content.parser.lower(written)
+        if key.view_of() == b"nukes" {
+            integer(item.value, mut nukes)
+            continue
+        }
+        let .Some(found) = equipment.has(key) else { fail content.Failure.content("equipment ${std.text.from_utf8_lossy(key)}: the equipment database was lost before it, so whether its lookup succeeds is undecided") }
+        if !found { continue }
+        let amount = content.parser.decimal_i32(bytes_of(item.value))
+        let held = false
+        for entry in mut pool {
+            if !held && content.parser.same_word(entry.0, key) {
+                entry.1 = amount
+                held = true
+            }
+        }
+        if !held { pool.push((std.text.from_utf8_lossy(written), amount)) }
+    }
+}
+
+pub fn RaidGraphicsDefines.read(defines: content.defines_values.Defines) -> RaidGraphicsDefines fails { content.Failure } {
+    let offset = floats(defines, "NGraphics", "RAID_UNIT_ENTITY_OFFSET", 3)?
+    RaidGraphicsDefines {
+        preparing_color: color(defines, "PREPARING_RAID_ARROW_COLOR")?
+        ready_color: color(defines, "READY_RAID_ARROW_COLOR")?
+        active_color: color(defines, "ACTIVE_RAID_ARROW_COLOR")?
+        ballistic_shape: float(defines, "RAID_ARROW_BALLISTIC_SHAPE")?
+        ballistic_max_height: float(defines, "RAID_ARROW_BALLISTIC_MAX_HEIGHT")?
+        ballistic_max_segment_length: float(defines, "RAID_ARROW_BALLISTIC_MAX_SEGMENT_LENGTH")?
+        ballistic_max_segments: at_least_one(defines, "RAID_ARROW_BALLISTIC_MAX_SEGMENTS")?
+        air_height: float(defines, "RAID_ARROW_AIR_HEIGHT")?
+        air_source_steepness: float(defines, "RAID_ARROW_AIR_SLOPE_SOURCE_STEEPNESS")?
+        air_source_length: float(defines, "RAID_ARROW_AIR_SLOPE_SOURCE_LENGTH")?
+        air_target_steepness: float(defines, "RAID_ARROW_AIR_SLOPE_TARGET_STEEPNESS")?
+        air_target_length: float(defines, "RAID_ARROW_AIR_SLOPE_TARGET_LENGTH")?
+        air_max_segment_length: float(defines, "RAID_ARROW_AIR_MAX_SEGMENT_LENGTH")?
+        air_max_segments: at_least_one(defines, "RAID_ARROW_AIR_MAX_SEGMENTS")?
+        naval: path_arrow(defines, "RAID_ARROW_NAVAL")?
+        land: path_arrow(defines, "RAID_ARROW_LAND")?
+        unit_base_scale: float(defines, "RAID_UNIT_ENTITY_BASE_SCALE")?
+        unit_offset: [offset[0], offset[1], offset[2]]
+        speed_multiplier_raw: defines.fixed5("NRaids", "RAID_UNIT_SPEED_MULTIPLIER")?
+    }
+}
+priv fn float(defines: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } { defines.number("NGraphics", name)?.to_f32() }
+priv fn at_least_one(defines: content.defines_values.Defines, name: str) -> i32 fails { content.Failure } { std.num.max(defines.int32("NGraphics", name)?, 1) }
+priv fn floats(defines: content.defines_values.Defines, section: str, name: str, count: u64) -> Vec<f32> fails { content.Failure } {
+    let values = defines.numbers(section, name)?
+    if values.len() != count { fail content.Failure.content("NDefines.$section.$name has ${values.len()} components, not $count") }
+    let out: Vec<f32> = []
+    for value in values { out.push(value.to_f32()) }
+    out
+}
+priv fn color(defines: content.defines_values.Defines, name: str) -> [f32; 4] fails { content.Failure } {
+    let values = floats(defines, "NMapMode", name, 4)?
+    [values[0], values[1], values[2], values[3]]
+}
+priv fn path_arrow(defines: content.defines_values.Defines, prefix: str) -> PathArrowDefines fails { content.Failure } {
+    PathArrowDefines {
+        subdivisions: at_least_one(defines, "${prefix}_SUBDIVISIONS")?
+        sharp_turn_smoothness: float(defines, "${prefix}_SHARP_TURN_SMOOTHNESS")?
+        use_midpoints: defines.boolean("NGraphics", "${prefix}_USE_MIDPOINTS")?
+    }
+}
+
+/// One declaration of a raid's name, as it was read.
+priv struct Declaration { first: str, read: Result<RaidType, str> }
+
+/// The raids of the files' items. A name that is declared twice is refused.
+pub fn parse(words: content.script.Vocabulary, categories: [Vec<content.parser.Item>], types: [Vec<content.parser.Item>], equipment: EquipmentNames) -> Catalog fails { content.Failure } {
+    let out: Catalog = .default()
+    for items in categories { read_categories(items, mut out.categories)? }
+    let declared: Vec<str> = []
+    let declarations: Vec<Declaration> = []
+    for items in types {
+        for root in items {
+            if !root.keyword_is("types") { continue }
+            for item in fields(root.value) {
+                let name = content.fields.key_str(item, "raid types")?
+                let first = place(declared, name)
+                if first is .Some(at) {
+                    if !out.refused.contains(declared[at]) { out.refused.push(declared[at].clone()) }
+                } else {
+                    declared.push(name.clone())
+                }
+                let read = try read_type(words, name, item.value, equipment)
+                let kind: Result<RaidType, str> = match move read { .Ok(kind) => .Ok(kind), .Err(failure) => .Err(failure.why) }
+                match kind {
+                    .Ok(kind) => out.types.push(kind.clone())
+                    .Err(why) => out.unsupported.push((name.clone(), why.clone()))
+                }
+                declarations.push(Declaration { first: if first is .Some(at) { declared[at].clone() } else { name }, read: kind })
+            }
+        }
+    }
+    let refused = out.refused.clone()
+    out.types.retain { kind => place(refused, kind.name) is .None }
+    out.unsupported.retain { entry => place(refused, entry.0) is .None }
+    for name in declared {
+        let why = unsupported_reason(out.unsupported, name)
+        if !refused.contains(name) && why is .None { continue }
+        out.uncertain.push(UncertainType {
+            name: name.clone()
+            kind: if why is .Some(_) { .Unsupported } else { .Refused }
+            reason: if why is .Some(why) { "it cannot be read: $why" } else { "it is declared more than once" }
+            declarations: all_read(declarations, name)
+        })
+    }
+    settle_all(mut out)
+    out
+}
+priv fn place(names: [str], name: str) -> Option<u64> {
+    for at in 0..names.len() { if content.parser.same_word(names[at], name) { return .Some(at) } }
+    .None
+}
+priv fn unsupported_reason(unsupported: [(str, str)], name: str) -> Option<str> {
+    for entry in unsupported { if entry.0 == name { return .Some(entry.1.clone()) } }
+    .None
+}
+/// Every declaration of the name, or none if one of them can't be read.
+priv fn all_read(declarations: [Declaration], name: str) -> Vec<RaidType> {
+    let out: Vec<RaidType> = []
+    for declaration in declarations {
+        if declaration.first != name { continue }
+        match declaration.read { .Ok(kind) => out.push(kind.clone()), .Err(_) => return [] }
+    }
+    out
+}
+priv fn read_type(words: content.script.Vocabulary, name: str, value: content.parser.Value, equipment: EquipmentNames) -> RaidType fails { content.Failure } { raid_type(words, name, content.fields.block(value, name)?, equipment)? }
+/// A later category takes the place of one with the same name, whatever its letters.
+priv fn read_categories(items: [content.parser.Item], mut categories: std.BTreeMap<str, RaidCategory>) fails { content.Failure } {
+    for root in items {
+        if !root.keyword_is("categories") { continue }
+        for item in fields(root.value) {
+            let name = content.fields.key_str(item, "raid categories")?
+            let inside = content.fields.block(item.value, name)?
+            for held in categories.keys_cloned() { if content.parser.same_word(held, name) { let _ = categories.remove(held) } }
+            categories.insert(name.clone(), category(name, inside))
+        }
+    }
+}
+/// Writes each category as it was declared, and collects what the tooltips told.
+priv fn settle_all(mut out: Catalog) {
+    let names = out.categories.keys_cloned()
+    for kind in mut out.types { settle(mut kind, names, mut out.misreads) }
+    for uncertain in mut out.uncertain { for kind in mut uncertain.declarations { settle(mut kind, names, mut out.misreads) } }
+}
+priv fn settle(mut kind: RaidType, categories: [str], mut misreads: Vec<content.parser.Diagnostic>) {
+    let declared: Option<str> = .None
+    if kind.category is .Some(own) { if place(categories, own) is .Some(at) { declared = .Some(categories[at].clone()) } }
+    if declared is .Some(_) { kind.category = declared }
+    for note in kind.tooltip.misreads { misreads.push(content.parser.Diagnostic { kind: .Misread, text: "raid ${kind.name}: $note" }) }
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, buildings: content.names.buildings.Buildings) -> Catalog needs { content.Reading } fails { content.Failure } {
+    let words = layers.words()
+    let _ = words.registry() catch { content.Refused { why } => {
+        let withheld: Catalog = .default()
+        withheld.withheld = .Some("the raid categories and raid types are not read: $why")
+        return withheld
+    } }
+    let known = EquipmentNames { names: Set.new(), complete: equipment.lost is .None }
+    for kind in equipment.equipment { let _ = known.names.insert(content.parser.lower(content.parser.c_string(kind.name))) }
+    let misreads: Vec<content.parser.Diagnostic> = []
+    let categories = read_folder(layers, "common/raids/categories", known, names, mut misreads)?
+    let types = read_folder(layers, "common/raids", known, names, mut misreads)?
+    let catalog = parse(words, categories, types, known)?
+    for note in move catalog.misreads { misreads.push(note) }
+    catalog.misreads = misreads
+    resolve_launch_buildings(mut catalog, buildings)
+    catalog
+}
+priv fn read_folder(layers: content.layers.Layers, folder: str, equipment: EquipmentNames, names: content.script.key_names.KeyNames, mut misreads: Vec<content.parser.Diagnostic>) -> Vec<Vec<content.parser.Item>> needs { content.Reading } fails { content.Failure } {
+    let paths = layers.directory_files(folder, ".txt")?
+    let read = std.tasks.par_map(paths) { path => try read_file(layers, path, equipment, names) }
+    let out: Vec<Vec<content.parser.Item>> = []
+    for file in move read {
+        match move file {
+            .Ok(file) => {
+                let (items, notes) = move file
+                for note in move notes { misreads.push(note) }
+                out.push(items)
+            }
+            .Err(failure) => fail failure
+        }
+    }
+    out
+}
+priv fn read_file(layers: content.layers.Layers, path: [u8], equipment: EquipmentNames, names: content.script.key_names.KeyNames) -> (Vec<content.parser.Item>, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    let name = content.layers.display(path)
+    let (items, notes) = document(layers.words(), bytes, equipment, names) catch { content.Failure { why, .. } => fail content.Failure.content("$name: $why") }
+    for note in mut notes { note.text = "$name: ${note.text}" }
+    (items, notes)
+}
+
+/// The buildings a raid may start from, by name or by tag, in the order the content declares them.
+pub fn resolve_launch_buildings(mut catalog: Catalog, buildings: content.names.buildings.Buildings) {
+    let misreads: Vec<content.parser.Diagnostic> = []
+    for kind in mut catalog.types { resolve_buildings(mut kind, buildings, mut misreads) }
+    for uncertain in mut catalog.uncertain { for kind in mut uncertain.declarations { resolve_buildings(mut kind, buildings, mut misreads) } }
+    for note in move misreads { catalog.misreads.push(note) }
+}
+priv fn resolve_buildings(mut kind: RaidType, buildings: content.names.buildings.Buildings, mut misreads: Vec<content.parser.Diagnostic>) {
+    let wanted = std.mem.replace(mut kind.starting_point.building_types, [])
+    if wanted.len() == 0 { return }
+    for name in buildings.declaration_order {
+        let .Some(building) = buildings.types.get_view(name) else { continue }
+        let held = place(wanted, name) is .Some(_)
+        for tag in building.tags { held = held || place(wanted, tag) is .Some(_) }
+        if !held { continue }
+        if building.provincial() {
+            kind.starting_point.building_types.push(name.clone())
+        } else {
+            misreads.push(content.parser.Diagnostic { kind: .Misread, text: "raid ${kind.name}: state building $name cannot be used as a raid source" })
+        }
+    }
+}
