@@ -1,0 +1,54 @@
+commit     f5691ee7e8 (code and programs of this comparison; the joined branch, d11916caad, was merged before it)
+reference  19f46a0997
+compiler   the pin of blood/toolchain/pin.toml, still without our patches
+reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+
+python tools/blood.py check                                        ok: check
+python tools/blood.py lint pkg/exe apps/parity/B2                  ok: 0 lint findings
+python tools/blood.py test pkg/exe                                 picked=73 executed=73 passed=73 failed=0
+    the same with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1 and with --guard
+
+bash apps/parity/B2/compare.sh OUT PROGRAM KIND GAME...            (what each kind compares: B2.toml)
+    synthetic: 566 lines compared, 0 differ
+    files: 1 builds, 312 lines compared, 0 differ
+    sites: 8 builds, 350453 lines compared, 0 differ
+    tables: 8 builds, 137055 lines compared, 0 differ
+PROGRAM pin REFERENCE_EXE                                          equal to registries/pinned.blood, 1575 lines
+PROGRAM alone tables PLAN GAME                                     the same as with threads
+builds: 1.19.2.0, 1.19.4.1, 1.19.4.2, 1.19.5.0, 1.20.1.0, 1.20.2.0, 1.20.2.1, and the installed game (1.20.2.1)
+
+One known difference, not shown above: Rust's digest of the commands sorts them by name with an unstable sort, and the
+raid commands share one name. Ours goes on to the method table. The oracle works its digest out in our order. Only
+executable-tables-check prints it, and nothing stores it.
+
+Wrong values put into the code, one for each folder; each was found:
+    build       FIXED_MODIFIER_GAP 0x29a -> 0x29b             tables, 1 line
+    sites       the fingerprint's shift 29 -> 28              sites, 37,557 lines
+    program     functions_until <= -> <                       tables, 1,940 lines
+    machine     a jump `ja` is also taken when equal          tables, 14,890 lines
+    keywords    one digit of the modifiers' digest            tables, 1 line
+    registries  the last digit of one pinned fingerprint      tables, 13,998 lines
+    effects     FOCUS_HIGHLIGHT + 1                           tables, 175 lines
+    commands    a command's country at 0x49 instead of 0x48   tables, 14,593 lines
+    numeric     a handler's place + 1                         tables, 262 lines
+    folding     the lowest bit of every plain letter set      tables, 225 lines
+    cursors     the slot for sending aircraft 23 -> 22        tables, 175 lines
+    auxiliary   the stack place of a colour's alpha 0x20 -> 0x28   tables, 15,127 lines
+    variables   the scope of the projects misspelt            tables, 1,676 lines
+    tables      a comparison recorded as an assignment        tables, 173 lines
+    synthetic   the height of the sea 80 -> 81                synthetic
+One more slipped through the comparison: `below` true for equal numbers in machine.compare. No jump of the undamaged
+game stands where it matters. machine_tests.blood was written for it and finds it.
+
+catch_unwind of the Rust code, and what replaces it:
+    executable_tables::table, joined   a decoder that stops on an unexpected image. Every number out of the program is
+                                       checked before it leads anywhere, and what does not fit is `exe.Invalid`.
+    auxiliary::part, its thread joins  the same
+    keywords, pe: joins of threads     tasks that give their failure back as a value
+    The same bytes, damaged in 134 to 173 places a build, are refused in the same words.
+
+unit tests: all 57 of the Rust crates are here but one, for `RuntimeTable`, which has no counterpart.
+not done: Linux; the patched compiler; `tools/sites.py check` stops at 0f3f, for which the reverse engineering data here
+          has no layout evidence (before this unit too); the live form of the image is made up from the file, not read
+          from a running game.
+speed: not timed.
