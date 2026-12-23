@@ -1,4 +1,3 @@
-/* What only Linux itself can say or do about threads, processors, processes and the heap. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <malloc.h>
@@ -12,11 +11,9 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Threads keep their level: lowering one needs no right, but raising it again would. */
 int32_t sys_thread_level(void) { return 0; }
 int32_t sys_thread_set_level(int32_t level) { (void)level; return 0; }
 
-/* The first 64 processors as bits, or 0 when there are others. */
 static uint64_t affinity(pid_t pid) {
     cpu_set_t set;
     CPU_ZERO(&set);
@@ -29,7 +26,6 @@ static uint64_t affinity(pid_t pid) {
     }
     return mask;
 }
-/* `0-3,8` as bits, or 0. */
 static uint64_t listed(const char *path) {
     char text[4096] = {0};
     FILE *file = fopen(path, "r");
@@ -94,7 +90,6 @@ static size_t read_all(const char *path, char *text, size_t room) {
     text[length] = 0;
     return length;
 }
-/* A process is its number and, above it, a descriptor that keeps the number from passing on. */
 int32_t sys_process_memory(uint64_t process, uint64_t *out, size_t room) {
     char path[64], text[8192];
     if (process) snprintf(path, sizeof path, "/proc/%u/status", (uint32_t)process);
@@ -116,7 +111,6 @@ static uint64_t clock_ns(clockid_t clock) {
 }
 uint64_t sys_thread_ns(void) { return clock_ns(CLOCK_THREAD_CPUTIME_ID); }
 uint64_t sys_process_ns(void) { return clock_ns(CLOCK_PROCESS_CPUTIME_ID); }
-/* The clock above is fine enough. */
 uint64_t sys_thread_cycles(void) { return 0; }
 uint64_t sys_cycle_counter(void) { return 0; }
 

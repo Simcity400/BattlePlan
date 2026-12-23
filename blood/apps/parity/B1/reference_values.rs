@@ -13,7 +13,6 @@ fn date(date: calendar::GameDate) -> (i32, u32, u32) {
 }
 
 pub fn time(r: &mut Draws, o: &mut String) {
-    // Every hour of 1936 to 1950.
     for hour in 60_759_360..60_759_360 + 15 * 8760 {
         let at = calendar::game_date(hour).unwrap();
         l!(o, "hour", hour, date(at), calendar::engine_hour(at), calendar::month_index(hour), calendar::month_bucket(hour), calendar::month_zero_based(hour), game_model::naval_losses::dotted_date(hour), game_model::naval_losses::month_start(hour), weather_period::period_date(hour));
@@ -206,7 +205,6 @@ fn keys(r: &mut Draws, o: &mut String) {
     use egui::{Event, Key, Modifiers};
     use map_keys::{Chord, Keys};
     let all: Vec<Key> = {
-        // The order in which the Blood side lists them.
         let text = include_str!(concat!(env!("EGUI_KEYS")));
         text.lines().map(|name| *Key::ALL.iter().find(|key| format!("{key:?}") == name).unwrap_or_else(|| panic!("{name}"))).collect()
     };
@@ -320,9 +318,8 @@ pub fn fuel(r: &mut Draws, o: &mut String) {
 
 pub fn folders(_: &mut Draws, o: &mut String) {
     use platform::{Folder, Folders, Layout};
-    let paths = ["", "C:\\Users\\x", "C:/x/", "C:x", "\\x", "\\\\server\\share", "\\\\server", "\\\\?\\C:\\x", "//a/b", "/home/x", "/", "relative", "c:\\"];
+    let paths = ["", "C:\\Users\\Player", "C:/x/", "C:x", "\\x", "\\\\server\\share", "\\\\server", "\\\\?\\C:\\x", "//a/b", "/home/x", "/", "relative", "c:\\"];
     for layout in [Layout::Windows, Layout::Xdg] {
-        // `Path` follows the system it runs on, so each layout is only asked on its own.
         if layout != Layout::CURRENT { continue }
         for folder in [Folder::Config, Folder::Data, Folder::Cache] {
             for first in paths {

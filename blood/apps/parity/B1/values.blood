@@ -497,7 +497,7 @@ pub fn fuel(mut r: Draws, mut o: str) {
 priv fn path_of(found: Result<str, sys.process.NoFolder>) -> str { match found { .Ok(path) => p(path), .Err(none) => "!${p(none.why)}" } }
 
 pub fn folders(mut o: str) {
-    let paths = ["", "C:\\Users\\x", "C:/x/", "C:x", "\\x", "\\\\server\\share", "\\\\server", "\\\\?\\C:\\x", "//a/b", "/home/x", "/", "relative", "c:\\"]
+    let paths = ["", "C:\\Users\\Player", "C:/x/", "C:x", "\\x", "\\\\server\\share", "\\\\server", "\\\\?\\C:\\x", "//a/b", "/home/x", "/", "relative", "c:\\"]
     for folder in [sys.process.Folder.Config, sys.process.Folder.Data, sys.process.Folder.Cache] {
         for first in paths {
             for home in ["", "/home/me", "C:\\me"] {

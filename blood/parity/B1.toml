@@ -1,13 +1,10 @@
-# What unit B1 (pkg/game, pkg/sys/process, pkg/sys/heap) is compared by.
-#
-#     python tools/cargo.py --local build --release -p game-model -p game-air -p game-land -p game-fuel -p map-keys \
-#         -p weather-period -p timeline -p playback-clock -p unheld -p platform -p engine-reference-values
-#     python blood/apps/parity/B1/reference.py OUT          the Rust side; writes PART.draws and PART.rust
-#     python tools/blood.py run parity.b1.main -- OUT       reads PART.draws, writes PART.blood
-#     python blood/apps/parity/B1/compare.py OUT            line by line
-#
-# Every number that an input is made of is drawn by the Rust side and lies in PART.draws. The order of the keys comes from
-# pkg/game/values/key.blood; the Rust side stops when it is not egui's whole list.
+unit = "B1"
+covers = ["pkg/game", "pkg/sys/process", "pkg/sys/heap"]
+build = "python tools/cargo.py --local build --release -p game-model -p game-air -p game-land -p game-fuel -p map-keys -p weather-period -p timeline -p playback-clock -p unheld -p platform -p engine-reference-values"
+rust = "python blood/apps/parity/B1/reference.py OUT"
+blood = "python tools/blood.py run parity.b1.main -- OUT"
+compare = "python blood/apps/parity/B1/compare.py OUT"
+inputs = "every number is drawn by the Rust side and lies in OUT/PART.draws"
 
 [[case]]
 kind = "vectors"
@@ -57,9 +54,9 @@ what = "peace deals, their moves, tallies and what they can't say; 103,314 lines
 [[case]]
 kind = "vectors"
 part = "folders"
-what = "the app's folders from 13 forms of path, on Windows; on Linux the same with an answer of Rust built for Linux; 132 and 133 lines"
+what = "the app's folders from 13 forms of path; 132 lines on Windows, 133 on Linux with Rust's folder code built for Linux"
 
-# Waits for the lead's yes. No case shows it, because the drawn names are ASCII; `game.model` tests what we do.
 [[allowed]]
 where = "game.model.naval_battle: fleet names and reasons with letters beyond ASCII"
-why = "naval_battle.rs `escape_field` writes each byte of a letter as a letter of its own, so the Rust app shows such names broken. We keep the letters."
+why = "naval_battle.rs escape_field writes each byte of a letter as a letter of its own, so the Rust app shows such names broken. We keep the letters. No case shows it, because the drawn names are ASCII; a test of game.model does."
+approved = false
