@@ -1,5 +1,11 @@
+/// Effects whose value is a block that the game reads key by key.
 namespace content.script.effect_keys.key_readers
 
+pub const STRATEGIC_LOCATION_VALUE: u64 = 0x14056F280
+priv const TARGETED_RESISTANCE_VALUE: u64 = 0x140333C10
+priv const COLLECTION_KEYS: u64 = 0x140A6A4C0
+
+@derive(Copy)
 pub enum Node {
     Keys
     Limit
@@ -11,5 +17,365 @@ pub enum Node {
     AI(content.script.effect_keys.key_readers.ai_strategy.Node)
 }
 
-pub fn is_own_field(effect: [u8], key: [u8]) -> bool fails { content.Refused } { sys.missing() }
-pub fn reads_scope_chain(effect: [u8], key: [u8]) -> bool fails { content.Refused } { sys.missing() }
+priv fn reader(words: content.script.Vocabulary, token: u32) -> Option<content.script.effect_keys.key_readers.grammar.KeyReader> fails { content.Refused } {
+    let token = content.script.effect_keys.class_token(words, token)?
+    let .Some(readers) = words.effect_class(token)? else { return .None }
+    let (value, key) = readers
+    if value != content.script.effect_keys.READ_SCRIPT && value != STRATEGIC_LOCATION_VALUE && value != TARGETED_RESISTANCE_VALUE { return .None }
+    let .Some(identity) = words.effect_identity(token)? else { return .None }
+    content.script.effect_keys.key_readers.grammar.reader(if value == STRATEGIC_LOCATION_VALUE { value } else { key }, identity.1)
+}
+
+/// What a field of an effect is to a reader of descriptions.
+@derive(Copy, Eq)
+priv enum DescriptionField { Own, Effect, RandomListMember }
+
+priv fn description_field(reader: content.script.effect_keys.key_readers.grammar.KeyReader, item: content.parser.Item) -> DescriptionField {
+    match reader {
+        .Conditional => if item.keyword_is("limit") { .Own } else { .Effect }
+        .Variable | .DivideVariable | .GenerateCharacter => .Own
+        .Keys(own, fallback) => {
+            let word = if item.keyword() is .Some(keyword) { content.script.native.fold_word(keyword) } else { "" }
+            if own.reader(word) is .Some(_) { return .Own }
+            match fallback {
+                .Effect => .Effect
+                .Reader(helper) => description_field(helper.reader(), item)
+                .RandomListMember => if item.key is .Some(key) && content.parser.c_string(key).len() > 0 { .RandomListMember } else { .Own }
+                _ => .Own
+            }
+        }
+    }
+}
+priv fn description_projection(words: content.script.Vocabulary, token: u32, items: [content.parser.Item], wanted: DescriptionField) -> Vec<content.parser.Item> fails { content.Refused } {
+    let .Some(reader) = reader(words, token)? else { fail content.Refused { why: "effect own-key projection is not ported for token ${hex(token)}" } }
+    chosen(reader, items, wanted)
+}
+priv fn chosen(reader: content.script.effect_keys.key_readers.grammar.KeyReader, items: [content.parser.Item], wanted: DescriptionField) -> Vec<content.parser.Item> {
+    let kept: Vec<content.parser.Item> = []
+    for item in items { if description_field(reader, item) == wanted { kept.push(item.clone()) } }
+    kept
+}
+/// Capital hexadecimal digits.
+priv fn hex(number: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let at = (number & 15).to_u64()
+    if number >= 16 { "${hex(number >> 4)}${digits[at..at + 1]}" } else { "${digits[at..at + 1]}" }
+}
+pub fn description_fields(words: content.script.Vocabulary, token: u32, items: [content.parser.Item]) -> Vec<content.parser.Item> fails { content.Refused } { description_projection(words, token, items, .Effect)? }
+pub fn random_list_members(words: content.script.Vocabulary, token: u32, items: [content.parser.Item]) -> Vec<content.parser.Item> fails { content.Refused } { description_projection(words, token, items, .RandomListMember)? }
+pub fn random_member_fields(items: [content.parser.Item]) -> Vec<content.parser.Item> { chosen(content.script.effect_keys.key_readers.grammar.Helper.RandomListMember.reader(), items, .Effect) }
+
+@derive(Copy, Eq)
+priv enum FieldRole { Own, ScopeChain, Other }
+
+priv fn field_role(words: content.script.Vocabulary, effect: [u8], key: [u8]) -> FieldRole fails { content.Refused } {
+    let unknown = content.Refused { why: "no verified reader for effect ${content.script.native.lossy(effect)} field ${content.script.native.lossy(key)}" }
+    let .Some(token) = words.effect(effect)? else { fail unknown }
+    let field = content.script.native.fold_word(key)
+    if reader(words, token)? is .Some(reader) {
+        if !(reader is .Keys(_, _)) { return .Other }
+        let own: Option<content.script.effect_keys.key_readers.grammar.ValueReader> = if reader is .Keys(own, _) { own.reader(field) } else { .None }
+        return match own { .Some(.ScopeSelectorChain) => .ScopeChain, .Some(_) => .Own, .None => .Other }
+    }
+    let .Some(readers) = words.effect_class(token)? else { fail unknown }
+    let (value, fields) = readers
+    if value == content.script.effect_keys.READ_VALUE || value == content.script.effect_keys.READ_SCRIPT && fields == content.script.effect_keys.READ_EFFECT { return .Other }
+    let .Some(own) = content.script.effect_keys.value_readers.is_own_field(value, fields, effect, field) else { fail unknown }
+    if own { .Own } else { .Other }
+}
+/// Whether the effect has this key itself.
+pub fn is_own_field(words: content.script.Vocabulary, effect: [u8], key: [u8]) -> bool fails { content.Refused } { field_role(words, effect, key)? != .Other }
+/// Whether the key takes a chain of scopes, `FROM.ROOT`.
+pub fn reads_scope_chain(words: content.script.Vocabulary, effect: [u8], key: [u8]) -> bool fails { content.Refused } { field_role(words, effect, key)? == .ScopeChain }
+
+/// Whether the effect reports a value that is no block.
+pub fn requires_block(words: content.script.Vocabulary, token: u32) -> bool fails { content.Refused } { if words.effect_class(token)? is .Some(readers) { readers.0 == content.script.effect_keys.READ_SCRIPT } else { true } }
+
+/// The shape of an effect that stands for its own number, or why that is not known.
+@derive(Eq)
+pub enum OwnToken { Token(u32), Unknown(str) }
+pub fn OwnToken.shape(move token: OwnToken) -> content.script.native.Shape<()> { match move token { .Token(token) => .EffectKeys(token), .Unknown(why) => .Unsettled(why) } }
+pub fn value_shape(words: content.script.Vocabulary, value: u64, field: content.script.native.Field) -> Option<OwnToken> {
+    if value != STRATEGIC_LOCATION_VALUE { return .None }
+    let .Some(keyword) = field.keyword_bytes() else { return .None }
+    match try words.effect(keyword) {
+        .Ok(token) => if token is .Some(token) { .Some(.Token(token)) } else { .None }
+        .Err(refused) => .Some(.Unknown(refused.why))
+    }
+}
+
+/// The shape of an effect whose value is a block, by the reader of its keys.
+pub fn shape(words: content.script.Vocabulary, address: u64, field: content.script.native.Field) -> content.script.native.Shape<()> {
+    if address == content.script.effect_keys.READ_EFFECT { return .Effect }
+    try {
+        if effect_token(words, field)? is .Some(token) && reader(words, token)? is .Some(_) { return .EffectKeys(token) }
+    } catch {
+        content.Refused { why } => return .Unsettled(why)
+    }
+    .Reported { kind: .Unsupported, report: "Deferred effect `${content.script.native.lossy(field.keyword() ?? [])}`: unsupported key grammar; by-key reading retained", read: .EffectByKey }
+}
+priv fn effect_token(words: content.script.Vocabulary, field: content.script.native.Field) -> Option<u32> fails { content.Refused } {
+    match field.word() {
+        "else" => .Some(words.fixed(.ElseEffect)?)
+        "else_if" => .Some(words.fixed(.ElseIfEffect)?)
+        _ => words.effect(field.keyword_bytes() ?? field.key.text[..0])?
+    }
+}
+
+/// Whether the block's `limit` holds a condition already: a later one is read only into an empty one.
+priv enum Limit { Empty, Children, Unknown(str) }
+/// How far the reader of a generated character has come.
+@derive(Copy, Eq)
+priv enum Generated { Before, Active, Collision }
+
+pub struct Shaper {
+    token: u32
+    words: view content.script.Vocabulary
+    names: Option<view content.script.key_names.KeyNames>
+    triggers: content.script.trigger_grammar.Shaper
+    ai: content.script.effect_keys.key_readers.ai_strategy.Shaper
+    limit: Limit
+    expression: bool
+    generated: Generated
+    local_generated: std.BTreeSet<content.parser.Token>
+}
+
+pub fn Shaper.new(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, token: u32) -> Shaper {
+    Shaper {
+        token
+        words
+        names
+        triggers: content.script.trigger_grammar.Shaper.new(words, names)
+        ai: content.script.effect_keys.key_readers.ai_strategy.Shaper.new(words, names)
+        limit: .Empty
+        expression: false
+        generated: .Before
+        local_generated: std.BTreeSet.new()
+    }
+}
+
+pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match node {
+        .Trigger(node) => shaper.triggers.shape(node, field).map({ node => Node.Trigger(node) })
+        .UnitBonus(node) => content.script.effect_keys.key_readers.unit_bonus.shape(shaper.words, shaper.names, node, field).map({ node => Node.UnitBonus(node) })
+        .Registry(node) => registry_shape(shaper.words, shaper.names, node, field)
+        .AI(node) => shaper.ai.shape(node, field).map({ node => Node.AI(node) })
+        .Limit => {
+            let load = content.script.key_names.load_key(shaper.words, shaper.names, field)
+            if load.adds_child() == .Some(true) {
+                shaper.limit = .Children
+            } else if load is .Unknown(why) && shaper.limit is .Empty {
+                shaper.limit = .Unknown(why.clone())
+            }
+            shaper.triggers.shape(.Trigger, field).map({ node => Node.Trigger(node) })
+        }
+        .Province => match field.word() {
+            "level" => if field.compares() { .One } else { .Skip }
+            "limit_to_victory_point" => if is_victory_point(field) { .One } else { .Skip }
+            "id" | "first" | "all_provinces" | "limit_to_coastal" | "limit_to_border" | "limit_to_naval_base" | "limit_to_border_country" | "limit_to_supply_node" | "limit_to_coastal_bunker" => .One
+            _ => .Skip
+        }
+        .Helper(helper) => shaper.keys(helper.reader(), field)
+        .Keys => match try reader(shaper.words, shaper.token) {
+            .Ok(reader) => if reader is .Some(reader) { shaper.keys(reader, field) } else { .Unsettled("effect token ${shaper.token} has no ported key reader in the recorded effect registry") }
+            .Err(refused) => .Unsettled(refused.why)
+        }
+    }
+}
+
+priv fn Shaper.keys(mut shaper: Shaper, reader: content.script.effect_keys.key_readers.grammar.KeyReader, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let key = field.word()
+    match reader {
+        .Conditional => {
+            if key != "limit" { return shaper.effect(field) }
+            if shaper.words.is_fixed(shaper.token, .ElseEffect) { .Skip } else { shaper.limit_shape() }
+        }
+        .Variable | .DivideVariable => {
+            if key is "var" | "tooltip" || reader is .DivideVariable && key == "if_zero" { return .One }
+            if field.opens() {
+                shaper.expression = true
+                return .Expression
+            }
+            if shaper.expression { .Unsettled("variable effect: scalar value after an expression cannot use the stored expression") } else { .One }
+        }
+        .GenerateCharacter => shaper.generate(field)
+        .Keys(own, fallback) => {
+            if own.reader(key) is .Some(value) { return shaper.value(value, field) }
+            match fallback {
+                .Effect => shaper.effect(field)
+                .Only => .Skip
+                .One => .One
+                .Reader(helper) => shaper.keys(helper.reader(), field)
+                .Object(helper) => .Object(Node.Helper(helper))
+                .AIStrategy => shaper.ai.shape(.Strategy, field).map({ node => Node.AI(node) })
+                .Popularities => popularities(shaper.names, field)
+                .RandomListMember => if field.key.c_str().len() == 0 { .Skip } else { .Object(Node.Helper(.RandomListMember)) }
+                .UnitBonus => content.script.effect_keys.key_readers.unit_bonus.shape(shaper.words, shaper.names, .Bonus, field).map({ node => Node.UnitBonus(node) })
+                .PoliticalPartyScript => match try shaper.words.fixed(.PoliticalPartyEffect) { .Ok(token) => .EffectKeys(token), .Err(refused) => .Unsettled(refused.why) }
+                .EquipmentStatRegistry => registry_shape(shaper.words, shaper.names, .EquipmentBonus, field)
+                .ModifierRegistry => registry_shape(shaper.words, shaper.names, .Modifier, field)
+                .EquipmentUpgrade => shaper.upgrade(field)
+                .MeanTimeToHappen => content.script.native.mean_time_to_happen(field)
+            }
+        }
+    }
+}
+
+priv fn Shaper.effect(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> { content.script.effect_keys.shape(shaper.words, shaper.names, field).over(Node.Keys) }
+
+priv fn Shaper.value(shaper: Shaper, value: content.script.effect_keys.key_readers.grammar.ValueReader, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let opens = field.opens()
+    match value {
+        .One => .One
+        .Current => .Current
+        .SkipIfOpen => .SkipIfOpen
+        .ValueList => .ValueList
+        .ValueListOrSkip => if opens { .ValueList } else { .Skip }
+        .ValueListIfOpen => if opens { .ValueList } else { .One }
+        .ValueListIfOpenElseCurrent => if opens { .ValueList } else { .Current }
+        .ValueListExceptAll => if field.value.is_keyword("all") { .One } else { .ValueList }
+        .RawList => .RawList
+        .RawText => .RawText
+        .Localization => .ObjectIfOpen(Node.Trigger(.BoundLocalization))
+        .Limit => shaper.limit_shape()
+        .Province => .ObjectIfOpen(Node.Province)
+        .Trigger => .Body(Node.Trigger(.Trigger))
+        .Effect => .Effect
+        .Object(helper) => .Object(Node.Helper(helper))
+        .ObjectIfOpen(helper) => if helper is .ProvinceTarget && !opens { province_id(field) } else { .ObjectIfOpen(Node.Helper(helper)) }
+        .ObjectOrSkip(helper) => .ObjectOrSkip(Node.Helper(helper))
+        .MtthModifier => .MtthModifier
+        .Collection => .ObjectIfOpen(Node.Trigger(.KeyReader(COLLECTION_KEYS)))
+        .Comparison => {
+            let word = if field.value.lookup() is .Some(word) { content.script.native.fold_word(word) } else { "" }
+            if field.value.kind is .Less | .Greater || word is "less_than" | "greater_than" | "less_than_or_equals" | "greater_than_or_equals" | "equals" | "not_equals" { .One } else { .Skip }
+        }
+        .Resource => {
+            if !field.skips_block() { return .Skip }
+            let .Some(names) = shaper.names else { return named_refusal("add_resource", "no resource database names") }
+            if names.counts.resources.contains(content.parser.lower(field.value.c_str())) { .One } else { .Skip }
+        }
+        .Building => {
+            if !field.skips_block() { return .Skip }
+            let .Some(names) = shaper.names else { return named_refusal("construct_building", "no building database names") }
+            if field.value.lookup() is .Some(name) && names.counts.is_building(name) { .One } else { .Skip }
+        }
+        .Specialization => specialization(field)
+        .ScopeSelectorChain => if is_scope_chain(field.value.c_str()) { .One } else { .Skip }
+        .Gender => if field.current.is_keyword("male") || field.current.is_keyword("female") || field.current.is_keyword("undefined") { .Current } else { .Skip }
+        .Ledger => content.script.idea_fields.ledger_shape(field)
+        .ProvinceVictoryPoint => if is_victory_point(field) { .One } else { .Skip }
+        .ProvinceId => province_id(field)
+        .OptionalAssetsList => .ObjectList(Node.Helper(.OptionalEquipmentAsset))
+    }
+}
+priv fn province_id(field: content.script.native.Field) -> content.script.native.Shape<Node> { if field.value.is_number() || field.value.c_str().len() > 0 { .One } else { .Skip } }
+priv fn is_scope_chain(text: [u8]) -> bool {
+    let parts = content.script.native.fold_word(text).split(".")
+    if parts.len() < 2 { return true }
+    for part in parts { if !(part is "from" | "root" | "prev") { return false } }
+    true
+}
+
+priv fn Shaper.upgrade(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    if !field.skips_block() { return .Skip }
+    let .Some(name) = field.key.lookup() else { return .Skip }
+    let .Some(names) = shaper.names else { return named_refusal("equipment upgrades", "no equipment database names") }
+    if names.effects.equipment_upgrades.contains(content.parser.lower(name)) { return .One }
+    if names.effects.equipment_upgrades_gap is .Some(gap) { named_refusal("equipment upgrades", gap) } else { .Skip }
+}
+priv fn specialization(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    if !field.skips_block() { return .Skip }
+    let .Some(name) = field.value.lookup() else { return .Skip }
+    if content.parser.same_word(name, "all") { return .One }
+    .Reported {
+        kind: .Unsupported
+        report: "Deferred effect specialization `${content.script.native.lossy(name)}`: block consumption needs the specialization registry"
+        read: .Unsettled("specialization block needs the unavailable specialization registry")
+    }
+}
+
+/// `generate_character`: the keys after `token_base` are those of a character, unless its name is taken.
+priv fn Shaper.generate(mut shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    if shaper.generated == .Collision { return .SkipIfOpen }
+    if field.keyword_is("token_base") {
+        let claim = content.parser.Token.c_str(field.value.c_str())
+        if claim.is_rejected() {
+            return .Reported {
+                kind: .Unsupported
+                report: "Deferred effect generate_character token_base: dynamic token 0 may already be claimed outside this effect read"
+                read: .Unsettled("generate_character token_base 0 needs claims from other reads to choose template reading or skipping")
+            }
+        }
+        shaper.generated = if shaper.local_generated.insert(claim) { .Active } else { .Collision }
+        return .One
+    }
+    if shaper.generated == .Before { return .One }
+    shaper.keys(content.script.effect_keys.key_readers.grammar.Helper.CharacterTemplate.reader(), field)
+}
+
+priv fn Shaper.limit_shape(shaper: Shaper) -> content.script.native.Shape<Node> {
+    match shaper.limit {
+        .Empty => .Body(Node.Limit)
+        .Children => .Skip
+        .Unknown(why) => .Unsettled("effect limit: a later limit reads only into an empty trigger conjunction; whether the first holds a child is unknown: $why")
+    }
+}
+
+priv fn is_victory_point(field: content.script.native.Field) -> bool { field.value.c_str() == b"yes" || field.compares() }
+
+priv fn named_refusal(what: str, why: str) -> content.script.native.Shape<Node> { .Reported { kind: .Unsupported, report: "Deferred effect $what: $why", read: .Unsettled("$what: $why") } }
+
+/// A field of a list of modifiers or of stats of equipment inside an effect.
+priv fn registry_shape(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, node: content.script.modifiers.Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    if node == .EquipmentBonus {
+        let .Some(keyword) = field.keyword() else { return .Skip }
+        if keyword.view_of() == b"instant" { return .One }
+        return match try content.script.equipment_stats.stat_index(words, keyword) {
+            .Ok(stat) => if stat is .Some(_) { .One } else { .Skip }
+            .Err(refused) => .Unsettled(refused.why)
+        }
+    }
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let shape = content.script.modifiers.shape(node, field, { key => content.script.modifiers.registered(words, key, names) }, mut undecided)
+    if undecided.len() == 0 { return shape.map({ node => Node.Registry(node) }) }
+    let note = undecided[0].text()
+    let gap = "the enclosing reader supplied no recorded modifier roster"
+    if names is .Some(names) && names.effects.modifiers_gap is .Some(why) { gap = why.clone() }
+    .Reported { kind: .Unsupported, report: "Deferred effect modifier registry: $note; $gap", read: .Unsettled("$note; modifier registry gap: $gap") }
+}
+
+/// A key of `set_popularities`: an ideology, or a country whose ideology counts.
+priv fn popularities(names: Option<view content.script.key_names.KeyNames>, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let text = field.key.c_str()
+    let names_country: Option<bool> = if std.bytes.starts_with(text, b"var:") || content.script.native.fold_word(text) is "root" | "prev" | "this" | "from" {
+        .Some(true)
+    } else if text.len() != 3 {
+        .Some(false)
+    } else if names is .Some(names) {
+        .Some(names.countries.contains(text.to_vec()) || names.aliases.contains(content.parser.lower(text)))
+    } else {
+        .None
+    }
+    if names_country == .Some(true) { return .One }
+    let ideology: Option<bool> = .Some(false)
+    let why = "no recorded country or alias roster for scoped fallback"
+    if field.keyword() is .Some(keyword) {
+        if names is .Some(names) {
+            match try names.counts.is_ideology(keyword) {
+                .Ok(said) => { ideology = .Some(said) }
+                .Err(refused) => {
+                    ideology = .None
+                    why = refused.why
+                }
+            }
+        } else {
+            ideology = .None
+            why = "the enclosing reader supplied no recorded ideology roster"
+        }
+    }
+    if ideology == .Some(true) { return .One }
+    if ideology == .Some(false) && names_country == .Some(false) { return .Skip }
+    if !field.skips_block() { return .One }
+    .Unsettled("set_popularities key ${content.script.native.lossy(field.key.text)}: $why")
+}

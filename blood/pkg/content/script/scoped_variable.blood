@@ -1,11 +1,12 @@
+/// The name of a variable with everything it may carry: `var:GER.steel^2?0`, `global.count`, `constant:a.b`.
 namespace content.script.scoped_variable
 
 @derive(Eq)
 pub enum Constant {
     Value(i64)
+    /// There is no such number, and why.
     Unset(str)
 }
-
 @derive(Eq, Default)
 pub struct ScopedVariable {
     pub parsed: bool
@@ -32,19 +33,182 @@ pub struct ScopedVariable {
     pub index: Option<Box<ScopedVariable>>
     pub invalid_syntax: bool
 }
-
 @derive(Copy, Eq)
-pub enum EventTargetKind {
-    Global
-    Scoped
+pub enum EventTargetKind { Global, Scoped }
+@derive(Copy, Eq)
+pub enum Link { From, Root, Prev, This }
+
+pub fn ScopedVariable.literal(value: i64) -> ScopedVariable { ScopedVariable { parsed: true, literal: .Some(value), ..ScopedVariable.default() } }
+
+priv const VARIABLE: str = "var:"
+/// Deeper names are none.
+priv const MAX_NESTING: u64 = 64
+
+/// Reads the name. The questions are whether a tag is a country's and what a constant holds.
+pub fn parse(text: str, is_country: (str) -> bool, constant: ([str]) -> Constant) -> Option<ScopedVariable> { nested(text, is_country, constant, 0) }
+
+/// The text behind a word that it begins with.
+priv fn behind(text: str, word: str) -> Option<str> { if text.starts_with(word) { .Some("${text[word.len()..]}") } else { .None } }
+
+priv fn nested(text: str, is_country: (str) -> bool, constant: ([str]) -> Constant, depth: u64) -> Option<ScopedVariable> {
+    if depth > MAX_NESTING { return .None }
+    let out: ScopedVariable = .default()
+    if text.is_empty() { return .Some(out) }
+    out.parsed = true
+    let rest = text.clone()
+    if behind(text, VARIABLE) is .Some(name) {
+        rest = name
+    } else if behind(text, "temp_var:") is .Some(name) {
+        out.temp = true
+        rest = name
+    } else if behind(text, "token:") is .Some(name) {
+        out.token = .Some(name)
+        return .Some(out)
+    } else if behind(text, "mtth:") is .Some(name) {
+        out.mtth = .Some(name)
+        return .Some(out)
+    } else if behind(text, "mio:") is .Some(name) {
+        out.mio = .Some(name)
+        return .Some(out)
+    } else if behind(text, "sp:") is .Some(name) {
+        out.special_project = .Some(name)
+        return .Some(out)
+    } else if behind(text, "constant:") is .Some(name) {
+        match constant(name.split(".")) {
+            .Value(value) => { out.literal = .Some(value) }
+            .Unset(why) => { out.unset = .Some(why) }
+        }
+        return .Some(out)
+    }
+    if is_number_text(rest) {
+        out.literal = .Some(content.parser.parse_fixed5_string(rest))
+        return .Some(out)
+    }
+    if content.script.scopes.find_byte(rest, '?') is .Some(at) && at > 0 {
+        let .Some(inner) = nested("${rest[at + 1..]}", is_country, constant, depth + 1) else { return .None }
+        out.default = .Some(Box.new(inner))
+        rest = "${rest[..at]}"
+    }
+    if content.script.scopes.find_byte(rest, '^') is .Some(at) && at > 0 {
+        let .Some(inner) = nested(content.parser.fold_token("${rest[at + 1..]}"), is_country, constant, depth + 1) else { return .None }
+        out.index = .Some(Box.new(inner))
+        rest = "${rest[..at]}"
+    }
+    if content.script.scopes.find_byte(rest, '@') is .Some(at) {
+        let target = target_text(content.parser.fold_token("${rest[at + 1..]}"), is_country)
+        let .Some(inner) = nested(target, is_country, constant, depth + 1) else { return .None }
+        out.target = .Some(Box.new(inner))
+        rest = "${rest[..at]}"
+    }
+    if content.script.scopes.find_byte(rest, ':') is .Some(at) {
+        let prefix = content.parser.fold_token("${rest[..at]}")
+        match prefix {
+            "event_target" => { out.event_target = .Some(.Scoped) }
+            "global_event_target" => { out.event_target = .Some(.Global) }
+            _ => {
+                let .Some(inner) = nested(prefix, is_country, constant, depth + 1) else { return .None }
+                out.prefix = .Some(Box.new(inner))
+            }
+        }
+        rest = "${rest[at + 1..]}"
+    }
+    out.read_parts(rest, is_country)
+    .Some(out)
 }
 
-@derive(Copy, Eq)
-pub enum Link {
-    From
-    Root
-    Prev
-    This
+priv fn is_number_text(text: [u8]) -> bool {
+    for byte in text { if !(byte >= '0' && byte <= '9' || byte is '-' | '+' | '.') { return false } }
+    true
 }
 
-pub fn ScopedVariable.literal(value: i64) -> ScopedVariable { sys.missing() }
+/// What stands behind an `@`: a scope gives its number, a word its token.
+priv fn target_text(target: str, is_country: (str) -> bool) -> str {
+    if is_signed_integer(target) { return if content.parser.decimal_i32(target) > 0 { "$target.id" } else { target.clone() } }
+    if is_scope_word(target) { return "$target.id" }
+    if target.starts_with(VARIABLE) || target.starts_with("token:") { return target.clone() }
+    if target.contains(":") { return "$target.id" }
+    if content.script.scopes.find_byte(target, '.') is .Some(at) { return if is_scope_word("${target[at + 1..]}") { target.clone() } else { "$target.id" } }
+    if target.len() == 3 && is_country(std.text.ascii_upper_str(target)) { return "$target.id" }
+    "token:$target"
+}
+priv fn is_signed_integer(text: [u8]) -> bool {
+    for at in 0..text.len() { if !(text[at] >= '0' && text[at] <= '9' || at == 0 && text[at] is '+' | '-') { return false } }
+    true
+}
+priv fn is_scope_word(text: str) -> bool { text is "id" | "this" | "from" | "root" | "prev" }
+
+priv fn ScopedVariable.read_parts(mut out: ScopedVariable, text: str, is_country: (str) -> bool) {
+    let parts = text.split(".")
+    let count = parts.len()
+    if count == 1 {
+        let part = parts[0]
+        if content.parser.same_word(part, "random") {
+            out.random = true
+            return
+        }
+        if content.parser.same_word(part, "ai_random") {
+            out.ai_random = true
+            return
+        }
+        if content.parser.same_word(part, "num") {
+            out.num = true
+            return
+        }
+        if part.len() == 3 {
+            let tag = std.text.ascii_upper_str(part)
+            if is_country(tag) {
+                out.country = .Some(tag)
+                return
+            }
+        }
+    } else if count == 2 {
+        let first = parts[0]
+        let tag = std.text.ascii_upper_str(first)
+        let matched = true
+        if is_country(tag) {
+            out.country = .Some(tag)
+        } else if is_signed_integer(first) {
+            out.state = .Some(content.parser.decimal_i32(first))
+        } else if content.parser.same_word(first, "global") {
+            out.global = true
+        } else {
+            matched = false
+        }
+        if matched {
+            if parts[1] != "id" { out.name = content.parser.lower(parts[1]) }
+            return
+        }
+    }
+    let named = false
+    for at in 0..count {
+        let part = parts[at]
+        if link_of(part) is .Some(link) {
+            out.chain.push(link)
+            continue
+        }
+        if count >= 2 && at == count - 2 && !named {
+            if count != 2 { out.invalid_syntax = true }
+            out.event_target_name = .Some(cut(text, part.len()))
+            if out.event_target is .None { out.event_target = .Some(.Scoped) }
+            named = true
+        } else if at == count - 1 {
+            if out.event_target is .None || named {
+                out.name = content.parser.lower(part)
+            } else {
+                out.event_target_name = .Some(cut(text, part.len()))
+                named = true
+            }
+        }
+    }
+}
+priv fn link_of(part: str) -> Option<Link> {
+    match content.parser.fold_token(part) {
+        "from" => .Some(.From)
+        "root" => .Some(.Root)
+        "prev" => .Some(.Prev)
+        "this" | "id" => .Some(.This)
+        _ => .None
+    }
+}
+/// The game takes as many bytes as the part has from the start of the whole text.
+priv fn cut(text: str, length: u64) -> str { if length <= text.len() && text.is_char_boundary(length) { "${text[..length]}" } else { text.clone() } }

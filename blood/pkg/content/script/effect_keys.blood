@@ -1,17 +1,130 @@
+/// How the effects of the game are read.
 namespace content.script.effect_keys
 
+/// The readers of values and of keys that the game gives most effects.
+pub const READ_SCRIPT: u64 = 0x140587F40
+pub const READ_EFFECT: u64 = 0x140588290
+pub const READ_VALUE: u64 = 0x141436660
+priv const LOCALIZATION_KEYS: u64 = 0x142426550
+
+/// Whether the number is that of `else` or `else_if`.
+pub fn is_conditional_marker(words: content.script.Vocabulary, token: u32) -> bool { words.is_fixed(token, .ElseEffect) || words.is_fixed(token, .ElseIfEffect) }
+/// The number whose class reads the effect: `else` and `else_if` are read as `if`.
+pub fn class_token(words: content.script.Vocabulary, token: u32) -> u32 fails { content.Refused } { if is_conditional_marker(words, token) { words.fixed(.ConditionalEffect)? } else { token } }
+
+/// The number of the effect, if it is one.
+pub fn registered(words: content.script.Vocabulary, keyword: [u8]) -> Option<u32> fails { content.Refused } { words.effect(keyword)? }
+
 @derive(Eq)
-pub struct NativeClass {
-    pub name: str
-    pub vtable: u64
+pub struct NativeClass { pub name: str, pub vtable: u64 }
+/// The game's class of the effect.
+pub fn native_class(words: content.script.Vocabulary, keyword: [u8]) -> Option<NativeClass> fails { content.Refused } {
+    let token: u32 = 0
+    if content.parser.same_word(keyword, "else") || content.parser.same_word(keyword, "else_if") {
+        token = words.fixed(.ConditionalEffect)?
+    } else {
+        let .Some(own) = words.effect(keyword)? else { return .None }
+        token = own
+    }
+    if words.effect_identity(token)? is .Some(identity) { .Some(NativeClass { name: identity.0.clone(), vtable: identity.1 }) } else { .None }
 }
 
-pub fn registered(keyword: [u8]) -> Option<u32> fails { content.Refused } { sys.missing() }
-pub fn native_class(keyword: [u8]) -> Option<NativeClass> fails { content.Refused } { sys.missing() }
-pub fn read_body(bytes: [u8], names: content.script.key_names.KeyNames) -> Vec<content.parser.Item> fails { content.Refused } { sys.missing() }
-pub fn adds_child(item: content.parser.Item, names: content.script.key_names.KeyNames) -> bool fails { content.Refused } { sys.missing() }
-pub fn description_fields(item: content.parser.Item) -> Vec<content.parser.Item> fails { content.Refused } { sys.missing() }
-pub fn random_list_members(item: content.parser.Item) -> Vec<content.parser.Item> fails { content.Refused } { sys.missing() }
-pub fn random_member_fields(item: content.parser.Item) -> Vec<content.parser.Item> { sys.missing() }
-pub fn bound_localization_shape(field: content.script.native.Field) -> content.script.native.Shape<()> { sys.missing() }
-pub fn shape(names: Option<content.script.key_names.KeyNames>, field: content.script.native.Field) -> content.script.native.Shape<()> { sys.missing() }
+/// The effects of a block that the text is, which must be readable to its end and without a slip.
+pub fn read_body(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) -> Vec<content.parser.Item> fails { content.Refused } {
+    let read = content.script.native.read<()>(words, bytes, .KeepMark, .Persistent(()), .Some(names), { _, field => shape(words, .Some(names), field) })
+    if read.unsettled is .Some(cause) { fail content.Refused { why: cause.text() } }
+    if read.misreads.len() > 0 {
+        let lines: Vec<str> = []
+        for misread in read.misreads { lines.push(misread.text()) }
+        fail content.Refused { why: std.text.join(lines, "; ") }
+    }
+    read.items
+}
+
+/// Whether the game adds an effect for the item to the block it stands in.
+pub fn adds_child(words: content.script.Vocabulary, item: content.parser.Item, names: content.script.key_names.KeyNames) -> bool fails { content.Refused } {
+    if item.keyword() is .Some(keyword) {
+        if content.parser.same_word(keyword, "else") || content.parser.same_word(keyword, "else_if") { return false }
+        if words.effect(keyword)? is .Some(_) { return true }
+    }
+    let key: Vec<u8> = if item.key is .Some(key) { content.parser.c_string(key).to_vec() } else { [] }
+    if item.value.items() is .Some(_) {
+        match names.step(key, item.key_quoted) {
+            .Scope(_) => return true
+            .NotScope => ()
+            .Unknown(why) => fail content.Refused { why }
+        }
+    }
+    names.scripted_effects.contains(content.parser.lower(key))
+}
+
+/// The fields of an effect that are effects themselves.
+pub fn description_fields(words: content.script.Vocabulary, item: content.parser.Item) -> Vec<content.parser.Item> fails { content.Refused } {
+    let items: Vec<content.parser.Item> = if item.value.items() is .Some(items) { items.to_vec() } else { [] }
+    let found: Option<u32> = if item.keyword_is("else") {
+        .Some(words.fixed(.ElseEffect)?)
+    } else if item.keyword_is("else_if") {
+        .Some(words.fixed(.ElseIfEffect)?)
+    } else if item.keyword() is .Some(keyword) {
+        words.effect(keyword)?
+    } else {
+        .None
+    }
+    let .Some(token) = found else { return items }
+    let class_token = class_token(words, token)?
+    let .Some(readers) = words.effect_class(class_token)? else { fail content.Refused { why: "effect token $class_token has no class reader in the recorded effect registry" } }
+    let (value, key) = readers
+    if value == READ_SCRIPT && key == READ_EFFECT { return items }
+    if value == READ_SCRIPT || value == content.script.effect_keys.key_readers.STRATEGIC_LOCATION_VALUE { return content.script.effect_keys.key_readers.description_fields(words, token, items)? }
+    if value == READ_VALUE || items.is_empty() { return [] }
+    content.script.effect_keys.value_readers.description_fields(words, value, key, token, item)?
+}
+/// The members of a `random_list`.
+pub fn random_list_members(words: content.script.Vocabulary, item: content.parser.Item) -> Vec<content.parser.Item> fails { content.Refused } {
+    let found: Option<u32> = if item.keyword() is .Some(keyword) { words.effect(keyword)? } else { .None }
+    let .Some(token) = found else { fail content.Refused { why: "random-list own-key projection needs a registered class" } }
+    let items: Vec<content.parser.Item> = if item.value.items() is .Some(items) { items.to_vec() } else { [] }
+    content.script.effect_keys.key_readers.random_list_members(words, token, items)?
+}
+/// The effects in one member of a `random_list`.
+pub fn random_member_fields(item: content.parser.Item) -> Vec<content.parser.Item> { if item.value.items() is .Some(items) { content.script.effect_keys.key_readers.random_member_fields(items) } else { [] } }
+
+pub fn bound_localization_shape<S>(field: content.script.native.Field) -> content.script.native.Shape<S> { if field.opens() { .EffectValueKeys(LOCALIZATION_KEYS) } else { .One } }
+
+priv fn class_shape(words: content.script.Vocabulary, readers: (u64, u64), field: content.script.native.Field) -> content.script.native.Shape<()> {
+    let (value, key) = readers
+    if content.script.effect_keys.key_readers.value_shape(words, value, field) is .Some(token) { return token.shape() }
+    if value == READ_SCRIPT { return content.script.effect_keys.key_readers.shape(words, key, field) }
+    if value == READ_VALUE { return .One }
+    if move content.script.effect_keys.value_readers.shape(words, value, key, field) is .Some(shape) { return shape }
+    .Reported { kind: .Unsupported, report: "Deferred effect `${content.script.native.lossy(field.keyword() ?? [])}`: its value reader is unsupported; by-key reading retained", read: .ByKey }
+}
+
+/// How a field is read where effects stand.
+pub fn shape(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, field: content.script.native.Field) -> content.script.native.Shape<()> {
+    match try shaped(words, names, field) {
+        .Ok(shape) => shape
+        .Err(refused) => .Reported { kind: .Refused, report: "an effect is read without its effect readers, so what it does is not known: ${refused.why}", read: content.script.native.untraced_plain(field) }
+    }
+}
+/// As `shape`, for a caller that says itself what it makes of missing tables.
+pub fn shaped(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, field: content.script.native.Field) -> content.script.native.Shape<()> fails { content.Refused } {
+    if field.keyword_bytes() is .Some(keyword) {
+        if content.parser.same_word(keyword, "else") || content.parser.same_word(keyword, "else_if") {
+            let token = words.fixed(.ConditionalEffect) catch { content.Refused { why } => return .Unsettled(why) }
+            let .Some(readers) = words.effect_class(token)? else { return .Unsettled("the conditional effect $token has no class reader in the recorded effect registry") }
+            return class_shape(words, readers, field)
+        }
+        if words.effect(keyword)? is .Some(token) && words.effect_class(token)? is .Some(readers) { return class_shape(words, readers, field) }
+    }
+    let .Some(names) = names else { return .Unsettled("Effect parsing has no content names for its scope and scripted-effect lookups") }
+    let key = field.key.c_str()
+    if field.opens() {
+        match names.step(key, field.key.kind == .Quoted) {
+            .Scope(_) => return .Effect
+            .NotScope => ()
+            .Unknown(why) => return .Unsettled(why)
+        }
+    }
+    if names.scripted_effects.contains(content.parser.lower(key)) { .One } else { .Skip }
+}

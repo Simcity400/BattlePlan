@@ -1,0 +1,157 @@
+/// The game's reader of written-out sums (`value`, `add`, `if`, ..).
+namespace content.script.native
+
+priv struct Sum { failed: bool, operands: u64 }
+priv const MOST_OPERANDS: u64 = 127
+
+/// A token as the reader of sums stores it: braces and operators have no text there unless a field's reader saw them.
+priv fn sum_text(token: Token, shown: bool) -> Vec<u8> { if !shown && token.kind is .Equals | .Less | .Greater | .Open | .Close { [] } else { token.text.clone() } }
+
+priv fn Reader.math_expression(mut reader: Reader) -> content.parser.Value {
+    let sum = Sum { failed: false, operands: 0 }
+    reader.math_operand(mut sum)
+}
+
+priv fn Reader.math_operand(mut reader: Reader, mut sum: Sum) -> content.parser.Value {
+    if reader.value.kind != .Open {
+        if sum.operands >= MOST_OPERANDS { reader.math_error(mut sum, "math operand index exceeds 126") } else { sum.operands += 1 }
+        return .Scalar(sum_text(reader.value, reader.value_shown))
+    }
+    let first = reader.math_key()
+    if reader.is_unsettled() { return .Block([]) }
+    if first.keyword_is("value") {
+        first.value = reader.math_operand(mut sum)
+    } else {
+        reader.math_error(mut sum, "math expression must start with value")
+        reader.skip_current_block()
+    }
+    let items: Vec<content.parser.Item> = [first]
+    reader.math_tail(mut sum, mut items)
+    .Block(items)
+}
+
+priv fn Reader.math_key(mut reader: Reader) -> content.parser.Item {
+    let slots = reader.key_operator_value()
+    if reader.is_unsettled() { return unnamed(.Scalar([]), .End) }
+    if slots == .NoOperator {
+        let line = reader.key.line
+        let what = "math key ${reader.key.shown()} has no operator, so its reader takes the previous value ${reader.value.shown()}"
+        reader.misread(line, what)
+    }
+    content.parser.Item {
+        key: .Some(sum_text(reader.key, reader.key_shown))
+        key_quoted: reader.key.kind == .Quoted
+        operator: reader.operator
+        value: .Scalar(sum_text(reader.value, reader.value_shown))
+        kind: reader.value.kind
+    }
+}
+
+priv fn Reader.math_error(mut reader: Reader, mut sum: Sum, why: str) {
+    sum.failed = true
+    let line = reader.key.line
+    reader.misread(line, why.clone())
+    reader.skip_reported()
+}
+
+priv fn Reader.math_tail(mut reader: Reader, mut sum: Sum, mut items: Vec<content.parser.Item>) {
+    while !reader.is_unsettled() {
+        if reader.at_loop_end() { break }
+        if sum.failed {
+            reader.skip_block()
+            break
+        }
+        let item = reader.math_key()
+        if reader.is_unsettled() { break }
+        let word = if item.keyword() is .Some(key) { fold_word(key) } else { "" }
+        match word {
+            "add" | "subtract" | "multiply" | "divide" | "min" | "max" | "greater_than" | "less_than" | "greater_than_or_equals" | "less_than_or_equals" | "equals" | "not_equals" | "xor" | "pow" | "root" | "mod" | "log" | "atan2" | "and" | "or" => { item.value = reader.math_operand(mut sum) }
+            "not" | "round" | "sin" | "cos" | "tan" | "atan" => { if reader.value.c_str() != b"yes" { reader.math_error(mut sum, "math unary operator requires true") } }
+            "clamp" => { item.value = reader.math_arguments(mut sum, "min", "max") }
+            "lerp" => { item.value = reader.math_arguments(mut sum, "to", "alpha") }
+            "if" => {
+                item.value = reader.math_branch(mut sum)
+                items.push(item)
+                if !reader.math_else(mut sum, mut items) { break }
+                continue
+            }
+            "every_collection" => {
+                let name = reader.math_key()
+                if reader.is_unsettled() { break }
+                let body: Vec<content.parser.Item> = []
+                if !name.keyword_is("named_collection") {
+                    reader.math_error(mut sum, "math collection must start with named_collection")
+                    reader.skip_current_block()
+                } else if sum.operands >= MOST_OPERANDS {
+                    reader.math_error(mut sum, "math operand index exceeds 126")
+                } else {
+                    sum.operands += 1
+                    name.value = .Scalar(sum_text(reader.value, reader.value_shown))
+                    body.push(name)
+                    reader.math_tail(mut sum, mut body)
+                }
+                item.value = .Block(body)
+            }
+            _ => {
+                reader.math_error(mut sum, "invalid math operator")
+                reader.skip_current_block()
+            }
+        }
+        items.push(item)
+    }
+}
+
+/// The `else_if` and `else` behind an `if`. False when the reading stopped in one of their keys.
+priv fn Reader.math_else(mut reader: Reader, mut sum: Sum, mut items: Vec<content.parser.Item>) -> bool {
+    while reader.peek_is_keyword("else_if") && !reader.is_unsettled() {
+        let branch = reader.math_key()
+        if reader.is_unsettled() { return true }
+        branch.value = reader.math_branch(mut sum)
+        items.push(branch)
+    }
+    if !reader.is_unsettled() && reader.peek_is_keyword("else") {
+        let branch = reader.math_key()
+        if reader.is_unsettled() { return false }
+        let body: Vec<content.parser.Item> = []
+        reader.math_tail(mut sum, mut body)
+        branch.value = .Block(body)
+        items.push(branch)
+    }
+    true
+}
+
+priv fn Reader.math_branch(mut reader: Reader, mut sum: Sum) -> content.parser.Value {
+    let limit = reader.math_key()
+    if reader.is_unsettled() { return .Block([]) }
+    let items: Vec<content.parser.Item> = []
+    if limit.keyword_is("limit") {
+        limit.value = reader.math_operand(mut sum)
+        items.push(limit)
+        reader.math_tail(mut sum, mut items)
+    } else {
+        reader.math_error(mut sum, "math if/else_if must start with limit")
+        reader.skip_current_block()
+        items.push(limit)
+    }
+    .Block(items)
+}
+
+priv fn Reader.math_arguments(mut reader: Reader, mut sum: Sum, first: str, second: str) -> content.parser.Value {
+    let items: Vec<content.parser.Item> = []
+    for at in 0..2 {
+        let item = reader.math_key()
+        if reader.is_unsettled() { return .Block(items) }
+        if !item.keyword_is(if at == 0 { first } else { second }) {
+            reader.math_error(mut sum, "unexpected math argument")
+            reader.skip_block()
+            items.push(item)
+            return .Block(items)
+        }
+        item.value = reader.math_operand(mut sum)
+        items.push(item)
+        if reader.is_unsettled() { return .Block(items) }
+    }
+    let _ = reader.advance()
+    reader.settle_current()
+    .Block(items)
+}

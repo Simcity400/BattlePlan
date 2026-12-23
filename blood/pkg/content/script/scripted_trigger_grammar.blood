@@ -1,23 +1,96 @@
+/// Triggers that the content writes itself, by name.
 namespace content.script.scripted_trigger_grammar
 
 @derive(Eq)
 pub struct Template {
+    /// As it is written.
     pub name: Vec<u8>
+    /// The conditions, or why they are not known.
     pub body: Result<Vec<content.parser.Item>, str>
 }
-
 @derive(Eq, Default)
 pub struct ScriptedTriggers {
+    /// By the name in small letters.
     pub templates: std.BTreeMap<Vec<u8>, Template>
     pub logged: Vec<str>
 }
 
-@derive(Eq)
-pub enum Lookup {
-    Template(Template)
-    Missing
+pub fn ScriptedTriggers.lookup(triggers: ScriptedTriggers, text: [u8]) -> Option<view Template> from { triggers } { triggers.templates.get_view(content.parser.lower(content.parser.c_string(text))) }
+
+pub fn parse_names(words: content.script.Vocabulary, bytes: [u8]) -> content.script.native.Read { content.script.native.read<()>(words, bytes, .KeepMark, .File(()), .None, { _, _ => .SkipIfOpen }) }
+
+/// Registers the names of a file. The first file that has a name gives it its spelling.
+pub fn ScriptedTriggers.apply_names(mut triggers: ScriptedTriggers, path: str, read: content.script.native.Read) {
+    triggers.note(path, read)
+    for item in read.items {
+        let name: Vec<u8> = if item.key is .Some(key) { content.parser.c_string(key).to_vec() } else { [] }
+        let folded = content.parser.lower(name)
+        if !triggers.templates.contains(folded) { triggers.templates.insert(folded, Template { name, body: .Ok([]) }) }
+    }
+}
+pub fn ScriptedTriggers.read_names(mut triggers: ScriptedTriggers, words: content.script.Vocabulary, bytes: [u8], path: str) { triggers.apply_names(path, parse_names(words, bytes)) }
+
+/// Reads the bodies of the names that are known. Without names of the content it also says whether they were missed.
+pub fn parse_bodies(words: content.script.Vocabulary, bytes: [u8], names: Option<view content.script.key_names.KeyNames>, is_known: (Vec<u8>) -> bool) -> (content.script.native.Read, bool) {
+    let shaper = content.script.trigger_grammar.Shaper.new(words, names)
+    let needs_names = false
+    let read = content.script.native.read<content.script.trigger_grammar.Node>(words, bytes, .KeepMark, .File(.Top), names, { node, field =>
+        if node == .Top {
+            if is_known(content.parser.lower(field.key.c_str())) { .Body(content.script.trigger_grammar.Node.Trigger) } else { .One }
+        } else {
+            if names is .None && !needs_names && shaper.needs_names(node, field) { needs_names = true }
+            shaper.shape(node, field)
+        }
+    })
+    (read, needs_names)
 }
 
-pub fn ScriptedTriggers.lookup(scripted_triggers: ScriptedTriggers, text: [u8]) -> Lookup { sys.missing() }
-pub fn ScriptedTriggers.read_names(mut scripted_triggers: ScriptedTriggers, bytes: [u8], path: str) { sys.missing() }
-pub fn ScriptedTriggers.parse(files: [(str, Vec<u8>)], names: content.script.key_names.KeyNames) -> ScriptedTriggers { sys.missing() }
+pub fn ScriptedTriggers.apply_bodies(mut triggers: ScriptedTriggers, path: str, move read: content.script.native.Read, tooltip_bindings: bool) {
+    triggers.note(path, read)
+    let content.script.native.Read { items, unsettled, .. } = move read
+    for item in move items {
+        let content.parser.Item { key, value, .. } = move item
+        let written: Vec<u8> = key ?? []
+        let name = content.script.native.lossy(content.parser.c_string(written))
+        let folded = content.parser.lower(content.parser.c_string(written))
+        if !triggers.templates.contains(folded) {
+            triggers.logged.push("$path: scripted trigger $name: the body pass logs a mismatch for a key the name pass did not register")
+            continue
+        }
+        let body: Vec<content.parser.Item> = []
+        match move value {
+            .Block(children) => {
+                body = children
+                content.script.trigger_grammar.normalise_trigger_body("$path: scripted trigger $name", mut body, mut triggers.logged, tooltip_bindings)
+            }
+            .Scalar(text) => triggers.logged.push("$path: scripted trigger $name = ${content.script.native.lossy(text)} is not a block: the trigger-body reader logs an error and the template holds no condition")
+            .Tagged { .. } => ()
+        }
+        if triggers.templates.remove(folded) is .Some(template) { triggers.templates.insert(folded, Template { name: template.name.clone(), body: .Ok(body) }) }
+    }
+    if unsettled is .Some(cause) {
+        let reason = "the scripted-trigger body pass over $path cannot be followed from ${cause.text()}"
+        let lost: std.BTreeMap<Vec<u8>, Template> = std.BTreeMap.new()
+        triggers.templates.for_each { folded, template => lost.insert(folded.clone(), Template { name: template.name.clone(), body: .Err(reason.clone()) }) }
+        triggers.templates = lost
+        triggers.logged.push(reason)
+    }
+}
+pub fn ScriptedTriggers.read_bodies(mut triggers: ScriptedTriggers, words: content.script.Vocabulary, bytes: [u8], path: str, names: content.script.key_names.KeyNames, tooltip_bindings: bool) {
+    let (read, _) = parse_bodies(words, bytes, .Some(names), { name => triggers.templates.contains(name) })
+    triggers.apply_bodies(path, read, tooltip_bindings)
+}
+
+priv fn ScriptedTriggers.note(mut triggers: ScriptedTriggers, path: str, read: content.script.native.Read) {
+    for misread in read.misreads { triggers.logged.push("$path ${misread.text()}; read as the game reads it") }
+}
+
+pub fn parse(words: content.script.Vocabulary, files: [(str, Vec<u8>)], names: content.script.key_names.KeyNames) -> ScriptedTriggers {
+    let triggers: ScriptedTriggers = .default()
+    for file in files { triggers.read_names(words, file.1, file.0) }
+    let known: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    triggers.templates.for_each { folded, _ => let _ = known.insert(folded.clone()) }
+    let names = content.script.key_names.KeyNames { scripted: known, ..names.clone() }
+    for file in files { triggers.read_bodies(words, file.1, file.0, names, false) }
+    triggers
+}

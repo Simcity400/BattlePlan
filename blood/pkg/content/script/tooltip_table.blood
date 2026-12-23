@@ -1,0 +1,141 @@
+/// The game's own table of the tooltips of a modifier list. It shows them in the order in which they lie in it.
+namespace content.script.modifiers
+
+@derive(Eq, Default)
+priv struct Slot { hash: u32, distance: u8, key: str }
+
+/// The share of the slots that may be taken.
+priv const LOAD: f32 = 0.9f32
+priv const LAST: u8 = 0xff
+
+@derive(Eq)
+pub struct TooltipTable {
+    priv slots: Vec<Slot>
+    priv count: i32
+    priv mask: u32
+    priv overflow: u8
+    /// The table has no slots of its own yet.
+    priv shared: bool
+}
+impl std.Default for TooltipTable { fn default() -> TooltipTable { TooltipTable.new() } }
+priv fn free_slot() -> Slot { Slot { hash: 0, distance: 0, key: "" } }
+priv fn last_slot() -> Slot { Slot { hash: 0, distance: LAST, key: "" } }
+pub fn TooltipTable.new() -> TooltipTable { TooltipTable { slots: [free_slot(), last_slot()], count: 0, mask: 0, overflow: 0, shared: true } }
+
+priv fn TooltipTable.end(table: TooltipTable) -> u64 { table.mask.to_u64() + table.overflow.to_u64() + 1 }
+pub fn TooltipTable.keys(table: TooltipTable) -> Vec<str> {
+    let keys: Vec<str> = []
+    for slot in table.slots[..table.end()] { if slot.distance != 0 { keys.push(slot.key.clone()) } }
+    keys
+}
+pub fn TooltipTable.is_empty(table: TooltipTable) -> bool { table.count == 0 }
+
+/// The table as the game copies it: with a size of its own, so perhaps in another order.
+pub fn TooltipTable.copied(table: TooltipTable) -> TooltipTable {
+    let copy = TooltipTable.new()
+    if table.count == 0 { return copy }
+    let share = 1.0f32 / LOAD
+    let factor: f32 = if share > 1.9f32 { share } else { 1.9f32 }
+    copy.rehash(power_for((factor * table.count.to_f32() + 1.0f32).to_i32()))
+    for at in 0..table.end() { if table.slots[at].distance != 0 { copy.insert_hashed(table.slots[at].hash, table.slots[at].key.clone()) } }
+    copy
+}
+/// The least power of two that is not below the number.
+priv fn power_for(size: i32) -> u32 {
+    let power: u32 = 0
+    while power < 31 && (1i64 << power.to_i64()) < size.to_i64() { power += 1 }
+    power
+}
+
+priv fn TooltipTable.insert(mut table: TooltipTable, move key: str) { table.insert_hashed(content.parser.variable_hash(key), key) }
+
+priv fn TooltipTable.insert_hashed(mut table: TooltipTable, first_hash: u32, move first_key: str) {
+    let hash = first_hash
+    let key = first_key
+    while true {
+        let position = (table.mask & hash).to_u64()
+        let distance: u8 = 1
+        if table.slots[position].distance != 0 {
+            while true {
+                if table.slots[position].key == key { return }
+                position += 1
+                distance = distance.wrapping_add(1)
+                if distance > table.slots[position].distance { break }
+            }
+        }
+        let loaded = (table.count + 1).to_f32() / table.mask.to_i32().to_f32()
+        if table.overflow < distance || LOAD <= loaded && loaded != LOAD {
+            table.grow()
+            continue
+        }
+        if table.slots[position].distance == 0 {
+            table.slots[position] = Slot { hash, distance, key }
+            table.count += 1
+            return
+        }
+        let carried = std.mem.replace(mut table.slots[position], Slot { hash, distance, key })
+        carried.distance = carried.distance.wrapping_add(1)
+        if table.carry(position, mut carried) { return }
+        std.mem.swap(mut carried, mut table.slots[position])
+        table.grow()
+        hash = carried.hash
+        key = carried.key.clone()
+    }
+}
+/// Moves on what stood at `from` until everything has a place. False: there is none for `carried`.
+priv fn TooltipTable.carry(mut table: TooltipTable, from: u64, mut carried: Slot) -> bool {
+    let at = from
+    while true {
+        while true {
+            let next = at + 1
+            if table.slots[next].distance == 0 {
+                table.slots[next] = carried.clone()
+                table.count += 1
+                return true
+            }
+            if carried.distance <= table.slots[next].distance { break }
+            std.mem.swap(mut carried, mut table.slots[next])
+            carried.distance = carried.distance.wrapping_add(1)
+            at = next
+        }
+        carried.distance = carried.distance.wrapping_add(1)
+        at += 1
+        if carried.distance > table.overflow { return false }
+    }
+    false
+}
+
+priv fn TooltipTable.grow(mut table: TooltipTable) {
+    let power: u32 = if table.mask is 0 | 1 | 3 { 3 } else { trailing_zeros(table.mask + 1) + 1 }
+    table.rehash(power)
+}
+priv fn trailing_zeros(value: u32) -> u32 {
+    let count: u32 = 0
+    while count < 32 && ((value >> count) & 1) == 0 { count += 1 }
+    count
+}
+
+priv fn TooltipTable.rehash(mut table: TooltipTable, power: u32) {
+    if power < 1 || power > 30 { return }
+    let buckets = 1u64 << power.to_u64()
+    let overflow = power.to_u8() + 2
+    let slots: Vec<Slot> = []
+    for _ in 0..buckets + overflow.to_u64() { slots.push(free_slot()) }
+    slots.push(last_slot())
+    let old = std.mem.replace(mut table.slots, slots)
+    let shared = table.shared
+    let remaining = table.count
+    table.shared = false
+    table.count = 0
+    table.mask = (buckets - 1).to_u32()
+    table.overflow = overflow
+    if shared { return }
+    for slot in move old {
+        if remaining <= 0 { break }
+        if slot.distance != 0 {
+            let Slot { hash, key, .. } = move slot
+            table.insert_hashed(hash, key)
+            remaining -= 1
+        }
+    }
+}

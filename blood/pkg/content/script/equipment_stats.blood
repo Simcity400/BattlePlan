@@ -1,20 +1,55 @@
+/// The game's kinds of equipment and its stats, by name and by number.
 namespace content.script.equipment_stats
 
 @derive(Eq)
 pub enum Unnamed {
     Withheld(str)
+    /// The bits of a mask that no category has.
     Bits(u64)
 }
-
 pub const RELIABILITY_STAT: u64 = 65
-
+priv const RELIABILITY_FACTOR_STAT: u64 = 66
 pub const CARRIER_SIZE_STAT: u64 = 72
-
 pub const BUILD_COST_IC_STAT: u64 = 77
+/// Stats that reliability never scales.
+pub const FORBIDDEN_RELIABILITY_SCALED_STATS: [u64; 4] = [RELIABILITY_STAT, RELIABILITY_FACTOR_STAT, BUILD_COST_IC_STAT, CARRIER_SIZE_STAT]
 
-pub fn category_mask(name: [u8]) -> Option<u64> fails { content.Refused } { sys.missing() }
-pub fn category_names(mask: u64) -> Vec<str> fails { Unnamed } { sys.missing() }
-pub fn stat_metadata() -> Vec<(str, str, bool)> fails { content.Refused } { sys.missing() }
-pub fn verified() fails { content.Refused } { sys.missing() }
-pub fn stat_index(keyword: [u8]) -> Option<u64> fails { content.Refused } { sys.missing() }
-pub fn unit_bonus_stat_index(keyword: [u8]) -> Option<u64> fails { content.Refused } { sys.missing() }
+pub fn categories(words: content.script.Vocabulary) -> [(str, u64)] from { words } fails { content.Refused } {
+    match words.auxiliaries()?.category_names { .Ok(names) => names, .Err(withheld) => fail content.script.refused(withheld) }
+}
+pub fn category_mask(words: content.script.Vocabulary, name: [u8]) -> Option<u64> fails { content.Refused } {
+    for category in categories(words)? { if content.parser.same_word(category.0, name) { return .Some(category.1) } }
+    .None
+}
+pub fn category_names(words: content.script.Vocabulary, mask: u64) -> Vec<str> fails { Unnamed } {
+    let categories = categories(words) catch { content.Refused { why } => fail Unnamed.Withheld(why) }
+    let unknown = mask
+    let names: Vec<str> = []
+    for category in categories {
+        if category.1 != 0 && mask & category.1 != 0 {
+            names.push(category.0.clone())
+            unknown = unknown & ~category.1
+        }
+    }
+    if unknown != 0 { fail Unnamed.Bits(unknown) }
+    names
+}
+
+/// (name, icon, whether more is better) of every stat.
+pub fn stat_metadata(words: content.script.Vocabulary) -> [(str, str, bool)] from { words } fails { content.Refused } {
+    match words.auxiliaries()?.stat_metadata { .Ok(stats) => stats, .Err(withheld) => fail content.script.refused(withheld) }
+}
+pub fn verified(words: content.script.Vocabulary) fails { content.Refused } {
+    let _ = categories(words)?
+    let _ = stat_metadata(words)?
+}
+/// The number of a stat of equipment, by its name in small letters.
+pub fn stat_index(words: content.script.Vocabulary, keyword: [u8]) -> Option<u64> fails { content.Refused } {
+    if unit_bonus_stat_index(words, keyword)? is .Some(index) && index < game.values.native.STAT_COUNT { .Some(index) } else { .None }
+}
+/// As `stat_index`, with the stats that only units have.
+pub fn unit_bonus_stat_index(words: content.script.Vocabulary, keyword: [u8]) -> Option<u64> fails { content.Refused } {
+    let stats = stat_metadata(words)?
+    for at in 0..stats.len() { if std.bytes.of_str(stats[at].0).view_of() == keyword { return .Some(at) } }
+    .None
+}

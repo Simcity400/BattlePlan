@@ -1,11 +1,35 @@
+/// The keys of a unit's stats.
 namespace content.script.unit_stats
 
-pub enum StatKey {
-    Scalar
-    Transport
-    Adjuster
-    Pool
-    Battalion
-    Unknown
-    Withheld(str)
+pub enum StatKey { Scalar, Transport, Adjuster, Pool, Battalion, Unknown, Withheld(str) }
+
+/// What the key is; it is in small letters, and empty if the game would not look it up.
+pub fn stat_key(words: content.script.Vocabulary, key: [u8], terrains: std.BTreeSet<Vec<u8>>) -> StatKey {
+    if key.len() == 0 { return .Unknown }
+    let word = content.script.native.lossy(key)
+    if word == "transport" { return .Transport }
+    match try content.script.equipment_stats.unit_bonus_stat_index(words, key) {
+        .Ok(stat) => if stat is .Some(_) { return .Scalar }
+        .Err(refused) => return .Withheld(refused.why)
+    }
+    match word {
+        "combat_width" | "sprite" | "priority" | "ai_priority" | "own_equipment_fuel_consumption_mult" => .Scalar
+        "need" | "need_equipment" => .Pool
+        "battalion_mult" => .Battalion
+        "night" | "amphibious" | "river" | "fort" | "snow" => .Adjuster
+        _ => if terrains.contains(key.to_vec()) { .Adjuster } else { .Unknown }
+    }
+}
+
+/// Names of equipment, and why some may be missing.
+@derive(Copy)
+pub struct Roster { pub names: view std.BTreeSet<Vec<u8>>, pub gap: Option<view str> }
+
+pub fn equipment_pool_shape<S>(field: content.script.native.Field, roster: Option<Roster>) -> content.script.native.Shape<S> {
+    let .Some(key) = field.keyword() else { return .Skip }
+    if !field.skips_block() { return .Skip }
+    let .Some(roster) = roster else { return .Unsettled("equipment-stat reader: equipment names were not supplied") }
+    if roster.names.contains(key) { return .One }
+    if roster.gap is .Some(why) { return .Unsettled("equipment-stat reader: whether `${content.script.native.lossy(key)}` names equipment is unknown: $why") }
+    .Skip
 }

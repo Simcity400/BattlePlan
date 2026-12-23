@@ -1,22 +1,608 @@
+/// Finds the names a file may declare where nobody knows how the game reads it on: every way it may go is followed.
 namespace content.script.native.recover
 
-@derive(Copy, Eq, Hash)
-pub enum NamePolicy {
-    FirstExact
-    LastKeyword
-}
+/// Beyond this much work, or this many states at once, every word of the file counts as a name.
+priv const MOST_WORK: u64 = 65_536
 
-@derive(Eq)
+/// Which `name` of a block is its name.
+@derive(Copy, Eq, Hash)
+pub enum NamePolicy { FirstExact, LastKeyword }
+
 pub enum RecoveryShape<S> {
     Exact(content.script.native.Shape<S>)
+    /// The game reads a block, or skips one, by something that is not known here.
     ObjectOrSkip(S)
     OneOrSkip
 }
-
 @derive(Eq)
 pub struct ExploredNames {
     pub names: std.BTreeSet<Vec<u8>>
+    /// There were too many ways, and `names` holds every word of the file.
     pub exhausted: bool
 }
 
-pub fn recover_declared_names<S>(bytes: [u8], mode: content.script.native.Mode, top: S, declaration_name: (S) -> Option<NamePolicy>, dispatch: (S, content.script.native.Field) -> RecoveryShape<S>) -> ExploredNames { sys.missing() }
+/// A token whose text is a number in `Source.texts`; 0 is the empty text.
+@derive(Copy, Eq, Hash)
+priv struct Small { kind: content.parser.Kind, quoted: bool, text: u32 }
+priv fn Small.is_operator(token: Small) -> bool { token.kind is .Equals | .Less | .Greater }
+priv fn Small.ends_block(token: Small) -> bool { token.kind is .Close | .End }
+priv fn Small.token(token: Small, source: Source) -> content.script.native.Token {
+    content.script.native.Token { kind: token.kind, text: source.texts[token.text.to_u64()].clone(), line: 0, quoted: token.quoted, byte_end: 0 }
+}
+
+@derive(Copy)
+priv struct Source { tokens: [Small], texts: [Vec<u8>], ends: [u64], last_mention: view Map<u32, u64> }
+priv fn Source.refers(source: Source, token: Small) -> bool {
+    let text = source.texts[token.text.to_u64()].view_of()
+    text.len() > 0 && text[0] == '@'
+}
+priv fn Source.hash(source: Source, token: Small) -> u32 { content.parser.variable_hash(source.texts[token.text.to_u64()].view_of()[1..]) }
+priv fn Source.tokens_after_end(source: Source, next: u64) -> bool {
+    for at in next..source.tokens.len() { if source.tokens[at].kind != .End || source.tokens[at].text != 0 { return true } }
+    false
+}
+
+@derive(Copy, Eq, Hash)
+priv enum FrameKind<S> { File(S), Object(S), KeyBlock { meta: bool } }
+@derive(Copy, Eq, Hash)
+priv struct Frame<S> { kind: FrameKind<S>, name: Option<u32> }
+
+/// One way of reading, as far as it has come.
+@derive(Eq, Hash)
+priv struct State<S> {
+    next: u64
+    pending: bool
+    pending_result: bool
+    current: Small
+    key: Small
+    operator: content.parser.Operator
+    value: Small
+    /// By the hash of the name.
+    variables: Vec<(u32, Small)>
+    stack: Vec<Frame<S>>
+}
+
+priv fn State.advance_raw<S>(mut state: State<S>, source: Source) -> bool {
+    if state.next >= source.tokens.len() { return false }
+    let token = source.tokens[state.next]
+    state.next += 1
+    if token.kind != .End {
+        state.current = token
+        return true
+    }
+    if token.text != 0 {
+        let text = source.texts[token.text.to_u64()].view_of()
+        let comment = text.len() == 1 && text[0] is '!' | '#' | ';'
+        state.current = Small { kind: if comment { .Comment } else { .Bare }, quoted: token.quoted, text: token.text }
+    }
+    false
+}
+priv fn State.advance<S>(mut state: State<S>, source: Source) -> bool {
+    if !state.pending { return state.advance_raw(source) }
+    state.pending = false
+    state.pending_result
+}
+priv fn State.peek<S>(mut state: State<S>, source: Source) -> Small {
+    if !state.pending {
+        let result = state.advance_raw(source)
+        if !result { state.current.kind = .End }
+        state.pending = true
+        state.pending_result = result
+    }
+    state.current
+}
+priv fn State.peek_kind<S>(state: State<S>, source: Source) -> content.parser.Kind {
+    if state.pending { state.current.kind } else if state.next < source.tokens.len() { source.tokens[state.next].kind } else { .End }
+}
+/// The place of the variable, or where it would go.
+priv fn State.place<S>(state: State<S>, hash: u32) -> (u64, bool) {
+    let at = std.slice.partition_point(state.variables, { own => own.0 < hash })
+    (at, at < state.variables.len() && state.variables[at].0 == hash)
+}
+priv fn State.resolve<S>(state: State<S>, source: Source, token: Small) -> Small {
+    if token.quoted || token.kind == .Code || !source.refers(token) { return token }
+    let (at, known) = state.place(source.hash(token))
+    if known { state.variables[at].1 } else { token }
+}
+priv fn State.settle<S>(mut state: State<S>, source: Source) {
+    let settled = state.resolve(source, state.current)
+    state.current = settled
+}
+priv fn State.define<S>(mut state: State<S>, source: Source) {
+    let hash = source.hash(state.current)
+    let (at, known) = state.place(hash)
+    if known || !state.advance(source) || state.current.kind != .Equals { return }
+    let value = state.peek(source)
+    if source.refers(value) {
+        value = state.resolve(source, value)
+    } else {
+        let _ = state.advance(source)
+        value = state.current
+    }
+    state.variables.insert(at, (hash, value))
+}
+priv fn State.key_operator_value<S>(mut state: State<S>, source: Source) -> content.script.native.Slots {
+    while state.advance(source) {
+        if source.refers(state.current) {
+            state.define(source)
+            continue
+        }
+        state.key = state.current
+        if !state.advance(source) || !state.current.is_operator() { return .NoOperator }
+        state.operator = match state.current.kind { .Less => .Less, .Greater => .Greater, _ => .Equals }
+        if state.peek(source).kind == .Close {
+            state.value = Small { kind: .End, quoted: false, text: 0 }
+        } else {
+            let _ = state.advance(source)
+            let value = state.resolve(source, state.current)
+            state.value = value
+        }
+        return .Fresh
+    }
+    .Ended
+}
+priv fn State.at_loop_end<S>(mut state: State<S>, source: Source) -> bool {
+    if !state.peek(source).ends_block() { return false }
+    let _ = state.advance(source)
+    state.settle(source)
+    true
+}
+priv fn State.skip<S>(mut state: State<S>, source: Source) {
+    let depth: u64 = 1
+    while depth > 0 {
+        let end = state.peek(source).ends_block()
+        let _ = state.advance(source)
+        state.settle(source)
+        if end {
+            depth -= 1
+            if depth > 0 && !state.pending && state.next >= source.tokens.len() {
+                state.current.kind = .End
+                break
+            }
+        } else if state.current.kind == .Open {
+            depth += 1
+        }
+    }
+}
+/// Passes over a block by counting braces; `past_ends` goes on behind an end in the middle of the file.
+priv fn State.skip_block<S>(mut state: State<S>, source: Source, past_ends: bool) {
+    let depth: u32 = 0
+    while true {
+        if !state.advance(source) {
+            if past_ends && state.next < source.tokens.len() { continue }
+            return
+        }
+        if state.current.kind == .Open {
+            depth += 1
+        } else if state.current.kind == .Close {
+            if depth == 0 { return }
+            depth -= 1
+        }
+    }
+}
+priv fn State.list<S>(mut state: State<S>, source: Source) {
+    while true {
+        let stop = state.peek(source).ends_block()
+        let _ = state.advance(source)
+        if stop { return }
+        let value = state.resolve(source, state.current)
+        state.value = value
+    }
+}
+/// Reads a block of names and values without keys; false if the readers of such blocks do not agree.
+priv fn State.balanced<S>(mut state: State<S>, source: Source) -> bool {
+    let depth: u64 = 1
+    while depth > 0 {
+        let raw = state.peek(source)
+        let _ = state.advance(source)
+        if raw.kind == .End {
+            let settled = state.resolve(source, raw)
+            state.current = settled
+            return !source.tokens_after_end(state.next)
+        }
+        if raw.kind == .Close {
+            depth -= 1
+            continue
+        }
+        if raw.kind == .Open {
+            depth += 1
+            continue
+        }
+        let token = state.resolve(source, raw)
+        if token.kind is .Open | .Close { return false }
+        if !state.peek(source).is_operator() {
+            state.value = token
+            continue
+        }
+        let _ = state.advance(source)
+        if state.peek(source).kind == .Close { return false }
+        let _ = state.advance(source)
+        let raw_value = state.current
+        let value = state.resolve(source, raw_value)
+        if raw_value.kind == .End && source.tokens_after_end(state.next) || raw_value.kind != value.kind && value.kind is .Open | .Close { return false }
+        if value.kind == .Open { depth += 1 }
+    }
+    true
+}
+
+/// Forgets variables that the rest of the file does not name, so that equal ways are seen to be equal.
+priv fn State.prune<S>(mut state: State<S>, source: Source) {
+    let place = if state.pending && state.next > 0 { state.next - 1 } else { state.next }
+    let own: Option<u32> = if source.refers(state.current) { .Some(source.hash(state.current)) } else { .None }
+    state.variables.retain { variable => own == .Some(variable.0) || source.last_mention.get_cloned(variable.0) is .Some(last) && last >= place }
+}
+
+/// Notes the field as the block's name, if it is one. `text` is that of its value, or nothing if it is a block.
+priv fn State.note_name<S>(mut state: State<S>, source: Source, policy: Option<NamePolicy>, text: Option<u32>) {
+    let .Some(policy) = policy else { return }
+    let key = source.texts[state.key.text.to_u64()].view_of()
+    let last = state.stack.len() - 1
+    match policy {
+        .LastKeyword => {
+            let word = content.parser.c_string(key)
+            if text is .Some(text) && content.parser.looked_up(word, state.key.quoted) && content.parser.same_word(word, "name") { state.stack[last].name = .Some(text) }
+        }
+        .FirstExact => { if key == b"name" && state.stack[last].name is .None { state.stack[last].name = .Some(text ?? 0) } }
+    }
+}
+priv fn State.enter<S>(mut state: State<S>, kind: FrameKind<S>) { state.stack.push(Frame { kind, name: .None }) }
+
+priv struct Frontier<S> {
+    visited: std.BTreeMap<u64, Set<State<S>>>
+    branched: std.BTreeMap<u64, Set<State<S>>>
+    /// By how far the way has come, then by age.
+    waiting: std.BTreeMap<(u64, u64), State<S>>
+    states: u64
+    work: u64
+    count: u64
+    exhausted: bool
+}
+priv fn add_state<S: std.Copy + std.Eq + std.Hash>(mut seen: std.BTreeMap<u64, Set<State<S>>>, state: State<S>) -> bool {
+    let bucket = seen.remove(state.next) ?? Set.new()
+    let is_new = bucket.insert(state.clone())
+    seen.insert(state.next, bucket)
+    is_new
+}
+priv fn Frontier.retire_before<S>(mut frontier: Frontier<S>, place: u64) {
+    while first_place(frontier.visited) is .Some(next) && next < place { if frontier.visited.pop_first() is .Some(bucket) { frontier.states -= bucket.1.len() } }
+    while first_place(frontier.branched) is .Some(next) && next < place { let _ = frontier.branched.pop_first() }
+}
+priv fn first_place<S>(seen: std.BTreeMap<u64, Set<State<S>>>) -> Option<u64> {
+    let first: Option<u64> = .None
+    seen.for_each { place, _ => if first is .None { first = .Some(place) } }
+    first
+}
+/// Whether the ways that part here are new.
+priv fn Frontier.branch<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, mut state: State<S>, source: Source) -> bool {
+    state.prune(source)
+    add_state(mut frontier.branched, state)
+}
+/// Keeps the way for later. `ambiguous` counts it as work that only doubt makes.
+priv fn Frontier.follow<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, source: Source, move state: State<S>, ambiguous: bool) {
+    if frontier.exhausted { return }
+    state.prune(source)
+    if !add_state(mut frontier.visited, state) { return }
+    frontier.states += 1
+    if ambiguous { frontier.work += 1 }
+    if frontier.states >= MOST_WORK || frontier.work >= MOST_WORK {
+        frontier.exhausted = true
+        return
+    }
+    frontier.waiting.insert((state.next, frontier.count), state)
+    frontier.count += 1
+}
+
+/// `declares` says for which blocks a name counts.
+pub fn recover_declared_names<S: std.Copy + std.Eq + std.Hash>(bytes: [u8], mode: content.script.native.Mode, top: S, declares: (S) -> Option<NamePolicy>, dispatch: (S, content.script.native.Field) -> RecoveryShape<S>) -> ExploredNames {
+    let lexed = content.script.native.lex(bytes, mode)
+    let texts: Vec<Vec<u8>> = [[]]
+    let numbers: Map<Vec<u8>, u32> = Map.new()
+    numbers.insert([], 0)
+    let tokens: Vec<Small> = []
+    let ends: Vec<u64> = []
+    let last_mention: Map<u32, u64> = Map.new()
+    for at in 0..lexed.tokens.len() {
+        let text = lexed.tokens[at].text.clone()
+        if text.len() > 0 && text[0] == '@' { last_mention.insert(content.parser.variable_hash(text.view_of()[1..]), at) }
+        let number = numbers.get_cloned(text) ?? texts.len().to_u32()
+        if number.to_u64() == texts.len() {
+            numbers.insert(text.clone(), number)
+            texts.push(text)
+        }
+        if lexed.tokens[at].kind == .End { ends.push(at) }
+        tokens.push(Small { kind: lexed.tokens[at].kind, quoted: lexed.tokens[at].quoted, text: number })
+    }
+    let source = Source { tokens, texts, ends, last_mention }
+    let frontier: Frontier<S> = Frontier { visited: std.BTreeMap.new(), branched: std.BTreeMap.new(), waiting: std.BTreeMap.new(), states: 0, work: 0, count: 0, exhausted: false }
+    let found: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let slot = Small { kind: .Bare, quoted: false, text: 0 }
+    let start: State<S> = State {
+        next: 0, pending: false, pending_result: false, current: Small { kind: .End, quoted: false, text: 0 }, key: slot, operator: .Equals, value: slot
+        variables: [], stack: [Frame { kind: .File(top), name: .None }]
+    }
+    frontier.follow(source, start, false)
+    while !frontier.exhausted && frontier.waiting.pop_first() is .Some(waiting) {
+        let ((place, _), state) = move waiting
+        frontier.retire_before(place)
+        if frontier.waiting.len() > 0 {
+            frontier.work += 1
+            if frontier.work >= MOST_WORK {
+                frontier.exhausted = true
+                break
+            }
+        }
+        frontier.go_on(source, state, mut found, declares, dispatch)
+    }
+    if frontier.exhausted { for token in lexed.tokens { if token.text.len() > 0 { let _ = found.insert(token.text.clone()) } } }
+    ExploredNames { names: found, exhausted: frontier.exhausted }
+}
+
+/// Reads one field of this way, or the end of its block, and keeps every way that goes on from there.
+priv fn Frontier.go_on<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, source: Source, move state: State<S>, mut found: std.BTreeSet<Vec<u8>>, declares: (S) -> Option<NamePolicy>, dispatch: (S, content.script.native.Field) -> RecoveryShape<S>) {
+    let count = state.stack.len()
+    if count == 0 { return }
+    let frame = state.stack[count - 1]
+    let policy: Option<NamePolicy> = if frame.kind is .Object(node) { declares(node) } else { .None }
+    if frame.kind is .File(_) {
+        if state.peek(source).kind == .End { return }
+    } else if state.at_loop_end(source) {
+        let name = state.stack[count - 1].name ?? 0
+        if policy is .Some(_) && name != 0 { let _ = found.insert(source.texts[name.to_u64()].clone()) }
+        state.stack.truncate(count - 1)
+        frontier.follow(source, state, false)
+        return
+    }
+    let slots = state.key_operator_value(source)
+    let (key, value, current) = (state.key.token(source), state.value.token(source), state.current.token(source))
+    let field = content.script.native.Field { key, value, fresh: slots == .Fresh, operator: state.operator, current, effect_scope: .None }
+    let shape: RecoveryShape<S> = match frame.kind {
+        .File(node) => dispatch(node, field)
+        .Object(node) => dispatch(node, field)
+        .KeyBlock { meta } => .Exact(if meta && field.fresh && field.keyword_is("text") { .Skip } else { content.script.native.untraced(field) })
+    }
+    frontier.take(source, state, policy, plain(shape))
+}
+
+priv fn plain<S>(move shape: RecoveryShape<S>) -> RecoveryShape<S> {
+    match move shape {
+        .Exact(shape) => match move shape {
+            .ObjectAs(node, _) => .Exact(.Object(node))
+            .Reported { read, .. } => .Exact(read.shape())
+            shape => .Exact(shape)
+        }
+        shape => shape
+    }
+}
+
+priv fn Frontier.take<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, source: Source, move state: State<S>, policy: Option<NamePolicy>, move shape: RecoveryShape<S>) {
+    let opens = state.value.kind == .Open
+    let current_open = state.current.kind == .Open
+    let tagged_open = !opens && is_tag(source, state.value) && state.peek_kind(source) == .Open
+    let text = state.value.text
+    match move shape {
+        .OneOrSkip => {
+            if opens || tagged_open {
+                if !frontier.branch(mut state, source) { return }
+                let skipped = state.clone()
+                if !opens { let _ = skipped.advance(source) }
+                skipped.skip(source)
+                skipped.note_name(source, policy, .None)
+                frontier.follow(source, skipped, true)
+            }
+            state.note_name(source, policy, .Some(text))
+            frontier.follow(source, state, false)
+        }
+        .ObjectOrSkip(child) => {
+            if !frontier.branch(mut state, source) { return }
+            let entered = state.clone()
+            entered.note_name(source, policy, .None)
+            entered.enter(.Object(child))
+            frontier.follow(source, entered, false)
+            if opens {
+                let skipped = state.clone()
+                skipped.skip(source)
+                skipped.note_name(source, policy, .None)
+                frontier.follow(source, skipped, true)
+                state.skip_block(source, false)
+                state.note_name(source, policy, .None)
+            } else {
+                if tagged_open { let _ = state.advance(source) }
+                if tagged_open || current_open { state.skip(source) }
+                state.note_name(source, policy, if tagged_open || current_open { .None } else { .Some(text) })
+            }
+            frontier.follow(source, state, true)
+        }
+        .Exact(shape) => match move shape {
+            .Discard => {
+                if current_open { state.skip(source) }
+                frontier.follow(source, state, false)
+            }
+            .One => {
+                state.note_name(source, policy, .Some(text))
+                frontier.follow(source, state, false)
+            }
+            .Current => {
+                let own = state.current.text
+                state.note_name(source, policy, .Some(own))
+                frontier.follow(source, state, false)
+            }
+            .Object(child) => {
+                state.note_name(source, policy, .None)
+                state.enter(.Object(child))
+                frontier.follow(source, state, false)
+            }
+            .ObjectIfOpen(child) => {
+                state.note_name(source, policy, if opens { .None } else { .Some(text) })
+                if opens { state.enter(.Object(child)) }
+                frontier.follow(source, state, false)
+            }
+            .ObjectOrSkip(child) => {
+                state.note_name(source, policy, if opens || current_open { .None } else { .Some(text) })
+                if opens { state.enter(.Object(child)) } else if current_open { state.skip(source) }
+                frontier.follow(source, state, false)
+            }
+            .List => {
+                state.note_name(source, policy, .None)
+                state.list(source)
+                frontier.follow(source, state, false)
+            }
+            .ListIfOpen => {
+                state.note_name(source, policy, if opens { .None } else { .Some(text) })
+                if opens { state.list(source) }
+                frontier.follow(source, state, false)
+            }
+            .ListOrSkip => {
+                state.note_name(source, policy, if opens || current_open { .None } else { .Some(text) })
+                if opens { state.list(source) } else if current_open { state.skip(source) }
+                frontier.follow(source, state, false)
+            }
+            .SkipIfOpen => {
+                state.note_name(source, policy, if opens { .None } else { .Some(text) })
+                if opens { state.skip_block(source, false) }
+                frontier.follow(source, state, false)
+            }
+            .RawSkip => {
+                state.note_name(source, policy, .None)
+                state.skip_block(source, false)
+                frontier.follow(source, state, false)
+            }
+            .ByKey => {
+                if !frontier.branch(mut state, source) { return }
+                if opens && current_open {
+                    frontier.block_by_key(source, state, policy)
+                } else if opens {
+                    frontier.kept_brace(source, state, policy)
+                } else if current_open {
+                    frontier.one_or_block(source, state, policy)
+                } else {
+                    if tagged_open {
+                        let skipped = state.clone()
+                        skipped.note_name(source, policy, .None)
+                        let _ = skipped.advance(source)
+                        skipped.skip(source)
+                        frontier.follow(source, skipped, true)
+                    }
+                    state.note_name(source, policy, .Some(text))
+                    frontier.follow(source, state, false)
+                }
+            }
+            .Unsettled(_) => {
+                if !frontier.branch(mut state, source) { return }
+                if current_open {
+                    frontier.one_or_block(source, state, policy)
+                } else if opens {
+                    frontier.kept_brace(source, state, policy)
+                } else {
+                    state.note_name(source, policy, .Some(text))
+                    frontier.follow(source, state, false)
+                }
+            }
+            _ => {
+                state.note_name(source, policy, if current_open { .None } else { .Some(text) })
+                if current_open { state.skip(source) }
+                frontier.follow(source, state, false)
+            }
+        }
+    }
+}
+
+/// A block follows its key: it is read by key, skipped, a list, or passed over in two other ways.
+priv fn Frontier.block_by_key<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, source: Source, move state: State<S>, policy: Option<NamePolicy>) {
+    let meta = is_meta_key(source, state.key)
+    let start = if state.pending && state.next > 0 { state.next - 1 } else { state.next }
+    let keyless = !meta && holds_keyless(source, start)
+    state.note_name(source, policy, .None)
+    let keyed = state.clone()
+    keyed.enter(.KeyBlock { meta })
+    frontier.follow(source, keyed, false)
+    let skipped = state.clone()
+    skipped.skip(source)
+    frontier.follow(source, skipped, true)
+    let listed = state.clone()
+    listed.list(source)
+    frontier.follow(source, listed, true)
+    if keyless {
+        let balanced = state.clone()
+        if balanced.balanced(source) { frontier.follow(source, balanced, true) }
+    }
+    let passed = state.clone()
+    passed.skip_block(source, false)
+    frontier.follow(source, passed, true)
+    state.skip_block(source, true)
+    frontier.follow(source, state, true)
+}
+/// The value is the `{` of an earlier field.
+priv fn Frontier.kept_brace<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, source: Source, move state: State<S>, policy: Option<NamePolicy>) {
+    let keyed = state.clone()
+    keyed.note_name(source, policy, .None)
+    keyed.enter(.KeyBlock { meta: false })
+    frontier.follow(source, keyed, true)
+    let listed = state.clone()
+    listed.note_name(source, policy, .None)
+    listed.list(source)
+    frontier.follow(source, listed, true)
+    let text = state.value.text
+    state.note_name(source, policy, .Some(text))
+    frontier.follow(source, state, false)
+}
+/// A block stands where the operator should: the field is one value, or the block is skipped.
+priv fn Frontier.one_or_block<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, source: Source, move state: State<S>, policy: Option<NamePolicy>) {
+    let one = state.clone()
+    let text = state.value.text
+    one.note_name(source, policy, .Some(text))
+    frontier.follow(source, one, false)
+    state.note_name(source, policy, .None)
+    state.skip(source)
+    frontier.follow(source, state, true)
+}
+
+priv fn is_tag(source: Source, token: Small) -> bool {
+    let text = source.texts[token.text.to_u64()].view_of()
+    !token.quoted && (content.parser.same_word(text, "rgb") || content.parser.same_word(text, "hsv"))
+}
+priv fn is_meta_key(source: Source, token: Small) -> bool {
+    let key = content.parser.c_string(source.texts[token.text.to_u64()])
+    content.parser.looked_up(key, token.quoted) && (content.parser.same_word(key, "meta_effect") || content.parser.same_word(key, "meta_trigger"))
+}
+
+/// Whether the block that begins here holds values without names and no definitions.
+priv fn holds_keyless(source: Source, start: u64) -> bool {
+    let count = source.tokens.len()
+    let at = std.num.min(start, count)
+    let after = std.slice.partition_point(source.ends, { end => end < at })
+    let end = if after < source.ends.len() { source.ends[after] } else { count }
+    let keyless = false
+    while at < end && source.tokens[at].kind != .Close {
+        if source.tokens[at].kind == .Open {
+            keyless = true
+            if !pass_block(source, end, mut at) { return false }
+            continue
+        }
+        if !(at + 1 < end && source.tokens[at + 1].is_operator()) {
+            keyless = true
+            at += 1
+            continue
+        }
+        if source.refers(source.tokens[at]) { return false }
+        at += 2
+        if at >= end || source.tokens[at].kind == .Close { break }
+        if source.tokens[at].kind != .Open { at += 1 } else if !pass_block(source, end, mut at) { return false }
+    }
+    keyless
+}
+/// Goes behind the block; false if a variable is defined in it.
+priv fn pass_block(source: Source, end: u64, mut at: u64) -> bool {
+    let depth: u64 = 0
+    while at < end {
+        let token = source.tokens[at]
+        if depth > 0 && source.refers(token) && at + 1 < end && source.tokens[at + 1].is_operator() { return false }
+        at += 1
+        if token.kind == .Open {
+            depth += 1
+        } else if token.kind == .Close {
+            depth -= 1
+            if depth == 0 { break }
+        }
+    }
+    true
+}
