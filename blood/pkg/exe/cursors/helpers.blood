@@ -1,0 +1,439 @@
+/// Running the helpers that the builder calls, each on made-up memory, to see that they do what they are taken for.
+namespace exe.cursors
+
+priv const GLOBAL_PROGRAM: u64 = 0x502000
+priv const TLS_ARRAY: u64 = 0x600000
+priv const TLS_SLOT: u64 = 0x601000
+priv const VEC_ALLOC_OBJECT: u64 = 0x610000
+priv const VEC_ALLOC_VTABLE: u64 = 0x611000
+/// Addresses at which no code lies. A jump there means that the helper asked for memory, gave it back, or is done.
+priv const VEC_ALLOC: u64 = 0x00fe000000000008
+priv const VEC_FREE: u64 = 0x00fe000000000010
+priv const DONE: u64 = 0x00ffffff00000000
+priv const MAX_HELPER_STEPS: u64 = 2048
+priv const STACK_TOP: u64 = 0x101000
+priv const STACK_LOW: u64 = 0xfc000
+priv const STACK_HIGH: u64 = 0x101200
+
+/// The system call that a helper is expected to make, and where in the image its address stood.
+@derive(Copy, Eq)
+priv enum SystemCall { None, Allocate { size: u64, result: u64 }, Free { pointer: u64 } }
+
+priv struct Helper {
+    registers: exe.machine.Registers
+    vectors: exe.machine.Vectors
+    memory: exe.machine.Memory
+    /// Bytes written outside the stack.
+    written: Set<u64>
+    flags: exe.machine.Flags
+    /// A function that is not entered, and what it returns.
+    allocator: Option<(u32, u64)>
+    vector_memory: Option<u64>
+    /// What a variable of the game that the file does not hold is taken to point at.
+    variable: Option<u64>
+    system: SystemCall
+    system_import: Option<u32>
+}
+
+priv fn helper_with(registers: [(x86.Register, u64)]) -> Helper fails { exe.Invalid } {
+    let run = Helper {
+        registers: exe.machine.Registers.new()
+        vectors: exe.machine.Vectors.new()
+        memory: exe.machine.Memory.new()
+        written: Set.new()
+        flags: exe.machine.Flags.CLEAR
+        allocator: .None
+        vector_memory: .None
+        variable: .None
+        system: .None
+        system_import: .None
+    }
+    set(mut run.registers, .RSP, STACK_TOP)?
+    for (register, value) in registers { set(mut run.registers, register, value)? }
+    run.memory.write_u64(STACK_TOP, DONE)
+    // The compiler's guard for variables that are set up once asks each thread's memory whether that is done.
+    run.memory.write_u64(TLS_ARRAY, TLS_SLOT)
+    run.memory.write(TLS_SLOT + 0x20ec, b"\xff\xff\xff\x7f")
+    run.memory.write_u64(VEC_ALLOC_OBJECT, VEC_ALLOC_VTABLE)
+    run.memory.write_u64(VEC_ALLOC_VTABLE + 8, VEC_ALLOC)
+    run.memory.write_u64(VEC_ALLOC_VTABLE + 16, VEC_FREE)
+    run
+}
+
+priv fn helper_bytes(program: exe.program.Program, run: Helper, address: u64, len: u64) -> Vec<u8> fails { exe.Invalid } {
+    if address < program.base { return run.memory.read(address, len) ?? fail invalid("helper read unknown memory byte") }
+    let rva = program.rva_of(address)?
+    if (try program.bytes_at(rva, len)) is .Ok(bytes) { return bytes.to_vec() }
+    if !program.is_writable_virtual(rva, len) { fail invalid("helper read outside file-backed or writable image data") }
+    if len == 8 && run.variable is .Some(pointer) { return exe.machine.Chunk.of_number(pointer, 8).bytes[..8].to_vec() }
+    [0u8 for _ in 0..len]
+}
+priv fn helper_number(program: exe.program.Program, run: Helper, address: u64, len: u64) -> u64 fails { exe.Invalid } {
+    let bytes = helper_bytes(program, run, address, len)?
+    let value: u64 = 0
+    for i in 0..bytes.len() { value |= bytes[i].to_u64() << (i * 8) }
+    value
+}
+priv fn helper_write(program: exe.program.Program, mut run: Helper, address: u64, bytes: [u8]) fails { exe.Invalid } {
+    if address >= program.base { fail invalid("helper wrote into image memory") }
+    run.memory.write(address, bytes)
+    if address >= STACK_LOW && address + bytes.len() <= STACK_HIGH { return }
+    for i in 0..bytes.len() { let _ = run.written.insert(address + i) }
+}
+@overflow(wrap)
+priv fn helper_push(program: exe.program.Program, mut run: Helper, value: u64) fails { exe.Invalid } {
+    let top = known(run.registers, .RSP)? - 8
+    set(mut run.registers, .RSP, top)?
+    helper_write(program, mut run, top, exe.machine.Chunk.of_number(value, 8).bytes[..8])?
+}
+@overflow(wrap)
+priv fn helper_pop(program: exe.program.Program, mut run: Helper) -> u64 fails { exe.Invalid } {
+    let top = known(run.registers, .RSP)?
+    let value = helper_number(program, run, top, 8)?
+    set(mut run.registers, .RSP, top + 8)?
+    value
+}
+priv fn helper_operand(program: exe.program.Program, run: Helper, i: x86.Instruction, n: u64, width: u64) -> u64 fails { exe.Invalid } {
+    match i.op_kind(n) {
+        .Register => known(run.registers, i.op_register(n))?
+        .Memory => helper_number(program, run, address_of(run.registers, i)?, width)?
+        _ => exe.machine.immediate(i, n) ?? fail invalid("immediate operand is missing")
+    }
+}
+priv fn helper_store(program: exe.program.Program, mut run: Helper, i: x86.Instruction, width: u64, value: u64) fails { exe.Invalid } {
+    match i.op0_kind() {
+        .Register => { set(mut run.registers, i.op0_register(), value)? }
+        .Memory => {
+            let address = address_of(run.registers, i)?
+            helper_write(program, mut run, address, exe.machine.Chunk.of_number(value, 8).bytes[..width])?
+        }
+        _ => fail invalid("helper unsupported write operand")
+    }
+}
+
+/// Runs a helper until it returns.
+priv fn run_helper(program: exe.program.Program, mut run: Helper, entry: u32) fails { exe.Invalid } {
+    let ip = program.address_of(entry)
+    for _ in 0..MAX_HELPER_STEPS {
+        if ip == DONE { return }
+        let rva = program.rva_of(ip)?
+        let remaining: u64 = 0
+        for (start, end) in program.executable_ranges() { if rva >= start && rva < end { remaining = (end - rva).to_u64() } }
+        if remaining == 0 { fail invalid("helper execution left executable code") }
+        let i = x86.decode(program.bytes_at(rva, std.num.min(15, remaining))?, ip)
+        if i.is_invalid() { fail invalid("helper contains invalid instruction") }
+        ip = step_helper(program, mut run, i)?
+    }
+    fail invalid("verified helper exceeded instruction step budget")
+}
+
+priv fn vector_of(run: Helper, register: x86.Register, what: str) -> exe.machine.Chunk fails { exe.Invalid } {
+    run.vectors.value(register) ?? fail invalid("helper $what vector unknown")
+}
+priv fn lane(value: f32) -> exe.machine.Chunk { exe.machine.Chunk.of_number(value.to_bits().to_u64(), 16) }
+priv fn first_lane(chunk: exe.machine.Chunk) -> f32 { std.f32.from_bits(chunk.low().to_u32()) }
+
+/// Runs one instruction and answers where the next one lies.
+@overflow(wrap)
+priv fn step_helper(program: exe.program.Program, mut run: Helper, i: x86.Instruction) -> u64 fails { exe.Invalid } {
+    let mnemonic = i.mnemonic()
+    let to_register = i.op0_kind() == .Register
+    let from_register = i.op1_kind() == .Register
+    let clears = to_register && from_register && i.op0_register() == i.op1_register()
+    let next = i.next_ip()
+    if mnemonic == .Push {
+        let value = if to_register { run.registers.value(i.op0_register()) ?? 0 } else { exe.machine.immediate(i, 0) ?? fail invalid("immediate operand is missing") }
+        helper_push(program, mut run, value)?
+    } else if mnemonic == .Pop {
+        let value = helper_pop(program, mut run)?
+        set(mut run.registers, i.op0_register(), value)?
+    } else if mnemonic == .Mov && i.segment_prefix() == .GS && to_register && i.op1_kind() == .Memory && i.memory_displacement64() == 0x58 {
+        set(mut run.registers, i.op0_register(), TLS_ARRAY)?
+    } else if mnemonic == .Movd && to_register && i.op0_register().size() > 8 {
+        let value = helper_operand(program, run, i, 1, 4)? & 0xffffffff
+        run.vectors.set(i.op0_register(), exe.machine.Chunk.of_number(value, 16))
+    } else if mnemonic == .Cvtdq2ps && to_register && from_register {
+        let source = vector_of(run, i.op1_register(), "cvtdq2ps source")?
+        run.vectors.set(i.op0_register(), lane(source.low().to_i32().to_f32()))
+    } else if mnemonic == .Mulss && to_register {
+        let product = vector_of(run, i.op0_register(), "mulss destination")?
+        let factor: f32 = match i.op1_kind() {
+            .Memory => std.f32.from_bits(helper_number(program, run, address_of(run.registers, i)?, 4)?.to_u32())
+            .Register => first_lane(vector_of(run, i.op1_register(), "mulss source")?)
+            _ => fail invalid("helper unsupported mulss operand")
+        }
+        let low = (first_lane(product) * factor).to_bits()
+        std.bytes.store_u32_le_slice(mut product.bytes, 0, low)
+        run.vectors.set(i.op0_register(), product)
+    } else if mnemonic == .Cvttss2si && to_register && from_register {
+        let source = vector_of(run, i.op1_register(), "cvttss2si source")?
+        set(mut run.registers, i.op0_register(), first_lane(source).to_i64().to_u64())?
+    } else if mnemonic is .Mov | .Movzx | .Movsx | .Movsxd | .Movups | .Movaps | .Movdqa | .Movdqu | .Movsd | .Movq {
+        let value = try exe.machine.moved_bytes(run.registers, run.vectors, i, { at, len => try helper_bytes(program, run, at, len) })
+        if to_register {
+            let chunk = value?
+            if i.op0_register().size() > 8 { run.vectors.set(i.op0_register(), chunk) } else { set(mut run.registers, i.op0_register(), chunk.low())? }
+        } else if i.op0_kind() == .Memory {
+            let address = address_of(run.registers, i)?
+            // A helper may save registers it was not given.
+            let is_saved = value.is_err() && address >= STACK_LOW && address < STACK_HIGH
+            if is_saved { helper_write(program, mut run, address, filled(0, i.memory_size().size()))? }
+            else {
+                let chunk = value?
+                helper_write(program, mut run, address, chunk.bytes[..chunk.len])?
+            }
+        } else { fail invalid("helper unsupported move destination") }
+    } else if mnemonic == .Lea {
+        let address = address_of(run.registers, i)?
+        set(mut run.registers, i.op0_register(), address)?
+    } else if mnemonic == .Cdqe {
+        let value = known(run.registers, .EAX)?
+        set(mut run.registers, .RAX, exe.machine.signed(value, 4).to_u64())?
+    } else if mnemonic == .Xor && clears {
+        set(mut run.registers, i.op0_register(), 0)?
+        run.flags = exe.machine.Flags.EQUAL
+    } else if mnemonic is .Xorps | .Xorpd | .Pxor && clears { run.vectors.set(i.op0_register(), exe.machine.Chunk.of_number(0, 16)) }
+    else if mnemonic is .Add | .Sub | .Or | .And | .Xor | .Inc | .Dec | .Shl | .Shr | .Cmp | .Test { calculate(program, mut run, i)? }
+    else if mnemonic is .Cmove | .Cmovne | .Cmovb | .Cmovbe | .Cmova | .Cmovae | .Cmovg | .Cmovl {
+        let flags = run.flags
+        let is_taken = match mnemonic {
+            .Cmove => flags.equal
+            .Cmovne => !flags.equal
+            .Cmovb => flags.below
+            .Cmovbe => flags.equal || flags.below
+            .Cmova => !flags.equal && !flags.below
+            .Cmovae => !flags.below
+            .Cmovg => !flags.equal && !flags.less
+            _ => flags.less
+        }
+        if is_taken {
+            let width = width_of(i)?
+            let value = helper_operand(program, run, i, 1, width)?
+            set(mut run.registers, i.op0_register(), value)?
+        }
+    } else if mnemonic == .Jmp {
+        return match i.op0_kind() {
+            .NearBranch16 | .NearBranch32 | .NearBranch64 => i.near_branch_target()
+            .Register => known(run.registers, i.op0_register())?
+            _ => fail invalid("helper unsupported indirect jump")
+        }
+    } else if run.flags.jumps(mnemonic) is .Some(is_taken) { return if is_taken { i.near_branch_target() } else { next } }
+    else if mnemonic == .Call { return call_from_helper(program, mut run, i)? }
+    else if mnemonic == .Ret { return helper_pop(program, mut run)? }
+    else if mnemonic != .Nop { fail invalid("unsupported instruction ${mnemonic.name()} in verified helper") }
+    next
+}
+priv fn width_of(i: x86.Instruction) -> u64 fails { exe.Invalid } { exe.machine.operand_width(i, 0) ?? fail invalid("unsupported operand width") }
+
+@overflow(wrap)
+priv fn calculate(program: exe.program.Program, mut run: Helper, i: x86.Instruction) fails { exe.Invalid } {
+    let mnemonic = i.mnemonic()
+    let width = width_of(i)?
+    let a = helper_operand(program, run, i, 0, width)?
+    let is_shift = mnemonic is .Shl | .Shr
+    let b = if mnemonic is .Inc | .Dec { 1u64 } else { helper_operand(program, run, i, 1, if is_shift { 1 } else { width })? }
+    if mnemonic == .Cmp {
+        run.flags = exe.machine.compare(a, b, width)
+        return
+    }
+    let result = match mnemonic {
+        .Add | .Inc => a + b
+        .Sub | .Dec => a - b
+        .Or => a | b
+        .And | .Test => a & b
+        .Xor => a ^ b
+        .Shl => a << (b & 63)
+        _ => a >> (b & 63)
+    } & exe.machine.mask(width)
+    run.flags = if mnemonic == .Sub { exe.machine.compare(a, b, width) } else { exe.machine.compare(result, 0, width) }
+    if mnemonic != .Test { helper_store(program, mut run, i, width, result)? }
+}
+
+/// Enters a function of the game, or answers for the system. Tells where to go on.
+priv fn call_from_helper(program: exe.program.Program, mut run: Helper, i: x86.Instruction) -> u64 fails { exe.Invalid } {
+    let next = i.next_ip()
+    if exe.machine.call_target(program, i) is .Some(target) {
+        if run.allocator is .Some((allocator, result)) && allocator == target {
+            set(mut run.registers, .RAX, result)?
+            return next
+        }
+        helper_push(program, mut run, next)?
+        return program.address_of(target)
+    }
+    if i.op0_kind() != .Memory { fail invalid("unexpected indirect call in verified helper") }
+    if !i.is_ip_rel_memory_operand() {
+        let target = helper_number(program, run, address_of(run.registers, i)?, 8)?
+        if target == VEC_ALLOC {
+            let result = run.vector_memory ?? fail invalid("unexpected vector allocator call")
+            if known(run.registers, .RDX)? < STRING_OBJECT { fail invalid("vector allocator requested too few bytes") }
+            set(mut run.registers, .RAX, result)?
+        } else if target == VEC_FREE {
+            if known(run.registers, .RDX)? != 0 { fail invalid("empty vector growth freed non-null pointer") }
+        } else { fail invalid("unexpected indirect call in verified helper") }
+        return next
+    }
+    let rva = program.rva_of(i.ip_rel_memory_address())?
+    if !program.is_read_only(rva, 8) { fail invalid("helper indirect call does not target read-only IAT") }
+    let (expected, result, why): (u64, u64, str) = match run.system {
+        .None => fail invalid("unexpected indirect call in verified helper")
+        .Allocate { size, result } => (size, result, "allocator IAT call did not pass the requested byte count")
+        .Free { pointer } => (pointer, 1, "release IAT call did not pass the allocated pointer")
+    }
+    if run.registers.value(.R8) != .Some(expected) && run.registers.value(.RCX) != .Some(expected) { fail invalid(why) }
+    run.system_import = .Some(rva)
+    set(mut run.registers, .RAX, result)?
+    next
+}
+
+priv fn verify_helpers(program: exe.program.Program, plan: Plan, calls: Calls) fails { exe.Invalid } {
+    if plan.init is .Some(init) { verify_init(program, init)? }
+    verify_push(program, plan.push)?
+    let allocate_import: Option<u32> = .None
+    if calls.allocate is .Some(allocate) { allocate_import = .Some(verify_allocate(program, allocate)?) }
+    if calls.assign is .Some(assign) { verify_assign(program, assign, calls.allocate)? }
+    for (release, takes_string) in calls.releases.entries_cloned() {
+        if calls.allocate == .Some(release) { fail invalid("cursor allocator and release helpers are the same function") }
+        let free_import = verify_release(program, release, takes_string)?
+        let .Some(allocate_import) = allocate_import else { continue }
+        if allocate_import == free_import { fail invalid("cursor allocator and release helpers share the same IAT slot") }
+        if (try program.u64_at(allocate_import)) is .Ok(a) && (try program.u64_at(free_import)) is .Ok(b) && a == b {
+            fail invalid("cursor allocator and release IAT slots alias the same target")
+        }
+    }
+    if calls.mouse is .Some(mouse) { verify_mouse_getter(program, mouse)? }
+}
+
+/// Whether everything a helper wrote outside its stack lies in these (start, length) spans.
+priv fn wrote_only_in(run: Helper, spans: [(u64, u64)]) -> bool {
+    for at in run.written.items_view() {
+        let is_inside = false
+        for (start, len) in spans { if at >= start && at - start < len { is_inside = true } }
+        if !is_inside { return false }
+    }
+    true
+}
+/// A string object that holds its text itself, or one whose text lies at `payload`.
+priv fn string_object(text: [u8], payload: Option<u64>, capacity: u64) -> Vec<u8> {
+    let object = std.bytes.Bytes.zeroed(STRING_OBJECT)
+    if payload is .Some(payload) { object.put_u64_le(0, payload) } else { sys.bytes.copy(mut object.slice_mut(0, text.len()), text) }
+    object.put_u64_le(16, text.len())
+    object.put_u64_le(24, capacity)
+    object.into_vec()
+}
+priv fn helper_text(program: exe.program.Program, run: Helper, object: u64) -> Vec<u8> fails { exe.Invalid } {
+    string_bytes(object, { at, len => try helper_bytes(program, run, at, len) })?
+}
+
+priv fn filled(byte: u8, count: u64) -> Vec<u8> { [byte for _ in 0..count] }
+
+priv const VECTOR: u64 = 0x200000
+priv const LONG_TEXT: [u8; 20] = b"0123456789abcdefghij"
+
+priv fn verify_init(program: exe.program.Program, init: u32) fails { exe.Invalid } {
+    let run = helper_with([(x86.Register.RCX, VECTOR)])?
+    run.memory.write(VECTOR, filled(0xaa, VECTOR_HEADER))
+    run_helper(program, mut run, init)?
+    if helper_number(program, run, VECTOR, 8)? != 0 || helper_number(program, run, VECTOR + 8, 8)? != 0 { fail invalid("cursor vector initializer did not zero header fields") }
+    if !wrote_only_in(run, [(VECTOR, VECTOR_HEADER)]) { fail invalid("cursor vector initializer wrote outside the vector") }
+}
+
+priv const PUSH_BUFFER: u64 = 0x210000
+priv const PUSH_SOURCE: u64 = 0x220000
+priv const PUSH_SOURCE_TEXT: u64 = 0x230000
+priv const PUSH_GROWN: u64 = 0x240000
+
+/// The push must grow an empty list and append to one with room, a short string and a long one.
+priv fn verify_push(program: exe.program.Program, push: u32) fails { exe.Invalid } {
+    let short = string_object(b"hello", .None, 15)
+    let run = helper_with([(x86.Register.RCX, VECTOR), (.RDX, PUSH_SOURCE)])?
+    let header = std.bytes.Bytes.zeroed(VECTOR_HEADER)
+    header.put_u64_le(16, VEC_ALLOC_OBJECT)
+    run.memory.write(VECTOR, header)
+    run.memory.write(PUSH_SOURCE, short)
+    run.vector_memory = .Some(PUSH_GROWN)
+    run_helper(program, mut run, push)?
+    if helper_number(program, run, VECTOR, 8)? != PUSH_GROWN || helper_number(program, run, VECTOR + 8, 4)? == 0 || helper_number(program, run, VECTOR + 12, 4)? != 1 {
+        fail invalid("cursor push helper did not grow and append from an empty vector")
+    }
+    if helper_text(program, run, PUSH_GROWN)? != b"hello" { fail invalid("cursor push helper did not store grown entry") }
+    verify_append(program, push, short, b"hello")?
+    verify_append(program, push, string_object(LONG_TEXT, .Some(PUSH_SOURCE_TEXT), 31), LONG_TEXT)?
+}
+priv fn verify_append(program: exe.program.Program, push: u32, source: [u8], expected: [u8]) fails { exe.Invalid } {
+    let run = helper_with([(x86.Register.RCX, VECTOR), (.RDX, PUSH_SOURCE)])?
+    let header = std.bytes.Bytes.zeroed(VECTOR_HEADER)
+    header.put_u64_le(0, PUSH_BUFFER)
+    header.put_u32_le(8, 4)
+    header.put_u32_le(12, 1)
+    header.put_u64_le(16, VEC_ALLOC_OBJECT)
+    run.memory.write(VECTOR, header)
+    run.memory.write(PUSH_BUFFER, filled(0, 4 * STRING_OBJECT))
+    run.memory.write(PUSH_SOURCE, source)
+    run.memory.write(PUSH_SOURCE_TEXT, LONG_TEXT)
+    run.memory.write(PUSH_SOURCE_TEXT + LONG_TEXT.len(), [0u8])
+    run_helper(program, mut run, push)?
+    if helper_number(program, run, VECTOR, 8)? != PUSH_BUFFER || helper_number(program, run, VECTOR + 8, 4)? != 4 || helper_number(program, run, VECTOR + 12, 4)? != 2 {
+        fail invalid("cursor push helper did not append to vector count")
+    }
+    if helper_text(program, run, PUSH_BUFFER + STRING_OBJECT)? != expected.to_vec() { fail invalid("cursor push helper did not store the pushed string") }
+    if !wrote_only_in(run, [(VECTOR, VECTOR_HEADER), (PUSH_BUFFER + STRING_OBJECT, STRING_OBJECT), (PUSH_SOURCE, STRING_OBJECT)]) {
+        fail invalid("cursor push helper wrote unexpected memory")
+    }
+}
+
+priv const GIVEN_MEMORY: u64 = 0x400000
+
+/// Answers where the image keeps the address of the system's allocator.
+priv fn verify_allocate(program: exe.program.Program, allocate: u32) -> u32 fails { exe.Invalid } {
+    let run = helper_with([(x86.Register.RCX, 0x20)])?
+    run.system = .Allocate { size: 0x20, result: GIVEN_MEMORY }
+    run_helper(program, mut run, allocate)?
+    let found = run.system_import ?? fail invalid("cursor allocator helper did not reach allocation")
+    if known(run.registers, .RAX)? != GIVEN_MEMORY { fail invalid("cursor allocator helper did not return an allocated buffer") }
+    if !run.written.is_empty() { fail invalid("cursor allocator helper wrote caller memory") }
+    found
+}
+
+/// The assignment must keep a short text in the object and a long one in memory it asks for.
+priv fn verify_assign(program: exe.program.Program, assign: u32, allocate: Option<u32>) fails { exe.Invalid } {
+    let object = VECTOR
+    let source = PUSH_BUFFER
+    let short = helper_with([(x86.Register.RCX, object), (.RDX, source), (.R8, 5)])?
+    short.memory.write(object, filled(0, STRING_OBJECT))
+    short.memory.write(source, b"abcde\0")
+    run_helper(program, mut short, assign)?
+    if helper_text(program, short, object)? != b"abcde" { fail invalid("cursor string assign helper failed SSO verification") }
+    if !wrote_only_in(short, [(object, STRING_OBJECT)]) { fail invalid("cursor string assign helper wrote outside target string") }
+
+    let long = helper_with([(x86.Register.RCX, object), (.RDX, source), (.R8, LONG_TEXT.len())])?
+    long.memory.write(object, filled(0, STRING_OBJECT))
+    long.memory.write(source, LONG_TEXT)
+    long.memory.write(source + LONG_TEXT.len(), [0u8])
+    if allocate is .Some(allocate) { long.allocator = .Some((allocate, GIVEN_MEMORY)) } else { long.system = .Allocate { size: 32, result: GIVEN_MEMORY } }
+    run_helper(program, mut long, assign)?
+    if helper_text(program, long, object)? != LONG_TEXT { fail invalid("cursor string assign helper failed heap verification") }
+    if !wrote_only_in(long, [(object, STRING_OBJECT), (GIVEN_MEMORY, 64)]) { fail invalid("cursor string assign helper wrote unexpected memory") }
+}
+
+/// Answers where the image keeps the address of the system's release.
+priv fn verify_release(program: exe.program.Program, release: u32, takes_string: bool) -> u32 fails { exe.Invalid } {
+    let run = if takes_string { helper_with([(x86.Register.RCX, VECTOR), (.RDX, GIVEN_MEMORY), (.R8, 31)])? } else { helper_with([(x86.Register.RCX, GIVEN_MEMORY), (.RDX, 32)])? }
+    run.memory.write(VECTOR, filled(0xbb, STRING_OBJECT))
+    run.system = .Free { pointer: GIVEN_MEMORY }
+    run_helper(program, mut run, release)?
+    let found = run.system_import ?? fail invalid("cursor release helper did not reach deallocation")
+    if !run.written.is_empty() { fail invalid("cursor release helper mutated caller memory") }
+    found
+}
+
+priv fn verify_mouse_getter(program: exe.program.Program, mouse: u32) fails { exe.Invalid } {
+    let app: u64 = 0x510000
+    let run = helper_with([(x86.Register.RCX, app)])?
+    run.memory.write_u64(app + 8, MOUSE_OBJECT)
+    run.memory.write_u64(GLOBAL_PROGRAM + 8, MOUSE_OBJECT)
+    run.variable = .Some(GLOBAL_PROGRAM)
+    run_helper(program, mut run, mouse)?
+    let returned = run.registers.value(.RAX) ?? fail invalid("mouse receiver getter did not return a loaded pointer")
+    if returned != MOUSE_OBJECT { fail invalid("mouse receiver getter did not return the interface pointer") }
+    if !run.written.is_empty() { fail invalid("mouse receiver getter mutated caller memory") }
+}
