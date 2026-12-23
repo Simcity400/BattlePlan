@@ -45,7 +45,7 @@ priv fn tell_standings(mut out: std.bytes.Bytes, recording: record.file.Recordin
             if planes[id].shows(place) { rows += 1 }
         }
         let .Some(held) = run.directory.table(table) else {
-            out.push_str("$head unavailable: $name is not in this session of the recording\n")
+            out.push_str("$head ${standing_text(planes[id].standing, name, at.hour, 0)}\n")
             out.push_str("$head Refused { name: \"not in format\", detail: \"session ${at.run}: Recorded($id) is not in this session of the recording\" }\n")
             continue
         }

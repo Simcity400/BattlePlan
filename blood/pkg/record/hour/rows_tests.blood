@@ -21,7 +21,7 @@ priv fn told(schema: TableSchema, hour: i32, standings: Vec<record.file.Standing
     }
 }
 
-priv fn numbers(name: str, id: u16, count: u64) -> TableSchema { TableSchema { name: name.clone(), id, columns: [("c$i", .Number) for i in 0..count] } }
+priv fn numbers(name: str, id: u16, count: u64) -> TableSchema { TableSchema { name: name.clone(), id, columns: [SchemaColumn { name: "c$i", kind: .Number } for i in 0..count] } }
 
 test "a table is read at an hour, or says in the app's words why not" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
@@ -32,8 +32,11 @@ test "a table is read at an hour, or says in the app's words why not" {
         assert told(numbers("Made", 201, 5), 100, [])? == "hour 100 Made is unavailable: Made is not in this session of the recording"
         assert told(numbers("Made", 200, 6), 100, [])? == "hour 100 Made is unavailable: Made.c5 is not recorded and its row cannot say so"
         assert told(numbers("Made", 200, 5), 400, [])? == "hour 400 Made is unavailable: damaged: no epoch of Made holds hour 400"
+        let later = numbers("Made", 200, 6)
+        later.columns[5].may_lack = true
+        assert told(later, 100, [])? == "3000 rows, sum 4498500, row 7 true, row 3000 true"
         let text = numbers("Made", 200, 5)
-        text.columns[2] = ("c2", .Bytes)
+        text.columns[2].kind = .Bytes
         assert told(text, 100, [])? == "hour 100 Made is unavailable: changed table: Made column 2 was recorded as Number; this build's schema expects Bytes"
     }
 }

@@ -56,5 +56,5 @@ priv fn clock_cells(container: record.file.Container, run: record.file.Run, cloc
     if hour < run.directory.first || hour > run.directory.through { return .None }
     let .Some(place) = container.epoch_at(column, run.directory.first, hour, mut unpacker)? else { return .None }
     let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
-    .Some(sections.cells_at(place.entry, place.parts, hour)?)
+    .Some(sections.cells_in(place.entry, place.parts, hour, record.file.Chunks.for_rows(clock.rows()))?)
 }

@@ -15,14 +15,31 @@ pub fn Container.run_directory(container: Container, run: RunRef, mut unpacker: 
 fn Container.apply_pages(container: Container, run: RunRef, known: Option<Extent>, mut directory: RunDirectory, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
     let pages: Vec<Vec<u8>> = []
     let next = run.page
+    let chain = Chain.within(container)
     while next != known {
         let .Some(extent) = next else { return false }
+        chain.add(extent, PAGE)?
         let raw = container.section(extent, mut unpacker)?
         next = previous_page(raw)?
         pages.push(move raw)
     }
     while pages.try_pop() is .Some(page) { directory.apply(page, container.coding())? }
     true
+}
+
+/// Sections that each name the one before. All of them lie in the file, so together they are not longer than it: a chain that is
+/// comes back to itself.
+@derive(Copy)
+struct Chain {
+    stored: u64
+    length: u64
+}
+
+fn Chain.within(container: Container) -> Chain { Chain { stored: 0, length: container.length } }
+
+fn Chain.add(mut chain: Chain, extent: Extent, what: str) fails { Refused } {
+    chain.stored += extent.stored.to_u64()
+    if chain.stored > chain.length { fail damaged(what, "names itself as the one before") }
 }
 
 /// The page written before this one.

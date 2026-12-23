@@ -32,6 +32,7 @@ pub fn Unpacker.close(move u: Unpacker) needs { codec.zstd.Library } {
 }
 
 pub fn Unpacker.unpack(mut u: Unpacker, codec: Codec, move stored: Vec<u8>, raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
+    check_claim(codec, stored.len(), raw)?
     let out = match codec {
         .Packed => move stored
         .Lz4 => unpack_lz4(stored, raw)?
@@ -61,6 +62,7 @@ priv fn Unpacker.unpack_own(mut u: Unpacker, stored: [u8], raw: u32) -> Vec<u8> 
 /// The first `count` raw bytes of a section, or more. A zstd frame is only unpacked as far as that takes.
 pub fn Unpacker.unpack_start(mut u: Unpacker, codec: Codec, move stored: Vec<u8>, raw: u32, count: u64) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
     if codec != .Zstd { return u.unpack(codec, move stored, raw)? }
+    check_claim(codec, stored.len(), raw)?
     let out = Vec.zeroed_u8(std.num.min(count, raw.to_u64()))
     let length = u.zstd.unpack_start(stored, mut out) catch { codec.zstd.Refused { why } => fail undecompressed(why) }
     out.truncate(length)
@@ -70,6 +72,7 @@ pub fn Unpacker.unpack_start(mut u: Unpacker, codec: Codec, move stored: Vec<u8>
 /// Unpacks a section whose frame continues from `base`, the raw bytes of an earlier section.
 pub fn Unpacker.unpack_on(mut u: Unpacker, base: [u8], stored: [u8], raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
     let frame = stored[BASE_BYTES..]
+    check_claim(.ZstdOn, frame.len(), raw)?
     if u.own is .Some(_) {
         let history = std.compress.zstd.Dict.raw_content(base)
         let out = std.compress.zstd.decompress_with_dict(frame, history, raw.to_u64()) catch { why => fail undecompressed(std.text.show(why)) }
@@ -79,6 +82,22 @@ pub fn Unpacker.unpack_on(mut u: Unpacker, base: [u8], stored: [u8], raw: u32) -
     let length = u.zstd.unpack_on(base, frame, mut out) catch { codec.zstd.Refused { why } => fail undecompressed(why) }
     out.truncate(length)
     sized(move out, raw)?
+}
+
+/// The most bytes that a block of a zstd frame turns into, and the fewest that such a block takes.
+const ZSTD_BLOCK: u64 = 131_072
+const ZSTD_BLOCK_STORED: u64 = 4
+
+/// Refuses a length that no such section can have, before anybody makes room for it.
+fn check_claim(codec: Codec, stored: u64, raw: u32) fails { Refused } {
+    let most = match codec {
+        // Takes no room of its own, and a wrong length is told as in the Rust app.
+        .Packed => return
+        // Each stored byte adds 255 bytes at most.
+        .Lz4 => 255 * stored
+        .Zstd | .ZstdOn => (stored / ZSTD_BLOCK_STORED + 1) * ZSTD_BLOCK
+    }
+    if raw.to_u64() > most { fail damaged("a section", "decompresses to $most bytes at most, not $raw") }
 }
 
 /// The section that `extent` builds on, named by the head of its stored bytes.

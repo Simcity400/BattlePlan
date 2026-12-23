@@ -457,6 +457,13 @@ pub fn Standing.read(mut c: Cursor) -> Standing fails { Refused } {
     }
 }
 
+/// How many rows the table has had. Its key blocks must be able to hold them: whoever makes room for rows asks here.
+pub fn TableDirectory.rows(table: TableDirectory) -> u64 {
+    let held: u64 = 0
+    for block in table.key_blocks { held += std.num.min(block.count.to_u64(), 8 * block.section.extent.raw.to_u64()) }
+    std.num.min(held, table.keys.to_u64())
+}
+
 /// How the table stands at `hour`: the last standing that started by then.
 pub fn TableDirectory.standing_at(table: TableDirectory, hour: i32) -> Standing {
     let held: Standing = .Complete

@@ -1,11 +1,18 @@
 /// The rows of recorded tables at one hour, for whoever knows the columns of a table and wants all of them.
 namespace record.hour
 
-/// A table as this build knows it: the names and kinds of its columns, by index.
+/// A table as this build knows it, with its columns by index.
 pub struct TableSchema {
     pub name: str
     pub id: u16
-    pub columns: Vec<(str, record.file.ColumnKind)>
+    pub columns: Vec<SchemaColumn>
+}
+
+pub struct SchemaColumn {
+    pub name: str
+    pub kind: record.file.ColumnKind
+    /// Whether a row can say that this column is not recorded. In any other column such a cell refuses the table.
+    pub may_lack: bool = false
 }
 
 /// Why a table has no rows to show. The rest of the recording may still be whole.
@@ -49,9 +56,9 @@ pub fn rows(on: record.file.Recording, kept: Kept, run: record.file.Run, tables:
 priv fn TableSchema.unavailable(schema: TableSchema, reason: str) -> TableRefused { .Unavailable { table: schema.name.clone(), reason: reason.clone() } }
 
 priv fn rows_of(on: record.file.Recording, kept: Kept, run: record.file.Run, schema: TableSchema, move planes: Planes) -> TableRows needs { record.file.Reading, std.tasks.Tasks } fails { TableRefused } {
-    let .Some(table) = run.directory.table(.Recorded(schema.id)) else { fail schema.unavailable("${schema.name} is not in this session of the recording") }
+    let .Some(table) = run.directory.table(.Recorded(schema.id)) else { fail refusal_of(planes, schema) }
     check_kinds(table, schema)?
-    check_standing(planes, schema)?
+    if planes.standing != .Complete { fail refusal_of(planes, schema) }
     let keys = on.keys_of(kept, table) catch { refused => fail schema.unavailable(Damage { epoch: .None, why: .Some(refused) }.told_of(schema.name, planes.at.hour)) }
     let rows = live_rows(planes.alive, keys)
     check_cells(rows, planes.columns, schema)?
@@ -62,7 +69,7 @@ priv fn rows_of(on: record.file.Recording, kept: Kept, run: record.file.Run, sch
 priv fn check_kinds(table: record.file.TableDirectory, schema: TableSchema) fails { TableRefused } {
     for column in table.columns {
         if column.field is .Value(index) && index.to_u64() < schema.columns.len() {
-            let expected = schema.columns[index.to_u64()].1
+            let expected = schema.columns[index.to_u64()].kind
             if column.kind != expected {
                 fail schema.unavailable("changed table: ${schema.name} column $index was recorded as ${name_of(column.kind)}; this build's schema expects ${name_of(expected)}")
             }
@@ -72,15 +79,15 @@ priv fn check_kinds(table: record.file.TableDirectory, schema: TableSchema) fail
 
 priv fn name_of(kind: record.file.ColumnKind) -> str { if kind == .Number { "Number" } else { "Bytes" } }
 
-/// Refuses a table that is not whole.
-priv fn check_standing(planes: Planes, schema: TableSchema) fails { TableRefused } {
+/// Why a table that is not whole has no rows to show.
+@cold
+priv fn refusal_of(planes: Planes, schema: TableSchema) -> TableRefused {
     match planes.standing {
-        .Complete => ()
-        .Truncated { missing } => fail .Truncated { table: schema.name.clone(), missing }
-        .NotRecorded { capture, .. } => fail .NotRecorded { table: schema.name.clone(), capture }
-        .Unavailable { reason } | .Withheld { reason } => fail schema.unavailable(reason)
-        .NotInSession => fail schema.unavailable("${schema.name} is not in this session of the recording")
-        .Unreadable(damage) => fail schema.unavailable(damage.told_of(schema.name, planes.at.hour))
+        .Truncated { missing } => .Truncated { table: schema.name.clone(), missing }
+        .NotRecorded { capture, .. } => .NotRecorded { table: schema.name.clone(), capture }
+        .Unavailable { reason } | .Withheld { reason } => schema.unavailable(reason)
+        .Unreadable(damage) => schema.unavailable(damage.told_of(schema.name, planes.at.hour))
+        .NotInSession | .Complete => schema.unavailable("${schema.name} is not in this session of the recording")
     }
 }
 
@@ -105,7 +112,8 @@ priv fn check_cells(rows: [u32], columns: [record.file.Plane], schema: TableSche
         for i in 0..columns.len() {
             let state = columns[i].state(row.to_u64())
             if state == .Value { continue }
-            if state != .Missing { fail schema.unavailable("${schema.name}.${schema.columns[i].0} is not recorded and its row cannot say so") }
+            if state == .Unrecorded && schema.columns[i].may_lack { continue }
+            if state != .Missing { fail schema.unavailable("${schema.name}.${schema.columns[i].name} is not recorded and its row cannot say so") }
             if columns[i].kind == .Bytes { fail schema.unavailable("A Missing cell in a text column") }
         }
     }

@@ -78,7 +78,7 @@ class Asked:
             if TYPED.search(b) or a.split()[:5] == b.split()[:5] and 'changed table' in b:
                 typed += 1
             elif name == "spain1" and "not in this session" in a:
-                # Six tables that format 1 did not have yet. The copy names them as not recorded.
+                # When the six tables were read that format 1 has no name for.
                 typed += 1
             else:
                 compared += 1

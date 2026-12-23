@@ -71,7 +71,9 @@ pub fn Container.record_links(container: Container, mut unpacker: Unpacker) -> V
     for named in container.root.named {
         if named.name == RECORDS { next = .Some(named.extent) }
     }
+    let chain = Chain.within(container)
     while next is .Some(extent) {
+        chain.add(extent, "the recorder's records")?
         let raw = container.section(extent, mut unpacker)?
         next = link_before(open_section(.Named, raw)?)?
         newest_first.push(move raw)

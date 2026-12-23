@@ -185,7 +185,7 @@ priv fn step_jobs(on: record.file.Recording, wishes: [Wish], planes: [Planes], t
                 .Err(refused) => { broken[i] = .Some(Damage { epoch: .None, why: .Some(refused) }) }
                 .Ok(epochs) => {
                     if epochs.is_empty() { broken[i] = .Some(Damage { epoch: .None, why: .None }) }
-                    jobs.push(StepJob { wish: i, source, epochs, chunks: chunks_of(planes[i]) })
+                    jobs.push(StepJob { wish: i, source, epochs, chunks: chunks_of(planes[i], table) })
                 }
             }
         }
@@ -194,8 +194,8 @@ priv fn step_jobs(on: record.file.Recording, wishes: [Wish], planes: [Planes], t
 }
 
 /// The chunks that the listed rows lie in, with the ones between them.
-priv fn chunks_of(planes: Planes) -> record.file.Chunks {
-    let .Some(rows) = planes.listed else { return record.file.EVERY_CHUNK }
+priv fn chunks_of(planes: Planes, table: record.file.TableDirectory) -> record.file.Chunks {
+    let .Some(rows) = planes.listed else { return record.file.Chunks.for_rows(table.rows()) }
     if rows.is_empty() { return record.file.Chunks { from: 0, to: 0 } }
     record.file.Chunks { from: record.file.Chunks.holding(rows[0].to_u64()).from, to: record.file.Chunks.holding(rows[rows.len() - 1].to_u64()).to }
 }

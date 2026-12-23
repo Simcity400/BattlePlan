@@ -5,6 +5,9 @@ const MAGIC: [u8; 8] = b"BPRECORD"
 const DEVELOPMENT_MAGICS: [str; 2] = ["H4COLUMN", "H4RP"]
 /// The first format, which one recording that matters is still in. Formats 2 to 5 were test builds.
 const FIRST_FORMAT: u32 = 1
+
+/// Format 1 has names for the recorded tables below this number. Nobody read the later ones then.
+const TABLES_OF_FIRST_FORMAT: u64 = 529
 const MIN_FORMAT: u32 = 6
 const FORMAT: u32 = 8
 pub const HEADER_BYTES: u64 = 12
@@ -80,6 +83,12 @@ pub fn Container.coding(container: Container) -> Coding {
     if container.format != FIRST_FORMAT { return .Compact }
     .Early { rewrite: if container.cells == .AsWritten { .Nothing } else { .ByColumn } }
 }
+
+/// Whether the file has no name for a table that a recorder of today reads. Every other table that a run lacks is missing from
+/// that run alone.
+pub fn Container.cannot_name(container: Container, table: TableId) -> bool { container.format == FIRST_FORMAT && is_newer_than_first(table) }
+
+fn is_newer_than_first(table: TableId) -> bool { table is .Recorded(id) && id.to_u64() >= TABLES_OF_FIRST_FORMAT && id.to_u64() < TABLE_NAMES.len() }
 
 pub fn Container.close(move container: Container) needs { std.sys.Fs } {
     let Container { fd, .. } = move container

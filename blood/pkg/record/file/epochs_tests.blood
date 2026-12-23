@@ -108,3 +108,25 @@ test "a file that is shorter than it was ends a search early" {
         assert holds_revision(fd, file.len(), newest.footer.digest)? && !holds_revision(fd, file.len(), (1, 2))?
     }
 }
+
+test "no number in a file makes room that its bytes can't fill" {
+    // A frame of 40 bytes holds ten blocks at most, and a stored byte of LZ4 stands for 255.
+    assert (try check_claim(.Zstd, 40, 1_441_792)) is .Ok(_) && (try check_claim(.Zstd, 40, 1_441_793)) is .Err(_)
+    assert (try check_claim(.Lz4, 10, 2_550)) is .Ok(_) && (try check_claim(.Lz4, 10, 2_551)) is .Err(_)
+    // A table says that it has more rows than its key blocks can hold.
+    let table = made_table()
+    table.keys = 4_000_000_000
+    assert table.rows() == 0
+    table.key_blocks.push(KeyBlock { first: 0, count: 4_000_000_000, section: SectionRef { extent: Extent { offset: 12, stored: 10, raw: 100, codec: .Zstd, check: 0 }, slot: .None } })
+    assert table.rows() == 800
+    assert Chunks.for_rows(0).to == 1 && Chunks.for_rows(1_024).to == 1 && Chunks.for_rows(1_025).to == 2
+    // A chain of sections that comes back to itself ends where the file would.
+    let chain = Chain { stored: 0, length: 1_000 }
+    let links: u64 = 0
+    while (try chain.add(section_at(100).extent, PAGE)) is .Ok(_) { links += 1 }
+    assert links == 1_000
+    // A log whose entries take no bytes.
+    let raw: Vec<u8> = [10]
+    for value in [0u64, 4_000_000_000, 0, 0, 0] { push_varint(mut raw, value) }
+    assert (try LogRows.decode(raw, .Compact)) is .Err(_)
+}

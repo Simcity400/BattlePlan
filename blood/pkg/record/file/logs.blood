@@ -14,10 +14,18 @@ pub struct LogRows {
     pub columns: Vec<Plane>
 }
 
+/// How many rows a block holds, by its own head.
+fn log_count(raw: [u8]) -> u64 fails { Refused } {
+    let c = open_section(.LogRows, raw)?
+    let _first_row = c.varint()?
+    c.count()?
+}
+
 pub fn LogRows.decode(raw: [u8], coding: Coding) -> LogRows fails { Refused } {
     let c = open_section(.LogRows, raw)?
     let first_row = c.varint()?
     let count = c.count()?
+    check_entries(c, count)?
     let born = read_born(mut c, count, LOG_BLOCK)?
     let keys: Vec<Key> = []
     if coding.is_early() { read_early_keys(mut c, count, mut keys)? } else { read_split_keys(mut c, count, false, mut keys)? }
@@ -25,6 +33,11 @@ pub fn LogRows.decode(raw: [u8], coding: Coding) -> LogRows fails { Refused } {
     for _ in 0..c.count()? { columns.push(read_log_column(mut c, coding, count)?) }
     c.finish(LOG_BLOCK)?
     LogRows { first_row, born, keys, columns }
+}
+
+/// Entries that are all alike take no bytes, so nothing but this bounds their number.
+priv fn check_entries(c: Cursor, count: u64) fails { Refused } {
+    if count > std.num.max(MAX_KEYS, 8 * c.remaining()) { fail damaged(KEY_BLOCK, "counts more keys than its bytes can hold") }
 }
 
 /// Reads the hours of `count` entries, written as how many share each hour.
@@ -90,6 +103,7 @@ pub struct Amendments {
 pub fn Amendments.decode(raw: [u8], coding: Coding, kinds: [ColumnKind]) -> Amendments fails { Refused } {
     let c = open_section(.LogAmendments, raw)?
     let count = c.count()?
+    check_entries(c, count)?
     let hours = read_born(mut c, count, AMENDMENTS)?
     let low = c.varint()?
     let offsets: Vec<i64> = []
@@ -115,11 +129,16 @@ pub fn Amendments.decode(raw: [u8], coding: Coding, kinds: [ColumnKind]) -> Amen
     Amendments { hours, rows, columns, cells }
 }
 
+@cold
+priv fn differs_at(block: LogBlock) -> Refused { damaged(LOG_BLOCK, "differs from its directory entry at row ${block.first_row}") }
+
 /// The rows of one block of a table's log.
 pub fn Container.log_rows(container: Container, table: TableDirectory, block: LogBlock, mut unpacker: Unpacker) -> LogRows needs { Reading } fails { Refused } {
     let raw = container.section(block.section.extent, mut unpacker)?
-    let rows = LogRows.decode(if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw.view_of() }, container.coding())?
-    if rows.first_row != block.first_row || rows.born.len() != block.rows.to_u64() { fail damaged(LOG_BLOCK, "differs from its directory entry at row ${block.first_row}") }
+    let body = if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw.view_of() }
+    if log_count(body)? != block.rows.to_u64() { fail differs_at(block) }
+    let rows = LogRows.decode(body, container.coding())?
+    if rows.first_row != block.first_row { fail differs_at(block) }
     for i in 0..std.num.min(rows.columns.len(), table.columns.len()) {
         let rewrite = table.columns[i].coding.rewrite()
         if rewrite != .Nothing { rows.columns[i] = rows.columns[i].rewritten(rewrite)? }

@@ -20,19 +20,21 @@ const TEMPLATE_GENERATED: u64 = 10
 
 const LITERAL: u64 = 0
 
+priv fn columns(named: Vec<(str, record.file.ColumnKind)>) -> Vec<record.hour.SchemaColumn> { [record.hour.SchemaColumn { name: name.clone(), kind } for (name, kind) in named] }
+
 priv fn characters_schema() -> record.hour.TableSchema {
     record.hour.TableSchema {
         name: "Characters"
         id: 72
-        columns: [
+        columns: columns([
             ("country", .Number), ("name_token_id", .Number), ("roster", .Number), ("ordinal", .Number),
             ("name", .Bytes), ("token", .Bytes), ("template_present", .Number), ("template_tag", .Number),
             ("template_file", .Bytes), ("template_line", .Number), ("template_generated", .Number), ("gender", .Number),
-        ]
+        ])
     }
 }
 
-priv fn tokens_schema() -> record.hour.TableSchema { record.hour.TableSchema { name: "LexicalTokens", id: 121, columns: [("literal", .Bytes)] } }
+priv fn tokens_schema() -> record.hour.TableSchema { record.hour.TableSchema { name: "LexicalTokens", id: 121, columns: columns([("literal", .Bytes)]) } }
 
 /// What `dev inspect` prints, up to its closing line.
 fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
