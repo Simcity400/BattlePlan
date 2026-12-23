@@ -139,7 +139,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "repaintCauses": shell.chrome.causes(),
         "dueFor": shell.due_why,
         "heldWhilePlaying": shell.held_frames,
-        "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "refreshesFromWatcher": shell.watched },
+        "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "opened": crate::library::opened(), "refreshesFromWatcher": shell.watched },
         "files": { "held": lane.held, "queued": lane.queued, "started": lane.started, "skipped": lane.skipped },
         "resources": {
             "readers": shell.readers.len(),

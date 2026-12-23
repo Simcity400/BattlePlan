@@ -134,6 +134,13 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             }
             shell.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why, gone }), &mut queue);
         }
+        Done::LibraryShown { token, shelf } => {
+            dashboard_base::stamps::first("library: shown");
+            let unanswered = shell.app.library().folder().is_some_and(|folder| shell.answers.holds_up(folder));
+            shell.startup_listing &= shelf.is_empty() && !unanswered;
+            shell.step(AppEvent::Library(LibraryEvent::Reading { token, shelf }), &mut queue);
+        }
+        Done::Looked { token, shelf, reading } => shell.step(AppEvent::Library(LibraryEvent::Looked { token, shelf, reading }), &mut queue).map_or((), drop),
         Done::Listed { token, born, result } => {
             dashboard_base::stamps::first("library: ready");
             shell.startup_listing = false;
@@ -147,7 +154,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 }
             }
             let event = match result {
-                Ok(entries) => LibraryEvent::Listed { token, entries },
+                Ok((shelf, reading)) => LibraryEvent::Listed { token, shelf, reading },
                 Err(why) => {
                     if let Some(folder) = shell.app.library().folder() {
                         shell.answers.doubt(folder);

@@ -57,6 +57,11 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         shell.watched += 1;
         shell.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
     }
+    if !shell.moved.is_empty() {
+        shell.watched += 1;
+        let moved = std::mem::take(&mut shell.moved);
+        shell.drain([AppEvent::Library(LibraryEvent::Moved(moved))].into());
+    }
     shell.clock_held = input.clock_held;
     shell.drain([AppEvent::Tick(if input.clock_held { 0.0 } else { input.dt })].into());
     if !shell.first_frame_drawn && shell.held_pool.is_none() {

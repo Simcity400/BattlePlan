@@ -423,6 +423,10 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 });
                 engine_heap::purge_all();
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
+                while shell.library_under_way() {
+                    shell.settle();
+                    driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
+                }
             }
             Some(Step::Hide) => driver.window.minimised = true,
             Some(Step::Unhide) => driver.window.minimised = false,
