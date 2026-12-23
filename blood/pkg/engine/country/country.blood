@@ -1,3 +1,5 @@
+/// The game's object for a country, and where its parts lie. A constant with the name of a list or a text says where
+/// that begins.
 namespace engine.country
 
 @derive(Copy)
@@ -70,43 +72,3 @@ pub const Country.WAR_OVERVIEW_CORE_STATES: engine.memory.Field<Country, u64> = 
 pub const Country.WAR_OVERVIEW_OFFSITE: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0x1350 }
 pub const Country.WAR_SUPPORT: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0x10d8 }
 pub const Country.WEEKLY_UPDATE_RVA: exe.Rva = exe.Rva { at: 0x760e30 }
-
-@derive(Eq)
-pub struct CounterInputsRow {
-    pub country: u32
-    pub pride_of_the_fleet: u64
-    pub owned_state_count: i32
-    pub controlled_state_count: i32
-    pub first_division: u64
-    pub state_rosters: Option<[RosterSpan; 3]>
-    pub leader_rosters: Option<[RosterSpan; 2]>
-    pub sent_expeditionaries: Option<RosterSpan>
-    pub roster_reason: Option<str>
-    pub neighbors: Option<RosterSpan>
-    pub mio_policies: Option<RosterSpan>
-    pub neighbor_reason: Option<str>
-    pub policy_reason: Option<str>
-    pub attack_modifiers: Option<[Option<i64>; 2]>
-    pub movement_modifiers: Option<[Option<i64>; 10]>
-    pub recruitment_modifiers: Option<[Option<i64>; 4]>
-    pub air_modifiers: Option<Vec<Option<i64>>>
-    pub air_combat_modifiers: Option<Vec<Option<i64>>>
-    pub mines_effect_reduction: Option<Option<i64>>
-    pub naval_detection: Option<Option<i64>>
-}
-
-pub struct RosterSnapshot {}
-
-pub fn Country.walk_counter_inputs_carried(game_state: u64, mut output: Vec<CounterInputsRow>, mut rosters: CounterRosters, mut effects: EffectRosters, mut observed: Option<Result<CountryReader, engine.memory.Refused>>, carry: (engine.memory.Country, mut CounterRosters, mut EffectRosters) -> Option<CounterInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_counter_inputs_with_effect_rosters(game_state: u64, mut output: Vec<CounterInputsRow>, mut rosters: CounterRosters, mut effects: EffectRosters, mut observed: Option<Result<CountryReader, engine.memory.Refused>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RosterSnapshot.try_with_capacity(slots: u64) -> RosterSnapshot { sys.missing() }
-pub fn RosterSnapshot.clear(mut snapshot: RosterSnapshot) { sys.missing() }
-pub fn RosterSnapshot.capture(mut snapshot: RosterSnapshot, roster: engine.memory.CountryLists, game_state: u64) -> bool needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.roster(snapshot: RosterSnapshot, game_state: u64) -> Option<engine.memory.CountryLists> needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.capture_reserved_observation(mut snapshot: RosterSnapshot, game_state: u64, observation: engine.memory.ReservedCountry) needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.reserved(snapshot: RosterSnapshot, game_state: u64) -> Option<Result<engine.memory.Country, engine.memory.Refused>> needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.reserved_observation(snapshot: RosterSnapshot, game_state: u64) -> Option<engine.memory.ReservedCountry> needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.required(snapshot: RosterSnapshot) -> u64 { sys.missing() }
-pub fn RosterSnapshot.capacity(snapshot: RosterSnapshot) -> u64 { sys.missing() }
-pub fn RosterSnapshot.reserve(mut snapshot: RosterSnapshot, slots: u64) { sys.missing() }
-pub fn RosterSnapshot.allocated_bytes(snapshot: RosterSnapshot) -> u64 { sys.missing() }
