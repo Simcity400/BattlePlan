@@ -1403,11 +1403,13 @@ impl Battles {
         }
     }
 
-    pub fn advance(&mut self, seconds: f64) -> bool {
+    pub fn advance(&mut self, seconds: f64, clock_held: bool) -> bool {
         let mut moving = false;
         for held in self.held.values_mut() {
             if let Some(clock) = &mut held.clock {
-                clock.advance(seconds);
+                if !clock_held {
+                    clock.advance(seconds);
+                }
                 moving |= clock.playing();
             }
             if held.fading {
@@ -1416,6 +1418,15 @@ impl Battles {
             moving |= held.animating();
         }
         moving || !self.closing.is_empty()
+    }
+
+    pub fn playing(&self) -> bool {
+        self.held.values().any(|held| held.clock.as_ref().is_some_and(Local::playing))
+    }
+
+    pub fn opening(&self) -> bool {
+        let unlinked = |held: &Held| matches!(held.link, Link::Wanted | Link::Asked);
+        self.animating() || self.held.values().any(|held| unlinked(held) || held.wants_view() && !held.failed && held.presented.is_none())
     }
 
     pub fn animating(&self) -> bool {
