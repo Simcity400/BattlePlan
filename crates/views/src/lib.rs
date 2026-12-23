@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use dataset::{Descriptor, Instance, ParamError, State};
 use widget_models::bars::{BarsModel, Bind};
+use widget_data::frame::FrameControl;
 use widget_data::model::Valid;
 
 pub use dataset;
@@ -361,6 +362,32 @@ impl View {
 
     pub fn header_replaces_country(&self) -> bool {
         self.header_rows().is_some_and(|(spec, _)| COUNTRY_FOLLOWING_ROWS.contains(&spec.name))
+    }
+
+    pub fn control_of(&self, option: &str) -> Option<FrameControl> {
+        let is = |spec: &OptionSpec| spec.name == option;
+        let kind = self.options.iter().find(|spec| is(spec)).map(|spec| spec.kind.plain());
+        let country = option == common::TOP.name || matches!(kind, Some(OptionKind::Country | OptionKind::Countries));
+        let rows = matches!(kind, Some(OptionKind::Row(_) | OptionKind::Rows(_))) && ![lanes::ORDER, widget_models::heat::MATRIX_ORDER].contains(&option);
+        let measure = self.measure().is_some_and(is) || self.header_rows().is_some_and(|(spec, _)| is(spec)) || country && self.header_replaces_country();
+        let time = [chart::WINDOW.name, flow::PERIOD.name, flow::SINCE.name, flow::UNTIL.name].contains(&option);
+        let control = if measure {
+            FrameControl::Measure
+        } else if country || rows {
+            FrameControl::Country
+        } else if time {
+            FrameControl::Time
+        } else {
+            FrameControl::Menu
+        };
+        (option != chart::HIDDEN.name).then_some(control)
+    }
+
+    pub fn changed(&self, options: &Options, (next, chosen): (&View, &Options)) -> Vec<&'static OptionSpec> {
+        let offered = |view: &View, held: &Options| view.options.iter().zip(held.shown(view.options)).filter_map(|(spec, shown)| shown.then_some(spec)).chain(view.looks()).collect::<Vec<_>>();
+        let kept = offered(next, chosen);
+        let known = |spec: &OptionSpec| kept.iter().find(|other| other.name == spec.name).zip(options.value(spec.name)).is_some_and(|(other, value)| other.check(value).is_ok());
+        offered(self, options).into_iter().filter(|spec| known(spec) && options.differs(chosen, spec.name)).collect()
     }
 
     pub fn ranked(&self) -> bool {
