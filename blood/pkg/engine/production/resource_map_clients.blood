@@ -1,0 +1,249 @@
+/// The convoys that carry imports, lend-lease, supply and goods from the market.
+namespace engine.production
+
+/// What everything has for which convoys sail: a trade, an agreement, a supply transfer, a contract, the origin of a resource.
+@derive(Copy)
+priv struct ConvoyClient {}
+priv const ConvoyClient.HANDLE: engine.memory.Field<ConvoyClient, u32> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_HANDLE_ID.offset }
+priv const ConvoyClient.CONVOYS: engine.memory.Field<ConvoyClient, u64> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_CONVOYS.offset }
+priv const ConvoyClient.EFFICIENCY_A: engine.memory.Field<ConvoyClient, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset }
+priv const ConvoyClient.EFFICIENCY_B: engine.memory.Field<ConvoyClient, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset + 8 }
+priv const ConvoyClient.CONVOYS_BASE: engine.memory.Field<ConvoyClient, i32> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_CONVOYS_BASE.offset }
+
+/// The convoys it has and needs, and how well they get through.
+@derive(Copy)
+priv struct ConvoyFields { efficiency: [i64; 2], convoys: [i32; 2], convoys_base: i32 }
+fn ConvoyFields.read(address: u64) -> ConvoyFields needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let client = the<ConvoyClient>(address)
+    let lost = "convoy client efficiency unreadable"
+    let first = client.expect(ConvoyClient.EFFICIENCY_A, lost)?
+    let second = client.expect(ConvoyClient.EFFICIENCY_B, lost)?
+    let convoys = client.expect(ConvoyClient.CONVOYS, "convoy client convoys unreadable")?
+    let convoys_base = client.expect(ConvoyClient.CONVOYS_BASE, "convoy client base convoys unreadable")?
+    ConvoyFields { efficiency: [first, second], convoys: [convoys.to_i32(), (convoys >> 32).to_i32()], convoys_base }
+}
+
+priv const NO_ROUTE_TABLE: str = "route vtable unreadable"
+priv const ODD_ROUTE: str = "route vtable mismatch"
+priv fn check_route(route: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if need(engine.memory.read<u64>(route), NO_ROUTE_TABLE)? != site(engine.parts.ResourceMap.ROUTE_VTABLE_RVA, NO_MODULE)? { return refuse(ODD_ROUTE)? }
+}
+/// The number of a client that must be of the class `table`.
+priv fn client_handle(address: u64, table: exe.Rva) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if need(engine.memory.read<u64>(address), "convoy client vtable unreadable")? != site(table, NO_MODULE)? { return refuse("convoy client of an unexpected type")? }
+    the<ConvoyClient>(address).expect(ConvoyClient.HANDLE, "convoy client handle unreadable")?
+}
+/// The route that a client points at.
+priv fn client_route(pointer: Option<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let route = need(pointer, "client route unreadable")?
+    if route == 0 { return refuse("client holds no route")? }
+    check_route(route)?
+    route
+}
+
+fn MapWalk.client_row(walk: MapWalk, category: u8, address: u64, handle: u32, owner: u32, other: u32, route: RouteKey, route_address: u64, convoys: ConvoyFields) -> ClientRow {
+    ClientRow {
+        owner_ordinal: .None
+        other_ordinal: .None
+        address
+        handle
+        category
+        owner
+        other
+        route
+        bad: is_bad(convoys.efficiency, walk.threshold)
+        convoys: convoys.convoys
+        efficiency: convoys.efficiency
+        convoys_base: convoys.convoys_base
+        route_address
+    }
+}
+
+/// Pushes a country's imports, what it gives in lend-lease, and its supply transfers.
+fn MapWalk.push_clients(walk: MapWalk, country: engine.memory.Country, resources: u64, supply_systems: u64, mut output: Vec<ClientRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    walk.push_imports(country, resources, mut output)?
+    walk.push_given(country, resources, mut output)?
+    let system = need(engine.memory.read<u64>(plus(supply_systems, 8 * country.canonical_slot.to_u64(), MAP_OVERFLOW)?), "country supply system unreadable")?
+    if system != 0 { walk.push_supply(country, system, mut output)? }
+}
+
+fn MapWalk.push_imports(walk: MapWalk, country: engine.memory.Country, resources: u64, mut output: Vec<ClientRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let imports = need(engine.memory.List.read(plus(resources, engine.parts.CountryResources.IMPORT_ROUTES.offset, MAP_OVERFLOW)?, 8), "import list unreadable")?
+    let first: u32 = 0
+    while first < imports.count {
+        let page = PointerPage.read(imports, first, 8, 0, "null exchange in a live import list", "import exchange unreadable")
+        for client in page.pointers {
+            let trade = CheckedExchange.read(walk.countries, client, country)?
+            let route = delivery_route(trade.exporter_resources, country.canonical_slot)?
+            let bytes = trade.bytes
+            let convoys = ConvoyFields {
+                efficiency: [word_of(bytes, ConvoyClient.EFFICIENCY_A).to_i64(), word_of(bytes, ConvoyClient.EFFICIENCY_B).to_i64()]
+                convoys: [word_of(bytes, ConvoyClient.CONVOYS).to_i32(), (word_of(bytes, ConvoyClient.CONVOYS) >> 32).to_i32()]
+                convoys_base: number_of(bytes, ConvoyClient.CONVOYS_BASE)
+            }
+            let exporter = trade.exporter_country.id
+            let key = RouteKey { class: engine.parts.ResourceMap.DELIVERY_ROUTE_CLASS, country: exporter, other: country.id }
+            output.push(walk.client_row(engine.parts.ResourceMap.IMPORT, client, number_of(bytes, ConvoyClient.HANDLE).to_u32(), country.id, exporter, key, route, convoys))
+        }
+        if page.end is .Some(why) { return refuse(why)? }
+        first += std.num.min(imports.count - first, PAGE)
+    }
+}
+/// The route on which an exporter delivers to the country in a slot.
+priv fn delivery_route(exporter_resources: u64, importer_slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let routes = need(engine.memory.List.read(plus(exporter_resources, engine.parts.ResourceMap.DELIVERY_ROUTES.offset, MAP_OVERFLOW)?, 8), "delivery routes unreadable")?
+    let route = need(engine.memory.read<u64>(routes.element(importer_slot, 8) ?? 0), "importer outside the exporter's delivery routes")?
+    if route == 0 { return refuse("null delivery route")? }
+    route
+}
+
+fn MapWalk.push_given(walk: MapWalk, country: engine.memory.Country, resources: u64, mut output: Vec<ClientRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let given = need(engine.memory.List.read(plus(resources, engine.parts.ResourceMap.LEND_LEASE_GIVEN.offset, MAP_OVERFLOW)?, 8), "lend-lease list unreadable")?
+    let first: u32 = 0
+    while first < given.count {
+        let page = PointerPage.read(given, first, 8, 0, "null lend-lease exchange in a live list", "lend-lease exchange unreadable")
+        for client in page.pointers { engine.memory.Memory.hint(client, 0xc8) }
+        for i in 0..page.pointers.len() {
+            let client = page.pointers[i]
+            let agreement = the<engine.parts.ResourceMap>(client)
+            let receiver = walk.countries.resolve(agreement.expect(engine.parts.ResourceMap.LEND_LEASE_RECEIVER, "lend-lease receiver unreadable")?)?.id
+            let route = client_route(agreement.read(engine.parts.ResourceMap.LEND_LEASE_ROUTE))?
+            let handle = client_handle(client, engine.parts.ResourceMap.LEND_LEASE_VTABLE_RVA)?
+            let key = RouteKey { class: engine.parts.ResourceMap.DELIVERY_ROUTE_CLASS, country: country.id, other: receiver }
+            let row = walk.client_row(engine.parts.ResourceMap.LEND_LEASE, client, handle, country.id, receiver, key, route, ConvoyFields.read(client)?)
+            output.push(ClientRow { owner_ordinal: .Some(first + i.to_u32()), ..row })
+        }
+        if page.end is .Some(why) { return refuse(why)? }
+        first += std.num.min(given.count - first, PAGE)
+    }
+}
+
+fn MapWalk.push_supply(walk: MapWalk, country: engine.memory.Country, system: u64, mut output: Vec<ClientRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let transfers = need(engine.memory.List.read(plus(system, engine.parts.ResourceMap.SUPPLY_TRANSFERS.offset, MAP_OVERFLOW)?, engine.parts.ResourceMap.SUPPLY_TRANSFER_STRIDE), "supply transfers unreadable")?
+    let first: u32 = 0
+    while first < transfers.count {
+        let page = PointerPage.read(transfers, first, engine.parts.ResourceMap.SUPPLY_TRANSFER_STRIDE, engine.parts.ResourceMap.SUPPLY_TRANSFER_CLIENT.offset, "supply transfer without a client", "supply transfer client unreadable")
+        for client in page.pointers { engine.memory.Memory.hint(client, 0xa8) }
+        for i in 0..page.pointers.len() {
+            let client = page.pointers[i]
+            let route = client.wrapping_add(engine.parts.ResourceMap.SUPPLY_ROUTE.offset)
+            check_route(route)?
+            let handle = client_handle(client, engine.parts.ResourceMap.SUPPLY_VTABLE_RVA)?
+            let key = RouteKey { class: engine.parts.ResourceMap.SUPPLY_ROUTE_CLASS, country: country.id, other: handle }
+            let row = walk.client_row(engine.parts.ResourceMap.SUPPLY_TRANSFER, client, handle, country.id, 0, key, route, ConvoyFields.read(client)?)
+            output.push(ClientRow { owner_ordinal: .Some(first + i.to_u32()), ..row })
+        }
+        if page.end is .Some(why) { return refuse(why)? }
+        first += std.num.min(transfers.count - first, PAGE)
+    }
+}
+
+priv fn market_manager(game_state: u64, why: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<u64>(plus(game_state, engine.world.GameState.MARKET_MANAGER.offset, MAP_OVERFLOW)?), why)?
+}
+
+/// Pushes the contracts of the market. A contract has its convoys inside itself.
+fn MapWalk.push_market(walk: MapWalk, mut output: Vec<ClientRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = market_manager(walk.game_state, "market manager unreadable")?
+    if manager == 0 { return }
+    let contracts = need(engine.memory.List.read(plus(manager, engine.parts.ResourceMap.MARKET_OWNED_CONTRACTS.offset, MAP_OVERFLOW)?, 8), "market contracts unreadable")?
+    let first: u32 = 0
+    while first < contracts.count {
+        let page = PointerPage.read(contracts, first, 8, 0, "null market contract in the owned list", "market contract unreadable")
+        for contract in page.pointers { engine.memory.Memory.hint(contract.wrapping_add(engine.parts.ResourceMap.CONTRACT_SELLER.offset), 0x168) }
+        for pointer in page.pointers {
+            let contract = the<PurchaseContract>(pointer)
+            let no_party = "market contract parties unreadable"
+            let raw_seller = contract.expect(PurchaseContract.SELLER, no_party)?
+            let raw_buyer = contract.expect(PurchaseContract.BUYER, no_party)?
+            let seller = walk.countries.resolve(raw_seller)?.id
+            let buyer = walk.countries.resolve(raw_buyer)?.id
+            let client = pointer.wrapping_add(engine.parts.ResourceMap.CONTRACT_CLIENT.offset)
+            let route = client_route(engine.memory.read<u64>(client.wrapping_add(engine.parts.ResourceMap.CONTRACT_CLIENT_ROUTE.offset)))?
+            let handle = client_handle(client, engine.parts.ResourceMap.CONTRACT_CLIENT_VTABLE_RVA)?
+            let key = RouteKey { class: engine.parts.ResourceMap.DELIVERY_ROUTE_CLASS, country: seller, other: buyer }
+            output.push(walk.client_row(engine.parts.ResourceMap.MARKET, client, handle, seller, buyer, key, route, ConvoyFields.read(client)?))
+        }
+        if page.end is .Some(why) { return refuse(why)? }
+        first += std.num.min(contracts.count - first, PAGE)
+    }
+}
+
+/// One of the game's lists that give clients their order: that of lend-lease received by a country, or of what it sells or
+/// buys in the market.
+@derive(Copy, Eq, Ord)
+priv struct ClientOrder { country: u32, category: u8, is_owner: bool }
+
+/// Fills in the places that the clients from `first` on have in the lists of their countries.
+fn MapWalk.order_clients(walk: MapWalk, first: u64, mut clients: Vec<ClientRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let places: Vec<(u32, u64)> = []
+    let orders: Vec<ClientOrder> = []
+    for i in first..clients.len() {
+        places.push((clients[i].handle, i))
+        if clients[i].category == engine.parts.ResourceMap.LEND_LEASE { orders.push(ClientOrder { country: clients[i].other, category: clients[i].category, is_owner: false }) }
+        if clients[i].category == engine.parts.ResourceMap.MARKET {
+            orders.push(ClientOrder { country: clients[i].owner, category: clients[i].category, is_owner: true })
+            orders.push(ClientOrder { country: clients[i].other, category: clients[i].category, is_owner: false })
+        }
+    }
+    places.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for i in 1..std.num.max(places.len(), 1) { if places[i].0 == places[i - 1].0 { return refuse("duplicate convoy client handle in native order index")? } }
+    orders.sort()
+    orders.dedup()
+    for order in orders { walk.apply_order(order, places, mut clients)? }
+    for i in first..clients.len() {
+        let is_market = clients[i].category == engine.parts.ResourceMap.MARKET
+        let needs_other = is_market || clients[i].category == engine.parts.ResourceMap.LEND_LEASE
+        if (is_market && clients[i].owner_ordinal.is_none()) || (needs_other && clients[i].other_ordinal.is_none()) { return refuse("convoy directional native list position unavailable")? }
+    }
+}
+
+fn MapWalk.apply_order(walk: MapWalk, order: ClientOrder, places: Vec<(u32, u64)>, mut clients: Vec<ClientRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = walk.ordered_list(order)?
+    let client_at = if order.category == engine.parts.ResourceMap.MARKET { engine.parts.ResourceMap.CONTRACT_CLIENT.offset } else { 0 }
+    let first: u32 = 0
+    while first < list.count {
+        let page = PointerPage.read(list, first, 8, 0, "null convoy order entry", "convoy order entry unreadable")
+        for i in 0..page.pointers.len() {
+            let address = page.pointers[i].wrapping_add(client_at)
+            let handle = the<ConvoyClient>(address).expect(ConvoyClient.HANDLE, "convoy client handle unreadable")?
+            let .Some(row) = row_with(places, handle) else { continue }
+            let ordinal = first + i.to_u32()
+            let country = if order.is_owner { clients[row].owner } else { clients[row].other }
+            if clients[row].category != order.category || clients[row].address != address || country != order.country { return refuse("convoy directional order membership mismatch")? }
+            let is_placed = if order.is_owner { clients[row].owner_ordinal.is_some() } else { clients[row].other_ordinal.is_some() }
+            if is_placed { return refuse("duplicate convoy directional order membership")? }
+            if order.is_owner { clients[row].owner_ordinal = .Some(ordinal) } else { clients[row].other_ordinal = .Some(ordinal) }
+        }
+        if page.end is .Some(why) { return refuse(why)? }
+        first += std.num.min(list.count - first, PAGE)
+    }
+}
+/// The row of a client by its number.
+priv fn row_with(places: Vec<(u32, u64)>, handle: u32) -> Option<u64> {
+    let low: u64 = 0
+    let high = places.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if places[middle].0 == handle { return .Some(places[middle].1) }
+        if places[middle].0 < handle { low = middle + 1 } else { high = middle }
+    }
+    .None
+}
+
+fn MapWalk.ordered_list(walk: MapWalk, order: ClientOrder) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = walk.countries.resolve(order.country)?
+    if order.category == engine.parts.ResourceMap.LEND_LEASE {
+        let resources = resources_of(walk.countries, country)?
+        return need(engine.memory.List.read(plus(resources, engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, MAP_OVERFLOW)?, 8), "received lend-lease order list unreadable")?
+    }
+    let manager = market_manager(walk.game_state, "market order manager unreadable")?
+    let status = need(engine.memory.read<u64>(plus(country.pointer, engine.country.Country.EQUIPMENT_MARKET_STATUS.offset, MAP_OVERFLOW)?), "country market order status unreadable")?
+    let mismatch = "country market order manager mismatch"
+    if status == 0 { return refuse(mismatch)? }
+    if need(engine.memory.read<u64>(plus(status, MARKET_MANAGER.offset, MAP_OVERFLOW)?), "country market order backlink unreadable")? != manager { return refuse(mismatch)? }
+    let side = if order.is_owner { MARKET_SELLERS } else { MARKET_BUYERS }
+    let countries = need(engine.memory.List.read(plus(manager, side.offset, MAP_OVERFLOW)?, MarketContractManager.COUNTRY_VECTOR_STRIDE), "market directional order table unreadable")?
+    let header = need(countries.element(country.canonical_slot, MarketContractManager.COUNTRY_VECTOR_STRIDE), "market country order list missing")?
+    need(engine.memory.List.read(header, 8), "market country order list unreadable")?
+}

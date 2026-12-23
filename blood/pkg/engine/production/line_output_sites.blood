@@ -1,23 +1,46 @@
+/// Where the program turns factory output into equipment, and what a hook there reads of the line at hand.
 namespace engine.production
 
 @derive(Copy)
 pub struct LineOutputSites {}
 
-pub const LineOutputSites.CONVERSION_SOURCE_LAYOUT: [exe.Rva; 2] = [exe.Rva { at: 0x19c2900 }, exe.Rva { at: 0x1ac2810 }]
-pub fn LineOutputSites.credit() -> HookSite { sys.missing() }
-pub fn LineOutputSites.delivery() -> HookSite { sys.missing() }
-pub const LineOutputSites.LINE_HANDLE: engine.memory.Field<LineOutputSites, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-pub const LineOutputSites.LINE_ORGANISATION: engine.memory.Field<LineOutputSites, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
-pub const LineOutputSites.LINE_VARIANT: engine.memory.Field<LineOutputSites, u64> = engine.memory.Field { offset: 0x88 }
-pub fn LineOutputSites.rocket_advance() -> EntrySite { sys.missing() }
-pub const LineOutputSites.ROCKET_DELIVERY_RETURN: exe.Rva = exe.Rva { at: 0xff5a7a }
-pub const LineOutputSites.UNIT_SCALE: i64 = 100000
-pub const LineOutputSites.VARIANT_HANDLE: engine.memory.Field<LineOutputSites, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-
+/// A function with the places behind its calls: one for military lines, for ships, for railway guns and for refits.
+pub struct HookSite { pub name: str, pub rva: exe.Rva, pub callers: [exe.Rva; 4] }
 @derive(Copy)
 pub struct EntrySite { pub rva: exe.Rva }
 
-pub struct HookSite { pub name: str, pub rva: exe.Rva, pub callers: [exe.Rva; 4] }
+pub fn LineOutputSites.credit() -> HookSite { HookSite { name: "credit", rva: exe.Rva { at: 0x19bece0 }, callers: [exe.Rva { at: 0xff2ef7 }, exe.Rva { at: 0xff3980 }, exe.Rva { at: 0xff478c }, exe.Rva { at: 0xff62f5 }] } }
+pub fn LineOutputSites.delivery() -> HookSite { HookSite { name: "delivery", rva: exe.Rva { at: 0x140ab50 }, callers: [exe.Rva { at: 0xff2e94 }, exe.Rva { at: 0xff38ec }, exe.Rva { at: 0xff440d }, exe.Rva { at: 0xff62d0 }] } }
+pub fn LineOutputSites.rocket_advance() -> EntrySite { EntrySite { rva: exe.Rva { at: 0xff5980 } } }
+pub const LineOutputSites.ROCKET_DELIVERY_RETURN: exe.Rva = exe.Rva { at: 0xff5a7a }
+/// The functions that know how a conversion source is laid out.
+pub const LineOutputSites.CONVERSION_SOURCE_LAYOUT: [exe.Rva; 2] = [exe.Rva { at: 0x19c2900 }, exe.Rva { at: 0x1ac2810 }]
+pub const LineOutputSites.UNIT_SCALE: i64 = 100000
+
+pub const LineOutputSites.LINE_HANDLE: engine.memory.Field<LineOutputSites, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const LineOutputSites.LINE_ORGANISATION: engine.memory.Field<LineOutputSites, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
+pub const LineOutputSites.LINE_VARIANT: engine.memory.Field<LineOutputSites, u64> = engine.memory.Field { offset: 0x88 }
+pub const LineOutputSites.VARIANT_HANDLE: engine.memory.Field<LineOutputSites, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+priv const CONVERSION_COUNT: engine.memory.Field<engine.equipment.ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: engine.equipment.ProductionStatusEquipmentLine.CONVERSION_SOURCE_COUNT.offset }
+priv const CONVERSION_DATA: engine.memory.Field<engine.equipment.ProductionStatusEquipmentLine, u64> = engine.memory.Field { offset: engine.equipment.ProductionStatusEquipmentLine.CONVERSION_SOURCES.offset }
+
+/// The cheat that trains and builds units at once.
+priv const INSTANT_ARMY_TRAINING: exe.Rva = exe.Rva { at: 0x33dda9b }
+/// The four kinds of lines by the places of `HookSite.callers`. The cheat for units counts for ships and railway guns.
+priv const PRODUCER_KINDS: u64 = 4
+priv const PRODUCER_NAVAL: u64 = 1
+priv const PRODUCER_RAILWAY_GUN: u64 = 2
+
+/// A line that builds rockets.
+@derive(Copy)
+priv struct RocketLine {}
+priv const RocketLine.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f8a98 }
+priv const RocketLine.STATUS: engine.memory.Field<RocketLine, u64> = engine.memory.Field { offset: 0x38 }
+priv const RocketLine.VARIANT: engine.memory.Field<RocketLine, u64> = engine.memory.Field { offset: 0x40 }
+priv const RocketLine.SPEED: engine.memory.Field<RocketLine, i64> = engine.memory.Field { offset: 0x60 }
+/// The stat of a design that says what one piece costs.
+priv const COST_LANE: u64 = 9
+priv const ROCKET_LINES: engine.memory.Field<engine.equipment.ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x88 }
 
 @derive(Copy, Eq)
 pub enum RocketFailure { None, Country, Design, Line, Amount, Instant }
@@ -25,11 +48,133 @@ pub enum RocketFailure { None, Country, Design, Line, Amount, Instant }
 @derive(Copy, Eq)
 pub struct RocketTick { pub country: u32, pub variant: u64, pub spent_raw: i64, pub instant_raw: i64, pub failure: RocketFailure }
 
-pub fn LineOutputSites.applied_spending(country: u32, producer: u64, speed: i64) -> (i64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LineOutputSites.conversion_source(line: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LineOutputSites.converting(line: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LineOutputSites.output_events_per_pass(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LineOutputSites.producing_country(line: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LineOutputSites.read_rocket_spending<A: engine.equipment.StatWitness>(pointer: u64, witness: A) -> Option<RocketTick> needs { engine.memory.Game } { sys.missing() }
-pub fn RocketFailure.reason(failure: RocketFailure) -> Option<str> { sys.missing() }
-pub fn RocketFailure.from_raw(raw: u8) -> RocketFailure { sys.missing() }
+pub fn RocketFailure.reason(failure: RocketFailure) -> Option<str> {
+    match failure {
+        .None => .None
+        .Country => .Some("rocket spending country unreadable or unsupported")
+        .Design => .Some("rocket spending design unreadable or unsupported")
+        .Line => .Some("rocket spending receiver unreadable or unsupported")
+        .Amount => .Some("rocket spending input unreadable")
+        .Instant => .Some("rocket spending instant operands unreadable")
+    }
+}
+/// The number that a hook keeps of a failure.
+pub fn RocketFailure.from_raw(raw: u8) -> RocketFailure {
+    match raw {
+        0 => .None
+        1 => .Country
+        2 => .Design
+        3 => .Line
+        4 => .Amount
+        _ => .Instant
+    }
+}
+
+/// How many events one pass over all lines can cause at most: the hook's buffer has to hold them.
+pub fn LineOutputSites.output_events_per_pass(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let events: u64 = 0
+    let _ = visit_countries(game_state) { country =>
+        let status = the<engine.equipment.ProductionStatus>(engine.equipment.ProductionStatus.manager(country)?)
+        let equipment: [u8; 16] = [0; 16]
+        let rockets: [u8; 16] = [0; 16]
+        fill(status.address_of(engine.equipment.ProductionStatus.LINES), mut equipment, NO_OUTPUT_HEADER)?
+        fill(status.address_of(ROCKET_LINES), mut rockets, NO_OUTPUT_HEADER)?
+        events += need(engine.memory.List.from_header(equipment, 8), "production output equipment header invalid")?.count.to_u64()
+        events += need(engine.memory.List.from_header(rockets, 8), "production output Rocket header invalid")?.count.to_u64() * 2
+    }?
+    events
+}
+priv const NO_OUTPUT_HEADER: str = "production output sizing headers unreadable"
+
+/// The design that the first source of a converting line is of, `.None` for a line without sources.
+pub fn LineOutputSites.conversion_source(line: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let converting = the<engine.equipment.ProductionStatusEquipmentLine>(line)
+    let count = converting.expect(CONVERSION_COUNT, "production line conversion source count unreadable")?
+    if count < 0 { return refuse("production line conversion source count is negative")? }
+    if count == 0 { return .None }
+    let first = need(engine.memory.read<u64>(converting.read(CONVERSION_DATA) ?? 0), "production line conversion sources unreadable")?
+    if first == 0 { return .None }
+    let source = the<engine.parts.EquipmentConversionSource>(first).expect(engine.parts.EquipmentConversionSource.SOURCE_VARIANT, "production line conversion source unreadable")?
+    if source == 0 { return .None }
+    if source.to_u32() != game.values.native.equipment_variant.REFERENCE_TYPE { return refuse("production line conversion source is not an equipment variant")? }
+    .Some(source)
+}
+
+/// Whether a line turns old equipment into its design.
+pub fn LineOutputSites.converting(line: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = the<engine.equipment.ProductionStatusEquipmentLine>(line)
+    if own.expect(engine.equipment.ProductionStatusEquipmentLine.CONVERSION, "production line conversion control unreadable")? == 0 { return false }
+    is_conversion_target(own.expect(engine.equipment.ProductionStatusEquipmentLine.EQUIPMENT_VARIANT, "production line design unreadable")?)?
+}
+
+/// What of a line's `speed` is spent and what a cheat gives. `producer` is the place in `HookSite.callers`.
+pub fn LineOutputSites.applied_spending(country: u32, producer: u64, speed: i64) -> (i64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if producer >= PRODUCER_KINDS { return refuse("production output producer unsupported")? }
+    if is_construction_instant("production output instant flag unreadable")? { return (0, speed) }
+    if producer != PRODUCER_NAVAL && producer != PRODUCER_RAILWAY_GUN { return (speed, 0) }
+    if need(engine.memory.read<u8>(exe.sites.at(INSTANT_ARMY_TRAINING) ?? 0), "production output instant army training flag unreadable")? == 0 { return (speed, 0) }
+    let state = the<engine.world.GameState>(current_state("production output instant viewing state unreadable or null")?)
+    let unseen = "production output instant viewing country unreadable"
+    let playing = state.expect(engine.world.GameState.LOCAL_PLAYER_COUNTRY, unseen)?
+    let viewing = if playing > 0 { playing.to_u32() } else { state.expect(engine.world.GameState.OBSERVED_COUNTRY, unseen)? }
+    let applies = country == viewing
+    if !applies {
+        let links = need(state.list(engine.world.GameState.COUNTRY_LINKS, 4), "production output instant country links unreadable")?
+        let own = need(engine.memory.read<u32>(links.element(country, 4) ?? 0), "production output instant country link unreadable")?
+        applies = own == need(engine.memory.read<u32>(links.element(viewing, 4) ?? 0), "production output instant viewing link unreadable")?
+    }
+    if applies { (0, speed) } else { (speed, 0) }
+}
+
+/// What a rocket line spends in this pass, `.None` for a line without a design. What cannot be read is named in `failure`.
+pub fn LineOutputSites.read_rocket_spending<A: engine.equipment.StatWitness>(pointer: u64, witness: A) -> Option<RocketTick> needs { engine.memory.Game } {
+    let line = the<RocketLine>(pointer)
+    let variant: Option<u64> = if pointer == 0 { .None } else { line.read(RocketLine.VARIANT) }
+    if variant == .Some(0) { return .None }
+    let status: Option<u64> = if pointer == 0 { .None } else { line.read(RocketLine.STATUS) }
+    let country: Option<u32> = if status is .Some(at) { (try status_country(at)).ok() } else { .None }
+    let design: Option<u64> = if variant is .Some(at) { (try engine.equipment.EquipmentVariantIdentity.identity(at)).ok() } else { .None }
+    let tick = RocketTick { country: country ?? 0, variant: design ?? 0, spent_raw: 0, instant_raw: 0, failure: .None }
+    if country.is_none() { return .Some(RocketTick { failure: .Country, ..tick }) }
+    if design.is_none() { return .Some(RocketTick { failure: .Design, ..tick }) }
+    if !line.is_at(RocketLine.VTABLE_RVA) { return .Some(RocketTick { failure: .Line, ..tick }) }
+    let .Some(speed) = line.read(RocketLine.SPEED) else { return .Some(RocketTick { failure: .Amount, ..tick }) }
+    let instant = engine.memory.read<u8>(exe.sites.at(INSTANT_CONSTRUCTION) ?? 0)
+    if instant == .Some(0) { return .Some(RocketTick { spent_raw: speed, ..tick }) }
+    if instant.is_some() {
+        // The cheat gives at least one whole piece.
+        let cost = try engine.equipment.EquipmentVariant.verified_cached_stat(variant ?? 0, COST_LANE, witness)
+        if cost is .Ok(stat) && stat.variant_id == tick.variant && line.read(RocketLine.VARIANT) == variant { return .Some(RocketTick { instant_raw: std.num.max(speed, stat.value), ..tick }) }
+    }
+    .Some(RocketTick { failure: .Instant, ..tick })
+}
+
+/// The country that an equipment line belongs to.
+pub fn LineOutputSites.producing_country(line: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    line_owner(line, [engine.parts.MilitaryProductionLine.VTABLE_RVA, engine.parts.NavalProductionLine.VTABLE_RVA, engine.parts.RailwayGunProductionLine.VTABLE_RVA, engine.parts.ShipRefitProductionLine.VTABLE_RVA])?
+}
+
+/// The country that a line of one of these classes belongs to.
+priv fn line_owner(line: u64, tables: [exe.Rva]) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unread = "production line owner unreadable"
+    if line == 0 { return refuse(unread)? }
+    let head: [u8; 16] = [0; 16]
+    fill(line, mut head, unread)?
+    let status = the<engine.parts.ProductionLine>(line).expect(engine.parts.ProductionLine.PRODUCTION_STATUS, unread)?
+    if exe.sites.which(std.bytes.load_u64_le(head, 0), tables).is_none() { return refuse("production line vtable mismatch")? }
+    if std.bytes.load_u64_le(head, 8) == 0 { return refuse("production line handle is null")? }
+    status_country(status)?
+}
+priv fn status_country(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = the<engine.equipment.ProductionStatus>(pointer)
+    if pointer == 0 || !status.is_at(engine.equipment.ProductionStatus.VTABLE_RVA) { return refuse("production status vtable mismatch")? }
+    let country = the<engine.country.Country>(live(status.read(engine.equipment.ProductionStatus.COUNTRY), "production status country unreadable or null")?)
+    let unread = "production country unreadable"
+    let table = need(engine.memory.read<u64>(country.address), unread)?
+    let id = country.expect(engine.country.Country.ID, unread)?
+    let backlink = country.expect(engine.country.Country.PRODUCTION_STATUS, unread)?
+    if exe.sites.at(engine.country.Country.VTABLE_RVA) != .Some(table) { return refuse("production country vtable mismatch")? }
+    if id == 0 { return refuse("production country id is zero")? }
+    if backlink != pointer { return refuse("production country status mismatch")? }
+    id
+}

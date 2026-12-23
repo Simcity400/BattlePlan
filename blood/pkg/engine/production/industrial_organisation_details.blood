@@ -1,30 +1,249 @@
+/// What an industrial organisation has become: its size and funds, its traits and policies, and what it works on.
 namespace engine.production
 
 @derive(Copy)
 pub struct IndustrialOrganisationDetails {}
 
-pub const IndustrialOrganisationDetails.FLAGS: engine.memory.Field<IndustrialOrganisationDetails, engine.memory.Place> = engine.memory.Field { offset: 0x1f8 }
 pub const IndustrialOrganisationDetails.VARIABLES: engine.memory.Field<IndustrialOrganisationDetails, engine.memory.Place> = engine.memory.Field { offset: 0x1c0 }
+pub const IndustrialOrganisationDetails.FLAGS: engine.memory.Field<IndustrialOrganisationDetails, engine.memory.Place> = engine.memory.Field { offset: 0x1f8 }
+
+priv const DETAIL_RESEARCH_BONUS: engine.memory.Field<IndustrialOrganisation, i64> = engine.memory.Field { offset: 0xa0 }
+priv const DETAIL_TASK_CAPACITY: engine.memory.Field<IndustrialOrganisation, i32> = engine.memory.Field { offset: 0xa8 }
+priv const DETAIL_RESEARCH_COST: engine.memory.Field<IndustrialOrganisation, i64> = engine.memory.Field { offset: 0xb0 }
+priv const DETAIL_PRODUCTION_COST: engine.memory.Field<IndustrialOrganisation, i64> = engine.memory.Field { offset: 0xb8 }
+priv const DETAIL_TEAM_COST: engine.memory.Field<IndustrialOrganisation, i32> = engine.memory.Field { offset: 0xc0 }
+priv const DETAIL_FUNDS_FACTOR: engine.memory.Field<IndustrialOrganisation, i64> = engine.memory.Field { offset: 0xc8 }
+priv const DETAIL_SIZE_FACTOR: engine.memory.Field<IndustrialOrganisation, i64> = engine.memory.Field { offset: 0xd0 }
+priv const DETAIL_FUNDS: engine.memory.Field<IndustrialOrganisation, i64> = engine.memory.Field { offset: 0x128 }
+priv const DETAIL_SIZE: engine.memory.Field<IndustrialOrganisation, i32> = engine.memory.Field { offset: 0x130 }
+priv const DETAIL_POINTS: engine.memory.Field<IndustrialOrganisation, i32> = engine.memory.Field { offset: 0x134 }
+priv const DETAIL_UPGRADES: engine.memory.Field<IndustrialOrganisation, u8> = engine.memory.Field { offset: 0x138 }
+priv const DETAIL_UNLOCKED: engine.memory.Field<IndustrialOrganisation, engine.memory.Place> = engine.memory.Field { offset: 0x140 }
+priv const DETAIL_QUEUED: engine.memory.Field<IndustrialOrganisation, engine.memory.List> = engine.memory.Field { offset: 0x150 }
+priv const DETAIL_QUEUE_INDEX: engine.memory.Field<IndustrialOrganisation, i32> = engine.memory.Field { offset: 0x168 }
+priv const DETAIL_ALLOWED_POLICIES: engine.memory.Field<IndustrialOrganisation, engine.memory.List> = engine.memory.Field { offset: 0x170 }
+priv const DETAIL_POLICY: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x188 }
+priv const DETAIL_COOLDOWN: engine.memory.Field<IndustrialOrganisation, i32> = engine.memory.Field { offset: 0x190 + engine.parts.GameDate.DATE_BASE.offset }
+priv const DETAIL_HAS_COOLDOWN: engine.memory.Field<IndustrialOrganisation, u8> = engine.memory.Field { offset: 0x1a8 }
+priv const DETAIL_SOURCE: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0x1b0 }
+priv const DETAIL_HAS_SOURCE: engine.memory.Field<IndustrialOrganisation, u8> = engine.memory.Field { offset: 0x1b8 }
+
+/// A node of the map of unlocked traits: the trait's own object, with its keyword in it.
+@derive(Copy)
+priv struct TraitNode {}
+priv const TraitNode.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27c31e0 }
+priv const TraitNode.TABLE: engine.memory.Field<TraitNode, u64> = engine.memory.Field { offset: 0x20 }
+priv const TraitNode.TOKEN: engine.memory.Field<TraitNode, u32> = engine.memory.Field { offset: 0x28 }
+/// A trait that waits to be unlocked.
+priv const QUEUED_STRIDE: u64 = 16
+priv const QUEUED_TOKEN: u64 = 8
+
+/// What an organisation works on: a technology, a production line, or nothing yet.
+priv const TASK_VTABLE: exe.Rva = exe.Rva { at: 0x28648a8 }
+priv const TASK_STRIDE: u64 = 24
+priv const TASK_TECHNOLOGY: u64 = 8
+priv const TASK_LINE: u64 = 16
 
 @derive(Copy)
-pub struct IndustrialOrganisationDetailsFreshness { pub rosters: bool, pub variables: bool, pub flags: bool }
+priv struct TaskTechnology {}
+priv const TaskTechnology.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f17a0 }
+priv const TaskTechnology.HANDLE: engine.memory.Field<TaskTechnology, u32> = engine.memory.Field { offset: 0x8 }
+priv const TaskTechnology.STATUS: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x158 }
+priv const TaskTechnology.TEMPLATE: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x160 }
+@derive(Copy)
+priv struct TaskTechnologyStatus {}
+priv const TaskTechnologyStatus.COUNTRY: engine.memory.Field<TaskTechnologyStatus, u64> = engine.memory.Field { offset: 0x130 }
+@derive(Copy)
+priv struct TaskTechnologyTemplate {}
+priv const TaskTechnologyTemplate.INDEX: engine.memory.Field<TaskTechnologyTemplate, i32> = engine.memory.Field { offset: 0x38 }
+priv const TaskTechnologyTemplate.TOKEN: engine.memory.Field<TaskTechnologyTemplate, u32> = engine.memory.Field { offset: 0x3c }
+
+/// A policy that a country may give its organisations.
+@derive(Copy)
+priv struct OrganisationPolicy {}
+priv const OrganisationPolicy.TABLE: engine.memory.Field<OrganisationPolicy, u64> = engine.memory.Field { offset: 0 }
+priv const OrganisationPolicy.TOKEN: engine.memory.Field<OrganisationPolicy, u32> = engine.memory.Field { offset: engine.equipment.ProductionStatus.POLICY_TOKEN }
+priv const OrganisationPolicy.NAME: engine.memory.Field<OrganisationPolicy, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+priv const OrganisationPolicy.COUNTRY: engine.memory.Field<OrganisationPolicy, u32> = engine.memory.Field { offset: 0x30 }
+priv const OrganisationPolicy.COST: engine.memory.Field<OrganisationPolicy, i32> = engine.memory.Field { offset: 0x48 }
+priv const OrganisationPolicy.DAYS: engine.memory.Field<OrganisationPolicy, i32> = engine.memory.Field { offset: 0x4c }
+priv const OrganisationPolicy.CACHED_SCORE: engine.memory.Field<OrganisationPolicy, i64> = engine.memory.Field { offset: 0x50 }
 
 @derive(Eq)
 pub struct IndustrialOrganisationDetailsRow {
-    pub organisation: u64
-    pub country: u32
-    pub state: game.values.industrial_organisations.State
-    pub unlocked: Vec<u32>
-    pub queued: Vec<u32>
-    pub allowed_policies: Vec<u32>
-    pub tasks: Vec<game.values.industrial_organisations.Task>
-    pub variables: game.values.industrial_organisations.Variables
-    pub flags: Vec<game.values.script_flag.Row>
+    pub organisation: u64 = 0
+    pub country: u32 = 0
+    pub state: game.values.industrial_organisations.State = game.values.industrial_organisations.State {}
+    pub unlocked: Vec<u32> = []
+    pub queued: Vec<u32> = []
+    pub allowed_policies: Vec<u32> = []
+    pub tasks: Vec<game.values.industrial_organisations.Task> = []
+    pub variables: game.values.industrial_organisations.Variables = game.values.industrial_organisations.Variables { seed: .None, entries: [] }
+    pub flags: Vec<game.values.script_flag.Row> = []
+}
+pub fn IndustrialOrganisationDetailsRow.new() -> IndustrialOrganisationDetailsRow { IndustrialOrganisationDetailsRow {} }
+
+/// Which parts are read anew. The others stay as they are in the row.
+@derive(Copy)
+pub struct IndustrialOrganisationDetailsFreshness { pub rosters: bool, pub variables: bool, pub flags: bool }
+pub const IndustrialOrganisationDetailsFreshness.ALL: IndustrialOrganisationDetailsFreshness = IndustrialOrganisationDetailsFreshness { rosters: true, variables: true, flags: true }
+
+priv const DETAIL_OVERFLOW: str = "organisation detail address overflow"
+priv const DETAIL: Words = Words { behind: DETAIL_OVERFLOW, lost: "organisation detail field unreadable" }
+
+/// Reads the policies that a production status offers. Unless `fresh_cached`, a policy that `output` holds already keeps its
+/// name, country and score, which the game works out once.
+pub fn IndustrialOrganisationDetails.capture_policies_selected(status: u64, mut output: Vec<game.values.industrial_organisations.Policy>, fresh_cached: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let policies = need(engine.memory.List.read(plus(status, engine.equipment.ProductionStatus.POLICIES.offset, DETAIL_OVERFLOW)?, 8), "organisation country policy array invalid")?
+    let is_anew = fresh_cached || output.len() != policies.count.to_u64()
+    output.truncate(policies.count.to_u64())
+    for index in 0..policies.count {
+        let place = need(policies.element(index, 8), "organisation country policy address overflow")?
+        let policy = the<OrganisationPolicy>(need(engine.memory.read<u64>(place), DETAIL.lost)?)
+        let words = Words { behind: DETAIL_OVERFLOW, lost: "organisation policy fields unreadable" }
+        let table = take(policy, OrganisationPolicy.TABLE, words)?
+        let token = take(policy, OrganisationPolicy.TOKEN, words)?
+        let cost = take(policy, OrganisationPolicy.COST, words)?
+        let days = take(policy, OrganisationPolicy.DAYS, words)?
+        if table != site(engine.equipment.ProductionStatus.POLICY_VTABLE_RVA, "organisation policy module overflow")? { return refuse("organisation policy vtable mismatch")? }
+        let at = index.to_u64()
+        if at < output.len() && !is_anew && output[at].token == token {
+            output[at].cost = cost
+            output[at].days = days
+            continue
+        }
+        let country = take(policy, OrganisationPolicy.COUNTRY, DETAIL)?
+        let cached_score_raw = take(policy, OrganisationPolicy.CACHED_SCORE, DETAIL)?
+        let name = engine.memory.TextAt.read(plus(policy.address, OrganisationPolicy.NAME.offset, DETAIL_OVERFLOW)?)?.bytes()?
+        let read = game.values.industrial_organisations.Policy { token, cost, days, country, name, cached_score_raw }
+        if at < output.len() { output[at] = move read } else { output.push(move read) }
+    }
 }
 
-pub struct IndustrialOrganisationDetailsScratch {}
+/// How much more or less a country pays for a policy.
+pub fn IndustrialOrganisationDetails.policy_cost_modifier(country: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.world.ModifierAccumulator.requested_effective_at(plus(country, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, DETAIL_OVERFLOW)?, game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST)?
+}
 
-pub fn IndustrialOrganisationDetails.capture_policies_selected(status: u64, mut output: Vec<game.values.industrial_organisations.Policy>, fresh_cached: bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IndustrialOrganisationDetails.capture_selected(pointer: u64, organisation: u64, country: u32, mut row: IndustrialOrganisationDetailsRow, mut scratch: IndustrialOrganisationDetailsScratch, fresh: IndustrialOrganisationDetailsFreshness) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IndustrialOrganisationDetails.policy_cost_modifier(country: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IndustrialOrganisationDetailsScratch.allocated_bytes(scratch: IndustrialOrganisationDetailsScratch) -> u64 { sys.missing() }
+/// Reads the organisation at `pointer` into `row`.
+pub fn IndustrialOrganisationDetails.capture_selected(pointer: u64, organisation: u64, country: u32, mut row: IndustrialOrganisationDetailsRow, fresh: IndustrialOrganisationDetailsFreshness) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    row.organisation = organisation
+    row.country = country
+    let own = the<IndustrialOrganisation>(pointer)
+    row.state = read_state(own)?
+    if fresh.rosters {
+        read_unlocked(own, mut row.unlocked)?
+        read_tokens(own, DETAIL_QUEUED, QUEUED_STRIDE, QUEUED_TOKEN, mut row.queued)?
+        read_tokens(own, DETAIL_ALLOWED_POLICIES, 4, 0, mut row.allowed_policies)?
+    }
+    read_tasks(own, mut row.tasks)?
+    if fresh.variables { read_variables(plus(pointer, IndustrialOrganisationDetails.VARIABLES.offset, DETAIL_OVERFLOW)?, mut row.variables)? }
+    if fresh.flags {
+        row.flags.clear()
+        engine.equipment.FlagManager.walk(plus(pointer, IndustrialOrganisationDetails.FLAGS.offset, DETAIL_OVERFLOW)?, mut row.flags)?
+    }
+}
+
+priv fn read_state(own: engine.memory.Object<IndustrialOrganisation>) -> game.values.industrial_organisations.State needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let has_cooldown = take(own, DETAIL_HAS_COOLDOWN, DETAIL)? != 0
+    let has_source = take(own, DETAIL_HAS_SOURCE, DETAIL)? != 0
+    let source: Option<[u32; 2]> = .None
+    if has_source {
+        let words = take(own, DETAIL_SOURCE, DETAIL)?
+        source = .Some([words.to_u32(), (words >> 32).to_u32()])
+    }
+    game.values.industrial_organisations.State {
+        research_bonus_raw: take(own, DETAIL_RESEARCH_BONUS, DETAIL)?
+        task_capacity: take(own, DETAIL_TASK_CAPACITY, DETAIL)?
+        research_assign_cost_raw: take(own, DETAIL_RESEARCH_COST, DETAIL)?
+        production_assign_cost_raw: take(own, DETAIL_PRODUCTION_COST, DETAIL)?
+        design_team_change_cost: take(own, DETAIL_TEAM_COST, DETAIL)?
+        funds_gain_factor_raw: take(own, DETAIL_FUNDS_FACTOR, DETAIL)?
+        size_cost_factor_raw: take(own, DETAIL_SIZE_FACTOR, DETAIL)?
+        funds_raw: take(own, DETAIL_FUNDS, DETAIL)?
+        size: take(own, DETAIL_SIZE, DETAIL)?
+        points: take(own, DETAIL_POINTS, DETAIL)?
+        upgrades: take(own, DETAIL_UPGRADES, DETAIL)?
+        queue_index: take(own, DETAIL_QUEUE_INDEX, DETAIL)?
+        policy: take(own, DETAIL_POLICY, DETAIL)?
+        cooldown_hour: if has_cooldown { .Some(take(own, DETAIL_COOLDOWN, DETAIL)?) } else { .None }
+        source_location: source
+    }
+}
+
+/// The keywords of the unlocked traits, in the order of the game's map.
+priv fn read_unlocked(own: engine.memory.Object<IndustrialOrganisation>, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let words: [u8; 16] = [0; 16]
+    fill(plus(own.address, DETAIL_UNLOCKED.offset, DETAIL_OVERFLOW)?, mut words, DETAIL.lost)?
+    let (head, _) = need((try engine.memory.TreeCursor.header(words)).ok(), "organisation unlocked map header invalid")?
+    let sentinel: [u8; 26] = [0; 26]
+    fill(head, mut sentinel, "organisation unlocked sentinel unreadable")?
+    let cursor = need((try engine.memory.TreeCursor.from_parts(words, sentinel)).ok(), "organisation unlocked map sentinel invalid")?
+    output.clear()
+    loop {
+        let .Some(node) = need((try cursor.advance()).ok(), "organisation unlocked map traversal invalid")? else { break }
+        let unlocked = the<TraitNode>(node)
+        if take(unlocked, TraitNode.TABLE, DETAIL)? != site(TraitNode.VTABLE_RVA, "organisation trait module overflow")? { return refuse("organisation unlocked trait identity mismatch")? }
+        output.push(take(unlocked, TraitNode.TOKEN, DETAIL)?)
+    }
+}
+
+/// The keywords in a list whose elements are `stride` bytes apart and hold theirs at `offset`.
+priv fn read_tokens(own: engine.memory.Object<IndustrialOrganisation>, field: engine.memory.Field<IndustrialOrganisation, engine.memory.List>, stride: u64, offset: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(engine.memory.List.read(plus(own.address, field.offset, DETAIL_OVERFLOW)?, stride), "organisation token array unreadable or invalid")?
+    output.clear()
+    for index in 0..list.count {
+        let element = need(list.element(index, stride), "organisation token address overflow")?
+        output.push(need(engine.memory.read<u32>(plus(element, offset, DETAIL_OVERFLOW)?), DETAIL.lost)?)
+    }
+}
+
+priv fn read_tasks(own: engine.memory.Object<IndustrialOrganisation>, mut output: Vec<game.values.industrial_organisations.Task>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tasks = need(engine.memory.List.read(plus(own.address, engine.parts.IndustrialOrganisation.PRODUCTION_LINES.offset, DETAIL_OVERFLOW)?, TASK_STRIDE), "organisation task array unreadable or invalid")?
+    output.clear()
+    let bytes: [u8; 24] = [0; 24]
+    for index in 0..tasks.count {
+        fill(need(tasks.element(index, TASK_STRIDE), "organisation task address overflow")?, mut bytes, "organisation task unreadable")?
+        if std.bytes.load_u64_le(bytes, 0) != site(TASK_VTABLE, "organisation task module overflow")? { return refuse("organisation task vtable mismatch")? }
+        let technology = read_technology(std.bytes.load_u64_le(bytes, TASK_TECHNOLOGY))?
+        let line = read_task_line(std.bytes.load_u64_le(bytes, TASK_LINE))?
+        output.push(game.values.industrial_organisations.Task { technology, line })
+    }
+}
+priv fn read_technology(pointer: u64) -> Option<game.values.industrial_organisations.Technology> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return .None }
+    if need(engine.memory.read<u64>(pointer), DETAIL.lost)? != site(TaskTechnology.VTABLE_RVA, "organisation technology module overflow")? { return refuse("organisation task technology vtable mismatch")? }
+    let technology = the<TaskTechnology>(pointer)
+    let template = the<TaskTechnologyTemplate>(take(technology, TaskTechnology.TEMPLATE, DETAIL)?)
+    let status = the<TaskTechnologyStatus>(take(technology, TaskTechnology.STATUS, DETAIL)?)
+    let owner = the<engine.country.Country>(take(status, TaskTechnologyStatus.COUNTRY, DETAIL)?)
+    .Some(game.values.industrial_organisations.Technology {
+        country: take(owner, engine.country.Country.ID, DETAIL)?
+        handle: take(technology, TaskTechnology.HANDLE, DETAIL)?
+        index: take(template, TaskTechnologyTemplate.INDEX, DETAIL)?
+        token: take(template, TaskTechnologyTemplate.TOKEN, DETAIL)?
+    })
+}
+priv fn read_task_line(pointer: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return .None }
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, DETAIL.lost)?
+    if exe.sites.which(std.bytes.load_u64_le(head, 0), [engine.parts.MilitaryProductionLine.VTABLE_RVA, engine.parts.NavalProductionLine.VTABLE_RVA, engine.parts.ShipRefitProductionLine.VTABLE_RVA, engine.parts.RailwayGunProductionLine.VTABLE_RVA]).is_none() { return refuse("organisation task line identity mismatch")? }
+    .Some(std.bytes.load_u64_le(head, 8))
+}
+
+/// The variables of the organisation, sorted by name.
+priv fn read_variables(store: u64, mut output: game.values.industrial_organisations.Variables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries: Vec<engine.equipment.VariablesRow> = []
+    let names: Vec<u8> = []
+    let fresh = engine.equipment.VariablesFresh {}
+    let (walk, seed) = engine.equipment.Variables.read_store_carried(.Global, store, mut entries, mut names, mut fresh)?
+    if walk.outcome is .Unavailable(_) || walk.outcome is .Partial { .. } { return refuse("organisation variable store incomplete")? }
+    output.seed = seed
+    output.entries.clear()
+    for entry in entries {
+        let start = entry.name_start.to_u64()
+        output.entries.push(game.values.industrial_organisations.Variable { name: names[start..start + entry.name_len.to_u64()].to_vec(), value_raw: entry.value_raw })
+    }
+    output.entries.sort_by { a, b => a.name.cmp(b.name) }
+}

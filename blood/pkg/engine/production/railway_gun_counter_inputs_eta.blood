@@ -1,0 +1,120 @@
+/// How fast each railway gun goes: on rails by its design, the railway and its supply, on a ship like any transport.
+namespace engine.production
+
+priv const GUN_VARIANT: engine.memory.Field<engine.parts.RailwayGun, u64> = engine.memory.Field { offset: 0x338 }
+priv const GUN_SUPPLY_CAPACITY: engine.memory.Field<engine.parts.RailwayGun, i64> = engine.memory.Field { offset: 0x400 }
+priv const GUN_SUPPLY_REMAINING: engine.memory.Field<engine.parts.RailwayGun, i64> = engine.memory.Field { offset: 0x410 }
+priv const OUT_OF_SUPPLY_SPEED: exe.Rva = exe.Rva { at: 0x33e36d0 }
+priv const LAND_SPEED_SCALE: exe.Rva = exe.Rva { at: 0x33e10c8 }
+priv const NAVAL_SPEED_SCALE: exe.Rva = exe.Rva { at: 0x33e2cc0 }
+priv const RAILWAY_SPEED_GAIN: exe.Rva = exe.Rva { at: 0x33e0ae0 }
+
+priv const GUN_INPUT: str = "railway gun ETA input unreadable"
+priv const GUN_ETA: Words = Words { behind: GUN_OVERFLOW, lost: GUN_INPUT }
+priv fn gun_define(place: exe.Rva) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.read<i64>(site(place, GUN_OVERFLOW)?), GUN_INPUT)? }
+
+/// The top speed and the supply factor of a gun, once somebody asked for them.
+priv struct KnownSpeed { maximum: Option<Result<i64, engine.memory.Refused>>, supply: Option<Result<i64, engine.memory.Refused>> }
+/// The speeds of all guns of one walk, by the place of the gun.
+struct GunSpeeds { game_state: u64, registry: engine.equipment.HeaderResolver, known: Vec<KnownSpeed> }
+
+fn GunSpeeds.maximum(mut speeds: GunSpeeds, at: u64, gun: u64, words: exe.keywords.KeywordTables, mut speed_word: SpeedWord) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if speeds.known[at].maximum.is_none() {
+        let read = try speeds.read_maximum(gun, words, mut speed_word)
+        speeds.known[at].maximum = .Some(move read)
+    }
+    settled(speeds.known[at].maximum)?
+}
+fn GunSpeeds.read_maximum(mut speeds: GunSpeeds, gun: u64, words: exe.keywords.KeywordTables, mut speed_word: SpeedWord) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let handle = take(the<engine.parts.RailwayGun>(gun), GUN_VARIANT, GUN_ETA)?
+    let .Some(pointer) = speeds.registry.resolve(handle)? else { return 0 }
+    let variant = the<engine.equipment.EquipmentVariant>(pointer)
+    let mismatch = "railway gun ETA equipment variant identity mismatch"
+    if handle.to_u32() != game.values.native.equipment_variant.REFERENCE_TYPE || handle >> 32 == 0 { return refuse(mismatch)? }
+    if need(engine.memory.read<u64>(pointer), GUN_INPUT)? != site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, GUN_OVERFLOW)? { return refuse(mismatch)? }
+    if take(variant, engine.equipment.EquipmentVariant.TYPE, GUN_ETA)? != handle { return refuse(mismatch)? }
+    speed_word.check(words)?
+    variant_speed(speeds.game_state, pointer)?
+}
+/// Refuses when the game's word for the top speed is another one. The bonuses are looked up by its number.
+fn SpeedWord.check(mut word: SpeedWord, words: exe.keywords.KeywordTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if word.report.is_none() { word.report = .Some(try engine.equipment.Fixed.check(words)) }
+    if word.report is .Some(checked) {
+        match checked {
+            .Ok(report) => if report.failure([], [.MaximumSpeed]).is_some() { return refuse("railway gun ETA maximum_speed token layout mismatch")? }
+            .Err(refused) => return refuse(refused.why)?
+        }
+    }
+}
+/// Before the next hour: a check that could not be made is made again.
+fn SpeedWord.settle(mut word: SpeedWord) { if word.report is .Some(.Err(_)) { word.report = .None } }
+
+/// What a lack of supply leaves of the speed. Guns in exile do not feel it.
+fn GunSpeeds.supply(mut speeds: GunSpeeds, at: u64, gun: u64, is_exiled: bool) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if speeds.known[at].supply.is_none() { speeds.known[at].supply = .Some(try supply_factor(the(gun), is_exiled)) }
+    settled(speeds.known[at].supply)?
+}
+priv fn supply_factor(gun: engine.memory.Object<engine.parts.RailwayGun>, is_exiled: bool) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if is_exiled { return ONE }
+    let capacity = take(gun, GUN_SUPPLY_CAPACITY, GUN_ETA)?
+    let supplied: i64 = 0
+    if capacity >= 1 { supplied = supplied_share(take(gun, GUN_SUPPLY_REMAINING, GUN_ETA)?, capacity) }
+    if supplied >= ONE { return ONE }
+    ONE.wrapping_add(times(ONE.wrapping_sub(supplied), gun_define(OUT_OF_SUPPLY_SPEED)?))
+}
+/// The share of its supply that a gun still has. The two ends of the numbers count as all of it, as in the game.
+priv fn supplied_share(remaining: i64, capacity: i64) -> i64 {
+    if remaining <= std.i64.MIN + 1 || remaining == std.i64.MAX { return ONE }
+    std.num.clamp(remaining.wrapping_mul(ONE) / capacity, 0, ONE)
+}
+
+/// How far a gun is on the way to the province `next` and how fast it goes there.
+fn GunSpeeds.current(mut speeds: GunSpeeds, at: u64, gun: GunAt, row: RailwayGunCounterInputsRow, next: u32, words: exe.keywords.KeywordTables, mut speed_word: SpeedWord) -> EtaOperands needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let numerator = take(the<engine.army.Army>(gun.pointer), engine.army.Army.MOVEMENT_NUMERATOR, GUN_ETA)?
+    if gun.location == 0 { return refuse("railway gun ETA departure province is null")? }
+    let provinces = need(engine.memory.List.read(plus(speeds.game_state, engine.world.GameState.PROVINCES.offset, GUN_OVERFLOW)?, 8), "railway gun ETA province census invalid")?
+    let to = live_at(provinces, next, "railway gun ETA arrival province absent")?
+    let mismatch = "railway gun ETA endpoint identity mismatch"
+    if engine.army.Unit.registered_province(provinces, gun.location)? != row.province { return refuse(mismatch)? }
+    if engine.army.Unit.registered_province(provinces, to)? != next { return refuse(mismatch)? }
+    let is_overland = is_land(gun.location, row.province)? && is_land(to, next)?
+    if row.naval_transfer || !is_overland {
+        let area = take(the<engine.world.Province>(gun.location), engine.world.Province.STRATEGIC_REGION, GUN_ETA)?
+        let speed = engine.ship.NavalUnitTransfer.movement_speed(speeds.game_state, row.logical_owner, area)?
+        return EtaOperands { numerator, current_speed: times(speed, gun_define(NAVAL_SPEED_SCALE)?) }
+    }
+    let base_speed = speeds.maximum(at, gun.pointer, words, mut speed_word)?
+    let rail = railway_percentage(speeds.game_state, gun.location, to)?
+    let speed = base_speed.wrapping_add(times(rail, gun_define(RAILWAY_SPEED_GAIN)?))
+    let scaled = times(speed, gun_define(LAND_SPEED_SCALE)?)
+    EtaOperands { numerator, current_speed: times(scaled, speeds.supply(at, gun.pointer, row.exiled)?) }
+}
+priv fn is_land(province: u64, id: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let definition = the<engine.world.ProvinceDefinition>(take(the<engine.world.Province>(province), engine.world.Province.DEFINITION, GUN_ETA)?)
+    if take(definition, engine.world.ProvinceDefinition.ID, GUN_ETA)? != id { return refuse("railway gun ETA province definition identity mismatch")? }
+    take(definition, engine.world.ProvinceDefinition.TERRAIN_FLAGS, GUN_ETA)? & game.values.native.province.LAND_FLAG != 0
+}
+
+/// What the speed is worked out from at `hour`, and why a part of it is missing.
+fn GunSpeeds.fresh(mut speeds: GunSpeeds, at: u64, gun: u64, is_exiled: bool, is_at_sea: bool, hour: i32, words: exe.keywords.KeywordTables, mut speed_word: SpeedWord) -> (FreshEta, [Option<str>; 3]) needs { engine.memory.Game } {
+    let failures: [Option<str>; 3] = [.None, .None, .None]
+    let inputs = FreshEta { sample_hour: hour, maximum_speed: .None, land_supply_factor: .None, orders_group: .None }
+    if !is_at_sea {
+        let maximum = try speeds.maximum(at, gun, words, mut speed_word)
+        if maximum is .Err(refused) { failures[0] = .Some(refused.why.clone()) }
+        inputs.maximum_speed = maximum.ok()
+        let supply = try speeds.supply(at, gun, is_exiled)
+        if supply is .Err(refused) { failures[1] = .Some(refused.why.clone()) }
+        inputs.land_supply_factor = supply.ok()
+    }
+    let group = try gun_orders_group(gun, mut speeds.registry)
+    if group is .Err(refused) { failures[2] = .Some(refused.why.clone()) }
+    inputs.orders_group = group.ok()
+    (inputs, move failures)
+}
+/// The army that the gun itself takes its orders from, 0 for none.
+priv fn gun_orders_group(gun: u64, mut registry: engine.equipment.HeaderResolver) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = need(engine.memory.read<u64>(plus(gun, engine.army.Army.ORDERS_GROUP.offset, GUN_OVERFLOW)?), "railway gun genuine orders-group pointer unreadable")?
+    if pointer == 0 { return 0 }
+    registered_group(pointer, mut registry, "railway gun genuine orders-group registry identity mismatch")?
+}

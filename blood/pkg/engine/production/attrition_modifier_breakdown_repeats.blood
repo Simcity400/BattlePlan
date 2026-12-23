@@ -1,6 +1,0 @@
-namespace engine.production
-
-pub struct RepeatCache {}
-
-pub fn RepeatCache.allocated_bytes(cache: RepeatCache) -> u64 { sys.missing() }
-pub fn RepeatCache.clear(mut cache: RepeatCache) { sys.missing() }

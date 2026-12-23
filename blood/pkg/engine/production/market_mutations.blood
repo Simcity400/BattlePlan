@@ -1,3 +1,5 @@
+/// Where the program changes agreements and contracts of the market. A site with a call target is a call in the middle of a
+/// function, the others are functions.
 namespace engine.production
 
 @derive(Copy)
@@ -7,6 +9,39 @@ pub const MarketMutations.CONTRACT_REMOVAL_SITE: u64 = 30
 pub const MarketMutations.FUEL_LOST_SITE: u64 = 29
 pub const MarketMutations.FUEL_SENT_SITE: u64 = 4
 pub const MarketMutations.RETIRED_REFERENCE_ID: u32 = 0xfffe
-pub fn MarketMutations.sites() -> [MarketMutationsSite; 31] { sys.missing() }
 
 pub struct MarketMutationsSite { pub name: str, pub rva: exe.Rva, pub call_target: Option<exe.Rva> }
+
+pub fn MarketMutations.sites() -> [MarketMutationsSite; 31] { [
+    MarketMutationsSite { name: "agreement_amendment", rva: exe.Rva { at: 0x19f7c60 }, call_target: .None }
+    MarketMutationsSite { name: "outgoing_action_reset", rva: exe.Rva { at: 0x159f830 }, call_target: .None }
+    MarketMutationsSite { name: "incoming_action_reset", rva: exe.Rva { at: 0x159f710 }, call_target: .None }
+    MarketMutationsSite { name: "agreement_removal", rva: exe.Rva { at: 0x19f7780 }, call_target: .None }
+    MarketMutationsSite { name: "agreement_fuel_delivered_store", rva: exe.Rva { at: 0x19fad0e }, call_target: .None }
+    MarketMutationsSite { name: "equipment_delivery", rva: exe.Rva { at: 0x19f8f45 }, call_target: .Some(exe.Rva { at: 0x1092970 }) }
+    MarketMutationsSite { name: "equipment_loss", rva: exe.Rva { at: 0x19faf4a }, call_target: .Some(exe.Rva { at: 0x1092970 }) }
+    MarketMutationsSite { name: "inventory_reserve", rva: exe.Rva { at: 0x1a67f9e }, call_target: .Some(exe.Rva { at: 0x1092b70 }) }
+    MarketMutationsSite { name: "inventory_release", rva: exe.Rva { at: 0x1a67e4b }, call_target: .Some(exe.Rva { at: 0x1098700 }) }
+    MarketMutationsSite { name: "inventory_return", rva: exe.Rva { at: 0x1a67c3d }, call_target: .Some(exe.Rva { at: 0x1092970 }) }
+    MarketMutationsSite { name: "inventory_commitment", rva: exe.Rva { at: 0x1a68021 }, call_target: .Some(exe.Rva { at: 0x1098680 }) }
+    MarketMutationsSite { name: "price_overrides", rva: exe.Rva { at: 0x1452890 }, call_target: .None }
+    MarketMutationsSite { name: "subsidy_grant", rva: exe.Rva { at: 0x14527f0 }, call_target: .None }
+    MarketMutationsSite { name: "subsidy_use", rva: exe.Rva { at: 0x1452a50 }, call_target: .None }
+    MarketMutationsSite { name: "subsidy_return", rva: exe.Rva { at: 0x14526e0 }, call_target: .None }
+    MarketMutationsSite { name: "automation_options", rva: exe.Rva { at: 0x1bae1c0 }, call_target: .None }
+    MarketMutationsSite { name: "once_schedule_subtraction", rva: exe.Rva { at: 0x19f8bfd }, call_target: .Some(exe.Rva { at: 0x1098680 }) }
+    MarketMutationsSite { name: "purchase_contract_registration", rva: exe.Rva { at: 0x1a66a70 }, call_target: .None }
+    MarketMutationsSite { name: "purchase_request_creation", rva: exe.Rva { at: 0x1a671f0 }, call_target: .None }
+    MarketMutationsSite { name: "purchase_request_removal", rva: exe.Rva { at: 0xe5b990 }, call_target: .None }
+    MarketMutationsSite { name: "purchase_contract_destruction", rva: exe.Rva { at: 0xe60420 }, call_target: .None }
+    MarketMutationsSite { name: "purchase_delivery", rva: exe.Rva { at: 0x1a65cc0 }, call_target: .None }
+    MarketMutationsSite { name: "purchase_delivered_items", rva: exe.Rva { at: 0x1a65dd6 }, call_target: .Some(exe.Rva { at: 0x14535d0 }) }
+    MarketMutationsSite { name: "purchase_payment", rva: exe.Rva { at: 0x1a65e06 }, call_target: .Some(exe.Rva { at: 0x14f63e0 }) }
+    MarketMutationsSite { name: "purchase_daily_delivery", rva: exe.Rva { at: 0x1a65be0 }, call_target: .None }
+    MarketMutationsSite { name: "route_equipment_rebuild", rva: exe.Rva { at: 0x1a66610 }, call_target: .None }
+    MarketMutationsSite { name: "route_equipment_generate", rva: exe.Rva { at: 0x1a666bc }, call_target: .Some(exe.Rva { at: 0x1455000 }) }
+    MarketMutationsSite { name: "route_equipment_subtract", rva: exe.Rva { at: 0x1a666e1 }, call_target: .Some(exe.Rva { at: 0x1098680 }) }
+    MarketMutationsSite { name: "market_generated_item", rva: exe.Rva { at: 0x1455155 }, call_target: .Some(exe.Rva { at: 0x1092b70 }) }
+    MarketMutationsSite { name: "agreement_fuel_lost_store", rva: exe.Rva { at: 0x19fae8a }, call_target: .None }
+    MarketMutationsSite { name: "purchase_contract_removal", rva: exe.Rva { at: 0x1a66b80 }, call_target: .None }
+] }

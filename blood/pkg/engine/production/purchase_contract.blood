@@ -1,21 +1,26 @@
+/// A contract of the international market, `CPurchaseContract`.
 namespace engine.production
 
 @derive(Copy)
 pub struct PurchaseContract {}
 
-pub const PurchaseContract.BUYER: engine.memory.Field<PurchaseContract, engine.memory.Place> = engine.memory.Field { offset: 0x5c }
-pub const PurchaseContract.COMPLETED: engine.memory.Field<PurchaseContract, engine.memory.Place> = engine.memory.Field { offset: 0x25c }
-pub const PurchaseContract.EQUIPMENT_PROGRESS: engine.memory.Field<PurchaseContract, engine.memory.Place> = engine.memory.Field { offset: 0x1e8 }
-pub const PurchaseContract.ID_TYPE: engine.memory.Field<PurchaseContract, u64> = engine.memory.Field { offset: 0x8 }
-pub const PurchaseContract.REGISTERED: engine.memory.Field<PurchaseContract, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
-pub const PurchaseContract.SELLER: engine.memory.Field<PurchaseContract, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
-pub const PurchaseContract.SPEED: engine.memory.Field<PurchaseContract, engine.memory.Place> = engine.memory.Field { offset: 0xc0 }
-pub const PurchaseContract.TYPE: u32 = 81
 pub const PurchaseContract.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29e83d0 }
+pub const PurchaseContract.TYPE: u32 = 81
+pub const PurchaseContract.ID_TYPE: engine.memory.Field<PurchaseContract, u64> = engine.memory.Field { offset: 0x8 }
+pub const PurchaseContract.REGISTERED: engine.memory.Field<PurchaseContract, u8> = engine.memory.Field { offset: 0x10 }
+pub const PurchaseContract.SELLER: engine.memory.Field<PurchaseContract, u32> = engine.memory.Field { offset: 0x58 }
+pub const PurchaseContract.BUYER: engine.memory.Field<PurchaseContract, u32> = engine.memory.Field { offset: 0x5c }
+pub const PurchaseContract.SPEED: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0xc0 }
+priv const PurchaseContract.CONVOYS_ASSIGNED: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x118 }
+priv const PurchaseContract.CONVOYS_TOTAL: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x11c }
+priv const PurchaseContract.EFFICIENCY: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1c0 }
+priv const PurchaseContract.DAYS: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x1d0 }
+priv const PurchaseContract.FACTORY_PROGRESS: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1e0 }
+pub const PurchaseContract.EQUIPMENT_PROGRESS: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1e8 }
+priv const PurchaseContract.COLLECTED: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1f0 }
+pub const PurchaseContract.COMPLETED: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x25c }
 
-pub struct PurchaseContractMembership {}
-
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct PurchaseContractRow {
     pub id: u64
     pub seller: u32
@@ -31,5 +36,91 @@ pub struct PurchaseContractRow {
     pub completed_deliveries: i32
 }
 
-pub fn PurchaseContract.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PurchaseContract.walk_buffer(game_state: u64, mut output: Vec<PurchaseContractRow>, mut scratch: Vec<PurchaseContractMembership>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes all contracts, by rising id. Each must stand once in the lists of its seller and of its buyer.
+pub fn PurchaseContract.walk(game_state: u64, mut output: Vec<PurchaseContractRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let contracts = MarketContracts.read(game_state)?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let is_known = false
+    for slot in 1..std.num.max(std.num.min(countries.count(), std.num.min(contracts.sellers.count, contracts.buyers.count)), 1) {
+        let found = countries.at(slot)?
+        if found is .Some(country) {
+            check_market(country.pointer, contracts.manager)?
+            is_known = true
+            break
+        }
+    }
+    if !is_known { return refuse("market manager has no authenticated country backlink")? }
+    let rows: Vec<PurchaseContractRow> = []
+    let sold: Vec<(u32, u64)> = []
+    let bought: Vec<(u32, u64)> = []
+    for index in 0..contracts.owned.count {
+        let pointer = live_at(contracts.owned, index, "owned market contract pointer unreadable or null")?
+        let row = read_contract(pointer)?
+        let seller = countries.resolve(row.seller)?
+        let buyer = countries.resolve(row.buyer)?
+        check_market(seller.pointer, contracts.manager)?
+        check_market(buyer.pointer, contracts.manager)?
+        rows.push(row)
+        sold.push((seller.canonical_slot, pointer))
+        bought.push((buyer.canonical_slot, pointer))
+    }
+    rows.sort_by { a, b => a.id.cmp(b.id) }
+    for i in 1..std.num.max(rows.len(), 1) { if rows[i].id == rows[i - 1].id { return refuse("duplicate owned market contract id")? } }
+    check_listed(contracts.sellers, mut sold)?
+    check_listed(contracts.buyers, mut bought)?
+    output.append_move(move rows)
+}
+
+/// Refuses unless every contract stands exactly once in the list of its country.
+priv fn check_listed(sides: engine.memory.List, mut contracts: Vec<(u32, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    contracts.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let start: u64 = 0
+    while start < contracts.len() {
+        let slot = contracts[start].0
+        let end = start + 1
+        while end < contracts.len() && contracts[end].0 == slot { end += 1 }
+        let seen: Vec<u32> = Vec.filled(end - start, 0u32)
+        contracts_of(sides, slot)?.pointers("market country contract pointer unreadable") { _index, pointer =>
+            for i in start..end { if contracts[i].1 == pointer { seen[i - start] += 1 } }
+        }?
+        for times in seen { if times != 1 { return refuse("market contract directional membership missing or duplicated")? } }
+        start = end
+    }
+}
+
+priv const CONTRACT_SHAPE: engine.memory.Shape<PurchaseContract> = engine.memory.Shape.new([
+    engine.memory.Part { from: PurchaseContract.SELLER.offset, length: 8 }
+    PurchaseContract.SPEED.part()
+    engine.memory.Part { from: PurchaseContract.CONVOYS_ASSIGNED.offset, length: 8 }
+    PurchaseContract.EFFICIENCY.part()
+    PurchaseContract.DAYS.part()
+    engine.memory.Part { from: PurchaseContract.FACTORY_PROGRESS.offset, length: 24 }
+    PurchaseContract.COMPLETED.part()
+])
+
+priv fn read_contract(pointer: u64) -> PurchaseContractRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, "market contract identity unreadable")?
+    if exe.sites.at(PurchaseContract.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refuse("market contract vtable mismatch")? }
+    let id = std.bytes.load_u64_le(head, 8)
+    if !is_contract_id(id) { return refuse("market contract handle invalid")? }
+    let fields = engine.memory.gather([pointer], CONTRACT_SHAPE)
+    let lost = "market contract scalar unreadable"
+    PurchaseContractRow {
+        id
+        seller: need(fields.get(0, PurchaseContract.SELLER), lost)?
+        buyer: need(fields.get(0, PurchaseContract.BUYER), lost)?
+        speed: need(fields.get(0, PurchaseContract.SPEED), lost)?
+        convoys_assigned: need(fields.get(0, PurchaseContract.CONVOYS_ASSIGNED), lost)?
+        convoys_total: need(fields.get(0, PurchaseContract.CONVOYS_TOTAL), lost)?
+        route_efficiency_sum_raw: need(fields.get(0, PurchaseContract.EFFICIENCY), lost)?
+        route_days: need(fields.get(0, PurchaseContract.DAYS), lost)?
+        factory_cic_progress_raw: need(fields.get(0, PurchaseContract.FACTORY_PROGRESS), lost)?
+        equipment_transfer_progress_raw: need(fields.get(0, PurchaseContract.EQUIPMENT_PROGRESS), lost)?
+        collected_raw: need(fields.get(0, PurchaseContract.COLLECTED), lost)?
+        completed_deliveries: need(fields.get(0, PurchaseContract.COMPLETED), lost)?
+    }
+}
+
+/// Whether a reference is one to a contract.
+priv fn is_contract_id(id: u64) -> bool { id.to_u32() == PurchaseContract.TYPE && id >> 32 != 0 }

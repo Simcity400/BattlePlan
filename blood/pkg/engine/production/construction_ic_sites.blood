@@ -1,27 +1,32 @@
+/// Where the program spends factory output on construction, and what a hook there reads of the line at hand.
 namespace engine.production
 
 @derive(Copy)
 pub struct ConstructionIcSites {}
 
-pub fn ConstructionIcSites.building_complete() -> ConstructionIcSitesSite { sys.missing() }
-pub fn ConstructionIcSites.building_reset() -> ConstructionIcSitesSite { sys.missing() }
-pub fn ConstructionIcSites.building_speed() -> ConstructionIcSitesSite { sys.missing() }
+pub struct ConstructionIcSitesSite { pub name: str, pub rva: exe.Rva }
+
+pub fn ConstructionIcSites.building_speed() -> ConstructionIcSitesSite { ConstructionIcSitesSite { name: "building speed", rva: exe.Rva { at: 0xff2540 } } }
+pub fn ConstructionIcSites.building_complete() -> ConstructionIcSitesSite { ConstructionIcSitesSite { name: "building completion", rva: exe.Rva { at: 0xff2640 } } }
+pub fn ConstructionIcSites.building_reset() -> ConstructionIcSitesSite { ConstructionIcSitesSite { name: "building count reset", rva: exe.Rva { at: 0xfeea50 } } }
+pub fn ConstructionIcSites.railway_advance() -> ConstructionIcSitesSite { ConstructionIcSitesSite { name: "railway advance", rva: exe.Rva { at: 0x1a944c0 } } }
+pub fn ConstructionIcSites.railway_complete() -> ConstructionIcSitesSite { ConstructionIcSitesSite { name: "railway completion", rva: exe.Rva { at: 0x1a958c0 } } }
+pub fn ConstructionIcSites.railway_progress() -> ConstructionIcSitesSite { ConstructionIcSitesSite { name: "railway progress", rva: exe.Rva { at: 0xf05d60 } } }
+pub fn ConstructionIcSites.remove_general_line() -> ConstructionIcSitesSite { ConstructionIcSitesSite { name: "linked building completion removal", rva: exe.Rva { at: 0xee03b0 } } }
+/// The places behind the calls that a hook must tell apart.
 pub const ConstructionIcSites.BUILDING_SPEND_RETURN: exe.Rva = exe.Rva { at: 0xfeedc7 }
 pub const ConstructionIcSites.COMPLETE_RETURN: exe.Rva = exe.Rva { at: 0xed861e }
 pub const ConstructionIcSites.LINKED_COMPLETE_RETURN: exe.Rva = exe.Rva { at: 0xfef2ec }
-pub fn ConstructionIcSites.railway_advance() -> ConstructionIcSitesSite { sys.missing() }
-pub fn ConstructionIcSites.railway_complete() -> ConstructionIcSitesSite { sys.missing() }
 pub const ConstructionIcSites.RAILWAY_INSTANT_AMOUNT: i64 = 10000000000
-pub fn ConstructionIcSites.railway_progress() -> ConstructionIcSitesSite { sys.missing() }
-pub fn ConstructionIcSites.remove_general_line() -> ConstructionIcSitesSite { sys.missing() }
 
-@derive(Copy, Eq)
-pub struct AdvanceLevels { pub line: u64, pub amount: i32, pub repair_levels: i32, pub level: i16, pub healthy_level: i16 }
+/// The cheat that builds everything at once.
+priv const INSTANT_CONSTRUCTION: exe.Rva = exe.Rva { at: 0x33dda98 }
+/// The reference that stands for no line.
+priv const INVALID_REFERENCE: exe.Rva = exe.Rva { at: 0x33eb2a0 }
+priv const LINE_VTABLES: [exe.Rva; 2] = [BUILDING_LINE_VTABLE, RAILWAY_LINE_VTABLE]
 
-@derive(Copy, Eq)
-pub struct ConstructionIcSitesCompletion { pub line: u64, pub identity: Option<ConstructionIcSitesIdentity>, pub hour: i32, pub cancelled: bool }
-
-@derive(Copy, Eq)
+/// Which line it is, in the way that the recording names one: the country and either the building or the ends of the railway.
+@derive(Copy, Eq, Default)
 pub struct ConstructionIcSitesIdentity {
     pub country: u32
     pub building_type: u32
@@ -33,7 +38,11 @@ pub struct ConstructionIcSitesIdentity {
     pub route_last: Option<u32>
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
+pub struct ConstructionIcSitesCompletion { pub line: u64, pub identity: Option<ConstructionIcSitesIdentity>, pub hour: i32, pub cancelled: bool }
+
+/// `partner` is the line that is finished together with this one.
+@derive(Copy, Eq)
 pub struct ConstructionIcSitesOperands {
     pub line: u64
     pub identity: Option<ConstructionIcSitesIdentity>
@@ -45,14 +54,208 @@ pub struct ConstructionIcSitesOperands {
     pub instant: bool
 }
 
-pub struct ConstructionIcSitesSite { pub name: str, pub rva: exe.Rva }
+@derive(Copy, Eq, Default)
+pub struct AdvanceLevels { pub line: u64, pub amount: i32, pub repair_levels: i32, pub level: i16, pub healthy_level: i16 }
 
-pub fn ConstructionIcSites.advance_levels(line: u64) -> AdvanceLevels needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ConstructionIcSites.completion(line: u64, railway: bool) -> ConstructionIcSitesCompletion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ConstructionIcSites.count_reset(line: u64) -> (u64, i32, Option<ConstructionIcSitesIdentity>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ConstructionIcSites.events_per_pass(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ConstructionIcSites.linked_completion(status: u64, line: u64) -> ConstructionIcSitesCompletion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ConstructionIcSites.linked_partner_amount(line: u64, partner: u64) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ConstructionIcSites.operands(line: u64, railway: bool) -> ConstructionIcSitesOperands needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ConstructionIcSites.railway_instant(line: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ConstructionIcSites.railway_instant_owned(country: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// A word or a number out of an object's first bytes, by its field.
+priv fn word_of<Of, T>(bytes: [u8], field: engine.memory.Field<Of, T>) -> u64 { std.bytes.load_u64_le(bytes, field.offset) }
+priv fn number_of<Of, T>(bytes: [u8], field: engine.memory.Field<Of, T>) -> i32 { std.bytes.load_u32_le(bytes, field.offset).to_i32() }
+
+priv fn current_state(why: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    live(engine.memory.read<u64>(exe.sites.at(engine.world.GameState.SINGLETON_RVA) ?? 0), why)?
+}
+
+priv fn railway_identity(line: u64, status: u64) -> ConstructionIcSitesIdentity needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = owning_country(status)?
+    let route = railway_route(line)?
+    if route.count == 0 { return ConstructionIcSitesIdentity { country, ..Default.default() } }
+    let first = route_province(route, 0)?
+    let last = if route.count == 1 { first } else { route_province(route, route.count - 1)? }
+    ConstructionIcSitesIdentity { country, route_first: .Some(first), route_last: .Some(last), ..Default.default() }
+}
+priv fn target_identity(status: u64, building: u64, game_state: Option<u64>) -> ConstructionIcSitesIdentity needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = owning_country(status)?
+    let state = if game_state is .Some(known) { known } else { current_state("construction output game state unreadable or null")? }
+    let target = ConstructionTarget.read(.Some(building), engine.world.ProvinceBuildingsLocations.new(state)?)?
+    ConstructionIcSitesIdentity {
+        country
+        building_type: target.building_type
+        target_flags: target.place.flags
+        target_location: target.place.location
+        target_state: target.state
+        target_country: target.place.country
+        ..Default.default()
+    }
+}
+/// `.None` when the line cannot be named.
+priv fn building_identity(line: u64, game_state: Option<u64>) -> Option<ConstructionIcSitesIdentity> needs { engine.memory.Game } {
+    let status = the<engine.parts.ProductionLine>(line).read(engine.parts.ProductionLine.PRODUCTION_STATUS)?
+    let building = the<BuildingProductionLine>(line).read(LINE_BUILDING)?
+    (try target_identity(status, building, game_state)).ok()
+}
+
+/// How many events one pass over all queues can cause at most: the hook's buffer has to hold them.
+pub fn ConstructionIcSites.events_per_pass(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let overflow = "construction output module address overflow"
+    let building = site(BUILDING_LINE_VTABLE, overflow)?
+    let railway = site(RAILWAY_LINE_VTABLE, overflow)?
+    let repair = site(GUN_REPAIR_LINE_VTABLE, overflow)?
+    let events: u64 = 0
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        let status = the<engine.equipment.ProductionStatus>(engine.equipment.ProductionStatus.manager(country)?)
+        let lines = need(status.list(engine.equipment.ProductionStatus.CONSTRUCTION_LINES, 8), "construction output sizing queue unreadable or invalid")?
+        for ordinal in 0..lines.count {
+            let pointer = live_at(lines, ordinal, "construction output sizing line unreadable or null")?
+            let table = need(engine.memory.read<u64>(pointer), "construction output sizing line vtable unreadable")?
+            events += if table == building { BUILDING_EVENTS } else if table == railway { std.num.max(railway_route(pointer)?.count.to_u64(), 1) } else if table == repair { 0u64 } else { refuse("construction output sizing line vtable unsupported")? }
+        }
+    }
+    events
+}
+priv const BUILDING_EVENTS: u64 = 5
+
+/// The line, its count before the game clears it, and what it builds.
+pub fn ConstructionIcSites.count_reset(line: u64) -> (u64, i32, Option<ConstructionIcSitesIdentity>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if line == 0 || !the<BuildingProductionLine>(line).is_at(BUILDING_LINE_VTABLE) { return refuse("construction count reset line vtable unreadable or unsupported")? }
+    let common = the<engine.parts.ProductionLine>(line)
+    let handle = common.expect(LINE_HANDLE, "construction count reset handle unreadable")?
+    let count = common.expect(engine.parts.ProductionLine.AMOUNT, "construction count reset amount unreadable")?
+    (handle, count, building_identity(line, .None))
+}
+
+/// The line that is finished now. A railway may also have been cancelled.
+pub fn ConstructionIcSites.completion(line: u64, railway: bool) -> ConstructionIcSitesCompletion needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 0x81] = [0; 0x81]
+    let length = if railway { bytes.len() } else { LINE_HANDLE.offset + 8 }
+    let unread = "construction completion line unreadable"
+    if line == 0 { return refuse(unread)? }
+    fill(line, mut bytes[..length], unread)?
+    if exe.sites.at(LINE_VTABLES[if railway { 1u64 } else { 0 }]) != .Some(std.bytes.load_u64_le(bytes, 0)) { return refuse("construction completion line vtable unsupported")? }
+    let handle = word_of(bytes, LINE_HANDLE)
+    if handle == 0 { return refuse("construction completion line handle is null")? }
+    let state = current_state("construction completion game state unreadable")?
+    let hour = the<engine.world.GameState>(state).expect(engine.world.GameState.CURRENT_HOUR, "construction completion hour unreadable")?
+    let identity = if railway { (try railway_identity(line, word_of(bytes, engine.parts.ProductionLine.PRODUCTION_STATUS))).ok() } else { building_identity(line, .Some(state)) }
+    ConstructionIcSitesCompletion { line: handle, identity, hour, cancelled: railway && bytes[RAILWAY_COMPLETED.offset] != 0 }
+}
+
+/// The first bytes of a building line, and the building it works on.
+priv fn line_building(line: u64) -> ([u8; 0x84], u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 0x84] = [0; 0x84]
+    let unread = "construction advance line unreadable"
+    if line == 0 { return refuse(unread)? }
+    fill(line, mut bytes, unread)?
+    if exe.sites.at(BUILDING_LINE_VTABLE) != .Some(std.bytes.load_u64_le(bytes, 0)) { return refuse("construction advance line vtable unsupported")? }
+    let building = live(.Some(word_of(bytes, LINE_BUILDING)), "construction advance building is null")?
+    (bytes, building)
+}
+
+/// How far a building line has come, and the levels of its building.
+pub fn ConstructionIcSites.advance_levels(line: u64) -> AdvanceLevels needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (bytes, building) = line_building(line)?
+    let held: [u8; 0x44] = [0; 0x44]
+    fill(building, mut held, "construction advance building unreadable")?
+    if exe.sites.at(engine.world.Building.VTABLE_RVA) != .Some(std.bytes.load_u64_le(held, 0)) { return refuse("construction advance building vtable unsupported")? }
+    AdvanceLevels {
+        line: word_of(bytes, LINE_HANDLE)
+        amount: number_of(bytes, engine.parts.ProductionLine.AMOUNT)
+        repair_levels: number_of(bytes, LINE_REPAIR_LEVELS)
+        level: std.bytes.load_u16_le(held, engine.world.Building.LEVEL.offset).to_i16()
+        healthy_level: std.bytes.load_u16_le(held, engine.world.Building.HEALTHY_LEVEL.offset).to_i16()
+    }
+}
+
+/// How many levels the line `partner` still builds, if the same building has such a line.
+pub fn ConstructionIcSites.linked_partner_amount(line: u64, partner: u64) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (_, building) = line_building(line)?
+    for which in [engine.world.Building.PRIMARY_CONSTRUCTION_LINES, engine.world.Building.SECONDARY_CONSTRUCTION_LINES] {
+        let lines = need(engine.memory.List.read(the<engine.world.Building>(building).address_of(which), 8), "construction advance building line list unreadable")?
+        for index in 0..lines.count {
+            let unread = "construction advance building line unreadable"
+            let held = live_at(lines, index, unread)?
+            let bytes: [u8; 0x4c] = [0; 0x4c]
+            fill(held, mut bytes, unread)?
+            if word_of(bytes, LINE_HANDLE) == partner { return .Some(number_of(bytes, engine.parts.ProductionLine.AMOUNT)) }
+        }
+    }
+    .None
+}
+
+/// A line that was finished together with its partner, while the game takes it out of the queue of `status`.
+pub fn ConstructionIcSites.linked_completion(status: u64, line: u64) -> ConstructionIcSitesCompletion needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let event = ConstructionIcSites.completion(line, false)?
+    let bytes: [u8; 0x4c] = [0; 0x4c]
+    fill(line, mut bytes, "linked construction completion receiver unreadable")?
+    if status == 0 || word_of(bytes, engine.parts.ProductionLine.PRODUCTION_STATUS) != status { return refuse("linked construction completion owner mismatch")? }
+    if number_of(bytes, engine.parts.ProductionLine.AMOUNT) != 0 { return refuse("linked construction completion amount is not zero")? }
+    let owner: [u8; 0x80] = [0; 0x80]
+    fill(status, mut owner, "linked construction completion owner unreadable")?
+    if exe.sites.at(engine.equipment.ProductionStatus.VTABLE_RVA) != .Some(std.bytes.load_u64_le(owner, 0)) { return refuse("linked construction completion owner vtable unsupported")? }
+    let count = number_of(owner, engine.equipment.ProductionStatus.CONSTRUCTION_LINES_COUNT)
+    let index = number_of(bytes, LINE_PRIORITY)
+    if index < 0 || index >= count || count > number_of(owner, engine.equipment.ProductionStatus.CONSTRUCTION_LINES_CAPACITY) { return refuse("linked construction completion roster index invalid")? }
+    let roster = engine.memory.List { data: word_of(owner, engine.equipment.ProductionStatus.CONSTRUCTION_LINES), count: count.to_u32() }
+    if roster.data == 0 || engine.memory.read<u64>(roster.element(index.to_u32(), engine.equipment.ProductionStatus.CONSTRUCTION_POINTER_STRIDE) ?? 0) != .Some(line) { return refuse("linked construction completion roster receiver mismatch")? }
+    event
+}
+
+/// Whether the cheat builds a railway at once. It does so for the country that is looked at.
+pub fn ConstructionIcSites.railway_instant(line: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !is_construction_instant("construction output instant flag unreadable")? { return false }
+    is_viewed(line_owner(line, [RAILWAY_LINE_VTABLE])?)?
+}
+/// The same with the line's country at hand.
+pub fn ConstructionIcSites.railway_instant_owned(country: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !is_construction_instant("construction output instant flag unreadable")? { return false }
+    is_viewed(country)?
+}
+priv fn is_construction_instant(why: str) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<u8>(exe.sites.at(INSTANT_CONSTRUCTION) ?? 0), why)? != 0
+}
+priv fn is_viewed(country: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = current_state("construction output instant viewing state unreadable or null")?
+    let players = engine.world.GameState.local_player(state)?
+    let viewing = if players[0].to_i32() > 0 { players[0] } else { players[1] }
+    if viewing == country { return true }
+    if viewing == 0 || country == 0 { return false }
+    let links = need(the<engine.world.GameState>(state).list(engine.world.GameState.COUNTRY_LINKS, 4), "construction output instant country links unreadable")?
+    let unread = "construction output instant country link unreadable"
+    need(engine.memory.read<u32>(links.element(viewing, 4) ?? 0), unread)? == need(engine.memory.read<u32>(links.element(country, 4) ?? 0), unread)?
+}
+
+/// What the game is about to spend on a line.
+pub fn ConstructionIcSites.operands(line: u64, railway: bool) -> ConstructionIcSitesOperands needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 0xa0] = [0; 0xa0]
+    let length = if railway { LINE_BANK.offset + 8 } else { bytes.len() }
+    let unread = "construction output line unreadable"
+    if line == 0 { return refuse(unread)? }
+    fill(line, mut bytes[..length], unread)?
+    if exe.sites.at(LINE_VTABLES[if railway { 1u64 } else { 0 }]) != .Some(std.bytes.load_u64_le(bytes, 0)) { return refuse("construction output line vtable unsupported")? }
+    let handle = word_of(bytes, LINE_HANDLE)
+    if handle == 0 { return refuse("construction output line handle is null")? }
+    let status = word_of(bytes, engine.parts.ProductionLine.PRODUCTION_STATUS)
+    let common = ConstructionIcSitesOperands {
+        line: handle
+        identity: .None
+        bank: word_of(bytes, LINE_BANK).to_i64()
+        cost: word_of(bytes, LINE_COST).to_i64()
+        speed: word_of(bytes, LINE_SPEED).to_i64()
+        repair: false
+        partner: .None
+        instant: false
+    }
+    if railway { return ConstructionIcSitesOperands { identity: (try railway_identity(line, status)).ok(), ..common } }
+    let instant = is_construction_instant("construction output instant flag unreadable")?
+    let nobody = need(engine.memory.read<u64>(exe.sites.at(INVALID_REFERENCE) ?? 0), "construction output invalid reference unreadable")?
+    let partner = word_of(bytes, LINE_LINKED)
+    ConstructionIcSitesOperands {
+        identity: (try target_identity(status, word_of(bytes, LINE_BUILDING), .None)).ok()
+        repair: number_of(bytes, LINE_REPAIR_LEVELS) > 0
+        partner: if partner == nobody { .None } else { .Some(partner) }
+        instant
+        ..common
+    }
+}

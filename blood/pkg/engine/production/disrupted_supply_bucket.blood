@@ -1,13 +1,89 @@
+/// The supply that enemies cut off at each province. A country keeps it in a hash table by province and kind of node, and the
+/// walk checks that every key lies where the game's own search would find it.
 namespace engine.production
 
 @derive(Copy)
 pub struct DisruptedSupplyBucket {}
 
-pub const DisruptedSupplyBucket.DISTANCE_PLUS_ONE: engine.memory.Field<DisruptedSupplyBucket, u8> = engine.memory.Field { offset: 0x4 }
 pub const DisruptedSupplyBucket.STRIDE: u64 = 0x18
+/// How far the entry lies from the place its key belongs to, plus one. 0 is an empty place, 0xff the end of the table.
+pub const DisruptedSupplyBucket.DISTANCE_PLUS_ONE: engine.memory.Field<DisruptedSupplyBucket, u8> = engine.memory.Field { offset: 0x4 }
+priv const BUCKET_KEY: u64 = 0x08
+priv const BUCKET_VALUE: u64 = 0x10
+priv const BUCKET_END: u8 = 0xff
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct DisruptedSupplyBucketRow { pub country: u32, pub bucket_index: u32, pub province: u32, pub node_type: u32, pub value: i64 }
 
-pub fn DisruptedSupplyBucket.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DisruptedSupplyBucket.walk(game_state: u64, mut output: Vec<DisruptedSupplyBucketRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes the entries of all countries in the order in which they lie in their tables.
+pub fn DisruptedSupplyBucket.walk(game_state: u64, mut output: Vec<DisruptedSupplyBucketRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let systems = engine.world.CountrySupplySystemWorldReader.new(game_state)?
+    for slot in 1..std.num.max(systems.count(), 1) {
+        let found = systems.at(slot)?
+        if found is .Some(system) { push_disrupted(system.pointer, system.country.id, mut output)? }
+    }
+}
+
+/// Where a key belongs. The game's own hash, which wraps.
+@overflow(wrap)
+priv fn bucket_home(province: u32, node_type: u32, mask: u32) -> u32 { (province * 13 + node_type) & mask }
+
+priv fn push_disrupted(system: u64, country: u32, mut output: Vec<DisruptedSupplyBucketRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 17] = [0; 17]
+    fill(plus(system, engine.world.CountrySupplySystem.DISRUPTED_BUCKETS.offset, "disrupted supply header unreadable")?, mut header, "disrupted supply header unreadable")?
+    let buckets = std.bytes.load_u64_le(header, 0)
+    let occupied = std.bytes.load_u32_le(header, 8)
+    let mask = std.bytes.load_u32_le(header, 12)
+    let most_distance = header[16]
+    if mask == std.u32.MAX || (mask + 1).popcount() != 1 { return refuse("disrupted supply bucket mask invalid")? }
+    let bucket_count = mask + 1
+    if country == 0 || buckets == 0 || buckets % 8 != 0 || occupied > bucket_count { return refuse("disrupted supply header invalid")? }
+    if occupied == 0 { return }
+    if most_distance == 0 { return refuse("disrupted supply probe distance invalid")? }
+    let places = bucket_count.to_u64() + most_distance.to_u64()
+    if places > 0x7fff_ffff { return refuse("disrupted supply bucket extent invalid")? }
+    let overflow = "disrupted supply address overflow"
+    let end = plus(plus(buckets, places * DisruptedSupplyBucket.STRIDE, overflow)?, DisruptedSupplyBucket.DISTANCE_PLUS_ONE.offset, overflow)?
+    if engine.memory.read<u8>(end) != .Some(BUCKET_END) { return refuse("disrupted supply end sentinel invalid")? }
+    let table = SupplyTable { buckets, mask, places, most_distance }
+    let seen: u32 = 0
+    for index in 0..places.to_u32() {
+        let marker = table.marker(index)?
+        if marker == 0 { continue }
+        let row = table.entry(index, marker, country)?
+        seen += 1
+        if seen > occupied { return refuse(ODD_OCCUPIED)? }
+        output.push(row)
+    }
+    if seen != occupied { return refuse(ODD_OCCUPIED)? }
+}
+priv const ODD_OCCUPIED: str = "disrupted supply occupied count differs"
+
+@derive(Copy)
+priv struct SupplyTable { buckets: u64, mask: u32, places: u64, most_distance: u8 }
+fn SupplyTable.bucket(table: SupplyTable, index: u32) -> engine.memory.Object<DisruptedSupplyBucket> { the(table.buckets + index.to_u64() * DisruptedSupplyBucket.STRIDE) }
+fn SupplyTable.marker(table: SupplyTable, index: u32) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    table.bucket(index).expect(DisruptedSupplyBucket.DISTANCE_PLUS_ONE, "disrupted supply bucket marker unreadable")?
+}
+
+/// The entry at a place, once its key is seen to belong there and nowhere before it.
+fn SupplyTable.entry(table: SupplyTable, index: u32, marker: u8, country: u32) -> DisruptedSupplyBucketRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if marker == BUCKET_END || marker > table.most_distance { return refuse("disrupted supply bucket marker invalid")? }
+    let bucket = table.bucket(index)
+    let key: [u8; 8] = [0; 8]
+    fill(bucket.address + BUCKET_KEY, mut key, "disrupted supply key unreadable")?
+    let province = std.bytes.load_u32_le(key, 0)
+    let node_type = std.bytes.load_u32_le(key, 4)
+    if province == 0 { return refuse("disrupted supply province is zero")? }
+    let home = bucket_home(province, node_type, table.mask)
+    if index < home || index - home + 1 != marker.to_u32() { return refuse("disrupted supply key probe distance differs")? }
+    for before in home..index {
+        // The marker of an entry before this one, three bytes that are not looked at, and its key.
+        let probe: [u8; 12] = [0; 12]
+        fill(table.bucket(before).address_of(DisruptedSupplyBucket.DISTANCE_PLUS_ONE), mut probe, "disrupted supply key probe unreadable")?
+        if probe[0].to_u32() < before - home + 1 { return refuse("disrupted supply key is unreachable")? }
+        if probe[4..12] == key { return refuse("duplicate disrupted supply key")? }
+    }
+    let value = need(engine.memory.read<i64>(bucket.address + BUCKET_VALUE), "disrupted supply value unreadable")?
+    DisruptedSupplyBucketRow { country, bucket_index: index, province, node_type, value }
+}

@@ -1,3 +1,169 @@
+/// The top speed of a railway gun, out of its design: its kind of equipment and the bonuses, upgrades and modules on it. The
+/// sums are the game's own and wrap.
 namespace engine.production
 
-pub struct NamedBonuses { pub pointers: Vec<u64>, pub required: u64 }
+/// The number of the stat in the recordings. The game at hand may count differently.
+priv const SPEED_STAT: u64 = 0x3e
+priv const DIRECT_BONUSES: engine.memory.Field<engine.equipment.EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0xd0 }
+priv const NAMED_HANDLES: engine.memory.Field<engine.equipment.EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0xe8 }
+priv const ORGANISATION_BONUS: engine.memory.Moved<engine.equipment.EquipmentVariant, engine.memory.Place> = engine.memory.Moved { original: 0x490 }
+priv const ORGANISATION_BONUS_VTABLE: exe.Rva = exe.Rva { at: 0x2796c00 }
+
+/// Bonuses that a country gave a name, in its production status. A design keeps the numbers of those that it has.
+priv const NAMED_BONUSES: engine.memory.Field<engine.equipment.ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x178 }
+@derive(Copy)
+priv struct SpeedBonus {}
+priv const SpeedBonus.NAMED_STRIDE: u64 = 0xc8
+priv const SpeedBonus.NAMED_HANDLE: engine.memory.Field<SpeedBonus, i32> = engine.memory.Field { offset: 0xc0 }
+priv const SpeedBonus.NAMED_VTABLE: exe.Rva = exe.Rva { at: 0x29ecff8 }
+priv const SpeedBonus.NAMED_STATS: u64 = 0x40
+priv const SpeedBonus.DIRECT_VTABLE: exe.Rva = exe.Rva { at: 0x27969f0 }
+priv const SpeedBonus.DIRECT_STATS: u64 = 0x38
+priv const BONUS_STATS_VTABLE: exe.Rva = exe.Rva { at: 0x2796998 }
+
+/// The stats of an upgrade or a module: numbers to add, to average and to multiply with, each a list by stat.
+priv const STAT_GROUP_VTABLE: exe.Rva = exe.Rva { at: 0x29b5d78 }
+priv const STATS_VTABLE: exe.Rva = exe.Rva { at: 0x2796940 }
+priv const GROUP_ADD: u64 = 0x08
+priv const GROUP_AVERAGE: u64 = 0x28
+priv const GROUP_MULTIPLY: u64 = 0x48
+priv const UPGRADE_GROUP: u64 = 0x40
+priv const MODULE_GROUP: u64 = 0x128
+/// Where a list of stats or bonuses lies behind its method table.
+priv const STAT_LIST: u64 = 8
+
+priv const NO_DEPENDENCY: str = "railway speed dependency is null"
+priv const SPEED: Words = Words { behind: "railway speed dependency address overflow", lost: "railway speed dependency unreadable" }
+
+/// The place in an object that has to be there.
+priv fn speed_place(object: u64, offset: u64) -> u64 fails { engine.memory.Refused } {
+    if object == 0 { return refuse(NO_DEPENDENCY)? }
+    plus(object, offset, SPEED.behind)?
+}
+priv fn speed_field<Of, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<T>(speed_place(object.address, field.offset)?), SPEED.lost)?
+}
+priv fn speed_list(object: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(speed_place(object, offset)?, stride), "railway speed array unreadable or invalid")?
+}
+priv fn speed_element(list: engine.memory.List, index: u32, stride: u64) -> u64 fails { engine.memory.Refused } { need(list.element(index, stride), "railway speed array element outside bounds")? }
+priv fn check_speed_table(object: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(table, "railway speed module address overflow")?
+    if need(engine.memory.read<u64>(speed_place(object, 0)?), SPEED.lost)? != expected { return refuse("railway speed dependency vtable mismatch")? }
+}
+
+/// The value of the first entry with this key, in a list that lies behind a method table.
+priv fn first_value(stats: u64, key: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = speed_list(stats, STAT_LIST, engine.parts.ModifierEntry.STRIDE)?
+    for index in 0..entries.count {
+        let entry = the<engine.parts.ModifierEntry>(speed_element(entries, index, engine.parts.ModifierEntry.STRIDE)?)
+        if speed_field(entry, engine.parts.ModifierEntry.KEY)? == key { return .Some(speed_field(entry, engine.parts.ModifierEntry.VALUE)?) }
+    }
+    .None
+}
+priv fn speed_stat() -> u32 needs { exe.sites.Sites } { exe.sites.native_stat_index(SPEED_STAT).to_u32() }
+
+/// What a bonus does to the speed. Its stats lie `stats` bytes into it.
+priv fn bonus_speed(bonus: u64, table: exe.Rva, stats: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_speed_table(bonus, table)?
+    let values = speed_place(bonus, stats)?
+    check_speed_table(values, BONUS_STATS_VTABLE)?
+    first_value(values, speed_stat())? ?? 0
+}
+
+/// The sum as far as it was added up. `averages` is how many went into `average`.
+priv struct SpeedSum { add: i64, average: i64, averages: i32, factor: i64 }
+fn SpeedSum.speed(sum: SpeedSum) -> i64 fails { engine.memory.Refused } {
+    let average: i64 = 0
+    if sum.averages > 0 { average = game.values.fixed5.fraction(sum.average, sum.averages.to_i64() * ONE) catch { game.Refused { why } => refuse(why)? } }
+    times(sum.add.wrapping_add(average), sum.factor.wrapping_add(ONE))
+}
+/// Adds the stats of an upgrade or a module, `level` times.
+fn SpeedSum.add_group(mut sum: SpeedSum, group: u64, level: i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_speed_table(group, STAT_GROUP_VTABLE)?
+    let key = speed_stat()
+    for part in [GROUP_ADD, GROUP_MULTIPLY, GROUP_AVERAGE] {
+        let stats = speed_place(group, part)?
+        check_speed_table(stats, STATS_VTABLE)?
+        let .Some(raw) = first_value(stats, key)? else { continue }
+        let value = times(raw, level)
+        if part == GROUP_ADD { sum.add = sum.add.wrapping_add(value) }
+        else if part == GROUP_MULTIPLY { sum.factor = sum.factor.wrapping_add(value) }
+        else {
+            sum.average = sum.average.wrapping_add(value)
+            sum.averages = sum.averages.wrapping_add(1)
+        }
+    }
+}
+
+/// The speed that the design at an address gives.
+priv fn variant_speed(game_state: u64, pointer: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let variant = the<engine.equipment.EquipmentVariant>(pointer)
+    let kind = the<engine.equipment.EquipmentType>(speed_field(variant, engine.equipment.EquipmentVariant.DEFINITION.now())?)
+    check_speed_table(kind.address, engine.equipment.EquipmentType.VTABLE_RVA)?
+    if speed_field(kind, engine.equipment.EquipmentType.TOKEN)? != speed_field(variant, engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN)? { return refuse("railway speed equipment definition token mismatch")? }
+    let own_speed: engine.memory.Field<engine.equipment.EquipmentType, i64> = engine.memory.Field { offset: engine.equipment.EquipmentType.STATS_BASE.offset + speed_stat().to_u64() * 8 }
+    let sum = SpeedSum { add: speed_field(kind, own_speed)?, average: 0, averages: 0, factor: 0 }
+    speed_list(pointer, DIRECT_BONUSES.offset, 8)?.pointers("railway speed bonus pointer unreadable") { _index, bonus =>
+        let more = bonus_speed(bonus, SpeedBonus.DIRECT_VTABLE, SpeedBonus.DIRECT_STATS)?
+        sum.factor = sum.factor.wrapping_add(more)
+    }?
+    for bonus in named_bonuses(game_state, variant)? {
+        let more = bonus_speed(bonus, SpeedBonus.NAMED_VTABLE, SpeedBonus.NAMED_STATS)?
+        sum.factor = sum.factor.wrapping_add(more)
+    }
+    let organisation = speed_place(pointer, ORGANISATION_BONUS.now().offset)?
+    check_speed_table(organisation, ORGANISATION_BONUS_VTABLE)?
+    sum.factor = sum.factor.wrapping_add(first_value(organisation, exe.sites.fixed(.MaximumSpeed))? ?? 0)
+    let upgrades_at = speed_place(pointer, engine.equipment.EquipmentVariant.UPGRADES.offset)?
+    check_speed_table(upgrades_at, engine.parts.EquipmentUpgradesInstance.VTABLE_RVA)?
+    let upgrades = speed_list(upgrades_at, engine.parts.EquipmentUpgradesInstance.ENTRIES.offset, engine.parts.EquipmentUpgradeEntry.STRIDE)?
+    for index in 0..upgrades.count {
+        let entry = the<engine.parts.EquipmentUpgradeEntry>(speed_element(upgrades, index, engine.parts.EquipmentUpgradeEntry.STRIDE)?)
+        let level = speed_field(entry, engine.parts.EquipmentUpgradeEntry.LEVEL_STORAGE)?
+        let upgrade = speed_field(entry, engine.parts.EquipmentUpgradeEntry.DEFINITION)?
+        check_speed_table(upgrade, engine.parts.EquipmentUpgrade.VTABLE_RVA)?
+        sum.add_group(speed_place(upgrade, UPGRADE_GROUP)?, level.to_i64() * ONE)?
+    }
+    let modules = speed_list(pointer, MODULE_LIST.offset, engine.parts.EquipmentModuleEntry.STRIDE)?
+    for index in 0..modules.count {
+        let entry = the<engine.parts.EquipmentModuleEntry>(speed_element(modules, index, engine.parts.EquipmentModuleEntry.STRIDE)?)
+        let module = speed_field(entry, engine.parts.EquipmentModuleEntry.DEFINITION)?
+        check_speed_table(module, engine.parts.EquipmentModule.VTABLE_RVA)?
+        sum.add_group(speed_place(module, MODULE_GROUP)?, ONE)?
+    }
+    sum.speed()?
+}
+
+/// Where the named bonuses of a design lie. They belong to the country that the design comes from.
+priv fn named_bonuses(game_state: u64, variant: engine.memory.Object<engine.equipment.EquipmentVariant>) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let handles = speed_list(variant.address, NAMED_HANDLES.offset, 4)?
+    let found: Vec<u64> = []
+    if handles.count == 0 { return found }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let owner = speed_country(countries, speed_field(variant, engine.equipment.EquipmentVariant.CREATOR_LINK)?)?
+    let origin = speed_field(variant, engine.equipment.EquipmentVariant.ORIGIN_LINK)?
+    if origin > 0 { owner = speed_country(countries, origin.to_u32())? }
+    let production = speed_field(the<engine.country.Country>(owner), engine.country.Country.PRODUCTION_STATUS)?
+    check_speed_table(production, engine.equipment.ProductionStatus.VTABLE_RVA)?
+    let bonuses = speed_list(production, NAMED_BONUSES.offset, SpeedBonus.NAMED_STRIDE)?
+    for index in 0..handles.count {
+        let handle = need(engine.memory.read<i32>(speed_element(handles, index, 4)?), SPEED.lost)?
+        if handle == -1 { continue }
+        for place in 0..bonuses.count {
+            let bonus = the<SpeedBonus>(speed_element(bonuses, place, SpeedBonus.NAMED_STRIDE)?)
+            if speed_field(bonus, SpeedBonus.NAMED_HANDLE)? != handle { continue }
+            found.push(bonus.address)
+            break
+        }
+    }
+    found
+}
+/// A country's object. 0 stands for the reserved country.
+priv fn speed_country(countries: engine.country.CountryReader, raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw != 0 { return countries.resolve(raw)?.pointer }
+    let pointer = need(engine.memory.read<u64>(speed_element(countries.arrays()[0], 0, 8)?), SPEED.lost)?
+    check_speed_table(pointer, engine.country.Country.VTABLE_RVA)?
+    if speed_field(the<engine.country.Country>(pointer), engine.country.Country.ID)? != 0 { return refuse("railway speed reserved country identity mismatch")? }
+    pointer
+}

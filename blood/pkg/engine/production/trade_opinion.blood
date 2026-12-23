@@ -1,6 +1,478 @@
+/// How much one country likes to trade with another: the number by which the game shares out resources among buyers. It adds
+/// up what the game adds up, in the same order and with the same rounding: amounts have five decimals, their products are cut
+/// and their sums wrap.
 namespace engine.production
 
 @derive(Copy)
 pub struct TradeOpinion {}
 
-pub fn TradeOpinion.read_current(game: u64, countries: engine.country.CountryReader, source: u32, other: u32, operative_influence: i64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const ONE: i64 = 100_000
+priv const BASE_OPINION: exe.Rva = exe.Rva { at: 0x33df638 }
+priv const DISTANCE_FACTOR: exe.Rva = exe.Rva { at: 0x33e5d40 }
+priv const SUBJECT_OPINION: exe.Rva = exe.Rva { at: 0x33df388 }
+priv const OTHER_SUBJECT_OPINION: exe.Rva = exe.Rva { at: 0x33df410 }
+priv const IDEOLOGY_FACTOR: exe.Rva = exe.Rva { at: 0x33df750 }
+priv const OPINION_FACTOR: exe.Rva = exe.Rva { at: 0x33e5dc8 }
+priv const BORDER_FACTOR: exe.Rva = exe.Rva { at: 0x33df7cc }
+priv const NAVY_FACTOR: exe.Rva = exe.Rva { at: 0x33df868 }
+priv const MONOPOLY_THRESHOLD: exe.Rva = exe.Rva { at: 0x33df7e0 }
+priv const MONOPOLY_VALUE: exe.Rva = exe.Rva { at: 0x33df878 }
+priv const LEAST_OPINION: exe.Rva = exe.Rva { at: 0x33e2e54 }
+priv const MOST_OPINION: exe.Rva = exe.Rva { at: 0x33e2db8 }
+priv const OPINION_DATABASE: exe.Rva = exe.Rva { at: 0x33dd408 }
+priv const GAME_MAP: exe.Rva = exe.Rva { at: 0x33e7700 }
+/// The expansions with which subjects have a level of autonomy.
+priv const AUTONOMY_FEATURES: u32 = 0xe
+
+priv const TRADE_TO_TARGET_FACTOR: u32 = 0x178
+priv const TRADE_TO_OVERLORD_FACTOR: u32 = 0x112
+priv const OVERLORD_TRADE_COST_FACTOR: u32 = 0x113
+priv const TRADE_COST_TO_TARGET_FACTOR: u32 = 0x179
+priv const TRADE_COST_BONUS_PER_FACTORY: u32 = 0x17a
+priv const FACTION_TRADE_OPINION_FACTOR: u32 = 0xfa
+priv const TRADE_OPINION_FACTOR: u32 = 0xe1
+
+priv const COUNTRY_POLITICS: engine.memory.Field<engine.country.Country, u64> = engine.memory.Field { offset: 0xf90 }
+priv const COUNTRY_BORDERS: engine.memory.Field<engine.country.Country, engine.memory.List> = engine.memory.Field { offset: 0x548 }
+
+/// A stretch of a country's border, and in it one entry for each neighbour with the provinces on both sides.
+@derive(Copy)
+priv struct BorderHolder {}
+priv const BorderHolder.COUNTRIES: engine.memory.Field<BorderHolder, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+@derive(Copy)
+priv struct BorderCountry {}
+priv const BorderCountry.STRIDE: u64 = 0x40
+priv const BorderCountry.COUNTRY: engine.memory.Field<BorderCountry, u32> = engine.memory.Field { offset: 0 }
+priv const BorderCountry.OWN_PROVINCES: engine.memory.Field<BorderCountry, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+priv const BorderCountry.OTHER_PROVINCES: engine.memory.Field<BorderCountry, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+priv const PROVINCE_UNITS: engine.memory.Field<engine.world.Province, engine.memory.List> = engine.memory.Field { offset: 0x110 }
+
+@derive(Copy)
+priv struct TradeFleet {}
+priv const TradeFleet.FORCES: engine.memory.Field<TradeFleet, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
+@derive(Copy)
+priv struct TradeForce {}
+priv const TradeForce.OWNER: engine.memory.Field<TradeForce, u32> = engine.memory.Field { offset: 0x1d8 }
+priv const TradeForce.LOCATION: engine.memory.Field<TradeForce, u64> = engine.memory.Field { offset: 0x1f0 }
+/// What each country knows of the task force.
+priv const TradeForce.SEEN_BY: engine.memory.Field<TradeForce, engine.memory.List> = engine.memory.Field { offset: 0x278 }
+priv const TradeForce.SHIPS: engine.memory.Field<TradeForce, engine.memory.List> = engine.memory.Field { offset: 0x348 }
+@derive(Copy)
+priv struct ForceSeen {}
+priv const ForceSeen.STRIDE: u64 = 24
+priv const ForceSeen.COUNTRY: engine.memory.Field<ForceSeen, u32> = engine.memory.Field { offset: 0 }
+priv const ForceSeen.STATUS: engine.memory.Field<ForceSeen, i8> = engine.memory.Field { offset: 16 }
+
+/// A province right beside another one, in its definition.
+@derive(Copy)
+priv struct BesideProvince {}
+priv const BesideProvince.STRIDE: u64 = 0x30
+priv const BesideProvince.PROVINCE: engine.memory.Field<BesideProvince, u32> = engine.memory.Field { offset: 8 }
+priv const DEFINITION_X: engine.memory.Field<engine.world.ProvinceDefinition, i32> = engine.memory.Field { offset: 0xb0 }
+priv const DEFINITION_Y: engine.memory.Field<engine.world.ProvinceDefinition, i32> = engine.memory.Field { offset: 0xb4 }
+@derive(Copy)
+priv struct TradeMap {}
+priv const TradeMap.WIDTH: engine.memory.Field<TradeMap, i32> = engine.memory.Field { offset: 0x40 }
+priv const TradeMap.DEFINITIONS: engine.memory.Field<TradeMap, engine.memory.List> = engine.memory.Field { offset: 0x268 }
+
+priv const RELATION_OPINIONS: engine.memory.Field<engine.country.RelationStatus, engine.memory.List> = engine.memory.Field { offset: 0x100 }
+/// An opinion that a script gave one country of another, and its definition.
+@derive(Copy)
+priv struct OpinionModifier {}
+priv const OpinionModifier.DEFINITION: engine.memory.Field<OpinionModifier, u64> = engine.memory.Field { offset: 0x28 }
+priv const OpinionModifier.VALUE: engine.memory.Field<OpinionModifier, i64> = engine.memory.Field { offset: 0x30 }
+@derive(Copy)
+priv struct OpinionDefinition {}
+priv const OpinionDefinition.KIND: engine.memory.Field<OpinionDefinition, u32> = engine.memory.Field { offset: 0x8 }
+priv const OpinionDefinition.VALUE: engine.memory.Field<OpinionDefinition, i16> = engine.memory.Field { offset: 0x70 }
+priv const OpinionDefinition.IS_FOR_TRADE: engine.memory.Field<OpinionDefinition, u8> = engine.memory.Field { offset: 0x79 }
+/// What the kinds of relations are worth to the country that began one, and to the other.
+@derive(Copy)
+priv struct OpinionDatabase {}
+priv const OpinionDatabase.FORWARD: engine.memory.Field<OpinionDatabase, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+priv const OpinionDatabase.REVERSE: engine.memory.Field<OpinionDatabase, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+
+priv const NO_OPERAND: str = "trade influence operand unreadable"
+priv const NO_ELEMENT: str = "trade influence element unreadable"
+priv const NO_LIST: str = "trade influence array invalid"
+
+priv fn global<T: engine.memory.Raw>(place: exe.Rva) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.read<T>(exe.sites.at(place) ?? 0), NO_OPERAND)? }
+priv fn get<Of, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { need(object.read(field), NO_OPERAND)? }
+priv fn list_in<Of>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, engine.memory.List>, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { need(object.list(field, stride), NO_LIST)? }
+/// The pointer at a place of a list. It may be null: whoever follows it finds out.
+priv fn pointer_in(list: engine.memory.List, index: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.read<u64>(list.element(index, 8) ?? 0), NO_ELEMENT)? }
+
+@overflow(wrap)
+priv fn times(a: i64, b: i64) -> i64 { a * b / ONE }
+/// Without the decimals. The game counts whole numbers in 32 bits.
+priv fn whole(a: i64) -> i64 { (a / ONE).to_i32().to_i64() * ONE }
+priv const NO_QUOTIENT: i64 = 0xffff_ffff
+priv fn quotient(a: i64, b: i64) -> i64 {
+    if b == 0 || a <= std.i64.MIN + 1 || a == std.i64.MAX { return NO_QUOTIENT }
+    // The least number divided by -1 has no quotient either.
+    (try a.wrapping_mul(ONE).checked_div(b)).ok() ?? NO_QUOTIENT
+}
+
+/// What one reckoning keeps: many units and trades are of few countries.
+priv struct TradeView { game: u64, countries: engine.country.CountryReader, slots: Vec<(u32, u32)>, friends: Vec<(u32, u32, bool)> }
+
+/// How `source` sees `other` as a partner in trade. `operative_influence` is what agents have added.
+pub fn TradeOpinion.read_current(game: u64, countries: engine.country.CountryReader, source: u32, other: u32, operative_influence: i64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let from = countries.resolve(source)?
+    let to = countries.resolve(other)?
+    if get(the<engine.country.Country>(to.pointer), engine.country.Country.OWNED_STATE_COUNT)? < 1 || from.canonical_slot == to.canonical_slot { return 0 }
+    let view = TradeView { game, countries: countries.clone(), slots: [], friends: [] }
+    let own = diplomacy(from)?
+    let relation = relation_to(own, to)?
+    let is_subject = view.is_endpoint(relation, engine.country.RelationSubject.SUBJECT)?
+    let total = whole(global(BASE_OPINION)?).wrapping_add(view.distance(from.pointer, to.pointer)?)
+    if is_subject { total = total.wrapping_add(whole(global(SUBJECT_OPINION)?)) }
+    else if get(own, engine.parts.DiplomacyStatus.OVERLORD)? > 0 || get(diplomacy(to)?, engine.parts.DiplomacyStatus.OVERLORD)? > 0 { total = total.wrapping_add(whole(global(OTHER_SUBJECT_OPINION)?)) }
+    total = total.wrapping_add(ideology(from.pointer, to.pointer)?)
+    let opinion = get(relation, engine.country.RelationStatus.OPINION)?.to_i64().wrapping_mul(global(OPINION_FACTOR)?)
+    if view.is_in_faction(own, to)? { opinion = times(opinion, ONE.wrapping_add(country_modifier(from, FACTION_TRADE_OPINION_FACTOR)?)) }
+    total = total.wrapping_add(whole(opinion))
+    total = total.wrapping_add(view.borders(from, to)?)
+    total = total.wrapping_add(view.navies(from, to)?)
+    total = total.wrapping_add(view.monopoly(from, to)?)
+    total = total.wrapping_add(view.scripted(from, relation)?)
+    total = total.wrapping_add(operative_influence)
+    if total > 0 { total = times(total, ONE.wrapping_add(country_modifier(to, TRADE_OPINION_FACTOR)?)) }
+    total
+}
+
+fn TradeView.slot(mut view: TradeView, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for known in view.slots { if known.0 == raw { return known.1 } }
+    let slot = view.countries.resolve(raw)?.canonical_slot
+    view.slots.push((raw, slot))
+    slot
+}
+/// Whether two numbers mean the same country.
+fn TradeView.is_same(mut view: TradeView, a: u32, b: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if a == b { return true }
+    if a == 0 || b == 0 { return false }
+    let first = view.slot(a)?
+    let second = view.slot(b)?
+    first == second
+}
+
+priv fn diplomacy(country: engine.memory.Country) -> engine.memory.Object<engine.parts.DiplomacyStatus> needs { engine.memory.Game } fails { engine.memory.Refused } { the(get(the<engine.country.Country>(country.pointer), engine.country.Country.DIPLOMACY_STATUS)?) }
+priv fn relation_to(status: engine.memory.Object<engine.parts.DiplomacyStatus>, other: engine.memory.Country) -> engine.memory.Object<engine.country.RelationStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    the(pointer_in(list_in(status, engine.parts.DiplomacyStatus.RELATIONS, 8)?, other.canonical_slot)?)
+}
+priv fn modifier(list: u64, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { engine.world.ModifierAccumulator.lookup_effective_at(list, key)?.effective }
+priv fn country_modifier(country: engine.memory.Country, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    modifier(plus(country.pointer, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, "trade influence accumulator overflow")?, key)?
+}
+priv fn relation_modifier(relation: engine.memory.Object<engine.country.RelationStatus>, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    modifier(plus(relation.address, engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset, "trade influence relation overflow")?, key)?
+}
+
+/// Whether the country that a relation points at is the overlord or the subject in it.
+fn TradeView.is_endpoint(mut view: TradeView, relation: engine.memory.Object<engine.country.RelationStatus>, endpoint: engine.memory.Field<engine.country.RelationSubject, u32>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let subject = the<engine.country.RelationSubject>(get(relation, engine.country.RelationStatus.SUBJECT_RELATION)?)
+    if subject.address == 0 || get(subject, engine.country.RelationSubject.TYPE_ID)? != exe.sites.fixed(.SubjectRelation) { return false }
+    let country = get(subject, endpoint)?
+    view.is_same(country, get(relation, engine.country.RelationStatus.TARGET_COUNTRY)?)?
+}
+
+/// Whether `owner` lets the ships of `other` be seen: they are the same, in one faction, or subject and overlord.
+fn TradeView.is_friend(mut view: TradeView, owner: engine.memory.Country, other: engine.memory.Country) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for known in view.friends { if known.0 == owner.canonical_slot && known.1 == other.canonical_slot { return known.2 } }
+    let verdict = view.judge(owner, other)?
+    view.friends.push((owner.canonical_slot, other.canonical_slot, verdict))
+    verdict
+}
+fn TradeView.judge(mut view: TradeView, owner: engine.memory.Country, other: engine.memory.Country) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if owner.canonical_slot == other.canonical_slot { return true }
+    let status = diplomacy(owner)?
+    let relation = relation_to(status, other)?
+    let war = get(relation, engine.country.RelationStatus.WAR_RELATION)?
+    if war != 0 && get(the<engine.country.Relation>(war), engine.country.Relation.RETIRED)? == 0 { return false }
+    let faction = get(status, engine.parts.DiplomacyStatus.FACTION)?
+    if faction != 0 && faction == get(diplomacy(other)?, engine.parts.DiplomacyStatus.FACTION)? { return true }
+    view.is_endpoint(relation, engine.country.RelationSubject.OVERLORD)? || view.is_endpoint(relation, engine.country.RelationSubject.SUBJECT)?
+}
+
+fn TradeView.is_in_faction(mut view: TradeView, own: engine.memory.Object<engine.parts.DiplomacyStatus>, other: engine.memory.Country) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let faction = get(own, engine.parts.DiplomacyStatus.FACTION)?
+    if faction == 0 { return false }
+    let members = list_in(the<engine.country.Faction>(faction), engine.country.Faction.MEMBERS, 8)?
+    for index in 0..members.count {
+        let member = get(the<engine.country.Country>(pointer_in(members, index)?), engine.country.Country.ID)?
+        if view.is_same(member, other.id)? { return true }
+    }
+    false
+}
+
+/// The first province of a country's capital, `.None` without a capital.
+fn TradeView.capital_province(view: TradeView, country: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let id = get(the<engine.country.Country>(country), engine.country.Country.CAPITAL)?
+    let states = list_in(the<engine.world.GameState>(view.game), engine.world.GameState.STATES, 8)?
+    if id < 1 || id.to_u32() >= states.count { return .None }
+    let state = the<engine.world.State>(pointer_in(states, id.to_u32())?)
+    if state.address == 0 { return .None }
+    let province = pointer_in(list_in(state, engine.world.State.PROVINCES, 8)?, 0)?
+    .Some(get(the<engine.world.Province>(province), engine.world.Province.ID)?)
+}
+
+fn TradeView.distance(view: TradeView, source: u64, other: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let distance: i64 = 9_999_900_000
+    if get(the<engine.country.Country>(source), engine.country.Country.CAPITAL)? < 1 { distance = 99_999_900_000 }
+    else {
+        let from = view.capital_province(source)?
+        let to = view.capital_province(other)?
+        if from is .Some(a) && to is .Some(b) { distance = if a == b { 0 } else { map_distance(a, b)? } }
+    }
+    let weighed = distance.wrapping_mul(global(DISTANCE_FACTOR)?) / 10_000_000_000
+    weighed.to_i32().to_i64() * ONE
+}
+
+/// The distance of two provinces on the map, which is round from east to west.
+priv fn map_distance(a: u32, b: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let map = the<TradeMap>(global(GAME_MAP)?)
+    let definitions = list_in(map, TradeMap.DEFINITIONS, 8)?
+    let from = definition_at(definitions, a)?
+    let from_x = get(from, DEFINITION_X)?
+    let from_y = get(from, DEFINITION_Y)?
+    let to = definition_at(definitions, b)?
+    let to_x = get(to, DEFINITION_X)?
+    let to_y = get(to, DEFINITION_Y)?
+    let width = get(map, TradeMap.WIDTH)?
+    map_square(from_x, from_y, to_x, to_y, width)
+}
+priv fn definition_at(definitions: engine.memory.List, id: u32) -> engine.memory.Object<engine.world.ProvinceDefinition> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    the(pointer_in(definitions, if id > 0 && id < definitions.count { id } else { 0 })?)
+}
+@overflow(wrap)
+priv fn map_square(from_x: i32, from_y: i32, to_x: i32, to_y: i32, width: i32) -> i64 {
+    let x = from_x - to_x
+    let y = from_y - to_y
+    let far = if x < 0 { 0 - x } else { x }
+    if far > width / 2 { x = width - far }
+    square_root_of((y * y + x * x).to_u32())
+}
+
+/// The root of a square of whole numbers. The game takes large ones apart to stay inside its numbers.
+priv fn square_root_of(square: u32) -> i64 {
+    if square.to_i32() <= 0 { return 0 }
+    if square & 0xffe0_0000 != 0 { fixed_root((square >> 10).to_i64() * ONE).wrapping_mul(32) } else { fixed_root(square.to_i64() * ONE) }
+}
+/// The game's own root by Newton's steps, which ends when it is close enough.
+@overflow(wrap)
+priv fn fixed_root(amount: i64) -> i64 {
+    let value = amount
+    let is_small = value < 10_001
+    if is_small { value = value * 100 }
+    let scale: i64 = 1
+    while value > 2_999_999_999 {
+        value = times(value, 1000)
+        scale = scale * 10
+    }
+    let root: i64 = 0
+    if value >= 2 {
+        root = value * ONE / 200_000
+        let tolerance = times(value, 1000)
+        loop {
+            let error = times(root, root) - value
+            let change = quotient(error, root * 2)
+            root = root - change
+            if (error <= tolerance && error >= 0 - tolerance) || change == 0 { break }
+        }
+    }
+    if is_small { times(root, 10_000) } else { root * scale }
+}
+
+/// How popular the ideology that rules in `source` is in `other`.
+priv fn ideology(source: u64, other: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let politics = the<engine.parts.PoliticalStatus>(get(the<engine.country.Country>(source), COUNTRY_POLITICS)?)
+    let ruling = the<engine.equipment.PoliticalParty>(get(politics, engine.parts.PoliticalStatus.RULING_PARTY)?)
+    if ruling.address == 0 { return 0 }
+    let wanted = get(ruling, engine.equipment.PoliticalParty.IDEOLOGY_GROUP)?
+    let parties = list_in(the<engine.parts.PoliticalStatus>(get(the<engine.country.Country>(other), COUNTRY_POLITICS)?), engine.parts.PoliticalStatus.PARTIES, 8)?
+    for index in 0..parties.count {
+        let party = the<engine.equipment.PoliticalParty>(pointer_in(parties, index)?)
+        if get(party, engine.equipment.PoliticalParty.IDEOLOGY_GROUP)? != wanted { continue }
+        return whole(times(get(party, engine.equipment.PoliticalParty.POPULARITY)?, global(IDEOLOGY_FACTOR)?).wrapping_mul(1000) / ONE)
+    }
+    0
+}
+
+/// How many units of a country stand in these provinces.
+fn TradeView.border_units(mut view: TradeView, provinces: engine.memory.List, country: u32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let count: i32 = 0
+    for index in 0..provinces.count {
+        let units = list_in(the<engine.world.Province>(pointer_in(provinces, index)?), PROVINCE_UNITS, 8)?
+        units.pages(NO_ELEMENT) { _first, page =>
+            let owners = engine.memory.gather(page.to_vec(), UNIT_OWNER)
+            for i in 0..owners.len() {
+                let owner = need(owners.get(i, engine.army.Unit.LOGICAL_OWNER), NO_OPERAND)?
+                if view.is_same(owner, country)? { count = count.wrapping_add(1) }
+            }
+        }?
+    }
+    count
+}
+priv const UNIT_OWNER: engine.memory.Shape<engine.army.Unit> = engine.memory.Shape.new([engine.army.Unit.LOGICAL_OWNER.part()])
+
+/// By how many units the other side of the common border is stronger.
+fn TradeView.borders(mut view: TradeView, source: engine.memory.Country, other: engine.memory.Country) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let holders = list_in(the<engine.country.Country>(source.pointer), COUNTRY_BORDERS, 8)?
+    let own: i32 = 0
+    let theirs: i32 = 0
+    for index in 0..holders.count {
+        let countries = list_in(the<BorderHolder>(pointer_in(holders, index)?), BorderHolder.COUNTRIES, BorderCountry.STRIDE)?
+        for place in 0..countries.count {
+            let border = the<BorderCountry>(need(countries.element(place, BorderCountry.STRIDE), "trade influence border extent invalid")?)
+            let neighbour = get(border, BorderCountry.COUNTRY)?
+            if !view.is_same(neighbour, other.id)? { continue }
+            let near = view.border_units(list_in(border, BorderCountry.OWN_PROVINCES, 8)?, source.id)?
+            own = own.wrapping_add(near)
+            let far = view.border_units(list_in(border, BorderCountry.OTHER_PROVINCES, 8)?, other.id)?
+            theirs = theirs.wrapping_add(far)
+            break
+        }
+    }
+    let difference = theirs.wrapping_sub(own)
+    if difference <= 0 { return 0 }
+    difference.wrapping_mul(global(BORDER_FACTOR)?).to_i64() * ONE
+}
+
+/// How many ships of `other` that `source` can see lie at its coasts.
+fn TradeView.navies(mut view: TradeView, source: engine.memory.Country, other: engine.memory.Country) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fleets = list_in(the<engine.country.Country>(other.pointer), engine.country.Country.FLEETS, 8)?
+    let provinces = list_in(the<engine.world.GameState>(view.game), engine.world.GameState.PROVINCES, 8)?
+    let count: i32 = 0
+    for index in 0..fleets.count {
+        let forces = list_in(the<TradeFleet>(pointer_in(fleets, index)?), TradeFleet.FORCES, 8)?
+        for place in 0..forces.count {
+            let force = the<TradeForce>(pointer_in(forces, place)?)
+            let owner = view.countries.resolve(get(force, TradeForce.OWNER)?)?
+            if !view.is_friend(owner, source)? && seen_by(force, source.canonical_slot)? <= 0 { continue }
+            let location = the<engine.world.Province>(get(force, TradeForce.LOCATION)?)
+            if location.address == 0 { return refuse("trade influence task force location unavailable")? }
+            if view.is_at_coast(location, provinces, source.id)? { count = count.wrapping_add(list_in(force, TradeForce.SHIPS, 8)?.count.to_i32()) }
+        }
+    }
+    if count <= 0 { return 0 }
+    count.wrapping_mul(global(NAVY_FACTOR)?).to_i64() * ONE
+}
+/// What a country knows of a task force, 0 for nothing.
+priv fn seen_by(force: engine.memory.Object<TradeForce>, slot: u32) -> i8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = list_in(force, TradeForce.SEEN_BY, ForceSeen.STRIDE)?
+    for index in 0..entries.count {
+        let entry = the<ForceSeen>(need(entries.element(index, ForceSeen.STRIDE), "trade influence naval status extent invalid")?)
+        if get(entry, ForceSeen.COUNTRY)? == slot { return get(entry, ForceSeen.STATUS)? }
+    }
+    0
+}
+/// Whether one of the provinces around is land of the country.
+fn TradeView.is_at_coast(mut view: TradeView, location: engine.memory.Object<engine.world.Province>, provinces: engine.memory.List, country: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let around = list_in(the<engine.world.ProvinceDefinition>(get(location, engine.world.Province.DEFINITION)?), engine.world.ProvinceDefinition.NEIGHBOURS, BesideProvince.STRIDE)?
+    for index in 0..around.count {
+        let beside = the<BesideProvince>(need(around.element(index, BesideProvince.STRIDE), "trade influence naval area extent invalid")?)
+        let province = the<engine.world.Province>(pointer_in(provinces, get(beside, BesideProvince.PROVINCE)?)?)
+        let definition = the<engine.world.ProvinceDefinition>(get(province, engine.world.Province.DEFINITION)?)
+        if get(definition, engine.world.ProvinceDefinition.TERRAIN_FLAGS)? & game.values.native.province.LAND_FLAG == 0 { continue }
+        let state = the<engine.world.State>(get(province, engine.world.Province.STATE)?)
+        let owner = if state.address == 0 { 0u32 } else { get(state, engine.world.State.OWNER)? }
+        if view.is_same(owner, country)? { return true }
+    }
+    false
+}
+
+/// Whether `other` is the overlord of `country` and the game counts how free the country is.
+fn TradeView.is_autonomous(mut view: TradeView, country: engine.memory.Country, other: engine.memory.Country) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = diplomacy(country)?
+    let overlord = get(status, engine.parts.DiplomacyStatus.OVERLORD)?.to_u32()
+    if !view.is_same(overlord, other.id)? { return false }
+    if get(status, engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS)? == 0 { return false }
+    let features: u32 = global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA)?
+    features & AUTONOMY_FEATURES != 0
+}
+
+/// What `source` loses in favour with `other` when it buys most of what `other` sells.
+fn TradeView.monopoly(mut view: TradeView, source: engine.memory.Country, other: engine.memory.Country) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let resources = the<engine.parts.CountryResources>(resources_of(view.countries, other)?)
+    let relation = relation_to(diplomacy(other)?, source)?
+    let allowance = relation_modifier(relation, TRADE_TO_TARGET_FACTOR)?
+    if view.is_autonomous(other, source)? { allowance = allowance.wrapping_add(country_modifier(other, TRADE_TO_OVERLORD_FACTOR)?) }
+    let database = ResourceDatabase.read()?
+    let buckets = list_in(resources, engine.parts.CountryResources.EXPORT_BUCKETS, engine.parts.CountryResources.EXPORT_BUCKET_STRIDE)?
+    let total: i64 = 0
+    let count: i64 = 0
+    for index in 1..database.items.count {
+        let resource = database.at(index)?
+        let available = pool_amount(resources, engine.parts.CountryResources.BASE_EXPORT_POOL, index)?
+        if allowance > 0 {
+            let adjusted = pool_amount(resources, engine.parts.CountryResources.ADJUSTMENT_POOL, index)?
+            let remainder = adjusted.wrapping_add(pool_amount(resources, engine.parts.CountryResources.PRODUCED_POOL, index)?).wrapping_sub(available)
+            if remainder >= 0 { available = whole(times(remainder, std.num.min(allowance, ONE)).wrapping_add(available)) }
+        }
+        if available <= 0 { continue }
+        count = count.wrapping_add(ONE)
+        let trades = need(engine.memory.List.read(need(buckets.element(index, engine.parts.CountryResources.EXPORT_BUCKET_STRIDE), "trade influence resource bucket absent")?, 8), NO_LIST)?
+        for place in 0..trades.count {
+            let trade = the<ResourceExchange>(pointer_in(trades, place)?)
+            let importer = get(trade, EXCHANGE_IMPORTER)?
+            if !view.is_same(importer, source.id)? { continue }
+            total = total.wrapping_add(quotient(view.traded_amount(trade, resource.address, source)?, available))
+            break
+        }
+    }
+    if count == 0 || quotient(total, count) <= global(MONOPOLY_THRESHOLD)? { return 0 }
+    whole(global(MONOPOLY_VALUE)?)
+}
+priv fn pool_amount(resources: engine.memory.Object<engine.parts.CountryResources>, pool: engine.memory.Field<engine.parts.CountryResources, engine.memory.Place>, index: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let amounts = need(engine.memory.read<u64>(resources.address_of(pool).wrapping_add(engine.world.StrategicResourcePool.VALUES)), NO_OPERAND)?
+    need(engine.memory.read<i64>(amounts.wrapping_add(index.to_u64() * AMOUNT_STRIDE)), NO_OPERAND)?
+}
+/// How much of a resource the factories of a trade buy.
+fn TradeView.traded_amount(mut view: TradeView, trade: engine.memory.Object<ResourceExchange>, resource: u64, source: engine.memory.Country) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let factories = get(trade, EXCHANGE_FACTORIES)?.to_i64()
+    let cost = get(the<engine.parts.StrategicResource>(resource), engine.parts.StrategicResource.FACTORY_COST)?
+    let seller = the<engine.parts.CountryResources>(get(trade, EXCHANGE_EXPORTER)?)
+    let exporter = view.countries.resolve(get(seller, engine.parts.CountryResources.OWNER)?)?
+    let relation = relation_to(diplomacy(exporter)?, source)?
+    let factor = ONE
+    if view.is_autonomous(exporter, source)? { factor = factor.wrapping_add(country_modifier(exporter, OVERLORD_TRADE_COST_FACTOR)?) }
+    factor = times(ONE.wrapping_add(relation_modifier(relation, TRADE_COST_TO_TARGET_FACTOR)?), factor)
+    if cost <= 0 || factor <= 0 || factories <= 0 { return 0 }
+    let basic = quotient(factories.wrapping_mul(10_000_000_000) / cost, factor)
+    basic.wrapping_add(times(factories.wrapping_mul(ONE), country_modifier(source, TRADE_COST_BONUS_PER_FACTORY)?))
+}
+
+/// What the relations between the two and the opinions that scripts gave count in trade.
+fn TradeView.scripted(mut view: TradeView, source: engine.memory.Country, relation: engine.memory.Object<engine.country.RelationStatus>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database = the<OpinionDatabase>(global(OPINION_DATABASE)?)
+    let least: i32 = global(LEAST_OPINION)?
+    let most: i32 = global(MOST_OPINION)?
+    let total: i64 = 0
+    let relations = list_in(relation, engine.country.RelationStatus.SUBRELATIONS, 8)?
+    for index in 0..relations.count {
+        let part = the<engine.country.Relation>(pointer_in(relations, index)?)
+        let second = get(part, engine.country.Relation.SECOND_COUNTRY)?
+        let is_reverse = view.is_same(source.id, second)?
+        let definitions = list_in(database, if is_reverse { OpinionDatabase.REVERSE } else { OpinionDatabase.FORWARD }, 8)?
+        let definition = opinion_definition(definitions, get(part, engine.country.Relation.TYPE_ID)?)?
+        if get(definition, OpinionDefinition.IS_FOR_TRADE)? == 0 { continue }
+        let value = std.num.min(std.num.max(get(definition, OpinionDefinition.VALUE)?.to_i32(), least), most)
+        total = total.wrapping_add(value.to_i64() * ONE)
+    }
+    let modifiers = list_in(relation, RELATION_OPINIONS, 8)?
+    for index in 0..modifiers.count {
+        let given = the<OpinionModifier>(pointer_in(modifiers, index)?)
+        let definition = the<OpinionDefinition>(get(given, OpinionModifier.DEFINITION)?)
+        if get(definition, OpinionDefinition.IS_FOR_TRADE)? == 0 { continue }
+        total = total.wrapping_add(whole(get(given, OpinionModifier.VALUE)?))
+    }
+    total
+}
+/// The definition of a kind of relation. The first one stands for every kind without its own.
+priv fn opinion_definition(definitions: engine.memory.List, kind: u32) -> engine.memory.Object<OpinionDefinition> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for index in 1..std.num.max(definitions.count, 1) {
+        let definition = the<OpinionDefinition>(pointer_in(definitions, index)?)
+        if get(definition, OpinionDefinition.KIND)? == kind { return definition }
+    }
+    the(pointer_in(definitions, 0)?)
+}

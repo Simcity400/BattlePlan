@@ -1,9 +1,10 @@
+/// The upgrades that each design has, `CEquipmentUpgradesInstance`, and how far each was taken.
 namespace engine.production
 
 @derive(Copy)
 pub struct EquipmentUpgradesInstance {}
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct EquipmentUpgradesInstanceRow {
     pub variant: u64
     pub source_ordinal: u32
@@ -12,4 +13,45 @@ pub struct EquipmentUpgradesInstanceRow {
     pub level: u8
 }
 
-pub fn EquipmentUpgradesInstance.walk(variants: [engine.equipment.RegistryRow], mut output: Vec<EquipmentUpgradesInstanceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The upgrades lie inside the design: their method table and behind it their list.
+priv const UPGRADE_LISTS: engine.memory.Shape<engine.equipment.EquipmentVariant> = engine.memory.Shape.new([engine.memory.Part { from: engine.equipment.EquipmentVariant.UPGRADES.offset, length: 24 }])
+priv const UPGRADE_ENTRY: engine.memory.Shape<engine.parts.EquipmentUpgradeEntry> = engine.memory.Shape.new([engine.parts.EquipmentUpgradeEntry.DEFINITION.part(), engine.parts.EquipmentUpgradeEntry.LEVEL_STORAGE.part()])
+priv const UPGRADE_TABLE: engine.memory.Field<engine.parts.EquipmentUpgrade, u64> = engine.memory.Field { offset: 0 }
+priv const UPGRADE_TOKEN: engine.memory.Field<engine.parts.EquipmentUpgrade, i32> = engine.memory.Field { offset: engine.parts.EquipmentUpgrade.TOKEN.offset }
+priv const UPGRADE_SHAPE: engine.memory.Shape<engine.parts.EquipmentUpgrade> = engine.memory.Shape.new([UPGRADE_TABLE.part(), UPGRADE_TOKEN.part()])
+
+/// Pushes the upgrades of these designs in the game's order.
+pub fn EquipmentUpgradesInstance.walk(variants: [engine.equipment.RegistryRow], mut output: Vec<EquipmentUpgradesInstanceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own_table = site(engine.parts.EquipmentUpgradesInstance.VTABLE_RVA, "upgrade module address overflow")?
+    let table = site(engine.parts.EquipmentUpgrade.VTABLE_RVA, "upgrade definition module address overflow")?
+    let first: u64 = 0
+    while first < variants.len() {
+        let some = variants[first..std.num.min(variants.len(), first + DESIGNS_AT_ONCE)]
+        let lists = engine.memory.gather([variant.pointer() for variant in some], UPGRADE_LISTS)
+        for i in 0..some.len() {
+            let header = need(lists.bytes(i, engine.equipment.EquipmentVariant.UPGRADES.offset, 24), "variant upgrade instance header unreadable")?
+            if std.bytes.load_u64_le(header, 0) != own_table { return refuse("variant upgrade instance vtable mismatch")? }
+            let upgrades = need(engine.memory.List.from_header(header[engine.parts.EquipmentUpgradesInstance.ENTRIES.offset..], engine.parts.EquipmentUpgradeEntry.STRIDE), "variant upgrade array unreadable or invalid")?
+            push_upgrades(some[i].id, upgrades, table, mut output)?
+        }
+        first += some.len()
+    }
+}
+
+priv fn push_upgrades(variant: u64, upgrades: engine.memory.List, table: u64, mut output: Vec<EquipmentUpgradesInstanceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u32 = 0
+    while first < upgrades.count {
+        let count = std.num.min((upgrades.count - first).to_u64(), DESIGNS_AT_ONCE)
+        let entries = engine.memory.gather_table(need(upgrades.element(first, engine.parts.EquipmentUpgradeEntry.STRIDE), "upgrade entry address overflow")?, engine.parts.EquipmentUpgradeEntry.STRIDE, count, UPGRADE_ENTRY)
+        let definitions = engine.memory.gather([entries.get(i, engine.parts.EquipmentUpgradeEntry.DEFINITION) ?? 0 for i in 0..count], UPGRADE_SHAPE)
+        for i in 0..count {
+            let level = need(entries.get(i, engine.parts.EquipmentUpgradeEntry.LEVEL_STORAGE), "upgrade entry unreadable")?
+            let definition_pointer = definitions.object(i).address
+            if definition_pointer == 0 { return refuse("upgrade definition pointer null or invalid")? }
+            let unread = "upgrade definition identity unreadable"
+            if need(definitions.get(i, UPGRADE_TABLE), unread)? != table { return refuse("upgrade definition vtable mismatch")? }
+            output.push(EquipmentUpgradesInstanceRow { variant, source_ordinal: first + i.to_u32(), definition_token: need(definitions.get(i, UPGRADE_TOKEN), unread)?, definition_pointer, level })
+        }
+        first += count.to_u32()
+    }
+}

@@ -1,26 +1,21 @@
+/// What the output and the efficiency of every production line are worked out from: the game's defines, each country's
+/// modifiers and power, and of each line its design, its organisation and its factories.
 namespace engine.production
 
 @derive(Copy)
 pub struct ProductionModifiers {}
 
 pub struct ProductionModifiersBuffers {
-    pub countries: Vec<ProductionModifiersCountry>
-    pub country_len: u64
-    pub country_required: u64
-    pub lines: Vec<ProductionModifiersLine>
-    pub line_len: u64
-    pub line_required: u64
-    pub efficiencies: Vec<i64>
-    pub efficiency_len: u64
-    pub efficiency_required: u64
-    pub requests: Vec<AttritionModifierBreakdownRequest>
-    pub request_len: u64
-    pub request_required: u64
-    pub archetypes: Vec<u64>
-    pub archetype_required: u64
+    pub countries: Vec<ProductionModifiersCountry> = []
+    pub lines: Vec<ProductionModifiersLine> = []
+    pub efficiencies: Vec<i64> = []
+    /// The modifiers of each country that `AttritionModifierBreakdown.capture` is to take apart.
+    pub requests: Vec<AttritionModifierBreakdownRequest> = []
 }
+pub fn ProductionModifiersBuffers.new() -> ProductionModifiersBuffers { ProductionModifiersBuffers {} }
 
-@derive(Eq)
+/// What is the same for all lines.
+@derive(Copy, Eq)
 pub struct ProductionModifiersContext {
     pub start: i32
     pub cap: i32
@@ -36,10 +31,8 @@ pub struct ProductionModifiersContext {
 @derive(Copy, Eq)
 pub struct ProductionModifiersCountry { pub country: u32, pub accumulator: u64, pub power_raw: i64, pub slot: u32 }
 
+/// `efficiencies` says where the factories of the line begin among all efficiencies and how many they are.
 @derive(Copy, Eq)
-pub struct ProductionModifiersDemand { pub countries: u64, pub lines: u64, pub efficiencies: u64, pub requests: u64 }
-
-@derive(Eq)
 pub struct ProductionModifiersLine {
     pub handle: u64
     pub country: u32
@@ -59,7 +52,212 @@ pub struct ProductionModifiersLine {
     pub efficiencies: [u64; 2]
 }
 
-pub fn ProductionModifiers.capture_slots(state: u64, slots: (u32, u32), provided: Option<Result<ProductionModifiersContext, engine.memory.Refused>>, mut context: Option<ProductionModifiersContext>, mut out: ProductionModifiersBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionModifiers.demand(state: u64) -> ProductionModifiersDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionModifiersContext.read() -> ProductionModifiersContext needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionModifiersDemand.any(demand: ProductionModifiersDemand) -> bool { sys.missing() }
+priv const BONUS_COUNT: u64 = 7
+/// The keywords of the bonuses that an organisation can give, one record each.
+priv const BONUS_KEYS: exe.Rva = exe.Rva { at: 0x3438320 }
+priv const BONUS_KEY_STRIDE: u64 = 0x28
+priv const FIRST_EFFICIENCY: exe.Rva = exe.Rva { at: 0x33e0dec }
+priv const MOST_EFFICIENCY: exe.Rva = exe.Rva { at: 0x33e0e68 }
+priv const EFFICIENCY_GAIN: exe.Rva = exe.Rva { at: 0x33e0ef0 }
+priv const EFFICIENCY_BALANCE: exe.Rva = exe.Rva { at: 0x33e0f98 }
+priv const FACTORY_SPEEDS: [exe.Rva; 4] = [exe.Rva { at: 0x33e0bc0 }, exe.Rva { at: 0x33e0d68 }, exe.Rva { at: 0x33e0b28 }, exe.Rva { at: 0x33e0cd8 }]
+priv const RETENTIONS: [exe.Rva; 4] = [exe.Rva { at: 0x33e1020 }, exe.Rva { at: 0x33e109c }, exe.Rva { at: 0x33e1130 }, exe.Rva { at: 0x33e11b4 }]
+priv const CONVERSION_SPEED: exe.Rva = exe.Rva { at: 0x33e23e8 }
+/// The categories of equipment that each expansion lets a country design itself.
+priv const MODULES_MAN_THE_GUNS: u64 = 0x80004001c0
+priv const MODULES_NO_STEP_BACK: u64 = 4
+priv const MODULES_BY_BLOOD_ALONE: u64 = 0x1d0026fc00
+
+@derive(Copy)
+priv struct OutputLine {}
+priv const OutputLine.BONUSES: engine.memory.Field<OutputLine, engine.memory.List> = engine.memory.Field { offset: 0xa0 }
+priv const OutputLine.IS_ORGANISATION_DIRTY: engine.memory.Field<OutputLine, u8> = engine.memory.Field { offset: 0xb8 }
+priv const OutputLine.RESOURCE_PENALTY: engine.memory.Field<OutputLine, i64> = engine.memory.Field { offset: 0xd8 }
+priv const BONUS_STRIDE: u64 = 16
+priv const STATUS_POWER: engine.memory.Field<engine.equipment.ProductionStatus, i64> = engine.memory.Field { offset: 0x3c0 }
+/// The method that says whether a line refits ships, by its place in the method table, and the two that there are.
+priv const IS_REFIT_METHOD: u64 = 0xd8
+priv const ANSWERS_YES: exe.Rva = exe.Rva { at: 0x188d90 }
+priv const ANSWERS_NO: exe.Rva = exe.Rva { at: 0x11d530 }
+
+priv const MODIFIER_OVERFLOW: str = "production modifier address overflow"
+priv const MODIFIER_LOST: str = "production modifier operand unreadable"
+priv const OPERAND: Words = Words { behind: MODIFIER_OVERFLOW, lost: MODIFIER_LOST }
+priv const SHIPS: u64 = game.values.native.equipment_type.SHIP_MASK
+
+priv fn define<T: engine.memory.Raw>(place: exe.Rva) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.read<T>(site(place, MODIFIER_OVERFLOW)?), MODIFIER_LOST)? }
+
+pub fn ProductionModifiersContext.read() -> ProductionModifiersContext needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let context = ProductionModifiersContext {
+        start: define(FIRST_EFFICIENCY)?
+        cap: define(MOST_EFFICIENCY)?
+        gain: define(EFFICIENCY_GAIN)?
+        balance: define(EFFICIENCY_BALANCE)?
+        factory_speed: [0; 4]
+        retention: [0; 4]
+        conversion: 0
+        module_mask: 0
+        bonus_keys: [0; 7]
+    }
+    for i in 0..4u64 { context.factory_speed[i] = define(FACTORY_SPEEDS[i])? }
+    let keys = site(BONUS_KEYS, MODIFIER_OVERFLOW)?
+    for i in 0..BONUS_COUNT { context.bonus_keys[i] = need(engine.memory.read<u32>(plus(keys, i * BONUS_KEY_STRIDE, MODIFIER_OVERFLOW)?), MODIFIER_LOST)? }
+    for i in 0..4u64 {
+        let thousandths: i32 = define(RETENTIONS[i])?
+        context.retention[i] = thousandths.to_i64() * 1000
+    }
+    context.conversion = define(CONVERSION_SPEED)?
+    let features: u32 = define(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA)?
+    if features & game.values.native.dlc_feature.MAN_THE_GUNS != 0 { context.module_mask |= MODULES_MAN_THE_GUNS }
+    if features & game.values.native.dlc_feature.NO_STEP_BACK != 0 { context.module_mask |= MODULES_NO_STEP_BACK }
+    if features & game.values.native.dlc_feature.BY_BLOOD_ALONE != 0 { context.module_mask |= MODULES_BY_BLOOD_ALONE }
+    context
+}
+
+/// Whether other equipment can be turned into this design.
+priv fn is_conversion_target(pointer: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return false }
+    let lost = "conversion target operand unreadable"
+    let words = Words { behind: lost.clone(), lost }
+    let variant = the<engine.equipment.EquipmentVariant>(pointer)
+    let definition = the<engine.equipment.EquipmentType>(live(.Some(take(variant, engine.equipment.EquipmentVariant.DEFINITION.now(), words)?), "conversion target equipment type null")?)
+    let has_family = take(variant, engine.equipment.EquipmentVariantDesign.PARENT.now(), words)? != 0 || take(definition, engine.equipment.EquipmentType.CONVERSION_FAMILY.now(), words)? != 0
+    if has_family && take(variant, engine.equipment.EquipmentVariant.ORIGIN_LINK, words)? <= 0 { return true }
+    take(definition, engine.equipment.EquipmentType.CONVERT_FROM_COUNT.now(), words)? != 0
+}
+
+/// The categories of a kind of equipment, its own or its archetype's. The game counts some ships as one category only.
+priv fn category_flags(equipment: engine.memory.Object<engine.equipment.EquipmentType>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.now()
+    let primary = take(equipment, own, OPERAND)?
+    if primary == 0 { primary = take(the<engine.equipment.EquipmentType>(take(equipment, engine.equipment.EquipmentType.ARCHETYPE.now(), OPERAND)?), own, OPERAND)? }
+    let flags = primary | take(equipment, engine.equipment.EquipmentType.SECONDARY_CATEGORY_FLAGS.now(), OPERAND)?
+    if flags & SHIPS == 0 { return flags }
+    if flags & engine.equipment.EquipmentType.NORMALIZE_FIRST_SELECTOR != 0 { flags & ~engine.equipment.EquipmentType.NORMALIZE_FIRST_CLEAR }
+    else if flags & engine.equipment.EquipmentType.NORMALIZE_SECOND_SELECTOR != 0 { flags & ~engine.equipment.EquipmentType.NORMALIZE_SECOND_CLEAR }
+    else if flags & engine.equipment.EquipmentType.NORMALIZE_THIRD_SELECTOR != 0 { flags & ~engine.equipment.EquipmentType.SPECIAL_POOL_MASK }
+    else { flags }
+}
+
+/// Whether a kind of equipment or one of its archetypes is a ship.
+priv fn is_naval(definition: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let chain: Vec<u64> = []
+    let pointer = definition
+    loop {
+        if pointer == 0 || chain.contains(pointer) { return refuse("production modifier equipment archetype null or cyclic")? }
+        let equipment = the<engine.equipment.EquipmentType>(pointer)
+        if need(engine.memory.read<u64>(pointer), MODIFIER_LOST)? != site(engine.equipment.EquipmentType.VTABLE_RVA, MODIFIER_OVERFLOW)? { return refuse("production modifier equipment type vtable mismatch")? }
+        chain.push(pointer)
+        let parent = take(equipment, engine.equipment.EquipmentType.ARCHETYPE.now(), OPERAND)?
+        if parent == pointer { break }
+        pointer = parent
+    }
+    for i in 0..chain.len() { if category_flags(the(chain[chain.len() - 1 - i]))? & SHIPS != 0 { return true } }
+    false
+}
+
+/// Pushes the countries in `slots` (from, to) and their lines. `context` is what is read once, with the first country:
+/// `provided` when somebody has read it already.
+pub fn ProductionModifiers.capture_slots(state: u64, slots: (u32, u32), provided: Option<Result<ProductionModifiersContext, engine.memory.Refused>>, mut context: Option<ProductionModifiersContext>, mut out: ProductionModifiersBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    let first = std.num.max(slots.0, 1)
+    for slot in first..std.num.max(std.num.min(slots.1, countries.count()), first) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        let status = the<engine.equipment.ProductionStatus>(engine.equipment.ProductionStatus.manager(country)?)
+        let roster = need(engine.memory.List.read(plus(status.address, engine.equipment.ProductionStatus.LINES.offset, MODIFIER_OVERFLOW)?, 8), "production modifier line roster unreadable or invalid")?
+        if context.is_none() {
+            context = .Some(if provided is .Some(read) {
+                match read {
+                    .Ok(known) => known
+                    .Err(refused) => refuse(refused.why)?
+                }
+            } else { ProductionModifiersContext.read()? })
+        }
+        let .Some(shared) = context else { return refuse(MODIFIER_LOST)? }
+        let accumulator = plus(country.pointer, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, MODIFIER_OVERFLOW)?
+        out.countries.push(ProductionModifiersCountry { country: country.id, accumulator, power_raw: take(status, STATUS_POWER, OPERAND)?, slot })
+        for key in game.values.native.production_modifiers.KEYS { out.requests.push(AttritionModifierBreakdownRequest { accumulator, key }) }
+        for ordinal in 0..roster.count {
+            let line = read_output_line(live_at(roster, ordinal, "production modifier line pointer unreadable or null")?, country.id, status.address, shared, mut out.efficiencies)?
+            out.lines.push(line)
+        }
+    }
+}
+
+priv fn read_output_line(pointer: u64, country: u32, status: u64, context: ProductionModifiersContext, mut efficiencies: Vec<i64>) -> ProductionModifiersLine needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, MODIFIER_LOST)?
+    let table = std.bytes.load_u64_le(head, 0)
+    let kind = output_kind(table)?
+    let handle = std.bytes.load_u64_le(head, 8)
+    let common = the<engine.parts.ProductionLine>(pointer)
+    if handle == 0 || take(common, engine.parts.ProductionLine.PRODUCTION_STATUS, OPERAND)? != status { return refuse("production modifier line identity or owner mismatch")? }
+    let line = the<engine.equipment.ProductionStatusEquipmentLine>(pointer)
+    let factories = need(engine.memory.List.read(plus(pointer, engine.equipment.ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, MODIFIER_OVERFLOW)?, 8), "production modifier factory efficiencies unreadable or invalid")?
+    let first_efficiency = efficiencies.len()
+    factories.pointers("production modifier factory efficiency unreadable") { _index, efficiency => efficiencies.push(efficiency.to_i64()) }?
+    let bonuses = organisation_bonuses(pointer, context.bonus_keys)?
+    let variant_at = take(line, engine.equipment.ProductionStatusEquipmentLine.EQUIPMENT_VARIANT, OPERAND)?
+    let variant = engine.equipment.EquipmentVariantIdentity.identity(variant_at)?
+    let design = the<engine.equipment.EquipmentVariant>(variant_at)
+    let definition = the<engine.equipment.EquipmentType>(take(design, engine.equipment.EquipmentVariant.DEFINITION.now(), OPERAND)?)
+    let naval_efficiency = is_naval(definition.address)?
+    let naval_output = take(design, engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.now(), OPERAND)? & SHIPS != 0
+    let conversion = take(line, engine.equipment.ProductionStatusEquipmentLine.CONVERSION, OPERAND)? != 0
+    let licensed = take(design, engine.equipment.EquipmentVariant.ORIGIN_LINK, OPERAND)? > 0
+    // Equipment that is designed out of modules is converted in another way.
+    let conversion_output = conversion && is_conversion_target(variant_at)?
+    if conversion_output && take(definition, engine.equipment.EquipmentType.SLOTS_COUNT, OPERAND)? != 0 { conversion_output = category_flags(definition)? & context.module_mask == 0 }
+    let refits = exe.sites.which(need(engine.memory.read<u64>(plus(table, IS_REFIT_METHOD, MODIFIER_OVERFLOW)?), MODIFIER_LOST)?, [ANSWERS_YES, ANSWERS_NO])
+    if refits.is_none() { return refuse("unreached production refit virtual implementation")? }
+    let output = the<OutputLine>(pointer)
+    ProductionModifiersLine {
+        handle
+        country
+        variant
+        organisation: take(line, engine.equipment.ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID, OPERAND)?
+        kind
+        active_factories: take(common, LINE_ACTIVE, OPERAND)?
+        resource_penalty: take(output, OutputLine.RESOURCE_PENALTY, OPERAND)?
+        organisation_dirty: take(output, OutputLine.IS_ORGANISATION_DIRTY, OPERAND)? != 0
+        conversion
+        licensed
+        conversion_output
+        refit_output: refits == .Some(ANSWERS_YES)
+        naval_efficiency
+        naval_output
+        bonuses
+        efficiencies: [first_efficiency, factories.count.to_u64()]
+    }
+}
+
+priv fn output_kind(table: u64) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let class = exe.sites.which(table, [engine.parts.MilitaryProductionLine.VTABLE_RVA, engine.parts.NavalProductionLine.VTABLE_RVA, engine.parts.ShipRefitProductionLine.VTABLE_RVA, engine.parts.RailwayGunProductionLine.VTABLE_RVA])
+    if class == .Some(engine.parts.MilitaryProductionLine.VTABLE_RVA) { game.values.native.production_line.KIND_MILITARY }
+    else if class == .Some(engine.parts.NavalProductionLine.VTABLE_RVA) { game.values.native.production_line.KIND_NAVAL }
+    else if class == .Some(engine.parts.ShipRefitProductionLine.VTABLE_RVA) { game.values.native.production_line.KIND_SHIP_REFIT }
+    else if class == .Some(engine.parts.RailwayGunProductionLine.VTABLE_RVA) { game.values.native.production_line.KIND_RAILWAY_GUN }
+    else { refuse("production modifier line vtable mismatch")? }
+}
+
+/// What the line's organisation adds, by category. The first entry with a key counts, and once all are found the rest of the
+/// list is not looked at.
+priv fn organisation_bonuses(line: u64, keys: [u32; 7]) -> [i64; 7] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = need(engine.memory.List.read(plus(line, OutputLine.BONUSES.offset, MODIFIER_OVERFLOW)?, BONUS_STRIDE), "production modifier organisation cache unreadable or invalid")?
+    let bonuses: [i64; 7] = [0; 7]
+    let is_found: [bool; 7] = [false; 7]
+    let missing = BONUS_COUNT
+    let entry: [u8; 16] = [0; 16]
+    for index in 0..entries.count {
+        fill(entries.element(index, BONUS_STRIDE) ?? 0, mut entry, "production modifier organisation bonus unreadable")?
+        for category in 0..BONUS_COUNT {
+            if is_found[category] || keys[category] != std.bytes.load_u32_le(entry, 0) { continue }
+            bonuses[category] = std.bytes.load_i64_le(entry, 8)
+            is_found[category] = true
+            missing -= 1
+        }
+        if missing == 0 { break }
+    }
+    bonuses
+}

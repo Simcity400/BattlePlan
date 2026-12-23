@@ -1,0 +1,75 @@
+/// The entry of a pool that holds the same design as another object does. The game sorts a pool by archetype and then by
+/// design, and keeps for each archetype where its designs begin, so the entry is found by halving.
+namespace engine.production
+
+@derive(Copy)
+priv struct PoolGroup {}
+priv const PoolGroup.STRIDE: u64 = 24
+priv const PoolGroup.ARCHETYPE: engine.memory.Field<PoolGroup, u64> = engine.memory.Field { offset: 0 }
+priv const PoolGroup.FIRST: engine.memory.Field<PoolGroup, u32> = engine.memory.Field { offset: 8 }
+priv const PoolGroup.COUNT: engine.memory.Field<PoolGroup, u32> = engine.memory.Field { offset: 12 }
+
+priv const LOST_OPERAND: str = "market selected pool operand unreadable"
+priv const SELECTED: Words = Words { behind: LOST_OPERAND, lost: LOST_OPERAND }
+
+/// What the game sorts the designs of an archetype by.
+@derive(Copy, Eq, Ord)
+priv struct DesignOrder { version: u8, archetype: i32, creator: u32, origin: u32 }
+
+priv fn DesignOrder.read(countries: engine.country.CountryReader, pointer: u64) -> DesignOrder needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let _ = engine.equipment.EquipmentVariantIdentity.identity(pointer)?
+    let variant = the<engine.equipment.EquipmentVariant>(pointer)
+    let model = the<engine.equipment.EquipmentType>(take(variant, engine.equipment.EquipmentVariant.DEFINITION.now(), SELECTED)?)
+    DesignOrder {
+        version: take(variant, engine.equipment.EquipmentVariant.VERSION.now(), SELECTED)?
+        archetype: take(model, engine.equipment.EquipmentType.ARCHETYPE_ID.now(), SELECTED)?
+        creator: linked(countries, take(variant, engine.equipment.EquipmentVariant.CREATOR_LINK, SELECTED)?)?
+        origin: linked(countries, take(variant, engine.equipment.EquipmentVariant.ORIGIN_LINK, SELECTED)?.to_u32())?
+    }
+}
+priv fn linked(countries: engine.country.CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 { 0 } else { need(countries.link(raw)?, "market selected variant country unlinked")? }
+}
+
+/// The entry of the pool at `destination` that holds the design at `source`.
+pub fn MarketLedger.selected_item(destination: u64, source: u64) -> engine.equipment.EquipmentEntryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let game = need(engine.memory.read<u64>(exe.sites.at(engine.world.GameState.SINGLETON_RVA) ?? 0), LOST_OPERAND)?
+    let countries = engine.country.CountryReader.new(game)?
+    let wanted = DesignOrder.read(countries, source)?
+    let model = the<engine.equipment.EquipmentType>(take(the<engine.equipment.EquipmentVariant>(source), engine.equipment.EquipmentVariant.DEFINITION.now(), SELECTED)?)
+    let archetype = the<engine.equipment.EquipmentType>(take(model, engine.equipment.EquipmentType.ARCHETYPE.now(), SELECTED)?)
+    let group_id = take(archetype, engine.equipment.EquipmentType.ARCHETYPE_ID.now(), SELECTED)?
+    let groups = engine.equipment.EquipmentVariantPool.allocation_entries(destination)?
+    let entries = engine.equipment.EquipmentVariantPool.entries(destination)?
+    let low = first_not_below(0, groups.count) { place =>
+        group_archetype(the(need(groups.element(place, PoolGroup.STRIDE), "market selected group address overflow")?))? < group_id
+    }?
+    let group = the<PoolGroup>(need(groups.element(low, PoolGroup.STRIDE), "market selected group absent")?)
+    if group_archetype(group)? != group_id { return refuse("market selected group differs")? }
+    let first = take(group, PoolGroup.FIRST, SELECTED)?
+    let count = take(group, PoolGroup.COUNT, SELECTED)?
+    if first > entries.count || count > entries.count - first { return refuse("market selected variant range invalid")? }
+    let end = first + count
+    let place = first_not_below(first, end) { place =>
+        let entry = the<engine.equipment.EquipmentEntry>(need(entries.element(place, engine.equipment.EquipmentEntry.STRIDE), "market selected entry address overflow")?)
+        DesignOrder.read(countries, take(entry, engine.equipment.EquipmentEntry.VARIANT, SELECTED)?)? < wanted
+    }?
+    if place == end { return refuse("market selected destination variant absent")? }
+    let item = engine.equipment.EquipmentEntry.read(need(entries.element(place, engine.equipment.EquipmentEntry.STRIDE), "market selected entry absent")?, place)?
+    if DesignOrder.read(countries, item.variant_pointer)? != wanted { return refuse("market selected destination variant differs")? }
+    item
+}
+priv fn group_archetype(group: engine.memory.Object<PoolGroup>) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    take(the<engine.equipment.EquipmentType>(take(group, PoolGroup.ARCHETYPE, SELECTED)?), engine.equipment.EquipmentType.ARCHETYPE_ID.now(), SELECTED)?
+}
+
+/// The first place from `low` on that `is_below` does not hold for, by halving.
+priv fn first_not_below(low: u32, high: u32, is_below: (u32) -> bool fails E) -> u32 fails E {
+    let from = low
+    let end = high
+    while from < end {
+        let middle = from + (end - from) / 2
+        if is_below(middle)? { from = middle + 1 } else { end = middle }
+    }
+    from
+}

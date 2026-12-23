@@ -1,15 +1,28 @@
+/// What countries build and repair, `CBuildingProductionLine`, in the order of their construction queues.
 namespace engine.production
 
 @derive(Copy)
 pub struct BuildingProductionLine {}
+priv const BUILDING_LINE_VTABLE: exe.Rva = exe.Rva { at: 0x29f8268 }
+/// A line that repairs a railway gun. It is no building and no railway, and only its factories are counted.
+priv const GUN_REPAIR_LINE_VTABLE: exe.Rva = exe.Rva { at: 0x29f8938 }
+priv const LINE_BUILDING: engine.memory.Field<BuildingProductionLine, u64> = engine.memory.Field { offset: 0x78 }
+priv const LINE_REPAIR_LEVELS: engine.memory.Field<BuildingProductionLine, i32> = engine.memory.Field { offset: 0x80 }
+priv const LINE_LINKED: engine.memory.Field<BuildingProductionLine, u64> = engine.memory.Field { offset: 0x98 }
 
-pub struct BuildingProductionLineBuffersBuffer {
-    pub buildings: Vec<BuildingProductionLineRow>
-    pub railways: Vec<RailwayProductionLineRow>
-    pub route_provinces: Vec<u32>
-}
+/// What lies in the fields that every line has.
+priv const LINE_HANDLE: engine.memory.Field<engine.parts.ProductionLine, u64> = engine.memory.Field { offset: engine.parts.ProductionLine.REFERENCE_TYPE.offset }
+priv const LINE_ACTIVE: engine.memory.Field<engine.parts.ProductionLine, i32> = engine.memory.Field { offset: engine.parts.ProductionLine.ACTIVE_FACTORIES.offset }
+priv const LINE_DAMAGED: engine.memory.Field<engine.parts.ProductionLine, i32> = engine.memory.Field { offset: engine.parts.ProductionLine.DAMAGED_FACTORIES.offset }
+priv const LINE_COST: engine.memory.Field<engine.parts.ProductionLine, i64> = engine.memory.Field { offset: engine.parts.ProductionLine.COST.offset }
+priv const LINE_SPEED: engine.memory.Field<engine.parts.ProductionLine, i64> = engine.memory.Field { offset: engine.parts.ProductionLine.SPEED.offset }
+priv const LINE_PRODUCED: engine.memory.Field<engine.parts.ProductionLine, i64> = engine.memory.Field { offset: engine.parts.ProductionLine.PRODUCED.offset }
+/// The line's place in its queue.
+priv const LINE_PRIORITY: engine.memory.Field<engine.parts.ProductionLine, i32> = engine.memory.Field { offset: engine.parts.ProductionLine.PRIORITY.offset }
+priv const LINE_CREATED: engine.memory.Field<engine.parts.ProductionLine, i32> = engine.memory.Field { offset: 0x58 }
+priv const LINE_BANK: engine.memory.Field<engine.parts.ProductionLine, i64> = engine.memory.Field { offset: 0x68 }
 
-@derive(Eq)
+@derive(Copy, Eq, Default)
 pub struct BuildingProductionLineRow {
     pub id: u64
     pub country: u32
@@ -30,16 +43,202 @@ pub struct BuildingProductionLineRow {
 }
 
 @derive(Eq)
-pub struct BuildingProductionLineWalk {
-    pub buildings: engine.memory.Outcome
-    pub railways: engine.memory.Outcome
-    pub route_len: u64
-    pub required_route_len: u64
-}
+pub struct BuildingProductionLineWalk { pub buildings: engine.memory.Outcome, pub railways: engine.memory.Outcome }
 
+/// How many factories work on something: `kind` is 0 for a building, 1 for a railway and 2 for the repair of a railway gun.
 @derive(Copy, Eq)
 pub struct FactoryUse { pub kind: u8, pub building_type: u32, pub repairing: bool, pub factories: i32 }
+priv const KIND_BUILDING: u8 = 0
+priv const KIND_RAILWAY: u8 = 1
+priv const KIND_GUN_REPAIR: u8 = 2
 
-pub fn BuildingProductionLine.count(game_state: u64) -> BuildingProductionLineWalk needs { engine.memory.Game } { sys.missing() }
-pub fn BuildingProductionLine.factory_use(manager: u64, mut output: Vec<FactoryUse>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn BuildingProductionLine.walk_buffer(game_state: u64, mut buffers: BuildingProductionLineBuffersBuffer) -> BuildingProductionLineWalk needs { engine.memory.Game } { sys.missing() }
+priv const NO_QUEUE: str = "construction queue unreadable or invalid"
+priv const NO_LINE: str = "construction line pointer unreadable or null"
+priv const ODD_LINE: str = "unsupported construction line vtable"
+priv const NO_TARGET: str = "construction building target unreadable or null"
+
+/// Pushes the lines of all construction queues, and the provinces of the railways among them. What is wrong with a building
+/// leaves the railways whole, and the other way round.
+pub fn BuildingProductionLine.walk(game_state: u64, mut buildings: Vec<BuildingProductionLineRow>, mut railways: Vec<RailwayProductionLineRow>, mut route_provinces: Vec<u32>) -> BuildingProductionLineWalk needs { engine.memory.Game } {
+    let buildings_before = buildings.len()
+    let railways_before = railways.len()
+    let provinces_before = route_provinces.len()
+    let building_failure: Option<str> = .None
+    let railway_failure: Option<str> = .None
+    let locations = try engine.world.ProvinceBuildingsLocations.new(game_state)
+    let all = try visit_queues(game_state) { country, manager, ordinal, pointer, kind =>
+        if kind == KIND_BUILDING && building_failure.is_none() {
+            let row = try building_row(pointer, country, ordinal, manager, locations)
+            match row {
+                .Ok(row) => buildings.push(row)
+                .Err(refused) => building_failure = .Some(refused.why.clone())
+            }
+        }
+        if kind == KIND_RAILWAY && railway_failure.is_none() {
+            let row = try {
+                let route = railway_route(pointer)?
+                railway_row(pointer, country, ordinal, manager, route, mut route_provinces)?
+            }
+            match row {
+                .Ok(row) => railways.push(row)
+                .Err(refused) => railway_failure = .Some(refused.why.clone())
+            }
+        }
+    }
+    if all is .Err(refused) {
+        building_failure = .Some(refused.why.clone())
+        railway_failure = .Some(refused.why.clone())
+    }
+    if railway_failure.is_some() { route_provinces.truncate(provinces_before) }
+    BuildingProductionLineWalk { buildings: outcome_of(building_failure, mut buildings, buildings_before), railways: outcome_of(railway_failure, mut railways, railways_before) }
+}
+
+/// The rows since `before`, or none of them when there was a failure.
+priv fn outcome_of<T>(failure: Option<str>, mut rows: Vec<T>, before: u64) -> engine.memory.Outcome {
+    if failure is .Some(why) {
+        rows.truncate(before)
+        return .Unavailable(why.clone())
+    }
+    .Rows(rows.len() - before)
+}
+
+/// Calls `each` with every line of every queue: the country, its production status, the place in the queue, the line and
+/// its kind.
+priv fn visit_queues(game_state: u64, each: (u32, u64, u32, u64, u8) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let building = site(BUILDING_LINE_VTABLE, NO_MODULE)?
+    let railway = site(RAILWAY_LINE_VTABLE, NO_MODULE)?
+    let repair = site(GUN_REPAIR_LINE_VTABLE, NO_MODULE)?
+    let _ = visit_countries(game_state) { country =>
+        let manager = the<engine.equipment.ProductionStatus>(live(the<engine.country.Country>(country.pointer).read(engine.country.Country.PRODUCTION_STATUS), "construction production status unreadable or null")?)
+        if manager.read(engine.equipment.ProductionStatus.COUNTRY) != .Some(country.pointer) { return refuse("construction production status country backlink mismatch")? }
+        let lines = need(manager.list(engine.equipment.ProductionStatus.CONSTRUCTION_LINES, 8), NO_QUEUE)?
+        for ordinal in 0..lines.count {
+            let pointer = live_at(lines, ordinal, NO_LINE)?
+            let table = need(engine.memory.read<u64>(pointer), "construction line vtable unreadable")?
+            let kind = if table == building { KIND_BUILDING } else if table == railway { KIND_RAILWAY } else if table == repair { KIND_GUN_REPAIR } else { return refuse(ODD_LINE)? }
+            each(country.id, manager.address, ordinal, pointer, kind)
+        }
+    }?
+}
+
+/// Which factories the queue of one production status uses, in place of what was in `output`. Lines for the same thing are
+/// one row, in the order in which the queue first names it.
+pub fn BuildingProductionLine.factory_use(manager: u64, mut output: Vec<FactoryUse>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    output.clear()
+    let lines = need(the<engine.equipment.ProductionStatus>(manager).list(engine.equipment.ProductionStatus.CONSTRUCTION_LINES, 8), NO_QUEUE)?
+    for ordinal in 0..lines.count {
+        let used = line_factories(live_at(lines, ordinal, NO_LINE)?, manager)?
+        let .Some(entry) = used else { continue }
+        let is_held = false
+        for held in mut output {
+            if held.kind != entry.kind || held.building_type != entry.building_type || held.repairing != entry.repairing { continue }
+            held.factories = sum_of(held.factories, entry.factories)?
+            is_held = true
+            break
+        }
+        if !is_held { output.push(entry) }
+    }
+}
+priv fn sum_of(a: i32, b: i32) -> i32 fails { engine.memory.Refused } { a.checked_add(b) catch { std.Overflow {} => refuse("construction factory count overflow")? } }
+
+/// `.None` for a line without factories. What it builds is not looked at then.
+priv fn line_factories(pointer: u64, manager: u64) -> Option<FactoryUse> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let line = the<engine.parts.ProductionLine>(pointer)
+    let words = Words { behind: "construction line address overflow", lost: "construction line factories unreadable" }
+    let table = need(engine.memory.read<u64>(pointer), words.lost)?
+    let active = take(line, LINE_ACTIVE, words)?
+    let damaged = take(line, LINE_DAMAGED, words)?
+    check_status(take(line, engine.parts.ProductionLine.PRODUCTION_STATUS, words)?, manager)?
+    if active < 0 || damaged < 0 { return refuse("construction line factory count is negative")? }
+    let factories = sum_of(active, damaged)?
+    if factories == 0 { return .None }
+    let class = exe.sites.which(table, [BUILDING_LINE_VTABLE, RAILWAY_LINE_VTABLE, GUN_REPAIR_LINE_VTABLE])
+    if class == .Some(RAILWAY_LINE_VTABLE) { return .Some(FactoryUse { kind: KIND_RAILWAY, building_type: 0, repairing: false, factories }) }
+    if class == .Some(GUN_REPAIR_LINE_VTABLE) { return .Some(FactoryUse { kind: KIND_GUN_REPAIR, building_type: 0, repairing: true, factories }) }
+    if class != .Some(BUILDING_LINE_VTABLE) { return refuse(ODD_LINE)? }
+    let building_line = the<BuildingProductionLine>(pointer)
+    let target_words = Words { behind: words.behind.clone(), lost: NO_TARGET }
+    let target = take(building_line, LINE_BUILDING, target_words)?
+    let repair = take(building_line, LINE_REPAIR_LEVELS, target_words)?
+    .Some(FactoryUse { kind: KIND_BUILDING, building_type: building_type(the(live(.Some(target), NO_TARGET)?))?, repairing: repair > 0, factories })
+}
+
+/// What every construction line has.
+@derive(Copy)
+priv struct ConstructionLine { id: u64, active_factories: i32, cost: i64, speed: i64, produced: i64, priority: i32, amount: i32, created_hour: i32 }
+
+fn ConstructionLine.read(pointer: u64, manager: u64) -> ConstructionLine needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let line = the<engine.parts.ProductionLine>(pointer)
+    let words = Words { behind: "construction line address overflow", lost: "construction line common fields unreadable" }
+    let common = ConstructionLine {
+        id: take(line, LINE_HANDLE, words)?
+        active_factories: take(line, LINE_ACTIVE, words)?
+        cost: take(line, LINE_COST, words)?
+        speed: take(line, LINE_SPEED, words)?
+        produced: take(line, LINE_PRODUCED, words)?
+        priority: take(line, LINE_PRIORITY, words)?
+        amount: take(line, engine.parts.ProductionLine.AMOUNT, words)?
+        created_hour: take(line, LINE_CREATED, words)?
+    }
+    check_status(take(line, engine.parts.ProductionLine.PRODUCTION_STATUS, words)?, manager)?
+    if common.id == 0 { return refuse("construction line handle is zero")? }
+    common
+}
+priv fn check_status(status: u64, manager: u64) fails { engine.memory.Refused } { if status != manager { return refuse("construction line production status backlink mismatch")? } }
+
+priv fn building_row(pointer: u64, country: u32, queue_ordinal: u32, manager: u64, locations: Result<engine.world.ProvinceBuildingsLocations, engine.memory.Refused>) -> BuildingProductionLineRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let places = match locations {
+        .Ok(places) => places
+        .Err(refused) => refuse(refused.why)?
+    }
+    let common = ConstructionLine.read(pointer, manager)?
+    let line = the<BuildingProductionLine>(pointer)
+    let target = ConstructionTarget.read(line.read(LINE_BUILDING), places)?
+    BuildingProductionLineRow {
+        id: common.id
+        country
+        queue_ordinal
+        active_factories: common.active_factories
+        cost: common.cost
+        speed: common.speed
+        produced: common.produced
+        priority: common.priority
+        amount: common.amount
+        created_hour: common.created_hour
+        building_type: target.building_type
+        target_flags: target.place.flags
+        target_location: target.place.location
+        target_state: target.state
+        target_country: target.place.country
+        repair_levels: line.expect(LINE_REPAIR_LEVELS, "construction repair level count unreadable")?
+    }
+}
+
+/// The building that a line works on: its kind and where it stands.
+@derive(Copy)
+priv struct ConstructionTarget { building_type: u32, place: engine.world.ProvinceBuildingsIdentity, state: u32 }
+
+fn ConstructionTarget.read(pointer: Option<u64>, places: engine.world.ProvinceBuildingsLocations) -> ConstructionTarget needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let building = the<engine.world.Building>(live(pointer, NO_TARGET)?)
+    check_building(building.address)?
+    let status = live(building.read(engine.world.Building.BUILDING_STATUS), "construction building status unreadable or null")?
+    let (place, state) = places.resolve(status)?
+    ConstructionTarget { building_type: building.expect(engine.world.Building.TYPE_ID, NO_TYPE)?, place, state }
+}
+priv const NO_TYPE: str = "construction building type unreadable"
+priv fn check_building(building: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(building) != .Some(site(engine.world.Building.VTABLE_RVA, NO_MODULE)?) { return refuse("construction building target vtable mismatch")? }
+}
+priv fn building_type(building: engine.memory.Object<engine.world.Building>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_building(building.address)?
+    building.expect(engine.world.Building.TYPE_ID, NO_TYPE)?
+}
+
+/// The number of the country that a production status belongs to, once both point at each other.
+priv fn owning_country(status: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = engine.equipment.ProductionStatus.country_pointer(status)?
+    let id = engine.country.Country.identity(country, site(engine.country.Country.VTABLE_RVA, NO_MODULE)?)?
+    if id == 0 { return refuse("production country id is zero")? }
+    check_status(status, engine.equipment.ProductionStatus.pointer(country)?)?
+    id
+}

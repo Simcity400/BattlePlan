@@ -1,16 +1,204 @@
+/// How sound railways and the infrastructure of states are, for the speed of supply and of trains.
 namespace engine.production
 
 @derive(Copy)
 pub struct RailwayManagerFreshInputs {}
 
+/// `first` is where the levels of a province begin in the list of all levels.
+@derive(Copy, Eq)
+pub struct LevelSpan { pub first: u64, pub len: u64, pub positive: bool }
+
+/// What the game's own window over a railway shows. `building_level` is `.Ok(.None)` where it shows no level, and
+/// `.Ok(.Some(.None))` for railways without a building.
+@derive(Eq)
+pub struct SelectionRow {
+    pub levels: Result<LevelSpan, engine.memory.Refused>
+    pub pair_count: Result<i32, engine.memory.Refused>
+    pub building_level: Result<Option<Option<i16>>, engine.memory.Refused>
+}
+
+/// `building` is `.Ok(.None)` for a province whose railways carry nothing now.
 @derive(Eq)
 pub struct RailwayBuildingRow {
     pub province: u32
     pub building: Result<Option<game.values.railways.RailwayBuildingState>, engine.memory.Refused>
-    pub selection: Option<SelectionRow>
+    pub selection: SelectionRow
+}
+/// Whether nothing of the row is missing.
+pub fn RailwayBuildingRow.is_whole(row: RailwayBuildingRow) -> bool { row.building.is_ok() && row.selection.levels.is_ok() && row.selection.pair_count.is_ok() && row.selection.building_level.is_ok() }
+
+/// The railways of one province: `pairs` are those to its neighbours. Its levels are pushed onto `levels`.
+priv fn read_railway_building(location: RailLocation, pairs: Option<engine.memory.List>, mut levels: Vec<i32>) -> RailwayBuildingRow needs { engine.memory.Game } {
+    let selection_levels = try push_levels(location, mut levels)
+    let pair_count: Result<i32, engine.memory.Refused> = if location.pairs is .Some(header) { .Ok(std.bytes.load_i32_le(header, engine.memory.List.COUNT.offset)) } else { .Err(engine.memory.Refused { why: "selected railway raw pair count unreadable" }) }
+    // The speed of trains asks for the building when railways are there and carry something, the window as soon as there is
+    // one railway or one level.
+    let is_used = try is_in_use(location.cooldown, pairs)
+    let is_shown = try is_level_shown(location.cooldown, pair_count, selection_levels)
+    let building: Result<Option<game.values.railways.RailwayBuildingState>, engine.memory.Refused> = .Ok(.None)
+    let building_level: Result<Option<Option<i16>>, engine.memory.Refused> = .Ok(.None)
+    if is_used is .Err(refused) { building = .Err(refused.clone()) }
+    if is_shown is .Err(refused) { building_level = .Err(refused.clone()) }
+    let wants_building = is_used is .Ok(true)
+    let wants_level = is_shown is .Ok(true)
+    if wants_building || wants_level {
+        let pointer = word_of(location.identity, INFO_BUILDING)
+        if pointer == 0 {
+            if wants_building { building = .Ok(.Some(game.values.railways.RailwayBuildingState { building: .None })) }
+            if wants_level { building_level = .Ok(.Some(.None)) }
+        } else {
+            let level = try railway_building_level(the(pointer), location.building_status)
+            match level {
+                .Ok(level) => {
+                    if wants_level { building_level = .Ok(.Some(.Some(level))) }
+                    if wants_building { building = try railway_health(the(pointer), level) }
+                }
+                .Err(refused) => {
+                    if wants_level { building_level = .Err(refused.clone()) }
+                    if wants_building { building = .Err(refused.clone()) }
+                }
+            }
+        }
+    }
+    RailwayBuildingRow { province: location.province, building: move building, selection: SelectionRow { levels: move selection_levels, pair_count: move pair_count, building_level: move building_level } }
 }
 
+priv fn is_in_use(cooldown: Option<i32>, pairs: Option<engine.memory.List>) -> bool fails { engine.memory.Refused } { need(cooldown, NO_COOLDOWN)? <= 0 && need(pairs, NO_NEIGHBOURS)?.count != 0 }
+priv fn is_level_shown(cooldown: Option<i32>, pair_count: Result<i32, engine.memory.Refused>, levels: Result<LevelSpan, engine.memory.Refused>) -> bool fails { engine.memory.Refused } {
+    if need(cooldown, NO_COOLDOWN)? != 0 { return false }
+    if pair_count is .Ok(count) && count != 0 { return true }
+    if levels is .Ok(span) && span.positive { return true }
+    if pair_count is .Err(refused) { return refuse(refused.why)? }
+    if levels is .Err(refused) { return refuse(refused.why)? }
+    false
+}
+
+/// Pushes the levels of the railways to every neighbour in the province's definition.
+priv fn push_levels(location: RailLocation, mut levels: Vec<i32>) -> LevelSpan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(the<ProvinceRailwayInfo>(location.info).list(INFO_LEVELS, 4), "selected railway level array unreadable or invalid")?
+    let definition = the<engine.world.ProvinceDefinition>(word_of(location.identity, INFO_DEFINITION))
+    let neighbours = definition.expect(engine.world.ProvinceDefinition.NEIGHBOUR_COUNT, "selected railway definition neighbour count unreadable")?
+    if neighbours < 0 || list.count != neighbours.to_u32() { return refuse("selected railway level count differs from native definition neighbours")? }
+    let numbers: Vec<u32> = []
+    list.push_numbers(mut numbers, "selected railway indexed levels unreadable")?
+    let first = levels.len()
+    let positive = false
+    for number in numbers {
+        if number.to_i32() > 0 { positive = true }
+        levels.push(number.to_i32())
+    }
+    LevelSpan { first, len: numbers.len(), positive }
+}
+
+priv const NO_HEALTH: str = "fresh railway building health unreadable"
+priv fn railway_building_level(building: engine.memory.Object<engine.world.Building>, status: u64) -> i16 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if need(engine.memory.read<u64>(building.address), NO_HEALTH)? != site(engine.world.Building.VTABLE_RVA, ETA_OVERFLOW)? { return refuse(ODD_ETA_SOURCE)? }
+    if building.expect(engine.world.Building.BUILDING_STATUS, NO_HEALTH)? != status { return refuse("ETA rail building backlink mismatch")? }
+    building.expect(engine.world.Building.LEVEL, NO_HEALTH)?
+}
+/// The state of the building. How far the level under repair has come counts only when there is one.
+priv fn railway_health(building: engine.memory.Object<engine.world.Building>, level: i16) -> Option<game.values.railways.RailwayBuildingState> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let healthy = building.expect(engine.world.Building.HEALTHY_LEVEL, NO_HEALTH)?
+    let partial: Option<i64> = .None
+    if level != 0 && level != healthy { partial = .Some(building.expect(engine.world.Building.PARTIAL_HEALTH, "fresh railway partial health unreadable")?) }
+    .Some(game.values.railways.RailwayBuildingState { building: .Some(game.values.railways.RailwayBuildingHealth { level, healthy, partial }) })
+}
+
+/// How good the infrastructure of a state is, in five decimals.
 @derive(Eq)
 pub struct StateFractionRow { pub state: u32, pub fraction: Result<i64, engine.memory.Refused> }
 
-pub fn RailwayManagerFreshInputs.state_fractions_carried(sources: [engine.world.StateSource], mut output: Vec<StateFractionRow>, carried: (u64) -> Option<Result<i64, engine.memory.Refused>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The kind of building that is infrastructure, by the database of buildings. What not every state needs is read when the
+/// first one asks for it.
+@derive(Copy)
+priv struct Infrastructure { database: u64, kind: engine.memory.Object<engine.parts.BuildingTemplate>, is_looked_up: bool }
+priv struct InfrastructureTerms { ordinal: Option<Result<u32, engine.memory.Refused>>, type_id: Option<Result<u32, engine.memory.Refused>>, maximum: Option<Result<i32, engine.memory.Refused>> }
+priv const DATABASE_INFRASTRUCTURE: engine.memory.Field<engine.parts.BuildingDatabase, u64> = engine.memory.Field { offset: 0x3b0 }
+priv const TEMPLATE_STATE_MAXIMUM: engine.memory.Field<engine.parts.BuildingTemplate, i32> = engine.memory.Field { offset: 0x2b8 }
+priv const TEMPLATE_PROVINCE_MAXIMUM: engine.memory.Field<engine.parts.BuildingTemplate, i32> = engine.memory.Field { offset: 0x2bc }
+priv const DEFAULT_MAXIMUM: exe.Rva = exe.Rva { at: 0x33e5274 }
+
+fn Infrastructure.read() -> Infrastructure needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database = need(engine.memory.read<u64>(site(engine.parts.BuildingDatabase.SINGLETON_RVA, ETA_OVERFLOW)?), ETA.lost)?
+    if database == 0 { return refuse(NO_ETA_POINTER)? }
+    let kind = the<engine.parts.BuildingTemplate>(take(the<engine.parts.BuildingDatabase>(database), DATABASE_INFRASTRUCTURE, ETA)?)
+    if kind.address == 0 { return refuse(NO_ETA_POINTER)? }
+    Infrastructure { database, kind, is_looked_up: take(kind, engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE, ETA)? != 0 }
+}
+/// Its place among all kinds.
+fn Infrastructure.read_ordinal(infrastructure: Infrastructure) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let ordinal = take(infrastructure.kind, engine.parts.BuildingTemplate.DATABASE_ORDINAL, ETA)?
+    let kinds = eta_list(infrastructure.database, engine.parts.BuildingDatabase.TEMPLATES.offset, 8)?
+    let mismatch = "ETA infrastructure template identity mismatch"
+    if need(engine.memory.read<u64>(need(kinds.element(ordinal, 8), mismatch)?), ETA.lost)? != infrastructure.kind.address { return refuse(mismatch)? }
+    ordinal
+}
+/// The largest level it may have: the kind says it for provinces, else for states, else the game's defines do.
+fn Infrastructure.read_maximum(infrastructure: Infrastructure) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for own in [TEMPLATE_PROVINCE_MAXIMUM, TEMPLATE_STATE_MAXIMUM] {
+        let maximum = take(infrastructure.kind, own, ETA)?
+        if maximum > 0 { return maximum }
+    }
+    need(engine.memory.read<i32>(site(DEFAULT_MAXIMUM, ETA_OVERFLOW)?), ETA.lost)?
+}
+
+/// Pushes a row for each state. `carried` answers for the states by their place whose infrastructure is known already.
+pub fn RailwayManagerFreshInputs.state_fractions_carried(sources: [engine.world.StateSource], mut output: Vec<StateFractionRow>, carried: (u64) -> Option<Result<i64, engine.memory.Refused>>) needs { engine.memory.Game } {
+    if sources.len() == 0 { return }
+    let infrastructure = try Infrastructure.read()
+    let terms = InfrastructureTerms { ordinal: .None, type_id: .None, maximum: .None }
+    for i in 0..sources.len() {
+        let state = sources[i].id
+        match infrastructure {
+            .Err(refused) => output.push(StateFractionRow { state, fraction: .Err(refused.clone()) })
+            .Ok(known) => {
+                let held = carried(i)
+                if held is .Some(fraction) { output.push(StateFractionRow { state, fraction: fraction.clone() }) }
+                else { output.push(StateFractionRow { state, fraction: try state_fraction(sources[i], known, mut terms) }) }
+            }
+        }
+    }
+}
+
+priv fn state_fraction(source: engine.world.StateSource, infrastructure: Infrastructure, mut terms: InfrastructureTerms) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if source.id == 0 || source.pointer == 0 { return refuse("ETA infrastructure state identity mismatch")? }
+    if !infrastructure.is_looked_up { return 0 }
+    let status = plus(source.pointer, engine.world.State.BUILDING_STATUS.offset, ETA_OVERFLOW)?
+    let no_status = "ETA infrastructure status unreadable"
+    if need(engine.memory.read<u64>(status), no_status)? != site(engine.world.ProvinceBuildings.VTABLE_RVA, ETA_OVERFLOW)? { return refuse(ODD_ETA_SOURCE)? }
+    let places = listed(status.wrapping_add(engine.world.ProvinceBuildings.BUILDING_INDICES.offset), 4, no_status)?
+    if places.count == 0 { return 0 }
+    if terms.ordinal.is_none() { terms.ordinal = .Some(try infrastructure.read_ordinal()) }
+    let ordinal = settled(terms.ordinal)?
+    let place = need(engine.memory.read<i32>(need(places.element(ordinal, 4), "ETA infrastructure index absent")?), "ETA infrastructure index unreadable")?
+    if place == engine.world.ProvinceBuildings.NO_BUILDING_INDEX { return 0 }
+    if place < 0 { return refuse("ETA infrastructure index negative")? }
+    let buildings = listed(plus(status, engine.world.ProvinceBuildings.BUILDINGS.offset, ETA_OVERFLOW)?, 8, "ETA infrastructure buildings unreadable")?
+    let pointer = need(engine.memory.read<u64>(need(buildings.element(place.to_u32(), 8), "ETA infrastructure building absent")?), "ETA infrastructure building pointer unreadable")?
+    if pointer == 0 { return 0 }
+    let building = the<engine.world.Building>(pointer)
+    let no_building = "ETA infrastructure building unreadable"
+    let mismatch = "ETA infrastructure building identity mismatch"
+    if need(engine.memory.read<u64>(pointer), no_building)? != site(engine.world.Building.VTABLE_RVA, ETA_OVERFLOW)? { return refuse(ODD_ETA_SOURCE)? }
+    if building.expect(engine.world.Building.BUILDING_STATUS, no_building)? != status { return refuse(mismatch)? }
+    if building.expect(engine.world.Building.TEMPLATE, no_building)? != infrastructure.kind.address { return refuse(mismatch)? }
+    let type_id = building.expect(engine.world.Building.TYPE_ID, no_building)?
+    if terms.type_id.is_none() { terms.type_id = .Some(try take(infrastructure.kind, engine.parts.BuildingTemplate.TYPE_ID, ETA)) }
+    if type_id != settled(terms.type_id)? { return refuse(mismatch)? }
+    let healthy = building.expect(engine.world.Building.HEALTHY_LEVEL, no_building)?
+    if terms.maximum.is_none() { terms.maximum = .Some(try infrastructure.read_maximum()) }
+    ratio(healthy.to_i64() * ONE, settled(terms.maximum)?.to_i64() * ONE)?
+}
+priv fn listed(address: u64, stride: u64, unread: str) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    fill(address, mut header, unread)?
+    need(engine.memory.List.from_header(header, stride), "ETA railway array invalid")?
+}
+/// What a term came to when it was read.
+priv fn settled<T: std.Copy>(term: Option<Result<T, engine.memory.Refused>>) -> T fails { engine.memory.Refused } {
+    let .Some(read) = term else { return refuse(ETA.lost)? }
+    match read {
+        .Ok(value) => value
+        .Err(refused) => refuse(refused.why)?
+    }
+}

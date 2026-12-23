@@ -1,0 +1,169 @@
+/// The routes of convoys, how well a country's convoys fare in each strategic region on them, and what a state gives for a
+/// time only.
+namespace engine.production
+
+/// The provinces, states or regions of a route are `path_len` numbers from `path_start` on in the list that was filled
+/// beside it. A route without ends has none.
+@derive(Copy, Eq)
+pub struct RouteRow {
+    pub key: RouteKey
+    pub kind: u8
+    pub r#from: u32
+    pub to: u32
+    pub source_state: Option<u32>
+    pub destination_state: Option<u32>
+    pub path_start: u64
+    pub path_len: u64
+}
+
+/// The bytes of a route that are looked at.
+priv const ROUTE_BYTES: u64 = 0x70
+
+/// Reads the route at an address and pushes its way onto `path`. With `market_game_state` the states at both ends are named
+/// as well.
+pub fn ResourceMap.read_route(key: RouteKey, address: u64, market_game_state: Option<u64>, mut path: Vec<u32>) -> RouteRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 0x70] = [0; 0x70]
+    fill(address, mut bytes, "route unreadable")?
+    if std.bytes.load_u64_le(bytes, 0) != site(engine.parts.ResourceMap.ROUTE_VTABLE_RVA, NO_MODULE)? { return refuse(ODD_ROUTE)? }
+    let kind = bytes[engine.parts.ResourceMap.ROUTE_KIND.offset]
+    let row = RouteRow { key, kind, r#from: 0, to: 0, source_state: .None, destination_state: .None, path_start: path.len(), path_len: 0 }
+    let from_state = word_of(bytes, engine.parts.ResourceMap.ROUTE_FROM)
+    let to_state = word_of(bytes, engine.parts.ResourceMap.ROUTE_TO)
+    if market_game_state is .Some(game_state) {
+        let states = need(engine.memory.List.read(plus(game_state, engine.world.GameState.STATES.offset, MAP_OVERFLOW)?, 8), "market route state roster unreadable")?
+        row.source_state = route_state(states, from_state)?
+        row.destination_state = route_state(states, to_state)?
+    }
+    let is_naval = kind == engine.parts.ResourceMap.NAVAL
+    let list = if is_naval { engine.parts.ResourceMap.ROUTE_SEA_REGIONS.offset } else { engine.parts.ResourceMap.ROUTE_LAND_STATES.offset }
+    let elements = need(engine.memory.List.from_header(bytes[list..list + 16], 8), "route path header invalid")?
+    let start = if is_naval { word_of(bytes, engine.parts.ResourceMap.ROUTE_FROM_PORT) } else { from_state }
+    let end = if is_naval { word_of(bytes, engine.parts.ResourceMap.ROUTE_TO_PORT) } else { to_state }
+    if start == 0 || end == 0 || elements.count == 0 { return row }
+    let end_id = if is_naval { engine.world.Province.ID.offset } else { engine.world.State.ID.offset }
+    row.r#from = need(engine.memory.read<u32>(plus(start, end_id, MAP_OVERFLOW)?), NO_ROUTE_END)?
+    row.to = need(engine.memory.read<u32>(plus(end, end_id, MAP_OVERFLOW)?), NO_ROUTE_END)?
+    let element_id = if is_naval { engine.world.StrategicRegion.ID.offset } else { engine.world.State.ID.offset }
+    push_way(elements, element_id, if is_naval { "sea region id unreadable" } else { "route state id unreadable" }, mut path)?
+    row.path_len = path.len() - row.path_start
+    row
+}
+priv const NO_ROUTE_END: str = "route end unreadable"
+
+/// The number of a state that a route points at, which must be the one at its place in the game's list.
+priv fn route_state(states: engine.memory.List, state: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if state == 0 { return .None }
+    if need(engine.memory.read<u64>(state), "market route state identity unreadable")? != site(engine.world.State.VTABLE_RVA, NO_MODULE)? { return refuse("market route state vtable mismatch")? }
+    let id = need(engine.memory.read<u32>(plus(state, engine.world.State.ID.offset, MAP_OVERFLOW)?), "market route state id unreadable")?
+    if need(engine.memory.read<u64>(states.element(id, 8) ?? 0), "market route state roster slot unreadable")? != state { return refuse("market route state roster backlink mismatch")? }
+    .Some(id)
+}
+
+/// Pushes the numbers of the objects in a list, which lie `offset` bytes into each.
+priv fn push_way(elements: engine.memory.List, offset: u64, lost: str, mut path: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u32 = 0
+    while first < elements.count {
+        let page = PointerPage.read(elements, first, 8, 0, "null route path element", "route path element unreadable")
+        for pointer in page.pointers { engine.memory.Memory.hint(pointer.wrapping_add(offset), 4) }
+        for pointer in page.pointers { path.push(need(engine.memory.read<u32>(plus(pointer, offset, MAP_OVERFLOW)?), lost)?) }
+        if page.end is .Some(why) { return refuse(why)? }
+        first += std.num.min(elements.count - first, PAGE)
+    }
+}
+
+/// Pushes how well the convoys of each country fare in every region that one of its bad routes over sea passes.
+pub fn ResourceMap.walk_regional(game_state: u64, origins: [OriginRow], clients: [ClientRow], mut output: Vec<RegionalRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let ways = BadWays { path: [], known: Map.new(), pairs: [] }
+    for origin in origins { if origin.bad { ways.add(origin.route_address, [origin.country, 0])? } }
+    for client in clients { if client.bad { ways.add(client.route_address, [client.owner, client.other])? } }
+    if ways.pairs.is_empty() { return }
+    ways.pairs.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    ways.pairs.dedup()
+    let countries = engine.country.CountryReader.new(game_state)?
+    let records = engine.memory.List {}
+    for i in 0..ways.pairs.len() {
+        let (country, area) = ways.pairs[i]
+        if i == 0 || ways.pairs[i - 1].0 != country {
+            let navy = engine.ship.StrategicNavyManager.navy(game_state, countries.resolve(country)?)?
+            records = engine.ship.StrategicNavy.regional_convoys(navy)?
+        }
+        output.push(RegionalRow { country, area, efficiency: engine.ship.StrategicNavy.regional_convoy_efficiency(records, area)? })
+    }
+}
+/// The regions of the bad routes, each route read once, and the pairs of a country and a region that come out of them.
+priv struct BadWays { path: Vec<u32>, known: Map<u64, (u64, u64)>, pairs: Vec<(u32, u32)> }
+fn BadWays.add(mut ways: BadWays, route: u64, countries: [u32; 2]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !ways.known.contains(route) {
+        let start = ways.path.len()
+        let row = ResourceMap.read_route(RouteKey { class: 0, country: 0, other: 0 }, route, .None, mut ways.path)?
+        if row.kind != engine.parts.ResourceMap.NAVAL { ways.path.truncate(start) }
+        ways.known.insert(route, (start, ways.path.len()))
+    }
+    let (start, end) = ways.known.lookup(route) ?? (0, 0)
+    for country in countries {
+        if country == 0 { continue }
+        for i in start..end { ways.pairs.push((country, ways.path[i])) }
+    }
+}
+
+priv const AREA_ROUTE_WEIGHT: engine.memory.Moved<engine.world.StrategicRegion, i32> = engine.memory.Moved { original: engine.world.StrategicRegion.ROUTE_WEIGHT.offset }
+
+/// Pushes how much the game minds sending convoys through each strategic region.
+pub fn ResourceMap.walk_region_weights(game_state: u64, mut output: Vec<RegionWeightRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let areas = need(engine.memory.List.read(plus(game_state, engine.world.GameState.STRATEGIC_REGIONS.offset, MAP_OVERFLOW)?, 8), "strategic region roster unreadable")?
+    let weight_at = AREA_ROUTE_WEIGHT.now()
+    areas.pages("strategic region roster slot unreadable") { _first, page =>
+        for pointer in page { if pointer != 0 { engine.memory.Memory.hint(pointer.wrapping_add(weight_at.offset), 4) } }
+        for pointer in page {
+            if pointer == 0 { continue }
+            let area = the<engine.world.StrategicRegion>(pointer)
+            let lost = "strategic region route weight unreadable"
+            if need(engine.memory.read<u64>(pointer), lost)? != site(engine.world.StrategicRegion.VTABLE_RVA, NO_MODULE)? { return refuse("strategic region vtable mismatch")? }
+            output.push(RegionWeightRow { area: area.expect(engine.world.StrategicRegion.ID, lost)?, weight: area.expect(weight_at, lost)? })
+        }
+    }?
+}
+
+/// Pushes the resources that modifiers of its own give a state for a time. Only states that the game marks are looked at.
+pub fn ResourceMap.walk_temporary(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<TemporaryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let states = need(engine.memory.List.read(plus(game_state, engine.world.GameState.STATES.offset, MAP_OVERFLOW)?, 8), "state table unreadable")?
+    let keys = TemporaryKeys { by_resource: [], sorted: [], is_read: false, definitions: engine.world.DefinitionMemo.try_with_capacity(descriptors.len()) }
+    states.pages("state unreadable") { _first, page =>
+        for pointer in page { if pointer != 0 { engine.memory.Memory.hint(pointer.wrapping_add(engine.parts.ResourceMap.STATE_TEMPORARY_LIST_COUNT.offset), 4) } }
+        for pointer in page { if pointer != 0 { push_temporary(pointer, descriptors, mut keys, mut output)? } }
+    }?
+}
+/// The modifier of each resource that gives it to a state, 0 for none, and all of them by rising number.
+priv struct TemporaryKeys { by_resource: Vec<u32>, sorted: Vec<u32>, is_read: bool, definitions: engine.world.DefinitionMemo }
+fn TemporaryKeys.read(mut keys: TemporaryKeys, descriptors: [StrategicResourceRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if keys.is_read { return }
+    for descriptor in descriptors {
+        let key = need(engine.memory.read<u32>(plus(descriptor.address, engine.parts.StrategicResource.TEMPORARY_KEY.offset, MAP_OVERFLOW)?), "resource temporary key unreadable")?
+        keys.by_resource.push(key)
+        if key != 0 { keys.sorted.push(key) }
+    }
+    keys.sorted.sort()
+    keys.sorted.dedup()
+    keys.is_read = true
+}
+
+priv fn push_temporary(pointer: u64, descriptors: [StrategicResourceRow], mut keys: TemporaryKeys, mut output: Vec<TemporaryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let map = the<engine.parts.ResourceMap>(pointer)
+    let count = map.expect(engine.parts.ResourceMap.STATE_TEMPORARY_LIST_COUNT, "state temporary list unreadable")?
+    let flag = map.expect(engine.parts.ResourceMap.STATE_TEMPORARY_FLAG, "state temporary flag unreadable")?
+    if count == 0 && flag == 0 { return }
+    let state = the<engine.world.State>(pointer).expect(engine.world.State.ID, "state id unreadable")?
+    keys.read(descriptors)?
+    if keys.sorted.is_empty() { return }
+    let values: Vec<engine.memory.ModifierValue> = Vec.filled(keys.sorted.len(), engine.memory.ModifierValue { raw: 0, present: false })
+    engine.world.ModifierAccumulator.lookup_many_at(plus(pointer, engine.world.State.BASE_MODIFIERS.offset, MAP_OVERFLOW)?, keys.sorted, mut values)?
+    for i in 0..descriptors.len() {
+        let key = keys.by_resource[i]
+        if key == 0 { continue }
+        for place in 0..keys.sorted.len() {
+            if keys.sorted[place] != key || !values[place].present { continue }
+            let amount = engine.world.ModifierDefinition.effective_memo(key, values[place].raw, keys.definitions)?
+            if amount != 0 { output.push(TemporaryRow { state, resource: descriptors[i].token, amount }) }
+        }
+    }
+}

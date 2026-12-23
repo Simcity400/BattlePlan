@@ -1,9 +1,10 @@
+/// The modules that each design has in its slots.
 namespace engine.production
 
 @derive(Copy)
 pub struct EquipmentModuleContainer {}
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct EquipmentModuleContainerRow {
     pub variant: u64
     pub source_ordinal: u32
@@ -13,4 +14,53 @@ pub struct EquipmentModuleContainerRow {
     pub definition_pointer: u64
 }
 
-pub fn EquipmentModuleContainer.walk(variants: [engine.equipment.RegistryRow], mut output: Vec<EquipmentModuleContainerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The list of modules, eight bytes into the part of a design that holds them.
+priv const MODULE_LIST: engine.memory.Field<engine.equipment.EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: engine.equipment.EquipmentVariant.MODULES.offset + 8 }
+priv const MODULE_LISTS: engine.memory.Shape<engine.equipment.EquipmentVariant> = engine.memory.Shape.new([MODULE_LIST.span(16)])
+priv const MODULE_TABLE: engine.memory.Field<engine.parts.EquipmentModule, u64> = engine.memory.Field { offset: 0 }
+priv const MODULE_TOKEN: engine.memory.Field<engine.parts.EquipmentModule, u32> = engine.memory.Field { offset: 8 }
+priv const MODULE_SHAPE: engine.memory.Shape<engine.parts.EquipmentModule> = engine.memory.Shape.new([MODULE_TABLE.part(), MODULE_TOKEN.part(), engine.parts.EquipmentModule.ACTIVE.part()])
+/// So many designs, and so many modules of one, are read together.
+priv const DESIGNS_AT_ONCE: u64 = 64
+
+/// Pushes the modules of these designs in the order of their slots.
+pub fn EquipmentModuleContainer.walk(variants: [engine.equipment.RegistryRow], mut output: Vec<EquipmentModuleContainerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.parts.EquipmentModule.VTABLE_RVA, "module definition address overflow")?
+    let first: u64 = 0
+    while first < variants.len() {
+        let some = variants[first..std.num.min(variants.len(), first + DESIGNS_AT_ONCE)]
+        let lists = engine.memory.gather([variant.pointer() for variant in some], MODULE_LISTS)
+        for i in 0..some.len() {
+            let invalid = "variant module array unreadable or invalid"
+            let modules = need(engine.memory.List.from_header(need(lists.bytes(i, MODULE_LIST.offset, 16), invalid)?, engine.parts.EquipmentModuleEntry.STRIDE), invalid)?
+            push_modules(some[i].id, modules, table, mut output)?
+        }
+        first += some.len()
+    }
+}
+
+priv fn push_modules(variant: u64, modules: engine.memory.List, table: u64, mut output: Vec<EquipmentModuleContainerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let page: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < modules.count {
+        let count = std.num.min((modules.count - first).to_u64(), page.len() / engine.parts.EquipmentModuleEntry.STRIDE)
+        fill(need(modules.element(first, engine.parts.EquipmentModuleEntry.STRIDE), "module entry address overflow")?, mut page[..count * engine.parts.EquipmentModuleEntry.STRIDE], "module entry unreadable")?
+        let definitions = engine.memory.gather([std.bytes.load_u64_le(page, i * engine.parts.EquipmentModuleEntry.STRIDE + engine.parts.EquipmentModuleEntry.DEFINITION.offset) for i in 0..count], MODULE_SHAPE)
+        for i in 0..count {
+            let definition_pointer = definitions.object(i).address
+            if definition_pointer == 0 { return refuse("module definition pointer null or invalid")? }
+            let unread = "module definition identity or active byte unreadable"
+            let own_table = need(definitions.get(i, MODULE_TABLE), unread)?
+            if own_table != table { return refuse("module definition vtable mismatch")? }
+            output.push(EquipmentModuleContainerRow {
+                variant
+                source_ordinal: first + i.to_u32()
+                slot: std.bytes.load_u32_le(page, i * engine.parts.EquipmentModuleEntry.STRIDE)
+                definition_token: need(definitions.get(i, MODULE_TOKEN), unread)?
+                definition_active: need(definitions.get(i, engine.parts.EquipmentModule.ACTIVE), unread)?
+                definition_pointer
+            })
+        }
+        first += count.to_u32()
+    }
+}

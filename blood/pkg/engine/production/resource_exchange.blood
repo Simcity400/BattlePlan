@@ -1,11 +1,28 @@
+/// A trade in resources, `CResourceExchange`. The importer's list of trades leads the walk; the exporter keeps one list for
+/// each resource, in which every trade must stand once.
 namespace engine.production
 
 @derive(Copy)
 pub struct ResourceExchange {}
 
-pub struct ResourceExchangeMembership {}
+priv const EXCHANGE_VTABLE: exe.Rva = exe.Rva { at: 0x29d8e60 }
+priv const ResourceExchange.REFERENCE: engine.memory.Field<ResourceExchange, u64> = engine.memory.Field { offset: 0x8 }
+priv const ResourceExchange.REGISTERED: engine.memory.Field<ResourceExchange, u8> = engine.memory.Field { offset: 0x10 }
+priv const ResourceExchange.OWNER: engine.memory.Field<ResourceExchange, u32> = engine.memory.Field { offset: 0x18 }
+priv const ResourceExchange.CONVOYS_ASSIGNED: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0x28 }
+priv const ResourceExchange.CONVOYS_REQUIRED: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0x2c }
+priv const ResourceExchange.EFFICIENCY_A: engine.memory.Field<ResourceExchange, i64> = engine.memory.Field { offset: 0x48 }
+priv const ResourceExchange.EFFICIENCY_B: engine.memory.Field<ResourceExchange, i64> = engine.memory.Field { offset: 0x50 }
+priv const EXCHANGE_EXPORTER: engine.memory.Field<ResourceExchange, u64> = engine.memory.Field { offset: 0x80 }
+priv const EXCHANGE_IMPORTER: engine.memory.Field<ResourceExchange, u32> = engine.memory.Field { offset: 0x88 }
+priv const ResourceExchange.RESOURCE: engine.memory.Field<ResourceExchange, u64> = engine.memory.Field { offset: 0x90 }
+priv const ResourceExchange.DELIVERED: engine.memory.Field<ResourceExchange, i64> = engine.memory.Field { offset: 0x98 }
+priv const EXCHANGE_FACTORIES: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0xe0 }
+priv const ResourceExchange.ASSIGNED_FACTORIES: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0xe4 }
+priv const ResourceExchange.NO_TRADE_INFLUENCE: engine.memory.Field<ResourceExchange, u8> = engine.memory.Field { offset: 0xe8 }
+priv const ResourceExchange.NO_RESOURCES: engine.memory.Field<ResourceExchange, u8> = engine.memory.Field { offset: 0xe9 }
 
-@derive(Eq)
+@derive(Copy, Eq, Default)
 pub struct ResourceExchangeRow {
     pub id: u64
     pub exporter: u32
@@ -24,4 +41,117 @@ pub struct ResourceExchangeRow {
     pub no_resources: u8
 }
 
-pub fn ResourceExchange.walk_buffer(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<ResourceExchangeRow>, mut scratch: Vec<ResourceExchangeMembership>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// A trade that was checked: its bytes, and who sells and buys in it.
+@derive(Copy)
+struct CheckedExchange { bytes: [u8; 0xf0], exporter_resources: u64, exporter: u32, importer: u32, exporter_country: engine.memory.Country }
+
+/// The trade at an address out of the list of `importer`.
+fn CheckedExchange.read(countries: engine.country.CountryReader, pointer: u64, importer: engine.memory.Country) -> CheckedExchange needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 0xf0] = [0; 0xf0]
+    fill(pointer, mut bytes, "trade exchange unreadable")?
+    if std.bytes.load_u64_le(bytes, 0) != site(EXCHANGE_VTABLE, NO_MODULE)? { return refuse("trade exchange vtable mismatch")? }
+    if bytes[ResourceExchange.REGISTERED.offset] == 0 { return refuse("trade exchange has no registered native handle")? }
+    let exporter_resources = live(.Some(word_of(bytes, EXCHANGE_EXPORTER)), "trade exporter resources pointer invalid")?
+    let exporter = the<engine.parts.CountryResources>(exporter_resources).expect(engine.parts.CountryResources.OWNER, "trade exporter unreadable")?
+    let exporter_country = countries.resolve(exporter)?
+    if resources_of(countries, exporter_country)? != exporter_resources { return refuse("trade exporter resources backlink mismatch")? }
+    let raw_importer = number_of(bytes, EXCHANGE_IMPORTER).to_u32()
+    let importer_country = countries.resolve(raw_importer)?
+    if countries.resolve(number_of(bytes, ResourceExchange.OWNER).to_u32())?.pointer != importer_country.pointer { return refuse("trade convoy owner disagrees with importer")? }
+    if importer_country.pointer != importer.pointer { return refuse("trade source country mismatch")? }
+    if exporter_country.pointer == importer_country.pointer { return refuse("trade endpoints are the same country")? }
+    CheckedExchange { bytes, exporter_resources, exporter, importer: raw_importer, exporter_country }
+}
+
+/// Where the exporter's list must name a trade, and the row that waits for its place there.
+@derive(Copy)
+priv struct ExportPlace { resources: u64, resource: u32, pointer: u64, row: u64 }
+
+/// Pushes all trades by importer. `descriptors` are all resources in their order.
+pub fn ResourceExchange.walk(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<ResourceExchangeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 0..descriptors.len() { if descriptors[i].id.to_u64() != i + 1 || descriptors[i].address == 0 { return refuse("trade resource descriptor census is incomplete")? } }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let first_row = output.len()
+    let places: Vec<ExportPlace> = []
+    let has_country = false
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        has_country = true
+        let resources = the<engine.parts.CountryResources>(resources_of(countries, country)?)
+        let imports = need(resources.list(engine.parts.CountryResources.IMPORT_ROUTES, 8), TRADE_LIST)?
+        for ordinal in 0..imports.count {
+            let pointer = need(engine.memory.read<u64>(imports.element(ordinal, 8) ?? 0), TRADE_POINTER)?
+            if pointer == 0 { return refuse("null trade exchange in live vector")? }
+            let trade = CheckedExchange.read(countries, pointer, country)?
+            let row = trade_row(trade, descriptors, ordinal)?
+            places.push(ExportPlace { resources: trade.exporter_resources, resource: row.resource, pointer, row: output.len() })
+            output.push(row)
+        }
+    }
+    if !has_country { return refuse(NO_COUNTRY)? }
+    let ids = [output[i].id for i in first_row..output.len()]
+    ids.sort()
+    for i in 1..std.num.max(ids.len(), 1) { if ids[i] == ids[i - 1] { return refuse("duplicate trade exchange handle")? } }
+    find_exports(mut places, descriptors.len(), mut output)?
+}
+priv const TRADE_LIST: str = "trade vector unreadable or invalid"
+priv const TRADE_POINTER: str = "trade pointer unreadable"
+
+priv fn trade_row(trade: CheckedExchange, descriptors: [StrategicResourceRow], import_ordinal: u32) -> ResourceExchangeRow fails { engine.memory.Refused } {
+    let traded = word_of(trade.bytes, ResourceExchange.RESOURCE)
+    let resource: u32 = 0
+    for descriptor in descriptors { if resource == 0 && descriptor.address == traded { resource = descriptor.id } }
+    if resource == 0 { return refuse("trade resource descriptor absent from database")? }
+    ResourceExchangeRow {
+        id: word_of(trade.bytes, ResourceExchange.REFERENCE)
+        exporter: trade.exporter
+        importer: trade.importer
+        resource
+        import_ordinal
+        export_ordinal: 0
+        convoys_assigned: number_of(trade.bytes, ResourceExchange.CONVOYS_ASSIGNED)
+        convoys_required: number_of(trade.bytes, ResourceExchange.CONVOYS_REQUIRED)
+        efficiency_a: word_of(trade.bytes, ResourceExchange.EFFICIENCY_A).to_i64()
+        efficiency_b: word_of(trade.bytes, ResourceExchange.EFFICIENCY_B).to_i64()
+        delivered: word_of(trade.bytes, ResourceExchange.DELIVERED).to_i64()
+        required_factories: number_of(trade.bytes, EXCHANGE_FACTORIES)
+        assigned_factories: number_of(trade.bytes, ResourceExchange.ASSIGNED_FACTORIES)
+        no_trade_influence: trade.bytes[ResourceExchange.NO_TRADE_INFLUENCE.offset]
+        no_resources: trade.bytes[ResourceExchange.NO_RESOURCES.offset]
+    }
+}
+
+/// Fills in the place that each trade has in the list of its exporter. Each of those lists is read once.
+priv fn find_exports(mut places: Vec<ExportPlace>, resources: u64, mut output: Vec<ResourceExchangeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    places.sort_by { a, b => a.resources.cmp(b.resources).then(a.resource.cmp(b.resource)).then(a.pointer.cmp(b.pointer)) }
+    let start: u64 = 0
+    while start < places.len() {
+        let end = start + 1
+        while end < places.len() && places[end].resources == places[start].resources && places[end].resource == places[start].resource { end += 1 }
+        let buckets = need(the<engine.parts.CountryResources>(places[start].resources).list(engine.parts.CountryResources.EXPORT_BUCKETS, engine.parts.CountryResources.EXPORT_BUCKET_STRIDE), TRADE_LIST)?
+        if buckets.count.to_u64() != resources + 1 { return refuse("trade buckets disagree with resource database count")? }
+        let bucket = need(buckets.element(places[start].resource, engine.parts.CountryResources.EXPORT_BUCKET_STRIDE), "trade resource bucket missing")?
+        let exports = need(engine.memory.List.read(bucket, 8), TRADE_LIST)?
+        let ordinals: Vec<Option<u32>> = Vec.filled(end - start, .None)
+        exports.pointers(TRADE_POINTER) { ordinal, pointer =>
+            if place_of(places, start, end, pointer) is .Some(at) {
+                if ordinals[at - start].is_some() { return refuse("duplicate trade exchange in counterpart vector")? }
+                ordinals[at - start] = .Some(ordinal)
+            }
+        }?
+        for i in start..end { output[places[i].row].export_ordinal = need(ordinals[i - start], "trade exchange absent from counterpart vector")? }
+        start = end
+    }
+}
+/// The place of a trade in the sorted stretch from `start` to `end`.
+priv fn place_of(places: Vec<ExportPlace>, start: u64, end: u64, pointer: u64) -> Option<u64> {
+    let low = start
+    let high = end
+    while low < high {
+        let middle = low + (high - low) / 2
+        if places[middle].pointer == pointer { return .Some(middle) }
+        if places[middle].pointer < pointer { low = middle + 1 } else { high = middle }
+    }
+    .None
+}

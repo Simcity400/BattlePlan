@@ -1,9 +1,23 @@
+/// What the railway manager keeps for a province with railways, `CProvinceRailwayInfo`.
 namespace engine.production
 
 @derive(Copy)
 pub struct ProvinceRailwayInfo {}
 
-@derive(Copy, Eq)
+priv const INFO_VTABLE: exe.Rva = exe.Rva { at: 0x29ef400 }
+priv const INFO_TABLE: engine.memory.Field<ProvinceRailwayInfo, u64> = engine.memory.Field { offset: 0 }
+priv const INFO_DEFINITION: engine.memory.Field<ProvinceRailwayInfo, u64> = engine.memory.Field { offset: engine.parts.ProvinceRailwayInfo.PROVINCE_RECORD.offset }
+priv const INFO_BUILDING_STATUS: engine.memory.Field<ProvinceRailwayInfo, u64> = engine.memory.Field { offset: 0x10 }
+priv const INFO_BUILDING: engine.memory.Field<ProvinceRailwayInfo, u64> = engine.memory.Field { offset: 0x18 }
+/// The levels of the railways to each neighbour, in the order of the neighbours in the province's definition.
+priv const INFO_LEVELS: engine.memory.Field<ProvinceRailwayInfo, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+/// The neighbours that a railway leads to, each with its level.
+priv const INFO_PAIRS: engine.memory.Field<ProvinceRailwayInfo, engine.memory.List> = engine.memory.Field { offset: 0x38 }
+priv const INFO_COOLDOWN: engine.memory.Field<ProvinceRailwayInfo, i32> = engine.memory.Field { offset: 0x68 }
+
+/// `cooldown_ticks` counts down after the province changed hands: until then its railways carry nothing.
+@derive(Copy, Eq, Default)
 pub struct ProvinceRailwayInfoRow { pub province: u32, pub cooldown_ticks: i32, pub building_bound: bool }
 
-pub fn ProvinceRailwayInfo.building_bound(info: [u8]) -> bool { sys.missing() }
+/// Whether the railways of a province have a building. `info` are its first 32 bytes.
+pub fn ProvinceRailwayInfo.building_bound(info: [u8]) -> bool { std.bytes.load_u64_le(info, INFO_BUILDING.offset) != 0 }

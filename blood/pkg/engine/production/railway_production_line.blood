@@ -1,6 +1,19 @@
+/// A railway under construction, `CRailwayProductionLine`.
 namespace engine.production
 
-@derive(Eq)
+@derive(Copy)
+priv struct RailwayProductionLine {}
+priv const RAILWAY_LINE_VTABLE: exe.Rva = exe.Rva { at: 0x2aa4860 }
+priv const RailwayProductionLine.BASE_LEVEL: engine.memory.Field<RailwayProductionLine, i32> = engine.memory.Field { offset: 0x78 }
+priv const RailwayProductionLine.TARGET_LEVEL: engine.memory.Field<RailwayProductionLine, i32> = engine.memory.Field { offset: 0x7c }
+/// 1 once the line was cancelled or is done.
+priv const RAILWAY_COMPLETED: engine.memory.Field<RailwayProductionLine, u8> = engine.memory.Field { offset: 0x80 }
+priv const RailwayProductionLine.ROUTE: engine.memory.Field<RailwayProductionLine, engine.memory.List> = engine.memory.Field { offset: 0x88 }
+priv const RailwayProductionLine.CURRENT_SEGMENT: engine.memory.Field<RailwayProductionLine, i32> = engine.memory.Field { offset: 0xa0 }
+priv const RailwayProductionLine.REMAINING_COST: engine.memory.Field<RailwayProductionLine, i64> = engine.memory.Field { offset: 0xa8 }
+
+/// The provinces of the line are `route_len` numbers from `route_start` on in the list that was filled beside the rows.
+@derive(Copy, Eq, Default)
 pub struct RailwayProductionLineRow {
     pub id: u64
     pub country: u32
@@ -19,4 +32,47 @@ pub struct RailwayProductionLineRow {
     pub remaining_cost: i64
     pub route_start: u64
     pub route_len: u64
+}
+
+/// The provinces that the railway is to connect.
+priv fn railway_route(line: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(the<RailwayProductionLine>(line).list(RailwayProductionLine.ROUTE, 4), "railway construction route unreadable or invalid")?
+}
+priv const NO_ROUTE_PROVINCE: str = "railway route province unreadable"
+priv fn route_province(route: engine.memory.List, index: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<u32>(route.element(index, 4) ?? 0), NO_ROUTE_PROVINCE)?
+}
+
+/// The row of a railway line, of which `common` is what every line has. Its provinces are pushed onto `provinces`.
+priv fn railway_row(pointer: u64, country: u32, queue_ordinal: u32, manager: u64, route: engine.memory.List, mut provinces: Vec<u32>) -> RailwayProductionLineRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let common = ConstructionLine.read(pointer, manager)?
+    let line = the<RailwayProductionLine>(pointer)
+    let levels = Words { behind: "railway construction address overflow", lost: "railway construction levels unreadable" }
+    let base_level = take(line, RailwayProductionLine.BASE_LEVEL, levels)?
+    let target_level = take(line, RailwayProductionLine.TARGET_LEVEL, levels)?
+    let completed = take(line, RAILWAY_COMPLETED, levels)?
+    if completed > 1 { return refuse("railway construction completion flag is not boolean")? }
+    let current_segment = take(line, RailwayProductionLine.CURRENT_SEGMENT, Words { behind: levels.behind.clone(), lost: "railway construction current segment unreadable" })?
+    let remaining_cost = take(line, RailwayProductionLine.REMAINING_COST, Words { behind: levels.behind.clone(), lost: "railway construction remaining cost unreadable" })?
+    let route_start = provinces.len()
+    route.push_numbers(mut provinces, NO_ROUTE_PROVINCE)?
+    RailwayProductionLineRow {
+        id: common.id
+        country
+        queue_ordinal
+        active_factories: common.active_factories
+        cost: common.cost
+        speed: common.speed
+        produced: common.produced
+        priority: common.priority
+        amount: common.amount
+        created_hour: common.created_hour
+        base_level
+        target_level
+        completed
+        current_segment
+        remaining_cost
+        route_start
+        route_len: route.count.to_u64()
+    }
 }

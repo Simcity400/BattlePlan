@@ -1,3 +1,4 @@
+/// The game's market, `CMarketContractManager`: all contracts, and for each country those it sells and those it buys.
 namespace engine.production
 
 @derive(Copy)
@@ -5,3 +6,36 @@ pub struct MarketContractManager {}
 
 pub const MarketContractManager.COUNTRY_VECTOR_STRIDE: u64 = 0x18
 pub const MarketContractManager.OWNED_CONTRACTS: engine.memory.Field<MarketContractManager, engine.memory.List> = engine.memory.Field { offset: 0x0 }
+priv const MARKET_SELLERS: engine.memory.Field<MarketContractManager, engine.memory.List> = engine.memory.Field { offset: 0x30 }
+priv const MARKET_BUYERS: engine.memory.Field<MarketContractManager, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+
+@derive(Copy)
+struct MarketContracts { manager: u64, owned: engine.memory.List, sellers: engine.memory.List, buyers: engine.memory.List }
+
+fn MarketContracts.read(game_state: u64) -> MarketContracts needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = the<engine.world.GameState>(game_state)
+    let manager = the<MarketContractManager>(live(state.read(engine.world.GameState.MARKET_MANAGER), "market manager unreadable or null")?)
+    MarketContracts {
+        manager: manager.address
+        owned: need(manager.list(MarketContractManager.OWNED_CONTRACTS, 8), "market owning contract array unreadable or invalid")?
+        sellers: need(manager.list(MARKET_SELLERS, MarketContractManager.COUNTRY_VECTOR_STRIDE), "market seller array unreadable or invalid")?
+        buyers: need(manager.list(MARKET_BUYERS, MarketContractManager.COUNTRY_VECTOR_STRIDE), "market buyer array unreadable or invalid")?
+    }
+}
+
+/// The contracts of one country, out of the sellers or the buyers.
+priv fn contracts_of(sides: engine.memory.List, slot: u32) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(sides.element(slot, MarketContractManager.COUNTRY_VECTOR_STRIDE) ?? 0, 8), "market country contract array unreadable or invalid")?
+}
+
+/// What a country has in the market: its stockpile there, its prices and its subsidies.
+@derive(Copy)
+priv struct MarketStatus {}
+priv const MARKET_STOCKPILE: engine.memory.Field<MarketStatus, u64> = engine.memory.Field { offset: 0x0 }
+priv const MARKET_MANAGER: engine.memory.Field<MarketStatus, u64> = engine.memory.Field { offset: 0x70 }
+
+/// Refuses a country whose market does not name this manager.
+priv fn check_market(country: u64, manager: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = live(the<engine.country.Country>(country).read(engine.country.Country.EQUIPMENT_MARKET_STATUS), "country equipment market status unreadable or null")?
+    if the<MarketStatus>(status).read(MARKET_MANAGER) != .Some(manager) { return refuse("country equipment market manager mismatch")? }
+}

@@ -1,10 +1,38 @@
+/// The resources that lie in each state.
 namespace engine.production
 
 @derive(Copy)
 pub struct StateResourceEntry {}
+priv const StateResourceEntry.STRIDE: u64 = 0x10
+priv const TEMPLATE_RESOURCES: engine.memory.Field<engine.parts.StateTemplate, engine.memory.List> = engine.memory.Field { offset: engine.parts.StateTemplate.RESOURCES.offset }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct StateResourceEntryRow { pub state: u32, pub resource: u32, pub ordinal: u32, pub amount: i64 }
 
-pub fn StateResourceEntry.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StateResourceEntry.walk_buffer(game_state: u64, mut output: Vec<StateResourceEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes the resources of all states. A state names each resource once.
+pub fn StateResourceEntry.walk(game_state: u64, mut output: Vec<StateResourceEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let states = need(the<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8), "resource state array unreadable or invalid")?
+    if states.count < 2 { return refuse("resource state array has no state slots")? }
+    let state_table = site(engine.world.State.VTABLE_RVA, NO_MODULE)?
+    let template_table = site(engine.parts.StateTemplate.VTABLE_RVA, NO_MODULE)?
+    states.window(1, states.count - 1, 8)?.pointers("resource state pointer unreadable") { index, pointer =>
+        if pointer != 0 { push_state_resources(index + 1, the(pointer), state_table, template_table, mut output)? }
+    }?
+}
+
+priv fn push_state_resources(id: u32, state: engine.memory.Object<engine.world.State>, state_table: u64, template_table: u64, mut output: Vec<StateResourceEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(state.address) != .Some(state_table) { return refuse("resource state vtable mismatch")? }
+    if state.read(engine.world.State.ID) != .Some(id) { return refuse("resource state id differs from slot")? }
+    let template = the<engine.parts.StateTemplate>(live(state.read(engine.world.State.TEMPLATE), "resource state template unreadable or null")?)
+    if engine.memory.read<u64>(template.address) != .Some(template_table) { return refuse("resource state template vtable mismatch")? }
+    if template.read(engine.parts.StateTemplate.ID) != .Some(id) { return refuse("resource state template id mismatch")? }
+    let resources = need(template.list(TEMPLATE_RESOURCES, StateResourceEntry.STRIDE), "state resource vector unreadable or invalid")?
+    let first = output.len()
+    let entry: [u8; 12] = [0; 12]
+    for ordinal in 0..resources.count {
+        fill(need(resources.element(ordinal, StateResourceEntry.STRIDE), "state resource address overflow")?, mut entry, "state resource entry unreadable")?
+        let resource = std.bytes.load_u32_le(entry, 8)
+        for i in first..output.len() { if output[i].resource == resource { return refuse("duplicate resource id in state vector")? } }
+        output.push(StateResourceEntryRow { state: id, resource, ordinal, amount: std.bytes.load_i64_le(entry, 0) })
+    }
+}

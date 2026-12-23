@@ -1,3 +1,5 @@
+/// The military industrial organisations of each country, `NIndustrialOrganisation::COrganisation`, and how many pieces of
+/// each design were built under them.
 namespace engine.production
 
 @derive(Copy)
@@ -5,18 +7,25 @@ pub struct IndustrialOrganisation {}
 
 pub const IndustrialOrganisation.REFERENCE: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0x8 }
 pub const IndustrialOrganisation.REFERENCE_TYPE_ID: u32 = 79
-pub const IndustrialOrganisation.TOKEN: engine.memory.Field<IndustrialOrganisation, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+pub const IndustrialOrganisation.TOKEN: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x38 }
+priv const IndustrialOrganisation.TABLE: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0 }
+priv const IndustrialOrganisation.NAME: engine.memory.Field<IndustrialOrganisation, engine.memory.Text> = engine.memory.Field { offset: 0x60 }
+priv const IndustrialOrganisation.ICON: engine.memory.Field<IndustrialOrganisation, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
+/// The table of designs: where it lies, how many are in it, the last place of its buckets and how many lie behind them.
+priv const IndustrialOrganisation.HISTORY: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0xf8 }
+priv const IndustrialOrganisation.HISTORY_COUNT: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x100 }
+priv const IndustrialOrganisation.HISTORY_LAST: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x104 }
+priv const IndustrialOrganisation.HISTORY_OVERFLOW: engine.memory.Field<IndustrialOrganisation, u8> = engine.memory.Field { offset: 0x108 }
+priv const IndustrialOrganisation.OWNER: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: engine.parts.IndustrialOrganisation.OWNER.offset }
 
-@derive(Copy, Eq)
-pub struct HistoryRow { pub organisation: u64, pub variant: u64, pub units: i32, pub design_hour: Option<i32> }
-
-@derive(Eq)
-pub struct IndustrialOrganisationOutcomes {
-    pub organisations: engine.memory.Outcome
-    pub history: engine.memory.Outcome
-    pub bytes_len: u64
-    pub required_bytes: u64
-}
+/// A design in the table: how far it lies from its bucket, plus one, the design, when it was drawn up and how many were built.
+priv const HISTORY_STRIDE: u64 = 0x40
+priv const HISTORY_DISTANCE: u64 = 0x04
+priv const HISTORY_ITEM: u64 = 0x08
+priv const HISTORY_HOUR: u64 = 0x20
+priv const HISTORY_HAS_HOUR: u64 = 0x30
+priv const HISTORY_UNITS: u64 = 0x38
+priv const HISTORY_PAGE: u64 = 32
 
 @derive(Copy, Eq)
 pub struct IndustrialOrganisationRow {
@@ -29,13 +38,170 @@ pub struct IndustrialOrganisationRow {
     pub icon: engine.equipment.TextSpan
 }
 
+@derive(Copy, Eq)
+pub struct HistoryRow { pub organisation: u64, pub variant: u64, pub units: i32, pub design_hour: Option<i32> }
+
+@derive(Eq)
+pub struct IndustrialOrganisationOutcomes { pub organisations: engine.memory.Outcome, pub history: engine.memory.Outcome }
+pub fn IndustrialOrganisationOutcomes.unavailable(reason: str) -> IndustrialOrganisationOutcomes { IndustrialOrganisationOutcomes { organisations: .Unavailable(reason.clone()), history: .Unavailable(reason.clone()) } }
+
+/// Hears of every country with its production status, and of every organisation with where it lies.
 pub trait IndustrialOrganisationVisitor {
-    fn country(mut own: Self, country: engine.memory.Country, status: u64) { sys.missing() }
-    fn organisation(mut own: Self, pointer: u64, row: IndustrialOrganisationRow) { sys.missing() }
+    fn country(mut _own: Self, _country: engine.memory.Country, _status: u64) { }
+    fn organisation(mut _own: Self, _pointer: u64, _row: IndustrialOrganisationRow) { }
 }
 
-pub fn IndustrialOrganisation.country_slots(game_state: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IndustrialOrganisation.demand(state: u64) -> (u64, u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IndustrialOrganisation.walk_slots_with<A: IndustrialOrganisationVisitor>(game_state: u64, slots: (u32, u32), mut organisations: Vec<IndustrialOrganisationRow>, mut history: Vec<HistoryRow>, mut bytes: Vec<u8>, mut visitor: A) -> (IndustrialOrganisationOutcomes, bool) needs { engine.memory.Game } { sys.missing() }
-pub fn IndustrialOrganisation.walk_with<A: IndustrialOrganisationVisitor>(game_state: u64, mut organisations: Vec<IndustrialOrganisationRow>, mut history: Vec<HistoryRow>, mut bytes: Vec<u8>, mut visitor: A) -> IndustrialOrganisationOutcomes needs { engine.memory.Game } { sys.missing() }
-pub fn IndustrialOrganisationOutcomes.unavailable(reason: str) -> IndustrialOrganisationOutcomes { sys.missing() }
+/// How many slots the game's table of countries has.
+pub fn IndustrialOrganisation.country_slots(game_state: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { engine.country.CountryReader.new(game_state)?.count() }
+
+/// Pushes the organisations of all countries, their histories, and onto `bytes` their names and icons.
+pub fn IndustrialOrganisation.walk_with<A: IndustrialOrganisationVisitor>(game_state: u64, mut organisations: Vec<IndustrialOrganisationRow>, mut history: Vec<HistoryRow>, mut bytes: Vec<u8>, mut visitor: A) -> IndustrialOrganisationOutcomes needs { engine.memory.Game } {
+    let before = organisations.len()
+    let history_before = history.len()
+    let bytes_before = bytes.len()
+    let (outcomes, has_country) = IndustrialOrganisation.walk_slots_with(game_state, (1, std.u32.MAX), mut organisations, mut history, mut bytes, mut visitor)
+    if has_country || outcomes.organisations is .Unavailable(_) { return outcomes }
+    organisations.truncate(before)
+    history.truncate(history_before)
+    bytes.truncate(bytes_before)
+    IndustrialOrganisationOutcomes.unavailable(NO_COUNTRY)
+}
+/// The same for the countries in `slots` (from, to). Answers also whether there is one.
+pub fn IndustrialOrganisation.walk_slots_with<A: IndustrialOrganisationVisitor>(game_state: u64, slots: (u32, u32), mut organisations: Vec<IndustrialOrganisationRow>, mut history: Vec<HistoryRow>, mut bytes: Vec<u8>, mut visitor: A) -> (IndustrialOrganisationOutcomes, bool) needs { engine.memory.Game } {
+    let before = organisations.len()
+    let history_before = history.len()
+    let bytes_before = bytes.len()
+    let history_failure: Option<str> = .None
+    let walked = try push_organisations(game_state, slots, mut organisations, mut history, mut history_failure, mut bytes, mut visitor)
+    match walked {
+        .Ok(has_country) => (IndustrialOrganisationOutcomes { organisations: .Rows(organisations.len() - before), history: outcome_of(history_failure, mut history, history_before) }, has_country)
+        .Err(refused) => {
+            organisations.truncate(before)
+            history.truncate(history_before)
+            bytes.truncate(bytes_before)
+            (IndustrialOrganisationOutcomes.unavailable(refused.why), false)
+        }
+    }
+}
+
+priv fn push_organisations<A: IndustrialOrganisationVisitor>(game_state: u64, slots: (u32, u32), mut organisations: Vec<IndustrialOrganisationRow>, mut history: Vec<HistoryRow>, mut history_failure: Option<str>, mut bytes: Vec<u8>, mut visitor: A) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.parts.IndustrialOrganisation.VTABLE_RVA, "organisation module address overflow")?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    let first = std.num.max(slots.0, 1)
+    for slot in first..std.num.max(std.num.min(slots.1, countries.count()), first) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        has_country = true
+        let status = engine.equipment.ProductionStatus.manager(country)?
+        IndustrialOrganisationVisitor.country(mut visitor, country, status)
+        let list = need(the<engine.equipment.ProductionStatus>(status).list(engine.equipment.ProductionStatus.ORGANISATIONS, 8), "organisation array unreadable or invalid")?
+        list.pages("organisation pointers unreadable") { ordinal, page =>
+            let rows = engine.memory.gather(page.to_vec(), ORGANISATION_SHAPE)
+            for i in 0..page.len() {
+                let fields = OrganisationFields.read(rows, i, table)?
+                let row = fields.row(country.id, ordinal + i.to_u32(), mut bytes)?
+                IndustrialOrganisationVisitor.organisation(mut visitor, page[i], row)
+                organisations.push(row)
+                if history_failure.is_some() || fields.history.count == 0 { continue }
+                let pushed = try fields.history.push_rows(row.reference, mut history)
+                if pushed is .Err(refused) { history_failure = .Some(refused.why.clone()) }
+            }
+        }?
+    }
+    has_country
+}
+
+priv const ORGANISATION_SHAPE: engine.memory.Shape<IndustrialOrganisation> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 16 }
+    IndustrialOrganisation.TOKEN.part()
+    engine.memory.Part { from: IndustrialOrganisation.NAME.offset, length: 32 }
+    engine.memory.Part { from: IndustrialOrganisation.ICON.offset, length: 32 }
+    engine.memory.Part { from: IndustrialOrganisation.HISTORY.offset, length: 17 }
+    IndustrialOrganisation.OWNER.part()
+])
+
+/// An organisation whose texts were checked but not copied yet.
+priv struct OrganisationFields { reference: u64, token: u32, owner: u32, name: engine.memory.TextAt, icon: engine.memory.TextAt, history: DesignHistory }
+
+fn OrganisationFields.read(rows: engine.memory.Gathered<IndustrialOrganisation>, at: u64, table: u64) -> OrganisationFields needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if rows.object(at).address == 0 { return refuse("organisation pointer null")? }
+    let unknown = "organisation identity unreadable"
+    let own_table = need(rows.read(at, IndustrialOrganisation.TABLE), unknown)?
+    let reference = need(rows.read(at, IndustrialOrganisation.REFERENCE), unknown)?
+    if own_table != table || reference.to_u32() != IndustrialOrganisation.REFERENCE_TYPE_ID || reference >> 32 == 0 { return refuse("organisation vtable or reference mismatch")? }
+    let unread = "organisation fields unreadable"
+    let token = need(rows.read(at, IndustrialOrganisation.TOKEN), unread)?
+    let name: [u8; 32] = [0; 32]
+    let icon: [u8; 32] = [0; 32]
+    if !copy_part(rows, at, IndustrialOrganisation.NAME.offset, mut name) || !copy_part(rows, at, IndustrialOrganisation.ICON.offset, mut icon) { return refuse(unread)? }
+    let history = DesignHistory {
+        data: need(rows.read(at, IndustrialOrganisation.HISTORY), unread)?
+        count: need(rows.read(at, IndustrialOrganisation.HISTORY_COUNT), unread)?
+        slots: history_slots(need(rows.read(at, IndustrialOrganisation.HISTORY_LAST), unread)?, need(rows.read(at, IndustrialOrganisation.HISTORY_OVERFLOW), unread)?)
+    }
+    let owner = need(rows.read(at, IndustrialOrganisation.OWNER), unread)?
+    let organisation = rows.object(at)
+    OrganisationFields {
+        reference
+        token
+        owner
+        name: need((try engine.memory.TextAt.from_header(organisation.address_of(IndustrialOrganisation.NAME), name)).ok(), BAD_NAME)?
+        icon: need((try engine.memory.TextAt.from_header(organisation.address_of(IndustrialOrganisation.ICON), icon)).ok(), BAD_ICON)?
+        history
+    }
+}
+priv const BAD_NAME: str = "organisation name unreadable or invalid"
+priv const BAD_ICON: str = "organisation icon unreadable or invalid"
+
+fn OrganisationFields.row(fields: OrganisationFields, country: u32, ordinal: u32, mut bytes: Vec<u8>) -> IndustrialOrganisationRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let name = push_organisation_text(fields.name, mut bytes, BAD_NAME)?
+    let icon = push_organisation_text(fields.icon, mut bytes, BAD_ICON)?
+    IndustrialOrganisationRow { reference: fields.reference, country, ordinal, owner: fields.owner, token: fields.token, name, icon }
+}
+priv fn push_organisation_text(text: engine.memory.TextAt, mut bytes: Vec<u8>, why: str) -> engine.equipment.TextSpan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = bytes.len()
+    let pushed = try text.push_onto(mut bytes)
+    if pushed.is_err() { return refuse(why)? }
+    engine.equipment.TextSpan { start, len: bytes.len() - start }
+}
+
+/// The table of designs of one organisation. `slots` is 0 when its numbers do not fit each other.
+@derive(Copy)
+priv struct DesignHistory { data: u64, count: u32, slots: u64 }
+
+/// How many places a table has: a power of two for the buckets, and behind them so many as the game adds to such a table.
+priv fn history_slots(last: u32, overflow: u8) -> u64 {
+    if last == std.u32.MAX { return 0 }
+    let buckets = last + 1
+    if buckets < 2 || buckets > 1u32 << 30 || buckets.popcount() != 1 || overflow.to_u32() != buckets.trailing_zeros() + 2 { return 0 }
+    buckets.to_u64() + overflow.to_u64()
+}
+
+/// Pushes the designs in the order in which they lie in the table.
+fn DesignHistory.push_rows(table: DesignHistory, organisation: u64, mut output: Vec<HistoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if table.data == 0 { return refuse("organisation history table invalid")? }
+    if table.slots == 0 { return refuse("organisation history table geometry invalid")? }
+    let _ = plus(table.data, table.slots * HISTORY_STRIDE, "organisation history address overflow")?
+    let page = Vec.zeroed_u8(HISTORY_PAGE * HISTORY_STRIDE)
+    let occupied: u32 = 0
+    let first: u64 = 0
+    while first < table.slots {
+        let count = std.num.min(table.slots - first, HISTORY_PAGE)
+        fill(table.data + first * HISTORY_STRIDE, mut page[..count * HISTORY_STRIDE], "organisation history unreadable")?
+        for i in 0..count {
+            let entry = page[i * HISTORY_STRIDE..(i + 1) * HISTORY_STRIDE]
+            if entry[HISTORY_DISTANCE] == 0 { continue }
+            if entry[HISTORY_DISTANCE] == 0xff { return refuse("organisation history sentinel inside its table")? }
+            let variant = std.bytes.load_u64_le(entry, HISTORY_ITEM)
+            if variant.to_u32() != game.values.native.equipment_variant.REFERENCE_TYPE { return refuse("organisation history key is not a variant")? }
+            occupied += 1
+            if occupied > table.count { return refuse(ODD_HISTORY_COUNT)? }
+            let design_hour: Option<i32> = if entry[HISTORY_HAS_HOUR] != 0 { .Some(std.bytes.load_i32_le(entry, HISTORY_HOUR)) } else { .None }
+            output.push(HistoryRow { organisation, variant, units: std.bytes.load_i32_le(entry, HISTORY_UNITS), design_hour })
+        }
+        first += count
+    }
+    if occupied != table.count { return refuse(ODD_HISTORY_COUNT)? }
+}
+priv const ODD_HISTORY_COUNT: str = "organisation history count mismatch"

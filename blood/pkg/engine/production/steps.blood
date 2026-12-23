@@ -1,0 +1,72 @@
+/// The steps that every reader of this folder is made of.
+namespace engine.production
+
+/// Ends a reader.
+priv fn refuse<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What was found, or the end of the reader.
+priv fn need<T>(move found: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(value) = move found else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+
+/// The sum, or the end of the reader when it lies behind the last address.
+@inline
+priv fn plus(address: u64, more: u64, why: str) -> u64 fails { engine.memory.Refused } {
+    if more > std.u64.MAX - address { fail engine.memory.Refused { why: why.clone() } }
+    address + more
+}
+
+/// The object of a class at an address.
+@inline
+priv fn the<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// Where a part of the program lies in the game at hand.
+priv fn site(place: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { need(exe.sites.at(place), why)? }
+
+/// The bytes at an address, or the end of the reader.
+priv fn fill(address: u64, mut to: [u8], why: str) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: why.clone() } }
+}
+
+/// A pointer that leads somewhere.
+priv fn live(pointer: Option<u64>, why: str) -> u64 fails { engine.memory.Refused } {
+    let address = pointer ?? 0
+    if address == 0 { fail engine.memory.Refused { why: why.clone() } }
+    address
+}
+
+/// The pointer at a place of a list, which must lead somewhere.
+priv fn live_at(list: engine.memory.List, index: u32, why: str) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    live(engine.memory.read<u64>(list.element(index, 8) ?? 0), why)?
+}
+
+/// What a reader says about a field that lies behind the last address, and about one that cannot be read.
+priv struct Words { behind: str, lost: str }
+
+/// A field of an object, or the end of the reader.
+priv fn take<Of, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>, words: Words) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(engine.memory.read<T>(plus(object.address, field.offset, words.behind)?), words.lost)?
+}
+
+/// Calls `each` with every country of the game, and answers whether there is one.
+priv fn visit_countries(game_state: u64, each: (engine.memory.Country) -> () fails E) -> bool needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let is_found = false
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        is_found = true
+        each(country)?
+    }
+    is_found
+}
+priv const NO_COUNTRY: str = "country table has no readable countries"
+priv const NO_MODULE: str = "module address overflow"
+
+/// Fills `to` with the bytes of an object from `from` on: out of the copy, or from the memory where the copy lacks them.
+priv fn copy_part<Of>(rows: engine.memory.Gathered<Of>, row: u64, from: u64, mut to: [u8]) -> bool needs { engine.memory.Memory } {
+    let .Some(bytes) = rows.bytes(row, from, to.len()) else { return engine.memory.read_bytes(rows.object(row).address.wrapping_add(from), mut to) }
+    sys.bytes.copy(mut to, bytes)
+    true
+}

@@ -1,35 +1,164 @@
+/// Takes the value of a modifier apart: from which part of a tree of modifiers each share of it comes. Countries and
+/// divisions have such trees, and every node has a list of modifiers, a name and nodes below it.
 namespace engine.production
 
 @derive(Copy)
 pub struct AttritionModifierBreakdown {}
 
 pub struct AttritionModifierBreakdownBuffers {
-    pub requests: Vec<AttritionModifierBreakdownRequest>
-    pub request_len: u64
-    pub request_required: u64
-    pub roots: Vec<AttritionModifierBreakdownRoot>
-    pub root_len: u64
-    pub root_required: u64
-    pub nodes: Vec<RawNode>
-    pub node_len: u64
-    pub node_required: u64
-    pub text: Vec<u8>
-    pub text_len: u64
-    pub text_required: u64
-    pub stack: Vec<AttritionModifierBreakdownFrame>
-    pub stack_required: u64
-    pub repeats: Option<RepeatCache>
+    /// What is wanted. Afterwards sorted, each once.
+    pub requests: Vec<AttritionModifierBreakdownRequest> = []
+    /// One for each request.
+    pub roots: Vec<AttritionModifierBreakdownRoot> = []
+    pub nodes: Vec<RawNode> = []
+    pub text: Vec<u8> = []
 }
-
-pub struct AttritionModifierBreakdownFrame {}
+pub fn AttritionModifierBreakdownBuffers.new() -> AttritionModifierBreakdownBuffers { AttritionModifierBreakdownBuffers {} }
 
 @derive(Copy, Eq, Ord)
 pub struct AttritionModifierBreakdownRequest { pub accumulator: u64, pub key: u32 }
 
+/// `nodes` says where the nodes of the tree begin and how many they are. A tree that could not be read has none.
 @derive(Eq)
 pub struct AttritionModifierBreakdownRoot { pub accumulator: u64, pub key: u32, pub nodes: [u64; 2], pub failure: Option<str> }
 
+/// A node stands before the `children` nodes right below it. `name` is where its name begins in the text and how long it is;
+/// a node without a value has none.
 @derive(Copy, Eq)
 pub struct RawNode { pub children: u32, pub value: i64, pub name: [u64; 2] }
 
-pub fn AttritionModifierBreakdown.capture(mut buffers: AttritionModifierBreakdownBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// A node lies in an object that points at it with this much before it.
+priv const NODE_IN_OBJECT: u64 = 0x10
+@derive(Copy)
+priv struct ModifierNode {}
+priv const ModifierNode.CHILDREN: engine.memory.Field<ModifierNode, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+priv const ModifierNode.NAME: engine.memory.Field<ModifierNode, engine.memory.Text> = engine.memory.Field { offset: 0x48 }
+
+/// A tree in the order in which it is walked. The order is the same for every key, so it is read once: what depends on the
+/// key is read when a key first asks for it, and `end` is why the walk could go no further.
+priv struct ModifierTree { root: u64, parts: Vec<TreePart>, bytes: Vec<u8>, end: Option<str> }
+priv struct TreePart { address: u64, children: u32, entries: Kept, name: Kept }
+/// Something of a node among the tree's bytes, once it was asked for.
+priv enum Kept { Unread, Held(engine.memory.Span), Lost(str) }
+
+/// Fills `roots`, `nodes` and `text` anew, for the requests in `buffers`.
+pub fn AttritionModifierBreakdown.capture(mut buffers: AttritionModifierBreakdownBuffers) needs { engine.memory.Game } {
+    buffers.requests.sort()
+    buffers.requests.dedup()
+    buffers.roots.clear()
+    buffers.nodes.clear()
+    buffers.text.clear()
+    let tree = ModifierTree { root: 0, parts: [], bytes: [], end: .None }
+    for i in 0..buffers.requests.len() {
+        let request = buffers.requests[i]
+        if i == 0 || tree.root != request.accumulator { tree = ModifierTree.read(request.accumulator) }
+        let first_node = buffers.nodes.len()
+        let first_text = buffers.text.len()
+        let pushed = try tree.push_values(request.key, mut buffers.nodes, mut buffers.text)
+        let failure: Option<str> = .None
+        if pushed is .Err(refused) {
+            buffers.nodes.truncate(first_node)
+            buffers.text.truncate(first_text)
+            failure = .Some(refused.why.clone())
+        }
+        buffers.roots.push(AttritionModifierBreakdownRoot { accumulator: request.accumulator, key: request.key, nodes: [first_node, buffers.nodes.len() - first_node], failure })
+    }
+}
+
+/// A node on the way from the root to the one at hand.
+@derive(Copy)
+priv struct TreeStep { address: u64, children: engine.memory.List, next: u32 }
+
+fn ModifierTree.read(root: u64) -> ModifierTree needs { engine.memory.Game } {
+    let tree = ModifierTree { root, parts: [], bytes: [], end: .None }
+    let walked = try tree.walk()
+    if walked is .Err(refused) { tree.end = .Some(refused.why.clone()) }
+    tree
+}
+priv const ODD_NODE: str = "attrition modifier pointer invalid or overflow"
+
+fn ModifierTree.walk(mut tree: ModifierTree) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let way: Vec<TreeStep> = []
+    let address = tree.root
+    loop {
+        if address == 0 || is_on_way(way, address) { return refuse("attrition modifier null node or ancestor cycle")? }
+        let header: [u8; 16] = [0; 16]
+        fill(plus(address, ModifierNode.CHILDREN.offset, ODD_NODE)?, mut header, "attrition modifier children unreadable")?
+        let children = need(engine.memory.List.from_header(header, 8), "attrition modifier children invalid")?
+        tree.parts.push(TreePart { address, children: children.count, entries: .Unread, name: .Unread })
+        way.push(TreeStep { address, children, next: 0 })
+        while way.len() > 0 && way[way.len() - 1].next == way[way.len() - 1].children.count { way.truncate(way.len() - 1) }
+        if way.is_empty() { return }
+        let last = way.len() - 1
+        address = plus(live_at(way[last].children, way[last].next, "attrition modifier child unreadable or null")?, NODE_IN_OBJECT, ODD_NODE)?
+        way[last].next += 1
+    }
+}
+priv fn is_on_way(way: Vec<TreeStep>, address: u64) -> bool {
+    for step in way { if step.address == address { return true } }
+    false
+}
+
+/// Pushes every node with its value of `key`, and the names of those that have one.
+fn ModifierTree.push_values(mut tree: ModifierTree, key: u32, mut nodes: Vec<RawNode>, mut text: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let operands = engine.world.ModifierDefinition.operands(key)?
+    for i in 0..tree.parts.len() {
+        let stored = tree.value(i, key)?
+        let value = if stored.present { operands.effective(stored.raw) } else { 0i64 }
+        let start = text.len()
+        if value != 0 {
+            let name = tree.name(i)?
+            text.push_bytes(name.of(tree.bytes))
+        }
+        nodes.push(RawNode { children: tree.parts[i].children, value, name: [start, text.len() - start] })
+    }
+    if tree.end is .Some(why) { return refuse(why)? }
+}
+
+/// The value of a key in a node's own list. The list is read once and kept as it is.
+fn ModifierTree.value(mut tree: ModifierTree, part: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let address = tree.parts[part].address
+    if engine.memory.Known.modifier(address, key) is .Some(known) {
+        match known {
+            .Ok(value) => return value
+            .Err(refused) => return refuse(refused.why)?
+        }
+    }
+    if tree.parts[part].entries is .Unread {
+        let start = tree.bytes.len()
+        let values = [engine.memory.ModifierValue { raw: 0, present: false }]
+        let entries: Vec<u8> = []
+        let read = try engine.world.ModifierAccumulator.lookup_many_at_keeping(address, [key], mut values) { page => entries.push_bytes(page) }
+        if read is .Err(refused) { tree.parts[part].entries = .Lost(refused.why.clone()) }
+        else {
+            tree.bytes.push_bytes(entries)
+            tree.parts[part].entries = .Held(engine.memory.Span { start, length: entries.len() })
+        }
+    }
+    let kept = tree.parts[part].entries.held()?
+    engine.world.ModifierAccumulator.lookup_snapshot(kept.of(tree.bytes), key)?
+}
+fn ModifierTree.name(mut tree: ModifierTree, part: u64) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if tree.parts[part].name is .Unread {
+        let address = tree.parts[part].address
+        let read = try push_node_name(address, mut tree.bytes)
+        tree.parts[part].name = match read {
+            .Ok(span) => .Held(span)
+            .Err(refused) => .Lost(refused.why.clone())
+        }
+    }
+    tree.parts[part].name.held()?
+}
+priv fn push_node_name(node: u64, mut bytes: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = plus(node, ModifierNode.NAME.offset, ODD_NODE)?
+    let header: [u8; 32] = [0; 32]
+    fill(at, mut header, "attrition modifier display unreadable")?
+    engine.memory.append_text_of(at, header, mut bytes)?
+}
+fn Kept.held(kept: Kept) -> engine.memory.Span fails { engine.memory.Refused } {
+    match kept {
+        .Held(span) => span
+        .Lost(why) => refuse(why)?
+        .Unread => refuse("attrition modifier part not read")?
+    }
+}

@@ -1,3 +1,4 @@
+/// What countries offer and agree on in the international market: equipment, price levels and subsidies.
 namespace engine.production
 
 @derive(Copy)
@@ -19,10 +20,40 @@ pub const MarketLedger.CONTRACT_VARIABLES: engine.memory.Field<MarketLedger, eng
 pub const MarketLedger.COUNTRY_BACKLINK: engine.memory.Field<MarketLedger, u64> = engine.memory.Field { offset: 0x68 }
 pub const MarketLedger.DEFINITION_COST_VALID: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0xc0 }
 pub const MarketLedger.DEFINITION_TOTAL_COST: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0xd0 }
+/// The draft that a contract was made from. The agreed prices are the first thing in it.
 pub const MarketLedger.DRAFT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
 pub const MarketLedger.DRAFT_EQUIPMENT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x48 }
+priv const MarketLedger.DRAFT_SUBSIDIES: engine.memory.Field<MarketLedger, engine.memory.List> = engine.memory.Field { offset: 0x90 }
+priv const MarketLedger.DRAFT_PRICE_LEVELS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
+/// The same of a country.
+priv const MarketLedger.STOCKPILE_EQUIPMENT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+priv const MarketLedger.COUNTRY_PRICE_LEVELS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+priv const MarketLedger.COUNTRY_SUBSIDY_TOTAL: engine.memory.Field<MarketLedger, i64> = engine.memory.Field { offset: 0x20 }
+priv const MarketLedger.COUNTRY_SUBSIDIES: engine.memory.Field<MarketLedger, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+priv const MarketLedger.AUTOMATION: engine.memory.Field<MarketLedger, u8> = engine.memory.Field { offset: 0x60 }
 
-@derive(Eq)
+/// A subsidy in the list of a country or a draft. What it holds for is a list of countries or a trigger.
+@derive(Copy)
+priv struct SubsidyEntry {}
+priv const SubsidyEntry.STRIDE: u64 = 0x30
+priv const SubsidyEntry.CIC: engine.memory.Field<SubsidyEntry, i64> = engine.memory.Field { offset: 0x0 }
+priv const SubsidyEntry.ARCHETYPE: engine.memory.Field<SubsidyEntry, u64> = engine.memory.Field { offset: 0x8 }
+priv const SubsidyEntry.COUNTRIES: engine.memory.Field<SubsidyEntry, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+priv const SubsidyEntry.TRIGGER: engine.memory.Field<SubsidyEntry, u64> = engine.memory.Field { offset: 0x10 }
+priv const SubsidyEntry.KIND: engine.memory.Field<SubsidyEntry, u8> = engine.memory.Field { offset: 0x28 }
+priv const SubsidyEntry.OF_COUNTRIES: u8 = 0
+priv const SubsidyEntry.OF_TRIGGER: u8 = 1
+priv const TRIGGER_VTABLE: exe.Rva = exe.Rva { at: 0x29c00e8 }
+priv const TRIGGER_NAME: u64 = 0x60
+
+/// A node of the map from designs to price levels.
+@derive(Copy)
+priv struct PriceNode {}
+priv const PriceNode.VARIANT: engine.memory.Field<PriceNode, u64> = engine.memory.Field { offset: 0x1c }
+priv const PriceNode.LEVEL: engine.memory.Field<PriceNode, i32> = engine.memory.Field { offset: 0x24 }
+priv const MOST_PRICE_LEVEL: i32 = 2
+
+@derive(Eq, Default)
 pub struct MarketLedgerCountry {
     pub country: u32
     pub stockpile: MarketLedgerPool
@@ -32,26 +63,126 @@ pub struct MarketLedgerCountry {
     pub auto_send_market_access: bool
 }
 
-@derive(Copy, Eq)
+/// Which parts of a country's market are wanted.
+@derive(Copy, Eq, Default)
 pub struct MarketLedgerDemand { pub stockpile: bool, pub price_levels: bool, pub subsidies: bool, pub automation: bool }
+pub fn MarketLedgerDemand.any(demand: MarketLedgerDemand) -> bool { demand.stockpile || demand.price_levels || demand.subsidies || demand.automation }
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct MarketLedgerDraft { pub equipment: MarketLedgerPool, pub price_levels: Vec<PriceLevel>, pub subsidies: Vec<MarketLedgerSubsidy> }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct MarketLedgerEquipment { pub variant: u64, pub amount_raw: i64 }
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct MarketLedgerPool { pub allow_zero: bool, pub equipment: Vec<MarketLedgerEquipment> }
 
-@derive(Eq)
+/// `kind` is 0 for the countries in `targets` and 1 for those that `trigger` lets through.
+@derive(Eq, Default)
 pub struct MarketLedgerSubsidy { pub cic_raw: i64, pub archetype: u32, pub kind: u8, pub targets: Vec<u32>, pub trigger: Vec<u8> }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct PriceLevel { pub variant: u64, pub level: i32 }
 
-pub fn MarketLedger.contract_terms(address: u64, id: u64, mut terms: MarketLedgerDraft, mut agreed_prices: MarketLedgerPool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MarketLedger.country(country: engine.memory.Country, manager: u64, demand: MarketLedgerDemand, mut output: MarketLedgerCountry) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MarketLedger.draft(address: u64, mut output: MarketLedgerDraft) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MarketLedger.pool(address: u64, mut output: MarketLedgerPool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MarketLedgerDemand.any(demand: MarketLedgerDemand) -> bool { sys.missing() }
+priv const LEDGER_OVERFLOW: str = "market ledger address overflow"
+priv fn ledger_pointer<Of>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    live(engine.memory.read<u64>(plus(object.address, field.offset, LEDGER_OVERFLOW)?), "market ledger pointer unreadable or null")?
+}
+priv fn ledger_field<Of, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>, why: str) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<T>(plus(object.address, field.offset, LEDGER_OVERFLOW)?), why)?
+}
+priv fn ledger_place<Of, T>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> u64 fails { engine.memory.Refused } { plus(object.address, field.offset, LEDGER_OVERFLOW)? }
+
+/// Reads what is wanted of a country's market into `output`, in place of what was there. The rest of `output` stays.
+pub fn MarketLedger.country(country: engine.memory.Country, manager: u64, demand: MarketLedgerDemand, mut output: MarketLedgerCountry) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !demand.any() { return }
+    let status = the<MarketStatus>(ledger_pointer(the<engine.country.Country>(country.pointer), engine.country.Country.EQUIPMENT_MARKET_STATUS)?)
+    let ledger = the<MarketLedger>(status.address)
+    if status.read(MARKET_MANAGER) != .Some(manager) || ledger.read(MarketLedger.COUNTRY_BACKLINK) != .Some(country.pointer) { return refuse("market ledger country or manager backlink mismatch")? }
+    if demand.stockpile {
+        let stockpile = the<MarketLedger>(ledger_pointer(status, MARKET_STOCKPILE)?)
+        MarketLedger.pool(ledger_place(stockpile, MarketLedger.STOCKPILE_EQUIPMENT)?, mut output.stockpile)?
+    }
+    if demand.price_levels { read_prices(ledger_place(ledger, MarketLedger.COUNTRY_PRICE_LEVELS)?, mut output.price_levels)? }
+    if demand.subsidies {
+        output.subsidy_total_raw = ledger_field(ledger, MarketLedger.COUNTRY_SUBSIDY_TOTAL, "market subsidy total unreadable")?
+        read_subsidies(ledger_place(ledger, MarketLedger.COUNTRY_SUBSIDIES)?, mut output.subsidies)?
+    }
+    if demand.automation { output.auto_send_market_access = ledger_field(ledger, MarketLedger.AUTOMATION, "market automation option unreadable")? != 0 }
+    output.country = country.id
+}
+
+/// Reads the draft of a contract into `output`, in place of what was there.
+pub fn MarketLedger.draft(address: u64, mut output: MarketLedgerDraft) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let draft = the<MarketLedger>(address)
+    MarketLedger.pool(ledger_place(draft, MarketLedger.DRAFT_EQUIPMENT)?, mut output.equipment)?
+    read_prices(ledger_place(draft, MarketLedger.DRAFT_PRICE_LEVELS)?, mut output.price_levels)?
+    read_subsidies(ledger_place(draft, MarketLedger.DRAFT_SUBSIDIES)?, mut output.subsidies)?
+}
+
+/// What the contract `id` at an address was agreed on.
+pub fn MarketLedger.contract_terms(address: u64, id: u64, mut terms: MarketLedgerDraft, mut agreed_prices: MarketLedgerPool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let contract = the<PurchaseContract>(address)
+    if !contract.is_at(PurchaseContract.VTABLE_RVA) || contract.read(PurchaseContract.ID_TYPE) != .Some(id) || !is_contract_id(id) { return refuse("market terms contract identity mismatch")? }
+    let definition = ledger_place(the<MarketLedger>(address), MarketLedger.DRAFT)?
+    MarketLedger.pool(definition, mut agreed_prices)?
+    MarketLedger.draft(definition, mut terms)?
+}
+
+/// Reads the pool at an address into `output`, in place of what was there.
+pub fn MarketLedger.pool(address: u64, mut output: MarketLedgerPool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = engine.equipment.EquipmentVariantPool.entries(address)?
+    let allow_zero = ledger_field(the<engine.equipment.EquipmentVariantPool>(address), engine.equipment.EquipmentVariantPool.ALLOW_ZERO, "market pool zero-entry flag unreadable")? != 0
+    output.equipment.clear()
+    for ordinal in 0..entries.count {
+        let entry = engine.equipment.EquipmentEntry.read(need(entries.element(ordinal, engine.equipment.EquipmentEntry.STRIDE), "market equipment entry address overflow")?, ordinal)?
+        output.equipment.push(MarketLedgerEquipment { variant: entry.variant_handle, amount_raw: entry.amount_raw })
+    }
+    output.allow_zero = allow_zero
+}
+
+/// Reads the map from designs to price levels, in the game's order.
+priv fn read_prices(address: u64, mut output: Vec<PriceLevel>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let words: [u8; 16] = [0; 16]
+    fill(address, mut words, "market price map unreadable")?
+    let (head, _) = need((try engine.memory.TreeCursor.header(words)).ok(), "market price map header invalid")?
+    let sentinel: [u8; 26] = [0; 26]
+    fill(head, mut sentinel, "market price map sentinel unreadable")?
+    let cursor = need((try engine.memory.TreeCursor.from_parts(words, sentinel)).ok(), "market price map sentinel invalid")?
+    output.clear()
+    loop {
+        let .Some(node) = need((try cursor.advance()).ok(), "market price map traversal invalid")? else { break }
+        let price = the<PriceNode>(node)
+        let variant = ledger_field(price, PriceNode.VARIANT, "market price variant unreadable")?
+        let level = ledger_field(price, PriceNode.LEVEL, "market price level unreadable")?
+        if level < 0 || level > MOST_PRICE_LEVEL { return refuse("market price level unsupported")? }
+        output.push(PriceLevel { variant, level })
+    }
+}
+
+priv fn read_subsidies(address: u64, mut output: Vec<MarketLedgerSubsidy>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = need(engine.memory.List.read(address, SubsidyEntry.STRIDE), "market subsidy array unreadable or invalid")?
+    output.clear()
+    for ordinal in 0..entries.count {
+        output.push(read_subsidy(the(need(entries.element(ordinal, SubsidyEntry.STRIDE), "market subsidy entry address overflow")?))?)
+    }
+}
+priv fn read_subsidy(entry: engine.memory.Object<SubsidyEntry>) -> MarketLedgerSubsidy needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let cic_raw = ledger_field(entry, SubsidyEntry.CIC, "market subsidy CIC unreadable")?
+    let archetype = the<engine.equipment.EquipmentType>(ledger_pointer(entry, SubsidyEntry.ARCHETYPE)?)
+    let table = need(engine.memory.read<u64>(archetype.address), "market subsidy archetype unreadable")?
+    if exe.sites.which(table, [engine.equipment.EquipmentType.VTABLE_RVA, engine.equipment.EquipmentType.NULL_VTABLE_RVA]).is_none() { return refuse("market subsidy archetype vtable mismatch")? }
+    let token = ledger_field(archetype, engine.equipment.EquipmentType.TOKEN, "market subsidy archetype token unreadable")?
+    let kind = ledger_field(entry, SubsidyEntry.KIND, "market subsidy condition unreadable")?
+    let targets: Vec<u32> = []
+    let trigger: Vec<u8> = []
+    if kind == SubsidyEntry.OF_COUNTRIES {
+        let countries = need(engine.memory.List.read(ledger_place(entry, SubsidyEntry.COUNTRIES)?, 4), "market subsidy country array unreadable or invalid")?
+        countries.push_numbers(mut targets, "market subsidy country unreadable")?
+    } else if kind == SubsidyEntry.OF_TRIGGER {
+        let condition = ledger_pointer(entry, SubsidyEntry.TRIGGER)?
+        if exe.sites.at(TRIGGER_VTABLE) != engine.memory.read<u64>(condition) { return refuse("market subsidy trigger vtable mismatch")? }
+        engine.memory.TextAt.read(plus(condition, TRIGGER_NAME, LEDGER_OVERFLOW)?)?.push_onto(mut trigger)?
+    } else { return refuse("market subsidy condition unsupported")? }
+    MarketLedgerSubsidy { cic_raw, archetype: token, kind, targets, trigger }
+}

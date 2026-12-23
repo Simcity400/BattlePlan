@@ -1,8 +1,52 @@
+/// The kinds of resources, `CStrategicResource`, and the game's database of them.
 namespace engine.production
 
 @derive(Copy)
 pub struct StrategicResource {}
 
-pub struct StrategicResourceRow { pub id: u32, pub token: u32, pub active: u8, pub factory_cost: i64 }
+/// `id` is the place in the database, from 1 on. `address` is where the game keeps the resource: other objects point there.
+@derive(Copy, Eq, Default)
+pub struct StrategicResourceRow { pub id: u32, pub token: u32, pub active: u8, pub factory_cost: i64, pub address: u64 }
 
-pub fn StrategicResource.walk_buffer(mut output: Vec<StrategicResourceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes all resources in the order of the database.
+pub fn StrategicResource.walk(mut output: Vec<StrategicResourceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database = ResourceDatabase.read()?
+    for index in 1..database.items.count { output.push(database.at(index)?) }
+}
+
+/// The resources and their keywords. Slot 0 of the resources stands for none.
+@derive(Copy)
+struct ResourceDatabase { items: engine.memory.List, keys: engine.memory.List }
+
+fn ResourceDatabase.read() -> ResourceDatabase needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let root = engine.memory.read<u64>(exe.sites.at(engine.parts.StrategicResourceDatabase.SINGLETON_RVA) ?? 0)
+    let database = the<engine.parts.StrategicResourceDatabase>(live(root, "resource database pointer unreadable or null")?)
+    let items = need(engine.memory.List.read(database.address_of(engine.parts.StrategicResourceDatabase.ITEMS), engine.parts.StrategicResourceDatabase.ITEM_STRIDE), "resource database items unreadable or invalid")?
+    let keys = need(database.list(engine.parts.StrategicResourceDatabase.KEYS, engine.parts.StrategicResourceDatabase.KEY_STRIDE), "resource database keys unreadable or invalid")?
+    if items.count == 0 || keys.count != items.count - 1 { return refuse("resource database item and key counts disagree")? }
+    let _ = live_at(items, 0, "resource database has no null object")?
+    ResourceDatabase { items, keys }
+}
+
+fn ResourceDatabase.at(database: ResourceDatabase, index: u32) -> StrategicResourceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = read_resource(live_at(database.items, index, "resource descriptor pointer unreadable or null")?)?
+    let differs = "resource descriptor disagrees with database identity"
+    if row.id != index { return refuse(differs)? }
+    let token = need(engine.memory.read<u32>(database.keys.element(index - 1, engine.parts.StrategicResourceDatabase.KEY_STRIDE) ?? 0), "resource database token unreadable")?
+    if row.token != token { return refuse(differs)? }
+    row
+}
+
+priv fn read_resource(address: u64) -> StrategicResourceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let resource = the<engine.parts.StrategicResource>(address)
+    if engine.memory.read<u64>(address) != .Some(site(engine.parts.StrategicResource.VTABLE_RVA, NO_MODULE)?) { return refuse("resource descriptor vtable mismatch")? }
+    let id = resource.read(engine.parts.StrategicResource.INDEX) ?? 0
+    if id <= 0 { return refuse("resource index unreadable or invalid")? }
+    StrategicResourceRow {
+        id: id.to_u32()
+        token: resource.expect(engine.parts.StrategicResource.TOKEN_ID, "resource token unreadable")?
+        active: resource.expect(engine.parts.StrategicResource.ACTIVE, "resource active flag unreadable")?
+        factory_cost: resource.expect(engine.parts.StrategicResource.FACTORY_COST, "resource factory cost unreadable")?
+        address
+    }
+}

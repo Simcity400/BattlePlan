@@ -1,9 +1,10 @@
+/// The resources of each country, `CCountryResources`: nine pools with an amount for every kind.
 namespace engine.production
 
 @derive(Copy)
 pub struct CountryResources {}
 
-@derive(Eq)
+@derive(Copy, Eq, Default)
 pub struct CountryResourcesRow {
     pub country: u32
     pub resource: u32
@@ -18,5 +19,96 @@ pub struct CountryResourcesRow {
     pub exported: i64
 }
 
-pub fn CountryResources.storage_demand_with_country(state: u64, visit: (engine.memory.Country, u64) -> () fails E) -> [u64; 3] needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn CountryResources.walk_buffer(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<CountryResourcesRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const POOL_COUNT: u64 = 9
+/// The pools in the order of the row's fields.
+priv const POOLS: [engine.memory.Field<engine.parts.CountryResources, engine.memory.Place>; 9] = [
+    engine.parts.CountryResources.PRODUCED_POOL
+    engine.parts.CountryResources.ADJUSTMENT_POOL
+    engine.parts.CountryResources.IMPORTED_POOL
+    engine.parts.CountryResources.USED_POOL
+    engine.parts.CountryResources.SPECIAL_TOTAL_POOL
+    engine.parts.CountryResources.PRODUCTION_LINE_POOL
+    engine.parts.CountryResources.TO_EXPORT_POOL
+    engine.parts.CountryResources.BASE_EXPORT_POOL
+    engine.parts.CountryResources.EXPORTED_POOL
+]
+/// An amount and the keyword of its resource. Four bytes behind them are not looked at.
+priv const AMOUNT_STRIDE: u64 = engine.world.StrategicResourcePool.VALUE_STRIDE
+priv const AMOUNT_BYTES: u64 = 12
+
+/// Pushes a row for every country and each of `descriptors`, which are all resources in their order.
+pub fn CountryResources.walk(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<CountryResourcesRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    CountryResources.walk_with_country(game_state, descriptors, mut output) { _country, _resources => {} }?
+}
+/// The same. `visit` hears of every country and where its resources lie, before its amounts are read.
+pub fn CountryResources.walk_with_country(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<CountryResourcesRow>, visit: (engine.memory.Country, u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 0..descriptors.len() { if descriptors[i].id.to_u64() != i + 1 { return refuse("resource descriptor census is incomplete or unordered")? } }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        has_country = true
+        let resources = resources_of(countries, country)?
+        visit(country, resources)
+        push_amounts(country.id, resources, descriptors, mut output)?
+    }
+    if !has_country { return refuse(NO_COUNTRY)? }
+}
+
+/// Where the resources of a country lie, once they are seen to be its own.
+priv fn resources_of(countries: engine.country.CountryReader, country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let resources = the<engine.parts.CountryResources>(live(the<engine.country.Country>(country.pointer).read(engine.country.Country.RESOURCES), "country resources pointer unreadable or null")?)
+    if engine.memory.read<u64>(resources.address) != .Some(site(engine.parts.CountryResources.VTABLE_RVA, NO_MODULE)?) { return refuse("country resources vtable mismatch")? }
+    let owner = resources.expect(engine.parts.CountryResources.OWNER, "country resources owner unreadable")?
+    if countries.resolve(owner)?.pointer != country.pointer { return refuse("country resources owner disagrees with country")? }
+    resources.address
+}
+
+priv fn push_amounts(country: u32, resources: u64, descriptors: [StrategicResourceRow], mut output: Vec<CountryResourcesRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let headers: [u8; 216] = [0; 216]
+    for i in 0..POOL_COUNT { fill(plus(resources, POOLS[i].offset, "resource pool address overflow")?, mut headers[i * 24..(i + 1) * 24], "resource pool header unreadable")? }
+    let pools: [engine.memory.List; 9] = [engine.memory.List {}; 9]
+    for i in 0..POOL_COUNT {
+        let header: [u8; 24] = [0; 24]
+        sys.bytes.copy(mut header, headers[i * 24..(i + 1) * 24])
+        pools[i] = engine.world.StrategicResourcePool.from_header(header, descriptors.len().to_u32() + 1)?
+    }
+    if descriptors.len() == 0 { return }
+    // The amounts of a pool lie side by side and are copied together. Where that fails each is read by itself.
+    let block = descriptors.len() * AMOUNT_STRIDE - (AMOUNT_STRIDE - AMOUNT_BYTES)
+    let copied = Vec.zeroed_u8(POOL_COUNT * descriptors.len() * AMOUNT_STRIDE)
+    let is_copied: [bool; 9] = [false; 9]
+    for i in 0..POOL_COUNT {
+        let from = i * descriptors.len() * AMOUNT_STRIDE
+        is_copied[i] = engine.memory.read_bytes(pools[i].element(1, AMOUNT_STRIDE) ?? 0, mut copied[from..from + block])
+    }
+    for row in 0..descriptors.len() {
+        let records: [u8; 108] = [0; 108]
+        for i in 0..POOL_COUNT {
+            let to = i * AMOUNT_BYTES
+            let from = (i * descriptors.len() + row) * AMOUNT_STRIDE
+            if is_copied[i] { sys.bytes.copy(mut records[to..to + AMOUNT_BYTES], copied[from..from + AMOUNT_BYTES]) }
+            else { fill(need(pools[i].element(descriptors[row].id, AMOUNT_STRIDE), "resource value outside pool")?, mut records[to..to + AMOUNT_BYTES], "resource value record unreadable")? }
+        }
+        let amounts: [i64; 9] = [0; 9]
+        for i in 0..POOL_COUNT {
+            let record: [u8; 12] = [0; 12]
+            sys.bytes.copy(mut record, records[i * AMOUNT_BYTES..(i + 1) * AMOUNT_BYTES])
+            amounts[i] = engine.world.StrategicResourcePool.from_record(record, descriptors[row].token)?
+        }
+        output.push(CountryResourcesRow {
+            country
+            resource: descriptors[row].id
+            produced: amounts[0]
+            adjustment: amounts[1]
+            imported: amounts[2]
+            used: amounts[3]
+            special_total: amounts[4]
+            production_demand: amounts[5]
+            to_export: amounts[6]
+            base_export: amounts[7]
+            exported: amounts[8]
+        })
+    }
+}
