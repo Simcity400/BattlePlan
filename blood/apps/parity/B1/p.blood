@@ -1,0 +1,137 @@
+/// The twin of p.rs: the drawn inputs, read from the file that the Rust side wrote, and one way of writing values.
+namespace parity.b1
+
+pub struct Draws { priv bytes: Vec<u8>, priv at: u64 }
+
+pub fn Draws.next(mut r: Draws) -> u64 {
+    let value = std.bytes.load_u64_le(r.bytes, r.at)
+    r.at += 8
+    value
+}
+pub fn Draws.below(mut r: Draws, n: u64) -> u64 { r.next() % n }
+pub fn Draws.one_in(mut r: Draws, n: u64) -> bool { r.below(n) == 0 }
+pub fn Draws.is_done(r: Draws) -> bool { r.at == r.bytes.len() }
+
+pub fn Draws.long(mut r: Draws) -> i64 {
+    match r.below(9) {
+        0 => 0
+        1 => std.i64.MAX - r.below(3).to_i64()
+        2 => std.i64.MIN + r.below(3).to_i64()
+        3 => r.next().to_i64()
+        4 => r.below(201).to_i64() - 100
+        5 => r.below(2001).to_i64() * 100_000 - 100_000_000
+        _ => {
+            let places = r.below(64)
+            let value = (r.next() >> places).to_i64()
+            if r.one_in(2) { value } else { (0i64).wrapping_sub(value) }
+        }
+    }
+}
+pub fn Draws.amount(mut r: Draws) -> i64 {
+    match r.below(4) {
+        0 => 0
+        1 => r.below(21).to_i64() - 10
+        2 => r.below(2_000_001).to_i64() - 1_000_000
+        _ => r.below(1u64 << 50).to_i64() - (1i64 << 49)
+    }
+}
+pub fn Draws.int(mut r: Draws) -> i32 {
+    match r.below(6) {
+        0 => std.i32.MAX - r.below(3).to_i32()
+        1 => std.i32.MIN + r.below(3).to_i32()
+        2 => r.below(41).to_i32() - 20
+        3 => r.next().to_i32()
+        _ => r.hour()
+    }
+}
+pub fn Draws.hour(mut r: Draws) -> i32 { 60_759_360 + r.below(131_400).to_i32() }
+pub fn Draws.maybe<T>(mut r: Draws, make: (mut Draws) -> T) -> Option<T> { if r.one_in(3) { .None } else { .Some(make(mut r)) } }
+pub fn Draws.many<T>(mut r: Draws, most: u64, make: (mut Draws) -> T) -> Vec<T> {
+    let count = r.below(most + 1)
+    let out: Vec<T> = []
+    for _ in 0..count { out.push(make(mut r)) }
+    out
+}
+pub const WORDS: [str; 17] = ["", "GER", "SOV", "ENG", "USA", "a b", "x|y;z", "100%", "back\\slash", "\\p", "two\nlines", " ", "Bismarck", "1", "land:1:2", "0", "A,B:C"]
+pub fn Draws.word(mut r: Draws) -> str { WORDS[r.below(17)].clone() }
+
+pub trait Put { fn put(x: Self, mut out: str) }
+pub fn p<T: Put>(x: T) -> str {
+    let out: str = ""
+    Put.put(x, mut out)
+    out
+}
+/// The items of an array: arrays have no length to be generic over.
+pub fn all<T: Put>(xs: [T]) -> str {
+    let out = "["
+    for x in xs {
+        Put.put(x, mut out)
+        out.push(" ")
+    }
+    out.push("]")
+    out
+}
+impl Put for u8 { fn put(x: u8, mut out: str) { out.push("$x") } }
+impl Put for u32 { fn put(x: u32, mut out: str) { out.push("$x") } }
+impl Put for u64 { fn put(x: u64, mut out: str) { out.push("$x") } }
+impl Put for i8 { fn put(x: i8, mut out: str) { out.push("$x") } }
+impl Put for i16 { fn put(x: i16, mut out: str) { out.push("$x") } }
+impl Put for i32 { fn put(x: i32, mut out: str) { out.push("$x") } }
+impl Put for i64 { fn put(x: i64, mut out: str) { out.push("$x") } }
+impl Put for uint.U128 { fn put(x: uint.U128, mut out: str) { out.push("$x") } }
+impl Put for game.number.Wide { fn put(x: game.number.Wide, mut out: str) { out.push("$x") } }
+impl Put for bool { fn put(x: bool, mut out: str) { out.push(if x { "y" } else { "n" }) } }
+impl Put for f64 { fn put(x: f64, mut out: str) { out.push(std.text.fmt_hex_u64(x.to_bits(), 0)) } }
+impl Put for f32 { fn put(x: f32, mut out: str) { out.push(std.text.fmt_hex_u64(x.to_bits().to_u64(), 0)) } }
+impl Put for str {
+    fn put(x: str, mut out: str) {
+        out.push("\"")
+        out.push(x.replace("\n", "\\n"))
+        out.push("\"")
+    }
+}
+impl Put for () { fn put(x: (), mut out: str) { out.push(".") } }
+impl Put for game.Refused { fn put(x: game.Refused, mut out: str) { Put.put(x.why, mut out) } }
+impl Put for std.Overflow { fn put(x: std.Overflow, mut out: str) { out.push("overflow") } }
+impl<T: Put> Put for Option<T> {
+    fn put(x: Option<T>, mut out: str) {
+        if x is .Some(own) {
+            out.push("+")
+            Put.put(own, mut out)
+        } else {
+            out.push("-")
+        }
+    }
+}
+impl<T: Put, E: Put> Put for Result<T, E> {
+    fn put(x: Result<T, E>, mut out: str) {
+        match x {
+            .Ok(own) => Put.put(own, mut out)
+            .Err(why) => {
+                out.push("!")
+                Put.put(why, mut out)
+            }
+        }
+    }
+}
+impl<T: Put> Put for Vec<T> { fn put(x: Vec<T>, mut out: str) { out.push(all(x)) } }
+impl<A: Put, B: Put> Put for (A, B) {
+    fn put(x: (A, B), mut out: str) {
+        out.push("(")
+        Put.put(x.0, mut out)
+        out.push(" ")
+        Put.put(x.1, mut out)
+        out.push(")")
+    }
+}
+impl<A: Put, B: Put, C: Put> Put for (A, B, C) {
+    fn put(x: (A, B, C), mut out: str) {
+        out.push("(")
+        Put.put(x.0, mut out)
+        out.push(" ")
+        Put.put(x.1, mut out)
+        out.push(" ")
+        Put.put(x.2, mut out)
+        out.push(")")
+    }
+}

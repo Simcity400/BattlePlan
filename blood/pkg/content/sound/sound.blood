@@ -477,9 +477,9 @@ priv fn read_sounds(field: content.parser.Item, effect: str, path: str, mut out:
                 notes.note("$path: soundeffect $effect refused a scalar weighted_sound")
                 continue
             }
-            for field in fields {
-                if !field.keyword_is("sound") && !field.keyword_is("weight") {
-                    notes.note("$path: soundeffect $effect weighted_sound refused field ${key_text(field)}")
+            for own in fields {
+                if !own.keyword_is("sound") && !own.keyword_is("weight") {
+                    notes.note("$path: soundeffect $effect weighted_sound refused field ${key_text(own)}")
                 }
             }
             let .Some(name) = text_of(fields, "sound") else {
@@ -557,6 +557,6 @@ priv fn key_text(item: content.parser.Item) -> str { if item.key is .Some(key) {
 
 /// Where a file lies that a descriptor in `directory` names.
 pub fn join(directory: str, file: str) -> str {
-    let file = file.replace("\\", "/")
-    if directory.is_empty() { file } else { "$directory/$file" }
+    let path = file.replace("\\", "/")
+    if directory.is_empty() { path } else { "$directory/$path" }
 }

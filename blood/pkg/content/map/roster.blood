@@ -439,7 +439,7 @@ priv fn Building.declare(mut building: Building, value: content.parser.Value, fi
         definition.mesh = kept
     }
     definition.unbound_mesh = if definition.mesh is .None { unbound } else { .None }
-    for at in 0..definition.locators.len() { definition.locators[at].1.origin_mesh = definition.mesh.clone() }
+    for locator in mut definition.locators { locator.1.origin_mesh = definition.mesh.clone() }
     if parent.is_empty() {
         let stored: i32 = if building.entities.get_view(name) is .Some(own) { own.version } else { version }
         let _ = building.roster.clones.remove(name)

@@ -585,16 +585,8 @@ pub fn tallies(deals: [PeaceDeal], moves: [Move]) -> Vec<Tally> {
     let out: Vec<Tally> = []
     let places: Map<(u32, u32), u64> = Map.new()
     for step in moves {
-        for gained in [true, false] {
-            let country = if gained { deals[step.deal].transfers[step.transfer].to_country.clone() } else { deals[step.deal].transfers[step.transfer].from_country.clone() }
-            let identity = (country.slot, country.country_id)
-            let at = places.get(identity) ?? out.len()
-            if at == out.len() {
-                places.insert(identity, at)
-                out.push(Tally { identity, names: [], steps: [], reads: [] })
-            }
-            add_step(mut out[at], country, step, gained)
-        }
+        add_step(mut out, mut places, deals[step.deal].transfers[step.transfer].to_country, step, true)
+        add_step(mut out, mut places, deals[step.deal].transfers[step.transfer].from_country, step, false)
     }
     for tally in mut out {
         tally.reads.sort_by { a, b => a.hour.cmp(b.hour) }
@@ -607,7 +599,16 @@ pub fn tallies(deals: [PeaceDeal], moves: [Move]) -> Vec<Tally> {
     out.sort_by { a, b => std.Ord.cmp(a.identity, b.identity) }
     out
 }
-priv fn add_step(mut tally: Tally, country: PeaceTransferCountry, step: Move, gained: bool) {
+priv fn add_step(mut out: Vec<Tally>, mut places: Map<(u32, u32), u64>, country: PeaceTransferCountry, step: Move, gained: bool) {
+    let identity = (country.slot, country.country_id)
+    let at = places.get(identity) ?? out.len()
+    if at == out.len() {
+        places.insert(identity, at)
+        out.push(Tally { identity, names: [], steps: [], reads: [] })
+    }
+    count_step(mut out[at], country, step, gained)
+}
+priv fn count_step(mut tally: Tally, country: PeaceTransferCountry, step: Move, gained: bool) {
     let count = tally.steps.len()
     let last = if count > 0 { tally.steps[count - 1] } else { TallyStep { hour: 0, gained: 0, lost: 0, named: 0 } }
     if count == 0 || country.hour >= tally.names[last.named].1 {
