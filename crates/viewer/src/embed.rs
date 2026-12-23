@@ -10,7 +10,8 @@ use std::{
 };
 
 pub use viewer_playback::{on_reader, reader_frames};
-pub use viewer_world::late_work::{hold as hold_late_parts, seen as late_parts_seen};
+pub use viewer_layer_core::playhead_host::at_hour::slow_reads;
+pub use viewer_world::late_work::{Gate, LAYERS, TRAINS};
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
@@ -606,9 +607,9 @@ impl Map {
         held.ctx.request_repaint();
     }
 
-    pub fn focus_battle(&mut self, province: u32, combat: u64, naval: bool) {
+    pub fn focus_battle(&mut self, battle: Option<(u32, u64, bool)>) {
         let held = self.held();
-        held.viewer.focus_battle(Some(crate::app::find_view::Battle { province, combat, naval }));
+        held.viewer.focus_battle(battle.map(|(province, combat, naval)| crate::app::find_view::Battle { province, combat, naval }));
         held.ctx.request_repaint();
     }
 
@@ -660,6 +661,10 @@ impl Map {
 
     pub fn visual_mod_notes(&self) -> Option<Vec<String>> {
         self.0.as_ref()?.viewer.visual_mod_notes()
+    }
+
+    pub fn undrawn_parts(&self) -> Vec<String> {
+        self.0.as_ref().map_or_else(Vec::new, |held| held.viewer.undrawn_parts())
     }
 
     pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {

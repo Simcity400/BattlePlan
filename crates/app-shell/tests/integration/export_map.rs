@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use crate::common;
+use crate::common::map::{Session, Variant};
 
 use std::sync::Arc;
 
@@ -128,18 +129,38 @@ fn a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_wher
         let out = session.folder.join(name);
         let (recording, out_text) = (recording.to_str().unwrap(), out.to_str().unwrap());
         let made = session.ok(&[
-            "export", recording, "--target", "map", "--from", "0", "--to", "3", "--speed", "2", "--fps", "15", "--size", "320x180",
-            "--framing", "0:32,32,60", "--framing", "3:32,32,400", "--date-stamp", "off", "--out", out_text, "--session", "map-film-twice",
+            "export", recording, "--target", "map", "--from", "0", "--to", "4", "--speed", "1", "--fps", "15", "--size", "640x360",
+            "--framing", "0:32,32,60", "--framing", "1:32,32,300", "--date-stamp", "off", "--out", out_text, "--session", "map-film-twice",
         ]);
         assert!(made["frames"].as_u64().is_some_and(|frames| frames > 15), "{made}");
         std::fs::read(out).unwrap()
     };
-    let first = film("first.webp");
-    let second = film("second.webp");
+    let (first, second) = (film("first.webp"), film("second.webp"));
+    let yellow = |frame: webp_animation::Frame| frame.data().chunks_exact(4).map(|pixel| pixel[0].min(pixel[1]).saturating_sub(pixel[2])).max().unwrap_or(0);
+    let names: Vec<u8> = webp_animation::Decoder::new(&first).unwrap().into_iter().map(yellow).collect();
+    assert!(names[0] < 30 && names.iter().any(|name| (60..150).contains(name)) && names.iter().any(|name| *name > 180), "the film shows names that fade in, or this test does not see them: {names:?}");
     assert!(first == second, "the same clip gave {} and {} bytes: something in it still follows the computer's clock", first.len(), second.len());
-    let brightest = |frame: webp_animation::Frame| frame.data().chunks_exact(4).filter(|pixel| pixel[2] < 60 && pixel[0].abs_diff(pixel[1]) < 40).map(|pixel| pixel[0]).max().unwrap_or(0);
-    let names: Vec<u8> = webp_animation::Decoder::new(&first).unwrap().into_iter().map(brightest).collect();
-    assert!(names[0] < 40 && names.iter().any(|name| (60..200).contains(name)) && names.last().is_some_and(|name| *name > 220), "the film shows names that fade in, or this test does not see them: {names:?}");
+}
+
+fn undrawn_city_sprawl(name: &'static str, types: &str) -> Vec<String> {
+    let session = Session::new(name);
+    let recording = session.folder.join("map.battleplan");
+    let cities = format!("types_source = \"{types}\"\n");
+    let files = [("common/defines/zz_city_sprawl.lua", "NDefines.NGraphics.CITY_SPRAWL_SHRINK_DISTANCE = 100000\n"), ("map/cities.txt", cities.as_str())];
+    let game = common::map::world_with(&recording, &Variant { files: &files, ..Variant::default() });
+    session.start(&game);
+    let picture = session.folder.join("map.png");
+    let made = session.cli(&["render", recording.to_str().unwrap(), "--target", "map", "--hour", "0", "--camera", "16,16,30", "--size", "640x360", "--out", picture.to_str().unwrap(), "--session", name]);
+    assert_eq!(made["ok"], true, "a picture is made with or without its city sprawl: {made:#}\nThe session's log ends:\n{}", session.log_tail());
+    assert!(picture.is_file(), "the picture was written: {made:#}");
+    made["warnings"].as_array().into_iter().flatten().filter_map(|warning| warning["message"].as_str()).filter(|message| message.starts_with("Map city sprawl not drawn")).map(str::to_owned).collect()
+}
+
+#[test]
+fn a_picture_of_the_map_names_the_city_sprawl_it_could_not_read_and_says_nothing_when_it_could() {
+    let unread = undrawn_city_sprawl("city-sprawl-unread", "map/default.map");
+    assert!(matches!(&unread[..], [only] if only.contains("map/default.map")), "one warning names the file that is no bitmap: {unread:#?}");
+    assert_eq!(undrawn_city_sprawl("city-sprawl-read", "map/trees.bmp"), [""; 0], "the same picture with a bitmap there has no such warning");
 }
 
 #[test]
@@ -164,10 +185,10 @@ fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_wh
 const TOWN_FILES: [(&str, &str); 6] = [
     ("history/states/1-zz_state.txt", "state = {\n\tid = 1\n\tname = \"STATE_1\"\n\tprovinces = { 1 2 }\n\thistory = { owner = ZZA }\n}\n"),
     ("common/buildings/zz_town.txt", "buildings = {\n\tzz_town = {\n\t\tbase_cost = 1\n\t\tshow_on_map = 1\n\t\tshow_on_map_meshes = 1\n\t}\n}\n"),
-    ("map/buildings.txt", "1;zz_town;12.0;10.0;12.0;0.0;0\n1;zz_town;12.0;10.0;44.0;0.0;0\n"),
+    ("map/buildings.txt", "1;zz_town;12.0;13.0;12.0;0.0;0\n1;zz_town;12.0;13.0;44.0;0.0;0\n"),
     ("gfx/entities/zz_town.gfx", "objectTypes = {\n\tpdxmesh = {\n\t\tname = \"zz_town_mesh\"\n\t\tfile = \"gfx/models/zz_town.mesh\"\n\t\tscale = 1.0\n\t}\n}\n"),
     ("gfx/entities/zz_town.asset", "entity = {\n\tname = \"building_zz_town\"\n\tpdxmesh = \"zz_town_mesh\"\n\tscale = 1.0\n}\n"),
-    ("common/defines/zz_town.lua", "NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = 500\n"),
+    ("common/defines/zz_town.lua", "NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = 150\n"),
 ];
 const TOWN_MODEL: &str = "gfx/models/zz_town.mesh";
 const TOWNS_IN_MAGENTA: common::map::Drawn<'static> = common::map::Drawn {
@@ -246,25 +267,29 @@ impl Town {
 }
 
 #[test]
-fn a_town_stands_full_size_in_a_single_picture_and_from_a_films_first_frame_on() {
+fn a_town_stands_full_size_in_a_single_picture_in_a_films_first_frame_and_after_zooming_in() {
     let session = common::map::Session::new("map-town");
     let recording = session.folder.join("map.battleplan");
     let town = Town::new();
     let game = common::map::world_with(&recording, &common::map::Variant { files: &town.files(), models: &[(TOWN_MODEL, &town.roof)], town: Some("zz_town"), ..Default::default() });
     let profile = session.profile(&game);
-    let made = |command: &str, name: &str, at: &[&str]| {
+    let made = |command: &str, name: &str, of: &[&str]| {
         let out = session.folder.join(name);
-        let view = ["--camera", "32,32,120", "--size", "320x180", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
-        session.ok(&[&[command, recording.to_str().unwrap(), "--target", "map"][..], at, &view[..]].concat());
+        let view = ["--size", "320x180", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
+        session.ok(&[&[command, recording.to_str().unwrap(), "--target", "map"][..], of, &view[..]].concat());
         out
     };
-    let film = std::fs::read(made("export", "town.webp", &["--from", "0", "--to", "3", "--speed", "2", "--fps", "10"])).unwrap();
-    let frames: Vec<usize> = webp_animation::Decoder::new(&film).unwrap().into_iter().map(|frame| Town::pixels(frame.data())).collect();
-    let grown = frames.iter().copied().max().unwrap();
-    assert!(grown > 100, "the town is in the film: {frames:?}");
-    assert!(frames[0] * 10 >= grown * 9, "a film starts with the town as it stands, not with bare ground it grows out of: {frames:?}");
-    let still = Town::pictured(&made("render", "town.png", &["--hour", "0"]));
+    let film = |name: &str, camera: &[&str]| -> Vec<usize> {
+        let film = made("export", name, &[&["--from", "0", "--to", "4", "--speed", "1", "--fps", "10", "--date-stamp", "off"][..], camera].concat());
+        webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| Town::pixels(frame.data())).collect()
+    };
+    let still = Town::pictured(&made("render", "town.png", &["--hour", "0", "--camera", "32,32,120"]));
+    let (stands, comes_near) = (film("stands.webp", &["--camera", "32,32,120"]), film("near.webp", &["--framing", "0:32,32,300", "--framing", "1:32,32,120"]));
+    let grown = stands.iter().copied().max().unwrap();
+    assert!(grown > 100, "the town is in the film: {stands:?}");
+    assert!(stands[0] * 10 >= grown * 9, "a film starts with the town as it stands, not with bare ground it grows out of: {stands:?}");
     assert!(still * 10 >= grown * 9, "a single picture shows the town full size: {still} pixels of {grown}");
+    assert!(comes_near[0] == 0 && comes_near.iter().any(|frame| frame * 10 >= grown * 9), "a film that zooms in shows the town once it is near enough: {comes_near:?} pixels of {grown}");
 }
 
 #[test]
@@ -295,4 +320,32 @@ fn the_export_preview_zooms_with_the_crop_once_its_map_is_open() {
     let [whole, near] = ["whole.png", "near.png"].map(|name| Town::pictured(&run.folder.join(name)));
     assert!(whole > 100, "the preview shows the town: {whole} pixels\n{}", run.told());
     assert!(near * 2 > whole * 3, "seven tenths of the picture show the town twice as large: {whole} pixels before, {near} after\n{}", run.told());
+}
+
+#[test]
+fn a_film_that_zooms_out_shows_the_country_names_as_a_single_picture_from_there_does() {
+    let session = common::map::Session::new("map-zoom");
+    let recording = session.folder.join("map.battleplan");
+    let shaders = [NAMES_IN_THE_COLOUR_OF_THEIR_FADE.shader(), common::map::THE_SCENE_AS_IT_IS.shader()];
+    let files = [
+        ("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 220\n"),
+        ("gfx/FX/mapname.shader", shaders[0].as_str()),
+        ("gfx/FX/restorescene.shader", shaders[1].as_str()),
+    ];
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &files, ..Default::default() });
+    let profile = session.profile(&game);
+    let made = |command: &str, name: &str, of: &[&str]| {
+        let out = session.folder.join(name);
+        let common = [command, recording.to_str().unwrap(), "--target", "map", "--size", "640x360", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
+        session.ok(&[&common[..], of].concat());
+        out
+    };
+    let lettered = |rgba: &[u8]| rgba.chunks_exact(4).filter(|pixel| pixel[0].min(pixel[1]).saturating_sub(pixel[2]) > 30).count();
+    let picture = |name: &str, camera: &str| lettered(&app_capture::Shot::read_png(&made("render", name, &["--hour", "2", "--camera", camera])).unwrap().rgba);
+
+    let (low, far) = (picture("low.png", "32,32,180"), picture("far.png", "32,32,300"));
+    let film = made("export", "out.webp", &["--from", "0", "--to", "4", "--speed", "1", "--fps", "15", "--date-stamp", "off", "--framing", "0:32,32,180", "--framing", "1:32,32,300"]);
+    let film: Vec<usize> = webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| lettered(frame.data())).collect();
+    assert!(low == 0 && far > 100, "a single picture shows the names from far only: {low} pixels from low, {far} from far");
+    assert!(film[0] == 0 && film.iter().any(|frame| frame * 2 > far), "a film that zooms out shows the names once it is far enough: {film:?} pixels, {far} in a single picture");
 }

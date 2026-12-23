@@ -154,7 +154,6 @@ pub struct StaleForms {
     pub groups: BTreeSet<String>,
     pub orphans: BTreeSet<String>,
     pub fresh_forms: BTreeSet<String>,
-    pub any_branch_carried: bool,
     pub total_groups: usize,
 }
 
@@ -198,7 +197,6 @@ pub(crate) fn stale_forms_with(file: &RecordingFile, force_stale: &BTreeSet<Stri
             stale.fresh_forms.extend(group.mandatory.iter().chain(&group.optional).cloned());
         } else {
             stale.groups.insert(group.name.clone());
-            stale.any_branch_carried |= group.branch_carried;
         }
     }
 

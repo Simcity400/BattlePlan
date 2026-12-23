@@ -4,10 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::{
-        Arc, OnceLock, PoisonError, RwLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, OnceLock, PoisonError, RwLock},
 };
 
 pub(crate) const UNCONFIGURED: &str = "artwork:";
@@ -160,8 +157,6 @@ pub struct Table {
     folder: Option<PathBuf>,
 }
 
-static WRITES: AtomicU64 = AtomicU64::new(0);
-
 impl Table {
     pub fn new(base: &str) -> Self {
         Self {
@@ -197,14 +192,7 @@ impl Table {
         if let Some(folder) = &self.folder {
             let path = folder.join(name.to_string());
             if !path.exists() {
-                let partial = folder.join(format!(
-                    "{name}.{}-{}.part",
-                    std::process::id(),
-                    WRITES.fetch_add(1, Ordering::Relaxed)
-                ));
-                if fs::write(&partial, &png).is_err() || fs::rename(&partial, &path).is_err() {
-                    let _ = fs::remove_file(&partial);
-                }
+                let _ = content_reader_layers::disk_cache::write_atomic(&path, &png);
             }
         }
         let mut cache = self.images.write().unwrap_or_else(PoisonError::into_inner);

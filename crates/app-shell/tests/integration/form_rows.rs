@@ -131,7 +131,8 @@ fn a_dashboard_answer_asked_for_the_rows_under_a_key_prefix_is_made_from_the_row
     let generation = Generation::new(0);
     let points = || recorder_forms::decl::written().filter(|(decl, registration)| registration.chain() && decl.not_live.is_none() && recorder_forms::kind_of(decl, *registration) == FormKind::Points);
     let names: Vec<String> = points().flat_map(|(_, registration)| recorder_forms::instances(registration.descriptor())).map(|instance| recorder_forms::form_name(&instance)).collect();
-    opened.native.keep_rows(&names, &generation);
+    let rows_in = recorder_forms::local_cache::recording_dir_in(&folder.0.join("cache"), opened.native.reader().file().unwrap(), None);
+    opened.native.keep_rows(&rows_in, &names, &generation);
     let live = opened.native.live(opened.recording.branches[0].id).unwrap();
     let stretches = live.reader().stretches();
     let (first, last) = (stretches[0].1, stretches[stretches.len() - 1].2);
