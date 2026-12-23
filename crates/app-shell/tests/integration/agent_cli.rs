@@ -278,6 +278,39 @@ fn campaign_clock_and_changes_follow_the_selected_history_across_a_reload() {
     assert_eq!(changes[1][3], 10);
 }
 
+fn read_from(root: &Dir, cache: &str, args: &[&str]) -> Value {
+    let output = root.command().env(recorder_forms::local_cache::FORM_CACHE_ENV, root.path.join(cache)).args(args).output().expect("the program starts");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|why| panic!("{args:?} replies with one JSON envelope: {why}\n{}", String::from_utf8_lossy(&output.stderr)))
+}
+
+fn damage(path: &std::path::Path, table: replay_data::rows::TableId) {
+    use recording_format::{Extent, TableId};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let file = replay::campaign::file::open_reading(path).unwrap();
+    let mut parts: BTreeMap<u64, (usize, BTreeSet<TableId>)> = BTreeMap::new();
+    for entry in file.runs() {
+        let run = file.run_dir(entry.run).unwrap();
+        for (index, table) in run.tables.iter().enumerate() {
+            let mut hold = |extent: Extent| _ = parts.entry(extent.offset).or_insert_with(|| (extent.stored as usize, BTreeSet::new())).1.insert(table.spec.table);
+            table.log_blocks.iter().map(|block| block.extent).chain(table.key_blocks.iter().map(|block| block.extent)).for_each(&mut hold);
+            for column in 0..table.columns.len() {
+                for hour in run.start.first..=run.through {
+                    file.epoch_entry(&run, index, column, hour).unwrap().iter().flat_map(|epoch| &epoch.parts).for_each(|part| hold(part.extent));
+                }
+            }
+        }
+    }
+    drop(file);
+    parts.retain(|_, (_, tables)| tables.iter().eq([&TableId::Recorded(table as u16)]));
+    assert!(!parts.is_empty(), "{table:?} has parts of its own");
+    let mut bytes = std::fs::read(path).unwrap();
+    for (offset, (length, _)) in parts {
+        bytes[offset as usize..offset as usize + length].iter_mut().for_each(|byte| *byte ^= 0xff);
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
 #[test]
 fn reloaded_totals_need_evidence_for_each_measurement() {
     use replay_data::rows::{
@@ -512,6 +545,18 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
         let model = models["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == design).unwrap();
         let entries = game_model::production_detail::decode_design_rows(model[11].as_str().unwrap()).unwrap();
         assert_eq!(entries.iter().map(|entry| entry.units).sum::<i64>(), 10);
+
+        if matched && !carried && extra_ic == 0 {
+            let whole = std::fs::read(&path).unwrap();
+            let losses = || read_from(&root, "damaged", &["data", "read", path.to_str().unwrap(), "production.losses", "--branch", "1", "--limit", "0", "--hour", "14"]);
+            damage(&path, TableId::SunkConvoys);
+            let damaged = losses();
+            assert!(damaged["ok"] == false && damaged.to_string().contains("SunkConvoys could not be read"), "damage only the check reads is said: {damaged}");
+            std::fs::write(&path, whole).unwrap();
+            let repaired = losses();
+            let country = repaired["result"]["readings"][0]["rows"].as_array().unwrap().iter().find(|row| row[0] == "ZZA#7").unwrap_or_else(|| panic!("{repaired}"));
+            assert_eq!(country[7], 2, "and nothing made from it was kept: {repaired}");
+        }
     }
 }
 
@@ -581,9 +626,8 @@ fn power_spending_checks_the_saved_hour_and_the_pause_independently() {
 #[test]
 fn a_reload_is_checked_again_after_packing_and_damage_only_that_check_reads_is_never_taken_for_an_answer() {
     use recorder_forms::recorded::{OpenControl, Refreshed, Views, open_immediate, refresh};
-    use recording_format::TableId;
     use replay::campaign::recorded::{Recorded, Threads};
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     let _guard = common::recording_readers();
@@ -597,31 +641,8 @@ fn a_reload_is_checked_again_after_packing_and_damage_only_that_check_reads_is_n
     };
 
     let whole = std::fs::read(&path).unwrap();
-    let checked = TableId::Recorded(replay_data::rows::TableId::PoliticsCaptureCoverage as u16);
-    let (only_checked, first) = {
-        let file = replay::campaign::file::open_reading(&path).unwrap();
-        let mut parts: BTreeMap<u64, (usize, BTreeSet<TableId>)> = BTreeMap::new();
-        for entry in file.runs() {
-            let run = file.run_dir(entry.run).unwrap();
-            for (index, table) in run.tables.iter().enumerate() {
-                let mut hold = |extent: recording_format::Extent| _ = parts.entry(extent.offset).or_insert_with(|| (extent.stored as usize, BTreeSet::new())).1.insert(table.spec.table);
-                table.log_blocks.iter().map(|block| block.extent).chain(table.key_blocks.iter().map(|block| block.extent)).for_each(&mut hold);
-                for column in 0..table.columns.len() {
-                    for hour in run.start.first..=run.through {
-                        file.epoch_entry(&run, index, column, hour).unwrap().iter().flat_map(|epoch| &epoch.parts).for_each(|part| hold(part.extent));
-                    }
-                }
-            }
-        }
-        let only: Vec<(usize, usize)> = parts.into_iter().filter(|(_, (_, tables))| tables.iter().eq([&checked])).map(|(offset, (length, _))| (offset as usize, length)).collect();
-        (only, file.revision())
-    };
-    assert!(!only_checked.is_empty(), "the table only the check reads has parts of its own");
-    let mut damaged = whole.clone();
-    for (offset, length) in only_checked {
-        damaged[offset..offset + length].iter_mut().for_each(|byte| *byte ^= 0xff);
-    }
-    std::fs::write(&path, &damaged).unwrap();
+    let first = replay::campaign::file::open_reading(&path).unwrap().revision();
+    damage(&path, replay_data::rows::TableId::PoliticsCaptureCoverage);
     let Refreshed::Kept(Views::NotUpdated(why)) = derive("damaged", None) else { panic!("a check that could not read its table has no answer") };
     assert!(why.contains("PoliticsCaptureCoverage"), "{why}");
     let kept = || recorder_forms::local_cache::cached_groups_on_disk_in(&root.path.join("damaged"), &replay::campaign::file::open_reading(&path).unwrap(), &[]);
@@ -635,8 +656,14 @@ fn a_reload_is_checked_again_after_packing_and_damage_only_that_check_reads_is_n
     assert!(matches!(packed, replay::campaign::tighten::Outcome::Done { .. }), "{packed:?}");
     assert_ne!(replay::campaign::file::open_reading(&path).unwrap().revision(), first, "the open campaign's file was packed again");
     assert!(matches!(derive("packed", Some(opened)), Refreshed::Updated { .. }), "the reload is checked in the packed file");
-    let power = ok(&root, &["data", "read", path.to_str().unwrap(), "politics.power-spending", "--branch", "1", "--hour", "14"]);
-    assert_eq!(power["readings"][0]["rows"][0][7], 8, "{power}");
+    let stored = || {
+        let forms = common::files_in(&root.path.join("packed")).into_iter().filter(|file| file.extension().is_some_and(|kind| kind == "form"));
+        forms.map(|file| (file.metadata().unwrap().modified().unwrap(), file)).collect::<Vec<_>>()
+    };
+    let made = stored();
+    let power = read_from(&root, "packed", &["data", "read", path.to_str().unwrap(), "politics.power-spending", "--branch", "1", "--hour", "14"]);
+    assert_eq!(power["result"]["readings"][0]["rows"][0][7], 8, "{power}");
+    assert!(!made.is_empty() && stored() == made, "that is what was derived then, not worked out again for the reading");
 }
 
 #[test]

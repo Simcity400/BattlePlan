@@ -504,8 +504,6 @@ fn what_was_worked_out_without_the_game_is_shown_first_when_the_campaign_is_open
     use recorder_forms::rebuild::Demand;
     use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
     use replay::campaign::recorded::Threads;
-    use std::collections::BTreeSet;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     app_shell::install();
@@ -514,38 +512,29 @@ fn what_was_worked_out_without_the_game_is_shown_first_when_the_campaign_is_open
     std::fs::create_dir_all(&root.0).unwrap();
     let (recording, away) = (root.0.join("again.battleplan"), root.0.join("away"));
     recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..24);
-    let open = |closed_after_the_first: bool| {
-        let shown = Arc::new(Mutex::new(Vec::<(bool, Vec<String>)>::new()));
-        let closed = Arc::new(AtomicBool::new(false));
-        let (sink, close) = (Arc::clone(&shown), Arc::clone(&closed));
-        let control = OpenControl {
-            cancel: Some(closed),
-            cache_root: Some(root.0.join("cache")),
-            demand: Arc::new(Demand::of(["wars.scoreboard".to_owned()].into())),
-            on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
-                sink.lock().unwrap().push((path.extension().is_some_and(|kind| kind == "form"), groups));
-                close.fetch_or(closed_after_the_first, Ordering::AcqRel);
-            })),
-            ..OpenControl::default()
+    let forms: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| !name.contains('?')).take(3).collect();
+    let [one, two, missing] = &forms[..] else { panic!("there are three forms to work out: {forms:?}") };
+    for (page, other) in [(one, two), (two, one)] {
+        let derived = |wanted: &[&String]| {
+            let shown = Arc::new(Mutex::new(Vec::<(bool, Vec<String>)>::new()));
+            let sink = Arc::clone(&shown);
+            let control = OpenControl {
+                wanted_groups: Some(wanted.iter().map(|name| (*name).clone()).collect()),
+                cache_root: Some(root.0.join(page)),
+                demand: Arc::new(Demand::of([page.clone()].into())),
+                on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| sink.lock().unwrap().push((path.extension().is_some_and(|kind| kind == "form"), groups)))),
+                ..OpenControl::default()
+            };
+            let refreshed = content_reader_layers::with_install_dirs(away.clone(), away.join("user"), || refresh(&recording, Threads::Global, &control, || {}, None));
+            assert!(matches!(refreshed, Ok(Refreshed::Updated { .. })));
+            let shown = shown.lock().unwrap().clone();
+            shown
         };
-        let refreshed = content_reader_layers::with_install_dirs(away.clone(), away.join("user"), || refresh(&recording, Threads::Global, &control, || {}, None));
-        let shown = shown.lock().unwrap().clone();
-        (refreshed, shown)
-    };
-    let groups = |shown: &[(bool, Vec<String>)]| -> BTreeSet<String> { shown.iter().flat_map(|(_, groups)| groups).cloned().collect() };
-
-    let every = recorder_forms::cache::all_group_names();
-    let (stopped, before) = open(true);
-    assert_eq!(stopped.err().map(|why| why.kind()), Some(std::io::ErrorKind::Interrupted));
-    let before = groups(&before);
-    assert!(!before.is_empty() && before.len() < every.len(), "the campaign was closed part way: {before:?}");
-
-    let (finished, shown) = open(false);
-    assert!(matches!(finished, Ok(Refreshed::Updated { .. })));
-    let kept = shown.iter().take_while(|(kept, _)| *kept).count();
-    assert_eq!(groups(&shown[..kept]), before, "what was kept is shown before anything is made");
-    assert!(shown[..kept][0].1.iter().any(|group| group == "wars.scoreboard"), "and the page's own first: {shown:?}");
-    assert_eq!(groups(&shown[kept..]), every.difference(&before).cloned().collect(), "and only the rest is made");
+        derived(&[page]);
+        derived(&[other]);
+        let expected = [(true, vec![page.clone()]), (true, vec![other.clone()]), (false, vec![missing.clone()])];
+        assert_eq!(derived(&[page, other, missing]), expected, "what was kept is shown before the rest is made, the page's own first");
+    }
 }
 
 #[test]
