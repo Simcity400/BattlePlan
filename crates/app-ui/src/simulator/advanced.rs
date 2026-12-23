@@ -108,7 +108,7 @@ fn class(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, held: &ClassReport,
             parts::empty(m, NO_MATCH);
             return;
         }
-        parts::grid(m, width, c.simulator_choice_min_width, lines, |m, line| {
+        parts::grid(m, width, c.simulator_slot_min_width, lines, |m, line| {
             let place = Edit::Stat { reach: reach.clone(), name: line.key.clone(), value: line.value };
             value(m, desk, desk.catalogue.label(&line.key), line.value, line.edited, &place, |value| Edit::Stat { reach: reach.clone(), name: line.key.clone(), value }, &[]);
         });

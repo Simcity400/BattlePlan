@@ -521,7 +521,7 @@ fn breakdown(m: &mut Menu<'_>, desk: &Desk<'_>, sides: [&[(String, f64)]; 2], na
                     m.label(&desk.names[side], TypeRole::BodyStrong, c.overlay_ink, false);
                     for (key, value) in held {
                         m.row(c.button_gap, |m| {
-                            parts::quiet_label(m, name(key));
+                            m.boxed(build::grow(build::column(0.0)), |m| m.wrapped(name(key), TypeRole::Label, c.quiet_ink));
                             let text = if signed && key != "base" { wording::signed_percent(*value) } else { wording::percent(*value) };
                             m.text(&text, TypeRole::LabelFigure, c.overlay_ink);
                         });

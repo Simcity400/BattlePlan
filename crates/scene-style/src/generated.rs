@@ -8325,7 +8325,7 @@ impl ChromeStyle {
         simulator_mark_size: 11.0,
         simulator_field_width: 92.0,
         simulator_select_width: 176.0,
-        simulator_list_width: 238.0,
+        simulator_list_width: 262.0,
         simulator_toolbar_height: 50.0,
         simulator_side_row_height: 50.0,
         simulator_head_flag_width: 36.0,
