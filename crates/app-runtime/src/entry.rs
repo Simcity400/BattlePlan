@@ -292,16 +292,21 @@ pub fn read_weather() {
     recording_facts::definitions::read_weather_with(|layers| content_reader_weather::weather::temperature::read(layers).map_err(|error| error.to_string()));
 }
 
-pub fn cli() -> ExitCode {
-    engine_heap::return_freed_memory_promptly();
+fn begin() {
     read_weather();
+    content_reader_layers::disk_cache::clear_after_ended_programs(platform::meter::ended);
     dashboard_base::stamps::start();
     platform::meter::anchor();
-    ended(crate::agent::cli(std::env::args_os().skip(1).collect()))
+}
+
+pub fn cli(args: Vec<OsString>) -> ExitCode {
+    engine_heap::return_freed_memory_promptly();
+    begin();
+    ended(crate::agent::cli(args))
 }
 
 #[cfg(target_os = "linux")]
-pub fn ended(code: u8) -> ExitCode {
+fn ended(code: u8) -> ExitCode {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     // SAFETY: _exit takes a plain number, reads no memory of this process and never returns.
@@ -309,7 +314,7 @@ pub fn ended(code: u8) -> ExitCode {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn ended(code: u8) -> ExitCode {
+fn ended(code: u8) -> ExitCode {
     ExitCode::from(code)
 }
 
@@ -318,9 +323,7 @@ pub fn main() -> ExitCode {
 }
 
 fn started() -> u8 {
-    read_weather();
-    dashboard_base::stamps::start();
-    platform::meter::anchor();
+    begin();
     let mut raw = std::env::args_os().skip(1).peekable();
     if let Some((_, console_command, command)) = raw.peek().and_then(|first| COMMANDS.into_iter().find(|(name, ..)| first == name)) {
         raw.next();

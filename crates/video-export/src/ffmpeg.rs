@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-static PROBES: Mutex<Vec<EncoderControl>> = Mutex::new(Vec::new());
+static PROBES: Mutex<Option<Vec<EncoderControl>>> = Mutex::new(Some(Vec::new()));
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,14 +59,16 @@ pub(crate) fn locate_in(explicit: Option<&Path>, search: Option<&OsStr>) -> io::
 
 pub fn probe(explicit: Option<&Path>) -> io::Result<FfmpegInfo> {
     let control = EncoderControl::new();
-    PROBES.lock().unwrap_or_else(PoisonError::into_inner).push(control.clone());
+    PROBES.lock().unwrap_or_else(PoisonError::into_inner).as_mut().ok_or_else(cancelled)?.push(control.clone());
     let found = probe_controlled(explicit, &control);
-    PROBES.lock().unwrap_or_else(PoisonError::into_inner).retain(|held| !held.is(&control));
+    if let Some(running) = PROBES.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        running.retain(|held| !held.is(&control));
+    }
     found
 }
 
 pub fn stop_probes() {
-    PROBES.lock().unwrap_or_else(PoisonError::into_inner).iter().for_each(EncoderControl::terminate);
+    PROBES.lock().unwrap_or_else(PoisonError::into_inner).take().iter().flatten().for_each(EncoderControl::terminate);
 }
 
 pub(crate) fn probe_controlled(explicit: Option<&Path>, control: &EncoderControl) -> io::Result<FfmpegInfo> {

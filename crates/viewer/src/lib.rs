@@ -2271,6 +2271,7 @@ fn dump_preferences_error(error: Option<&str>, game_given: bool, user_given: boo
 
 pub fn cli(open: OpenCampaign) -> std::process::ExitCode {
     engine_heap::return_freed_memory_promptly();
+    content_reader_layers::disk_cache::clear_after_ended_programs(platform::meter::ended);
     viewer_runtime::parallel::name_shared_pool();
     #[cfg(feature = "frame-log")]
     frame_writer::initialize(std::time::Instant::now());

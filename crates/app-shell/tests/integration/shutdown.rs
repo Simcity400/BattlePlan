@@ -7,10 +7,11 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 use app_shell::update_host::{CloseCoordinator, DraftStatus, PipeHost, SessionEnding, UpdateBackend, UpdateHost, initial_disabled};
 use app_state::app::{App, AppEffect, AppEvent, Start};
-use app_state::leaving::{Leave, Leaving, LeavingEvent};
+use app_state::leaving::{Leave, Leaving, LeavingEvent, Unsaved};
 use app_state::notice::Restored;
 use app_state::settings::{Channel as SettingsChannel, PathSyntax, Theme, ThemeEvent};
 use app_state::update::{Found, Offer, Updating};
+use app_state::Token;
 use replay_settings::exit::{Exit, What};
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING, ReadFile};
@@ -549,6 +550,94 @@ fn dirty_restart_prompts_user_and_only_installs_after_explicit_discard() {
 
     host.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn ready_to_restart() -> App {
+    use app_state::update::{UpdateEffect, UpdateEvent};
+    let mut app = test_app(None);
+    let check = match app.step(AppEvent::Update(UpdateEvent::Check)).effects().as_slice() {
+        [AppEffect::Update(UpdateEffect::Check { token })] => *token,
+        other => panic!("{other:?}"),
+    };
+    app.step(AppEvent::Update(UpdateEvent::Checked { token: check, found: Found::Available { version: "0.2.0".into(), offer: Offer::Update } })).effects();
+    let download = match app.step(AppEvent::Update(UpdateEvent::Download)).effects().as_slice() {
+        [AppEffect::Update(UpdateEffect::Download { token })] => *token,
+        other => panic!("{other:?}"),
+    };
+    app.step(AppEvent::Update(UpdateEvent::Downloaded { token: download, blocked: None })).effects();
+    app
+}
+
+fn choose_a_folder(app: &mut App) -> (Token, PathBuf) {
+    let folder = PathBuf::from(r"D:\Hearts of Iron IV");
+    let mut chosen = app.settings().value().clone();
+    chosen.folders.game = Some(folder.clone());
+    match app.step(AppEvent::Settings(chosen)).effects().as_slice() {
+        [AppEffect::CheckFolders { token, .. }] => (*token, folder),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn change_a_flag(app: &mut App) -> Token {
+    use app_state::library::{EditsEffect, EditsEvent, Job};
+    let flag = Job::Flag { recording: app_state::session::RecordingId("campaign".into()), tag: Some("GER".into()) };
+    match app.step(AppEvent::Edits(EditsEvent::Do(flag))).effects().as_slice() {
+        [AppEffect::Edits(EditsEffect::Run { token, .. })] => *token,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn installs(effects: &[AppEffect]) -> bool {
+    effects.iter().any(|effect| matches!(effect, AppEffect::Update(app_state::update::UpdateEffect::Install { .. })))
+}
+
+fn restart(app: &mut App) {
+    assert!(!installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()), "a restart asks first");
+    assert_eq!(app.prompt(), Some(Unsaved::NONE.prompt(Leave::Restart)), "work that is running is no reason for another question");
+    assert!(matches!(app.leaving(), Leaving::Asking { kind: Leave::Restart, .. }), "{:?}", app.leaving());
+    assert!(!installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()), "the update waits for what is running");
+    assert!(matches!(app.leaving(), Leaving::Finishing { kind: Leave::Restart, .. }), "{:?}", app.leaving());
+}
+
+#[test]
+fn a_restart_to_update_asks_first_and_then_waits_until_a_chosen_folder_is_saved_and_a_campaign_flag_is_changed() {
+    use app_state::document::{SaveEffect, SaveEvent};
+    use app_state::library::{EditsEvent, Finished};
+
+    app_shell::install();
+    let mut app = ready_to_restart();
+    let (check, folder) = choose_a_folder(&mut app);
+    let edit = change_a_flag(&mut app);
+    restart(&mut app);
+    let effects = app.step(AppEvent::FoldersChecked { token: check, refused: None }).effects();
+    assert!(!installs(&effects), "the folder is still being saved");
+    let write = effects.iter().find_map(|effect| if let AppEffect::Settings(SaveEffect::Write { token, .. }) = effect { Some(*token) } else { None }).unwrap();
+    assert!(!installs(&app.step(AppEvent::SettingsWrite(SaveEvent::Written(write))).effects()), "the campaign flag is still being changed");
+    assert!(installs(&app.step(AppEvent::Edits(EditsEvent::Done { token: edit, result: Ok(Finished { warning: None, flags: None, renamed: None }) })).effects()), "{:?}", app.leaving());
+    assert_eq!(app.settings().value().folders.game, Some(folder), "the update starts with the folder saved");
+}
+
+#[test]
+fn a_restart_to_update_goes_back_to_the_app_when_something_fails_or_takes_too_long() {
+    use app_state::library::EditsEvent;
+    use app_state::notice::About;
+
+    app_shell::install();
+    let mut app = ready_to_restart();
+    let edit = change_a_flag(&mut app);
+    restart(&mut app);
+    assert!(!installs(&app.step(AppEvent::Edits(EditsEvent::Done { token: edit, result: Err("the disk is full".into()) })).effects()));
+    let asked = app.prompt().unwrap();
+    assert!(asked.loses && asked.detail.contains("The campaign flag failed."), "a change that failed is named before anything is given up: {asked:?}");
+    app.step(AppEvent::Leaving(LeavingEvent::Stay)).effects();
+    app.step(AppEvent::Edits(EditsEvent::Dismiss)).effects();
+
+    choose_a_folder(&mut app);
+    restart(&mut app);
+    assert!(!installs(&app.step(AppEvent::Tick(app_state::leaving::FINISH_SECONDS)).effects()), "an update never starts while a folder is still being checked");
+    assert_eq!(*app.leaving(), Leaving::Staying);
+    let said = app.notices().about(&About::Refusal("leaving".into())).map(|notice| notice.text.clone()).unwrap();
+    assert!(said.starts_with(app_state::leaving::NOT_RESTARTED) && said.contains("the save of the settings"), "{said}");
 }
 
 #[test]

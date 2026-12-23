@@ -1636,7 +1636,7 @@ fn print_reply(reply: Reply, command: &str, pretty: bool) {
     print(&reply.into_envelope(command), pretty);
 }
 
-pub fn cli(argv: Vec<OsString>) -> u8 {
+pub(crate) fn cli(argv: Vec<OsString>) -> u8 {
     let cwd = std::env::current_dir().unwrap_or_default();
     if argv.first().is_some_and(|first| first == host::COMMAND) {
         return host::main(argv[1..].to_vec());

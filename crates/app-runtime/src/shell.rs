@@ -7431,10 +7431,11 @@ impl Shell {
         let sharing = share.is_some();
         let run = move || {
             let shared = share.map(|share| share());
+            let unshared = shared.as_ref().and_then(|shared| shared.as_ref().err().cloned());
             let result = io::write(&published, &path, &document, &stop).and_then(|warning| match channel_write {
                 Some(write) => write().map(|shared_warning| warning.or(shared_warning)),
                 None => Ok(warning),
-            });
+            }).and_then(|warning| unshared.map_or(Ok(warning), Err));
             Done::Written { doc, token, destination, result, shared }
         };
         self.lane.push(crate::lane::Job {

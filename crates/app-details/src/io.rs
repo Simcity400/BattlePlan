@@ -572,13 +572,7 @@ fn read_library_cache(path: &Path, folder: &Path) -> LibraryIndexCache {
 
 fn write_library_cache(path: &Path, cache: &LibraryIndexCache) {
     let Ok(bytes) = serde_json::to_vec(cache) else { return };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let temp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if std::fs::write(&temp, bytes).is_ok() {
-        let _ = std::fs::rename(&temp, path);
-    }
+    let _ = content_reader_layers::disk_cache::write_atomic(path, &bytes);
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
