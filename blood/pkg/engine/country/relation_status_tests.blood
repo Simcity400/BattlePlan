@@ -166,3 +166,15 @@ test "marks take their place among the opinions that are known" {
     baseline.replay(2, identity)
     assert baseline.recorded().to_vec() == [HeldOpinion { slot: 1, target: 1, opinion: 7 }]
 }
+
+test "shards that did not come back leave nothing behind" {
+    let made = Relations.new(2)
+    made.world.made.put_i32(made.status(1, 2) + RelationStatus.OPINION.offset, 5)
+    let baseline = RelationStatusBaseline.new()
+    let _ = observed_opinions(made.world.made, mut baseline, (1, 1), [])
+    assert baseline.rows() == 1 && baseline.token() == .Some((1u64, 1u64))
+    assert baseline.owner(made.diplomacy(2)) == .Some(2) && baseline.owner(made.diplomacy(2) + 8) == .None
+    let walk = RelationStatus.abort_shards([true, false], mut baseline)
+    assert walk == RelationStatusWalk { opinions: .Unavailable("relation shard worker execution failed"), tuples: .Rows(0) }
+    assert baseline.rows() == 0 && baseline.token().is_none() && baseline.owner(made.diplomacy(2)) == .None
+}

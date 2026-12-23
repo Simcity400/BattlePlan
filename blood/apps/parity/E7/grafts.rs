@@ -222,10 +222,12 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     variants.dedup();
     let areas: Vec<usize> = (0..12).map(|i| { let at = g.object(0x100, engine_native::cstrategic_region::VTABLE_RVA); g.table(at + 8, engine_native::cstrategic_region::SECONDARY_VTABLE_RVA); g.u32(at + 0x58, i * 5 + 1); at }).collect();
     places(&mut g, &known, &areas);
+    weather(&mut g, &areas);
     let armies = armies(&mut g, &known);
     let raids = raids(&mut g, &known, &wings, &variants, &armies, hour);
     let aces = aces(&mut g, &known, &wings);
     flights(&mut g, &roots, &wings, &areas, &aces, &raids);
+    fuel(&mut g, &wings, &areas);
     for _ in 0..5 {
         let slot = 1 + g.r.below(roots.len() - 1);
         if roots[slot] == 0 { continue }
@@ -365,6 +367,16 @@ fn armies<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) -> Vec<u64> {
         (i << 32 | BASE, at)
     }).collect();
     for (nth, ship) in ships.iter().enumerate() { if nth != 3 { g.u64(ship.1 + after(0x730), bases[nth].1 as u64) } }
+    let (mut bases, mut ships) = (bases, ships);
+    let manager = g.read(g.state + STRATEGIC_AIR_MANAGER);
+    for list in [0x90, 0xd8] {
+        for at in g.read_list(manager + list, 2000) {
+            if at == 0 { continue }
+            let (handle, host) = (g.read(at + 8) as u64, g.read(at + 0x60) as u64);
+            bases.push((handle, at));
+            if host != 0 && let Ok(Some(ship)) = engine_native::creference_registry::resolve(g.memory.inner, g.base, host) { ships.push((host, ship)) }
+        }
+    }
     for _ in 0..25 { let at = place(g, PROVINCES); let some: Vec<u64> = (0..g.r.below(4)).map(|_| g.r.pick(&armies).1 as u64 - 0x10).collect(); g.pointers(at + 0x110, &some) }
     g.registry(ARMY as u32, &armies); g.registry(LEADER as u32, &leaders); g.registry(TEMPLATE as u32, &templates); g.registry(SHIP as u32, &ships); g.registry(BASE as u32, &bases);
     armies.iter().map(|army| army.0).collect()
@@ -466,6 +478,70 @@ fn aces<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], wings: &[cair_wing::
     }
     g.registry(ACE as u32, &aces);
     aces.iter().map(|ace| ace.0).collect()
+}
+
+/// The weather of every region and the sun over every province, and what the game's rules say about fuel.
+fn weather<M: Memory>(g: &mut Graft<'_, M>, areas: &[usize]) {
+    use engine_native::cweather_manager as weather;
+    use engine_native_parts::air_fuel_defines as defines;
+    const CLOCK: usize = 0x330;
+    let wanted = keys();
+    let manager = g.object(0x400, weather::VTABLE_RVA);
+    for i in 0..3 { let value = g.r.below(90_000) as i64; g.i64(manager + 0x350 + i * 8, value) }
+    let skies = g.list(manager + 0x40, 60, 0x160);
+    for i in 0..60 { g.modifiers(skies + i * 0x160 + 0x58, &wanted) }
+    let clocks = g.list(manager + 0x370, 41, CLOCK);
+    for i in 0..41 {
+        for at in (0..0x248).step_by(8) { let value = g.r.below(200_000) as i64 - 50_000; g.i64(clocks + i * CLOCK + at, value) }
+        g.modifiers(clocks + i * CLOCK + 0x280, &wanted);
+    }
+    let state = g.state;
+    g.u64(state + 0x688, manager as u64);
+    let provinces = g.read_list(state + PROVINCES, 100);
+    let listed: Vec<u64> = areas.iter().map(|at| *at as u64).collect();
+    g.pointers(state + 0x2e0, &listed);
+    for (slot, &at) in areas.iter().enumerate() {
+        let own: Vec<u64> = (0..g.r.below(5)).map(|_| g.r.pick(&provinces[1..]) as u64).collect();
+        let slot = if g.r.one_in(20) { slot as u32 + 1 } else { slot as u32 };
+        g.u32(at + 0x60, slot); g.pointers(at + 0x18, &own);
+    }
+    for (rva, most) in [(defines::AIR_WEIGHT_RVA, 300_000), (defines::CONTEXT_THRESHOLD_RVA, 100_000), (defines::ACE_COUNT_RVA, 9_000_000), (defines::ACE_CAP_RVA, 200_000), (defines::CONTEXT_SUBTRACT_RVA, 60_000), (defines::CONTEXT_SCALE_RVA, 300_000)] {
+        let value = g.r.below(most) as i64;
+        let at = site(g.base, rva) as usize;
+        g.i64(at, value);
+    }
+    for (rva, count) in [(defines::MISSION_COSTS_RVA, 20), (defines::CAPACITY_THRESHOLDS_RVA, 4)] {
+        let at = site(g.base, rva) as usize;
+        let data = g.list(at, count, 8);
+        for i in 0..count { let value = g.r.below(150_000) as i64; g.i64(data + i * 8, value) }
+    }
+}
+
+/// Gives the wings on ships something to burn fuel for.
+fn fuel<M: Memory>(g: &mut Graft<'_, M>, wings: &[cair_wing::Source], areas: &[usize]) {
+    use engine_native_parts::air_mission as mission;
+    let mut rows = Vec::new();
+    let _ = cair_base::walk(g.memory.inner, g.base, g.state, &mut rows);
+    for wing in wings {
+        if !rows.iter().any(|base| base.state.is_none() && base.id == wing.row.air_base) || g.r.one_in(4) { continue }
+        let at = wing.pointer + 0x90;
+        let trains = g.r.one_in(2);
+        let (kind, mode, class, planes, area, table) = (g.r.below(18), g.r.below(3) as u8, g.r.below(4) as u32, g.r.below(100) as u32, g.r.pick(areas), site(g.base, mission::VTABLE_RVA));
+        g.u64(at, table); g.u32(at + mission::CURRENT_TYPE, if trains { 0 } else { 1 << kind }); g.u32(at + mission::ENABLED_MASK, if trains { 0x800 } else { 1 << kind });
+        g.u8(at + mission::CONTEXT_MODE, mode); g.u32(at + mission::CAPACITY_CLASS, class); g.u32(at + mission::EFFECTIVE_AIRCRAFTS, planes); g.u64(at + mission::WING, wing.pointer as u64);
+        let nowhere = g.r.one_in(9);
+        g.u64(at + mission::REGION, if nowhere { 0 } else { area as u64 });
+        if trains { g.u32(wing.pointer + 0x60, 5); g.u32(wing.pointer + 0x64, 4 + 3 * g.r.0 as u32 % 9); g.u8(wing.pointer + 0x79, 0); g.u64(wing.pointer + 0x48, 0) }
+        // What the collector did not read on that day: the kind of the ship and how many planes its deck takes.
+        let definition = g.read(wing.pool + engine_native_parts::cair_wing_pool::DEFINITION);
+        for i in 0..4 { let value = g.r.below(120) as u32; g.u32(definition + after(0x600) + i * 4, value) }
+        let base = g.read(wing.pool + engine_native_parts::cair_wing_pool::AIR_BASE_REFERENCE) as u64;
+        let Ok(Some(base)) = engine_native::creference_registry::resolve(&g.memory, g.base, base) else { continue };
+        let host = g.read(base + 0x60) as u64;
+        let Ok(Some(ship)) = engine_native::creference_registry::resolve(&g.memory, g.base, host) else { continue };
+        let (formation, modules, current) = (if g.r.one_in(4) { 0x80u8 } else { 1 }, g.r.below(2) as u8, u8::from(!g.r.one_in(5)));
+        g.u8(ship + after(0x628), formation); g.u8(ship + after(0x801), modules); g.u8(ship + after(0x801) + 1, current);
+    }
 }
 
 /// Sends wings on missions, and gives some an ace or a raid.
