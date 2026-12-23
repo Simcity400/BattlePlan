@@ -487,6 +487,7 @@ pub(super) fn assemble(
         mods_asked: 0,
         map_framed: f64::NEG_INFINITY,
         map_frames_due: 0,
+        clock_held: false,
         copied: None,
         draft_refused: crate::settings_page::DraftRefused::default(),
         countries: BTreeMap::new(),

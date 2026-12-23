@@ -1101,6 +1101,7 @@ impl Held {
 }
 
 const OPEN_SECONDS_CAP: f32 = 1.0;
+pub const APPEARING: &str = "a battle window is still appearing or closing";
 
 struct Closing {
     id: DetailId,
@@ -1400,6 +1401,10 @@ impl Battles {
         moving || !self.closing.is_empty()
     }
 
+    pub fn playing(&self) -> bool {
+        self.held.values().any(|held| held.clock.as_ref().is_some_and(Local::playing))
+    }
+
     pub fn animating(&self) -> bool {
         !self.closing.is_empty() || self.held.values().any(Held::animating)
     }
@@ -1426,7 +1431,7 @@ impl Battles {
     pub fn unfinished(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.animating() {
-            out.push("a battle window is still appearing or closing");
+            out.push(APPEARING);
         }
         for held in self.held.values() {
             let mut waits = |on: bool, what: &'static str| out.extend(on.then_some(what));

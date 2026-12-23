@@ -514,6 +514,9 @@ impl Operator<'_> {
             pictured = false;
             waiting.push(json!({ "widget": 0, "title": "Analytics", "reason": app_details::native::ANALYTICS_UPDATING }));
         }
+        let windows = shell.windows_awaited();
+        pictured &= windows.is_empty();
+        waiting.extend(windows.into_iter().map(|reason| json!({ "widget": 0, "title": "Window", "reason": reason })));
         (pictured, waiting)
     }
 
@@ -599,16 +602,6 @@ impl Operator<'_> {
         let out = self.without_drawing(body);
         self.frames.hold_clock(false);
         out
-    }
-
-    fn map_drew_input(&mut self, request: &Request) -> Result<(), Failure> {
-        let deadline = Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(10.0));
-        self.clock_held(|this| {
-            while this.frames.view().map_input_waits() && Instant::now() < deadline {
-                this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
-            }
-            Ok(())
-        })
     }
 
     fn draw_once(&mut self) -> Result<(), Failure> {
@@ -1504,8 +1497,9 @@ impl Operator<'_> {
                 self.by_hand(request, |this| {
                     this.holding(held, |this| {
                         let clicked = (0..clicks).try_for_each(|_| {
+                            this.frames.shell().draw_map_next();
                             this.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(at), press(at, button, held, true)])?;
-                            this.map_drew_input(request)?;
+                            this.frames.shell().draw_map_next();
                             this.turn(0.0, Vec::new(), vec![press(at, button, held, false)])
                         });
                         if clicked.is_err() {

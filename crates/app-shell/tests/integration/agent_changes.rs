@@ -304,6 +304,30 @@ fn the_map_is_framed_read_and_moved_by_hand() {
 }
 
 #[test]
+fn a_reply_waits_until_the_window_it_opened_is_filled() {
+    let root = state_only("dossier");
+    let recording = root.path.join("leaders.battleplan");
+    dashboard_base::test_fixtures::fixture_leaders_recording(&recording, b"agent-dossier", &dashboard_base::test_fixtures::LEADERS_LOADED);
+    let app = Session(&root);
+    app.run(&["app", "open", recording.to_str().unwrap(), "--hour", "20"]);
+    let made = app.run(&["app", "page", "--new", "Commanders"]);
+    let page = made["page"]["id"].as_str().unwrap();
+    app.run(&["app", "page", page, "--add", "generals/default"]);
+    app.run(&["app", "show", &format!("page:{page}")]);
+    let listed = || {
+        let listing = app.run(&["app", "ui", "--all", "--limit", "0"]);
+        listing["nodes"].as_array().unwrap().iter().map(|node| format!("{} {} {}", node["role"], node["name"], node["box"])).collect::<Vec<_>>()
+    };
+    let before = listed();
+    let opened = app.run(&["app", "click", "Varo Quill", "--state"]);
+    assert_eq!((opened["state"]["details"].as_array().map(Vec::len), &opened["pictured"]), (Some(1), &json!(true)), "{opened}");
+    let at_once = listed();
+    app.run(&["app", "wait", "--seconds", "0.6"]);
+    assert_eq!(at_once, listed(), "the dossier is complete when the click is answered");
+    assert!(at_once.len() > before.len(), "{at_once:?}");
+}
+
+#[test]
 fn a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was() {
     let root = state_only("settling");
     let app = Session(&root);
@@ -314,10 +338,12 @@ fn a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was() {
     let hour = |reply: &Value| reply["playhead"]["hour"].as_f64().unwrap();
     assert_eq!((hour(&played), hour(&played["state"]), hour(&app.run(&["app", "playback"]))), (4.0, 4.0, 4.0), "the campaign plays only while an agent lets time run");
     app.run(&["app", "hover", "at:400,400"]);
+    assert_eq!(hour(&app.run(&["app", "playback"])), 4.0, "pointing does not play on");
+    app.run(&["app", "playback", "--seek", "8", "--play", "--no-settle"]);
     app.run(&["app", "wait", "--pictured"]);
-    assert_eq!(hour(&app.run(&["app", "playback"])), 4.0, "neither pointing nor waiting for the picture plays on");
+    assert_eq!(hour(&app.run(&["app", "playback"])), 8.0, "nor does waiting for the picture");
     app.run(&["app", "wait", "--seconds", "0.2"]);
-    assert!(hour(&app.run(&["app", "playback"])) > 4.0, "and then it does");
+    assert!(hour(&app.run(&["app", "playback"])) > 8.0, "and then it does");
     app.run(&["app", "playback", "--pause"]);
     let boxes = || {
         let listing = app.run(&["app", "ui", "--all", "--limit", "0"]);

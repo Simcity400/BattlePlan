@@ -1221,6 +1221,7 @@ pub struct Shell {
     mods_asked: u64,
     map_framed: f64,
     map_frames_due: u8,
+    pub(crate) clock_held: bool,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
     keybinds: Option<(KeyFolders, crate::input::GameKeybinds)>,
@@ -4521,6 +4522,7 @@ impl Shell {
                 match self.map.battle(chosen, format, move || wake()) {
                     Ok(view) => held.view = Some(view),
                     Err(why) => {
+                        held.failed = matches!(self.app.map().state(), app_state::map::MapView::Failed { .. });
                         held.note = Some(app_base::map::battle_unavailable(self.app.map().state(), why));
                         continue;
                     }
@@ -4534,6 +4536,7 @@ impl Shell {
             let request = match crate::map::battle_request(selection, clock, held.ending.as_ref()) {
                 Ok(request) => request,
                 Err(why) => {
+                    held.failed = true;
                     held.note = Some(why);
                     continue;
                 }
@@ -5083,7 +5086,7 @@ impl Shell {
         self.details.census().plus(self.battles.census()).plus(self.games.census()).plus(self.leaders.census())
     }
 
-    pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
+    fn windows_unfinished(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         if self.full_screen != Some(FullScreen::Main) {
             out.extend(self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned));
@@ -5095,6 +5098,22 @@ impl Shell {
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
         }
+        out
+    }
+
+    pub(crate) fn windows_awaited(&self) -> Vec<String> {
+        let time_runs = !self.clock_held && (self.app.sample().is_some_and(|sample| sample.playing) || self.battles.playing());
+        if !self.details_shown() {
+            Vec::new()
+        } else if time_runs {
+            self.battles.animating().then(|| crate::details::battle::APPEARING.to_owned()).into_iter().collect()
+        } else {
+            self.windows_unfinished()
+        }
+    }
+
+    pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
+        let mut out = self.windows_unfinished();
         out.extend(self.map.surface_waits().into_iter().map(str::to_owned));
         if out.is_empty() && matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) {
             match self.map.report() {
@@ -5919,8 +5938,8 @@ impl Shell {
         self.map_frames_due = MAP_FRAMES_TO_LIST;
     }
 
-    pub(crate) fn map_input_waits(&self) -> bool {
-        self.map_frames_due == MAP_FRAMES_TO_LIST && self.map.is_open() && self.map_drawable()
+    pub(crate) fn draw_map_next(&mut self) {
+        self.map_framed = f64::NEG_INFINITY;
     }
 
     fn map_input(&mut self, event: egui::Event) {
@@ -5937,7 +5956,9 @@ impl Shell {
         match self.app.map_place() {
             Some(MapSurface::Page) => self.app.location() == Location::Map,
             Some(MapSurface::Widget(id)) => self.app.location() == Location::Analytics && self.tile_area(id).is_some(),
-            _ => false,
+            Some(MapSurface::PopOut) => true,
+            Some(MapSurface::Battle) => self.lent.is_some(),
+            None => false,
         }
     }
 

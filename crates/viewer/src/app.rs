@@ -1912,7 +1912,7 @@ impl Viewer {
     }
 
     pub(crate) fn settling(&self) -> Option<&'static str> {
-        if self.zoom_moving || self.picker.find.going() {
+        if self.zoom_moving || self.mode_transition.is_some() || self.picker.find.going() {
             Some("The map is still moving to its place.")
         } else if self.revealing {
             Some("The map is still fading in.")

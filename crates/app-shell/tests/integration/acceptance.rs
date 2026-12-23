@@ -6680,7 +6680,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
         opened(&recording),
         at(10),
         vec![json!({ "snapshot": run.path("unchosen.json") })],
-        vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("following.json") })],
+        vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), json!({ "until-snapshot": { "at": "/dashboard/widgets/0/body", "is": "picture", "seconds": 60.0 } }), json!({ "snapshot": run.path("following.json") })],
         vec![app(json!({ "Header": [0, "Follow"] })), frames(2), json!("settle"), frames(2)],
         vec![json!({ "a11y-click": "Faction Goals: measure, Choose A Faction" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
         vec![json!({ "press": "Find A Faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],
