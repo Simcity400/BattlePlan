@@ -326,7 +326,7 @@ impl Fold for Resources {
         } else {
             let mut dirty_slots: BTreeSet<u32> = BTreeSet::new();
             for country in touched_countries {
-                dirty_slots.extend(holding.slots_of_id(country));
+                dirty_slots.extend(holding.slots_of_id(country).filter(|&slot| held.country(slot).is_some()));
             }
             let defined_ids: Vec<u32> = self.keys.iter().filter(|&&k| (k >> 32) as u32 == u32::MAX).map(|&k| k as u32).collect();
             for slot in dirty_slots {

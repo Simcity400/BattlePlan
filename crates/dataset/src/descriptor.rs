@@ -7,8 +7,15 @@ use widget_data::Scale;
 use widget_data::model::Column;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unplaced {
+    OfEachCountry,
+    OfNoCountry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Table,
+    Countries(Unplaced),
     Series,
     History,
     Log,

@@ -54,7 +54,7 @@ pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
     version: 14,
     title: "Equipment losses",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfEachCountry),
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,

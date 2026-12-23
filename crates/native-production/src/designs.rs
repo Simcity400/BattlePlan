@@ -42,7 +42,7 @@ pub static DESIGNS: Descriptor = Descriptor {
     name: "production.designs",
     version: 3,
     title: "Equipment designs",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "Creator country tag, holder slot and variant id (TAG#slot/variant); one row for every country-created equipment design at the hour",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,

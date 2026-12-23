@@ -252,7 +252,7 @@ pub fn hosted(view: &crate::View, option: &OptionSpec) -> Result<(), &'static st
     if !view.beside().iter().any(|read| read.dataset.name == choices.dataset.name) {
         return Err("its choices dataset is not one of the view's reads beside its first");
     }
-    if choices.dataset.shape != dataset::Shape::Table {
+    if !matches!(choices.dataset.shape, dataset::Shape::Table | dataset::Shape::Countries(_)) {
         return Err("its choices dataset is not a table");
     }
     let declares = |spec: &OptionSpec| view.options.iter().any(|o| o.name == spec.name && o.kind.plain() == spec.kind.plain());

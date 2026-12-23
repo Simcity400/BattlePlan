@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use dataset::stream::Kind;
-use dataset::{Facts, Instance, Registration, Seed, State};
+use dataset::{Facts, Instance, Registration, Seed, Shape, State, Unplaced};
 use recorder_forms::back::{self, Asked, Assembled, Followed, FormCache, Formed, FormedRead, Route, Rows, Work};
 use recorder_forms::rows::{FormRows, Prefixed};
 use recording::{ColumnId, Interest, Keys, Line, Reader, Revision, RunId};
@@ -156,6 +156,160 @@ impl Kept {
     }
 }
 
+type Table = Result<(Arc<State>, crate::live::Standing), Refusal>;
+
+enum Whole {
+    Making,
+    Made(Arc<State>, crate::live::Standing),
+    Refused,
+}
+
+struct Shared {
+    instance: Instance,
+    hour: i32,
+    whole: Mutex<Whole>,
+    settled: std::sync::Condvar,
+}
+
+enum Joined {
+    Whole(Arc<State>, crate::live::Standing),
+    Refused,
+    Cancelled,
+    Late,
+}
+
+const ASKED_STILL: std::time::Duration = std::time::Duration::from_millis(2);
+
+impl Shared {
+    fn settle(&self, whole: Whole) {
+        let mut held = self.whole.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*held, Whole::Making) {
+            *held = whole;
+            self.settled.notify_all();
+        }
+    }
+
+    fn joined(&self, asked: &Generation, generation: u64, deadline: Option<Instant>) -> Joined {
+        let mut held = self.whole.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if asked.load() != generation {
+                return Joined::Cancelled;
+            }
+            match &*held {
+                Whole::Made(state, standing) => return Joined::Whole(Arc::clone(state), standing.clone()),
+                Whole::Refused => return Joined::Refused,
+                Whole::Making if deadline.is_some_and(|deadline| Instant::now() >= deadline) => return Joined::Late,
+                Whole::Making => {}
+            }
+            held = self.settled.wait_timeout(held, ASKED_STILL).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+}
+
+struct Made {
+    instance: Instance,
+    state: std::sync::Weak<State>,
+    standing: crate::live::Standing,
+    hours: Vec<(i32, i32)>,
+}
+
+impl Made {
+    fn covers(&self, hour: i32) -> bool {
+        self.hours.partition_point(|&(first, _)| first <= hour).checked_sub(1).is_some_and(|at| hour <= self.hours[at].1)
+    }
+
+    fn cover(&mut self, hour: i32) {
+        if self.covers(hour) {
+            return;
+        }
+        let at = self.hours.partition_point(|&(first, _)| first <= hour);
+        let after = at > 0 && self.hours[at - 1].1 + 1 == hour;
+        let before = self.hours.get(at).is_some_and(|&(first, _)| first == hour + 1);
+        match (after, before) {
+            (true, true) => self.hours[at - 1].1 = self.hours.remove(at).1,
+            (true, false) => self.hours[at - 1].1 = hour,
+            (false, true) => self.hours[at].0 = hour,
+            (false, false) => self.hours.insert(at, (hour, hour)),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Wholes {
+    making: Vec<Arc<Shared>>,
+    made: Vec<Made>,
+}
+
+impl Wholes {
+    fn made(&mut self, instance: &Instance, hour: i32, state: &Arc<State>, standing: &crate::live::Standing) {
+        self.made.retain(|held| held.state.strong_count() > 0);
+        if let Some(held) = self.made.iter_mut().find(|held| held.instance == *instance && held.standing == *standing && std::ptr::eq(held.state.as_ptr(), Arc::as_ptr(state))) {
+            held.cover(hour);
+            return;
+        }
+        self.made.push(Made { instance: instance.clone(), state: Arc::downgrade(state), standing: standing.clone(), hours: vec![(hour, hour)] });
+    }
+}
+
+struct Making<'a> {
+    on: &'a OnReader,
+    wholes: Vec<(usize, Arc<Shared>)>,
+}
+
+impl Making<'_> {
+    fn settle(&self, answered: &[(usize, Table)]) {
+        let mut held = self.on.wholes();
+        for (index, shared) in &self.wholes {
+            if let Some((_, Ok((state, standing)))) = answered.iter().find(|(at, _)| at == index) {
+                held.made(&shared.instance, shared.hour, state, standing);
+                shared.settle(Whole::Made(Arc::clone(state), standing.clone()));
+            }
+        }
+    }
+}
+
+impl Drop for Making<'_> {
+    fn drop(&mut self) {
+        self.on.wholes().making.retain(|held| !self.wholes.iter().any(|(_, shared)| Arc::ptr_eq(shared, held)));
+        self.wholes.iter().for_each(|(_, shared)| shared.settle(Whole::Refused));
+    }
+}
+
+enum Share {
+    Beside(usize),
+    Making(Arc<Shared>),
+    Made(Arc<State>, crate::live::Standing),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reads {
+    Shown,
+    Ahead,
+}
+
+fn by_tag_alone(rows: &str) -> bool {
+    rows.strip_suffix('#').is_some_and(|tag| !tag.contains('#'))
+}
+
+fn from_the_country(key: &str) -> Option<&str> {
+    let named = |part: &str| part.split('/').next().is_some_and(|first| first.contains('#'));
+    std::iter::once(key).chain(key.split_once('/').map(|(_, rest)| rest)).find(|part| named(part))
+}
+
+fn of_one_country(whole: &State, asked: &Instance) -> Option<Arc<State>> {
+    let rows = asked.rows()?;
+    if whole.population != widget_data::missing::Population::default() && asked.descriptor.shape != Shape::Countries(Unplaced::OfNoCountry) {
+        return None;
+    }
+    let mut table = widget_data::model::Table::new(whole.table.columns().to_vec());
+    for row in whole.table.rows() {
+        if from_the_country(row.key.as_str())?.starts_with(rows) {
+            table.push(row.key.clone(), row.cells.clone()).ok()?;
+        }
+    }
+    (!table.rows().is_empty()).then(|| Arc::new(State { table, missing: whole.missing.clone(), population: whole.population.clone() }))
+}
+
 pub struct OnReader {
     reader: Reader,
     line: Line,
@@ -167,6 +321,7 @@ pub struct OnReader {
     counting: Counting,
     walks: crate::walked::Walks,
     kept: Mutex<Kept>,
+    wholes: Mutex<Wholes>,
     rows: Arc<RowsFiles>,
     rows_in: Option<std::path::PathBuf>,
     run_carries: Arc<recorder_forms::run_carry::RunCarryCache>,
@@ -241,6 +396,7 @@ impl OnReader {
             counting: Counting::default(),
             walks: crate::walked::Walks::default(),
             kept: Mutex::new(Kept::default()),
+            wholes: Mutex::new(Wholes::default()),
             rows: Arc::new(RowsFiles::default()),
             rows_in: None,
             run_carries: Arc::new(recorder_forms::run_carry::RunCarryCache::default()),
@@ -569,10 +725,10 @@ impl OnReader {
     }
 
     pub fn answer(&self, asks: &[Ask], asked: &Generation, deadline: Option<Instant>, registered: fn(&str) -> Option<Registration>) -> Vec<Answered> {
-        self.answer_for(asks, asked, asked.load(), deadline, registered)
+        self.answer_for(asks, (asked, asked.load()), deadline, Reads::Shown, registered)
     }
 
-    pub(crate) fn answer_for(&self, asks: &[Ask], asked: &Generation, generation: u64, deadline: Option<Instant>, registered: fn(&str) -> Option<Registration>) -> Vec<Answered> {
+    pub(crate) fn answer_for(&self, asks: &[Ask], (asked, generation): (&Generation, u64), deadline: Option<Instant>, reads: Reads, registered: fn(&str) -> Option<Registration>) -> Vec<Answered> {
         let here = self.at(0);
         let frontier = self.frontier();
         let mut out: Vec<Option<Answered>> = asks.iter().map(|_| None).collect();
@@ -612,15 +768,84 @@ impl OnReader {
                 at.iter().for_each(|&index| out[index] = Some((Err(Refusal::Cancelled), None)));
                 continue;
             }
-            let answered = self.hour(asks, &ways, &at, hour, asked, generation, deadline);
-            for (index, answer) in at.into_iter().zip(answered) {
+            let (making, shares) = self.start(asks, &ways, &at, hour, reads);
+            let answer = |at: Vec<usize>| -> Vec<(usize, Table)> {
+                let answered = if at.is_empty() { Vec::new() } else { self.hour(asks, &ways, &at, hour, asked, generation, deadline) };
+                at.into_iter().zip(answered).collect()
+            };
+            let mut answered = answer(at.into_iter().filter(|index| shares.iter().all(|(narrow, _)| narrow != index)).collect());
+            making.settle(&answered);
+            drop(making);
+            let mut alone = Vec::new();
+            for (index, share) in shares {
+                let joined = match share {
+                    _ if asked.load() != generation => Joined::Cancelled,
+                    Share::Beside(whole) => match answered.iter().find(|(at, _)| *at == whole) {
+                        Some((_, Ok((state, standing)))) => Joined::Whole(Arc::clone(state), standing.clone()),
+                        _ => Joined::Refused,
+                    },
+                    Share::Making(shared) => shared.joined(asked, generation, deadline),
+                    Share::Made(state, standing) => Joined::Whole(state, standing),
+                };
+                match joined {
+                    Joined::Whole(state, standing) => match of_one_country(&state, &asks[index].instance) {
+                        Some(state) => answered.push((index, Ok((state, standing)))),
+                        None => alone.push(index),
+                    },
+                    Joined::Refused => alone.push(index),
+                    Joined::Cancelled => answered.push((index, Err(Refusal::Cancelled))),
+                    Joined::Late => answered.push((index, Err(Refusal::Late))),
+                }
+            }
+            if asked.load() == generation {
+                answered.extend(answer(alone));
+            } else {
+                answered.extend(alone.into_iter().map(|index| (index, Err(Refusal::Cancelled))));
+            }
+            for (index, answer) in answered {
                 out[index] = Some((answer.map(|(state, standing)| Answer { at: asks[index].at, generation, standing, sampled: None, frontier: (frontier.live && hour == frontier.through).then_some(frontier.through), state }), None));
             }
         }
         out.into_iter().map(|answer| answer.unwrap_or_else(|| (Err(refused(UNREADABLE, "no answer was made".to_owned())), None))).collect()
     }
 
-    fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, generation: u64, deadline: Option<Instant>) -> Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> {
+    fn wholes(&self) -> std::sync::MutexGuard<'_, Wholes> {
+        self.wholes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn making(&self) -> usize {
+        self.wholes().making.len()
+    }
+
+    fn start(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, reads: Reads) -> (Making<'_>, Vec<(usize, Share)>) {
+        let from_rows = || at.iter().copied().filter(move |&index| matches!(ways[index], Some((_, Way::Rows))));
+        let may_wait = rayon::current_thread_index().is_none();
+        let mut held = self.wholes();
+        let shares = from_rows()
+            .filter(|&index| asks[index].instance.rows().is_some_and(by_tag_alone) && matches!(asks[index].instance.descriptor.shape, Shape::Countries(_)))
+            .filter_map(|index| {
+                let whole = asks[index].instance.without_rows();
+                if let Some(beside) = from_rows().find(|&other| asks[other].instance == whole) {
+                    return Some((index, Share::Beside(beside)));
+                }
+                if let Some((state, standing)) = held.made.iter().filter(|made| made.instance == whole && made.covers(hour)).find_map(|made| Some((made.state.upgrade()?, made.standing.clone()))) {
+                    return Some((index, Share::Made(state, standing)));
+                }
+                let shared = held.making.iter().find(|shared| may_wait && shared.hour == hour && shared.instance == whole)?;
+                Some((index, Share::Making(Arc::clone(shared))))
+            })
+            .collect();
+        let wholes: Vec<(usize, Arc<Shared>)> = from_rows()
+            .filter(|&index| asks[index].instance.rows().is_none())
+            .map(|index| (index, Arc::new(Shared { instance: asks[index].instance.clone(), hour, whole: Mutex::new(Whole::Making), settled: std::sync::Condvar::new() })))
+            .collect();
+        if reads == Reads::Shown {
+            held.making.extend(wholes.iter().map(|(_, shared)| Arc::clone(shared)));
+        }
+        (Making { on: self, wholes }, shares)
+    }
+
+    fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, generation: u64, deadline: Option<Instant>) -> Vec<Table> {
         let gen_before = self.release_gen.load(Ordering::Acquire);
         let reading = self.at(hour);
         let before = self.before(hour);
