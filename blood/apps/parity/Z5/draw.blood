@@ -233,7 +233,7 @@ priv fn Made.record(made: Made, mut encoder: wgpu.Encoder, scene: Scene) needs {
 pub fn Made.draw(made: Made, mut card: wgpu.Card, scene: Scene) needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
     let encoder = card.encoder()
     let recorded = try made.record(mut encoder, scene)
-    let commands = encoder.finish()
+    let commands = encoder.finish()?
     if recorded is .Err(why) {
         commands.discard()
         fail why.clone()

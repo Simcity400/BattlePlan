@@ -97,7 +97,7 @@ priv fn run_rules(mut card: wgpu.Card, spirv: [u8], given: [u8], cases: u64) -> 
     pass.set_group(0, group, [])
     pass.dispatch(cases.to_u32(), 1, 1)
     wgpu.ComputePass.end(move pass)
-    let _ = card.send_one(encoder.finish())?
+    let _ = card.send_one(encoder.finish()?)?
     card.read_buffer(answers, cases * 24)?
 }
 

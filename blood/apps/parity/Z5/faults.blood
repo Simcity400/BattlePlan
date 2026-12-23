@@ -47,7 +47,7 @@ priv fn paint(mut card: wgpu.Card, mut surface: wgpu.Surface) -> bool needs { wg
         defer view.release()
         let encoder = card.encoder()
         wgpu.RenderPass.end(encoder.render("clear", [wgpu.ColorAttachment { view, load: .Clear, clear: wgpu.Color { r: 0.1, g: 0.2, b: 0.3, a: 1.0 } }], .None))
-        let _ = card.send_one(encoder.finish())?
+        let _ = card.send_one(encoder.finish()?)?
         surface.present(card)?
         return true
     }
@@ -90,46 +90,55 @@ priv fn nothing(mut tally: Tally, mut card: wgpu.Card, buffer: wgpu.Buffer, layo
     tally.refused("texels in rows of no bytes", try card.write_texture(wgpu.Texels.of(picture), [0, 0, 0, 0], 0, 0, size), "wgpuQueueWriteTexture", false)?
     let view = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
     defer view.release()
-    let encoder = card.encoder()
-    let pass = encoder.render("nothing", [wgpu.ColorAttachment { view, load: .Clear }], .None)
+    let vertices = card.encoder()
+    let pass = vertices.render("nothing", [wgpu.ColorAttachment { view, load: .Clear }], .None)
     pass.set_vertex(0, none)
-    let vertices = try card.check()
-    pass.set_index(none, .Uint16)
-    let indices = try card.check()
     wgpu.RenderPass.end(move pass)
-    encoder.copy_span(none, buffer, 0)
-    let sent = try card.send_one(encoder.finish())
-    tally.refused("vertices of no bytes", vertices, "wgpuRenderPassEncoderSetVertexBuffer", false)?
-    tally.refused("indices of no bytes", indices, "wgpuRenderPassEncoderSetIndexBuffer", false)?
+    tally.refused("vertices of no bytes", finished(move vertices), "wgpuRenderPassEncoderSetVertexBuffer", false)?
+    let indices = card.encoder()
+    let other = indices.render("nothing", [wgpu.ColorAttachment { view, load: .Clear }], .None)
+    other.set_index(none, .Uint16)
+    wgpu.RenderPass.end(move other)
+    tally.refused("indices of no bytes", finished(move indices), "wgpuRenderPassEncoderSetIndexBuffer", false)?
+    let copy = card.encoder()
+    copy.copy_span(none, buffer, 0)
+    let sent = finished(move copy)
     tally.say(!(sent is .Err(fault) && fault.lost), "a copy of no bytes: ${if sent is .Err(fault) { fault.why.replace("\n", " ") } else { "taken" }}")?
+}
+
+/// What finishing says, where the commands are of no use.
+priv fn finished(move encoder: wgpu.Encoder) -> Result<(), wgpu.CardFault> needs { wgpu.Gpu } {
+    try {
+        let commands = encoder.finish()?
+        commands.discard()
+    }
 }
 
 /// Commands that the card refuses only when they are finished or sent.
 priv fn sending(mut tally: Tally, mut card: wgpu.Card, buffer: wgpu.Buffer) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let ring = wgpu.Ring.new()
     defer wgpu.Ring.close(move ring)
-    let span = seal_too_late(mut tally, mut card, mut ring, buffer)?
-    let right = card.encoder()
-    right.copy_span(span, buffer, 0)
-    let sent = card.send_one(right.finish())?
-    ring.gone(sent)
+    let (piece, commands) = refused_first(mut tally, mut card, mut ring, buffer)?
+    let sent = ring.send_one(mut card, move piece, move commands)?
     card.wait(sent)?
-    tally.say(card.done(sent)?, "the same piece goes through once it is sealed")?
+    tally.say(card.done(sent)?, "the same commands go through with their piece")?
 }
 
-/// Sends a piece twice before it is sealed.
-priv fn seal_too_late(mut tally: Tally, mut card: wgpu.Card, mut ring: wgpu.Ring, buffer: wgpu.Buffer) -> wgpu.Span needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+/// A piece and the commands that copy it, after two others that copied it wrongly.
+priv fn refused_first(mut tally: Tally, mut card: wgpu.Card, mut ring: wgpu.Ring, buffer: wgpu.Buffer) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let piece = ring.take(card, 64)?
-    errdefer wgpu.Piece.discard(move piece)
+    errdefer ring.give_back(move piece)
     let span = piece.write { mut part => part.put_words([1, 2, 3, 4]) }
     let over = card.encoder()
     over.copy_span(span, buffer, 56)
-    tally.refused("a copy past the end", try card.send_one(over.finish()), "wgpuCommandEncoderFinish", false)?
+    tally.refused("a copy past the end", finished(move over), "wgpuCommandEncoderFinish", false)?
     let early = card.encoder()
     early.copy_span(span, buffer, 0)
-    tally.refused("sending a piece that is still open", try card.send_one(early.finish()), "wgpuQueueSubmitForIndex", false)?
-    ring.seal_one(move piece)
-    span
+    tally.refused("sending without the piece it reads", try { card.send_one(early.finish()?)? }, "wgpuQueueSubmitForIndex", false)?
+    let right = card.encoder()
+    right.copy_span(span, buffer, 0)
+    let commands = right.finish()?
+    (move piece, move commands)
 }
 
 /// Opens a second card of that name only to see it refused.
@@ -186,14 +195,15 @@ priv fn lose_while_resizing(mut tally: Tally, mut card: wgpu.Card, mut surface: 
     tally.say(shown == 20 && told == 20, "resizing: $shown pictures shown, then the lost card was named $told times: ${first.replace("\n", " | ")}")?
     tally.refused("a buffer on the lost card", try card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST }), "", true)?
     tally.refused("a piece from the lost card", taken(mut ring, card), "", true)?
-    tally.refused("sending to the lost card", try card.send_one(card.encoder().finish()), "", true)?
+    tally.refused("finishing on the lost card", finished(card.encoder()), "", true)?
+    tally.refused("sending to the lost card", try card.send(Vec.new_linear<wgpu.CommandBuffer>()), "", true)?
     tally.refused("reading from the lost card", try card.check(), "", true)?
 }
 
 priv fn taken(mut ring: wgpu.Ring, card: wgpu.Card) -> Result<(), wgpu.CardFault> needs { wgpu.Gpu } {
     try {
         let piece = ring.take(card, 64)?
-        ring.seal_one(move piece)
+        ring.give_back(move piece)
     }
 }
 
@@ -214,9 +224,10 @@ priv fn with_window(mut tally: Tally, mut card: wgpu.Card, window: u64) needs { 
 }
 
 /// Everything above on `card`, and then the known picture on a new one, because the first is lost.
-pub fn faults(mut card: wgpu.Card, out: str) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { UnknownWord, wgpu.CardFault, std.sys.IoError } {
+pub fn faults(mut card: wgpu.Card, out: str) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { UnknownWord, wgpu.CardFault, std.sys.IoError } {
     let tally = Tally {}
     mistakes(mut tally, mut card)?
+    blame(mut tally, card)?
     tally.refused("a window that is not there", nowhere(card), "", false)?
     let window = open_window()
     tally.say(window != 0, "the system opened a hidden window")?

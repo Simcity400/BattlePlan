@@ -18,6 +18,9 @@ import zlib
 PACKAGE = Path(__file__).resolve().parents[3] / "pkg" / "wgpu"
 # Each scene's free camera: x, y, z, yaw, pitch[, roll, lens], angles in degrees. The wall is a model, which `direct` does not draw.
 SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
+# What a program may hold of the card that draws next to nothing: up to 96 MiB were seen, most of them the driver's own on
+# DX12. The library's usual first blocks alone would add 184, and frames that leave behind what they wrote 200.
+MOST_HELD = 128 * 2 ** 20
 FAILED = []
 
 
@@ -58,6 +61,17 @@ def texels(path):
     return bytes(out)
 
 
+def held_on_card(program):
+    """The bytes of the card's memory, its own and what it borrows, that Windows counts for `z5 hold`."""
+    with subprocess.Popen([str(program), "hold"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holding:
+        while (line := holding.stdout.readline()) and line != "holding\n":
+            pass
+        ask = f"(Get-Counter '\\GPU Process Memory(pid_{holding.pid}_*)\\Dedicated Usage','\\GPU Process Memory(pid_{holding.pid}_*)\\Shared Usage').CounterSamples.CookedValue"
+        held = sum(map(int, subprocess.run(["powershell", "-NoProfile", "-Command", ask], capture_output=True, text=True, check=True).stdout.split()))
+        holding.communicate()
+        return held, holding.returncode
+
+
 def main():
     parser = argparse.ArgumentParser()
     for name in ("program", "reference", "game", "compiler", "out"):
@@ -91,6 +105,9 @@ def main():
     run(0, "faults", "faults", "OUT")
     run(0, "ring", "ring")
     run(0, "reach", "reach")
+    if os.name == "nt":
+        held, code = held_on_card(ask.program)
+        say(code == 0 and 0 < held <= MOST_HELD, f"hold: exit {code}, after 200 frames that failed it holds {held} bytes of the card, wanted at most {MOST_HELD}")
     run(0, "rules", "rules", ask.compiler)
     run(0, "shaders", "shaders", capture / "shaders", ask.game, ask.compiler)
     for scene in ("europe", "siberia", "slant"):

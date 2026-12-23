@@ -9,6 +9,7 @@
 /// `z5 ring`                sends bytes through the upload ring from several tasks and reads them back.
 /// `z5 reach`               uses the parts of the interface that none of the above needs.
 /// `z5 rules DXC`           runs Direct3D's number rules on the card, "not a number" included.
+/// `z5 hold`                draws next to nothing, in frames that all fail, and waits until its input ends, so that its memory can be read.
 /// The adapter is the best one, or the one that `WGPU_ADAPTER_NAME` names a part of; `WGPU_BACKEND` may say `dx12`.
 namespace z5
 
@@ -75,6 +76,7 @@ priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, CMath, Windows, wgp
         "faults" => faults(mut card, args[1])?
         "ring" => ring(mut card)?
         "reach" => reach(mut card)?
+        "hold" => hold(mut card)?
         "rules" => rules(mut card, args[1])?
         "captured" => {
             let captured = Frame.load(args[1])?
@@ -99,6 +101,29 @@ priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, CMath, Windows, wgp
         }
         _ => fail UnknownWord { word: args[0].clone() }
     }
+}
+
+/// What a program holds that has a small picture, and whose frames write a MiB each and are never taken.
+priv fn hold(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let picture = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 64, height: 64 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.COPY_DST })?
+    defer picture.release()
+    let target = card.new_buffer(wgpu.BufferAsk { size: MIB, usage: wgpu.BufferUsage.COPY_DST })?
+    defer target.release()
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let open = ring.take(card, 64)?
+    defer ring.give_back(move open)
+    let span = open.write { mut part => part.put_words([1]) }
+    let (written, failed): (Vec<u8>, u64) = (Vec.filled(MIB, 7u8), 0)
+    for _ in 0..FAILED_FRAMES {
+        card.write(target, 0, written)?
+        let answer = try failed_frame(mut card, mut ring, span, target, true)
+        if answer is .Err(_) { failed += 1 }
+    }
+    std.sys.Stdio.write_out("holding\n")?
+    let rest = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut rest)? > 0 {}
+    failed == FAILED_FRAMES
 }
 
 pub fn ask() -> wgpu.CardAsk needs { std.sys.Env } {
@@ -166,7 +191,7 @@ priv fn shaders(folder: str, game: str, library: str) -> bool needs { shade.Comp
 priv fn least(args: Vec<str>) -> u64 {
     if args.is_empty() { return 1 }
     match args[0] {
-        "ring" | "reach" => 1
+        "ring" | "reach" | "hold" => 1
         "known" | "faults" | "rules" => 2
         "without" | "shaders" => 4
         "own" => 5
@@ -178,7 +203,7 @@ priv fn least(args: Vec<str>) -> u64 {
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
     if args.len() < least(args) {
-        std.sys.Stdio.eprintln("z5 known OUT | faults OUT | ring | reach | rules DXC | captured FOLDER OUT | without FOLDER OUT PASS | nudged FOLDER OUT | own FOLDER OUT GAME CAMERA | direct FOLDER OUT GAME CAMERA DXC | shaders FOLDER GAME DXC")
+        std.sys.Stdio.eprintln("z5 known OUT | faults OUT | ring | reach | hold | rules DXC | captured FOLDER OUT | without FOLDER OUT PASS | nudged FOLDER OUT | own FOLDER OUT GAME CAMERA | direct FOLDER OUT GAME CAMERA DXC | shaders FOLDER GAME DXC")
         return 2
     }
     try {

@@ -19,13 +19,23 @@ const FLAT: str = r"@vertex fn corners(@builtin(vertex_index) index: u32) -> @bu
 @fragment fn red() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }
 "
 
-/// A record as a sheet of marks has it: mixed widths, 16 bytes.
 @repr(C) @derive(Copy)
-priv struct Mark {
+priv struct Spot {
     x: f32
-    color: u32
-    kind: u16
+    y: f32
+}
+
+@repr(u8) @derive(Copy)
+priv enum Kind { Near, Far }
+
+/// A record as a sheet of marks has it, 20 bytes. Blood would put its fields in another order without `@repr(C)`.
+@repr(C) @derive(wgpu.Record, Copy)
+priv struct Mark {
+    kind: Kind
+    side: u8
     flags: u16
+    spot: Spot
+    color: [u8; 4]
     last: u32
 }
 
@@ -43,32 +53,38 @@ priv fn small_texture(card: wgpu.Card, width: u32, height: u32, usage: u64, samp
     card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width, height }, format: .Rgba8Unorm, usage: usage | wgpu.TextureUsage.COPY_SRC, samples })?
 }
 
-/// Rows of a picture, and records, through one piece; the picture goes on into a second texture.
-priv fn uploads(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
-    let (row, texels) = (SIDE_X.to_u64() * 4, colours())
-    let first = small_texture(card, SIDE_X, SIDE_Y, wgpu.TextureUsage.COPY_DST, 1)?
-    defer first.release()
-    let second = small_texture(card, SIDE_X, SIDE_Y, wgpu.TextureUsage.COPY_DST, 1)?
-    defer second.release()
-    let records = card.new_buffer(wgpu.BufferAsk { size: 32, usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
-    defer records.release()
-    let ring = wgpu.Ring.new()
-    defer wgpu.Ring.close(move ring)
+/// A piece with two records and a picture's rows, and the commands that copy both, and the picture on into a second texture.
+priv fn record_uploads(card: wgpu.Card, mut ring: wgpu.Ring, texels: [u8], records: wgpu.Buffer, first: wgpu.Texture, second: wgpu.Texture) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    let row = SIDE_X.to_u64() * 4
     let piece = ring.take(card, wgpu.rows_size(row, SIDE_Y.to_u64()) + 48)?
-    let marks = piece.write { mut part => part.put([Mark { x: 1.5, color: 7, kind: 2, flags: 3, last: 9 }, Mark { x: -2.0, color: 8, kind: 4, flags: 5, last: 10 }]) }
+    errdefer ring.give_back(move piece)
+    let near = Mark { kind: .Near, side: 7, flags: 3, spot: Spot { x: 1.5, y: 2.5 }, color: [1, 2, 3, 4], last: 9 }
+    let marks = piece.write { mut part => part.put([near, Mark { kind: .Far, spot: Spot { x: -2.0, y: 0.5 }, last: 10, ..near }]) }
     let rows = piece.write { mut part => part.put_rows(texels, row) }
-    let pieces = Vec.new_linear<wgpu.Piece>()
-    pieces.push_linear(move piece)
-    ring.seal(move pieces)
     let encoder = card.encoder()
     encoder.copy_span(marks, records, 0)
     encoder.copy_to_texture(rows, 256, SIDE_Y, wgpu.Texels.of(first), wgpu.Extent { width: SIDE_X, height: SIDE_Y })
     encoder.copy_texture(wgpu.Texels.of(first), wgpu.Texels.of(second), wgpu.Extent { width: SIDE_X, height: SIDE_Y })
-    let sent = card.send_one(encoder.finish())?
-    ring.gone(sent)
+    let commands = encoder.finish()?
+    (move piece, move commands)
+}
+
+/// Rows of a picture, and records, through one piece; the picture goes on into a second texture.
+priv fn uploads(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let texels = colours()
+    let first = small_texture(card, SIDE_X, SIDE_Y, wgpu.TextureUsage.COPY_DST, 1)?
+    defer first.release()
+    let second = small_texture(card, SIDE_X, SIDE_Y, wgpu.TextureUsage.COPY_DST, 1)?
+    defer second.release()
+    let records = card.new_buffer(wgpu.BufferAsk { size: 40, usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
+    defer records.release()
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let (piece, commands) = record_uploads(card, mut ring, texels, records, first, second)?
+    let _ = ring.send_one(mut card, move piece, move commands)?
     tally.say(card.read_texture(second, .Rgba8Unorm, SIDE_X, SIDE_Y)? == texels, "rows of a piece fill a texture, and a second one from it")?
-    let wanted: Vec<u32> = [1.5f32.to_bits(), 7, 2 | 3 << 16, 9, (-2.0f32).to_bits(), 8, 4 | 5 << 16, 10]
-    tally.say(words_of(card.read_buffer(records, 32)?) == wanted, "records of mixed widths arrive as C lays them out")?
+    let wanted: Vec<u32> = [0x0003_0700, 1.5f32.to_bits(), 2.5f32.to_bits(), 0x0403_0201, 9, 0x0003_0701, (-2.0f32).to_bits(), 0.5f32.to_bits(), 0x0403_0201, 10]
+    tally.say(words_of(card.read_buffer(records, 40)?) == wanted, "records of mixed widths arrive with their fields in the order they are written")?
 }
 
 /// Sixteen numbers and a row of texels from a compute pass, five of them from one whose size is in a buffer.
@@ -104,7 +120,7 @@ priv fn computed(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sy
     pass.set_group(0, far, [])
     pass.dispatch_indirect(counts, 4)
     wgpu.ComputePass.end(move pass)
-    let _ = card.send_one(encoder.finish())?
+    let _ = card.send_one(encoder.finish()?)?
     let words = words_of(card.read_buffer(out, 512)?)
     let wanted = [if at < 16 { at.to_u32() * 3 + 1 } else if at >= 64 && at < 69 { (at - 64).to_u32() * 3 + 1 } else { 0u32 } for at in 0u64..128]
     tally.say(words == wanted, "a compute pass writes sixteen numbers, and five more where a buffer says so")?
@@ -148,7 +164,7 @@ priv fn drawn(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.S
     pass.set_index(indices.whole(), .Uint16)
     pass.draw_indexed_indirect(indexed, 0)
     wgpu.RenderPass.end(move pass)
-    let _ = card.send_one(encoder.finish())?
+    let _ = card.send_one(encoder.finish()?)?
     let wanted: Vec<u8> = []
     for y in 0..12 {
         for x in 0..24 {
