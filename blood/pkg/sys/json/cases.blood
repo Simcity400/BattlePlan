@@ -95,12 +95,13 @@ priv fn plan_cases(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let first = quote { $find($bytes, mut $at, $depth)? }
     let taken = std.meta.let_expr(mut b, "found", found_ty, first, read)
     let target_ty = std.meta.push_ty(mut b, .Named { def: target, args: [] })
-    std.meta.items(b, [.Impl { trait_def: json, self_type: target_ty, fns: [
+    let fns: Vec<std.meta.ImplFn> = [
         std.meta.ImplFn { name: "to_json", overflow: .Default, body: quote { match $whole { ..$arms } } },
         std.meta.ImplFn { name: "from_json", overflow: .Default, body: quote { $json.from_json_at($bytes, mut $at, 0u64)? } },
         std.meta.ImplFn { name: "from_json_at", overflow: .Default, body: taken },
         std.meta.ImplFn { name: "absent", overflow: .Default, body: quote { $missing(0u64, $wanted)? } },
-    ] }])
+    ]
+    std.meta.items(b, [.Impl { trait_def: json, self_type: target_ty, fns }])
 }
 
 /// Writes one case.
