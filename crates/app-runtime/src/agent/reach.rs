@@ -53,8 +53,9 @@ reach!(APP: enum app_state::app::AppEvent {
     Leaving => In("app_state::leaving::LeavingEvent"),
     Settings => Command("app settings", "set"),
     MapChoice => In("app_state::map_settings::MapChange"),
-    FoldersChecked => Inside(ANSWER),
+    FolderChecked => Inside(ANSWER),
     FoldersShared => Inside("the recorder changed the shared folders"),
+    FolderAside => Inside("a saved folder on a network drive turned out to hold the app's own data"),
     SettingsWrite => Inside(ANSWER),
     Theme => In("app_state::settings::ThemeEvent"),
     Input => In("app_state::input::InputEvent"),
@@ -234,7 +235,11 @@ reach!(LIBRARY: enum app_state::library::LibraryEvent {
     Clear => Setting("folders.recordings"),
     Refresh => Command("library list", ""),
     Retry => Command("library list", ""),
+    Moved => Inside("a file in the recordings folder changed"),
+    Read => Inside(ANSWER),
+    Reading => Inside(ANSWER),
     Listed => Inside(ANSWER),
+    Looked => Inside(ANSWER),
     NotListed => Inside(ANSWER),
 });
 
@@ -526,6 +531,8 @@ reach!(INPUT: enum app_state::input::InputEvent {
 
 reach!(DETAILS: enum app_state::details::DetailsEvent {
     Open => Click("the row or the map object the window is about"),
+    Seen => Inside(CLOCK),
+    Late => Inside(CLOCK),
     Raise => Click("the window itself"),
     Retarget => Click("a name inside the window"),
     Drag => Command("app drag", "by"),

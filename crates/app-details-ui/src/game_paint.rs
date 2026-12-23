@@ -30,8 +30,10 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let kit = controls::Look { tokens, styles, text };
     let label_style = tokens.type_scale.get(chrome.tooltip_font);
     let body = Rect::new(0.0, 0.0, w, h);
-    let shown = held.shown.as_ref().filter(|_| held.failed.is_none());
-    if let Some(note) = held.unnamed() {
+    let shown = held.picture().filter(|_| held.failed.is_none());
+    if shown.is_none()
+        && let Some(note) = held.unnamed().or(held.note())
+    {
         b.rect(key(Hit::Body).child("placeholder"), body, &placeholder);
         let shaped = text.shape(note, &tokens.type_scale.get(TypeRole::Body), Some((w - twice(pad)).max(0.0)));
         b.text(key(Hit::Body).child("note"), Point::new(half(w - shaped.width), widget_core::ctx::baseline(0.0, h, &shaped)), &shaped, ink(chrome.quiet_ink));

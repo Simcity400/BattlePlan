@@ -190,6 +190,7 @@ pub struct Spot {
     pub held: Vec<widget_data::HeldOption>,
     pub drawn_view: Option<widget_data::ViewDrawn>,
     pub names_countries: bool,
+    pub answered: bool,
     pub sibling: Option<app_state::layout::Placement>,
 }
 

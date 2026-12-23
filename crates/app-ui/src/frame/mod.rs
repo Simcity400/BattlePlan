@@ -135,6 +135,55 @@ pub enum LibLine {
     Action(String, Enter),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Window {
+    scrolled: f32,
+    height: f32,
+    step: f32,
+}
+
+impl Window {
+    pub fn of(c: &scene_style::ChromeStyle, scrolled: f32, height: f32) -> Self {
+        Self { scrolled, height, step: c.lib_row_height + c.lib_list_gap }
+    }
+
+    pub fn lines(self, len: usize) -> std::ops::Range<usize> {
+        let furthest = (len as f32 - 1.0) * self.step - self.height;
+        let first = (self.scrolled.min(furthest).max(0.0) / self.step).floor() as usize;
+        let last = ((self.scrolled.max(0.0) + self.height) / self.step).ceil() as usize;
+        first.min(len)..(last + 1).min(len)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lines {
+    len: usize,
+    first: usize,
+    seen: Arc<[LibLine]>,
+}
+
+impl Lines {
+    pub fn new(len: usize, first: usize, seen: Vec<LibLine>) -> Self {
+        Self { len, first, seen: seen.into() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn get(&self, at: usize) -> Option<&LibLine> {
+        self.seen.get(at.checked_sub(self.first)?)
+    }
+
+    pub fn seen(&self) -> impl Iterator<Item = (usize, &LibLine)> {
+        (self.first..).zip(self.seen.iter())
+    }
+}
+
 fn percentage(progress: f32) -> String {
     widget_core::format::format_whole_percent(f64::from(progress))
 }
@@ -170,7 +219,7 @@ pub struct Side {
     pub analytics_open: bool,
     pub pages: Vec<PageRow>,
     pub archive: bool,
-    pub library: Arc<[LibLine]>,
+    pub library: Lines,
     pub sole: Option<app_state::library::Sole>,
     pub settings_current: bool,
     pub icons: SideIcons,

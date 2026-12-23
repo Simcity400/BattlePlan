@@ -518,9 +518,9 @@ def crates_from_manifests(root):
     library), the `[target.<target>]` table they came from ("" for none), for platform_graph. A
     crate has tests when its library does not say `test = false`, or it has a `[[test]]` target or
     a `tests` folder. The dev-dependencies that
-    `tools/check-feature-unification.py` generates under its `cfg(all(..))` tables are not edges, bar `test-unify`
-    which they alone reach: the rest only set features on crates the member's tests already build
-    through its own dependencies. The members a `runs` list names, in `[package.metadata.battleplan]`
+    keep test builds shared, under the `cfg(all(..))` tables, are not edges, bar `test-unify`
+    which they alone reach: the rest are taken to only set features on crates the member's tests
+    already build through its own dependencies. The members a `runs` list names, in `[package.metadata.battleplan]`
     or its `target.<target>` tables, are edges of the tests alone: the tests start their binaries,
     which Cargo does not build for them; a name that is no member is refused by name."""
     root = Path(root)
