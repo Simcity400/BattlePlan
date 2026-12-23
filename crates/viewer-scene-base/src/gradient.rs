@@ -1,13 +1,13 @@
 
 
 
-pub const SLOPE_NUMERATOR: f32 = 255.0;
+pub(crate) const SLOPE_NUMERATOR: f32 = 255.0;
 use viewer_gpu::gradient_math::FieldDefines;
 
-pub const ALPHA_BIAS: i32 = 8;
+pub(crate) const ALPHA_BIAS: i32 = 8;
 pub const GRID_CELL: u32 = 16;
 pub const RADIUS_MULTIPLIER: f32 = 3.0;
-pub const DEFAULT_REGION_OPACITY: u8 = 255;
+pub(crate) const DEFAULT_REGION_OPACITY: u8 = 255;
 pub const NO_REGION: u32 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

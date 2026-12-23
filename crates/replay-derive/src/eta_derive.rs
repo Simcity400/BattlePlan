@@ -1,5 +1,5 @@
 
-use crate::rows::{DivisionMovementRow, RailwayGunCounterInputRow, RailwayGunEtaOperands};
+use crate::rows::{DivisionMovementRow, RailwayGunEtaOperands};
 use game_base::movement::army::{NormalEdgeOperands, PreparedNormalSpeed};
 use game_base::movement::unit::{EtaInputs, EtaLeg, EtaSpeed, eta_remaining};
 
@@ -43,7 +43,7 @@ pub fn unit_progress(
     Some(native_progress_fraction(numerator, denominator))
 }
 
-pub fn native_progress_fraction(numerator: i64, denominator: i64) -> i64 {
+pub(crate) fn native_progress_fraction(numerator: i64, denominator: i64) -> i64 {
     if denominator == 0
         || (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd
     {
@@ -151,7 +151,7 @@ pub fn common_modifier(
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct AirOperands {
+pub(crate) struct AirOperands {
     pub friendly: i64,
     pub enemy: i64,
     pub impact: i64,
@@ -159,7 +159,7 @@ pub struct AirOperands {
     pub defense: i64,
 }
 
-pub fn air_term(operands: Option<&AirOperands>) -> Result<i64, String> {
+pub(crate) fn air_term(operands: Option<&AirOperands>) -> Result<i64, String> {
     let Some(air) = operands.filter(|air| air.enemy > 0) else {
         return Ok(0);
     };
@@ -201,7 +201,7 @@ pub fn supply_severity(
     severity(available(operands)?, operands, factors)
 }
 
-pub fn attrition_supply_severity(
+pub(crate) fn attrition_supply_severity(
     operands: &SupplyOperands,
     threshold: i64,
     factors: &SupplyFactors<'_>,
@@ -253,7 +253,7 @@ fn severity(
     Ok(movement_product(multiplier.max(0), severity))
 }
 
-pub fn supply_term(
+pub(crate) fn supply_term(
     exiled: bool,
     operands: &SupplyOperands,
     factors: &SupplyFactors<'_>,
@@ -267,7 +267,7 @@ pub fn supply_term(
     ))
 }
 
-pub fn retreat_term(
+pub(crate) fn retreat_term(
     retreating: bool,
     withdrawing: bool,
     retreat_speed: i64,
@@ -299,7 +299,7 @@ pub fn fuel_factor(
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct EdgeTerms {
+pub(crate) struct EdgeTerms {
     pub terrain: i64,
     pub fort: Option<i64>,
     pub snow: Option<i64>,
@@ -308,7 +308,7 @@ pub struct EdgeTerms {
     pub river: Option<(i64, i64, i64)>,
 }
 
-pub fn edge_operands(terms: &EdgeTerms) -> NormalEdgeOperands {
+pub(crate) fn edge_operands(terms: &EdgeTerms) -> NormalEdgeOperands {
     NormalEdgeOperands {
         additive: terms
             .terrain
@@ -340,7 +340,7 @@ fn movement_product(a: i64, b: i64) -> i64 {
     a.wrapping_mul(b) / MOVEMENT_ONE
 }
 
-pub fn organisation_factor(
+pub(crate) fn organisation_factor(
     operands: Result<(i64, i64), String>,
     attacking: impl FnOnce() -> Result<bool, String>,
     defines: &Defines,
@@ -395,23 +395,6 @@ fn edge_distance(
     } else {
         distance(from, to)
     }
-}
-
-pub fn railway_gun_first_edge(
-    gun: &RailwayGunCounterInputRow,
-    province: impl Fn(u32) -> Option<ProvinceOperands>,
-    distance: impl Fn(u32, u32) -> Option<i64>,
-    defines: &Defines,
-) -> Option<i64> {
-    railway_gun_first_edge_of(
-        gun.gun,
-        gun.province,
-        gun.ordinary_path.first().copied(),
-        || gun.eta.require("RailwayGunCounterInputs.eta").ok().copied().flatten(),
-        province,
-        distance,
-        defines,
-    )
 }
 
 pub fn railway_gun_first_edge_of(

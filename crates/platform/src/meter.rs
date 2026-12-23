@@ -165,14 +165,14 @@ mod os {
     };
     use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
-    pub struct ProcessHandle {
+    pub(crate) struct ProcessHandle {
         pid: u32,
         handle: OwnedHandle,
     }
 
     impl ProcessHandle {
 
-        pub fn from_pid(pid: u32) -> io::Result<Self> {
+        pub(crate) fn from_pid(pid: u32) -> io::Result<Self> {
             // SAFETY: OpenProcess takes no pointers; a null return is checked before wrapping.
             let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
             if raw.is_null() {
@@ -339,14 +339,14 @@ mod os {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::process::Child;
 
-    pub struct ProcessHandle {
+    pub(crate) struct ProcessHandle {
         pid: u32,
         pidfd: OwnedFd,
     }
 
     impl ProcessHandle {
 
-        pub fn from_pid(pid: u32) -> io::Result<Self> {
+        pub(crate) fn from_pid(pid: u32) -> io::Result<Self> {
             // SAFETY: pidfd_open takes a pid and zero flags; negative return is checked before wrapping.
             let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as libc::c_int;
             if fd < 0 {
@@ -365,7 +365,7 @@ mod os {
             let mut pfd = libc::pollfd { fd: self.pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             // SAFETY: pfd is one valid local pollfd referencing an open pidfd owned by self.
             let ready = unsafe { libc::poll(&raw mut pfd, 1, 0) };
-            ready == 0
+            ready != 1 || pfd.revents & libc::POLLIN == 0
         }
 
         pub fn sample(&self) -> io::Result<ProcessMemory> {
@@ -437,4 +437,17 @@ mod os {
 
 }
 
-pub use os::{ProcessHandle, anchor, available_physical_memory, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
+#[cfg(windows)]
+const NO_SUCH_PROCESS: u32 = windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+#[cfg(target_os = "linux")]
+const NO_SUCH_PROCESS: i32 = libc::ESRCH;
+
+pub fn ended(pid: u32) -> bool {
+    match ProcessHandle::from_pid(pid) {
+        Ok(process) => !process.is_alive(),
+        Err(error) => error.raw_os_error() == Some(NO_SUCH_PROCESS as i32),
+    }
+}
+
+pub use os::{anchor, available_physical_memory, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
+pub(crate) use os::ProcessHandle;

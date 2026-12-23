@@ -18,7 +18,7 @@ use engine_native_memory::{
 use engine_native::ccountry::{self, Ahead};
 
 #[cfg(test)]
-pub const OPERATIVE_COUNT: usize = 0xfc;
+pub(crate) const OPERATIVE_COUNT: usize = 0xfc;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -62,7 +62,7 @@ pub fn walk_with_upgrades(
     )
 }
 
-pub fn walk_with_upgrades_buffer(
+pub(crate) fn walk_with_upgrades_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -244,7 +244,7 @@ pub fn walk_captured_operatives(
     )
 }
 
-pub fn walk_captured_operatives_buffer(
+pub(crate) fn walk_captured_operatives_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

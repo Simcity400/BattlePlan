@@ -8,8 +8,13 @@ use std::{
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+static PROBES: Mutex<Option<Vec<EncoderControl>>> = Mutex::new(Some(Vec::new()));
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,15 +28,15 @@ pub struct FfmpegInfo {
 
 const PREFERRED_ENCODERS: [&str; 5] = ["libx264", "h264_nvenc", "h264_qsv", "h264_amf", "libopenh264"];
 
-pub const MISSING_LINUX: &str = "FFmpeg was not found. Install your distribution's ffmpeg package with H.264 support, or choose an FFmpeg executable in Settings → Export encoding.";
-pub const MISSING_WINDOWS: &str = "FFmpeg was not found on PATH. Install FFmpeg or choose its executable in Settings → Export encoding.";
-pub const MISSING_AAC: &str = "This FFmpeg build has no AAC audio encoder. Turn off audio or choose an FFmpeg build with AAC support in Settings → Export encoding.";
+pub(crate) const MISSING_LINUX: &str = "FFmpeg was not found. Install your distribution's ffmpeg package with H.264 support, or choose an FFmpeg executable in Settings → Export encoding.";
+pub(crate) const MISSING_WINDOWS: &str = "FFmpeg was not found on PATH. Install FFmpeg or choose its executable in Settings → Export encoding.";
+pub(crate) const MISSING_AAC: &str = "This FFmpeg build has no AAC audio encoder. Turn off audio or choose an FFmpeg build with AAC support in Settings → Export encoding.";
 
 pub fn locate(explicit: Option<&Path>) -> io::Result<PathBuf> {
     locate_in(explicit, std::env::var_os("PATH").as_deref())
 }
 
-pub fn locate_in(explicit: Option<&Path>, search: Option<&OsStr>) -> io::Result<PathBuf> {
+pub(crate) fn locate_in(explicit: Option<&Path>, search: Option<&OsStr>) -> io::Result<PathBuf> {
     if let Some(path) = explicit
         && !path.as_os_str().is_empty()
     {
@@ -53,7 +58,17 @@ pub fn locate_in(explicit: Option<&Path>, search: Option<&OsStr>) -> io::Result<
 }
 
 pub fn probe(explicit: Option<&Path>) -> io::Result<FfmpegInfo> {
-    probe_controlled(explicit, &EncoderControl::new())
+    let control = EncoderControl::new();
+    PROBES.lock().unwrap_or_else(PoisonError::into_inner).as_mut().ok_or_else(cancelled)?.push(control.clone());
+    let found = probe_controlled(explicit, &control);
+    if let Some(running) = PROBES.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        running.retain(|held| !held.is(&control));
+    }
+    found
+}
+
+pub fn stop_probes() {
+    PROBES.lock().unwrap_or_else(PoisonError::into_inner).take().iter().flatten().for_each(EncoderControl::terminate);
 }
 
 pub(crate) fn probe_controlled(explicit: Option<&Path>, control: &EncoderControl) -> io::Result<FfmpegInfo> {
@@ -89,13 +104,13 @@ const X264_THREAD_PIXELS: u64 = 2 * 3840 * 2160;
 const X264_MAX_THREADS: u64 = 8;
 const X264_LOOKAHEAD: &str = "5";
 
-pub fn x264_threads(width: u32, height: u32) -> u64 {
+pub(crate) fn x264_threads(width: u32, height: u32) -> u64 {
     (X264_THREAD_PIXELS / (u64::from(width) * u64::from(height)).max(1)).clamp(1, X264_MAX_THREADS)
 }
 
 const COLOR_TAGS: [&str; 8] = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
 
-pub fn rate_args(encoder: &str, config: &VideoConfig) -> io::Result<Vec<String>> {
+pub(crate) fn rate_args(encoder: &str, config: &VideoConfig) -> io::Result<Vec<String>> {
     use crate::Rate;
     let text = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
     let capped = |bps: u32| text(&["-b:v", &bps.to_string(), "-maxrate", &bps.to_string(), "-bufsize", &VideoConfig::buffer_bits(bps).to_string()]);
@@ -119,7 +134,7 @@ pub fn rate_args(encoder: &str, config: &VideoConfig) -> io::Result<Vec<String>>
     Ok(args)
 }
 
-pub struct FfmpegSink {
+pub(crate) struct FfmpegSink {
     ffmpeg_path: PathBuf,
     encoder_name: String,
     width: u32,

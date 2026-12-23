@@ -35,7 +35,7 @@ use crate::{Recorded, RecordedForms, Writer, form_name, instances};
 
 pub(crate) mod batch;
 
-pub const DEFAULT_CHUNK_HOURS: usize = 720;
+pub(crate) const DEFAULT_CHUNK_HOURS: usize = 720;
 
 const PROCESS_BUDGET_MB: usize = 1_024;
 const MAX_REBUILD_ALLOWANCE_MB: usize = 4_096;
@@ -210,8 +210,6 @@ fn slice_reads_filter(forms: &[FormSpec]) -> Option<Vec<u32>> {
     (!allowed.is_empty()).then_some(allowed)
 }
 
-pub const UPDATING_RECORDING: &str = "Updating Recording";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RebuildProgress {
     pub forms_done: usize,
@@ -232,7 +230,7 @@ fn format_eta(remaining: Duration) -> String {
 }
 
 impl RebuildProgress {
-    pub fn estimate_remaining(&self) -> Option<Duration> {
+    pub(crate) fn estimate_remaining(&self) -> Option<Duration> {
         if self.hours_done == 0 || self.hours_done >= self.hours_total {
             return None;
         }
@@ -267,16 +265,6 @@ impl RebuildProgress {
         }
     }
 
-    pub fn hover_stale_names(&self) -> Option<String> {
-        if self.stale_names.is_empty() {
-            return None;
-        }
-        if self.stale_names.len() <= 12 {
-            Some(self.stale_names.join("\n"))
-        } else {
-            Some(format!("{}\n+ {} More", self.stale_names[..10].join("\n"), self.stale_names.len() - 10))
-        }
-    }
 }
 
 pub type ProgressSink = Arc<dyn Fn(RebuildProgress) + Send + Sync>;
@@ -747,7 +735,7 @@ impl Sink for DeferredSyncSink {
     }
 }
 
-pub fn rebuild_to_path(src: &RecordingFile, dst_path: &Path, facts: &Facts, options: &RebuildOptions) -> io::Result<RebuildReport> {
+pub(crate) fn rebuild_to_path(src: &RecordingFile, dst_path: &Path, facts: &Facts, options: &RebuildOptions) -> io::Result<RebuildReport> {
     check_cancelled(options.cancel.as_deref())?;
     let file = File::options().read(true).write(true).create_new(true).open(dst_path)?;
     let result = rebuild_file(src, file, facts, options);
@@ -772,7 +760,7 @@ fn rebuild_file(src: &RecordingFile, file: File, facts: &Facts, options: &Rebuil
 pub type ShardReadySink = Arc<dyn Fn(PathBuf, Vec<String>) + Send + Sync>;
 
 #[derive(Clone, Default)]
-pub struct CacheBuildOptions {
+pub(crate) struct CacheBuildOptions {
     pub wanted_groups: BTreeSet<String>,
     pub priority_groups: BTreeSet<String>,
     pub codec: Option<Codec>,
@@ -785,7 +773,7 @@ pub struct CacheBuildOptions {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CacheBuildReport {
+pub(crate) struct CacheBuildReport {
     pub built_groups: usize,
     pub cached_groups: usize,
     pub shard_paths: Vec<PathBuf>,
@@ -825,7 +813,7 @@ fn stale_for_groups(groups: BTreeSet<String>) -> StaleForms {
     }
 }
 
-pub fn build_groups_to_cache(
+pub(crate) fn build_groups_to_cache(
     src: &RecordingFile,
     facts: &Facts,
     options: &CacheBuildOptions,
@@ -859,6 +847,7 @@ pub fn build_groups_to_cache(
 
     let cache_dir = crate::local_cache::recording_dir_in(&root, src, options.lacking.as_ref());
     let _active_guard = crate::local_cache::mark_and_lock_dir(&cache_dir)?;
+    crate::local_cache::remove_left_behind(&cache_dir);
     crate::local_cache::touch_used(&cache_dir);
 
     let stale = stale_for_groups(remaining.clone());
@@ -980,9 +969,8 @@ pub fn build_groups_to_cache(
             }
             let _ = std::fs::remove_file(&final_path);
         }
-        let tmp_path = crate::local_cache::temp_path_for(&final_path);
+        let (tmp_path, file) = crate::local_cache::create_temp_for(&final_path)?;
         let write_result = (|| -> io::Result<()> {
-            let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp_path)?;
             let mut writer = FileWriter::create(FileSink::new(file)?)?;
             if let Some(c) = codec {
                 writer = writer.with_codec(c);
@@ -1058,15 +1046,6 @@ pub fn build_groups_to_cache(
         total_hours,
         unsettled: once.get().copied(),
     })
-}
-
-pub fn rebuild_to_memory(src: &RecordingFile, facts: &Facts, options: &RebuildOptions) -> io::Result<(Vec<u8>, RebuildReport)> {
-    let mut writer = FileWriter::create(Vec::new())?;
-    if let Some(codec) = options.codec {
-        writer = writer.with_codec(codec);
-    }
-    let report = rebuild_into_writer(src, &mut writer, facts, options)?;
-    Ok((writer.into_sink(), report))
 }
 
 fn rebuild_into_writer<S: Sink + Send>(

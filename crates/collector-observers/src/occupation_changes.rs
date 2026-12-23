@@ -18,14 +18,14 @@ static DEMAND: AtomicUsize = AtomicUsize::new(0);
 static LEGITIMACY_FORWARDER: AtomicPtr<LegitimacyUpdateForwarder> =
     AtomicPtr::new(std::ptr::null_mut());
 
-pub struct LegitimacyUpdateForwarder {
+pub(crate) struct LegitimacyUpdateForwarder {
     pub notify: fn(usize) -> Option<Notification<'static>>,
     pub enabled: fn(bool),
 }
 
 #[doc = " Register before patch installation, or unregister after native callbacks"]
 #[doc = " quiesce. Callbacks and their static registration live until DLL unload."]
-pub fn legitimacy_update_forwarder(receiver: Option<&'static LegitimacyUpdateForwarder>) {
+pub(crate) fn legitimacy_update_forwarder(receiver: Option<&'static LegitimacyUpdateForwarder>) {
     let next = receiver.map_or(std::ptr::null_mut(), |value| {
         std::ptr::from_ref(value).cast_mut()
     });
@@ -108,8 +108,7 @@ impl Hooks {
     /// The caller has verified this process's executable and owns installation and quiescence.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, String> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "naval_tree_changes")
-            && SITES.iter().all(|s| crate::verified(base, s.rva).is_ok())
+        if SITES.iter().all(|s| crate::verified(base, s.rva).is_ok())
         {
             let callbacks: [usize; SITES.len()] = [
                 update_levels as *const () as usize,

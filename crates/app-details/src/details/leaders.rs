@@ -31,10 +31,10 @@ use app_kit::draw_pass::PixelClip;
 
 pub const DETAIL: &str = native_land::detail::leaders::DETAIL;
 pub const TITLE: &str = "General Career";
-pub const NAVY_TITLE: &str = "Admiral Career";
+pub(crate) const NAVY_TITLE: &str = "Admiral Career";
 pub const SIZE: (f32, f32) = (560.0, 820.0);
 pub const TWO_SIZE: (f32, f32) = (900.0, 640.0);
-pub const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, pauses: false };
+pub(crate) const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, pauses: false };
 
 
 pub const SETTINGS_NAME: &str = "Window Settings";
@@ -69,11 +69,11 @@ pub const PORTRAIT: &str = "Portrait";
 
 pub const READING_DOSSIER: &str = BUSY;
 pub const OUTSIDE_BRANCH: &str = "This date is outside the shown history.";
-pub const NOT_ANSWERED: &str = "The recording’s reader gave no answer for this commander; try again.";
+pub(crate) const NOT_ANSWERED: &str = "The recording’s reader gave no answer for this commander; try again.";
 pub const PIN_NO_CAMPAIGN: &str = "Open a campaign first: there is no recorded history to pin.";
 pub const PIN_HISTORY_CHANGED: &str = "The campaign history changed, so this commander cannot be pinned.";
 pub const PIN_NO_REFERENCE: &str = "That commander has no recorded reference to pin.";
-pub const PIN_EMPTY_HISTORY: &str = "This history holds no recorded hours, so there is nothing to pin.";
+pub(crate) const PIN_EMPTY_HISTORY: &str = "This history holds no recorded hours, so there is nothing to pin.";
 pub const PIN_OUTSIDE_HISTORY: &str = "This time is outside the recorded history, so there is nothing to pin.";
 pub const PIN_UNRECORDED_TIME: &str = "This time is not recorded, so there is nothing to pin.";
 pub const PIN_NO_WIDGET: &str = "The source widget is no longer on this layout, so this commander cannot be pinned below it.";
@@ -413,7 +413,7 @@ impl Held {
         }
     }
 
-    pub fn has_hit(&self, hit: Hit) -> bool {
+    pub(crate) fn has_hit(&self, hit: Hit) -> bool {
         self.laid.as_ref().is_some_and(|laid| laid.hits.iter().any(|(_, h)| *h == hit))
     }
 

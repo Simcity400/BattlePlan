@@ -46,7 +46,7 @@ pub fn settings_of(folders: &platform::Folders) -> Result<app_state::settings::S
     Ok(settings)
 }
 
-pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
+pub(crate) fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
     crate::native::campaign(path)
 }
@@ -312,7 +312,7 @@ impl Reader {
 
 pub const IN_USE: &str = "Another BattlePlan is already using this data folder, so this one is closing";
 
-pub const INSTANCE_LOCK: &str = "instance.lock";
+pub(crate) const INSTANCE_LOCK: &str = "instance.lock";
 
 static INSTANCE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
@@ -354,7 +354,7 @@ pub fn open(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording
     open_watched(path, joins, || Ok(()))
 }
 
-pub fn open_watched(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
+pub(crate) fn open_watched(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
     open_watched_with(path, joins, &recorder_forms::recorded::OpenControl::default(), between)
 }
 
@@ -572,13 +572,7 @@ fn read_library_cache(path: &Path, folder: &Path) -> LibraryIndexCache {
 
 fn write_library_cache(path: &Path, cache: &LibraryIndexCache) {
     let Ok(bytes) = serde_json::to_vec(cache) else { return };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let temp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if std::fs::write(&temp, bytes).is_ok() {
-        let _ = std::fs::rename(&temp, path);
-    }
+    let _ = content_reader_layers::disk_cache::write_atomic(path, &bytes);
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {

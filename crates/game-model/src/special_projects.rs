@@ -25,7 +25,7 @@ pub const fn read_is_current(read_hour: i32, hour: i32) -> bool {
     read_hour <= hour && hour - read_hour < STAGGER_PERIOD
 }
 
-pub const fn completion_definition(
+pub(crate) const fn completion_definition(
     counted: bool,
     is_last_entry: bool,
     entry_date: i32,

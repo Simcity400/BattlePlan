@@ -3,7 +3,7 @@ use engine_native_memory::{Memory, read as read_native};
 use engine_native::modifier_accumulator;
 use engine_sites::Rva;
 
-pub const CARRIER_STANCE: usize = 0x4ec;
+pub(crate) const CARRIER_STANCE: usize = 0x4ec;
 const FLEET_LEADER_REFERENCE: usize = 0xb0;
 const LEADER_MODIFIER_COOLDOWN: usize = 0xe84;
 const LEADER_MODIFIERS: usize = 0x418;

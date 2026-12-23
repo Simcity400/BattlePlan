@@ -19,7 +19,7 @@ use widget_models::heat::{LanesModel, Scale};
 use crate::territory_breakdown::TERRITORY_REGIONS;
 use crate::weather::{CHOOSE_PROMPT, LAST_MONTH, ORDER, REGIONS, WEATHER, home, picked, region_lane, region_name, unshown_region};
 
-pub const COL_MODIFIER: &str = "modifier";
+pub(crate) const COL_MODIFIER: &str = "modifier";
 pub const ABSENT: &str = "Weather was not recorded for this region at this hour";
 pub const NOT_RECORDED: &str = "The region's weather modifier was not recorded at this hour";
 const NO_DEFINITION: &str = "This modifier is not in the recording's game content";
@@ -379,8 +379,8 @@ fn first_modifier(_: &str, _: &State) -> Result<Followed<String>, String> {
     Ok(Followed::Row(FIRST_MODIFIER.to_owned()))
 }
 
-pub static MODIFIER_CHOICES: Choices = Choices { dataset: &MODIFIER_NAMES, key: "", label: "name", art: None, group: None, choose: "Choose A Modifier", find: "Find A Modifier", every: None, unset: Unset::Follow(first_modifier) };
-pub const MODIFIER_OPTION: OptionSpec = OptionSpec { name: "modifier", label: "Modifier", kind: OptionKind::Row(&MODIFIER_CHOICES) };
+pub(crate) static MODIFIER_CHOICES: Choices = Choices { dataset: &MODIFIER_NAMES, key: "", label: "name", art: None, group: None, choose: "Choose A Modifier", find: "Find A Modifier", every: None, unset: Unset::Follow(first_modifier) };
+pub(crate) const MODIFIER_OPTION: OptionSpec = OptionSpec { name: "modifier", label: "Modifier", kind: OptionKind::Row(&MODIFIER_CHOICES) };
 
 const READS: &[Read] = &[
     Read { dataset: &WEATHER_MODIFIERS, params: &[] },
@@ -423,7 +423,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     lanes::step_beside(&LOOK, beside, slice, model, gains, hour, Some(&only))
 }
 
-pub static MODIFIERS_VIEW: View = View {
+pub(crate) static MODIFIERS_VIEW: View = View {
     kind: "weather-by-region",
     view: "modifiers",
     title: "Weather By Region",

@@ -55,7 +55,7 @@ fn fold<'t>(table: Result<&'t FoldingTable, String>, refused: &mut BTreeMap<Stri
 }
 
 #[derive(Default)]
-pub struct FindState {
+pub(crate) struct FindState {
     pub view: FindView,
     pub open: bool,
     pub field: Field,
@@ -122,7 +122,7 @@ impl FindState {
     pub fn focus_battle(&mut self, battle: Option<Battle>) {
         if self.battle != battle {
             self.battle = battle;
-            self.pending_battle = battle.or(self.pending_battle);
+            self.pending_battle = battle;
         }
     }
 

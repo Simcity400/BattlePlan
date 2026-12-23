@@ -4,7 +4,7 @@ use scene_style::{ChromeStyle, ColourRole, Tokens, TypeRole};
 use crate::metrics::{self, Density};
 use crate::text::{colour, radius, rich_text};
 
-pub const ARROWS: [&str; 4] = ["↑", "↓", "←", "→"];
+pub(crate) const ARROWS: [&str; 4] = ["↑", "↓", "←", "→"];
 
 pub fn font(c: &ChromeStyle, density: Density, part: &str) -> TypeRole {
     let caps = metrics::keycap(c, density);

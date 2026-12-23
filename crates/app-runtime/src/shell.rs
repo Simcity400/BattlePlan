@@ -40,20 +40,19 @@ use crate::pool::{InFrame, Pool};
 use shared_folders::SharedKnown;
 
 pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
-pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
-pub const FILE_JOB: &str = "file job";
-pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
-pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
-pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
-pub const SCRAMBLE_SHIFT: u32 = 33;
+pub(crate) const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
+pub(crate) const FILE_JOB: &str = "file job";
+pub(crate) const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
+pub(crate) const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
+pub(crate) const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
+pub(crate) const SCRAMBLE_SHIFT: u32 = 33;
 pub const NOT_SETTLED: &str = "BattlePlan could not finish saving before it closed";
 pub const NOT_SAVED: &str = "BattlePlan closed, but its last save failed";
 pub const HELD_BY_SCRIPT: &str = "held by the script";
 pub const UNFINISHED: &str = "BattlePlan stopped waiting at its closing deadline for";
 pub use app_base::publish::UNCONFIRMED_BY_SCRIPT;
 pub const FINISH_SECONDS: u64 = 10;
-#[cfg(not(windows))]
-const EXIT_GPU_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const SAVES_AT_ONCE: usize = 2;
 pub type Pixels = [u32; 2];
 
 fn undrawn(what: &str, why: &app_capture::capture::CaptureError) -> String {
@@ -138,10 +137,10 @@ type RecycledGpu = (Gpu, Option<Vec<u8>>);
 #[derive(Default)]
 struct GpuRecycle {
     pending: Option<std::sync::mpsc::Receiver<Result<RecycledGpu, String>>>,
+    recycling: Option<std::thread::JoinHandle<()>>,
     ready: Option<RecycledGpu>,
     retiring: Vec<std::thread::JoinHandle<()>>,
     windows: Vec<Arc<viewer_window_host::Service>>,
-    leaving: Vec<std::sync::Weak<viewer_window_host::Service>>,
     ending: Arc<()>,
 }
 
@@ -159,7 +158,7 @@ impl GpuRecycle {
         let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
         let ending = Arc::clone(&self.ending);
-        if std::thread::Builder::new()
+        if let Ok(handle) = std::thread::Builder::new()
             .name("battleplan gpu recycle".into())
             .spawn(move || {
                 viewer_runtime::worker_priority::background_priority();
@@ -176,9 +175,9 @@ impl GpuRecycle {
                 wake();
                 engine_heap::purge_all();
             })
-            .is_ok()
         {
             self.pending = Some(rx);
+            self.recycling = Some(handle);
         }
     }
 
@@ -232,17 +231,13 @@ impl GpuRecycle {
     fn retire(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.retiring.retain(|handle| !handle.is_finished());
         let windows = std::mem::take(&mut self.windows);
-        self.leaving.retain(|service| service.strong_count() > 0);
-        self.leaving.extend(windows.iter().map(Arc::downgrade));
-        let earlier = std::mem::take(&mut self.retiring);
+        let (recycling, earlier) = (self.recycling.take(), std::mem::take(&mut self.retiring));
         if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
-            for handle in earlier {
+            for handle in recycling.into_iter().chain(earlier) {
                 let _ = handle.join();
             }
-            if !windows.iter().all(|service| service.close()) {
-                return;
-            }
+            windows.iter().for_each(|service| service.close());
             drop(windows);
             viewer::embed::drop_device(old.device());
             old.queue().submit(std::iter::empty());
@@ -274,12 +269,6 @@ impl GpuRecycle {
         for handle in self.retiring.drain(..) {
             let _ = handle.join();
         }
-    }
-
-    fn shutdown(&mut self) {
-        self.pending = None;
-        self.leaving.iter().filter_map(std::sync::Weak::upgrade).for_each(|service| service.abandon());
-        self.wait_retire();
     }
 }
 
@@ -325,7 +314,7 @@ struct StartupPrewarm {
     want_groups: bool,
 }
 
-pub(crate) type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
+pub type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
 
 fn load_prewarmed_art(reader: &Arc<Reader>, art_folders: (PathBuf, PathBuf, PathBuf, io::Guard)) -> PrewarmedArt {
     let (game, user, cache, guard) = art_folders;
@@ -763,6 +752,24 @@ struct AnalyticsRefresh {
     work: RefreshWork,
 }
 
+fn hold(pool: &mut Pool<Done>, holding: &mut Option<Gate>, held: bool) {
+    if let Some(gate) = holding.take() {
+        *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        gate.1.notify_all();
+    }
+    if held {
+        let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
+        for _ in 0..pool.threads() {
+            let gate = Arc::clone(&gate);
+            pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
+                released(&gate);
+                Done::Held
+            }, |_| Done::Held);
+        }
+        *holding = Some(gate);
+    }
+}
+
 fn join_refresh_handles(
     active: &mut BTreeMap<Role, AnalyticsRefresh>,
     cancelled: &mut Vec<std::thread::JoinHandle<()>>,
@@ -786,7 +793,7 @@ impl crate::export::Watch for Progressing {
     }
 }
 
-pub const NOT_OPEN: &str = "The recording to export is no longer open";
+pub(crate) const NOT_OPEN: &str = "The recording to export is no longer open";
 
 enum Installed {
     Unasked,
@@ -1144,6 +1151,7 @@ pub struct Shell {
     pub(crate) lists: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
+    saves: Pool<Done>,
     pub(crate) published: crate::publish::Shared,
     opening: BTreeMap<Role, OpeningProgress>,
     analytics_refreshes: BTreeMap<Role, AnalyticsRefresh>,
@@ -1177,6 +1185,7 @@ pub struct Shell {
     encoders: Option<(app_state::settings::ExportBackend, Option<app_base::chrome_host::Encoders>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Gate>,
+    held_saves: Option<Gate>,
     finish_budget: std::time::Duration,
     answer_wait: Option<std::time::Duration>,
     first_frame_drawn: bool,
@@ -1284,7 +1293,6 @@ pub struct Shell {
     reader_windows: crate::details::reader::Readers,
     gpu_recycle: GpuRecycle,
     last_trim: std::time::Instant,
-    cache_writer: Option<std::thread::JoinHandle<()>>,
     keep_shared_caches: bool,
     exit: bool,
 }
@@ -1306,7 +1314,7 @@ fn zoom(app: &App) -> f32 {
 
 const MAP_FRAMES_TO_LIST: u8 = 3;
 
-pub fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
+pub(crate) fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
     let interval = 1.0 / f64::from(limit?);
     (since < interval).then_some(interval - since)
 }
@@ -1374,7 +1382,7 @@ fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
 
 const ART_HELD_SECONDS: f64 = 1.5;
 
-pub const UNKNOWN_DISPLAY_RATE: f64 = 60.0;
+pub(crate) const UNKNOWN_DISPLAY_RATE: f64 = 60.0;
 
 pub fn frame_rate(settings: &app_state::settings::Settings, display: Option<f64>) -> f64 {
     match settings.appearance.frame_rate {
@@ -1453,6 +1461,7 @@ pub struct PreparedShell {
     text: Arc<TextSystem>,
     dashboard: Dashboard,
     pool: Pool<Done>,
+    saves: Pool<Done>,
     opening: BTreeMap<Role, OpeningProgress>,
     lists: u64,
     startup_listing: bool,
@@ -1551,7 +1560,7 @@ impl Shell {
         &self.app
     }
 
-    pub fn enable_trace(&mut self) {
+    pub(crate) fn enable_trace(&mut self) {
         self.trace = true;
     }
 
@@ -1568,7 +1577,13 @@ impl Shell {
     }
 
     pub fn in_flight(&self) -> u64 {
-        self.pool.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
+        self.pool.in_flight() + self.saves.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
+    }
+
+    fn collect_finished(&mut self) {
+        self.held.extend(self.pool.finished());
+        self.held.extend(self.saves.finished());
+        self.drain_export_preview_done();
     }
 
     fn drain_export_preview_done(&mut self) {
@@ -1618,10 +1633,9 @@ impl Shell {
             let result = done.unwrap_or_else(|| Err(std::io::Error::other("analytics refresh worker stopped")));
             self.finish_analytics_refresh(role, entry.from_revision, result);
         }
-        while self.pool.in_flight() > 0 {
-            match self.pool.wait_one() {
-                Some(done) => self.held.push(done),
-                None => break,
+        for pool in [&mut self.pool, &mut self.saves] {
+            while let Some(done) = pool.wait_one() {
+                self.held.push(done);
             }
         }
         if let Some(worker) = &self.export_preview_worker {
@@ -1643,7 +1657,7 @@ impl Shell {
         engine_heap::purge_all();
     }
 
-    pub fn release_all_caches(&mut self) {
+    pub(crate) fn release_all_caches(&mut self) {
         self.tab_prewarm.reset(None);
         self.renderer.release_page_cache();
         content_reader_layers::release_playback_caches();
@@ -1653,14 +1667,13 @@ impl Shell {
         recording::release_scratch();
     }
 
-    pub fn fail_jobs(&mut self, jobs: u32) {
+    pub(crate) fn fail_jobs(&mut self, jobs: u32) {
         self.pool.fail_next(jobs);
     }
 
     pub fn scramble(&mut self, seed: u64) {
         self.settle();
-        self.held.extend(self.pool.finished());
-        self.drain_export_preview_done();
+        self.collect_finished();
         let mut state = seed;
         for at in (1..self.held.len()).rev() {
             state = state.wrapping_mul(SCRAMBLE_MULTIPLIER).wrapping_add(SCRAMBLE_INCREMENT);
@@ -1684,11 +1697,11 @@ impl Shell {
         shutdown::finish(self)
     }
 
-    pub fn finish_within(&mut self, budget: std::time::Duration) {
+    pub(crate) fn finish_within(&mut self, budget: std::time::Duration) {
         self.finish_budget = budget;
     }
 
-    pub fn answer_within(&mut self, budget: std::time::Duration) {
+    pub(crate) fn answer_within(&mut self, budget: std::time::Duration) {
         self.answer_wait = Some(budget);
     }
 
@@ -1720,28 +1733,24 @@ impl Shell {
         self.dashboard.offer();
     }
 
-    pub fn bind_close_coordinator(&mut self, coordinator: Arc<crate::update_host::CloseCoordinator>) {
+    pub(crate) fn bind_close_coordinator(&mut self, coordinator: Arc<crate::update_host::CloseCoordinator>) {
         self.updates.bind_interactive(coordinator);
     }
 
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
         self.previews.close();
-        if let Some(mut worker) = self.export_preview_worker.take() {
-            worker.shutdown();
-        }
-        self.clear_export_texture();
-        self.export_shot = None;
         viewer::embed::hold_late_parts(false);
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }
-        self.gpu_recycle.shutdown();
-        if let Some(writer) = self.cache_writer.take() {
-            let _ = writer.join();
-        }
-        #[cfg(not(windows))]
-        let _ = self.gpu.device().poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(EXIT_GPU_WAIT) });
+    }
+
+    pub fn leave(mut self) {
+        self.shutdown();
+        video_export::ffmpeg::stop_probes();
+        self.export_held = None;
+        std::mem::forget(self);
     }
 
     pub fn turn(&mut self, input: FrameInput, window: &Window, target: impl FnOnce(&Gpu) -> Option<wgpu::SurfaceTexture>) -> (Turn, FrameOutput, Option<wgpu::SurfaceTexture>) {
@@ -1766,7 +1775,7 @@ impl Shell {
         (Turn::Drawn, output, Some(texture))
     }
 
-    pub fn turn_offscreen(&mut self, input: FrameInput, window: &Window, texture: &wgpu::Texture) -> (Turn, FrameOutput) {
+    pub(crate) fn turn_offscreen(&mut self, input: FrameInput, window: &Window, texture: &wgpu::Texture) -> (Turn, FrameOutput) {
         if let Some(why) = self.gpu.lost() {
             return (Turn::DeviceLost, self.lost_turn(input, why));
         }
@@ -1782,7 +1791,7 @@ impl Shell {
         (Turn::Drawn, frame::draw(self, input, Some(texture)))
     }
 
-    pub fn turn_without_draw(&mut self, input: FrameInput, window: &Window) -> (Turn, FrameOutput) {
+    pub(crate) fn turn_without_draw(&mut self, input: FrameInput, window: &Window) -> (Turn, FrameOutput) {
         if let Some(why) = self.gpu.lost() {
             return (Turn::DeviceLost, self.lost_turn(input, why));
         }
@@ -1825,8 +1834,7 @@ impl Shell {
 
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
         let _in = InFrame::enter();
-        self.held.extend(self.pool.finished());
-        self.drain_export_preview_done();
+        self.collect_finished();
         self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
@@ -1927,12 +1935,12 @@ impl Shell {
         FrameOutput { exit: self.exit, platform: None }
     }
 
-    pub fn display_rate(&mut self, hz: Option<f64>) {
+    pub(crate) fn display_rate(&mut self, hz: Option<f64>) {
         self.display_rate = hz;
         viewer_runtime::display_refresh::pace_at(frame_rate(self.app.settings().value(), self.display_rate));
     }
 
-    pub fn system_theme(&mut self, dark: bool) {
+    pub(crate) fn system_theme(&mut self, dark: bool) {
         let (reduced, glass) = (crate::style::system_reduced_motion(), crate::style::system_transparency());
         if (self.system_dark, self.system_reduced, self.system_glass) != (dark, reduced, glass) {
             (self.system_dark, self.system_reduced, self.system_glass) = (dark, reduced, glass);
@@ -1940,7 +1948,7 @@ impl Shell {
         }
     }
 
-    pub fn take_grab(&mut self) -> Option<bool> {
+    pub(crate) fn take_grab(&mut self) -> Option<bool> {
         self.cursor_grab.take()
     }
 
@@ -1948,7 +1956,7 @@ impl Shell {
         &self.gpu
     }
 
-    pub fn gpu_info(&self) -> wgpu::AdapterInfo {
+    pub(crate) fn gpu_info(&self) -> wgpu::AdapterInfo {
         self.gpu.map.adapter.get_info()
     }
 
@@ -1964,16 +1972,21 @@ impl Shell {
         }
     }
 
-    pub fn mark_device_lost(&self, why: &str) {
+    pub(crate) fn mark_device_lost(&self, why: &str) {
         self.gpu.mark_lost(why);
     }
 
-    pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
-        let (gpu, cache) = self.gpu_recycle.poll()?;
-        if self.map.holds_scene() {
+    fn still_wanted(&mut self, (gpu, cache): RecycledGpu) -> Option<RecycledGpu> {
+        if self.map.holds_scene() || gpu.instance() != self.gpu.instance() {
             self.gpu_recycle.retire(gpu, None, None);
             return None;
         }
+        Some((gpu, cache))
+    }
+
+    pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
+        let recycled = self.gpu_recycle.poll()?;
+        let (gpu, cache) = self.still_wanted(recycled)?;
         if self.dashboard.patched || self.dashboard.turning() || self.chrome.moving() {
             self.gpu_recycle.park_ready((gpu, cache));
             self.redraw = true;
@@ -1983,15 +1996,11 @@ impl Shell {
     }
 
     pub fn wait_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
-        let (gpu, cache) = self.gpu_recycle.wait_open()?;
-        if self.map.holds_scene() {
-            self.gpu_recycle.retire(gpu, None, None);
-            return None;
-        }
-        Some((gpu, cache))
+        let recycled = self.gpu_recycle.wait_open()?;
+        self.still_wanted(recycled)
     }
 
-    pub fn retire_gpu_async(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
+    pub(crate) fn retire_gpu_async(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.gpu_recycle.retire(old, old_instance, prev_shared);
     }
 
@@ -2025,7 +2034,7 @@ impl Shell {
         }
     }
 
-    pub fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
+    pub(crate) fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
         self.previews.cancel_superseded(&app_state::export::Exporting::Idle, None);
         if let Some(worker) = &self.export_preview_worker {
             worker.clear_sync();
@@ -3288,6 +3297,13 @@ impl Shell {
         }
     }
 
+    fn take_back_map(&mut self) {
+        if self.lent.take().is_some() {
+            self.map.take_back();
+            self.map_framed = f64::NEG_INFINITY;
+        }
+    }
+
     fn battle_map_options(&self) -> dashboard_core::protocol::MapOptions {
         let (country, country_slot) = self.app.map_observer();
         dashboard_core::protocol::MapOptions { country: country.map(str::to_owned), country_slot, fog: false, picker_hidden: true, ..Default::default() }
@@ -3362,6 +3378,9 @@ impl Shell {
             MapAt::Lend(lend) => Some(lend),
             _ => None,
         };
+        if lend.is_none() {
+            self.take_back_map();
+        }
         let surface = match at {
             MapAt::Page | MapAt::Lend(_) => Surface::Map(0),
             MapAt::PopOut { .. } => Surface::Map(1),
@@ -3396,19 +3415,16 @@ impl Shell {
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Detail(lend.id), Some(lend.sample))
             }
             MapAt::Page => {
-                self.lent = None;
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
                 self.map.options(&self.app.map_options());
-                (area, window_focused && !covered && self.app.input().focus() == Surface::Map(0), sample)
+                (area, window_focused && !covered && self.reached(self.app.input().focus()) == Surface::Map(0), sample)
             }
             MapAt::Tile { area, .. } => {
-                self.lent = None;
                 self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(2), sample)
             }
             MapAt::PopOut { area, pixels_per_point, focused } => {
-                self.lent = None;
                 map_ppp = pixels_per_point;
                 self.map.options(&self.app.map_options());
                 (area, focused, sample)
@@ -3939,20 +3955,26 @@ impl Shell {
         }
     }
 
-    pub fn take_popout(&mut self) -> Vec<app_state::map::PopOutEffect> {
+    pub(crate) fn take_popout(&mut self) -> Vec<app_state::map::PopOutEffect> {
         std::mem::take(&mut self.popout_asks)
     }
 
-    pub fn ask_window(&mut self, ask: crate::chrome::WindowAsk) {
+    pub(crate) fn ask_window(&mut self, ask: crate::chrome::WindowAsk) {
         self.window_asks.push(ask);
     }
 
-    pub fn take_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
+    pub(crate) fn take_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
         std::mem::take(&mut self.window_asks)
     }
 
-    pub fn set_full_screen(&mut self, at: Option<FullScreen>) {
+    pub(crate) fn set_full_screen(&mut self, at: Option<FullScreen>) {
         if self.full_screen != at {
+            if at == Some(FullScreen::Main) {
+                self.route(egui::Event::PointerGone);
+                if let Some(left) = self.routing.hovered.take() {
+                    self.give(left, egui::Event::PointerGone);
+                }
+            }
             self.full_screen = at;
             self.routing.escape = None;
             if at.is_none() {
@@ -4022,7 +4044,7 @@ impl Shell {
         }
     }
 
-    pub fn window_maximised(&mut self, maximised: bool) {
+    pub(crate) fn window_maximised(&mut self, maximised: bool) {
         if self.maximised != maximised {
             self.maximised = maximised;
             self.redraw = true;
@@ -4256,15 +4278,15 @@ impl Shell {
         self.frame_wants.extend(wants);
     }
 
-    pub fn popout_awaits(&self, token: Token) -> bool {
+    pub(crate) fn popout_awaits(&self, token: Token) -> bool {
         app_state::Machine::awaiting(self.app.popout()).contains(&token)
     }
 
-    pub fn grab_in_popout(&self) -> bool {
+    pub(crate) fn grab_in_popout(&self) -> bool {
         self.app.input().grab() == Some(Surface::Map(1))
     }
 
-    pub fn popout_turn(&mut self, frame: crate::popout::PopOutFrame, texture: Option<&wgpu::Texture>) -> crate::popout::PopOutOutput {
+    pub(crate) fn popout_turn(&mut self, frame: crate::popout::PopOutFrame, texture: Option<&wgpu::Texture>) -> crate::popout::PopOutOutput {
         use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
         if self.app.map_place() != Some(MapSurface::PopOut) || frame.size[0] == 0 || frame.size[1] == 0 {
             return crate::popout::PopOutOutput::default();
@@ -4420,7 +4442,7 @@ impl Shell {
         output
     }
 
-    pub fn take_popout_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
+    pub(crate) fn take_popout_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
         std::mem::take(&mut self.popout_window_asks)
     }
 
@@ -4430,7 +4452,7 @@ impl Shell {
     }
 
     fn details_shown(&self) -> bool {
-        matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some()
+        matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some() && self.full_screen != Some(FullScreen::Main)
     }
 
     fn battles_pass(&mut self, dt: f64, clock_held: bool) {
@@ -4868,7 +4890,7 @@ impl Shell {
 
     fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
-        let focus = self.battles.get(id).and_then(|held| held.focus);
+        let focus = self.battles.get(id).and_then(|held| held.focus).and_then(|hit| self.battles.hit_of(id, crate::details::battle::key(hit)));
         if !self.window_key(id, key, modifiers, |shell, back| shell.battles.get_mut(id).is_some_and(|held| held.focus_next(back))) {
             match key {
                 Key::Enter | Key::Space if focus.is_some_and(crate::details::battle::presses) => {
@@ -4951,6 +4973,9 @@ impl Shell {
     }
 
     fn details_pass(&mut self, location: Location, dt: f64) {
+        if self.full_screen == Some(FullScreen::Main) {
+            return;
+        }
         let eps = scene_style::scroll_eps(self.pixels_per_point);
         let detail_reduced = self.look.reduced || !self.details_shown();
         let detail_scrolling = self.details.tick_scroll(dt as f32, detail_reduced, eps)
@@ -4982,6 +5007,10 @@ impl Shell {
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &cx, self.pixels_per_point, &self.reader_windows).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
+            let map_away = match self.app.map_place() {
+                Some(MapSurface::PopOut) => Some(crate::map::IN_POPOUT),
+                _ => (!self.map.is_open()).then_some(crate::details::battle::MAP_WAITS),
+            };
             self.battles.set_reduced(self.look.reduced);
             self.battles.sync(
                 self.app.details(),
@@ -4993,7 +5022,7 @@ impl Shell {
                 self.pixels_per_point,
                 self.revision,
                 lent,
-                self.map.is_open(),
+                map_away,
                 &resolve_country,
                 country_rev,
             )
@@ -5030,15 +5059,18 @@ impl Shell {
         }
     }
 
-    pub fn detail_census(&self) -> crate::details::Census {
+    pub(crate) fn detail_census(&self) -> crate::details::Census {
         self.details.census().plus(self.battles.census()).plus(self.games.census()).plus(self.leaders.census())
     }
 
     pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned).collect();
-        let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| widget_core::ArtAtlas::sprite(&self.art, handle, *size).is_none()).count();
-        if art > 0 {
-            out.push(format!("{art} pictures in a window are loading"));
+        let mut out: Vec<String> = Vec::new();
+        if self.full_screen != Some(FullScreen::Main) {
+            out.extend(self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned));
+            let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| widget_core::ArtAtlas::sprite(&self.art, handle, *size).is_none()).count();
+            if art > 0 {
+                out.push(format!("{art} pictures in a window are loading"));
+            }
         }
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
@@ -5759,7 +5791,15 @@ impl Shell {
         self.give(to, event);
     }
 
+    fn reached(&self, to: Surface) -> Surface {
+        match to {
+            Surface::Detail(_) if self.full_screen == Some(FullScreen::Main) => Surface::Map(0),
+            to => to,
+        }
+    }
+
     fn give(&mut self, to: Surface, event: egui::Event) {
+        let to = self.reached(to);
         if self.trace
             && let egui::Event::Key { key, pressed: true, .. } = &event
         {
@@ -6302,11 +6342,11 @@ impl Shell {
         );
     }
 
-    pub fn watched_folder(&self) -> Option<&Path> {
+    pub(crate) fn watched_folder(&self) -> Option<&Path> {
         self.watcher.as_ref().map(|watcher| watcher.folder.as_path())
     }
 
-    pub fn visible_widgets(&self) -> usize {
+    pub(crate) fn visible_widgets(&self) -> usize {
         self.dashboard.visible()
     }
 
@@ -6314,7 +6354,7 @@ impl Shell {
         self.chrome.find(label)
     }
 
-    pub fn pressable(&self, label: &str, at: Option<egui::Pos2>) -> Result<egui::Pos2, String> {
+    pub(crate) fn pressable(&self, label: &str, at: Option<egui::Pos2>) -> Result<egui::Pos2, String> {
         let at = at.ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
         if !self.chrome.context().content_rect().contains(at) {
             return Err(format!("“{label}” is not on screen: it is outside the window, so a press would press nothing."));
@@ -6476,7 +6516,7 @@ impl Shell {
             return;
         }
         let Some(key) = SizeProbe::key(job) else { return };
-        let named = job.destination.clone().unwrap_or_else(|| std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), job)));
+        let named = std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), job));
         let probed = app_state::export::Job { destination: Some(named), ..job.clone() };
         let (Ok(inputs), Some(reader)) = (self.export_inputs(&probed), self.export_reader(&probed)) else { return };
         let queued = self.previews.queue_size_probe();
@@ -6595,7 +6635,7 @@ impl Shell {
                 self.exporting = Some(Exporting { token, control: control.clone(), progress });
                 self.export_jobs += 1;
                 let work = video_export::Work { job: self.export_jobs, generation: 1 };
-                self.pool.run_named(
+                self.saves.run_named(
                     "video export".to_owned(),
                     move || {
                         let result = crate::export::freeze(inputs, &reader).map_err(|why| (why, None)).and_then(|recipe| {
@@ -6619,7 +6659,7 @@ impl Shell {
             ExportEffect::SavePartial { token, .. } => match self.export_held.take() {
                 Some((held_token, held)) if held_token == token => {
                     let published = Arc::clone(&self.published);
-                    self.pool.run(move || Done::ExportPartial { token, result: (*held).publish(&published).map(|saved| { let bytes = file_bytes(&saved.path); (saved, bytes) }) }, move |why| Done::ExportPartial { token, result: Err(why) });
+                    self.saves.run_named("video export kept".to_owned(), move || Done::ExportPartial { token, result: (*held).publish(&published).map(|saved| { let bytes = file_bytes(&saved.path); (saved, bytes) }) }, move |why| Done::ExportPartial { token, result: Err(why) });
                 }
                 other => {
                     self.export_held = other;
@@ -7010,14 +7050,19 @@ impl Shell {
         self.redraw = true;
     }
 
-    fn content_changed(&mut self, held: &(PathBuf, PathBuf)) {
+    fn change_content(&mut self, (game, user): (PathBuf, PathBuf)) {
+        let before = content_reader_layers::install_dirs();
         let open: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
+        for (_, reader) in open.iter().filter(|(_, reader)| !reader.native().holds_complete_analytics()) {
+            reader.native().hold_content(&before);
+        }
+        content_reader_layers::set_install_dirs(game, user);
+        content_reader_layers::release_playback_caches();
         self.groups_asked.clear();
         self.countries_failed.clear();
         self.countries_asked.clear();
         for (role, reader) in open {
             if !reader.native().holds_complete_analytics() {
-                reader.native().hold_content(held);
                 self.content_changed.insert(role);
                 self.queue_analytics_refresh(role, &reader, false);
                 continue;
@@ -7262,7 +7307,7 @@ impl Shell {
         }
     }
 
-    pub fn frames_drawn(&self) -> u64 {
+    pub(crate) fn frames_drawn(&self) -> u64 {
         self.counts.frames
     }
 
@@ -7274,11 +7319,11 @@ impl Shell {
         zoom(&self.app)
     }
 
-    pub fn drawn_zoom(&self) -> f32 {
+    pub(crate) fn drawn_zoom(&self) -> f32 {
         self.drawn_zoom
     }
 
-    pub fn explicit_data(&self) -> bool {
+    pub(crate) fn explicit_data(&self) -> bool {
         self.folders.explicit_data
     }
 
@@ -7290,7 +7335,7 @@ impl Shell {
         }
     }
 
-    pub fn set_scratch(&mut self, folder: PathBuf) {
+    pub(crate) fn set_scratch(&mut self, folder: PathBuf) {
         self.scratch = Some(folder);
     }
 
@@ -7320,47 +7365,40 @@ impl Shell {
         std::fs::rename(from, to).map_err(|error| format!("{}: {error}", from.display()))
     }
 
-    pub fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
+    pub(crate) fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
         self.require_explicit_data("replace-on-open")?;
         self.confine(&from, false)?;
         self.replace_on_open = Some(from);
         Ok(())
     }
 
-    pub fn unconfirm_writes(&self, writes: u32) {
+    pub(crate) fn unconfirm_writes(&self, writes: u32) {
         self.published.unconfirm_next(writes);
     }
 
-    pub fn fail_writes(&self, writes: u32) {
+    pub(crate) fn fail_writes(&self, writes: u32) {
         self.published.fail_next(writes);
     }
 
     pub fn hold_pool(&mut self, held: bool) {
-        if let Some(gate) = self.held_pool.take() {
-            *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
-            gate.1.notify_all();
-        }
+        hold(&mut self.pool, &mut self.held_pool, false);
         if held {
             while self.shared_known.checking() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
-            for _ in 0..self.pool.threads() {
-                let gate = Arc::clone(&gate);
-                self.pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
-                    released(&gate);
-                    Done::Held
-                }, |_| Done::Held);
-            }
-            self.held_pool = Some(gate);
+            hold(&mut self.pool, &mut self.held_pool, true);
         }
+    }
+
+    pub fn hold_saves(&mut self, held: bool) {
+        hold(&mut self.saves, &mut self.held_saves, held);
     }
 
     pub fn hold_previews(&self) {
         self.previews.hold();
     }
 
-    pub fn retry_widget(&mut self, index: usize) -> bool {
+    pub(crate) fn retry_widget(&mut self, index: usize) -> bool {
         self.dashboard.retry(index)
     }
 
@@ -7469,27 +7507,28 @@ impl Shell {
         let sharing = share.is_some();
         let run = move || {
             let shared = share.map(|share| share());
+            let unshared = shared.as_ref().and_then(|shared| shared.as_ref().err().cloned());
             let result = io::write(&published, &path, &document, &stop).and_then(|warning| match channel_write {
                 Some(write) => write().map(|shared_warning| warning.or(shared_warning)),
                 None => Ok(warning),
-            });
+            }).and_then(|warning| unshared.map_or(Ok(warning), Err));
             Done::Written { doc, token, destination, result, shared }
         };
         self.lane.push(crate::lane::Job {
-            destination: lane_path, request, token, label, run: Box::new(run),
+            destination: lane_path, request, token, label, saves: true, run: Box::new(run),
             failed: Box::new(move |why| Done::Written { doc, token, destination: failed, shared: sharing.then(|| Err(why.clone())), result: Err(why) }),
             stopped,
         });
         self.pump();
     }
 
-    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str, run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> (FilesEvent, Option<String>) + Send>) {
+    fn file_job(&mut self, token: Token, destination: PathBuf, (what, saves): (&str, bool), run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> (FilesEvent, Option<String>) + Send>) {
         let label = format!("{what} {} {token:?}", destination.display());
         let done = destination.clone();
         let failed = destination.clone();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (stop, published) = (Arc::clone(&stopped), Arc::clone(&self.published));
-        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || {
+        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, saves, run: Box::new(move || {
             let (event, warning) = run(&published, &stop);
             Done::Filed { destination: done, event, warning }
         }), failed: Box::new(move |why| Done::Filed { destination: failed, event: FilesEvent::NotDone { token, why }, warning: None }), stopped });
@@ -7500,11 +7539,12 @@ impl Shell {
         let awaiting = self.app.snapshot().awaiting;
         for job in self.lane.next(|request, token| awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == token)) {
             self.dispatched.push((job.request, job.token, Arc::clone(&job.stopped)));
-            self.pool.run_named(job.label, job.run, job.failed);
+            let workers = if job.saves { &mut self.saves } else { &mut self.pool };
+            workers.run_named(job.label, job.run, job.failed);
         }
     }
 
-    pub fn hold_files(&mut self, held: bool) {
+    pub(crate) fn hold_files(&mut self, held: bool) {
         self.lane.hold(held);
         if !held {
             self.pump();
@@ -7593,9 +7633,8 @@ impl Shell {
         if let Some((token, progress)) = progressed {
             self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
         }
-        self.drain_export_preview_done();
-        let mut done = std::mem::take(&mut self.held);
-        done.extend(self.pool.finished());
+        self.collect_finished();
+        let done = std::mem::take(&mut self.held);
         let received = !done.is_empty();
         for one in done {
             replies::apply(self, one);
@@ -7634,7 +7673,7 @@ impl Shell {
         }
     }
 
-    pub fn routed_hover(&self) -> Option<Surface> {
+    pub(crate) fn routed_hover(&self) -> Option<Surface> {
         self.routing.hovered
     }
 
@@ -7642,7 +7681,7 @@ impl Shell {
         self.time
     }
 
-    pub fn frame_cpu_ns(&self) -> u64 {
+    pub(crate) fn frame_cpu_ns(&self) -> u64 {
         self.passes.frame_ns()
     }
 
@@ -7651,10 +7690,10 @@ impl Shell {
     }
 
     pub fn pool_cpu_ns(&self) -> u64 {
-        self.pool.cpu_ns()
+        self.pool.cpu_ns() + self.saves.cpu_ns()
     }
 
-    pub fn data_roots(&self) -> &[PathBuf] {
+    pub(crate) fn data_roots(&self) -> &[PathBuf] {
         &self.folders.roots
     }
 
@@ -7662,7 +7701,7 @@ impl Shell {
         self.renderer.tier().blurs()
     }
 
-    pub fn renderer_memory(&self) -> scene_render::MemoryStats {
+    pub(crate) fn renderer_memory(&self) -> scene_render::MemoryStats {
         self.renderer.memory()
     }
 
@@ -7809,8 +7848,7 @@ fn nav(key: egui::Key) -> Option<widget_core::Nav> {
 
 impl Shell {
     fn games_pass(&mut self) {
-        use crate::details::game::Step;
-        self.games.close_gone(self.app.details(), &mut self.renderer);
+        self.follow_games();
         if let Some(service) = self.games.take_let_go().filter(|service| service.over_budget()) {
             self.pool.run(
                 move || {
@@ -7820,6 +7858,11 @@ impl Shell {
                 |_| Done::Held,
             );
         }
+    }
+
+    fn follow_games(&mut self) {
+        use crate::details::game::Step;
+        self.games.close_gone(self.app.details(), &mut self.renderer);
         let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
         if !any_game_window && !self.games.keeps_any() {
             return;

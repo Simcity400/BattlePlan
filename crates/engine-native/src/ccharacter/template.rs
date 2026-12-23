@@ -22,7 +22,7 @@ pub struct Known<'a> {
     pub file: &'a [u8],
 }
 
-pub(crate) struct Header {
+pub struct Header {
     pub(crate) identity: Identity,
     pub(crate) file: Literal,
 }

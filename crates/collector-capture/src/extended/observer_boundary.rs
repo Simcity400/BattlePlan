@@ -9,10 +9,10 @@ use replay_data::rows::TableId;
 const N: usize = 8;
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct ObserverBoundaryReport {
+pub struct ObserverBoundaryReport {
     pub ticks: [u64; N],
 }
-pub(crate) struct ObserverBoundaryRequest {
+pub struct ObserverBoundaryRequest {
     hour: i32,
     continuous: bool,
     recovery: bool,

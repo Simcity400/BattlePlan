@@ -219,13 +219,15 @@ fn operative_storage_outcome(outcome: Outcome, refused: u32) -> Outcome {
     }
 }
 
-#[cfg(any(test, feature = "conversion_check"))]
+#[cfg(test)]
 pub mod conversion_check;
 mod demand;
 mod flag_store;
-pub use flag_store::{FlagReuse, FlagStore};
+pub use flag_store::FlagStore;
+pub(crate) use flag_store::FlagReuse;
 mod variable_store;
-pub use variable_store::{VariableDelta, VariableDispatch, VariableReuse, VariableShard, VariableSnapshot, VariableStore};
+pub use variable_store::{VariableShard, VariableStore};
+pub use variable_store::{VariableDelta, VariableDispatch, VariableReuse, VariableSnapshot};
 mod variable_work;
 use variable_work::{AllScopes, Complete, Path};
 pub use variable_work::{VariableTotals, VariableWork};
@@ -293,7 +295,7 @@ pub struct CaptureReport {
     pub ticks: [u64; N],
 }
 
-pub const GLOBAL_SCOPE: u8 = 0;
+pub(crate) const GLOBAL_SCOPE: u8 = 0;
 pub const COUNTRY_SCOPE: u8 = 1;
 pub const STATE_SCOPE: u8 = 2;
 pub const CHARACTER_SCOPE: u8 = 3;
@@ -876,7 +878,7 @@ collector_primitives::capacity_max!(Capacities {
 });
 
 impl Capacities {
-    pub fn presize_relations(
+    pub(crate) fn presize_relations(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -1934,10 +1936,6 @@ impl Captured {
         Self::build(capacity, Loan::default())
     }
 
-    pub fn country_intel_home(&self) -> Option<&Home> {
-        self.country_intel.home()
-    }
-
     pub fn share_country_intel(&mut self, home: &Home) {
         self.country_intel = Loan::new(home.clone());
     }
@@ -2060,12 +2058,12 @@ impl Captured {
         &self.relations_selection
     }
 
-    pub fn take_relations_selection(&mut self, hour: i32, force_full: bool) -> SliceSelection {
+    pub(crate) fn take_relations_selection(&mut self, hour: i32, force_full: bool) -> SliceSelection {
         self.relations_selection.reset(hour, force_full);
         std::mem::replace(&mut self.relations_selection, SliceSelection::new())
     }
 
-    pub fn restore_relations_selection(&mut self, selection: SliceSelection) {
+    pub(crate) fn restore_relations_selection(&mut self, selection: SliceSelection) {
         self.relations_selection = selection;
     }
 
@@ -2109,7 +2107,7 @@ impl Captured {
         (fingerprints, payload)
     }
 
-    pub fn end_relations(
+    pub(crate) fn end_relations(
         &mut self,
         job: &mut RelationsJob,
         published: bool,
@@ -4297,11 +4295,7 @@ impl Captured {
         stamp: Option<(u64, BranchId, Hour)>,
         scratch: &mut ScriptVariableComparison,
     ) -> [TableInput; 3] {
-        #[cfg(feature = "conversion_check")]
-        let reference = self.complete_variable_views(outcome).map(TableInput::Sampled);
         let inputs = self.changed_variables(outcome, baselines, stamp, scratch);
-        #[cfg(feature = "conversion_check")]
-        conversion_check::record(baselines, &reference, &inputs);
         inputs
     }
 
@@ -4684,7 +4678,7 @@ impl Captured {
         inputs
     }
 
-    #[cfg(any(test, feature = "conversion_check"))]
+    #[cfg(test)]
     fn complete_variable_views(&self, outcome: Outcome) -> [TableView; 3] {
         let mut fresh = VariableInterner::default();
         self.complete_variable_views_with(outcome, &mut fresh)
@@ -6938,7 +6932,7 @@ pub fn forget_relation_opinions() {
     RELATION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub fn relation_epoch() -> u64 {
+pub(crate) fn relation_epoch() -> u64 {
     RELATION_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -7279,7 +7273,7 @@ pub fn copy_relations_parallel(
     }
 }
 
-pub fn copy_relations_refresh(
+pub(crate) fn copy_relations_refresh(
     memory: &impl Memory,
     ctx: RelationsCopyContext,
     job: &mut RelationsJob,
@@ -7379,13 +7373,6 @@ pub fn copy_relations_refresh(
 }
 
 impl Captured {
-    pub fn opinion_rows_cap(&self) -> usize {
-        self.relation_opinions.rows.len()
-    }
-
-    pub fn tuple_rows_cap(&self) -> usize {
-        self.relation_tuples.rows.len()
-    }
 
     pub fn fail_relations_capture(&mut self, active: [bool; 2], reason: &'static str) {
         self.relation_active = active;
@@ -7406,7 +7393,7 @@ impl Captured {
         self.relations_raw_mode = false;
     }
 
-    pub fn decode_relations_payload(&mut self, job: &RelationsJob, decode_ticks: &mut [u64; 2]) {
+    pub(crate) fn decode_relations_payload(&mut self, job: &RelationsJob, decode_ticks: &mut [u64; 2]) {
         self.relation_active = job.active;
         let Some(walk) = job
             .walk

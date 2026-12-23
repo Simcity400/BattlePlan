@@ -120,7 +120,7 @@ impl ArtAtlas {
         ArtAtlas { page, layers, span: layers, limit, texture, table: Vec::new(), dirty: true, entries: Vec::new(), shelf: Shelf { x: 0, y: 0, row: 0, layer: 0 } }
     }
 
-    pub fn wanted_layers(&self) -> Option<u32> {
+    pub(crate) fn wanted_layers(&self) -> Option<u32> {
         (self.span > self.layers).then_some(self.span)
     }
 

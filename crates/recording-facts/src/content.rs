@@ -149,7 +149,7 @@ impl Mounted {
     }
 }
 
-pub(crate) struct Content {
+pub struct Content {
     pack: FactSlice,
     unread: Mutex<BTreeSet<String>>,
     identity: Identity,
@@ -157,6 +157,8 @@ pub(crate) struct Content {
     holding: AtomicBool,
     mounted: RwLock<Arc<Mounted>>,
 }
+
+const HELD: u64 = u64::MAX;
 
 impl Content {
     pub(crate) fn new(pack: FactSlice, identity: Identity) -> Self {
@@ -186,7 +188,7 @@ impl Content {
                 let effective = content_reader_layers::install_dirs();
                 return (held.dirs != effective).then_some(effective);
             }
-            if held.epoch.load(Ordering::Acquire) != epoch {
+            if ![epoch, HELD].contains(&held.epoch.load(Ordering::Acquire)) {
                 let next = content_reader_layers::install_dirs();
                 if held.dirs != next {
                     return Some(next);
@@ -330,7 +332,7 @@ impl Content {
     }
 
     pub(crate) fn hold(&self) {
-        self.current_mounted().epoch.store(content_reader_layers::install_dirs_epoch(), Ordering::Release);
+        self.current_mounted().epoch.store(HELD, Ordering::Release);
     }
 
     pub(crate) fn watch(&self) {

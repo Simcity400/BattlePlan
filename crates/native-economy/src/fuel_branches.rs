@@ -10,7 +10,7 @@ use crate::sub_series::SubSeries;
 pub const SHARE_DECIMALS: u8 = 4;
 pub const ABSENT: &str = "This branch has no share of fuel received at this hour because it requested none or its request was not recorded";
 pub const NOT_RECORDED: &str = "The fuel this branch requested or received was not recorded at this hour";
-pub const NO_REQUEST: &str = "This branch requested no fuel at this hour, so it has no share received";
+pub(crate) const NO_REQUEST: &str = "This branch requested no fuel at this hour, so it has no share received";
 const OUT_OF_RANGE: &str = "The recorded fuel share is out of range";
 
 pub const SHARE: ColumnSpec = ColumnSpec::new("received-share", CellKind::Value, "The share of the fuel the branch requested that it received, in percent: received times a million over requested, rounded toward zero, as four decimals of a percent")
@@ -18,7 +18,7 @@ pub const SHARE: ColumnSpec = ColumnSpec::new("received-share", CellKind::Value,
     .unit("%")
     .decimals(SHARE_DECIMALS);
 
-pub static FUEL_BRANCHES: Descriptor = Descriptor {
+pub(crate) static FUEL_BRANCHES: Descriptor = Descriptor {
     name: "economy.fuel-branches",
     version: 3,
     title: "Fuel received by branch over time",
@@ -42,7 +42,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     stored: dataset::Stored::Nothing,
 };
 
-pub fn received_share(requested: i64, received: i64) -> Result<i64, &'static str> {
+pub(crate) fn received_share(requested: i64, received: i64) -> Result<i64, &'static str> {
     if requested <= 0 {
         return Err(NO_REQUEST);
     }

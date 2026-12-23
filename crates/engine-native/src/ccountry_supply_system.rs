@@ -19,7 +19,7 @@ pub const SECONDARY_BASE: usize = 0x08;
 pub const SUPPLY_SYSTEM: usize = 0x70;
 pub const COUNTRY: usize = 0x78;
 pub const COMPANION: usize = 0x80;
-pub const ALLOCATED_TRAINS: usize = 0x120;
+pub(crate) const ALLOCATED_TRAINS: usize = 0x120;
 pub const ALLOCATED_TRUCKS: usize = 0x138;
 pub const REQUIRED_TRUCKS: usize = 0xc8;
 pub const DISRUPTED_BUCKETS: usize = 0x90;
@@ -31,10 +31,10 @@ pub const HUB_SETTINGS_COUNT: usize = 0x194;
 pub const FOREIGN_HOMEBASE_DATA: usize = 0x1e0;
 pub const FOREIGN_HOMEBASE_COUNT: usize = 0x1ec;
 
-pub const FLOATING_HARBOR_DEPLOYMENTS: usize = 0x1b0;
-pub const FLOATING_HARBOR_DEPLOYMENT_STRIDE: usize = 0x68;
-pub const FLOATING_HARBOR_PROVINCE: usize = 0x48;
-pub const FLOATING_HARBOR_STATUS: usize = 0x60;
+pub(crate) const FLOATING_HARBOR_DEPLOYMENTS: usize = 0x1b0;
+pub(crate) const FLOATING_HARBOR_DEPLOYMENT_STRIDE: usize = 0x68;
+pub(crate) const FLOATING_HARBOR_PROVINCE: usize = 0x48;
+pub(crate) const FLOATING_HARBOR_STATUS: usize = 0x60;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FloatingHarborDeployment {
@@ -62,7 +62,7 @@ pub fn walk_floating_harbor_deployments(
     )
 }
 
-pub fn walk_floating_harbor_deployments_buffer(
+pub(crate) fn walk_floating_harbor_deployments_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -281,11 +281,6 @@ pub struct TrainReport {
     pub vehicle_failures: [u32; 3],
     pub required_trucks_withheld: Option<&'static str>,
 }
-pub const VEHICLE_READ_FAILURES: [&str; 3] = [
-    "supply allocated trucks unreadable",
-    "supply required trucks unverified or unreadable",
-    "supply required trains unreadable",
-];
 const ACCESS_CHUNK: usize = 16 * 1024;
 const MOTORIZATION_FACTOR_LEVEL_1: i64 = 50_000;
 const MOTORIZATION_FACTOR_LEVEL_2: i64 = 100_000;

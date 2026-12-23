@@ -38,7 +38,7 @@ pub fn ring(response: &Response) -> bool {
     ring_on(&response.ctx, response.id, response.has_focus())
 }
 
-pub fn ring_on(ctx: &egui::Context, id: Id, focused: bool) -> bool {
+pub(crate) fn ring_on(ctx: &egui::Context, id: Id, focused: bool) -> bool {
     focused && keyboard_led(ctx) && ctx.data(|data| data.get_temp::<Id>(quiet_key())) != Some(id)
 }
 

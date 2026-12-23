@@ -183,7 +183,7 @@ pub fn write_with(
     write_named(table, status, acquisition, view, last, &[])
 }
 
-pub fn write_named(
+pub(crate) fn write_named(
     table: &Table,
     status: Status,
     acquisition: &Acquisition,
@@ -384,7 +384,7 @@ fn read_strings(reader: &mut Reader<'_>) -> io::Result<Vec<(u32, Box<[u8]>)>> {
     Ok(strings)
 }
 
-pub fn read_projected(
+pub(crate) fn read_projected(
     bytes: &[u8],
     kinds: &[Kind],
     scratch: &mut Scratch,

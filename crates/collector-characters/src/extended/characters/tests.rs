@@ -370,7 +370,7 @@ pub const ROSTER: usize = 0x2000;
 pub const CHARACTERS: [usize; 2] = [0x2100, 0x2200];
 pub const UNITS: [usize; 2] = [0x3000, 0x5000];
 pub const TRAIT_ARRAY: usize = 0x7000;
-pub const EXPERIENCE_ARRAY: usize = 0x7040;
+pub(crate) const EXPERIENCE_ARRAY: usize = 0x7040;
 pub const DEFINITION: usize = 0x7800;
 
 #[cfg(test)]

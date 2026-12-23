@@ -2,8 +2,8 @@
 pub const STRIDE: usize = 0x190;
 pub const VALID: usize = 0x08;
 pub const DEFINITION: usize = 0x10;
-pub const LEFT_SIDE: usize = 0x18;
-pub const RIGHT_SIDE: usize = 0x20;
+pub(crate) const LEFT_SIDE: usize = 0x18;
+pub(crate) const RIGHT_SIDE: usize = 0x20;
 pub const TRENDING_SIDE: usize = 0x28;
 pub const VALUE: usize = 0x30;
 pub const FIXED_POINT_SCALE: i64 = 100_000;
@@ -11,12 +11,12 @@ pub const MEMBERS: usize = 0x38;
 pub const MEMBER_COUNT: usize = 0x44;
 pub const MEMBER_STRIDE: usize = 0x04;
 pub const RANGES: usize = 0x68;
-pub const RANGE_COUNT: usize = 0x74;
-pub const RANGE_STRIDE: usize = 0x08;
-pub const ACTIVE_RANGE: usize = 0xb0;
-pub const GFX_OVERRIDES: usize = 0x178;
-pub const GFX_OVERRIDE_CAPACITY: usize = 0x180;
-pub const GFX_OVERRIDE_COUNT: usize = 0x184;
+pub(crate) const RANGE_COUNT: usize = 0x74;
+pub(crate) const RANGE_STRIDE: usize = 0x08;
+pub(crate) const ACTIVE_RANGE: usize = 0xb0;
+pub(crate) const GFX_OVERRIDES: usize = 0x178;
+pub(crate) const GFX_OVERRIDE_CAPACITY: usize = 0x180;
+pub(crate) const GFX_OVERRIDE_COUNT: usize = 0x184;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

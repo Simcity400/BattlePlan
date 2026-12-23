@@ -140,8 +140,7 @@ pub fn record(counts: &Counts, leaders: usize) {
 
 fn observe() {
     WATCHES.registry.set_enabled(
-        cfg!(feature = "unit_leader_changes")
-            && PATCHED.load(Ordering::SeqCst)
+        PATCHED.load(Ordering::SeqCst)
             && FORWARDED.load(Ordering::SeqCst),
     );
 }
@@ -190,7 +189,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, String> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "unit_leader_changes") {
+        {
             validate_sites(base)?;
             let callbacks: [usize; SITES] = [
                 formation as *const () as usize,

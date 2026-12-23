@@ -46,7 +46,7 @@ def check(lockfile):
                 continue
             seen.add(name)
             if name not in LEAVES and (
-                name in {"replay", "replay-data", "replay-rows", "replay-rows-derived"}
+                name in {"replay", "replay-data"}
                 or name.startswith("engine-")
             ):
                 failures.append(" -> ".join(path))

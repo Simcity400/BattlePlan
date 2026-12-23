@@ -32,7 +32,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
     let request = match request::parse(argv.clone(), &cwd) {
         Ok(Asked::Run(request)) if !request.command.args.iter().any(|arg| arg.kind == app_agent::registry::Kind::Rest) => {
             crate::startup::install();
-            return ExitCode::from(app_runtime::agent::cli(argv));
+            return app_runtime::entry::cli(argv);
         }
         Ok(Asked::Run(request)) => request,
         Ok(Asked::Help { topic: Topic::Command(command), .. }) => {

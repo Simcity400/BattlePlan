@@ -135,7 +135,7 @@ fn framed(branch: u64, frames: Vec<DecodedFrame>, mut frame_of: impl FnMut(Frame
     out
 }
 
-pub fn fixture_research_inputs(frame: &mut DecodedFrame) {
+pub(crate) fn fixture_research_inputs(frame: &mut DecodedFrame) {
     use replay_data::{rows::ResearchInputRow, rows::tables};
     let input = (|| {
         let slots = frame.complete::<tables::ResearchSlots>().ok()?;

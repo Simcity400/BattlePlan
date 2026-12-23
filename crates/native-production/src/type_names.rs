@@ -10,7 +10,7 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 
 use crate::organisations::spell_token;
 
-pub static TYPE_NAMES: Descriptor = Descriptor {
+pub(crate) static TYPE_NAMES: Descriptor = Descriptor {
     name: "production.type-names",
     version: 1,
     title: "Equipment type names",
@@ -66,7 +66,7 @@ fn spelled_of(r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
     r.str()
 }
 
-pub struct TypeNames {
+pub(crate) struct TypeNames {
     names: Arc<Names>,
     definitions: Arc<dataset::definitions::Definitions>,
     shown: Shown<u32>,

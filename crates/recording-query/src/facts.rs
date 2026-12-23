@@ -209,7 +209,7 @@ impl Facts {
         }
     }
 
-    pub fn release_deferred(&self) {
+    pub(crate) fn release_deferred(&self) {
         for pack in &self.packs {
             if let Pack::Deferred { cached, .. } = &pack.pack {
                 *cached.lock().unwrap_or_else(PoisonError::into_inner) = None;

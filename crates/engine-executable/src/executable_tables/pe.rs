@@ -1,7 +1,7 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, OpKind};
 use std::{io, sync::OnceLock, thread};
 
-pub const PREFERRED_IMAGE_BASE: u64 = 0x0000_0001_4000_0000;
+pub(crate) const PREFERRED_IMAGE_BASE: u64 = 0x0000_0001_4000_0000;
 const AMD64: u16 = 0x8664;
 const PE32_PLUS: u16 = 0x020b;
 const EXECUTABLE_SECTION: u32 = 0x2000_0000;
@@ -28,7 +28,7 @@ pub struct RttiClass {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct RipLea {
+pub(crate) struct RipLea {
     pub instruction: u32,
     pub target: u32,
     pub register: usize,
@@ -296,7 +296,7 @@ impl PeImage {
         std::str::from_utf8(&bytes[..end]).map_err(|_| invalid("PE string contains invalid UTF-8"))
     }
 
-    pub fn va_to_rva(&self, va: u64) -> io::Result<u32> {
+    pub(crate) fn va_to_rva(&self, va: u64) -> io::Result<u32> {
         let relative = va
             .checked_sub(self.base)
             .ok_or_else(|| invalid("PE virtual address precedes the preferred image base"))?;
@@ -360,7 +360,7 @@ impl PeImage {
         &self.executable_ranges
     }
 
-    pub fn data_sections(&self) -> impl Iterator<Item = (u32, &[u8])> {
+    pub(crate) fn data_sections(&self) -> impl Iterator<Item = (u32, &[u8])> {
         self.sections
             .iter()
             .filter(|section| !section.executable)
@@ -372,7 +372,7 @@ impl PeImage {
             })
     }
 
-    pub fn read_only_data(&self) -> impl Iterator<Item = &[u8]> {
+    pub(crate) fn read_only_data(&self) -> impl Iterator<Item = &[u8]> {
         self.sections
             .iter()
             .filter(|section| !section.executable && !section.writable)
@@ -381,7 +381,7 @@ impl PeImage {
             })
     }
 
-    pub fn is_read_only(&self, rva: u32, len: usize) -> bool {
+    pub(crate) fn is_read_only(&self, rva: u32, len: usize) -> bool {
         let Some(end) = u32::try_from(len).ok().and_then(|len| rva.checked_add(len)) else {
             return false;
         };
@@ -393,7 +393,7 @@ impl PeImage {
         })
     }
 
-    pub fn is_writable_virtual(&self, rva: u32, len: usize) -> bool {
+    pub(crate) fn is_writable_virtual(&self, rva: u32, len: usize) -> bool {
         let Some(end) = u32::try_from(len).ok().and_then(|len| rva.checked_add(len)) else {
             return false;
         };
@@ -405,7 +405,7 @@ impl PeImage {
         })
     }
 
-    pub fn find_hashed_strings(&self, anchors: &[Hashed]) -> Vec<Vec<u32>> {
+    pub(crate) fn find_hashed_strings(&self, anchors: &[Hashed]) -> Vec<Vec<u32>> {
         let mut found = vec![Vec::new(); anchors.len()];
         for (rva, data) in self.data_sections() {
             let mut start = 0;
@@ -422,18 +422,14 @@ impl PeImage {
         found
     }
 
-    pub fn classes_named(&self, anchor: Hashed) -> impl Iterator<Item = RttiClass> + '_ {
+    pub(crate) fn classes_named(&self, anchor: Hashed) -> impl Iterator<Item = RttiClass> + '_ {
         self.classes().iter().copied().filter(move |class| {
             self.type_name(class.descriptor)
                 .is_ok_and(|name| anchor.matches(name.as_bytes()))
         })
     }
 
-    pub fn references_to(&self, target: u32) -> Vec<u32> {
-        self.references_to_each(&[target]).remove(0)
-    }
-
-    pub fn references_to_each(&self, targets: &[u32]) -> Vec<Vec<u32>> {
+    pub(crate) fn references_to_each(&self, targets: &[u32]) -> Vec<Vec<u32>> {
         let mut found = vec![Vec::new(); targets.len()];
         let Some(landings) = Landings::new(targets) else {
             return found;
@@ -534,7 +530,7 @@ impl PeImage {
         None
     }
 
-    pub fn rip_leas(&self) -> &[RipLea] {
+    pub(crate) fn rip_leas(&self) -> &[RipLea] {
         self.leas.get_or_init(|| {
             let threads = thread::available_parallelism().map_or(1, |count| count.get().min(8));
             let mut found = Vec::new();
@@ -633,7 +629,7 @@ impl PeImage {
         })
     }
 
-    pub fn locator_bases(&self, locator: u32) -> io::Result<Vec<(u32, u32)>> {
+    pub(crate) fn locator_bases(&self, locator: u32) -> io::Result<Vec<(u32, u32)>> {
         let hierarchy = self.u32(rtti(locator, 16)?)?;
         let count = self.u32(rtti(hierarchy, 8)?)?;
         let bases = self.u32(rtti(hierarchy, 12)?)?;
@@ -650,7 +646,7 @@ impl PeImage {
         self.string(rtti(descriptor, 16)?)
     }
 
-    pub fn referencing_functions(
+    pub(crate) fn referencing_functions(
         &self,
         references: impl IntoIterator<Item = u32>,
     ) -> io::Result<Vec<(u32, u32)>> {
@@ -679,7 +675,7 @@ impl PeImage {
         Ok(extents)
     }
 
-    pub fn is_code_pointer(&self, va: u64) -> bool {
+    pub(crate) fn is_code_pointer(&self, va: u64) -> bool {
         self.va_to_rva(va).is_ok_and(|rva| {
             self.executable_ranges
                 .iter()
@@ -687,7 +683,7 @@ impl PeImage {
         })
     }
 
-    pub fn function_instructions(&self, rva: u32) -> io::Result<Vec<Instruction>> {
+    pub(crate) fn function_instructions(&self, rva: u32) -> io::Result<Vec<Instruction>> {
         let (start, end) = self.function(rva)?;
         self.instructions(start, end)
     }

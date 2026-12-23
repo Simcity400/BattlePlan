@@ -14,7 +14,7 @@ use crate::state::Shown;
 use crate::Names;
 
 pub const FACTORY_GROUPS: [&str; 3] = ["military", "naval", "civilian"];
-pub const FACTORY_MODES: [&str; 2] = ["built", "available"];
+pub(crate) const FACTORY_MODES: [&str; 2] = ["built", "available"];
 pub const FACTORY_FLOWS: [&str; 4] = ["from-subjects", "from-others", "to-overlord", "to-others"];
 pub const CIVILIAN_USES: [&str; 5] = ["consumer-goods", "contracts", "projects", "licence-imports", "trade-imports"];
 pub const OWN_BUILT: &str = "own-built";
@@ -247,8 +247,8 @@ fn missing_reason(missing: Missing) -> &'static str {
     }
 }
 
-pub(crate) type Reading = [Option<i64>; 23];
-pub(crate) type Counts = [Result<i64, Missing>; COUNTS];
+pub type Reading = [Option<i64>; 23];
+pub type Counts = [Result<i64, Missing>; COUNTS];
 
 fn sum(values: impl IntoIterator<Item = Result<i64, Missing>>) -> Result<i64, Missing> {
     values.into_iter().try_fold(0i64, |sum, value| sum.checked_add(value?).ok_or(Missing::NotWhole))

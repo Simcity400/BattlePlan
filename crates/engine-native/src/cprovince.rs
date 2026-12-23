@@ -396,17 +396,6 @@ pub fn walk_direct_combats(
     )
 }
 
-pub fn walk_direct_combats_buffer(
-    memory: &impl Memory,
-    base: usize,
-    state: usize,
-    output: engine_native_memory::walk::Buffer<'_, DirectCombatsRow>,
-    handles: engine_native_memory::walk::Buffer<'_, u64>,
-    kinds: engine_native_memory::walk::Buffer<'_, u8>,
-) -> DirectCombatsWalk {
-    walk_direct_combats_listed(memory, base, state, output, handles, kinds, None)
-}
-
 fn walk_direct_combats_listed(
     memory: &impl Memory,
     base: usize,
@@ -600,14 +589,14 @@ pub const DEFINITION: usize = 0xb8;
 pub const STRATEGIC_REGION: usize = 0xc8;
 pub const CONTROLLER_AREA: usize = 0xd0;
 pub const OCCUPANTS: usize = 0xe0;
-pub const NAVAL_OCCUPANTS: usize = 0xf8;
+pub(crate) const NAVAL_OCCUPANTS: usize = 0xf8;
 pub const BUILDING_STATUS: usize = 0x190;
-pub const BORDER_CONFLICT_TREE: usize = 0xa8;
-pub const BORDER_CONFLICT_NONZERO_QWORD: usize = 0xb0;
+pub(crate) const BORDER_CONFLICT_TREE: usize = 0xa8;
+pub(crate) const BORDER_CONFLICT_NONZERO_QWORD: usize = 0xb0;
 pub const OWNER_AREA: usize = 0xd8;
-pub const BORDER_WAR_SIDE_GROUP: usize = 0x4e8;
+pub(crate) const BORDER_WAR_SIDE_GROUP: usize = 0x4e8;
 
-pub const MOVEMENT_BUILDINGS: usize = BUILDING_STATUS + crate::cprovince::buildings::ACTIVE_BUILDINGS;
+pub(crate) const MOVEMENT_BUILDINGS: usize = BUILDING_STATUS + crate::cprovince::buildings::ACTIVE_BUILDINGS;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -698,10 +687,6 @@ impl Capture {
         self.conflicts = Vec::new();
         self.groups = Vec::new();
         self.copied_generation = 0;
-    }
-
-    pub fn copied_generation(&self) -> u64 {
-        self.copied_generation
     }
 
     pub fn allocated_bytes(&self) -> usize {
@@ -833,7 +818,7 @@ pub fn walk_names(
     )
 }
 
-pub fn walk_names_buffer(
+pub(crate) fn walk_names_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -2423,7 +2408,7 @@ impl GeometryPacket {
         Ok((id, index))
     }
 
-    pub fn acquire_province_id(
+    pub(crate) fn acquire_province_id(
         &mut self,
         memory: &impl Memory,
         pointer: usize,
@@ -2435,7 +2420,7 @@ impl GeometryPacket {
             .map(|(id, _)| id)
     }
 
-    pub fn stage_province_ids(
+    pub(crate) fn stage_province_ids(
         &self,
         memory: &impl Memory,
         selected: &[usize],
@@ -2465,7 +2450,7 @@ impl GeometryPacket {
         }
     }
 
-    pub fn acquire_province_id_batched(
+    pub(crate) fn acquire_province_id_batched(
         &mut self,
         memory: &impl Memory,
         pointer: usize,
@@ -2659,10 +2644,7 @@ impl GeometryPacket {
 
 pub mod carry;
 pub(crate) mod static_geometry;
-pub use static_geometry::{
-    StaticCounters, StaticEdge, StaticGeometry, StaticGeometryKey, StaticProvince,
-    static_geometry_demand_key,
-};
+pub use static_geometry::{StaticCounters, StaticEdge, StaticGeometry, StaticGeometryKey, StaticProvince};
 
 #[derive(Default)]
 struct ProvincePairHasher(u64);
@@ -2716,7 +2698,7 @@ impl MovementProvince {
     }
 }
 
-pub fn movement_province(
+pub(crate) fn movement_province(
     memory: &impl Memory,
     base: usize,
     provinces: Array,
@@ -2897,21 +2879,6 @@ pub struct StaticMovementProvince {
     pub terrain_flags: Result<u8, &'static str>,
 }
 
-const CONTROLLER_FIELDS: [RecordField; 2] = [
-    RecordField {
-        source_offset: CONTROLLER,
-        destination_offset: 0,
-        len: 4,
-    },
-    RecordField {
-        source_offset: CONTROLLER_AREA,
-        destination_offset: 8,
-        len: 8,
-    },
-];
-const CONTROLLER_BYTES: usize = 16;
-const CONTROLLER_LAYOUT: RecordLayout<'static> =
-    RecordLayout::new(&CONTROLLER_FIELDS, CONTROLLER_BYTES).expect("valid record layout");
 const CONTROLLER_ONLY_FIELDS: [RecordField; 1] = [RecordField {
     source_offset: CONTROLLER,
     destination_offset: 0,
@@ -2991,49 +2958,6 @@ pub fn movement_province_controller_areas(
                 chunk_out[slot] = Ok(u64::from_le_bytes(
                     payload[slot * 8..slot * 8 + 8].try_into().unwrap(),
                 ) as usize);
-            }
-        }
-    }
-}
-
-pub fn movement_province_controllers(
-    memory: &impl Memory,
-    pointers: &[usize],
-    out: &mut [(Result<u32, &'static str>, Result<usize, &'static str>)],
-) {
-    debug_assert_eq!(pointers.len(), out.len());
-    for (chunk_pointers, chunk_out) in pointers
-        .chunks(BATCH_ROWS)
-        .zip(out.chunks_mut(BATCH_ROWS))
-    {
-        let mut payload = [0u8; BATCH_ROWS * CONTROLLER_BYTES];
-        let mut failed = [false; BATCH_ROWS];
-        gather_rows(
-            memory,
-            chunk_pointers,
-            &CONTROLLER_LAYOUT,
-            &mut payload[..chunk_pointers.len() * CONTROLLER_BYTES],
-            |slot| failed[slot] = true,
-        );
-        for slot in 0..chunk_pointers.len() {
-            if failed[slot] {
-                let pointer = chunk_pointers[slot];
-                let controller = pointer
-                    .checked_add(CONTROLLER)
-                    .and_then(|address| engine_native_memory::read::<u32>(memory, address))
-                    .ok_or("movement province controller unreadable");
-                let controller_area = pointer
-                    .checked_add(CONTROLLER_AREA)
-                    .and_then(|address| engine_native_memory::read::<u64>(memory, address))
-                    .map(|value| value as usize)
-                    .ok_or("movement province field unreadable");
-                chunk_out[slot] = (controller, controller_area);
-            } else {
-                let record = &payload[slot * CONTROLLER_BYTES..][..CONTROLLER_BYTES];
-                let controller = u32::from_le_bytes(record[0..4].try_into().unwrap());
-                let controller_area =
-                    u64::from_le_bytes(record[8..16].try_into().unwrap()) as usize;
-                chunk_out[slot] = (Ok(controller), Ok(controller_area));
             }
         }
     }

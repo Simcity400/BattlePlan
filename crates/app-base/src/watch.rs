@@ -21,7 +21,7 @@ pub fn born(folder: &Path) -> Option<std::time::SystemTime> {
 
 pub const ROOT_GONE: &str = "The recordings folder was removed, so it is no longer watched; it is watched again after the next listing that finds it";
 
-pub fn changes_listing(kind: &notify::EventKind) -> bool {
+pub(crate) fn changes_listing(kind: &notify::EventKind) -> bool {
     use notify::event::{AccessKind, AccessMode, ModifyKind};
     match kind {
         notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Any => true,

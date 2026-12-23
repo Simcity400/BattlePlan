@@ -13,8 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::data;
 use crate::shell::Shell;
 
-pub const HOVER_SECONDS: f64 = 1.0;
-pub const USER_QUIET: Duration = Duration::from_secs(2);
+pub(crate) const HOVER_SECONDS: f64 = 1.0;
 
 pub trait Frames {
     fn shell(&mut self) -> &mut Shell;
@@ -130,7 +129,7 @@ impl<'a> Operator<'a> {
         Operator { frames, memory, cancel: Arc::default(), warnings: Vec::new() }
     }
 
-    pub fn into_memory(self) -> Memory {
+    pub(crate) fn into_memory(self) -> Memory {
         self.memory
     }
 

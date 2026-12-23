@@ -23,7 +23,7 @@ use viewer_runtime::landed::{self, Landed};
 
 pub const NAME: &str = "scripts at the head";
 
-pub const MUSIC_RATE: Rate = Rate::a_second(4);
+pub(crate) const MUSIC_RATE: Rate = Rate::a_second(4);
 
 const CATCH_UP: Duration = Duration::from_secs(120);
 
@@ -681,7 +681,7 @@ impl Scripts {
     }
 
 
-    pub fn landed_music(&self) -> Option<Landed<Arc<viewer_audio::Chances>>> {
+    pub(crate) fn landed_music(&self) -> Option<Landed<Arc<viewer_audio::Chances>>> {
         let product = self.landed_product()?;
         let (_, music) = product.music.as_ref()?;
         Some(product.as_ref().map(|_| Arc::clone(music)))

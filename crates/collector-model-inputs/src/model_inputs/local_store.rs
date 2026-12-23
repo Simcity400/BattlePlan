@@ -16,8 +16,6 @@ use std::{
 };
 
 static NEXT_DESIGN_GROUP_ID: AtomicU64 = AtomicU64::new(1);
-static COLD_DESIGN_ZSTD: allocation::zstd::Holder =
-    allocation::zstd::Holder::new("cold subunit design group");
 const COLD_DESIGN_MIN_BYTES: usize = 16 * 1024;
 const DESIGN_FREEZE_THRESHOLD_BYTES: usize = 2 * 1024 * 1024;
 
@@ -381,7 +379,7 @@ impl DesignGroup {
                 else {
                     return false;
                 };
-                let Ok(mut decompressor) = allocation::zstd::Decompressor::new(&COLD_DESIGN_ZSTD)
+                let Ok(mut decompressor) = allocation::zstd::Decompressor::new()
                 else {
                     return false;
                 };
@@ -510,7 +508,7 @@ impl DesignGroup {
             DesignGroupBody::Cold(compressed) => {
                 let raw_len = allocation::zstd::content_size(compressed)
                     .and_then(|n| usize::try_from(n).ok())?;
-                let mut decompressor = allocation::zstd::Decompressor::new(&COLD_DESIGN_ZSTD).ok()?;
+                let mut decompressor = allocation::zstd::Decompressor::new().ok()?;
                 let mut raw = allocation::vec(raw_len).ok()?;
                 decompressor.decompress_append(compressed, &mut raw).ok()?;
                 drop(decompressor);
@@ -534,7 +532,7 @@ impl DesignGroup {
         }
         let compressed = allocation::advisory(|| -> Option<Vec<u8>> {
             let raw = hot.encode().ok()?;
-            let mut compressor = allocation::zstd::Compressor::new(&COLD_DESIGN_ZSTD, -1).ok()?;
+            let mut compressor = allocation::zstd::Compressor::new(-1).ok()?;
             let mut out = Vec::new();
             compressor.compress_stream(&raw, &mut out).ok()?;
             drop(compressor);

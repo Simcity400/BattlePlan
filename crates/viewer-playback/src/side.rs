@@ -447,6 +447,7 @@ impl SideThread {
     }
 
     pub fn first_picture_shown(&self) {
+        self.shared.pictured.store(true, Ordering::Release);
         if self.shared.orders_policy.may_lag() {
             self.shared.first_picture_shown.store(true, Ordering::Release);
             self.shared.signal.notify_all();
@@ -810,6 +811,7 @@ fn advance(shared: &Shared) {
         if turn.stop {
             return;
         }
+        turn.side.set_pictured(shared.pictured.load(Ordering::Acquire));
         if let Some(on) = lock(&shared.engaged).take()
             && let Some(line) = turn.side.branch().and_then(|branch| on.line(branch))
         {
@@ -932,7 +934,7 @@ fn wait<'a>(shared: &'a Shared, turn: MutexGuard<'a, Turn>) -> MutexGuard<'a, Tu
     waiting(shared, turn, IDLE)
 }
 
-pub fn composed_head(at: Head, clock: impl FnOnce() -> Hour, ahead: impl FnOnce(Hour) -> Option<Hour>) -> (Hour, Option<Hour>) {
+pub(crate) fn composed_head(at: Head, clock: impl FnOnce() -> Hour, ahead: impl FnOnce(Hour) -> Option<Hour>) -> (Hour, Option<Hour>) {
     let asked = match at {
         Head::Clock => clock(),
         Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) | Head::Sample(hour, _) => hour,
@@ -1045,7 +1047,7 @@ impl LayIns {
     }
 
     #[expect(clippy::too_many_arguments, reason = "the icon state, view, host, camera, viewport, scale and viewer country")]
-    pub fn lay_icons(
+    pub(crate) fn lay_icons(
         &self,
         laid_icons: &mut crate::document::LaidIcons,
         view: &crate::map_views::CounterView,

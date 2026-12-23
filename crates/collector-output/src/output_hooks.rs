@@ -158,7 +158,7 @@ impl<const N: usize> Hooks<N> {
         self.set_enabled_with_prepare(enabled, None)
     }
 
-    pub fn set_enabled_prepared(
+    pub(crate) fn set_enabled_prepared(
         &mut self,
         enabled: bool,
         prepare: fn(),
@@ -222,7 +222,7 @@ impl<const N: usize> Hooks<N> {
     }
 }
 
-pub fn rollback_after_publication_error(
+pub(crate) fn rollback_after_publication_error(
     cause: &str,
     rollback: impl FnOnce() -> Result<bool, String>,
 ) -> Result<(), &'static str> {

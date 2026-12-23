@@ -61,7 +61,7 @@ fn unread(status: u32) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RunValue {
+pub(crate) struct RunValue {
     pub kind: u32,
     pub data: Vec<u8>,
 }
@@ -72,7 +72,7 @@ impl RunValue {
     }
 }
 
-pub fn run_value() -> Result<Option<RunValue>, String> {
+pub(crate) fn run_value() -> Result<Option<RunValue>, String> {
     let key = wide(OsStr::new(RUN_KEY));
     let value = wide(OsStr::new(RUN_VALUE));
     loop {
@@ -104,11 +104,11 @@ pub fn run_value() -> Result<Option<RunValue>, String> {
     }
 }
 
-pub fn starts_with_windows() -> Result<bool, String> {
+pub(crate) fn starts_with_windows() -> Result<bool, String> {
     run_value().map(|value| value.is_some())
 }
 
-pub fn write_run_value(value: Option<&RunValue>) -> Result<(), String> {
+pub(crate) fn write_run_value(value: Option<&RunValue>) -> Result<(), String> {
     let key = wide(OsStr::new(RUN_KEY));
     let status = match value {
         Some(value) => {
@@ -136,7 +136,7 @@ fn remove_run_value(key: &[u16], name: &str) -> u32 {
     }
 }
 
-pub fn set_start_with_windows(enabled: bool) -> Result<(), String> {
+pub(crate) fn set_start_with_windows(enabled: bool) -> Result<(), String> {
     if !enabled {
         return write_run_value(None);
     }
@@ -164,7 +164,7 @@ pub fn mark_start_with_windows() {
     }
 }
 
-pub fn light_taskbar() -> bool {
+pub(crate) fn light_taskbar() -> bool {
     let key = wide(OsStr::new(PERSONALIZE_KEY));
     let value = wide(OsStr::new("SystemUsesLightTheme"));
     let mut data = 0_u32;

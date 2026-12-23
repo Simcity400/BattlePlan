@@ -47,25 +47,25 @@ pub const LABEL: ColumnSpec = ColumnSpec::new(
     "War rows: the war's name as the game builds it from the war relation it is represented by, the instigator's war goal type and the countries' names and adjectives, read through the recorded content",
 )
 .label("War");
-pub const VIEWPOINT: ColumnSpec = ColumnSpec::new("viewpoint", CellKind::Value, "War rows: the canonical holder slot of the recording client's country, whose side is side 0").label("Viewpoint");
-pub const VIEWPOINT_ATTACKS: ColumnSpec = ColumnSpec::new(
+pub(crate) const VIEWPOINT: ColumnSpec = ColumnSpec::new("viewpoint", CellKind::Value, "War rows: the canonical holder slot of the recording client's country, whose side is side 0").label("Viewpoint");
+pub(crate) const VIEWPOINT_ATTACKS: ColumnSpec = ColumnSpec::new(
     "viewpoint-attacks",
     CellKind::Value,
     "War rows: 1 when the recording client's side holds the instigator of the war relation the war is represented by, 0 when it defends",
 )
 .label("Recording Client Attacks");
-pub const INSTIGATOR: ColumnSpec = ColumnSpec::new("instigator", CellKind::Value, "War rows: the canonical holder slot of the instigator of the war relation the war is represented by").label("Instigator");
+pub(crate) const INSTIGATOR: ColumnSpec = ColumnSpec::new("instigator", CellKind::Value, "War rows: the canonical holder slot of the instigator of the war relation the war is represented by").label("Instigator");
 pub const DEFENDER: ColumnSpec = ColumnSpec::new("defender", CellKind::Value, "War rows: the canonical holder slot of the other country of the war relation the war is represented by").label("Defender");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "Capitulation rows: the capitulated country's canonical holder slot").label("Slot");
 pub const HOUR: ColumnSpec = ColumnSpec::new("hour", CellKind::Value, "Capitulation rows: the game hour the country capitulated, as recorded").label("Capitulated");
 
-pub const WAR_ROW: &str = "war";
-pub const CAPITULATION_ROW: &str = "capitulation";
+pub(crate) const WAR_ROW: &str = "war";
+pub(crate) const CAPITULATION_ROW: &str = "capitulation";
 
 pub const COLUMNS: [ColumnSpec; 12] = [KIND, WAR, LABEL, VIEWPOINT, VIEWPOINT_ATTACKS, INSTIGATOR, DEFENDER, NAME, PAINT, ART, TAG, SLOT];
 const LAST_COLUMNS: [ColumnSpec; 1] = [HOUR];
 
-pub static WAR_LABELS: Descriptor = Descriptor {
+pub(crate) static WAR_LABELS: Descriptor = Descriptor {
     name: "wars.war-labels",
     version: 2,
     title: "War labels",
@@ -93,7 +93,7 @@ const OWNED_COLUMNS: [&str; 5] = ["first_country", "second_country", "retired", 
 const GOAL_COLUMNS: [&str; 6] = ["resolved", "type_token", "state_count", "first_state", "country_count", "first_country"];
 const APPEARANCE_COLUMNS: [&str; 4] = ["name_tag", "cosmetic_tag", "leader_ideology", "overlord"];
 
-pub const LABEL_INPUTS: [Input; 17] = [
+pub(crate) const LABEL_INPUTS: [Input; 17] = [
     war_view::INPUTS[0],
     war_view::INPUTS[1],
     war_view::INPUTS[2],
@@ -122,18 +122,18 @@ pub static LABELS: Dataset = Dataset {
     open: |_, facts| fold::lent(WarLabels::new(facts), facts, &LABEL_INPUTS),
 };
 
-pub const NO_REPRESENTATIVE: &str = "The war relation this war is represented by is not known (a member's war overview score is not recorded), so its name is not recorded";
-pub const NO_OWNED_GOALS: &str = "Not recorded: the representative relation's owned goal list";
-pub const NO_GOAL: &str = "Not recorded: the instigator's first war goal";
-pub const NO_PREFIX: &str = "Not recorded: the war name prefix";
-pub const RESERVED_GOAL: &str = "The war goal names the reserved country, whose name this label does not read";
-pub const OVERLORD_LOOP: &str = "The country's overlords lead back to the country itself";
+pub(crate) const NO_REPRESENTATIVE: &str = "The war relation this war is represented by is not known (a member's war overview score is not recorded), so its name is not recorded";
+pub(crate) const NO_OWNED_GOALS: &str = "Not recorded: the representative relation's owned goal list";
+pub(crate) const NO_GOAL: &str = "Not recorded: the instigator's first war goal";
+pub(crate) const NO_PREFIX: &str = "Not recorded: the war name prefix";
+pub(crate) const RESERVED_GOAL: &str = "The war goal names the reserved country, whose name this label does not read";
+pub(crate) const OVERLORD_LOOP: &str = "The country's overlords lead back to the country itself";
 
 pub fn lane(id: WarId) -> u64 {
     id.rank()
 }
 
-pub fn war_of(lane: u64) -> WarId {
+pub(crate) fn war_of(lane: u64) -> WarId {
     WarId { first_hour: ((lane >> 32) as u32 ^ 0x8000_0000).cast_signed(), number: lane as u32 }
 }
 
@@ -190,7 +190,7 @@ fn sides(war: &War) -> [(i64, &[u32]); 2] {
 }
 
 #[derive(Default)]
-pub struct WarParticipants {
+pub(crate) struct WarParticipants {
     out: HistoryOut,
     watch: Watch,
     placed: Kept<u64, (u64, i64)>,
@@ -478,7 +478,7 @@ fn keys_of(r: &mut WireReader<'_>) -> Result<Vec<Arc<str>>, CodecError> {
     r.list(|r| r.str())
 }
 
-pub struct Labeller {
+pub(crate) struct Labeller {
     fields: Fields,
     lexicon: Lexicon,
     names: Arc<dataset::Names>,
@@ -712,7 +712,7 @@ impl Labeller {
 
 }
 
-pub struct WarLabels {
+pub(crate) struct WarLabels {
     shown: Shown<u64>,
     watch: Watch,
     fields: Fields,

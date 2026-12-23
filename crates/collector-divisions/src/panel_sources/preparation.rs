@@ -146,7 +146,7 @@ impl NativeReads {
             + self.variants_used
             + self.states.values().filter(|state| state.read.is_some()).count()
     }
-    pub fn begin_sharded(
+    pub(crate) fn begin_sharded(
         &mut self,
         divisions: usize,
         read_dirty: bool,
@@ -187,7 +187,7 @@ impl NativeReads {
         let hi = (n.saturating_mul(end.min(total))) / total;
         &dirty[lo..hi]
     }
-    pub fn capture_dirty(&mut self, memory: &impl Memory, base: usize, store: &Store) {
+    pub(crate) fn capture_dirty(&mut self, memory: &impl Memory, base: usize, store: &Store) {
         if self.dirty_read {
             return;
         }
@@ -237,7 +237,7 @@ impl NativeReads {
                 * std::mem::size_of::<((u64, usize), VariantObservation)>()
     }
     #[expect(clippy::too_many_arguments, reason = "internal preparation staging")]
-    pub fn capture_checked(
+    pub(crate) fn capture_checked(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -743,25 +743,25 @@ impl NativeReads {
         index_slot.read = Some(index);
         self.variants_used += 1;
     }
-    pub fn has_variant(&self, handle: u64, pointer: usize) -> bool {
+    pub(crate) fn has_variant(&self, handle: u64, pointer: usize) -> bool {
         self.variant_sequence(handle, pointer).is_some()
     }
-    pub fn root_certificate(&self, kind: u8, owner: u64) -> Option<(u64, u64)> {
+    pub(crate) fn root_certificate(&self, kind: u8, owner: u64) -> Option<(u64, u64)> {
         Some(self.root_indices.get(&(kind, owner))?.sequence?.0)
     }
     pub fn root_slot(&self, kind: u8, owner: u64) -> Option<usize> {
         Some(self.root_indices.get(&(kind, owner))?.sequence?.1)
     }
-    pub fn state_certificate(&self, id: u32, country: u32) -> Option<(u64, u64)> {
+    pub(crate) fn state_certificate(&self, id: u32, country: u32) -> Option<(u64, u64)> {
         Some(self.states.get(&(id, country))?.sequence?.0)
     }
     pub fn state_slot(&self, id: u32, country: u32) -> Option<usize> {
         Some(self.states.get(&(id, country))?.sequence?.1)
     }
-    pub fn variant_certificate(&self, handle: u64, pointer: usize) -> Option<(u64, u64)> {
+    pub(crate) fn variant_certificate(&self, handle: u64, pointer: usize) -> Option<(u64, u64)> {
         Some(self.variant_sequence(handle, pointer)?.0)
     }
-    pub fn variant_lifetime(&self, handle: u64, pointer: usize) -> Option<(u64, u64)> {
+    pub(crate) fn variant_lifetime(&self, handle: u64, pointer: usize) -> Option<(u64, u64)> {
         Some(self.variant_sequence(handle, pointer)?.1)
     }
     fn variant_sequence(&self, handle: u64, pointer: usize) -> Option<((u64, u64), (u64, u64))> {

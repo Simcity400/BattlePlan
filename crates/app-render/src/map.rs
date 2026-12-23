@@ -630,9 +630,15 @@ impl MapView {
         if let Some(held) = &mut self.held {
             held.sent = None;
             held.map.configure(options);
-            if let Some((province, combat, naval)) = battle {
-                held.map.focus_battle(province, combat, naval);
+            if battle.is_some() {
+                held.map.focus_battle(battle);
             }
+        }
+    }
+
+    pub fn take_back(&mut self) {
+        if let Some(held) = &mut self.held {
+            held.map.focus_battle(None);
         }
     }
 }

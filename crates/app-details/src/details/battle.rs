@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use app_state::details::{Area, DetailId, Details, Fit, Window};
+use app_state::map::Borrow;
 use app_state::settings::{BattleSide, BattleView};
 use dataset::log_read::{Ask, Page};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, LinkResolution, NavalBattleKey, OccurrenceId, Scope};
@@ -22,20 +23,20 @@ pub const LAND: &str = native_land::battles_log_view::DETAIL;
 pub const NAVAL: &str = native_naval::battles_log_view::DETAIL;
 pub const SINKING: &str = native_naval::sinkings_log_view::DETAIL;
 pub const SIZE: (f32, f32) = (1080.0, 709.0);
-pub const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true };
-pub const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true };
-pub const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true };
+pub(crate) const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true };
+pub(crate) const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true };
+pub(crate) const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true };
 
 pub const DAY: i32 = 24;
-pub const PLAY_SECONDS: f64 = 12.0;
+pub(crate) const PLAY_SECONDS: f64 = 12.0;
 
 pub const LAND_TITLE: &str = "Land Battle";
 pub const NAVAL_TITLE: &str = "Naval Battle";
 pub const SINKING_TITLE: &str = "Ship Sunk";
 pub const NOT_A_BATTLE: &str = "That row names no battle the window can open.";
-pub const MAP_OTHER_WINDOW: &str = "Showing In Another Battle Window";
+pub(crate) const MAP_OTHER_WINDOW: &str = "Showing In Another Battle Window";
 pub const MAP_WAITS: &str = "Campaign Map Loading";
-pub const MAP_PLACE: &str = crate::missing::BLANK_VALUE;
+pub(crate) const MAP_PLACE: &str = crate::missing::BLANK_VALUE;
 pub const BATTLE_TIME: &str = "Battle Time";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
@@ -47,10 +48,10 @@ pub const SHOW_PANEL: &str = "Show Panel";
 pub const BATTLE_WINDOW: &str = "Battle Window";
 pub const ATTACKER_WON: &str = "Attacker Won";
 pub const DEFENDER_WON: &str = "Defender Won";
-pub const WITHIN_HOUR: &str = "Fought Within The Hour";
-pub const NOT_A_LOG: &str = "The battle links were not read as a log";
-pub const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
-pub const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
+pub(crate) const WITHIN_HOUR: &str = "Fought Within The Hour";
+pub(crate) const NOT_A_LOG: &str = "The battle links were not read as a log";
+pub(crate) const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
+pub(crate) const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
 pub const ROWS_UNREAD: &str = "The battle's hours couldn't be read";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -190,7 +191,7 @@ pub fn kind(endpoint: &str) -> Option<BattleKind> {
     }
 }
 
-pub fn is_sinking(endpoint: &str) -> bool {
+pub(crate) fn is_sinking(endpoint: &str) -> bool {
     endpoint == SINKING
 }
 
@@ -310,7 +311,7 @@ pub fn resolve_sinking(
 
 pub type Logs = std::sync::Arc<dashboard_live::Live>;
 
-pub const NO_ANSWER: &str = "The recording gave no answer for this battle's log";
+pub(crate) const NO_ANSWER: &str = "The recording gave no answer for this battle's log";
 
 pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
     let instance = descriptor.instance(descriptor.defaults());
@@ -331,7 +332,7 @@ pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32
     }
 }
 
-pub fn play_rate(span: HourSpan) -> f64 {
+pub(crate) fn play_rate(span: HourSpan) -> f64 {
     (f64::from(span.last - span.first) / PLAY_SECONDS).clamp(1.0, 24.0)
 }
 
@@ -621,7 +622,7 @@ pub struct WantedBackdrop {
 }
 
 pub const BACKDROP_HEIGHT: f32 = 80.0;
-pub const BACKDROP_TILE: u32 = 1024;
+pub(crate) const BACKDROP_TILE: u32 = 1024;
 
 pub fn backdrop_tiles(size: [u32; 2]) -> Vec<(u32, u32, u32, u32)> {
     let mut out = Vec::new();
@@ -930,7 +931,7 @@ impl Held {
         !self.showing_unlinked_sinking() && self.selection().zip(self.shown_hour()).is_some_and(|(selection, hour)| selection.battle_tab_refusal(hour).is_none())
     }
 
-    pub fn wants_rows(&self) -> bool {
+    pub(crate) fn wants_rows(&self) -> bool {
         self.rows == RowsState::Wanted && self.selection().is_some_and(|selection| selection.combat.is_some() && selection.playback_span.is_some())
     }
 
@@ -1412,8 +1413,14 @@ impl Battles {
         self.reduced = reduced;
     }
 
-    pub fn borrow_map(&self) -> bool {
-        self.held.values().any(|held| !held.showing_unlinked_sinking())
+    pub fn borrow_map(&self, details: &Details) -> Borrow {
+        if self.lend(details).is_some() {
+            Borrow::Show
+        } else if self.held.values().any(|held| !held.showing_unlinked_sinking()) {
+            Borrow::Read
+        } else {
+            Borrow::None
+        }
     }
 
     pub fn unfinished(&self) -> Vec<&'static str> {
@@ -1449,14 +1456,14 @@ impl Battles {
     }
 
     pub fn lend(&self, details: &Details) -> Option<Lend> {
-        let window = details.windows().iter().rev().find(|window| self.held.get(&window.id).is_some_and(|held| held.side == Side::Map && !held.collapsed))?;
-        let held = self.held.get(&window.id)?;
-        let selection = held.selection()?;
-        let province = selection.province?;
-        let clock = held.clock.as_ref()?;
-        let body = held.pane()?;
-        let body = seen(self.viewport, body)?;
-        Some(Lend { id: window.id, body, sample: clock.sample(selection.scope.branch), province, combat: selection.combat.unwrap_or_default(), naval: held.kind == BattleKind::Naval })
+        details.windows().iter().rev().find_map(|window| {
+            let held = self.held.get(&window.id).filter(|held| held.side == Side::Map && !held.collapsed)?;
+            let selection = held.selection()?;
+            let province = selection.province?;
+            let clock = held.clock.as_ref()?;
+            let body = seen(self.viewport, held.pane()?)?;
+            Some(Lend { id: window.id, body, sample: clock.sample(selection.scope.branch), province, combat: selection.combat.unwrap_or_default(), naval: held.kind == BattleKind::Naval })
+        })
     }
 
     #[expect(clippy::too_many_arguments, reason = "one pass over every battle window: its state, size, style, art and the shared renderer")]
@@ -1471,7 +1478,7 @@ impl Battles {
         ppp: f32,
         revision: u64,
         lent: Option<DetailId>,
-        map_ready: bool,
+        map_away: Option<&'static str>,
         countries: &dyn Fn(u32) -> Option<Country>,
         country_revision: u64,
     ) -> Result<(), String> {
@@ -1524,9 +1531,9 @@ impl Battles {
             held.caught();
             let map_note = match held.selection() {
                 Some(selection) if selection.province.is_none() => Some(MAP_PLACE),
-                Some(_) if lent != Some(window.id) && lent.is_some() => Some(MAP_OTHER_WINDOW),
-                Some(_) if !map_ready => Some(MAP_WAITS),
-                _ => None,
+                Some(_) if lent.is_some_and(|lent| lent != window.id) => Some(MAP_OTHER_WINDOW),
+                Some(_) => map_away,
+                None => None,
             };
             let picture = held.view.as_ref().is_some_and(|view| view.cost().targets > 0) && held.battle_note().is_none();
             let (stamp, made) = {

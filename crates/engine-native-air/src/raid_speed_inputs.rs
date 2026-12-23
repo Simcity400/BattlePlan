@@ -16,17 +16,17 @@ use engine_native::{
 use engine_executable::modifier_keys;
 use engine_sites::after_strength;
 
-pub const WING_MAX_SPEED: usize = cair_wing::MAXIMUM_SPEED;
-pub const ARMY_MAX_SPEED: usize = engine_native::csub_unit_definition::MAXIMUM_SPEED;
+pub(crate) const WING_MAX_SPEED: usize = cair_wing::MAXIMUM_SPEED;
+pub(crate) const ARMY_MAX_SPEED: usize = engine_native::csub_unit_definition::MAXIMUM_SPEED;
 pub const END_HOUR: usize = 0x1a0;
-pub const END_PRESENT: usize = 0x1b0;
-pub const ARMY_REFERENCE: usize = craid_instance::UNIT;
-pub const WING_REFERENCE: usize = craid_instance::UNIT + 8;
-pub const AIR_TRANSPORT: u64 = 0x10_0000;
+pub(crate) const END_PRESENT: usize = 0x1b0;
+pub(crate) const ARMY_REFERENCE: usize = craid_instance::UNIT;
+pub(crate) const WING_REFERENCE: usize = craid_instance::UNIT + 8;
+pub(crate) const AIR_TRANSPORT: u64 = 0x10_0000;
 pub const TRANSPORT_SPEED_STAT: usize = cequipment_variant::MAXIMUM_SPEED_STAT;
-pub const ACE_TYPE_ACCUMULATOR: usize = 0x38 + 0x10;
-pub const WING_POOL_OWNER: usize = 0x40;
-pub const POOL_OWNER_COUNTRY: usize = 0x90;
+pub(crate) const ACE_TYPE_ACCUMULATOR: usize = 0x38 + 0x10;
+pub(crate) const WING_POOL_OWNER: usize = 0x40;
+pub(crate) const POOL_OWNER_COUNTRY: usize = 0x90;
 const REFERENCE_OFFSET: usize = 0x10;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -291,7 +291,7 @@ pub struct Raid {
     pub end_hour: Option<i32>,
 }
 
-pub fn each_raid(
+pub(crate) fn each_raid(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

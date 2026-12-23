@@ -12,7 +12,7 @@ use replay_data::rows::TableId;
 use widget_data::TextValue;
 use widget_data::model::{Cell, Column, Paint, RowKey};
 
-pub static PACTS: Descriptor = Descriptor {
+pub(crate) static PACTS: Descriptor = Descriptor {
     name: "diplomacy.pacts",
     version: 3,
     title: "Diplomatic agreements",
@@ -25,7 +25,7 @@ pub static PACTS: Descriptor = Descriptor {
     missing: "An hour the recording does not cover, or covers with RelationTuples or who holds each tag not complete, or holds an unreadable relation or a holder slot above u16::MAX, ends every run unseen and is a gap in the history; a relation whose endpoint no held slot holds at the hour has no run then",
 };
 
-pub static PACT_KINDS: Descriptor = Descriptor {
+pub(crate) static PACT_KINDS: Descriptor = Descriptor {
     name: "diplomacy.pact-kinds",
     version: 3,
     title: "Diplomatic agreement kinds",
@@ -53,7 +53,7 @@ const KINDS_INPUTS: [Input; 2] = [
 
 pub static DATASET: StreamDataset = StreamDataset { descriptor: &PACTS, inputs: &PACTS_INPUTS, kind: Kind::History, seed: Seed::HourBefore, open: open_pacts, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)) };
 
-pub static KINDS_DATASET: Dataset = Dataset {
+pub(crate) static KINDS_DATASET: Dataset = Dataset {
     descriptor: &PACT_KINDS,
     inputs: &KINDS_INPUTS,
     stored: Stored::Nothing,
@@ -64,44 +64,44 @@ pub static KINDS_DATASET: Dataset = Dataset {
 
 pub const UNREADABLE: &str = "An agreement's countries or dates were not recorded at this hour";
 const NO_NAME_TO_NOTE: &str = "This kind's name was not recorded, so there is no name to note";
-pub const SLOT_OVERFLOW: &str = "This country cannot be shown on the pacts timeline";
+pub(crate) const SLOT_OVERFLOW: &str = "This country cannot be shown on the pacts timeline";
 
 fn open_pacts(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(Pacts::default())
 }
 
-pub const fn pact_key(first: u32, second: u32, kind: u32) -> u64 {
+pub(crate) const fn pact_key(first: u32, second: u32, kind: u32) -> u64 {
     ((first as u64) << 48) | (((second as u64) & 0xFFFF) << 32) | (kind as u64)
 }
 
-pub const fn pact_lane(first: u32, second: u32) -> u64 {
+pub(crate) const fn pact_lane(first: u32, second: u32) -> u64 {
     ((first as u64) << 32) | (second as u64)
 }
 
-pub const fn pact_first(key: u64) -> u32 {
+pub(crate) const fn pact_first(key: u64) -> u32 {
     (key >> 48) as u32
 }
 
-pub const fn pact_second(key: u64) -> u32 {
+pub(crate) const fn pact_second(key: u64) -> u32 {
     ((key >> 32) & 0xFFFF) as u32
 }
 
-pub const fn pact_kind(key: u64) -> u32 {
+pub(crate) const fn pact_kind(key: u64) -> u32 {
     (key & (u32::MAX as u64)) as u32
 }
 
-pub const fn pact_id(start: i32, end: i32) -> i64 {
+pub(crate) const fn pact_id(start: i32, end: i32) -> i64 {
     let start = if start > 0 { start } else { 0 };
     let expires = if end > start { end as i64 } else { 0 };
     (expires << 32) | start as i64
 }
 
-pub const fn pact_expires(id: i64) -> Option<i32> {
+pub(crate) const fn pact_expires(id: i64) -> Option<i32> {
     let expires = (id >> 32) as i32;
     if expires > 0 { Some(expires) } else { None }
 }
 
-pub fn kinds_columns() -> Vec<Column> {
+pub(crate) fn kinds_columns() -> Vec<Column> {
     PACT_KINDS.columns.iter().map(|c| Column::new(c.key, c.label)).collect()
 }
 
@@ -344,7 +344,7 @@ impl Stream for Pacts {
     }
 }
 
-pub struct PactKinds {
+pub(crate) struct PactKinds {
     shown: Shown<u32>,
     names: Arc<Names>,
     lexicon: Lexicon,

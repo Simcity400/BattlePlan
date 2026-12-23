@@ -13,7 +13,6 @@ pub const CONVERSION: usize = 0xec;
 pub const REQUESTED_FACTORIES: usize = 0xe8;
 pub const FACTORY_EFFICIENCIES: usize = 0xc0;
 
-pub const MAX_FACTORIES_VIRTUAL_SLOT: usize = 0x58;
 pub const MAX_MIL_FACTORIES_PER_LINE_RVA: Rva = Rva(0x033e_06cc);
 pub const CONVOY_MAX_NAV_FACTORIES_PER_LINE_RVA: Rva = Rva(0x033e_04c8);
 pub const FLOATING_HARBOR_MAX_NAV_FACTORIES_PER_LINE_RVA: Rva = Rva(0x033e_0558);

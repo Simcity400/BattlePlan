@@ -220,24 +220,6 @@ impl Scene {
     }
 }
 
-pub fn build_in_order<S, P>(
-    first: impl FnOnce() -> io::Result<S>,
-    show_first: impl FnOnce(S) -> bool,
-    late: &[Part],
-    mut prepare: impl FnMut(Part) -> io::Result<P>,
-    mut show: impl FnMut(P) -> bool,
-) -> io::Result<()> {
-    if !show_first(first()?) {
-        return Ok(());
-    }
-    for &part in late {
-        if !show(prepare(part)?) {
-            break;
-        }
-    }
-    Ok(())
-}
-
 pub fn build_parallel<S, P: Send>(
     first: impl FnOnce() -> io::Result<S>,
     show_first: impl FnOnce(S) -> bool,

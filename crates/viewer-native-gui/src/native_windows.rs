@@ -92,7 +92,7 @@ pub struct WindowLayout {
 }
 
 impl NativeWindows {
-    pub fn load_at(layers: &ResolvedLayers, viewport: [u32; 2]) -> io::Result<Self> {
+    pub(crate) fn load_at(layers: &ResolvedLayers, viewport: [u32; 2]) -> io::Result<Self> {
         Self::of(native::read_layers_kept_at(
             layers,
             viewport.map(|value| value as i32),

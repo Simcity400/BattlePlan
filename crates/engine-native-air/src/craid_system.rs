@@ -1,7 +1,7 @@
 pub use engine_native_parts::craid_system_layout::*;
 
 #[cfg(test)]
-pub const COUNTRY_STATUSES_CAPACITY: usize = 0xe0;
+pub(crate) const COUNTRY_STATUSES_CAPACITY: usize = 0xe0;
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use engine_native::{ccountry, cgame_state};

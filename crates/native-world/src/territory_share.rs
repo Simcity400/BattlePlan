@@ -18,14 +18,14 @@ use crate::territory_breakdown::TERRITORY_REGIONS;
 
 pub const WORLD: &str = "world";
 pub const UNHELD: &str = "unheld";
-pub const REST_OF_WORLD: &str = "~rest";
+pub(crate) const REST_OF_WORLD: &str = "~rest";
 const WORLD_SLOT: u32 = TerritoryTotalRow::WORLD;
 
 const STATES: ColumnSpec = ColumnSpec::new(VALUE, CellKind::Value, "Territory measure: by the country on a part, by the whole world on the whole").label("States Controlled").unit("States");
 
 const COLUMNS: [ColumnSpec; 8] = parts::columns(STATES);
 
-pub static TERRITORY_SHARE: Descriptor = Descriptor {
+pub(crate) static TERRITORY_SHARE: Descriptor = Descriptor {
     name: "world.territory-share",
     version: 1,
     title: "Territory share of the world",
@@ -61,7 +61,7 @@ enum Id {
     Country(u32),
 }
 
-pub struct TerritoryShare {
+pub(crate) struct TerritoryShare {
     shown: Shown<Id>,
     values: BTreeMap<u32, Option<i64>>,
     field: usize,
@@ -92,7 +92,7 @@ impl TerritoryShare {
         Self::for_measure("states", "controlled")
     }
 
-    pub fn for_measure(measure: &str, rule: &str) -> Self {
+    pub(crate) fn for_measure(measure: &str, rule: &str) -> Self {
         let meta = info(measure, rule);
         let columns = COLUMNS.iter().map(|c| match c.kind {
             CellKind::Value => Column::new(c.key, meta.label).format(Format::Integer),
@@ -250,7 +250,7 @@ fn regions(options: &Options, beside: &Beside<'_>) -> HashMap<String, Vec<Part>>
     read.parts.into_iter().map(|c| (c.key, c.children)).collect()
 }
 
-pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
+pub(crate) fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     project(Form::Parts, options, state, beside, hour)
 }
 

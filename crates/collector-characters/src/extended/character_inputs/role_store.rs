@@ -115,7 +115,7 @@ pub trait LeaderChanges: Sync {
     fn certificate(&self, leader: usize) -> Option<[(u64, u64); 2]>;
 }
 
-pub struct LeaderObserver;
+pub(crate) struct LeaderObserver;
 impl LeaderChanges for LeaderObserver {
     fn certificate(&self, leader: usize) -> Option<[(u64, u64); 2]> {
         use collector_observers::unit_leader_changes::Changes;
@@ -316,11 +316,11 @@ impl RoleStore {
         self.operatives.forget();
     }
 
-    pub fn begin_operatives(&mut self) {
+    pub(crate) fn begin_operatives(&mut self) {
         self.operatives.begin();
     }
 
-    pub fn finish_operatives(&mut self, complete: bool) {
+    pub(crate) fn finish_operatives(&mut self, complete: bool) {
         self.operatives.finish(complete);
         let counts = self.operatives.counts;
         collector_observers::character_changes::record_operatives(counts.carried, counts.read);

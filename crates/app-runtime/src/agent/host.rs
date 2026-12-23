@@ -16,7 +16,7 @@ use crate::headless::{Driver, Woken};
 use crate::shell::{Gpu, Shell};
 
 pub const COMMAND: &str = "session-host";
-pub const NO_GPU: u8 = 3;
+pub(crate) const NO_GPU: u8 = 3;
 pub const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 
 struct Options {
@@ -394,7 +394,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), Unhosted> {
     let game = options.game.clone().or_else(|| saved.game.clone());
     let detected = if game.is_none() || user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
     let args = crate::args::Args { data: Some(data), headless: true, game: options.game.clone().or_else(|| saved.game.is_none().then_some(detected.game).flatten()), user: user.or(detected.user), ..crate::args::Args::default() };
-    let (folders, set_aside) = crate::entry::folders(&args, chosen)?;
+    let (folders, set_aside) = crate::entry::folders(&args, crate::entry::enter(chosen)?)?;
     let overrides = crate::entry::overrides(&args, set_aside);
     let prepared_gpu = crate::gpu_startup::prepare_single_threaded(&folders.data);
     let woken = Woken::default();
@@ -505,7 +505,7 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, mut frames: Headless, gpu: Val
     }
     let Headless { mut shell, .. } = frames;
     let ended = shell.end(Vec::new(), Vec::new());
-    shell.shutdown();
+    shell.leave();
     if pipe_lost {
         return Err("the session ended because no request could reach it".into());
     }

@@ -99,7 +99,7 @@ pub struct MissionCarry<'a> {
 }
 
 pub const N: usize = 16;
-pub const SIZED: usize = 9;
+pub(crate) const SIZED: usize = 9;
 pub const TABLES: [TableId; N] = [
     TableId::WingEquipment,
     TableId::AirBases,
@@ -150,7 +150,7 @@ collector_primitives::capacity_max!(ScoreCapacities {
 });
 
 impl Capacities {
-    pub fn presize_missions(
+    pub(crate) fn presize_missions(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -206,7 +206,7 @@ impl Capacities {
     }
 }
 
-pub struct WingSource<'a> {
+pub(crate) struct WingSource<'a> {
     pub pointer: usize,
     pub row: &'a cair_wing::Row,
 }
@@ -329,7 +329,7 @@ pub struct Captured {
     pub bases_raw_mode: bool,
 }
 
-pub const NO_WING_SOURCE: Outcome = Outcome::Unavailable {
+pub(crate) const NO_WING_SOURCE: Outcome = Outcome::Unavailable {
     reason: "shared air wing census not supplied",
 };
 
@@ -1887,20 +1887,21 @@ mod wing;
 mod wing_map_flags;
 mod wing_raid_flags;
 mod wing_store;
-pub use mission_store::{MissionReuse, MissionStore};
-#[cfg(any(test, feature = "test-support"))]
-pub use registration_reuse::DecodedCounts;
-pub use registration_reuse::DecodedRegistrations;
+pub use mission_store::MissionStore;
+pub use mission_store::MissionReuse;
+pub(crate) use registration_reuse::DecodedRegistrations;
 #[cfg(any(test, feature = "test-support"))]
 pub use registration_store::Counts as RegistrationCounts;
 pub use registration_store::RegistrationStore;
 pub use wing::{
     AirWingCopyContext, AirWingCopyReport, AirWingJob, WING_PARTS, copy_air_refresh,
-    decode_air_payload, decode_air_payload_owned, part_starts, part_starts_within,
+    decode_air_payload_owned, part_starts, part_starts_within,
     retained_store_bytes,
 };
+pub(crate) use wing::decode_air_payload;
 pub use wing_map_flags::Store as WingMapFlagsStore;
-pub use wing_store::{WingReuse, WingStore};
+pub use wing_store::WingStore;
+pub(crate) use wing_store::WingReuse;
 
 mod stats;
 #[cfg(test)]
@@ -1918,9 +1919,10 @@ mod state_fuel_inputs;
 use super::fog;
 pub use bases::{
     AIR_BASES_N, AirBasesCopyContext, AirBasesCopyReport, AirBasesJob, AirBasesMemo,
-    AirBasesMemoContext, AirBasesMemoReport, AirBasesShard, HeldSegment,
-    copy_air_bases_parallel, copy_air_bases_refresh,
+    AirBasesMemoContext, AirBasesMemoReport, AirBasesShard,
+    copy_air_bases_parallel,
 };
+pub(crate) use bases::HeldSegment;
 #[cfg(any(test, feature = "test-support"))]
 pub use bases::copy_air_bases_fixture;
 #[cfg(test)]

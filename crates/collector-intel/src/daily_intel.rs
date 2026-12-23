@@ -106,7 +106,7 @@ impl Home {
         self.0.bytes.load(Ordering::Relaxed)
     }
 
-    pub fn release_idle(&self) {
+    pub(crate) fn release_idle(&self) {
         let mut guard = self.slot();
         let Slot {
             buffer,

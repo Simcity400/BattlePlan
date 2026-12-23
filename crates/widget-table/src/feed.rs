@@ -177,7 +177,7 @@ fn card_height(lines: usize, art_h: f32, cx: &Ctx<'_>) -> f32 {
     (st.feed_row_pad_y + art_h.max(text) + st.feed_row_pad_y).round()
 }
 
-pub fn band_height(feed: Feed, width: f32, density: Density, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn band_height(feed: Feed, width: f32, density: Density, cx: &Ctx<'_>) -> f32 {
     if feed == Feed::Day {
         return cx.styles.table.row_height.get(density);
     }

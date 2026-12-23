@@ -14,7 +14,7 @@ pub struct Pairs {
     pub pairs: BTreeMap<(u64, u64), usize>,
 }
 
-pub struct IndexedOwners {
+pub(crate) struct IndexedOwners {
     pub owners: BTreeMap<u64, Value>,
     split: usize,
     from: usize,
@@ -45,7 +45,7 @@ pub fn value(state: &State, row: usize, column: usize, unread: &str) -> Value {
     state.table.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(unread)))
 }
 
-pub fn indexed_owners(state: &State, value_column: &str, unread: &str) -> Result<Option<IndexedOwners>, String> {
+pub(crate) fn indexed_owners(state: &State, value_column: &str, unread: &str) -> Result<Option<IndexedOwners>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }

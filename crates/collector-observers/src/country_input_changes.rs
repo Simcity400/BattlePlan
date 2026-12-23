@@ -82,20 +82,6 @@ pub enum Table {
 
 const SETS: usize = 11;
 
-const CONFIGURED: [bool; SETS] = [
-    true,
-    true,
-    cfg!(feature = "technology_changes"),
-    cfg!(feature = "focus_changes"),
-    cfg!(feature = "projects_changes"),
-    cfg!(feature = "appearance_changes"),
-    cfg!(feature = "counter_changes"),
-    cfg!(feature = "visibility_changes"),
-    true,
-    cfg!(feature = "counter_changes"),
-    true,
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Forward {
     ResetCountry,
@@ -564,7 +550,7 @@ impl Domain {
     }
 
     fn weather_writes(&self) -> Option<u64> {
-        (cfg!(feature = "weather_changes") && self.hooks.load(Ordering::SeqCst))
+        (self.hooks.load(Ordering::SeqCst))
             .then(|| self.weather_writes.load(Ordering::SeqCst))
     }
 
@@ -676,9 +662,6 @@ pub trait Changes: Sync {
 
 impl Changes for Domain {
     fn take(&self, table: Table, visit: &mut dyn FnMut(usize)) -> Option<u64> {
-        if !CONFIGURED[table as usize] {
-            return None;
-        }
         self.set(table).take_with_flight(Some(&self.flight), visit)
     }
 }
@@ -697,7 +680,7 @@ pub fn drifts(memory: &impl Memory, country: usize) -> bool {
         .is_none_or(|count| count >= 1)
 }
 
-pub fn mio_policies_observed() -> bool {
+pub(crate) fn mio_policies_observed() -> bool {
     DOMAIN.hooks.load(Ordering::SeqCst)
 }
 
@@ -787,12 +770,12 @@ fn occupation_exile_receiver(site: usize, first: usize) -> Option<usize> {
     .then_some(first)
 }
 
-pub struct ProjectMark<'a> {
+pub(crate) struct ProjectMark<'a> {
     _mark: RawMark<'a>,
     _flight: FlightGuard<'a>,
 }
 
-pub fn project_variables_written(owner: Option<u32>) -> ProjectMark<'static> {
+pub(crate) fn project_variables_written(owner: Option<u32>) -> ProjectMark<'static> {
     let set = DOMAIN.set(Table::Projects);
     let flight = DOMAIN.flight.enter(false);
     let mark = match owner {
@@ -906,7 +889,7 @@ pub fn accumulator_quiet() -> Option<(u64, u64)> {
 pub fn accumulator_sequence(country: usize) -> Option<(u64, u64)> {
     DOMAIN.accumulator.sequence(country)
 }
-pub fn names_quiet() -> Option<(u64, u64)> {
+pub(crate) fn names_quiet() -> Option<(u64, u64)> {
     DOMAIN.names.quiet()
 }
 #[cfg(test)]
@@ -992,8 +975,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(memory: &impl Memory, base: usize) -> Result<Self, String> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "country_input_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|(site, _, _)| crate::located(base, site.rva).is_ok())
             && let Ok(weather) = engine_sites::hook(base, sites::PROVINCE_WEATHER_REBUILD_RVA)

@@ -89,11 +89,6 @@ impl Config {
         Ok(folders.cache()?.join("viewer"))
     }
 
-    pub fn recording_library() -> io::Result<PathBuf> {
-        let store = replay_settings::shared_folders::Store::process()?;
-        let shared = store.read()?;
-        store.effective_recordings(&shared.folders).canonicalize()
-    }
 }
 
 #[derive(Clone)]

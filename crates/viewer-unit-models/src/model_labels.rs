@@ -13,7 +13,7 @@ pub const DEFAULT_MODEL_KEY: &[u8] = b"USE_DEFAULT_MODEL";
 pub type Label = Result<Vec<u8>, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Country {
+pub struct Country {
     tag: Vec<u8>,
     original: Result<Vec<u8>, String>,
 }
@@ -172,7 +172,7 @@ impl<'a> Labels<'a> {
     }
 }
 
-pub fn number_repeats(labels: &mut [Label]) {
+pub(crate) fn number_repeats(labels: &mut [Label]) {
     let mut seen: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
     let mut unknown: Option<String> = None;
     for label in labels.iter_mut() {
@@ -196,7 +196,7 @@ pub fn number_repeats(labels: &mut [Label]) {
     }
 }
 
-pub fn second_row(default: &[u8], rows: &[&Label]) -> Result<Option<usize>, String> {
+pub(crate) fn second_row(default: &[u8], rows: &[&Label]) -> Result<Option<usize>, String> {
     if rows.is_empty() {
         return Ok(None);
     }

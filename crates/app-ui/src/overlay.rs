@@ -15,7 +15,7 @@ use crate::frame::track::Geometry;
 use crate::icons::Icon;
 use crate::menu::{Look, Menu, build};
 
-pub const FULL_SCREEN_CONTROLS: &str = "Full Screen Controls";
+pub(crate) const FULL_SCREEN_CONTROLS: &str = "Full Screen Controls";
 pub const CAMPAIGN_TIMELINE: &str = "Campaign Timeline";
 pub const LOADED_A_SAVE: &str = "Loaded A Save";
 
@@ -29,7 +29,7 @@ pub fn clamped(top_left: Pos2, screen: Rect, plate: Vec2, edge: f32) -> Pos2 {
     room(screen, plate, edge).clamp(top_left)
 }
 
-pub fn default_at(screen: Rect, plate: Vec2, edge: f32, top: f32) -> Pos2 {
+pub(crate) fn default_at(screen: Rect, plate: Vec2, edge: f32, top: f32) -> Pos2 {
     clamped(Pos2::new(screen.center().x - half(plate.x), screen.top() + top), screen, plate, edge)
 }
 
@@ -139,7 +139,7 @@ pub struct Shown<'a> {
 }
 
 impl<'a> Shown<'a> {
-    pub fn camera_of(map: Option<&'a app_state::map::MapView>) -> Option<&'a app_state::map::Camera> {
+    pub(crate) fn camera_of(map: Option<&'a app_state::map::MapView>) -> Option<&'a app_state::map::Camera> {
         match map {
             Some(app_state::map::MapView::Ready { camera, .. }) => Some(camera),
             _ => None,
@@ -147,7 +147,7 @@ impl<'a> Shown<'a> {
     }
 }
 
-pub fn plate_id() -> egui::Id {
+pub(crate) fn plate_id() -> egui::Id {
     egui::Id::new("full screen overlay")
 }
 
@@ -200,7 +200,7 @@ pub fn speed_id() -> egui::Id {
     egui::Id::new("full screen speed")
 }
 
-pub fn gear_id() -> egui::Id {
+pub(crate) fn gear_id() -> egui::Id {
     egui::Id::new("full screen map settings")
 }
 
@@ -212,7 +212,7 @@ fn app(acts: &mut Vec<Act>, event: AppEvent) {
     acts.push(Act::app(event));
 }
 
-pub fn popover_open(ctx: &egui::Context) -> bool {
+pub(crate) fn popover_open(ctx: &egui::Context) -> bool {
     kit_ui::popover_is_open(ctx, speed_id()) || kit_ui::popover_is_open(ctx, gear_id())
 }
 
@@ -225,7 +225,7 @@ impl Overlay {
         self.scrubbing
     }
 
-    pub fn holds_escape(&self, ctx: &egui::Context) -> bool {
+    pub(crate) fn holds_escape(&self, ctx: &egui::Context) -> bool {
         popover_open(ctx) || self.scrubbing || self.drag.is_some()
     }
 

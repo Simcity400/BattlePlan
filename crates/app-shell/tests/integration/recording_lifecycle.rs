@@ -197,6 +197,82 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
 }
 
 #[test]
+fn analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away() {
+    use recorder_forms::local_cache;
+    use recorder_forms::recorded::{OpenControl, Refreshed};
+    use replay::campaign::recorded::Threads;
+
+    app_shell::install();
+    let root = Folder::new("cut-off");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let cache = root.0.join("cache");
+    let mut groups = recorder_forms::cache::all_group_names().into_iter();
+    let mut derived = || {
+        let control = OpenControl { wanted_groups: Some(groups.by_ref().take(1).collect()), cache_root: Some(cache.clone()), ..OpenControl::default() };
+        match recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, None).unwrap() {
+            Refreshed::Updated { viewed, .. } => viewed.recorded.reader().overlay_files().len(),
+            Refreshed::Kept(views) => panic!("the analytics were not derived: {views:?}"),
+        }
+    };
+    assert_eq!(derived(), 1);
+    let within = |folder: &Path| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    let form = within(&cache).into_iter().filter(|path| path.is_dir()).flat_map(|folder| within(&folder)).find(|path| path.extension().is_some_and(|kind| kind == "form")).unwrap();
+    let (folder, whole) = (form.parent().unwrap().to_owned(), std::fs::read(&form).unwrap());
+
+    let mut other = std::process::Command::new(common::battleplan()).arg("--help").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    other.wait().unwrap();
+    let half = folder.join(format!("{:032x}.form", 7));
+    let of_an_ended_program = folder.join(format!("{:032x}.form.{}.0.tmp", 8, other.id()));
+    let of_a_running_program = folder.join(format!("{:032x}.form.{}.999999.tmp", 9, std::process::id()));
+    std::fs::write(&half, &whole[..whole.len() / 2]).unwrap();
+    std::fs::write(&of_an_ended_program, &whole[..whole.len() / 2]).unwrap();
+    std::fs::write(&of_a_running_program, &whole[..whole.len() / 2]).unwrap();
+    assert_eq!(derived(), 2, "only whole files are read");
+    assert!(!half.exists() && !of_an_ended_program.exists(), "what an ended program left half-written is cleared away");
+    assert!(of_a_running_program.exists(), "a file another program may still be writing is left alone");
+
+    local_cache::evict_lru(&cache, &[], 0);
+    assert!(folder.exists(), "a folder that is being written to stays");
+    std::fs::remove_file(&of_a_running_program).unwrap();
+    std::fs::write(&of_an_ended_program, b"cut off").unwrap();
+    local_cache::evict_lru(&cache, &[], 0);
+    assert!(!folder.exists(), "a cut-off file does not keep an old campaign's analytics for ever");
+
+    let content = root.0.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    let shard = content.join("shard.form");
+    let (first, _) = local_cache::create_temp_for(&shard).unwrap();
+    let number: u64 = first.to_string_lossy().rsplit('.').nth(1).unwrap().parse().unwrap();
+    for next in number + 1..number + 4 {
+        std::fs::write(content.join(format!("shard.form.{}.{next}.tmp", std::process::id())), b"left by an ended program with the same number").unwrap();
+    }
+    let (_, file) = local_cache::create_temp_for(&shard).expect("a temporary file that is in the way is passed over");
+    assert_eq!(file.metadata().unwrap().len(), 0, "and never written into");
+    let (of_an_ended_program, of_a_running_program) = (content.join(format!(".tmp.{}.3", other.id())), content.join(format!(".tmp.{}.999999", std::process::id())));
+    std::fs::write(&of_an_ended_program, b"cut off").unwrap();
+    std::fs::write(&of_a_running_program, b"being written").unwrap();
+    let look_alikes = [format!(".tmp.{}", other.id()), format!(".tmp.{}.3.txt", other.id()), format!(".tmp.0{}.3", other.id()), format!(".tmp.{}.03", other.id()), format!(".tmp.+{}.3", other.id())].map(|name| content.join(name));
+    for file in &look_alikes {
+        std::fs::write(file, b"not ours").unwrap();
+    }
+    content_reader_layers::disk_cache::clear_after_ended_programs(platform::meter::ended);
+    content_reader_layers::disk_cache::write_verified(&content.join("entry"), 1, content_reader_layers::disk_cache::Digest::of([7; 32]), b"whole").unwrap();
+    assert!(!of_an_ended_program.exists(), "the map's cache clears away what an ended program left half-written");
+    assert!(of_a_running_program.exists(), "and leaves what another program may still be writing");
+    assert!(look_alikes.iter().all(|file| file.exists()), "only a name exactly as we write it is ours");
+
+    let lists = root.0.join("lists");
+    std::fs::create_dir_all(&lists).unwrap();
+    let cut_off_list = lists.join(format!(".tmp.{}.3", other.id()));
+    std::fs::write(&cut_off_list, b"cut off").unwrap();
+    assert_eq!(app_shell::io::list_cached(&root.recordings(), false, &lists).unwrap().len(), 1);
+    assert!(!cut_off_list.exists(), "and so does the saved library list");
+    assert_eq!(within(&lists).len(), 1, "which leaves nothing beside itself");
+}
+
+#[test]
 fn packed_log_blocks_from_one_table_keep_distinct_cached_rows() {
     use recording::{RecordingSource, source::Source};
     use recording_format::writer::{LOG_BLOCK_ROWS, cycle};

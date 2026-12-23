@@ -42,16 +42,6 @@ fn observe_static_key(
     (key, root.and_then(|root| Array::from_header(root, 8)))
 }
 
-pub fn static_geometry_demand_key(
-    memory: &impl Memory,
-    base: usize,
-    state: usize,
-) -> Result<StaticGeometryKey, &'static str> {
-    let (key, root) = observe_static_key(memory, base, state);
-    root.ok_or("static geometry province root invalid")?;
-    key.ok_or("static geometry session key unavailable")
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StaticCounters {
     pub hits: u64,
@@ -90,25 +80,6 @@ impl StaticGeometry {
 
     fn usable(&self) -> bool {
         self.key.is_some()
-    }
-
-    pub fn province_count(&self) -> Result<usize, &'static str> {
-        self.demand_key()?;
-        self.root
-            .map(|root| root.count as usize)
-            .ok_or("static geometry province root invalid")
-    }
-
-    pub fn demand_key(&self) -> Result<StaticGeometryKey, &'static str> {
-        self.root.ok_or("static geometry province root invalid")?;
-        self.key.ok_or("static geometry session key unavailable")
-    }
-
-    pub fn reserve_slots(&mut self, count: usize) -> std::io::Result<()> {
-        if self.provinces.len() < count {
-            engine_allocation::resize(&mut self.provinces, count, None)?;
-        }
-        Ok(())
     }
 
     pub fn clear(&mut self) {

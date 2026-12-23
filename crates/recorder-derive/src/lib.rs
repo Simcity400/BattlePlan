@@ -5,7 +5,7 @@ use recorder_derive_land::{army, casualties, deployed, division_events, division
 use recorder_derive_naval::{dockyard_repairs, naval_battles, naval_control, naval_losses, navy};
 use recorder_derive_politics::{faction_accounts, faction_totals, game_score, peace, power_ledger, research, stability, stability_parts, threat_totals, threats};
 use recorder_derive_world::{drops, feed, groups, identity, looks, occupation, temperature_content, territory, territory_regions};
-use recorder_derive_framework::framework::{Columns, Writer, Writers, definitions::{self, Definition, Definitions, Facts}};
+use recorder_derive_framework::framework::{Writer, Writers, definitions::{self, Definition, Definitions, Facts}};
 use replay_identity::Identity;
 
 pub fn writers() -> Writers {
@@ -19,29 +19,6 @@ fn reading(mut writers: Writers) -> Writers {
 
 fn read_definitions(facts: &Facts, identity: &Identity, wanted: &[Definition]) -> Definitions {
     definitions::read_with(facts, identity, wanted, |layers| content_reader_weather::weather::temperature::read(layers).map_err(|error| error.to_string()), |layers| content_reader_province_area::province_area::ProvinceAreas::read(layers).map(|areas| areas.land))
-}
-
-pub fn writers_within(columns: &[usize], current: &[usize]) -> Writers {
-    reading(Writers::new(
-        writer_list()
-            .into_iter()
-            .filter(|writer| {
-                writer.tables().iter().all(|output| {
-                    let index = output.table().index();
-                    columns.get(index).is_some_and(|&held| held == current[index])
-                }) && writer.reads().iter().all(|read| {
-                    let index = read.table.index();
-                    let Some(&held) = columns.get(index) else {
-                        return false;
-                    };
-                    match read.columns {
-                        Columns::Every => true,
-                        Columns::These(needed) => needed.iter().all(|&col| col < held),
-                    }
-                })
-            })
-            .collect(),
-    ))
 }
 
 fn writer_list() -> Vec<Box<dyn Writer>> {

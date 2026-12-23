@@ -159,7 +159,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     b.build().map_err(views::not_built)
 }
 
-pub static METERS: View = View {
+pub(crate) static METERS: View = View {
     kind: "autonomy",
     view: "meters",
     title: "Autonomy",

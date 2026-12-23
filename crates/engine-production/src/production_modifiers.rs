@@ -171,7 +171,7 @@ fn module_at(base: usize, key: Rva) -> Result<usize, &'static str> {
     engine_sites::at(base, key).ok_or("production modifier address overflow")
 }
 
-pub fn conversion_target(memory: &impl Memory, variant: usize) -> Result<bool, &'static str> {
+pub(crate) fn conversion_target(memory: &impl Memory, variant: usize) -> Result<bool, &'static str> {
     fn operand<T: engine_native_memory::memory::Raw>(
         memory: &impl Memory,
         pointer: usize,

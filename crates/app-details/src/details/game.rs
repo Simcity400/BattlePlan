@@ -40,7 +40,7 @@ pub const DESIGNER: &str = native_production::designs_view::DETAIL;
 pub const ORGANISATION: &str = native_production::organisations_view::DETAIL;
 pub const EVENT: &str = native_politics::feed_view::DETAIL;
 pub const DIVISION: &str = native_land::template_view::DETAIL;
-pub const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, EVENT, DIVISION];
+pub(crate) const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, EVENT, DIVISION];
 
 pub fn open_template(details: &Details, subject: &str, hour: i32) -> Option<DetailId> {
     use native_land::template_view::TemplateShown;
@@ -59,7 +59,7 @@ pub const KINDS: &[Kind] = &[
     Kind { spec: spec_of(DIVISION, (1000.0, 640.0)), title: "Division Designer", subject: Subject::Division },
 ];
 
-pub const fn spec_of(endpoint: &'static str, size: (f32, f32)) -> Spec {
+pub(crate) const fn spec_of(endpoint: &'static str, size: (f32, f32)) -> Spec {
     Spec { endpoint, size, fit: Fit::Centred, pauses: false }
 }
 
@@ -121,7 +121,7 @@ pub fn control(region: &GameWindowRegion) -> Option<Control> {
     region.tooltip.as_ref().map(|_| Control::Note)
 }
 
-pub fn pressed_view(region: &GameWindowRegion, view: String, modifiers: Modifiers) -> String {
+pub(crate) fn pressed_view(region: &GameWindowRegion, view: String, modifiers: Modifiers) -> String {
     if modifiers == Modifiers::default() {
         return view;
     }
@@ -193,7 +193,7 @@ pub fn region_at(regions: &[GameWindowRegion], at: [f32; 2], wheel: bool) -> Opt
 }
 
 #[derive(Default)]
-pub struct TipClock {
+pub(crate) struct TipClock {
     hover: HoverState,
     shown: Option<usize>,
     point: Option<[f32; 2]>,
@@ -228,7 +228,7 @@ impl TipClock {
     }
 }
 
-pub fn handovers(details: &Details, kind_of: impl Fn(&str) -> bool) -> Vec<(DetailId, DetailId, (f32, f32))> {
+pub(crate) fn handovers(details: &Details, kind_of: impl Fn(&str) -> bool) -> Vec<(DetailId, DetailId, (f32, f32))> {
     let windows = details.windows();
     let mut out = Vec::new();
     for (at, newer) in windows.iter().enumerate().rev() {
@@ -638,17 +638,17 @@ impl Held {
         self.scroll_to(&scroll.list, scrolled(&scroll, steps * scroll.step.max(1.0)))
     }
 
-    pub fn page_by(&mut self, region: usize, pages: f32) -> bool {
+    pub(crate) fn page_by(&mut self, region: usize, pages: f32) -> bool {
         let Some(scroll) = self.regions().get(region).and_then(|region| region.scroll.clone()) else { return false };
         self.scroll_to(&scroll.list, scrolled(&scroll, pages * page(&scroll)))
     }
 
-    pub fn scroll_end(&mut self, region: usize, end: bool) -> bool {
+    pub(crate) fn scroll_end(&mut self, region: usize, end: bool) -> bool {
         let Some(scroll) = self.regions().get(region).and_then(|region| region.scroll.clone()) else { return false };
         self.scroll_to(&scroll.list, if end { scroll.range.max(0.0) } else { 0.0 })
     }
 
-    pub fn show_view(&mut self, view: &str) -> bool {
+    pub(crate) fn show_view(&mut self, view: &str) -> bool {
         if self.view.sub_view.as_deref() == Some(view) {
             return false;
         }
@@ -802,7 +802,7 @@ impl Held {
         self.shown.as_ref().and_then(|shown| shown.composition.tooltip_defines.as_ref().ok()).map_or([0.0; 3], |defines| defines.timing)
     }
 
-    pub fn step_tip(&mut self, now: Instant) {
+    pub(crate) fn step_tip(&mut self, now: Instant) {
         let timing = self.timing();
         let hovered = self.hover.and_then(|at| {
             let region = self.regions().get(at)?;
@@ -812,7 +812,7 @@ impl Held {
         self.timed = self.clock.step(pointed, now, timing);
     }
 
-    pub fn tip_due(&self, now: Instant) -> Option<Duration> {
+    pub(crate) fn tip_due(&self, now: Instant) -> Option<Duration> {
         self.shown.as_ref()?;
         self.clock.due(now, self.timing())
     }
@@ -896,7 +896,7 @@ impl Held {
         }
     }
 
-    pub fn focus_order(&self) -> Vec<Hit> {
+    pub(crate) fn focus_order(&self) -> Vec<Hit> {
         let own = self.own_close();
         let mut order = if own { vec![Hit::Close] } else { Vec::new() };
         if !self.view.draft && self.design_version().is_some_and(|(_, copies)| copies > 0) {
@@ -986,7 +986,7 @@ pub fn panel_origin(body: Rect, logical: [u32; 2], scale: f32) -> [f32; 2] {
     [(body.x0 + ((body.width() - width) / 2.0).max(0.0)).round(), body.y0.round()]
 }
 
-pub fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Option<Area> {
+pub(crate) fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Option<Area> {
     let [w, h] = logical.map(|side| side.max(1) as f32);
     let shrink = viewport.map_or(1.0, |view| (view.w / w).min(view.h / h)).min(1.0);
     let (w, h) = ((w * shrink).floor().max(1.0), (h * shrink).floor().max(1.0));
@@ -1300,7 +1300,10 @@ impl Games {
             let Some(shown) = held.shown.as_mut() else { continue };
             let made = match shown.panel.as_mut() {
                 Some(panel) if Arc::ptr_eq(panel.composition(), &shown.composition) => Ok(()),
-                Some(panel) => panel.replace(device, queue, Arc::clone(&shown.composition)),
+                Some(panel) => {
+                    self.let_go = true;
+                    panel.replace(device, queue, Arc::clone(&shown.composition))
+                }
                 None => Panel::new(device, queue, format, Arc::clone(&shown.composition)).map(|panel| {
                     shown.panel = Some(panel);
                 }),
@@ -1598,7 +1601,7 @@ pub fn hour_text(hour: i32) -> String {
     widget_data::date::format_date_time(hour)
 }
 
-pub fn tooltip_line(region: &GameWindowRegion) -> Option<String> {
+pub(crate) fn tooltip_line(region: &GameWindowRegion) -> Option<String> {
     let tip = region.tooltip.as_ref()?;
     let parts: Vec<&str> = [Some(tip.title.as_str()), tip.body.as_deref(), tip.detail.as_deref()].into_iter().flatten().filter(|part| !part.trim().is_empty()).collect();
     (!parts.is_empty()).then(|| parts.join("\n"))

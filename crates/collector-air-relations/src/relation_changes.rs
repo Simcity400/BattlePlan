@@ -70,7 +70,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "relation_changes") {
+        {
             let callbacks = [
                 rebuild as *const () as usize,
                 reset as *const () as usize,

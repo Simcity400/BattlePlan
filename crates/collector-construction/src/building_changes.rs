@@ -231,8 +231,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "building_changes")
-            && sites().all(|(_, site)| crate::located(base, site.rva).is_ok())
+        if sites().all(|(_, site)| crate::located(base, site.rva).is_ok())
         {
             let callbacks: [usize; SITES] = [
                 set_level as *const () as usize,

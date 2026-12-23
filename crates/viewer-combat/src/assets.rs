@@ -467,7 +467,7 @@ impl PreloadedCombat {
 }
 
 impl Assets {
-    pub fn prepare_air_icons(
+    pub(crate) fn prepare_air_icons(
         &self,
         scripted: &Result<dashboard_text::scripted_text::ScriptedContent, String>,
     ) {
@@ -637,7 +637,7 @@ impl Assets {
         }
     }
 
-    pub fn sprite_size(&self, name: &str) -> Option<[f32; 2]> {
+    pub(crate) fn sprite_size(&self, name: &str) -> Option<[f32; 2]> {
         if let Some((path, _)) = self.lazy_sprite(name) {
             let info = self.gui.sprite_info(Self::lazy_key(name.as_bytes()))?;
             if !info.refusals.is_empty() {
@@ -713,7 +713,7 @@ impl Assets {
         prepared_size(&self.gui, name, &info).map(|_| info)
     }
 
-    pub fn has_flag(&self, key: &str) -> bool {
+    pub(crate) fn has_flag(&self, key: &str) -> bool {
         self.flags.contains(key)
     }
 
@@ -819,7 +819,7 @@ fn sprite_warnings(
     warnings
 }
 
-pub const WINDOW_TEMPLATES: &[&[u8]] = &[
+pub(crate) const WINDOW_TEMPLATES: &[&[u8]] = &[
     b"strategicairview",
     b"air_combat_damage_received",
     b"naval_region_modifier_entry",
@@ -988,7 +988,7 @@ impl CombatContent {
         Self::read_with_products(None, layers, defines)
     }
 
-    pub fn read_with_products(
+    pub(crate) fn read_with_products(
         products: Option<&map_content::loader::Loader>,
         layers: &ResolvedLayers,
         defines: &Defines,

@@ -88,7 +88,7 @@ pub fn recordings_of(folder: &Path, campaign: &[u8]) -> io::Result<Vec<PathBuf>>
 }
 
 #[cfg(feature = "recording")]
-pub fn one_recording(
+pub(crate) fn one_recording(
     folder: &Path,
     campaign: &[u8],
     found: Vec<PathBuf>,

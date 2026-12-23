@@ -121,11 +121,11 @@ impl CityTerrain<'_> {
     }
 }
 
-pub fn draws_map_buildings(height: f32, shrink_distance: f32) -> bool {
+pub(crate) fn draws_map_buildings(height: f32, shrink_distance: f32) -> bool {
     height - WATER_HEIGHT < shrink_distance
 }
 
-pub fn slots_for_level(building: &BuildingType, level: i16, max_levels: i32) -> u32 {
+pub(crate) fn slots_for_level(building: &BuildingType, level: i16, max_levels: i32) -> u32 {
     let Some(shown) = building.show_on_map.filter(|shown| *shown > 0) else {
         return 0;
     };

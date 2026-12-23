@@ -251,6 +251,7 @@ pub struct ReaderFeed {
     ahead: Option<LookAhead>,
     jump_target: Option<Hour>,
     deferred_cooldown: u8,
+    pictured: bool,
     blocking: bool,
     strict: bool,
     late: u64,
@@ -280,6 +281,7 @@ impl ReaderFeed {
             ahead: None,
             jump_target: None,
             deferred_cooldown: 0,
+            pictured: false,
             blocking: false,
             strict: false,
             late: 0,
@@ -317,7 +319,7 @@ impl ReaderFeed {
         }
     }
 
-    pub fn composing_superseded(&self, composing_hour: Option<Hour>, epoch: u64) -> bool {
+    pub(crate) fn composing_superseded(&self, composing_hour: Option<Hour>, epoch: u64) -> bool {
         let now = Instant::now();
         let (decided, held) = self.clock.state(now);
         if decided == epoch {
@@ -342,15 +344,19 @@ impl ReaderFeed {
         self.branch
     }
 
-    pub fn late(&self) -> u64 {
-        self.late
-    }
-
-    pub fn late_run(&self) -> u32 {
+    pub(crate) fn late_run(&self) -> u32 {
         self.late_run
     }
 
-    pub fn set_blocking(&mut self, blocking: bool) -> bool {
+    pub(crate) fn set_pictured(&mut self, pictured: bool) {
+        self.pictured = pictured;
+    }
+
+    pub(crate) fn pictured(&self) -> bool {
+        self.pictured
+    }
+
+    pub(crate) fn set_blocking(&mut self, blocking: bool) -> bool {
         std::mem::replace(&mut self.blocking, blocking)
     }
 
@@ -381,7 +387,7 @@ impl ReaderFeed {
         self.tables.lend(mirrors);
     }
 
-    pub fn effective_stride(&self) -> Hour {
+    pub(crate) fn effective_stride(&self) -> Hour {
         super::ahead::boosted_stride(self.clock.stride(), self.stride_boost)
     }
 
@@ -545,7 +551,7 @@ impl ReaderFeed {
             }
             stride
         };
-        let deadline = (!self.blocking && !self.strict && shown.is_some_and(|shown| playing || shown != head))
+        let deadline = (self.pictured && !self.blocking && !self.strict && shown.is_some_and(|shown| playing || shown != head))
             .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let moving_list = moving_columns(moving);
         if !sought && shown == Some(head) {

@@ -11,7 +11,6 @@ doctest = false
 
 [features]
 test-support = []
-memory-labels = []
 zstd = ["dep:zstd-sys"]
 
 [dependencies]
