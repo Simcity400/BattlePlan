@@ -82,11 +82,11 @@ priv fn push_hour(mut out: std.bytes.Bytes, recording: record.file.Recording, ke
 
 priv fn push_counted(mut out: std.bytes.Bytes, head: str, words: Words, table: record.file.TableDirectory, hour: i32, counted: Result<TableDigest, str>) {
     match counted {
-        .Ok(counted) => {
+        .Ok(told) => {
             let standing = if hour < first_standing(table) { 0u64 } else { words.standing(table.standing_at(hour)) }
             let digest: u64 = 0
-            for column in counted.columns { digest = chained(digest, column) }
-            out.push_str("$head standing ${hex(standing)} cells ${counted.cells} digest ${hex(digest)}\n")
+            for column in told.columns { digest = chained(digest, column) }
+            out.push_str("$head standing ${hex(standing)} cells ${told.cells} digest ${hex(digest)}\n")
         }
         .Err(why) => out.push_str("$head refused: $why\n")
     }

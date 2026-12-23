@@ -152,3 +152,29 @@ test "a cell that an epoch opens with and the one before did not end with is a c
     assert [(step.hour, step.place, step.number) for step in heard.steps] == [(20i32, 1u32, 60i64), (20, 2, 9), (20, 3, 8)]
     assert heard.steps[1].state == .Missing
 }
+
+test "a fact pack is read whole or in part, and a row knows its birth" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        assert on.container.fact("another", mut unpacker)? is .None && on.container.fact_part("another", 0, 1, mut unpacker)? is .None
+        let .Some(whole) = on.container.fact("made up", mut unpacker)? else { assert false; return }
+        assert whole.format == 3 && whole.bytes == b"facts that nobody needs".to_vec()
+        for (from, count, wanted) in [(6u64, 4u64, "that"), (18, 99, "needs"), (23, 5, ""), (500, 5, ""), (0, 0, "")] {
+            let .Some(part) = on.container.fact_part("made up", from, count, mut unpacker)? else { assert false; return }
+            assert part.format == 3 && std.text.from_utf8_lossy(part.bytes) == wanted
+        }
+        // The stock with key 5 is there from hour 1,485 on.
+        let .Some(run) = on.run(1) else { assert false; return }
+        let .Some(table) = run.directory.table(.Recorded(200)) else { assert false; return }
+        let keys = on.keys_of(Kept.nothing(), table)?
+        let .Some(row) = keys.find_index({ key => key.low == 5 }) else { assert false; return }
+        let planes = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 1, hour: 1_490 }, record.file.RunHour { run: 1, hour: 1_484 }])
+        assert planes[0].born(row, run.directory.first) == .Some(1_485) && planes[1].born(row, run.directory.first) is .None
+        assert !planes[1].shows(row)
+    }
+}

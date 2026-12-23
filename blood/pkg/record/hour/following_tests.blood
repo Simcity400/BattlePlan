@@ -156,20 +156,20 @@ priv fn epochs_follow(run: record.file.RunDirectory) -> bool {
     for table in run.tables {
         for column in table.columns {
             let last: Option<i32> = .None
-            for year in 0..column.held.len() + 1 {
-                let list = if year == column.held.len() {
-                    column.recent.clone()
-                } else if column.held[year] is .Some(held) && held is .Epochs(page) {
-                    page.clone()
-                } else {
-                    return false
-                }
-                for entry in list.entries {
-                    if last is .Some(before) && entry.first <= before { return false }
-                    last = .Some(entry.first)
-                }
+            for page in column.held {
+                if !(page is .Some(held) && held is .Epochs(list) && rise(list, mut last)) { return false }
             }
+            if !rise(column.recent, mut last) { return false }
         }
+    }
+    true
+}
+
+/// Whether each epoch starts behind the one before, the first of them behind `last`.
+priv fn rise(list: record.file.EpochList, mut last: Option<i32>) -> bool {
+    for entry in list.entries {
+        if last is .Some(before) && entry.first <= before { return false }
+        last = .Some(entry.first)
     }
     true
 }
