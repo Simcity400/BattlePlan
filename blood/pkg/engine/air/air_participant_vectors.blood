@@ -18,7 +18,7 @@ pub struct AirParticipantVectorsStaged { pub slot: u32, pub country: u64, pub di
 pub fn AirParticipantVectorsStaged.count(staged: AirParticipantVectorsStaged) -> u64 { staged.counts[0].to_u64() + staged.counts[1].to_u64() + staged.counts[2].to_u64() }
 
 /// The list of countries that lend wings to this one.
-priv const AirParticipantVectors.DONORS: engine.memory.Field<engine.country.Country, engine.memory.List> = engine.memory.Field { offset: 0x1410 }
+const AirParticipantVectors.DONORS: engine.memory.Field<engine.country.Country, engine.memory.List> = engine.memory.Field { offset: 0x1410 }
 priv const AirParticipantVectors.POINTER_SHAPE: engine.memory.Shape<engine.country.Country> = engine.memory.Shape.new([engine.country.Country.DIPLOMACY_STATUS.part()])
 priv const AirParticipantVectors.DONORS_SHAPE: engine.memory.Shape<engine.country.Country> = engine.memory.Shape.new([part(AirParticipantVectors.DONORS, 16)])
 priv const AirParticipantVectors.STATUS_SHAPE: engine.memory.Shape<engine.parts.DiplomacyStatus> = engine.memory.Shape.new([

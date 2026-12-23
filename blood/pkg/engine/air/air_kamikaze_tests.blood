@@ -1,0 +1,185 @@
+namespace engine.air
+
+priv const PATROL_FLEETS: u64 = 0x2000
+priv const PATROL_FLEET: u64 = 0x3000
+priv const PATROL_TASKS: u64 = 0x1_0000
+priv const PATROL_TASK: u64 = 0x2_0000
+priv const PATROL_COMBAT: u64 = 0x8_0000
+priv const PATROL_PROVINCE: u64 = 0x9_0000
+priv const PATROL_AREA: u64 = 0xa_0000
+
+/// Fleets of task forces; `combat` says for each whether it fights at sea, in which province and region.
+priv fn patrol(fleets: u64, tasks: u64, combat: (u64, u64) -> Option<(bool, u32, u32)>) -> Made {
+    let made = Made.new()
+    made.list(country_at(1) + engine.country.Country.FLEETS.offset, PATROL_FLEETS, fleets.to_u32())
+    for f in 0..fleets {
+        let fleet = PATROL_FLEET + f * 0x100
+        made.u64(PATROL_FLEETS + f * 8, fleet)
+        made.table(fleet, engine.ship.Fleet.VTABLE_RVA)
+        let list = PATROL_TASKS + f * tasks * 8
+        made.list(fleet + engine.ship.Fleet.TASK_FORCES.offset, list, tasks.to_u32())
+        for t in 0..tasks {
+            let index = f * tasks + t
+            let task = PATROL_TASK + index * 0x200
+            made.u64(list + t * 8, task)
+            made.table(task, engine.ship.TaskForce.VTABLE_RVA)
+            made.table(task + engine.ship.TaskForce.SECONDARY_BASE.offset, engine.ship.TaskForce.SECONDARY_VTABLE_RVA)
+            made.zeros(task + AirKamikaze.COMBATS.offset, 16)
+            let .Some((at_sea, province, area)) = combat(f, t) else { continue }
+            let battle = PATROL_COMBAT + index * 0x40
+            let place = PATROL_PROVINCE + index * 0x100
+            made.list(task + AirKamikaze.COMBATS.offset, task + 0x1c0, 1)
+            made.u64(task + 0x1c0, battle)
+            made.table(battle, if at_sea { engine.ship.NavalCombat.VTABLE_RVA } else { engine.army.LandCombat.VTABLE_RVA })
+            made.u64(battle + engine.ship.NavalCombat.PROVINCE.offset, place)
+            made.table(place, engine.world.Province.VTABLE_RVA)
+            made.u32(place + engine.world.Province.ID.offset, province)
+            made.u64(place + engine.world.Province.STRATEGIC_REGION.offset, if area == 0 { 0u64 } else { PATROL_AREA + index * 0x80 })
+            made.table(PATROL_AREA + index * 0x80, engine.world.StrategicRegion.VTABLE_RVA)
+            made.u32(PATROL_AREA + index * 0x80 + engine.world.StrategicRegion.ID.offset, area)
+        }
+    }
+    made
+}
+priv fn combats_of(made: Made) -> Vec<TaskForceCombat> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let found: Vec<TaskForceCombat> = []
+        AirKamikaze.task_force_combats(engine.memory.Country { pointer: country_at(1), canonical_slot: 1, id: 1 }) { combat => found.push(combat) }?
+        found
+    }
+}
+
+test "task forces in a sea battle follow the order of the fleets, and battles on land are left out" {
+    let made = patrol(2, 2) { f, t => if f == 0 && t == 0 { .Some((false, 5, 7)) } else if f == 0 { .Some((true, 11, 7)) } else if t == 1 { .Some((true, 12, 0)) } else { .None } }
+    assert combats_of(made)? == [TaskForceCombat { province: 11, area: 7 }, TaskForceCombat { province: 12, area: 0 }]
+}
+
+test "a battle on land is left out where the province of a sea battle would be unreadable" {
+    let made = patrol(1, 2) { _, t => .Some((t == 1, 11, 7)) }
+    let lonely: u64 = 0xb_0000
+    made.table(lonely, engine.army.LandCombat.VTABLE_RVA)
+    made.u64(PATROL_TASK + 0x1c0, lonely)
+    assert combats_of(made)? == [TaskForceCombat { province: 11, area: 7 }]
+    made.table(lonely, engine.ship.NavalCombat.VTABLE_RVA)
+    assert why(try combats_of(made)) == "naval-patrol combat unreadable"
+}
+
+test "an unknown fleet, task force, province or region is refused by name" {
+    let one = patrol(1, 1) { _, _ => .Some((true, 4, 2)) }
+    let refusal = [
+        (PATROL_TASK + engine.ship.TaskForce.SECONDARY_BASE.offset, "naval-patrol task force vtable mismatch")
+        (PATROL_TASK, "naval-patrol task force vtable mismatch")
+        (PATROL_FLEET, "naval-patrol fleet vtable mismatch")
+        (PATROL_PROVINCE, "naval-patrol combat province vtable mismatch")
+        (PATROL_AREA, "naval-patrol combat region vtable mismatch")
+        (PATROL_FLEETS, "naval-patrol vector holds a null entry")
+    ]
+    for (address, expected) in refusal {
+        let made = one.clone()
+        made.u64(address, 0)
+        assert why(try combats_of(made)) == expected
+    }
+    let made = one.clone()
+    made.forget(PATROL_PROVINCE + engine.world.Province.ID.offset)
+    assert why(try combats_of(made)) == "naval-patrol combat province unreadable"
+}
+
+test "a window is read from its current record on once it is full" {
+    let state = WindowState { history: 1, capacity: 4, current: 2, wrapped: false }
+    assert state.order() == [(0u32, 0u64), (1, 1)]
+    state.wrapped = true
+    assert state.order() == [(0u32, 2u64), (1, 3), (2, 0), (3, 1)]
+}
+
+/// One history of four days. Sum `channel` of day `day` is `day * 100 + channel - 3`.
+priv fn four_days() -> Made {
+    let made = Made.new()
+    made.table(0x100, engine.parts.LoopHistory.VTABLE_RVA)
+    made.u32(0x100 + engine.parts.LoopHistory.FIELD_COUNT.offset, 89)
+    made.u64(0x100 + engine.parts.LoopHistory.DAILY_WINDOW.offset, 0x200)
+    made.table(0x200, engine.parts.LoopHistoryWindow.VTABLE_RVA)
+    made.list(0x200 + engine.parts.LoopHistoryWindow.RECORDS.offset, 0x300, 4)
+    made.u32(0x200 + engine.parts.LoopHistoryWindow.CAPACITY.offset, 4)
+    made.u32(0x200 + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, 2)
+    made.u8(0x200 + engine.parts.LoopHistoryWindow.WRAPPED.offset, 1)
+    for day in 0..4u64 {
+        made.u64(0x300 + day * 8, 0x400 + day * 8)
+        made.u64(0x400 + day * 8, 0x1000 + day * 0x300)
+        for channel in 0..9u64 { made.i64(0x1000 + day * 0x300 + AirKamikaze.CHANNELS[channel] * 8, (day * 100 + channel).to_i64() - 3) }
+    }
+    made
+}
+
+test "the days of a window have all sums, and one that is missing leaves the first two" {
+    provide { engine.memory.Memory.Recorded(four_days().image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let scratch = WindowScratch.new()
+        let seen: Vec<i64> = []
+        AirKamikaze.history_windows([0x100, 0x100], mut scratch) { at, state, days, missing =>
+            assert state == WindowState { history: 0x100, capacity: 4, current: 2, wrapped: true }
+            for day in 0..4u64 {
+                assert missing[day].is_none()
+                for channel in 0..9u64 { assert days[day][channel] == (day * 100 + channel).to_i64() - 3 }
+            }
+            for (_, day) in state.order() { seen.push(at.to_i64() * 1000 + days[day][0]) }
+        }?
+        assert seen == [197i64, 297, -3, 97, 1197, 1297, 997, 1097]
+    }
+    for lost in 2..9u64 {
+        let made = four_days()
+        made.forget(0x1300 + AirKamikaze.CHANNELS[lost] * 8)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+            let scratch = WindowScratch.new()
+            let calls: u64 = 0
+            AirKamikaze.history_windows([0x100], mut scratch) { _, _, days, missing =>
+                calls += 1
+                for day in 0..4u64 {
+                    assert days[day][0] == (day * 100).to_i64() - 3 && days[day][1] == (day * 100).to_i64() - 2
+                    if day == 1 {
+                        assert missing[day] == .Some(AirKamikaze.SCENARIO_REFUSALS[lost - 2])
+                        for channel in 2..9u64 { assert days[day][channel] == 0 }
+                    } else { assert missing[day].is_none() && days[day][8] == (day * 100).to_i64() + 5 }
+                }
+            }?
+            assert calls == 1
+        }
+    }
+    let made = four_days()
+    made.forget(0x1000 + 43 * 8)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let scratch = WindowScratch.new()
+        let ended = try AirKamikaze.history_windows([0x100], mut scratch) { _, _, _, _ => () }
+        assert why(ended) == "air history channel unreadable"
+    }
+}
+
+test "the air wars of many countries are checked against their slots" {
+    let made = Made.new()
+    made.countries(201, 0)
+    made.air_wars(201)
+    let roots = [air_at(slot) for slot in 1..201u32]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(GAME)?
+        AirKamikaze.authenticate_roots(countries, roots) { at => at.to_u32() + 1 }?
+        let found: Vec<u64> = []
+        assert AirKamikaze.country_air_roots(GAME, 1, 2, mut found)? == 201
+        assert found.len() == 100 && found[0] == air_at(1) && found[99] == air_at(199)
+        let missing = roots.clone()
+        missing[65] = 0
+        assert why(try AirKamikaze.authenticate_roots(countries, missing) { at => at.to_u32() + 1 }) == "strategic air country unreadable"
+        assert why(try AirKamikaze.authenticate_roots(countries, roots) { at => at.to_u32() + 2 }) == "strategic air country vtable or owner mismatch"
+    }
+}
+
+test "every history of a region is visited" {
+    let made = Made.new()
+    made.air_wars(3)
+    made.list(air_at(2) + engine.world.StrategicAir.HISTORY_TABLE.offset, 0x5000, 600)
+    made.zeros(0x5000, 600 * 8)
+    made.u64(0x5000 + 23 * 8, 0x77)
+    made.u64(0x5000 + 599 * 8, 0x78)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let seen: Vec<(u64, u32, u64)> = []
+        AirKamikaze.region_slots([air_at(1), air_at(2)]) { at, area, history => seen.push((at, area, history)) }?
+        assert seen == [(1u64, 23u32, 0x77u64), (1, 599, 0x78)]
+    }
+}

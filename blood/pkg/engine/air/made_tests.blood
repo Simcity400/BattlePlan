@@ -37,3 +37,43 @@ fn Made.image(made: Made) -> engine.memory.Image {
 }
 fn synthetic() -> exe.sites.Synthetic { exe.sites.Synthetic { base: BASE } }
 fn why<T>(result: Result<T, engine.memory.Refused>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }
+
+/// The game's countries as the tests need them: slots `1..count`, each with its own number, and slot 0 for nobody.
+/// `aliases` more numbers lead to the last country.
+priv const GAME: u64 = 0x100_0000
+fn Made.countries(mut made: Made, count: u32, aliases: u32) {
+    let slots = GAME + 0x1000
+    let links = GAME + 0x4000
+    made.list(GAME + engine.world.GameState.COUNTRIES.offset, slots, count)
+    made.list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, links, count + aliases)
+    made.u64(slots, 0)
+    made.u32(links, 0)
+    for slot in 1..count {
+        let country = country_at(slot)
+        made.u64(slots + slot.to_u64() * 8, country)
+        made.u32(links + slot.to_u64() * 4, slot)
+        made.table(country, engine.country.Country.VTABLE_RVA)
+        made.u32(country + engine.country.Country.ID, slot)
+    }
+    for alias in 0..aliases { made.u32(links + (count + alias).to_u64() * 4, count - 1) }
+}
+/// Where the test keeps the country of a slot.
+fn country_at(slot: u32) -> u64 { 0x200_0000 + slot.to_u64() * 0x4000 }
+
+/// The air war of every country: `air_at(slot)` has the country's number and empty lists.
+fn Made.air_wars(mut made: Made, count: u32) {
+    let manager = GAME + 0x8000
+    let slots = GAME + 0x9000
+    made.u64(GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, manager)
+    made.table(manager, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.list(manager + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, slots, count)
+    made.u64(slots, 0)
+    for slot in 1..count {
+        let air = air_at(slot)
+        made.u64(slots + slot.to_u64() * 8, air)
+        made.zeros(air, 0x200)
+        made.table(air, engine.world.StrategicAir.VTABLE_RVA)
+        made.u32(air + engine.world.StrategicAir.COUNTRY.offset, slot)
+    }
+}
+fn air_at(slot: u32) -> u64 { 0x300_0000 + slot.to_u64() * 0x1000 }

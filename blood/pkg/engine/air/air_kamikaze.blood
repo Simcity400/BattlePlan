@@ -22,7 +22,7 @@ priv const AirKamikaze.TASK_FORCE: engine.memory.Shape<engine.ship.TaskForce> = 
     part(AirKamikaze.COMBATS, 16)
 ])
 /// The battles of a task force. It has them as a `Unit`.
-priv const AirKamikaze.COMBATS: engine.memory.Field<engine.ship.TaskForce, engine.memory.List> = engine.memory.Field { offset: engine.army.Unit.COMBAT_REFERENCE_DATA.offset }
+const AirKamikaze.COMBATS: engine.memory.Field<engine.ship.TaskForce, engine.memory.List> = engine.memory.Field { offset: engine.army.Unit.COMBAT_REFERENCE_DATA.offset }
 
 /// The objects of a list, a page at a time. None of them may be missing.
 priv fn patrol_page(list: engine.memory.List, first: u32) -> Vec<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
