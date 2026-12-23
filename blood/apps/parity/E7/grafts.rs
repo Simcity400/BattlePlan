@@ -223,8 +223,9 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     variants.sort_unstable();
     variants.dedup();
     let areas: Vec<usize> = (0..12).map(|i| { let at = g.object(0x100, engine_native::cstrategic_region::VTABLE_RVA); g.table(at + 8, engine_native::cstrategic_region::SECONDARY_VTABLE_RVA); g.u32(at + 0x58, i * 5 + 1); at }).collect();
-    places(&mut g, &known, &areas);
+    places(&mut g, &known, &areas, &wings);
     weather(&mut g, &areas);
+    for country in &known { g.modifiers(country.pointer + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR, &keys()) }
     let armies = armies(&mut g, &known);
     let raids = raids(&mut g, &known, &wings, &variants, &armies, hour);
     let aces = aces(&mut g, &known, &wings);
@@ -246,7 +247,7 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     g
 }
 
-fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize]) {
+fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize], wings: &[cair_wing::Source]) {
     use engine_native::{cbuilding, cprovince, cstate};
     let mut kinds: Vec<usize> = Vec::new();
     for i in 0..5 { let at = g.object(0x510, engine_native_parts::cbuilding_template::VTABLE_RVA); let active = u8::from(!g.r.one_in(4)); g.u32(at + 8, 100 + i); g.u8(at + 0x20, active); g.u32(at + 0x2e0, i); kinds.push(at) }
@@ -274,7 +275,7 @@ fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize]) {
     };
     for (i, &at) in states.iter().enumerate() {
         let template = g.room(0x160);
-        let (x, y, resistance, owner, holder) = (g.r.below(5000) as u32, g.r.below(5000) as u32, g.r.raw(), g.r.pick(known).id, g.r.pick(known).id);
+        let (x, y, resistance, owner, holder) = (g.r.below(5000) as u32, g.r.below(5000) as u32, g.r.raw(), g.r.pick(known).id, if g.r.one_in(3) { g.r.pick(known).id } else { g.r.pick(wings).row.owner });
         g.u32(template + 0x148, x); g.u32(template + 0x14c, y);
         let own: Vec<u64> = provinces.iter().skip(i * 5).take(if i == 7 { 0 } else { 5 }).map(|at| *at as u64).collect();
         g.pointers(at + 0x18, &own); g.u64(at + 0x30, template as u64); g.u32(at + 0x58, i as u32 + 1);
@@ -403,7 +404,7 @@ fn raids<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], wings: &[cair_wing:
             let (outcome, wait, travelled, kind, nukes) = (g.r.below(6) as u32, g.r.below(500) as u32, g.r.raw(), if g.r.one_in(9) { 0 } else { g.r.pick(&kinds) }, g.r.below(3) as u32);
             g.u64(at + 8, handle); g.u32(at + 0x38, phase); g.u32(at + 0x3c, outcome); g.u32(at + 0x44, wait); g.i64(at + 0x50, travelled); g.u64(at + 0x58, owner.pointer as u64); g.u64(at + 0x98, kind as u64); g.u32(at + 0x150, nukes);
             target(g, at + 0xa0);
-            if g.r.one_in(3) { let army = g.r.pick(armies); g.u64(at + 0xc8, army) } else if !g.r.one_in(9) { let wing = g.r.pick(wings).row.id; g.u64(at + 0xd0, wing) }
+            if g.r.one_in(3) { let army = g.r.pick(armies); g.u64(at + 0xc8, army) } else if !g.r.one_in(9) { let wing = g.r.pick(wings); figures(g, wing.pointer); g.u64(at + 0xd0, wing.row.id) }
             source(g, at + 0xd8, known);
             g.pool(at + 0x110, variants);
             let (seen, ended, victim) = (g.r.below(2) as u8, phase == 5 && !g.r.one_in(8), g.r.pick(known).id);
@@ -428,6 +429,16 @@ fn raids<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], wings: &[cair_wing:
     }
     g.registry(craid_instance::REFERENCE_TYPE_VALUE, &raids);
     raids.iter().map(|raid| raid.0).collect()
+}
+/// The figures of a wing, its own and those for missions, of which the recorder read only some.
+fn figures<M: Memory>(g: &mut Graft<'_, M>, wing: usize) {
+    let stride = engine_native::air_wing_mission_stats::mission_stat_stride();
+    for at in (0..0x270).step_by(8) { let value = g.r.raw(); g.i64(wing + 0x390 + at, value) }
+    let roster = wing + after(0x968);
+    let data = g.list(roster, 3, stride);
+    for at in (0..3 * stride).step_by(8) { let value = g.r.raw(); g.i64(data + at, value) }
+    for mission in 0..24 { let index = g.r.pick(&[0u8, 1, 2, 0xff]); g.u8(roster + 0x18 + mission, index) }
+    g.modifiers(wing + 0x238, &keys());
 }
 fn target<M: Memory>(g: &mut Graft<'_, M>, at: usize) {
     match g.r.below(5) {
@@ -571,6 +582,8 @@ fn flights<M: Memory>(g: &mut Graft<'_, M>, roots: &[usize], wings: &[cair_wing:
         let area = g.r.below(areas.len());
         let (kind, context, class, active, planes) = (g.r.below(18), g.r.below(3) as u8, g.r.below(3) as u32, g.r.below(2) as u8, g.r.below(100) as u32);
         let more = if g.r.one_in(3) { 1 << g.r.below(18) } else { 0 };
+        let able = g.r.next() as u32 >> 14;
+        g.u32(at + 0x30, able);
         let at = at + 0x90;
         g.u64(at, table); g.u32(at + mission::ENABLED_MASK, 1 << kind | more); g.u32(at + mission::CURRENT_TYPE, kind as u32); g.u8(at + mission::CONTEXT_MODE, context);
         g.u32(at + mission::CAPACITY_CLASS, class); g.u8(at + mission::ACTIVE, active); g.u64(at + mission::WING, wing.pointer as u64); g.u64(at + mission::REGION, areas[area] as u64); g.u32(at + mission::EFFECTIVE_AIRCRAFTS, planes);
