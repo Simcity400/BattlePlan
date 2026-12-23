@@ -206,12 +206,16 @@ test "a train's variant is found by its handle, also where the build moved its d
         }
     }
 }
-/// The game's table of references with one of them.
-@overflow(wrap)
+/// The game's table of references with one of them, whose kind is below 100.
 priv fn put_reference(mut made: Made, handle: u64, table: u64, buckets: u64, object: u64) {
     made.put_u64(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + handle.to_u32().to_u64() * 8, table)
+    put_bucket(mut made, handle, table, buckets, object, 1)
+}
+/// A reference in a table of `count`, which has to lie alone in its place.
+@overflow(wrap)
+priv fn put_bucket(mut made: Made, handle: u64, table: u64, buckets: u64, object: u64, count: u32) {
     made.put_u64(table + 8, buckets)
-    made.put_u32(table + 0x10, 1)
+    made.put_u32(table + 0x10, count)
     made.put_u32(table + 0x14, 7)
     made.put_u8(table + 0x18, 5)
     let hash = ((handle << 32) | (handle >> 32)) * game.values.native.reference_registry.HASH_MULTIPLIER
