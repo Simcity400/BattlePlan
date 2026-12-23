@@ -152,6 +152,141 @@ fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_wh
     assert!(scripted == film("scripted-crop.gif", &["--framing", "0:16,16,60", "--crop", "0.25,0.25,0.5,0.5"]), "a crop belongs to a fixed camera and does not move a scripted one in its first frame");
 }
 
+const TOWN_FILES: [(&str, &str); 5] = [
+    ("history/states/1-zz_state.txt", "state = {\n\tid = 1\n\tname = \"STATE_1\"\n\tprovinces = { 1 2 }\n\thistory = { owner = ZZA }\n}\n"),
+    ("map/buildings.txt", "1;zz_town;12.0;13.0;12.0;0.0;0\n1;zz_town;12.0;13.0;44.0;0.0;0\n"),
+    ("gfx/entities/zz_town.gfx", "objectTypes = {\n\tpdxmesh = {\n\t\tname = \"zz_town_mesh\"\n\t\tfile = \"gfx/models/zz_town.mesh\"\n\t\tscale = 1.0\n\t}\n}\n"),
+    ("gfx/entities/zz_town.asset", "entity = {\n\tname = \"building_zz_town\"\n\tpdxmesh = \"zz_town_mesh\"\n\tscale = 1.0\n}\n"),
+    ("common/defines/zz_town.lua", "NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = 150\n"),
+];
+const TOWN_MODEL: &str = "gfx/models/zz_town.mesh";
+const TOWNS_IN_MAGENTA: common::map::Drawn<'static> = common::map::Drawn {
+    constants: "ConstantBuffer( 0, 0 )\n{\n\tfloat4x4 ZZ_ViewProjection;\n};\n\nConstantBuffer( 1, 32 )\n{\n\tfloat4x4 ZZ_World;\n};\n\n",
+    inputs: "\tfloat3 vPosition : POSITION;\n",
+    position: "mul( ZZ_ViewProjection, mul( ZZ_World, float4( v.vPosition, 1.0f ) ) )",
+    samplers: "",
+    colour: "float4( 1.0f, 0.0f, 1.0f, 1.0f )",
+    techniques: &["PdxMeshStandard", "PdxMeshStandardShadow", "PdxMeshColor", "PdxMeshColorShadow"],
+};
+
+fn flat_roof(side: f32) -> Vec<u8> {
+    fn property(out: &mut Vec<u8>, name: &str, kind: u8, values: &[[u8; 4]]) {
+        out.extend([b'!', name.len() as u8]);
+        out.extend(name.as_bytes());
+        out.push(kind);
+        out.extend((values.len() as u32).to_le_bytes());
+        out.extend(values.as_flattened());
+    }
+    fn text(out: &mut Vec<u8>, name: &str, value: &str) {
+        property(out, name, b's', &[]);
+        let at = out.len() - 4;
+        out[at] = 1;
+        out.extend((value.len() as u32 + 1).to_le_bytes());
+        out.extend(value.as_bytes());
+        out.push(0);
+    }
+    fn node(out: &mut Vec<u8>, depth: usize, name: &str) {
+        out.extend(std::iter::repeat_n(b'[', depth));
+        out.extend(name.as_bytes());
+        out.push(0);
+    }
+    let floats = |values: &[f32]| values.iter().map(|value| value.to_le_bytes()).collect::<Vec<_>>();
+    let mut out = b"@@b@".to_vec();
+    node(&mut out, 1, "object");
+    node(&mut out, 2, "roof");
+    node(&mut out, 3, "mesh");
+    property(&mut out, "p", b'f', &floats(&[-side, 1.0, -side, side, 1.0, -side, side, 1.0, side, -side, 1.0, side]));
+    property(&mut out, "n", b'f', &floats(&[0.0, 1.0, 0.0].repeat(4)));
+    property(&mut out, "ta", b'f', &floats(&[1.0, 0.0, 0.0, 1.0].repeat(4)));
+    property(&mut out, "u0", b'f', &floats(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]));
+    property(&mut out, "tri", b'i', &[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(i32::to_le_bytes));
+    node(&mut out, 4, "aabb");
+    property(&mut out, "min", b'f', &floats(&[-side, 0.0, -side]));
+    property(&mut out, "max", b'f', &floats(&[side, 1.0, side]));
+    node(&mut out, 4, "material");
+    text(&mut out, "shader", "PdxMeshStandard");
+    for texture in ["diff", "n", "spec"] {
+        text(&mut out, texture, "railroad.dds");
+    }
+    out
+}
+
+struct Town {
+    building: String,
+    shaders: [String; 2],
+    roof: Vec<u8>,
+}
+
+impl Town {
+    fn there_at_once_with_a_shader_that_takes_long_to_build() -> Self {
+        let terms: String = (1..=150).map(|term| format!(" + sin( v.vPosition.x * {term}.0f )")).collect();
+        Self::of("\t\tdisable_grow_animation = yes\n", &common::map::Drawn { colour: &format!("float4( 1.0f, 0.0f * ( 1.0f{terms} ), 1.0f, 1.0f )"), ..TOWNS_IN_MAGENTA })
+    }
+
+    fn of(more: &str, drawn: &common::map::Drawn<'_>) -> Self {
+        let building = format!("buildings = {{\n\tzz_town = {{\n\t\tbase_cost = 1\n\t\tshow_on_map = 1\n\t\tshow_on_map_meshes = 1\n{more}\t}}\n}}\n");
+        Self { building, shaders: [drawn.shader(), common::map::THE_SCENE_AS_IT_IS.shader()], roof: flat_roof(6.0) }
+    }
+
+    fn files(&self) -> Vec<(&str, &str)> {
+        let [town, scene] = &self.shaders;
+        [&TOWN_FILES[..], &[("common/buildings/zz_town.txt", self.building.as_str()), ("gfx/FX/pdxmesh.shader", town.as_str()), ("gfx/FX/restorescene.shader", scene.as_str())]].concat()
+    }
+
+    fn pixels(rgba: &[u8]) -> usize {
+        rgba.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180).count()
+    }
+
+    fn pictured(path: &std::path::Path) -> usize {
+        Self::pixels(&app_capture::Shot::read_png(path).unwrap().rgba)
+    }
+}
+
+struct Filmed {
+    session: common::map::Session,
+    recording: PathBuf,
+    profile: PathBuf,
+    _game: synthetic_game::Built,
+}
+
+impl Filmed {
+    fn new(name: &'static str, town: &Town) -> Self {
+        let session = common::map::Session::new(name);
+        let recording = session.folder.join("map.battleplan");
+        let game = common::map::world_with(&recording, &common::map::Variant { files: &town.files(), models: &[(TOWN_MODEL, &town.roof)], town: Some("zz_town"), ..Default::default() });
+        let profile = session.profile(&game);
+        Self { session, recording, profile, _game: game }
+    }
+
+    fn made(&self, command: &str, name: &str, of: &[&str]) -> PathBuf {
+        let out = self.session.folder.join(name);
+        let view = ["--size", "320x180", "--data", self.profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
+        self.session.ok(&[&[command, self.recording.to_str().unwrap(), "--target", "map"][..], of, &view[..]].concat());
+        out
+    }
+
+    fn film(&self, name: &str, to: &str, camera: &[&str]) -> Vec<(i32, usize)> {
+        let film = self.made("export", name, &[&["--from", "0", "--to", to, "--speed", "1", "--fps", "10", "--date-stamp", "off"][..], camera].concat());
+        webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| (frame.timestamp(), Town::pixels(frame.data()))).collect()
+    }
+
+    fn at(film: &[(i32, usize)], ms: i32) -> usize {
+        film.iter().find(|(end, _)| *end > ms).expect("a frame is on screen at every moment").1
+    }
+}
+
+#[test]
+fn a_town_whose_shader_is_still_being_built_is_waited_for_in_a_single_picture_and_in_a_films_first_frame() {
+    let filmed = Filmed::new("map-slow-town", &Town::there_at_once_with_a_shader_that_takes_long_to_build());
+    let still = Town::pictured(&filmed.made("render", "town.png", &["--hour", "0", "--camera", "32,32,120"]));
+    let film = filmed.film("town.webp", "1", &["--camera", "32,32,120"]);
+    let there = Filmed::at(&film, 900);
+    let told = format!("a single picture shows {still} pixels of the town; the film's pictures, each with its end in milliseconds: {film:?}");
+    assert!(there > 100, "the town is in the film: {told}");
+    assert!(Filmed::at(&film, 0) * 10 >= there * 9, "the town does not grow, so a film's first frame shows it whole: {told}");
+    assert!(still * 10 >= there * 9, "a single picture shows the town: {told}");
+}
+
 #[test]
 fn a_film_that_zooms_out_shows_the_country_names_as_a_single_picture_from_there_does() {
     let session = common::map::Session::new("map-zoom");
