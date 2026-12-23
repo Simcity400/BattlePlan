@@ -1,11 +1,3 @@
-//! What the Rust readers of the world make of a recorded run of the game: clock, provinces, states, buildings, weather, supply,
-//! theatres, threat, raids and modifiers.
-//! usage: world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT OUT
-//! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
-//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away.
-//! With SHORT 1 a line stands for 32 rows and holds a sum of them.
-//! Standard error names every read that the trace cannot answer: in which hour from 0, where, and how many bytes.
-//! `mod pages` and `mod trace` are those of the crate trace-replay.
 mod pages;
 mod trace;
 
@@ -21,7 +13,6 @@ use engine_trace::format::Kind;
 use std::{collections::HashMap, error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
 
-/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
 trait Put { fn put(&self, out: &mut String); }
 macro_rules! whole { ($($of:ty),*) => { $(impl Put for $of { fn put(&self, out: &mut String) { use std::fmt::Write as _; let _ = write!(out, " {self}"); } })* } }
 whole!(u8, u16, i16, u32, i32, u64, i64, usize);
@@ -52,9 +43,6 @@ macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.pu
 fn count_of(outcome: Outcome) -> usize { match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 } }
 fn done(result: Result<(), &'static str>) -> Result<u8, &'static str> { result.map(|()| 0) }
 
-// ---- memory with damage ----
-
-/// The memory of `inner` in which some words have changed or are gone, always the same ones for a seed.
 struct Damaged<'a> { inner: &'a Replayed, seed: u64, rate: u64 }
 
 fn mixed(word: u64, seed: u64) -> u64 {
@@ -69,7 +57,7 @@ impl Memory for Damaged<'_> {
         if to.is_empty() { return true }
         let (from, end) = (address as u64, (address as u64).wrapping_add(to.len() as u64));
         if end < from { return false }
-        if self.seed == 0 { return self.inner.copy(address, to) }
+        if self.seed == 0 { return self.asked(address, to) }
         let mut changes = Vec::new();
         for word in from / 8..=(end - 1) / 8 {
             let h = mixed(word, self.seed);
@@ -96,8 +84,6 @@ impl Memory for Damaged<'_> {
     }
     fn prefetch(&self, _address: usize, _len: usize) {}
 
-    /// As the readers of the game do it. When a field is missing, the undamaged trace is also asked for the rows behind it, because
-    /// the Blood readers go on with those: what the trace lacks there has to be known as well.
     fn copy_records(&self, sources: RecordSources<'_>, layout: &RecordLayout<'_>, to: &mut [u8]) -> usize {
         let Some(count) = layout.count(sources, to.len()) else { return 0 };
         if count == 0 { return 0 }
@@ -118,18 +104,21 @@ impl Memory for Damaged<'_> {
 }
 
 impl Damaged<'_> {
+    fn asked(&self, address: usize, to: &mut [u8]) -> bool {
+        let is_there = self.inner.copy(address, to);
+        if !is_there && to.len() <= 4_096 { for at in 0..to.len() { self.inner.copy(address.wrapping_add(at), &mut [0]); } }
+        is_there
+    }
     fn ask(&self, sources: RecordSources<'_>, layout: &RecordLayout<'_>, from: usize) {
         let rows: Vec<usize> = match sources {
             RecordSources::Strided { base, stride, count } => (from..count.max(from + 1_024)).filter_map(|row| row.checked_mul(stride)?.checked_add(base)).collect(),
             _ => (from..sources.len()).filter_map(|row| sources.pointer(row)).collect(),
         };
         for at in rows {
-            for field in layout.fields() { if at != 0 && let Some(at) = at.checked_add(field.source_offset) { self.inner.copy(at, &mut vec![0; field.len]); } }
+            for field in layout.fields() { if at != 0 && let Some(at) = at.checked_add(field.source_offset) { self.asked(at, &mut vec![0; field.len]); } }
         }
     }
 }
-
-// ---- what is kept between hours ----
 
 struct Kept {
     provinces: cprovince::Capture,
@@ -166,8 +155,6 @@ fn countries<M: Memory>(memory: &M, base: usize, state: usize) -> Vec<Country> {
     let Ok(reader) = ccountry::Reader::new(memory, base, state) else { return Vec::new() };
     (1..reader.count()).filter_map(|slot| reader.at(slot).ok().flatten()).collect()
 }
-
-// ---- clock, players and threat ----
 
 fn clock<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     line!(out, "sites", done(cgame_state::clock_sites(base)));
@@ -209,8 +196,6 @@ fn threat<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     line!(out, "aggregates", outcome);
     for r in &rows[..count_of(outcome)] { line!(out, "aggregate", r.country_slot, r.total_raw) }
 }
-
-// ---- weather ----
 
 fn weather<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     use cweather_manager::{province_weather, region_weather};
@@ -263,8 +248,6 @@ fn weather<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     }
 }
 
-// ---- provinces ----
-
 fn province_rows(out: &mut String, tag: &str, capture: &cprovince::Capture, outcome: Outcome) {
     line!(out, tag, outcome, capture.conflict_walk.outcome, capture.conflict_walk.groups_len);
     let len = count_of(outcome);
@@ -278,7 +261,6 @@ fn area_rows(out: &mut String, nodes: &cprovince::controller_areas::Output) {
     for node in &nodes.nodes { line!(out, "area", node.label, node.first_land, nodes.neighbours(node).map(Every)) }
 }
 
-/// Answers the provinces that were read: where each lies, its number and its state.
 fn provinces<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) -> Vec<(usize, u32, u32)> {
     use cprovince::{carry, controller_areas};
     let mut fresh = cprovince::Capture::default();
@@ -296,7 +278,6 @@ fn provinces<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
         }
     }
 
-    // The same provinces taken over from the hour before. Every third hour nothing stands, and some hours nothing is marked.
     let hours = kept.hours;
     let take = Some([hours / 3, 5]);
     let capture = &mut kept.provinces;
@@ -325,7 +306,6 @@ fn provinces<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
         *store.marks() = (1..14_000).filter(|id| hours % 3 != 2 && u64::from(*id) % 501 == hours % 501).collect();
         line!(out, "quietly", store.carries_quietly(take, rows.len()));
         let mut scope = Vec::new();
-        // A refusal and a no both mean that every area is read.
         let may = store.repointable(memory, rows, &mut scope) == Ok(true);
         line!(out, "repointable", may.then_some(Every(&scope)));
         let counts = store.capture(memory, base, rows, areas, &mut capture.area_nodes, take);
@@ -434,11 +414,8 @@ fn movement<M: Memory>(memory: &M, base: usize, state: usize, provinces: &[(usiz
     }
 }
 
-// ---- buildings ----
-
 fn building(out: &mut String, tag: &str, r: &cbuilding::Row) { line!(out, tag, r.location, r.building_type, r.ordinal, r.status_flags, r.country, r.level, r.healthy_level, r.partial_health, r.active) }
 
-/// Takes over every fifth place, with rows that tell which place it was.
 #[derive(Default)]
 struct Some5 { places: Vec<cprovince::buildings::Location>, read: Vec<(usize, usize)> }
 impl cprovince::buildings::Carry for Some5 {
@@ -482,8 +459,6 @@ fn buildings<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
         }
     }
 }
-
-// ---- states ----
 
 fn state_row(out: &mut String, tag: &str, r: &cstate::Row, names: &[u8]) {
     let span = |span: cstate::NameSpan| names.get(span.start..span.start + span.len).map(Text);
@@ -529,7 +504,6 @@ fn states<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
     cstate::read_continents(memory, base, state, census, &mut rows);
     map::snapshot(memory, base, state, census, &mut rows);
 
-    // Names: once all of them, and once with every state but each seventh taken over from the hour before.
     let mut bytes = Vec::new();
     let scripted = |id: u32| (id % 2 == 0, id % 3 == 0);
     let walk = cstate::read_names_carried_scripted(memory, state, census, &mut rows, Buffer::Growing(&mut bytes), |_| None, scripted);
@@ -564,7 +538,6 @@ fn states<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
     line!(out, "globals", globals.is_some(), kept.globals.is_some() && globals == kept.globals);
     if kept.hours == 0 { kept.globals = globals }
 
-    // Infrastructure, state by state, and whether what the hour before read still stands.
     let earlier = std::mem::take(&mut kept.held);
     match map::Hour::new(memory, base, state, &mut kept.infrastructure, kept.hours % 3 != 0) {
         Err(why) => line!(out, "map", Err::<u8, _>(why)),
@@ -607,12 +580,9 @@ fn states<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
     }
 }
 fn shown(proof: &cstate::infrastructure_map::Proof) -> (u32, i32, i32) { let value = proof.value(); (value.building_type, value.level, value.maximum) }
-/// Where the category of a state lies.
 fn proof_category<M: Memory>(memory: &M, state: usize, id: u32) -> u64 {
     Array::read(memory, state + cgame_state::STATES, 8).and_then(|list| list.element(id, 8)).and_then(|at| read::<u64>(memory, at)).and_then(|at| read::<u64>(memory, (at as usize).checked_add(cstate::CATEGORY)?)).unwrap_or(0)
 }
-
-// ---- supply ----
 
 fn systems<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let mut rows = Vec::new();
@@ -642,8 +612,6 @@ fn systems<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         }
     }
 }
-
-// ---- theatres ----
 
 fn text<'a>(names: &'a [u8], start: usize, len: usize) -> Text<'a> { Text(&names[start..start + len]) }
 
@@ -697,9 +665,6 @@ fn theatres<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) 
     }
 }
 
-// ---- modifiers ----
-
-/// The keys that the comparison asks for: some that are used, some that are not, and some that do not exist.
 const KEYS: [u32; 12] = [0, 1, 2, 5, 40, 77, 140, 199, 300, 412, 777, 60_000];
 
 fn definitions<M: Memory>(memory: &M, base: usize, kept: &mut Kept, out: &mut String) {
@@ -805,8 +770,6 @@ fn modifiers<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
     }
 }
 
-// ---- raids ----
-
 fn raid_target(out: &mut String, tag: &str, r: &craid_target::Row) {
     line!(out, tag, r.province, r.leader_province, r.state, r.building_type, r.building_location, r.building_flags, r.building_country, r.leader_reference, r.leader_country, r.leader_refused);
 }
@@ -881,8 +844,6 @@ fn raids<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
 const COUNTRY_STATUSES: usize = 0xd8;
 const RAID_TARGET: usize = 0xa0;
 
-// ---- the rest ----
-
 fn small<M: Memory>(memory: &M, base: usize, state: usize, provinces: &[(usize, u32, u32)], out: &mut String) {
     let mut seen = 0;
     let visited = cstrategic_air::visit(memory, base, state, |root| { seen += 1; line!(out, "air root", root.address, root.country, root.canonical_slot); if seen == 40 { Err("heard enough") } else { Ok(()) } });
@@ -922,7 +883,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, provinces: &[(usize, 
             let pool = (resources as usize).wrapping_add(offset);
             let mut amounts = Vec::new();
             let read_amounts = cstrategic_resource_pool::read_into(memory, base, pool, &mut amounts);
-            // How many there are is known only when all of them were read.
             if read_amounts.is_err() { amounts.clear() }
             line!(out, "pool", country.id, done(read_amounts), read_amounts.is_ok().then(|| amounts.iter().map(|a| (a.token, a.raw)).collect::<Vec<_>>()).as_ref().map(|all| Every(all)));
             let Some(header) = read::<[u8; 24]>(memory, pool) else { continue };
@@ -950,9 +910,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, provinces: &[(usize, 
 const FACTIONS: usize = engine_native::cfaction::system::FACTIONS;
 const RESOURCE_POOLS: [usize; 3] = [0x28, 0x188, 0x80];
 
-// ---- the run ----
-
-/// A line for each 32 lines: which ones, a sum of them, and how the first begins.
 fn shortened(text: &str) -> String {
     use std::fmt::Write as _;
     let mut short = String::new();
