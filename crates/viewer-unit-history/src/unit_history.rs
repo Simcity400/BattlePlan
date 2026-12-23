@@ -204,7 +204,7 @@ impl Entity {
     }
 
     fn scaling(&self, frame: Frame) -> bool {
-        if frame.steady {
+        if frame.whole {
             return false;
         }
         if self.shrinking {
@@ -229,6 +229,7 @@ struct Frame {
     shown: [bool; 2],
     arrows: bool,
     steady: bool,
+    whole: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -376,7 +377,7 @@ impl Province {
         let before = self.entities.len();
         self.entities.retain(|slot, entity| {
             let kind = slot.0 as usize;
-            if frame.steady {
+            if frame.whole {
                 return frame.shown[kind] && placed(slot);
             }
             if !frame.shown[kind] {
@@ -401,7 +402,7 @@ impl Province {
                         }
                     }
                     entity.shrinking = false;
-                    entity.scale = if frame.steady {
+                    entity.scale = if frame.whole {
                         1.0
                     } else {
                         (entity.scale + frame.scale_delta * frame.gates.scale_up).min(1.0)
@@ -411,7 +412,7 @@ impl Province {
             }
             let entity = self.entities.entry(slot).or_insert_with(|| Entity {
                 kind: slot.0,
-                scale: if frame.steady || was[kind] { 1.0 } else { 0.0 },
+                scale: if frame.whole || was[kind] { 1.0 } else { 0.0 },
                 shrinking: false,
                 parts: BTreeMap::new(),
             });
@@ -451,7 +452,7 @@ impl Province {
                 }
             }
             entity.shrinking = false;
-            entity.scale = if frame.steady {
+            entity.scale = if frame.whole {
                 1.0
             } else {
                 (entity.scale + frame.scale_delta * frame.gates.scale_up).min(1.0)
@@ -463,7 +464,7 @@ impl Province {
                 .entry((Kind::Ship, formation.identity))
                 .or_insert_with(|| Entity {
                     kind: Kind::Ship,
-                    scale: if frame.steady || was[Kind::Ship as usize] {
+                    scale: if frame.whole || was[Kind::Ship as usize] {
                         1.0
                     } else {
                         0.0
@@ -473,7 +474,7 @@ impl Province {
                 });
             formation.update(entity, frame, epoch, budget);
             entity.shrinking = false;
-            entity.scale = if frame.steady {
+            entity.scale = if frame.whole {
                 1.0
             } else {
                 (entity.scale + frame.scale_delta * frame.gates.scale_up).min(1.0)
@@ -778,6 +779,7 @@ pub struct History {
     schedule: Shared,
     epoch: u32,
     steady: bool,
+    whole: bool,
     checks: u64,
     held_slots: usize,
     held_walks: u32,
@@ -992,6 +994,10 @@ impl History {
         self.steady = true;
     }
 
+    pub fn stand_whole(&mut self, whole: bool) {
+        self.whole = whole;
+    }
+
     pub fn set_transition_step(&mut self, scale_delta: Option<f32>, building_time: Option<f32>) {
         self.scale_delta = scale_delta;
         self.building_time = building_time;
@@ -1109,7 +1115,7 @@ impl History {
             viewer_runtime::view_record::add("unit models", "budget_spent_us", spent.as_micros() as u64);
             viewer_runtime::view_record::add("unit models", "budget_room_us", room.as_micros() as u64);
         }
-        let mut budget = Budget::new(limit, self.steady);
+        let mut budget = Budget::new(limit, self.steady || self.whole);
         let land_shown = gates.units(camera.height);
         let ship_shown = gates.ships(camera.height);
         let arrows_shown = camera.height < gates.arrows;
@@ -1230,6 +1236,7 @@ impl History {
             shown,
             arrows,
             steady: self.steady,
+            whole: self.steady || self.whole,
         };
         self.last = Some(time);
         let animators = Frame {
@@ -1393,7 +1400,7 @@ impl History {
             let created = record.province.create_land(
                 slot,
                 &record.targets.as_ref().unwrap().slots[&slot],
-                shown,
+                shown || frame.whole,
                 self.steady,
                 &mut self.epoch,
                 budget,

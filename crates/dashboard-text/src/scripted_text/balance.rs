@@ -337,9 +337,6 @@ impl<'a> ScriptedText<'a> {
         sources: &[Vec<u8>],
     ) -> Result<[Vec<replay_data::rows::ModifierBreakdownNode>; 2], String> {
         let registry = replay_derive::modifier_registry::Registry::from_tables(&self.frame, 0)?;
-        if let Some(describer) = &self.content.effect_describer {
-            describer.prepare_static_modifiers(self.content)?;
-        }
         let statics = self.content.static_modifiers();
         let mut blocks = Vec::with_capacity(sources.len());
         for source in sources {

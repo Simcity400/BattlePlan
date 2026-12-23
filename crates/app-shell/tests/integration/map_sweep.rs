@@ -318,25 +318,33 @@ fn leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_a
     assert_eq!(destroyed, opened, "unloading the recording ends the map parked behind the dashboard");
 }
 
-struct Scripted {
-    folder: std::path::PathBuf,
+pub(crate) struct Scripted {
+    pub(crate) folder: std::path::PathBuf,
     game: synthetic_game::Built,
     said: String,
 }
 
 impl Scripted {
     fn run(name: &str, steps: impl FnOnce(&Path) -> Vec<Value>) -> Self {
-        let mut run = Self::new(name);
+        Self::run_with(name, &common::map::Variant::default(), steps)
+    }
+
+    pub(crate) fn run_with(name: &str, variant: &common::map::Variant<'_>, steps: impl FnOnce(&Path) -> Vec<Value>) -> Self {
+        let mut run = Self::of(name, variant);
         let steps = steps(&run.folder);
         run.play(steps);
         run
     }
 
     fn new(name: &str) -> Self {
+        Self::of(name, &common::map::Variant::default())
+    }
+
+    fn of(name: &str, variant: &common::map::Variant<'_>) -> Self {
         let folder = std::env::temp_dir().join(format!("battleplan-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("elsewhere")).unwrap();
-        let game = common::map::world(&folder.join("map.battleplan"));
+        let game = common::map::world_with(&folder.join("map.battleplan"), variant);
         Self { folder, game, said: String::new() }
     }
 
@@ -367,7 +375,7 @@ impl Scripted {
         serde_json::from_slice(&std::fs::read(self.folder.join(name)).unwrap()).unwrap()
     }
 
-    fn told(&self) -> String {
+    pub(crate) fn told(&self) -> String {
         let end: Value = std::fs::read(self.folder.join("end.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         format!("The map at the end: {:#}\nIts state in the app: {:#}\nPlayback at the end: {:#}\nThe program said:\n{}", end["map"], end["app"]["map"], end["app"]["playback"], self.said)
     }

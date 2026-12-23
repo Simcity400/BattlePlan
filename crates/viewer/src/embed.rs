@@ -520,6 +520,14 @@ impl Map {
         self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
     }
 
+    pub fn drew(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.drew())
+    }
+
+    pub fn settling(&self) -> Option<&'static str> {
+        self.0.as_ref().and_then(|held| held.viewer.settling())
+    }
+
     pub fn typing(&self) -> bool {
         self.0.as_ref().is_some_and(|held| held.viewer.typing())
     }
@@ -971,6 +979,7 @@ impl Map {
             ParticipantState::Ready(sample) => sample,
         };
         let hour = sample.source_hour;
+        self.held().viewer.film_starts = sample.motion.reset_continuity;
         let picture = || Readiness::Waiting(vec![Waiting { placement, on: Wait::Picture { hour } }]);
         if let Some(failure) = self.failure() {
             self.held().painting = None;

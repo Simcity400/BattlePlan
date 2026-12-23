@@ -389,7 +389,7 @@ fn a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_chan
     const SHIP: &str = "ZZA#7/1";
 
     let _readers = common::recording_readers();
-    let folder = sweep_root().join("design-stats");
+    let folder = std::env::temp_dir().join(format!("battleplan-design-stats-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("the test folder is made");
     let path = folder.join("designs.battleplan");
     dashboard_base::test_fixtures::fixture_loads_with(&path, dashboard_base::test_fixtures::CAMPAIGN, &[(0..6, 0)], &|hour, frame| {

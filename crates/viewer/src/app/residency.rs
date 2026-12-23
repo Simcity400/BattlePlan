@@ -387,7 +387,7 @@ impl Viewer {
                 self.rendered = None;
                 self.uploaded = Uploaded::default();
                 self.settled_poses = false;
-                self.settled_capture = false;
+                self.settled_capture = (false, false);
                 if let Some(opened) = self.opened.take()
                     && super::profiling()
                 {
