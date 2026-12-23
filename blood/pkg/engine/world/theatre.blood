@@ -6,12 +6,12 @@ pub struct Theatre {}
 
 pub const Theatre.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f22b8 }
 pub const Theatre.REFERENCE_TYPE: u32 = 67
-priv const Theatre.CONTROLLER_AREAS: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+pub const Theatre.CONTROLLER_AREAS: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x18 }
 pub const Theatre.OWNER: engine.memory.Field<Theatre, u32> = engine.memory.Field { offset: 0x48 }
-priv const Theatre.STATIONED_UNITS: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x68 }
+pub const Theatre.STATIONED_UNITS: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x68 }
 pub const Theatre.ORDERS_GROUP_DATA: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x80 }
 pub const Theatre.ARMY_GROUP_DATA: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x98 }
-priv const Theatre.THEATER_GROUPS: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0xc8 }
+pub const Theatre.THEATER_GROUPS: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0xc8 }
 pub const Theatre.VOLUNTEERS_THEATRE: engine.memory.Field<Theatre, i32> = engine.memory.Field { offset: 0x110 }
 
 @derive(Copy, Eq)

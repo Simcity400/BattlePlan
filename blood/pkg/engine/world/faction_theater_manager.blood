@@ -5,6 +5,9 @@ namespace engine.world
 pub struct FactionTheaterManager {}
 
 priv const FactionTheaterManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a98778 }
+/// Where a faction keeps its icon, and its manager of theatres.
+priv const FACTION_ICON: u64 = 0x548
+priv const FACTION_THEATER_MANAGER: u64 = 0x9f8
 priv const FACTION_THEATER_OWNER: u64 = 0x08
 priv const FACTION_THEATERS: u64 = 0x10
 /// A theatre begins with its name. Its commander is a handle, and its last list names the countries that hid it.
@@ -62,7 +65,7 @@ pub fn FactionTheaterManager.walk(game_state: u64, mut storage: FactionTheaterMa
         let (faction, id) = engine.country.FactionSystem.faction(factions, index)?
         let theatres = faction_theatres(faction)?
         if theatres.count == 0 { continue }
-        let described = try engine.memory.TextAt.read(faction.wrapping_add(engine.country.Faction.ICON.offset))
+        let described = try engine.memory.TextAt.read(faction.wrapping_add(FACTION_ICON))
         let icon = some(described.ok(), "faction icon string unreadable or invalid")?
         let icon_start = storage.icons.len()
         for ordinal in 0..theatres.count {
@@ -110,7 +113,7 @@ priv fn theater_numbers(entry: [u8], from: u64) -> engine.memory.List fails { en
 /// The list of a faction's theatres.
 priv fn faction_theatres(faction: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header: [u8; 32] = [0; 32]
-    if !engine.memory.read_bytes(faction.wrapping_add(engine.country.Faction.THEATER_MANAGER.offset), mut header) { fail engine.memory.Refused { why: "faction theatre manager unreadable" } }
+    if !engine.memory.read_bytes(faction.wrapping_add(FACTION_THEATER_MANAGER), mut header) { fail engine.memory.Refused { why: "faction theatre manager unreadable" } }
     if std.bytes.load_u64_le(header, 0) != site(FactionTheaterManager.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "faction theatre manager vtable mismatch" } }
     if std.bytes.load_u64_le(header, FACTION_THEATER_OWNER) != faction { fail engine.memory.Refused { why: "faction theatre manager owner differs from faction" } }
     some(engine.memory.List.from_header(header[FACTION_THEATERS..FACTION_THEATERS + 16], FACTION_THEATER_STRIDE), "faction theatre array header invalid")?
