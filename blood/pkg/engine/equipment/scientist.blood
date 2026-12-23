@@ -10,7 +10,7 @@ pub const Scientist.TRAIT_COUNT: engine.memory.Field<Scientist, i32> = engine.me
 pub const Scientist.SKILLS: engine.memory.Field<Scientist, engine.memory.List> = engine.memory.Field { offset: 0x110 }
 pub const Scientist.VISIBILITY_TEMPLATE: engine.memory.Field<Scientist, u64> = engine.memory.Field { offset: 0x128 }
 pub const Scientist.ACTIVE: engine.memory.Field<Scientist, u8> = engine.memory.Field { offset: 0x130 }
-pub const Scientist.INJURY_DAYS: engine.memory.Field<Scientist, u32> = engine.memory.Field { offset: 0x134 }
+pub const Scientist.INJURY_DAYS: engine.memory.Field<Scientist, i32> = engine.memory.Field { offset: 0x134 }
 pub const Scientist.TRAIT_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2799590 }
 pub const Scientist.TRAIT_TOKEN: engine.memory.Field<Scientist, u32> = engine.memory.Field { offset: 0x8 }
 
