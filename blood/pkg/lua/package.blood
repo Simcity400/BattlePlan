@@ -1,0 +1,2 @@
+/// Lua 5.1 for the game's define files: runs scripts within limits and hands their values over as plain data.
+Package { name: "lua", caps: [], ffi: Ffi { symbols: ["bp_lua_*"] } }
