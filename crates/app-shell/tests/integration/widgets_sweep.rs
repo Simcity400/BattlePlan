@@ -464,6 +464,55 @@ fn a_narrow_table_gives_up_its_least_important_columns_before_it_cuts_a_name_sho
 }
 
 #[test]
+fn a_table_hides_a_date_before_it_cuts_the_equipment_named_between_two_countries() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Direction, Family, Fixed, Format, Text, TextValue, Value};
+    use widget_table::{TableBuilder, TableFamily, Who};
+
+    let mut table = TableBuilder::new(0);
+    let sender = table.who("item", "From").pinned().id();
+    let receiver = table.who("receiver", "To").keep().id();
+    let equipment = table.who("equipment", "Equipment").keep().id();
+    let schedule = table.text("schedule", "Schedule").id();
+    let delivered = table.figure("delivered", "Delivered", Format::Integer).bars().id();
+    let last = table.date("last", "Last").id();
+    let since = table.date("since", "Since").id();
+    table.sort(delivered, Direction::Descending);
+    let text = |words: &str| TextValue::Known(Text::new(words).unwrap());
+    let country = |name: &str, tag: &str| Who::new(text(name)).art(Art::new(format!("flag-chain/1/{tag}"), tag));
+    let day = |date: &str| Value::known(Fixed::from(dataset::definitions::game_start_hour(date).unwrap()));
+    let (zedland, bexmark) = (country("Zedland", "ZZA"), country("Bexmark", "ZZB"));
+    for (key, amount, often, from, to, dates) in [
+        ("ZG Carbine MkII Mk. III", 107_269, "Once", &zedland, &bexmark, ["1941.9.20", "1941.9.18"]),
+        ("ZG Carbine MkII", 12_903_333, "16,000/day", &bexmark, &zedland, ["1939.7.28", "1939.7.26"]),
+    ] {
+        table
+            .row(key)
+            .who(sender, from.clone())
+            .who(receiver, to.clone())
+            .who(equipment, Who::new(text(key)).art(dataset::art::sprite("zz_carbine", "Carbine")))
+            .text(schedule, text(often))
+            .value(delivered, Value::known(Fixed::from(amount)))
+            .date(last, day(dates[0]))
+            .date(since, day(dates[1]));
+    }
+    let model = table.build().unwrap();
+    let fonts = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &fonts, 1);
+    let laid = |width: f32| TableFamily::layout(&model, None, &Default::default(), scene_marks::Rect::from_size(0.0, 0.0, width, 300.0), &cx, None);
+    let (narrow, wide) = (laid(470.0), laid(900.0));
+    assert!(wide.fit.hidden.is_empty(), "a wide table shows every column");
+    assert_eq!(narrow.fit.hidden, [model.column("since").unwrap()], "only the start date makes way");
+    let named = model.column("equipment").unwrap();
+    for row in ["ZG Carbine MkII Mk. III", "ZG Carbine MkII"] {
+        let cell = narrow.placed(&row.into()).unwrap().outs.iter().find(|cell| cell.column == named).expect("the equipment is always named");
+        assert!(cell.marks.iter().all(|mark| !matches!(mark, widget_table::Mark::Text { text, .. } if text.truncated)), "{row} is cut");
+    }
+}
+
+#[test]
 fn chart_end_labels_draw_the_name_and_number_on_one_baseline() {
     use scene_marks::{Fades, Key};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
@@ -2316,6 +2365,59 @@ fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
     let active = hover("1:82");
     assert!(active.iter().any(|r| r.label == "Agreed" && r.figure() == Some("600")));
     assert!(active.iter().any(|r| r.label == "Lost On The Way" && r.tone == Tone::Negative));
+}
+
+#[test]
+fn a_ship_lost_without_a_battle_opens_none_and_a_long_name_leaves_room_for_the_flags() {
+    use dataset::log::{Birth, Entry};
+    use dataset::log_read::{Ask, Page};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, RowKey};
+    use widget_core::{Ctx, Family, Text, TextValue};
+    use widget_table::{TableCell, TableFamily};
+
+    app_shell::install();
+    let view = catalogue::view("ships-sunk", "default").unwrap();
+    let program = view.program.log().unwrap();
+    let options = view.options([]).unwrap();
+    let sift = (program.sift)(&options, &views::Beside::NONE);
+    let columns = view.reads[0].dataset.columns;
+    let sinking = |hour: i32, name: &str, cause: &str, battle: Option<&str>| {
+        let mut cells = vec![Cell::Empty; columns.len()];
+        let mut put = |key: &str, cell: Cell| cells[columns.iter().position(|column| column.key == key).unwrap()] = cell;
+        let words = |text: &str| Cell::Text(TextValue::Known(Text::new(text).unwrap()));
+        put("date", Cell::Int(i64::from(hour)));
+        put("ship", words(name));
+        put("class", words(if battle.is_some() { "Heavy Cruiser" } else { "Submarine" }));
+        put("sea_zone", words(if battle.is_some() { "North Strait" } else { "South Strait" }));
+        put("cause", words(cause));
+        put("attacker", battle.map_or(Cell::Empty, |_| words("Bexmark")));
+        put("victim", words("Grand Duchy Of Zedland"));
+        put("battle", battle.map_or_else(|| Cell::Text(TextValue::NotRecorded(dataset::rows::reason("no battle"))), |key| Cell::Key(RowKey::from(key))));
+        Entry::Born(Birth { id: hour as u64, index: vec![], cells, children: vec![] })
+    };
+    let events = [
+        sinking(1, "BNS Valkor", "a drill", None),
+        sinking(2, "BNS Admiral Of The Northern Strait", "Sunk by ZNS Harrier (Destroyer)", Some("combat-ref:77")),
+    ];
+    let page = Page {
+        hour: 0, ask: Ask { limit: 9, sift, ..Default::default() }, total: 0, bounded: false,
+        rows: vec![], gaps: vec![], light: None, cost: Default::default(),
+    };
+    let page = page.stepped(events.iter().enumerate().map(|(i, e)| (i as i32 + 1, std::slice::from_ref(e))), 2).unwrap();
+    let model = (program.project)(&options, &page, &views::Beside::NONE, 2).unwrap();
+    let row = |key: &str| (0..model.rows.len()).find(|&row| model.rows.key(row).as_str() == key).unwrap();
+    let (drill, fought) = (row("1-1"), row("2-2"));
+    assert!(model.rows.info(fought).detail.is_some(), "a ship lost in a battle opens it");
+    assert!(model.rows.info(drill).detail.is_none(), "a ship lost without one opens nothing");
+    let cause = model.column("cause").unwrap();
+    assert!(matches!(model.rows.cell(drill, cause), TableCell::Text(TextValue::Known(text), _) if text.as_str() == "A drill"));
+
+    let text = scene_text::TextSystem::bundled_only();
+    let (tokens, styles) = (Tokens::resolve(Theme::dark(), Scale::ONE), FamilyStyles::at(Scale::ONE));
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let layout = TableFamily::layout(&model, None, &Default::default(), scene_marks::Rect::from_size(0.0, 0.0, 400.0, 200.0), &cx, None);
+    assert!(!layout.fit.hidden.contains(&model.column("countries").unwrap()), "the flags stay beside a long name");
 }
 
 #[test]

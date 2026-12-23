@@ -1503,6 +1503,7 @@ fn fit_in(m: &Measures<'_, '_>, columns: &Kept, width: f32, rows: &[usize], (cho
             let spare = capacity(shown.len() + 1) - total(&shown);
             let least = match model.look(c).kind {
                 Kind::Text => w.min(st.text_min_width),
+                Kind::Flags => w.min((flags_width(model, c, cx) + pad2).max(m.least_head(c)) + lane(c)),
                 kind if kind.numeric() => w.min(m.natural_with(c, names(c), Measure::Unitless, lane(c))),
                 _ => w,
             };

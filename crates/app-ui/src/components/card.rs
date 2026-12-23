@@ -415,11 +415,14 @@ impl<'a> Card<'a> {
         }
         if let Some(pair) = paired(row_) {
             let valued = !matches!(row_.value, TipValue::Pair(_));
+            if !valued && row_.label.is_empty() {
+                return self.pair(m, pair, role, c.overlay_ink);
+            }
             let beside = self.row_width(at) <= width;
             let body = |m: &mut Menu<'_>| {
                 if valued {
                     self.pair(m, pair, role, c.overlay_ink);
-                } else if !row_.label.is_empty() {
+                } else {
                     m.text(&row_.label, role, ink);
                 }
                 if beside {
