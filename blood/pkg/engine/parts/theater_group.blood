@@ -6,7 +6,7 @@ pub struct TheaterGroup {}
 pub const TheaterGroup.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0x16d8ed0 }
 pub const TheaterGroup.HANDLE: engine.memory.Field<TheaterGroup, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const TheaterGroup.NAME: engine.memory.Field<TheaterGroup, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
-pub const TheaterGroup.ORDERS_GROUP_DATA: engine.memory.Field<TheaterGroup, engine.memory.Place> = engine.memory.Field { offset: 0x48 }
+pub const TheaterGroup.ORDERS_GROUP_DATA: engine.memory.Field<TheaterGroup, engine.memory.List> = engine.memory.Field { offset: 0x48 }
 pub const TheaterGroup.PRIORITY: engine.memory.Field<TheaterGroup, i32> = engine.memory.Field { offset: 0x20 }
 pub const TheaterGroup.REFERENCE_TYPE: u32 = 68
 pub const TheaterGroup.SIZE: u64 = 0x60

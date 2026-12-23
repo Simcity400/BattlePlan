@@ -1,0 +1,51 @@
+namespace exe.build
+
+test "one byte or the length makes it another executable" {
+    let original = Identity.of(b"engine")
+    let build = Build { version: "test", exe_size: original.size, exe_sha256: original.sha256 }
+    assert build.matches(original) && !build.matches(Identity.of(b"Engine"))
+    assert !build.matches(Identity { size: original.size + 1, ..original })
+    provide { std.sys.MemFs } {
+        let long: Vec<u8> = [(i % 251).to_u8() for i in 0u64..200000]
+        std.sys.Fs.write("engine", long)?
+        assert Identity.of_file("engine")? == Identity.of(long)
+    }
+}
+test "only the exact known builds are recognised" {
+    for build in [BUILD_1_19_5, BUILD_1_20_2_1] {
+        let identity = build.identity()
+        assert identity.is_recognised() && identity.warning(.None).is_none()
+        assert PINNED_BUILD.matches(identity) == (build.version == "1.19.5.0")
+        identity.size += 1
+        assert !identity.is_recognised()
+        identity.size -= 1
+        identity.sha256[31] = identity.sha256[31] ^ 1
+        assert !identity.is_recognised()
+        let warning = identity.warning(.Some(build.version.clone())) ?? ""
+        assert warning.contains("made for version 1.20.2.1") && warning.contains("the game is ${build.version} (hoi4.exe of ${build.exe_size} bytes, SHA-256 ")
+    }
+}
+test "only the two builds of Postern 1.20.2 share its layouts" {
+    for build in [BUILD_1_20_2, BUILD_1_20_2_1] {
+        let identity = build.identity()
+        assert identity.is_postern_1_20_2()
+        identity.sha256[0] = identity.sha256[0] ^ 1
+        assert !identity.is_postern_1_20_2()
+    }
+    for build in [BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1] { assert !build.identity().is_postern_1_20_2() }
+}
+test "the version is the one text of its shape" {
+    let data = b"\0x v1\0Synthetic Label v2.31.4.0.9af3\0lower v1.2.3.ab\0Two v1.2\0"
+    assert version_banner([data[..]])? == "Synthetic Label v2.31.4.0.9af3"
+    let other = b"\0Other Label v2.31.4.0.9af4\0"
+    assert (try version_banner([data[..], other[..]])).err() == .Some(exe.Invalid { why: "the executable holds more than one version-shaped string" })
+    let none = b"\0Title v1.2.zz\0"
+    assert (try version_banner([none[..]])).err() == .Some(exe.Invalid { why: "the executable holds no version-shaped string" })
+    assert version_banner([data[..], data[..]])? == "Synthetic Label v2.31.4.0.9af3"
+}
+test "numbers and digests are written as Rust writes them" {
+    assert hexadecimal(0) == "0x0" && hexadecimal(0x29a) == "0x29a" && hexadecimal(std.u64.MAX) == "0xffffffffffffffff"
+    assert hex(std.crypto.sha256(b"")) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    verify_digest("x", b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")?
+    assert (try verify_digest("x", b"y", "e3b0")).is_err()
+}

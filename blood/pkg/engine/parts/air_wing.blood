@@ -4,7 +4,7 @@ namespace engine.parts
 pub struct AirWing {}
 
 pub const AirWing.ACE_REFERENCE: engine.memory.Field<AirWing, u64> = engine.memory.Field { offset: 0x2e8 }
-pub const AirWing.ACQUIRED_MANPOWER: engine.memory.Field<AirWing, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
+pub const AirWing.ACQUIRED_MANPOWER: engine.memory.Field<AirWing, u64> = engine.memory.Field { offset: 0x80 }
 pub const AirWing.AIR_ACCIDENTS: engine.memory.Field<AirWing, engine.memory.Place> = engine.memory.Field { offset: 0x84 }
 pub const AirWing.ATTACHED_ORDERS_GROUP: engine.memory.Field<AirWing, u64> = engine.memory.Field { offset: 0x9b8 }
 pub const AirWing.BASE_FUEL: engine.memory.Field<AirWing, u64> = engine.memory.Field { offset: 0x5b8 }
@@ -18,7 +18,7 @@ pub const AirWing.ELIGIBILITY_VETO: engine.memory.Field<AirWing, u8> = engine.me
 pub const AirWing.EQUIPMENT_BANK: engine.memory.Field<AirWing, engine.memory.Place> = engine.memory.Field { offset: 0x1f8 }
 pub const AirWing.EQUIPMENT_BANK_COUNT: engine.memory.Field<AirWing, engine.memory.Place> = engine.memory.Field { offset: 0x204 }
 pub const AirWing.EQUIPMENT_POOL: engine.memory.Field<AirWing, engine.memory.Place> = engine.memory.Field { offset: 0x1d8 }
-pub const AirWing.EXILE_COUNTRY: engine.memory.Field<AirWing, engine.memory.Place> = engine.memory.Field { offset: 0x9c8 }
+pub const AirWing.EXILE_COUNTRY: engine.memory.Field<AirWing, u64> = engine.memory.Field { offset: 0x9c8 }
 pub const AirWing.EXPERIENCE: engine.memory.Field<AirWing, engine.memory.Place> = engine.memory.Field { offset: 0x218 }
 pub const AirWing.GROUP_HANDLE: engine.memory.Field<AirWing, u64> = engine.memory.Field { offset: 0x40 }
 pub const AirWing.ID: engine.memory.Field<AirWing, u32> = engine.memory.Field { offset: 0x1c }

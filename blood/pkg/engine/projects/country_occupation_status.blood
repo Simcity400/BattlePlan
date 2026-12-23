@@ -6,11 +6,12 @@ pub struct CountryOccupationStatus {}
 pub struct CountryOccupationStatusBuffersBuffer {
     pub settings: Vec<CountryOccupationStatusRow>
     pub laws: Vec<LawRow>
-    pub garrisons: Vec<game.values.script_flag.Row>
+    pub garrisons: Vec<StateGarrisonDataRow>
     pub manpower: Vec<ManpowerRow>
     pub reserve_manpower: Vec<ReserveManpowerRow>
     pub names: Vec<u8>
-    pub equipment: Vec<game.values.script_flag.Row>
+    pub equipment: Vec<StateGarrisonDataEquipmentRow>
+    pub group_laws: Vec<GroupLawRow>
 }
 
 @derive(Eq)

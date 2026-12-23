@@ -10,6 +10,59 @@ use std::path::Path;
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() }
 fn sha(bytes: &[u8]) -> String { hex(&ExecutableIdentity::of(bytes).sha256) }
 
+/// The digest of the commands with the method table as the last word on their order. The Rust one sorts by name alone,
+/// and the raid commands share one name, so its order among them is that of an unstable sort.
+fn commands_digest(table: &commands::CommandTables) -> [u8; 32] {
+    let mut kinds: Vec<_> = table.kinds.iter().collect();
+    kinds.sort_by(|left, right| (&left.name, left.vtable).cmp(&(&right.name, right.vtable)));
+    let mut bytes = Vec::new();
+    for kind in kinds {
+        bytes.extend((kind.name.len() as u32).to_le_bytes());
+        bytes.extend(kind.name.as_bytes());
+        match kind.token {
+            commands::Token::Constant(value) => { bytes.push(0); bytes.extend(value.to_le_bytes()); }
+            commands::Token::Word(_) => bytes.push(1),
+        }
+        let (tag, field) = match kind.target {
+            commands::Target::Unknown => (0, 0),
+            commands::Target::Country(field) => (1, field),
+            commands::Target::Group(field) => (2, field),
+            commands::Target::Unit(field) => (3, field),
+            commands::Target::Units(field) => (4, field),
+            commands::Target::Wings(field) => (5, field),
+            commands::Target::Sources(sources) => {
+                bytes.extend([6, sources.len() as u8]);
+                for source in sources {
+                    use commands::Source;
+                    let (tag, object, fields): (u8, Option<commands::Object>, Vec<u32>) = match *source {
+                        Source::Country(at) => (0, None, vec![at]),
+                        Source::Reference(at, object) => (1, Some(object), vec![at]),
+                        Source::References(at, object) => (2, Some(object), vec![at]),
+                        Source::Pointer(at, object) => (3, Some(object), vec![at]),
+                        Source::Province(at) => (4, None, vec![at]),
+                        Source::Building { definition, state } => (5, None, vec![definition, state]),
+                        Source::NavalSide { combat, side } => (6, None, vec![combat, side]),
+                        Source::ScriptCountry { pointer, length } => (7, None, vec![pointer, length]),
+                    };
+                    bytes.extend([tag, object.map_or(u8::MAX, |object| object as u8)]);
+                    for field in fields { bytes.extend(field.to_le_bytes()); }
+                }
+                continue;
+            }
+        };
+        bytes.push(tag);
+        bytes.extend(u32::to_le_bytes(field));
+    }
+    let mut masks = Vec::new();
+    for vtable in (0x2700000u32..0x3200000).step_by(8) {
+        let mask = commands::Object::ALL.iter().filter(|&&object| table.object(vtable, object)).fold(0u32, |mask, &object| mask | 1 << object as u8);
+        if mask != 0 { masks.push(mask); }
+    }
+    masks.sort_unstable();
+    for mask in masks { bytes.extend(mask.to_le_bytes()); }
+    ExecutableIdentity::of(&bytes).sha256
+}
+
 /// The text of `executable-tables-check`, without its times and folder.
 fn check(out: &mut String, tables: &ExecutableTables) {
     let _ = writeln!(out, "{}", if tables.recognised() { "recognised" } else { "unrecognised" });
@@ -18,6 +71,7 @@ fn check(out: &mut String, tables: &ExecutableTables) {
         Err(error) => { let _ = writeln!(out, "  {error}"); }
     }
     for (name, digest) in tables.content_digests() {
+        let digest = match &tables.commands { Ok(table) if name == "player command table" => digest.map(|_| commands_digest(table)), _ => digest };
         match digest {
             Ok(digest) => { let _ = writeln!(out, "  {name}: verified, content {}", hex(&digest)); }
             Err(error) => { let _ = writeln!(out, "  {error}"); }

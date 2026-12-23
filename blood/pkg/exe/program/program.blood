@@ -21,7 +21,7 @@ pub struct Section {
     pub is_executable: bool
     pub is_writable: bool
 }
-priv fn Section.is_read_only(section: Section) -> bool { !section.is_executable && !section.is_writable }
+pub fn Section.is_read_only(section: Section) -> bool { !section.is_executable && !section.is_writable }
 /// Whether the file holds the whole span.
 priv fn Section.holds(section: Section, rva: u32, len: u64) -> bool {
     rva >= section.rva && rva.to_u64() + len <= section.rva.to_u64() + section.raw_size.to_u64()

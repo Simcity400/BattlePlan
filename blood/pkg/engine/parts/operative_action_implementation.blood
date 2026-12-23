@@ -4,5 +4,5 @@ namespace engine.parts
 pub struct OperativeActionImplementation {}
 
 pub const OperativeActionImplementation.BOOST_IDEOLOGY: engine.memory.Field<OperativeActionImplementation, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
-pub const OperativeActionImplementation.TARGET_COUNTRY: engine.memory.Field<OperativeActionImplementation, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const OperativeActionImplementation.TARGET_COUNTRY: engine.memory.Field<OperativeActionImplementation, u32> = engine.memory.Field { offset: 0x10 }
 pub const OperativeActionImplementation.TARGET_POINTER: engine.memory.Field<OperativeActionImplementation, u64> = engine.memory.Field { offset: 0x18 }

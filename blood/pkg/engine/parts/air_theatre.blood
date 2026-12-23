@@ -4,7 +4,7 @@ namespace engine.parts
 pub struct AirTheatre {}
 
 pub const AirTheatre.COUNTRY: engine.memory.Field<AirTheatre, u32> = engine.memory.Field { offset: 0x18 }
-pub const AirTheatre.GROUPS: engine.memory.Field<AirTheatre, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const AirTheatre.GROUPS: engine.memory.Field<AirTheatre, engine.memory.List> = engine.memory.Field { offset: 0x40 }
 pub const AirTheatre.GROUPS_COUNT: engine.memory.Field<AirTheatre, engine.memory.Place> = engine.memory.Field { offset: 0x4c }
 pub const AirTheatre.HANDLE: engine.memory.Field<AirTheatre, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const AirTheatre.NAME: engine.memory.Field<AirTheatre, engine.memory.Text> = engine.memory.Field { offset: 0x20 }

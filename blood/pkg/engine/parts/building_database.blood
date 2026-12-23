@@ -5,5 +5,5 @@ pub struct BuildingDatabase {}
 
 pub const BuildingDatabase.KEYS: u64 = 0x58
 pub const BuildingDatabase.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33dd268 }
-pub const BuildingDatabase.TEMPLATES: engine.memory.Field<BuildingDatabase, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const BuildingDatabase.TEMPLATES: engine.memory.Field<BuildingDatabase, engine.memory.List> = engine.memory.Field { offset: 0x40 }
 pub const BuildingDatabase.TEMPLATE_STRIDE: u64 = 8
