@@ -1,6 +1,20 @@
+/// Reads the next country while the one before it is worked on, so that what it points at is on its way.
 namespace engine.country
 
-pub struct CountryAhead {}
+/// A country that was read ahead, with the pointer that its reader follows. `link` is missing when it was not read.
+pub struct CountryAhead { priv slot: u32, priv country: Result<Option<engine.memory.Country>, engine.memory.Refused>, priv link: Option<u64> }
 
-pub fn CountryAhead.read(countries: CountryReader, slot: u32, offset: u64, hint: (u64) -> ()) -> Option<CountryAhead> needs { engine.memory.Game } { sys.missing() }
-pub fn CountryAhead.take(mut ahead: Option<CountryAhead>, countries: CountryReader, slot: u32) -> (Result<Option<engine.memory.Country>, engine.memory.Refused>, Option<u64>) { sys.missing() }
+/// Reads the country of `slot` and the pointer at `offset` in it. `hint` gets that pointer, unless it is 0. `.None`
+/// behind the last slot.
+pub fn CountryAhead.read(countries: CountryReader, slot: u32, offset: u64, hint: (u64) -> ()) -> Option<CountryAhead> needs { engine.memory.Game } {
+    if slot >= countries.count() { return .None }
+    let country = try countries.at(slot)
+    let link: Option<u64> = if country is .Ok(.Some(found)) { engine.memory.read(found.pointer.wrapping_add(offset)) } else { .None }
+    if link is .Some(target) && target != 0 { hint(target) }
+    .Some(CountryAhead { slot, country, link })
+}
+/// The country of `slot`, from `ahead` if it is the one that was read, otherwise from the game.
+pub fn CountryAhead.take(mut ahead: Option<CountryAhead>, countries: CountryReader, slot: u32) -> (Result<Option<engine.memory.Country>, engine.memory.Refused>, Option<u64>) needs { engine.memory.Game } {
+    if std.mem.replace(mut ahead, .None) is .Some(found) && found.slot == slot { return (found.country.clone(), found.link) }
+    (try countries.at(slot), .None)
+}

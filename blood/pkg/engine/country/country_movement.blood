@@ -185,7 +185,7 @@ priv fn capital_area(game_state: u64, countries: CountryReader, owner: engine.me
 /// Answers the same question for many areas, and keeps what the answers share.
 pub struct CoreSupplyAccessCache {
     priv state: u64
-    priv countries: view CountryReader
+    priv countries: CountryReader
     priv provinces: Result<engine.memory.List, engine.memory.Refused>
     priv systems: Option<Result<engine.world.CountrySupplySystemWorldReader, engine.memory.Refused>>
     priv anchors: Option<Result<u64, engine.memory.Refused>>
@@ -201,9 +201,9 @@ priv struct OwnerSupply {
     companion_table: Option<Result<SupplyTable, engine.memory.Refused>> = .None
 }
 
-pub fn CoreSupplyAccessCache.new(state: u64, countries: CountryReader) -> CoreSupplyAccessCache from { countries } needs { engine.memory.Game } {
+pub fn CoreSupplyAccessCache.new(state: u64, countries: CountryReader) -> CoreSupplyAccessCache needs { engine.memory.Game } {
     let provinces = try pointers_of(object<engine.world.GameState>(state), engine.world.GameState.PROVINCES)
-    CoreSupplyAccessCache { state, countries, provinces, systems: .None, anchors: .None, anchor_table: .None, owner: .None }
+    CoreSupplyAccessCache { state, countries: countries.clone(), provinces, systems: .None, anchors: .None, anchor_table: .None, owner: .None }
 }
 
 /// Whether the area is supplied from the capital of `owner_raw`: it is the capital's own, or one of its provinces has

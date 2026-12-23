@@ -1,0 +1,231 @@
+namespace engine.country
+
+priv const ROSTERS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+/// Each country owns, controls and claims a state, no state and another one, and has a leader, none and the same one
+/// again, on land and at sea.
+priv fn peopled(countries: u32) -> World {
+    let world = World.new(countries, 0x1100)
+    for country in 1..=countries {
+        let owner = world.object(country.to_u64())
+        world.made.put_64(owner + Country.PRIDE_OF_THE_FLEET.offset, (country.to_u64() << 32) | 51)
+        let division = world.made.alloc(engine.army.Unit.HANDLE.offset + 8)
+        let divisions = world.made.alloc(8)
+        world.made.put_table(division, engine.army.Army.VTABLE_RVA)
+        world.made.put_64(division + engine.army.Unit.HANDLE.offset, (country.to_u64() << 32) | 4)
+        world.made.put_64(divisions, division)
+        world.made.put_list(owner + Country.DIVISIONS.offset, divisions, 1)
+        let first = world.made.alloc(engine.world.State.ID.offset + 4)
+        let second = world.made.alloc(engine.world.State.ID.offset + 4)
+        world.made.put_32(first + engine.world.State.ID.offset, country + 10_000)
+        world.made.put_32(second + engine.world.State.ID.offset, country)
+        let states = world.made.alloc(24)
+        world.made.put_64(states, first)
+        world.made.put_64(states + 16, second)
+        for field in [Country.OWNED_STATES, Country.CONTROLLED_STATES, Country.CORE_STATES] { world.made.put_list(owner + field.offset, states, 3) }
+        let characters = world.made.alloc(0xa0)
+        world.made.put_64(owner + Country.CHARACTERS.offset, characters)
+        world.made.put_table(characters, CountryRosters.VTABLE_RVA)
+        world.made.put_64(characters + CountryRosters.OWNER.offset, owner)
+        let leader = world.made.alloc(0x10)
+        world.made.put_table(leader, engine.army.UnitLeader.VTABLE_RVA)
+        world.made.put_64(leader + engine.army.UnitLeader.TYPE.offset, leader_handle(country))
+        let leaders = world.made.alloc(24)
+        world.made.put_64(leaders, leader)
+        world.made.put_64(leaders + 16, leader)
+        for field in [CountryRosters.ARMY_LEADERS, CountryRosters.NAVY_LEADERS] { world.made.put_list(characters + field.offset, leaders, 3) }
+    }
+    world
+}
+priv fn leader_handle(country: u32) -> u64 { (country.to_u64() << 32) | 4713 }
+
+/// The rows with their lists.
+priv struct Counted { rows: Vec<CounterInputsRow>, rosters: CounterRosters, effects: EffectRosters }
+priv fn count_all() -> Counted needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let counted = Counted { rows: [], rosters: CounterRosters { capture_sent_expeditionaries: true }, effects: EffectRosters {} }
+    let countries = CountryReader.new(World.GAME_STATE)?
+    Country.walk_counter_inputs_with_effect_rosters(countries, mut counted.rows, mut counted.rosters, mut counted.effects)?
+    counted
+}
+priv fn within<T: std.Clone>(span: RosterSpan, list: Vec<T>) -> Vec<T> { list.slice(span.start, span.start + span.count) }
+
+test "each country's states and leaders lie in their order, and an empty place is 0" {
+    provide { engine.memory.Memory.Recorded(peopled(12).made.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
+        let counted = count_all()?
+        assert (counted.rows.len(), counted.rosters.states.len(), counted.rosters.leaders.len()) == (12, 108, 72)
+        for row in counted.rows {
+            assert (row.owned_state_count, row.controlled_state_count) == (3, 3)
+            assert row.pride_of_the_fleet == (row.country.to_u64() << 32) | 51
+            assert row.first_division == (row.country.to_u64() << 32) | 4
+            let .Some(states) = row.state_rosters else { return }
+            for span in states { assert within(span, counted.rosters.states) == [row.country + 10_000, 0, row.country] }
+            let .Some(leaders) = row.leader_rosters else { return }
+            for span in leaders { assert within(span, counted.rosters.leaders) == [leader_handle(row.country), 0, leader_handle(row.country)] }
+        }
+    }
+}
+
+test "a country without characters has empty lists of leaders" {
+    provide { engine.memory.Memory.Recorded(World.new(1, 0x1100).made.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
+        let row = count_all()?.rows[0].clone()
+        assert row.state_rosters == .Some([RosterSpan { start: 0, count: 0 }; 3])
+        assert row.leader_rosters == .Some([RosterSpan { start: 0, count: 0 }; 2])
+        assert row.policy_reason == .Some(CountryRosters.POLICY_STATUS_NULL)
+    }
+}
+
+test "a list that cannot be read is missing with its reason, and the counts stand" {
+    let world = peopled(1)
+    let list = std.bytes.load_u64_le(world.made.bytes, world.object(1) + Country.OWNED_STATES.offset - World.GAME_STATE)
+    provide { engine.memory.Memory.Recorded(world.made.without(list + 8, 8).image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
+        let counted = count_all()?
+        let row = counted.rows[0].clone()
+        assert row.state_rosters == .None && row.leader_rosters == .None
+        assert row.roster_reason == .Some("country state roster pointer unreadable")
+        assert (row.owned_state_count, row.controlled_state_count) == (3, 3)
+        assert counted.rosters.states.is_empty() && counted.rosters.leaders.is_empty()
+    }
+}
+
+test "troops sent away keep the game's references, and are missing alone" {
+    let world = peopled(2)
+    let sent = world.made.alloc(32)
+    for (i, reference) in [(0u64, std.u64.MAX), (1, 0), (2, leader_handle(1)), (3, std.u64.MAX)] { world.made.put_64(sent + i * 8, reference) }
+    world.made.put_list(world.object(1) + Country.SENT_EXPEDITIONARIES.offset, sent, 4)
+    world.made.put_list(world.object(2) + Country.SENT_EXPEDITIONARIES.offset, 0xdead_beef, 1)
+    provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
+        let counted = count_all()?
+        let .Some(span) = counted.rows[0].sent_expeditionaries else { return }
+        assert within(span, counted.rosters.leaders) == [std.u64.MAX, 0, leader_handle(1), std.u64.MAX]
+        assert counted.rows[1].sent_expeditionaries == .None
+        assert counted.rows[1].roster_reason == .None
+        assert counted.rows[1].leader_rosters.is_some()
+    }
+}
+
+test "neighbours and policies keep their order and fail apart from each other" {
+    let world = peopled(2)
+    for country in 1u32..=2 {
+        let owner = world.object(country.to_u64())
+        let neighbors = world.made.alloc(12)
+        world.made.put_list(owner + Country.NEIGHBORS.offset, neighbors, 3)
+        for (i, raw) in [(0u64, std.u32.MAX), (1, country), (2, country)] { world.made.put_32(neighbors + i * 4, raw) }
+        let status = world.made.alloc(engine.equipment.ProductionStatus.COUNTRY.offset + 8)
+        let list = world.made.alloc(16)
+        let policy = world.made.alloc(12)
+        world.made.put_64(owner + Country.PRODUCTION_STATUS.offset, status)
+        world.made.put_table(status, engine.equipment.ProductionStatus.VTABLE_RVA)
+        world.made.put_64(status + engine.equipment.ProductionStatus.COUNTRY.offset, owner)
+        world.made.put_list(status + engine.equipment.ProductionStatus.POLICIES.offset, list, 2)
+        world.made.put_64(list, policy)
+        world.made.put_64(list + 8, policy)
+        world.made.put_table(policy, engine.equipment.ProductionStatus.POLICY_VTABLE_RVA)
+        world.made.put_32(policy + engine.equipment.ProductionStatus.POLICY_TOKEN, country + 80_000)
+    }
+    provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
+        let counted = count_all()?
+        for row in counted.rows {
+            let .Some(neighbors) = row.neighbors else { return }
+            assert within(neighbors, counted.effects.neighbors) == [std.u32.MAX, row.country, row.country]
+            let .Some(policies) = row.mio_policies else { return }
+            assert within(policies, counted.effects.policies) == [row.country + 80_000, row.country + 80_000]
+        }
+    }
+    let unproductive = world.made.with_64(world.object(1) + Country.PRODUCTION_STATUS.offset, 0)
+    unproductive.put_32(world.object(2) + Country.NEIGHBORS.offset + 12, 9)
+    provide { engine.memory.Memory.Recorded(unproductive.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
+        let rows = count_all()?.rows
+        assert rows[0].mio_policies == .None && rows[0].policy_reason == .Some(CountryRosters.POLICY_STATUS_NULL)
+        assert rows[0].neighbors.is_some() && rows[0].state_rosters.is_some()
+        assert rows[1].neighbors == .None && rows[1].neighbor_reason == .Some("country neighbor roster unreadable or invalid")
+        assert rows[1].mio_policies.is_some()
+    }
+}
+
+test "a country's modifiers stand in the order of their keys, and one it lacks is missing" {
+    let world = peopled(1)
+    let entries = world.made.alloc(32)
+    world.made.put_list(world.object(1) + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, entries, 2)
+    for (i, key, value) in [(0u64, game.values.modifier_keys.NAVAL_DETECTION, 700i64), (1, game.values.modifier_keys.ARMY_SPEED_FACTOR, -5)] {
+        world.made.put_32(entries + i * 16, key)
+        world.made.put_i64(entries + i * 16 + 8, value)
+    }
+    provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
+        let row = count_all()?.rows[0].clone()
+        assert row.naval_detection == .Some(.Some(700))
+        assert row.mines_effect_reduction == .Some(.None)
+        assert row.movement_modifiers == .Some([.Some(-5), .None, .None, .None, .None, .None, .None, .None, .None, .None])
+        assert row.attack_modifiers == .Some([.None, .None])
+    }
+}
+
+test "a first division that is not an army refuses the counters" {
+    let world = peopled(1)
+    let divisions = std.bytes.load_u64_le(world.made.bytes, world.object(1) + Country.DIVISIONS.offset - World.GAME_STATE)
+    let division = std.bytes.load_u64_le(world.made.bytes, divisions - World.GAME_STATE)
+    for (made, reason) in [
+        (world.made.with_64(division, 7), "country first division is not an army")
+        (world.made.with_32(world.object(1) + Country.OWNED_STATES.offset + 12, 5), "country owned-state array unreadable or invalid")
+        (world.made.with_32(world.object(1) + Country.CONTROLLED_STATES.offset + 12, 7), "country controlled-state array unreadable or invalid")
+    ] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } { assert why(try count_all()) == reason }
+    }
+}
+
+/// Two slots and nine numbers, of which 1, 7 and 8 mean the country with the number 7.
+priv fn referred() -> Made {
+    let made = Made.new(0, 0x8000)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x2000, 2)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x3000, 9)
+    made.put_64(0x2008, 0x5000)
+    made.put_table(0x5000, Country.VTABLE_RVA)
+    made.put_32(0x5000 + Country.ID.offset, 7)
+    for raw in [1u64, 7, 8] { made.put_32(0x3000 + raw * 4, 1) }
+    made
+}
+priv const NOBODY_KNOWN: engine.memory.Country = engine.memory.Country { pointer: 0x4000, canonical_slot: 0, id: 0 }
+priv layer engine.memory.Known.Reserved(move known: Result<engine.memory.Country, engine.memory.Refused>): engine.memory.Known { fn reserved_country(_game_state: u64) -> Option<engine.memory.ReservedCountry> { .Some(engine.memory.ReservedCountry.of(known)) } }
+
+test "a reference to nobody means the reserved country, and a bad one is refused" {
+    provide { engine.memory.Memory.Recorded(referred().with_32(0x3000 + 8 * 4, 0).image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Reserved(.Ok(NOBODY_KNOWN)) } {
+        let context = NativeReferenceContext.new(0x1000)
+        for raw in [1u32, 7] { assert context.resolve(raw)? == engine.memory.Country { pointer: 0x5000, canonical_slot: 1, id: 7 } }
+        for raw in [0u32, 8] { assert context.resolve(raw)? == NOBODY_KNOWN }
+        assert context.canonical_slot(8)? == 0
+        assert why(try context.resolve(9)) == "country link unreadable or outside country table"
+        assert why(try context.canonical_slot(0x8000_0000)) == "native country reference has a negative signed index"
+    }
+    provide { engine.memory.Memory.Recorded(referred().without(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 1).image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Reserved(.Ok(NOBODY_KNOWN)) } {
+        let context = NativeReferenceContext.new(0x1000)
+        assert why(try context.resolve(7)) == "country links unreadable or invalid"
+        assert context.resolve(0)? == NOBODY_KNOWN
+    }
+    provide { engine.memory.Memory.Recorded(referred().image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Reserved(.Err(engine.memory.Refused { why: "initial reserved fault" })) } {
+        assert why(try NativeReferenceContext.new(0x1000).resolve(0)) == "initial reserved fault"
+    }
+    provide { engine.memory.Memory.Recorded(referred().image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
+        assert why(try NativeReferenceContext.new(0x1000).resolve(0)) == "native country reference lacks shared reserved source"
+    }
+}
+
+test "a snapshot answers for its own game and nothing else" {
+    let snapshot = RosterSnapshot.new()
+    let first = engine.memory.Country { pointer: 0x5000, canonical_slot: 1, id: 7 }
+    snapshot.game_state = 0x1000
+    snapshot.slots = [.None, .Some(first)]
+    snapshot.arrays = .Some([engine.memory.List { data: 0x2000, count: 2 }, engine.memory.List { data: 0x3000, count: 9 }])
+    snapshot.capture_reserved_observation(0x1000, engine.memory.ReservedCountry.of(.Ok(NOBODY_KNOWN)))
+    let nothing = Made.new(0, 0)
+    provide { engine.memory.Memory.Recorded(nothing.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing, engine.memory.Known.Snapshot(snapshot) } {
+        let reader = CountryReader.new(0x1000)?
+        assert reader.known(1) == .Some(first)
+        assert reader.at(1)? == .Some(first)
+        assert reader.reserved()? == NOBODY_KNOWN
+        assert why(try CountryReader.new(0x1001)) == "country array unreadable or invalid"
+        let again = RosterSnapshot.new()
+        assert again.capture(0x1000)
+        assert again.country_in(1) == .Some(first)
+        assert again.country_in(0) == .Some(NOBODY_KNOWN)
+        assert !again.capture(0x1001)
+    }
+}
