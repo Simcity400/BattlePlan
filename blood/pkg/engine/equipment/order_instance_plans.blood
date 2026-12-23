@@ -297,13 +297,17 @@ pub fn OrderInstance.stitch_plans(parts: [PlanPart], census: engine.memory.Outco
     let answer = PlanWalk { outcome: .Rows(0), assigned: 0, links: 0, names: 0 }
     let stop: Option<str> = if census is .Rows(_) { .None } else { .Some("plans require a complete army order census") }
     for part in parts { if stop.is_none() && part.walk.outcome is .Unavailable(why) { stop = .Some(why.clone()) } }
+    let named: Vec<Vec<bool>> = []
+    if stop.is_none() { for part in parts { if named_plans(part) is .Some(which) { named.push(move which) } else { stop = .Some("plan order absent from its census part") } } }
     if stop is .Some(why) {
         sources.fail(NO_HOSTS)
         answer.outcome = .Unavailable(why.clone())
     } else {
         let before = output.len()
+        let place: u64 = 0
         for part in parts {
-            join_plans(part, (output.len() - before).to_u32(), mut output, mut assigned, mut links, mut names, mut order)
+            join_plans(part, named[place], (output.len() - before).to_u32(), mut output, mut assigned, mut links, mut names, mut order)
+            place += 1
             answer.assigned += part.assigned.len()
             answer.links += part.links.len()
             answer.names += part.names.len()
@@ -319,15 +323,24 @@ pub fn OrderInstance.stitch_plans(parts: [PlanPart], census: engine.memory.Outco
     answer
 }
 
-priv fn join_plans(part: PlanPart, first: u32, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder) {
-    for row in part.rows {
-        let moved_row = row.clone()
+/// Which plans of a part have names. An order without them has no place among the bytes. `.None` when a named order of the
+/// part has no plan in it.
+priv fn named_plans(part: PlanPart) -> Option<Vec<bool>> {
+    let named = Vec.filled(part.rows.len(), false)
+    for own in part.orders {
+        if !is_named(own.order_type) { continue }
+        let .Ok(place) = OrderInstance.keyed_row(part.rows, .None, own.key(), { row => row.key() }) else { return .None }
+        named[place] = true
+    }
+    .Some(named)
+}
+priv fn join_plans(part: PlanPart, named: [bool], first: u32, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder) {
+    for i in 0..part.rows.len() {
+        let moved_row = part.rows[i].clone()
         moved_row.assigned_start += assigned.len()
         moved_row.predecessors_start += links.len()
         moved_row.successors_start += links.len()
-        // An order without names has no place among them.
-        let named = OrderInstance.keyed_row(part.orders, .None, row.key(), { own => own.key() })
-        if named is .Ok(place) && is_named(part.orders[place].order_type) { for n in 0..6u64 { moved_row.names[n] = (row.names[n].0 + names.len(), row.names[n].1) } }
+        if named[i] { for n in 0..6u64 { moved_row.names[n] = (moved_row.names[n].0 + names.len(), moved_row.names[n].1) } }
         output.push(move moved_row)
     }
     for place in part.order.rows { order.rows.push(place + first) }

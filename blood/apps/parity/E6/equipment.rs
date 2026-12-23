@@ -503,7 +503,7 @@ fn template<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) 
     let heard = templates::roster_lengths(memory, base, state, |country, count| lengths.push((country, count)));
     line!(out, "roster lengths", done(heard), Every(&lengths));
     let count = templates::count(memory, base, state);
-    let found = match count.outcome { Outcome::Truncated { len, unread_rows } => Outcome::Rows { len: len + unread_rows }, other => other };
+    let found = match count.outcome { Outcome::Truncated { len, unread_rows } => Outcome::Rows { len: len + unread_rows as usize }, other => other };
     line!(out, "template count", found, count.required_bytes);
     let (mut rows, mut bytes) = (Vec::new(), Vec::new());
     let mut memo = vec![(0, 0); count.required_memo.max(1_024)];
