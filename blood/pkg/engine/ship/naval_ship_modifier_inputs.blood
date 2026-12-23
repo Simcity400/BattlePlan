@@ -451,7 +451,7 @@ priv fn push_equipment(ship: u64, mut to: InfluenceBuffers, mut terms: TermMemo)
         let variant = the<engine.equipment.EquipmentVariant>(pointer)
         let reference = naval(variant, VARIANT_HANDLE)?
         let amount = naval(entry, HeldEquipment.AMOUNT)?
-        let flags = naval(variant, behind_strength(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS))?
+        let flags = naval(variant, engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.now())?
         push_source(Source { row: SourceRow { scope: 27, index, reference, weights: [amount, flags.to_i64()] } }, mut to, mut terms)?
     }
 }

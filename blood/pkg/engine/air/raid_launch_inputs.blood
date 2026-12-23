@@ -106,7 +106,7 @@ priv fn add_essential(node: engine.memory.Object<engine.world.RaidDatabase>, mut
     expect_table(kind, engine.equipment.EquipmentType.VTABLE_RVA, mismatch, mismatch)?
     let amount = node.expect(engine.world.RaidDatabase.NODE_AMOUNT, "essential equipment amount unreadable")?
     let unreadable = "essential archetype unreadable"
-    let archetype: engine.memory.Object<engine.equipment.EquipmentType> = need(engine.memory.read(kind.address.wrapping_add(exe.sites.after_strength(engine.equipment.EquipmentType.ARCHETYPE.offset))), unreadable)?
+    let archetype: engine.memory.Object<engine.equipment.EquipmentType> = need(engine.memory.read(kind.address.wrapping_add(engine.equipment.EquipmentType.ARCHETYPE.now().offset)), unreadable)?
     for i in 0..found.len() {
         if found[i].archetype != archetype.address { continue }
         found[i].cap = std.num.max(found[i].cap, amount)

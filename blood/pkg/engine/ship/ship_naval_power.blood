@@ -59,6 +59,6 @@ pub fn ShipNavalPower.read_naval_power(source: SelectedModelVariant, mut cache: 
     let speed = variant.read(NAVAL_SPEED)?
     let range = variant.read(NAVAL_RANGE)?
     let attack = variant.read(HEAVY_ATTACK)?
-    let flags = variant.read(behind_strength(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS))?
+    let flags = variant.read(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.now())?
     .Some([weight, range, speed, variant.read(carrier_size(flags))?, attack])
 }
