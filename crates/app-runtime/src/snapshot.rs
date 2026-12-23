@@ -21,14 +21,17 @@ pub fn snapshot(shell: &Shell) -> Value {
         .map(|(at, widget)| {
             let body = shell.dashboard.body(at);
             let shown = shell.dashboard.shown_rect(widget);
-            let presentation = shell.dashboard.shown().and_then(|content| content.presentations.get(&widget.placement));
+            let showing = shell.dashboard.showing(at);
+            let presentation = showing.map(|showing| showing.presentation).or_else(|| shell.dashboard.shown().and_then(|content| content.presentations.get(&widget.placement)));
+            let (title, name) = shell.dashboard.titles(at);
             json!({
                 "placement": widget.placement.0,
-                "resolved": shell.dashboard.shown().and_then(|content| content.effective_options.get(&widget.placement)).map(|options| json!({ "highlight": options.get(views::common::HIGHLIGHT.name), "top": options.get(views::common::TOP.name), "country": options.get("country") })),
+                "resolved": shell.dashboard.shown().filter(|_| showing.is_none_or(|showing| showing.answered)).and_then(|content| content.effective_options.get(&widget.placement)).map(|options| json!({ "highlight": options.get(views::common::HIGHLIGHT.name), "top": options.get(views::common::TOP.name), "country": options.get("country") })),
                 "country": presentation.and_then(|p| p.country.as_ref()).map(|chip| &chip.label),
                 "counted": presentation.and_then(|p| p.counted.as_ref()).map(widget_core::frame::Scope::text),
-                "title": widget.title,
-                "name": widget.name,
+                "title": title,
+                "name": name,
+                "answered": showing.is_none_or(|showing| showing.answered),
                 "rect": [widget.rect.x0, widget.rect.y0, widget.rect.x1, widget.rect.y1],
                 "shown": [shown.x0, shown.y0, shown.x1, shown.y1],
                 "body": body.map(|body| body.kind().name()),
@@ -136,7 +139,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "repaintCauses": shell.chrome.causes(),
         "dueFor": shell.due_why,
         "heldWhilePlaying": shell.held_frames,
-        "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "refreshesFromWatcher": shell.watched },
+        "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "opened": crate::library::opened(), "refreshesFromWatcher": shell.watched },
         "files": { "held": lane.held, "queued": lane.queued, "started": lane.started, "skipped": lane.skipped },
         "resources": {
             "readers": shell.readers.len(),
@@ -162,6 +165,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         },
         "accessibility": accessibility,
     });
+    out["map"]["unfinished"] = json!(shell.map_waits());
     out["map"]["camera"] = json!(shell.map.drawn_from().map(|place| [place.x, place.z, place.height]));
     out["exportPreview"] = match app.export().state() {
         app_state::export::Exporting::Configuring { job, preview, .. } => {

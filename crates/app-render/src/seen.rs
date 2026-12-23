@@ -12,6 +12,7 @@ struct Widget {
     rect: scene_marks::Rect,
     title: String,
     name: String,
+    answered: bool,
     scale: (f32, f32),
     semantics: Vec<scene_marks::Node>,
     controls: SpotControls,
@@ -20,12 +21,12 @@ struct Widget {
 const HELD_BELOW: &str = "Go back to change this";
 
 impl Widget {
-    fn holds(&self, epoch: Option<u64>, rect: scene_marks::Rect, widget: &crate::dashboard::Widget, scale: (f32, f32)) -> bool {
-        self.epoch == epoch && self.placed(rect, widget, scale)
+    fn holds(&self, epoch: Option<u64>, rect: scene_marks::Rect, shown: (&str, &str, bool), scale: (f32, f32)) -> bool {
+        self.epoch == epoch && self.placed(rect, shown, scale)
     }
 
-    fn placed(&self, rect: scene_marks::Rect, widget: &crate::dashboard::Widget, scale: (f32, f32)) -> bool {
-        self.rect == rect && self.title == widget.title && self.name == widget.name && self.scale == scale
+    fn placed(&self, rect: scene_marks::Rect, (title, name, answered): (&str, &str, bool), scale: (f32, f32)) -> bool {
+        self.rect == rect && self.title == title && self.name == name && self.answered == answered && self.scale == scale
     }
 }
 
@@ -60,7 +61,7 @@ fn points(rect: scene_marks::Rect, ppp: f32) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
 }
 
-fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp: f32, header_height: f32) -> SpotControls {
+pub fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp: f32, header_height: f32) -> SpotControls {
     let mut controls = SpotControls::default();
     let menu_name = format!("Configure {title}");
     let country_name = format!("{title}: choose countries");
@@ -123,17 +124,20 @@ impl Seen {
             live_count += 1;
             let epoch = dashboard.semantics_epoch(at);
             let shown = shown_rect(widget);
-            if self.widgets.get(&widget.placement).is_some_and(|held| held.holds(epoch, shown, widget, scale)) {
+            let (title, name) = dashboard.titles(at);
+            let (title, name, answered) = (&*title, &*name, dashboard.showing(at).is_none_or(|showing| showing.answered));
+            if self.widgets.get(&widget.placement).is_some_and(|held| held.holds(epoch, shown, (title, name, answered), scale)) {
                 continue;
             }
-            if defer_content && self.widgets.get(&widget.placement).is_some_and(|held| held.placed(shown, widget, scale)) {
+            if defer_content && self.widgets.get(&widget.placement).is_some_and(|held| held.placed(shown, (title, name, answered), scale)) {
                 self.pending_access_sync = true;
                 continue;
             }
             if let Some(held) = self.widgets.get_mut(&widget.placement)
                 && held.epoch == epoch
-                && held.title == widget.title
-                && held.name == widget.name
+                && held.title == title
+                && held.name == name
+                && held.answered == answered
                 && held.scale == scale
                 && (held.rect.width() - shown.width()).abs() <= 0.01
                 && (held.rect.height() - shown.height()).abs() <= 0.01
@@ -158,20 +162,20 @@ impl Seen {
                 continue;
             }
             let semantics = dashboard.semantics(at);
-            if let Some(held) = self.widgets.get_mut(&widget.placement).filter(|held| held.placed(shown, widget, scale) && held.semantics == semantics) {
+            if let Some(held) = self.widgets.get_mut(&widget.placement).filter(|held| held.placed(shown, (title, name, answered), scale) && held.semantics == semantics) {
                 held.epoch = epoch;
                 continue;
             }
             self.rebuilt += 1;
             let rect = points(shown, ppp);
-            let view = app.pages().placement(widget.placement).and_then(|placed| crate::catalogue::find(&placed.view));
-            let (nodes, spoken) = crate::access::widget(&semantics, view.map(|view| view.family), view.map_or(widget.title.as_str(), |view| view.title));
-            let mut frame = Frame { placement: widget.placement.0, stamp: generation, revision: 0, title: widget.title.clone(), rect, nodes, spoken };
-            let controls = controls(&semantics, rect, &widget.title, ppp, header_height);
-            let prev = self.widgets.insert(widget.placement, Widget { epoch, rect: shown, title: widget.title.clone(), name: widget.name.clone(), scale, semantics, controls });
+            let view = dashboard.showing(at).map(|showing| showing.placement.view).or_else(|| app.pages().placement(widget.placement).and_then(|placed| crate::catalogue::find(&placed.view)));
+            let (nodes, spoken) = crate::access::widget(&semantics, view.map(|view| view.family), view.map_or(title, |view| view.title));
+            let mut frame = Frame { placement: widget.placement.0, stamp: generation, revision: 0, title: title.to_owned(), rect, nodes, spoken };
+            let controls = controls(&semantics, rect, title, ppp, header_height);
+            let prev = self.widgets.insert(widget.placement, Widget { epoch, rect: shown, title: title.to_owned(), name: name.to_owned(), answered, scale, semantics, controls });
             if prev.as_ref().is_none_or(|p| {
                 let now = &self.widgets[&widget.placement];
-                p.rect != now.rect || p.name != now.name || p.controls != now.controls || p.scale.0 != now.scale.0
+                p.rect != now.rect || p.name != now.name || p.answered != now.answered || p.controls != now.controls || p.scale.0 != now.scale.0
             }) {
                 spots_dirty = true;
             }
@@ -254,7 +258,7 @@ impl Seen {
                     }
                     let drawn_view = (open == Some(widget.placement)).then(|| dashboard.drawn_view(at)).flatten();
                     let names_countries = open != Some(widget.placement) || dashboard.names_countries(at);
-                    Some(Spot { names_countries, placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view, sibling: drawn_sibling })
+                    Some(Spot { names_countries, answered: held.answered, placement: widget.placement, title: held.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view, sibling: drawn_sibling })
                 })
                 .collect();
         }

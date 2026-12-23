@@ -1226,6 +1226,26 @@ fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
 }
 
 #[test]
+fn a_quickly_packed_picture_of_a_patterned_ground_stays_small_and_keeps_every_pixel() {
+    let (width, height, mut noise) = (640_u32, 360_u32, 1_u32);
+    let ground = (0..width * height).flat_map(|_| {
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        let step = (noise >> 7 & 1) as u8;
+        [8 + step, 9 + step, 12 + step, 255]
+    });
+    let shot = app_capture::Shot { width, height, rgba: ground.collect() };
+    let mut packed = Vec::new();
+    shot.png_fast_into(&mut packed).unwrap();
+    assert!(packed.len() * 3 < shot.rgba.len(), "{} of {} bytes: the filter is on", packed.len(), shot.rgba.len());
+    let root = state_only("packed");
+    let path = root.path.join("ground.png");
+    std::fs::write(&path, &packed).unwrap();
+    assert!(app_capture::Shot::read_png(&path).unwrap() == shot, "every pixel comes back");
+}
+
+#[test]
 fn invalid_shot_regions_are_refused_before_resizing_the_image() {
     let root = dir("crop-edges");
     ok(&root, &["session", "start", "--size", "960x600", "--scale", &common::one_pixel_per_point()]);
@@ -1235,6 +1255,15 @@ fn invalid_shot_regions_are_refused_before_resizing_the_image() {
     }
     let clipped = ok(&root, &["app", "shot", "--region", "930,550,100,100", "--session", "default"]);
     assert_eq!(clipped["size"], json!([30, 50]));
+    let clipped = PathBuf::from(clipped["path"].as_str().unwrap());
+    assert_eq!(app_capture::Shot::read_png(&clipped).map(|shot| [shot.width, shot.height]).unwrap(), [30, 50]);
+    let number: u32 = clipped.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.strip_prefix("shot-")).unwrap().parse().unwrap();
+    let taken = clipped.with_file_name(format!("shot-{:04}.png", number + 1));
+    std::fs::create_dir(&taken).unwrap();
+    let (_, refused) = cli(&root, &["app", "shot", "--session", "default"]);
+    assert_eq!(refused["error"]["code"], "write.failed", "{refused}");
+    assert!(refused["error"]["message"].as_str().is_some_and(|why| why.contains(taken.file_name().unwrap().to_str().unwrap())), "the file is named: {refused}");
+    assert_eq!(common::files_in(clipped.parent().unwrap()).into_iter().filter(|file| file.extension().is_none_or(|kind| kind != "png")).collect::<Vec<_>>(), Vec::<PathBuf>::new(), "nothing half written is left");
     let (_, refused) = cli(&root, &["app", "shot", "--target", "map:100,100", "--session", "default"]);
     assert_eq!(refused["error"]["code"], "region.invalid", "{refused}");
 
@@ -1645,6 +1674,33 @@ fn headless_widget_switches_restore_the_title_and_skip_settling() {
     let reset = ok(&root, &["app", "widget", &number, "--session", "default", "--no-title", "--no-settle"]);
     assert_eq!(reset["title"], original["title"]);
     assert_eq!(reset["settled"], false);
+}
+
+#[test]
+fn a_widget_read_right_after_a_choice_gives_no_old_values_and_does_not_say_it_has_settled() {
+    let root = state_only("widget-right-after");
+    let recording = root.recording();
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default"]);
+    let shown = ok(&root, &["app", "show", "page:economy", "--session", "default"]);
+    let mut chosen = 0;
+    for widget in shown["page"]["widgets"].as_array().unwrap() {
+        let number = widget["n"].as_u64().unwrap().to_string();
+        let read = |more: &[&str]| ok(&root, &[&["app", "widget", &number, "--session", "default", "--values"], more].concat());
+        if !read(&[])["options"].as_array().unwrap().iter().any(|option| option["name"] == "country") {
+            continue;
+        }
+        for country in ["country=ITA", "country=GER"] {
+            let now = read(&["--option", country, "--no-settle"]);
+            assert_eq!(now["settled"], false, "{country} was only just chosen: {now}");
+            if now["body"] == "waiting" {
+                assert_eq!(now["values"], json!([]), "{country}: the figures still shown answer another question");
+            }
+            chosen += 1;
+        }
+        let then = read(&["--option", "country=GER"]);
+        assert_eq!((&then["settled"], then["body"] == "waiting"), (&json!(true), false), "{then}");
+    }
+    assert!(chosen > 0, "the page holds a widget that shows one country");
 }
 
 #[test]

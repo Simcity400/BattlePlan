@@ -298,6 +298,9 @@ fn from_the_country(key: &str) -> Option<&str> {
 
 fn of_one_country(whole: &State, asked: &Instance) -> Option<Arc<State>> {
     let rows = asked.rows()?;
+    if whole.population.breakdown.is_some() {
+        return None;
+    }
     if whole.population != widget_data::missing::Population::default() && asked.descriptor.shape != Shape::Countries(Unplaced::OfNoCountry) {
         return None;
     }

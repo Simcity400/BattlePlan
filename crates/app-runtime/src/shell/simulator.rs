@@ -159,7 +159,7 @@ impl super::Shell {
         match effect {
             SimulatorEffect::Read { token, recording } => {
                 self.simulator.stop_all();
-                let folders = self.app.folders();
+                let folders = self.folders_in_reach();
                 let (Some(game), Some(user)) = (folders.game, folders.user) else {
                     queue.push_back(AppEvent::Simulator(SimulatorEvent::Read { token, result: Err(NO_FOLDERS.into()) }));
                     return;

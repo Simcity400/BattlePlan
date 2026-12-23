@@ -75,7 +75,6 @@ pub fn child_opening_from(parent: app_state::details::DetailId, from: scene_mark
         stamp,
         parent: Some(parent),
         pauses: false,
-        playing: false,
         clock: Default::default(),
     }
 }

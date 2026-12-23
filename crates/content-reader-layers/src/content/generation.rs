@@ -475,18 +475,6 @@ pub(super) struct Stamp {
     files: Option<[u8; 32]>,
 }
 
-#[cfg(windows)]
-pub(super) fn dated(raw: u64) -> Option<(u64, u32)> {
-    let ticks = raw.checked_sub(116_444_736_000_000_000)?;
-    Some((ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100))
-}
-
-#[cfg(not(windows))]
-pub(super) fn dated(raw: u64) -> Option<(u64, u32)> {
-    let nanos = u64::try_from(raw as i64).ok()?;
-    Some((nanos / 1_000_000_000, (nanos % 1_000_000_000) as u32))
-}
-
 impl Stamp {
     #[cfg(windows)]
     pub(super) fn file(file: &File) -> io::Result<Self> {

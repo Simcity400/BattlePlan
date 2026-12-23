@@ -1,4 +1,5 @@
 pub mod meter;
+pub mod network;
 pub mod stamps;
 pub mod wait;
 
@@ -150,6 +151,10 @@ impl Folders {
 
     pub fn cache(&self) -> io::Result<PathBuf> {
         self.get(Folder::Cache)
+    }
+
+    pub fn content_cache(&self) -> io::Result<PathBuf> {
+        Ok(self.cache()?.join("viewer"))
     }
 
     pub fn captures(&self) -> io::Result<PathBuf> {

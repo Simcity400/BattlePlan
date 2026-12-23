@@ -28,7 +28,7 @@ impl Shot {
     }
 
     pub fn png_fast_into<W: std::io::Write>(&self, out: W) -> std::io::Result<()> {
-        self.encode_png(out, Some((png::Compression::Fastest, png::Filter::NoFilter)))
+        self.encode_png(out, Some((png::Compression::Fast, png::Filter::Adaptive)))
     }
 
     fn encode_png<W: std::io::Write>(&self, out: W, fast: Option<(png::Compression, png::Filter)>) -> std::io::Result<()> {
