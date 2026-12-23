@@ -4,8 +4,8 @@ namespace engine.world
 @derive(Copy)
 pub struct CountrySupplySystemWorld {}
 
-priv const CountrySupplySystemWorld.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f02b8 }
-priv const CountrySupplySystemWorld.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f02e0 }
+pub const CountrySupplySystemWorld.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f02b8 }
+pub const CountrySupplySystemWorld.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f02e0 }
 pub const CountrySupplySystemWorld.PROVINCE_DATA: engine.memory.Field<CountrySupplySystemWorld, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
 /// For each country the countries whose supply it may use.
 pub const CountrySupplySystemWorld.FOREIGN_SOURCES: engine.memory.Field<CountrySupplySystemWorld, engine.memory.List> = engine.memory.Field { offset: 0x40 }

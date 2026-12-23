@@ -65,6 +65,41 @@ priv fn push_pointers(list: engine.memory.List, mut to: Vec<u64>) -> bool needs 
     (try list.pages("") { _, page => for pointer in page { to.push(pointer) } }).is_ok()
 }
 
+/// The buildings that these places list as working, in turn. Up to 64 are read when the first of them is asked for.
+priv struct ActiveBuildings { places: Vec<u64>, entries: Vec<u64>, pointers: Vec<u64>, next: u64 }
+priv const ACTIVE_SHAPE: engine.memory.Shape<BuildingEntry> = engine.memory.Shape.new([BuildingEntry.POINTER.part()])
+@derive(Copy)
+priv struct BuildingEntry {}
+priv const BuildingEntry.POINTER: engine.memory.Field<BuildingEntry, u64> = engine.memory.Field { offset: 0x0 }
+
+priv fn ActiveBuildings.of(places: [BuildingsAt]) -> ActiveBuildings {
+    let listed = ActiveBuildings { places: [], entries: [], pointers: [], next: 0 }
+    for i in 0..places.len() {
+        for entry in 0..places[i].active.count {
+            listed.places.push(i)
+            listed.entries.push(places[i].active.element(entry, 8) ?? 0)
+        }
+    }
+    listed
+}
+/// The place that lists the next one, `.None` behind the last.
+priv fn ActiveBuildings.place(mut active: ActiveBuildings) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if active.next == active.pointers.len() {
+        let end = std.num.min(active.next + engine.memory.PAGE, active.entries.len())
+        let copied = engine.memory.gather(active.entries[active.next..end].to_vec(), ACTIVE_SHAPE)
+        for i in 0..copied.len() { active.pointers.push(some(copied.get(i, BuildingEntry.POINTER), "active building pointer unreadable")?) }
+    }
+    if active.next < active.pointers.len() { .Some(active.places[active.next]) } else { .None }
+}
+/// Whether the building is the next one, which it then no longer is.
+priv fn ActiveBuildings.take(mut active: ActiveBuildings, place: u64, building: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(listed) = active.place()? else { return false }
+    if listed < place { return refused<bool>(NOT_LISTED)? }
+    let is_next = listed == place && active.pointers[active.next] == building
+    if is_next { active.next += 1 }
+    is_next
+}
+
 /// Reads the buildings of these places into their rows of `output`. The first building with a fault names it.
 priv fn read_building_rows(places: [BuildingsAt], mut output: [BuildingRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let expected = site(Building.VTABLE_RVA, NO_TABLE)?
@@ -85,16 +120,13 @@ priv fn read_building_rows(places: [BuildingsAt], mut output: [BuildingRow]) nee
         }
     }
     let indices = engine.memory.gather(move entries, BUILDING_INDEX_SHAPE)
-    let active: Vec<u64> = []
+    let active = ActiveBuildings.of(places)
     let at: u64 = 0
-    for place in places {
-        active.clear()
-        if !push_pointers(place.active, mut active) { fail engine.memory.Refused { why: "active building pointer unreadable" } }
-        let listed: u64 = 0
+    for number in 0..places.len() {
+        let place = places[number]
         for ordinal in 0..place.length {
             if at == buildings.len() || buildings.object(at).address == 0 { fail engine.memory.Refused { why: "building instance pointer unreadable or null" } }
-            let is_active = listed < active.len() && active[listed] == buildings.object(at).address
-            if is_active { listed += 1 }
+            let is_active = active.take(number, buildings.object(at).address)?
             let row = building_row(buildings, at, place, expected)?
             row.ordinal = ordinal.to_u32()
             row.active = is_active
@@ -105,8 +137,8 @@ priv fn read_building_rows(places: [BuildingsAt], mut output: [BuildingRow]) nee
             output[place.start + ordinal] = row
             at += 1
         }
-        if listed != active.len() { return refused(NOT_LISTED)? }
     }
+    if active.place()?.is_some() { return refused(NOT_LISTED)? }
 }
 
 priv fn building_row(buildings: engine.memory.Gathered<Building>, at: u64, place: BuildingsAt, expected: u64) -> BuildingRow needs { engine.memory.Game } fails { engine.memory.Refused } {

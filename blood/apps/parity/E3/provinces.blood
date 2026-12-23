@@ -91,7 +91,8 @@ priv fn push_names(state: u64, mut out: str) needs { engine.memory.Game } {
     let rows: Vec<engine.world.NameRow> = []
     let bytes: Vec<u8> = []
     let names = engine.world.Province.walk_names(state, mut rows, mut bytes)
-    say(mut out, "names", (names.outcome.clone(), names.bytes_len, names.required_bytes))
+    let counted: Option<(u64, u64)> = if names.outcome is .Rows(_) { .Some((names.bytes_len, names.required_bytes)) } else { .None }
+    say(mut out, "names", (names.outcome.clone(), counted))
     for r in rows { say(mut out, "name", (r.province, text(bytes[r.start..r.start + r.len]))) }
 }
 
