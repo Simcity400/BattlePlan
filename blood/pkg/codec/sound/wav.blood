@@ -2,6 +2,22 @@
 /// WAVE reader.
 namespace codec.sound
 
+priv const PCM: u16 = 1
+const MS_ADPCM: u16 = 2
+priv const FLOAT: u16 = 3
+priv const ALAW: u16 = 6
+priv const MULAW: u16 = 7
+const IMA_ADPCM: u16 = 0x11
+const EXTENSIBLE: u16 = 0xfffe
+priv const SUBTYPE_TAGS: [u16; 6] = [PCM, MS_ADPCM, FLOAT, ALAW, MULAW, IMA_ADPCM]
+priv const SUBTYPE_TAIL: [u8; 14] = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71]
+
+/// The names of chunks, as a little-endian number holds them.
+const RIFF: u32 = 0x4646_4952
+const WAVE: u32 = 0x4556_4157
+const FMT: u32 = 0x2074_6d66
+const DATA: u32 = 0x6174_6164
+
 /// How a file stores its samples.
 @derive(Copy, Eq)
 pub enum Format { U8, S16, S32, F32 }
@@ -10,10 +26,14 @@ pub enum Format { U8, S16, S32, F32 }
 pub struct Pcm { pub rate: u32, pub channels: u16, pub format: Format, pub samples: Vec<f32> }
 
 /// Samples in each channel.
-pub fn Pcm.frames(pcm: Pcm) -> u64 { sys.missing() }
+pub fn Pcm.frames(pcm: Pcm) -> u64 { pcm.samples.len() / std.num.max(pcm.channels, 1).to_u64() }
 
 /// Left and right at one moment.
-pub fn Pcm.frame(pcm: Pcm, index: u64) -> [f32; 2] { sys.missing() }
+pub fn Pcm.frame(pcm: Pcm, index: u64) -> [f32; 2] {
+    if pcm.channels == 1 { return [pcm.samples[index], pcm.samples[index]] }
+    let base = index * pcm.channels.to_u64()
+    [pcm.samples[base], pcm.samples[base + 1]]
+}
 
 /// Why a WAVE file can't be read.
 @derive(Eq)
@@ -32,6 +52,153 @@ pub enum Refusal {
     Rate(u32)
 }
 
-pub fn Refusal.text(refusal: Refusal) -> str { sys.missing() }
+pub fn Refusal.text(refusal: Refusal) -> str {
+    match refusal {
+        .NotWave => "not a RIFF WAVE file"
+        .Truncated => "truncated WAVE chunk"
+        .MissingFormat => "WAVE file without a format chunk"
+        .MissingData => "WAVE file without a data chunk"
+        .FormatAfterData => "WAVE format chunk after its data chunk"
+        .ExtensibleHeader => "extensible WAVE format chunk too short"
+        .Subtype(guid) => {
+            let text = std.bytes.Bytes.new()
+            text.push_str("unsupported WAVE extensible subtype ")
+            // Its first three numbers are stored with their lowest byte first.
+            for at in [3u64, 2, 1, 0, 16, 5, 4, 16, 7, 6, 16, 8, 9, 16, 10, 11, 12, 13, 14, 15] {
+                if at == 16 { text.push_str("-") } else { text.push_hex(guid[at].to_u64(), 2, .Lower) }
+            }
+            text.to_str() ?? ""
+        }
+        .Encoding { tag, bits } => {
+            let text = std.bytes.Bytes.new()
+            text.push_str("unsupported WAVE encoding 0x")
+            text.push_hex(tag.to_u64(), 4, .Lower)
+            text.push_str(" at $bits bits")
+            text.to_str() ?? ""
+        }
+        .BlockAlign { block, channels, bits } => "unsupported WAVE block alignment $block for $channels channels at $bits bits"
+        .Adpcm(why) => "undecodable ADPCM WAVE ($why)"
+        .Channels(channels) => "unsupported WAVE channel count $channels"
+        .Rate(rate) => "unsupported WAVE sample rate $rate"
+    }
+}
 
-pub fn decode_wave(bytes: [u8]) -> Pcm fails { Refusal } { sys.missing() }
+@derive(Copy)
+priv struct Shape { tag: u16, channels: u16, rate: u32, block: u16, bits: u16 }
+
+priv fn shape_of(body: [u8]) -> Shape fails { Refusal } {
+    if body.len() < 16 { fail .Truncated }
+    let tag = std.bytes.load_u16_le(body, 0)
+    if tag == EXTENSIBLE {
+        if body.len() < 40 || std.bytes.load_u16_le(body, 16) < 22 { fail .ExtensibleHeader }
+        tag = std.bytes.load_u16_le(body, 24)
+        let known = body[26..40] == SUBTYPE_TAIL[..]
+        if known {
+            known = false
+            for plain in SUBTYPE_TAGS { if plain == tag { known = true } }
+        }
+        if !known { fail .Subtype(body[24..40].to_vec()) }
+    }
+    Shape {
+        tag, channels: std.bytes.load_u16_le(body, 2), rate: std.bytes.load_u32_le(body, 4)
+        block: std.bytes.load_u16_le(body, 12), bits: std.bytes.load_u16_le(body, 14)
+    }
+}
+
+pub fn decode_wave(bytes: [u8]) -> Pcm fails { Refusal } {
+    if bytes.len() < 12 || std.bytes.load_u32_le(bytes, 0) != RIFF || std.bytes.load_u32_le(bytes, 8) != WAVE { fail .NotWave }
+    let format: Option<(u64, u64)> = .None
+    let data: Option<(u64, u64)> = .None
+    let skipped: Vec<(u64, u64)> = []
+    let at: u64 = 12
+    while at + 8 <= bytes.len() {
+        let name = std.bytes.load_u32_le(bytes, at)
+        let size = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        let start = at + 8
+        let body = (start, std.num.min(start + size, bytes.len()))
+        let next = start + size + (size & 1)
+        if name == FMT {
+            if format.is_some() { skipped.push((at, std.num.min(next, bytes.len()))) } else {
+                if data.is_some() { fail .FormatAfterData }
+                format = .Some(body)
+            }
+        } else if name == DATA && data.is_none() {
+            data = .Some(body)
+            if format.is_some() { break }
+        }
+        at = next
+    }
+    let .Some(format) = format else { fail .MissingFormat }
+    let .Some(data) = data else { fail .MissingData }
+    let shape = shape_of(bytes[format.0..format.1])?
+    if shape.channels != 1 && shape.channels != 2 { fail .Channels(shape.channels) }
+    if shape.rate == 0 { fail .Rate(shape.rate) }
+    if shape.tag == MS_ADPCM || shape.tag == IMA_ADPCM {
+        return decode_adpcm(without(bytes, skipped)) catch { codec.Refused { why } => fail .Adpcm(why.clone()) }
+    }
+    let known = match shape.tag {
+        PCM => shape.bits == 8 || shape.bits == 16 || shape.bits == 24 || shape.bits == 32
+        FLOAT => shape.bits == 32
+        ALAW | MULAW => shape.bits == 8
+        _ => false
+    }
+    if !known { fail .Encoding { tag: shape.tag, bits: shape.bits } }
+    let width = (shape.bits / 8).to_u64()
+    let channels = shape.channels.to_u64()
+    let block = shape.block.to_u64()
+    let aligned = if shape.tag == ALAW || shape.tag == MULAW { block == channels } else { block != 0 && width * channels % block == 0 }
+    if !aligned { fail .BlockAlign { block: shape.block, channels: shape.channels, bits: shape.bits } }
+    let body = bytes[data.0..data.1]
+    let count = body.len() / (width * channels) * channels
+    let samples = match (shape.tag, width) {
+        (PCM, 1) => [body[i].to_f32() * (1.0f32 / 128.0f32) - 1.0f32 for i in 0..count]
+        (PCM, 2) => [std.bytes.load_u16_le(body, i * 2).to_i16().to_f32() * OF_WORD for i in 0..count]
+        (PCM, 3) => [(((body[i * 3].to_u32() << 8) | (body[i * 3 + 1].to_u32() << 16) | (body[i * 3 + 2].to_u32() << 24)).to_i32() >> 8).to_f32() * OF_LONG for i in 0..count]
+        (PCM, _) => [(std.bytes.load_u32_le(body, i * 4).to_i32() >> 8).to_f32() * OF_LONG for i in 0..count]
+        (ALAW, _) => [alaw(body[i]).to_f32() * OF_WORD for i in 0..count]
+        (MULAW, _) => [mulaw(body[i]).to_f32() * OF_WORD for i in 0..count]
+        _ => [std.f32.from_bits(std.bytes.load_u32_le(body, i * 4)) for i in 0..count]
+    }
+    let kind: Format = match (shape.tag, width) {
+        (PCM, 1) => .U8
+        (PCM, 3) | (PCM, 4) => .S32
+        (FLOAT, _) => .F32
+        _ => .S16
+    }
+    Pcm { rate: shape.rate, channels: shape.channels, format: kind, samples }
+}
+
+priv const OF_WORD: f32 = 1.0f32 / 32768.0f32
+priv const OF_LONG: f32 = 0.0000001192093f32
+
+/// The file without further format chunks, over which symphonia would stumble.
+priv fn without(bytes: [u8], chunks: [(u64, u64)]) -> Vec<u8> {
+    let kept: Vec<u8> = Vec.with_capacity(bytes.len())
+    let from: u64 = 0
+    for chunk in chunks {
+        kept.push_bytes(bytes[from..chunk.0])
+        from = chunk.1
+    }
+    kept.push_bytes(bytes[from..])
+    let size = std.bytes.load_u32_le(kept, 4)
+    if !chunks.is_empty() && size != std.u32.MAX {
+        let removed = std.num.min(bytes.len() - kept.len(), std.u32.MAX.to_u64()).to_u32()
+        let left = size.saturating_sub(removed)
+        for i in 0..4u64 { kept[4 + i] = (left >> (i * 8).to_u32()).to_u8() }
+    }
+    kept
+}
+
+priv fn alaw(coded: u8) -> i32 {
+    let byte = (coded ^ 0x55).to_i32()
+    let segment = (byte >> 4) & 7
+    let value = ((byte & 0x0f) << 4) + 8
+    if segment > 0 { value = (value + 0x100) << (segment - 1) }
+    if byte & 0x80 != 0 { value } else { -value }
+}
+
+priv fn mulaw(coded: u8) -> i32 {
+    let byte = (coded ^ 0xff).to_i32()
+    let value = (((byte & 0x0f) << 3) + 0x84) << ((byte >> 4) & 7)
+    if byte & 0x80 != 0 { 0x84 - value } else { value - 0x84 }
+}

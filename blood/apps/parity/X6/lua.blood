@@ -54,6 +54,27 @@ priv fn text_of(global: lua.Global, section: str, name: str) -> str fails { Fail
     lua.text_of(text) catch { lua.Error { why } => fail Failure { why: why.clone() } }
 }
 
+priv fn number_text(global: lua.Global, section: str, name: str) -> str fails { Failure } {
+    let held = ask(global, section, name)?
+    let .Some(number) = held.as_number() else { fail Failure { why: "NDefines.$section.$name is not a number" } }
+    hex(number.to_bits())
+}
+
+/// Past metatables, by the name and by the number it may be.
+priv fn push_raw(mut out: str, global: lua.Global, question: Asked) {
+    let by_name: lua.Value = .Nil
+    let by_number: lua.Value = .Nil
+    let number = std.num.parse_f64(question.name) catch { std.Malformed { .. } => std.f64.NAN }
+    if global.value is .Table(root) && global.tables.raw_get_text(root, question.section) is .Table(table) {
+        by_name = global.tables.raw_get_text(table, question.name)
+        by_number = global.tables.raw_get(table, .Number(number))
+    }
+    let walk = Walk { met: [] }
+    let first = walk.value(by_name)
+    let second = if number == number { walk.value(by_number) } else { "none" }
+    out.push("  raw $first $second\n")
+}
+
 priv struct Asked { section: str, name: str }
 
 priv fn asked_in(source: [u8]) -> Vec<Asked> {
@@ -93,6 +114,9 @@ priv fn tell_case(mut out: str, case: str) needs { std.sys.Fs, lua.Native } fail
         out.push("  ${question.section}.${question.name} $value\n")
         let text = text_of(global, question.section, question.name) catch { Failure { why } => why.clone() }
         out.push("  text $text\n")
+        let number = number_text(global, question.section, question.name) catch { Failure { why } => why.clone() }
+        out.push("  number $number\n")
+        push_raw(mut out, global, question)
     }
     tell_copy(mut out, global)?
 }

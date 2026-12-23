@@ -218,6 +218,13 @@ pub fn PackLayer.find(layer: PackLayer, path: [u8]) -> Option<(Vec<u8>, u32)> {
     let at = std.slice.partition_point(layer.files, { one => std.slice.cmp(one.0, path) == .Less })
     if at < layer.files.len() && layer.files[at].0.view_of() == path { .Some(layer.files[at].clone()) } else { .None }
 }
+/// The files of a layer; the last value says that another spelling of the name counts instead.
+priv fn carried_files(pack: Pack, layer: u64) -> Vec<(Vec<u8>, u32, bool)> {
+    let own: view PackLayer = pack.layers[layer]
+    let out: Vec<(Vec<u8>, u32, bool)> = []
+    for at in 0..own.files.len() { out.push((own.files[at].0.clone(), own.files[at].1, !own.archive && own.folded.get_cloned(content.parser.lower(own.files[at].0)) != .Some(at))) }
+    out
+}
 pub fn PackLayer.count(layer: PackLayer) -> u64 { layer.files.len() }
 pub fn PackLayer.path(layer: PackLayer, at: u64) -> [u8] from { layer } { layer.files[at].0 }
 

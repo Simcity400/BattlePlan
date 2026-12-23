@@ -2,15 +2,16 @@
 runs it and the Blood program on the same inputs and shows where the first lines differ.
 
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME [--mod MOD] [--blood PROGRAM] [KIND ...]
-BUILD_DIR is target/release/build of the checkout of blood-reference. KIND: numbers grammar textures pictures cursors mounts (after stacks.py) packs (after `oracle.exe cut-packs WORK RECORDING ..`)
+BUILD_DIR is target/release/build of the checkout of blood-reference. KIND: numbers grammar textures pictures cursors mounts (after stacks.py) packs (after `oracle.exe cut-packs WORK RECORDING ..`)\n      recorded (after both)
 """
 import argparse
 import itertools
 from pathlib import Path
 import subprocess
+import sys
 
 HERE = Path(__file__).parent
-CRATES = ["content_reader_image", "content_reader_layers", "content_reader_parser", "content_reader_save_core", "recording_format", "replay_identity", "sha2"]
+CRATES = ["content_reader_image", "content_reader_layers", "content_reader_parser", "content_reader_save_core", "recording_format", "replay_identity", "sha2", "zstd"]
 
 
 def oracle(build, work):
@@ -41,6 +42,7 @@ def differences(ours, theirs, shown=5):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rust", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
@@ -53,7 +55,7 @@ def main():
     rust = oracle(args.rust, args.work)
     if not (args.work / "words.bin").exists():
         subprocess.run([rust, "inputs", args.work, args.game, *([args.mod] if args.mod else [])], check=True)
-    inputs = {"numbers": "words.bin", "grammar": "texts.list", "textures": "textures.list", "pictures": "pictures.list", "cursors": "cursors.list", "mounts": "stacks.list", "packs": "packs.list"}
+    inputs = {"numbers": "words.bin", "grammar": "texts.list", "textures": "textures.list", "pictures": "pictures.list", "cursors": "cursors.list", "mounts": "stacks.list", "packs": "packs.list", "recorded": "recorded.list"}
     failed = 0
     for kind in args.kinds or inputs:
         source, theirs, ours = args.work / inputs[kind], args.work / f"{kind}.rust", args.work / f"{kind}.blood"

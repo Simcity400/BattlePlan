@@ -1,0 +1,70 @@
+namespace codec.picture
+
+/// One picture in the file's list. A side of 0 means 256.
+@derive(Copy)
+struct Entry { width: u8, height: u8, bits: u16, length: u32, offset: u32 }
+
+priv fn side(size: u8) -> u32 { if size == 0 { 256 } else { size.to_u32() } }
+
+fn open_ico(bytes: [u8]) -> Opened fails { Fault } {
+    let at: u64 = 4
+    if bytes.len() < 4 { fail .Other("failed to fill whole buffer") }
+    let entries: Vec<Entry> = []
+    for _ in 0..take_u16(bytes, mut at)? {
+        let first = take(bytes, mut at, 4)?
+        if take_u16(bytes, mut at)? > 256 { fail broken_file(.Ico, "ICO image entry has too many color planes or too large hotspot value") }
+        let bits = take_u16(bytes, mut at)?
+        if bits > 256 { fail broken_file(.Ico, "ICO image entry has too many bits per pixel or too large hotspot value") }
+        let length = take_u32(bytes, mut at)?
+        entries.push(Entry { width: first[0], height: first[1], bits, length, offset: take_u32(bytes, mut at)? })
+    }
+    if entries.is_empty() { fail broken_file(.Ico, "ICO directory contains no image") }
+    // The most bits, then the most pixels. Of equals the last in the list wins, and else the first.
+    let best = entries[entries.len() - 1]
+    for entry in entries[..entries.len() - 1] {
+        let pixels = side(entry.width) * side(entry.height)
+        let most = side(best.width) * side(best.height)
+        if entry.bits > best.bits || (entry.bits == best.bits && pixels > most) { best = entry }
+    }
+    let from = best.offset.to_u64()
+    let place = from
+    let mark = take(bytes, mut place, 8)?
+    let inside = if guess(mark) is .Some(.Png) { open_png(bytes, from, std.u64.MAX)? } else { open_bmp(bytes, from, true)? }
+    let Opened { width, height, rgba8, total_bytes, file } = move inside
+    Opened { width, height, rgba8, total_bytes, file: .Ico { entry: best, inside: Box.new(move file) } }
+}
+
+fn read_ico(bytes: [u8], entry: Entry, inside: File, width: u32, height: u32) -> Vec<u8> fails { Fault } {
+    let is_png = inside is .Png(_)
+    if is_png && entry.length < 8 { fail broken_file(.Ico, "Entry specified a length that is shorter than PNG header!") }
+    if side(entry.width) != std.num.min(width, 256) || side(entry.height) != std.num.min(height, 256) {
+        let kind = if is_png { "PNG" } else { "BMP" }
+        fail broken_file(.Ico, "Entry(${side(entry.width)}, ${side(entry.height)}) and $kind($width, $height) dimensions do not match!")
+    }
+    match inside {
+        .Png(from) => {
+            let output = codec.png.output(bytes[from..], codec.png.Reading { expand: true, limit: std.u64.MAX }) catch { fault => fail from_png(fault) }
+            if output.color != .Rgba || output.depth != 8 { fail broken_file(.Ico, "The PNG is not in RGBA format!") }
+            read_png(bytes[from..], std.u64.MAX)?
+        }
+        .Bmp(bmp) => {
+            let at: u64 = 0
+            let pixels = bmp.view().decode(bytes, mut at)?
+            let end = entry.offset.to_u64() + entry.length.to_u64()
+            let row = ((width + 31) / 32 * 4).to_u64()
+            if end >= at + row * height.to_u64() {
+                // A bit for each pixel, bottom row first: one that is set makes it transparent.
+                for y in 0..height.to_u64() {
+                    let bits = take(bytes, mut at, row)?
+                    for x in 0..width.to_u64() {
+                        if bits[x >> 3] & (0x80u8 >> (x & 7).to_u8()) != 0 { pixels[((height.to_u64() - y - 1) * width.to_u64() + x) * 4 + 3] = 0 }
+                    }
+                }
+            } else if end != at {
+                fail broken_file(.Ico, "ICO image data size did not match expected size")
+            }
+            pixels
+        }
+        _ => fail broken_file(.Ico, "ICO directory contains no image")
+    }
+}

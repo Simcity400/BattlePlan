@@ -22,6 +22,8 @@ priv struct Record {
     method: u16
     crc: u32
     compressed: u64
+    /// Its own header agrees with the directory, so that the game opens it.
+    opens: bool
 }
 priv fn Record.encrypted(record: Record) -> bool { record.flags & 1 != 0 }
 
@@ -203,6 +205,11 @@ priv fn archive_contents(mut archive: Archive) -> Contents needs { std.sys.Fs } 
         crypto = crypto || record.encrypted()
         records.push(record)
     }
+    for index in 0..records.len() {
+        if records[index].directory { continue }
+        let data = archive.data_of(records[index])?
+        records[index].opens = data is .Some(from) && (!records[index].encrypted() || archive.len >= 12 && from <= archive.len - 12)
+    }
     let at: Map<Vec<u8>, Option<u64>> = Map.new()
     tree.for_each { name, _ => at.insert(name.clone(), .None) }
     for index in 0..records.len() { if !records[index].directory { at.insert(records[index].name.clone(), .Some(index)) } }
@@ -256,7 +263,7 @@ priv fn Archive.record(mut archive: Archive, directory: Directory, mut tree: Map
     }
     if disk != 0 { fail unmounted("record ${display(name)} starts on another disk") }
     archive.pos = pos + remaining.to_u64() + comment_length
-    Record { name, directory: folder, symlink, size, time, local: offset.wrapping_add(directory.data_start), version_needed, flags, method, crc, compressed }
+    Record { name, directory: folder, symlink, size, time, local: offset.wrapping_add(directory.data_start), version_needed, flags, method, crc, compressed, opens: false }
 }
 priv fn Archive.wide_size(mut archive: Archive, mut length: u16, name: [u8]) -> u64 needs { std.sys.Fs } fails { content.Failure } {
     if length < 8 { fail unmounted("record ${display(name)}'s Zip64 field is too short") }

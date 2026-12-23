@@ -2,7 +2,7 @@
 namespace codec.webp
 
 /// `WebPConfig`.
-@repr(C) @derive(Copy)
+@repr(C)
 priv struct Config {
     lossless: i32, quality: f32, method: i32, hint: i32, target_size: i32, target_quality: f32, segments: i32, noise: i32
     filter_strength: i32, filter_sharpness: i32, filter_type: i32, auto_filter: i32, alpha_packing: i32, alpha_filter: i32
@@ -12,7 +12,7 @@ priv struct Config {
 }
 
 /// `WebPPicture`. Addresses are plain numbers, because only the library follows them.
-@repr(C) @derive(Copy)
+@repr(C)
 priv struct Picture {
     argb_used: i32, colorspace: i32, width: i32, height: i32, y: u64, u: u64, v: u64, y_stride: i32, uv_stride: i32
     a: u64, a_stride: i32, pad1: [u32; 2], argb: u64, argb_stride: i32, pad2: [u32; 3], writer: u64, custom: u64

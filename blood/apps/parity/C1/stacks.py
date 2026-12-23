@@ -62,7 +62,8 @@ put(mods / "whole/descriptor.mod", 'name="Whole"\n')
 put(mods / "replacing/events/y.txt", "y")
 put(mods / "replacing/common/ideas/only.txt", "only")
 put(mods / "none/readme.txt", "nothing that counts")
-archive(mods / "stored.zip", [("common/ideas/stored.txt", "stored"), ("events/X.txt", "X of the archive"), ("interface/s.gui", "s")])
+archive(mods / "stored.zip", [("common/ideas/stored.txt", "stored"), ("events/z.txt", "z of the archive"), ("interface/s.gui", "s")])
+archive(mods / "clash.zip", [("events/X.txt", "X of the archive")])
 archive(mods / "packed.zip", [("common/packed.txt", "packed " * 9000), ("history/states/1-One.txt", "one of the archive")], compression=zipfile.ZIP_DEFLATED)
 whole = (mods / "packed.zip").read_bytes()
 put(mods / "cut.zip", whole[: len(whole) // 2])
@@ -110,19 +111,29 @@ descriptor(broken, "bytes.mod", "Bytes", "")
 put(broken / "mod/bytes.mod", b'name="B\xffytes"\npath="' + path_of("none").encode() + b'"\n')
 put(broken / "common/loose.txt", "the player's own")
 
+clash = user("clash", ["mod/clash.mod"])
+descriptor(clash, "clash.mod", "Clash", f'archive="{path_of("clash.zip")}"\n')
+
 ordered = user("ordered", [f"mod/{name}.mod" for name in ("a", "b", "c", "d", "e", "f", "g")])
 for name, needs in {"a": '"C"', "b": "", "c": '"D"', "d": "", "e": '"F" "Unknown"', "f": '"E"', "g": '"A" "B"'}.items():
     put(mods / f"order_{name}/common/ideas/{name}.txt", name)
     put(mods / f"order_{name}/common/shared.txt", name)
     descriptor(ordered, f"{name}.mod", name.upper(), f'path="{path_of("order_" + name)}"\n' + (f"dependencies={{ {needs} }}\n" if needs else ""))
-list_text = "".join(f"{which}\t{folder}\t{'7' if which == game else '1'}\n" for which, folder in ((game, work / "vanilla"), (game, campaign), (small, work / "vanilla"), (small, broken), (small, ordered)))
+list_text = "".join(f"{which}\t{folder}\t{'7' if which == game else '1'}\n" for which, folder in ((game, work / "vanilla"), (game, campaign), (small, work / "vanilla"), (small, broken), (small, clash), (small, ordered)))
 (work.parent / "stacks.list").write_text(list_text.replace("\\", "/"), encoding="utf-8")
 requests = [
     "common/ideas/a.txt", "COMMON/Ideas/A.TXT", "common//ideas/a.txt", "/common/ideas/a.txt", "common/ideas/a.txt/", "common\\ideas\\a.txt", "common/./ideas/a.txt", "common/ideas/../ideas/a.txt", "common/ideas/a.txt.", "common/ideas/a.txt ",
     "common/ideas", "common/ideas/", "", ".", "..", "common/ideas/none.txt", "common/ideas/B.txt", "common/ideas/b.txt", "common/ideas/readme.md", "common/ideas/deep/c.txt", "common/ideas/new.txt", "common/ideas/only.txt",
-    "common/ideas/stored.txt", "common/Ideas/Stored.txt", "events/x.txt", "events/X.txt", "events/y.txt", "interface/main.gui", "Interface/main.gui", "interface/core.gfx", "interface/tweaker.gui", "INTERFACE/Tweaker.gui", "gfx/flags/GER.tga", "gfx/flags/ger.tga",
+    "common/ideas/stored.txt", "common/Ideas/Stored.txt", "events/x.txt", "events/X.txt", "events/y.txt", "events/z.txt", "interface/main.gui", "Interface/main.gui", "interface/core.gfx", "interface/tweaker.gui", "INTERFACE/Tweaker.gui", "gfx/flags/GER.tga", "gfx/flags/ger.tga",
     "gfx/units/tank.dds", "GFX/units/Tank.dds", "gfx/units/tank.asset", "gfx/loadingscreens/load_1.dds", "sound/s.asset", "sound/deep/t.asset", "music/m.asset", "launcher.txt", "hoi4.exe", "common/three.txt", "common/Three.txt", "gfx/interface/three.dds",
     "notes/readme.txt", "empty", "empty/", "common/packed.txt", "history/states/1-One.txt", "common/off.txt", "common/relative.txt", "common/loose.txt", "common/shared.txt", "common/ideas/ten.txt", "interface/ten.gfx", "map/terrain/colormap.dds", "map/default.map",
     "map/provinces.bmp", "common/defines/00_defines.lua", "gfx/flags/ENG.tga", "gfx/flags/medium/GER.tga", "common/ideas/a.txt:stream", "common/ideas/a.txt$word", "common/ideas/stored.txt$word", "C:/x", "common/ideas/ä.txt",
 ]
 (work.parent / "requests.list").write_text("".join(x + "\n" for x in requests), encoding="utf-8", newline="\n")
+
+# A recorded stack: pack, game folder, user folder, what differs, and every how manyth file is read.
+packs = work.parent
+rows = [("pack-0.bin", game, campaign, "exact", 5), ("pack-0.bin", "", "", "exact", 40), ("pack-0.bin", small, work / "vanilla", "unproven", 40), ("pack-0.bin", small, broken, "order", 40), ("pack-1.bin", game, "L:/battleplan-blood/stacks/uk", "exact", 9),
+        ("pack-1.bin", small, broken, "exact", 1), ("pack-1.bin", "", "", "none", 9)]
+rows += [(f"pack-made-{at}.bin", folder, who, how, 1) for at in range(50) for folder, who, how in [(small, ordered, ["exact", "build", "none", "dlc", "mods", "absent", "unproven", "order", "short"][at % 9])]]
+(packs / "recorded.list").write_text("".join("\t".join(str(x).replace("\\", "/") for x in (packs / name, *rest)) + "\n" for name, *rest in rows), encoding="utf-8", newline="\n")
