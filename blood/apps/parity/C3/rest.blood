@@ -1,0 +1,262 @@
+/// The kind `rest`: what no other kind reaches.
+namespace parity_c3
+
+fn rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
+    let defines = content.defines.read(layers)?
+    interface_rest(layers, mut out)?
+    model_rest(layers, mut out)?
+    map_rest(layers, names, defines, mut out)?
+    text_rest(layers, names, mut out)?
+    let made: Vec<str> = ["enabled = { a b \"c d\" e = f { g } } enabled = { z }", "enabled = x", "", "enabled = { a", "ENABLED={1}"]
+    for text in made {
+        let found = try content.sound.music.enabled_stations_with("user", { _ => own_bytes(text) })
+        let shown: str = match found { .Ok(own) => if own is .Some(all) { "Some(${debug_list(all)})" } else { "None" }, .Err(failure) => "!${one_line(failure.why)}" }
+        out.push_str("stations $shown\n")
+    }
+    let own = content.sound.Defines.load(defines)?
+    for at in -5i32..60 { out.push_str("height $at ${bits(own.height_volume(at.to_f32() * 23.7f32))}\n") }
+    for (line, count) in content.sound.Catalog.read(layers)?.notes.entries() { out.push_str("sound note $count ${one_line(line)}\n") }
+    let ranges = try content.weather.temperature_ranges(layers, { _, wanted => looked_up(wanted) })
+    match ranges {
+        .Err(failure) => failed(mut out, "ranges", failure)
+        .Ok(all) => {
+            for at in 0u64..4 { out.push_str("range ${all.ranges[at].lower} ${all.ranges[at].upper} ${debug(all.ranges[at].modifier)}\n") }
+            out.push_str("range notes ${debug_list(all.notes)}\n")
+        }
+    }
+    let climate = try content.weather.temperature.read(layers, names)
+    match climate { .Ok(all) => told_climate(all, mut out), .Err(failure) => failed(mut out, "temperature", failure) }
+    let rules = try content.weather.province_modifier_rules(layers)
+    if rules is .Ok(known) {
+        for at in -110i64..110 {
+            let x = at * 100_000
+            out.push_str("weather at $at ${debug(known.temperature_modifier(x))} ${debug(known.ground_snow_modifier(x, x / 3))}\n")
+        }
+    }
+}
+fn told_climate(own: content.weather.temperature.Content, mut out: std.bytes.Bytes) {
+    let s = own.settings.clone()
+    out.push_str("temperature ${s.variation} ${s.max_change} ${s.smoothing} ${s.change_smoothing} ${s.provinces_per_update} [${std.text.join(["(${x.terrain}, ${x.value})" for x in s.terrain], ", ")}]\n")
+    for id in 0..own.provinces.len() {
+        let x = own.provinces[id].clone()
+        let area = if x.area is .Some(known) { "Some($known)" } else { "None" }
+        let terrain = match x.terrain { .Ok(known) => "Ok(${if known is .Some(index) { "Some($index)" } else { "None" }})", .Err(why) => "Err(${game.text.quoted(why)})" }
+        out.push_str("climate $id ${x.active} $area $terrain ${numbers(x.neighbours)}\n")
+    }
+    own.periods.for_each { id, x => out.push_str("year $id ${match x { .Ok(all) => "Ok([${std.text.join(["(${year.start}, ${year.end}, ${year.minimum}, ${year.maximum})" for year in all], ", ")}])", .Err(why) => "Err(${game.text.quoted(why)})" }}\n") }
+}
+/// Every name has a number but the second.
+fn looked_up(wanted: [str]) -> content.script.modifiers.Identifiers {
+    let out = content.script.modifiers.Identifiers { identifiers: [], notes: ["one"] }
+    for at in 0..wanted.len() { out.identifiers.push(.Ok(if at == 1 { .None } else { .Some("id_${wanted[at]}") })) }
+    out
+}
+fn interface_rest(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    for value in -2i32..11 {
+        let found = content.gui.native.Orientation.from_value(value)
+        out.push_str("orientation $value ${debug(if found is .Some(own) { Option<str>.Some(own.name()) } else { .None })}\n")
+    }
+    for name in ["gfx/interface/button_type_1.dds", "gfx/interface/no_such.dds", "", "noending", "gfx/interface/bg_top.dds"] {
+        let read = try content.gui.native.resources.stack_texture_or_recorded(layers, .Some(layers), name, content.image.Decode { force_pow2_textures: false })
+        let shown: str = match read { .Err(failure) => "!!${failure.why}", .Ok(found) => match found { .Err(refused) => "!${refused.why()}", .Ok(x) => "${x.path} ${x.width}x${x.height}" } }
+        out.push_str("shown texture $name ${one_line(shown)}\n")
+    }
+    let objects = content.gui.native.resources.Registry.load_with_objects(layers)?
+    out.push_str("all sprites ${objects.names().len()} ${objects.objects_and_refusals().0.len()}\n")
+    for name in ["gfx/FX/buttonstate.lua", "gfx/FX/pdxmesh.shader", "gfx/FX/nothing.lua"] {
+        let d = Dump.new()
+        let read = try content.gui.pdxshader.program.read_reported(layers, name)
+        match read { .Ok(own) => d.program(own), .Err(refused) => d.text(refused.why) }
+        out.push_str("reported $name ${d.shown()}\n")
+    }
+}
+
+fn model_rest(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let paths = layers.descriptor_paths("gfx", [".anim"])?
+    for at in 0..paths.len() {
+        if at % 40 != 0 { continue }
+        let read = try content.map.mesh.animation.read_animation(layers.read_uncovered(paths[at])?)
+        let .Ok(own) = read else { continue }
+        let d = Dump.new()
+        for x in own.frame(own.samples / 3) { d.transform(x) }
+        out.push_str("frame ${lossy(paths[at])} ${d.shown()}\n")
+    }
+    let cities = try content.map.cities.read(layers)
+    if cities is .Ok(found) {
+        for color in 0u8..40 {
+            for distance in [0u32, 1, 2, 3, 100] {
+                let shown = "None"
+                if found.0.group_for(color) is .Some(group) { shown = "Some(${debug(if group.building_for(distance) is .Some(own) { Option<str>.Some(std.text.join(own.meshes, "+")) } else { .None })})" }
+                out.push_str("building $color $distance $shown\n")
+            }
+        }
+    }
+    let roster = content.map.mesh.descriptors.Roster.read(layers)?
+    let names = roster.entity_names()
+    let d = Dump.new()
+    for name in names { d.text(name) }
+    out.push_str("entity names ${names.len()} ${d.shown()}\n")
+    let at: u64 = 0
+    for name in roster.mesh_definitions().keys_cloned() {
+        at += 1
+        if (at - 1) % 23 != 0 { continue }
+        if roster.mesh_definitions().get_view(name) is .Some(own) { material(layers, name, own, mut out) }
+    }
+    aliases(roster, names, mut out)
+}
+fn material(layers: content.layers.Layers, name: str, own: content.map.mesh.descriptors.MeshDefinition, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let bytes = layers.read_uncovered(own.file) catch { content.Failure { .. } => return }
+    let read = try content.map.mesh.read(bytes)
+    let .Ok(model) = read else { return }
+    let d = Dump.new()
+    for shape in model.shapes {
+        for sub in shape.meshes {
+            let m = own.material(shape.name, sub)
+            maybe_text(mut d, m.shader)
+            d.text(m.diffuse)
+            d.text(m.normal)
+            d.text(m.specular)
+            for x in own.settings { d.flag(x.applies(shape.name, sub.child_index)) }
+        }
+    }
+    out.push_str("material $name ${d.shown()}\n")
+}
+fn aliases(roster: content.map.mesh.descriptors.Roster, names: Vec<str>, mut out: std.bytes.Bytes) {
+    let made: std.BTreeMap<str, content.map.mesh.descriptors.EntityDefinition> = std.BTreeMap.new()
+    let at: u64 = 0
+    while at * 700 < names.len() {
+        if roster.lookup().entity(names[at * 700]) is .Some(found) {
+            let own = found.to_owned()
+            own.name = "made_up_$at"
+            own.clone = .Some(names[at * 3].clone())
+            made.insert(if at == 2 { names[5].clone() } else { own.name.clone() }, own)
+        }
+        at += 1
+    }
+    let over = roster.lookup().with_aliases(made)
+    out.push_str("aliases ${over.entity_count()} ${over.has_entity("made_up_1")}\n")
+    for name in made.keys_cloned() {
+        let .Some(all) = over.inherit(name) else { continue }
+        let mesh: Option<str> = if all.mesh is .Some(x) { .Some(x.to_owned()) } else { .None }
+        let state: Option<str> = if all.default_state is .Some(x) { .Some(x.to_owned()) } else { .None }
+        let count: u64 = 0
+        for at in 0..all.states.len() { if at == 0 || all.states[at - 1].name != all.states[at].name { count += 1 } }
+        let shown: Option<str> = if over.resolve_entity(name) is .Some(x) { .Some(x.definition.name.clone()) } else { .None }
+        out.push_str("alias $name ${debug(mesh)} ${debug(state)} $count ${all.sources.len()} ${debug(shown)}\n")
+    }
+}
+
+fn map_rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames, defines: content.defines_values.Defines, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let d = Dump.new()
+    content.map.province_terrains(layers.read("map/definition.csv")?)?.for_each { id, name =>
+        d.u32(id)
+        d.held(name)
+    }
+    out.push_str("terrains ${d.shown()}\n")
+    let (kinds, files) = content.map.terrain.read(layers)?
+    crossings(content.map.movement.MovementMap.read_with_terrain(layers, defines, kinds)?, mut out)
+    let stacks = content.map.positions.read_unit_stacks(layers)?
+    let placed = Dump.new()
+    for x in stacks {
+        placed.numbers([x.province, x.kind])
+        placed.floats([x.x, x.y, x.z, x.rotation, x.scale])
+    }
+    out.push_str("unit stacks ${stacks.len()} ${placed.shown()}\n")
+    let provinces = content.map.load_definitions(layers)?
+    let states = try content.map.states.read(layers, defines, provinces, names)
+    if states is .Err(failure) { failed(mut out, "beside", failure) }
+    let graph = try content.map.province_graph.ProvinceGraph.read(layers, names)
+    if graph is .Ok(own) {
+        for (from, to) in [(22u32, 3016u32), (3016, 22), (1, 2)] { out.push_str("crossing $from $to ${if own.0.crossing(from, to) is .Some(x) { "Some(${x.through})" } else { "None" }}\n") }
+        let members: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+        if states is .Ok(known) { known.0.definitions().for_each { id, state => members.insert(id, state.provinces.clone()) } }
+        for _ in 0..3 {
+            let beside = try own.0.neighbor_states(members)
+            match beside { .Ok(all) => all.for_each { id, list => out.push_str("beside $id ${numbers(list)}\n") }, .Err(failure) => failed(mut out, "beside", failure) }
+            let ids = members.keys_cloned()
+            if ids.len() > 0 { let _ = members.remove(ids[0]) }
+            members.insert(if members.contains(0) { 40_000 } else { 0 }, [1])
+        }
+    }
+    let whole = try content.map.load(layers, names)
+    match whole { .Ok(own) => told_map(layers, own, mut out), .Err(failure) => failed(mut out, "map", failure) }
+    let locations = try content.map.strategic_locations.read(layers, names)
+    if locations is .Ok(all) {
+        for name in ["naval_base", "rocket_site", "nothing", ""] {
+            let found = try all.naming(name)
+            out.push_str("naming $name ${match found { .Ok(list) => std.text.join([lossy(x) for x in list], " "), .Err(refused) => "!${refused.why}" }}\n")
+        }
+    }
+    let pictures = content.map.terrain_images.read_map_images(layers, files, content.image.Decode { force_pow2_textures: false })?
+    told_picture("terrain", pictures.terrain, mut out)
+    told_picture("heights", pictures.heightmap, mut out)
+    told_picture("rivers", pictures.rivers, mut out)
+    told_picture("trees", pictures.trees, mut out)
+    out.push_str("picture normal ${pictures.world_normal.width}x${pictures.world_normal.height} ${sha(pictures.world_normal.pixels)}\n")
+}
+fn told_map(layers: content.layers.Layers, whole: content.map.MapData, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let drawn = Dump.new()
+    drawn.numbers([whole.width, whole.height])
+    drawn.numbers(whole.province_ids)
+    out.push_str("map ${whole.definitions.len()} ${whole.country_colors.use_overlord_color.len()} ${drawn.shown()}\n")
+    let around = try content.map.railways.RailwayAdjacency.read_with_map(layers, whole)
+    match around {
+        .Err(failure) => failed(mut out, "railway neighbours", failure)
+        .Ok(all) => {
+            let own = Dump.new()
+            for id in 0u32..20_000 {
+                let list = all.neighbors(id)
+                own.flag(list is .Some(_))
+                if list is .Some(known) { own.numbers(known) }
+            }
+            out.push_str("railway neighbours ${own.shown()}\n")
+        }
+    }
+}
+fn told_picture(name: str, x: content.image.Indexed, mut out: std.bytes.Bytes) {
+    let d = Dump.new()
+    d.u32(x.width)
+    d.u32(x.height)
+    d.held(x.indices)
+    out.push_str("picture $name ${d.shown()}\n")
+}
+fn crossings(moves: content.map.movement.MovementMap, mut out: std.bytes.Bytes) {
+    let d = Dump.new()
+    for from in 0..moves.records().to_u32() {
+        for own in moves.neighbour_records(from) ?? [] { if moves.neighbour_crossing(from, own.to) is .Some(x) { d.ints(x) } }
+        let next = moves.neighbour_crossing(from, from + 1)
+        d.flag(next is .Some(_))
+        if next is .Some(x) { d.ints(x) }
+    }
+    out.push_str("crossings ${d.shown()}\n")
+}
+
+fn text_rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let fine = try content.texts.localisation.observe_files(layers, "english")
+    let wrong = try content.texts.localisation.observe_files(layers, "Eng")
+    out.push_str("observed ${fine is .Ok(_)} ${match wrong { .Ok(_) => "", .Err(failure) => one_line(failure.why) }}\n")
+    let few = content.texts.localisation.Localisation.from_pairs("", [("A", "b")]) catch { content.Failure { .. } => return }
+    out.push_str("withholds ${few.withholds_any()} ")
+    let less = few.withholding("A", "x")
+    out.push_str("${less.withholds_any()}\n")
+    let eager = content.texts.scripted_localisation.names(layers, names)?
+    let lazy = content.texts.scripted_localisation.lazy_names(layers, .Some(names))?
+    let keys = eager.entries.keys_cloned()
+    keys.push(own_bytes("nothing"))
+    keys.push([])
+    for name in keys {
+        let d = Dump.new()
+        let entry = lazy.get(layers.words(), .Some(names), name)
+        d.flag(entry is .Some(_))
+        if entry is .Some(own) {
+            for text in own.texts {
+                d.items(text.trigger.items())
+                d.flag(text.trigger_present)
+                d.flag(text.value is .Some(_))
+            }
+        }
+        out.push_str("lazy ${content.escape_ascii(name)} ${lazy.contains_key(name)} ${debug(lazy.uncertain(name))} ${d.shown()}\n")
+    }
+    for line in lazy.unknown { out.push_str("lazy unknown ${one_line(line)}\n") }
+    for note in lazy.warnings { out.push_str("lazy note ${kind_name(note.kind)} ${one_line(note.message)}\n") }
+}

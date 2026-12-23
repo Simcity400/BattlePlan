@@ -104,15 +104,27 @@ pub fn Folders.data(folders: Folders) -> str fails { NoFolder } { folders.get(.D
 pub fn Folders.cache(folders: Folders) -> str fails { NoFolder } { folders.get(.Cache)? }
 pub fn Folders.captures(folders: Folders) -> str fails { NoFolder } { joined(Layout.current(), folders.data()?, "captures") }
 
-/// Fails when one of them is the user's own. A build that is only for tests asks this first.
+/// Fails when one of them lies where the user's own does. A build that is only for tests asks this first.
 pub fn Folders.refuse_the_users_own(folders: Folders) needs { std.sys.Env, std.sys.Fs } fails { NoFolder } {
+    let name = if Layout.current() is .Windows { "USERPROFILE" } else { "HOME" }
+    let home = std.sys.Env.var(name) ?? ""
+    if home == "" { fail NoFolder { why: "$name is not set, so this build, which is only for tests, can't tell the user's own folders" } }
+    refuse_below(folders, home)?
+}
+priv fn refuse_below(folders: Folders, home: str) needs { std.sys.Fs } fails { NoFolder } {
     let layout = Layout.current()
-    let home = std.sys.Env.var(if layout is .Windows { "USERPROFILE" } else { "HOME" }) ?? return
     for folder in [Folder.Config, Folder.Data, Folder.Cache] {
-        let own = real(joined(layout, joined(layout, home, below_home(layout, folder)), layout.app_folder()))
         let path = folders.get(folder) catch { NoFolder { .. } => continue }
-        if real(path) == own { fail NoFolder { why: "$path is the user's own folder, and this build is only for tests: start it with the folders of Layout.redirect" } }
+        let base = std.path.parent_in(if layout is .Windows { .Windows } else { .Posix }, path) catch { std.NotFound {} => continue }
+        if place(layout, base) == place(layout, joined(layout, home, below_home(layout, folder))) {
+            fail NoFolder { why: "$path is the user's own folder, and this build is only for tests: start it with the folders of Layout.redirect" }
+        }
     }
 }
-/// The path without links, or as it is when nothing lies there.
-priv fn real(path: str) -> str needs { std.sys.Fs } { std.path.resolve(path) ?? path.clone() }
+/// The folder without links, or as it is when nothing lies there, in one spelling.
+priv fn place(layout: Layout, path: str) -> str needs { std.sys.Fs } {
+    let real = std.path.resolve(path) ?? path.clone()
+    if layout is .Xdg { return real }
+    let spelled = std.text.ascii_lower_str(real.replace("/", "\\"))
+    if spelled.starts_with("\\\\?\\") { "${spelled[4..]}" } else { spelled }
+}

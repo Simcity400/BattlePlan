@@ -1,3 +1,4 @@
+/// An effect with its includes, as the text that the shader compiler gets.
 namespace content.gui.pdxshader.program
 
 @derive(Copy, Eq)
@@ -105,12 +106,337 @@ pub struct Member {
     pub semantic: str
 }
 
-pub fn read(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } { sys.missing() }
-pub fn Program.technique(program: Program, name: str) -> Option<view Technique> from { program, name } { sys.missing() }
-pub fn Program.blend(program: Program, technique: Technique) -> content.gui.pdxshader.BlendState { sys.missing() }
-pub fn Program.depth_stencil(program: Program, technique: Technique) -> content.gui.pdxshader.DepthStencilState { sys.missing() }
-pub fn Program.rasterizer(program: Program, technique: Technique) -> content.gui.pdxshader.RasterizerState { sys.missing() }
-pub fn Program.declarations(program: Program, stage: Stage) -> view Declarations from { program } { sys.missing() }
-pub fn Program.static_float(program: Program, name: str, defines: [str]) -> f32 fails { content.Refused } { sys.missing() }
-pub fn Program.sampler(program: Program, index: u32) -> Option<view Sampler> from { program } { sys.missing() }
-pub fn Program.hlsl(program: Program, technique: Technique, stage: Stage, defines: [str]) -> str fails { content.Refused } { sys.missing() }
+/// Everything that is read for one effect, in its order.
+priv struct Sources {
+    reported: bool
+    seen: std.BTreeSet<Vec<u8>>
+    /// The paths and the bytes, of which the program's identity is the hash.
+    read: std.bytes.Bytes
+    errors: Vec<str>
+    files: Vec<(Vec<u8>, Program)>
+}
+priv fn Sources.bytes(mut sources: Sources, layers: content.layers.Layers, path: [u8]) -> Option<Vec<u8>> needs { content.Reading } {
+    let found = if sources.reported { try layers.read(path) } else { try layers.read_uncovered(path) }
+    sources.read.push_u64_le(path.len())
+    sources.read.push_bytes(path)
+    sources.read.push_byte(if found is .Ok(_) { 1 } else { 0 })
+    match move found {
+        .Ok(bytes) => {
+            sources.read.push_u64_le(bytes.len())
+            sources.read.push_bytes(bytes)
+            .Some(bytes)
+        }
+        .Err(failure) => {
+            if failure.cause != .NotFound { sources.errors.push("${lossy(path)}: ${failure.why}") }
+            .None
+        }
+    }
+}
+priv fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+priv fn empty_program(move effect: str) -> Program { Program { effect, identity: [0; 32], dependencies: [], warnings: [], common: Declarations.new(), vertex: Declarations.new(), pixel: Declarations.new(), techniques: [], blends: [], depth_stencils: [], rasterizers: [], header: Source { path: "", text: "" } } }
+
+pub fn read(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } { read_layers(layers, effect, false)? }
+/// As a person sees it: only what a recording covers, and its warnings are noted.
+pub fn read_reported(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } {
+    let program = read_layers(layers, effect, true)?
+    for warning in program.warnings { layers.note_shader_warning(warning.clone()) }
+    program
+}
+priv fn read_layers(layers: content.layers.Layers, effect: [u8], reported: bool) -> Program needs { content.Reading } fails { content.Refused } {
+    let sources = Sources { reported, seen: std.BTreeSet.new(), read: std.bytes.Bytes.new(), errors: [], files: [] }
+    let name = lossy(effect)
+    let result = try assembled(layers, effect, mut sources)
+    if sources.errors.len() > 0 { fail content.Refused { why: "effect ${game.text.quoted(name)}: ${std.text.join(sources.errors, "; ")}" } }
+    let program = match move result { .Ok(own) => own, .Err(refused) => fail content.Refused { why: "effect ${game.text.quoted(name)}: ${refused.why}" } }
+    program.identity = std.crypto.sha256(sources.read.view_of())
+    let uncovered: Vec<str> = [lossy(path) for path in program.dependencies if !layers.covered(path)]
+    if !reported && uncovered.len() > 0 { program.warnings.push("Effect ${game.text.quoted(name)} reads sources outside the content coverage policy; these bytes are not hash-verified: ${std.text.join(uncovered, ", ")}") }
+    program
+}
+priv const HEADER: str = "gfx/FX/defines_hlsl_dx11.fxh"
+priv fn assembled(layers: content.layers.Layers, effect: [u8], mut sources: Sources) -> Program needs { content.Reading } fails { content.Refused } {
+    let program = empty_program(lossy(effect))
+    let path = content.gui.pdxshader.effect_path(effect)
+    let .Some(bytes) = sources.bytes(layers, path) else {
+        program.warnings.push("effect ${game.text.quoted(program.effect)}: missing ${lossy(path)}; empty technique record")
+        program.dependencies.push(path)
+        return program
+    }
+    let (root, includes) = parse(layers.words(), lossy(path), bytes)?
+    for include in includes { walk(layers, include, mut sources)? }
+    sources.seen.for_each { own => if std.slice.find_index(sources.files, { file => file.0 == own }) is .None { program.warnings.push("shader include ${game.text.quoted(lossy(own))} not loaded") } }
+    for (name, file) in sources.files { program.add(name, file) }
+    program.add(path, root)
+    program.techniques = root.techniques.clone()
+    program.blends = root.blends.clone()
+    program.depth_stencils = root.depth_stencils.clone()
+    program.rasterizers = root.rasterizers.clone()
+    let .Some(header) = sources.bytes(layers, HEADER) else { fail content.Refused { why: "missing $HEADER" } }
+    if no_text(header) is .Some(why) { fail content.Refused { why: "$HEADER: $why" } }
+    program.header = Source { path: HEADER, text: lossy(header) }
+    program.dependencies.push([byte for byte in std.bytes.of_str(HEADER)])
+    program
+}
+/// Reads an include and those it includes, each once, and puts it behind them.
+priv fn walk(layers: content.layers.Layers, name: [u8], mut sources: Sources) needs { content.Reading } fails { content.Refused } {
+    let path: Vec<u8> = b"gfx/FX/"
+    path.push_bytes(name)
+    if !sources.seen.insert(path.clone()) { return }
+    let .Some(bytes) = sources.bytes(layers, path) else { return }
+    let (file, includes) = parse(layers.words(), lossy(path), bytes)?
+    for include in includes { walk(layers, include, mut sources)? }
+    sources.files.push((path, file))
+}
+priv fn Program.add(mut program: Program, path: [u8], file: Program) {
+    program.dependencies.push(path.to_vec())
+    program.common.append(file.common)
+    program.vertex.append(file.vertex)
+    program.pixel.append(file.pixel)
+}
+priv fn Declarations.new() -> Declarations { Declarations { samplers: [], structures: [], buffers: [], code: [], entries: [] } }
+priv fn Declarations.append(mut own: Declarations, other: Declarations) {
+    for x in other.samplers { own.samplers.push(x.clone()) }
+    for x in other.structures { own.structures.push(x.clone()) }
+    for x in other.buffers { own.buffers.push(x.clone()) }
+    for x in other.code { own.code.push(x.clone()) }
+    for x in other.entries { own.entries.push(x.clone()) }
+}
+
+priv fn same(a: str, b: str) -> bool { content.parser.same_word(a, b) }
+pub fn Program.technique(program: Program, name: str) -> Option<view Technique> from { program } {
+    for at in 0..program.techniques.len() { if same(program.techniques[at].name, name) { return .Some(program.techniques[at]) } }
+    .None
+}
+pub fn Program.blend(program: Program, technique: Technique) -> content.gui.pdxshader.BlendState {
+    for own in program.blends { if same(own.name, technique.blend) { return own.value } }
+    content.gui.pdxshader.BlendState.new()
+}
+pub fn Program.depth_stencil(program: Program, technique: Technique) -> content.gui.pdxshader.DepthStencilState {
+    for own in program.depth_stencils { if same(own.name, technique.depth_stencil) { return own.value } }
+    content.gui.pdxshader.DepthStencilState.new()
+}
+pub fn Program.rasterizer(program: Program, technique: Technique) -> content.gui.pdxshader.RasterizerState {
+    for own in program.rasterizers { if same(own.name, technique.rasterizer) { return own.value } }
+    content.gui.pdxshader.RasterizerState.new()
+}
+pub fn Program.declarations(program: Program, stage: Stage) -> view Declarations from { program } { match stage { .Common => program.common, .Vertex => program.vertex, .Pixel => program.pixel } }
+/// The last pixel sampler with the number, or the last common one.
+pub fn Program.sampler(program: Program, index: u32) -> Option<view Sampler> from { program } {
+    let at = program.pixel.samplers.len()
+    while at > 0 {
+        at -= 1
+        if program.pixel.samplers[at].index == index { return .Some(program.pixel.samplers[at]) }
+    }
+    at = program.common.samplers.len()
+    while at > 0 {
+        at -= 1
+        if program.common.samplers[at].index == index { return .Some(program.common.samplers[at]) }
+    }
+    .None
+}
+
+/// The whole text of one stage of a technique.
+pub fn Program.hlsl(program: Program, technique: Technique, stage: Stage, defines: [str]) -> str fails { content.Refused } {
+    if stage == .Common { fail content.Refused { why: "common declarations are not an executable stage" } }
+    let name: str = if stage == .Vertex { technique.vertex.clone() } else { technique.pixel.clone() }
+    let own = program.declarations(stage)
+    let main: Option<Source> = .None
+    for entry in program.common.entries { if main is .None && same(entry.name, name) { main = .Some(entry.source.clone()) } }
+    for entry in own.entries { if main is .None && same(entry.name, name) { main = .Some(entry.source.clone()) } }
+    let .Some(body) = main else { fail content.Refused { why: "effect ${game.text.quoted(program.effect)}, technique ${game.text.quoted(technique.name)}: missing ${if stage == .Vertex { "Vertex" } else { "Pixel" }} MainCode ${game.text.quoted(name)}" } }
+    let out = std.bytes.Bytes.new()
+    out.push_str("#define ${if stage == .Vertex { "VERTEX_SHADER" } else { "PIXEL_SHADER" }}\n")
+    for define in defines { out.push_str("#define $define\n") }
+    for define in technique.defines { out.push_str("#define $define\n") }
+    push_source(mut out, program.header)
+    for sampler in own.samplers {
+        let kind = if sampler.cube { "Cube" } else { "2D" }
+        out.push_str("Texture$kind ${sampler.name}_Texture : register(t${sampler.index});\nSamplerState ${sampler.name}_Sampler : register(s${sampler.index});\n#define ${sampler.name} CreateSampler$kind(${sampler.name}_Texture, ${sampler.name}_Sampler)\n")
+    }
+    push_buffers(mut out, program.common)
+    push_buffers(mut out, own)
+    push_structures(mut out, program.common)
+    push_structures(mut out, own)
+    for code in program.common.code { push_source(mut out, code) }
+    for code in own.code { push_source(mut out, code) }
+    push_source(mut out, body)
+    lossy(out.view_of())
+}
+priv fn push_buffers(mut out: std.bytes.Bytes, own: Declarations) { for buffer in own.buffers { out.push_str("cbuffer dx11_cb${buffer.index} : register(b${buffer.index}) {\n${buffer.body}\n}\n") } }
+priv fn push_structures(mut out: std.bytes.Bytes, own: Declarations) { for structure in own.structures { out.push_str("struct ${structure.name} {\n${structure.body}\n};\n") } }
+priv fn push_source(mut out: std.bytes.Bytes, source: Source) { out.push_str("\n#line 1 \"${source.path.replace("\\", "/").replace("\"", "")}\"\n${source.text}\n") }
+
+priv fn no_text(bytes: [u8]) -> Option<str> {
+    let why = content.script.utf8_error(bytes)
+    if why.is_empty() { .None } else { .Some(why) }
+}
+priv fn text(path: str, bytes: [u8]) -> str fails { content.Refused } {
+    if no_text(bytes) is .Some(why) { fail content.Refused { why: "$path: non-UTF8 shader token/code: $why" } }
+    lossy(bytes)
+}
+/// One file as a program of its own, and what it includes.
+priv fn parse(words: content.script.Vocabulary, path: str, bytes: [u8]) -> (Program, Vec<Vec<u8>>) fails { content.Refused } {
+    let file = content.gui.pdxshader.parse(words, bytes) catch { content.Refused { why } => fail content.Refused { why: "$path: $why" } }
+    let out = empty_program("")
+    out.common = declarations(path, file.stages[0])?
+    out.vertex = declarations(path, file.stages[1])?
+    out.pixel = declarations(path, file.stages[2])?
+    for own in file.techniques {
+        let (name, vertex, pixel) = (text(path, own.name)?, text(path, own.vertex_shader)?, text(path, own.pixel_shader)?)
+        let defines: Vec<str> = []
+        for define in own.defines { defines.push(text(path, define)?) }
+        out.techniques.push(Technique { name, vertex, pixel, defines, blend: text(path, own.blend_state)?, depth_stencil: text(path, own.depth_stencil_state)?, rasterizer: text(path, own.rasterizer_state)? })
+    }
+    for (name, value) in file.blend_states { out.blends.push(State { name: text(path, name)?, value }) }
+    for (name, value) in file.depth_stencil_states { out.depth_stencils.push(State { name: text(path, name)?, value }) }
+    for (name, value) in file.rasterizer_states { out.rasterizers.push(State { name: text(path, name)?, value }) }
+    (out, file.includes.clone())
+}
+priv fn filter(own: content.gui.pdxshader.Filter) -> Filter { match own { .None | .Point => .Point, .Linear => .Linear, .Anisotropic => .Anisotropic } }
+priv fn declarations(path: str, stage: content.gui.pdxshader.Stage) -> Declarations fails { content.Refused } {
+    let out = Declarations.new()
+    for own in stage.samplers { out.samplers.push(Sampler { name: text(path, own.name)?, index: own.index, cube: own.kind == 1, mag: filter(own.mag), min: filter(own.min), mip: filter(own.mip), u: own.address_u, v: own.address_v, w: .Wrap, lod_bias: own.lod_bias, min_lod: own.min_lod, max_lod: own.max_lod }) }
+    for own in stage.vertex_structs {
+        let body = ""
+        let members: Vec<Member> = []
+        for member in own.members {
+            if !member.directive.is_empty() {
+                body.push(text(path, member.directive)?)
+                body.push("\n")
+            } else if !member.kind.is_empty() {
+                let (ty, name, semantic) = (text(path, member.kind)?, text(path, member.name)?, text(path, member.semantic)?)
+                body.push("$ty $name : $semantic;\n")
+                members.push(Member { ty, name, semantic })
+            }
+        }
+        out.structures.push(Structure { name: text(path, own.name)?, body, members })
+    }
+    for own in stage.constant_buffers {
+        let body = ""
+        for (kind, called, count) in own.members {
+            let (ty, name) = (text(path, kind)?, text(path, called)?)
+            body.push(if count == 0 { "$ty $name;\n" } else { "$ty $name[$count];\n" })
+        }
+        out.buffers.push(ConstantBuffer { index: own.arguments[0], legacy_register: own.arguments[1], body })
+    }
+    out.code.push(Source { path: path.clone(), text: text(path, stage.code)? })
+    for (name, code) in stage.main_code { out.entries.push(Entry { name: text(path, name)?, source: Source { path: path.clone(), text: text(path, code)? } }) }
+    out
+}
+
+/// Where a shader names a number, and whether we know what the compiler makes of it.
+@derive(Eq)
+priv enum Found { Declared(Result<f32, str>), Conditional, Macro }
+/// The value of a `static const float` that stands in the code as a plain number.
+pub fn Program.static_float(program: Program, name: str, defines: [str]) -> f32 fails { content.Refused } {
+    let effect = program.effect.clone()
+    let defined = false
+    for define in defines { defined = defined || defines_name(define, name) }
+    for technique in program.techniques { for define in technique.defines { defined = defined || defines_name(define, name) } }
+    if defined { fail content.Refused { why: "$effect: $name is defined for the compiler" } }
+    let found: Vec<Found> = []
+    let depth: u32 = 0
+    scan_static_floats(program.header.text, name, mut depth, mut found)
+    for code in program.common.code { scan_static_floats(code.text, name, mut depth, mut found) }
+    let own = depth
+    for code in program.vertex.code { scan_static_floats(code.text, name, mut own, mut found) }
+    own = depth
+    for code in program.pixel.code { scan_static_floats(code.text, name, mut own, mut found) }
+    if found.is_empty() { fail content.Refused { why: "$effect declares no static const float $name" } }
+    if found.len() == 1 && found[0] is .Declared(value) { return match value { .Ok(number) => number, .Err(shown) => fail content.Refused { why: "$effect: $name is `$shown`, not a literal" } } }
+    let (macro, conditional) = (false, false)
+    for one in found {
+        if one is .Macro { macro = true }
+        if one is .Conditional { conditional = true }
+    }
+    if macro { fail content.Refused { why: "$effect: $name is a preprocessor macro" } }
+    if conditional { fail content.Refused { why: "$effect: $name is declared inside a preprocessor conditional" } }
+    fail content.Refused { why: "$effect declares $name more than once" }
+}
+/// Whether a line for the compiler, `NAME=1`, `NAME(x) ..` or `NAME ..`, defines the name.
+priv fn defines_name(define: str, name: str) -> bool {
+    let bytes = std.bytes.of_str(define)
+    let end = std.num.min(std.bytes.find_byte(bytes, 0, bytes.len(), '='), std.bytes.find_byte(bytes, 0, bytes.len(), '('))
+    let words = game.text.words(lossy(bytes[..end]))
+    if words.is_empty() { name.is_empty() } else { words[0] == name }
+}
+priv fn scan_static_floats(code: str, name: str, mut depth: u32, mut found: Vec<Found>) {
+    let plain = uncommented(code)
+    let lines = game.text.lines(plain)
+    let statement = ""
+    let conditional = false
+    let at: u64 = 0
+    while at < lines.len() {
+        let line: view str = lines[at]
+        at += 1
+        let start = game.text.trim_start(line)
+        if start.starts_with("#") {
+            let directive = lossy(std.bytes.of_str(start)[1..])
+            while game.text.trim_end(directive).ends_with("\\") {
+                let whole = std.bytes.of_str(game.text.trim_end(directive))
+                let next: str = if at < lines.len() { lines[at].to_owned() } else { "" }
+                directive = "${lossy(whole[..whole.len() - 1])} $next"
+                at += 1
+            }
+            let opened = directive.replace("(", " ")
+            let words = game.text.words(opened)
+            let word: str = if words.len() > 0 { words[0].to_owned() } else { "" }
+            if word is "if" | "ifdef" | "ifndef" { depth += 1 }
+            if word == "endif" && depth > 0 { depth -= 1 }
+            if word is "define" | "undef" && words.len() > 1 && words[1] == name { found.push(.Macro) }
+            if word is "if" | "ifdef" | "ifndef" | "else" | "elif" | "endif" && !game.text.trim(statement).is_empty() { conditional = true }
+            continue
+        }
+        let pieces = line.to_owned().split(";")
+        for piece in 0..pieces.len() {
+            statement.push(pieces[piece])
+            statement.push(" ")
+            if depth > 0 && !game.text.trim(pieces[piece]).is_empty() { conditional = true }
+            if piece + 1 < pieces.len() {
+                if static_float_in(statement, name, conditional) is .Some(one) { found.push(one.clone()) }
+                statement = ""
+                conditional = false
+            }
+        }
+    }
+}
+priv fn static_float_in(statement: str, name: str, conditional: bool) -> Option<Found> {
+    let spaced = statement.replace("=", " = ")
+    let tokens = game.text.words(spaced)
+    for at in 0..tokens.len() {
+        if at + 5 > tokens.len() { break }
+        if !(tokens[at] == "static" && tokens[at + 1] == "const" && tokens[at + 2] == "float" && tokens[at + 3] == name && tokens[at + 4] == "=") { continue }
+        if conditional { return .Some(.Conditional) }
+        let shown = std.text.join([tokens[own].to_owned() for own in at + 5..tokens.len()], " ")
+        let bytes = std.bytes.of_str(shown)
+        let end = if bytes.len() > 0 && bytes[bytes.len() - 1] is 'f' | 'F' { bytes.len() - 1 } else { bytes.len() }
+        let value = try std.num.parse_f32(lossy(bytes[..end]))
+        return .Some(.Declared(match value { .Ok(number) => .Ok(number), .Err(_) => .Err(shown.clone()) }))
+    }
+    .None
+}
+/// The code without its comments; a line in a comment stays a line.
+priv fn uncommented(code: str) -> str {
+    let bytes = std.bytes.of_str(code)
+    let out: Vec<u8> = Vec.with_capacity(bytes.len())
+    let at: u64 = 0
+    while at < bytes.len() {
+        let next = std.bytes.find_byte(bytes, at, bytes.len(), '/')
+        out.push_bytes(bytes[at..next])
+        at = next
+        if at + 1 < bytes.len() && bytes[at + 1] == '/' {
+            at = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        } else if at + 1 < bytes.len() && bytes[at + 1] == '*' {
+            out.push(' ')
+            let end = at + 2
+            while end < bytes.len() && !(bytes[end] == '*' && end + 1 < bytes.len() && bytes[end + 1] == '/') { end += 1 }
+            end = std.num.min(end + 2, bytes.len())
+            for byte in bytes[at..end] { if byte == '\n' { out.push('\n') } }
+            at = end
+        } else if at < bytes.len() {
+            out.push('/')
+            at += 1
+        }
+    }
+    lossy(out)
+}

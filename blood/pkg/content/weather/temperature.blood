@@ -1,3 +1,113 @@
+/// What the game's files say of the provinces' temperatures: the input of the simulation that works them out.
 namespace content.weather.temperature
 
+@derive(Copy, Eq)
+pub struct TerrainModifier { pub terrain: i32, pub value: i64 }
+@derive(Eq, Default)
+pub struct Settings {
+    pub variation: i64
+    pub max_change: i64
+    pub smoothing: i64
+    pub change_smoothing: i64
+    pub provinces_per_update: i32
+    pub terrain: Vec<TerrainModifier>
+}
+@derive(Eq)
+pub struct Province {
+    pub active: bool
+    pub neighbours: Vec<u32>
+    pub area: Option<u32>
+    /// Its place among the terrains, counted from 1; none for the null terrain. Or why nobody knows it.
+    pub terrain: Result<Option<i32>, str>
+}
+@derive(Eq)
+pub struct Content {
+    /// By number; the first is none.
+    pub provinces: Vec<Province>
+    /// The weather of each strategic region through the year.
+    pub periods: std.BTreeMap<u32, Result<Vec<game.time.weather_period.Period>, str>>
+    pub settings: Settings
+}
 
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Content needs { content.Reading } fails { content.Failure } {
+    let (graph, geometry) = content.map.province_graph.ProvinceGraph.read(layers, names)?
+    read_with(layers, graph, geometry)?
+}
+/// For a caller that has the graph of the provinces already.
+pub fn read_with(layers: content.layers.Layers, graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry) -> Content needs { content.Reading } fails { content.Failure } {
+    let terrains = content.map.terrain.read_definitions(layers)?
+    let items = content.weather.read_weather(layers)?
+    let settings = settings_from(items, terrains) catch { content.Failure { why, .. } => fail content.Failure.content("${content.weather.PATH}: $why") }
+    let path = content.map.terrain.read_default_map(layers)?.file("definitions")?
+    let rows = content.map.definition_rows(layers.read(path)?) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+    from_parts(graph, geometry, rows, content.map.regions.read(layers)?, settings, terrains)?
+}
+priv fn settings_from(items: [content.parser.Item], terrains: content.script.terrain.TerrainDefinitions) -> Settings fails { content.Failure } {
+    let settings = Settings { variation: 0, max_change: 0, smoothing: 0, change_smoothing: 0, provinces_per_update: 0, terrain: [] }
+    for item in items {
+        if item.keyword_is("terrain_modifiers") {
+            // Another block replaces what came before.
+            settings.terrain.clear()
+            for kind in content.fields.block(item.value, "weather terrain_modifiers")? {
+                if !kind.keyword_is("temperature") { continue }
+                for entry in content.fields.block(kind.value, "weather terrain modifier kind")? { settings.terrain.push(terrain_modifier(content.fields.block(entry.value, "weather terrain modifier")?, terrains)) }
+            }
+        } else if item.keyword_is("settings") {
+            for group in content.fields.block(item.value, "weather settings")? {
+                if group.keyword_is("temperature") {
+                    for field in content.fields.block(group.value, "weather settings group")? { settings.read_temperature(field) }
+                } else if group.keyword_is("performance") {
+                    for field in content.fields.block(group.value, "weather settings group")? { if field.keyword_is("provinces_per_update") && field.value.scalar() is .Some(text) { settings.provinces_per_update = content.parser.decimal_i32(text) } }
+                }
+            }
+        }
+    }
+    settings
+}
+priv fn terrain_modifier(fields: [content.parser.Item], terrains: content.script.terrain.TerrainDefinitions) -> TerrainModifier {
+    let out = TerrainModifier { terrain: -1, value: 0 }
+    for field in fields {
+        if field.keyword_is("type") {
+            out.terrain = content.map.terrain.ordinal(terrains, content.parser.c_string(field.value.scalar() ?? []))
+        } else if field.keyword_is("value") && field.value.scalar() is .Some(text) && content.parser.script_fixed5(text) is .Some(value) { out.value = value }
+    }
+    out
+}
+priv fn Settings.read_temperature(mut settings: Settings, field: content.parser.Item) {
+    let .Some(text) = field.value.scalar() else { return }
+    let value = content.parser.decimal_fixed5(text)
+    if field.keyword_is("temperature_variation") { settings.variation = value } else if field.keyword_is("max_temperature_change") { settings.max_change = value } else if field.keyword_is("temperature_neighbor_smoothing") { settings.smoothing = value } else if field.keyword_is("temperature_change_neighbor_smoothing") { settings.change_smoothing = value }
+}
+
+priv fn from_parts(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, rows: Vec<content.map.DefinitionRow>, areas: content.map.regions.StrategicRegions, move settings: Settings, terrains: content.script.terrain.TerrainDefinitions) -> Content fails { content.Failure } {
+    let at: u32 = 0
+    for id in geometry.centroids.keys_cloned() {
+        at += 1
+        if id != at { fail content.Failure.content("province records are not numbered by position; weather slots cannot be joined") }
+    }
+    let area_of: Map<u32, u32> = Map.new()
+    let periods: std.BTreeMap<u32, Result<Vec<game.time.weather_period.Period>, str>> = std.BTreeMap.new()
+    areas.regions.for_each { id, area =>
+        for province in area.native_provinces({ own => geometry.centroids.contains(own) }) { area_of.insert(province, id) }
+        periods.insert(id, if area.periods_refused is .Some(reason) { .Err(reason.clone()) } else { .Ok(area.periods.clone()) })
+    }
+    let null_named = false
+    for modifier in settings.terrain { if modifier.terrain == 0 { null_named = true } }
+    let provinces: Vec<Province> = Vec.with_capacity(at.to_u64() + 1)
+    for id in 0u32..at + 1 {
+        let neighbours: Vec<u32> = if id > 0 && graph.edges.get_view(id) is .Some(edges) { [edge.0 for edge in edges.view_of()] } else { [] }
+        provinces.push(Province { active: id > 0 && geometry.bounds.contains(id), neighbours, area: area_of.get_cloned(id), terrain: terrain_of(rows, id, terrains, null_named) })
+    }
+    Content { provinces, periods, settings }
+}
+priv fn terrain_of(rows: Vec<content.map.DefinitionRow>, id: u32, terrains: content.script.terrain.TerrainDefinitions, null_named: bool) -> Result<Option<i32>, str> {
+    if id.to_u64() >= rows.len() { return .Err("the record was invented for an unclaimed colour; its default terrain is unread") }
+    let line = rows[id.to_u64()].line
+    let own = rows[id.to_u64()].id
+    if own.to_u32() != id { return .Err("definition.csv line $line declares province $own at record $id") }
+    let name = rows[id.to_u64()].terrain.clone()
+    let index = content.map.terrain.ordinal(terrains, name)
+    if index != 0 { return .Ok(.Some(index)) }
+    if null_named { return .Err("terrain ${game.text.quoted(std.text.from_utf8_lossy(name))} is the null terrain, whose validity is unread, and a temperature terrain modifier names the null terrain") }
+    .Ok(.None)
+}

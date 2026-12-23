@@ -148,7 +148,7 @@ priv fn decode(body: str, column: u64, line: u32, mut logged: Vec<str>) -> str {
 priv fn carried(layers: content.layers.Layers, language: str) -> str {
     let .Some(own) = layers.recorded_language() else { return language.clone() }
     if own != language { layers.notes.add { mut notes => let _ = notes.shaders.insert("Text is shown in $own, the language this recording was made in: it carries no $language text.") } }
-    own
+    own.clone()
 }
 
 /// A text file: files in a folder `replace` come last, then lower layers before higher ones.

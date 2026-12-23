@@ -22,10 +22,6 @@ pub fn display(token: content.script.native.Token) -> str {
 
 /// Whether the next token ends the block. The token stays the next one.
 pub fn Reader.ends_block(mut reader: Reader) -> bool { reader.native.peek_ends_block() }
-pub fn Reader.peek(mut reader: Reader) -> content.script.native.Token {
-    let _ = reader.native.peek_ends_block()
-    reader.native.current.clone()
-}
 pub fn Reader.read(mut reader: Reader) -> content.script.native.Token {
     reader.read_ok = reader.native.advance()
     reader.native.current.clone()

@@ -51,7 +51,7 @@ pub struct EffectParent {
     pub sounds: Vec<WeatherSound>
 }
 
-priv const PATH: str = "common/weather.txt"
+const PATH: str = "common/weather.txt"
 pub const EFFECT_KINDS: [str; 5] = ["rain_light", "rain_heavy", "snow", "blizzard", "sandstorm"]
 pub const TEMPERATURE_MODIFIERS: [str; 4] = ["weather_extreme_cold", "weather_very_cold", "weather_very_hot", "weather_extreme_hot"]
 pub const MUD_MODIFIER: str = "weather_mud"
@@ -157,7 +157,7 @@ pub fn parse(words: content.script.Vocabulary, bytes: [u8]) -> Vec<content.parse
     if read.unsettled is .Some(cause) { fail content.Failure.content("unsupported weather loader: ${cause.text()}") }
     read.items
 }
-priv fn read_weather(layers: content.layers.Layers) -> Vec<content.parser.Item> needs { content.Reading } fails { content.Failure } {
+fn read_weather(layers: content.layers.Layers) -> Vec<content.parser.Item> needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read(PATH)?
     parse(layers.words(), bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$PATH: $why") }
 }

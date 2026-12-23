@@ -155,7 +155,6 @@ pub struct Guis {
     /// Sorted: the name in small letters, its file and its place there.
     registered: Vec<(Vec<u8>, u64, u64)>
     comparisons: Option<Comparisons>
-    needs_viewport: bool
 }
 
 @derive(Eq, Default)
@@ -312,7 +311,7 @@ pub struct List {
     pub orientation: Orientation
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct PositionType {
     pub position: [i32; 2]
     pub scale: f32
@@ -560,7 +559,7 @@ pub fn Orientation.name(orientation: Orientation) -> str {
 pub fn Orientation.from_value(value: i32) -> Option<Orientation> { if value >= 0 && value < 9 { .Some(ORIENTATIONS[value.to_u64()].1) } else { .None } }
 /// The number the interface's own reader keeps for it.
 pub fn Orientation.gui_value(orientation: Orientation) -> i32 { match orientation { .UpperLeft | .CenterLeft | .CenterRight => 0, .UpperRight => 1, .LowerLeft => 2, .LowerRight => 3, .Center => 4, .CenterUp => 5, .CenterDown => 6 } }
-fn Orientation.of_token(token: content.script.native.Token) -> Option<Orientation> {
+fn Orientation.from_token(token: content.script.native.Token) -> Option<Orientation> {
     for (name, own) in ORIENTATIONS { if token.is_keyword(name) { return .Some(own) } }
     .None
 }
@@ -767,7 +766,6 @@ pub fn Gui.refusals(gui: Gui) -> [Refusal] from { gui } { gui.refused }
 
 /// Whether these layouts are also right for a window of this size.
 pub fn Guis.fits_viewport(guis: Guis, viewport: [i32; 2]) -> bool { guis.comparisons is .Some(tested) && tested.matches(viewport) }
-pub fn Guis.needs_viewport(guis: Guis) -> bool { guis.needs_viewport }
 pub fn Guis.default_sounds(guis: Guis) -> DefaultSounds {
     let sounds = DefaultSounds.default()
     for (_, gui) in guis.files {
@@ -781,7 +779,7 @@ pub fn Guis.default_sounds(guis: Guis) -> DefaultSounds {
 pub fn Guis.new(move files: Vec<(str, Gui)>) -> Guis {
     let registered: Vec<(Vec<u8>, u64, u64)> = []
     registry(files).for_each { name, place => registered.push((name.clone(), place.0, place.1)) }
-    Guis { files, registered, comparisons: .None, needs_viewport: false }
+    Guis { files, registered, comparisons: .None }
 }
 /// The names of all files; a later file takes a name over.
 fn registry(files: [(str, Gui)]) -> std.BTreeMap<Vec<u8>, (u64, u64)> {
@@ -864,7 +862,6 @@ priv fn finished(move files: Vec<(str, Gui)>, size: Option<[i32; 2]>) -> Guis {
     let count = files.len()
     inherit(mut files, count, mut tested)
     let guis = Guis.new(files)
-    guis.needs_viewport = tested.needed
     if size is .Some(_) || !tested.needed { guis.comparisons = .Some(tested.comparisons) }
     guis
 }

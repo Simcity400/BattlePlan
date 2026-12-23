@@ -36,7 +36,7 @@ pub fn Refused.text(refused: Refused) -> str {
 /// The refusal with the name of its kind in front, as the app tells it once a recording is open.
 pub fn Refused.named_text(refused: Refused) -> str {
     match refused {
-        .Damaged { .. } => "damaged container: ${refused.text()}"
+        .Damaged { .. } => "damaged recording: ${refused.text()}"
         .UnknownCodec { .. } => "codec not in this build: ${refused.text()}"
         _ => refused.text()
     }

@@ -1,0 +1,378 @@
+/// The twin of `battles` in reference_model.rs.
+namespace parity.b1
+
+priv fn span_text(span: game.model.battle_link.HourSpan) -> (i32, i32) { (span.first, span.last) }
+priv fn result_text(result: Option<game.model.battle_link.ResultRef>) -> Option<(u64, i32, i32)> { if result is .Some(own) { .Some((own.id, own.from_hour, own.result_hour)) } else { .None } }
+priv fn spans_of(mut r: Draws, most: u64) -> Vec<game.model.battle_link.HourSpan> {
+    let at = r.below(20).to_i32()
+    r.many(most, { mut r =>
+        let first = at
+        let last = first + r.below(8).to_i32()
+        at = last + 1 + r.below(5).to_i32()
+        game.model.battle_link.HourSpan { first, last }
+    })
+}
+
+pub fn battles(mut r: Draws, mut o: str) {
+    for _ in 0..4000 {
+        texts(mut r, mut o)
+        sinkings(mut r, mut o)
+        links(mut r, mut o)
+        land_battle(mut r, mut o)
+        naval_battle(mut r, mut o)
+        let a = r.long()
+        let b = r.long()
+        let nice = game.model.land_battle.nice_ceiling(r.below(1_000_000).to_i64())
+        let pieces = r.amount()
+        let price = r.amount()
+        let items = r.many(4, { mut r =>
+            let amount = r.amount()
+            (amount, r.maybe({ mut r => r.amount() }))
+        })
+        o.push("scale $a ${game.model.land_battle.nice_ceiling(a)} $nice ${p(game.model.land_battle.design_ic_fixed5(a, b))} ${p(game.model.land_battle.design_ic_fixed5(pieces, price))} ${p(game.model.land_battle.total_ic_fixed5(items))}\n")
+    }
+}
+
+priv fn texts(mut r: Draws, mut o: str) {
+    let any = r.many(6, { mut r =>
+        let first = r.below(40).to_i32()
+        game.model.battle_link.HourSpan { first, last: first + r.below(8).to_i32() - 1 }
+    })
+    let from = r.below(30).to_i32()
+    let as_of = r.below(40).to_i32()
+    let clamped: Option<(i32, i32)> = if game.model.battle_link.clamp_open_span(from, as_of, spans_of(mut r, 3)) is .Some(own) { .Some(span_text(own)) } else { .None }
+    o.push("merge ${p([span_text(span) for span in game.model.battle_link.merge_spans(any)])} ${p(clamped)}\n")
+    let far = [game.model.battle_link.HourSpan { first: std.i32.MIN, last: std.i32.MAX }, game.model.battle_link.HourSpan { first: r.int(), last: std.i32.MAX }]
+    o.push("far spans ${p([span_text(span) for span in game.model.battle_link.merge_spans(far)])}\n")
+    let sources = r.many(3, { mut r =>
+        let combat = r.next()
+        let start_hour = r.int()
+        game.model.battle_link.SourceSpan { combat, start_hour, end_hour: r.int() }
+    })
+    let written: Vec<str> = [game.model.battle_link.encode_spans(any), game.model.battle_link.encode_source_spans(sources)]
+    let combat = r.next()
+    let start_hour = r.int()
+    let result_only_hour = r.maybe({ mut r => r.int() })
+    written.push(game.model.battle_link.LandBattleKey { combat, start_hour, result_only_hour }.encode())
+    let live = r.next()
+    let naval: game.model.battle_link.NavalBattleKey = .Live { combat: live, first_hour: r.int() }
+    written.push(naval.encode())
+    let known: game.model.battle_link.NavalBattleKey = .Result { id: r.next() }
+    written.push(known.encode())
+    written.push(game.model.battle_link.NavalCombatRef { combat: r.below(3) }.encode())
+    let id = r.next()
+    let from_hour = r.int()
+    written.push(game.model.battle_link.ResultRef { id, from_hour, result_hour: r.int() }.encode())
+    let sink_hour = r.int()
+    let born = r.int()
+    written.push(game.model.naval_battle.encode_sinking_subject(sink_hour, game.model.battle_link.OccurrenceId { born, id: r.next() }))
+    written.push(r.word())
+    for text in written {
+        let broken = if r.one_in(3) { damaged(mut r, text) } else { text.clone() }
+        parse(mut o, broken)
+    }
+}
+
+priv fn parse(mut o: str, text: str) {
+    let spans: Option<Vec<(i32, i32)>> = if game.model.battle_link.parse_spans(text) is .Some(own) { .Some([span_text(span) for span in own]) } else { .None }
+    let sources: Option<Vec<(u64, i32, i32)>> = if game.model.battle_link.parse_source_spans(text) is .Some(own) { .Some([(span.combat, span.start_hour, span.end_hour) for span in own]) } else { .None }
+    let land: Option<(u64, i32, Option<i32>)> = if game.model.battle_link.LandBattleKey.parse(text) is .Some(own) { .Some((own.combat, own.start_hour, own.result_only_hour)) } else { .None }
+    let naval: Option<(u64, Option<i32>)> = .None
+    if game.model.battle_link.NavalBattleKey.parse(text) is .Some(own) {
+        naval = match own {
+            .Live { combat, first_hour } => .Some((combat, .Some(first_hour)))
+            .Result(id) => .Some((id, .None))
+        }
+    }
+    let combat: Option<u64> = if game.model.battle_link.NavalCombatRef.parse(text) is .Some(own) { .Some(own.combat) } else { .None }
+    let sinking: Option<(i32, i32, u64)> = if game.model.naval_battle.parse_sinking_subject(text) is .Some(own) { .Some((own.0, own.1.born, own.1.id)) } else { .None }
+    o.push("parse ${p(text)} ${p(spans)} ${p(sources)} ${p(land)} ${p(naval)} ${p(combat)} ${p(result_text(game.model.battle_link.ResultRef.parse(text)))} ${p(sinking)}\n")
+}
+
+priv fn match_text(matched: game.model.battle_link.SinkingMatch) -> str {
+    match matched {
+        .Linked(link) => p((link.combat, link.live_first_hour, result_text(link.result)))
+        .Unlinked(why) => "!${p(why.message())}"
+    }
+}
+
+priv fn sinkings(mut r: Draws, mut o: str) {
+    let live = r.many(3, { mut r =>
+        let first_hour = r.below(20).to_i32()
+        let last_hour = first_hour + r.below(12).to_i32()
+        game.model.battle_link.LiveIncarnation { first_hour, last_hour, deletion_hour: r.maybe({ mut _r => last_hour + 1 }) }
+    })
+    let results = r.many(3, { mut r =>
+        let start_hour = r.below(20).to_i32()
+        let result_id = r.below(2)
+        let result_hour = r.below(30).to_i32()
+        let from_hour = r.below(30).to_i32()
+        game.model.battle_link.ResultSourceLink { result_id, result_hour, from_hour, start_hour, end_hour: start_hour + r.below(12).to_i32() }
+    })
+    let combat = r.below(9)
+    let matched = game.model.battle_link.resolve_sinking(combat, r.below(30).to_i32(), live, results)
+    let (gated, later) = game.model.battle_link.gate_sinking_at_hour(matched, r.below(30).to_i32())
+    let gone = r.one_in(2)
+    let last = if r.one_in(9) { std.i32.MAX } else { r.below(30).to_i32() }
+    let at_last = !r.one_in(5)
+    let at_next = !r.one_in(5)
+    o.push("sinking ${match_text(matched)} ${match_text(gated)} ${p(later)} ${p(game.model.battle_link.proven_deletion_hour(gone, last, 20, at_last, at_next, r.one_in(5)))}\n")
+}
+
+priv fn observer(who: Result<game.model.battle_link.Observer, game.Refused>) -> str {
+    match who {
+        .Ok(own) => p((own.slot, own.tag.clone()))
+        .Err(why) => "!${p(why)}"
+    }
+}
+
+priv fn links(mut r: Draws, mut o: str) {
+    let kind: game.model.battle_link.BattleKind = if r.one_in(2) { .Land } else { .Naval }
+    let revision = r.word()
+    let scope = game.model.battle_link.Scope { revision, branch: r.below(3) }
+    let combat = r.maybe({ mut r => r.below(9) })
+    let live_spans = spans_of(mut r, 3)
+    let province = r.maybe({ mut r => r.below(9).to_u32() })
+    let lead_slot = r.maybe({ mut r => r.below(9).to_u32() })
+    let lead_tag = r.maybe({ mut r => r.word() })
+    let lead_missing = r.maybe({ mut r => r.word() })
+    let result = r.maybe({ mut r =>
+        let id = r.below(9)
+        let from_hour = r.below(50).to_i32()
+        game.model.battle_link.ResultRef { id, from_hour, result_hour: r.below(50).to_i32() }
+    })
+    let start_hour = r.below(30).to_i32()
+    let end_hour = r.maybe({ mut r => r.below(50).to_i32() })
+    let end_seen = r.one_in(2)
+    let within_hour = r.one_in(2)
+    let link = game.model.battle_link.BattleLink { scope, occurrence: game.model.battle_link.OccurrenceId { born: 1, id: 2 }, kind, combat, live_spans, province, lead_slot, lead_tag, lead_missing, result, start_hour, end_hour, end_seen, within_hour }
+    let first = r.below(20).to_i32()
+    let branch = game.model.battle_link.HourSpan { first, last: first + r.below(50).to_i32() }
+    let at = r.below(60).to_i32()
+    let selected = try link.at_hour(at, branch, r.maybe({ mut r => r.below(60).to_i32() }))
+    o.push("observer ${observer(try link.observer())}\n")
+    match selected {
+        .Err(why) => o.push("no battle ${p(why)}\n")
+        .Ok(held) => {
+            let playback: Option<(i32, i32)> = if held.playback_span is .Some(span) { .Some(span_text(span)) } else { .None }
+            o.push("battle ${p([span_text(span) for span in held.link.live_spans])} ${p(result_text(held.link.result))} ${p(held.link.end_hour)} ${p(held.link.end_seen)} ${held.as_of_hour} ${p(playback)} ${held.initial_hour} ${p(held.link.within_hour)} ${p(held.link.scope.revision)} ${p(held.link.province)}\n")
+            for _ in 0..3 {
+                let hour = r.below(60).to_i32()
+                let selection = try held.selection_at(hour)
+                let chosen = match selection {
+                    .Ok(.Land(id)) => p((0u8, id))
+                    .Ok(.Naval(id)) => p((1u8, id))
+                    .Ok(.NavalResult(id)) => p((2u8, id))
+                    .Err(why) => "!${p(why)}"
+                }
+                o.push("selection $hour $chosen ${p(held.battle_tab_refusal(hour))}\n")
+            }
+            o.push("observer ${observer(try held.observer())}\n")
+        }
+    }
+}
+
+priv fn figure<T: Put>(figure: game.model.land_battle.Figure<T>) -> str {
+    match figure {
+        .Known { value, so_far } => "${p(value)} ${p(so_far)}"
+        .Missing(why) => p(why)
+    }
+}
+priv fn chart(runs: [game.model.land_battle.ChartRun]) -> str { p([((run.first_hour, run.last_hour), run.value, run.break_before) for run in runs]) }
+priv fn countries(sides: [game.model.land_battle.SideCountries; 2]) -> str { "${p(sides[0].slots)} ${p(sides[0].missing_reason)} ${p(sides[1].slots)} ${p(sides[1].missing_reason)}" }
+
+priv const RESULTS: [game.model.land_battle.BattleResult; 4] = [.Ongoing, .AttackerWon, .DefenderWon, .Unknown]
+priv fn men(mut r: Draws) -> Result<i64, str> { if r.one_in(4) { .Err(r.word()) } else { .Ok(r.below(9000).to_i64()) } }
+priv fn two_men(mut r: Draws) -> [Result<i64, str>; 2] {
+    let first = men(mut r)
+    [first, men(mut r)]
+}
+priv fn slots(mut r: Draws) -> Vec<u32> { r.many(2, { mut r => r.below(9).to_u32() }) }
+priv fn two_slots(mut r: Draws) -> [Vec<u32>; 2] {
+    let first = slots(mut r)
+    [first, slots(mut r)]
+}
+priv fn two_flags(mut r: Draws) -> [bool; 2] {
+    let first = r.one_in(4)
+    [first, r.one_in(4)]
+}
+priv fn two_counts(mut r: Draws) -> [Option<u32>; 2] {
+    let first = r.maybe({ mut r => r.below(30).to_u32() })
+    [first, r.maybe({ mut r => r.below(30).to_u32() })]
+}
+priv fn entries(mut r: Draws) -> Result<Vec<game.model.land_battle.EquipmentEntry>, str> {
+    if r.one_in(5) { return .Err(r.word()) }
+    .Ok(r.many(5, { mut r =>
+        let variant = r.below(4)
+        let name = r.maybe({ mut r => r.word() })
+        let name_missing = r.maybe({ mut r => r.word() })
+        let amount_raw = if r.one_in(3) { 0 } else { r.below(9).to_i64() }
+        game.model.land_battle.EquipmentEntry { variant, name, name_missing, amount_raw, ic_fixed5: r.maybe({ mut r => if r.one_in(5) { std.i64.MAX } else { r.below(100).to_i64() } }) }
+    }))
+}
+priv fn entry_text(rows: Option<Vec<game.model.land_battle.EquipmentEntry>>) -> str { if rows is .Some(own) { "+${p([((row.variant, row.name.clone()), (row.name_missing.clone(), row.amount_raw), row.ic_fixed5) for row in own])}" } else { "-" } }
+priv fn merged_text(rows: Result<Vec<game.model.land_battle.MergedDesignLoss>, str>) -> str {
+    match rows {
+        .Ok(own) => p([((row.name.clone(), row.name_missing.clone()), (row.amount_raw, row.ic_fixed5), row.designs) for row in own])
+        .Err(why) => "!${p(why)}"
+    }
+}
+
+priv fn land_battle(mut r: Draws, mut o: str) {
+    let result = RESULTS[r.below(4)]
+    let runs: Vec<game.model.land_battle.CourseRun> = []
+    for span in spans_of(mut r, 4) {
+        let divisions = two_counts(mut r)
+        let men = two_men(mut r)
+        let countries = two_slots(mut r)
+        runs.push(game.model.land_battle.CourseRun { first_hour: span.first, last_hour: span.last, divisions, men, countries, countries_unknown: two_flags(mut r) })
+    }
+    let at = r.below(20).to_i32()
+    let reads = r.many(5, { mut r =>
+        at += 1 + r.below(8).to_i32()
+        let terminal = r.one_in(5)
+        let manpower = two_men(mut r)
+        let ic_fixed5 = two_men(mut r)
+        let first = entries(mut r)
+        let second = entries(mut r)
+        game.model.land_battle.LossRead { hour: at, terminal, manpower, ic_fixed5, equipment: [first, second] }
+    })
+    let result_only_hour = r.maybe({ mut _r => 3i32 })
+    let end_hour = r.maybe({ mut r => r.below(50).to_i32() })
+    let end_seen = r.one_in(2)
+    let result_missing = r.maybe({ mut r => r.word() })
+    let final_countries = two_slots(mut r)
+    let final_countries_unknown = two_flags(mut r)
+    let peak_first = r.maybe({ mut _r => 5u32 })
+    let peak_second = r.maybe({ mut _r => 6u32 })
+    let men_missing = r.maybe({ mut r => r.word() })
+    let ic_missing = r.maybe({ mut r => r.word() })
+    let course = game.model.land_battle.LandBattleCourse {
+        key: game.model.battle_link.LandBattleKey { combat: 1, start_hour: 2, result_only_hour }, start_hour: 2, start_exact: true, end_hour, end_seen, end_missing: .None,
+        province: .None, place: .None, place_missing: .None, terrain: .None, terrain_missing: .None, result, result_missing, final_countries, final_countries_unknown,
+        peak_divisions: [peak_first, peak_second], men_missing, ic_missing, runs, reads, progress: [], gaps: [],
+    }
+    for _ in 0..2 {
+        let hour = r.below(60).to_i32()
+        let as_of = r.below(60).to_i32()
+        let span = r.maybe({ mut r => game.model.battle_link.HourSpan { first: 0, last: r.below(60).to_i32() } })
+        for settled in [false, true] { land_at(mut o, course, hour, as_of, span, settled) }
+        let losses = course.casualty_series(as_of)
+        let divisions = course.division_series(as_of)
+        o.push("series ${chart(losses[0])} ${chart(losses[1])} ${chart(divisions[0])} ${chart(divisions[1])}\n")
+    }
+    if entries(mut r) is .Ok(rows) {
+        let text = game.model.land_battle.encode_equipment_entries(rows)
+        o.push("equipment text ${p(text)} ${entry_text(game.model.land_battle.decode_equipment_entries(text))}\n")
+        let broken = damaged(mut r, text)
+        o.push("equipment text damaged ${p(broken)} ${entry_text(game.model.land_battle.decode_equipment_entries(broken))}\n")
+    }
+}
+
+priv fn land_at(mut o: str, course: game.model.land_battle.LandBattleCourse, hour: i32, as_of: i32, span: Option<game.model.battle_link.HourSpan>, settled: bool) {
+    for side in course.figures_at(hour, settled, as_of, { hour => "<$hour>" }) { o.push("land side ${figure(side.divisions)} ${figure(side.men)} ${figure(side.casualties)} ${figure(side.ic_fixed5)}\n") }
+    let ended = match course.result_at(hour, settled) {
+        .Ongoing => "ongoing"
+        .UnderWay => "under way"
+        .AttackerWon => "attacker"
+        .DefenderWon => "defender"
+        .Unknown { reason } => "unknown $reason"
+        .Gap { reason } => "gap $reason"
+    }
+    o.push("land $hour $as_of ${p(settled)} ${p(ended)} ${p(course.gated_end_hour(as_of))} ${p(course.settled(hour, span, as_of))} ${p(countries(course.countries_at(hour, settled)))}\n")
+    if course.equipment_at(hour, settled, as_of, { variant => better(variant) }) is .Some(at) { o.push("equipment ${at.hour} ${p(at.terminal)} ${merged_text(at.sides[0])} ${merged_text(at.sides[1])} ${all(at.zero_counts)}\n") }
+}
+priv fn better(variant: u64) -> Option<str> { if variant == 2 { .Some("Better") } else { .None } }
+
+priv const STATUSES: [game.model.naval_battle.NavalBattleStatus; 4] = [.Ongoing, .AttackerWon, .DefenderWon, .Unknown]
+priv fn status_number(status: game.model.naval_battle.NavalBattleStatus) -> u64 {
+    match status {
+        .Ongoing => 0
+        .AttackerWon => 1
+        .DefenderWon => 2
+        .Unknown => 3
+    }
+}
+priv fn why(mut r: Draws) -> Option<str> { r.maybe({ mut r => r.word() }) }
+priv fn two_whys(mut r: Draws) -> [Option<str>; 2] {
+    let first = why(mut r)
+    [first, why(mut r)]
+}
+priv fn fleet(mut r: Draws) -> game.model.naval_battle.NavalFleetSide {
+    let names = r.many(3, { mut r => r.word() })
+    game.model.naval_battle.NavalFleetSide { names, unknown: why(mut r) }
+}
+priv fn fleet_text(side: game.model.naval_battle.NavalFleetSide) -> str { p((side.names.clone(), side.unknown.clone())) }
+priv fn decoded_fleet(side: Option<game.model.naval_battle.NavalFleetSide>) -> str { if side is .Some(own) { "+${fleet_text(own)}" } else { "-" } }
+
+priv fn naval_battle(mut r: Draws, mut o: str) {
+    let at = r.below(10).to_i32()
+    let reads = r.many(5, { mut r =>
+        at += 1 + r.below(8).to_i32()
+        let status = STATUSES[r.below(4)]
+        let resulted = r.one_in(3)
+        let ships = two_counts(mut r)
+        let convoys = two_counts(mut r)
+        let ships_sunk = two_counts(mut r)
+        let convoys_sunk = two_counts(mut r)
+        let ic_first = r.maybe({ mut r => r.amount() })
+        let ic_second = r.maybe({ mut r => r.amount() })
+        let countries = two_slots(mut r)
+        game.model.naval_battle.NavalCourseRead { hour: at, status, resulted, ships, convoys, ships_sunk, convoys_sunk, ic_fixed5: [ic_first, ic_second], countries, countries_missing: two_whys(mut r) }
+    })
+    let fleet_at = r.below(10).to_i32()
+    let fleet_reads = r.many(3, { mut r =>
+        fleet_at += 1 + r.below(9).to_i32()
+        let first = fleet(mut r)
+        let second = fleet(mut r)
+        game.model.naval_battle.NavalFleetRead { hour: fleet_at, sides: [first, second] }
+    })
+    let named_ships = r.many(5, { mut r =>
+        let sink_hour = r.below(4).to_i32()
+        let known_at = r.below(40).to_i32()
+        game.model.naval_battle.NavalNamedShip { sink_hour, known_at, name: why(mut r), class_name: .None, cause: .None, cause_missing: .None }
+    })
+    let end_hour = r.maybe({ mut r => r.below(50).to_i32() })
+    let end_seen = r.one_in(2)
+    let status = STATUSES[r.below(4)]
+    let result_hour = r.maybe({ mut r => r.below(50).to_i32() })
+    let final_countries = two_slots(mut r)
+    let final_countries_missing = two_whys(mut r)
+    let ship_read = r.maybe({ mut r => r.below(40).to_i32() })
+    let gaps = spans_of(mut r, 2)
+    let battle = game.model.naval_battle.NavalBattleDetail {
+        key: .Result { id: 1 }, start_hour: 1, end_hour, end_seen, province: .None, port_strike: false, place: .None, place_missing: .None, status, result_hour,
+        final_countries, final_countries_missing, reads, fleet_reads, named_ships, ship_read, gaps, unavailable: .None,
+    }
+    for _ in 0..2 {
+        let hour = r.below(50).to_i32()
+        let as_of = r.below(50).to_i32()
+        let span = r.maybe({ mut r => game.model.battle_link.HourSpan { first: 0, last: r.below(60).to_i32() } })
+        for settled in [false, true] { naval_at(mut o, battle, hour, as_of, span, settled) }
+    }
+    o.push("status ${p(status.name())} ${status_number(game.model.naval_battle.NavalBattleStatus.named(status.name()))} ${status_number(game.model.naval_battle.NavalBattleStatus.named(r.word()))}\n")
+    let text = game.model.naval_battle.encode_fleet_side(fleet(mut r))
+    o.push("fleet text ${p(text)} ${decoded_fleet(game.model.naval_battle.decode_fleet_side(text))}\n")
+    let broken = damaged(mut r, text)
+    o.push("fleet text damaged ${p(broken)} ${decoded_fleet(game.model.naval_battle.decode_fleet_side(broken))}\n")
+    let listed = slots(mut r)
+    let written = game.model.naval_battle.encode_country_side(listed, why(mut r))
+    o.push("country text ${p(written)} ${p(game.model.naval_battle.decode_country_side(written))}\n")
+    let torn = damaged(mut r, written)
+    o.push("country text damaged ${p(torn)} ${p(game.model.naval_battle.decode_country_side(torn))}\n")
+}
+
+priv fn naval_at(mut o: str, battle: game.model.naval_battle.NavalBattleDetail, hour: i32, as_of: i32, span: Option<game.model.battle_link.HourSpan>, settled: bool) {
+    for side in battle.figures_at(hour, settled, as_of) { o.push("naval side ${figure(side.ships)} ${figure(side.convoys)} ${figure(side.ships_sunk)} ${figure(side.convoys_sunk)} ${figure(side.ic_fixed5)}\n") }
+    let ended = match battle.result_at(hour, settled, as_of) {
+        .Ongoing => "ongoing"
+        .UnderWay => "under way"
+        .AttackerWon => "attacker"
+        .DefenderWon => "defender"
+        .Unknown { reason } => "unknown $reason"
+        .Gap { reason } => "gap $reason"
+    }
+    let (fleet_hour, fleets) = battle.fleets_at(hour, settled, as_of)
+    let (ship_hour, ships) = battle.named_ships_at(hour, settled, as_of)
+    o.push("naval $hour $as_of ${p(settled)} ${p(ended)} ${p(battle.gated_end_hour(as_of))} ${p(battle.in_gap(hour))} ${p(battle.settled(hour, span, as_of))} ${p(battle.read_at(hour, settled, as_of))} ${p(countries(battle.countries_at(hour, settled, as_of)))} ${p(fleet_hour)} ${fleet_text(fleets[0])} ${fleet_text(fleets[1])} ${p(ship_hour)} ${p(ships)}\n")
+}

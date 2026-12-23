@@ -1,0 +1,64 @@
+Unit B1: pkg/game (without number/euclid, fixed5, order, wide and without text), pkg/sys/process, pkg/sys/heap
+commit       c36a9336ed0bb689dc834ee2e862eb1b05f0b1a4 on blood/B1, with t3/rewrite-repo-in-blood-1 at d55fe9ae88 merged last
+reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb
+compiler     v0.0.19 as in blood/toolchain/pin.toml, which has no patches yet: the patched one still has to accept this
+
+COMPARED (the commands are in B1.toml)
+air: 87089 lines, 0 differ
+battles: 211506 lines, 0 differ
+constants: 466 lines, 0 differ
+folders: 132 lines, 0 differ
+fuel: 8000 lines, 0 differ
+land: 8000 lines, 0 differ
+model: 161311 lines, 0 differ
+peace: 103314 lines, 0 differ
+time: 187522 lines, 0 differ
+values: 61734 lines, 0 differ
+wars: 277488 lines, 0 differ
+0 lines differ
+In all 1,106,562 lines. Also 0 with BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1, built for an old processor, and on Linux
+(Ubuntu 24.04 under WSL, optimised), where folders has 133 lines from Rust's folder code built for Linux.
+
+TESTS
+python tools/blood.py test pkg/game pkg/sys/process pkg/sys/heap
+ok listed=0 picked=44 executed=23 passed=44 failed=0 skipped=0 refused=0 cached=21
+The same count passes with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1 and with --guard. On Linux, pkg/game and all of pkg/sys:
+ok listed=0 picked=67 executed=67 passed=67 failed=0 skipped=0 refused=0
+Ported: eta_tests of engine-native/src/cunit.rs. The tests of engine-heap and engine-allocation are about their own allocator
+and SharedBox, which are gone; the other Rust crates of the unit have none.
+
+READ BACK FROM WINDOWS
+The thread levels, the upper half of the cores and the last core are the asked ones, and the thread's own again after leave.
+With the app's manifest (crates/engine-heap/segment-heap.manifest) a program has the segment heap, without it not; that was
+tried once by hand, no test does it. Freed memory goes back to the system.
+
+A WRONG VALUE IN THE CODE IS FOUND
+184 of them, one at a time, in every folder: air, fuel, land, model, number, time, values, sys/process, sys/heap. 25 were not
+seen at first. 20 of these are found now, by new tests, new inputs or the part `constants`. The other 5 change no answer here:
+air/superiority 50, model/casualties 17, number/wide_float 7, sys/heap/heap 21 (one nanosecond) and 30 (only where the
+system does not say).
+
+PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT REACH: 17 of 454, by name; each has a test
+VariantDesignState.with_sources
+Chord.with_ctrl
+ChildCensus.track
+ChildCensus.untrack
+ChildCensus.prune_exited
+Folders.from_env
+Folders.refuse_the_users_own
+enter
+enter_half
+enter_last_core
+usable_processors
+available_memory
+process_ns
+return_freed
+Collecting.collect
+committed
+is_segmented
+
+CATCH_UNWIND
+None in the Rust code of the unit.
+
+NOT DONE HERE
+Speed: not timed. A second reader: the lead's. B1.toml has one [[allowed]] entry that waits for the lead's yes.

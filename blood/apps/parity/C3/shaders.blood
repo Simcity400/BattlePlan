@@ -1,0 +1,254 @@
+/// The kind `shaders`: every effect as the two readers give it, the flags of the countries and the trains.
+namespace parity_c3
+
+fn Dump.blend(mut d: Dump, x: content.gui.pdxshader.BlendState) {
+    d.flags([x.enable, x.alpha_test])
+    d.numbers([x.source, x.dest, x.op, x.source_alpha, x.dest_alpha, x.op_alpha, x.write_mask])
+}
+fn Dump.depth(mut d: Dump, x: content.gui.pdxshader.DepthStencilState) {
+    d.flags([x.depth_enable, x.stencil_enable])
+    d.numbers([x.depth_write_mask, x.depth_function, x.stencil_read_mask, x.stencil_write_mask, x.front_fail, x.front_depth_fail, x.front_pass, x.front_function, x.stencil_ref])
+}
+fn Dump.raster(mut d: Dump, x: content.gui.pdxshader.RasterizerState) {
+    d.numbers([x.fill_mode, x.cull_mode])
+    d.i32(x.depth_bias)
+    d.floats([x.depth_bias_clamp, x.slope_scaled_depth_bias])
+    d.flags([x.front_ccw, x.scissor, x.multisample])
+}
+fn filter_number(x: content.gui.pdxshader.Filter) -> u8 { match x { .None => 0, .Point => 1, .Linear => 2, .Anisotropic => 3 } }
+fn address(x: content.gui.pdxshader.Address) -> u8 { match x { .Wrap => 0, .Mirror => 1, .Clamp => 2, .Border => 3, .MirrorOnce => 4 } }
+fn Dump.effect(mut d: Dump, own: content.gui.pdxshader.Effect) {
+    d.text(own.path)
+    d.bytes.push_bytes(own.identity)
+    for (name, id) in own.includes {
+        d.text(name)
+        d.flag(id is .Some(_))
+        if id is .Some(known) { d.bytes.push_bytes(known) }
+    }
+    for at in 0u64..3 {
+        for x in own.stages[at].samplers {
+            d.held(x.name)
+            d.numbers([x.kind, x.index])
+            d.f32(x.lod_bias)
+            d.ints([x.min_lod, x.max_lod, x.max_anisotropy])
+            for byte in [filter_number(x.mag), filter_number(x.min), filter_number(x.mip), address(x.address_u), address(x.address_v)] { d.byte(byte) }
+        }
+        for x in own.stages[at].constant_buffers {
+            d.numbers(x.arguments)
+            for (a, b, c) in x.members {
+                d.held(a)
+                d.held(b)
+                d.i32(c)
+            }
+        }
+        for x in own.stages[at].vertex_structs {
+            d.held(x.name)
+            for member in x.members {
+                d.held(member.directive)
+                d.held(member.kind)
+                d.held(member.name)
+                d.held(member.semantic)
+            }
+        }
+        for (a, b) in own.stages[at].main_code {
+            d.held(a)
+            d.held(b)
+        }
+        d.held(own.stages[at].code)
+    }
+    for at in 0..own.techniques.len() {
+        let x = own.techniques[at].clone()
+        for text in [x.name.clone(), x.vertex_shader.clone(), x.pixel_shader.clone(), x.blend_state.clone(), x.depth_stencil_state.clone(), x.rasterizer_state.clone()] { d.held(text) }
+        for text in x.defines { d.held(text) }
+        d.blend(own.blend(x))
+        let first = std.slice.find_index(own.techniques, { other => content.parser.same_word(other.name, x.name) }) ?? 0
+        d.flag(own.technique(x.name) is .Some(_) && first == at)
+    }
+    for (name, x) in own.blend_states {
+        d.held(name)
+        d.blend(x)
+    }
+    for (name, x) in own.depth_stencil_states {
+        d.held(name)
+        d.depth(x)
+    }
+    for (name, x) in own.rasterizer_states {
+        d.held(name)
+        d.raster(x)
+    }
+    let slots = try own.sampler_slots()
+    match slots {
+        .Ok(all) => for at in 0..all.len() {
+            d.flag(all[at] is .Some(_))
+            if all[at] is .Some(row) { d.held(row.name) }
+        }
+        .Err(refused) => d.text(refused.why)
+    }
+}
+fn program_filter(x: content.gui.pdxshader.program.Filter) -> u8 { match x { .Point => 0, .Linear => 1, .Anisotropic => 2 } }
+fn Dump.declared(mut d: Dump, own: content.gui.pdxshader.program.Declarations) {
+    for x in own.samplers {
+        d.text(x.name)
+        d.u32(x.index)
+        d.flag(x.cube)
+        for byte in [program_filter(x.mag), program_filter(x.min), program_filter(x.mip), address(x.u), address(x.v), address(x.w)] { d.byte(byte) }
+        d.f32(x.lod_bias)
+        d.ints([x.min_lod, x.max_lod])
+    }
+    for x in own.structures {
+        d.text(x.name)
+        d.text(x.body)
+        for member in x.members {
+            d.text(member.ty)
+            d.text(member.name)
+            d.text(member.semantic)
+        }
+    }
+    for x in own.buffers {
+        d.numbers([x.index, x.legacy_register])
+        d.text(x.body)
+    }
+    for x in own.code {
+        d.text(x.path)
+        d.text(x.text)
+    }
+    for x in own.entries {
+        d.text(x.name)
+        d.text(x.source.path)
+        d.text(x.source.text)
+    }
+}
+fn Dump.program(mut d: Dump, own: content.gui.pdxshader.program.Program) {
+    d.text(own.effect)
+    d.bytes.push_bytes(own.identity)
+    for x in own.dependencies { d.held(x) }
+    for x in own.warnings { d.text(x) }
+    d.text(own.header.path)
+    d.text(own.header.text)
+    for stage in [content.gui.pdxshader.program.Stage.Common, .Vertex, .Pixel] { d.declared(own.declarations(stage)) }
+    for index in 0u32..18 {
+        let found = own.sampler(index)
+        d.flag(found is .Some(_))
+        if found is .Some(x) { d.text(x.name) }
+    }
+    for at in 0..own.techniques.len() {
+        let x = own.techniques[at].clone()
+        let first = std.slice.find_index(own.techniques, { other => content.parser.same_word(other.name, x.name) }) ?? 0
+        d.flag(own.technique(lossy(content_upper(x.name))) is .Some(_) && first == at)
+        d.blend(own.blend(x))
+        d.depth(own.depth_stencil(x))
+        d.raster(own.rasterizer(x))
+        for stage in [content.gui.pdxshader.program.Stage.Common, .Vertex, .Pixel] {
+            let text = try own.hlsl(x, stage, ["PLACE 1", "OTHER(a) a"])
+            d.text(match text { .Ok(code) => code.clone(), .Err(refused) => "!${refused.why}" })
+        }
+    }
+}
+fn words_behind_float(own: content.gui.pdxshader.program.Program) -> std.BTreeSet<str> {
+    let floats: std.BTreeSet<str> = std.BTreeSet.new()
+    let _ = floats.insert("nothing")
+    let texts: Vec<str> = [code.text.clone() for code in own.common.code]
+    for code in own.pixel.code { texts.push(code.text.clone()) }
+    for text in texts {
+        let words = game.text.words(text)
+        for at in 1..words.len() {
+            if words[at - 1] != "float" { continue }
+            let bytes = std.bytes.of_str(words[at])
+            let end = bytes.len()
+            while end > 0 && bytes[end - 1] == ';' { end -= 1 }
+            let _ = floats.insert(lossy(bytes[..end]))
+        }
+    }
+    floats
+}
+
+fn shaders(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
+    let names = layers.descriptor_paths("gfx", [".shader"])?
+    for name in ["gfx/FX/buttonstate.lua", "gfx/FX/progress.lua", "gfx/FX/nothing.lua", "", "gfx/FX/text.lua.lua"] { names.push(own_bytes(name)) }
+    for name in names {
+        let shown = content.escape_ascii(name)
+        let d = Dump.new()
+        let loaded = content.gui.pdxshader.load(layers, name)
+        d.flag(loaded is .Some(_))
+        if loaded is .Some(own) { d.effect(own) }
+        out.push_str("effect $shown ${content.escape_ascii(content.gui.pdxshader.effect_path(name))} ${d.shown()}\n")
+        let read = try content.gui.pdxshader.program.read(layers, name)
+        match read {
+            .Err(refused) => out.push_str("program $shown !${one_line(refused.why)}\n")
+            .Ok(own) => told_program(shown, own, mut out)
+        }
+    }
+    let defines = content.defines.read(layers)?
+    for set in [content.gui.flags.FlagSet.Normal, .Medium, .Small] { told_flags(layers, set, defines, mut out)? }
+    trains(layers, mut out)?
+}
+fn told_program(name: str, own: content.gui.pdxshader.program.Program, mut out: std.bytes.Bytes) {
+    let d = Dump.new()
+    d.program(own)
+    out.push_str("program $name ${own.techniques.len()} ${own.dependencies.len()} ${own.warnings.len()} ${d.shown()}\n")
+    let count: u64 = 0
+    for float in words_behind_float(own).to_vec_cloned() {
+        if count == 120 { break }
+        count += 1
+        let value = try own.static_float(float, ["PLACE=1"])
+        out.push_str("float $float ${one_line(match value { .Ok(x) => bits(x), .Err(refused) => "!${refused.why}" })}\n")
+    }
+}
+fn told_flags(layers: content.layers.Layers, set: content.gui.flags.FlagSet, defines: content.defines_values.Defines, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let cell = set.cell(defines)?
+    let folder = set.directory()
+    out.push_str("flags $folder [${cell[0]}, ${cell[1]}]\n")
+    let random = Random { state: 17 }
+    for path in layers.descriptor_paths(std.bytes.of_str(folder)[..folder.len() - 1], [".tga"])? {
+        let bytes = layers.read_uncovered(path)?
+        for turn in 0..2 {
+            let read = try content.gui.flags.decode_checked(bytes, cell)
+            let shown: str = match read { .Ok(x) => "${x.width}x${x.height} ${sha(x.pixels)}", .Err(failure) => match failure { .EngineRefused => "EngineRefused", .Truncated => "Truncated" } }
+            out.push_str("flag ${lossy(path)} $turn $shown\n")
+            if bytes.is_empty() { break }
+            let at = random.below(std.num.min(bytes.len(), 20))
+            bytes[at] = random.next().to_u8()
+            if random.below(3) == 0 {
+                let end = random.below(bytes.len())
+                bytes.truncate(end)
+            }
+        }
+    }
+}
+fn places(xs: Vec<u64>) -> str { "[${std.text.join(["$x" for x in xs], ", ")}]" }
+fn told_consists(name: str, table: std.BTreeMap<str, content.gui.train_gfx.Consist>, mut out: std.bytes.Bytes) { table.for_each { key, x => out.push_str("consist $name $key ${place(x.wagon_0)} ${place(x.wagon_1)} ${place(x.wagon_2)} ${place(x.wagon_last)} ${places(x.wagons)} ${places(x.fixed())}\n") } }
+fn trains(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let roster = content.map.mesh.descriptors.Roster.read(layers)?
+    let known = try content.gui.train_gfx.cultures(layers)
+    let cultures = match move known { .Ok(own) => own, .Err(failure) => {
+        failed(mut out, "cultures", failure)
+        return
+    } }
+    out.push_str("cultures {${std.text.join([game.text.quoted(own) for own in cultures.to_vec_cloned()], ", ")}}\n")
+    let tags: Set<str> = Set.new()
+    for tag in ["GER", "SOV", "ENG", "USA", "FRA", "ITA", "JAP"] { let _ = tags.insert(tag.clone()) }
+    let read = try content.gui.train_gfx.Database.read(layers, content.gui.train_gfx.Registries { tags, cultures, roster })
+    let database = match move read { .Ok(own) => own, .Err(failure) => {
+        failed(mut out, "trains", failure)
+        return
+    } }
+    for x in database.wagons {
+        let d = Dump.new()
+        d.floats([x.scale, x.rotation, x.length])
+        d.floats(x.shift)
+        out.push_str("wagon ${x.entity} ${d.shown()}\n")
+    }
+    told_consists("default", database.default, mut out)
+    database.countries.for_each { name, table => told_consists(name, table, mut out) }
+    database.cultures.for_each { name, table => told_consists(name, table, mut out) }
+    for line in database.diagnostics { out.push_str("train note ${one_line(line)}\n") }
+    for tag in [Option<str>.None, .Some("GER"), .Some("AFG")] {
+        for culture in [Option<str>.None, .Some("western_european_gfx"), .Some("asian_gfx")] {
+            for kind in ["train_equipment_1", "TRAIN_EQUIPMENT", "armored_train_equipment_1", "nothing"] {
+                let found = database.lookup(tag, culture, kind, "train_equipment")
+                let shown: str = if found is .Some(own) { "Some((${match own.0 { .Country => "Country", .Culture => "Culture", .Default => "Default" }}, ${places(own.1.wagons)}))" } else { "None" }
+                out.push_str("train ${debug(tag)} ${debug(culture)} $kind $shown\n")
+            }
+        }
+    }
+}
