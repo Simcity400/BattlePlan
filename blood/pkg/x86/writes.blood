@@ -1,0 +1,18 @@
+/// What an instruction may change, also without naming it as an operand.
+namespace x86
+
+/// Memory an instruction may write. An address relative to the instruction is a `displacement` without a `base`.
+@derive(Copy, Eq)
+pub struct WrittenMemory {
+    pub base: Register
+    pub index: Register
+    pub displacement: u64
+    pub memory_size: MemorySize
+}
+
+/// Whether it may write any part of `full`, which is a `full_register`.
+pub fn Instruction.writes_register(i: Instruction, full: Register) -> bool { missing() }
+/// Every register it may write, each as its `full_register` and once.
+pub fn Instruction.written_registers(i: Instruction) -> Vec<Register> { missing() }
+/// All memory it may write, the stack for a `push` or `call` included.
+pub fn Instruction.written_memory(i: Instruction) -> Vec<WrittenMemory> { missing() }

@@ -1,0 +1,44 @@
+namespace sys.memory
+
+/// What the four words at `address` and the last word of a copy of 40 bytes answer.
+priv fn read_all(address: u64) -> Vec<Option<u64>> needs { Guarded } {
+    let word: u64 = 0
+    let answers: Vec<Option<u64>> = []
+    let read = Guarded.read_8(address, mut word) != 0
+    answers.push(if read { .Some(word) } else { .None })
+    read = Guarded.read_16(address, mut word) != 0
+    answers.push(if read { .Some(word) } else { .None })
+    read = Guarded.read_32(address, mut word) != 0
+    answers.push(if read { .Some(word) } else { .None })
+    read = Guarded.read_64(address, mut word) != 0
+    answers.push(if read { .Some(word) } else { .None })
+    let bytes: [u8; 40] = [9; 40]
+    read = Guarded.read_bytes(address, mut bytes) != 0
+    answers.push(if read { .Some(std.bytes.load_u64_le(bytes, 32)) } else { .None })
+    answers
+}
+priv fn refused(answers: Vec<Option<u64>>) -> bool { answers.len() == 5 && answers.all { answer => answer.is_none() } }
+
+test "a read answers what is there, whole or not at all" {
+    provide { Guarded } {
+        let page = Guarded.test_page(1)
+        assert page != 0
+        let ones = 0x0101_0101_0101_0101u64
+        assert read_all(page) == [.Some(1), .Some(0x0101), .Some(0x0101_0101), .Some(ones), .Some(ones)]
+        assert read_all(page + 4056) == [.Some(1), .Some(0x0101), .Some(0x0101_0101), .Some(ones), .Some(ones)]
+        assert read_all(page + 4092) == [.Some(1), .Some(0x0101), .Some(0x0101_0101), .None, .None]
+        assert read_all(page + 4095) == [.Some(1), .None, .None, .None, .None]
+        assert refused(read_all(page + 4096))
+    }
+}
+
+test "a page that nobody may read stays that way" {
+    provide { Guarded } {
+        for kind in [0u32, 2] {
+            let page = Guarded.test_page(kind)
+            assert page != 0
+            for _ in 0u64..3 { assert refused(read_all(page)) && refused(read_all(page + 100)) }
+        }
+        assert refused(read_all(8))
+    }
+}

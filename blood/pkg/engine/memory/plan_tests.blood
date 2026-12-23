@@ -1,0 +1,50 @@
+namespace engine.memory
+
+test "a changed parent stops the plan before its children are read" {
+    let .Some(plan) = Plan.new([PlannedRead { address: 0x1000, to: 0, length: 1 }, PlannedRead { address: 0x1001, to: 1, length: 2 }], [PlannedCheck { after_reads: 1, at: 0, length: 1, expected: 0 }], [7], 3) else { fail Refused { why: "no plan" } }
+    let to: [u8; 3] = [0xcc; 3]
+    provide { Memory.Recorded(Image.at(0x1000, [8, 91, 92])) } {
+        provide { Memory.Counted } {
+            assert plan.run(mut to) == .Some(.Changed { completed_reads: 1 })
+            assert Counts.take().copies == 1
+        }
+    }
+    assert to == [8u8, 0xcc, 0xcc]
+    provide { Memory.Recorded(Image.at(0x1000, [7, 91, 92])) } { assert plan.run(mut to) == .Some(.Complete) }
+    assert to == [7u8, 91, 92]
+    provide { Memory.Recorded(Image.at(0x1000, [7, 91])) } { assert plan.run(mut to) == .Some(.Unreadable { completed_reads: 1 }) }
+    provide { Memory.Recorded(Image.at(0x1000, [7, 91, 92])) } { assert plan.run(mut to[..2]).is_none() }
+}
+
+test "a plan compares every byte of a check and writes only where it says" {
+    provide { Native, Memory.Live } {
+        let page = sys.memory.Guarded.test_page(1)
+        for width in [1u64, 2, 3, 4, 8, 12, 16, 24, 26, 32, 48, 64] {
+            for changed in 0..=width {
+                let expected = Vec.filled(width, 1u8)
+                if changed < width { expected[changed] ^= 1 }
+                let .Some(bare) = Plan.new([PlannedRead { address: page + 1, to: 2, length: width }], [PlannedCheck { after_reads: 1, at: 2, length: width, expected: 0 }], move expected, 128) else { fail Refused { why: "no plan" } }
+                let .Some(plan) = Plan.with_hints(move bare, [PlannedHint { after_reads: 0, address: page + 1, length: width }, PlannedHint { after_reads: 1, address: page, length: 1 }]) else { fail Refused { why: "no hints" } }
+                let to: [u8; 128] = [0xcc; 128]
+                let end: PlanEnd = if changed < width { .Changed { completed_reads: 1 } } else { .Complete }
+                assert plan.run(mut to) == .Some(end)
+                for i in 0u64..128 { assert to[i] == if i >= 2 && i < 2 + width { 1 } else { 0xcc } }
+            }
+        }
+    }
+}
+
+test "a plan that could leave its bounds is not made" {
+    let read = PlannedRead { address: 0x1000, to: 0, length: 4 }
+    let check = PlannedCheck { after_reads: 1, at: 0, length: 4, expected: 0 }
+    assert Plan.new([read], [check], Vec.zeroed_u8(4), 4).is_some()
+    assert Plan.new([read], [check], Vec.zeroed_u8(3), 4).is_none()
+    assert Plan.new([read], [], [], 3).is_none()
+    assert Plan.new([PlannedRead { address: 0, ..read }], [], [], 4).is_none()
+    assert Plan.new([PlannedRead { address: 1 << 47, ..read }], [], [], 4).is_none()
+    assert Plan.new([PlannedRead { to: std.u64.MAX, ..read }], [], [], 4).is_none()
+    assert Plan.new([read], [PlannedCheck { after_reads: 2, ..check }], Vec.zeroed_u8(4), 4).is_none()
+    assert Plan.new([read], [check, PlannedCheck { after_reads: 0, ..check }], Vec.zeroed_u8(4), 4).is_none()
+    let .Some(plan) = Plan.new([read], [], [], 4) else { fail Refused { why: "no plan" } }
+    assert Plan.with_hints(move plan, [PlannedHint { after_reads: 2, address: 0x1000, length: 8 }]).is_none()
+}

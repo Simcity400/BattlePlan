@@ -1,0 +1,24 @@
+/// Walks machine code instruction by instruction.
+namespace x86
+
+/// Machine code and a place in it. `ip` is the address of that place.
+@derive(Copy)
+pub struct Decoder {
+    priv code: [u8]
+    priv position: u64
+    priv ip: u64
+}
+
+pub fn Decoder.new(code: [u8], ip: u64) -> Decoder from { code } { Decoder { code, position: 0, ip } }
+
+/// Whether any byte is left.
+pub fn Decoder.can_decode(d: Decoder) -> bool { missing() }
+
+/// The instruction at the place, which moves behind it. See `Instruction.is_invalid`.
+pub fn Decoder.decode(mut d: Decoder) -> Instruction { missing() }
+
+/// Goes to a place in the code, no further than its end, whose address is `ip`.
+pub fn Decoder.move_to(mut d: Decoder, position: u64, ip: u64) { missing() }
+
+/// The first instruction of `code`, which lies at `ip`.
+pub fn decode(code: [u8], ip: u64) -> Instruction { missing() }

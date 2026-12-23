@@ -1,0 +1,10 @@
+namespace guide.stubs
+
+struct Invalid { why: str }
+struct Row { name: str }
+linear struct Handle { priv raw: u64 }
+
+pub fn rows(n: u64) -> Vec<Row> { sys.missing() }
+pub fn load(n: u64) -> Row needs { std.sys.Fs } fails { Invalid } { sys.missing() }
+pub fn longer(a: Row, b: Row) -> view str from { a, b } { sys.missing() }
+pub fn close(move h: Handle) { let Handle { .. } = move h; sys.missing() }   // linear: use it up first

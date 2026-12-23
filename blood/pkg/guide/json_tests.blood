@@ -1,0 +1,23 @@
+namespace guide.json
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")          // also: rename, alias, default, flatten, tag, transparent, deny_unknown_fields
+struct Answer { country_tag: str, @std.Json(omit_empty: true) lost: Vec<i64>, note: Option<str> }
+
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+enum Event { Stop, Wait(u32), Move(str, u16) }               // "stop"   {"wait":4}   {"move":["a",2]}
+
+test "answers and cases go there and back" {
+    let answer = Answer { country_tag: "GER", lost: [], note: .None }
+    let text = std.json.encode(answer)
+    assert text == r#"{"countryTag":"GER","note":null}"#
+    let back: Answer = std.json.decode(text)?
+    assert back == answer
+    let events: Vec<Event> = [.Stop, .Wait(4), .Move("a", 2)]
+    assert std.json.encode(events) == r#"["stop",{"wait":4},{"move":["a",2]}]"#
+    let names: Vec<(str, u8)> = [("zeta", 1), ("alpha", 2)]
+    assert std.json.encode(sys.json.sorted(move names)) == r#"{"alpha":2,"zeta":1}"#
+    let reply = sys.json.object([("rows", sys.json.value(3u32)), ("GER", sys.json.value(answer))])
+    assert sys.json.text(reply) == r#"{"GER":{"countryTag":"GER","note":null},"rows":3}"#
+}

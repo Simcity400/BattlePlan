@@ -1,0 +1,30 @@
+ok    early_return grew by some MiB
+ok    question grew by some MiB
+ok    question_args grew by some MiB
+ok    question_call grew by some MiB
+ok    question_list grew by some MiB
+ok    move_loop_break grew by some MiB
+ok    move_loop_return grew by some MiB
+ok    partial_move grew by some MiB
+ok    maybe_move grew by some MiB
+ok    update grew by some MiB
+ok    reassign grew by some MiB
+ok    reassign_field grew by some MiB
+ok    reassign_enum grew by some MiB
+ok    match_move grew by some MiB
+ok    ignored grew by some MiB
+ok    taken grew by some MiB
+ok    catch_in_loop grew by some MiB
+ok    closure_owned grew by some MiB
+ok    elem_replace grew by some MiB
+ok    map_values grew by some MiB
+ok    defer_keeps grew by some MiB
+ok    loop_state grew by some MiB
+ok    while_let grew by some MiB
+ok    tree grew by some MiB
+ok    text grew by some MiB
+ok    or_else grew by some MiB
+LEAK  control: some MiB kept on purpose, must say LEAK grew by some MiB
+resident some kept 20000
+sum 4412480882
+exit 0

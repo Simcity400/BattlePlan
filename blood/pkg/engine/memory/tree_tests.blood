@@ -1,0 +1,82 @@
+namespace engine.memory
+
+priv const HEAD: u64 = 0x100
+
+priv fn put_node(mut bytes: Vec<u8>, node: u64, left: u64, parent: u64, right: u64, value: u64) {
+    bytes.put_u64_le(node + TreeNode.LEFT.offset, left)
+    bytes.put_u64_le(node + TreeNode.PARENT.offset, parent)
+    bytes.put_u64_le(node + TreeNode.RIGHT.offset, right)
+    bytes.put_u64_le(node + TreeNode.PAYLOAD.offset, value)
+}
+/// Five nodes in three rows.
+priv fn five_nodes() -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(0x700)
+    bytes[HEAD + TreeNode.NIL.offset] = 1
+    put_node(mut bytes, HEAD, 0x200, 0x400, 0x600, 0)
+    put_node(mut bytes, 0x200, HEAD, 0x400, 0x300, 1)
+    put_node(mut bytes, 0x300, HEAD, 0x200, HEAD, 2)
+    put_node(mut bytes, 0x400, 0x200, HEAD, 0x600, 3)
+    put_node(mut bytes, 0x500, HEAD, 0x600, HEAD, 4)
+    put_node(mut bytes, 0x600, 0x500, 0x400, HEAD, 5)
+    // A map with these nodes.
+    bytes.put_u64_le(0x40, HEAD)
+    bytes.put_u64_le(0x48, 5)
+    bytes
+}
+priv fn walk(bytes: Vec<u8>, size: u64) -> Result<Vec<u64>, SetError> {
+    provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
+        let values: Vec<u64> = []
+        try {
+            walk_set(HEAD, size) { value => values.push(value) }?
+            values
+        }
+    }
+}
+
+test "a set is walked down to the left and up through right children" {
+    let bytes = five_nodes()
+    assert walk(bytes, 5) is .Ok(values) && values == [1, 2, 3, 4, 5]
+    assert walk(bytes, 4) is .Err(.ExcessNodes)
+    assert walk(bytes, 6) is .Err(.MissingNodes)
+    assert walk(bytes, std.u64.MAX) is .Err(.BudgetOverflow)
+}
+
+test "broken links of a set end the walk" {
+    let bytes = five_nodes()
+    bytes.put_u64_le(0x300 + TreeNode.LEFT.offset, 0x300)
+    assert walk(bytes, 5) is .Err(.Cycle)
+    bytes = five_nodes()
+    bytes.put_u64_le(0x300 + TreeNode.PARENT.offset, 0x300)
+    bytes.put_u64_le(0x300 + TreeNode.RIGHT.offset, 0x300)
+    assert walk(bytes, 5) is .Err(.ExcessNodes)
+}
+
+priv fn nodes_of(bytes: Vec<u8>) -> (Vec<u64>, str) {
+    provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
+        let nodes: Vec<u64> = []
+        let end = try {
+            let cursor = TreeCursor.read(0x40)?
+            while cursor.advance()? is .Some(node) { nodes.push(node) }
+            ""
+        } catch { Refused { why } => why.clone() }
+        (move nodes, end)
+    }
+}
+
+test "a cursor meets every node of a map once, and checks the links back" {
+    let bytes = five_nodes()
+    assert nodes_of(bytes) == ([0x200, 0x300, 0x400, 0x500, 0x600], "")
+    bytes.put_u64_le(0x48, 4)
+    assert nodes_of(bytes).1 == "character role map contains excess nodes"
+    bytes.put_u64_le(0x48, 6)
+    assert nodes_of(bytes).1 == "character role map ended before declared count"
+    bytes = five_nodes()
+    bytes.put_u64_le(0x500 + TreeNode.PARENT.offset, 0x400)
+    assert nodes_of(bytes) == ([0x200, 0x300], "character role map child parent mismatch")
+    bytes = five_nodes()
+    bytes.put_u64_le(0x48, 0)
+    assert nodes_of(bytes).1 == "character role map size disagrees with sentinel"
+    for link in [TreeNode.LEFT, TreeNode.PARENT, TreeNode.RIGHT] { bytes.put_u64_le(HEAD + link.offset, HEAD) }
+    let none: Vec<u64> = []
+    assert nodes_of(bytes) == (none, "")
+}
