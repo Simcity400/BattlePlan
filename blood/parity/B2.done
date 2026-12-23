@@ -1,4 +1,5 @@
-commit     f5691ee7e8 (code and programs of this comparison; the joined branch, d11916caad, was merged before it)
+commit     f5691ee7e8 (code and programs of this comparison; the joined branch, d11916caad, was merged before it, and
+           d55fe9ae88 after it, which changed no file below blood/ here)
 reference  19f46a0997
 compiler   the pin of blood/toolchain/pin.toml, still without our patches
 reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
