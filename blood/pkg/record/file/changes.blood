@@ -1,0 +1,316 @@
+/// The changes after a snapshot, replayed onto a column's cells up to one hour.
+///
+/// A run is written by hour, or by key with each key's changes together. Rows are independent of
+/// each other, so a run by key needs no sorting to answer for one hour.
+namespace record.file
+
+const CHANGE_RUN: str = "an epoch's change run"
+
+/// The hours a run of changes covers and the hour it is replayed up to.
+@derive(Copy)
+struct Replay {
+    after: i32
+    through: i32
+    changes: u64
+    upto: i32
+}
+
+fn Plane.replay<W: Watcher>(mut plane: Plane, raw: [u8], coding: Coding, replay: Replay, mut watcher: W) fails { Refused } {
+    if coding is .Early { rewrite } { return plane.replay_early(raw, rewrite, replay, mut watcher)? }
+    let c = Cursor.over(raw)
+    match c.u8()? {
+        0 => plane.replay_by_hour(c, replay, mut watcher)?
+        1 => plane.replay_numbers(mut c, NumberLaw.unscaled(.Once), replay, mut watcher)?
+        2 => plane.replay_numbers(mut c, NumberLaw.unscaled(.Twice), replay, mut watcher)?
+        3 => plane.replay_bytes(mut c, replay, mut watcher)?
+        4 => plane.replay_numbers(mut c, NumberLaw.unscaled(.SinceLast), replay, mut watcher)?
+        5 => {
+            let law = NumberLaw.scaled(.Once, mut c)?
+            plane.replay_numbers(mut c, law, replay, mut watcher)?
+        }
+        6 => {
+            let law = NumberLaw.scaled(.Twice, mut c)?
+            plane.replay_numbers(mut c, law, replay, mut watcher)?
+        }
+        _ => fail damaged(CHANGE_RUN, "names an unknown change run mode")
+    }
+}
+
+/// A key's changes within a chunk.
+@derive(Copy)
+struct KeyRun {
+    row: u64
+    changes: u64
+    /// How many of them happened by the hour replayed up to.
+    due: u64
+}
+
+@derive(Copy)
+struct ChunkHead {
+    changes: u64
+    bytes: u64
+}
+
+fn read_chunk_heads(mut c: Cursor) -> Vec<ChunkHead> fails { Refused } {
+    let count = c.count()?
+    let heads: Vec<ChunkHead> = Vec.with_capacity(std.num.min(count, c.remaining()))
+    for _ in 0..count {
+        let changes = c.count()?
+        heads.push(ChunkHead { changes, bytes: c.count()? })
+    }
+    heads
+}
+
+priv fn check_total(heads: [ChunkHead], changes: u64) fails { Refused } {
+    let total: u64 = 0
+    for head in heads { total += head.changes }
+    if total != changes { fail damaged(CHANGE_RUN, "holds another number of changes than its entry") }
+}
+
+/// Reads which rows of a chunk change and how often.
+fn read_key_runs(mut c: Cursor, chunk: u64, changes: u64, what: str) -> Vec<KeyRun> fails { Refused } {
+    let count = c.count()?
+    let runs: Vec<KeyRun> = Vec.with_capacity(std.num.min(count, std.num.min(changes, CHUNK)))
+    let row: u64 = 0
+    let total: u64 = 0
+    for _ in 0..count {
+        row += c.count()?
+        if row >= CHUNK { fail damaged(what, "names a key outside its chunk") }
+        let held = c.count()?
+        if held == 0 { fail damaged(what, "names an active key with no changes") }
+        total += held
+        runs.push(KeyRun { row: chunk * CHUNK + row, changes: held, due: 0 })
+    }
+    if total != changes { fail damaged(what, "holds another number of chunk changes than its header") }
+    if changes > c.remaining() { fail damaged(what, "counts more chunk changes than its bytes can hold") }
+    runs
+}
+
+/// Reads the hour of every change, key by key, and counts the ones that are due.
+fn read_hours(mut c: Cursor, mut runs: Vec<KeyRun>, replay: Replay, what: str) -> Vec<i32> fails { Refused } {
+    let hours: Vec<i32> = Vec.with_capacity(std.num.min(replay.changes, c.remaining()))
+    for run in mut runs {
+        let hour = replay.after.to_i64()
+        let step: i64 = 1
+        for _ in 0..run.changes {
+            step = step.wrapping_add(c.zigzag()?)
+            let next = hour.wrapping_add(step)
+            if next <= hour || next > replay.through.to_i64() { fail damaged(what, "holds a change outside its part or out of hour order") }
+            hour = next
+            if hour <= replay.upto.to_i64() { run.due += 1 }
+            hours.push(hour.to_i32())
+        }
+    }
+    hours
+}
+
+priv fn Plane.replay_numbers<W: Watcher>(mut plane: Plane, mut c: Cursor, law: NumberLaw, replay: Replay, mut watcher: W) fails { Refused } {
+    if plane.kind != .Number { fail damaged(CHANGE_RUN, "uses key-major layout on a non-number column") }
+    let heads = read_chunk_heads(mut c)?
+    check_total(heads, replay.changes)?
+    for chunk in 0..heads.len() {
+        let body = c.within(heads[chunk].bytes)?
+        if heads[chunk].changes == 0 {
+            body.finish("an empty chunk")?
+            continue
+        }
+        let runs = read_key_runs(mut body, chunk, heads[chunk].changes, CHANGE_RUN)?
+        let marks = Marks.flagged(body, heads[chunk].changes)?
+        body.skip(1 + marks.bits.len())?
+        let hours = read_hours(mut body, mut runs, replay, CHANGE_RUN)?
+        plane.replay_key_numbers(body, runs, hours, marks, law, mut watcher)?
+    }
+    c.finish(CHANGE_RUN)?
+}
+
+/// Replays the numbers of a chunk, which follow all its hours, key by key.
+fn Plane.replay_key_numbers<W: Watcher>(mut plane: Plane, rest: Cursor, runs: [KeyRun], hours: [i32], marks: Marks, law: NumberLaw, mut watcher: W) fails { Refused } {
+    let values = rest
+    let from: u64 = 0
+    for run in runs {
+        if marks.marked || law.steps == .SinceLast {
+            plane.replay_marked_key(mut values, run, hours[from..from + run.changes], marks, from, law, mut watcher)?
+        } else {
+            plane.replay_plain_key(mut values, run, hours[from..from + run.changes], law, mut watcher)?
+        }
+        from += run.changes
+    }
+    values.finish("a key-major change chunk")?
+}
+
+/// Replays a key whose changes are all values: their steps add up.
+priv fn Plane.replay_plain_key<W: Watcher>(mut plane: Plane, mut values: Cursor, run: KeyRun, hours: [i32], law: NumberLaw, mut watcher: W) fails { Refused } {
+    let step: i64 = 0
+    let moved: i64 = 0
+    let before = plane.number_before(run.row)
+    for at in 0..run.due {
+        let number = values.zigzag()?
+        step = if law.steps == .Twice { step.wrapping_add(number) } else { number }
+        moved = moved.wrapping_add(law.unscale(step)?)
+        watcher.number(run.row, hours[at], before.wrapping_add(moved))
+    }
+    if run.due > 0 { plane.step_number(run.row, moved) }
+    values.skip_varints(run.changes - run.due)?
+}
+
+@inline
+priv fn NumberLaw.unscale(law: NumberLaw, step: i64) -> i64 fails { Refused } {
+    if law.scale == 1 { return step }
+    scaled(0, step, law.scale) catch { std.Overflow {} => fail damaged(CHANGE_RUN, "scaled key-major delta overflows i64") }
+}
+
+/// Replays a key change by change, because some leave no value or some values are not written.
+/// A cell without a value ends the running differences.
+priv fn Plane.replay_marked_key<W: Watcher>(mut plane: Plane, mut values: Cursor, run: KeyRun, hours: [i32], marks: Marks, from: u64, law: NumberLaw, mut watcher: W) fails { Refused } {
+    let step: i64 = 0
+    let last: Option<i32> = .None
+    for at in 0..run.changes {
+        let state = marks.state(from + at)
+        let due = at < run.due
+        if state != .Value {
+            let reason = if state == .Missing { values.zigzag()? } else { 0 }
+            if due {
+                plane.clear(run.row, state, reason)
+                watcher.emptied(run.row, hours[at], state, reason)
+            }
+            step = 0
+            last = .None
+            continue
+        }
+        if law.steps == .SinceLast && last is .Some(before) {
+            step = hours[at].to_i64() - before.to_i64()
+        } else {
+            let number = values.zigzag()?
+            step = if law.steps == .Twice { step.wrapping_add(number) } else { number }
+        }
+        last = .Some(hours[at])
+        if due {
+            plane.step_number(run.row, law.unscale(step)?)
+            watcher.number(run.row, hours[at], plane.numbers[run.row])
+        }
+    }
+}
+
+/// An hour and how many changes it holds.
+@derive(Copy)
+struct HourGroup {
+    hour: i32
+    held: u64
+}
+
+struct HourRun {
+    groups: Vec<HourGroup>
+    rows: Vec<u64>
+    marks: Marks
+    numbers: Vec<i64>
+}
+
+priv fn Plane.replay_by_hour<W: Watcher>(mut plane: Plane, rest: Cursor, replay: Replay, mut watcher: W) fails { Refused } {
+    let c = rest
+    let groups = read_due_groups(mut c, replay)?
+    let rows = read_due_rows(mut c, groups)?
+    let marks = Marks.flagged(c, replay.changes)?
+    c.skip(1 + marks.bits.len())?
+    let encoding = c.u8()?
+    let carried = marks.carried(0, replay.changes)
+    let numbers = read_due_numbers(mut c, encoding, carried, marks.carried(0, rows.len()))?
+    if encoding == 2 { add_up_steps(rows, marks, mut numbers) }
+    let run = HourRun { groups, rows, marks, numbers }
+    if plane.kind == .Number {
+        plane.replay_hour_numbers(run, .Nothing, mut watcher)
+        c.finish(CHANGE_RUN)?
+    } else {
+        plane.replay_hour_bytes(c, run, replay.changes, mut watcher)?
+    }
+}
+
+/// Reads how many changes each hour holds and keeps the hours that are due.
+fn read_due_groups(mut c: Cursor, replay: Replay) -> Vec<HourGroup> fails { Refused } {
+    let due: Vec<HourGroup> = []
+    let hour = replay.after.to_i64()
+    let total: u64 = 0
+    for _ in 0..c.count()? {
+        let next = hour.wrapping_add(c.zigzag()?)
+        if next <= hour { fail damaged(CHANGE_RUN, "holds hours out of order") }
+        if next > replay.through.to_i64() { fail damaged(CHANGE_RUN, "holds a change outside its part") }
+        hour = next
+        let held = c.count()?
+        total += held
+        if hour <= replay.upto.to_i64() { due.push(HourGroup { hour: hour.to_i32(), held }) }
+    }
+    if total != replay.changes { fail damaged(CHANGE_RUN, "holds another number of changes than its entry") }
+    due
+}
+
+/// Reads the rows of the due changes. Each hour's rows start over and go on by difference.
+priv fn read_due_rows(mut c: Cursor, groups: [HourGroup]) -> Vec<u64> fails { Refused } {
+    let bytes = c.count()?
+    let steps = c.within(bytes)?
+    let rows: Vec<u64> = []
+    for group in groups {
+        let row: u64 = 0
+        for _ in 0..group.held {
+            row = row.saturating_add(steps.varint()?)
+            if row > std.u32.MAX.to_u64() { fail damaged(CHANGE_RUN, "names a key out of range") }
+            rows.push(row)
+        }
+    }
+    rows
+}
+
+/// Reads the first `due` of a run's `carried` numbers.
+priv fn read_due_numbers(mut c: Cursor, encoding: u8, carried: u64, due: u64) -> Vec<i64> fails { Refused } {
+    let numbers: Vec<i64> = Vec.with_capacity(std.num.min(due, c.remaining() * 8))
+    match encoding {
+        0 => read_packed_numbers(mut c, carried, due, mut numbers)?
+        1 | 2 => {
+            let bytes = c.count()?
+            let run = c.within(bytes)?
+            for _ in 0..due { numbers.push(run.zigzag()?) }
+            run.skip_varints(carried - due)?
+            run.finish("a zigzag varint run")?
+        }
+        _ => fail damaged(CHANGE_RUN, "names an unknown number encoding")
+    }
+    numbers
+}
+
+/// Turns differences between a key's steps back into steps. A cell without a value starts over.
+priv fn add_up_steps(rows: [u64], marks: Marks, mut numbers: Vec<i64>) {
+    let last: Map<u64, i64> = Map.new()
+    let next: u64 = 0
+    for at in 0..rows.len() {
+        let state = marks.state(at)
+        let step: i64 = 0
+        if state == .Value {
+            step = (last.get_cloned(rows[at]) ?? 0).wrapping_add(numbers[next])
+            numbers[next] = step
+        }
+        last.insert(rows[at], step)
+        if state.carries() { next += 1 }
+    }
+}
+
+fn Plane.replay_hour_numbers<W: Watcher>(mut plane: Plane, run: HourRun, rewrite: Rewrite, mut watcher: W) {
+    let next: u64 = 0
+    let at: u64 = 0
+    for group in run.groups {
+        for _ in 0..group.held {
+            let row = run.rows[at]
+            let state = run.marks.state(at)
+            at += 1
+            let number: i64 = 0
+            if state.carries() {
+                number = run.numbers[next]
+                next += 1
+            }
+            if state == .Value {
+                plane.step_number(row, number)
+                if rewrite.is_none(plane.numbers[row]) { watcher.emptied(row, group.hour, .Missing, NO_REASON) } else { watcher.number(row, group.hour, plane.numbers[row]) }
+            } else {
+                plane.clear(row, state, number)
+                watcher.emptied(row, group.hour, state, number)
+            }
+        }
+    }
+}
