@@ -1,3 +1,4 @@
+/// Commanders: what their traits do, and what their levels cost.
 namespace content.names.unit_leader
 
 pub struct Leaders {
@@ -6,11 +7,13 @@ pub struct Leaders {
     pub misreads: Vec<str>
 }
 
+/// Something that means one thing if the game knows a modifier of this name, and another if not.
 @derive(Eq)
 pub struct Conditional {
     pub modifier: str
     pub place: str
 }
+pub fn Conditional.text(own: Conditional) -> str { "${own.place} gives ${own.modifier} a block value, which the game's reader takes as one value when ${own.modifier} is a registered modifier, reading the rest of the file differently" }
 
 @derive(Eq, Default)
 pub struct Adjuster {
@@ -20,9 +23,18 @@ pub struct Adjuster {
     pub movement: i64
 }
 
+/// The traits. A name that comes twice is one trait; the first spelling counts.
+@derive(Default)
 pub struct Traits {
+    /// In the order in which the names come first.
+    priv entries: Vec<Entry>
+    /// From the name in small letters to the place in `entries`.
+    priv places: std.BTreeMap<Vec<u8>, u64>
+    /// Every definition, also of a name that came before.
+    priv definitions: Vec<Vec<u8>>
     pub unsupported: Vec<str>
 }
+priv struct Entry { spelling: Result<str, str>, effects: TraitEffects }
 
 @derive(Eq)
 pub struct TraitEffects {
@@ -31,14 +43,17 @@ pub struct TraitEffects {
     pub trait_type: Option<str>
     pub override_tooltips: Vec<str>
     pub custom_tooltips: Vec<str>
+    /// For everybody, not shared, for field marshals, for generals.
     pub blocks: [content.script.modifiers.Modifiers; 4]
     pub adjusters: Vec<Adjuster>
     pub sub_units: Vec<SubUnitModifiers>
+    /// Attack, defense, logistics, planning, maneuvering, coordination.
     pub skills: [i32; 6]
     pub proximity_offset: i32
     pub required_experience: Option<i32>
     pub experience_factors: Vec<(str, i64)>
     pub advisor_slot: Option<str>
+    /// For a specialist, an expert and a genius.
     pub advisor_traits: [Option<TraitReference>; 3]
     pub conditions: Vec<Conditional>
     pub unsupported: Vec<str>
@@ -57,17 +72,485 @@ pub enum TraitReference {
     Null(str)
 }
 
-pub fn Leaders.load(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E, terrain: (str) -> Option<str>) -> Leaders needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn Leaders.reread(leaders: Leaders, terrain: (str) -> Option<str>, registry: ([u8]) -> Option<bool>) -> Leaders { sys.missing() }
-pub fn Leaders.conditional(leaders: Leaders) -> bool { sys.missing() }
-pub fn Traits.spelling(traits: Traits, token: str) -> Option<view str> from { traits, token } fails { content.Refused } { sys.missing() }
-pub fn Traits.name_key(traits: Traits, token: str, tag: str, defines: (str) -> bool) -> Option<str> fails { content.Refused } { sys.missing() }
-pub fn Traits.assignment_sprite(traits: Traits, token: str) -> Option<str> fails { content.Refused } { sys.missing() }
-pub fn Traits.get(traits: Traits, name: str) -> Option<view TraitEffects> from { traits, name } { sys.missing() }
-pub fn Traits.iter(traits: Traits) -> Vec<view TraitEffects> from { traits } { sys.missing() }
-pub fn Traits.registered(layers: content.layers.Layers) -> Traits needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Traits.contains(traits: Traits, name: [u8]) -> bool { sys.missing() }
-pub fn Traits.first_ordinal(traits: Traits, name: [u8]) -> Option<i32> fails { content.Refused } { sys.missing() }
-pub fn Traits.by_ordinal(traits: Traits, ordinal: u32) -> Option<view str> from { traits } { sys.missing() }
-pub fn Traits.spellings(traits: Traits) -> Vec<view str> from { traits } { sys.missing() }
-pub fn TraitEffects.required_experience(trait_effects: TraitEffects) -> i32 { sys.missing() }
+priv const FOLDER: str = "common/unit_leader/"
+priv const DEFAULT_EXPERIENCE: i32 = 1000
+
+/// Reads all traits and levels. Without the terrains their adjusters are read as modifiers.
+pub fn Leaders.load(layers: content.layers.Layers, names: content.script.key_names.KeyNames, terrains: Option<view content.script.terrain.TerrainDefinitions>) -> Leaders needs { content.Reading } fails { content.Failure } {
+    let words = layers.words()
+    let files = files(layers)?
+    let leaders = Leaders { traits: Traits.default(), skills: content.names.unit_leader.skills.Skills.default(), misreads: [] }
+    for file in files { leaders.traits.register(words, file.1, file.0) }
+    let adjusters: Map<u64, Vec<str>> = Map.new()
+    let gaps: Vec<str> = []
+    for file in files { if leaders.read(words, file.1, file.0, names, terrains, mut adjusters) is .Some(gap) { gaps.push(gap) } }
+    for reason in gaps {
+        for at in 0..leaders.traits.entries.len() { if !leaders.traits.entries[at].effects.unsupported.contains(reason) { leaders.traits.entries[at].effects.unsupported.push(reason.clone()) } }
+        leaders.skills.refuse(reason)
+        leaders.traits.unsupported.push(reason.clone())
+    }
+    leaders
+}
+
+/// Whether anything depends on which names are modifiers.
+pub fn Leaders.conditional(leaders: Leaders) -> bool {
+    if !leaders.skills.conditions.is_empty() || !leaders.skills.component_conditions.is_empty() { return true }
+    for entry in leaders.traits.entries { if !entry.effects.conditions.is_empty() { return true } }
+    false
+}
+
+priv fn files(layers: content.layers.Layers) -> Vec<(str, Vec<u8>)> needs { content.Reading } fails { content.Failure } {
+    let paths = content.layers.script_files(layers, FOLDER, ".txt")?
+    let read = layers.read_paths(paths)
+    let out: Vec<(str, Vec<u8>)> = []
+    for at in 0..paths.len() { match read[at] { .Ok(bytes) => out.push((std.text.from_utf8_lossy(paths[at]), bytes.clone())), .Err(failure) => fail failure.clone() } }
+    out
+}
+@derive(Copy)
+priv enum Node {
+    Top
+    SkillTable
+    Level
+    TraitTable
+    Trait(u64)
+    TraitModifier(u64)
+    Modifier(content.script.modifiers.Node)
+    Adjuster
+    SubUnitTable
+    SubUnit
+    Experience
+    Parent
+    Mtth
+    UnitTypes
+}
+/// Whose conditions are being read.
+@derive(Copy)
+priv enum Current { Top, Skills, Component, Trait(u64) }
+
+/// What the reader of a file finds besides its fields.
+priv struct Found {
+    path: str
+    /// The traits whose bodies are read, in their order.
+    bodies: Vec<u64>
+    /// Everything so far that depends on a modifier's name; what follows in the file depends on it too.
+    pending: Vec<Conditional>
+    conditions: Vec<(u64, Conditional)>
+    skills_conditions: Vec<Conditional>
+    component_conditions: Vec<Conditional>
+    current: Current
+    references: Vec<(u64, u64, Result<TraitReference, str>)>
+}
+
+priv fn Found.shape(mut found: Found, traits: Traits, mut adjusters: Map<u64, Vec<str>>, terrains: Option<view content.script.terrain.TerrainDefinitions>, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let key = field.word()
+    match node {
+        .Top => {
+            found.current = .Top
+            if key == "leader_traits" { return .Object(Node.TraitTable) }
+            if key == "leader_skills" {
+                found.current = .Skills
+                for condition in found.pending { found.skills_conditions.push(condition.clone()) }
+            } else if content.names.unit_leader.skills.component_of(key) is .Some(_) {
+                found.current = .Component
+                for condition in found.pending { found.component_conditions.push(condition.clone()) }
+            } else {
+                return .Skip
+            }
+            .Object(Node.SkillTable)
+        }
+        .SkillTable => if content.parser.decimal_i32(field.key.text) > 0 { .Object(Node.Level) } else { .Skip }
+        .Level => match key {
+            "modifier" | "building_module_modifier" => .Object(Node.Modifier(.Modifier))
+            "cost" => .One
+            "type" => if content.names.unit_leader.skills.leader_category(field.value_word()) is .Some(_) { .One } else { .Skip }
+            _ => .Skip
+        }
+        .TraitTable => {
+            if field.keyword_bytes() is .None { return .Skip }
+            let .Some(index) = traits.index(field.key.text) else { return .Skip }
+            found.current = .Trait(index)
+            found.bodies.push(index)
+            for condition in found.pending { found.conditions.push((index, condition.clone())) }
+            .Object(Node.Trait(index))
+        }
+        .Trait(index) => {
+            let slot: Option<u64> = match key { "specialist_advisor_trait" => .Some(0), "expert_advisor_trait" => .Some(1), "genius_advisor_trait" => .Some(2), _ => .None }
+            if slot is .Some(slot) { found.references.push((index, slot, reference_of(field.current))) }
+            trait_field(index, key)
+        }
+        .TraitModifier(index) => {
+            let adjuster: Option<str> = if field.keyword_bytes() is .Some(_) { adjuster_key(field.key.text, terrains) } else { .None }
+            let .Some(name) = adjuster else { return found.modifier(.Modifier, field) }
+            let is_default = name == "none"
+            let seen = adjusters.remove(index) ?? []
+            let is_repeated = seen.contains(name)
+            seen.push(name)
+            adjusters.insert(index, seen)
+            if is_repeated == is_default { .Object(Node.Adjuster) } else if is_repeated { .One } else { .Twice(Node.Adjuster) }
+        }
+        .Modifier(node) => found.modifier(node, field)
+        .Adjuster => if key is "attack" | "defence" | "movement" { .One } else { .Skip }
+        .SubUnitTable => .Object(Node.SubUnit)
+        .SubUnit => if key == "units" { .Object(Node.Adjuster) } else { found.modifier(.Modifier, field) }
+        .Experience => if field.keyword_bytes() is .Some(_) && traits.index(field.key.text) is .Some(_) { .One } else { .Skip }
+        .Parent => if key == "traits" { .List } else { .One }
+        .Mtth => content.script.native.mean_time_to_happen(field)
+        .UnitTypes => .One
+    }
+}
+priv fn Found.modifier(mut found: Found, node: content.script.modifiers.Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let shape = content.script.modifiers.shape(node, field, { _ => .None }, mut undecided)
+    for one in undecided {
+        let condition = Conditional { modifier: one.name.clone(), place: "${found.path} line ${one.line}" }
+        if !found.pending.contains(condition) { found.pending.push(condition.clone()) }
+        match found.current {
+            .Trait(index) => found.conditions.push((index, condition))
+            .Skills => found.skills_conditions.push(condition)
+            .Component => found.component_conditions.push(condition)
+            .Top => {}
+        }
+    }
+    shape.map({ node => Node.Modifier(node) })
+}
+
+/// The name of the adjuster that a key stands for: a kind of battle, or a terrain.
+priv fn adjuster_key(key: [u8], terrains: Option<view content.script.terrain.TerrainDefinitions>) -> Option<str> {
+    let .Ok(text) = (try std.text.from_utf8_slice(key)) else { return .None }
+    let folded = content.parser.fold_token(text)
+    if folded is "night" | "amphibious" | "river" | "fort" | "snow" { return .Some(folded) }
+    let .Some(terrains) = terrains else { return .None }
+    let .Some(at) = terrains.category(key) else { return .None }
+    (try std.text.from_utf8_slice(terrains.categories[at].name)).ok()
+}
+
+priv fn trait_field(index: u64, key: str) -> content.script.native.Shape<Node> {
+    match key {
+        "modifier" | "non_shared_modifier" | "field_marshal_modifier" | "corps_commander_modifier" => .Object(Node.TraitModifier(index))
+        "sub_unit_modifiers" => .Object(Node.SubUnitTable)
+        "trait_xp_factor" => .Object(Node.Experience)
+        "parent" => .Object(Node.Parent)
+        "type" => .ListIfOpen
+        "any_parent" | "all_parents" | "allowed_ship_equipments" => .List
+        "ai_will_do" | "new_commander_weight" => .Object(Node.Mtth)
+        "allowed" | "prerequisites" | "gain_xp" | "gain_xp_leader" | "unit_trigger" | "country_trigger" => .Trigger
+        "unit_type" => .Object(Node.UnitTypes)
+        "on_add" | "on_remove" | "daily_effect" => .EffectIn(content.script.scopes.ScopeKind.Character.bit())
+        "slot" | "specialist_advisor_trait" | "expert_advisor_trait" | "genius_advisor_trait" => .Current
+        "leader_default_proximity_offset" | "override_effect_tooltip" | "custom_effect_tooltip" => .One
+        "trait_type" | "mutually_exclusive" | "gui_row" | "gui_column" | "gain_xp_on_spotting" | "cost" | "enable_ability" => .One
+        "attack_skill_factor" | "defense_skill_factor" | "planning_skill_factor" | "logistics_skill_factor" | "maneuvering_skill_factor" | "coordination_skill_factor" => .One
+        "show_in_combat" | "custom_prerequisite_tooltip" | "custom_gain_xp_trigger_tooltip" => .One
+        _ => if skill_slot(key) is .Some(_) { .One } else { .Skip }
+    }
+}
+priv fn skill_slot(key: str) -> Option<u64> {
+    match key {
+        "attack_skill" => .Some(0)
+        "defense_skill" => .Some(1)
+        "logistics_skill" => .Some(2)
+        "planning_skill" => .Some(3)
+        "maneuvering_skill" => .Some(4)
+        "coordination_skill" => .Some(5)
+        _ => .None
+    }
+}
+
+priv fn reference_of(current: content.script.native.Token) -> Result<TraitReference, str> {
+    let shown = content.script.native.lossy(content.parser.c_string(current.text))
+    if current.kind != .Bare || !content.parser.looked_up(current.text, false) || current.starts_with_at() { return .Ok(.Null(shown)) }
+    match (try std.text.from_utf8_slice(current.text)) { .Ok(name) => .Ok(.Name(name)), .Err(_) => .Err("advisor trait $shown is a name that is not UTF-8") }
+}
+
+/// Reads a file. Returns why the rest of it is unknown, if somewhere nobody can say how the game goes on.
+priv fn Leaders.read(mut leaders: Leaders, words: content.script.Vocabulary, bytes: [u8], path: str, names: content.script.key_names.KeyNames, terrains: Option<view content.script.terrain.TerrainDefinitions>, mut adjusters: Map<u64, Vec<str>>) -> Option<str> {
+    let found = Found { path: path.clone(), bodies: [], pending: [], conditions: [], skills_conditions: [], component_conditions: [], current: .Top, references: [] }
+    let traits: view Traits = leaders.traits
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(Node.Top), .Some(names), { node, field => found.shape(traits, mut adjusters, terrains, node, field) })
+    for misread in read.misreads { leaders.misreads.push("$path ${misread.text()}") }
+    let body: u64 = 0
+    for item in read.items {
+        let .Some(items) = item.value.items() else { continue }
+        let word = word_of(item)
+        if word == "leader_skills" {
+            leaders.skills.read(items, path, .None)
+        } else if word == "leader_traits" {
+            for entry in items {
+                if !is_bare(entry) || !leaders.traits.names(entry) { continue }
+                if entry.value is .Block(fields) {
+                    if body < found.bodies.len() { leaders.traits.read_effects(found.bodies[body], fields, terrains) }
+                    body += 1
+                }
+            }
+        } else if content.names.unit_leader.skills.component_of(word) is .Some(component) {
+            leaders.skills.read(items, path, .Some(component))
+        }
+    }
+    for one in found.conditions { add_condition(mut leaders.traits.entries[one.0].effects.conditions, one.1) }
+    for condition in found.skills_conditions { add_condition(mut leaders.skills.conditions, condition) }
+    for condition in found.component_conditions { add_condition(mut leaders.skills.component_conditions, condition) }
+    for one in found.references {
+        match one.2 {
+            .Ok(reference) => leaders.traits.entries[one.0].effects.advisor_traits[one.1] = .Some(reference.clone())
+            .Err(reason) => leaders.traits.entries[one.0].effects.unsupported.push(reason.clone())
+        }
+    }
+    let .Some(unsettled) = read.unsettled else { return .None }
+    .Some("the game's reading of $path cannot be followed from line ${unsettled.line} (${unsettled.what}); everything after it in the file is unknown")
+}
+priv fn add_condition(mut conditions: Vec<Conditional>, condition: Conditional) { if !conditions.contains(condition) { conditions.push(condition.clone()) } }
+
+priv fn word_of(item: content.parser.Item) -> str { if item.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" } }
+priv fn key_text(item: content.parser.Item) -> str { if item.key is .Some(key) { content.script.native.lossy(key) } else { "" } }
+priv fn scalar(item: content.parser.Item) -> Vec<u8> { if item.value.scalar() is .Some(text) { text.to_vec() } else { [] } }
+/// Whether the key is a plain word that the game looks up.
+priv fn is_bare(item: content.parser.Item) -> bool {
+    let .Some(key) = item.key else { return false }
+    !item.key_quoted && item.keyword() is .Some(_) && !(content.script.native.lossy(key) is "=" | "<" | ">" | "{" | "}" | "(" | ")" | "," | "?=")
+}
+
+/// The place of the trait among the names.
+priv fn Traits.index(traits: Traits, name: [u8]) -> Option<u64> { traits.places.get_cloned(content.script.sub_units.identity(name)) }
+/// Whether the entry's key is the name of a trait.
+priv fn Traits.names(traits: Traits, entry: content.parser.Item) -> bool { entry.key is .Some(key) && traits.index(key) is .Some(_) }
+priv fn Traits.entry(traits: Traits, name: [u8]) -> Option<view Entry> from { traits } { if traits.index(name) is .Some(at) { .Some(traits.entries[at]) } else { .None } }
+
+/// The name as its first definition writes it.
+pub fn Traits.spelling(traits: Traits, token: str) -> Option<view str> from { traits } fails { content.Refused } {
+    let .Some(entry) = traits.entry(content.parser.c_string(token)) else { return .None }
+    match entry.spelling { .Ok(name) => .Some(name), .Err(why) => fail content.Refused { why: why.clone() } }
+}
+/// The text key of the trait's name: the country's own if `defines` knows it.
+pub fn Traits.name_key(traits: Traits, token: str, tag: str, defines: (str) -> bool) -> Option<str> fails { content.Refused } {
+    let .Some(name) = traits.spelling(token)? else { return .None }
+    let own = "${tag}_$name"
+    if !tag.is_empty() && defines(own) { .Some(own) } else { .Some(name.to_owned()) }
+}
+pub fn Traits.assignment_sprite(traits: Traits, token: str) -> Option<str> fails { content.Refused } { if traits.spelling(token)? is .Some(name) { .Some("GFX_trait_$name") } else { .None } }
+pub fn Traits.get(traits: Traits, name: str) -> Option<view TraitEffects> from { traits } { if traits.entry(name) is .Some(entry) { .Some(entry.effects) } else { .None } }
+/// Every trait, sorted by its name.
+pub fn Traits.iter(traits: Traits) -> Vec<view TraitEffects> from { traits } {
+    let order: Vec<u64> = []
+    traits.places.for_each { _, at => order.push(at) }
+    let out: Vec<view TraitEffects> = []
+    for at in order {
+        let effects: view TraitEffects = traits.entries[at].effects
+        out.push(effects)
+    }
+    out
+}
+/// Only the names of the traits, without what they do.
+pub fn Traits.registered(layers: content.layers.Layers) -> Traits needs { content.Reading } fails { content.Failure } {
+    let traits = Traits.default()
+    for file in files(layers)? { traits.register(layers.words(), file.1, file.0) }
+    traits
+}
+pub fn Traits.contains(traits: Traits, name: [u8]) -> bool { traits.index(name) is .Some(_) }
+/// The number of the trait's first definition, counted from 1.
+pub fn Traits.first_ordinal(traits: Traits, name: [u8]) -> Option<i32> fails { content.Refused } {
+    let folded = content.parser.lower(content.parser.c_string(name))
+    for at in 0..traits.definitions.len() {
+        if traits.definitions[at] != folded { continue }
+        if at >= std.i32.MAX.to_u64() { fail content.Refused { why: "trait ${content.script.native.lossy(name)} is definition $at, beyond the ordinal range" } }
+        return .Some((at + 1).to_i32())
+    }
+    .None
+}
+pub fn Traits.by_ordinal(traits: Traits, ordinal: u32) -> Option<view str> from { traits } {
+    let at = ordinal.to_u64()
+    if at == 0 || at > traits.definitions.len() { return .None }
+    let .Some(entry) = traits.entry(traits.definitions[at - 1]) else { return .None }
+    match entry.spelling { .Ok(name) => .Some(name), .Err(_) => .None }
+}
+/// The names in the order in which they come first.
+pub fn Traits.spellings(traits: Traits) -> Vec<str> {
+    let out: Vec<str> = []
+    for at in 0..traits.entries.len() { if traits.entries[at].spelling is .Ok(name) { out.push(name.clone()) } }
+    out
+}
+
+@derive(Copy)
+priv enum Pass { Top, Table }
+priv fn Traits.register(mut traits: Traits, words: content.script.Vocabulary, bytes: [u8], path: str) {
+    let names: Vec<Vec<u8>> = []
+    let _ = content.script.native.read<Pass>(words, bytes, .KeepMark, .File(Pass.Top), .None, { pass, field => match pass {
+        .Top => if field.keyword_is("leader_traits") { .Object(Pass.Table) } else { .Skip }
+        .Table => {
+            names.push(field.key.text.clone())
+            .Skip
+        }
+    } })
+    for name in names {
+        traits.definitions.push(content.parser.lower(content.parser.c_string(name)))
+        let identity = content.script.sub_units.identity(name)
+        if traits.places.contains(identity) { continue }
+        let effects = TraitEffects.new(content.script.native.lossy(name))
+        let spelling: Result<str, str> = match (try content.parser.text(name)) {
+            .Ok(text) => .Ok(text)
+            .Err(refused) => .Err("$path: leader_traits entry ${effects.name} has a name that is not UTF-8; its effects cannot be displayed (${refused.why()})")
+        }
+        if spelling is .Err(reason) {
+            traits.unsupported.push(reason.clone())
+            effects.unsupported.push(reason.clone())
+        }
+        traits.places.insert(identity, traits.entries.len())
+        traits.entries.push(Entry { spelling, effects })
+    }
+}
+
+priv fn TraitEffects.new(move name: str) -> TraitEffects {
+    let none = content.script.modifiers.Modifiers.default()
+    TraitEffects {
+        name, army_only: false, trait_type: .None, override_tooltips: [], custom_tooltips: [], blocks: [none.clone(), none.clone(), none.clone(), none], adjusters: [], sub_units: []
+        skills: [0, 0, 0, 0, 0, 0], proximity_offset: 0, required_experience: .None, experience_factors: [], advisor_slot: .None, advisor_traits: [.None, .None, .None], conditions: [], unsupported: [], ignored: []
+    }
+}
+pub fn TraitEffects.required_experience(effects: TraitEffects) -> i32 { effects.required_experience ?? DEFAULT_EXPERIENCE }
+
+/// Takes in the body of a trait.
+priv fn Traits.read_effects(mut traits: Traits, at: u64, fields: [content.parser.Item], terrains: Option<view content.script.terrain.TerrainDefinitions>) {
+    let effects = traits.entries[at].effects.clone()
+    for field in fields {
+        if word_of(field) == "trait_xp_factor" { if field.value.items() is .Some(items) { for item in items { effects.read_factor(traits, item) } } } else { effects.read_field(field, terrains) }
+    }
+    traits.entries[at].effects = effects
+}
+priv fn TraitEffects.read_factor(mut effects: TraitEffects, traits: Traits, item: content.parser.Item) {
+    let key = key_text(item)
+    let index: Option<u64> = if item.keyword() is .Some(name) { traits.index(name) } else { .None }
+    let .Some(at) = index else {
+        effects.ignored.push("trait_xp_factor $key names no trait (none matches its token)")
+        return
+    }
+    let named = match traits.entries[at].spelling {
+        .Ok(name) => name.clone()
+        .Err(reason) => {
+            effects.unsupported.push("trait_xp_factor: $reason")
+            return
+        }
+    }
+    let value = scalar(item)
+    let read = content.parser.script_fixed5(value)
+    if read is .None { effects.ignored.push("trait_xp_factor $key value ${content.script.native.lossy(value)} does not scan; the game reads zero") }
+    effects.experience_factors.push((named, read ?? 0))
+}
+
+priv fn TraitEffects.read_field(mut effects: TraitEffects, field: content.parser.Item, terrains: Option<view content.script.terrain.TerrainDefinitions>) {
+    let .Some(keyword) = field.keyword() else {
+        effects.ignored.push("trait key ${key_text(field)} is not a keyword (quoted, or never looked up by the lexer)")
+        return
+    }
+    let word = content.script.native.fold_word(keyword)
+    let name = content.script.native.lossy(content.parser.lower(keyword))
+    let block: Option<u64> = match word { "modifier" => .Some(0), "non_shared_modifier" => .Some(1), "field_marshal_modifier" => .Some(2), "corps_commander_modifier" => .Some(3), _ => .None }
+    if block is .Some(block) {
+        if field.value.items() is .Some(items) { effects.read_block(block, name, items, terrains) }
+        return
+    }
+    let skill = skill_slot(word)
+    if skill is .Some(_) || word is "leader_default_proximity_offset" | "cost" {
+        let value = scalar(field)
+        match content.parser.scan_i32(value) {
+            .Stored(read) => if skill is .Some(slot) { effects.skills[slot] = read } else if word == "cost" { effects.required_experience = .Some(read) } else { effects.proximity_offset = read }
+            .End => {}
+            .NoMatch => effects.ignored.push("$name value ${content.script.native.lossy(value)} does not scan as an integer; the game keeps the previous value")
+        }
+        return
+    }
+    match word {
+        "type" => effects.read_type(field)
+        "override_effect_tooltip" => match text_of(name, field) { .Ok(token) => effects.override_tooltips.push(token.clone()), .Err(reason) => effects.unsupported.push(reason.clone()) }
+        "custom_effect_tooltip" => match text_of(name, field) { .Ok(token) => effects.custom_tooltips.push(token.clone()), .Err(reason) => effects.unsupported.push(reason.clone()) }
+        "sub_unit_modifiers" => if field.value.items() is .Some(items) { for item in items { effects.read_sub_unit(item) } }
+        "trait_type" => if field.value_keyword() is .Some(kind) { effects.trait_type = .Some(kind) } else { effects.ignored.push("trait_type value ${content.script.native.lossy(scalar(field))} is not a keyword") }
+        "slot" => match text_of(name, field) { .Ok(slot) => effects.advisor_slot = if slot.is_empty() { .None } else { .Some(slot.clone()) }, .Err(reason) => effects.unsupported.push(reason.clone()) }
+        _ => if trait_field(0, word) is .Skip { effects.ignored.push("unknown trait key ${key_text(field)}") }
+    }
+}
+priv fn text_of(name: str, item: content.parser.Item) -> Result<str, str> {
+    match (try item.value.c_str()) {
+        .Ok(text) => .Ok(text)
+        .Err(refused) => if refused is .NotUtf8(_) { .Err("$name value ${content.script.native.lossy(content.parser.c_string(scalar(item)))} is not UTF-8") } else { .Err("$name value: ${refused.why()}") }
+    }
+}
+/// The kinds of commanders that can have the trait.
+priv fn TraitEffects.read_type(mut effects: TraitEffects, field: content.parser.Item) {
+    let kinds: Vec<content.parser.Item> = if field.value.items() is .Some(items) { items.to_vec() } else { [field.clone()] }
+    let mask: Option<u32> = .None
+    for kind in kinds {
+        let bits: u32 = match kind.value_keyword() ?? "" { "field_marshal" => 1, "corps_commander" => 2, "navy" => 4, "operative" => 8, "land" => 3, "all" => 15, _ => 0 }
+        if bits == 0 { effects.ignored.push("type value ${content.script.native.lossy(scalar(kind))} is not a category keyword; the game ignores it") } else { mask = .Some((mask ?? 0) | bits) }
+    }
+    effects.army_only = (mask ?? 15) == 1
+}
+
+priv fn TraitEffects.read_block(mut effects: TraitEffects, block: u64, name: str, items: [content.parser.Item], terrains: Option<view content.script.terrain.TerrainDefinitions>) {
+    for item in items {
+        let adjuster: Option<str> = if item.keyword() is .Some(key) { adjuster_key(key, terrains) } else { .None }
+        if adjuster is .Some(key) {
+            let at: u64 = 0
+            while at < effects.adjusters.len() && effects.adjusters[at].key != key { at += 1 }
+            if at == effects.adjusters.len() { effects.adjusters.push(Adjuster { key: key.clone(), attack: 0, defence: 0, movement: 0 }) }
+            if item.value is .Block(fields) { effects.adjusters[at].read(fields, mut effects.ignored) }
+            continue
+        }
+        effects.blocks[block].read(item)
+        effects.note_modifier(name, item)
+    }
+    if effects.blocks[block].unheld.cause() is .Some(cause) {
+        let reason = "$name: $cause"
+        if !effects.unsupported.contains(reason) { effects.unsupported.push(reason) }
+    }
+}
+priv fn TraitEffects.note_modifier(mut effects: TraitEffects, name: str, item: content.parser.Item) {
+    let entry = key_text(item)
+    match word_of(item) {
+        "name" | "data" | "added_modifier" | "custom_modifier_tooltip" => {}
+        "hidden_modifier" => if item.value.items() is .Some(hidden) { for inner in hidden { effects.note_value(name, key_text(inner), inner) } } else { effects.ignored.push("$name.$entry is not a block; the game's reader records it and reads nothing more") }
+        _ => effects.note_value(name, entry, item)
+    }
+}
+priv fn TraitEffects.note_value(mut effects: TraitEffects, name: str, entry: str, item: content.parser.Item) {
+    if item.keyword() is .None && !item.key_quoted { return }
+    let .Some(value) = item.value.scalar() else {
+        effects.ignored.push("$name.$entry is a block, which the game's reader skips when $entry is no modifier")
+        return
+    }
+    if content.script.modifiers.read_fixed5(item) is .Some(_) { return }
+    let text = content.script.native.lossy(value)
+    effects.ignored.push(if !item.quoted() && text.starts_with("@") { "$name.$entry names the variable $text, which is not defined before it; the game reads zero" } else { "$name.$entry value $text does not scan as a number; the game reads zero" })
+}
+priv fn TraitEffects.read_sub_unit(mut effects: TraitEffects, item: content.parser.Item) {
+    let unit = key_text(item)
+    let label = "sub_unit_modifiers $unit"
+    let entry = SubUnitModifiers { adjuster: Adjuster { key: unit, attack: 0, defence: 0, movement: 0 }, block: content.script.modifiers.Modifiers.default() }
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            if field.keyword_is("units") {
+                if field.value.items() is .Some(own) { entry.adjuster.read(own, mut effects.ignored) }
+            } else {
+                entry.block.read(field)
+                effects.note_modifier(label, field)
+            }
+        }
+    }
+    if entry.block.unheld.cause() is .Some(cause) { effects.unsupported.push("$label: $cause") }
+    if item.key is .Some(key) && (try std.text.from_utf8_slice(key)) is .Err(_) { effects.unsupported.push("$label has a key that is not UTF-8") }
+    effects.sub_units.push(entry)
+}
+priv fn Adjuster.read(mut adjuster: Adjuster, items: [content.parser.Item], mut ignored: Vec<str>) {
+    let label = "adjuster ${adjuster.key}"
+    for item in items {
+        let word = word_of(item)
+        if !(word is "attack" | "defence" | "movement") {
+            ignored.push("$label has the unknown entry ${key_text(item)}")
+            continue
+        }
+        let value = scalar(item)
+        if content.parser.script_fixed5(value) is .Some(read) {
+            match word { "attack" => adjuster.attack = read, "defence" => adjuster.defence = read, _ => adjuster.movement = read }
+        } else {
+            ignored.push("$label $word value ${content.script.native.lossy(value)} does not scan as a number; the game keeps the previous value")
+        }
+    }
+}
