@@ -45,6 +45,7 @@ fn dense_countries(base: engine.memory.Object<engine.parts.AirBase>, handle: u64
 priv const NO_CARRIER_FIELD: str = "carrier inventory field unreadable or address overflow"
 
 /// A pool as a base registers it, and where its wings begin among those of its country.
+@derive(Copy)
 struct PoolObservation { pointer: u64, registration: IndexedContainer, members: engine.memory.List, wings_start: u64 }
 
 /// What is known of a pool besides its wings.
