@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pace {
     Wait(f64),
@@ -41,12 +43,37 @@ pub enum SurfaceAction {
     End(&'static str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refused {
+    Again,
+    Anew,
+    End,
+}
+
+pub const SET_UP_WITHIN: Duration = Duration::from_secs(5);
+
 #[derive(Default)]
 pub struct SurfaceState {
     lost: bool,
+    refused: Option<Duration>,
 }
 
 impl SurfaceState {
+    pub fn refused(&mut self, now: Duration) -> Refused {
+        match self.refused {
+            None => {
+                self.refused = Some(now);
+                Refused::Again
+            }
+            Some(since) if now.saturating_sub(since) >= SET_UP_WITHIN => Refused::End,
+            Some(_) => Refused::Anew,
+        }
+    }
+
+    pub fn set_up(&mut self) {
+        self.refused = None;
+    }
+
     pub fn after(&mut self, a: Acquired, device_lost: bool) -> SurfaceAction {
         let lost = self.lost;
         match a {
