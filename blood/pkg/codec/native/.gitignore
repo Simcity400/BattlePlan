@@ -1,2 +1,1 @@
-# The library's own source, which `python tools/blood.py libs` lays here (libs/zstd.toml).
 /zstd/
