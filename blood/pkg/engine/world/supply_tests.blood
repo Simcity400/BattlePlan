@@ -54,7 +54,7 @@ test "floating harbours keep the order of countries and of their lists" {
     made.put_list(0x5300 + CountrySupplySystem.FLOATING_HARBORS.offset, 0x9300, 1)
     for (at, province, status) in [(0x9000u64, 77i32, 0u8), (0x9068, 77, 255), (0x90d0, -1, 1), (0x9300, 77, 2)] {
         made.put_i32(at + FLOATING_HARBOR_PROVINCE, province)
-        made.put_bytes(at + FLOATING_HARBOR_PROVINCE + 4, [status, 0xa5, 0xa5, 0xa5])
+        made.put_bytes(at + FLOATING_HARBOR_PROVINCE + 24, [status, 0xa5, 0xa5, 0xa5])
     }
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let rows: Vec<FloatingHarborDeployment> = []
