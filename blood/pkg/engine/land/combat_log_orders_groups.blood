@@ -1,7 +1,57 @@
+/// What the game's combat log keeps about one army, `NCombatLog::COrdersGroupLogs`: its losses month by month, how well
+/// its division designs do, and the battles it was in.
 namespace engine.land
 
 @derive(Copy)
 pub struct CombatLogOrdersGroups {}
 
-pub const CombatLogOrdersGroups.GROUP: engine.memory.Field<CombatLogOrdersGroups, u64> = engine.memory.Field { offset: 0xe0 }
 pub const CombatLogOrdersGroups.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da210 }
+pub const CombatLogOrdersGroups.SIZE: u64 = 0xe8
+/// The army's handle.
+pub const CombatLogOrdersGroups.GROUP: engine.memory.Field<CombatLogOrdersGroups, u64> = engine.memory.Field { offset: 0xe0 }
+priv const ENEMY_LOSSES: engine.memory.Field<CombatLogOrdersGroups, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+priv const RECOVERED: engine.memory.Field<CombatLogOrdersGroups, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+priv const MANPOWER: engine.memory.Field<CombatLogOrdersGroups, engine.memory.List> = engine.memory.Field { offset: 0x98 }
+priv const TEMPLATES: engine.memory.Field<CombatLogOrdersGroups, engine.memory.List> = engine.memory.Field { offset: 0xb0 }
+priv const REFERENCES: engine.memory.Field<CombatLogOrdersGroups, engine.memory.List> = engine.memory.Field { offset: 0xc8 }
+/// One list for each reason for which equipment is lost, side by side.
+priv const REASONS: u64 = 0x38
+priv const REASON_COUNT: u64 = 4
+
+/// Where the nine lists lie, by the kind that the recording gives them. The first six hold `EquipmentLoss`: the four
+/// reasons, what was recovered, and what the enemy lost.
+priv const LOG_LISTS: [u64; 9] = [REASONS, REASONS + 0x18, REASONS + 0x30, REASONS + 0x48, RECOVERED.offset, ENEMY_LOSSES.offset, MANPOWER.offset, TEMPLATES.offset, REFERENCES.offset]
+priv const ENEMY_KIND: u8 = 5
+priv const MANPOWER_KIND: u64 = 6
+priv const TEMPLATE_KIND: u64 = 7
+
+/// The equipment of one kind that was lost in a month, `NCombatLog::CEquipmentLoss`.
+@derive(Copy)
+priv struct EquipmentLoss {}
+priv const EquipmentLoss.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9ef0 }
+priv const EquipmentLoss.REASON: engine.memory.Field<EquipmentLoss, i32> = engine.memory.Field { offset: 0x8 }
+priv const EquipmentLoss.DATE: engine.memory.Field<EquipmentLoss, i32> = engine.memory.Field { offset: 0x18 }
+priv const EquipmentLoss.POOL: engine.memory.Field<EquipmentLoss, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x28 }
+priv const EquipmentLoss.SIZE: u64 = 0x68
+
+/// The first bytes of an object of the combat log, whose class was checked.
+@derive(Copy)
+priv struct LogWords { lost: str, null: Option<str>, withheld: Option<str>, other: str }
+priv fn log_object(pointer: u64, size: u64, table: exe.Rva, words: LogWords) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 && words.null is .Some(why) { return refuse(why)? }
+    let bytes: Vec<u8> = []
+    engine.memory.push_bytes(pointer, size, mut bytes, words.lost)?
+    let expected = exe.sites.at(table)
+    if expected.is_none() && words.withheld is .Some(why) { return refuse(why)? }
+    if expected != .Some(std.bytes.load_u64_le(bytes, 0)) { return refuse(words.other)? }
+    bytes
+}
+
+/// Whether any design in a pool's list of wants has an amount. The game writes only such a pool down.
+priv fn has_amounts(wants: engine.memory.List, lost: str) -> bool needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    for ordinal in 0..wants.count {
+        let amount = need(engine.memory.read<i64>((wants.element(ordinal, engine.equipment.AllocationEquipmentRow.STRIDE) ?? 0).wrapping_add(16)), lost)?
+        if amount != 0 { return true }
+    }
+    false
+}

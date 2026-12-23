@@ -1,25 +1,6 @@
+/// The battles that the game's combat log still holds, `NCombatLog::CCombat`, in one pool for the whole world, and the
+/// rows in which the recording keeps an army's months.
 namespace engine.land
-
-pub struct BattlePool {}
-
-@derive(Copy, Eq)
-pub struct BattleReference { pub id: i32, pub attacker: bool }
-
-@derive(Eq)
-pub struct CombatLogHistoryBattle {
-    pub ref_count: i32
-    pub date: i32
-    pub province: u32
-    pub flags: [u8; 4]
-    pub attacker: SideData
-    pub defender: SideData
-}
-
-@derive(Copy, Eq)
-pub struct CombatLogHistoryEquipment { pub variant: u64, pub amount_raw: i64 }
-
-@derive(Eq)
-pub struct CombatLogHistoryPool { pub serialized: bool, pub allow_zero: bool, pub equipment: Vec<CombatLogHistoryEquipment> }
 
 @derive(Eq)
 pub struct EquipmentMonth { pub kind: u8, pub reason: i32, pub date: i32, pub allow_zero: bool, pub enemy: Vec<CombatLogHistoryEquipment> }
@@ -28,9 +9,22 @@ pub struct EquipmentMonth { pub kind: u8, pub reason: i32, pub date: i32, pub al
 pub struct ManpowerMonth { pub reason: i32, pub date: i32, pub losses: [i32; 3] }
 
 @derive(Copy, Eq)
+pub struct TemplateMonth { pub template: u64, pub date: i32, pub wins: i32, pub total: i32 }
+
+@derive(Copy, Eq)
+pub struct BattleReference { pub id: i32, pub attacker: bool }
+
+@derive(Copy, Eq)
+pub struct CombatLogHistoryEquipment { pub variant: u64, pub amount_raw: i64 }
+
+/// Equipment that a side used or lost. The game writes it down only when it is `serialized`.
+@derive(Eq, Default)
+pub struct CombatLogHistoryPool { pub serialized: bool, pub allow_zero: bool, pub equipment: Vec<CombatLogHistoryEquipment> }
+
+@derive(Copy, Eq)
 pub struct ModifierHours { pub modifier: i32, pub hours: i32 }
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct SideData {
     pub manpower: i32
     pub air_factor_raw: i64
@@ -42,8 +36,117 @@ pub struct SideData {
     pub leader: u64
 }
 
-@derive(Copy, Eq)
-pub struct TemplateMonth { pub template: u64, pub date: i32, pub wins: i32, pub total: i32 }
+/// A battle, and how many armies refer to it.
+@derive(Eq)
+pub struct CombatLogHistoryBattle {
+    pub ref_count: i32
+    pub date: i32
+    pub province: u32
+    pub flags: [u8; 4]
+    pub attacker: SideData
+    pub defender: SideData
+}
 
-pub fn BattlePool.read() -> BattlePool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn BattlePool.read_record(pool: BattlePool, id: i32) -> Option<CombatLogHistoryBattle> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const BATTLE_POOL_RVA: exe.Rva = exe.Rva { at: 0x33ea870 }
+priv const BATTLE_COUNTS_RVA: exe.Rva = exe.Rva { at: 0x33ea888 }
+priv const BATTLE_USED_RVA: exe.Rva = exe.Rva { at: 0x33ea8a0 }
+
+@derive(Copy)
+priv struct LoggedBattle {}
+priv const LoggedBattle.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da120 }
+priv const LoggedBattle.SIZE: u64 = 0x448
+priv const LoggedBattle.ATTACKER: u64 = 0x8
+priv const LoggedBattle.DEFENDER: u64 = 0x218
+priv const LoggedBattle.DATE: u64 = 0x430
+priv const LoggedBattle.PROVINCE: u64 = 0x440
+priv const LoggedBattle.FLAGS: u64 = 0x444
+
+/// A side of a logged battle. What the game observes about a battle that goes on holds one too.
+@derive(Copy)
+priv struct LoggedSide {}
+priv const LoggedSide.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9fe0 }
+priv const LoggedSide.SIZE: u64 = 0x210
+priv const LoggedSide.MANPOWER: u64 = 0x8
+priv const LoggedSide.AIR_FACTOR: u64 = 0x10
+/// The pools of equipment: what it fought with, what the enemy captured, what it recovered.
+priv const LoggedSide.POOLS: [u64; 3] = [0x18, 0x158, 0x198]
+priv const LoggedSide.MODIFIERS: u64 = 0x1d8
+priv const LoggedSide.COUNTRIES: u64 = 0x1f0
+priv const LoggedSide.LEADER: u64 = 0x208
+priv const MODIFIER_HOURS_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9f90 }
+
+priv const HISTORY_OVERFLOW: str = "combat log history address overflow"
+priv const HISTORY_LOST: str = "combat log history field unreadable"
+priv const HISTORY_OBJECT: LogWords = LogWords { lost: "combat log history object unreadable", null: .Some("combat log history object null"), withheld: .Some("combat log history address overflow"), other: "combat log history vtable mismatch" }
+
+priv fn history_list(bytes: [u8], offset: u64, stride: u64) -> engine.memory.List fails { engine.memory.Refused } { need(engine.memory.List.from_header(bytes[offset..], stride), "combat log history array invalid")? }
+
+/// The game's pool: the battles, how many armies refer to each, and which places are used.
+pub struct BattlePool { priv records: engine.memory.List, priv counts: engine.memory.List, priv used: engine.memory.List }
+
+pub fn BattlePool.read() -> BattlePool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let records = need(engine.memory.List.read(site(BATTLE_POOL_RVA, HISTORY_OVERFLOW)?, LoggedBattle.SIZE), "combat log battle array invalid")?
+    let counts = need(engine.memory.List.read(site(BATTLE_COUNTS_RVA, HISTORY_OVERFLOW)?, 2), "combat log battle reference-count array invalid")?
+    let used = need(engine.memory.List.read(site(BATTLE_USED_RVA, HISTORY_OVERFLOW)?, 1), "combat log battle occupancy array invalid")?
+    if records.count != counts.count || records.count != used.count { return refuse("combat log battle arrays have different lengths")? }
+    BattlePool { records, counts, used }
+}
+
+/// The battle at a place of the pool, or `.None` when no army refers to it any more.
+pub fn BattlePool.read_record(pool: BattlePool, id: i32) -> Option<CombatLogHistoryBattle> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if id < 0 { return refuse("combat log battle index negative")? }
+    let place = id.to_u32()
+    let pointer = need(pool.records.element(place, LoggedBattle.SIZE), "combat log battle index out of range")?
+    let count = need(engine.memory.read<i16>(pool.counts.element(place, 2) ?? 0), HISTORY_LOST)?
+    let is_used = need(engine.memory.read<u8>(pool.used.element(place, 1) ?? 0), HISTORY_LOST)? != 0
+    if count < 0 || (count > 0) != is_used { return refuse("combat log battle occupancy differs from reference count")? }
+    if count == 0 { return .None }
+    let bytes = log_object(pointer, LoggedBattle.SIZE, LoggedBattle.VTABLE_RVA, HISTORY_OBJECT)?
+    let flags: [u8; 4] = [0; 4]
+    for i in 0u64..4 { flags[i] = bytes[LoggedBattle.FLAGS + i] }
+    let attacker = history_side(bytes[LoggedBattle.ATTACKER..LoggedBattle.ATTACKER + LoggedSide.SIZE])?
+    let defender = history_side(bytes[LoggedBattle.DEFENDER..LoggedBattle.DEFENDER + LoggedSide.SIZE])?
+    .Some(CombatLogHistoryBattle {
+        ref_count: count.to_i32()
+        date: std.bytes.load_i32_le(bytes, LoggedBattle.DATE)
+        province: std.bytes.load_u32_le(bytes, LoggedBattle.PROVINCE)
+        flags
+        attacker
+        defender
+    })
+}
+
+priv fn history_side(bytes: [u8]) -> SideData needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(bytes, 0) != site(LoggedSide.VTABLE_RVA, HISTORY_OVERFLOW)? { return refuse("combat log battle side vtable mismatch")? }
+    let equipment = history_pool(bytes, LoggedSide.POOLS[0])?
+    let captured_by_enemy = history_pool(bytes, LoggedSide.POOLS[1])?
+    let recovered = history_pool(bytes, LoggedSide.POOLS[2])?
+    let modifiers: Vec<ModifierHours> = []
+    let hours = history_list(bytes, LoggedSide.MODIFIERS, 16)?
+    for ordinal in 0..hours.count {
+        let entry = log_object(hours.element(ordinal, 16) ?? 0, 16, MODIFIER_HOURS_VTABLE_RVA, HISTORY_OBJECT)?
+        modifiers.push(ModifierHours { modifier: std.bytes.load_i32_le(entry, 8), hours: std.bytes.load_i32_le(entry, 12) })
+    }
+    let countries: Vec<u32> = []
+    history_list(bytes, LoggedSide.COUNTRIES, 4)?.push_numbers(mut countries, HISTORY_LOST)?
+    SideData {
+        manpower: std.bytes.load_i32_le(bytes, LoggedSide.MANPOWER)
+        air_factor_raw: std.bytes.load_i64_le(bytes, LoggedSide.AIR_FACTOR)
+        equipment
+        captured_by_enemy
+        recovered
+        modifiers
+        countries
+        leader: std.bytes.load_u64_le(bytes, LoggedSide.LEADER)
+    }
+}
+
+priv fn history_pool(bytes: [u8], offset: u64) -> CombatLogHistoryPool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(bytes, offset) != site(engine.equipment.EquipmentVariantPool.VTABLE_RVA, HISTORY_OVERFLOW)? { return refuse("combat log battle pool vtable mismatch")? }
+    let allow_zero = bytes[offset + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset] != 0
+    let wants = history_list(bytes, offset + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, engine.equipment.AllocationEquipmentRow.STRIDE)?
+    if !has_amounts(wants, HISTORY_LOST)? { return CombatLogHistoryPool { serialized: false, allow_zero, equipment: [] } }
+    let rows: Vec<engine.equipment.EquipmentEntryRow> = []
+    engine.equipment.EquipmentEntry.walk(history_list(bytes, offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, engine.equipment.EquipmentEntry.STRIDE)?, mut rows)?
+    CombatLogHistoryPool { serialized: true, allow_zero, equipment: [CombatLogHistoryEquipment { variant: row.variant_handle, amount_raw: row.amount_raw } for row in rows] }
+}

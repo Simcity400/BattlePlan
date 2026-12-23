@@ -1,28 +1,100 @@
+/// Which battle tactics the doctrines of each country have unlocked. The game keeps a row for each country in its
+/// doctrine system, and the row lists the tactics by address.
 namespace engine.land
 
 @derive(Copy)
 pub struct CountryTacticUnlocks {}
 
+/// Of the game's state: the pointer to the doctrine system.
+pub const CountryTacticUnlocks.DOCTRINE_SYSTEM: engine.memory.Field<engine.world.GameState, u64> = engine.memory.Field { offset: 0x400 }
+pub const CountryTacticUnlocks.DOCTRINE_ROWS: engine.memory.Field<CountryTacticUnlocks, engine.memory.List> = engine.memory.Field { offset: 0x8 }
 pub const CountryTacticUnlocks.DOCTRINE_STRIDE: u64 = 0xa0
-pub const CountryTacticUnlocks.DOCTRINE_SYSTEM: engine.memory.Field<CountryTacticUnlocks, engine.memory.Place> = engine.memory.Field { offset: 0x400 }
+/// Of a row: its country, and the tactics.
+pub const CountryTacticUnlocks.ROW_TAG: u64 = 8
+pub const CountryTacticUnlocks.TACTICS: u64 = 0x28
 
-@derive(Eq)
-pub struct CountryTacticUnlocksCapture {
-    pub outcome: engine.memory.Outcome
-    pub status_data: u64
-    pub status_count: u32
-    pub required_rows: u64
-    pub required_unlocks: u64
-    pub required_registry: u64
-    pub required_list: u64
-}
-
-@derive(Copy, Eq)
+/// The tactics of a country are `unlock_count` numbers from `unlock_start` on in the list that the walk pushes onto.
+@derive(Copy, Eq, Default)
 pub struct CountryTacticUnlocksRow { pub country: u32, pub unlock_start: u64, pub unlock_count: u64 }
 
+/// Where the rows of the doctrine system lie, to see from outside whether one was written.
 @derive(Copy, Eq)
-pub struct RegistryEntry { pub pointer: u64, pub id: u32 }
+pub struct CountryTacticUnlocksRoot { pub status_data: u64, pub status_count: u32 }
 
-pub fn CountryTacticUnlocks.capture(game: u64, mut output: Vec<CountryTacticUnlocksRow>, mut unlocks: Vec<u32>, mut registry: Vec<RegistryEntry>, mut list: Vec<u8>) -> CountryTacticUnlocksCapture needs { engine.memory.Game } { sys.missing() }
-pub fn CountryTacticUnlocks.count(game: u64) -> CountryTacticUnlocksCapture needs { engine.memory.Game } { sys.missing() }
-pub fn CountryTacticUnlocksRow.key(row: CountryTacticUnlocksRow) -> (u32, u32, u8, u16, u32) { sys.missing() }
+/// What must be the same before and after the rows were read.
+@derive(Copy, Eq)
+priv struct UnlockRoots { database: u64, entries: engine.memory.List, system: u64, doctrine: engine.memory.List }
+
+priv const UNLOCK_LOST: str = "country tactic unlock input unreadable"
+
+priv fn unlock_word(address: Option<u64>) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } { need(engine.memory.read<u64>(need(address, UNLOCK_LOST)?), UNLOCK_LOST)? }
+priv fn unlock_list(object: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let invalid = "country tactic unlock array invalid"
+    need(engine.memory.List.read(need(plus(object, offset), invalid)?, stride), invalid)?
+}
+
+priv fn unlock_roots(game: u64) -> UnlockRoots needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database = unlock_word(exe.sites.at(engine.army.CombatTactic.DATABASE_RVA))?
+    if database == 0 { return refuse("tactic database is not initialized")? }
+    let entries = unlock_list(database, engine.army.CombatTactic.DATABASE_ENTRIES, 8)?
+    if entries.count == 0 { return refuse("tactic database missing null entry")? }
+    let system = unlock_word(plus(game, CountryTacticUnlocks.DOCTRINE_SYSTEM.offset))?
+    if system == 0 { return refuse("country tactic unlock doctrine system missing")? }
+    UnlockRoots { database, entries, system, doctrine: unlock_list(system, CountryTacticUnlocks.DOCTRINE_ROWS.offset, CountryTacticUnlocks.DOCTRINE_STRIDE)? }
+}
+
+/// Refuses a list whose first or last pointer cannot be read.
+priv fn prove_ends(list: engine.memory.List, why: str) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if list.count == 0 { return }
+    if first_word(list.data).is_none() || first_word(list.element(list.count - 1, 8) ?? 0).is_none() { fail engine.memory.Refused { why: why.clone() } }
+}
+
+/// The number of each loaded tactic by its address. The first entry stands for no tactic.
+priv fn tactic_registry(entries: engine.memory.List) -> Map<u64, u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: Vec<u8> = []
+    engine.memory.push_bytes(entries.data, entries.count.to_u64() * 8, mut bytes, "tactic database entries unreadable")?
+    let withheld = "country tactic unlock module address overflow"
+    let nothing = site(engine.parts.NullCombatTactic.VTABLE_RVA, withheld)?
+    let tactic = site(engine.army.CombatTactic.VTABLE_RVA, withheld)?
+    let registry: Map<u64, u32> = Map.new()
+    for index in 0..entries.count {
+        let pointer = std.bytes.load_u64_le(bytes, index.to_u64() * 8)
+        let invalid = "tactic database entry identity invalid"
+        if pointer == 0 { return refuse(invalid)? }
+        if need(first_word(pointer), UNLOCK_LOST)? != (if index == 0 { nothing } else { tactic }) { return refuse(invalid)? }
+        if object<engine.army.CombatTactic>(pointer).expect(engine.army.CombatTactic.ID, UNLOCK_LOST)? != index.to_i32() { return refuse(invalid)? }
+        registry.insert(pointer, index)
+    }
+    registry
+}
+
+/// Pushes a row for each country, and the numbers of its tactics onto `unlocks`. Answers where the game's own rows lie.
+pub fn CountryTacticUnlocks.capture(game: u64, mut output: Vec<CountryTacticUnlocksRow>, mut unlocks: Vec<u32>) -> CountryTacticUnlocksRoot needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roots = unlock_roots(game)?
+    prove_ends(roots.entries, "country tactic unlock list end unreadable")?
+    let registry = tactic_registry(roots.entries)?
+    let countries = engine.country.CountryReader.new(game)?
+    let listed: Vec<u8> = []
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let row = need(roots.doctrine.element(country.canonical_slot, CountryTacticUnlocks.DOCTRINE_STRIDE), "country tactic unlock country outside doctrine table")?
+        let span: [u8; 48] = [0; 48]
+        fill(need(plus(row, CountryTacticUnlocks.ROW_TAG), "country tactic unlock row address overflow")?, mut span, "country tactic unlock row unreadable")?
+        let tag = std.bytes.load_u32_le(span, 0)
+        let foreign = "country tactic unlock row names another country"
+        if tag == 0 || countries.link(tag)? != .Some(country.canonical_slot) { return refuse(foreign)? }
+        let tactics = need(engine.memory.List.from_header(span[CountryTacticUnlocks.TACTICS - CountryTacticUnlocks.ROW_TAG..], 8), "country tactic unlock array invalid")?
+        listed.clear()
+        engine.memory.push_bytes(tactics.data, tactics.count.to_u64() * 8, mut listed, "country tactic unlock list unreadable")?
+        let unlock_start = unlocks.len()
+        for i in 0..tactics.count.to_u64() {
+            unlocks.push(need(registry.lookup(std.bytes.load_u64_le(listed, i * 8)), "country tactic unlock names no loaded tactic")?)
+        }
+        output.push(CountryTacticUnlocksRow { country: country.id, unlock_start, unlock_count: tactics.count.to_u64() })
+    }
+    let before = countries.arrays()
+    if unlock_roots(game)? != roots
+        || unlock_list(game, engine.world.GameState.COUNTRIES.offset, 8)? != before[0]
+        || unlock_list(game, engine.world.GameState.COUNTRY_LINKS.offset, 4)? != before[1] { return refuse("country tactic unlock census changed during capture")? }
+    CountryTacticUnlocksRoot { status_data: roots.doctrine.data, status_count: roots.doctrine.count }
+}

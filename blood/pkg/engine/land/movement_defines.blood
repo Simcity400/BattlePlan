@@ -1,10 +1,40 @@
+/// The numbers of the game's rules that say how fast units move and how they suffer without supply.
 namespace engine.land
 
 @derive(Copy)
 pub struct MovementDefines {}
 
-pub fn MovementDefines.defines() -> [MovementDefinesDefine; 11] { sys.missing() }
-
+/// A number of the rules. A `narrow` one has 32 bits, the others 64.
+@derive(Copy)
 pub struct MovementDefinesDefine { pub name: str, pub rva: exe.Rva, pub narrow: bool }
 
-pub fn MovementDefines.capture() -> [Result<i64, engine.memory.Refused>; 11] needs { engine.memory.Game } { sys.missing() }
+priv fn wide(name: str, at: u64) -> MovementDefinesDefine { MovementDefinesDefine { name, rva: exe.Rva { at }, narrow: false } }
+priv fn narrow(name: str, at: u64) -> MovementDefinesDefine { MovementDefinesDefine { name, rva: exe.Rva { at }, narrow: true } }
+
+pub fn MovementDefines.defines() -> [MovementDefinesDefine; 11] {
+    [
+        wide("out_of_supply_speed", 0x33e3990)
+        wide("retreat_speed", 0x33e3c20)
+        wide("withdrawal_speed", 0x33e3cb8)
+        wide("out_of_fuel_speed", 0x33e4690)
+        wide("fuel_capacity_scale", 0x33e3e60)
+        narrow("supply_days", 0x33e3844)
+        narrow("supply_grace", 0x33e3678)
+        wide("air_speed", 0x33e1850)
+        wide("air_defense_denominator", engine.army.SubUnitDefinition.AIR_DEFENSE_DENOMINATOR_RVA.at)
+        wide("air_defense_reduction", engine.army.SubUnitDefinition.AIR_DEFENSE_REDUCTION_RVA.at)
+        wide("out_of_supply_attrition", 0x33e3908)
+    ]
+}
+
+/// The value of each, in the order of `defines`.
+pub fn MovementDefines.capture() -> Vec<Result<i64, engine.memory.Refused>> needs { engine.memory.Game } {
+    let values: Vec<Result<i64, engine.memory.Refused>> = []
+    for define in MovementDefines.defines() { values.push(try read_define(define)) }
+    values
+}
+priv fn read_define(define: MovementDefinesDefine) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = site(define.rva, "movement define address overflow")?
+    let lost = "movement define unreadable"
+    if define.narrow { need(engine.memory.read<i32>(at), lost)?.to_i64() } else { need(engine.memory.read<i64>(at), lost)? }
+}

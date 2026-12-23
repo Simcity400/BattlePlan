@@ -1,15 +1,89 @@
+/// What the game counts about one side of a battle, `NCombatLog::CStatsObserver`, and what that side has lost.
 namespace engine.land
 
-@derive(Copy, Eq)
+@derive(Copy)
+pub struct StatsObserver {}
+
+pub const StatsObserver.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da0d0 }
+pub const StatsObserver.LEADERS: engine.memory.Field<StatsObserver, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+pub const StatsObserver.DAMAGE: engine.memory.Field<StatsObserver, engine.memory.List> = engine.memory.Field { offset: 0x38 }
+pub const StatsObserver.MANPOWER_LOSS: engine.memory.Field<StatsObserver, i32> = engine.memory.Field { offset: 0x60 }
+pub const StatsObserver.EQUIPMENT_LOSSES: engine.memory.Field<StatsObserver, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x70 }
+
+@derive(Copy, Eq, Default)
 pub struct LossEntry { pub variant: u64, pub amount_raw: i64 }
 
+/// What a side has lost: people, and a list of equipment that is not yet read.
 @derive(Copy)
 pub struct LossPlan { pub manpower: i32, pub equipment: engine.memory.List }
 
-@derive(Copy)
+/// The same with the equipment read, as a stretch of a list of `LossEntry`.
+@derive(Copy, Default)
 pub struct LossSpan { pub manpower: i32, pub start: u64, pub len: u64 }
 
-pub fn LossPlan.read(side: u64) -> LossPlan needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LossPlan.read_sides(sides: [u64; 2]) -> [LossPlan; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LossPlan.copy_sides(plans: [LossPlan; 2], mut entries: [LossEntry], mut pointers: [u64], mut identities: [[u8; 16]]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LossPlan.words(plan: LossPlan) -> u64 fails { engine.memory.Refused } { sys.missing() }
+@derive(Copy)
+priv struct LossHeader { table: u64, manpower: i32, pool_table: u64, items: [u8; 16] }
+
+priv fn loss_header(side: u64, lost: str) -> LossHeader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let observer: engine.memory.Object<StatsObserver> = object(side.wrapping_add(engine.army.LandCombatant.STATS_OBSERVER.offset))
+    let table = need(first_word(observer.address), lost)?
+    let manpower = observer.expect(StatsObserver.MANPOWER_LOSS, lost)?
+    let pool = observer.part(StatsObserver.EQUIPMENT_LOSSES)
+    let pool_table = need(first_word(pool.address), lost)?
+    LossHeader { table, manpower, pool_table, items: need(sixteen(pool.address_of(engine.equipment.EquipmentVariantPool.ITEMS)), lost)? }
+}
+priv fn check_side(side: u64) fails { engine.memory.Refused } {
+    if side == 0 { return refuse("land loss side null")? }
+    if plus(side, engine.army.LandCombatant.STATS_OBSERVER.offset).is_none() { return refuse("land loss observer address overflow")? }
+}
+priv fn LossHeader.plan(header: LossHeader) -> LossPlan needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    if header.table != site(StatsObserver.VTABLE_RVA, "land loss observer vtable address overflow")? { return refuse("land loss observer vtable mismatch")? }
+    if header.pool_table != site(engine.equipment.EquipmentVariantPool.VTABLE_RVA, "land loss pool vtable address overflow")? { return refuse("land loss pool vtable mismatch")? }
+    LossPlan { manpower: header.manpower, equipment: need(engine.memory.List.from_header(header.items, engine.equipment.EquipmentEntry.STRIDE), "land loss pool array invalid")? }
+}
+
+/// The losses of the side at an address.
+pub fn LossPlan.read(side: u64) -> LossPlan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_side(side)?
+    loss_header(side, "land loss observer header unreadable")?.plan()?
+}
+/// The losses of both sides of a battle.
+pub fn LossPlan.read_sides(sides: [u64; 2]) -> [LossPlan; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for side in sides { check_side(side)? }
+    let lost = "land loss observer headers unreadable"
+    let attacker = loss_header(sides[0], lost)?
+    let defender = loss_header(sides[1], lost)?
+    let first = attacker.plan()?
+    [first, defender.plan()?]
+}
+
+/// Pushes the lost equipment of both sides, the attacker's first.
+pub fn LossPlan.push_sides(plans: [LossPlan; 2], mut entries: Vec<LossEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: Vec<u8> = []
+    for plan in plans { engine.memory.push_bytes(plan.equipment.data, plan.equipment.count.to_u64() * engine.equipment.EquipmentEntry.STRIDE, mut bytes, "land loss equipment entries unreadable")? }
+    let count = bytes.len() / engine.equipment.EquipmentEntry.STRIDE
+    if count == 0 { return }
+    let designs = engine.memory.gather([std.bytes.load_u64_le(bytes, i * engine.equipment.EquipmentEntry.STRIDE) for i in 0..count], DESIGN_HEAD)
+    for i in 0..count { if !designs.is_whole(i) { return refuse("land loss variant identities unreadable")? } }
+    let expected = site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, "land loss variant vtable address overflow")?
+    for i in 0..count {
+        let head: [u8; 16] = [0; 16]
+        sys.bytes.copy(mut head, need(designs.bytes(i, 0, 16), "land loss variant identities unreadable")?)
+        let variant = engine.equipment.EquipmentVariantIdentity.identity_from_header(expected, head)?
+        entries.push(LossEntry { variant, amount_raw: std.bytes.load_i64_le(bytes, i * engine.equipment.EquipmentEntry.STRIDE + engine.equipment.EquipmentEntry.AMOUNT.offset) })
+    }
+}
+priv const DESIGN_HEAD: engine.memory.Shape<engine.equipment.EquipmentVariantIdentity> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 16 }])
+
+/// How many words `LossPlan.stream` puts.
+pub fn LossPlan.words(plan: LossPlan) -> u64 { plan.equipment.count.to_u64() * 2 + 2 }
+/// Puts the losses as words of an event: the people, the number of designs, then each design and its amount.
+pub fn LossPlan.stream(plan: LossPlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    put(plan.manpower.to_u64())
+    put(plan.equipment.count.to_u64())
+    for ordinal in 0..plan.equipment.count {
+        let entry = engine.equipment.EquipmentEntry.read(need(plan.equipment.element(ordinal, engine.equipment.EquipmentEntry.STRIDE), "land loss equipment address overflow")?, ordinal)?
+        put(entry.variant_handle)
+        put(entry.amount_raw.to_u64())
+    }
+}

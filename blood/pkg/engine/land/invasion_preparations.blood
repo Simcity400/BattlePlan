@@ -1,9 +1,12 @@
+/// How far each naval invasion is prepared, and what makes its preparation faster or slower.
 namespace engine.land
 
 @derive(Copy)
 pub struct InvasionPreparations {}
 
-@derive(Eq)
+/// `target` is the country that holds the first province of the way, 0 for none. The terms are what the country, its
+/// relation to the target and the army's leader add. `leader_applies` says whether the leader leads this very order.
+@derive(Copy, Eq, Default)
 pub struct InvasionPreparationsRow {
     pub owner_group: u64
     pub instance: u32
@@ -17,9 +20,151 @@ pub struct InvasionPreparationsRow {
     pub days_term: i64
     pub unit_owner: u32
 }
+pub fn InvasionPreparationsRow.key(row: InvasionPreparationsRow) -> uint.U128 { uint.U128.from_halves(row.owner_group >> 32, (row.owner_group << 32) | row.instance.to_u64()) }
 
-@derive(Eq)
-pub struct InvasionPreparationsWalk { pub outcome: engine.memory.Outcome }
+/// A list of modifiers lies this far inside what owns it.
+priv const OWN_ACCUMULATOR: u64 = 0x10
 
-pub fn InvasionPreparations.walk(game_state: u64, visits: [engine.equipment.OrderInstanceVisit], census: [u32], source: engine.memory.Outcome, memo: engine.world.DefinitionMemo, countries: engine.country.NativeReferenceContext, mut output: Vec<InvasionPreparationsRow>) -> InvasionPreparationsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn InvasionPreparationsRow.key(row: InvasionPreparationsRow) -> uint.U128 { sys.missing() }
+priv fn invasion_word<Of, T: engine.memory.Raw>(address: u64, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let lost = "invasion preparation input unreadable"
+    need(engine.memory.read<T>(need(plus(address, field.offset), lost)?), lost)?
+}
+priv fn invasion_pointer(address: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } { need(first_word(address), "invasion preparation input unreadable")? }
+priv fn invasion_list<Of>(address: u64, field: engine.memory.Field<Of, engine.memory.List>, stride: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let invalid = "invasion preparation array unreadable or invalid"
+    need(engine.memory.List.read(need(plus(address, field.offset), invalid)?, stride), invalid)?
+}
+priv fn invasion_class(address: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = exe.sites.at(table)
+    if address == 0 || expected.is_none() || first_word(address) != expected { return refuse("invasion preparation object identity mismatch")? }
+}
+/// What a modifier comes to in the list at an address.
+priv fn invasion_term(owner: u64, offset: u64, overflow: str, key: u32, memo: engine.world.DefinitionMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let value = engine.world.ModifierAccumulator.lookup_at(need(plus(owner, offset), overflow)?, key)?
+    if value.present { engine.world.ModifierDefinition.effective_memo(key, value.raw, memo)? } else { 0 }
+}
+
+/// The country that holds the first province of the order's way, 0 when it has no way or the province no state.
+priv fn invasion_target(provinces: engine.memory.List, order: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let path = invasion_list(order, engine.equipment.OrderInstance.PATH_DATA, 4)?
+    if path.count == 0 { return 0 }
+    let id = need(engine.memory.read<u32>(path.data), "invasion preparation input unreadable")?
+    let outside = "invasion path province outside the province table"
+    if id == 0 { return refuse(outside)? }
+    let province = invasion_pointer(need(provinces.element(id, 8), outside)?)?
+    invasion_class(province, engine.world.Province.VTABLE_RVA)?
+    if invasion_word(province, engine.world.Province.ID)? != id { return refuse("invasion path province identity mismatch")? }
+    let state = invasion_word(province, engine.world.Province.STATE)?
+    if state == 0 { return 0 }
+    invasion_class(state, engine.world.State.VTABLE_RVA)?
+    invasion_word(state, engine.world.State.CONTROLLER)?
+}
+
+/// The first of an army's orders that a member is assigned to.
+priv fn first_assigned(group: u64, member: u64) -> Option<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let orders = invasion_list(group, engine.army.OrdersGroup.PRIMARY_ORDER_DATA, 8)?
+    for index in 0..orders.count {
+        let order = invasion_pointer(need(orders.element(index, 8), "group order overflow")?)?
+        if order == 0 { return refuse("group order pointer null")? }
+        let members = invasion_list(order, engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA, 8)?
+        let first: u32 = 0
+        while first < members.count {
+            let page = pointer_page(members, first, "assigned members unreadable")?
+            if page.contains(member) { return .Some(order) }
+            first += page.len().to_u32()
+        }
+    }
+    .None
+}
+/// The order that a member follows, in its own army or in the one above.
+priv fn root_order(member: u64) -> Option<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let group = invasion_word(member, engine.army.OrdersGroupMember.GROUP)?
+    if group == 0 { return .None }
+    let own = first_assigned(group, member)?
+    if own.is_some() { return own }
+    let parent = invasion_word(group, engine.army.OrdersGroup.PARENT)?
+    if parent == 0 { .None } else { first_assigned(parent, member)? }
+}
+
+/// The relation of a country to the one in a slot, 0 when the game keeps none.
+priv fn invasion_relation(country: u64, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = invasion_word(country, engine.country.Country.DIPLOMACY_STATUS)?
+    invasion_class(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)?
+    let rows = invasion_list(diplomacy, engine.parts.DiplomacyStatus.RELATIONS, 8)?
+    let row = invasion_pointer(need(rows.element(slot, 8), "relation slot outside the diplomacy matrix")?)?
+    if row != 0 { invasion_class(row, engine.country.RelationStatus.VTABLE_RVA)? }
+    row
+}
+
+priv fn read_invasion(countries: engine.country.NativeReferenceContext, provinces: engine.memory.List, order: u64, group: u64, memo: engine.world.DefinitionMemo) -> InvasionPreparationsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if group == 0 { return refuse("invasion order has no group")? }
+    let country = countries.resolve(invasion_word(group, engine.army.OrdersGroup.COUNTRY)?)?
+    let country_overflow = "invasion country address overflow"
+    let own = engine.parts.Country.MODIFIER_ACCUMULATOR.offset
+    if plus(country.pointer, own).is_none() { return refuse(country_overflow)? }
+    let owner_group = invasion_word(group, engine.army.OrdersGroup.HANDLE)?
+    let instance = invasion_word(order, engine.equipment.OrderInstance.ID)?
+    let progress = invasion_word(order, engine.equipment.OrderInstance.ACCUMULATED_PREPARATION)?
+    let target = invasion_target(provinces, order)?
+    let country_term = invasion_term(country.pointer, own, country_overflow, game.values.modifier_keys.INVASION_PREPARATION, memo)?
+    let days_term = invasion_term(country.pointer, own, country_overflow, game.values.modifier_keys.NAVAL_INVASION_PREP_DAYS, memo)?
+    let slot = countries.canonical_slot(target)?
+    let relation = invasion_relation(country.pointer, slot)?
+    let relation_term: Option<i64> = .None
+    let relation_bonus: Option<i64> = .None
+    if relation != 0 {
+        let overflow = "invasion relation address overflow"
+        let at = engine.country.RelationStatus.MODIFIER.offset + OWN_ACCUMULATOR
+        let is_abroad = target.to_i32() > 0 && target != country.id && (country.id == 0 || slot != countries.canonical_slot(country.id)?)
+        if is_abroad { relation_term = .Some(invasion_term(relation, at, overflow, game.values.modifier_keys.INVASION_PREPARATION, memo)?) }
+        relation_bonus = .Some(invasion_term(relation, at, overflow, game.values.modifier_keys.INVASION_PREPARATION_AGAINST, memo)?)
+    }
+    let leader = invasion_word(group, engine.army.OrdersGroup.LEADER)?
+    let provider = invasion_word(group, engine.army.OrdersGroup.HQ_PROVIDER)?
+    let leader_term: Option<i64> = .None
+    let leader_applies: u8 = 0
+    if leader != 0 && provider != 0 {
+        leader_term = .Some(invasion_term(leader, engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset + OWN_ACCUMULATOR, "invasion leader address overflow", game.values.modifier_keys.INVASION_PREPARATION, memo)?)
+        leader_applies = flag(root_order(provider)? == .Some(order))
+    }
+    InvasionPreparationsRow { owner_group, instance, progress, target, country_term, relation_term, relation_bonus, leader_term, leader_applies, days_term, unit_owner: 0 }
+}
+
+/// The unit whose way the game would show: the first one of the order, of the army, or of the theatre's country.
+priv fn route_unit(countries: engine.country.NativeReferenceContext, order: u64, group: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let assigned = first_member(invasion_list(order, engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA, 8)?)?
+    if assigned != 0 { return assigned }
+    let own = first_member(invasion_list(group, engine.army.OrdersGroup.MEMBER_DATA, 8)?)?
+    if own != 0 { return own }
+    let theatre = invasion_word(group, engine.army.OrdersGroup.THEATRE)?
+    if theatre == 0 { return refuse("invasion group has no theatre")? }
+    let volunteers = invasion_word(theatre, engine.world.Theatre.VOLUNTEERS_THEATRE)?
+    let raw = if volunteers >= 1 { volunteers.to_u32() } else { invasion_word(theatre, engine.world.Theatre.OWNER)? }
+    let roster = invasion_list(countries.resolve(raw)?.pointer, engine.country.Country.DIVISIONS, 8)?
+    if roster.count == 0 { 0 } else { invasion_pointer(roster.data)? }
+}
+/// A list of members points into the units, at the part that belongs to armies.
+priv fn first_member(members: engine.memory.List) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if members.count == 0 { return 0 }
+    let member = invasion_pointer(members.data)?
+    if member < engine.army.Unit.SCHEDULED_MEMBER.offset { return refuse("invasion unit member pointer invalid")? }
+    member - engine.army.Unit.SCHEDULED_MEMBER.offset
+}
+
+/// Pushes a row for each invasion among the orders of a census, which must be whole. `census` gives their order.
+pub fn InvasionPreparations.walk(game_state: u64, visits: [engine.equipment.OrderInstanceVisit], census: [u32], source: engine.memory.Outcome, memo: engine.world.DefinitionMemo, countries: engine.country.NativeReferenceContext, mut output: Vec<InvasionPreparationsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Rows(expected) = source else { return refuse("invasion preparations require a complete army order census")? }
+    let provinces: Option<engine.memory.List> = .None
+    let slots = engine.equipment.OrderInstance.census_orders(visits, census)
+    for slot in slots {
+        let order = visits[slot.to_u64()].pointer
+        if invasion_word(order, engine.equipment.OrderInstance.TYPE)? != engine.equipment.OrderInstance.TYPE_INVASION { continue }
+        if provinces.is_none() { provinces = .Some(engine.world.Province.invasion_provinces(game_state)?) }
+        let group = invasion_word(order, engine.equipment.OrderInstance.OWNER)?
+        let row = read_invasion(countries, provinces ?? engine.memory.List {}, order, group, memo)?
+        let unit = route_unit(countries, order, group)?
+        if unit != 0 { row.unit_owner = invasion_word(unit, engine.army.Unit.LOGICAL_OWNER)? }
+        output.push(row)
+    }
+    if slots.len() != expected { return refuse("invasion source census count mismatch")? }
+}

@@ -1,9 +1,0 @@
-namespace engine.land
-
-@derive(Copy)
-pub struct LandCombatDetailsDemand {}
-
-@derive(Copy, Eq)
-pub struct DetailDemand { pub rows: u64, pub census_participants: u64, pub arenas: DetailCounts }
-
-pub fn LandCombatDetailsDemand.detail_demand(game_state: u64) -> DetailDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

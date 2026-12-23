@@ -1,16 +1,99 @@
+/// Which tactics the sides of a battle prefer: the country, the leader, and the leader above him.
 namespace engine.land
 
 @derive(Copy)
 pub struct LandTacticInputs {}
 
-@derive(Eq)
-pub struct ContextCapture { pub outcome: engine.memory.Outcome, pub row: LandTacticInputsContextRow }
+pub const LandTacticInputs.LEADER_PREFERRED_TACTIC: engine.memory.Field<engine.army.ArmyLeader, u64> = engine.memory.Field { offset: 0x10b0 }
+/// Of a country: its theatres.
+priv const COUNTRY_THEATRES: engine.memory.Field<engine.country.Country, engine.memory.List> = engine.memory.Field { offset: 0x168 }
 
-@derive(Eq)
-pub struct LandTacticInputsContextRow {
-    pub preferred_tactic_ids: [[i32; 3]; 2]
-    pub country_weights: [engine.army.WeightRow; 2]
-    pub country_weight_present: [u8; 2]
+/// For each side, the attacker's first: the tactics of its country, its leader and the one above him, 0 for none, and
+/// how much the country's preference weighs, if it has one.
+@derive(Copy, Eq)
+pub struct LandTacticInputsContextRow { pub preferred_tactic_ids: [[i32; 3]; 2], pub country_weights: [Option<engine.army.WeightRow>; 2] }
+
+priv const TACTIC_LOST: str = "tactic input unreadable"
+priv fn tactic_word<Of, T: engine.memory.Raw>(address: u64, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { need(engine.memory.read<T>(need(plus(address, field.offset), TACTIC_LOST)?), TACTIC_LOST)? }
+priv fn tactic_pointer(address: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } { need(first_word(address), TACTIC_LOST)? }
+priv fn tactic_list<Of>(address: u64, field: engine.memory.Field<Of, engine.memory.List>) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let invalid = "tactic input array invalid"
+    need(engine.memory.List.read(need(plus(address, field.offset), invalid)?, 8), invalid)?
+}
+priv fn tactic_class(address: u64, tables: [exe.Rva]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if exe.sites.which(tactic_pointer(address)?, tables).is_none() { return refuse("tactic context vtable mismatch")? }
 }
 
-pub fn LandTacticInputs.capture_context_sharing(game: u64, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut selections: LandCombatDetailsDetailsCommanders, mut leaders: LandCombatDetailsDetailsLeaders) -> ContextCapture needs { engine.memory.Game } { sys.missing() }
+/// `source` and `members` are of a battle that a walk has found.
+pub fn LandTacticInputs.capture_context_sharing(game: u64, source: engine.army.LandCombatSource, members: Option<engine.army.LandCombatMembers>, mut selections: LandCombatDetailsDetailsCommanders, mut leaders: LandCombatDetailsDetailsLeaders) -> LandTacticInputsContextRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let commanders = commander_sources(source, members, mut selections)?
+    let sides = [tactic_word(source.pointer, engine.army.LandCombat.ATTACKER)?, tactic_word(source.pointer, engine.army.LandCombat.DEFENDER)?]
+    let context = engine.army.WeightContext.read()?
+    let row = LandTacticInputsContextRow { preferred_tactic_ids: [[0; 3]; 2], country_weights: [.None, .None] }
+    for index in 0u64..2 {
+        let first = tactic_word(sides[index], engine.army.LandCombatant.COUNTRIES)?
+        if first != 0 {
+            let tag = need(engine.memory.read<u32>(first), TACTIC_LOST)?
+            if tag == 0 { return refuse("tactic side country scope is null")? }
+            let country = countries.resolve(tag)?
+            let preferred = engine.army.CombatTactic.preferred_identity(country.pointer, country.id)
+            if preferred.outcome != .Rows(1) { return refuse("tactic country preference unavailable")? }
+            row.preferred_tactic_ids[index][0] = preferred.row.tactic_id
+            row.country_weights[index] = engine.army.CombatTactic.weight(country.pointer, preferred, context)?
+        }
+        let leader = commanders[index].pointer
+        let parent = parent_of_leader(countries, leader, mut leaders)?
+        if leader != 0 { row.preferred_tactic_ids[index][1] = preferred_by(leader, mut leaders)? }
+        if parent != 0 { row.preferred_tactic_ids[index][2] = preferred_by(parent, mut leaders)? }
+    }
+    row
+}
+
+priv fn parent_of_leader(countries: engine.country.CountryReader, leader: u64, mut leaders: LandCombatDetailsDetailsLeaders) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if leaders.parents.get_view(leader) is .Some(known) { return settled(known)? }
+    let read = try parent_commander(countries, leader)
+    leaders.parents.insert(leader, read.clone())
+    settled(read)?
+}
+/// The number of the tactic that a leader prefers, 0 for none.
+priv fn preferred_by(leader: u64, mut leaders: LandCombatDetailsDetailsLeaders) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if leaders.preferred.get_view(leader) is .Some(known) { return settled(known)? }
+    let read = try preferred_tactic(leader)
+    leaders.preferred.insert(leader, read.clone())
+    settled(read)?
+}
+priv fn preferred_tactic(leader: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tactic = tactic_word(leader, LandTacticInputs.LEADER_PREFERRED_TACTIC)?
+    let table: Option<u64> = .Some(tactic_pointer(tactic)?)
+    if table == exe.sites.at(engine.parts.NullCombatTactic.VTABLE_RVA) { return 0 }
+    if table != exe.sites.at(engine.army.CombatTactic.VTABLE_RVA) { return refuse("tactic vtable mismatch")? }
+    let id = tactic_word(tactic, engine.army.CombatTactic.ID)?
+    if id < 1 { return refuse("tactic id invalid")? }
+    id
+}
+
+/// The leader of the army group that a leader's army belongs to, 0 without one. The game looks through all theatres of
+/// his country.
+priv fn parent_commander(countries: engine.country.CountryReader, leader: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if leader == 0 { return 0 }
+    let owner = countries.resolve(tactic_word(leader, engine.army.UnitLeader.OWNER)?)?
+    let theatres = tactic_list(owner.pointer, COUNTRY_THEATRES)?
+    for ordinal in 0..theatres.count {
+        let theatre = tactic_pointer(theatres.element(ordinal, 8) ?? 0)?
+        tactic_class(theatre, [engine.world.Theatre.VTABLE_RVA])?
+        let groups = tactic_list(theatre, engine.world.Theatre.ORDERS_GROUP_DATA)?
+        for index in 0..groups.count {
+            let group = tactic_pointer(groups.element(index, 8) ?? 0)?
+            tactic_class(group, [engine.army.OrdersGroup.VTABLE_RVA, engine.parts.ArmyGroup.VTABLE_RVA])?
+            if tactic_word(group, engine.army.OrdersGroup.LEADER)? != leader { continue }
+            let parent = tactic_word(group, engine.army.OrdersGroup.PARENT)?
+            if parent == 0 { continue }
+            tactic_class(parent, [engine.parts.ArmyGroup.VTABLE_RVA])?
+            let above = tactic_word(parent, engine.army.OrdersGroup.LEADER)?
+            if above != 0 { tactic_class(above, [engine.army.ArmyLeader.VTABLE_RVA])? }
+            return above
+        }
+    }
+    0
+}

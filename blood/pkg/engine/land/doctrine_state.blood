@@ -1,29 +1,79 @@
+/// The doctrines of a country: its folders, their tracks and how far each has come, and what makes doctrines cheaper or
+/// faster. The readers here take one object each. Whoever records the table walks the lists.
 namespace engine.land
 
+/// The fields of all objects of a country's doctrines. Which object has a field is said above each group.
 @derive(Copy)
 pub struct DoctrineState {}
 
-pub const DoctrineState.BANK: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
-pub const DoctrineState.COSTS: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
-pub const DoctrineState.COST_NAME: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
-pub const DoctrineState.COST_STRIDE: u64 = 0x40
-pub const DoctrineState.COUNTRY: engine.memory.Field<DoctrineState, u32> = engine.memory.Field { offset: 0x8 }
-pub const DoctrineState.DAILY: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
-pub const DoctrineState.EQUIPMENT: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
-pub const DoctrineState.EQUIPMENT_STRIDE: u64 = 0x18
-pub const DoctrineState.FOLDER_STRIDE: u64 = 0x50
-pub const DoctrineState.GRANTS: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
-pub const DoctrineState.GRANT_NAME: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-pub const DoctrineState.GRANT_STRIDE: u64 = 0x70
-pub const DoctrineState.LEADERS: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
-pub const DoctrineState.LEADER_STRIDE: u64 = 0x18
-pub const DoctrineState.MASTERY: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
-pub const DoctrineState.REWARDS: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
 pub const DoctrineState.STATUS_VTABLE: exe.Rva = exe.Rva { at: 0x29e1d48 }
-pub const DoctrineState.TRACK_STRIDE: u64 = 0x60
+pub const DoctrineState.FOLDER_VTABLE: exe.Rva = exe.Rva { at: 0x29e1cf8 }
 pub const DoctrineState.TRACK_VTABLE: exe.Rva = exe.Rva { at: 0x29e1ca8 }
+pub const DoctrineState.COST_VTABLE: exe.Rva = exe.Rva { at: 0x29e1c08 }
+pub const DoctrineState.GRANT_VTABLE: exe.Rva = exe.Rva { at: 0x284f288 }
+pub const DoctrineState.FILTER_VTABLE: exe.Rva = exe.Rva { at: 0x284f238 }
+pub const DoctrineState.LEADER_VTABLE: exe.Rva = exe.Rva { at: 0x29e1c58 }
+pub const DoctrineState.EQUIPMENT_VTABLE: exe.Rva = exe.Rva { at: 0x29e1b60 }
+priv const FOLDER_TEMPLATE_VTABLE: exe.Rva = exe.Rva { at: 0x2796f30 }
+priv const GRAND_TEMPLATE_VTABLE: exe.Rva = exe.Rva { at: 0x27970f0 }
+priv const SUB_TEMPLATE_VTABLE: exe.Rva = exe.Rva { at: 0x27972a0 }
+priv const TRACK_TEMPLATE_VTABLE: exe.Rva = exe.Rva { at: 0x27973b0 }
+/// Every template keeps its word here.
+priv const TEMPLATE_TOKEN: engine.memory.Field<DoctrineState, u32> = engine.memory.Field { offset: 0x8 }
 
-@derive(Copy, Eq)
+/// The country's doctrines.
+pub const DoctrineState.COUNTRY: engine.memory.Field<DoctrineState, u32> = engine.memory.Field { offset: 0x8 }
+priv const FOLDERS: engine.memory.Field<DoctrineState, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+pub const DoctrineState.COSTS: engine.memory.Field<DoctrineState, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+pub const DoctrineState.GRANTS: engine.memory.Field<DoctrineState, engine.memory.List> = engine.memory.Field { offset: 0x58 }
+pub const DoctrineState.EQUIPMENT: engine.memory.Field<DoctrineState, engine.memory.List> = engine.memory.Field { offset: 0x70 }
+pub const DoctrineState.FOLDER_STRIDE: u64 = 0x50
+pub const DoctrineState.TRACK_STRIDE: u64 = 0x60
+pub const DoctrineState.COST_STRIDE: u64 = 0x40
+pub const DoctrineState.GRANT_STRIDE: u64 = 0x70
+pub const DoctrineState.LEADER_STRIDE: u64 = 0x18
+pub const DoctrineState.EQUIPMENT_STRIDE: u64 = 0x18
+/// A folder.
+priv const FOLDER_TEMPLATE: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x8 }
+priv const GRAND_TEMPLATE: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x10 }
+priv const TRACKS: engine.memory.Field<DoctrineState, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+priv const FOLDER_OWNER: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x30 }
+priv const COMPLETED: engine.memory.Field<DoctrineState, engine.memory.List> = engine.memory.Field { offset: 0x38 }
+/// A track.
+priv const SUB_TEMPLATE: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x8 }
+pub const DoctrineState.REWARDS: engine.memory.Field<DoctrineState, i32> = engine.memory.Field { offset: 0x10 }
+pub const DoctrineState.MASTERY: engine.memory.Field<DoctrineState, i64> = engine.memory.Field { offset: 0x18 }
+pub const DoctrineState.BANK: engine.memory.Field<DoctrineState, i64> = engine.memory.Field { offset: 0x20 }
+pub const DoctrineState.DAILY: engine.memory.Field<DoctrineState, i64> = engine.memory.Field { offset: 0x28 }
+pub const DoctrineState.LEADERS: engine.memory.Field<DoctrineState, engine.memory.List> = engine.memory.Field { offset: 0x30 }
+priv const EFFECTIVE_DAILY: engine.memory.Field<DoctrineState, i64> = engine.memory.Field { offset: 0x48 }
+priv const TRACK_OWNER: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x50 }
+priv const TRACK_FOLDER: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x58 }
+/// What makes doctrines cheaper.
+priv const COST_USES: engine.memory.Field<DoctrineState, i32> = engine.memory.Field { offset: 0x8 }
+pub const DoctrineState.COST_NAME: engine.memory.Field<DoctrineState, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+priv const COST_FACTOR: engine.memory.Field<DoctrineState, i64> = engine.memory.Field { offset: 0x30 }
+priv const COST_FOLDER: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x38 }
+/// Mastery that is granted for some days.
+pub const DoctrineState.GRANT_NAME: engine.memory.Field<DoctrineState, engine.memory.Text> = engine.memory.Field { offset: 0x8 }
+priv const GRANT_FILTER: engine.memory.Field<DoctrineState, DoctrineState> = engine.memory.Field { offset: 0x28 }
+priv const GRANT_DAILY: engine.memory.Field<DoctrineState, i64> = engine.memory.Field { offset: 0x58 }
+priv const GRANT_BONUS: engine.memory.Field<DoctrineState, i64> = engine.memory.Field { offset: 0x60 }
+priv const GRANT_DAYS: engine.memory.Field<DoctrineState, i32> = engine.memory.Field { offset: 0x68 }
+/// Which doctrines a grant is for. `FILTER_TRACK_INDEX` is -1 for every track.
+priv const FILTER_TRACK: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x8 }
+priv const FILTER_FOLDER: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x10 }
+priv const FILTER_GRAND: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x18 }
+priv const FILTER_SUB: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x20 }
+priv const FILTER_TRACK_INDEX: engine.memory.Field<DoctrineState, i32> = engine.memory.Field { offset: 0x28 }
+/// A leader's share in a track, and equipment that brings mastery.
+priv const LEADER_REFERENCE: engine.memory.Field<DoctrineState, u64> = engine.memory.Field { offset: 0x8 }
+priv const LEADER_AMOUNT: engine.memory.Field<DoctrineState, i64> = engine.memory.Field { offset: 0x10 }
+priv const EQUIPMENT_TOKEN: engine.memory.Field<DoctrineState, u32> = engine.memory.Field { offset: 0x8 }
+priv const EQUIPMENT_FIRST: engine.memory.Field<DoctrineState, i32> = engine.memory.Field { offset: 0xc }
+priv const EQUIPMENT_SECOND: engine.memory.Field<DoctrineState, i32> = engine.memory.Field { offset: 0x10 }
+
+@derive(Copy, Eq, Default)
 pub struct DoctrineStateFilter {
     pub track: Option<u32>
     pub folder: Option<u32>
@@ -41,15 +91,106 @@ pub struct DoctrineStateStatus { pub folders: engine.memory.List }
 @derive(Copy)
 pub struct DoctrineStateTrack { pub sub: Option<u32>, pub rewards: i32, pub mastery: i64, pub bank: i64, pub daily: i64, pub effective_daily: i64 }
 
-pub fn DoctrineState.array(object: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.authenticate(object: u64, vtable: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.completed(entry: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.cost(pointer: u64) -> (i32, i64, Option<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.equipment(pointer: u64) -> (u32, i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.field<T: engine.memory.Raw>(object: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.folder(pointer: u64, owner: u64) -> DoctrineStateFolder needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.grant(pointer: u64) -> (DoctrineStateFilter, i64, i64, i32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.leader(pointer: u64) -> (u64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.name(pointer: u64, offset: u64, mut bytes: Vec<u8>, mut used: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.status(pointer: u64, country: u32) -> DoctrineStateStatus needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DoctrineState.track(pointer: u64, owner: u64, folder: u64) -> DoctrineStateTrack needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const DOCTRINE_OVERFLOW: str = "doctrine address overflow"
+
+/// A field of any of these objects.
+pub fn DoctrineState.field<T: engine.memory.Raw>(object: u64, field: engine.memory.Field<DoctrineState, T>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<T>(need(plus(object, field.offset), DOCTRINE_OVERFLOW)?), "doctrine field unreadable")?
+}
+pub fn DoctrineState.array(object: u64, field: engine.memory.Field<DoctrineState, engine.memory.List>, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(need(plus(object, field.offset), DOCTRINE_OVERFLOW)?, stride), "doctrine array invalid")?
+}
+/// Pushes a name of one of these objects. Answers where it lies in `bytes`.
+pub fn DoctrineState.name(object: u64, field: engine.memory.Field<DoctrineState, engine.memory.Text>, mut bytes: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.memory.append_text(need(plus(object, field.offset), DOCTRINE_OVERFLOW)?, mut bytes)?
+}
+/// Refuses an object that is not of the class whose method table lies at `vtable`.
+pub fn DoctrineState.authenticate(object: u64, vtable: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let invalid = "doctrine object identity invalid"
+    if object == 0 { return refuse(invalid)? }
+    let table = need(first_word(object), "doctrine field unreadable")?
+    if table != site(vtable, DOCTRINE_OVERFLOW)? { return refuse(invalid)? }
+}
+
+/// The word of a template.
+priv fn doctrine_token(template: u64, vtable: exe.Rva) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DoctrineState.authenticate(template, vtable)?
+    DoctrineState.field(template, TEMPLATE_TOKEN)?
+}
+/// The word of the template that a field points at, `.None` when it points at none.
+priv fn optional_token(object: u64, field: engine.memory.Field<DoctrineState, u64>, vtable: exe.Rva) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let template = DoctrineState.field(object, field)?
+    if template == 0 { .None } else { .Some(doctrine_token(template, vtable)?) }
+}
+
+/// The doctrines at `pointer`, which must be those of `country`.
+pub fn DoctrineState.status(pointer: u64, country: u32) -> DoctrineStateStatus needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DoctrineState.authenticate(pointer, DoctrineState.STATUS_VTABLE)?
+    if DoctrineState.field(pointer, DoctrineState.COUNTRY)? != country { return refuse("doctrine country identity changed")? }
+    DoctrineStateStatus { folders: DoctrineState.array(pointer, FOLDERS, DoctrineState.FOLDER_STRIDE)? }
+}
+
+pub fn DoctrineState.folder(pointer: u64, owner: u64) -> DoctrineStateFolder needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DoctrineState.authenticate(pointer, DoctrineState.FOLDER_VTABLE)?
+    if DoctrineState.field(pointer, FOLDER_OWNER)? != owner { return refuse("doctrine folder owner changed")? }
+    let token = doctrine_token(DoctrineState.field(pointer, FOLDER_TEMPLATE)?, FOLDER_TEMPLATE_VTABLE)?
+    let grand = optional_token(pointer, GRAND_TEMPLATE, GRAND_TEMPLATE_VTABLE)?
+    let tracks = DoctrineState.array(pointer, TRACKS, DoctrineState.TRACK_STRIDE)?
+    DoctrineStateFolder { token, grand, tracks, completed: DoctrineState.array(pointer, COMPLETED, 8)? }
+}
+
+pub fn DoctrineState.track(pointer: u64, owner: u64, folder: u64) -> DoctrineStateTrack needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DoctrineState.authenticate(pointer, DoctrineState.TRACK_VTABLE)?
+    if DoctrineState.field(pointer, TRACK_OWNER)? != owner || DoctrineState.field(pointer, TRACK_FOLDER)? != folder { return refuse("doctrine track owner changed")? }
+    let sub = optional_token(pointer, SUB_TEMPLATE, SUB_TEMPLATE_VTABLE)?
+    let rewards = DoctrineState.field(pointer, DoctrineState.REWARDS)?
+    let mastery = DoctrineState.field(pointer, DoctrineState.MASTERY)?
+    let bank = DoctrineState.field(pointer, DoctrineState.BANK)?
+    let daily = DoctrineState.field(pointer, DoctrineState.DAILY)?
+    DoctrineStateTrack { sub, rewards, mastery, bank, daily, effective_daily: DoctrineState.field(pointer, EFFECTIVE_DAILY)? }
+}
+
+/// A leader and what he adds.
+pub fn DoctrineState.leader(pointer: u64) -> (u64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DoctrineState.authenticate(pointer, DoctrineState.LEADER_VTABLE)?
+    let reference = DoctrineState.field(pointer, LEADER_REFERENCE)?
+    (reference, DoctrineState.field(pointer, LEADER_AMOUNT)?)
+}
+/// The word of a doctrine that a folder has completed. `entry` is a place in `DoctrineStateFolder.completed`.
+pub fn DoctrineState.completed(entry: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    doctrine_token(need(first_word(entry), "doctrine field unreadable")?, SUB_TEMPLATE_VTABLE)?
+}
+
+priv fn doctrine_filter(pointer: u64) -> DoctrineStateFilter needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DoctrineState.authenticate(pointer, DoctrineState.FILTER_VTABLE)?
+    let index = DoctrineState.field(pointer, FILTER_TRACK_INDEX)?
+    let track = optional_token(pointer, FILTER_TRACK, TRACK_TEMPLATE_VTABLE)?
+    let folder = optional_token(pointer, FILTER_FOLDER, FOLDER_TEMPLATE_VTABLE)?
+    let grand = optional_token(pointer, FILTER_GRAND, GRAND_TEMPLATE_VTABLE)?
+    let sub = optional_token(pointer, FILTER_SUB, SUB_TEMPLATE_VTABLE)?
+    DoctrineStateFilter { track, folder, grand, sub, track_index: if index == -1 { .None } else { .Some(index) } }
+}
+
+/// How often a reduction of costs can still be used, its factor and the folder it is for.
+pub fn DoctrineState.cost(pointer: u64) -> (i32, i64, Option<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DoctrineState.authenticate(pointer, DoctrineState.COST_VTABLE)?
+    let template = DoctrineState.field(pointer, COST_FOLDER)?
+    let uses = DoctrineState.field(pointer, COST_USES)?
+    let factor = DoctrineState.field(pointer, COST_FACTOR)?
+    (uses, factor, if template == 0 { .None } else { .Some(doctrine_token(template, FOLDER_TEMPLATE_VTABLE)?) })
+}
+/// What a grant is for, what it brings a day, its bonus and how many days it lasts.
+pub fn DoctrineState.grant(pointer: u64) -> (DoctrineStateFilter, i64, i64, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DoctrineState.authenticate(pointer, DoctrineState.GRANT_VTABLE)?
+    let filter = doctrine_filter(need(plus(pointer, GRANT_FILTER.offset), DOCTRINE_OVERFLOW)?)?
+    let daily = DoctrineState.field(pointer, GRANT_DAILY)?
+    let bonus = DoctrineState.field(pointer, GRANT_BONUS)?
+    (filter, daily, bonus, DoctrineState.field(pointer, GRANT_DAYS)?)
+}
+/// A kind of equipment by its word, and its two numbers.
+pub fn DoctrineState.equipment(pointer: u64) -> (u32, i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DoctrineState.authenticate(pointer, DoctrineState.EQUIPMENT_VTABLE)?
+    let token = DoctrineState.field(pointer, EQUIPMENT_TOKEN)?
+    let first = DoctrineState.field(pointer, EQUIPMENT_FIRST)?
+    (token, first, DoctrineState.field(pointer, EQUIPMENT_SECOND)?)
+}

@@ -1,29 +1,13 @@
+/// The supply hubs and naval bases of each country, what flows through each, and the chain of provinces from which it
+/// is supplied.
 namespace engine.land
 
 @derive(Copy)
 pub struct SupplyNode {}
 
-@derive(Copy, Eq)
-pub enum ProvinceCheck { CensusUnavailable, OutsideCensus, SlotUnreadable, SlotEmpty, IdentityMismatch }
-
-pub struct ProvinceMemo {}
-
-@derive(Copy, Eq)
-pub struct ProvinceObservation { pub country: u32, pub index: u32, pub province: u32, pub role: ProvinceRole, pub check: ProvinceCheck }
-
-@derive(Copy, Eq)
-pub enum ProvinceRole { Node, Parent, Vertex }
-
-pub struct SupplyNodeReport {
-    pub outcome: engine.memory.Outcome
-    pub paths: u64
-    pub required_paths: u64
-    pub null_provinces: u32
-    pub last_null_province: Option<ProvinceObservation>
-    pub refusal: Option<ProvinceObservation>
-}
-
-@derive(Copy, Eq)
+/// A hub, or a province between hubs. Such a one has the bit `engine.parts.SupplyNode.VERTEX` and its province as its
+/// `index`, and nothing of its own. `parent` is the province it is supplied from, -1 for none.
+@derive(Copy, Eq, Default)
 pub struct SupplyNodeRow {
     pub country: u32
     pub index: u32
@@ -35,10 +19,235 @@ pub struct SupplyNodeRow {
     pub parent: i32
     pub route: SupplyRouteRow
 }
+pub fn SupplyNodeRow.key(row: SupplyNodeRow) -> uint.U128 { uint.U128.from_halves(0, (row.country.to_u64() << 32) | row.index.to_u64()) }
 
-pub fn SupplyNode.storage_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SupplyNode.walk_part_buffer(state: u64, part: u64, parts: u64, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut provinces: ProvinceMemo, select: Option<(u32) -> bool>) -> SupplyNodeReport needs { engine.memory.Game } { sys.missing() }
-pub fn ProvinceMemo.with_scratch() -> ProvinceMemo { sys.missing() }
-pub fn ProvinceMemo.begin(mut memo: ProvinceMemo, state: u64) needs { engine.memory.Game } { sys.missing() }
-pub fn ProvinceMemo.allocated_bytes(memo: ProvinceMemo) -> u64 { sys.missing() }
-pub fn SupplyNodeRow.key(row: SupplyNodeRow) -> uint.U128 { sys.missing() }
+/// What became of looking a province up in the game's list.
+@derive(Copy, Eq)
+pub enum ProvinceCheck { CensusUnavailable, OutsideCensus, SlotUnreadable, SlotEmpty, IdentityMismatch }
+pub fn ProvinceCheck.name(check: ProvinceCheck) -> str {
+    match check {
+        .CensusUnavailable => "census_unavailable"
+        .OutsideCensus => "outside_census"
+        .SlotUnreadable => "slot_unreadable"
+        .SlotEmpty => "slot_empty"
+        .IdentityMismatch => "identity_mismatch"
+    }
+}
+/// The game itself holds such a province for none.
+priv fn ProvinceCheck.is_nowhere(check: ProvinceCheck) -> bool { check == .OutsideCensus || check == .SlotEmpty }
+
+@derive(Copy, Eq)
+pub enum ProvinceRole { Node, Parent, Vertex }
+pub fn ProvinceRole.name(role: ProvinceRole) -> str {
+    match role {
+        .Node => "node"
+        .Parent => "parent"
+        .Vertex => "vertex"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ProvinceObservation { pub country: u32, pub index: u32, pub province: u32, pub role: ProvinceRole, pub check: ProvinceCheck }
+
+priv fn refusal_reason(role: ProvinceRole, check: ProvinceCheck) -> str {
+    match check {
+        .CensusUnavailable => match role {
+            .Node => "supply node province census unavailable"
+            .Parent => "supply parent province census unavailable"
+            .Vertex => "supply vertex province census unavailable"
+        }
+        .SlotUnreadable => match role {
+            .Node => "supply node province slot unreadable"
+            .Parent => "supply parent province slot unreadable"
+            .Vertex => "supply vertex province slot unreadable"
+        }
+        .IdentityMismatch => match role {
+            .Node => "supply node province identity mismatch"
+            .Parent => "supply parent province identity mismatch"
+            .Vertex => "supply vertex province identity mismatch"
+        }
+        _ => "supply province held as null"
+    }
+}
+
+/// How a walk ended. `null_provinces` counts the provinces that the game holds for none, `refusal` is the one at which
+/// the walk ended.
+pub struct SupplyNodeReport {
+    pub outcome: engine.memory.Outcome
+    pub null_provinces: u32
+    pub last_null_province: Option<ProvinceObservation>
+    pub refusal: Option<ProvinceObservation>
+}
+
+/// Which provinces were found where the game's list says. They stay found while the list and the session do.
+pub struct ProvinceMemo { priv key: Option<ProvinceKey>, priv provinces: Option<engine.memory.List>, priv found: Vec<bool> }
+@derive(Copy, Eq)
+priv struct ProvinceKey { state: u64, session: i64, root: [u8; 16] }
+
+pub fn ProvinceMemo.new() -> ProvinceMemo { ProvinceMemo { key: .None, provinces: .None, found: [] } }
+
+/// Before the walks of an hour.
+pub fn ProvinceMemo.begin(mut memo: ProvinceMemo, state: u64) needs { engine.memory.Game } {
+    let root = sixteen(object<engine.world.GameState>(state).address_of(engine.world.GameState.PROVINCES))
+    let session: Option<i64> = if exe.sites.at(engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA) is .Some(at) { engine.memory.read(at) } else { .None }
+    let key: Option<ProvinceKey> = .None
+    if root is .Some(header) && session is .Some(started) { key = .Some(ProvinceKey { state, session: started, root: header }) }
+    if key.is_none() || key != memo.key { memo.found.clear() }
+    memo.key = key
+    memo.provinces = if root is .Some(header) { engine.memory.List.from_header(header, 8) } else { .None }
+}
+
+/// `.None` when the province is where the list says.
+priv fn ProvinceMemo.check(mut memo: ProvinceMemo, province: u32) -> Option<ProvinceCheck> needs { engine.memory.Game } {
+    if province.to_u64() < memo.found.len() && memo.found[province.to_u64()] { return .None }
+    let .Some(provinces) = memo.provinces else { return .Some(.CensusUnavailable) }
+    let wrong = check_province(provinces, province)
+    if wrong.is_none() && memo.key.is_some() {
+        while memo.found.len() <= province.to_u64() { memo.found.push(false) }
+        memo.found[province.to_u64()] = true
+    }
+    wrong
+}
+priv fn check_province(provinces: engine.memory.List, province: u32) -> Option<ProvinceCheck> needs { engine.memory.Game } {
+    if province == 0 { return .Some(.OutsideCensus) }
+    let .Some(slot) = provinces.element(province, 8) else { return .Some(.OutsideCensus) }
+    let .Some(pointer) = first_word(slot) else { return .Some(.SlotUnreadable) }
+    if pointer == 0 { return .Some(.SlotEmpty) }
+    if first_word(pointer) != exe.sites.at(engine.world.Province.VTABLE_RVA) || object<engine.world.Province>(pointer).read(engine.world.Province.ID) != .Some(province) { return .Some(.IdentityMismatch) }
+    .None
+}
+
+/// What a walk has to do with provinces.
+priv struct SupplyWalk { report: SupplyNodeReport, routes: RouteMemo, root: u64, census: engine.memory.List }
+
+/// Looks a province up. One that the game holds for none is counted, any other fault ends the walk.
+priv fn observe(mut walk: SupplyWalk, mut memo: ProvinceMemo, role: ProvinceRole, country: u32, index: u32, province: u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(check) = memo.check(province) else { return }
+    let observed = ProvinceObservation { country, index, province, role, check }
+    if !check.is_nowhere() {
+        walk.report.refusal = .Some(observed)
+        return refuse(refusal_reason(role, check))?
+    }
+    walk.report.null_provinces = walk.report.null_provinces.saturating_add(1)
+    walk.report.last_null_province = .Some(observed)
+}
+
+/// How many hubs all countries have together.
+pub fn SupplyNode.storage_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let systems = engine.world.CountrySupplySystemWorldReader.new(state)?
+    let hubs: u64 = 0
+    for slot in 1..std.num.max(systems.count(), 1) {
+        let .Some(system) = systems.at(slot)? else { continue }
+        hubs += hub_list(system)?.count.to_u64()
+    }
+    hubs
+}
+priv fn hub_list(system: engine.world.CountrySystem) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(object<engine.parts.SupplyCompanion>(system.companion).list(engine.parts.SupplyCompanion.NODES, engine.parts.SupplyNode.STRIDE), "supply nodes array invalid")?
+}
+
+/// Pushes the hubs of every `parts`-th country from the one behind `part` on, each country by province, and behind its
+/// hubs the provinces between them. The ways go onto `paths`. `memo` must have begun this hour.
+pub fn SupplyNode.walk_part(state: u64, part: u64, parts: u64, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) -> SupplyNodeReport needs { engine.memory.Game } {
+    walk_supply(state, part, parts, true, { _country => true }, mut output, mut paths, mut memo)
+}
+/// The same for the countries that `select` wants.
+pub fn SupplyNode.walk_part_where(state: u64, part: u64, parts: u64, select: (u32) -> bool, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) -> SupplyNodeReport needs { engine.memory.Game } {
+    walk_supply(state, part, parts, false, select, mut output, mut paths, mut memo)
+}
+
+priv fn walk_supply(state: u64, part: u64, parts: u64, takes_all: bool, select: (u32) -> bool, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) -> SupplyNodeReport needs { engine.memory.Game } {
+    let before = output.len()
+    let paths_before = paths.len()
+    let report = SupplyNodeReport { outcome: .Rows(0), null_provinces: 0, last_null_province: .None, refusal: .None }
+    let walk = SupplyWalk { report: move report, routes: RouteMemo.new(), root: 0, census: engine.memory.List {} }
+    let read = try push_countries(state, part, parts, takes_all, select, mut walk, mut output, mut paths, mut memo)
+    if read.is_err() { paths.truncate(paths_before) }
+    let SupplyWalk { report: done, .. } = move walk
+    done.outcome = engine.memory.Outcome.of(read, mut output, before)
+    done
+}
+
+priv fn push_countries(state: u64, part: u64, parts: u64, takes_all: bool, select: (u32) -> bool, mut walk: SupplyWalk, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let systems = engine.world.CountrySupplySystemWorldReader.new(state)?
+    walk.root = engine.world.CountrySupplySystemWorld.read_root(state)?
+    walk.census = need(object<engine.world.GameState>(state).list(engine.world.GameState.PROVINCES, 8), "supply provinces invalid")?
+    let slot = 1 + part
+    while slot < systems.count().to_u64() {
+        let place = slot.to_u32()
+        slot += parts
+        if !takes_all {
+            let .Some(country) = systems.country(place)? else { continue }
+            if !select(country.id) { continue }
+        }
+        let .Some(system) = systems.at(place)? else { continue }
+        let hubs = hub_list(system)?
+        if hubs.count == 0 { continue }
+        let parents = supply_map(need(plus(system.companion, PARENT_MAP), "supply map address overflow")?, PARENT_STRIDE, 0)?
+        push_hubs(system.country.id, hubs, parents, mut walk, mut output, mut paths, mut memo)?
+    }
+}
+
+/// A hub up to its flag, and what flows through it.
+priv const HUB: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([
+    engine.parts.SupplyNode.INDEX.part(), engine.parts.SupplyNode.PROVINCE.part(), engine.parts.SupplyNode.KIND.part(), engine.parts.SupplyNode.FLAG.part()
+    engine.parts.SupplyNode.AVAILABLE.part(), engine.parts.SupplyNode.CONSUMED.part()
+])
+
+priv fn push_hubs(country: u32, hubs: engine.memory.List, parents: SupplyMap, mut walk: SupplyWalk, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut memo: ProvinceMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own: Vec<SupplyNodeRow> = []
+    let first: u32 = 0
+    while first < hubs.count {
+        let count = std.num.min(hubs.count - first, 64).to_u64()
+        let rows = engine.memory.gather_table(need(hubs.element(first, engine.parts.SupplyNode.STRIDE), "supply node address overflow")?, engine.parts.SupplyNode.STRIDE, count, HUB)
+        for i in 0..count { if !rows.is_whole(i) { return refuse("supply node fields unreadable")? } }
+        for i in 0..count {
+            if i + 4 < count { hint_hub(walk.census, parents, rows.get(i + 4, engine.parts.SupplyNode.PROVINCE) ?? 0) }
+            let index = rows.get(i, engine.parts.SupplyNode.INDEX) ?? 0
+            if index != first + i.to_u32() { return refuse("supply node identity differs from array index")? }
+            let province = rows.get(i, engine.parts.SupplyNode.PROVINCE) ?? 0
+            let row = supplied(country, index, province, .Node, parents, mut walk, mut paths, mut memo)?
+            row.kind = rows.get(i, engine.parts.SupplyNode.KIND) ?? 0
+            row.flag = rows.get(i, engine.parts.SupplyNode.FLAG) ?? 0
+            row.available = rows.get(i, engine.parts.SupplyNode.AVAILABLE) ?? 0
+            row.consumed = rows.get(i, engine.parts.SupplyNode.CONSUMED) ?? 0
+            own.push(row)
+        }
+        first += count.to_u32()
+    }
+    sort_by_province(mut own)
+    // The provinces between: each hub's chain, until it meets one that is there already.
+    let met: Map<u32, bool> = Map.new()
+    for row in own { met.insert(row.province, true) }
+    let between: Vec<SupplyNodeRow> = []
+    for row in own {
+        let next = row.parent
+        while next > 0 && !met.contains_key(next.to_u32()) {
+            let province = next.to_u32()
+            let vertex = supplied(country, engine.parts.SupplyNode.VERTEX | province, province, .Vertex, parents, mut walk, mut paths, mut memo)?
+            met.insert(province, true)
+            between.push(vertex)
+            next = vertex.parent
+        }
+    }
+    sort_by_province(mut between)
+    output.append_copy(own)
+    output.append_copy(between)
+}
+priv fn sort_by_province(mut rows: Vec<SupplyNodeRow>) { rows.sort_by { a, b => (a.province, a.index).cmp((b.province, b.index)) } }
+
+priv fn hint_hub(census: engine.memory.List, parents: SupplyMap, province: u32) needs { engine.memory.Memory } {
+    if province == 0 { return }
+    let .Some(slot) = census.element(province, 8) else { return }
+    engine.memory.Memory.hint(slot, 8)
+    hint_parent(parents, province)
+}
+
+/// A province of the chain, with where it is supplied from and the way there.
+priv fn supplied(country: u32, index: u32, province: u32, role: ProvinceRole, parents: SupplyMap, mut walk: SupplyWalk, mut paths: Vec<u32>, mut memo: ProvinceMemo) -> SupplyNodeRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    observe(mut walk, mut memo, role, country, index, province)?
+    let parent = parent_of(parents, province)?
+    if parent > 0 { observe(mut walk, mut memo, .Parent, country, index, parent.to_u32())? }
+    let route = read_route(walk.root, walk.census, parent, province, mut walk.routes, mut paths)?
+    SupplyNodeRow { country, index, province, kind: 0, flag: 0, available: 0, consumed: 0, parent, route }
+}

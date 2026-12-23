@@ -1,24 +1,47 @@
+/// The fronts that army orders are bound to, `CFront`, with their sections and the pairs of provinces that face each other.
 namespace engine.land
 
 @derive(Copy)
 pub struct Front {}
 
-@derive(Eq)
-pub struct FrontBound { pub result: Result<u64, engine.memory.Refused>, pub plans: u64 }
+pub const Front.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f23b0 }
+pub const Front.REFERENCE_TYPE: u32 = 66
+priv const Front.HANDLE: engine.memory.Field<Front, u64> = engine.memory.Field { offset: 0x8 }
+priv const Front.SECTIONS: engine.memory.Field<Front, engine.memory.List> = engine.memory.Field { offset: 0x58 }
 
-@derive(Copy, Eq)
+/// The sections of a front are `section_len` rows from `section_start` on in the list that the walk pushes onto.
+@derive(Copy, Eq, Default)
 pub struct FrontRow { pub front: u64, pub section_start: u64, pub section_len: u64 }
 
-pub struct FrontWalk {
-    pub outcome: engine.memory.Outcome
-    pub sections: u64
-    pub pairs: u64
-    pub required_sections: u64
-    pub required_pairs: u64
-    pub required_handles: u64
+/// The fronts that these plans are bound to, in the order of their handles. A front that two plans share is there twice.
+pub fn Front.bound(plans: [engine.equipment.PlanRow], source: engine.memory.Outcome) -> Vec<u64> fails { engine.memory.Refused } {
+    let .Rows(count) = source else { return refuse("fronts require a complete army order plan census")? }
+    if count > plans.len() { return refuse("front handle scratch capacity exhausted")? }
+    let handles = [plans[i].front for i in 0..count if plans[i].front_valid != 0]
+    handles.sort()
+    handles
 }
 
-pub fn Front.bound(plans: [engine.equipment.PlanRow], source: engine.memory.Outcome, mut handles: Vec<u64>) -> FrontBound { sys.missing() }
-pub fn Front.walk_bound(move bound: FrontBound, handles: [u64], mut output: Vec<FrontRow>, mut sections: Vec<FrontSectionRow>, mut pairs: Vec<u32>) -> FrontWalk needs { engine.memory.Game } { sys.missing() }
-pub fn FrontBound.refused(reason: str) -> FrontBound { sys.missing() }
-pub fn FrontRow.key(row: FrontRow) -> (u32, u32, u8, u16, u32) { sys.missing() }
+/// Pushes the fronts that `Front.bound` found, each once, with their sections and the provinces of their pairs. A front
+/// that is gone has no row.
+pub fn Front.walk(handles: [u64], mut output: Vec<FrontRow>, mut sections: Vec<FrontSectionRow>, mut pairs: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let previous: Option<u64> = .None
+    for handle in handles {
+        if previous == .Some(handle) { continue }
+        previous = .Some(handle)
+        if handle.to_u32() != Front.REFERENCE_TYPE { return refuse("bound front reference type mismatch")? }
+        let .Some(pointer) = engine.equipment.ReferenceRegistry.resolve(handle)? else { continue }
+        let front: engine.memory.Object<Front> = object(pointer)
+        let foreign = "front identity mismatch"
+        let expected = site(Front.VTABLE_RVA, foreign)?
+        if first_word(pointer) != .Some(expected) || engine.equipment.OrderInstance.plan_field<u64>(pointer, Front.HANDLE.offset)? != handle { return refuse(foreign)? }
+        let roster = need(front.list(Front.SECTIONS, 8), "front section roster invalid")?
+        let section_start = sections.len()
+        for index in 0..roster.count {
+            let section = engine.memory.read<u64>(need(roster.element(index, 8), "front section address overflow")?) ?? 0
+            if section == 0 { return refuse("front section pointer unreadable")? }
+            sections.push(read_section(section, pointer, mut pairs)?)
+        }
+        output.push(FrontRow { front: handle, section_start, section_len: roster.count.to_u64() })
+    }
+}

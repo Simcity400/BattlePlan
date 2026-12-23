@@ -1,6 +1,59 @@
+/// What an ability of an army or a fleet is, `CAbility`: its name, whom it is aimed at, how long it lasts.
 namespace engine.land
 
 @derive(Copy)
 pub struct Ability {}
 
-pub const Ability.TOKEN: engine.memory.Field<Ability, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
+pub const Ability.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a013e8 }
+pub const Ability.TOKEN: engine.memory.Field<Ability, engine.memory.Text> = engine.memory.Field { offset: 0x70 }
+priv const Ability.TARGET_KIND: engine.memory.Field<Ability, i32> = engine.memory.Field { offset: 0x90 }
+priv const Ability.ALLOCATE_COST: engine.memory.Field<Ability, u8> = engine.memory.Field { offset: 0x94 }
+priv const Ability.DURATION_HOURS: engine.memory.Field<Ability, i32> = engine.memory.Field { offset: 0xa8 }
+priv const Ability.COOLDOWN_HOURS: engine.memory.Field<Ability, i32> = engine.memory.Field { offset: 0xac }
+
+/// An ability whose name was checked and not yet read.
+priv struct AbilityDefinition {
+    /// The 32 bytes of the name, and where its bytes lie when they lie outside the object.
+    token: [u8; 32]
+    source: Option<u64>
+    token_length: u64
+    target_kind: i32
+    allocate_cost: u8
+    duration_hours: i32
+    cooldown_hours: i32
+}
+
+priv fn read_ability(pointer: u64) -> AbilityDefinition needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(Ability.VTABLE_RVA, "active ability module address overflow")?
+    if first_word(pointer) != .Some(expected) { return refuse("active ability definition vtable mismatch")? }
+    let ability: engine.memory.Object<Ability> = object(pointer)
+    let lost = "active ability definition fields unreadable"
+    let token: [u8; 32] = [0; 32]
+    fill(ability.address_of(Ability.TOKEN), mut token, lost)?
+    let target: [u8; 5] = [0; 5]
+    fill(ability.address_of(Ability.TARGET_KIND), mut target, lost)?
+    let hours: [u8; 8] = [0; 8]
+    fill(ability.address_of(Ability.DURATION_HOURS), mut hours, lost)?
+    let token_length = std.bytes.load_u64_le(token, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(token, engine.memory.Text.CAPACITY.offset)
+    if token_length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refuse("active ability token header invalid")? }
+    let source: Option<u64> = .None
+    let unended = "active ability token terminator unreadable or invalid"
+    if capacity == engine.memory.Text.INLINE_CAPACITY {
+        if token[token_length] != 0 { return refuse(unended)? }
+    } else {
+        let data = std.bytes.load_u64_le(token, 0)
+        if data == 0 { return refuse("active ability token pointer invalid")? }
+        if engine.memory.read<u8>(need(plus(data, token_length), "active ability token address overflow")?) != .Some(0) { return refuse(unended)? }
+        source = .Some(data)
+    }
+    AbilityDefinition {
+        token
+        source
+        token_length
+        target_kind: std.bytes.load_i32_le(target, 0)
+        allocate_cost: target[Ability.ALLOCATE_COST.offset - Ability.TARGET_KIND.offset]
+        duration_hours: std.bytes.load_i32_le(hours, 0)
+        cooldown_hours: std.bytes.load_i32_le(hours, Ability.COOLDOWN_HOURS.offset - Ability.DURATION_HOURS.offset)
+    }
+}

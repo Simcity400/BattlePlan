@@ -1,12 +1,28 @@
+/// Where on the map the game plays the noise of battle. It keeps circles of provinces in a tree with four branches at
+/// each node, whose nodes lie in one list.
 namespace engine.land
 
 @derive(Copy)
 pub struct BattleSounds {}
 
-@derive(Copy, Eq)
-pub struct BattleSoundsDemand { pub battles: u64, pub provinces: u64 }
+priv const SOUND_MANAGER_RVA: exe.Rva = exe.Rva { at: 0x33dea38 }
+/// The list of the tree's nodes, in the manager.
+priv const SOUND_NODES: u64 = 0x18
+priv const SOUND_NODE_STRIDE: u64 = 0x30
+priv const NODE_BRANCHES: u32 = 4
 
-@derive(Copy, Eq)
+@derive(Copy)
+priv struct SoundNode {}
+priv const SOUND_BATTLES: engine.memory.Shape<SoundNode> = engine.memory.Shape.new([engine.memory.Part { from: 0x18, length: 16 }])
+
+/// A battle: its middle, its radius, the provinces it covers and the sound that is played.
+priv const SOUND_RADIUS: u64 = 0x8
+priv const SOUND_PROVINCES: u64 = 0x10
+priv const SOUND_PLAYED: u64 = 0x28
+
+/// `center_x`, `center_z` and `radius` are the bits of 32-bit floats. The provinces are `provinces_len` numbers from
+/// `provinces_start` on in the list that the walk pushes onto. `object` tells battles apart from one hour to the next.
+@derive(Copy, Eq, Default)
 pub struct BattleSoundsRow {
     pub ordinal: u32
     pub center_x: u32
@@ -17,10 +33,64 @@ pub struct BattleSoundsRow {
     pub sounding: bool
     pub object: u64
 }
+pub fn BattleSoundsRow.key(row: BattleSoundsRow) -> uint.U128 { uint.U128.from_halves(0, row.ordinal.to_u64()) }
 
-pub struct BattleSoundsWalk { pub outcome: engine.memory.Outcome, pub provinces: u64, pub required: BattleSoundsDemand }
+/// The next node when the tree is walked from the root, each node before its branches.
+priv fn next_node(node: u32, count: u32) -> Option<u32> {
+    let child = node.to_u64() * NODE_BRANCHES.to_u64() + 1
+    if child < count.to_u64() { return .Some(child.to_u32()) }
+    let at = node
+    while at != 0 {
+        let is_last = (at - 1) % NODE_BRANCHES == NODE_BRANCHES - 1
+        if !is_last && at + 1 < count { return .Some(at + 1) }
+        at = (at - 1) / NODE_BRANCHES
+    }
+    .None
+}
 
-pub fn BattleSounds.walk(mut rows: Vec<BattleSoundsRow>, mut provinces: Vec<u32>) -> BattleSoundsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn BattleSoundsDemand.raise(mut demand: BattleSoundsDemand, other: BattleSoundsDemand) { sys.missing() }
-pub fn BattleSoundsDemand.max(demand: BattleSoundsDemand, other: BattleSoundsDemand) -> BattleSoundsDemand { sys.missing() }
-pub fn BattleSoundsRow.key(row: BattleSoundsRow) -> uint.U128 { sys.missing() }
+/// Pushes every battle that the game would sound. Without a manager there is none.
+pub fn BattleSounds.walk(mut rows: Vec<BattleSoundsRow>, mut provinces: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let root = site(SOUND_MANAGER_RVA, "battle sound manager address overflow")?
+    let manager = need(first_word(root), "battle sound manager pointer unreadable")?
+    if manager == 0 { return }
+    let nodes_at = need(plus(manager, SOUND_NODES), "battle sound tree address overflow")?
+    let header = need(sixteen(nodes_at), "battle sound tree unreadable")?
+    let nodes = need(engine.memory.List.from_header(header, SOUND_NODE_STRIDE), "battle sound tree header invalid")?
+    let heads = engine.memory.gather_table(nodes.data, SOUND_NODE_STRIDE, nodes.count.to_u64(), SOUND_BATTLES)
+    let before = rows.len()
+    let node: Option<u32> = if nodes.count > 0 { .Some(0) } else { .None }
+    while node is .Some(index) {
+        let invalid = "battle sound tree node unreadable or invalid"
+        let battles = need(engine.memory.List.from_header(need(heads.bytes(index.to_u64(), 0x18, 16), invalid)?, 8), invalid)?
+        battles.pointers("battle sound battle pointer unreadable") { _place, battle => push_battle(battle, before, mut rows, mut provinces)? }?
+        node = next_node(index, nodes.count)
+    }
+    if first_word(root) != .Some(manager) || sixteen(nodes_at) != .Some(header) { return refuse("battle sound tree changed during read")? }
+}
+
+priv fn push_battle(battle: u64, before: u64, mut rows: Vec<BattleSoundsRow>, mut provinces: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if battle == 0 { return refuse("battle sound battle pointer null")? }
+    let bytes: [u8; 48] = [0; 48]
+    fill(battle, mut bytes, "battle sound battle unreadable")?
+    let members = need(engine.memory.List.from_header(bytes[SOUND_PROVINCES..], 8), "battle sound member array invalid")?
+    let provinces_start = provinces.len()
+    members.pointers("battle sound member pointer unreadable") { _place, province => provinces.push(sound_province(province)?) }?
+    rows.push(BattleSoundsRow {
+        ordinal: (rows.len() - before).to_u32()
+        center_x: std.bytes.load_u32_le(bytes, 0)
+        center_z: std.bytes.load_u32_le(bytes, 4)
+        radius: std.bytes.load_u32_le(bytes, SOUND_RADIUS)
+        provinces_start
+        provinces_len: members.count.to_u64()
+        sounding: std.bytes.load_u64_le(bytes, SOUND_PLAYED) != 0
+        object: battle
+    })
+}
+priv fn sound_province(province: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if province == 0 { return refuse("battle sound member province null")? }
+    let table = need(first_word(province), "battle sound member province unreadable")?
+    if exe.sites.at(engine.world.Province.VTABLE_RVA) != .Some(table) { return refuse("battle sound member is not a province")? }
+    let id = object<engine.world.Province>(province).expect(engine.world.Province.ID, "battle sound member province id unreadable")?
+    if id.to_i32() <= 0 { return refuse("battle sound member province id not positive")? }
+    id
+}

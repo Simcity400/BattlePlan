@@ -1,6 +1,46 @@
+/// A section of a front, `CFrontSection`.
 namespace engine.land
 
-@derive(Copy, Eq)
+@derive(Copy)
+pub struct FrontSection {}
+
+pub const FrontSection.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f2360 }
+pub const FrontSection.ID: engine.memory.Field<FrontSection, u32> = engine.memory.Field { offset: 0x8 }
+priv const FrontSection.FRONT: engine.memory.Field<FrontSection, u64> = engine.memory.Field { offset: 0x10 }
+priv const FrontSection.PAIRS: engine.memory.Field<FrontSection, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+/// A pair is two pointers: a province of our side and the one across.
+priv const PAIR_STRIDE: u64 = 16
+
+/// `pair_len` counts provinces, two for each pair, from `pair_start` on in the list that the walk pushes onto.
+@derive(Copy, Eq, Default)
 pub struct FrontSectionRow { pub id: u32, pub pair_start: u64, pub pair_len: u64 }
 
-pub fn FrontSectionRow.key(row: FrontSectionRow) -> (u32, u32, u8, u16, u32) { sys.missing() }
+/// The section at an address, which must belong to `front`. Pushes the provinces of its pairs.
+priv fn read_section(pointer: u64, front: u64, mut pairs: Vec<u32>) -> FrontSectionRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let foreign = "front section identity mismatch"
+    let expected = site(FrontSection.VTABLE_RVA, foreign)?
+    if first_word(pointer) != .Some(expected) || engine.equipment.OrderInstance.plan_field<u64>(pointer, FrontSection.FRONT.offset)? != front { return refuse(foreign)? }
+    let id = engine.equipment.OrderInstance.plan_field<u32>(pointer, FrontSection.ID.offset)?
+    let list = need(object<FrontSection>(pointer).list(FrontSection.PAIRS, PAIR_STRIDE), "front pair header invalid")?
+    let pair_start = pairs.len()
+    push_provinces(engine.memory.List { data: list.data, count: list.count * 2 }, mut pairs)?
+    FrontSectionRow { id, pair_start, pair_len: pairs.len() - pair_start }
+}
+
+priv const PROVINCE_IDENTITY: engine.memory.Shape<engine.world.Province> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 8 }, engine.world.Province.ID.part()])
+priv const PROVINCE_TABLE: engine.memory.Field<engine.world.Province, u64> = engine.memory.Field { offset: 0 }
+
+/// Pushes the numbers of the provinces that a list points at.
+priv fn push_provinces(list: engine.memory.List, mut to: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let foreign = "front province identity mismatch"
+    let expected = site(engine.world.Province.VTABLE_RVA, foreign)?
+    list.pages("front pair unreadable") { _first, page =>
+        let provinces = engine.memory.gather(page.to_vec(), PROVINCE_IDENTITY)
+        for i in 0..page.len() {
+            if page[i] == 0 || provinces.read(i, PROVINCE_TABLE) != .Some(expected) { return refuse(foreign)? }
+            let id = provinces.get(i, engine.world.Province.ID) ?? engine.equipment.OrderInstance.plan_field<u32>(page[i], engine.world.Province.ID.offset)?
+            if id == 0 { return refuse("front province sentinel")? }
+            to.push(id)
+        }
+    }?
+}

@@ -1,35 +1,269 @@
+/// A country's logistics, `CLogisticsStatus`: for each kind of equipment how much lies in stock and what comes in less
+/// what goes out. The game keeps 19 series of 30 days, and today's record of two of them is what the player sees.
 namespace engine.land
 
 @derive(Copy)
 pub struct LogisticsStatus {}
 
-pub fn LogisticsStatus.balance_calls() -> [(exe.Rva, u64); 2] { sys.missing() }
+pub const LogisticsStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a2ec48 }
+priv const LogisticsStatus.SERIES: engine.memory.Field<LogisticsStatus, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+priv const LogisticsStatus.COUNTRY: engine.memory.Field<LogisticsStatus, u64> = engine.memory.Field { offset: 0x20 }
+priv const SERIES_COUNT: u32 = 19
+/// The balance follows the stock.
+priv const STOCK_SERIES: u32 = 15
+/// How a series makes a week out of its days: the stock takes the last, the balance the sum.
+priv const STOCK_ROLL_UP: i32 = 0
+priv const BALANCE_ROLL_UP: i32 = 1
+
+/// Where the game calls what writes a balance, and where on the stack the available amount lies then.
+pub fn LogisticsStatus.balance_calls() -> [(exe.Rva, u64); 2] { [(exe.Rva { at: 0x140bc04 }, 0x90), (exe.Rva { at: 0x140c402 }, 0x80)] }
 pub const LogisticsStatus.BALANCE_WRITE_RVA: exe.Rva = exe.Rva { at: 0x15b3220 }
-pub fn LogisticsStatus.history_calls() -> [(exe.Rva, exe.Rva); 3] { sys.missing() }
+/// Where the game calls what moves a series on, and what is called there.
+pub fn LogisticsStatus.history_calls() -> [(exe.Rva, exe.Rva); 3] {
+    [(exe.Rva { at: 0x140ba58 }, exe.Rva { at: 0x15b1de0 }), (exe.Rva { at: 0x1407d68 }, exe.Rva { at: 0x15b2420 }), (exe.Rva { at: 0x140be38 }, exe.Rva { at: 0x15b2420 })]
+}
 
-@derive(Copy, Eq)
-pub struct BalanceOwner { pub country: u32, pub history: u64, pub fields: u32 }
-
-@derive(Copy, Eq)
-pub struct BalanceWrite { pub history: u64, pub values: u64, pub archetype: u32, pub balance_raw: i64, pub available_raw: i64 }
-
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct LogisticsStatusRow {
     pub country: u32
     pub archetype: u32
     pub token: u32
     pub balance_raw: i64
     pub stock_raw: i64
+    /// The series of the balance and its values today, to recognise a later write to them.
     pub balance_history: u64
     pub balance_values: u64
+    /// What the game had at hand when it wrote the balance. The collector fills it in.
     pub available_raw: Option<i64>
 }
 
-pub fn LogisticsStatus.balance_identity(record: u64, archetype: u32) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LogisticsStatus.balance_write_stores(record: u64, archetype: u32) -> Option<bool> needs { engine.memory.Game } { sys.missing() }
-pub fn LogisticsStatus.balance_write_with_signal(record: u64, balance: i64, archetype: u32, stack_operand: (u64, u64), expected_values: Option<u64>) -> (Option<i64>, Result<BalanceWrite, engine.memory.Refused>) needs { engine.memory.Game } { sys.missing() }
-pub fn LogisticsStatus.owner_capacity(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LogisticsStatus.row_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LogisticsStatus.walk(game_state: u64, mut rows: Vec<LogisticsStatusRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LogisticsStatus.walk_balance_owners(game_state: u64, mut owners: Vec<BalanceOwner>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LogisticsStatusRow.key(row: LogisticsStatusRow) -> (u32, u32, u8, u16, u32) { sys.missing() }
+/// Where the method tables of a series lie.
+@derive(Copy)
+priv struct LogisticsTables { status: u64, history: u64, window: u64 }
+priv fn logistics_tables(why: str) -> LogisticsTables needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let status = site(LogisticsStatus.VTABLE_RVA, why)?
+    let history = site(engine.parts.LoopHistory.VTABLE_RVA, why)?
+    LogisticsTables { status, history, window: site(engine.parts.LoopHistoryWindow.VTABLE_RVA, why)? }
+}
+
+/// The list of a country's 19 series.
+priv fn logistics_series(tables: LogisticsTables, country: engine.memory.Country) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<engine.country.Country>(country.pointer).read(engine.country.Country.LOGISTICS_STATUS) ?? 0
+    if status == 0 { return refuse("logistics status pointer unreadable or null")? }
+    let head: [u8; 40] = [0; 40]
+    fill(status, mut head, "logistics status unreadable")?
+    if std.bytes.load_u64_le(head, 0) != tables.status { return refuse("logistics status vtable mismatch")? }
+    if std.bytes.load_u64_le(head, LogisticsStatus.COUNTRY.offset) != country.pointer { return refuse("logistics status country mismatch")? }
+    let odd = "logistics series array is not the constructed 19 series"
+    let series = need(engine.memory.List.from_header(head[LogisticsStatus.SERIES.offset..], 8), odd)?
+    if series.count != SERIES_COUNT { return refuse(odd)? }
+    series
+}
+
+/// Today's record of a series: its place in the window of days, where that place lies, and the record.
+@derive(Copy)
+priv struct LogisticsDay { slot: u32, slot_entry: u64, record: u64 }
+
+/// Today's values of some series of one country. `roll_ups` says how each of them must be built.
+priv fn todays_values(tables: LogisticsTables, histories: [u64], roll_ups: [i32], lost: str) -> Vec<engine.memory.List> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let heads = Vec.zeroed_u8(histories.len() * HISTORY_BYTES)
+    for i in 0..histories.len() { fill(histories[i], mut heads[i * HISTORY_BYTES..(i + 1) * HISTORY_BYTES], lost)? }
+    let windows: Vec<u64> = []
+    for i in 0..histories.len() { windows.push(daily_window(tables, histories[i], heads[i * HISTORY_BYTES..(i + 1) * HISTORY_BYTES], roll_ups[i])?) }
+    let bytes = Vec.zeroed_u8(histories.len() * WINDOW_BYTES)
+    for i in 0..windows.len() { fill(windows[i], mut bytes[i * WINDOW_BYTES..(i + 1) * WINDOW_BYTES], "logistics daily window unreadable")? }
+    let days: Vec<LogisticsDay> = []
+    for i in 0..windows.len() { days.push(todays_place(tables, histories[i], bytes[i * WINDOW_BYTES..(i + 1) * WINDOW_BYTES])?) }
+    for day in days { if day.slot != days[0].slot { return refuse("logistics stock and balance daily slots disagree")? } }
+    let slots: Vec<u64> = []
+    let records = Vec.zeroed_u8(days.len() * RECORD_BYTES)
+    let unread = "logistics current record unreadable"
+    for i in 0..days.len() {
+        slots.push(need(engine.memory.read<u64>(days[i].slot_entry), unread)?)
+        fill(days[i].record, mut records[i * RECORD_BYTES..(i + 1) * RECORD_BYTES], unread)?
+    }
+    let values: Vec<engine.memory.List> = []
+    for i in 0..days.len() {
+        if slots[i] != days[i].record { return refuse("logistics current record disagrees with its daily slot")? }
+        let record = records[i * RECORD_BYTES..(i + 1) * RECORD_BYTES]
+        if std.bytes.load_u64_le(record, engine.parts.LoopHistoryRecordFields.HISTORY.offset) != histories[i] { return refuse("logistics record owner mismatch")? }
+        let list = need(engine.memory.List.from_header(record[engine.parts.LoopHistoryRecordFields.VALUES.offset..], engine.parts.LoopHistoryRecordFields.VALUE_STRIDE), "logistics record value array invalid")?
+        if list.count != std.bytes.load_u32_le(heads, i * HISTORY_BYTES + engine.parts.LoopHistory.FIELD_COUNT.offset) { return refuse("logistics record size differs from its series field count")? }
+        values.push(list)
+    }
+    values
+}
+priv const HISTORY_BYTES: u64 = 56
+priv const WINDOW_BYTES: u64 = 64
+priv const RECORD_BYTES: u64 = 32
+
+priv fn daily_window(tables: LogisticsTables, history: u64, head: [u8], roll_up: i32) -> u64 fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(head, 0) != tables.history { return refuse("logistics series vtable mismatch")? }
+    if std.bytes.load_u64_le(head, engine.parts.LoopHistory.SELF_REFERENCE.offset) != history { return refuse("logistics series self reference mismatch")? }
+    if std.bytes.load_i32_le(head, engine.parts.LoopHistory.ROLL_UP.offset) != roll_up { return refuse("logistics series roll-up mode differs from its constructed series")? }
+    let window = std.bytes.load_u64_le(head, engine.parts.LoopHistory.DAILY_WINDOW.offset)
+    if window == 0 { return refuse("logistics daily window null")? }
+    window
+}
+
+priv fn todays_place(tables: LogisticsTables, history: u64, window: [u8]) -> LogisticsDay fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(window, 0) != tables.window { return refuse("logistics daily window vtable mismatch")? }
+    if std.bytes.load_u64_le(window, engine.parts.LoopHistoryWindow.HISTORY.offset) != history { return refuse("logistics daily window owner mismatch")? }
+    let odd = "logistics daily window is not the constructed 30-record window"
+    let records = need(engine.memory.List.from_header(window[engine.parts.LoopHistoryWindow.RECORDS.offset..], 8), odd)?
+    let capacity = std.bytes.load_u32_le(window, engine.parts.LoopHistoryWindow.CAPACITY.offset)
+    let slot = std.bytes.load_u32_le(window, engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset)
+    if capacity != game.values.native.air_history.DAILY_WINDOW_CAPACITY || records.count != capacity || slot >= capacity || window[engine.parts.LoopHistoryWindow.WRAPPED.offset] > 1 { return refuse(odd)? }
+    let record = std.bytes.load_u64_le(window, engine.parts.LoopHistoryWindow.RECORD_FIELDS.offset)
+    if record == 0 { return refuse("logistics current record null")? }
+    LogisticsDay { slot, slot_entry: need(records.element(slot, 8), "logistics daily slot address overflow")?, record }
+}
+
+/// Today's stock and balance of a country, and the series of the balance.
+@derive(Copy)
+priv struct LogisticsRecords { stock: engine.memory.List, balance: engine.memory.List, balance_history: u64 }
+priv fn logistics_records(tables: LogisticsTables, country: engine.memory.Country) -> LogisticsRecords needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let series = logistics_series(tables, country)?
+    let pair = need(sixteen(series.element(STOCK_SERIES, 8) ?? 0), "logistics series pointers unreadable")?
+    let histories = [std.bytes.load_u64_le(pair, 0), std.bytes.load_u64_le(pair, 8)]
+    if histories[0] == 0 || histories[1] == 0 { return refuse("logistics series pointer null")? }
+    let values = todays_values(tables, histories, [STOCK_ROLL_UP, BALANCE_ROLL_UP], "logistics series unreadable")?
+    LogisticsRecords { stock: values[0], balance: values[1], balance_history: histories[1] }
+}
+
+/// The game's list of all kinds of equipment that others are variants of. Every record has a value for each.
+priv fn archetype_list() -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lost = "equipment database pointer unreadable or null"
+    let database = engine.memory.read<u64>(site(engine.parts.EquipmentDatabase.SINGLETON_RVA, lost)?) ?? 0
+    if database == 0 { return refuse(lost)? }
+    let expected = site(engine.parts.EquipmentDatabase.VTABLE_RVA, "equipment database vtable address overflow")?
+    if first_word(database) != .Some(expected) { return refuse("equipment database vtable unreadable or mismatched")? }
+    need(engine.memory.List.read(database.wrapping_add(engine.parts.EquipmentDatabase.ARCHETYPES.offset), engine.parts.EquipmentDatabase.ARCHETYPE_STRIDE), "equipment archetype list unreadable or invalid")?
+}
+
+priv const TYPE_TABLE: engine.memory.Field<engine.equipment.EquipmentType, u64> = engine.memory.Field { offset: 0 }
+priv const ARCHETYPE_IDENTITY: engine.memory.MovedShape<engine.equipment.EquipmentType> = engine.memory.MovedShape.new(
+    [TYPE_TABLE.part(), engine.equipment.EquipmentType.TOKEN.part()],
+    [engine.equipment.EquipmentType.STOCKPILE_INDEX.part(), engine.equipment.EquipmentType.IS_ARCHETYPE.part()])
+
+/// Calls `each` with every piece of the list of archetypes: the copied fields, and the place of the first. Each one was
+/// checked to stand where it says.
+priv fn each_archetypes(list: engine.memory.List, shape: engine.memory.Shape<engine.equipment.EquipmentType>, each: (engine.memory.Gathered<engine.equipment.EquipmentType>, u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let expected = site(engine.equipment.EquipmentType.VTABLE_RVA, "equipment type vtable address overflow")?
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, 64)
+        let bytes: [u8; 512] = [0; 512]
+        fill(need(list.element(first, engine.parts.EquipmentDatabase.ARCHETYPE_STRIDE), "equipment archetype list window invalid")?, mut bytes[..count.to_u64() * 8], "equipment archetype list unreadable")?
+        let rows = engine.memory.gather([std.bytes.load_u64_le(bytes, i * 8) for i in 0..count.to_u64()], shape)
+        for i in 0..count.to_u64() {
+            if !rows.is_whole(i) { return refuse("equipment archetype unreadable")? }
+            if rows.get(i, TYPE_TABLE) != .Some(expected) { return refuse("equipment archetype vtable mismatch")? }
+            if rows.get(i, engine.equipment.EquipmentType.IS_ARCHETYPE.now()) != .Some(1) { return refuse("equipment archetype list holds a type that is not an archetype")? }
+            if rows.get(i, engine.equipment.EquipmentType.STOCKPILE_INDEX.now()) != .Some(first + i.to_u32()) { return refuse("equipment archetype index differs from its list position")? }
+        }
+        each(rows, first.to_u64())?
+        first += count
+    }
+}
+
+/// Pushes the stock and the balance of every kind of equipment, for every country that somebody plays.
+pub fn LogisticsStatus.walk(game_state: u64, mut rows: Vec<LogisticsStatusRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let archetypes: Option<engine.memory.List> = .None
+    let tokens: Vec<u32> = []
+    let bytes: Vec<u8> = []
+    walk_played(game_state) { country, records =>
+        let list = if archetypes is .Some(known) { known } else { archetype_list()? }
+        if records.stock.count != list.count || records.balance.count != list.count { return refuse("logistics record size differs from the equipment archetype count")? }
+        if archetypes.is_none() {
+            push_tokens(list, mut tokens)?
+            archetypes = .Some(list)
+        }
+        bytes.clear()
+        let count = list.count.to_u64()
+        let lost = "logistics record values unreadable"
+        engine.memory.push_bytes(records.stock.data, count * 8, mut bytes, lost)?
+        engine.memory.push_bytes(records.balance.data, count * 8, mut bytes, lost)?
+        for i in 0..count {
+            rows.push(LogisticsStatusRow {
+                country
+                archetype: i.to_u32()
+                token: tokens[i]
+                balance_raw: std.bytes.load_i64_le(bytes, (count + i) * 8)
+                stock_raw: std.bytes.load_i64_le(bytes, i * 8)
+                balance_history: records.balance_history
+                balance_values: records.balance.data
+                available_raw: .None
+            })
+        }
+    }?
+}
+priv fn push_tokens(list: engine.memory.List, mut tokens: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    each_archetypes(list, ARCHETYPE_IDENTITY.now()) { kinds, _first =>
+        for i in 0..kinds.len() { tokens.push(kinds.get(i, engine.equipment.EquipmentType.TOKEN) ?? 0) }
+    }?
+}
+
+/// Calls `each` with the number and the records of every country that somebody plays.
+priv fn walk_played(game_state: u64, each: (u32, LogisticsRecords) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let control = engine.world.AiControl.read(game_state)?
+    let tables = logistics_tables("logistics module address overflow")?
+    let has_country = false
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        if control.autonomous(countries, country.id, country.canonical_slot)? { continue }
+        each(country.id, logistics_records(tables, country)?)?
+    }
+    if !has_country { return refuse("logistics country table has no countries")? }
+}
+
+/// The series that holds a country's balance. `fields` is how many kinds of equipment it has.
+@derive(Copy, Eq, Default)
+pub struct BalanceOwner { pub country: u32, pub history: u64, pub fields: u32 }
+
+/// Pushes the series of the balance of every country that somebody plays.
+pub fn LogisticsStatus.walk_balance_owners(game_state: u64, mut owners: Vec<BalanceOwner>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let archetypes: Option<u32> = .None
+    walk_played(game_state) { country, records =>
+        let fields = if archetypes is .Some(known) { known } else { archetype_list()?.count }
+        archetypes = .Some(fields)
+        if records.stock.count != fields || records.balance.count != fields { return refuse("logistics record size differs from the equipment archetype count")? }
+        owners.push(BalanceOwner { country, history: records.balance_history, fields })
+    }?
+}
+
+/// What the game wrote when it worked out a balance. `values` is where the record's values lie.
+@derive(Copy, Eq)
+pub struct BalanceWrite { pub history: u64, pub values: u64, pub archetype: u32, pub balance_raw: i64, pub available_raw: i64 }
+
+/// Whether the game keeps a balance for this kind of equipment in the record. The numbers are signed there.
+pub fn LogisticsStatus.balance_write_stores(record: u64, archetype: u32) -> Option<bool> needs { engine.memory.Game } {
+    let count = engine.memory.read<i32>(plus(record, engine.parts.LoopHistoryRecordFields.COUNT.offset)?)?
+    .Some(archetype.to_i32() < count)
+}
+
+/// The series of a record and where its values lie.
+pub fn LogisticsStatus.balance_identity(record: u64, archetype: u32) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 32] = [0; 32]
+    fill(record, mut bytes, "logistics balance write record unreadable")?
+    let values = need(engine.memory.List.from_header(bytes, 8), "logistics balance write values invalid")?
+    if archetype > std.i32.MAX.to_u32() || values.element(archetype, 8).is_none() { return refuse("logistics balance write index outside record")? }
+    (std.bytes.load_u64_le(bytes, engine.parts.LoopHistoryRecordFields.HISTORY.offset), values.data)
+}
+
+/// The write that has just happened, and when the session at hand began. `stack_operand` is the stack pointer and where
+/// on it the available amount lies.
+pub fn LogisticsStatus.balance_write_with_signal(record: u64, balance: i64, archetype: u32, stack_operand: (u64, u64)) -> (Option<i64>, Result<BalanceWrite, engine.memory.Refused>) needs { engine.memory.Game } {
+    let started: Option<i64> = if exe.sites.at(engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA) is .Some(address) { engine.memory.read(address) } else { .None }
+    (started, try balance_write(record, balance, archetype, stack_operand))
+}
+priv fn balance_write(record: u64, balance: i64, archetype: u32, stack_operand: (u64, u64)) -> BalanceWrite needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (history, values) = LogisticsStatus.balance_identity(record, archetype)?
+    if engine.memory.read<i64>(values.wrapping_add(archetype.to_u64() * 8)) != .Some(balance) { return refuse("logistics balance write did not store its operand")? }
+    let lost = "logistics available operand unreadable"
+    let available_raw = need(engine.memory.read<i64>(need(plus(stack_operand.0, stack_operand.1), lost)?), lost)?
+    if available_raw < 0 { return refuse("logistics native available operand is negative")? }
+    BalanceWrite { history, values, archetype, balance_raw: balance, available_raw }
+}

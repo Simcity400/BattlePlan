@@ -1,13 +1,144 @@
+/// Which kinds of equipment a country has any of to give out: what lies in stock, less the trucks and trains that its
+/// supply holds, or for convoys what no route has taken.
 namespace engine.land
 
 @derive(Copy)
 pub struct LogisticsStatusAvailability {}
 
-@derive(Copy, Eq)
-pub struct LogisticsStatusAvailabilityKind { pub token: u32, pub convoy: bool, pub truck: bool, pub train: bool }
+pub const LogisticsStatusAvailability.AVAILABLE: u8 = 1
+/// The game has not counted its convoys, so nobody knows.
+pub const LogisticsStatusAvailability.UNDECIDED: u8 = 2
+priv const STOCK_SCALE: i64 = 100_000
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct LogisticsStatusAvailabilityRow { pub country: u32, pub archetype: u32, pub token: u32, pub state: u8 }
 
-pub fn LogisticsStatusAvailability.walk(game_state: u64, mut kinds: Vec<LogisticsStatusAvailabilityKind>, mut rows: Vec<LogisticsStatusAvailabilityRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LogisticsStatusAvailabilityRow.key(row: LogisticsStatusAvailabilityRow) -> (u32, u32, u8, u16, u32) { sys.missing() }
+/// A kind of equipment and what it is used for besides fighting.
+@derive(Copy)
+priv struct SupplyKind { token: u32, is_convoy: bool, is_truck: bool, is_train: bool }
+@derive(Copy)
+priv struct SupplyUse { allocated_trucks: i32 = 0, required_trucks: i32 = 0, required_trains: i32 = 0 }
+/// `cache` is the number of convoys, if the game has counted them.
+@derive(Copy)
+priv struct ConvoyUse { cache: Option<i64> = .None, assigned: i32 = 0 }
+
+priv const KIND_SHAPE: engine.memory.MovedShape<engine.equipment.EquipmentType> = engine.memory.MovedShape.new(
+    [TYPE_TABLE.part(), engine.equipment.EquipmentType.TOKEN.part()],
+    [
+        engine.equipment.EquipmentType.SUPPLY_TRUCK.part()
+        engine.equipment.EquipmentType.ARCHETYPE.part()
+        engine.equipment.EquipmentType.STOCKPILE_INDEX.part()
+        engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.part()
+        engine.equipment.EquipmentType.SECONDARY_CATEGORY_FLAGS.part()
+        engine.equipment.EquipmentType.IS_ARCHETYPE.part()
+    ])
+
+/// Of the categories of ships only the one that counts stays.
+priv fn normalized_category(mask: u64) -> u64 {
+    if mask & game.values.native.equipment_type.SHIP_MASK == 0 { return mask }
+    if mask & engine.equipment.EquipmentType.NORMALIZE_FIRST_SELECTOR != 0 { return mask & ~engine.equipment.EquipmentType.NORMALIZE_FIRST_CLEAR }
+    if mask & engine.equipment.EquipmentType.NORMALIZE_SECOND_SELECTOR != 0 { return mask & ~engine.equipment.EquipmentType.NORMALIZE_SECOND_CLEAR }
+    if mask & engine.equipment.EquipmentType.NORMALIZE_THIRD_SELECTOR != 0 { return mask & ~engine.equipment.EquipmentType.SPECIAL_POOL_MASK }
+    mask
+}
+
+/// How much there is to give out, `.None` when nobody knows. The game's own sums wrap.
+@overflow(wrap)
+priv fn available(kind: SupplyKind, stock: i64, supply: SupplyUse, convoys: ConvoyUse) -> Option<i64> {
+    let total = stock
+    if kind.is_convoy {
+        let .Some(counted) = convoys.cache else { return .None }
+        total = ((counted / STOCK_SCALE).to_i32() - convoys.assigned).to_i64() * STOCK_SCALE
+    }
+    if kind.is_truck { total += supply.allocated_trucks.to_i64() * STOCK_SCALE - supply.required_trucks.to_i64() * STOCK_SCALE }
+    else if kind.is_train { total -= supply.required_trains.to_i64() * STOCK_SCALE }
+    .Some(std.num.max(total, 0))
+}
+
+/// Pushes the kinds of equipment that a country has any of, for all countries.
+pub fn LogisticsStatusAvailability.walk(game_state: u64, mut rows: Vec<LogisticsStatusAvailabilityRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let systems = engine.world.CountrySupplySystemWorldReader.new(game_state)?
+    let withheld = "equipment availability module address overflow"
+    let tables = logistics_tables(withheld)?
+    let convoy_table = site(engine.parts.Convoys.VTABLE_RVA, withheld)?
+    let kinds: Option<Vec<SupplyKind>> = .None
+    let stock: Vec<u8> = []
+    let has_country = false
+    for slot in 1..std.num.max(systems.count(), 1) {
+        let .Some(system) = systems.at(slot)? else { continue }
+        has_country = true
+        let values = todays_stock(tables, system.country)?
+        if kinds.is_none() { kinds = .Some(supply_kinds(archetype_list()?)?) }
+        let .Some(known) = kinds else { continue }
+        if values.count.to_u64() != known.len() { return refuse("logistics stock record size differs from the equipment archetype count")? }
+        let supply = supply_use(system, known)?
+        let convoys = if known.any({ kind => kind.is_convoy }) { convoy_use(convoy_table, system.country.pointer)? } else { ConvoyUse {} }
+        stock.clear()
+        engine.memory.push_bytes(values.data, known.len() * 8, mut stock, "logistics stock values unreadable")?
+        for i in 0..known.len() {
+            let total = available(known[i], std.bytes.load_i64_le(stock, i * 8), supply, convoys)
+            if total == .Some(0) { continue }
+            let state = if total.is_some() { LogisticsStatusAvailability.AVAILABLE } else { LogisticsStatusAvailability.UNDECIDED }
+            rows.push(LogisticsStatusAvailabilityRow { country: system.country.id, archetype: i.to_u32(), token: known[i].token, state })
+        }
+    }
+    if !has_country { return refuse("equipment availability country table has no countries")? }
+}
+
+priv fn todays_stock(tables: LogisticsTables, country: engine.memory.Country) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let series = logistics_series(tables, country)?
+    let history = engine.memory.read<u64>(series.element(STOCK_SERIES, 8) ?? 0) ?? 0
+    if history == 0 { return refuse("logistics stock series pointer unreadable or null")? }
+    todays_values(tables, [history], [STOCK_ROLL_UP], "logistics stock series unreadable")?[0]
+}
+
+priv fn supply_kinds(list: engine.memory.List) -> Vec<SupplyKind> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kinds: Vec<SupplyKind> = []
+    each_archetypes(list, KIND_SHAPE.now()) { found, _first => for i in 0..found.len() { kinds.push(supply_kind(found, i)?) } }?
+    kinds
+}
+priv fn supply_kind(kinds: engine.memory.Gathered<engine.equipment.EquipmentType>, i: u64) -> SupplyKind needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let truck = kinds.get(i, engine.equipment.EquipmentType.SUPPLY_TRUCK.now()) ?? 0
+    if truck > 1 { return refuse("equipment archetype supply_truck flag is not a boolean")? }
+    let primary = kinds.get(i, engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.now()) ?? 0
+    if primary == 0 {
+        let lost = "equipment archetype category unreadable"
+        let archetype = kinds.get(i, engine.equipment.EquipmentType.ARCHETYPE.now()) ?? 0
+        if archetype == 0 { return refuse(lost)? }
+        primary = object<engine.equipment.EquipmentType>(archetype).expect(engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.now(), lost)?
+    }
+    let category = normalized_category(primary | (kinds.get(i, engine.equipment.EquipmentType.SECONDARY_CATEGORY_FLAGS.now()) ?? 0))
+    SupplyKind {
+        token: kinds.get(i, engine.equipment.EquipmentType.TOKEN) ?? 0
+        is_convoy: category & engine.equipment.EquipmentType.SPECIAL_POOL_MASK != 0
+        is_truck: truck == 1
+        is_train: category & game.values.native.equipment_type.TRAIN_MASK != 0
+    }
+}
+
+/// The trucks and trains of a country's supply, as far as there are such kinds of equipment.
+priv fn supply_use(system: engine.world.CountrySystem, kinds: [SupplyKind]) -> SupplyUse needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let supply = SupplyUse {}
+    let own: engine.memory.Object<engine.world.CountrySupplySystem> = object(system.pointer)
+    if kinds.any({ kind => kind.is_truck }) {
+        supply.allocated_trucks = own.expect(engine.world.CountrySupplySystem.ALLOCATED_TRUCKS, "country supply allocated trucks unreadable")?
+        supply.required_trucks = need(engine.memory.read<i32>(own.address_of(engine.world.CountrySupplySystem.REQUIRED_TRUCKS)), "country supply required trucks unreadable")?
+    }
+    if kinds.any({ kind => kind.is_train && !kind.is_truck }) {
+        supply.required_trains = object<engine.parts.SupplyCompanion>(system.companion).expect(engine.parts.SupplyCompanion.REQUIRED_TRAINS, "country supply required trains unreadable")?
+    }
+    supply
+}
+
+priv fn convoy_use(table: u64, country: u64) -> ConvoyUse needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool: engine.memory.Object<engine.parts.Convoys> = object(need(plus(country, engine.country.Country.CONVOY_STATE.offset), "country convoy pool address overflow")?)
+    let lost = "country convoy pool unreadable"
+    let head = need(sixteen(pool.address), lost)?
+    let assigned = need(engine.memory.read<i32>(pool.address_of(engine.parts.Convoys.ASSIGNED)), lost)?
+    let is_counted = need(engine.memory.read<u8>(pool.address_of(engine.parts.Convoys.CACHE_VALID)), lost)?
+    let count = need(engine.memory.read<i64>(pool.address_of(engine.parts.Convoys.CACHE_RAW)), lost)?
+    if std.bytes.load_u64_le(head, 0) != table { return refuse("country convoy pool vtable mismatch")? }
+    if std.bytes.load_u64_le(head, engine.parts.Convoys.COUNTRY.offset) != country { return refuse("country convoy pool owner mismatch")? }
+    if is_counted > 1 { return refuse("country convoy pool cache flag is not a boolean")? }
+    ConvoyUse { cache: if is_counted == 1 { .Some(count) } else { .None }, assigned }
+}

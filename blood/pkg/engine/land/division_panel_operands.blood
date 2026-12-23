@@ -1,10 +1,100 @@
+/// What the game's panel of a division works its attrition out from: the equipment it holds, how that suffers in each
+/// terrain, and the province that counts.
 namespace engine.land
 
 @derive(Copy)
 pub struct DivisionPanelOperands {}
 
-pub fn DivisionPanelOperands.held_variants(seed: engine.army.DivisionSeed, visit: (engine.equipment.EquipmentEntryRow) -> () fails E) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn DivisionPanelOperands.province_state(province: u64) -> Option<(u32, u64)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DivisionPanelOperands.selected_province_cached(mut roster: Option<engine.memory.List>, game_state: u64, seed: engine.army.DivisionSeed, resolve: (u32, mut () -> u64 fails E) -> u64 fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn DivisionPanelOperands.selected_province_in(mut roster: Option<engine.memory.List>, game_state: u64, seed: engine.army.DivisionSeed) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DivisionPanelOperands.terrain(pointer: u64, handle: u64, visit: (u32, i64) -> () fails E) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+/// Copies `count` elements side by side into `bytes`. Answers how many of them, from the first one on, could be read.
+priv fn readable(list: engine.memory.List, first: u32, count: u64, stride: u64, mut bytes: [u8]) -> u64 needs { engine.memory.Memory } {
+    if engine.memory.read_bytes(list.element(first, stride) ?? 0, mut bytes[..count * stride]) { return count }
+    let done: u64 = 0
+    while done < count && engine.memory.read_bytes(list.element(first + done.to_u32(), stride) ?? 0, mut bytes[done * stride..(done + 1) * stride]) { done += 1 }
+    done
+}
+
+/// Calls `visit` with every design of which a division has any, also less than nothing. Answers how many entries its
+/// pool has.
+pub fn DivisionPanelOperands.held_variants(seed: engine.army.DivisionSeed, visit: (engine.equipment.EquipmentEntryRow) -> () fails E) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let stride = engine.equipment.EquipmentEntry.STRIDE
+    let entries = engine.equipment.EquipmentVariantPool.entries(need(plus(seed.pointer, engine.army.Army.EQUIPMENT_POOL.offset), "attrition membership pool overflow")?)?
+    let bytes: [u8; 1024] = [0; 1024]
+    let first: u32 = 0
+    while first < entries.count {
+        let count = std.num.min(entries.count - first, 64).to_u64()
+        let done = readable(entries, first, count, stride, mut bytes)
+        let live = [i for i in 0..done if std.bytes.load_i64_le(bytes, i * stride + engine.equipment.EquipmentEntry.AMOUNT.offset) != 0]
+        let heads = engine.memory.gather([std.bytes.load_u64_le(bytes, i * stride) for i in live], VARIANT_SHAPE)
+        for n in 0..live.len() {
+            let row = held_row(heads, n, first + live[n].to_u32(), std.bytes.load_i64_le(bytes, live[n] * stride + engine.equipment.EquipmentEntry.AMOUNT.offset))?
+            visit(row)?
+        }
+        if done < count { return refuse("attrition membership entry unreadable")? }
+        first += count.to_u32()
+    }
+    entries.count
+}
+priv fn held_row(heads: engine.memory.Gathered<engine.equipment.EquipmentVariantIdentity>, n: u64, source_ordinal: u32, amount_raw: i64) -> engine.equipment.EquipmentEntryRow needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let expected = site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, "variant module address overflow")?
+    let head: [u8; 16] = [0; 16]
+    sys.bytes.copy(mut head, need(heads.bytes(n, 0, 16), "variant identity unreadable")?)
+    engine.equipment.EquipmentEntryRow { source_ordinal, variant_handle: engine.equipment.EquipmentVariantIdentity.identity_from_header(expected, head)?, amount_raw, variant_pointer: heads.object(n).address }
+}
+
+/// Calls `visit` with a design's attrition in every terrain, by the terrain's place. Answers how many there are.
+pub fn DivisionPanelOperands.terrain(pointer: u64, handle: u64, visit: (u32, i64) -> () fails E) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    if engine.equipment.EquipmentVariantIdentity.identity(pointer)? != handle { return refuse("attrition variant identity changed")? }
+    let design: engine.memory.Object<engine.equipment.EquipmentVariant> = object(pointer)
+    let values = need(design.list(engine.equipment.EquipmentVariantDesign.TERRAIN_ATTRITION.now(), 8), "attrition variant terrain vector unreadable")?
+    let bytes: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < values.count {
+        let count = std.num.min(values.count - first, 64).to_u64()
+        let done = readable(values, first, count, 8, mut bytes)
+        for i in 0..done { visit(first + i.to_u32(), std.bytes.load_i64_le(bytes, i * 8))? }
+        if done < count { return refuse("attrition variant terrain value unreadable")? }
+        first += count.to_u32()
+    }
+    values.count
+}
+
+/// The province with this number, 0 when the game has none. `roster` keeps the game's list between calls.
+pub fn DivisionPanelOperands.route_province(mut roster: Option<engine.memory.List>, game_state: u64, id: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if roster.is_none() {
+        let at = need(plus(game_state, engine.world.GameState.PROVINCES.offset), "attrition province roster overflow")?
+        roster = .Some(need(engine.memory.List.read(at, 8), "attrition province roster invalid")?)
+    }
+    let provinces = roster ?? engine.memory.List {}
+    let province = need(first_word(need(provinces.element(id, 8), "attrition route province outside roster")?), "attrition route province unreadable")?
+    if province != 0 && object<engine.world.Province>(province).read(engine.world.Province.ID) != .Some(id) { return refuse("attrition route province identity mismatch")? }
+    province
+}
+
+/// The province that counts for a division: the first of its way, or where it stands. `resolve` finds a province by
+/// its number, with `route_province` or from what the caller has kept.
+pub fn DivisionPanelOperands.selected_province_cached(seed: engine.army.DivisionSeed, resolve: (u32) -> u64 fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let route = need(engine.memory.List.from_header(need(seed.ordinary_route, "attrition ordinary route unavailable")?, 4), "attrition ordinary route invalid")?
+    if route.count > 0 {
+        let head: Option<u32> = if seed.route_head is .Some(known) { known } else { engine.memory.read(route.data) }
+        let first = resolve(need(head, "attrition first route id unreadable")?)?
+        if first != 0 { return first }
+    }
+    need(seed.location, "attrition location unavailable")?
+}
+pub fn DivisionPanelOperands.selected_province_in(mut roster: Option<engine.memory.List>, game_state: u64, seed: engine.army.DivisionSeed) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    DivisionPanelOperands.selected_province_cached(seed) { id => DivisionPanelOperands.route_province(mut roster, game_state, id)? }?
+}
+
+/// The state that a province lies in, by its number and its address.
+pub fn DivisionPanelOperands.province_state(province: u64) -> Option<(u32, u64)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if province == 0 { return .None }
+    attrition_class(province, engine.world.Province.VTABLE_RVA, "attrition province identity mismatch")?
+    let state = object<engine.world.Province>(province).expect(engine.world.Province.STATE, "attrition state pointer unreadable")?
+    if state == 0 { return .None }
+    attrition_class(state, engine.world.State.VTABLE_RVA, "attrition state identity mismatch")?
+    .Some((object<engine.world.State>(state).expect(engine.world.State.ID, "attrition state identity unreadable")?, state))
+}
+priv fn attrition_class(address: u64, table: exe.Rva, mismatch: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(table, mismatch)?
+    if first_word(address) != .Some(expected) { return refuse(mismatch)? }
+}

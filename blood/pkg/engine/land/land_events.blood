@@ -1,49 +1,428 @@
+/// What the hooks on land battles write down at the moment something happens: a battle's result, its losses, the names it
+/// gets in the history, and a division's end.
+///
+/// A plan reads and checks what its event is made of, and `words` says how many words the event takes with the one for
+/// its length. `copy_to` then puts them. The first word is the kind of the event.
 namespace engine.land
 
 @derive(Copy)
 pub struct LandEvents {}
 
-pub const LandEvents.BORDER_FINALIZE_RVA: exe.Rva = exe.Rva { at: 0x148a4b0 }
-pub const LandEvents.BORDER_TERMINATE_RETURNS: [exe.Rva; 2] = [exe.Rva { at: 0x148a51d }, exe.Rva { at: 0x148a52d }]
-pub const LandEvents.BORDER_TERMINATE_RVA: exe.Rva = exe.Rva { at: 0x148b950 }
+pub const LandEvents.FINALIZE_RVA: exe.Rva = exe.Rva { at: 0x1349260 }
+pub const LandEvents.DISPATCH_RVA: exe.Rva = exe.Rva { at: 0x13491a0 }
+pub const LandEvents.DISPATCH_LEADER_RETURNS: [exe.Rva; 2] = [exe.Rva { at: 0x13491bc }, exe.Rva { at: 0x13491da }]
+pub const LandEvents.DISPATCH_LEADER_CALLS: [exe.Rva; 2] = [exe.Rva { at: 0x13491b6 }, exe.Rva { at: 0x13491d4 }]
+pub const LandEvents.DISPATCH_LEADER_CALL_SENTINEL: [u8; 6] = [0xff, 0x90, 0xe8, 0x0, 0x0, 0x0]
+pub const LandEvents.DISPATCH_LEADER_VTABLE_SLOT: u64 = 0xe8
+pub const LandEvents.DISPATCH_LEADER_CALL_NAMES: [str; 2] = ["DispatchLeaderOnActions.loser_leader", "DispatchLeaderOnActions.winner_leader"]
 pub const LandEvents.DESTROY_RVA: exe.Rva = exe.Rva { at: 0xd3bdc0 }
 pub const LandEvents.DESTRUCTION_RVA: exe.Rva = exe.Rva { at: 0xce6370 }
-pub const LandEvents.DISPATCH_LEADER_CALLS: [exe.Rva; 2] = [exe.Rva { at: 0x13491b6 }, exe.Rva { at: 0x13491d4 }]
-pub const LandEvents.DISPATCH_LEADER_CALL_NAMES: [str; 2] = ["DispatchLeaderOnActions.loser_leader", "DispatchLeaderOnActions.winner_leader"]
-pub const LandEvents.DISPATCH_LEADER_CALL_SENTINEL: [u8; 6] = [0xff, 0x90, 0xe8, 0x0, 0x0, 0x0]
-pub const LandEvents.DISPATCH_LEADER_RETURNS: [exe.Rva; 2] = [exe.Rva { at: 0x13491bc }, exe.Rva { at: 0x13491da }]
-pub const LandEvents.DISPATCH_LEADER_VTABLE_SLOT: engine.memory.Field<LandEvents, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
-pub const LandEvents.DISPATCH_RVA: exe.Rva = exe.Rva { at: 0x13491a0 }
-pub const LandEvents.FINALIZE_RVA: exe.Rva = exe.Rva { at: 0x1349260 }
+pub const LandEvents.BORDER_FINALIZE_RVA: exe.Rva = exe.Rva { at: 0x148a4b0 }
+pub const LandEvents.BORDER_TERMINATE_RVA: exe.Rva = exe.Rva { at: 0x148b950 }
+pub const LandEvents.BORDER_TERMINATE_RETURNS: [exe.Rva; 2] = [exe.Rva { at: 0x148a51d }, exe.Rva { at: 0x148a52d }]
 
-pub struct CombatHeader {}
+priv const EVENT_LOST: str = "land event field unreadable"
 
-pub struct DestructionPlan { pub words: u64 }
+priv fn event_word<Of, T: engine.memory.Raw>(address: u64, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { need(engine.memory.read<T>(need(plus(address, field.offset), EVENT_LOST)?), EVENT_LOST)? }
+/// The pointer that a list holds.
+priv fn event_pointer(list: engine.memory.List, index: u32, overflow: str) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } { need(first_word(need(list.element(index, 8), overflow)?), EVENT_LOST)? }
+priv fn event_site(place: exe.Rva) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { site(place, "land event module address withheld")? }
+/// Refuses an object that is not of the class whose method table lies at `table`.
+priv fn event_class(address: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "land event object identity mismatch"
+    if address == 0 { return refuse(other)? }
+    let found: Option<u64> = .Some(need(first_word(address), EVENT_LOST)?)
+    if found != exe.sites.at(table) { return refuse(other)? }
+}
 
-pub struct HistoryPlan { pub words: u64 }
+/// The state of the game and its hour.
+priv fn state_hour() -> (u64, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = need(first_word(event_site(engine.world.GameState.SINGLETON_RVA)?), EVENT_LOST)?
+    if state == 0 { return refuse("land event game state null")? }
+    (state, event_word(state, engine.world.GameState.CURRENT_HOUR)?)
+}
 
-pub struct LossesPlan { pub words: u64 }
+/// The start of a battle on land, or of a border war.
+@derive(Copy)
+pub struct CombatHeader { priv pointer: u64, pub handle: u64, pub sides: [u64; 2], priv province: u64, priv day: i32, priv duration: i32, pub is_border_war: bool }
 
-pub struct ResultPlan { pub words: u64 }
+/// From the battle's handle to behind its duration.
+priv const HEADER_BYTES: u64 = 48
+priv fn combat_header(pointer: u64) -> CombatHeader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let class = exe.sites.which(need(first_word(pointer), EVENT_LOST)?, [engine.parts.LandBorderWarCombat.VTABLE_RVA, engine.army.LandCombat.VTABLE_RVA])
+    if class.is_none() { return refuse("land combat class unsupported")? }
+    let bytes: [u8; 48] = [0; 48]
+    let first = engine.army.LandCombat.HANDLE.offset
+    assert engine.army.LandCombat.DURATION.offset + 4 - first == HEADER_BYTES
+    fill(pointer.wrapping_add(first), mut bytes, EVENT_LOST)?
+    CombatHeader {
+        pointer
+        handle: std.bytes.load_u64_le(bytes, 0)
+        sides: [std.bytes.load_u64_le(bytes, engine.army.LandCombat.ATTACKER.offset - first), std.bytes.load_u64_le(bytes, engine.army.LandCombat.DEFENDER.offset - first)]
+        province: std.bytes.load_u64_le(bytes, engine.army.LandCombat.PROVINCE.offset - first)
+        day: std.bytes.load_i32_le(bytes, engine.army.LandCombat.DAY.offset - first)
+        duration: std.bytes.load_i32_le(bytes, engine.army.LandCombat.DURATION.offset - first)
+        is_border_war: class == .Some(engine.parts.LandBorderWarCombat.VTABLE_RVA)
+    }
+}
+/// The method table of the sides of such a battle.
+priv fn CombatHeader.side_table(header: CombatHeader) -> exe.Rva { if header.is_border_war { engine.parts.LandBorderWarCombatant.VTABLE_RVA } else { engine.army.LandCombatant.VTABLE_RVA } }
 
-pub fn LandEvents.border_winners(flags: [u8; 3], terminating: [u8; 2]) -> u8 fails { engine.memory.Refused } { sys.missing() }
-pub fn LandEvents.dispatch_inputs(pointer: u64, loser: u64, winner: u64) -> (CombatHeader, u8) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LandEvents.final_inputs(pointer: u64) -> [u64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LandEvents.killer_handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LandEvents.leader_reference(leader: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LandEvents.winners(flags: [u8; 2], progress: [i64; 2]) -> u8 { sys.missing() }
-pub fn LandEvents.word_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DestructionPlan.division(plan: DestructionPlan) -> u64 { sys.missing() }
-pub fn DestructionPlan.read(r#from: u64, to: u64, army: u64, killer: u64) -> DestructionPlan needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DestructionPlan.copy_to(move plan: DestructionPlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn HistoryPlan.read(pointer: u64) -> HistoryPlan needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn HistoryPlan.copy_to(move plan: HistoryPlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LossesPlan.read(pointer: u64) -> LossesPlan needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LossesPlan.observer_sources(plan: LossesPlan) -> (u64, [u64; 2]) { sys.missing() }
-pub fn LossesPlan.copy_to(plan: LossesPlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ResultPlan.participants(move plan: ResultPlan) -> ResultPlan { sys.missing() }
-pub fn ResultPlan.combat(plan: ResultPlan) -> u64 { sys.missing() }
-pub fn ResultPlan.without_candidates(move plan: ResultPlan) -> ResultPlan { sys.missing() }
-pub fn ResultPlan.read(pointer: u64, border_verdict: Option<([u8; 3], [u8; 2])>) -> ResultPlan needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ResultPlan.read_header(move header: CombatHeader, border_verdict: Option<([u8; 3], [u8; 2])>) -> ResultPlan needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ResultPlan.copy_to(move plan: ResultPlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// How many words the events of all battles at hand and the end of all divisions would take.
+pub fn LandEvents.word_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let registry_at = need(plus(state, engine.world.GameState.COMBATS.offset + 8), "land event sizing address overflow")?
+    let registry = need(engine.memory.List.read(registry_at, 8), "combat registry unreadable or invalid")?
+    let words: u64 = 0
+    registry.pointers("land event sizing combat pointer unreadable") { _index, pointer => words += battle_words(pointer)? }?
+    if engine.memory.List.read(registry_at, 8) != .Some(registry) { return refuse("land event sizing combat registry changed")? }
+    let countries = engine.country.CountryReader.new(state)?
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let owner: engine.memory.Object<engine.country.Country> = object(country.pointer)
+        let divisions = need(owner.list(engine.country.Country.DIVISIONS, 8), "land event sizing division roster invalid")?
+        divisions.pointers("land event sizing division pointer unreadable") { _index, army =>
+            event_class(army, engine.army.Army.VTABLE_RVA)?
+            words += destruction_words(battles_of(army, "destroyed division combat header invalid")?) + 4
+        }?
+        if owner.list(engine.country.Country.DIVISIONS, 8) != .Some(divisions) { return refuse("land event sizing division roster changed")? }
+    }
+    words
+}
+/// All that one battle can bring. A battle at sea brings nothing.
+priv fn battle_words(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table: Option<u64> = .Some(need(first_word(pointer), EVENT_LOST)?)
+    if table == exe.sites.at(engine.ship.NavalCombat.VTABLE_RVA) { return 0 }
+    let header = combat_header(pointer)?
+    let verdict: Option<([u8; 3], [u8; 2])> = if header.is_border_war { .Some(([0; 3], [255; 2])) } else { .None }
+    let result = ResultPlan.read_header(header, verdict)?
+    let members = result.units[0].count.to_u64() + result.units[1].count.to_u64()
+    let words = result.words + result.participants().words + members * (LandEdges.EXIT_WORDS + LandEdges.HIT_WORDS * HITS_PER_MEMBER) + 6
+    if header.is_border_war { words += 8 }
+    words + LossesPlan.read(pointer)?.words + HistoryPlan.read(pointer)?.words
+}
+
+/// The battles that a division still fights in.
+priv fn battles_of(army: u64, invalid: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } { need(object<engine.army.Unit>(army).list(engine.army.Unit.COMBAT_REFERENCE_DATA, 8), invalid)? }
+priv fn destruction_words(battles: engine.memory.List) -> u64 { 10 + battles.count.to_u64() }
+
+/// What both sides of a battle have lost by its end.
+@derive(Copy)
+pub struct LossesPlan { pub words: u64, priv combat: u64, priv pointers: [u64; 2], priv sides: [LossPlan; 2] }
+
+pub fn LossesPlan.read(pointer: u64) -> LossesPlan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = combat_header(pointer)?
+    if header.sides[0] == header.sides[1] { return refuse("land loss sides alias")? }
+    let attacker = losses_of(header, header.sides[0])?
+    let defender = losses_of(header, header.sides[1])?
+    LossesPlan { words: attacker.words() + defender.words() + 3, combat: header.handle, pointers: header.sides, sides: [attacker, defender] }
+}
+priv fn losses_of(header: CombatHeader, side: u64) -> LossPlan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    event_class(side, header.side_table())?
+    if event_word(side, engine.army.LandCombatant.COMBAT)? != header.pointer { return refuse("land loss side backlink differs")? }
+    LossPlan.read(side)?
+}
+/// The battle's handle and its two sides, for whoever reads what the game observes about them.
+pub fn LossesPlan.observer_sources(plan: LossesPlan) -> (u64, [u64; 2]) { (plan.combat, plan.pointers) }
+pub fn LossesPlan.copy_to(plan: LossesPlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    put(8)
+    put(plan.combat)
+    for side in plan.sides { side.stream(put)? }
+}
+
+/// A battle and which side has won, 1 for the attackers and 2 for the defenders, from what the game passes on.
+pub fn LandEvents.dispatch_inputs(pointer: u64, loser: u64, winner: u64) -> (CombatHeader, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = combat_header(pointer)?
+    if header.sides == [winner, loser] { return (header, 1) }
+    if header.sides == [loser, winner] { return (header, 2) }
+    refuse("land dispatch sides differ")?
+}
+/// The handle of an army's leader, 0 without one.
+pub fn LandEvents.leader_reference(leader: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if leader == 0 { return 0 }
+    event_class(leader, engine.army.ArmyLeader.VTABLE_RVA)?
+    leader_handle(leader)?
+}
+/// The type and the number of a leader side by side.
+priv fn leader_handle(leader: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } { need(first_word(object<engine.army.UnitLeader>(leader).address_of(engine.army.UnitLeader.TYPE)), EVENT_LOST)? }
+
+/// The flags and the progress of both sides of a border war when it ends, the attacker's first.
+pub fn LandEvents.final_inputs(pointer: u64) -> [u64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let battle = object<engine.army.LandCombat>(pointer)
+    let pair = need(sixteen(battle.address_of(engine.army.LandCombat.ATTACKER)), EVENT_LOST)?
+    let sides = [std.bytes.load_u64_le(pair, 0), std.bytes.load_u64_le(pair, 8)]
+    let rows = engine.memory.gather(sides.to_vec(), FINAL_SIDE)
+    if !rows.is_whole(0) || !rows.is_whole(1) { return refuse("border final inputs unreadable")? }
+    let out: [u64; 4] = [0; 4]
+    let expected: Option<u64> = .Some(event_site(engine.parts.LandBorderWarCombatant.VTABLE_RVA)?)
+    for n in 0u64..2 {
+        if rows.get(n, engine.army.LandCombatant.VTABLE_FIELD) != expected { return refuse("border final side identity mismatch")? }
+        if rows.get(n, engine.army.LandCombatant.COMBAT) != .Some(pointer) { return refuse("border final side backlink differs")? }
+        out[n * 2] = (rows.get(n, SIDE_FLAGS) ?? 0).to_u64()
+        out[n * 2 + 1] = (rows.get(n, SIDE_PROGRESS) ?? 0).to_u64()
+    }
+    out
+}
+priv const SIDE_PROGRESS: engine.memory.Field<engine.army.LandCombatant, i64> = engine.memory.Field { offset: engine.army.LandCombatant.PROGRESS.offset }
+priv const SIDE_FLAGS: engine.memory.Field<engine.army.LandCombatant, u8> = engine.memory.Field { offset: engine.army.LandCombatant.OUTCOME_FLAGS.offset }
+priv const FINAL_SIDE: engine.memory.Shape<engine.army.LandCombatant> = engine.memory.Shape.new([engine.army.LandCombatant.VTABLE_FIELD.part(), engine.army.LandCombatant.COMBAT.part(), SIDE_PROGRESS.part(), SIDE_FLAGS.part()])
+
+/// The three letters that the history shows for a country, as the game's own list spells them.
+priv fn country_tag(raw: u32) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 {
+        let database = need(first_word(event_site(engine.parts.CountryDatabase.SINGLETON_RVA)?), EVENT_LOST)?
+        let tags = need(engine.memory.List.read(database, engine.memory.Text.STRIDE), "null history tag array invalid")?
+        return engine.memory.TextAt.read(need(tags.element(0, engine.memory.Text.STRIDE), "null history tag absent")?)?
+    }
+    let (state, _) = state_hour()?
+    let tags = need(object<engine.world.GameState>(state).list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE), "history tag array invalid")?
+    engine.memory.TextAt.read(need(tags.element(raw, engine.memory.Text.STRIDE), "history raw tag out of bounds")?)?
+}
+/// Puts a text as its length and its bytes, eight in a word.
+priv fn put_text(text: engine.memory.TextAt, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    put(text.length)
+    let at: u64 = 0
+    while at < text.length {
+        let word: [u8; 8] = [0; 8]
+        text.read_chunk(at, mut word[..std.num.min(text.length - at, 8)])?
+        put(std.bytes.load_u64_le(word, 0))
+        at += 8
+    }
+}
+
+/// What the history calls a battle by: the first country of each side, and their tags.
+@derive(Copy)
+pub struct HistoryPlan { pub words: u64, priv header: [u64; 4], priv tags: [engine.memory.TextAt; 2] }
+
+pub fn HistoryPlan.read(pointer: u64) -> HistoryPlan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = combat_header(pointer)?
+    let attacker = first_country(header, header.sides[0])?
+    let defender = first_country(header, header.sides[1])?
+    let tags = [country_tag(attacker)?, country_tag(defender)?]
+    let words: u64 = 5
+    for tag in tags { words += 1 + (tag.length + 7) / 8 }
+    HistoryPlan { words, header: [5, header.handle, attacker.to_u64(), defender.to_u64()], tags }
+}
+priv const COUNTRY_SET_BYTES: u64 = 20
+priv fn first_country(header: CombatHeader, side: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = engine.army.LandCombatant.COUNTRIES.offset
+    let bytes: [u8; 76] = [0; 76]
+    assert at + COUNTRY_SET_BYTES == 76
+    fill(side, mut bytes, EVENT_LOST)?
+    if std.bytes.load_u64_le(bytes, 0) != event_site(header.side_table())? { return refuse("history side identity mismatch")? }
+    if std.bytes.load_u64_le(bytes, engine.army.LandCombatant.COMBAT.offset) != header.pointer { return refuse("history side backlink differs")? }
+    let count = std.bytes.load_i32_le(bytes, at + 16)
+    if count < 0 { return refuse("history country count invalid")? }
+    if count == 0 { return 0 }
+    let first = std.bytes.load_u64_le(bytes, at)
+    if first == 0 { return refuse("history first country null")? }
+    need(engine.memory.read<u32>(first), EVENT_LOST)?
+}
+pub fn HistoryPlan.copy_to(plan: HistoryPlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for word in plan.header { put(word) }
+    for tag in plan.tags { put_text(tag, put)? }
+}
+
+/// Which sides the game lets win, a bit for each: those whose flag says so, or else the one that has come further. A
+/// tie is the defender's.
+pub fn LandEvents.winners(flags: [u8; 2], progress: [i64; 2]) -> u8 {
+    let bits = flag(flags[0] & 2 != 0) | (if flags[1] & 2 != 0 { 2u8 } else { 0u8 })
+    if bits != 0 { bits } else if progress[0] > progress[1] { 1 } else { 2 }
+}
+/// The same for a border war. 0 is a draw.
+pub fn LandEvents.border_winners(flags: [u8; 3], terminating: [u8; 2]) -> u8 fails { engine.memory.Refused } {
+    if flags[0] != 0 { return 1 }
+    if flags[1] != 0 { return 2 }
+    if flags[2] != 0 { return 0 }
+    if terminating == [0u8, 1] { return 1 }
+    if terminating == [1u8, 0] { return 2 }
+    if terminating == [0u8, 0] || terminating == [1u8, 1] { return 0 }
+    refuse("border-war finalizer verdict unobserved")?
+}
+
+/// A linked set of countries.
+@derive(Copy)
+priv struct CountrySet { head: u64, tail: u64, count: u64 }
+priv fn country_set(bytes: [u8], limit: u64) -> CountrySet fails { engine.memory.Refused } {
+    let count = std.bytes.load_i32_le(bytes, 16)
+    if count < 0 || count.to_u64() > limit { return refuse("land event country set invalid")? }
+    CountrySet { head: std.bytes.load_u64_le(bytes, 0), tail: std.bytes.load_u64_le(bytes, 8), count: count.to_u64() }
+}
+priv fn put_country_set(set: CountrySet, put: (u64) -> ()) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    put(set.count)
+    let node = set.head
+    let last: u64 = 0
+    for _ in 0..set.count {
+        if node == 0 { return refuse("land result country set short")? }
+        let bytes: [u8; 24] = [0; 24]
+        fill(node, mut bytes, EVENT_LOST)?
+        put(std.bytes.load_u32_le(bytes, 0).to_u64())
+        last = node
+        node = std.bytes.load_u64_le(bytes, 16)
+    }
+    if node != 0 || last != set.tail { return refuse("land result country set changed")? }
+}
+
+/// How a battle ended, with the countries and the leaders of both sides. The first word is 0 for a result and 3 for a
+/// list of participants alone.
+@derive(Copy)
+pub struct ResultPlan { pub words: u64, priv header: [u64; 9], priv sets: [CountrySet; 4], units: [engine.memory.List; 2], priv flags: [u8; 2], priv progress: [i64; 2] }
+
+pub fn ResultPlan.participants(plan: ResultPlan) -> ResultPlan {
+    let without = plan.without_candidates()
+    without.header[0] = 3
+    without
+}
+pub fn ResultPlan.combat(plan: ResultPlan) -> u64 { plan.header[1] }
+/// The same without the leaders of the divisions.
+pub fn ResultPlan.without_candidates(plan: ResultPlan) -> ResultPlan {
+    let members = plan.units[0].count.to_u64() + plan.units[1].count.to_u64()
+    ResultPlan { words: plan.words - members * 3, units: [engine.memory.List {}; 2], ..plan }
+}
+
+pub fn ResultPlan.read(pointer: u64, border_verdict: Option<([u8; 3], [u8; 2])>) -> ResultPlan needs { engine.memory.Game } fails { engine.memory.Refused } { ResultPlan.read_header(combat_header(pointer)?, border_verdict)? }
+
+/// Up to behind the second set of countries. The flags and the progress lie further on.
+priv const RESULT_SIDE: engine.memory.Shape<engine.army.LandCombatant> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 100 }, SIDE_PROGRESS.part(), SIDE_FLAGS.part()])
+
+/// `border_verdict` is what the hooks have seen of the end of a border war.
+pub fn ResultPlan.read_header(header: CombatHeader, border_verdict: Option<([u8; 3], [u8; 2])>) -> ResultPlan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (state, hour) = state_hour()?
+    let limit = engine.country.CountryReader.new(state)?.arrays()[1].count.to_u64()
+    let rows = engine.memory.gather(header.sides.to_vec(), RESULT_SIDE)
+    let lost = "land result combatant blocks unreadable"
+    if !rows.is_whole(0) || !rows.is_whole(1) { return refuse(lost)? }
+    let expected = event_site(header.side_table())?
+    let sets: [CountrySet; 4] = [CountrySet { head: 0, tail: 0, count: 0 }; 4]
+    let units: [engine.memory.List; 2] = [engine.memory.List {}; 2]
+    let flags: [u8; 2] = [0; 2]
+    let progress: [i64; 2] = [0; 2]
+    let words: u64 = 10
+    for n in 0u64..2 {
+        let block = need(rows.bytes(n, 0, 100), lost)?
+        if std.bytes.load_u64_le(block, 0) != expected { return refuse("land result side identity mismatch")? }
+        if std.bytes.load_u64_le(block, engine.army.LandCombatant.COMBAT.offset) != header.pointer { return refuse("land result side backlink mismatch")? }
+        sets[n * 2] = country_set(block[engine.army.LandCombatant.COUNTRIES.offset..], limit)?
+        sets[n * 2 + 1] = country_set(block[engine.army.LandCombatant.SECONDARY_COUNTRIES.offset..], limit)?
+        units[n] = need(engine.memory.List.from_header(block[engine.army.LandCombatant.UNITS.offset..], 8), "land result unit header invalid")?
+        flags[n] = rows.get(n, SIDE_FLAGS) ?? 0
+        progress[n] = rows.get(n, SIDE_PROGRESS) ?? 0
+        words += sets[n * 2].count + sets[n * 2 + 1].count + 5 + units[n].count.to_u64() * 3
+    }
+    event_class(header.province, engine.world.Province.VTABLE_RVA)?
+    let border_flags: [u8; 3] = [0; 3]
+    let terminating: [u8; 2] = [255; 2]
+    let winner = LandEvents.winners(flags, progress)
+    if header.is_border_war {
+        let (seen, ending) = need(border_verdict, "border-war finalizer not observed")?
+        border_flags = seen
+        terminating = ending
+        winner = if ending == [255u8, 255] && seen == [0u8, 0, 0] { 255 } else { LandEvents.border_winners(seen, ending)? }
+    }
+    let packed: u64 = 0
+    for i in 0u64..3 { packed |= border_flags[i].to_u64() << (i * 8) }
+    for i in 0u64..2 { packed |= terminating[i].to_u64() << (24 + i * 8) }
+    let province = event_word(header.province, engine.world.Province.ID)?
+    ResultPlan {
+        words
+        header: [0, header.handle, province.to_u64(), header.day.to_u64(), header.duration.to_u64(), hour.to_u64(), winner.to_u64(), flag(header.is_border_war).to_u64(), packed]
+        sets
+        units
+        flags
+        progress
+    }
+}
+
+pub fn ResultPlan.copy_to(plan: ResultPlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for word in plan.header { put(word) }
+    for n in 0u64..2 {
+        put(plan.flags[n].to_u64())
+        put(plan.progress[n].to_u64())
+        put_country_set(plan.sets[n * 2], put)?
+        put_country_set(plan.sets[n * 2 + 1], put)?
+        put(plan.units[n].count.to_u64())
+        for ordinal in 0..plan.units[n].count {
+            let leader = candidate(event_pointer(plan.units[n], ordinal, "land result unit offset overflow")?)?
+            for word in leader { put(word) }
+        }
+    }
+}
+/// The handle, the skill and the category of the leader of a division's army, or three zeros.
+priv fn candidate(army: u64) -> [u64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    event_class(army, engine.army.Army.VTABLE_RVA)?
+    let group = event_word(army, engine.army.Army.ORDERS_GROUP)?
+    if group == 0 { return [0, 0, 0] }
+    event_class(group, engine.army.OrdersGroup.VTABLE_RVA)?
+    let leader = event_word(group, engine.army.OrdersGroup.LEADER)?
+    if leader == 0 { return [0, 0, 0] }
+    event_class(leader, engine.army.ArmyLeader.VTABLE_RVA)?
+    let skill = event_word(leader, engine.army.UnitLeader.SKILL)?
+    event_class(skill, engine.parts.UnitLeaderSkill.VTABLE_RVA)?
+    let handle = leader_handle(leader)?
+    let level = event_word(skill, engine.parts.UnitLeaderSkill.LEVEL)?
+    [handle, level.to_u64(), event_word(leader, engine.army.UnitLeader.CATEGORY)?.to_u64()]
+}
+
+/// The end of a division that had nowhere to go: who took it, where, and the battles it was in.
+@derive(Copy)
+pub struct DestructionPlan { pub words: u64, priv header: [u64; 9], priv combats: engine.memory.List }
+
+pub fn DestructionPlan.division(plan: DestructionPlan) -> u64 { plan.header[1] }
+
+/// `from` is the province it stood in, `to` the one it was driven to, `killer` the division that did it or 0.
+pub fn DestructionPlan.read(r#from: u64, to: u64, army: u64, killer: u64) -> DestructionPlan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    event_class(army, engine.army.Army.VTABLE_RVA)?
+    event_class(r#from, engine.world.Province.VTABLE_RVA)?
+    event_class(to, engine.world.Province.VTABLE_RVA)?
+    let (state, hour) = state_hour()?
+    let countries = engine.country.CountryReader.new(state)?
+    let roster = event_word(army, engine.army.Unit.ROSTER_OWNER)?
+    let victim = countries.resolve(roster)?
+    let destination = event_word(to, engine.world.Province.CONTROLLER)?
+    let slot: u32 = if destination == 0 { 0 } else { countries.resolve(destination)?.canonical_slot }
+    let is_free = victim.id.to_i32() <= 0 || roster == destination || (destination != 0 && victim.canonical_slot == slot)
+    let is_enemy = !is_free && are_at_war(victim, slot)?
+    let killer_country = if is_enemy { destination } else { event_word(r#from, engine.world.Province.CONTROLLER)? }
+    let killer_handle = LandEvents.killer_handle(killer)?
+    let combats = battles_of(army, "destroyed division combat header invalid")?
+    let handle = event_word(army, engine.army.Unit.HANDLE)?
+    let owner = event_word(army, engine.army.Unit.LOGICAL_OWNER)?
+    let left = event_word(r#from, engine.world.Province.ID)?
+    let entered = event_word(to, engine.world.Province.ID)?
+    DestructionPlan {
+        words: destruction_words(combats)
+        header: [1, handle, owner.to_u64(), killer_country.to_u64(), killer_handle, left.to_u64(), entered.to_u64(), hour.to_u64(), combats.count.to_u64()]
+        combats
+    }
+}
+/// Whether a country is at war with the one in a slot.
+priv fn are_at_war(country: engine.memory.Country, slot: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = event_word(country.pointer, engine.country.Country.DIPLOMACY_STATUS)?
+    event_class(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)?
+    if event_word(diplomacy, engine.parts.DiplomacyStatus.COUNTRY)? != country.pointer { return refuse("destruction diplomacy owner differs")? }
+    let statuses = need(object<engine.parts.DiplomacyStatus>(diplomacy).list(engine.parts.DiplomacyStatus.RELATIONS, 8), "destruction relations invalid")?
+    if slot >= statuses.count { return refuse("destruction relation slot out of bounds")? }
+    let status = event_pointer(statuses, slot, "destruction relation offset overflow")?
+    if status == 0 { return false }
+    event_class(status, engine.country.RelationStatus.VTABLE_RVA)?
+    if event_word(status, engine.country.RelationStatus.DIPLOMACY_STATUS)? != diplomacy { return refuse("destruction relation owner differs")? }
+    let war = event_word(status, engine.country.RelationStatus.WAR_RELATION)?
+    if war == 0 { return false }
+    event_class(war, engine.country.WarRelation.VTABLE_RVA)?
+    event_word(war, engine.country.Relation.RETIRED)? == 0
+}
+/// The handle of the division that drove another one out, 0 without one.
+pub fn LandEvents.killer_handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return 0 }
+    event_class(pointer, engine.army.Army.VTABLE_RVA)?
+    event_word(pointer, engine.army.Unit.HANDLE)?
+}
+
+pub fn DestructionPlan.copy_to(plan: DestructionPlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for word in plan.header { put(word) }
+    for n in 0..plan.combats.count {
+        let pointer = event_pointer(plan.combats, n, "destroyed combat offset overflow")?
+        let table = need(first_word(pointer), EVENT_LOST)?
+        if exe.sites.which(table, [engine.army.LandCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.VTABLE_RVA]).is_none() { return refuse("destroyed division combat class unsupported")? }
+        put(event_word(pointer, engine.army.LandCombat.HANDLE)?)
+    }
+}

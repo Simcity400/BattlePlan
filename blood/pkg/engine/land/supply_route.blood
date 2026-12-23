@@ -1,4 +1,120 @@
+/// The ways that supply takes, and the game's hash tables that hold them.
 namespace engine.land
 
-@derive(Copy, Eq)
+/// The way from a node to the one it is supplied from: `len` provinces from `start` on in the list that the walk pushes
+/// onto. `r#from` is 0 where the game keeps no way.
+@derive(Copy, Eq, Default)
 pub struct SupplyRouteRow { pub r#from: u16, pub to: u16, pub break_after: u8, pub start: u64, pub len: u64 }
+
+/// A hash table of the supply system by province. A bucket keeps its distance from the place its key belongs to, plus
+/// one, and four bytes behind that its key. `marker` is where in a bucket the distance lies.
+@derive(Copy)
+priv struct SupplyMap { data: u64, count: u32, mask: u32, probe: u32, stride: u64, marker: u64 }
+
+priv fn supply_map(address: u64, stride: u64, marker: u64) -> SupplyMap needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let header: [u8; 17] = [0; 17]
+    fill(address, mut header, "supply map header unreadable")?
+    let data = std.bytes.load_u64_le(header, 0)
+    let count = std.bytes.load_u32_le(header, 8)
+    let mask = std.bytes.load_u32_le(header, 12)
+    let probe = header[16].to_u32()
+    if mask == std.u32.MAX || (mask + 1).popcount() != 1 { return refuse("supply map mask overflows or is invalid")? }
+    if data == 0 || count > mask + 1 || probe == 255 { return refuse("supply map header invalid")? }
+    let end = need(plus(data, (mask.to_u64() + 1 + probe.to_u64()) * stride + marker), "supply map address overflow")?
+    if engine.memory.read<u8>(end) != .Some(255) { return refuse("supply map sentinel invalid")? }
+    SupplyMap { data, count, mask, probe, stride, marker }
+}
+
+/// The place that a key belongs to. The game's products wrap.
+@overflow(wrap)
+priv fn SupplyMap.home(map: SupplyMap, key: u32) -> u32 {
+    let first = (key ^ (key >> 16)) * 0x045d_9f3b
+    let second = (first ^ (first >> 16)) * 0x045d_9f3b
+    (second ^ (second >> 16)) & map.mask
+}
+
+/// The address of a key's bucket.
+priv fn find_in(map: SupplyMap, key: u32) -> Option<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if map.count == 0 { return .None }
+    let first = map.home(key)
+    for distance in 1..=map.probe + 1 {
+        let index = first + distance - 1
+        if index >= map.mask + 1 + map.probe { break }
+        let bucket = map.data + index.to_u64() * map.stride
+        let words: [u8; 8] = [0; 8]
+        fill(bucket + map.marker, mut words, "supply map bucket unreadable")?
+        let found = words[0].to_u32()
+        if found == 255 || found > map.probe + 1 { return refuse("supply map marker invalid")? }
+        if found < distance { return .None }
+        if std.bytes.load_u32_le(words, 4) == key { return .Some(bucket) }
+    }
+    .None
+}
+
+/// Which province supplies another one, by country: from here on in what the game keeps beside a country's supply.
+priv const PARENT_MAP: u64 = 0x28
+priv const PARENT_STRIDE: u64 = 12
+/// The province from which `province` is supplied, -1 when the game does not say.
+priv fn parent_of(parents: SupplyMap, province: u32) -> i32 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(bucket) = find_in(parents, province)? else { return -1 }
+    need(engine.memory.read<i32>(bucket + 8), "supply parent unreadable")?
+}
+priv fn hint_parent(parents: SupplyMap, province: u32) needs { engine.memory.Memory } {
+    if parents.count != 0 { engine.memory.Memory.hint(parents.data + parents.home(province).to_u64() * parents.stride, parents.stride) }
+}
+
+/// The table of all ways, in the supply of the whole world: by the province that supplies, then by the one supplied.
+priv const ROUTE_MAP: u64 = 0xf0
+priv const ROUTE_STRIDE: u64 = 0x30
+priv const TARGET_MAP: u64 = 0x18
+priv const TARGET_STRIDE: u64 = 0xa0
+/// A way within its bucket, and its fields.
+priv const ROUTE_VALUE: u64 = 0x10
+priv const ROUTE_FROM: u64 = 0x80
+priv const ROUTE_TO: u64 = 0x82
+priv const ROUTE_BREAK: u64 = 0x87
+/// The way that the game gives for a pair it does not know.
+priv const NO_ROUTE_RVA: exe.Rva = exe.Rva { at: 0x33eaf50 }
+
+/// The ways that one walk has read, and the tables on the way to them.
+priv struct RouteMemo { all: Option<SupplyMap>, by_parent: Map<u32, Option<SupplyMap>>, routes: Map<(u32, u32), SupplyRouteRow>, nothing: Option<[u8; 8]> }
+priv fn RouteMemo.new() -> RouteMemo { RouteMemo { all: .None, by_parent: Map.new(), routes: Map.new(), nothing: .None } }
+
+/// The way from `parent` to `province`, whose provinces are pushed onto `paths`. `root` is the supply of the world.
+priv fn read_route(root: u64, provinces: engine.memory.List, parent: i32, province: u32, mut memo: RouteMemo, mut paths: Vec<u32>) -> SupplyRouteRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if parent < 1 { return SupplyRouteRow { r#from: 0, to: 0, break_after: 0, start: 0, len: 0 } }
+    let start = paths.len()
+    let source = parent.to_u32()
+    if memo.routes.lookup((source, province)) is .Some(known) {
+        for i in 0..known.len { paths.push(paths[known.start + i]) }
+        return SupplyRouteRow { start, ..known }
+    }
+    if memo.all.is_none() { memo.all = .Some(supply_map(root + ROUTE_MAP, ROUTE_STRIDE, 4)?) }
+    let nothing = site(NO_ROUTE_RVA, "empty supply route withheld")?
+    let at = nothing
+    if targets_of(source, mut memo)? is .Some(targets) && find_in(targets, province)? is .Some(bucket) { at = bucket + ROUTE_VALUE }
+    let identity: [u8; 8] = [0; 8]
+    if at == nothing && memo.nothing is .Some(known) { identity = known }
+    else {
+        fill(at + ROUTE_FROM, mut identity, "supply route identity unreadable")?
+        if at == nothing { memo.nothing = .Some(identity) }
+    }
+    let row = SupplyRouteRow { r#from: std.bytes.load_u16_le(identity, 0), to: std.bytes.load_u16_le(identity, ROUTE_TO - ROUTE_FROM), break_after: identity[ROUTE_BREAK - ROUTE_FROM], start, len: 0 }
+    if row.r#from != 0 {
+        if row.r#from.to_u32() != source || row.to.to_u32() != province { return refuse("supply route endpoints differ from lookup")? }
+        need(engine.memory.List.read(at, 4), "supply route path invalid")?.push_numbers(mut paths, "supply route provinces unreadable")?
+        row.len = paths.len() - start
+    }
+    for place in paths[start..] { if place == 0 || place >= provinces.count { return refuse("supply route province outside census")? } }
+    memo.routes.insert((source, province), row)
+    row
+}
+/// The table of all ways that begin at a province.
+priv fn targets_of(parent: u32, mut memo: RouteMemo) -> Option<SupplyMap> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if memo.by_parent.lookup(parent) is .Some(known) { return known }
+    let .Some(all) = memo.all else { return .None }
+    let targets: Option<SupplyMap> = .None
+    if find_in(all, parent)? is .Some(bucket) { targets = .Some(supply_map(bucket + TARGET_MAP, TARGET_STRIDE, 4)?) }
+    memo.by_parent.insert(parent, targets)
+    targets
+}

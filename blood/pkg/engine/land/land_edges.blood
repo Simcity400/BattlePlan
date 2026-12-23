@@ -1,37 +1,221 @@
+/// What the hooks write down when a battle begins, when a division leaves one and when one division hits another. These
+/// events are never refused: what could not be read is named by a bit of `withheld`.
 namespace engine.land
 
 @derive(Copy)
 pub struct LandEdges {}
 
+pub const LandEdges.START_COMBAT_RVA: exe.Rva = exe.Rva { at: 0xc0b8d0 }
 pub const LandEdges.ARMY_COMBAT_ENDED_RVA: exe.Rva = exe.Rva { at: 0xce7870 }
 pub const LandEdges.ATTACK_ACTIVITY_CALL_RVA: exe.Rva = exe.Rva { at: 0x13437d5 }
+pub const LandEdges.GROUP_ACTIVITY_RVA: exe.Rva = exe.Rva { at: 0xd3d3c0 }
+
+/// The kinds of these events, and how many words each takes with the one for its length. An opening takes 6 and 4 more
+/// for each division.
+pub const LandEdges.OPENED: u64 = 10
+pub const LandEdges.EXITED: u64 = 11
+pub const LandEdges.HIT: u64 = 12
+priv const OPENING_WORDS: u64 = 6
+pub const LandEdges.MEMBER_WORDS: u64 = 4
+pub const LandEdges.EXIT_WORDS: u64 = 11
+pub const LandEdges.HIT_WORDS: u64 = 8
+/// A division hits twice an hour at most.
+priv const HITS_PER_MEMBER: u64 = 2
+
+/// The bits of `withheld`. A hit has no side, so two of them mean something else there.
 pub const LandEdges.COMBAT_UNREADABLE: u8 = 1
 pub const LandEdges.DIVISION_UNREADABLE: u8 = 2
-pub const LandEdges.EXITED: u64 = 11
-pub const LandEdges.EXIT_WORDS: u64 = 11
-pub const LandEdges.GROUP_ACTIVITY_RVA: exe.Rva = exe.Rva { at: 0xd3d3c0 }
-pub const LandEdges.HIT: u64 = 12
-pub const LandEdges.HIT_WORDS: u64 = 8
-pub const LandEdges.HOUR_UNREADABLE: u8 = 8
-pub const LandEdges.MEMBER_WORDS: u64 = 4
-pub const LandEdges.NO_SIDE: u8 = 255
-pub const LandEdges.OPENED: u64 = 10
-pub const LandEdges.POOL_UNREADABLE: u8 = 16
 pub const LandEdges.SIDE_UNKNOWN: u8 = 4
-pub const LandEdges.START_COMBAT_RVA: exe.Rva = exe.Rva { at: 0xc0b8d0 }
+pub const LandEdges.HOUR_UNREADABLE: u8 = 8
+pub const LandEdges.POOL_UNREADABLE: u8 = 16
+pub const LandEdges.TARGET_UNREADABLE: u8 = 4
+pub const LandEdges.ARMY_UNREADABLE: u8 = 8
+pub const LandEdges.NO_SIDE: u8 = 255
 
-pub struct LandEdgesExit {}
+/// A number that may be missing, in one word.
+pub fn LandEdges.optional(value: Option<i32>) -> u64 { if value is .Some(number) { (1u64 << 32) | number.to_u32().to_u64() } else { 0 } }
+pub fn LandEdges.unpack(word: u64) -> Option<i32> { if word >> 32 == 1 { .Some(word.to_u32().to_i32()) } else { .None } }
 
+priv fn edge_word<Of, T: engine.memory.Raw>(address: u64, field: engine.memory.Field<Of, T>) -> Option<T> needs { engine.memory.Memory } { object<Of>(address).read(field) }
+priv fn edge_hour() -> Option<i32> needs { engine.memory.Game } { if (try state_hour()) is .Ok(found) { .Some(found.1) } else { .None } }
+
+/// What a pointer to a battle leads to. A battle without a handle was never entered in the game's registry.
+@derive(Copy)
+priv enum EdgeBattle { NotLand, Unregistered, Unreadable(u64), Land(EdgeSides) }
+@derive(Copy)
+priv struct EdgeSides { handle: u64, units: [engine.memory.List; 2] }
+
+priv fn edge_battle(pointer: u64) -> EdgeBattle needs { engine.memory.Game } {
+    if pointer == 0 { return .NotLand }
+    let .Some(table) = first_word(pointer) else { return .Unreadable(0) }
+    let .Some(class) = exe.sites.which(table, [engine.army.LandCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.VTABLE_RVA, engine.ship.NavalCombat.VTABLE_RVA]) else { return .Unreadable(0) }
+    if class == engine.ship.NavalCombat.VTABLE_RVA { return .NotLand }
+    let .Some(handle) = edge_word(pointer, engine.army.LandCombat.HANDLE) else { return .Unreadable(0) }
+    if handle == 0 { return .Unregistered }
+    let side_table = if class == engine.army.LandCombat.VTABLE_RVA { engine.army.LandCombatant.VTABLE_RVA } else { engine.parts.LandBorderWarCombatant.VTABLE_RVA }
+    let .Some(attackers) = edge_units(pointer, engine.army.LandCombat.ATTACKER, side_table) else { return .Unreadable(handle) }
+    let .Some(defenders) = edge_units(pointer, engine.army.LandCombat.DEFENDER, side_table) else { return .Unreadable(handle) }
+    .Land(EdgeSides { handle, units: [attackers, defenders] })
+}
+/// The divisions of a side, if the side belongs to the battle.
+priv fn edge_units(battle: u64, side: engine.memory.Field<engine.army.LandCombat, u64>, table: exe.Rva) -> Option<engine.memory.List> needs { engine.memory.Game } {
+    let at = edge_word(battle, side)?
+    if !is_of(at, table) || edge_word(at, engine.army.LandCombatant.COMBAT) != .Some(battle) { return .None }
+    object<engine.army.LandCombatant>(at).list(engine.army.LandCombatant.UNITS, 8)
+}
+priv fn is_of(address: u64, table: exe.Rva) -> bool needs { engine.memory.Game } {
+    if address == 0 { return false }
+    let found = first_word(address)
+    found.is_some() && found == exe.sites.at(table)
+}
+
+/// How many people a division has.
+priv fn edge_manpower(army: u64) -> Option<i32> needs { engine.memory.Memory } {
+    let entries = object<engine.army.Army>(army).list(engine.army.Army.MANPOWER_DATA, engine.country.ManpowerValueEntry.STRIDE)?
+    let total: i64 = 0
+    for index in 0..entries.count { total += edge_word(entries.element(index, engine.country.ManpowerValueEntry.STRIDE)?, engine.country.ManpowerValueEntry.COUNT)?.to_i64() }
+    if total < std.i32.MIN.to_i64() || total > std.i32.MAX.to_i64() { .None } else { .Some(total.to_i32()) }
+}
+/// How many people it has lost since it was raised.
+priv fn edge_casualties(army: u64) -> Option<i32> needs { engine.memory.Memory } { edge_word(army, engine.parts.UnitHistory.CAREER_COUNTER) }
+/// The handle of a division, if there is one at the address.
+priv fn edge_division(army: u64) -> Option<u64> needs { engine.memory.Game } {
+    if !is_of(army, engine.army.Army.VTABLE_RVA) { return .None }
+    let handle = edge_word(army, engine.army.Unit.HANDLE)?
+    if handle == 0 { .None } else { .Some(handle) }
+}
+
+/// A battle that has just begun.
+@derive(Copy)
+pub struct LandEdgesOpening { pub words: u64, priv hour: Option<i32>, priv combat: u64, priv withheld: u8, priv units: [engine.memory.List; 2] }
+
+/// `.None` for a battle that is not on land or not entered in the game's registry.
+pub fn LandEdgesOpening.read(pointer: u64) -> Option<LandEdgesOpening> needs { engine.memory.Game } {
+    let hour = edge_hour()
+    match edge_battle(pointer) {
+        .NotLand => .None
+        .Unregistered => .None
+        .Unreadable(combat) => .Some(LandEdgesOpening { words: OPENING_WORDS, hour, combat, withheld: LandEdges.COMBAT_UNREADABLE, units: [engine.memory.List {}; 2] })
+        .Land(sides) => {
+            let members = sides.units[0].count.to_u64() + sides.units[1].count.to_u64()
+            .Some(LandEdgesOpening { words: OPENING_WORDS + LandEdges.MEMBER_WORDS * members, hour, combat: sides.handle, withheld: 0, units: sides.units })
+        }
+    }
+}
+pub fn LandEdgesOpening.copy_to(opening: LandEdgesOpening, put: (u64) -> ()) needs { engine.memory.Game } {
+    put(LandEdges.OPENED)
+    put(opening.combat)
+    put(LandEdges.optional(opening.hour))
+    put(opening.withheld.to_u64())
+    put(opening.units[0].count.to_u64() + opening.units[1].count.to_u64())
+    for side in 0u64..2 {
+        for ordinal in 0..opening.units[side].count {
+            let army = first_word(opening.units[side].element(ordinal, 8) ?? 0) ?? 0
+            let handle = edge_division(army)
+            let withheld = if handle.is_some() { 0u64 } else { LandEdges.DIVISION_UNREADABLE.to_u64() }
+            put(side | (withheld << 8))
+            put(handle ?? 0)
+            put(LandEdges.optional(if handle.is_some() { edge_manpower(army) } else { .None }))
+            put(LandEdges.optional(if handle.is_some() { edge_casualties(army) } else { .None }))
+        }
+    }
+}
+
+/// A division that is about to leave a battle: what must be read before the game settles its losses.
+@derive(Copy)
+pub struct LandEdgesExit { priv hour: Option<i32>, priv combat: u64, priv withheld: u8, priv side: u8, priv division: u64, priv casualties: Option<i32>, priv pool: Option<i64> }
+
+pub fn LandEdgesExit.before(army: u64, pointer: u64) -> Option<LandEdgesExit> needs { engine.memory.Game } {
+    let hour = edge_hour()
+    let combat: u64 = 0
+    let withheld: u8 = 0
+    let side = LandEdges.NO_SIDE
+    let units: Option<[engine.memory.List; 2]> = .None
+    match edge_battle(pointer) {
+        .NotLand => return .None
+        .Unregistered => return .None
+        .Unreadable(handle) => {
+            combat = handle
+            withheld = LandEdges.COMBAT_UNREADABLE
+        }
+        .Land(sides) => {
+            combat = sides.handle
+            units = .Some(sides.units)
+        }
+    }
+    let division = edge_division(army)
+    if division.is_none() { withheld |= LandEdges.DIVISION_UNREADABLE }
+    if units is .Some(found) {
+        side = if stands_in(found[0], army) { 0 } else if stands_in(found[1], army) { 1 } else { LandEdges.NO_SIDE }
+        if side == LandEdges.NO_SIDE { withheld |= LandEdges.SIDE_UNKNOWN }
+    }
+    .Some(LandEdgesExit {
+        hour
+        combat
+        withheld
+        side
+        division: division ?? 0
+        casualties: if division.is_some() { edge_casualties(army) } else { .None }
+        pool: if division.is_some() { edge_word(army, engine.army.Army.PENDING_STRENGTH_DAMAGE) } else { .None }
+    })
+}
+priv fn stands_in(units: engine.memory.List, army: u64) -> bool needs { engine.memory.Memory } {
+    for ordinal in 0..units.count { if first_word(units.element(ordinal, 8) ?? 0) == .Some(army) { return true } }
+    false
+}
+/// After the game has settled the losses. A division that is gone by then is not read.
+pub fn LandEdgesExit.copy_to(exit: LandEdgesExit, army: u64, put: (u64) -> ()) needs { engine.memory.Game } {
+    let is_there = exit.division != 0 && edge_division(army) == .Some(exit.division)
+    put(LandEdges.EXITED)
+    put(exit.combat)
+    put(LandEdges.optional(exit.hour))
+    put((exit.withheld | (if exit.pool.is_some() { 0u8 } else { LandEdges.POOL_UNREADABLE })).to_u64())
+    put(exit.side.to_u64())
+    put(exit.division)
+    put(LandEdges.optional(exit.casualties))
+    put(LandEdges.optional(if is_there { edge_casualties(army) } else { .None }))
+    put(LandEdges.optional(if is_there { edge_manpower(army) } else { .None }))
+    put((exit.pool ?? 0).to_u64())
+}
+
+/// A hit of one division on another. `army` is the handle of the attacker's army, 0 when it is in none.
 @derive(Copy, Eq)
 pub struct LandEdgesHit { pub combat: u64, pub attacker: u64, pub target: u64, pub army: u64, pub strength: i64, pub withheld: u8 }
 
-pub struct LandEdgesOpening { pub words: u64 }
-
-pub fn LandEdges.unpack(word: u64) -> Option<i32> { sys.missing() }
-pub fn LandEdgesExit.before(army: u64, pointer: u64) -> Option<LandEdgesExit> needs { engine.memory.Game } { sys.missing() }
-pub fn LandEdgesExit.copy_to(exit: LandEdgesExit, army: u64, put: (u64) -> ()) needs { engine.memory.Game } { sys.missing() }
-pub fn LandEdgesHit.read(observer: u64, attacker: u64, target: u64, strength: i64) -> LandEdgesHit needs { engine.memory.Game } { sys.missing() }
-pub fn LandEdgesHit.copy_to(hit: LandEdgesHit, put: (u64) -> ()) { sys.missing() }
-pub fn LandEdgesHit.decode(words: [u64]) -> Option<LandEdgesHit> { sys.missing() }
-pub fn LandEdgesOpening.read(pointer: u64) -> Option<LandEdgesOpening> needs { engine.memory.Game } { sys.missing() }
-pub fn LandEdgesOpening.copy_to(opening: LandEdgesOpening, put: (u64) -> ()) needs { engine.memory.Game } { sys.missing() }
+/// `observer` is what the game counts about the attacker's side.
+pub fn LandEdgesHit.read(observer: u64, attacker: u64, target: u64, strength: i64) -> LandEdgesHit needs { engine.memory.Game } {
+    let combat = observed_battle(observer)
+    let attacker_handle = edge_division(attacker)
+    let target_handle = edge_division(target)
+    let army = if attacker_handle.is_some() { army_of(attacker) } else { .None }
+    let withheld: u8 = 0
+    if combat.is_none() { withheld |= LandEdges.COMBAT_UNREADABLE }
+    if attacker_handle.is_none() { withheld |= LandEdges.DIVISION_UNREADABLE }
+    if target_handle.is_none() { withheld |= LandEdges.TARGET_UNREADABLE }
+    if army.is_none() { withheld |= LandEdges.ARMY_UNREADABLE }
+    LandEdgesHit { combat: combat ?? 0, attacker: attacker_handle ?? 0, target: target_handle ?? 0, army: army ?? 0, strength, withheld }
+}
+/// The battle of the side that an observer belongs to.
+priv fn observed_battle(observer: u64) -> Option<u64> needs { engine.memory.Game } {
+    if observer < engine.army.LandCombatant.STATS_OBSERVER.offset { return .None }
+    let side = observer - engine.army.LandCombatant.STATS_OBSERVER.offset
+    let _ = exe.sites.which(first_word(side)?, [engine.army.LandCombatant.VTABLE_RVA, engine.parts.LandBorderWarCombatant.VTABLE_RVA])?
+    let battle = edge_word(side, engine.army.LandCombatant.COMBAT)?
+    let _ = exe.sites.which(first_word(battle)?, [engine.army.LandCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.VTABLE_RVA])?
+    let handle = edge_word(battle, engine.army.LandCombat.HANDLE)?
+    if handle == 0 { .None } else { .Some(handle) }
+}
+/// The handle of a division's army, 0 when it is in none, `.None` when it cannot be read.
+priv fn army_of(division: u64) -> Option<u64> needs { engine.memory.Memory } {
+    let group = edge_word(division, engine.army.Army.ORDERS_GROUP)?
+    if group == 0 { return .Some(0) }
+    let handle = edge_word(group, engine.army.OrdersGroup.HANDLE)?
+    if handle == 0 { .None } else { .Some(handle) }
+}
+pub fn LandEdgesHit.copy_to(hit: LandEdgesHit, put: (u64) -> ()) {
+    for word in [LandEdges.HIT, hit.combat, hit.attacker, hit.target, hit.army, hit.strength.to_u64(), hit.withheld.to_u64()] { put(word) }
+}
+pub fn LandEdgesHit.decode(words: [u64]) -> Option<LandEdgesHit> {
+    if words.len() != LandEdges.HIT_WORDS - 1 || words[0] != LandEdges.HIT { return .None }
+    .Some(LandEdgesHit { combat: words[1], attacker: words[2], target: words[3], army: words[4], strength: words[5].to_i64(), withheld: words[6].to_u8() })
+}

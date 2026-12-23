@@ -1,17 +1,22 @@
+/// The game's combat log of a country, `NCombatLog::CManager`: for each of its armies what equipment was lost or
+/// recovered, month by month.
 namespace engine.land
 
 @derive(Copy)
 pub struct CombatLogManager {}
 
-pub const CombatLogManager.COUNTRY: engine.memory.Field<CombatLogManager, u32> = engine.memory.Field { offset: 0x20 }
-pub const CombatLogManager.GROUPS: engine.memory.Field<CombatLogManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
-pub const CombatLogManager.PRUNE_RVA: exe.Rva = exe.Rva { at: 0xd3a9f0 }
-pub const CombatLogManager.RECOVERED_KIND: u8 = 4
 pub const CombatLogManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da260 }
+pub const CombatLogManager.GROUPS: engine.memory.Field<CombatLogManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+pub const CombatLogManager.COUNTRY: engine.memory.Field<CombatLogManager, u32> = engine.memory.Field { offset: 0x20 }
+priv const MANAGER_SIZE: u64 = 0x28
+/// What the game calls to drop the logs of armies that are gone.
+pub const CombatLogManager.PRUNE_RVA: exe.Rva = exe.Rva { at: 0xd3a9f0 }
 
-pub enum CombatLogManagerMonths { All, Retaining { whole: bool, sealed: SealedMonths } }
+/// The kind of the months of recovered equipment. The kinds below it are the reasons for a loss.
+pub const CombatLogManager.RECOVERED_KIND: u8 = 4
 
-@derive(Copy, Eq)
+/// `month` counts the months since the year 0. `variant` is the number of the design.
+@derive(Copy, Eq, Default)
 pub struct CombatLogManagerRow {
     pub country: u32
     pub group: u32
@@ -21,18 +26,314 @@ pub struct CombatLogManagerRow {
     pub date: i32
     pub amount_raw: i64
 }
+pub fn CombatLogManagerRow.key(row: CombatLogManagerRow) -> (u32, u32, u8, u16, u32) { (row.country, row.group, row.kind, row.month, row.variant) }
 
-pub struct SealedMonths { pub audit_difference: Option<(u32, u8, i32)> }
+/// Months that the game no longer writes to, kept from hour to hour. Of each list only the last two still change, so
+/// the others are read again only when the caller asks for a whole reading.
+pub struct SealedMonths { priv countries: Map<u32, CountryMonths>, priv differences: Vec<SealedDifference> }
 
-pub struct VariantMemo {}
+/// A month that was not what had been kept of it.
+@derive(Copy, Eq)
+pub struct SealedDifference { pub country: u32, pub group: u32, pub kind: u8, pub date: i32 }
 
-pub fn CombatLogManager.countries_with_deleted_groups(game_state: u64, visit: (u32) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CombatLogManager.deleted_group_with_overflow(manager: u64, group_ptr: u64, mut inline: [CombatLogManagerRow], mut overflow: Vec<CombatLogManagerRow>) -> (u32, engine.memory.Outcome, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CombatLogManager.deleted_logs(manager: u64, mut rows: [CombatLogManagerRow]) -> (u32, engine.memory.Outcome) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CombatLogManager.deleted_logs_with_overflow(manager: u64, mut inline: [CombatLogManagerRow], mut overflow: Vec<CombatLogManagerRow>) -> (u32, engine.memory.Outcome, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CombatLogManager.row_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CombatLogManager.viewing_country(game_state: u64) -> Option<i32> needs { engine.memory.Game } { sys.missing() }
-pub fn CombatLogManager.visit_retained_groups(game_state: u64, visit: (u32, u64, u32, [u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn CombatLogManager.walk_prepared<T>(game_state: u64, mut state: T, select: (mut T, u32) -> Option<CombatLogManagerMonths> fails E, mut rows: Vec<CombatLogManagerRow>, mut memo: VariantMemo) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn CombatLogManagerRow.key(row: CombatLogManagerRow) -> (u32, u32, u8, u16, u32) { sys.missing() }
-pub fn VariantMemo.allocated_bytes(memo: VariantMemo) -> u64 { sys.missing() }
+/// By army, kind and month.
+priv struct CountryMonths { pools: Map<(u32, u8, u16), SealedPool> }
+priv struct SealedPool { identity: PoolIdentity, rows: Vec<CombatLogManagerRow> }
+@derive(Copy, Eq)
+priv struct PoolIdentity { entry: u64, items: engine.memory.List, date: i32, reason: i32 }
+priv const WINDOW_ENTRIES: u32 = 2
+
+pub fn SealedMonths.new() -> SealedMonths { SealedMonths { countries: Map.new(), differences: [] } }
+pub fn SealedMonths.clear(mut sealed: SealedMonths) {
+    sealed.countries.clear()
+    sealed.differences.clear()
+}
+/// Forgets a country that will not be read for a while.
+pub fn SealedMonths.forget(mut sealed: SealedMonths, country: u32) { let _ = sealed.countries.remove(country) }
+/// What the whole readings since the last call have found, the last difference of each country.
+pub fn SealedMonths.take_differences(mut sealed: SealedMonths) -> Vec<SealedDifference> { std.mem.take(mut sealed.differences) }
+
+/// How months are read: `Everything` keeps nothing, `Whole` reads all and compares them with what was kept, `Window`
+/// takes the months that no longer change from there.
+@derive(Copy, Eq)
+priv enum MonthReading { Everything, Whole, Window }
+
+/// Where the method tables of the log lie.
+@derive(Copy)
+priv struct LogTables { manager: u64, group: u64, entry: u64, pool: u64, variant: u64 }
+priv fn log_tables() -> LogTables needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let withheld = "combat log module address overflow"
+    let manager = site(CombatLogManager.VTABLE_RVA, withheld)?
+    let group = site(CombatLogOrdersGroups.VTABLE_RVA, withheld)?
+    let entry = site(EquipmentLoss.VTABLE_RVA, withheld)?
+    let pool = site(engine.equipment.EquipmentVariantPool.VTABLE_RVA, withheld)?
+    LogTables { manager, group, entry, pool, variant: site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, withheld)? }
+}
+
+/// A country's log with the list of its armies.
+@derive(Copy)
+priv struct CountryLog { country: u32, groups: engine.memory.List }
+priv const MANAGER_SHAPE: engine.memory.Shape<CombatLogManager> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: MANAGER_SIZE }])
+priv const MANAGER_LOST: str = "combat log manager unreadable"
+
+priv fn country_log(bytes: [u8], tables: LogTables) -> CountryLog fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(bytes, 0) != tables.manager { return refuse("combat log manager vtable mismatch")? }
+    let groups = need(engine.memory.List.from_header(bytes[CombatLogManager.GROUPS.offset..], 8), "combat log group array invalid")?
+    CountryLog { country: std.bytes.load_u32_le(bytes, CombatLogManager.COUNTRY.offset), groups }
+}
+/// The logs that hold anything, in the order of their slots.
+priv fn country_logs(game_state: u64, tables: LogTables) -> Vec<CountryLog> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let invalid = "combat log manager array unreadable or invalid"
+    let managers = need(engine.memory.List.read(need(plus(game_state, engine.world.GameState.COMBAT_LOGS.offset), invalid)?, 8), invalid)?
+    if managers.count == 0 { return refuse("combat log manager array has no sentinel slot")? }
+    let logs: Vec<CountryLog> = []
+    let first: u32 = 1
+    while first < managers.count {
+        let page = pointer_page(managers, first, "combat log manager pointers unreadable")?
+        first += page.len().to_u32()
+        let rows = engine.memory.gather([pointer for pointer in page if pointer != 0], MANAGER_SHAPE)
+        for i in 0..rows.len() {
+            let log = country_log(need(rows.bytes(i, 0, MANAGER_SIZE), MANAGER_LOST)?, tables)?
+            if log.groups.count != 0 { logs.push(log) }
+        }
+    }
+    logs
+}
+
+priv const GROUP_SHAPE: engine.memory.Shape<CombatLogOrdersGroups> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: CombatLogOrdersGroups.SIZE }])
+priv const GROUP_TABLE: engine.memory.Field<CombatLogOrdersGroups, u64> = engine.memory.Field { offset: 0 }
+priv const GROUP_IDENTITY: engine.memory.Shape<CombatLogOrdersGroups> = engine.memory.Shape.new([GROUP_TABLE.part(), CombatLogOrdersGroups.GROUP.part()])
+priv const GROUP_LOST: str = "combat log group unreadable"
+
+/// Up to 64 armies' logs from `first` on.
+priv fn group_page(groups: engine.memory.List, first: u32, shape: engine.memory.Shape<CombatLogOrdersGroups>) -> engine.memory.Gathered<CombatLogOrdersGroups> from { shape } needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let page = pointer_page(groups, first, "combat log group pointers unreadable")?
+    if page.contains(0) { return refuse("combat log group pointer null")? }
+    engine.memory.gather(move page, shape)
+}
+/// The handle of an army's log, once its class was checked.
+priv fn log_handle(table: Option<u64>, handle: Option<u64>, tables: LogTables) -> u64 fails { engine.memory.Refused } {
+    if need(table, GROUP_LOST)? != tables.group { return refuse("combat log group vtable mismatch")? }
+    let reference = need(handle, GROUP_LOST)?
+    if reference.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { return refuse("combat log group reference is not an orders group")? }
+    reference
+}
+
+/// Pushes the losses of all armies of the countries that `select` wants. It answers `.None` to leave a country out, and
+/// otherwise whether to read it whole.
+pub fn CombatLogManager.walk(game_state: u64, select: (u32) -> Option<bool> fails E, mut sealed: SealedMonths, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let tables = log_tables()?
+    let designs: Map<u64, u32> = Map.new()
+    let logs = country_logs(game_state, tables)?
+    for log in logs {
+        let wanted = select(log.country)?
+        let .Some(whole) = wanted else { continue }
+        let kept = sealed.countries.remove(log.country) ?? CountryMonths { pools: Map.new() }
+        let reading = LogReading { mode: if whole { .Whole } else { .Window }, kept: move kept, next: CountryMonths { pools: Map.new() }, difference: .None }
+        read_country(tables, log, mut reading, mut designs, mut rows)?
+        let LogReading { next, difference, .. } = move reading
+        if difference is .Some(found) { sealed.differences.push(found) }
+        sealed.countries.insert(log.country, move next)
+    }
+}
+/// `kept` is what the last hour left, `next` what the next one will find.
+priv struct LogReading { mode: MonthReading, kept: CountryMonths, next: CountryMonths, difference: Option<SealedDifference> }
+priv fn LogReading.everything() -> LogReading { LogReading { mode: .Everything, kept: CountryMonths { pools: Map.new() }, next: CountryMonths { pools: Map.new() }, difference: .None } }
+
+priv fn read_country(tables: LogTables, log: CountryLog, mut reading: LogReading, mut designs: Map<u64, u32>, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u32 = 0
+    while first < log.groups.count {
+        let groups = group_page(log.groups, first, GROUP_SHAPE)?
+        for i in 0..groups.len() {
+            let handle = log_handle(groups.get(i, GROUP_TABLE), groups.get(i, CombatLogOrdersGroups.GROUP), tables)?
+            read_group(tables, log.country, handle, need(groups.bytes(i, 0, CombatLogOrdersGroups.SIZE), GROUP_LOST)?, mut reading, mut designs, mut rows)?
+        }
+        first += groups.len().to_u32()
+    }
+}
+
+@derive(Copy)
+priv struct MonthKey { country: u32, group: u32, kind: u8 }
+
+/// Reads the four lists of losses and the one of what was recovered. `bytes` is a copy of the army's log.
+priv fn read_group(tables: LogTables, country: u32, handle: u64, bytes: [u8], mut reading: LogReading, mut designs: Map<u64, u32>, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for kind in 0..=REASON_COUNT {
+        let entries = need(engine.memory.List.from_header(bytes[LOG_LISTS[kind]..], 8), "combat log month array invalid")?
+        read_months(tables, MonthKey { country, group: (handle >> 32).to_u32(), kind: kind.to_u8() }, entries, mut reading, mut designs, mut rows)?
+    }
+}
+
+/// A month up to the end of the header of its pool's list.
+priv const MONTH_BYTES: u64 = 0x58
+priv const MONTH_SHAPE: engine.memory.Shape<EquipmentLoss> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: MONTH_BYTES }])
+
+priv fn read_months(tables: LogTables, key: MonthKey, entries: engine.memory.List, mut reading: LogReading, mut designs: Map<u64, u32>, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let previous: Option<u16> = .None
+    let first: u32 = 0
+    while first < entries.count {
+        let page = pointer_page(entries, first, "combat log month pointers unreadable")?
+        if page.contains(0) { return refuse("combat log month pointer null")? }
+        let months = engine.memory.gather(move page, MONTH_SHAPE)
+        for i in 0..months.len() {
+            let bytes = need(months.bytes(i, 0, MONTH_BYTES), "combat log month unreadable")?
+            if std.bytes.load_u64_le(bytes, 0) != tables.entry { return refuse("combat log month vtable mismatch")? }
+            let reason = std.bytes.load_i32_le(bytes, EquipmentLoss.REASON.offset)
+            if key.kind != CombatLogManager.RECOVERED_KIND && reason != key.kind.to_i32() { return refuse("combat log month reason differs from its array")? }
+            if std.bytes.load_u64_le(bytes, EquipmentLoss.POOL.offset) != tables.pool { return refuse("combat log month pool vtable mismatch")? }
+            let date = std.bytes.load_i32_le(bytes, EquipmentLoss.DATE.offset)
+            let bucket = game.time.month_bucket(date)
+            if bucket < 0 || bucket > std.u16.MAX.to_i32() { return refuse("combat log month outside the recorded range")? }
+            let month = bucket.to_u16()
+            if previous is .Some(before) && before >= month { return refuse("combat log months repeat or are out of order")? }
+            previous = .Some(month)
+            let items = need(engine.memory.List.from_header(bytes[EquipmentLoss.POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset..], engine.equipment.EquipmentEntry.STRIDE), "combat log pool entry array invalid")?
+            let identity = PoolIdentity { entry: months.object(i).address, items, date, reason }
+            let is_sealed = first + i.to_u32() < entries.count.saturating_sub(WINDOW_ENTRIES)
+            read_month(tables, key, month, identity, is_sealed, mut reading, mut designs, mut rows)?
+        }
+        first += months.len().to_u32()
+    }
+}
+
+/// Pushes the rows of a month, from what was kept of it or from its pool.
+priv fn read_month(tables: LogTables, key: MonthKey, month: u16, identity: PoolIdentity, is_sealed: bool, mut reading: LogReading, mut designs: Map<u64, u32>, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let place = (key.group, key.kind, month)
+    let kept: Option<SealedPool> = if reading.mode == .Everything { .None } else { reading.kept.pools.remove(place) }
+    if reading.mode == .Window && is_sealed && identity.items.count != 0 && kept is .Some(pool) && pool.identity == identity {
+        rows.append_copy(pool.rows)
+        reading.next.pools.insert(place, move pool)
+        return
+    }
+    let read = read_month_pool(tables, key, month, identity, mut designs)?
+    if reading.mode == .Whole && kept is .Some(pool) && pool.rows != read { reading.difference = .Some(SealedDifference { country: key.country, group: key.group, kind: key.kind, date: identity.date }) }
+    rows.append_copy(read)
+    if is_sealed && reading.mode != .Everything { reading.next.pools.insert(place, SealedPool { identity, rows: move read }) }
+}
+
+priv const VARIANT_SHAPE: engine.memory.Shape<engine.equipment.EquipmentVariantIdentity> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 16 }])
+
+/// The equipment of a month in the order of the designs. `designs` remembers their numbers by address.
+priv fn read_month_pool(tables: LogTables, key: MonthKey, month: u16, identity: PoolIdentity, mut designs: Map<u64, u32>) -> Vec<CombatLogManagerRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stride = engine.equipment.EquipmentEntry.STRIDE
+    let read: Vec<CombatLogManagerRow> = []
+    let bytes: [u8; 1024] = [0; 1024]
+    let first: u32 = 0
+    while first < identity.items.count {
+        let count = std.num.min(identity.items.count - first, 64)
+        let size = count.to_u64() * stride
+        fill(need(identity.items.element(first, stride), "combat log pool window invalid")?, mut bytes[..size], "combat log pool entries unreadable")?
+        let pointers = [std.bytes.load_u64_le(bytes, i * stride) for i in 0..count.to_u64()]
+        if pointers.contains(0) { return refuse("combat log pool variant pointer null")? }
+        let unknown = engine.memory.gather([pointer for pointer in pointers if !designs.contains_key(pointer)], VARIANT_SHAPE)
+        for i in 0..unknown.len() {
+            let head: [u8; 16] = [0; 16]
+            sys.bytes.copy(mut head, need(unknown.bytes(i, 0, 16), "combat log pool variant unreadable")?)
+            let handle = engine.equipment.EquipmentVariantIdentity.identity_from_header(tables.variant, head)?
+            designs.insert(unknown.object(i).address, (handle >> 32).to_u32())
+        }
+        for i in 0..count.to_u64() {
+            read.push(CombatLogManagerRow {
+                country: key.country
+                group: key.group
+                kind: key.kind
+                month
+                variant: designs.lookup(pointers[i]) ?? 0
+                date: identity.date
+                amount_raw: std.bytes.load_i64_le(bytes, i * stride + engine.equipment.EquipmentEntry.AMOUNT.offset)
+            })
+        }
+        first += count
+    }
+    read.sort_by { a, b => a.variant.cmp(b.variant) }
+    for i in 1..std.num.max(read.len(), 1) { if read[i - 1].variant == read[i].variant { return refuse("combat log pool names a variant twice")? } }
+    read
+}
+
+/// Calls `visit` with every army's log: its country, its address, its place among the country's and a copy of it.
+pub fn CombatLogManager.visit_retained_groups(game_state: u64, visit: (u32, u64, u32, [u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let tables = log_tables()?
+    let logs = country_logs(game_state, tables)?
+    for log in logs {
+        let first: u32 = 0
+        while first < log.groups.count {
+            let groups = group_page(log.groups, first, GROUP_SHAPE)?
+            for i in 0..groups.len() {
+                let _ = log_handle(groups.get(i, GROUP_TABLE), groups.get(i, CombatLogOrdersGroups.GROUP), tables)?
+                let bytes = need(groups.bytes(i, 0, CombatLogOrdersGroups.SIZE), GROUP_LOST)?
+                visit(log.country, groups.object(i).address, first + i.to_u32(), bytes)?
+            }
+            first += groups.len().to_u32()
+        }
+    }
+}
+
+/// Calls `visit` with each country that still has the log of an army that is gone.
+pub fn CombatLogManager.countries_with_deleted_groups(game_state: u64, visit: (u32) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tables = log_tables()?
+    let armies = engine.equipment.ScopedResolver.new()
+    let logs = country_logs(game_state, tables)?
+    for log in logs { if has_deleted(tables, log, mut armies)? { visit(log.country) } }
+}
+/// Every log is checked, but armies are looked up only until the first one is missing.
+priv fn has_deleted(tables: LogTables, log: CountryLog, mut armies: engine.equipment.ScopedResolver) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_deleted = false
+    let first: u32 = 0
+    while first < log.groups.count {
+        let groups = group_page(log.groups, first, GROUP_IDENTITY)?
+        for i in 0..groups.len() {
+            let handle = log_handle(groups.get(i, GROUP_TABLE), groups.get(i, CombatLogOrdersGroups.GROUP), tables)?
+            if !is_deleted && armies.resolve(handle)?.is_none() { is_deleted = true }
+        }
+        first += groups.len().to_u32()
+    }
+    is_deleted
+}
+
+/// The country of the log at an address.
+priv fn log_at(manager: u64, tables: LogTables) -> CountryLog needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 40] = [0; 40]
+    fill(manager, mut header, MANAGER_LOST)?
+    country_log(header, tables)?
+}
+
+/// Pushes the losses of the armies that are gone but still in the log at `manager`, before the game drops them. Answers
+/// the country.
+pub fn CombatLogManager.deleted_logs(manager: u64, mut rows: Vec<CombatLogManagerRow>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tables = log_tables()?
+    let log = log_at(manager, tables)?
+    let armies = engine.equipment.ScopedResolver.new()
+    let designs: Map<u64, u32> = Map.new()
+    let reading = LogReading.everything()
+    let first: u32 = 0
+    while first < log.groups.count {
+        let groups = group_page(log.groups, first, GROUP_IDENTITY)?
+        let handles: Vec<u64> = []
+        for i in 0..groups.len() { handles.push(log_handle(groups.get(i, GROUP_TABLE), groups.get(i, CombatLogOrdersGroups.GROUP), tables)?) }
+        for i in 0..groups.len() {
+            if armies.resolve(handles[i])?.is_some() { continue }
+            let bytes: [u8; 232] = [0; 232]
+            fill(groups.object(i).address, mut bytes, GROUP_LOST)?
+            read_group(tables, log.country, handles[i], bytes, mut reading, mut designs, mut rows)?
+        }
+        first += groups.len().to_u32()
+    }
+    log.country
+}
+/// The same for the log of one army that the game is about to drop.
+pub fn CombatLogManager.deleted_group(manager: u64, group: u64, mut rows: Vec<CombatLogManagerRow>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tables = log_tables()?
+    let header: [u8; 40] = [0; 40]
+    fill(manager, mut header, MANAGER_LOST)?
+    if std.bytes.load_u64_le(header, 0) != tables.manager { return refuse("combat log manager vtable mismatch")? }
+    let country = std.bytes.load_u32_le(header, CombatLogManager.COUNTRY.offset)
+    let bytes: [u8; 232] = [0; 232]
+    fill(group, mut bytes, GROUP_LOST)?
+    let handle = log_handle(.Some(std.bytes.load_u64_le(bytes, 0)), .Some(std.bytes.load_u64_le(bytes, CombatLogOrdersGroups.GROUP.offset)), tables)?
+    let designs: Map<u64, u32> = Map.new()
+    let reading = LogReading.everything()
+    read_group(tables, country, handle, bytes, mut reading, mut designs, mut rows)?
+    country
+}
+
+/// The country that the player looks at, as the game holds it.
+pub fn CombatLogManager.viewing_country(game_state: u64) -> Option<i32> needs { engine.memory.Game } { object<engine.world.GameState>(game_state).read(engine.world.GameState.LOCAL_PLAYER_COUNTRY) }
