@@ -1,0 +1,128 @@
+/// The file dialogs of Windows, set up as the Rust app's were. Each has a thread of its own, since it keeps one until the
+/// person is done. (SDL's would not name the ending of a file to save, so it would not ask before it writes over one whose
+/// ending the person left out.)
+namespace window.dialog
+
+const OPEN: window.win32.Guid = window.win32.Guid { a: 0xdc1c_5a9c, b: 0xe88a, c: 0x4dde, d: [0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7] }
+const SAVE: window.win32.Guid = window.win32.Guid { a: 0xc0b4_e2f3, b: 0xba21, c: 0x4773, d: [0x8d, 0xba, 0x33, 0x5e, 0xc9, 0x46, 0xeb, 0x8b] }
+const DIALOG: window.win32.Guid = window.win32.Guid { a: 0x42f8_5136, b: 0xdb7e, c: 0x439c, d: [0x85, 0xf1, 0xe4, 0x07, 0x5d, 0x13, 0x5f, 0xc8] }
+const ITEM: window.win32.Guid = window.win32.Guid { a: 0x4382_6d1e, b: 0xe718, c: 0x42ee, d: [0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe] }
+
+/// Places in the table of `IFileDialog`, and one of `IShellItem`.
+const SHOW: u64 = 3
+const SET_FILE_TYPES: u64 = 4
+const SET_OPTIONS: u64 = 9
+const SET_FOLDER: u64 = 12
+const SET_FILE_NAME: u64 = 15
+const SET_TITLE: u64 = 17
+const GET_RESULT: u64 = 20
+const SET_DEFAULT_EXTENSION: u64 = 22
+const ITEM_NAME: u64 = 5
+
+const PICK_FOLDERS: u32 = 0x20
+/// `HRESULT_FROM_WIN32(ERROR_CANCELLED)`.
+const CANCELLED: u32 = 0x8007_04c7
+/// The path of an item in the file system.
+const FILE_PATH: u32 = 0x8005_8000
+
+/// What a dialog's thread is given.
+pub linear struct Task {
+    priv ticket: u64
+    priv pick: Pick
+    priv owner: u64
+    priv told: std.sync.Sink<window.Told>
+}
+
+/// Opens the dialog and returns. Its answer goes to `told`.
+pub fn begin(ticket: u64, move pick: Pick, owner: u64, move told: std.sync.Sink<window.Told>) needs { window.System } {
+    let number = match std.hot.try_box_new_shared(Task { ticket, pick: move pick, owner, told: move told }) {
+        .Ok(number) => number
+        .Err(back) => { back.answer(.Failed { why: "too many dialogs" }); return }
+    }
+    let thread = window.win32.Win32.start_thread(0, 0, window.Callbacks.dialog(), number, 0, 0)
+    if thread == 0 {
+        let task: Task = std.hot.box_into_inner(number)
+        task.answer(.Failed { why: window.win32.error() })
+        return
+    }
+    let _ = window.win32.Win32.close(thread)
+}
+
+priv fn Task.answer(move task: Task, move picked: Picked) {
+    let Task { ticket, told, .. } = move task
+    let _ = told.send(window.Told.Picked { ticket, picked: move picked })
+    std.sync.Sink.release(move told)
+}
+
+@c_fn("window_dialog")
+pub fn show(number: u64) -> u32 {
+    provide { window.System, std.Unsafe } { provide { window.win32.Com } {
+        let task: Task = std.hot.box_into_inner(number)
+        // An apartment of one thread, without the old way of talking between programs.
+        let begun = window.win32.Win32.begin_com(0, 0x2 | 0x4)
+        let picked = pick_one(task.pick, task.owner)
+        if begun >= 0 { window.win32.Win32.end_com() }
+        task.answer(move picked)
+        0
+    } }
+}
+
+priv fn pick_one(pick: Pick, owner: u64) -> Picked needs { window.System, window.win32.Com, std.Unsafe } {
+    let (class, interface, dialog) = (if pick.what is .SaveFile { SAVE } else { OPEN }, DIALOG, 0u64)
+    let made = window.win32.Win32.create_object(mut class, 0, 1, mut interface, mut dialog)
+    if made < 0 { return .Failed { why: failure("Windows made no dialog", made) } }
+    let picked = ask(dialog, pick, owner)
+    window.win32.let_go(dialog)
+    picked
+}
+
+priv fn failure(what: str, code: i32) -> str { "$what (${code})" }
+
+priv fn ask(dialog: u64, pick: Pick, owner: u64) -> Picked needs { window.System, window.win32.Com, std.Unsafe } {
+    if pick.what is .Folder {
+        let _ = window.win32.Com.with_flags(window.win32.method(dialog, SET_OPTIONS), dialog, PICK_FOLDERS)
+    } else {
+        show_kinds(dialog, pick.filter)
+    }
+    if pick.start is .Some(start) {
+        let plain = if start.starts_with(r"\\?\") { "${start[4..]}" } else { start.clone() }
+        let (interface, folder): (window.win32.Guid, u64) = (ITEM, 0)
+        if window.win32.Win32.item_of(window.win32.wide(plain), 0, mut interface, mut folder) >= 0 {
+            let _ = window.win32.Com.with_number(window.win32.method(dialog, SET_FOLDER), dialog, folder)
+            window.win32.let_go(folder)
+        }
+    }
+    if !pick.name.is_empty() { let _ = window.win32.Com.with_text(window.win32.method(dialog, SET_FILE_NAME), dialog, window.win32.wide(pick.name)) }
+    let _ = window.win32.Com.with_text(window.win32.method(dialog, SET_TITLE), dialog, window.win32.wide(pick.title))
+    let shown = window.win32.Com.with_number(window.win32.method(dialog, SHOW), dialog, owner)
+    if shown.to_u32() == CANCELLED { return .Nothing }
+    if shown < 0 { return .Failed { why: failure("the dialog did not open", shown) } }
+    let item: u64 = 0
+    let found = window.win32.Com.answer(window.win32.method(dialog, GET_RESULT), dialog, mut item)
+    if found < 0 { return .Failed { why: failure("the dialog gave no file", found) } }
+    let name: u64 = 0
+    let named = window.win32.Com.text_as(window.win32.method(item, ITEM_NAME), item, FILE_PATH, mut name)
+    window.win32.let_go(item)
+    if named < 0 { return .Failed { why: failure("what was chosen has no place in the file system", named) } }
+    let at = std.ffi.Ptr.from_raw<u16>(name)
+    let units: Vec<u16> = []
+    while at.read_at(units.len()) != 0 { units.push(at.read_at(units.len())) }
+    window.win32.Win32.free_com(name)
+    .Path(window.win32.narrow(units))
+}
+
+/// The kinds of file in the list, or all of them. The first ending is added to a name without one.
+priv fn show_kinds(dialog: u64, filter: Option<Filter>) needs { window.System, window.win32.Com, std.Unsafe } {
+    let (name, endings) = ("All Files", "*.*")
+    if filter is .Some(filter) {
+        name = filter.name.clone()
+        endings = std.text.join([ "*.$ending" for ending in filter.endings ], ";")
+        if filter.endings.len() > 0 {
+            let _ = window.win32.Com.with_text(window.win32.method(dialog, SET_DEFAULT_EXTENSION), dialog, window.win32.wide(filter.endings[0]))
+        }
+    }
+    let kind = window.win32.FileKind { name: window.sdl.keep_wide(window.win32.wide(name)), endings: window.sdl.keep_wide(window.win32.wide(endings)) }
+    let _ = window.win32.Com.with_kinds(window.win32.method(dialog, SET_FILE_TYPES), dialog, 1, [kind])
+    window.sdl.Sdl.free(kind.name)
+    window.sdl.Sdl.free(kind.endings)
+}

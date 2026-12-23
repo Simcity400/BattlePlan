@@ -23,5 +23,11 @@ pub struct Pick {
 @derive(Eq)
 pub enum Picked { Path(str), Nothing, Failed { why: str } }
 
-/// Says that something went wrong and waits until the person closes it. Works without a window and before `window.Desk.open`.
-pub fn alert(title: str, text: str) needs { window.sdl.Sdl } { assert false }
+/// Says that something went wrong and waits until the person closes it. Works without a window and before
+/// `window.Desk.open`.
+pub fn alert(title: str, text: str) needs { window.sdl.Sdl } {
+    provide { std.mem.Arena } {
+        // `SDL_MESSAGEBOX_ERROR`.
+        let _ = window.sdl.Sdl.message_box(0x10, window.sdl.text(title), window.sdl.text(text), window.sdl.Window.none())
+    }
+}

@@ -3,6 +3,7 @@
 namespace window.desk
 
 const RUNG: u32 = 0x8000
+const OFF_THE_TASKBAR: u32 = 0x8001
 /// `HWND_MESSAGE` as a parent: a window that only gets messages.
 const MESSAGES_ONLY: u64 = 0xffff_ffff_ffff_fffd
 /// `GWLP_USERDATA`.
@@ -14,6 +15,10 @@ pub fn rung(at: u64, message: u32, wide: u64, long: i64) -> i64 {
         if message == RUNG {
             let hand = window.win32.Win32.long(at, NUMBER).to_u64()
             if hand != 0 { serve(hand) }
+            return 0
+        }
+        if message == OFF_THE_TASKBAR {
+            provide { std.Unsafe } { provide { window.win32.Com } { window.win32.off_the_taskbar(wide) } }
             return 0
         }
         window.win32.Win32.default_procedure(at, message, wide, long)
@@ -34,6 +39,11 @@ pub fn give(bell: u64, hand: u64) needs { window.win32.Win32 } {
 /// From any thread.
 pub fn ring(bell: u64) needs { window.sdl.Sdl, window.win32.Win32 } {
     if std.os.target() is .Windows { let _ = window.win32.Win32.post(bell, RUNG, 0, 0) } else { wake() }
+}
+
+/// Takes a window's button off the taskbar. Only a function that C calls may call objects of the shell, so the bell does it.
+pub fn take_off_the_taskbar(bell: u64, native: u64) needs { window.win32.Win32 } {
+    let _ = window.win32.Win32.send(bell, OFF_THE_TASKBAR, native, 0)
 }
 
 pub fn take_down(bell: u64) needs { window.win32.Win32 } {

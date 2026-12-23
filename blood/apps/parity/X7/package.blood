@@ -3,7 +3,7 @@ Package {
     name: "parity_x7"
     entry: "parity_x7.main"
     ffi: Ffi {
-        symbols: ["DwmGetWindowAttribute", "IsZoomed", "IsIconic", "IsWindowVisible", "GetModuleHandleW", "GetProcAddress", "VirtualProtect"]
+        symbols: ["DwmGetWindowAttribute", "IsZoomed", "IsIconic", "IsWindowVisible", "GetModuleHandleW", "GetProcAddress", "VirtualProtect", "GetWindowThreadProcessId", "GetGUIThreadInfo"]
         windows: Link { libs: ["dwmapi", "user32"] }
     }
     deps: [Dep { name: "window", allow_ffi: true }]

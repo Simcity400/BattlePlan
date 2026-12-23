@@ -4,6 +4,8 @@ namespace window.tray
 pub struct Look {
     /// Finds this program's icon again (`call_running`). The Rust app's names stay, because setup and old versions use them.
     pub class: str
+    /// The name of the message by which another start of the program calls this one.
+    pub call: str
     /// 32 x 32 pixels: red, green, blue and opacity, one byte each, for a taskbar in this theme.
     pub icon: Vec<u8>
     /// Windows shows the first 127 UTF-16 units.
@@ -37,7 +39,19 @@ pub enum Said {
 }
 
 /// Whether the taskbar is light, so that the icon can be dark.
-pub fn light_taskbar() -> bool { assert false; false }
+pub fn light_taskbar() -> bool needs { window.win32.Win32 } {
+    if !(std.os.target() is .Windows) { return false }
+    let (value, size): (u32, u32) = (0, 4)
+    let path = window.win32.wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+    // HKEY_CURRENT_USER, and only a value of the type REG_DWORD.
+    let found = window.win32.Win32.registry_number(-2147483647, path, window.win32.wide("SystemUsesLightTheme"), 0x10, 0, mut value, mut size)
+    found == 0 && value == 1
+}
 
-/// Asks a program that already has an icon of this class to show itself (`Said.Called`). `false`: there is none.
-pub fn call_running(class: str) -> bool { assert false; false }
+/// Asks a program that has an icon of this class to show itself (`Said.Called`). `false`: there is none.
+pub fn call_running(class: str, call: str) -> bool needs { window.win32.Win32 } {
+    if !(std.os.target() is .Windows) { return false }
+    let at = window.win32.Win32.find_window(window.win32.wide(class), .None)
+    let message = window.win32.Win32.message_named(window.win32.wide(call))
+    at != 0 && message != 0 && window.win32.Win32.post(at, message, 0, 0) != 0
+}

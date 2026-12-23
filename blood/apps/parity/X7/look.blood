@@ -1,7 +1,13 @@
 /// What Windows itself holds of a window.
 namespace parity_x7
 
+/// `GUITHREADINFO`.
+@repr(C) @derive(Copy)
+pub struct ThreadState { pub size: u32 = 72, pub flags: u32 = 0, pub windows: [u64; 6] = [0; 6], pub caret: [i32; 4] = [0; 4] }
+
 pub shareable extern service Look {
+    @target(os = "windows") fn thread_of(window: u64, process: u64) -> u32 = "GetWindowThreadProcessId"
+    @target(os = "windows") fn thread_state(thread: u32, mut state: ThreadState) -> i32 = "GetGUIThreadInfo"
     @target(os = "windows") fn frame(window: u64, what: u32, mut area: window.win32.Rect, size: u32) -> i32 = "DwmGetWindowAttribute"
     @target(os = "windows") fn zoomed(window: u64) -> i32 = "IsZoomed"
     @target(os = "windows") fn iconic(window: u64) -> i32 = "IsIconic"
@@ -21,6 +27,12 @@ pub fn facts(handle: u64) -> str needs { window.System, Look } {
     let style = window.win32.Win32.long(handle, -16).to_u32()
     let extended = window.win32.Win32.long(handle, -20).to_u32()
     "window ${outer.left},${outer.top} ${outer.right - outer.left}x${outer.bottom - outer.top} client ${origin.x},${origin.y} ${client.right}x${client.bottom} frame ${frame.left},${frame.top} ${frame.right - frame.left}x${frame.bottom - frame.top} style ${hex(style)} ${hex(extended)} visible ${Look.visible(handle)} zoomed ${Look.zoomed(handle)} iconic ${Look.iconic(handle)}"
+}
+
+/// Whether Windows moves or resizes the window in its own loop right now.
+pub fn in_the_systems_loop(handle: u64) -> bool needs { Look } {
+    let state = ThreadState {}
+    Look.thread_state(Look.thread_of(handle, 0), mut state) != 0 && state.flags & 2 != 0
 }
 
 priv fn hex(number: u32) -> str {

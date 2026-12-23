@@ -1,0 +1,58 @@
+/// The file dialogs of Linux: the desktop's own through its portal, or zenity. SDL calls both.
+namespace window.dialog
+
+/// What a dialog leaves behind until it is answered.
+pub linear struct Waiting { priv ticket: u64, priv told: std.sync.Sink<window.Told>, priv kind: u64, priv texts: Vec<u64> }
+
+pub fn begin_with_sdl(ticket: u64, move pick: Pick, over: window.sdl.Window, move told: std.sync.Sink<window.Told>) needs { window.System } {
+    let properties = window.sdl.Sdl.create_properties()
+    let texts: Vec<u64> = []
+    let kind: u64 = 0
+    provide { std.mem.Arena } {
+        let _ = window.sdl.Sdl.set_text(properties, c"SDL.filedialog.title", window.sdl.text(pick.title))
+        let folder = pick.start ?? ""
+        let place = if pick.name.is_empty() { folder } else if folder.is_empty() { pick.name.clone() } else { "$folder/${pick.name}" }
+        if !place.is_empty() { let _ = window.sdl.Sdl.set_text(properties, c"SDL.filedialog.location", window.sdl.text(place)) }
+        if !over.missing() { let _ = window.sdl.Sdl.set_window(properties, c"SDL.filedialog.window", over) }
+    }
+    if pick.filter is .Some(filter) {
+        // SDL keeps the addresses, so the list and its texts stay until the answer.
+        texts.push(window.sdl.keep_text(filter.name))
+        texts.push(window.sdl.keep_text(std.text.join(filter.endings, ";")))
+        if window.sdl.Sdl.allocate(16) is .Some(room) {
+            kind = room.raw()
+            window.sdl.Sdl.copy_addresses(kind, texts, 16)
+            let _ = window.sdl.Sdl.set_address(properties, c"SDL.filedialog.filters", kind)
+            let _ = window.sdl.Sdl.set_number(properties, c"SDL.filedialog.nfilters", 1)
+        }
+    }
+    let number = match std.hot.try_box_new_shared(Waiting { ticket, told: move told, kind, texts: move texts }) {
+        .Ok(number) => number
+        .Err(back) => { back.answer(.Failed { why: "too many dialogs" }); 0 }
+    }
+    // `SDL_FILEDIALOG_OPENFILE`, `SAVEFILE` and `OPENFOLDER`.
+    if number != 0 { window.sdl.Sdl.file_dialog(match pick.what { .File => 0, .SaveFile => 1, .Folder => 2 }, window.Callbacks.picked(), number, properties) }
+    window.sdl.Sdl.destroy_properties(properties)
+}
+
+priv fn Waiting.answer(move waiting: Waiting, move picked: Picked) needs { window.sdl.Sdl } {
+    let Waiting { ticket, told, kind, texts } = move waiting
+    let _ = told.send(window.Told.Picked { ticket, picked: move picked })
+    std.sync.Sink.release(move told)
+    if kind != 0 { window.sdl.Sdl.free(kind) }
+    for text in texts { window.sdl.Sdl.free(text) }
+}
+
+/// SDL calls this once for each dialog, on any thread. `paths` is a list of addresses that ends with 0.
+@c_fn("window_picked")
+pub fn picked(number: u64, paths: u64, _filter: i32) {
+    provide { window.System, std.Unsafe } {
+        let waiting: Waiting = std.hot.box_into_inner(number)
+        if paths == 0 {
+            waiting.answer(.Failed { why: window.sdl.why() })
+            return
+        }
+        let first = std.ffi.Ptr.from_raw<u64>(paths).read()
+        waiting.answer(if first == 0 { .Nothing } else { .Path(window.sdl.text_at(first)) })
+    }
+}

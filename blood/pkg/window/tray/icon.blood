@@ -1,0 +1,257 @@
+namespace window.tray
+
+/// The icon while it is there. The window that hears its clicks finds this by number; it is held only for moments, because
+/// the menu runs a loop of its own in which everything goes on.
+pub linear struct Icon {
+    priv told: std.sync.Sink<window.Told>
+    priv window: u64
+    priv look: Look
+    priv icon: u64
+    /// The numbers of the messages "the taskbar was made anew" and "show yourself".
+    priv created: u32
+    priv called: u32
+}
+
+const SIDE: i32 = 32
+const ICON: u32 = 1
+/// `WM_APP + 1`: what the icon sends its window.
+const ICON_SAYS: u32 = 0x8001
+const CONTEXTMENU: u32 = 0x7b
+const SETTINGCHANGE: u32 = 0x1a
+const USERDATA: i32 = -21
+
+const ADD: u32 = 0
+const MODIFY: u32 = 1
+const DELETE: u32 = 2
+const SETVERSION: u32 = 4
+
+const HAS_MESSAGE: u32 = 0x1
+const HAS_ICON: u32 = 0x2
+const HAS_TIP: u32 = 0x4
+const HAS_INFO: u32 = 0x10
+const SHOWS_TIP: u32 = 0x80
+
+/// Puts the icon up. The number that finds it again.
+pub fn open(move look: Look, move told: std.sync.Sink<window.Told>) -> u64 needs { window.System } fails { window.Failed } {
+    let at = window.win32.make_window(look.class, window.Callbacks.tray(), 0x80, 0x8000_0000, 0)
+    let icon = Icon {
+        told: move told, window: at, icon: make_icon(look.icon), look: move look
+        created: window.win32.Win32.message_named(window.win32.wide("TaskbarCreated"))
+        called: 0
+    }
+    icon.called = window.win32.Win32.message_named(window.win32.wide(icon.look.call))
+    if at == 0 {
+        let why = window.win32.error()
+        icon.end()
+        fail window.Failed { why }
+    }
+    if !icon.add() {
+        icon.end()
+        fail window.Failed { why: "Windows refused the notification-area icon" }
+    }
+    let number = match std.hot.try_box_new_shared(move icon) { .Ok(number) => number, .Err(back) => { back.end(); 0 } }
+    let _ = window.win32.Win32.set_long(at, USERDATA, number.to_i64())
+    number
+}
+
+priv fn Icon.end(move icon: Icon) needs { window.win32.Win32 } {
+    let Icon { told, window: at, icon: handle, .. } = move icon
+    std.sync.Sink.release(move told)
+    if at != 0 { let _ = window.win32.Win32.destroy_window(at) }
+    if handle != 0 { let _ = window.win32.Win32.destroy_icon(handle) }
+}
+
+/// Takes the icon away.
+pub fn close(number: u64) needs { window.win32.Win32 } {
+    let icon: Icon = std.hot.box_into_inner(number)
+    let removed = data(icon.window)
+    let _ = window.win32.Win32.notify_icon(DELETE, mut removed)
+    let _ = window.win32.Win32.set_long(icon.window, USERDATA, 0)
+    icon.end()
+}
+
+priv fn data(at: u64) -> window.win32.IconData { window.win32.IconData { size: std.mem.size_of<window.win32.IconData>().to_u32(), window: at, id: ICON } }
+
+/// As many units of the text as fit before the last one, which stays zero.
+priv fn fill(mut to: [u16], text: str) {
+    let units = window.win32.wide(text)
+    for i in 0..to.len() - 1 { if i < units.len() - 1 { to[i] = units[i] } }
+}
+
+priv fn Icon.add(icon: Icon) -> bool needs { window.win32.Win32 } {
+    let added = data(icon.window)
+    added.flags = HAS_MESSAGE | HAS_ICON | HAS_TIP | SHOWS_TIP
+    added.message = ICON_SAYS
+    added.icon = icon.icon
+    fill(mut added.tip, icon.look.tip)
+    if window.win32.Win32.notify_icon(ADD, mut added) == 0 { return false }
+    // From version 4 on the icon says where it was clicked and hears the keyboard.
+    added.version = 4
+    let _ = window.win32.Win32.notify_icon(SETVERSION, mut added)
+    true
+}
+
+/// Shows what is new about the icon.
+pub fn change(number: u64, move look: Look) needs { window.System } fails { window.Failed } {
+    let icon: Icon = std.hot.box_take(number)
+    let changed = data(icon.window)
+    if icon.look.icon != look.icon {
+        let before = icon.icon
+        icon.icon = make_icon(look.icon)
+        changed.flags |= HAS_ICON
+        changed.icon = icon.icon
+        if before != 0 { let _ = window.win32.Win32.destroy_icon(before) }
+    }
+    if icon.look.tip != look.tip {
+        fill(mut changed.tip, look.tip)
+        changed.flags |= HAS_TIP | SHOWS_TIP
+    }
+    icon.look = move look
+    std.hot.box_put(number, move icon)
+    if changed.flags != 0 && window.win32.Win32.notify_icon(MODIFY, mut changed) == 0 { fail window.Failed { why: window.win32.error() } }
+}
+
+/// A message at the icon, with the sign of an error.
+pub fn notify(number: u64, title: str, text: str) needs { window.win32.Win32 } fails { window.Failed } {
+    let at = std.hot.with_box(number) { icon: Icon => icon.window }
+    let shown = data(at)
+    shown.flags = HAS_INFO
+    fill(mut shown.info_title, title)
+    fill(mut shown.info, text)
+    shown.info_flags = 3
+    if window.win32.Win32.notify_icon(MODIFY, mut shown) == 0 { fail window.Failed { why: window.win32.error() } }
+}
+
+priv fn place_of(at: u64) -> Option<window.Area> needs { window.win32.Win32 } {
+    let icon = window.win32.IconPlace { window: at, id: ICON }
+    let area = window.win32.Rect {}
+    if window.win32.Win32.icon_place(mut icon, mut area) < 0 { return .None }
+    .Some(window.Area { x: area.left, y: area.top, width: area.right - area.left, height: area.bottom - area.top })
+}
+
+priv fn say(number: u64, said: Said) {
+    std.hot.with_box(number) { icon: Icon => { let _ = icon.told.send(window.Told.Tray(said)) } }
+}
+
+@c_fn("window_tray")
+pub fn hear(at: u64, message: u32, wide: u64, long: i64) -> i64 {
+    provide { window.System } {
+        let number = window.win32.Win32.long(at, USERDATA).to_u64()
+        if number == 0 { return window.win32.Win32.default_procedure(at, message, wide, long) }
+        let (created, called) = std.hot.try_with_box(number, { icon: Icon => (icon.created, icon.called) }) ?? (0u32, 0u32)
+        if message == called && called != 0 {
+            say(number, .Called)
+            return 0
+        }
+        if message == created && created != 0 {
+            std.hot.with_box(number) { icon: Icon => () }
+            again(number)
+            return 0
+        }
+        match message {
+            ICON_SAYS => {
+                match long.to_u64().to_u32() & 0xffff {
+                    0x405 => say(number, .MessageClicked)
+                    0x400 => say(number, .Clicked { icon: place_of(at), at: window.win32.Win32.message_time().to_u32() })
+                    0x401 => say(number, .Keyed)
+                    CONTEXTMENU => {
+                        let menu = std.hot.with_box(number) { icon: Icon => icon.look.menu.clone() }
+                        let (x, y) = (signed(wide), signed(wide >> 16u32))
+                        if choose(at, menu, x, y) is .Some(id) { say(number, .Chosen { id }) }
+                    }
+                    _ => {}
+                }
+                0
+            }
+            SETTINGCHANGE => {
+                say(number, .ThemeChanged)
+                window.win32.Win32.default_procedure(at, message, wide, long)
+            }
+            _ => window.win32.Win32.default_procedure(at, message, wide, long)
+        }
+    }
+}
+
+/// Explorer was started anew and forgot every icon.
+priv fn again(number: u64) needs { window.win32.Win32 } {
+    let icon: Icon = std.hot.box_take(number)
+    if !icon.add() {
+        let _ = icon.told.send(window.Told.Refused { ask: "Tray", why: "Windows refused the notification-area icon after Explorer restarted" })
+    }
+    std.hot.box_put(number, move icon)
+}
+
+priv fn signed(word: u64) -> i32 {
+    let bits = (word & 0xffff).to_i32()
+    if bits >= 0x8000 { bits - 0x10000 } else { bits }
+}
+
+const GRAYED: u32 = 0x1
+const POPUP: u32 = 0x10
+const SEPARATOR: u32 = 0x800
+
+/// Shows the menu there and waits for a choice.
+priv fn choose(at: u64, entries: Vec<Entry>, x: i32, y: i32) -> Option<u32> needs { window.win32.Win32 } {
+    let menu = window.win32.Win32.create_menu()
+    if menu == 0 { return .None }
+    for entry in entries {
+        match entry {
+            .Item { id, text, enabled } => { let _ = window.win32.Win32.append(menu, if enabled { 0 } else { GRAYED }, id.to_u64(), .Some(window.win32.wide(text))) }
+            .Main { id, text } => {
+                let _ = window.win32.Win32.append(menu, 0, id.to_u64(), .Some(window.win32.wide(text)))
+                let _ = window.win32.Win32.set_main_item(menu, id, 0)
+            }
+            .Under { text, items } => {
+                let under = window.win32.Win32.create_menu()
+                if under == 0 { continue }
+                for (id, text) in items { let _ = window.win32.Win32.append(under, 0, id.to_u64(), .Some(window.win32.wide(text))) }
+                without_check_column(under)
+                // It goes with the menu it hangs on.
+                let _ = window.win32.Win32.append(menu, POPUP, under, .Some(window.win32.wide(text)))
+            }
+            .Line => { let _ = window.win32.Win32.append(menu, SEPARATOR, 0, .None) }
+        }
+    }
+    without_check_column(menu)
+    // Without this the menu would stay open when the person clicks elsewhere; the empty message after it is part of the same
+    // advice from Microsoft.
+    let _ = window.win32.Win32.to_front(at)
+    let chosen = window.win32.Win32.choose(menu, 0x100 | 0x80 | 0x2, x, y, at, 0)
+    let _ = window.win32.Win32.post(at, 0, 0, 0)
+    let _ = window.win32.Win32.destroy_menu(menu)
+    if chosen > 0 { .Some(chosen.to_u32()) } else { .None }
+}
+
+/// No entry has a check mark, so no room is kept for one.
+priv fn without_check_column(menu: u64) needs { window.win32.Win32 } {
+    let style = window.win32.MenuInfo { mask: 0x10, style: 0x8000_0000 }
+    let _ = window.win32.Win32.set_menu(menu, mut style)
+}
+
+/// An icon of 32 x 32 pixels given as red, green, blue and opacity. 0 when Windows makes none.
+priv fn make_icon(pixels: Vec<u8>) -> u64 needs { window.System } {
+    let bytes = SIDE.to_u64() * SIDE.to_u64() * 4
+    if pixels.len() != bytes { return 0 }
+    let screen = window.win32.Win32.screen_context(0)
+    let shape = window.win32.Bitmap { width: SIDE, height: 0 - SIDE }
+    let bits: Option<std.ffi.MutPtr<u8>> = .None
+    let color = window.win32.Win32.create_section(screen, mut shape, 0, mut bits, 0, 0)
+    let _ = window.win32.Win32.release_context(0, screen)
+    let .Some(bits) = bits else { return 0 }
+    if color == 0 { return 0 }
+    let turned: Vec<u8> = Vec.with_capacity(bytes)
+    for i in 0..bytes / 4 {
+        turned.push(pixels[i * 4 + 2])
+        turned.push(pixels[i * 4 + 1])
+        turned.push(pixels[i * 4])
+        turned.push(pixels[i * 4 + 3])
+    }
+    window.sdl.Sdl.copy_bytes(bits.raw(), turned, bytes)
+    let empty: [u8; 128] = [0; 128]
+    let mask = window.win32.Win32.create_bitmap(SIDE, SIDE, 1, 1, empty)
+    let parts = window.win32.IconParts { mask, color }
+    let icon = window.win32.Win32.create_icon(mut parts)
+    let _ = window.win32.Win32.delete_object(color)
+    let _ = window.win32.Win32.delete_object(mask)
+    icon
+}

@@ -61,22 +61,20 @@ pub struct Bitmap {
 }
 @repr(C) @derive(Copy)
 pub struct MenuInfo { pub size: u32 = 40, pub mask: u32, pub style: u32 = 0, pub most: u32 = 0, pub background: u64 = 0, pub help: u32 = 0, pub data: u64 = 0 }
-@repr(C) @derive(Copy)
-pub struct Extent { pub width: i32, pub height: i32 }
 /// `UPDATELAYEREDWINDOWINFO`.
 @repr(C) @derive(Copy)
 pub struct LayeredUpdate {
     pub size: u32 = 80
     pub screen: u64
-    pub place: std.ffi.Ptr<Point>
-    pub extent: std.ffi.Ptr<Extent>
+    /// The addresses of a `POINT`, a `SIZE`, and further down another `POINT`, a `BLENDFUNCTION` and a `RECT`.
+    pub place: u64
+    pub extent: u64
     pub source: u64
-    pub source_place: std.ffi.Ptr<Point>
+    pub source_place: u64
     pub key: u32 = 0
-    /// `BLENDFUNCTION`: operation, flags, opacity, format.
-    pub blend: std.ffi.Ptr<u32>
+    pub blend: u64
     pub flags: u32
-    pub dirty: std.ffi.Ptr<Rect>
+    pub dirty: u64
 }
 /// `DROPFILES`.
 @repr(C) @derive(Copy)
@@ -147,6 +145,15 @@ pub shareable extern service Win32 {
     @target(os = "windows") fn notify_icon(what: u32, mut data: IconData) -> i32 = "Shell_NotifyIconW"
     @target(os = "windows") fn icon_place(mut icon: IconPlace, mut area: Rect) -> i32 = "Shell_NotifyIconGetRect"
 
+    @target(os = "windows") fn open_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os = "windows") fn path_of(file: u64, @ptr mut path: [u16], room: u32, how: u32) -> u32 = "GetFinalPathNameByHandleW"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn begin_com(reserved: u64, how: u32) -> i32 = "CoInitializeEx"
+    @target(os = "windows") fn end_com() = "CoUninitialize"
+    @target(os = "windows") fn create_object(mut class: Guid, outer: u64, where_: u32, mut interface: Guid, mut out: u64) -> i32 = "CoCreateInstance"
+    @target(os = "windows") fn free_com(memory: u64) = "CoTaskMemFree"
+    @target(os = "windows") fn item_of(@ptr path: [u16], context: u64, mut interface: Guid, mut out: u64) -> i32 = "SHCreateItemFromParsingName"
+    @target(os = "windows") fn start_thread(security: u64, stack: u64, entry: std.ffi.CFn<u64>, argument: u64, flags: u32, thread: u64) -> u64 = "CreateThread"
     @target(os = "windows") fn open_clipboard(window: u64) -> i32 = "OpenClipboard"
     @target(os = "windows") fn empty_clipboard() -> i32 = "EmptyClipboard"
     @target(os = "windows") fn give_clipboard(format: u32, memory: u64) -> u64 = "SetClipboardData"
@@ -199,3 +206,26 @@ pub fn narrow(units: [u16]) -> str {
 
 /// Rust's text for the system's last error, `why (os error 5)`, without the words: they are in the person's language.
 pub fn error() -> str needs { Win32 } { "Windows error ${Win32.last_error()}" }
+
+/// The file's own path as Windows writes it, links followed, with the zero that ends it. `.None` when there is no such file.
+pub fn full_path(path: str) -> Option<Vec<u16>> needs { Win32 } {
+    // No access, shared with everybody, only if it is there; the flag opens folders too.
+    let file = Win32.open_file(wide(path), 0, 0x7, 0, 3, 0x0200_0000, 0)
+    if file == 0 || file == 0xffff_ffff_ffff_ffff { return .None }
+    let units: Vec<u16> = [0 for _ in 0..512]
+    let length = Win32.path_of(file, mut units, 512, 0).to_u64()
+    if length > 512 {
+        units = [0 for _ in 0..length]
+        length = Win32.path_of(file, mut units, length.to_u32(), 0).to_u64()
+    }
+    let _ = Win32.close(file)
+    if length == 0 || length >= units.len() { return .None }
+    let text = narrow(units)
+    // `\\?\C:\..` is `C:\..`, and `\\?\UNC\server\..` is `\\server\..`.
+    let from: u64 = if text.starts_with(r"\\?\UNC\") { 6 } else if text.starts_with(r"\\?\") && length > 5 && units[5] == ':' { 4 } else { 0 }
+    let out: Vec<u16> = Vec.with_capacity(length - from + 1)
+    for i in from..length { out.push(units[i]) }
+    if from == 6 { out[0] = '\\' }
+    out.push(0)
+    .Some(out)
+}

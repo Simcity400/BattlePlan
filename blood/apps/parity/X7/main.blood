@@ -3,6 +3,7 @@
 ///   x7 keys              prints what arrives until the window is closed; `drive.py` sends the input
 ///   x7 names             prints the keys
 ///   x7 copy FILE         puts a file on the clipboard
+///   x7 drag              asks for things while Windows moves the window in a loop of its own
 ///   x7 told              as `shapes`, but prints what the package tells
 namespace parity_x7
 
@@ -48,6 +49,7 @@ priv fn work_of(
         "popout" => shapes(asks, told, bell, false, false)
         "told" => shapes(asks, told, bell, true, true)
         "keys" => keys(asks, told, bell)
+        "drag" => drag(asks, told, bell)
         "copy" => { bell.ask(asks, .CopyFile(given[1].clone())); settle(told, true) }
         _ => say("nothing to do")
     }
@@ -55,21 +57,30 @@ priv fn work_of(
     0
 }
 
-/// Takes everything until nothing came for a fifth of a second, and says which window opened.
-priv fn settle(told: std.sync.Channel<window.Told>, loud: bool) -> u64 needs { std.sys.Stdio } {
-    let handle: u64 = 0
-    while (told.recv_timeout(200_000_000)).ok() is .Some(next) {
-        if next is .Opened { native: .Windows { window: at, .. }, .. } { handle = at }
+/// Takes everything until nothing came for a fifth of a second.
+priv fn settle(told: std.sync.Channel<window.Told>, loud: bool) needs { std.sys.Stdio } {
+    while (told.recv_timeout(200_000_000)).ok() is .Some(next) { if loud { say(told_text(next)) } }
+}
+
+/// Waits until the window is open. Its handle on Windows.
+priv fn opened(told: std.sync.Channel<window.Told>, loud: bool) -> u64 needs { std.sys.Stdio } {
+    while (try told.recv()).ok() is .Some(next) {
         if loud { say(told_text(next)) }
+        match next {
+            .Opened { native: .Windows { window: at, .. }, .. } => { return at }
+            .Opened { .. } | .NotOpened { .. } => { return 0 }
+            _ => {}
+        }
     }
-    handle
+    0
 }
 
 priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, shadow: bool, loud: bool) needs { window.System, Look, std.sys.Stdio } {
-    let _ = settle(told, loud)
+    settle(told, loud)
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }), shadow }
     bell.ask(asks, .Open { window: MAIN, wish })
-    let handle = settle(told, loud)
+    let handle = opened(told, loud)
+    settle(told, loud)
     say(facts(handle))
     for step in ["open", "show", "resize", "place", "maximise", "restore", "minimise", "to front", "full screen", "window again", "maximise again", "full screen from maximised", "maximised again"] {
         say("-- $step")
@@ -85,7 +96,7 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
             "window again" | "maximised again" => bell.ask(asks, .FullScreen { window: MAIN, on: false })
             _ => {}
         }
-        let _ = settle(told, loud)
+        settle(told, loud)
         say(facts(handle))
     }
 }
@@ -93,8 +104,9 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
 priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
     bell.ask(asks, .Open { window: MAIN, wish })
+    let _ = opened(told, false)
     bell.ask(asks, .Show(MAIN))
-    let _ = settle(told, false)
+    settle(told, false)
     say("ready")
     while (try told.recv()).ok() is .Some(next) {
         match next {
@@ -103,6 +115,30 @@ priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.T
             _ => {}
         }
     }
+}
+
+/// The title bar is held, so the main thread sits in Windows' own loop. What is asked now must still happen now.
+priv fn drag(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    let handle = opened(told, false)
+    bell.ask(asks, .Show(MAIN))
+    settle(told, false)
+    // The button is not really down, so a drag with it ends at once, and the program has to hear that it is up again.
+    let _ = window.win32.Win32.post(handle, 0x200, 1, 0x0010_0010)
+    let _ = window.win32.Win32.post(handle, 0x201, 1, 0x0010_0010)
+    bell.ask(asks, .Drag(MAIN))
+    settle(told, true)
+    // "Move" of the window's menu, which goes on until a key ends it.
+    let _ = window.win32.Win32.post(handle, 0x112, 0xf010, 0)
+    settle(told, true)
+    say("in the system's loop: ${in_the_systems_loop(handle)}")
+    bell.ask(asks, .Resize { window: MAIN, size: window.Size { width: 700, height: 450 } })
+    settle(told, true)
+    say("still in it: ${in_the_systems_loop(handle)}")
+    let _ = window.win32.Win32.post(handle, 0x100, 0x1b, 0x0001_0001)
+    settle(told, true)
+    say("in it after Escape: ${in_the_systems_loop(handle)}")
 }
 
 priv fn names() -> u8 needs { std.sys.Stdio } {

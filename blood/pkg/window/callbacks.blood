@@ -6,6 +6,9 @@ pub shareable extern service Callbacks {
     @c_symbol("window_rung") fn rung() -> std.ffi.CFn<u64>
     @c_symbol("window_framed") fn framed() -> std.ffi.CFn<u64>
     @c_symbol("window_pointed") fn pointed() -> std.ffi.CFn<u64>
+    @c_symbol("window_tray") fn tray() -> std.ffi.CFn<u64>
+    @c_symbol("window_picked") fn picked() -> std.ffi.CFn<u64>
+    @c_symbol("window_dialog") fn dialog() -> std.ffi.CFn<u64>
 }
 
 /// Everything this package needs of the system. `main` provides it.

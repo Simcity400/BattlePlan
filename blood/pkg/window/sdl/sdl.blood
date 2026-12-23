@@ -157,6 +157,10 @@ pub shareable extern service Sdl {
     fn allocate(size: u64) -> Option<std.ffi.MutPtr<u8>> = "SDL_malloc"
     fn free(memory: u64) = "SDL_free"
     fn copy_wide(to: std.ffi.MutPtr<u8>, @ptr from: [u16], bytes: u64) = "SDL_memcpy"
+    /// `to` is an address with room for `bytes`.
+    fn copy_bytes(to: u64, @ptr from: [u8], bytes: u64) = "SDL_memcpy"
+    fn copy_ints(to: u64, @ptr from: [i32], bytes: u64) = "SDL_memcpy"
+    fn copy_addresses(to: u64, @ptr from: [u64], bytes: u64) = "SDL_memcpy"
     fn copy_numbers(@ptr mut to: [u32], from: std.ffi.MutPtr<u32>, bytes: u64) = "SDL_memcpy"
     fn copy_mode(mut to: DisplayMode, from: std.ffi.Ptr<DisplayMode>, bytes: u64) = "SDL_memcpy"
     fn is_main_thread() -> bool = "SDL_IsMainThread"
@@ -175,6 +179,7 @@ pub shareable extern service Sdl {
     fn set_number(properties: u32, name: std.ffi.CStr, value: i64) -> bool = "SDL_SetNumberProperty"
     fn set_flag(properties: u32, name: std.ffi.CStr, value: bool) -> bool = "SDL_SetBooleanProperty"
     fn set_address(properties: u32, name: std.ffi.CStr, value: u64) -> bool = "SDL_SetPointerProperty"
+    fn set_window(properties: u32, name: std.ffi.CStr, value: Window) -> bool = "SDL_SetPointerProperty"
     fn address(properties: u32, name: std.ffi.CStr, otherwise: u64) -> u64 = "SDL_GetPointerProperty"
     fn number(properties: u32, name: std.ffi.CStr, otherwise: i64) -> i64 = "SDL_GetNumberProperty"
 
@@ -230,7 +235,7 @@ pub shareable extern service Sdl {
     fn clipboard() -> Option<std.ffi.CStr> = "SDL_GetClipboardText"
 
     /// `chosen` gets `user`, the paths (null after an error, empty after Cancel) and the filter's number, on any thread.
-    fn file_dialog(kind: i32, chosen: std.ffi.CFn<|u64, Option<std.ffi.Ptr<Option<std.ffi.CStr>>>, i32| -> ()>, user: u64, properties: u32) = "SDL_ShowFileDialogWithProperties"
+    fn file_dialog(kind: i32, chosen: std.ffi.CFn<u64>, user: u64, properties: u32) = "SDL_ShowFileDialogWithProperties"
     fn message_box(kind: u32, title: std.ffi.CStr, text: std.ffi.CStr, over: Window) -> bool = "SDL_ShowSimpleMessageBox"
 
     /// These may be called from any thread.
@@ -260,6 +265,14 @@ pub fn text(text: str) -> std.ffi.CStr needs { std.mem.Arena } {
 pub fn keep_wide(units: [u16]) -> u64 needs { Sdl } {
     let .Some(room) = Sdl.allocate(units.len() * 2) else { assert false; return 0 }
     Sdl.copy_wide(room, units, units.len() * 2)
+    room.raw()
+}
+
+pub fn keep_text(text: str) -> u64 needs { Sdl } {
+    let bytes = std.bytes.of_str(text.replace("\0", ""))
+    bytes.push(0)
+    let .Some(room) = Sdl.allocate(bytes.len()) else { assert false; return 0 }
+    Sdl.copy_bytes(room.raw(), bytes, bytes.len())
     room.raw()
 }
 

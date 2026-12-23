@@ -15,11 +15,13 @@ Package {
             "CreateIconIndirect", "DestroyIcon", "Shell_NotifyIconW", "Shell_NotifyIconGetRect",
             "OpenClipboard", "EmptyClipboard", "SetClipboardData", "CloseClipboard",
             "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "CreateBitmap", "SelectObject", "DeleteObject",
+            "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoTaskMemFree", "SHCreateItemFromParsingName", "CreateThread", "CloseHandle",
+            "CreateFileW", "GetFinalPathNameByHandleW", "GetTickCount",
             "ImmAssociateContextEx", "DwmSetWindowAttribute", "RegGetValueW",
         ]
         windows: Link {
             lib_dirs: ["native/sdl", "native/accesskit"]
-            libs: ["SDL3", "user32", "gdi32", "shell32", "comctl32", "imm32", "dwmapi", "advapi32"]
+            libs: ["SDL3", "user32", "gdi32", "shell32", "comctl32", "imm32", "dwmapi", "advapi32", "ole32"]
         }
     }
 }

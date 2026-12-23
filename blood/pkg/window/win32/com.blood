@@ -1,0 +1,41 @@
+/// The few objects of the Windows shell that this package calls: file dialogs and the taskbar's list.
+namespace window.win32
+
+/// `GUID`.
+@repr(C) @derive(Copy)
+pub struct Guid { pub a: u32, pub b: u16, pub c: u16, pub d: [u8; 8] }
+
+/// `COMDLG_FILTERSPEC`: two addresses of texts.
+@repr(C) @derive(Copy)
+pub struct FileKind { pub name: u64, pub endings: u64 }
+
+/// A call names its function by the address in the object's table (`method`); `this` is the object. Only a function that C
+/// calls can provide this, because it takes `std.Unsafe`.
+pub extern service Com {
+    @indirect fn call(function: u64, this: u64) -> u32;
+    @indirect fn with_number(function: u64, this: u64, value: u64) -> i32;
+    @indirect fn with_flags(function: u64, this: u64, flags: u32) -> i32;
+    @indirect fn with_text(function: u64, this: u64, @ptr text: [u16]) -> i32;
+    @indirect fn with_kinds(function: u64, this: u64, count: u32, @ptr kinds: [FileKind]) -> i32;
+    @indirect fn answer(function: u64, this: u64, mut out: u64) -> i32;
+    @indirect fn text_as(function: u64, this: u64, form: u32, mut out: u64) -> i32;
+}
+
+/// The address of the function at this place of the object's table. The first three belong to every object; 2 lets it go.
+pub fn method(this: u64, place: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(this).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(place)
+}
+
+pub fn let_go(this: u64) needs { Com, std.Unsafe } { let _ = Com.call(method(this, 2), this) }
+
+const TASKBAR_LIST: Guid = Guid { a: 0x56fd_f344, b: 0xfd6d, c: 0x11d0, d: [0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90] }
+const TASKBAR_LIST_CALLS: Guid = Guid { a: 0x56fd_f342, b: 0xfd6d, c: 0x11d0, d: [0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90] }
+
+/// Takes the window's button off the taskbar. It comes back each time the window is shown.
+pub fn off_the_taskbar(handle: u64) needs { Win32, Com, std.Unsafe } {
+    let (class, interface, list): (Guid, Guid, u64) = (TASKBAR_LIST, TASKBAR_LIST_CALLS, 0)
+    if Win32.create_object(mut class, 0, 1, mut interface, mut list) < 0 { return }
+    if Com.call(method(list, 3), list) == 0 { let _ = Com.with_number(method(list, 5), list, handle) }
+    let_go(list)
+}
