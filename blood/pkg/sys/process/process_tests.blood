@@ -127,7 +127,8 @@ test "children are counted while they live and remembered when they end" {
         let gone = census.prune_exited()
         assert gone.len() == 1 && gone[0].id == 1 && !gone[0].alive
         assert gone[0].current.private == 0 && gone[0].current.working_set == 0
-        assert gone[0].observed_peak_private >= sample.children[0].current.private
+        assert sample.children[0].current.peak_private > 0
+        assert gone[0].observed_peak_private >= sample.children[0].current.peak_private
         assert ended(one)
 
         assert census.untrack(1) == .None
