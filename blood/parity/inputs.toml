@@ -3,7 +3,7 @@
 
 [reference]
 app = "19f46a0997"       # battleplan, battleplan-cli, battleplan-recorder and viewer, as they are at this commit
-exporter = "92373fbd1c"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
+exporter = "008bba4279"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
 pictures = "f27fc7989d"  # the commit of blood-reference that built the app whose map stands still between commands, for blood/e2e
 
 [recording.spain1]

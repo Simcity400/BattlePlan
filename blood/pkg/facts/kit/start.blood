@@ -1,0 +1,13 @@
+/// When the campaign began. Before that hour nothing happened, so what is counted from it on is counted whole.
+namespace facts.kit
+
+pub const CAMPAIGN_START: Field = CAMPAIGN.field("start")
+
+/// The first hour of the campaign: the recorded one, or for older recordings the one that the game gives every new game.
+pub fn campaign_start(tables: Tables) -> Option<i32> needs { Content } {
+    let campaign: view TableAt = tables.at(CAMPAIGN)
+    if campaign.find(0, 0) is .Some(row) {
+        if campaign.number(CAMPAIGN_START, row) is .Some(start) && start >= std.i32.MIN.to_i64() && start <= std.i32.MAX.to_i64() { return .Some(start.to_i32()) }
+    }
+    Content.first_hour()
+}

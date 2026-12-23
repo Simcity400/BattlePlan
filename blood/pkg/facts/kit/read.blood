@@ -1,0 +1,64 @@
+/// Reading tables at one hour. Whoever answers several questions gathers what they read first, so every section is unpacked
+/// once.
+namespace facts.kit
+
+/// The tables with the wanted columns at an hour of a run, and the hours in which nothing in them changes. A table that is
+/// not there or cannot be read refuses only itself.
+pub fn read_tables(on: record.file.Recording, kept: record.hour.Kept, tables: [Wanted], at: record.file.RunHour) -> (Tables, record.hour.Held) needs { record.file.Reading, std.tasks.Tasks } {
+    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(table.table), fields: [record.file.Field.Value(field.column) for field in table.fields], rows: .All } for table in tables]
+    let read = record.hour.read(on, kept, wishes, [at])
+    let held = record.hour.Held.EVER
+    let stood: Vec<TableAt> = Vec.with_capacity(tables.len())
+    let place: u64 = 0
+    for planes in move read {
+        held = held.and(planes.held)
+        stood.push(table_of(on, kept, tables[place], at.run, move planes))
+        place += 1
+    }
+    (Tables { hour: at.hour, held: stood }, held)
+}
+priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, run: u32, move planes: record.hour.Planes) -> TableAt needs { record.file.Reading, std.tasks.Tasks } {
+    let stand: Stand = match planes.standing {
+        .Complete => .Complete
+        .Truncated { .. } => .InPart
+        .NotRecorded { .. } => .NotRecorded
+        _ => .Unavailable
+    }
+    if stand != .Complete && stand != .InPart { return TableAt.nothing(wanted.table, stand) }
+    for at in 0..wanted.fields.len() { if planes.columns[at].kind != wanted.fields[at].kind() { return TableAt.nothing(wanted.table, .Unavailable) } }
+    let .Some(held) = on.run(run) else { return TableAt.nothing(wanted.table, .Unavailable) }
+    let .Some(directory) = held.directory.table(.Recorded(wanted.table)) else { return TableAt.nothing(wanted.table, .Unavailable) }
+    let keys = on.keys_of(kept, directory) catch { _ => return TableAt.nothing(wanted.table, .Unavailable) }
+    let record.hour.Planes { alive, columns, .. } = move planes
+    TableAt.with(wanted, stand, move keys, move alive, move columns)
+}
+
+pub fn stand_of(standing: record.file.Standing) -> Stand {
+    match standing {
+        .Complete => .Complete
+        .Truncated { .. } => .InPart
+        .NotRecorded { .. } => .NotRecorded
+        .Unavailable { .. } | .Withheld { .. } => .Unavailable
+    }
+}
+
+/// Tables of which nothing can be read.
+pub fn Tables.nothing(tables: [Wanted], hour: i32) -> Tables { Tables { hour, held: [TableAt.nothing(table.table, .Unavailable) for table in tables] } }
+
+/// The last hour of a run, no later than `before`, in which all of these tables are whole.
+pub fn last_whole_hour(run: record.file.Run, tables: [u16], before: i32) -> Option<i32> {
+    let hour = before
+    while hour >= run.directory.first {
+        let next = hour
+        for table in tables {
+            let directory = run.directory.table(.Recorded(table))?
+            if stand_of(directory.standing_at(hour)) == .Complete { continue }
+            let from = run.directory.first
+            for standing in directory.standings { if standing.from <= hour { from = std.num.max(from, standing.from) } }
+            next = std.num.min(next, from.saturating_sub(1))
+        }
+        if next == hour { return .Some(hour) }
+        hour = next
+    }
+    .None
+}

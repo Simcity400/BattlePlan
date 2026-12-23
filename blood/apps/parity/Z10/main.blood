@@ -1,0 +1,138 @@
+/// `answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on]`: what `reference answers` writes, from
+/// our side. DATASET[CHOICES]@BRANCH.txt has a line for each hour: the hour, the length of the reply and its SHA-256; with
+/// `--full on` the replies themselves stand in DATASET[CHOICES]@BRANCH/HOUR.json.
+namespace parity_z10
+
+struct Failed { message: str }
+
+struct Asked { recording: str, hours: str, only: str, image: str, out: str, full: bool }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 2 || args[0] != "answers" { fail Failed { message: "answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on]" } }
+        let asked = asked_of(args)?
+        let image = std.sys.Fs.read_text("${asked.image}/image.txt") catch { _ => fail Failed { message: "${asked.image} holds no image.txt" } }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, Pictured(move Image.read(image)) } { answers(asked)? }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
+    let asked = Asked { recording: args[1].clone(), hours: "", only: "", image: "", out: "", full: false }
+    let at: u64 = 2
+    while at + 1 < args.len() {
+        let word = args[at + 1].clone()
+        match args[at] {
+            "--hours" => asked.hours = word
+            "--only" => asked.only = word
+            "--image" => asked.image = word
+            "--out" => asked.out = word
+            "--full" => asked.full = word == "on"
+            _ => fail Failed { message: "${args[at]} is no option" }
+        }
+        at += 2
+    }
+    asked
+}
+
+/// The datasets of a name, with every choice.
+priv fn datasets_of(name: str) -> Vec<facts.all.Dataset> {
+    if name == "production.lines" { return [.ProductionLines] }
+    let datasets: Vec<facts.all.Dataset> = []
+    if name == "land.equipment-losses-months" {
+        for ledger in [facts.land.Ledger.Combat, facts.land.Ledger.Attrition, facts.land.Ledger.Recovered, facts.land.Ledger.Enemy] {
+            for stack in [facts.land.Stack.Type, facts.land.Stack.ArmyGroup] { datasets.push(.EquipmentLossesMonths { ledger, stack }) }
+        }
+    }
+    datasets
+}
+priv fn title(dataset: facts.all.Dataset, branch: u64) -> str {
+    let descriptor = dataset.descriptor()
+    if descriptor.choices.is_empty() { "${descriptor.name}@$branch" } else { "${descriptor.name}[${descriptor.choices.replace("&", ",")}]@$branch" }
+}
+
+/// Hours of runs, `run hour` a line.
+priv fn read_hours(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    let hours: Vec<(u32, i32)> = []
+    for line in game.text.lines(text) {
+        let blank = std.bytes.find_byte(line, 0, line.len(), ' ')
+        if blank == line.len() { continue }
+        let run: u32 = std.num.parse_u32(line[..blank]) ?? 0
+        let hour: i32 = std.num.parse_i32(line[blank + 1..]) ?? 0
+        hours.push((run, hour))
+    }
+    hours
+}
+
+/// One reply to make.
+priv struct Job { line: u64, dataset: u64, hour: i32 }
+
+priv fn answers(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content, Unanswered } fails { Failed } {
+    let datasets = datasets_of(asked.only)
+    if datasets.is_empty() { fail Failed { message: "no dataset is called ${asked.only}" } }
+    let hours = read_hours(asked.hours)?
+    std.sys.Fs.make_dir_all(asked.out) catch { _ => fail Failed { message: "${asked.out} cannot be made" } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    write_all(opened, asked, datasets, hours)?
+    let open = Unanswered.told()
+    if !open.is_empty() {
+        for question in open { std.sys.Stdio.eprintln(question) }
+        fail Failed { message: "${open.len()} questions are not in the image" }
+    }
+}
+
+priv fn write_all(campaign: campaign.open.Campaign, asked: Asked, datasets: [facts.all.Dataset], hours: [(u32, i32)]) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let named: str = ""
+    for dataset in datasets {
+        for line in campaign.lines { named.push("${title(dataset, line.branch.id)}\n") }
+    }
+    write(asked, "asked.txt", std.bytes.of_str(named))?
+    for at in 0..campaign.lines.len() {
+        let wanted: Vec<i32> = []
+        for (run, hour) in hours {
+            if campaign.lines[at].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { wanted.push(hour) }
+        }
+        wanted.sort()
+        wanted.dedup()
+        for dataset in 0..datasets.len() {
+            let jobs: Vec<Job> = [Job { line: at, dataset, hour } for hour in wanted]
+            let replies = std.tasks.par_map(jobs) { job => reply_to(campaign, datasets[job.dataset], job) }
+            let name = title(datasets[dataset], campaign.lines[at].branch.id)
+            let lines: str = ""
+            for place in 0..jobs.len() {
+                lines.push("${jobs[place].hour}\t${replies[place].len()}\t${hex(std.crypto.sha256(replies[place]))}\n")
+                if asked.full {
+                    std.sys.Fs.make_dir_all("${asked.out}/$name") catch { _ => fail Failed { message: "$name cannot be made" } }
+                    write(asked, "$name/${jobs[place].hour}.json", replies[place])?
+                }
+            }
+            write(asked, "$name.txt", std.bytes.of_str(lines))?
+        }
+    }
+}
+priv fn hex(digest: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in digest { out.push_hex(byte.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+priv fn write(asked: Asked, name: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.write("${asked.out}/$name", bytes) catch { _ => fail Failed { message: "$name cannot be written" } }
+}
+
+priv fn reply_to(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, job: Job) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let branch = campaign.lines[job.line].branch.id
+    let given = campaign.answers(job.line, job.hour, [dataset]) catch { gap => return std.bytes.of_str(gap.reason) }
+    let answer = given[0].clone()
+    let rows: Vec<u32> = [row.to_u32() for row in 0..answer.keys.len()]
+    let names = campaign.names(dataset, answer, rows)
+    let keys = campaign.keys(dataset, answer)
+    reply(dataset, branch, job.hour, Keyed { answer, names, keys }).into_vec()
+}

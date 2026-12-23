@@ -1,0 +1,152 @@
+/// The list of all datasets and findings, and the one way to ask them. A new dataset is a new case here.
+namespace facts.all
+
+/// A dataset with the choices it is asked with.
+@derive(Copy, Eq)
+pub enum Dataset {
+    /// `production.lines`
+    ProductionLines
+    /// `land.equipment-losses-months`
+    EquipmentLossesMonths { ledger: facts.land.Ledger, stack: facts.land.Stack }
+}
+
+/// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
+@derive(Copy, Eq)
+pub enum CellKind { Figure, Text, Art }
+pub struct Column { pub key: str, pub label: str, pub kind: CellKind, pub unit: str = "", pub decimals: u8 = 0 }
+pub struct Descriptor { pub name: str, pub version: u32, pub choices: str, pub columns: Vec<Column> }
+
+pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
+    match dataset {
+        .ProductionLines => Descriptor { name: "production.lines", version: 13, choices: "", columns: [
+            Column { key: "name", label: "Name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
+            Column { key: "factory", label: "Factories", kind: .Text }, Column { key: "category", label: "Category", kind: .Text }
+            Column { key: "category-art", label: "category-art", kind: .Art }, Column { key: "category-key", label: "category-key", kind: .Text }
+            Column { key: "active", label: "Factories", kind: .Figure }, Column { key: "max", label: "Max Factories", kind: .Figure }
+            Column { key: "requested", label: "Requested", kind: .Figure }, Column { key: "efficiency", label: "Efficiency", kind: .Figure, unit: "%" }
+            Column { key: "output", label: "Output Per Week At Line Speed", kind: .Figure, unit: "Units", decimals: 5 }
+            Column { key: "produced", label: "Produced", kind: .Figure, unit: "Units" }, Column { key: "priority", label: "Priority", kind: .Figure }
+            Column { key: "cost", label: "IC Per Unit", kind: .Figure, unit: "IC", decimals: 5 }
+            Column { key: "mio", label: "MIO", kind: .Text }, Column { key: "mio-art", label: "MIO Icon", kind: .Art }
+        ] }
+        .EquipmentLossesMonths { ledger, stack } => {
+            let of = match ledger { .Combat => "combat", .Attrition => "attrition", .Recovered => "recovered", .Enemy => "enemy" }
+            Descriptor { name: "land.equipment-losses-months", version: 10, choices: "ledger=$of&stack=${if stack == .Type { "type" } else { "army-group" }}", columns: [
+                Column { key: "slot", label: "Slot", kind: .Figure }, Column { key: "month", label: "Month", kind: .Figure }
+                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "Name", kind: .Text }
+                Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
+            ] }
+        }
+    }
+}
+
+/// The findings of one run. What is not there was not asked for.
+pub struct Found { pub equipment_losses: Option<facts.land.EquipmentLosses> }
+@derive(Copy, Eq)
+pub enum Finding { EquipmentLosses }
+/// The findings that a dataset cannot do without.
+pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
+    match dataset {
+        .ProductionLines => []
+        .EquipmentLossesMonths { .. } => [.EquipmentLosses]
+    }
+}
+
+/// A finding on its way through a run.
+@derive(facts.sweep.Sweep)
+enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>) }
+
+/// Makes the wanted findings of one run in one pass. This is the only way a finding is made.
+pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let sweeps: Vec<AnySweep> = []
+    for finding in wanted {
+        match finding { .EquipmentLosses => sweeps.push(.EquipmentLosses(Box.new(facts.land.LossSweep.new()))) }
+    }
+    facts.sweep.sweep(on, run, mut sweeps, mut unpacker)?
+    let found = Found { equipment_losses: .None }
+    for sweep in move sweeps {
+        match move sweep {
+            .EquipmentLosses(boxed) => {
+                let held = move boxed
+                found.equipment_losses = .Some(facts.land.LossSweep.found(held.take()))
+            }
+        }
+    }
+    found
+}
+
+/// What a line has gathered when it comes to a run.
+pub enum Entry { Nothing, Lines(facts.production.LineTotals), Losses(facts.land.LossEntry) }
+
+/// The columns that the figures of a dataset rest on, and those that its names need besides.
+pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .ProductionLines => facts.production.lines_reads()
+        .EquipmentLossesMonths { .. } => facts.land.losses_reads()
+    }
+}
+pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .ProductionLines => facts.production.lines_name_reads()
+        .EquipmentLossesMonths { .. } => []
+    }
+}
+
+/// A dataset at an hour that a run answers for, with what the line brought into the run and what was found in it.
+pub struct Ask { pub dataset: Dataset, pub at: record.file.RunHour, pub entry: Entry }
+
+/// The figures of all asks. What they read at one hour is read together, each section once.
+pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], asks: [Ask]) -> Vec<facts.kit.Answer> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let hours: Vec<record.file.RunHour> = [ask.at for ask in asks]
+    hours.sort()
+    hours.dedup()
+    let given: Vec<Option<facts.kit.Answer>> = [.None for _ in asks]
+    for at in hours {
+        let fields: Vec<facts.kit.Field> = []
+        for ask in asks { if ask.at == at { for field in ask.dataset.reads() { fields.push(field) } } }
+        let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(fields), at)
+        for place in 0..asks.len() { if asks[place].at == at { given[place] = .Some(answer(tables, held, found, asks[place])) } }
+    }
+    let all: Vec<facts.kit.Answer> = []
+    for one in move given { if one is .Some(answer) { all.push(move answer) } }
+    all
+}
+priv fn answer(tables: facts.kit.Tables, held: record.hour.Held, found: [Found], ask: Ask) -> facts.kit.Answer needs { facts.kit.Content } {
+    let answer = match ask.dataset {
+        .ProductionLines => if ask.entry is .Lines(totals) { facts.production.lines(tables, ask.at, totals) } else { facts.production.lines(tables, ask.at, facts.production.LineTotals.nothing()) }
+        .EquipmentLossesMonths { ledger, stack } => {
+            let losses: Option<view facts.land.EquipmentLosses> = losses_of(found, ask.at.run)
+            let .Some(own) = losses else { return facts.kit.Answer.refused(ask.at, [], value.missing.Missing.whole("This was not worked out")) }
+            if ask.entry is .Losses(entry) { facts.land.losses(tables, ask.at, own, entry, ledger, stack) } else { facts.land.losses(tables, ask.at, own, facts.land.LossEntry.first(std.i32.MIN), ledger, stack) }
+        }
+    }
+    answer.held = held
+    answer
+}
+/// The losses that were found in a run, if they were asked for.
+pub fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> {
+    if run.to_u64() >= found.len() { return .None }
+    if found[run.to_u64()].equipment_losses is .Some(losses) { .Some(losses) } else { .None }
+}
+
+/// The names of some rows of an answer.
+pub fn names(on: record.file.Recording, kept: record.hour.Kept, dataset: Dataset, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    match dataset {
+        .ProductionLines => {
+            let (tables, _) = facts.kit.read_tables(on, kept, facts.kit.wanted(dataset.name_reads()), answer.at)
+            facts.production.line_names(tables, answer, rows)
+        }
+        .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, rows, stack)
+    }
+}
+/// The keys of all rows of an answer, spelled.
+pub fn keys(on: record.file.Recording, kept: record.hour.Kept, dataset: Dataset, answer: facts.kit.Answer) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } {
+    match dataset {
+        .ProductionLines => {
+            let (tables, _) = facts.kit.read_tables(on, kept, facts.kit.wanted(facts.kit.HOLDING_READS), answer.at)
+            let holding = facts.kit.Holding.at(tables)
+            [facts.production.line_key(holding, key) for key in answer.keys]
+        }
+        .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row) for row in 0..answer.keys.len()]
+    }
+}

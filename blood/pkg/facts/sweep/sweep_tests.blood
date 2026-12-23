@@ -1,0 +1,69 @@
+namespace facts.sweep
+
+const NUMBER: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("active_factories")
+const TEXT: facts.kit.Field = facts.kit.TAG_HOLDERS.field("tag")
+
+priv fn change(hour: i32, row: u32, number: i64) -> Change { Change { hour, row, state: .Value, number, from: 0, length: 0 } }
+priv fn two_tables() -> Past {
+    let past = Past.new([facts.kit.made_table([NUMBER], .Complete, [(facts.kit.key(0, 5), [.Number(1)]), (facts.kit.key(0, 6), [.Number(2)])]), facts.kit.made_table([TEXT], .Complete, [(facts.kit.key(0, 7), [facts.kit.text("GER")])])])
+    past.begin(100, false)
+    past
+}
+
+test "an hour can be taken back and done again" {
+    let past = two_tables()
+    past.change(0, 0, change(100, 0, 9), [])
+    past.change(0, ALIVE, Change { hour: 100, row: 1, state: .Absent, number: 0, from: 0, length: 0 }, [])
+    past.change(1, 0, Change { hour: 100, row: 0, state: .Value, number: 0, from: 0, length: 3 }, "ITA")
+    past.stand(1, .InPart)
+    past.settle()
+    assert past.moves(facts.kit.PRODUCTION_LINES).touched == [0u32] && past.moves(facts.kit.PRODUCTION_LINES).died == [1u32]
+    assert past.moves(facts.kit.TAG_HOLDERS).stood && past.at(facts.kit.TAG_HOLDERS).stand == .InPart
+    past.go_to(99)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(1) && past.at(facts.kit.PRODUCTION_LINES).holds(1)
+    assert past.at(facts.kit.TAG_HOLDERS).complete() && (past.at(facts.kit.TAG_HOLDERS).bytes(TEXT, 0) ?? []).eq("GER")
+    past.go_to(100)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(9) && !past.at(facts.kit.PRODUCTION_LINES).holds(1)
+    assert (past.at(facts.kit.TAG_HOLDERS).bytes(TEXT, 0) ?? []).eq("ITA") && past.at(facts.kit.TAG_HOLDERS).stand == .InPart
+}
+
+test "a cell that changes twice in an hour goes back to what it was" {
+    let past = two_tables()
+    past.change(0, 0, change(100, 0, 4), [])
+    past.change(0, 0, change(100, 0, 7), [])
+    past.settle()
+    past.go_to(99)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(1)
+    past.go_to(100)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(7)
+}
+
+test "changes are sorted by hour and keep their order within one" {
+    let sorted = by_hour([change(7, 1, 10), change(5, 2, 20), change(7, 0, 30), change(5, 1, 40)])
+    assert [(held.hour, held.row, held.number) for held in sorted] == [(5, 2u32, 20i64), (5, 1, 40), (7, 1, 10), (7, 0, 30)]
+}
+
+test "what is left of one year comes before the next year's changes" {
+    let changes = Changes { kind: .Number, list: [change(1, 0, 1), change(9, 0, 2)], heap: [], next: 1 }
+    changes.go_on_with(Changes { kind: .Number, list: [change(12, 0, 3)], heap: [], next: 0 })
+    assert [held.hour for held in changes.list] == [9, 12] && changes.next == 0
+}
+
+test "a sweep goes back over several hours, and what nobody needs is dropped" {
+    let past = two_tables()
+    for hour in 100..104i32 {
+        if hour > 100 { past.begin(hour, false) }
+        past.change(0, 0, change(hour, 0, hour.to_i64()), [])
+        past.settle()
+    }
+    past.go_to(101)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(101)
+    past.go_to(102)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(102)
+    past.go_to(103)
+    past.forget(102)
+    assert past.others.len() == 1
+    past.go_to(102)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(102)
+    past.go_to(103)
+}

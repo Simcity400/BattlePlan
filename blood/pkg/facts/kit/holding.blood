@@ -1,0 +1,141 @@
+/// Which country holds which tag at an hour. After a civil war two countries may stand under one tag, and a place in the
+/// country list may change hands, so a country is named by its tag and its place, the slot.
+namespace facts.kit
+
+const HOLDER_TAG: Field = TAG_HOLDERS.field("tag")
+const HOLDER_NAME: Field = TAG_NAMES.field("tag")
+const LINKED_SLOT: Field = COUNTRY_LINKS.field("canonical_slot")
+const NOBODY: u32 = std.u32.MAX
+
+/// What `Holding.at` reads.
+pub const HOLDING_READS: [Field; 2] = [HOLDER_TAG, HOLDER_NAME]
+/// What the countries need besides: whether the place is taken by a country or only kept for one.
+pub const COUNTRY_READS: [Field; 3] = [LINKED_SLOT, COUNTRY_APPEARANCE.field("original_tag_reference"), RESERVED_COUNTRY_NAMING.field("dynamic_tag_boundary")]
+
+/// One tag that stands for a slot.
+@derive(Copy, Eq, Ord)
+priv struct Pair { slot: u32, number: u32 }
+
+pub struct Holding {
+    /// By slot, then by the number of the tag, each pair once.
+    pairs: Vec<Pair>
+    /// By number: the letters of the tag.
+    tags: std.BTreeMap<u32, str>
+    /// Why countries cannot be named at this hour.
+    pub refused: Option<value.missing.Missing>
+    unknown: Option<u32>
+    unresolved: Option<u32>
+}
+
+/// Who holds a slot.
+pub enum Holder { Nobody, One { tag: str, shared: bool }, Many(Vec<str>) }
+
+pub fn Holding.at(tables: Tables) -> Holding {
+    let holders: view TableAt = tables.at(TAG_HOLDERS)
+    let names: view TableAt = tables.at(TAG_NAMES)
+    let holding = Holding { pairs: [], tags: std.BTreeMap.new(), refused: if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are")) }, unknown: .None, unresolved: .None }
+    let spelled: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    let numbers: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let (number, slot) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32())
+        let _ = numbers.insert(number)
+        if holders.bytes(HOLDER_TAG, row) is .Some(own) && !own.is_empty() && !spelled.contains(number) { spelled.insert(number, std.text.from_utf8_lossy(own)) }
+        if number == NOBODY {
+            holding.unknown = .Some(std.num.min(slot, holding.unknown ?? slot))
+        } else if slot == NOBODY {
+            holding.unresolved = .Some(std.num.min(number, holding.unresolved ?? number))
+        } else {
+            holding.pairs.push(Pair { slot, number })
+        }
+    }
+    holding.pairs.sort()
+    holding.pairs.dedup()
+    numbers.for_each { number =>
+        let tag = spelled.get_cloned(number) ?? name_of(names, number)
+        holding.tags.insert(number, tag)
+    }
+    holding
+}
+priv fn name_of(names: TableAt, number: u32) -> str {
+    if names.find(0, number.to_u64()) is .Some(row) {
+        if names.bytes(HOLDER_NAME, row) is .Some(text) && !text.is_empty() { return std.text.from_utf8_lossy(text) }
+    }
+    "tag $number"
+}
+/// Only which slots are held, for whoever needs no names.
+pub fn held_slots(holders: TableAt) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for row in holders.rows() {
+        let key = holders.key(row)
+        if (key.high >> 32).to_u32() != NOBODY && (key.low >> 32).to_u32() != NOBODY { slots.push((key.low >> 32).to_u32()) }
+    }
+    slots.sort()
+    slots.dedup()
+    slots
+}
+
+priv fn Holding.first_of(holding: Holding, slot: u32) -> u64 { holding.pairs.view_of().partition_point({ pair => pair.slot < slot }) }
+pub fn Holding.held(holding: Holding, slot: u32) -> bool {
+    let at = holding.first_of(slot)
+    at < holding.pairs.len() && holding.pairs[at].slot == slot
+}
+/// Every slot that somebody holds, in their order.
+pub fn Holding.slots(holding: Holding) -> Vec<u32> {
+    let slots: Vec<u32> = [pair.slot for pair in holding.pairs]
+    slots.dedup()
+    slots
+}
+pub fn Holding.holder(holding: Holding, slot: u32) -> Holder {
+    let tags: Vec<str> = []
+    let first = holding.first_of(slot)
+    let at = first
+    while at < holding.pairs.len() && holding.pairs[at].slot == slot {
+        tags.push(holding.tags.get_cloned(holding.pairs[at].number) ?? "")
+        at += 1
+    }
+    if tags.is_empty() { return .Nobody }
+    if tags.len() > 1 { return .Many(tags) }
+    let number = holding.pairs[first].number
+    let places: u64 = 0
+    for pair in holding.pairs { if pair.number == number { places += 1 } }
+    .One { tag: tags[0].clone(), shared: places > 1 }
+}
+/// Which country could not be placed, in the app's words.
+pub fn Holding.unplaced(holding: Holding) -> Option<str> {
+    if holding.unknown is .Some(reason) {
+        return .Some(match reason {
+            0 => "Countries were not recorded in full at these hours"
+            1 => "Which country each tag belonged to was not recorded in full at these hours"
+            2 => "Countries and which country each tag belonged to were not recorded in full at these hours"
+            _ => "Which country held this is not known at these hours"
+        })
+    }
+    if holding.unresolved is .Some(number) { return .Some("Who holds ${holding.tags.get_cloned(number) ?? "a tag"} is not known at this hour") }
+    .None
+}
+
+/// The slot that a country's number in the game stands for, or nothing when the links do not say.
+pub fn slot_of(links: TableAt, country: u32) -> Option<u32> {
+    let .Some(row) = links.find(0, country.to_u64()) else { return .None }
+    let .Some(slot) = links.number(LINKED_SLOT, row) else { return .None }
+    if slot < 0 || slot > std.u32.MAX.to_i64() { .None } else { .Some(slot.to_u32()) }
+}
+
+/// Slots that are held for a country that does not exist yet: the game keeps a row of places for the countries that civil
+/// wars make, and one that nobody took names no country it came from.
+pub fn vacant_slots(tables: Tables) -> Vec<u32> {
+    let reserved: view TableAt = tables.at(RESERVED_COUNTRY_NAMING)
+    let appearance: view TableAt = tables.at(COUNTRY_APPEARANCE)
+    let slots: Vec<u32> = []
+    let first = reserved.rows()
+    if first.is_empty() { return slots }
+    let .Some(boundary) = reserved.number(COUNTRY_READS[2], first[0]) else { return slots }
+    for row in appearance.rows() {
+        let .Some(reference) = appearance.number(COUNTRY_READS[1], row) else { continue }
+        let .Some(slot) = slot_of(tables.at(COUNTRY_LINKS), appearance.key(row).low.to_u32()) else { continue }
+        if reference <= 0 && slot.to_i64() >= boundary { slots.push(slot) }
+    }
+    slots.sort()
+    slots
+}

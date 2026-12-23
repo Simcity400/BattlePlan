@@ -1,0 +1,310 @@
+/// What the game looks at to choose the picture of a design: the country that made it, its faction, its culture and where
+/// its capital lies.
+namespace facts.shared
+
+const COUNTRY_SLOT: facts.kit.Field = facts.kit.COUNTRIES.field("canonical_slot")
+const COUNTRY_TAG: facts.kit.Field = facts.kit.COUNTRIES.field("tag")
+const CULTURE: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("graphical_culture")
+const CULTURE_2D: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("graphical_culture_2d")
+const ORIGINAL_TAG: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("original_tag")
+const ORIGINAL_REFERENCE: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("original_tag_reference")
+const RESERVED_TAG: facts.kit.Field = facts.kit.RESERVED_COUNTRY_NAMING.field("original_tag")
+const RESERVED_REFERENCE: facts.kit.Field = facts.kit.RESERVED_COUNTRY_NAMING.field("original_tag_reference")
+const BOUNDARY: facts.kit.Field = facts.kit.RESERVED_COUNTRY_NAMING.field("dynamic_tag_boundary")
+const IS_RULING: facts.kit.Field = facts.kit.POLITICAL_PARTIES.field("is_ruling")
+const PARTY_TOKEN: facts.kit.Field = facts.kit.POLITICAL_PARTIES.field("token")
+const CAPITAL: facts.kit.Field = facts.kit.POLITICS.field("capital")
+const ORIGINAL_CAPITAL: facts.kit.Field = facts.kit.POLITICS.field("original_capital")
+const FACTION: facts.kit.Field = facts.kit.FACTION_MEMBERS.field("faction")
+const ORDINAL: facts.kit.Field = facts.kit.FACTION_MEMBERS.field("ordinal")
+const CONTINENT: facts.kit.Field = facts.kit.STATES.field("continent")
+const PLACE_READS: [facts.kit.Field; 17] = [
+    COUNTRY_SLOT, COUNTRY_TAG, CULTURE, CULTURE_2D, ORIGINAL_TAG, ORIGINAL_REFERENCE, RESERVED_TAG, RESERVED_REFERENCE, BOUNDARY
+    IS_RULING, PARTY_TOKEN, CAPITAL, ORIGINAL_CAPITAL, facts.kit.FACTIONS.rows(), FACTION, ORDINAL, CONTINENT
+]
+
+/// A number of the game that may be recorded, recorded as absent, or not recorded at all.
+priv enum Told { Number(i32), Refused, NotRecorded }
+
+/// How a country looks to the picture picker. `ruling`: the token of the party in power; nothing when it is not known.
+priv struct Model { ruling: Option<Option<str>>, culture: Option<str> }
+priv struct Origin { reference: Told, tag: Option<Vec<u8>>, culture_2d: str }
+priv struct Context { faction_tags: Vec<str>, continent: facts.kit.Continent, from: facts.kit.ContinentFrom }
+
+struct Places {
+    links: Map<u32, u32>
+    models: Map<u32, Model>
+    own_handles: Map<u32, u32>
+    /// The tag by which a country's number is known.
+    witnessed: Map<u32, str>
+    boundary: Result<i32, str>
+    origins: Result<Map<u32, Origin>, str>
+    contexts: Result<Map<u32, Context>, str>
+}
+
+priv fn text(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
+priv fn told(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Told {
+    if !table.recorded(field, row) { return .NotRecorded }
+    let .Some(number) = table.number(field, row) else { return .Refused }
+    if number < std.i32.MIN.to_i64() || number > std.i32.MAX.to_i64() { .Refused } else { .Number(number.to_i32()) }
+}
+/// A text that is stored as a value that may be missing.
+priv fn told_text(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Vec<u8>> {
+    let bytes = table.bytes(field, row)?
+    let at: u64 = 0
+    let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if read is .Ok(value) { value.clone() } else { .None }
+}
+priv fn not_whole(tables: facts.kit.Tables, table: facts.kit.Table) -> Option<str> {
+    let read: view facts.kit.TableAt = tables.at(table)
+    if read.complete() { .None } else { .Some(read.refusal().why) }
+}
+
+fn Places.at(tables: facts.kit.Tables) -> Result<Places, str> {
+    for table in [facts.kit.COUNTRY_LINKS, facts.kit.COUNTRIES] { if not_whole(tables, table) is .Some(why) { return .Err(why) } }
+    let link_table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let countries: view facts.kit.TableAt = tables.at(facts.kit.COUNTRIES)
+    let links: Map<u32, u32> = Map.new()
+    for row in link_table.rows() {
+        if link_table.number(LINK, row) is .Some(slot) && slot >= 0 && slot <= std.u32.MAX.to_i64() { links.insert(link_table.key(row).low.to_u32(), slot.to_u32()) }
+    }
+    let own_handles: Map<u32, u32> = Map.new()
+    let witnessed: Map<u32, str> = Map.new()
+    for row in countries.rows() {
+        let id = countries.key(row).low.to_u32()
+        own_handles.insert(slot_in(countries, row), id)
+        if text(countries.bytes(COUNTRY_TAG, row) ?? []) is .Some(tag) { witnessed.insert(id, tag) }
+    }
+    let origins = read_origins(tables, links, mut witnessed)
+    let boundary = read_boundary(tables, mut witnessed)
+    .Ok(Places { models: read_models(tables, links), contexts: read_contexts(tables, links), links, own_handles, witnessed, boundary, origins })
+}
+priv fn slot_in(countries: facts.kit.TableAt, row: u32) -> u32 {
+    let slot = countries.number(COUNTRY_SLOT, row) ?? -1
+    if slot < 0 || slot > std.u32.MAX.to_i64() { std.u32.MAX } else { slot.to_u32() }
+}
+priv fn witness(reference: Told, tag: Option<Vec<u8>>, mut witnessed: Map<u32, str>) {
+    if reference is .Number(original) && original > 0 && tag is .Some(bytes) {
+        if text(bytes) is .Some(spelled) && !witnessed.contains(original.to_u32()) { witnessed.insert(original.to_u32(), spelled) }
+    }
+}
+priv fn read_origins(tables: facts.kit.Tables, links: Map<u32, u32>, mut witnessed: Map<u32, str>) -> Result<Map<u32, Origin>, str> {
+    if not_whole(tables, facts.kit.COUNTRY_APPEARANCE) is .Some(why) { return .Err("the country appearance table is unavailable: $why") }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)
+    let origins: Map<u32, Origin> = Map.new()
+    for row in table.rows() {
+        let reference = told(table, ORIGINAL_REFERENCE, row)
+        let tag = told_text(table, ORIGINAL_TAG, row)
+        witness(reference, tag, mut witnessed)
+        let .Some(slot) = links.get_cloned(table.key(row).low.to_u32()) else { continue }
+        origins.insert(slot, Origin { reference, tag, culture_2d: std.text.from_utf8_lossy(table.bytes(CULTURE_2D, row) ?? []) })
+    }
+    .Ok(origins)
+}
+priv fn read_boundary(tables: facts.kit.Tables, mut witnessed: Map<u32, str>) -> Result<i32, str> {
+    if not_whole(tables, facts.kit.RESERVED_COUNTRY_NAMING) is .Some(why) { return .Err("reserved country naming is unavailable, so the dynamic-tag boundary is unknown: $why") }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RESERVED_COUNTRY_NAMING)
+    let rows = table.rows()
+    for row in rows { witness(told(table, RESERVED_REFERENCE, row), told_text(table, RESERVED_TAG, row), mut witnessed) }
+    if rows.is_empty() { return .Err("reserved country naming has no row, so the dynamic-tag boundary is unknown") }
+    match told(table, BOUNDARY, rows[0]) {
+        .Number(boundary) => .Ok(boundary)
+        .Refused => .Err("the country database's dynamic-tag boundary capture refused")
+        .NotRecorded => .Err("the country database's dynamic-tag boundary is not recorded")
+    }
+}
+priv fn read_models(tables: facts.kit.Tables, links: Map<u32, u32>) -> Map<u32, Model> {
+    let appearance: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)
+    let parties: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
+    let countries: view facts.kit.TableAt = tables.at(facts.kit.COUNTRIES)
+    let cultures: Map<u32, Option<str>> = Map.new()
+    for row in appearance.rows() { if links.get_cloned(appearance.key(row).low.to_u32()) is .Some(slot) { cultures.insert(slot, text(appearance.bytes(CULTURE, row) ?? [])) } }
+    let ruling: Map<u32, Option<str>> = Map.new()
+    for row in parties.rows() {
+        if (parties.number(IS_RULING, row) ?? 0) == 0 { continue }
+        if links.get_cloned((parties.key(row).low >> 32).to_u32()) is .Some(slot) { ruling.insert(slot, text(parties.bytes(PARTY_TOKEN, row) ?? [])) }
+    }
+    let models: Map<u32, Model> = Map.new()
+    for row in countries.rows() {
+        let slot = slot_in(countries, row)
+        let .Some(culture) = cultures.get_cloned(slot) else { continue }
+        if (text(countries.bytes(COUNTRY_TAG, row) ?? []) ?? "").is_empty() { continue }
+        let party: Option<Option<str>> = if !parties.complete() { .None } else if ruling.get_cloned(slot) is .Some(token) { if token is .Some(_) { .Some(token) } else { .None } } else { .Some(.None) }
+        models.insert(slot, Model { ruling: party, culture })
+    }
+    models
+}
+
+/// Where each country stands: its faction's members in their order, and the continent of its capital.
+priv fn read_contexts(tables: facts.kit.Tables, links: Map<u32, u32>) -> Result<Map<u32, Context>, str> {
+    for table in [facts.kit.POLITICS, facts.kit.FACTIONS, facts.kit.FACTION_MEMBERS, facts.kit.STATES] { if not_whole(tables, table) is .Some(why) { return .Err(why) } }
+    let countries: view facts.kit.TableAt = tables.at(facts.kit.COUNTRIES)
+    let tags: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for row in countries.rows() {
+        let .Some(tag) = text(countries.bytes(COUNTRY_TAG, row) ?? []) else { return .Err("country ${countries.key(row).low.to_u32()} tag is not UTF-8") }
+        if tags.replace(slot_in(countries, row), tag) is .Some(_) { return .Err("duplicate country slot ${slot_in(countries, row)}") }
+    }
+    let capitals = read_capitals(tables, links)?
+    let (rosters, memberships) = read_factions(tables, links, tags)?
+    let contexts: Map<u32, Context> = Map.new()
+    for (slot, _) in tags.entries_cloned() {
+        let .Some(capital) = capitals.get_cloned(slot) else { return .Err("country slot $slot has no Politics row") }
+        let (continent, from) = continent_of(tables, slot, capital)
+        let faction_tags = if memberships.get_cloned(slot) is .Some(faction) { rosters.get_cloned(faction) ?? [] } else { [] }
+        contexts.insert(slot, Context { faction_tags, continent, from })
+    }
+    .Ok(contexts)
+}
+const UNKNOWN_COUNTRY: str = "A country this icon depends on is not known"
+priv fn read_capitals(tables: facts.kit.Tables, links: Map<u32, u32>) -> Result<Map<u32, i64>, str> {
+    let politics: view facts.kit.TableAt = tables.at(facts.kit.POLITICS)
+    let capitals: Map<u32, i64> = Map.new()
+    for row in politics.rows() {
+        let key = politics.key(row)
+        let original = politics.number(ORIGINAL_CAPITAL, row) ?? 0
+        let .Some(slot) = links.get_cloned(key.low.to_u32()) else { return .Err(UNKNOWN_COUNTRY) }
+        if capitals.contains(slot) { return .Err("duplicate Politics for country ${key.low}") }
+        capitals.insert(slot, if original != 0 { original } else { politics.number(CAPITAL, row) ?? 0 })
+    }
+    .Ok(capitals)
+}
+priv fn read_factions(tables: facts.kit.Tables, links: Map<u32, u32>, tags: std.BTreeMap<u32, str>) -> Result<(Map<u64, Vec<str>>, Map<u32, u64>), str> {
+    let factions: view facts.kit.TableAt = tables.at(facts.kit.FACTIONS)
+    let members: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MEMBERS)
+    let rosters: std.BTreeMap<u64, Vec<(u32, u32)>> = std.BTreeMap.new()
+    let memberships: Map<u32, u64> = Map.new()
+    for row in members.rows() {
+        let faction = (members.number(FACTION, row) ?? 0).to_u64()
+        if factions.find(0, faction) is .None { return .Err("A faction member names a faction that was not recorded") }
+        let .Some(member) = links.get_cloned(members.key(row).low.to_u32()) else { return .Err(UNKNOWN_COUNTRY) }
+        if memberships.contains(member) { return .Err("country slot $member has two factions") }
+        memberships.insert(member, faction)
+        let ordinal = members.number(ORDINAL, row) ?? -1
+        let roster = rosters.remove(faction) ?? []
+        roster.push((if ordinal < 0 || ordinal > std.u32.MAX.to_i64() { std.u32.MAX } else { ordinal.to_u32() }, member))
+        rosters.insert(faction, roster)
+    }
+    let ordered: Map<u64, Vec<str>> = Map.new()
+    for (faction, roster) in rosters.entries_cloned() {
+        let sorted = roster.clone()
+        sorted.sort_by_key { entry => entry.0 }
+        let names: Vec<str> = []
+        for at in 0..sorted.len() {
+            if sorted[at].0.to_u64() != at { return .Err("faction $faction has an incomplete member order") }
+            let .Some(tag) = tags.get_cloned(sorted[at].1) else { return .Err("faction $faction member slot ${sorted[at].1} is absent") }
+            names.push(tag)
+        }
+        ordered.insert(faction, names)
+    }
+    .Ok((ordered, memberships))
+}
+priv fn continent_of(tables: facts.kit.Tables, slot: u32, capital: i64) -> (facts.kit.Continent, facts.kit.ContinentFrom) {
+    let states: view facts.kit.TableAt = tables.at(facts.kit.STATES)
+    let found: Option<u32> = if capital > 0 { states.find(0, capital.to_u64()) } else { .None }
+    let .Some(row) = found else { return (.Known(.None), .Slot(slot)) }
+    let state = capital.to_u32()
+    if !states.recorded(CONTINENT, row) { return (.OfState(state), .State(state)) }
+    let .Some(number) = states.number(CONTINENT, row) else { return (.Unknown("capital state $capital continent capture unavailable"), .State(state)) }
+    if number == 0 { return (.Known(.None), .State(state)) }
+    let token = number.to_u32()
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return (.Unknown("capital state $capital continent spelling is unavailable: ${words.refusal().why}"), .Token(token)) }
+    let literal: Option<[u8]> = if words.find(0, token.to_u64()) is .Some(word) { words.bytes(LITERAL, word) } else { .None }
+    let .Some(bytes) = literal else { return (.Unknown("capital state $capital continent token $token has no recorded spelling"), .Token(token)) }
+    if text(bytes) is .Some(spelled) { (.Known(.Some(std.text.ascii_lower_str(spelled))), .Token(token)) } else { (.Unknown("capital state $capital continent token $token is not UTF-8"), .Token(token)) }
+}
+
+priv fn Places.witnessed_tag(places: Places, country: u32) -> Result<str, str> {
+    if places.witnessed.get_cloned(country) is .Some(tag) { .Ok(tag) } else { .Err("country reference $country has no witnessed tag spelling") }
+}
+priv fn Places.place(places: Places, country: u32) -> Result<Option<facts.kit.CountryPlace>, str> {
+    let contexts = match places.contexts {
+        .Ok(held) => held
+        .Err(why) => return .Err(why.clone())
+    }
+    if country.to_i32() <= 0 { return .Ok(.None) }
+    let .Some(slot) = places.links.get_cloned(country) else { return .Err("country reference $country has no CountryLinks row") }
+    let .Some(context) = contexts.get_view(slot) else { return .Err("country reference $country resolves to absent slot $slot") }
+    let tag = places.witnessed_tag(country)?
+    .Ok(.Some(facts.kit.CountryPlace { tag, faction_tags: context.faction_tags.clone(), capital_continent: context.continent.clone(), continent_from: context.from }))
+}
+/// The country that made a design, for designs whose picture the game draws from the pools of a culture.
+fn Places.designer(places: Places, creator: u32) -> Result<Option<facts.kit.Designer>, str> {
+    if creator.to_i32() <= 0 { return .Ok(.None) }
+    let .Some(slot) = places.links.get_cloned(creator) else { return .Err("variant creator $creator has no country link") }
+    let .Some(model) = places.models.get_cloned(slot) else { return .Err("variant creator $creator has no recorded appearance") }
+    let .Some(ruling) = model.ruling else { return .Err("the creator's ruling party is unknown at this hour: not recorded, or its token is not text") }
+    let .Some(culture) = model.culture else { return .Err("the creator's graphical culture is not recorded") }
+    let ideology: Option<str> = if ruling is .Some(token) && !token.is_empty() { .Some(token) } else { .None }
+    .Ok(.Some(facts.kit.Designer { place: places.place(creator), ideology, culture }))
+}
+
+/// The country whose equipment names and pictures a design takes.
+fn Places.owner(places: Places, creator: u32, origin: u32) -> Result<Option<facts.kit.DesignOwner>, str> {
+    let (country, slot) = if origin.to_i32() > 0 {
+        let .Some(slot) = places.links.get_cloned(origin) else { return .Err("variant origin $origin has no country link") }
+        (origin, slot)
+    } else if creator.to_i32() > 0 {
+        let .Some(slot) = places.links.get_cloned(creator) else { return .Err("variant creator $creator has no country link") }
+        match places.boundary {
+            .Ok(boundary) => if slot.to_i64() < boundary.to_i64() { (creator, slot) } else { places.first_owner(slot)? }
+            // Without the boundary a country made by a civil war cannot be told from an old one, unless both ways agree.
+            .Err(why) => match places.first_owner(slot) {
+                .Ok(first) if first == (creator, slot) => first
+                _ => return .Err(why.clone())
+            }
+        }
+    } else {
+        return .Ok(.None)
+    }
+    let tag = places.witnessed_tag(country)
+    let culture_2d: Result<Option<str>, str> = match places.origins {
+        .Err(why) => .Err(why.clone())
+        .Ok(origins) => if origins.get_view(slot) is .Some(held) { .Ok(if held.culture_2d.is_empty() { .None } else { .Some(held.culture_2d.clone()) }) } else { .Err("${if tag is .Ok(known) { known.clone() } else { "the country" }} has no recorded appearance, so its 2D culture is unknown") }
+    }
+    .Ok(.Some(facts.kit.DesignOwner { place: places.place(country), technology_tag: places.technology_tag(slot, country), tag, culture_2d }))
+}
+/// The country that a country made by a civil war came from, or itself.
+priv fn Places.first_owner(places: Places, slot: u32) -> Result<(u32, u32), str> {
+    let origins = match places.origins {
+        .Ok(held) => held
+        .Err(why) => return .Err("$why, so the original tag is unknown")
+    }
+    let .Some(origin) = origins.get_view(slot) else { return .Err("country slot $slot has no recorded appearance") }
+    let reference = number_of(origin.reference)?
+    if reference > 0 {
+        let .Some(first) = places.links.get_cloned(reference.to_u32()) else { return .Err("original country reference $reference has no country link") }
+        return .Ok((reference.to_u32(), first))
+    }
+    if places.own_handles.get_cloned(slot) is .Some(own) { .Ok((own, slot)) } else { .Err("country slot $slot has no Countries row") }
+}
+priv fn number_of(reference: Told) -> Result<i32, str> {
+    match reference {
+        .Number(number) => .Ok(number)
+        .Refused => .Err("original tag reference of country appearance capture refused")
+        .NotRecorded => .Err("original tag reference of country appearance not recorded")
+    }
+}
+/// The tag by whose technologies the pictures go.
+priv fn Places.technology_tag(places: Places, slot: u32, country: u32) -> Result<str, str> {
+    match places.boundary {
+        .Ok(boundary) => if slot.to_i64() < boundary.to_i64() { places.witnessed_tag(country) } else { places.first_tag(slot, country) }
+        .Err(why) => {
+            if places.witnessed_tag(country) is .Ok(own) && places.first_tag(slot, country) is .Ok(first) && own == first { return .Ok(own) }
+            .Err(why.clone())
+        }
+    }
+}
+priv fn Places.first_tag(places: Places, slot: u32, country: u32) -> Result<str, str> {
+    let origins = match places.origins {
+        .Ok(held) => held
+        .Err(why) => return .Err("$why, so the original tag is unknown")
+    }
+    let .Some(origin) = origins.get_view(slot) else {
+        return .Err("${places.witnessed.get_cloned(country) ?? "the country"} has no recorded appearance, so its original tag is unknown")
+    }
+    let reference = number_of(origin.reference)?
+    if reference <= 0 { return places.witnessed_tag(country) }
+    if origin.tag is .Some(bytes) { return if text(bytes) is .Some(tag) { .Ok(tag) } else { .Err("original tag of country slot $slot is not UTF-8") } }
+    places.witnessed_tag(reference.to_u32())
+}

@@ -1,0 +1,292 @@
+/// Equipment lost, recovered or destroyed in each month that the recording has seen, for each country whose armies stood in
+/// the combat log.
+///
+/// The figures of an hour are what the log holds then, and for months that it no longer holds or that are over, what the
+/// finding keeps. Runs are joined by going on: what was shown when a run was left is where the next one begins, a month that
+/// was closed stays closed, and a run counts from nothing only for itself.
+namespace facts.land
+
+const DECIMALS: [u8; 3] = [0, 0, 5]
+const SLOT: u64 = 0
+const MONTH: u64 = 1
+const AMOUNT: u64 = 2
+
+const READ_LATE: str = "The combat log was not read from the month's first day, so an army that fought in it and was disbanded before the recording read it may be missing"
+const NOT_LOGGED: str = "The game logs a battle only when a player's country fights in it, and no one played this country at an hour of this month, so its battles against countries the game runs are not counted"
+const LOGGING_UNREAD: str = "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing"
+const LAST_HOUR_UNREAD: str = "The month's last hour was not read, so whether the combat log held anything for it is not known"
+const RETENTION_UNREAD: str = "How long the game keeps its Combat Log is not known, so a month with no entries may have had some the game already deleted"
+const RETENTION_SHORT: str = "The game deletes Combat Log entries before their month ends, so a month with no entries may have had some"
+
+/// What is shown of one month of a slot. `quiet`: the log named no fight.
+priv struct Shown {
+    parts: Vec<(Part, i64)>
+    unknown: Unknown
+    quiet: bool
+    /// Why the figure is only a lower bound, or for a quiet month why it is not known. "" when it is known.
+    doubt: str
+    /// Nothing changes it any more.
+    closed: bool
+}
+
+/// What a line has shown when a run of it is left. One for each ledger and stack.
+pub struct LossTotals { since: Option<i32>, marks: Map<u64, u8>, shown: std.BTreeMap<u64, Shown>, memory: ArmyMemory }
+pub fn LossTotals.nothing() -> LossTotals { LossTotals { since: .None, marks: Map.new(), shown: std.BTreeMap.new(), memory: ArmyMemory.nothing() } }
+
+/// What an hour is judged by: since when the log was read without a break, and when the campaign began.
+priv struct Judge { start: Option<i32>, retention: str }
+/// Whether the first day of a month was missed.
+priv fn Judge.read_late(judge: Judge, since: i32, month: i32) -> bool {
+    since >= game.time.month_first_hour(month).saturating_add(game.time.HOURS_PER_DAY) && !(judge.start is .Some(first) && since <= first)
+}
+priv fn mark_text(code: u8) -> str { if code == 2 { LOGGING_UNREAD } else { NOT_LOGGED } }
+
+/// How a line comes into a run: the first hour that is the run's, what the line had shown before, and whether no hour lies
+/// between.
+pub struct LossEntry { pub from: i32, pub before: LossTotals, pub joined: bool }
+pub fn LossEntry.first(from: i32) -> LossEntry { LossEntry { from, before: LossTotals.nothing(), joined: false } }
+
+/// The figures of an hour.
+pub fn losses(tables: facts.kit.Tables, at: record.file.RunHour, found: EquipmentLosses, entry: LossEntry, ledger: Ledger, stack: Stack) -> facts.kit.Answer needs { facts.kit.Content } {
+    if refused_at(tables, ledger) is .Some(why) { return facts.kit.Answer.refused(at, DECIMALS, why) }
+    let totals = losses_go_on(tables, at, found, entry, ledger, stack)
+    let answer = facts.kit.Answer.new(at, DECIMALS)
+    let archetypes: Map<str, Option<str>> = Map.new()
+    totals.shown.for_each { key, shown => push_month(mut answer, mut archetypes, key, shown, stack) }
+    answer
+}
+/// The first table that the ledger cannot do without and that is not whole at the hour.
+priv fn refused_at(tables: facts.kit.Tables, ledger: Ledger) -> Option<value.missing.Missing> {
+    for table in [facts.kit.COUNTRY_LINKS, facts.kit.ORDERS_GROUPS, facts.kit.COMBAT_LOG_GROUPS, facts.kit.COMBAT_LOG_MONTHS] { if !tables.at(table).complete() { return .Some(tables.at(table).refusal()) } }
+    if ledger == .Enemy {
+        if !tables.at(facts.kit.COMBAT_LOG_ENEMY_EQUIPMENT).complete() { return .Some(tables.at(facts.kit.COMBAT_LOG_ENEMY_EQUIPMENT).refusal()) }
+    } else {
+        for table in [facts.kit.COMBAT_LOG_EQUIPMENT, facts.kit.COMBAT_LOG_DROPPED, facts.kit.SLICE_READS] { if !tables.at(table).complete() { return .Some(tables.at(table).refusal()) } }
+    }
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are")) }
+}
+
+/// What the line shows at an hour of a run: from here the next run goes on.
+pub fn losses_go_on(tables: facts.kit.Tables, at: record.file.RunHour, found: EquipmentLosses, entry: LossEntry, ledger: Ledger, stack: Stack) -> LossTotals needs { facts.kit.Content } {
+    let side: view FoundSide = found.sides[side_number(ledger, stack)]
+    let judge = Judge { start: facts.kit.campaign_start(tables), retention: retention() }
+    let before: view LossTotals = entry.before
+    let totals = LossTotals { since: .None, marks: before.marks.clone(), shown: before.shown.clone(), memory: before.memory.clone() }
+    for gone in found.gone {
+        if gone.hour > at.hour { break }
+        if gone.is_group { totals.memory.names.insert(gone.id, if gone.name is .Some(name) { .Some(std.text.from_utf8_lossy(name)) } else { .None }) } else { totals.memory.groups.insert(gone.id, gone.group) }
+    }
+    let marks = marks_until(side, at.hour, mut totals.marks)
+    for month in side.months {
+        if month.hour > at.hour { break }
+        if month.hour < entry.from || month.ledger != ledger_number(ledger) { continue }
+        let since = since_at(side, month.hour, entry) ?? month.hour
+        totals.show_found(month, before, since, judge, marks)
+    }
+    let whole = refused_at(tables, ledger) is .None
+    if !whole { return totals }
+    totals.since = since_at(side, at.hour, entry)
+    totals.mark_hour(tables, at.hour)
+    totals.show_hour(tables, at.hour, totals.since ?? at.hour, judge, ledger, stack)
+    totals
+}
+
+priv fn retention() -> str needs { facts.kit.Content } {
+    match facts.kit.Content.define("NGame", "COMBAT_LOG_MAX_MONTHS") {
+        .Ok(months) => if months >= 1 { "" } else { RETENTION_SHORT }
+        .Err(_) => RETENTION_UNREAD
+    }
+}
+/// The hour since which the log was read without a break. The first stretch of a run goes on from its parent's last one.
+priv fn since_at(side: FoundSide, hour: i32, entry: LossEntry) -> Option<i32> {
+    for at in 0..side.stretches.len() {
+        let stretch = side.stretches[at]
+        if hour < stretch.first || hour > stretch.last { continue }
+        let own = std.num.max(stretch.first, entry.from)
+        return if at == 0 && entry.joined && entry.before.since is .Some(earlier) { .Some(earlier) } else { .Some(own) }
+    }
+    .None
+}
+/// Adds the marks of this run up to an hour and returns when each was made. The first mark of a month stays.
+priv fn marks_until(side: FoundSide, hour: i32, mut marks: Map<u64, u8>) -> Map<u64, i32> {
+    let made: Map<u64, i32> = Map.new()
+    for mark in side.marks {
+        if mark.hour > hour { break }
+        let key = month_key(mark.slot, mark.month)
+        if marks.contains(key) { continue }
+        marks.insert(key, mark.code)
+        made.insert(key, mark.hour)
+    }
+    made
+}
+
+/// Shows a month as the finding keeps it.
+priv fn LossTotals.show_found(mut totals: LossTotals, month: FoundMonth, before: LossTotals, since: i32, judge: Judge, made: Map<u64, i32>) {
+    let key = month_key(month.slot, month.month)
+    // A mark that was made later says nothing about what was shown then.
+    let mark: Option<u8> = if made.get_cloned(key) is .Some(hour) && hour > month.hour { .None } else { totals.marks.get_cloned(key) }
+    let parts: Vec<(Part, i64)> = [(before.memory.known_again(part_of_found(part)), part.amount) for part in month.parts]
+    let at_end = month.hour == game.time.month_last_hour(month.month)
+    totals.put(key, month.month, Shown { parts, unknown: unknown_of(month.state), quiet: month.state == QUIET, doubt: "", closed: at_end }, since, judge, mark)
+}
+/// An army whose group this run never saw may have been seen by an earlier one.
+priv fn ArmyMemory.known_again(memory: ArmyMemory, part: Part) -> Part {
+    let .Unresolved(army) = part else { return part.clone() }
+    let .Some(group) = memory.groups.get_cloned(army) else { return part.clone() }
+    if group == 0 { .Independent } else { .Group { id: group, name: memory.names.get_cloned(group) ?? .None } }
+}
+
+/// Puts a month in the place of what was shown of it, unless it was closed. `at_end` in `closed`: this is its last hour.
+priv fn LossTotals.put(mut totals: LossTotals, key: u64, month: i32, move shown: Shown, since: i32, judge: Judge, mark: Option<u8>) {
+    if totals.shown.get_view(key) is .Some(held) {
+        if held.closed || (shown.quiet && !held.quiet) { return }
+    }
+    let late = judge.read_late(since, month)
+    if late { shown.doubt = READ_LATE } else if mark is .Some(code) { shown.doubt = mark_text(code) } else if shown.quiet { shown.doubt = judge.retention.clone() }
+    // A month is closed by a figure, not by the reason for having none.
+    shown.closed = shown.closed && shown.unknown == .Nothing && !(shown.quiet && !shown.doubt.is_empty())
+    totals.shown.insert(key, move shown)
+}
+
+/// The slots whose fights nobody logs at this hour.
+priv fn LossTotals.mark_hour(mut totals: LossTotals, tables: facts.kit.Tables, hour: i32) {
+    let logged = logged_slots(tables)
+    for slot in facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS)) {
+        let key = month_key(slot, game.time.month_index(hour))
+        if (logged is .Some(slots) && has(slots, slot)) || totals.marks.contains(key) { continue }
+        totals.marks.insert(key, if logged is .Some(_) { 1 } else { 2 })
+    }
+}
+
+/// Shows what the log holds at the hour of the tables.
+priv fn LossTotals.show_hour(mut totals: LossTotals, tables: facts.kit.Tables, hour: i32, since: i32, judge: Judge, ledger: Ledger, stack: Stack) {
+    let month = game.time.month_index(hour)
+    let held = facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS))
+    let at_end = hour == game.time.month_last_hour(month)
+    totals.end_quiet(month)
+    let read = read_log(tables, held, totals.memory, ledger, stack, Scope { slots: .None, month: .None })
+    for entry in read.months {
+        let key = month_key(entry.slot, entry.month)
+        let mark = totals.marks.get_cloned(key)
+        let parts: Vec<(Part, i64)> = if entry.unknown == .Nothing { [(read.parts[part.0.to_u64()].clone(), part.1) for part in entry.parts] } else { [] }
+        totals.put(key, entry.month, Shown { parts, unknown: entry.unknown, quiet: false, doubt: "", closed: at_end && entry.month == month }, since, judge, mark)
+    }
+    for slot in held {
+        let key = month_key(slot, month)
+        let mark = totals.marks.get_cloned(key)
+        totals.put(key, month, Shown { parts: [], unknown: .Nothing, quiet: true, doubt: "", closed: at_end }, since, judge, mark)
+    }
+}
+/// Quiet months that are over without their last hour being read are not known. In the running month only slots that
+/// somebody holds now are quiet.
+priv fn LossTotals.end_quiet(mut totals: LossTotals, month: i32) {
+    for (key, shown) in totals.shown.entries_cloned() {
+        if !shown.quiet || shown.closed { continue }
+        let own = ((key & 0xffff_ffff).to_i64() + std.i32.MIN.to_i64()).to_i32()
+        if own == month {
+            let _ = totals.shown.remove(key)
+        } else if own < month && shown.doubt.is_empty() {
+            totals.shown.insert(key, Shown { parts: [], unknown: .Nothing, quiet: true, doubt: LAST_HOUR_UNREAD, closed: false })
+        }
+    }
+}
+
+/// One row of a month while it is put together. `order` decides its place, `word` is its part as the key spells it.
+priv struct Row { order: u64, word: str, name: facts.kit.NameId, amount: game.number.Wide }
+const NO_TYPE: u64 = 0
+const WHOLE_MONTH: u64 = std.u64.MAX - 1
+
+priv fn push_month(mut answer: facts.kit.Answer, mut archetypes: Map<str, Option<str>>, key: u64, shown: Shown, stack: Stack) needs { facts.kit.Content } {
+    let slot = (key >> 32).to_i64()
+    let month = (key & 0xffff_ffff).to_i64() + std.i32.MIN.to_i64()
+    let rows: Vec<Row> = []
+    for (part, amount) in shown.parts { add_row(mut rows, row_of(mut answer, mut archetypes, part), amount) }
+    if rows.is_empty() { rows.push(Row { order: WHOLE_MONTH, word: "", name: .Nothing, amount: game.number.Wide.ZERO }) }
+    rows.sort_by_key { row => row.order }
+    for row in rows {
+        answer.keys.push(facts.kit.RowKey { high: key, low: row.order })
+        answer.push(SLOT, .Known(slot))
+        answer.push(MONTH, .Known(month))
+        answer.push(AMOUNT, figure_of(shown, row.amount))
+        answer.ids.push(if row.word.is_empty() { .Nothing } else { answer.word(row.word) })
+        answer.ids.push(row.name)
+    }
+    let _ = stack
+}
+priv fn figure_of(shown: Shown, amount: game.number.Wide) -> facts.kit.Figure {
+    if shown.unknown != .Nothing { return facts.kit.Figure.missing(shown.unknown.text()) }
+    if shown.quiet { return if shown.doubt.is_empty() { .Known(0) } else { facts.kit.Figure.missing(shown.doubt) } }
+    let units = amount.to_i64() catch { _ => return facts.kit.Figure.missing("An equipment loss amount was not recorded") }
+    if shown.doubt.is_empty() { .Known(units) } else { .Incomplete { units, remark: .AtLeast, why: shown.doubt.clone() } }
+}
+/// Pieces of one equipment type go together, and so do all whose type is not known.
+priv fn add_row(mut rows: Vec<Row>, row: Row, amount: i64) {
+    let more = game.number.Wide.from_i64(amount)
+    if rows.find_index({ held => held.order == row.order }) is .Some(at) { rows[at].amount = rows[at].amount.wrapping_add(more); return }
+    rows.push(Row { order: row.order, word: row.word.clone(), name: row.name, amount: more })
+}
+priv fn row_of(mut answer: facts.kit.Answer, mut archetypes: Map<str, Option<str>>, part: Part) -> Row needs { facts.kit.Content } {
+    let zero = game.number.Wide.ZERO
+    match part {
+        .Equipment(word) => match type_of(mut archetypes, word) {
+            .Ok(kind) => Row { order: type_order(kind), word: "t:$kind", name: answer.word(kind), amount: zero }
+            .Err(why) => Row { order: NO_TYPE, word: "unclassified", name: .Said(answer.say(.NotRecorded, value.Reason.of(why))), amount: zero }
+        }
+        .Unread(why) => Row { order: NO_TYPE, word: "unclassified", name: .Said(answer.say(.NotRecorded, value.Reason.of(why))), amount: zero }
+        .Independent => Row { order: 0, word: "independent", name: .Number(0), amount: zero }
+        .Unresolved(_) => Row { order: std.u64.MAX, word: "unresolved", name: .Said(answer.say(.NotRecorded, value.Reason.of("The army's army group was not read at this hour"))), amount: zero }
+        .Group { id, name } => Row { order: id, word: "g$id", name: if name is .Some(text) { answer.word(text) } else { .Said(answer.say(.NotRecorded, value.Reason.of("The army group's name was not read at this hour"))) }, amount: zero }
+    }
+}
+/// The equipment type of a piece of equipment. The game's files are asked once for each word.
+priv fn type_of(mut archetypes: Map<str, Option<str>>, word: str) -> Result<str, str> needs { facts.kit.Content } {
+    if archetypes.get_cloned(word) is .Some(.Some(kind)) { return .Ok(kind) }
+    match facts.kit.Content.archetype(word) {
+        .Ok(.Some(kind)) => {
+            archetypes.insert(word.clone(), .Some(kind.clone()))
+            .Ok(kind)
+        }
+        .Ok(.None) => .Err("Equipment $word names no equipment type")
+        .Err(why) => .Err(why)
+    }
+}
+/// The Rust app orders the types of a month by this number.
+@overflow(wrap)
+priv fn type_order(kind: str) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for at in 0..kind.len() { hash = (hash ^ kind.byte(at).to_u64()) * 0x0100_0000_01b3 }
+    if hash == NO_TYPE || hash >= WHOLE_MONTH { 1 } else { hash }
+}
+
+/// `s1/m23233/t:infantry_equipment`: the slot, the month and the part, which is empty where the month has no parts.
+pub fn losses_key(answer: facts.kit.Answer, row: u64) -> str {
+    let key = answer.keys[row].high
+    let word = if answer.ids[row * 2] is .Word(at) { answer.words[at.to_u64()].clone() } else { "" }
+    "s${key >> 32}/m${(key & 0xffff_ffff).to_i64() + std.i32.MIN.to_i64()}/$word"
+}
+/// The part of the rows and its name.
+pub fn losses_names(answer: facts.kit.Answer, rows: [u32], stack: Stack) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 0)
+    for row in rows {
+        let at = row.to_u64() * 2
+        let part: Option<value.Value<value.Text>> = if answer.ids[at] is .Word(word) { plain_text(answer.words[word.to_u64()]) } else { .None }
+        names.texts[0].push(part)
+        names.texts[1].push(match answer.ids[at + 1] {
+            .Nothing => .None
+            .Number(_) => plain_text("Independent armies")
+            .Said(said) => .Some(value.not_recorded(answer.sayings[said.to_u64() - 1].reason))
+            .Word(word) => part_name(answer.words[word.to_u64()], stack)
+        })
+    }
+    names
+}
+priv fn plain_text(text: str) -> Option<value.Value<value.Text>> { if (try value.Text.of(text)) is .Ok(held) { .Some(.Known(held)) } else { .None } }
+/// The game's name for an equipment type or for an army group whose recorded name is a key; otherwise the word itself.
+priv fn part_name(word: str, stack: Stack) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    if facts.kit.Content.withheld(word) is .Some(_) { return .Some(facts.kit.text_of(word)) }
+    match facts.kit.Content.text(word) {
+        .Text(text) => if stack == .ArmyGroup { plain_text(clean_text(text) ?? word.clone()) } else if plain_text(text) is .Some(known) { .Some(known) } else { plain_text(word) }
+        _ => plain_text(word)
+    }
+}

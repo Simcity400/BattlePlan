@@ -1,0 +1,284 @@
+/// The game's combat log at one hour: what each month's fights cost each country in equipment, as far as the log still
+/// holds it and the recorder read it.
+namespace facts.land
+
+const LINKED: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+const MONTH_DATE: facts.kit.Field = facts.kit.COMBAT_LOG_MONTHS.field("date")
+const LISTED_DATE: facts.kit.Field = facts.kit.COMBAT_LOG_EQUIPMENT.field("date")
+const LISTED_AMOUNT: facts.kit.Field = facts.kit.COMBAT_LOG_EQUIPMENT.field("amount_raw")
+const KEPT_DATE: facts.kit.Field = facts.kit.COMBAT_LOG_DROPPED.field("date")
+const KEPT_AMOUNT: facts.kit.Field = facts.kit.COMBAT_LOG_DROPPED.field("amount")
+const ENEMY_DESIGN: facts.kit.Field = facts.kit.COMBAT_LOG_ENEMY_EQUIPMENT.field("variant")
+const ENEMY_AMOUNT: facts.kit.Field = facts.kit.COMBAT_LOG_ENEMY_EQUIPMENT.field("amount_raw")
+const READ_HOUR: facts.kit.Field = facts.kit.SLICE_READS.field("sample_hour")
+const DESIGN_TOKEN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("equipment_token")
+const WORD: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
+const LOG_READS: [facts.kit.Field; 13] = [
+    LINKED, MONTH_DATE, LISTED_DATE, LISTED_AMOUNT, KEPT_DATE, KEPT_AMOUNT, ENEMY_DESIGN, ENEMY_AMOUNT, READ_HOUR, DESIGN_TOKEN, WORD
+    facts.kit.COMBAT_LOG_GROUPS.rows(), facts.kit.HOLDING_READS[0]
+]
+
+/// The four ledgers of the log. The game keeps attrition in three.
+@derive(Copy, Eq, Ord)
+pub enum Ledger { Combat, Attrition, Recovered, Enemy }
+const LEDGERS: [Ledger; 4] = [Ledger.Combat, Ledger.Attrition, Ledger.Recovered, Ledger.Enemy]
+const ENEMY_KIND: u8 = 5
+fn Ledger.holds(ledger: Ledger, kind: u8) -> bool {
+    match ledger {
+        .Combat => kind == 0
+        .Attrition => kind >= 1 && kind <= 3
+        .Recovered => kind == 4
+        .Enemy => kind == ENEMY_KIND
+    }
+}
+/// What a month's equipment is split by.
+@derive(Copy, Eq)
+pub enum Stack { Type, ArmyGroup }
+
+/// The numbers of the game's designs in the log lack their upper half, which is the same for all of them.
+const DESIGN_REFERENCE: u64 = 70
+
+/// Why a month's figure is not known.
+@derive(Copy, Eq)
+enum Unknown { Nothing, Amount, NoReadYet, AfterRead, NotKept }
+fn Unknown.text(unknown: Unknown) -> str {
+    match unknown {
+        .Nothing => ""
+        .Amount => "An equipment loss amount was not recorded"
+        .NoReadYet => "Equipment losses for months before this country was first read are not known"
+        .AfterRead => "Equipment losses written after this country was last read are not known"
+        .NotKept => "Equipment losses for months the recording did not keep are not known"
+    }
+}
+
+/// What an amount belongs to, before anybody asks the game's content: a piece of equipment by the game's word for it, or an
+/// army group by its number.
+@derive(Eq)
+enum Part {
+    Equipment(str)
+    /// A design whose word is not known, and why.
+    Unread(str)
+    Group { id: u64, name: Option<str> }
+    Independent
+    /// The army whose group is not known.
+    Unresolved(u64)
+}
+/// A month of a slot in one ledger. Its parts are places in `LogRead.parts`, in the order in which they were met.
+struct Month { slot: u32, month: i32, unknown: Unknown, parts: Vec<(u32, i64)> }
+struct LogRead { months: Vec<Month>, parts: Vec<Part> }
+
+/// Which months are read: all, or those of some slots, or of one calendar month.
+struct Scope { slots: Option<Vec<u32>>, month: Option<i32> }
+
+/// The months in ascending order by slot, then by month.
+@inline
+fn month_key(slot: u32, month: i32) -> u64 { (slot.to_u64() << 32) | (month.to_i64() - std.i32.MIN.to_i64()).to_u64() }
+
+/// An army of a country that stands in the log. An army group that stands there is left out, as the game leaves it out.
+@derive(Copy)
+struct Army { slot: u32, handle: u64 }
+@inline
+fn army_key(country: u32, group: u32) -> u64 { (country.to_u64() << 32) | group.to_u64() }
+
+/// The armies in the log whose country holds one of the slots, by country and the lower number of the army.
+fn active_armies(tables: facts.kit.Tables, held: [u32], scope: Scope) -> Map<u64, Army> {
+    let groups: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_GROUPS)
+    let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let active: Map<u64, Army> = Map.new()
+    let country: Option<u32> = .None
+    let slot: Option<u32> = .None
+    for row in groups.rows() {
+        let key = groups.key(row)
+        if country != .Some(key.high.to_u32()) {
+            country = .Some(key.high.to_u32())
+            slot = facts.kit.slot_of(links, key.high.to_u32())
+            if slot is .Some(of) && (!has(held, of) || (scope.slots is .Some(only) && !has(only, of))) { slot = .None }
+        }
+        let .Some(of) = slot else { continue }
+        if orders.find(0, key.low) is .Some(order) && (orders.number(IS_GROUP, order) ?? 0) != 0 { continue }
+        active.insert(army_key(key.high.to_u32(), (key.low >> 32).to_u32()), Army { slot: of, handle: key.low })
+    }
+    active
+}
+fn has(sorted: [u32], wanted: u32) -> bool {
+    let at = sorted.partition_point({ held => held < wanted })
+    at < sorted.len() && sorted[at] == wanted
+}
+
+/// The country, the army and the ledger kind in the key of a month of the log.
+@derive(Copy, Eq)
+struct Book { country: u32, group: u32, kind: u8 }
+fn book_of(key: record.file.Key) -> Book {
+    Book { country: (key.high >> 8).to_u32(), group: (((key.high & 255) << 24) | (key.low >> 40)).to_u32(), kind: (key.low >> 32).to_u8() }
+}
+/// The keys of all entries of a book in the tables of single amounts.
+priv fn Book.entries(book: Book) -> (record.file.Key, record.file.Key) {
+    let high = (book.country.to_u64() << 24) | (book.group >> 8).to_u64()
+    let low = ((book.group & 255).to_u64() << 56) | (book.kind.to_u64() << 48)
+    (record.file.Key { high, low }, record.file.Key { high, low: low | 0xffff_ffff_ffff })
+}
+
+@derive(Copy)
+priv struct Entry { date: i32, design: u32, amount: Option<i64> }
+priv struct Reading { ledger: Ledger, stack: Stack, months: Map<u64, u64>, found: LogRead, designs: Map<u64, u32>, armies: Map<u64, u32> }
+
+/// What the log holds at the hour of the tables.
+fn read_log(tables: facts.kit.Tables, held: [u32], memory: ArmyMemory, ledger: Ledger, stack: Stack, scope: Scope) -> LogRead {
+    let reading = Reading { ledger, stack, months: Map.new(), found: LogRead { months: [], parts: [] }, designs: Map.new(), armies: Map.new() }
+    let headers: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MONTHS)
+    let active = active_armies(tables, held, scope)
+    if scope.slots is .None {
+        reading.books(tables, memory, active, headers.by_key)
+    } else {
+        for country in countries_of(tables, scope.slots ?? []) {
+            let high = country.to_u64() << 8
+            reading.books(tables, memory, active, headers.between(record.file.Key { high, low: 0 }, record.file.Key { high: high | 255, low: std.u64.MAX }))
+        }
+    }
+    // Only the wanted months were worth adding up.
+    let Reading { found, .. } = move reading
+    if scope.month is .Some(only) { found.months.retain({ month => month.month == only }) }
+    found.months.sort_by_key { month => month_key(month.slot, month.month) }
+    found
+}
+/// Every country whose link names one of the slots, in their order.
+fn countries_of(tables: facts.kit.Tables, slots: [u32]) -> Vec<u32> {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    [links.key(row).low.to_u32() for row in links.rows() if has(slots, (links.number(LINKED, row) ?? -1).to_u32())]
+}
+
+/// Goes through months of the log that lie one after another by their keys, book by book.
+priv fn Reading.books(mut reading: Reading, tables: facts.kit.Tables, memory: ArmyMemory, active: Map<u64, Army>, rows: [u32]) {
+    let headers: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MONTHS)
+    let from: u64 = 0
+    while from < rows.len() {
+        let book = book_of(headers.key(rows[from]))
+        let to = from + 1
+        while to < rows.len() && book_of(headers.key(rows[to])) == book { to += 1 }
+        if reading.ledger.holds(book.kind) && active.get_cloned(army_key(book.country, book.group)) is .Some(army) {
+            let dates: Vec<(u32, i32)> = []
+            for row in rows[from..to] {
+                if !headers.holds(row) { continue }
+                if headers.number(MONTH_DATE, row) is .Some(date) { dates.push((headers.key(row).low.to_u32(), date.to_i32())) }
+            }
+            if book.kind == ENEMY_KIND { reading.enemy_book(tables, memory, army, book, dates) } else { reading.own_book(tables, memory, army, book, dates) }
+        }
+        from = to
+    }
+}
+
+priv fn Reading.month(mut reading: Reading, slot: u32, date: i32) -> u64 {
+    let month = game.time.month_index(date)
+    let key = month_key(slot, month)
+    if reading.months.get_cloned(key) is .Some(at) { return at }
+    let at = reading.found.months.len()
+    reading.found.months.push(Month { slot, month, unknown: .Nothing, parts: [] })
+    reading.months.insert(key, at)
+    at
+}
+/// The first reason why something is not known is the one that is told.
+priv fn Reading.not_known(mut reading: Reading, month: u64, why: Unknown) { if reading.found.months[month].unknown == .Nothing { reading.found.months[month].unknown = why } }
+priv fn Reading.add(mut reading: Reading, month: u64, part: u32, amount: Option<i64>) {
+    let .Some(more) = amount else { reading.not_known(month, .Amount); return }
+    for at in 0..reading.found.months[month].parts.len() {
+        if reading.found.months[month].parts[at].0 != part { continue }
+        // A sum that does not fit goes on in a second entry for the same part.
+        if (try reading.found.months[month].parts[at].1.checked_add(more)) is .Ok(sum) { reading.found.months[month].parts[at] = (part, sum); return }
+    }
+    reading.found.months[month].parts.push((part, more))
+}
+
+priv fn Reading.enemy_book(mut reading: Reading, tables: facts.kit.Tables, memory: ArmyMemory, army: Army, book: Book, dates: [(u32, i32)]) {
+    let enemy: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_ENEMY_EQUIPMENT)
+    let high = army_key(book.country, book.group)
+    for (ordinal, date) in dates {
+        let month = reading.month(army.slot, date)
+        for row in enemy.between(record.file.Key { high, low: ordinal.to_u64() << 32 }, record.file.Key { high, low: (ordinal.to_u64() << 32) | 0xffff_ffff }) {
+            if !enemy.holds(row) { continue }
+            let design = enemy.number(ENEMY_DESIGN, row) ?? -1
+            if design < 0 { reading.not_known(month, .Amount); continue }
+            let part = reading.part(tables, memory, army, design.to_u64())
+            reading.add(month, part, enemy.number(ENEMY_AMOUNT, row))
+        }
+    }
+}
+
+/// The recorder reads the entries of a country now and then, the months of the log every hour. A month without entries is
+/// empty only if the country was read after it was written and the log had room for it.
+priv fn Reading.own_book(mut reading: Reading, tables: facts.kit.Tables, memory: ArmyMemory, army: Army, book: Book, dates: [(u32, i32)]) {
+    let (first, last) = book.entries()
+    let listed = entries_of(tables.at(facts.kit.COMBAT_LOG_EQUIPMENT), LISTED_DATE, LISTED_AMOUNT, first, last)
+    let kept: Option<Vec<Entry>> = .None
+    let reads: view facts.kit.TableAt = tables.at(facts.kit.SLICE_READS)
+    let read: Option<i64> = if reads.find(0, (facts.kit.COMBAT_LOG_EQUIPMENT.id.to_u64() << 32) | book.country.to_u64()) is .Some(row) { reads.number(READ_HOUR, row) } else { .None }
+    for (_, date) in dates {
+        let month = reading.month(army.slot, date)
+        if reading.add_entries(tables, memory, army, month, listed, date) { continue }
+        let .Some(hour) = read else { reading.not_known(month, .NoReadYet); continue }
+        if date.to_i64() > hour { reading.not_known(month, .AfterRead); continue }
+        if kept is .None { kept = .Some(entries_of(tables.at(facts.kit.COMBAT_LOG_DROPPED), KEPT_DATE, KEPT_AMOUNT, first, last)) }
+        if reading.add_entries(tables, memory, army, month, kept ?? [], date) { continue }
+        let newer: u64 = 0
+        for (_, other) in dates { if other > date && other.to_i64() <= hour { newer += 1 } }
+        if newer > 1 { reading.not_known(month, .NotKept) }
+    }
+}
+priv fn entries_of(table: facts.kit.TableAt, date: facts.kit.Field, amount: facts.kit.Field, first: record.file.Key, last: record.file.Key) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    for row in table.between(first, last) {
+        if !table.holds(row) { continue }
+        if table.number(date, row) is .Some(day) { entries.push(Entry { date: day.to_i32(), design: table.key(row).low.to_u32(), amount: table.number(amount, row) }) }
+    }
+    entries.sort_by_key { entry => entry.date }
+    entries
+}
+/// Adds the entries of one date. False when there are none.
+priv fn Reading.add_entries(mut reading: Reading, tables: facts.kit.Tables, memory: ArmyMemory, army: Army, month: u64, entries: [Entry], date: i32) -> bool {
+    let at = entries.partition_point({ entry => entry.date < date })
+    let any = false
+    while at < entries.len() && entries[at].date == date {
+        any = true
+        let part = reading.part(tables, memory, army, (entries[at].design.to_u64() << 32) | DESIGN_REFERENCE)
+        reading.add(month, part, entries[at].amount)
+        at += 1
+    }
+    any
+}
+
+/// The part that an amount goes to, by its place in the list of parts.
+priv fn Reading.part(mut reading: Reading, tables: facts.kit.Tables, memory: ArmyMemory, army: Army, design: u64) -> u32 {
+    if reading.stack == .ArmyGroup {
+        if reading.armies.get_cloned(army.handle) is .Some(part) { return part }
+        let part = reading.place(memory.part_of(tables, army.handle))
+        reading.armies.insert(army.handle, part)
+        return part
+    }
+    if reading.designs.get_cloned(design) is .Some(part) { return part }
+    let part = reading.place(equipment_of(tables, design))
+    reading.designs.insert(design, part)
+    part
+}
+priv fn Reading.place(mut reading: Reading, part: Part) -> u32 {
+    if reading.found.parts.find_index({ held => held == part }) is .Some(at) { return at.to_u32() }
+    reading.found.parts.push(part.clone())
+    reading.found.parts.len().to_u32() - 1
+}
+/// The game's word for what a design is, or why it is not known.
+priv fn equipment_of(tables: facts.kit.Tables, design: u64) -> Part {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    if !definitions.complete() { return .Unread(definitions.refusal().why) }
+    let token = if definitions.find(0, design) is .Some(row) { definitions.number(DESIGN_TOKEN, row) ?? -1 } else { -1i64 }
+    if token < 0 || token > std.u32.MAX.to_i64() { return .Unread("Equipment design $design is not defined at this hour") }
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return .Unread(words.refusal().why) }
+    let literal: [u8] = if words.find(0, token.to_u64()) is .Some(row) { words.bytes(WORD, row) ?? [] } else { [] }
+    let spelled = up_to_nul(literal)
+    if spelled.is_empty() { return .Unread("A name this template uses was not recorded") }
+    if (try std.text.from_utf8_slice(spelled)) is .Ok(text) { .Equipment(text) } else { .Unread("A name this template uses could not be read from the recording") }
+}
+fn up_to_nul(bytes: [u8]) -> [u8] {
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    bytes[..end]
+}

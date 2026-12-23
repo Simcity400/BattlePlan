@@ -1,0 +1,9 @@
+/// One open recording: which histories it holds, what their runs hand on to each other, and what is worked out once.
+Package {
+    name: "campaign"
+    caps: [.Fs, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Fs, .Scheduler], allow_ffi: true }
+    ]
+}

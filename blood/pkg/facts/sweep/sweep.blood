@@ -1,0 +1,140 @@
+/// Findings: what no single hour tells. A sweep goes once through all hours of a run and keeps what later questions need.
+///
+/// The recorder makes them when a run ends, the pass after play when they are missing, and whoever opens a recording that
+/// lacks them. All three call `sweep`, so there is one way to make a finding.
+namespace facts.sweep
+
+/// What goes through a run. It counts from nothing in every run and holds keys, texts of the recording and numbers, never
+/// something the game's content decides: names, types and prices come in when somebody asks.
+@deriver(sys.cases.derive_cases)
+pub trait Sweep {
+    /// Every column it looks at.
+    fn reads(sweep: Self) -> Vec<facts.kit.Field>
+    /// The first hour of the run, each hour in which something moved that some sweep reads, and the hours it asked for.
+    fn hour(mut sweep: Self, mut past: Past)
+    /// The next hour it has to see even if nothing moves in it, or the largest number there is.
+    fn wake(sweep: Self) -> i32
+    /// The earliest hour that it may still go back to with `Past.go_to`, or the largest number there is when it never does.
+    fn remembers(sweep: Self) -> i32
+    /// The run ends, or goes on being recorded, after this hour.
+    fn end(mut sweep: Self, through: i32)
+}
+
+/// Somebody does not want the findings any more.
+pub struct Stopped {}
+
+/// One column on its way through the run.
+priv struct Walk { table: u64, plane: u32, field: record.file.Field, changes: Changes, held: record.file.Plane }
+
+/// Leads the sweeps through one run. One year of the run is unpacked at a time.
+pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, mut sweeps: Vec<S>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let fields: Vec<facts.kit.Field> = []
+    for sweep in sweeps { for field in sweep.reads() { fields.push(field) } }
+    let tables = facts.kit.wanted(fields)
+    let (first, through) = (run.directory.first, run.directory.through)
+    let past = Past.new(starting_tables(recording.container, run, tables, mut unpacker)?)
+    let walks = walks_of(run, tables)
+    let standings = standings_of(run, tables)
+    let next_standing: u64 = 0
+    let hour = first
+    let years = record.file.year_of(first, through)
+    for year in 0..=years {
+        read_year(recording.container, run, tables, year, mut walks, mut unpacker)?
+        let end = if year == years { through } else { (first.to_i64() + (year.to_i64() + 1) * record.file.HOURS_A_YEAR.to_i64() - 1).to_i32() }
+        while hour <= end {
+            past.begin(hour, hour == first)
+            while next_standing < standings.len() && standings[next_standing].0 <= hour {
+                past.stand(standings[next_standing].1, standings[next_standing].2)
+                next_standing += 1
+            }
+            for walk in mut walks { walk.go_to(hour, mut past) }
+            past.settle()
+            let next = if next_standing < standings.len() { standings[next_standing].0 } else { NOTHING_LEFT }
+            let remembered = hour
+            for sweep in mut sweeps {
+                sweep.hour(mut past)
+                next = std.num.min(next, std.num.max(sweep.wake(), hour.saturating_add(1)))
+                remembered = std.num.min(remembered, sweep.remembers())
+            }
+            past.forget(remembered)
+            for walk in walks { next = std.num.min(next, walk.changes.hour()) }
+            hour = std.num.min(next, end.saturating_add(1))
+        }
+    }
+    for sweep in mut sweeps { sweep.end(through) }
+}
+
+priv fn Walk.go_to(mut walk: Walk, hour: i32, mut past: Past) {
+    while walk.changes.hour() <= hour && walk.changes.next < walk.changes.list.len() {
+        let change = walk.changes.list[walk.changes.next]
+        past.change(walk.table, walk.plane, change, walk.changes.bytes(change))
+        walk.changes.next += 1
+    }
+}
+
+/// Every table with all the rows it will ever have in the run, and none of them there yet.
+priv fn starting_tables(container: record.file.Container, run: record.file.Run, tables: [facts.kit.Wanted], mut unpacker: record.file.Unpacker) -> Vec<facts.kit.TableAt> needs { record.file.Reading } fails { record.file.Refused } {
+    let starting: Vec<facts.kit.TableAt> = []
+    for wanted in tables {
+        let .Some(directory) = run.directory.table(.Recorded(wanted.table)) else {
+            starting.push(facts.kit.TableAt.nothing(wanted.table, .Unavailable))
+            continue
+        }
+        let extents: Vec<record.file.Extent> = [block.section.extent for block in directory.key_blocks]
+        let keys = container.sections(move extents, mut unpacker).keys(directory.key_blocks)?
+        let rows = keys.len()
+        let planes: Vec<record.file.Plane> = []
+        for field in wanted.fields { planes.push(if directory.column(.Value(field.column)) is .Some(_) { record.file.Plane.with_capacity(field.kind(), rows) } else { record.file.Plane.unrecorded(field.kind(), rows) }) }
+        starting.push(facts.kit.TableAt.with(wanted, .Complete, move keys, record.file.Plane.with_capacity(.Number, rows), move planes))
+    }
+    starting
+}
+
+priv fn walks_of(run: record.file.Run, tables: [facts.kit.Wanted]) -> Vec<Walk> {
+    let walks: Vec<Walk> = []
+    for table in 0..tables.len() {
+        let .Some(directory) = run.directory.table(.Recorded(tables[table].table)) else { continue }
+        if directory.column(.Alive) is .Some(_) { walks.push(Walk { table, plane: ALIVE, field: .Alive, changes: Changes.none(.Number), held: record.file.Plane.with_capacity(.Number, 0) }) }
+        for at in 0..tables[table].fields.len() {
+            let field = tables[table].fields[at]
+            if directory.column(.Value(field.column)) is .None { continue }
+            walks.push(Walk { table, plane: at.to_u32(), field: .Value(field.column), changes: Changes.none(field.kind()), held: record.file.Plane.with_capacity(field.kind(), 0) })
+        }
+    }
+    walks
+}
+
+/// When which table is whole and when not, by hour. A table without a word about it is whole.
+priv fn standings_of(run: record.file.Run, tables: [facts.kit.Wanted]) -> Vec<(i32, u64, facts.kit.Stand)> {
+    let standings: Vec<(i32, u64, facts.kit.Stand)> = []
+    for table in 0..tables.len() {
+        let .Some(directory) = run.directory.table(.Recorded(tables[table].table)) else { continue }
+        for held in directory.standings { standings.push((held.from, table, facts.kit.stand_of(held.standing))) }
+    }
+    standings.sort_by { a, b => a.0.cmp(b.0) }
+    standings
+}
+
+/// Unpacks every wanted section of one year, each once, and hears the epochs that start in it.
+priv fn read_year(container: record.file.Container, run: record.file.Run, tables: [facts.kit.Wanted], year: u32, mut walks: Vec<Walk>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let lists: Vec<record.file.EpochList> = []
+    let extents: Vec<record.file.Extent> = []
+    for walk in walks {
+        let list = record.file.EpochList.new()
+        if run.directory.table(.Recorded(tables[walk.table].table)) is .Some(directory) {
+            if directory.column(walk.field) is .Some(column) { list = container.epochs_of_year(column, run.directory.first, year, mut unpacker)? }
+        }
+        for entry in list.entries { for part in list.parts_of(entry) { extents.push(part.section.extent) } }
+        lists.push(move list)
+    }
+    let sections = container.sections(move extents, mut unpacker)
+    let places: Vec<u64> = [at for at in 0..walks.len()]
+    let heard = std.tasks.par_map(places) { at => try hear(sections, walks[at].changes.kind, lists[at], walks[at].held.clone()) }
+    let at: u64 = 0
+    for result in move heard {
+        let (changes, held) = (move result)?
+        walks[at].changes.go_on_with(move changes)
+        walks[at].held = move held
+        at += 1
+    }
+}

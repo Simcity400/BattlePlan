@@ -1,0 +1,148 @@
+/// The tables of a run at the hour that a sweep has come to, and what moved in that hour.
+namespace facts.sweep
+
+/// What moved in one table in one hour. Each row stands in it once.
+pub struct Moves {
+    /// Rows that are there and whose key or cells are new.
+    pub touched: Vec<u32>
+    /// Rows that are gone.
+    pub died: Vec<u32>
+    /// Whether the table is now whole, or no longer.
+    pub stood: bool
+}
+
+/// Every row that moved, also those that are gone.
+pub fn Moves.all(moves: Moves) -> Vec<u32> {
+    let rows = moves.touched.clone()
+    for row in moves.died { rows.push(row) }
+    rows
+}
+
+/// A cell that moved, as it stands on the other side of the change.
+priv struct Other { hour: i32, table: u32, plane: u32, row: u32, state: record.file.State, number: i64, bytes: Vec<u8> }
+priv struct OtherStand { hour: i32, table: u64, stand: facts.kit.Stand }
+priv const ALIVE: u32 = std.u32.MAX
+
+pub struct Past {
+    pub hour: i32
+    /// The first hour of the run: everything is new.
+    pub whole: bool
+    pub tables: facts.kit.Tables
+    /// By the place of the table in `tables`.
+    moves: Vec<Moves>
+    /// What moved since the earliest hour that some sweep may go back to, and how much of it is done.
+    others: Vec<Other>
+    done: u64
+    stands: Vec<OtherStand>
+    stands_done: u64
+}
+
+fn Past.new(move tables: Vec<facts.kit.TableAt>) -> Past {
+    let moves: Vec<Moves> = [Moves { touched: [], died: [], stood: false } for _ in tables]
+    Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, stands: [], stands_done: 0 }
+}
+pub fn Past.at(past: Past, table: facts.kit.Table) -> view facts.kit.TableAt from { past } { past.tables.at(table) }
+pub fn Past.moves(past: Past, table: facts.kit.Table) -> view Moves from { past } { past.moves[past.tables.place(table.id)] }
+/// Whether a row of a table came, went or changed in this hour, or everything is new.
+pub fn Past.moved(past: Past, table: facts.kit.Table) -> bool {
+    let moves: view Moves = past.moves[past.tables.place(table.id)]
+    past.whole || !moves.touched.is_empty() || !moves.died.is_empty()
+}
+
+/// Turns the tables to how they stood at an hour that the sweep said it would remember, or forward again. A sweep leaves
+/// them at the hour it was called with.
+pub fn Past.go_to(mut past: Past, hour: i32) {
+    while past.done > 0 && past.others[past.done - 1].hour > hour {
+        past.done -= 1
+        past.exchange(past.done)
+    }
+    while past.done < past.others.len() && past.others[past.done].hour <= hour {
+        past.exchange(past.done)
+        past.done += 1
+    }
+    while past.stands_done > 0 && past.stands[past.stands_done - 1].hour > hour {
+        past.stands_done -= 1
+        past.exchange_stand(past.stands_done)
+    }
+    while past.stands_done < past.stands.len() && past.stands[past.stands_done].hour <= hour {
+        past.exchange_stand(past.stands_done)
+        past.stands_done += 1
+    }
+    past.tables.hour = hour
+}
+priv fn Past.exchange_stand(mut past: Past, at: u64) {
+    let (table, stand) = (past.stands[at].table, past.stands[at].stand)
+    past.stands[at].stand = past.tables.held[table].stand
+    past.tables.held[table].stand = stand
+}
+priv fn Past.exchange(mut past: Past, at: u64) {
+    let (hour, table, plane, row) = (past.others[at].hour, past.others[at].table.to_u64(), past.others[at].plane, past.others[at].row.to_u64())
+    let was = if plane == ALIVE { cell_of(past.tables.held[table].alive, row) } else { cell_of(past.tables.held[table].planes[plane.to_u64()], row) }
+    let other = std.mem.replace(mut past.others[at], Other { hour, table: table.to_u32(), plane, row: row.to_u32(), state: was.state, number: was.number, bytes: was.bytes })
+    if plane == ALIVE { put(mut past.tables.held[table].alive, row, other.state, other.number, other.bytes) } else { put(mut past.tables.held[table].planes[plane.to_u64()], row, other.state, other.number, other.bytes) }
+}
+/// Nobody goes back behind `hour` any more. The list is cut only when that halves it, so that each entry is moved seldom.
+fn Past.forget(mut past: Past, hour: i32) {
+    let old = past.others.view_of().partition_point({ other => other.hour <= hour })
+    if old * 2 > past.others.len() {
+        past.others = past.others.slice(old, past.others.len())
+        past.done -= old
+    }
+    let old_stands = past.stands.view_of().partition_point({ other => other.hour <= hour })
+    if old_stands > 0 {
+        past.stands = past.stands.slice(old_stands, past.stands.len())
+        past.stands_done -= old_stands
+    }
+}
+
+struct CellCopy { state: record.file.State, number: i64, bytes: Vec<u8> }
+priv fn cell_of(plane: record.file.Plane, row: u64) -> CellCopy {
+    let state = plane.state(row)
+    CellCopy { state, number: if state.carries() { plane.numbers[row] } else { 0 }, bytes: if plane.kind == .Bytes { plane.bytes(row).to_vec() } else { [] } }
+}
+/// Bytes that do not fit into 4 GiB are refused when the recording is written, so they cannot come up here.
+priv fn put(mut plane: record.file.Plane, row: u64, state: record.file.State, number: i64, bytes: [u8]) {
+    if state == .Value && plane.kind == .Bytes { plane.set(row, state, 0, bytes) catch { _ => assert false } } else { plane.set(row, state, number, []) catch { _ => assert false } }
+}
+
+/// Goes to `hour`, in which nothing has moved yet.
+fn Past.begin(mut past: Past, hour: i32, whole: bool) {
+    assert past.done == past.others.len()
+    past.hour = hour
+    past.tables.hour = hour
+    past.whole = whole
+    for moves in mut past.moves {
+        moves.touched.clear()
+        moves.died.clear()
+        moves.stood = false
+    }
+}
+fn Past.stand(mut past: Past, table: u64, stand: facts.kit.Stand) {
+    if past.tables.held[table].stand == stand { return }
+    past.stands.push(OtherStand { hour: past.hour, table, stand: past.tables.held[table].stand })
+    past.stands_done += 1
+    past.tables.held[table].stand = stand
+    past.moves[table].stood = true
+}
+fn Past.change(mut past: Past, table: u64, plane: u32, change: Change, bytes: [u8]) {
+    let row = change.row.to_u64()
+    let was = if plane == ALIVE { cell_of(past.tables.held[table].alive, row) } else { cell_of(past.tables.held[table].planes[plane.to_u64()], row) }
+    past.others.push(Other { hour: past.hour, table: table.to_u32(), plane, row: change.row, state: was.state, number: was.number, bytes: was.bytes })
+    past.done += 1
+    if plane == ALIVE { put(mut past.tables.held[table].alive, row, change.state, change.number, bytes) } else { put(mut past.tables.held[table].planes[plane.to_u64()], row, change.state, change.number, bytes) }
+    past.moves[table].touched.push(change.row)
+}
+/// Puts each moved row in its list once: those that are there under `touched`, the others under `died` if they were there.
+fn Past.settle(mut past: Past) {
+    for table in 0..past.moves.len() {
+        if past.moves[table].touched.is_empty() { continue }
+        let rows = std.mem.replace(mut past.moves[table].touched, [])
+        rows.sort()
+        let last: Option<u32> = .None
+        for row in rows {
+            if last == .Some(row) { continue }
+            last = .Some(row)
+            if past.tables.held[table].holds(row) { past.moves[table].touched.push(row) } else { past.moves[table].died.push(row) }
+        }
+    }
+}

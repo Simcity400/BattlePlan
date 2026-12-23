@@ -1,0 +1,75 @@
+/// Military industrial organisations: their names and emblems.
+namespace facts.shared
+
+const OWNER: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATIONS.field("owner")
+const ORGANISATION_TOKEN: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATIONS.field("token")
+const ORGANISATION_NAME: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATIONS.field("name")
+const ORGANISATION_ICON: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATIONS.field("icon")
+/// Besides what designs read.
+pub const ORGANISATION_READS: [facts.kit.Field; 4] = [OWNER, ORGANISATION_TOKEN, ORGANISATION_NAME, ORGANISATION_ICON]
+
+const UNKNOWN_EMBLEM: str = "GFX_idea_unknown"
+
+/// `scripted`: the name depends on the state of the world and may change with the hour.
+pub struct Organisation { pub name: value.Value<value.Text>, pub art: Option<facts.kit.Art>, pub scripted: bool }
+priv fn unknown(why: str) -> Organisation { Organisation { name: absent(why), art: .None, scripted: false } }
+
+pub fn organisation(tables: facts.kit.Tables, holding: facts.kit.Holding, id: u64) -> Organisation needs { facts.kit.Content } {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.INDUSTRIAL_ORGANISATIONS)
+    if !table.complete() { return unknown(table.refusal().why) }
+    let .Some(row) = table.find(0, id) else { return unknown("The organisation is not recorded at this hour") }
+    let owner = (table.number(OWNER, row) ?? 0).to_u32()
+    let tag: Option<str> = if owner.to_i32() > 0 { owner_tag(tables, holding, owner) } else { .None }
+    let owner_unknown = owner.to_i32() > 0 && tag is .None
+    let token = token_of(tables, (table.number(ORGANISATION_TOKEN, row) ?? 0).to_u32())
+    let own = table.bytes(ORGANISATION_NAME, row) ?? []
+    let key: Result<str, str> = if owner_unknown {
+        .Err("The organisation's owner is not recorded at this hour")
+    } else if !own.is_empty() {
+        if (try std.text.from_utf8_slice(own)) is .Ok(text) { .Ok(text) } else { .Err("This organisation's name could not be read from the recording") }
+    } else {
+        match token {
+            .Ok(.Some(spelling)) => .Ok(spelling.clone())
+            .Ok(.None) => .Err("This organisation's name was not recorded")
+            .Err(why) => .Err(why.clone())
+        }
+    }
+    let (name, scripted) = match key {
+        .Ok(text) => facts.kit.text_for(text, tag, tables.hour)
+        .Err(why) => (absent(why), false)
+    }
+    let icon = if (try std.text.from_utf8_slice(table.bytes(ORGANISATION_ICON, row) ?? [])) is .Ok(text) { text } else { "" }
+    let candidates: Vec<str> = []
+    if !icon.is_empty() { candidates.push(icon.clone()) }
+    if !owner_unknown && token is .Ok(.Some(spelling)) {
+        if tag is .Some(of) { candidates.push("GFX_${of}_$spelling") }
+        candidates.push("GFX_$spelling")
+    }
+    Organisation { art: emblem(if name.measured() is .Some(text) { text.text().to_owned() } else { "MIO" }, icon, candidates), name, scripted }
+}
+priv fn owner_tag(tables: facts.kit.Tables, holding: facts.kit.Holding, owner: u32) -> Option<str> {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if !links.complete() { return .None }
+    let slot = facts.kit.slot_of(links, owner)?
+    if holding.holder(slot) is .One { tag, .. } { .Some(tag) } else { .None }
+}
+/// The word of the game under a number, if it was recorded.
+priv fn token_of(tables: facts.kit.Tables, token: u32) -> Result<Option<str>, str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return .Err(words.refusal().why) }
+    let .Some(row) = words.find(0, token.to_u64()) else { return .Ok(.None) }
+    let literal = words.bytes(LITERAL, row) ?? []
+    if literal.is_empty() { return .Ok(.None) }
+    if (try std.text.from_utf8_slice(literal)) is .Ok(text) { .Ok(.Some(text)) } else { .Err("This name could not be read from the recording") }
+}
+/// The first of the possible emblems that the game has, over the one for ideas without a picture.
+priv fn emblem(short: str, icon: str, candidates: [str]) -> Option<facts.kit.Art> needs { facts.kit.Content } {
+    for candidate in candidates {
+        match facts.kit.Content.declares_sprite(candidate) {
+            .Ok(true) => return .Some(facts.kit.Art.sprite(candidate, short).standing_in(UNKNOWN_EMBLEM))
+            .Ok(false) => ()
+            .Err(_) => return if icon.is_empty() { .None } else { .Some(facts.kit.Art.sprite(icon, short).standing_in(UNKNOWN_EMBLEM)) }
+        }
+    }
+    .Some(facts.kit.Art.sprite(UNKNOWN_EMBLEM, short))
+}

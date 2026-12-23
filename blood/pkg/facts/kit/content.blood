@@ -1,0 +1,102 @@
+/// What the game's own files say, for whoever turns the keys of a recording into names, types and pictures. A finding never
+/// asks here. The app answers from the recording's files and the installed game, the comparisons from what the Rust app said.
+namespace facts.kit
+
+/// What stands under a key of the game's texts.
+pub enum Looked {
+    Text(str)
+    /// The game has no such key.
+    Absent
+    /// It could not be read.
+    Failed(str)
+}
+
+pub shareable service Content {
+    fn text(key: str) -> Looked
+    /// Why a text may not be shown as it stands, when the recording says so.
+    fn withheld(key: str) -> Option<str>
+    /// The text of a key that the game works out from the state of the world, before that is done.
+    fn scripted(key: str) -> Option<str>
+    fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str>
+    /// As much of a text as can be read of one that cannot be read whole.
+    fn elided(key: str) -> Option<str>
+    fn holds_text(key: str) -> bool
+    /// The equipment type that a piece of equipment belongs to.
+    fn archetype(equipment: str) -> Result<Option<str>, str>
+    /// The production screen's category of it.
+    fn category(equipment: str) -> Result<Option<str>, str>
+    fn design_picture(query: DesignPicture) -> Result<Option<Picture>, str>
+    fn declares_sprite(name: str) -> Result<bool, str>
+    /// The hour at which a new game starts.
+    fn first_hour() -> Option<i32>
+    fn define(group: str, name: str) -> Result<i32, str>
+}
+
+@derive(Eq)
+pub enum Picture { Sprite(str), Path(str) }
+
+/// The picture that a recording names for a design, or that it names none.
+@derive(Eq)
+pub enum RecordedPicture { Pool, Sprite(str), Path(str), Inactive, Refused(str) }
+/// Everything the game looks at to choose the picture of a design.
+pub struct DesignPicture {
+    pub equipment: str
+    pub recorded: RecordedPicture
+    pub capital: bool
+    pub designer: Result<Option<Designer>, str>
+    pub owner: Result<Option<DesignOwner>, str>
+}
+pub struct Designer { pub place: Result<Option<CountryPlace>, str>, pub ideology: Option<str>, pub culture: str }
+pub struct DesignOwner { pub place: Result<Option<CountryPlace>, str>, pub tag: Result<str, str>, pub technology_tag: Result<str, str>, pub culture_2d: Result<Option<str>, str> }
+pub struct CountryPlace { pub tag: str, pub faction_tags: Vec<str>, pub capital_continent: Continent, pub continent_from: ContinentFrom }
+pub enum Continent { Known(Option<str>), OfState(u32), Unknown(str) }
+@derive(Copy)
+pub enum ContinentFrom { Token(u32), State(u32), Slot(u32) }
+
+const NO_KEY: str = "This name was not recorded"
+
+priv fn known(text: str) -> Option<value.Value<value.Text>> { if (try value.Text.of(text)) is .Ok(held) { .Some(.Known(held)) } else { .None } }
+priv fn known_or(text: str, key: str) -> value.Value<value.Text> { known(text) ?? known(key) ?? value.not_recorded(value.Reason.of(NO_KEY)) }
+
+/// The game's text for a key, or the key itself where it has none.
+pub fn text_of(key: str) -> value.Value<value.Text> needs { Content } {
+    if Content.withheld(key) is .Some(why) { return value.not_recorded(value.Reason.of(why)) }
+    match Content.text(key) {
+        .Text(text) => if known(key) is .None { value.not_recorded(value.Reason.of(NO_KEY)) } else { known_or(text, key) }
+        .Absent => known_or(key, key)
+        .Failed(why) => {
+            let .Some(raw) = known(key) else { return value.not_recorded(value.Reason.of(NO_KEY)) }
+            in_part(key, why) ?? raw
+        }
+    }
+}
+/// What can be read of a text, with the reason why it is not all.
+priv fn in_part(key: str, why: str) -> Option<value.Value<value.Text>> needs { Content } {
+    let shown = Content.elided(key) ?? key.clone()
+    let text = (try value.Text.of(shown)).ok() ?? (try value.Text.of(key)).ok()?
+    .Some(.Part { value: text, reason: value.Reason.of(why), bound: .Partial })
+}
+/// The same for a text that may depend on the state of a country at an hour. True when it does.
+pub fn text_in(key: str, tag: str, hour: i32) -> (value.Value<value.Text>, bool) needs { Content } {
+    if Content.withheld(key) is .Some(why) { return (value.not_recorded(value.Reason.of(why)), Content.scripted(key) is .Some(_)) }
+    let .Some(raw) = Content.scripted(key) else { return (text_of(key), false) }
+    match Content.expand(tag, hour, key, raw) {
+        .Ok(shown) => (known(game.text.trim(shown)) ?? text_of(key), true)
+        .Err(why) => if Content.elided(key) is .Some(_) { (in_part(key, why) ?? value.not_recorded(value.Reason.of(why)), true) } else { (value.not_recorded(value.Reason.of(why)), true) }
+    }
+}
+/// The text of a country's own key, `TAG_key`, where the game has one, otherwise that of the key.
+pub fn text_for(key: str, tag: Option<str>, hour: i32) -> (value.Value<value.Text>, bool) needs { Content } {
+    let .Some(of) = tag else { return (text_of(key), false) }
+    let own = "${of}_$key"
+    if Content.holds_text(own) || Content.scripted(own) is .Some(_) { text_in(own, of, hour) } else { text_in(key, of, hour) }
+}
+
+/// The name of a picture and what is written where it cannot be shown.
+@derive(Eq)
+pub struct Art { pub handle: str, pub short: str }
+pub fn Art.sprite(name: str, short: str) -> Art { Art { handle: "sprite/1/0/$name", short: short.clone() } }
+pub fn Art.standing_in(art: Art, other: str) -> Art { Art { handle: "stand-in/1/$other/${art.handle}", short: art.short.clone() } }
+pub fn Art.equipment_sprite(name: str, short: str) -> Art { Art { handle: "equipment/1/sprite/$name", short: short.clone() } }
+pub fn Art.equipment_path(path: str, short: str) -> Art { Art { handle: "equipment/1/path/$path", short: short.clone() } }
+pub fn Art.equipment_unresolved(why: str, short: str) -> Art { Art { handle: "equipment/1/unresolved/$why", short: short.clone() } }

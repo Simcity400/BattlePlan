@@ -1,0 +1,153 @@
+/// Recorded tables as they stand at one hour. Datasets and findings read them the same way, so a rule is written once,
+/// whether its tables come from one read or a sweep is passing by.
+namespace facts.kit
+
+/// How much of a table there is at an hour.
+@derive(Copy, Eq)
+pub enum Stand { Complete, InPart, NotRecorded, Unavailable }
+
+pub struct TableAt {
+    pub stand: Stand
+    table: u16
+    /// The keys of all rows the table has in this run, by row.
+    keys: Vec<record.file.Key>
+    /// Those rows by key.
+    by_key: Vec<u32>
+    /// Holds a value where a row is there.
+    alive: record.file.Plane
+    planes: Vec<record.file.Plane>
+    /// By column number: which plane is the column's, or `NOWHERE`.
+    places: Vec<u16>
+}
+const NOWHERE: u16 = 65_535
+
+pub struct Tables { pub hour: i32, held: Vec<TableAt> }
+
+/// The table, which must be one that was asked for.
+pub fn Tables.at(tables: Tables, table: Table) -> view TableAt from { tables } { tables.held[tables.place(table.id)] }
+fn Tables.place(tables: Tables, table: u16) -> u64 { tables.held.find_index({ held => held.table == table }) ?? tables.held.len() }
+
+/// The words for a table that is not whole at an hour. `This was` stands for the thing itself.
+pub fn Stand.refused(stand: Stand, subject: str) -> value.missing.Missing {
+    match stand {
+        .InPart => value.missing.Missing.part("$subject ${value.missing.AT_HOUR_IN_PART}")
+        .Unavailable => value.missing.Missing.whole("$subject ${value.missing.AT_HOUR_NOT_AVAILABLE}")
+        _ => value.missing.Missing.whole("$subject ${value.missing.AT_HOUR_NOT_RECORDED}")
+    }
+}
+pub fn TableAt.complete(table: TableAt) -> bool { table.stand == .Complete }
+pub fn TableAt.refusal(table: TableAt) -> value.missing.Missing { table.stand.refused("This was") }
+
+/// The rows that are there, by key.
+pub fn TableAt.rows(table: TableAt) -> Vec<u32> {
+    let rows: Vec<u32> = Vec.with_capacity(table.by_key.len())
+    for row in table.by_key { if table.holds(row) { rows.push(row) } }
+    rows
+}
+@inline
+pub fn TableAt.holds(table: TableAt, row: u32) -> bool { table.alive.state(row.to_u64()) == .Value }
+/// The key of a row, also of one that is gone.
+@inline
+pub fn TableAt.key(table: TableAt, row: u32) -> record.file.Key { table.keys[row.to_u64()] }
+/// The row with this key, if it is there.
+pub fn TableAt.find(table: TableAt, high: u64, low: u64) -> Option<u32> {
+    let at = table.first_from(high, low)
+    if at == table.by_key.len() { return .None }
+    let row = table.by_key[at]
+    if table.key(row) == (record.file.Key { high, low }) && table.holds(row) { .Some(row) } else { .None }
+}
+/// How many rows have a lower key.
+priv fn TableAt.first_from(table: TableAt, high: u64, low: u64) -> u64 {
+    let wanted = record.file.Key { high, low }
+    let (from, to) = (0u64, table.by_key.len())
+    while from < to {
+        let middle = (from + to) / 2
+        if table.keys[table.by_key[middle].to_u64()] < wanted { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+/// Every row this run ever has whose key lies between the two, both included, by key.
+pub fn TableAt.between(table: TableAt, first: record.file.Key, last: record.file.Key) -> [u32] from { table } {
+    let from = table.first_from(first.high, first.low)
+    let to = from
+    while to < table.by_key.len() && !(last < table.keys[table.by_key[to].to_u64()]) { to += 1 }
+    table.by_key.view_of()[from..to]
+}
+
+/// Stops when the dataset or the finding did not say that it reads this column.
+@inline
+priv fn TableAt.plane_of(table: TableAt, field: Field) -> u64 {
+    let place = if field.column.to_u64() < table.places.len() { table.places[field.column.to_u64()] } else { NOWHERE }
+    assert place != NOWHERE && field.table == table.table
+    place.to_u64()
+}
+/// A number, or nothing where the game had none or it was not recorded.
+pub fn TableAt.number(table: TableAt, field: Field, row: u32) -> Option<i64> {
+    if table.planes.is_empty() { return .None }
+    let place = table.plane_of(field)
+    match table.planes[place].state(row.to_u64()) {
+        .Value => .Some(table.planes[place].numbers[row.to_u64()])
+        .Absent => if field.letter == 'o' { .None } else { .Some(0) }
+        _ => .None
+    }
+}
+/// Whether the recorder wrote something about this cell, if only that the game had no value.
+pub fn TableAt.recorded(table: TableAt, field: Field, row: u32) -> bool {
+    if table.planes.is_empty() { return false }
+    match table.planes[table.plane_of(field)].state(row.to_u64()) {
+        .Unrecorded => false
+        .Missing => field.letter == 'o'
+        _ => true
+    }
+}
+/// A text or a value in bytes of its own; nothing where none was recorded.
+pub fn TableAt.bytes(table: TableAt, field: Field, row: u32) -> Option<[u8]> from { table } {
+    if table.planes.is_empty() { return .None }
+    let place = table.plane_of(field)
+    match table.planes[place].state(row.to_u64()) {
+        .Value | .Absent => .Some(table.planes[place].bytes(row.to_u64()))
+        _ => .None
+    }
+}
+
+/// The fields of one table that somebody reads, each once, by column.
+pub struct Wanted { pub table: u16, pub fields: Vec<Field> }
+/// Puts what several datasets or findings read together, by table.
+pub fn wanted(fields: [Field]) -> Vec<Wanted> {
+    let tables: Vec<Wanted> = []
+    let sorted = fields.to_vec()
+    sorted.sort_by_key { field => field.table.to_u32() * 65_536 + field.column.to_u32() }
+    for field in sorted {
+        if tables.is_empty() || tables[tables.len() - 1].table != field.table { tables.push(Wanted { table: field.table, fields: [] }) }
+        let last = tables.len() - 1
+        let count = tables[last].fields.len()
+        if field.column != ROWS_ONLY && (count == 0 || tables[last].fields[count - 1] != field) { tables[last].fields.push(field) }
+    }
+    tables
+}
+
+/// A table before anything of it is read.
+fn TableAt.nothing(table: u16, stand: Stand) -> TableAt {
+    TableAt { stand, table, keys: [], by_key: [], alive: record.file.Plane.unrecorded(.Number, 0), planes: [], places: [] }
+}
+fn TableAt.with(wanted: Wanted, stand: Stand, move keys: Vec<record.file.Key>, move alive: record.file.Plane, move planes: Vec<record.file.Plane>) -> TableAt {
+    let places: Vec<u16> = []
+    for at in 0..wanted.fields.len() {
+        let column = wanted.fields[at].column.to_u64()
+        while places.len() <= column { places.push(NOWHERE) }
+        places[column] = at.to_u16()
+    }
+    let by_key = order_of(keys)
+    TableAt { stand, table: wanted.table, keys: move keys, by_key: move by_key, alive: move alive, planes: move planes, places: move places }
+}
+/// The rows by key. Most tables number their rows so already.
+priv fn order_of(keys: [record.file.Key]) -> Vec<u32> {
+    let rows: Vec<u32> = Vec.with_capacity(keys.len())
+    let sorted = true
+    for row in 0..keys.len() {
+        if row > 0 && keys[row] < keys[row - 1] { sorted = false }
+        rows.push(row.to_u32())
+    }
+    if !sorted { rows.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) } }
+    rows
+}

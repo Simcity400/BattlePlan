@@ -1,0 +1,61 @@
+namespace facts.land
+
+priv const GERMAN: u32 = 1
+/// The first hour of March 1939, and hours of that month.
+priv fn day(of_month: i32) -> i32 { game.time.month_first_hour(1939 * 12 + 2) + (of_month - 1) * 24 }
+priv fn made(number: i64) -> facts.kit.Made { .Number(number) }
+priv fn book(kind: u8, ordinal: u32) -> record.file.Key { facts.kit.key(GERMAN.to_u64() << 8, (77u64 << 40) | (kind.to_u64() << 32) | ordinal.to_u64()) }
+priv fn entry(kind: u8, at: u16, design: u32) -> record.file.Key { facts.kit.key(GERMAN.to_u64() << 24, (77u64 << 56) | (kind.to_u64() << 48) | (at.to_u64() << 32) | design.to_u64()) }
+
+/// Germany holds slot 5. Its army 77 lost things on three days; the recorder read its entries at `read`.
+priv fn tables(read: i32, listed: Vec<(record.file.Key, Vec<facts.kit.Made>)>) -> facts.kit.Tables {
+    let held: Vec<facts.kit.TableAt> = []
+    held.push(facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, GERMAN), [facts.kit.text("GER")])]))
+    held.push(facts.kit.made_table([LINKED], .Complete, [(facts.kit.key(0, GERMAN.to_u64()), [made(5)])]))
+    held.push(facts.kit.made_table([IS_GROUP, PARENT, ORDERS_NAME], .Complete, [(facts.kit.key(0, 77u64 << 32), [made(0), made(0), .Missing])]))
+    held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_GROUPS.rows()], .Complete, [(facts.kit.key(GERMAN.to_u64(), 77u64 << 32), [])]))
+    held.push(facts.kit.made_table([MONTH_DATE], .Complete, [(book(0, 0), [made(day(2).to_i64())]), (book(0, 1), [made(day(3).to_i64())]), (book(0, 2), [made(day(4).to_i64())])]))
+    held.push(facts.kit.made_table([LISTED_DATE, LISTED_AMOUNT], .Complete, listed))
+    held.push(facts.kit.made_table([KEPT_DATE, KEPT_AMOUNT], .Complete, []))
+    held.push(facts.kit.made_table([ENEMY_DESIGN, ENEMY_AMOUNT], .Complete, []))
+    held.push(facts.kit.made_table([READ_HOUR], .Complete, [(facts.kit.key(0, (facts.kit.COMBAT_LOG_EQUIPMENT.id.to_u64() << 32) | GERMAN.to_u64()), [made(read.to_i64())])]))
+    held.push(facts.kit.made_table([DESIGN_TOKEN], .Complete, [(facts.kit.key(0, (3u64 << 32) | DESIGN_REFERENCE), [made(8)])]))
+    held.push(facts.kit.made_table([WORD], .Complete, [(facts.kit.key(0, 8), [facts.kit.text("infantry_equipment_1")])]))
+    facts.kit.Tables { hour: day(10), held }
+}
+priv fn read(tables: facts.kit.Tables) -> LogRead { read_log(tables, [5], ArmyMemory.nothing(), .Combat, .Type, Scope { slots: .None, month: .None }) }
+
+test "entries of one design add up over the days of a month" {
+    let found = read(tables(day(9), [(entry(0, 0, 3), [made(day(2).to_i64()), made(100)]), (entry(0, 1, 3), [made(day(3).to_i64()), made(50)]), (entry(0, 2, 3), [made(day(4).to_i64()), made(7)])]))
+    assert found.months.len() == 1 && found.months[0].slot == 5 && found.months[0].unknown == .Nothing
+    assert found.months[0].parts == [(0u32, 157i64)] && found.parts == [Part.Equipment("infantry_equipment_1")]
+}
+
+test "a day without entries is empty only while the log had room for it" {
+    // The last two days hold entries, the first has none: at most one newer day was read, so nothing can have been pushed out.
+    assert read(tables(day(3), [(entry(0, 1, 3), [made(day(3).to_i64()), made(50)])])).months[0].unknown == .AfterRead
+    assert read(tables(day(9), [(entry(0, 1, 3), [made(day(3).to_i64()), made(50)]), (entry(0, 2, 3), [made(day(4).to_i64()), made(7)])])).months[0].unknown == .NotKept
+    assert read(tables(day(9), [(entry(0, 0, 3), [made(day(2).to_i64()), made(1)]), (entry(0, 1, 3), [made(day(3).to_i64()), made(2)])])).months[0].unknown == .Nothing
+}
+
+test "an amount or a design that was not recorded is told" {
+    let first: Vec<facts.kit.Made> = [made(day(2).to_i64()), .Missing]
+    assert read(tables(day(9), [(entry(0, 0, 3), first)])).months[0].unknown == .Amount
+    let found = read(tables(day(9), [(entry(0, 0, 4), [made(day(2).to_i64()), made(5)]), (entry(0, 1, 3), [made(day(3).to_i64()), made(2)]), (entry(0, 2, 3), [made(day(4).to_i64()), made(2)])]))
+    assert found.parts[0] is .Unread(why) && why == "Equipment design ${(4u64 << 32) | DESIGN_REFERENCE} is not defined at this hour"
+}
+
+test "names lose the game's colour marks and the blanks around them" {
+    assert clean_text(" §RArmy§! Group \0rest") == .Some("Army Group")
+    assert clean_text("§Y") is .None
+}
+
+test "a finding comes back from its bytes as it was" {
+    let side = FoundSide { stretches: [FoundStretch { first: 5, last: 900 }], marks: [FoundMark { hour: 7, month: 23233, slot: 4, code: 1 }], months: [FoundMonth { hour: 700, month: 23233, slot: 4, ledger: 2, state: 0, parts: [FoundPart { kind: 0, id: 0, text: std.bytes.of_str("convoy_1"), amount: -3 }] }] }
+    let losses = EquipmentLosses { sides: [side, FoundSide { stretches: [], marks: [], months: [] }], gone: [FoundGone { hour: 3, id: 9, is_group: true, group: 0, name: .Some(std.bytes.of_str("Nord")) }] }
+    let bytes = std.bytes.Bytes.new()
+    record.rows.Value.put(losses, mut bytes)?
+    let at: u64 = 0
+    let back: EquipmentLosses = record.rows.Value.take(bytes, mut at)?
+    assert back == losses && at == bytes.len()
+}

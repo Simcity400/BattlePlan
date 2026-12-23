@@ -1,0 +1,158 @@
+/// An answer in the bytes of the Rust app's `data read`.
+namespace parity_z10
+
+/// The reasons of a reply, each once, in the order in which they are first needed.
+priv struct Reasons { texts: Vec<str> }
+priv fn Reasons.number(mut reasons: Reasons, text: str) -> u64 {
+    if reasons.texts.find_index({ held => held == text }) is .Some(at) { return at }
+    reasons.texts.push(text.clone())
+    reasons.texts.len() - 1
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, text: str) { std.json.push_str(mut out, text) }
+priv fn push_time(mut out: std.bytes.Bytes, hour: i32) {
+    out.push_str("{\"date\":")
+    push_date(mut out, hour)
+    out.push_str(",\"hour\":$hour}")
+}
+priv fn push_date(mut out: std.bytes.Bytes, hour: i32) {
+    if game.time.game_date(hour) is .Some(date) { out.push_str("\"${date.year}.${date.month}.${date.day}.${date.hour}\"") } else { out.push_str("null") }
+}
+/// A figure as a number of JSON: whole ones as they are, others in the shortest digits of a float.
+priv fn push_number(mut out: std.bytes.Bytes, figure: value.number.Fixed) {
+    let digits = "$figure"
+    if figure.scale() == 0 { out.push_str(digits); return }
+    out.push_str(std.json.encode(std.num.parse_f64(digits) ?? 0.0))
+}
+priv fn push_remark(mut out: std.bytes.Bytes, name: str, value: Option<str>, reason: u64) {
+    out.push_str("{\"$name\":${value ?? "$reason"}")
+    if value is .Some(_) { out.push_str(",\"reason\":$reason") }
+    out.push_str("}")
+}
+priv fn name_of(gap: value.Gap) -> str {
+    match gap {
+        .Pending => "pending"
+        .NotRecorded => "notRecorded"
+        .NotApplicable => "notApplicable"
+    }
+}
+priv fn push_figure(mut out: std.bytes.Bytes, figure: value.Value<value.number.Fixed>, mut reasons: Reasons) {
+    match figure {
+        .Known(number) => push_number(mut out, number)
+        .Part { value: number, reason, bound } => {
+            let digits = std.bytes.Bytes.new()
+            push_number(mut digits, number)
+            let place = reasons.number(reason.text().to_owned())
+            push_remark(mut out, if bound == .AtLeast { "atLeast" } else { "partial" }, .Some(digits.to_str() ?? ""), place)
+        }
+        .Absent { gap, reason } => {
+            let place = reasons.number(reason.text().to_owned())
+            push_remark(mut out, name_of(gap), .None, place)
+        }
+    }
+}
+priv fn push_name(mut out: std.bytes.Bytes, name: Option<value.Value<value.Text>>, mut reasons: Reasons) {
+    let .Some(told) = name else { out.push_str("null"); return }
+    match told {
+        .Known(text) => push_text(mut out, text.text())
+        .Part { value: text, reason, bound } => {
+            let quoted = std.bytes.Bytes.new()
+            push_text(mut quoted, text.text())
+            let place = reasons.number(reason.text().to_owned())
+            push_remark(mut out, if bound == .AtLeast { "atLeast" } else { "partial" }, .Some(quoted.to_str() ?? ""), place)
+        }
+        .Absent { gap, reason } => {
+            let place = reasons.number(reason.text().to_owned())
+            push_remark(mut out, name_of(gap), .None, place)
+        }
+    }
+}
+
+struct Keyed { answer: facts.kit.Answer, names: facts.kit.Names, keys: Vec<str> }
+
+fn reply(dataset: facts.all.Dataset, branch: u64, hour: i32, told: Keyed) -> std.bytes.Bytes {
+    let descriptor = dataset.descriptor()
+    let reasons = Reasons { texts: [] }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"branch\":$branch,\"dataset\":\"${descriptor.name}\",\"from\":")
+    push_time(mut out, hour)
+    out.push_str(",\"instance\":\"${descriptor.name}${if descriptor.choices.is_empty() { "" } else { "?" }}${descriptor.choices}\",\"kind\":\"table\",\"recording\":\"\",\"to\":")
+    push_time(mut out, hour)
+    out.push_str(",\"version\":${descriptor.version},\"readings\":[{\"date\":")
+    push_date(mut out, hour)
+    out.push_str(",\"hour\":$hour")
+    let rows = push_rows(descriptor, told, mut reasons)
+    push_notes(mut out, told.answer, mut reasons)
+    out.push_str(",\"quality\":\"exact\",\"rows\":[")
+    out.push_bytes(rows)
+    out.push_str("],\"shownDate\":")
+    push_text(mut out, value.date.format_date_time(hour))
+    out.push_str(",\"shows\":$hour}],\"columns\":[")
+    push_columns(mut out, descriptor)
+    out.push_str("],\"reasons\":[")
+    for at in 0..reasons.texts.len() {
+        if at > 0 { out.push_str(",") }
+        push_text(mut out, reasons.texts[at])
+    }
+    out.push_str("],\"truncated\":false}")
+    out
+}
+
+/// The name stands behind the key, the other columns follow in their order.
+priv fn push_rows(descriptor: facts.all.Descriptor, told: Keyed, mut reasons: Reasons) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for row in 0..told.keys.len() {
+        if row > 0 { out.push_str(",") }
+        out.push_str("[")
+        push_text(mut out, told.keys[row])
+        for named in [true, false] {
+            let (figure, text, art) = (0u64, 0u64, 0u64)
+            for column in descriptor.columns {
+                let place = match column.kind {
+                    .Figure => { figure += 1; figure - 1 }
+                    .Text => { text += 1; text - 1 }
+                    .Art => { art += 1; art - 1 }
+                }
+                if (column.key == "name") != named { continue }
+                out.push_str(",")
+                match column.kind {
+                    .Figure => push_figure(mut out, told.answer.figure(place, row), mut reasons)
+                    .Text => push_name(mut out, told.names.texts[place][row], mut reasons)
+                    .Art => if told.names.arts[place][row] is .Some(held) { push_text(mut out, held.handle) } else { out.push_str("null") }
+                }
+            }
+        }
+        out.push_str("]")
+    }
+    out
+}
+priv fn push_notes(mut out: std.bytes.Bytes, answer: facts.kit.Answer, mut reasons: Reasons) {
+    let notes: Vec<str> = []
+    // The reasons are counted in this order and written in the order of the names.
+    let missing: str = ""
+    if answer.missing is .Some(why) {
+        let place = reasons.number(why.why)
+        missing = if why.in_part { "\"missing\":{\"partial\":null,\"reason\":$place}" } else { "\"missing\":{\"notRecorded\":$place}" }
+    }
+    let refused: str = ""
+    if answer.population.refused is .Some(why) { refused = "\"refused\":{\"notRecorded\":${reasons.number(why.text().to_owned())}}" }
+    if answer.population.breakdown is .Some(why) { notes.push("\"breakdown\":{\"notRecorded\":${reasons.number(why.text().to_owned())}}") }
+    if !missing.is_empty() { notes.push(missing) }
+    if !refused.is_empty() { notes.push(refused) }
+    if answer.population.unplaced > 0 { notes.push("\"unplaced\":${answer.population.unplaced}") }
+    if !notes.is_empty() { out.push_str(",\"notes\":{${std.text.join(notes, ",")}}") }
+}
+priv fn push_columns(mut out: std.bytes.Bytes, descriptor: facts.all.Descriptor) {
+    let first = true
+    for column in descriptor.columns {
+        if column.key == "name" { continue }
+        if !first { out.push_str(",") }
+        first = false
+        let kind = match column.kind { .Figure => "value", .Text => "text", .Art => "art" }
+        out.push_str("{\"decimals\":${column.decimals},\"key\":\"${column.key}\",\"kind\":\"$kind\",\"label\":")
+        push_text(mut out, column.label)
+        out.push_str(",\"unit\":")
+        if column.unit.is_empty() { out.push_str("null") } else { push_text(mut out, column.unit) }
+        out.push_str("}")
+    }
+}

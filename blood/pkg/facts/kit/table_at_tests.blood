@@ -1,0 +1,73 @@
+namespace facts.kit
+
+/// A cell of a table that a test makes up.
+enum Made { Number(i64), Bytes(Vec<u8>), Missing, Unrecorded, Absent }
+/// A made-up table: rows by key, each with a cell for each field.
+fn made_table(fields: [Field], stand: Stand, rows: [(record.file.Key, Vec<Made>)]) -> TableAt {
+    let wanted = wanted(fields)[0].clone()
+    let alive = record.file.Plane.with_capacity(.Number, rows.len())
+    let planes: Vec<record.file.Plane> = [record.file.Plane.with_capacity(field.kind(), rows.len()) for field in wanted.fields]
+    let keys: Vec<record.file.Key> = []
+    for row in 0..rows.len() {
+        keys.push(rows[row].0)
+        alive.set(row, .Value, 0, []) catch { _ => assert false }
+        for at in 0..wanted.fields.len() {
+            let place = fields.find_index({ field => field == wanted.fields[at] }) ?? 0
+            match rows[row].1[place] {
+                .Number(number) => planes[at].set(row, .Value, number, []) catch { _ => assert false }
+                .Bytes(bytes) => planes[at].set(row, .Value, 0, bytes) catch { _ => assert false }
+                .Missing => planes[at].set(row, .Missing, 0, []) catch { _ => assert false }
+                .Unrecorded => planes[at].set(row, .Unrecorded, 0, []) catch { _ => assert false }
+                .Absent => planes[at].set(row, .Absent, 0, []) catch { _ => assert false }
+            }
+        }
+    }
+    TableAt.with(wanted, stand, keys, alive, planes)
+}
+fn key(high: u64, low: u64) -> record.file.Key { record.file.Key { high, low } }
+
+test "a cell says what the recorder saw, or nothing" {
+    let table = made_table([FACTORIES, START_LIKE], .Complete, [(key(0, 9), [.Number(5), .Missing]), (key(0, 3), [.Absent, .Unrecorded]), (key(1, 1), [.Number(-2), .Number(7)])])
+    assert table.rows() == [1, 0, 2]
+    let .Some(row) = table.find(0, 9) else { assert false; return }
+    assert table.number(FACTORIES, row) == .Some(5) && table.number(START_LIKE, row) is .None
+    assert table.find(0, 4) is .None && table.find(1, 1) == .Some(2)
+    // A cell that was never written of a row that is there reads as 0, unless the number may be missing.
+    assert table.number(FACTORIES, 1) == .Some(0) && table.number(START_LIKE, 1) is .None
+    assert !table.recorded(START_LIKE, 1) && table.recorded(FACTORIES, 1)
+    assert table.between(key(0, 4), key(1, 1)) == [0u32, 2]
+}
+const START_LIKE: Field = Field { table: 39, column: 9, letter: 'o' }
+
+test "a table that is not whole says so in the app's words" {
+    assert Stand.InPart.refused("Units made are") == value.missing.Missing { why: "Units made are only partly recorded at this hour", in_part: true }
+    assert Stand.NotRecorded.refused("This was").why == "This was not recorded at this hour"
+    assert Stand.Unavailable.refused("This was").why == "This was not available at this hour"
+}
+
+test "fields are gathered by table, each once" {
+    let tables = wanted([START, FACTORIES, LAST, FACTORIES, FACTIONS.rows()])
+    assert [table.table for table in tables] == [1u16, 8, 39]
+    assert tables[1].fields.is_empty() && tables[2].fields == [FACTORIES, LAST]
+}
+
+/// Tag number, slot and country number, as the key holds them.
+fn holder(number: u32, slot: u32, id: u32) -> record.file.Key { key(number.to_u64() << 32, (slot.to_u64() << 32) | id.to_u64()) }
+fn text(letters: str) -> Made { .Bytes(std.bytes.of_str(letters)) }
+
+test "two countries under one tag are told apart, and two tags on one slot are both named" {
+    let holders = made_table([HOLDER_TAG], .Complete, [(holder(1, 10, 1), [text("SPR")]), (holder(1, 300, 2), [text("")]), (holder(2, 11, 3), [text("")]), (holder(3, 11, 4), [text("")])])
+    let names = made_table([HOLDER_NAME], .Complete, [(key(0, 2), [text("GER")])])
+    let holding = Holding.at(Tables { hour: 0, held: [holders, names] })
+    assert holding.slots() == [10u32, 11, 300] && holding.held(300) && !holding.held(12)
+    assert holding.holder(10) is .One { tag, shared } && tag == "SPR" && shared
+    assert holding.holder(300) is .One { tag: other, .. } && other == "SPR"
+    assert holding.holder(11) is .Many(tags) && tags == ["GER", "tag 3"]
+    assert holding.unplaced() is .None && holding.refused is .None
+}
+
+test "a tag that nobody holds yet is named" {
+    let holders = made_table([HOLDER_TAG], .Complete, [(holder(4, std.u32.MAX, 0), [text("ENG")])])
+    let holding = Holding.at(Tables { hour: 0, held: [holders, made_table([HOLDER_NAME], .Complete, [])] })
+    assert holding.unplaced() == .Some("Who holds ENG is not known at this hour") && holding.slots().is_empty()
+}

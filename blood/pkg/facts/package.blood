@@ -1,0 +1,10 @@
+/// What a recording says: datasets, answered for one hour from its tables, and findings, which no single hour can tell.
+/// `kit` holds what they share, `sweep` reads a whole run for the findings, and each family of datasets has a folder.
+Package {
+    name: "facts"
+    caps: [.Fs, .Scheduler]
+    deps: [
+        Dep { name: "uint", source: .Blood }, Dep { name: "game" }, Dep { name: "sys" }, Dep { name: "value" }
+        Dep { name: "codec", allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+    ]
+}

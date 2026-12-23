@@ -1,0 +1,92 @@
+/// Hours in which nobody counted, and how the app says so. A figure that adds up over several runs is only a lower bound
+/// when something may have happened between them.
+namespace facts.kit
+
+/// Why an hour is not counted. Reasons are told in this order.
+@derive(Copy, Eq, Ord)
+pub enum Hole { Paused, Load, NotRecorded, InPart }
+
+/// Where a run goes on from its parent: the last hour of the parent, the first of the run, and the hour of the parent whose
+/// totals are taken over.
+@derive(Copy, Eq)
+pub struct Seam { pub last: i32, pub first: i32, pub handed: i32 }
+priv fn Seam.same_hour(seam: Seam) -> bool { seam.first == seam.last }
+/// Whether the run read the parent's last hour again, so that nothing lies between them but a pause.
+pub fn Seam.reads_again(seam: Seam) -> bool { seam.same_hour() && seam.handed == seam.last }
+
+@derive(Copy, Eq)
+priv struct HoleRun { start: i32, hours: u32, cause: Hole }
+
+pub struct Uncounted { priv runs: Vec<HoleRun>, priv seam: Option<Seam> }
+pub fn Uncounted.nothing() -> Uncounted { Uncounted { runs: [], seam: .None } }
+
+/// A run began to count again. `stale`: what its parent counted was not read in its last hour. True when something may be
+/// missing from the totals.
+pub fn Uncounted.restarted(mut uncounted: Uncounted, seam: Seam, stale: bool) -> bool {
+    uncounted.seam = .Some(seam)
+    if stale { uncounted.note(seam.last, .InPart) }
+    let hour = seam.last.to_i64() + 1
+    while hour < seam.first.to_i64() {
+        uncounted.note(hour.to_i32(), .NotRecorded)
+        hour += 1
+    }
+    let lost = !seam.reads_again()
+    if lost { uncounted.missed(seam.first) }
+    lost || stale
+}
+/// An hour that was not whole: the one of the load when it is the first of the run.
+pub fn Uncounted.missed(mut uncounted: Uncounted, hour: i32) {
+    let cause: Hole = .InPart
+    if uncounted.seam is .Some(seam) && seam.first == hour {
+        if seam.reads_again() { cause = .Paused } else if seam.same_hour() { cause = .Load }
+    }
+    uncounted.note(hour, cause)
+}
+
+priv fn Uncounted.note(mut uncounted: Uncounted, hour: i32, cause: Hole) {
+    let at = uncounted.runs.view_of().partition_point({ run => run.start <= hour })
+    if at > 0 {
+        let run = uncounted.runs[at - 1]
+        let end = run.start.to_i64() + run.hours.to_i64()
+        if hour.to_i64() < end { return }
+        if hour.to_i64() == end && run.cause == cause && cause != .Load && cause != .Paused {
+            uncounted.runs[at - 1].hours = run.hours.saturating_add(1)
+            return
+        }
+    }
+    uncounted.runs.insert(at, HoleRun { start: hour, hours: 1, cause }) catch { _ => assert false }
+}
+
+@derive(Copy)
+priv struct Told { cause: Hole, count: u32, first: i32, last: i32 }
+
+/// What to say of the uncounted hours, a sentence for each reason.
+pub fn Uncounted.reason(uncounted: Uncounted) -> Option<str> {
+    let told: Vec<Told> = []
+    for run in uncounted.runs {
+        let end = std.num.min(run.start.to_i64() + run.hours.to_i64() - 1, std.i32.MAX.to_i64()).to_i32()
+        let count: u32 = if run.cause == .Load || run.cause == .Paused { 1 } else { run.hours }
+        if told.find_index({ held => held.cause == run.cause }) is .Some(at) {
+            told[at].count = told[at].count.saturating_add(count)
+            told[at].first = std.num.min(told[at].first, run.start)
+            told[at].last = std.num.max(told[at].last, end)
+        } else {
+            told.push(Told { cause: run.cause, count, first: run.start, last: end })
+        }
+    }
+    if told.is_empty() { return .None }
+    told.sort_by { a, b => a.cause.cmp(b.cause) }
+    .Some(std.text.join([held.sentence() for held in told], ". "))
+}
+priv fn Told.sentence(told: Told) -> str {
+    let (from, to) = (value.date.format_day(told.first), value.date.format_day(told.last))
+    let when = if from == to { "on $from" } else { "between $from and $to" }
+    let count = value.format.grouped(told.count.to_u64())
+    let one = told.count == 1
+    match told.cause {
+        .Paused => if one { "Anything done while the game was paused at the load on $from was not recorded" } else { "Anything done while the game was paused at $count loads $when was not recorded" }
+        .Load => if one { "Anything in the hour of the load on $from, or done while the game was paused there, was not recorded" } else { "Anything in the hours of $count loads $when, or done while the game was paused at them, was not recorded" }
+        .NotRecorded => if one { "An hour on $from was not recorded, so anything in it is not counted" } else { "$count hours $when were not recorded, so anything in them is not counted" }
+        .InPart => if one { "An hour on $from was only partly recorded, so anything in it may not be counted" } else { "$count hours $when were only partly recorded, so anything in them may not be counted" }
+    }
+}

@@ -1,0 +1,11 @@
+/// Answers what `data read` of the Rust app answers, with names from what that app said about the game's content.
+Package {
+    name: "parity_z10"
+    entry: "parity_z10.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Fs, .Scheduler], allow_ffi: true }
+    ]
+}

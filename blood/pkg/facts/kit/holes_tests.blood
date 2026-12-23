@@ -1,0 +1,16 @@
+namespace facts.kit
+
+test "a run that read its parent's last hour again misses nothing" {
+    let uncounted = Uncounted.nothing()
+    assert !uncounted.restarted(Seam { last: 60788115, first: 60788115, handed: 60788115 }, false)
+    assert uncounted.reason() is .None
+}
+
+test "what lies between two runs is told by its reason" {
+    let uncounted = Uncounted.nothing()
+    assert uncounted.restarted(Seam { last: 60759400, first: 60759403, handed: 60759400 }, true)
+    assert uncounted.reason() == .Some("2 hours on 2 Jan 1936 were not recorded, so anything in them is not counted. 2 hours on 2 Jan 1936 were only partly recorded, so anything in them may not be counted")
+    let loaded = Uncounted.nothing()
+    assert loaded.restarted(Seam { last: 60759400, first: 60759400, handed: 60759399 }, false)
+    assert loaded.reason() == .Some("Anything in the hour of the load on 2 Jan 1936, or done while the game was paused there, was not recorded")
+}

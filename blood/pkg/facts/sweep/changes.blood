@@ -1,0 +1,100 @@
+/// The changes of one column over a stretch of a run, in the order of their hours.
+namespace facts.sweep
+
+/// A cell as it stands after a change. `number` is the reason of a missing one.
+@derive(Copy)
+struct Change { hour: i32, row: u32, state: record.file.State, number: i64, from: u32, length: u32 }
+
+struct Changes {
+    kind: record.file.ColumnKind
+    list: Vec<Change>
+    heap: Vec<u8>
+    /// The changes before this one are taken.
+    next: u64
+}
+fn Changes.none(kind: record.file.ColumnKind) -> Changes { Changes { kind, list: [], heap: [], next: 0 } }
+
+const NOTHING_LEFT: i32 = std.i32.MAX
+
+/// The hour of the next change, or `NOTHING_LEFT`.
+@inline
+fn Changes.hour(changes: Changes) -> i32 { if changes.next < changes.list.len() { changes.list[changes.next].hour } else { NOTHING_LEFT } }
+fn Changes.bytes(changes: Changes, change: Change) -> [u8] from { changes } { changes.heap.view_of()[change.from.to_u64()..change.from.to_u64() + change.length.to_u64()] }
+
+priv fn Changes.add(mut changes: Changes, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    let from = changes.heap.len().to_u32()
+    changes.heap.push_bytes(bytes)
+    changes.list.push(Change { hour, row: row.to_u32(), state, number, from, length: bytes.len().to_u32() })
+}
+
+/// Drops the changes that are taken and puts later ones behind the rest. Both are in the order of their hours, and none of
+/// the later ones is earlier than the rest: a column's epochs follow each other.
+fn Changes.go_on_with(mut changes: Changes, move more: Changes) {
+    if changes.next == changes.list.len() { changes = move more; return }
+    let joined = Changes.none(changes.kind)
+    for part in [changes, more] {
+        for at in part.next..part.list.len() {
+            let change = part.list[at]
+            joined.add(change.row.to_u64(), change.hour, change.state, change.number, part.bytes(change))
+        }
+    }
+    changes = move joined
+}
+
+/// Hears a column's epochs one after another and notes every change, also those that only an epoch's first state shows.
+struct Hearing { changes: Changes, held: record.file.Plane, in_order: bool }
+
+priv fn Hearing.note(mut hearing: Hearing, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    let count = hearing.changes.list.len()
+    if count > 0 && hour < hearing.changes.list[count - 1].hour { hearing.in_order = false }
+    hearing.changes.add(row, hour, state, number, bytes)
+}
+
+impl record.file.Watcher for Hearing {
+    fn hears(watcher: Hearing) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: Hearing, plane: record.file.Plane, hour: i32) {
+        for row in 0..std.num.max(plane.len(), watcher.held.len()) {
+            if plane.same_cell(row, watcher.held, row) { continue }
+            let state = plane.state(row)
+            let number = if state.carries() { plane.numbers[row] } else { 0 }
+            watcher.note(row, hour, state, number, plane.bytes_if_any(row))
+        }
+    }
+    fn number(mut watcher: Hearing, row: u64, hour: i32, number: i64) { watcher.note(row, hour, .Value, number, []) }
+    fn bytes(mut watcher: Hearing, row: u64, hour: i32, value: [u8]) { watcher.note(row, hour, .Value, 0, value) }
+    fn emptied(mut watcher: Hearing, row: u64, hour: i32, state: record.file.State, reason: i64) { watcher.note(row, hour, state, reason, []) }
+}
+priv fn record.file.Plane.bytes_if_any(plane: record.file.Plane, row: u64) -> [u8] from { plane } { if plane.kind == .Bytes { plane.bytes(row) } else { [] } }
+
+/// What a column's epochs in `list` tell, when it stood as `held` before them, and how it stands after them.
+fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: record.file.EpochList, move held: record.file.Plane) -> (Changes, record.file.Plane) fails { record.file.Refused } {
+    let hearing = Hearing { changes: Changes.none(kind), held: move held, in_order: true }
+    for entry in list.entries {
+        let last = sections.watch(entry, list.parts_of(entry), entry.last, record.file.EVERY_CHUNK, mut hearing)?
+        hearing.held = move last
+    }
+    let Hearing { changes, held: after, in_order } = move hearing
+    if !in_order { changes.list = by_hour(changes.list) }
+    (move changes, move after)
+}
+
+/// Sorts by hour and leaves the changes of one hour in the order in which they were heard. Hours are few and changes are many,
+/// so they are counted instead of compared.
+priv fn by_hour(list: [Change]) -> Vec<Change> {
+    let (first, last) = (std.i32.MAX, std.i32.MIN)
+    for change in list {
+        first = std.num.min(first, change.hour)
+        last = std.num.max(last, change.hour)
+    }
+    let hours = (last.to_i64() - first.to_i64()).to_u64() + 1
+    let places: Vec<u64> = [0u64 for _ in 0..hours + 1]
+    for change in list { places[(change.hour.to_i64() - first.to_i64()).to_u64() + 1] += 1 }
+    for at in 1..places.len() { places[at] = places[at] + places[at - 1] }
+    let order: Vec<u32> = [0u32 for _ in 0..list.len()]
+    for at in 0..list.len() {
+        let hour = (list[at].hour.to_i64() - first.to_i64()).to_u64()
+        order[places[hour]] = at.to_u32()
+        places[hour] += 1
+    }
+    [list[at.to_u64()] for at in order]
+}

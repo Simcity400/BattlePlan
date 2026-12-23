@@ -1,0 +1,203 @@
+/// Designs of equipment: what a recording says about one, and its name, picture and category.
+namespace facts.shared
+
+const TOKEN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("equipment_token")
+const CREATOR: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("creator_link")
+const ORIGIN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("origin_link")
+const APPEND: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("append_variant_name")
+const OWN_NAME: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("display_name")
+const VARIANT_NAME: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("variant_name")
+const ICON_ACTIVE: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("icon_active")
+const ICON_KIND: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("icon_kind")
+const ICON: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("icon")
+const FLAGS: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("classifier_flags")
+pub const LITERAL: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
+const NAME_TAG: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("name_tag")
+const LINK: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+/// A capital ship, whatever its type.
+const CAPITAL_FLAG: i64 = 64
+
+const DESIGN_READS: [facts.kit.Field; 13] = [TOKEN, CREATOR, ORIGIN, APPEND, OWN_NAME, VARIANT_NAME, ICON_ACTIVE, ICON_KIND, ICON, FLAGS, LITERAL, NAME_TAG, LINK]
+/// Everything that names and pictures of designs rest on.
+pub fn design_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = []
+    for field in DESIGN_READS { fields.push(field) }
+    for field in PLACE_READS { fields.push(field) }
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+
+pub const NOT_NAMED: str = "The recording does not name this design at this hour"
+const TYPE_UNREADABLE: str = "This equipment type's name could not be read from the recording"
+const TYPE_MISSING: str = "This equipment type's name was not recorded"
+
+/// A design as people see it. `category` is the game's own word for the category of the production screen.
+pub struct Design { pub name: value.Value<value.Text>, pub equipment: value.Value<value.Text>, pub art: facts.kit.Art, pub category: Result<Option<Category>, str> }
+
+/// The designs of one hour. What all of them need is worked out once.
+pub struct Designs { places: Result<Places, str>, original_tags: Result<std.BTreeMap<u32, Vec<u8>>, str> }
+pub fn Designs.at(tables: facts.kit.Tables) -> Designs { Designs { places: Places.at(tables), original_tags: original_tags(tables) } }
+
+/// The tag each country began with, by slot. A country that took another name keeps its designs' names.
+priv fn original_tags(tables: facts.kit.Tables) -> Result<std.BTreeMap<u32, Vec<u8>>, str> {
+    let appearance: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    for table in [facts.kit.COUNTRY_APPEARANCE, facts.kit.COUNTRY_LINKS] {
+        let read: view facts.kit.TableAt = tables.at(table)
+        if !read.complete() { return .Err("${read.refusal().why}, so the equipment creator's original tag is unknown") }
+    }
+    let tags: std.BTreeMap<u32, Vec<u8>> = std.BTreeMap.new()
+    for row in appearance.rows() {
+        let key = appearance.key(row)
+        if key.high != 0 { continue }
+        if links.find(0, key.low) is .Some(link) {
+            if links.number(LINK, link) is .Some(slot) { tags.insert(slot.to_u32(), if appearance.bytes(NAME_TAG, row) is .Some(tag) { tag.to_vec() } else { [] }) }
+        }
+    }
+    .Ok(tags)
+}
+
+/// The spelling that the recording has for a word of the game.
+pub fn spelled(tables: facts.kit.Tables, token: u32) -> Result<str, str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return .Err(words.refusal().why) }
+    let .Some(row) = words.find(0, token.to_u64()) else { return .Err(TYPE_MISSING) }
+    let .Some(literal) = words.bytes(LITERAL, row) else { return .Err(TYPE_MISSING) }
+    if literal.is_empty() { return .Err(TYPE_MISSING) }
+    if (try std.text.from_utf8_slice(literal)) is .Ok(text) { .Ok(text) } else { .Err(TYPE_UNREADABLE) }
+}
+
+/// The slot of a country that a design names, or why it is not known.
+priv fn linked(tables: facts.kit.Tables, country: u32) -> Result<u32, str> {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if !links.complete() { return .Err(links.refusal().why) }
+    if facts.kit.slot_of(links, country) is .Some(slot) { .Ok(slot) } else { .Err("This country is not known at this hour") }
+}
+priv fn tag_of(holding: facts.kit.Holding, slot: u32) -> Result<str, str> {
+    match holding.holder(slot) {
+        .One { tag, .. } => .Ok(tag.clone())
+        .Many(tags) => .Err("Slot $slot holds ${std.text.join(tags, " and ")} at this hour, so the equipment's naming country is not one tag")
+        .Nobody => .Err("No country holds slot $slot at this hour, so the equipment's naming country has no tag")
+    }
+}
+/// The tag whose names a design takes when it has none of its own: that of the country it was licensed from, or its maker's.
+priv fn Designs.naming_tag(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, creator: u32, origin: u32) -> Result<Option<str>, str> {
+    if origin.to_i32() > 0 { return some_tag(tag_of(holding, linked(tables, origin)?)?) }
+    if creator == 0 { return .Ok(.None) }
+    let slot = linked(tables, creator)?
+    match designs.original_tags {
+        .Err(why) => .Err(why.clone())
+        .Ok(tags) => {
+            let .Some(tag) = tags.get_view(slot) else { return .Err("Country appearance lacks the equipment creator's row (country slot $slot)") }
+            if tag.is_empty() { return some_tag(tag_of(holding, slot)?) }
+            let .Ok(text) = try std.text.from_utf8_slice(tag.view_of()) else { return .Err("The equipment creator's original tag is not UTF-8") }
+            some_tag(text)
+        }
+    }
+}
+priv fn some_tag(tag: str) -> Result<Option<str>, str> { .Ok(.Some(tag.clone())) }
+
+/// The game's name of equipment for a country, or for everybody where that country has none of its own.
+pub fn localised(tag: Option<str>, key: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if tag is .Some(of) {
+        let own = "${of}_$key"
+        if !facts.kit.Content.holds_text(own) { return facts.kit.text_of(key) }
+        if facts.kit.Content.withheld(own) is .Some(_) { return facts.kit.text_of(own) }
+        if facts.kit.Content.text(own) is .Text(text) { if (try value.Text.of(text)) is .Ok(name) { return .Known(name) } }
+    }
+    facts.kit.text_of(key)
+}
+
+priv fn absent(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+
+/// The design with this number at the hour of the tables.
+pub fn Designs.design(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, variant: u64) -> Design needs { facts.kit.Content } {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    if !definitions.complete() { return nameless(definitions.refusal().why) }
+    let .Some(row) = definitions.find(0, variant) else { return nameless(NOT_NAMED) }
+    let (creator, origin) = (low_number(definitions, CREATOR, row), low_number(definitions, ORIGIN, row))
+    let equipment = spelled(tables, low_number(definitions, TOKEN, row))
+    let (name, plain) = designs.names(tables, holding, row, equipment)
+    let short: str = if name.measured() is .Some(text) { text.text().to_owned() } else { "Equipment" }
+    let recorded = recorded_picture(variant, definitions.number(ICON_ACTIVE, row) ?? 0, definitions.number(ICON_KIND, row) ?? 0, definitions.bytes(ICON, row) ?? [])
+    let capital = (definitions.number(FLAGS, row) ?? 0) & CAPITAL_FLAG != 0
+    match equipment {
+        .Err(why) => Design { name, equipment: plain, art: picture_or(.Err(why.clone()), recorded, short), category: .Err(why.clone()) }
+        .Ok(kind) => {
+            let category = category_of(kind, capital)
+            let picture: Result<facts.kit.Picture, str> = match designs.places {
+                .Err(_) => .Err("Equipment icons are not known at this hour")
+                .Ok(places) => {
+                    let designer: Result<Option<facts.kit.Designer>, str> = if recorded == .Pool { places.designer(creator) } else { .Ok(.None) }
+                    let query = facts.kit.DesignPicture { equipment: kind.clone(), recorded: recorded.clone(), capital, designer, owner: places.owner(creator, origin) }
+                    match facts.kit.Content.design_picture(query) {
+                        .Err(why) => return Design { name, equipment: plain, art: picture_or(.Err(why), recorded, short), category }
+                        .Ok(.Some(found)) => .Ok(found)
+                        .Ok(.None) => return Design { name, equipment: plain, art: facts.kit.Art.equipment_unresolved(no_picture(kind), short), category }
+                    }
+                }
+            }
+            Design { name, equipment: plain, art: picture_or(picture, recorded, short), category }
+        }
+    }
+}
+priv fn nameless(why: str) -> Design { Design { name: absent(why), equipment: absent(why), art: facts.kit.Art.equipment_unresolved(why, "Equipment"), category: .Err(why.clone()) } }
+priv fn no_picture(equipment: str) -> str { "No picture in the installed interface matches this design's recorded icon, nor equipment $equipment's fallback sprite names or graphics pools at this hour" }
+priv fn low_number(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> u32 { (table.number(field, row) ?? 0).to_u32() }
+
+/// The picture that was found, or the recorded one, or why there is none.
+priv fn picture_or(found: Result<facts.kit.Picture, str>, recorded: facts.kit.RecordedPicture, short: str) -> facts.kit.Art {
+    match found {
+        .Ok(.Sprite(name)) => facts.kit.Art.equipment_sprite(name, short)
+        .Ok(.Path(path)) => facts.kit.Art.equipment_path(path, short)
+        .Err(why) => match recorded {
+            .Sprite(name) if usable(name) => facts.kit.Art.equipment_sprite(name, short)
+            .Path(path) if usable(path) => facts.kit.Art.equipment_path(path, short)
+            _ => facts.kit.Art.equipment_unresolved(why, short)
+        }
+    }
+}
+priv fn usable(entry: str) -> bool { !entry.is_empty() && !entry.contains("\0") }
+
+priv fn recorded_picture(variant: u64, active: i64, kind: i64, icon: [u8]) -> facts.kit.RecordedPicture {
+    let entry = std.text.from_utf8_lossy(icon)
+    let kind = kind.to_u32()
+    if kind == 1 && entry == "." { return .Pool }
+    if active.to_u8() == 0 { return .Inactive }
+    match kind {
+        0 => .Sprite(entry)
+        1 => .Path(entry)
+        _ => .Refused("variant $variant has an icon entry of unknown kind $kind")
+    }
+}
+
+/// The name of a design and that of its equipment type.
+priv fn Designs.names(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, row: u32, equipment: Result<str, str>) -> (value.Value<value.Text>, value.Value<value.Text>) needs { facts.kit.Content } {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let plain = match equipment {
+        .Ok(kind) => facts.kit.text_of(kind)
+        .Err(why) => absent(why)
+    }
+    let own = definitions.bytes(OWN_NAME, row) ?? []
+    let base = if own.is_empty() {
+        let .Ok(kind) = equipment else { return (plain.clone(), plain) }
+        match designs.naming_tag(tables, holding, low_number(definitions, CREATOR, row), low_number(definitions, ORIGIN, row)) {
+            .Ok(tag) => localised(tag, kind)
+            .Err(why) => return (absent(why), plain)
+        }
+    } else {
+        let .Ok(text) = try std.text.from_utf8_slice(own) else { return (absent("The design's own name is not UTF-8"), plain) }
+        if (try value.Text.of(text)) is .Ok(name) { value.Value.Known(name) } else { absent("This text is blank in the recording") }
+    }
+    let .Ok(suffix) = try std.text.from_utf8_slice(definitions.bytes(VARIANT_NAME, row) ?? []) else { return (absent("The design's variant name is not UTF-8"), plain) }
+    let append = (definitions.number(APPEND, row) ?? 0) != 0
+    (with_suffix(base, game.values.equipment_names.variant_suffix(append, suffix)), plain)
+}
+priv fn with_suffix(base: value.Value<value.Text>, suffix: Option<view str>) -> value.Value<value.Text> {
+    let .Some(more) = suffix else { return base.clone() }
+    match base {
+        .Known(text) => .Known((try value.Text.of(game.values.equipment_names.with_suffix(text.text(), more))).ok() ?? text.clone())
+        .Part { value: text, reason, bound } => .Part { value: (try value.Text.of(game.values.equipment_names.with_suffix(text.text(), more))).ok() ?? text.clone(), reason: reason.clone(), bound }
+        _ => base.clone()
+    }
+}

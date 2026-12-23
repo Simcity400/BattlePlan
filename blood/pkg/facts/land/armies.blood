@@ -1,0 +1,60 @@
+/// To which army group an army of the combat log belongs. The log outlives armies: when one is disbanded, its group is the
+/// last one that was seen.
+namespace facts.land
+
+const IS_GROUP: facts.kit.Field = facts.kit.ORDERS_GROUPS.field("is_army_group")
+const PARENT: facts.kit.Field = facts.kit.ORDERS_GROUPS.field("parent")
+const ORDERS_NAME: facts.kit.Field = facts.kit.ORDERS_GROUPS.field("name")
+const ARMY_READS: [facts.kit.Field; 3] = [IS_GROUP, PARENT, ORDERS_NAME]
+
+/// What is remembered of armies and groups that are gone. Group 0 stands for an army on its own.
+struct ArmyMemory { groups: Map<u64, u64>, names: Map<u64, Option<str>> }
+fn ArmyMemory.nothing() -> ArmyMemory { ArmyMemory { groups: Map.new(), names: Map.new() } }
+
+/// The part that the army's losses go to at the hour of the tables.
+fn ArmyMemory.part_of(memory: ArmyMemory, tables: facts.kit.Tables, army: u64) -> Part {
+    let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)
+    let group: Option<u64> = if orders.find(0, army) is .Some(row) { memory.standing_parent(orders, row) } else { memory.groups.get_cloned(army) }
+    let .Some(id) = group else { return .Unresolved(army) }
+    if id == 0 { return .Independent }
+    .Group { id, name: if orders.find(0, id) is .Some(row) { orders_name(orders, row) } else { memory.names.get_cloned(id) ?? .None } }
+}
+/// The group above an army, if it was ever seen.
+fn ArmyMemory.standing_parent(memory: ArmyMemory, orders: facts.kit.TableAt, row: u32) -> Option<u64> {
+    let parent = parent_of(orders, row)
+    if parent == 0 || orders.find(0, parent) is .Some(_) || memory.names.contains(parent) { .Some(parent) } else { .None }
+}
+fn parent_of(orders: facts.kit.TableAt, row: u32) -> u64 {
+    let parent = orders.number(PARENT, row) ?? 0
+    if parent < 0 { 0 } else { parent.to_u64() }
+}
+fn is_group(orders: facts.kit.TableAt, row: u32) -> bool { (orders.number(IS_GROUP, row) ?? 0) != 0 }
+fn orders_name(orders: facts.kit.TableAt, row: u32) -> Option<str> {
+    let bytes = orders.bytes(ORDERS_NAME, row)?
+    let at: u64 = 0
+    let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if read is .Ok(.Some(name)) { clean_text(name) } else { .None }
+}
+
+/// A name without the game's colour marks and without blanks around it. Nothing when it is empty or no text.
+fn clean_text(bytes: [u8]) -> Option<str> {
+    let .Ok(raw) = try std.text.from_utf8_slice(up_to_nul(bytes)) else { return .None }
+    let text: str = ""
+    let from: u64 = 0
+    let marked = false
+    let at: u64 = 0
+    for letter in raw.chars() {
+        let next = at + utf8_bytes(letter)
+        // A mark is the sign and the letter behind it.
+        if marked { marked = false; from = next } else if letter == 167 {
+            text.push(raw[from..at])
+            marked = true
+            from = next
+        }
+        at = next
+    }
+    text.push(raw[from..])
+    let trimmed = game.text.trim(text)
+    if trimmed.is_empty() { .None } else { .Some(trimmed.to_owned()) }
+}
+priv fn utf8_bytes(letter: u32) -> u64 { if letter < 0x80 { 1 } else if letter < 0x800 { 2 } else if letter < 0x1_0000 { 3 } else { 4 } }

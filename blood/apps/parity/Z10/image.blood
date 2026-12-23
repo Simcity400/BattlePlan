@@ -1,0 +1,272 @@
+/// The content image: every question a dataset of the Rust app asked about the game's content, with that app's answer. A
+/// line is `QUESTION(ARGUMENTS) = ANSWER` in Rust's own spelling. A question that is not in it has no answer, and that is told.
+namespace parity_z10
+
+struct Image { answers: Map<str, str> }
+
+/// `Shared { inner: X, hash: N }` is how that app counts copies of X; only X is part of the question.
+priv fn without_hashes(line: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at < line.len() {
+        if line.byte(at) == 'S' && line[at..].starts_with("Shared { inner: ") { at += 16; continue }
+        if line.byte(at) == ',' && line[at..].starts_with(", hash: ") {
+            at += 8
+            while at < line.len() && line.byte(at) != '}' { at += 1 }
+            at += 1
+            continue
+        }
+        let to = at + 1
+        while to < line.len() && line.byte(to) != 'S' && line.byte(to) != ',' { to += 1 }
+        out.push(line[at..to])
+        at = to
+    }
+    out
+}
+
+fn Image.read(text: str) -> Image {
+    let answers: Map<str, str> = Map.new()
+    let from: u64 = 0
+    while from < text.len() {
+        let end = std.bytes.find_byte(text, from, text.len(), '\n')
+        let line = without_hashes(text[from..end])
+        from = end + 1
+        if after_question(line) is .Some(at) { answers.insert(line[..at].clone(), line[at + 3..].clone()) }
+    }
+    Image { answers }
+}
+/// Where ` = ` stands behind the question. Texts between quotes may hold anything.
+priv fn after_question(line: str) -> Option<u64> {
+    let quoted = false
+    let at: u64 = 0
+    while at + 3 < line.len() {
+        let byte = line.byte(at)
+        if quoted { if byte == '\\' { at += 1 } else if byte == '"' { quoted = false } } else if byte == '"' { quoted = true } else if byte == ')' && line.byte(at + 1) == ' ' && line.byte(at + 2) == '=' && line.byte(at + 3) == ' ' { return .Some(at + 1) }
+        at += 1
+    }
+    .None
+}
+
+/// A text of Rust's `{:?}` back to what it was.
+priv fn unquoted(text: str) -> str {
+    let out: str = ""
+    let at: u64 = 1
+    let end = text.len().saturating_sub(1)
+    while at < end {
+        if text.byte(at) != '\\' {
+            let to = at
+            while to < end && text.byte(to) != '\\' { to += 1 }
+            out.push(text[at..to])
+            at = to
+            continue
+        }
+        let mark = text.byte(at + 1)
+        at += 2
+        match mark {
+            'n' => out.push("\n")
+            't' => out.push("\t")
+            'r' => out.push("\r")
+            '0' => out.push("\0")
+            'u' => {
+                let close = std.bytes.find_byte(text, at, end, '}')
+                let code: u32 = 0
+                for place in at + 1..close { code = code * 16 + hex_digit(text.byte(place)) }
+                std.text.push_char(mut out, std.text.Char(code))
+                at = close + 1
+            }
+            _ => out.push(text[at - 1..at])
+        }
+    }
+    out
+}
+priv fn hex_digit(byte: u8) -> u32 { if byte >= 'a' { (byte - 'a').to_u32() + 10 } else { (byte - '0').to_u32() } }
+
+/// `Ok(Some("x"))` and its like.
+priv fn inside(text: str, head: str) -> Option<str> {
+    if text.starts_with(head) && text.ends_with(")") { .Some(text[head.len()..text.len() - 1].clone()) } else { .None }
+}
+priv fn result_of(answer: str) -> Result<str, str> {
+    if inside(answer, "Ok(") is .Some(held) { return .Ok(held) }
+    .Err(unquoted(inside(answer, "Err(") ?? "\"\""))
+}
+priv fn option_text(answer: str) -> Option<str> { if inside(answer, "Some(") is .Some(held) { .Some(unquoted(held)) } else { .None } }
+priv fn text_result(answer: str) -> Result<Option<str>, str> {
+    match result_of(answer) {
+        .Ok(held) => .Ok(option_text(held))
+        .Err(why) => .Err(why)
+    }
+}
+
+/// Questions without an answer in the image.
+pub shareable service Unanswered { fn told() -> Vec<str> }
+
+pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
+    let missing: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    fn text(key: str) -> facts.kit.Looked {
+        let quoted = game.text.quoted(key)
+        let answer = image.answers.get_cloned("name_format($quoted, [])") ?? image.answers.get_cloned("name($quoted,)") ?? ""
+        if answer.is_empty() {
+            missing.with { mut list => list.push("name($quoted)") }
+            return .Absent
+        }
+        match text_result(answer) {
+            .Ok(.Some(text)) => .Text(text)
+            .Ok(.None) => .Absent
+            .Err(why) => .Failed(why)
+        }
+    }
+    fn withheld(key: str) -> Option<str> {
+        let quoted = game.text.quoted(key)
+        let answer = image.answers.get_cloned("name_withheld_with($quoted, [])") ?? image.answers.get_cloned("name_withheld($quoted,)") ?? ""
+        if answer.is_empty() { missing.with { mut list => list.push("name_withheld($quoted)") } }
+        option_text(answer)
+    }
+    fn scripted(key: str) -> Option<str> {
+        let question = "name_scripted(${game.text.quoted(key)}, [])"
+        if image.answers.get_view(question) is .Some(answer) { return option_text(answer) }
+        missing.with { mut list => list.push(question.clone()) }
+        .None
+    }
+    fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str> {
+        let question = "expand(Tag(${game.text.quoted(tag)}), $hour, ${game.text.quoted(key)}, ${game.text.quoted(text)})"
+        if image.answers.get_view(question) is .Some(answer) {
+            return match result_of(answer) {
+                .Ok(held) => .Ok(unquoted(held))
+                .Err(why) => .Err(why)
+            }
+        }
+        missing.with { mut list => list.push(question.clone()) }
+        .Err("")
+    }
+    fn elided(key: str) -> Option<str> {
+        if image.answers.get_view("name_elided(${game.text.quoted(key)}, [])") is .Some(answer) { option_text(answer) } else { .None }
+    }
+    fn holds_text(key: str) -> bool {
+        let question = "name_holds(${game.text.quoted(key)},)"
+        if image.answers.get_view(question) is .Some(answer) { return answer == "true" }
+        missing.with { mut list => list.push(question.clone()) }
+        false
+    }
+    fn archetype(equipment: str) -> Result<Option<str>, str> {
+        let question = "equipment_archetype(${game.text.quoted(equipment)},)"
+        if image.answers.get_view(question) is .Some(answer) { return text_result(answer) }
+        missing.with { mut list => list.push(question.clone()) }
+        .Ok(.None)
+    }
+    fn category(equipment: str) -> Result<Option<str>, str> {
+        let question = "equipment_category(${game.text.quoted(equipment)},)"
+        if image.answers.get_view(question) is .Some(answer) { return text_result(answer) }
+        missing.with { mut list => list.push(question.clone()) }
+        .Ok(.None)
+    }
+    fn design_picture(query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> {
+        let question = "variant_picture(${picture_question(query)})"
+        let answer = image.answers.get_cloned(question) ?? ""
+        if answer.is_empty() {
+            missing.with { mut list => list.push(question.clone()) }
+            return .Ok(.None)
+        }
+        match result_of(answer) {
+            .Err(why) => .Err(why)
+            .Ok(held) => {
+                let picture = inside(held, "Some(") ?? ""
+                if inside(picture, "Sprite(") is .Some(name) { return .Ok(.Some(.Sprite(unquoted(name)))) }
+                if inside(picture, "Path(") is .Some(path) { return .Ok(.Some(.Path(unquoted(path)))) }
+                .Ok(.None)
+            }
+        }
+    }
+    fn declares_sprite(name: str) -> Result<bool, str> {
+        let question = "sprite_declared(${game.text.quoted(name)},)"
+        if image.answers.get_view(question) is .Some(answer) {
+            return match result_of(answer) {
+                .Ok(held) => .Ok(held == "true")
+                .Err(why) => .Err(why)
+            }
+        }
+        missing.with { mut list => list.push(question.clone()) }
+        .Ok(false)
+    }
+    fn first_hour() -> Option<i32> {
+        if image.answers.get_view("game_start()") is .Some(answer) {
+            if result_of(answer) is .Ok(held) { return (try std.num.parse_i32(held)).ok() }
+            return .None
+        }
+        missing.with { mut list => list.push("game_start()") }
+        .None
+    }
+    fn define(group: str, name: str) -> Result<i32, str> {
+        let question = "define_i32(${game.text.quoted(group)}, ${game.text.quoted(name)})"
+        if image.answers.get_view(question) is .Some(answer) {
+            return match result_of(answer) {
+                .Ok(held) => .Ok(std.num.parse_i32(held) ?? 0)
+                .Err(why) => .Err(why)
+            }
+        }
+        missing.with { mut list => list.push(question.clone()) }
+        .Err("")
+    }
+    fn told() -> Vec<str> {
+        let all: Vec<str> = []
+        missing.with { mut list => all = std.mem.replace(mut list, []) }
+        all.sort()
+        all.dedup()
+        all
+    }
+}
+
+/// The question about a design's picture as the Rust app spells it.
+priv fn picture_question(query: facts.kit.DesignPicture) -> str {
+    let recorded = match query.recorded {
+        .Pool => "Pool"
+        .Inactive => "Inactive"
+        .Sprite(name) => "Sprite(${game.text.quoted(name)})"
+        .Path(path) => "Path(${game.text.quoted(path)})"
+        .Refused(why) => "Refused(${game.text.quoted(why)})"
+    }
+    let designer = match query.designer {
+        .Err(why) => refused(why)
+        .Ok(.None) => "Ok(None)"
+        .Ok(.Some(held)) => "Ok(Some(IconDesigner { place: ${place(held.place)}, ideology: ${optional(held.ideology)}, culture: ${game.text.quoted(held.culture)} }))"
+    }
+    let owner = match query.owner {
+        .Err(why) => refused(why)
+        .Ok(.None) => "Ok(None)"
+        .Ok(.Some(held)) => {
+            let culture = match held.culture_2d {
+                .Ok(text) => "Ok(${optional(text)})"
+                .Err(why) => refused(why)
+            }
+            "Ok(Some(IconOwner { place: ${place(held.place)}, tag: ${text_answer(held.tag)}, technology_tag: ${text_answer(held.technology_tag)}, culture_2d: $culture }))"
+        }
+    }
+    "VariantIconQuery { equipment: ${game.text.quoted(query.equipment)}, entry: $recorded, capital: ${query.capital}, designer: $designer, owner: $owner }"
+}
+priv fn refused(why: str) -> str { "Err(${game.text.quoted(why)})" }
+priv fn optional(text: Option<str>) -> str { if text is .Some(held) { "Some(${game.text.quoted(held)})" } else { "None" } }
+priv fn text_answer(text: Result<str, str>) -> str {
+    match text {
+        .Ok(held) => "Ok(${game.text.quoted(held)})"
+        .Err(why) => refused(why)
+    }
+}
+priv fn place(place: Result<Option<facts.kit.CountryPlace>, str>) -> str {
+    match place {
+        .Err(why) => refused(why)
+        .Ok(.None) => "Ok(None)"
+        .Ok(.Some(held)) => {
+            let members = std.text.join([game.text.quoted(tag) for tag in held.faction_tags], ", ")
+            let continent = match held.capital_continent {
+                .Known(name) => "Known(${optional(name)})"
+                .OfState(state) => "OfState($state)"
+                .Unknown(why) => "Unknown(${game.text.quoted(why)})"
+            }
+            let from = match held.continent_from {
+                .Token(token) => "Token($token)"
+                .State(state) => "State($state)"
+                .Slot(slot) => "Slot($slot)"
+            }
+            "Ok(Some(IconPlace { tag: ${game.text.quoted(held.tag)}, faction_tags: [$members], capital_continent: $continent, continent_fact: Some($from) }))"
+        }
+    }
+}

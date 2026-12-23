@@ -1,0 +1,44 @@
+/// The categories by which the production screen groups equipment, in the game's order.
+namespace facts.shared
+
+@derive(Copy, Eq, Ord)
+pub enum Category { Land, Armor, Air, CapitalShips, ScreenShips, OtherShips }
+
+priv struct CategoryWords { category: Category, token: str, name_key: str, sprite: str }
+priv const WORDS: [CategoryWords; 6] = [
+    CategoryWords { category: .Land, token: "interface_category_land", name_key: "PRODUCTION_EQUIPMENT_FILTER", sprite: "GFX_inf_art_checkbox" }
+    CategoryWords { category: .Armor, token: "interface_category_armor", name_key: "PRODUCTION_ARMOR_FILTER", sprite: "GFX_armour_checkbox" }
+    CategoryWords { category: .Air, token: "interface_category_air", name_key: "PRODUCTION_AIR_FILTER", sprite: "GFX_air_checkbox" }
+    CategoryWords { category: .CapitalShips, token: "interface_category_capital_ships", name_key: "PRODUCTION_CAPITAL_SHIPS_FILTER", sprite: "GFX_capital_ships_checkbox" }
+    CategoryWords { category: .ScreenShips, token: "interface_category_screen_ships", name_key: "PRODUCTION_SCREEN_SHIPS_FILTER", sprite: "GFX_screen_ships_checkbox" }
+    CategoryWords { category: .OtherShips, token: "interface_category_other_ships", name_key: "PRODUCTION_OTHER_SHIPS_FILTER", sprite: "GFX_other_ships_checkbox" }
+]
+priv fn Category.words(category: Category) -> CategoryWords {
+    for words in WORDS { if words.category == category { return words.clone() } }
+    WORDS[0].clone()
+}
+/// The word by which data groups, the same in every language.
+pub fn Category.token(category: Category) -> str { category.words().token }
+pub fn Category.name(category: Category) -> value.Value<value.Text> needs { facts.kit.Content } { facts.kit.text_of(category.words().name_key) }
+pub fn Category.art(category: Category) -> facts.kit.Art { facts.kit.Art.sprite(category.words().sprite, "Category") }
+/// Which factories build it.
+pub fn Category.factory(category: Category) -> str {
+    match category {
+        .Land | .Armor | .Air => "Military Factories"
+        .CapitalShips | .ScreenShips | .OtherShips => "Dockyards"
+    }
+}
+
+pub const NO_CATEGORY: str = "The equipment type has no production category"
+
+pub fn category_of(equipment: str, capital: bool) -> Result<Option<Category>, str> needs { facts.kit.Content } {
+    if capital { return .Ok(.Some(.CapitalShips)) }
+    match facts.kit.Content.category(equipment) {
+        .Err(why) => .Err(why)
+        .Ok(.None) => .Ok(.None)
+        .Ok(.Some(token)) => {
+            for words in WORDS { if std.text.eq_ignore_ascii_case(words.token, token) { return .Ok(.Some(words.category)) } }
+            .Err("This equipment's production category is not one the production screen groups by")
+        }
+    }
+}
