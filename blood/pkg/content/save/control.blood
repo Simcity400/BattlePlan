@@ -37,7 +37,7 @@ pub fn Save.state_control_emissions(save: content.save.Save, membership: content
     membership.known_states.for_each { id => let _ = ids.insert(id) }
     membership.excluded_states.for_each { id, _ => let _ = ids.insert(id) }
     let found: Vec<StateControlEmission> = []
-    for id in ids.to_vec() { found.push(emission(save, id)?) }
+    for id in ids.to_vec_cloned() { found.push(emission(save, id)?) }
     found
 }
 priv fn emission(save: content.save.Save, id: u32) -> StateControlEmission fails { content.Failure } {

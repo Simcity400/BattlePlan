@@ -71,7 +71,7 @@ pub fn mission_of(task: content.save.Fields) -> content.save.Fields from { task 
 }
 
 /// Every task force of the save: its handle and its fields.
-pub fn each_task_force(countries: content.save.countries.CountriesView, visit: (u64, content.save.Fields) -> () fails content.Failure) fails { content.Failure } {
+pub fn each_task_force(countries: content.save.countries.CountriesView, visit: (u64, content.save.Fields) -> () fails E) fails { content.Failure, E } {
     for index in 0..countries.len() {
         let .Some(units) = content.save.block_of(countries.at(index).value)?.block("units")? else { continue }
         for at in units.places("fleet") {

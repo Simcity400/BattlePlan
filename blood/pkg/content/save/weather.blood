@@ -76,7 +76,8 @@ priv fn custom_modifiers(fields: content.save.Fields) -> Option<Vec<(str, i64)>>
     let .Some(saved) = fields.block("custom_modifiers")? else { return .None }
     let list: Vec<(str, i64)> = []
     for at in 0..saved.len() {
-        let name = std.text.from_utf8_slice(saved.key_at(at, "weather custom modifier has no name")?) catch { std.Malformed {} => fail content.save.invalid("weather custom modifier name is not UTF-8") }
+        let key = saved.key_at(at, "weather custom modifier has no name")?
+        let name = std.text.from_utf8_slice(key) catch { std.Malformed {} => fail content.save.invalid("weather custom modifier name is not UTF-8") }
         let amount: i64 = saved.int_at(at)?
         list.push((name, amount))
     }

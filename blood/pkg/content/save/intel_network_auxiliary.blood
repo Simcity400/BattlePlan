@@ -31,7 +31,7 @@ pub struct Subnetwork {
     pub core_states: Vec<i32>
 }
 
-priv fn list(items: content.save.Fields, key: str) -> content.save.Fields from { items } fails { content.Failure } { items.block(key)? ?? content.save.Fields { items: [] } }
+priv fn list(items: content.save.Fields, key: str) -> content.save.Fields from { items } fails { content.Failure } { items.list(key)? }
 priv fn integers<T: content.save.Whole>(items: content.save.Fields, key: str) -> Vec<T> fails { content.Failure } {
     let saved = list(items, key)?
     let all: Vec<T> = []

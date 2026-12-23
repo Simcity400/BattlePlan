@@ -25,14 +25,14 @@ priv fn sparse_count(items: content.save.Fields) -> u32 fails { content.Failure 
     items.unnamed(0, "faction sparse array size is keyed")?
     items.int_at(0)?
 }
-/// The index and the data of the entry at a place.
-priv fn sparse_entry(items: content.save.Fields, at: u64, count: u32) -> (u32, view content.parser.Value) from { items } fails { content.Failure } {
+/// The index of the entry at a place.
+priv fn sparse_index(items: content.save.Fields, at: u64, count: u32) -> u32 fails { content.Failure } {
     items.unnamed(at, "faction sparse array entry is keyed")?
     let fields = items.inside(at)?
     let index: u32 = fields.required_int("index")?
     if index >= count { fail content.save.invalid("faction sparse array index outside size") }
-    let .Some(data) = fields.value("data")? else { fail content.save.invalid("faction sparse entry lacks data") }
-    (index, data)
+    if fields.value("data")? is .None { fail content.save.invalid("faction sparse entry lacks data") }
+    index
 }
 priv const TWICE: str = "duplicate faction sparse array index"
 
@@ -43,8 +43,8 @@ priv fn account(fields: content.save.Fields) -> Account fails { content.Failure 
     if fields.block("influence_status")? is .Some(status) {
         influence_count = sparse_count(status)?
         for at in 1..status.len() {
-            let (index, data) = sparse_entry(status, at, influence_count)?
-            content.save.insert_unique(mut influence, index, content.save.decimal_of(data)?, TWICE)?
+            let index = sparse_index(status, at, influence_count)?
+            content.save.insert_unique(mut influence, index, content.save.needed(status.inside(at)?.decimal("data")?, "faction sparse entry lacks data")?, TWICE)?
         }
     }
     let gain: Vec<content.parser.Decimal> = []
@@ -68,8 +68,8 @@ pub fn parse(root: content.save.Fields) -> Option<Accounts> fails { content.Fail
     let count = sparse_count(countries)?
     let entries: std.BTreeMap<u32, Account> = std.BTreeMap.new()
     for at in 1..countries.len() {
-        let (index, data) = sparse_entry(countries, at, count)?
-        content.save.insert_unique(mut entries, index, account(content.save.block_of(data)?)?, TWICE)?
+        let index = sparse_index(countries, at, count)?
+        content.save.insert_unique(mut entries, index, account(countries.inside(at)?.required_block("data")?)?, TWICE)?
     }
     .Some(Accounts { extracted, count, entries })
 }

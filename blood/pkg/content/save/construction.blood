@@ -285,7 +285,7 @@ priv fn saved_origin(fields: content.save.Fields) -> SavedOrigin fails { content
     SavedOrigin { state, client_efficiency: [own, lost], convoys, request, efficiency, route, rights }
 }
 priv fn saved_route(fields: content.save.Fields) -> SavedRoute fails { content.Failure } {
-    let kind: u32 = fields.int("type")? ?? 0
+    let kind: u32 = fields.int<u32>("type")? ?? 0
     SavedRoute {
         kind: kind.to_u8()
         from_state: fields.int("from_state")?
@@ -305,7 +305,7 @@ priv fn production(country: [u8], queue_ordinal: u32, items: content.save.Fields
         id: items.required_handle("id", "production line lacks id")?
         country: country.to_vec()
         queue_ordinal
-        active_factories: items.int("active_factories")? ?? 0
+        active_factories: items.int<i32>("active_factories")? ?? 0
         cost: fixed(items, "cost")?
         speed: or_zero(items, "speed")?
         produced: or_zero(items, "produced")?
@@ -379,7 +379,7 @@ pub fn append_manpower(items: content.save.Fields, mut rows: Vec<Manpower>) fail
 priv fn occupation(country: [u8], items: content.save.Fields, mut pack: Pack) fails { content.Failure } {
     let garrison_template = items.handle("division_template_id")?
     let default_law = items.bytes("default_law")?
-    let scopes = items.block("occupation")? ?? content.save.Fields { items: [] }
+    let scopes = items.list("occupation")?
     let occupied: Vec<Vec<u8>> = []
     for at in 0..scopes.len() { occupied.push(scopes.filled_key_at(at, "occupation lacks target tag")?.to_vec()) }
     if pack.occupation_settings.contains(country.to_vec()) { fail content.save.invalid("duplicate occupation settings country") }
@@ -411,7 +411,7 @@ priv fn occupation(country: [u8], items: content.save.Fields, mut pack: Pack) fa
     pack.occupation_settings.insert(country.to_vec(), settings)
 }
 priv fn state_garrison(country: [u8], occupied: [u8], state: u32, fields: content.save.Fields) -> StateGarrison fails { content.Failure } {
-    let required_manpower: i32 = fields.int("army_manpower_need")? ?? 0
+    let required_manpower: i32 = fields.int<i32>("army_manpower_need")? ?? 0
     let strength_ratio = or_zero(fields, "strength_ratio")?
     let garrison_required = or_zero(fields, "garrison_required")?
     let serialized_flag = fields.flag("suppression")?

@@ -168,7 +168,7 @@ priv fn hq_deployment(items: content.save.Fields) -> HqDeployment fails { conten
     }
     HqDeployment {
         country: items.required("country")?
-        priority: items.int("priority")? ?? 1
+        priority: items.int<i32>("priority")? ?? 1
         equipment: content.save.production.required_pool(items, "hq_assembled_equipment")?
         required
         assembled_manpower: items.required_int("hq_assembled_manpower")?

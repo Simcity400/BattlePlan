@@ -77,6 +77,8 @@ pub fn Fields.named(fields: Fields, key: [u8]) -> Option<view content.parser.Val
 pub fn Fields.block(fields: Fields, key: str) -> Option<Fields> from { fields } fails { content.Failure } {
     if fields.value(key)? is .Some(value) { .Some(block_of(value)?) } else { .None }
 }
+/// The block, or an empty one if the field is not there.
+pub fn Fields.list(fields: Fields, key: str) -> Fields from { fields } fails { content.Failure } { fields.block(key)? ?? Fields { items: fields.items[..0] } }
 pub fn Fields.required_block(fields: Fields, key: str) -> Fields from { fields } fails { content.Failure } {
     let .Some(value) = fields.value(key)? else { fail invalid("save lacks $key") }
     block_of(value)?

@@ -318,8 +318,7 @@ priv fn volunteer_permissions(items: Fields) -> Vec<VolunteerPermission> fails {
     list
 }
 priv fn country_of(tag: [u8], items: Fields) -> Country fails { content.Failure } {
-    let empty = Fields { items: [] }
-    let politics = items.block("politics")? ?? empty
+    let politics = items.list("politics")?
     let major = items.flag("major")?
     let cosmetic_tag = items.bytes("cosmetic_tag")?
     let original_tag = items.bytes("original_tag")?
@@ -327,8 +326,8 @@ priv fn country_of(tag: [u8], items: Fields) -> Country fails { content.Failure 
     let command_power = items.decimal("command_power")?
     let stability = items.decimal("stability")?
     let war_support = items.decimal("war_support")?
-    let manpower = items.block("manpower")? ?? empty
-    let manpower_residual: i32 = manpower.int("current")? ?? 0
+    let manpower = items.list("manpower")?
+    let manpower_residual: i32 = manpower.int<i32>("current")? ?? 0
     let recruitment_ratio: Option<i64> = manpower.int("ratio")?
     let exile_manpower: Option<i32> = manpower.int("exile_manpower")?
     let exile_manpower_cap: Option<i32> = manpower.int("max_exile_manpower")?
@@ -385,7 +384,7 @@ priv fn period_of(items: Fields, what: str) -> Period fails { content.Failure } 
     if cancel is .Some(false) { fail invalid("$what explicitly saves cancel=no; native writer omits an unset cancel flag") }
     let cancelled = cancel is .Some(_)
     let start = items.game_date("start_date")?
-    if cancelled == start is .Some(_) { fail invalid("$what must save start_date exactly when cancel is unset") }
+    if cancelled == (start is .Some(_)) { fail invalid("$what must save start_date exactly when cancel is unset") }
     let end = items.game_date("end_date")?
     if start is .Some(first) && end is .Some(last) && last.engine_hour()? <= first.engine_hour()? { fail invalid("$what saves end_date only when it is after start_date") }
     Period { start, end, cancel: cancelled }
@@ -506,7 +505,7 @@ priv fn players_of(root: Fields) -> Vec<Player> fails { content.Failure } {
     for at in 0..players.len() {
         let country = players.filled_key_at(at, "saved player lacks country key")?.to_vec()
         let entry = players.inside(at)?
-        list.push(Player { country, country_leader: entry.needed_flag("country_leader", "saved player lacks country_leader")?, id: entry.int("id")? ?? -1 })
+        list.push(Player { country, country_leader: entry.needed_flag("country_leader", "saved player lacks country_leader")?, id: entry.int<i32>("id")? ?? -1 })
     }
     list
 }

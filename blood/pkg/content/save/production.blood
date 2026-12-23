@@ -323,7 +323,7 @@ priv fn template_state(country: content.save.Fields) -> TemplateState fails { co
     if deployment is .Some(inside) { selected_staff = .Some(inside.handle("default_hq_template")?) }
     let occupation = country.block("occupation_status")?
     let garrison_priority: Option<i32> = .None
-    if occupation is .Some(status) { garrison_priority = .Some(status.int("priority")? ?? 1) }
+    if occupation is .Some(status) { garrison_priority = .Some(status.int<i32>("priority")? ?? 1) }
     let next_hq_order: Option<i32> = .None
     if deployment is .Some(inside) { next_hq_order = inside.int("hq_next_deploy_order")? }
     let garrisons: Option<std.BTreeMap<(Option<Vec<u8>>, Option<u32>), Option<u64>>> = .None
@@ -453,7 +453,7 @@ priv fn conveyors(items: content.save.Fields) -> Vec<Conveyor> fails { content.F
     list
 }
 priv fn deployment_line(items: content.save.Fields) -> DeploymentLine fails { content.Failure } {
-    let name = items.block("division_name")? ?? content.save.Fields { items: [] }
+    let name = items.list("division_name")?
     let id = items.object_id()?
     let name_order: Option<i32> = name.int("name_order")?
     let name_type: Option<i32> = name.int("type")?
@@ -629,7 +629,7 @@ pub fn parse_delivery(items: content.save.Fields) -> Delivery fails { content.Fa
     let status = signed_word(items, "status")?
     let progress = items.decimal("progress")?
     let begun = status is .Some(1)
-    if begun != progress is .Some(_) { fail content.save.invalid("saved upgrade delivery must carry progress exactly when status is 1") }
+    if begun != (progress is .Some(_)) { fail content.save.invalid("saved upgrade delivery must carry progress exactly when status is 1") }
     Delivery { status, progress, total_progress: items.decimal("total_progress")?, produced: parse_pool(items.required_block("produced")?)? }
 }
 

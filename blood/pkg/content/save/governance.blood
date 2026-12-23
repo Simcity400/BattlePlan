@@ -178,8 +178,6 @@ pub struct DecisionRandomItem {
     pub target: i32
 }
 
-priv const EMPTY: content.save.Fields = content.save.Fields { items: [] }
-
 /// A text that must be there but may be empty.
 priv fn literal(items: content.save.Fields, key: str) -> Vec<u8> fails { content.Failure } { content.save.needed(items.bytes(key)?, "missing governance $key")? }
 priv fn list(items: content.save.Fields, key: str) -> Vec<Vec<u8>> fails { content.Failure } { items.words(key, "governance list contains a keyed element")? ?? [] }
@@ -298,8 +296,8 @@ priv fn research_grant(cost: bool, fields: content.save.Fields) -> ResearchGrant
         cost
         id: content.save.needed(id, "research grant lacks ID")?
         name: literal(fields, "name")?
-        uses: fields.int("uses")? ?? 0
-        claims: fields.int("claim")? ?? 0
+        uses: fields.int<i32>("uses")? ?? 0
+        claims: fields.int<i32>("claim")? ?? 0
         speed_raw: raw_or_zero(fields, "bonus")?
         ahead_raw: raw_or_zero(fields, "ahead_reduction")?
         cost_raw: raw_or_zero(fields, "cost_reduction")?
@@ -405,7 +403,7 @@ priv fn country_of(fields: content.save.Fields) -> Country fails { content.Failu
 }
 priv fn doctrine_status(items: content.save.Fields) -> Vec<DoctrineStatus> fails { content.Failure } {
     let statuses: Vec<DoctrineStatus> = []
-    let countries = items.block("countries")? ?? EMPTY
+    let countries = items.list("countries")?
     for at in 0..countries.len() {
         countries.unnamed(at, "doctrine country status must be anonymous")?
         let fields = countries.inside(at)?

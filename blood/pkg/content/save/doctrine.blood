@@ -58,7 +58,7 @@ pub struct DoctrineLeaderMastery {
 }
 
 /// The blocks of the list `key`, none of which may have a key.
-priv fn entries(fields: content.save.Fields, key: str) -> content.save.Fields from { fields } fails { content.Failure } { fields.block(key)? ?? content.save.Fields { items: [] } }
+priv fn entries(fields: content.save.Fields, key: str) -> content.save.Fields from { fields } fails { content.Failure } { fields.list(key)? }
 priv fn entry(list: content.save.Fields, at: u64, key: str) -> content.save.Fields from { list } fails { content.Failure } {
     list.unnamed(at, "$key entry must be anonymous")?
     list.inside(at)?

@@ -47,7 +47,7 @@ pub struct Source {
 pub fn reference(value: content.parser.Value) -> Reference fails { content.Failure } {
     let fields = content.save.block_of(value)?
     let country = fields.bytes("country")?
-    let pool: i32 = fields.int("pool")? ?? 0
+    let pool: i32 = fields.int<i32>("pool")? ?? 0
     let id: Option<i32> = fields.int("id")?
     let id = content.save.needed(id, "intel source reference lacks id")?
     let discriminant: Option<i32> = fields.int("discriminant")?
@@ -69,7 +69,7 @@ priv fn lanes(value: content.parser.Value) -> [i64; 4] fails { content.Failure }
 }
 priv fn lane(fields: content.save.Fields, name: str) -> i64 fails { content.Failure } { if fields.decimal(name)? is .Some(amount) { amount.raw } else { 0 } }
 
-priv fn list(fields: content.save.Fields, name: str) -> content.save.Fields from { fields } fails { content.Failure } { fields.block(name)? ?? content.save.Fields { items: [] } }
+priv fn list(fields: content.save.Fields, name: str) -> content.save.Fields from { fields } fails { content.Failure } { fields.list(name)? }
 priv fn dense(fields: content.save.Fields, name: str) -> Vec<[i64; 4]> fails { content.Failure } {
     let saved = list(fields, name)?
     let all: Vec<[i64; 4]> = []
@@ -106,7 +106,7 @@ priv fn contributions(fields: content.save.Fields, name: str) -> Vec<Vec<Keyed>>
     pools
 }
 priv fn static_pool(fields: content.save.Fields) -> StaticPool fails { content.Failure } {
-    let next_id: i32 = fields.int("id")? ?? 0
+    let next_id: i32 = fields.int<i32>("id")? ?? 0
     let sources: Vec<Source> = []
     let saved = list(fields, "intel")?
     for at in 0..saved.len() {

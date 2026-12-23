@@ -612,7 +612,7 @@ pub fn parse_ship(task_force: u64, roster_ordinal: u32, items: content.save.Fiel
         strength: content.save.needed(items.decimal("strength")?, "ship lacks strength")?
         organisation: content.save.needed(items.decimal("organisation")?, "ship lacks organisation")?
         experience: items.decimal("experience")? ?? content.save.zero()
-        sunk_convoys: items.int("sunk_convoys")? ?? 0
+        sunk_convoys: items.int<i32>("sunk_convoys")? ?? 0
         equipment: content.save.production.pool(items, "equipment")?
     }
 }
@@ -637,8 +637,8 @@ pub fn parse_orders(country: [u8], items: content.save.Fields, mut orders: std.B
 priv fn army_order(country: [u8], owner_group: u64, items: content.save.Fields) -> ArmyOrder fails { content.Failure } {
     let instance: u32 = items.required_int("instance_id")?
     let order_type: i32 = items.required_int("type")?
-    let active: i8 = items.int("can_execute")? ?? 0
-    let source: i32 = items.int("invasion_source")? ?? 0
+    let active: i8 = items.int<i8>("can_execute")? ?? 0
+    let source: i32 = items.int<i32>("invasion_source")? ?? 0
     ArmyOrder { owner_group, instance, country: country.to_vec(), order_type, active: active.to_u8(), paradrop_target: source.to_u32(), path: items.integers("path")?, target_states: items.integers("states")? }
 }
 
@@ -727,7 +727,7 @@ priv fn combat_members(id: u64, side: u8, fields: content.save.Fields, mut parti
 }
 
 priv fn division_history(items: content.save.Fields) -> DivisionHistory fails { content.Failure } {
-    let medals = items.block("unit_medals")? ?? content.save.Fields { items: [] }
+    let medals = items.list("unit_medals")?
     let amount: Option<i32> = medals.int("amount")?
     let career = history_entries(items, "army_history")?
     DivisionHistory { amount, career, awards: history_entries(medals, "history")? }

@@ -125,7 +125,7 @@ pub fn read(countries: content.save.countries.CountriesView) -> Pack fails { con
                     let province: i32 = content.save.integer(bases.key_at(at, "naval repair base has no province key")?)?
                     let base = bases.inside(at)?
                     let ships = repair_ships(base)?
-                    let priority: i32 = base.int("priority")? ?? 1
+                    let priority: i32 = base.int<i32>("priority")? ?? 1
                     pack.bases.push(Base { country: tag.to_vec(), province, priority, ships })
                 }
             }

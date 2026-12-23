@@ -39,28 +39,29 @@ pub struct CountryProjection {
 /// The countries of a save, or the first of each if some stand there several times.
 @derive(Copy)
 pub struct CountriesView {
-    /// Where the entry `countries` stands in the save.
+    /// Where the entry `countries` stands in the save, if there is one.
     priv root: Option<u64>
-    priv items: Option<[content.parser.Item]>
+    priv items: [content.parser.Item]
     priv selected: Option<[u64]>
 }
-pub fn CountriesView.from_root(root: content.save.Fields) -> CountriesView from { root } fails { content.Failure } {
-    let inside = root.block("countries")?
+pub fn CountriesView.from_root(root: [content.parser.Item]) -> CountriesView from { root } fails { content.Failure } {
     let at: Option<u64> = .None
-    for place in 0..root.items.len() { if at is .None && root.items[place].has_key(b"countries") { at = .Some(place) } }
-    CountriesView { root: at, items: if inside is .Some(inside) { .Some(inside.items) } else { .None }, selected: .None }
+    for place in 0..root.len() {
+        if root[place].has_key(b"countries") {
+            if at is .Some(_) { fail content.save.invalid("duplicate save field countries") }
+            at = .Some(place)
+        }
+    }
+    let .Some(place) = at else { return CountriesView { root: at, items: root[..0], selected: .None } }
+    CountriesView { root: at, items: content.save.block_of(root[place].value)?.items, selected: .None }
 }
-priv fn CountriesView.only(countries: CountriesView, selected: [u64]) -> CountriesView from { countries, selected } { CountriesView { root: countries.root, items: countries.items, selected: .Some(selected) } }
-pub fn CountriesView.is_present(countries: CountriesView) -> bool { countries.items is .Some(_) }
+pub fn CountriesView.is_present(countries: CountriesView) -> bool { countries.root is .Some(_) }
 /// Whether the save's entry at this place is the one that holds the countries.
 pub fn CountriesView.is_root(countries: CountriesView, place: u64) -> bool { countries.root is .Some(root) && root == place }
-pub fn CountriesView.len(countries: CountriesView) -> u64 {
-    if countries.selected is .Some(selected) { return selected.len() }
-    if countries.items is .Some(items) { items.len() } else { 0 }
-}
+pub fn CountriesView.len(countries: CountriesView) -> u64 { if countries.selected is .Some(selected) { selected.len() } else { countries.items.len() } }
 pub fn CountriesView.at(countries: CountriesView, index: u64) -> view content.parser.Item from { countries } {
-    let items: [content.parser.Item] = if countries.items is .Some(items) { items } else { [] }
-    if countries.selected is .Some(selected) { items[selected[index]] } else { items[index] }
+    let place = if countries.selected is .Some(selected) { selected[index] } else { index }
+    countries.items[place]
 }
 pub fn CountriesView.require(countries: CountriesView) fails { content.Failure } { if !countries.is_present() { fail content.save.invalid("save lacks countries") } }
 
@@ -82,8 +83,12 @@ pub fn SaveDocument.campaign_id(save_document: SaveDocument) -> [u8] from { save
 pub fn SaveDocument.version(save_document: SaveDocument) -> [u8] from { save_document } { save_document.version }
 pub fn SaveDocument.items(save_document: SaveDocument) -> [content.parser.Item] from { save_document } { save_document.document.items }
 priv fn SaveDocument.root(save_document: SaveDocument) -> content.save.Fields from { save_document } { content.save.Fields { items: save_document.document.items } }
-priv fn SaveDocument.countries(save_document: SaveDocument) -> CountriesView from { save_document } fails { content.Failure } { CountriesView.from_root(save_document.root())? }
-pub fn SaveDocument.original_country_items(save_document: SaveDocument) -> [content.parser.Item] from { save_document } fails { content.Failure } { save_document.root().required_block("countries")?.items }
+priv fn SaveDocument.countries(save_document: SaveDocument) -> CountriesView from { save_document } fails { content.Failure } { CountriesView.from_root(save_document.document.items)? }
+pub fn SaveDocument.original_country_items(save_document: SaveDocument) -> [content.parser.Item] from { save_document } fails { content.Failure } {
+    let countries = save_document.countries()?
+    countries.require()?
+    countries.items
+}
 pub fn SaveDocument.representative_country_items(save_document: SaveDocument, layout: [CountryEmissionIdentity]) -> Vec<view content.parser.Item> from { save_document, layout } fails { content.Failure } {
     let projection = save_document.project(layout)?
     let items = save_document.original_country_items()?
@@ -131,28 +136,32 @@ pub fn SaveDocument.project(save_document: SaveDocument, layout: [CountryEmissio
     let tag_owners: std.BTreeMap<Vec<u8>, ActualCountry> = std.BTreeMap.new()
     let representatives: Vec<u64> = []
     for ordinal in 0..items.len() {
-        if ordinal + 1 > std.u32.MAX.to_u64() { fail content.save.invalid("saved country emission count exceeds u32") }
-        let slot = ordinal.to_u32() + 1
-        let identity = layout[ordinal]
-        if identity.physical_slot != slot { fail content.save.invalid("country emission layout is not full physical-slot order") }
-        let agrees = match identity.actual { .Reserved => identity.own_id == 0, .Canonical(own) => own != 0 && identity.own_id != 0 }
-        if !agrees { fail content.save.invalid("country emission layout has inconsistent actual identity") }
-        let tag = country_tag(items[ordinal])?
-        let _ = content.save.block_of(items[ordinal].value)?
-        if tag != identity.tag.view_of() { fail content.save.invalid("country emission $ordinal at physical slot $slot has a different tag") }
-        let owner = tag.to_vec()
-        if tag_owners.get_view(owner) is .Some(previous) && previous != identity.actual { fail content.save.invalid("distinct actual countries have the same saved tag") }
-        tag_owners.insert(owner, identity.actual)
-        if by_actual.get_view(identity.actual) is .Some(first) {
+        check_emission(items[ordinal], layout[ordinal], ordinal)?
+        let actual = layout[ordinal].actual
+        let known = tag_owners.get_cloned(layout[ordinal].tag)
+        if known is .Some(previous) && previous != actual { fail content.save.invalid("distinct actual countries have the same saved tag") }
+        tag_owners.insert(layout[ordinal].tag.clone(), actual)
+        let earlier = by_actual.get_cloned(actual)
+        if earlier is .Some(first) {
             if items[first] != items[ordinal] {
-                fail content.save.invalid("country emissions $first and $ordinal at physical slots ${layout[first].physical_slot} and $slot differ at ${first_difference(items[first], items[ordinal])}")
+                fail content.save.invalid("country emissions $first and $ordinal at physical slots ${layout[first].physical_slot} and ${ordinal + 1} differ at ${first_difference(items[first], items[ordinal])}")
             }
         } else {
-            by_actual.insert(identity.actual, ordinal)
+            by_actual.insert(actual, ordinal)
             representatives.push(ordinal)
         }
     }
     CountryProjection { document: save_document, layout, representatives }
+}
+/// Whether the entry of the save fits the place `ordinal` of the game's table.
+priv fn check_emission(item: content.parser.Item, identity: CountryEmissionIdentity, ordinal: u64) fails { content.Failure } {
+    let slot = content.save.ordinal(ordinal + 1, "saved country emission count exceeds u32")?
+    if identity.physical_slot != slot { fail content.save.invalid("country emission layout is not full physical-slot order") }
+    let agrees = match identity.actual { .Reserved => identity.own_id == 0, .Canonical(own) => own != 0 && identity.own_id != 0 }
+    if !agrees { fail content.save.invalid("country emission layout has inconsistent actual identity") }
+    let tag = country_tag(item)?
+    let _ = content.save.block_of(item.value)?
+    if tag != identity.tag.view_of() { fail content.save.invalid("country emission $ordinal at physical slot $slot has a different tag") }
 }
 priv fn first_difference(first: content.parser.Item, next: content.parser.Item) -> str {
     if first.key != next.key { return "country.key" }
@@ -167,7 +176,8 @@ priv fn first_difference(first: content.parser.Item, next: content.parser.Item) 
 }
 
 priv fn CountryProjection.countries(country_projection: CountryProjection) -> CountriesView from { country_projection } fails { content.Failure } {
-    country_projection.document.countries()?.only(country_projection.representatives)
+    let countries = country_projection.document.countries()?
+    CountriesView { root: countries.root, items: countries.items, selected: .Some(country_projection.representatives) }
 }
 pub fn CountryProjection.mission_patrol_inputs(country_projection: CountryProjection, keys: [Vec<u8>; 3]) -> std.BTreeMap<u64, content.save.naval_missions.patrol_inputs.PatrolMissionFields> fails { content.Failure } {
     content.save.naval_missions.patrol_inputs.read(country_projection.countries()?, keys)?

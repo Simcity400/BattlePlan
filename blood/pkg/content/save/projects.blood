@@ -198,8 +198,8 @@ priv fn scalars(items: Option<content.save.Fields>) -> Vec<Vec<u8>> fails { cont
 }
 
 priv fn assignment(fields: content.save.Fields) -> ScientistAssignment fails { content.Failure } {
-    let timer = fields.block("delayed_unassigned_scientist")? ?? content.save.Fields { items: [] }
-    ScientistAssignment { scientist: fields.handle("scientist")? ?? 0, target: timer.int("target")? ?? 0, current: timer.int("current")? ?? 0, timed: timer.flag("timed")? }
+    let timer = fields.list("delayed_unassigned_scientist")?
+    ScientistAssignment { scientist: fields.handle("scientist")? ?? 0, target: timer.int<i32>("target")? ?? 0, current: timer.int<i32>("current")? ?? 0, timed: timer.flag("timed")? }
 }
 priv fn program_of(items: content.save.Fields) -> Program fails { content.Failure } {
     let lead = items.required_block("scientist")?
@@ -239,7 +239,7 @@ priv fn project_of(definition: [u8], items: content.save.Fields) -> Project fail
         }
     }
     let pending_reward = items.bytes("multiple_choice")?
-    let variables = content.save.intel.parse_variables(items.block("variables")? ?? content.save.Fields { items: [] })?
+    let variables = content.save.intel.parse_variables(items.list("variables")?)?
     Project {
         id: own_id(items)?
         definition: definition.to_vec()
@@ -333,14 +333,14 @@ priv fn raid_of(items: content.save.Fields) -> Raid fails { content.Failure } {
     if items.bytes("outcome")? is .Some(word) { outcome = 1 + place_of(word, ["FAILURE", "LIMITED_SUCCESS", "SUCCESS", "CRITICAL_SUCCESS", "CANCELED"], "unknown saved raid outcome")? }
     let target: Option<RaidTarget> = .None
     if items.block("target")? is .Some(inside) { target = .Some(raid_target(.Some(inside))?) }
-    let unit = items.block("unit")? ?? content.save.Fields { items: [] }
+    let unit = items.list("unit")?
     let army = unit.handle("army")?
     let air_wing = unit.handle("air_wing")?
     let equipment = content.save.production.pool(items, "equipment")?
-    let nukes: i32 = items.int("nukes")? ?? 0
+    let nukes: i32 = items.int<i32>("nukes")? ?? 0
     let end_date = items.saved_date("end_date")?
     let victim_country = items.bytes("victim_country")?
-    let preparation_hours: i32 = items.int("prep_time")? ?? 0
+    let preparation_hours: i32 = items.int<i32>("prep_time")? ?? 0
     let travelled = items.decimal("distance")?
     let raid_type = items.bytes("type")?
     let detected = items.bytes("detected")? is .Some(word) && word.view_of() == b"yes"

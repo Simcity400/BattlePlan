@@ -127,7 +127,7 @@ pub struct ScientistSkill {
 /// The characters as they are after the save is loaded: those without a name are gone, the others move up.
 pub fn Manager.loaded(manager: Manager) -> Manager {
     let order = manager.characters.entries_cloned()
-    order.sort_by { a, b => (a.1.roster, a.1.ordinal, a.0).cmp((b.1.roster, b.1.ordinal, b.0)) }
+    order.sort_by { a, b => if (a.1.roster, a.1.ordinal, a.0) < (b.1.roster, b.1.ordinal, b.0) { .Less } else { .Greater } }
     let next: [u32; 2] = [0, 0]
     let characters: std.BTreeMap<u64, Character> = std.BTreeMap.new()
     for entry in move order {
@@ -219,10 +219,10 @@ priv fn trait_amounts(items: content.save.Fields, key: str, why: str) -> Vec<Tra
 }
 priv fn unit_leader(character: u64, category: i32, items: content.save.Fields) -> UnitLeader fails { content.Failure } {
     let at_sea = category == 2
-    let attack: i32 = items.int("attack_skill")? ?? 0
-    let defense: i32 = items.int("defense_skill")? ?? 0
-    let third: i32 = items.int(if at_sea { "maneuvering_skill" } else { "planning_skill" })? ?? 0
-    let fourth: i32 = items.int(if at_sea { "coordination_skill" } else { "logistics_skill" })? ?? 0
+    let attack: i32 = items.int<i32>("attack_skill")? ?? 0
+    let defense: i32 = items.int<i32>("defense_skill")? ?? 0
+    let third: i32 = items.int<i32>(if at_sea { "maneuvering_skill" } else { "planning_skill" })? ?? 0
+    let fourth: i32 = items.int<i32>(if at_sea { "coordination_skill" } else { "logistics_skill" })? ?? 0
     let trait_experience = trait_amounts(items, "in_progress", "trait progress lacks its token")?
     let timed_traits: Vec<TimedTrait> = []
     if items.block("traits_to_remove")? is .Some(saved) {

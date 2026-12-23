@@ -40,5 +40,5 @@ priv fn target(fields: content.save.Fields) -> Target fails { content.Failure } 
         }
         present = present | (1u64 << kind).to_u16()
     }
-    Target { name: fields.bytes("name")? ?? [], state: fields.int("state")? ?? 0, country: fields.bytes("country")?, character, present, extra_keys }
+    Target { name: fields.bytes("name")? ?? [], state: fields.int<i32>("state")? ?? 0, country: fields.bytes("country")?, character, present, extra_keys }
 }

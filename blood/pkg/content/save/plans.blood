@@ -104,7 +104,8 @@ priv fn Tables.group(mut tables: Tables, group: content.save.Fields) fails { con
         let instance: u32 = items.required_int("instance_id")?
         if instances || fallbacks {
             let lists: [Vec<u32>; 2] = tables.group_orders.remove(handle) ?? [[], []]
-            lists[if instances { 0 } else { 1 }].push(instance)
+            let own: u64 = if instances { 0 } else { 1 }
+            lists[own].push(instance)
             tables.group_orders.insert(handle, lists)
         }
         content.save.insert_unique(mut tables.orders, (handle, instance), order_of(items)?, "duplicate saved plan order")?
@@ -112,9 +113,9 @@ priv fn Tables.group(mut tables: Tables, group: content.save.Fields) fails { con
 }
 priv fn order_of(items: content.save.Fields) -> Order fails { content.Failure } {
     let assigned = items.handles("scheduled_member")?
-    let order_type: i32 = items.int("type")? ?? 0
+    let order_type: i32 = items.int<i32>("type")? ?? 0
     let front = items.handle("root_front")?
-    let section: i32 = items.int("root_section")? ?? 0
+    let section: i32 = items.int<i32>("root_section")? ?? 0
     let segment_start: Option<i32> = items.int("sorted_pairs_from")?
     let segment_end: Option<i32> = items.int("sorted_pairs_to")?
     let blitz = items.flag("blitz")?

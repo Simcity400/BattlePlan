@@ -446,9 +446,8 @@ priv fn cryptology_of(items: content.save.Fields) -> Cryptology fails { content.
 
 /// One of the lists that hold a value for each state of a network. They stand there together or not at all.
 priv fn state_list(network: content.save.Fields, key: str, has_states: bool) -> content.save.Fields from { network } fails { content.Failure } {
-    if network.block(key)? is .Some(list) { return list }
-    if has_states { fail content.save.invalid("intel network lacks $key") }
-    content.save.Fields { items: [] }
+    if has_states && network.value(key)? is .None { fail content.save.invalid("intel network lacks $key") }
+    network.list(key)?
 }
 priv fn state_amounts(network: content.save.Fields, key: str, has_states: bool, why: str) -> Vec<content.parser.Decimal> fails { content.Failure } {
     let list = state_list(network, key, has_states)?
@@ -622,7 +621,7 @@ priv fn subject_of(owner: [u8], target: [u8], items: content.save.Fields) -> Sub
     let cancelled = cancel is .Some(_)
     let start_date = items.game_date("start_date")?
     let end_date = items.game_date("end_date")?
-    if cancelled == start_date is .Some(_) { fail content.save.invalid("subject relation must save start_date exactly when not cancelled") }
+    if cancelled == (start_date is .Some(_)) { fail content.save.invalid("subject relation must save start_date exactly when not cancelled") }
     if start_date is .Some(start) && end_date is .Some(end) && start.engine_hour()? >= end.engine_hour()? { fail content.save.invalid("subject relation end_date is not after start_date") }
     Subject {
         roster_owner: owner.to_vec()
