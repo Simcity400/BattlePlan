@@ -84,6 +84,15 @@ test "a table finds each kind of key, and equal numbers are one key" {
     assert tables.raw_get(table, .Table(table)).is_nil() && tables.raw_get(table, .Number(std.f64.NAN)).is_nil()
 }
 
+test "a number is an integer where an i64 holds it exactly" {
+    provide { Native } {
+        let global = left_by("NDefines = { A = { edge = 2^63, below = -2^63, under = -2^63 - 2048, whole = 3.0, zero = -0.0, half = 0.5 } }")?
+        assert asked(global, "A", "edge") == shown(.Number(9223372036854775808.0)) && asked(global, "A", "below") == "-9223372036854775808"
+        assert asked(global, "A", "under") == shown(.Number(-9223372036854777856.0)) && asked(global, "A", "whole") == "3"
+        assert asked(global, "A", "zero") == "bits 9223372036854775808" && asked(global, "A", "half") == shown(.Number(0.5))
+    }
+}
+
 // A search through all entries for each new one would take hours here.
 test "a million numbered entries are no more work each than ten" {
     provide { Native } {
