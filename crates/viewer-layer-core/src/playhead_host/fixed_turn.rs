@@ -1,5 +1,5 @@
 use super::{MapSide, PlaybackProducts, };
-use crate::layers::{Settling, View};
+use crate::layers::{Settling, };
 use replay_data::{BranchId, Hour};
 use std::{
     io,
@@ -355,7 +355,7 @@ fn failed(error: io::Error) -> Exported {
 }
 
 impl<P: PlaybackProducts> MapSide<P> {
-    pub fn export(&mut self, ask: ExportAsk, view: &View) -> Exported {
+    pub fn export(&mut self, ask: ExportAsk) -> Exported {
         let feed = &self.feed;
         if let Err(absent) = absence(feed.place(ask.hour), ask.hour) {
             return absent;
@@ -380,7 +380,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             (self.export.asked, self.export.moved) = (Some(ask), None);
         }
-        if let Err(error) = self.continuing().and_then(|()| self.set_view(view.clone())) {
+        if let Err(error) = self.continuing() {
             return failed(error);
         }
         let (was, blocked) = (self.strict(true), self.feed.set_blocking(true));
@@ -394,7 +394,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             return failed(error);
         }
         let read = ExportWait::Read { hour: ask.hour };
-        if self.view != *view || self.composing || self.superseded || !self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) {
+        if self.composing || self.superseded || !self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) {
             return Exported::Waiting(self.unready(ask.hour, read));
         }
         if self.applied != Some(ask.hour) {
