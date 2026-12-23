@@ -1,0 +1,237 @@
+/// Reading a text into a struct, as serde's derived code does it: the same texts are taken, and the others refused with the
+/// same words and places. A function for each struct asks for its fields:
+///
+/// ```
+/// let form = r.form(bytes, "Pull", ["number", "title"])?
+/// while form.next(mut r, bytes)? is .Some(at) { if at == 0 { number = .Some(r.whole(bytes, "u64", most)?) } else { title = .Some(r.text(bytes)?) } }
+/// form.close(mut r)
+/// Pull { number: number ?? fail form.missing(r, bytes, 0), .. }
+/// ```
+namespace game.json
+
+/// A struct that is being read. serde takes an object, or a list of its fields in order.
+pub struct Form { priv name: str, priv fields: Vec<str>, priv is_list: bool, priv first: bool = true, priv met: Vec<bool>, priv next: u64 = 0 }
+
+pub fn Reader.form(mut r: Reader, bytes: [u8], name: str, fields: [str]) -> Form fails { Unread } {
+    let mark = r.begin(bytes)?
+    if mark != '[' && mark != '{' { fail r.unexpected(bytes, "struct $name") }
+    r.enter(bytes)?
+    Form { name: name.clone(), fields: [field.clone() for field in fields], is_list: mark == '[', met: [false for _ in fields] }
+}
+
+/// The next field that the struct has, by its place. Its value comes next. Others are passed over.
+pub fn Form.next(mut form: Form, mut r: Reader, bytes: [u8]) -> Option<u64> fails { Unread } {
+    if form.is_list {
+        if form.next == form.fields.len() {
+            // More than there are fields.
+            let .Some(mark) = r.next(bytes) else { fail r.refusal_at_next(bytes, "EOF while parsing a list") }
+            if mark == ']' { return .None }
+            if mark != ',' { fail r.refusal_at_next(bytes, "trailing characters") }
+            r.at += 1
+            fail r.refusal_at_next(bytes, if r.next(bytes) == .Some(']') { "trailing comma" } else { "trailing characters" })
+        }
+        if !r.another(bytes, mut form.first)? { return .None }
+        form.next += 1
+        return .Some(form.next - 1)
+    }
+    while r.key(bytes, mut form.first)? is .Some(key) {
+        let at = form.fields.find_index({ field => field == key })
+        if at is .Some(at) {
+            if form.met[at] {
+                let _ = r.next(bytes)
+                fail r.refusal(bytes, "duplicate field `$key`")
+            }
+            form.met[at] = true
+            r.colon(bytes)?
+            return .Some(at)
+        }
+        r.colon(bytes)?
+        r.pass(bytes)?
+    }
+    .None
+}
+/// Leaves the struct. Only then its missing fields are named.
+pub fn Form.close(form: Form, mut r: Reader) { r.leave() }
+/// The refusal for a field that has to be there.
+pub fn Form.missing(form: Form, r: Reader, bytes: [u8], at: u64) -> Unread {
+    let count = form.fields.len()
+    r.refusal(bytes, if form.is_list { "invalid length $at, expected struct ${form.name} with $count element${if count == 1 { "" } else { "s" }}" } else { "missing field `${form.fields[at]}`" })
+}
+
+/// Whether `null` comes, which is passed.
+pub fn Reader.null(mut r: Reader, bytes: [u8]) -> bool fails { Unread } {
+    if r.next(bytes) != .Some('n') { return false }
+    r.word(bytes, "null")?
+    true
+}
+
+/// A text.
+pub fn Reader.text(mut r: Reader, bytes: [u8]) -> str fails { Unread } {
+    if r.begin(bytes)? != '"' { fail r.unexpected(bytes, "a string") }
+    r.quoted(bytes)?
+}
+
+/// A whole number from 0 up to `most`; `wanted` is the name of its type in Rust.
+pub fn Reader.whole(mut r: Reader, bytes: [u8], wanted: str, most: u64) -> u64 fails { Unread } {
+    let mark = r.begin(bytes)?
+    if mark != '-' && !is_digit(mark) { fail r.unexpected(bytes, wanted) }
+    let text = r.digits(bytes)?
+    let natural: Option<u64> = try std.num.parse_u64(text)
+    if natural is .Some(number) {
+        if number <= most { return number }
+        fail r.refusal(bytes, "invalid value: integer `$text`, expected $wanted")
+    }
+    let signed: Option<i64> = try std.num.parse_i64(text)
+    if signed.is_some() && text != "-0" { fail r.refusal(bytes, "invalid value: integer `$text`, expected $wanted") }
+    let number: f64 = std.num.parse_f64(text) ?? std.f64.INFINITY
+    if !std.f64.is_finite(number) { fail r.refusal(bytes, "number out of range") }
+    let shown: str = ""
+    game.text.push_display(mut shown, number)
+    if !shown.contains(".") { shown.push(".0") }
+    fail r.refusal(bytes, "invalid type: floating point `$shown`, expected $wanted")
+}
+
+/// One word out of a few: its place among them.
+pub fn Reader.choice(mut r: Reader, bytes: [u8], among: [str]) -> u64 fails { Unread } {
+    let mark = r.begin(bytes)?
+    if mark == '{' {
+        // serde takes `{"word": null}` as well.
+        r.enter(bytes)?
+        let first = true
+        let .Some(word) = r.key(bytes, mut first)? else { fail r.refusal_at_next(bytes, "expected value") }
+        let at = r.chosen(bytes, word, among)?
+        r.colon(bytes)?
+        if r.begin(bytes)? != 'n' { fail r.unexpected(bytes, "unit") }
+        r.word(bytes, "null")?
+        let .Some(end) = r.next(bytes) else { fail r.refusal(bytes, "EOF while parsing an object") }
+        if end != '}' { fail r.refusal(bytes, "expected value") }
+        r.leave()
+        return at
+    }
+    if mark != '"' { fail r.refusal_at_next(bytes, "expected value") }
+    let word = r.quoted(bytes)?
+    r.chosen(bytes, word, among)?
+}
+priv fn Reader.chosen(r: Reader, bytes: [u8], word: str, among: [str]) -> u64 fails { Unread } {
+    let listed = ["`$known`" for known in among]
+    let words = if listed.len() == 2 { "${listed[0]} or ${listed[1]}" } else if listed.len() == 1 { listed[0].clone() } else { "one of ${std.text.join(listed, ", ")}" }
+    for at in 0..among.len() { if among[at] == word { return at } }
+    fail r.refusal(bytes, "unknown variant `$word`, expected $words")
+}
+
+/// `[` of a list, or a refusal. Then `item` until it says no.
+pub fn Reader.list(mut r: Reader, bytes: [u8]) -> bool fails { Unread } {
+    if r.begin(bytes)? != '[' { fail r.unexpected(bytes, "a sequence") }
+    r.enter(bytes)?
+    true
+}
+/// Whether another item comes. After the last one the list is left.
+pub fn Reader.item(mut r: Reader, bytes: [u8], mut first: bool) -> bool fails { Unread } {
+    let more = r.another(bytes, mut first)?
+    if !more { r.leave() }
+    more
+}
+
+/// All members of an object, whatever their names.
+pub fn Reader.members(mut r: Reader, bytes: [u8]) -> std.json.Value fails { Unread } {
+    if r.begin(bytes)? != '{' { fail r.unexpected(bytes, "a map") }
+    r.value(bytes)?
+}
+
+/// The refusal of what comes next, where something else was wanted.
+priv fn Reader.unexpected(mut r: Reader, bytes: [u8], wanted: str) -> Unread {
+    match (try r.found(bytes)) {
+        .Ok(found) => r.refusal(bytes, "invalid type: $found, expected $wanted")
+        .Err(unread) => unread
+    }
+}
+priv fn Reader.found(mut r: Reader, bytes: [u8]) -> str fails { Unread } {
+    let mark = r.here(bytes)
+    if mark == 'n' { r.word(bytes, "null")?; return "unit value" }
+    if mark == 't' { r.word(bytes, "true")?; return "boolean `true`" }
+    if mark == 'f' { r.word(bytes, "false")?; return "boolean `false`" }
+    if mark == '[' { return "sequence" }
+    if mark == '{' { return "map" }
+    if mark == '"' { return "string ${game.text.quoted(r.quoted(bytes)?)}" }
+    if mark != '-' && !is_digit(mark) { fail r.refusal_at_next(bytes, "expected value") }
+    let text = r.digits(bytes)?
+    if is_whole(text) { "integer `$text`" } else { "number" }
+}
+/// Whether 64 bits hold it.
+priv fn is_whole(text: str) -> bool {
+    let natural: Option<u64> = try std.num.parse_u64(text)
+    let signed: Option<i64> = try std.num.parse_i64(text)
+    natural.is_some() || (signed.is_some() && text != "-0")
+}
+
+/// Passes over a value that nobody asked for. It may be nested as deep as it likes.
+priv fn Reader.pass(mut r: Reader, bytes: [u8]) fails { Unread } {
+    let open: Vec<u8> = []
+    loop {
+        let mark = r.begin(bytes)?
+        let opened = mark == '[' || mark == '{'
+        if opened { r.at += 1; open.push(mark) } else if mark == 'n' { r.word(bytes, "null")? } else if mark == 't' { r.word(bytes, "true")? } else if mark == 'f' { r.word(bytes, "false")? } else if mark == '"' {
+            r.at += 1
+            r.pass_text(bytes)?
+        } else if mark == '-' || is_digit(mark) { r.pass_number(bytes)? } else { fail r.refusal_at_next(bytes, "expected value") }
+        if open.is_empty() { return }
+        // Behind a value a comma or an end; behind an opening mark a value or an end.
+        let comma = !opened
+        loop {
+            let inside = open[open.len() - 1]
+            let next = r.next(bytes)
+            if next is .None { fail r.refusal_at_next(bytes, if inside == '[' { "EOF while parsing a list" } else { "EOF while parsing an object" }) }
+            if comma && next == .Some(',') { r.at += 1; break }
+            if next != .Some(if inside == '[' { ']' } else { '}' }) {
+                if comma { fail r.refusal_at_next(bytes, if inside == '[' { "expected `,` or `]`" } else { "expected `,` or `}`" }) }
+                break
+            }
+            r.at += 1
+            let _ = try open.pop()
+            if open.is_empty() { return }
+            comma = true
+        }
+        if open[open.len() - 1] == '{' {
+            let .Some(quote) = r.next(bytes) else { fail r.refusal_at_next(bytes, "EOF while parsing an object") }
+            if quote != '"' { fail r.refusal_at_next(bytes, "key must be a string") }
+            r.at += 1
+            r.pass_text(bytes)?
+            r.colon(bytes)?
+        }
+    }
+}
+/// The rest of a text. Escapes have to be well written, but may stand for half a letter.
+priv fn Reader.pass_text(mut r: Reader, bytes: [u8]) fails { Unread } {
+    loop {
+        while r.at < bytes.len() && bytes[r.at] != '"' && bytes[r.at] != '\\' && bytes[r.at] >= 0x20 { r.at += 1 }
+        if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a string") }
+        if bytes[r.at] == '"' { r.at += 1; return }
+        if bytes[r.at] != '\\' { fail r.refusal(bytes, CONTROL) }
+        r.at += 1
+        if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a string") }
+        r.at += 1
+        match bytes[r.at - 1] {
+            '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => {}
+            'u' => { let _ = r.unit(bytes)? }
+            _ => { fail r.refusal(bytes, "invalid escape") }
+        }
+    }
+}
+priv fn Reader.pass_number(mut r: Reader, bytes: [u8]) fails { Unread } {
+    if bytes[r.at] == '-' { r.at += 1 }
+    let first = r.here(bytes)
+    if r.at < bytes.len() { r.at += 1 }
+    if first == '0' { if is_digit(r.here(bytes)) { fail r.refusal_at_next(bytes, "invalid number") } } else if is_digit(first) { while is_digit(r.here(bytes)) { r.at += 1 } } else { fail r.refusal(bytes, "invalid number") }
+    if r.here(bytes) == '.' {
+        r.at += 1
+        if !is_digit(r.here(bytes)) { fail r.refusal_at_next(bytes, "invalid number") }
+        while is_digit(r.here(bytes)) { r.at += 1 }
+    }
+    if r.here(bytes) != 'e' && r.here(bytes) != 'E' { return }
+    r.at += 1
+    if r.here(bytes) == '+' || r.here(bytes) == '-' { r.at += 1 }
+    let digit = r.here(bytes)
+    if r.at < bytes.len() { r.at += 1 }
+    if !is_digit(digit) { fail r.refusal(bytes, "invalid number") }
+    while is_digit(r.here(bytes)) { r.at += 1 }
+}

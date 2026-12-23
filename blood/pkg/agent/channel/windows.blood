@@ -1,0 +1,185 @@
+namespace agent.channel
+
+/// `SECURITY_ATTRIBUTES`.
+@repr(C)
+priv struct Attributes { size: u32 = 24, descriptor: u64, inherit: i32 = 0 }
+
+pub shareable extern service Windows {
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows") fn open(@ptr name: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os = "windows") fn read(handle: u64, @ptr mut into: [u8], room: u32, mut bytes: u32, overlapped: u64) -> i32 = "ReadFile"
+    @target(os = "windows") fn write(handle: u64, @ptr from: [u8], length: u32, mut bytes: u32, overlapped: u64) -> i32 = "WriteFile"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn create(@ptr name: [u16], open: u32, mode: u32, lines: u32, out: u32, into: u32, wait: u32, mut security: Attributes) -> u64 = "CreateNamedPipeW"
+    @target(os = "windows") fn connect(handle: u64, overlapped: u64) -> i32 = "ConnectNamedPipe"
+    @target(os = "windows") fn disconnect(handle: u64) -> i32 = "DisconnectNamedPipe"
+    @target(os = "windows") fn wait(@ptr name: [u16], milliseconds: u32) -> i32 = "WaitNamedPipeW"
+    @target(os = "windows") fn process() -> u64 = "GetCurrentProcess"
+    @target(os = "windows") fn process_id() -> u32 = "GetCurrentProcessId"
+    @target(os = "windows") fn session_of(process: u32, mut session: u32) -> i32 = "ProcessIdToSessionId"
+    @target(os = "windows") fn token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken"
+    @target(os = "windows") fn about_token(token: u64, what: i32, @ptr mut into: [u64], room: u32, mut length: u32) -> i32 = "GetTokenInformation"
+    @target(os = "windows") fn sid_text(sid: u64, mut text: u64) -> i32 = "ConvertSidToStringSidW"
+    @target(os = "windows") fn descriptor(@ptr text: [u16], revision: u32, mut descriptor: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorW"
+    @target(os = "windows") fn free(memory: u64) -> u64 = "LocalFree"
+    @target(os = "windows") fn length(text: u64) -> i32 = "lstrlenW"
+    @target(os = "windows") fn copy(@ptr mut into: [u16], from: u64, bytes: u64) = "RtlMoveMemory"
+}
+
+priv const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+priv const ACCESS_DENIED: u32 = 5
+priv const BROKEN_PIPE: u32 = 109
+priv const PIPE_BUSY: u32 = 231
+priv const NO_DATA: u32 = 232
+priv const PIPE_CONNECTED: u32 = 535
+
+priv fn wide(text: str) -> Vec<u16> {
+    let units = game.text.utf16(text)
+    units.push(0)
+    units
+}
+
+priv fn failed(code: u32) -> Broken needs { Windows, sys.errors.Native } {
+    let kind: Kind = match code { 2 | 3 => .NotFound, ACCESS_DENIED => .Denied, BROKEN_PIPE | NO_DATA => .Ended, _ => .Other }
+    Broken { kind, code, why: sys.errors.text(code) }
+}
+
+/// Which user runs this process, as `S-1-5-..`.
+pub fn user_sid() -> str needs { Windows, sys.errors.Native } fails { Broken } {
+    if !(std.os.target() is .Windows) { fail Broken { kind: .Other, why: "only Windows has SIDs" } }
+    let token: u64 = 0
+    if Windows.token(Windows.process(), 0x8, mut token) == 0 { fail unnamed("token") }
+    let length: u32 = 0
+    let none: Vec<u64> = [0]
+    let _ = Windows.about_token(token, 1, mut none, 0, mut length)
+    // It begins with the address of the SID, which lies behind it in the same memory.
+    let user: Vec<u64> = [0 for _ in 0..std.num.max((length.to_u64() + 7) / 8, 1)]
+    let text: u64 = 0
+    let told = Windows.about_token(token, 1, mut user, length, mut length) != 0
+    let refused: Option<Broken> = if told { .None } else { .Some(unnamed("user")) }
+    let _ = Windows.close(token)
+    if move refused is .Some(broken) { fail broken }
+    if Windows.sid_text(user[0], mut text) == 0 { fail unnamed("SID") }
+    // The memory that the address led into has to live until here.
+    assert user.len() > 0
+    let letters = Windows.length(text).to_u64()
+    let units: Vec<u16> = [0 for _ in 0..letters]
+    Windows.copy(mut units, text, letters * 2)
+    let _ = Windows.free(text)
+    game.text.from_utf16(units)
+}
+priv fn unnamed(what: str) -> Broken needs { Windows, sys.errors.Native } {
+    let code: u32 = if std.os.target() is .Windows { Windows.last_error() } else { 0 }
+    Broken { kind: .Other, code, why: "Couldn’t read which user runs BattlePlan ($what): ${sys.errors.text(code)}" }
+}
+
+/// The number of the sign-in that this process belongs to.
+pub fn windows_session() -> u32 needs { Windows, sys.errors.Native } fails { Broken } {
+    if !(std.os.target() is .Windows) { fail Broken { kind: .Other, why: "only Windows has sessions" } }
+    let session: u32 = 0
+    if Windows.session_of(Windows.process_id(), mut session) == 0 {
+        let code = Windows.last_error()
+        fail Broken { kind: .Other, code, why: "Couldn’t read which Windows session runs BattlePlan: ${sys.errors.text(code)}" }
+    }
+    session
+}
+
+priv fn pipe_name(kind: str, parts: [str]) -> str needs { Windows, sys.errors.Native } fails { Broken } {
+    let all: Vec<str> = [user_sid()?]
+    for part in parts { all.push(part.clone()) }
+    "\\\\.\\pipe\\BattlePlan.${windows_session()?}.${digest(all)}.$kind"
+}
+
+/// One line of a pipe, which only this user may open.
+priv fn new_line(name: str, first: bool) -> u64 needs { Windows, sys.errors.Native } fails { Broken } {
+    if !(std.os.target() is .Windows) { fail Broken { kind: .Other, why: "only Windows has named pipes" } }
+    let descriptor: u64 = 0
+    if Windows.descriptor(wide("D:P(A;;GA;;;${user_sid()?})"), 1, mut descriptor, 0) == 0 { fail failed(Windows.last_error()) }
+    let security = Attributes { descriptor }
+    // Both ways, bytes and not messages, waiting, not from another computer.
+    let handle = Windows.create(wide(name), 3 | (if first { 0x0008_0000 } else { 0 }), 0x8, 255, 65536, 65536, 0, mut security)
+    let code = Windows.last_error()
+    let _ = Windows.free(descriptor)
+    if handle == NO_HANDLE { fail failed(code) }
+    handle
+}
+
+priv fn bind_pipe(name: str) -> Listener needs { Windows, sys.errors.Native } fails { Broken } {
+    match (try new_line(name, true)) {
+        .Ok(handle) => Listener { name: name.clone(), next: .Some(handle), stopped: Shared.new(Cancel.new()) }
+        .Err(broken) => { if broken.code == ACCESS_DENIED { fail Broken { kind: .InUse, why: "$name is already served" } }; fail broken }
+    }
+}
+
+// The calls that wait. Each asks for the system itself, or the other one's build would miss them. They answer the error, 0 for none.
+priv fn called(handle: u64) -> u32 needs { Windows } { if std.os.target() is .Windows && Windows.connect(handle, 0) == 0 { Windows.last_error() } else { 0 } }
+priv fn freed(path: [u16], limit: u32) needs { Windows } { if std.os.target() is .Windows { let _ = Windows.wait(path, limit) } }
+priv fn came(handle: u64, mut room: [u8], wanted: u32, mut bytes: u32) -> u32 needs { Windows } { if std.os.target() is .Windows && Windows.read(handle, mut room, wanted, mut bytes, 0) == 0 { Windows.last_error() } else { 0 } }
+priv fn went(handle: u64, bytes: [u8], length: u32, mut sent: u32) -> u32 needs { Windows } { if std.os.target() is .Windows && Windows.write(handle, bytes, length, mut sent, 0) == 0 { Windows.last_error() } else { 0 } }
+
+priv fn accept_pipe(mut listener: Listener) -> Stream needs { Windows, sys.errors.Native } fails { Broken } {
+    if !(std.os.target() is .Windows) { fail Broken { kind: .Other, why: "only Windows has named pipes" } }
+    let line = std.mem.replace(mut listener.next, .None)
+    let handle = if line is .Some(handle) { handle } else { new_line(listener.name, false)? }
+    loop {
+        let code: u32 = sys.threads.waiting() { called(handle) }
+        if code == 0 || code == PIPE_CONNECTED { break }
+        if code != NO_DATA {
+            let _ = Windows.close(handle)
+            fail failed(code)
+        }
+        // Somebody called and hung up before we listened. The line is free again.
+        let _ = Windows.disconnect(handle)
+    }
+    listener.next = (try new_line(listener.name, false)).ok()
+    Stream { handle }
+}
+
+priv fn connect_pipe(name: str, within: u64) -> Stream needs { Windows, sys.errors.Native, std.sys.Clock } fails { Broken } {
+    if !(std.os.target() is .Windows) { fail Broken { kind: .Other, why: "only Windows has named pipes" } }
+    let (path, deadline) = (wide(name), std.sys.Clock.now().saturating_add(within))
+    loop {
+        // To read and write, shared with everybody, only if it is there. The server learns who we are, no more.
+        let handle = Windows.open(path, 0xc000_0000, 7, 0, 3, 0x0011_0000, 0)
+        if handle != NO_HANDLE { return Stream { handle } }
+        let code = Windows.last_error()
+        let now = std.sys.Clock.now()
+        if code != PIPE_BUSY || now >= deadline { fail failed(code) }
+        let limit = std.num.clamp((deadline - now) / 1_000_000, 1, 0xffff_ffff).to_u32()
+        let _ = sys.threads.waiting() { freed(path, limit) }
+    }
+}
+
+/// Appends exactly so many bytes.
+pub fn Stream.read(mut stream: Stream, mut into: Vec<u8>, length: u64) needs { System } fails { Broken } {
+    let room: Vec<u8> = [0 for _ in 0..std.num.min(length, 65536)]
+    let left = length
+    while left > 0 {
+        let wanted = std.num.min(left, room.len())
+        let bytes: u64 = if std.os.target() is .Windows {
+            let bytes: u32 = 0
+            let code: u32 = sys.threads.waiting() { came(stream.handle, mut room, wanted.to_u32(), mut bytes) }
+            // A pipe whose other end has closed is at its end.
+            if code != 0 && code != BROKEN_PIPE { fail failed(code) }
+            if code != 0 { 0 } else { bytes.to_u64() }
+        } else { receive(stream.handle, mut room, wanted)? }
+        if bytes == 0 { fail Broken { kind: .Ended, why: "failed to fill whole buffer" } }
+        if bytes == room.len() { into.append_copy(room) } else { into.append_copy(room.slice(0, bytes)) }
+        left -= bytes
+    }
+}
+
+fn Stream.write(stream: Stream, bytes: [u8]) needs { System } fails { Broken } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let length = std.num.min(bytes.len() - at, 0x4000_0000)
+        let sent: u64 = if std.os.target() is .Windows {
+            let sent: u32 = 0
+            let code: u32 = sys.threads.waiting() { went(stream.handle, bytes[at..], length.to_u32(), mut sent) }
+            if code != 0 { fail failed(code) }
+            sent.to_u64()
+        } else { transmit(stream.handle, bytes[at..], length)? }
+        if sent == 0 { fail Broken { kind: .Other, why: "failed to write whole buffer" } }
+        at += sent
+    }
+}

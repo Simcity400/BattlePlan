@@ -168,3 +168,7 @@ pub fn state_of(cell: std.json.Value) -> Option<State> {
     .None
 }
 pub fn rank(cell: std.json.Value) -> u8 { if state_of(cell) is .Some(state) { state.rank() } else { 0 } }
+
+pub fn reply_too_large() -> Failure {
+    Failure.failed("session.replyTooLarge", "The reply exceeds the session's 256 MiB message limit.").with_hint("Read smaller pages with --limit and --after, or use data export to write the full result to a file.")
+}

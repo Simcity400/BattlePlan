@@ -87,7 +87,6 @@ fn dev(name: str, summary: str, notes: str, example: str) -> Row {
         runs: .Here
         args: [Arg { name: "args", kind: .Rest, repeat: true, required: false, positional: true, range: .Any, help: "the tool's own arguments, passed through unchanged" }]
         actions: []
-        result: dev_answer
         errors: [known("dev.failed", .Failed, "the tool failed; the message gives its words")]
         notes: notes.clone()
         example: example.clone()
@@ -103,7 +102,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: [spot("command", .Text, "only these commands, e.g. `data read` (each as one argument or its words)").optional().repeated()]
         actions: []
-        result: schema_answer
         errors: [known("command.unknown", .Usage, "no command has that name")]
         notes: "The whole document is large; ask for the commands you need."
         example: "schema data read"
@@ -116,7 +114,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: [flag("folder", .Path, "list this folder (default the folder the app's library lists)"), LIMIT, AFTER]
         actions: []
-        result: library_list_answer
         errors: [known("library.noFolder", .Unavailable, "no library folder is set and none was given"), known("library.unreadable", .Failed, "the folder could not be listed")]
         notes: ""
         example: "library list --limit 20"
@@ -129,7 +126,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .SessionOptional
         args: [RECORDING, flag("fields", .List, "only these top-level fields"), SESSION_WARM]
         actions: []
-        result: recording_info_answer
         errors: RECORDING_ERRORS
         notes: "With --fields the reply holds only the fields asked for."
         example: "recording info spain.battleplan"
@@ -142,7 +138,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .SessionOptional
         args: [RECORDING, JOIN, SESSION_WARM]
         actions: []
-        result: recording_branches_answer
         errors: joined([RECORDING_ERRORS, [known("join.invalid", .Usage, "--join takes CHILD:PARENT history numbers")]])
         notes: "A branch's number is what --branch takes everywhere; a join's child and candidate runs are what --join CHILD:PARENT takes."
         example: "recording branches spain.battleplan"
@@ -155,7 +150,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: [RECORDING, flag("name", .Text, "the new file name, without .battleplan"), flag("flag", .Text, "a country tag, or none to follow the country shown"), SESSION]
         actions: []
-        result: recording_edit_answer
         errors: joined([RECORDING_ERRORS, [REFUSED, known("recording.notChanged", .Failed, "the recording could not be changed; the message says why")]])
         notes: "A rename changes the file itself, from a headless session too. A flag set in a headless session is that session's own."
         example: "recording edit spain.battleplan --name \"Spain 1936\""
@@ -168,7 +162,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: [flag("match", .Text, "only names or titles containing this"), flag("kind", .Choice(["table", "series", "history", "log"]), "only this kind")]
         actions: []
-        result: data_datasets_answer
         errors: []
         notes: "`data describe DATASET` gives one dataset's parameters and columns."
         example: "data datasets --match manpower"
@@ -181,7 +174,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: [spot("dataset", .Text, "a dataset name from `data datasets`")]
         actions: []
-        result: data_describe_answer
         errors: [known("dataset.unknown", .Usage, "no dataset has that name; the nearest are in details")]
         notes: ""
         example: "data describe world.countries"
@@ -194,7 +186,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .SessionOptional
         args: together(reading_args(true), [flag("format", .Choice(["json", "csv"]), "csv returns the reading as CSV text in result.csv (default json)")])
         actions: []
-        result: data_read_answer
         errors: joined([DATA_ERRORS, [known("session.replyTooLarge", .Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS])
         notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last; `hidden` counts the ones in this page left out because the game never shows them (--show-hidden includes them). Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`."
         example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10"
@@ -207,7 +198,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .SessionOptional
         args: together(reading_args(false), [flag("out", .Path, "the .json or .csv file to write").required(), OVERWRITE])
         actions: []
-        result: data_export_answer
         errors: joined([DATA_ERRORS, PATH_ERRORS, RECORDING_ERRORS])
         notes: "The file holds the same JSON as `data read` without a limit, or CSV with a state column."
         example: "data export spain.battleplan world.countries --from 1936.1.1.12 --to 1937.1.1 --every 24 --out countries.csv"
@@ -227,7 +217,6 @@ pub const COMMANDS: Vec<Row> = [
             flag("framing", .Choice(["fit", "full", "viewport"]), "for a page: the widgets that fit and read well (default), the whole page or the viewport"),
         ], picture_args())
         actions: []
-        result: render_answer
         errors: joined([EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS])
         notes: "Pages come from --data's saved pages, or from the session's pages with --session. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all."
         example: "render spain.battleplan --target map --hour 1939.9.1 --out map.png"
@@ -259,7 +248,6 @@ pub const COMMANDS: Vec<Row> = [
             flag("follow-zoom", .Number, "zoom factor while following"),
         ], picture_args())
         actions: []
-        result: export_answer
         errors: joined([EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS])
         notes: "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all."
         example: "export spain.battleplan --target map --from 1936.1.1.12 --to 1939.9.1 --out campaign.mp4"
@@ -280,7 +268,6 @@ pub const COMMANDS: Vec<Row> = [
             switch("keep", "keep the session folder after it stops"),
         ]
         actions: []
-        result: session_start_answer
         errors: [known("session.exists", .Usage, "a session with that id is already running"), known("session.idInvalid", .Usage, "ids are [a-z0-9-], up to 32, and not `window`"), known("gpu.unavailable", .Failed, "no graphics adapter could be used"), known("session.failedToStart", .Failed, "the session process stopped before it was ready; details name its log"), known("agent.folder", .Failed, "BattlePlan's agent folder can't be used"), known("timeout", .Timeout, "the session didn't become ready in time")]
         notes: "The first `app` command without --session starts `default` itself. A session exits after --idle minutes without a request."
         example: "session start --from-profile"
@@ -293,7 +280,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: [spot("id", .Text, "only this session").optional()]
         actions: []
-        result: session_list_answer
         errors: [known("agent.folder", .Failed, "BattlePlan's agent folder can't be used")]
         notes: ""
         example: "session list"
@@ -306,7 +292,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: [spot("id", .Text, "the sessions to stop").optional().repeated(), switch("all", "stop every session"), switch("keep", "keep their folders")]
         actions: []
-        result: session_stop_answer
         errors: [known("session.unknown", .Unavailable, "no session with that id"), known("session.busy", .Busy, "the session's folder is still in use"), known("agent.folder", .Failed, "the session's folder could not be cleaned up"), known("timeout", .Timeout, "the session didn't stop in time")]
         notes: ""
         example: "session stop --all"
@@ -319,7 +304,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([RECORDING, BRANCH, flag("hour", .When, "open at this game hour or date"), flag("camera", .Text, "X,Z,HEIGHT map camera"), JOIN, switch("launch", "with --session window: start battleplan.exe when no window is open")])
         actions: []
-        result: app_open_answer
         errors: joined([RECORDING_ERRORS, [known("join.invalid", .Usage, "--join requires a valid CHILD:PARENT history choice"), known("branch.unknown", .Usage, "no such history"), known("hour.outside", .Usage, "the hour is outside the history")]])
         notes: ""
         example: "app open spain.battleplan --hour 1939.9.1"
@@ -339,7 +323,6 @@ pub const COMMANDS: Vec<Row> = [
             flag("hours-per-second", .Number, "a custom speed in game hours a second, from 0.25 to 1440").within(.Between(0.25, 1440.0)),
         ])
         actions: ["seek", "step", "play", "pause", "speed", "hours-per-second"]
-        result: app_playback_answer
         errors: [known("app.noRecording", .Usage, "no recording is open; `app open` one"), known("hour.outside", .Usage, "the hour is outside the history")]
         notes: "In a headless session time stands still between commands: --play starts playback and `app wait --seconds S` lets S seconds run."
         example: "app playback --seek 1939.9.1 --play --speed 3"
@@ -352,7 +335,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([spot("place", .Text, "map, analytics, page:PAGE or settings[:SECTION]")])
         actions: []
-        result: app_show_answer
         errors: [known("page.unknown", .Usage, "no page has that id or title"), known("section.unknown", .Usage, "Settings has no such section")]
         notes: ""
         example: "app show page:economy"
@@ -378,7 +360,6 @@ pub const COMMANDS: Vec<Row> = [
             switch("values", "add what the widget shows, as its semantic nodes say it"),
         ])
         actions: ["option", "title", "no-title", "zoom", "campaign", "expand", "restore", "menu", "reset", "undo"]
-        result: app_widget_answer
         errors: joined([RECORDING_ERRORS, [REFUSED, known("join.invalid", .Usage, "the compared recording no longer holds the history chosen for it"), known("widget.unknown", .Usage, "no widget matches"), known("widget.ambiguous", .Usage, "several widgets have that title"), known("widget.option", .Usage, "the widget has no such option or choice")]])
         notes: "To drill into a row, click it: `app click` with the row's name from `app ui`."
         example: "app widget 3 --option metric=manpower"
@@ -403,7 +384,6 @@ pub const COMMANDS: Vec<Row> = [
             switch("views", "add every widget that can be added, as KIND/VIEW"),
         ])
         actions: ["new", "duplicate", "rename", "position", "delete", "reset", "add", "place", "remove"]
-        result: app_page_answer
         errors: [REFUSED, known("page.unknown", .Usage, "no page has that id or title"), known("page.editing", .Busy, "the page is open for editing in the app"), known("view.unknown", .Usage, "no widget is KIND/VIEW; the nearest are in details"), known("widget.unknown", .Usage, "the page has no widget with that number")]
         notes: "Options, title and compared campaign of one widget are `app widget`."
         example: "app page economy --place 3=0,0,1/2,4"
@@ -416,7 +396,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([flag("set", .Pairs, "NAME=VALUE for a setting listed here").repeated(), flag("match", .Text, "only settings whose name contains this")])
         actions: ["set"]
-        result: app_settings_answer
         errors: [REFUSED, known("setting.unknown", .Usage, "there is no such setting; the nearest are in details"), known("setting.value", .Usage, "the setting can't take that value; details give its choices")]
         notes: "In a headless session this changes only the session's own settings. `game` follows the game's setting and `default` the app's. A theme is imported or exported with `app click` and --file, on Settings > Appearance."
         example: "app settings --set appearance.scheme=Dark"
@@ -434,7 +413,6 @@ pub const COMMANDS: Vec<Row> = [
             switch("report", "add what the map shows: the hour on screen, its mode, layers, counters, the province under the camera and its warnings"),
         ])
         actions: ["move", "frame", "mode"]
-        result: app_map_answer
         errors: [known("map.notOpen", .Usage, "the map isn't showing; `app show map`"), known("map.frameUnsupported", .Usage, "--frame takes province:ID, territory[:TAG], front[:TAG], unit:ID or unit:army:ID"), known("map.frameMissing", .Usage, "there is nothing of that kind to frame at the hour shown; the message says why"), known("map.modeUnknown", .Usage, "the map lists no such mode; details.modes lists the ones it has"), known("map.modeUnavailable", .Usage, "the map can't show that mode for this recording; the message says why"), known("timeout", .Timeout, "the map's layers didn't show the chosen mode in time")]
         notes: "`camera` is null while the map fits the whole world, as it opens; after a move or frame it is where the camera is. `report` is null until the map has read the recording; read it as the map's final picture only once `loaded` is true, and `waiting` says what the map is still waiting on, `side` what its layers' side is waiting on, layer by layer. Its `province` is the one at the camera's centre, with the owner and controller country ids its political layer was given for the hour on screen; outside the default mode that layer stands down, so they are null and `painted` says what the mode's fill gives the province instead."
         example: "app map --mode terrain --report"
@@ -447,7 +425,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([TARGET, ROLE, WITHIN])
         actions: []
-        result: app_hover_answer
         errors: UI_ERRORS
         notes: "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is. The map's own cards come back as their text, under `lines`."
         example: "app hover \"Manpower\" --role chart"
@@ -460,7 +437,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([TARGET, flag("button", BUTTON, "which button (default primary)"), switch("double", "double-click"), HOLD, flag("file", .Path, "for a button that opens a file window: the file or folder to give it"), ROLE, WITHIN])
         actions: []
-        result: app_click_answer
         errors: joined([UI_ERRORS, PATH_ERRORS, [known("ui.notActionable", .Usage, "the node takes no click"), NEEDS_FILE, known("ui.fileRefused", .Failed, "the app couldn't use the file given; the message says why")]])
         notes: ""
         example: "app click \"Play\""
@@ -473,7 +449,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([spot("combo", .Text, "a key or combination; several are pressed in turn").repeated(), flag("seconds", .Number, "hold the last one down this long, e.g. an arrow key to move the map").within(.Between(0.0, 60.0))])
         actions: []
-        result: app_key_answer
         errors: [NEEDS_FILE, known("key.unknown", .Usage, "no key has that name"), known("window.userActive", .Busy, "the user used the window in the last 2 seconds")]
         notes: ""
         example: "app key Escape"
@@ -486,7 +461,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([spot("text", .Text, "the text")])
         actions: []
-        result: app_type_answer
         errors: [known("ui.notFocused", .Usage, "no text field has the focus"), known("window.userActive", .Busy, "the user used the window in the last 2 seconds")]
         notes: "Focus a field first with `app click`."
         example: "app type \"Spain\""
@@ -499,7 +473,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([TARGET, flag("by", .Number, "vertical amount (negative scrolls down)").required(), flag("dx", .Number, "horizontal amount"), flag("unit", .Choice(["point", "line", "page"]), "the amount's unit (default line)"), HOLD, ROLE, WITHIN])
         actions: []
-        result: app_scroll_answer
         errors: UI_ERRORS
         notes: ""
         example: "app scroll map:2800,1200 --by -3"
@@ -512,7 +485,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: act([TARGET, flag("to", .Text, "where to drop: an exact accessible name, ref:eN or at:X,Y"), flag("by", .Text, "DX,DY offset in logical pixels"), flag("button", BUTTON, "which button (default primary; middle moves the map)"), HOLD, ROLE, WITHIN])
         actions: []
-        result: app_drag_answer
         errors: joined([UI_ERRORS, [NEEDS_FILE]])
         notes: ""
         example: "app drag \"Timeline\" --by 200,0"
@@ -532,7 +504,6 @@ pub const COMMANDS: Vec<Row> = [
             SESSION,
         ]
         actions: []
-        result: app_wait_answer
         errors: [known("timeout", .Timeout, "the condition wasn't met in time"), known("map.notOpen", .Usage, "the map can't open, so it can never be pictured; the message says why")]
         notes: ""
         example: "app wait --shown \"Economy\""
@@ -545,7 +516,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: [spot("size", .Size(LARGEST_FRAME), "WxH in whole pixels, up to 7680x4320"), flag("scale", .Number, "pixels per point").within(.Above(0.0)), SESSION]
         actions: []
-        result: app_resize_answer
         errors: [known("window.resizeRefused", .Refused, "the user owns the window's size")]
         notes: ""
         example: "app resize 1920x1080"
@@ -558,7 +528,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: [flag("fields", .List, "only these top-level fields"), switch("debug", "write the full, unstable debug snapshot to the session folder and reply with its path"), SESSION]
         actions: []
-        result: app_state_answer
         errors: []
         notes: "With --fields the reply holds only the fields asked for."
         example: "app state --fields playhead,page"
@@ -571,7 +540,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: [flag("within", .Text, "only nodes inside this one"), ROLE, flag("match", .Text, "only names or values containing this"), flag("depth", .Int, "only nodes this deep or shallower").within(.AtLeast(0.0)), switch("all", "include nodes off screen"), LIMIT, AFTER, SESSION]
         actions: []
-        result: app_ui_answer
         errors: [known("ui.notFound", .Usage, "nothing has the --within name")]
         notes: "A ref (e12) is valid until the generation changes."
         example: "app ui --match Play"
@@ -592,7 +560,6 @@ pub const COMMANDS: Vec<Row> = [
             SESSION,
         ]
         actions: []
-        result: app_shot_answer
         errors: [known("ui.notFound", .Usage, "nothing has that name"), known("ui.stale", .Usage, "the ref is from an older UI generation; run `app ui` again"), known("ui.ambiguous", .Usage, "several nodes have that name; use a ref"), known("widget.unknown", .Usage, "no widget matches"), known("widget.ambiguous", .Usage, "several widgets have that title"), known("region.invalid", .Usage, "the region isn't inside the frame"), known("popout.none", .Usage, "no pop-out map is open"), known("window.popoutUnsupported", .Refused, "the user's window couldn't draw its popped-out map; the message says why")]
         notes: "It draws the app's own frame offscreen: never a screen capture."
         example: "app shot --max-edge 1024"
@@ -605,7 +572,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: []
         actions: []
-        result: record_status_answer
         errors: []
         notes: "\"recorder\":\"notRunning\" is a state, not an error."
         example: "record status"
@@ -618,7 +584,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: [flag("timeout", .Number, "seconds to wait for recording to begin (default 120)").within(.Between(1.0, 3600.0))]
         actions: []
-        result: record_start_answer
         errors: [known("recorder.refused", .Failed, "the tray app refused; the message gives its words"), known("recorder.unreachable", .Unavailable, "the tray app didn't answer"), known("timeout", .Timeout, "recording didn't begin in time")]
         notes: "The tray app's own settings decide what is recorded and where."
         example: "record start"
@@ -631,7 +596,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: [flag("waiting", .Text, "a set-aside recording from `record status`: its campaign id, or its session folder"), switch("discard", "throw the unsaved recording away"), flag("timeout", .Number, "seconds to wait for the stop (default 60)").within(.Between(1.0, 3600.0))]
         actions: []
-        result: record_stop_answer
         errors: [known("recorder.notRunning", .Unavailable, "the tray app isn't running"), known("recorder.notRecording", .Unavailable, "nothing is being recorded"), known("recorder.refused", .Failed, "the tray app refused; the message gives its words"), known("recorder.notWaiting", .Usage, "nothing set aside has that campaign id or session folder; details list what is"), known("timeout", .Timeout, "the recording didn't stop in time")]
         notes: ""
         example: "record stop"
@@ -647,7 +611,6 @@ pub const COMMANDS: Vec<Row> = [
             flag("campaign", .Pairs, "ID=on or off, whether that campaign is recorded when it loads, and continue or new-file, what its next load records into: ID=on,new-file").repeated(),
         ]
         actions: ["set", "campaign"]
-        result: record_settings_answer
         errors: [known("recorder.notRunning", .Unavailable, "the tray app isn't running"), known("recorder.refused", .Failed, "the tray app refused; the message gives its words"), known("setting.unknown", .Usage, "there is no such setting; details list them"), known("setting.value", .Usage, "the setting can't take that value"), known("timeout", .Timeout, "the tray app didn't start or answer in time")]
         notes: "A campaign whose `record` is null follows recordEveryCampaign. A change applies from the next campaign loaded; the recording under way is not stopped."
         example: "record settings --set autoSave=on"
@@ -660,7 +623,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .Here
         args: [flag("groups", .ListOf(GROUP_NAMES), "only these groups: schema, library, data, export, session, app, record, dev (dev is offered only when named)")]
         actions: []
-        result: anything
         errors: []
         notes: "Claude Code: claude mcp add --scope user battleplan -- battleplan-cli mcp"
         example: "mcp --groups library,data,schema"
@@ -704,7 +666,6 @@ pub const COMMANDS: Vec<Row> = [
             flag("user", .Path, "the Paradox user folder, read for art only (default found the same way)"),
         ]
         actions: []
-        result: dev_widgets_answer
         errors: joined([RECORDING_ERRORS, [known("path.exists", .Refused, "--out holds files; add --overwrite to replace an earlier run's"), known("path.protected", .Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"), known("path.isRecording", .Refused, "--out is a recording"), known("write.failed", .Failed, "a file could not be written"), known("hour.outside", .Usage, "the hour is outside the history"), known("branch.unknown", .Usage, "the recording holds no such history"), known("page.unknown", .Usage, "no page has that id or title"), known("widget.unknown", .Usage, "no widget is PAGE/N or has that title"), known("session.failedToStart", .Failed, "no headless session could start; details name its log"), known("request.cancelled", .Failed, "the caller cancelled the run")]])
         notes: "Developer tool: no JSON stability promise; the reply is one envelope marked \"unstable\": true.\nEach widget gets <out>/<page>-<nn>-<title>/ holding <state>[-<frame>][-<view>]-<scheme>.png: default and compact (every widget at its least size) in each scheme, hover-a and hover-b (the pointer at 40%,30% and 50%,55% of the widget, with its card) in each scheme, expanded (the whole frame) and playing-a and playing-b (2.5 s into playback and 0.7 s later) in the first scheme. Each --country and --also-hour adds default, hover-a and expanded in the first scheme, named by the tag or the date. index.md says what each file shows; manifest.json lists every widget (page, placement, title, kind, view) and file (state, scheme, country, hour).\nA widget-state that failed, showed loading, waiting or its spinner, lay outside the frame or was still moving when pictured is listed under unpictured with the reason, never left as a blank picture.\nThe recording is never written: one whose analytics are stale for this build is pictured from a rebuilt copy in the agent folder.\nPages run as jobs in --parallel headless sessions; every page with both schemes, one extra country and every state (114 widgets, about 1,600 files) took 2.5 minutes on a 16-core machine with an RTX 5090."
         example: "dev widgets spain.battleplan --out C:\\review\\widgets --country ENG"
@@ -717,7 +678,6 @@ pub const COMMANDS: Vec<Row> = [
         runs: .App
         args: [flag("plan", .Text, "the job, as `dev widgets` writes it").required(), SESSION]
         actions: []
-        result: anything
         errors: []
         notes: ""
         example: "dev widgets-job --plan {} --session widgets-1"

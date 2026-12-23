@@ -1,0 +1,42 @@
+namespace agent.sessions
+
+priv fn record(id: str, run: u64) -> Record {
+    Record { id: id.clone(), pid: 7, pipe: "p", build: "b", schema_version: 3, started: "s", idle_minutes: 15, keep: false, run, size: Size { width: 1, height: 2 }, scale: 1.5, gpu: .Null, started_by: .None, stop_if_idle: false }
+}
+
+priv fn held_again(folder: str) -> bool needs { std.sys.Fs } {
+    let second = hold(folder) catch { _ => return false }
+    let .Some(second) = move second else { return false }
+    second.release()
+    true
+}
+/// Steps on one folder: `held` says who holds it afterwards.
+priv fn steps(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let said: str = "${standing(folder) == .Gone(.None)}"
+    if hold(folder)? is .Some(held) {
+        if held_again(folder) { said.push(" twice") }
+        said.push(" ${standing(folder) == .Starting} ${held.prepare() ?? 9}")
+        let _ = try write(folder, record("a", 0))
+        said.push(" ${standing(folder) == .Live(record("a", 0))} ${held.prepare() ?? 9} ${read(folder).is_none()}")
+        let _ = try write(folder, record("a", 1))
+        held.discard_run(1)?
+    }
+    said.push(" ${standing(folder) == .Gone(.Some(record("a", 0)))}")
+    if hold(folder)? is .Some(held) { held.remove()? }
+    said
+}
+
+test "a session's folder has one holder, and each run a folder of its own" {
+    provide { std.sys.Host } {
+        let below = std.r#test.TempDir.with_prefix("sessions")?.keep()
+        let said = steps(folder(below, "a"))?
+        let left = list(below).len()
+        std.sys.Fs.remove_tree(below)?
+        assert said == "true true 0 true 1 true true" && left == 0
+    }
+}
+
+test "names and times" {
+    assert valid_id("a-1") && !valid_id("window") && !valid_id("A") && !valid_id("") && !valid_id("a.b")
+    assert iso(0) == "1970-01-01T00:00:00Z" && iso(951_782_399) == "2000-02-28T23:59:59Z" && iso(951_868_800) == "2000-03-01T00:00:00Z"
+}

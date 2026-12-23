@@ -1,0 +1,8 @@
+namespace sys.threads
+
+/// Runs a call of the system that may wait for long.
+///
+/// A task that waits in `std` gives its place in the pool to others meanwhile. Calls of our own can't: the library keeps
+/// `std.rt.enter_blocking` to itself. So whoever waits here takes one of the pool's places. When our library opens it, this is
+/// the one place that changes.
+pub fn waiting<R>(work: () -> R from { work }) -> R { work() }

@@ -2,5 +2,15 @@
 Package {
     name: "agent"
     caps: [.Fs, .Env, .Clock, .Scheduler, .Stdio]
+    test_caps: [.Fs, .Env]
+    ffi: Ffi {
+        symbols: [
+            "GetLastError", "CreateFileW", "ReadFile", "WriteFile", "CloseHandle", "CreateNamedPipeW", "ConnectNamedPipe", "DisconnectNamedPipe", "WaitNamedPipeW",
+            "GetCurrentProcess", "GetCurrentProcessId", "OpenProcessToken", "GetTokenInformation", "ProcessIdToSessionId", "LocalFree", "lstrlenW", "RtlMoveMemory",
+            "ConvertSidToStringSidW", "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            "recv", "send", "accept4", "close", "chmod",
+        ]
+        windows: Link { libs: ["advapi32"] }
+    }
     deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
 }

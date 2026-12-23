@@ -22,6 +22,6 @@ pub struct Table { pub name: str, pub lines: Vec<(str, Reach)> }
 /// The lines of a table against the names of its enum's cases: the first name that has no line, or a line that no name has.
 pub fn Table.gap(table: Table, names: [str]) -> Option<str> {
     for name in names { if !table.lines.any({ line => line.0 == name }) { return .Some(name.clone()) } }
-    for line in table.lines { if !names.contains(line.0) { return .Some(line.0.clone()) } }
+    for line in table.lines { if !names.any({ name => name == line.0 }) { return .Some(line.0.clone()) } }
     .None
 }

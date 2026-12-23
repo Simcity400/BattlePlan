@@ -162,8 +162,6 @@ pub struct Row {
     pub args: Vec<Arg>
     /// The arguments that make a command change the app. None: it always does.
     pub actions: Vec<str>
-    /// The schema of the answer.
-    pub result: fn() -> std.json.Value
     pub errors: Vec<Known>
     pub notes: str
     pub example: str
@@ -188,10 +186,6 @@ pub fn Command.group(command: Command) -> Group { COMMANDS[command.at].group }
 pub fn Command.effect(command: Command) -> Effect { COMMANDS[command.at].effect }
 pub fn Command.runs(command: Command) -> Runs { COMMANDS[command.at].runs }
 pub fn Command.example(command: Command) -> str { COMMANDS[command.at].example.clone() }
-pub fn Command.result(command: Command) -> std.json.Value {
-    let answer = COMMANDS[command.at].result
-    answer()
-}
 
 /// The argument of this name, as the command line or as JSON writes it.
 pub fn Command.arg(command: Command, key: str) -> Option<Arg> {

@@ -1,0 +1,8 @@
+/// Blood's side of the comparison of unit G2: what oracle/agent.rs and oracle/update.rs answer in Rust.
+Package {
+    name: "parity_g2"
+    entry: "parity_g2.main"
+    caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [Dep { name: "agent", caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler], allow_ffi: true }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
+}

@@ -79,7 +79,7 @@ fn case(asks: &Value) -> Value {
         },
         "read" => match serde_json::from_str::<Value>(text(asks, "text")) {
             Ok(value) => json!({ "value": value, "text": value.to_string(), "integer": value.as_i64(), "natural": value.as_u64(), "number": value.as_f64() }),
-            Err(_) => json!("unread"),
+            Err(error) => json!(error.to_string()),
         },
         "validate" => match validate::check(&asks["value"], &asks["schema"], &registry::defs()) {
             Ok(()) => Value::Null,
@@ -103,6 +103,18 @@ fn case(asks: &Value) -> Value {
         "failure" => {
             let made = [Failure::usage("a", "b"), Failure::failed("a", "b").hint("c"), Failure::refused("a", "b").details(json!({ "z": 1, "a": null })), Failure::unavailable("a", "b"), Failure::busy("a", "b"), Failure::timeout("b"), Failure::internal("b")];
             json!({ "made": made.iter().map(|failure| json!([failure.to_json(), failure.class.exit(), failure.class.meaning(), Class::of(failure.class.name()) == Some(failure.class)])).collect::<Vec<_>>(), "read": Failure::from_json(&asks["value"]).map(|failure| failure.to_json()), "warned": Reply::ok(json!(1)).warn(Warning::new("w", "x")).envelope("dev x"), "large": channel::reply_too_large().to_json() })
+        }
+        "letter" => {
+            let (mut runs, mut inside, mut count) = (Vec::new(), false, 0_u64);
+            for sign in 0..0x11_0000_u32 {
+                let is = char::from_u32(sign).is_some_and(char::is_alphanumeric);
+                count += u64::from(is);
+                if is != inside {
+                    inside = is;
+                    runs.push(sign);
+                }
+            }
+            json!([count, runs])
         }
         "iso" => json!(sessions::iso(asks["seconds"].as_u64().unwrap())),
         "id" => json!(sessions::valid_id(text(asks, "text"))),

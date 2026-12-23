@@ -1,0 +1,6 @@
+namespace sys.errors
+
+test "an error in the system's words" {
+    let said = provide { Native } { text(5) }
+    assert said.ends_with(" (os error 5)") && said.len() > 14
+}

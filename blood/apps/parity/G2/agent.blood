@@ -1,0 +1,181 @@
+/// The agent contract: one JSON object a line in, one line out.
+namespace parity_g2
+
+priv const BUILD: str = "1.2.3-nightly.4+20260101"
+
+fn object(move members: Vec<(str, std.json.Value)>) -> std.json.Value { game.json.object(move members) }
+fn text(value: str) -> std.json.Value { game.json.of_text(value) }
+fn texts(values: [str]) -> std.json.Value { game.json.of_texts(values) }
+fn list(move items: Vec<std.json.Value>) -> std.json.Value { game.json.list(move items) }
+fn maybe(value: Option<str>) -> std.json.Value { if value is .Some(value) { text(value) } else { .Null } }
+fn yes(value: bool) -> std.json.Value { game.json.of_bool(value) }
+fn whole_number(value: u64) -> std.json.Value { game.json.of_u64(value) }
+
+priv fn strings(value: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if value.get_view(key) is .Some(.List { items }) { for i in 0..items.len() { if items[i].as_str() is .Some(one) { out.push(one) } } }
+    out
+}
+priv fn word(value: std.json.Value, key: str) -> str { game.json.text_at(value, key) ?? "" }
+
+priv fn ran(request: agent.request.Request) -> std.json.Value {
+    object([
+        ("command", text(request.command.name())), ("args", request.args.clone()), ("pretty", yes(request.pretty)), ("progress", yes(request.progress)),
+        ("data", maybe(request.data)), ("wire", request.wire()),
+    ])
+}
+priv fn answered(answer: Result<agent.request.Request, agent.Failure>) -> std.json.Value {
+    match answer { .Ok(request) => object([("run", ran(request))]), .Err(failure) => object([("refused", failure.to_json())]) }
+}
+priv fn asked(words: [str], folder: str) -> std.json.Value {
+    match (try agent.request.parse(words, folder)) {
+        .Ok(.Run(request)) => object([("run", ran(request))])
+        .Ok(.Version) => text("version")
+        .Ok(.Help { topic, json }) => {
+            let about = match topic {
+                .All => text("all")
+                .Group(name) => object([("group", text(name)), ("text", text(agent.request.group_help(name)))])
+                .Command(command) => object([("command", text(command.name()))])
+            }
+            object([("help", about), ("json", yes(json))])
+        }
+        .Err(agent.request.Refused { command, failure }) => object([("refused", failure.to_json()), ("command", if command is .Some(command) { text(command.name()) } else { .Null })])
+    }
+}
+priv fn number(value: Option<f64>) -> std.json.Value { if value is .Some(value) { game.json.of_f64(value) } else { .Null } }
+priv fn whole_of(value: Option<i64>) -> std.json.Value { if value is .Some(value) { game.json.of_i64(value) } else { .Null } }
+
+priv fn case(asks: std.json.Value) -> std.json.Value {
+    match word(asks, "do") {
+        "parse" => asked(strings(asks, "argv"), word(asks, "cwd"))
+        "from_json" => if agent.registry.find(word(asks, "command")) is .Some(command) { answered(try agent.request.from_json(command, game.json.copy_at(asks, "args"), word(asks, "cwd"))) } else { .Null }
+        "from_wire" => answered(try agent.request.Request.from_wire(game.json.copy_at(asks, "value")))
+        "getters" => {
+            let .Some(command) = agent.registry.find("app ui") else { return .Null }
+            let request = agent.request.Request.new(command, game.json.copy_at(asks, "args"))
+            let keys: Vec<str> = []
+            if request.args is .Object { keys: held, .. } { for i in 0..held.len() { keys.push(held[i].clone()) } }
+            keys.push("none")
+            list([list([
+                text(key), maybe(request.text(key)), whole_of(request.whole(key)), number(request.number(key)), yes(request.flag(key)), texts(request.list(key)),
+                list([texts([name.clone(), held.clone()]) for (name, held) in request.pairs(key)]),
+            ]) for key in keys])
+        }
+        "changes" => { let .Some(command) = agent.registry.find(word(asks, "command")) else { return .Null }; yes(command.changes_the_app(game.json.copy_at(asks, "args"))) }
+        "nearest" => texts(agent.request.nearest(word(asks, "name"), strings(asks, "among")))
+        "distance" => whole_number(agent.request.distance(word(asks, "a"), word(asks, "b")))
+        "camel" => text(agent.registry.camel(word(asks, "text")))
+        "size" => {
+            let most = game.json.copy_at(asks, "most")
+            if agent.request.size_of(word(asks, "text"), [side_of(most, 0), side_of(most, 1)]) is .Some(size) { list([whole_number(size[0].to_u64()), whole_number(size[1].to_u64())]) } else { .Null }
+        }
+        "words" => texts(agent.request.words_of(word(asks, "text")))
+        "resolve" => match (try agent.request.resolve_schema_names(strings(asks, "words"))) {
+            .Ok(commands) => texts([command.name() for command in commands].view_of())
+            .Err(failure) => failure.to_json()
+        }
+        "read" => match (try game.json.read(std.bytes.of_str(word(asks, "text")))) {
+            .Ok(value) => object([("value", value.clone()), ("text", text(sys.json.text(value))), ("integer", whole_of(value.as_i64())), ("natural", if value.as_u64() is .Some(n) { whole_number(n) } else { .Null }), ("number", number(value.as_f64()))])
+            .Err(refused) => text(refused.text())
+        }
+        "validate" => if (try agent.validate.check(game.json.copy_at(asks, "value"), game.json.copy_at(asks, "schema"), agent.registry.defs())) is .Err(unfit) { text(unfit.why) } else { .Null }
+        "reply" => if agent.Reply.from_envelope(game.json.copy_at(asks, "value")) is .Some(reply) {
+            let .Some(shot) = agent.registry.find("app shot") else { return .Null }
+            object([("exit", whole_number(reply.exit().to_u64())), ("envelope", reply.clone().envelope(word(asks, "command"))), ("tool", agent.mcp.result(shot, reply.clone()))])
+        } else { .Null }
+        "cell" => {
+            let value = game.json.copy_at(asks, "value")
+            let made: Vec<std.json.Value> = []
+            for state in agent.STATES {
+                made.push(agent.cell(state, .Some(value.clone()), 3))
+                made.push(agent.cell(state, .None, 4))
+            }
+            object([("made", list(move made)), ("rank", whole_number(agent.rank(value).to_u64())), ("state", if agent.state_of(value) is .Some(state) { text(state.name()) } else { .Null })])
+        }
+        "reasons" => {
+            let reasons = agent.Reasons.new()
+            let empty = reasons.is_empty()
+            let places: Vec<std.json.Value> = []
+            for one in strings(asks, "texts") {
+                let at = reasons.index(one)
+                places.push(whole_number(at))
+            }
+            list([yes(empty), list(move places), yes(reasons.is_empty()), reasons.to_json()])
+        }
+        "failure" => {
+            let made: Vec<agent.Failure> = [
+                agent.Failure.usage("a", "b"), agent.Failure.failed("a", "b").with_hint("c"), agent.Failure.refused("a", "b").with_details(object([("z", whole_number(1)), ("a", .Null)])),
+                agent.Failure.unavailable("a", "b"), agent.Failure.busy("a", "b"), agent.Failure.timeout("b"), agent.Failure.internal("b"),
+            ]
+            object([
+                ("made", list([list([failure.to_json(), whole_number(failure.class.exit().to_u64()), text(failure.class.meaning()), yes(agent.Class.of(failure.class.name()) == .Some(failure.class))]) for failure in made])),
+                ("read", if agent.Failure.from_json(game.json.copy_at(asks, "value")) is .Some(failure) { failure.to_json() } else { .Null }),
+                ("warned", agent.Reply.ok(whole_number(1)).warn("w", "x").envelope("dev x")), ("large", agent.reply_too_large().to_json()),
+            ])
+        }
+        "letter" => {
+            // Every sign that counts as a letter or a digit, as runs.
+            let (runs, inside, count): (Vec<u64>, bool, u64) = ([], false, 0)
+            for sign in 0..0x110000u32 {
+                let is = if std.text.Char.check(sign) is .Some(letter) { std.text.is_alphanumeric(letter) } else { false }
+                if is { count += 1 }
+                if is != inside { inside = is; runs.push(sign.to_u64()) }
+            }
+            list([whole_number(count), list([whole_number(run) for run in runs])])
+        }
+        "iso" => text(agent.sessions.iso(game.json.u64_at(asks, "seconds") ?? 0))
+        "id" => yes(agent.sessions.valid_id(word(asks, "text")))
+        "record" => {
+            if agent.sessions.Record.parse(std.bytes.of_str(word(asks, "text"))) is .Some(record) { text(std.json.encode_pretty(record)) } else { .Null }
+        }
+        other => text("no case is called $other")
+    }
+}
+priv fn side_of(most: std.json.Value, at: u64) -> u32 { if most.at_view(at) is .Some(side) { (side.as_u64() ?? 0).to_u32() } else { 0 } }
+
+fn cases(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let held = std.sys.Fs.read(from)?
+    let out: str = ""
+    for line in std.text.from_utf8_lossy(held).split("\n") {
+        if line.is_empty() { continue }
+        let asks = game.json.read(std.bytes.of_str(line)) ?? .Null
+        out.push("${sys.json.text(case(asks))}\n")
+    }
+    std.sys.write_text(to, out)?
+}
+
+/// Everything that takes no input: the contract, the help and the tools.
+fn whole(to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    out.push("== contract\n${pretty(agent.request.document(BUILD, []))}")
+    out.push("== overview\n${agent.request.overview()}")
+    out.push("== version\n${agent.request.version(BUILD)}")
+    for name in agent.registry.GROUP_NAMES {
+        out.push("== group $name\n${agent.request.group_help(name)}")
+        out.push("== group json $name\n${sys.json.text(agent.request.group_document(BUILD, name))}")
+        out.push("== tools $name\n${sys.json.text(agent.mcp.tools([name.clone()]))}")
+    }
+    out.push("== tools\n${sys.json.text(agent.mcp.tools([]))}")
+    for at in 0..agent.registry.COMMANDS.len() {
+        let command = agent.registry.Command { at }
+        let row = agent.registry.COMMANDS[at]
+        out.push("== help ${row.name}\n${agent.request.help(command)}")
+        out.push("== entry ${row.name}\n${sys.json.text(agent.request.entry(command))}")
+        let runs = match row.runs { .Here => "Here", .SessionOptional => "SessionOptional", .App => "App" }
+        let errors = ["${one.code} ${one.class.name()} ${one.meaning}" for one in command.known_errors()]
+        out.push("== rest ${row.name}\n$runs ${row.group.name()} ${row.group.title()} ${command.housekeeping()} ${std.text.join(row.actions, ",")}\n${std.text.join(errors, "\n")}")
+    }
+    out.push("== reach Kind\n[(\"One\", Command(\"app open\", \"recording\")), (\"Two\", Setting(\"appearance.scheme\")), (\"Three\", Click(\"Play\"))]")
+    out.push("== reach Fields\n[(\"first\", Inside(\"a\")), (\"second\", In(\"b\"))]")
+    std.sys.write_text(to, std.text.join(out, "\n"))?
+}
+priv fn pretty(value: std.json.Value) -> str { std.json.format_pretty(sys.json.text(value)) ?? "" }
+
+fn place() needs { std.sys.Env, std.sys.Stdio } {
+    match (try agent.sessions.agent_dir(sys.process.Folders.from_env())) {
+        .Ok(folder) => say(folder)
+        .Err(failure) => say(sys.json.text(failure.to_json()))
+    }
+    say(agent.sessions.agent_name())
+    say(agent.sessions.shared_cache("a"))
+}

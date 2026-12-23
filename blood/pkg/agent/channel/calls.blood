@@ -1,0 +1,150 @@
+/// Questions that take their time: the answer comes with notes on the way, and whoever asked can change their mind.
+///
+/// The asker says `cancellable`. Then every note and, while nothing else comes, ten times a second a `cancelCheck` waits for the
+/// asker's word: `{"cancelled": false}` or `true`.
+namespace agent.channel
+
+/// Whether somebody has changed their mind. Tasks may borrow it; where nobody outlives the others, `Shared<Cancel>`.
+pub struct Cancel { priv flag: Atomic<bool> }
+
+pub fn Cancel.new() -> Cancel { Cancel { flag: Atomic.new(false) } }
+pub fn Cancel.set(cancel: Cancel) { cancel.flag.store(true, std.sync.Ordering.Release) }
+pub fn Cancel.is_set(cancel: Cancel) -> bool { cancel.flag.load(std.sync.Ordering.Acquire) }
+/// The same for one that is shared.
+pub fn set(cancel: Shared<Cancel>) { cancel.with { cancel => cancel.set() } }
+pub fn is_set(cancel: Shared<Cancel>) -> bool { cancel.with { cancel => cancel.is_set() } }
+
+/// Asks a question. `within` nanoseconds may pass until somebody takes it.
+pub fn ask(name: str, request: std.json.Value, within: u64) -> std.json.Value needs { System, std.sys.Clock } fails { Broken } {
+    exchange(name, request, within, .None) { _ => }?
+}
+/// Asks a question that can be taken back. Notes on the way go to `progress`.
+pub fn ask_cancellable(name: str, request: std.json.Value, within: u64, cancel: Cancel, progress: std.json.Value -> ()) -> std.json.Value needs { System, std.sys.Clock } fails { Broken } {
+    if cancel.is_set() { return cancelled(game.json.text_at(request, "command") ?? "session") }
+    let wire = request.clone()
+    let _ = game.json.put(mut wire, "cancellable", game.json.of_bool(true))
+    exchange(name, wire, within, .Some(cancel), progress)?
+}
+
+priv fn cancelled(command: str) -> std.json.Value { agent.Reply.failed(agent.Failure.failed("request.cancelled", "The request was cancelled.")).envelope(command) }
+
+priv fn exchange(name: str, request: std.json.Value, within: u64, cancel: Option<view Cancel>, progress: std.json.Value -> ()) -> std.json.Value needs { System, std.sys.Clock } fails { Broken } {
+    let stream = connect(name, within)?
+    let answer = try converse(mut stream, request, cancel, progress)
+    stream.close()
+    answer?
+}
+priv fn converse(mut stream: Stream, request: std.json.Value, cancel: Option<view Cancel>, progress: std.json.Value -> ()) -> std.json.Value needs { System } fails { Broken } {
+    write_frame(stream, request)?
+    loop {
+        let .Some(reply) = read_frame(mut stream)? else { fail Broken { kind: .Ended, why: "the other end closed before it answered" } }
+        let asks = cancel.is_some() && game.json.bool_at(reply, "cancelCheck") == .Some(true)
+        if reply.get_view("progress") is .Some(note) { progress(note) } else if !asks { return reply }
+        if asks && cancel is .Some(cancel) { write_frame(stream, game.json.object([("cancelled", game.json.of_bool(cancel.is_set()))]))? }
+    }
+}
+
+priv enum Update { Progress { note: std.json.Value, checked: bool }, Done(std.json.Value) }
+
+/// A question that somebody waits for. It is answered once, with `finish`.
+pub linear struct Call {
+    pub request: std.json.Value
+    /// When it came, on the clock of `std.sys.Clock.now`.
+    pub at: u64
+    priv cancel: Shared<Cancel>
+    priv cancellable: bool
+    priv back: std.sync.Sink<Update>
+    priv checks: std.sync.Receiver<bool>
+}
+
+/// Whether the asker still wants to know.
+pub fn Call.is_cancelled(call: Call) -> bool { is_set(call.cancel) }
+/// For somebody else who may end the call. Whoever has it releases it.
+pub fn Call.canceller(call: Call) -> Shared<Cancel> { call.cancel.share() }
+
+/// Tells the asker how far it has come, and hears whether to go on.
+pub fn Call.progress(call: Call, note: std.json.Value) {
+    if is_set(call.cancel) { return }
+    let sent = call.back.send(.Progress { note: note.clone(), checked: call.cancellable }).is_ok()
+    if call.cancellable && (!sent || call.checks.recv_timeout(2_000_000_000).is_err()) { set(call.cancel) }
+}
+pub fn Call.finish(move call: Call, reply: std.json.Value) {
+    let _ = call.back.send(.Done(reply.clone()))
+    call.leave()
+}
+/// Gives a call up without an answer. The asker hears that nobody is there.
+pub fn Call.leave(move call: Call) {
+    let Call { cancel, back, checks, .. } = move call
+    cancel.release()
+    back.release()
+    checks.release()
+}
+
+/// Takes one question from a stream to whoever answers it, and brings back the notes and the answer. `unavailable` answers when
+/// the call was given up.
+pub fn relay(mut stream: Stream, request: std.json.Value, enqueue: |move Call| -> (), unavailable: () -> std.json.Value) needs { System, std.sys.Clock } fails { Broken } {
+    let cancellable = game.json.bool_at(request, "cancellable") == .Some(true)
+    let command = game.json.text_at(request, "command") ?? "session"
+    let (cancel, updates, checks) = (Shared.new(Cancel.new()), std.sync.Channel.unbounded<Update>(), std.sync.Channel.unbounded<bool>())
+    let ended = try {
+        if cancellable { check_cancel(mut stream, .None, cancel)? }
+        if is_set(cancel) { write_frame(stream, cancelled(command))? } else {
+            enqueue(Call {
+                request: request.clone(), at: std.sys.Clock.now(), cancel: cancel.share(), cancellable, back: updates.sink()
+                checks: checks.with_receiver { checks => checks.share() }
+            })
+            if carry(mut stream, command, cancellable, cancel, updates, checks)? { write_frame(stream, unavailable())? }
+        }
+    }
+    // Whoever still works on it hears at the next note that nobody listens.
+    if ended.is_err() { set(cancel) }
+    cancel.release()
+    updates.close()
+    checks.close()
+    updates.release()
+    checks.release()
+    ended?
+}
+
+/// Until the answer has gone out. `true`: nobody will answer.
+priv fn carry(mut stream: Stream, command: str, cancellable: bool, cancel: Shared<Cancel>, updates: std.sync.Channel<Update>, checks: std.sync.Channel<bool>) -> bool needs { System } fails { Broken } {
+    let in_app = agent.registry.find(command) is .Some(known) && known.runs() == .App
+    loop {
+        let update: Option<Update> = if cancellable && !is_set(cancel) {
+            let next = updates.recv_timeout(100_000_000)
+            if next is .Err(.Timeout) {
+                check_cancel(mut stream, .None, cancel)?
+                if in_app && is_set(cancel) {
+                    write_frame(stream, cancelled(command))?
+                    return false
+                }
+                continue
+            }
+            move next.ok()
+        } else { (try updates.recv()).ok() }
+        match move update {
+            .Some(.Progress { note, checked }) => {
+                if checked {
+                    check_cancel(mut stream, .Some(note), cancel)?
+                    let _ = checks.send(true)
+                } else { write_frame(stream, game.json.object([("progress", note)]))? }
+            }
+            .Some(.Done(reply)) => {
+                write_reply(stream, reply)?
+                return false
+            }
+            .None => return true
+        }
+    }
+}
+
+/// Asks the asker whether to go on, with a note if there is one.
+priv fn check_cancel(mut stream: Stream, move note: Option<std.json.Value>, cancel: Shared<Cancel>) needs { System } fails { Broken } {
+    let members: Vec<(str, std.json.Value)> = [("cancelCheck", game.json.of_bool(true))]
+    if move note is .Some(note) { members.push(("progress", move note)) }
+    write_frame(stream, game.json.object(move members))?
+    let answer = read_frame(mut stream)?
+    let said: Option<bool> = if answer is .Some(answer) { game.json.bool_at(answer, "cancelled") } else { .None }
+    let .Some(stop) = said else { fail Broken { kind: .Invalid, why: "the client didn't answer the cancellation check" } }
+    if stop { set(cancel) }
+}

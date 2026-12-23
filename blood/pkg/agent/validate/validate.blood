@@ -60,7 +60,7 @@ priv fn walk(value: std.json.Value, schema: std.json.Value, defs: std.json.Value
 }
 
 /// `{:?}` of a list of values.
-priv fn debug_list(items: [std.json.Value]) -> str { "[${std.text.join([debug(item) for item in items], ", ")}]" }
+priv fn debug_list(items: buf<std.json.Value>) -> str { "[${std.text.join([debug(items[i]) for i in 0..items.len()], ", ")}]" }
 priv fn debug(value: std.json.Value) -> str {
     match value {
         .Null => "Null"

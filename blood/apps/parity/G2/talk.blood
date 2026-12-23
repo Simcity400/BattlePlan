@@ -1,0 +1,179 @@
+/// The parts of the agent contract that talk: MCP, the channel between processes, and the folders of sessions.
+namespace parity_g2
+
+/// Answers with what it was asked. `limit` asks for that many notes, `match` for a way to end. See oracle/agent.rs.
+layer Echo: agent.mcp.Executor needs { std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
+    fn execute(request: agent.request.Request, call: agent.mcp.Call) -> agent.Reply {
+        let notes = request.whole("limit") ?? 0
+        for at in 0..notes {
+            call.progress(game.json.object([("done", game.json.of_i64(at + 1)), ("of", game.json.of_i64(notes)), ("what", game.json.of_text("step $at"))]))
+            let _ = try std.tasks.sleep(std.time.millis(120))
+        }
+        match request.text("match") {
+            .Some("wait") => {
+                while !call.is_cancelled() { let _ = try std.tasks.sleep(std.time.millis(5)) }
+                agent.Reply.failed(agent.Failure.failed("request.cancelled", "It was cancelled."))
+            }
+            .Some("refuse") => agent.Reply.failed(agent.Failure.refused("path.exists", "Add --overwrite, or run `battleplan-cli data read x.battleplan land.army --hour 3 --desc`.").with_hint("Run `battleplan-cli data describe --help`, or give --show-hidden."))
+            .Some("picture") => agent.Reply.ok(game.json.object([("path", game.json.of_text("a.png")), ("png", game.json.of_text("aGVsbG8="))])).warn("a", "b")
+            _ => agent.Reply.ok(request.wire())
+        }
+    }
+    fn finish() { std.sys.Stdio.eprintln("finished") }
+}
+
+fn mcp(groups: Vec<str>) needs { agent.mcp.Executor, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } {
+    let setup = agent.mcp.Setup { groups: groups.clone(), build: BUILD, folder: if std.os.target() is .Windows { "C:\\work" } else { "/work" }, data: .Some("data") }
+    agent.mcp.serve(setup) catch { agent.mcp.Unheard { why } => std.sys.Stdio.eprintln(why) }
+}
+
+priv fn answer(move call: agent.channel.Call) needs { std.tasks.Tasks } {
+    let args = game.json.copy_at(call.request, "args")
+    for at in 0..game.json.u64_at(args, "notes") ?? 0 { call.progress(game.json.object([("done", game.json.of_u64(at))])) }
+    if game.json.bool_at(args, "wait") ?? false { while !call.is_cancelled() { let _ = try std.tasks.sleep(std.time.millis(5)) } }
+    if game.json.bool_at(args, "silent") ?? false { call.leave(); return }
+    if game.json.u64_at(args, "large") is .Some(large) {
+        let long = std.bytes.Bytes.zeroed(large)
+        let bytes = long.slice_mut(0, large)
+        for i in 0..large { bytes[i] = 'x' }
+        call.finish(game.json.object([("command", game.json.of_text("data read")), ("session", game.json.of_text("s")), ("text", game.json.of_text(long.to_str() ?? ""))]))
+        return
+    }
+    call.finish(game.json.copy_at(args, "reply"))
+}
+
+priv fn hand_over(calls: std.sync.Channel<agent.channel.Call>, move call: agent.channel.Call) {
+    match move calls.send(move call) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.leave() }
+}
+
+/// Serves a name the way a session does: see `serve` in oracle/agent.rs.
+fn serve(name: str, connections: u64) needs { agent.channel.System, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let listener = agent.channel.Listener.bind(name) catch { broken => { say(broken.why); return } }
+    match (try agent.channel.Listener.bind(name)) {
+        .Ok(second) => { say("bound again: None"); second.close() }
+        .Err(broken) => say("bound again: Some(${if broken.kind == .InUse { "AddrInUse" } else { broken.why.clone() }})")
+    }
+    say("ready")
+    let calls = std.sync.Channel.unbounded<agent.channel.Call>()
+    for _ in 0..connections {
+        let stream = match (try listener.accept()) {
+            .Ok(.Some(stream)) => stream
+            .Ok(.None) => { break }
+            .Err(broken) => { say(broken.why); break }
+        }
+        loop {
+            let request = (try agent.channel.read_frame(mut stream)).ok() ?? .None
+            let .Some(request) = request else { break }
+            say("asked ${sys.json.text(request)}")
+            let relayed = scope {
+                let worker = fork { if (try calls.recv()) is .Ok(call) { answer(move call) } }
+                let relayed = (try agent.channel.relay(mut stream, request, { move call => hand_over(calls, move call) }, { => game.json.of_text("unavailable") })).is_ok()
+                std.tasks.Task.join_ok(move worker)
+                relayed
+            }
+            say("relayed $relayed")
+        }
+        stream.close()
+    }
+    calls.close_drain { move call => call.leave() }
+    listener.close()
+}
+
+/// Asks what each line of a file says: see `ask` in oracle/agent.rs.
+fn ask(name: str, from: str) needs { agent.channel.System, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let lines = std.text.from_utf8_lossy(std.sys.Fs.read(from)?).split("\n")
+    for line in lines {
+        if line.is_empty() { continue }
+        let step = game.json.read(std.bytes.of_str(line)) ?? .Null
+        let request = game.json.copy_at(step, "request")
+        let when = game.json.copy_at(step, "cancel")
+        let after = when.as_u64()
+        let answer = if when.is_null() { try agent.channel.ask(name, request, 10_000_000_000) } else {
+            let cancel = agent.channel.Cancel.new()
+            if when.as_str() == .Some("before") { cancel.set() }
+            let answer = scope {
+                let later = fork {
+                    if after is .Some(after) {
+                        let _ = try std.tasks.sleep(std.time.millis(after.to_i64()))
+                        cancel.set()
+                    }
+                }
+                let answer = try agent.channel.ask_cancellable(name, request, 10_000_000_000, cancel) { note => say("note ${sys.json.text(note)}") }
+                std.tasks.Task.join_ok(move later)
+                answer
+            }
+            answer
+        }
+        match answer {
+            .Ok(answer) => {
+                let text = sys.json.text(answer)
+                say("answer ${text.len()} ${text[..std.num.min(text.len(), 600)]}")
+            }
+            .Err(broken) => say("no answer: ${kind_of(broken)}")
+        }
+    }
+}
+priv fn kind_of(broken: agent.channel.Broken) -> str {
+    match broken.kind { .NotFound => "NotFound", .Denied => "PermissionDenied", .InUse => "AddrInUse", .Ended => "UnexpectedEof", .Invalid => "InvalidData", .Other => "Other" }
+}
+
+fn endpoint(kind: str, parts: Vec<str>) needs { agent.channel.System, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    say(agent.channel.endpoint(kind, parts) catch { broken => broken.why.clone() })
+}
+
+priv fn stood(standing: agent.sessions.Standing) -> str {
+    match standing {
+        .Live(record) => "live ${record.id} ${record.run}"
+        .Starting => "starting"
+        .Gone(record) => if record is .Some(record) { "gone Some(${record.run})" } else { "gone None" }
+    }
+}
+priv fn tree(folder: str, below: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) ?? []
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in entries {
+        out.push("$below${entry.name}")
+        if entry.kind == .Dir { tree(game.text.join_path(folder, entry.name), "$below${entry.name}/", mut out) }
+    }
+}
+priv fn done<T>(answer: Result<T, std.sys.IoError>, shown: T -> str) -> str {
+    match answer { .Ok(value) => "Ok(${shown(value)})", .Err(error) => "Err(${match error.kind { .NotFound => "NotFound", .Exists => "AlreadyExists", .Denied => "PermissionDenied", _ => error.kind.message() }})" }
+}
+
+/// Runs steps on the session folders: see `folders` in oracle/agent.rs.
+fn folders(below: str, steps: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } {
+    let (names, holds): (Vec<str>, Vec<agent.sessions.Held>) = ([], Vec.new_linear<agent.sessions.Held>())
+    for step in steps {
+        let words = step.split(" ")
+        let id = if words.len() > 1 { words[1].clone() } else { "" }
+        let run: u64 = if words.len() > 2 { std.num.parse_u64(words[2]) ?? 0 } else { 0 }
+        let folder = agent.sessions.folder(below, id)
+        let at = names.find_index({ name => name == id })
+        let said = match words[0] {
+            "hold" => match (try agent.sessions.hold(folder)) {
+                .Ok(.Some(held)) => { names.push(id.clone()); holds.push_linear(move held); "held" }
+                .Ok(.None) => "busy"
+                .Err(error) => error.kind.message()
+            }
+            "prepare" => if at is .Some(at) { done(try holds[at].prepare(), { run => "$run" }) } else { "nothing held" }
+            "write" => {
+                let record = agent.sessions.Record { id: id.clone(), pid: 7, pipe: "p", build: "b", schema_version: 3, started: "s", idle_minutes: 15, keep: false, run, size: agent.sessions.Size { width: 1, height: 2 }, scale: 1.5, gpu: .Null, started_by: .None, stop_if_idle: false }
+                done(try agent.sessions.write(folder, record), { _ => "()" })
+            }
+            "file" => done(try std.sys.write_text(game.text.join_path(agent.sessions.run_folder(folder, run), "file.txt"), "x"), { _ => "()" })
+            "discard" | "remove" | "drop" => {
+                let .Some(at) = at else { say("$step: nothing held"); continue }
+                let _ = try names.remove(at)
+                let .Ok(held) = try holds.remove(at) else { continue }
+                if words[0] == "drop" { held.release(); "true" } else if words[0] == "remove" { done(try held.remove(), { _ => "()" }) } else { done(try held.discard_run(run), { _ => "()" }) }
+            }
+            "standing" => stood(agent.sessions.standing(folder))
+            "list" => std.text.join(["$id: ${stood(standing)}" for (id, standing) in agent.sessions.list(below)], "; ")
+            "tree" => { let out: Vec<str> = []; tree(below, "", mut out); std.text.join(out, " ") }
+            "say" => id.clone()
+            _ => { let line = std.bytes.Bytes.new(); let _ = try std.sys.Stdio.read_in(mut line); "went on" }
+        }
+        say("$step: $said")
+    }
+    for held in move holds { held.release() }
+}

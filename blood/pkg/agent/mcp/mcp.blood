@@ -1,0 +1,253 @@
+/// The commands as tools of the Model Context Protocol, over standard input and output: one JSON message a line.
+namespace agent.mcp
+
+priv const PROTOCOL: str = "2026-07-28"
+priv const INSTRUCTIONS: str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Every tool replies with one JSON envelope: result, or error with a code, a class and usually a hint.\nValues that weren't recorded are objects naming why, never 0. A time is a game hour or a date YEAR.MONTH.DAY[.HOUR].\nApp tools use the user's window when it is open, else a hidden session; session: \"default\" always means the hidden one.\nStart with library_list, recording_info and data_datasets. `schema` gives any tool's full contract: its reply, errors and notes."
+priv const VERSION: str = "io.modelcontextprotocol/protocolVersion"
+priv const CAPABILITIES: str = "io.modelcontextprotocol/clientCapabilities"
+priv const SERVER: str = "io.modelcontextprotocol/serverInfo"
+/// Nanoseconds between two notes, but for the last one.
+priv const NOTE_EVERY: u64 = 100_000_000
+priv const LIST_KEPT_MS: u64 = 3_600_000
+
+/// Runs the commands that clients ask for. The program provides it.
+pub shareable service Executor {
+    fn execute(request: agent.request.Request, call: Call) -> agent.Reply
+    /// Nobody will ask again.
+    fn finish()
+}
+
+/// What a running tool knows of its client.
+pub linear struct Call { priv token: std.json.Value, priv cancel: Shared<agent.channel.Cancel>, priv out: std.sync.Sink<str>, priv noted: Mutex<Option<Noted>> }
+@derive(Copy)
+priv struct Noted { at: u64, done: f64 }
+
+/// Whether the client still wants the answer.
+pub fn Call.is_cancelled(call: Call) -> bool { agent.channel.is_set(call.cancel) }
+/// Lends `work` what is set when the client no longer wants the answer, for `agent.channel.ask_cancellable` and its like.
+pub fn Call.while_wanted<R>(call: Call, work: agent.channel.Cancel -> R from { work }) -> R { call.cancel.with { cancel => work(cancel) } }
+
+/// Tells the client how far it is: `{"done": 3, "of": 10, "reason" or "what": ".."}`. Only what moves on is told, and not too often.
+pub fn Call.progress(call: Call, value: std.json.Value) needs { std.sys.Clock } {
+    if call.token.is_null() || call.is_cancelled() { return }
+    let (done, total, now) = (game.json.f64_at(value, "done") ?? 0.0, game.json.f64_at(value, "of"), std.sys.Clock.now())
+    let told = call.noted.with { mut noted =>
+        let skipped = if noted is .Some(last) { done <= last.done || (now - last.at < NOTE_EVERY && total != .Some(done)) } else { false }
+        if !skipped { noted = .Some(Noted { at: now, done }) }
+        !skipped
+    }
+    if !told { return }
+    let note: Vec<(str, std.json.Value)> = [("progressToken", call.token.clone()), ("progress", game.json.of_f64(done))]
+    if total is .Some(total) { note.push(("total", game.json.of_f64(total))) }
+    let message = game.json.text_at(value, "reason")
+    if message is .None { message = game.json.text_at(value, "what") }
+    if message is .Some(message) { note.push(("message", game.json.of_text(message))) }
+    let _ = call.out.send(line(game.json.object([("jsonrpc", game.json.of_text("2.0")), ("method", game.json.of_text("notifications/progress")), ("params", game.json.object(move note))])))
+}
+
+priv fn line(message: std.json.Value) -> str {
+    let out = sys.json.text(message)
+    out.push("\n")
+    out
+}
+priv fn reply(id: std.json.Value, move result: std.json.Value) -> std.json.Value { game.json.object([("jsonrpc", game.json.of_text("2.0")), ("id", id.clone()), ("result", result)]) }
+priv fn error(id: std.json.Value, code: i64, message: str) -> std.json.Value {
+    game.json.object([("jsonrpc", game.json.of_text("2.0")), ("id", id.clone()), ("error", game.json.object([("code", game.json.of_i64(code)), ("message", game.json.of_text(message))]))])
+}
+
+/// What a server is made of.
+pub struct Setup {
+    /// Only these groups; none: all but the developer's and the housekeeping.
+    pub groups: Vec<str>
+    pub build: str
+    /// Where the client stands.
+    pub folder: str
+    pub data: Option<str>
+}
+
+priv fn Setup.complete(setup: Setup, move result: std.json.Value) -> std.json.Value {
+    let about = game.json.object([(SERVER, game.json.object([("name", game.json.of_text("battleplan")), ("title", game.json.of_text("BattlePlan")), ("version", game.json.of_text(setup.build))]))])
+    let _ = game.json.put(mut result, "_meta", move about)
+    let _ = game.json.put(mut result, "resultType", game.json.of_text("complete"))
+    result
+}
+/// An answer that the client may keep for a while.
+priv fn Setup.kept(setup: Setup, move result: std.json.Value) -> std.json.Value {
+    let _ = game.json.put(mut result, "ttlMs", game.json.of_u64(LIST_KEPT_MS))
+    let _ = game.json.put(mut result, "cacheScope", game.json.of_text("public"))
+    setup.complete(move result)
+}
+
+/// A tool that somebody asked for, on its way to the task that runs it.
+priv linear struct Job { id: std.json.Value, command: agent.registry.Command, request: agent.request.Request, call: Call, ended: Shared<agent.channel.Cancel> }
+/// The same as the reading loop remembers it.
+priv linear struct Worker { id: std.json.Value, cancel: Shared<agent.channel.Cancel>, ended: Shared<agent.channel.Cancel>, task: std.tasks.Task<(), std.tasks.NoError> }
+
+priv fn Worker.join(move worker: Worker) needs { std.tasks.Tasks } {
+    let Worker { cancel, ended, task, .. } = move worker
+    std.tasks.Task.join_ok(move task)
+    cancel.release()
+    ended.release()
+}
+
+/// Why standard input can't be read.
+pub struct Unheard { pub why: str }
+
+/// Answers until standard input ends, then takes back what still runs and waits for it.
+pub fn serve(setup: Setup) needs { Executor, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Unheard } {
+    let (out, jobs) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<Job>())
+    let unheard = scope {
+        let writer = fork { write_all(out) }
+        let workers = Vec.new_linear<Worker>()
+        let held = std.bytes.Bytes.new()
+        let unheard: Option<str> = .None
+        loop {
+            let more = try std.sys.Stdio.read_in(mut held)
+            let ended = match more {
+                .Ok(bytes) => bytes == 0
+                .Err(std.sys.IoError { kind, .. }) => { unheard = .Some(kind.message()); true }
+            }
+            // Whole lines, and at the end what is left.
+            loop {
+                let bytes = held.view_of()
+                let end = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+                if bytes.is_empty() || (end == bytes.len() && (!ended || unheard.is_some())) { break }
+                let taken = std.num.min(end + 1, bytes.len())
+                let message = bytes[..end].to_vec()
+                held.consume(taken)
+                if message.all({ byte => byte == ' ' || (byte >= 9 && byte <= 13 && byte != 11) }) { continue }
+                match (try game.json.read(message)) {
+                    .Ok(message) => {
+                        if receive(setup, message, workers, jobs, out) is .Some((id, cancel, ended)) {
+                            workers.push_linear(Worker { id, cancel, ended, task: fork { work(setup, jobs, out) } })
+                        }
+                    }
+                    .Err(_) => say(out, error(.Null, -32700, "The message isn't JSON."))
+                }
+                workers = still_running(move workers)
+            }
+            if ended { break }
+        }
+        for worker in workers { agent.channel.set(worker.cancel) }
+        for worker in move workers { worker.join() }
+        out.close()
+        std.tasks.Task.join_ok(move writer)
+        unheard
+    }
+    out.release()
+    jobs.close_drain { move job => job.drop() }
+    Executor.finish()
+    if move unheard is .Some(why) { fail Unheard { why } }
+}
+
+priv fn say(out: std.sync.Channel<str>, message: std.json.Value) { let _ = out.send(line(message)) }
+priv fn write_all(out: std.sync.Channel<str>) needs { std.sys.Stdio } {
+    loop {
+        let .Some(text) = (try out.recv()).ok() else { return }
+        // When nobody reads any more, the input ends soon as well.
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text))
+    }
+}
+
+priv fn still_running(move workers: Vec<Worker>) -> Vec<Worker> needs { std.tasks.Tasks } {
+    let staying = Vec.new_linear<Worker>()
+    for worker in move workers { if agent.channel.is_set(worker.ended) { worker.join() } else { staying.push_linear(move worker) } }
+    staying
+}
+
+/// Runs the next job.
+priv fn work(setup: Setup, jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>) needs { Executor } {
+    let .Some(job) = (try jobs.recv()).ok() else { return }
+    let answer = result(job.command, Executor.execute(job.request, job.call))
+    if !job.call.is_cancelled() { say(out, reply(job.id, setup.complete(move answer))) }
+    agent.channel.set(job.ended)
+    job.drop()
+}
+priv fn Job.drop(move job: Job) {
+    let Job { call, ended, .. } = move job
+    let Call { cancel, out, noted, .. } = move call
+    cancel.release()
+    out.release()
+    let _ = Mutex.into_inner(move noted)
+    ended.release()
+}
+
+/// Answers a message, or puts the tool it asks for among the jobs and gives back what the reading loop keeps of it.
+priv fn receive(setup: Setup, message: std.json.Value, workers: Vec<Worker>, jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>) -> Option<(std.json.Value, Shared<agent.channel.Cancel>, Shared<agent.channel.Cancel>)> {
+    let .Some(method) = game.json.text_at(message, "method") else {
+        if message.get_view("result").is_none() && message.get_view("error").is_none() { say(out, error(.Null, -32600, "Send one request or notification a line; it names a method.")) }
+        return .None
+    }
+    let params = game.json.copy_at(message, "params")
+    if message.get_view("id").is_none() {
+        if method == "notifications/cancelled" {
+            let wanted = game.json.copy_at(params, "requestId")
+            for worker in workers { if worker.id == wanted { agent.channel.set(worker.cancel) } }
+        }
+        return .None
+    }
+    let id = game.json.copy_at(message, "id")
+    if !id.is_str() && !id.is_number() {
+        say(out, error(.Null, -32600, "A request's id is a string or a number."))
+        return .None
+    }
+    let about = game.json.copy_at(params, "_meta")
+    let version = game.json.copy_at(about, VERSION)
+    let asked = if method == "initialize" { game.json.copy_at(params, "protocolVersion") } else { version.clone() }
+    if method == "initialize" || (version.is_str() && version != game.json.of_text(PROTOCOL)) {
+        let refused = error(id, -32022, "BattlePlan's MCP server speaks protocol version $PROTOCOL. Update this MCP client to one that does.")
+        let why = game.json.copy_at(refused, "error")
+        let _ = game.json.put(mut why, "data", game.json.object([("requested", asked), ("supported", game.json.of_texts([PROTOCOL]))]))
+        let _ = game.json.put(mut refused, "error", move why)
+        say(out, refused)
+        return .None
+    }
+    if !version.is_str() || !game.json.copy_at(about, CAPABILITIES).is_object() {
+        say(out, error(id, -32602, "Each request's _meta names its $VERSION and $CAPABILITIES."))
+        return .None
+    }
+    match method {
+        "server/discover" => say(out, reply(id, setup.kept(game.json.object([("capabilities", game.json.object([("tools", game.json.object([]))])), ("instructions", game.json.of_text(INSTRUCTIONS)), ("supportedVersions", game.json.of_texts([PROTOCOL]))]))))
+        "tools/list" => say(out, reply(id, setup.kept(tools(setup.groups))))
+        "tools/call" => match (try request_of(setup, params)) {
+            .Ok((command, request)) => {
+                let (cancel, ended) = (Shared.new(agent.channel.Cancel.new()), Shared.new(agent.channel.Cancel.new()))
+                let call = Call { token: game.json.copy_at(about, "progressToken"), cancel: cancel.share(), out: out.sink(), noted: Mutex.new<Option<Noted>>(.None) }
+                match move jobs.send(Job { id: id.clone(), command, request, call, ended: ended.share() }) {
+                    .Ok(_) => return .Some((id, cancel, ended))
+                    // The jobs are open as long as anybody reads messages.
+                    .Err(.Full { item }) | .Err(.Closed { item }) => { item.drop(); cancel.release(); ended.release() }
+                }
+            }
+            .Err(.Protocol(message)) => say(out, error(id, -32602, message))
+            .Err(.Command(command, failure)) => say(out, reply(id, setup.complete(result(command, agent.Reply.failed(failure.clone())))))
+        }
+        _ => say(out, error(id, -32601, "BattlePlan's MCP server has no method $method."))
+    }
+    .None
+}
+
+priv enum Refused { Protocol(str), Command(agent.registry.Command, agent.Failure) }
+
+/// The command that a call of a tool stands for.
+priv fn request_of(setup: Setup, params: std.json.Value) -> (agent.registry.Command, agent.request.Request) fails { Refused } {
+    let name = game.json.text_at(params, "name") ?? ""
+    let given = offered(setup.groups)
+    let .Some(at) = given.find_index({ command => command.tool() == name }) else {
+        for held_back in agent.registry.shown_commands() {
+            if held_back.tool() == name { fail .Protocol("$name is not offered by this server. Starting it with --groups and the group ${held_back.group().name()} among those named adds it.") }
+        }
+        let near = agent.request.nearest(name, [command.tool() for command in given].view_of())
+        fail .Protocol("No tool is named ${game.text.quoted(name)}. ${agent.request.suggest(near, "", "tools/list lists them.")}")
+    }
+    let command = given[at]
+    let arguments = game.json.copy_at(params, "arguments")
+    if arguments.is_null() { arguments = game.json.object([]) }
+    if !arguments.is_object() { fail .Protocol("arguments must be an object.") }
+    let request = agent.request.from_json(command, arguments, setup.folder) catch { failure => {
+        let told = if failure.code == "args.missing" { failure.clone().with_hint("Example arguments: ${sys.json.text(agent.request.example_args(command))}") } else { failure.clone() }
+        fail .Command(command, told)
+    } }
+    if request.data.is_none() { request.data = setup.data.clone() }
+    (command, request)
+}

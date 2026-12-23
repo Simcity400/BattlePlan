@@ -1,0 +1,104 @@
+namespace agent.channel
+
+pub shareable extern service Linux {
+    @target(os = "linux") fn receive(socket: i32, @ptr mut into: [u8], room: u64, flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    @target(os = "linux") fn transmit(socket: i32, @ptr from: [u8], length: u64, flags: i32) -> i64 fails { std.os.Errno } = "send"
+    @target(os = "linux") fn accept(socket: i32, address: u64, length: u64, flags: i32) -> i32 fails { std.os.Errno } = "accept4"
+    @target(os = "linux") fn close(socket: i32) -> i32 = "close"
+    @target(os = "linux") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
+}
+
+priv const INTERRUPTED: i32 = 4
+/// No signal when the other end has gone, and no child gets the socket.
+priv const NO_SIGNAL: i32 = 0x4000
+priv const NOT_FOR_CHILDREN: i32 = 0x80000
+
+priv fn refused(code: i32) -> Broken {
+    let kind: Kind = match code { 2 => .NotFound, 1 | 13 => .Denied, 32 | 104 => .Ended, 98 => .InUse, _ => .Other }
+    Broken { kind, code: code.to_u32(), why: "${(std.os.Errno { code }).message()} (os error $code)" }
+}
+
+/// The folder where only this user puts sockets.
+priv fn runtime() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Broken } {
+    let user = std.os.current_euid() ?? 0
+    let given = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let folder = if given.starts_with("/") { given } else {
+        let made = game.text.join_path(std.sys.Env.var("TMPDIR") ?? "/tmp", "battleplan-$user")
+        match (try std.sys.Fs.create_dir_mode(made, 0o700)) {
+            .Ok(_) => {}
+            .Err(std.sys.IoError { kind, .. }) => { if kind != .Exists { fail Broken { kind: .Other, why: "Couldn’t prepare $made: ${kind.message()}" } } }
+        }
+        made
+    }
+    let about = std.os.lstat(folder) catch { std.os.Errno { code } => fail Broken { kind: .Other, code: code.to_u32(), why: "Couldn’t read $folder: ${refused(code).why}" } }
+    let mode = std.sys.stat_mode(about).to_u32()
+    if mode & 0o170000 != 0o040000 || std.sys.stat_uid(about) != user || mode & 0o077 != 0 {
+        fail Broken { kind: .Denied, why: "The runtime folder $folder can be entered by other users, so BattlePlan won't serve agents there" }
+    }
+    folder
+}
+
+priv fn socket_path(kind: str, parts: [str]) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Broken } {
+    let path = game.text.join_path(runtime()?, "battleplan-${digest(parts)}.$kind")
+    if path.len() > 107 { fail Broken { kind: .Invalid, why: "The socket path $path is longer than a socket path may be" } }
+    path
+}
+
+priv fn bind_socket(name: str) -> Listener needs { std.os.Libc, Linux } fails { Broken } {
+    if !(std.os.target() is .Linux) { fail Broken { kind: .Other, why: "only Linux has these sockets" } }
+    if (try std.os.lstat(name)) is .Ok(about) {
+        if std.sys.stat_mode(about).to_u32() & 0o170000 != 0o140000 || std.sys.stat_uid(about) != (std.os.current_euid() ?? 0) {
+            fail Broken { kind: .InUse, why: "$name isn't a socket this user made" }
+        }
+        std.os.unlink(name) catch { std.os.Errno { code } => fail refused(code) }
+    }
+    let socket = std.os.unix_listen(name, 128) catch { std.os.Errno { code } => fail refused(code) }
+    let handle = std.os.into_raw(move socket).to_u64()
+    let kept = provide { std.mem.Arena } { try Linux.chmod(std.ffi.CStr.from_str(name) ?? c"", 0o600) }
+    if kept is .Err(std.os.Errno { code }) {
+        let _ = Linux.close(handle.to_i32())
+        fail refused(code)
+    }
+    Listener { name: name.clone(), next: .Some(handle), stopped: Shared.new(Cancel.new()) }
+}
+
+// The calls that wait. Each asks for the system itself, or the other one's build would miss them.
+priv fn taken(socket: u64) -> i32 needs { Linux } fails { std.os.Errno } { if std.os.target() is .Linux { Linux.accept(socket.to_i32(), 0, 0, NOT_FOR_CHILDREN)? } else { 0 } }
+priv fn received(handle: u64, mut room: [u8], wanted: u64) -> i64 needs { Linux } fails { std.os.Errno } { if std.os.target() is .Linux { Linux.receive(handle.to_i32(), mut room, wanted, 0)? } else { 0 } }
+priv fn sent(handle: u64, bytes: [u8], length: u64) -> i64 needs { Linux } fails { std.os.Errno } { if std.os.target() is .Linux { Linux.transmit(handle.to_i32(), bytes, length, NO_SIGNAL)? } else { 0 } }
+
+priv fn accept_socket(listener: Listener) -> Stream needs { std.os.Libc, Linux } fails { Broken } {
+    let .Some(socket) = listener.next else { fail Broken { kind: .Other, why: "nobody listens" } }
+    loop {
+        let done = sys.threads.waiting() { try taken(socket) }
+        match done {
+            .Ok(stream) => return Stream { handle: stream.to_u64() }
+            .Err(std.os.Errno { code }) => { if code != INTERRUPTED { fail refused(code) } }
+        }
+    }
+}
+
+priv fn connect_socket(name: str) -> Stream needs { std.os.Libc } fails { Broken } {
+    let socket = std.os.unix_connect(name) catch { std.os.Errno { code } => fail refused(code) }
+    Stream { handle: std.os.into_raw(move socket).to_u64() }
+}
+
+/// 0 at the end.
+priv fn receive(handle: u64, mut room: [u8], wanted: u64) -> u64 needs { std.os.Libc, Linux } fails { Broken } {
+    loop {
+        let done = sys.threads.waiting() { try received(handle, mut room, wanted) }
+        match done {
+            .Ok(bytes) => return bytes.to_u64()
+            .Err(std.os.Errno { code }) => { if code != INTERRUPTED { fail refused(code) } }
+        }
+    }
+}
+priv fn transmit(handle: u64, bytes: [u8], length: u64) -> u64 needs { std.os.Libc, Linux } fails { Broken } {
+    loop {
+        let done = sys.threads.waiting() { try sent(handle, bytes, length) }
+        match done {
+            .Ok(sent) => return sent.to_u64()
+            .Err(std.os.Errno { code }) => { if code != INTERRUPTED { fail refused(code) } }
+        }
+    }
+}

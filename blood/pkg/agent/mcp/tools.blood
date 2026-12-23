@@ -1,0 +1,178 @@
+/// What a client is told about the tools, in words that fit JSON arguments instead of a command line.
+namespace agent.mcp
+
+/// Shorter words for arguments that many tools have.
+priv const BRIEF: [(str, str); 17] = [
+    ("overwrite", "replace out if it exists"),
+    ("session", "window, or a headless session id"),
+    ("recording", "a .battleplan path"),
+    ("hour", "game hour or date"),
+    ("from", "first game hour or date"),
+    ("to", "last game hour or date"),
+    ("branch", "history number"),
+    ("join", "CHILD:PARENT runs"),
+    ("limit", "page size; 0 = all"),
+    ("after", "next cursor of a cut reply"),
+    ("target", "exact name, ref:eN, at:X,Y or map:X,Z"),
+    ("role", "only nodes of this role"),
+    ("within", "only inside the node with this name"),
+    ("timeout", "seconds to wait"),
+    ("state", "add the app's state"),
+    ("ui", "add the UI nodes"),
+    ("shot", "add a screenshot path"),
+]
+
+priv fn effect(command: agent.registry.Command) -> str {
+    match command.effect() {
+        .Read => "Read-only."
+        .WritesFile => "Writes --out."
+        .Records => "Records the game."
+        .Sessions => "Starts or stops headless sessions."
+        .DrivesApp => if agent.registry.COMMANDS[command.at].actions.is_empty() { "Changes the app." } else { "Changes the app when an action is given." }
+    }
+}
+
+priv fn input_schema(command: agent.registry.Command) -> std.json.Value {
+    let name = command.name()
+    let schema = agent.request.args_schema(command)
+    if schema.get_view("required") is .Some(.List { items }) && items.len() == 0 { let _ = game.json.remove(mut schema, "required") }
+    let properties: Vec<(str, std.json.Value)> = []
+    if schema.get_view("properties") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let key = keys[i].clone()
+            if key == "noSettle" { continue }
+            let property = values[i].clone()
+            // Where the short words would say something else.
+            let own = match name {
+                "render" | "export" | "app shot" => key == "target"
+                "app drag" => key == "to"
+                "dev widgets" => true
+                _ => false
+            }
+            let brief: Option<str> = .None
+            if !own { for (known, words) in BRIEF { if known == key { brief = .Some(words.clone()) } } }
+            if brief is .None && game.json.text_at(property, "description") is .Some(help) { brief = .Some(in_tool_words(help)) }
+            if brief is .Some(words) { let _ = game.json.put(mut property, "description", game.json.of_text(words)) }
+            properties.push((key, property))
+        }
+    }
+    if name == "session start" {
+        properties.push(("data", game.json.object([("description", game.json.of_text("the BattlePlan data folder fromProfile copies (default the user's own)")), ("type", game.json.of_text("string"))])))
+    }
+    let _ = game.json.put(mut schema, "properties", game.json.object(move properties))
+    schema
+}
+
+/// `--max-edge` as `maxEdge`, and commands between back quotes as tools with their arguments.
+fn in_tool_words(text: str) -> str {
+    let pieces = text.split("`")
+    if pieces.len() % 2 == 0 { return flags_as_arguments(text) }
+    let out: str = ""
+    for at in 0..pieces.len() { out.push(if at % 2 == 1 { call_in_tool_words(pieces[at]) } else { flags_as_arguments(pieces[at]) }) }
+    out
+}
+
+priv fn call_in_tool_words(code: str) -> str {
+    let line = if code.starts_with("battleplan-cli ") { "${code["battleplan-cli ".len()..]}" } else { code.clone() }
+    let words = agent.request.words_of(line)
+    let .Some((command, taken)) = agent.request.match_command(words) else {
+        return if line == "--help" || line == "dev --help" { "tools/list" } else { "`${flags_as_arguments(line)}`" }
+    }
+    let at = taken
+    if at < words.len() && words[at] == "--help" { return "`schema` with command: [\"${command.name()}\"]" }
+    let row = agent.registry.COMMANDS[command.at]
+    let positional = [arg.key() for arg in row.args if arg.positional]
+    let (given, placed): (Vec<str>, u64) = ([], 0)
+    while at < words.len() {
+        let word = words[at].clone()
+        at += 1
+        if !word.starts_with("--") {
+            given.push(if placed < positional.len() { "${positional[placed]}: $word" } else { word })
+            placed += 1
+            continue
+        }
+        let flag = "${word[2..]}"
+        if command.arg(flag) is .Some(arg) {
+            if arg.kind == .Switch { given.push("${arg.key()}: true") } else {
+                given.push("${arg.key()}: ${if at < words.len() { words[at].clone() } else { "…" }}")
+                at += 1
+            }
+        } else { given.push(agent.registry.camel(flag)) }
+    }
+    if given.is_empty() { "`${command.tool()}`" } else { "`${command.tool()}` with ${std.text.join(given, ", ")}" }
+}
+
+priv fn flags_as_arguments(text: str) -> str {
+    let (out, rest): (str, str) = ("", text.clone())
+    loop {
+        let .Some((before, flagged)) = agent.request.halves(rest, "--") else { break }
+        let end: u64 = 0
+        let bytes = std.bytes.of_str(flagged)
+        while end < bytes.len() && ((bytes[end] >= 'a' && bytes[end] <= 'z') || bytes[end] == '-') { end += 1 }
+        let name = "${flagged[..end]}"
+        out.push(before)
+        if name.is_empty() || ends_in_word(before) {
+            out.push("--")
+            rest = flagged
+            continue
+        }
+        let short = name.clone()
+        while short.ends_with("-") { short = "${short[..short.len() - 1]}" }
+        out.push(agent.registry.camel(short))
+        rest = "${flagged[short.len()..]}"
+        if before.ends_with("add ") && is_switch(name) { out.push(": true") }
+    }
+    out.push(rest)
+    out
+}
+priv fn ends_in_word(text: str) -> bool {
+    let last: Option<std.text.Char> = .None
+    for letter in text.chars() { last = .Some(letter) }
+    let .Some(letter) = last else { return false }
+    letter == '-' || std.text.is_alphanumeric(letter)
+}
+priv fn is_switch(name: str) -> bool {
+    for at in 0..agent.registry.COMMANDS.len() {
+        let command = agent.registry.Command { at }
+        if command.arg(name) is .Some(arg) && arg.kind == .Switch { return true }
+    }
+    false
+}
+
+/// The commands that a server offers.
+pub fn offered(groups: [str]) -> Vec<agent.registry.Command> {
+    let found: Vec<agent.registry.Command> = []
+    for command in agent.registry.shown_commands() {
+        let group = command.group()
+        if groups.is_empty() { if group != .Dev && !command.housekeeping() { found.push(command) } } else if groups.any({ name => name == group.name() }) { found.push(command) }
+    }
+    found
+}
+
+pub fn tool(command: agent.registry.Command) -> std.json.Value {
+    let destructive = command.effect() == .WritesFile || command.name() == "record stop"
+    game.json.object([
+        ("annotations", game.json.object([("destructiveHint", game.json.of_bool(destructive)), ("openWorldHint", game.json.of_bool(false)), ("readOnlyHint", game.json.of_bool(command.effect() == .Read))])),
+        ("description", game.json.of_text(in_tool_words("${agent.registry.COMMANDS[command.at].summary} ${effect(command)}"))), ("inputSchema", input_schema(command)), ("name", game.json.of_text(command.tool())),
+    ])
+}
+pub fn tools(groups: [str]) -> std.json.Value { game.json.object([("tools", game.json.list([tool(command) for command in offered(groups)]))]) }
+
+/// A reply as a tool gives it: the envelope as text, and a picture as a picture.
+pub fn result(command: agent.registry.Command, move reply: agent.Reply) -> std.json.Value {
+    let failed = reply.result.is_err()
+    let envelope = reply.envelope(command.name())
+    if envelope.get_view("error").is_some() {
+        let why = game.json.copy_at(envelope, "error")
+        for field in ["message", "hint"] {
+            if game.json.text_at(why, field) is .Some(text) { let _ = game.json.put(mut why, field, game.json.of_text(in_tool_words(text))) }
+        }
+        let _ = game.json.put(mut envelope, "error", move why)
+    }
+    let answer = game.json.copy_at(envelope, "result")
+    let picture: Option<std.json.Value> = if answer.is_object() { game.json.remove(mut answer, "png") } else { .None }
+    if picture.is_some() { let _ = game.json.put(mut envelope, "result", move answer) }
+    let content: Vec<std.json.Value> = [game.json.object([("text", game.json.of_text(sys.json.text(envelope))), ("type", game.json.of_text("text"))])]
+    if move picture is .Some(picture) { content.push(game.json.object([("data", picture), ("mimeType", game.json.of_text("image/png")), ("type", game.json.of_text("image"))])) }
+    game.json.object([("content", game.json.list(move content)), ("isError", game.json.of_bool(failed))])
+}

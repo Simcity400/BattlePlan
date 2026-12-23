@@ -190,6 +190,51 @@ fn dev_widgets_answer() -> std.json.Value {
     ])
 }
 
+/// The schema of what a command answers.
+pub fn Command.result(command: Command) -> std.json.Value {
+    match COMMANDS[command.at].name {
+        "schema" => schema_answer()
+        "library list" => library_list_answer()
+        "recording info" => recording_info_answer()
+        "recording branches" => recording_branches_answer()
+        "recording edit" => recording_edit_answer()
+        "data datasets" => data_datasets_answer()
+        "data describe" => data_describe_answer()
+        "data read" => data_read_answer()
+        "data export" => data_export_answer()
+        "render" => render_answer()
+        "export" => export_answer()
+        "session start" => session_start_answer()
+        "session list" => session_list_answer()
+        "session stop" => session_stop_answer()
+        "app open" => app_open_answer()
+        "app playback" => app_playback_answer()
+        "app show" => app_show_answer()
+        "app widget" => app_widget_answer()
+        "app page" => app_page_answer()
+        "app settings" => app_settings_answer()
+        "app map" => app_map_answer()
+        "app hover" => app_hover_answer()
+        "app click" => app_click_answer()
+        "app key" => app_key_answer()
+        "app type" => app_type_answer()
+        "app scroll" => app_scroll_answer()
+        "app drag" => app_drag_answer()
+        "app wait" => app_wait_answer()
+        "app resize" => app_resize_answer()
+        "app state" => app_state_answer()
+        "app ui" => app_ui_answer()
+        "app shot" => app_shot_answer()
+        "record status" => record_status_answer()
+        "record start" => record_start_answer()
+        "record stop" => record_stop_answer()
+        "record settings" => record_settings_answer()
+        "dev widgets" => dev_widgets_answer()
+        "mcp" | "dev widgets-job" => anything()
+        _ => dev_answer()
+    }
+}
+
 /// What the answers of several commands have in common.
 pub fn defs() -> std.json.Value {
     game.json.object([

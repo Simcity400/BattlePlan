@@ -29,11 +29,34 @@ pub fn is_absolute_path(path: str) -> bool {
 
 /// `Path::join`.
 pub fn join_path(folder: str, path: str) -> str {
-    let (base, bytes): ([u8], [u8]) = (folder, path)
+    let base: [u8] = folder
+    let bytes: [u8] = path
     if is_absolute_path(path) || prefix(bytes) > 0 { return path.clone() }
     let named = prefix(base)
     if on_windows() && bytes.len() > 0 && separates(bytes[0]) { return "${folder[..named]}$path" }
     let bare_drive = named == base.len() && is_drive(base)
     let between = if base.is_empty() || separates(base[base.len() - 1]) || bare_drive { "" } else if on_windows() { "\\" } else { "/" }
     "$folder$between$path"
+}
+
+/// `Path::parent`: `""` for a name alone, nothing for a root. `std.path.parent` knows no `\`.
+pub fn parent_path(path: str) -> Option<str> {
+    let bytes: [u8] = path
+    let root = prefix(bytes)
+    if root < bytes.len() && separates(bytes[root]) { root += 1 }
+    let end = bytes.len()
+    while end > root && separates(bytes[end - 1]) { end -= 1 }
+    if end <= root { return .None }
+    while end > root && !separates(bytes[end - 1]) { end -= 1 }
+    while end > root && separates(bytes[end - 1]) { end -= 1 }
+    .Some("${path[..end]}")
+}
+/// `Path::file_name` of a path that ends in a name.
+pub fn path_name(path: str) -> str {
+    let folder = (parent_path(path) ?? "").len()
+    let bytes: [u8] = path
+    let (from, end) = (folder, bytes.len())
+    while from < end && separates(bytes[from]) { from += 1 }
+    while end > from && separates(bytes[end - 1]) { end -= 1 }
+    "${path[from..end]}"
 }

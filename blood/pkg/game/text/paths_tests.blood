@@ -9,12 +9,15 @@ test "paths join as in Rust" {
         assert join_path("C:", "a") == "C:a"
         assert join_path("\\\\server\\share\\x", "/a") == "\\\\server\\share/a"
         assert join_path("C:\\work", "") == "C:\\work\\"
+        assert parent_path("C:/a\\b\\c") == .Some("C:/a\\b") && parent_path("C:\\a") == .Some("C:\\") && parent_path("C:\\").is_none() && parent_path("\\\\s\\h\\x\\") == .Some("\\\\s\\h\\")
+        assert path_name("C:/a\\b.txt") == "b.txt" && path_name("C:\\a") == "a"
         assert is_absolute_path("c:/x") && is_absolute_path("\\\\server\\share") && !is_absolute_path("C:x") && !is_absolute_path("\\x")
     } else {
         assert join_path("/work", "a.png") == "/work/a.png"
         assert join_path("/work/", "/a") == "/a"
         assert join_path("/work", "") == "/work/"
+        assert parent_path("/a/b") == .Some("/a") && parent_path("/a") == .Some("/") && parent_path("/").is_none()
         assert is_absolute_path("/x") && !is_absolute_path("C:\\x")
     }
-    assert join_path("", "a") == "a"
+    assert join_path("", "a") == "a" && parent_path("a") == .Some("") && path_name("a") == "a" && path_name("x/a") == "a"
 }

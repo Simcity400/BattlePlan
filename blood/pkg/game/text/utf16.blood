@@ -1,0 +1,29 @@
+/// Texts in the form that Windows takes and gives.
+namespace game.text
+
+/// `encode_utf16`.
+pub fn utf16(text: str) -> Vec<u16> {
+    let units: Vec<u16> = Vec.with_capacity(text.len() + 1)
+    for letter in text.chars() {
+        if letter < 0x10000 { units.push(letter.to_u16()); continue }
+        let above = letter - 0x10000
+        units.push((0xd800 + (above >> 10u32)).to_u16())
+        units.push((0xdc00 + (above & 0x3ff)).to_u16())
+    }
+    units
+}
+
+/// `String::from_utf16_lossy`: half a letter becomes U+FFFD.
+pub fn from_utf16(units: [u16]) -> str {
+    let (text, at): (str, u64) = ("", 0)
+    while at < units.len() {
+        let unit = units[at].to_u32()
+        at += 1
+        if unit < 0xd800 || unit > 0xdfff { std.text.push_scalar(mut text, unit); continue }
+        let low: u32 = if unit < 0xdc00 && at < units.len() { units[at].to_u32() } else { 0 }
+        if low < 0xdc00 || low > 0xdfff { text.push("\u{fffd}"); continue }
+        std.text.push_scalar(mut text, 0x10000 + ((unit - 0xd800) << 10u32) + (low - 0xdc00))
+        at += 1
+    }
+    text
+}

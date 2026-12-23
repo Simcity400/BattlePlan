@@ -1,0 +1,30 @@
+/// Errors of the system in its own words, as Rust prints them.
+namespace sys.errors
+
+pub shareable extern service Native {
+    @target(os = "windows") fn last() -> u32 = "GetLastError"
+    @target(os = "windows") fn message(flags: u32, source: u64, code: u32, language: u32, @ptr mut text: [u16], room: u32, more: u64) -> u32 = "FormatMessageW"
+}
+
+/// What Rust's `io::Error` prints for a number of `GetLastError` or `errno`: `Access is denied. (os error 5)`.
+pub fn text(code: u32) -> str needs { Native } {
+    if std.os.target() is .Windows {
+        let room: Vec<u16> = [0 for _ in 0..2048u64]
+        // From the system, without filling anything in, in the user's language.
+        let length = Native.message(0x1200, 0, code, 0, mut room, 2048, 0).to_u64()
+        if length == 0 { return "OS Error $code (FormatMessageW() returned error ${Native.last()}) (os error $code)" }
+        while length > 0 && room[length - 1] <= 32 { length -= 1 }
+        return "${narrow(room.view_of()[..length])} (os error $code)"
+    }
+    "${(std.os.Errno { code: code.to_i32() }).message()} (os error $code)"
+}
+
+/// `game.text.from_utf16`, which lies above this package.
+priv fn narrow(units: [u16]) -> str {
+    let text = ""
+    for i in 0..units.len() {
+        let unit = units[i].to_u32()
+        if unit < 0xd800 || unit > 0xdfff { std.text.push_scalar(mut text, unit) } else { text.push("\u{fffd}") }
+    }
+    text
+}

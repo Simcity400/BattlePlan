@@ -1,0 +1,164 @@
+"""talk.py RUST BLOOD WORK: MCP, the channel between processes and the session folders, with both programs.
+
+MCP gets the same lines on both sides. The channel is tried with each program serving the other and itself. The folders get the
+same steps, and each program finds what the other holds. Prints what differs and how much was compared; exits 1 on a difference.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+rust, blood, work = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+work.mkdir(parents=True, exist_ok=True)
+sides = {"rust": rust, "blood": blood}
+own = work / "home"
+env = {**os.environ, "LOCALAPPDATA": str(own), "APPDATA": str(own), "BATTLEPLAN_CACHE": str(own / "cache"), "BATTLEPLAN_AGENT_DIR": ""}
+bad = compared = 0
+
+
+def differ(what, want, got):
+    """Compares two lists of lines."""
+    global bad, compared
+    compared += len(want)
+    if want == got:
+        return
+    bad += 1
+    print(f"DIFFERS: {what}")
+    for at in range(max(len(want), len(got))):
+        if want[at:at + 1] != got[at:at + 1]:
+            print(f"   line {at + 1}\n     want {(want[at] if at < len(want) else '(none)')[:1500]}\n     got  {(got[at] if at < len(got) else '(none)')[:1500]}")
+            break
+
+
+# --- MCP
+META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+
+
+def asks(id, method, **params):
+    return {"jsonrpc": "2.0", "id": id, "method": method, "params": {"_meta": META, **params}}
+
+
+def call(id, name, arguments=None, token=None):
+    made = asks(id, "tools/call", name=name, **({} if arguments is None else {"arguments": arguments}))
+    if token is not None:
+        made["params"]["_meta"] = {**META, "progressToken": token}
+    return made
+
+
+quick = [
+    "not json", "", "   ", "[]", "{}", '{"id":1}', '{"id":1,"result":1}', '{"id":1,"error":1}', '{"method":3}', '{"method":"x"}', '{"id":null,"method":"tools/list"}', '{"id":[1],"method":"tools/list"}', '{"id":1,"method":"tools/list"}',
+    {"id": "a", "method": "initialize", "params": {"protocolVersion": "2024-01-01"}}, {"id": 1e3, "method": "initialize"}, {"id": 1, "method": "tools/list", "params": {"_meta": {**META, "io.modelcontextprotocol/protocolVersion": "1"}}},
+    {"id": 1, "method": "tools/list", "params": {"_meta": {**META, "io.modelcontextprotocol/protocolVersion": 7}}}, {"id": 1, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}},
+    '{"id":1.50,"method":"bogus","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}',
+    asks(1, "server/discover"), asks("x", "tools/list"), asks(2, "tools/none"), asks(3, "tools/call"), call(4, "nothing"), call(5, "library_lst"), call(6, "dev_inspect"), call(7, "session_list"), call(8, "app_ui", []), call(9, "app_ui", {"limt": 3}),
+    call(10, "data_read"), call(11, "data_read", {"recording": "r.battleplan"}), call(12, "app_resize", {"size": "1x1"}), call(13, "app_click", {"target": None}), {"method": "notifications/cancelled", "params": {"requestId": 99}},
+]
+slow = [
+    [call(1, "app_ui", {}), 1], [call(2, "app_ui", {"match": "refuse"}), 1], [call("p", "app_ui", {"match": "picture"}), 1], [call(3, "app_ui", {"limit": 4}, token="t"), 5], [call(4, "app_ui", {"limit": 3}), 1],
+    [call(5, "library_list", {"limit": 2, "folder": "x"}, token=7), 3], [call(6, "app_ui", {"match": "wait"}), {"method": "notifications/cancelled", "params": {"requestId": 6}}, call(7, "app_ui", {"match": "after"}), 1],
+    [call("8", "app_ui", {"match": "wait"}), {"method": "notifications/cancelled", "params": {"requestId": 8}}, asks(1, "server/discover"), 1, {"method": "notifications/cancelled", "params": {"requestId": "8"}}], ["\u00e9".join(['{"id":"', '","method":"q"}'])],
+    [call(9, "app_ui", {"match": "wait"})],
+]
+
+
+def talk(program, groups, steps, end="\n"):
+    """Sends the steps. A number waits until so many lines have come back."""
+    ran = subprocess.Popen([program, "mcp", *groups], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    lines = []
+    reading = threading.Thread(target=lambda: [lines.append(line.decode().rstrip("\n")) for line in iter(ran.stdout.readline, b"")])
+    reading.start()
+    for step in steps:
+        if isinstance(step, int):
+            until = time.time() + 60
+            while len(lines) < step and time.time() < until:
+                time.sleep(0.01)
+            continue
+        ran.stdin.write(((step if isinstance(step, str) else json.dumps(step, ensure_ascii=False)) + end).encode())
+        ran.stdin.flush()
+    ran.stdin.close()
+    err = ran.stderr.read().decode().strip()
+    ran.wait()
+    reading.join()
+    return lines + ["stderr " + err, f"exit {ran.returncode}"]
+
+
+for groups in ([], ["dev", "app", "session"], ["schema"]):
+    # Tools run beside the reading of messages, so their answers may come in another order.
+    answers = {side: sorted(talk(program, groups, quick)) if "dev" in groups else talk(program, groups, quick) for side, program in sides.items()}
+    differ(f"mcp {groups}", answers["rust"], answers["blood"])
+answers = {side: talk(program, [], quick, "\r\n") for side, program in sides.items()}
+differ("mcp with \\r\\n", answers["rust"], answers["blood"])
+for steps in slow:
+    answers = {side: talk(program, [], steps) for side, program in sides.items()}
+    differ(f"mcp {str(steps)[:90]}", answers["rust"], answers["blood"])
+print("mcp compared,", compared, "lines", flush=True)
+
+# --- the channel
+name = subprocess.run([rust, "endpoint", "agent", "a folder", "default"], capture_output=True, text=True, env=env).stdout.strip()
+differ("endpoint", [name], [subprocess.run([blood, "endpoint", "agent", "a folder", "default"], capture_output=True, text=True, env=env).stdout.strip()])
+requests = [
+    {"request": {"command": "app ui", "args": {"reply": {"b": 1, "a": [1.5, "\u00e9"]}}}},
+    {"request": {"command": "app ui", "args": {"reply": None, "notes": 3}}},
+    {"request": {"command": "app ui", "args": {"silent": True}}},
+    {"request": {"args": {"reply": 5}}},
+    {"request": {"command": "data read", "args": {"large": 268435400}}},
+    {"request": {"command": "data read", "args": {"large": 1000000}}},
+    {"request": {"command": "app ui", "args": {"reply": 1, "notes": 2}}, "cancel": "never"},
+    {"request": {"command": "app ui", "args": {"reply": 1}}, "cancel": "before"},
+    {"request": {"command": "app ui", "args": {"wait": True, "reply": "late"}}, "cancel": 250},
+    {"request": {"command": "library list", "args": {"wait": True, "reply": "late"}}, "cancel": 250},
+    {"request": {"command": "app ui", "args": {"silent": True}}, "cancel": "never"},
+]
+(work / "requests.jsonl").write_text("".join(json.dumps(one) + "\n" for one in requests), encoding="utf-8")
+# Every request but the one taken back before it was sent makes a connection.
+connections = str(len(requests) - 1)
+heard = {}
+for server in sides:
+    for client in sides:
+        pipe = subprocess.run([rust, "endpoint", "agent", server, client, str(os.getpid())], capture_output=True, text=True, env=env).stdout.strip()
+        serving = subprocess.Popen([sides[server], "serve", pipe, connections], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        first = [serving.stdout.readline(), serving.stdout.readline()]
+        asked = subprocess.run([sides[client], "ask", pipe, work / "requests.jsonl"], capture_output=True, env=env, timeout=600)
+        rest, err = serving.communicate(timeout=60)
+        heard[server, client] = [line.rstrip("\r") for line in (b"".join(first) + rest).decode().split("\n")], [line.rstrip("\r") for line in asked.stdout.decode().split("\n")], err.decode(), asked.stderr.decode()
+for pair, (served, asked, *errors) in heard.items():
+    differ(f"{pair[0]} serves {pair[1]}: the server", heard["rust", "rust"][0], served)
+    differ(f"{pair[0]} serves {pair[1]}: the client", heard["rust", "rust"][1], asked)
+    differ(f"{pair[0]} serves {pair[1]}: errors", ["", ""], errors)
+missing = {side: subprocess.run([program, "ask", name + "x", work / "requests.jsonl"], capture_output=True, text=True, env=env).stdout.split("\n") for side, program in sides.items()}
+differ("nobody serves the name", missing["rust"], missing["blood"])
+print("channel compared,", compared, "lines", flush=True)
+
+# --- session folders
+steps = ["tree", "standing a", "hold a", "hold a", "standing a", "prepare a", "write a 0", "standing a", "tree", "drop a", "standing a", "hold a", "prepare a", "tree", "write a 1", "file a 1", "discard a 1", "tree", "standing a", "hold a", "prepare a", "drop a", "hold a",
+         "prepare a", "write a 3", "drop a", "hold a", "prepare a", "write a 4", "tree", "discard a 4", "tree", "standing a", "hold b-1", "write b-1 7", "hold c", "list", "remove b-1", "discard c 0", "list", "tree", "hold a", "remove a", "tree", "hold z", "discard z 9", "tree", "drop z"]
+told = {}
+for side, program in sides.items():
+    folder = work / f"folders-{side}"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    ran = subprocess.run([program, "folders", folder, *steps], capture_output=True, text=True, env=env)
+    told[side] = ran.stdout.split("\n") + [ran.stderr]
+differ("folders", told["rust"], told["blood"])
+for holder in sides:
+    for other in sides:
+        folder = work / f"held-{holder}-{other}"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
+        holding = subprocess.Popen([sides[holder], "folders", folder, "hold a", "prepare a", "write a 0", "hold b", "say ready", "wait", "drop a"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        while "say ready" not in holding.stdout.readline():
+            pass
+        seen = subprocess.run([sides[other], "folders", folder, "hold a", "standing a", "standing b", "list"], capture_output=True, text=True, env=env).stdout.split("\n")
+        holding.communicate("\n")
+        told[holder, other] = seen + subprocess.run([sides[other], "folders", folder, "standing a", "hold a", "prepare a", "tree"], capture_output=True, text=True, env=env).stdout.split("\n")
+        differ(f"folders held by {holder}, seen by {other}", told["rust", "rust"], told[holder, other])
+for given in ({}, {"BATTLEPLAN_AGENT_DIR": "relative"}, {"BATTLEPLAN_AGENT_DIR": str(work), "BATTLEPLAN_AGENT": " "}, {"BATTLEPLAN_AGENT": "Bob"}, {"LOCALAPPDATA": "x"}, {"XDG_DATA_HOME": "x", "HOME": "y"}):
+    places = {side: subprocess.run([program, "place"], capture_output=True, text=True, env={**env, **given}).stdout.split("\n") for side, program in sides.items()}
+    differ(f"place {given}", places["rust"], places["blood"])
+shutil.rmtree(work, ignore_errors=True)
+print(f"talk: {compared} lines compared, {bad} differences")
+sys.exit(bool(bad))

@@ -23,7 +23,8 @@ pub fn size_of(text: str, largest: [u32; 2]) -> Option<[u32; 2]> {
 }
 priv fn side(text: str, largest: u32) -> Option<u32> {
     if !std.bytes.of_str(text).all({ byte => byte >= '0' && byte <= '9' }) { return .None }
-    let side = (try std.num.parse_u32(text)).ok()?
+    let side: Option<u32> = try std.num.parse_u32(text)
+    let side = side?
     if side >= 1 && side <= largest { .Some(side) } else { .None }
 }
 /// `split_once`.
@@ -60,13 +61,16 @@ priv fn typed(command: agent.registry.Command, arg: agent.registry.Arg, text: st
             }
             game.json.of_text(text)
         }
-        .Int => match (try std.num.parse_i64(text)) {
-            .Ok(number) => game.json.of_i64(number)
-            .Err(_) => fail bad(command, arg, text, "a whole number")
+        .Int => {
+            let number: Option<i64> = try std.num.parse_i64(text)
+            let .Some(number) = number else { fail bad(command, arg, text, "a whole number") }
+            game.json.of_i64(number)
         }
-        .Number => match (try std.num.parse_f64(text)) {
-            .Ok(number) => { if !std.f64.is_finite(number) { fail bad(command, arg, text, "a number") }; game.json.of_f64(number) }
-            .Err(_) => fail bad(command, arg, text, "a number")
+        .Number => {
+            let number: Option<f64> = try std.num.parse_f64(text)
+            let .Some(number) = number else { fail bad(command, arg, text, "a number") }
+            if !std.f64.is_finite(number) { fail bad(command, arg, text, "a number") }
+            game.json.of_f64(number)
         }
         .Switch => {
             if text != "true" && text != "false" { fail bad(command, arg, text, "true or false") }
@@ -117,11 +121,11 @@ priv fn put(mut args: std.json.Value, arg: agent.registry.Arg, move value: std.j
 
 /// The words of a command line, without the program. `folder` is where the caller stands.
 pub fn parse(words: [str], folder: str) -> Asked fails { Refused } {
-    let json = words.contains("--json")
+    let json = words.any({ word => word == "--json" })
     let first: str = if words.is_empty() { "" } else { words[0].clone() }
     if !words.is_empty() && (first == "--version" || first == "-V" || first == "version") { return .Version }
     let helped = first == "help"
-    if words.is_empty() || helped || words.contains("--help") || words.contains("-h") {
+    if words.is_empty() || helped || words.any({ word => word == "--help" || word == "-h" }) {
         let named = until_option(words[if helped { 1 } else { 0 }..])
         let .Some(topic) = topic(named) else { fail Refused { command: .None, failure: unknown_command(first_two(named)) } }
         return .Help { topic, json }
@@ -160,9 +164,7 @@ priv fn arguments(command: agent.registry.Command, words: [str], folder: str) ->
         let word = words[at].clone()
         at += 1
         if !word.starts_with("--") || word.len() == 2 {
-            if placed >= positional.len() {
-                fail agent.Failure.usage("args.unknown", "`${row.name}` takes no more positional arguments, and ${game.text.quoted(word)} is one too many.").with_hint("Run `battleplan-cli ${row.name} --help`.")
-            }
+            if placed >= positional.len() { fail one_too_many(command, word) }
             let value = typed(command, positional[placed], word, folder)?
             put(mut request.args, positional[placed], move value)?
             if !positional[placed].repeat { placed += 1 }
@@ -180,7 +182,8 @@ priv fn arguments(command: agent.registry.Command, words: [str], folder: str) ->
                 }
                 "schema-version" => {
                     let .Some(value) = next_value(inline, words, mut at) else { fail agent.Failure.usage("args.missing", "--schema-version needs a number.") }
-                    let .Some(asked) = (try std.num.parse_u32(value)).ok() else { fail agent.Failure.usage("args.invalid", "--schema-version takes a whole number.") }
+                    let asked: Option<u32> = try std.num.parse_u32(value)
+                    let .Some(asked) = asked else { fail agent.Failure.usage("args.invalid", "--schema-version takes a whole number.") }
                     if asked != agent.SCHEMA_VERSION { fail schema_refused(asked) }
                 }
                 _ => {}
@@ -202,6 +205,10 @@ priv fn arguments(command: agent.registry.Command, words: [str], folder: str) ->
     }
     check(command, request.args)?
     request
+}
+priv fn one_too_many(command: agent.registry.Command, word: str) -> agent.Failure {
+    let name = command.name()
+    agent.Failure.usage("args.unknown", "`$name` takes no more positional arguments, and ${game.text.quoted(word)} is one too many.").with_hint("Run `battleplan-cli $name --help`.")
 }
 /// What stands behind `=`, or the next word.
 priv fn next_value(inline: Option<str>, words: [str], mut at: u64) -> Option<str> {

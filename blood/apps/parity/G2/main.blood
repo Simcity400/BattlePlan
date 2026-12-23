@@ -1,0 +1,23 @@
+/// usage: parity_g2 COMMAND ..: the commands of oracle/entry.rs.
+namespace parity_g2
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let words = std.os.args()
+    let word: Vec<str> = [if at < words.len() { words[at].clone() } else { "" } for at in 0..4u64]
+    provide { std.tasks.PoolTasks, agent.channel.System } { try {
+        match word[0] {
+            "cases" => cases(word[1], word[2])?
+            "whole" => whole(word[1])?
+            "place" => place()
+            "mcp" => provide { Echo } { mcp(words.slice(1, words.len())) }
+            "serve" => serve(word[1], std.num.parse_u64(word[2]) ?? 1)
+            "ask" => ask(word[1], word[2])?
+            "endpoint" => endpoint(word[1], words.slice(2, words.len()))
+            "folders" => folders(word[1], words.slice(2, words.len()))
+            other => { std.sys.Stdio.eprintln("parity_g2 has no command $other"); return 2 }
+        }
+        0
+    } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 1 } } }
+}
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
