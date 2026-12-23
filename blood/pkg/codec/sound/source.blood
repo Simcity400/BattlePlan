@@ -1,3 +1,9 @@
+// Ported from Symphonia 0.6.1.
+// Copyright (c) 2019-2026 The Project Symphonia Developers.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
 namespace codec.sound
 
 /// What stops symphonia. The app gives up on a file for some, skips a packet for others and takes a third kind as its end.

@@ -1,3 +1,9 @@
+// Ported from Symphonia 0.6.1.
+// Copyright (c) 2019-2026 The Project Symphonia Developers.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
 namespace codec.sound
 
 // The Vorbis decoder of symphonia-codec-vorbis 0.6.1. Every sum is in its order, so the samples have the same bits.
