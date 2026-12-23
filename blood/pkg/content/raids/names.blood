@@ -4,7 +4,7 @@ namespace content.raids.names
 pub struct Groups { priv database: content.texts.division_names.Database, pub warnings: Vec<content.parser.Diagnostic> }
 
 pub fn Groups.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Groups needs { content.Reading } fails { content.Failure } {
-    let (database, warnings) = content.texts.division_names.read_directories<content.parser.Diagnostic>(layers, content.texts.division_names.DIRECTORIES, names)?
+    let (database, warnings) = content.texts.division_names.read_directories(layers, content.texts.division_names.DIRECTORIES, names)?
     Groups { database, warnings }
 }
 /// Groups whose file could not be read, and why.
@@ -14,5 +14,5 @@ pub fn Groups.refused(groups: Groups) -> Vec<(str, str)> {
     out
 }
 pub fn Groups.name(groups: Groups, key: str, order: i32, ordered: bool) -> str fails { content.Refused } {
-    groups.database.resolve_any(key, order, ordered) catch { content.Refused { why } => fail content.Refused { why: "name group $key: $why" } }
+    groups.database.resolve_any(key, order, ordered) catch { unresolved => fail content.Refused { why: "name group $key: ${unresolved.why()}" } }
 }

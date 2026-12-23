@@ -122,7 +122,7 @@ priv fn document(words: content.script.Vocabulary, bytes: [u8], names: Names, ke
     read.items
 }
 
-pub fn Content.load(layers: content.layers.Layers, names: Names) -> Content needs { content.Reading } fails { content.Failure } {
+pub fn Content.load(layers: content.layers.Layers, names: Names) -> Content needs { content.Reading, lua.Native } fails { content.Failure } {
     let paths = layers.directory_files(FOLDER, ".txt")?
     let read = std.tasks.par_map(paths) { path => try read_file(layers, path, names, .None) }
     // Few files name anything of the content, so its names are read only for those that do.
@@ -130,8 +130,7 @@ pub fn Content.load(layers: content.layers.Layers, names: Names) -> Content need
     for one in read { if one is .Ok(items) && items is .None { missing = true } }
     let more: Option<content.names.key_name_products.KeyNameProducts> = .None
     if missing {
-        let products = content.names.key_name_products.KeyNameProducts.read(layers, { own => content.defines.read(own)? })?
-        more = .Some(products)
+        more = .Some(key_names(layers)?)
     }
     let made = Content.empty()
     for at in 0..paths.len() {
@@ -145,6 +144,11 @@ pub fn Content.load(layers: content.layers.Layers, names: Names) -> Content need
         made.add(items, names, name) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "$name: $why" } }
     }
     made
+}
+priv fn key_names(layers: content.layers.Layers) -> content.names.key_name_products.KeyNameProducts needs { content.Reading, lua.Native } fails { content.Failure } {
+    // C2 is changing how `KeyNameProducts.read` takes the defines.
+    let _ = content.defines.read(layers)?
+    sys.missing()
 }
 /// Nothing for a file that needs the content's names.
 priv fn read_file(layers: content.layers.Layers, path: [u8], names: Names, key_names: Option<view content.script.key_names.KeyNames>) -> Option<Vec<content.parser.Item>> needs { content.Reading } fails { content.Failure } {

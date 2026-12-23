@@ -1,8 +1,21 @@
+/// How much land every province has, in pixels of the map.
 namespace content.tables.province_area
 
 @derive(Default)
-pub struct ProvinceAreas {
-    pub land: Vec<i64>
-}
+pub struct ProvinceAreas { pub land: Vec<i64> }
 
-pub fn ProvinceAreas.read(layers: content.layers.Layers) -> ProvinceAreas needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn ProvinceAreas.read(layers: content.layers.Layers) -> ProvinceAreas needs { content.Reading } fails { content.Failure } {
+    let files = content.map.terrain.read_default_map(layers)?
+    let definition = files.file("definitions")?
+    let provinces = files.file("provinces")?
+    let definitions = layers.read(definition)?
+    ProvinceAreas { land: count(layers, definitions, provinces) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "Map area from $definition and $provinces: $why" } } }
+}
+/// The picture goes by in pieces and is never held whole.
+priv fn count(layers: content.layers.Layers, definitions: [u8], provinces: str) -> Vec<i64> needs { content.Reading } fails { content.Failure } {
+    let counted = content.map.land_areas.LandAreas.new(definitions)?
+    let wrong: Option<content.Failure> = .None
+    layers.read_pieces(provinces, { piece => if wrong is .None { counted.piece(piece) catch { failure => { wrong = .Some(failure) } } } })?
+    if wrong is .Some(failure) { fail failure.clone() }
+    counted.finish()?
+}

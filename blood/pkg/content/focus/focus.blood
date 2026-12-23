@@ -333,7 +333,7 @@ priv fn cost_of(items: [content.parser.Item]) -> Option<f64> {
 }
 
 /// Days for a point of a focus's cost, if the defines can be read.
-pub fn point_days(layers: content.layers.Layers) -> Option<f64> needs { content.Reading } fails { content.Failure } {
+pub fn point_days(layers: content.layers.Layers) -> Option<f64> needs { content.Reading, lua.Native } fails { content.Failure } {
     let defines = content.defines.read(layers) catch {
         content.Failure { cause: .Content, .. } => return .None
         content.Failure { cause: .Invalid, .. } => return .None

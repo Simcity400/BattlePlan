@@ -1,5 +1,29 @@
+/// The game's numbers for fights at sea.
 namespace content.tables.naval_combat_defines
 
+priv const SUMMARY_FIXED: [(str, str); 14] = [
+    ("NNavy", "BASE_POSITIONING")
+    ("NNavy", "RELATIVE_SURFACE_DETECTION_TO_POSITIONING_FACTOR")
+    ("NNavy", "MAX_POSITIONING_BONUS_FROM_SURFACE_DETECTION")
+    ("NNavy", "HIGHER_SHIP_RATIO_POSITIONING_PENALTY_FACTOR")
+    ("NNavy", "MAX_POSITIONING_PENALTY_FROM_HIGHER_SHIP_RATIO")
+    ("NNavy", "HIGHER_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR")
+    ("NNavy", "MAX_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR")
+    ("NNavy", "SCREENING_EFFICIENCY_PENALTY_ON_MINIMUM_POSITIONING")
+    ("NNavy", "SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CAPITALS")
+    ("NNavy", "SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS")
+    ("NNavy", "CAPITAL_RATIO_FOR_FULL_SCREENING_FOR_CARRIERS")
+    ("NNavy", "CAPITAL_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS")
+    ("NAir", "CARRIER_PLANES_AMOUNT_FOR_POSITIONING")
+    ("NNavy", "SHIP_TO_FLEET_ANTI_AIR_RATIO")
+]
+priv const SUMMARY_INTEGER: [str; 3] = ["MIN_SHIPS_FOR_HIGHER_SHIP_RATIO_PENALTY", "COMBAT_INITIAL_DURATION", "NAVAL_COMBAT_PLANE_MIN_STACKING_PENALTY"]
+priv const SILHOUETTES: [str; 6] = [
+    "SHIP_SILHOUETTE_VALUE_PLANES_CAPITAL", "SHIP_SILHOUETTE_VALUE_PLANES_SCREEN", "SHIP_SILHOUETTE_VALUE_PLANES_CARRIER", "SHIP_SILHOUETTE_VALUE_PLANES_SUPPORT"
+    "SHIP_SILHOUETTE_VALUE_PLANES_CONVOY", "SHIP_SILHOUETTE_VALUE_PLANES_SUBMARINE"
+]
+
+/// Fixed numbers are the game's, in 1/100,000. The lists are in the order of the names above.
 @derive(Eq)
 pub struct Defines {
     pub summary_fixed: [i64; 14]
@@ -13,12 +37,46 @@ pub struct Defines {
     pub piercing: Result<Piercing, str>
     pub positioning_impacts: [i64; 3]
 }
-
 @derive(Eq, Default)
-pub struct Piercing {
-    pub thresholds: Vec<i64>
-    pub critical_values: Vec<i64>
-}
+pub struct Piercing { pub thresholds: Vec<i64>, pub critical_values: Vec<i64> }
 
-pub fn read(layers: content.layers.Layers) -> Defines needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Defines.mission_factor(defines: Defines, mission: i32) -> Option<i64> { sys.missing() }
+/// How many of its planes a carrier sends out on the mission.
+pub fn Defines.mission_factor(defines: Defines, mission: i32) -> Option<i64> { if mission >= 0 && mission.to_u64() < defines.sortie_stance_ratios.len() { .Some(defines.sortie_stance_ratios[mission.to_u64()]) } else { .None } }
+
+pub fn read(layers: content.layers.Layers) -> Defines needs { content.Reading, lua.Native } fails { content.Failure } { from_numbers(content.defines.read(layers)?)? }
+pub fn from_numbers(numbers: content.defines_values.Defines) -> Defines fails { content.Failure } {
+    let read = try read_piercing(numbers)
+    let piercing: Result<Piercing, str> = match move read { .Ok(piercing) => .Ok(piercing), .Err(failure) => .Err(failure.why) }
+    let summary_fixed: [i64; 14] = [0; 14]
+    for at in 0u64..14 {
+        let value = numbers.fixed5(SUMMARY_FIXED[at].0, SUMMARY_FIXED[at].1)?
+        // The game sets these limits when it reads them.
+        summary_fixed[at] = if at >= 1 && at <= 7 || at == 13 { std.num.max(value, 0) } else if at >= 8 && at <= 11 { std.num.max(value, 1_000) } else { value }
+    }
+    let summary_integer: [i32; 3] = [0, 0, 0]
+    for at in 0u64..3 { summary_integer[at] = numbers.int32("NNavy", SUMMARY_INTEGER[at])? }
+    summary_integer[0] = std.num.max(summary_integer[0], 0)
+    let silhouette_planes: [i32; 6] = [0; 6]
+    for at in 0u64..6 { silhouette_planes[at] = numbers.int32("NNavy", SILHOUETTES[at])? }
+    let sortie_stance_ratios = numbers.fixed5_array("NNavy", "CARRIER_OFFENSIVE_STANCE_SORTIE_RATIO")?
+    if sortie_stance_ratios.len() == 0 { fail content.Failure.invalid("empty carrier sortie ratio array") }
+    Defines {
+        summary_fixed
+        summary_integer
+        silhouette_planes
+        screen_cap_reduction_factor: numbers.fixed5("NNavy", "SCREEN_CAP_REDUCTION_FACTOR")?
+        plane_stacking_penalty_effect: numbers.fixed5("NNavy", "NAVAL_COMBAT_PLANE_STACKING_PENALTY_EFFECT")?
+        sortie_stance_ratios
+        base_carrier_sortie_efficiency: numbers.fixed5("NNavy", "BASE_CARRIER_SORTIE_EFFICIENCY")?
+        selected_sortie_initial_time: std.num.max(numbers.int32("NNavy", "SELECTED_SORTIE_INITIAL_TIME")?, 0)
+        piercing
+        positioning_impacts: [
+            numbers.fixed5("NNavy", "DAMAGE_PENALTY_ON_MINIMUM_POSITIONING")?
+            numbers.fixed5("NNavy", "AA_EFFICIENCY_PENALTY_ON_MINIMUM_POSITIONING")?
+            numbers.fixed5("NNavy", "SUBMARINE_REVEAL_ON_MINIMUM_POSITIONING")?
+        ]
+    }
+}
+priv fn read_piercing(numbers: content.defines_values.Defines) -> Piercing fails { content.Failure } {
+    Piercing { thresholds: numbers.fixed5_array("NNavy", "NAVY_PIERCING_THRESHOLDS")?, critical_values: numbers.fixed5_array("NNavy", "NAVY_PIERCING_THRESHOLD_CRITICAL_VALUES")? }
+}

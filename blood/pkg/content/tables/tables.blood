@@ -1,5 +1,7 @@
+/// What the app's texts and tables share: where a value of a script is kept, names of the game's tokens, amounts.
 namespace content.tables
 
+/// Where the game keeps a script's variables and flags.
 @derive(Copy, Eq, Ord, Hash)
 pub enum Store {
     Global
@@ -10,8 +12,22 @@ pub enum Store {
     IndustrialOrganisation(u64)
 }
 
-pub const REFUSED: str = "refusedtoken:"
+/// Begins the text of a token that is not shown.
+pub const REFUSED: str = "refused token: "
 
-pub fn fold_token(key: str) -> str { sys.missing() }
-pub fn fixed_round(value: i64) -> i64 { sys.missing() }
-pub fn stored_text(localisation: content.texts.localisation.Localisation, recorded: str, bytes: [u8], what: str) -> str fails { content.Refused } { sys.missing() }
+pub fn fold_token(key: str) -> str { content.parser.fold_token(key) }
+
+/// Whether something with these hours still goes on. An end that is not after the start means none.
+pub fn ongoing(start_hour: i32, end_hour: i32, hour: i32) -> bool { end_hour <= start_hour || hour < end_hour }
+
+/// To whole numbers, halves away from zero.
+pub fn fixed_round(value: i64) -> i64 { (if value < 0 { value.wrapping_sub(50_000) } else { value.wrapping_add(50_000) }) / content.tables.state_resources.ONE }
+
+/// A text that the game stored without its key: it is only right in the language of the recording.
+pub fn stored_text(language: str, recorded: str, bytes: [u8], what: str) -> str fails { content.Refused } {
+    if bytes.len() > 0 && language.is_empty() {
+        fail content.Refused { why: "$what is text the game stored in $recorded without its key, and the game language it would be shown in is unknown" }
+    }
+    if bytes.len() > 0 && recorded != language { fail content.Refused { why: "$what is text the game stored in $recorded without its key, and the viewer's language is $language" } }
+    std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "$what is not UTF-8" } }
+}

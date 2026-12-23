@@ -1,11 +1,90 @@
+/// The categories of states, and the colours the map shows them in.
 namespace content.units.state_categories
 
+@derive(Default)
 pub struct Database {
     pub names: Vec<Vec<u8>>
     pub colors: Vec<Option<content.script.color_reads.ColorReads>>
     pub notes: Vec<str>
+    /// The first file that could not be read: what it would have changed nobody knows.
+    priv gap: Option<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.find(database: Database, name: [u8]) -> Option<[u8]> from { database, name } fails { content.Refused } { sys.missing() }
-pub fn Database.color(database: Database, name: [u8]) -> Option<[f32; 4]> from { database, name } fails { content.Refused } { sys.missing() }
+priv fn Database.place(database: Database, name: [u8]) -> Option<u64> {
+    let text = content.parser.c_string(name)
+    for at in 0..database.names.len() { if content.parser.same_word(database.names[at], text) { return .Some(at) } }
+    .None
+}
+priv fn Database.whole(database: Database) fails { content.Refused } { if database.gap is .Some(why) { fail content.Refused { why: "state-category definitions uncertain: $why" } } }
+/// The name as the content writes it.
+pub fn Database.find(database: Database, name: [u8]) -> Option<[u8]> from { database } fails { content.Refused } {
+    database.whole()?
+    if database.place(name) is .Some(at) { .Some(database.names[at]) } else { .None }
+}
+/// Nothing for a category without a colour.
+pub fn Database.color(database: Database, name: [u8]) -> Option<[f32; 4]> fails { content.Refused } {
+    database.whole()?
+    let .Some(at) = database.place(name) else { fail content.Refused { why: "state category ${std.text.from_utf8_lossy(name)} is not declared" } }
+    if database.colors[at] is .Some(reads) { .Some(reads.color) } else { .None }
+}
+
+@derive(Copy)
+priv enum Node { File, Categories, Category, Maximums, Modifier(content.script.modifiers.Node) }
+priv fn shape(words: content.script.Vocabulary, node: Node, field: content.script.native.Field, names: content.script.key_names.KeyNames, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<Node> {
+    let inner: content.script.modifiers.Node = match node {
+        .File => return if field.keyword_is("state_categories") { .Object(.Categories) } else { .Skip }
+        .Categories => return .Object(.Category)
+        .Category => {
+            if field.keyword_is("color") { return .Color }
+            if field.keyword_is("buildings_max_level") { return .Object(.Maximums) }
+            .Modifier
+        }
+        .Maximums => return .One
+        .Modifier(inner) => inner
+    }
+    content.script.modifiers.shape(inner, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ inner => Node.Modifier(inner) })
+}
+
+/// Adds the categories of a file: each name once, with the last colour that any of its blocks gives.
+priv fn Database.add_file(mut database: Database, words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) fails { content.Failure } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read(words, input, .KeepMark, .File(Node.File), .Some(names), { node, field => shape(words, node, field, names, mut undecided) })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("state categories: ${cause.text()}") }
+    if undecided.len() > 0 { fail content.Failure.content("state categories: ${undecided[0].text()}") }
+    for note in read.misreads { database.notes.push(note.text()) }
+    for root in read.items {
+        if !root.keyword_is("state_categories") { continue }
+        let .Some(categories) = root.value.items() else { continue }
+        for item in categories {
+            let key: Vec<u8> = item.key.clone() ?? []
+            let name = content.parser.c_string(key).to_vec()
+            let found = database.place(name)
+            let at = found ?? database.names.len()
+            if found is .None {
+                database.names.push(name)
+                database.colors.push(.None)
+            }
+            let .Some(fields) = item.value.items() else { continue }
+            for field in fields {
+                if !field.keyword_is("color") { continue }
+                let reads = database.colors[at].clone() ?? content.script.color_reads.ColorReads.new()
+                reads.read(field)
+                database.colors[at] = .Some(reads)
+            }
+        }
+    }
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database.default()
+    for path in content.layers.script_files(layers, "common/state_category/", ".txt")? {
+        let bytes = layers.read(path)?
+        let added = try database.add_file(layers.words(), bytes, names)
+        if added is .Err(failure) {
+            let why = "State categories unavailable in ${content.layers.display(path)}: ${failure.why}"
+            if database.gap is .None { database.gap = .Some(why.clone()) }
+            database.notes.push(why)
+        }
+    }
+    database
+}

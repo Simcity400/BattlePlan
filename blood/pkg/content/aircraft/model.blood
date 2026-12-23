@@ -363,5 +363,5 @@ priv fn listed_origins(layer_origins: [Origin]) -> Vec<Origin> {
 pub fn normalize_language(language: str) -> str {
     let trimmed: view str = game.text.trim(language)
     let from: u64 = if trimmed.starts_with("l_") { 2 } else { 0 }
-    if from == trimmed.len() { "english" } else { trimmed[from..] }
+    if from == trimmed.len() { "english" } else { "${trimmed[from..]}" }
 }

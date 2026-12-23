@@ -1,22 +1,186 @@
+/// The abilities of army and navy leaders: their pictures, names and what they do.
 namespace content.units.abilities
 
 @derive(Eq, Default)
 pub struct AbilitySprites {
     pub by_token: std.BTreeMap<Vec<u8>, str>
     pub definitions: std.BTreeMap<Vec<u8>, Definition>
-    pub warnings: Vec<content.map.states.Diagnostic>
+    pub warnings: Vec<content.parser.Diagnostic>
 }
 
 @derive(Eq)
 pub struct Definition {
+    /// Keys of texts.
     pub name: Vec<u8>
     pub description: Vec<u8>
+    /// Of the country, of the leader and of his units.
     pub modifiers: [content.script.modifiers.Modifiers; 3]
     pub adjusters: Vec<content.names.unit_leader.Adjuster>
+    /// Once, every hour and every day.
     pub effects: [Vec<content.parser.Item>; 3]
 }
 
-pub fn read(layers: content.layers.Layers) -> AbilitySprites needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn AbilitySprites.sprite(ability_sprites: AbilitySprites, token: [u8]) -> Option<view str> from { ability_sprites, token } { sys.missing() }
-pub fn AbilitySprites.name_key(ability_sprites: AbilitySprites, token: [u8]) -> Option<view str> from { ability_sprites, token } { sys.missing() }
-pub fn AbilitySprites.definition(ability_sprites: AbilitySprites, token: [u8]) -> Option<view Definition> from { ability_sprites, token } { sys.missing() }
+pub fn AbilitySprites.sprite(abilities: AbilitySprites, token: [u8]) -> Option<str> { abilities.by_token.get_cloned(token.to_vec()) }
+pub fn AbilitySprites.definition(abilities: AbilitySprites, token: [u8]) -> Option<view Definition> from { abilities } { abilities.definitions.get_view(token.to_vec()) }
+/// Nothing for a name that is no text.
+pub fn AbilitySprites.name_key(abilities: AbilitySprites, token: [u8]) -> Option<str> {
+    let .Some(definition) = abilities.definition(token) else { return .None }
+    (try std.text.from_utf8_slice(definition.name)).ok()
+}
+
+/// An ability is known by its place in the file.
+@derive(Copy)
+priv enum Node { File, Abilities, Ability(u64), Mtth, UnitModifiers(u64), Adjuster, Modifier(content.script.modifiers.Node) }
+
+/// What the reading of a file knows of its abilities.
+priv struct Reading {
+    /// The scope of an ability's effects, which its type decides.
+    scopes: Vec<u32>
+    /// The terrains whose adjusters an ability has already.
+    adjusters: Vec<Vec<str>>
+    undecided: Vec<content.script.modifiers.Undecided>
+}
+
+priv fn is_own_adjuster(word: str) -> bool { word is "night" | "amphibious" | "river" | "fort" | "snow" }
+
+priv fn shape(node: Node, field: content.script.native.Field, terrains: Map<str, Vec<u8>>, mut reading: Reading) -> content.script.native.Shape<Node> {
+    let word = field.word()
+    match node {
+        .File => if word == "ability" { .Object(.Abilities) } else { .Skip }
+        .Abilities => {
+            reading.scopes.push(content.script.scopes.ScopeKind.Country.bit())
+            reading.adjusters.push([])
+            .Object(.Ability(reading.scopes.len() - 1))
+        }
+        .Ability(ability) => match word {
+            "allowed" => .Trigger
+            "ai_will_do" => .Object(.Mtth)
+            "one_time_effect" | "hourly_effect" | "daily_effect" | "end_effect" => .EffectIn(reading.scopes[ability])
+            "country_modifiers" | "leader_modifiers" => .Object(.Modifier(.Modifier))
+            "unit_modifiers" => .Object(.UnitModifiers(ability))
+            "type" => {
+                let kind: content.script.scopes.ScopeKind = match field.value_word() {
+                    "army_leader" | "navy_leader" => .Character
+                    "state" => .State
+                    "air_zone" | "naval_zone" => .StrategicRegion
+                    "target" | "country" => .Country
+                    _ => return .Skip
+                }
+                reading.scopes[ability] = kind.bit()
+                .One
+            }
+            _ => .One
+        }
+        .Mtth => content.script.native.mean_time_to_happen(field)
+        .UnitModifiers(ability) => {
+            if is_own_adjuster(word) || word.len() > 0 && terrains.contains(word) {
+                let repeated = reading.adjusters[ability].contains(word)
+                reading.adjusters[ability].push(word.clone())
+                // The game keeps the adjuster of the terrain "none" at the place of those it does not know yet.
+                let default = word == "none"
+                return if repeated == default { .Object(.Adjuster) } else if repeated { .One } else { .Twice(.Adjuster) }
+            }
+            modifier(.Modifier, field, mut reading)
+        }
+        .Adjuster => if word is "attack" | "defence" | "movement" { .One } else { .Skip }
+        .Modifier(inner) => modifier(inner, field, mut reading)
+    }
+}
+priv fn modifier(node: content.script.modifiers.Node, field: content.script.native.Field, mut reading: Reading) -> content.script.native.Shape<Node> {
+    content.script.modifiers.shape(node, field, { _ => .None }, mut reading.undecided).map({ inner => Node.Modifier(inner) })
+}
+
+/// Adds the abilities of a file. The first of several with one name counts.
+priv fn add_file(words: content.script.Vocabulary, input: [u8], mut abilities: AbilitySprites, terrains: Map<str, Vec<u8>>, names: content.script.key_names.KeyNames) -> Vec<content.parser.Diagnostic> fails { content.Failure } {
+    let reading = Reading { scopes: [], adjusters: [], undecided: [] }
+    let document = content.script.native.read(words, input, .KeepMark, .File(Node.File), .Some(names), { node, field => shape(node, field, terrains, mut reading) })
+    if document.unsettled is .Some(cause) { fail content.Failure.content("abilities: ${cause.text()}") }
+    if reading.undecided.len() > 0 { fail content.Failure.content("abilities: ${reading.undecided[0].text()}") }
+    for root in document.items {
+        if !root.keyword_is("ability") { continue }
+        for item in content.fields.block(root.value, "ability")? {
+            let .Some(key) = item.key else { fail content.Failure.content("ability has no token") }
+            let token = content.parser.c_string(key).to_vec()
+            let (sprite, definition) = read_ability(token, item.value, terrains)?
+            if !abilities.by_token.contains(token) { abilities.by_token.insert(token.clone(), "${sprite}_animated") }
+            if !abilities.definitions.contains(token) { abilities.definitions.insert(token, definition) }
+        }
+    }
+    let notes: Vec<content.parser.Diagnostic> = []
+    for note in document.misreads { notes.push(content.parser.Diagnostic { kind: note.kind, text: note.text() }) }
+    notes
+}
+
+priv const MODIFIER_LISTS: [str; 3] = ["country_modifiers", "leader_modifiers", "unit_modifiers"]
+priv const EFFECT_LISTS: [str; 3] = ["one_time_effect", "hourly_effect", "daily_effect"]
+priv fn which(item: content.parser.Item, names: [str]) -> Option<u64> {
+    for at in 0..names.len() { if item.keyword_is(names[at]) { return .Some(at) } }
+    .None
+}
+
+/// The picture's name and what the ability does.
+priv fn read_ability(token: [u8], value: content.parser.Value, terrains: Map<str, Vec<u8>>) -> (str, Definition) fails { content.Failure } {
+    let name = std.text.from_utf8_slice(token) catch { std.Malformed {} => fail content.Failure.content("ability token is not UTF-8") }
+    let sprite = "GFX_ability_$name"
+    let description = token.to_vec()
+    description.push_str("_desc")
+    let none = content.script.modifiers.Modifiers.default()
+    let definition = Definition { name: token.to_vec(), description, modifiers: [none.clone(), none.clone(), none], adjusters: [], effects: [[], [], []] }
+    for field in content.fields.block(value, "ability definition")? {
+        if field.keyword_is("name") || field.keyword_is("desc") {
+            let .Some(key) = field.value.read_string() else { fail content.Failure.content("ability $name display key is not a string") }
+            if field.keyword_is("name") { definition.name = key } else { definition.description = key }
+        } else if field.keyword_is("icon") {
+            let icon = field.value.read_str() catch { refused => fail content.Failure.content("ability $name icon: ${refused.why()}") }
+            if icon.is_empty() || icon == "{" { fail content.Failure.content("ability $name icon ${game.text.quoted(icon)} is not a supported sprite name") }
+            sprite = icon
+        } else if which(field, MODIFIER_LISTS) is .Some(list) {
+            if field.value.items() is .Some(entries) {
+                for entry in entries {
+                    let terrain: Option<Vec<u8>> = if list == 2 { terrain_of(entry, terrains) } else { .None }
+                    if terrain is .Some(terrain) { read_adjuster(terrain, entry, mut definition.adjusters)? } else { definition.modifiers[list].read(entry) }
+                }
+            }
+        } else if which(field, EFFECT_LISTS) is .Some(list) {
+            if field.value.items() is .Some(entries) { for entry in entries { definition.effects[list].push(entry.clone()) } }
+        }
+    }
+    (sprite, definition)
+}
+/// The terrain, or one of the game's own words for a situation, that an entry is about.
+priv fn terrain_of(entry: content.parser.Item, terrains: Map<str, Vec<u8>>) -> Option<Vec<u8>> {
+    let .Some(keyword) = entry.keyword() else { return .None }
+    let word = content.script.native.fold_word(keyword)
+    if is_own_adjuster(word) { .Some(std.bytes.of_str(word)) } else { terrains.get_cloned(word) }
+}
+priv fn read_adjuster(terrain: [u8], entry: content.parser.Item, mut adjusters: Vec<content.names.unit_leader.Adjuster>) fails { content.Failure } {
+    let key = std.text.from_utf8_slice(terrain) catch { std.Malformed {} => fail content.Failure.content("ability adjuster token is not UTF-8") }
+    let place = adjusters.len()
+    for at in 0..adjusters.len() { if place == adjusters.len() && adjusters[at].key == key { place = at } }
+    if place == adjusters.len() { adjusters.push(content.names.unit_leader.Adjuster { key, attack: 0, defence: 0, movement: 0 }) }
+    let .Some(components) = entry.value.items() else { return }
+    for component in components {
+        let .Some(value) = content.script.modifiers.read_fixed5(component) else { continue }
+        if component.keyword_is("attack") {
+            adjusters[place].attack = value
+        } else if component.keyword_is("defence") {
+            adjusters[place].defence = value
+        } else if component.keyword_is("movement") {
+            adjusters[place].movement = value
+        }
+    }
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> AbilitySprites needs { content.Reading } fails { content.Failure } {
+    let paths = content.layers.database_paths(layers, "common/abilities/")?
+    let terrains: Map<str, Vec<u8>> = Map.new()
+    for category in content.map.terrain.read_definitions(layers)?.categories { terrains.insert(content.script.native.fold_word(category.name), category.name.clone()) }
+    let abilities = AbilitySprites.default()
+    for path in paths {
+        let name = content.layers.display(path)
+        let bytes = layers.read(path)?
+        let notes = add_file(layers.words(), bytes, mut abilities, terrains, names) catch { content.Failure { why, .. } => fail content.Failure.content("$name: $why") }
+        for note in notes { abilities.warnings.push(content.parser.Diagnostic { kind: note.kind, text: "$name: ${note.text}" }) }
+    }
+    abilities
+}

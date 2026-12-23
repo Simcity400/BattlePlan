@@ -1,33 +1,345 @@
+/// The aircraft that a game's files have, for the list to choose one from. What a recording has is worked out once; what is
+/// shown over it, with other mods and in another language, is made from that.
 namespace content.aircraft
 
-pub struct RecordingIndex {}
-
-pub struct PresentationInput {
-    pub layers: content.layers.Layers
-    pub localisation: Option<content.texts.localisation.Localisation>
-    pub language: str
-    pub visual_mods: Vec<content.aircraft.model.VisualModKey>
-    pub visual_revision: str
-    pub visual_warnings: Vec<str>
-}
-
+/// The designs of a recording's aircraft.
 @derive(Eq)
 pub struct RecordedDesigns {
     pub recording_revision: str
     pub designs: Vec<content.aircraft.model.RecordedDesign>
+    /// Names of mods by their ids.
     pub mods: std.BTreeMap<str, str>
     pub recorded_language: str
     pub warnings: Vec<str>
 }
 
-pub fn installed_entries(recording: RecordingIndex, input: PresentationInput, installed_origin_id: str, cancel: content.layers.Stop) -> Vec<content.aircraft.model.AircraftEntry> fails { content.Failure } { sys.missing() }
-pub fn RecordingIndex.build(recorded_designs: RecordedDesigns, recorded_layers: content.layers.Layers, recorded_localisation: Option<content.texts.localisation.Localisation>) -> RecordingIndex needs { content.Reading } { sys.missing() }
-pub fn RecordingIndex.recording_revision(recording_index: RecordingIndex) -> view str from { recording_index } { sys.missing() }
-pub fn RecordingIndex.recorded_stack_key(recording_index: RecordingIndex) -> [u8; 32] { sys.missing() }
-pub fn RecordingIndex.designs(recording_index: RecordingIndex) -> [content.aircraft.model.RecordedDesign] from { recording_index } { sys.missing() }
-pub fn RecordingIndex.mods(recording_index: RecordingIndex) -> view std.BTreeMap<str, str> from { recording_index } { sys.missing() }
-pub fn RecordingIndex.recorded_language(recording_index: RecordingIndex) -> view str from { recording_index } { sys.missing() }
-pub fn RecordingIndex.recorded_catalogue(recording_index: RecordingIndex) -> view content.aircraft.model.CatalogueIndex from { recording_index } { sys.missing() }
-pub fn RecordingIndex.warnings(recording_index: RecordingIndex) -> [str] from { recording_index } { sys.missing() }
-pub fn PresentationInput.recorded(layers: content.layers.Layers, localisation: Option<content.texts.localisation.Localisation>, language: str) -> PresentationInput needs { content.Reading } { sys.missing() }
-pub fn PresentationInput.version(presentation_input: PresentationInput, recording_revision: str) -> content.aircraft.model.PresentationVersion { sys.missing() }
+/// Gathers designs from the rows of a recording.
+@derive(Default)
+pub struct DesignRows { priv found: std.BTreeMap<(str, str), std.BTreeSet<str>> }
+/// A design of this equipment with this model, and the names it goes by. Texts that are none are left out.
+pub fn DesignRows.note(mut rows: DesignRows, equipment: str, entity: [u8], names: [Vec<u8>]) {
+    let model = std.text.from_utf8_slice(entity) catch { std.Malformed {} => return }
+    if model.is_empty() { return }
+    let key = (equipment.clone(), model)
+    let labels = rows.found.remove(key) ?? std.BTreeSet.new()
+    for name in names {
+        let text = std.text.from_utf8_slice(name) catch { std.Malformed {} => continue }
+        let trimmed: str = game.text.trim(text).to_owned()
+        if !trimmed.is_empty() { let _ = labels.insert(trimmed) }
+    }
+    rows.found.insert(key, labels)
+}
+pub fn DesignRows.designs(rows: DesignRows, recording_revision: str, mods: std.BTreeMap<str, str>, language: str, warnings: Vec<str>) -> RecordedDesigns {
+    let designs: Vec<content.aircraft.model.RecordedDesign> = []
+    rows.found.for_each { key, variants => designs.push(content.aircraft.model.RecordedDesign { equipment: key.0.clone(), model: key.1.clone(), variants: variants.to_vec_cloned() }) }
+    RecordedDesigns { recording_revision: recording_revision.clone(), designs, mods: mods.clone(), recorded_language: content.aircraft.model.normalize_language(language), warnings: warnings.clone() }
+}
+
+/// What the recording's own files say of its aircraft.
+pub struct RecordingIndex {
+    pub recording_revision: str
+    /// Equal keys, equal files: whoever keeps an index compares this and the revision.
+    pub recorded_stack_key: [u8; 32]
+    pub designs: Vec<content.aircraft.model.RecordedDesign>
+    pub mods: std.BTreeMap<str, str>
+    pub recorded_language: str
+    pub recorded_catalogue: content.aircraft.model.CatalogueIndex
+    pub warnings: Vec<str>
+    priv equipment: content.names.equipment.Database
+    priv pools: content.graphics.equipment_graphics.Content
+    priv roster: Option<content.map.mesh.descriptors.Roster>
+}
+
+pub fn RecordingIndex.build(recorded: RecordedDesigns, recorded_layers: content.layers.Layers, localisation: Option<view content.texts.localisation.Localisation>) -> RecordingIndex needs { content.Reading, lua.Native, sys.maths.C } {
+    let layers = recorded_layers.without_overlays() ?? recorded_layers
+    let warnings: Vec<str> = recorded.warnings.clone()
+    let equipment = read_equipment(layers) catch { content.Failure { why, .. } => {
+        warnings.push("Which names are aircraft cannot be told from equipment: the equipment database is refused ($why), so no aircraft is listed")
+        content.names.equipment.Database { equipment: [], misreads: [], lost: .None }
+    } }
+    let pools = read_pools(layers, mut warnings) catch { content.Failure { why, .. } => {
+        warnings.push("Graphics pools are refused ($why), so no pool makes a name an aircraft's")
+        content.graphics.equipment_graphics.Content.empty()
+    } }
+    let read = try content.map.mesh.descriptors.Roster.read(layers)
+    let roster: Option<content.map.mesh.descriptors.Roster> = .None
+    match move read {
+        .Ok(found) => { roster = .Some(found) }
+        .Err(failure) => warnings.push("The descriptor roster is refused: ${failure.why}")
+    }
+    let key = layers.art_stack_key()
+    let version = content.aircraft.model.PresentationVersion { recording_revision: recorded.recording_revision.clone(), content_stack_key: key, visual_mods: [], visual_revision: "", language: recorded.recorded_language.clone() }
+    let catalogue = if roster is .Some(roster) {
+        build_index(version, roster, layers, .None, equipment, pools, recorded.designs, recorded.mods, localisation, warnings)
+    } else {
+        content.aircraft.model.CatalogueIndex.new(version, [], [], warnings)
+    }
+    RecordingIndex {
+        recording_revision: recorded.recording_revision.clone()
+        recorded_stack_key: key
+        designs: recorded.designs.clone()
+        mods: recorded.mods.clone()
+        recorded_language: recorded.recorded_language.clone()
+        recorded_catalogue: catalogue
+        warnings
+        equipment
+        pools
+        roster
+    }
+}
+/// Every kind of equipment, or a refusal.
+priv fn read_equipment(layers: content.layers.Layers) -> content.names.equipment.Database needs { content.Reading, lua.Native } fails { content.Failure } {
+    // C2 is changing how the equipment takes the defines.
+    let _ = content.defines.read(layers)?
+    sys.missing()
+}
+priv fn read_pools(layers: content.layers.Layers, mut warnings: Vec<str>) -> content.graphics.equipment_graphics.Content needs { content.Reading, lua.Native } fails { content.Failure } {
+    let default_map = content.map.terrain.read_default_map(layers)?
+    let names = content.graphics.equipment_graphics.Names.read(layers, default_map, mut warnings)?
+    content.graphics.equipment_graphics.Content.load(layers, names)?
+}
+
+/// The files that are shown now, in the language of the window.
+pub struct PresentationInput {
+    pub layers: content.layers.Layers
+    pub localisation: Option<view content.texts.localisation.Localisation>
+    pub language: str
+    pub visual_mods: Vec<content.aircraft.model.VisualModKey>
+    pub visual_revision: str
+    pub visual_warnings: Vec<str>
+}
+pub fn PresentationInput.recorded(layers: content.layers.Layers, localisation: Option<view content.texts.localisation.Localisation>, language: str) -> PresentationInput from { layers, localisation } {
+    PresentationInput { layers, localisation, language: language.clone(), visual_mods: [], visual_revision: "", visual_warnings: [] }
+}
+/// Changes whenever another list would come out.
+pub fn PresentationInput.version(input: PresentationInput, recording_revision: str) -> content.aircraft.model.PresentationVersion needs { content.Reading } {
+    content.aircraft.model.PresentationVersion {
+        recording_revision: recording_revision.clone()
+        content_stack_key: input.layers.presentation().art_stack_key()
+        visual_mods: input.visual_mods.clone()
+        visual_revision: input.visual_revision.clone()
+        language: content.aircraft.model.normalize_language(input.language)
+    }
+}
+
+/// The list with the artwork that is shown now. A model that only the recorded files can draw is drawn from them.
+pub fn RecordingIndex.presented(recording: RecordingIndex, input: PresentationInput) -> content.aircraft.model.CatalogueIndex needs { content.Reading, sys.maths.C } {
+    let version = input.version(recording.recording_revision)
+    let shown = input.layers.presentation()
+    let warnings: Vec<str> = recording.warnings.clone()
+    for warning in input.visual_warnings { warnings.push(warning.clone()) }
+    let read: Option<content.map.mesh.descriptors.Roster> = .None
+    let same = recording.roster is .Some(_) && shown.art_stack_key() == recording.recorded_stack_key && shown.visual_mod_names().len() == 0
+    if !same {
+        read = .Some(content.map.mesh.descriptors.Roster.read(shown) catch { content.Failure { why, .. } => {
+            warnings.push("The descriptor roster is refused: $why")
+            return content.aircraft.model.CatalogueIndex.new(version, [], [], warnings)
+        } })
+    }
+    let below_read: Option<content.map.mesh.descriptors.Roster> = .None
+    let below_layers = shown.without_overlays()
+    let below_is_recorded = false
+    if below_layers is .Some(below) {
+        below_is_recorded = recording.roster is .Some(_) && below.art_stack_key() == recording.recorded_stack_key
+        if !below_is_recorded {
+            let found = try content.map.mesh.descriptors.Roster.read(below)
+            match move found {
+                .Ok(roster) => { below_read = .Some(roster) }
+                .Err(failure) => warnings.push("The recorded descriptor roster is refused: ${failure.why}")
+            }
+        }
+    }
+    let below_roster: Option<view content.map.mesh.descriptors.Roster> = if below_is_recorded { as_view(recording.roster) } else { as_view(below_read) }
+    let roster: Option<view content.map.mesh.descriptors.Roster> = if same { as_view(recording.roster) } else { as_view(read) }
+    let .Some(shown_roster) = roster else { return content.aircraft.model.CatalogueIndex.new(version, [], [], warnings) }
+    let fallback: Option<Below> = .None
+    if below_layers is .Some(layers) && below_roster is .Some(roster) { fallback = .Some(Below { layers, roster }) } else {}
+    build_index(version, shown_roster, shown, fallback, recording.equipment, recording.pools, recording.designs, recording.mods, input.localisation, warnings)
+}
+priv fn as_view(roster: Option<content.map.mesh.descriptors.Roster>) -> Option<view content.map.mesh.descriptors.Roster> from { roster } { if roster is .Some(own) { .Some(own) } else { .None } }
+
+/// The aircraft that one installed mod has and the recording may lack.
+pub fn installed_entries(recording: RecordingIndex, input: PresentationInput, installed_origin_id: str) -> Vec<content.aircraft.model.AircraftEntry> needs { content.Reading, lua.Native, sys.maths.C } fails { content.Failure } {
+    let layers = input.layers.presentation()
+    layers.check_stop()?
+    let there = false
+    for at in 0..layers.count() { if layers.layer(at).id == installed_origin_id && layers.layer(at).visual_mod_name is .Some(_) { there = true } }
+    if !there { return [] }
+    let equipment = read_equipment(layers)?
+    let warnings: Vec<str> = []
+    let pools = read_pools(layers, mut warnings)?
+    layers.check_stop()?
+    let roster = content.map.mesh.descriptors.Roster.read(layers)?
+    let localisation = (try content.texts.localisation.read(layers, input.language)).ok()
+    layers.check_stop()?
+    let texts: Option<view content.texts.localisation.Localisation> = if localisation is .Some(own) { .Some(own) } else { .None }
+    let index = build_index(input.version(recording.recording_revision), roster, layers, .None, equipment, pools, [], std.BTreeMap.new(), texts, warnings)
+    layers.check_stop()?
+    let entries: Vec<content.aircraft.model.AircraftEntry> = []
+    for at in 0..index.len() {
+        let entry = index.entry(at)
+        if entry.origin is .Some(origin) { if origin is .Mod { id, .. } { if id == installed_origin_id { entries.push(entry.to_owned()) } } }
+    }
+    entries
+}
+
+/// The recorded files below the mods that are shown over them.
+@derive(Copy)
+priv struct Below { layers: content.layers.Layers, roster: view content.map.mesh.descriptors.Roster }
+
+priv fn build_index(version: content.aircraft.model.PresentationVersion, roster: content.map.mesh.descriptors.Roster, layers: content.layers.Layers, below: Option<Below>, equipment: content.names.equipment.Database, pools: content.graphics.equipment_graphics.Content, designs: [content.aircraft.model.RecordedDesign], mods: std.BTreeMap<str, str>, localisation: Option<view content.texts.localisation.Localisation>, warnings: Vec<str>) -> content.aircraft.model.CatalogueIndex needs { content.Reading } {
+    let pairs: Vec<(str, str)> = []
+    let variants: std.BTreeMap<str, std.BTreeSet<str>> = std.BTreeMap.new()
+    for design in designs {
+        pairs.push((design.equipment.clone(), design.model.clone()))
+        let own = variants.remove(design.model) ?? std.BTreeSet.new()
+        for variant in design.variants { let _ = own.insert(variant.clone()) }
+        variants.insert(design.model.clone(), own)
+    }
+    let listing = content.graphics.equipment_graphics.aircraft.Catalogue.build(roster, equipment, pools, pairs, false)
+    let suppliers = origins_of(layers, mods)
+    let below_suppliers: Vec<content.aircraft.model.Origin> = if below is .Some(below) { origins_of(below.layers, mods) } else { [] }
+    let tags = known_country_tags(layers)
+    let entries: Vec<content.aircraft.model.AircraftEntry> = []
+    for entry in listing.entries {
+        let titles = titles_of(entry, equipment, localisation)
+        // The files that draw it: the shown ones, or the recorded ones if only those can.
+        let recorded = if below is .Some(below) { drawn_by(below.roster, entry) } else { false }
+        let kind: content.aircraft.model.AircraftKind = match entry.kind { .Entity => .Entity, .Mesh => .Mesh, .Unregistered => .Unregistered }
+        let origin: Option<content.aircraft.model.Origin> = .None
+        let refusal = entry.refusal.clone()
+        if below is .Some(below) && recorded {
+            kind = if below.roster.has_entity(entry.name) { .Entity } else { .Mesh }
+            origin = origin_of(below.roster, below.layers, below_suppliers, entry.name)
+            refusal = .None
+        } else {
+            origin = origin_of(roster, layers, suppliers, entry.name)
+        }
+        let references = entry.references.to_vec_cloned()
+        entries.push(content.aircraft.model.AircraftEntry {
+            name: entry.name.clone()
+            kind
+            label: content.aircraft.model.primary_label(entry.name, titles)
+            titles
+            variants: if variants.get_cloned(entry.name) is .Some(own) { own.to_vec_cloned() } else { [] }
+            country: registered_country(tags, references, entry.name)
+            references
+            refusal
+            origin
+        })
+    }
+    let told: Vec<str> = warnings.clone()
+    for line in listing.diagnostics { told.push(line.clone()) }
+    content.aircraft.model.CatalogueIndex.new(version, entries, suppliers, told)
+}
+
+/// Whether these files draw a model that the shown ones refuse.
+priv fn drawn_by(roster: content.map.mesh.descriptors.Roster, entry: content.graphics.equipment_graphics.aircraft.Entry) -> bool {
+    let .Some(refused) = entry.refusal else { return false }
+    let registered = match refused.kind {
+        .Declaration => roster.has_entity(entry.name)
+        .Unregistered => roster.has_entity(entry.name) || roster.mesh_definitions().contains(entry.name)
+        _ => false
+    }
+    registered && content.graphics.equipment_graphics.aircraft.refusal(roster, entry.name) is .None
+}
+
+/// What the model is called, from the names of the equipment that leads to it.
+priv fn titles_of(entry: content.graphics.equipment_graphics.aircraft.Entry, equipment: content.names.equipment.Database, localisation: Option<view content.texts.localisation.Localisation>) -> Vec<str> {
+    let titles: Vec<str> = []
+    let .Some(texts) = localisation else { return titles }
+    entry.references.for_each { reference =>
+        let title: Option<str> = match reference {
+            .Pool { equipment: folded, .. } => title_of(texts, spelled(equipment, folded))
+            .Ladder { key, prefix } => {
+                let own: Option<str> = .None
+                if prefix is .Some(prefix) && texts.defines("${prefix}_$key") { own = title_of(texts, "${prefix}_$key") } else {}
+                if own is .None { title_of(texts, key) } else { own }
+            }
+            .Design { equipment: named } => title_of(texts, named)
+            .CloneOf { .. } => .None
+            .ClonedBy { .. } => .None
+        }
+        if title is .Some(title) { if !titles.contains(title) { titles.push(title.clone()) } }
+    }
+    titles
+}
+/// The name as the content writes it.
+priv fn spelled(equipment: content.names.equipment.Database, folded: str) -> str {
+    if equipment.named(folded) is .Some(kind) { (try std.text.from_utf8_slice(kind.name)).ok() ?? folded.clone() } else { folded.clone() }
+}
+/// Nothing for a text that is missing or empty.
+priv fn title_of(texts: content.texts.localisation.Localisation, key: str) -> Option<str> {
+    if texts.get(key) is .None { return .None }
+    let raw = texts.localise(key) catch {
+        content.texts.localisation.Unlocalised { cause: .Withheld(_), .. } => return .Some(content.texts.localisation.WITHHELD_TEXT.clone())
+        _ => return .None
+    }
+    let plain = content.texts.localisation.plain_text(raw) catch { content.Refused { .. } => return .None }
+    if game.text.trim(plain).len() == 0 { .None } else { .Some(plain) }
+}
+
+priv fn normalized_tag(value: str) -> Option<str> {
+    if value.len() != 3 { return .None }
+    for byte in std.bytes.of_str(value) { if !(byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9') { return .None } }
+    .Some(std.text.ascii_upper_str(value))
+}
+priv fn known_country_tags(layers: content.layers.Layers) -> std.BTreeSet<str> needs { content.Reading } {
+    let tags: std.BTreeSet<str> = std.BTreeSet.new()
+    let index = content.names.country_tags.country_tag_index(layers) catch { content.Failure { .. } => return tags }
+    for tag in index.files.keys_cloned() { if normalized_tag(tag) is .Some(own) { let _ = tags.insert(own) } }
+    tags
+}
+priv fn known(tags: std.BTreeSet<str>, candidate: str) -> Option<str> {
+    let .Some(tag) = normalized_tag(candidate) else { return .None }
+    if tags.contains(tag) { .Some(tag) } else { .None }
+}
+/// The country in the name the game looks for, otherwise the one whose pool it is, otherwise the name's first word.
+priv fn registered_country(tags: std.BTreeSet<str>, references: [content.aircraft.model.Reference], name: str) -> Option<str> {
+    for reference in references { if reference is .Ladder { prefix: .Some(prefix), .. } { if known(tags, prefix) is .Some(tag) { return .Some(tag) } } }
+    for reference in references { if reference is .Pool { bucket, .. } { if known(tags, bucket) is .Some(tag) { return .Some(tag) } } }
+    let at = name.find("_") catch { std.NotFound {} => return .None }
+    if at + 1 == name.len() { return .None }
+    let first = "${name[..at]}"
+    known(tags, first)
+}
+
+/// Where each layer's files come from.
+priv fn origins_of(layers: content.layers.Layers, mods: std.BTreeMap<str, str>) -> Vec<content.aircraft.model.Origin> needs { content.Reading } {
+    let origins: Vec<content.aircraft.model.Origin> = []
+    for at in 0..layers.count() {
+        let layer = layers.layer(at)
+        let id = layer.id.clone()
+        if layer.visual_mod_name is .Some(name) {
+            origins.push(.Mod { id, name: name.clone() })
+            continue
+        }
+        origins.push(match layer.role {
+            .Vanilla => .Game { dlc: .None }
+            .Builtin => .Game { dlc: .None }
+            .AboveMods => .Game { dlc: .None }
+            .Dlc => .Game { dlc: .Some((layers.dlc_name(at) ?? .None) ?? id) }
+            .Mod => .Mod { name: mods.get_cloned(id) ?? id.clone(), id }
+            .Visual => .Mod { name: mods.get_cloned(id) ?? id.clone(), id }
+            .UserDirectory => .Mod { id, name: "User folder" }
+        })
+    }
+    origins
+}
+/// The source of the entity's first file or of its mesh; of the files of what it was cloned from only if those say nothing.
+priv fn origin_of(roster: content.map.mesh.descriptors.Roster, layers: content.layers.Layers, origins: [content.aircraft.model.Origin], name: str) -> Option<content.aircraft.model.Origin> needs { content.Reading } {
+    let descriptors = roster.lookup()
+    let direct: Vec<content.aircraft.model.Origin> = []
+    let inherited: Vec<content.aircraft.model.Origin> = []
+    if descriptors.inherit(name) is .Some(entity) {
+        if entity.sources.len() > 0 { add_origin(layers, origins, entity.sources[0].view_of(), mut direct) }
+        if entity.mesh is .Some(mesh) { if descriptors.meshes.get_view(mesh.to_owned()) is .Some(own) { add_origin(layers, origins, own.file, mut direct) } }
+        if direct.len() == 0 { for at in 1..std.num.max(entity.sources.len(), 1) { add_origin(layers, origins, entity.sources[at].view_of(), mut inherited) } }
+    } else if descriptors.meshes.get_view(name) is .Some(own) {
+        add_origin(layers, origins, own.file, mut direct)
+    }
+    content.aircraft.model.pick_origin(if direct.len() > 0 { direct } else { inherited })
+}
+priv fn add_origin(layers: content.layers.Layers, origins: [content.aircraft.model.Origin], file: [u8], mut found: Vec<content.aircraft.model.Origin>) needs { content.Reading } {
+    if layers.layer_index(file) is .Some(layer) { if layer < origins.len() { found.push(origins[layer].clone()) } }
+}

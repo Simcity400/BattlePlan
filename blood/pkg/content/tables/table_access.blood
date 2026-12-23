@@ -1,11 +1,5 @@
+/// The names behind the numbers that a recording has for the game's tokens.
 namespace content.tables.table_access
-
-pub enum Available<T> {
-    Unavailable { reason: str }
-}
-
-@derive(Copy)
-pub struct TokenNames {}
 
 @derive(Copy, Eq)
 pub enum TokenError {
@@ -14,13 +8,94 @@ pub enum TokenError {
     Missing(u32)
     NotText(u32)
 }
+pub fn TokenError.text(refused: TokenError) -> str {
+    match refused {
+        .Rejected => "token 0 stands for every key the lexer rejects"
+        .Absent(token) => "token $token is not in lexical tokens"
+        .Missing(token) => "token $token is among lexical tokens' missing rows"
+        .NotText(token) => "token $token is not spelled as text"
+    }
+}
 
-pub struct TokenKeys {}
+/// The recorded tokens of an hour, sorted by number. `literals[at]` is how `tokens[at]` is written.
+@derive(Copy)
+pub struct TokenNames { priv tokens: [u32], priv literals: [Vec<u8>], priv complete: bool }
+/// `complete` says that the hour has all of them.
+pub fn TokenNames.new(tokens: [u32], literals: [Vec<u8>], complete: bool) -> TokenNames from { tokens, literals } fails { content.Failure } {
+    if tokens.len() != literals.len() { fail content.Failure.invalid("lexical tokens holds rows of another kind") }
+    for at in 1..std.num.max(tokens.len(), 1) { if tokens[at - 1] >= tokens[at] { fail content.Failure.invalid("lexical tokens are not in order") } }
+    TokenNames { tokens, literals, complete }
+}
+priv fn readable(literal: [u8]) -> bool { std.bytes.find_byte(literal, 0, literal.len(), 0) == literal.len() && std.bytes.is_valid_utf8(literal) }
 
-pub fn Available.is_complete<T>(available: Available<T>) -> bool { sys.missing() }
-pub fn TokenNames.iter(token_names: TokenNames) -> Vec<(u32, view str)> from { token_names } { sys.missing() }
-pub fn TokenNames.name(token_names: TokenNames, token: u32) -> view str from { token_names } fails { TokenError } { sys.missing() }
-pub fn TokenKeys.new(keys: [str]) -> TokenKeys { sys.missing() }
-pub fn TokenKeys.resolve(token_keys: TokenKeys, spelling: str) -> Option<view str> from { token_keys, spelling } fails { content.Refused } { sys.missing() }
-pub fn TokenKeys.ambiguous(token_keys: TokenKeys) -> Vec<[str]> from { token_keys } { sys.missing() }
-pub fn TokenKeys.keys(token_keys: TokenKeys, spelling: str) -> [str] from { token_keys, spelling } { sys.missing() }
+pub fn TokenNames.name(names: TokenNames, token: u32) -> str fails { TokenError } {
+    if token == 0 { fail .Rejected }
+    let at = std.slice.partition_point(names.tokens, { own => own < token })
+    if at >= names.tokens.len() || names.tokens[at] != token { fail if names.complete { TokenError.Absent(token) } else { TokenError.Missing(token) } }
+    if !readable(names.literals[at]) { fail .NotText(token) }
+    std.text.from_utf8_lossy(names.literals[at])
+}
+/// Hands on every token that is spelled as text.
+pub fn TokenNames.for_each(names: TokenNames, visit: (u32, str) -> () fails E) fails E {
+    for at in 0..names.tokens.len() { if names.tokens[at] != 0 && readable(names.literals[at]) { visit(names.tokens[at], std.text.from_utf8_lossy(names.literals[at]))? } }
+}
+/// As `for_each`, for the tokens that one of the keys may be.
+pub fn TokenNames.for_each_matching(names: TokenNames, keys: TokenKeys, visit: (u32, str) -> () fails E) fails E {
+    for at in 0..names.tokens.len() {
+        if names.tokens[at] != 0 && keys.may_match(names.literals[at]) && readable(names.literals[at]) { visit(names.tokens[at], std.text.from_utf8_lossy(names.literals[at]))? }
+    }
+}
+/// The token of each key, whatever its letters. A key that several tokens are spelled like is refused.
+pub fn TokenNames.tokens_of(names: TokenNames, keys: [str]) -> Vec<Result<Option<u32>, str>> {
+    let found: Vec<Result<Option<u32>, str>> = Vec.filled(keys.len(), .Ok(.None))
+    names.for_each { token, name =>
+        for at in 0..keys.len() {
+            if !content.parser.same_word(name, keys[at]) { continue }
+            if found[at] is .Ok(known) {
+                found[at] = if known is .Some(first) { .Err("${keys[at]} folds to several tokens: $first, $token and perhaps more") } else { .Ok(.Some(token)) }
+            }
+        }
+    }
+    found
+}
+
+/// The keys of some content, found by a token's spelling whatever its letters.
+pub struct TokenKeys {
+    priv folded: std.BTreeMap<str, Vec<str>>
+    /// Which lengths the keys have, and which letters they begin with.
+    priv lengths: Vec<bool>
+    priv firsts: Vec<bool>
+}
+pub fn TokenKeys.new(keys: [str]) -> TokenKeys {
+    let folded: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    let lengths: Vec<bool> = []
+    let firsts: Vec<bool> = Vec.filled(256, false)
+    for key in keys {
+        let low = content.parser.fold_token(key)
+        while lengths.len() <= low.len() { lengths.push(false) }
+        lengths[low.len()] = true
+        if low.len() > 0 { firsts[low.byte(0).to_u64()] = true }
+        let spelled: Vec<str> = folded.remove(low) ?? []
+        spelled.push(key.clone())
+        folded.insert(low, spelled)
+    }
+    TokenKeys { folded, lengths, firsts }
+}
+/// False for most spellings that are none of the keys, without looking further.
+pub fn TokenKeys.may_match(keys: TokenKeys, spelling: [u8]) -> bool {
+    spelling.len() < keys.lengths.len() && keys.lengths[spelling.len()] && (spelling.len() == 0 || keys.firsts[content.parser.small(spelling[0]).to_u64()])
+}
+/// Every key that is spelled like this.
+pub fn TokenKeys.keys(keys: TokenKeys, spelling: str) -> Vec<str> { if keys.may_match(spelling) { keys.folded.get_cloned(content.parser.fold_token(spelling)) ?? [] } else { [] } }
+/// The one key that is spelled like this.
+pub fn TokenKeys.resolve(keys: TokenKeys, spelling: str) -> Option<str> fails { content.Refused } {
+    let found = keys.keys(spelling)
+    if found.len() > 1 { fail content.Refused { why: "token $spelling names several content keys: ${std.text.join(found, ", ")}" } }
+    if found.len() == 0 { .None } else { .Some(found[0].clone()) }
+}
+/// Keys that differ only in their letters' case.
+pub fn TokenKeys.ambiguous(keys: TokenKeys) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    keys.folded.for_each { _, spelled => if spelled.len() > 1 { out.push(spelled.clone()) } }
+    out
+}

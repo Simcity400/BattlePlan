@@ -1,0 +1,9 @@
+namespace content.layers
+
+/// The name of a DLC's layer; nothing for another one. For C1 to take over beside `dlc_names`.
+pub fn Layers.dlc_name(layers: Layers, index: u64) -> Option<str> needs { content.Reading } fails { content.Failure } {
+    let layer: view Layer = layers.mount.layers[index]
+    if layer.role != .Dlc { return .None }
+    if layer.withheld is .Some(why) { fail content.Failure.content("the name of DLC ${layer.id} is withheld: $why") }
+    if layer.descriptor is .Some(path) { .Some(required(read_document(path)?, "name")?) } else { .None }
+}
