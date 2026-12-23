@@ -4,7 +4,7 @@ pub const ACTIVE_ROSTER: u8 = 0;
 
 pub const CAPTURED: u32 = 0;
 pub const COOLDOWN: u32 = 1;
-pub const DISBANDED: u32 = 2;
+pub(crate) const DISBANDED: u32 = 2;
 pub const MISSION: u32 = 3;
 pub const OPERATION: u32 = 4;
 pub const KILLED: u32 = 5;
@@ -56,10 +56,6 @@ pub fn working(roster_kind: u8, assignment: u32, action_variant: Option<u32>, op
         OPERATION => operation.is_some_and(|operation| operation != 0),
         _ => false,
     }
-}
-
-pub fn counts_at_home(assignment: u32, action_variant: Option<u32>) -> bool {
-    assignment == MISSION && action_variant == Some(COUNTER_INTELLIGENCE)
 }
 
 pub fn mission_key(variant: u32) -> Option<&'static str> {

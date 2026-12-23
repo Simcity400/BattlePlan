@@ -19,7 +19,7 @@ pub(crate) const GAP: &str = "This hour was not recorded";
 const SPILL_MIN_BYTES: usize = 16 * 1024;
 static SPILL_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) struct SpillStore {
+pub struct SpillStore {
     file: File,
     next: Mutex<u64>,
     #[cfg(not(windows))]
@@ -125,7 +125,7 @@ fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     file.read_exact_at(buf, offset)
 }
 
-pub(crate) enum FrozenBlob {
+pub enum FrozenBlob {
     Memory(Box<[u8]>),
     Spilled { store: Arc<SpillStore>, offset: u64, len: u32 },
 }
@@ -755,7 +755,6 @@ impl Driver {
         let tick = observation_tick();
         let Some(inputs) = self.inputs.as_mut() else { return Ok(extra()) };
         {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms:store_inputs"), engine_allocation::labels::Kind::Operator);
             if resumed {
                 inputs.resumed_hour(store)?;
             } else {
@@ -773,7 +772,6 @@ impl Driver {
             step(idx, &at)?;
         }
         let out = {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms:engaged"), engine_allocation::labels::Kind::Operator);
             extra()
         };
         inputs.statuses(store, &mut self.before);
@@ -800,7 +798,6 @@ impl Driver {
         let tick = observation_tick();
         let Some(inputs) = self.inputs.as_mut() else { return Ok(extra()) };
         {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms:store_inputs"), engine_allocation::labels::Kind::Operator);
             if resumed {
                 inputs.resumed_hour(store)?;
             } else {
@@ -847,7 +844,6 @@ impl Driver {
                 let at = if lends { at.lending(&self.holders) } else { at };
                 step(item, &at);
             }
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms:engaged"), engine_allocation::labels::Kind::Operator);
             extra()
         };
         inputs.statuses(store, &mut self.before);
@@ -884,7 +880,6 @@ impl Driver {
         let tick = observation_tick();
         let Some(inputs) = self.inputs.as_mut() else { return Ok(extra()) };
         {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms:store_inputs"), engine_allocation::labels::Kind::Operator);
             if resumed {
                 inputs.resumed_hour(store)?;
             } else {

@@ -11,16 +11,16 @@ use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_REGION: &str = "region";
 pub const COL_NAME: &str = "name";
-pub const COL_TOTAL: &str = "total";
-pub const COL_UNKNOWN_OWNERS: &str = "unknown_owners";
-pub const PART_PREFIX: &str = "part:";
+pub(crate) const COL_TOTAL: &str = "total";
+pub(crate) const COL_UNKNOWN_OWNERS: &str = "unknown_owners";
+pub(crate) const PART_PREFIX: &str = "part:";
 
 pub const FIXED5: u8 = 5;
-pub const NEGATIVE_MINES: &str = "Recorded mine count is negative";
-pub const OWNER_EXTENT_SHORT: &str = "This country's minefields were not recorded past its extent at this hour";
-pub const OWNER_EXTENTS_DISAGREE: &str = "This country's minefields were recorded with more than one extent at this hour";
-pub const OVERFLOW_MINES: &str = "Recorded mine count overflows Fixed";
-pub const REGION_NOT_IN_DEFINITIONS: &str = "This sea region is not in the recording's game content";
+pub(crate) const NEGATIVE_MINES: &str = "Recorded mine count is negative";
+pub(crate) const OWNER_EXTENT_SHORT: &str = "This country's minefields were not recorded past its extent at this hour";
+pub(crate) const OWNER_EXTENTS_DISAGREE: &str = "This country's minefields were recorded with more than one extent at this hour";
+pub(crate) const OVERFLOW_MINES: &str = "Recorded mine count overflows Fixed";
+pub(crate) const REGION_NOT_IN_DEFINITIONS: &str = "This sea region is not in the recording's game content";
 const AMOUNT_MISSING: &str = "This mine amount was not recorded";
 
 pub static MINES: Descriptor = Descriptor {
@@ -60,7 +60,7 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Fold> {
     Box::new(MinesFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)))
 }
 
-pub fn mines_format() -> Format {
+pub(crate) fn mines_format() -> Format {
     Format::Number(NumberFormat::new(1))
 }
 

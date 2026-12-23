@@ -19,7 +19,7 @@ mod diagnostics_panel;
 #[cfg(feature = "frame-log")]
 mod frame_writer;
 mod open;
-pub use open::OpenCampaign;
+pub(crate) use open::OpenCampaign;
 use viewer_corpus as corpus;
 use viewer_playback::document;
 use viewer_runtime::errors::invalid;

@@ -22,7 +22,7 @@ fn next_names_id() -> u64 {
 }
 
 #[derive(Clone, Debug)]
-pub struct HeldScope {
+pub(crate) struct HeldScope {
     pub scope: Scope,
     pub seed: Option<u32>,
     pub entries: Vec<Row>,
@@ -542,7 +542,7 @@ impl VariableSnapshot {
         Some((scope, seed, entries, names))
     }
 
-    pub fn get_with_id(&self, ordinal: usize) -> Option<(Scope, Option<u32>, &[Row], &[u8], u64)> {
+    pub(crate) fn get_with_id(&self, ordinal: usize) -> Option<(Scope, Option<u32>, &[Row], &[u8], u64)> {
         let chunk = self.chunks.get(ordinal / SCOPE_CHUNK)?;
         let slot = ordinal % SCOPE_CHUNK;
         match chunk {
@@ -834,7 +834,7 @@ impl VariableSnapshot {
         Some(())
     }
 
-    pub fn allocated_bytes_shallow(&self) -> usize {
+    pub(crate) fn allocated_bytes_shallow(&self) -> usize {
         self.chunks.capacity() * size_of::<ScopeChunk>()
     }
 
@@ -1686,7 +1686,7 @@ impl<'a> VariableReuse<'a> {
         (missing == 0).then_some(())
     }
 
-    pub fn enable_shallow(&mut self) -> bool {
+    pub(crate) fn enable_shallow(&mut self) -> bool {
         if self.store.held.snapshot.can_shallow_carry() {
             self.store.shallow_carry = true;
             true
@@ -1695,7 +1695,7 @@ impl<'a> VariableReuse<'a> {
         }
     }
 
-    pub fn quiet_hour_snapshot(
+    pub(crate) fn quiet_hour_snapshot(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -2079,7 +2079,7 @@ impl<'a> VariableReuse<'a> {
         Some((walk, snapshot))
     }
 
-    pub fn finish_quiet(self, delta: &mut VariableDelta) {
+    pub(crate) fn finish_quiet(self, delta: &mut VariableDelta) {
         let store = self.store;
         delta.clear();
         store.delta(&[], delta);
@@ -2102,7 +2102,7 @@ impl<'a> VariableReuse<'a> {
         crate::variable_changes::record(&store.counts, held.then_some(scopes));
     }
 
-    pub fn finish_shallow(
+    pub(crate) fn finish_shallow(
         self,
         complete: bool,
         rows: &[ScopeRow],

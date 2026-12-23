@@ -124,7 +124,7 @@ impl Drop for Replaced {
     }
 }
 
-pub fn relation_replaced(status: usize) -> Option<Replaced> {
+pub(crate) fn relation_replaced(status: usize) -> Option<Replaced> {
     if !ENABLED.load(Ordering::SeqCst) {
         return None;
     }
@@ -135,7 +135,7 @@ pub fn relation_replaced(status: usize) -> Option<Replaced> {
     })
 }
 
-pub fn set_war_forward(enabled: bool) {
+pub(crate) fn set_war_forward(enabled: bool) {
     WAR_FORWARD.store(enabled, Ordering::SeqCst);
     invalidate();
 }
@@ -342,7 +342,7 @@ pub fn status() -> impl serde::Serialize {
             .skip(1),
     );
     crate::status::status!({
-        "configured": cfg!(feature = "opinion_changes"),
+        "configured": true,
         "unhooked": UNHOOKED.get(),
         "war_forward": WAR_FORWARD.load(Ordering::SeqCst),
         "observed_refreshes": counts[0],
@@ -376,19 +376,15 @@ impl Hooks {
     /// this process. The caller owns this family exclusively and must restore
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
-        let hooks = if cfg!(feature = "opinion_changes") {
-            unsafe { Self::install(base) }.unwrap_or_else(|reason| {
-                crate::hook::installation::refused(
-                    crate::hook::installation::Kind::Construction,
-                    None,
-                    reason,
-                );
-                let _ = UNHOOKED.set(reason);
-                Vec::new()
-            })
-        } else {
+        let hooks = unsafe { Self::install(base) }.unwrap_or_else(|reason| {
+            crate::hook::installation::refused(
+                crate::hook::installation::Kind::Construction,
+                None,
+                reason,
+            );
+            let _ = UNHOOKED.set(reason);
             Vec::new()
-        };
+        });
         Ok(Self { hooks })
     }
 

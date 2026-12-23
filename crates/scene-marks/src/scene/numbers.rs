@@ -190,9 +190,6 @@ impl Numbers {
 }
 
 impl Scene {
-    pub fn advance_numbers(&mut self, dt: f32, motion: Option<Motion>) -> bool {
-        self.play_numbers(dt, motion, true)
-    }
 
     pub fn play_numbers(&mut self, dt: f32, motion: Option<Motion>, fade: bool) -> bool {
         self.numbers.enabled = motion.is_some();

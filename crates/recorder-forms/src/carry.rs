@@ -8,7 +8,7 @@ use crate::drive::Folding;
 
 pub const RECORD: u16 = 0;
 pub const NO_STATE: &str = "This dataset's fold keeps no state it can hand over, so a later session cannot carry it";
-pub const NOT_CARRIED: &str = "This session's value is its own: the session that came before it was not known for certain when it began";
+pub(crate) const NOT_CARRIED: &str = "This session's value is its own: the session that came before it was not known for certain when it began";
 const KEPT: u128 = u128::MAX;
 const KEPT_LAW: u8 = 2;
 
@@ -222,7 +222,7 @@ pub fn parent_records(file: &RecordingFile, dir: &RunDir, join: &Join, name: &st
     parent_records_at(file, dir, name, reach, (join.hour - 1).min(dir.through))
 }
 
-pub fn parent_records_at(file: &RecordingFile, dir: &RunDir, name: &str, reach: Option<u32>, hour: Hour) -> Result<(Handed, Hour), String> {
+pub(crate) fn parent_records_at(file: &RecordingFile, dir: &RunDir, name: &str, reach: Option<u32>, hour: Hour) -> Result<(Handed, Hour), String> {
     let form = declared(file, name)?;
     let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(form)).ok_or_else(|| format!("the earlier session holds no carried state of {name}"))?;
     if dir.tables[table].standings.at(hour) != Some(Standing::Complete) {
@@ -250,7 +250,7 @@ pub struct Open {
     pub written: Vec<(u128, Vec<u8>)>,
 }
 
-pub fn open_records_in(file: &RecordingFile, dir: &RunDir, run: RunId, through: Hour, table: u32, name: &str, reach: Option<u32>) -> Result<Open, String> {
+pub(crate) fn open_records_in(file: &RecordingFile, dir: &RunDir, run: RunId, through: Hour, table: u32, name: &str, reach: Option<u32>) -> Result<Open, String> {
     let table = table as usize;
     if dir.tables.get(table).is_none() {
         return Err(format!("{name}: carry table {table} is missing"));
@@ -267,7 +267,7 @@ pub fn gaps(read: Hour, first: Hour) -> std::ops::Range<Hour> {
     read + 1..first
 }
 
-pub fn parent_spans(file: &RecordingFile, dir: &RunDir, name: &str, hour: Hour) -> Result<HashMap<u64, (Hour, u64, i64, bool)>, String> {
+pub(crate) fn parent_spans(file: &RecordingFile, dir: &RunDir, name: &str, hour: Hour) -> Result<HashMap<u64, (Hour, u64, i64, bool)>, String> {
     let refused = |why: Refused| format!("the earlier session's {name} does not read: {why}");
     let form = declared(file, name)?;
     let table = dir.tables.iter().position(|held| held.spec.table == TableId::Form(form)).ok_or_else(|| format!("the earlier session holds no {name}"))?;
@@ -308,7 +308,7 @@ fn lines_from(
     Ok((lines, dark))
 }
 
-pub fn parent_form(reader: &recording::Reader, name: &str) -> Result<recording::FormId, String> {
+pub(crate) fn parent_form(reader: &recording::Reader, name: &str) -> Result<recording::FormId, String> {
     match crate::cache::stored(reader, name) {
         recording::Stored::Current(form) => Ok(form),
         recording::Stored::Stale => Err(format!("the earlier session stored {name} for another version")),
@@ -316,16 +316,7 @@ pub fn parent_form(reader: &recording::Reader, name: &str) -> Result<recording::
     }
 }
 
-pub fn parent_lines((reader, line): (recording::Reader, recording::Line), parent: recording_format::RunId, name: &str, hour: Hour) -> Result<(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>), String> {
-    let form = parent_form(&reader, name)?;
-    let generation = recording::Generation::new(0);
-    let mut batch = reader.batch(&generation);
-    let slot = batch.carried(&recording::At { revision: reader.revision(), line: line.id, hour }, form);
-    let held = batch.run(None).take(slot);
-    lines_from(&reader, parent, name, hour, held)
-}
-
-pub fn parent_lines_batch(
+pub(crate) fn parent_lines_batch(
     (reader, line): &(recording::Reader, recording::Line),
     parent: recording_format::RunId,
     asks: &[(&str, Hour)],

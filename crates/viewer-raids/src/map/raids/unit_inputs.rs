@@ -75,7 +75,7 @@ pub fn source_province<'a>(
     Ok((province, country))
 }
 
-pub fn building_source(raid: &RaidRow, none: u32) -> Result<(u32, i32, i32), &'static str> {
+pub(crate) fn building_source(raid: &RaidRow, none: u32) -> Result<(u32, i32, i32), &'static str> {
     let source = &raid.source;
     if source.building_type == none || source.building_location == -1 {
         return Err("a building source without a building");
@@ -128,7 +128,7 @@ pub struct SpeedInputs {
     pub ace_bonuses: i64,
 }
 
-pub fn plane_inputs(
+pub(crate) fn plane_inputs(
     frame: &dyn DecodedSource,
     raid: &RaidRow,
 ) -> Result<(i64, SpeedInputs), String> {
@@ -197,7 +197,7 @@ pub struct SpeedDefines {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpeedBranch {
+pub(crate) enum SpeedBranch {
     TransportPlanes,
     Convoys,
     Unit,
@@ -229,7 +229,7 @@ fn times(x: i64, y: i64) -> i64 {
     x.wrapping_mul(y) / SCALE
 }
 
-pub fn ace_wing_scale(planes: i64, wing_size: i64, max_bonus: i64) -> i64 {
+pub(crate) fn ace_wing_scale(planes: i64, wing_size: i64, max_bonus: i64) -> i64 {
     if planes == 0 {
         return 100_000;
     }
@@ -241,7 +241,7 @@ pub fn ace_wing_scale(planes: i64, wing_size: i64, max_bonus: i64) -> i64 {
     }
 }
 
-pub fn raid_unit_speed(
+pub(crate) fn raid_unit_speed(
     branch: SpeedBranch,
     inputs: &SpeedInputs,
     speed_multiplier: i64,
@@ -297,7 +297,7 @@ pub fn raid_unit_speed(
     )
 }
 
-pub fn target_distance(
+pub(crate) fn target_distance(
     assets: &RaidAssets,
     frame: &dyn DecodedSource,
     raid: &RaidRow,
@@ -342,12 +342,12 @@ impl SpeedDefines {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RaidPool {
+pub(crate) struct RaidPool {
     pub archetype_totals: Vec<(u32, i64)>,
     pub nukes: i32,
 }
 
-pub fn raid_pool(frame: &dyn DecodedSource, raid: &RaidRow) -> Result<RaidPool, String> {
+pub(crate) fn raid_pool(frame: &dyn DecodedSource, raid: &RaidRow) -> Result<RaidPool, String> {
     let rows = frame
         .complete::<tables::RaidEquipment>()
         .map_err(|error| format!("the raid's own equipment pool is withheld: {error}"))?;
@@ -373,7 +373,7 @@ pub fn raid_pool(frame: &dyn DecodedSource, raid: &RaidRow) -> Result<RaidPool, 
     })
 }
 
-pub fn unit_at_source(world: &World<'_>, raid: &RaidRow, source: u32) -> Result<bool, String> {
+pub(crate) fn unit_at_source(world: &World<'_>, raid: &RaidRow, source: u32) -> Result<bool, String> {
     let frame = world.frame();
     let complete = |error: std::io::Error| error.to_string();
     if raid.unit != 0
@@ -403,7 +403,7 @@ pub fn unit_at_source(world: &World<'_>, raid: &RaidRow, source: u32) -> Result<
     Ok(false)
 }
 
-pub fn pool_meets(
+pub(crate) fn pool_meets(
     kind: &RaidType,
     pool: &RaidPool,
     archetype_name: &dyn Fn(u32) -> Result<String, String>,

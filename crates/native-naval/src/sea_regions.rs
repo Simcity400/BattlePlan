@@ -12,7 +12,7 @@ use widget_data::model::{Cell, Column, RowKey};
 
 use crate::supremacy::resolve_region_name;
 
-pub static SEA_REGIONS: Descriptor = Descriptor {
+pub(crate) static SEA_REGIONS: Descriptor = Descriptor {
     name: "naval.sea-regions",
     version: 1,
     title: "Recorded sea regions",
@@ -34,7 +34,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(SeaRegions::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
 };
 
-pub static SEA_CHOICES: Choices = Choices {
+pub(crate) static SEA_CHOICES: Choices = Choices {
     dataset: &SEA_REGIONS,
     key: "",
     label: "name",
@@ -46,7 +46,7 @@ pub static SEA_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 
-pub const PICKED_SEA_REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Sea Regions", kind: OptionKind::Rows(&SEA_CHOICES) };
+pub(crate) const PICKED_SEA_REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Sea Regions", kind: OptionKind::Rows(&SEA_CHOICES) };
 
 pub fn picked(options: &Options) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
@@ -58,7 +58,7 @@ pub fn picked(options: &Options) -> Vec<u32> {
     out
 }
 
-pub fn sea_region_label(beside: &Beside<'_>, region: u32) -> Option<TextValue> {
+pub(crate) fn sea_region_label(beside: &Beside<'_>, region: u32) -> Option<TextValue> {
     let Some(Side::Read(state)) = beside.of(&SEA_REGIONS) else { return None };
     if state.missing.is_some() {
         return None;
@@ -85,7 +85,7 @@ pub fn pin_first<T>(entries: &mut Vec<T>, picked: &[u32], top: Option<u32>, regi
     *entries = pinned;
 }
 
-pub struct SeaRegions {
+pub(crate) struct SeaRegions {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     shown: Shown<u32>,

@@ -15,7 +15,7 @@ struct Key {
 }
 
 #[derive(Default)]
-pub(crate) struct Held(Option<(Key, MapCursor)>);
+pub struct Held(Option<(Key, MapCursor)>);
 
 fn shown(cursor: OrderCursor) -> MapCursor {
     match cursor {
@@ -49,7 +49,7 @@ impl super::Viewer {
         let reads = document.icons.raids.movement_reads();
         let held = &mut self.selection_input.order;
         let mut refused = None;
-        let chosen = self.head_rows.cursor(head, None, |frame| {
+        let chosen = self.head_rows.cursor(head, |frame| {
             let key = Key { frame: std::ptr::from_ref(frame) as usize, hour: frame.hour, province, first, viewer: vision.ours(), shift };
             if let Some((at, cursor)) = held.0
                 && at == key

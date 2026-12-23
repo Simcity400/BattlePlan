@@ -153,7 +153,7 @@ impl Hooks {
     /// exclusively and restores the hooks and quiesces native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, String> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "mission_changes") {
+        {
             let (at, prefix) = engine_sites::hook(base, radar_group::UPDATE_RVA)
                 .and_then(|code| Ok((code.address, code.sentinel::<16>()?)))
                 .map_err(|reason| {

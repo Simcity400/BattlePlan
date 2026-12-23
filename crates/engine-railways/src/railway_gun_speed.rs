@@ -33,7 +33,7 @@ pub struct NamedBonuses<'a> {
     pub required: usize,
 }
 
-pub fn named_bonus_demand(memory: &impl Memory, variant: usize) -> Result<usize, &'static str> {
+pub(crate) fn named_bonus_demand(memory: &impl Memory, variant: usize) -> Result<usize, &'static str> {
     Ok(array(memory, variant, NAMED_HANDLES, 4)?.count as usize)
 }
 
@@ -230,7 +230,7 @@ fn group(
     Ok(())
 }
 
-pub fn variant_speed(
+pub(crate) fn variant_speed(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

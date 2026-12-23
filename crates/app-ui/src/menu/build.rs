@@ -9,7 +9,8 @@ use super::{Kind, Laid, Lines, Live, Look, Node};
 use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind as ButtonKind, Kit, PopoverScope, Size as ButtonSize};
 use crate::icons::Icon;
 
-pub use super::controls::{CLEAR_SEARCH, FieldExtras, Flip, Height, RowState, Search, Segments, Steps};
+pub use super::controls::{CLEAR_SEARCH, Flip, Height, Search, Steps};
+pub(crate) use super::controls::{FieldExtras, RowState, Segments};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Marks<'a> {
@@ -41,7 +42,7 @@ pub struct Menu<'u> {
     quiet: u32,
 }
 
-pub fn sq(w: f32, h: f32) -> Size<Dimension> {
+pub(crate) fn sq(w: f32, h: f32) -> Size<Dimension> {
     Size { width: length(w), height: length(h) }
 }
 
@@ -132,7 +133,7 @@ impl<'u> Menu<'u> {
         self.add(Style { size: Size { width: auto(), height: length(height) }, flex_shrink: 0.0, ..Default::default() }, Kind::Box);
     }
 
-    pub fn space_x(&mut self, width: f32) {
+    pub(crate) fn space_x(&mut self, width: f32) {
         self.add(Style { size: Size { width: length(width), height: auto() }, flex_shrink: 0.0, ..Default::default() }, Kind::Box);
     }
 
@@ -144,7 +145,7 @@ impl<'u> Menu<'u> {
         self.prev.get(key).map(|placed| &placed.kind)
     }
 
-    pub fn prev_rect(&self, key: Id) -> Option<egui::Rect> {
+    pub(crate) fn prev_rect(&self, key: Id) -> Option<egui::Rect> {
         self.prev.get(key).map(|placed| super::egui_rect(placed.rect.translate(self.origin.x, self.origin.y)))
     }
 
@@ -417,7 +418,7 @@ impl<'u> Menu<'u> {
         self.text(text, role, ink);
     }
 
-    pub fn auto_id(&mut self) -> Id {
+    pub(crate) fn auto_id(&mut self) -> Id {
         self.next_key()
     }
 
@@ -427,7 +428,7 @@ impl<'u> Menu<'u> {
         self.boxed(style, |m| m.group(text));
     }
 
-    pub fn heading_text(&mut self, text: &str) {
+    pub(crate) fn heading_text(&mut self, text: &str) {
         let c = &self.kit.c;
         let (role, ink) = (c.heading_font, c.overlay_ink);
         self.text(text, role, ink);
@@ -447,7 +448,7 @@ impl<'u> Menu<'u> {
         inner
     }
 
-    pub fn scroll_across<R>(&mut self, id: Id, max_height: f32, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub(crate) fn scroll_across<R>(&mut self, id: Id, max_height: f32, f: impl FnOnce(&mut Self) -> R) -> R {
         let style = Style { max_size: Size { width: auto(), height: length(max_height) }, overflow: taffy::Point { x: taffy::Overflow::Scroll, y: taffy::Overflow::Scroll }, scrollbar_width: 0.0, flex_shrink: 1.0, display: Display::Flex, flex_direction: FlexDirection::Column, align_items: AlignItems::FLEX_START, ..Default::default() };
         let at = self.put(id, style, Kind::Scroll { id });
         self.scrolls.push(id);
@@ -581,7 +582,7 @@ impl<'u> Menu<'u> {
         true
     }
 
-    pub fn reveal_top(&mut self, key: Id) -> bool {
+    pub(crate) fn reveal_top(&mut self, key: Id) -> bool {
         let Some(scroll) = self.scrolls.last().copied() else { return true };
         let (Some(placed), Some(view)) = (self.prev.get(key), self.prev.scroll(scroll)) else { return false };
         let top = view.offset + placed.rect.y0 - view.view.y0;
@@ -590,7 +591,7 @@ impl<'u> Menu<'u> {
         true
     }
 
-    pub fn prev_scroll(&self, id: Id) -> Option<(f32, f32, f32)> {
+    pub(crate) fn prev_scroll(&self, id: Id) -> Option<(f32, f32, f32)> {
         self.prev.scroll(id).map(|scrolled| (scrolled.offset, scrolled.content, scrolled.view.height()))
     }
 
@@ -633,15 +634,15 @@ pub fn offset_of(ctx: &egui::Context, id: Id) -> f32 {
     ctx.data(|data| data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id))).map_or(0.0, |s| s.current)
 }
 
-pub fn target_offset_of(ctx: &egui::Context, id: Id) -> f32 {
+pub(crate) fn target_offset_of(ctx: &egui::Context, id: Id) -> f32 {
     ctx.data(|data| data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id))).map_or(0.0, |s| s.target)
 }
 
-pub fn set_offset(ctx: &egui::Context, id: Id, offset: f32) {
+pub(crate) fn set_offset(ctx: &egui::Context, id: Id, offset: f32) {
     ctx.data_mut(|data| data.insert_temp(offset_key(id), widget_core::list::SmoothScroll::new(offset)));
 }
 
-pub fn add_smooth_offset(ctx: &egui::Context, id: Id, delta: f32, max: f32) {
+pub(crate) fn add_smooth_offset(ctx: &egui::Context, id: Id, delta: f32, max: f32) {
     ctx.data_mut(|data| {
         let mut s = data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id)).unwrap_or_default();
         s.add_smooth(delta, max);
@@ -649,7 +650,7 @@ pub fn add_smooth_offset(ctx: &egui::Context, id: Id, delta: f32, max: f32) {
     });
 }
 
-pub fn add_direct_offset(ctx: &egui::Context, id: Id, delta: f32, max: f32) {
+pub(crate) fn add_direct_offset(ctx: &egui::Context, id: Id, delta: f32, max: f32) {
     ctx.data_mut(|data| {
         let mut s = data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id)).unwrap_or_default();
         s.add_direct(delta, max);
@@ -657,11 +658,11 @@ pub fn add_direct_offset(ctx: &egui::Context, id: Id, delta: f32, max: f32) {
     });
 }
 
-pub fn is_moving(ctx: &egui::Context, id: Id) -> bool {
+pub(crate) fn is_moving(ctx: &egui::Context, id: Id) -> bool {
     ctx.data(|data| data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id))).is_some_and(|s| s.moving())
 }
 
-pub fn tick_offset(ctx: &egui::Context, id: Id, dt: f32, max: f32, reduced: bool, eps: f32) -> bool {
+pub(crate) fn tick_offset(ctx: &egui::Context, id: Id, dt: f32, max: f32, reduced: bool, eps: f32) -> bool {
     ctx.data_mut(|data| {
         let Some(mut s) = data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id)) else { return false };
         let moved = s.tick(dt, max, reduced, eps);

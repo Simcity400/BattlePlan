@@ -13,10 +13,10 @@ use crate::{
     triggers::{self, Triggers},
 };
 
-pub const RAIDS_DIR: &str = "common/raids";
+pub(crate) const RAIDS_DIR: &str = "common/raids";
 
 pub type Equipment<'a> = &'a dyn Fn(&[u8]) -> Option<bool>;
-pub const CATEGORIES_DIR: &str = "common/raids/categories";
+pub(crate) const CATEGORIES_DIR: &str = "common/raids/categories";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RaidCategory {
@@ -942,7 +942,7 @@ fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
     Ok(catalog)
 }
 
-pub fn resolve_launch_buildings(catalog: &mut Catalog, buildings: &crate::buildings::Buildings) {
+pub(crate) fn resolve_launch_buildings(catalog: &mut Catalog, buildings: &crate::buildings::Buildings) {
     let resolve = |kind: &mut RaidType, misreads: &mut Vec<crate::Diagnostic>| {
         let wanted = std::mem::take(&mut kind.starting_point.building_types);
         if wanted.is_empty() {

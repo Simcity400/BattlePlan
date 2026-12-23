@@ -15,7 +15,7 @@ pub fn whole(format: &Format) -> bool {
     matches!(format, Format::Integer) || matches!(format, Format::Number(NumberFormat { decimals: 0, .. }))
 }
 
-pub fn value_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, small: bool, st: &TimeChartStyle) -> ValueAxis {
+pub(crate) fn value_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, small: bool, st: &TimeChartStyle) -> ValueAxis {
     let f = |v: Option<widget_core::Fixed>| v.map(widget_core::Fixed::approx_f64);
     let (min, max, full) = (f(rule.min), f(rule.max), f(rule.full));
     let fixed_count = if small { st.fixed_small_tick_count } else { st.fixed_tick_count };
@@ -44,7 +44,7 @@ pub fn value_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, sm
     ValueAxis { lo, hi, ticks: single.unwrap_or_else(|| ticks(lo, hi, count, whole(format))) }
 }
 
-pub fn log_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, small: bool, st: &TimeChartStyle) -> ValueAxis {
+pub(crate) fn log_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, small: bool, st: &TimeChartStyle) -> ValueAxis {
     let f = |v: Option<widget_core::Fixed>| v.map(widget_core::Fixed::approx_f64);
     let (min, max) = (f(rule.min).filter(|m| *m > 0.0), f(rule.max));
     let decade = decade();
@@ -67,7 +67,7 @@ fn power(m: i128, k: i32) -> Option<Decimal> {
     }
 }
 
-pub fn log_ticks(lo: f64, hi: f64, whole: bool, count: u32, steps: &[f32]) -> Vec<Decimal> {
+pub(crate) fn log_ticks(lo: f64, hi: f64, whole: bool, count: u32, steps: &[f32]) -> Vec<Decimal> {
     if !(hi > lo && lo > 0.0) || !hi.is_finite() {
         return Vec::new();
     }
@@ -105,7 +105,7 @@ pub struct Measured {
     widths: Vec<(String, f32)>,
 }
 
-pub fn time_ticks(start: i32, end: i32, plot_w: f32, (sliding, chip): (bool, Option<widget_core::date_axis::Chip>), cx: &Ctx<'_>, carried: &Measured) -> (Vec<TimeTick>, Measured) {
+pub(crate) fn time_ticks(start: i32, end: i32, plot_w: f32, (sliding, chip): (bool, Option<widget_core::date_axis::Chip>), cx: &Ctx<'_>, carried: &Measured) -> (Vec<TimeTick>, Measured) {
     let font = cx.ty(cx.styles.time_chart.tick_font);
     let known = |s: &str| carried.widths.iter().find(|(text, _)| text == s).map(|&(_, w)| w).filter(|_| carried.style == Some(font));
     let widths = std::cell::RefCell::new(Vec::new());

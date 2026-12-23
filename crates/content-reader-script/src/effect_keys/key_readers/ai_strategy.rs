@@ -3,7 +3,7 @@ use content_reader_parser::{crt, fixed5};
 use crate::{key_names::KeyNames, native::{Field, Shape, Token}};
 
 #[derive(Clone, Copy)]
-pub(crate) enum Node {
+pub enum Node {
     Strategy,
     Trigger(crate::trigger_grammar::Node),
 }

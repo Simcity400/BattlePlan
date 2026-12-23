@@ -13,7 +13,7 @@ pub fn party_key(naming: &PartyNaming, defines: impl Fn(&str) -> bool) -> Option
     party_key_checked(naming, defines).map(|(key, _)| key)
 }
 
-pub fn party_key_checked(
+pub(crate) fn party_key_checked(
     naming: &PartyNaming,
     defines: impl Fn(&str) -> bool,
 ) -> Option<(String, Option<String>)> {
@@ -32,7 +32,7 @@ pub(crate) fn party_key_with_selected_tag(
     party_key_for_tag_checked(naming, Some(selected_tag), defines).map(|(key, _)| key)
 }
 
-pub fn party_key_for_tag_checked(
+pub(crate) fn party_key_for_tag_checked(
     naming: &PartyNaming,
     selected_tag: Option<&str>,
     defines: impl Fn(&str) -> bool,

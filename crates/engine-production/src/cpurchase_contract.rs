@@ -14,10 +14,10 @@ pub const BUYER: usize = 0x5c;
 pub const SPEED: usize = 0xc0;
 pub const CONVOYS_ASSIGNED: usize = 0x118;
 #[cfg(test)]
-pub const CONVOYS_TOTAL: usize = 0x11c;
+pub(crate) const CONVOYS_TOTAL: usize = 0x11c;
 pub const EFFICIENCY: usize = 0x1c0;
 pub const DAYS: usize = 0x1d0;
-pub const FACTORY_PROGRESS: usize = 0x1e0;
+pub(crate) const FACTORY_PROGRESS: usize = 0x1e0;
 pub const EQUIPMENT_PROGRESS: usize = 0x1e8;
 #[cfg(test)]
 pub const COLLECTED: usize = 0x1f0;

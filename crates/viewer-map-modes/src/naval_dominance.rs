@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, sync::OnceLock};
 use replay_derive::naval_math::dominance_value;
+use replay_derive::naval_region_control::{canonical, family};
 
 use content_reader_defines::defines::Defines;
 use content_reader_map::map::{MapData, ProvinceKind};
@@ -295,133 +296,6 @@ fn blockade(relations: &dyn Relations, raw: u32, viewer: u32) -> Fact<bool> {
     Ok(false)
 }
 
-fn family(
-    frame: &DecodedFrame,
-    links: &BTreeMap<u32, u32>,
-    source: u32,
-    viewer: u32,
-    factions: &OnceLock<Fact<Families>>,
-    subjects: &OnceLock<Fact<Families>>,
-) -> Fact<bool> {
-    if source == viewer && source != 0 {
-        return Ok(true);
-    }
-    let zero_faction = if viewer == 0 {
-        let [row] = frame
-            .complete::<tables::ReservedCountryNaming>()
-            .map_err(|e| e.to_string())?
-        else {
-            return Err("Country0 naval family naming singleton missing or duplicated".into());
-        };
-        Some(
-            row.faction
-                .require("ReservedCountryNaming.faction")?
-                .ok_or("Country0 naval family faction capture refused")?,
-        )
-    } else {
-        None
-    };
-    let roster_member = if zero_faction == Some(0) {
-        source == 0
-    } else {
-        let faction = factions
-            .get_or_init(|| {
-                let mut family = Families::default();
-                family.read_factions(frame, links).map_err(str::to_owned)?;
-                Ok(family)
-            })
-            .as_ref()
-            .map_err(Clone::clone)?;
-        if let Some(handle) = zero_faction {
-            faction.member_of_faction(source, handle)
-        } else {
-            faction.same_faction(source, viewer)
-        }
-    };
-    if roster_member {
-        return Ok(true);
-    }
-    if source == 0 || viewer == 0 {
-        return zero_subject(frame, links, source, viewer);
-    }
-    let family = subjects
-        .get_or_init(|| {
-            let mut family = Families::default();
-            family.read_subjects(frame, links).map_err(str::to_owned)?;
-            Ok(family)
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
-    Ok(family.family(source, viewer))
-}
-
-fn zero_subject(
-    frame: &DecodedFrame,
-    links: &BTreeMap<u32, u32>,
-    source: u32,
-    viewer: u32,
-) -> Fact<bool> {
-    if source == 0 {
-        let rows = frame
-            .complete::<tables::ReservedCountryNaming>()
-            .map_err(|e| e.to_string())?;
-        let [row] = rows else {
-            return Err("Country0 naval family naming singleton missing or duplicated".into());
-        };
-        let packet = row
-            .reverse_visibility
-            .require("ReservedCountryNaming.reverse_visibility")?
-            .as_ref()
-            .ok_or("Country0 naval family reverse visibility refused")?;
-        if !packet.sample_hour.fresh_at(frame.hour) {
-            return Err("Country0 naval family reverse visibility stale".into());
-        }
-        let cell = packet
-            .cells
-            .get(viewer as usize)
-            .and_then(Option::as_ref)
-            .ok_or("Country0 naval family target cell missing")?;
-        let subject = cell.subject.as_ref().ok_or(
-            "Country0 naval family cached subject pointer not recorded at the reached branch",
-        )?;
-        return replay_derive::transport_subject_access::matches(
-            subject,
-            cell.target
-                .ok_or_else(|| "Country0 naval family target refused".into()),
-            |raw| canonical(links, raw),
-        );
-    }
-    let country = frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?
-        .iter()
-        .find(|r| r.canonical_slot == source)
-        .ok_or("naval family source country missing")?;
-    let row = frame
-        .complete::<tables::CountryCounterInputs>()
-        .map_err(|e| e.to_string())?;
-    let row = row
-        .iter()
-        .find(|row| row.country == country.id)
-        .ok_or("Country0 naval family forward source missing")?;
-    let packet = row
-        .forward_visibility
-        .require("CountryCounterInputs.forward_visibility")?
-        .as_ref()
-        .ok_or("Country0 naval family forward visibility refused")?;
-    let subject = packet
-        .subject
-        .as_ref()
-        .ok_or("naval family cached subject pointer not recorded at the reached branch")?;
-    replay_derive::transport_subject_access::matches(
-        subject,
-        packet
-            .target
-            .ok_or_else(|| "naval family target refused".into()),
-        |raw| canonical(links, raw),
-    )
-}
-
 pub fn cache_epoch(hour: replay_data::Hour, sampled: Option<replay_data::Hour>) -> Fact<()> {
     match sampled {
         Some(sample) if sample <= hour && sample.div_euclid(24) == hour.div_euclid(24) => Ok(()),
@@ -429,17 +303,6 @@ pub fn cache_epoch(hour: replay_data::Hour, sampled: Option<replay_data::Hour>) 
             "NavalSupremacy sampled at hour {sample} cannot certify native midnight cache epoch at {hour}"
         )),
         None => Err("NavalSupremacy acquisition provenance is unrecorded".into()),
-    }
-}
-
-pub fn canonical(links: &BTreeMap<u32, u32>, raw: u32) -> Fact<u32> {
-    if raw == 0 {
-        Ok(0)
-    } else {
-        links
-            .get(&raw)
-            .copied()
-            .ok_or_else(|| format!("naval dominance raw country link {raw} is missing"))
     }
 }
 

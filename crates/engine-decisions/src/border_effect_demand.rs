@@ -102,7 +102,7 @@ pub fn copy_names(
     Ok(required)
 }
 
-pub fn matches_name(name: Name, bytes: &[u8], wanted: &[u8]) -> Result<bool, &'static str> {
+pub(crate) fn matches_name(name: Name, bytes: &[u8], wanted: &[u8]) -> Result<bool, &'static str> {
     let source = name
         .start
         .checked_add(name.len)

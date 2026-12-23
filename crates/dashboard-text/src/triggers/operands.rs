@@ -153,7 +153,7 @@ impl Evaluator<'_, '_> {
     }
 }
 
-pub fn mtth_base(items: &[Item]) -> i64 {
+pub(crate) fn mtth_base(items: &[Item]) -> i64 {
     let mut base = ONE;
     for item in items {
         let (Some(keyword), Some(text)) = (item.keyword(), item.value.scalar()) else {

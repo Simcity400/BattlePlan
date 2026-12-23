@@ -931,7 +931,7 @@ impl Context<'_, '_> {
     }
 }
 
-pub fn place_said(place: u32, count: u32) -> String {
+pub(crate) fn place_said(place: u32, count: u32) -> String {
     format!("{place} of {count}")
 }
 
@@ -939,7 +939,7 @@ pub fn list_key() -> Key {
     Key::of(("timeline", "list"))
 }
 
-pub fn lane_node(key: &RowKey) -> Key {
+pub(crate) fn lane_node(key: &RowKey) -> Key {
     Key::of(("timeline", "lane node", key.as_str()))
 }
 

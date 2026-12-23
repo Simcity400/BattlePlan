@@ -21,11 +21,6 @@ fn invalid(what: impl Into<String>) -> io::Error {
 
 pub const LAG: u64 = 168;
 
-fn label() -> engine_allocation::labels::Scope {
-    use engine_allocation::labels;
-    labels::enter(labels::owner("multiplier"), labels::Kind::Operator)
-}
-
 #[derive(Clone, Debug)]
 enum Col {
     U8(Vec<u8>),
@@ -551,7 +546,6 @@ impl Synthetic {
     }
 
     fn manifest(&self) -> io::Result<Vec<u8>> {
-        let _label = label();
         let mut file = File::open(&self.file)?;
         file.seek(SeekFrom::Start(self.manifest.0))?;
         let mut bytes = vec![0; self.manifest.1 as usize];
@@ -560,7 +554,6 @@ impl Synthetic {
     }
 
     fn section(&self, table: usize) -> io::Result<Option<Vec<u8>>> {
-        let _label = label();
         let Some((at, length)) = self.sections.get(table).copied().flatten() else { return Ok(None) };
         let mut file = File::open(&self.file)?;
         file.seek(SeekFrom::Start(at))?;
@@ -570,7 +563,6 @@ impl Synthetic {
     }
 
     fn decoded(&self, table: usize, kinds: &[Kind], truncated: bool) -> io::Result<Option<Decoded>> {
-        let _label = label();
         self.section(table)?.map(|bytes| Decoded::read(&bytes, kinds, truncated)).transpose()
     }
 }
@@ -1101,7 +1093,6 @@ impl Multiplied {
     }
 
     fn open_with(directory: &Path, capture: u32, mut factors: Factors, start: Option<Start>, removed: &[Removed]) -> io::Result<Self> {
-        let _label = label();
         let kinds = schema()?;
         let columns: Vec<usize> = kinds.iter().map(Vec::len).collect();
         let derived = derived_mask();
@@ -1348,7 +1339,6 @@ impl Multiplied {
     }
 
     fn build(&mut self) -> io::Result<()> {
-        let _label = label();
         let started = std::time::Instant::now();
         let hour_index = self.hours;
         let tables = self.kinds.len();

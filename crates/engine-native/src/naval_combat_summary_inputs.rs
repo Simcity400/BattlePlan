@@ -10,9 +10,9 @@ use engine_sites::Rva;
 
 pub const SECONDARY_COUNTRIES: usize = 0x50;
 const LIST_COUNT: usize = COUNTRY_COUNT - COUNTRIES;
-pub const NODE_TAG: usize = 0;
+pub(crate) const NODE_TAG: usize = 0;
 pub const NODE_NEXT: usize = 0x10;
-pub const RECENT_JOIN: usize = 0x160;
+pub(crate) const RECENT_JOIN: usize = 0x160;
 pub const ESCORT: usize = 0x168;
 pub const MODIFIER_KEYS: [u32; 5] = [
     engine_executable::modifier_keys::NAVAL_ENEMY_POSITIONING_IN_INITIAL_ATTACK,

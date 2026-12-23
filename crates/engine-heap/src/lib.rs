@@ -220,7 +220,6 @@ unsafe extern "C" {
     fn mi_collect(force: bool);
     fn mi_version() -> c_int;
     fn mi_stats_get(stats: *mut u64) -> bool;
-    fn mi_good_size(size: usize) -> usize;
 }
 
 fn arena_create() -> *mut () {
@@ -336,15 +335,7 @@ pub fn large_blocks() -> (u64, u64, u64) {
     pages::contention()
 }
 
-pub fn size_class(size: usize) -> usize {
-    if pages::own(size, 1) {
-        return pages::rounded(size);
-    }
-    // SAFETY: mi_good_size accepts a byte count without reading any caller memory.
-    unsafe { mi_good_size(size) }
-}
-
-pub fn collect_gentle() {
+pub(crate) fn collect_gentle() {
     // SAFETY: mimalloc allows non-forced per-thread collection on the current thread.
     unsafe { mi_collect(false) };
     pages::release_expired();

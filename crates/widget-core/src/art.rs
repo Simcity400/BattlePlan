@@ -80,7 +80,7 @@ pub fn art_alone<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &
     }
 }
 
-pub fn plate_inset(rect: Rect, cx: &Ctx<'_>) -> Rect {
+pub(crate) fn plate_inset(rect: Rect, cx: &Ctx<'_>) -> Rect {
     let pad = cx.styles.frame.art_plate_pad;
     Rect::new(rect.x0 + pad, rect.y0 + pad, rect.x1 - pad, rect.y1 - pad)
 }

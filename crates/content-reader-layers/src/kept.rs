@@ -223,8 +223,6 @@ struct CompressedBlock {
     decoded: OnceLock<Box<[u8]>>,
 }
 
-static KEPT_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("kept-table");
-
 thread_local! {
     static KEPT_DECOMPRESSOR: std::cell::RefCell<Option<engine_allocation::zstd::Decompressor>> =
         const { std::cell::RefCell::new(None) };
@@ -239,7 +237,7 @@ impl CompressedBlock {
             let mut slot = cell.borrow_mut();
             let decompressor = match slot.as_mut() {
                 Some(d) => d,
-                None => match engine_allocation::zstd::Decompressor::new(&KEPT_ZSTD) {
+                None => match engine_allocation::zstd::Decompressor::new() {
                     Ok(d) => slot.insert(d),
                     Err(_) => return Err(()),
                 },
@@ -613,7 +611,7 @@ impl CompressedTable {
         entries: impl Iterator<Item = (K, V)>,
     ) -> io::Result<Self> {
         let mut count = 0usize;
-        let mut compressor = engine_allocation::zstd::Compressor::new(&KEPT_ZSTD, PACK_ZSTD_LEVEL)?;
+        let mut compressor = engine_allocation::zstd::Compressor::new(PACK_ZSTD_LEVEL)?;
         let _ = compressor.cap_window(PACK_ZSTD_LEVEL, 16);
         let mut raw_buf = Vec::new();
         let mut out_buf = Vec::new();
@@ -794,7 +792,7 @@ impl CompressedIndexedTable {
     pub fn pack<K: AsRef<[u8]>, V: AsRef<[u8]>>(
         entries: impl Iterator<Item = (K, V)>,
     ) -> io::Result<Self> {
-        let mut compressor = engine_allocation::zstd::Compressor::new(&KEPT_ZSTD, PACK_ZSTD_LEVEL)?;
+        let mut compressor = engine_allocation::zstd::Compressor::new(PACK_ZSTD_LEVEL)?;
         let _ = compressor.cap_window(PACK_ZSTD_LEVEL, 16);
         let mut raw_buf = Vec::new();
         let mut out_buf = Vec::new();

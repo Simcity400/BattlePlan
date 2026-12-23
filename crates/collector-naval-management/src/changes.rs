@@ -514,7 +514,7 @@ pub(crate) mod fixture {
         // SAFETY: Test fixture holds `fixture::SERIAL` as the sole naval-management owner.
         unsafe { boundary(true) };
     }
-    pub fn undersized() {
+    pub(crate) fn undersized() {
         unsafe {
             FORCES.release();
             BASES.release();

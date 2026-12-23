@@ -1,13 +1,13 @@
 use std::io;
 
-pub fn language_of(identity: &replay_recording::identity::Identity) -> String {
+pub(crate) fn language_of(identity: &replay_recording::identity::Identity) -> String {
     let language = &identity.language;
     language.strip_prefix("l_").unwrap_or(language).to_owned()
 }
 
 pub use recorded_content::check_verification;
 
-pub fn check_identities<'a>(
+pub(crate) fn check_identities<'a>(
     recording: &replay_recording::identity::Identity,
     sessions: impl IntoIterator<Item = &'a replay_recording::identity::Identity>,
     allow_unverified: bool,

@@ -27,17 +27,17 @@ pub const TARGET: usize = 5;
 pub const FIXED5: u8 = 5;
 pub const EMPTY: &str = "No Matching Threat Events";
 pub const EMPTY_UNFILTERED: &str = "No Threat Events";
-pub const STILL_LISTED: &str = "Still listed";
+pub(crate) const STILL_LISTED: &str = "Still listed";
 pub const NO_COUNTRY: &str = "This threat source names no country";
 pub const NO_SLOT: &str = "This country is not known at this hour";
-pub const MANY_SLOTS: &str = "More than one country matches this one at this hour, so which is meant is not known";
-pub const MISSING_DATE: &str = "The threat source's creation date was not recorded";
-pub const MISSING_AMOUNT: &str = "The threat source's contribution was not recorded";
+pub(crate) const MANY_SLOTS: &str = "More than one country matches this one at this hour, so which is meant is not known";
+pub(crate) const MISSING_DATE: &str = "The threat source's creation date was not recorded";
+pub(crate) const MISSING_AMOUNT: &str = "The threat source's contribution was not recorded";
 pub const UNSCALED: &str = "The recorded threat contribution does not fit the stored scale";
-pub const MISSING_REASON: &str = "The threat source's reason was not recorded";
-pub const INVALID_UTF8: &str = "This threat's cause could not be read from the recording";
-pub const UNSUPPORTED_CONTROL: &str = "This threat's cause holds characters that cannot be shown";
-pub const BLANK_REASON: &str = "The threat source's reason is blank after stripping formatting codes";
+pub(crate) const MISSING_REASON: &str = "The threat source's reason was not recorded";
+pub(crate) const INVALID_UTF8: &str = "This threat's cause could not be read from the recording";
+pub(crate) const UNSUPPORTED_CONTROL: &str = "This threat's cause holds characters that cannot be shown";
+pub(crate) const BLANK_REASON: &str = "The threat source's reason is blank after stripping formatting codes";
 const NOT_A_FIGURE: &str = "Not recorded";
 
 pub static THREAT_EVENTS: Descriptor = Descriptor {
@@ -510,7 +510,7 @@ fn until_text(cell: &Cell) -> TextValue {
     }
 }
 
-pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let added_fmt = Format::Number(NumberFormat::new(FIXED5).signed().percent(Percent::Points));
     let mut t = TableBuilder::log(hour, None);

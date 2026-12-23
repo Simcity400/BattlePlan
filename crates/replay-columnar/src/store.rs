@@ -11,15 +11,13 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-static ZSTD_STORE: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("zstd: columnar store");
-
 thread_local! {
     static ZSTD_COMP: RefCell<Option<engine_allocation::zstd::Compressor>> = const { RefCell::new(None) };
     static ZSTD_DECOMP: RefCell<Option<engine_allocation::zstd::Decompressor>> = const { RefCell::new(None) };
 }
 
 fn new_store_compressor() -> Option<engine_allocation::zstd::Compressor> {
-    let mut c = engine_allocation::zstd::Compressor::new(&ZSTD_STORE, 1).ok()?;
+    let mut c = engine_allocation::zstd::Compressor::new(1).ok()?;
     let _ = c.cap_window(1, 15);
     Some(c)
 }
@@ -61,7 +59,7 @@ fn store_zstd_decompress_into(stored: &[u8], raw_len: usize, out: &mut Vec<u8>) 
     let kept = ZSTD_DECOMP.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = engine_allocation::zstd::Decompressor::new(&ZSTD_STORE).ok();
+            *held = engine_allocation::zstd::Decompressor::new().ok();
         }
         held.as_mut()?.decompress_append(stored, out).ok()?;
         Some(())
@@ -69,7 +67,7 @@ fn store_zstd_decompress_into(stored: &[u8], raw_len: usize, out: &mut Vec<u8>) 
     match kept.ok().flatten() {
         Some(()) => Some(()),
         None => {
-            let mut d = engine_allocation::zstd::Decompressor::new(&ZSTD_STORE).ok()?;
+            let mut d = engine_allocation::zstd::Decompressor::new().ok()?;
             d.decompress_append(stored, out).ok()?;
             Some(())
         }
@@ -85,7 +83,7 @@ pub const SLOTS: u32 = u32::MAX;
 
 pub const STRINGS: u32 = u32::MAX;
 
-pub fn past_slots(table: impl std::fmt::Display) -> io::Error {
+pub(crate) fn past_slots(table: impl std::fmt::Display) -> io::Error {
     invalid(format!("{table}: more than 4,294,967,295 rows, the format's slot width"))
 }
 
@@ -110,7 +108,7 @@ impl Flags {
     pub(crate) fn set(&mut self, slot: u32) {
         let word = slot as usize / 64;
         if word >= self.0.len() {
-            reserve_tight(&mut self.0, word + 1, "store: bits grown");
+            reserve_tight(&mut self.0, word + 1);
             self.0.resize(word + 1, 0);
         }
         self.0[word] |= 1 << (slot % 64);
@@ -162,7 +160,7 @@ impl Flags {
     pub(crate) fn include(&mut self, other: &Self, from: u32, to: u32) {
         let last = (to as usize).div_ceil(64).min(other.0.len());
         if last > self.0.len() {
-            reserve_tight(&mut self.0, last, "store: bits grown");
+            reserve_tight(&mut self.0, last);
             self.0.resize(last, 0);
         }
         for index in from as usize / 64..last {
@@ -251,7 +249,7 @@ impl Listed {
         self.clear_range(ordinal, ordinal.saturating_add(1));
     }
 
-    pub fn clear_range(&mut self, from: u64, to: u64) {
+    pub(crate) fn clear_range(&mut self, from: u64, to: u64) {
         let (from, to) = (from.max(self.base), to.min(self.end()));
         let mut at = from;
         while at < to {
@@ -684,26 +682,17 @@ impl Given {
     }
 }
 
-pub(crate) fn label(name: &str) -> engine_allocation::labels::Scope {
-    use engine_allocation::labels;
-    labels::enter(labels::owner(name), labels::Kind::Operator)
-}
-
-pub const KEPT_LABEL: &str = "store: kept cells";
-
 #[inline]
 fn log_push<T>(held: &mut Vec<T>, value: T) {
     if held.len() == held.capacity() {
-        let _label = label("hour log");
         held.push(value);
     } else {
         held.push(value);
     }
 }
 
-fn reserve_tight<T>(held: &mut Vec<T>, wanted: usize, what: &str) {
+fn reserve_tight<T>(held: &mut Vec<T>, wanted: usize) {
     if held.capacity() < wanted {
-        let _label = label(what);
         let room = wanted + (wanted / 16).max(4096 / size_of::<T>().max(1));
         held.reserve_exact(room - held.len());
     }
@@ -790,13 +779,12 @@ impl Narrow {
     pub fn grow(&mut self, slots: usize) {
         let wanted = slots * self.width as usize;
         if self.bytes.len() < wanted {
-            reserve_tight(&mut self.bytes, wanted, "store: cells grown");
+            reserve_tight(&mut self.bytes, wanted);
             self.bytes.resize(wanted, 0);
         }
     }
 
     fn widen(&mut self, width: u8, slots: usize) {
-        let _label = label("store: cells widened");
         let old = std::mem::replace(self, Self { width, signed: self.signed, bytes: vec![0; slots * width as usize] });
         let count = if old.width == 0 { 0 } else { old.bytes.len() / old.width as usize };
         for slot in 0..count as u32 {
@@ -885,7 +873,7 @@ pub struct ListPolicy {
 }
 
 impl ListPolicy {
-    pub const ROOMY: Self = Self { room_eighths: 1, slack_sixteenths: 4 };
+    pub(crate) const ROOMY: Self = Self { room_eighths: 1, slack_sixteenths: 4 };
     pub const TIGHT: Self = Self { room_eighths: 0, slack_sixteenths: 1 };
 }
 
@@ -947,7 +935,7 @@ impl ListPage {
         let start = held.len();
         let end = u32::try_from(start + room).map_err(|_| invalid("A list segment passes 4 GiB"))?;
         self.spans[offset] = Span { segment: segment as u32, start: start as u32, length: cell.len() as u32, room: end - start as u32 };
-        reserve_tight(held, end as usize, "store: list items grown");
+        reserve_tight(held, end as usize);
         held.extend_from_slice(cell);
         held.resize(end as usize, 0);
         self.held += room;
@@ -977,7 +965,7 @@ impl ListPage {
             }
             let segment = self.segments.len() - 1;
             let held = &mut self.segments[segment];
-            reserve_tight(held, held.len() + taken, "store: list items grown");
+            reserve_tight(held, held.len() + taken);
             for &(offset, start, length) in &cells[at..end] {
                 let span = &mut self.spans[usize::from(offset)];
                 if span.room != 0 || span.length != 0 {
@@ -1035,7 +1023,6 @@ impl ListPage {
             held.truncate(used as usize);
             let keep = held.len() + held.len() * policy.slack_sixteenths as usize / 16;
             if held.capacity() > keep + 4096 {
-                let _label = label("store: list items compacted");
                 held.shrink_to(keep);
             }
             self.held += held.len();
@@ -1369,7 +1356,7 @@ pub(crate) enum NumberCells<'a> {
     Bool(&'a mut Flags),
 }
 
-pub(crate) struct Lists<'a> {
+pub struct Lists<'a> {
     pub(crate) live: &'a Flags,
     pages: &'a mut Vec<ListPage>,
     unrecorded: &'a mut Option<Flags>,
@@ -1586,7 +1573,6 @@ impl KeyIndex {
 
     #[cold]
     fn grow(&mut self, needed: usize, keys: &impl RowKeys) {
-        let _label = label("store: index grown");
         let size = (needed * 4 / 3 + 1).next_power_of_two().max(16);
         let old = std::mem::replace(&mut self.buckets, vec![0; size]);
         self.held = 0;
@@ -1868,7 +1854,7 @@ impl TableState {
         self.log.then_some(self.count)
     }
 
-    pub fn holding_lists(mut self, policy: ListPolicy) -> Self {
+    pub(crate) fn holding_lists(mut self, policy: ListPolicy) -> Self {
         self.lists = policy;
         self
     }
@@ -2198,11 +2184,7 @@ impl TableState {
         }
     }
 
-    pub fn has_unique_key_index(&self) -> bool {
-        self.index.is_some()
-    }
-
-    pub fn index_keys(&mut self) {
+    pub(crate) fn index_keys(&mut self) {
         if self.index.is_none() {
             self.slot(0);
         }
@@ -2333,7 +2315,7 @@ impl TableState {
         self.keys.low.grow(slots);
         let words = (to as usize).div_ceil(64);
         if self.live.0.len() < words {
-            reserve_tight(&mut self.live.0, words, "store: bits grown");
+            reserve_tight(&mut self.live.0, words);
             self.live.0.resize(words, 0);
         }
         let mut count = 0;
@@ -2506,7 +2488,6 @@ impl TableState {
         if self.log {
             return Err(invalid("A log holds no slots to pack"));
         }
-        let _label = label("store: packed");
         let mut moved = vec![None; self.slots as usize];
         let mut new = 0_u32;
         let live: Vec<u32> = self.live.ones().collect();
@@ -2660,7 +2641,6 @@ impl TableState {
         bytes
     }
 
-    pub fn column_capacity_bytes(&self) -> usize { self.columns.capacity() * size_of::<ColumnState>() }
 }
 
 pub trait StringSource {
@@ -2881,10 +2861,6 @@ impl Strings {
         self.held_bytes()
     }
 
-    pub fn reader_bytes(&self) -> usize {
-        self.bytes() + 2 * (self.held.capacity() + self.pinned.capacity()) * size_of::<(u32, Box<[u8]>)>()
-    }
-
     pub fn pin(&mut self, id: u32, text: &[u8]) -> io::Result<()> {
         if id < self.next {
             return Err(invalid(format!("A writer's string {id} is among the appends")));
@@ -2948,13 +2924,11 @@ impl Strings {
             return Err(self.full());
         }
         let id = self.next;
-        let _label = label("strings");
         self.append(text);
         Ok(id)
     }
 
     fn index_texts(&mut self) {
-        let _label = label("strings: by text");
         let mut by_text = TextIndex::default();
         by_text.first.reserve(self.dense_live + self.held.len());
         for (i, &(off, len)) in self.dense_spans.iter().enumerate() {
@@ -2981,7 +2955,6 @@ impl Strings {
         if self.pinned.contains_key(&id) {
             return Ok(());
         }
-        let _label = label("strings");
         let text = source.text(id)?.ok_or_else(|| invalid(format!("String {id} is in neither the store nor its file")))?;
         let span = self.alloc_heap(&text);
         self.bytes += text.len();
@@ -3189,7 +3162,6 @@ impl TableHour {
     pub fn note_written(&mut self, slot: u32, column: u16) {
         let col = usize::from(column);
         if self.written_cols.len() <= col {
-            let _label = label("hour log");
             self.written_cols.resize_with(col + 1, Vec::new);
             self.written_unsorted.resize(col + 1, false);
         }
@@ -3210,7 +3182,7 @@ impl TableHour {
         log_push(vec, slot);
     }
 
-    pub fn settle_written(&mut self) {
+    pub(crate) fn settle_written(&mut self) {
         if self.written_dirty.len() > 1 {
             self.written_dirty.sort_unstable();
         }
@@ -3225,7 +3197,7 @@ impl TableHour {
         }
     }
 
-    pub fn clear_written(&mut self) {
+    pub(crate) fn clear_written(&mut self) {
         for column in self.written_dirty.drain(..) {
             let col = usize::from(column);
             self.written_cols[col].clear();
@@ -3249,11 +3221,6 @@ impl TableHour {
     }
 
     #[inline]
-    pub fn has_written_any(&self, mut pred: impl FnMut(usize) -> bool) -> bool {
-        self.written_dirty.iter().any(|&column| pred(usize::from(column)))
-    }
-
-    #[inline]
     pub fn written_col(&self, column: usize) -> &[u32] {
         self.written_cols.get(column).map_or(&[], Vec::as_slice)
     }
@@ -3263,13 +3230,6 @@ impl TableHour {
         self.written_dirty.iter().map(|&column| (column, self.written_cols[usize::from(column)].as_slice()))
     }
 
-    pub fn written_len(&self) -> usize {
-        self.written_dirty.iter().map(|&column| self.written_cols[usize::from(column)].len()).sum()
-    }
-
-    pub fn written_capacity(&self) -> usize {
-        self.written_cols.capacity() + self.written_dirty.capacity() + self.written_unsorted.capacity()
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -3483,7 +3443,7 @@ impl Store {
         &self.unwritten
     }
 
-    pub fn take_moves(&mut self) -> Vec<(usize, Vec<Option<u32>>)> {
+    pub(crate) fn take_moves(&mut self) -> Vec<(usize, Vec<Option<u32>>)> {
         std::mem::take(&mut self.moves)
     }
 
@@ -3494,10 +3454,6 @@ impl Store {
 
     pub fn encoder(&self) -> Option<&crate::unit::Encoder> {
         self.encoder.as_ref()
-    }
-
-    pub fn encoder_mut(&mut self) -> Option<&mut crate::unit::Encoder> {
-        self.encoder.as_mut()
     }
 
     pub fn read_strings_from(&mut self, source: Box<dyn StringSource + Send>) {
@@ -3520,7 +3476,6 @@ impl Store {
             && let Some(Last::Held(read)) = state.last
         {
             state.ensure_thawed();
-            let _label = label("store: last read kept apart");
             let mut apart = state.clone();
             apart.last = None;
             apart.index = None;
@@ -3711,7 +3666,6 @@ impl Store {
             source.release();
         }
         {
-            let _label = label("strings");
             for text in appends {
                 self.strings.append(text);
             }
@@ -3797,7 +3751,7 @@ impl Store {
             self.log.unsettled_marks[table] = true;
             self.log.unsettled.push(table);
         }
-        Ok(TableChanges { store: self, table, _label: label("store") })
+        Ok(TableChanges { store: self, table })
     }
 
     pub fn settle(&mut self) {
@@ -3954,7 +3908,6 @@ impl Store {
     }
 
     pub fn trim_tables(&mut self) {
-        let _l = label("store: trim");
         for (i, table) in self.tables.iter_mut().enumerate() {
             if table.frozen.is_some() {
                 continue;
@@ -4005,7 +3958,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn hold_named(&mut self, table: usize, source: &mut dyn StringSource) -> io::Result<()> {
+    pub(crate) fn hold_named(&mut self, table: usize, source: &mut dyn StringSource) -> io::Result<()> {
         let held = &self.tables[table];
         let mut ids = Vec::new();
         if let Status::Unavailable { reason } = held.status {
@@ -4065,7 +4018,6 @@ pub struct Edits<'a> {
 pub struct TableChanges<'s> {
     store: &'s mut Store,
     table: usize,
-    _label: engine_allocation::labels::Scope,
 }
 
 impl TableChanges<'_> {
@@ -4114,7 +4066,6 @@ impl TableChanges<'_> {
             self.store.scratch = scratch;
             return Err(error);
         }
-        let _label = label("hour log");
         let Store { kinds, appended, encoder, .. } = &mut *self.store;
         let rows = appended[table].as_mut().expect("a log's hour rows");
         let at = rows.slots;
@@ -4287,7 +4238,7 @@ impl TableChanges<'_> {
         self.inserting(slot, key, true)
     }
 
-    pub fn insert_given(&mut self, key: u128) -> io::Result<u32> {
+    pub(crate) fn insert_given(&mut self, key: u128) -> io::Result<u32> {
         self.holds_state("inserted")?;
         let slot = self.lowest_free()?;
         self.inserting(slot, key, true)?;
@@ -4320,7 +4271,6 @@ impl TableChanges<'_> {
     pub fn delete(&mut self, slot: u32) -> io::Result<()> {
         self.holds_state("deleted")?;
         if !self.store.whole && (self.store.previous[self.table] || self.store.dropped[self.table]) && self.store.tables[self.table].live.get(slot) {
-            let _label = label(KEPT_LABEL);
             let Store { tables, log, .. } = &mut *self.store;
             let state = &tables[self.table];
             log.tables[self.table].dropped.push(state.keys.get(slot), (0..state.columns.len()).map(|column| Kept::of(state.value(column, slot))));
@@ -4363,7 +4313,6 @@ impl TableChanges<'_> {
         let held = &tables[table].columns[column];
         let old = held.value(slot);
         if need_prev {
-            let _label = label(KEPT_LABEL);
             log.tables[table].previous.push((slot, column as u16, Kept::of(old)));
         }
         let Some(encoder) = encoder.as_mut().filter(|encoder| encoder.is_on()) else { return };

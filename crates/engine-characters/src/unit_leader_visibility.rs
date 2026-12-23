@@ -3,8 +3,8 @@ use engine_native_memory::{Memory, read, walk::Buffer};
 use engine_sites::Rva;
 
 pub const ROLE_VTABLE_RVA: Rva = Rva(0x02a3_a8a8);
-pub const ROLE_VISIBLE: usize = 0x48;
-pub const CHARACTER_TEMPLATE_ROLE: usize = 0x230;
+pub(crate) const ROLE_VISIBLE: usize = 0x48;
+pub(crate) const CHARACTER_TEMPLATE_ROLE: usize = 0x230;
 
 #[expect(
     clippy::type_complexity,

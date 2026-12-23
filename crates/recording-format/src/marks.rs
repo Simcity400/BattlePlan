@@ -15,11 +15,7 @@ pub const WHOLE: u16 = 1;
 
 pub const FLAGS: u16 = 0;
 
-pub const CALLBACK_NS: u16 = 1;
-
 pub const POOL_BYTES: u16 = 2;
-
-pub const DROPPED_FRAMES: u16 = 3;
 
 pub fn hidden_log(name: &str) -> FormDecl {
     FormDecl::fact(name.to_owned(), FormKind::Log, Carry::None, Seed::Run, true)
@@ -27,10 +23,6 @@ pub fn hidden_log(name: &str) -> FormDecl {
 
 pub fn reads_spec(form: FormId) -> TableSpec {
     TableSpec::log(TableId::Carry(form), &[ColumnKind::Number; 2])
-}
-
-pub fn timings_spec(form: FormId) -> TableSpec {
-    TableSpec::log(TableId::Carry(form), &[ColumnKind::Number; 4])
 }
 
 pub fn reads_key(table: TableId) -> Option<Key> {

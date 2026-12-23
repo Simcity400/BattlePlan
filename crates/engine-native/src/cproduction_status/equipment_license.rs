@@ -13,9 +13,9 @@ pub const START_DATE: usize = 0x20;
 pub const UNSERIALIZED_OPERAND: usize = 0x30;
 pub const EQUIPMENT: usize = 0x38;
 #[cfg(test)]
-pub const EQUIPMENT_CAPACITY: usize = 0x40;
+pub(crate) const EQUIPMENT_CAPACITY: usize = 0x40;
 #[cfg(test)]
-pub const EQUIPMENT_COUNT: usize = 0x44;
+pub(crate) const EQUIPMENT_COUNT: usize = 0x44;
 pub const EQUIPMENT_STRIDE: usize = 0x08;
 pub const PARENT: usize = 0x50;
 pub const SIZE: usize = 0x58;

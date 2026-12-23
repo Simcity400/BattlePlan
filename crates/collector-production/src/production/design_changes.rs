@@ -11,7 +11,7 @@ mod storage;
 pub use snapshots::speculative::Part as SnapshotPart;
 pub use storage::SetupPart as ColdSetupPart;
 pub use storage::presize;
-pub struct Speculation<'a> {
+pub(crate) struct Speculation<'a> {
     pub lanes: usize,
     pub run: &'a mut dyn FnMut(Vec<SnapshotPart>) -> Result<Vec<SnapshotPart>, &'static str>,
 }

@@ -562,7 +562,7 @@ impl Cache {
         store.entries.insert(item, Entry { tick: AtomicU64::new(tick), bytes, held });
     }
 
-    pub fn insert_many(&self, items: Vec<(Item, Held, u64)>) {
+    pub(crate) fn insert_many(&self, items: Vec<(Item, Held, u64)>) {
         if items.is_empty() {
             return;
         }
@@ -599,7 +599,7 @@ impl Cache {
         }
     }
 
-    pub fn trim_to(&self, target: u64) {
+    pub(crate) fn trim_to(&self, target: u64) {
         if self.held() <= target {
             return;
         }

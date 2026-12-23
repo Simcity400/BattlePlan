@@ -14,13 +14,13 @@ pub const LEADER: &str = "leader";
 pub const IDEOLOGY: &str = "ideology";
 pub const PARTY: &str = "party";
 
-pub const NO_RULING: &str = "The country's parties mark no single party ruling at this hour";
-pub const NO_LEADER: &str = "The ruling party lists no country leader at this hour";
+pub(crate) const NO_RULING: &str = "The country's parties mark no single party ruling at this hour";
+pub(crate) const NO_LEADER: &str = "The ruling party lists no country leader at this hour";
 pub const NO_CHARACTER: &str = "No character for the country leader";
-pub const NO_LEADER_IDEOLOGY: &str = "No ideology for the country leader at this hour";
-pub const LEADER_HOLDS_NONE: &str = "The country leader holds no ideology of its own";
-pub const IDEOLOGY_UNSPELLED: &str = "No name for the country leader's ideology";
-pub const NO_ORIGINAL: &str = "No original tag to name the country's party";
+pub(crate) const NO_LEADER_IDEOLOGY: &str = "No ideology for the country leader at this hour";
+pub(crate) const LEADER_HOLDS_NONE: &str = "The country leader holds no ideology of its own";
+pub(crate) const IDEOLOGY_UNSPELLED: &str = "No name for the country leader's ideology";
+pub(crate) const NO_ORIGINAL: &str = "No original tag to name the country's party";
 
 pub static COUNTRY_LEADERS: Descriptor = Descriptor {
     name: "politics.country-leaders",
@@ -87,7 +87,7 @@ struct Ruling {
     named: Option<String>,
 }
 
-pub struct CountryLeaders {
+pub(crate) struct CountryLeaders {
     shown: Shown<u32>,
     names: Arc<Names>,
     definitions: Arc<Definitions>,

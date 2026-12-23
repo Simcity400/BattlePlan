@@ -11,8 +11,8 @@ use crate::faction_pooled_strength::{NO_COUNTRY, no_pool, pick_faction, status_r
 use crate::faction_pools::{AMOUNT, DOCTRINE_POOL, DOCTRINE_STATUS_KEY, FACTION_POOLS, NO_RESEARCH_ROW, POOL, RESEARCH_POOL, RESEARCH_STATUS_KEY, UNLOCKS_STATUS_KEY, research_key};
 use crate::factions::{FACTION, FACTIONS};
 
-pub const NO_RESEARCH_POOL: &str = "The faction's research sharing pool was not recorded at this hour, nor whether it was unlocked";
-pub const NO_DOCTRINES: &str = "No Shared Doctrines";
+pub(crate) const NO_RESEARCH_POOL: &str = "The faction's research sharing pool was not recorded at this hour, nor whether it was unlocked";
+pub(crate) const NO_DOCTRINES: &str = "No Shared Doctrines";
 const DOCTRINES_LABEL: &str = "Shared doctrines";
 const NO_NAME: &str = "The recording holds no name for this entry.";
 const SHARING_NO_VALUE: &str = "Research sharing membership has no numeric bar value";
@@ -134,7 +134,7 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     b.build().map_err(views::not_built)
 }
 
-pub static RESEARCH_VIEW: View = View {
+pub(crate) static RESEARCH_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "research",
     title: "Faction Pooled Strength",
@@ -146,7 +146,7 @@ pub static RESEARCH_VIEW: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
 
-pub static DOCTRINE_VIEW: View = View {
+pub(crate) static DOCTRINE_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "doctrine",
     title: "Faction Pooled Strength",

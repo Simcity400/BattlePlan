@@ -7,7 +7,7 @@ pub struct Defined {
     pub definitions: super::division_designer::Defs,
 }
 
-pub fn context_of<'a>(service: &Service, art: &'a Art, facts: &'a Facts) -> Result<super::equipment_designer::RenderContext<'a>, GameWindowError> {
+pub(crate) fn context_of<'a>(service: &Service, art: &'a Art, facts: &'a Facts) -> Result<super::equipment_designer::RenderContext<'a>, GameWindowError> {
     let (frames, definitions) = match facts.get::<Defined>() {
         Ok(defined) => (&defined.frames.0, defined.definitions.0.as_deref()),
         Err(_) => (&facts.get::<Reads>()?.0, None),

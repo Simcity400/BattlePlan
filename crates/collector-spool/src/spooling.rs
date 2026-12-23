@@ -594,7 +594,7 @@ fn baseline_retention(
     if !live_columnar || spooled(table) {
         return BaselineRetention::Full;
     }
-    if !cfg!(feature = "conversion_check") && table == TableId::ScriptVariableValues {
+    if table == TableId::ScriptVariableValues {
         return BaselineRetention::Meta;
     }
     if matches!(
@@ -2487,11 +2487,6 @@ struct CapturedStatistics {
 
 impl CapturedStatistics {
     fn capture(captured: &Captured) -> io::Result<Self> {
-        #[cfg(feature = "phase_cpu")]
-        // SAFETY: The sole spool publishes timing for the completed frame.
-        unsafe {
-            collector_workers::spool_phases::add_table_ns(&captured.table_ns)
-        };
         Ok(Self {
             total_ns: captured.total_ns,
             hour: captured.clock.as_ref().map(|clock| clock.hour),
@@ -3035,7 +3030,7 @@ impl<S: Schedule> Processor<S> {
     #[cfg(any(test, feature = "test-support"))]
     /// # Safety
     /// The isolated fixture owns the decoded frame, its processor and any injected failure.
-    pub unsafe fn frame_before_publication(
+    pub(crate) unsafe fn frame_before_publication(
         &mut self,
         captured: &Captured,
         before_publication: impl FnOnce(),
@@ -4763,10 +4758,6 @@ impl<S: Schedule> Processor<S> {
             "spool_conversion": stats.conversion.status(),
             "script_variables_conversion": stats.conversion.script_variables_status(),
         });
-        #[cfg(feature = "conversion_check")]
-        let fields = fields.join(status!({
-            "conversion_check": collector_intel::intel::conversion_check::status(),
-        }));
         Ok(fields)
     }
 
@@ -6784,17 +6775,6 @@ mod tests {
             Role::CountryLeaderRoles,
             Role::AdvisorRoles,
         ];
-        #[cfg(feature = "acquisition_profile")]
-        let exclusive_tables: Vec<_> = collector_capture::extended::mode_gated_walks()
-            .into_iter()
-            .flat_map(|(_, tables)| tables)
-            .chain([TableId::ScriptFlags, TableId::ScriptVariables])
-            .chain(collector_intel::intel::TABLES)
-            .chain(collector_governance::governance::TABLES)
-            .filter(|&table| {
-                table != TableId::DivisionStatus && !scope::records(CaptureMode::Map, table)
-            })
-            .collect();
         let frames = |mode: CaptureMode, fixture: Fixture, refuse: bool| {
             let directory = scratch_root(&format!("capture-scope-{mode}-{fixture:?}-{refuse}"));
             let mut start = session();
@@ -6817,14 +6797,6 @@ mod tests {
                             span.role
                                 .is_none_or(|role| !exclusive_roles.contains(&role))
                         }));
-                        #[cfg(feature = "acquisition_profile")]
-                        for &table in &exclusive_tables {
-                            assert_eq!(
-                                frame.table_reads[table.index()],
-                                engine_native_memory::memory::ReadCounts::ZERO,
-                                "{fixture:?} hour {hour} {table:?}"
-                            );
-                        }
                     } else if hour == 0 {
                         for role in [Role::Research, Role::Intel, Role::AirStats] {
                             assert!(roles.contains(&role), "Full must exercise {role:?}");

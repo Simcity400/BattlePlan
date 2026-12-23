@@ -1,56 +1,27 @@
 
-use crate::labels::{self, Kind, Owner};
 use std::{
     alloc::{Layout, alloc, dealloc},
     ffi::{CStr, c_void},
     io,
     mem::MaybeUninit,
     ptr::NonNull,
-    sync::OnceLock,
 };
 use zstd_sys::{
     ZSTD_CCtx, ZSTD_DCtx, ZSTD_ErrorCode, ZSTD_ResetDirective, ZSTD_cParameter, ZSTD_customMem,
     ZSTD_inBuffer, ZSTD_outBuffer,
 };
 
-pub struct Holder {
-    name: &'static str,
-    owner: OnceLock<Owner>,
-}
-
-impl Holder {
-    pub const fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            owner: OnceLock::new(),
-        }
-    }
-
-    pub fn name(&self) -> &'static str {
-        self.name
-    }
-
-    fn owner(&self) -> Owner {
-        *self.owner.get_or_init(|| labels::owner(self.name))
-    }
-
-    fn memory(&'static self) -> ZSTD_customMem {
-        ZSTD_customMem {
-            customAlloc: Some(allocate),
-            customFree: Some(free),
-            opaque: std::ptr::from_ref(self).cast_mut().cast(),
-        }
-    }
-}
+const MEMORY: ZSTD_customMem = ZSTD_customMem {
+    customAlloc: Some(allocate),
+    customFree: Some(free),
+    opaque: std::ptr::null_mut(),
+};
 
 const HEADER: usize = 16;
 
 const BLOCK: usize = 128 << 10;
 
-unsafe extern "C" fn allocate(opaque: *mut c_void, size: usize) -> *mut c_void {
-    // SAFETY: `Holder::memory` passes a `&'static Holder`.
-    let holder = unsafe { &*opaque.cast::<Holder>() };
-    let _memory = labels::enter(holder.owner(), Kind::Zstd);
+unsafe extern "C" fn allocate(_: *mut c_void, size: usize) -> *mut c_void {
     let Some(layout) = size
         .checked_add(HEADER)
         .and_then(|total| Layout::from_size_align(total, HEADER).ok())
@@ -155,9 +126,9 @@ pub struct Compressor(NonNull<ZSTD_CCtx>);
 unsafe impl Send for Compressor {}
 
 impl Compressor {
-    pub fn new(holder: &'static Holder, level: i32) -> io::Result<Self> {
-        // SAFETY: the holder's functions allocate and free through the global allocator.
-        let context = unsafe { zstd_sys::ZSTD_createCCtx_advanced(holder.memory()) };
+    pub fn new(level: i32) -> io::Result<Self> {
+        // SAFETY: `MEMORY`'s functions allocate and free through the global allocator.
+        let context = unsafe { zstd_sys::ZSTD_createCCtx_advanced(MEMORY) };
         let mut context = Self(NonNull::new(context).ok_or_else(crate::oom)?);
         context.set(ZSTD_cParameter::ZSTD_c_compressionLevel, level)?;
         Ok(context)
@@ -314,9 +285,9 @@ pub struct Decompressor(NonNull<ZSTD_DCtx>);
 unsafe impl Send for Decompressor {}
 
 impl Decompressor {
-    pub fn new(holder: &'static Holder) -> io::Result<Self> {
-        // SAFETY: the holder's functions allocate and free through the global allocator.
-        let context = unsafe { zstd_sys::ZSTD_createDCtx_advanced(holder.memory()) };
+    pub fn new() -> io::Result<Self> {
+        // SAFETY: `MEMORY`'s functions allocate and free through the global allocator.
+        let context = unsafe { zstd_sys::ZSTD_createDCtx_advanced(MEMORY) };
         Ok(Self(NonNull::new(context).ok_or_else(crate::oom)?))
     }
 

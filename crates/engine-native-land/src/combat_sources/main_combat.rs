@@ -7,21 +7,21 @@ use engine_native_memory::{Memory, cpdx_array::Array, read, read_slice};
 use engine_native::{carmy, cunit};
 use engine_native::csub_unit_definition;
 
-pub const MODIFIER_LIMIT: usize = 256;
+pub(crate) const MODIFIER_LIMIT: usize = 256;
 pub const ARMOUR: usize = 0x298;
 pub const AIR_ATTACK: usize = 0x220;
-pub const WIDTH_TERM_LIMIT: usize = 64;
+pub(crate) const WIDTH_TERM_LIMIT: usize = 64;
 pub const NAME_GROUP_MEMBER: usize = 0x340;
-pub const DIRECTION_GROUP: usize = 0x4a8;
-pub const CONTEXT_MODIFIER_KEYS: [u32; 3] = [0xfb, 0x10f, 0x250];
+pub(crate) const DIRECTION_GROUP: usize = 0x4a8;
+pub(crate) const CONTEXT_MODIFIER_KEYS: [u32; 3] = [0xfb, 0x10f, 0x250];
 
 pub use crate::division_combat_inputs::{
-    ContextModifier,
     ContextRow,
     Modifier,
     Row,
     WidthTerm,
 };
+pub(crate) use crate::division_combat_inputs::ContextModifier;
 
 fn bytes<const N: usize>(
     memory: &impl Memory,
@@ -175,7 +175,7 @@ fn naming(
     )
 }
 
-pub fn capture_modifiers(
+pub(crate) fn capture_modifiers(
     memory: &impl Memory,
     base: usize,
     pointer: usize,

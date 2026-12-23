@@ -11,7 +11,7 @@ fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
-pub const DAY_HOURS: i32 = 24;
+pub(crate) const DAY_HOURS: i32 = 24;
 
 const BANKED: [usize; 3] = columns::<CountryExperienceRow, 3>(["army_raw", "navy_raw", "air_raw"]);
 const GAINS: [usize; 4] = columns::<CountryExperienceGainRow, 4>(["army_raw", "navy_raw", "air_raw", "complete"]);

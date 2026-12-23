@@ -48,7 +48,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Market::new(LendLease::new(), facts.names.clone(), facts.definitions.clone()), facts, DATASET.inputs),
 };
 
-pub const SHARE_SCALE: u8 = 3;
+pub(crate) const SHARE_SCALE: u8 = 3;
 const INACTIVE: &str = "This item has no active delivery terms";
 
 fn grouped(value: Option<Fixed>, raw: i64, scale: u8) -> String {
@@ -59,11 +59,11 @@ fn production_share(raw: i64) -> String {
     widget_data::format::percent_text(grouped(Fixed::from_i64(raw, SHARE_SCALE).ok(), raw, SHARE_SCALE))
 }
 
-pub const LAST_UNKNOWN: &str = "The last delivery date was not recorded, though deliveries were";
-pub const NO_DELIVERY: &str = "No delivery yet";
-pub const NO_TERMS: &str = "Its terms list no equipment or fuel";
-pub const FUEL_SENT_NOT_RECORDED: &str = "Fuel sent was not recorded at this hour";
-pub const FUEL_LOST_NOT_RECORDED: &str = "Fuel lost on the way was not recorded at this hour";
+pub(crate) const LAST_UNKNOWN: &str = "The last delivery date was not recorded, though deliveries were";
+pub(crate) const NO_DELIVERY: &str = "No delivery yet";
+pub(crate) const NO_TERMS: &str = "Its terms list no equipment or fuel";
+pub(crate) const FUEL_SENT_NOT_RECORDED: &str = "Fuel sent was not recorded at this hour";
+pub(crate) const FUEL_LOST_NOT_RECORDED: &str = "Fuel lost on the way was not recorded at this hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fuel {

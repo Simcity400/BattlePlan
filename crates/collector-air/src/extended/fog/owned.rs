@@ -250,7 +250,7 @@ impl Captured {
         self.intel_raw_mode = false;
     }
 
-    pub fn decode_radar_payload(&mut self, job: &RadarJob, decode_ticks: &mut [u64; RADAR_N]) {
+    pub(crate) fn decode_radar_payload(&mut self, job: &RadarJob, decode_ticks: &mut [u64; RADAR_N]) {
         self.active[0] = job.active;
         if !job.active {
             self.fail_radar_capture(replay_data::cadence::SKIPPED_REASON);

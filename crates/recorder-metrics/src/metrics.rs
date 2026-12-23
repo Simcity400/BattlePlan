@@ -39,18 +39,6 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
     }
 }
 
-pub fn percentiles_ns(values: &mut [u64]) -> Option<[u64; 3]> {
-    if values.is_empty() {
-        return None;
-    }
-    values.sort_unstable();
-    Some([
-        values[values.len().div_ceil(2) - 1],
-        values[(values.len() * 95).div_ceil(100) - 1],
-        *values.last()?,
-    ])
-}
-
 const NOT_RECORDED: &str = "not recorded: the recording keeps no per-hour collector timings, pool sizes or dropped-frame counters";
 
 fn capture_counted(table: TableId) -> bool {

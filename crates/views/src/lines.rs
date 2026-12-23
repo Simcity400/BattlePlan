@@ -13,14 +13,14 @@ use crate::factories::{MODE, TYPES};
 use crate::series::{self, Drawn, HOLDERS, Lines, Look};
 use crate::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 
-pub const FACTORY_SPLIT: OptionSpec = crate::chart::split("Split By Type");
-pub const ARMY_SPLIT: OptionSpec = crate::chart::split_when("Split Into Parts", HAS_PARTS);
+pub(crate) const FACTORY_SPLIT: OptionSpec = crate::chart::split("Split By Type");
+pub(crate) const ARMY_SPLIT: OptionSpec = crate::chart::split_when("Split Into Parts", HAS_PARTS);
 
 const FACTORY_OPTIONS: &[OptionSpec] = &[MODE, TYPES, FACTORY_SPLIT, TOP, FOLLOW, COUNTRIES, WINDOW, SPLIT_END_LABELS, SPLIT_LOG, AXIS, AXIS_FROM, AXIS_TO, crate::chart::LEGEND, crate::chart::HIDDEN];
 const ARMY_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, ARMY_SPLIT, TOP, FOLLOW, COUNTRIES, WINDOW, SPLIT_END_LABELS, SPLIT_LOG, AXIS, AXIS_FROM, AXIS_TO, crate::chart::LEGEND, crate::chart::HIDDEN];
 
 const GROUP_LABELS: [&str; 3] = ["Military", "Naval", "Civilian"];
-pub const FACTORIES_UNIT: &str = "Factories";
+pub(crate) const FACTORIES_UNIT: &str = "Factories";
 
 fn choice_label(spec: &OptionSpec, options: &Options) -> &'static str {
     match spec.kind.plain() {
@@ -99,7 +99,7 @@ fn army_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut 
     series::step(&look, &lines, slice, model, gains, hour)
 }
 
-pub static FACTORY_LINES: View = View {
+pub(crate) static FACTORY_LINES: View = View {
     kind: "factories",
     view: "lines",
     title: "Factories",
@@ -111,7 +111,7 @@ pub static FACTORY_LINES: View = View {
     program: Program::TimeChart(Stepping { project: factories, step: factories_step, trailing: crate::chart::trailing }),
 };
 
-pub static ARMY_LINES: View = View {
+pub(crate) static ARMY_LINES: View = View {
     kind: "army-size",
     view: "lines",
     title: "Army Size",

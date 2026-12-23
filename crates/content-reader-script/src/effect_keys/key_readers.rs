@@ -278,7 +278,7 @@ pub(super) fn shape(address: u64, field: &Field<'_>) -> Shape<()> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Node {
+pub enum Node {
     Keys,
     Limit,
     Province,

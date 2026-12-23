@@ -191,14 +191,14 @@ pub struct MatrixDelta {
 
 pub const DUPLICATE_KEY: &str = "two rows or two columns share one key";
 pub const UNKNOWN_COLUMN: &str = "a cell names a column the matrix does not have";
-pub const UNSORTED: &str = "a row's cells are not held once each in column order";
+pub(crate) const UNSORTED: &str = "a row's cells are not held once each in column order";
 pub const UNKNOWN_CATEGORY: &str = "a cell names a category the view does not declare";
-pub const BLANK_WORD: &str = "a cell's word is blank";
-pub const WRONG_COLUMNS: &str = "the matrix tables do not hold the columns a heat matrix needs";
-pub const WRONG_CELL: &str = "a matrix cell holds the wrong kind of content for its column";
-pub const NO_MARGIN: &str = "a row holds a margin figure but the view declares no margin column";
-pub const BLANK_FACT: &str = "a cell's hover fact has a blank label";
-pub const NO_DRILL: &str = "a cell holds parts but the view declares no drill";
+pub(crate) const BLANK_WORD: &str = "a cell's word is blank";
+pub(crate) const WRONG_COLUMNS: &str = "the matrix tables do not hold the columns a heat matrix needs";
+pub(crate) const WRONG_CELL: &str = "a matrix cell holds the wrong kind of content for its column";
+pub(crate) const NO_MARGIN: &str = "a row holds a margin figure but the view declares no margin column";
+pub(crate) const BLANK_FACT: &str = "a cell's hover fact has a blank label";
+pub(crate) const NO_DRILL: &str = "a cell holds parts but the view declares no drill";
 pub const BLANK_PART: &str = "a cell's part has a blank key";
 
 fn refuse(rule: &'static str, row: &RowKey) -> Refusal {

@@ -857,7 +857,7 @@ impl Instance {
         Self::construct_in(root, viewport, viewport, resources)
     }
 
-    pub fn construct_in(
+    pub(crate) fn construct_in(
         root: &Element,
         viewport: [i32; 2],
         parent: [i32; 2],
@@ -3330,7 +3330,7 @@ pub struct Pool<K> {
     withheld: Withheld<SlotId>,
 }
 
-pub(crate) type Setup = Box<dyn Fn(&mut Instance, &Element) -> Result<(), String> + Send + Sync>;
+pub type Setup = Box<dyn Fn(&mut Instance, &Element) -> Result<(), String> + Send + Sync>;
 
 struct Slot {
     instance: Option<Instance>,
@@ -3376,7 +3376,7 @@ fn build_matches_verified(build: &str, version: &str, build_tag: &str) -> bool {
 }
 
 impl MapIconPool {
-    pub const VERIFIED_BUILDS: &'static [(&'static str, &'static str)] = &[
+    pub(crate) const VERIFIED_BUILDS: &'static [(&'static str, &'static str)] = &[
         ("1.20.2.1", "0f3f"),
         ("1.20.2.0", "25c1"),
         ("1.20.1.0", "0fd1"),
@@ -3434,7 +3434,7 @@ impl MapIconPool {
         }
     }
 
-    pub fn initial_for_build(self, build: Option<&str>) -> Result<usize, String> {
+    pub(crate) fn initial_for_build(self, build: Option<&str>) -> Result<usize, String> {
         let Some(build) = build.map(str::trim).filter(|build| !build.is_empty()) else {
             return Err(format!(
                 "{} map icon pool initial capacity is unknown: game build is unverified",
@@ -3495,7 +3495,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         Self::with_initial(template, viewport, kind.initial(), setup, resources)
     }
 
-    pub fn new_for_build(
+    pub(crate) fn new_for_build(
         template: &Element,
         viewport: [i32; 2],
         kind: MapIconPool,
@@ -3813,7 +3813,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
                 .any(|slot| slot.instance.as_ref().is_some_and(|instance| !instance.idle()))
     }
 
-    pub fn requests_pending(&self) -> bool {
+    pub(crate) fn requests_pending(&self) -> bool {
         self.growing || self.missed > 0
     }
 

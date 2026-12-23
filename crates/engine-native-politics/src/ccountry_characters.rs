@@ -27,7 +27,7 @@ pub struct Row {
 const POINTERS_PER_READ: usize = 32;
 
 pub const ACTIVE_CHARACTERS: usize = 0x10;
-pub const ACTIVE_RECORD_STRIDE: usize = 0x10;
+pub(crate) const ACTIVE_RECORD_STRIDE: usize = 0x10;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ActiveRow {

@@ -50,7 +50,7 @@ impl Provinces {
     }
 }
 
-pub fn largest_land(provinces: &Provinces, controller: &BTreeMap<u32, u32>, country: u32) -> BTreeSet<u32> {
+pub(crate) fn largest_land(provinces: &Provinces, controller: &BTreeMap<u32, u32>, country: u32) -> BTreeSet<u32> {
     let held: BTreeSet<u32> = controller.iter().filter(|(_, owner)| **owner == country).map(|(province, _)| *province).collect();
     let mut seen = BTreeSet::new();
     let mut largest = BTreeSet::new();

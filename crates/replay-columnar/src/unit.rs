@@ -5,7 +5,7 @@ use crate::{
     state::Kind,
     store::{Strings, Value},
 };
-use engine_allocation::zstd::{Compressor, Holder};
+use engine_allocation::zstd::Compressor;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
@@ -33,7 +33,7 @@ pub(crate) fn put_wide(out: &mut Vec<u8>, mut value: u128) {
 }
 
 #[inline]
-pub fn get_varint(bytes: &[u8], at: &mut usize) -> io::Result<u64> {
+pub(crate) fn get_varint(bytes: &[u8], at: &mut usize) -> io::Result<u64> {
     let (mut value, mut shift) = (0_u64, 0);
     loop {
         let byte = *bytes.get(*at).ok_or_else(|| invalid("A unit stream ends inside a number"))?;
@@ -101,11 +101,11 @@ pub const STRINGS: u32 = 1;
 pub const READ: u32 = 2;
 pub const TOUCHED: u32 = 3;
 
-pub const fn column_stream(column: usize) -> u32 {
+pub(crate) const fn column_stream(column: usize) -> u32 {
     column as u32 + 4
 }
 
-pub const DIFFERENCES: u8 = 0;
+pub(crate) const DIFFERENCES: u8 = 0;
 pub const RUNS: u8 = 1;
 pub const RAW: u8 = 2;
 pub const SECOND: u8 = 3;
@@ -775,13 +775,6 @@ struct Done {
     frames: Vec<(Vec<u32>, Vec<u8>, u32, bool, bool, Vec<StreamKind>)>,
 }
 
-static UNIT_ZSTD: Holder = Holder::new("unit compression");
-
-fn label(name: &str) -> engine_allocation::labels::Scope {
-    use engine_allocation::labels;
-    labels::enter(labels::owner(name), labels::Kind::Operator)
-}
-
 enum Work {
     Part(Job),
     Frame(Vec<u8>, mpsc::Sender<io::Result<Vec<u8>>>),
@@ -818,7 +811,6 @@ impl Compression {
         let seen = context.clone();
         let spawned_background = job_priority::is_background_thread();
         let thread = std::thread::Builder::new().name("unit compression".into()).spawn(move || {
-            let _label = label("compressing");
             let mut in_background = false;
             let sync_priority = |in_background: &mut bool| {
                 let want = spawned_background && !job_priority::is_packing_promoted();
@@ -828,7 +820,7 @@ impl Compression {
                 }
             };
             sync_priority(&mut in_background);
-            let mut compressor = match Compressor::new(&UNIT_ZSTD, settings.level).and_then(|mut compressor| {
+            let mut compressor = match Compressor::new(settings.level).and_then(|mut compressor| {
                 compressor.cap_window(settings.level, settings.window_log)?;
                 Ok(compressor)
             }) {
@@ -983,7 +975,6 @@ pub struct Encoder {
 
 impl Encoder {
     pub fn new(kinds: &[Vec<Kind>], settings: Settings) -> io::Result<Self> {
-        let _label = label("pending");
         Ok(Self {
             settings,
             tables: kinds.iter().map(|kinds| Open::new(kinds)).collect(),
@@ -1000,7 +991,7 @@ impl Encoder {
             previous_total: 0,
             written: Written::default(),
             held: Held::default(),
-            decompressor: std::sync::Mutex::new(engine_allocation::zstd::Decompressor::new(&UNIT_ZSTD)?),
+            decompressor: std::sync::Mutex::new(engine_allocation::zstd::Decompressor::new()?),
             moves: Vec::new(),
             timed: false,
             timings: Timings::default(),
@@ -1026,7 +1017,7 @@ impl Encoder {
         self.settings
     }
 
-    pub fn take_moves(&mut self) -> Vec<(usize, Vec<Option<u32>>)> {
+    pub(crate) fn take_moves(&mut self) -> Vec<(usize, Vec<Option<u32>>)> {
         std::mem::take(&mut self.moves)
     }
 
@@ -1066,7 +1057,7 @@ impl Encoder {
         u32::from(self.block_hour()) == BLOCK - 1
     }
 
-    pub fn is_on(&self) -> bool {
+    pub(crate) fn is_on(&self) -> bool {
         self.on
     }
 
@@ -1093,7 +1084,6 @@ impl Encoder {
             && self.on
             && !self.tables[table].named.contains(&reason)
         {
-            let _label = label("pending");
             self.note_string(table, reason);
             self.tables[table].used = true;
             self.mark(table);
@@ -1113,7 +1103,6 @@ impl Encoder {
             return;
         }
         let started = self.started();
-        let _label = label("pending");
         let hour = self.block_hour();
         if let Value::Text(id) = new {
             self.note_string(table, id);
@@ -1155,7 +1144,6 @@ impl Encoder {
             return;
         }
         let started = self.started();
-        let _label = label("pending");
         let hour = self.block_hour();
         let open = &mut self.tables[table];
         open.used = true;
@@ -1188,9 +1176,8 @@ impl Encoder {
         }
     }
 
-    pub fn append_row(&mut self, table: usize, ordinal: u64, key: u128) -> io::Result<()> {
+    pub(crate) fn append_row(&mut self, table: usize, ordinal: u64, key: u128) -> io::Result<()> {
         let started = self.started();
-        let _label = label("pending");
         let first_hour = self.hour == self.run_first;
         let open = &mut self.tables[table];
         if !open.log {
@@ -1214,8 +1201,7 @@ impl Encoder {
         Ok(())
     }
 
-    pub fn forget_rows(&mut self, table: usize, first: u64, count: u64) {
-        let _label = label("pending");
+    pub(crate) fn forget_rows(&mut self, table: usize, first: u64, count: u64) {
         let first_hour = self.hour == self.run_first;
         let open = &mut self.tables[table];
         if first_hour && !open.used {
@@ -1288,7 +1274,6 @@ impl Encoder {
             return;
         }
         let started = self.started();
-        let _label = label("pending");
         let hour = self.block_hour();
         let open = &mut self.tables[table];
         open.used = true;
@@ -1330,7 +1315,6 @@ impl Encoder {
             return;
         }
         let started = self.started();
-        let _label = label("pending");
         if let Value::Text(id) = value {
             self.note_string(table, id);
         }
@@ -1471,7 +1455,6 @@ impl Encoder {
     }
 
     fn write_restore(&mut self, table: usize, state: &crate::store::TableState, strings: &Strings, whole: bool, first: bool, sink: &mut dyn PartSink) -> io::Result<()> {
-        let _label = label("restoring");
         let started = std::time::Instant::now();
         let before = self.timings;
         let open = &mut self.tables[table];
@@ -1630,7 +1613,6 @@ impl Encoder {
         let Some(frame) = self.tables[table].rule.chunks.get(stream as usize).and_then(|chunks| chunks.whole.get(index)).cloned() else {
             return Ok(None);
         };
-        let _label = label("restoring");
         let started = std::time::Instant::now();
         let mut stored = Vec::new();
         sink.read_back(frame.offset, frame.stored, &mut stored)?;
@@ -1794,7 +1776,6 @@ impl Encoder {
             }
             return Ok(());
         }
-        let _label = label("closing");
         let started = std::time::Instant::now();
         let settings = self.settings;
         let scratch = &mut self.scratch;
@@ -1821,7 +1802,6 @@ impl Encoder {
             let keep = chained && kind != StreamKind::Strings;
             if bytes.len() < settings.small {
                 if keep {
-                    let _label = label("previous parts");
                     kept.insert(id, Arc::new(bytes.clone()));
                 }
                 small.push((id, bytes));
@@ -1890,7 +1870,6 @@ impl Encoder {
         large_kinds.extend(small_kinds);
         let job = Job { table, first, ordinal: self.tables[table].part_appends, streams, small, kinds: large_kinds, restore: None };
         {
-            let _label = label("frames queued");
             self.compression.queued.push_back(raw);
             self.held.queued = self.held.queued.max(self.compression.queued());
             self.compression.jobs.as_ref().expect("a running thread").send(Work::Part(job)).map_err(|_| invalid("The unit's compression thread stopped"))?;
@@ -2223,7 +2202,6 @@ fn stream(column: &Column, births: &[(u32, u16)], first: u16, settings: Settings
         raw_won = model == RAW;
     }
     let mut bytes = {
-        let _label = label("previous parts");
         Vec::with_capacity(chosen_directory.len() + chosen_events.len() + pool.len() + inserted.len() + 24)
     };
     bytes.push(model);
@@ -2289,7 +2267,6 @@ fn marks(pending: &Pending, births: &[(u32, u16)], first: u16, scratch: &mut Scr
         length += bytes;
     });
     let mut bytes = {
-        let _label = label("previous parts");
         Vec::with_capacity(directory.len() + length + 24)
     };
     bytes.push(DIFFERENCES);

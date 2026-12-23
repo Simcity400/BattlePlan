@@ -79,7 +79,7 @@ signed_int!(i16, i32, i64);
 
 const SLOT_DELTAS: u8 = 0;
 const SLOT_BITMAP: u8 = 1;
-pub const SLOT_WORDS: usize = u32::MAX as usize / 64 + 1;
+pub(crate) const SLOT_WORDS: usize = u32::MAX as usize / 64 + 1;
 const POSITION_BITMAP: u8 = 0;
 const POSITION_RUNS: u8 = 1;
 
@@ -324,17 +324,6 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    pub fn finish_padded(&self, width: usize) -> io::Result<()> {
-        let rest = &self.bytes[self.at..];
-        if rest.is_empty()
-            || (self.bytes.len() == self.at.next_multiple_of(width)
-                && rest.iter().all(|&byte| byte == 0))
-        {
-            return Ok(());
-        }
-        self.finish()
-    }
-
     fn take(&mut self, count: usize) -> io::Result<&'a [u8]> {
         let end = self.at.checked_add(count).ok_or_else(short)?;
         let bytes = self.bytes.get(self.at..end).ok_or_else(short)?;
@@ -465,7 +454,7 @@ impl<'a> Reader<'a> {
         self.slots_below(u32::MAX as usize + 1, into)
     }
 
-    pub fn slots_below(&mut self, end: usize, into: &mut Vec<u32>) -> io::Result<()> {
+    pub(crate) fn slots_below(&mut self, end: usize, into: &mut Vec<u32>) -> io::Result<()> {
         let count = self.count()?;
         if count > end {
             return Err(invalid("Slot list holds more slots than it may"));

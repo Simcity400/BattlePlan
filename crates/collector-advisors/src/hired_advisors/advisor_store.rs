@@ -196,7 +196,7 @@ impl AdvisorStore {
     }
 }
 
-pub struct PoolReuse<'a> {
+pub(crate) struct PoolReuse<'a> {
     store: &'a mut AdvisorStore,
     changes: &'a dyn Changes,
 }
@@ -359,7 +359,7 @@ impl AvailableCarry for PoolReuse<'_> {
     }
 }
 
-pub struct TokenReuse<'a> {
+pub(crate) struct TokenReuse<'a> {
     store: &'a mut AdvisorStore,
     changes: &'a dyn Changes,
     certificate: Option<TokenCertificate>,

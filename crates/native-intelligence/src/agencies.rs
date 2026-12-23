@@ -9,7 +9,7 @@ use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column};
 use widget_data::{Fixed, Format, Reason, Text, TextValue, Value};
 
-pub static AGENCIES: Descriptor = Descriptor {
+pub(crate) static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",
     version: 4,
     title: "Intelligence agencies",
@@ -58,12 +58,12 @@ pub static AGENCIES: Descriptor = Descriptor {
 };
 
 pub const UPGRADE: &str = "upgrade";
-pub const UPGRADE_KEY: &str = "upgrade-key";
-pub const UPGRADE_BRANCH: &str = "upgrade-branch";
-pub const UPGRADE_LEVEL: &str = "upgrade-level";
+pub(crate) const UPGRADE_KEY: &str = "upgrade-key";
+pub(crate) const UPGRADE_BRANCH: &str = "upgrade-branch";
+pub(crate) const UPGRADE_LEVEL: &str = "upgrade-level";
 pub const UPGRADE_PROGRESS: &str = "upgrade-progress";
-pub const UPGRADE_COST: &str = "upgrade-cost";
-pub const UPGRADE_DAYS_LEFT: &str = "upgrade-days-left";
+pub(crate) const UPGRADE_COST: &str = "upgrade-cost";
+pub(crate) const UPGRADE_DAYS_LEFT: &str = "upgrade-days-left";
 
 const AGENCY_FIELDS: [&str; 14] = [
     "created",
@@ -101,13 +101,13 @@ pub static DATASET: Dataset = Dataset {
 pub const NO_IDENTITY: u8 = 1;
 const NO_UPGRADE: &str = "No agency upgrade is in progress at this hour";
 pub(crate) const NO_AGENCY_YET: &str = "No intelligence agency yet";
-pub const UPGRADE_NOT_RECORDED: &str = "This recording was made before the recorder kept agency upgrades";
+pub(crate) const UPGRADE_NOT_RECORDED: &str = "This recording was made before the recorder kept agency upgrades";
 const UPGRADE_KEY_MISSING: &str = "The upgrade in progress has no recorded name";
 const UPGRADE_LEVEL_MISSING: &str = "The level of the upgrade in progress was not read because the agency's acquired upgrades were not";
 const UPGRADE_TIME_MISSING: &str = "This country's agency upgrade time could not be read at this hour";
 const DAYS_DEFINE: (&str, &str) = ("NOperatives", "AGENCY_UPGRADE_DAYS");
 const SHARING_DEFINE: (&str, &str) = ("NFactions", "FACTION_INTELLIGENCE_SHARING_BONUS");
-pub const RATE_NOT_RECORDED: &str = "This recording was made before the recorder kept the pace of agency upgrades";
+pub(crate) const RATE_NOT_RECORDED: &str = "This recording was made before the recorder kept the pace of agency upgrades";
 const FACTORY_USE_MISSING: &str = "This country's civilian factory use could not be read at this hour";
 const AVAILABLE_MISSING: &str = "This country's civilian factories free for projects could not be read at this hour";
 const SHARED_MISSING: &str = "The faction intelligence sharing that speeds the upgrade was not readable at this hour";
@@ -128,7 +128,7 @@ enum InProgress {
     Upgrade { token: Option<u32>, branch: Option<u32>, level: Option<i32>, time: Option<i64>, rate: Rate },
 }
 
-pub fn upgrade_days(days: i32, time_modifier_raw: i64) -> Option<i64> {
+pub(crate) fn upgrade_days(days: i32, time_modifier_raw: i64) -> Option<i64> {
     let scaled = time_modifier_raw.checked_add(100_000)?.checked_mul(i64::from(days))?;
     Some(i64::from((scaled / 100_000) as i32))
 }
@@ -150,7 +150,7 @@ pub fn upgrade_daily_rate(factory_use_raw: i64, available: i32, shared_slots: i3
     Some(bonus.checked_add(100_000)?.checked_mul(share)? / 100_000)
 }
 
-pub fn upgrade_days_left(cost_days: i64, progress_raw: i64, daily_rate_raw: i64) -> Option<i64> {
+pub(crate) fn upgrade_days_left(cost_days: i64, progress_raw: i64, daily_rate_raw: i64) -> Option<i64> {
     let left = cost_days.checked_mul(100_000)?.checked_sub(progress_raw)?.checked_mul(100_000)?.checked_div(daily_rate_raw)?;
     Some(i64::from((left / 100_000) as i32))
 }
@@ -314,7 +314,7 @@ fn int_cell(value: Option<i32>, why: &str) -> Cell {
     })
 }
 
-pub struct Agencies {
+pub(crate) struct Agencies {
     names: Arc<Names>,
     days: Result<i32, String>,
     sharing: Result<i64, String>,

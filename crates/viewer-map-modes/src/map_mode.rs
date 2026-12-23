@@ -159,7 +159,7 @@ impl Stock {
     }
 }
 
-pub const NOT_IN_THIS_RECORDING: &str = "Not in this recording";
+pub(crate) const NOT_IN_THIS_RECORDING: &str = "Not in this recording";
 
 fn not_recorded(parts: &str) -> String {
     format!("\u{11}R{NOT_IN_THIS_RECORDING}: {parts}\u{11}!")
@@ -185,7 +185,7 @@ impl MapMode {
     }
 }
 
-pub const SUPPLY_UNAVAILABLE: &str = "\u{11}RNot in this recording: supply sources and hub amounts\u{11}!";
+pub(crate) const SUPPLY_UNAVAILABLE: &str = "\u{11}RNot in this recording: supply sources and hub amounts\u{11}!";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MapMode {
@@ -199,7 +199,7 @@ impl Default for MapMode {
     }
 }
 
-pub const SCRIPTED_PREFIX: &str = "scripted:";
+pub(crate) const SCRIPTED_PREFIX: &str = "scripted:";
 
 impl MapMode {
     pub fn parse(token: &str) -> Option<Self> {

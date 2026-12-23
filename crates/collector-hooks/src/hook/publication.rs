@@ -55,11 +55,6 @@ pub(super) fn current_family() -> Option<&'static str> {
     FAMILY.get()
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn complete_test_attempt() {
-    Attempt::new().finish();
-}
-
 fn record(name: &'static str, sample: Summary) {
     let mut families = FAMILIES
         .lock()
@@ -160,7 +155,7 @@ impl Attempt {
             self.sample.slowest_context_priority = priority;
         }
     }
-    pub fn priority_restore_failed(&mut self) {
+    pub(crate) fn priority_restore_failed(&mut self) {
         self.sample.priority_restore_failures = self.sample.priority_restore_failures.saturating_add(1);
     }
     pub fn finish(&mut self) {

@@ -10,9 +10,9 @@ use super::Spec;
 use super::reader::Source;
 
 pub const NAVY: &str = native_world::navy::DETAIL;
-pub const SPEC: Spec = Spec { endpoint: NAVY, size: (420.0, 560.0), fit: Fit::Anchored, pauses: false };
+pub(crate) const SPEC: Spec = Spec { endpoint: NAVY, size: (420.0, 560.0), fit: Fit::Anchored, pauses: false };
 
-pub const BAD_SUBJECT: &str = "the window's subject names no country";
+pub(crate) const BAD_SUBJECT: &str = "the window's subject names no country";
 pub const NO_ROW: &str = "the country is not in the window's query at this hour";
 
 pub fn title(endpoint: &str) -> Option<&'static str> {

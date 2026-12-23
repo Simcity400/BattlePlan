@@ -169,8 +169,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "party_leader_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|(site, _)| crate::located(base, site.rva).is_ok())
         {

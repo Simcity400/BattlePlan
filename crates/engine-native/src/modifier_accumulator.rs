@@ -770,7 +770,7 @@ pub fn requested_effective_memo(
 
 const REQUESTED_EFFECTIVE_BULK_MAX: usize = 4096;
 
-pub fn requested_effective_many_memo(
+pub(crate) fn requested_effective_many_memo(
     memory: &impl Memory,
     base: usize,
     address: usize,

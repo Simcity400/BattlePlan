@@ -937,34 +937,6 @@ impl WatchRegistry {
     }
 
     #[inline]
-    pub fn notify_pair(&self, first: usize, second: usize) -> NotificationPair<'_> {
-        let admit = self.enter();
-        let mut marks = [None, None];
-        if let Some(table) = self.table() {
-            for (slot, receiver) in [first, second].into_iter().enumerate() {
-                if receiver == 0 || (slot == 1 && receiver == first) {
-                    continue;
-                }
-                if let Lookup::Watched(index, sequence) = table.find_read(receiver) {
-                    if self.sequences {
-                        self.bump_sequence(sequence);
-                    }
-                    let mark = table.mark_of(index);
-                    if let Some((word, bit)) = mark {
-                        mark_slot(word, bit);
-                    }
-                    marks[slot] = mark;
-                }
-            }
-        }
-        NotificationPair {
-            registry: self,
-            marks,
-            admit,
-        }
-    }
-
-    #[inline]
     pub fn notify_every(&self) -> Notification<'_> {
         let admit = self.enter();
         self.new_epoch();

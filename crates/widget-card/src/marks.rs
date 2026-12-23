@@ -9,7 +9,7 @@ use crate::layout::{CardLayout, CardState, CardTarget, Ids, flag_group, head_slo
 use crate::model::{CardModel, RowKind};
 
 pub const OPEN: &str = "Open";
-pub const FOLDED: &str = "Folded";
+pub(crate) const FOLDED: &str = "Folded";
 
 pub fn list_key() -> Key {
     Key::of(("card", "list"))

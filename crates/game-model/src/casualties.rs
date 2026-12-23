@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
-pub const LIFETIME_FIELD_MASK: u32 = 0x00FF_FFFF;
+pub(crate) const LIFETIME_FIELD_MASK: u32 = 0x00FF_FFFF;
 
 pub type Identity = (u32, u32);
 
@@ -39,24 +39,6 @@ pub enum Attribution<W> {
 }
 
 impl<W: Eq> Attribution<W> {
-    pub fn from_wars(wars: impl IntoIterator<Item = W>) -> Self {
-        let mut first: Option<W> = None;
-        for war in wars {
-            match &first {
-                None => first = Some(war),
-                Some(held) if *held == war => {}
-                Some(_) => return Self::Ambiguous,
-            }
-        }
-        first.map_or(Self::None, Self::One)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RelationMembership {
-    pub key: u128,
-    pub first_hour: i32,
-    pub last_hour: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,56 +57,6 @@ impl<W> Grouping<W> {
             (None, false) => Attribution::None,
         }
     }
-}
-
-pub fn lifetime_groupings<W: Clone + Ord>(
-    memberships: impl IntoIterator<Item = (W, RelationMembership)>,
-    keys: &HashSet<u128>,
-) -> HashMap<u128, Vec<Grouping<W>>> {
-    let mut changes: HashMap<u128, BTreeMap<i64, Vec<(W, i32)>>> = HashMap::new();
-    for (war, membership) in memberships {
-        if keys.contains(&membership.key) {
-            let at = changes.entry(membership.key).or_default();
-            at.entry(i64::from(membership.first_hour)).or_default().push((war.clone(), 1));
-            at.entry(i64::from(membership.last_hour) + 1).or_default().push((war, -1));
-        }
-    }
-    changes
-        .into_iter()
-        .map(|(key, at)| {
-            let mut active: BTreeMap<W, i32> = BTreeMap::new();
-            let mut groupings: Vec<Grouping<W>> = Vec::new();
-            let mut at = at.into_iter().peekable();
-            while let Some((first, events)) = at.next() {
-                for (war, delta) in events {
-                    let count = active.entry(war.clone()).or_default();
-                    *count += delta;
-                    if *count == 0 {
-                        active.remove(&war);
-                    }
-                }
-                let Some(&(next, _)) = at.peek() else { continue };
-                let (war, ambiguous) = match Attribution::from_wars(active.keys().cloned()) {
-                    Attribution::One(war) => (Some(war), false),
-                    Attribution::Ambiguous => (None, true),
-                    Attribution::None => (None, false),
-                };
-                let (first, last) = (first as i32, (next - 1) as i32);
-                match groupings.last_mut() {
-                    Some(prev) if prev.last.checked_add(1) == Some(first) && prev.war == war && prev.ambiguous == ambiguous => {
-                        prev.last = last;
-                    }
-                    _ => groupings.push(Grouping { first, last, war, ambiguous }),
-                }
-            }
-            (key, groupings)
-        })
-        .collect()
-}
-
-pub fn grouping_at<W>(groupings: &[Grouping<W>], hour: i32) -> Option<&Grouping<W>> {
-    let at = groupings.partition_point(|run| run.last < hour);
-    groupings.get(at).filter(|run| run.first <= hour)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,13 +89,6 @@ pub fn fold_pairs(counters: &[Counter], known: impl Fn(Identity) -> bool, partia
         }
     }
     out
-}
-
-pub fn taken_total(taken: Option<i64>, unknown: Option<i64>, include_unknown: bool) -> Option<i128> {
-    if !include_unknown {
-        return taken.map(i128::from);
-    }
-    taken.zip(unknown).and_then(|(t, u)| i128::from(t).checked_add(i128::from(u)))
 }
 
 pub struct LabelEntry<'a> {

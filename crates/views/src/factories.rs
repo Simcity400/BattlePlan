@@ -244,7 +244,7 @@ fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Bes
     breakdown(o, state, row, None, hour)
 }
 
-pub static COUNTRY_VIEW: View = View {
+pub(crate) static COUNTRY_VIEW: View = View {
     kind: "factories",
     view: "country",
     title: "Factories",
@@ -323,7 +323,7 @@ fn sources_step(o: &Options, slice: &crate::Slice, beside: &crate::Beside<'_>, m
 
 const AREA: [OptionSpec; 6] = crate::chart::area_counts(crate::chart::COUNT);
 
-pub static SOURCES_OVER_TIME: View = View {
+pub(crate) static SOURCES_OVER_TIME: View = View {
     kind: "factories",
     view: SOURCES_VIEW,
     title: "Factories",

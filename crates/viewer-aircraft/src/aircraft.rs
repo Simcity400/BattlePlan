@@ -115,7 +115,7 @@ impl SteppedFamily {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FlightDefines {
+pub(crate) struct FlightDefines {
     fighter: SteppedFamily,
     scout: SteppedFamily,
     bomber: FamilyDefines,
@@ -1024,7 +1024,7 @@ fn scenario_rig(
 }
 
 impl AircraftAssets {
-    pub fn launch_lifetime(&self, mesh: usize, seed: u32) -> f32 {
+    pub(crate) fn launch_lifetime(&self, mesh: usize, seed: u32) -> f32 {
         played_end(
             &self.library().rig_source(mesh),
             ModelInstance {
@@ -3514,7 +3514,7 @@ impl AircraftPlan {
         out
     }
 
-    pub fn carry_opening(&mut self, previous: &Self) {
+    pub(crate) fn carry_opening(&mut self, previous: &Self) {
         self.opened |= previous.opened;
     }
 
@@ -3741,7 +3741,7 @@ impl AircraftPlan {
         placed
     }
 
-    pub fn assign_seeds(&mut self, launch_lifetime: &dyn Fn(usize, u32) -> f32) {
+    pub(crate) fn assign_seeds(&mut self, launch_lifetime: &dyn Fn(usize, u32) -> f32) {
         let mut taken = BTreeSet::new();
         self.flight_seeds = self
             .flights
@@ -3830,7 +3830,7 @@ impl AircraftPlan {
         self.restarts
     }
 
-    pub fn carry_easing(&mut self, previous: &mut Self) {
+    pub(crate) fn carry_easing(&mut self, previous: &mut Self) {
         self.drawn_keys = std::mem::take(&mut previous.drawn_keys);
         let keys: BTreeSet<FlightKey> = self.flights.iter().map(Flight::key).collect();
         self.eased = std::mem::take(&mut previous.eased);
@@ -4116,7 +4116,7 @@ impl AircraftPlan {
         lines
     }
 
-    pub fn plan_report(&self, assets: &AircraftAssets) -> Vec<String> {
+    pub(crate) fn plan_report(&self, assets: &AircraftAssets) -> Vec<String> {
         let mut lines = vec![format!(
             "Aircraft: {} generated flight slots, {} at time zero, seed 0x{SEED:08x}; live presentation phase is unrecorded",
             self.flights.len(),

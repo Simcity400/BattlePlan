@@ -1,3 +1,4 @@
+use crate::intel_gpu::params_bytes;
 use std::io;
 
 use map_snow::{Refresh, SnowCells};
@@ -128,7 +129,7 @@ struct PendingState {
     edges: Option<Vec<u32>>,
 }
 
-pub struct SnowGpu {
+pub(crate) struct SnowGpu {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     params_buf: wgpu::Buffer,
@@ -150,14 +151,6 @@ pub struct SnowGpu {
     last_refresh: f64,
     fade: f32,
     transitioning: bool,
-}
-
-fn params_bytes(words: [u32; 8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for (dst, word) in out.chunks_exact_mut(4).zip(words) {
-        dst.copy_from_slice(&word.to_le_bytes());
-    }
-    out
 }
 
 fn bgl_entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {

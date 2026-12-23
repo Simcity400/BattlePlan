@@ -117,7 +117,7 @@ impl Store {
         Some(hash)
     }
 
-    pub fn clean_countries(&self) -> Option<Vec<CleanCountry>> {
+    pub(crate) fn clean_countries(&self) -> Option<Vec<CleanCountry>> {
         let mut out = engine_allocation::vec(self.order.len()).ok()?;
         for &id in &self.order {
             let at = self
@@ -139,7 +139,7 @@ impl Store {
         Some(out)
     }
 
-    pub fn commit_dirty(&mut self, visit: Visit) -> Result<CountryRow, &'static str> {
+    pub(crate) fn commit_dirty(&mut self, visit: Visit) -> Result<CountryRow, &'static str> {
         let id = visit.country.id;
         let index = self
             .entries
@@ -262,7 +262,7 @@ impl Store {
 }
 
 impl Visit {
-    pub fn garrison_failure(&self) -> Option<&'static str> {
+    pub(crate) fn garrison_failure(&self) -> Option<&'static str> {
         self.result
             .as_ref()
             .ok()

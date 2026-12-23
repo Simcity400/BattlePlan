@@ -45,7 +45,7 @@ fn singleton<'a>(items: &'a [Item], key: &[u8]) -> io::Result<Option<&'a Value>>
     Ok(found)
 }
 
-pub fn parse_country_occurrences(
+pub(crate) fn parse_country_occurrences(
     countries: &[Item],
 ) -> io::Result<Vec<CountryNavalLaunchOccurrence>> {
     countries

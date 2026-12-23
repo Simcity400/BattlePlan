@@ -761,7 +761,7 @@ pub struct ArrowPage {
     pub variants: u32,
 }
 
-pub const DRAWN_ARROW_TYPES: &[&str] = &[
+pub(crate) const DRAWN_ARROW_TYPES: &[&str] = &[
     "defence_line",
     "ag_defence_line_no_child",
     GROUP_SECTION_TYPE_NAME,

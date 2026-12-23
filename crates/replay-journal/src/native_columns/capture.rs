@@ -613,7 +613,7 @@ fn heavy(kinds: &[Column]) -> u64 {
         .fold(0, |mask, (column, _)| mask | 1 << column)
 }
 
-pub fn table_hour<'d>(
+pub(crate) fn table_hour<'d>(
     writer: &mut TableWriter,
     dictionary: impl Into<Strings<'d>>,
     cells: &mut RowCells,

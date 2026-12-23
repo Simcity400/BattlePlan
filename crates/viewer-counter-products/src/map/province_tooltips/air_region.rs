@@ -13,7 +13,7 @@ use std::{
 };
 use viewer_foundation::tooltip_text::Tooltip;
 
-pub trait RosterSamples {
+pub(crate) trait RosterSamples {
     fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Hour>;
     fn eligible(&self, branch: BranchId, hour: Hour, slot: u32) -> Result<bool, String>;
 }
@@ -377,7 +377,7 @@ impl Drop for Exit {
     }
 }
 
-pub struct PassRosters {
+pub(crate) struct PassRosters {
     shared: Arc<Shared>,
     started: AtomicBool,
     spawn: bool,
@@ -428,7 +428,7 @@ impl PassRosters {
         self.shared.generation.load(Ordering::Acquire)
     }
 
-    pub fn wait_beyond(&self, generation: u64) {
+    pub(crate) fn wait_beyond(&self, generation: u64) {
         let (gate, signal) = &self.shared.answered;
         let mut held = gate
             .lock()

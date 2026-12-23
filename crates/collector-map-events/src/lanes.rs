@@ -9,7 +9,7 @@ use std::{
 };
 
 pub const HEADER: usize = 4 + 8 + 4 + 1 + 8;
-pub const MINIMUM_LANE_BYTES: usize = 64 * 1024;
+pub(crate) const MINIMUM_LANE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {

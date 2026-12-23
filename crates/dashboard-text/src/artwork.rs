@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, OnceLock, PoisonError, RwLock},
 };
 
-pub const UNCONFIGURED: &str = "artwork:";
+pub(crate) const UNCONFIGURED: &str = "artwork:";
 const NAME_LENGTH: usize = 36;
 
 enum Shared {
@@ -166,7 +166,7 @@ impl Table {
         }
     }
 
-    pub fn kept_in(base: &str, folder: &Path) -> Self {
+    pub(crate) fn kept_in(base: &str, folder: &Path) -> Self {
         Self {
             folder: Some(folder.to_owned()),
             ..Self::new(base)

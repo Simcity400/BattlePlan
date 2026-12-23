@@ -11,7 +11,7 @@ pub use recorder_platform::games::{
 };
 
 pub use crate::recording::{
-    CaptureOutcome, Control, Omission, Refusal, SavedWaiting, SetAside, Stage, Stop, Undiscarded,
+    CaptureOutcome, Control, Omission, Refusal, SetAside, Stage, Stop, Undiscarded,
     UnloadObservation, Waiting, WaitingCampaign, WaitingLock, WaitingName, WaitingNames,
     end_abandoned_sessions, lock_waiting, session_folders, waiting_campaigns, waiting_folder,
 };
@@ -80,7 +80,7 @@ impl Probe {
         )
     }
 
-    pub fn open_pid(pid: u32) -> Result<Self, String> {
+    pub(crate) fn open_pid(pid: u32) -> Result<Self, String> {
         Self::read(Process::open(pid, false)?)
     }
 
@@ -102,7 +102,7 @@ impl Probe {
         self.process.path.parent().map(Path::to_path_buf)
     }
 
-    pub fn presentation_sites(&self) -> Result<(), &'static str> {
+    pub(crate) fn presentation_sites(&self) -> Result<(), &'static str> {
         engine_native_air::command_inputs::idler_sites(self.base)
     }
 

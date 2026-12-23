@@ -4,8 +4,8 @@ use engine_sites::Rva;
 
 pub const NEXT_ID_RVA: Rva = Rva(0x030f_f228);
 pub const ID_COUNTER_RVA: Rva = Rva(0x034f_ff20);
-pub const NAVY_ID: usize = 0x74c;
-pub const LAND_COMBAT_ID: usize = 0x748;
+pub(crate) const NAVY_ID: usize = 0x74c;
+pub(crate) const LAND_COMBAT_ID: usize = 0x748;
 pub const THEATER_GROUP_INDEX_RVA: Rva = Rva(0x030f_f22c);
 pub const MILITARY_DEPLOYMENT_LINE_INDEX_RVA: Rva = Rva(0x0312_93b8);
 pub const MILITARY_DEPLOYMENT_CONVEYOR_INDEX_RVA: Rva = Rva(0x0312_93bc);
