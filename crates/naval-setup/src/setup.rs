@@ -279,6 +279,15 @@ pub struct Nation {
     pub planes: Vec<AirGroup>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headquarters: Vec<Headquarters>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub convoys: Vec<Convoys>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Convoys {
+    pub count: u32,
+    #[serde(default)]
+    pub arrives: u32,
 }
 
 impl Nation {
@@ -298,8 +307,6 @@ pub struct Side {
     #[serde(default)]
     pub commander: Commander,
     #[serde(default)]
-    pub convoys: u32,
-    #[serde(default)]
     pub radar: i64,
     #[serde(default)]
     pub mines: i64,
@@ -314,6 +321,10 @@ pub struct Side {
 }
 
 impl Side {
+    pub fn convoys(&self) -> u32 {
+        self.nations.iter().flat_map(|nation| &nation.convoys).map(|group| group.count).sum()
+    }
+
     pub fn commands<'a>(&'a self, force: &'a TaskForce) -> Option<&'a Commander> {
         Some(force.admiral.as_ref().unwrap_or(&self.commander)).filter(|admiral| admiral.title().is_some())
     }

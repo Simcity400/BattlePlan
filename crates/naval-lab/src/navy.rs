@@ -358,6 +358,7 @@ impl<'a> Quarters<'a> {
             forces: Vec::new(),
             planes: Vec::new(),
             headquarters: Vec::new(),
+            convoys: Vec::new(),
         };
         let mut fleets = Vec::new();
         let mut made: Vec<Design> = Vec::new();

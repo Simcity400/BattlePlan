@@ -167,7 +167,7 @@ impl Set<'_> {
                 convoy: class.is_none(),
                 rank: class.map_or([0; 2], |class| class.rank),
                 sprite: class.map_or(held.convoy.as_str(), |class| class.sprite.as_str()),
-                nation: class.map_or(0, |class| class.nation),
+                nation: token.ships.first().and_then(|&at| held.roll.ships.get(at)).map_or(0, |vessel| vessel.nation),
                 standing,
                 damaged: token.damaged,
             };

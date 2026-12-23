@@ -8,7 +8,7 @@ use crate::commander::{self, Rests};
 use crate::{Notes, Source, country};
 use content_reader_defines::defines;
 use naval_setup::SCALE;
-use naval_setup::setup::{Boldness, Commander, Design, Group, Headquarters, Mission, Nation, RepairPriority, TRAINED, TaskForce};
+use naval_setup::setup::{Boldness, Commander, Convoys, Design, Group, Headquarters, Mission, Nation, RepairPriority, TRAINED, TaskForce};
 use recorded_content::RecordedStack;
 use replay_data::rows::{ShipRow, TaskForceRow, tables};
 use replay_derive::naval_mission_derive::fuel_fraction;
@@ -213,7 +213,8 @@ fn headquarters(held: &Held<'_>, ships: &[Afloat], slot: u32, sources: Option<&S
 
 #[derive(Default)]
 pub struct Battle<'a> {
-    pub convoys: BTreeSet<u32>,
+    pub countries: Vec<u32>,
+    pub convoys: BTreeMap<u32, BTreeMap<u32, u32>>,
     pub region: Option<u32>,
     pub raids: Raids,
     pub interceptions: Option<&'a Interceptions>,
@@ -232,7 +233,8 @@ impl Battle<'_> {
 pub fn nations(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, admiral: Option<u64>, notes: &mut Notes) -> Vec<Nation> {
     let flown = wings::flown(held, ships, battle, notes);
     let mut slots: Vec<u32> = Vec::new();
-    for slot in ships.iter().map(|ship| ship.slot).chain(battle.convoys.iter().copied()).chain(flown.keys().copied()) {
+    let present = ships.iter().map(|ship| ship.slot).chain(battle.convoys.keys().copied()).chain(flown.keys().copied());
+    for slot in battle.countries.iter().copied().chain(present) {
         if !slots.contains(&slot) {
             slots.push(slot);
         }
@@ -260,6 +262,7 @@ pub fn nations(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, admiral: 
             forces: Vec::new(),
             planes: flown.get(&slot).cloned().unwrap_or_default(),
             headquarters: headquarters(held, ships, slot, battle.sources),
+            convoys: battle.convoys.get(&slot).into_iter().flatten().map(|(&arrives, &count)| Convoys { count, arrives }).collect(),
             tag,
         };
         let mut known = Designs::new();

@@ -1,7 +1,7 @@
 use egui::Id;
 use naval_setup::SCALE;
 use naval_setup::catalogue::Role;
-use naval_setup::setup::{AirGroup, Nation};
+use naval_setup::setup::{AirGroup, Convoys, Nation};
 use naval_setup::wording;
 
 use super::{Desk, forces, parts};
@@ -141,13 +141,28 @@ pub fn situation(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
     let held = desk.setup.sides[side].clone();
     let conditions = desk.setup.conditions.clone();
     parts::section(m, "In The Battle", "");
-    parts::noted_line(m, true, "Convoys", "Merchant ships this side has in the fight.", |m| {
-        if let Some(to) = parts::slider(m, id.with("convoys"), "Convoys", f64::from(held.convoys), wording::CONVOYS, "") {
-            desk.change(Some(id.with("convoys")), |setup| setup.sides[side].convoys = to as u32);
+    for (at, nation) in held.nations.iter().enumerate() {
+        let none = [Convoys::default()];
+        let groups = if nation.convoys.is_empty() { &none[..] } else { &nation.convoys[..] };
+        for (row, group) in groups.iter().enumerate() {
+            let name = wording::convoys(group);
+            let name = if held.nations.len() > 1 { format!("{} {name}", desk.country(&nation.tag)) } else { name };
+            let id = id.with(("convoys", at, row));
+            parts::noted_line(m, (at, row) == (0, 0), &name, "Merchant ships in the fight.", |m| {
+                if let Some(to) = parts::slider(m, id, &name, f64::from(group.count), wording::CONVOYS, "") {
+                    desk.change(Some(id), |setup| {
+                        let convoys = &mut setup.sides[side].nations[at].convoys;
+                        if convoys.is_empty() {
+                            convoys.push(Convoys::default());
+                        }
+                        convoys[row].count = to as u32;
+                    });
+                }
+            });
         }
-    });
+    }
     let own = |value: i64| if side == 0 { value } else { SCALE - value };
-    parts::noted_line(m, false, "Naval Dominance", "The side with more than half controls the region: its ships recover faster and some are saved from sinking.", |m| {
+    parts::noted_line(m, held.nations.is_empty(), "Naval Dominance", "The side with more than half controls the region: its ships recover faster and some are saved from sinking.", |m| {
         if let Some(to) = parts::percent(m, id.with("dominance"), "Naval Dominance", own(conditions.dominance)) {
             desk.change(Some(id.with("dominance")), |setup| setup.conditions.dominance = own(to));
         }

@@ -275,7 +275,7 @@ fn the_highest_level_admiral_there_commands_from_the_hour_that_fleet_joins() {
     battle["sides"][0]["nations"][0]["forces"][1]["admiral"] = admiral(4);
     let told = attack("higher", &battle);
     assert!(told.starts_with(&[2; 5]) && told.ends_with(&[4; 4]), "a higher-level admiral takes command on joining: {told:?}");
-    battle["sides"][0]["convoys"] = json!(20);
+    battle["sides"][0]["nations"][0]["convoys"] = json!([{ "count": 20 }]);
     battle["sides"][0]["nations"][0]["forces"][0]["arrives"] = json!(1);
     battle["sides"][0]["commander"]["traits"] = json!(["zz_sharp_eye"]);
     let late = bench.run("late", &battle)["sides"][0]["command"].clone();
@@ -517,7 +517,7 @@ fn a_wing_from_land_joins_whole_while_a_place_is_free_and_seldom_finds_a_battle_
 fn each_hour_of_the_typical_battle_counts_only_what_is_there() {
     let bench = Bench::new("sim-hours");
     let mut battle = versus(&[(BATTLESHIP, 2), (DESTROYER, 4)], &[(BATTLESHIP, 2), (DESTROYER, 4)]);
-    battle["sides"][1]["convoys"] = json!(5);
+    battle["sides"][1]["nations"][0]["convoys"] = json!([{ "count": 5 }, { "count": 2, "arrives": 3 }]);
     battle["conditions"]["attacker"] = json!("Own");
     let nation = &mut battle["sides"][0]["nations"][0];
     let mut late = nation["forces"][0].clone();
@@ -565,7 +565,8 @@ fn each_hour_of_the_typical_battle_counts_only_what_is_there() {
     let decks = bench.run("decks", &decks)["hours"].clone();
     assert!(planes(&decks[0]) == 0 && decks.as_array().unwrap().iter().any(|hour| planes(hour) > 0), "planes fly from the carrier they were given, though another task force has one of the same design");
     let convoys = |hour: &Value| hour["sides"][1]["tokens"].as_array().unwrap().iter().filter(|token| token["class"].is_null()).map(|token| token["count"].as_u64().unwrap()).sum::<u64>();
-    assert!(hours.iter().all(|hour| convoys(hour) == 5), "every convoy is accounted for, whatever becomes of it");
+    let there: Vec<u64> = hours.iter().map(convoys).collect();
+    assert!(there.starts_with(&[5, 5, 5]) && there.ends_with(&[7]) && there.iter().all(|count| [5, 7].contains(count)), "every convoy is accounted for from the hour it joins, whatever becomes of it: {there:?}");
 }
 
 #[test]
@@ -1012,6 +1013,10 @@ fn the_battle_window_tells_about_what_is_pointed_at_and_disengage_orders_the_fle
     led["sides"][0]["nations"][0]["designs"][DESTROYER]["built_as"] = json!("zz_leader");
     led["sides"][1]["commander"] = admiral("Igel", 2);
     led["sides"][1]["commander"]["rests"] = json!(360);
+    let mut ally = led["sides"][0]["nations"][0].clone();
+    (ally["forces"], ally["convoys"]) = (json!([]), json!([{ "count": 3 }]));
+    led["sides"][1]["nations"][0]["convoys"] = json!([{ "count": 5 }]);
+    led["sides"][1]["nations"].as_array_mut().unwrap().push(ally);
     steps.extend(pasted(bench.code(&bench.file("led", &json!({ "Battle": led })))["code"].as_str().unwrap()));
     for (name, x) in [("portrait", navy::PORTRAIT_AT), ("positioning", navy::POSITIONING_AT[0]), ("rival positioning", navy::POSITIONING_AT[1])] {
         let [x, y] = point(f64::from(x) + 1.0, 1.0);
@@ -1039,6 +1044,8 @@ fn the_battle_window_tells_about_what_is_pointed_at_and_disengage_orders_the_fle
     let [portrait, positioning, rival] = ["portrait", "positioning", "rival positioning"].map(tip);
     assert!(portrait.contains("Falke") && positioning.contains("Falke") && !positioning.contains("Marsk"), "the admiral who commands is named, with what they add: {portrait:?} {positioning:?}");
     let seen = page.seen("portrait");
+    let rows = |wanted: &str| seen.iter().any(|text| text.contains("Anvil") && text.lines().any(|line| line == wanted));
+    assert!(rows("5 Convoys") && rows("3 Convoys"), "each country's convoys have a row of their own, under their flag: {seen:?}");
     let capitals = seen.iter().position(|text| text == "Capital Ships").map(|at| seen[at + 1].as_str());
     assert_eq!(capitals, Some("12"), "small ships built as a capital class count as capital ships: {seen:?}");
     assert!(!rival.is_empty() && !rival.contains("Igel"), "an admiral who does not count yet adds nothing: {rival:?}");
@@ -1216,7 +1223,9 @@ fn a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes() {
     let bench = Bench::new("sim-raid");
     let setup = bench.sim("setup", &["battle 1"])["held"]["Battle"].clone();
     let convoy = &setup["sides"][1];
-    assert_eq!((&convoy["convoys"], &convoy["nations"][0]["tag"]), (&json!(navy::RAID_CONVOYS), &json!(OWN)), "convoys without an escort still have their country: {convoy:#}");
+    let owner = &convoy["nations"][0];
+    let there = json!([{ "count": navy::RAID_CONVOYS - 1, "arrives": 0 }, { "count": 1, "arrives": 1 }]);
+    assert_eq!((&owner["convoys"], &owner["tag"]), (&there, &json!(OWN)), "convoys without an escort still have their country and the hour they joined: {convoy:#}");
     let wings = setup["sides"][0]["nations"][0]["planes"].as_array().unwrap();
     assert!(wings.len() == 3 && wings.iter().all(|wing| wing["aboard"] == navy::RAIDER_NAME), "each wing is on the carrier it flew from: {wings:#?}");
     let report = bench.sim("run", &["battle 1"])["report"].clone();

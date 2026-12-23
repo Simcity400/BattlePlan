@@ -16,7 +16,7 @@ use game_naval::damage::Part;
 use game_naval::encounter::{self, AirMission, Convoys, Hangar, Posture, Region, SpottingPlanes};
 use game_naval::experience::{self, Crews};
 use game_naval::factors::{Factor, Factors};
-use game_naval::operation::{self, Guidance, Operation, Station, Waters};
+use game_naval::operation::{self, Guidance, Merchants, Operation, Station, Waters};
 use game_naval::retreat::Risk;
 use game_naval::rivalry::{Against, Rivalries};
 use game_naval::rules::{Kind, Rules, authored};
@@ -930,8 +930,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     let mut unknown: BTreeSet<String> = leaders.iter().flat_map(|leading| &leading.bonuses.unknown).cloned().collect();
     let mut waters = Waters {
         stations: Vec::new(),
-        convoys: None,
-        convoy_ships: 0..0,
+        convoys: Vec::new(),
         radar: held.radar,
         decryption: conditions.decryption * toward,
         dominance,
@@ -1032,9 +1031,9 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     }
     force.supports = aids.given;
     force.rivalries = Rivalries::new(rivalries);
-    if held.convoys > 0 {
-        let leads = leaders.iter().map(|leading| Lead { attack: 0, night_attack: 0, ..leading.general() }).collect();
-        convoys(scenery, held, leads, &mut force, &mut berths, &mut waters, problems)?;
+    let leads: Arc<[Lead]> = leaders.iter().map(|leading| Lead { attack: 0, night_attack: 0, ..leading.general() }).collect();
+    for (index, nation) in held.nations.iter().enumerate().filter(|(_, nation)| !nation.convoys.is_empty()) {
+        convoys(scenery, (index, nation), &leads, &mut force, &mut berths, &mut waters, problems)?;
     }
     let leaders = leaders.into_iter().map(|leading| leading.bonuses.sources).collect();
     Ok(Built { force, wings, berths, classes, command, leaders, waters, unknown })
@@ -1042,8 +1041,8 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
 
 fn convoys(
     scenery: &Scenery<'_>,
-    held: &Side,
-    leads: Arc<[Lead]>,
+    (index, nation): (usize, &Nation),
+    leads: &Arc<[Lead]>,
     force: &mut Force,
     berths: &mut Vec<Option<Berth>>,
     waters: &mut Waters,
@@ -1064,17 +1063,21 @@ fn convoys(
         apart: BTreeMap::new(),
         drawn: Vec::new(),
     };
-    let bonuses = held.nations.first().map(|nation| nation_bonuses(content, nation)).unwrap_or_default();
-    let composed = bonuses.of_design(content, &design).and_then(|bonuses| compose(content, &design, &bonuses)).map_err(io::Error::other)?;
+    let composed = nation_bonuses(content, nation).of_design(content, &design).and_then(|bonuses| compose(content, &design, &bonuses)).map_err(io::Error::other)?;
     let stats = variant_stats(&composed.stats, scenery.rules.minimum_speed).map_err(io::Error::other)?;
-    let first = force.ships.len();
+    let country = u32::try_from(index).unwrap_or(0);
+    let named = force.ships.iter().filter(|ship| ship.role == Role::Convoy).count();
     let mut factors = force.country;
     factors.add(&force.setting);
-    for number in 0..held.convoys {
-        force.ships.push(Ship {
-            name: format!("Convoy {}", number + 1),
+    let first = force.ships.len();
+    let mut arrivals = Vec::with_capacity(nation.convoys.len());
+    for group in &nation.convoys {
+        let from = force.ships.len();
+        arrivals.push((i32::try_from(group.arrives).unwrap_or(i32::MAX), from..from + group.count as usize));
+        force.ships.extend((from..from + group.count as usize).map(|at| Ship {
+            name: format!("Convoy {}", named + at - first + 1),
             design: u32::MAX,
-            country: 0,
+            country,
             role: Role::Convoy,
             pride: false,
             stats,
@@ -1097,7 +1100,7 @@ fn convoys(
             stance: 0,
             exposure: SCALE,
             admiral: None,
-            leads: Arc::clone(&leads),
+            leads: Arc::clone(leads),
             course: Course::default(),
             ordered_out: None,
             squad: 0,
@@ -1105,18 +1108,19 @@ fn convoys(
             supports: Vec::new(),
             rescue_chance: 0,
             rescue_factor: 0,
-        });
-        berths.push(None);
+        }));
     }
-    waters.convoy_ships = first..force.ships.len();
-    waters.convoys = Some(Convoys {
-        count: i32::try_from(held.convoys).unwrap_or(i32::MAX),
+    berths.resize_with(force.ships.len(), || None);
+    let hunted = Convoys {
+        country,
+        count: i32::try_from(force.ships.len() - first).unwrap_or(i32::MAX),
         route_regions: 1,
         surface_visibility: stats.surface_visibility,
         surface_detection: stats.surface_detection,
         submarine_detection: stats.submarine_detection,
         speed: stats.speed,
-    });
+    };
+    waters.convoys.push(Merchants { hunted, arrivals });
     Ok(())
 }
 

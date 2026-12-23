@@ -341,13 +341,12 @@ fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, la
     let present = held.noted::<tables::NavalCombatParticipants>("who fought in this battle", notes).iter().filter(|row| row.combat == combat);
     let present: Vec<Member> = present.map(|row| Member::of(row, 0, held.rows::<tables::NavalCombatShips>())).collect();
     let crew = present.iter().chain(later).filter(|member| member.row.side == side && member.row.state & (SUNK | ESCAPED) == 0);
-    let (mut ships, mut convoys, mut owners) = (Vec::new(), 0, BTreeSet::new());
+    let (mut ships, mut convoys) = (Vec::new(), BTreeMap::<u32, BTreeMap<u32, u32>>::new());
     for member in crew {
         if member.row.ship == 0 {
-            convoys += 1;
-            owners.extend(held.slot(member.row.owner));
-            if member.joins > 0 {
-                notes.add("Some convoys joined this battle later, but a setup holds one convoy group, so they are there from the start.");
+            match held.slot(member.row.owner) {
+                Some(slot) => *convoys.entry(slot).or_default().entry(u32::try_from(member.joins).unwrap_or(0)).or_default() += 1,
+                None => notes.add("Some convoys are left out because the recording does not hold their country."),
             }
             continue;
         }
@@ -365,11 +364,11 @@ fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, la
         (ship.joins, ship.lines_up) = (member.joins, Some(member.waits.and_then(|hours| u32::try_from(hours).ok()).unwrap_or(0)));
         ships.push(ship);
     }
+    let countries = details.iter().flat_map(|side| &side.summary.countries).filter_map(|&country| held.slot(country)).collect();
     let mut side = Side {
         commander: commander::read(held, commander, &told.rests, notes),
         admirals: commander::roster(held, &ships.iter().map(|ship| ship.slot).collect(), notes),
-        nations: nations(held, &ships, &Battle { convoys: owners, region, raids: told.raids[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), rests: told.rests.clone(), joined: Some(joined) }, commander, notes),
-        convoys,
+        nations: nations(held, &ships, &Battle { countries, convoys, region, raids: told.raids[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), rests: told.rests.clone(), joined: Some(joined) }, commander, notes),
         disengages: told.disengages[at].clone(),
         ..Side::default()
     };
