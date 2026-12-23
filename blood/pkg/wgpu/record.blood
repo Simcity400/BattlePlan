@@ -1,0 +1,155 @@
+/// Recording what the card shall do. What a call gets wrong is said by `Card.send`, or by `Card.check` after `finish`.
+namespace wgpu
+
+/// A place in a texture that is copied from or to.
+@derive(Copy, Eq)
+pub struct Texels {
+    pub texture: Texture
+    pub mip: u32 = 0
+    pub x: u32 = 0
+    pub y: u32 = 0
+    /// The layer, or the depth of a 3D texture.
+    pub z: u32 = 0
+    pub aspect: TextureAspect = .All
+}
+
+pub fn Texels.of(texture: Texture) -> Texels { Texels { texture } }
+
+priv fn raw_texels(place: Texels) -> CTexelTexture { CTexelTexture { texture: place.texture, mip: place.mip, x: place.x, y: place.y, z: place.z, aspect: place.aspect } }
+
+/// Commands being recorded, on any task. Descriptors of its passes live until it is finished.
+pub linear struct Encoder {
+    priv raw: CCommandEncoder
+    priv room: Room
+}
+
+pub fn Card.encoder(card: Card) -> Encoder needs { Gpu } {
+    Encoder { raw: Calls.create_encoder(card.device, CNamed.nameless()), room: Room.open() }
+}
+
+pub fn Encoder.finish(move encoder: Encoder) -> CommandBuffer needs { Gpu } {
+    let Encoder { raw, room } = move encoder
+    let commands = CommandBuffer { raw: Calls.finish(raw, CNamed.nameless()) }
+    Calls.release_encoder(raw)
+    Room.close(move room)
+    commands
+}
+
+/// Copies `from` to byte `at` of `to`. Both places and the length are multiples of four.
+pub fn Encoder.copy_span(mut encoder: Encoder, from: Span, to: Buffer, at: u64) needs { Gpu } {
+    Calls.copy_buffer(encoder.raw, from.buffer, from.at, to, at, from.len)
+}
+
+/// Copies texels that `Part.put_rows` laid out: `row` bytes from one row of blocks to the next, `rows` of them a layer.
+pub fn Encoder.copy_to_texture(mut encoder: Encoder, from: Span, row: u32, rows: u32, to: Texels, size: Extent) needs { Gpu } {
+    let layout = CBufferLayoutOfTexels { offset: from.at, row_bytes: row, rows }
+    Calls.copy_to_texture(encoder.raw, CTexelBuffer { layout, buffer: from.buffer }, raw_texels(to), size)
+}
+
+pub fn Encoder.copy_to_buffer(mut encoder: Encoder, from: Texels, to: Buffer, at: u64, row: u32, rows: u32, size: Extent) needs { Gpu } {
+    let layout = CBufferLayoutOfTexels { offset: at, row_bytes: row, rows }
+    Calls.copy_to_buffer(encoder.raw, raw_texels(from), CTexelBuffer { layout, buffer: to }, size)
+}
+
+pub fn Encoder.copy_texture(mut encoder: Encoder, from: Texels, to: Texels, size: Extent) needs { Gpu } {
+    Calls.copy_texture(encoder.raw, raw_texels(from), raw_texels(to), size)
+}
+
+@derive(Copy)
+pub struct ColorAttachment {
+    pub view: TextureView
+    /// Where the samples of `view` are joined.
+    pub resolve: Option<TextureView> = .None
+    pub load: LoadOp = .Load
+    pub store: StoreOp = .Store
+    pub clear: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+}
+
+@derive(Copy)
+pub struct DepthAttachment {
+    pub view: TextureView
+    pub depth_load: LoadOp = .Load
+    pub depth_store: StoreOp = .Store
+    pub depth_clear: f32 = 1.0
+    pub stencil_load: LoadOp = .Load
+    pub stencil_store: StoreOp = .Store
+    pub stencil_clear: u32 = 0
+}
+
+pub linear struct RenderPass { priv raw: CRenderPassEncoder }
+
+pub fn Encoder.render(mut encoder: Encoder, label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>) -> RenderPass needs { Gpu } {
+    let raws: Vec<CColorAttachment> = []
+    for color in colors {
+        let resolve = if color.resolve is .Some(view) { view } else { TextureView { at: 0 } }
+        raws.push(CColorAttachment { next: 0, view: color.view, depth_slice: NO_DEPTH_SLICE, resolve, load: color.load, store: color.store, clear: color.clear })
+    }
+    let raw_depth: u64 = 0
+    if depth is .Some(d) {
+        raw_depth = encoder.room.depth_attachment([CDepthAttachment {
+            next: 0, view: d.view, depth_load: d.depth_load, depth_store: d.depth_store, depth_clear: d.depth_clear, depth_read_only: 0
+            stencil_load: d.stencil_load, stencil_store: d.stencil_store, stencil_clear: d.stencil_clear, stencil_read_only: 0
+        }])
+    }
+    let (name, list) = (encoder.room.text(label), encoder.room.color_attachments(raws))
+    RenderPass { raw: Calls.begin_render(encoder.raw, CRenderPassDescriptor {
+        next: 0, label: name, color_count: raws.len(), colors: list, depth: raw_depth, occlusion: 0, timestamps: 0
+    }) }
+}
+
+pub fn RenderPass.end(move pass: RenderPass) needs { Gpu } {
+    let RenderPass { raw } = move pass
+    Calls.end_render(raw)
+    Calls.release_render(raw)
+}
+
+pub fn RenderPass.set_pipeline(mut pass: RenderPass, pipeline: RenderPipeline) needs { Gpu } { Calls.set_pipeline(pass.raw, pipeline) }
+
+/// `offsets` holds one for each binding of the group that moves, in the order of the bindings.
+pub fn RenderPass.set_group(mut pass: RenderPass, slot: u32, group: BindGroup, offsets: [u32]) needs { Gpu } {
+    Calls.set_group(pass.raw, slot, group, std.ffi.CSize.from_u64(offsets.len()), offsets)
+}
+
+pub fn RenderPass.set_vertex(mut pass: RenderPass, slot: u32, span: Span) needs { Gpu } { Calls.set_vertex(pass.raw, slot, span.buffer, span.at, span.len) }
+pub fn RenderPass.set_index(mut pass: RenderPass, span: Span, format: IndexFormat) needs { Gpu } { Calls.set_index(pass.raw, span.buffer, format, span.at, span.len) }
+pub fn RenderPass.set_blend(mut pass: RenderPass, color: Color) needs { Gpu } { Calls.set_blend(pass.raw, color) }
+pub fn RenderPass.set_stencil(mut pass: RenderPass, reference: u32) needs { Gpu } { Calls.set_stencil(pass.raw, reference) }
+pub fn RenderPass.set_scissor(mut pass: RenderPass, x: u32, y: u32, width: u32, height: u32) needs { Gpu } { Calls.set_scissor(pass.raw, x, y, width, height) }
+
+pub fn RenderPass.set_viewport(mut pass: RenderPass, x: f32, y: f32, width: f32, height: f32, least_depth: f32, greatest_depth: f32) needs { Gpu } {
+    Calls.set_viewport(pass.raw, x, y, width, height, least_depth, greatest_depth)
+}
+
+pub fn RenderPass.draw(mut pass: RenderPass, vertices: u32, instances: u32, first: u32, first_instance: u32) needs { Gpu } {
+    Calls.draw(pass.raw, vertices, instances, first, first_instance)
+}
+
+pub fn RenderPass.draw_indexed(mut pass: RenderPass, indices: u32, instances: u32, first: u32, base: i32, first_instance: u32) needs { Gpu } {
+    Calls.draw_indexed(pass.raw, indices, instances, first, base, first_instance)
+}
+
+/// Draws as the four words at byte `at` of `buffer` say. wgpu does not check them: our own code must have written them.
+pub fn RenderPass.draw_indirect(mut pass: RenderPass, buffer: Buffer, at: u64) needs { Gpu } { Calls.draw_indirect(pass.raw, buffer, at) }
+/// The same with five words, for indexed vertices.
+pub fn RenderPass.draw_indexed_indirect(mut pass: RenderPass, buffer: Buffer, at: u64) needs { Gpu } { Calls.draw_indexed_indirect(pass.raw, buffer, at) }
+
+pub linear struct ComputePass { priv raw: CComputePassEncoder }
+
+pub fn Encoder.compute(mut encoder: Encoder, label: str) -> ComputePass needs { Gpu } {
+    let name = encoder.room.text(label)
+    ComputePass { raw: Calls.begin_compute(encoder.raw, CComputePassDescriptor { next: 0, label: name, timestamps: 0 }) }
+}
+
+pub fn ComputePass.end(move pass: ComputePass) needs { Gpu } {
+    let ComputePass { raw } = move pass
+    Calls.end_compute(raw)
+    Calls.release_compute(raw)
+}
+
+pub fn ComputePass.set_pipeline(mut pass: ComputePass, pipeline: ComputePipeline) needs { Gpu } { Calls.set_compute_pipeline(pass.raw, pipeline) }
+pub fn ComputePass.set_group(mut pass: ComputePass, slot: u32, group: BindGroup, offsets: [u32]) needs { Gpu } {
+    Calls.set_compute_group(pass.raw, slot, group, std.ffi.CSize.from_u64(offsets.len()), offsets)
+}
+pub fn ComputePass.dispatch(mut pass: ComputePass, x: u32, y: u32, z: u32) needs { Gpu } { Calls.dispatch(pass.raw, x, y, z) }
+/// As many groups as the three words at byte `at` of `buffer` say.
+pub fn ComputePass.dispatch_indirect(mut pass: ComputePass, buffer: Buffer, at: u64) needs { Gpu } { Calls.dispatch_indirect(pass.raw, buffer, at) }

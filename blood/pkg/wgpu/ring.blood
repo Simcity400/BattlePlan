@@ -1,0 +1,239 @@
+/// Memory that the processor fills and the card copies from. A frame's data is written once, straight into it.
+namespace wgpu
+
+/// The first multiple of `step` from `n` on.
+priv fn up_to_step(n: u64, step: u64) -> u64 { (n + step - 1) / step * step }
+
+/// A stretch of such memory that is being filled. It goes back to the ring that gave it.
+pub linear struct Piece {
+    priv buffer: Buffer
+    priv address: u64
+    priv size: u64
+    priv used: u64
+}
+
+/// A part of a piece in the hands of the task that fills it. It is only ever lent to a callback, so that nobody can write
+/// to it once its piece is sealed.
+pub linear struct Part {
+    priv buffer: Buffer
+    priv address: u64
+    /// Where the part ends and how far it is filled, counted in the piece.
+    priv end: u64
+    priv used: u64
+}
+
+/// Any texel block may start here, and so does every part and every `put`.
+const PIECE_STEP: u64 = 16
+
+/// A stretch of a piece that is set aside for one task.
+@derive(Copy)
+pub struct Place {
+    priv start: u64
+    priv end: u64
+}
+
+/// Sets aside a place for each of `sizes`, behind what is used already.
+pub fn Piece.reserve(mut piece: Piece, sizes: [u64]) -> Vec<Place> {
+    let places: Vec<Place> = []
+    let start = up_to_step(piece.used, PIECE_STEP)
+    for size in sizes {
+        let end = start + up_to_step(size, PIECE_STEP)
+        places.push(Place { start, end })
+        start = end
+    }
+    assert start <= piece.size
+    piece.used = start
+    places
+}
+
+/// Fills one place. Workers do this side by side, each in its own place: they borrow the piece, so it can't be sealed under them.
+pub fn Piece.write_at<R>(piece: Piece, place: Place, f: |mut Part| -> R from { f }) -> R {
+    assert place.end <= piece.size
+    let part = Part { buffer: piece.buffer, address: piece.address, end: place.end, used: place.start }
+    let answer = f(mut part)
+    let Part { .. } = move part
+    answer
+}
+
+/// Fills the piece from where the last call left off.
+pub fn Piece.write<R>(mut piece: Piece, f: |mut Part| -> R from { f }) -> R {
+    let part = Part { buffer: piece.buffer, address: piece.address, end: piece.size, used: piece.used }
+    let answer = f(mut part)
+    let Part { used, .. } = move part
+    piece.used = used
+    answer
+}
+
+/// The bytes `Ring.take` needs for parts of `sizes`.
+pub fn split_size(sizes: [u64]) -> u64 {
+    let sum: u64 = 0
+    for size in sizes { sum += up_to_step(size, PIECE_STEP) }
+    sum
+}
+
+/// Gives the memory back without the ring, when what it was for has failed.
+pub fn Piece.discard(move piece: Piece) needs { Gpu } {
+    let Piece { buffer, .. } = move piece
+    buffer.release()
+}
+
+/// The next `bytes` of the part, or a trap: more than was asked for is a bug, as an index past the end of a list is.
+priv fn Part.advance(mut part: Part, bytes: u64) -> Span {
+    let at = up_to_step(part.used, PIECE_STEP)
+    assert at <= part.end && bytes <= part.end - at
+    part.used = at + bytes
+    Span { buffer: part.buffer, at, len: bytes }
+}
+
+/// Copies records of any kind into the part. Only for the task that owns the card: what this needs may not enter a worker.
+/// Workers use the four below.
+pub fn Part.put<T: std.Copy>(mut part: Part, items: [T]) -> Span needs { std.Unsafe } {
+    let span = part.advance(items.len() * std.mem.size_of<T>())
+    let to = std.ffi.MutPtr.from_raw<T>(part.address + span.at)
+    for i in 0..items.len() { to.write_at(i, items[i].clone()) }
+    span
+}
+
+pub fn Part.put_bytes(mut part: Part, items: [u8]) -> Span needs { Gpu } {
+    let span = part.advance(items.len())
+    let _ = Memory.copy_bytes(part.address + span.at, items, std.ffi.CSize.from_u64(span.len))
+    span
+}
+
+pub fn Part.put_halves(mut part: Part, items: [u16]) -> Span needs { Gpu } {
+    let span = part.advance(items.len() * 2)
+    let _ = Memory.copy_halves(part.address + span.at, items, std.ffi.CSize.from_u64(span.len))
+    span
+}
+
+pub fn Part.put_words(mut part: Part, items: [u32]) -> Span needs { Gpu } {
+    let span = part.advance(items.len() * 4)
+    let _ = Memory.copy_words(part.address + span.at, items, std.ffi.CSize.from_u64(span.len))
+    span
+}
+
+pub fn Part.put_floats(mut part: Part, items: [f32]) -> Span needs { Gpu } {
+    let span = part.advance(items.len() * 4)
+    let _ = Memory.copy_floats(part.address + span.at, items, std.ffi.CSize.from_u64(span.len))
+    span
+}
+
+/// The bytes a part needs for texel rows of `row` bytes, which the card wants at multiples of `COPY_ROW`.
+pub fn rows_size(row: u64, rows: u64) -> u64 { up_to_step(row, COPY_ROW) * rows }
+
+/// Copies `items`, whole rows of `row` bytes, for `Encoder.copy_to_texture`.
+pub fn Part.put_rows(mut part: Part, items: [u8], row: u64) -> Span needs { Gpu } {
+    assert row > 0 && items.len() % row == 0
+    let (padded, rows) = (up_to_step(row, COPY_ROW), items.len() / row)
+    let span = part.advance(padded * rows)
+    for y in 0..rows {
+        let _ = Memory.copy_bytes(part.address + span.at + y * padded, items[y * row..(y + 1) * row], std.ffi.CSize.from_u64(row))
+    }
+    span
+}
+
+@derive(Copy)
+struct Held {
+    buffer: Buffer
+    address: u64
+    size: u64
+}
+
+/// The buffers behind the pieces. Each is free, being filled, sealed, or with the card. There is no fixed number of them:
+/// where none is free, one more is made.
+pub linear struct Ring {
+    priv free: Vec<Held>
+    priv sealed: Vec<Held>
+    priv away: Vec<Held>
+}
+
+pub fn Ring.new() -> Ring { Ring { free: [], sealed: [], away: [] } }
+
+/// Takes back what the card is done with.
+priv fn Ring.collect(mut ring: Ring, card: Card) needs { Gpu } fails { CardFault } {
+    if ring.away.is_empty() { return }
+    let _ = Calls.poll(card.device, 0, .None)
+    card.check()?
+    let still: Vec<Held> = []
+    for held in ring.away {
+        let state = Calls.map_state(held.buffer)
+        if state == PENDING {
+            still.push(held)
+            continue
+        }
+        // A buffer that could not be mapped again is no use any more. The card knows why.
+        let address = if state == MAPPED { Calls.mapped_to_write(held.buffer, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(held.size)) } else { 0 }
+        if address == 0 { held.buffer.release() } else { ring.free.push(Held { address, ..held }) }
+    }
+    ring.away = move still
+    card.check()?
+}
+
+/// A piece with room for `bytes`. Every `put` starts at a multiple of 16, so add up to 15 for each after the first.
+pub fn Ring.take(mut ring: Ring, card: Card, bytes: u64) -> Piece needs { Gpu } fails { CardFault } {
+    ring.collect(card)?
+    let best: Option<u64> = .None
+    for i in 0..ring.free.len() {
+        if ring.free[i].size < bytes { continue }
+        if best is .Some(at) && ring.free[at].size <= ring.free[i].size { continue }
+        best = .Some(i)
+    }
+    if best is .Some(at) {
+        let held = ring.free.swap_remove(at) catch { NotFound {} => fail CardFault { why: "A free piece went missing" } }
+        return Piece { buffer: held.buffer, address: held.address, size: held.size, used: 0 }
+    }
+    // Sizes double, so that a frame a little larger than the last finds its buffers again.
+    let size = COPY_ROW
+    while size < bytes { size *= 2 }
+    let buffer = mapped_buffer(card, size)?
+    let address = Calls.mapped_to_write(buffer, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(size))
+    if address == 0 {
+        buffer.release()
+        card.check()?
+        fail CardFault { why: "The graphics card gave no memory to write to" }
+    }
+    Piece { buffer, address, size, used: 0 }
+}
+
+/// Closes pieces that are filled. The card may only read closed ones, so this comes before `Card.send`.
+pub fn Ring.seal(mut ring: Ring, move pieces: Vec<Piece>) needs { Gpu } {
+    Vec.drain_with(move pieces) { move piece => ring.seal_one(move piece) }
+}
+
+pub fn Ring.seal_one(mut ring: Ring, move piece: Piece) needs { Gpu } {
+    let Piece { buffer, size, .. } = move piece
+    Calls.unmap(buffer)
+    ring.sealed.push(Held { buffer, address: 0, size })
+}
+
+/// The sealed pieces have left with `_sent`. They come back by themselves when the card is done with them.
+pub fn Ring.gone(mut ring: Ring, _sent: Sent) needs { Gpu } {
+    for held in ring.sealed {
+        let _ = Calls.map(held.buffer, MAP_WRITE, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(held.size), no_callback())
+        ring.away.push(held)
+    }
+    ring.sealed.clear()
+}
+
+/// Gives back the memory nobody uses, for when the app rests.
+pub fn Ring.rest(mut ring: Ring, card: Card) needs { Gpu } fails { CardFault } {
+    ring.collect(card)?
+    for held in ring.free { held.buffer.release() }
+    ring.free.clear()
+}
+
+/// Bytes the ring holds, for the check of the card's memory.
+pub fn Ring.bytes(ring: Ring) -> u64 {
+    let sum: u64 = 0
+    for held in ring.free { sum += held.size }
+    for held in ring.sealed { sum += held.size }
+    for held in ring.away { sum += held.size }
+    sum
+}
+
+pub fn Ring.close(move ring: Ring) needs { Gpu } {
+    let Ring { free, sealed, away } = move ring
+    for held in free { held.buffer.release() }
+    for held in sealed { held.buffer.release() }
+    for held in away { held.buffer.release() }
+}
