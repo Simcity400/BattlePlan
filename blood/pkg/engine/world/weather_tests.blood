@@ -225,8 +225,8 @@ test "the modifiers of scripts keep their order, days and names" {
 priv fn grid_world(waiting: [i32]) -> Made {
     let made = Made.new(0x2000, 0x1400)
     made.put_u64(engine.parts.Map.SINGLETON_RVA.at, 0x2800)
-    made.put_i32(0x2800 + engine.parts.Map.WIDTH, 12)
-    made.put_i32(0x2804 + engine.parts.Map.WIDTH, 8)
+    made.put_i32(0x2800 + engine.parts.Map.WIDTH.offset, 12)
+    made.put_i32(0x2804 + engine.parts.Map.WIDTH.offset, 8)
     made.put_u64(0x2000, WeatherManager.VTABLE_RVA.at)
     made.put_i64(0x2000 + WeatherManager.DISPLAY_REFRESH_INTERVAL.offset, -9_007_199_254_740_993)
     made.put_u64(0x2000 + WeatherManager.DISPLAY_REFRESH_IDENTITY.offset, 0x4036_4000_0000_0000)
@@ -255,9 +255,9 @@ test "the edge of the display is read, and nothing inside it" {
         }
     }
     let made = grid_world([])
-    made.put_i32(0x2800 + engine.parts.Map.WIDTH, 18)
+    made.put_i32(0x2800 + engine.parts.Map.WIDTH.offset, 18)
     for (height, why) in [(10i32, ""), (3, "weather display grid has no cells")] {
-        made.put_i32(0x2804 + engine.parts.Map.WIDTH, height)
+        made.put_i32(0x2804 + engine.parts.Map.WIDTH.offset, height)
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try WeatherManager.display_grid_size()) == why }
     }
 }

@@ -192,7 +192,7 @@ test "a train's variant is found by its handle, also where the build moved its d
         put_reference(mut made, handle, 0x11000, 0x12000, 0x14000)
         made.put_u64(0x14000, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
         made.put_u64(0x14008, handle)
-        made.put_u64(0x14000 + engine.equipment.EquipmentVariant.DEFINITION.offset + (if is_moved { 8u64 } else { 0 }), 0x15000)
+        made.put_u64(0x14000 + engine.equipment.EquipmentVariant.DEFINITION.original + (if is_moved { 8u64 } else { 0 }), 0x15000)
         for is_known in [true, false] {
             if !is_known { made.put_u64(0x14008, handle + (1u64 << 32)) }
             provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_moved }), engine.memory.Known.Nothing } {
