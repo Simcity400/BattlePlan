@@ -1,0 +1,144 @@
+namespace engine.trace
+
+/// A step as the packer writes it. `spans` are (address, what the trace adds: bytes XORed onto the known ones).
+priv fn push_step(mut block: Vec<u8>, number: u64, kind: u32, hour: i32, body: Vec<u8>, spans: Vec<engine.memory.Stretch>, refused: Vec<(u64, u32)>) {
+    block.push_u64_le(number)
+    for word in [kind, 0u32, 7, hour.to_u32(), body.len().to_u32(), spans.len().to_u32(), refused.len().to_u32()] { block.push_u32_le(word) }
+    let total: u64 = 0
+    for span in spans { total += span.bytes.len() }
+    block.push_u32_le(total.to_u32())
+    block.push_bytes(body)
+    let end: u64 = 0
+    for span in spans {
+        block.push_u64_le(span.address - end)
+        end = span.address + span.bytes.len()
+    }
+    for span in spans { block.push_u32_le(span.bytes.len().to_u32()) }
+    for (address, _) in refused { block.push_u64_le(address) }
+    for (_, length) in refused { block.push_u32_le(length) }
+    for span in spans { block.push_bytes(span.bytes) }
+}
+
+priv fn file_of(blocks: Vec<Vec<u8>>) -> Vec<u8> {
+    let file: Vec<u8> = []
+    file.push_u64_le(MAGIC)
+    file.push_u64_le(0x1_4000_0000)
+    for block in blocks {
+        let packed = std.compress.zstd.compress(block)
+        file.push_u32_le(block.len().to_u32())
+        file.push_u32_le(packed.len().to_u32())
+        file.push_bytes(packed)
+    }
+    file.push_u64_le(0)
+    file
+}
+
+/// Two captures and a hook call between them. The first reads 16 bytes across a page border and is refused
+/// one read; the second finds one byte changed.
+priv fn small_trace() -> Vec<u8> {
+    let first: Vec<u8> = []
+    let sites: Vec<u8> = []
+    for word in [0x10u64, 0x1_4000_0010, 0x20, 0x1_4000_0030] { sites.push_u64_le(word) }
+    push_step(mut first, 0, 102, -1, sites, [], [])
+    push_step(mut first, 1, 8, 100, [], [engine.memory.Stretch { address: 0x1ff8, bytes: [i.to_u8() + 1 for i in 0u64..8] }], [(0x9000, 8)])
+    push_step(mut first, 1, 100, 100, [], [engine.memory.Stretch { address: 0x2000, bytes: [i.to_u8() + 9 for i in 0u64..8] }], [])
+    let second: Vec<u8> = []
+    push_step(mut second, 2, 101, 100, [], [engine.memory.Stretch { address: 0x5000, bytes: [5, 0, 0, 0] }], [])
+    push_step(mut second, 3, 8, 101, [], [engine.memory.Stretch { address: 0x1ff8, bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0] }], [])
+    file_of([first, second])
+}
+
+test "a reader sees what was read at its place, in any order and size" {
+    provide { Replayed(File.open(small_trace())?) } {
+        assert Replay.site(0x20) is .None
+        let .Some(step) = Replay.next()? else { assert false; return }
+        assert step.kind == .GateClosed && step.hour == 100
+        assert Replay.site(0x20) is .Some(0x1_4000_0030)
+        let across: [u8; 12] = [0; 12]
+        assert engine.memory.Memory.copy(0x1ffa, mut across)
+        assert across == [3u8, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        assert engine.memory.Memory.word(0x2004, 4) is .Some(0x100f_0e0d)
+        assert engine.memory.Memory.word(0x1ff8, 1) is .Some(1)
+        let told = Replay.told()
+        // The first of the three spans two stretches that were read one after the other.
+        assert told.reads == 3 && told.exact == 2 && told.carried == 1
+    }
+}
+
+test "an answer from an earlier place is counted, and compared with the next read" {
+    provide { Replayed(File.open(small_trace())?) } {
+        let _ = Replay.next()?
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x5000, 4) is .Some(5)
+        assert engine.memory.Memory.word(0x1ff8, 8) is .Some(0x0807_0605_0403_0201)
+        assert engine.memory.Memory.word(0x2000, 8) is .Some(0x100f_0e0d_0c0b_0a09)
+        assert engine.memory.Memory.word(0x2000, 2) is .Some(0x0a09)
+        assert Replay.told() == Told { reads: 4, exact: 1, carried: 3, confirmed: 0, changed_later: 0, open: 2, refused: 0 }
+        let _ = Replay.next()?
+        assert Replay.told() == Told { reads: 4, exact: 1, carried: 3, confirmed: 1, changed_later: 1, open: 0, refused: 0 }
+        assert engine.memory.Memory.word(0x2000, 2) is .Some(0x0af6)
+        assert Replay.next()? is .None
+    }
+}
+
+test "rows of objects stop at the first one that is not whole" {
+    provide { Replayed(File.open(small_trace())?) } {
+        let _ = Replay.next()?
+        let to: [u8; 9] = [0; 9]
+        let parts = [engine.memory.Part { from: 0, length: 1 }, engine.memory.Part { from: 4, length: 2 }]
+        assert engine.memory.Memory.rows([0x1ff8u64, 0x2000, 0], parts, 3, mut to) == 2
+        assert to == [1u8, 5, 6, 9, 13, 14, 0, 0, 0]
+        assert Replay.next()? is .Some(_)
+    }
+}
+
+test "what the trace does not hold ends the comparison by name" {
+    provide { Replayed(File.open(small_trace())?) } {
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x2008, 1) is .None
+        assert engine.memory.Memory.word(0x3000, 8) is .None
+        assert halt_text(try Replay.next()) == "not in the trace: 1 bytes at 0x2008, place 1, hour 100"
+    }
+}
+
+test "a read that the game refused is refused again, a part of it is a hole" {
+    provide { Replayed(File.open(small_trace())?) } {
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x9000, 8) is .None
+        assert engine.memory.Memory.word(0, 8) is .None
+        assert Replay.told().refused == 1
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x9000, 4) is .None
+        assert halt_text(try Replay.next()) == "not in the trace: 4 bytes at 0x9000, place 2, hour 100"
+    }
+}
+
+test "a cut or damaged trace is no trace" {
+    let whole = small_trace()
+    assert read_all(whole)? == 3
+    for length in 0..whole.len() {
+        let cut = whole.view_of()[..length].to_vec()
+        assert (try read_all(cut)).is_err()
+    }
+    let unknown: Vec<u8> = []
+    push_step(mut unknown, 0, 102, -1, [], [], [])
+    push_step(mut unknown, 1, 55, -1, [], [], [])
+    assert halt_text(try read_all(file_of([unknown]))) == "a step of an unknown kind"
+    let backwards: Vec<u8> = []
+    push_step(mut backwards, 0, 102, -1, [], [], [])
+    push_step(mut backwards, 1, 8, -1, [], [engine.memory.Stretch { address: std.u64.MAX - 3, bytes: [1] }], [])
+    assert halt_text(try read_all(file_of([backwards]))) == "spans out of order"
+}
+
+priv fn halt_text<T>(result: Result<T, Halt>) -> str {
+    if result is .Err(halt) { halt.text() } else { "went on" }
+}
+
+/// How many places the trace has.
+priv fn read_all(file: Vec<u8>) -> u64 fails { Halt } {
+    let places: u64 = 0
+    provide { Replayed(File.open(file.clone())?) } {
+        while Replay.next()? is .Some(_) { places += 1 }
+    }
+    places
+}

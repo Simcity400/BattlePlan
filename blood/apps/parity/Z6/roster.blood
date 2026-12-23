@@ -1,0 +1,79 @@
+/// The countries of the running game, each proved to be the one its slot and its link name.
+namespace parity_z6
+
+/// The game's `CCountry` and `CGameState`.
+@derive(Copy)
+struct Country {}
+@derive(Copy)
+struct GameState {}
+
+priv const Country.VTABLE: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0 }
+priv const Country.ID: engine.memory.Field<Country, u32> = engine.memory.Field { offset: 8 }
+
+/// Pointers to the countries by slot, and for each country number its canonical slot.
+priv const COUNTRIES: u64 = 0x310
+priv const LINKS: u64 = 0x340
+
+/// Key of `CCountry`'s method table in the site table.
+const COUNTRY_SITE: u64 = 0x0286_4730
+
+@derive(Copy, Eq)
+struct Entry { country: engine.memory.Object<Country>, id: u32 }
+
+/// Every country in the order of the slots; slots that only stand for another country are left out.
+/// The first slot that contradicts itself ends the list: `failed` says why, `entries` are those before it.
+struct Roster { entries: Vec<Entry>, failed: Option<str> }
+
+fn Roster.read(game: engine.memory.Object<GameState>, vtable: u64) -> Roster needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(countries) = engine.memory.List.read(game.address.wrapping_add(COUNTRIES), 8) else { fail engine.memory.Refused { why: "country array unreadable or invalid" } }
+    let .Some(links) = engine.memory.List.read(game.address.wrapping_add(LINKS), 4) else { fail engine.memory.Refused { why: "country links unreadable or invalid" } }
+    if countries.count < 2 { fail engine.memory.Refused { why: "country table has no country slots" } }
+    if links.count == 0 { fail engine.memory.Refused { why: "country links have no sentinel slot" } }
+    let table = SlotTable { countries, links, vtable, reserved: engine.memory.Memory.word(countries.data, 8) ?? 0 }
+    let entries: Vec<Entry> = []
+    for slot in 1..countries.count.to_u64() {
+        let found = try table.country_at(slot)
+        match found {
+            .Ok(.Some(entry)) => entries.push(entry)
+            .Ok(.None) => {}
+            .Err(engine.memory.Refused { why }) => return Roster { entries: move entries, failed: .Some(why.clone()) }
+        }
+    }
+    Roster { entries: move entries, failed: .None }
+}
+
+@derive(Copy)
+struct SlotTable {
+    countries: engine.memory.List
+    links: engine.memory.List
+    vtable: u64
+    /// The country of slot 0, which other slots may point at. It is none of ours.
+    reserved: u64
+}
+
+priv fn SlotTable.pointer(table: SlotTable, slot: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let outside = slot >= table.countries.count.to_u64()
+    let .Some(address) = engine.memory.Memory.word(if outside { 0 } else { table.countries.data + slot * 8 }, 8) else { fail engine.memory.Refused { why: "country pointer unreadable or outside country table" } }
+    address
+}
+
+/// The slot that stands for the country number `id`.
+priv fn SlotTable.canonical(table: SlotTable, id: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if id == 0 { fail engine.memory.Refused { why: "country id is zero" } }
+    let slot = if id < table.links.count.to_u64() { engine.memory.Memory.word(table.links.data + id * 4, 4) ?? 0 } else { 0 }
+    if slot == 0 || slot >= table.countries.count.to_u64() { fail engine.memory.Refused { why: "country link unreadable or outside country table" } }
+    slot
+}
+
+priv fn SlotTable.country_at(table: SlotTable, slot: u64) -> Option<Entry> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let address = table.pointer(slot)?
+    if address == 0 || address == table.reserved { return .None }
+    let country: engine.memory.Object<Country> = engine.memory.Object { address }
+    if country.read(Country.VTABLE) != .Some(table.vtable) { fail engine.memory.Refused { why: "country vtable mismatch" } }
+    let id = country.expect(Country.ID, "country id unreadable")?
+    let canonical = table.canonical(id.to_u64())?
+    if table.canonical(slot)? != canonical { fail engine.memory.Refused { why: "country slot and object resolve to different countries" } }
+    if table.canonical(canonical)? != canonical { fail engine.memory.Refused { why: "country link does not resolve to its canonical object" } }
+    if table.pointer(canonical)? != address { fail engine.memory.Refused { why: "canonical country slot points to a different object" } }
+    if canonical == slot { .Some(Entry { country, id }) } else { .None }
+}
