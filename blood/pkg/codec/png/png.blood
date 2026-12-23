@@ -4,6 +4,28 @@ namespace codec.png
 @derive(Copy, Eq)
 pub enum Color { Grayscale, Rgb, Indexed, GrayscaleAlpha, Rgba }
 
+priv const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+
+fn Color.samples(color: Color) -> u64 {
+    match color {
+        .Grayscale | .Indexed => 1
+        .GrayscaleAlpha => 2
+        .Rgb => 3
+        .Rgba => 4
+    }
+}
+
+/// The number in the file.
+fn Color.code(color: Color) -> u8 {
+    match color {
+        .Grayscale => 0
+        .Rgb => 2
+        .Indexed => 3
+        .GrayscaleAlpha => 4
+        .Rgba => 6
+    }
+}
+
 @derive(Copy, Eq)
 pub struct Header { pub width: u32, pub height: u32, pub color: Color, pub depth: u8, pub interlaced: bool }
 
@@ -38,17 +60,3 @@ pub fn read(bytes: [u8], how: Reading) -> Picture fails { Fault } { sys.missing(
 
 /// Reads every row and keeps none.
 pub fn check(bytes: [u8], how: Reading) fails { Fault } { sys.missing() }
-
-/// How hard `write` packs: the crate's `Compression` and `Filter`.
-@derive(Copy, Eq)
-pub enum Packing {
-    /// The crate's default.
-    Balanced
-    /// `Compression::Fast`.
-    Fast
-    /// `Compression::Fastest` with `Filter::NoFilter`.
-    Fastest
-}
-
-/// Eight bits a sample; `color` is `Rgb` or `Rgba`. `srgb` writes the chunk that says so.
-pub fn write(width: u32, height: u32, color: Color, pixels: [u8], packing: Packing, srgb: bool) -> Vec<u8> fails { codec.Refused } { sys.missing() }

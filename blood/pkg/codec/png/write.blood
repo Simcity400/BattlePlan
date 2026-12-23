@@ -1,0 +1,142 @@
+namespace codec.png
+
+/// How hard `write` packs: the crate's `Compression` and `Filter`.
+@derive(Copy, Eq)
+pub enum Packing {
+    /// The crate's default.
+    Balanced
+    /// `Compression::Fast`.
+    Fast
+    /// `Compression::Fastest` with `Filter::NoFilter`.
+    Fastest
+}
+
+/// Eight bits a sample; `color` is `Rgb` or `Rgba`. `srgb` adds the chunk that says so.
+pub fn write(width: u32, height: u32, color: Color, pixels: [u8], packing: Packing, srgb: bool) -> Vec<u8> fails { codec.Refused } {
+    if width == 0 { fail codec.Refused { why: "Zero width not allowed" } }
+    if height == 0 { fail codec.Refused { why: "Zero height not allowed" } }
+    let pixel = color.samples()
+    let row = width.to_u64() * pixel
+    let size = row * height.to_u64()
+    if size != pixels.len() { fail codec.Refused { why: "wrong data size, expected $size got ${pixels.len()}" } }
+    let packed = match packing {
+        .Balanced => pack_hard(pixels, row, pixel)
+        .Fast => pack_quick(pixels, row, pixel, true)
+        .Fastest => pack_quick(pixels, row, pixel, false)
+    }
+    let out = std.bytes.Bytes.with_capacity(packed.len() + 64)
+    out.push_bytes(SIGNATURE)
+    let head = std.bytes.Bytes.with_capacity(13)
+    head.push_u32_be(width)
+    head.push_u32_be(height)
+    head.push_bytes([8, color.code(), 0, 0, 0])
+    put_chunk(mut out, b"IHDR", head)
+    if srgb { put_chunk(mut out, b"sRGB", [0]) }
+    let at: u64 = 0
+    while at < packed.len() {
+        let to = std.num.min(at + 0x7fff_ffff, packed.len())
+        put_chunk(mut out, b"IDAT", packed[at..to])
+        at = to
+    }
+    put_chunk(mut out, b"IEND", [])
+    out.into_vec()
+}
+
+priv fn put_chunk(mut out: std.bytes.Bytes, name: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(name)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(name), data))
+}
+
+priv fn pack_hard(pixels: [u8], row: u64, pixel: u64) -> Vec<u8> {
+    let packer = codec.deflate.Packer.new()
+    let above: Vec<u8> = Vec.filled(row, 0)
+    let filtered: Vec<u8> = Vec.filled(row + 1, 0)
+    let from: u64 = 0
+    while from < pixels.len() {
+        let line = pixels[from..from + row]
+        choose_filter(if from == 0 { above.view_of() } else { pixels[from - row..from] }, line, pixel, mut filtered)
+        packer.write(filtered)
+        from += row
+    }
+    packer.finish()
+}
+
+priv fn pack_quick(pixels: [u8], row: u64, pixel: u64, choose: bool) -> Vec<u8> {
+    let packer = codec.deflate.Quick.new()
+    let above: Vec<u8> = Vec.filled(row, 0)
+    let filtered: Vec<u8> = Vec.filled(row + 1, 0)
+    let from: u64 = 0
+    while from < pixels.len() {
+        let line = pixels[from..from + row]
+        if choose {
+            choose_filter(if from == 0 { above.view_of() } else { pixels[from - row..from] }, line, pixel, mut filtered)
+        } else {
+            sys.bytes.copy(mut filtered.slice_mut(1, row + 1), line)
+        }
+        packer.write(filtered)
+        from += row
+    }
+    let packed = packer.finish()
+    if packed.len() > codec.deflate.stored_size((row + 1) * (pixels.len() / row)) { codec.deflate.store_rows(pixels, row) } else { packed }
+}
+
+/// Writes the filter whose result has the smallest sum, and that result. Later filters win a tie.
+priv fn choose_filter(above: [u8], line: [u8], pixel: u64, mut out: Vec<u8>) {
+    let least = std.u64.MAX
+    let choice: u8 = 0
+    for filter in [2u8, 1, 3, 4] {
+        apply_filter(filter, above, line, pixel, mut out.slice_mut(1, out.len()))
+        let sum = sum_of(out[1..])
+        if sum <= least {
+            least = sum
+            choice = filter
+            if sum == 0 { break }
+        }
+    }
+    if choice != 4 && least != 0 { apply_filter(choice, above, line, pixel, mut out.slice_mut(1, out.len())) }
+    out[0] = choice
+}
+
+/// The distances of the bytes from zero, either way round.
+priv fn sum_of(bytes: [u8]) -> u64 {
+    let sum: u64 = 0
+    for b in bytes { sum += (if b > 128 { (~b).to_u64() + 1 } else { b.to_u64() }) }
+    sum
+}
+
+@overflow(wrap)
+priv fn apply_filter(filter: u8, above: [u8], line: [u8], pixel: u64, mut out: [u8]) {
+    let n = line.len()
+    assert above.len() == n && out.len() == n && pixel <= n
+    match filter {
+        1 => {
+            for i in 0..pixel { out[i] = line[i] }
+            for i in pixel..n { out[i] = line[i] - line[i - pixel] }
+        }
+        2 => for i in 0..n { out[i] = line[i] - above[i] }
+        3 => {
+            for i in 0..pixel { out[i] = line[i] - (above[i] >> 1) }
+            for i in pixel..n {
+                let left = line[i - pixel]
+                out[i] = line[i] - ((left & above[i]) + ((left ^ above[i]) >> 1))
+            }
+        }
+        _ => {
+            for i in 0..pixel { out[i] = line[i] - paeth(0, above[i], 0) }
+            for i in pixel..n { out[i] = line[i] - paeth(line[i - pixel], above[i], above[i - pixel]) }
+        }
+    }
+}
+
+/// Of the bytes left, above, and above left the one nearest to left + above - above left.
+@inline
+priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let from_c = b.to_i32() - c.to_i32()
+    let from_b = a.to_i32() - c.to_i32()
+    let pa = from_c.abs()
+    let pb = from_b.abs()
+    let pc = (from_c + from_b).abs()
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
