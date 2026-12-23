@@ -1,7 +1,7 @@
 """Compares unit C3 with the Rust app's own code: builds the oracle against the libraries of the reference checkout,
 runs it and the Blood program on the same installation and shows where the first lines differ.
 
-usage: compare.py --rust BUILD_DIR --work DIR --game GAME --user FOLDER [--made] [--blood PROGRAM] [KIND ...]
+usage: compare.py --rust BUILD_DIR --work DIR --game GAME --user FOLDER [--made] [--blood PROGRAM] [--wrong] [KIND ...]
 BUILD_DIR is target/release/build of the checkout of blood-reference, FOLDER holds dlc_load.json and the mods.
 KIND: models provinces sounds texts scripts windows sprites shaders rest
 The last five need tables.txt and names-STACK.txt of unit C2's comparison in the work folder's `names`.
@@ -38,6 +38,60 @@ MODES = b"""scripted_map_modes = {
 }
 other = { }
 """
+
+
+# One wrong value for each file of the unit that has something to get wrong: the kind and the lines that must show it.
+WRONG = [
+    ("sound/sound.blood", "volume: 1.0, priority: 1.0, source: path.clone()", "volume: 0.9, priority: 1.0, source: path.clone()", "sounds", "sound "),
+    ("sound/combat_sounds.blood", "    count > 0 && ", "    count > 1 && ", "sounds", "battle "),
+    ("sound/music.blood", "let volume: f32 = 1.0", "let volume: f32 = 1.01", "scripts", "track "),
+    ("map/positions.blood", "if starts.len() != 7 {", "if starts.len() != 7 && starts.len() != 6 {", "provinces", "unitstacks.txt piece"),
+    ("map/railways.blood", "if provinces.len() >= 2 {", "if provinces.len() >= 3 {", "scripts", "railways "),
+    ("map/animation.blood", "let last = animation.samples.saturating_sub(1)", "let last = animation.samples.saturating_sub(2)", "models", "gfx/"),
+    ("map/adjacency_rules.blood", "made.permissions[3] = ", "made.permissions[2] = ", "scripts", "rule "),
+    ("map/states.blood", "impassable: false, manpower: .None", "impassable: true, manpower: .None", "scripts", "state "),
+    ("map/particles.blood", "let scale: f32 = 1.0", "let scale: f32 = 1.1", "scripts", "particle "),
+    ("map/descriptors.blood", 'pub const DEFAULT_STATE: str = "idle"', 'pub const DEFAULT_STATE: str = "move"', "scripts", "entity "),
+    ("texts/localisation.blood", "wrapping_abs(whole) < 1000", "wrapping_abs(whole) <= 1000", "texts", "format "),
+    ("texts/wargoals.blood", ".wrapping_add(100_000) }", ".wrapping_add(100_001) }", "scripts", "war goal "),
+    ("texts/division_names.blood", "if ordered && order == 0 {", "if ordered && order <= 0 {", "scripts", "names "),
+    ("texts/scripted_localisation.blood", ".to_i64() * 100_000", ".to_i64() * 200_000", "scripts", "scripted "),
+    ("weather/weather.blood", "range[0] <= value && value < range[1]", "range[0] <= value && value <= range[1]", "rest", "weather at "),
+    ("weather/temperature.blood", "TerrainModifier { terrain: -1, value: 0 }", "TerrainModifier { terrain: -1, value: 1 }", "rest", "temperature "),
+    ("gui/elements.blood", "fade_time: 1000,", "fade_time: 1001,", "windows", "windows "),
+    ("gui/inherit.blood", "[.MaxResolution { less: 0 }, .MaxResolution { less: 0 }]", "[.MaxResolution { less: 0 }, .MaxResolution { less: 1 }]", "windows", "piece "),
+    ("gui/windows.blood", "if declared.len() > 1 {", "if declared.len() > 2 {", "windows", "warning "),
+    ("gui/sprites.blood", "Plain { texture: [], frames: 1,", "Plain { texture: [], frames: 2,", "sprites", "file "),
+    ("gui/fonts.blood", "height: if id == 0x20 {", "height: if id == 0x21 {", "sprites", "font "),
+    ("gui/resources.blood", "plain.frames >= 0 &&", "plain.frames > 1 &&", "sprites", "registry "),
+    ("gui/pdxshader.blood", "fill_mode: 2, cull_mode: 2,", "fill_mode: 2, cull_mode: 3,", "shaders", "program "),
+    ("gui/program.blood", "if count == 0 {", "if count <= 1 {", "shaders", "program "),
+    ("gui/flags.blood", "(name + 20).to_u64()", "(name + 19).to_u64()", "shaders", "flag "),
+    ("gui/train_gfx.blood", "length: 2.0 }", "length: 2.5 }", "shaders", "wagon "),
+]
+
+
+def wrong_tree(copy):
+    """A copy of blood/ with every wrong value of WRONG in it."""
+    whole = HERE.parents[2]
+    shutil.copytree(whole, copy, ignore=lambda folder, names: {name for name in names if name in (".blood", "__pycache__") or name == "build" and Path(folder) == whole})
+    for file, right, bad, _, _ in WRONG:
+        path = copy / "pkg/content" / file
+        text = path.read_text(encoding="utf-8")
+        assert text.count(right) == 1, f"{file} no longer holds {right!r} once"
+        path.write_text(text.replace(right, bad), encoding="utf-8", newline="\n")
+
+
+def found_wrong(stack, work):
+    """Whether the answers of a program from `wrong_tree` differ where they must."""
+    missed = 0
+    for file, _, bad, kind, start in WRONG:
+        sides = [(work / f"{stack}-{kind}.{side}").read_text(encoding="utf-8", errors="surrogateescape").split("\n") for side in ("rust", "blood")]
+        lines = [{line for line in side if line.startswith(start)} for side in sides]
+        count = len(lines[0] - lines[1])
+        missed += count == 0
+        print(f"{'found ' if count else 'MISSED'} {file}: {bad.strip()!r}, {count} of {len(lines[0])} lines {start!r} of {kind}")
+    return missed
 
 
 def broken(text, chance):
@@ -102,8 +156,12 @@ def main():
     parser.add_argument("--user", required=True)
     parser.add_argument("--made", action="store_true", help="a mod that breaks many files instead of FOLDER's mods")
     parser.add_argument("--blood", type=Path)
+    parser.add_argument("--wrong-tree", type=Path, help="only copy blood/ there with a wrong value in every file of WRONG")
+    parser.add_argument("--wrong", action="store_true", help="--blood was built from such a copy: every value must be found")
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
+    if args.wrong_tree:
+        return wrong_tree(args.wrong_tree)
     args.work.mkdir(parents=True, exist_ok=True)
     if args.made:
         args.user = made(Path(args.game), Path(args.user), args.work)
@@ -127,7 +185,7 @@ def main():
         count, lines = differences(ours, theirs)
         print(f"{stack} {kind}: {count} of {lines} lines differ")
         failed += count > 0 or lines == 0
-    raise SystemExit(1 if failed else 0)
+    raise SystemExit(1 if (found_wrong(stack, args.work) if args.wrong else failed) else 0)
 
 
 if __name__ == "__main__":
