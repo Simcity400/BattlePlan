@@ -1,6 +1,7 @@
-# wgpu-native, which draws everything. Ours differs from the released v29.0.1.1 in one patch: no failure of a driver, a
-# device or a window ends the program. The device keeps the first one until it is asked (wgpuDeviceTakeFault), a buffer
-# says whether it is mapped, and the card can be asked without waiting whether it is done.
+# wgpu-native, which draws everything. Ours differs from the released v29.0.1.1 in one patch. No failure of a driver, a
+# device or a window ends the program: the device keeps the first one of each thread until that thread asks
+# (wgpuDeviceTakeFault). A buffer says whether it is mapped, and the card can be asked without waiting whether it is done.
+# The card's memory is taken in blocks of 4 to 8 MiB, as the Rust app asks for them.
 version = "v29.0.1.1"
 address = "https://github.com/gfx-rs/wgpu-native"
 commit = "6aed50955d934ac36049ba8d002034841633ae02"    # fixes the source and, through its Cargo.lock, every crate
