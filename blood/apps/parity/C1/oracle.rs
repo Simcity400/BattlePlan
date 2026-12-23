@@ -326,6 +326,63 @@ fn mounts(list: &str) -> String {
     out
 }
 
+/// The packs of game files that recordings carry, cut out of them; some also damaged.
+fn cut_packs(recordings: &[String], out: &Path) {
+    let mut r = Random(31);
+    let mut list = String::new();
+    let mut put = |name: String, bytes: &[u8]| { fs::write(out.join(&name), bytes).unwrap(); list.push_str(&format!("{}\n", out.join(&name).display())); };
+    for (at, path) in recordings.iter().enumerate() {
+        let file = recording_format::file::RecordingFile::open(std::sync::Arc::new(fs::File::open(path).unwrap())).unwrap();
+        let Some((_, bytes)) = file.fact("session facts").unwrap() else { println!("{path}: no pack"); continue };
+        put(format!("pack-{at}.bin"), &bytes);
+        for turn in 0..12 {
+            let mut bytes = bytes.clone();
+            let place = if turn < 6 { r.below(40) } else { r.below(bytes.len()) };
+            bytes[place] ^= 1 << r.below(8);
+            if turn == 11 { bytes.truncate(place); }
+            put(format!("pack-{at}-{turn}.bin"), &bytes);
+        }
+    }
+    fs::write(out.join("packs.list"), list).unwrap();
+}
+fn packs(list: &str) -> String {
+    use content_reader_layers::content::facts::{LayerFacts, Pack};
+    let mut out = String::new();
+    for path in lines(list) {
+        let bytes = fs::read(&path).unwrap();
+        let length = bytes.len() as u64;
+        writeln!(out, "== {path}").unwrap();
+        let pack = match Pack::open(std::sync::Arc::new(bytes), 0, length) { Ok(pack) => std::sync::Arc::new(pack), Err(error) => { writeln!(out, "refused {}", error).unwrap(); continue } };
+        writeln!(out, "pack {} {} {} {} {:?}", pack.language, hex(&pack.exe_hash), hex(&pack.vanilla_hash), pack.is_install_backed(), pack.stats().0).unwrap();
+        writeln!(out, "equipment {}", match pack.equipment_section() { Ok(bytes) => sha(&bytes), Err(why) => format!("!{why}") }).unwrap();
+        for layer in &pack.layers {
+            writeln!(out, "layer {:?} {} {} {} {:?} {:?} {}", layer.role, layer.id, layer.archive, hex(&layer.hash), layer.replace_paths.iter().map(|path| String::from_utf8_lossy(path).into_owned()).collect::<Vec<_>>(), layer.dlc_name,
+                match &layer.facts { LayerFacts::Carried(files) => files.len().to_string(), LayerFacts::Withheld(why) => format!("!{why}") }).unwrap();
+        }
+        let of = |role| pack.layers.iter().filter(move |layer| layer.role == role);
+        let identity = replay_identity::Identity {
+            game_version: "1".into(), exe_hash: pack.exe_hash, exe_size: 1, vanilla_hash: pack.vanilla_hash,
+            dlc: of(layers::LayerRole::Dlc).map(|layer| replay_identity::Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: None }).collect(),
+            mods: of(layers::LayerRole::Mod).map(|layer| replay_identity::Mod { id: layer.id.clone(), display_name: layer.id.clone(), declared_version: String::new(), hash: layer.hash }).collect(),
+            coverage_policy: 1, language: pack.language.clone(), recorder_version: "1".into(), collector_hash: [1; 32], verification: replay_identity::Verification::Unchecked,
+        };
+        let options = layers::ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
+        let stack = match layers::playback(&identity, Ok(pack), &options) { Ok(found) => found.layers, Err(_) => continue };
+        // A pack without files has no list. Which file each request means is an input for the other side, so it lies in a file of its own.
+        let mut asked = String::new();
+        let found: Vec<(Vec<u8>, usize)> = match stack.effective_paths() { Ok(paths) => paths.map(|(path, layer)| (path.to_vec(), layer)).collect(), Err(_) => continue };
+        for (at, (path, layer)) in found.iter().enumerate() {
+            let mut path = path.clone();
+            if at % 3 == 1 { path.make_ascii_uppercase(); }
+            if at % 50 == 7 { path.push(b'x'); }
+            asked.push_str(&format!("{layer}\t{}\n", String::from_utf8_lossy(&path)));
+            writeln!(out, "file {layer} {} | {}", String::from_utf8_lossy(&path), match stack.read_copy(*layer, &path) { Ok(bytes) => sha(&bytes)[..16].to_owned(), Err(error) if error.kind() == std::io::ErrorKind::NotFound => "none".into(), Err(error) => format!("!{error}") }).unwrap();
+        }
+        fs::write(format!("{path}.asked"), asked).unwrap();
+    }
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let text = match args[0].as_str() {
@@ -335,7 +392,9 @@ fn main() {
         "textures" => textures(&args[1]),
         "pictures" => pictures(&args[1]),
         "cursors" => cursors(&args[1]),
+        "cut-packs" => return cut_packs(&args[2..], Path::new(&args[1])),
         "mounts" => mounts(&args[1]),
+        "packs" => packs(&args[1]),
         other => panic!("no comparison called {other}"),
     };
     fs::write(&args[2], text).unwrap();
