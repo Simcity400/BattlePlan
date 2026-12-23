@@ -792,10 +792,7 @@ fn hold(pool: &mut Pool<Done>, holding: &mut Option<Gate>, held: bool) {
         let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
         for _ in 0..pool.threads() {
             let gate = Arc::clone(&gate);
-            pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
-                released(&gate);
-                Done::Held
-            }, |_| Done::Held);
+            pool.run_each(HELD_BY_SCRIPT.to_owned(), move |_| released(&gate));
         }
         *holding = Some(gate);
     }
@@ -5500,7 +5497,8 @@ impl Shell {
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let playhead = self.app.sample().map(|sample| sample.hour());
-        let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
+        let left = placement.and_then(|p| self.dashboard.showing_of(p)).filter(|showing| !showing.answered).and_then(|showing| showing.hour);
+        let source_time = left.map(app_state::layout::TimeMode::Pin).or_else(|| placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time));
         let source_clock = match source_time {
             None | Some(app_state::layout::TimeMode::Follow) => app_state::details::Clock::Playhead,
             _ => app_state::details::Clock::Fixed,
@@ -6544,13 +6542,14 @@ impl Shell {
                         && let Some(widget) = self.dashboard.widgets().get(index)
                         && let Some(entry) = self.app.pages().placement(placement)
                     {
+                        let shown = self.dashboard.showing(index).filter(|showing| !showing.answered).map(|showing| showing.placement.view);
                         let rect = self.points(self.dashboard.shown_rect(widget));
                         let anchor = egui::pos2(rect.min.x + x as f32 / self.pixels_per_point, rect.min.y + y as f32 / self.pixels_per_point);
                         self.icon_menu = Some(crate::popovers::IconMenu {
                             placement,
                             anchor,
-                            title: widget.title.clone(),
-                            view: entry.view.clone(),
+                            title: self.dashboard.titles(index).0.into_owned(),
+                            view: shown.map_or_else(|| entry.view.clone(), |view| app_state::layout::ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }),
                         });
                         self.redraw = true;
                     }
