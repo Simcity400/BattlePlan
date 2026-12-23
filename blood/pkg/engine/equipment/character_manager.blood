@@ -5,8 +5,8 @@ namespace engine.equipment
 pub struct CharacterManager {}
 
 pub const CharacterManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2863228 }
-priv const CharacterManager.HISTORICAL: engine.memory.Field<CharacterManager, engine.memory.List> = engine.memory.Field { offset: 0x10 }
-priv const CharacterManager.DYNAMIC: engine.memory.Field<CharacterManager, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+const CharacterManager.HISTORICAL: engine.memory.Field<CharacterManager, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+const CharacterManager.DYNAMIC: engine.memory.Field<CharacterManager, engine.memory.List> = engine.memory.Field { offset: 0x28 }
 
 /// A character with the list it stands in, 0 or 1, and its place there.
 @derive(Copy, Eq)

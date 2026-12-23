@@ -5,12 +5,12 @@ namespace engine.equipment
 pub struct OrderInstanceChildFronts {}
 
 @derive(Copy)
-priv struct ChildFront {}
-priv const ChildFront.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a02698 }
-priv const ChildFront.STRIDE: u64 = 0x48
-priv const ChildFront.GROUP: engine.memory.Field<ChildFront, u64> = engine.memory.Field { offset: 0x08 }
-priv const ChildFront.SEGMENT_START: engine.memory.Field<ChildFront, i32> = engine.memory.Field { offset: 0x20 }
-priv const ChildFront.SEGMENT_END: engine.memory.Field<ChildFront, i32> = engine.memory.Field { offset: 0x24 }
+struct ChildFront {}
+const ChildFront.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a02698 }
+const ChildFront.STRIDE: u64 = 0x48
+const ChildFront.GROUP: engine.memory.Field<ChildFront, u64> = engine.memory.Field { offset: 0x08 }
+const ChildFront.SEGMENT_START: engine.memory.Field<ChildFront, i32> = engine.memory.Field { offset: 0x20 }
+const ChildFront.SEGMENT_END: engine.memory.Field<ChildFront, i32> = engine.memory.Field { offset: 0x24 }
 priv const CHILD_FRONTS: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0x380 }
 priv const CHILD_SHAPE: engine.memory.Shape<ChildFront> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 16 }, engine.memory.Part { from: 0x20, length: 8 }])
 

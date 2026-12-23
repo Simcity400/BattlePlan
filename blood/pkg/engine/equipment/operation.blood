@@ -3,8 +3,8 @@ namespace engine.equipment
 
 @derive(Copy)
 pub struct Operation {}
-priv const Operation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29bcc48 }
-priv const Operation.TOKEN_ID: engine.memory.Field<Operation, u32> = engine.memory.Field { offset: 0x08 }
+const Operation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29bcc48 }
+const Operation.TOKEN_ID: engine.memory.Field<Operation, u32> = engine.memory.Field { offset: 0x08 }
 
 /// Its token.
 pub fn Operation.definition(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
