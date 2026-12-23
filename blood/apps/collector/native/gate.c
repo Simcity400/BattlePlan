@@ -72,6 +72,7 @@ static void read_hour(u32 placement, u32 loaded) {
         u32 answer = core_answer(core_read, &capture, "reading an hour");
         core_frame_settle(answer, &capture);
         if (answer != NOTHING) atomic_fetch_add(&reads[placement], 1);
+        if (answer != NOTHING && placement == BESIDE) core_read_away();
     }
     core_phase = phase;
     if (placement == BESIDE) AcquireSRWLockExclusive(&hurry);

@@ -460,21 +460,26 @@ static void cores() {
     struct Set { uint32_t id; uint8_t processor, core; };
     std::vector<Set> sets;
     for (ULONG at = 0; at < length; at += ((SYSTEM_CPU_SET_INFORMATION *)(bytes + at))->Size) { auto &c = ((SYSTEM_CPU_SET_INFORMATION *)(bytes + at))->CpuSet; sets.push_back({c.Id, c.LogicalProcessorIndex, c.CoreIndex}); }
+    DWORD_PTR ours = 0, all = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &ours, &all);
+    std::vector<uint8_t> usable;
+    for (auto &s : sets) if (ours >> s.processor & 1) usable.push_back(s.processor);
     check(r.attach(), "ready");
     bool kept = true, moved = true;
-    for (uint8_t processor : {sets.front().processor, sets[sets.size() / 2].processor, sets.back().processor}) {
+    for (uint8_t processor : {usable.front(), usable[usable.size() / 2], usable.back()}) {
         uint8_t core = 0;
         for (auto &s : sets) if (s.processor == processor) core = s.core;
-        SetThreadAffinityMask(GetCurrentThread(), 1ull << processor);
+        bool pinned = SetThreadAffinityMask(GetCurrentThread(), 1ull << processor) != 0;
         for (int i = 0; i < 5; i++) { play_hour(); r.settle(); }
         Look l = r.look();
         size_t others = 0;
         for (auto &s : sets) others += s.core != core;
         for (uint32_t i = 0; i < l.reader_sets; i++) for (auto &s : sets) kept &= s.id != l.reader_set[i] || s.core != core;
         moved &= l.reader_sets == others;
+        if (!kept || l.reader_sets != others) printf("INFO pinned to %u: %d, now on %lu of core %u; the reader has %llu sets, %zu are of other cores\n", processor, pinned, GetCurrentProcessorNumber(), core, l.reader_sets, others);
     }
     check(kept && moved, "the reader is kept off both halves of the core that the game's thread runs on, wherever that goes");
-    SetThreadAffinityMask(GetCurrentThread(), ~0ull >> (64 - sets.size()));
+    SetThreadAffinityMask(GetCurrentThread(), ours);
     {
         Crowd crowd(4);
         Player player;
@@ -487,7 +492,7 @@ static void cores() {
     unsigned long long away = 0, beside = 0;
     const char *at = strstr(status.c_str(), "\"beside\":");
     bool read = at && sscanf(at, "\"beside\":%llu,\"beside_off_game_core\":%llu", &beside, &away) == 2;
-    check(read && away >= beside && beside > 20 && has(status, "\"off_game_core_failures\":0"), "the status counts it: %llu of %llu captures", away, beside);
+    check(read && away == beside && beside > 20 && has(status, "\"off_game_core_failures\":0"), "the status counts it: %llu of %llu captures", away, beside);
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     check_game();
@@ -519,7 +524,7 @@ static void broken_off(Place place) {
     Recorder r(dll, folder);
     Player player;
     Crowd crowd(2);
-    check(r.attach(), "ready");
+    check(r.attach() && r.reads(), "ready");
     player.play(30);
     r.rehearse(place, TRAP, 1);
     check(wait_until([&] { return r.reached(place) != 0; }), "it happens");

@@ -46,6 +46,7 @@ struct Recorder {
     bool wait_ready(DWORD patience = 20000);
     bool attach(Lies lies) { prepare(lies); return inject() && wait_ready(); }
     bool attach() { return attach(Lies{}); }
+    bool reads() { return wait_until([&] { return look().admitted != 0; }, 30000); }
     bool wait_done(DWORD patience = 12000) { return WaitForSingleObject(done, patience) == WAIT_OBJECT_0; }
     bool wait_gone(DWORD patience = 10000);
     bool leave() { SetEvent(detach); return wait_done() && wait_gone(); }

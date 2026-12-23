@@ -84,6 +84,7 @@ void core_gate_ends(void);
 
 u32 core_processor(void);
 void core_keep_away(u32 processor);
+void core_read_away(void);
 
 void core_mark(u32 table, i64 row);
 void core_mark_everything(void);

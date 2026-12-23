@@ -40,5 +40,5 @@ void core_keep_away(u32 processor) {
         }
         confined = n != 0;
     }
-    if (confined) atomic_fetch_add(&core_away_captures, 1);
 }
+void core_read_away(void) { if (confined) atomic_fetch_add(&core_away_captures, 1); }

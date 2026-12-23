@@ -113,7 +113,7 @@ static void trap(Place place, const char *error, bool reader) {
     {
         Crowd crowd(2);
         Player player;
-        check(r.attach(lies), "ready");
+        check(r.attach(lies) && r.reads(), "ready");
         player.play(60);
         r.rehearse(place, TRAP, 1);
         bool stopped = wait_until([&] { return r.has_stopped(); }, 3000);
@@ -183,7 +183,7 @@ static void trap_for_good() {
     Recorder r(dll, folder);
     Crowd crowd(2);
     Player player;
-    check(r.attach(), "ready");
+    check(r.attach() && r.reads(), "ready");
     player.play(30);
     r.rehearse(AT_RUNTIME, ALWAYS, 0);
     check(r.wait_done(), "`done` comes, without being called off");
@@ -686,7 +686,7 @@ static void lingering() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
-    HANDLE thread = CreateThread(nullptr, 0, (LPTHREAD_START_ROUTINE)(void *)r.look_at, malloc(256), CREATE_SUSPENDED, nullptr);
+    HANDLE thread = CreateThread(nullptr, 0, (LPTHREAD_START_ROUTINE)(void *)r.look_at, malloc(sizeof(Look)), CREATE_SUSPENDED, nullptr);
     SetEvent(r.detach);
     bool done = r.wait_done();
     std::string resident = r.file(L"bin\\collector.resident.txt");

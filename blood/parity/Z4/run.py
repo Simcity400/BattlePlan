@@ -3,6 +3,7 @@ mechanism once to see that a scenario notices.
 
     python blood/parity/Z4/run.py                    everything: 4 variants of every scenario, then the controls
     python blood/parity/Z4/run.py quick [SCENARIO..] the normal build only, all scenarios or these
+    python blood/parity/Z4/run.py variants [SCENARIO..]  the 4 variants without the controls
     python blood/parity/Z4/run.py controls [NAME..]  the controls only, all or these; needs the builds of an earlier run
     python blood/parity/Z4/run.py hooks [TEST..]     every kind of hook alone, in a host of its own (hooks.py)
     python blood/parity/Z4/run.py sites              where our hooks go in the file of the real game, HOI4_EXE
@@ -353,6 +354,7 @@ def main(words):
     if not quick:
         ok &= says(not disassembled(WORK / "generic" / "collector.dll") or all(re.match(r"v(extractf128|insertf128|zeroupper)", line) for line in disassembled(WORK / "generic" / "collector.dll")), "the old-CPU DLL has no wide instruction but those that keep the game's own registers")
         ok &= says(any(re.search("%ymm", line) for line in disassembled(WORK / "normal" / "collector.dll")), "control: the same search finds some in the AVX2 DLL")
+    if verb == "all":
         ok &= run_controls(known)
         ok &= hooks.everything(sys.modules[__name__])
         ok &= ship()
