@@ -1,0 +1,43 @@
+refused b_let_then_call: use_after_move
+refused c_is_struct: ownership
+refused c_not_is: unsupported_pattern
+refused d_operator_equal: live_view
+refused d_operator_equal_text: live_view
+refused d_view_param: live_view
+WRONG a_shift_equal got false want true
+WRONG a_shift_convert got 144 want 400
+WRONG a_shift_text got 144 want 400
+WRONG a_shift_index got 144 want 400
+WRONG a_shift_range got 144 want 400
+WRONG a_shift_let got 144 want 400
+WRONG a_shift_mask_less got false want true
+WRONG a_shift_and_not got true want false
+ok    a_not_literal got false want false
+ok    a_mul_literal got true want true
+ok    b_match_let got 1 want 1
+WRONG b_let_then_loop got 102 want 809
+WRONG b_let_copy_field got 1 want 9
+WRONG b_let_through_param got 10 want 77
+ok    b_let_written_back got 77 want 77
+WRONG b_nested_vec got 12 want 93
+WRONG b_array_row got 1 want 9
+WRONG b_if_value got 2 want 50
+ok    b_tuple_part got 501 want 501
+WRONG c_is_and got 3 want 4
+WRONG c_is_index got 1 want 50
+WRONG c_is_index_call got 1 want 101
+WRONG c_while_is got 1 want 4
+ok    c_let_else got 1 want 1
+ok    c_match_let_inside got 1 want 1
+WRONG d_two_texts got second/second want first/second
+WRONG d_before_after got true want false
+ok    d_operator_equal_four got false want false
+ok    d_method_chain got 5 want 5
+WRONG d_dot_eq got true want false
+ok    d_slice_arg got 22 want 22
+WRONG d_question got 500 want 7
+WRONG d_generic got 500 want 1
+WRONG d_param_mut got 101 want 1
+ok    d_let_first got 1 want 1
+ok    d_clone_first got 0 want 0
+exit 0
