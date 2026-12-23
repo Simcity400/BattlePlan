@@ -1,0 +1,66 @@
+/// The names of ideas, among them those that the game makes up for advisors.
+namespace content.politics.idea_names
+
+@derive(Eq)
+pub struct IdeaCountry { pub tag: str, pub slot: u32, pub look: Option<CountryLook> }
+/// How a country looks at the hour: its tags, and why one of them is not known.
+@derive(Eq)
+pub struct CountryLook { pub name_tag: str, pub original_or_own_tag: Result<str, str>, pub cosmetic_tag: str, pub civil_war: Result<bool, str> }
+@derive(Eq)
+pub enum IdeaName { Key(str), Generated(str) }
+
+/// What a name depends on, the same for both forms of an idea.
+priv struct Named { token: str, group: str, name: Option<str>, law: bool, designer: bool, level: i32, position: i32 }
+
+
+priv const ADVISOR_NAME_PATTERN: str = "POLITICS_ADVISOR_NAME_PATTERN"
+
+pub fn idea_name(ideas: content.politics.ideas.IdeaContent, names: content.politics.names.NameLists, localisation: content.texts.localisation.Localisation, token: str, country: IdeaCountry) -> IdeaName fails { content.Refused } {
+    let found = ideas.idea(token) catch { gap => fail content.Refused { why: gap.text() } }
+    let .Some(idea) = found else { return .Key(token.clone()) }
+    name_for(ideas.tags, names, localisation, Named { token: idea.token.clone(), group: idea.group.clone(), name: idea.name.clone(), law: idea.law, designer: idea.designer, level: idea.level, position: idea.position }, country)?
+}
+pub fn idea_name_static(ideas: content.politics.ideas.StaticIdeas, names: content.politics.names.NameLists, localisation: content.texts.localisation.Localisation, token: str, country: IdeaCountry) -> IdeaName fails { content.Refused } {
+    let found = ideas.idea(token) catch { gap => fail content.Refused { why: gap.text() } }
+    let .Some(idea) = found else { return .Key(token.clone()) }
+    name_for(ideas.tags, names, localisation, Named { token: idea.token.clone(), group: "${ideas.group_of(idea)}", name: idea.name.clone(), law: idea.law, designer: idea.designer, level: idea.level, position: idea.position }, country)?
+}
+priv fn name_for(tags: content.politics.ideas.IdeaTags, names: content.politics.names.NameLists, localisation: content.texts.localisation.Localisation, idea: Named, country: IdeaCountry) -> IdeaName fails { content.Refused } {
+    if idea.name is .Some(name) && !name.is_empty() { return .Key(name.clone()) }
+    let .Some(look) = country.look else { fail content.Refused { why: "whether ${country.tag} is a dynamic country (name tag of country appearance) is not recorded for this hour" } }
+    if look.name_tag.is_empty() { return named(tags, names, localisation, idea, country, look, false)? }
+    match look.civil_war {
+        .Ok(civil_war) => named(tags, names, localisation, idea, country, look, civil_war)?
+        .Err(reason) => {
+            let at_peace = try named(tags, names, localisation, idea, country, look, false)
+            let in_war = try named(tags, names, localisation, idea, country, look, true)
+            if in_war is .Ok(name) && at_peace is .Ok(same) && same == name { return name.clone() }
+            fail content.Refused { why: "${country.tag} is a dynamic country, and whether it is in civil war is not known: $reason" }
+        }
+    }
+}
+priv fn named(tags: content.politics.ideas.IdeaTags, names: content.politics.names.NameLists, localisation: content.texts.localisation.Localisation, idea: Named, country: IdeaCountry, look: CountryLook, civil_war: bool) -> IdeaName fails { content.Refused } {
+    if !civil_war {
+        let own = "${country.tag}_${idea.token}"
+        if localisation.defines(own) { return .Key(own) }
+        if localisation.get(idea.token) is .Some(_) { return .Key(idea.token.clone()) }
+    }
+    if !idea.law && !idea.designer {
+        let resolved = tags.resolve(idea.group) catch { gap => fail content.Refused { why: gap.text() } }
+        let .Some(category) = resolved else { fail content.Refused { why: "idea ${idea.token}'s group ${idea.group} is in no category content declares" } }
+        if category.kind is .None && (!civil_war || look.cosmetic_tag.is_empty()) { return .Generated(generated(names, localisation, idea, country, look)?) }
+    }
+    .Key(idea.token.clone())
+}
+priv fn generated(names: content.politics.names.NameLists, localisation: content.texts.localisation.Localisation, idea: Named, country: IdeaCountry, look: CountryLook) -> str fails { content.Refused } {
+    let tag = ""
+    if names.for_cosmetic(look.cosmetic_tag) is .None {
+        match look.original_or_own_tag { .Ok(own) => { tag = own.clone() }, .Err(why) => fail content.Refused { why: why.clone() } }
+    }
+    if names.unknown.len() > 0 { fail content.Refused { why: "the names a generated advisor name draws from are unknown: ${names.unknown[0]}" } }
+    let seed = idea.position.wrapping_add(country.slot.to_i32()).wrapping_add(idea.level)
+    let .Some((first, surname)) = names.draw(names.for_country(look.cosmetic_tag, tag), seed) else { return "" }
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("NAME", .Text(drawn("name", first)?)), ("SURNAME", .Text(drawn("surname", surname)?))]
+    content.texts.localisation.localised_with(localisation, ADVISOR_NAME_PATTERN, arguments, .Plain)?
+}
+priv fn drawn(part: str, bytes: [u8]) -> str fails { content.Refused } { content.parser.text(bytes) catch { refused => fail content.Refused { why: "the drawn $part of a generated advisor name is ${refused.why()}" } } }

@@ -37,11 +37,13 @@ pub struct Idea {
 
 pub struct IdeaContent {
     pub tags: IdeaTags
-}
-
-pub struct CharacterCatalogue {
-    pub characters: content.names.characters.Characters
-    pub warnings: Vec<content.parser.Diagnostic>
+    priv ideas: Vec<Idea>
+    priv by_token: std.BTreeMap<content.parser.Token, u64>
+    priv order: Vec<str>
+    priv laws_by_slot: std.BTreeMap<str, Vec<u64>>
+    priv coverage: content.parser.Coverage
+    /// The file that defined each idea first.
+    priv first_files: Vec<u64>
 }
 
 @derive(Eq)
@@ -52,17 +54,18 @@ pub struct IdeaRules {
 }
 
 @derive(Eq)
-pub struct IdeaTags {}
-
-pub struct IdeaCatalogue {
-    pub ideas: IdeaContent
-    pub advisors: content.names.characters.Characters
-    pub warnings: Vec<content.parser.Diagnostic>
+pub struct IdeaTags {
+    priv categories: Vec<IdeaCategory>
+    /// From which category on nothing is sure, and why.
+    priv cut: Option<(u64, content.parser.Gap)>
 }
 
 @derive(Eq)
 pub struct StaticIdeas {
     pub tags: IdeaTags
+    priv groups: Vec<str>
+    priv by_token: std.BTreeMap<content.parser.Token, StaticIdea>
+    priv coverage: content.parser.Coverage
 }
 
 @derive(Eq)
@@ -75,22 +78,582 @@ pub struct StaticIdea {
     pub designer: bool
     pub level: i32
     pub position: i32
+    priv index: u32
+    priv first_file: u32
 }
 
-pub fn read_tags(layers: content.layers.Layers) -> IdeaTags needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn catalogue(layers: content.layers.Layers, officers: [str]) -> IdeaCatalogue needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn characters(layers: content.layers.Layers, officers: [str]) -> CharacterCatalogue needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_static(layers: content.layers.Layers, officers: [str]) -> StaticIdeas needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read(layers: content.layers.Layers, officers: [str]) -> (IdeaContent, content.names.characters.Characters, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Idea.sprite(idea: Idea) -> str { sys.missing() }
-pub fn Idea.sprite_candidates(idea: Idea, tag: Option<str>) -> Vec<str> { sys.missing() }
-pub fn IdeaContent.to_static_lookup(idea_content: IdeaContent) -> StaticIdeas { sys.missing() }
-pub fn IdeaContent.tokens(idea_content: IdeaContent) -> (Vec<view str>, Option<view content.parser.Gap>) from { idea_content } { sys.missing() }
-pub fn IdeaContent.idea(idea_content: IdeaContent, token: str) -> Option<view Idea> from { idea_content, token } fails { content.parser.Gap } { sys.missing() }
-pub fn IdeaContent.laws(idea_content: IdeaContent, slot: str) -> (Vec<view Idea>, Option<view content.parser.Gap>) from { idea_content, slot } { sys.missing() }
-pub fn IdeaTags.resolve(idea_tags: IdeaTags, name: str) -> Option<view IdeaCategory> from { idea_tags, name } fails { content.parser.Gap } { sys.missing() }
-pub fn IdeaTags.categories(idea_tags: IdeaTags) -> ([IdeaCategory], Option<view content.parser.Gap>) from { idea_tags } { sys.missing() }
-pub fn StaticIdeas.group_of(static_ideas: StaticIdeas, idea: StaticIdea) -> view str from { static_ideas, idea } { sys.missing() }
-pub fn StaticIdeas.idea(static_ideas: StaticIdeas, token: str) -> Option<view StaticIdea> from { static_ideas, token } fails { content.parser.Gap } { sys.missing() }
-pub fn StaticIdea.sprite(static_idea: StaticIdea) -> str { sys.missing() }
-pub fn StaticIdea.sprite_candidates(static_idea: StaticIdea, tag: Option<str>) -> Vec<str> { sys.missing() }
+/// The category of a group or slot, or the gap that may hide it.
+pub fn IdeaTags.resolve(idea_tags: IdeaTags, name: str) -> Option<view IdeaCategory> from { idea_tags } fails { content.parser.Gap } {
+    for at in 0..idea_tags.categories.len() {
+        if idea_tags.cut is .Some(cut) && at >= cut.0 { fail cut.1.clone() }
+        let category = idea_tags.categories[at]
+        if category.name == name || category.slots.contains(name) || category.character_slots.contains(name) { return .Some(idea_tags.categories[at]) }
+    }
+    if idea_tags.cut is .Some(cut) { fail cut.1.clone() }
+    .None
+}
+pub fn IdeaTags.categories(idea_tags: IdeaTags) -> ([IdeaCategory], Option<view content.parser.Gap>) from { idea_tags } {
+    let gap: Option<view content.parser.Gap> = if idea_tags.cut is .Some(cut) { .Some(cut.1) } else { .None }
+    (idea_tags.categories, gap)
+}
+
+/// The rules as the game has them before an idea sets any; the names of the rules come from its program.
+priv fn IdeaRules.new(rules: Result<Vec<exe.auxiliary.Rule>, str>) -> IdeaRules {
+    let values: Result<Vec<bool>, str> = match rules { .Ok(list) => .Ok([rule.is_default for rule in list]), .Err(why) => .Err(why.clone()) }
+    IdeaRules { values, description: "", overrides: std.BTreeMap.new() }
+}
+priv fn IdeaRules.take(mut own: IdeaRules, field: content.parser.Item, rules: Result<Vec<exe.auxiliary.Rule>, str>) fails { content.Refused } {
+    if field.keyword_is("desc") {
+        own.description = field.value.read_str() catch { refused => fail content.Refused { why: refused.why() } }
+    } else if field.keyword_is("override") {
+        if field.value.items() is .Some(entries) {
+            for entry in entries {
+                let raw = content.parser.decimal_i32(content.politics.key_of(entry))
+                let stored: u64 = match own.values { .Ok(values) => values.len(), .Err(why) => fail content.Refused { why: why.clone() } }
+                if raw < 0 || raw.to_u64() >= stored { fail content.Refused { why: "rule override index $raw writes outside rule storage" } }
+                own.overrides.insert(raw.to_u64(), entry.value.c_str() catch { refused => fail content.Refused { why: refused.why() } })
+            }
+        }
+    } else {
+        match rules {
+            .Err(why) => fail content.Refused { why: why.clone() }
+            .Ok(list) => {
+                for at in 0..list.len() {
+                    if field.keyword_is(list[at].name) {
+                        own.set(at, bool_token(field) ?? false)
+                        return
+                    }
+                }
+            }
+        }
+    }
+}
+priv fn IdeaRules.set(mut own: IdeaRules, at: u64, said: bool) {
+    let values: Vec<bool> = match own.values { .Ok(values) => values.clone(), .Err(_) => return }
+    values[at] = said
+    own.values = .Ok(values)
+}
+
+priv fn sprite_of(token: str, picture: Option<str>) -> str { if picture is .Some(picture) { "GFX_idea_$picture" } else { "GFX_idea_$token" } }
+priv fn candidates_of(token: str, picture: Option<str>, tag: Option<str>) -> Vec<str> {
+    let own = "GFX_idea_$token"
+    let sprite = sprite_of(token, picture)
+    let candidates: Vec<str> = [own.clone()]
+    if sprite != own { candidates.push(sprite.clone()) }
+    if tag is .Some(tag) { candidates.push("${sprite}_$tag") }
+    candidates
+}
+pub fn Idea.sprite(idea: Idea) -> str { sprite_of(idea.token, idea.picture) }
+/// The pictures to look for, the best first.
+pub fn Idea.sprite_candidates(idea: Idea, tag: Option<str>) -> Vec<str> { candidates_of(idea.token, idea.picture, tag) }
+pub fn StaticIdea.sprite(static_idea: StaticIdea) -> str { sprite_of(static_idea.token, static_idea.picture) }
+pub fn StaticIdea.sprite_candidates(static_idea: StaticIdea, tag: Option<str>) -> Vec<str> { candidates_of(static_idea.token, static_idea.picture, tag) }
+
+priv fn bool_token(item: content.parser.Item) -> Option<bool> { if item.value.scalar() is .Some(text) { content.parser.read_bool(text) } else { .None } }
+priv fn fixed5_number(item: content.parser.Item) -> Option<f64> { if content.script.modifiers.read_fixed5(item) is .Some(raw) { .Some(raw.to_f64() / 100_000.0) } else { .None } }
+priv fn int32(item: content.parser.Item) -> Option<f64> {
+    if item.value.scalar() is .Some(text) && content.parser.scan_i32(text) is .Stored(value) { .Some(value.to_f64()) } else { .None }
+}
+/// The name under which the game registers a group; none for one that begins with a digit or a dash.
+priv fn identity(name: [u8]) -> Option<Vec<u8>> {
+    if name.len() > 0 && (name[0] >= '0' && name[0] <= '9' || name[0] == '-') { .None } else { .Some(content.parser.lower(name)) }
+}
+
+@derive(Copy, Eq)
+priv enum Loader { Tags, Ideas }
+/// How the game reads a group: one it meets for the first time, or one it knows.
+@derive(Copy, Eq)
+priv enum Path { New { officers: bool }, Again }
+priv const PLAIN: Path = .New { officers: false }
+
+/// What is known of groups when a file begins.
+priv struct Groups { loader: Loader, officers: Vec<str>, known: std.BTreeSet<Vec<u8>>, unknown: Option<str> }
+priv fn Groups.path(mut groups: Groups, key: [u8], quoted: bool) -> Path fails { content.Refused } {
+    let own = identity(key)
+    let held = own is .Some(id) && groups.known.contains(id)
+    if !held && groups.unknown is .Some(unknown) {
+        fail content.Refused { why: "group ${content.escape_ascii(key)} may be one the unknown rest of an earlier file registers ($unknown), which changes how it is read" }
+    }
+    if own is .Some(id) { let _ = groups.known.insert(id.clone()) }
+    if groups.loader == .Ideas && held && content.parser.looked_up(key, quoted) { return .Again }
+    let officers = false
+    for name in groups.officers { officers = officers || std.bytes.of_str(name).view_of() == key }
+    .New { officers }
+}
+
+@derive(Copy)
+priv enum Node { Top, Categories, Category, Ledgers, Groups, Group(Path), Idea, Advisor, Rule(content.script.idea_fields.RuleNode), Mtth, Modifier(content.script.modifiers.Node) }
+
+/// Where the reading of a file ends: how many ideas and categories before it are sure.
+@derive(Eq)
+priv struct Stop { ideas: u64, categories: u64, cause: str }
+priv fn earlier(stop: Option<Stop>, other: Stop) -> Stop {
+    if stop is .Some(own) && (own.ideas, own.categories) <= (other.ideas, other.categories) { own.clone() } else { other.clone() }
+}
+
+priv struct Reading { groups: Groups, ideas: u64, categories: u64, group_start: u64, undecided: Vec<content.script.modifiers.Undecided>, stop: Option<Stop> }
+priv fn Reading.end(mut reading: Reading, move cause: str) { if reading.stop is .None { reading.stop = .Some(Stop { ideas: reading.group_start, categories: reading.categories, cause }) } }
+
+priv fn idea_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "available" | "cancel" | "visible" | "allowed" | "allowed_civil_war" | "allowed_to_remove" | "do_effect" => .Trigger
+        "on_add" | "on_remove" => .EffectIn(content.script.scopes.ScopeKind.Country.bit())
+        "cost" | "removal_cost" | "name" | "picture" | "level" | "default" | "cancel_if_invalid" | "is_good" | "category" => .One
+        "ledger" => content.script.idea_fields.ledger_shape(field)
+        "modifier" => .Object(Node.Modifier(.Modifier))
+        "ai_will_do" => .Object(Node.Mtth)
+        "rule" => .Object(Node.Rule(.Rule))
+        "targeted_modifier" => .Object(Node.Modifier(.Targeted))
+        "research_bonus" => .Object(Node.Modifier(.ResearchBonus))
+        "equipment_bonus" => .Object(Node.Modifier(.EquipmentBonuses))
+        "traits" => .List
+        _ => .Skip
+    }
+}
+priv fn category_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "slot" | "character_slot" | "politics_tab" | "hidden" | "cost" | "removal_cost" | "type" => .One
+        "ledger" => content.script.idea_fields.ledger_shape(field)
+        _ => .Skip
+    }
+}
+priv fn Reading.group_field(mut reading: Reading, path: Path, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let word = field.word()
+    if word is "law" | "designer" { return .One }
+    match path {
+        .New { officers } => {
+            if word == "use_list_view" { return .One }
+            if !field.opens() { return .Skip }
+            reading.ideas += 1
+            if officers { .Object(Node.Advisor) } else { .Object(Node.Idea) }
+        }
+        .Again => {
+            reading.ideas += 1
+            .Object(Node.Idea)
+        }
+    }
+}
+priv fn Reading.shape(mut reading: Reading, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let shape: content.script.native.Shape<Node> = match node {
+        .Top => match field.word() {
+            "idea_categories" => .Object(Node.Categories)
+            "ideas" => .Object(Node.Groups)
+            "slot_ledgers" => if reading.groups.loader == .Tags { .Object(Node.Ledgers) } else { .Skip }
+            _ => .Skip
+        }
+        .Categories => {
+            reading.categories += 1
+            .Object(Node.Category)
+        }
+        .Category => category_field(field)
+        .Ledgers => content.script.idea_fields.ledger_shape(field)
+        .Groups => {
+            reading.group_start = reading.ideas
+            let path = try reading.groups.path(field.key.text, field.key.kind == .Quoted)
+            match move path {
+                .Ok(path) => .Object(Node.Group(path))
+                .Err(refused) => {
+                    reading.end(refused.why)
+                    .Object(Node.Group(PLAIN))
+                }
+            }
+        }
+        .Group(path) => reading.group_field(path, field)
+        .Idea => idea_field(field)
+        .Advisor => content.names.characters.advisor_field(field).map({ role => match role { .Modifier(own) => Node.Modifier(own), .Mtth => Node.Mtth } })
+        .Rule(own) => content.script.idea_fields.rule_field(own, field).map({ own => Node.Rule(own) })
+        .Mtth => content.script.native.mean_time_to_happen(field)
+        .Modifier(own) => content.script.modifiers.shape(own, field, { _ => .None }, mut reading.undecided).map({ own => Node.Modifier(own) })
+    }
+    if reading.stop is .None && reading.undecided.len() > 0 {
+        let cause = reading.undecided[0].text()
+        reading.end(cause)
+    }
+    shape
+}
+
+priv fn read_category(item: content.parser.Item) -> IdeaCategory fails { content.Refused } {
+    let unheld = content.parser.Unheld.default()
+    let category = IdeaCategory { name: unheld.keep("a category's name", try item.key_str()) ?? "", politics_tab: true, slots: [], character_slots: [], kind: .None, hidden: false, ledger: 0, cost: .None, removal_cost: .None }
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            match content.politics.word(field) {
+                "slot" => { if unheld.keep("a slot", try field.value.c_str()) is .Some(slot) { category.slots.push(slot) } }
+                "character_slot" => { if unheld.keep("a character slot", try field.value.c_str()) is .Some(slot) { category.character_slots.push(slot) } }
+                "type" => {
+                    let kind = field.value_keyword() ?? ""
+                    category.kind = if kind is "national_spirit" | "army_spirit" | "navy_spirit" | "air_spirit" { .Some(kind) } else { .None }
+                }
+                "hidden" => { category.hidden = bool_token(field) ?? category.hidden }
+                "politics_tab" => { category.politics_tab = bool_token(field) ?? category.politics_tab }
+                "ledger" => { category.ledger = content.script.idea_fields.ledger(category.ledger, field) }
+                "cost" => { if int32(field) is .Some(cost) { category.cost = .Some(cost) } }
+                "removal_cost" => { if int32(field) is .Some(cost) { category.removal_cost = .Some(cost) } }
+                _ => ()
+            }
+        }
+    }
+    if unheld.cause() is .Some(cause) { fail content.Refused { why: "category ${category.name}: $cause" } }
+    category
+}
+priv fn read_idea(item: content.parser.Item, group: str, rules: Result<Vec<exe.auxiliary.Rule>, str>) -> Idea fails { content.Refused } {
+    let unheld = content.parser.Unheld.default()
+    let idea = Idea {
+        token: unheld.keep("an idea's token", try item.key_str()) ?? ""
+        group: group.clone()
+        law: false
+        designer: false
+        default: false
+        name: .None
+        picture: .None
+        modifiers: content.script.modifiers.Modifiers.default()
+        targeted: []
+        equipment_bonuses: []
+        research_bonuses: []
+        traits: []
+        rules: IdeaRules.new(rules)
+        cost: .None
+        removal_cost: .None
+        ledger: 0
+        level: -1
+        position: 0
+    }
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            match content.politics.word(field) {
+                "default" => { idea.default = bool_token(field) ?? idea.default }
+                "name" => { idea.name = unheld.keep("its name", try field.value.read_str()) }
+                "picture" => { idea.picture = unheld.keep("its picture", try field.value.read_str()) }
+                "cost" => { if fixed5_number(field) is .Some(cost) { idea.cost = .Some(cost) } }
+                "removal_cost" => { if fixed5_number(field) is .Some(cost) { idea.removal_cost = .Some(cost) } }
+                "level" => { if field.value.scalar() is .Some(text) && content.parser.scan_i32(text) is .Stored(level) { idea.level = level } }
+                "ledger" => { idea.ledger = content.script.idea_fields.ledger(idea.ledger, field) }
+                _ => { if field.value.items() is .Some(entries) { idea.take_block(content.politics.word(field), entries, mut unheld, rules)? } else if field.keyword_is("targeted_modifier") { idea.targeted.push(content.script.modifiers.targeted([])) } }
+            }
+        }
+    }
+    unheld.absorb(idea.modifiers.unheld)
+    if unheld.cause() is .Some(cause) { fail content.Refused { why: "idea ${idea.token}: $cause" } }
+    idea
+}
+priv fn Idea.take_block(mut idea: Idea, word: str, entries: [content.parser.Item], mut unheld: content.parser.Unheld, rules: Result<Vec<exe.auxiliary.Rule>, str>) fails { content.Refused } {
+    match word {
+        "modifier" => idea.modifiers.read_all(entries)
+        "targeted_modifier" => {
+            let targeted = content.script.modifiers.targeted(entries)
+            unheld.absorb(targeted.modifiers.unheld)
+            idea.targeted.push(targeted)
+        }
+        "equipment_bonus" => { for bonus in move content.script.modifiers.equipment_bonuses(entries, mut unheld) { idea.equipment_bonuses.push(bonus) } }
+        "research_bonus" => { for bonus in move content.script.modifiers.research_bonuses(entries, mut unheld) { idea.research_bonuses.push(bonus) } }
+        "traits" => { for entry in entries { if unheld.keep("a trait", try entry.value.read_str()) is .Some(name) { idea.traits.push(name) } } }
+        "rule" => { for entry in entries { idea.rules.take(entry, rules) catch { content.Refused { why } => fail content.Refused { why: "idea ${idea.token}: $why" } } } }
+        _ => ()
+    }
+}
+
+/// A group as one place in a file has it.
+priv struct Occurrence {
+    name: str
+    identity: Option<Vec<u8>>
+    path: Path
+    law: Option<bool>
+    designer: Option<bool>
+    start: u64
+    ideas: Vec<Idea>
+    advisors: Vec<content.names.characters.Characters>
+}
+priv enum Declared { Category(IdeaCategory), Group(Occurrence) }
+priv struct FileRead { declared: Vec<Declared>, refused_tokens: Vec<str>, stop: Option<Stop>, notes: Vec<content.parser.Diagnostic> }
+
+/// What the entries of a file amount to, counted as they are gone through.
+priv struct Gathering { ideas: u64, categories: u64, declared: Vec<Declared>, tokens: Vec<str>, stop: Option<Stop>, scans: content.script.modifiers.ScanFailures }
+
+priv fn shown_key(item: content.parser.Item) -> str { item.key_str() catch { _ => "<non-text key>" } }
+priv fn Gathering.category(mut all: Gathering, item: content.parser.Item) {
+    if item.value.items() is .Some(fields) { for field in fields { if field.keyword_is("cost") || field.keyword_is("removal_cost") { all.scans.int32(shown_key(item), field) } } }
+    let category = try read_category(item)
+    match move category {
+        .Ok(category) => all.declared.push(.Category(category))
+        .Err(refused) => { all.stop = .Some(earlier(all.stop, Stop { ideas: all.ideas, categories: all.categories, cause: refused.why })) }
+    }
+    all.categories += 1
+}
+priv fn Gathering.group(mut all: Gathering, words: content.script.Vocabulary, group: content.parser.Item, path: Path, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, str>) {
+    let occurrence = Occurrence { name: "", identity: identity(content.politics.key_of(group)), path, law: .None, designer: .None, start: all.ideas, ideas: [], advisors: [] }
+    let failed: Option<str> = .None
+    let name = try group.key_str()
+    match move name { .Ok(name) => { occurrence.name = name }, .Err(refused) => { failed = .Some("a group's name is ${refused.why()}") } }
+    if group.value.items() is .Some(entries) {
+        for entry in entries {
+            if entry.keyword_is("law") {
+                if bool_token(entry) is .Some(said) { occurrence.law = .Some(said) }
+                continue
+            }
+            if entry.keyword_is("designer") {
+                if bool_token(entry) is .Some(said) { occurrence.designer = .Some(said) }
+                continue
+            }
+            if path != .Again && (entry.keyword_is("use_list_view") || entry.kind != .Open) { continue }
+            let token = entry.key_str() catch { _ => content.escape_ascii(content.politics.key_of(entry)) }
+            all.tokens.push(token)
+            all.ideas += 1
+            if entry.value.items() is .Some(body) { for field in body { if field.keyword_is("cost") || field.keyword_is("removal_cost") { all.scans.fixed5(shown_key(entry), field) } } }
+            let read = try all.entry(words, mut occurrence, entry, names, rules)
+            if read is .Err(refused) && failed is .None { failed = .Some(refused.why.clone()) }
+        }
+    }
+    if failed is .Some(cause) { all.stop = .Some(earlier(all.stop, Stop { ideas: occurrence.start, categories: all.categories, cause: cause.clone() })) }
+    all.declared.push(.Group(occurrence))
+}
+priv fn Gathering.entry(mut all: Gathering, words: content.script.Vocabulary, mut occurrence: Occurrence, entry: content.parser.Item, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, str>) fails { content.Refused } {
+    if occurrence.path == (Path.New { officers: true }) {
+        let token = entry.key_str() catch { refused => fail content.Refused { why: "an advisor's token is ${refused.why()}" } }
+        occurrence.advisors.push(content.names.characters.officer_template(token, occurrence.name, content.politics.entries(entry.value))?)
+        return
+    }
+    let idea = read_idea(entry, occurrence.name, rules)?
+    all.scans.idea_modifiers(words, idea.token, idea.modifiers, names)
+    for group in idea.targeted { all.scans.idea_modifiers(words, idea.token, group.modifiers, names) }
+    for bonus in idea.equipment_bonuses { all.scans.scan(idea.token, bonus.values) }
+    all.scans.scan(idea.token, idea.research_bonuses)
+    occurrence.ideas.push(idea)
+}
+priv fn read_file(words: content.script.Vocabulary, input: [u8], groups: Groups, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, str>) -> FileRead {
+    let reading = Reading { groups: groups.clone(), ideas: 0, categories: 0, group_start: 0, undecided: [], stop: .None }
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.Top), .Some(names), { node, field => reading.shape(node, field) })
+    if reading.stop is .None && read.unsettled is .Some(cause) { reading.stop = .Some(Stop { ideas: reading.group_start, categories: reading.categories, cause: "${cause.text()}; any idea the rest of the file defines is unknown" }) }
+    let known = groups.clone()
+    let all = Gathering { ideas: 0, categories: 0, declared: [], tokens: [], stop: reading.stop.clone(), scans: content.script.modifiers.ScanFailures.new() }
+    for root in read.items {
+        let word = content.politics.word(root)
+        if root.value.items() is .Some(items) {
+            for item in items {
+                if word == "idea_categories" {
+                    all.category(item)
+                } else if word == "ideas" {
+                    let path = known.path(content.politics.key_of(item), item.key_quoted) catch { _ => PLAIN }
+                    all.group(words, item, path, names, rules)
+                }
+            }
+        }
+    }
+    let notes: Vec<content.parser.Diagnostic> = []
+    for note in read.misreads { notes.push(content.parser.Diagnostic { kind: note.kind, text: note.text() }) }
+    if all.scans.warning() is .Some(text) { notes.push(content.parser.Diagnostic { kind: .Misread, text }) }
+    let Gathering { declared, tokens, stop, .. } = move all
+    let refused_tokens: Vec<str> = []
+    if stop is .Some(end) {
+        for at in std.num.min(end.ideas, tokens.len())..tokens.len() { refused_tokens.push(tokens[at].clone()) }
+        let categories: u64 = 0
+        declared.retain { one =>
+            match one {
+                .Category(_) => {
+                    categories += 1
+                    categories <= end.categories
+                }
+                .Group(own) => own.start < end.ideas && own.start + own.ideas.len() + own.advisors.len() <= end.ideas
+            }
+        }
+    }
+    FileRead { declared, refused_tokens, stop, notes }
+}
+
+/// A group with the places of its ideas.
+priv struct Group { name: str, identity: Option<Vec<u8>>, law: bool, designer: bool, ideas: Vec<u64> }
+priv struct Database { tags: IdeaTags, groups: Vec<Group>, ideas: Vec<Idea>, unknown: Option<str> }
+priv fn Database.new() -> Database { Database { tags: IdeaTags { categories: [], cut: .None }, groups: [], ideas: [], unknown: .None } }
+priv fn Database.known(database: Database, loader: Loader, officers: [str]) -> Groups {
+    let known: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for group in database.groups { if group.identity is .Some(own) { let _ = known.insert(own.clone()) } }
+    Groups { loader, officers: officers.to_vec(), known, unknown: database.unknown.clone() }
+}
+priv fn place_number(place: u64) -> i32 { if place > std.i32.MAX.to_u64() { std.i32.MAX } else { place.to_i32() } }
+priv fn Database.register(mut database: Database, move idea: Idea, group: u64) -> u64 {
+    let index = database.ideas.len()
+    idea.position = place_number(index + 1)
+    idea.group = database.groups[group].name.clone()
+    database.ideas.push(idea)
+    database.groups[group].ideas.push(index)
+    index
+}
+/// Defines an idea of a known group again, or adds it to the group.
+priv fn Database.redefine(mut database: Database, move idea: Idea, group: u64) -> u64 {
+    idea.group = database.groups[group].name.clone()
+    for index in database.groups[group].ideas {
+        if content.parser.same_word(database.ideas[index].token, idea.token) {
+            database.ideas[index] = idea
+            return index
+        }
+    }
+    let index = database.ideas.len()
+    database.ideas.push(idea)
+    database.groups[group].ideas.push(index)
+    index
+}
+/// Takes in what a file declares: gives the ideas it defines and its advisors.
+priv fn Database.apply(mut database: Database, move declared: Vec<Declared>) -> (Vec<u64>, content.names.characters.Characters) {
+    let defined: Vec<u64> = []
+    let advisors = content.names.characters.Characters.new()
+    for one in move declared {
+        match move one {
+            .Category(category) => database.tags.categories.push(category)
+            .Group(occurrence) => {
+                let Occurrence { name, identity: own, path, law, designer, ideas, advisors: held, .. } = move occurrence
+                for advisor in held { advisors.merge(advisor) }
+                let existing: Option<u64> = .None
+                if own is .Some(id) { for at in 0..database.groups.len() { if existing is .None && database.groups[at].identity is .Some(other) && other == id { existing = .Some(at) } } }
+                if path == .Again && existing is .Some(group) {
+                    if law is .Some(said) { database.groups[group].law = said }
+                    if designer is .Some(said) { database.groups[group].designer = said }
+                    for idea in move ideas { defined.push(database.redefine(idea, group)) }
+                    for place in 0..database.groups[group].ideas.len() {
+                        let index = database.groups[group].ideas[place]
+                        database.ideas[index].position = place_number(place)
+                    }
+                    continue
+                }
+                let group = existing ?? database.groups.len()
+                if existing is .None { database.groups.push(Group { name, identity: own, law: law ?? false, designer: designer ?? false, ideas: [] }) }
+                for idea in move ideas { defined.push(database.register(idea, group)) }
+            }
+        }
+    }
+    (defined, advisors)
+}
+priv fn Database.finish(move database: Database) -> (IdeaTags, Vec<Idea>) {
+    let Database { tags, groups, ideas, .. } = move database
+    for group in groups {
+        for index in group.ideas {
+            ideas[index].law = group.law
+            ideas[index].designer = group.designer
+        }
+    }
+    (tags, ideas)
+}
+
+priv fn IdeaContent.new(tags: IdeaTags, move ideas: Vec<Idea>, coverage: content.parser.Coverage, first_files: Vec<u64>) -> IdeaContent {
+    let by_token: std.BTreeMap<content.parser.Token, u64> = std.BTreeMap.new()
+    let order: Vec<str> = []
+    let laws_by_slot: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    for index in 0..ideas.len() {
+        let token = content.parser.Token.c_str(ideas[index].token)
+        if by_token.contains(token) { continue }
+        by_token.insert(token, index)
+        order.push(ideas[index].token.clone())
+        if ideas[index].law {
+            let laws = laws_by_slot.remove(ideas[index].group) ?? []
+            laws.push(index)
+            laws_by_slot.insert(ideas[index].group.clone(), laws)
+        }
+    }
+    IdeaContent { tags: tags.clone(), ideas, by_token, order, laws_by_slot, coverage: coverage.clone(), first_files: first_files.clone() }
+}
+/// The names of the ideas in the order the game registers them.
+pub fn IdeaContent.tokens(idea_content: IdeaContent) -> ([str], Option<view content.parser.Gap>) from { idea_content } { (idea_content.order, idea_content.coverage.any_gap()) }
+pub fn IdeaContent.idea(idea_content: IdeaContent, token: str) -> Option<view Idea> from { idea_content } fails { content.parser.Gap } {
+    let index = idea_content.by_token.get_cloned(content.parser.Token.c_str(token))
+    if index is .Some(at) && at < idea_content.first_files.len() && idea_content.coverage.gap_before(idea_content.first_files[at]) is .Some(gap) { fail gap.to_owned() }
+    if idea_content.coverage.unknown(if index is .Some(at) { "$at" } else { "" }) is .Some(gap) { fail gap.to_owned() }
+    if index is .Some(at) { .Some(idea_content.ideas[at]) } else { .None }
+}
+pub fn IdeaContent.laws(idea_content: IdeaContent, slot: str) -> (Vec<view Idea>, Option<view content.parser.Gap>) from { idea_content } {
+    let laws: Vec<view Idea> = []
+    for index in idea_content.laws_by_slot.get_cloned(slot) ?? [] {
+        let law: view Idea = idea_content.ideas[index]
+        laws.push(law)
+    }
+    (laws, idea_content.coverage.any_gap())
+}
+pub fn IdeaContent.to_static_lookup(idea_content: IdeaContent) -> StaticIdeas {
+    let groups: Vec<str> = []
+    let by_token: std.BTreeMap<content.parser.Token, StaticIdea> = std.BTreeMap.new()
+    idea_content.by_token.for_each { token, index =>
+        let idea = idea_content.ideas[index]
+        let group: u64 = groups.len()
+        for at in 0..groups.len() { if groups[at] == idea.group { group = at } }
+        if group == groups.len() { groups.push(idea.group.clone()) }
+        by_token.insert(token.clone(), StaticIdea {
+            token: idea.token.clone()
+            group: group.to_u16()
+            name: idea.name.clone()
+            picture: idea.picture.clone()
+            law: idea.law
+            designer: idea.designer
+            level: idea.level
+            position: idea.position
+            index: index.to_u32()
+            first_file: if index < idea_content.first_files.len() { idea_content.first_files[index].to_u32() } else { std.u32.MAX }
+        })
+    }
+    StaticIdeas { tags: idea_content.tags.clone(), groups, by_token, coverage: idea_content.coverage.clone() }
+}
+pub fn StaticIdeas.group_of(static_ideas: StaticIdeas, idea: StaticIdea) -> str { if idea.group.to_u64() < static_ideas.groups.len() { static_ideas.groups[idea.group.to_u64()].clone() } else { "" } }
+pub fn StaticIdeas.idea(static_ideas: StaticIdeas, token: str) -> Option<view StaticIdea> from { static_ideas } fails { content.parser.Gap } {
+    let found = static_ideas.by_token.get_view(content.parser.Token.c_str(token))
+    let number = ""
+    if found is .Some(idea) {
+        if idea.first_file != std.u32.MAX && static_ideas.coverage.gap_before(idea.first_file.to_u64()) is .Some(gap) { fail gap.to_owned() }
+        number = "${idea.index}"
+    }
+    if static_ideas.coverage.unknown(number) is .Some(gap) { fail gap.to_owned() }
+    found
+}
+
+priv fn owned_rules(rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Result<Vec<exe.auxiliary.Rule>, str> { match rules { .Ok(list) => .Ok(list.clone()), .Err(refused) => .Err(refused.why.clone()) } }
+
+/// The categories alone. `names` are those of the content's scripts.
+pub fn read_tags(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> IdeaTags needs { content.Reading } fails { content.Failure } {
+    let database = Database.new()
+    let early = names.at(.IdeaTags)
+    let known_rules = owned_rules(rules)
+    for path in content.politics.text_files(layers, "common/idea_tags/")? {
+        let bytes = layers.read(path)?
+        let FileRead { declared, stop, .. } = read_file(layers.words(), bytes, database.known(.Tags, []), early, known_rules)
+        let before = database.tags.categories.len()
+        let _ = database.apply(move declared)
+        if stop is .Some(end) && database.tags.cut is .None { database.tags.cut = .Some((before + end.categories, content.parser.Gap { path: content.politics.shown(path), cause: end.cause.clone() })) }
+    }
+    let (tags, _) = database.finish()
+    tags
+}
+
+/// The ideas, the advisors that the groups of `officers` define, and what a person should hear.
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, officers: [str]) -> (IdeaContent, content.names.characters.Characters, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let database = Database.new()
+    let coverage = content.parser.Coverage.default()
+    let first_files: Vec<u64> = []
+    let advisors = content.names.characters.Characters.new()
+    let warnings: Vec<content.parser.Diagnostic> = []
+    let known_rules = owned_rules(rules)
+    for tags in [true, false] {
+        let own_names = names.at(if tags { .IdeaTags } else { .Late })
+        let what = if tags { "Idea categories" } else { "Ideas" }
+        for path in content.politics.text_files(layers, if tags { "common/idea_tags/" } else { "common/ideas/" })? {
+            let shown = content.politics.shown(path)
+            coverage.next_file()
+            advisors.next_file()
+            let bytes = layers.read(path)?
+            let FileRead { declared, refused_tokens, stop, notes } = read_file(layers.words(), bytes, database.known(if tags { .Tags } else { .Ideas }, officers), own_names, known_rules)
+            for note in notes { warnings.push(content.parser.Diagnostic { kind: note.kind, text: "$what in $shown: ${note.text}." }) }
+            let before = database.tags.categories.len()
+            let (defined, file_advisors) = database.apply(move declared)
+            while first_files.len() < database.ideas.len() { first_files.push(coverage.file()) }
+            for index in defined { coverage.replace("$index") }
+            advisors.register(file_advisors)
+            advisors.merge(file_advisors)
+            let .Some(end) = stop else { continue }
+            coverage.gap(shown, end.cause.clone())
+            advisors.gap(shown, end.cause)
+            if database.tags.cut is .None { database.tags.cut = .Some((before + end.categories, content.parser.Gap { path: shown.clone(), cause: end.cause.clone() })) }
+            if database.unknown is .None { database.unknown = .Some("$shown: ${end.cause}") }
+            let refused = if refused_tokens.is_empty() { "none" } else { std.text.join(refused_tokens, ", ") }
+            warnings.push(content.parser.Diagnostic { kind: .Unsettled, text: "$what unavailable in $shown: ${end.cause}, so the rest of the file cannot be determined; refused ideas and advisors: $refused" })
+        }
+    }
+    let (tags, ideas) = database.finish()
+    let content = IdeaContent.new(tags, ideas, coverage, first_files)
+    let repeated = content.ideas.len() - content.by_token.len()
+    if repeated > 0 { warnings.push(content.parser.Diagnostic { kind: .Warning, text: "$repeated ideas share a lexer token; the first database entry is used." }) }
+    (content, advisors, warnings)
+}
