@@ -477,18 +477,18 @@ fn prewarm_analytics(
                     let wanted_w = wanted.clone();
                     scope.spawn(move || {
                         if pass == 0 {
-                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver(&win_asks, &wanted_w))
+                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver_ahead(&win_asks, &wanted_w))
                         } else {
-                            live_w.deliver(&win_asks, &wanted_w)
+                            live_w.deliver_ahead(&win_asks, &wanted_w)
                         }
                     })
                 });
                 let tbl_out = if tbl_asks.is_empty() {
                     Vec::new()
                 } else if pass == 0 {
-                    dashboard_base::stamps::span("prewarm: tables", || live.deliver(&tbl_asks, &wanted))
+                    dashboard_base::stamps::span("prewarm: tables", || live.deliver_ahead(&tbl_asks, &wanted))
                 } else {
-                    live.deliver(&tbl_asks, &wanted)
+                    live.deliver_ahead(&tbl_asks, &wanted)
                 };
                 let win_out = t_win.and_then(|t| t.join().ok()).unwrap_or_default();
                 for delivery in tbl_out.into_iter().chain(win_out) {
