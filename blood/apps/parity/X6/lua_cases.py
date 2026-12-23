@@ -18,7 +18,7 @@ def defines(folder):
 lists = [case([file]) for file in sorted(own.glob("*.lua"))]
 lists.append(case([own / name for name in ("data.lua", "circles.lua", "many.lua")]))
 lists.append(case([own / name for name in ("count-function.lua", "count-function-again.lua", "data.lua")]))
-for name in ("a name that is longer than the sixty bytes Lua keeps of a chunk name.lua", "@file.lua", "=plain", "x"):
+for name in ("a name that is longer than the sixty bytes Lua keeps of a chunk name.lua", "@file.lua", "=plain", "x", "a\0b"):
     lists.append(case([own / "run-tail.lua"], name))
 game = defines(sys.argv[1])
 lists += [case(game)] + [case(game + defines(mod)) for mod in sys.argv[2:]]

@@ -7,8 +7,8 @@ pub const UnitLeaderTrait.CATEGORY_MASK: engine.memory.Field<UnitLeaderTrait, en
 pub const UnitLeaderTrait.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xb36980 }
 pub const UnitLeaderTrait.KIND: engine.memory.Field<UnitLeaderTrait, u32> = engine.memory.Field { offset: 0x920 }
 pub const UnitLeaderTrait.ORDINAL: engine.memory.Field<UnitLeaderTrait, engine.memory.Place> = engine.memory.Field { offset: 0x8a4 }
-pub const UnitLeaderTrait.REQUIRED_EXPERIENCE: engine.memory.Field<UnitLeaderTrait, u32> = engine.memory.Field { offset: 0x8a0 }
+pub const UnitLeaderTrait.REQUIRED_EXPERIENCE: engine.memory.Field<UnitLeaderTrait, i32> = engine.memory.Field { offset: 0x8a0 }
 pub const UnitLeaderTrait.SIZE: u64 = 0xa90
 pub const UnitLeaderTrait.TOKEN: engine.memory.Field<UnitLeaderTrait, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
-pub const UnitLeaderTrait.TOKEN_ID: engine.memory.Field<UnitLeaderTrait, u32> = engine.memory.Field { offset: 0x8 }
+pub const UnitLeaderTrait.TOKEN_ID: engine.memory.Field<UnitLeaderTrait, i32> = engine.memory.Field { offset: 0x8 }
 pub const UnitLeaderTrait.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29c28c0 }

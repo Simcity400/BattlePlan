@@ -165,7 +165,7 @@ priv fn of_files(path: str, game_dir: str) -> Installed needs { std.sys.Fs, std.
     let documentation: Result<str, str> = try { Result<str, str>.Ok(exe.variables.documentation(game_dir)?) } catch {
         std.sys.IoError { kind, .. } => {
             read_whole = kind == .NotFound
-            let why = if kind == .NotFound && !(std.sys.Fs.exists(std.path.join(game_dir, "documentation")) ?? false) { "The system cannot find the path specified. (os error 3)" } else { reason_of(kind) }
+            let why = reason_of(kind, std.sys.Fs.exists(std.path.join(game_dir, "documentation")) ?? false)
             .Err("dynamic variable documentation could not be read: $why")
         }
         std.Malformed { .. } => {
@@ -175,12 +175,15 @@ priv fn of_files(path: str, game_dir: str) -> Installed needs { std.sys.Fs, std.
     }
     Installed { tables: Tables.decode(identity, move bytes, documentation), read_whole }
 }
-/// Windows' own words, as the Rust app shows them.
-priv fn reason_of(kind: std.sys.IoKind) -> str {
+/// The system's own words, as the Rust app shows them.
+priv fn reason_of(kind: std.sys.IoKind, folder_is_there: bool) -> str {
+    let is_windows = std.os.target() is .Windows
     match kind {
-        .NotFound => "The system cannot find the file specified. (os error 2)"
-        .Denied => "Access is denied. (os error 5)"
-        .Other { code } => "os error $code"
-        _ => "the file could not be read"
+        .NotFound if !is_windows => "No such file or directory (os error 2)"
+        .NotFound => if folder_is_there { "The system cannot find the file specified. (os error 2)" } else { "The system cannot find the path specified. (os error 3)" }
+        .Denied | .IsDir if is_windows => "Access is denied. (os error 5)"
+        .Denied => "Permission denied (os error 13)"
+        .IsDir => "Is a directory (os error 21)"
+        _ => kind.message()
     }
 }

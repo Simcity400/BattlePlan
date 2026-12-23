@@ -3,7 +3,7 @@ namespace engine.events
 @derive(Copy)
 pub struct FactionCompanionMutations {}
 
-pub const FactionCompanionMutations.ACCOUNT_STORE_FIRST: engine.memory.Field<FactionCompanionMutations, engine.memory.Place> = engine.memory.Field { offset: 0x15 }
+pub const FactionCompanionMutations.ACCOUNT_STORE_FIRST: u64 = 21
 pub fn FactionCompanionMutations.mutations() -> [(AdvisorMutationsMutationSite, FactionCompanionMutationsFamily, FactionCompanionMutationsPatch); 79] { sys.missing() }
 
 @derive(Copy)

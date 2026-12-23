@@ -5,5 +5,5 @@ pub struct ResourceOrigin {}
 
 pub const ResourceOrigin.DELIVERY_ROUTE: engine.memory.Field<ResourceOrigin, engine.memory.Place> = engine.memory.Field { offset: 0x350 }
 pub const ResourceOrigin.DESTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xd04cf0 }
-pub const ResourceOrigin.STATE: engine.memory.Field<ResourceOrigin, u64> = engine.memory.Field { offset: 0x80 }
+pub const ResourceOrigin.STATE: engine.memory.Field<ResourceOrigin, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
 pub const ResourceOrigin.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d8dc0 }

@@ -234,3 +234,32 @@ pub fn pin(file: [u8]) -> str needs { std.tasks.Tasks } fails { exe.Invalid } {
     let program = exe.program.Program.parse(file.to_vec())?
     exe.registries.pinned_source(program, exe.keywords.KeywordTables.decode(program, exe.build.Identity.of(file))?)?
 }
+
+/// What is read of a folder in which something is missing or damaged.
+priv fn files(folder: str) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    let out = "${std.path.file_name(folder) ?? ""}\n"
+    let paths = exe.tables.files_of(folder)
+    for path in paths { out.push("  ${path[folder.len() + 1..]}\n") }
+    let installed = match (try exe.tables.Tables.from_game(folder)) {
+        .Ok(installed) => installed
+        .Err(refusal) => {
+            out.push("  ${if refusal.kind == .NotFound { "NotFound" } else { "another failure" }}\n")
+            return out
+        }
+    }
+    out.push("  read whole ${installed.read_whole}\n")
+    let warnings = installed.tables.warnings()
+    for warning in warnings { out.push("  $warning\n") }
+    // By the executable's own path the same must come out.
+    let .Ok(again) = try exe.tables.Tables.from_executable(paths[0]) else { return "$out  not read again\n" }
+    if again.read_whole != installed.read_whole || again.tables.warnings() != warnings { out.push("  another answer by the executable's path\n") }
+    installed.tables.variables.with { names =>
+        let lists: Vec<str> = [listed(names.global), listed(names.country), listed(names.state), listed(names.unit_leader), listed(names.industrial_organisation), listed(names.project)]
+        out.push("  [${std.text.join(lists, ", ")}]\n")
+    }
+    out
+}
+priv fn listed(names: [str]) -> str {
+    let quoted: Vec<str> = [game.text.quoted(name) for name in names]
+    "[${std.text.join(quoted, ", ")}]"
+}

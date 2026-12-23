@@ -154,7 +154,8 @@ class Comparison:
             shutil.copy(TREE / name, copy / name)
         self.tree = copy
         rust = {part: self.rust_answer(part) for part in ("facts", "cases", "lua")}
-        for file, right, bad, part in [("pkg/x86/decoder.blood", "", "", "facts"), *WRONG]:
+        unchanged = [("pkg/x86/decoder.blood", "", "", part) for part in rust]
+        for file, right, bad, part in [*unchanged, *WRONG]:
             path = copy / file
             before = path.read_text(encoding="utf-8")
             if right and before.count(right) < 1:

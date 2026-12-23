@@ -3,7 +3,7 @@ namespace engine.parts
 @derive(Copy)
 pub struct UnitLeaderSkill {}
 
-pub const UnitLeaderSkill.CATEGORY: engine.memory.Field<UnitLeaderSkill, u32> = engine.memory.Field { offset: 0x1c0 }
+pub const UnitLeaderSkill.CATEGORY: engine.memory.Field<UnitLeaderSkill, i32> = engine.memory.Field { offset: 0x1c0 }
 pub const UnitLeaderSkill.CONSTRUCT_RVA: exe.Rva = exe.Rva { at: 0xb3fff0 }
 pub const UnitLeaderSkill.LEVEL: engine.memory.Field<UnitLeaderSkill, i32> = engine.memory.Field { offset: 0x1b8 }
 pub const UnitLeaderSkill.REQUIRED_EXPERIENCE: engine.memory.Field<UnitLeaderSkill, engine.memory.Place> = engine.memory.Field { offset: 0x1bc }

@@ -10,7 +10,7 @@ pub const MarketLedger.CONTRACT_META_CIC: engine.memory.Field<MarketLedger, engi
 pub const MarketLedger.CONTRACT_META_CONVOYS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x218 }
 pub const MarketLedger.CONTRACT_META_EFFICIENCY: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x220 }
 pub const MarketLedger.CONTRACT_PERIOD_DAYS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x268 }
-pub const MarketLedger.CONTRACT_ROUTE_LENGTH: u64 = 0x1b0
+pub const MarketLedger.CONTRACT_ROUTE_LENGTH: engine.memory.Field<MarketLedger, i32> = engine.memory.Field { offset: 0x1b0 }
 pub const MarketLedger.CONTRACT_ROUTE_LOSSES: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x1c8 }
 pub const MarketLedger.CONTRACT_ROUTE_POOL: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x170 }
 pub const MarketLedger.CONTRACT_ROUTE_REQUEST: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x168 }
