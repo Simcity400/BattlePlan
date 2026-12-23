@@ -36,15 +36,21 @@ def answer(path, command):
 compared, not_held, differ, failed = Counter(), Counter(), Counter(), False
 for trace in options.traces:
     print(trace.name)
-    rust, blood, left_out = (options.out / f"{trace.stem}.{side}" for side in ("rust", "blood", "not_held"))
+    rust, blood, left_out, asked = (options.out / f"{trace.stem}.{side}" for side in ("rust", "blood", "not_held", "asked"))
     executable = options.game / "hoi4.exe"
     if not (options.keep and rust.exists()) and not answer(rust, [options.rust, "countries", executable, trace]):
         sys.exit("the Rust program failed")
     with rust.open(encoding="utf-8") as lines:
-        missing = [line.split()[:2] for line in lines if line.endswith(" not held\n")]
+        missing, questions = [], []
+        for line in lines:
+            if line.endswith(" not held\n"):
+                missing.append(line.split()[:2])
+            elif " =" in line:
+                questions.append(line.split(" =")[0] + "\n")
     not_held.update(name for _, name in missing)
     left_out.write_text("".join(f"{hour} {name}\n" for hour, name in missing), encoding="utf-8", newline="\n")
-    failed |= not answer(blood, [options.blood, executable, trace, left_out])
+    asked.write_text("".join(questions), encoding="utf-8", newline="\n")
+    failed |= not answer(blood, [options.blood, executable, trace, left_out, asked])
     with rust.open(encoding="utf-8") as ours, blood.open(encoding="utf-8") as theirs:
         for number, (a, b) in enumerate(zip_longest(ours, theirs), 1):
             name = (a or b).split()[1]

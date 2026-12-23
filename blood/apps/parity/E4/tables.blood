@@ -152,7 +152,6 @@ fn Lines.read_countries(mut lines: Lines, state: u64) needs { engine.memory.Game
             lines.line("row") { mut to => push_country_manpower_row(mut to, row) }
         }
     }
-    if lines.begin("movement") { lines.read_movement(state) }
     if lines.begin("reference") {
         let made = try engine.country.CountryReader.new(state)
         if made is .Ok(reader) {
@@ -232,27 +231,6 @@ priv fn Lines.read_counters(mut lines: Lines, state: u64) needs { engine.memory.
     lines.line("leaders") { mut to => push_u64s(mut to, rosters.leaders) }
     lines.line("neighbors") { mut to => push_u32s(mut to, effects.neighbors) }
     lines.line("policies") { mut to => push_u32s(mut to, effects.policies) }
-}
-
-priv fn Lines.read_movement(mut lines: Lines, state: u64) needs { engine.memory.Game } {
-    let made = try engine.country.CountryReader.new(state)
-    let .Ok(reader) = made else { return }
-    let ids = [country.id for (country, _) in listed(state)]
-    for owner in ids {
-        let answers = std.bytes.Bytes.new()
-        let i = owner.to_u64() % 5
-        while i < ids.len() {
-            let relation = try engine.country.Country.movement_relation_with(reader, owner, ids[i])
-            match relation {
-                .Ok(.Friendly) => answers.push_str(" ok 0")
-                .Ok(.Enemy) => answers.push_str(" ok 1")
-                .Ok(.Neither) => answers.push_str(" ok 2")
-                .Err(refusal) => answers.push_str(" refused '${refusal.why}'")
-            }
-            i += 5
-        }
-        lines.line("of $owner") { mut to => to.push_bytes(answers.view_of()) }
-    }
 }
 
 fn Lines.read_factions(mut lines: Lines, state: u64) needs { engine.memory.Game } {
@@ -473,31 +451,6 @@ fn Lines.read_wars(mut lines: Lines, state: u64, mut cache: engine.country.Disco
                 let scores: game.values.war_participation.Scores = std.Default.default()
                 let again = try engine.country.WarRelationParticipation.read_changed_scores(war + ledger, 0x155, mut scores)
                 if lines.went("read", again) { lines.line("changed") { mut to => push_scores(mut to, scores) } }
-            }
-        }
-    }
-    if lines.begin("delivery") {
-        for (country, diplomacy) in listed(state) {
-            let histories: Vec<(u64, u32, game.values.war_participation.DeliveryHistory)> = []
-            let work = try engine.country.WarRelationParticipation.walk_delivery_histories(diplomacy) { status, target, slot, history =>
-                if target == slot { histories.push((status, target, history)) }
-                target == slot
-            }
-            lines.said("country", " ${country.id}")
-            lines.line("work") { mut to =>
-                match work {
-                    .Ok(work) => {
-                        to.push_str(" ok")
-                        push_delivery_seed_work(mut to, work)
-                    }
-                    .Err(refusal) => to.push_str(" refused '${refusal.why}'")
-                }
-            }
-            for (status, target, history) in histories {
-                lines.line("history") { mut to =>
-                    to.push_str(" $status $target")
-                    push_delivery_history(mut to, history)
-                }
             }
         }
     }

@@ -1,0 +1,78 @@
+namespace engine.country
+
+/// Country 1 is the overlord of 2. A second relation of theirs has ended and is not between them any more.
+priv struct Overlord { made: Relations, relation: u64, ended: u64, definition: u64 }
+priv fn overlord() -> Overlord {
+    let made = Relations.new(2)
+    let relation = made.relate(RelationSubject.VTABLE_RVA, .SubjectRelation, 1, 2)
+    let ended = made.relate(RelationSubject.VTABLE_RVA, .SubjectRelation, 0, 0)
+    made.world.made.put_8(ended + Relation.RETIRED.offset, 7)
+    let other = made.world.made.alloc(0x50)
+    made.world.made.put_32(other + Relation.TYPE_ID.offset, 0x1234)
+    let definition = made.world.made.alloc(0x400)
+    made.world.made.put_text(definition + engine.parts.AutonomyStateDefinition.NAME.offset, [97, 255, 0, 122])
+    made.world.made.put_i32(relation + Relation.START_HOUR.offset, std.i32.MIN)
+    made.world.made.put_i32(relation + Relation.END_HOUR.offset, std.i32.MAX)
+    made.world.made.put_8(relation + Relation.CANCEL.offset, 255)
+    made.world.made.put_i64(relation + RelationSubject.AUTONOMY_RATIO.offset, std.i64.MIN)
+    made.world.made.put_64(relation + RelationSubject.AUTONOMY_STATE.offset, definition)
+    made.hold(RelationStatus.SUBJECT_RELATION, relation, 1, 2)
+    for owner in [1u64, 2] { made.own(owner, [relation, ended, other]) }
+    Overlord { made, relation, ended, definition }
+}
+priv struct SubjectTable { walk: RelationSubjectNameWalk, rows: Vec<RelationSubjectRow>, names: Vec<u8> }
+priv fn walked_subjects(made: Made) -> SubjectTable {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        let rows: Vec<RelationSubjectRow> = []
+        let names: Vec<u8> = []
+        let walk = RelationSubject.walk_owned(World.GAME_STATE, mut rows, mut names)
+        SubjectTable { walk, rows, names }
+    }
+}
+
+test "a subject is one row under its overlord, and the name of its autonomy keeps every byte" {
+    let table = walked_subjects(overlord().made.world.made)
+    assert table.walk == RelationSubjectNameWalk { outcome: .Rows(1), bytes_len: 4, required_bytes: 4 }
+    assert table.rows == [RelationSubjectRow { overlord: 1, subject: 2, start_hour: std.i32.MIN, end_hour: std.i32.MAX, cancel: 255, autonomy_ratio: std.i64.MIN, state: RelationSubjectName { start: 0, len: 4 } }]
+    assert table.names == [97, 255, 0, 122]
+}
+
+test "an ended relation counts as long as the countries hold it" {
+    let vassal = overlord()
+    vassal.made.world.made.put_32(vassal.ended + Relation.FIRST_COUNTRY.offset, 1)
+    vassal.made.world.made.put_32(vassal.ended + Relation.SECOND_COUNTRY.offset, 2)
+    vassal.made.world.made.put_8(vassal.relation + Relation.RETIRED.offset, 1)
+    let table = walked_subjects(vassal.made.world.made)
+    assert table.rows.len() == 1 && table.rows[0].overlord == 1 && table.rows[0].subject == 2
+    let held = vassal.made.status(1, 2) + RelationStatus.SUBJECT_RELATION.offset
+    assert walked_subjects(vassal.made.world.made.without(held, 8)).walk.outcome == .Unavailable("subject field unreadable or address overflow")
+}
+
+test "a long name is read from where it lies and must end there" {
+    let vassal = overlord()
+    let text = vassal.made.world.made.alloc(129)
+    for i in 0u64..128 { vassal.made.world.made.put_8(text + i, 255) }
+    let name = vassal.definition + engine.parts.AutonomyStateDefinition.NAME.offset
+    vassal.made.world.made.put_64(name, text)
+    vassal.made.world.made.put_64(name + engine.memory.Text.LENGTH.offset, 128)
+    vassal.made.world.made.put_64(name + engine.memory.Text.CAPACITY.offset, 128)
+    let table = walked_subjects(vassal.made.world.made)
+    assert table.walk.outcome == .Rows(1) && table.names == Vec.filled(128, 255u8)
+    vassal.made.world.made.put_8(text + 128, 1)
+    let refused_table = walked_subjects(vassal.made.world.made)
+    assert refused_table.walk == RelationSubjectNameWalk { outcome: .Unavailable("autonomy name terminator unreadable or invalid"), bytes_len: 0, required_bytes: 0 }
+    assert refused_table.rows.is_empty() && refused_table.names.is_empty()
+}
+
+test "a subject that its two countries do not agree on refuses the table" {
+    let vassal = overlord()
+    let made = vassal.made.world.made
+    for (address, value, reason) in [
+        (made.get_64(vassal.made.diplomacy(2) + engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset), vassal.ended, "subject ownership cross-link count mismatch")
+        (made.get_64(vassal.made.status(1, 2) + RelationStatus.SERIALIZABLE_RELATIONS.offset), vassal.ended, "subject ownership cross-link count mismatch")
+        (vassal.made.status(2, 1) + RelationStatus.SUBJECT_RELATION.offset, vassal.ended, "subject endpoint matrix pointers disagree")
+        (vassal.relation, 0, "subject relation vtable mismatch")
+        (vassal.relation + RelationSubject.AUTONOMY_STATE.offset, 0, "autonomy state definition is null")
+    ] { assert walked_subjects(made.with_64(address, value)).walk.outcome == .Unavailable(reason.clone()) }
+    assert walked_subjects(made.with_32(vassal.relation + Relation.SECOND_COUNTRY.offset, 1)).walk.outcome == .Unavailable("subject endpoints resolve to same country")
+}

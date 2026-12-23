@@ -1,18 +1,19 @@
-/// `parity_e4 GAME_EXE TRACE NOT_HELD`: every table of `engine.country` at every hour of the trace, line for line what the Rust
+/// `parity_e4 GAME_EXE TRACE NOT_HELD ASKED`: every table of `engine.country` at every hour of the trace, line for line what the Rust
 /// tool `trace-replay countries` prints. NOT_HELD names the tables that the Rust readers could not read from the
-/// trace, a line `HOUR TABLE` for each; they are left out here too. Every other byte must be in the trace.
+/// trace, a line `HOUR TABLE` for each; they are left out here too. ASKED has the single questions that the trace can
+/// answer. Every byte that is read here must be in the trace.
 namespace parity_e4
 
 struct Failure { text: str }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() != 3 {
-        std.sys.Stdio.eprintln("usage: parity_e4 GAME_EXE TRACE NOT_HELD")
+    if args.len() != 4 {
+        std.sys.Stdio.eprintln("usage: parity_e4 GAME_EXE TRACE NOT_HELD ASKED")
         return 2
     }
     try {
-        provide { std.tasks.PoolTasks } { print_all(args[0], args[1], args[2])? }
+        provide { std.tasks.PoolTasks } { print_all(args[0], args[1], args[2], args[3])? }
         0
     } catch {
         Failure { text } => {
@@ -22,9 +23,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn print_all(game: str, path: str, not_held_path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
     let left_out = std.text.from_utf8_lossy(std.sys.Fs.read(not_held_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $not_held_path" } })
+    let asked = std.text.from_utf8_lossy(std.sys.Fs.read(asked_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $asked_path" } })
+    let questions = questions_of(asked)?
     let not_held: Map<str, bool> = Map.new()
     for line in left_out.split("\n") { not_held.insert(line.clone(), true) }
     let program = std.sys.Fs.read(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $game" } }
@@ -47,6 +50,7 @@ priv fn print_all(game: str, path: str, not_held_path: str) needs { std.sys.Fs, 
                 lines.read_factions(state)
                 lines.read_relations(state)
                 lines.read_wars(state, mut cache)
+                lines.answer_all(state, questions)
             }
             std.sys.Stdio.write_out(lines.text) catch { std.sys.IoError { .. } => fail Failure { text: "the answer could not be printed" } }
             hours += 1
