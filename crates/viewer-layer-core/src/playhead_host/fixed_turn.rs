@@ -388,6 +388,9 @@ impl<P: PlaybackProducts> MapSide<P> {
         if stepped.is_ok() && self.composing {
             stepped = self.frame_step(ask.hour, Settling::step(), false, true, false);
         }
+        if stepped.is_ok() && !self.composing {
+            stepped = self.layers.iter_mut().zip(&self.ready).filter(|(_, ready)| **ready).try_for_each(|(layer, _)| layer.finish_placing()).and(stepped);
+        }
         self.feed.set_blocking(blocked);
         self.strict(was);
         if let Err(error) = stepped {
