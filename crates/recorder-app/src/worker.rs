@@ -1484,6 +1484,7 @@ impl Recorder {
                     session.display()
                 );
                 writes_into.replace(target.to_path_buf());
+                self.update(app, |inner| inner.snapshot.phase = Phase::Connecting);
             }
             Stage::Restarting { reason } => {
                 println!(
@@ -1773,7 +1774,7 @@ impl Recorder {
         let ended = Ended::failed(error, started);
         recordings_changed(app);
         self.update(app, |inner| {
-            let left_the_menu = inner.snapshot.phase == Phase::WaitingForCampaign && controller::game_left(error);
+            let left_the_menu = !inner.trying && inner.snapshot.phase == Phase::WaitingForCampaign && controller::game_left(error);
             let stopped = inner.stop_asked.is_some() && !started || left_the_menu;
             let problem = (!stopped).then_some(problem);
             inner.capturing = false;
