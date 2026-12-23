@@ -129,6 +129,12 @@ pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str,
     mount_recorded_with(identity, move pack, missing, options, mut unsaved)?
 }
 pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, mut unsaved: Unsaved) -> Mount needs { content.Reading } fails { content.Failure } {
+    let hashed = HashStats {}
+    let mount = mounted(identity, move pack, missing, options, mut unsaved, mut hashed)?
+    mount.hashed = hashed
+    mount
+}
+priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, mut unsaved: Unsaved, mut hashed: HashStats) -> Mount needs { content.Reading } fails { content.Failure } {
     let game_dir = (try canonical(options.game_dir)).ok() ?? ""
     let user_dir = (try canonical(options.user_dir)).ok() ?? ""
     let nowhere = joined(options.cache_dir, "art-not-installed")
@@ -199,7 +205,6 @@ pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing:
 
     let changed: Vec<ChangedLayer> = []
     let uncompared = false
-    let hashed = HashStats {}
     if install_backed {
         let book = open_book(options.cache_dir, mut unsaved)
         uncompared = !compare_installed(mut layers, identity, game_dir, mut changed, mut lines, mut book)
@@ -223,7 +228,7 @@ pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing:
     }
     let tables: Option<str> = if held.len() > 0 { if held[0].executable is .Err(reason) { .Some(reason.clone()) } else { .None } } else { .Some(why.clone()) }
     if tables is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, hashed }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared }
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.

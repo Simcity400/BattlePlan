@@ -81,7 +81,7 @@ pub linear struct Mount {
     /// The installed game itself was not compared with the recording's.
     pub base_uncompared: bool
     /// How much was read to compare or to name the content.
-    pub hashed: HashStats
+    pub hashed: HashStats = HashStats {}
 }
 pub fn Mount.close(move mount: Mount) -> Notes {
     let Mount { notes, packs, .. } = move mount

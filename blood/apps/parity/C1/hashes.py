@@ -74,7 +74,7 @@ def main():
 
     compared = different = 0
 
-    def step(name, cases):
+    def step(name, cases, compare_rows=True):
         """Runs both programs on the same cases, each in cache folders of its own, and compares what they say and leave."""
         nonlocal compared, different
         said = {}
@@ -86,7 +86,7 @@ def main():
         a, b = said["rust"], said["blood"]
         compared += max(len(a), len(b))
         wrong = [(x, y) for x, y in zip(a, b) if x != y] + [("", "")] * abs(len(a) - len(b))
-        for case in dict.fromkeys(case for case, *_ in cases):
+        for case in dict.fromkeys(case for case, *_ in cases) if compare_rows else ():
             x, y = (rows(work / "cache" / who / case / NAME) for who in ("rust", "blood"))
             compared += len(x or {})
             wrong += [(key, (x or {}).get(key), (y or {}).get(key)) for key in sorted({*(x or {}), *(y or {})}) if (x or {}).get(key) != (y or {}).get(key)]
@@ -150,14 +150,28 @@ def main():
     for case in ("changed", "uninstalled"):
         for folder in folders(case):
             (folder / NAME).write_bytes(whole)
-    one = mods / "order_a/common/shared.txt"
-    date = one.stat().st_mtime_ns
-    one.write_text("z")
-    os.utime(one, ns=(date, date))
-    with open(mods / "stored.zip", "ab") as file:
-        file.write(b"")
+    def as_before(file, write):
+        date, size = file.stat().st_mtime_ns, file.stat().st_size
+        write(file)
+        os.utime(file, ns=(date, date))
+        assert (file.stat().st_mtime_ns, file.stat().st_size) == (date, size)
+
+    def moved_over(file):
+        file.with_suffix(".other").write_text("y")
+        file.with_suffix(".other").replace(file)
+
+    as_before(mods / "order_a/common/shared.txt", lambda file: file.write_text("z"))
+    as_before(mods / "order_b/common/shared.txt", moved_over)
+    os.link(mods / "order_b/common/ideas/b.txt", work / "another-name.txt")
+    as_before(work / "another-name.txt", lambda file: file.write_text("x"))
     os.utime(mods / "stored.zip")
+    os.utime(mods / "whole/common/ideas/new.txt", ns=(-8_500_000_000 * 10**9, -8_500_000_000 * 10**9))
     for line in step("changed", [("changed", game, player, "once"), ("changed", game, player, "once")]):
+        if line.startswith("files"):
+            print("   ", line)
+    # Before 1677 Blood knows no dates: such a file counts by its other marks, and its row reads otherwise than Rust's.
+    subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Item -LiteralPath '{mods / 'whole/common/ideas/new.txt'}').LastWriteTimeUtc = [DateTime]::FromFileTimeUtc(10000000)"], check=True)
+    for line in step("impossible date", [("changed", game, player, "once"), ("changed", game, player, "once")], compare_rows=False):
         if line.startswith("files"):
             print("   ", line)
     shutil.rmtree(mods / "whole")

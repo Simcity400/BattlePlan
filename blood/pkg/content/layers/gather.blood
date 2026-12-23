@@ -344,7 +344,7 @@ priv fn gather_from(options: GatherOptions, mut book: HashBook) -> (Mount, Gathe
         mount_layers.push(match layers[at].role { .Dlc => .Some(.Dlc(layers[at].id.clone())), .Mod => .Some(.Mod(layers[at].id.clone())), _ => .None })
     }
     let recorded = stacked(layers, all_of(layers), false)?
-    (Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed: [], lines: [], packs: Vec.new_linear(), base_uncompared: false, hashed: HashStats {} },
+    (Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed: [], lines: [], packs: Vec.new_linear(), base_uncompared: false },
         Gathered { vanilla_hash, dlc, mods, language, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes })
 }
 
