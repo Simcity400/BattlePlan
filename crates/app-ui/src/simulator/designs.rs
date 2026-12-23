@@ -110,6 +110,9 @@ fn one(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &Design, width
             m.row(m.kit.space(SpaceRole::Xl), |m| {
                 parts::picture(m, hull.item.icon.as_deref(), &hull.item.name, c.simulator_big_ship_width, c.simulator_big_ship_height);
                 parts::field(m, "Hull", |m| hulls(m, desk, place, held, id));
+                if hull.classes.len() > 1 {
+                    parts::field(m, "Built As", |m| class(m, desk, place, (held, hull), id));
+                }
                 m.filler();
             });
         }
@@ -197,6 +200,14 @@ fn hulls(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &Design, id:
     {
         let next = refitted(held, hull);
         changed(desk, place, None, |design| *design = next);
+    }
+}
+
+fn class(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (held, hull): (&Design, &Hull), id: Id) {
+    let mut options = vec![(None, "What Its Modules Make It".to_owned())];
+    options.extend(hull.classes.iter().map(|class| (Some(class.key.clone()), class.name.clone())));
+    if let Some(to) = parts::select(m, id.with("built as"), "Built As", &held.built_as, &options) {
+        changed(desk, place, None, |design| design.built_as = to);
     }
 }
 

@@ -87,6 +87,11 @@ fn classes(report: &Value, side: usize) -> &Vec<Value> {
     report["sides"][side]["classes"].as_array().expect("a side lists its classes")
 }
 
+fn admirals(report: &Value, side: usize) -> Vec<Vec<i64>> {
+    let skills = |hour: &Value| hour["sides"][side]["skills"].as_array().unwrap().iter().map(|skill| skill.as_i64().unwrap()).collect();
+    report["hours"].as_array().unwrap().iter().map(skills).collect()
+}
+
 fn stat(class: &Value, key: &str) -> i64 {
     class["stats"].as_array().unwrap().iter().find(|line| line["key"] == key).and_then(|line| line["value"].as_i64()).unwrap_or_else(|| panic!("{key} is listed: {class:#}"))
 }
@@ -203,17 +208,39 @@ fn an_admiral_who_levels_up_in_a_long_battle_makes_the_fleet_fight_better() {
     for side in 0..2 {
         battle["sides"][side]["commander"] = json!({ "name": "Marsk", "level": 1, "attack": 1, "defence": 1, "maneuvering": 1, "coordination": 1, "traits": [] });
     }
-    let lead = |name: &str, battle: &Value| {
-        let [own, rival] = wins(&bench.run(name, battle));
-        own - rival
+    let fought = |name: &str, battle: &Value| {
+        let report = bench.run(name, battle);
+        let [own, rival] = wins(&report);
+        (own - rival, admirals(&report, 0).iter().position(|skills| skills.iter().sum::<i64>() > 4))
     };
-    let even = lead("even", &battle);
+    let (even, _) = fought("even", &battle);
     battle["sides"][0]["commander"]["experience"] = json!(189 * SCALE);
-    let near = lead("near", &battle);
-    battle["sides"][0]["nations"][0]["forces"][0]["led"] = json!(false);
-    let away = lead("away", &battle);
+    let (near, sooner) = fought("near", &battle);
+    let mut novice = battle["sides"][0]["commander"].clone();
+    novice["experience"] = json!(0);
+    battle["sides"][0]["nations"][0]["forces"][0]["admiral"] = novice;
+    let (_, later) = fought("away", &battle);
     assert!(near > even, "an admiral close to the next level reaches it sooner: {near} against {even}");
-    assert!(away < near, "ships of another admiral's fleet teach this one nothing: {away} against {near}");
+    assert!(sooner.is_some() && later.is_none_or(|later| Some(later) > sooner), "a fleet teaches its own admiral: {later:?} against {sooner:?}");
+}
+
+#[test]
+fn the_highest_level_admiral_there_commands_from_the_hour_that_fleet_joins() {
+    let bench = Bench::new("sim-commander");
+    let mut battle = versus(&[(BATTLESHIP, 2)], &[(BATTLESHIP, 2)]);
+    let admiral = |level: i32| json!({ "name": format!("Level {level}"), "level": level, "attack": level, "defence": 1, "maneuvering": 1, "coordination": 1 });
+    battle["sides"][0]["commander"] = admiral(2);
+    let forces = battle["sides"][0]["nations"][0]["forces"].as_array_mut().unwrap();
+    let mut joining = forces[0].clone();
+    joining["ships"] = json!([{ "design": CRUISER, "count": 1 }]);
+    joining["arrives"] = json!(6);
+    joining["admiral"] = admiral(1);
+    forces.push(joining);
+    let attack = |name: &str, battle: &Value| admirals(&bench.run(name, battle), 0).iter().take(12).map(|skills| skills[0]).collect::<Vec<_>>();
+    assert_eq!(attack("lower", &battle), [2; 12], "a lower-level admiral who joins does not take command");
+    battle["sides"][0]["nations"][0]["forces"][1]["admiral"] = admiral(4);
+    let told = attack("higher", &battle);
+    assert!(told.starts_with(&[2; 5]) && told.ends_with(&[4; 4]), "a higher-level admiral takes command on joining: {told:?}");
 }
 
 #[test]

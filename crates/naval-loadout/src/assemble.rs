@@ -10,7 +10,7 @@ use content_reader_script::terrain::TerrainCategory;
 use game_base::fixed5::SCALE;
 use game_naval::air::{Ace, Wing, Wings};
 use game_naval::battle::{Force, Plan, Support};
-use game_naval::command::Admiral;
+use game_naval::command::{Admiral, attended};
 use game_naval::damage::Part;
 use game_naval::encounter::{self, AirMission, Convoys, Hangar, Posture, Region, SpottingPlanes};
 use game_naval::experience::{self, Crews};
@@ -22,7 +22,7 @@ use game_naval::ship::{Course, Lead, Ship, Stat, Stats};
 use game_naval::targeting::Role;
 use naval_setup::report::Origin;
 use naval_setup::setup::{
-    self, AirGroup, Attacker, Boldness, Commander, Conditions, Design, Edit, Group, Mission, Nation, Reach, RepairPriority, Setup, Side, TaskForce, Weather,
+    self, AirGroup, Attacker, Boldness, Commander, Conditions, Design, Doctrine, Edit, Group, Mission, Nation, Reach, RepairPriority, Setup, Side, TaskForce, Weather,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -76,6 +76,45 @@ impl Bonuses {
         }
     }
 
+    fn add_doctrine(&mut self, content: &Content, doctrine: &Doctrine) {
+        let doctrines = &content.doctrines.tactic_sources;
+        let grand = doctrine.grand.as_ref().and_then(|name| Some((name, doctrines.grand.get(&token(name))?)));
+        self.unknown.extend(doctrine.grand.iter().filter(|_| grand.is_none()).cloned());
+        if let Some((name, grand)) = grand {
+            self.add(Origin::GrandDoctrine, name, &grand.benefits.modifiers);
+            self.add_units(Origin::GrandDoctrine, name, &grand.benefits.units);
+            self.equipment.extend(grand.benefits.equipment.iter().cloned());
+        }
+        for (track, chosen) in &doctrine.tracks {
+            let Some(sub) = doctrines.sub.get(&token(&chosen.subdoctrine)) else {
+                self.unknown.insert(chosen.subdoctrine.clone());
+                continue;
+            };
+            let name = &chosen.subdoctrine;
+            self.add(Origin::Subdoctrine, name, &sub.benefits.modifiers);
+            self.add_units(Origin::Subdoctrine, name, &sub.benefits.units);
+            self.equipment.extend(sub.benefits.equipment.iter().cloned());
+            for reward in sub.rewards.iter().take(usize::from(chosen.rewards)) {
+                let key = String::from_utf8_lossy(&reward.token).into_owned();
+                self.add(Origin::Subdoctrine, &key, &reward.benefits.modifiers);
+                self.add_units(Origin::Subdoctrine, &key, &reward.benefits.units);
+                self.equipment.extend(reward.benefits.equipment.iter().cloned());
+            }
+            if usize::from(chosen.rewards) >= sub.rewards.len()
+                && let Some((name, grand)) = grand
+            {
+                let track = token(track);
+                if let Some((_, milestone)) =
+                    grand.tracks.iter().position(|held| *held == track).and_then(|at| grand.milestone_benefits.get(at))
+                {
+                    self.add(Origin::GrandDoctrine, name, &milestone.modifiers);
+                    self.add_units(Origin::GrandDoctrine, name, &milestone.units);
+                    self.equipment.extend(milestone.equipment.iter().cloned());
+                }
+            }
+        }
+    }
+
     pub fn total(&self) -> Factors {
         let mut sum = Factors::default();
         for source in &self.sources {
@@ -115,41 +154,8 @@ pub fn nation_bonuses(content: &Content, nation: &Nation) -> Bonuses {
             }
         }
     }
-    let doctrines = &content.doctrines.tactic_sources;
-    let grand = nation.doctrine.grand.as_ref().and_then(|name| Some((name, doctrines.grand.get(&token(name))?)));
-    bonuses.unknown.extend(nation.doctrine.grand.iter().filter(|_| grand.is_none()).cloned());
-    if let Some((name, grand)) = grand {
-        bonuses.add(Origin::GrandDoctrine, name, &grand.benefits.modifiers);
-        bonuses.add_units(Origin::GrandDoctrine, name, &grand.benefits.units);
-        bonuses.equipment.extend(grand.benefits.equipment.iter().cloned());
-    }
-    for (track, chosen) in &nation.doctrine.tracks {
-        let Some(sub) = doctrines.sub.get(&token(&chosen.subdoctrine)) else {
-            bonuses.unknown.insert(chosen.subdoctrine.clone());
-            continue;
-        };
-        let name = &chosen.subdoctrine;
-        bonuses.add(Origin::Subdoctrine, name, &sub.benefits.modifiers);
-        bonuses.add_units(Origin::Subdoctrine, name, &sub.benefits.units);
-        bonuses.equipment.extend(sub.benefits.equipment.iter().cloned());
-        for reward in sub.rewards.iter().take(usize::from(chosen.rewards)) {
-            let key = String::from_utf8_lossy(&reward.token).into_owned();
-            bonuses.add(Origin::Subdoctrine, &key, &reward.benefits.modifiers);
-            bonuses.add_units(Origin::Subdoctrine, &key, &reward.benefits.units);
-            bonuses.equipment.extend(reward.benefits.equipment.iter().cloned());
-        }
-        if usize::from(chosen.rewards) >= sub.rewards.len()
-            && let Some((name, grand)) = grand
-        {
-            let track = token(track);
-            if let Some((_, milestone)) =
-                grand.tracks.iter().position(|held| *held == track).and_then(|at| grand.milestone_benefits.get(at))
-            {
-                bonuses.add(Origin::GrandDoctrine, name, &milestone.modifiers);
-                bonuses.add_units(Origin::GrandDoctrine, name, &milestone.units);
-                bonuses.equipment.extend(milestone.equipment.iter().cloned());
-            }
-        }
+    for doctrine in std::iter::once(&nation.doctrine).chain(&nation.other_doctrines) {
+        bonuses.add_doctrine(content, doctrine);
     }
     for token in nation.ideas.iter().filter(|token| !nation.bonuses.contains_key(*token)) {
         let Some(held) = content.officials.spirit(&content.ideas, token) else {
@@ -192,11 +198,21 @@ struct Leading {
     attack: i64,
     night_attack: i64,
     units: Vec<(String, Factors, i64)>,
+    task_forces: i64,
+    rests: i32,
 }
 
 impl Leading {
+    fn general(&self) -> Lead {
+        Lead { factors: self.total, attack: self.attack, night_attack: self.night_attack, rests: self.rests }
+    }
+
+    fn at_first(&self) -> Factors {
+        if self.rests > 0 { Factors::default() } else { self.total }
+    }
+
     fn over(&self, kind: &UnitType) -> Lead {
-        let mut lead = Lead { factors: self.total, attack: self.attack, night_attack: self.night_attack };
+        let mut lead = self.general();
         for (name, block, attack) in &self.units {
             if *name == kind.key || kind.categories.contains(name) {
                 lead.factors.add(block);
@@ -207,7 +223,8 @@ impl Leading {
     }
 }
 
-fn leading(content: &Content, commander: &Commander, terrain: &str) -> Leading {
+fn leading(scenery: &Scenery<'_>, side: &Side, commander: &Commander) -> Leading {
+    let (content, terrain) = (scenery.content, scenery.setup.conditions.terrain.as_str());
     let mut bonuses = Bonuses::default();
     let (mut attack, mut night_attack) = (0, 0);
     let mut units = Vec::new();
@@ -240,10 +257,35 @@ fn leading(content: &Content, commander: &Commander, terrain: &str) -> Leading {
             units.push((unit.adjuster.key.to_ascii_lowercase(), gathered(&unit.block), unit.adjuster.attack));
         }
     }
-    Leading { total: bonuses.total(), bonuses, attack, night_attack, units }
+    let led = side.nations.iter().enumerate().flat_map(|(at, nation)| nation.forces.iter().enumerate().map(move |(force, held)| (at, force, held)));
+    let led = led.filter(|(.., force)| side.commands(force) == Some(commander)).map(|(at, force, held)| (at, held.identity.unwrap_or(force as u64)));
+    let led = i64::try_from(led.collect::<BTreeSet<_>>().len()).unwrap_or(i64::MAX);
+    let task_forces = i64::from(commander.fleet_task_forces).max(led);
+    let own = bonuses.others.get("skill_bonus_factor").copied().unwrap_or(0);
+    let share = (attended(scenery.rules, task_forces) + own).max(0);
+    let through = |factors: &Factors| {
+        let mut held = Factors::default();
+        held.add_scaled(factors, share);
+        held
+    };
+    for source in &mut bonuses.sources {
+        source.factors = through(&source.factors);
+    }
+    for (_, factors, attack) in &mut units {
+        (*factors, *attack) = (through(factors), percent(*attack, share - SCALE));
+    }
+    Leading {
+        total: bonuses.total(),
+        bonuses,
+        attack: percent(attack, share - SCALE),
+        night_attack: percent(night_attack, share - SCALE),
+        units,
+        task_forces,
+        rests: i32::try_from(commander.rests).unwrap_or(i32::MAX),
+    }
 }
 
-fn admiral(content: &Content, commander: &Commander, effect: Factors) -> Admiral {
+fn admiral(content: &Content, commander: &Commander, leading: &Leading) -> Admiral {
     let skills = &content.leaders.skills;
     let costs = (commander.level..).map_while(|level| skills.next_required_experience(level, ADMIRAL).flatten()).map(|cost| i64::from(cost) * SCALE).collect();
     let grades = [Component::Attack, Component::Defense, Component::Maneuvering, Component::Coordination].map(|component| {
@@ -260,7 +302,7 @@ fn admiral(content: &Content, commander: &Commander, effect: Factors) -> Admiral
     let held = [commander.attack, commander.defence, commander.maneuvering, commander.coordination];
     Admiral {
         level: commander.level,
-        effect,
+        effect: leading.total,
         gained: Factors::default(),
         experience: commander.experience,
         costs,
@@ -268,7 +310,8 @@ fn admiral(content: &Content, commander: &Commander, effect: Factors) -> Admiral
         grades,
         weights,
         ships: i64::from(commander.fleet_ships),
-        task_forces: i64::from(commander.fleet_task_forces),
+        task_forces: leading.task_forces,
+        rests: leading.rests,
     }
 }
 
@@ -716,8 +759,10 @@ impl Command<'_> {
         let leads: Arc<[Lead]> = self.leaders.iter().map(|leading| leading.over(kind)).collect();
         let mut factors = self.country;
         if let Some(admiral) = admiral {
-            sources.extend(self.leaders[admiral].bonuses.sources.iter().cloned());
-            factors.add(&leads[admiral].factors);
+            if leads[admiral].rests == 0 {
+                sources.extend(self.leaders[admiral].bonuses.sources.iter().cloned());
+                factors.add(&leads[admiral].factors);
+            }
         }
         let weather_index = stat_index(b"naval_weather_penalty_factor").map_err(io::Error::other)?;
         let exposure = weather_index.and_then(|index| composed.stats.get(index)).copied().unwrap_or(SCALE) - SCALE + self.exposed();
@@ -810,7 +855,7 @@ impl Command<'_> {
     fn station(&self, scenery: &Scenery<'_>, task_force: &TaskForce, ships: &[Ship], range: Range<usize>, seas: &[Factors]) -> Station {
         let content = scenery.content;
         let mines = operation::mine_share(scenery.rules, self.mines, ships, &self.country);
-        let leader = ships.first().and_then(|ship| ship.admiral).map_or_else(Factors::default, |admiral| self.leaders[admiral].total);
+        let leader = ships.first().and_then(|ship| ship.admiral).map_or_else(Factors::default, |admiral| self.leaders[admiral].at_first());
         let mut command = self.country;
         command.add(&leader);
         command.add(&self.headquarters);
@@ -846,8 +891,8 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     let conditions = &scenery.setup.conditions;
     let held: &Side = &scenery.setup.sides[at];
     let commanders = held.commanders();
-    let leaders: Vec<Leading> = commanders.iter().map(|commander| leading(content, commander, &conditions.terrain)).collect();
-    let admirals = commanders.iter().zip(&leaders).map(|(commander, leading)| admiral(content, commander, leading.total)).collect();
+    let leaders: Vec<Leading> = commanders.iter().map(|commander| leading(scenery, held, commander)).collect();
+    let admirals = commanders.iter().zip(&leaders).map(|(commander, leading)| admiral(content, commander, leading)).collect();
     let (toward, dominance) = if at == 0 { (1, conditions.dominance) } else { (-1, SCALE - conditions.dominance) };
     let mut force = Force { admirals, controls_region: dominance >= scenery.rules.hunting.control_threshold, ..Force::default() };
     let (mut wings, mut berths, mut classes) = (Vec::new(), Vec::new(), Vec::new());
@@ -957,7 +1002,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     }
     force.supports = aids.given;
     if held.convoys > 0 {
-        let leads = leaders.iter().map(|leading| Lead { factors: leading.total, ..Lead::default() }).collect();
+        let leads = leaders.iter().map(|leading| Lead { attack: 0, night_attack: 0, ..leading.general() }).collect();
         convoys(scenery, held, leads, &mut force, &mut berths, &mut waters, problems)?;
     }
     Ok(Built { force, wings, berths, classes, command, waters, unknown })
@@ -983,6 +1028,7 @@ fn convoys(
         modules: BTreeMap::new(),
         upgrades: BTreeMap::new(),
         maker: None,
+        built_as: None,
     };
     let bonuses = held.nations.first().map(|nation| nation_bonuses(content, nation)).unwrap_or_default();
     let composed = bonuses.of_design(content, &design).and_then(|bonuses| compose(content, &design, &bonuses)).map_err(io::Error::other)?;

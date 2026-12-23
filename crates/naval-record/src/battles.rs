@@ -3,7 +3,8 @@ use crate::interceptions::{self, Interceptions};
 use crate::ships::{Afloat, Battle, nations};
 use crate::sources::{Bonuses, Sources};
 use crate::wings::Raids;
-use crate::{NavalBattleKey, Notes, Read, Source, commander, conditions};
+use crate::commander::{self, Rests};
+use crate::{NavalBattleKey, Notes, Read, Source, conditions};
 use naval_setup::setup::{Attacker, Conditions, Setup, Side};
 use recording::{At, Generation, HourRows, Refusal, TableId};
 use replay_data::rows::{
@@ -20,7 +21,7 @@ const COURSE: [Table; 5] =
     [Table::CountryLinks, Table::Countries, Table::NavalBattles, Table::NavalCombats, Table::NavalCombatParticipants];
 const RESULT: [Table; 3] = [Table::NavalResultObservations, Table::NavalResultSources, Table::NavalCombatResultDetails];
 const JOINING: [Table; 2] = [Table::NavalCombatParticipants, Table::NavalCombatShips];
-const ORDERS: [Table; 2] = [Table::TaskForces, Table::NavalCombatDetails];
+const ORDERS: [Table; 3] = [Table::TaskForces, Table::NavalCombatDetails, Table::NavalMissionCommanders];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BattleChoice {
@@ -237,6 +238,7 @@ fn joining(source: &Source<'_>, combat: u64, hour: i32, last: i32) -> Result<(Ve
 #[derive(Debug, Default)]
 struct Told {
     ordered_out: BTreeMap<u64, u32>,
+    rests: Rests,
     raids: [Raids; 2],
 }
 
@@ -250,12 +252,17 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>) -> Resul
         let forces = rows::<tables::TaskForces>(&read).iter().map(|force| (force.id, (force.mission, force.route_count > 0)));
         let details = rows::<tables::NavalCombatDetails>(&read).iter().find(|row| row.key() == u128::from(combat));
         let raids = [0, 1].map(|side| details.map(|row| ashore(&row.sides[side].planes, start)).unwrap_or_default());
-        Ok::<_, Refusal>((hour - start, forces.collect::<BTreeMap<_, _>>(), raids))
+        let leaders: Vec<(u64, bool)> = commander::resting(rows::<tables::NavalMissionCommanders>(&read)).collect();
+        Ok::<_, Refusal>((hour - start, forces.collect::<BTreeMap<_, _>>(), leaders, raids))
     });
     let mut before: BTreeMap<u64, (u32, bool)> = BTreeMap::new();
     let mut found = Told::default();
     for told in read {
-        let (hour, now, raids) = told?;
+        let (hour, now, leaders, raids) = told?;
+        for (leader, resting) in leaders {
+            let held = found.rests.entry(leader).or_insert_with(|| (!resting).then_some(0));
+            *held = held.or_else(|| u32::try_from(hour).ok().filter(|_| !resting));
+        }
         for (held, more) in found.raids.iter_mut().zip(raids) {
             for (wing, joins) in more {
                 held.entry(wing).and_modify(|first| *first = joins.min(*first)).or_insert(joins);
@@ -319,9 +326,9 @@ fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, la
         ships.push(ship);
     }
     let mut side = Side {
-        commander: commander::read(held, commander, notes),
+        commander: commander::read(held, commander, &told.rests, notes),
         admirals: commander::roster(held, &ships.iter().map(|ship| ship.slot).collect(), notes),
-        nations: nations(held, &ships, &Battle { convoys: owners, region, raids: told.raids[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), joined: Some(joined) }, commander, notes),
+        nations: nations(held, &ships, &Battle { convoys: owners, region, raids: told.raids[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), rests: told.rests.clone(), joined: Some(joined) }, commander, notes),
         convoys,
         ..Side::default()
     };

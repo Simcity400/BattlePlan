@@ -164,6 +164,7 @@ pub struct Lead {
     pub factors: Factors,
     pub attack: i64,
     pub night_attack: i64,
+    pub rests: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,7 +205,7 @@ pub struct Ship {
 impl Ship {
     pub fn unled(&self) -> Factors {
         let mut factors = self.factors;
-        if let Some(lead) = self.admiral.and_then(|admiral| self.leads.get(admiral)) {
+        if let Some(lead) = self.admiral.and_then(|admiral| self.leads.get(admiral)).filter(|lead| lead.rests == 0) {
             factors.add_scaled(&lead.factors, -SCALE);
         }
         factors

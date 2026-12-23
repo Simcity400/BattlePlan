@@ -9,7 +9,7 @@ use content_reader_parser::tokens::Token;
 use naval_loadout::admirals::{self, Admiral};
 use naval_loadout::content::Content;
 use naval_loadout::design::{self, compose};
-use naval_loadout::history::{self, Date, Start, StartDesign, StartShip};
+use naval_loadout::history::{self, Date, School, Start, StartDesign, StartShip};
 use naval_loadout::planes::Task;
 use naval_setup::SCALE;
 use naval_setup::catalogue::{Navy, Role};
@@ -193,6 +193,7 @@ impl<'a> Quarters<'a> {
             modules: made.modules.iter().map(|(slot, module)| (slot.clone(), module.to_ascii_lowercase())).filter(|(_, module)| module != "empty").collect(),
             upgrades: made.upgrades.iter().map(|(upgrade, &level)| (upgrade.to_ascii_lowercase(), level)).filter(|(_, level)| *level > 0).collect(),
             maker: made.maker.as_ref().map(|maker| Maker { organisation: maker.clone(), traits: BTreeSet::new() }),
+            built_as: None,
         }
     }
 
@@ -218,7 +219,7 @@ impl<'a> Quarters<'a> {
             notes.insert(format!("These files hold no {name} design for the {standard} hull, so its ships use the standard one"));
         }
         match planes::default_modules(self.content, hull) {
-            Ok(modules) => Ok(Some(Design { name, hull: lower(&hull.name), modules, upgrades: BTreeMap::new(), maker: None })),
+            Ok(modules) => Ok(Some(Design { name, hull: lower(&hull.name), modules, upgrades: BTreeMap::new(), maker: None, built_as: None })),
             Err(why) => {
                 notes.insert(format!("{name}: {why}"));
                 Ok(None)
@@ -226,13 +227,13 @@ impl<'a> Quarters<'a> {
         }
     }
 
-    fn doctrine(&self, start: &Start, notes: &mut BTreeSet<String>) -> Doctrine {
-        let mut doctrine = Doctrine { grand: start.grand_doctrine.as_ref().map(|name| name.to_ascii_lowercase()), tracks: BTreeMap::new() };
+    fn doctrine(&self, school: &School, notes: &mut BTreeSet<String>) -> Doctrine {
+        let mut doctrine = Doctrine { grand: Some(school.grand.to_ascii_lowercase()), tracks: BTreeMap::new() };
         let standard = self.content.defines.fixed5("NDoctrines", "DEFAULT_REWARD_MASTERY").ok();
-        for name in &start.subdoctrines {
+        for name in school.subdoctrines.values() {
             let Some(held) = self.content.doctrines.tactic_sources.sub.get(&Token::c_str(name.as_bytes())) else { continue };
             let Some(Token::Name(track)) = held.tracks.first() else { continue };
-            let mastery = start.mastery.get(name).copied().unwrap_or(0);
+            let mastery = school.mastery.get(name).copied().unwrap_or(0);
             let (mut needed, mut rewards) = (0_i64, 0_u8);
             for reward in &held.rewards {
                 let Some(step) = (if reward.mastery == 0 { standard } else { Some(reward.mastery) }) else {
@@ -261,6 +262,7 @@ impl<'a> Quarters<'a> {
             experience: 0,
             fleet_ships: 0,
             fleet_task_forces: 0,
+            rests: 0,
             attack: admiral.attack,
             defence: admiral.defense,
             maneuvering: admiral.maneuvering,
@@ -341,10 +343,12 @@ impl<'a> Quarters<'a> {
 
     pub fn muster(&self, starts: &Starts<'_>, start: &Start) -> io::Result<Muster> {
         let mut notes: BTreeSet<String> = start.skipped.iter().filter(|note| !note.ends_with("which holds nothing this reads")).cloned().collect();
+        let (naval, others): (Vec<&School>, Vec<&School>) = start.doctrines.iter().partition(|school| school.naval);
         let mut nation = Nation {
             tag: start.tag.clone(),
             technologies: start.technologies.clone(),
-            doctrine: self.doctrine(start, &mut notes),
+            doctrine: naval.first().map(|school| self.doctrine(school, &mut notes)).unwrap_or_default(),
+            other_doctrines: others.into_iter().map(|school| self.doctrine(school, &mut notes)).collect(),
             ideas: start.ideas.iter().cloned().collect(),
             bonuses: start.bonuses.clone(),
             designs: Vec::new(),

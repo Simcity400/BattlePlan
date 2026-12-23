@@ -1026,7 +1026,7 @@ const ADMIRAL: u32 = 63;
 const ADMIRALS: u32 = 4;
 const NAVAL_LEADER: u8 = 2;
 const NAVAL_PORTRAIT: u32 = 2;
-const MADE_UP: &str = "type: 73, id: 2447army_chief";
+const MADE_UP: &str = "generic_zz_clerk_army_chief";
 const TRAINED_AT: u32 = 3;
 
 struct Afloat {
@@ -1105,7 +1105,10 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         ),
         TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: TRAINED_AT, token: token(TRAINED), ..Default::default() }]),
         TableRows::DynamicModifiers(vec![DynamicModifierRow { country: own, enabled: 1, token: SEA_SPIRIT.as_bytes().to_vec(), values: vec![SCALE / 5], ..Default::default() }]),
-        TableRows::Characters(vec![CharacterRow { id: ADMIRAL, country: own, name: ADMIRAL_NAME.as_bytes().to_vec(), token: b"ZZA_marsk".to_vec(), ..Default::default() }]),
+        TableRows::Characters(vec![
+            CharacterRow { id: CLERK, country: own, token: b"generic_zz_clerk".to_vec(), template_present: 1, template_generated: 1, ..Default::default() },
+            CharacterRow { id: ADMIRAL, country: own, name: ADMIRAL_NAME.as_bytes().to_vec(), token: b"ZZA_marsk".to_vec(), ..Default::default() },
+        ]),
         TableRows::CharacterPortraits(vec![CharacterPortraitRow {
             character: ADMIRAL,
             portraits: vec![CharacterPortrait { category: NAVAL_PORTRAIT, size: PORTRAIT_LARGE, is_set: 1, kind: 0, identity: ADMIRAL_PORTRAIT.as_bytes().to_vec() }],

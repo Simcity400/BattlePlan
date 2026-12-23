@@ -41,14 +41,20 @@ pub struct Start {
     pub ideas: Vec<String>,
     pub bonuses: BTreeMap<String, BTreeMap<String, i64>>,
     pub focuses: Vec<String>,
-    pub grand_doctrine: Option<String>,
-    pub subdoctrines: Vec<String>,
-    pub mastery: BTreeMap<String, i64>,
+    pub doctrines: Vec<School>,
     pub designs: Vec<StartDesign>,
     pub fleets: Vec<Fleet>,
     pub admirals: Vec<String>,
     pub created_admirals: Vec<Admiral>,
     pub skipped: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct School {
+    pub naval: bool,
+    pub grand: String,
+    pub subdoctrines: BTreeMap<usize, String>,
+    pub mastery: BTreeMap<String, i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +112,7 @@ pub fn read(layers: &ResolvedLayers, tag: &str, date: Date) -> io::Result<Start>
     let mut reader = Reader::new(layers, &library, tag, date);
     reader.history()?;
     reader.fleets()?;
-    let Reader { mut start, recruits, tracks, variables, spirits, .. } = reader;
+    let Reader { mut start, recruits, schools, variables, spirits, .. } = reader;
     let dynamics = spirits::dynamics(layers)?;
     for token in spirits {
         match dynamics.find(&token) {
@@ -122,7 +128,7 @@ pub fn read(layers: &ResolvedLayers, tag: &str, date: Date) -> io::Result<Start>
         }
     }
     let roster = admirals::roster(layers)?;
-    start.subdoctrines = tracks.into_values().collect();
+    start.doctrines = schools.into_values().collect();
     start.admirals = recruits.into_iter().filter(|token| roster.admirals.contains_key(token)).collect();
     start.skipped.extend(roster.unread.iter().cloned());
     Ok(start)
@@ -241,8 +247,8 @@ impl Doctrines {
         Ok(doctrines)
     }
 
-    fn grand(&self, name: Option<&String>) -> Option<&Grand> {
-        self.grand.get(&name?.to_ascii_lowercase())
+    fn grand(&self, name: &str) -> Option<&Grand> {
+        self.grand.get(&name.to_ascii_lowercase())
     }
 }
 
@@ -386,7 +392,7 @@ struct Reader<'a> {
     source: String,
     start: Start,
     recruits: Vec<String>,
-    tracks: BTreeMap<usize, String>,
+    schools: BTreeMap<String, School>,
     variables: BTreeMap<String, i64>,
     spirits: BTreeSet<String>,
     land_oob: Option<String>,
@@ -403,7 +409,7 @@ impl<'a> Reader<'a> {
             source: String::new(),
             start: Start { tag: tag.to_owned(), date, ..Start::default() },
             recruits: Vec::new(),
-            tracks: BTreeMap::new(),
+            schools: BTreeMap::new(),
             variables: BTreeMap::new(),
             spirits: BTreeSet::new(),
             land_oob: None,
@@ -701,14 +707,14 @@ impl<'a> Reader<'a> {
     fn grand_doctrine(&mut self, value: &Value) {
         let Some(name) = word(value) else { return };
         let library = self.library;
-        match library.doctrines.grand(Some(&name)) {
-            Some(grand) if grand.naval => {
-                self.tracks.retain(|index, held| {
+        match library.doctrines.grand(&name) {
+            Some(grand) => {
+                let school = self.schools.entry(grand.folder.clone()).or_default();
+                school.subdoctrines.retain(|index, held| {
                     grand.tracks.get(*index) == library.doctrines.tracks.get(&held.to_ascii_lowercase())
                 });
-                self.start.grand_doctrine = Some(name);
+                (school.naval, school.grand) = (grand.naval, name);
             }
-            Some(_) => {}
             None => self.skip(&format!("the grand doctrine {name} is not in these files")),
         }
     }
@@ -722,42 +728,38 @@ impl<'a> Reader<'a> {
             return;
         };
         let folder = field(items, "folder").and_then(word);
-        let naval = library.doctrines.grand.values().any(|grand| {
-            grand.naval && grand.tracks.contains(track) && folder.as_ref().is_none_or(|folder| folder.eq_ignore_ascii_case(&grand.folder))
-        });
-        if !naval {
-            return;
-        }
-        let index = library.doctrines.grand(self.start.grand_doctrine.as_ref()).and_then(|grand| {
-            match field(items, "track").and_then(number) {
+        let wanted = |held: &str| folder.as_ref().is_none_or(|folder| folder.eq_ignore_ascii_case(held));
+        let place = self.schools.iter_mut().filter(|(folder, _)| wanted(folder)).find_map(|(_, school)| {
+            let grand = library.doctrines.grand(&school.grand)?;
+            let index = match field(items, "track").and_then(number) {
                 Some(index) => usize::try_from(index).ok().filter(|index| grand.tracks.get(*index) == Some(track)),
                 None => grand.tracks.iter().position(|held| held == track),
-            }
+            };
+            Some((index?, school))
         });
-        match index {
-            Some(index) => {
-                self.tracks.insert(index, name);
+        match place {
+            Some((index, school)) => {
+                school.subdoctrines.insert(index, name);
             }
-            None => self.skip(&format!("the subdoctrine {name} has no track in the active naval doctrine")),
+            None => self.skip(&format!("the subdoctrine {name} has no track in the active doctrines")),
         }
     }
 
     fn mastery(&mut self, items: &[Item]) {
         let library = self.library;
-        let Some(grand) = library.doctrines.grand(self.start.grand_doctrine.as_ref()) else { return };
         let Some(amount) = field(items, "amount").and_then(Value::scalar).and_then(script_fixed5) else {
             self.skip(&format!("mastery without an amount: {}", script(items)));
             return;
         };
         let wanted = |key: &str, held: &str| field(items, key).and_then(word).is_none_or(|name| name.eq_ignore_ascii_case(held));
-        if !wanted("folder", &grand.folder) || !wanted("grand_doctrine", self.start.grand_doctrine.as_deref().unwrap_or_default()) {
-            return;
-        }
         let index = field(items, "index").and_then(number);
-        for (at, name) in &self.tracks {
-            let track = grand.tracks.get(*at).map(String::as_str).unwrap_or_default();
-            if wanted("sub_doctrine", name) && wanted("track", track) && index.is_none_or(|index| usize::try_from(index) == Ok(*at)) {
-                *self.start.mastery.entry(name.clone()).or_default() += amount;
+        for (folder, School { grand, subdoctrines, mastery, .. }) in &mut self.schools {
+            let Some(known) = library.doctrines.grand(grand).filter(|_| wanted("folder", folder) && wanted("grand_doctrine", grand)) else { continue };
+            for (at, name) in subdoctrines {
+                let track = known.tracks.get(*at).map(String::as_str).unwrap_or_default();
+                if wanted("sub_doctrine", name) && wanted("track", track) && index.is_none_or(|index| usize::try_from(index) == Ok(*at)) {
+                    *mastery.entry(name.clone()).or_default() += amount;
+                }
             }
         }
     }

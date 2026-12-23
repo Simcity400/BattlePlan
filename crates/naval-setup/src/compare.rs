@@ -68,12 +68,13 @@ fn conditions(held: &Conditions, catalogue: &Catalogue) -> Vec<Fact> {
 
 fn side(held: &Side, catalogue: &Catalogue) -> Vec<Fact> {
     let Side { nations, commander, convoys, radar, mines, air_superiority, admirals: _, gaps: _ } = held;
-    let Commander { token: _, name: _, portrait: _, level, experience, fleet_ships, fleet_task_forces, attack, defence, maneuvering, coordination, traits } = commander;
+    let Commander { token: _, name: _, portrait: _, level, experience, fleet_ships, fleet_task_forces, rests, attack, defence, maneuvering, coordination, traits } = commander;
     let mut out: Vec<Fact> = vec![
         ("Admiral".into(), commander.title().unwrap_or(NONE).to_owned()),
         ("Admiral Level".into(), level.to_string()),
         ("Admiral Experience".into(), wording::fixed(*experience)),
         ("Admiral's Fleet".into(), format!("{fleet_ships} ships in {fleet_task_forces} task forces")),
+        ("Admiral's Bonuses Start After".into(), format!("{rests} hours")),
         ("Admiral Skills".into(), format!("{attack} / {defence} / {maneuvering} / {coordination}")),
         ("Convoys".into(), wording::count(*convoys)),
         ("Radar Cover".into(), share(*radar)),
@@ -89,9 +90,13 @@ fn side(held: &Side, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn design(held: &Design, catalogue: &Catalogue) -> Vec<Fact> {
-    let Design { name, hull: key, modules, upgrades, maker } = held;
+    let Design { name, hull: key, modules, upgrades, maker, built_as } = held;
     let hull = catalogue.hull(key);
     let mut out = vec![(format!("{name} Hull"), catalogue.named(key).to_owned())];
+    if let Some(class) = built_as {
+        let known = hull.and_then(|hull| hull.classes.iter().find(|held| held.key == *class));
+        out.push((format!("{name} Built As"), known.map_or(class, |held| &held.name).clone()));
+    }
     for (slot, module) in modules {
         let place = hull.and_then(|hull| hull.slots.iter().find(|held| held.key == *slot)).map_or(slot, |held| &held.name);
         out.push((format!("{name}: {place}"), catalogue.named(module).to_owned()));
@@ -168,13 +173,18 @@ fn wing(held: &AirGroup, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn nation(held: &Nation, catalogue: &Catalogue) -> Vec<Fact> {
-    let Nation { tag: _, technologies, doctrine, ideas, bonuses, designs, forces, planes, headquarters } = held;
+    let Nation { tag: _, technologies, doctrine, other_doctrines, ideas, bonuses, designs, forces, planes, headquarters } = held;
     let mut out: Vec<Fact> = forces.iter().flat_map(|held| force(held, designs, catalogue)).collect();
     out.extend(designs.iter().flat_map(|held| design(held, catalogue)));
     out.push(("Grand Doctrine".into(), doctrine.grand.as_deref().map_or(NONE, |key| catalogue.named(key)).to_owned()));
     for (track, held) in &doctrine.tracks {
         let name = catalogue.tracks.iter().find(|known| known.key == *track).map_or(track, |known| &known.name);
         out.push((name.clone(), format!("{}, {} rewards", catalogue.named(&held.subdoctrine), held.rewards)));
+    }
+    for held in other_doctrines {
+        let grand = held.grand.as_deref().map_or(NONE, |key| catalogue.named(key));
+        let tracks = held.tracks.values().map(|track| format!("{} with {} rewards", catalogue.named(&track.subdoctrine), track.rewards));
+        out.push((grand.to_owned(), std::iter::once("Followed".to_owned()).chain(tracks).collect::<Vec<_>>().join(", ")));
     }
     for held in catalogue.technologies.iter().filter(|held| technologies.contains(&held.item.key)) {
         out.push((held.item.name.clone(), "Researched".into()));

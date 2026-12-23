@@ -12,6 +12,8 @@ pub struct Design {
     pub upgrades: BTreeMap<String, u8>,
     #[serde(default)]
     pub maker: Option<Maker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_as: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +175,8 @@ pub struct Commander {
     pub fleet_ships: u32,
     #[serde(default, skip_serializing_if = "nothing")]
     pub fleet_task_forces: u32,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub rests: u32,
     pub attack: i32,
     pub defence: i32,
     pub maneuvering: i32,
@@ -255,6 +259,8 @@ pub struct Nation {
     pub technologies: BTreeSet<String>,
     #[serde(default)]
     pub doctrine: Doctrine,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_doctrines: Vec<Doctrine>,
     #[serde(default)]
     pub ideas: BTreeSet<String>,
     #[serde(default)]
