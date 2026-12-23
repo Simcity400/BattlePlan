@@ -137,6 +137,17 @@ impl Installed {
         content_reader_layers::playback(&self.identity, Ok(std::sync::Arc::new(pack)), &options).unwrap()
     }
 
+    fn updated(&self, game: &Path, from: &Path) -> content_reader_layers::content::ResolvedContent {
+        (0..)
+            .find_map(|round| {
+                let_the_file_clock_move_on(game.parent().unwrap());
+                std::fs::write(game.join(MOD_IDEAS), format!("ideas = {{ zz_update_{round} = {{ }} }}")).unwrap();
+                let content = self.mount_from(game);
+                (lock_of(&state_of(&content)) != lock_of(from)).then_some(content)
+            })
+            .unwrap()
+    }
+
     fn kept(&self, namespace: &str) -> Vec<PathBuf> {
         content_reader_layers::disk_cache::flush_async();
         let (mut folders, mut found) = (vec![self.options.cache_dir.join("map-cache")], Vec::new());
@@ -890,6 +901,11 @@ fn copied(from: &Path, to: &Path) {
     }
 }
 
+fn lock_of(state: &Path) -> String {
+    let names: Vec<&str> = state.iter().skip_while(|name| *name != "stacks").skip(1).map(|name| name.to_str().unwrap()).collect();
+    blake3::hash(names.join("/").as_bytes()).to_hex()[..3].to_owned()
+}
+
 fn state_of(content: &content_reader_layers::content::ResolvedContent) -> PathBuf {
     content.layers.saved().unwrap().entry("derived", "map_regions").parent().unwrap().parent().unwrap().to_owned()
 }
@@ -914,10 +930,7 @@ fn what_was_saved_for_files_from_before_an_update_goes_once_nobody_uses_it_and_n
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-outdated-{}", std::process::id())));
     let files = mod_files(&root.0);
     let campaign = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
-    let update = |ideas: &str| {
-        let_the_file_clock_move_on(&root.0);
-        std::fs::write(root.0.join("game").join(MOD_IDEAS), ideas).unwrap();
-    };
+    let game = root.0.join("game");
     let open = campaign.mount();
     let (before, _) = tidied(&open);
     let foreign = [
@@ -927,8 +940,7 @@ fn what_was_saved_for_files_from_before_an_update_goes_once_nobody_uses_it_and_n
     ];
     let left_behind = put(before.join("derived/.tmp.1.3"), &ours()[..20]);
 
-    update("ideas = { zz_b = { } }");
-    let updated = campaign.mount();
+    let updated = campaign.updated(&game, &before);
     let (after, _) = tidied(&updated);
     assert_ne!(before, after);
     assert!(before.join("derived/map_regions.bin").exists(), "a map that is still open keeps its files");
@@ -944,8 +956,7 @@ fn what_was_saved_for_files_from_before_an_update_goes_once_nobody_uses_it_and_n
         assert!(file.exists(), "{} is not ours to remove", file.display());
     }
 
-    update("ideas = { zz_c = { } }");
-    let (newest, _) = tidied(&campaign.mount());
+    let (newest, _) = tidied(&campaign.updated(&game, &after));
     assert_ne!(newest, after);
     assert_eq!(tidied(&updated), (after, false), "a clean-up of an older load");
     assert!(newest.join("derived/map_regions.bin").exists(), "leaves what came after it");
@@ -967,12 +978,10 @@ fn two_installations_keep_what_the_other_one_uses() {
         assert_eq!(tidied(&campaign.mount_from(&game)), (first.clone(), false), "used in turns, neither builds again");
         assert_eq!(tidied(&campaign.mount_from(&other)), (second.clone(), false));
     }
-    let_the_file_clock_move_on(&root.0);
-    std::fs::write(game.join("zz_update.txt"), "an update").unwrap();
-    std::fs::write(game.join(MOD_IDEAS), "ideas = { zz_b = { } }").unwrap();
-    let (updated, _) = tidied(&campaign.mount_from(&game));
+    let (updated, _) = tidied(&campaign.updated(&game, &first));
     assert_ne!(updated, first);
-    assert!(!first.exists() && second.join("derived/map_regions.bin").exists(), "an update is the updated one's alone");
+    assert!(!first.exists(), "what was saved before the update goes, but these files are left of it: {:#?}", below(&first));
+    assert!(second.join("derived/map_regions.bin").exists(), "the installation that was not updated keeps its own, but has: {:#?}", below(&second));
 }
 
 #[test]
@@ -990,6 +999,7 @@ fn nothing_is_saved_or_read_without_the_lock() {
     drop(campaign.mount());
     let locks: Vec<PathBuf> = below(&campaign.options.cache_dir.join("map-cache/stacks/.locks")).into_keys().collect();
     let [lock] = &locks[..] else { panic!("one folder, one lock: {locks:?}") };
+    assert_eq!(lock.file_name().unwrap(), &*lock_of(&state_of(&campaign.mount())));
     let removing = std::fs::File::options().write(true).open(lock).unwrap();
     removing.lock().unwrap();
     assert!(!names(), "a map that meets the clean-up at work does not wait");
@@ -1012,7 +1022,7 @@ fn nothing_is_removed_where_a_link_leads_elsewhere() {
     let (state, _) = tidied(&campaign.mount());
     let (stack, cache) = (state.parent().unwrap().to_owned(), campaign.options.cache_dir.clone());
     let game = state.file_name().unwrap().to_str().unwrap().rsplit_once('-').unwrap().1;
-    let outdated = stack.join(format!("installed-0123456789abcdef-{game}"));
+    let outdated = (0_u64..).map(|files| stack.join(format!("installed-{files:016x}-{game}"))).find(|outdated| lock_of(outdated) != lock_of(&state)).unwrap();
     copied(&state, &outdated);
     let data = outdated.join("derived").join("map_regions.bin");
     let map_cache = cache.join("map-cache");
