@@ -2398,6 +2398,7 @@ struct Statistics {
     validation_refusals: ValidationRefusals,
     hours: u64,
     campaign: Option<String>,
+    first_hour: Option<i32>,
     last_hour: Option<i32>,
     player: Option<ViewedFlag>,
     total_ns: u64,
@@ -2423,6 +2424,7 @@ impl Default for Statistics {
             validation_refusals: ValidationRefusals::default(),
             hours: 0,
             campaign: None,
+            first_hour: None,
             last_hour: None,
             player: None,
             total_ns: 0,
@@ -3894,6 +3896,7 @@ impl<S: Schedule> Processor<S> {
         collector_memory::terminal::committed_hour();
         let stats = &mut self.stats;
         stats.hours += 1;
+        stats.first_hour = campaign.tracker.first_recorded_hour();
         stats.campaign = Some(engine_allocation::string(&id)?);
         stats.last_hour = Some(clock.hour);
         stats.player = viewed;
@@ -4770,7 +4773,8 @@ impl<S: Schedule> Processor<S> {
         let callback = stats.callback.try_percentiles()?;
         let callback_work = stats.callback.status()?;
         let fields = status!({
-            "campaign": &stats.campaign, "hours": stats.hours, "last_hour": stats.last_hour,
+            "campaign": &stats.campaign, "hours": stats.hours,
+            "first_hour": stats.first_hour, "last_hour": stats.last_hour,
             "player": &stats.player,
             "total_ns": stats.total_ns, "p95_ns": callback.p95_ns,
             "callback_work": callback_work,
@@ -6430,6 +6434,8 @@ mod tests {
         // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
         // consuming it.
         unsafe { processor.frame(&load(ID, 9999, 30)) }.unwrap();
+        let status = serde_json::to_value(processor.status_fields().unwrap()).unwrap();
+        assert_eq!((&status["first_hour"], &status["last_hour"]), (&10.into(), &30.into()), "a campaign returned to still starts where it was first recorded");
         // SAFETY: This spool's frame and command processing have finished before its processor is
         // closed.
         unsafe { processor.detach() }.unwrap();

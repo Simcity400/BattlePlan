@@ -1205,7 +1205,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     }
     crate::menu::host::spot(ctx, crate::spotlight::Overlay { cuts: state.shown.clone(), opacity, hover });
     let count = state.selected.map(|pick| (pick, seen.uses.len()));
-    let shape = crate::menu::Surface { id: id(), label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(most), interactable: true, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Dialog, page: false, elevation: Some(c.modal_elevation) };
+    let shape = crate::menu::Surface { id: id(), label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(most), interactable: true, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Dialog, page: false, elevation: Some(c.modal_elevation), kept: None };
     let scope = kit_ui::PopoverScope::opened(!state.drawn, kit_ui::keyboard_led(ctx));
     let floating = kit.floating();
     let folded = crate::menu::toward(ctx, id().with("minimised"), state.minimised, kit.tokens.motion.control, snap);

@@ -383,6 +383,10 @@ impl BranchTracker {
         self.branches.iter().map(|history| &history.start)
     }
 
+    pub fn first_recorded_hour(&self) -> Option<Hour> {
+        self.branches.iter().filter_map(|history| history.recorded.first().copied()).min()
+    }
+
     pub fn recorded_hours(&self, branch: BranchId) -> Option<&[Hour]> {
         self.history(branch)
             .map(|history| history.recorded.as_slice())
