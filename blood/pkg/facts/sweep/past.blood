@@ -5,7 +5,7 @@ namespace facts.sweep
 pub struct Moves {
     /// Rows that are there and whose key or cells are new.
     pub touched: Vec<u32>
-    /// Rows that are gone.
+    /// Rows that moved and are not there now.
     pub died: Vec<u32>
     /// Whether the table is now whole, or no longer.
     pub stood: bool
@@ -136,7 +136,7 @@ fn Past.change(mut past: Past, table: u64, plane: u32, change: Change, bytes: [u
     if plane == ALIVE { put(mut past.tables.held[table].alive, row, change.state, change.number, bytes) } else { put(mut past.tables.held[table].planes[plane.to_u64()], row, change.state, change.number, bytes) }
     past.moves[table].touched.push(change.row)
 }
-/// Puts each moved row in its list once: those that are there under `touched`, the others under `died` if they were there.
+/// Puts each moved row in one list, once: under `touched` when it is there now, else under `died`.
 fn Past.settle(mut past: Past) {
     for table in 0..past.moves.len() {
         if past.moves[table].touched.is_empty() { continue }
