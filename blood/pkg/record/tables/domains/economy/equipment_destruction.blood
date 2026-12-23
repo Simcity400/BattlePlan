@@ -1,0 +1,56 @@
+/// Equipment that was destroyed, with the cause, and equipment of deleted divisions.
+namespace record.tables.domains.economy
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_division_equipment_deletion)
+pub struct DivisionEquipmentDeletionRow {
+    @record.rows.Row(key_shift: 0) pub division_handle: u64
+    pub country: u32
+    pub expeditionary_owner: u32
+    pub disposition: DivisionDeletionDisposition
+    pub cause: Option<game.values.equipment_destruction.Cause>
+}
+
+pub const EQUIPMENT_DESTRUCTION_PARTIAL_REASON: str = "equipment destruction first/branch interval is partial"
+
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell)
+@record.rows.Cell(kind: .U8, refusal: "unsupported equipment destruction coverage")
+pub enum EquipmentDestructionCoverage { Complete, SupplementalUnavailable, PartialInterval }
+
+/// What became of the equipment of a division that is gone.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell)
+@record.rows.Cell(kind: .U8, refusal: "unsupported division deletion disposition")
+pub enum DivisionDeletionDisposition { Loss, Returned, Merged, HqTransferred, VolunteerTransferred, ExileTransferred }
+
+pub fn DivisionDeletionDisposition.is_temporary_transfer(disposition: DivisionDeletionDisposition) -> bool { disposition is .VolunteerTransferred | .ExileTransferred }
+
+pub fn DivisionDeletionDisposition.as_str(disposition: DivisionDeletionDisposition) -> str {
+    match disposition {
+        .Loss => "loss"
+        .Returned => "returned"
+        .Merged => "merged"
+        .HqTransferred => "hq_transferred"
+        .VolunteerTransferred => "volunteer_transferred"
+        .ExileTransferred => "exile_transferred"
+    }
+}
+
+/// A lost division has a cause that can end one, any other has none.
+pub fn DivisionEquipmentDeletionRow.valid_disposition(row: DivisionEquipmentDeletionRow) -> bool {
+    match row.cause.cause {
+        .Some(cause) => row.disposition == .Loss && cause.is_division_deletion()
+        .None => row.disposition != .Loss
+    }
+}
+
+pub fn DivisionEquipmentDeletionRow.event_name(row: DivisionEquipmentDeletionRow) -> str {
+    match row.cause.cause {
+        .Some(cause) => cause.as_str()
+        .None => row.disposition.as_str()
+    }
+}
+
+priv fn check_division_equipment_deletion(row: DivisionEquipmentDeletionRow) fails { record.Invalid } {
+    if row.division_handle >> 32 == 0 { fail record.Invalid { why: "deleted division handle has a null id" } }
+    if !row.valid_disposition() { fail record.Invalid { why: "invalid division deletion disposition" } }
+}
