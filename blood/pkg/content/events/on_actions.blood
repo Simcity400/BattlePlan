@@ -1,10 +1,77 @@
+/// Events that the game fires for aces.
 namespace content.events.on_actions
 
 @derive(Eq, Default)
 pub struct AceEvents {
     pub ids: std.BTreeSet<Vec<u8>>
+    /// Where a file could not be read on.
     pub refusals: Vec<str>
 }
 
-pub fn AceEvents.load(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> AceEvents needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn AceEvents.holds(ace_events: AceEvents, token: str) -> bool { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Hooks, Hook, Weights }
+
+priv fn is_ace_hook(key: str) -> bool {
+    key is "on_ace_promoted" | "on_ace_killed" | "on_ace_killed_by_ace" | "on_ace_killed_other_ace" | "on_aces_killed_each_other" | "on_ace_killed_on_accident" | "on_non_ace_killed_other_ace"
+}
+/// The event as the game finds it, or its text where it has no such name.
+priv fn event_key(id: [u8]) -> Vec<u8> { content.events.identifier_key(id) catch { content.Refused { .. } => content.parser.lower(content.parser.c_string(id)) } }
+priv fn is_event(id: [u8]) -> bool {
+    let id = content.parser.c_string(id)
+    id.len() > 0 && id != b"0"
+}
+
+pub fn AceEvents.load(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> AceEvents needs { content.Reading } fails { content.Failure } {
+    let aces = AceEvents.default()
+    for path in content.layers.script_files(layers, "common/on_actions/", ".txt")? { aces.read(layers.words(), std.text.from_utf8_lossy(path), layers.read(path)?, names) }
+    aces
+}
+/// Whether the game fires the event for an ace.
+pub fn AceEvents.holds(aces: AceEvents, token: str) -> bool { aces.ids.contains(event_key(token)) }
+
+/// Adds what a file fires.
+pub fn AceEvents.read(mut aces: AceEvents, words: content.script.Vocabulary, path: str, bytes: [u8], names: content.script.key_names.KeyNames) {
+    let read = content.script.native.read<Node>(words, bytes, .SkipMark, .File(.File), .Some(names), { node, field =>
+        match node {
+            .File => if field.keyword_is("on_actions") { .Object(Node.Hooks) } else { .Skip }
+            .Hooks => if is_ace_hook(field.word()) { .Object(Node.Hook) } else { .Skip }
+            .Hook => match field.word() { "random_events" => .Object(Node.Weights), "effect" => .Effect, _ => .Skip }
+            .Weights => .One
+        }
+    })
+    if read.unsettled is .Some(gap) { aces.refusals.push("$path line ${gap.line}: ${gap.what}") }
+    for root in read.items {
+        if root.keyword_is("on_actions") && root.value.items() is .Some(hooks) {
+            for hook in hooks { if hook.keyword() is .Some(key) && is_ace_hook(content.script.native.fold_word(key)) && hook.value.items() is .Some(fields) { aces.read_hook(fields) } }
+        }
+    }
+}
+priv fn AceEvents.read_hook(mut aces: AceEvents, fields: [content.parser.Item]) {
+    for field in fields {
+        let .Some(inner) = field.value.items() else { continue }
+        if field.keyword_is("random_events") {
+            for weighted in inner { if weighted.value.scalar() is .Some(id) && is_event(id) { let _ = aces.ids.insert(event_key(id)) } }
+        } else if field.keyword_is("effect") {
+            aces.add_fired(inner)
+        }
+    }
+}
+priv fn AceEvents.add_fired(mut aces: AceEvents, effects: [content.parser.Item]) {
+    for effect in effects {
+        if !effect.keyword_is("country_event") {
+            if effect.value.items() is .Some(inner) { aces.add_fired(inner) }
+            continue
+        }
+        let id: Vec<u8> = if effect.value.scalar() is .Some(id) { id.to_vec() } else if effect.value.items() is .Some(fields) { last_text(fields, "id") } else { [] }
+        if is_event(id) { let _ = aces.ids.insert(event_key(id)) }
+    }
+}
+/// The value of the last field of the name, if that is no block.
+priv fn last_text(fields: [content.parser.Item], key: str) -> Vec<u8> {
+    let at = fields.len()
+    while at > 0 {
+        at -= 1
+        if fields[at].keyword_is(key) { return if fields[at].value.scalar() is .Some(text) { text.to_vec() } else { [] } }
+    }
+    []
+}

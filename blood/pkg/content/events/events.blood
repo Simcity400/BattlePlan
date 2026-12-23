@@ -1,8 +1,10 @@
+/// The game's events: what they say, offer and do.
 namespace content.events
 
 @derive(Eq, Default)
 pub struct Event {
     pub id: Vec<u8>
+    /// File and line.
     pub source: str
     pub titles: Vec<content.parser.Item>
     pub descriptions: Vec<content.parser.Item>
@@ -10,25 +12,233 @@ pub struct Event {
     pub option_triggers: Vec<Vec<content.parser.Item>>
     pub original_recipient_only: Vec<Option<bool>>
     pub immediate: Vec<content.parser.Item>
+    /// The effects of each option.
     pub options: Vec<Vec<content.parser.Item>>
     pub option_names: Vec<Vec<u8>>
     pub hidden: bool
+    /// Why what is said here may be incomplete.
     pub refused: Option<str>
 }
 
 @derive(Eq, Default)
 pub struct TitleKey {
     pub key: Option<Vec<u8>>
+    /// Why the choice may be another one, though every title says the same.
     pub unsettled: Option<str>
 }
 
-pub struct LazyEvents {}
+/// The text key of a title or description: its value, or the last `text` or `key` in its block.
+priv fn title_key(item: content.parser.Item) -> [u8] from { item } {
+    if item.value.scalar() is .Some(text) { return content.parser.c_string(text) }
+    if item.value.items() is .Some(fields) {
+        let at = fields.len()
+        while at > 0 {
+            at -= 1
+            if (fields[at].keyword_is("text") || fields[at].keyword_is("key")) && fields[at].value.scalar() is .Some(text) { return content.parser.c_string(text) }
+            if fields[at].keyword_is("text") || fields[at].keyword_is("key") { break }
+        }
+    }
+    []
+}
+priv fn Event.common_key(event: Event, candidates: [content.parser.Item], field: str) -> Option<[u8]> from { event, candidates } fails { content.Refused } {
+    if candidates.len() == 0 { return .None }
+    let key = title_key(candidates[0])
+    for item in candidates {
+        if title_key(item) != key {
+            fail content.Refused { why: "${event.source} event ${content.script.native.lossy(event.id)} has different $field candidates; exact selection needs historical triggers and an unrecorded high-resolution seed" }
+        }
+    }
+    if key.len() == 0 { .None } else { .Some(key) }
+}
+/// The text key of the description, if there is no choice.
+pub fn Event.sole_description_key(event: Event) -> Option<[u8]> from { event } fails { content.Refused } { event.common_key(event.descriptions, "description")? }
+pub fn Event.sole_title_key(event: Event) -> Option<[u8]> from { event } fails { content.Refused } { event.common_key(event.titles, "title")? }
 
-pub fn Event.sole_description_key(event: Event) -> Option<[u8]> from { event } fails { content.Refused } { sys.missing() }
-pub fn Event.sole_title_key(event: Event) -> Option<[u8]> from { event } fails { content.Refused } { sys.missing() }
-pub fn Event.deterministic_title_key(event: Event, matches: ([content.parser.Item]) -> bool fails E) -> TitleKey fails { content.Refused, E } { sys.missing() }
-pub fn LazyEvents.new(layers: content.layers.Layers, key_names: content.script.key_names.KeyNames) -> LazyEvents needs { content.Reading } { sys.missing() }
-pub fn LazyEvents.from_content(content: content.layers.Mount, key_names: content.script.key_names.KeyNames) -> LazyEvents { sys.missing() }
-pub fn LazyEvents.get(lazy_events: LazyEvents, id: [u8]) -> Event fails { content.Refused } { sys.missing() }
-pub fn LazyEvents.is_hidden(lazy_events: LazyEvents, id: [u8]) -> bool fails { content.Refused } { sys.missing() }
-pub fn LazyEvents.options(lazy_events: LazyEvents, name: [u8]) -> Vec<(Event, u64)> fails { content.Refused } { sys.missing() }
+/// The title that the game shows, if no chance decides. `matches` says whether conditions hold, or why nobody knows.
+pub fn Event.deterministic_title_key(event: Event, matches: ([content.parser.Item]) -> Result<bool, str>) -> TitleKey fails { content.Refused } {
+    if event.titles.len() == 0 { return TitleKey { key: .None, unsettled: .None } }
+    if event.titles.len() == 1 { return TitleKey { key: owned(event.sole_title_key()?), unsettled: .None } }
+    let common = try event.sole_title_key()
+    let chosen: Option<Vec<u8>> = .None
+    let several = false
+    for item in event.titles {
+        match matches(conditions_of(item)) {
+            .Ok(holds) => {
+                if holds {
+                    let key = title_key(item).to_vec()
+                    if chosen is .Some(first) { if first != key { several = true } } else { chosen = .Some(key) }
+                }
+            }
+            .Err(why) => {
+                if common is .Ok(key) { return TitleKey { key: owned(key), unsettled: .Some(why.clone()) } }
+                fail content.Refused { why: why.clone() }
+            }
+        }
+    }
+    if several { fail content.Refused { why: "${event.source} event ${content.script.native.lossy(event.id)} has different eligible title keys; title selection needs an unrecorded high-resolution seed" } }
+    let key = chosen ?? title_key(event.titles[0]).to_vec()
+    TitleKey { key: if key.len() == 0 { .None } else { .Some(key) }, unsettled: .None }
+}
+priv fn owned(key: Option<[u8]>) -> Option<Vec<u8>> { if key is .Some(key) { .Some(key.to_vec()) } else { .None } }
+/// Every condition in the item's `trigger` blocks.
+priv fn conditions_of(item: content.parser.Item) -> Vec<content.parser.Item> { if item.value.items() is .Some(fields) { triggers_in(fields) } else { [] } }
+priv fn triggers_in(fields: [content.parser.Item]) -> Vec<content.parser.Item> {
+    let conditions: Vec<content.parser.Item> = []
+    for field in fields { if field.keyword_is("trigger") && field.value.items() is .Some(inner) { for condition in inner { conditions.push(condition.clone()) } } }
+    conditions
+}
+
+/// The event's name as the game looks it up: the namespace in small letters and the number behind the last point.
+@overflow(wrap)
+pub fn identifier_key(id: [u8]) -> Vec<u8> fails { content.Refused } {
+    let id = content.parser.c_string(id)
+    let .Some(dot) = last_dot(id) else { fail content.Refused { why: "event ${content.script.native.lossy(id)} has no namespace; event lookup cannot resolve it" } }
+    if dot == 0 { fail content.Refused { why: "event namespace is empty" } }
+    let suffix: i32 = 0
+    for byte in id[dot + 1..] { suffix = suffix * 10 + byte.to_i8().to_i32() - 48 }
+    if suffix < 0 || suffix >= 100_000 { fail content.Refused { why: "event ${content.script.native.lossy(id)} suffix $suffix crosses a native namespace slot; registration order is unavailable" } }
+    let key = content.parser.lower(id[..dot + 1])
+    for byte in std.bytes.of_str("$suffix") { key.push(byte) }
+    key
+}
+fn last_dot(id: [u8]) -> Option<u64> {
+    let at = id.len()
+    while at > 0 {
+        at -= 1
+        if id[at] == '.' { return .Some(at) }
+    }
+    .None
+}
+
+fn is_event_word(word: str) -> bool { word is "country_event" | "news_event" | "state_event" | "unit_leader_event" | "operative_leader_event" }
+fn is_event_item(item: content.parser.Item) -> bool { item.keyword() is .Some(key) && is_event_word(content.script.native.fold_word(key)) }
+
+/// The scope is that in which the effects of the event are read, if it is known.
+@derive(Copy)
+priv enum Node { File, Event(Option<u32>), Choice(Option<u32>), Title, Mtth }
+
+/// The events of a file, whole.
+struct EventRead {
+    read: content.script.native.Read
+    /// The line of every event, also of those that were not wanted.
+    lines: Vec<u32>
+    /// Where in `read.items` they are.
+    places: Vec<u64>
+}
+
+/// Reads the events whose place in the file is wanted, or all.
+fn read_events(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames, wanted: Option<view std.BTreeSet<u32>>) -> EventRead {
+    let lines: Vec<u32> = []
+    let read = content.script.native.read<Node>(words, bytes, .SkipMark, .File(.File), .Some(names), { node, field =>
+        let key = field.word()
+        match node {
+            .File => {
+                if is_event_word(key) {
+                    lines.push(field.key.line)
+                    let known: Option<u32> = if key == "operative_leader_event" { .Some(content.script.scopes.ScopeKind.Character.bit()) } else { .None }
+                    if wanted is .Some(wanted) && !wanted.contains(lines.len().to_u32() - 1) { .Skip } else { .Object(Node.Event(known)) }
+                } else if key == "add_namespace" {
+                    .One
+                } else {
+                    .Skip
+                }
+            }
+            .Event(known) => match key {
+                "title" | "desc" => if field.opens() { .Object(Node.Title) } else { .One }
+                "immediate" | "after" => if known is .Some(kind) { .EffectIn(kind) } else { .Effect }
+                "option" => .Object(Node.Choice(known))
+                "trigger" | "show_major" => .Trigger
+                "mean_time_to_happen" => .Object(Node.Mtth)
+                "id" | "picture" | "is_triggered_only" | "major" | "hidden" | "fire_only_once" | "timeout_days" | "exclusive" | "fire_for_sender" | "minor_flavor" => .One
+                _ => .Skip
+            }
+            .Title => match key { "text" | "key" => .One, "trigger" => .Trigger, _ => .Skip }
+            .Choice(known) => match key {
+                "name" | "original_recipient_only" => .One
+                "trigger" => .Trigger
+                "ai_chance" => .Object(Node.Mtth)
+                _ => {
+                    let inside = content.script.native.Field { effect_scope: if known is .Some(_) { known } else { field.effect_scope }, ..field }
+                    content.script.effect_keys.shape(words, .Some(names), inside).map({ _ => Node.Choice(known) })
+                }
+            }
+            .Mtth => content.script.native.mean_time_to_happen(field)
+        }
+    })
+    let places: Vec<u64> = []
+    for at in 0..read.items.len() { if is_event_item(read.items[at]) { places.push(at) } }
+    EventRead { read, lines, places }
+}
+
+/// The text of the last field of the name; empty if there is none or it is a block.
+fn text_field(fields: [content.parser.Item], key: str) -> [u8] from { fields } {
+    let at = fields.len()
+    while at > 0 {
+        at -= 1
+        if fields[at].keyword_is(key) { return if fields[at].value.scalar() is .Some(text) { content.parser.c_string(text) } else { [] } }
+    }
+    []
+}
+fn option_name(fields: [content.parser.Item]) -> Vec<u8> { content.parser.read_string(text_field(fields, "name")) }
+
+fn EventRead.event(file: EventRead, source: str, ordinal: u64) -> Event fails { content.Refused } {
+    if ordinal >= file.places.len() { fail content.Refused { why: "$source: event ordinal $ordinal is not resolved by its native reader" } }
+    let place = file.places[ordinal]
+    let item: view content.parser.Item = file.read.items[place]
+    let operative = item.keyword_is("operative_leader_event")
+    let line = if ordinal < file.lines.len() { file.lines[ordinal] } else { 1 }
+    let event = Event.default()
+    event.source = "$source:$line"
+    let blockers: Vec<str> = []
+    if place < file.read.item_misreads.len() { add_blockers(mut blockers, file.read.item_misreads[place], operative) }
+    add_blockers(mut blockers, file.read.unattributed_misreads, operative)
+    if blockers.len() > 0 { event.refused = .Some("${event.source}: ${std.text.join(blockers, "; ")}") }
+    if ordinal + 1 == file.lines.len() && file.read.unsettled is .Some(cause) {
+        let partial = "${event.source}: partial native event read: ${cause.text()}"
+        let before = std.mem.replace(mut event.refused, .None)
+        event.refused = .Some(if operative && before is .Some(before) { "$before; $partial" } else { partial })
+    }
+    if item.value is .Block(fields) { event.fill(fields) }
+    event
+}
+priv fn add_blockers(mut blockers: Vec<str>, notes: [content.script.native.Misread], operative: bool) {
+    for note in notes {
+        if !(note.kind is .ParseFailure | .Unsettled | .Unsupported | .Refused) { continue }
+        let said = note.text()
+        if operative && (note.what.contains("parse scope unavailable") || note.what.starts_with("Deferred effect `remove_unit_leader_role`")) {
+            said = "the operative-leader event effect needs the scoped-object parser helper for the option scope: $said"
+        }
+        blockers.push(said)
+    }
+}
+priv fn Event.fill(mut event: Event, fields: [content.parser.Item]) {
+    event.id = text_field(fields, "id").to_vec()
+    event.picture = text_field(fields, "picture").to_vec()
+    event.hidden = content.parser.read_bool_field(fields, "hidden", false)
+    for field in fields {
+        if field.keyword_is("title") {
+            event.titles.push(field.clone())
+        } else if field.keyword_is("desc") {
+            event.descriptions.push(field.clone())
+        } else if field.keyword_is("immediate") {
+            if field.value is .Block(body) { for effect in body { event.immediate.push(effect.clone()) } }
+        } else if field.keyword_is("option") {
+            if field.value is .Block(body) { event.add_option(body) } else { event.add_option([]) }
+        }
+    }
+}
+priv fn Event.add_option(mut event: Event, body: [content.parser.Item]) {
+    event.option_names.push(option_name(body))
+    event.option_triggers.push(triggers_in(body))
+    let says = false
+    let effects: Vec<content.parser.Item> = []
+    for item in body {
+        if item.keyword_is("original_recipient_only") {
+            says = true
+        } else if !(item.keyword_is("name") || item.keyword_is("trigger") || item.keyword_is("ai_chance")) {
+            effects.push(item.clone())
+        }
+    }
+    event.original_recipient_only.push(if says { .Some(content.parser.read_bool_field(body, "original_recipient_only", false)) } else { .None })
+    event.options.push(effects)
+}
