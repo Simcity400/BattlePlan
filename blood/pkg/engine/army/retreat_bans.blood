@@ -1,0 +1,147 @@
+/// Which divisions may not retreat because their commander forbids it, and what else he does to their speed.
+namespace engine.army
+
+/// Bit 2 forbids the retreat of a defender, bit 3 that of an attacker, in the recording's own count.
+priv const BANNED_DEFENDING: u8 = 4
+priv const BANNED_ATTACKING: u8 = 8
+
+/// The six values of a commander that change how fast his divisions move, `.None` for one that he does not have.
+pub const RetreatBans.MOVEMENT_KEYS: [u32; 6] = [
+    game.values.modifier_keys.ARMY_SPEED_FACTOR
+    game.values.modifier_keys.ARMY_ARMOR_SPEED_FACTOR
+    game.values.modifier_keys.OUT_OF_SUPPLY_FACTOR
+    game.values.modifier_keys.COMBAT_WIDTH_FACTOR
+    game.values.modifier_keys.RIVER_CROSSING_FACTOR
+    game.values.modifier_keys.SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR
+]
+/// The same and the two bans, in rising order.
+priv const WANTED_KEYS: [u32; 8] = [
+    game.values.modifier_keys.ARMY_SPEED_FACTOR
+    game.values.modifier_keys.ARMY_ARMOR_SPEED_FACTOR
+    game.values.modifier_keys.OUT_OF_SUPPLY_FACTOR
+    game.values.modifier_keys.COMBAT_WIDTH_FACTOR
+    game.values.modifier_keys.RIVER_CROSSING_FACTOR
+    game.values.modifier_keys.SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR
+    game.values.modifier_keys.CANNOT_RETREAT_WHILE_DEFENDING
+    game.values.modifier_keys.CANNOT_RETREAT_WHILE_ATTACKING
+]
+
+/// Both sets of a commander: the ordinary one, then the one for divisions away from the headquarters' order.
+@derive(Copy, Eq)
+pub struct RetreatBans { pub leader: u64, pub ordinary: u8, pub alternate: u8, pub movement: [[Option<i64>; 6]; 2] }
+
+priv fn RetreatBans.read(leader: u64, memo: engine.world.DefinitionMemo) -> RetreatBans needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_leader(leader)?
+    let bans = RetreatBans { leader, ordinary: 0, alternate: 0, movement: [[.None; 6]; 2] }
+    for set in 0..2 {
+        let modifier = if set == 0 { ArmyLeader.MOVEMENT_MODIFIER } else { ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER }
+        let values: [engine.memory.ModifierValue; 8] = [engine.memory.ModifierValue { raw: 0, present: false }; 8]
+        engine.world.ModifierAccumulator.lookup_many_at(leader.wrapping_add(modifier.offset + ArmyLeader.MODIFIER_ACCUMULATOR), WANTED_KEYS, mut values)?
+        for i in 0..6 { if values[i].present { bans.movement[set][i] = .Some(values[i].raw) } }
+        let bits: u8 = 0
+        for i in 6..8 {
+            if values[i].present && engine.world.ModifierDefinition.effective_memo(WANTED_KEYS[i], values[i].raw, memo)? > 0 { bits |= if i == 6 { BANNED_DEFENDING } else { BANNED_ATTACKING } }
+        }
+        if set == 0 { bans.ordinary = bits } else { bans.alternate = bits }
+    }
+    bans
+}
+
+@derive(Copy, Eq)
+pub struct RetreatBanRow { pub division: u64, pub owner: u32, pub bans: u8 }
+
+/// The owners of so many divisions are not known, so none of them is listed.
+@derive(Copy, Eq)
+pub struct OwnersUnknown { pub divisions: u64 }
+
+/// The commanders of a pass over all divisions.
+pub struct Commanders {
+    priv places: Map<u64, u64>
+    priv bans: Vec<Result<Option<RetreatBans>, engine.memory.Refused>>
+    /// Each division with the place of its army, `.None` for a division without one.
+    priv divisions: Vec<(u64, Option<u64>)>
+    priv by_division: Map<u64, u64>
+}
+
+pub fn Commanders.new() -> Commanders { Commanders { places: Map.new(), bans: [], divisions: [], by_division: Map.new() } }
+
+/// What every army's commander says, in the order in which the armies were met.
+pub fn Commanders.bans(commanders: Commanders) -> [Result<Option<RetreatBans>, engine.memory.Refused>] { commanders.bans.view_of() }
+
+/// Pushes the divisions that may not retreat. `owner` turns a country's number into its slot, `.None` for a number that
+/// no country has, whose divisions are left out. `held` answers for a leader whose modifiers have not changed.
+pub fn Commanders.capture(
+    seeds: [DivisionSeed], source: engine.memory.Outcome, owner: u32 -> Result<Option<u32>, engine.memory.Refused>
+    mut output: Vec<RetreatBanRow>, held: u64 -> Option<RetreatBans>
+) -> Commanders needs { engine.memory.Game } fails { engine.memory.Refused, OwnersUnknown } {
+    if source is .Unavailable(_) { return refused("division retreat ban source unavailable")? }
+    if source.count() > seeds.len() { return refused("division source count invalid")? }
+    let owners: Vec<Option<u32>> = []
+    let unknown: u64 = 0
+    for seed in seeds[..source.count()] {
+        let .Some(raw) = seed.roster_owner else {
+            unknown += 1
+            continue
+        }
+        match owner(raw) {
+            .Ok(slot) => owners.push(slot)
+            .Err(_) => unknown += 1
+        }
+    }
+    if unknown != 0 { fail OwnersUnknown { divisions: unknown } }
+
+    let commanders = Commanders.new()
+    let memo = engine.world.DefinitionMemo.try_with_capacity(2)
+    let leaders = LeaderMemo.new()
+    for i in 0..owners.len() {
+        let .Some(group) = seeds[i].orders_group else { continue }
+        if owners[i].is_none() || group == 0 || commanders.places.contains(group) { continue }
+        commanders.places.insert(group, commanders.bans.len())
+        commanders.bans.push(try bans_of(group, seeds[i].selected, memo, held))
+    }
+    let rows: Vec<RetreatBanRow> = []
+    for i in 0..owners.len() {
+        let .Some(slot) = owners[i] else { continue }
+        let .Some(group) = seeds[i].orders_group else { return refused("division presentation field unreadable")? }
+        let place = commanders.places.lookup(group)
+        let bits = if place is .Some(at) { banned(settled(commanders.bans[at].clone())?, seeds[i], mut leaders)? } else { 0 }
+        commanders.by_division.insert(seeds[i].division, commanders.divisions.len())
+        commanders.divisions.push((seeds[i].division, place))
+        if bits != 0 { rows.push(RetreatBanRow { division: seeds[i].division, owner: slot, bans: bits }) }
+    }
+    output.append_copy(rows)
+    commanders
+}
+priv fn bans_of(group: u64, selected: Option<ArmyLeaderSelected>, memo: engine.world.DefinitionMemo, held: u64 -> Option<RetreatBans>) -> Option<RetreatBans> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let leader = if selected is .Some(known) && known.leader is .Some(address) { settled(address.clone())? } else { group_leader(group)? }
+    if leader == 0 { return .None }
+    let carried = held(leader)
+    if carried.is_some() { carried } else { .Some(RetreatBans.read(leader, memo)?) }
+}
+/// The bits that hold for a division, by the set that it goes by.
+priv fn banned(bans: Option<RetreatBans>, seed: DivisionSeed, mut leaders: LeaderMemo) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(both) = bans else { return 0 }
+    if both.ordinary == both.alternate { return both.ordinary }
+    let block = if seed.selected is .Some(selected) { settled(selected.block.clone())? } else { leaders.block(seed)? }
+    let .Some(found) = block else { return refused("retreat ban leader vanished")? }
+    let first = both.leader.wrapping_add(ArmyLeader.MODIFIER_ACCUMULATOR)
+    if found.accumulator == first.wrapping_add(ArmyLeader.MOVEMENT_MODIFIER.offset) { return both.ordinary }
+    if found.accumulator == first.wrapping_add(ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER.offset) { return both.alternate }
+    refused("retreat ban modifier block differs from the group's leader")?
+}
+
+/// The commander's six values for a division. `position` is where it is expected. `.None` when they are not known.
+pub fn Commanders.movement(commanders: Commanders, position: u64, division: u64, block: CommanderBlock) -> Option<[Option<i64>; 6]> {
+    let at = if position < commanders.divisions.len() && commanders.divisions[position].0 == division { position } else { commanders.by_division.lookup(division)? }
+    let place = commanders.divisions[at].1
+    let bans: Option<RetreatBans> = .None
+    if place is .Some(army) {
+        match commanders.bans[army] {
+            .Ok(known) => bans = known
+            .Err(_) => return .None
+        }
+    }
+    if block == .Nobody { return .Some([.None; 6]) }
+    let set: u64 = if block == .Ordinary { 0 } else { 1 }
+    .Some(bans?.movement[set])
+}

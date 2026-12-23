@@ -1,0 +1,126 @@
+/// What a division's way and speed depend on: its route, whom it attacks and which of its battalions sets the pace.
+namespace engine.army
+
+priv fn presented<T: engine.memory.Raw>(address: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(value) = engine.memory.read<T>(address) else { return refused(PRESENTATION)? }
+    value
+}
+priv fn presented_list(address: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(address, stride) else { return refused("division presentation array invalid")? }
+    list
+}
+/// Whether an object has this method table.
+priv fn has_table(pointer: u64, table: exe.Rva) -> bool needs { engine.memory.Game } {
+    let expected = exe.sites.at(table)
+    pointer != 0 && expected.is_some() && engine.memory.read<u64>(pointer) == expected
+}
+
+/// The definition of a province, checked against its number.
+pub fn Army.movement_definition(province: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !has_table(province, engine.world.Province.VTABLE_RVA) { return refused("movement province identity mismatch")? }
+    let place = object<engine.world.Province>(province)
+    let definition = place.expect(engine.world.Province.DEFINITION, PRESENTATION)?
+    let mismatch = "movement province definition mismatch"
+    if definition == 0 { return refused(mismatch)? }
+    if object<engine.world.ProvinceDefinition>(definition).expect(engine.world.ProvinceDefinition.ID, PRESENTATION)? != place.expect(engine.world.Province.ID, PRESENTATION)? { return refused(mismatch)? }
+    definition
+}
+pub fn Army.movement_province_array(state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { presented_list(state.wrapping_add(engine.world.GameState.PROVINCES.offset), 8)? }
+/// The province with this number, 0 for a number that has none.
+pub fn Army.movement_route_destination(provinces: engine.memory.List, id: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(slot) = provinces.element(id, 8) else { return refused("movement route province outside roster")? }
+    let .Some(province) = engine.memory.read<u64>(slot) else { return refused("movement route province unreadable")? }
+    if province == 0 { return 0 }
+    let _ = Army.movement_definition(province)?
+    if object<engine.world.Province>(province).expect(engine.world.Province.ID, PRESENTATION)? != id { return refused("movement route province identity mismatch")? }
+    province
+}
+pub fn Army.movement_route_province(state: u64, route: engine.memory.List, index: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let id = route_step(route, index)?
+    Army.movement_route_destination(Army.movement_province_array(state)?, id)?
+}
+priv fn route_step(route: engine.memory.List, index: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(at) = route.element(index, 4) else { return refused("movement route index invalid")? }
+    let .Some(id) = engine.memory.read<u32>(at) else { return refused("movement route id unreadable")? }
+    id
+}
+pub fn Army.movement_destination_controller(province: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    object<engine.world.Province>(province).expect(engine.world.Province.CONTROLLER, PRESENTATION)?.to_i32()
+}
+/// Whether the last province of a division's route belongs to an enemy.
+pub fn Army.movement_attacking(state: u64, army: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let route = presented_list(army.wrapping_add(Unit.ORDINARY_ROUTE_DATA.offset), 4)?
+    if route.count == 0 { return false }
+    let destination = Army.movement_route_province(state, route, route.count - 1)?
+    if destination == 0 { return false }
+    let controller = Army.movement_destination_controller(destination)?
+    if controller <= 0 { return false }
+    engine.country.Country.movement_enemy(state, controller.to_u32(), object<Unit>(army).expect(Unit.LOGICAL_OWNER, PRESENTATION)?)?
+}
+
+/// The battalion that a template's speed goes by.
+pub fn Army.movement_priority_unit(template: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !has_table(template, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA) { return refused("movement template identity mismatch")? }
+    let selected = object<engine.equipment.ReferencedDivisionTemplate>(template).expect(engine.equipment.ReferencedDivisionTemplate.PRIORITY_UNIT, PRESENTATION)?
+    if selected == 0 {
+        let grid = presented_list(template.wrapping_add(engine.equipment.ReferencedDivisionTemplate.REGIMENT_DATA.offset), 8)?
+        // The game counts in 16 bits.
+        let real: u16 = 0
+        let first: u64 = 0
+        grid.pointers(PRESENTATION) { index, battalion =>
+            if index == 0 { first = battalion }
+            if battalion != 0 && object<SubUnitDefinition>(battalion).expect(SubUnitDefinition.IS_REAL, PRESENTATION)? != 0 { real = real.wrapping_add(1) }
+        }?
+        selected = if real != 0 { first } else { nobody()? }
+    }
+    if !has_table(selected, SubUnitDefinition.VTABLE_RVA) && !has_table(selected, SubUnitDefinition.NULL_VTABLE_RVA) { return refused("movement selected unit identity mismatch")? }
+    selected
+}
+priv fn nobody() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer: Option<u64> = global(SubUnitDefinition.NULL_OBJECT_RVA)
+    let .Some(found) = pointer else { return refused(PRESENTATION)? }
+    found
+}
+
+/// A category of battalions has its own modifier of speed.
+priv const CATEGORY_MODIFIER_KEY: u64 = 0x60
+
+/// Pushes the modifiers that change a template's speed, or none of them.
+pub fn Army.movement_speed_keys(template: u64, mut keys: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let battalion = Army.movement_priority_unit(template)?
+    let found: Vec<u32> = []
+    let own = presented<u32>(battalion.wrapping_add(exe.sites.after_strength(SubUnitDefinition.SPEED_MODIFIER_KEY.offset)))?
+    if own != 0 { found.push(own) }
+    let categories = presented_list(battalion.wrapping_add(exe.sites.after_strength(SubUnitDefinition.CATEGORIES.offset)), 8)?
+    categories.pointers(PRESENTATION) { _, category =>
+        let key = presented<u32>(category.wrapping_add(CATEGORY_MODIFIER_KEY))?
+        if key != 0 { found.push(key) }
+    }?
+    keys.append_copy(found)
+}
+
+/// Whether the game lets a division take the railway, from the modifiers of its owner and of the state it stands in.
+/// The later ones are missing when an earlier one has settled it.
+pub fn Army.strategic_redeployment_inputs(
+    game_state: u64, owner_raw: u32, owner: u64, roster_owner: Option<u32>, current_state: () -> Result<u64, engine.memory.Refused>
+) -> game.values.strategic_action.StrategicRedeploymentInputs needs { engine.memory.Game } fails { game.values.strategic_action.StrategicActionFailure } {
+    let key = game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT
+    let country_modifier = engine.world.ModifierAccumulator.requested_effective_at(owner.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), key) catch { engine.memory.Refused { .. } => fail .CountryModifier }
+    let inputs = game.values.strategic_action.StrategicRedeploymentInputs { country_modifier, state_modifier: .None, friendly_state_modifier: .None }
+    if country_modifier != 0 { return inputs }
+    let .Ok(state) = current_state() else { fail .CurrentState }
+    if state == 0 { return inputs }
+    let .Some(roster) = roster_owner else { fail .StateModifier }
+    if !has_table(state, engine.world.State.VTABLE_RVA) { fail .StateModifier }
+    let accumulator = engine.world.State.country_modifier_accumulator(game_state, state, roster) catch { engine.memory.Refused { .. } => fail .StateModifier }
+    let state_modifier = engine.world.ModifierAccumulator.requested_effective_at(accumulator, key) catch { engine.memory.Refused { .. } => fail .StateModifier }
+    inputs.state_modifier = .Some(state_modifier)
+    if state_modifier != 0 { return inputs }
+    let .Some(controller) = object<engine.world.State>(state).read(engine.world.State.CONTROLLER) else { fail .Friendly }
+    let is_friendly = engine.country.Country.movement_friendly(game_state, owner_raw, controller) catch { engine.memory.Refused { .. } => fail .Friendly }
+    if is_friendly {
+        let friendly = engine.world.ModifierAccumulator.requested_effective_at(accumulator, game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT_FOR_CONTROLLER) catch { engine.memory.Refused { .. } => fail .FriendlyStateModifier }
+        inputs.friendly_state_modifier = .Some(friendly)
+    }
+    inputs
+}

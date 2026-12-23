@@ -1,0 +1,129 @@
+/// The commanders of many divisions, each army and each leader read once.
+namespace engine.army
+
+/// What a division knows of its commander: his address and his handle, the set of modifiers it goes by, and whether its
+/// army is in training. `leader` and `training` are `.None` for a division without an army.
+@derive(Eq)
+pub struct ArmyLeaderSelected {
+    pub leader: Option<Result<u64, engine.memory.Refused>>
+    pub handle: Option<u64>
+    pub block: Result<Option<MovementBlock>, engine.memory.Refused>
+    pub training: Option<Result<u8, engine.memory.Refused>>
+}
+
+@derive(Copy, Eq)
+pub struct GroupFields { pub leader: u64, pub training: u8, pub hq_provider: u64 }
+
+/// What an earlier hour read of armies and leaders and the game has not changed since.
+pub service SelectionCarry {
+    /// The handle of a leader.
+    fn leader(_leader: u64) -> Option<u64> { .None }
+    fn group(_group: u64) -> Option<GroupFields> { .None }
+    /// An army was read anew.
+    fn group_read(_group: u64, _fields: GroupFields) { }
+}
+pub layer SelectionCarry.Nothing: SelectionCarry { }
+
+/// How many armies and leaders there were, and how many of them were not read again.
+@derive(Copy, Eq)
+pub struct SelectionCounts { pub groups: u64 = 0, pub carried_groups: u64 = 0, pub leaders: u64 = 0, pub carried: u64 = 0 }
+
+priv struct GroupSelection { leader: Result<u64, engine.memory.Refused>, handle: Option<u64>, training: Result<u8, engine.memory.Refused>, hq_provider: Option<u64> }
+
+priv const SELECTED_GROUP: engine.memory.Shape<OrdersGroup> = engine.memory.Shape.new([
+    OrdersGroup.VTABLE_FIELD.part(), OrdersGroup.HANDLE.part(), OrdersGroup.HQ_PROVIDER.part(), OrdersGroup.LEADER.part(), OrdersGroup.TRAINING.part()
+])
+priv const LEADER_TABLE: engine.memory.Field<UnitLeader, u64> = engine.memory.Field { offset: 0 }
+priv const LEADER_HANDLE: engine.memory.Field<UnitLeader, u64> = engine.memory.Field { offset: 0x08 }
+priv const SELECTED_LEADER: engine.memory.Shape<UnitLeader> = engine.memory.Shape.new([LEADER_TABLE.part(), LEADER_HANDLE.part()])
+
+/// Fills in `selected` of every seed.
+pub fn ArmyLeader.capture_selections(mut seeds: [DivisionSeed]) -> SelectionCounts needs { engine.memory.Game, SelectionCarry } {
+    let counts = SelectionCounts {}
+    let groups: Map<u64, GroupSelection> = Map.new()
+    let unread: Vec<u64> = []
+    let armies: Vec<u64> = [seed.orders_group ?? 0 for seed in seeds]
+    for group in distinct(armies) {
+        counts.groups += 1
+        if SelectionCarry.group(group) is .Some(fields) {
+            counts.carried_groups += 1
+            groups.insert(group, GroupSelection { leader: .Ok(fields.leader), handle: .None, training: .Ok(fields.training), hq_provider: .Some(fields.hq_provider) })
+        } else { unread.push(group) }
+    }
+    let rows = engine.memory.gather(move unread, SELECTED_GROUP)
+    for row in 0..rows.len() { groups.insert(rows.object(row).address, read_group(rows, row)) }
+
+    let leaders: Vec<u64> = []
+    groups.for_each { _, group => if group.leader is .Ok(leader) { leaders.push(leader) } }
+    let handles = read_leaders(distinct(leaders), mut counts)
+    let memo = LeaderMemo.new()
+    for i in 0..seeds.len() {
+        let group = seeds[i].orders_group ?? 0
+        let found = groups.get_view(group)
+        let selected = ArmyLeaderSelected { leader: .None, handle: .None, block: .Ok(.None), training: .None }
+        if found is .Some(army) {
+            let leader = army.leader.clone()
+            if leader is .Ok(address) && handles.get_view(address) is .Some(handle) {
+                match handle {
+                    .Ok(number) => selected.handle = number
+                    .Err(refusal) => leader = .Err(engine.memory.Refused { why: refusal.why.clone() })
+                }
+            }
+            memo.know(group, leader, army.hq_provider)
+            selected.leader = .Some(move leader)
+            selected.training = .Some(army.training.clone())
+        }
+        selected.block = try memo.block(seeds[i])
+        seeds[i].selected = .Some(move selected)
+    }
+    counts
+}
+
+/// The numbers but 0, each once, in rising order.
+priv fn distinct(numbers: [u64]) -> Vec<u64> {
+    let sorted = [number for number in numbers if number != 0]
+    sorted.sort()
+    sorted.dedup()
+    sorted
+}
+
+priv fn read_group(rows: engine.memory.Gathered<OrdersGroup>, row: u64) -> GroupSelection needs { engine.memory.Game, SelectionCarry } {
+    let group = rows.object(row)
+    if !rows.is_whole(row) {
+        let training = group.read(OrdersGroup.TRAINING)
+        return GroupSelection {
+            leader: try group_leader(group.address)
+            handle: .None
+            training: if training is .Some(flag) { .Ok(flag) } else { .Err(engine.memory.Refused { why: "division presentation field unreadable" }) }
+            hq_provider: .None
+        }
+    }
+    let fields = GroupFields { leader: rows.get(row, OrdersGroup.LEADER) ?? 0, training: rows.get(row, OrdersGroup.TRAINING) ?? 0, hq_provider: rows.get(row, OrdersGroup.HQ_PROVIDER) ?? 0 }
+    let handle = rows.get(row, OrdersGroup.HANDLE) ?? 0
+    if !is_group_table(rows.get(row, OrdersGroup.VTABLE_FIELD) ?? 0) || handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE {
+        return GroupSelection { leader: .Err(engine.memory.Refused { why: HQ_ROOT.group.clone() }), handle: .None, training: .Ok(fields.training), hq_provider: .None }
+    }
+    SelectionCarry.group_read(group.address, fields)
+    GroupSelection { leader: .Ok(fields.leader), handle: .None, training: .Ok(fields.training), hq_provider: .Some(fields.hq_provider) }
+}
+
+/// The handle of each leader. It may be missing where he is known to be one.
+priv fn read_leaders(leaders: Vec<u64>, mut counts: SelectionCounts) -> Map<u64, Result<Option<u64>, engine.memory.Refused>> needs { engine.memory.Game, SelectionCarry } {
+    let handles: Map<u64, Result<Option<u64>, engine.memory.Refused>> = Map.new()
+    let unread: Vec<u64> = []
+    for leader in leaders {
+        counts.leaders += 1
+        let known = SelectionCarry.leader(leader)
+        if known.is_some() {
+            counts.carried += 1
+            handles.insert(leader, .Ok(known))
+        } else { unread.push(leader) }
+    }
+    let rows = engine.memory.gather(move unread, SELECTED_LEADER)
+    for row in 0..rows.len() {
+        let leader = rows.object(row).address
+        let checked = try check_leader(leader)
+        handles.insert(leader, if checked is .Err(refusal) { .Err(engine.memory.Refused { why: refusal.why.clone() }) } else { .Ok(rows.read(row, LEADER_HANDLE)) })
+    }
+    handles
+}
