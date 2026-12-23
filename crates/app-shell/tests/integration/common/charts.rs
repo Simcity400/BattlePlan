@@ -10,10 +10,11 @@ use dataset::level::{Held, RECORDED};
 use dataset::{Descriptor, Instance, State};
 use recorder_forms::series_rows::timeline;
 use replay_data::rows::{
-    CountryAppearanceRow, CountryRow, LexicalTokenRow, LogisticsEquipmentRow, ProductionLineOutputRow, ProductionLineRow, Recorded, ReservedCountryNamingRow, RocketProductionOutputRow, StockpileRow, TableId,
-    TableRows, VariantDefinitionRow,
+    CountryAppearanceRow, CountryLinkRow, CountryRow, LexicalTokenRow, LogisticsEquipmentRow, ProductionLineOutputRow, ProductionLineRow, Recorded, ReservedCountryNamingRow, RaidAirScoreRow, RocketProductionOutputRow, StockpileRow, TableId,
+    TableRows, VariantDefinitionRow, WarRelationRow,
 };
 use replay_frame::frame::TableView;
+use widget_core::TextValue;
 
 use super::rich;
 
@@ -25,6 +26,9 @@ pub const TRUCKS: u32 = 90_003;
 pub const HAULERS: u32 = 90_004;
 pub const SHARE: u32 = 1 << 31;
 pub const STOCK_LAST: i32 = 53;
+pub const POOL_GROWS: i32 = 52;
+pub const PEACE: i32 = 30;
+pub const MILITARY_FACTORIES: u32 = u32::MAX - 3;
 pub const PRODUCTION_FIRST: i32 = 60_759_360;
 pub const PRODUCTION_LAST: i32 = PRODUCTION_FIRST + 41 * 24;
 pub const CEASED: RangeInclusive<i32> = 42..=44;
@@ -54,15 +58,43 @@ pub fn every_table_with_a_load(path: &Path, gaps: bool) {
     });
 }
 
+pub fn war_that_ends(path: &Path) {
+    fixture_loads_with(path, b"war-that-ends", &[(0..40, 0)], &|_, frame| {
+        let score = |country: u32, friendly: i64, enemy: i64| RaidAirScoreRow { country, region: 5, friendly, enemy, ..Default::default() };
+        let against = |country: u32| WarRelationRow { first_country: country, second_country: 901, start_hour: 1, end_hour: PEACE, ..Default::default() };
+        let countries = [(701, 7, "ZZA"), (801, 8, "ZZB"), (901, 9, "ZZC")];
+        for rows in [
+            TableRows::Countries(countries.map(|(id, canonical_slot, tag)| CountryRow { border_land_doctrine_level: Recorded::Value(None), id, canonical_slot, tag: tag.into(), ..Default::default() }).to_vec()),
+            TableRows::CountryLinks(countries.map(|(id, canonical_slot, _)| CountryLinkRow { id, canonical_slot }).to_vec()),
+            TableRows::RaidAirScores(vec![score(701, 300_000, 100_000), score(801, 300_000, 100_000), score(901, 100_000, 300_000)]),
+            TableRows::WarRelations(vec![against(701), against(801)]),
+            TableRows::Factions(Vec::new()),
+            TableRows::FactionMembers(Vec::new()),
+        ] {
+            let at = rows.table().index();
+            frame.tables[at] = TableView::Complete(rows).into();
+            frame.metrics.table_ns[at] = 1;
+        }
+    });
+}
+
 pub fn daily_production(path: &Path, gaps: bool) {
     const DESIGN: u64 = (4 << 32) | 0x46;
-    fixture_loads_with(path, b"daily-production", &[(PRODUCTION_FIRST..PRODUCTION_LAST + 1, 0)], &|hour, frame| {
+    const OTHER: u64 = (5 << 32) | 0x46;
+    let files = [("common/units/equipment/zz_arms.txt", "equipments = { zz_rifle = { is_archetype = yes type = infantry } }")];
+    fixture_loads_with_files(path, b"daily-production", &[(PRODUCTION_FIRST..PRODUCTION_LAST + 1, 0)], &files, &|hour, frame| {
         let day = (hour - PRODUCTION_FIRST) / 24;
         let made = 24 * i64::from(day) * i64::from(day);
-        let line = ProductionLineOutputRow { line: 1, country: 701, variant: DESIGN, units: made, exact: true, purpose: Recorded::Value(1), spent_raw: Recorded::Value(Some(made * 100_000)), ..Default::default() };
+        let line = |line: u64, variant: u64| ProductionLineOutputRow { line, country: 701, variant, units: made, exact: true, purpose: Recorded::Value(1), spent_raw: Recorded::Value(Some(made * 100_000)), ..Default::default() };
         let rockets = RocketProductionOutputRow { exact: true, units_exact: true, ..Default::default() };
-        let design = VariantDefinitionRow { id: DESIGN, creator_link: 701, origin_link: 701, archetype_token: RIFLES, ..Default::default() };
-        for rows in [TableRows::ProductionLineOutput(vec![line]), TableRows::RocketProductionOutput(vec![rockets]), TableRows::VariantDefinitions(vec![design])] {
+        let design = |id: u64, archetype_token: u32| VariantDefinitionRow { id, creator_link: 701, origin_link: 701, archetype_token, ..Default::default() };
+        let words = vec![LexicalTokenRow { token: RIFLES, literal: b"zz_rifle".to_vec() }];
+        for rows in [
+            TableRows::ProductionLineOutput(vec![line(1, DESIGN), line(2, OTHER)]),
+            TableRows::RocketProductionOutput(vec![rockets]),
+            TableRows::VariantDefinitions(vec![design(DESIGN, RIFLES), design(OTHER, GUNS)]),
+            TableRows::LexicalTokens(words),
+        ] {
             let at = rows.table().index();
             frame.tables[at] = TableView::Complete(rows).into();
             frame.metrics.table_ns[at] = u64::from(hour % 24 == 0);
@@ -86,7 +118,11 @@ pub fn stock_of_two_countries(path: &Path) {
     fixture_loads_with_files(path, b"stock-of-two", &[(0..STOCK_LAST + 1, 0)], &files, &|hour, frame| {
         let still = hour.min(39);
         if let TableView::Complete(TableRows::Countries(rows)) = &*frame.tables[TableId::Countries.index()] {
-            let pool = |id: u32| if id == IDS[1] && ((12..15).contains(&hour) || hour >= 50) { 700_000 } else { 0 };
+            let pool = |id: u32| match hour {
+                POOL_GROWS.. if id == IDS[1] => 900_000,
+                12..15 | 50.. if id == IDS[1] => 700_000,
+                _ => 0,
+            };
             let rows = rows.iter().cloned().map(|row| CountryRow { convoys_raw: Some(pool(row.id)), ..row }).collect();
             frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(rows)).into();
         }
@@ -222,6 +258,10 @@ pub fn lines_of_stock_table(state: &State) -> BTreeMap<u64, Held> {
             let scaled = figure(balance)? * 10_000;
             if need <= 0 { Err(Arc::from("This type has no need at this hour, so a surplus has no share of it.")) } else { Ok((scaled.abs() * 2 + need) / (need * 2) * scaled.signum()) }
         });
+        let share = match state.table.cell(row, state.table.column("name").unwrap()).text() {
+            Some(TextValue::Partial { reason, .. }) if token == 0 => Err(Arc::from(reason.as_str())),
+            _ => share,
+        };
         for (part, told_of) in [(token, figure(stored)), (token | SHARE, share)] {
             told.insert(views::series::part_key(slot, part), told_of.map_or_else(Held::Missing, |units| Held::Value(i64::try_from(units).unwrap())));
         }

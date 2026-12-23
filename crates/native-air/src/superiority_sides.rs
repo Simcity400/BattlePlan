@@ -40,7 +40,7 @@ const DUPLICATE_FACTION_MEMBER: &str = "Per-side air superiority is not known at
 
 pub(crate) static SUPERIORITY_SIDES: Descriptor = Descriptor {
     name: "air.superiority-sides",
-    version: 3,
+    version: 4,
     title: "Air superiority by region and war side",
     shape: Shape::Table,
     key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region; its companion series is keyed by (region << 32) | (kind << 30) | id, or, for an id of 30 bits or more such as a faction's handle, (1 << 63) | (region << 42) | (kind << 40) | id (kind 0 a faction's id, 1 a war leader's slot, 2 a country's slot, 3 the region's own refusal with id 0) and holds the side's friendly score in hundred-thousandths",
@@ -437,6 +437,10 @@ impl AirSuperioritySides {
 }
 
 impl Fold for AirSuperioritySides {
+    fn next_wake(&self) -> Option<i32> {
+        self.deadline
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.series.begin(at.hour);
         let held = at.holders();
