@@ -1,5 +1,6 @@
 //! What the Rust app's own code answers for unit C3. `compare.py` builds it against the libraries of the
 //! reference checkout and sets its answers beside those of `main.blood`, line by line.
+use content_reader_gui::gui::native as gui;
 use content_reader_layers::{self as layers, ResolvedLayers, script_files::ScriptPath};
 use content_reader_localisation::localisation::{self as texts, Argument, Cause, Localisation, View};
 use content_reader_map::{adjacencies, map, movement, positions, province_geometry::{ProvinceGeometry, land_areas::LandAreas}};
@@ -676,6 +677,172 @@ fn roster(stack: &ResolvedLayers, out: &mut String) {
     for (name, parent) in &roster.clones { out.push_str(&format!("clone {name} {parent}\n")); }
 }
 
+fn refusals<'a>(d: &mut Dump, all: impl IntoIterator<Item = &'a gui::Refusal>) { for own in all { d.text(&own.to_string()); d.text(&own.path); d.text(&own.key); d.0.push(own.cause as u8); } d.0.push(255); }
+fn coordinate(d: &mut Dump, x: &gui::Coordinate) { d.i32(x.value); d.0.extend([u8::from(x.percent), u8::from(x.from_position), u8::from(x.auto)]); }
+fn position(d: &mut Dump, x: &gui::Position) { for x in [&x.x, &x.y].into_iter().chain(&x.min).chain(&x.max).chain(&x.step) { coordinate(d, x); } }
+fn size(d: &mut Dump, x: &gui::Size) { for x in x.size.iter().chain(&x.min).chain(&x.max).chain(&x.step) { coordinate(d, x); } d.0.push(u8::from(x.preserve_aspect_ratio)); }
+fn margin(d: &mut Dump, x: &gui::Margin) { for x in [&x.left, &x.top, &x.right, &x.bottom] { coordinate(d, x); } }
+fn formatted(d: &mut Dump, x: &content_reader_script::localization_binding::FormattedLocalization) {
+    use content_reader_script::localization_binding::FormattedLocalization as F;
+    match x { F::Key(key) => { d.0.push(0); held(d, key); } F::Formatter { formatter, token } => { d.0.push(1); held(d, formatter); held(d, token); } F::Token(token) => { d.0.push(2); held(d, token); } }
+}
+fn bound(d: &mut Dump, x: &content_reader_script::localization_binding::BoundLocalization) {
+    use content_reader_script::localization_binding::BoundValue;
+    d.u32(x.nodes.len() as u32);
+    for node in &x.nodes { formatted(d, &node.key); d.u32(node.arguments.len() as u32); for own in &node.arguments { held(d, &own.name); match &own.value { BoundValue::Localization(x) => { d.0.push(0); formatted(d, x); } BoundValue::Node(at) => { d.0.push(1); d.u32(*at as u32); } } } }
+}
+fn ints(d: &mut Dump, xs: &[i32]) { for &x in xs { d.i32(x); } }
+fn yes(d: &mut Dump, xs: &[bool]) { for &x in xs { d.0.push(u8::from(x)); } }
+fn element(d: &mut Dump, own: &gui::Element) {
+    use gui::Fields;
+    for x in [own.kind.keyword(), own.kind.lookup(), &own.spelling, &own.path, &own.name()] { d.text(x); }
+    held(d, own.name_bytes());
+    let c = &own.common;
+    for (hash, key) in [(c.tooltip, &c.tooltip_key), (c.delayed_tooltip, &c.delayed_tooltip_key), (c.disabled_tooltip, &c.disabled_tooltip_key), (c.disabled_tooltip_delayed, &c.disabled_tooltip_delayed_key), (0, &c.hint_tag)] { d.u32(hash as u32); d.u32((hash >> 32) as u32); held(d, key); }
+    let a = &c.tooltip_anchor;
+    yes(d, &[own.hide, a.set, a.relative, a.below, c.context_aware_tooltip]);
+    ints(d, &[a.x, a.y]);
+    bound(d, &c.bound_tooltip);
+    match &own.fields {
+        Fields::Container(x) => {
+            for x in [&x.position, &x.show_position, &x.hide_position, &x.closed_position, &x.open_position, &x.peek_position, &x.peek_check_top_left] { position(d, x); }
+            size(d, &x.size); size(d, &x.peek_check_size);
+            for x in [x.orientation, x.origo] { d.text(x.name()); d.i32(x.gui_value()); }
+            d.maybe(x.clipping, |d, x| d.0.push(u8::from(x)));
+            margin(d, &x.margin); margin(d, &x.background_margin);
+            d.floats(&[x.scale, x.scroll_wheel_factor, x.vertical_scroll_step, x.horizontal_scroll_step]);
+            d.0.extend([x.show_animation as u8, x.hide_animation as u8, x.fade as u8, x.drag_scroll]);
+            ints(d, &[x.fade_time, x.fade_delay, x.show_animation_time, x.hide_animation_time]);
+            yes(d, &[x.moveable, x.autohide_scrollbars, x.click_to_front, x.smooth_scrolling, x.peek]);
+            for x in [&x.vertical_scrollbar, &x.horizontal_scrollbar, &x.show_sound, &x.hide_sound] { held(d, x); }
+        }
+        Fields::Icon(x) => { held(d, &x.sprite); d.floats(&x.position); d.floats(&[x.scale, x.rotation]); d.0.push(x.orientation as u8); d.i32(x.frame); yes(d, &[x.always_transparent, x.center_position, x.center_on_anchor]); }
+        Fields::Button(x) => {
+            ints(d, &x.position); ints(d, &x.size); ints(d, &x.border_size); d.i32(x.frame); d.floats(&[x.scale, x.rotation]);
+            d.maybe(x.orientation, |d, x| d.0.push(x as u8));
+            d.0.extend([x.format as u8, x.vertical_alignment as u8]);
+            yes(d, &[x.center_position, x.always_transparent, x.enabled, x.multiline, x.no_click_sound]);
+            for x in [&x.sprite, &x.orientation_text, &x.font, &x.text, &x.parent, &x.up_sprite, &x.down_sprite, &x.over_sprite, &x.dissable_sprite, &x.lua_click, &x.callback_type, &x.callback_argument, &x.up_sound, &x.down_sound, &x.over_sound, &x.click_sound] { held(d, x); }
+            for x in &x.shortcuts { held(d, x); }
+            for sprite_click in [&b""[..], b"clink"] { for defaults in [gui::DefaultSounds::default(), gui::DefaultSounds { click: Some(b"c".to_vec()), over: Some(b"o".to_vec()), down: Some(Vec::new()), up: Some(b"u".to_vec()) }] { let s = x.sounds(sprite_click, &defaults); for x in [s.over, s.down, s.up, s.click, s.uncheck] { d.maybe(x, |d, x| held(d, &x)); } } }
+        }
+        Fields::TextBox(x) => {
+            for x in [&x.font, &x.text, &x.scrollbar_type] { held(d, x); }
+            ints(d, &x.position); ints(d, &x.border_size); d.u32(x.max_width); d.u32(x.max_height);
+            d.0.extend([x.format as u8, x.orientation as u8, x.vertical_alignment as u8, x.text_color_code]);
+            yes(d, &[x.always_transparent, x.fixed_size, x.truncate, x.multiline, x.ignore_special_chars, x.context_aware]);
+            bound(d, &x.bound_text);
+        }
+        Fields::Grid(x) => { position(d, &x.position); size(d, &x.size); size(d, &x.slot_size); ints(d, &[x.format, x.orientation, x.max_slots[0], x.max_slots[1]]); d.0.push(u8::from(x.add_horizontal)); margin(d, &x.padding); }
+        Fields::List(x) => { held(d, &x.parent); ints(d, &x.position); ints(d, &x.size); d.0.extend([x.format as u8, x.orientation as u8, u8::from(x.first_on_top)]); d.i32(x.spacing); }
+        Fields::PositionType(x) => { ints(d, &x.position); d.f32(x.scale); }
+        Fields::ListBox(x) => {
+            for x in [&x.offset, &x.size, &x.position, &x.border_size] { ints(d, x); }
+            for x in [&x.parent, &x.scrollbar_type, &x.background, &x.drop_down, &x.heading, &x.orientation, &x.member_name] { held(d, x); }
+            d.maybe(x.priority, |d, x| d.f32(x));
+            ints(d, &[x.horizontal, x.spacing, x.scrollbar_side]); yes(d, &[x.always_transparent, x.clipping]);
+        }
+        Fields::EditBox(x) => { for x in [&x.font, &x.texture, &x.text] { held(d, x); } ints(d, &x.slots); for x in [x.position(), x.size(), x.border_size(), x.cursor()] { ints(d, &x); } d.i32(x.orientation()); d.0.extend([x.flags(), u8::from(x.is_multiline())]); }
+        Fields::Scrollbar(x) => {
+            for x in [&x.position, &x.size, &x.border_size] { ints(d, x); }
+            for &x in &x.slots { d.u32(x); }
+            yes(d, &[x.min_value_set, x.lockable, x.drag, x.use_range_limit]);
+            ints(d, &[x.horizontal, x.scroll_speed, x.listed]);
+            for x in [x.range_limit_min, x.range_limit_max] { d.i32(x as i32); d.i32((x >> 32) as i32); }
+            for x in [&x.slider, &x.track, &x.right_button, &x.left_button, &x.range_limit_min_icon, &x.range_limit_max_icon, &x.parent] { held(d, x); }
+            ints(d, &x.slider_pos_shift()); d.floats(&[x.max_value(), x.step_size(), x.start_value(), x.priority()]); d.maybe(x.min_value(), |d, x| d.f32(x));
+        }
+        Fields::ExtendedScrollbar(x) => {
+            position(d, &x.position); size(d, &x.size); size(d, &x.tile_size); d.0.extend([x.orientation as u8, x.origo as u8]);
+            for x in [x.max_value, x.min_value, x.step_size, x.start_value, x.smooth_scrolling] { d.i32(x as i32); d.i32((x >> 32) as i32); }
+            yes(d, &[x.horizontal, x.lockable, x.drag, x.click_only, x.set_track_frame_on_change, x.background.is_some(), x.track.is_some(), x.slider.is_some(), x.increase_button.is_some(), x.decrease_button.is_some()]);
+        }
+        Fields::DropDown(x) => { position(d, &x.position); yes(d, &[x.clipping, x.expanded_on_top, x.hide_header_on_expand, x.contract_on_leave, x.expand_button.is_some(), x.expanded_window.is_some()]); d.maybe(x.switch_frame_on_expand, |d, x| d.0.push(u8::from(x))); }
+        Fields::Browser(x) => { ints(d, &x.slots); held(d, &x.sprite); ints(d, &x.position()); ints(d, &x.size()); }
+        Fields::Window(x) => {
+            for x in [&x.position, &x.show_position, &x.hide_position] { ints(d, x); }
+            for x in &x.size { match x { gui::WindowExtent::Pixels(x) => { d.0.push(0); d.i32(*x); } gui::WindowExtent::MaxResolution { less } => { d.0.push(1); d.i32(*less); } } }
+            d.0.push(x.orientation as u8); ints(d, &[x.animation_type, x.animation_time, x.moveable]); yes(d, &[x.click_to_front, x.full_screen]); d.maybe(x.priority, |d, x| d.f32(x));
+            for x in [&x.parent, &x.background, &x.vertical_scrollbar, &x.horizontal_scrollbar, &x.horizontal_border, &x.vertical_border, &x.up_sound, &x.down_sound] { held(d, x); }
+            for &x in &x.unlisted { d.u32(x as u32); }
+        }
+        Fields::TextSprite(x) => { for x in [&x.font, &x.texture, &x.text] { held(d, x); } ints(d, &x.position); ints(d, &x.border_size); ints(d, &[x.format, x.max_width, x.max_height]); d.0.extend([u8::from(x.fixed_size), x.orientation as u8]); for x in &x.text_blocks { d.floats(&x.color); held(d, &x.font); held(d, &x.text); ints(d, &x.position); ints(d, &x.size); d.i32(x.format); } }
+        Fields::Other => d.0.push(77),
+    }
+    refusals(d, own.refusals());
+    let nested = own.nested();
+    d.u32(nested.len() as u32);
+    for x in nested { element(d, x); }
+}
+/// Every way to look for something in a window.
+fn sought(d: &mut Dump, root: &gui::Element) {
+    let mut names = std::collections::BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(own) = stack.pop() { names.insert(own.name_bytes().to_vec()); stack.extend(own.nested()); }
+    refusals(d, root.subtree_refusals());
+    let path = |found: Option<&gui::Element>| found.map(|own| own.path.clone());
+    for name in names.iter().take(60) {
+        for kind in [gui::Kind::Container, gui::Kind::Icon, gui::Kind::Button, gui::Kind::TextBox, gui::Kind::Grid, gui::Kind::List, gui::Kind::PositionType, gui::Kind::Window] { for found in [root.find(kind, name), root.find_recursive(kind, name)] { d.maybe(path(found), |d, x| d.text(&x)); } }
+        for found in [root.find_instance(name), root.find_list_recursive(name), root.child_named(name), root.path_named(&String::from_utf8_lossy(name)), root.path_named(&format!("{}/{}", root.children.first().map_or_else(String::new, |own| own.name().into_owned()), String::from_utf8_lossy(name)))] { d.maybe(path(found), |d, x| d.text(&x)); }
+    }
+}
+fn guis(name: &str, all: &gui::Guis, out: &mut String) {
+    let mut d = Dump::default();
+    let sounds = all.default_sounds();
+    for x in [sounds.click, sounds.over, sounds.down, sounds.up] { d.maybe(x, |d, x| held(d, &x)); }
+    for size in [[1920, 1080], [2560, 1440], [0, 0], [1024, 768]] { yes(&mut d, &[all.fits_viewport(size)]); }
+    for (file, own) in all.refusals() { d.text(file); d.text(&own.to_string()); }
+    out.push_str(&format!("{name} {} {}\n", all.files.len(), d.shown()));
+    for (file, own) in &all.files {
+        for template in own.templates() {
+            let mut d = Dump::default();
+            element(&mut d, template);
+            sought(&mut d, template);
+            let kept = |found: Option<&gui::Element>| found.is_some_and(|found| std::ptr::eq(found, template));
+            out.push_str(&format!("{name} {file} {} {} {} {} {}\n", one_line(&template.name()), kept(own.template(template.name_bytes())), kept(all.template(template.name().to_ascii_uppercase())), all.text_box_named(template.name_bytes()), d.shown()));
+        }
+        for refusal in own.refusals() { out.push_str(&format!("{name} {file} !{}\n", one_line(&refusal.to_string()))); }
+    }
+}
+fn windows(stack: &ResolvedLayers, out: &mut String) {
+    let all = gui::read_layers(stack).unwrap();
+    guis("windows", &all, out);
+    guis("windows wide", &gui::read_shared_layers(stack, Some([1920, 1080])).unwrap(), out);
+    for (_, own) in &all.files {
+        for template in own.templates() {
+            let window = template.name().into_owned();
+            let mut warnings = Vec::new();
+            for child in template.children.iter().filter(|own| own.kind == gui::Kind::Button).take(4) { let tip = gui::window_button_tooltip(&all, &window, &child.name(), &mut warnings); out.push_str(&format!("tooltip {window} {} {}\n", child.name(), tip.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |tip| one_line(&tip)))); }
+            for icon in ["icon", "bg", "nothing"] { let sprite = gui::window_icon_sprite(&all, &window, icon, &mut warnings); out.push_str(&format!("icon {window} {icon} {}\n", sprite.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |x| x))); }
+            for inner in template.children.iter().filter(|own| own.kind == gui::Kind::Container).take(2) { let name = inner.name(); let found = gui::window_icon_frame(&all, &window, &[&name], inner.children.iter().find(|own| own.kind == gui::Kind::Icon).map_or("none".into(), |own| own.name()).as_ref(), &mut warnings); out.push_str(&format!("frame {window} {name} {}\n", found.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |(x, at)| format!("{x} {at}")))); }
+            for line in &warnings { out.push_str(&format!("warning {}\n", one_line(line))); }
+        }
+    }
+    for window in ["countrypoliticsview", "COUNTRYSTATEVIEW", "topbar", "no_such_window", "main_menu", "tech_infantry"] {
+        guis(&format!("only {window}"), &gui::read_window_layers(stack, window).unwrap(), out);
+        let mut warnings = Vec::new();
+        let sprite = gui::window_button_sprite_in_layers(stack, window, "close_button", &mut warnings);
+        out.push_str(&format!("sprite {window} {} {warnings:?}\n", sprite.unwrap_or_else(|error| format!("!{}", one_line(&error.to_string())))));
+    }
+    // Pieces of the real files with a few words changed.
+    let mut random = Random(777);
+    let texts: Vec<Vec<u8>> = all.files.iter().map(|(path, _)| stack.read(path).unwrap().to_vec()).collect();
+    let words: [&[u8]; 44] = [b"{", b"}", b"=", b"\"", b" ", b"\n", b"#", b"50%", b"100%%", b"%", b"auto", b"-1", b"@x", b"1 2 3 4 5 6 7 8 9 10 11 12 13 14", b"max_resolution", b"parent = \"p\"", b"parent = a", b"name = \"a\"", b"name = \"p\"", b"position = { x = 1 y = 2 }", b"position = { 1 }", b"size = { x = 1 }", b"size = { width = 100% height = 100%% min = { width = 3 } }", b"windowType = {", b"containerWindowType = {", b"scrollbarType = {", b"extendedScrollbarType = {", b"dropDownBoxType = {", b"expandButton = {", b"background = {", b"gridBoxType = {", b"editBoxType = {", b"browserType = {", b"slider_pos_shift = { 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 }", b"slider_pos_shift = { x = 1 y = 2 }", b"max_slots = { 1 2 3 4 5 0 }", b"bound_tooltip = { localization_key = a B = { localization_key = c } }", b"minValue = 0", b"spriteType = \"some_long_sprite_name\"", b"textBlock = { size = { x=1 y=2 } position = { x=5 y=5 } color = { 255 0 1 } }", b"fullScreen = yes", b"buttonType = {", b"iconType = {", b"listBoxType = {"];
+    for turn in 0..6_000 {
+        let text = &texts[random.below(texts.len())];
+        if text.len() < 10 { continue; }
+        let from = random.below(text.len());
+        let mut piece = b"guiTypes = {\n".to_vec();
+        piece.extend(&text[from..(from + 1200).min(text.len())]);
+        for _ in 0..random.below(9) { let at = random.below(piece.len()); let end = (at + random.below(6)).min(piece.len()); piece.splice(at..end, words[random.below(words.len())].iter().copied()); }
+        let own = if turn % 3 == 0 { gui::read_at(&piece, [800, 600]) } else { gui::read(&piece) };
+        let mut d = Dump::default();
+        for template in own.templates() { element(&mut d, template); yes(&mut d, &[own.template(template.name_bytes()).is_some_and(|found| std::ptr::eq(found, template)), own.text_box_named(template.name_bytes())]); }
+        refusals(&mut d, own.refusals());
+        out.push_str(&format!("piece {turn} {} {}\n", own.templates().len(), d.shown()));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let [_, kind, game, user, work, result] = &args[..] else { panic!("usage: oracle KIND GAME USER WORK OUT") };
@@ -687,6 +854,10 @@ fn main() {
         "provinces" => provinces(&stack, &mut out),
         "sounds" => sounds(&stack, &mut out),
         "texts" => told_texts(&stack, &mut out),
+        "windows" => {
+            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
+            content_reader_script::scope_tables(Some(tables), || windows(&stack, &mut out));
+        }
         "scripts" => {
             let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
             content_reader_script::scope_tables(Some(tables), || scripts(&stack, &mut out));

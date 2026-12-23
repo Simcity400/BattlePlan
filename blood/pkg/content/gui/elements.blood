@@ -11,6 +11,8 @@ struct Parser {
     labels: Vec<Label>
     unnamed: i32
     default_sounds: DefaultSounds
+    /// Words that mods add to the game's.
+    dynamic: Option<view std.BTreeSet<Vec<u8>>>
 }
 /// What every element has while it is read.
 struct Base {
@@ -25,7 +27,7 @@ struct Base {
 }
 
 fn Parser.new(words: content.script.Vocabulary, bytes: [u8], unnamed: i32) -> Parser from { words } {
-    Parser { reader: content.gui.reader.Reader.new(words, content.script.native.lex(bytes, .KeepMark)), poison: .None, labels: [Label { parent: .None, text: "" }], unnamed, default_sounds: DefaultSounds.default() }
+    Parser { reader: content.gui.reader.Reader.new(words, content.script.native.lex(bytes, .KeepMark)), poison: .None, labels: [Label { parent: .None, text: "" }], unnamed, default_sounds: DefaultSounds.default(), dynamic: .None }
 }
 fn Parser.next(mut p: Parser) -> bool { p.reader.native.next_key() }
 fn Parser.word(mut p: Parser) -> str { p.reader.word() }
@@ -669,7 +671,7 @@ priv fn Parser.grid(mut p: Parser, mut base: Base) -> Grid {
             "max_slots_vertical" => p.set_i32(mut own.max_slots[1])
             "max_slots" => {
                 let (written, broken) = p.components()
-                let spilt = try spill(written, 0x1b8, 0x1d0, "container reader", { offset, bits =>
+                let spilt = try spill("integer component reader", written, 0x1b8, heap(0x1d0, "container reader"), { offset, bits =>
                     own.write(offset, bits)
                     .None
                 })
@@ -817,7 +819,7 @@ priv fn Parser.edit_box(mut p: Parser, mut base: Base) -> EditBox {
             "position" | "size" | "bordersize" => {
                 let (written, broken) = p.components()
                 let start: u64 = match word { "position" => 0x150, "size" => 0x158, _ => 0x160 }
-                let spilt = try spill(written, start, 0x180, "container reader", { offset, bits =>
+                let spilt = try spill("integer component reader", written, start, heap(0x180, "container reader"), { offset, bits =>
                     own.slots[(offset - 0x150) / 4] = bits.to_i32()
                     .None
                 })
@@ -864,7 +866,7 @@ priv fn Parser.scrollbar(mut p: Parser, mut base: Base) -> Scrollbar {
             "bordersize" => p.point(mut base, word, mut own.border_size)
             "slider_pos_shift" => {
                 let (written, broken) = p.components()
-                let spilt = try spill(written, 0x1f0, 0x2a0, "container reader", { offset, bits => own.write(offset, bits, mut lost_factory) })
+                let spilt = try spill("integer component reader", written, 0x1f0, heap(0x2a0, "container reader"), { offset, bits => own.write(offset, bits, mut lost_factory) })
                 p.component_refusals(mut base, word, spilt, broken)
             }
             "maxvalue" => p.set_slot(mut own.slots[2])
@@ -1004,7 +1006,7 @@ priv fn Parser.browser(mut p: Parser, mut base: Base, curve: bool) -> Browser {
         match word {
             "position" | "size" => {
                 let (written, broken) = p.components()
-                let spilt = try spill(written, start + (if word == "position" { 0 } else { 8 }), start + 0x30, "GUI object factory", { offset, bits => if offset >= start + 0x10 { sprite.write(offset - start - 0x10, bits) } else { own.write((offset - start) / 4, bits) } })
+                let spilt = try spill("integer component reader", written, start + (if word == "position" { 0 } else { 8 }), heap(start + 0x30, "GUI object factory"), { offset, bits => if offset >= start + 0x10 { sprite.write(offset - start - 0x10, bits) } else { own.write((offset - start) / 4, bits) } })
                 if spilt is .Err(refused) { base.refuse(word, refused.why.clone()) } else {
                     let text = try sprite.text()
                     match text { .Ok(own_text) => { own.sprite = own_text.clone() }, .Err(refused) => base.refuse(word, "leaves spriteType (its string) unreadable: ${refused.why}") }
@@ -1145,23 +1147,20 @@ priv fn Parser.coordinate(mut p: Parser, mut base: Base, move key: str, mut targ
     target.auto = false
     target.value = content.parser.decimal_i32(text[..count - (if from_position { 2 } else if percent { 1 } else { 0 })])
 }
-/// The whole numbers of a block, each with its place, and why the game loses its way in it.
-fn Parser.components(mut p: Parser) -> (Vec<(u64, u32)>, Option<str>) {
-    let written: Vec<(u64, u32)> = []
-    if p.reader.native.value.kind != .Open {
-        p.reader.unexpected()
-        return (written, .None)
-    }
+/// The numbers of a block as the file writes them, each with its place, and why the game's `reader` loses its
+/// way in it.
+priv fn Parser.numbers(mut p: Parser, reader: str) -> (Vec<(u64, Vec<u8>)>, Option<str>) {
+    let found: Vec<(u64, Vec<u8>)> = []
     let names = ["x", "y", "z", "w"]
     let index: u64 = 0
     loop {
         if p.reader.ends_block() {
             let _ = p.reader.read()
-            return (written, .None)
+            return (found, .None)
         }
         let number = p.reader.take()
         if !number.is_number() {
-            if index >= 4 { return (written, .Some("holds ${content.gui.reader.display(number)} after four components, which the integer component reader compares with a label read past its table of four")) }
+            if index >= 4 { return (found, .Some("holds ${content.gui.reader.display(number)} after four components, which the $reader compares with a label read past its table of four")) }
             if !number.is_keyword(names[index]) || p.reader.take().kind != .Equals {
                 p.reader.unexpected()
                 continue
@@ -1172,9 +1171,32 @@ fn Parser.components(mut p: Parser) -> (Vec<(u64, u32)>, Option<str>) {
                 continue
             }
         }
-        if content.parser.scan_i32(number.text).stored() is .Some(value) { written.push((index, value.to_u32())) }
+        found.push((index, number.text.clone()))
         index += 1
     }
+}
+/// The whole numbers of a block.
+fn Parser.components(mut p: Parser) -> (Vec<(u64, u32)>, Option<str>) {
+    if p.reader.native.value.kind != .Open {
+        p.reader.unexpected()
+        return ([], .None)
+    }
+    let (found, broken) = p.numbers("integer component reader")
+    let written: Vec<(u64, u32)> = []
+    for (index, text) in found { if content.parser.scan_i32(text).stored() is .Some(value) { written.push((index, value.to_u32())) } }
+    (written, broken)
+}
+/// The numbers of a block with fractions, as the bits of each.
+fn Parser.axis_components(mut p: Parser) -> (Vec<(u64, u32)>, Option<str>) {
+    if p.reader.native.value.kind != .Open { return ([], .None) }
+    let (found, broken) = p.numbers("axis component reader")
+    let written: Vec<(u64, u32)> = []
+    for (index, text) in found { if content.parser.scan_f32(text) is .Some(value) { written.push((index, value.to_bits())) } }
+    if broken is .Some(reason) {
+        let nowhere: Vec<Refusal> = []
+        p.poisoned(mut nowhere, 0, "", reason)
+    }
+    (written, broken)
 }
 /// Three parts of 255 or of 1 and perhaps a fourth, or a packed hexadecimal number.
 fn Parser.color(mut p: Parser, mut color: [f32; 4]) {

@@ -1,16 +1,19 @@
 /// What happens when a list of numbers runs on past its field: the game writes them over what lies behind it.
 namespace content.gui.native
 
-/// Writes numbers to the places they have in an object of the game that is `size` bytes long. `write` says
+/// Where an object of the game ends, and what lies behind it.
+struct End { size: u64, past: str }
+fn heap(size: u64, allocated: str) -> End { End { size, past: "past the 0x${upper_hex(size)} bytes $allocated allocates: a heap overflow" } }
+/// Writes numbers to the places they have in an object of the game, as its reader `writer` does. `write` says
 /// what breaks, if anything does.
-fn spill(components: Vec<(u64, u32)>, start: u64, size: u64, allocated: str, write: (u64, u32) -> Option<str>) fails { content.Refused } {
+fn spill(writer: str, components: Vec<(u64, u32)>, start: u64, move end: End, write: (u64, u32) -> Option<str>) fails { content.Refused } {
     for (index, bits) in components {
         let offset = start + 4 * index
-        if offset + 4 > size { fail spilt(index, "past the 0x${upper_hex(size)} bytes $allocated allocates: a heap overflow") }
-        if write(offset, bits) is .Some(why) { fail spilt(index, why) }
+        if offset + 4 > end.size { fail content.Refused { why: "holds a component ${index + 1}, which $writer writes: ${end.past}" } }
+        if write(offset, bits) is .Some(why) { fail content.Refused { why: "holds a component ${index + 1}, which $writer writes: $why" } }
     }
 }
-priv fn spilt(index: u64, why: str) -> content.Refused { content.Refused { why: "holds a component ${index + 1}, which integer component reader writes: $why" } }
+fn broken(written: Result<(), content.Refused>) -> Option<str> { if written is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
 priv fn upper_hex(value: u64) -> str {
     let digits: [u8] = "0123456789ABCDEF"
     let out: Vec<u8> = []
