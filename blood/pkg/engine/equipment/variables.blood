@@ -1,12 +1,50 @@
+/// The variables that scripts have set, `CVariables`: one store for the world, and one for each country, state and
+/// character. A store is a hash table whose buckets hold their distance from the place they belong to, plus one.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct Variables {}
 
-pub const Variables.HEADER: engine.memory.Field<Variables, engine.memory.Place> = engine.memory.Field { offset: 0x11 }
-pub const Variables.HEAD_BATCH: engine.memory.Field<Variables, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+priv const Variables.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2853318 }
+priv const Variables.EMPTY_STORAGE_RVA: exe.Rva = exe.Rva { at: 0x30fd1a0 }
 pub const Variables.SEED: engine.memory.Field<Variables, u32> = engine.memory.Field { offset: 0x8 }
+priv const Variables.STORAGE: engine.memory.Field<Variables, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+/// So many bytes from `STORAGE` on describe the table: where it lies, how many entries, the mask, the tail.
+pub const Variables.HEADER: u64 = 17
+/// So many stores are looked at together.
+pub const Variables.HEAD_BATCH: u64 = 64
 
+priv const Variables.HEADS: engine.memory.Shape<Variables> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 8 }
+    engine.memory.Part { from: 0x18, length: 17 }
+    engine.memory.Part { from: 0x8, length: 4 }
+])
+priv const STATE_SCOPES: engine.memory.Shape<engine.world.State> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 8 }
+    engine.world.State.ID.part()
+    engine.world.State.VARIABLES.part()
+])
+
+/// A bucket: the hash, the distance, the name as a text, the value.
+priv const NODE_STRIDE: u64 = 0x30
+priv const NODE_DISTANCE: u64 = 0x04
+priv const NODE_KEY: u64 = 0x08
+priv const NODE_VALUE: u64 = 0x28
+/// So many buckets are read at once.
+priv const NODE_PAGE: u64 = 256
+
+/// `name_start` is a place among the names of this store alone, but in the rows of `walk_scopes_buffer` and
+/// `walk_scopes_carried`, where it is one in the whole list of names.
+@derive(Copy, Eq, Default)
+pub struct VariablesRow { pub name_start: u32, pub name_len: u32, pub value_raw: i64 }
+
+@derive(Eq)
+pub struct VariablesNameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+@derive(Copy, Eq)
+pub enum VariablesScope { Global, Country(u32), State(u32), Character(u32) }
+
+/// The variables of one scope: which rows are its own.
 @derive(Copy, Eq)
 pub struct ScopeRow { pub scope: VariablesScope, pub entries_start: u64, pub entries_len: u64, pub seed: Option<u32> }
 
@@ -19,47 +57,396 @@ pub struct ScopeWalk {
     pub required_bytes: u64
 }
 
-@derive(Copy)
-pub struct VariablesFresh {}
-
-pub struct VariablesHead {}
-
-@derive(Eq)
-pub struct VariablesNameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
-
-@derive(Copy, Eq)
-pub struct VariablesRow { pub name_start: u32, pub name_len: u32, pub value_raw: i64 }
-
-@derive(Copy, Eq)
-pub enum VariablesScope { Global, Country(u32), State(u32), Character(u32) }
-
+/// What is known of a store before its entries are read.
 @derive(Copy, Eq)
 pub struct VariablesStore { pub scope: VariablesScope, pub container: u64, pub header: [u8; 17], pub seed: Option<u32> }
 
+/// Somebody who keeps the variables of the hour before and says which of them still stand.
 pub trait VariableCarry {
+    /// A name for this store, and if its rows are carried over how many rows and how many bytes of names they have.
     fn plan(mut own: Self, store: VariablesStore) -> (u64, Option<(u64, u64)>)
-    fn r#defer(mut own: Self, token: u64, scope: VariablesScope, seed: Option<u32>, move head: VariablesHead) -> bool { sys.missing() }
+    /// Whether the store is read later, by somebody else.
+    fn r#defer(mut _own: Self, _token: u64, _scope: VariablesScope, _seed: Option<u32>, _head: VariablesHead) -> bool { false }
+    /// Fills in the rows that are carried over.
     fn carry(mut own: Self, token: u64, mut entries: [VariablesRow], mut names: [u8])
+    /// Sees what was read.
     fn read(mut own: Self, token: u64, outcome: engine.memory.Outcome, entries: [VariablesRow], names: [u8])
 }
 
-pub fn Variables.count_scopes(game_state: u64) -> ScopeWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Variables.read_heads(containers: [u64], mut out: [VariablesHead]) needs { engine.memory.Game } { sys.missing() }
-pub fn Variables.read_store_carried<A: VariableCarry>(scope: VariablesScope, container: u64, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) -> (VariablesNameWalk, Option<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Variables.read_store_carried_with_head<A: VariableCarry>(scope: VariablesScope, container: u64, move head: VariablesHead, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) -> (VariablesNameWalk, Option<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Variables.walk(container: u64, mut output: Vec<VariablesRow>, mut names: Vec<u8>) -> VariablesNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Variables.walk_head_buffer(move head: VariablesHead, mut output: Vec<VariablesRow>, mut names: Vec<u8>) -> VariablesNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Variables.walk_scopes_buffer(game_state: u64, mut output: Vec<ScopeRow>, mut entries: Vec<VariablesRow>, mut names: Vec<u8>) -> ScopeWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Variables.walk_scopes_carried<A: VariableCarry>(game_state: u64, mut output: Vec<ScopeRow>, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) -> ScopeWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Variables.walk_values_only(move head: VariablesHead, prev_entries: [VariablesRow], mut out_entries: [VariablesRow]) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn VariablesFresh.plan(mut fresh: VariablesFresh, it: VariablesStore) -> (u64, Option<(u64, u64)>) { sys.missing() }
-pub fn VariablesFresh.carry(mut fresh: VariablesFresh, it: u64, mut it2: [VariablesRow], mut it3: [u8]) { sys.missing() }
-pub fn VariablesFresh.read(mut fresh: VariablesFresh, it: u64, it2: engine.memory.Outcome, it3: [VariablesRow], it4: [u8]) { sys.missing() }
-pub fn VariablesHead.header(head: VariablesHead) -> [u8; 17] { sys.missing() }
-pub fn VariablesHead.seed(head: VariablesHead) -> Option<u32> { sys.missing() }
-pub fn VariablesHead.store(head: VariablesHead, scope: VariablesScope, container: u64) -> Option<VariablesStore> needs { exe.sites.Sites } { sys.missing() }
-pub fn VariablesRow.part_count(row: VariablesRow) -> u64 { sys.missing() }
-pub fn VariablesRow.key(row: VariablesRow) -> uint.U128 { sys.missing() }
-pub fn VariablesRow.start(row: VariablesRow) -> u64 { sys.missing() }
-pub fn VariablesRow.len(row: VariablesRow) -> u64 { sys.missing() }
-pub fn VariablesRow.is_empty(row: VariablesRow) -> bool { sys.missing() }
+/// Carries nothing over.
+@derive(Copy)
+pub struct VariablesFresh {}
+impl VariableCarry for VariablesFresh {
+    fn plan(mut _own: VariablesFresh, _store: VariablesStore) -> (u64, Option<(u64, u64)>) { (0, .None) }
+    fn carry(mut _own: VariablesFresh, _token: u64, mut _entries: [VariablesRow], mut _names: [u8]) { }
+    fn read(mut _own: VariablesFresh, _token: u64, _outcome: engine.memory.Outcome, _entries: [VariablesRow], _names: [u8]) { }
+}
+
+/// The start of a store as it was read: `copied` of the method table, the description and the seed, in this order.
+@derive(Copy)
+pub struct VariablesHead { priv table: u64 = 0, priv header: [u8; 17] = [0; 17], priv seed: u32 = 0, priv copied: u32 = 0, priv is_behind_memory: bool = false }
+
+pub fn VariablesHead.header(head: VariablesHead) -> [u8; 17] { head.header }
+pub fn VariablesHead.seed(head: VariablesHead) -> Option<u32> { if head.copied == 3 { .Some(head.seed) } else { .None } }
+/// The store, if this is one.
+pub fn VariablesHead.store(head: VariablesHead, scope: VariablesScope, container: u64) -> Option<VariablesStore> needs { exe.sites.Sites } {
+    let .Some(expected) = exe.sites.at(Variables.VTABLE_RVA) else { return .None }
+    if head.copied < 2 || head.is_behind_memory || head.table != expected { return .None }
+    .Some(VariablesStore { scope, container, header: head.header, seed: head.seed() })
+}
+
+priv fn read_head(container: u64) -> VariablesHead needs { engine.memory.Memory } {
+    let store: engine.memory.Object<Variables> = engine.memory.Object { address: container }
+    let .Some(table) = engine.memory.read<u64>(container) else { return VariablesHead { is_behind_memory: plus(container, Variables.STORAGE.offset).is_none() } }
+    let .Some(at) = plus(container, Variables.STORAGE.offset) else { return VariablesHead { table, copied: 1, is_behind_memory: true } }
+    let header: [u8; 17] = [0; 17]
+    if !engine.memory.read_bytes(at, mut header) { return VariablesHead { table, copied: 1 } }
+    let .Some(seed) = store.read(Variables.SEED) else { return VariablesHead { table, header, copied: 2 } }
+    VariablesHead { table, header, seed, copied: 3 }
+}
+
+/// The same for many stores at once. A store at 0 counts as one that cannot be read.
+pub fn Variables.read_heads(containers: [u64], mut out: [VariablesHead]) needs { engine.memory.Game } {
+    let total = std.num.min(containers.len(), out.len())
+    let done: u64 = 0
+    while done < total {
+        let count = std.num.min(total - done, Variables.HEAD_BATCH)
+        let heads = engine.memory.gather(containers[done..done + count].to_vec(), Variables.HEADS)
+        for i in 0..count {
+            out[done + i] = if heads.bytes(i, 0, 8) is .Some(table) && heads.bytes(i, Variables.STORAGE.offset, 17) is .Some(copied) && heads.get(i, Variables.SEED) is .Some(seed) {
+                let header: [u8; 17] = [0; 17]
+                sys.bytes.copy(mut header, copied)
+                VariablesHead { table: std.bytes.load_u64_le(table, 0), header, seed, copied: 3 }
+            } else if containers[done + i] == 0 { VariablesHead {} } else { read_head(containers[done + i]) }
+        }
+        done += count
+    }
+}
+
+/// A store's table, once its numbers fit each other.
+@derive(Copy)
+priv struct VariableTable { storage: u64, count: u32, mask: u32, tail: u8, slots: u64 }
+
+/// `.None` for a store without entries. `wanted` is how many entries there must be, if that is known.
+priv fn variable_table(head: VariablesHead, wanted: Option<u64>) -> Option<VariableTable> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unknown = "module address overflow"
+    if head.copied == 0 || head.table != need(exe.sites.at(Variables.VTABLE_RVA), unknown)? { return refuse("variables vtable mismatch")? }
+    if head.is_behind_memory { return refuse("variables address overflow")? }
+    if head.copied == 1 { return refuse("variables header unreadable")? }
+    let storage = std.bytes.load_u64_le(head.header, 0)
+    let count = std.bytes.load_u32_le(head.header, 8)
+    let mask = std.bytes.load_u32_le(head.header, 12)
+    let tail = head.header[16]
+    if storage == need(exe.sites.at(Variables.EMPTY_STORAGE_RVA), unknown)? {
+        if count != 0 || mask != 0 || tail != 0 || (wanted ?? 0) != 0 { return refuse("variables empty sentinel header invalid")? }
+        return .None
+    }
+    if wanted is .Some(entries) && entries != count.to_u64() { return refuse("variables values-only entry count changed")? }
+    if mask == std.u32.MAX { return refuse("variables bucket count overflow")? }
+    let buckets = mask + 1
+    if storage == 0 || buckets.popcount() != 1 || buckets < 2 || buckets > 1u32 << 30 || tail.to_u32() != buckets.trailing_zeros() + 2 || count > mask { return refuse("variables hash header invalid")? }
+    let slots = buckets.to_u64() + tail.to_u64()
+    let end = need(plus(storage, slots * NODE_STRIDE + NODE_DISTANCE), "variables storage address overflow")?
+    if engine.memory.read<u8>(end) != .Some(0xff) { return refuse("variables end sentinel invalid or unreadable")? }
+    .Some(VariableTable { storage, count, mask, tail, slots })
+}
+
+/// Calls `each` with every live bucket, in the order in which they lie there.
+priv fn VariableTable.visit(table: VariableTable, each: [u8] -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    let page = Vec.zeroed_u8(std.num.min(table.slots, NODE_PAGE) * NODE_STRIDE)
+    let first: u64 = 0
+    while first < table.slots {
+        let count = std.num.min(table.slots - first, NODE_PAGE)
+        fill(table.storage + first * NODE_STRIDE, mut page[..count * NODE_STRIDE], "variables node block unreadable")?
+        // The names that lie elsewhere are fetched ahead. A length out of the game is not trusted.
+        for i in 0..count {
+            let node = page[i * NODE_STRIDE..(i + 1) * NODE_STRIDE]
+            if node[NODE_DISTANCE] != 0 && std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.CAPACITY.offset) > engine.memory.Text.INLINE_CAPACITY {
+                engine.memory.Memory.hint(std.bytes.load_u64_le(node, NODE_KEY), std.num.min(std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.LENGTH.offset), NAME_AHEAD) + 1)
+            }
+        }
+        for i in 0..count {
+            let node = page[i * NODE_STRIDE..(i + 1) * NODE_STRIDE]
+            let distance = node[NODE_DISTANCE]
+            if distance == 0 { continue }
+            if distance > table.tail { return refuse("variables probe distance invalid")? }
+            let home = (std.bytes.load_u32_le(node, 0) & table.mask).to_u64()
+            if home + distance.to_u64() - 1 != first + i { return refuse("variables probe location invalid")? }
+            each(node)?
+        }
+        first += count
+    }
+}
+priv const NAME_AHEAD: u64 = 128
+
+/// Pushes the variables of a store and their names.
+pub fn Variables.walk(container: u64, mut output: Vec<VariablesRow>, mut names: Vec<u8>) -> VariablesNameWalk needs { engine.memory.Game } {
+    Variables.walk_head_buffer(read_head(container), mut output, mut names)
+}
+
+/// The same with the start of the store at hand.
+pub fn Variables.walk_head_buffer(head: VariablesHead, mut output: Vec<VariablesRow>, mut names: Vec<u8>) -> VariablesNameWalk needs { engine.memory.Game } {
+    let rows_before = output.len()
+    let names_before = names.len()
+    let read = try push_entries(head, mut output, mut names)
+    if read is .Err(refused) {
+        output.truncate(rows_before)
+        names.truncate(names_before)
+        return VariablesNameWalk { outcome: .Unavailable(refused.why.clone()), bytes_len: 0, required_bytes: 0 }
+    }
+    let bytes = names.len() - names_before
+    VariablesNameWalk { outcome: .Rows(output.len() - rows_before), bytes_len: bytes, required_bytes: bytes }
+}
+
+priv fn push_entries(head: VariablesHead, mut output: Vec<VariablesRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(table) = variable_table(head, .None)? else { return }
+    let names_before = names.len()
+    let occupied: u32 = 0
+    table.visit() { node =>
+        occupied += 1
+        if occupied > table.count { return refuse("variables occupied count mismatch")? }
+        let length = std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.LENGTH.offset)
+        let capacity = std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.CAPACITY.offset)
+        if capacity < engine.memory.Text.INLINE_CAPACITY || length > capacity { return refuse("variable name header invalid")? }
+        let unended = "variable name terminator invalid or unreadable"
+        let start = names.len() - names_before
+        if capacity == engine.memory.Text.INLINE_CAPACITY {
+            if node[NODE_KEY + length] != 0 { return refuse(unended)? }
+            names.push_bytes(node[NODE_KEY..NODE_KEY + length])
+        } else {
+            let source = std.bytes.load_u64_le(node, NODE_KEY)
+            if source == 0 { return refuse("variable name pointer invalid")? }
+            let end = need(plus(source, length), "variable name address overflow")?
+            if engine.memory.read<u8>(end) != .Some(0) { return refuse(unended)? }
+            engine.memory.push_bytes(source, length, mut names, "variable name bytes unreadable")?
+        }
+        if start > std.u32.MAX.to_u64() { return refuse("variable name arena offset overflow")? }
+        if length > std.u32.MAX.to_u64() { return refuse("variable name length overflow")? }
+        output.push(VariablesRow { name_start: start.to_u32(), name_len: length.to_u32(), value_raw: std.bytes.load_i64_le(node, NODE_VALUE) })
+    }?
+    if occupied != table.count { return refuse("variables occupied count mismatch")? }
+}
+
+/// Reads only the values of a store whose names are known: `prev_entries` in the order of the table. Answers whether a
+/// value has changed. The lengths of the names are compared, the names themselves are not.
+pub fn Variables.walk_values_only(head: VariablesHead, prev_entries: [VariablesRow], mut out_entries: [VariablesRow]) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if out_entries.len() != prev_entries.len() { return refuse("variables values-only output length mismatch")? }
+    let .Some(table) = variable_table(head, .Some(prev_entries.len()))? else { return false }
+    let done: u64 = 0
+    let has_changed = false
+    table.visit() { node =>
+        if done == prev_entries.len() { return refuse("variables values-only occupied count mismatch")? }
+        let before = prev_entries[done]
+        let length = std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.LENGTH.offset)
+        let capacity = std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.CAPACITY.offset)
+        if capacity < engine.memory.Text.INLINE_CAPACITY || length > capacity || length != before.name_len.to_u64() { return refuse("variables values-only name header mismatch")? }
+        if capacity == engine.memory.Text.INLINE_CAPACITY {
+            if node[NODE_KEY + length] != 0 { return refuse("variable name terminator invalid or unreadable")? }
+        } else {
+            let source = std.bytes.load_u64_le(node, NODE_KEY)
+            if source == 0 { return refuse("variable name pointer invalid")? }
+            if plus(source, length).is_none() { return refuse("variable name address overflow")? }
+        }
+        let value_raw = std.bytes.load_i64_le(node, NODE_VALUE)
+        if value_raw != before.value_raw { has_changed = true }
+        out_entries[done] = VariablesRow { name_start: before.name_start, name_len: before.name_len, value_raw }
+        done += 1
+    }?
+    if done != prev_entries.len() { return refuse("variables occupied count mismatch")? }
+    has_changed
+}
+
+/// Reads a store, or takes over what `carry` keeps of it. Answers also the seed of its random numbers.
+pub fn Variables.read_store_carried<A: VariableCarry>(scope: VariablesScope, container: u64, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) -> (VariablesNameWalk, Option<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if container == 0 { return refuse("script variable scope root is null")? }
+    Variables.read_store_carried_with_head(scope, container, read_head(container), mut entries, mut names, mut carry)?
+}
+
+/// The same with the start of the store at hand.
+pub fn Variables.read_store_carried_with_head<A: VariableCarry>(scope: VariablesScope, container: u64, head: VariablesHead, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) -> (VariablesNameWalk, Option<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if container == 0 { return refuse("script variable scope root is null")? }
+    let rows = store_rows(scope, container, head, mut entries, mut names, mut carry)
+    (rows, head.seed())
+}
+
+priv fn store_rows<A: VariableCarry>(scope: VariablesScope, container: u64, head: VariablesHead, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) -> VariablesNameWalk needs { engine.memory.Game } {
+    let entries_before = entries.len()
+    let names_before = names.len()
+    let .Some(store) = head.store(scope, container) else { return Variables.walk_head_buffer(head, mut entries, mut names) }
+    let (token, held) = VariableCarry.plan(mut carry, store)
+    if held is .Some((count, bytes)) {
+        entries.reserve(count)
+        for _ in 0..count { entries.push(VariablesRow { name_start: 0, name_len: 0, value_raw: 0 }) }
+        names.resize_u8(names_before + bytes, 0)
+        VariableCarry.carry(mut carry, token, mut entries[entries_before..], mut names[names_before..])
+        return VariablesNameWalk { outcome: .Rows(count), bytes_len: bytes, required_bytes: bytes }
+    }
+    if VariableCarry.r#defer(mut carry, token, scope, head.seed(), head) { return VariablesNameWalk { outcome: .Rows(0), bytes_len: 0, required_bytes: 0 } }
+    let walk = Variables.walk_head_buffer(head, mut entries, mut names)
+    VariableCarry.read(mut carry, token, walk.outcome, entries[entries_before..], names[names_before..])
+    walk
+}
+
+/// How many entries there are in all stores, and how many bytes their names have.
+pub fn Variables.count_scopes(game_state: u64) -> ScopeWalk needs { engine.memory.Game } {
+    let scopes: Vec<ScopeRow> = []
+    let entries: Vec<VariablesRow> = []
+    let names: Vec<u8> = []
+    Variables.walk_scopes_buffer(game_state, mut scopes, mut entries, mut names)
+}
+
+/// Pushes every store of the game: the world's, those of the countries, the states and the characters.
+pub fn Variables.walk_scopes_buffer(game_state: u64, mut output: Vec<ScopeRow>, mut entries: Vec<VariablesRow>, mut names: Vec<u8>) -> ScopeWalk needs { engine.memory.Game } {
+    let fresh = VariablesFresh {}
+    Variables.walk_scopes_carried(game_state, mut output, mut entries, mut names, mut fresh)
+}
+
+pub fn Variables.walk_scopes_carried<A: VariableCarry>(game_state: u64, mut output: Vec<ScopeRow>, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) -> ScopeWalk needs { engine.memory.Game } {
+    let scopes_before = output.len()
+    let entries_before = entries.len()
+    let names_before = names.len()
+    let read = try {
+        let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+        push_scope(.Global, state.expect(engine.world.GameState.GLOBAL_VARIABLES, UNROOTED)?, .None, mut output, mut entries, mut names, mut carry)?
+        push_countries(game_state, mut output, mut entries, mut names, mut carry)?
+        push_states(state, mut output, mut entries, mut names, mut carry)?
+        push_characters(game_state, mut output, mut entries, mut names, mut carry)?
+    }
+    if read is .Err(refused) {
+        output.truncate(scopes_before)
+        entries.truncate(entries_before)
+        names.truncate(names_before)
+        return ScopeWalk { outcome: .Unavailable(refused.why.clone()), entries_len: 0, required_entries: 0, bytes_len: 0, required_bytes: 0 }
+    }
+    let rows = entries.len() - entries_before
+    let bytes = names.len() - names_before
+    ScopeWalk { outcome: .Rows(output.len() - scopes_before), entries_len: rows, required_entries: rows, bytes_len: bytes, required_bytes: bytes }
+}
+
+priv const UNROOTED: str = "script variable scope root unreadable"
+
+priv fn push_scope<A: VariableCarry>(scope: VariablesScope, container: u64, head: Option<VariablesHead>, mut output: Vec<ScopeRow>, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if container == 0 { return refuse("script variable scope root is null")? }
+    let start = entries.len()
+    let names_start = names.len()
+    let known = if head is .Some(found) { found } else { read_head(container) }
+    let walk = store_rows(scope, container, known, mut entries, mut names, mut carry)
+    if walk.outcome is .Unavailable(why) { return refuse(why)? }
+    for i in start..entries.len() {
+        let at = entries[i].name_start.to_u64() + names_start
+        if at > std.u32.MAX.to_u64() { return refuse("variable name arena offset overflow")? }
+        entries[i].name_start = at.to_u32()
+    }
+    output.push(ScopeRow { scope, entries_start: start, entries_len: entries.len() - start, seed: known.seed() })
+}
+
+/// Pushes the stores of one batch of objects, whose starts are read together.
+priv fn push_batch<A: VariableCarry>(scopes: [VariablesScope], containers: [u64], mut output: Vec<ScopeRow>, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let heads: Vec<VariablesHead> = Vec.filled(containers.len(), VariablesHead {})
+    Variables.read_heads(containers, mut heads)
+    for i in 0..containers.len() { push_scope(scopes[i], containers[i], .Some(heads[i]), mut output, mut entries, mut names, mut carry)? }
+}
+
+priv fn push_countries<A: VariableCarry>(game_state: u64, mut output: Vec<ScopeRow>, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    let slot: u32 = 1
+    while slot < countries.count() {
+        let scopes: Vec<VariablesScope> = []
+        let containers: Vec<u64> = []
+        // What was found before the first country that fails is pushed before the failure counts.
+        let end: Option<engine.memory.Refused> = .None
+        while slot < countries.count() && containers.len() < Variables.HEAD_BATCH {
+            let found = try {
+                let country = countries.at(slot)?
+                if country is .Some(live) {
+                    has_country = true
+                    containers.push(engine.memory.Object<engine.country.Country> { address: live.pointer }.expect(engine.country.Country.VARIABLES, UNROOTED)?)
+                    scopes.push(.Country(live.id))
+                }
+            }
+            if found is .Err(refused) {
+                end = .Some(refused.clone())
+                break
+            }
+            slot += 1
+        }
+        push_batch(scopes, containers, mut output, mut entries, mut names, mut carry)?
+        if end is .Some(refused) { return refuse(refused.why)? }
+    }
+    if !has_country { return refuse("country table has no readable countries")? }
+}
+
+priv fn push_states<A: VariableCarry>(state: engine.memory.Object<engine.world.GameState>, mut output: Vec<ScopeRow>, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let states = need(state.list(engine.world.GameState.STATES, 8), "variable state scope array unreadable")?
+    if states.count < 2 { return refuse("state table has no state slots")? }
+    let expected = need(exe.sites.at(engine.world.State.VTABLE_RVA), "state vtable overflow")?
+    let table: engine.memory.Field<engine.world.State, u64> = engine.memory.Field { offset: 0 }
+    let has_state = false
+    let first: u32 = 1
+    let page: [u8; 512] = [0; 512]
+    while first < states.count {
+        let count = std.num.min((states.count - first).to_u64(), Variables.HEAD_BATCH)
+        fill(need(states.element(first, 8), "variable state scope address overflow")?, mut page[..count * 8], "variable state scope pointers unreadable")?
+        let slots = [i for i in 0..count if std.bytes.load_u64_le(page, i * 8) != 0]
+        let rows = engine.memory.gather([std.bytes.load_u64_le(page, i * 8) for i in slots], STATE_SCOPES)
+        let scopes: Vec<VariablesScope> = []
+        let containers: Vec<u64> = []
+        let end: Option<str> = .None
+        for i in 0..rows.len() {
+            let id = first + slots[i].to_u32()
+            let .Some(container) = rows.get(i, engine.world.State.VARIABLES) else {
+                end = .Some("variable state scope fields unreadable")
+                break
+            }
+            if rows.get(i, table) != .Some(expected) {
+                end = .Some("variable state vtable mismatch")
+                break
+            }
+            if rows.get(i, engine.world.State.ID) != .Some(id) {
+                end = .Some("variable state id differs from slot")
+                break
+            }
+            has_state = true
+            scopes.push(.State(id))
+            containers.push(container)
+        }
+        push_batch(scopes, containers, mut output, mut entries, mut names, mut carry)?
+        if end is .Some(why) { return refuse(why)? }
+        first += count.to_u32()
+    }
+    if !has_state { return refuse("state table has no readable states")? }
+}
+
+priv fn push_characters<A: VariableCarry>(game_state: u64, mut output: Vec<ScopeRow>, mut entries: Vec<VariablesRow>, mut names: Vec<u8>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let cursor = CharacterManagerRoster.read(game_state)?.cursor()
+    loop {
+        let characters: Vec<u64> = []
+        let end: Option<engine.memory.Refused> = .None
+        while characters.len() < Variables.HEAD_BATCH {
+            let found = try cursor.next_occurrence()
+            if found is .Err(refused) {
+                end = .Some(refused.clone())
+                break
+            }
+            let .Ok(.Some(character)) = found else { break }
+            characters.push(character)
+        }
+        if characters.is_empty() && end.is_none() { return }
+        let scopes: Vec<VariablesScope> = []
+        let containers: Vec<u64> = []
+        for character in characters {
+            let found = try {
+                let id = Character.identity_header(character)?
+                containers.push(need(plus(character, Character.VARIABLES.offset), "character variables address overflow")?)
+                scopes.push(.Character(id))
+            }
+            if found is .Err(refused) {
+                end = .Some(refused.clone())
+                break
+            }
+        }
+        push_batch(scopes, containers, mut output, mut entries, mut names, mut carry)?
+        if end is .Some(refused) { return refuse(refused.why)? }
+    }
+}

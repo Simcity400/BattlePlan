@@ -1,63 +1,124 @@
+/// Which characters' portraits still stand from the pass before, and what a list of portraits held before a hook let the
+/// game change it.
 namespace engine.equipment
 
+/// A portrait as a hook copied it: the first 16 bytes, and where its name lies in the text of the image.
 @derive(Copy, Eq)
 pub struct EntryImage { pub head: [u8; 16], pub text: [u64; 2] }
 
-pub struct HolderImage { pub header: [u8; 16] }
-
-pub struct PortraitCache { pub counts: PortraitCacheCounts }
-
-@derive(Copy, Eq)
-pub struct PortraitCacheCounts { pub reused_characters: u64, pub reused_entries: u64, pub read_characters: u64 }
-
+/// A copy of a character's list of portraits.
 @derive(Eq)
-pub struct PortraitCacheKey {
-    pub pointer: u64
-    pub character: u32
-    pub header: [u8; 16]
-    pub start: u64
-    pub count: u64
-    pub revision: Option<(u64, u64)>
+pub struct HolderImage { pub header: [u8; 16], priv entries: Vec<EntryImage>, priv text: Vec<u8> }
+
+pub fn HolderImage.new(header: [u8; 16], move entries: Vec<EntryImage>, move text: Vec<u8>) -> HolderImage { HolderImage { header, entries: move entries, text: move text } }
+pub fn HolderImage.entries(image: HolderImage) -> [EntryImage] from { image } { image.entries.view_of() }
+/// The name of a portrait.
+pub fn HolderImage.identity(image: HolderImage, index: u64) -> [u8] from { image } fails { engine.memory.Refused } {
+    if index >= image.entries.len() { return refuse("character portrait pre-image entry outside its holder")? }
+    let start = image.entries[index].text[0]
+    let length = image.entries[index].text[1]
+    if length > image.text.len() || start > image.text.len() - length { return refuse("character portrait pre-image outside its text")? }
+    image.text.view_of()[start..start + length]
 }
 
-pub struct PortraitCacheReader {}
+/// The lists of portraits that the game has changed since the capture began, as they were then. The collector copies an
+/// image while its hook cannot take it away.
+pub service PreImages {
+    /// `.None` when the list is still what it was. Ask after reading it.
+    fn image(array: u64) -> Option<Result<HolderImage, engine.memory.Refused>>
+}
+pub layer PreImages.Nothing: PreImages { fn image(_array: u64) -> Option<Result<HolderImage, engine.memory.Refused>> { .None } }
 
-pub struct PortraitCacheReaders {}
+/// What was read of a list of portraits, or what `image` makes of the list before its change.
+pub fn PortraitCache.settled<T>(array: u64, move live: Result<T, engine.memory.Refused>, image: (HolderImage) -> T fails E) -> T needs { PreImages } fails { engine.memory.Refused, E } {
+    match PreImages.image(array) {
+        .None => {}
+        .Some(.Ok(before)) => return image(before)?
+        .Some(.Err(refused)) => return refuse(refused.why)?
+    }
+    match move live {
+        .Ok(value) => value
+        .Err(refused) => refuse(refused.why)?
+    }
+}
 
-pub struct PortraitCacheReading {}
-
+/// Which lists of portraits a hook watches, and how often each has changed.
 pub trait PortraitCacheChanges {
     fn revision(own: Self, array: u64) -> Option<(u64, u64)>
-    fn quiet_revision(own: Self) -> Option<(u64, u64)> { sys.missing() }
-    fn any_revision(own: Self) -> Option<(u64, u64)> { sys.missing() }
+    fn quiet_revision(_own: Self) -> Option<(u64, u64)> { .None }
+    fn any_revision(own: Self) -> Option<(u64, u64)> { PortraitCacheChanges.quiet_revision(own) }
 }
 
-pub trait PreImages {
-    fn image(own: Self, array: u64) -> Option<Result<PortraitCacheReading, engine.memory.Refused>>
+@derive(Copy, Eq)
+pub struct PortraitCacheCounts { pub reused_characters: u64 = 0, pub reused_entries: u64 = 0, pub read_characters: u64 = 0 }
+
+/// A character's list, and which of the kept portraits are its own. Without a revision it does not stand.
+@derive(Copy, Eq)
+pub struct PortraitCacheKey {
+    pub pointer: u64 = 0
+    pub character: u32 = 0
+    pub header: [u8; 16] = [0; 16]
+    pub start: u64 = 0
+    pub count: u64 = 0
+    pub revision: Option<(u64, u64)> = .None
 }
 
-pub fn PortraitCache.install<A: PreImages>(pre_images: A) { sys.missing() }
-pub fn PortraitCache.settled<T>(array: u64, live: Result<T, engine.memory.Refused>, image: (HolderImage) -> T fails E) -> T fails { engine.memory.Refused, E } { sys.missing() }
-pub fn PortraitCache.new(rows: u64) -> PortraitCache { sys.missing() }
-pub fn PortraitCache.empty() -> PortraitCache { sys.missing() }
-pub fn PortraitCache.allocated_bytes(cache: PortraitCache) -> u64 { sys.missing() }
-pub fn PortraitCache.grow(mut cache: PortraitCache, rows: u64) { sys.missing() }
-pub fn PortraitCache.invalidate(mut cache: PortraitCache) { sys.missing() }
-pub fn PortraitCache.unchanged<A: PortraitCacheChanges>(cache: PortraitCache, changes: A) -> bool { sys.missing() }
-pub fn PortraitCache.all_watched(cache: PortraitCache) -> bool { sys.missing() }
-pub fn PortraitCache.matches_census_strided(cache: PortraitCache, rows: [PortraitIdentity], part: u64, parts: u64) -> bool { sys.missing() }
-pub fn PortraitCache.prefix_match(cache: PortraitCache, scope: (u64, u64, u64, u64), rows: [PortraitIdentity], part: u64, parts: u64) -> Option<(u64, u64)> { sys.missing() }
-pub fn PortraitCache.keys(cache: PortraitCache) -> [PortraitCacheKey] from { cache } { sys.missing() }
-pub fn PortraitCache.begin(mut cache: PortraitCache, scope: (u64, u64, u64, u64)) { sys.missing() }
-pub fn PortraitCache.matches(cache: PortraitCache, index: u64, key: PortraitCacheKey) -> bool { sys.missing() }
-pub fn PortraitCache.remember(mut cache: PortraitCache, index: u64, key: PortraitCacheKey) { sys.missing() }
-pub fn PortraitCache.finish(mut cache: PortraitCache, rows: u64) { sys.missing() }
-pub fn HolderImage.new(header: [u8; 16], entries: [EntryImage], text: [u8]) -> HolderImage { sys.missing() }
-pub fn HolderImage.published(header: [u8; 16], entries: [EntryImage], text: u64, text_len: u64) -> HolderImage { sys.missing() }
-pub fn HolderImage.entries(image: HolderImage) -> [EntryImage] from { image } { sys.missing() }
-pub fn HolderImage.identity(image: HolderImage, index: u64) -> [u8] from { image } fails { engine.memory.Refused } { sys.missing() }
-pub fn PortraitCacheReaders.new() -> PortraitCacheReaders { sys.missing() }
-pub fn PortraitCacheReaders.enter(readers: PortraitCacheReaders) -> PortraitCacheReader { sys.missing() }
-pub fn PortraitCacheReaders.idle(readers: PortraitCacheReaders) -> bool { sys.missing() }
-pub fn PortraitCacheReading.new(move reader: PortraitCacheReader, move image: HolderImage) -> PortraitCacheReading { sys.missing() }
-pub fn PortraitCacheReading.image(reading: PortraitCacheReading) -> HolderImage { sys.missing() }
+pub struct PortraitCache {
+    priv keys: Vec<PortraitCacheKey>
+    priv scope: (u64, u64, u64, u64)
+    priv is_valid: bool
+    pub counts: PortraitCacheCounts
+}
+
+pub fn PortraitCache.new() -> PortraitCache { PortraitCache { keys: [], scope: (0, 0, 0, 0), is_valid: false, counts: PortraitCacheCounts {} } }
+pub fn PortraitCache.allocated_bytes(cache: PortraitCache) -> u64 { cache.keys.cap() * std.mem.size_of<PortraitCacheKey>() }
+pub fn PortraitCache.keys(cache: PortraitCache) -> [PortraitCacheKey] from { cache } { cache.keys.view_of() }
+pub fn PortraitCache.invalidate(mut cache: PortraitCache) { cache.is_valid = false }
+
+/// Whether every list is watched and has not changed.
+pub fn PortraitCache.unchanged<A: PortraitCacheChanges>(cache: PortraitCache, changes: A) -> bool {
+    if !cache.is_valid { return false }
+    for key in cache.keys {
+        let .Some(array) = plus(key.pointer, Character.PORTRAIT_DATA.offset) else { return false }
+        if key.revision.is_none() || PortraitCacheChanges.revision(changes, array) != key.revision { return false }
+    }
+    true
+}
+pub fn PortraitCache.all_watched(cache: PortraitCache) -> bool { cache.is_valid && cache.keys.all { key => key.revision.is_some() } }
+
+/// How many rows the part `part` of `parts` has.
+priv fn rows_of_part(rows: u64, part: u64, parts: u64) -> u64 { if part < rows { (rows - part + parts - 1) / parts } else { 0 } }
+priv fn is_of(key: PortraitCacheKey, row: PortraitIdentity) -> bool { key.pointer == row.pointer && key.character == row.character }
+
+pub fn PortraitCache.matches_census(cache: PortraitCache, rows: [PortraitIdentity]) -> bool { cache.matches_census_strided(rows, 0, 1) }
+/// Whether the keys are those of every `parts`-th character from the place `part` on.
+pub fn PortraitCache.matches_census_strided(cache: PortraitCache, rows: [PortraitIdentity], part: u64, parts: u64) -> bool {
+    if !cache.is_valid || cache.keys.len() != rows_of_part(rows.len(), part, parts) { return false }
+    for i in 0..cache.keys.len() { if !is_of(cache.keys[i], rows[part + i * parts]) { return false } }
+    true
+}
+
+/// When the characters begin with those that are kept: how many these are, and how many portraits.
+pub fn PortraitCache.prefix_match(cache: PortraitCache, scope: (u64, u64, u64, u64), rows: [PortraitIdentity], part: u64, parts: u64) -> Option<(u64, u64)> {
+    let kept = cache.keys.len()
+    if !cache.is_valid || cache.scope != scope || kept == 0 || kept > rows_of_part(rows.len(), part, parts) { return .None }
+    for i in 0..kept { if cache.keys[i].revision.is_none() || !is_of(cache.keys[i], rows[part + i * parts]) { return .None } }
+    let last = cache.keys[kept - 1]
+    let .Some(portraits) = plus(last.start, last.count) else { return .None }
+    .Some((kept, portraits))
+}
+
+/// Begins a pass. What was kept for another scope is gone.
+pub fn PortraitCache.begin(mut cache: PortraitCache, scope: (u64, u64, u64, u64)) {
+    if cache.scope != scope || !cache.is_valid { cache.keys.clear() }
+    cache.scope = scope
+    cache.is_valid = true
+    cache.counts = PortraitCacheCounts {}
+}
+pub fn PortraitCache.matches(cache: PortraitCache, index: u64, key: PortraitCacheKey) -> bool { key.revision.is_some() && index < cache.keys.len() && cache.keys[index] == key }
+pub fn PortraitCache.remember(mut cache: PortraitCache, index: u64, key: PortraitCacheKey) {
+    while cache.keys.len() <= index { cache.keys.push(PortraitCacheKey {}) }
+    cache.keys[index] = key
+}
+/// Ends a pass that had so many characters.
+pub fn PortraitCache.finish(mut cache: PortraitCache, rows: u64) { if rows < cache.keys.len() { cache.keys.truncate(rows) } }

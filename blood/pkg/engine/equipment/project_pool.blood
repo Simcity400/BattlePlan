@@ -1,10 +1,63 @@
+/// The special projects of a country, and the table that finds one by its token, `NProject::CProjectPool`.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct ProjectPool {}
 
-pub const ProjectPool.PROJECTS: engine.memory.Field<ProjectPool, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
 pub const ProjectPool.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a40e38 }
+pub const ProjectPool.PROJECTS: engine.memory.Field<ProjectPool, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+priv const ProjectPool.INDEX: engine.memory.Field<ProjectPool, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
 
-pub fn ProjectPool.active_pointer(status: u64, token: u32) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProjectPool.from_status(status: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The two halves of the handle that names the definition of the project with this token.
+pub fn ProjectPool.active_definition(status: u64, token: u32) -> Option<(u32, u32)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(project) = ProjectPool.active_pointer(status, token)? else { return .None }
+    let handle: [u8; 8] = [0; 8]
+    fill(project.wrapping_add(engine.parts.Project.DEFINITION_HANDLE.offset), mut handle, "active project definition unreadable")?
+    .Some((std.bytes.load_u32_le(handle, 0), std.bytes.load_u32_le(handle, 4)))
+}
+
+pub fn ProjectPool.active_pointer(status: u64, token: u32) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let projects = ProjectPool.from_status(status)?
+    let pool: engine.memory.Object<ProjectPool> = engine.memory.Object { address: need(engine.memory.Object<ProgramStatus> { address: status }.read(ProgramStatus.PROJECT_POOL), "project pool pointer unreadable")? }
+    let header: [u8; 17] = [0; 17]
+    fill(pool.address_of(ProjectPool.INDEX), mut header, "project index header unreadable")?
+    let data = std.bytes.load_u64_le(header, 0)
+    let mask = std.bytes.load_i32_le(header, 12)
+    if mask < 0 || data == 0 { return refuse("project index header invalid")? }
+    let last = mask.to_u64() + header[16].to_u64() + 1
+    let hash = token_hash(token)
+    let first = (hash & mask.to_u32()).to_u64()
+    let bucket: [u8; 10] = [0; 10]
+    // A bucket holds its distance from the place its token belongs to, plus one, in a byte.
+    for distance in 1..=255u64 {
+        let slot = first + distance - 1
+        if slot > last { return refuse("project index probe outside allocation")? }
+        let at = need(plus(data, slot * 12), "project index bucket unreadable")?
+        fill(at, mut bucket, "project index bucket unreadable")?
+        if bucket[0].to_u64() < distance { return .None }
+        if std.bytes.load_u32_le(bucket, 4) != token { continue }
+        let index = std.bytes.load_i16_le(bucket, 8)
+        if slot == last || index < 0 { return .None }
+        let project = need(projects.element(index.to_u32(), engine.parts.Project.POOL_STRIDE), "project index outside pool")?
+        let other = "active project vtable mismatch"
+        check_table(project, engine.parts.Project.VTABLE_RVA, other, other)?
+        return .Some(project)
+    }
+    refuse("project index probe distance overflow")?
+}
+
+/// The game's own hash of a token. It wraps on purpose.
+@overflow(wrap)
+priv fn token_hash(token: u32) -> u32 {
+    let first = (token ^ (token >> 16)) * 0x045d_9f3b
+    let second = (first ^ (first >> 16)) * 0x045d_9f3b
+    second ^ (second >> 16)
+}
+
+/// The projects of a project status.
+pub fn ProjectPool.from_status(status: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool: engine.memory.Object<ProjectPool> = engine.memory.Object { address: engine.memory.Object<ProgramStatus> { address: status }.read(ProgramStatus.PROJECT_POOL) ?? 0 }
+    if pool.address == 0 { return refuse("project pool pointer unreadable or null")? }
+    check_table(pool.address, ProjectPool.VTABLE_RVA, "module address overflow", "project pool vtable mismatch")?
+    need(pool.list(ProjectPool.PROJECTS, engine.parts.Project.POOL_STRIDE), "project pool array unreadable or invalid")?
+}

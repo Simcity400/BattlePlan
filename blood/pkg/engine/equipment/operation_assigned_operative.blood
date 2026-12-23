@@ -1,3 +1,4 @@
+/// An operative who takes part in an operation.
 namespace engine.equipment
 
 @derive(Copy)
@@ -5,11 +6,5 @@ pub struct OperationAssignedOperative {}
 
 pub const OperationAssignedOperative.STRIDE: u64 = 0x38
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct OperationAssignedOperativeRow { pub operation: u64, pub ordinal: u32, pub operative: u64, pub selection: u32 }
-
-pub fn OperationAssignedOperativeRow.part_count(row: OperationAssignedOperativeRow) -> u64 { sys.missing() }
-pub fn OperationAssignedOperativeRow.key(row: OperationAssignedOperativeRow) -> uint.U128 { sys.missing() }
-pub fn OperationAssignedOperativeRow.start(row: OperationAssignedOperativeRow) -> u64 { sys.missing() }
-pub fn OperationAssignedOperativeRow.len(row: OperationAssignedOperativeRow) -> u64 { sys.missing() }
-pub fn OperationAssignedOperativeRow.is_empty(row: OperationAssignedOperativeRow) -> bool { sys.missing() }
