@@ -1,0 +1,381 @@
+/// Rewrites SPIR-V so that min, max, clamp, step, smoothstep and comparisons treat "not a number" as
+/// Direct3D does: min and max answer the other operand, step and smoothstep zero, comparisons their rule.
+namespace shade
+
+const EXTENSION_IMPORT: u32 = 11
+const EXTENSION: u32 = 12
+const TYPE_BOOL: u32 = 20
+const TYPE_INT: u32 = 21
+const TYPE_FLOAT: u32 = 22
+const TYPE_VECTOR: u32 = 23
+const CONSTANT_TRUE: u32 = 41
+const CONSTANT_FALSE: u32 = 42
+const CONSTANT: u32 = 43
+const CONSTANT_PARTS: u32 = 44
+const FUNCTION: u32 = 54
+const COPY: u32 = 83
+const BITCAST: u32 = 124
+const SUBTRACT: u32 = 131
+const MULTIPLY: u32 = 133
+const DIVIDE: u32 = 136
+const IS_NAN: u32 = 156
+const IS_INFINITE: u32 = 157
+const SELECT: u32 = 169
+const WHOLE_EQUAL: u32 = 170
+const WHOLE_GREATER: u32 = 172
+const FIRST_COMPARISON: u32 = 180
+const AT_LEAST: u32 = 190
+const LAST_COMPARISON: u32 = 191
+const BITS_AND: u32 = 199
+
+/// Numbers of the GLSL extension's instructions.
+const MIN: u32 = 37
+const MAX: u32 = 40
+const CLAMP: u32 = 43
+const STEP: u32 = 48
+const SMOOTHSTEP: u32 = 49
+const NAN_MIN: u32 = 79
+const NAN_MAX: u32 = 80
+const NAN_CLAMP: u32 = 81
+
+const SIGNLESS: u32 = 0x7fff_ffff
+const INFINITY: u32 = 0x7f80_0000
+
+@derive(Copy, Eq)
+priv enum Kind {
+    Whole
+    Real
+    Truth
+}
+
+@derive(Copy)
+priv struct KnownConstant {
+    kind: Kind
+    count: u32
+    bits: u32
+    id: u32
+}
+
+/// A vector of 32-bit floats, or one of them: its type and how many.
+@derive(Copy)
+priv struct Shape {
+    ty: u32
+    count: u32
+}
+
+/// Types by how many components they have, 0 where the module has none yet.
+priv struct Patch {
+    next: u32
+    declarations: Vec<u32> = []
+    wholes: [u32; 5] = [0; 5]
+    truths: [u32; 5] = [0; 5]
+    reals: [u32; 5] = [0; 5]
+    constants: Vec<KnownConstant> = []
+    /// Values that are certainly numbers.
+    numbers: Set<u32> = Set.new()
+}
+
+priv fn put(mut out: Vec<u32>, opcode: u32, operands: [u32]) {
+    out.push((operands.len().to_u32() + 1) << 16 | opcode)
+    for operand in operands { out.push(operand) }
+}
+
+priv fn Patch.id(mut patch: Patch) -> u32 {
+    patch.next += 1
+    patch.next - 1
+}
+
+priv fn Patch.scalar(mut patch: Patch, kind: Kind) -> u32 {
+    let held = if kind is .Whole { patch.wholes[1] } else { patch.truths[1] }
+    if held != 0 { return held }
+    let id = patch.id()
+    if kind is .Whole {
+        put(mut patch.declarations, TYPE_INT, [id, 32, 0])
+        patch.wholes[1] = id
+    } else {
+        put(mut patch.declarations, TYPE_BOOL, [id])
+        patch.truths[1] = id
+    }
+    id
+}
+
+/// The types of `count` whole numbers and of `count` truths.
+priv fn Patch.types(mut patch: Patch, count: u32) -> (u32, u32) {
+    let (whole, truth) = (patch.scalar(.Whole), patch.scalar(.Truth))
+    if patch.wholes[count.to_u64()] == 0 {
+        let id = patch.id()
+        put(mut patch.declarations, TYPE_VECTOR, [id, whole, count])
+        patch.wholes[count.to_u64()] = id
+    }
+    if patch.truths[count.to_u64()] == 0 {
+        let id = patch.id()
+        put(mut patch.declarations, TYPE_VECTOR, [id, truth, count])
+        patch.truths[count.to_u64()] = id
+    }
+    (patch.wholes[count.to_u64()], patch.truths[count.to_u64()])
+}
+
+/// The constant with `bits` in each of `count` components. For a truth, any bit set means true.
+priv fn Patch.constant(mut patch: Patch, kind: Kind, count: u32, bits: u32) -> u32 {
+    for known in patch.constants { if known.kind == kind && known.count == count && known.bits == bits { return known.id } }
+    let ty = match kind {
+        .Whole => patch.types(count).0
+        .Truth => patch.types(count).1
+        .Real => patch.reals[count.to_u64()]
+    }
+    let part = if count == 1 { 0 } else { patch.constant(kind, 1, bits) }
+    let id = patch.id()
+    if count > 1 {
+        let operands = [ty, id].to_vec()
+        for _ in 0..count { operands.push(part) }
+        put(mut patch.declarations, CONSTANT_PARTS, operands)
+    } else if kind is .Truth {
+        put(mut patch.declarations, if bits != 0 { CONSTANT_TRUE } else { CONSTANT_FALSE }, [ty, id])
+    } else {
+        put(mut patch.declarations, CONSTANT, [ty, id, bits])
+    }
+    patch.constants.push(KnownConstant { kind, count, bits, id })
+    if kind is .Real { let _ = patch.numbers.insert(id) }
+    id
+}
+
+/// Whether each component is not a number, or whether it is infinite, as `question` asks.
+priv fn Patch.classify(mut patch: Patch, mut out: Vec<u32>, count: u32, value: u32, question: u32) -> u32 {
+    let (whole, truth) = patch.types(count)
+    let mask = patch.constant(.Whole, count, SIGNLESS)
+    let infinity = patch.constant(.Whole, count, INFINITY)
+    let bits = patch.id()
+    let magnitude = patch.id()
+    let result = patch.id()
+    put(mut out, BITCAST, [whole, bits, value])
+    put(mut out, BITS_AND, [whole, magnitude, bits, mask])
+    put(mut out, question, [truth, result, magnitude, infinity])
+    result
+}
+
+/// `computed`, but `on_left` where `left` is not a number and otherwise `on_right` where `right` is not.
+priv fn Patch.guard(mut patch: Patch, mut out: Vec<u32>, shape: Shape, result: u32, computed: u32, left: u32, right: u32, on_left: u32, on_right: u32) {
+    let left_known = patch.numbers.contains(left)
+    let selected = computed
+    if !patch.numbers.contains(right) {
+        let nan = patch.classify(mut out, shape.count, right, WHOLE_GREATER)
+        selected = if left_known { result } else { patch.id() }
+        put(mut out, SELECT, [shape.ty, selected, nan, on_right, computed])
+    }
+    if !left_known {
+        let nan = patch.classify(mut out, shape.count, left, WHOLE_GREATER)
+        put(mut out, SELECT, [shape.ty, result, nan, on_left, selected])
+    }
+}
+
+priv fn Patch.extremum(mut patch: Patch, mut out: Vec<u32>, set: u32, which: u32, shape: Shape, result: u32, left: u32, right: u32) {
+    let (left_known, right_known) = (patch.numbers.contains(left), patch.numbers.contains(right))
+    if left_known || right_known { let _ = patch.numbers.insert(result) }
+    if left_known && right_known {
+        put(mut out, EXTENSION, [shape.ty, result, set, which, left, right])
+        return
+    }
+    let computed = patch.id()
+    put(mut out, EXTENSION, [shape.ty, computed, set, which, left, right])
+    patch.guard(mut out, shape, result, computed, left, right, right, left)
+}
+
+/// Odd comparisons are the ones that hold when an operand is not a number.
+priv fn Patch.compare(mut patch: Patch, mut out: Vec<u32>, opcode: u32, ty: u32, count: u32, result: u32, left: u32, right: u32) {
+    if patch.numbers.contains(left) && patch.numbers.contains(right) {
+        put(mut out, opcode, [ty, result, left, right])
+        return
+    }
+    let computed = patch.id()
+    put(mut out, opcode & ~1, [ty, computed, left, right])
+    let on_nan = patch.constant(.Truth, count, opcode & 1)
+    patch.guard(mut out, Shape { ty, count }, result, computed, left, right, on_nan, on_nan)
+}
+
+priv fn Patch.real(mut patch: Patch, count: u32, value: f32) -> u32 { patch.constant(.Real, count, value.to_bits()) }
+
+priv fn Patch.step(mut patch: Patch, mut out: Vec<u32>, shape: Shape, result: u32, edge: u32, value: u32) {
+    let truth = patch.types(shape.count).1
+    let zero = patch.real(shape.count, 0.0)
+    let one = patch.real(shape.count, 1.0)
+    let ordered = patch.id()
+    put(mut out, AT_LEAST, [truth, ordered, value, edge])
+    let computed = patch.id()
+    put(mut out, SELECT, [shape.ty, computed, ordered, one, zero])
+    let value_nan = patch.classify(mut out, shape.count, value, WHOLE_GREATER)
+    let edge_nan = patch.classify(mut out, shape.count, edge, WHOLE_GREATER)
+    let selected = patch.id()
+    put(mut out, SELECT, [shape.ty, selected, value_nan, zero, computed])
+    put(mut out, SELECT, [shape.ty, result, edge_nan, zero, selected])
+    let _ = patch.numbers.insert(result)
+}
+
+priv fn Patch.smoothstep(mut patch: Patch, mut out: Vec<u32>, set: u32, shape: Shape, result: u32, low: u32, high: u32, value: u32) {
+    let ty = shape.ty
+    let (zero, one) = (patch.real(shape.count, 0.0), patch.real(shape.count, 1.0))
+    let (two, three) = (patch.real(shape.count, 2.0), patch.real(shape.count, 3.0))
+    let (span, offset, reciprocal, ratio) = (patch.id(), patch.id(), patch.id(), patch.id())
+    put(mut out, SUBTRACT, [ty, span, high, low])
+    put(mut out, SUBTRACT, [ty, offset, value, low])
+    put(mut out, DIVIDE, [ty, reciprocal, one, span])
+    put(mut out, MULTIPLY, [ty, ratio, reciprocal, offset])
+    let (positive, bounded) = (patch.id(), patch.id())
+    patch.extremum(mut out, set, MAX, shape, positive, ratio, zero)
+    patch.extremum(mut out, set, MIN, shape, bounded, positive, one)
+    let (scaled, complement, squared) = (patch.id(), patch.id(), patch.id())
+    put(mut out, MULTIPLY, [ty, scaled, bounded, two])
+    put(mut out, SUBTRACT, [ty, complement, three, scaled])
+    put(mut out, MULTIPLY, [ty, squared, bounded, bounded])
+    put(mut out, MULTIPLY, [ty, result, squared, complement])
+    let _ = patch.numbers.insert(result)
+}
+
+/// What the module says of its floats before any code.
+priv struct Facts {
+    extensions: Set<u32> = Set.new()
+    /// 32-bit float types and how many components each has.
+    floats: Map<u32, u32> = Map.new()
+    /// Every value of such a type, and the type.
+    values: Map<u32, u32> = Map.new()
+}
+
+const GLSL: str = "GLSL.std.450"
+
+priv fn is_glsl(words: [u32]) -> bool {
+    if words.len() < 2 + GLSL.len() / 4 { return false }
+    for i in 0..GLSL.len() { if (words[2 + i / 4] >> (i % 4 * 8).to_u32() & 255).to_u8() != GLSL.byte(i) { return false } }
+    true
+}
+
+/// Whether an instruction's second and third words are a type and the value it makes.
+priv fn makes_value(opcode: u32) -> bool {
+    let named = opcode == 1 || opcode == EXTENSION || opcode >= CONSTANT_TRUE
+    named && !(opcode >= 71 && opcode <= 75) && opcode != 332 && opcode != 5632 && opcode != 5633
+}
+
+/// The words an instruction must have for what `learn` and `rewrite` read of it.
+priv fn least_words(opcode: u32) -> u64 {
+    match opcode {
+        EXTENSION_IMPORT | TYPE_FLOAT => 3
+        TYPE_INT | TYPE_VECTOR | CONSTANT | IS_NAN | IS_INFINITE => 4
+        TYPE_BOOL => 2
+        CONSTANT_PARTS => 3
+        EXTENSION => 5
+        _ => if opcode >= FIRST_COMPARISON && opcode <= LAST_COMPARISON { 5 } else { 1 }
+    }
+}
+
+priv fn learn(words: [u32], mut facts: Facts, mut patch: Patch) fails { ShaderFault } {
+    let opcode = words[0] & 0xffff
+    if words.len() < least_words(opcode) { fail ShaderFault { why: "The compiled shader holds a cut instruction" } }
+    match opcode {
+        EXTENSION_IMPORT => if is_glsl(words) { let _ = facts.extensions.insert(words[1]) }
+        TYPE_BOOL => patch.truths[1] = words[1]
+        TYPE_INT => if words[2] == 32 && words[3] == 0 { patch.wholes[1] = words[1] }
+        TYPE_FLOAT => {
+            if words[2] != 32 { fail ShaderFault { why: "The compiled shader holds ${words[2]}-bit floats" } }
+            facts.floats.insert(words[1], 1)
+            patch.reals[1] = words[1]
+        }
+        TYPE_VECTOR => {
+            let (id, part, count) = (words[1], words[2], words[3])
+            if count < 2 || count > 4 { fail ShaderFault { why: "The compiled shader holds a vector of $count" } }
+            if facts.floats.contains(part) {
+                facts.floats.insert(id, count)
+                patch.reals[count.to_u64()] = id
+            }
+            if patch.wholes[1] == part { patch.wholes[count.to_u64()] = id }
+            if patch.truths[1] == part { patch.truths[count.to_u64()] = id }
+        }
+        CONSTANT => if patch.reals[1] == words[1] && words[3] & SIGNLESS <= INFINITY { let _ = patch.numbers.insert(words[2]) }
+        CONSTANT_PARTS => if facts.floats.contains(words[1]) && words[3..].all({ part => patch.numbers.contains(part) }) { let _ = patch.numbers.insert(words[2]) }
+        _ => ()
+    }
+    if makes_value(opcode) && words.len() >= 3 && facts.floats.contains(words[1]) { facts.values.insert(words[2], words[1]) }
+}
+
+priv fn Facts.count(facts: Facts, ty: u32) -> u32 fails { ShaderFault } { facts.floats.lookup(ty) ?? fail ShaderFault { why: "The compiled shader holds a float instruction without a float type" } }
+
+priv fn Facts.type_of(facts: Facts, value: u32) -> u32 fails { ShaderFault } { facts.values.lookup(value) ?? fail ShaderFault { why: "The compiled shader holds a float instruction without a float operand" } }
+
+/// Rewrites one instruction of the GLSL extension. Answers whether it was one of those that differ.
+priv fn rewrite_extension(words: [u32], facts: Facts, mut patch: Patch, mut out: Vec<u32>) -> bool fails { ShaderFault } {
+    let which = words[4]
+    let known: Vec<u32> = [MIN, MAX, CLAMP, STEP, SMOOTHSTEP, NAN_MIN, NAN_MAX, NAN_CLAMP]
+    if !facts.extensions.contains(words[3]) || !known.contains(which) { return false }
+    let operands: u64 = if which == CLAMP || which == NAN_CLAMP || which == SMOOTHSTEP { 3 } else { 2 }
+    if words.len() < 5 + operands { fail ShaderFault { why: "The compiled shader holds a cut instruction" } }
+    let shape = Shape { ty: words[1], count: facts.count(words[1])? }
+    let (result, set) = (words[2], words[3])
+    if which == MIN || which == NAN_MIN {
+        patch.extremum(mut out, set, MIN, shape, result, words[5], words[6])
+    } else if which == MAX || which == NAN_MAX {
+        patch.extremum(mut out, set, MAX, shape, result, words[5], words[6])
+    } else if which == STEP {
+        patch.step(mut out, shape, result, words[5], words[6])
+    } else if which == SMOOTHSTEP {
+        patch.smoothstep(mut out, set, shape, result, words[5], words[6], words[7])
+    } else {
+        let middle = patch.id()
+        patch.extremum(mut out, set, MAX, shape, middle, words[5], words[6])
+        patch.extremum(mut out, set, MIN, shape, result, middle, words[7])
+    }
+    true
+}
+
+priv fn rewrite(words: [u32], facts: Facts, mut patch: Patch, mut out: Vec<u32>) fails { ShaderFault } {
+    let opcode = words[0] & 0xffff
+    if opcode == EXTENSION && rewrite_extension(words, facts, mut patch, mut out)? { return }
+    if opcode == IS_NAN || opcode == IS_INFINITE {
+        let count = facts.count(facts.type_of(words[3])?)?
+        let found = patch.classify(mut out, count, words[3], if opcode == IS_NAN { WHOLE_GREATER } else { WHOLE_EQUAL })
+        put(mut out, COPY, [words[1], words[2], found])
+        return
+    }
+    if opcode >= FIRST_COMPARISON && opcode <= LAST_COMPARISON {
+        let ty = facts.type_of(words[3])?
+        if facts.type_of(words[4])? != ty { fail ShaderFault { why: "The compiled shader holds a comparison of two types" } }
+        patch.compare(mut out, opcode, words[1], facts.count(ty)?, words[2], words[3], words[4])
+        return
+    }
+    for word in words { out.push(word) }
+}
+
+const HEADER: u64 = 5
+
+pub fn direct3d_numbers(spirv: [u8]) -> Vec<u8> fails { ShaderFault } {
+    let words: Vec<u32> = []
+    for i in 0..spirv.len() / 4 { words.push(std.bytes.load_u32_le(spirv, i * 4)) }
+    if words.len() < HEADER { fail ShaderFault { why: "The compiled shader holds no header" } }
+    let starts = instruction_starts(words)?
+    let patch = Patch { next: words[3] }
+    let facts = Facts {}
+    for i in 0..starts.len() - 1 { learn(words.view_of()[starts[i]..starts[i + 1]], mut facts, mut patch)? }
+    let (before, code): (Vec<u32>, Vec<u32>) = ([], [])
+    let in_code = false
+    for i in 0..starts.len() - 1 {
+        let instruction = words.view_of()[starts[i]..starts[i + 1]]
+        in_code = in_code || instruction[0] & 0xffff == FUNCTION
+        if in_code { rewrite(instruction, facts, mut patch, mut code)? } else { rewrite(instruction, facts, mut patch, mut before)? }
+    }
+    words[3] = patch.next
+    let out = std.bytes.Bytes.new()
+    for word in words.view_of()[..HEADER] { out.push_u32_le(word) }
+    for part in before { out.push_u32_le(part) }
+    for part in patch.declarations { out.push_u32_le(part) }
+    for part in code { out.push_u32_le(part) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Where each instruction starts, and where the last one ends.
+priv fn instruction_starts(words: Vec<u32>) -> Vec<u64> fails { ShaderFault } {
+    let starts: Vec<u64> = [HEADER]
+    let at = HEADER
+    while at < words.len() {
+        let length = (words[at] >> 16).to_u64()
+        at += length
+        if length == 0 || at > words.len() { fail ShaderFault { why: "The compiled shader holds a cut instruction" } }
+        starts.push(at)
+    }
+    starts
+}
