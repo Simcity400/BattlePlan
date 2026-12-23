@@ -1,0 +1,271 @@
+/// Reads all of a recording: how long that takes, and what its bytes are spent on.
+namespace parity_r3
+
+/// What a stored byte is for. Format 1 also keeps what was worked out from the recorded tables.
+@derive(Copy, Eq)
+enum Use {
+    Cells
+    ReadMarks
+    Keys
+    Logs
+    Worked
+    WorkedKeys
+    Handed
+    Facts
+    Records
+    Directories
+}
+
+const USES: [(Use, str); 10] = [
+    (Use.Cells, "recorded cells"),
+    (Use.Keys, "keys of recorded rows"),
+    (Use.Logs, "recorded log rows"),
+    (Use.Facts, "facts of the session"),
+    (Use.Records, "records of the recorder"),
+    (Use.Directories, "directories, year pages and words"),
+    (Use.ReadMarks, "read marks and row numbers of the recorder"),
+    (Use.Worked, "results worked out from the recorded tables"),
+    (Use.WorkedKeys, "keys of those results"),
+    (Use.Handed, "results handed from run to run"),
+]
+
+struct Weights {
+    held: Vec<(u64, u64, u64)>
+}
+
+priv fn Weights.add(mut weights: Weights, use: Use, extent: record.file.Extent) {
+    for i in 0..USES.len() {
+        if USES[i].0 == use {
+            weights.held[i].0 += 1
+            weights.held[i].1 += extent.stored.to_u64()
+            weights.held[i].2 += extent.raw.to_u64()
+        }
+    }
+}
+
+/// What `weigh` prints: the sections, the stored and the raw bytes of each use, for a recording that shares no section.
+pub fn weigh(path: str) -> std.bytes.Bytes needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    if !container.coding().is_early() { fail record.file.damaged("a recording", "of this format shares sections; `dev sizes` splits them") }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let weights = Weights { held: [(0, 0, 0) for _ in USES] }
+    for fact in container.root.facts { weights.add(.Facts, fact.extent) }
+    for named in container.root.named { weights.add(.Records, named.extent) }
+    if container.root.finished is .Some(extent) { weights.add(.Directories, extent) }
+    for run in container.runs {
+        if run.directory is .Some(extent) { weights.add(.Directories, extent) }
+        let directory = container.run_directory(run, mut unpacker)?
+        for extent in directory.lexicon { weights.add(.Directories, extent) }
+        for table in directory.tables { weigh_table(container, table, mut weights, mut unpacker)? }
+    }
+    let out = std.bytes.Bytes.new()
+    let (sections, stored, raw) = (0u64, 0u64, 0u64)
+    for i in 0..USES.len() {
+        let (count, held, unpacked) = weights.held[i]
+        out.push_str("${USES[i].1}: $count sections, $held bytes stored, $unpacked raw\n")
+        sections += count
+        stored += held
+        raw += unpacked
+    }
+    out.push_str("root, header and footer: ${container.root_bytes + record.file.HEADER_BYTES} bytes\n")
+    out.push_str("all: $sections sections, ${stored + container.root_bytes + record.file.HEADER_BYTES} of ${container.length} bytes, $raw raw\n")
+    out
+}
+
+priv fn weigh_table(container: record.file.Container, table: record.file.TableDirectory, mut weights: Weights, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let (cells, keys): (Use, Use) = match table.table {
+        .Recorded(_) => (.Cells, .Keys)
+        .Form(_) => (.Worked, .WorkedKeys)
+        .Carry(_) => (.Handed, .Handed)
+    }
+    for block in table.key_blocks { weights.add(keys, block.section.extent) }
+    for block in table.log_blocks { weights.add(if cells == .Cells { .Logs } else { cells }, block.section.extent) }
+    for block in table.amendments { weights.add(if cells == .Cells { .Logs } else { cells }, block.extent) }
+    for column in table.columns {
+        let use = if cells == .Cells && (column.field == .Read || column.field == .Slot) { Use.ReadMarks } else { cells }
+        for year in 0..column.years.len() + 1 {
+            if year < column.years.len() && column.years[year] is .Some(page) { weights.add(if use == .Cells { .Directories } else { use }, page) }
+            let list = container.epochs_written(column, year, column.years.len(), mut unpacker)?
+            for entry in list.entries {
+                for part in list.parts_of(entry) { weights.add(use, part.section.extent) }
+            }
+        }
+    }
+}
+
+/// Hears everything and only counts it.
+@derive(Copy)
+struct Counted {
+    cells: u64
+    changes: u64
+    /// Something of every value, so that none of the work can be left out.
+    sum: u64
+}
+
+impl record.file.Watcher for Counted {
+    fn hears(watcher: Counted) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: Counted, plane: record.file.Plane, hour: i32) {
+        watcher.cells += plane.len()
+        watcher.sum = watcher.sum.wrapping_add(hour.to_u64())
+        for number in plane.numbers { watcher.sum = watcher.sum.wrapping_add(number.to_u64()) }
+    }
+    fn number(mut watcher: Counted, row: u64, hour: i32, number: i64) {
+        watcher.changes += 1
+        watcher.sum = watcher.sum.wrapping_add(number.to_u64() ^ row).wrapping_add(hour.to_u64())
+    }
+    fn bytes(mut watcher: Counted, row: u64, hour: i32, value: [u8]) {
+        watcher.changes += 1
+        watcher.sum = watcher.sum.wrapping_add(value.len() ^ row).wrapping_add(hour.to_u64())
+    }
+    fn emptied(mut watcher: Counted, row: u64, hour: i32, state: record.file.State, reason: i64) {
+        watcher.changes += 1
+        watcher.sum = watcher.sum.wrapping_add(reason.to_u64() ^ row).wrapping_add(hour.to_u64())
+        if state == .Absent { watcher.sum = watcher.sum.wrapping_add(1) }
+    }
+}
+
+/// Epochs that one thread reads together, because their columns may share sections.
+struct WholeJob {
+    run: u64
+    table: u64
+    lists: Vec<record.file.EpochList>
+    /// Read the table's keys and log as well.
+    rest: bool
+    raw: u64
+}
+
+@derive(Copy)
+struct WholeCount {
+    sections: u64
+    raw: u64
+    cells: u64
+    changes: u64
+    sum: u64
+    rows: u64
+}
+
+/// The raw bytes that a job holds before another one is begun.
+const JOB_BYTES: u64 = 4_194_304
+
+/// What `whole` prints: how long it takes to read every cell of every hour, on as many threads as BLOOD_THREADS says.
+pub fn read_whole(path: str, everything: bool, rounds: u64, decoder: record.file.ZstdDecoder) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..rounds {
+        let started = std.perf.now_ns()
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let runs = std.tasks.par_map_dynamic(container.runs, 1) { run =>
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            try container.run_directory(run, mut unpacker)
+        }
+        let directories: Vec<record.file.RunDirectory> = []
+        for held in move runs {
+            match move held {
+                .Ok(directory) => directories.push(move directory)
+                .Err(refused) => fail refused.clone()
+            }
+        }
+        let tables: Vec<(u64, u64)> = []
+        for run in 0..directories.len() {
+            for table in 0..directories[run].tables.len() {
+                if everything || directories[run].tables[table].table is .Recorded(_) { tables.push((run, table)) }
+            }
+        }
+        let planned = std.tasks.par_map_dynamic(tables, 16) { at => try plan_jobs(container, directories[at.0].tables[at.1], at.0, at.1, everything) }
+        let jobs: Vec<WholeJob> = []
+        for held in move planned {
+            match move held {
+                .Ok(more) => for job in more { jobs.push(job.clone()) }
+                .Err(refused) => fail refused.clone()
+            }
+        }
+        jobs.sort_by_key { job => std.u64.MAX - job.raw }
+        let listed = std.perf.now_ns()
+        let counts = std.tasks.par_map_dynamic(jobs, 1) { job => try read_job(container, directories[job.run].tables[job.table], job, decoder) }
+        let total = WholeCount { sections: 0, raw: 0, cells: 0, changes: 0, sum: 0, rows: 0 }
+        for held in counts {
+            match held {
+                .Ok(count) => {
+                    total.sections += count.sections
+                    total.raw += count.raw
+                    total.cells += count.cells
+                    total.changes += count.changes
+                    total.rows += count.rows
+                    total.sum = total.sum.wrapping_add(count.sum)
+                }
+                .Err(refused) => fail refused.clone()
+            }
+        }
+        let ended = std.perf.now_ns()
+        out.push_str("${std.tasks.Tasks.width()} threads: ${(ended - started) / 1_000_000} ms, of them ${(listed - started) / 1_000_000} for the directories. ")
+        out.push_str("${jobs.len()} jobs, ${total.sections} sections, ${total.raw} raw bytes, ${total.cells} opening cells, ${total.changes} changes, ${total.rows} log rows, sum ${total.sum}\n")
+    }
+    out
+}
+
+priv fn plan_jobs(container: record.file.Container, table: record.file.TableDirectory, run: u64, number: u64, everything: bool) -> Vec<WholeJob> needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let jobs: Vec<WholeJob> = []
+    let shared = !container.coding().is_early()
+    let years: u64 = 0
+    for column in table.columns { years = std.num.max(years, column.years.len()) }
+    let job = WholeJob { run, table: number, lists: [], rest: true, raw: 0 }
+    for year in 0..years + 1 {
+        for column in table.columns {
+            if !everything && (column.field == .Read || column.field == .Slot) { continue }
+            let list = container.epochs_written(column, year, years, mut unpacker)?
+            for entry in list.entries {
+                for part in list.parts_of(entry) { job.raw += part.section.extent.raw.to_u64() }
+            }
+            if list.entries.len() > 0 { job.lists.push(move list) }
+            if !shared && job.raw >= JOB_BYTES {
+                jobs.push(std.mem.replace(mut job, WholeJob { run, table: number, lists: [], rest: false, raw: 0 }))
+            }
+        }
+        if job.raw >= JOB_BYTES { jobs.push(std.mem.replace(mut job, WholeJob { run, table: number, lists: [], rest: false, raw: 0 })) }
+    }
+    if job.rest || job.lists.len() > 0 { jobs.push(move job) }
+    jobs
+}
+
+priv fn read_job(container: record.file.Container, table: record.file.TableDirectory, job: WholeJob, decoder: record.file.ZstdDecoder) -> WholeCount needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.with(decoder)
+    defer unpacker.close()
+    let counted = Counted { cells: 0, changes: 0, sum: 0 }
+    let count = WholeCount { sections: 0, raw: 0, cells: 0, changes: 0, sum: 0, rows: 0 }
+    if job.rest {
+        let sections = container.sections([block.section.extent for block in table.key_blocks], mut unpacker)
+        count.sections += sections.count()
+        count.raw += sections.raw_bytes()
+        for key in sections.keys(table.key_blocks)? { count.sum = count.sum.wrapping_add(key.low ^ key.high) }
+        for block in table.log_blocks {
+            let rows = container.log_rows(table, block, mut unpacker)?
+            count.sections += 1
+            count.raw += block.section.extent.raw.to_u64()
+            count.rows += rows.born.len()
+        }
+        for block in table.amendments {
+            let later = container.log_amendments(table, block, mut unpacker)?
+            count.sections += 1
+            count.raw += block.extent.raw.to_u64()
+            count.rows += later.rows.len()
+        }
+    }
+    let wanted: Vec<record.file.Extent> = []
+    for list in job.lists {
+        for entry in list.entries {
+            for part in list.parts_of(entry) { wanted.push(part.section.extent) }
+        }
+    }
+    let sections = container.sections(move wanted, mut unpacker)
+    count.sections += sections.count()
+    count.raw += sections.raw_bytes()
+    for list in job.lists {
+        for entry in list.entries { let _ = sections.watch(entry, list.parts_of(entry), std.i32.MAX, mut counted)? }
+    }
+    WholeCount { cells: counted.cells, changes: counted.changes, sum: count.sum.wrapping_add(counted.sum), ..count }
+}
