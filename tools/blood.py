@@ -123,7 +123,7 @@ def toolchain():
 
 def environment(folder, **more):
     limits = {} if "timing" in tickets.held() else {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4"}
-    return {"BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "40", **limits, **os.environ, "BLOOD_STD_STORE": str(folder / "std-store"),
+    return {"BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "0", **limits, **os.environ, "BLOOD_STD_STORE": str(folder / "std-store"),
             "PATH": os.pathsep.join([str(folder), os.environ.get("PATH", "")]), **more}
 
 

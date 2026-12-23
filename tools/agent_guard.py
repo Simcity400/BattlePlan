@@ -195,10 +195,13 @@ def check(command):
     return list(dict.fromkeys(refusals))
 
 
-def rust_on_boat(command):
-    """While BattlePlan is rewritten in Blood, Rust compiles on Boat and this computer is for Blood. Goes at the switch."""
+def on_boat(command):
+    """While BattlePlan is rewritten in Blood, Rust and the checks of Blood run on Boat, and this computer builds Blood. Goes at the switch."""
     for part in SEGMENT.findall(command):
         words = tokens(part)
+        if ([program(word) for word in words[:2]] == ["python", "blood.py"] and words[2:3] and words[2] in {"check", "lint", "test"}
+                and "HERE=1" not in command):
+            return [("blood-checks-on-boat", "Checks, lints and unit tests of Blood run on Boat now: the command stands at the top of the lead's notes for units (from-lead.md). Only for what needs Windows, the graphics card or files of this computer, and when Boat itself failed, put HERE=1 before the local command.")]
         executable, subcommand, _ = cargo_subcommand(words)
         if (executable == "cargo.py" and subcommand in {"build", "b", "test", "t", "clippy", "run", "r"}
                 and not any(word.startswith("BOAT_REFUSED=") for word in words)):
@@ -214,7 +217,7 @@ def main(argv):
         command = " ".join(argv[1:])
     else:
         sys.exit(__doc__)
-    refusals = check(command) + rust_on_boat(command)
+    refusals = check(command) + on_boat(command)
     for rule, why in refusals:
         print(f"agent-guard {rule}: {why}", file=sys.stderr)
     return 2 if refusals else 0
