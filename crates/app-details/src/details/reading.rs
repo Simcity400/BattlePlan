@@ -164,9 +164,10 @@ impl Rows<'_> {
                 if missed.is_empty() {
                     pass_on(&round);
                     answers[at] = Some(Ok(value));
+                } else {
+                    self.needed.extend(&missed);
+                    self.handle.declared().found.extend(missed);
                 }
-                self.needed.extend(&missed);
-                self.handle.declared().found.extend(missed);
             }
         }
     }
