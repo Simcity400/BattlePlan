@@ -183,7 +183,7 @@ pub enum ScriptFamily { DecisionMembership, DecisionTimers, DecisionLifecycle, D
 
 pub const DECISION_FAMILY_REFUSALS: u8 = 0x1f
 
-pub fn ScriptFamily.bit(family: ScriptFamily) -> u8 { 1u8 << std.arena.Ordinal.index(family) }
+pub fn ScriptFamily.bit(family: ScriptFamily) -> u8 { (1u64 << std.arena.Ordinal.index(family)).to_u8() }
 
 pub fn ScriptFamily.text(family: ScriptFamily) -> str {
     match family {
