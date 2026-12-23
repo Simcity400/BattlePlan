@@ -158,10 +158,19 @@ impl Session {
         reply["result"].clone()
     }
 
-    pub fn open(&self, game: &synthetic_game::Built, recording: &Path) {
+    pub fn profile(&self, game: &synthetic_game::Built) -> PathBuf {
         let profile = self.folder.join("profile");
         super::save_folders(&profile, &game.game_dir, &game.user_dir);
+        profile
+    }
+
+    pub fn start(&self, game: &synthetic_game::Built) {
+        let profile = self.profile(game);
         self.ok(&["session", "start", self.name, "--size", FRAME, "--scale", "1", "--idle", "30", "--from-profile", "--data", profile.to_str().unwrap()]);
+    }
+
+    pub fn open(&self, game: &synthetic_game::Built, recording: &Path) {
+        self.start(game);
         self.ok(&["app", "open", recording.to_str().unwrap(), "--hour", "0", "--timeout", "180"]);
         self.ok(&["app", "show", "map", "--timeout", "60"]);
     }

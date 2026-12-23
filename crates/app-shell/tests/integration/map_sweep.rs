@@ -611,17 +611,17 @@ fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_t
     let run = Scripted::run("late-trains", |folder| {
         vec![
             json!("settle"),
-            json!("hold-map-parts"),
+            json!({ "hold-map": "trains" }),
             json!({ "measure": { "name": "map_load" } }),
             json!({ "app": { "Go": "Map" } }),
             json!({ "until-pictured": { "name": "map_load", "seconds": 60.0 } }),
-            json!({ "until-map-parts": { "seen": "reached", "seconds": 60.0 } }),
+            json!({ "until-map": { "held": "trains", "seen": "reached", "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("pictured.json").to_string_lossy() }),
             json!({ "app": { "Campaign": [0, "Close"] } }),
-            json!({ "until-map-parts": { "seen": "stopped", "seconds": 60.0 } }),
-            json!({ "until-map-parts": { "seen": "awaited", "seconds": 60.0 } }),
+            json!({ "until-map": { "held": "trains", "seen": "stopped", "seconds": 60.0 } }),
+            json!({ "until-map": { "held": "trains", "seen": "awaited", "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
-            json!("release-map-parts"),
+            json!({ "release-map": "trains" }),
             json!("settle"),
             json!({ "snapshot": folder.join("ended.json").to_string_lossy() }),
         ]
@@ -633,4 +633,31 @@ fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_t
     assert_eq!(closed["destroyed"], closed["opened"], "the closed map is being ended: {closed:#}\n{}", run.told());
     assert_eq!(closed["ending"], 1, "its device stays until the trains' work has stopped: {closed:#}\n{}", run.told());
     assert_eq!(ended["ending"], 0, "once that work has stopped, the map is gone: {ended:#}\n{}", run.told());
+}
+
+#[test]
+fn a_map_ended_before_its_first_picture_never_holds_the_window_while_its_layers_work() {
+    use serde_json::json;
+
+    let run = Scripted::run("held-layers", |folder| {
+        vec![
+            json!("settle"),
+            json!({ "hold-map": "layers" }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-map": { "held": "layers", "seen": "reached", "seconds": 60.0 } }),
+            json!({ "snapshot": folder.join("opening.json").to_string_lossy() }),
+            json!({ "app": { "Campaign": [0, "Close"] } }),
+            json!({ "frames": { "count": 5, "dt": 1.0 / 60.0 } }),
+            json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
+            json!({ "release-map": "layers" }),
+            json!("settle"),
+            json!({ "snapshot": folder.join("ended.json").to_string_lossy() }),
+        ]
+    });
+    let [opening, closed, ended] = ["opening.json", "closed.json", "ended.json"].map(|name| run.snapshot(name)["map"].take());
+    assert_eq!((&opening["destroyed"], &opening["ending"]), (&json!(0), &json!(0)), "the map is still opening: {opening:#}\n{}", run.told());
+    assert!(opening["showing"]["shown"].is_null(), "it has shown no picture yet: {opening:#}\n{}", run.told());
+    assert!(closed["showing"].is_null(), "the window went on and closed the map while its layers were held: {closed:#}\n{}", run.told());
+    assert_eq!(closed["ending"], 1, "the map ends behind the window, once its layers let go: {closed:#}\n{}", run.told());
+    assert_eq!(ended["ending"], 0, "then it is gone: {ended:#}\n{}", run.told());
 }
