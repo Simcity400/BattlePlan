@@ -530,7 +530,7 @@ fn outputs(handle: &Handle, content: Result<&Text, &str>, first: &First<'_>, slo
 fn visible(handle: &Handle, content: Result<&Text, &str>, templated: &[Templated], slot: u32, hour: i32) -> BTreeMap<(u32, u32), Result<bool, String>> {
     let (Ok(content), false) = (content, templated.is_empty()) else { return BTreeMap::new() };
     let hour = native_research::detail::project::daily_read(TableId::ScientistDaily, hour);
-    let read = handle.at(&[hour], project_start(&[])).look_once(|world| templated.iter().map(|of| content.visible(world, slot, of.character, &of.path, of.line)).collect::<Vec<_>>());
+    let read = handle.at(&[hour], project_start(&[TableId::Characters])).look_once(|world| templated.iter().map(|of| content.visible(world, slot, of.character, &of.path, of.line)).collect::<Vec<_>>());
     let read = read.unwrap_or_else(|missing_read| templated.iter().map(|_| Err(missing_text(&missing_read))).collect());
     templated.iter().map(|of| (of.country, of.character)).zip(read).collect()
 }
