@@ -81,7 +81,7 @@ pub fn Tone.balance(figure: value.Value<value.number.Fixed>) -> Tone {
 pub fn Tone.for_amount(tone: Tone, figure: value.Value<value.number.Fixed>) -> Tone { if figure.is_absent() { .Default } else if figure.is_nothing() { .Muted } else { tone } }
 
 /// How a colour is shown in a sample.
-@derive(Copy, Eq, Default)
+@derive(Copy, Eq, Default, std.arena.Ordinal)
 pub enum Pattern { @std.Default(default) Solid, Hatched, Striped, Outlined, Words, Stroke, Dashed, Missing, MissingCell, Dot }
 @derive(Copy, Eq)
 pub enum Swatch { Paint(Paint, Pattern), Legend(draw.marks.Rgba, Pattern) }

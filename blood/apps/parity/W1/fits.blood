@@ -152,3 +152,69 @@ priv fn colours(mut d: Draws, mut out: str, looks: [LookOf], factions: widget.co
         out.push("held ${p(held)} ${p(first)} ${widget.core.SeriesColours.room(looks[look].tokens)}\n")
     }
 }
+
+priv fn an_entry(mut d: Draws, n: u64) -> widget.core.LegendEntry {
+    let label = a_name(mut d)
+    let colour = a_colour(mut d)
+    let hidden = d.one_in(5)
+    let size: Option<f64> = if d.one_in(3) { .None } else { .Some(match d.below(5) { 0 => 0.0, 1 => 1.0, 2 => 2.5, 3 => -1.0, _ => 7.0 }) }
+    let art: Option<value.Art> = match d.below(5) {
+        0 => .Some(value.Art.of("flag-chain/1/x", "flag"))
+        1 => .Some(value.Art.of("icon", "icon"))
+        2 => .Some(value.Art.missing("icon", "gone"))
+        _ => .None
+    }
+    let flag_name: Option<str> = if d.one_in(3) { .Some("GER") } else { .None }
+    let dash: Option<(f32, f32)> = if d.one_in(6) { .Some((2.0, 3.0)) } else { .None }
+    widget.core.LegendEntry { label, colour, hatched: d.one_in(6), hidden, size, art, flag_name, dash, id: .Some("e$n") }
+}
+priv fn swatch_text(x: Option<widget.core.Swatch>) -> str {
+    let .Some(own) = x else { return "-" }
+    match own {
+        .Legend(c, pattern) => "${hex(c)}${std.arena.Ordinal.index(pattern)}"
+        .Paint(paint, pattern) => "${paint_text(.Some(paint))}${std.arena.Ordinal.index(pattern)}"
+    }
+}
+priv fn entry_text(x: widget.core.LegendEntry) -> str {
+    let rows = ["${row.label}${swatch_text(row.swatch)}${p(row.art.is_some())}${p(row.label_icon.is_some())}" for row in x.folded]
+    "<${x.label} ${hex(x.colour)} ${std.arena.Ordinal.index(x.pattern)} ${p(x.hidden)}${p(x.clipped)}${p(x.art.is_some())} ${x.id ?? "-"} ${std.text.join(rows, "|")}>"
+}
+priv fn rect_text(r: draw.marks.Rect) -> str { "${p(r.x0)},${p(r.y0)},${p(r.x1)},${p(r.y1)}" }
+priv fn click_text(x: Option<widget.core.Click>) -> str { if x is .Some(own) { if own is .Show { "Show" } else { "Hide" } } else { "-" } }
+priv const TIPS: [str; 3] = ["e0", "e3", "@more"]
+priv const HIDEABLE: [str; 3] = ["a", "b", "c"]
+priv fn legends(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain } {
+    for _ in 0..8000 {
+        let look = d.below(2)
+        let cx = widget.core.Cx { tokens: looks[look].tokens, styles: looks[look].styles }
+        let n = d.below(9)
+        let entries: Vec<widget.core.LegendEntry> = []
+        for i in 0..n { entries.push(an_entry(mut d, i)) }
+        let at: widget.core.LegendAt = match d.below(3) { 0 => .Top, 1 => .Bottom, _ => .Side }
+        let width = d.below(700).to_f32()
+        let height = d.below(400).to_f32()
+        let note: Option<str> = if d.one_in(3) { .Some("in thousands") } else { .None }
+        let body = draw.marks.Rect.of(10.0, 20.0, 10.0 + width, 20.0 + height)
+        let open = d.one_in(5)
+        let most: Option<u64> = if d.one_in(3) { .None } else { .Some(d.below(8)) }
+        let band = d.below(120).to_f32()
+        let side = if d.one_in(9) { std.f32.NAN } else { d.below(300).to_f32() }
+        let wide = d.one_in(2)
+        let count = d.below(5)
+        let hidden: Vec<str> = []
+        for _ in 0..count { hidden.push(HIDEABLE[d.below(3)].clone()) }
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)), draw.icons.Atlas.Empty } {
+            let lines = widget.core.legend_lines(at, height, cx)
+            let rows = widget.core.legend_rows(entries, width, note, at, cx)
+            out.push("rows ${std.text.join(["${row.0}-${row.1}" for row in rows], ",")} $lines ${widget.core.legend_room(lines, at, cx)} ${p(widget.core.legend_height(entries, width, height, note, cx))}\n")
+            out.push("side ${p(widget.core.legend_side_width(entries, cx))} ${widget.core.plot_beside_legend(body, cx)} ${widget.core.is_wide(body, cx)}\n")
+            out.push("places ${std.text.join([rect_text(r) for r in widget.core.legend_places(entries, body, note, at, cx)], " ")}\n")
+            let shown = widget.core.legend_fold(entries, width, widget.core.Fold { lines, open }, most, note, at, cx)
+            out.push("fold ${std.text.join([entry_text(x) for x in shown], "")}\n")
+            for id in TIPS { out.push(if widget.core.legend_tip(shown, id, body) is .Some(x) { "tip ${x.title} ${click_text(x.click)} ${x.rows.len()}\n" } else { "tip -\n" }) }
+        }
+        let made = widget.core.LegendSplit.of(body, at, wide, band, side, 6.0)
+        out.push("split ${rect_text(made.legend)} ${rect_text(made.plot)} ${std.arena.Ordinal.index(made.at)}\n")
+        out.push("toggled ${std.text.join(widget.core.toggled(hidden, "b"), ",")}\n")
+    }
+}

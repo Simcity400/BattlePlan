@@ -1,7 +1,7 @@
 /// usage: w1 DIR [PART ..]. Reads DIR/PART.draws and writes DIR/PART.blood.
 namespace parity.w1
 
-priv const PARTS: [str; 14] = ["numbers", "figures", "order", "formats", "shares", "written", "dates", "body", "series", "frame", "drills", "cards", "fits", "colours"]
+priv const PARTS: [str; 15] = ["numbers", "figures", "order", "formats", "shares", "written", "dates", "body", "series", "frame", "drills", "cards", "fits", "colours", "legends"]
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     provide { sys.maths.C64 } { all_parts() }
@@ -32,7 +32,8 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
                     "drills" => drills(mut d, mut out)
                     "cards" => cards(mut d, mut out)
                     "fits" => fits(mut d, mut out, looks)
-                    _ => colours(mut d, mut out, looks, factions)
+                    "colours" => colours(mut d, mut out, looks, factions)
+                    _ => legends(mut d, mut out, looks)
                 }
             }
             if !d.is_done() { std.sys.Stdio.eprintln("$part: not every drawn number was used") }

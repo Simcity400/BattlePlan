@@ -1,0 +1,254 @@
+/// Legends: which entries fit, in which rows they stand, and what the last one says of those left out. A legend's entry
+/// hides its series and shows it again.
+namespace widget.core
+
+/// The entry that opens and closes the rest.
+pub const MORE_ID: str = "@more"
+pub const OTHER_ID: str = "@other"
+
+/// Where a legend stands. At the side only on a wide widget.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum LegendAt { @std.Default(default) Top, Bottom, Side }
+/// From the option `legend` as it is saved.
+pub fn LegendAt.of(choice: str) -> LegendAt { match choice { "bottom" => .Bottom, "side" => .Side, _ => .Top } }
+priv fn standing(at: LegendAt, wide: bool) -> LegendAt { if at is .Side && !wide { .Top } else { at } }
+@derive(Copy, Eq)
+pub struct LegendSplit { pub legend: draw.marks.Rect, pub plot: draw.marks.Rect, pub at: LegendAt }
+/// A body with room for its legend: `band` high, or `side` wide beside the plot.
+pub fn LegendSplit.of(body: draw.marks.Rect, at: LegendAt, wide: bool, band: f32, side: f32, gap: f32) -> LegendSplit {
+    let own = standing(at, wide)
+    match own {
+        .Top => {
+            let y = (body.y0 + a_length(band)).min(body.y1)
+            LegendSplit { legend: draw.marks.Rect { y1: y, ..body }, plot: draw.marks.Rect { y0: (y + gap).min(body.y1), ..body }, at: own }
+        }
+        .Bottom => {
+            let y = (body.y1 - a_length(band)).max(body.y0)
+            LegendSplit { legend: draw.marks.Rect { y0: y, ..body }, plot: draw.marks.Rect { y1: (y - gap).max(body.y0), ..body }, at: own }
+        }
+        .Side => {
+            let x = (body.x1 - a_length(side)).max(body.x0)
+            LegendSplit { legend: draw.marks.Rect { x0: x, ..body }, plot: draw.marks.Rect { x1: (x - gap).max(body.x0), ..body }, at: own }
+        }
+    }
+}
+priv fn a_length(v: f32) -> f32 { if v.is_finite() { v.max(0.0) } else { 0.0 } }
+
+/// `size` ranks the entries when not all fit. `flag_name`: the flag stands for this name, the label is what comes behind it.
+/// `folded`: the rows this entry stands for.
+@derive(Eq)
+pub struct LegendEntry {
+    pub label: str
+    pub colour: draw.marks.Rgba
+    pub hatched: bool = false
+    pub dash: Option<(f32, f32)> = .None
+    pub pattern: Pattern = .Solid
+    pub id: Option<str> = .None
+    pub hidden: bool = false
+    pub size: Option<f64> = .None
+    pub art: Option<value.Art> = .None
+    pub flag_name: Option<str> = .None
+    pub clipped: bool = false
+    pub folded: Vec<TipRow> = []
+}
+pub fn LegendEntry.of(label: str, colour: draw.marks.Rgba) -> LegendEntry { LegendEntry { label: label.clone(), colour } }
+/// The whole entry in words.
+pub fn LegendEntry.spoken(entry: LegendEntry) -> str {
+    if entry.flag_name is .Some(name) { return "$name ${entry.label}" }
+    if entry.folded.is_empty() { return entry.label.clone() }
+    "${entry.label}: ${std.text.join([row.label.clone() for row in entry.folded], ", ")}"
+}
+priv fn has_icon(entry: LegendEntry) -> bool { if entry.art is .Some(art) { !art.is_flag() } else { false } }
+/// How the entry shows its colour.
+pub fn LegendEntry.sample(entry: LegendEntry, cx: Cx) -> Swatch {
+    if entry.hidden { return .Legend(cx.ink(cx.styles.legend.hidden_ink), .Outlined) }
+    .Legend(entry.colour, if entry.hatched { .Missing } else if entry.dash is .Some(_) { .Dashed } else { entry.pattern })
+}
+/// The ids that are hidden after a click on `id`.
+pub fn toggled(hidden: [str], id: str) -> Vec<str> {
+    let is_hidden = false
+    let left: Vec<str> = []
+    for own in hidden { if own == id { is_hidden = true } else { left.push(own.clone()) } }
+    if !is_hidden { left.push(id.clone()) }
+    left
+}
+
+/// Whether there is no picture to show, now or later.
+pub fn is_unavailable(art: value.Art) -> bool needs { draw.icons.Atlas } {
+    if art.why_missing() is .Some(_) { return true }
+    if draw.icons.Atlas.sprite(art.handle, [1, 1]) is .Some(sprite) { draw.icons.Atlas.is_placeholder(sprite) } else { false }
+}
+/// The room a legend gives the picture of an entry; none for a flag without a name and a picture that is not there.
+pub fn legend_art(entry: LegendEntry, cx: Cx) -> Option<(f32, f32)> needs { draw.icons.Atlas } {
+    let .Some(art) = entry.art else { return .None }
+    if art.is_flag() { return if entry.flag_name is .Some(_) { .Some((cx.styles.table.flag_w, cx.styles.table.flag_h)) } else { .None } }
+    if is_unavailable(art) { return .None }
+    let edge = cx.styles.table.icon_size.min(cx.styles.legend.row_height)
+    .Some((edge, edge))
+}
+/// What stands before the words of an entry.
+pub fn swatch_room(entry: LegendEntry, cx: Cx) -> f32 needs { draw.icons.Atlas } {
+    if entry.pattern is .Words { return 0.0 }
+    let media: f32 = if legend_art(entry, cx) is .Some(size) { size.0 + cx.styles.legend.swatch_gap } else { 0.0 }
+    cx.styles.legend.swatch + cx.styles.legend.swatch_gap + media
+}
+priv fn entry_width(entry: LegendEntry, cx: Cx) -> f32 needs { draw.text.Measure, draw.icons.Atlas } { swatch_room(entry, cx) + cx.width(entry.label, cx.styles.legend.font) }
+/// How wide a legend at the side is.
+pub fn legend_side_width(entries: [LegendEntry], cx: Cx) -> f32 needs { draw.text.Measure, draw.icons.Atlas } {
+    let most = cx.styles.legend.side_width
+    for entry in entries { most = most.max(entry_width(entry, cx).ceil()) }
+    most.min(cx.styles.legend.side_max_width)
+}
+/// How many rows of a legend this height allows.
+pub fn legend_lines(at: LegendAt, height: f32, cx: Cx) -> u64 {
+    let l = cx.styles.legend
+    if at is .Side { std.num.max((height / l.row_height).floor().to_u64(), 1) } else if height >= l.wrap_min_height { std.num.max(l.fold_row_count.to_u64(), 1) } else { 1 }
+}
+/// How many rows it may take before anything is left out.
+pub fn legend_room(lines: u64, at: LegendAt, cx: Cx) -> u64 { std.num.max(lines, if at is .Side { 1 } else { cx.styles.legend.fold_row_count.to_u64() }) }
+/// Whether there is room for a legend beside a plot that is still wide enough.
+pub fn plot_beside_legend(body: draw.marks.Rect, cx: Cx) -> bool { body.width() - cx.styles.legend.side_width - cx.styles.legend.entry_gap >= cx.styles.frame.compact_width }
+pub fn is_wide(body: draw.marks.Rect, cx: Cx) -> bool { body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x >= cx.styles.legend.wide_min }
+
+/// The entries of each row, from one place to before another. `note` stands at the end of the first row.
+pub fn legend_rows(entries: [LegendEntry], width: f32, note: Option<str>, at: LegendAt, cx: Cx) -> Vec<(u64, u64)> needs { draw.text.Measure, draw.icons.Atlas } {
+    let rows: Vec<(u64, u64)> = []
+    if at is .Side {
+        for i in 0..std.num.max(entries.len(), 1) { rows.push((i, std.num.min(i + 1, entries.len()))) }
+        return rows
+    }
+    let l = cx.styles.legend
+    let reserve: f32 = if note is .Some(words) { cx.width(words, l.font).min(width * l.unit_max_ratio) + l.entry_gap } else { 0.0 }
+    let limit = width - reserve
+    let (start, used): (u64, f32) = (0, 0.0)
+    for i in 0..entries.len() {
+        let own = entry_width(entries[i], cx)
+        let next = if i > start { used + l.entry_gap + own } else { own }
+        if i > start && next > limit {
+            rows.push((start, i))
+            start = i
+            used = own
+        } else { used = next }
+    }
+    if start < entries.len() || rows.is_empty() { rows.push((start, entries.len())) }
+    rows
+}
+pub fn legend_height(entries: [LegendEntry], width: f32, height: f32, note: Option<str>, cx: Cx) -> f32 needs { draw.text.Measure, draw.icons.Atlas } {
+    let rows = std.num.max(legend_rows(entries, width, note, .Top, cx).len(), 1)
+    let lines = if height >= cx.styles.legend.wrap_min_height || rows <= legend_room(1, .Top, cx) { rows } else { 1 }
+    lines.to_f32() * cx.styles.legend.row_height
+}
+pub fn legend_row_height(rect: draw.marks.Rect, rows: u64, at: LegendAt, cx: Cx) -> f32 {
+    let even = if rows == 0 { rect.height() } else { rect.height() / rows.to_f32() }
+    if at is .Side { even.min(cx.styles.legend.row_height) } else { even }
+}
+/// The box of each entry.
+pub fn legend_places(entries: [LegendEntry], rect: draw.marks.Rect, note: Option<str>, at: LegendAt, cx: Cx) -> Vec<draw.marks.Rect> needs { draw.text.Measure, draw.icons.Atlas } {
+    let rows = legend_rows(entries, rect.width(), note, at, cx)
+    let height = legend_row_height(rect, rows.len(), at, cx)
+    let places: Vec<draw.marks.Rect> = []
+    for r in 0..rows.len() {
+        let top = rect.y0 + height * r.to_f32()
+        let x = rect.x0
+        for i in rows[r].0..rows[r].1 {
+            let room = swatch_room(entries[i], cx)
+            let width = room + cx.width(entries[i].label, cx.styles.legend.font).min((rect.x1 - x - room).max(0.0))
+            places.push(draw.marks.Rect { x0: x, y0: top, x1: x + width, y1: top + height })
+            x += width + cx.styles.legend.entry_gap
+        }
+    }
+    places
+}
+
+priv fn more_entry(count: u64) -> LegendEntry { LegendEntry { pattern: .Words, id: .Some(MORE_ID.clone()), hidden: true, ..LegendEntry.of(more_label(count), draw.marks.Rgba.TRANSPARENT) } }
+/// A row for something a legend leaves out.
+pub fn legend_row(name: str, swatch: Option<Swatch>, art: Option<value.Art>) -> TipRow needs { draw.icons.Atlas } {
+    let row = TipRow { label: name.clone(), tip: .Text(""), swatch }
+    if art is .Some(own) { if own.is_flag() { row.art = .Some(own.clone()) } else if own.why_missing() is .None { row.label_icon = .Some(own.clone()) } }
+    row
+}
+/// The entry that stands for rows that are left out.
+pub fn legend_more(move folded: Vec<TipRow>) -> LegendEntry {
+    let entry = more_entry(folded.len())
+    entry.folded = folded
+    entry
+}
+/// `lines` rows, and whether all entries are shown.
+@derive(Copy, Eq)
+pub struct Fold { pub lines: u64, pub open: bool }
+/// The entries to show: all, if they fit; otherwise the largest and `+3 More`. `most`: no more than these in any case.
+pub fn legend_fold(given: [LegendEntry], width: f32, fold: Fold, most: Option<u64>, note: Option<str>, at: LegendAt, cx: Cx) -> Vec<LegendEntry> needs { draw.text.Measure, draw.icons.Atlas } {
+    let entries: Vec<LegendEntry> = []
+    for entry in given { if entry.hidden || entry.size != .Some(0.0) { entries.push(entry.clone()) } }
+    let n = entries.len()
+    if n == 0 { return entries }
+    let lines = std.num.max(fold.lines, 1)
+    let is_capped = if most is .Some(limit) { n > limit + 1 } else { false }
+    let room = if fold.open { lines } else { legend_room(lines, at, cx) }
+    let is_crowded = false
+    for entry in entries { if has_icon(entry) { is_crowded = true } }
+    if is_crowded { is_crowded = legend_rows(entries, width, note, at, cx).len() > room }
+    for i in 0..n {
+        if has_icon(entries[i]) { if is_crowded || entry_width(entries[i], cx) > width { entries[i].art = .None } }
+        entries[i].clipped = entry_width(entries[i], cx) > width
+    }
+    let rank = [i for i in 0..n]
+    rank.sort_by({ a, b => game.number.total_cmp(priority(entries[b]), priority(entries[a])) })
+    let rows = legend_rows(entries, width, note, at, cx)
+    let whole = rows.len()
+    let shown: u64 = 0
+    if !is_capped && whole <= room {
+        let last = rows[whole - 1]
+        let is_lone = n >= cx.styles.legend.fold_single_min_count.to_u64() && !(at is .Side) && whole > 1 && last.1 - last.0 == 1
+        if !is_lone { return entries }
+        if legend_rows(with_more(entries, rank, n - 1), width, note, at, cx).len() > whole - 1 { return entries }
+        shown = n - 1
+    } else {
+        let (low, high) = (std.num.min(n - 1, 1), n - 1)
+        if most is .Some(limit) {
+            low = std.num.min(limit, n - 1)
+            high = low
+        }
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if legend_rows(with_more(entries, rank, middle), width, note, at, cx).len() <= lines { low = middle } else { high = middle - 1 }
+        }
+        shown = if legend_rows(with_more(entries, rank, low), width, note, at, cx).len() <= lines { low } else { 0 }
+    }
+    if fold.open {
+        entries.push(LegendEntry { pattern: .Words, id: .Some(MORE_ID.clone()), ..LegendEntry.of("Fewer", draw.marks.Rgba.TRANSPARENT) })
+        return entries
+    }
+    let folded: Vec<TipRow> = []
+    for i in rank.view_of()[shown..] { folded.push(legend_row(entries[i].spoken(), .Some(entries[i].sample(cx)), entries[i].art)) }
+    let kept = with_more(entries, rank, shown)
+    let _ = kept.try_pop()
+    kept.push(legend_more(move folded))
+    kept
+}
+/// A hidden series without a size stays in the legend: it is the only way to show it again.
+priv fn priority(entry: LegendEntry) -> f64 {
+    let .Some(size) = entry.size else { return std.f64.NEG_INFINITY }
+    if size == 0.0 && entry.hidden { std.f64.INFINITY } else { size }
+}
+/// The first `shown` of the ranking, in the legend's own order, and an entry for the rest.
+priv fn with_more(entries: [LegendEntry], rank: [u64], shown: u64) -> Vec<LegendEntry> {
+    let out: Vec<LegendEntry> = []
+    for i in 0..entries.len() { if rank[..shown].to_vec().contains(i) { out.push(entries[i].clone()) } }
+    out.push(more_entry(entries.len() - shown))
+    out
+}
+
+/// What is under the pointer on an entry: the rows that are left out, or that a click hides or shows it.
+pub fn legend_tip(entries: [LegendEntry], id: str, anchor: draw.marks.Rect) -> Option<Tooltip> {
+    for entry in entries {
+        if entry.id != .Some(id.clone()) { continue }
+        if id == MORE_ID {
+            if entry.hidden { return .Some(Tooltip.naming_all(entry.folded, anchor)) }
+            continue
+        }
+        let title = if entry.clipped { entry.spoken() } else { entry.flag_name.clone() ?? "" }
+        return .Some(Tooltip { title, hour: .None, rows: [], anchor, click: .Some(if entry.hidden { .Show } else { .Hide }) })
+    }
+    .None
+}

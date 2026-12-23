@@ -139,3 +139,69 @@ pub fn colours(d: &mut Draws, out: &mut String) {
         writeln!(out, "held {} {} {}", p(&book.hold(d.below(20) as u8)), p(&book.first()), SeriesColours::room(tokens)).unwrap();
     }
 }
+
+fn an_entry(d: &mut Draws, n: usize) -> widget_core::paint::LegendEntry {
+    use widget_core::Art;
+    use widget_core::paint::LegendEntry;
+    let label = a_name(d);
+    let colour = a_colour(d);
+    let hidden = d.one_in(5);
+    let size = d.maybe(|d| [0.0, 1.0, 2.5, -1.0, 7.0][d.below(5) as usize]);
+    let art = match d.below(5) {
+        0 => Some(Art::new("flag-chain/1/x", "flag")),
+        1 => Some(Art::new("icon", "icon")),
+        2 => Some(Art::missing("icon", "gone")),
+        _ => None,
+    };
+    let flag_name = d.one_in(3).then(|| "GER".to_owned());
+    let dash = d.one_in(6).then_some((2.0, 3.0));
+    LegendEntry { hatched: d.one_in(6), hidden, size, art, flag_name, dash, id: Some(Arc::from(format!("e{n}"))), ..LegendEntry::new(label, colour) }
+}
+fn swatch(x: Option<Swatch>) -> String {
+    match x {
+        Some(Swatch::Legend(c, pattern)) => format!("{}{}", hex(c), pattern as u8),
+        Some(Swatch::Paint(own, pattern)) => format!("{}{}", paint(Some(own)), pattern as u8),
+        None => "-".to_owned(),
+    }
+}
+fn entry(x: &widget_core::paint::LegendEntry) -> String {
+    let rows: Vec<String> = x.folded.iter().map(|row| format!("{}{}{}{}", row.label, swatch(row.swatch), p(&row.art.is_some()), p(&row.label_icon.is_some()))).collect();
+    format!("<{} {} {} {}{}{} {} {}>", x.label, hex(x.colour), x.pattern as u8, p(&x.hidden), p(&x.clipped), p(&x.art.is_some()), x.id.as_deref().unwrap_or("-"), rows.join("|"))
+}
+fn rect(r: scene_marks::Rect) -> String {
+    format!("{},{},{},{}", p(&r.x0), p(&r.y0), p(&r.x1), p(&r.y1))
+}
+pub fn legends(d: &mut Draws, out: &mut String) {
+    use widget_core::legend_at::{LegendAt, split};
+    use widget_core::paint::*;
+    let looks = looks();
+    for _ in 0..8000 {
+        let (tokens, styles) = &looks[d.below(2) as usize];
+        let cx = Ctx::new(tokens, styles, &Ruled, 0);
+        let n = d.below(9) as usize;
+        let entries: Vec<LegendEntry> = (0..n).map(|n| an_entry(d, n)).collect();
+        let at = [LegendAt::Top, LegendAt::Bottom, LegendAt::Side][d.below(3) as usize];
+        let width = d.below(700) as f32;
+        let height = d.below(400) as f32;
+        let note = d.one_in(3).then_some("in thousands");
+        let body = scene_marks::Rect::new(10.0, 20.0, 10.0 + width, 20.0 + height);
+        let lines = legend_lines(at, height, &cx);
+        let rows = legend_rows_at(&entries, width, note, at, &cx);
+        writeln!(out, "rows {} {lines} {} {}", rows.iter().map(|r| format!("{}-{}", r.start, r.end)).collect::<Vec<_>>().join(","), legend_room(lines, at, &cx), p(&legend_height(&entries, width, height, note, &cx))).unwrap();
+        writeln!(out, "side {} {} {}", p(&legend_side_width(&entries, &cx)), plot_beside_legend(body, &cx), wide(body, &cx)).unwrap();
+        writeln!(out, "places {}", legend_places(&entries, body, note, at, &cx).into_iter().map(rect).collect::<Vec<_>>().join(" ")).unwrap();
+        let open = d.one_in(5);
+        let most = d.maybe(|d| d.below(8) as usize);
+        let shown = legend_fold(entries.clone(), width, Fold { lines, open }, most, note, at, &cx);
+        writeln!(out, "fold {}", shown.iter().map(entry).collect::<String>()).unwrap();
+        for id in ["e0", "e3", "@more"] {
+            let tip = legend_tip(&shown, id, body);
+            writeln!(out, "tip {}", tip.map_or("-".to_owned(), |x| format!("{} {} {}", x.title, x.click.map_or("-".to_owned(), |c| format!("{c:?}")), x.rows.len()))).unwrap();
+        }
+        let (band, side) = (d.below(120) as f32, if d.one_in(9) { f32::NAN } else { d.below(300) as f32 });
+        let made = split(body, at, d.one_in(2), band, side, 6.0);
+        writeln!(out, "split {} {} {}", rect(made.legend), rect(made.plot), made.at as u8).unwrap();
+        let hidden: Vec<Arc<str>> = d.many(4, |d| Arc::from(["a", "b", "c"][d.below(3) as usize]));
+        writeln!(out, "toggled {}", widget_core::legend_toggle::toggled(&hidden, "b").join(",")).unwrap();
+    }
+}
