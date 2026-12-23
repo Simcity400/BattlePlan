@@ -17,7 +17,7 @@ pub struct ModifierSnapshot { pub name: Vec<u8>, pub entries: Vec<ModifierEntry>
 /// Reads a modifier of a faction into `output`, in place of what was there.
 pub fn Modifier.read_into(modifier: u64, mut output: ModifierSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let object = engine.memory.Object<Modifier> { address: modifier }
-    if engine.memory.read<u64>(modifier) != .Some(table(Modifier.VTABLE_RVA, "faction modifier vtable address overflow")?) {
+    if engine.memory.read<u64>(modifier) != .Some(site(Modifier.VTABLE_RVA, "faction modifier vtable address overflow")?) {
         fail engine.memory.Refused { why: "faction slot modifier vtable mismatch" }
     }
     let source = some(object.list(Modifier.ACCUMULATOR, engine.parts.ModifierEntry.STRIDE), "faction slot modifier entries unreadable or invalid")?

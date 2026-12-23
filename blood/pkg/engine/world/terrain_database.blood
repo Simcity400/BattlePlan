@@ -14,8 +14,8 @@ pub fn TerrainDatabase.terrain_attacks(mut output: Vec<(i32, i64)>) needs { engi
     output.clear()
     let database = target(pointer_at_site(TerrainDatabase.SINGLETON_RVA), "terrain database unreadable")?
     let types = some(engine.memory.Object<TerrainDatabase> { address: database }.list(TerrainDatabase.TYPES, 8), "terrain database types unreadable")?
-    let terrain_table = table(engine.parts.TerrainType.VTABLE_RVA, NO_TABLE)?
-    let adjuster_table = table(engine.army.SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA, NO_TABLE)?
+    let terrain_table = site(engine.parts.TerrainType.VTABLE_RVA, NO_TABLE)?
+    let adjuster_table = site(engine.army.SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA, NO_TABLE)?
     for slot in 1..std.num.max(types.count, 1) {
         let pointer = target(engine.memory.read<u64>(types.element(slot, 8) ?? 0), "terrain type pointer unreadable")?
         let own = some(engine.memory.read<u64>(pointer), "terrain type unreadable")?
