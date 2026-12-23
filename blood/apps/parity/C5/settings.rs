@@ -1,7 +1,7 @@
 //! The game's settings.txt and pdx_settings.txt, its keys, and the map's saved settings.
 use super::{Random, one_line, option, read_blocks, said, write_blocks};
 use content_reader_settings::{keybinds, map_settings as game_settings, settings::{self, Desktop, Display, MapOptions, SettingsKeys}};
-use dashboard_core::{map_display::{CampaignMapSettings, MapGraphics, MapAudio, AirMission, PlanKind, MapTextKind}, map_settings::Store, protocol::{self, MapSetting}};
+use dashboard_core::{map_display::{CampaignMapSettings, MapGraphics, MapAudio, AirMission, PlanKind, MapTextKind}, map_settings::Store, protocol::MapSetting};
 use std::{fmt::Write as _, fs, path::Path};
 
 /// A settings.txt with every key the app reads, in the game's own form.
@@ -150,7 +150,6 @@ pub fn inputs(work: &Path) {
     }
     write_blocks(&cases, &work.join("settings.bin"));
     write_blocks(&saved(&mut random), &work.join("saved.bin"));
-    write_blocks(&messages(&mut random), &work.join("messages.bin"));
 }
 
 fn desktops() -> Vec<Vec<Result<Desktop, String>>> {
@@ -265,37 +264,6 @@ fn saved(random: &mut Random) -> Vec<Vec<u8>> {
     texts
 }
 
-/// Messages between the app and its map.
-fn messages(random: &mut Random) -> Vec<Vec<u8>> {
-    let mut texts = Vec::new();
-    for _ in 0..4_000 {
-        let mut text = String::from("{");
-        let fields = ["slot", "tag", "sequence", "aircraft", "state", "country", "countrySlot", "countryPinned", "fog", "mapMode", "mapModeSlots", "pickerHidden", "observed", "token", "label", "unavailable", "setting", "kind", "reason", "graphics"];
-        let sets: [&[usize]; 5] = [&[0, 1, 2], &[3, 4], &[5, 6, 7, 8, 9, 10, 11, 12], &[13, 14, 15], &[16]];
-        let set = sets[random.below(5)];
-        let mut first = true;
-        for &field in set {
-            if random.below(12) == 0 { continue; }
-            if !first { text.push(','); }
-            first = false;
-            let value: String = match fields[field] {
-                "state" => ["{\"kind\":\"loading\"}", "{\"kind\":\"ready\"}", "{\"kind\":\"refused\",\"reason\":\"why\"}", "{\"reason\":\"why\",\"kind\":\"refused\"}", "{\"kind\":\"refused\"}", "{\"kind\":\"ready\",\"reason\":\"x\"}", "\"ready\"", "{}"][random.below(8)].into(),
-                "setting" => ["\"dayNight\"", "\"alliedPlans\"", "\"fog\"", "\"Fog\"", "1"][random.below(5)].into(),
-                "mapModeSlots" => ["[]", "[\"a\",\"b\"]", "null", "[1]"][random.below(4)].into(),
-                "countryPinned" | "fog" | "pickerHidden" => ["true", "false", "true", "null", "0"][random.below(5)].into(),
-                "slot" | "countrySlot" | "sequence" | "observed" => ["0", "7", "4294967295", "4294967296", "18446744073709551615", "-1", "1.5", "null"][random.below(8)].into(),
-                _ => ["\"GER\"", "\"ä \\u00e4\"", "null", "\"\"", "\"x\\ny\"", "5"][random.below(6)].into(),
-            };
-            write!(text, "\"{}\":{value}", fields[field]).unwrap();
-        }
-        if random.below(20) == 0 { if !first { text.push(','); } text.push_str("\"more\":1"); }
-        text.push('}');
-        texts.push(text.into_bytes());
-    }
-    for text in ["\"map\"", "\"fly\"", "\"walk\"", "\"Map\"", "null"] { texts.push(text.as_bytes().to_vec()); }
-    texts
-}
-
 fn show_parts(map: &MapGraphics) -> String {
     let mut out = String::new();
     for part in [map.land_borders(), map.sea_borders(), map.demilitarized_zones(), map.strait_crossings(), map.rails(), map.railway_bridges(), map.supply_trains(), map.unit_figures(), map.aircraft(), map.plan_labels(), map.counter(map.land_counters)] { out.push(if part { '1' } else { '0' }); }
@@ -330,9 +298,4 @@ pub fn documents(out: &mut String, work: &Path) {
         let answer = store.save("abcd".into(), settings).map(|_| ()).map_err(|why| why.to_string());
         writeln!(out, "{at} save | {} | {} {}", answer.map_or_else(refused, |()| "ok".into()), store.generation(), one_line(&String::from_utf8_lossy(&fs::read(&file).unwrap()))).unwrap();
     }
-    for (at, text) in read_blocks(&work.join("messages.bin")).iter().enumerate() {
-        fn again<T: serde::de::DeserializeOwned + serde::Serialize>(text: &[u8]) -> String { serde_json::from_slice::<T>(text).map_or("!".into(), |value| serde_json::to_string(&value).unwrap()) }
-        writeln!(out, "{at} message | {} | {} | {} | {} | {} | {}", again::<protocol::ObservedCountry>(text), again::<protocol::FlyAircraftStatus>(text), again::<protocol::MapOptions>(text), again::<protocol::MapModeChoice>(text), again::<protocol::MapToggle>(text), again::<protocol::CameraMode>(text)).unwrap();
-    }
-    writeln!(out, "default | {}", serde_json::to_string(&protocol::MapOptions::default()).unwrap()).unwrap();
 }

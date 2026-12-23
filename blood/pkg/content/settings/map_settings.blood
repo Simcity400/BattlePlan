@@ -149,6 +149,7 @@ priv fn read_entries(bytes: [u8], mut entries: std.BTreeMap<str, content.setting
         if entries.contains(key) { fail content.Refused { why: "$key: scope given twice" } }
         entries.insert(key, entry)
     }
+    for byte in bytes[whole.offset()..] { if !(byte is ' ' | '\t' | '\n' | '\r') { fail content.Refused { why: "something follows the settings at byte ${whole.offset()}" } } }
 }
 
 /// What a place takes over from the one around it.

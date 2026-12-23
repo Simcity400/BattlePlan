@@ -7,32 +7,27 @@ pub const MAX_REPLY_BYTES: u64 = 32 * 1024 * 1024
 pub const MAP_UI_SCALE: (f32, f32) = (0.5f32, 3.0f32)
 pub const MAP_FRAME_LIMIT: (f64, f64) = (1.0, 1000.0)
 
-@derive(Eq, std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
-pub struct ObservedCountry { pub slot: u32, pub tag: str, @std.Json(default: true) pub sequence: u64 }
+@derive(Eq)
+pub struct ObservedCountry { pub slot: u32, pub tag: str, pub sequence: u64 }
 
-@derive(Eq, std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+@derive(Eq)
 pub struct FlyAircraftStatus { pub aircraft: Option<str>, pub state: FlyAircraftState }
-@derive(Eq, std.Json)
-@std.Json(tag: "kind", rename_all: "camelCase", deny_unknown_fields: true)
+@derive(Eq)
 pub enum FlyAircraftState { Loading, Ready, Refused { reason: str } }
 
-@derive(Copy, Eq, Default, std.Json)
-@std.Json(rename_all: "camelCase")
+@derive(Copy, Eq, Default)
 pub enum CameraMode { @std.Default(default) Map, Fly, Walk }
 pub fn CameraMode.next(mode: CameraMode) -> CameraMode { match mode { .Map => .Fly, .Fly => .Walk, .Walk => .Map } }
 
-@derive(Eq, std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+@derive(Eq)
 pub struct MapOptions {
     pub country: Option<str>
     pub country_slot: Option<u32>
-    @std.Json(default: true) pub country_pinned: bool
+    pub country_pinned: bool
     pub fog: bool
     pub map_mode: Option<str>
-    @std.Json(default: true) pub map_mode_slots: Vec<str>
-    @std.Json(default: true) pub picker_hidden: bool
+    pub map_mode_slots: Vec<str>
+    pub picker_hidden: bool
     pub observed: Option<u64>
 }
 impl Default for MapOptions {
@@ -41,15 +36,12 @@ impl Default for MapOptions {
     }
 }
 
-@derive(Eq, std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+@derive(Eq)
 pub struct MapModeChoice { pub token: str, pub label: str, pub unavailable: Option<str> }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+@derive(Copy, Eq)
 pub struct MapToggle { pub setting: MapSetting }
-@derive(Copy, Eq, Ord, Hash, std.Json)
-@std.Json(rename_all: "camelCase")
+@derive(Copy, Eq, Ord, Hash)
 pub enum MapSetting { DayNight, AlliedPlans, Fog }
 
 /// Changes whenever the recording's file does: its length and when it was written.

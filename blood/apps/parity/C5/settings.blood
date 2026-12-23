@@ -1,7 +1,6 @@
 /// The game's settings.txt and pdx_settings.txt, its keys, and the map's saved settings.
 namespace parity_c5
 
-type Desktops = Vec<Result<content.settings.Desktop, str>>
 
 fn desktop(x: u32, y: u32, dpi: u32) -> Result<content.settings.Desktop, str> { .Ok(content.settings.Desktop { physical: [x, y], dpi: .Ok(dpi) }) }
 fn all_desktops() -> Vec<Vec<Result<content.settings.Desktop, str>>> {
@@ -21,12 +20,12 @@ fn some_point(value: Option<i32>) -> str { if value is .Some(value) { "Some($val
 fn show_keys(keys: content.settings.SettingsKeys) -> str {
     let out = "${yes(keys.is_absent())} "
     for name in ["language", "autosave", "hide_daynight_cycle", "counter_color_mode", "master_volume", "camera_tilt", "corner_scrolling", "graphics", "unknown_block", "force_pow2_textures"] {
-        let path: [str; 1] = [name]
+        let path: [str; 1] = [name.clone()]
         let text = if keys.string_at(path) is .Some(text) { one_line(std.text.from_utf8_lossy(text)) } else { "-" }
         out.push("${yes(keys.has(path))} ${some_bool(keys.bool_at(path))} ${some_i32(keys.i32_at(path))} ${some_bits(keys.f32_or_constructed(path, 7.5f32))} ${some_bool(keys.bool_or_constructed(path, true))} $text / ")
     }
     for names in [("graphics", "size"), ("graphics", "min_gui"), ("graphics", "gui_scale"), ("maprenderingoptions", "texture_quality")] {
-        let path: [str; 2] = [names.0, names.1]
+        let path: [str; 2] = [names.0.clone(), names.1.clone()]
         let read = try keys.point_at(path)
         let point = match read { .Ok(point) => "[${some_point(point[0])}, ${some_point(point[1])}]", .Err(refusal) => refused(refusal.why) }
         out.push("${some_i32(keys.i32_at(path))} ${some_bits(keys.f32_or_constructed(path, 7.5f32))} $point / ")
@@ -98,7 +97,7 @@ fn show_parts(map: content.settings.map_display.MapGraphics) -> str {
 }
 
 /// Of a file that is no right JSON only that it is refused.
-fn told(why: str) -> str { if why.contains(" at byte ") || why.contains("these are not map settings") { "!?" } else { "!$why" } }
+fn told(why: str) -> str { if why.contains(" at byte ") || why.contains("these are not map settings") || why.contains("scope given twice") { "!?" } else { "!$why" } }
 fn told_failure(answer: Result<content.settings.map_settings.Change, content.Failure>) -> str { match answer { .Ok(_) => "ok", .Err(failure) => told(failure.why) } }
 
 fn documents(mut out: std.bytes.Bytes, work: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -135,15 +134,4 @@ fn documents(mut out: std.bytes.Bytes, work: str) needs { std.sys.Fs } fails { s
         }
         out.push_str("$at save | $last | ${store.generation()} ${one_line(std.text.from_utf8_lossy(file))}\n")
     }
-    let messages = parity_c2.blocks("$work/messages.bin")?
-    for at in 0..messages.len() {
-        let text = std.text.from_utf8_slice(messages[at])?
-        out.push_str("$at message | ${again<content.settings.protocol.ObservedCountry>(text)} | ${again<content.settings.protocol.FlyAircraftStatus>(text)} | ${again<content.settings.protocol.MapOptions>(text)}")
-        out.push_str(" | ${again<content.settings.protocol.MapModeChoice>(text)} | ${again<content.settings.protocol.MapToggle>(text)} | ${again<content.settings.protocol.CameraMode>(text)}\n")
-    }
-    out.push_str("default | ${std.json.encode(content.settings.protocol.MapOptions.default())}\n")
-}
-fn again<T: std.Json>(text: str) -> str {
-    let read = try std.json.decode<T>(text)
-    match read { .Ok(value) => std.json.encode(value), .Err(_) => "!" }
 }

@@ -16,7 +16,7 @@ import subprocess
 HERE = Path(__file__).parent
 CRATES = [
     "aircraft_catalogue", "content_reader_defines", "content_reader_key_names", "content_reader_layers", "content_reader_map", "content_reader_naval_path", "content_reader_parser",
-    "content_reader_regions", "content_reader_script", "content_reader_settings", "content_reader_unit_path", "dashboard_core", "dashboard_tables", "engine_executable", "platform", "serde", "serde_json",
+    "content_reader_regions", "content_reader_script", "content_reader_settings", "content_reader_unit_path", "dashboard_core", "dashboard_tables", "engine_executable", "platform", "serde_json",
 ]
 KINDS = ["settings", "documents", "pure", "moves", "moves:vanilla-odd", "moves:campaign", "moves:campaign-odd"]
 

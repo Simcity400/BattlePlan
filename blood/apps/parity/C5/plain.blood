@@ -113,14 +113,14 @@ fn plain_values(mut out: std.bytes.Bytes, work: str) needs { std.sys.Fs } fails 
     let words: Vec<str> = []
     for block in parity_c2.blocks("$work/spelled.bin")? { words.push(std.text.from_utf8_slice(block)?) }
     for at in 0..words.len() { out.push_str("$at word | ${one_line(content.tables.fold_token(words[at]))} | ${one_line(content.aircraft.model.model_label(words[at]))}\n") }
-    for turn in 0..words.len().div_ceil(60) { push_turn(mut out, turn, words[turn * 60..std.num.min(turn * 60 + 60, words.len())], mut random) }
+    for turn in 0..(words.len() + 59) / 60 { push_turn(mut out, turn, words[turn * 60..std.num.min(turn * 60 + 60, words.len())], mut random) }
 }
 fn push_turn(mut out: std.bytes.Bytes, turn: u64, some: [str], mut random: Random) {
     let keys = content.tables.table_access.TokenKeys.new(some)
     let ambiguous: Vec<str> = []
     for list in keys.ambiguous() { ambiguous.push(quoted_list(list)) }
     out.push_str("$turn ambiguous | [${std.text.join(ambiguous, ", ")}]\n")
-    for word in some[..std.num.min(20, some.len())] {
+    for word in some[..std.num.min(20u64, some.len())] {
         for spelling in [word.clone(), game.text.upper(word), "${word}x"] {
             let found = try keys.resolve(spelling)
             let resolved = match found { .Ok(key) => if key is .Some(key) { one_line(key) } else { "-" }, .Err(refusal) => refused(refusal.why) }
