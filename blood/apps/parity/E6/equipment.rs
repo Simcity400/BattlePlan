@@ -164,6 +164,7 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: 
     variable(memory, base, state, kept, out);
     template(memory, base, state, out);
     small(memory, base, state, &found, kept, out);
+    fixed(memory, base, out);
     kept.hours += 1;
 }
 
@@ -595,16 +596,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
         }
     }
 
-    let mut buffer = vec![0; fixed_layout::longest_name()];
-    match fixed_layout::check(memory, base, &mut buffer) {
-        Err(why) => line!(out, "fixed", Err::<u8, _>(why)),
-        Ok(report) => {
-            line!(out, "fixed", report.static_token_maximum, report.is_verified(), done(report.gap), report.modifiers.len(), report.modifiers.iter().filter(|row| row.is_err()).count());
-            for token in report.tokens { line!(out, "fixed word", done(token)) }
-            for failure in report.failures().take(200) { line!(out, "fixed fault", Text(failure.to_string().as_bytes())) }
-        }
-    }
-
     let Ok(reader) = ccountry::Reader::new(memory, base, state) else { return };
     line!(out, "slot zero", game_score_country::read_slot_zero(memory, base, reader.arrays()[0]));
     for &country in &every {
@@ -620,8 +611,23 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
         let (count, refused) = program_status::read_batch(memory, base, &reader, batch, &mut found);
         line!(out, "program batch", count, refused);
         for one in &found[..count] {
-            line!(out, "program", one.country, one.status, one.block.as_ref().map(|block| Text(block)));
-            if let Some(block) = &one.block { line!(out, "program block", program_status::programs_from_block(block), program_status::pool_from_block(block)) }
+            // A batch that stops early leaves the rest to be read one by one.
+            let block = one.block.or_else(|| read::<[u8; 0x68]>(memory, one.status));
+            line!(out, "program", one.country, one.status, block.as_ref().map(|block| Text(block)));
+            if let Some(block) = &block { line!(out, "program block", program_status::programs_from_block(block), program_status::pool_from_block(block)) }
+        }
+    }
+}
+
+/// The words of the program that the readers rely on by their number.
+fn fixed<M: Memory>(memory: &M, base: usize, out: &mut String) {
+    let mut buffer = vec![0; fixed_layout::longest_name()];
+    match fixed_layout::check(memory, base, &mut buffer) {
+        Err(why) => line!(out, "fixed", Err::<u8, _>(why)),
+        Ok(report) => {
+            line!(out, "fixed", report.static_token_maximum, report.is_verified(), done(report.gap), report.modifiers.len(), report.modifiers.iter().filter(|row| row.is_err()).count());
+            for token in report.tokens { line!(out, "fixed word", done(token)) }
+            for failure in report.failures().take(200) { line!(out, "fixed fault", Text(failure.to_string().as_bytes())) }
         }
     }
 }

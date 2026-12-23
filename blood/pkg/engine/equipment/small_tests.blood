@@ -298,6 +298,7 @@ test "design templates are read as they stand" {
 }
 
 /// Knows how often the lists of portraits have changed.
+@derive(Copy)
 priv struct Revisions { array: u64, revision: Option<(u64, u64)> }
 impl PortraitCacheChanges for Revisions { fn revision(own: Revisions, array: u64) -> Option<(u64, u64)> { if array == own.array { own.revision } else { .None } } }
 
