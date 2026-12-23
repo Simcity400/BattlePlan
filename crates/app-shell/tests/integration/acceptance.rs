@@ -4870,13 +4870,13 @@ fn output_aliases_preserve_the_open_recording_and_protected_folders() {
 }
 
 #[cfg(windows)]
-fn link_folder(link: &Path, target: &Path) {
+pub fn link_folder(link: &Path, target: &Path) {
     let status = Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).stdout(std::process::Stdio::null()).status().unwrap();
     assert!(status.success());
 }
 
 #[cfg(not(windows))]
-fn link_folder(link: &Path, target: &Path) {
+pub fn link_folder(link: &Path, target: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
