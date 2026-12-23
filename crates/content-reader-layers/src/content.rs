@@ -6424,6 +6424,7 @@ impl HeldHashes {
 #[derive(Default)]
 struct HashCache<'a> {
     held: HeldHashes,
+    waiting: BTreeMap<String, CachedHash>,
     doubted: BTreeSet<PathBuf>,
     entries: BTreeMap<String, CachedHash>,
     dirty: bool,
@@ -6437,7 +6438,7 @@ struct Uninstalled {
 
 impl Uninstalled {
     fn beside(present: [&Path; 2]) -> Self {
-        let drives = present.into_iter().filter(|folder| folder.is_dir()).filter_map(|folder| folder.ancestors().last().map(Path::to_owned)).collect();
+        let drives = present.into_iter().filter_map(|folder| fs::canonicalize(folder).ok()?.ancestors().last().map(Path::to_owned)).collect();
         Self { drives, folders: HashMap::new() }
     }
 
@@ -6458,12 +6459,12 @@ impl Uninstalled {
 impl HashCache<'_> {
     fn load(path: Option<&Path>) -> Self {
         let held = path.and_then(HeldHashes::read);
-        let entries = path.and_then(|path| UNPUBLISHED.lock().unwrap_or_else(|error| error.into_inner()).remove(path)).unwrap_or_default();
+        let waiting = path.and_then(|path| UNPUBLISHED.lock().unwrap_or_else(|error| error.into_inner()).remove(path)).unwrap_or_default();
         Self {
-            dirty: held.is_none() || !entries.is_empty(),
+            dirty: held.is_none() || !waiting.is_empty(),
             held: held.unwrap_or_default(),
+            waiting,
             doubted: generation::doubted(),
-            entries,
             ..Self::default()
         }
     }
@@ -6478,8 +6479,13 @@ impl HashCache<'_> {
                 HeldHashes::put(&mut records, key, &entry);
             }
         }
-        for (key, entry) in self.held.records() {
+        for (key, entry) in &self.waiting {
             if !self.entries.contains_key(key) && published.get(key).is_none() && !uninstalled.holds(key) {
+                HeldHashes::put(&mut records, key, entry);
+            }
+        }
+        for (key, entry) in self.held.records() {
+            if !self.entries.contains_key(key) && !self.waiting.contains_key(key) && published.get(key).is_none() && !uninstalled.holds(key) {
                 HeldHashes::put(&mut records, key, &entry);
             }
         }
@@ -6491,12 +6497,19 @@ impl HashCache<'_> {
     }
 
     fn known(&self, key: &str, stamp: &generation::Stamp) -> Option<([u8; 32], bool)> {
-        let entry = self.entry(key).filter(|entry| entry.vouch.holds(stamp.words(), false))?;
-        Some((entry.hash, entry.vouch == Vouch::of(stamp)))
+        let holds = |entry: &CachedHash| entry.vouch.holds(stamp.words(), false);
+        if let Some(entry) = self.entry(key).filter(holds) {
+            return Some((entry.hash, entry.vouch == Vouch::of(stamp)));
+        }
+        self.waiting.get(key).filter(|entry| !self.doubts(key) && holds(entry)).map(|entry| (entry.hash, false))
+    }
+
+    fn doubts(&self, key: &str) -> bool {
+        !self.doubted.is_empty() && self.doubted.contains(Path::new(key.split('\0').nth(1).unwrap_or(key)))
     }
 
     fn entry(&self, key: &str) -> Option<CachedHash> {
-        if !self.doubted.is_empty() && self.doubted.contains(Path::new(key.split('\0').nth(1).unwrap_or(key))) {
+        if self.doubts(key) {
             return None;
         }
         self.entries.get(key).cloned().or_else(|| self.held.get(key))
@@ -8324,7 +8337,7 @@ fn publish_hash_cache(path: &Path, cache: HashCache, present: [&Path; 2]) -> io:
     match turn.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => {
-            UNPUBLISHED.lock().unwrap_or_else(|error| error.into_inner()).entry(path.to_owned()).or_default().extend(cache.entries);
+            UNPUBLISHED.lock().unwrap_or_else(|error| error.into_inner()).entry(path.to_owned()).or_default().extend(cache.waiting.into_iter().chain(cache.entries));
             return Ok(());
         }
         Err(fs::TryLockError::Error(error)) => return Err(error),
