@@ -1,0 +1,46 @@
+/// usage: w1 DIR [PART ..]. Reads DIR/PART.draws and writes DIR/PART.blood.
+namespace parity.w1
+
+priv const PARTS: [str; 17] = ["numbers", "figures", "order", "formats", "shares", "written", "dates", "body", "series", "frame", "drills", "cards", "fits", "colours", "legends", "rooms", "axes"]
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    provide { sys.maths.C64 } { all_parts() }
+}
+priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.maths.C64 } {
+    try {
+        let given = std.os.args()
+        if given.len() == 0 { return 2 }
+        let design = draw.style.Design.built_in()
+        let looks = both_looks(design)
+        let factions = widget.core.FactionColours.of(design)
+        for part in PARTS {
+            if given.len() > 1 && !given.view_of()[1..].to_vec().contains(part) { continue }
+            let d = Draws { bytes: std.sys.Fs.read("${given[0]}/$part.draws")?, at: 0 }
+            let out: str = ""
+            provide { value.missing.Met.Gathering, Ruled } {
+                match part {
+                    "numbers" => numbers(mut d, mut out)
+                    "figures" => figures(mut d, mut out)
+                    "order" => order(mut d, mut out)
+                    "formats" => formats(mut d, mut out)
+                    "shares" => shares(mut d, mut out)
+                    "written" => written(mut d, mut out)
+                    "dates" => dates(mut d, mut out)
+                    "series" => all_series(mut d, mut out)
+                    "body" => bodies(mut d, mut out)
+                    "frame" => frames(mut d, mut out)
+                    "drills" => drills(mut d, mut out)
+                    "cards" => cards(mut d, mut out)
+                    "fits" => fits(mut d, mut out, looks)
+                    "colours" => colours(mut d, mut out, looks, factions)
+                    "legends" => legends(mut d, mut out, looks)
+                    "rooms" => rooms(mut d, mut out, looks)
+                    _ => axes(mut d, mut out, looks)
+                }
+            }
+            if !d.is_done() { std.sys.Stdio.eprintln("$part: not every drawn number was used") }
+            std.sys.write_text("${given[0]}/$part.blood", out)?
+        }
+        0
+    } catch { std.sys.IoError { .. } => 1 }
+}

@@ -1,0 +1,282 @@
+/// Hover cards: what a card says about the thing under the pointer. A card leaves out what is already on the screen beside
+/// it, so a build tells what it has drawn in `Seen`.
+namespace widget.core
+
+pub fn more_label(count: u64) -> str { "+$count More" }
+
+/// Equal items are counted, the rest is a number: `Infantry ×3, Artillery, +2 More`.
+@derive(Eq, Default)
+pub struct Listed { pub items: Vec<(str, u64)>, pub more: u64 }
+pub fn Listed.of(items: [str]) -> Listed {
+    let held: Vec<(str, u64)> = []
+    for item in items {
+        let known = false
+        for own in mut held { if own.0 == item { own.1 += 1; known = true } }
+        if !known { held.push((item.clone(), 1)) }
+    }
+    Listed { items: held, more: 0 }
+}
+pub fn Listed.capped(list: Listed, most: u64) -> Listed {
+    let cut = list.items.len().saturating_sub(most)
+    Listed { items: list.items.view_of()[..list.items.len() - cut].to_vec(), more: list.more + cut }
+}
+pub fn Listed.text(list: Listed) -> str {
+    let words = [if item.1 > 1 { "${item.0} ×${item.1}" } else { item.0.clone() } for item in list.items]
+    if list.more > 0 { words.push(more_label(list.more)) }
+    std.text.join(words, ", ")
+}
+
+/// Which fact of which row something is, so that it is not said twice.
+@derive(Eq)
+pub struct Of { pub row: Option<value.RowKey> = .None, pub field: str, pub part: Option<str> = .None }
+pub fn Of.field(name: str) -> Of { Of { field: name.clone() } }
+pub fn Of.name() -> Of { Of { field: "name" } }
+pub fn Of.sub() -> Of { Of { field: "sub" } }
+
+/// What a widget has drawn, with the figure of each fact.
+@derive(Eq)
+pub struct Seen { priv facts: Vec<(Of, str)>, pub hour: Option<i32> }
+pub fn Seen.new() -> Seen { Seen { facts: [], hour: .None } }
+pub fn Seen.shows(mut seen: Seen, of: Of, printed: str) {
+    if game.text.trim(printed).is_empty() || seen.has(of, printed) { return }
+    seen.facts.push((of.clone(), printed.clone()))
+}
+pub fn Seen.extend(mut seen: Seen, other: Seen) { for fact in other.facts { seen.shows(fact.0, fact.1) } }
+pub fn Seen.printed(seen: Seen) -> Vec<str> { [fact.1.clone() for fact in seen.facts] }
+pub fn Seen.has(seen: Seen, of: Of, words: str) -> bool {
+    for fact in seen.facts { if fact.0 == of && is_same(fact.1, words) { return true } }
+    false
+}
+/// Whether the date of a row is the one the widget shows.
+pub fn Seen.dated(seen: Seen, row: TipRow) -> bool {
+    let .Some(date) = row.date else { return false }
+    if seen.hour is .Some(hour) { value.date.same_day(date, hour) } else { false }
+}
+pub fn Seen.shows_row(seen: Seen, row: TipRow) -> bool {
+    let .Some(of) = row.of else { return false }
+    if row.figure() is .Some(figure) { seen.has(of, figure) } else { false }
+}
+priv fn is_same(a: str, b: str) -> bool {
+    let first = "${game.text.trim(a)}"
+    let second = "${game.text.trim(b)}"
+    !first.is_empty() && value.format.same_figure(first, second)
+}
+
+/// Two names with an arrow between them.
+@derive(Eq)
+pub struct Pair { pub from: str, pub to: str }
+pub fn Pair.text(pair: Pair) -> str { "${pair.from} → ${pair.to}" }
+
+/// What a click on the thing does, as the card says it.
+@derive(Copy, Eq)
+pub enum Click { OverTime, Drill, Detail, Hide, Show, Columns }
+
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Tone { @std.Default(default) Default, Accent, Warning, Positive, Negative, Muted }
+/// Of a figure whose sign counts.
+pub fn Tone.balance(figure: value.Value<value.number.Fixed>) -> Tone {
+    if figure.is_zero() { return .Muted }
+    if figure is .Known(x) { if x.is_negative() { .Negative } else { .Positive } } else { .Default }
+}
+pub fn Tone.for_amount(tone: Tone, figure: value.Value<value.number.Fixed>) -> Tone { if figure.is_absent() { .Default } else if figure.is_nothing() { .Muted } else { tone } }
+
+/// How a colour is shown in a sample.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Pattern { @std.Default(default) Solid, Hatched, Striped, Outlined, Words, Stroke, Dashed, Missing, MissingCell, Dot }
+@derive(Copy, Eq)
+pub enum Swatch { Paint(Paint, Pattern), Legend(draw.marks.Rgba, Pattern) }
+
+@derive(Eq)
+pub enum TipValue {
+    Figure(str)
+    WithCount { count: str, figure: str }
+    NotRecorded
+    NotApplicable
+    Pending
+    Text(str)
+    List(Listed)
+    Pair(Pair)
+    Comparison { heads: (str, str), figures: (str, str), tones: (Tone, Tone) }
+}
+pub fn TipValue.of(text: value.format.Formatted) -> TipValue {
+    match text.look {
+        .Figure | .Zero => .Figure(text.unabbreviated.clone())
+        .NotRecorded => .NotRecorded
+        .NotApplicable => .NotApplicable
+        .Pending => .Pending
+    }
+}
+pub fn TipValue.is_missing(tip: TipValue) -> bool { tip is .NotRecorded | .NotApplicable | .Pending }
+/// The figure with its unit, unless it ends with it already.
+pub fn TipValue.with_unit(tip: TipValue, unit: str) -> TipValue {
+    let .Figure(figure) = tip else { return tip.clone() }
+    if unit.is_empty() || ends_with_unit(figure, unit) { tip.clone() } else { .Figure("$figure $unit") }
+}
+priv fn ends_with_unit(figure: str, unit: str) -> bool {
+    if !figure.ends_with(unit) { return false }
+    let before = "${figure[..figure.len() - unit.len()]}"
+    unit == "%" || game.text.trim_end(before).len() < before.len()
+}
+pub fn TipValue.text(tip: TipValue) -> str {
+    match tip {
+        .Figure(words) => words.clone()
+        .Text(words) => words.clone()
+        .WithCount { count, figure } => "$count · $figure"
+        .List(list) => list.text()
+        .Pair(pair) => pair.text()
+        .Comparison { heads, figures, .. } => "${heads.0} ${figures.0} / ${heads.1} ${figures.1}"
+        .NotApplicable | .NotRecorded => value.missing.BLANK.clone()
+        .Pending => value.missing.BUSY.clone()
+    }
+}
+
+/// A part of the bar under a row.
+@derive(Eq)
+pub struct TipShare { pub name: str, pub figure: str, pub paint: Paint, pub amount: u64 }
+/// `seen`: it is on the screen already. `aside`: a second figure of the row, in brackets. `cells`: a row of a small table.
+@derive(Eq)
+pub struct TipRow {
+    pub label: str
+    pub tip: TipValue
+    pub swatch: Option<Swatch> = .None
+    pub label_icon: Option<value.Art> = .None
+    pub art: Option<value.Art> = .None
+    pub pair_art: Option<value.Art> = .None
+    pub pair: Option<Pair> = .None
+    pub tone: Tone = .Default
+    pub hour: Option<i32> = .None
+    pub indent: bool = false
+    pub divider: bool = false
+    pub strong: bool = false
+    pub seen: bool = false
+    pub of: Option<Of> = .None
+    pub date: Option<i32> = .None
+    pub aside: Option<(Of, str)> = .None
+    pub cells: Vec<str> = []
+    pub mix: Vec<TipShare> = []
+}
+pub fn TipRow.of(label: str, text: value.format.Formatted) -> TipRow { TipRow { label: label.clone(), tip: TipValue.of(text) } }
+/// Stands for rows that are left out.
+pub fn TipRow.rest(count: u64) -> TipRow { TipRow { label: "", tip: .List(Listed { items: [], more: count }) } }
+pub fn TipRow.stands_for(row: TipRow) -> u64 {
+    if row.tip is .List(list) { if row.label.is_empty() && list.items.is_empty() { return list.more } }
+    1
+}
+/// A row with two names for its label.
+pub fn TipRow.paired(row: TipRow, pair: Pair) -> TipRow { TipRow { label: pair.text(), pair: .Some(pair.clone()), ..row.clone() } }
+pub fn TipRow.figure(row: TipRow) -> Option<str> {
+    match row.tip {
+        .Figure(words) => .Some(words.clone())
+        .Text(words) => .Some(words.clone())
+        _ => .None
+    }
+}
+/// `23 Divisions · 45%` instead of two rows, when `detail` is the row of the count. Answers whether it was.
+pub fn TipRow.attach_count(mut row: TipRow, detail: TipRow, label: str, one: str, many: str) -> bool {
+    if detail.label != label { return false }
+    let .Figure(count) = detail.tip else { return false }
+    let .Figure(figure) = row.tip else { return false }
+    let words = "$count ${if count == "1" { one } else { many }}"
+    row.tip = .WithCount { count: words, figure: figure.clone() }
+    true
+}
+priv fn with_aside(row: TipRow) -> TipRow {
+    let .Some(aside) = row.aside else { return row.clone() }
+    let tip: TipValue = if row.tip is .Figure(figure) { .Figure("$figure (${aside.1})") } else { row.tip.clone() }
+    TipRow { tip, aside: .None, ..row.clone() }
+}
+priv fn repeats(row: TipRow, earlier: TipRow) -> bool {
+    if row.tip != earlier.tip || row.hour != earlier.hour { return false }
+    if row.of is .Some(of) { return earlier.of == .Some(of.clone()) }
+    earlier.of is .None && row.label == earlier.label && row.swatch == earlier.swatch && row.art == earlier.art && row.indent == earlier.indent
+}
+/// Whether a row says what the title or the line under it says.
+priv fn is_heading(row: TipRow, title: str, sub: Option<str>) -> bool {
+    let .Some(of) = row.of else { return false }
+    let .Some(figure) = row.figure() else { return false }
+    of == Of.name() && figure == title || of == Of.sub() && sub == .Some(figure)
+}
+/// Whether a text is a name out of the game's files and not words for people: `infantry_equipment_1`.
+priv fn is_identity(text: str) -> bool {
+    let word = "${game.text.trim(text)}"
+    let (has_letter, is_joined) = (false, false)
+    for at in 0..word.len() {
+        let c = word.byte(at)
+        if std.text.is_ascii_alpha(c) { has_letter = true } else if c == '_' { is_joined = true } else if c == '.' {
+            if at > 0 && at + 1 < word.len() && (std.text.is_ascii_alpha(word.byte(at - 1)) || std.text.is_ascii_alpha(word.byte(at + 1))) { is_joined = true }
+        } else if !std.text.is_ascii_digit(c) { return false }
+    }
+    has_letter && is_joined
+}
+
+/// `hole` and `label` are boxes the card keeps clear of. `names_all`: it lists what a legend leaves out.
+@derive(Eq)
+pub struct Tooltip {
+    pub title: str
+    pub hour: Option<i32>
+    pub rows: Vec<TipRow>
+    pub anchor: draw.marks.Rect
+    pub art: Option<value.Art> = .None
+    pub pair_art: Option<value.Art> = .None
+    pub pair: Option<Pair> = .None
+    pub sub: Option<str> = .None
+    pub keys: Option<str> = .None
+    pub click: Option<Click> = .None
+    pub hole: Option<draw.marks.Rect> = .None
+    pub label: Option<draw.marks.Rect> = .None
+    pub title_seen: bool = false
+    pub hour_seen: bool = false
+    pub inside: bool = false
+    pub names_all: bool = false
+}
+pub fn Tooltip.naming_all(rows: [TipRow], anchor: draw.marks.Rect) -> Tooltip { Tooltip { title: "", hour: .None, rows: [TipRow { hour: .None, ..row.clone() } for row in rows], anchor, names_all: true } }
+pub fn Tooltip.moved(tip: Tooltip, dx: f32, dy: f32) -> Tooltip { Tooltip { anchor: tip.anchor.moved(dx, dy), hole: moved_box(tip.hole, dx, dy), label: moved_box(tip.label, dx, dy), ..tip.clone() } }
+priv fn moved_box(rect: Option<draw.marks.Rect>, dx: f32, dy: f32) -> Option<draw.marks.Rect> { if rect is .Some(own) { .Some(own.moved(dx, dy)) } else { .None } }
+/// The card without what is on the screen beside it.
+pub fn Tooltip.beyond(tip: Tooltip, drawn: Seen) -> Tooltip {
+    let out = tip.clone()
+    if drawn.has(Of.name(), out.title) { out.title_seen = true }
+    if drawn.hour is .Some(_) && drawn.hour == out.hour { out.hour_seen = true }
+    let is_sub_seen = if out.sub is .Some(sub) { drawn.has(Of.sub(), sub) } else { false }
+    if is_sub_seen { out.sub = .None }
+    for at in 0..tip.rows.len() {
+        if drawn.shows_row(tip.rows[at]) { out.rows[at].seen = true }
+        if tip.rows[at].aside is .Some(aside) { if drawn.has(aside.0, aside.1) { out.rows[at].aside = .None } }
+    }
+    out.told()
+}
+/// On a widget that shows this hour the card need not say it.
+pub fn Tooltip.shown_at(tip: Tooltip, hour: i32) -> Tooltip { Tooltip { hour_seen: tip.hour_seen || tip.hour == .Some(hour), ..tip.clone() } }
+/// A card that adds nothing but the line under a title already seen loses that line too.
+pub fn Tooltip.told(tip: Tooltip) -> Tooltip { if tip.title_seen && !tip.adds() { Tooltip { sub: .None, ..tip.clone() } } else { tip.clone() } }
+/// Whether it says anything that is not on the screen.
+pub fn Tooltip.adds(tip: Tooltip) -> bool {
+    let head = tip.heading()
+    !tip.title_seen && !game.text.trim(head.title).is_empty() || head.sub is .Some(_) || head.dated is .Some(_) || !tip.lines(std.u64.MAX).is_empty()
+}
+/// The rows to draw, lists cut to `most` items.
+pub fn Tooltip.lines(tip: Tooltip, most: u64) -> Vec<TipRow> {
+    let lines: Vec<TipRow> = []
+    for own in tip.rows {
+        let row = with_aside(own)
+        if row.seen || row.tip is .NotRecorded | .NotApplicable || is_heading(row, tip.title, tip.sub) { continue }
+        if row.figure() is .Some(figure) { if is_identity(figure) { continue } }
+        if lines.any({ earlier => repeats(row, earlier) }) { continue }
+        if row.tip is .List(list) { row.tip = .List(list.capped(most)) }
+        lines.push(row)
+    }
+    lines
+}
+@derive(Eq)
+pub struct TipHeading { pub title: str, pub sub: Option<str>, pub dated: Option<str> }
+/// Title, line under it and date, none of them saying what another one says.
+pub fn Tooltip.heading(tip: Tooltip) -> TipHeading {
+    let (title, dated): (str, Option<str>) = (tip.title.clone(), .None)
+    if tip.hour is .Some(hour) {
+        if !tip.hour_seen { if is_same(tip.title, value.date.format_day(hour)) { title = value.date.format_date_time(hour) } else { dated = .Some(value.date.format_date_time(hour)) } }
+    }
+    let repeated = if tip.sub is .Some(sub) { is_same(title, sub) || (if dated is .Some(date) { is_same(sub, date) } else { false }) } else { false }
+    TipHeading { title, sub: if repeated { .None } else { tip.sub.clone() }, dated }
+}
+/// The hour of a row, when it is not the card's.
+pub fn Tooltip.row_hour(tip: Tooltip, row: TipRow) -> Option<i32> { if row.hour == tip.hour { .None } else { row.hour } }

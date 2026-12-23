@@ -1,0 +1,230 @@
+/// Where a sheet looks different from what was told last, so that only those places of the window are drawn again.
+///
+/// Each part keeps the box around all its pixels as it was told. A part that was built again, that lies in a slot or a clip
+/// which moved, or that lay above another before, tells where it was and where it is now.
+namespace draw.marks
+
+/// A part as it was built last, or the loose things between two parts.
+pub struct Part {
+    /// `.None` for loose things.
+    pub name: Option<(Key, Stamp)> = .None
+    /// Around every pixel it can touch, in both states of what moves, as `take_areas` told it last. Empty while it shows
+    /// nothing.
+    pub box: Rect = Rect {}
+    /// Whether it looks different at another fraction of the sheet.
+    pub moving: bool = false
+    /// Whether the clock changes it while the sheet stays as it is: a slot that dims, an arc that turns.
+    pub ticking: bool = false
+    /// From the lowest to the highest, as places in `Sheet.states`.
+    marks: Vec<u32> = []
+    hits: Vec<BuiltHit> = []
+    nodes: Vec<BuiltNode> = []
+    /// The slot and the clip that all of it lies in, when it is one of each.
+    lies_in: Option<(u16, u16)> = .None
+    is_changed: bool = false
+}
+
+/// What `take_areas` told last, and what has moved since.
+pub struct Told {
+    /// Boxes of parts that are no more.
+    gone: Vec<Rect> = []
+    /// The marks that leave, one part for each slot.
+    leaving: Vec<Part> = []
+    is_leaving_new: bool = false
+    slot_moved: Vec<bool> = []
+    has_slots: bool = false
+    /// So many of `Sheet.dirty_slots` are in `slot_moved` already.
+    noted: u64 = 0
+    clips: Vec<ClipBits> = []
+    clip_moved: Vec<bool> = []
+    fraction: f32 = 1.0f32
+    opacity: f32 = 1.0f32
+}
+/// What moved for more than one part. `leaps` when the fraction was or is outside the way from 0 to 1.
+@derive(Copy)
+priv struct Since { slots: bool, clips: bool, fraction: bool, leaps: bool, opacity: bool }
+
+/// The whole window: the box of a mark that is nowhere in particular.
+priv const EVERYWHERE: Rect = Rect { x0: std.f32.NEG_INFINITY, y0: std.f32.NEG_INFINITY, x1: std.f32.INFINITY, y1: std.f32.INFINITY }
+
+/// The box that `vs` in `marks.wgsl` draws for a mark standing at `stands`, before its clip. `mask` is a letter's mask
+/// around its place on the line.
+pub fn drawn_box(m: Mark, s: Slot, stands: [f32; 4], mask: Rect) -> Rect {
+    let t = Transform { translate: Point { x: s.translate[0], y: s.translate[1] }, scale: Point { x: s.scale[0], y: s.scale[1] } }
+    let a = [stands[0] + s.nudge[0], stands[1] + s.nudge[1], stands[2] + s.nudge[2], stands[3] + s.nudge[3]]
+    if m.kind == GLYPH && mask.is_empty() { return Rect {} }
+    // `min` and `max` pass over what is no number, here and perhaps not on the card.
+    let sum = a[0] + a[1] + a[2] + a[3] + s.translate[0] + s.translate[1] + s.scale[0] + s.scale[1] + m.b[0] + m.b[1]
+    if !sum.is_finite() { return EVERYWHERE }
+    let box = Rect {}
+    match m.kind {
+        GLYPH => {
+            // A letter stands on a whole pixel of the window, and only the window knows which.
+            let o = t.point(Point { x: a[0], y: a[1] })
+            let (x, y) = (o.x + a[2], o.y + a[3])
+            let slack: f32 = if m.flags & HORIZONTAL_SUBPIXEL != 0 { 1.0 } else { 0.5 }
+            box = Rect { x0: x + mask.x0 - slack, y0: y + mask.y0 - 0.5, x1: x + mask.x1 + slack, y1: y + mask.y1 + 0.5 }
+        }
+        CAPSULE => box = corner_box(t, a).inset(-(m.b[0] + 1.0))
+        TRAPEZOID | BAND => {
+            let ends = if m.kind == BAND { (m.b[0], m.b[1]) } else { (a[0], a[1]) }
+            let y = if m.kind == BAND { [screen_y(t, a[0]), screen_y(t, a[1]), screen_y(t, a[2]), screen_y(t, a[3])] } else { [screen_y(t, a[2]), screen_y(t, a[3]), screen_y(t, m.b[0]), screen_y(t, m.b[0])] }
+            let (x0, x1) = (screen_x(t, ends.0), screen_x(t, ends.1))
+            let side: f32 = if m.flags & TILED != 0 { 1.0 } else { 0.0 }
+            box = Rect { x0: x0.min(x1) - side, y0: y[0].min(y[1]).min(y[2]).min(y[3]) - 1.0, x1: x0.max(x1) + side, y1: y[0].max(y[1]).max(y[2]).max(y[3]) + 1.0 }
+        }
+        SECTOR => {
+            let c = t.point(Point { x: m.b[0], y: m.b[1] })
+            let r = a[1] + 1.0
+            box = Rect { x0: c.x - r, y0: c.y - r, x1: c.x + r, y1: c.y + r }
+        }
+        SHADOW => box = corner_box(t, a).inset(-3.0 * m.b[1].max(0.5))
+        _ => box = corner_box(t, a).inset(-1.0)
+    }
+    box
+}
+priv fn joined(a: Rect, b: Rect) -> Rect { if a.is_empty() { b } else if b.is_empty() { a } else { a.union(b) } }
+priv fn is_inside_of(inner: Rect, outer: Rect) -> bool { inner.x0 >= outer.x0 && inner.y0 >= outer.y0 && inner.x1 <= outer.x1 && inner.y1 <= outer.y1 }
+
+/// Writes into `into` the boxes, in the sheet's own pixels, around everything that looks different since the last time:
+/// where it was and where it is. They can overlap. `mask` answers where a letter's mask lies around its place on the
+/// line, as the card's table of glyphs has it; an empty box for a letter that draws nothing.
+pub fn Sheet.take_areas(mut sheet: Sheet, mut into: Vec<Rect>, mask: (glyph.InkedGlyph) -> Rect) {
+    into.clear()
+    note_slots(mut sheet)
+    let was = sheet.told.fraction
+    let since = Since { slots: sheet.told.has_slots, clips: sheet.note_clips(), fraction: was.to_bits() != sheet.fraction.to_bits(), leaps: !(is_on_way(was) && is_on_way(sheet.fraction)), opacity: sheet.told.opacity.to_bits() != sheet.opacity.to_bits() }
+    let told = std.mem.replace(mut sheet.told, Told {})
+    if told.is_leaving_new { sheet.list_leaving(mut told) }
+    for box in told.gone { into.push(box) }
+    told.gone.clear()
+    let parts = std.mem.take(mut sheet.parts)
+    for part in mut parts { tell_part(sheet, told, mut part, since, mut into, mask) }
+    sheet.parts = move parts
+    let leaving = std.mem.take(mut told.leaving)
+    for part in mut leaving { tell_part(sheet, told, mut part, since, mut into, mask) }
+    told.leaving = move leaving
+    for moved in mut told.slot_moved { moved = false }
+    told.has_slots = false
+    told.fraction = sheet.fraction
+    told.opacity = sheet.opacity
+    sheet.told = move told
+}
+priv fn is_on_way(fraction: f32) -> bool { fraction >= 0.0 && fraction <= 1.0 }
+/// Remembers which slots changed, because `take_changes` forgets them.
+priv fn note_slots(mut sheet: Sheet) {
+    while sheet.told.slot_moved.len() < sheet.slots.len() { sheet.told.slot_moved.push(false) }
+    for n in sheet.told.noted..sheet.dirty_slots.len() {
+        let i = sheet.dirty_slots[n].to_u64()
+        if i >= sheet.slots.len() { continue }
+        sheet.told.slot_moved[i] = true
+        sheet.told.has_slots = true
+    }
+    sheet.told.noted = sheet.dirty_slots.len()
+}
+/// Finds the clips that are not as they were told. Answers whether there are any.
+priv fn Sheet.note_clips(mut sheet: Sheet) -> bool {
+    let any = false
+    sheet.told.clip_moved.clear()
+    for i in 0..sheet.clips.len() {
+        let bits = clip_bits(sheet.clips[i])
+        let moved = i >= sheet.told.clips.len() || sheet.told.clips[i] != bits
+        sheet.told.clip_moved.push(moved)
+        if moved { any = true }
+    }
+    if any || sheet.told.clips.len() != sheet.clips.len() {
+        sheet.told.clips.clear()
+        for clip in sheet.clips { sheet.told.clips.push(clip_bits(clip)) }
+    }
+    any
+}
+/// Lists the marks that leave anew, after some of them came or went.
+priv fn Sheet.list_leaving(sheet: Sheet, mut told: Told) {
+    told.is_leaving_new = false
+    for part in told.leaving { if !part.box.is_empty() { told.gone.push(part.box) } }
+    told.leaving.clear()
+    if sheet.seq.len() == sheet.present { return }
+    let slot: Option<u16> = .None
+    for s in sheet.seq {
+        if !sheet.states[s.to_u64()].exiting { continue }
+        if slot != .Some(sheet.states[s.to_u64()].slot) {
+            slot = .Some(sheet.states[s.to_u64()].slot)
+            told.leaving.push(Part { is_changed: true })
+        }
+        told.leaving[told.leaving.len() - 1].marks.push(s)
+    }
+}
+priv fn tell_part(sheet: Sheet, told: Told, mut part: Part, since: Since, mut into: Vec<Rect>, mask: (glyph.InkedGlyph) -> Rect) {
+    let is_new = part.is_changed || (since.slots || since.clips) && has_moved(sheet, told, part)
+    if !(is_new || since.opacity || since.fraction && part.moving) { return }
+    let before = part.box
+    // The box holds both states of what moves, so on its way from one to the other it stays the same.
+    if is_new || since.fraction && since.leaps { look_at(sheet, mut part, mask) }
+    // One box is enough where one holds the other.
+    let holds_new = !before.is_empty() && is_inside_of(part.box, before)
+    let holds_old = !part.box.is_empty() && is_inside_of(before, part.box)
+    if !before.is_empty() && (holds_new || !holds_old) { into.push(before) }
+    if !part.box.is_empty() && !holds_new { into.push(part.box) }
+}
+/// Whether a slot or a clip that something of it lies in moved.
+priv fn has_moved(sheet: Sheet, told: Told, part: Part) -> bool {
+    if part.lies_in is .Some(at) { return is_place_moved(sheet, told, at.0, at.1) }
+    for s in part.marks {
+        for p in sheet.states[s.to_u64()].pool {
+            let m = sheet.marks[p.to_u64()]
+            if is_place_moved(sheet, told, m.slot, m.clip) { return true }
+        }
+    }
+    false
+}
+priv fn is_place_moved(sheet: Sheet, told: Told, slot: u16, clip: u16) -> bool {
+    let i = slot.to_u64()
+    let up = sheet.slots[i].parent.to_u64()
+    told.slot_moved[i] || up != 0 && told.slot_moved[up] || clip != 0 && told.clip_moved[clip.to_u64() - 1]
+}
+/// Works out what a part looks like now.
+priv fn look_at(sheet: Sheet, mut part: Part, mask: (glyph.InkedGlyph) -> Rect) {
+    part.is_changed = false
+    part.box = Rect {}
+    part.moving = false
+    part.ticking = false
+    part.lies_in = .None
+    let is_mixed = false
+    let held: Option<u16> = .None
+    let slot = Slot {}
+    for s in part.marks {
+        for p in sheet.states[s.to_u64()].pool {
+            let m = sheet.marks[p.to_u64()]
+            if held != .Some(m.slot) {
+                held = .Some(m.slot)
+                slot = resolved_slot(sheet, m.slot)
+            }
+            if part.lies_in is .None { part.lies_in = .Some((m.slot, m.clip)) } else if part.lies_in != .Some((m.slot, m.clip)) { is_mixed = true }
+            let has_two = m.flags & TWO_STATE != 0
+            if has_two || m.kind == RECT && m.flags & RAMP != 0 && m.b[2] != m.b[3] { part.moving = true }
+            if slot.wave[1] > 0.0 || m.kind == SECTOR && m.b[3] > 0.0 { part.ticking = true }
+            if slot.opacity <= 0.0 { continue }
+            let letter = if m.kind == GLYPH { mask(glyph.InkedGlyph { id: glyph.GlyphId { number: m.color2 }, ink: glyph.Ink.of_tint(m.color) }) } else { Rect {} }
+            let box = drawn_box(m, slot, m.a, letter)
+            if has_two {
+                box = joined(box, drawn_box(m, slot, m.f, letter))
+                if !is_on_way(sheet.fraction) { box = joined(box, drawn_box(m, slot, posed(m, sheet.fraction), letter)) }
+            }
+            let shown = box.clipped(clip_rect_of(sheet, m.clip))
+            if !shown.is_empty() { part.box = joined(part.box, shown) }
+        }
+    }
+    if is_mixed { part.lies_in = .None }
+}
+
+/// Everything on the sheet from the lowest to the highest, with the boxes told last.
+pub fn Sheet.parts(sheet: Sheet) -> [Part] { sheet.parts }
+/// Adds the boxes of what the clock changes by itself, which `take_areas` doesn't tell.
+pub fn Sheet.put_ticking(sheet: Sheet, mut into: Vec<Rect>) {
+    for part in sheet.parts { if part.ticking && !part.box.is_empty() { into.push(part.box) } }
+    for part in sheet.told.leaving { if part.ticking && !part.box.is_empty() { into.push(part.box) } }
+}
+/// Something of a mark changed outside a build.
+priv fn touch(mut sheet: Sheet, s: u64) {
+    if sheet.states[s].exiting { sheet.told.is_leaving_new = true } else { sheet.parts[sheet.states[s].part_at.to_u64()].is_changed = true }
+}

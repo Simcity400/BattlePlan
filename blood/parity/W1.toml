@@ -1,0 +1,92 @@
+unit = "W1"
+folders = ["pkg/value", "pkg/widget/core"]
+build = "python tools/cargo.py --local build --release -p widget-data -p widget-core -p widget-frame"
+rust = "python blood/apps/parity/W1/reference.py OUT"
+blood = "python tools/blood.py run parity.w1.main -- OUT"
+compare = "python blood/apps/parity/B1/compare.py OUT"
+inputs = "every number is drawn by the Rust side and lies in OUT/PART.draws"
+
+[[case]]
+kind = "vectors"
+part = "numbers"
+what = "value.number: figures of up to 128 bits, their sums, order and texts, quotients, scales, the ends of each power of ten; 71,961 lines"
+
+[[case]]
+kind = "vectors"
+part = "figures"
+what = "value: every kind of value, sums, largest, differences, shares, rows that keep their place; 64,000 lines"
+
+[[case]]
+kind = "vectors"
+part = "order"
+what = "value: names by their words and numbers, ties, whole rows, every letter up to U+2FEF; 56,207 lines"
+
+[[case]]
+kind = "vectors"
+part = "formats"
+what = "value.format: every format shown, exact, compact, shorter, padded, as one form for a set; 226,598 lines"
+
+[[case]]
+kind = "vectors"
+part = "shares"
+what = "value.format: shares, quotients, percentages that add up to 100; 103,094 lines"
+
+[[case]]
+kind = "vectors"
+part = "written"
+what = "value.format with value.missing: values in words, and what each of them reports as not recorded; 139,814 lines"
+
+[[case]]
+kind = "vectors"
+part = "dates"
+what = "value.date: dates, stretches, slots, ticks, lengths, hours outside the calendar; 180,001 lines"
+
+[[case]]
+kind = "vectors"
+part = "body"
+what = "value.body: which body a widget gets, its words, buttons and reports, all 18 states; 132,018 lines"
+
+[[case]]
+kind = "vectors"
+part = "series"
+what = "value.series: lines with and without a window, every refusal, buckets, stretches and runs; 81,192 lines"
+
+[[case]]
+kind = "vectors"
+part = "frame"
+what = "widget.core: counts, scopes, totals, time chips, titles of drill-downs; 96,000 lines"
+
+[[case]]
+kind = "vectors"
+part = "drills"
+what = "widget.core: into a part, back, to a level, saved and read again; 120,000 lines"
+
+[[case]]
+kind = "vectors"
+part = "cards"
+what = "widget.core: hover cards alone and beside what is drawn; 267,398 lines"
+
+[[case]]
+kind = "vectors"
+part = "fits"
+what = "widget.core: names that have to fit, in one line and in several, with letters measured by one rule on both sides; 122,288 lines"
+
+[[case]]
+kind = "vectors"
+part = "colours"
+what = "widget.core: recorded colours on both schemes, series dealt out so that they can be told apart; 10,500 lines"
+
+[[case]]
+kind = "vectors"
+part = "legends"
+what = "widget.core: the rows, places and heights of legends, what is folded away, their cards; no pictures loaded; 77,622 lines"
+
+[[case]]
+kind = "vectors"
+part = "rooms"
+what = "widget.core: natural sizes, plates, forms of a widget, columns that share out a width; 140,000 lines"
+
+[[case]]
+kind = "vectors"
+part = "axes"
+what = "widget.core: the dates of an axis at rest, moving and under a chip, from three hours to seven years; 36,000 lines"

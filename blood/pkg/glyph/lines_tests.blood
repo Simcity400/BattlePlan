@@ -1,0 +1,71 @@
+/// Lines, a mask and an atlas, with the values the Rust app gives (blood/apps/parity/X3 compares far more of them).
+namespace glyph
+
+priv const PLAIN: TypeStyle = TypeStyle { size: 13.0, line_height: 0.0, weight: 400, tracking: 0.0, tabular: false, family: .Interface }
+
+/// Where each glyph stands, and its number in its font.
+priv fn places(text: Text, shaped: ShapedText) -> str {
+    let out = std.bytes.Bytes.new()
+    for placed in shaped.glyphs { if text.key(placed.id) is .Some(key) { out.push_str("${key.glyph}@${placed.x},${placed.y} ") } }
+    std.text.from_utf8_lossy(out)
+}
+
+test "lines of text stand where the Rust app puts them" {
+    provide { std.sys.Host, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let text = Text.open(.BuiltIn)
+        let fraunces = text.choose(Families { interface: .Some("Fraunces") })
+        let heavy = TypeStyle { size: 20.0, weight: 650, tracking: 0.4, tabular: true, ..PLAIN }
+        let line = text.shape(INTER, "Wave fi: 1,234.5%", PLAIN, .None)
+        let bold = text.shape(fraunces, "Truppenst\u{e4}rke 88", heavy, .None)
+        let cut = text.shape(INTER, "A very long name for a division", PLAIN, .Some(60.0))
+        let hebrew = text.shape(INTER, "\u{5e9}\u{5dc}\u{5d5}\u{5dd} 12", PLAIN, .None)
+        let mixed = text.shape(INTER, "e\u{301} \u{2265} \u{4e2d}", heavy, .None)
+        let (seen_line, seen_bold, seen_cut, seen_mixed) = (places(text, line), places(text, bold), places(text, cut), places(text, mixed))
+        let again = text.width(INTER, "Wave fi: 1,234.5%", PLAIN)
+        let widest = text.widest(INTER, ["fi", "Wave fi: 1,234.5%", ""], PLAIN)
+        let known = text.with_state { mut state => state.number(GlyphKey { face: 0, glyph: 112, size: 832, weight: 400 }) }
+        text.close()
+        assert line.width.to_bits() == 0x42db_cb40 && line.ascent.to_bits() == 0x4149_8000 && line.descent.to_bits() == 0x4048_b000
+        assert widest == line.width && known == line.glyphs[0].id
+        assert InkedGlyph { id: known, ink: .Light }.index() == known.number * 2 + 1
+        assert again == line.width && !line.truncated && cut.truncated
+        assert seen_line == "112@0,0 130@12,0 230@19,0 151@26,0 461@34,0 160@38,0 167@42,0 365@46,0 461@49,0 259@53,0 362@58,0 260@62,0 261@70,0 262@78,0 363@86,0 263@89,0 447@97,0 "
+        assert bold.width.to_bits() == 0x4334_28f3
+        assert seen_bold == "22@0,0 50@14,0 54@24,0 48@37,0 48@50,0 33@62,0 46@73,0 52@87,0 53@97,0 358@105,0 50@117,0 41@127,0 33@139,0 1@150,0 114@155,0 114@168,0 "
+        assert cut.width.to_bits() == 0x4266_cd00
+        assert seen_cut == "2@0,0 461@9,0 230@13,0 151@20,0 210@27,0 240@32,0 461@40,0 183@43,0 364@46,0 "
+        assert hebrew.glyphs.len() == 7
+        assert seen_mixed == "154@0,0 317@12,0 2@18,0 317@31,0 0@37,0 "
+    }
+}
+
+test "the letter A, drawn with either kind of processor" {
+    let font = glyph.outline.Font.read(glyph.fonts.inter(0), 0)?
+    let path = glyph.outline.Path.new()
+    font.outline(2, 13.0, font.place(400.0), mut path)
+    for fused in [true, false] {
+        let mask = provide { sys.maths.C, sys.maths.C64 } { glyph.fill.draw(path, 13.0, .Light, fused) }
+        assert mask.width == 9 && mask.height == 11 && mask.left == 0 && mask.top == -10
+        let first_rows: Vec<u8> = [0, 0, 0, 58, 132, 41, 0, 0, 0, 0, 0, 0, 167, 249, 138, 0, 0, 0, 0, 0, 22, 237, 152, 224, 5, 0, 0]
+        assert std.bytes.cmp(mask.coverage[0..27], first_rows) == .Equal
+        let last_row: Vec<u8> = [13, 7, 0, 0, 0, 0, 0, 13, 15]
+        assert std.bytes.cmp(mask.coverage[90..], last_row) == .Equal
+    }
+}
+
+test "an atlas with one page gives cells back and lets glyphs wait" {
+    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let text = Text.open(.BuiltIn)
+        let atlas = glyph.masks.Atlas.new(32, 1)
+        assert atlas.page_size() == 32
+        let glyphs = [InkedGlyph { id: placed.id, ink: .Dark } for placed in text.shape(INTER, "abcdefgh", PLAIN, .None).glyphs]
+        atlas.acquire(text, glyphs, glyph.masks.Drawn.none())
+        let (full, uploads) = (atlas.stats(), atlas.take_uploads().len())
+        for one in glyphs { atlas.release(one) }
+        atlas.acquire(text, glyphs[6..], glyph.masks.Drawn.none())
+        let after = atlas.stats()
+        text.close()
+        assert full.pages == 1 && full.max_pages == 1 && full.resident == full.referenced && full.resident + full.refused == 8 && uploads == full.resident
+        assert after.referenced == 2 && after.evictions > 0
+    }
+}

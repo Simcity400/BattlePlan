@@ -1,0 +1,138 @@
+/// Dates and stretches of time as they are written. Hours are the game's; one outside its calendar is written as its number.
+namespace value.date
+
+priv fn unknown_hour(hour: i32) -> str {
+    let digits = value.format.grouped(hour.unsigned_abs().to_u64())
+    if hour < 0 { "Hour -$digits" } else { "Hour $digits" }
+}
+priv fn two_digits(n: i32) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv fn day_month(date: game.time.GameDate) -> str { "${date.day} ${game.time.month_abbreviation(date.month)}" }
+
+/// `08:00`
+pub fn format_time(hour_of_day: u8) -> str { "${two_digits(hour_of_day.to_i32())}:00" }
+/// `1 Jan 1936`
+pub fn format_date(date: game.time.GameDate) -> str { "${day_month(date)} ${date.year}" }
+pub fn format_day(hour: i32) -> str { if game.time.game_date(hour) is .Some(date) { format_date(date) } else { unknown_hour(hour) } }
+/// `1 Jan 1936 · 12:00`
+pub fn format_date_time(hour: i32) -> str {
+    if game.time.game_date(hour) is .Some(date) { "${format_date(date)} · ${format_time(date.hour)}" } else { unknown_hour(hour) }
+}
+pub fn format_hour_of_day(hour: i32) -> Option<str> { if game.time.game_date(hour) is .Some(date) { .Some(format_time(date.hour)) } else { .None } }
+/// The widest date there is, to keep room for any.
+pub const WIDEST_DAY: str = "30 Sep 1948"
+
+pub fn same_day(a: i32, b: i32) -> bool {
+    let .Some(x) = game.time.game_date(a) else { return a == b }
+    let .Some(y) = game.time.game_date(b) else { return false }
+    x.year == y.year && x.month == y.month && x.day == y.day
+}
+/// `1 Jan 1936`, `1–5 Jan 1936`, `1 Jan – 5 Feb 1936` or `1 Jan 1936 – 5 Feb 1937`
+pub fn format_date_range(first: i32, last: i32) -> str {
+    let .Some(start) = game.time.game_date(first) else { return "${format_day(first)} – ${format_day(last)}" }
+    let .Some(end) = game.time.game_date(last) else { return "${format_day(first)} – ${format_day(last)}" }
+    if start.year != end.year { return "${format_date(start)} – ${format_date(end)}" }
+    if start.month != end.month { return "${day_month(start)} – ${format_date(end)}" }
+    if start.day == end.day { format_date(start) } else { "${start.day}–${format_date(end)}" }
+}
+/// The months of a stretch: `Jan 1936`, `Jan – Feb 1936`; the day when it is only one.
+pub fn format_within(first: i32, last: i32) -> str {
+    if same_day(first, last) { return format_day(first) }
+    let .Some(start) = game.time.game_date(first) else { return format_date_range(first, last) }
+    let .Some(end) = game.time.game_date(last) else { return format_date_range(first, last) }
+    let (month, end_month) = (game.time.month_abbreviation(start.month), game.time.month_abbreviation(end.month))
+    if start.year != end.year { return "$month ${start.year} – $end_month ${end.year}" }
+    if start.month == end.month { "$end_month ${end.year}" } else { "$month – $end_month ${end.year}" }
+}
+/// `1 Jan 1936 · 08:00 to 12:00`
+pub fn format_hour_span(first: i32, last: i32) -> str {
+    let to = if same_day(first, last) { format_hour_of_day(last) ?? format_date_time(last) } else { format_date_time(last) }
+    "${format_date_time(first)} to $to"
+}
+
+@derive(Eq)
+pub struct Parts { pub day_month: str, pub year: str, pub full: str, pub hover: str }
+pub fn date_parts(hour: i32) -> Option<Parts> {
+    let .Some(date) = game.time.game_date(hour) else { return .None }
+    .Some(Parts { day_month: day_month(date), year: "${date.year}", full: format_date(date), hover: format_date_time(hour) })
+}
+
+/// A part of a date that is drawn in a place of its own, so that nothing moves when the date does.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Part { Day, Month, Year, Time }
+@derive(Eq)
+pub struct PlacedPart { pub part: Part, pub text: str, pub x: f32 }
+@derive(Eq)
+pub struct Slots { pub parts: Vec<PlacedPart>, pub width: f32 }
+/// Room for the widest day and the widest month.
+@derive(Copy, Eq)
+pub struct SlotWidths { pub day: f32, pub month: f32, pub gap: f32 }
+pub fn SlotWidths.measure(gap: f32, width: (Part, str) -> f32) -> SlotWidths {
+    let slots = SlotWidths { day: 0.0, month: 0.0, gap }
+    for day in 1..32i32 { slots.day = slots.day.max(width(.Day, "$day")) }
+    for month in 1..13u8 { slots.month = slots.month.max(width(.Month, game.time.month_abbreviation(month))) }
+    slots
+}
+/// What stands behind the day and the month.
+@derive(Copy, Eq)
+pub struct Behind { pub year: bool, pub time: bool }
+/// The day ends where its place does, the other parts begin where theirs do.
+pub fn place_slots(hour: i32, behind: Behind, slots: SlotWidths, width: (Part, str) -> f32) -> Option<Slots> {
+    let .Some(date) = game.time.game_date(hour) else { return .None }
+    let day = "${date.day}"
+    let parts: Vec<PlacedPart> = []
+    parts.push(PlacedPart { part: .Day, x: slots.day - width(.Day, day), text: day })
+    parts.push(PlacedPart { part: .Month, x: slots.day + slots.gap, text: game.time.month_abbreviation(date.month) })
+    let end = slots.day + slots.gap + slots.month
+    if behind.year {
+        let text = "${date.year}"
+        let x = end + slots.gap
+        end = x + width(.Year, text)
+        parts.push(PlacedPart { part: .Year, text, x })
+    }
+    if behind.time {
+        let text = "· ${format_time(date.hour)}"
+        let x = end + slots.gap
+        end = x + width(.Time, text)
+        parts.push(PlacedPart { part: .Time, text, x })
+    }
+    .Some(Slots { parts, width: end })
+}
+
+/// `'36`
+pub fn short_year(year: i32) -> str { "'${two_digits(game.time.year_in_century(year))}" }
+/// `Jan 1936`, without a year `Jan`; nothing for a month that is none.
+pub fn month_tick(month: u8, year: Option<i32>) -> Option<str> {
+    let name = game.time.month_abbreviation(month)
+    if name.is_empty() { return .None }
+    .Some(if year is .Some(of) { "$name $of" } else { name })
+}
+pub fn day_tick(date: game.time.GameDate, with_year: bool) -> str { if with_year { format_date(date) } else { day_month(date) } }
+/// The first hour of the quarter of a year.
+pub fn quarter_of(hour: i32) -> Option<i32> {
+    let .Some(date) = game.time.game_date(hour) else { return .None }
+    game.time.first_hour_of_month(date.year, date.month - (date.month - 1) % game.time.MONTHS_PER_QUARTER)
+}
+
+/// How long something lasted: `3 Days`, `4 Months`, `1.5 Years`.
+pub fn lasted(hours: i32) -> str {
+    let days = std.num.max(hours, 0) / game.time.HOURS_PER_DAY
+    if days >= game.time.DAYS_PER_YEAR {
+        let tenths = (days * 10 + game.time.DAYS_PER_YEAR / 2) / game.time.DAYS_PER_YEAR
+        return if tenths % 10 == 0 { value.format.counted((tenths / 10).to_i64(), "Year", "Years") } else { "${tenths / 10}.${tenths % 10} Years" }
+    }
+    if days >= 60 { value.format.counted((days.to_f64() / 30.4).round().to_i64(), "Month", "Months") } else { value.format.counted(days.to_i64(), "Day", "Days") }
+}
+/// The length of a shown stretch in the unit that fits: `2 Yr`, `5 Mo`, `3 Wk`, `4 D`, `12 H`.
+pub fn span_label(hours: f64) -> str {
+    let day = 24.0
+    let year = 365.0 * day
+    let month = year / 12.0
+    let week = 7.0 * day
+    let (unit, name): (f64, str) = if hours >= year * 1.5 { (year, "Yr") } else if hours >= month * 1.5 { (month, "Mo") } else if hours >= week * 1.5 { (week, "Wk") } else if hours >= day * 2.0 { (day, "D") } else { (1.0, "H") }
+    let label: str = ""
+    game.text.push_display(mut label, (hours / unit).round())
+    label.push(" $name")
+    label
+}
+/// How much of a recording is missing: `1 hour`, `47 hours`, `2 days`.
+pub fn missing_time(hours: i64) -> str { if hours < 48 { value.format.counted(hours, "hour", "hours") } else { "${hours.wrapping_add(12) / 24} days" } }

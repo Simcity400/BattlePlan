@@ -1,0 +1,54 @@
+/// A glyph's outline as a mask.
+namespace glyph.fill
+
+/// How much wider each ink draws a glyph of 12 pixels, in pixels.
+priv const DARKER: f32 = 0.0
+priv const LIGHTER: f32 = 0.16
+
+pub shareable extern service Processor {
+    /// Whether vello would multiply and add in one step on this processor. Then so do we.
+    fn fuses() -> i32 = "glyph_processor_fuses"
+}
+
+/// Fills an outline, and draws around it with a thin pen where the ink asks for more weight. The pen thins out with the size and
+/// is gone at 40 pixels.
+pub fn draw(path: glyph.outline.Path, size: f32, ink: glyph.Ink, fused: bool) -> glyph.Mask needs { sys.maths.C, sys.maths.C64 } {
+    let weight = if ink is .Light { LIGHTER } else { DARKER }
+    let pen = weight * sys.maths.C.pow(size / 12.0f32, 0.4f32) * ((40.0f32 - size) / 16.0f32).max(0.0f32).min(1.0f32)
+    let empty = glyph.Mask { width: 0, height: 0, left: 0, top: 0, coverage: [] }
+    let box = bounds_of(path.steps)
+    if !box.any { return empty }
+    let wide = pen.to_f64()
+    box.x0 -= wide
+    box.y0 -= wide
+    box.x1 += wide
+    box.y1 += wide
+    if box.x1 - box.x0 <= 0.0 || box.y1 - box.y0 <= 0.0 { return empty }
+    let left = box.x0.floor().to_i32()
+    let top = box.y0.floor().to_i32()
+    let width = std.num.max(box.x1.ceil().to_i32().wrapping_sub(left), 1)
+    let height = std.num.max(box.y1.ceil().to_i32().wrapping_sub(top), 1)
+    let columns = std.num.min(width, 65535).to_u64()
+    let rows = std.num.min(height, 65535).to_u64()
+    let flat = Flattener { fused, right: columns.to_f64(), bottom: rows.to_f64(), lines: [], last_x: 0.0f32, last_y: 0.0f32, broken: false, points: [] }
+    let by_x = -(left.to_f64())
+    let by_y = -(top.to_f64())
+    flatten(mut flat, path.steps, by_x, by_y)
+    let filled = cover(flat.lines, columns, rows, fused)
+    if pen > 0.0f32 {
+        let around = stroke(path.steps, wide, TOLERANCE)
+        flatten(mut flat, around, by_x, by_y)
+        let edge = cover(flat.lines, columns, rows, fused)
+        for i in 0..filled.coverage.len() {
+            // White over white, in vello's sixteen bits.
+            let over = edge.coverage[i].to_u32()
+            filled.coverage[i] = ((filled.coverage[i].to_u32() * (255 - over) + 255 * over + 255) >> 8).to_u8()
+        }
+    }
+    let coverage: Vec<u8> = Vec.with_capacity(columns * rows)
+    for y in 0..rows {
+        let start = y * filled.columns * SIDE
+        for x in start..start + columns { coverage.push(filled.coverage[x]) }
+    }
+    glyph.Mask { width: width.to_u32(), height: height.to_u32(), left, top, coverage }
+}

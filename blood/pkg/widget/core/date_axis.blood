@@ -1,0 +1,271 @@
+/// The dates along a time axis: how far apart they stand, which of them have words, and which words.
+namespace widget.core
+
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum DateUnit { Hour, Day, Month, Year }
+/// A date every so many units.
+@derive(Copy, Eq)
+pub struct DateStep { pub unit: DateUnit, pub every: i32 }
+priv const YEAR_HOURS: f64 = 8760.0
+pub fn DateStep.hours(step: DateStep) -> f64 {
+    let every = step.every.to_f64()
+    match step.unit {
+        .Year => YEAR_HOURS * every
+        .Month => YEAR_HOURS / 12.0 * every
+        .Day => 24.0 * every
+        .Hour => every
+    }
+}
+/// Whether every date of `coarser` is one of `step` as well.
+priv fn nests_in(step: DateStep, coarser: DateStep) -> bool {
+    if step.unit == coarser.unit { return step.every < coarser.every && coarser.every % step.every == 0 }
+    match step.unit {
+        .Month => coarser.unit is .Year && 12 % step.every == 0
+        .Hour => coarser.unit is .Day && 24 % step.every == 0
+        .Day => coarser.unit is .Month && step.every == 1
+        .Year => false
+    }
+}
+/// The steps of the design, the longest first.
+pub fn date_steps(st: draw.style.DateAxisStyle) -> Vec<DateStep> {
+    let steps: Vec<DateStep> = []
+    push_steps(mut steps, .Year, st.year_step_ratios)
+    push_steps(mut steps, .Month, st.month_step_ratios)
+    push_steps(mut steps, .Day, st.day_step_ratios)
+    push_steps(mut steps, .Hour, st.hour_step_ratios)
+    steps
+}
+priv fn push_steps(mut steps: Vec<DateStep>, unit: DateUnit, counts: [f32]) {
+    let own = [DateStep { unit, every: std.num.max(count.round().to_i32(), 1) } for count in counts]
+    own.sort_by({ a, b => b.every.cmp(a.every) })
+    for step in own { steps.push(step) }
+}
+/// The step that names what several dates of `step` have in common: the month above days, the decade above years.
+pub fn DateStep.parent(step: DateStep, steps: [DateStep]) -> Option<DateStep> {
+    let up: DateUnit = match step.unit { .Hour => .Day, .Day => .Month, .Month | .Year => .Year }
+    let at = steps.len()
+    while at > 0 {
+        at -= 1
+        let own = steps[at]
+        if own.unit == up && nests_in(step, own) && (!(step.unit is .Year) || own.every >= std.num.max(step.every * 2, 10)) { return .Some(own) }
+    }
+    .None
+}
+/// The shortest step, no shorter than `finest`, whose words stand apart.
+pub fn label_step(per_hour: f64, finest: DateUnit, steps: [DateStep], gap: f32, widest: DateStep -> f32) -> DateStep {
+    let at = steps.len()
+    while at > 0 {
+        at -= 1
+        let step = steps[at]
+        if step.unit < finest { continue }
+        let room = widest(step) + gap
+        if step.hours() * per_hour >= room.to_f64() { return step }
+    }
+    if steps.len() > 0 { steps[0] } else { DateStep { unit: .Year, every: 1 } }
+}
+/// The marks between the words, if there is room for them.
+pub fn mark_step(label: DateStep, per_hour: f64, steps: [DateStep], spacing: f32) -> Option<DateStep> {
+    for at in 0..steps.len() {
+        if steps[at] != label { continue }
+        if at + 1 == steps.len() { return .None }
+        let next = steps[at + 1]
+        return if nests_in(next, label) && next.hours() * per_hour >= spacing.to_f64() { .Some(next) } else { .None }
+    }
+    .None
+}
+
+/// The first hour of a month, counted from January of year 0.
+priv fn month_start(month: i32) -> Option<i32> {
+    let own = game.time.month_year(month)
+    game.time.first_hour_of_month(own.0, own.1)
+}
+priv fn month_of(hour: f64) -> Option<i32> {
+    if game.time.game_date(hour.floor().to_i32()) is .Some(date) { .Some(date.year * 12 + date.month.to_i32() - 1) } else { .None }
+}
+/// The hours of a step between two hours, both included.
+pub fn boundaries(step: DateStep, from: f64, to: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let every = std.num.max(step.every, 1)
+    if step.unit is .Hour || step.unit is .Day && every == 1 {
+        let span = (if step.unit is .Day { 24 } else { every }).to_f64()
+        let epoch = game.time.HOUR_EPOCH.to_f64()
+        let hour = ((from - epoch) / span).ceil() * span + epoch
+        while hour <= to {
+            out.push(hour)
+            hour += span
+        }
+        return out
+    }
+    let .Some(month) = month_of(from) else { return out }
+    if step.unit is .Day {
+        // Days are counted anew in each month. The last stretch of a month is never shorter than a step.
+        let stride = every * 24
+        loop {
+            let .Some(first) = month_start(month) else { break }
+            let .Some(next) = month_start(month + 1) else { break }
+            if first.to_f64() > to { break }
+            let hour = first
+            while hour == first || next - hour >= stride {
+                if hour.to_f64() >= from && hour.to_f64() <= to { out.push(hour.to_f64()) }
+                hour += stride
+            }
+            month += 1
+        }
+        return out
+    }
+    let months = if step.unit is .Year { every * 12 } else { every }
+    month = game.number.div_euclid_i32(month, months) * months
+    while month_start(month) is .Some(hour) {
+        if hour.to_f64() > to { break }
+        if hour.to_f64() >= from { out.push(hour.to_f64()) }
+        month += months
+    }
+    out
+}
+
+/// The words of a date. The first of a year says the year.
+priv fn date_label(step: DateStep, date: game.time.GameDate, with_year: bool, short: bool) -> str {
+    match named_unit(step, date) {
+        .Year => if short { value.date.short_year(date.year) } else { "${date.year}" }
+        .Month => {
+            let year: Option<i32> = if with_year { .Some(date.year) } else { .None }
+            value.date.month_tick(date.month, year) ?? "${date.year}"
+        }
+        .Day => value.date.day_tick(date, with_year)
+        .Hour => value.date.format_time(date.hour)
+    }
+}
+priv fn named_unit(step: DateStep, date: game.time.GameDate) -> DateUnit {
+    match step.unit {
+        .Year => .Year
+        .Month => if date.month == 1 { .Year } else { .Month }
+        .Day => if date.month == 1 && date.day == 1 { .Year } else { .Day }
+        .Hour => .Hour
+    }
+}
+priv fn widest_label(step: DateStep, short: bool, measure: str -> f32) -> f32 {
+    let sample = measure(date_label(step, game.time.GameDate { year: 1940, month: 9, day: 28, hour: 19 }, false, short))
+    sample.max(measure(date_label(step, game.time.GameDate { year: 1940, month: 1, day: 1, hour: 1 }, false, short)))
+}
+
+/// A date of the axis. `names`: what its words say; `year`: the year they name, if they do.
+@derive(Eq)
+pub struct DateTick { pub hour: i32, pub label: Option<str>, pub major: bool, pub names: Option<DateUnit>, pub year: Option<i32> }
+/// A chip with a date that stands on the axis, and the hour it says.
+@derive(Copy, Eq)
+pub struct AxisChip { pub span: (f32, f32), pub hour: i32 }
+/// `finest`: no word stands for less. `short`: years as '36. `clear`: a stretch where no word may stand.
+@derive(Copy, Eq)
+pub struct DateAxis { pub from: i32, pub to: i32, pub width: f32, pub finest: DateUnit, pub short: bool = false, pub clear: Option<(f32, f32)> = .None, pub chip: Option<AxisChip> = .None }
+
+/// Whether the chip says what these words say.
+priv fn is_replaced(chip: i32, tick: DateTick) -> bool {
+    let .Some(c) = game.time.game_date(chip) else { return false }
+    let .Some(d) = game.time.game_date(tick.hour) else { return false }
+    let .Some(unit) = tick.names else { return false }
+    d.year == c.year && (unit is .Year || d.month == c.month && (unit is .Month || d.day == c.day))
+}
+/// Whether a chip over these words hides a year that it does not say.
+pub fn hidden_by(chip: i32, tick: DateTick) -> bool { tick.year is .Some(_) && !is_replaced(chip, tick) }
+
+priv fn step_for(axis: DateAxis, st: draw.style.DateAxisStyle, measure: str -> f32) -> DateStep {
+    let per_hour = axis.width.to_f64() / std.num.max(axis.to.wrapping_sub(axis.from), 1).to_f64()
+    label_step(per_hour, axis.finest, date_steps(st), st.tick_gap, { step => widest_label(step, axis.short, { words => measure(words) }) })
+}
+/// For an axis that moves: no word depends on the ones before it.
+pub fn sliding_ticks(axis: DateAxis, st: draw.style.DateAxisStyle, measure: str -> f32) -> Vec<DateTick> {
+    let step = step_for(axis, st, { words => measure(words) })
+    place_ticks(axis, step, st, true, { words => measure(words) })
+}
+pub fn ticks_at(axis: DateAxis, step: DateStep, st: draw.style.DateAxisStyle, sliding: bool, measure: str -> f32) -> Vec<DateTick> { place_ticks(axis, step, st, sliding, { words => measure(words) }) }
+priv fn place_ticks(axis: DateAxis, step: DateStep, st: draw.style.DateAxisStyle, sliding: bool, measure: str -> f32) -> Vec<DateTick> {
+    if axis.width <= 0.0 || axis.to <= axis.from { return [] }
+    let per_hour = axis.width.to_f64() / axis.to.wrapping_sub(axis.from).to_f64()
+    let (from, to) = (axis.from.to_f64(), axis.to.to_f64())
+    // A word may stand up to one pixel before the axis.
+    let edge = from - 1.0 / per_hour
+    let labelled: Vec<i32> = []
+    if step.unit is .Year { if year_begun(axis.from) is .Some(opening) { if opening.to_f64() >= edge && opening.to_f64() <= to { labelled.push(opening) } } }
+    for hour in boundaries(step, edge, to) { if !labelled.contains(hour.round().to_i32()) { labelled.push(hour.round().to_i32()) } }
+    let hours = labelled.clone()
+    if mark_step(step, per_hour, date_steps(st), st.min_mark_spacing) is .Some(marks) { for hour in boundaries(marks, from, to) { hours.push(hour.round().to_i32()) } }
+    hours.sort()
+    let ticks: Vec<DateTick> = []
+    let right = std.f32.NEG_INFINITY
+    let shown_year: Option<i32> = .None
+    for at in 0..hours.len() {
+        let hour = hours[at]
+        if at > 0 && hours[at - 1] == hour { continue }
+        let .Some(date) = game.time.game_date(hour) else {
+            ticks.push(DateTick { hour, label: .None, major: false, names: .None, year: .None })
+            continue
+        }
+        let tick = DateTick { hour, label: .None, major: date.month == 1 && date.day == 1 && date.hour == 1, names: .None, year: .None }
+        if labelled.contains(hour) {
+            let x = place_of(axis, per_hour, hour)
+            let next = axis.width
+            for other in labelled { if other > hour { next = (place_of(axis, per_hour, other) - st.tick_gap).min(axis.width); break } }
+            let is_first = !sliding && shown_year != .Some(date.year)
+            for with_year in [true, false] {
+                if with_year && !is_first || tick.label is .Some(_) { continue }
+                let words = date_label(step, date, with_year, axis.short)
+                let end = x + measure(words)
+                let is_clear = if axis.clear is .Some(held) { !(end > held.0 && x < held.1) } else { true }
+                if !(x >= right + st.tick_gap && end <= (if with_year { next } else { axis.width }) && is_clear) { continue }
+                right = end
+                shown_year = .Some(date.year)
+                let unit = named_unit(step, date)
+                tick.label = .Some(words)
+                tick.names = .Some(unit)
+                if unit is .Year || with_year && !(unit is .Hour) { tick.year = .Some(date.year) }
+            }
+        }
+        ticks.push(tick)
+    }
+    ticks
+}
+/// The first hour of the year of an hour.
+priv fn year_begun(hour: i32) -> Option<i32> { if game.time.game_date(hour) is .Some(date) { game.time.first_hour_of_month(date.year, 1) } else { .None } }
+priv fn place_of(axis: DateAxis, per_hour: f64, hour: i32) -> f32 { ((hour.to_f64() - axis.from.to_f64()) * per_hour).max(0.0).to_f32() }
+
+/// The dates of an axis at rest. Under a chip the step is chosen so that the chip hides no year that it does not say itself
+/// and two years stay named, if the axis has two.
+pub fn date_ticks(axis: DateAxis, st: draw.style.DateAxisStyle, measure: str -> f32) -> Vec<DateTick> {
+    let first = step_for(axis, st, { words => measure(words) })
+    let .Some(chip) = axis.chip else { return place_ticks(axis, first, st, false, { words => measure(words) }) }
+    let wanted = std.num.min(spanned_years(axis), 2)
+    let steps = date_steps(st)
+    let (many_years, unhidden): (Option<(bool, DateStep)>, Option<(bool, DateStep)>) = (.None, .None)
+    for short in [false, true] {
+        if axis.short && !short { continue }
+        let shown = DateAxis { short, ..axis }
+        let finest = step_for(shown, st, { words => measure(words) })
+        let at: u64 = 0
+        for i in 0..steps.len() { if steps[i] == finest { at = i + 1; break } }
+        if at == 0 { at = std.num.min(steps.len(), 1) }
+        while at > 0 {
+            at -= 1
+            let open = place_ticks(DateAxis { clear: .None, ..shown }, steps[at], st, false, { words => measure(words) })
+            let under = place_ticks(DateAxis { clear: .Some(chip.span), ..shown }, steps[at], st, false, { words => measure(words) })
+            let hides = false
+            for tick in open { if hidden_by(chip.hour, tick) && under.any({ own => own.hour == tick.hour && own.label is .None }) { hides = true } }
+            let years = named_years(under)
+            if !hides && years >= wanted { return place_ticks(shown, steps[at], st, false, { words => measure(words) }) }
+            if years >= wanted && many_years is .None { many_years = .Some((short, steps[at])) }
+            if !hides && unhidden is .None { unhidden = .Some((short, steps[at])) }
+        }
+    }
+    let best = if many_years is .Some(_) { many_years } else { unhidden }
+    let .Some(own) = best else { return place_ticks(axis, first, st, false, { words => measure(words) }) }
+    place_ticks(DateAxis { short: own.0, ..axis }, own.1, st, false, { words => measure(words) })
+}
+priv fn spanned_years(axis: DateAxis) -> i32 {
+    let .Some(a) = game.time.game_date(axis.from) else { return 1 }
+    let .Some(b) = game.time.game_date(axis.to) else { return 1 }
+    if b.year < a.year { 1 } else { b.year - a.year + 1 }
+}
+priv fn named_years(ticks: [DateTick]) -> i32 {
+    let years: Vec<i32> = []
+    for tick in ticks { if tick.year is .Some(year) { if !years.contains(year) { years.push(year) } } }
+    years.len().to_i32()
+}

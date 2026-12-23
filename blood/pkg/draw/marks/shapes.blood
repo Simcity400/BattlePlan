@@ -1,0 +1,371 @@
+/// What an `Out` can draw.
+namespace draw.marks
+
+@derive(Copy, Eq, Hash)
+pub struct ArtId { pub number: u32 = 0 }
+@derive(Copy, Eq, Hash)
+pub struct RampId { pub number: u8 = 0 }
+
+/// Which corners of a box are square.
+@derive(Copy, Eq)
+pub enum Corners { Round, Square, RoundRight, RoundLeft, RoundTop }
+priv fn Corners.flags(corners: Corners) -> u8 {
+    match corners {
+        .Round => 0
+        .Square => SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_RIGHT | SQUARE_BOTTOM_LEFT
+        .RoundRight => SQUARE_TOP_LEFT | SQUARE_BOTTOM_LEFT
+        .RoundLeft => SQUARE_TOP_RIGHT | SQUARE_BOTTOM_RIGHT
+        .RoundTop => SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Paint { Solid(Rgba), Ramp { ramp: RampId, t: Tween<f32>, alpha: f32 } }
+@derive(Copy, Eq)
+pub struct Stroke { pub width: f32, pub color: Rgba }
+@derive(Copy, Eq)
+pub struct RectStyle { pub fill: Paint, pub stroke: Option<Stroke> = .None, pub radius: f32 = 0.0f32, pub corners: Corners = .Round }
+pub fn RectStyle.filled(color: Rgba) -> RectStyle { RectStyle { fill: .Solid(color) } }
+pub fn RectStyle.painted(fill: Paint) -> RectStyle { RectStyle { fill } }
+pub fn RectStyle.with_radius(style: RectStyle, radius: f32) -> RectStyle { RectStyle { radius, ..style } }
+pub fn RectStyle.with_corners(style: RectStyle, corners: Corners) -> RectStyle { RectStyle { corners, ..style } }
+pub fn RectStyle.with_stroke(style: RectStyle, width: f32, color: Rgba) -> RectStyle { RectStyle { stroke: .Some(Stroke { width, color }), ..style } }
+
+@derive(Copy, Eq)
+pub struct GradientStyle { pub from: Rgba, pub to: Rgba, pub horizontal: bool, pub radius: f32 = 0.0f32, pub corners: Corners = .Round }
+/// A glow around `centre`, given as a share of the box, out to `reach` pixels. `middle` is where the colour is how far along.
+@derive(Copy, Eq)
+pub struct RadialStyle { pub from: Rgba, pub to: Rgba, pub centre: [f32; 2], pub reach: f32, pub middle: [f32; 2] = [0.5f32, 0.5f32], pub blur: f32 = 0.0f32, pub radius: f32 = 0.0f32 }
+pub fn RadialStyle.around(from: Rgba, to: Rgba, centre: [f32; 2], reach: f32) -> RadialStyle { RadialStyle { from, to, centre, reach: reach.max(std.f32.EPSILON) } }
+pub fn RadialStyle.with_middle(style: RadialStyle, at: f32, share: f32) -> RadialStyle { RadialStyle { middle: [at.clamp(std.f32.EPSILON, 1.0 - std.f32.EPSILON), share.clamp(0.0, 1.0)], ..style } }
+pub fn RadialStyle.with_blur(style: RadialStyle, blur: f32) -> RadialStyle { RadialStyle { blur: blur.max(0.0), ..style } }
+
+/// A shape between two upright sides with a slanted top, as under a line of a chart.
+@derive(Copy, Eq)
+pub struct Area { pub x0: f32, pub x1: f32, pub top0: f32, pub top1: f32, pub bottom: f32 }
+@derive(Copy, Eq)
+pub enum AreaPaint { Solid(Rgba), Gradient { top: Rgba, bottom: Rgba, y_top: f32, y_bottom: f32 } }
+
+/// The two edges of a ribbon: from `a0` and `a1` on its left side to `b0` and `b1` on its right one.
+@derive(Copy, Eq)
+pub struct BandEdges { pub a0: f32 = 0.0f32, pub a1: f32 = 0.0f32, pub b0: f32 = 0.0f32, pub b1: f32 = 0.0f32 }
+pub fn BandEdges.toward(e: BandEdges, to: BandEdges, fraction: f32) -> BandEdges { BandEdges { a0: between(e.a0, to.a0, fraction), a1: between(e.a1, to.a1, fraction), b0: between(e.b0, to.b0, fraction), b1: between(e.b1, to.b1, fraction) } }
+/// Both edges at `u` of the way across.
+pub fn BandEdges.at(e: BandEdges, u: f32, curvature: f32) -> (f32, f32) {
+    let t = band_ease(u, curvature)
+    (e.a0 + (e.b0 - e.a0) * t, e.a1 + (e.b1 - e.a1) * t)
+}
+pub fn BandEdges.span(e: BandEdges) -> (f32, f32) { (e.a0.min(e.a1).min(e.b0).min(e.b1), e.a0.max(e.a1).max(e.b0).max(e.b1)) }
+priv fn BandEdges.is_finite(e: BandEdges) -> bool { e.a0.is_finite() && e.a1.is_finite() && e.b0.is_finite() && e.b1.is_finite() }
+/// Whether the two edges change sides anywhere on their way.
+priv fn has_crossed(t: Tween<BandEdges>) -> bool {
+    let gaps = [t.from.a0 - t.from.a1, t.from.b0 - t.from.b1, t.to.a0 - t.to.a1, t.to.b0 - t.to.b1]
+    let (above, below) = (false, false)
+    for gap in gaps { if gap > 0.0 { above = true }; if gap < 0.0 { below = true } }
+    above && below
+}
+/// How far a ribbon has come from its left to its right end at `u` of its width. The shader works it out the same way.
+pub fn band_ease(u: f32, curvature: f32) -> f32 {
+    let goal = u.clamp(0.0, 1.0)
+    if curvature <= 0.0 { return goal }
+    let c = curvature.min(0.99f32)
+    let t = goal
+    for _ in 0..8 {
+        let d = band_slope(t, c)
+        if d > 1e-6f32 { t = (t - (band_x(t, c) - goal) / d).clamp(0.0, 1.0) }
+    }
+    smoothstep(t)
+}
+priv fn band_x(t: f32, c: f32) -> f32 {
+    let s = 1.0 - t
+    3.0 * c * t * s * s + 3.0 * (1.0 - c) * t * t * s + t * t * t
+}
+priv fn band_slope(t: f32, c: f32) -> f32 {
+    let s = 1.0 - t
+    3.0 * c * s * s - 6.0 * c * t * s + 6.0 * (1.0 - c) * t * s - 3.0 * (1.0 - c) * t * t + 3.0 * t * t
+}
+@derive(Copy, Eq)
+pub enum BandPaint { Solid(Rgba), Hatch(Hatch) }
+@derive(Copy, Eq)
+pub struct BandStyle { pub paint: BandPaint, pub curvature: f32 = 0.0f32, pub tiled: bool = false }
+
+@derive(Copy, Eq)
+pub struct Hatch { pub pitch: f32, pub width: f32, pub radius: f32, pub line: Rgba, pub ground: Rgba }
+/// Pitch and width in sixteenths of a pixel, in one number.
+priv fn pack_hatch(pitch: f32, width: f32) -> f32 { (pitch * 16.0).round().clamp(0.0, 255.0) * 256.0 + (width * 16.0).round().clamp(0.0, 255.0) }
+
+@derive(Copy, Eq)
+pub struct Shadow { pub dx: f32, pub dy: f32, pub blur: f32, pub spread: f32, pub color: Rgba }
+/// What shines through a glass: the backdrop alone, or everything below it.
+@derive(Copy, Eq)
+pub enum GlassSource { Backdrop, Live }
+@derive(Copy, Eq)
+pub struct Glass { pub tint: Rgba, pub flat_tint: Rgba, pub highlight: Rgba, pub edge: Rgba, pub edge_width: f32, pub blur: f32, pub source: GlassSource }
+
+/// The flag for a mark that moves; one that does not has nothing in `f`.
+priv fn moving(a: [f32; 4], f: [f32; 4]) -> ([f32; 4], u8) { if a[0] == f[0] && a[1] == f[1] && a[2] == f[2] && a[3] == f[3] { ([0.0, 0.0, 0.0, 0.0], 0) } else { (f, TWO_STATE) } }
+
+pub fn Out.rect(mut out: Out, key: Key, rect: Rect, style: RectStyle) { out.moving_rect(key, still(rect), style) }
+pub fn Out.moving_rect(mut out: Out, key: Key, rect: Tween<Rect>, style: RectStyle) {
+    begin_shape(mut out, key)
+    let a = rect.to.to_list()
+    let (f, two) = moving(a, rect.from.to_list())
+    let stroke = style.stroke ?? Stroke { width: 0.0, color: Rgba.TRANSPARENT }
+    let mark = Mark { a, f, b: [style.radius, stroke.width, 0.0, 0.0], kind: RECT, flags: two | style.corners.flags(), color2: stroke.color.bits }
+    match style.fill {
+        .Solid(color) => mark.color = color.bits
+        .Ramp { ramp, t, alpha } => {
+            mark.color = ramp.number.to_u32() | (alpha.clamp(0.0, 1.0) * 255.0).round().to_u32() << 24
+            mark.b[2] = t.from
+            mark.b[3] = t.to
+            mark.flags |= RAMP
+        }
+    }
+    push_mark(mut out, mark)
+}
+pub fn Out.gradient(mut out: Out, key: Key, rect: Rect, style: GradientStyle) { out.moving_gradient(key, still(rect), style) }
+pub fn Out.moving_gradient(mut out: Out, key: Key, rect: Tween<Rect>, style: GradientStyle) {
+    begin_shape(mut out, key)
+    let a = rect.to.to_list()
+    let (f, two) = moving(a, rect.from.to_list())
+    let horizontal = if style.horizontal { GRADIENT_HORIZONTAL } else { 0 }
+    push_mark(mut out, Mark { a, f, b: [style.radius, 0.0, 0.0, 0.0], kind: RECT, flags: two | style.corners.flags() | GRADIENT | horizontal, color: style.from.bits, color2: style.to.bits })
+}
+pub fn Out.radial(mut out: Out, key: Key, rect: Rect, style: RadialStyle) {
+    begin_shape(mut out, key)
+    push_mark(mut out, Mark {
+        a: rect.to_list(), f: [style.middle[0], style.middle[1], style.blur / style.reach, 0.0], b: [style.radius, style.centre[0], style.centre[1], style.reach], kind: RECT, flags: GRADIENT, color: style.from.bits, color2: style.to.bits,
+    })
+}
+
+/// A line of text whose base line starts at `origin`. Letters stand on whole pixels.
+pub fn Out.text(mut out: Out, key: Key, origin: Point, line: draw.text.Line, color: Rgba) { out.put_text(key, still(origin), line, color, 0) }
+pub fn Out.moving_text(mut out: Out, key: Key, origin: Tween<Point>, line: draw.text.Line, color: Rgba) { out.put_text(key, origin, line, color, 0) }
+/// Text that slides sideways and does not jump from pixel to pixel.
+pub fn Out.sliding_text(mut out: Out, key: Key, origin: Point, line: draw.text.Line, color: Rgba) { out.put_text(key, still(origin), line, color, HORIZONTAL_SUBPIXEL) }
+priv fn Out.put_text(mut out: Out, key: Key, o: Tween<Point>, line: draw.text.Line, color: Rgba, flags: u8) {
+    let kind: BuiltKind = .Text
+    if line.is_number && line.pills.is_empty() {
+        let digits: Option<u32> = .None
+        if line.digits is .Some(set) { digits = .Some(digits_place(mut out, set)) }
+        kind = .Number(digits)
+    }
+    begin_mark(mut out, key, kind, laid_box(line))
+    let count = line.glyphs.len()
+    for pill in line.pills {
+        if pill.first >= pill.end || pill.end.to_u64() > count { continue }
+        let g = line.glyphs[pill.first.to_u64()]
+        let (x0, y0) = (g.x.to_f32() + pill.lead, g.y.to_f32() - line.ascent)
+        let (x1, y1) = (x0 + pill.width, g.y.to_f32() + line.descent)
+        let a = [o.to.x + x0, o.to.y + y0, o.to.x + x1, o.to.y + y1]
+        let (f, two) = moving(a, [o.from.x + x0, o.from.y + y0, o.from.x + x1, o.from.y + y1])
+        push_mark(mut out, Mark { a, f, b: [pill.radius, 0.0, 0.0, 0.0], kind: RECT, flags: two, color: covered(pill.plate, color).bits })
+    }
+    for i in 0..count {
+        let g = line.glyphs[i]
+        let (dx, dy) = (g.x.to_f32(), g.y.to_f32())
+        let a = [o.to.x, o.to.y, dx, dy]
+        let (f, two) = moving(a, [o.from.x, o.from.y, dx, dy])
+        let ink = color
+        for pill in line.pills { if i >= pill.first.to_u64() && i < pill.end.to_u64() { ink = covered(pill.ink, color); break } }
+        push_mark(mut out, Mark { a, f, kind: GLYPH, flags: two | flags, color: ink.bits, color2: g.id.number })
+    }
+}
+/// The number of a set of digits: equal sets have the same.
+priv fn digits_place(mut out: Out, digits: [glyph.GlyphId; 10]) -> u32 {
+    for i in 0..out.digits.len() { if out.digits[i] == digits { return i.to_u32() } }
+    out.digits.push(digits)
+    (out.digits.len() - 1).to_u32()
+}
+/// A pill's colour as clear as the text it stands in.
+priv fn covered(c: Rgba, text: Rgba) -> Rgba { Rgba.of(c.r(), c.g(), c.b(), ((c.a().to_u32() * text.a().to_u32() + 127) / 255).to_u8()) }
+priv fn laid_box(line: draw.text.Line) -> Option<Rect> {
+    if line.glyphs.is_empty() { return .None }
+    let first = line.glyphs[0]
+    let (x, top, bottom) = (first.x, first.y, first.y)
+    for g in line.glyphs { x = std.num.min(x, g.x); top = std.num.min(top, g.y); bottom = std.num.max(bottom, g.y) }
+    .Some(Rect { x0: x.to_f32(), y0: top.to_f32() - line.ascent, x1: x.to_f32() + line.width, y1: bottom.to_f32() + line.descent })
+}
+
+/// A picture. `lift` brightens it by a factor and `grey` takes its colour away, from 0 to 1.
+pub fn Out.art(mut out: Out, key: Key, rect: Rect, art: ArtId, radius: f32, tint: Rgba, lift: f32, grey: f32) {
+    begin_shape(mut out, key)
+    push_mark(mut out, Mark { a: rect.to_list(), b: [radius, lift, 0.0, grey.clamp(0.0, 1.0)], kind: ART, color: tint.bits, color2: art.number })
+}
+
+pub fn Out.line(mut out: Out, key: Key, from: Point, to: Point, width: f32, color: Rgba) needs { sys.maths.C } { out.moving_line(key, still((from, to)), width, color) }
+pub fn Out.moving_line(mut out: Out, key: Key, ends: Tween<(Point, Point)>, width: f32, color: Rgba) needs { sys.maths.C } { out.put_line(key, ends, [width * 0.5, 0.0, 0.0, 0.0], color) }
+/// A line of dashes: `dash` is how long each is and how far apart, `phase` where the first begins.
+pub fn Out.dashed(mut out: Out, key: Key, from: Point, to: Point, width: f32, color: Rgba, dash: (f32, f32), phase: f32) needs { sys.maths.C } { out.moving_dashed(key, still((from, to)), width, color, dash, phase) }
+pub fn Out.moving_dashed(mut out: Out, key: Key, ends: Tween<(Point, Point)>, width: f32, color: Rgba, dash: (f32, f32), phase: f32) needs { sys.maths.C } { out.put_line(key, ends, [width * 0.5, dash.0.max(0.0), dash.1.max(0.0), phase], color) }
+priv fn Out.put_line(mut out: Out, key: Key, ends: Tween<(Point, Point)>, b: [f32; 4], color: Rgba) needs { sys.maths.C } {
+    begin_shape(mut out, key)
+    let a = [ends.to.0.x, ends.to.0.y, ends.to.1.x, ends.to.1.y]
+    let (f, two) = moving(a, [ends.from.0.x, ends.from.0.y, ends.from.1.x, ends.from.1.y])
+    out.push_capsule(Mark { a, f, b, kind: CAPSULE, flags: two, color: color.bits })
+}
+/// Lines that meet end to end in one style know each other's direction, so that they join without a seam.
+priv fn Out.push_capsule(mut out: Out, move mark: Mark) needs { sys.maths.C } {
+    let at = out.records.len()
+    let (dx, dy) = (mark.a[2] - mark.a[0], mark.a[3] - mark.a[1])
+    if out.skipping || dx == 0.0 && dy == 0.0 { push_mark(mut out, mark); return }
+    let joint = Joint {
+        color: mark.color, stroke: [mark.b[0].to_bits(), mark.b[1].to_bits(), mark.b[2].to_bits()], flags: mark.flags, clip: out.pick.clip.id.to_u16(), slot: out.pick.slot.id.to_u16(),
+        end: Point { x: mark.a[2], y: mark.a[3] }, at, dx, dy,
+    }
+    let held = out.joints.find_index { j => j.color == joint.color && j.stroke == joint.stroke && j.flags == joint.flags && j.clip == joint.clip && j.slot == joint.slot }
+    if held is .Some(i) {
+        let j = out.joints[i]
+        if (j.end.x - mark.a[0]).abs() < JOINT_SLOP && (j.end.y - mark.a[1]).abs() < JOINT_SLOP && j.at < at {
+            let before = out.records[j.at]
+            if before.kind == CAPSULE && before.color == mark.color {
+                mark.color2 = joint_code(j.dx, j.dy)
+                out.records[j.at].color2 = before.color2 & 0xffff | joint_code(dx, dy) << 16
+            }
+        }
+    }
+    push_mark(mut out, mark)
+    if held is .Some(i) { out.joints[i] = joint; return }
+    if out.joints.len() >= JOINT_STYLES { let _ = out.joints.try_remove(0) }
+    out.joints.push(joint)
+}
+/// A direction in sixteen bits; 0 is none.
+priv fn joint_code(dx: f32, dy: f32) -> u32 needs { sys.maths.C } {
+    let turn = (sys.maths.C.atan2(dy, dx) + std.f32.PI) / std.f32.TAU
+    1 + (turn.clamp(0.0, 1.0) * 65534.0).round().to_u32()
+}
+
+pub fn Out.area(mut out: Out, key: Key, area: Area, paint: AreaPaint, tiled: bool) { out.moving_area(key, still(area), paint, tiled) }
+/// `tiled` when another area begins where this one ends. The bottom may not move.
+pub fn Out.moving_area(mut out: Out, key: Key, t: Tween<Area>, paint: AreaPaint, tiled: bool) {
+    if t.from.bottom != t.to.bottom && t.from.bottom.to_bits() != t.to.bottom.to_bits() {
+        out.skipping = true
+        tell_fault(mut out, .MovingBaseline, key)
+        return
+    }
+    begin_shape(mut out, key)
+    let a = [t.to.x0, t.to.x1, t.to.top0, t.to.top1]
+    let (f, two) = moving(a, [t.from.x0, t.from.x1, t.from.top0, t.from.top1])
+    let mark = Mark { a, f, b: [t.to.bottom, 0.0, 0.0, 0.0], kind: TRAPEZOID, flags: two | (if tiled { TILED } else { 0 }) }
+    match paint {
+        .Solid(color) => mark.color = color.bits
+        .Gradient { top, bottom, y_top, y_bottom } => {
+            mark.color = top.bits
+            mark.color2 = bottom.bits
+            mark.flags |= GRADIENT
+            mark.b = [t.to.bottom, y_top, y_bottom, 0.0]
+        }
+    }
+    push_mark(mut out, mark)
+}
+pub fn Out.band(mut out: Out, key: Key, x: (f32, f32), edges: BandEdges, style: BandStyle) { out.moving_band(key, x, still(edges), style) }
+/// A ribbon with an edge that is not a number is not drawn.
+pub fn Out.moving_band(mut out: Out, key: Key, x: (f32, f32), t: Tween<BandEdges>, style: BandStyle) {
+    if !(x.0.is_finite() && x.1.is_finite() && style.curvature.is_finite() && t.from.is_finite() && t.to.is_finite()) { out.skipping = true; return }
+    if has_crossed(t) {
+        out.skipping = true
+        tell_fault(mut out, .CrossedBand, key)
+        return
+    }
+    begin_shape(mut out, key)
+    let a = [t.to.a0, t.to.a1, t.to.b0, t.to.b1]
+    let (f, two) = moving(a, [t.from.a0, t.from.a1, t.from.b0, t.from.b1])
+    let mark = Mark { a, f, b: [x.0, x.1, style.curvature.max(0.0), 0.0], kind: BAND, flags: two | (if style.tiled { TILED } else { 0 }) }
+    match style.paint {
+        .Solid(color) => mark.color = color.bits
+        .Hatch(h) => {
+            mark.color = h.line.bits
+            mark.color2 = h.ground.bits
+            mark.flags |= HATCHED
+            mark.b[3] = pack_hatch(h.pitch, h.width)
+        }
+    }
+    push_mark(mut out, mark)
+}
+/// A piece of a ring between two radii and two angles, `gap` pixels short of its neighbours.
+pub fn Out.sector(mut out: Out, key: Key, centre: Point, radii: (f32, f32), angles: (f32, f32), gap: f32, color: Rgba) { out.moving_sector(key, centre, radii, still(angles), gap, color) }
+pub fn Out.moving_sector(mut out: Out, key: Key, centre: Point, radii: (f32, f32), angles: Tween<(f32, f32)>, gap: f32, color: Rgba) {
+    begin_shape(mut out, key)
+    let a = [radii.0, radii.1, angles.to.0, angles.to.1]
+    let (f, two) = moving(a, [radii.0, radii.1, angles.from.0, angles.from.1])
+    push_mark(mut out, Mark { a, f, b: [centre.x, centre.y, gap, 0.0], kind: SECTOR, flags: two, color: color.bits })
+}
+/// An arc that turns by itself, `turn` seconds each time round.
+pub fn Out.turning_arc(mut out: Out, key: Key, centre: Point, radii: (f32, f32), sweep: f32, turn: f32, color: Rgba) {
+    begin_shape(mut out, key)
+    let a = [radii.0, radii.1, 0.0, sweep]
+    push_mark(mut out, Mark { a, f: a, b: [centre.x, centre.y, 0.0, if turn.is_finite() && turn > 0.0 { turn } else { 0.0 }], kind: SECTOR, color: color.bits })
+}
+pub fn Out.hatch(mut out: Out, key: Key, rect: Rect, hatch: Hatch) { out.moving_hatch(key, still(rect), hatch) }
+pub fn Out.moving_hatch(mut out: Out, key: Key, rect: Tween<Rect>, hatch: Hatch) {
+    begin_shape(mut out, key)
+    let a = rect.to.to_list()
+    let (f, two) = moving(a, rect.from.to_list())
+    push_mark(mut out, Mark { a, f, b: [hatch.pitch, hatch.width, hatch.radius, 0.0], kind: HATCH, flags: two, color: hatch.line.bits, color2: hatch.ground.bits })
+}
+/// The shadow of a box with round corners; nothing is drawn below the box itself.
+pub fn Out.shadow(mut out: Out, key: Key, caster: Rect, radius: f32, shadow: Shadow) {
+    begin_shape(mut out, key)
+    let cast = caster.moved(shadow.dx, shadow.dy).inset(-shadow.spread)
+    push_mark(mut out, Mark { a: cast.to_list(), f: caster.to_list(), b: [(radius + shadow.spread).max(0.0), shadow.blur * 0.5, radius, 0.0], kind: SHADOW, color: shadow.color.bits })
+}
+pub fn Out.glass(mut out: Out, key: Key, rect: Rect, radius: f32, glass: Glass) {
+    begin_shape(mut out, key)
+    let live: f32 = if glass.source is .Live { 1.0 } else { 0.0 }
+    push_mark(mut out, Mark { a: rect.to_list(), f: [std.f32.from_bits(glass.highlight.bits), std.f32.from_bits(glass.edge.bits), live, glass.blur.max(0.0)], b: [radius, glass.edge_width, 0.0, 0.0], kind: GLASS, color: glass.tint.bits, color2: glass.flat_tint.bits })
+}
+/// A whole surface of the design: its shadows and its glass.
+pub fn Out.glass_surface(mut out: Out, key: Key, rect: Rect, material: draw.style.Material, source: GlassSource) {
+    for i in 0..material.shadow.len() {
+        let s = material.shadow[i]
+        if s.colour.alpha > 0.0 { out.shadow(key.child(("shadow", i)), rect, material.radius, Shadow { dx: s.x, dy: s.y, blur: s.blur, spread: s.spread, color: Rgba.from_colour(s.colour) }) }
+    }
+    begin_shape(mut out, key)
+    let packed = pack_glass(material.window, material.rim, material.solid, material.grain)
+    push_mark(mut out, Mark {
+        a: rect.to_list(), f: [std.f32.from_bits(Rgba.from_colour(material.highlight).bits), std.f32.from_bits(Rgba.from_colour(material.edge).bits), if source is .Live { 1.0 } else { 0.0 }, material.blur.max(0.0)],
+        b: [material.radius, material.edge_width, material.saturation, std.f32.from_bits(packed)], kind: GLASS, color: Rgba.from_colour(material.tint).bits, color2: Rgba.from_colour(material.flat_tint).bits,
+    })
+}
+
+// Hits and spoken nodes.
+
+/// A box that can be hit. Later ones lie above earlier ones.
+pub fn Out.hit(mut out: Out, key: Key, rect: Rect, move act: draw.acts.Act) { out.moving_hit(key, still(rect), move act) }
+pub fn Out.moving_hit(mut out: Out, key: Key, rect: Tween<Rect>, move act: draw.acts.Act) {
+    if !(rect.from.is_finite() && rect.to.is_finite()) { return }
+    begin_loose(mut out)
+    if !admits(mut out, .None) || !is_join_member(mut out, key) { return }
+    out.hits.push(BuiltHit { key, slot: out.pick.slot.id.to_u16(), clip: out.pick.clip.id.to_u16(), rect, act: move act })
+}
+/// Says a node below the one selected with `set_parent`.
+pub fn Out.say(mut out: Out, move said: draw.acts.Said) -> NodeId {
+    let parent: Option<(NodeId, bool)> = if out.pick.raw & RAW_PARENT != 0 { .Some((out.pick.parent ?? NodeId { id: NO_NODE, epoch: out.epoch }, true)) } else if out.pick.parent is .Some(p) { .Some((p, false)) } else { .None }
+    out.put_node(move said, parent, .None)
+}
+/// Says a node below one this build has said.
+pub fn Out.say_below(mut out: Out, move said: draw.acts.Said, parent: NodeId) -> NodeId { out.put_node(move said, .Some((parent, true)), .None) }
+/// Says a node below the one with this key, wherever that is said.
+pub fn Out.say_in(mut out: Out, move said: draw.acts.Said, parent: Key) -> NodeId { out.put_node(move said, .None, .Some(parent)) }
+priv fn Out.put_node(mut out: Out, move said: draw.acts.Said, handle: Option<(NodeId, bool)>, by_key: Option<Key>) -> NodeId {
+    begin_loose(mut out)
+    let key = said.key
+    if !admits(mut out, handle) || !is_join_member(mut out, key) { return NodeId { id: NO_NODE, epoch: out.epoch } }
+    let parent: Option<Key> = if by_key is .Some(_) { by_key } else if handle is .Some(named) { node_key(out, named.0) } else { .None }
+    if out.node_at.lookup(key) is .Some(at) {
+        let winner = NodeId { id: at, epoch: out.node_epoch[at.to_u64()] }
+        tell_fault(mut out, .DuplicateNode, key)
+        return winner
+    }
+    if !claim_key(mut out, true, key) {
+        out.aliases.push(key)
+        let winner = NodeId { id: REFUSED + (out.aliases.len() - 1).to_u32(), epoch: out.epoch }
+        tell_fault(mut out, .DuplicateNode, key)
+        return winner
+    }
+    let (at, epoch) = (out.nodes.len().to_u32(), out.epoch)
+    out.node_at.insert(key, at)
+    out.node_epoch.push(epoch)
+    out.nodes.push(BuiltNode { said: draw.acts.Said.in_words(move said), slot: out.pick.slot.id.to_u16(), clip: out.pick.clip.id.to_u16(), parent })
+    NodeId { id: at, epoch }
+}

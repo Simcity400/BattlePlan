@@ -1,0 +1,43 @@
+/// The records lie in memory as `Rec` and `Slot` of marks.wgsl name them, word for word.
+namespace draw.marks
+
+@repr(C, union) @derive(Copy)
+priv struct MarkMemory { mark: Mark, words: [u32; 16] }
+@repr(C, union) @derive(Copy)
+priv struct SlotMemory { slot: Slot, words: [u32; 20] }
+priv fn as_float(word: u32) -> f32 { std.f32.from_bits(word) }
+
+test "a mark is 64 bytes in the shader's order" {
+    assert std.mem.size_of<Mark>() == 64
+    let memory = MarkMemory { mark: Mark { a: [1.0, 2.0, 3.0, 4.0], f: [5.0, 6.0, 7.0, 8.0], b: [9.0, 10.0, 11.0, 12.0], color: 0x0102_0304, color2: 0x0506_0708, kind: 9, flags: 10, slot: 0x0b0c, clip: 0x0d0e, widget: 0x0f10 } }
+    let words = memory.words
+    for i in 0u64..12 { assert as_float(words[i]) == (i + 1).to_f32() }
+    // color, color2, info_a (kind, flags, slot) and info_b (clip, widget).
+    assert words[12] == 0x0102_0304 && words[13] == 0x0506_0708 && words[14] == 0x0b0c_0a09 && words[15] == 0x0f10_0d0e
+}
+
+test "a slot is 80 bytes in the shader's order" {
+    assert std.mem.size_of<Slot>() == 80
+    let memory = SlotMemory { slot: Slot { translate: [1.0, 2.0], scale: [3.0, 4.0], opacity: 5.0, wave: [6.0, 7.0], phase: 8.0, nudge: [9.0, 10.0, 11.0, 12.0], shade: 13.0, tint: [14.0, 15.0, 16.0], parent: 17, pad: [18, 19, 20] } }
+    let words = memory.words
+    // t, s, opacity, low, period, phase, nudge, shade and the tint, then parent and pad as whole numbers.
+    for i in 0u64..16 { assert as_float(words[i]) == (i + 1).to_f32() }
+    for i in 16u64..20 { assert words[i].to_u64() == i + 1 }
+}
+
+test "the last word of a glass holds its light, rim and grain" {
+    assert pack_glass([0.0, 1.0], 0.5, true, 1.0) == 0x8000_0000 | 0xff00 | 64u32 << 16 | 0x0080_0000 | 16u32 << 24
+    assert pack_glass([-1.0, 2.0], 9.0, false, 99.0) == 0x8000_0000 | 0xff00 | 127u32 << 16 | 63u32 << 24
+}
+
+test "a key and a stamp stay the same from one version to the next" {
+    // A script or a file names keys, so these are for ever.
+    assert Key.of("focus".clone()).bits != Key.of("focus ".clone()).bits
+    let by_eight = Digest.new()
+    by_eight.u8(7)
+    by_eight.bytes(b"The quick brown fox jumps")
+    let by_one = Digest.new()
+    by_one.u8(7)
+    for byte in b"The quick brown fox jumps" { by_one.u8(byte) }
+    assert by_eight.finish() == by_one.finish()
+}

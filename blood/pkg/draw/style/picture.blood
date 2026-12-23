@@ -1,0 +1,69 @@
+/// What a picture is made of, and how much lighter it is drawn to stand out from its ground.
+/// Pictures are rows of RGBA bytes.
+namespace draw.style
+
+/// The average luminance of what covers anything, weighed by how much it covers; `.None` for an empty picture.
+pub fn art_luminance(rgba: [u8]) -> Option<f32> needs { sys.maths.C64 } {
+    let sum: f64 = 0.0
+    let weight: f64 = 0.0
+    for at in 0..rgba.len() / 4 {
+        let i = at * 4
+        if rgba[i + 3] > 0 {
+            let alpha = rgba[i + 3].to_f64()
+            sum += alpha * luminance_encoded([rgba[i].to_f64() / 255.0, rgba[i + 1].to_f64() / 255.0, rgba[i + 2].to_f64() / 255.0])
+            weight += alpha
+        }
+    }
+    if weight > 0.0 { .Some((sum / weight).to_f32()) } else { .None }
+}
+
+pub fn art_opaque(rgba: [u8]) -> bool {
+    for at in 0..rgba.len() / 4 { if rgba[at * 4 + 3] != 255 { return false } }
+    true
+}
+
+priv const CONTENT_ALPHA: u8 = 8
+
+/// The part of a picture that is not empty, as left, top, right and bottom in pixels; the whole picture if all of it is.
+pub fn art_content(size: [u32; 2], rgba: [u8]) -> [u32; 4] {
+    let (width, height) = (size[0].to_u64(), size[1].to_u64())
+    let row = std.num.max(width * 4, 4)
+    let found = false
+    let (left, top, right, bottom): (u32, u32, u32, u32) = (0, 0, 0, 0)
+    for y in 0..std.num.min(rgba.len() / row, height) {
+        for x in 0..row / 4 {
+            if rgba[y * row + x * 4 + 3] > CONTENT_ALPHA {
+                let (column, line) = (x.to_u32(), y.to_u32())
+                if !found {
+                    found = true
+                    left = column
+                    top = line
+                    right = column + 1
+                    bottom = line + 1
+                } else {
+                    left = std.num.min(left, column)
+                    top = std.num.min(top, line)
+                    right = std.num.max(right, column + 1)
+                    bottom = std.num.max(bottom, line + 1)
+                }
+            }
+        }
+    }
+    if found { [left, top, right, bottom] } else { [0, 0, size[0], size[1]] }
+}
+
+/// How many times brighter a picture has to be drawn to reach `floor` against its panel; `.None` when it does already.
+pub fn art_lift(art: f32, panel: f32, floor: f32) -> Option<f32> needs { sys.maths.C64 } {
+    let (light, ground, least) = (art.to_f64(), panel.to_f64(), floor.to_f64())
+    let ratio = (light.max(ground) + 0.05) / (light.min(ground) + 0.05)
+    if ratio >= least { return .None }
+    let target = if ground < 0.2 { least * (ground + 0.05) - 0.05 } else { (ground + 0.05) / least - 0.05 }
+    .Some((encode(target.clamp(0.0, 1.0)) / encode(light.max(0.001))).clamp(0.2, 4.0).to_f32())
+}
+/// Whether that much is enough.
+pub fn art_reaches(art: f32, panel: f32, floor: f32) -> bool needs { sys.maths.C64 } {
+    let .Some(lift) = art_lift(art, panel, floor) else { return true }
+    let lifted = decode((encode(art.to_f64().max(0.001)) * lift.to_f64()).clamp(0.0, 1.0))
+    let ground = panel.to_f64()
+    (lifted.max(ground) + 0.05) / (lifted.min(ground) + 0.05) >= floor.to_f64() * 0.999
+}

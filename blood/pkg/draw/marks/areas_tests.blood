@@ -1,0 +1,120 @@
+/// One case for each reason why a place looks different.
+namespace draw.marks
+
+priv const BLUE: Rgba = Rgba { bits: 0xffff_0000 }
+priv fn square(x: f32, y: f32) -> Rect { Rect.from_size(x, y, 20.0, 20.0) }
+/// The box of a filled square: its soft edge reaches one pixel further.
+priv fn around(x: f32, y: f32) -> Rect { square(x, y).inset(-1.0) }
+/// Three rows of a square each, every one in a slot of its own.
+priv fn put_squares(mut out: Out, rows: [u64], changed: Option<u64>) {
+    for row in rows {
+        let slot = Key { bits: row }
+        let _ = out.slot(slot, Transform.moving(0.0, row.to_f32() * 10.0))
+        out.part(slot.child(1u8), Stamp { bits: if changed == .Some(row) { 1 } else { 0 } }) { out =>
+            let _ = out.select_slot(slot)
+            out.rect(slot.child(2u8), square(0.0, 0.0), RectStyle.filled(BLUE))
+        }
+    }
+}
+priv fn areas_of(mut sheet: Sheet) -> Vec<Rect> {
+    let areas: Vec<Rect> = []
+    sheet.take_areas(mut areas) { _ => Rect { x0: 0.0, y0: -8.0, x1: 6.0, y1: 0.0 } }
+    areas
+}
+
+test "a sheet tells everything once, then only what changed" {
+    let sheet = Sheet.new()
+    put_squares(mut sheet.out, [1, 2, 3], .None)
+    sheet.settle(Fades.NONE)
+    assert areas_of(mut sheet) == [around(0.0, 10.0), around(0.0, 20.0), around(0.0, 30.0)]
+    assert areas_of(mut sheet).is_empty()
+    put_squares(mut sheet.out, [1, 2, 3], .Some(2))
+    sheet.settle(Fades.NONE)
+    assert areas_of(mut sheet) == [around(0.0, 20.0)]
+}
+
+test "what moves is told where it was and where it is, also after the changes were taken" {
+    let sheet = Sheet.new()
+    let changes = Changes {}
+    put_squares(mut sheet.out, [1, 2], .None)
+    sheet.settle(Fades.NONE)
+    let _ = areas_of(mut sheet)
+    let _ = sheet.set_transform(Key { bits: 1 }, Transform.moving(100.0, 10.0))
+    sheet.take_changes(mut changes)
+    assert areas_of(mut sheet) == [around(0.0, 10.0), around(100.0, 10.0)]
+}
+
+test "what is gone is told where it was, and what changes places where it is" {
+    let sheet = Sheet.new()
+    put_squares(mut sheet.out, [1, 2, 3], .None)
+    sheet.settle(Fades.NONE)
+    let _ = areas_of(mut sheet)
+    put_squares(mut sheet.out, [2, 1], .None)
+    sheet.settle(Fades.NONE)
+    assert areas_of(mut sheet) == [around(0.0, 30.0), around(0.0, 10.0)]
+}
+
+test "what fades out is told in each step and once more when it is gone" {
+    let sheet = Sheet.new()
+    put_squares(mut sheet.out, [1, 2], .None)
+    sheet.settle(Fades.NONE)
+    let _ = areas_of(mut sheet)
+    put_squares(mut sheet.out, [1], .None)
+    sheet.settle(Fades { enter: 0.0, exit: 1.0 })
+    for _ in 0..3 {
+        assert areas_of(mut sheet).contains(around(0.0, 20.0))
+        sheet.advance(0.25)
+    }
+    sheet.advance(0.5)
+    assert areas_of(mut sheet) == [around(0.0, 20.0)]
+    assert areas_of(mut sheet).is_empty()
+}
+
+test "a moving mark is told whole on its way, and one that stands still is not" {
+    let sheet = Sheet.new()
+    sheet.out.part(Key { bits: 1 }, Stamp { bits: 1 }) { out => out.moving_rect(Key { bits: 2 }, Tween { from: square(0.0, 0.0), to: square(50.0, 0.0) }, RectStyle.filled(BLUE)) }
+    sheet.out.part(Key { bits: 3 }, Stamp { bits: 1 }) { out => out.rect(Key { bits: 4 }, square(200.0, 0.0), RectStyle.filled(BLUE)) }
+    sheet.settle(Fades.NONE)
+    let _ = areas_of(mut sheet)
+    let whole = Rect.of(-1.0, -1.0, 71.0, 21.0)
+    assert [part.box for part in sheet.parts()] == [whole, around(200.0, 0.0)]
+    assert [part.moving for part in sheet.parts()] == [true, false]
+    sheet.set_fraction(0.5)
+    assert areas_of(mut sheet) == [whole]
+    // Beyond its goal it leaves the way.
+    sheet.set_fraction(2.0)
+    assert areas_of(mut sheet) == [Rect.of(-1.0, -1.0, 121.0, 21.0)]
+    sheet.set_opacity(0.5)
+    assert areas_of(mut sheet).len() == 2
+}
+
+test "a clip cuts the box, and moving it tells what it uncovers" {
+    let sheet = Sheet.new()
+    let clip = sheet.out.moving_clip(Rect.of(0.0, 0.0, 10.0, 20.0))
+    sheet.out.set_clip(clip)
+    sheet.out.rect(Key { bits: 1 }, square(0.0, 0.0), RectStyle.filled(BLUE))
+    sheet.settle(Fades.NONE)
+    assert areas_of(mut sheet) == [Rect.of(0.0, 0.0, 10.0, 20.0)]
+    sheet.set_clip_bounds(clip, Rect.of(5.0, 0.0, 15.0, 20.0))
+    assert areas_of(mut sheet) == [Rect.of(0.0, 0.0, 10.0, 20.0), Rect.of(5.0, 0.0, 15.0, 20.0)]
+}
+
+test "what the clock changes is told apart" {
+    provide { sys.maths.C } {
+        let sheet = Sheet.new()
+        sheet.out.rect(Key { bits: 1 }, square(100.0, 0.0), RectStyle.filled(BLUE))
+        sheet.out.part(Key { bits: 9 }, Stamp { bits: 1 }) { out => out.turning_arc(Key { bits: 2 }, Point { x: 50.0, y: 50.0 }, (5.0, 9.0), 1.0, 2.0, BLUE) }
+        sheet.settle(Fades.NONE)
+        let _ = areas_of(mut sheet)
+        let ticking: Vec<Rect> = []
+        sheet.put_ticking(mut ticking)
+        assert ticking == [Rect.of(40.0, 40.0, 60.0, 60.0)] && areas_of(mut sheet).is_empty()
+    }
+}
+
+test "a mark that is nowhere in particular is everywhere" {
+    let nowhere = drawn_box(Mark { a: [std.f32.NAN, 0.0, 1.0, 1.0] }, Slot {}, [std.f32.NAN, 0.0, 1.0, 1.0], Rect {})
+    assert nowhere.contains(Point { x: -1e30, y: 1e30 })
+    // A letter without a mask is not there at all.
+    assert drawn_box(Mark { kind: GLYPH }, Slot {}, [5.0, 5.0, 0.0, 0.0], Rect {}).is_empty()
+}

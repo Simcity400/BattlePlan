@@ -1,0 +1,76 @@
+/// The chip that says which time a widget shows.
+namespace widget.core
+
+@derive(Copy, Eq)
+pub enum ShownTime {
+    Live { playing: bool }
+    Campaign
+    Pinned { hour: Option<i32> }
+    Range { span: Option<value.body.Span> }
+    /// An earlier hour, because the asked one is missing.
+    Held { hour: i32 }
+    /// `spinner`: turning, without words.
+    Reading { hour: i32, spinner: bool }
+}
+/// `is_static`: it only says the time, a click does nothing.
+@derive(Copy, Eq)
+pub struct TimeChip { pub time: ShownTime, pub is_static: bool = false }
+
+pub const LIVE: str = "Live"
+pub const WHOLE_CAMPAIGN: str = "Whole campaign"
+pub const PINNED: str = "Pinned"
+pub const DATE_RANGE: str = "Date range"
+pub const HELD: str = "Held"
+pub const READING: str = "Reading"
+
+pub fn ShownTime.label(time: ShownTime) -> str {
+    match time {
+        .Live { .. } => LIVE.clone()
+        .Campaign => WHOLE_CAMPAIGN.clone()
+        .Pinned { hour } => if hour is .Some(at) { "$PINNED · ${value.date.format_day(at)}" } else { PINNED.clone() }
+        .Range { span } => if span is .Some(own) { value.date.format_date_range(own.first, own.last) } else { DATE_RANGE.clone() }
+        .Held { hour } => "$HELD · ${value.date.format_date_time(hour)}"
+        .Reading { hour, .. } => "$READING · ${value.date.format_day(hour)}"
+    }
+}
+/// For a narrower chip.
+pub fn ShownTime.short(time: ShownTime) -> str {
+    match time {
+        .Live { .. } => ""
+        .Reading { spinner, .. } => if spinner { "" } else { READING.clone() }
+        .Campaign => WHOLE_CAMPAIGN.clone()
+        .Pinned { .. } => PINNED.clone()
+        .Range { .. } => DATE_RANGE.clone()
+        .Held { hour } => {
+            let .Some(date) = value.date.date_parts(hour) else { return time.shortest() }
+            "$HELD ${date.day_month} ${value.date.format_hour_of_day(hour) ?? ""}"
+        }
+    }
+}
+pub fn ShownTime.shortest(time: ShownTime) -> str {
+    let .Held { hour } = time else { return time.short() }
+    if value.date.format_hour_of_day(hour) is .Some(at) { "$HELD $at" } else { HELD.clone() }
+}
+/// For a frame in its compact form: only what is not as usual.
+pub fn ShownTime.compact(time: ShownTime) -> str { if time is .Held { .. } | .Reading { .. } { time.short() } else { "" } }
+
+@derive(Copy, Eq)
+pub enum Form { Full, Compact, Icon }
+/// The sign before the words.
+@derive(Copy, Eq)
+pub enum TimeMark { None, Dot, LiveClock, Glyph(draw.icons.Icon), Spinner }
+pub fn ShownTime.mark(time: ShownTime) -> TimeMark {
+    match time {
+        .Live { .. } => .Dot
+        .Pinned { .. } => .Glyph(.Pin)
+        .Range { .. } => .Glyph(.Calendar)
+        .Campaign => .Glyph(.History)
+        .Held { .. } => .Glyph(.Clock)
+        .Reading { spinner, .. } => if spinner { .Spinner } else { .None }
+    }
+}
+pub fn ShownTime.mark_in(time: ShownTime, busy: bool, form: Form) -> TimeMark {
+    let mark: TimeMark = if busy { .Spinner } else { time.mark() }
+    if mark is .Dot { return .LiveClock }
+    if mark is .None && form is .Icon { .Glyph(.Clock) } else { mark }
+}
