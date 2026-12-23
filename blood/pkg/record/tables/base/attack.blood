@@ -1,0 +1,205 @@
+/// What units and commanders bring into a battle or a march, as far as terrain, rivers, forts, snow and night go.
+namespace record.tables.base
+
+/// A list with one number for each kind of terrain, mostly zeros. `flags` says at `bit` whether it follows.
+priv fn take_terrain(flags: u64, bit: u64, bytes: [u8], mut at: u64, empty: str) -> Vec<i64> fails { record.Invalid } {
+    if (flags >> bit) & 1 == 0 { return [] }
+    let terrain = record.codec.take_sparse(bytes, mut at)?
+    if terrain.is_empty() { fail record.Invalid { why: empty.clone() } }
+    terrain
+}
+
+priv fn put_terrain(terrain: [i64], mut out: std.bytes.Bytes) fails { record.Invalid } { if terrain.len() != 0 { record.codec.push_sparse(mut out, terrain)? } }
+
+priv fn take_flags(bytes: [u8], mut at: u64, most: u8, refusal: str) -> u64 fails { record.Invalid } {
+    let flags = record.codec.take_byte(bytes, mut at)?
+    if flags > most { fail record.Invalid { why: refusal.clone() } }
+    flags.to_u64()
+}
+
+@derive(Eq)
+pub struct DivisionAttackStats { pub terrain: Vec<i64>, pub river: [i64; 2], pub fort: [i64; 2], pub snow: i64, pub night: i64 }
+
+impl record.rows.Value for DivisionAttackStats {
+    fn zero() -> DivisionAttackStats { DivisionAttackStats { terrain: [], river: [0, 0], fort: [0, 0], snow: 0, night: 0 } }
+    fn put(x: DivisionAttackStats, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let stats = [x.river[0], x.river[1], x.fort[0], x.fort[1], x.snow, x.night]
+        let flags = record.rows.flag(!x.terrain.is_empty(), 0)
+        for i in 0..stats.len() { flags |= record.rows.flag_of(stats[i], i + 1) }
+        out.push_byte(flags.to_u8())
+        put_terrain(x.terrain, mut out)?
+        for stat in stats { record.rows.put_held(stat, mut out)? }
+    }
+    fn take(bytes: [u8], mut at: u64) -> DivisionAttackStats fails { record.Invalid } {
+        let flags = take_flags(bytes, mut at, 127, "invalid division attack stats flags")?
+        let terrain = take_terrain(flags, 0, bytes, mut at, "noncanonical empty division attack stats terrain")?
+        let stats: [i64; 6] = [0, 0, 0, 0, 0, 0]
+        for i in 0u64..6 { stats[i] = record.rows.take_held(flags, i + 1, bytes, mut at, "noncanonical zero division attack stat")? }
+        DivisionAttackStats { terrain, river: [stats[0], stats[1]], fort: [stats[2], stats[3]], snow: stats[4], night: stats[5] }
+    }
+}
+
+@derive(Eq)
+pub struct DivisionMovementStats {
+    pub terrain: Vec<i64>
+    /// Fort, river and snow.
+    pub scalars: Option<[i64; 3]>
+    pub fuel_rate: i64
+    pub air_defense: i64
+}
+
+pub fn DivisionMovementStats.fort(x: DivisionMovementStats) -> Option<i64> { if x.scalars is .Some(held) { .Some(held[0]) } else { .None } }
+pub fn DivisionMovementStats.river(x: DivisionMovementStats) -> Option<i64> { if x.scalars is .Some(held) { .Some(held[1]) } else { .None } }
+pub fn DivisionMovementStats.snow(x: DivisionMovementStats) -> Option<i64> { if x.scalars is .Some(held) { .Some(held[2]) } else { .None } }
+
+impl record.rows.Value for DivisionMovementStats {
+    fn zero() -> DivisionMovementStats { DivisionMovementStats { terrain: [], scalars: .None, fuel_rate: 0, air_defense: 0 } }
+    fn put(x: DivisionMovementStats, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag(!x.terrain.is_empty(), 0) | record.rows.flag(x.scalars.is_some(), 1) | record.rows.flag_of(x.fuel_rate, 2) | record.rows.flag_of(x.air_defense, 3)
+        out.push_byte(flags.to_u8())
+        put_terrain(x.terrain, mut out)?
+        record.rows.put_maybe(x.scalars, mut out)?
+        record.rows.put_held(x.fuel_rate, mut out)?
+        record.rows.put_held(x.air_defense, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> DivisionMovementStats fails { record.Invalid } {
+        let flags = take_flags(bytes, mut at, 15, "invalid division movement stats flags")?
+        let terrain = take_terrain(flags, 0, bytes, mut at, "noncanonical empty division movement stats terrain")?
+        let scalars: Option<[i64; 3]> = record.rows.take_maybe(flags, 1, bytes, mut at)?
+        let fuel_rate: i64 = record.rows.take_held(flags, 2, bytes, mut at, "noncanonical zero division movement fuel rate")?
+        let air_defense: i64 = record.rows.take_held(flags, 3, bytes, mut at, "noncanonical zero division movement air defense")?
+        DivisionMovementStats { terrain, scalars, fuel_rate, air_defense }
+    }
+}
+
+@derive(Eq)
+pub struct CommanderMovementStats { pub terrain: Vec<i64> }
+
+impl record.rows.Value for CommanderMovementStats {
+    fn zero() -> CommanderMovementStats { CommanderMovementStats { terrain: [] } }
+    fn put(x: CommanderMovementStats, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_sparse(mut out, x.terrain)? }
+    fn take(bytes: [u8], mut at: u64) -> CommanderMovementStats fails { record.Invalid } { CommanderMovementStats { terrain: record.codec.take_sparse(bytes, mut at)? } }
+}
+
+@derive(Eq)
+pub struct CommanderAttackStats { pub leader: u64, pub terrain: Vec<i64>, pub fort: i64, pub river: i64, pub snow: i64, pub night: i64 }
+
+impl record.rows.Value for CommanderAttackStats {
+    fn zero() -> CommanderAttackStats { CommanderAttackStats { leader: 0, terrain: [], fort: 0, river: 0, snow: 0, night: 0 } }
+    fn put(x: CommanderAttackStats, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag_of(x.leader, 0) | record.rows.flag(!x.terrain.is_empty(), 1) | record.rows.flag_of(x.fort, 2)
+            | record.rows.flag_of(x.river, 3) | record.rows.flag_of(x.snow, 4) | record.rows.flag_of(x.night, 5)
+        out.push_byte(flags.to_u8())
+        record.rows.put_held(x.leader, mut out)?
+        put_terrain(x.terrain, mut out)?
+        for stat in [x.fort, x.river, x.snow, x.night] { record.rows.put_held(stat, mut out)? }
+    }
+    fn take(bytes: [u8], mut at: u64) -> CommanderAttackStats fails { record.Invalid } {
+        let flags = take_flags(bytes, mut at, 63, "invalid commander attack stats flags")?
+        let leader: u64 = record.rows.take_held(flags, 0, bytes, mut at, "noncanonical zero commander attack leader")?
+        let terrain = take_terrain(flags, 1, bytes, mut at, "noncanonical empty commander attack terrain")?
+        let stats: [i64; 4] = [0, 0, 0, 0]
+        for i in 0u64..4 { stats[i] = record.rows.take_held(flags, i + 2, bytes, mut at, "noncanonical zero commander attack stat")? }
+        CommanderAttackStats { leader, terrain, fort: stats[0], river: stats[1], snow: stats[2], night: stats[3] }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AttackStats { pub river: [Option<i64>; 2], pub fort: [Option<i64>; 2], pub snow: Option<i64>, pub night: Option<i64> }
+
+impl record.rows.Value for AttackStats {
+    fn zero() -> AttackStats { AttackStats { river: [.None, .None], fort: [.None, .None], snow: .None, night: .None } }
+    fn put(x: AttackStats, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let stats = [x.river[0], x.river[1], x.fort[0], x.fort[1], x.snow, x.night]
+        let flags: u64 = 0
+        for i in 0..stats.len() { flags |= record.rows.flag(stats[i].is_some(), i) }
+        out.push_byte(flags.to_u8())
+        for stat in stats { record.rows.put_maybe(stat, mut out)? }
+    }
+    fn take(bytes: [u8], mut at: u64) -> AttackStats fails { record.Invalid } {
+        let flags = take_flags(bytes, mut at, 63, "invalid attack stats flags")?
+        let stats: [Option<i64>; 6] = [.None, .None, .None, .None, .None, .None]
+        for i in 0u64..6 { stats[i] = record.rows.take_maybe(flags, i, bytes, mut at)? }
+        AttackStats { river: [stats[0], stats[1]], fort: [stats[2], stats[3]], snow: stats[4], night: stats[5] }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AttackTerrain { pub terrain: i32, pub attack: Option<i64> }
+
+impl record.rows.Value for AttackTerrain {
+    fn zero() -> AttackTerrain { AttackTerrain { terrain: 0, attack: .None } }
+    fn least() -> u64 { 2 }
+    fn put(x: AttackTerrain, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        out.push_byte(if x.attack.is_some() { 1 } else { 0 })
+        record.codec.push_zigzag(mut out, x.terrain.to_i64())
+        record.rows.put_maybe(x.attack, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> AttackTerrain fails { record.Invalid } {
+        let flags = take_flags(bytes, mut at, 1, "invalid attack terrain tag")?
+        let terrain = record.codec.take_zigzag_i32(bytes, mut at)?
+        AttackTerrain { terrain, attack: record.rows.take_maybe(flags, 0, bytes, mut at)? }
+    }
+}
+
+/// The attack modifier of a terrain. The list rises, and holds every terrain there is.
+pub fn attack_terrain(domain: [AttackTerrain], terrain: i32) -> Option<i64> fails { record.Invalid } {
+    for i in 1..std.num.max(domain.len(), 1) {
+        if domain[i - 1].terrain >= domain[i].terrain { fail record.Invalid { why: "attack terrain domain is not sorted and unique" } }
+    }
+    for entry in domain { if entry.terrain == terrain { return entry.attack } }
+    fail record.Invalid { why: "terrain $terrain is outside the recorded terrain domain" }
+}
+
+@derive(Eq)
+pub struct DivisionAttackInputs { pub sample_hour: PacketHour, pub template: Option<u64>, pub stats: AttackStats, pub terrain: Option<Vec<AttackTerrain>>, pub acclimatization: Option<i64> }
+
+impl record.rows.Value for DivisionAttackInputs {
+    fn zero() -> DivisionAttackInputs { DivisionAttackInputs { sample_hour: .Host, template: .None, stats: record.rows.Value.zero(), terrain: .None, acclimatization: .None } }
+    fn put(x: DivisionAttackInputs, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let empty: AttackStats = record.rows.Value.zero()
+        let flags = record.rows.flag(x.template.is_some(), 0) | record.rows.flag(x.stats != empty, 1) | record.rows.flag(x.terrain.is_some(), 2) | record.rows.flag(x.acclimatization.is_some(), 3)
+        out.push_byte(flags.to_u8())
+        record.rows.Value.put(x.sample_hour, mut out)?
+        record.rows.put_maybe(x.template, mut out)?
+        if x.stats != empty { record.rows.Value.put(x.stats, mut out)? }
+        record.rows.put_maybe(x.terrain, mut out)?
+        record.rows.put_maybe(x.acclimatization, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> DivisionAttackInputs fails { record.Invalid } {
+        let flags = take_flags(bytes, mut at, 15, "invalid division attack inputs flags")?
+        let sample_hour: PacketHour = record.rows.Value.take(bytes, mut at)?
+        let template: Option<u64> = record.rows.take_maybe(flags, 0, bytes, mut at)?
+        let empty: AttackStats = record.rows.Value.zero()
+        let stats = empty
+        if flags & 2 != 0 {
+            stats = record.rows.Value.take(bytes, mut at)?
+            if stats == empty { fail record.Invalid { why: "noncanonical empty division attack stats" } }
+        }
+        let terrain: Option<Vec<AttackTerrain>> = record.rows.take_maybe(flags, 2, bytes, mut at)?
+        DivisionAttackInputs { sample_hour, template, stats, terrain, acclimatization: record.rows.take_maybe(flags, 3, bytes, mut at)? }
+    }
+}
+
+@derive(Eq)
+pub struct CommanderAttackInputs { pub leader: u64, pub fort: Option<i64>, pub river: Option<i64>, pub snow: Option<i64>, pub night: Option<i64>, pub terrain: Option<Vec<AttackTerrain>> }
+
+impl record.rows.Value for CommanderAttackInputs {
+    fn zero() -> CommanderAttackInputs { CommanderAttackInputs { leader: 0, fort: .None, river: .None, snow: .None, night: .None, terrain: .None } }
+    fn put(x: CommanderAttackInputs, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let stats = [x.fort, x.river, x.snow, x.night]
+        let flags = record.rows.flag_of(x.leader, 0) | record.rows.flag(x.terrain.is_some(), 5)
+        for i in 0..stats.len() { flags |= record.rows.flag(stats[i].is_some(), i + 1) }
+        out.push_byte(flags.to_u8())
+        record.rows.put_held(x.leader, mut out)?
+        for stat in stats { record.rows.put_maybe(stat, mut out)? }
+        record.rows.put_maybe(x.terrain, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> CommanderAttackInputs fails { record.Invalid } {
+        let flags = take_flags(bytes, mut at, 63, "invalid commander attack inputs flags")?
+        let leader: u64 = record.rows.take_held(flags, 0, bytes, mut at, "noncanonical zero commander attack inputs leader")?
+        let stats: [Option<i64>; 4] = [.None, .None, .None, .None]
+        for i in 0u64..4 { stats[i] = record.rows.take_maybe(flags, i + 1, bytes, mut at)? }
+        CommanderAttackInputs { leader, fort: stats[0], river: stats[1], snow: stats[2], night: stats[3], terrain: record.rows.take_maybe(flags, 5, bytes, mut at)? }
+    }
+}

@@ -1,0 +1,136 @@
+/// Hand-written values that rows of several subjects hold: names, hours, losses and references.
+namespace record.tables.base
+
+/// How the game builds a unit's name: from a group's list by number, or as somebody typed it.
+@derive(Eq)
+pub struct NameOperands { pub kind: i32, pub order: i32, pub ordered: u8, pub programmatic: u8, pub custom: Vec<u8>, pub group: Vec<u8> }
+
+impl record.rows.Value for NameOperands {
+    fn zero() -> NameOperands { NameOperands { kind: 0, order: 0, ordered: 0, programmatic: 0, custom: [], group: [] } }
+    fn put(x: NameOperands, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.two_flags(x.ordered, 0) | record.rows.two_flags(x.programmatic, 2) | record.rows.flag_of(x.kind, 4)
+            | record.rows.flag_of(x.order, 5) | record.rows.flag_of(x.custom, 6) | record.rows.flag_of(x.group, 7)
+        out.push_byte(flags.to_u8())
+        record.rows.put_held(x.kind, mut out)?
+        record.rows.put_held(x.order, mut out)?
+        record.rows.put_two(x.ordered, mut out)
+        record.rows.put_two(x.programmatic, mut out)
+        record.rows.put_held(x.custom, mut out)?
+        record.rows.put_held(x.group, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> NameOperands fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags & 3 == 3 || (flags >> 2) & 3 == 3 { fail record.Invalid { why: "invalid name operands flags" } }
+        let kind: i32 = record.rows.take_held(flags, 4, bytes, mut at, "noncanonical zero name kind")?
+        let order: i32 = record.rows.take_held(flags, 5, bytes, mut at, "noncanonical zero name order")?
+        let ordered = record.rows.take_two(flags, 0, bytes, mut at, "noncanonical name ordered")?
+        let programmatic = record.rows.take_two(flags, 2, bytes, mut at, "noncanonical name programmatic")?
+        let custom: Vec<u8> = record.rows.take_held(flags, 6, bytes, mut at, "noncanonical empty custom name")?
+        let group: Vec<u8> = record.rows.take_held(flags, 7, bytes, mut at, "noncanonical empty group name")?
+        NameOperands { kind, order, ordered, programmatic, custom, group }
+    }
+}
+
+/// How much of one design was lost.
+@derive(Copy, Eq)
+pub struct LandEquipmentLoss { pub variant: u64, pub amount_raw: i64 }
+
+impl record.rows.Value for LandEquipmentLoss {
+    fn zero() -> LandEquipmentLoss { LandEquipmentLoss { variant: 0, amount_raw: 0 } }
+    fn least() -> u64 { 3 }
+    fn put(x: LandEquipmentLoss, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_handle(mut out, x.variant)
+        record.codec.push_zigzag(mut out, x.amount_raw)
+    }
+    fn take(bytes: [u8], mut at: u64) -> LandEquipmentLoss fails { record.Invalid } {
+        let variant = record.codec.take_handle(bytes, mut at)?
+        LandEquipmentLoss { variant, amount_raw: record.codec.take_zigzag(bytes, mut at)? }
+    }
+}
+
+/// The hour at which a packet of values was read. Stored rows hold only packets of their own hour, so nothing is written.
+@derive(Copy, Eq)
+pub enum PacketHour { Host, Stamped(i32) }
+
+pub fn PacketHour.fresh_at(packet: PacketHour, hour: i32) -> bool { if packet is .Stamped(stamp) { stamp == hour } else { true } }
+
+pub fn PacketHour.stamp(packet: PacketHour) -> Option<i32> { if packet is .Stamped(stamp) { .Some(stamp) } else { .None } }
+
+pub fn PacketHour.text(packet: PacketHour) -> str { if packet is .Stamped(stamp) { "$stamp" } else { "its host row's hour" } }
+
+impl record.rows.Value for PacketHour {
+    fn zero() -> PacketHour { .Host }
+    fn least() -> u64 { 0 }
+    fn put(x: PacketHour, mut _out: std.bytes.Bytes) fails { record.Invalid } {
+        if x is .Stamped(_) { fail record.Invalid { why: "historical packet hour cannot be written" } }
+    }
+    fn take(_bytes: [u8], mut _at: u64) -> PacketHour fails { record.Invalid } { .Host }
+}
+
+/// A battle that a unit is in: on land, at sea or in the air.
+@derive(Copy, Eq)
+pub struct UnitCombatReference { pub combat: u64, pub kind: u8 }
+
+pub fn UnitCombatReference.is_valid(x: UnitCombatReference) -> bool { x.combat != 0 && x.kind <= 2 }
+
+priv fn check_reference(x: UnitCombatReference) fails { record.Invalid } {
+    if !x.is_valid() { fail record.Invalid { why: "invalid unit combat reference" } }
+}
+
+impl record.rows.Value for UnitCombatReference {
+    fn zero() -> UnitCombatReference { UnitCombatReference { combat: 0, kind: 0 } }
+    fn least() -> u64 { 3 }
+    fn put(x: UnitCombatReference, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        check_reference(x)?
+        record.codec.push_handle(mut out, x.combat)
+        out.push_byte(x.kind)
+    }
+    fn take(bytes: [u8], mut at: u64) -> UnitCombatReference fails { record.Invalid } {
+        let combat = record.codec.take_handle(bytes, mut at)?
+        let x = UnitCombatReference { combat, kind: record.codec.take_byte(bytes, mut at)? }
+        check_reference(x)?
+        x
+    }
+}
+
+/// A row that counts its battles lists as many.
+pub fn check_unit_combat_references(field: record.rows.Recorded<Option<UnitCombatReferences>>, count: u32) fails { record.Invalid } {
+    if field is .Value(.Some(packet)) {
+        if packet.entries.len() != count.to_u64() { fail record.Invalid { why: "unit combat reference count differs" } }
+        for entry in packet.entries { check_reference(entry)? }
+    }
+}
+
+pub fn UnitCombatReferences.valid_at(x: UnitCombatReferences, hour: i32, count: u32) -> bool {
+    if !x.sample_hour.fresh_at(hour) || x.entries.len() != count.to_u64() { return false }
+    for entry in x.entries { if !entry.is_valid() { return false } }
+    true
+}
+
+/// What a production line makes: new equipment, converted, or refitted.
+@derive(Copy, Eq, std.Ord, std.Hash, std.arena.Ordinal)
+pub enum OutputPurpose { Unknown, New, Converted, Refit }
+
+pub fn OutputPurpose.raw(x: OutputPurpose) -> u8 { std.arena.Ordinal.index(x).to_u8() }
+
+pub fn OutputPurpose.from_raw(raw: u8) -> Option<OutputPurpose> { if raw < 4 { .Some(std.arena.Ordinal.of(raw.to_u64())) } else { .None } }
+
+/// What a converting line takes its equipment from.
+@derive(Copy, Eq, std.Ord, std.Hash, std.arena.Ordinal)
+pub enum ConversionSource { Design, NoStock, Unverified, Unreadable }
+
+pub const NO_STOCK: str = "No equipment in stock to convert from"
+pub const CONVERSION_UNVERIFIED: str = "The conversion source's layout is not verified on this game build"
+pub const CONVERSION_UNREADABLE: str = "The line's conversion source could not be read"
+
+pub fn ConversionSource.raw(x: ConversionSource) -> u8 { std.arena.Ordinal.index(x).to_u8() }
+
+pub fn ConversionSource.from_raw(raw: u8) -> Option<ConversionSource> { if raw < 4 { .Some(std.arena.Ordinal.of(raw.to_u64())) } else { .None } }
+
+pub fn ConversionSource.refusal(x: ConversionSource) -> Option<str> {
+    match x {
+        .Design | .NoStock => .None
+        .Unverified => .Some(CONVERSION_UNVERIFIED.clone())
+        .Unreadable => .Some(CONVERSION_UNREADABLE.clone())
+    }
+}
