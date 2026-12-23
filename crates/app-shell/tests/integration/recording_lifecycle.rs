@@ -142,6 +142,41 @@ fn a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers
 }
 
 #[test]
+fn a_recording_renamed_while_it_is_written_keeps_its_runs_linked_and_the_app_refuses_to_rename_it() {
+    use app_base::library_ops::{IN_USE, OTHER_CAMPAIGN, recording_of, rename};
+    use app_details::native::campaign_held;
+
+    app_shell::install();
+    let root = Folder::new("renamed-while-written");
+    let campaign = recorder::Campaign::new(&root.0);
+    let at = |name: &str| root.recordings().join(format!("{name}.battleplan"));
+    let (left_alone, written, moved) = (at("left alone"), at("written"), at("renamed in Explorer"));
+    let (own, settings) = (recording_of(recorder::CAMPAIGN), root.0.join("settings.json"));
+    let runs = || [0..60, 90..120];
+    let links = |path: &Path| {
+        let file = replay::campaign::file::open_reading(path).unwrap();
+        file.runs().iter().map(|run| file.run_dir(run.run).unwrap().start).collect::<Vec<_>>()
+    };
+
+    campaign.interrupted(&left_alone, runs(), &mut || {});
+    let expected = links(&left_alone);
+    assert!(expected.len() == 2 && expected[1].join.is_some(), "the second run goes on from the first: {expected:?}");
+
+    let mut refused = None;
+    campaign.interrupted(&written, runs(), &mut || {
+        refused = Some(rename(&written, "by the app", &own, &settings, campaign_held));
+        std::fs::rename(&written, &moved).unwrap();
+    });
+    assert_eq!(refused, Some(Err(IN_USE.to_owned())), "the app leaves a recording alone while it is written");
+    assert_eq!(links(&moved), expected, "and one that was renamed all the same is written as if it had not been");
+
+    assert_eq!(rename(&moved, "by the app", &recording_of("another"), &settings, campaign_held), Err(OTHER_CAMPAIGN.to_owned()), "a file that holds another campaign than the row is not renamed");
+    let (renamed, _) = rename(&moved, "by the app", &own, &settings, campaign_held).expect("a recording nobody writes is renamed");
+    assert_eq!((renamed.file_name(), moved.exists()), (at("by the app").file_name(), false));
+    assert_eq!(links(&renamed), expected);
+}
+
+#[test]
 fn a_recording_tightened_after_play_answers_as_it_did_before() {
     use recorder_forms::recorded::{OpenControl, Refreshed};
     use replay::campaign::recorded::Threads;

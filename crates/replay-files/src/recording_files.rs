@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use replay_settings::publication::hold_alone;
+
 pub const EXTENSION: &str = "battleplan";
 const LOCK: &str = "recording-names.lock";
 const MAX_COMPONENT: usize = 255;
@@ -289,6 +291,14 @@ pub fn stem_is(stem: &str, wanted: &str) -> bool {
 }
 
 pub fn rename(from: &Path, stem: &str) -> io::Result<PathBuf> {
+    rename_by(from, stem, |to| replay_settings::publication::rename_new(from, to))
+}
+
+pub fn rename_held(held: &File, from: &Path, stem: &str) -> io::Result<PathBuf> {
+    rename_by(from, stem, |to| replay_settings::publication::rename_held(held, from, to))
+}
+
+fn rename_by(from: &Path, stem: &str, place: impl Fn(&Path) -> io::Result<Option<io::Error>>) -> io::Result<PathBuf> {
     let folder = from
         .parent()
         .ok_or_else(|| io::Error::other("recording has no folder"))?;
@@ -297,7 +307,7 @@ pub fn rename(from: &Path, stem: &str) -> io::Result<PathBuf> {
         if to.file_name() == from.file_name() {
             return Ok(to);
         }
-        match replay_settings::publication::rename_new(from, &to) {
+        match place(&to) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             result => return result.map(|unsynced| moved(to, unsynced)),
         }

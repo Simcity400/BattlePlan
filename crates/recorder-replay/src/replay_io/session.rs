@@ -1167,6 +1167,23 @@ fn saved_stem(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: Na
     Some(name.stem())
 }
 
+fn follow_renamed(held: &mut Campaign, replay_dir: &Path, campaign: &str) {
+    let Some((_, writer, _)) = held.writer.as_mut().filter(|(_, writer, _)| writer.created() && !writer.path().exists()) else {
+        return;
+    };
+    let found = NamesLock::wait(replay_dir)
+        .map_err(|error| failure(replay_dir, error))
+        .and_then(|_lock| locate(replay_dir, campaign));
+    match found {
+        Ok(Some(path)) => {
+            println!("Campaign {campaign}: the recording was renamed to {}", path.display());
+            writer.moved(&path);
+        }
+        Ok(None) => eprintln!("Campaign {campaign}: {} is no longer there; its hours are still written into the open file", writer.path().display()),
+        Err(error) => eprintln!("Campaign {campaign}: {} is no longer there: {error}", writer.path().display()),
+    }
+}
+
 fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: Naming<'_>) {
     if held.writer.is_none() {
         let Some(hour) = save_reached(held) else { return };
@@ -1192,6 +1209,7 @@ fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: N
         }
         return;
     }
+    follow_renamed(held, replay_dir, campaign);
     let saved = saved_stem(held, replay_dir, campaign, naming);
     let Some((_, writer, _)) = &mut held.writer else {
         return;

@@ -111,7 +111,7 @@ pub struct Applied<'a> {
 }
 
 pub use recording_format::Revision;
-use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, Saved, blob, open_for_writing, open_reading, prefix, put_blob, read_records, reading, require_intact, saved_revision};
+use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, Saved, blob, open_for_writing, open_reading, open_same, prefix, put_blob, read_records, reading_same, require_intact, saved_revision};
 
 pub mod encode_report;
 #[cfg(feature = "test-support")]
@@ -809,7 +809,7 @@ impl LiveWriter {
             };
             let backing = if file_backed {
                 recording_facts::FactSlice::File {
-                    read: Arc::new(reading(&self.path)?),
+                    read: Arc::new(reading_same(&file)?),
                     offset: fact.extent.offset + 1,
                     length: u64::from(fact.extent.stored - 1),
                 }
@@ -865,7 +865,7 @@ impl LiveWriter {
         self.set_cycle_floor(recording.revision(), writer.facts_floor());
         self.cycles.taken_up(&mut writer)?;
         let recording = match self.cycles.newest() {
-            Some(_) => RecordingFile::open(Arc::new(reading(&self.path)?))?,
+            Some(_) => RecordingFile::open(Arc::new(reading_same(writer.sink().file.file())?))?,
             None => recording,
         };
         let taken = recording.revision();
@@ -1515,7 +1515,9 @@ impl LiveWriter {
             }
             None => self.started.clone().ok_or_else(|| invalid("A run needs its start"))?,
         };
-        let committed = open_reading(&self.path).ok();
+        let writer = self.file.as_mut().ok_or_else(|| invalid("A run under way writes its file"))?;
+        let saved_before = writer.file().revision() > 0;
+        let committed = if saved_before { Some(open_same(writer.sink().file.file())?) } else { None };
         let (join, candidates) = match &committed {
             Some(file) => self.infer_join(file, &run, &start)?,
             None => (None, Vec::new()),
@@ -1749,8 +1751,7 @@ impl LiveWriter {
             }
         }
         self.set_cycle_floor(revision, self.file.as_ref().map_or(0, HourWriter::facts_floor));
-        let path = self.path.clone();
-        let reader = move |_: &Disk| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading(&path)?)) };
+        let reader = |disk: &Disk| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading_same(disk.file.file())?)) };
         let Some(file) = self.file.as_mut() else { return Ok(revision) };
         let before = self.cycles.newest();
         if end {

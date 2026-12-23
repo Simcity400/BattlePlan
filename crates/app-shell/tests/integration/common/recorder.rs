@@ -169,6 +169,16 @@ impl Campaign {
         replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[self.records(hours)], self.pack.clone()).expect("the uninterrupted recording is written with its game facts in hand, as the recorder writes it");
     }
 
+    pub fn interrupted(&self, path: &Path, runs: [Range<i32>; 2], meanwhile: &mut dyn FnMut()) {
+        let after = runs[0].len() - 1;
+        let mut records = dashboard_base::test_fixtures::records(1, runs.into_iter().flatten().map(frame).collect());
+        let Record::SessionStart(session) = &mut records[0] else {
+            unreachable!("a capture's records start with its session")
+        };
+        session.identity = self.identity.clone();
+        replay_live::fixtures::record_compacted_while_open(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], Some(self.pack.clone()), after, meanwhile).expect("the recording is written to its end");
+    }
+
     #[cfg(windows)]
     pub fn spool(&self, output: &Path, hours: Range<i32>, finished: bool) -> std::path::PathBuf {
         self.spool_in(output, "session-1", hours, finished, None)
