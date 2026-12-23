@@ -310,6 +310,24 @@ impl Filmed {
 }
 
 #[test]
+fn what_covers_or_removes_the_town_when_the_hour_changes() {
+    let filmed = Filmed::new("map-look", &Town::there_at_once_with_a_shader_that_takes_long_to_build());
+    let mut told = String::new();
+    for hour in ["0", "1", "3"] {
+        let path = filmed.made("render", &format!("town-{hour}.png"), &["--hour", hour, "--camera", "32,32,120"]);
+        let shot = app_capture::Shot::read_png(&path).unwrap();
+        let half = |right: bool| {
+            shot.rgba.chunks_exact(320 * 4).flat_map(|row| row.chunks_exact(4).enumerate().filter(move |(x, _)| (*x >= 180) == right).map(|(_, pixel)| pixel)).filter(|pixel| pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180).count()
+        };
+        told += &format!("\nHOUR {hour}: the house {} pixels, its copy at the map's edge {} pixels\n", half(false), half(true));
+        for line in std::fs::read(&path).unwrap().chunks(100) {
+            told += &format!("PNG{hour} {}\n", line.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+        }
+    }
+    panic!("{told}");
+}
+
+#[test]
 fn a_town_whose_shader_is_still_being_built_is_waited_for_in_a_single_picture_and_in_a_films_first_frame() {
     let filmed = Filmed::new("map-slow-town", &Town::there_at_once_with_a_shader_that_takes_long_to_build());
     let still = Town::pictured(&filmed.made("render", "town.png", &["--hour", "0", "--camera", "32,32,120"]));
