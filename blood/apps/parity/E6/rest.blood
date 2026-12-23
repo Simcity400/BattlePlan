@@ -346,7 +346,11 @@ priv fn push_programs(state: u64, all: [engine.memory.Country], mut out: str) ne
             out.push("program")
             found[i].country.lined(mut out)
             found[i].status.lined(mut out)
-            if found[i].block is .Some(block) {
+            // A batch that stops early leaves the rest to be read one by one.
+            let own: [u8; 104] = [0; 104]
+            let block = found[i].block
+            if block.is_none() && engine.memory.read_bytes(found[i].status, mut own) { block = .Some(own) }
+            if block is .Some(block) {
                 put_text(mut out, block)
                 out.push("\n")
                 say(mut out, "program block", (try engine.equipment.ProgramStatus.programs_from_block(block), try engine.equipment.ProgramStatus.pool_from_block(block)))

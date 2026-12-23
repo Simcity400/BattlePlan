@@ -3,8 +3,9 @@ the game, and over the same memory with changed and missing words.
 
     python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
     python blood/apps/parity/E6/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--seeds N] [--rate N] [--ship]
+    python blood/apps/parity/E6/compare.py OUT made GAMES [the same]
 
-GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
+`made` compares over GAMES made-up games with the objects that no recorded run holds. GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder), this one if left out. OUT gets the
 programs and both sides' answers. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one side.
 """
@@ -21,7 +22,7 @@ here = Path(__file__).resolve().parent
 root = here.parents[3]
 options = argparse.ArgumentParser()
 options.add_argument("out", type=Path)
-options.add_argument("what", nargs=3, metavar=("GAME_FILE", "TRACE", "CAPTURES"))
+options.add_argument("what", nargs="+", help="GAME_FILE TRACE CAPTURES, or: made GAMES")
 options.add_argument("--recorder", type=Path, default=root)
 options.add_argument("--seeds", default="0")
 options.add_argument("--rate", default="20000")
@@ -31,16 +32,17 @@ options.add_argument("--built", type=Path, help="the Blood side, built already")
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
-SOURCES = [here / "equipment.rs", here / "rows.rs"]
-CRATES = sorted({crate for path in SOURCES for crate in re.findall(r"\b(engine_\w+|game_values)::", path.read_text(encoding="utf-8"))}) + ["zstd"]
+SOURCES = [here / name for name in ("equipment.rs", "line.rs", "made.rs", "rows.rs")]
+CRATES = sorted({crate for path in SOURCES for crate in re.findall(r"\b(engine_\w+|game_values|game_base)::", path.read_text(encoding="utf-8"))}) + ["zstd"]
 
 
-def newest(folder, name, hint):
+def built(folder, name, native=b""):
+    """The library of a crate. There may be several builds of it: the one that the crate engine-native was built with is
+    wanted, or its statics are not those that the readers see."""
     found = [*folder.glob(f"{name.replace('_', '-')}/*/out/lib{name}-*.rlib")]
     if not found:
         sys.exit(f"{name} is not built: see the head of this file")
-    # Crates built for one program belong together: the ones that the replay tool itself was linked with.
-    fitting = [path for path in found if path.stem.split("-")[-1] in hint]
+    fitting = [path for path in found if path.stem.split("-")[-1].encode() in native]
     return max(fitting or found, key=lambda path: path.stat().st_mtime)
 
 
@@ -51,10 +53,10 @@ def rust():
         shutil.copyfile(replay / name, out / name)
     for path in SOURCES:
         shutil.copyfile(path, out / path.name)
-    hint = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in build.glob("trace-replay/*/out/*.d"))
+    native = built(build, "engine_native").read_bytes()
     arguments = [f"-Ldependency={folder.as_posix()}" for folder in build.glob("*/*/out")]
     for crate in CRATES:
-        arguments += ["--extern", f"{crate}={newest(build, crate, hint).as_posix()}"]
+        arguments += ["--extern", f"{crate}={built(build, crate, native).as_posix()}"]
     (out / "arguments.txt").write_text("\n".join(arguments), encoding="utf-8")
     toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
     program = out / "equipment.exe"
