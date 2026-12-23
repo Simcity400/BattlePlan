@@ -1,7 +1,7 @@
 """Shows that pkg/x86 and pkg/lua answer as iced-x86 and the Rust app's defines do (Python 3.11+).
 
     python blood/parity/X6/compare.py --game DIR [--mod DIR ...] --work DIR [--only PART ...]
-    python blood/parity/X6/compare.py --game DIR --work DIR --wrong
+    python blood/parity/X6/compare.py --game DIR --work DIR --wrong [--only PART ...]
 
 --game and --mod are folders that hold common/defines; hoi4.exe lies in the first. The programs, the cases and the answers
 stay in --work, outside the repository. PART is made, facts, cases, noise, game, functions or lua.
@@ -99,11 +99,11 @@ class Comparison:
         run([answers, "functions", self.game / "hoi4.exe", self.work / "functions.bin"])
         run([sys.executable, OWN / "lua_cases.py", self.work / "scripts", self.game, *self.mods], self.work / "lua.txt")
 
-    def our_side(self, out="ours"):
+    def our_side(self, out="ours", dev=()):
         """Builds our program with the pinned compiler. False if that refuses it."""
         toolchain = blood.toolchain()
-        with blood.ticket(["heavy"], "build parity_x6.main"):
-            built = subprocess.run([str(toolchain / blood.PARTS[0]), "build", "parity_x6.main", "-o", str(self.work / f"{out}{EXE}")],
+        with blood.ticket(["light" if dev else "heavy"], "build parity_x6.main"):
+            built = subprocess.run([str(toolchain / blood.PARTS[0]), "build", "parity_x6.main", *dev, "-o", str(self.work / f"{out}{EXE}")],
                                    capture_output=True, env=blood.environment(toolchain, BLOOD_CPU="generic"), cwd=self.tree)
         self.said = (built.stdout + built.stderr).decode(errors="replace")
         return built.returncode == 0
@@ -173,9 +173,9 @@ class Comparison:
         self.failed += not good
         print(f"{'PASS' if good else 'FAIL'}  made: pkg/x86/x86_tests.blood expects the oracle's {len(expected)} digests", flush=True)
 
-    def wrong(self):
+    def wrong(self, parts):
         """The right code first, so that a difference comes from the wrong value and nothing else. WRONG holds a file, what
-        stands there, what goes in its place, and the part that has to notice."""
+        stands there, what goes in its place, and the part that has to notice. The decoder's cases take an optimised program; the others don't."""
         copy = self.work / "wrong"
         shutil.rmtree(copy, ignore_errors=True)
         skip = shutil.ignore_patterns(".blood", "faults", "__pycache__")
@@ -184,15 +184,15 @@ class Comparison:
         for name in ("workspace.blood", "blood-lint.json"):
             shutil.copy(TREE / name, copy / name)
         self.tree = copy
-        rust = {part: self.rust_answer(part) for part in ("facts", "cases", "lua")}
+        rust = {part: self.rust_answer(part) for part in ("facts", "cases", "lua") if part in parts}
         unchanged = [("pkg/x86/decoder.blood", "", "", part) for part in rust]
-        for file, right, bad, part in [*unchanged, *WRONG]:
+        for file, right, bad, part in [*unchanged, *(row for row in WRONG if row[3] in parts)]:
             path = copy / file
             before = path.read_text(encoding="utf-8")
             if right and before.count(right) < 1:
                 sys.exit(f"{file} no longer holds: {right}")
             path.write_text(before.replace(right, bad, 1) if right else before, encoding="utf-8", newline="\n")
-            if not self.our_side("wrong-program"):
+            if not self.our_side("wrong-program", dev=() if part == "cases" else ("--dev",)):
                 sys.exit(f"{file} does not build with the wrong value\n{self.said[-1500:]}")
             ours = self.answer(self.work / f"wrong-program{EXE}", part, "wrong")
             differs = bool(self.differences(part, rust[part], ours)[0])
@@ -212,14 +212,15 @@ def main():
     parser.add_argument("--only", action="append", choices=["made", "facts", "cases", "noise", "game", "functions", "lua"])
     parser.add_argument("--wrong", action="store_true")
     options = parser.parse_args()
+    parts = options.only or ["made", "facts", "cases", "noise", "game", "functions", "lua"]
     comparison = Comparison(options)
     comparison.rust_side()
     if options.wrong:
-        comparison.wrong()
+        comparison.wrong(parts)
     else:
         if not comparison.our_side():
             sys.exit(comparison.said)
-        for part in options.only or ["made", "facts", "cases", "noise", "game", "functions", "lua"]:
+        for part in parts:
             comparison.made() if part == "made" else comparison.compare(part)
     print(f"{comparison.failed} failed")
     return 1 if comparison.failed else 0
