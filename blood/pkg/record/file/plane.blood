@@ -120,7 +120,7 @@ pub fn Plane.put_bytes(mut plane: Plane, row: u64, value: [u8]) fails { Refused 
     plane.heap.push_bytes(value)
     plane.spans[row] = span
     plane.states[row] = .Value
-    if plane.dead >= DEAD_BYTES_KEPT && plane.dead * 2 > plane.heap.len() { plane.compact() }
+    if plane.dead >= DEAD_BYTES_KEPT && plane.dead * 2 > plane.heap.len() { plane.compact()? }
 }
 
 /// The span of `length` bytes at `from`, which must stay within 32 bits.
@@ -129,8 +129,13 @@ fn span_at(from: u64, length: u64) -> Span fails { Refused } {
     Span { from: from.to_u32(), length: length.to_u32() }
 }
 
-priv fn Plane.compact(mut plane: Plane) {
-    let packed: Vec<u8> = Vec.with_capacity(plane.heap.len().saturating_sub(plane.dead))
+/// Packs the values together again. Rows that shared a dictionary entry each get their own copy, so the values can need more
+/// room than before.
+priv fn Plane.compact(mut plane: Plane) fails { Refused } {
+    let live: u64 = 0
+    for row in 0..plane.states.len() { live += plane.bytes(row).len() }
+    let _ = span_at(0, live)?
+    let packed: Vec<u8> = Vec.with_capacity(live)
     for row in 0..plane.states.len() {
         let from = packed.len().to_u32()
         packed.push_bytes(plane.bytes(row))
