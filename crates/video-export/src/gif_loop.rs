@@ -6,7 +6,7 @@ use crate::loops::centiseconds;
 
 pub(crate) const NEUQUANT_SAMPLE: i32 = 10;
 
-pub fn lane_bytes(size: [u32; 2]) -> u64 {
+pub(crate) fn lane_bytes(size: [u32; 2]) -> u64 {
     u64::from(size[0]) * u64::from(size[1]) * 7
 }
 
