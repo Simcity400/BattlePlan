@@ -108,7 +108,7 @@ pub fn bounds(vertices: &[OrderVertex]) -> [[f32; 3]; 2] {
     bounds
 }
 
-pub fn extend_bounds(bounds: &mut [[f32; 3]; 2], other: [[f32; 3]; 2]) {
+pub(crate) fn extend_bounds(bounds: &mut [[f32; 3]; 2], other: [[f32; 3]; 2]) {
     for axis in 0..3 {
         bounds[0][axis] = bounds[0][axis].min(other[0][axis]);
         bounds[1][axis] = bounds[1][axis].max(other[1][axis]);

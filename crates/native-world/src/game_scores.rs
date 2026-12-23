@@ -20,7 +20,7 @@ pub const PARTS: [ColumnSpec; 6] = [
     part("land", "Land", "The land score in points: the game's land count times the land multiplier"),
 ];
 
-pub static GAME_SCORES: Descriptor = Descriptor {
+pub(crate) static GAME_SCORES: Descriptor = Descriptor {
     name: "world.game-scores",
     version: 1,
     title: "Game scores by country",
@@ -67,7 +67,7 @@ pub fn cell(column: &ColumnSpec, part: Part) -> Cell {
     })
 }
 
-pub struct GameScores {
+pub(crate) struct GameScores {
     shown: Shown<u32>,
     readings: HashMap<u32, [Part; 6]>,
     fields: [usize; 12],

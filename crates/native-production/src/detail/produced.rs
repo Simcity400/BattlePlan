@@ -20,13 +20,13 @@ use crate::organisations::spell_token;
 use crate::spending::DEFINITIONS_INPUT;
 
 pub const TYPE_NAME: ColumnSpec = ColumnSpec::new("type-name", CellKind::Text, "Recorded equipment type name for a produced model row").label("Type");
-pub const REWORKS: ColumnSpec = ColumnSpec::new(
+pub(crate) const REWORKS: ColumnSpec = ColumnSpec::new(
     "reworks",
     CellKind::Value,
     "Whether this type can receive a conversion or ship refit according to the recorded equipment and design definitions",
 )
 .label("Converts Or Refits");
-pub const TYPE_KEY: ColumnSpec = ColumnSpec::new("type-key", CellKind::Text, "The game's key of the design's equipment type (its archetype), for grouping in any language; not recorded when the type's token has no spelling").label("Type Key");
+pub(crate) const TYPE_KEY: ColumnSpec = ColumnSpec::new("type-key", CellKind::Text, "The game's key of the design's equipment type (its archetype), for grouping in any language; not recorded when the type's token has no spelling").label("Type Key");
 pub const FLAGS: ColumnSpec = ColumnSpec::new(
     "flags",
     CellKind::Value,
@@ -40,7 +40,7 @@ const COLUMNS: [ColumnSpec; 11] = [NAME, TYPE_NAME, categories::FACTORY, categor
 const NAMED: usize = 9;
 const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
 
-pub static PRODUCED_MODELS: Descriptor = Descriptor {
+pub(crate) static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
     version: 8,
     title: "Equipment produced by model",
@@ -270,7 +270,7 @@ fn look_of(r: &mut Reader<'_>) -> Result<NameKey, CodecError> {
     NameKey::take(r)
 }
 
-pub struct ProducedModels {
+pub(crate) struct ProducedModels {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     designs: Designs,

@@ -20,8 +20,8 @@ use crate::headless::{Driver, Woken};
 use crate::measure::Standing;
 use crate::shell::{Gpu, PrewarmedArt, Shell};
 
-pub const HOVER_POINTS: [(&str, [f32; 2]); 2] = [("a", [0.4, 0.3]), ("b", [0.5, 0.55])];
-pub const PLAYING_AT: [(&str, f64); 2] = [("a", 2.5), ("b", 0.7)];
+pub(crate) const HOVER_POINTS: [(&str, [f32; 2]); 2] = [("a", [0.4, 0.3]), ("b", [0.5, 0.55])];
+pub(crate) const PLAYING_AT: [(&str, f64); 2] = [("a", 2.5), ("b", 0.7)];
 const INDEX: &str = "index.md";
 const MANIFEST: &str = "manifest.json";
 const SHOWN_UNPICTURED: usize = 100;
@@ -176,11 +176,11 @@ pub fn file(state: State, frame: Option<&str>, view: Option<&str>, scheme: Schem
     format!("{name}-{}.png", scheme.name())
 }
 
-pub fn hour_label(hour: i32) -> String {
+pub(crate) fn hour_label(hour: i32) -> String {
     data::date(hour).map_or_else(|| hour.to_string(), |date| date.replace('.', "-"))
 }
 
-pub fn least_layout(placements: &[Placement], across: u32, least_rows: impl Fn(&Placement) -> u16) -> Vec<Placement> {
+pub(crate) fn least_layout(placements: &[Placement], across: u32, least_rows: impl Fn(&Placement) -> u16) -> Vec<Placement> {
     let across = across.max(1);
     let mut order: Vec<&Placement> = placements.iter().collect();
     order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
@@ -282,7 +282,7 @@ pub fn settle(job: &Job, pages: &[PageInfo], views: &[View], reply: Result<JobRe
     settle_outcome(job, pages, views, reply, error, &BTreeMap::new(), place)
 }
 
-pub fn settle_outcome(
+pub(crate) fn settle_outcome(
     job: &Job,
     pages: &[PageInfo],
     views: &[View],
@@ -626,7 +626,7 @@ struct History {
 
 fn history(path: &Path, branch: Option<u64>, cache_root: Option<&Path>) -> Result<History, Failure> {
     use recorder_forms::recorded::{Viewed, Views};
-    let Viewed { recorded, views } = recorder_forms::recorded::open_immediate(path, replay::campaign::recorded::Threads::Global, cache_root).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
+    let Viewed { recorded, views, .. } = recorder_forms::recorded::open_immediate(path, replay::campaign::recorded::Threads::Global, cache_root).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
     let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
@@ -776,7 +776,7 @@ impl Seed {
         let user = asked.user.clone().or(detected.user);
         let chosen = platform::Folders::under(&data_root, &data_root).with_cache(&cache);
         let args = crate::args::Args { data: Some(data_root), headless: true, game: game.clone(), user: user.clone(), ..crate::args::Args::default() };
-        let (folders, set_aside) = crate::entry::folders(&args, chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
+        let (folders, set_aside) = crate::entry::folders(&args, &chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
         let overrides = crate::entry::overrides(&args, set_aside);
         let (recording, reader) = content_reader_layers::with_install_dirs(
             game.clone().unwrap_or_default(),

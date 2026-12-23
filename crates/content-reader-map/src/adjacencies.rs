@@ -5,7 +5,7 @@ use content_reader_parser::{fields::invalid, fixed5::decimal_i32};
 
 pub const SEA_CROSSING: u8 = 1;
 pub const RIVER: u8 = 2;
-pub const LARGE_RIVER: u8 = 3;
+pub(crate) const LARGE_RIVER: u8 = 3;
 pub const IMPASSABLE: u8 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

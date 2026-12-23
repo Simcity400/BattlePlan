@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 
 pub const KILLS_UNKNOWN: &str = "A battle exit's losses or pending damage was not recorded, so this division's kills are not known from then on";
 
@@ -8,23 +7,19 @@ pub const HISTORY_AWARDS: u8 = 2;
 
 pub const HISTORY_OPERATION: i32 = 12;
 pub const HISTORY_OPERATION_EXCELLED: i32 = 13;
-pub const HISTORY_CUSTOM: i32 = 16;
-pub const HISTORY_NAVAL_COMBAT: i32 = 23;
-pub const HISTORY_NAVAL_COMBAT_EXCELLED: i32 = 24;
+pub(crate) const HISTORY_CUSTOM: i32 = 16;
+pub(crate) const HISTORY_NAVAL_COMBAT: i32 = 23;
+pub(crate) const HISTORY_NAVAL_COMBAT_EXCELLED: i32 = 24;
 
 pub const BATTLE_TITLE: &str = "Land Battle";
-pub const STATUS_AWARDED: &str = "Awarded";
+pub(crate) const STATUS_AWARDED: &str = "Awarded";
 pub const STATUS_TOOK_PART: &str = "Took Part";
-pub const STATUS_CITED: &str = "Cited";
+pub(crate) const STATUS_CITED: &str = "Cited";
 
-pub const EXP_LEVEL_PREFIX: &str = "UNIT_LEVEL_";
+pub(crate) const EXP_LEVEL_PREFIX: &str = "UNIT_LEVEL_";
 
 pub fn enemy_killed_men(raw: i64) -> i64 {
     raw.saturating_add(50_000) / 100_000
-}
-
-pub fn enemy_killed_men_i32(raw: i64) -> i32 {
-    i32::try_from(enemy_killed_men(raw)).unwrap_or(i32::MAX)
 }
 
 pub fn manpower_sum(amounts: impl IntoIterator<Item = i32>) -> i32 {
@@ -68,10 +63,6 @@ pub fn history_list(key: u128) -> u8 {
 
 pub fn history_ordinal(key: u128) -> u32 {
     key as u32
-}
-
-pub fn is_award_key(key: u128) -> bool {
-    history_list(key) == HISTORY_AWARDS
 }
 
 pub fn history_status(award: bool, kind: i32) -> Option<&'static str> {
@@ -128,20 +119,4 @@ pub fn single_side_country(primary: &[u32], secondary: &[u32]) -> Option<u32> {
     let mut refs = primary.iter().chain(secondary);
     let first = *refs.next()?;
     refs.all(|&r| r == first).then_some(first)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DivisionRank {
-    pub medals: i32,
-    pub experience: Option<i64>,
-    pub casualties: Option<i32>,
-    pub id: u64,
-}
-
-pub fn division_rank_cmp(a: DivisionRank, b: DivisionRank) -> Ordering {
-    b.medals
-        .cmp(&a.medals)
-        .then_with(|| b.experience.cmp(&a.experience))
-        .then_with(|| b.casualties.cmp(&a.casualties))
-        .then_with(|| a.id.cmp(&b.id))
 }

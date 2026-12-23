@@ -3,9 +3,9 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 pub const NO_FRAME: &str = "event feed witness has no open detour frame";
 pub const OTHER_FRAME: &str = "event feed witness reached another detour's frame";
-pub const WITNESS_ALLOCATION: &str = "event feed detour witness allocation failed";
-pub const WITNESS_ABANDONED: &str = "event feed detour witness abandoned before publication";
-pub const WITNESS_RESET: &str = "event feed detour witnesses were reset before publication";
+pub(crate) const WITNESS_ALLOCATION: &str = "event feed detour witness allocation failed";
+pub(crate) const WITNESS_ABANDONED: &str = "event feed detour witness abandoned before publication";
+pub(crate) const WITNESS_RESET: &str = "event feed detour witnesses were reset before publication";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Witness {
@@ -22,7 +22,7 @@ pub(crate) enum Witness {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Unit {
+pub enum Unit {
     AutoActivation,
     ScriptedActivation,
     TimedSelection,

@@ -135,7 +135,7 @@ pub fn frame_index(shape: u32, allegiance: Allegiance) -> u32 {
     shape * FRAMES_PER_SHAPE + allegiance.index()
 }
 
-pub fn dot_cutoff(capital: bool, victory_points: i32, defines: &LabelDefines) -> f32 {
+pub(crate) fn dot_cutoff(capital: bool, victory_points: i32, defines: &LabelDefines) -> f32 {
     let [low, high] = defines.dot_cutoff;
     if capital {
         defines.capital_cutoff[0]
@@ -145,7 +145,7 @@ pub fn dot_cutoff(capital: bool, victory_points: i32, defines: &LabelDefines) ->
     }
 }
 
-pub fn text_cutoff(capital: bool, victory_points: i32, defines: &LabelDefines) -> f32 {
+pub(crate) fn text_cutoff(capital: bool, victory_points: i32, defines: &LabelDefines) -> f32 {
     let [low, high] = defines.text_cutoff;
     if capital {
         defines.capital_cutoff[1]

@@ -195,7 +195,7 @@ pub fn format_chip(chip: Chip, hour: i32) -> String {
     }
 }
 
-pub fn format_hour_of_day(hour: i32) -> Option<String> {
+pub(crate) fn format_hour_of_day(hour: i32) -> Option<String> {
     game_date(hour).map(|date| format_time(date.hour))
 }
 

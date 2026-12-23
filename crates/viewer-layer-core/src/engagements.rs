@@ -16,6 +16,7 @@ use viewer_engagements::{
 };
 use viewer_foundation::{country_index::CountryIndex, visibility::Relations};
 
+#[derive(Clone)]
 pub struct Index {
     pub history: Arc<History>,
     pub branch: BranchId,
@@ -27,7 +28,7 @@ const READ: [TableId; 3] = [TableId::LandCombats, TableId::NavalCombats, TableId
 
 const WHOLE: Duration = Duration::from_secs(120);
 
-pub const REBUILT_FROM: [TableId; 15] = [
+pub(crate) const REBUILT_FROM: [TableId; 15] = [
     TableId::Countries,
     TableId::CountryLinks,
     TableId::CountryAppearance,
@@ -64,7 +65,7 @@ impl Kind {
 }
 
 pub struct Engagements {
-    index: Option<Index>,
+    index: Index,
     retiring: RetirementFlag,
     viewer: Option<u32>,
     reads_vision: bool,
@@ -83,7 +84,7 @@ pub struct Engagements {
 pub const KINDS: [&str; 2] = ["land", "naval"];
 
 impl Engagements {
-    pub fn new(index: Option<Index>, viewer: Option<u32>) -> Self {
+    pub fn new(index: Index, viewer: Option<u32>) -> Self {
         Self {
             index,
             retiring: RetirementFlag::default(),
@@ -124,8 +125,7 @@ impl Engagements {
 
 
     pub fn fresh(&self) -> Self {
-        let index = self.index.as_ref().map(|index| Index { history: Arc::clone(&index.history), branch: index.branch });
-        Self { sides: self.sides, reads_vision: self.reads_vision, columns: self.columns.clone(), ..Self::new(index, self.viewer) }
+        Self { sides: self.sides, reads_vision: self.reads_vision, columns: self.columns.clone(), ..Self::new(self.index.clone(), self.viewer) }
     }
 
     fn read_all(&mut self) {
@@ -160,12 +160,12 @@ impl Engagements {
             }
             return;
         };
-        let provenance = self.index.as_ref().map_or(Provenance::Unindexed, |index| index.history.provenance(index.branch, head, viewer));
+        let provenance = self.index.history.provenance(self.index.branch, head, viewer);
         let held = &self.kinds[kind];
         let from = held.at.filter(|_| !held.all && provenance == held.provenance);
-        let changed = match (from, provenance, &self.index) {
-            (Some(from), Provenance::Indexed, Some(index)) => index.history.flags_changed(kind, index.branch, from, head, viewer),
-            (Some(from), provenance, _) if from == head || !rebuilds(provenance) => Some(Vec::new()),
+        let changed = match (from, provenance) {
+            (Some(from), Provenance::Indexed) => self.index.history.flags_changed(kind, self.index.branch, from, head, viewer),
+            (Some(from), provenance) if from == head || !rebuilds(provenance) => Some(Vec::new()),
             _ => None,
         };
         let marks: Vec<u64> = match changed {
@@ -202,11 +202,7 @@ impl Engagements {
                 self.changed.mark(KINDS[kind], combat);
             }
         }
-        let looked = match &self.index {
-            Some(index) => index.history.lookup(kind, index.branch, head, viewer, &asked),
-            None => Err(Provenance::Unindexed),
-        };
-        let found = match looked {
+        let found = match self.index.history.lookup(kind, self.index.branch, head, viewer, &asked) {
             Ok(found) => found,
             Err(provenance) if rebuilds(provenance) => {
                 let rebuilt = self.rebuilt(mirrors, viewer, head);
@@ -236,7 +232,7 @@ impl Engagements {
     }
 
     fn rebuild(&mut self, mirrors: &Mirrors, viewer: u32, head: Hour) -> Option<CombatFlags> {
-        let branch = self.index.as_ref().map_or(0, |index| index.branch);
+        let branch = self.index.branch;
         let mut frame = DecodedFrame { branch, hour: head, tables: std::array::from_fn(|index| not_declared(TableId::ALL[index])), metrics: Metrics::default() };
         for (table, columns) in REBUILT_FROM.iter().zip(&self.columns) {
             let Some(mirror) = mirrors.get(*table) else { continue };
@@ -266,15 +262,12 @@ impl Engagements {
         Some(bytes)
     }
 
-    pub fn history(&self) -> Option<&Arc<History>> {
-        self.index.as_ref().map(|index| &index.history)
+    pub fn history(&self) -> &Arc<History> {
+        &self.index.history
     }
 
     fn take_player(&mut self, mirrors: &Mirrors) {
-        let player = match (&self.index, self.viewer, self.player_hour(mirrors)) {
-            (Some(index), Some(viewer), Some(hour)) => index.history.recording_player(index.branch, hour, viewer),
-            _ => false,
-        };
+        let player = self.viewer.zip(self.player_hour(mirrors)).is_some_and(|(viewer, hour)| self.index.history.recording_player(self.index.branch, hour, viewer));
         if player != self.player_is_viewer {
             self.player_is_viewer = player;
             self.kinds[NAVAL].all = true;
@@ -287,10 +280,10 @@ impl Engagements {
     }
 
     fn wait_for_the_fold(&self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        let (Some(index), Some(viewer), true) = (&self.index, self.viewer, settling.strict()) else { return Ok(()) };
+        let Some(viewer) = self.viewer.filter(|_| settling.strict()) else { return Ok(()) };
         for kind in [LAND, NAVAL] {
             if let Some(head) = self.head(mirrors, kind) {
-                index.history.reached_while(index.branch, head, viewer, WHOLE, || !self.retiring.requested());
+                self.index.history.reached_while(self.index.branch, head, viewer, WHOLE, || !self.retiring.requested());
                 if self.retiring.requested() {
                     return Err(io::Error::from(io::ErrorKind::Interrupted));
                 }
@@ -318,7 +311,7 @@ impl<S: crate::layers::Stage> crate::layers::Draw<S> for Engagements {}
 
 impl Layer for Engagements {
     fn retirement(&self) -> Option<Retirement> {
-        let history = Arc::clone(&self.index.as_ref()?.history);
+        let history = Arc::clone(&self.index.history);
         let stop = self.retiring.handle();
         Some(Box::new(move || {
             stop();

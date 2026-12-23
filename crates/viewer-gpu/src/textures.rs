@@ -18,7 +18,7 @@ mod intel_cells;
 pub use intel_cells::{IntelCells, IntelCellsCache};
 
 pub use map_display_data::SNOW_MUD_BLOCK;
-pub const FOW_BLOCK: u32 = 6;
+pub(crate) const FOW_BLOCK: u32 = 6;
 pub fn fow_size(map: MapSize) -> [u32; 2] {
     [map.width / FOW_BLOCK, map.height / FOW_BLOCK]
 }
@@ -30,7 +30,7 @@ pub fn gradient_size(map: MapSize) -> [u32; 2] {
     ]
 }
 
-pub fn gradient_layer_height(map: MapSize) -> f32 {
+pub(crate) fn gradient_layer_height(map: MapSize) -> f32 {
     (map.height / gradient_math::DIVISOR) as f32
 }
 
@@ -188,7 +188,7 @@ pub fn load_file<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_
     }
 }
 
-pub fn load_file_transient<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_reader_image::Bytes>>(name: &str, read: Read<'_, B>, decode: Decode) -> io::Result<dds::Texture> {
+pub(crate) fn load_file_transient<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_reader_image::Bytes>>(name: &str, read: Read<'_, B>, decode: Decode) -> io::Result<dds::Texture> {
     match resources::texture_transient(name.as_bytes(), read, decode)? {
         Ok(texture) => Ok(texture.image),
         Err(NoTexture::Missing(tried)) => Err(io::Error::new(
@@ -231,7 +231,7 @@ pub fn sampled_heights(
         .then_some((size, texels))
 }
 
-pub fn check_upload(label: &str, texture: &dds::Texture, space: ColorSpace) -> io::Result<()> {
+pub(crate) fn check_upload(label: &str, texture: &dds::Texture, space: ColorSpace) -> io::Result<()> {
     let cube = texture.faces == 6;
     if texture.faces != 1 && !cube {
         return Err(invalid(format!(
@@ -1031,57 +1031,79 @@ pub fn terrain_id_texture(
     if size.contains(&0) {
         return Err(invalid("terrain bitmap has no pixels"));
     }
-    let format = wgpu::TextureFormat::Rgba8Unorm;
-    let texture = create_data_texture(device, "TerrainIDMap", size, format);
-    let rows = (UPLOAD_STRIP_BYTES / (width as usize * 4)).max(1);
-    terrain_id_strips(width, height, indices, atlas, rows, |y, strip| {
-        let mut dst = texture.as_image_copy();
-        dst.origin.y = y;
-        let size = wgpu::Extent3d {
-            width,
-            height: (strip.len() / (width as usize * 4)) as u32,
-            depth_or_array_layers: 1,
-        };
-        write_texture_bounded(device, queue, dst, strip, width * 4, size, format);
-    })?;
-    Ok(Bound::new(texture, &Default::default()))
-}
-
-fn terrain_id_strips(
-    width: u32,
-    height: u32,
-    indices: &[u8],
-    atlas: &[u8; 256],
-    rows: usize,
-    mut write: impl FnMut(u32, &[u8]),
-) -> io::Result<()> {
-    let (w, h) = (width as usize, height as usize);
-    if indices.len() != w * h || w == 0 || h == 0 {
+    if indices.len() != width as usize * height as usize {
         return Err(invalid(format!(
             "terrain bitmap is {width}x{height} but carries {} indices",
             indices.len()
         )));
     }
-    let at = |x: usize, z: usize| -> u8 {
-        let row = h - 1 - z.min(h - 1);
-        atlas[indices[row * w + x.min(w - 1)] as usize]
-    };
-    let mut strip = Vec::with_capacity(rows.min(h) * w * 4);
-    for start in (0..h).step_by(rows) {
-        strip.clear();
-        for z in start..(start + rows).min(h) {
-            for x in 0..w {
-                let base = at(x, z);
-                let right = at(x + 1, z);
-                let up = at(x, z + 1);
-                let up_right = at(x + 1, z + 1);
-                let same = base == right && base == up && base == up_right;
-                strip.extend_from_slice(&[up, right, if same { base.wrapping_add(100) } else { base }, up_right]);
-            }
-        }
-        write(start as u32, &strip);
+    let format = wgpu::TextureFormat::R8Uint;
+    let source = create_data_texture(device, "terrain palette indices", size, format);
+    write_texels(Some(device), queue, &source, size, 1, format, indices);
+    let texture = texture_2d(
+        device,
+        "TerrainIDMap",
+        extent(size),
+        1,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        &[],
+    );
+    let atlas = super::gpu_contract::buffer(device, "terrain atlas tiles", wgpu::BufferUsages::UNIFORM, atlas)?;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("TerrainIDMap"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("terrain_ids.wgsl").into()),
+    });
+    shader_pipeline::gpu::stats::build();
+    let pipeline = shader_pipeline::gpu::create_compute_pipeline(
+        device,
+        &wgpu::ComputePipelineDescriptor {
+            label: Some("TerrainIDMap"),
+            layout: None,
+            module: &module,
+            entry_point: Some("identify"),
+            compilation_options: Default::default(),
+            cache: None,
+        },
+    );
+    let bindings = shader_pipeline::gpu::stats::create_bind_group(
+        device,
+        &wgpu::BindGroupDescriptor {
+            label: Some("TerrainIDMap"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&source.create_view(&Default::default())),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: atlas.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())),
+                },
+            ],
+        },
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        shader_pipeline::gpu::stats::pipeline();
+        pass.set_pipeline(&pipeline);
+        shader_pipeline::gpu::stats::bind();
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }
-    Ok(())
+    queue.submit([encoder.finish()]);
+    Ok(Bound::new(
+        texture,
+        &wgpu::TextureViewDescriptor {
+            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+            ..Default::default()
+        },
+    ))
 }
 
 pub fn clear_intel_map(map: &MapData) -> io::Result<IntelMap> {

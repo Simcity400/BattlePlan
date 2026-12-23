@@ -178,7 +178,7 @@ pub fn walk_controllers(
     )
 }
 
-pub fn walk_controllers_buffer(
+pub(crate) fn walk_controllers_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

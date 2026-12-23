@@ -36,7 +36,7 @@ impl Defines {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Disclosure {
+pub(crate) struct Disclosure {
     pub fraction: i64,
     pub basic: bool,
     pub standard: bool,

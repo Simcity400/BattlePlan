@@ -16,20 +16,20 @@ use crate::lend_lease_balance::slot_of;
 
 pub const COL_DESIGN: &str = "design";
 pub const COL_ART: &str = "art";
-pub const COL_LICENCES: &str = "licences";
-pub const COL_REQUIRED: &str = "required";
-pub const COL_PAID: &str = "paid";
-pub const COL_PAID_IC: &str = "paid-ic";
-pub const COL_PRODUCTION: &str = "production";
-pub const COL_UNLINKED: &str = "unlinked";
+pub(crate) const COL_LICENCES: &str = "licences";
+pub(crate) const COL_REQUIRED: &str = "required";
+pub(crate) const COL_PAID: &str = "paid";
+pub(crate) const COL_PAID_IC: &str = "paid-ic";
+pub(crate) const COL_PRODUCTION: &str = "production";
+pub(crate) const COL_UNLINKED: &str = "unlinked";
 pub const UNREAD: &str = "Licences between these countries were not read at this hour";
-pub const NO_LICENCE: &str = "Licensed Lines Matching No Licence";
-pub const SEVERAL_LICENCES: &str = "Licensed Lines Matching Several Licences";
+pub(crate) const NO_LICENCE: &str = "Licensed Lines Matching No Licence";
+pub(crate) const SEVERAL_LICENCES: &str = "Licensed Lines Matching Several Licences";
 pub const DECIMALS: u8 = 5;
 
 const LINES_UNREAD: &str = "Which production lines run on a licence was not read at this hour";
 
-pub static LICENCES: Descriptor = Descriptor {
+pub(crate) static LICENCES: Descriptor = Descriptor {
     name: "economy.licences",
     version: 1,
     title: "Production licences between countries",
@@ -93,7 +93,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Licences::new(facts), facts, DATASET.inputs),
 };
 
-pub static LICENCE_TOTALS: Descriptor = Descriptor {
+pub(crate) static LICENCE_TOTALS: Descriptor = Descriptor {
     name: "economy.licence-totals",
     version: 2,
     title: "Licensed production and licence payments in IC over time",
@@ -117,7 +117,7 @@ pub static LICENCE_TOTALS: Descriptor = Descriptor {
     missing: "The sums run from the branch's first hour, across loads; an hour economy.licences refuses, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why; a licence that ends keeps its total",
 };
 
-pub static TOTALS_DATASET: Dataset = Dataset {
+pub(crate) static TOTALS_DATASET: Dataset = Dataset {
     descriptor: &LICENCE_TOTALS,
     inputs: &INPUTS,
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
@@ -188,7 +188,7 @@ struct Linked {
     unplaced: u32,
 }
 
-pub struct Licences {
+pub(crate) struct Licences {
     shown: Shown<Id>,
     shown_ids: BTreeSet<Id>,
     keyed: Keyed,

@@ -5,7 +5,7 @@ use std::sync::{Arc, mpsc};
 use viewer_aircraft::aircraft::{AircraftAssets, PlayerAircraft};
 
 #[derive(Default)]
-pub struct FlyAircraft {
+pub(crate) struct FlyAircraft {
     choice: Option<String>,
     bake: Option<Bake>,
     reported: Option<FlyAircraftStatus>,
@@ -56,7 +56,7 @@ impl FlyAircraft {
         }
     }
 
-    pub fn forget_reported(&mut self) {
+    pub(crate) fn forget_reported(&mut self) {
         self.reported = None;
     }
 

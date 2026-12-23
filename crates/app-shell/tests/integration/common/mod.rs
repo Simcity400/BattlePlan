@@ -13,6 +13,24 @@ pub mod served;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[used]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+static OWN_FOLDERS: extern "C" fn() = take_folders_of_the_tests;
+
+extern "C" fn take_folders_of_the_tests() {
+    let temp = std::env::temp_dir();
+    let shared = std::path::absolute(&temp).unwrap_or(temp).join("battleplan-test-user");
+    for name in ["BATTLEPLAN_AGENT_DIR", "BATTLEPLAN_CACHE", "BATTLEPLAN_FORM_CACHE", "BATTLEPLAN_TEST_SHADER_CACHE"] {
+        // SAFETY: this runs before main, so no other thread of this program reads or writes the environment.
+        unsafe { std::env::remove_var(name) };
+    }
+    for (name, folder) in platform::redirect(&shared, &shared) {
+        // SAFETY: this runs before main, so no other thread of this program reads or writes the environment.
+        unsafe { std::env::set_var(name, folder) };
+    }
+}
+
 pub fn one_pixel_per_point() -> String {
     app_state::settings::interface_zoom(app_state::settings::DEFAULT_INTERFACE_SCALE).recip().to_string()
 }
@@ -31,6 +49,11 @@ pub fn battleplan() -> String {
 
 pub fn manifest_dir() -> PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+}
+
+pub fn files_in(folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    entries.flat_map(|path| if path.is_dir() { files_in(&path) } else { vec![path] }).collect()
 }
 
 pub fn save_folders(profile: &Path, game: &Path, user: &Path) {

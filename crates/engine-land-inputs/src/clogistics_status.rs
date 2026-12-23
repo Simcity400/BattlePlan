@@ -22,13 +22,13 @@ pub mod availability;
 
 pub const VTABLE_RVA: Rva = Rva(0x02a2_ec48);
 pub const SERIES: usize = 0x08;
-pub const SERIES_COUNT: u32 = 19;
+pub(crate) const SERIES_COUNT: u32 = 19;
 pub const COUNTRY: usize = 0x20;
-pub const STOCK_SERIES: u32 = 15;
+pub(crate) const STOCK_SERIES: u32 = 15;
 #[cfg(test)]
-pub const BALANCE_SERIES: u32 = 16;
-pub const STOCK_ROLL_UP: i32 = 0;
-pub const BALANCE_ROLL_UP: i32 = 1;
+pub(crate) const BALANCE_SERIES: u32 = 16;
+pub(crate) const STOCK_ROLL_UP: i32 = 0;
+pub(crate) const BALANCE_ROLL_UP: i32 = 1;
 
 const STATUS_BYTES: usize = COUNTRY + 8;
 const HISTORY_BYTES: usize = cloop_history::FIELD_COUNT + 4;

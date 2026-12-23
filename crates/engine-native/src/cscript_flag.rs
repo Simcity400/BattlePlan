@@ -32,7 +32,7 @@ const FIELDS: [RecordField; 3] = [
         len: 12,
     },
 ];
-pub const FIELD_BYTES: usize = 36;
+pub(crate) const FIELD_BYTES: usize = 36;
 pub const LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&FIELDS, FIELD_BYTES).expect("script flag field layout");
 

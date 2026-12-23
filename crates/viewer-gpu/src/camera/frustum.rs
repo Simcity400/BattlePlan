@@ -28,7 +28,7 @@ pub fn corners(camera: &Camera, viewport: [u32; 2], near: f32, far: f32) -> [[f3
     out
 }
 
-pub fn turned_corners(camera: &Camera, viewport: [u32; 2], near: f32, far: f32, turn: f32) -> Option<[[f32; 3]; 8]> {
+pub(crate) fn turned_corners(camera: &Camera, viewport: [u32; 2], near: f32, far: f32, turn: f32) -> Option<[[f32; 3]; 8]> {
     let [right, up, forward] = camera.axes();
     let tangent_y = (camera.lens_for(viewport).fov_y * 0.5).tan();
     let tangent_x = tangent_y * viewport[0].max(1) as f32 / viewport[1].max(1) as f32;

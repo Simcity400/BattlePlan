@@ -121,7 +121,7 @@ impl PathSearch {
 pub struct AskedPairs(BTreeMap<MemoKey, Entry>);
 
 impl AskedPairs {
-    pub fn share_a_pair(&self, other: &Self) -> bool {
+    pub(crate) fn share_a_pair(&self, other: &Self) -> bool {
         let (small, large) = if self.0.len() <= other.0.len() {
             (self, other)
         } else {
@@ -454,7 +454,7 @@ impl AskedSoFar<'_> {
     }
 }
 
-pub struct PartPaths<'p, 'a> {
+pub(crate) struct PartPaths<'p, 'a> {
     hour: &'p HourPaths<'a>,
     ledger: Ledger<'p>,
 }
@@ -467,7 +467,7 @@ impl<'p, 'a> PartPaths<'p, 'a> {
         }
     }
 
-    pub fn into_asked(self) -> AskedPairs {
+    pub(crate) fn into_asked(self) -> AskedPairs {
         self.ledger.own.into_inner()
     }
 }

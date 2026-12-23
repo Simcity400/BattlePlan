@@ -50,7 +50,7 @@ impl Candidate<'_> {
     }
 }
 
-pub fn designer_subunit(candidates: &[Candidate<'_>], design: &Design<'_>) -> Option<usize> {
+pub(crate) fn designer_subunit(candidates: &[Candidate<'_>], design: &Design<'_>) -> Option<usize> {
     candidates
         .iter()
         .enumerate()
@@ -77,7 +77,7 @@ fn adds_own(index: usize) -> bool {
     matches!(index, 0 | 6..=16 | 35..=43 | 56..=61 | 65..=67 | 69 | 70 | 74 | 75)
 }
 
-pub fn designer_stat(subunit: Subunit<'_>, index: usize, equipment: i64) -> i64 {
+pub(crate) fn designer_stat(subunit: Subunit<'_>, index: usize, equipment: i64) -> i64 {
     let own = subunit.stats.get(index).copied().unwrap_or(0);
     let factor = subunit.stats.get(MAX_STRENGTH_FACTOR).filter(|_| index == MAX_STRENGTH).map_or(SCALE, |bonus| bonus.wrapping_add(SCALE));
     let mut multiplier = scaled(own.wrapping_add(SCALE), SCALE);
@@ -101,7 +101,7 @@ pub struct Limits {
     pub max_casualty_trickleback: i64,
 }
 
-pub fn limited_stat(index: usize, value: i64, limits: Limits) -> i64 {
+pub(crate) fn limited_stat(index: usize, value: i64, limits: Limits) -> i64 {
     match index {
         BUILD_COST_IC => value.max(10_000),
         RELIABILITY | SUPPLY_CONSUMPTION => value.max(0),
@@ -110,7 +110,7 @@ pub fn limited_stat(index: usize, value: i64, limits: Limits) -> i64 {
     }
 }
 
-pub fn add_scaled(stats: &mut [i64], added: &std::collections::BTreeMap<usize, i64>, scale: i64, limits: Limits) {
+pub(crate) fn add_scaled(stats: &mut [i64], added: &std::collections::BTreeMap<usize, i64>, scale: i64, limits: Limits) {
     for (&index, &value) in added {
         let Some(held) = stats.get_mut(index) else { continue };
         *held = match index {
@@ -126,7 +126,7 @@ pub fn add_scaled(stats: &mut [i64], added: &std::collections::BTreeMap<usize, i
     }
 }
 
-pub fn rounded_whole(raw: i64) -> i64 {
+pub(crate) fn rounded_whole(raw: i64) -> i64 {
     let (whole, rest) = (raw / SCALE, raw % SCALE);
     if rest > 49_999 {
         whole + 1
@@ -137,6 +137,6 @@ pub fn rounded_whole(raw: i64) -> i64 {
     }
 }
 
-pub fn plane_supply_use(wing_size: i32, need_factor: i64) -> i64 {
+pub(crate) fn plane_supply_use(wing_size: i32, need_factor: i64) -> i64 {
     i64::from(wing_size).wrapping_mul(need_factor).wrapping_mul(1_000).wrapping_div(SCALE)
 }

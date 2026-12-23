@@ -9,7 +9,7 @@ use viewer_combat::focus::Held;
 use viewer_combat::stack::{Pane, Stack};
 use viewer_map_modes::map_mode::{MapMode, Stock};
 
-pub const DEFAULT_SLOTS: [Stock; 11] = [
+pub(crate) const DEFAULT_SLOTS: [Stock; 11] = [
     Stock::Default,
     Stock::StrategicNavy,
     Stock::StrategicAir,
@@ -62,7 +62,7 @@ struct PickerCache {
     drawn: picker::PickerDrawn,
 }
 
-pub struct PickerState {
+pub(crate) struct PickerState {
     pub radar: bool,
     pub picker: picker::Picker,
     pub open: Open,
@@ -305,12 +305,12 @@ fn localised(document: &Document, key: &str) -> String {
         .unwrap_or_else(|_| key.to_owned())
 }
 
-pub const RESOURCES_HIDDEN: &str = "Zoom in to see resources";
-pub const NO_RAIDS: &str = "No raids are under way";
-pub const RAIDS_FAR: &str = "Zoom in to see raids";
-pub const RAIDS_NEAR: &str = "Zoom out to see raids";
+pub(crate) const RESOURCES_HIDDEN: &str = "Zoom in to see resources";
+pub(crate) const NO_RAIDS: &str = "No raids are under way";
+pub(crate) const RAIDS_FAR: &str = "Zoom in to see raids";
+pub(crate) const RAIDS_NEAR: &str = "Zoom out to see raids";
 
-pub fn quiet_hint(mode: &MapMode, quiet: map_display_data::landscape::Quiet, country: &str) -> (String, String) {
+pub(crate) fn quiet_hint(mode: &MapMode, quiet: map_display_data::landscape::Quiet, country: &str) -> (String, String) {
     let words = match quiet {
         map_display_data::landscape::Quiet::Occupies { .. } => format!("{country} occupies no states"),
         map_display_data::landscape::Quiet::Networks { .. } => format!("{country} has no intelligence networks"),
@@ -318,7 +318,7 @@ pub fn quiet_hint(mode: &MapMode, quiet: map_display_data::landscape::Quiet, cou
     (mode.token(), words)
 }
 
-pub fn zoom_hints(document: &Document, camera: Option<viewer_gpu::camera::Placement>) -> Vec<(String, String)> {
+pub(crate) fn zoom_hints(document: &Document, camera: Option<viewer_gpu::camera::Placement>) -> Vec<(String, String)> {
     let resources = MapMode::Stock(Stock::Resources);
     let hidden = camera.filter(|camera| camera.pose == viewer_gpu::camera::Pose::Map).is_some_and(|camera| {
         document.resource_icons.as_ref().is_ok_and(|icons| {
@@ -335,7 +335,7 @@ pub fn mode_line(button: &ModeButton) -> String {
     }
 }
 
-pub fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {
+pub(crate) fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {
     match mode {
         MapMode::Stock(stock) => ModeButton {
             token: mode.token(),
@@ -363,7 +363,7 @@ pub fn mode_button(document: &Document, mode: &MapMode) -> ModeButton {
     }
 }
 
-pub fn all_modes(document: &Document, four_buttons: bool) -> Vec<MapMode> {
+pub(crate) fn all_modes(document: &Document, four_buttons: bool) -> Vec<MapMode> {
     Stock::ALL
         .into_iter()
         .skip(*configurable(document).start())
@@ -410,7 +410,7 @@ pub fn slot_modes(document: &Document, configured: &[String]) -> Vec<MapMode> {
         .collect()
 }
 
-pub fn mode_hover(
+pub(crate) fn mode_hover(
     mode: &MapMode,
     region: bool,
     opinion_thresholds: [i32; 2],
@@ -452,7 +452,7 @@ pub fn mode_hover(
     }
 }
 
-pub fn mode_hover_tables(mode: &MapMode) -> &'static [replay_data::rows::TableId] {
+pub(crate) fn mode_hover_tables(mode: &MapMode) -> &'static [replay_data::rows::TableId] {
     if matches!(
         mode,
         MapMode::Stock(Stock::Factions | Stock::Players | Stock::Raids | Stock::Terrain)
@@ -463,7 +463,7 @@ pub fn mode_hover_tables(mode: &MapMode) -> &'static [replay_data::rows::TableId
     viewer_counter_products::map::province_tooltips::tables_for(&sample)
 }
 
-pub fn picks_region(kind: Option<content_reader_map::map::ProvinceKind>, region: Option<u32>) -> bool {
+pub(crate) fn picks_region(kind: Option<content_reader_map::map::ProvinceKind>, region: Option<u32>) -> bool {
     kind == Some(content_reader_map::map::ProvinceKind::Sea) && region.is_some()
 }
 
@@ -471,7 +471,7 @@ pub fn four_buttons(document: &Document) -> bool {
     document.frame().map_or(true, four_buttons_at)
 }
 
-pub fn four_buttons_at(frame: &replay_frame::frame::DecodedFrame) -> bool {
+pub(crate) fn four_buttons_at(frame: &replay_frame::frame::DecodedFrame) -> bool {
     frame
         .complete::<replay_data::rows::tables::SimulationFeatures>()
         .ok()
@@ -479,7 +479,7 @@ pub fn four_buttons_at(frame: &replay_frame::frame::DecodedFrame) -> bool {
         .is_none_or(|mask| mask & FOURTH_BUTTON_DLC != 0)
 }
 
-pub fn control_id(control: &Control) -> Option<String> {
+pub(crate) fn control_id(control: &Control) -> Option<String> {
     match control {
         Control::Slot(slot) => Some(crate::keys::slot_id(*slot)),
         Control::Toggle(name) => crate::keys::toggle_id(name).map(str::to_owned),
@@ -489,12 +489,12 @@ pub fn control_id(control: &Control) -> Option<String> {
     }
 }
 
-pub fn authored_chord(text: &str) -> Option<crate::keys::Chord> {
+pub(crate) fn authored_chord(text: &str) -> Option<crate::keys::Chord> {
     let (modifiers, key) = parse_shortcut(text)?;
     Some(crate::keys::Chord { ctrl: modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt, key, game: text.to_owned() })
 }
 
-pub fn parse_shortcut(text: &str) -> Option<(egui::Modifiers, egui::Key)> {
+pub(crate) fn parse_shortcut(text: &str) -> Option<(egui::Modifiers, egui::Key)> {
     let mut modifiers = egui::Modifiers::NONE;
     let mut key = None;
     for part in text.split('+').map(str::trim) {
@@ -523,7 +523,7 @@ pub fn echoes(
     requested.map_mode == options.map_mode && requested.map_mode_slots == options.map_mode_slots
 }
 
-pub fn host_choice(options: &dashboard_core::protocol::MapOptions) -> (MapMode, Vec<String>) {
+pub(crate) fn host_choice(options: &dashboard_core::protocol::MapOptions) -> (MapMode, Vec<String>) {
     let mode = options
         .map_mode
         .as_deref()
@@ -533,7 +533,7 @@ pub fn host_choice(options: &dashboard_core::protocol::MapOptions) -> (MapMode, 
     (mode, options.map_mode_slots.clone())
 }
 
-pub fn toggle_request(
+pub(crate) fn toggle_request(
     name: &str,
     toggles: Toggles,
     hosted: bool,

@@ -5,7 +5,6 @@ pub const PRODUCED_POOL: usize = 0x28;
 pub const ADJUSTMENT_POOL: usize = 0xd8;
 pub const IMPORTED_POOL: usize = 0x188;
 pub const USED_POOL: usize = 0x238;
-pub const SPECIAL_USED_VALUES: usize = 0x240;
 pub const TO_EXPORT_POOL: usize = 0x450;
 pub const BASE_EXPORT_POOL: usize = 0x500;
 pub const EXPORTED_POOL: usize = 0x5b0;

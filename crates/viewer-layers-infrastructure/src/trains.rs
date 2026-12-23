@@ -677,10 +677,6 @@ impl Trains {
         )
     }
 
-    pub fn shown_nodes(&self) -> &[ShownNode] {
-        &self.nodes
-    }
-
 
     pub fn owed(&self) -> String {
         format!("the trains' worker owes the plan of hour {:?}: newest made {:?}, shown {:?}", self.fed.through(), self.fed.made_through(), self.fed.shown())
@@ -787,12 +783,13 @@ where
 {
     fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
         let Some(continuity) = self.drawn_stale else { return Ok(()) };
-        if gpu.scene.awaits(viewer_world::scene::parts::Part::Trains) {
+        let drawn = self.shown && self.refused.is_none();
+        let coming = gpu.scene.awaits(viewer_world::scene::parts::Part::Trains);
+        if !drawn && (coming || !gpu.content.trains().is_ready()) {
+            self.drawn_stale = None;
             return Ok(());
         }
-        let drawn = self.shown && self.refused.is_none();
-        if !drawn && !gpu.content.trains().is_ready() {
-            self.drawn_stale = None;
+        if coming {
             return Ok(());
         }
         if !gpu.whole && !gpu.content.trains().is_ready() {

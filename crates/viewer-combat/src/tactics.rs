@@ -292,7 +292,7 @@ impl Content {
 
 const PICTURE_PREFIX: &str = "combat_tactic:";
 
-pub const NULL_PICTURE: &str = PICTURE_PREFIX;
+pub(crate) const NULL_PICTURE: &str = PICTURE_PREFIX;
 
 fn definition(
     tactic: &content_reader_military::combat_tactics::Tactic,

@@ -32,7 +32,7 @@ pub struct DecodedCounts {
 }
 
 #[derive(Debug, Default)]
-pub struct DecodedRegistrations {
+pub(crate) struct DecodedRegistrations {
     kept: FastMap<u64, Kept>,
     segments: FastMap<u64, (usize, u64, bool)>,
     walking: Option<(u64, usize, u64)>,

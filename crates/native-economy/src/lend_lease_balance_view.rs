@@ -6,11 +6,11 @@ use crate::lend_lease_balance::{FUEL_RECEIVED, FUEL_SENT, INDUSTRY_RECEIVED, IND
 
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &[("industry", "Industry"), ("fuel", "Fuel")], default: "industry" } };
 
-pub const AMOUNT_DECIMALS: u8 = 2;
+pub(crate) const AMOUNT_DECIMALS: u8 = 2;
 pub const COUNTRY_HEAD: &str = "Country";
-pub const OFF_THE_ROSTERS: &str = "The recording keeps lend-lease totals only for countries in a war, and this country is in none at this hour.";
+pub(crate) const OFF_THE_ROSTERS: &str = "The recording keeps lend-lease totals only for countries in a war, and this country is in none at this hour.";
 
-pub static BALANCE_VIEW: View = View {
+pub(crate) static BALANCE_VIEW: View = View {
     kind: "lend-lease-balance",
     view: "default",
     title: "Lend-Lease Balance",

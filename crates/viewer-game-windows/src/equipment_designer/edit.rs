@@ -85,15 +85,15 @@ impl Edit {
         self.edited() || self.model.is_some() || self.picture.is_some() || self.niche.is_some() || self.version.is_some() || self.automatic.is_some()
     }
 
-    pub fn toggling_roles(&self) -> Self {
+    pub(crate) fn toggling_roles(&self) -> Self {
         Self { roles_open: !self.roles_open, pick: None, menu: None, ..self.clone() }
     }
 
-    pub fn choosing_role(&self, mask: u64, recorded: u64) -> Self {
+    pub(crate) fn choosing_role(&self, mask: u64, recorded: u64) -> Self {
         Self { role: (mask != recorded).then_some(mask), roles_open: false, pick: None, ..self.clone() }
     }
 
-    pub fn leveled(&self, upgrade: &str, level: u8, recorded: Option<u8>) -> Self {
+    pub(crate) fn leveled(&self, upgrade: &str, level: u8, recorded: Option<u8>) -> Self {
         let mut levels = self.levels.clone();
         if Some(level) == recorded {
             levels.remove(upgrade);
@@ -141,7 +141,7 @@ impl Edit {
         Self { hover: Some(Hover { slot: slot.to_owned(), module: module.map(str::to_owned) }), ..self.clone() }
     }
 
-    pub fn without_hover(mut self) -> (Self, Option<Hover>) {
+    pub(crate) fn without_hover(mut self) -> (Self, Option<Hover>) {
         let hover = self.hover.take();
         (self, hover)
     }
@@ -240,7 +240,7 @@ pub fn listing(database: &Database, rule: &ModuleSlot, unlocked: &[String], curr
     Listing { entries, groups }
 }
 
-pub fn every_module(database: &Database, rule: &ModuleSlot) -> Vec<String> {
+pub(crate) fn every_module(database: &Database, rule: &ModuleSlot) -> Vec<String> {
     rule.categories
         .iter()
         .flat_map(|category| database.all_module_designs().filter(move |(_, design, _)| design.category.eq_ignore_ascii_case(category)).map(|(name, _, _)| String::from_utf8_lossy(name).to_ascii_lowercase()))
@@ -266,7 +266,7 @@ pub fn reachable(design: Option<&content_reader_key_names::equipment::UpgradeDes
     Ok(())
 }
 
-pub fn can_raise(design: Option<&content_reader_key_names::equipment::UpgradeDesign>, level: u8, researched: &Result<BTreeSet<String>, String>) -> Result<bool, String> {
+pub(crate) fn can_raise(design: Option<&content_reader_key_names::equipment::UpgradeDesign>, level: u8, researched: &Result<BTreeSet<String>, String>) -> Result<bool, String> {
     let design = design.ok_or("The upgrade is not in the recorded content")?;
     let Some(next) = design.max_level.filter(|&max| level < max).map(|_| level + 1) else { return Ok(false) };
     for (needed_from, techs) in &design.level_requirements {
@@ -283,12 +283,12 @@ pub fn can_raise(design: Option<&content_reader_key_names::equipment::UpgradeDes
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum UpgradeSave {
+pub(crate) enum UpgradeSave {
     Rename,
     Save,
 }
 
-pub fn upgrade_save(raisable: &Result<bool, String>, company: &Result<bool, String>, arms_against_tyranny: &Result<bool, String>, cost: &Result<i64, String>) -> Result<UpgradeSave, String> {
+pub(crate) fn upgrade_save(raisable: &Result<bool, String>, company: &Result<bool, String>, arms_against_tyranny: &Result<bool, String>, cost: &Result<i64, String>) -> Result<UpgradeSave, String> {
     let named = match (raisable, company) {
         (Ok(true), _) | (_, Ok(true)) => Ok(true),
         (Ok(false), Ok(false)) => Ok(false),
@@ -368,12 +368,12 @@ impl Fitting<'_> {
         }
     }
 
-    pub fn fixed_by_any<'m>(&self, slot: &str, mut modules: impl Iterator<Item = &'m str>) -> bool {
+    pub(crate) fn fixed_by_any<'m>(&self, slot: &str, mut modules: impl Iterator<Item = &'m str>) -> bool {
         self.valid(None) == Some(false) && modules.any(|module| self.valid(Some((slot, Some(module)))) == Some(true))
     }
 }
 
-pub struct RoleIcons {
+pub(crate) struct RoleIcons {
     pub weapons: u64,
     pub base: Option<String>,
     pub show_base_forbids: bool,
@@ -417,7 +417,7 @@ pub fn family_archetype<'a>(database: &'a Database, equipment: &Equipment) -> Op
     database.equipment.get(equipment.family).and_then(|family| family.archetype).and_then(|at| database.equipment.get(at)).and_then(|archetype| archetype.name_str().ok())
 }
 
-pub fn role_equipment<'a>(database: &'a Database, equipment: &'a Equipment, mask: u64, added: u64) -> Option<&'a Equipment> {
+pub(crate) fn role_equipment<'a>(database: &'a Database, equipment: &'a Equipment, mask: u64, added: u64) -> Option<&'a Equipment> {
     let copies: Vec<&Equipment> = database.equipment.iter().filter(|candidate| !candidate.is_archetype && candidate.family == equipment.family).collect();
     let known = copies.iter().fold(0, |all, copy| all | database.category(copy));
     if added & !known != 0 {
@@ -449,7 +449,7 @@ fn branch_design_cost(currency: UpgradeCurrency) -> &'static str {
     }
 }
 
-pub trait SaveFacts {
+pub(crate) trait SaveFacts {
     fn rules(&self) -> Result<(ModuleXpRules, UpgradeXpRules), String>;
     fn modifier(&self, name: &str) -> Result<i64, String>;
     fn module_factor(&self, module: &str) -> Result<i64, String>;
@@ -471,7 +471,7 @@ pub struct Saving<'a> {
     pub archetype: &'a str,
 }
 
-pub fn save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts, change_xp: i64) -> Result<i64, String> {
+pub(crate) fn save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts, change_xp: i64) -> Result<i64, String> {
     use engine_executable::native_values::equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK};
     let mut fits = Vec::new();
     for slot in saving.slots {
@@ -547,7 +547,7 @@ fn upgrade_xp(saving: &Saving<'_>, facts: &dyn SaveFacts, rules: &UpgradeXpRules
     Ok(rules.finish(raw, facts.modifier(COMMON_DESIGN_COST)?, facts.modifier(branch_design_cost(currency))?, facts.archetype_factor(saving.archetype)?, saving.licensed))
 }
 
-pub fn upgrade_save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts, dlc_mask: Result<u32, String>) -> Result<i64, String> {
+pub(crate) fn upgrade_save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts, dlc_mask: Result<u32, String>) -> Result<i64, String> {
     use engine_executable::native_values::{
         dlc_feature::{BY_BLOOD_ALONE, MAN_THE_GUNS, NO_STEP_BACK},
         equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK},
@@ -705,7 +705,7 @@ pub(super) fn variant(localisation: &Localisation, key: &str) -> Option<String> 
     localisation.defines(key).then(|| text(localisation, key, &[])).flatten()
 }
 
-pub fn short_name(localisation: &Localisation, tag: &str, module: &str) -> String {
+pub(crate) fn short_name(localisation: &Localisation, tag: &str, module: &str) -> String {
     variant(localisation, &format!("{}_{module}_short", tag.to_ascii_uppercase()))
         .or_else(|| [format!("{module}_short"), module.to_owned()].iter().find_map(|key| text(localisation, key, &[])))
         .unwrap_or_else(|| module.to_owned())
@@ -725,7 +725,7 @@ pub fn category_name(localisation: &Localisation, category: &str) -> String {
     text(localisation, &format!("EQ_MOD_CAT_{category}_TITLE"), &[]).unwrap_or_else(|| category.to_owned())
 }
 
-pub fn stat_lines(localisation: &Localisation, group: &StatGroup) -> Vec<String> {
+pub(crate) fn stat_lines(localisation: &Localisation, group: &StatGroup) -> Vec<String> {
     let metadata = stat_metadata();
     let indices: BTreeSet<usize> = group.add.iter().chain(&group.average).chain(&group.multiply).map(|term| term.index).collect();
     let term = |terms: &[content_reader_key_names::equipment::StatValue], index: usize| terms.iter().find(|term| term.index == index).map(|term| term.value);
@@ -756,7 +756,7 @@ pub struct Tip {
     pub body: Vec<String>,
 }
 
-pub struct TipContext<'a> {
+pub(crate) struct TipContext<'a> {
     pub fitting: &'a Fitting<'a>,
     pub slot: &'a str,
     pub category: u64,
@@ -817,7 +817,7 @@ pub fn role_key(category: u64, archetype: &str, defined: impl Fn(&str) -> bool) 
     }
 }
 
-pub fn role_name(localisation: &Localisation, category: u64, archetype: &str) -> String {
+pub(crate) fn role_name(localisation: &Localisation, category: u64, archetype: &str) -> String {
     let key = role_key(category, archetype, |key| localisation.get(key).is_some());
     said(localisation, &key, &[])
 }
@@ -930,7 +930,7 @@ fn count_text(localisation: &Localisation, tag: &str, limit: &content_reader_key
     said(localisation, key, &[(count, Argument::Int32(limit.count)), ("TITLE", Argument::Text(&title))])
 }
 
-pub fn problems_text(out: &mut String, localisation: &Localisation, tag: &str, problems: &[ModuleProblem]) {
+pub(crate) fn problems_text(out: &mut String, localisation: &Localisation, tag: &str, problems: &[ModuleProblem]) {
     let mut empty = Vec::new();
     for problem in problems {
         match problem {
@@ -990,7 +990,7 @@ pub fn description(localisation: &Localisation, tag: &str, module: &str) -> Opti
     [format!("{}_{module}_desc", tag.to_ascii_uppercase()), format!("{module}_desc")].iter().find_map(|key| text(localisation, key, &[]))
 }
 
-pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, module: &str, experience: Option<(i64, Experience)>, resources: &[(String, String)], context: Option<&TipContext<'_>>) -> Tip {
+pub(crate) fn module_tip(localisation: &Localisation, database: &Database, tag: &str, module: &str, experience: Option<(i64, Experience)>, resources: &[(String, String)], context: Option<&TipContext<'_>>) -> Tip {
     let mut game = coloured('H', &full_name(localisation, tag, module));
     let design = database.module_design(module);
     match (context, design) {
@@ -1062,7 +1062,7 @@ pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, m
     Tip { title, body }
 }
 
-pub fn design_rule(items: &[Item]) -> bool {
+pub(crate) fn design_rule(items: &[Item]) -> bool {
     items.iter().all(|item| {
         if item.keyword_is("has_dlc") || item.keyword_is("always") {
             true
@@ -1112,7 +1112,7 @@ impl Experience {
     }
 }
 
-pub fn cost_text(localisation: &Localisation, removing: bool, experience: i64, kind: Experience) -> Option<String> {
+pub(crate) fn cost_text(localisation: &Localisation, removing: bool, experience: i64, kind: Experience) -> Option<String> {
     let whole = i32::try_from(experience / 100_000).unwrap_or(if experience < 0 { i32::MIN } else { i32::MAX });
     let value = [("VALUE", Argument::Int32(whole.wrapping_abs())), ("EXPERIENCE_TYPE", Argument::Text(kind.icon()))];
     match (removing, whole.signum()) {
@@ -1125,7 +1125,7 @@ pub fn cost_text(localisation: &Localisation, removing: bool, experience: i64, k
     }
 }
 
-pub fn unlocked_from_technologies<'a>(researched: impl IntoIterator<Item = &'a [u8]>, catalog: &content_reader_military::technology::Catalog) -> Result<Vec<String>, String> {
+pub(crate) fn unlocked_from_technologies<'a>(researched: impl IntoIterator<Item = &'a [u8]>, catalog: &content_reader_military::technology::Catalog) -> Result<Vec<String>, String> {
     let mut modules = Vec::new();
     let mut seen = BTreeSet::new();
     for id in researched {

@@ -68,6 +68,10 @@ enum Made {
 }
 
 impl Prepared {
+    pub fn trains((pass, assets): MadeTrains) -> Self {
+        Self(Made::Trains(Box::new(pass), assets))
+    }
+
     pub fn part(&self) -> Part {
         match &self.0 {
             Made::Rivers(_) => Part::Rivers,
@@ -148,6 +152,14 @@ impl Scene {
         self.pending.extend(parts);
     }
 
+    pub fn take_coming_trains(&mut self) -> Option<ComingTrains> {
+        self.coming_trains.take()
+    }
+
+    pub fn show_trains_with_the_rails(&mut self) {
+        self.train_fade = self.rail_fade;
+    }
+
     pub fn has_part(&self, part: Part) -> bool {
         match part {
             Part::Rivers => self.rivers.is_some(),
@@ -206,24 +218,6 @@ impl Scene {
             }
         }
     }
-}
-
-pub fn build_in_order<S, P>(
-    first: impl FnOnce() -> io::Result<S>,
-    show_first: impl FnOnce(S) -> bool,
-    late: &[Part],
-    mut prepare: impl FnMut(Part) -> io::Result<P>,
-    mut show: impl FnMut(P) -> bool,
-) -> io::Result<()> {
-    if !show_first(first()?) {
-        return Ok(());
-    }
-    for &part in late {
-        if !show(prepare(part)?) {
-            break;
-        }
-    }
-    Ok(())
 }
 
 pub fn build_parallel<S, P: Send>(

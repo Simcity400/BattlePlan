@@ -19,7 +19,7 @@ pub fn shadow_fade_factor(defines: &MapDefines, camera_height: f32) -> f32 {
     }
 }
 
-pub fn fow_fade_factor(defines: &MapDefines, camera_height: f32, fog: bool) -> f32 {
+pub(crate) fn fow_fade_factor(defines: &MapDefines, camera_height: f32, fog: bool) -> f32 {
     let [cutoff, length] = defines.fog;
     if !fog {
         0.0
@@ -79,7 +79,7 @@ impl DayNight {
         ]
     }
 
-    pub fn sun_position(&self, map: MapSize, defines: &MapDefines) -> [f32; 3] {
+    pub(crate) fn sun_position(&self, map: MapSize, defines: &MapDefines) -> [f32; 3] {
         let midpoint = map.x() * 0.5;
         let moving = (1.0 - self.hour_fraction) * map.x();
         [
@@ -89,7 +89,7 @@ impl DayNight {
         ]
     }
 
-    pub fn moon_position(&self, map: MapSize, defines: &MapDefines) -> [f32; 3] {
+    pub(crate) fn moon_position(&self, map: MapSize, defines: &MapDefines) -> [f32; 3] {
         [
             wrap_x(map, self.sun_position(map, defines)[0] + map.x() * 0.5),
             defines.moon[0],

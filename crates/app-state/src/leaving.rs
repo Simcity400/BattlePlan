@@ -68,7 +68,7 @@ impl Unsaved {
         self.items.iter().all(|item| accepted.items.contains(item) || matches!(item, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. }))
     }
 
-    pub fn savable(&self) -> bool {
+    pub(crate) fn savable(&self) -> bool {
         self.items.iter().any(|item| matches!(item, Item::Page { .. } | Item::Theme { .. } | Item::Write { state: Pending::Failed, .. }))
     }
 
@@ -181,8 +181,8 @@ impl Event for LeavingEvent {}
 pub const LEAVING_NOW: &str = "The app is closing. Finish or cancel closing first.";
 pub const CLOSING: &str = "Closing BattlePlan…";
 pub const FINISH_SECONDS: f64 = 10.0;
-pub const RESTART_QUESTION: &str = "Restart to update?";
-pub const RESTART_DETAIL: &str = "BattlePlan and BattlePlan Recorder close, update and reopen.";
+pub(crate) const RESTART_QUESTION: &str = "Restart to update?";
+pub(crate) const RESTART_DETAIL: &str = "BattlePlan and BattlePlan Recorder close, update and reopen.";
 pub const RESTART: &str = "Restart";
 
 impl Leaving {

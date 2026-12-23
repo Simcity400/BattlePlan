@@ -27,7 +27,7 @@ pub(crate) fn new_hour(previous: Option<i32>, drawn: Option<i32>) -> bool {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Frame {
+pub struct Frame {
     pub due_us: f64,
     pub start_us: f64,
     pub work_us: f64,

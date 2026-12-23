@@ -14,6 +14,31 @@ pub struct EngagedForm {
     asker: Option<Asker>,
 }
 
+pub struct FollowedForm {
+    form: EngagedForm,
+    reader: Reader,
+    line: Line,
+}
+
+impl FollowedForm {
+    pub fn of(history: &Arc<History>, reader: &Reader, line: &Line) -> Option<Self> {
+        let form = EngagedForm { history: Arc::clone(history), ..EngagedForm::of(reader)? };
+        Some(Self { form, reader: reader.clone(), line: line.clone() })
+    }
+
+    pub fn resume_following(&mut self) {
+        self.form.resume_following(&self.reader, &self.line);
+    }
+
+    pub fn stop_following(&mut self) {
+        self.form.stop_following();
+    }
+
+    pub fn fill(&self, branch: BranchId, hour: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<(), Unread> {
+        self.form.fill(&self.reader, &self.line, branch, hour, generation, deadline)
+    }
+}
+
 impl EngagedForm {
     pub fn of(reader: &Reader) -> Option<Self> {
         let form = reader.form(form::NAME, form::VERSION).current()?;
@@ -24,7 +49,7 @@ impl EngagedForm {
         &self.history
     }
 
-    pub fn resume_following(&mut self, reader: &Reader, line: &Line) {
+    pub(crate) fn resume_following(&mut self, reader: &Reader, line: &Line) {
         self.asker.get_or_insert_with(|| {
             let asker = reader.kept_asker();
             let table = TableId::Form(self.form);
@@ -34,7 +59,7 @@ impl EngagedForm {
         });
     }
 
-    pub fn stop_following(&mut self) {
+    pub(crate) fn stop_following(&mut self) {
         self.asker = None;
     }
 

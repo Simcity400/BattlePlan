@@ -568,6 +568,7 @@ dependencies = [
  "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-localisation",
  "dashboard-base",
  "dashboard-core",
  "dashboard-engine",

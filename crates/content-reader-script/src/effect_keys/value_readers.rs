@@ -289,7 +289,7 @@ fn string_scalar(field: &Field<'_>) -> ScalarRead {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Node {
+pub enum Node {
     Root,
     Keys(u64),
     IterationOutput,
@@ -984,7 +984,7 @@ impl<'n, 'c> Shaper<'n, 'c> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum UnitGroup {
+pub enum UnitGroup {
     Regiments,
     Support,
     RegimentalSupport,
@@ -1004,7 +1004,7 @@ impl UnitGroup {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Placement {
+pub enum Placement {
     Point,
     Column,
 }

@@ -20,6 +20,8 @@ At a coarse step, one land sample could lift a whole sea cell above the water pl
 
 The content vertex stream uses signed 16-bit components for position, edge and direction. Height samples are signed 16-bit pairs, with the heightmap's top-down rows converted to the bottom-up terrain grid and the byte scaled by ten. The second height gives the vertex reached by an odd vertex on a snapped edge. The constant block starts with the shadow matrix and carries the origin, step and edge switches in south, north, west, east order. Overlay passes use the same draw's height stream and base vertex so they stand at its rendered height.
 
+A terrain program is given only the constant blocks it reads. A mod's shader may leave any of them out, so no block has a place, and nothing is written for it, unless the compiled program reads it.
+
 Prepare CPU height samples and GPU index shapes at load. A slab is bound as vertex data and as storage so a draw can instance patches that share both an index buffer and a slab. Group slab fill work into batches while builders are available. At a new cover, retain coast rims whose local neighborhoods did not change and reuse their slots before writing missing rims. Reuse a wrap view's bindings across cuts only when the block list and the identities of all reached rim slots in the same stream agree. Terrain cut retention.
 
 ### Render reuse
@@ -29,6 +31,23 @@ Build each terrain technique's pipeline for its attachment formats and sample co
 For recurring draws, retain bindings against persistent buffers and update the changed constant ranges. A render bundle is built only after the same draw list stays still long enough to amortize recording it. The pass supplies the blend constant before replaying a bundle.
 
 The retained sea-bed target can be reused only when the compiled program's read constant bytes, sampled texture contents, block cover and destination match the last submitted pass. A texture with no described writer leaves the key unformed and causes a draw on every frame with a named reason. Commit the key after submission so a lost frame cannot certify the target. A skipped draw still counts as using its bindings, preventing an idle period from evicting the resources needed by the first changed frame.
+
+### Skip country colours where their amount is zero
+
+The game's shaders work out both country-colour layers (nine texture reads each) for every pixel of land and water, then multiply them by an amount that is zero over much of the map. When the land and water programs are loaded, the viewer edits these functions to test the amount first. Both amounts are read before any branch, and every read inside one names its detail level, so no read needs derivatives where Vulkan leaves them undefined. The colour maps have one detail level, so naming it changes nothing.
+
+The edit belongs to one checked program and technique, not to a function. A program is recognised by the identity that covers its source, every include and the shader header. When a mod or a later game version changes any of them, even a constant or a sampler, the program runs as written. The log names it once, because a game update that turns the gain off is otherwise invisible. The repository holds only the edit, never the game's text. When a graphics card refuses the edited program, its pipeline or its bindings, the viewer goes back to the game's own program before any other fallback.
+
+On an integrated AMD GPU with two RDNA2 compute units, at 1920x1080 in December 1941, the frame's GPU time fell from 32.0 to 29.5 ms over the front and from 51.7 to 44.7 ms with the whole world in view.
+
+These were measured on the same GPU and rejected, so they need no second try without a new idea:
+
+- **The same test for mud and snow.** Both read textures behind the branch, where Vulkan leaves their derivatives undefined. With the gradients of the mud reads taken before it, 71 or more pixels in 921,600 move by one step of 255. Snow moves one or two pixels even without that, because the driver rounds the untouched code differently. Mud would save another 0.7 ms over the front and 1.8 ms with the whole world in view, snow 1.4 and 1.9 ms.
+- **Leaving the sea-bed shader early under land or in deep water.** No gain. The game's clip keeps ground up to 3 units above the water, and the shallow sea bed is lit everywhere.
+- **Skipping the day and night geometry while the night is off.** 1.2 to 1.5 ms slower.
+- **A depth sheet over covered sea bed.** From far out the sea bed lies only about seven depth steps under the water, less than the sheet's safety margin, so it hid nothing there.
+
+[Edits and the programs they were checked with](../../crates/viewer-gpu/src/zero_work.rs) · [Edited effects and their fallback](../../crates/shader-pipeline/src/library.rs)
 
 [Terrain cover](../../crates/viewer-terrain/src/terrain.rs) · [Coastal caps](../../crates/viewer-terrain/src/terrain_coast.rs) · [Terrain pipeline](../../crates/viewer-terrain/src/terrain_shader.rs)
 

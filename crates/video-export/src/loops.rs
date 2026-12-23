@@ -102,7 +102,7 @@ pub enum Seam {
     PingPong,
 }
 
-pub fn centiseconds(index: u32, fps: u32) -> u16 {
+pub(crate) fn centiseconds(index: u32, fps: u32) -> u16 {
     let fps = u64::from(fps.max(1));
     let edge = |n: u64| (n * 100).div_ceil(fps);
     (edge(u64::from(index) + 1) - edge(u64::from(index))) as u16

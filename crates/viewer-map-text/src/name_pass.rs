@@ -71,42 +71,45 @@ impl ProvinceGraph {
                 ids.len()
             )));
         }
-        let mut pairs: HashSet<(u32, u32)> = HashSet::new();
+        let map = ProvinceMap { width, height, ids };
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
         let mut add = |a: u32, b: u32| {
-            if a != b {
-                pairs.insert((a.min(b), a.max(b)));
+            if a != b && a != 0 && b != 0 {
+                let pair = (a.min(b), a.max(b));
+                if pairs.last() != Some(&pair) {
+                    pairs.push(pair);
+                }
             }
         };
-        let at = |x: usize, y: usize| ids[y * w + x];
-        for y in (0..h).rev() {
-            for x in 0..w {
-                let source = at(x, y);
-                if source == 0 {
-                    continue;
-                }
-                let right_x = if x + 1 == w { 0 } else { x + 1 };
-                let left_x = if x == 0 { w - 1 } else { x - 1 };
-                let right = at(right_x, y);
-                let next = if y > 0 { at(x, y - 1) } else { 0 };
-                let left = at(left_x, y);
-                let previous = if y + 1 < h { at(x, y + 1) } else { 0 };
-                for target in [right, next, left, previous] {
-                    if target != 0 {
-                        add(source, target);
+        let mut above: Vec<(usize, u32)> = Vec::new();
+        let mut row: Vec<(usize, u32)> = Vec::new();
+        for y in 0..h {
+            std::mem::swap(&mut above, &mut row);
+            row.clear();
+            row.extend(map.row_runs(y).map(|(span, id)| (span.end, id)));
+            let after = |runs: &[(usize, u32)], at: usize| runs.get(at + 1).unwrap_or(&runs[0]).1;
+            for (at, &(_, id)) in row.iter().enumerate() {
+                add(id, after(&row, at));
+            }
+            let (mut over, mut under) = (0, 0);
+            while over < above.len() && under < row.len() {
+                let ((over_end, over_id), (under_end, under_id)) = (above[over], row[under]);
+                add(over_id, under_id);
+                if over_end == under_end {
+                    let four = [under_id, after(&row, under), over_id, after(&above, over)];
+                    if !four.contains(&0) && (0..4).all(|a| (a + 1..4).all(|b| four[a] != four[b])) {
+                        add(four[0], four[3]);
                     }
                 }
-                let diagonal = if y > 0 { at(right_x, y - 1) } else { 0 };
-                let four = [source, right, next, diagonal];
-                if four.iter().all(|&id| id != 0)
-                    && (0..4).all(|a| (a + 1..4).all(|b| four[a] != four[b]))
-                {
-                    add(source, diagonal);
-                }
+                over += usize::from(over_end <= under_end);
+                under += usize::from(under_end <= over_end);
             }
         }
-        for row in rows {
-            add(row.from, row.to);
+        for row in rows.iter().filter(|row| row.from != row.to) {
+            pairs.push((row.from.min(row.to), row.from.max(row.to)));
         }
+        pairs.sort_unstable();
+        pairs.dedup();
         let edges = pairs.len();
         let mut neighbours: HashMap<u32, Vec<u32>> = HashMap::new();
         for (a, b) in pairs {
@@ -246,7 +249,7 @@ impl NameContent {
         })
     }
 
-    pub fn load_with_localisation(
+    pub(crate) fn load_with_localisation(
         layers: &ResolvedLayers,
         map: &MapData,
         localisation: impl FnOnce() -> io::Result<Arc<Localisation>>,

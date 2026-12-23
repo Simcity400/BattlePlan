@@ -8,12 +8,12 @@ use crate::machine::{Event, Ignored, Machine, Outcome, Token};
 use crate::session::RecordingId;
 
 pub const GAP: f32 = 4.0;
-pub const CASCADE: f32 = 24.0;
+pub(crate) const CASCADE: f32 = 24.0;
 pub const HEADER: f32 = 32.0;
-pub const REACH: f32 = 48.0;
+pub(crate) const REACH: f32 = 48.0;
 pub const NUDGE: f32 = 16.0;
 pub const NOTHING_SHOWN: &str = "Open a campaign first: a detail shows facts from the campaign on screen.";
-pub const NO_SUBJECT: &str = "That item names nothing to open.";
+pub(crate) const NO_SUBJECT: &str = "That item names nothing to open.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DetailId(pub u64);

@@ -106,7 +106,7 @@ impl CellFacts<'_> {
     }
 }
 
-pub fn tips_of<'a>(m: &'a MatrixModel, row: usize, column: &str) -> &'a [TipFact] {
+pub(crate) fn tips_of<'a>(m: &'a MatrixModel, row: usize, column: &str) -> &'a [TipFact] {
     let facts = m.rows.column(col::FACTS).and_then(|c| m.rows.get(row, c)).map_or(&[][..], MCell::facts);
     facts.binary_search_by(|(k, _)| (**k).cmp(column)).map_or(&[][..], |i| &facts[i].1)
 }

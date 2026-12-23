@@ -319,7 +319,7 @@ impl<'w, 'a> Moves<'w, 'a> {
         })
     }
 
-    pub fn common_army_scalars(&self, handle: u64) -> Fact<(Army, u32, u32)> {
+    pub(crate) fn common_army_scalars(&self, handle: u64) -> Fact<(Army, u32, u32)> {
         let row = self
             .division(handle)?
             .ok_or("selected army is missing from Divisions")?;

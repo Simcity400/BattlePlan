@@ -8,15 +8,15 @@ pub const SHIP_HANDLE: usize = 0x08;
 pub const CONVOY_HANDLE: usize = 0x10;
 pub const OWNER: usize = 0x20;
 pub const BUILD_COST_IC: usize = 0x30;
-pub const CACHED_STRENGTH: usize = 0x38;
-pub const ARRIVAL_HOURS: usize = 0xe4;
-pub const RECEIVED_CRITICALS: usize = 0x124;
-pub const EVACUATION_STATE: usize = 0x128;
-pub const DETECTION_STATE: usize = 0x12c;
+pub(crate) const CACHED_STRENGTH: usize = 0x38;
+pub(crate) const ARRIVAL_HOURS: usize = 0xe4;
+pub(crate) const RECEIVED_CRITICALS: usize = 0x124;
+pub(crate) const EVACUATION_STATE: usize = 0x128;
+pub(crate) const DETECTION_STATE: usize = 0x12c;
 pub const ESCAPE_PROGRESS: usize = 0x130;
-pub const RECEIVED_DAMAGE: usize = 0x198;
+pub(crate) const RECEIVED_DAMAGE: usize = 0x198;
 
-pub const DETAIL_ARENA_CAPACITY: &str = "naval detail nested arena capacity exceeded";
+pub(crate) const DETAIL_ARENA_CAPACITY: &str = "naval detail nested arena capacity exceeded";
 
 pub enum EntryOutput<'a, T> {
     Owned(&'a mut Vec<T>),
@@ -91,7 +91,7 @@ impl cship::Served for EntryRecord<'_> {
     }
 }
 
-pub(crate) type EntryMemory<'a, M> = cship::GatheredMemory<'a, EntryRun<'a, M>, EntryRecord<'a>>;
+pub type EntryMemory<'a, M> = cship::GatheredMemory<'a, EntryRun<'a, M>, EntryRecord<'a>>;
 
 pub fn append_entries<M: Memory, T>(
     memory: &M,
@@ -200,7 +200,7 @@ pub fn append_entries<M: Memory, T>(
 
 pub const STATE: usize = 0xe0;
 pub const GROUP: usize = 0xe8;
-pub const ATTRIBUTION_NAME: usize = 0xa8;
+pub(crate) const ATTRIBUTION_NAME: usize = 0xa8;
 pub const DAMAGE_ENTRIES: usize = 0x108;
 pub const BATTLE_SLOT: usize = 0x120;
 

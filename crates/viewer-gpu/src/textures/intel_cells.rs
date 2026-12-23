@@ -148,6 +148,7 @@ impl IntelCells {
         }
         let mut entries = Vec::new();
         let mut cell = [0u32; CELL_PIXELS];
+        let mut previous = None;
         for cell_z in 0..grid_height {
             for cell_x in 0..grid_width {
                 let mut used = 0;
@@ -155,7 +156,12 @@ impl IntelCells {
                     let row = height - 1 - (cell_z * FOW_BLOCK as usize + step_z);
                     let start = row * width + cell_x * FOW_BLOCK as usize;
                     for province in &map.province_ids[start..start + FOW_BLOCK as usize] {
-                        if let Some(&index) = land_indices.get(province) {
+                        let index = match previous {
+                            Some((held, index)) if held == *province => index,
+                            _ => land_indices.get(province).copied(),
+                        };
+                        previous = Some((*province, index));
+                        if let Some(index) = index {
                             cell[used] = index;
                             used += 1;
                         }
@@ -174,15 +180,14 @@ impl IntelCells {
                 offsets.push(entries.len());
             }
         }
-        let mut province_cells: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        let mut cells_of: Vec<Vec<usize>> = vec![Vec::new(); land_provinces.len()];
         for cell in 0..offsets.len() - 1 {
             for entry in &entries[offsets[cell]..offsets[cell + 1]] {
-                province_cells
-                    .entry(land_provinces[entry.land_index as usize])
-                    .or_default()
-                    .push(cell);
+                cells_of[entry.land_index as usize].push(cell);
             }
         }
+        let province_cells: BTreeMap<u32, Vec<usize>> =
+            land_provinces.iter().copied().zip(cells_of).filter(|(_, cells)| !cells.is_empty()).collect();
         Ok(Self(Arc::new(map_display_data::retained::Retained::new(
             IntelComposition {
                 province_cells,

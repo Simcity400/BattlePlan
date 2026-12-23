@@ -20,9 +20,9 @@ const READS: &[Read] = &[Read { dataset: &SINKINGS_LOG, params: &[] }, HOLDERS];
 
 pub const EMPTY: &str = "No Sinkings";
 const MISSING_CELL: &str = "The sinkings log holds no text here";
-pub const FIRST_RECORDED: &str = "First recorded";
-pub const SUNK_BY_OWNER: &str = "Sunk By \u{2192} Owner";
-pub const SUNK_BY_OWNER_SHORT: &str = "By \u{2192} Of";
+pub(crate) const FIRST_RECORDED: &str = "First recorded";
+pub(crate) const SUNK_BY_OWNER: &str = "Sunk By \u{2192} Owner";
+pub(crate) const SUNK_BY_OWNER_SHORT: &str = "By \u{2192} Of";
 
 fn first_recorded(born: i32) -> TextValue {
     Text::new(format_date_time(born)).map_or_else(|_| TextValue::NotRecorded(reason(MISSING_CELL)), TextValue::Known)
@@ -58,7 +58,7 @@ fn who_at(labels: &Labels, cell: &Cell, at_hour: i32) -> Option<Who> {
     }
 }
 
-pub fn sinkings_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn sinkings_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();

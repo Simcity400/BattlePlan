@@ -12,7 +12,7 @@ use viewer_unit_reads::counter_inputs;
 
 use viewer_foundation::unit_rules::PAIRED_ONLY_GROUP;
 
-pub fn forward_members(rows: &[NavalCombatShipRow]) -> BTreeMap<u64, Vec<&NavalCombatShipRow>> {
+pub(crate) fn forward_members(rows: &[NavalCombatShipRow]) -> BTreeMap<u64, Vec<&NavalCombatShipRow>> {
     let mut by_combat: BTreeMap<u64, Vec<&NavalCombatShipRow>> = BTreeMap::new();
     for row in rows {
         if row.member_source == 0 && row.group_index != PAIRED_ONLY_GROUP {

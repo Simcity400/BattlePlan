@@ -389,7 +389,7 @@ pub fn air_clear_token() -> Option<u64> {
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    pub static TEST_AIR_CLEAR_TOKEN: std::cell::Cell<Option<Option<u64>>> =
+    pub(crate) static TEST_AIR_CLEAR_TOKEN: std::cell::Cell<Option<Option<u64>>> =
         const { std::cell::Cell::new(Some(Some(0))) };
 }
 
@@ -509,8 +509,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "raid_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|(site, _)| crate::located(base, site.rva).is_ok())
         {

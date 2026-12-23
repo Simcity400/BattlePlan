@@ -109,7 +109,7 @@ fn strip_verbatim(path: &Path) -> PathBuf {
     }
 }
 
-pub fn normalise(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn normalise(path: &Path) -> io::Result<PathBuf> {
     use std::path::Component;
     let absolute = strip_verbatim(&std::path::absolute(path)?);
     let mut out = PathBuf::new();

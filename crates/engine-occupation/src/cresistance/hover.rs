@@ -7,18 +7,18 @@ use engine_native::modifier_accumulator;
 pub use engine_reference_values::native_values::resistance::{
     DECAY, GROWTH, HOVER_KEYS as KEYS, NO_COMPLIANCE_GAIN, OCCUPIED_DECAY, OCCUPIED_GROWTH,
 };
-pub const FLOW_FROM: usize = 0x30;
+pub(crate) const FLOW_FROM: usize = 0x30;
 pub const FLOW: usize = 0x38;
-pub const ADDED_TARGETS: usize = 0x258;
-pub const ADDED_TARGET_STRIDE: usize = 0x48;
-pub const ADDED_VALUE: usize = 0x10;
-pub const ADDED_CONTROLLER: usize = 0x1c;
-pub const ADDED_OCCUPIED: usize = 0x20;
-pub const ADDED_LOCALISATION: usize = 0x28;
-pub const GAIN_RATIO: usize = 0x2d0;
+pub(crate) const ADDED_TARGETS: usize = 0x258;
+pub(crate) const ADDED_TARGET_STRIDE: usize = 0x48;
+pub(crate) const ADDED_VALUE: usize = 0x10;
+pub(crate) const ADDED_CONTROLLER: usize = 0x1c;
+pub(crate) const ADDED_OCCUPIED: usize = 0x20;
+pub(crate) const ADDED_LOCALISATION: usize = 0x28;
+pub(crate) const GAIN_RATIO: usize = 0x2d0;
 pub const EXILE_HOST: usize = 0x1f0;
 pub const LEGITIMACY: usize = 0x1f8;
-pub const RELATION_MODIFIERS: usize = 0x140;
+pub(crate) const RELATION_MODIFIERS: usize = 0x140;
 pub const MODIFIER_ACCUMULATOR: usize = 0x10;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

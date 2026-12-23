@@ -84,7 +84,7 @@ pub enum ExactState {
     Cancelled,
 }
 
-pub const ONE_SOURCE_TWO_HOURS: &str = "Two widgets of this export frame read one source at different hours";
+pub(crate) const ONE_SOURCE_TWO_HOURS: &str = "Two widgets of this export frame read one source at different hours";
 
 struct Exactly {
     generation: u64,
@@ -629,6 +629,14 @@ impl Page {
         }
     }
 
+    pub fn renew(&mut self) {
+        self.engine.renew();
+        crate::retire::drop_bg(std::mem::take(&mut self.due));
+        for hovered in &mut self.hovers {
+            hovered.given = false;
+        }
+    }
+
     pub fn retry_not_up_to_date(&mut self) -> bool {
         self.retry_not_up_to_date_matching(|_| true)
     }
@@ -721,10 +729,6 @@ impl Page {
 
     pub fn snap(&mut self) {
         self.snapping = self.widgets.iter().map(|w| w.placement().key).collect();
-    }
-
-    pub fn snapping(&self) -> bool {
-        !self.snapping.is_empty()
     }
 
     pub fn read(&mut self, store: &mut dyn Read, clock: &Clock) -> (usize, usize) {
@@ -971,7 +975,7 @@ impl Page {
         self.update_admitting(cx, clock, dt, fades, |_| true, out)
     }
 
-    pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+    pub(crate) fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let motion = self.motion(clock);
         let budget = self.budget;
         self.update_with(cx, motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
@@ -1260,7 +1264,8 @@ impl Page {
             let since = if heavy { self.pending.iter().find(|(held, _)| *held == key).map_or(frame, |(_, since)| *since) } else { frame };
             let last_admitted = self.admitted_at.iter().find(|(held, _)| *held == key).map_or(0, |(_, at)| *at);
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
-            let admitted = admit(index);
+            let renewing = std::iter::once(&source).chain(widget.sides()).any(|source| self.engine.is_renewing(*source));
+            let admitted = admit(index) && !renewing;
             let restore = admitted && widget.view().scene().mark_count() > 0 && (widget.view().scene().is_unsent() || widget.view().style_stale(cx));
             tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, estimate, restore, snap });
         }

@@ -374,7 +374,12 @@ fn source_bytes(
     };
     let (product, _) = graph.product(key, parent, |_| {
         let (result, diagnostics) = super::diagnostics::capture(|| {
-            let bytes = super::Bytes::from(read()?);
+            let bytes = read().inspect_err(|error| {
+                if error.kind() != io::ErrorKind::NotFound {
+                    graph.mark_unreadable();
+                }
+            });
+            let bytes = super::Bytes::from(bytes?);
             super::io_counts::external_digest(path, bytes.digest(), bytes.len() as u64);
             io::Result::Ok(bytes)
         });

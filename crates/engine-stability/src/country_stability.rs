@@ -53,22 +53,21 @@ pub const KEY_NAMES: [&[u8]; TRACKED] = [
 pub const TRACKED: usize = 10;
 pub const TOTALS: usize = 8;
 
-pub const PROPAGANDA_STABILITY_PENALTY: usize = 0x14c0;
-pub const PROPAGANDA_WAR_SUPPORT_PENALTY: usize = 0x14e0;
-pub const COASTAL_PROTECTION_STABILITY: usize = 0x1600;
+pub(crate) const PROPAGANDA_STABILITY_PENALTY: usize = 0x14c0;
+pub(crate) const COASTAL_PROTECTION_STABILITY: usize = 0x1600;
 pub const AIR_STATISTICS: usize = 0xfc8;
 pub const MODIFIER_CHILDREN: usize = engine_native_memory::country_identity::MODIFIER_ACCUMULATOR + 0x18;
 
-pub const IDEA_MODIFIER: usize = 0x68;
-pub const LEADER_MODIFIER: usize = 0x68;
+pub(crate) const IDEA_MODIFIER: usize = 0x68;
+pub(crate) const LEADER_MODIFIER: usize = 0x68;
 pub const IDEOLOGY_GROUP_MODIFIER: usize = 0x480;
-pub const ADVISOR_MODIFIER: usize = 0x1a0;
-pub const DYNAMIC_CONSTANT: usize = 0xf8;
-pub const DYNAMIC_VALUE_ROWS: usize = 0x1b8;
-pub const DYNAMIC_VALUE_ROW_STRIDE: usize = 0xd8;
+pub(crate) const ADVISOR_MODIFIER: usize = 0x1a0;
+pub(crate) const DYNAMIC_CONSTANT: usize = 0xf8;
+pub(crate) const DYNAMIC_VALUE_ROWS: usize = 0x1b8;
+pub(crate) const DYNAMIC_VALUE_ROW_STRIDE: usize = 0xd8;
 pub const STATIC_DATABASE_RVA: Rva = Rva(0x033d_e590);
 pub const STATIC_NAME: usize = 0x1a8;
-pub const DIPLOMACY_HOSTING: usize = 0x1f0;
+pub(crate) const DIPLOMACY_HOSTING: usize = 0x1f0;
 pub const PRIDE_OF_THE_FLEET_SUNK_ACTIVE: usize = 0x270;
 
 const RING: usize = 0x10;
@@ -596,44 +595,6 @@ pub fn walk_country_memo<M: Memory>(
         byte_start,
         None,
         None,
-    )
-    .map(|carry| carry.walk)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the country reader, country and context locate the walk, and the memo, scratch, input row, arenas with their starts and timing are caller-owned"
-)]
-pub fn walk_country_memo_timed<M: Memory>(
-    memory: &M,
-    base: usize,
-    countries: &ccountry::Reader<'_, M>,
-    country: engine_native_memory::country_identity::Country,
-    context: &Context,
-    memo: &mut Memo,
-    scratch: &mut Scratch,
-    input: &mut InputRow,
-    lines: &mut Vec<LineRow>,
-    bytes: &mut Vec<u8>,
-    line_start: usize,
-    byte_start: usize,
-    timing: &mut WalkTiming,
-) -> Result<CountryWalk, &'static str> {
-    walk_country_buffers(
-        memo,
-        memory,
-        base,
-        countries,
-        country,
-        context,
-        scratch,
-        input,
-        Buffer::Growing(lines),
-        Buffer::Growing(bytes),
-        line_start,
-        byte_start,
-        None,
-        Some(timing),
     )
     .map(|carry| carry.walk)
 }

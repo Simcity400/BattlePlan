@@ -344,7 +344,7 @@ impl<'a, M: Memory> World<'a, M> {
     }
 
     #[cfg(test)]
-    pub fn diplomacy_owner(&self, diplomacy: usize) -> Result<CountryIdentity, &'static str> {
+    pub(crate) fn diplomacy_owner(&self, diplomacy: usize) -> Result<CountryIdentity, &'static str> {
         verify_vtable(
             self.memory,
             self.base,
@@ -386,8 +386,8 @@ impl<'a, M: Memory> World<'a, M> {
     }
 }
 
-pub const MAIN_LOSER: usize = 0x34;
-pub const MAIN_WINNER: usize = 0x38;
+pub(crate) const MAIN_LOSER: usize = 0x34;
+pub(crate) const MAIN_WINNER: usize = 0x38;
 
 pub fn conference_reference(
     memory: &impl Memory,

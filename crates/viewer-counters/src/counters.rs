@@ -609,7 +609,7 @@ impl CounterContent {
         ) = std::thread::scope(|scope| -> io::Result<_> {
             let h_geo = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
                 let _s = viewer_runtime::load_record::stage("counters.geo");
-                layers.retained_product("counter-geo-v3", 1, &geo_key.0, |layers| {
+                layers.retained_product("counter-geo-v3", 1, geo_key.bytes(), |layers| {
                     let wire = layers.cached_serde(
                         "counters",
                         "geo",

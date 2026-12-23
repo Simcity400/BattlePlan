@@ -113,7 +113,7 @@ impl IndexAdd {
         Some(Self { column, prior, added })
     }
 
-    pub fn promotes(&self, filter: &Filter) -> bool {
+    pub(crate) fn promotes(&self, filter: &Filter) -> bool {
         self.column == filter.column && !intersects(&self.prior, filter.values()) && intersects(&self.added, filter.values())
     }
 
@@ -141,7 +141,7 @@ pub struct Amendment {
 }
 
 impl Amendment {
-    pub fn promotes(&self, filter: Option<&Filter>) -> bool {
+    pub(crate) fn promotes(&self, filter: Option<&Filter>) -> bool {
         let Some(filter) = filter else { return false };
         self.index.iter().any(|gain| gain.promotes(filter))
     }
@@ -490,7 +490,7 @@ pub struct Promoted {
 }
 
 impl Promoted {
-    pub fn promotes(&self, filter: &Filter) -> bool {
+    pub(crate) fn promotes(&self, filter: &Filter) -> bool {
         !intersects(&self.prior, filter.values()) && intersects(&self.added, filter.values())
     }
 }
@@ -506,7 +506,7 @@ pub struct Summary {
 }
 
 impl Summary {
-    pub fn birth_count(&self, filter: Option<&Filter>) -> u64 {
+    pub(crate) fn birth_count(&self, filter: Option<&Filter>) -> u64 {
         let Some(f) = filter else { return self.births };
         if f.is_empty() {
             return 0;
@@ -665,7 +665,7 @@ impl Summary {
     }
 }
 
-pub fn light_after(light: Option<Dark>, entries: &[Entry]) -> Option<Dark> {
+pub(crate) fn light_after(light: Option<Dark>, entries: &[Entry]) -> Option<Dark> {
     entries.iter().fold(light, |light, entry| match entry {
         Entry::Sight => None,
         Entry::Dark(dark) => Some(dark.clone()),
@@ -673,7 +673,7 @@ pub fn light_after(light: Option<Dark>, entries: &[Entry]) -> Option<Dark> {
     })
 }
 
-pub struct IndexBuilder {
+pub(crate) struct IndexBuilder {
     chunk: Span,
     light: Option<Dark>,
     open: [Option<(i64, Summary)>; LEVELS.len()],
@@ -711,11 +711,6 @@ impl IndexBuilder {
         Ok(())
     }
 
-    pub fn ready(&mut self, level: usize, hour: i32) -> Vec<(i32, Vec<u8>)> {
-        let _ = hour;
-        std::mem::take(&mut self.out[level])
-    }
-
     pub fn take(&mut self, level: usize) -> Vec<(i32, Vec<u8>)> {
         std::mem::take(&mut self.out[level])
     }
@@ -729,7 +724,7 @@ pub fn build(chunk: Span, hours: &[(i32, Vec<u8>)]) -> Result<[Vec<(i32, Vec<u8>
     Ok([b.take(0), b.take(1), b.take(2)])
 }
 
-pub fn bucket_hours(chunk: Span, shift: u32, bucket: i64) -> (i32, i32) {
+pub(crate) fn bucket_hours(chunk: Span, shift: u32, bucket: i64) -> (i32, i32) {
     let first = bucket_start(bucket, shift).max(i64::from(chunk.first()));
     let last = (bucket_start(bucket + 1, shift) - 1).min(i64::from(chunk.last()));
     (i32::try_from(first).unwrap_or(i32::MAX), i32::try_from(last).unwrap_or(i32::MAX))
@@ -770,7 +765,7 @@ impl Occurrence {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LogReplay {
+pub(crate) struct LogReplay {
     pub light: Option<Dark>,
     pub occurrences: Vec<Occurrence>,
     pub dark: Vec<Run>,

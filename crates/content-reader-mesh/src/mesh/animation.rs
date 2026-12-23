@@ -14,7 +14,7 @@ pub struct Animation {
 
 impl Animation {
 
-    pub fn channel_joints(&self) -> [usize; 3] {
+    pub(crate) fn channel_joints(&self) -> [usize; 3] {
         let count = |channel: char| {
             self.joints
                 .iter()
@@ -168,7 +168,7 @@ pub struct AnimationJoint {
     pub scale: f32,
 }
 
-pub fn read_animation(bytes: &[u8]) -> io::Result<Animation> {
+pub(crate) fn read_animation(bytes: &[u8]) -> io::Result<Animation> {
     let root = parse(bytes)?;
     let info = root
         .child("info")

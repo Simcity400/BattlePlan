@@ -11,7 +11,7 @@ use crate::core::{Content, Delivery, Found, Request, Wanted};
 use crate::given;
 pub use crate::on_reader::{Counts, OnReader};
 use crate::on_reader::Reads;
-pub use crate::windows::{Buckets, Coverage, Shut};
+pub use crate::windows::{Coverage, Shut};
 use crate::windows::Stock;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +73,7 @@ pub enum Refusal {
     Superseded,
 }
 
-pub const NOT_LIVE: &str = "not read live";
+pub(crate) const NOT_LIVE: &str = "not read live";
 pub const ANOTHER_LINE: &str = "another recording or line";
 pub const UNREADABLE: &str = "unreadable";
 
@@ -179,7 +179,7 @@ impl Live {
         self.answer_by(asks, generation, None)
     }
 
-    pub fn answer_by(&self, asks: &[Ask], generation: &Generation, deadline: Option<Instant>) -> Vec<Result<Answer, Refusal>> {
+    pub(crate) fn answer_by(&self, asks: &[Ask], generation: &Generation, deadline: Option<Instant>) -> Vec<Result<Answer, Refusal>> {
         self.on.scoped(|| self.on.answer(asks, generation, deadline, self.registered).into_iter().zip(asks).map(|((answer, _), ask)| given::table(&ask.instance, answer)).collect())
     }
 

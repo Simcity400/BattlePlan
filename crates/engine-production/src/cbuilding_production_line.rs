@@ -283,8 +283,8 @@ pub fn walk_buffer(
 }
 
 pub const KIND_BUILDING: u8 = 0;
-pub const KIND_RAILWAY: u8 = 1;
-pub const KIND_RAILWAY_GUN_REPAIR: u8 = 2;
+pub(crate) const KIND_RAILWAY: u8 = 1;
+pub(crate) const KIND_RAILWAY_GUN_REPAIR: u8 = 2;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FactoryUse {

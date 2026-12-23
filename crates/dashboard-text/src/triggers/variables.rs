@@ -184,7 +184,7 @@ impl<'e, 'a> Evaluator<'e, 'a> {
         Ok((id, token))
     }
 
-    pub fn scoped_localisation_value(&self, text: &[u8], scopes: Scopes) -> Result<i64, Failure> {
+    pub(crate) fn scoped_localisation_value(&self, text: &[u8], scopes: Scopes) -> Result<i64, Failure> {
         let within =
             |why: Failure| why.context(|why| format!("{}: {why}", String::from_utf8_lossy(text)));
         let original =

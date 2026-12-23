@@ -925,7 +925,7 @@ fn compare_combat_movement(
     }
 }
 
-pub fn compare_camouflage(
+pub(crate) fn compare_camouflage(
     label: &str,
     row: &replay_data::rows::DivisionStatusRow,
     saved: Option<&content_reader_save::Acclimatization>,
@@ -998,7 +998,7 @@ fn shown_entries(entries: &[(&[u8], i64)]) -> Vec<(String, i64)> {
         .collect()
 }
 
-pub fn compare_acclimatization(
+pub(crate) fn compare_acclimatization(
     label: &str,
     row: &replay_data::rows::DivisionStatusRow,
     saved: Option<&content_reader_save::Acclimatization>,

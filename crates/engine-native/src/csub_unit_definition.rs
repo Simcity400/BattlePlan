@@ -7,13 +7,13 @@ pub const DEFENSE: usize = 0xa8;
 pub const BREAKTHROUGH: usize = 0xb0;
 pub const COMBAT_WIDTH: usize = 0x58;
 pub const HARDNESS: usize = 0xb8;
-pub const SOFT_ATTACK: usize = 0xc0;
-pub const HARD_ATTACK: usize = 0xc8;
+pub(crate) const SOFT_ATTACK: usize = 0xc0;
+pub(crate) const HARD_ATTACK: usize = 0xc8;
 pub const MAXIMUM_ORGANISATION: usize = 0x280;
 pub const MAXIMUM_STRENGTH: usize = 0x288;
 pub const MAXIMUM_SPEED: usize = 0x290;
 pub const TRANSPORT_WEIGHT: usize = 0x2b8;
-pub const CAN_EXFILTRATE_FROM_COAST: usize = 0x5c0;
+pub(crate) const CAN_EXFILTRATE_FROM_COAST: usize = 0x5c0;
 
 pub fn division_maxima(
     memory: &impl engine_native_memory::Memory,
@@ -51,7 +51,7 @@ const MAXIMA_FIELDS: [engine_native_memory::memory::RecordField; 3] = [
 const MAXIMA_LAYOUT: PosternLayout =
     PosternLayout::new(&MAXIMA_FIELDS, &postern_fields(MAXIMA_FIELDS, MAXIMUM_SPEED), 25);
 
-pub struct MaximaBatch {
+pub(crate) struct MaximaBatch {
     bytes: [u8; 64 * 25],
     complete: [bool; 64],
     len: usize,
@@ -118,7 +118,7 @@ impl DivisionMaxima {
     }
 }
 
-pub fn capture_division_maxima(
+pub(crate) fn capture_division_maxima(
     memory: &impl engine_native_memory::Memory,
     base: usize,
     pointer: usize,
@@ -159,7 +159,7 @@ fn decode_division_maxima(
     })
 }
 
-pub fn capture_division_combat_stats(
+pub(crate) fn capture_division_combat_stats(
     memory: &impl engine_native_memory::Memory,
     base: usize,
     pointer: usize,
@@ -192,7 +192,6 @@ pub const BASE_FUEL: usize = 0x2c8;
 pub const TOKEN: usize = 0x08;
 pub const IS_REAL: usize = 0x10;
 pub const NAME: usize = 0x18;
-pub const ARCHETYPE_REQUIREMENTS: usize = 0x310;
 pub const ARCHETYPE_REQUIREMENTS_DATA: usize = 0x318;
 pub const ARCHETYPE_REQUIREMENT_STRIDE: usize = 0x10;
 pub const DATABASE_INDEX: usize = 0x58c;
@@ -286,9 +285,9 @@ pub const CATEGORY: usize = 0x5b0;
 pub const SPECIAL_FORCES: usize = 0x5b7;
 pub const SPEED_MODIFIER_KEY: usize = 0x5d8;
 pub const CATEGORIES: usize = 0x508;
-pub const CATEGORY_MODIFIER_KEY: usize = 0x60;
+pub(crate) const CATEGORY_MODIFIER_KEY: usize = 0x60;
 
-pub fn template_category(
+pub(crate) fn template_category(
     memory: &impl engine_native_memory::Memory,
     pointer: usize,
 ) -> Result<i32, &'static str> {
@@ -299,7 +298,7 @@ pub fn template_category(
     Ok(category_of(&bytes))
 }
 
-pub const CATEGORY_LEN: usize = 13;
+pub(crate) const CATEGORY_LEN: usize = 13;
 
 pub fn category_of(bytes: &[u8; CATEGORY_LEN]) -> i32 {
     if bytes[8] != 0 {
@@ -332,7 +331,7 @@ pub const GET_NULL_OBJECT_RVA: Rva = Rva(0x00bf_1d50);
 pub const NULL_VTABLE_RVA: Rva = Rva(0x029c_1178);
 
 pub const MOVEMENT_TERRAIN_ADJUSTERS: usize = 0x3f8;
-pub const MOVEMENT_AIR_DEFENSE: usize = 0x220;
+pub(crate) const MOVEMENT_AIR_DEFENSE: usize = 0x220;
 pub const AIR_DEFENSE_DENOMINATOR_RVA: Rva = Rva(0x033e_18b8);
 pub const AIR_DEFENSE_REDUCTION_RVA: Rva = Rva(0x033e_1830);
 
@@ -542,22 +541,22 @@ pub const UNIT_ADJUSTER_VTABLE_RVA: Rva = Rva(0x0280_75d8);
 pub const UNIT_ADJUSTER_STRIDE: usize = 0x28;
 pub const UNIT_ADJUSTER_ATTACK: usize = 0x10;
 pub const ATTACK_NIGHT: usize = 0x340;
-pub const ATTACK_FORT: usize = 0x368;
-pub const ATTACK_RIVER: usize = 0x390;
-pub const ATTACK_SNOW: usize = 0x3e0;
+pub(crate) const ATTACK_FORT: usize = 0x368;
+pub(crate) const ATTACK_RIVER: usize = 0x390;
+pub(crate) const ATTACK_SNOW: usize = 0x3e0;
 const ATTACK_SPAN: usize = MOVEMENT_TERRAIN_ADJUSTERS + 16 - ATTACK_NIGHT;
 pub const UNIT_ADJUSTER_MOVEMENT: usize = 0x20;
 pub const UNIT_ADJUSTER_DEFENCE: usize = 0x18;
-pub const ADJUSTER_NIGHT: usize = 0x330;
-pub const ADJUSTER_FORT: usize = 0x358;
-pub const ADJUSTER_RIVER: usize = 0x380;
-pub const ADJUSTER_AMPHIBIOUS: usize = 0x3a8;
-pub const ADJUSTER_SNOW: usize = 0x3d0;
+pub(crate) const ADJUSTER_NIGHT: usize = 0x330;
+pub(crate) const ADJUSTER_FORT: usize = 0x358;
+pub(crate) const ADJUSTER_RIVER: usize = 0x380;
+pub(crate) const ADJUSTER_AMPHIBIOUS: usize = 0x3a8;
+pub(crate) const ADJUSTER_SNOW: usize = 0x3d0;
 pub const DESIGNER_ADJUSTERS: [usize; 5] = [ADJUSTER_NIGHT, ADJUSTER_FORT, ADJUSTER_RIVER, ADJUSTER_AMPHIBIOUS, ADJUSTER_SNOW];
-pub const MOVEMENT_ADJUSTERS: [usize; 3] = [0x358, 0x380, 0x3d0];
-pub const MOVEMENT_FUEL_RATE: usize = 0x120;
+pub(crate) const MOVEMENT_ADJUSTERS: [usize; 3] = [0x358, 0x380, 0x3d0];
+pub(crate) const MOVEMENT_FUEL_RATE: usize = 0x120;
 
-pub const PANEL_CACHE_FIELDS: [(u8, usize); 23] = [
+pub(crate) const PANEL_CACHE_FIELDS: [(u8, usize); 23] = [
     (0x3d, MAXIMUM_STRENGTH),
     (0x3c, MAXIMUM_ORGANISATION),
     (0, 0xa0),
@@ -583,7 +582,7 @@ pub const PANEL_CACHE_FIELDS: [(u8, usize); 23] = [
     (0x3e, MAXIMUM_SPEED),
 ];
 
-pub const SUPPRESSION_CACHE_FIELD: (u8, usize) = (0xc, 0x100);
+pub(crate) const SUPPRESSION_CACHE_FIELD: (u8, usize) = (0xc, 0x100);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct AttackStats {

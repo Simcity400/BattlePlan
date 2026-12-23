@@ -4,7 +4,7 @@ use viewer_runtime::simulation_rate;
 
 pub const KEEP: f64 = 0.125;
 
-pub const BEHIND_MOST: f64 = 1.0;
+pub(crate) const BEHIND_MOST: f64 = 1.0;
 
 pub const PULL: f64 = 0.125;
 

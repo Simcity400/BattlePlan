@@ -41,7 +41,7 @@ pub const STACK: ParamSpec = ParamSpec {
     meaning: "Whether a month's losses are split by source (ground, air, navy) or by the army group each army belonged to at the hour the month's figure was read",
 };
 
-pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
+pub(crate) static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
     version: 10,
     title: "Army manpower losses of each month the recording has seen",
@@ -54,13 +54,13 @@ pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day, or from the campaign's first hour (Campaign.start, or NGame.START_DATE in a recording made before that was recorded or whose start the collector refused), and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's at an hour the month was read, or at an hour Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, has its empty month not recorded and its figures at least what the log held, with that reason",
 };
 
-pub const LOGGING_INPUTS: [Input; 3] = [
+pub(crate) const LOGGING_INPUTS: [Input; 3] = [
     Input { table: TableId::CombatLogState, columns: &["viewing_country_raw"], keyed: false },
     Input { table: TableId::Players, columns: &["country"], keyed: false },
     Input { table: TableId::LocalPlayer, columns: &["country", "observer_country"], keyed: false },
 ];
 
-pub struct Logging {
+pub(crate) struct Logging {
     viewing: usize,
     player: usize,
     local: [usize; 2],
@@ -106,7 +106,7 @@ impl Logging {
     }
 }
 
-pub const ARMY_INPUTS: [Input; 3] = [
+pub(crate) const ARMY_INPUTS: [Input; 3] = [
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
     Input { table: TableId::OrdersGroups, columns: &["is_army_group", "parent", "name"], keyed: false },
     Input { table: TableId::CombatLogGroups, columns: &[], keyed: false },
@@ -142,19 +142,19 @@ const GROUP_NOT_READ: &str = "The army's army group was not read at this hour";
 const GROUP_UNNAMED: &str = "The army group's name was not read at this hour";
 const INDEPENDENT_LABEL: &str = "Independent armies";
 const LAST_HOUR_UNREAD: &str = "The month's last hour was not read, so whether the combat log held anything for it is not known";
-pub const READ_LATE: &str = "The combat log was not read from the month's first day, so an army that fought in it and was disbanded before the recording read it may be missing";
+pub(crate) const READ_LATE: &str = "The combat log was not read from the month's first day, so an army that fought in it and was disbanded before the recording read it may be missing";
 const RETENTION_UNREAD: &str = "How long the game keeps its Combat Log is not known, so a month with no entries may have had some the game already deleted";
 pub const NOT_LOGGED: &str = "The game logs a battle only when a player's country fights in it, and no one played this country at an hour of this month, so its battles against countries the game runs are not counted";
-pub const LOGGING_UNREAD: &str = "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing";
+pub(crate) const LOGGING_UNREAD: &str = "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing";
 const NOT_LOGGED_CODE: u8 = 0;
 const LOGGING_UNREAD_CODE: u8 = 1;
 
 fn unlogged_reason(code: u8) -> &'static str {
     if code == LOGGING_UNREAD_CODE { LOGGING_UNREAD } else { NOT_LOGGED }
 }
-pub const INDEPENDENT: u64 = 0;
+pub(crate) const INDEPENDENT: u64 = 0;
 pub const UNRESOLVED: u64 = u64::MAX;
-pub const WHOLE_MONTH: u64 = u64::MAX - 1;
+pub(crate) const WHOLE_MONTH: u64 = u64::MAX - 1;
 
 const INDEPENDENT_NAME: u8 = 3;
 const GROUP_NOT_READ_NAME: u8 = 4;
@@ -168,22 +168,22 @@ pub type Id = (u32, i32, u64);
 pub type Group = (u32, i32);
 pub type Rows = BTreeMap<Id, (Arc<str>, Arc<SharedKey>, Value)>;
 
-pub fn empty_part() -> Arc<str> {
+pub(crate) fn empty_part() -> Arc<str> {
     static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
     Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
 }
 
-pub fn quiet_shared_key() -> Arc<SharedKey> {
+pub(crate) fn quiet_shared_key() -> Arc<SharedKey> {
     static QUIET: OnceLock<Arc<SharedKey>> = OnceLock::new();
     Arc::clone(QUIET.get_or_init(|| SharedKey::new(NameKey::Code(QUIET_NAME))))
 }
 
-pub fn whole_month_shared_key() -> Arc<SharedKey> {
+pub(crate) fn whole_month_shared_key() -> Arc<SharedKey> {
     static WHOLE: OnceLock<Arc<SharedKey>> = OnceLock::new();
     Arc::clone(WHOLE.get_or_init(|| SharedKey::new(NameKey::Code(WHOLE_MONTH_NAME))))
 }
 
-pub fn source_shared_key(part: u64) -> Arc<SharedKey> {
+pub(crate) fn source_shared_key(part: u64) -> Arc<SharedKey> {
     static SOURCES: OnceLock<[Arc<SharedKey>; 3]> = OnceLock::new();
     let table = SOURCES.get_or_init(|| [SharedKey::new(NameKey::Code(0)), SharedKey::new(NameKey::Code(1)), SharedKey::new(NameKey::Code(2))]);
     Arc::clone(&table[usize::try_from(part.min(2)).unwrap_or(2)])
@@ -193,7 +193,7 @@ pub fn whole_value(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
 }
 
-pub fn empty_month(definitions: &Definitions) -> Value {
+pub(crate) fn empty_month(definitions: &Definitions) -> Value {
     match definitions.define_i32("NGame", "COMBAT_LOG_MAX_MONTHS") {
         Ok(months) if months >= 1 => Value::known(Fixed::ZERO),
         Ok(_) => Value::NotRecorded(reason("The game deletes Combat Log entries before their month ends, so a month with no entries may have had some")),
@@ -228,11 +228,11 @@ pub fn source_key(part: u64) -> NameKey {
 }
 
 
-pub fn equipment_type_key(archetype: &str) -> NameKey {
+pub(crate) fn equipment_type_key(archetype: &str) -> NameKey {
     NameKey::List(vec![NameKey::Code(EQUIPMENT_TYPE_NAME), NameKey::Spelling(Arc::from(archetype))])
 }
 
-pub fn unclassified_key(why: &str) -> NameKey {
+pub(crate) fn unclassified_key(why: &str) -> NameKey {
     NameKey::List(vec![NameKey::Code(UNCLASSIFIED_NAME), NameKey::Recorded(Arc::from(why))])
 }
 
@@ -280,7 +280,7 @@ impl<K: Ord + Copy, V: PartialEq> Mirror<K, V> {
         self.update_filtered(input, stale, key, |_| true, read)
     }
 
-    pub fn update_filtered(
+    pub(crate) fn update_filtered(
         &mut self,
         input: &In<'_>,
         stale: bool,
@@ -411,7 +411,7 @@ impl Armies {
         Some(self.logging.countries(state, players, local)?.into_iter().filter_map(|raw| self.links.rows.get(&raw).copied()).collect())
     }
 
-    pub fn logged_cached(&mut self, state: &In<'_>, players: &In<'_>, local: &In<'_>, stale: bool) -> (Option<&BTreeSet<u32>>, bool) {
+    pub(crate) fn logged_cached(&mut self, state: &In<'_>, players: &In<'_>, local: &In<'_>, stale: bool) -> (Option<&BTreeSet<u32>>, bool) {
         let refresh = stale
             || self.logged_cache.is_none()
             || state.whole
@@ -484,7 +484,7 @@ impl Armies {
         self.links.rows.get(&country).copied()
     }
 
-    pub fn countries_of_slot(&self, slot: u32) -> Vec<u32> {
+    pub(crate) fn countries_of_slot(&self, slot: u32) -> Vec<u32> {
         self.links.rows.iter().filter_map(|(&c, &s)| (s == slot).then_some(c)).collect()
     }
 
@@ -501,7 +501,7 @@ impl Armies {
         active
     }
 
-    pub fn active_for(&self, held: &Holding, countries: &BTreeSet<u32>) -> HashMap<(u32, u32), (u32, u64)> {
+    pub(crate) fn active_for(&self, held: &Holding, countries: &BTreeSet<u32>) -> HashMap<(u32, u32), (u32, u64)> {
         let mut active = HashMap::new();
         for &country in countries {
             let Some(&slot) = self.links.rows.get(&country).filter(|&&slot| held.held(slot)) else { continue };
@@ -522,7 +522,7 @@ impl Armies {
         }
     }
 
-    pub fn group_text(part: u64) -> Arc<str> {
+    pub(crate) fn group_text(part: u64) -> Arc<str> {
         static INDEPENDENT_TEXT: OnceLock<Arc<str>> = OnceLock::new();
         static UNRESOLVED_TEXT: OnceLock<Arc<str>> = OnceLock::new();
         match part {
@@ -532,7 +532,7 @@ impl Armies {
         }
     }
 
-    pub fn group_shared_key(&self, part: u64) -> Arc<SharedKey> {
+    pub(crate) fn group_shared_key(&self, part: u64) -> Arc<SharedKey> {
         static IND_KEY: OnceLock<Arc<SharedKey>> = OnceLock::new();
         static UNR_KEY: OnceLock<Arc<SharedKey>> = OnceLock::new();
         static UNN_KEY: OnceLock<Arc<SharedKey>> = OnceLock::new();
@@ -631,7 +631,7 @@ impl Carried {
     }
 
     #[must_use = "the months are judged again when the start they are judged by changes"]
-    pub fn read_start(&mut self, campaign: &In<'_>) -> bool {
+    pub(crate) fn read_start(&mut self, campaign: &In<'_>) -> bool {
         self.start.read(campaign)
     }
 
@@ -719,7 +719,7 @@ impl Carried {
         }
     }
 
-    pub fn note_logged(&mut self, hour: i32, logged: Option<&BTreeSet<u32>>, held: &Holding, inputs_changed: bool) -> bool {
+    pub(crate) fn note_logged(&mut self, hour: i32, logged: Option<&BTreeSet<u32>>, held: &Holding, inputs_changed: bool) -> bool {
         let month = month_index(hour);
         if !inputs_changed && self.logged_month == Some(month) {
             return false;
@@ -803,7 +803,7 @@ impl Carried {
         self.publish_slots(hour, rows, held, None);
     }
 
-    pub fn publish_slots(&mut self, hour: i32, mut rows: Rows, held: &Holding, only_slots: Option<&BTreeSet<u32>>) {
+    pub(crate) fn publish_slots(&mut self, hour: i32, mut rows: Rows, held: &Holding, only_slots: Option<&BTreeSet<u32>>) {
         let current = month_index(hour);
         self.published = Some(current);
         let since = *self.since.get_or_insert(hour);

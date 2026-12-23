@@ -8,20 +8,20 @@ use dataset::rows::reason;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
-pub const OVERLAP_REASON: &str = "Overlapping recordings prevent a unique campaign clock total.";
-pub const INCOMPLETE_WARNING: &str = "Clock coverage is incomplete. Totals include only recorded intervals in the selected history.";
-pub const PAUSE_UNKNOWN_REASON: &str = "Whether the game was paused is not known for some of this time, so playing and paused totals are not known.";
-pub const NO_COMMANDS_REASON: &str = "Player commands were not recorded in this recording.";
-pub const SPEED_UNRECORDED_REASON: &str = "This history was recorded before the recorder kept game speed";
-pub const SPEED_IN_PART_REASON: &str = "Part of this history was recorded before the recorder kept game speed, so speed changes then are not counted";
-pub const NO_CLOCK_YET_REASON: &str = "No campaign time was recorded in this history yet.";
+pub(crate) const OVERLAP_REASON: &str = "Overlapping recordings prevent a unique campaign clock total.";
+pub(crate) const INCOMPLETE_WARNING: &str = "Clock coverage is incomplete. Totals include only recorded intervals in the selected history.";
+pub(crate) const PAUSE_UNKNOWN_REASON: &str = "Whether the game was paused is not known for some of this time, so playing and paused totals are not known.";
+pub(crate) const NO_COMMANDS_REASON: &str = "Player commands were not recorded in this recording.";
+pub(crate) const SPEED_UNRECORDED_REASON: &str = "This history was recorded before the recorder kept game speed";
+pub(crate) const SPEED_IN_PART_REASON: &str = "Part of this history was recorded before the recorder kept game speed, so speed changes then are not counted";
+pub(crate) const NO_CLOCK_YET_REASON: &str = "No campaign time was recorded in this history yet.";
 const OVERFLOW_REASON: &str = "The exact campaign clock total exceeds the supported range.";
 
 pub const RECORDED: ColumnSpec = ColumnSpec::new("recorded", CellKind::Value, "Wall-clock time elapsed across recorded intervals since this history's first hour").label("Recorded").unit("Seconds");
-pub const PLAYING: ColumnSpec = ColumnSpec::new("playing", CellKind::Value, "Unpaused wall-clock time elapsed since this history's first hour").label("Playing").unit("Seconds");
+pub(crate) const PLAYING: ColumnSpec = ColumnSpec::new("playing", CellKind::Value, "Unpaused wall-clock time elapsed since this history's first hour").label("Playing").unit("Seconds");
 pub const PAUSED: ColumnSpec = ColumnSpec::new("paused", CellKind::Value, "Paused wall-clock time elapsed since this history's first hour").label("Paused").unit("Seconds");
-pub const PAUSES: ColumnSpec = ColumnSpec::new("pauses", CellKind::Value, "Times the game was paused since this history's first hour, by a player or by the game").label("Pauses");
-pub const SPEED_CHANGES: ColumnSpec = ColumnSpec::new("speed-changes", CellKind::Value, "Times the game speed changed since this history's first hour").label("Speed Changes");
+pub(crate) const PAUSES: ColumnSpec = ColumnSpec::new("pauses", CellKind::Value, "Times the game was paused since this history's first hour, by a player or by the game").label("Pauses");
+pub(crate) const SPEED_CHANGES: ColumnSpec = ColumnSpec::new("speed-changes", CellKind::Value, "Times the game speed changed since this history's first hour").label("Speed Changes");
 pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Whether every hour of the selected history has continuous, classified campaign clock coverage. Verified waits between games during a reload are excluded.").label("Coverage");
 
 pub static CLOCK: Descriptor = Descriptor {

@@ -82,7 +82,7 @@ fn no_longer_seen(cells: &[Cell], when: i32) -> Vec<TipLine> {
 
 const SINCE: &str = "Since";
 
-pub fn raid_log_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn raid_log_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", SINCE).id();

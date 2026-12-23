@@ -518,7 +518,7 @@ impl NavyInputs {
         )
     }
 
-    pub fn capture_launch_buffer(
+    pub(crate) fn capture_launch_buffer(
         &mut self,
         memory: &impl Memory,
         base: usize,

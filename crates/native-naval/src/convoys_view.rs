@@ -488,7 +488,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     model.apply(&delta).map_err(views::not_built)
 }
 
-pub static CONVOY_HEALTH: View = View {
+pub(crate) static CONVOY_HEALTH: View = View {
     kind: "convoy-health",
     view: "default",
     title: "Convoy Health",

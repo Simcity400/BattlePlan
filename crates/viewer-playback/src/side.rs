@@ -106,6 +106,7 @@ struct Shared {
     orders_policy: OrdersPolicy,
     first_picture_shown: AtomicBool,
     pictured: AtomicBool,
+    engaged: Mutex<Option<Arc<crate::on_reader::OnReader>>>,
     want_frame: AtomicU64,
     ui_waiting: AtomicBool,
     ask: Mutex<Option<Ask>>,
@@ -165,6 +166,7 @@ impl SideThread {
             orders_policy: side.orders_policy(),
             first_picture_shown: AtomicBool::new(false),
             pictured: AtomicBool::new(false),
+            engaged: Mutex::new(None),
             want_frame: AtomicU64::new(0),
             ui_waiting: AtomicBool::new(false),
             held: Mutex::new(Turn { side, framed: true, answered: None, ready: None, published: None, reached: None, looks: 0, stop: false, refused: None }),
@@ -437,6 +439,11 @@ impl SideThread {
         self.shared.pictured.store(shown_whole, Ordering::Release);
         self.require_lagging_buildings = shown_whole && self.has_campaign_buildings();
         self.require_lagging_scripts = shown_whole && self.campaign_scripts;
+    }
+
+    pub fn take_engaged(&self, on: Arc<crate::on_reader::OnReader>) {
+        *lock(&self.shared.engaged) = Some(on);
+        self.shared.signal.notify_all();
     }
 
     pub fn first_picture_shown(&self) {
@@ -799,6 +806,12 @@ fn advance(shared: &Shared) {
         if turn.stop {
             return;
         }
+        if let Some(on) = lock(&shared.engaged).take()
+            && let Some(line) = turn.side.branch().and_then(|branch| on.line(branch))
+        {
+            turn.side.take_engaged(on.reader(), line);
+            (turn.answered, turn.ready) = (None, None);
+        }
         if shared.first_picture_shown.load(Ordering::Acquire) {
             turn.answered = None;
             turn.ready = None;
@@ -915,7 +928,7 @@ fn wait<'a>(shared: &'a Shared, turn: MutexGuard<'a, Turn>) -> MutexGuard<'a, Tu
     waiting(shared, turn, IDLE)
 }
 
-pub fn composed_head(at: Head, clock: impl FnOnce() -> Hour, ahead: impl FnOnce(Hour) -> Option<Hour>) -> (Hour, Option<Hour>) {
+pub(crate) fn composed_head(at: Head, clock: impl FnOnce() -> Hour, ahead: impl FnOnce(Hour) -> Option<Hour>) -> (Hour, Option<Hour>) {
     let asked = match at {
         Head::Clock => clock(),
         Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) | Head::Sample(hour, _) => hour,
@@ -1028,7 +1041,7 @@ impl LayIns {
     }
 
     #[expect(clippy::too_many_arguments, reason = "the icon state, view, host, camera, viewport, scale and viewer country")]
-    pub fn lay_icons(
+    pub(crate) fn lay_icons(
         &self,
         laid_icons: &mut crate::document::LaidIcons,
         view: &crate::map_views::CounterView,
@@ -1061,6 +1074,12 @@ impl LayIns {
 pub struct Wants {
     pub warnings: bool,
     pub highlight: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LandBattles {
+    pub count: usize,
+    pub indexed: bool,
 }
 
 #[derive(Default)]
@@ -1106,6 +1125,7 @@ pub struct Products {
     pub pick_divisions: Arc<std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>>,
     pub ours: Option<u32>,
     pub engaged: Option<Arc<viewer_engagements::engagement_history::History>>,
+    pub land_battles: Option<LandBattles>,
     pub highlight: Option<(u64, crate::highlight::Over<Arc<crate::highlight::Picture>>)>,
     pub highlight_hour: Option<Hour>,
     pictures: std::collections::VecDeque<(Hour, u64, Arc<crate::highlight::Picture>)>,
@@ -1299,7 +1319,12 @@ impl Products {
             }
         }
         self.ours = viewer_layer_core::vision::drawn(side.layer_parts()).and_then(viewer_layer_core::vision::Vision::ours);
-        self.engaged = drawn::<viewer_layer_core::engagements::Engagements>(side, "engagements").and_then(viewer_layer_core::engagements::Engagements::history).map(Arc::clone);
+        let engagements = drawn::<viewer_layer_core::engagements::Engagements>(side, "engagements");
+        self.engaged = engagements.map(|marks| Arc::clone(marks.history()));
+        self.land_battles = engagements.map(|marks| {
+            let (land, _, [provenance, _]) = marks.flags();
+            LandBattles { count: land.len(), indexed: provenance == viewer_engagements::engagement_history::Provenance::Indexed }
+        });
         self.take_highlight(side, wants.highlight);
         self.snow = drawn::<viewer_layers_infrastructure::snow::Snow>(side, "snow").and_then(viewer_layers_infrastructure::snow::Snow::landed_summary);
         self.music = viewer_layers_political::scripts::music(side);

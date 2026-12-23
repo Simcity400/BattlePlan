@@ -25,7 +25,7 @@ pub trait SubUnitContent {
     fn sub_unit_types(&self, name: &[u8]) -> Result<u64, String>;
 }
 
-pub const ARMOUR_TYPE: u64 = 4;
+pub(crate) const ARMOUR_TYPE: u64 = 4;
 
 pub trait Geography: SubUnitContent {
     fn terrain_index(&self, province: u32) -> Option<i32>;
@@ -97,9 +97,9 @@ pub struct FrameTerms<'a> {
 
 type AirIndex = BTreeMap<(u32, u32), [i64; 3]>;
 
-pub const TRANSPORT_NOT_RECORDED: &str = "the division moves by sea at its owner's transport speed, which DivisionTransportSpeeds does not hold for the edge's strategic region";
-pub const SUPPLY_DAYS_ZERO: &str = "the supply-days define is zero, so the out-of-supply penalty reads the received supply at zero days out of supply, which is recorded only at its display step";
-pub const UNREADABLE_COMPOSITION: &str = "the template's composition was unreadable when recorded, so its special-forces share is unknown";
+pub(crate) const TRANSPORT_NOT_RECORDED: &str = "the division moves by sea at its owner's transport speed, which DivisionTransportSpeeds does not hold for the edge's strategic region";
+pub(crate) const SUPPLY_DAYS_ZERO: &str = "the supply-days define is zero, so the out-of-supply penalty reads the received supply at zero days out of supply, which is recorded only at its display step";
+pub(crate) const UNREADABLE_COMPOSITION: &str = "the template's composition was unreadable when recorded, so its special-forces share is unknown";
 
 pub const STRATEGIC_REDEPLOYMENT: &str =
     "the division is strategically redeploying, and its redeployment inputs were not recorded";

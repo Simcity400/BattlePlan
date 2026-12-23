@@ -4,11 +4,11 @@ use engine_native::cweather_manager::province_weather as sweather_per_province;
 
 pub type Entry = (u32, i64);
 
-pub type ProvinceModifiers = Spans<Entry>;
+pub(crate) type ProvinceModifiers = Spans<Entry>;
 
-pub type ProvinceStatics = Spans<u8>;
+pub(crate) type ProvinceStatics = Spans<u8>;
 
-pub type CustomSea = Spans<i16>;
+pub(crate) type CustomSea = Spans<i16>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Spans<T> {
@@ -90,7 +90,7 @@ impl<T: Copy> Spans<T> {
         true
     }
 
-    pub fn push_range_from(&mut self, other: &Self, range: std::ops::Range<usize>) -> bool {
+    pub(crate) fn push_range_from(&mut self, other: &Self, range: std::ops::Range<usize>) -> bool {
         let count = range.len();
         if count == 0 {
             return true;
@@ -167,7 +167,7 @@ pub fn statics(mut list: &[u8]) -> impl Iterator<Item = (&[u8], i32)> {
     })
 }
 
-pub fn read_statics(
+pub(crate) fn read_statics(
     memory: &impl Memory,
     header: [u8; 16],
     definition_vtable: Option<usize>,

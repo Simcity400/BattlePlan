@@ -3,7 +3,7 @@ use crate::{key_names::KeyNames, native::{Field, Shape}, unit_stats::{StatKey, e
 use content_reader_parser::tokens::Token;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Node {
+pub enum Node {
     Bonus,
     Stats,
     Adjuster,

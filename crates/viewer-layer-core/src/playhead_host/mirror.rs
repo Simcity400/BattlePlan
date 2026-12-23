@@ -698,7 +698,7 @@ impl Mirror {
     }
 }
 
-pub fn reason_words(reason: u32, changes: &Changes, held: Option<&[u8]>) -> Box<str> {
+pub(crate) fn reason_words(reason: u32, changes: &Changes, held: Option<&[u8]>) -> Box<str> {
     let named = changes.texts().iter().find(|&(id, _)| id == reason).map(|(_, text)| String::from_utf8_lossy(text).into());
     named.or_else(|| held.map(|text| String::from_utf8_lossy(text).into())).unwrap_or_else(|| unnamed(reason))
 }
@@ -828,11 +828,11 @@ impl Mirrors {
             .map(|prev| Box::new(Arc::try_unwrap(prev).unwrap_or_else(|shared| (*shared).clone())))
     }
 
-    pub fn take_arc(&mut self, table: usize) -> Option<Arc<Mirror>> {
+    pub(crate) fn take_arc(&mut self, table: usize) -> Option<Arc<Mirror>> {
         self.tables.get_mut(table).and_then(Option::take)
     }
 
-    pub fn drop_table(&mut self, table: usize) -> Option<Box<Mirror>> {
+    pub(crate) fn drop_table(&mut self, table: usize) -> Option<Box<Mirror>> {
         self.tables
             .get_mut(table)
             .and_then(Option::take)

@@ -26,7 +26,7 @@ pub fn keyed<'f, R: RowCodec>(rows: &Rowset<'f, R>, key: u128) -> Result<Option<
     rows.get(key).map_err(|why| why.to_string())
 }
 
-pub fn reserved_zero_row<F: Tables + ?Sized>(
+pub(crate) fn reserved_zero_row<F: Tables + ?Sized>(
     frame: &F,
 ) -> Result<Cow<'_, ReservedCountryNamingRow>, String> {
     let rows = frame

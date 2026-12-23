@@ -12,7 +12,6 @@ mod eval;
 mod flags;
 pub mod event_scopes;
 pub mod inputs;
-pub use event_scopes::EventGraphGuard;
 pub(crate) use event_scopes::event_tooltip_target;
 mod load;
 mod map_scripts;
@@ -34,10 +33,11 @@ pub use dashboard_tables::Store;
 pub use variables::Temps;
 pub(crate) use world::{AuthoredStates, GeographyInputs, PreparedContent};
 pub use world::{
-    AcceptedProjects, ContentFacts, LeaderRoles, NULL_STATE, PartyLeader, PartyLeaders, ProjectReads, ProjectScope, RecordedTemplate, World,
+    ContentFacts, LeaderRoles, NULL_STATE, PartyLeader, PartyLeaders, World,
     required_invasion_hours,
 };
-pub use world::{LeaderVisibility, core_gap, fixed_round};
+pub(crate) use world::{ProjectReads, ProjectScope};
+pub use world::{core_gap, fixed_round};
 
 pub use dashboard_tables::REFUSED;
 

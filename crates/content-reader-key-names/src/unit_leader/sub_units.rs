@@ -36,7 +36,7 @@ pub fn sub_unit_files(layers: &ResolvedLayers) -> io::Result<Vec<script_files::S
     Ok(files)
 }
 
-pub const SUB_UNIT_DIRECTORIES: [&str; 4] = [
+pub(crate) const SUB_UNIT_DIRECTORIES: [&str; 4] = [
     "common/units/unit_modifiers/",
     "common/unit_tags/",
     "common/units/critical_parts/",

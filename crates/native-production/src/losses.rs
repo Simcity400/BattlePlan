@@ -137,7 +137,7 @@ const RETENTION_UNREAD: &str = "How long the game keeps its Combat Log is not kn
 const UNPLACED: &str = "Some equipment losses could not be placed on a country at this hour";
 const NO_DESIGN: &str = "These losses name no design, so they have no production cost";
 const NO_CONVOY_DESIGN: &str = "No convoy design is recorded, so sunk convoys have no production cost";
-pub const CONVOYS_MIXED: &str = "The convoy designs fall in more than one production category";
+pub(crate) const CONVOYS_MIXED: &str = "The convoy designs fall in more than one production category";
 const UNPRICED_PARTS: &str = "Lost equipment with no recorded production cost is not counted";
 const CONVOYS: u32 = u32::MAX;
 

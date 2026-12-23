@@ -34,12 +34,12 @@ pub struct Ctx<'a> {
     pub started: Option<&'a StartedSessions>,
 }
 
-pub fn build_id() -> String {
+pub(crate) fn build_id() -> String {
     let stamp = std::env::current_exe().ok().and_then(|exe| std::fs::metadata(exe).ok()).and_then(|meta| meta.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_secs());
     format!("{}+{stamp}", app_update::current_version())
 }
 
-pub fn user_folders(data: Option<&Path>) -> platform::Folders {
+pub(crate) fn user_folders(data: Option<&Path>) -> platform::Folders {
     match data {
         Some(data) => platform::Folders::under(data, data),
         None => platform::Folders::from_env(),
@@ -462,7 +462,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
         readers.held.iter().position(|(held, _)| *held == key).map(|at| readers.held.remove(at).1)
     };
     let mut opened = match held.filter(|opened| {
-        !opened.needs_refresh(&instance) && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision) && current.damaged_roots == 0)
+        !opened.needs_refresh(&instance) && opened.reading.is_as_read() && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision) && current.damaged_roots == 0)
     }) {
         Some(opened) => opened,
         None => {
@@ -502,9 +502,10 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
 }
 
 fn return_reader(key: ReaderKey, mut opened: data::reader::Opened) {
-    if opened.damage.is_some() {
+    if opened.damage.is_some() || opened.incomplete {
         return;
     }
+    opened.reading.watch();
     opened.reading.cancel = None;
     let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
     readers.held.insert(0, (key, opened));
@@ -961,7 +962,7 @@ fn window_endpoint(data: Option<&Path>) -> Result<String, Failure> {
     crate::instance::control_name(&config).map_err(|why| Failure::failed("window.pipe", why))
 }
 
-pub fn window_open(data: Option<&Path>) -> bool {
+pub(crate) fn window_open(data: Option<&Path>) -> bool {
     window_endpoint(data).ok().is_some_and(|name| app_agent::channel::connect(&name, Duration::ZERO).is_ok())
 }
 
@@ -1523,7 +1524,7 @@ fn stop_sessions(agent: &Path, request: &Request, startup: Duration) -> Result<V
     Ok(json!({ "stopped": stopped, "kept": kept, "cleaned": cleaned }))
 }
 
-pub fn recorder_endpoint() -> Result<String, Failure> {
+pub(crate) fn recorder_endpoint() -> Result<String, Failure> {
     app_agent::channel::endpoint("recorder", &[]).map_err(|why| Failure::failed("recorder.pipe", why))
 }
 
@@ -1685,8 +1686,18 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             return reply.exit();
         }
     };
+    let mut chosen = user_folders(request.data.as_deref());
     if matches!(request.command.name, "mcp" | "render" | "export" | "dev widgets") && let Ok(agent) = sessions::agent_dir() {
-        crate::entry::keep_driver_shaders_in(&sessions::shared_cache(&agent));
+        let shared = sessions::shared_cache(&agent);
+        crate::entry::keep_driver_shaders_in(&shared);
+        if request.command.name == "dev widgets" {
+            chosen = chosen.with_cache(&shared);
+        }
+    }
+    if let Err(why) = crate::entry::enter(chosen) {
+        let reply = Reply::failed(Failure::internal(why));
+        print(&reply.envelope(request.command.name), request.pretty);
+        return reply.exit();
     }
     if request.command.name == "mcp" {
         let executor = Arc::new(Executor { started: StartedSessions::default() });

@@ -658,7 +658,7 @@ impl Hook {
         shared::batch::<false>(hooks, enabled)
     }
 
-    pub fn set_enabled_batch_tracking_busy(
+    pub(crate) fn set_enabled_batch_tracking_busy(
         hooks: &mut [&mut Self],
         enabled: bool,
     ) -> Result<bool, String> {
@@ -919,7 +919,7 @@ impl Hook {
     }
 }
 
-pub fn publication_storage<T>(capacity: usize, enabled: bool) -> io::Result<Vec<T>> {
+pub(crate) fn publication_storage<T>(capacity: usize, enabled: bool) -> io::Result<Vec<T>> {
     if enabled {
         engine_allocation::vec(capacity)
     } else {
@@ -941,7 +941,7 @@ pub fn fail_flushes(count: usize) {
 pub static FAMILY_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    pub static SUSPENSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SUSPENSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub static PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());

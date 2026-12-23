@@ -50,12 +50,12 @@ pub static STOCKPILE: Descriptor = Descriptor {
 
 pub const SHARE: u32 = 1 << 31;
 
-pub const fn share_part(token: u32) -> Option<u32> {
+pub(crate) const fn share_part(token: u32) -> Option<u32> {
     if token & SHARE == 0 { Some(token | SHARE) } else { None }
 }
 
 pub const SHARE_DECIMALS: u8 = 2;
-pub const NO_NEED: &str = "This type has no need at this hour, so a surplus has no share of it.";
+pub(crate) const NO_NEED: &str = "This type has no need at this hour, so a surplus has no share of it.";
 
 const FIRST: usize = HOLDER_TABLES.len();
 const LEXICAL: usize = FIRST + 1;

@@ -29,7 +29,7 @@ const FACTION_ICON: &str = "faction_icon";
 const BUTTON: &[u8] = b"button";
 
 use viewer_native_gui::native_windows::FACTION_PING_WINDOW;
-pub const PING_PRIORITY: i8 = 0;
+pub(crate) const PING_PRIORITY: i8 = 0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Pin {

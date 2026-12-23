@@ -235,6 +235,25 @@ impl ResolvedContent {
         }
     }
 
+    pub fn as_recorded(&self) -> Result<(), String> {
+        if let Some(changed) = self.changed.first() {
+            return Err(changed.to_string());
+        }
+        let installed = |layer: &&ResolvedLayer| layer.facts.as_ref().is_some_and(|facts| facts.pack.is_install_backed());
+        if !self.layers.layers.iter().any(|layer| installed(&layer)) {
+            return Ok(());
+        }
+        let unproven = |layer: &ResolvedLayer| {
+            let why = layer.unproven.as_deref()?;
+            Some(format!("{} cannot be compared with the recording's: {why}", layer.display_name().unwrap_or(&layer.id)))
+        };
+        match self.layers.layers.iter().filter(installed).find_map(unproven) {
+            Some(why) => Err(why),
+            None if self.layers.base_uncompared => Err("The installed game was not compared with the recording's".to_owned()),
+            None => Ok(()),
+        }
+    }
+
     pub fn append_changed_to(&self, warnings: &mut Vec<String>) {
         warnings.retain(|line| {
             !line.ends_with(CHANGED_LAYER) && !self.notes.iter().any(|note| note == line)
@@ -246,9 +265,9 @@ impl ResolvedContent {
 
 const CHANGED_LAYER: &str = "changed since the recording (content hash mismatch)";
 
-pub const WINDOWS_EXECUTABLE: &str = "hoi4.exe";
-pub const NATIVE_EXECUTABLE: &str = "hoi4";
-pub const NATIVE_EXECUTABLE_UNPROVEN: &str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording";
+pub(crate) const WINDOWS_EXECUTABLE: &str = "hoi4.exe";
+pub(crate) const NATIVE_EXECUTABLE: &str = "hoi4";
+pub(crate) const NATIVE_EXECUTABLE_UNPROVEN: &str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameExecutable {
@@ -501,7 +520,7 @@ impl UncoveredReads {
         ))
     }
 
-    pub fn overlay_warning(&self) -> Option<String> {
+    pub(crate) fn overlay_warning(&self) -> Option<String> {
         let diagnostics = self
             .overlays
             .lock()
@@ -798,6 +817,9 @@ impl EffectiveList {
         (0..self.ends.len()).map(|i| (self.entry(i), self.layers[i] as usize))
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct FoldersSeen(u64);
 
 #[derive(Debug)]
 struct Released {
@@ -1117,9 +1139,21 @@ impl ReadTrace {
     }
 }
 
+pub struct LoadGuard {
+    load: Arc<listed::Load>,
+    _generation: Generation,
+}
+
+impl Drop for LoadGuard {
+    fn drop(&mut self) {
+        self.load.close();
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ResolvedLayers {
     context: [u8; 32],
+    base_uncompared: bool,
     recorded_projection: Arc<std::sync::OnceLock<Result<Arc<ResolvedLayers>, Arc<io::Error>>>>,
     generation: Arc<graph::Graph>,
     read_trace: Option<ReadTrace>,
@@ -1134,7 +1168,7 @@ pub struct ResolvedLayers {
     effective: Arc<EffectiveList>,
     uncovered_reads: std::sync::Arc<std::sync::Mutex<Option<BTreeSet<LayerPath>>>>,
     derived: std::sync::Arc<std::sync::Mutex<Derived>>,
-    cache_dir: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
+    cache_dir: std::sync::Arc<std::sync::Mutex<Option<(PathBuf, crate::saved::SavedIn)>>>,
 }
 
 #[derive(Default)]
@@ -1275,7 +1309,7 @@ pub enum MountLayer {
 }
 
 pub const UNPROVEN_LAYER: &str = "the game did not prove it loaded this layer as the recording expected";
-pub const UNPROVEN_AFTER_PACKING: &str = "a later session of this recording loaded it differently, after its game facts were packed as proven";
+pub(crate) const UNPROVEN_AFTER_PACKING: &str = "a later session of this recording loaded it differently, after its game facts were packed as proven";
 
 impl GatheredContent {
     pub fn order_note(&self) -> Option<String> {
@@ -1514,7 +1548,7 @@ pub fn covered_path(path: &[u8]) -> bool {
     CoveragePolicy::default().covered_path(path)
 }
 
-pub fn layer_hash(files: &BTreeMap<LayerPath, [u8; 32]>) -> io::Result<[u8; 32]> {
+pub(crate) fn layer_hash(files: &BTreeMap<LayerPath, [u8; 32]>) -> io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     for (path, digest) in files {
         let length = u32::try_from(path.len()).map_err(|_| invalid("layer path too long"))?;
@@ -3558,13 +3592,26 @@ impl ResolvedLayers {
     }
 
 
+    pub fn is_unsound(&self) -> bool {
+        self.generation.is_unsound() || self.changes().iter().any(|change| change.get().is_some())
+    }
+
+    pub fn watch_folders(&self) -> FoldersSeen {
+        self.generation.arm_watches();
+        FoldersSeen(self.generation.changes.seen())
+    }
+
+    pub fn folders_may_have_changed_since(&self, seen: &FoldersSeen) -> bool {
+        self.generation.changes.may_have_changed_since(seen.0)
+    }
+
     pub fn is_generation_scoped(&self) -> bool {
         self.generation.is_scoped()
     }
 
     fn validate_generation_in(&self, force: bool) -> io::Result<()> {
-        let load = self.generation.current_load();
-        if load.as_ref().is_some_and(|load| load.as_it_stands) {
+        let load = self.generation.open_load();
+        if load.as_ref().is_some_and(|load| load.takes_files_as_they_stand()) {
             return Ok(());
         }
         if let Some(change) = self.changes().iter().find_map(|change| change.get()) {
@@ -3581,28 +3628,83 @@ impl ResolvedLayers {
         Generation::attach(Arc::clone(&self.generation))
     }
 
-    pub fn end_load(&self) -> io::Result<()> {
-        let stands = self.admit_generation();
-        if let Some(load) = self.generation.current_load().filter(|load| !load.as_it_stands) {
-            crate::disk_cache::end_load(&load.staged, stands.is_ok());
-        }
-        stands
+    pub fn enter_load(&mut self) -> LoadGuard {
+        self.enter(listed::Load::settled())
     }
 
-    pub fn enter_load(&self) -> Generation {
-        Generation::attach(Arc::new(self.generation.begin(listed::Load::settled())))
-    }
-
-    pub fn enter_load_as_it_stands(&self) -> Generation {
+    pub fn enter_load_as_it_stands(&mut self) -> LoadGuard {
         self.save_nowhere();
-        Generation::attach(Arc::new(self.generation.begin(listed::Load::as_it_stands())))
+        self.enter(listed::Load::as_it_stands())
     }
 
-    fn save_nowhere(&self) {
-        *self.cache_dir.lock().unwrap_or_else(|error| error.into_inner()) = None;
-        for layers in [&self.presentation, &self.presentation_defines].into_iter().flatten() {
-            layers.save_nowhere();
+    pub fn end_load(&self) -> io::Result<()> {
+        self.admit_generation()?;
+        if let Some(load) = self.generation.load.as_ref().filter(|load| !load.takes_files_as_they_stand()) {
+            crate::stop::check()?;
+            load.staged.keep();
         }
+        Ok(())
+    }
+
+    fn enter(&mut self, load: listed::Load) -> LoadGuard {
+        let load = Arc::new(load);
+        self.bind(&load);
+        LoadGuard { load, _generation: self.enter_generation() }
+    }
+
+    fn bind(&mut self, load: &Arc<listed::Load>) {
+        self.generation = Arc::new(self.generation.shared(Some(Arc::clone(load))));
+        self.recorded_projection = Default::default();
+        self.each_shown(|shown| shown.bind(load));
+    }
+
+    fn save_nowhere(&mut self) {
+        self.cache_dir = Default::default();
+        self.each_shown(Self::save_nowhere);
+    }
+
+    fn each_shown(&mut self, change: impl Fn(&mut Self)) {
+        for shown in [&mut self.presentation, &mut self.presentation_defines].into_iter().flatten() {
+            change(Arc::make_mut(shown));
+        }
+    }
+
+    fn save_in(&self, place: Option<(PathBuf, crate::saved::SavedIn)>) {
+        for layers in [&self.presentation, &self.presentation_defines].into_iter().flatten() {
+            layers.save_in(place.clone());
+        }
+        *self.cache_dir.lock().unwrap_or_else(|error| error.into_inner()) = place;
+    }
+
+    pub fn saved(&self) -> Option<crate::saved::SavedIn> {
+        let place = self.cache_dir.lock().unwrap_or_else(|error| error.into_inner());
+        place.as_ref().filter(|_| self.context != [0; 32]).map(|(_, saved)| saved.clone())
+    }
+
+    pub fn saved_in(&self, cache_dir: &Path) -> crate::saved::SavedIn {
+        let own = || self.layers.iter().filter(|layer| layer.overlay.is_none());
+        let recorded = own().find_map(|layer| layer.facts.as_ref()).map(|facts| {
+            let mut stack = blake3::Hasher::new();
+            stack.update(&facts.pack.fingerprint());
+            for layer in own() {
+                stack.update(&[layer.role.byte()]);
+                let unproven = layer.unproven.as_deref().filter(|why| [UNPROVEN_LAYER, UNPROVEN_AFTER_PACKING].contains(why));
+                for text in [&*layer.id, unproven.unwrap_or_default()] {
+                    stack.update(&(text.len() as u64).to_le_bytes());
+                    stack.update(text.as_bytes());
+                }
+            }
+            *stack.finalize().as_bytes()
+        });
+        let installed = own().any(|layer| layer.art_unmounted.is_none()).then(|| {
+            let mut files = blake3::Hasher::new();
+            for layer in own() {
+                files.update(&[layer.role.byte()]);
+                files.update(&layer.content_digest);
+            }
+            *files.finalize().as_bytes()
+        });
+        crate::saved::SavedIn::of(cache_dir, recorded, installed)
     }
 
     pub fn loading(&self) -> Loading {
@@ -4304,23 +4406,15 @@ impl ResolvedLayers {
     }
 
     pub fn set_cache_dir(&self, dir: &Path) {
-        *self
-            .cache_dir
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(dir.to_path_buf());
-        if let Some(presentation) = &self.presentation {
-            presentation.set_cache_dir(dir);
-        }
-        if let Some(defines) = &self.presentation_defines {
-            defines.set_cache_dir(dir);
-        }
+        self.save_in((!dir.as_os_str().is_empty()).then(|| (dir.to_owned(), self.saved_in(dir))));
     }
 
     pub fn cache_dir(&self) -> Option<PathBuf> {
         self.cache_dir
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .clone()
+            .as_ref()
+            .map(|(dir, _)| dir.clone())
     }
 
     pub fn art_stack_key(&self) -> [u8; 32] {
@@ -4368,7 +4462,7 @@ impl ResolvedLayers {
         hash.finalize().into()
     }
 
-    pub fn unmounted_art_above(&self, answered_layer: Option<usize>, relative: &[u8]) -> Option<usize> {
+    pub(crate) fn unmounted_art_above(&self, answered_layer: Option<usize>, relative: &[u8]) -> Option<usize> {
         let lower = relative.to_ascii_lowercase();
         let start = answered_layer.map_or(0, |index| index + 1);
         for (offset, layer) in self.layers[start..].iter().enumerate().rev() {
@@ -5503,7 +5597,7 @@ impl ResolvedLayers {
     }
 
     fn lookup_path_lower(&self, relative: &[u8], lower: &[u8]) -> io::Result<Option<RecordedHit>> {
-        let load = self.generation.current_load();
+        let load = self.generation.open_load();
         let asked = load.as_deref().and_then(|load| load.asked(relative));
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, lower) {
@@ -5640,7 +5734,7 @@ impl ResolvedLayers {
         observed: &mut ReadObservation,
     ) -> ObservedResult<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
-        let load = self.generation.current_load();
+        let load = self.generation.open_load();
         let asked = load.as_deref().and_then(|load| load.asked(relative));
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
@@ -5692,7 +5786,7 @@ impl ResolvedLayers {
 
     fn scan_uncovered_probe(&self, relative: &[u8]) -> io::Result<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
-        let load = self.generation.current_load();
+        let load = self.generation.open_load();
         let asked = load.as_deref().and_then(|load| load.asked(relative));
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
@@ -6936,7 +7030,7 @@ pub fn resolve(identity: &Identity, options: &ResolveOptions) -> io::Result<Reso
     resolve_cancellable(identity, options, &[])
 }
 
-pub fn resolve_cancellable(
+pub(crate) fn resolve_cancellable(
     identity: &Identity,
     options: &ResolveOptions,
     cancelled: &[&AtomicBool],
@@ -7121,6 +7215,8 @@ pub fn playback(
             && let Ok(actual) = cache.file(&executable, &mut stats)
         {
             check_hash(&mut changed, "Game", WINDOWS_EXECUTABLE, actual, identity.exe_hash);
+        } else {
+            layers.base_uncompared = true;
         }
         let mut vanilla_files: BTreeMap<LayerPath, [u8; 32]> = BTreeMap::new();
         let mut vanilla_complete = false;
@@ -7206,8 +7302,11 @@ pub fn playback(
                 }
             }
         }
-        if vanilla_complete && !vanilla_broken && let Ok(actual) = layer_hash(&vanilla_files) {
-            check_hash(&mut changed, "Game", "vanilla", actual, identity.vanilla_hash);
+        match layer_hash(&vanilla_files) {
+            Ok(actual) if vanilla_complete && !vanilla_broken => {
+                check_hash(&mut changed, "Game", "vanilla", actual, identity.vanilla_hash);
+            }
+            _ => layers.base_uncompared = true,
         }
         if cache.dirty
             && let Some(path) = cache_path
@@ -7392,7 +7491,7 @@ pub fn playback_shared(
         match existing {
             Lookup::Exact(shared) => {
                 if shared.layers.layers.iter().all(|l| l.art_unmounted.is_none())
-                    && shared.layers.generation_is_current()
+                    && !shared.layers.is_unsound()
                     && shared.layers.admit_generation().is_ok()
                 {
                     return Ok(shared);
@@ -7404,17 +7503,15 @@ pub fn playback_shared(
             }
             Lookup::Sibling(sibling) => {
                 if sibling.layers.layers.iter().all(|l| l.art_unmounted.is_none())
-                    && sibling.layers.generation_is_current()
+                    && !sibling.layers.is_unsound()
                     && sibling.layers.admit_generation().is_ok()
                 {
                     let mut forked_layers = sibling.layers.clone();
                     forked_layers.recorded_projection = Default::default();
                     forked_layers.uncovered_reads = Default::default();
                     forked_layers.derived = Default::default();
-                    forked_layers.cache_dir = Arc::new(Mutex::new(
-                        (!options.cache_dir.as_os_str().is_empty())
-                            .then(|| options.cache_dir.clone()),
-                    ));
+                    forked_layers.cache_dir = Default::default();
+                    forked_layers.set_cache_dir(&options.cache_dir);
                     let forked = Arc::new(ResolvedContent {
                         layers: forked_layers,
                         stats: sibling.stats.clone(),
@@ -7719,6 +7816,7 @@ fn gather_selected(
         let mut vanilla_files = (*vanilla.hashes).clone();
         let mut layers = ResolvedLayers {
             context: [0; 32],
+            base_uncompared: false,
             recorded_projection: Default::default(),
             generation: Default::default(),
             coverage,

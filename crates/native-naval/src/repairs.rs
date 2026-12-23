@@ -101,11 +101,11 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const UNPLACED: &str = "Some repair ports are not listed because their country is not known at this hour";
-pub const ON_PORT: &str = "Shown on the port";
-pub const ON_SHIP: &str = "Shown on each ship";
-pub const NO_ORDER: &str = "This port has no repair order at this hour";
-pub const NO_PRIORITY: &str = "Repair priority not recorded";
-pub const NO_COUNTRY_ROW: &str = "The country's repair dockyards are not recorded at this hour";
+pub(crate) const ON_PORT: &str = "Shown on the port";
+pub(crate) const ON_SHIP: &str = "Shown on each ship";
+pub(crate) const NO_ORDER: &str = "This port has no repair order at this hour";
+pub(crate) const NO_PRIORITY: &str = "Repair priority not recorded";
+pub(crate) const NO_COUNTRY_ROW: &str = "The country's repair dockyards are not recorded at this hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Id {

@@ -7,52 +7,52 @@ use viewer_models::ModelInstance;
 
 pub const SLOWEST: f32 = 4.0;
 pub const FASTEST: f32 = 80.0;
-pub const START_THROTTLE: f32 = 0.2;
-pub const THROTTLE_RATE: f32 = 0.5;
-pub const BOOST: f32 = 3.0;
-pub const SPEED_EASE: f32 = 0.8;
+pub(crate) const START_THROTTLE: f32 = 0.2;
+pub(crate) const THROTTLE_RATE: f32 = 0.5;
+pub(crate) const BOOST: f32 = 3.0;
+pub(crate) const SPEED_EASE: f32 = 0.8;
 
-pub const MOUSE_LOOK: f32 = 0.0025;
-pub const STEER_RATE: [f32; 2] = [1.3, 1.0];
-pub const MAX_LEAD: f32 = 1.4;
-pub const MAX_PITCH: f32 = 1.2;
+pub(crate) const MOUSE_LOOK: f32 = 0.0025;
+pub(crate) const STEER_RATE: [f32; 2] = [1.3, 1.0];
+pub(crate) const MAX_LEAD: f32 = 1.4;
+pub(crate) const MAX_PITCH: f32 = 1.2;
 
-pub const TURN_RATE: f32 = 1.0;
-pub const TURN_GAIN: f32 = 2.0;
-pub const PITCH_RATE: f32 = 0.9;
-pub const PITCH_GAIN: f32 = 3.0;
-pub const MAX_BANK: f32 = 1.05;
-pub const BANK_EASE: f32 = 0.25;
+pub(crate) const TURN_RATE: f32 = 1.0;
+pub(crate) const TURN_GAIN: f32 = 2.0;
+pub(crate) const PITCH_RATE: f32 = 0.9;
+pub(crate) const PITCH_GAIN: f32 = 3.0;
+pub(crate) const MAX_BANK: f32 = 1.05;
+pub(crate) const BANK_EASE: f32 = 0.25;
 
-pub const CLEARANCE_PER_SIZE: f32 = 1.5;
-pub const LEAST_CLEARANCE: f32 = 0.3;
+pub(crate) const CLEARANCE_PER_SIZE: f32 = 1.5;
+pub(crate) const LEAST_CLEARANCE: f32 = 0.3;
 pub const DEFAULT_SIZE: f32 = 1.0;
-pub const LONGEST_SUBSTEP: f32 = 1.0 / 120.0;
-pub const LONGEST_STRIDE: f32 = 0.5;
+pub(crate) const LONGEST_SUBSTEP: f32 = 1.0 / 120.0;
+pub(crate) const LONGEST_STRIDE: f32 = 0.5;
 
-pub const RESPAWN_AFTER: f32 = 2.5;
-pub const RESPAWN_AHEAD: f32 = 3.0;
+pub(crate) const RESPAWN_AFTER: f32 = 2.5;
+pub(crate) const RESPAWN_AHEAD: f32 = 3.0;
 
-pub const CHASE_DISTANCE: f32 = 4.0;
-pub const CHASE_RISE: f32 = 1.0;
-pub const CHASE_LEAD: f32 = 3.0;
-pub const CHASE_EASE: f32 = 0.12;
-pub const ORBIT_PITCH: f32 = 0.9;
-pub const NOSE: f32 = 1.0;
+pub(crate) const CHASE_DISTANCE: f32 = 4.0;
+pub(crate) const CHASE_RISE: f32 = 1.0;
+pub(crate) const CHASE_LEAD: f32 = 3.0;
+pub(crate) const CHASE_EASE: f32 = 0.12;
+pub(crate) const ORBIT_PITCH: f32 = 0.9;
+pub(crate) const NOSE: f32 = 1.0;
 
 pub const FOV_Y: f32 = 0.96;
 pub const FAR: f32 = 20_000.0;
-pub const NEAR_PER_SIZE: f32 = 0.2;
-pub const NEAR_PER_HEIGHT: f32 = 0.05;
-pub const NEAREST: f32 = 0.02;
-pub const FARTHEST_NEAR: f32 = 2.0;
-pub const CAMERA_CLEARANCE: f32 = 3.0;
+pub(crate) const NEAR_PER_SIZE: f32 = 0.2;
+pub(crate) const NEAR_PER_HEIGHT: f32 = 0.05;
+pub(crate) const NEAREST: f32 = 0.02;
+pub(crate) const FARTHEST_NEAR: f32 = 2.0;
+pub(crate) const CAMERA_CLEARANCE: f32 = 3.0;
 
-pub const START_HEIGHT_SHARE: f32 = 0.25;
-pub const START_CLEARANCES: f32 = 4.0;
+pub(crate) const START_HEIGHT_SHARE: f32 = 0.25;
+pub(crate) const START_CLEARANCES: f32 = 4.0;
 
-pub const ANIMATION_SEED: u32 = 0x464c_5931;
-pub const EXPLODE: &str = "explode";
+pub(crate) const ANIMATION_SEED: u32 = 0x464c_5931;
+pub(crate) const EXPLODE: &str = "explode";
 
 pub type Floor<'a> = &'a dyn Fn(f32, f32) -> f32;
 
@@ -451,7 +451,7 @@ impl Flight {
     }
 }
 
-pub fn sweeps_into(
+pub(crate) fn sweeps_into(
     floor: Floor<'_>,
     width: f32,
     from: [f32; 3],
@@ -591,7 +591,7 @@ pub fn clearance(size: f32) -> f32 {
     (size * CLEARANCE_PER_SIZE).max(LEAST_CLEARANCE)
 }
 
-pub fn cruise(throttle: f32) -> f32 {
+pub(crate) fn cruise(throttle: f32) -> f32 {
     SLOWEST + (FASTEST - SLOWEST) * throttle.clamp(0.0, 1.0)
 }
 

@@ -8,14 +8,14 @@ use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 pub const BRANCH: &str = "branch";
-pub const BRANCH_NAME: &str = "branch-name";
+pub(crate) const BRANCH_NAME: &str = "branch-name";
 pub const UPGRADE: &str = "upgrade";
 pub const NAME: &str = "name";
 pub const ART: &str = "art";
 pub const LEVELS: &str = "levels";
 pub const ORDER: &str = "order";
 
-pub static AGENCY_UPGRADE_DEFINITIONS: Descriptor = Descriptor {
+pub(crate) static AGENCY_UPGRADE_DEFINITIONS: Descriptor = Descriptor {
     name: "intelligence.agency-upgrade-definitions",
     version: 1,
     title: "Agency upgrade definitions",
@@ -64,7 +64,7 @@ fn whole(n: usize) -> Cell {
     Cell::Value(Value::known(Fixed::integer(i128::try_from(n).unwrap_or(i128::MAX))))
 }
 
-pub struct AgencyUpgradeDefinitions {
+pub(crate) struct AgencyUpgradeDefinitions {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     shown: Shown<u32>,

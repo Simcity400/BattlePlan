@@ -195,10 +195,10 @@ pub(super) struct Graph {
     loading: Arc<AtomicBool>,
     scoped: Arc<AtomicBool>,
     pub stale: Arc<AtomicBool>,
+    unreadable: Arc<AtomicBool>,
     pub snapshots: Arc<Mutex<BTreeMap<std::path::PathBuf, super::generation::Snapshot>>>,
     pub(super) listings: Arc<super::folder::Shared>,
     pub(super) load: Option<Arc<super::listed::Load>>,
-    loads: Arc<Mutex<Vec<std::sync::Weak<super::listed::Load>>>>,
     users: Arc<Mutex<usize>>,
 }
 
@@ -257,25 +257,16 @@ impl Graph {
             loading: Arc::clone(&self.loading),
             scoped: Arc::clone(&self.scoped),
             stale: Arc::clone(&self.stale),
+            unreadable: Arc::clone(&self.unreadable),
             snapshots: Arc::clone(&self.snapshots),
             listings: Arc::clone(&self.listings),
             load,
-            loads: Arc::clone(&self.loads),
             users: Arc::clone(&self.users),
         }
     }
 
-    pub(super) fn begin(&self, load: super::listed::Load) -> Self {
-        let load = Arc::new(load);
-        let mut loads = self.loads.lock().unwrap_or_else(|error| error.into_inner());
-        loads.retain(|load| load.strong_count() > 0);
-        loads.push(Arc::downgrade(&load));
-        drop(loads);
-        self.shared(Some(load))
-    }
-
     pub(super) fn open_load(&self) -> Option<Arc<super::listed::Load>> {
-        self.current_load().or_else(|| self.loads.lock().unwrap_or_else(|error| error.into_inner()).iter().rev().find_map(std::sync::Weak::upgrade))
+        self.load.clone().or_else(|| self.current_load())
     }
 
     pub(super) fn current_load(&self) -> Option<Arc<super::listed::Load>> {
@@ -295,10 +286,10 @@ impl Graph {
             loading: Arc::new(AtomicBool::new(false)),
             scoped: Arc::new(AtomicBool::new(false)),
             stale: Arc::new(AtomicBool::new(false)),
+            unreadable: Arc::new(AtomicBool::new(false)),
             snapshots: Arc::default(),
             listings: Arc::default(),
             load: None,
-            loads: Arc::default(),
             users: Arc::default(),
         }
     }
@@ -346,6 +337,10 @@ impl Graph {
             self.scoped.store(true, Ordering::Release);
             self.loading.store(true, Ordering::Release);
         }
+        self.arm_watches();
+    }
+
+    pub(super) fn arm_watches(&self) {
         if !self.watches_ready.load(Ordering::Acquire) {
             self.arm_pending_watches_with(|root, subtree| self.changes.watch_root(root, subtree));
         }
@@ -772,6 +767,7 @@ impl Graph {
             return Ok(());
         }
         self.stale.store(true, Ordering::Release);
+        FAILED.fetch_add(1, Ordering::Relaxed);
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -779,6 +775,14 @@ impl Graph {
                 node.key.parser, node.key.schema
             ),
         ))
+    }
+
+    pub(super) fn is_unsound(&self) -> bool {
+        self.unreadable.load(Ordering::Acquire) || self.stale.load(Ordering::Acquire)
+    }
+
+    pub(super) fn mark_unreadable(&self) {
+        self.unreadable.store(true, Ordering::Release);
     }
 
     pub(super) fn validate(&self, force: bool) -> io::Result<()> {
@@ -814,6 +818,15 @@ impl Graph {
         let _building = Building(&node.building);
         node.builds.fetch_add(1, Ordering::Relaxed);
         let (value, reads, diagnostics) = build(node);
+        if let Err(error) = &value
+            && error.kind() != io::ErrorKind::NotFound
+            && !crate::is_content_error(error)
+        {
+            FAILED.fetch_add(1, Ordering::Relaxed);
+            if !matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::Interrupted | io::ErrorKind::Unsupported) {
+                self.mark_unreadable();
+            }
+        }
         let content = content_digest(&node.key, &reads);
         let metadata = Arc::new(Metadata {
             request: node.request(),
@@ -989,6 +1002,12 @@ fn read_otherwise(before: &[ContentRead], after: &[ContentRead]) -> bool {
         .iter()
         .filter_map(found)
         .any(|(file, found)| before.get(&file).is_some_and(|before| *before != found))
+}
+
+static FAILED: AtomicU64 = AtomicU64::new(0);
+
+pub fn failed_reads() -> u64 {
+    FAILED.load(Ordering::Relaxed)
 }
 
 fn content_digest(key: &Key, reads: &[ContentRead]) -> Digest {

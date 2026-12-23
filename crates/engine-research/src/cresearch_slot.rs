@@ -7,7 +7,6 @@ pub const BANKED_DAYS: usize = 0x20;
 pub const APPLIED_DAYS: usize = 0x28;
 pub const RESEARCH_SPEED: usize = 0x38;
 pub const INDEX: usize = 0x40;
-pub const RESEARCH_SPEED_SCALE: i64 = 100_000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -77,7 +76,7 @@ pub(crate) const FIELDS: [engine_native_memory::memory::RecordField; 4] = engine
 pub(crate) const LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
     engine_native_memory::memory::RecordLayout::new(&FIELDS, 56).expect("valid slot record layout");
 
-pub fn copy_raw(
+pub(crate) fn copy_raw(
     memory: &impl engine_native_memory::Memory,
     pointer: usize,
     out: &mut Raw,
@@ -97,7 +96,7 @@ pub fn copy_raw(
     ))
 }
 
-pub fn decode_raw(
+pub(crate) fn decode_raw(
     base: usize,
     status: usize,
     country: u32,

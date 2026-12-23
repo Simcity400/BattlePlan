@@ -122,7 +122,7 @@ pub(crate) fn roster_owner(candidates: &[PickDivision]) -> Option<u32> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Click {
+pub struct Click {
     pub province: u32,
     pub picked: u64,
     pub selected: bool,

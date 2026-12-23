@@ -14,9 +14,9 @@ pub const ID: usize = 0x58;
 
 pub const OWNER: usize = 0xc8;
 pub const CONTROLLER: usize = 0xcc;
-pub const CONTESTED_OWNERS: usize = 0xd0;
+pub(crate) const CONTESTED_OWNERS: usize = 0xd0;
 
-pub fn id_and_controller(memory: &impl Memory, state: usize) -> Result<(u32, u32), &'static str> {
+pub(crate) fn id_and_controller(memory: &impl Memory, state: usize) -> Result<(u32, u32), &'static str> {
     let field = |offset: usize| {
         state
             .checked_add(offset)
@@ -83,7 +83,7 @@ pub const PRIMARY_DISPLAY_NAME: usize = 0x38;
 pub const SECONDARY_DISPLAY_NAME: usize = 0xe8;
 pub const CLAIMS: usize = 0x98;
 pub const CORES: usize = 0xb0;
-pub const CONTROLLER_GROUP_COUNT: usize = 0x1a4;
+pub(crate) const CONTROLLER_GROUP_COUNT: usize = 0x1a4;
 pub const STRATEGIC_LOCATIONS: usize = 0x800;
 pub const STRATEGIC_LOCATION_STRIDE: usize = 8;
 pub const BUILDING_STATUS: usize = 0x120;
@@ -97,24 +97,24 @@ pub const DYNAMIC_MODIFIERS: usize = 0x788;
 pub const VARIABLES: usize = 0x7f8;
 pub const DEMILITARIZED: usize = 0x864;
 #[cfg(test)]
-pub const BORDER_CONFLICT_ACTIVE: usize = 0x865;
-pub const BORDER_CONFLICT_SIZE: usize = 0x8a8;
+pub(crate) const BORDER_CONFLICT_ACTIVE: usize = 0x865;
+pub(crate) const BORDER_CONFLICT_SIZE: usize = 0x8a8;
 mod border_conflicts;
 pub mod building_inputs;
 pub mod infrastructure_map;
 pub const MANPOWER: usize = 0x838;
 pub const MANPOWER_AVAILABLE: usize = MANPOWER + 0x10;
-pub const MANPOWER_LOCKED: usize = MANPOWER + 0x14;
+pub(crate) const MANPOWER_LOCKED: usize = MANPOWER + 0x14;
 pub const POPULATION: usize = MANPOWER + 0x18;
-pub const EXTRA_SHARED_SLOTS: usize = 0x858;
-pub const BEST_VP_INDEX: usize = 0x85c;
+pub(crate) const EXTRA_SHARED_SLOTS: usize = 0x858;
+pub(crate) const BEST_VP_INDEX: usize = 0x85c;
 const MANPOWER_SPAN: usize = POPULATION + 4 - MANPOWER_AVAILABLE;
 pub const CATEGORY: usize = 0x898;
 pub const CATEGORY_VTABLE_RVA: Rva = Rva(0x02a3_5798);
 pub const CATEGORY_TOKEN: usize = 0x08;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00a1_a8a0);
 pub const SET_OWNER_RVA: Rva = Rva(0x00a2_9290);
-pub const BORDER_CONFLICT_TREE: usize = 0x8a0;
+pub(crate) const BORDER_CONFLICT_TREE: usize = 0x8a0;
 pub const COUNTRY_MODIFIERS: usize = 0x8d0;
 pub const COUNTRY_MODIFIER_STRIDE: usize = 0xd0;
 
@@ -880,7 +880,7 @@ pub fn read_names(
     )
 }
 
-pub fn read_names_carried<'h>(
+pub(crate) fn read_names_carried<'h>(
     memory: &impl Memory,
     game_state: usize,
     census: Outcome,

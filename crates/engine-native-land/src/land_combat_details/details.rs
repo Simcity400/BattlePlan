@@ -199,7 +199,7 @@ pub struct CommanderSource {
     pub category: i32,
 }
 
-pub fn commander_sources(
+pub(crate) fn commander_sources(
     memory: &impl Memory,
     base: usize,
     source: Source,
@@ -290,7 +290,7 @@ pub struct DetailsRow {
     pub border_war: Option<BorderWarInputs>,
 }
 
-pub fn read_border_war(
+pub(crate) fn read_border_war(
     reader: &DetailReader<'_, impl Memory>,
     source: Source,
     arenas: &mut DetailArenas<'_>,
@@ -337,7 +337,7 @@ pub fn read_border_war(
     Ok(row)
 }
 
-pub fn copy_detail_spans<const N: usize>(
+pub(crate) fn copy_detail_spans<const N: usize>(
     memory: &impl Memory,
     sources: [(usize, usize); N],
     destinations: &mut [&mut [u8]; N],
@@ -580,7 +580,7 @@ pub fn read_details_sharing(
     Ok(row)
 }
 
-pub struct DetailReader<'a, M>(pub Reader<'a, M>);
+pub(crate) struct DetailReader<'a, M>(pub Reader<'a, M>);
 
 impl<'a, M> std::ops::Deref for DetailReader<'a, M> {
     type Target = Reader<'a, M>;

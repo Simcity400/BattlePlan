@@ -61,7 +61,7 @@ struct KeptForm {
     picked: Option<Arc<Prefixed>>,
 }
 
-type RowsFiles = Mutex<HashMap<String, Option<Arc<FormRows>>>>;
+type RowsFiles = Mutex<HashMap<(String, recorder_forms::rows::MadeFrom), Option<Arc<FormRows>>>>;
 
 struct WeakForm {
     instance: Instance,
@@ -409,8 +409,9 @@ impl OnReader {
         Self { rows_in: folder, ..self }
     }
 
-    pub fn rows_in(&self) -> Option<&std::path::Path> {
-        self.rows_in.as_deref()
+    pub fn told_in(&self) -> Option<std::path::PathBuf> {
+        let dir = self.rows_in.as_deref().filter(|_| !self.facts.definitions.is_unsound())?;
+        Some(recorder_forms::local_cache::dir_told(&self.reader, dir, &self.facts))
     }
 
     pub fn keeping_rows_of(self, other: &OnReader) -> Self {
@@ -461,7 +462,7 @@ impl OnReader {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner).followed.iter().map(|(_, _, bytes)| *bytes).sum::<usize>()
     }
 
-    pub fn formed_stats(&self) -> (usize, usize) {
+    pub(crate) fn formed_stats(&self) -> (usize, usize) {
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let bytes: usize = kept.formed.iter().map(|entry| entry.bytes + entry.cache.as_ref().map_or(0, FormCache::bytes)).sum();
         (kept.formed.len(), bytes)
@@ -491,19 +492,23 @@ impl OnReader {
     }
 
     pub fn rows_kept(&self, instance: &Instance) -> Option<bool> {
-        self.rows.lock().unwrap_or_else(PoisonError::into_inner).get(&recorder_forms::form_name(instance)).map(Option::is_some)
+        let name = recorder_forms::form_name(instance);
+        let made_from = recorder_forms::rows::made_from(&self.reader, &name);
+        self.rows.lock().unwrap_or_else(PoisonError::into_inner).get(&(name, made_from)).map(Option::is_some)
     }
 
     fn form_rows(&self, decl: &'static recorder_forms::decl::Decl, registration: Registration, instance: &Instance) -> Option<Arc<FormRows>> {
         let name = recorder_forms::form_name(instance);
+        let made_from = recorder_forms::rows::made_from(&self.reader, &name);
+        let key = (name, made_from);
         let mut held = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(kept) = held.get(&name) {
+        if let Some(kept) = held.get(&key) {
             return kept.clone();
         }
         let dir = self.rows_in.as_deref()?;
-        let forms = back::form_ids(&self.reader, registration, &name).ok()?;
-        let kept = recorder_forms::rows::held(&self.reader, &Generation::new(0), &self.line, forms, decl, registration, &name, dir).map(Arc::new);
-        held.insert(name, kept.clone());
+        let forms = back::form_ids(&self.reader, registration, &key.0).ok()?;
+        let kept = recorder_forms::rows::held(&self.reader, &Generation::new(0), &self.line, forms, decl, registration, &key.0, dir).map(Arc::new);
+        held.insert(key, kept.clone());
         kept
     }
 

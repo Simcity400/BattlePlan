@@ -89,7 +89,7 @@ impl Playback {
         Ok(())
     }
 
-    pub fn seek_flags_only(&mut self, branch: BranchId, hour: Hour) -> io::Result<Current> {
+    pub(crate) fn seek_flags_only(&mut self, branch: BranchId, hour: Hour) -> io::Result<Current> {
         if !self.recording.holds(branch) {
             return Err(unknown_branch(branch));
         }

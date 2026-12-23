@@ -12,7 +12,7 @@ fn plain_folder(name: &str) -> bool {
     matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
-pub fn campaign_folder(root: &Path, folder: Option<&str>) -> PathBuf {
+pub(crate) fn campaign_folder(root: &Path, folder: Option<&str>) -> PathBuf {
     match folder {
         Some(name) if plain_folder(name) => root.join(name),
         _ => root.to_path_buf(),
@@ -26,7 +26,7 @@ pub fn recording(folder: &Path, campaign: &str) -> Option<PathBuf> {
 }
 
 #[derive(Default)]
-pub struct RecordingCache {
+pub(crate) struct RecordingCache {
     key: Option<(PathBuf, String, Vec<(PathBuf, u64, SystemTime)>)>,
     found: Option<PathBuf>,
 }
@@ -61,7 +61,7 @@ fn holds_recording(root: &Path, folder: &Path, campaign: &str) -> bool {
         || !waiting_sessions(root, folder, campaign).is_empty()
 }
 
-pub fn current_folder(settings: &RecorderSettings, root: &Path, campaign: &str) -> PathBuf {
+pub(crate) fn current_folder(settings: &RecorderSettings, root: &Path, campaign: &str) -> PathBuf {
     campaign_folder(
         root,
         settings
@@ -94,7 +94,7 @@ fn map_mode(folder: &Path, campaign: &str) -> bool {
     continued
 }
 
-pub fn session_target_at(
+pub(crate) fn session_target_at(
     settings_path: &Path,
     root: &Path,
     campaign: &str,
@@ -129,6 +129,6 @@ pub fn session_target_at(
     .map_err(|error| format!("BattlePlan Recorder settings couldn’t be saved: {error}"))
 }
 
-pub fn session_target(root: &Path, campaign: &str) -> Result<(PathBuf, bool), String> {
+pub(crate) fn session_target(root: &Path, campaign: &str) -> Result<(PathBuf, bool), String> {
     session_target_at(&RecorderSettings::path(), root, campaign, false)
 }

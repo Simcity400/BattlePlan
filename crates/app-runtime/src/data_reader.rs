@@ -11,7 +11,7 @@ use dashboard_engine::{Content, Found, Live, OnReader, Request};
 use dataset::chart_read;
 use dataset::level::Held;
 use dataset::stream::Kind;
-use dataset::definitions::VariantIconQuery;
+use dataset::definitions::{Definitions, VariantIconQuery};
 use dataset::{Facts, Instance, State};
 use recorder_forms::back::{self, Route};
 use recording::{Candidate, Choices, Evidence, Line, Run, RunId};
@@ -25,7 +25,7 @@ use app_agent::{Failure, Warning};
 
 use super::Reads;
 
-pub const NO_SUCH_BRANCH: &str = "the recording holds no such branch";
+pub(crate) const NO_SUCH_BRANCH: &str = "the recording holds no such branch";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -67,6 +67,7 @@ fn not_read_yet(text: &str) -> Option<&'static str> {
 pub struct Reading {
     live: Live,
     carried: Option<Arc<Pack>>,
+    read_from: Vec<Arc<Definitions>>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -139,6 +140,14 @@ fn held_at(slice: &views::Slice, hour: i32) -> Result<BTreeMap<u64, Held>, &'sta
 }
 
 impl Reading {
+    pub(crate) fn watch(&self) {
+        self.read_from.iter().for_each(|definitions| definitions.watch());
+    }
+
+    pub(crate) fn is_as_read(&self) -> bool {
+        self.read_from.iter().all(|definitions| definitions.is_as_read())
+    }
+
     fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
         if request.window.is_some() || !written_as_window(instance) {
             return self.live.found(instance, request);
@@ -172,6 +181,7 @@ impl Reads for Reading {
 }
 
 pub struct Opened {
+    pub(crate) incomplete: bool,
     pub reading: Reading,
     pub revision: recording_format::Revision,
     pub damage: Option<Warning>,
@@ -180,12 +190,12 @@ pub struct Opened {
     pub stale_groups: std::collections::BTreeSet<String>,
 }
 
-pub fn damage_warning(recorded: &Recorded) -> Option<Warning> {
+pub(crate) fn damage_warning(recorded: &Recorded) -> Option<Warning> {
     (!recorded.warnings.is_empty()).then(|| Warning::new("recording.damaged", recorded.warnings.join(" ")))
 }
 
 impl Opened {
-    pub fn needs_refresh(&self, instance: &Instance) -> bool {
+    pub(crate) fn needs_refresh(&self, instance: &Instance) -> bool {
         if self.stale_groups.is_empty() {
             return false;
         }
@@ -270,14 +280,14 @@ fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64
 pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked: &Asked<'_>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
     use recorder_forms::recorded::{Refreshed, Views, open_immediate};
     use replay::campaign::recorded::Threads;
-    let Viewed { recorded: immediate, views } = open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
+    let Viewed { recorded: immediate, views, .. } = open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
     let (mut number, mut line, mut span) = history(immediate.reader(), branch, joins)?;
     let stale_before = recorder_forms::local_cache::missing_groups(immediate.reader());
     let should_refresh = matches!(views, Views::Stale { .. } | Views::Updating)
         && asked.hours[0] >= span.first()
         && asked.hours[1] <= span.last()
         && needs_group(&stale_before, asked.instance);
-    let (recorded, stale_groups) = if should_refresh {
+    let (recorded, lacking, stale_groups) = if should_refresh {
         let mut narrow_control = control.clone();
         if narrow_control.wanted_groups.is_none() {
             let wanted = required_groups(asked.instance);
@@ -286,15 +296,15 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked:
             }
         }
         drop(immediate);
-        let current = match recorder_forms::recorded::refresh(path, Threads::Global, &narrow_control, on_waiting, None).map_err(Unread::opening)? {
-            Refreshed::Updated { viewed, .. } => viewed.recorded,
-            Refreshed::Kept(_) => open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?.recorded,
+        let Viewed { recorded: current, lacking, .. } = match recorder_forms::recorded::refresh(path, Threads::Global, &narrow_control, on_waiting, None).map_err(Unread::opening)? {
+            Refreshed::Updated { viewed, .. } => *viewed,
+            Refreshed::Kept(_) => open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?,
         };
         (number, line, span) = history(current.reader(), branch, joins)?;
         let stale = recorder_forms::local_cache::missing_groups(current.reader());
-        (current, stale)
+        (current, lacking, stale)
     } else {
-        (immediate, stale_before)
+        (immediate, None, stale_before)
     };
     let reader = recorded.reader();
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
@@ -302,15 +312,18 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked:
     let records = Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() });
     let read = || recorded_pictures(dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::clone(&records)));
     let mut facts = alone(carried.is_some(), read);
+    let mut read_from = vec![Arc::clone(&facts.definitions)];
     if carried.is_some() {
-        facts = asking_the_installation(facts, read());
+        let installed = read();
+        read_from.push(Arc::clone(&installed.definitions));
+        facts = asking_the_installation(facts, installed);
     }
     facts.show_hidden = asked.show_hidden;
     let forms_dir = recorded.reader().primary_file().map(|p| match control.cache_root.as_deref() {
-        Some(root) => recorder_forms::local_cache::recording_dir_in(root, p.recording_file()),
-        None => recorder_forms::local_cache::recording_dir(p.recording_file()),
+        Some(root) => recorder_forms::local_cache::recording_dir_in(root, p.recording_file(), lacking.as_ref()),
+        None => recorder_forms::local_cache::recording_dir(p.recording_file(), lacking.as_ref()),
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts).keeping_rows_in(forms_dir));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    Ok(Opened { reading: Reading { live, carried, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
+    Ok(Opened { incomplete: lacking.is_some(), reading: Reading { live, carried, read_from, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
 }

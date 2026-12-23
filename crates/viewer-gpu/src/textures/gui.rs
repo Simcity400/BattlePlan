@@ -95,7 +95,7 @@ impl GuiSource {
         matches!(self.0.as_ref(), GuiSourceInner::Held(_))
     }
 
-    pub fn decode_optional(&self) -> io::Result<Result<dds::Texture, resources::NoTexture>> {
+    pub(crate) fn decode_optional(&self) -> io::Result<Result<dds::Texture, resources::NoTexture>> {
         match self.0.as_ref() {
             GuiSourceInner::Held(texture) => Ok(Ok(texture.clone())),
             GuiSourceInner::Stack {

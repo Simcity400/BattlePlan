@@ -16,9 +16,9 @@ pub const NO_ROW: &str = "This resource was not recorded for this country at thi
 
 const NO_NAME: &str = "Resource name not recorded";
 const READS: &[Read] = &[Read { dataset: &RESOURCES, params: &[] }, LABELS];
-pub const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide Unused Resources", kind: views::OptionKind::Toggle { default: true } };
-pub const RESOURCE_HEAD: &str = "Resource";
-pub const BALANCE_HEAD: (&str, &str) = ("Surplus Or Shortage", "Balance");
+pub(crate) const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide Unused Resources", kind: views::OptionKind::Toggle { default: true } };
+pub(crate) const RESOURCE_HEAD: &str = "Resource";
+pub(crate) const BALANCE_HEAD: (&str, &str) = ("Surplus Or Shortage", "Balance");
 pub const NET_HEAD: &str = "Net/Day";
 pub const UNIT: &str = "Units Per Day";
 const OPTIONS: &[views::OptionSpec] = &[COUNTRY, HIDE_UNUSED];
@@ -116,7 +116,7 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
     b.build().map_err(views::not_built)
 }
 
-pub static BARS_VIEW: View = View {
+pub(crate) static BARS_VIEW: View = View {
     kind: "resource-balance",
     view: "bars",
     title: "Resource Balance",

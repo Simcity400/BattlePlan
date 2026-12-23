@@ -9,7 +9,7 @@ pub mod hooks;
 pub mod interval;
 pub mod lanes;
 
-pub fn largest_event(countries: usize) -> usize {
+pub(crate) fn largest_event(countries: usize) -> usize {
     lanes::HEADER + 17 + countries.saturating_mul(5)
 }
 

@@ -102,7 +102,7 @@ fn parse_integer(bytes: &[u8], base: u32, signed: bool) -> Scanned<u64> {
     })
 }
 
-pub fn scan_i64(bytes: &[u8]) -> Scanned<i64> {
+pub(crate) fn scan_i64(bytes: &[u8]) -> Scanned<i64> {
     parse_integer(bytes, 0, true).map(|value| value as i64)
 }
 

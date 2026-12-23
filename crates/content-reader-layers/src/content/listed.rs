@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(super) struct Load {
-    pub as_it_stands: bool,
+    as_it_stands: AtomicBool,
     pub staged: Arc<Staged>,
     trusting: AtomicBool,
     layers: RwLock<HashMap<PathBuf, Arc<Below>>>,
@@ -37,11 +37,22 @@ enum Holds {
 
 impl Load {
     pub fn settled() -> Self {
-        Self { as_it_stands: false, staged: Arc::default(), trusting: AtomicBool::new(cfg!(windows)), layers: RwLock::default() }
+        Self { as_it_stands: AtomicBool::new(false), staged: Arc::default(), trusting: AtomicBool::new(cfg!(windows)), layers: RwLock::default() }
     }
 
     pub fn as_it_stands() -> Self {
-        Self { as_it_stands: true, staged: Arc::default(), trusting: AtomicBool::new(false), layers: RwLock::default() }
+        Self { as_it_stands: AtomicBool::new(true), staged: Arc::default(), trusting: AtomicBool::new(false), layers: RwLock::default() }
+    }
+
+    pub fn takes_files_as_they_stand(&self) -> bool {
+        self.as_it_stands.load(Ordering::Acquire)
+    }
+
+    pub fn close(&self) {
+        self.trusting.store(false, Ordering::SeqCst);
+        self.as_it_stands.store(false, Ordering::Release);
+        self.layers.write().unwrap_or_else(|error| error.into_inner()).clear();
+        self.staged.close();
     }
 
     pub fn asked<'a>(&'a self, relative: &'a [u8]) -> Option<Asked<'a>> {

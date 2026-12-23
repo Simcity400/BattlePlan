@@ -327,7 +327,7 @@ impl HourTables {
         self.declare_interest();
     }
 
-    pub fn with_follow(mut self, follow: recording::Follow) -> Self {
+    pub(crate) fn with_follow(mut self, follow: recording::Follow) -> Self {
         self.follow = follow;
         self
     }
@@ -379,7 +379,7 @@ impl HourTables {
         &self.standing_in
     }
 
-    pub fn declare_interest(&self) {
+    pub(crate) fn declare_interest(&self) {
         if let Some(asker) = &self.asker {
             asker.declare(&self.line, &self.interest);
         }
@@ -417,7 +417,7 @@ impl HourTables {
         self.declared.iter().all(|table| table.at == Some(shown)).then_some(shown.hour)
     }
 
-    pub fn uniform_hour(&self, subset: &BTreeSet<usize>) -> Option<Hour> {
+    pub(crate) fn uniform_hour(&self, subset: &BTreeSet<usize>) -> Option<Hour> {
         let revision = self.reader.revision();
         let line = self.line.id;
         let mut common: Option<Hour> = None;
@@ -1427,7 +1427,7 @@ impl HourTables {
 }
 
 #[expect(clippy::too_many_arguments, reason = "the layers' three parallel lists, the tables and the span are one ask")]
-pub fn moves_between(layers: Layers<'_>, reads: &[Result<BTreeSet<usize>, String>], ready: &[bool], tables: &HourTables, from: Hour, to: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<MovedHours, Unread> {
+pub(crate) fn moves_between(layers: Layers<'_>, reads: &[Result<BTreeSet<usize>, String>], ready: &[bool], tables: &HourTables, from: Hour, to: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<MovedHours, Unread> {
     let mut moving: Vec<Moving> = Vec::new();
     for (at, layer) in layers.iter().enumerate() {
         if reads[at].is_ok()

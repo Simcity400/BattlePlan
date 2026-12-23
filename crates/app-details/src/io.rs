@@ -46,7 +46,7 @@ pub fn settings_of(folders: &platform::Folders) -> Result<app_state::settings::S
     Ok(settings)
 }
 
-pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
+pub(crate) fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
     crate::native::campaign(path)
 }
@@ -62,7 +62,7 @@ pub struct Reader {
     path: std::sync::RwLock<PathBuf>,
     identity: Vec<u8>,
     pub choices: std::collections::BTreeMap<u64, u64>,
-    countries: Mutex<Option<(u64, BranchCountries)>>,
+    countries: Mutex<Option<(u64, u64, BranchCountries)>>,
     idea_presets: Mutex<Option<(u64, Vec<app_state::layout::PresetEntry>)>>,
     feed_counts: Mutex<std::collections::BTreeMap<u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>>>,
     content_generation: AtomicU64,
@@ -96,7 +96,7 @@ impl Reader {
 
     pub fn reload_content(&self) {
         self.content_generation.fetch_add(1, Ordering::AcqRel);
-        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.forget_failed_countries();
         *self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.feed_counts.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.native.reload_content();
@@ -137,21 +137,33 @@ impl Reader {
 
     pub fn forget_failed_countries(&self) {
         let mut held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.as_ref().is_some_and(|(_, countries)| countries.table.is_err()) {
+        if held.as_ref().is_some_and(|(_, _, countries)| countries.table.is_err()) {
             *held = None;
         }
     }
 
+    fn keep<T>(&self, generation: u64, held: &Mutex<T>, keep: impl FnOnce(&mut T)) {
+        let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.content_generation() == generation {
+            keep(&mut held);
+        }
+    }
+
+    pub fn current_countries(&self, branch: u64) -> Option<BranchCountries> {
+        let held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().filter(|(at, generation, _)| *at == branch && *generation == self.content_generation()).map(|(_, _, countries)| countries.clone())
+    }
+
     pub fn cached_countries(&self, branch: u64) -> Option<BranchCountries> {
-        self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|(held, _)| *held == branch).map(|(_, countries)| countries.clone())
+        self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|(held, ..)| *held == branch).map(|(_, _, countries)| countries.clone())
     }
 
     pub fn countries(&self, branch: u64) -> Result<Arc<crate::header::Countries>, String> {
         off_frame();
-        if let Some(countries) = self.cached_countries(branch) {
+        let generation = self.content_generation();
+        if let Some(countries) = self.current_countries(branch) {
             return countries.table;
         }
-        let generation = self.content_generation();
         if let Some(cached) = self.native.cached_branch_header(branch) {
             let table = dashboard_base::stamps::span("header: countries", || {
                 let countries = crate::header::Countries::of_tenures(&cached.tenures, Arc::new(cached.identities.clone()))?;
@@ -161,6 +173,7 @@ impl Reader {
             return table;
         }
         let key = self.native.header_cache_key(branch);
+        let failed_before = recording_facts::failed_reads();
         let live = self.native.live(branch);
         let game_start = live.as_ref().ok().and_then(|live| campaign_start(live));
         let mut computed_without_states = None;
@@ -180,31 +193,31 @@ impl Reader {
             let map_levels = app_state::speeds::MapLevels::from_define(
                 facts.definitions.define_numbers(app_state::speeds::GAME_SPEEDS.0, app_state::speeds::GAME_SPEEDS.1),
             );
-            self.native.save_branch_header(
-                branch,
-                key,
-                crate::header_cache::CachedBranchHeader {
-                    map_levels,
-                    game_start,
-                    tenures: (*facts.tenures).clone(),
-                    identities: (*facts.identities).clone(),
-                    without_states,
-                },
-            );
+            let whole = facts.definitions.lacking().is_none() && !facts.definitions.is_unsound() && recording_facts::failed_reads() == failed_before;
+            if whole {
+                self.native.save_branch_header(
+                    branch,
+                    key.as_ref(),
+                    crate::header_cache::CachedBranchHeader {
+                        map_levels,
+                        game_start,
+                        tenures: (*facts.tenures).clone(),
+                        identities: (*facts.identities).clone(),
+                        without_states,
+                    },
+                );
+            }
         }
         self.keep_countries(generation, branch, BranchCountries { table: table.clone(), game_start });
         table
     }
 
     fn keep_countries(&self, generation: u64, branch: u64, countries: BranchCountries) {
-        let mut held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.content_generation() == generation {
-            *held = Some((branch, countries));
-        }
+        self.keep(generation, &self.countries, |held| *held = Some((branch, generation, countries)));
     }
 
     pub fn game_start(&self, branch: u64) -> Option<i32> {
-        if let Some(countries) = self.cached_countries(branch) {
+        if let Some(countries) = self.current_countries(branch) {
             return countries.game_start;
         }
         self.native.live(branch).ok().and_then(|live| campaign_start(&live))
@@ -225,6 +238,7 @@ impl Reader {
 
     pub fn idea_presets(&self, branch: u64) -> Vec<app_state::layout::PresetEntry> {
         off_frame();
+        let generation = self.content_generation();
         if let Some((held, presets)) = self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
             && *held == branch
         {
@@ -235,7 +249,7 @@ impl Reader {
             .facts(branch)
             .map(|facts| self.native.scoped(|| dashboard_base::stamps::span("catalogue: idea presets", || crate::presets::idea_category_presets(&facts.definitions, &facts.names))))
             .unwrap_or_default();
-        *self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, presets.clone()));
+        self.keep(generation, &self.idea_presets, |held| *held = Some((branch, presets.clone())));
         presets
     }
 
@@ -265,6 +279,7 @@ impl Reader {
 
     pub fn feed_kind_counts(&self, branch: u64) -> Result<Option<Arc<[(Arc<str>, u64)]>>, String> {
         off_frame();
+        let generation = self.content_generation();
         if let Some(counts) = self.cached_feed_kind_counts(branch) {
             return counts;
         }
@@ -290,17 +305,14 @@ impl Reader {
                 })?;
             Ok(rows.map(|rows| native_politics::feed_view::count_occurrences(span.first(), rows.iter())))
         })();
-        self.feed_counts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(branch, result.clone());
+        self.keep(generation, &self.feed_counts, |held| drop(held.insert(branch, result.clone())));
         result
     }
 }
 
 pub const IN_USE: &str = "Another BattlePlan is already using this data folder, so this one is closing";
 
-pub const INSTANCE_LOCK: &str = "instance.lock";
+pub(crate) const INSTANCE_LOCK: &str = "instance.lock";
 
 static INSTANCE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
@@ -342,7 +354,7 @@ pub fn open(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording
     open_watched(path, joins, || Ok(()))
 }
 
-pub fn open_watched(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
+pub(crate) fn open_watched(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
     open_watched_with(path, joins, &recorder_forms::recorded::OpenControl::default(), between)
 }
 
@@ -422,17 +434,26 @@ pub fn refresh_analytics(
     reader: &Reader,
     joins: &app_state::session::Joins,
     control: &recorder_forms::recorded::OpenControl,
+    content_changed: bool,
     on_waiting: impl Fn(),
 ) -> io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>> {
     off_frame();
     match reader.native().refresh_analytics(path, reader.id.clone(), joins, control, on_waiting)? {
         Ok((opened, _)) => {
             let (recording, refreshed) = wrap_opened(path, opened);
-            *refreshed.countries.lock().unwrap_or_else(PoisonError::into_inner) =
-                reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            *refreshed.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) =
-                reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            Ok(Ok((recording, refreshed)))
+            let kept = Reader {
+                content_generation: AtomicU64::new(reader.content_generation() + u64::from(content_changed)),
+                countries: Mutex::new(reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+                idea_presets: Mutex::new(reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|_| !content_changed)),
+                ..refreshed
+            };
+            if content_changed {
+                for branch in reader.native.open_branches() {
+                    let _ = kept.countries(branch);
+                    let _ = kept.groups(branch);
+                }
+            }
+            Ok(Ok((recording, kept)))
         }
         Err(views) => Ok(Err(views)),
     }

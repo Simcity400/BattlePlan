@@ -92,7 +92,7 @@ use viewer_unit_reads::counter_move;
 use viewer_unit_reads::counter_order;
 use viewer_unit_reads::counter_status;
 
-pub const ZOOMED_IN_OFFSET: &str = "unit_counter_zoomed_in_offset";
+pub(crate) const ZOOMED_IN_OFFSET: &str = "unit_counter_zoomed_in_offset";
 pub const LAND_WINDOW: &str = "unit_counter";
 pub const STACK_WINDOW: &str = "unit_mapicon";
 pub const FACILITY_SPRITE_PREFIX: &str = "GFX_mapicon_facility_";
@@ -434,7 +434,7 @@ impl ActionContent {
     }
 }
 
-pub fn seeded_only(anchors: &BTreeMap<(u32, u32), [f32; 3]>, province: u32, kind: u32) -> bool {
+pub(crate) fn seeded_only(anchors: &BTreeMap<(u32, u32), [f32; 3]>, province: u32, kind: u32) -> bool {
     !anchors.contains_key(&(province, kind))
         && (kind != VICTORY_POINT || !anchors.contains_key(&(province, DEFENDING)))
 }
@@ -942,7 +942,7 @@ impl CounterReport {
             .chain(self.naval_mission_warnings())
     }
 
-    pub fn base_icon_lines(&self) -> impl Iterator<Item = String> + '_ {
+    pub(crate) fn base_icon_lines(&self) -> impl Iterator<Item = String> + '_ {
         let facilities = self.unresolved_facility_sprites.iter().map(|(sprite, count)| {
             format!(
                 "Counters: {count} special-facility icons keep their drawable: the content declares no sprite {sprite}."
@@ -955,7 +955,7 @@ impl CounterReport {
         )
     }
 
-    pub fn task_force_lines(&self) -> impl Iterator<Item = String> + '_ {
+    pub(crate) fn task_force_lines(&self) -> impl Iterator<Item = String> + '_ {
         let ids = |forces: &BTreeSet<u64>| {
             forces
                 .iter()
@@ -1453,7 +1453,7 @@ pub fn units_shown(inputs: &CounterInputs<'_>, peace_conference: bool) -> bool {
     )
 }
 
-pub fn unit_counters_shown(visibility: &Visibility, shown: bool, peace_conference: bool) -> bool {
+pub(crate) fn unit_counters_shown(visibility: &Visibility, shown: bool, peace_conference: bool) -> bool {
     visibility.unit_counters && shown && !peace_conference
 }
 
@@ -1648,7 +1648,7 @@ impl Countries {
         self.index.as_deref().map_or(&self.tags, CountryIndex::tags)
     }
 
-    pub fn flag_tags_map(&self) -> &BTreeMap<u32, FlagTags> {
+    pub(crate) fn flag_tags_map(&self) -> &BTreeMap<u32, FlagTags> {
         self.index
             .as_deref()
             .map_or(&self.flag_tags, CountryIndex::flag_tags)
@@ -1817,7 +1817,7 @@ impl Countries {
         self.known_side(slot) == Some(Allegiance::Ours)
     }
 
-    pub fn same_allegiance_group(&self, a: u32, b: u32) -> bool {
+    pub(crate) fn same_allegiance_group(&self, a: u32, b: u32) -> bool {
         a == b
             || matches!(
                 (self.known_side(a), self.known_side(b)),
@@ -1966,7 +1966,7 @@ pub fn draw_flag(
     );
 }
 
-pub fn selection_joins(
+pub(crate) fn selection_joins(
     selected: &BTreeSet<Unit>,
     first: Unit,
     candidate: Unit,
@@ -2817,7 +2817,7 @@ pub fn theatre_anchor(positions: &[[f32; 3]]) -> Option<[f32; 3]> {
 }
 
 impl CounterReport {
-    pub fn naval_mission_warnings(&self) -> Vec<String> {
+    pub(crate) fn naval_mission_warnings(&self) -> Vec<String> {
         let mut warnings: Vec<String> = self
             .naval_mission_limits
             .iter()
@@ -2854,7 +2854,7 @@ impl CounterReport {
     }
 }
 
-pub const CONVOY_ADDITION_ICON: &str = "GFX_unit_transport_icon_medium_white";
+pub(crate) const CONVOY_ADDITION_ICON: &str = "GFX_unit_transport_icon_medium_white";
 
 pub const EMBLEM_SUFFIX: &str = "_miniature";
 
