@@ -1,3 +1,4 @@
+/// Models: their shapes, skeletons and how movements bend them.
 namespace content.map.mesh
 
 @derive(Copy, Eq)
@@ -67,18 +68,366 @@ pub struct Joint {
     pub inverse_bind: Option<Transform>
 }
 
-pub fn read(bytes: [u8]) -> Mesh fails { content.Failure } { sys.missing() }
-pub fn Transform.from_trs(translation: [f32; 3], rotation: [f32; 4], scale: f32) -> Transform { sys.missing() }
-pub fn Transform.compose(transform: Transform, inner: Transform) -> Transform { sys.missing() }
-pub fn Transform.transform_point(transform: Transform, point: [f32; 3]) -> [f32; 3] { sys.missing() }
-pub fn Transform.transform_vector(transform: Transform, vector: [f32; 3]) -> [f32; 3] { sys.missing() }
-pub fn Transform.inverse(transform: Transform) -> Option<Transform> { sys.missing() }
-pub fn Transform.is_finite(transform: Transform) -> bool { sys.missing() }
-pub fn Transform.uniform_scale(transform: Transform) -> f32 { sys.missing() }
-pub fn SubMesh.vertex_count(sub_mesh: SubMesh) -> u64 { sys.missing() }
-pub fn Mesh.lods(mesh: Mesh) -> Vec<Vec<view Shape>> from { mesh } { sys.missing() }
-pub fn Mesh.joint(mesh: Mesh, name: str) -> Option<view Joint> from { mesh, name } { sys.missing() }
-pub fn Mesh.bind_pose(mesh: Mesh, name: str) -> Option<Transform> { sys.missing() }
-pub fn Mesh.pose(mesh: Mesh, animation: content.map.mesh.animation.Animation, frame: u32, name: str) -> Option<Transform> { sys.missing() }
-pub fn Mesh.palette(mesh: Mesh, animation: content.map.mesh.animation.Animation, frame: u32) -> Vec<Transform> { sys.missing() }
-pub fn Skin.influences(skin: Skin, vertex: u64) -> Vec<(u32, f32)> { sys.missing() }
+pub const Transform.IDENTITY: Transform = Transform { basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], translation: [0.0, 0.0, 0.0] }
+
+/// Three axes and the place, one after the other.
+pub fn Transform.from_columns(values: [f32]) -> Option<Transform> {
+    if values.len() < 12 { return .None }
+    .Some(Transform { basis: [[values[0], values[1], values[2]], [values[3], values[4], values[5]], [values[6], values[7], values[8]]], translation: [values[9], values[10], values[11]] })
+}
+pub fn Transform.from_trs(translation: [f32; 3], rotation: [f32; 4], scale: f32) -> Transform {
+    let length = (rotation[0] * rotation[0] + rotation[1] * rotation[1] + rotation[2] * rotation[2] + rotation[3] * rotation[3]).sqrt()
+    let turned = length > 0.0
+    let x = if turned { rotation[0] / length } else { 0.0 }
+    let y = if turned { rotation[1] / length } else { 0.0 }
+    let z = if turned { rotation[2] / length } else { 0.0 }
+    let w = if turned { rotation[3] / length } else { 1.0 }
+    Transform {
+        basis: [
+            [(1.0 - 2.0 * (y * y + z * z)) * scale, 2.0 * (x * y + z * w) * scale, 2.0 * (x * z - y * w) * scale]
+            [2.0 * (x * y - z * w) * scale, (1.0 - 2.0 * (x * x + z * z)) * scale, 2.0 * (y * z + x * w) * scale]
+            [2.0 * (x * z + y * w) * scale, 2.0 * (y * z - x * w) * scale, (1.0 - 2.0 * (x * x + y * y)) * scale]
+        ]
+        translation
+    }
+}
+/// First `inner`, then `transform`.
+pub fn Transform.compose(transform: Transform, inner: Transform) -> Transform {
+    Transform { basis: [transform.transform_vector(inner.basis[0]), transform.transform_vector(inner.basis[1]), transform.transform_vector(inner.basis[2])], translation: transform.transform_point(inner.translation) }
+}
+pub fn Transform.transform_point(transform: Transform, point: [f32; 3]) -> [f32; 3] {
+    let turned = transform.transform_vector(point)
+    [turned[0] + transform.translation[0], turned[1] + transform.translation[1], turned[2] + transform.translation[2]]
+}
+pub fn Transform.transform_vector(transform: Transform, vector: [f32; 3]) -> [f32; 3] {
+    let (a, b, c) = (transform.basis[0], transform.basis[1], transform.basis[2])
+    [a[0] * vector[0] + b[0] * vector[1] + c[0] * vector[2], a[1] * vector[0] + b[1] * vector[1] + c[1] * vector[2], a[2] * vector[0] + b[2] * vector[1] + c[2] * vector[2]]
+}
+pub fn Transform.determinant(transform: Transform) -> f32 {
+    let (a, b, c) = (transform.basis[0], transform.basis[1], transform.basis[2])
+    a[0] * (b[1] * c[2] - b[2] * c[1]) - b[0] * (a[1] * c[2] - a[2] * c[1]) + c[0] * (a[1] * b[2] - a[2] * b[1])
+}
+pub fn Transform.inverse(transform: Transform) -> Option<Transform> {
+    let determinant = transform.determinant()
+    if !determinant.is_finite() || determinant.abs() < 1e-12f32 { return .None }
+    let (a, b, c) = (transform.basis[0], transform.basis[1], transform.basis[2])
+    let inverse = 1.0 / determinant
+    let linear = Transform {
+        basis: [
+            [(b[1] * c[2] - b[2] * c[1]) * inverse, (a[2] * c[1] - a[1] * c[2]) * inverse, (a[1] * b[2] - a[2] * b[1]) * inverse]
+            [(b[2] * c[0] - b[0] * c[2]) * inverse, (a[0] * c[2] - a[2] * c[0]) * inverse, (a[2] * b[0] - a[0] * b[2]) * inverse]
+            [(b[0] * c[1] - b[1] * c[0]) * inverse, (a[1] * c[0] - a[0] * c[1]) * inverse, (a[0] * b[1] - a[1] * b[0]) * inverse]
+        ]
+        translation: [0.0, 0.0, 0.0]
+    }
+    let back = linear.transform_vector(transform.translation)
+    let out = Transform { basis: linear.basis, translation: [-back[0], -back[1], -back[2]] }
+    if out.is_finite() { .Some(out) } else { .None }
+}
+pub fn Transform.is_finite(transform: Transform) -> bool {
+    for axis in 0u64..3 { for at in 0u64..3 { if !transform.basis[axis][at].is_finite() { return false } } }
+    transform.translation[0].is_finite() && transform.translation[1].is_finite() && transform.translation[2].is_finite()
+}
+/// The mean length of the three axes.
+pub fn Transform.uniform_scale(transform: Transform) -> f32 { (length(transform.basis[0]) + length(transform.basis[1]) + length(transform.basis[2])) / 3.0 }
+priv fn length(axis: [f32; 3]) -> f32 { (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt() }
+
+pub fn SubMesh.vertex_count(sub_mesh: SubMesh) -> u64 { sub_mesh.positions.len() }
+
+/// The bones that move a vertex, with how much each does.
+pub fn Skin.influences(skin: Skin, vertex: u64) -> Vec<(u32, f32)> {
+    let out: Vec<(u32, f32)> = []
+    if vertex >= skin.joints.len() || vertex >= skin.weights.len() { return out }
+    for at in 0u64..4 { if skin.joints[vertex][at] >= 0 && skin.weights[vertex][at] != 0.0 { out.push((skin.joints[vertex][at].to_u32(), skin.weights[vertex][at])) } }
+    out
+}
+
+/// The shapes of each level of detail, the finest first. A model without levels has one.
+pub fn Mesh.lods(mesh: Mesh) -> Vec<Vec<view Shape>> from { mesh } {
+    let levels: u64 = 0
+    let any = false
+    for shape in mesh.shapes {
+        let .Some(lod) = shape.lod else { continue }
+        any = true
+        levels = std.num.max(levels, std.num.max(lod, 0).to_u64() + 1)
+    }
+    if !any { levels = if mesh.shapes.is_empty() { 0 } else { 1 } }
+    let out: Vec<Vec<view Shape>> = Vec.with_capacity(levels)
+    for lod in 0..levels {
+        let own: Vec<view Shape> = []
+        for at in 0..mesh.shapes.len() {
+            if !any || mesh.shapes[at].lod == .Some(lod.to_i32()) {
+                let shape: view Shape = mesh.shapes[at]
+                own.push(shape)
+            }
+        }
+        out.push(own)
+    }
+    out
+}
+pub fn Mesh.joint(mesh: Mesh, name: str) -> Option<view Joint> from { mesh } {
+    for at in 0..mesh.skeleton.len() { if mesh.skeleton[at].name == name { return .Some(mesh.skeleton[at]) } }
+    .None
+}
+pub fn Mesh.bind_pose(mesh: Mesh, name: str) -> Option<Transform> { if mesh.joint(name) is .Some(joint) && joint.inverse_bind is .Some(inverse) { inverse.inverse() } else { .None } }
+/// Where a joint stands in the model at a frame of a movement.
+pub fn Mesh.pose(mesh: Mesh, animation: content.map.mesh.animation.Animation, frame: u32, name: str) -> Option<Transform> {
+    let .Some(joint) = mesh.joint(name) else { return .None }
+    let binding = PoseBinding.by_name(mesh, animation)
+    let memo: Vec<Option<Option<Transform>>> = Vec.filled(mesh.skeleton.len(), .None)
+    let .Some(at) = binding.slots[joint.index.to_u64()] else { return .None }
+    binding.world(animation.frame_trs(frame), at, mut memo, 0)
+}
+/// For each number of a joint what moves its vertices from the resting model to a frame.
+pub fn Mesh.palette(mesh: Mesh, animation: content.map.mesh.animation.Animation, frame: u32) -> Vec<Transform> {
+    let binding = PoseBinding.by_name(mesh, animation)
+    let locals = animation.frame_trs(frame)
+    let memo: Vec<Option<Option<Transform>>> = Vec.filled(mesh.skeleton.len(), .None)
+    let out: Vec<Transform> = Vec.with_capacity(binding.slots.len())
+    for slot in binding.slots {
+        let made = Transform.IDENTITY
+        if slot is .Some(at) && binding.world(locals, at, mut memo, 0) is .Some(pose) && mesh.skeleton[at].inverse_bind is .Some(inverse) {
+            let skinning = pose.compose(inverse)
+            if skinning.is_finite() { made = skinning }
+        }
+        out.push(made)
+    }
+    out
+}
+
+/// Which joint of a movement moves which joint of a model.
+pub struct PoseBinding {
+    priv joints: Vec<BoundJoint>
+    /// The joint for each number, `.None` where the model has none.
+    priv slots: Vec<Option<u64>>
+}
+priv struct BoundJoint { parent: Option<u64>, locals: Vec<u64>, bind: Option<Transform> }
+
+pub fn PoseBinding.new(mesh: Mesh, animation: content.map.mesh.animation.Animation) -> PoseBinding { PoseBinding.by_name(mesh, animation) }
+priv fn PoseBinding.by_name(mesh: Mesh, animation: content.map.mesh.animation.Animation) -> PoseBinding {
+    let count: u64 = 0
+    for joint in mesh.skeleton { count = std.num.max(count, joint.index.to_u64() + 1) }
+    let slots: Vec<Option<u64>> = Vec.filled(count, .None)
+    for at in 0..mesh.skeleton.len() {
+        let index = mesh.skeleton[at].index.to_u64()
+        if slots[index] is .None { slots[index] = .Some(at) }
+    }
+    let joints: Vec<BoundJoint> = Vec.with_capacity(mesh.skeleton.len())
+    for joint in mesh.skeleton {
+        let parent: Option<u64> = if joint.parent is .Some(above) && above != joint.index && above.to_u64() < count { slots[above.to_u64()] } else { .None }
+        let bind: Option<Transform> = .None
+        if joint.inverse_bind is .Some(inverse) && inverse.inverse() is .Some(world) {
+            if parent is .Some(above) {
+                if mesh.skeleton[above].inverse_bind is .Some(own) { bind = .Some(own.compose(world)) }
+            } else {
+                bind = .Some(world)
+            }
+        }
+        let locals: Vec<u64> = []
+        for at in 0..animation.joints.len() { if animation.joints[at].name == joint.name { locals.push(at) } }
+        joints.push(BoundJoint { parent, locals, bind })
+    }
+    PoseBinding { joints, slots }
+}
+/// The place of every joint for the poses `locals` of a movement's joints. `memo` is only kept to be used again.
+pub fn PoseBinding.sample_into(binding: PoseBinding, locals: [content.map.mesh.animation.JointPose], mut out: Vec<Transform>, mut memo: Vec<Option<Option<Transform>>>) {
+    memo.clear()
+    for _ in 0..binding.joints.len() { memo.push(.None) }
+    out.clear()
+    for slot in binding.slots {
+        let made = Transform.IDENTITY
+        if slot is .Some(at) && binding.world(locals, at, mut memo, 0) is .Some(world) { made = world }
+        out.push(made)
+    }
+}
+priv fn PoseBinding.world(binding: PoseBinding, locals: [content.map.mesh.animation.JointPose], at: u64, mut memo: Vec<Option<Option<Transform>>>, depth: u64) -> Option<Transform> {
+    if memo[at] is .Some(held) { return held }
+    if depth > binding.joints.len() { return .None }
+    let local = binding.joints[at].bind
+    // Of several joints with one name the last counts.
+    let turn = binding.joints[at].locals.len()
+    while turn > 0 {
+        turn -= 1
+        let own = binding.joints[at].locals[turn]
+        if own < locals.len() {
+            local = .Some(locals[own].transform())
+            break
+        }
+    }
+    let out = local
+    if local is .Some(pose) && binding.joints[at].parent is .Some(parent) {
+        out = .None
+        if binding.world(locals, parent, mut memo, depth + 1) is .Some(above) { out = .Some(above.compose(pose)) } else { return .None }
+    }
+    memo[at] = .Some(out)
+    out
+}
+
+pub fn read(bytes: [u8]) -> Mesh fails { content.Failure } { read_tree(parse(bytes)?)? }
+pub fn read_tree(root: Node) -> Mesh fails { content.Failure } {
+    let .Some(object) = root.child("object") else { fail content.Failure.invalid("a PDX mesh carries no [object] node") }
+    let shapes: Vec<Shape> = []
+    for child in object.children {
+        if child.name == "skeleton" { continue }
+        let meshes: Vec<SubMesh> = []
+        for index in 0..child.children.len() {
+            if child.children[index].name == "mesh" { meshes.push(read_sub_mesh(child.name, child.children[index], index)?) }
+        }
+        if meshes.is_empty() && child.children.is_empty() { continue }
+        let lod: Option<i32> = if child.ints("lod") is .Some(values) && values.len() > 0 { .Some(values[0]) } else { .None }
+        shapes.push(Shape { name: child.name.clone(), lod, meshes })
+    }
+    let locators: Vec<str> = []
+    if root.child("locator") is .Some(node) { for child in node.children { locators.push(child.name.clone()) } }
+    let lod_distances: Vec<f32> = if object.floats("loddist") is .Some(values) { values.to_vec() } else { [] }
+    Mesh { lod_distances, shapes, skeleton: if skeleton_node(root) is .Some(node) { read_joints(node) } else { [] }, locators }
+}
+
+/// The shape ships and vehicles are clicked by.
+@derive(Eq)
+pub struct Collision { pub positions: Vec<[f32; 3]>, pub indices: Vec<u16> }
+/// The last collision shape of a model.
+pub fn collision(root: Node) -> Option<Collision> fails { content.Failure } {
+    let kept: Option<Collision> = .None
+    for object in root.children {
+        if object.name != "object" { continue }
+        for shape in object.children {
+            for mesh in shape.children {
+                if mesh.name != "mesh" { continue }
+                let .Some(material) = mesh.child("material") else { continue }
+                if !(material.string("shader") is .Some(shader) && shader == "Collision") { continue }
+                if mesh.floats("p") is .Some(floats) && mesh.ints("tri") is .Some(corners) {
+                    let positions: Vec<[f32; 3]> = Vec.from_fn(floats.len() / 3) { at => [floats[at * 3], floats[at * 3 + 1], floats[at * 3 + 2]] }
+                    if positions.is_empty() || corners.is_empty() { continue }
+                    let indices: Vec<u16> = Vec.from_fn(corners.len() / 3 * 3) { at => corners[at].to_u16() }
+                    for index in indices { if index.to_u64() >= positions.len() { fail content.Failure.invalid("its collision mesh indexes vertex $index of ${positions.len()}") } }
+                    kept = .Some(Collision { positions, indices })
+                }
+            }
+        }
+    }
+    kept
+}
+
+/// The first skeleton with a joint.
+priv fn skeleton_node(root: Node) -> Option<view Node> from { root } {
+    for object in 0..root.children.len() {
+        if root.children[object].name != "object" { continue }
+        for shape in 0..root.children[object].children.len() {
+            if root.children[object].children[shape].child("skeleton") is .Some(skeleton) && !skeleton.children.is_empty() { return .Some(skeleton) }
+        }
+    }
+    .None
+}
+priv fn read_joints(node: Node) -> Vec<Joint> {
+    let joints: Vec<Joint> = Vec.with_capacity(node.children.len())
+    for index in 0..node.children.len() {
+        let child: view Node = node.children[index]
+        let parent: Option<u32> = .Some(0)
+        let inverse_bind: Option<Transform> = .None
+        if child.floats("tx") is .Some(tx) && child.ints("ix") is .Some(_) {
+            inverse_bind = Transform.from_columns(tx)
+            parent = .None
+            // 255 is no parent.
+            if child.ints("pa") is .Some(values) && values.len() > 0 && values[0].to_u8() != 255 { parent = .Some(values[0].to_u8().to_u32()) }
+        }
+        joints.push(Joint { name: child.name.clone(), index: index.to_u32(), parent, inverse_bind })
+    }
+    joints
+}
+
+/// A joint as the game keeps it: a name of 31 characters at most, 255 for no parent.
+@derive(Eq)
+pub struct NativeJoint { pub name: str, pub parent: u8, pub inverse_bind: [f32; 12] }
+pub fn native_skeleton(root: Node, scale: f32) -> Vec<NativeJoint> fails { content.Failure } {
+    let joints: Vec<NativeJoint> = []
+    let .Some(skeleton) = skeleton_node(root) else { return joints }
+    for child in skeleton.children {
+        let name = ""
+        let count: u64 = 0
+        for character in child.name.chars() {
+            if count == 31 { break }
+            std.text.push_char(mut name, character)
+            count += 1
+        }
+        let parent: u8 = 0
+        let inverse_bind: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        if child.floats("tx") is .Some(tx) && child.ints("ix") is .Some(_) {
+            if tx.len() < 12 { fail content.Failure.invalid("native skeleton joint ${game.text.quoted(child.name)} has fewer than12 tx floats") }
+            for at in 0u64..12 { inverse_bind[at] = if at < 9 { tx[at] } else { tx[at] * scale } }
+            parent = 255
+            if child.property("pa") is .Some(_) {
+                let none: [i32] = []
+                let values = child.ints("pa") ?? none
+                if values.is_empty() { fail content.Failure.invalid("native skeleton joint ${game.text.quoted(child.name)} has no parent integer") }
+                parent = values[0].to_u8()
+            }
+        }
+        joints.push(NativeJoint { name, parent, inverse_bind })
+    }
+    joints
+}
+
+priv fn read_sub_mesh(shape: str, node: Node, child_index: u64) -> SubMesh fails { content.Failure } {
+    let positions: Vec<[f32; 3]> = []
+    if node.floats("p") is .Some(values) {
+        if values.len() % 3 != 0 { fail content.Failure.invalid("the PDX mesh shape \"$shape\" has ${values.len()} floats in \"p\", not a multiple of 3") }
+        positions = threes(values)
+    }
+    let vertices = positions.len()
+    let indices: Vec<u32> = []
+    if node.ints("tri") is .Some(raw) {
+        if raw.len() % 3 != 0 { fail content.Failure.invalid("the PDX mesh shape \"$shape\" has ${raw.len()} triangle indices, not a multiple of three") }
+        indices = Vec.with_capacity(raw.len())
+        for index in raw {
+            if index < 0 || index.to_u64() >= vertices { fail content.Failure.invalid("the PDX mesh shape \"$shape\" indexes vertex $index of $vertices") }
+            indices.push(index.to_u32())
+        }
+    }
+    let bounds: Option<Bounds> = .None
+    if node.child("aabb") is .Some(aabb) && aabb.floats("min") is .Some(min) && min.len() >= 3 && aabb.floats("max") is .Some(max) && max.len() >= 3 {
+        bounds = .Some(Bounds { min: [min[0], min[1], min[2]], max: [max[0], max[1], max[2]] })
+    }
+    let material: Option<Material> = .None
+    if node.child("material") is .Some(own) {
+        let shader: Option<str> = if own.string("shader") is .Some(name) { .Some(name.clone()) } else { .None }
+        material = .Some(Material { shader, shader_file: .None, diffuse: said(own, "diff"), normal: said(own, "n"), specular: said(own, "spec") })
+    }
+    let skin: Option<Skin> = .None
+    if node.child("skin") is .Some(own) { skin = .Some(read_skin(shape, own, vertices)?) }
+    SubMesh {
+        child_index
+        positions
+        normals: if node.floats("n") is .Some(values) { threes(values) } else { [] }
+        tangents: if node.floats("ta") is .Some(values) { fours(values) } else { [] }
+        uv0: pairs(node, "u0") ?? []
+        uv1: pairs(node, "u1")
+        uv2: pairs(node, "u2")
+        uv3: pairs(node, "u3")
+        indices
+        bounds
+        material
+        skin
+    }
+}
+priv fn said(node: Node, name: str) -> str { if node.string(name) is .Some(text) { text.clone() } else { "" } }
+/// Lists whose length does not fit count as empty.
+priv fn threes(values: [f32]) -> Vec<[f32; 3]> { Vec.from_fn(if values.len() % 3 == 0 { values.len() / 3 } else { 0 }) { at => [values[at * 3], values[at * 3 + 1], values[at * 3 + 2]] } }
+priv fn fours(values: [f32]) -> Vec<[f32; 4]> { Vec.from_fn(if values.len() % 4 == 0 { values.len() / 4 } else { 0 }) { at => [values[at * 4], values[at * 4 + 1], values[at * 4 + 2], values[at * 4 + 3]] } }
+priv fn pairs(node: Node, name: str) -> Option<Vec<[f32; 2]>> {
+    let .Some(values) = node.floats(name) else { return .None }
+    .Some(Vec.from_fn(if values.len() % 2 == 0 { values.len() / 2 } else { 0 }) { at => [values[at * 2], values[at * 2 + 1]] })
+}
+
+priv fn read_skin(shape: str, node: Node, vertices: u64) -> Skin fails { content.Failure } {
+    let (no_joints, no_weights): (Vec<i32>, Vec<f32>) = ([], [])
+    let joints: [i32] = node.ints("ix") ?? no_joints
+    let weights: [f32] = node.floats("w") ?? no_weights
+    let wanted = vertices * 4
+    if joints.len() != wanted || weights.len() != wanted {
+        fail content.Failure.invalid("the PDX mesh shape \"$shape\" has ${joints.len()} skin indices and ${weights.len()} weights for $vertices vertices, not $wanted of each")
+    }
+    let bones: u32 = 4
+    if node.ints("bones") is .Some(values) && values.len() > 0 && values[0] >= 0 { bones = values[0].to_u32() }
+    Skin { bones, joints: Vec.from_fn(vertices) { at => [joints[at * 4], joints[at * 4 + 1], joints[at * 4 + 2], joints[at * 4 + 3]] }, weights: fours(weights) }
+}

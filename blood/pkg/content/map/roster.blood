@@ -1,0 +1,771 @@
+/// Reads the descriptors of models from the game's `.gfx` and `.asset` files.
+namespace content.map.mesh.descriptors
+
+/// What one file gives.
+priv enum FileOutcome {
+    /// It declares nothing of ours.
+    Skip
+    Parsed(ParsedFile)
+    Unreadable { why: str, names: std.BTreeSet<str>, path: str }
+}
+priv struct ParsedFile {
+    document: content.parser.Document
+    /// The same file as the game's own reader takes it.
+    items: Vec<content.parser.Item>
+    /// The names a visual mod's broken file has, where the recorded one stands in for it.
+    overlay_names: Option<std.BTreeSet<str>>
+    logged: Vec<str>
+}
+
+/// The block an item of a descriptor stands in.
+@derive(Copy, Eq, Hash)
+priv enum ObjectNode { Top, ObjectTypes, Mesh, MeshSettings, MeshAnimation, MeshVariant, NamedObject }
+priv fn object_shape(node: ObjectNode, field: content.script.native.Field) -> content.script.native.Shape<ObjectNode> {
+    match (node, field.word()) {
+        (.Top, "objecttypes") => .Object(.ObjectTypes)
+        (.ObjectTypes, "pdxmesh") => .Object(.Mesh)
+        (.ObjectTypes, "arrowtype" | "animatedmaptext" | "pdxparticle") => .Object(.NamedObject)
+        (.Mesh, "meshsettings") => .Object(.MeshSettings)
+        (.Mesh, "animation") => .Object(.MeshAnimation)
+        (.Mesh, "variant") => .Object(.MeshVariant)
+        (.Mesh, "name" | "file" | "scale" | "cull_distance") => .One
+        (.MeshSettings, "name" | "index" | "texture_diffuse" | "texture_normal" | "texture_specular" | "shader" | "shader_file") => .One
+        (.MeshAnimation, "id" | "type") => .One
+        (.MeshVariant, "weight" | "pdxmesh") => .One
+        (.NamedObject, "name") => .One
+        _ => .Skip
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum EntityNode { Top, Entity, State, StateEvent, StateEventSound, StatePropagate, StateGameData, HitMissEffect, Attach, Locator, EntityGameData }
+priv fn entity_shape(node: EntityNode, field: content.script.native.Field) -> content.script.native.Shape<EntityNode> {
+    match (node, field.word()) {
+        (.Top, "entity") => .Object(.Entity)
+        (.Entity, "state") => .Object(.State)
+        (.Entity, "attach") => .Object(.Attach)
+        (.Entity, "locator") => .Object(.Locator)
+        (.Entity, "game_data") => .Object(.EntityGameData)
+        (.Entity, "name" | "pdxmesh" | "clone" | "scale" | "cull_radius" | "default_state" | "get_state_from_parent" | "version") => .One
+        (.State, "event") => .Object(.StateEvent)
+        (.State, "propagate_state") => .Object(.StatePropagate)
+        (.State, "game_data") => .Object(.StateGameData)
+        (.State, "name" | "animation" | "looping" | "next_state" | "chance" | "animation_blend_time" | "animation_speed" | "animation_start_time" | "animation_random_start_time") => .One
+        (.StateEvent, "sound") => .Object(.StateEventSound)
+        (.StateEvent, "id" | "time" | "node" | "light" | "particle" | "keep_particle" | "trigger_once") => .One
+        (.StateEventSound, "soundeffect") => .One
+        (.StatePropagate, _) => if field.opens() { .Skip } else { .One }
+        (.Attach, _) => if field.opens() { .Skip } else { .One }
+        (.StateGameData, "hitmiss_effect") => .Object(.HitMissEffect)
+        (.HitMissEffect, "time" | "type") => .One
+        (.Locator, "position" | "rotation") => .ByKey
+        (.Locator, "name" | "parent_joint" | "scale") => .One
+        (.EntityGameData, "atlas_size") => .ByKey
+        (.EntityGameData, "texture_anim_speed") => .One
+        _ => .Skip
+    }
+}
+/// As `entity_shape`, but goes on where the game's reader would lose its way: only the names are wanted.
+priv fn entity_recovery(node: EntityNode, field: content.script.native.Field) -> content.script.native.recover.RecoveryShape<EntityNode> {
+    match (node, field.word()) {
+        (.Entity, "state") => if field.opens() { .Exact(.Object(.State)) } else { .ObjectOrSkip(.State) }
+        (.Entity, "cull_radius") => .OneOrSkip
+        (.State, "name" | "animation") => .OneOrSkip
+        (.State, "game_data") => .ObjectOrSkip(.StateGameData)
+        (.StateGameData, "hitmiss_effect") => .ObjectOrSkip(.HitMissEffect)
+        (.HitMissEffect, "time" | "type") => .OneOrSkip
+        _ => .Exact(entity_shape(node, field))
+    }
+}
+
+/// Which of the two kinds of files is read.
+@derive(Copy, Eq)
+priv enum Family { Objects, Assets }
+
+priv fn Family.read(family: Family, words: content.script.Vocabulary, bytes: [u8], path: str) -> (Vec<content.parser.Item>, Vec<str>) fails { content.Failure } {
+    let read = match family {
+        .Objects => content.script.native.read(words, bytes, .SkipMark, .File(ObjectNode.Top), .None, { node, field => object_shape(node, field) })
+        .Assets => content.script.native.read(words, bytes, .SkipMark, .File(EntityNode.Top), .None, { node, field => entity_shape(node, field) })
+    }
+    if read.unsettled is .Some(cause) { fail content.Failure.invalid("$path: ${cause.text()}; descriptor file refused") }
+    let logged = ["$path: ${misread.text()}" for misread in read.misreads]
+    (read.items, logged)
+}
+priv fn Family.mentioned(family: Family, bytes: [u8]) -> bool {
+    match family {
+        .Objects => content.map.mentions(bytes, "pdxmesh") || content.map.mentions(bytes, "arrowType") || content.map.mentions(bytes, "animatedmaptext") || content.map.mentions(bytes, "pdxparticle")
+        .Assets => content.map.mentions(bytes, "entity") || content.map.mentions(bytes, "animation") || content.map.mentions(bytes, "light")
+    }
+}
+/// The names a file declares that the game's reader refuses.
+priv fn Family.recover(family: Family, words: content.script.Vocabulary, bytes: [u8]) -> std.BTreeSet<str> {
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    match family {
+        .Objects => {
+            let explored = content.script.native.recover.recover_declared_names(words, bytes, .SkipMark, ObjectNode.Top, { node => match node { .Mesh => .Some(.FirstExact), .NamedObject => .Some(.LastKeyword), _ => .None } }, { node, field => .Exact(object_shape(node, field)) })
+            add_names(explored.names, mut names)
+        }
+        .Assets => {
+            let explored = content.script.native.recover.recover_declared_names(words, bytes, .SkipMark, EntityNode.Top, { node => if node == .Entity { .Some(.LastKeyword) } else { .None } }, { node, field => entity_recovery(node, field) })
+            add_names(explored.names, mut names)
+            add_names(named_blocks(words, bytes, "animation", true, .FirstExact), mut names)
+            add_names(named_blocks(words, bytes, "light", false, .LastKeyword), mut names)
+        }
+    }
+    names
+}
+priv fn named_blocks(words: content.script.Vocabulary, bytes: [u8], key: str, with_file: bool, policy: content.script.native.recover.NamePolicy) -> std.BTreeSet<Vec<u8>> {
+    let explored = content.script.native.recover.recover_declared_names(words, bytes, .SkipMark, false, { inside => if inside { .Some(policy) } else { .None } }, { inside, field =>
+        if inside {
+            if field.keyword_is("name") || with_file && field.keyword_is("file") { .Exact(.One) } else { .Exact(content.script.native.untraced(field)) }
+        } else if field.keyword_is(key) {
+            .Exact(.Object(true))
+        } else {
+            .Exact(.Skip)
+        }
+    })
+    explored.names
+}
+priv fn add_names(raw: std.BTreeSet<Vec<u8>>, mut names: std.BTreeSet<str>) {
+    raw.for_each { word =>
+        let text = std.text.from_utf8_slice(word) ?? ""
+        let name = content.map.unquote(text)
+        if !name.is_empty() { let _ = names.insert(name) }
+    }
+}
+/// Every word of a file: whatever it declares is among them.
+pub fn lexical_names(bytes: [u8]) -> std.BTreeSet<str> {
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    for word in content.parser.scalars(bytes) {
+        let text = std.text.from_utf8_slice(word) catch { std.Malformed {} => continue }
+        let _ = names.insert(content.map.unquote(text))
+    }
+    names
+}
+
+/// The file without closing braces that close nothing, and with those that are missing at its end.
+priv fn balanced_blocks(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(bytes.len() + 1)
+    let depth: u64 = 0
+    let (quoted, comment, escaped) = (false, false, false)
+    for byte in bytes {
+        if comment {
+            comment = byte != '\n'
+        } else if quoted {
+            quoted = byte != '"' || escaped
+            escaped = byte == '\\' && !escaped
+        } else {
+            match byte {
+                '#' => comment = true
+                '"' => quoted = true
+                '{' => depth += 1
+                '}' => {
+                    if depth == 0 { continue }
+                    depth -= 1
+                }
+                _ => {}
+            }
+        }
+        out.push(byte)
+    }
+    out.push('\n')
+    for _ in 0..depth { out.push('}') }
+    out
+}
+priv fn parse_tree(bytes: [u8]) -> content.parser.Document fails { content.Failure } { content.parser.parse(bytes) catch { content.Failure { .. } => content.parser.parse(balanced_blocks(bytes))? } }
+
+/// The text of an entry that needs no script variable worked out.
+priv fn literal(item: content.parser.Item) -> bool {
+    let .Some(value) = item.value.scalar() else { return false }
+    item.quoted() || !std.bytes.starts_with(value, b"@")
+}
+/// An entry the game reads and passes over without losing its place.
+priv fn passed_over(item: content.parser.Item) -> bool { item.key is .Some(key) && (item.key_quoted || !std.bytes.starts_with(key, b"@")) && literal(item) }
+
+/// Fails for a file whose entities have parts after which nobody knows where the game goes on reading.
+priv fn settled_states(document: content.parser.Document, path: str) fails { content.Failure } {
+    for item in document.items {
+        if !item.keyword_is("entity") { continue }
+        let .Some(fields) = item.value.items() else { continue }
+        for field in fields {
+            if !field.keyword_is("state") { continue }
+            if field.value is .Block(own) {
+                if unsettled_state(own) is .Some(why) { fail content.Failure.invalid("$path: $why; descriptor file refused") }
+            } else {
+                fail content.Failure.invalid("$path: scalar/tagged entity state carrier leaves the native file reader alignment unsupported")
+            }
+        }
+    }
+    for item in document.items {
+        if !item.keyword_is("entity") { continue }
+        let .Some(fields) = item.value.items() else { continue }
+        for field in fields {
+            if field.keyword_is("cull_radius") && !literal(field) {
+                fail content.Failure.invalid("$path: entity ${content.map.last_text(fields, "name") ?? ""} cull_radius variable/block/tagged carrier has unsupported native consumption; descriptor file refused")
+            }
+        }
+    }
+}
+priv fn unsettled_state(fields: [content.parser.Item]) -> Option<str> {
+    for field in fields {
+        if field.keyword_is("name") || field.keyword_is("animation") {
+            if !literal(field) { return .Some("state name/animation input has unsettled native consumption") }
+        } else if field.keyword_is("game_data") {
+            if !(field.value is .Block(_)) { return .Some("state game_data carrier is not a native block") }
+            let .Some(members) = field.value.items() else { continue }
+            for member in members {
+                if !member.keyword_is("hitmiss_effect") {
+                    if !passed_over(member) { return .Some("state game_data member has unsettled native skip") }
+                    continue
+                }
+                if !(member.value is .Block(_)) { return .Some("hitmiss_effect carrier is not a native block") }
+                let .Some(record) = member.value.items() else { continue }
+                for value in record {
+                    if value.keyword_is("time") || value.keyword_is("type") {
+                        if !literal(value) { return .Some("hitmiss_effect time/type input has unsettled native consumption") }
+                    } else if !passed_over(value) {
+                        return .Some("hitmiss_effect member has unsettled native consumption")
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn read_settled(family: Family, words: content.script.Vocabulary, bytes: [u8], path: str, move document: content.parser.Document) -> ParsedFile fails { content.Failure } {
+    settled_states(document, path)?
+    let (items, logged) = family.read(words, bytes, path)?
+    ParsedFile { document, items, overlay_names: .None, logged }
+}
+priv fn read_file(layers: content.layers.Layers, words: content.script.Vocabulary, file: [u8], family: Family) -> FileOutcome needs { content.Reading } {
+    let path = std.text.from_utf8_lossy(file)
+    let bytes = layers.read_uncovered(file) catch { content.Failure { why, .. } => return .Unreadable { why: "$path ($why)", names: std.BTreeSet.new(), path } }
+    if !family.mentioned(bytes) { return .Skip }
+    let why = ""
+    let has_tree = false
+    let tree = try parse_tree(bytes)
+    match move tree {
+        .Ok(document) => {
+            has_tree = true
+            let settled = try read_settled(family, words, bytes, path, document)
+            match move settled { .Ok(parsed) => return .Parsed(parsed), .Err(failure) => why = failure.why.clone() }
+        }
+        .Err(failure) => why = failure.why.clone()
+    }
+    let names = family.recover(words, bytes)
+    if !has_tree { lexical_names(bytes).for_each { name => let _ = names.insert(name.clone()) } }
+    if layers.supplied_by_visual_mod(file) && layers.without_overlays() is .Some(recorded) {
+        let own = try read_recorded(recorded, words, file, path, family)
+        if move own is .Ok(parsed) {
+            layers.note_overlay_refusal("descriptor $path ($why)")
+            parsed.overlay_names = .Some(names)
+            return .Parsed(parsed)
+        }
+    }
+    .Unreadable { why: "$path ($why)", names, path }
+}
+priv fn read_recorded(recorded: content.layers.Layers, words: content.script.Vocabulary, file: [u8], path: str, family: Family) -> ParsedFile needs { content.Reading } fails { content.Failure } {
+    let bytes = recorded.read_uncovered(file)?
+    read_settled(family, words, bytes, path, parse_tree(bytes)?)?
+}
+
+priv struct Declared { definition: EntityDefinition, version: i32 }
+/// The roster while files are read into it.
+priv struct Building { roster: Roster, entities: Map<str, Declared> }
+
+pub fn Roster.read(layers: content.layers.Layers, words: content.script.Vocabulary) -> Roster needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let interface = layers.descriptor_paths("interface", [".gfx"])?
+    let gfx = layers.descriptor_paths("gfx", [".gfx", ".asset"])?
+    let object_paths = content.map.object_file_order(interface, gfx)
+    let asset_paths = content.layers.load_order("gfx/", ".asset", gfx)
+    let object_files = std.tasks.par_map(object_paths) { path => read_file(layers, words, path, .Objects) }
+    let asset_files = std.tasks.par_map(asset_paths) { path => read_file(layers, words, path, .Assets) }
+
+    let empty = RosterDescriptors { meshes: std.BTreeMap.new(), animations: std.BTreeMap.new(), entities: [], attachments: Map.new() }
+    let building = Building { roster: Roster { descriptors: empty, lights: std.BTreeMap.new(), logged: [], unreadable: [], unreadable_names: std.BTreeMap.new(), clones: std.BTreeMap.new() }, entities: Map.new() }
+    // Another kind of object with a mesh's name takes the name from it.
+    let objects: std.BTreeMap<str, Option<MeshDefinition>> = std.BTreeMap.new()
+    let at: u64 = 0
+    for outcome in move object_files {
+        let path = std.text.from_utf8_lossy(object_paths[at])
+        at += 1
+        let taken = building.roster.take(outcome)
+        let .Some(parsed) = taken else { continue }
+        let registered = add_objects(parsed.items, mut objects)
+        if parsed.overlay_names is .Some(names) { building.roster.record_overlay_refusals(names, registered, [], path) }
+    }
+    objects.for_each { name, mesh => if mesh is .Some(own) { building.roster.descriptors.meshes.insert(name.clone(), own.clone()) } }
+
+    let animations: std.BTreeMap<str, Vec<AnimationDefinition>> = std.BTreeMap.new()
+    at = 0
+    for outcome in move asset_files {
+        let file: view Vec<u8> = asset_paths[at]
+        let path = std.text.from_utf8_lossy(file)
+        at += 1
+        let taken = building.roster.take(outcome)
+        let .Some(parsed) = taken else { continue }
+        let directory = content.layers.folder_text(file)
+        let registered: std.BTreeSet<str> = std.BTreeSet.new()
+        for item in parsed.document.items {
+            if item.keyword_is("animation") {
+                let .Some(animation) = animation_definition(item.value, directory ?? "") else { continue }
+                if directory is .None { fail content.Failure.invalid("$path: animation ${animation.name} names its file from this file's folder, whose name isn't UTF-8") }
+                if animation.name.len() > ANIMATION_NAME { fail content.Failure.invalid("$path: animation ${animation.name} is longer than the $ANIMATION_NAME bytes the engine keeps") }
+                let _ = registered.insert(animation.name.clone())
+                let declared = animations.remove(animation.name) ?? []
+                let name = animation.name.clone()
+                declared.push(animation)
+                animations.insert(name, declared)
+            } else if item.keyword_is("light") && item.value.items() is .Some(fields) {
+                let name = content.map.last_text(fields, "name") ?? ""
+                if name.len() > ANIMATION_NAME { fail content.Failure.invalid("$path: light $name is longer than the $ANIMATION_NAME bytes the engine keeps") }
+                if !name.is_empty() { let _ = registered.insert(name.clone()) }
+                building.roster.lights.insert(name, fields.to_vec())
+            }
+        }
+        let clones: Vec<(str, str)> = []
+        for item in parsed.items {
+            if !item.keyword_is("entity") { continue }
+            if item.value.items() is .Some(fields) && content.map.last_text(fields, "name") is .Some(name) && !name.is_empty() && content.map.last_text(fields, "clone") is .Some(parent) && !parent.is_empty() { clones.push((name.clone(), parent.clone())) }
+            let declared = building.declare(item.value, file, path)?
+            if declared is .Some(name) { let _ = registered.insert(name.clone()) }
+        }
+        if parsed.overlay_names is .Some(names) { building.roster.record_overlay_refusals(names, registered, clones, path) }
+    }
+    for (name, declarations) in animations.entries_cloned() { building.roster.descriptors.animations.insert(name, loaded_animation(layers, declarations)?) }
+    building.finish()
+}
+
+/// Puts what a file could not say into the roster, and hands on what it did say.
+priv fn Roster.take(mut roster: Roster, move outcome: FileOutcome) -> Option<ParsedFile> {
+    match move outcome {
+        .Skip => .None
+        .Parsed(parsed) => {
+            for line in parsed.logged { roster.logged.push(line.clone()) }
+            .Some(parsed)
+        }
+        .Unreadable { why, names, path } => {
+            names.for_each { name => if !roster.unreadable_names.contains(name) { roster.unreadable_names.insert(name.clone(), path.clone()) } }
+            roster.unreadable.push(why)
+            .None
+        }
+    }
+}
+/// Names that only the visual mod's broken file declares are not known.
+priv fn Roster.record_overlay_refusals(mut roster: Roster, names: std.BTreeSet<str>, registered: std.BTreeSet<str>, clones: [(str, str)], path: str) {
+    let refused: std.BTreeSet<str> = std.BTreeSet.new()
+    names.for_each { name => if !registered.contains(name) { let _ = refused.insert(name.clone()) } }
+    for (child, parent) in clones { if refused.contains(parent) { let _ = refused.insert(child.clone()) } }
+    refused.for_each { name => if !roster.unreadable_names.contains(name) { roster.unreadable_names.insert(name.clone(), path.clone()) } }
+}
+
+priv fn add_objects(items: [content.parser.Item], mut objects: std.BTreeMap<str, Option<MeshDefinition>>) -> std.BTreeSet<str> {
+    let registered: std.BTreeSet<str> = std.BTreeSet.new()
+    for item in items {
+        if !item.keyword_is("objectTypes") { continue }
+        let .Some(own) = item.value.items() else { continue }
+        for object in own {
+            if object.keyword_is("pdxmesh") {
+                let .Some(mesh) = mesh_definition(object.value) else { continue }
+                let _ = registered.insert(mesh.name.clone())
+                objects.insert(mesh.name.clone(), .Some(mesh))
+            } else if object.keyword_is("arrowType") || object.keyword_is("animatedmaptext") || object.keyword_is("pdxparticle") {
+                let .Some(fields) = object.value.items() else { continue }
+                let .Some(name) = content.map.last_text(fields, "name") else { continue }
+                if !name.is_empty() { let _ = registered.insert(name.clone()) }
+                objects.insert(name, .None)
+            }
+        }
+    }
+    registered
+}
+
+/// Of several declarations with different files the last one whose file is a movement.
+priv fn loaded_animation(layers: content.layers.Layers, declarations: [AnimationDefinition]) -> AnimationDefinition needs { content.Reading } fails { content.Failure } {
+    let last = declarations.len() - 1
+    let alike = true
+    for own in declarations { if own.file != declarations[last].file { alike = false } }
+    if alike { return declarations[last].clone() }
+    for back in 0..declarations.len() {
+        let own: view AnimationDefinition = declarations[last - back]
+        let bytes = layers.read_uncovered(own.file) catch { failure => {
+            if failure.cause == .NotFound { continue }
+            fail failure
+        } }
+        let root = content.map.mesh.parse(bytes) catch { content.Failure { .. } => continue }
+        if root.child("info") is .Some(_) && root.child("samples") is .Some(_) { return own.clone() }
+    }
+    declarations[last].clone()
+}
+
+/// Declares an entity as the game does, and gives its name if it is kept.
+priv fn Building.declare(mut building: Building, value: content.parser.Value, file: [u8], path: str) -> Option<str> needs { sys.maths.C } fails { content.Failure } {
+    let .Some(fields) = value.items() else { return .None }
+    let name = content.map.last_text(fields, "name") ?? ""
+    if name.is_empty() { return .None }
+    let parent = content.map.last_text(fields, "clone") ?? ""
+    let mesh = content.map.last_text(fields, "pdxmesh") ?? ""
+    for text in [name, parent, mesh] { if text.len() > ENTITY_NAME { fail content.Failure.invalid("$path: entity $name names $text, longer than the $ENTITY_NAME bytes the engine keeps") } }
+    let version: i32 = if content.map.last_keyword(fields, "version") is .Some(said) && said.scalar() is .Some(text) { content.parser.decimal_i32(text) } else { 0 }
+    if !parent.is_empty() && building.roster.unreadable_names.get_cloned(parent) is .Some(unread) && !building.roster.unreadable_names.contains(name) { building.roster.unreadable_names.insert(name.clone(), unread) }
+    if !parent.is_empty() && !building.entities.contains(parent) {
+        building.roster.logged.push("$name in $path: the engine drops it, finding no entity $parent to clone yet")
+        return .None
+    }
+    // An older version than the one that is there is not taken.
+    if building.entities.get_view(name) is .Some(stored) && version < stored.version { return .None }
+    let .Some(made) = entity_definition(value) else { return .None }
+    let definition = made
+    for state in definition.states { if state.naval_hitmiss_error is .Some(why) { building.roster.logged.push("$name in $path: state ${game.text.quoted(state.name)} is unsupported: $why") } }
+    definition.name = name.clone()
+    definition.sources = [file.to_vec()]
+    definition.clone = .None
+    let kept: Option<str> = .None
+    let unbound: Option<str> = .None
+    if building.entities.get_view(if parent.is_empty() { name } else { parent }) is .Some(held) {
+        kept = held.definition.mesh.clone()
+        unbound = held.definition.unbound_mesh.clone()
+    }
+    if mesh.is_empty() {
+        definition.mesh = kept
+    } else if building.roster.descriptors.meshes.contains(mesh) {
+        definition.mesh = .Some(mesh)
+    } else {
+        building.roster.logged.push("$name in $path: no pdxmesh $mesh is registered, so the engine keeps its mesh binding")
+        unbound = .Some(mesh)
+        definition.mesh = kept
+    }
+    definition.unbound_mesh = if definition.mesh is .None { unbound } else { .None }
+    for at in 0..definition.locators.len() { definition.locators[at].1.origin_mesh = definition.mesh.clone() }
+    if parent.is_empty() {
+        let stored: i32 = if building.entities.get_view(name) is .Some(own) { own.version } else { version }
+        let _ = building.roster.clones.remove(name)
+        building.entities.insert(name.clone(), Declared { definition, version: stored })
+    } else {
+        building.roster.clones.insert(name.clone(), parent.clone())
+        if building.entities.get_cloned(parent) is .Some(held) { building.entities.insert(name.clone(), Declared { definition: overlay(held.definition, definition), version: held.version }) }
+    }
+    .Some(name)
+}
+/// A clone: its parent with its own declarations over it.
+priv fn overlay(parent: EntityDefinition, child: EntityDefinition) -> EntityDefinition {
+    let out = parent.clone()
+    out.name = child.name.clone()
+    for attachment in child.attachments {
+        if std.slice.find_index(out.attachments, { slot => same_slot(slot, attachment) }) is .Some(at) { out.attachments[at] = attachment.clone() } else { out.attachments.push(attachment.clone()) }
+    }
+    out.states = child.states.clone()
+    for state in parent.states { if !std.slice.any(child.states, { own => own.name == state.name }) { out.states.push(state.clone()) } }
+    if child.mesh is .Some(_) { out.mesh = child.mesh.clone() }
+    out.unbound_mesh = child.unbound_mesh.clone()
+    out.clone = .None
+    if child.scale is .Some(_) { out.scale = child.scale }
+    if child.default_state is .Some(_) { out.default_state = child.default_state.clone() }
+    if child.get_state_from_parent is .Some(_) { out.get_state_from_parent = child.get_state_from_parent }
+    if child.game_data is .Some(_) { out.game_data = child.game_data.clone() }
+    out.sources = child.sources.clone()
+    for source in parent.sources { out.sources.push(source.clone()) }
+    out
+}
+priv fn Building.finish(move building: Building) -> Roster {
+    let Building { roster, entities } = move building
+    let definitions: Vec<EntityDefinition> = Vec.with_capacity(entities.len())
+    for (_, declared) in move entities.into_entries() { definitions.push(declared.definition) }
+    definitions.sort_by_key { own => own.name }
+    roster.descriptors.entities = definitions
+    let links: Map<str, Vec<str>> = Map.new()
+    for own in roster.descriptors.entities {
+        // An entity may declare one place twice; then the later attachment counts.
+        if !own.attachments.is_empty() && roster.lookup().inherit(own.name) is .Some(whole) { links.insert(own.name.clone(), [attachment.entity.clone() for attachment in whole.attachments]) }
+    }
+    roster.descriptors.attachments = links
+    roster
+}
+
+priv fn animation_definition(value: content.parser.Value, directory: str) -> Option<AnimationDefinition> {
+    let .Some(items) = value.items() else { return .None }
+    let name = content.map.unquote(content.map.first_text(items, "name") ?? "")
+    let file = content.map.unquote(content.map.first_text(items, "file") ?? "")
+    if name.is_empty() || file.is_empty() { return .None }
+    .Some(AnimationDefinition { name, file: if directory.is_empty() { file } else { "$directory/$file" } })
+}
+priv fn mesh_definition(value: content.parser.Value) -> Option<MeshDefinition> {
+    let .Some(items) = value.items() else { return .None }
+    let name = content.map.unquote(content.map.first_text(items, "name") ?? "")
+    let file = content.map.unquote(content.map.first_text(items, "file") ?? "")
+    while file.starts_with("/") { file = file[1..].clone() }
+    if name.is_empty() || file.is_empty() { return .None }
+    let out = MeshDefinition { name, file, scale: 1.0, settings: [], animations: [], cull_distance_squared: DEFAULT_CULL_DISTANCE_SQUARED }
+    for item in items {
+        if item.keyword_is("scale") && item.value.scalar() is .Some(text) { out.scale = content.parser.scan_f32(text) ?? out.scale }
+        if item.has_key("meshsettings") && item.value.items() is .Some(own) { out.settings.push(mesh_setting(own)) }
+        if item.has_key("animation") && item.value.items() is .Some(own) && content.map.first_text(own, "id") is .Some(id) && content.map.first_text(own, "type") is .Some(kind) { out.animations.push((content.map.unquote(id), content.map.unquote(kind))) }
+        if item.has_key("cull_distance") {
+            // A value that is no number is the squared one from before, squared again: the game's own slip.
+            let distance = out.cull_distance_squared
+            if item.value.scalar_str() is .Some(text) { distance = content.parser.scan_f32(text) ?? distance }
+            out.cull_distance_squared = distance * distance
+        }
+    }
+    .Some(out)
+}
+priv fn mesh_setting(items: [content.parser.Item]) -> MeshSetting {
+    let setting = MeshSetting { name: "", index: -1, diffuse: .None, normal: .None, specular: .None, shader: .None, shader_file: .None }
+    for item in items {
+        let .Some(value) = item.value.scalar_str() else { continue }
+        if item.has_key("name") {
+            setting.name = content.map.unquote(value)
+        } else if item.has_key("index") {
+            setting.index = content.parser.scan_i32(value).stored() ?? setting.index
+        } else if item.has_key("texture_diffuse") {
+            setting.diffuse = .Some(content.map.unquote(value))
+        } else if item.has_key("texture_normal") {
+            setting.normal = .Some(content.map.unquote(value))
+        } else if item.has_key("texture_specular") {
+            setting.specular = .Some(content.map.unquote(value))
+        } else if item.has_key("shader") {
+            setting.shader = .Some(content.map.unquote(value))
+        } else if item.has_key("shader_file") {
+            setting.shader_file = .Some(content.map.unquote(value))
+        }
+    }
+    setting
+}
+
+priv fn exact_unquoted(items: [content.parser.Item], key: str) -> Option<str> { if content.map.first_text(items, key) is .Some(text) { .Some(content.map.unquote(text)) } else { .None } }
+priv fn exact_number(items: [content.parser.Item], key: str, fallback: f32) -> f32 { if content.map.first_text(items, key) is .Some(text) { content.parser.scan_f32(text) ?? fallback } else { fallback } }
+
+/// An entity as its block says, without what it has from others.
+priv fn entity_definition(value: content.parser.Value) -> Option<EntityDefinition> needs { sys.maths.C } {
+    let .Some(items) = value.items() else { return .None }
+    let name = exact_unquoted(items, "name") ?? ""
+    if name.is_empty() { return .None }
+    let out = EntityDefinition { name, mesh: exact_unquoted(items, "pdxmesh"), unbound_mesh: .None, clone: exact_unquoted(items, "clone"), scale: .None, cull_radius: .None, attachments: [], default_state: exact_unquoted(items, "default_state"), states: [], get_state_from_parent: .None, locators: [], game_data: entity_game_data(items), sources: [] }
+    let radius: f32 = 1.0
+    for item in items {
+        if item.keyword_is("scale") {
+            let before = out.scale ?? 1.0
+            out.scale = .Some(if item.value.scalar() is .Some(text) { content.parser.scan_f32(text) ?? before } else { before })
+        }
+        if item.keyword_is("cull_radius") && item.value.scalar() is .Some(text) { radius = content.parser.scan_f32(text) ?? radius }
+        if item.keyword_is("get_state_from_parent") { out.get_state_from_parent = .Some(content.parser.read_bool_field(items, "get_state_from_parent", false)) }
+        if item.has_key("attach") && item.value.items() is .Some(own) && attachment(own) is .Some(made) { out.attachments.push(made.clone()) }
+        if item.keyword_is("state") && item.value is .Block(own) { out.states.push(entity_state(own)) }
+        if item.has_key("locator") && item.value.items() is .Some(own) && exact_unquoted(own, "name") is .Some(named) { out.locators.push((named.clone(), locator(own))) }
+    }
+    out.cull_radius = .Some(radius)
+    .Some(out)
+}
+/// The first entry that is not the name says which joint carries which entity.
+priv fn attachment(items: [content.parser.Item]) -> Option<Attachment> {
+    for field in items {
+        let .Some(key) = field.key else { continue }
+        if field.has_key("name") { continue }
+        let joint = content.map.unquote(std.text.from_utf8_slice(key) catch { std.Malformed {} => continue })
+        let .Some(said) = field.value.scalar_str() else { continue }
+        let entity = content.map.unquote(said)
+        if joint.is_empty() || entity.is_empty() { return .None }
+        return .Some(Attachment { name: exact_unquoted(items, "name") ?? "", joint, entity })
+    }
+    .None
+}
+priv fn vector(items: [content.parser.Item], key: str) -> [f32; 3] {
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    for item in items {
+        if !item.has_key(key) { continue }
+        let .Some(own) = item.value.items() else { return out }
+        let at: u64 = 0
+        for value in own {
+            if at < 3 && value.value.scalar_str() is .Some(text) && content.parser.scan_f32(text) is .Some(number) {
+                out[at] = number
+                at += 1
+            }
+        }
+        return out
+    }
+    out
+}
+priv fn locator(items: [content.parser.Item]) -> Locator needs { sys.maths.C } {
+    let turned = vector(items, "rotation")
+    let nowhere: [f32; 3] = [0.0, 0.0, 0.0]
+    let (a, b, c) = (sys.maths.to_radians(turned[0]) * 0.5, sys.maths.to_radians(turned[1]) * 0.5, sys.maths.to_radians(turned[2]) * 0.5)
+    let x = content.map.mesh.Transform.from_trs(nowhere, [sys.maths.C.sin(a), 0.0, 0.0, sys.maths.C.cos(a)], 1.0)
+    let y = content.map.mesh.Transform.from_trs(nowhere, [0.0, sys.maths.C.sin(b), 0.0, sys.maths.C.cos(b)], 1.0)
+    let z = content.map.mesh.Transform.from_trs(nowhere, [0.0, 0.0, sys.maths.C.sin(c), sys.maths.C.cos(c)], 1.0)
+    let sized = content.map.mesh.Transform.from_trs(nowhere, [0.0, 0.0, 0.0, 1.0], exact_number(items, "scale", 1.0))
+    let transform = y.compose(x).compose(z).compose(sized)
+    transform.translation = vector(items, "position")
+    Locator { transform, parent_joint: exact_unquoted(items, "parent_joint"), origin_mesh: .None }
+}
+priv fn entity_game_data(items: [content.parser.Item]) -> Option<Result<EntityGameData, str>> {
+    let data = EntityGameData.new()
+    let any = false
+    for item in items {
+        if !item.has_key("game_data") { continue }
+        let .Some(fields) = item.value.items() else { continue }
+        for field in fields {
+            any = true
+            let read = try data.read(field)
+            if read is .Err(refused) { return .Some(.Err(refused.why.clone())) }
+        }
+    }
+    if any { .Some(.Ok(data)) } else { .None }
+}
+priv fn EntityGameData.read(mut data: EntityGameData, field: content.parser.Item) fails { content.Refused } {
+    if field.has_key("texture_anim_speed") {
+        if field.value.scalar_str() is .Some(text) && content.parser.scan_f32(text) is .Some(speed) { data.texture_anim_speed = speed } else { fail content.Refused { why: "entity texture_anim_speed is not a literal float" } }
+    } else if field.has_key("atlas_size") {
+        let .Some(values) = field.value.items() else { fail content.Refused { why: "entity atlas_size is not an integer vector" } }
+        if values.len() > 2 { fail content.Refused { why: "entity atlas_size leaves its two native integer fields" } }
+        for at in 0..values.len() {
+            if values[at].key is .Some(_) && !values[at].has_key(if at == 0 { "x" } else { "y" }) { fail content.Refused { why: "entity atlas_size component labels are out of native order" } }
+            if values[at].value.scalar_str() is .Some(text) && content.parser.scan_i32(text).stored() is .Some(count) { data.atlas_size[at] = count } else { fail content.Refused { why: "entity atlas_size component is not a literal integer" } }
+        }
+    }
+}
+
+priv fn entity_state(block: [content.parser.Item]) -> EntityState {
+    // The first thing that is wrong with it.
+    let error: Option<str> = .None
+    let effects = naval_effects(block, mut error)
+    let name = state_text(block, "name", mut error)
+    let animation = state_text(block, "animation", mut error)
+    let out = EntityState {
+        name
+        animation
+        looping: content.parser.read_bool_field(block, "looping", true)
+        next_state: exact_unquoted(block, "next_state")
+        chance: exact_number(block, "chance", 1.0)
+        chance_weight: .Some(chance_weight(block))
+        blend: exact_number(block, "animation_blend_time", 0.0)
+        speed: exact_number(block, "animation_speed", 1.0)
+        start: exact_number(block, "animation_start_time", 0.0)
+        random_start: exact_number(block, "animation_random_start_time", 0.0)
+        propagate: []
+        events: []
+        naval_hitmiss_effects: effects
+        naval_hitmiss_error: error
+    }
+    for item in block {
+        let .Some(own) = item.value.items() else { continue }
+        if item.has_key("propagate_state") { for field in own { if field.key is .Some(key) && field.value.scalar_str() is .Some(state) { out.propagate.push((std.text.from_utf8_lossy(key), content.map.unquote(state))) } } }
+        if item.has_key("event") { out.events.push(entity_event(own)) }
+    }
+    out
+}
+priv fn entity_event(event: [content.parser.Item]) -> EntityEvent {
+    let sound: Option<str> = .None
+    for item in event { if item.keyword_is("sound") && item.value.items() is .Some(fields) && content.map.last_text(fields, "soundeffect") is .Some(name) { sound = .Some(name.clone()) } }
+    EntityEvent {
+        id: content.map.last_text(event, "id")
+        time: exact_number(event, "time", 0.0)
+        node: exact_unquoted(event, "node") ?? ""
+        light: exact_unquoted(event, "light")
+        particle: exact_unquoted(event, "particle")
+        sound
+        keep_particle: content.parser.read_bool_field(event, "keep_particle", false)
+        trigger_once: content.parser.read_bool_field(event, "trigger_once", false)
+    }
+}
+priv fn refuse(mut error: Option<str>, move why: str) { if error is .None { error = .Some(why) } }
+priv fn naval_effects(items: [content.parser.Item], mut error: Option<str>) -> Vec<NavalHitMissEffect> {
+    let effects: Vec<NavalHitMissEffect> = []
+    for data in items {
+        if !data.keyword_is("game_data") { continue }
+        if !(data.value is .Block(_)) {
+            refuse(mut error, "state game_data is not a native block")
+            continue
+        }
+        let .Some(fields) = data.value.items() else { continue }
+        for field in fields {
+            if !field.keyword_is("hitmiss_effect") {
+                if !passed_over(field) { refuse(mut error, "state game_data has unexpected field ${if field.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" }}") }
+                continue
+            }
+            if !(field.value is .Block(_)) {
+                refuse(mut error, "state hitmiss_effect is not a native block")
+                continue
+            }
+            let effect = NavalHitMissEffect { time: 0.0, kind: 0 }
+            let .Some(record) = field.value.items() else { continue }
+            for member in record {
+                if !member.keyword_is("time") && !member.keyword_is("type") {
+                    if !passed_over(member) { refuse(mut error, "state hitmiss_effect has an unsettled unknown member") }
+                    continue
+                }
+                let .Some(value) = member.value.scalar() else {
+                    refuse(mut error, "state hitmiss_effect time/type has an unconsumed block")
+                    continue
+                }
+                if !literal(member) {
+                    refuse(mut error, "state hitmiss_effect time/type needs an unresolved script variable")
+                    continue
+                }
+                if member.keyword_is("time") {
+                    effect.time = content.parser.scan_f32(value) ?? effect.time
+                } else {
+                    let word = content.parser.read_string(value)
+                    if content.parser.same_word(word, b"small") { effect.kind = 0 } else if content.parser.same_word(word, b"big") { effect.kind = 1 }
+                }
+            }
+            effects.push(effect)
+        }
+    }
+    effects
+}
+/// The last text of this name, at most the 255 bytes the game keeps.
+priv fn state_text(items: [content.parser.Item], key: str, mut error: Option<str>) -> str {
+    let stored: Vec<u8> = []
+    for field in items {
+        if !field.keyword_is(key) { continue }
+        stored = []
+        let .Some(value) = field.value.scalar() else {
+            refuse(mut error, "state $key has an unconsumed block")
+            continue
+        }
+        if !literal(field) {
+            refuse(mut error, "state $key needs an unresolved script variable")
+            continue
+        }
+        let text = content.parser.c_string(value)
+        stored = text[..std.num.min(text.len(), 255)].to_vec()
+    }
+    std.text.from_utf8_slice(stored) catch { std.Malformed {} => {
+        refuse(mut error, "state $key native 255-byte text is not UTF-8")
+        ""
+    } }
+}
+/// How often a state is chosen, in the game's fixed numbers; never less than nothing.
+priv fn chance_weight(items: [content.parser.Item]) -> i32 {
+    let weight: i32 = 0
+    for item in items {
+        if !item.keyword_is("chance") { continue }
+        let value: i64 = if item.value.scalar() is .Some(text) { content.parser.script_fixed5(text) ?? 0 } else { 0 }
+        weight = if value > 0 { value.to_i32() } else { 0 }
+    }
+    weight
+}
+
+/// The textures of models by their file's name.
+pub struct TextureIndex { priv paths: Map<Vec<u8>, Vec<u8>> }
+pub fn TextureIndex.read(layers: content.layers.Layers) -> TextureIndex needs { content.Reading } fails { content.Failure } {
+    let index = TextureIndex { paths: Map.new() }
+    for path in content.layers.load_order("gfx/models/", "", layers.descriptor_paths("gfx/models", [".dds", ".tga"])?) {
+        if !std.bytes.ends_with(path, b".dds") && !std.bytes.ends_with(path, b".tga") { continue }
+        let from: u64 = if std.bytes.rfind_byte(path, '/') is .Some(at) { at + 1 } else { 0 }
+        let name = path[from..].to_vec()
+        if !index.paths.contains(name) { index.paths.insert(name, path.clone()) }
+    }
+    index
+}
+/// The file of a texture that a model in `directory` names.
+pub fn TextureIndex.resolve(index: TextureIndex, directory: str, authored: str) -> str fails { content.Failure } {
+    let key = authored.clone()
+    let at = authored.find(".tga") catch { std.NotFound {} => std.u64.MAX }
+    if at != std.u64.MAX { key = "${authored[..at]}.dds${authored[at + 4..]}" }
+    if index.paths.get_view(std.bytes.of_str(key)) is .Some(path) {
+        return std.text.from_utf8_slice(path) catch { std.Malformed {} => fail content.Failure.invalid("texture $authored resolves to ${std.text.from_utf8_lossy(path)}, whose path isn't UTF-8 text") }
+    }
+    if directory.is_empty() { authored.clone() } else { "$directory/$authored" }
+}

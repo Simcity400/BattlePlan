@@ -1,3 +1,4 @@
+/// Movements of models.
 namespace content.map.mesh.animation
 
 @derive(Eq)
@@ -5,6 +6,10 @@ pub struct Animation {
     pub fps: f32
     pub samples: u32
     pub joints: Vec<AnimationJoint>
+    /// Frame after frame the joints that move, in the order of `joints`: three, four and one number each.
+    priv translations: Vec<f32>
+    priv rotations: Vec<f32>
+    priv scales: Vec<f32>
 }
 
 @derive(Eq)
@@ -23,11 +28,134 @@ pub struct JointPose {
     pub scale: f32
 }
 
-pub fn Animation.frame(animation: Animation, frame: u32) -> Vec<content.map.mesh.Transform> { sys.missing() }
-pub fn Animation.frame_trs(animation: Animation, frame: u32) -> Vec<JointPose> { sys.missing() }
-pub fn Animation.frame_trs_iter(animation: Animation, frame: u32) -> Vec<JointPose> { sys.missing() }
-pub fn Animation.duration(animation: Animation) -> f32 { sys.missing() }
-pub fn Animation.sample(animation: Animation, seconds: f32, looping: bool) -> Vec<JointPose> { sys.missing() }
-pub fn Animation.sample_into(animation: Animation, seconds: f32, looping: bool, mut out: Vec<JointPose>) { sys.missing() }
-pub fn JointPose.transform(joint_pose: JointPose) -> content.map.mesh.Transform { sys.missing() }
-pub fn JointPose.blend(move joint_pose: JointPose, other: JointPose, t: f32) -> JointPose { sys.missing() }
+/// The game's movements begin here.
+pub const FIRST_FRAME: u32 = 0
+
+/// How many joints move, turn and change their size.
+priv fn Animation.channel_joints(animation: Animation) -> [u64; 3] {
+    let counts: [u64; 3] = [0, 0, 0]
+    for joint in animation.joints {
+        if joint.channels.contains("t") { counts[0] += 1 }
+        if joint.channels.contains("q") { counts[1] += 1 }
+        if joint.channels.contains("s") { counts[2] += 1 }
+    }
+    counts
+}
+pub fn Animation.frame(animation: Animation, frame: u32) -> Vec<content.map.mesh.Transform> { [pose.transform() for pose in animation.frame_trs(frame)] }
+/// The pose of every joint at a frame. A joint that does not move keeps the pose it is written with.
+pub fn Animation.frame_trs(animation: Animation, frame: u32) -> Vec<JointPose> {
+    let out: Vec<JointPose> = Vec.with_capacity(animation.joints.len())
+    animation.each_pose(frame, frame) { pose, _ => out.push(pose) }
+    out
+}
+/// Every joint's poses at two frames.
+priv fn Animation.each_pose(animation: Animation, first: u32, second: u32, visit: (JointPose, JointPose) -> ()) {
+    let strides = animation.channel_joints()
+    let slots: [u64; 3] = [0, 0, 0]
+    for joint in animation.joints {
+        let (moves, turns, grows) = (joint.channels.contains("t"), joint.channels.contains("q"), joint.channels.contains("s"))
+        let rest = JointPose { translation: joint.translation, rotation: joint.rotation, scale: joint.scale }
+        let one = rest
+        let other = rest
+        if moves {
+            one.translation = animation.translation(first.to_u64() * strides[0] + slots[0], rest.translation)
+            other.translation = animation.translation(second.to_u64() * strides[0] + slots[0], rest.translation)
+            slots[0] += 1
+        }
+        if turns {
+            one.rotation = animation.rotation(first.to_u64() * strides[1] + slots[1], rest.rotation)
+            other.rotation = animation.rotation(second.to_u64() * strides[1] + slots[1], rest.rotation)
+            slots[1] += 1
+        }
+        if grows {
+            let (a, b) = (first.to_u64() * strides[2] + slots[2], second.to_u64() * strides[2] + slots[2])
+            if a < animation.scales.len() { one.scale = animation.scales[a] }
+            if b < animation.scales.len() { other.scale = animation.scales[b] }
+            slots[2] += 1
+        }
+        visit(one, other)
+    }
+}
+priv fn Animation.translation(animation: Animation, at: u64, rest: [f32; 3]) -> [f32; 3] {
+    if at * 3 + 3 > animation.translations.len() { return rest }
+    [animation.translations[at * 3], animation.translations[at * 3 + 1], animation.translations[at * 3 + 2]]
+}
+priv fn Animation.rotation(animation: Animation, at: u64, rest: [f32; 4]) -> [f32; 4] {
+    if at * 4 + 4 > animation.rotations.len() { return rest }
+    [animation.rotations[at * 4], animation.rotations[at * 4 + 1], animation.rotations[at * 4 + 2], animation.rotations[at * 4 + 3]]
+}
+
+/// In seconds; a movement of one frame lasts as long as one of two.
+pub fn Animation.duration(animation: Animation) -> f32 { if animation.fps > 0.0 { std.num.max(animation.samples.saturating_sub(1), 1).to_f32() / animation.fps } else { 0.0 } }
+pub fn Animation.sample(animation: Animation, seconds: f32, looping: bool) -> Vec<JointPose> needs { sys.maths.C } {
+    let out: Vec<JointPose> = []
+    animation.sample_into(seconds, looping, mut out)
+    out
+}
+/// The poses between two frames.
+pub fn Animation.sample_into(animation: Animation, seconds: f32, looping: bool, mut out: Vec<JointPose>) needs { sys.maths.C } {
+    let duration = animation.duration()
+    let time = if looping && duration > 0.0 { seconds.rem_euclid(duration) } else { std.f32.clamp(seconds, 0.0, duration) }
+    let frame = time * animation.fps
+    let last = animation.samples.saturating_sub(1)
+    let a = std.num.min(frame.floor().to_u32(), last)
+    let b = std.num.min(a + 1, last)
+    let weight = frame - frame.trunc()
+    out.clear()
+    animation.each_pose(a, b) { one, other => out.push(one.blend(other, weight)) }
+}
+
+pub fn JointPose.transform(joint_pose: JointPose) -> content.map.mesh.Transform { content.map.mesh.Transform.from_trs(joint_pose.translation, joint_pose.rotation, joint_pose.scale) }
+/// The pose at `t` between two, turning the shorter way.
+pub fn JointPose.blend(joint_pose: JointPose, other: JointPose, t: f32) -> JointPose needs { sys.maths.C } {
+    if t <= 0.0 { return joint_pose }
+    if t >= 1.0 { return other }
+    let (from, to) = (joint_pose.rotation, other.rotation)
+    let dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3]
+    if dot < 0.0 {
+        to = [-to[0], -to[1], -to[2], -to[3]]
+        dot = -dot
+    }
+    let (a, b) = (1.0 - t, t)
+    if !(dot > 0.9995f32) {
+        let theta = sys.maths.C.acos(std.f32.clamp(dot, -1.0, 1.0))
+        let whole = sys.maths.C.sin(theta)
+        a = sys.maths.C.sin((1.0 - t) * theta) / whole
+        b = sys.maths.C.sin(t * theta) / whole
+    }
+    let rotation: [f32; 4] = [a * from[0] + b * to[0], a * from[1] + b * to[1], a * from[2] + b * to[2], a * from[3] + b * to[3]]
+    let norm = (rotation[0] * rotation[0] + rotation[1] * rotation[1] + rotation[2] * rotation[2] + rotation[3] * rotation[3]).sqrt()
+    if norm > 0.0 { rotation = [rotation[0] / norm, rotation[1] / norm, rotation[2] / norm, rotation[3] / norm] }
+    let (one, two) = (joint_pose.translation, other.translation)
+    JointPose { translation: [one[0] + (two[0] - one[0]) * t, one[1] + (two[1] - one[1]) * t, one[2] + (two[2] - one[2]) * t], rotation, scale: joint_pose.scale + (other.scale - joint_pose.scale) * t }
+}
+
+priv fn first_float(node: content.map.mesh.Node, name: str, other: f32) -> f32 { if node.floats(name) is .Some(values) && values.len() > 0 { values[0] } else { other } }
+pub fn read_animation(bytes: [u8]) -> Animation fails { content.Failure } {
+    let root = content.map.mesh.parse(bytes)?
+    let .Some(info) = root.child("info") else { fail content.Failure.invalid("a PDX animation carries no [info] node") }
+    let joints: Vec<AnimationJoint> = Vec.with_capacity(info.children.len())
+    for child in info.children {
+        let translation: [f32; 3] = [0.0, 0.0, 0.0]
+        let rotation: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+        if child.floats("t") is .Some(values) && values.len() >= 3 { translation = [values[0], values[1], values[2]] }
+        if child.floats("q") is .Some(values) && values.len() >= 4 { rotation = [values[0], values[1], values[2], values[3]] }
+        joints.push(AnimationJoint { name: child.name.clone(), channels: if child.string("sa") is .Some(channels) { channels.clone() } else { "" }, translation, rotation, scale: first_float(child, "s", 1.0) })
+    }
+    let samples: u32 = 0
+    if info.ints("sa") is .Some(values) && values.len() > 0 && values[0] >= 0 { samples = values[0].to_u32() }
+    let animation = Animation { fps: first_float(info, "fps", 0.0), samples, joints, translations: [], rotations: [], scales: [] }
+    let .Some(stream) = root.child("samples") else { return animation }
+    if stream.floats("t") is .Some(values) { animation.translations = values.to_vec() }
+    if stream.floats("q") is .Some(values) { animation.rotations = values.to_vec() }
+    if stream.floats("s") is .Some(values) { animation.scales = values.to_vec() }
+    let counts = animation.channel_joints()
+    animation.require("t", animation.translations.len(), 3, counts[0])?
+    animation.require("q", animation.rotations.len(), 4, counts[1])?
+    animation.require("s", animation.scales.len(), 1, counts[2])?
+    animation
+}
+priv fn Animation.require(animation: Animation, name: str, have: u64, size: u64, joints: u64) fails { content.Failure } {
+    let want = size * animation.samples.to_u64() * joints
+    if have != want { fail content.Failure.invalid("a PDX animation of ${animation.samples} frames declares $joints joints with a \"$name\" channel, so its [samples] \"$name\" needs $want floats and has $have") }
+}
