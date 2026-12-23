@@ -62,8 +62,9 @@ pub fn Outcome.count(outcome: Outcome) -> u64 {
 /// Addresses above this belong to the system or to nobody. Windows does not say where a fault up there was.
 priv const USER_END: u64 = 1 << 47
 
+/// A length out of the game may be any number, so it is looked at before anything is taken from it.
 @inline(always) @overflow(wrap)
-pub fn is_readable_range(address: u64, length: u64) -> bool { address - 1 < USER_END - length }
+pub fn is_readable_range(address: u64, length: u64) -> bool { length <= USER_END && address - 1 < USER_END - length }
 
 priv extern service Batched {
     fn copy_rows(objects: [u64], parts: [Part], stride: u64, @ptr mut to: [u8]) -> u64 = "engine_copy_rows"
