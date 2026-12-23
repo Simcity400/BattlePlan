@@ -1,0 +1,127 @@
+/// Runs scripts and tells what they left, as oracle/lua.rs does with the Rust app's `Defines`.
+namespace parity_x6
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in bytes { out.push_hex(byte.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+/// Numbers tables in the order in which they are met.
+priv struct Walk { met: Vec<lua.TableId> }
+
+priv fn Walk.value(mut w: Walk, value: lua.Value) -> str {
+    match value {
+        .Boolean(held) => if held { "true" } else { "false" }
+        .Integer(number) => "i$number"
+        .Number(number) => if number != number { "nan" } else { "n${hex(number.to_bits())}" }
+        .Text(text) => "'${hex_of(text)}'"
+        .Table(id) => {
+            for n in 0..w.met.len() { if w.met[n] == id { return "#$n" } }
+            w.met.push(id)
+            "#${w.met.len() - 1}"
+        }
+        _ => value.type_name()
+    }
+}
+
+priv fn Walk.all(mut w: Walk, mut out: str, tables: lua.Tables) {
+    let at: u64 = 0
+    while at < w.met.len() {
+        out.push("  table $at\n")
+        for entry in tables.entries(w.met[at]) {
+            let key = w.value(entry.key)
+            let value = w.value(entry.value)
+            out.push("    $key = $value\n")
+        }
+        at += 1
+    }
+}
+
+priv struct Failure { why: str }
+
+/// What content reading will do for each define.
+priv fn ask(global: lua.Global, section: str, name: str) -> lua.Value fails { Failure } {
+    let missing = "missing NDefines.$section.$name"
+    let .Table(root) = global.value else { fail Failure { why: missing } }
+    let held = global.tables.get_text(root, section) catch { lua.Error { why } => fail Failure { why: why.clone() } }
+    let .Table(table) = held else { fail Failure { why: missing } }
+    global.tables.get_text(table, name) catch { lua.Error { why } => fail Failure { why: why.clone() } }
+}
+
+priv fn text_of(global: lua.Global, section: str, name: str) -> str fails { Failure } {
+    let .Text(text) = ask(global, section, name)? else { fail Failure { why: "NDefines.$section.$name is not a string" } }
+    lua.text_of(text) catch { lua.Error { why } => fail Failure { why: why.clone() } }
+}
+
+priv struct Asked { section: str, name: str }
+
+priv fn asked_in(source: [u8]) -> Vec<Asked> {
+    let out: Vec<Asked> = []
+    for line in std.text.from_utf8_lossy(source).lines() {
+        if !line.starts_with("--? ") { continue }
+        let words = line[4..].trim().split(" ")
+        if words.len() == 2 { out.push(Asked { section: words[0].clone(), name: words[1].clone() }) }
+    }
+    out
+}
+
+priv fn tell_case(mut out: str, case: str) needs { std.sys.Fs, lua.Native } fails { std.sys.IoError, lua.Error } {
+    let script = lua.Script.new(lua.Limits {})?
+    defer script.close()
+    let asked: Vec<Asked> = []
+    let names: Vec<str> = []
+    let told = ""
+    for part in case.split("\t") {
+        let at = part.find(">") ?? 0
+        let name: str = "${part[..at]}"
+        let source = std.sys.Fs.read(part[at + 1..])?
+        asked.append_move(asked_in(source))
+        let failed: Option<str> = try { script.run(name, source)?; .None } catch { lua.Error { why } => .Some(why.clone()) }
+        if failed is .Some(why) { told.push("  failed ${hex_of(std.bytes.of_str(why))}\n") } else { told.push("  ran\n") }
+        names.push(move name)
+    }
+    out.push("${std.text.join(names, " ")}\n$told")
+    let global = script.global("NDefines")?
+    let walk = Walk { met: [] }
+    let root = walk.value(global.value)
+    out.push("  NDefines $root own ${global.is_own}\n")
+    walk.all(mut out, global.tables)
+    for question in asked {
+        let walk = Walk { met: [] }
+        let value = try { let held = ask(global, question.section, question.name)?; walk.value(held) } catch { Failure { why } => why.clone() }
+        out.push("  ${question.section}.${question.name} $value\n")
+        let text = text_of(global, question.section, question.name) catch { Failure { why } => why.clone() }
+        out.push("  text $text\n")
+    }
+    tell_copy(mut out, global)?
+}
+
+/// Copies the tables and sends them through another Lua, as graphics defines from mods will be.
+priv fn tell_copy(mut out: str, global: lua.Global) needs { lua.Native } fails { lua.Error } {
+    let tables = lua.Tables.new()
+    let known = lua.Copied.new()
+    let value = tables.take_from(global.tables, global.value, mut known) catch { lua.Unsupported { type_name } => {
+        out.push("  copy unsupported NDefines $type_name\n")
+        return
+    } }
+    let script = lua.Script.new(lua.Limits {})?
+    defer script.close()
+    script.set_global("NDefines", tables, value)?
+    let copy = script.global("NDefines")?
+    let walk = Walk { met: [] }
+    let root = walk.value(copy.value)
+    out.push("  copy $root\n")
+    walk.all(mut out, copy.tables)
+}
+
+/// `lua LIST`: a case a line, `name>file` for each script, tabs between them.
+pub fn compare_lua(args: [str]) -> str needs { std.sys.Fs, lua.Native } fails { std.sys.IoError, std.Malformed } {
+    let out = ""
+    for line in std.sys.Fs.read_text(args[1])?.lines() {
+        if line.is_empty() { continue }
+        let failed: Option<str> = try { tell_case(mut out, line)?; .None } catch { lua.Error { why } => .Some(why.clone()), std.sys.IoError { .. } => .Some("a script is missing") }
+        if failed is .Some(why) { out.push("  no answer: $why\n") }
+    }
+    out
+}
