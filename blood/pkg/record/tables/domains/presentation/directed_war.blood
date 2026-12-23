@@ -1,0 +1,53 @@
+/// Wars that count for one side only.
+namespace record.tables.domains.presentation
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct WarCell {
+    pub target_slot: u32
+    pub active: bool
+}
+
+@derive(Eq, record.rows.Value)
+pub struct DirectedWars {
+    pub sample_hour: record.tables.base.PacketHour
+    pub receiver_raw_id: i32
+    pub receiver_slot: u32
+    pub matrix_count: u32
+    pub complete_active_domain: bool
+    pub cells: Vec<WarCell>
+    pub refused_slots: Vec<u32>
+}
+
+/// The packet is whole, is of `hour`, and is about this country.
+pub fn DirectedWars.admit(wars: DirectedWars, hour: i32, receiver_raw_id: i32, receiver_slot: u32) fails { game.Refused } {
+    if !ordered(wars) { fail game.Refused { why: "directed war sparse domains invalid or ambiguous" } }
+    if !wars.sample_hour.fresh_at(hour) { fail game.Refused { why: "directed war sample hour mismatch" } }
+    if wars.receiver_raw_id != receiver_raw_id || wars.receiver_slot != receiver_slot { fail game.Refused { why: "directed war receiver differs from current CountryLinks" } }
+}
+
+/// Both lists rise, stay inside the matrix and share no country.
+priv fn ordered(wars: DirectedWars) -> bool {
+    if wars.matrix_count == 0 || wars.matrix_count > 0x7fff_ffff || wars.receiver_slot >= wars.matrix_count { return false }
+    for i in 0..wars.cells.len() {
+        if wars.cells[i].target_slot >= wars.matrix_count || (i != 0 && wars.cells[i - 1].target_slot >= wars.cells[i].target_slot) || refused(wars, wars.cells[i].target_slot) { return false }
+    }
+    for i in 0..wars.refused_slots.len() {
+        if wars.refused_slots[i] >= wars.matrix_count || (i != 0 && wars.refused_slots[i - 1] >= wars.refused_slots[i]) { return false }
+    }
+    true
+}
+
+priv fn refused(wars: DirectedWars, slot: u32) -> bool {
+    let at = wars.refused_slots.partition_point { own => own < slot }
+    at < wars.refused_slots.len() && wars.refused_slots[at] == slot
+}
+
+/// Whether the country is at war with `target_slot`. Ask `admit` first.
+pub fn DirectedWars.pointer_active(wars: DirectedWars, target_slot: u32) -> bool fails { game.Refused } {
+    if target_slot >= wars.matrix_count { fail game.Refused { why: "directed war target outside native matrix" } }
+    if refused(wars, target_slot) { fail game.Refused { why: "directed war target $target_slot capture refused" } }
+    let at = wars.cells.partition_point { cell => cell.target_slot < target_slot }
+    if at < wars.cells.len() && wars.cells[at].target_slot == target_slot { return wars.cells[at].active }
+    if !wars.complete_active_domain { fail game.Refused { why: "directed war target $target_slot has no certified observation" } }
+    false
+}
