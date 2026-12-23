@@ -166,8 +166,7 @@ pub fn design(held: &Held<'_>, variant: u64, notes: &mut Notes) -> Option<Design
         return None;
     };
     let name = held.design_name(row).unwrap_or_else(|| hull.clone());
-    let modules = held.noted::<tables::VariantModules>("ship modules", notes).iter();
-    let upgrades = held.noted::<tables::VariantUpgrades>("ship upgrades", notes).iter();
+    let (modules, upgrades) = (held.every::<tables::VariantModules>(), held.every::<tables::VariantUpgrades>());
     let maker = match &row.design {
         Recorded::Value(state) => maker(held, state, &name, notes),
         Recorded::NotRecorded => {

@@ -297,6 +297,7 @@ impl<'a> Search<'a> {
             names: Vec::new(),
             damage: Default::default(),
             pride: false,
+            medals: Default::default(),
         });
     }
 

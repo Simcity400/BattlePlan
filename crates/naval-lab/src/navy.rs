@@ -258,6 +258,9 @@ impl<'a> Quarters<'a> {
                 dataset::art::portrait(u32::from(!name.starts_with("GFX_")), name, "").handle.to_string()
             }),
             level: admiral.skill,
+            experience: 0,
+            fleet_ships: 0,
+            fleet_task_forces: 0,
             attack: admiral.attack,
             defence: admiral.defense,
             maneuvering: admiral.maneuvering,
@@ -347,6 +350,7 @@ impl<'a> Quarters<'a> {
             designs: Vec::new(),
             forces: Vec::new(),
             planes: Vec::new(),
+            headquarters: Vec::new(),
         };
         let mut fleets = Vec::new();
         let mut made: Vec<Design> = Vec::new();
@@ -366,7 +370,7 @@ impl<'a> Quarters<'a> {
                         held.count += 1;
                         held.names.push(name);
                     }
-                    None => groups.push(Group { design: at, count: 1, strength: SCALE, organisation: SCALE, experience, names: vec![name], damage: BTreeMap::new(), pride: ship.pride }),
+                    None => groups.push(Group { design: at, count: 1, strength: SCALE, organisation: SCALE, experience, names: vec![name], damage: BTreeMap::new(), pride: ship.pride, medals: BTreeSet::new() }),
                 }
             }
             if !groups.is_empty() {
@@ -379,6 +383,10 @@ impl<'a> Quarters<'a> {
                     fuel: SCALE,
                     supply: SCALE,
                     arrives: 0,
+                    led: true,
+                    lines_up: None,
+                    leaving: false,
+                    ordered_out: 0,
                     repair: RepairPriority::default(),
                     efficiency: SCALE,
                     ships: groups,

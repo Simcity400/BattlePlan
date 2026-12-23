@@ -1,5 +1,5 @@
 use crate::content::{Content, gathered};
-use crate::design::{compose, convoy, crew, helped, offensive, ship_stats, unit, variant_stats};
+use crate::design::{compose, convoy, crew, helped, offensive, ship_stats, unit, variant_stats, support_need};
 use crate::units::{StatList, UnitType, stats_in};
 use content_reader_key_names::unit_leader::Component;
 use content_reader_parser::parser::Item;
@@ -8,8 +8,9 @@ use content_reader_script::equipment_stats::stat_index;
 use content_reader_script::modifiers::{EquipmentBonus, Modifiers};
 use content_reader_script::terrain::TerrainCategory;
 use game_base::fixed5::SCALE;
-use game_naval::air::{Wing, Wings};
-use game_naval::battle::{Force, Plan};
+use game_naval::air::{Ace, Wing, Wings};
+use game_naval::battle::{Force, Plan, Support};
+use game_naval::command::Admiral;
 use game_naval::damage::Part;
 use game_naval::encounter::{self, AirMission, Convoys, Hangar, Posture, Region, SpottingPlanes};
 use game_naval::experience::{self, Crews};
@@ -17,7 +18,7 @@ use game_naval::factors::{Factor, Factors};
 use game_naval::operation::{self, Operation, Station, Waters};
 use game_naval::retreat::Risk;
 use game_naval::rules::{Kind, Rules, authored};
-use game_naval::ship::{Ship, Stat, Stats};
+use game_naval::ship::{Course, Ship, Stat, Stats};
 use game_naval::targeting::Role;
 use naval_setup::report::Origin;
 use naval_setup::setup::{
@@ -42,10 +43,14 @@ pub struct Bonuses {
     pub units: Vec<(Origin, String, BTreeMap<String, StatList>)>,
     pub unknown: BTreeSet<String>,
     pub equipment: Vec<EquipmentBonus>,
+    pub others: BTreeMap<String, i64>,
 }
 
 impl Bonuses {
     fn add(&mut self, origin: Origin, key: &str, modifiers: &Modifiers) {
+        for held in modifiers.values.iter().filter(|held| Factors::named(&held.name).is_none()) {
+            *self.others.entry(held.name.to_ascii_lowercase()).or_default() += held.value;
+        }
         self.add_factors(origin, key, gathered(modifiers));
     }
 
@@ -217,6 +222,56 @@ fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) ->
     (bonuses, adjusted, per_unit)
 }
 
+fn admiral(content: &Content, commander: &Commander) -> Admiral {
+    if commander.name.is_empty() && commander.token.is_none() {
+        return Admiral::default();
+    }
+    let skills = &content.leaders.skills;
+    let costs = (commander.level..).map_while(|level| skills.next_required_experience(level, ADMIRAL).flatten()).map(|cost| i64::from(cost) * SCALE).collect();
+    let grades = [Component::Attack, Component::Defense, Component::Maneuvering, Component::Coordination].map(|component| {
+        let grade = |level: i32| skills.component_modifiers(component, level, ADMIRAL).ok().flatten().map(gathered);
+        std::iter::once(Factors::default()).chain((1..).map_while(grade)).collect::<Vec<_>>()
+    });
+    let mut weights = [0; 4];
+    for held in commander.traits.iter().filter_map(|token| content.leaders.traits.get(token)) {
+        let [attack, defence, _, _, maneuvering, coordination] = held.skill_weights;
+        for (sum, more) in weights.iter_mut().zip([attack, defence, maneuvering, coordination]) {
+            *sum += more;
+        }
+    }
+    let held = [commander.attack, commander.defence, commander.maneuvering, commander.coordination];
+    Admiral {
+        experience: commander.experience,
+        costs,
+        skills: held.map(|level| usize::try_from(level).unwrap_or(0)),
+        grades,
+        weights,
+        ships: i64::from(commander.fleet_ships),
+        task_forces: i64::from(commander.fleet_task_forces),
+    }
+}
+
+fn headquarters(content: &Content, nation: &Nation) -> Factors {
+    let mut best = Factors::default();
+    for held in &nation.headquarters {
+        let mut sum = Factors::default();
+        for (component, level) in [
+            (Component::Attack, held.attack),
+            (Component::Defense, held.defence),
+            (Component::Maneuvering, held.maneuvering),
+            (Component::Coordination, held.coordination),
+        ] {
+            if let Some(modifiers) = content.leaders.skills.headquarters_modifiers(component, level, ADMIRAL) {
+                sum.add(&gathered(modifiers));
+            }
+        }
+        for (factor, value) in sum.iter() {
+            best[factor] = best[factor].max(value);
+        }
+    }
+    best
+}
+
 fn terrain<'a>(content: &'a Content, name: &str) -> Option<&'a TerrainCategory> {
     content.terrain.categories.iter().find(|held| held.name.eq_ignore_ascii_case(name.as_bytes()))
 }
@@ -311,6 +366,7 @@ const fn mission(held: Mission) -> encounter::Mission {
         Mission::StrikeForce => encounter::Mission::StrikeForce,
         Mission::ConvoyRaiding => encounter::Mission::ConvoyRaiding,
         Mission::ConvoyEscort => encounter::Mission::ConvoyEscort,
+        Mission::NoMission => encounter::Mission::Hold,
     }
 }
 
@@ -445,12 +501,19 @@ fn kind(group: &AirGroup, at: u32, content: &Content) -> u32 {
     family.and_then(|family| u32::try_from(family).ok()).unwrap_or(u32::MAX - at)
 }
 
-fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, carrier: Option<usize>, stance: usize, scenery: &Scenery<'_>, country: &Factors) -> Wing {
-    let percent = |value: i64, factor: Factor| (country[factor] + SCALE).wrapping_mul(value) / SCALE;
-    let strike = |value: i64, factor: Factor, aboard: Factor| {
-        let flown = percent(value, factor);
-        if carrier.is_some() { percent(flown, aboard) } else { flown }
+fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base): (Option<usize>, Option<usize>), stance: usize, scenery: &Scenery<'_>, country: &Factors) -> Wing {
+    let percent = |value: i64, bonus: i64| (bonus + SCALE).wrapping_mul(value) / SCALE;
+    let mission = if carrier.is_some() { 0 } else { country[Factor::NavalStrikeEfficiency] };
+    let strike = |value: i64, bonus: i64, aboard: Factor| {
+        let flown = percent(value, bonus);
+        if base.is_some() { percent(flown, country[aboard]) } else { flown }
     };
+    let arriving = if carrier.is_some() { SCALE } else { group.getting_through };
+    let after_dark = |factor: Factor| percent(scenery.content.fixed("night")[factor], group.night_penalty);
+    let through = |value: i64| value * group.getting_through / SCALE * arriving / SCALE;
+    let ace = group.ace.as_ref().and_then(|ace| scenery.content.aces.get(ace)).map(gathered).unwrap_or_default();
+    let led = |factor: Factor| percent(ace[factor], country[Factor::AceEffect]) - SCALE;
+    let agility = group.agility.wrapping_mul(scenery.rules.strike_agility) / SCALE;
     Wing {
         name: group.name.clone(),
         design: at,
@@ -463,16 +526,26 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, carrier: Option
         weather: scenery.weather[Factor::CarrierTraffic],
         night: scenery.content.fixed("night")[Factor::CarrierTraffic] + country[Factor::CarrierNightTraffic],
         strike_weather: scenery.weather[Factor::NavalStrike],
-        strike_night: scenery.content.fixed("night")[Factor::NavalStrike],
-        strike_attack: strike(group.strike_attack / 10, Factor::NavalStrikeAttack, Factor::CarrierAirAttack),
-        strike_targeting: strike(group.strike_targeting / 10, Factor::NavalStrikeTargeting, Factor::CarrierAirTargeting),
-        strike_agility: strike(group.agility.wrapping_mul(scenery.rules.strike_agility) / SCALE, Factor::NavalStrikeAgility, Factor::CarrierAirAgility),
+        strike_night: after_dark(Factor::NavalStrike),
+        strike_attack: through(strike(group.strike_attack / 10, country[Factor::NavalStrikeAttack] + mission, Factor::CarrierAirAttack)),
+        strike_targeting: strike(group.strike_targeting / 10, country[Factor::NavalStrikeTargeting], Factor::CarrierAirTargeting),
+        strike_agility: strike(agility, country[Factor::NavalStrikeAgility] + mission, Factor::CarrierAirAgility),
         air_attack: group.air_attack,
         air_defence: group.air_defence,
         agility: group.agility,
-        speed: group.speed,
+        speed: if ace[Factor::AceSpeed] == 0 { group.speed } else { percent(group.speed, country[Factor::AceBonuses]) },
         search: [group.agility, group.strike_attack, group.strike_targeting, group.speed],
         stance,
+        night_flying: after_dark(Factor::BombingTargeting),
+        joins: group.joins,
+        leaves: group.leaves,
+        base,
+        ace: Ace {
+            attack: through(strike(group.strike_attack / 10, led(Factor::NavalStrikeAttack), Factor::CarrierAirAttack)),
+            targeting: strike(group.strike_targeting / 10, led(Factor::NavalStrikeTargeting), Factor::CarrierAirTargeting),
+            agility: strike(agility, led(Factor::NavalStrikeAgility), Factor::CarrierAirAgility),
+            speed: percent(group.speed, led(Factor::AceSpeed)),
+        },
     }
 }
 
@@ -482,6 +555,8 @@ struct Deck {
     size: i64,
     stance: usize,
 }
+
+const LEFT_OUT_FROM_LAND: [Factor; 3] = [Factor::NavalStrikeAttack, Factor::NavalStrikeTargeting, Factor::NavalStrikeAgility];
 
 struct Aloft {
     wings: Vec<Wing>,
@@ -495,7 +570,8 @@ fn launch(groups: &[AirGroup], nation: u32, decks: &[Deck], scenery: &Scenery<'_
     for (group, at) in groups.iter().zip(0..).filter(|(group, _)| !group.patrol) {
         let who = (nation, at);
         if !group.carrier {
-            held.wings.push(wing(group, who, group.planes, None, 0, scenery, country));
+            let base = group.aboard.as_ref().and_then(|ship| decks.iter().find(|deck| deck.name == *ship)).map(|deck| deck.ship);
+            held.wings.push(wing(group, who, group.planes, (None, base), 0, scenery, country));
             continue;
         }
         let mut left = i64::from(group.planes);
@@ -518,7 +594,7 @@ fn launch(groups: &[AirGroup], nation: u32, decks: &[Deck], scenery: &Scenery<'_
     }
     let all: i64 = held.aboard.values().sum();
     for (group, who, deck, planes) in flying {
-        let mut flown = wing(group, who, i32::try_from(planes).unwrap_or(0), Some(deck.ship), deck.stance, scenery, country);
+        let mut flown = wing(group, who, i32::try_from(planes).unwrap_or(0), (Some(deck.ship), Some(deck.ship)), deck.stance, scenery, country);
         let (aboard, room) = if chosen { (held.aboard[&deck.ship], deck.size) } else { (all, room) };
         if aboard > room {
             let over = (aboard - room) * SCALE / room.max(1);
@@ -556,6 +632,35 @@ struct Crewed<'a> {
     edited: BTreeSet<String>,
 }
 
+struct Aid {
+    country: u32,
+    squad: usize,
+    need: i64,
+    supports: Vec<(usize, i64)>,
+}
+
+struct Aids {
+    known: BTreeMap<(usize, String), usize>,
+    given: Vec<Support>,
+}
+
+impl Aids {
+    fn of(&mut self, content: &Content, nation: usize, bonuses: &Bonuses, hull: &str) -> Vec<(usize, i64)> {
+        let supports = content.units.supports.get(&hull.to_ascii_lowercase()).into_iter().flatten();
+        let other = |name: String| bonuses.others.get(&name).copied().unwrap_or(0) + SCALE;
+        let found = supports.map(|(name, amount)| {
+            let at = *self.known.entry((nation, name.clone())).or_insert_with(|| {
+                let mut effect = Factors::default();
+                effect.add_scaled(&content.fixed(name), other(format!("{name}_factor")));
+                self.given.push(Support { effect, growth: other(format!("{name}_value_factor")) });
+                self.given.len() - 1
+            });
+            (at, *amount)
+        });
+        found.collect()
+    }
+}
+
 struct Command<'a> {
     at: usize,
     nation: &'a Nation,
@@ -566,6 +671,7 @@ struct Command<'a> {
     adjusted: Adjusted,
     units: &'a [(String, Factors, i64)],
     mines: i64,
+    headquarters: Factors,
 }
 
 impl Command<'_> {
@@ -610,6 +716,7 @@ impl Command<'_> {
             (Origin::Weather, setup.conditions.weather.modifier().unwrap_or("weather"), weather),
             (Origin::Terrain, setup.conditions.terrain.as_str(), sea.factors),
             (Origin::Mines, "naval_mines_effect", mines),
+            (Origin::Headquarters, "naval_headquarters", self.headquarters),
         ] {
             if block != Factors::default() {
                 factors.add(&block);
@@ -625,7 +732,7 @@ impl Command<'_> {
         (self.country[Factor::WeatherPenalty] + SCALE).clamp(0, SCALE)
     }
 
-    fn ships(&self, scenery: &Scenery<'_>, task_force: &TaskForce, group: &Group, crewed: &Crewed<'_>, country: u32) -> Vec<Ship> {
+    fn ships(&self, scenery: &Scenery<'_>, task_force: &TaskForce, group: &Group, crewed: &Crewed<'_>, aid: &Aid) -> Vec<Ship> {
         let content = scenery.content;
         let design = &self.nation.designs[group.design];
         let mut critical = parts(content, crewed.kind, &design.modules);
@@ -639,10 +746,13 @@ impl Command<'_> {
                 if pride {
                     factors.add(&content.fixed("pride_of_the_fleet"));
                 }
+                for medal in group.medals.iter().filter_map(|medal| content.medals.get(medal)) {
+                    factors.add(&gathered(&medal.ship));
+                }
                 Ship {
                     name: group.ship_name(&design.name, number),
                     design: u32::try_from(group.design).unwrap_or(0),
-                    country,
+                    country: aid.country,
                     role: crewed.kind.role,
                     pride,
                     stats: crewed.stats,
@@ -665,6 +775,12 @@ impl Command<'_> {
                     convoy_raider: task_force.mission == Mission::ConvoyRaiding,
                     stance: usize::from(task_force.stance),
                     exposure: crewed.exposure,
+                    led: task_force.led,
+                    course: Course::of(&scenery.rules.sailing, mission(task_force.mission), task_force.leaving, &self.country),
+                    ordered_out: i32::try_from(task_force.ordered_out).ok().filter(|&hours| hours > 0),
+                    squad: aid.squad,
+                    support_need: aid.need,
+                    supports: aid.supports.clone(),
                 }
             })
             .collect()
@@ -675,6 +791,7 @@ impl Command<'_> {
         let mines = operation::mine_share(scenery.rules, self.mines, ships, &self.country);
         let mut command = self.country;
         command.add(&self.leading);
+        command.add(&self.headquarters);
         command.add_scaled(&scenery.weather, self.exposed());
         command.add_scaled(&content.fixed("naval_mines_effect"), mines);
         let count = i64::try_from(ships.len().max(1)).unwrap_or(1);
@@ -695,6 +812,7 @@ impl Command<'_> {
             hangars: Vec::new(),
             efficiency: task_force.efficiency,
             hours_away: task_force.arrives,
+            lines_up: task_force.lines_up.and_then(|hours| i32::try_from(hours).ok()),
             mines: if mines > 0 { accidents * scenery.rules.mines.balance / SCALE } else { 0 },
         }
     }
@@ -706,11 +824,12 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     let held: &Side = &scenery.setup.sides[at];
     let (leader, adjusted, units) = commander_bonuses(content, &held.commander, &conditions.terrain);
     let leading = leader.total();
-    let mut force = Force { leader: leading, ..Force::default() };
+    let (toward, dominance) = if at == 0 { (1, conditions.dominance) } else { (-1, SCALE - conditions.dominance) };
+    let mut force = Force { leader: leading, admiral: admiral(content, &held.commander), controls_region: dominance >= scenery.rules.hunting.control_threshold, ..Force::default() };
     let (mut wings, mut berths, mut classes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut aids = Aids { known: BTreeMap::new(), given: Vec::new() };
     let mut command = leader.sources.clone();
     let mut unknown = leader.unknown.clone();
-    let (toward, dominance) = if at == 0 { (1, conditions.dominance) } else { (-1, SCALE - conditions.dominance) };
     let mut waters = Waters {
         stations: Vec::new(),
         convoys: None,
@@ -734,12 +853,16 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
             command.extend(bonuses.sources.iter().cloned());
         }
         let mines = scenery.setup.sides[1 - at].mines;
-        let commanded = Command { at, nation, bonuses, country, leader: &leader, leading, adjusted, units: &units, mines };
+        let headquarters = headquarters(content, nation);
+        let commanded = Command { at, nation, bonuses, country, leader: &leader, leading, adjusted, units: &units, mines, headquarters };
         let mut decks = Vec::new();
         let first_station = waters.stations.len();
         for (force_at, task_force) in nation.forces.iter().enumerate() {
             let first = force.ships.len();
             let mut seas = Vec::new();
+            let squad = waters.stations.len();
+            let hull = |group: &Group| nation.designs.get(group.design).map_or("", |design| design.hull.as_str());
+            let aided = task_force.ships.iter().any(|group| content.units.supports.contains_key(&hull(group).to_ascii_lowercase()));
             for (group_at, group) in task_force.ships.iter().enumerate() {
                 let crewed = match commanded.crewed(scenery, group)? {
                     Ok(crewed) => crewed,
@@ -749,7 +872,10 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
                     }
                 };
                 let sea = scenery.sea(crewed.kind).factors;
-                for ship in commanded.ships(scenery, task_force, group, &crewed, u32::try_from(index).unwrap_or(0)) {
+                let supports = aids.of(content, index, &commanded.bonuses, hull(group));
+                let need = if aided && crewed.kind.role != Role::Support { support_need(content, scenery.rules, &nation.designs[group.design], crewed.kind).unwrap_or(0) } else { 0 };
+                let aid = Aid { country: u32::try_from(index).unwrap_or(0), squad, need, supports };
+                for ship in commanded.ships(scenery, task_force, group, &crewed, &aid) {
                     if ship.role == Role::Carrier && ship.stats.carrier_size > 0 {
                         let size = ship.stats.carrier_size / SCALE * scenery.deck;
                         decks.push(Deck { ship: force.ships.len(), name: ship.name.clone(), size, stance: usize::from(task_force.stance) });
@@ -777,6 +903,11 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
             let ships = &force.ships[range.clone()];
             waters.stations.push(commanded.station(scenery, task_force, ships, range, &seas));
         }
+        let sent = nation.planes.iter().any(|group| !group.carrier && !group.fighter && !group.patrol);
+        let skies = [scenery.weather, content.fixed("night")];
+        if let Some(factor) = LEFT_OUT_FROM_LAND.into_iter().find(|factor| sent && skies.iter().any(|sky| sky[*factor] != 0)) {
+            problems.push(format!("Weather or night changes {} in these files, which does not count here for planes from land", factor.name()));
+        }
         let aloft = launch(&nation.planes, u32::try_from(index).unwrap_or(0), &decks, scenery, &country);
         for (&ship, &planes) in &aloft.aboard {
             let Some(deck) = decks.iter().find(|deck| deck.ship == ship) else { continue };
@@ -791,6 +922,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
         wings.extend(aloft.wings);
         waters.planes.extend(spotters(&nation.planes));
     }
+    force.supports = aids.given;
     if held.convoys > 0 {
         convoys(scenery, held, &mut force, &mut berths, &mut waters, problems)?;
     }
@@ -851,6 +983,12 @@ fn convoys(
             convoy_raider: false,
             stance: 0,
             exposure: SCALE,
+            led: false,
+            course: Course::default(),
+            ordered_out: None,
+            squad: 0,
+            support_need: 0,
+            supports: Vec::new(),
         });
         berths.push(None);
     }
@@ -864,6 +1002,12 @@ fn convoys(
         speed: stats.speed,
     });
     Ok(())
+}
+
+fn first_strike(rules: &Rules, conditions: &Conditions) -> Option<i32> {
+    let (region, hour) = (i32::try_from(conditions.region?).ok()?, conditions.game_hour?);
+    let period = (rules.air_delay * 2).max(1);
+    Some((region - hour).rem_euclid(period))
 }
 
 fn weather_changes(content: &Content, conditions: &Conditions) -> Vec<(i32, Factors)> {
@@ -920,6 +1064,7 @@ pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
         screening_bonus: content.fixed("screening_bonus"),
         rear_screening_bonus: content.fixed("capital_screening_bonus"),
         weather_changes: weather_changes(content, conditions),
+        first_strike: first_strike(&rules, conditions),
         crews: scenery.crews,
     };
     Ok(Assembled {

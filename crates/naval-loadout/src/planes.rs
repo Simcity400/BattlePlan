@@ -3,6 +3,7 @@ use content_reader_key_names::equipment::{
     Assignment, Database, DesignParts, Equipment, MissionTerm, ModularPlane, StatComponents, StatGroup, mission_mask,
 };
 use content_reader_script::equipment_stats::{STAT_COUNT, category_mask, stat_index};
+use naval_setup::SCALE;
 use naval_setup::setup::AirGroup;
 use std::collections::BTreeMap;
 
@@ -87,15 +88,15 @@ fn compose(database: &Database, defines: &Defines, equipment: &Equipment, module
     Ok(stats)
 }
 
-pub fn group(database: &Database, defines: &Defines, name: &str, key: &str, modules: &Modules, upgrades: &BTreeMap<String, u8>) -> Result<AirGroup, String> {
+pub fn group(database: &Database, defines: &Defines, name: &str, key: &str, modules: &Modules, upgrades: &BTreeMap<String, u8>, sent: bool) -> Result<AirGroup, String> {
     let equipment = database.named(key).ok_or_else(|| format!("{key} is not in these files"))?;
     let fitted: Vec<Assignment<'_>> = modules
         .iter()
         .map(|(slot, module)| Assignment { slot: slot.as_bytes(), module: module.as_bytes(), active: true })
         .collect();
     let role = database.permitted_role_mask(equipment, &fitted)?;
-    let patrol = role & Task::Patrol.mask()? != 0;
-    let strikes = role & (Task::NavalBomber.mask()? | Task::DiveBomber.mask()?) != 0;
+    let patrol = !sent && role & Task::Patrol.mask()? != 0;
+    let strikes = sent || role & (Task::NavalBomber.mask()? | Task::DiveBomber.mask()?) != 0;
     let fighter = !patrol && !strikes && role & Task::Fighter.mask()? != 0;
     let mission: Option<&[u8]> = if patrol { Some(b"naval_patrol") } else { (!fighter).then_some(b"naval_bomber") };
     let stats = compose(database, defines, equipment, modules, upgrades, mission)?;
@@ -119,5 +120,10 @@ pub fn group(database: &Database, defines: &Defines, name: &str, key: &str, modu
         air_defence: stat("air_defence")?,
         agility: stat("air_agility")?,
         speed: stat("maximum_speed")?,
+        night_penalty: stat("night_penalty")?,
+        getting_through: SCALE,
+        joins: None,
+        leaves: None,
+        ace: None,
     })
 }

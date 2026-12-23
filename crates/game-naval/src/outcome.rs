@@ -79,8 +79,12 @@ fn frame(battle: &Battle<'_>) -> Frame {
     }
 }
 
+fn strike_period(rules: &Rules) -> i32 {
+    (rules.air_delay * 2).max(1)
+}
+
 fn phase_of(rules: &Rules, seed: u32) -> i32 {
-    let period = (rules.air_delay * 2).max(1);
+    let period = strike_period(rules);
     i32::try_from(seed.wrapping_mul(0x9e37_79b9) >> 16).unwrap_or(0).rem_euclid(period)
 }
 
@@ -161,7 +165,8 @@ impl<'a> Trial<'a> {
         let (contact, muster) = self.operation.muster(self.rules, &self.hunt, &mut dice);
         let Some(muster) = muster else { return unmet(seed, contact) };
         let start = contact.engagement.as_ref().map_or(0, |met| met.hours);
-        let air = Air::new(self.rules, self.wings, phase_of(self.rules, seed), muster.attacker);
+        let phase = self.operation.plan.first_strike.map_or_else(|| phase_of(self.rules, seed), |first| (start - first).rem_euclid(strike_period(self.rules)));
+        let air = Air::new(self.rules, self.wings, phase, muster.attacker);
         let mut battle = Battle::new(self.rules, &self.operation.plan, muster, air, dice, start);
         let first_position = [0, 1].map(|side: usize| battle.standing[side].position.value);
         let mut least_cover = [0, 1].map(|side: usize| battle.standing[side].cover.capitals);

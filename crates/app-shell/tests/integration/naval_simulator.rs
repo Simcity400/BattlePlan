@@ -193,6 +193,101 @@ fn crews_learn_while_they_fight() {
 }
 
 #[test]
+fn an_admiral_who_levels_up_in_a_long_battle_makes_the_fleet_fight_better() {
+    let bench = Bench::new("sim-admiral");
+    let mut battle = versus(&[(BATTLESHIP, 4), (DESTROYER, 8)], &[(BATTLESHIP, 4), (DESTROYER, 8)]);
+    for side in 0..2 {
+        battle["sides"][side]["commander"] = json!({ "name": "Marsk", "level": 1, "attack": 1, "defence": 1, "maneuvering": 1, "coordination": 1, "traits": [] });
+    }
+    let lead = |name: &str, battle: &Value| {
+        let [own, rival] = wins(&bench.run(name, battle));
+        own - rival
+    };
+    let even = lead("even", &battle);
+    battle["sides"][0]["commander"]["experience"] = json!(189 * SCALE);
+    let near = lead("near", &battle);
+    battle["sides"][0]["nations"][0]["forces"][0]["led"] = json!(false);
+    let away = lead("away", &battle);
+    assert!(near > even, "an admiral close to the next level reaches it sooner: {near} against {even}");
+    assert!(away < near, "ships of another admiral's fleet teach this one nothing: {away} against {near}");
+}
+
+#[test]
+fn medals_headquarters_and_support_ships_each_make_a_fleet_fight_better() {
+    let bench = Bench::new("sim-aided");
+    let lead = |name: &str, change: &dyn Fn(&mut Value)| {
+        let mut battle = versus(&[(BATTLESHIP, 4)], &[(BATTLESHIP, 4)]);
+        change(&mut battle["sides"][0]["nations"][0]);
+        let report = bench.run(name, &battle);
+        let [own, rival] = wins(&report);
+        (own - rival, report)
+    };
+    let tenders = |count: u32| {
+        move |nation: &mut Value| {
+            nation["designs"].as_array_mut().unwrap().push(navy::tender());
+            let design = nation["designs"].as_array().unwrap().len() - 1;
+            nation["forces"][0]["ships"].as_array_mut().unwrap().push(json!({ "design": design, "count": count }));
+        }
+    };
+    let (even, _) = lead("even", &|_| ());
+    let (decorated, _) = lead("decorated", &|nation| nation["forces"][0]["ships"][0]["medals"] = json!([navy::MEDAL]));
+    let admiral = |level: i32| json!([{ "attack": 1, "defence": 1, "maneuvering": 1, "coordination": level }]);
+    let (directed, report) = lead("directed", &|nation| nation["headquarters"] = admiral(3));
+    let (unskilled, _) = lead("unskilled", &|nation| nation["headquarters"] = admiral(1));
+    let ((one, _), (four, _)) = (lead("one", &tenders(1)), lead("four", &tenders(4)));
+    assert!(decorated > even + 0.2, "a medal counts for the ships that hold it: {decorated} against {even}");
+    assert!(directed > even + 0.2 && (unskilled - even).abs() < 0.05, "a headquarters gives what its admiral's skills give: {directed} and {unskilled} against {even}");
+    let terms = classes(&report, 0)[0]["terms"].as_array().unwrap();
+    assert!(terms.iter().flat_map(|term| term["sources"].as_array().unwrap()).any(|held| held[0] == "headquarters" && held[2] == 70_000), "the headquarters is listed: {terms:#?}");
+    assert!(one > even && four > one + 0.05, "support ships help as far as they meet the fleet's need: {one} with one and {four} with four against {even}");
+}
+
+#[test]
+fn a_task_force_ordered_out_turns_to_flee_at_that_hour_and_no_other_does() {
+    let bench = Bench::new("sim-ordered");
+    let mut battle = versus(&[(BATTLESHIP, 2)], &[(BATTLESHIP, 2)]);
+    let forces = battle["sides"][0]["nations"][0]["forces"].as_array_mut().unwrap();
+    let mut leaving = forces[0].clone();
+    leaving["ships"] = json!([{ "design": CRUISER, "count": 2 }]);
+    leaving["ordered_out"] = json!(3);
+    forces.push(leaving);
+    let hours = bench.run("ordered", &battle)["hours"].clone();
+    let standing = |at: usize, class: usize| -> Vec<String> {
+        let ships = hours[at]["sides"][0]["tokens"].as_array().unwrap().iter().filter(|token| token["class"] == class);
+        ships.map(|token| token["standing"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!([standing(2, 0), standing(2, 1)], [["waiting"], ["waiting"]], "nobody leaves before the order");
+    assert!(standing(4, 1) == ["escaping"] && !standing(4, 0).contains(&"escaping".to_owned()), "only the force that was ordered out flees: {:?} and {:?}", standing(4, 1), standing(4, 0));
+}
+
+#[test]
+fn ships_recover_until_they_engage_and_tire_when_their_course_leads_away() {
+    let bench = Bench::new("sim-tiring");
+    let order = |name: &str, (at, class): (usize, usize), change: &dyn Fn(&mut Value)| {
+        let mut battle = versus(&[(BATTLESHIP, 2)], &[(BATTLESHIP, 4)]);
+        let nation = &mut battle["sides"][0]["nations"][0];
+        let mut late = nation["forces"][0].clone();
+        late["mission"] = json!("Patrol");
+        late["ships"] = json!([{ "design": CRUISER, "count": 1, "organisation": SCALE / 2 }]);
+        late["arrives"] = json!(12);
+        nation["forces"].as_array_mut().unwrap().push(late);
+        change(&mut battle);
+        let hours = bench.run(name, &battle)["hours"].clone();
+        let ships = hours[at]["sides"][0]["tokens"].as_array().unwrap();
+        number(&ships.iter().find(|token| token["class"] == class).unwrap_or_else(|| panic!("class {class} is in the battle at hour {at}: {ships:#?}"))["organisation"])
+    };
+    let (fresh, late) = ((2, 0), (13, 1));
+    let staying = order("staying", fresh, &|_| ());
+    let leaving = order("leaving", fresh, &|battle| battle["sides"][0]["nations"][0]["forces"][0]["leaving"] = json!(true));
+    let wearing = order("wearing", fresh, &|battle| battle["sides"][0]["nations"][0]["bonuses"] = json!({ "own_bonuses": { "naval_attrition": 9 * SCALE } }));
+    assert_eq!(staying, 1.0, "a fresh fleet stays fresh until it engages");
+    assert!(leaving < 1.0 && wearing < 1.0, "sailing away and rough water tire it: {leaving}, {wearing}");
+    let arriving = |name: &str, dominance: i64| order(name, late, &|battle| battle["conditions"]["dominance"] = json!(dominance));
+    let (contested, ours) = (arriving("contested", SCALE / 2), arriving("ours", SCALE));
+    assert!(contested > 0.5 && ours > contested, "a tired ship recovers on its way, faster in waters its side controls: {contested}, {ours}");
+}
+
+#[test]
 fn small_wings_strike_together_and_bad_weather_spoils_their_aim() {
     let bench = Bench::new("sim-strikes");
     let struck = |name: &str, wings: usize, weather: Value, aboard: Option<&str>| {
@@ -228,21 +323,54 @@ fn doctrines_and_spirits_that_improve_a_kind_of_ship_change_its_stats_and_price(
 }
 
 #[test]
-fn a_bonus_to_carrier_planes_strengthens_strikes_from_carriers_only() {
+fn carrier_bonuses_strengthen_strikes_from_carriers_only_and_fighters_over_the_region_stop_them() {
     let bench = Bench::new("sim-aboard");
-    let struck = |name: &str, carrier: bool, bonus: Option<&str>| {
+    let through = |name: &str, carrier: bool, bonus: Option<&str>, share: i64| {
         let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 40)]);
         let nation = &mut battle["sides"][0]["nations"][0];
-        nation["planes"] = json!([{ "name": "Kite", "planes": 60, "fighter": false, "carrier": carrier, "strike_attack": 20 * SCALE, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE }]);
+        nation["planes"] = json!([{ "name": "Kite", "planes": 60, "fighter": false, "carrier": carrier, "getting_through": share, "strike_attack": 20 * SCALE, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE }]);
         if let Some(bonus) = bonus {
             nation["bonuses"] = json!({ "own_bonuses": { bonus: SCALE } });
         }
         number(&bench.run(name, &battle)["sides"][0]["dealt"][4])
     };
+    let struck = |name: &str, carrier: bool, bonus: Option<&str>| through(name, carrier, bonus, SCALE);
     let [plain, harder, surer] = [None, Some("navy_carrier_air_attack_factor"), Some("navy_carrier_air_targetting_factor")].map(|bonus| struck("deck", true, bonus));
     assert!(plain > 0.0 && harder > plain * 1.2 && surer > plain * 1.2, "planes from a carrier hit harder and more often: {plain}, {harder}, {surer}");
+    let stopped = through("stopped", true, None, SCALE / 10);
+    assert!(stopped < plain * 0.2, "fighters over the region stop most of a strike: {stopped} against {plain}");
     let [ashore, unmoved] = [None, Some("navy_carrier_air_attack_factor")].map(|bonus| struck("land", false, bonus));
     assert!(ashore > 0.0 && ashore == unmoved, "planes from land are as they were: {ashore}, {unmoved}");
+}
+
+#[test]
+fn a_wing_from_land_joins_whole_while_a_place_is_free_and_seldom_finds_a_battle_in_the_dark() {
+    let bench = Bench::new("sim-ashore");
+    let struck = |name: &str, planes: &[u32], wing: Value, dark: bool| {
+        let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 40)]);
+        let made = |planes: &u32| {
+            let mut made = json!({ "name": "Kite", "planes": planes, "fighter": false, "carrier": false, "strike_attack": SCALE, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE });
+            made.as_object_mut().unwrap().extend(wing.as_object().unwrap().clone());
+            made
+        };
+        battle["sides"][0]["nations"][0]["planes"] = planes.iter().map(made).collect();
+        battle["conditions"]["sunrise"] = json!(0);
+        battle["conditions"]["sunset"] = json!(if dark { 0 } else { 24 });
+        number(&bench.run(name, &battle)["sides"][0]["dealt"][4])
+    };
+    let [whole, halves] = [("whole", &[2000][..]), ("halves", &[1000, 1000])].map(|(name, planes)| struck(name, planes, json!({}), false));
+    assert!(halves > 0.0 && whole > halves * 1.5, "the first wing takes every free place and brings all its planes, so the second stays out: {whole} against {halves}");
+    let [blind, radar] = [0, -SCALE].map(|penalty| struck("dark", &[2000], json!({ "night_penalty": penalty }), true));
+    assert!(blind < radar * 0.5, "in the dark only a wing with radar finds the battle: {blind} against {radar}");
+    let [large, small] = [350, 35].map(|planes| {
+        let [plain, led] = [Value::Null, json!("zz_steady_hand")].map(|ace| struck("led", &[planes], json!({ "ace": ace }), false));
+        led / plain
+    });
+    assert!(large > 1.0 && small > large * 1.3, "an ace steadies a small wing more than a large one: {small} against {large}");
+    let [never, late, brief, all] = [json!({ "joins": 9_999 }), json!({ "joins": 5 }), json!({ "joins": 0, "leaves": 5 }), json!({ "joins": 0 })].map(|told| struck("told", &[2000], told, false));
+    assert!(never == 0.0 && late > 0.0 && brief > 0.0 && all > late * 1.1 && all > brief * 1.1, "a recorded wing attacks from the hour it joined until it stood down: {never}, {late}, {brief}, {all}");
+    let [ashore, home] = [Value::Null, json!("Perch 1")].map(|ship| struck("home", &[350], json!({ "aboard": ship }), false));
+    assert!(home > ashore * 1.2, "a wing whose own carrier is in the battle hits as hard as from its deck: {home} against {ashore}");
 }
 
 #[test]
@@ -778,8 +906,8 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     let [rain, clears] = navy::RAIN_AFTER;
     assert_eq!((&setup["conditions"]["weather"], &setup["conditions"]["weather_changes"]), (&json!("Clear"), &json!([[rain, "HeavyRain"], [clears, "Clear"]])), "the weather changes when it did");
     let forces = setup["sides"][0]["nations"][0]["forces"].as_array().unwrap();
-    let joins: Vec<_> = forces.iter().map(|force| (force["arrives"].as_i64().unwrap(), force["ships"].as_array().unwrap().iter().map(|group| group["count"].as_u64().unwrap()).sum::<u64>())).collect();
-    assert_eq!(joins, [(0, 2), (navy::JOINS_AFTER.into(), 1)], "a ship that joined later joins at the hour it did: {forces:#?}");
+    let joins: Vec<_> = forces.iter().map(|force| (force["arrives"].as_i64().unwrap(), force["lines_up"].as_i64().unwrap(), force["ships"].as_array().unwrap().iter().map(|group| group["count"].as_u64().unwrap()).sum::<u64>())).collect();
+    assert_eq!(joins, [(0, 0, 2), (navy::SEEN_AFTER.into(), navy::LINES_UP.into(), 1)], "a ship that joined later joins at the hour it did and lines up as long: {forces:#?}");
     assert!(forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).all(|group| group["experience"] == navy::RECORDED_EXPERIENCE), "crews are as experienced as they were: {forces:#?}");
     let report = bench.sim("run", &["battle 0"])["report"].clone();
     assert_eq!(report["problems"], json!([]));

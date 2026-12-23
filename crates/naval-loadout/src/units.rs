@@ -184,6 +184,7 @@ pub struct Units {
     pub parts: BTreeMap<String, PartType>,
     pub module_parts: BTreeMap<String, Vec<String>>,
     pub module_types: BTreeMap<String, String>,
+    pub supports: BTreeMap<String, Vec<(String, i64)>>,
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Units> {
@@ -225,5 +226,50 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Units> {
             }
         }
     }
+    units.supports = supports(layers)?;
     Ok(units)
+}
+
+struct Hull {
+    parents: Vec<String>,
+    supports: Vec<(String, i64)>,
+}
+
+fn supports(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, Vec<(String, i64)>>> {
+    let mut hulls: BTreeMap<String, Hull> = BTreeMap::new();
+    for path in layers.directory_files("common/units/equipment", ".txt")? {
+        let document = parser::parse(&path.read(layers)?).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
+        for item in document.items.iter().filter(|root| root.keyword_is("equipments")).flat_map(block) {
+            let Some(key) = word(item) else { continue };
+            let mut hull = Hull { parents: Vec::new(), supports: Vec::new() };
+            for field in block(item) {
+                match word(field).as_deref() {
+                    Some("parent") => hull.parents.splice(0..0, field.value.scalar_str().map(str::to_ascii_lowercase)).for_each(drop),
+                    Some("archetype") => hull.parents.extend(field.value.scalar_str().map(str::to_ascii_lowercase)),
+                    Some("modifier_stat") => hull.supports.extend(support(block(field))),
+                    _ => {}
+                }
+            }
+            hulls.insert(key, hull);
+        }
+    }
+    let given = |key: &str| {
+        let mut key = key;
+        for _ in 0..=hulls.len() {
+            let hull = hulls.get(key)?;
+            if !hull.supports.is_empty() {
+                return Some(hull.supports.clone());
+            }
+            key = hull.parents.iter().find(|parent| hulls.contains_key(*parent))?;
+        }
+        None
+    };
+    Ok(hulls.keys().filter_map(|key| Some((key.clone(), given(key)?))).collect())
+}
+
+fn support(fields: &[Item]) -> Option<(String, i64)> {
+    let field = |name: &str| fields.iter().find(|field| field.keyword_is(name));
+    let kind = field("type")?.value.scalar_str()?;
+    let modifier = field("modifier")?.value.scalar_str()?.to_ascii_lowercase();
+    kind.eq_ignore_ascii_case("naval_support").then_some((modifier, read_fixed5(field("value")?)? / SCALE))
 }

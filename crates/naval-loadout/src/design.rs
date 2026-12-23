@@ -4,6 +4,8 @@ use crate::units::{StatList, UnitType};
 use content_reader_key_names::equipment::{DesignParts, Equipment, StatComponents, StatGroup};
 use content_reader_script::equipment_stats::{STAT_COUNT, category_mask, stat_index};
 use content_reader_script::modifiers::EquipmentBonus;
+use game_base::fixed5::SCALE;
+use game_naval::rules::Rules;
 use game_naval::ship::{Stat, Stats};
 use game_naval::targeting::Role;
 use std::collections::BTreeSet;
@@ -119,6 +121,16 @@ pub fn compose(content: &Content, design: &Design, equipment_bonuses: &[Vec<(usi
     })
     .map_err(str::to_owned)?;
     Ok(Composed { stats: composed.stats })
+}
+
+pub fn support_need(content: &Content, rules: &Rules, design: &Design, kind: &UnitType) -> Result<i64, String> {
+    let held = hull(content, design)?;
+    let weight = held.naval_dominance_factor.clone().or_else(|| archetype(content, held).naval_dominance_factor.clone()).transpose()?.unwrap_or(0);
+    let stats = compose(content, design, &[])?.stats;
+    let stat = |name: &str, after: usize| Ok::<_, String>(stat_index(name.as_bytes())?.and_then(|index| stats.get(index + after)).copied().unwrap_or(0));
+    let hangar = stat("carrier_size", usize::from(kind.role == Role::Submarine))?;
+    let power = rules.support.power.of([weight, stat("naval_range", 0)?, stat("naval_speed", 0)?, hangar, stat("hg_attack", 0)?]);
+    Ok((rules.support.share.wrapping_mul(power) / SCALE).div_euclid(SCALE))
 }
 
 pub fn crew(content: &Content, design: &Design) -> i32 {

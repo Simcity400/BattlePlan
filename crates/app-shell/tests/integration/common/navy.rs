@@ -26,12 +26,13 @@ pub const CRUISER: usize = 1;
 pub const DESTROYER: usize = 2;
 pub const SUBMARINE: usize = 3;
 pub const CARRIER: usize = 4;
+pub const MEDAL: &str = "zz_sea_cross";
 pub const LONG_GUN: &str = "zz_long_gun";
 pub const TWIN_GUN: &str = "zz_twin_gun";
 pub const BATTLE_FROM: i32 = 5;
 pub const BATTLE_TO: i32 = 14;
 pub const BATTLE_SHIPS: [u32; 2] = [3, 2];
-pub const JOINS_AFTER: i32 = SEEN_AFTER + LINES_UP;
+const JOINS_AFTER: i32 = SEEN_AFTER + LINES_UP;
 pub const RECORDED_EXPERIENCE: i64 = SCALE / 4;
 pub const RAID_CONVOYS: u32 = 4;
 pub const SUNK_AT_THE_END: [u32; 2] = [0, 1];
@@ -46,8 +47,8 @@ const EXECUTABLE: &[u8] = b"synthetic navy executable";
 const LANGUAGES: &str = "\u{feff}l_english:\n l_english: \"English\"\n";
 const SEA: u32 = 4;
 const COMBAT: u64 = 90;
-const SEEN_AFTER: i32 = 3;
-const LINES_UP: i32 = 2;
+pub const SEEN_AFTER: i32 = 3;
+pub const LINES_UP: i32 = 2;
 const RAID: u64 = 91;
 const OUTCOME: u64 = 95;
 const RAID_FROM: i32 = 16;
@@ -62,7 +63,7 @@ const COUNTRIES: [NamedCountry; 2] = [
     NamedCountry { slot: 8, id: 801, tag: RIVAL, name_tag: "", colour: [0.75, 0.35, 0.25], group: "calm", military: 3 },
 ];
 
-const STATS: [(usize, &str); 37] = [
+const STATS: [(usize, &str); 40] = [
     (0, "max_organisation"),
     (1, "max_strength"),
     (2, "lg_attack"),
@@ -100,6 +101,9 @@ const STATS: [(usize, &str); 37] = [
     (48, "breakthrough"),
     (49, "hardness"),
     (50, "supply_consumption"),
+    (51, "default_morale"),
+    (52, "naval_range"),
+    (53, "night_penalty"),
 ];
 
 const MODIFIERS: [&str; 12] = [
@@ -145,6 +149,22 @@ const NAVY: &[(&str, &str)] = &[
     ("DEPTH_CHARGES_HIT_PROFILE", "93"),
     ("EXPERIENCE_LOSS_FACTOR", "0.87"),
     ("NAVY_MAX_XP", "80"),
+    ("LEADER_EXPERIENCE_SCALE", "1.3"),
+    ("XP_GAIN_FACTOR", "1.1"),
+    ("ADMIRAL_TASKFORCE_CAP", "11"),
+    ("NAVAL_DOMINANCE_ORG_RECOVERY", "0.13"),
+    ("SHIP_SUPPORT_NEED_FACTOR", "0.13"),
+    ("DOMINANCE_PER_SHIP_PER_RANGE_NEUTRAL", "1700"),
+    ("DOMINANCE_PER_SHIP_PER_SPEED_NEUTRAL", "17"),
+    ("DOMINANCE_PER_SHIP_PER_CARRIER_SIZE", "0.13"),
+    ("DOMINANCE_PER_SHIP_PER_HEAVY_GUN_ATTACK", "0.013"),
+    ("ORG_COST_WHILE_MOVING", "{ 0.33, 0.23, 0.27, 0.23, 0.23 }"),
+    ("ORG_COST_WHILE_MOVING_IN_MISSION_ZONE", "{ 0.03, 0.03, 0.03, 0.03, 0.03 }"),
+    ("MIN_ORG_ON_MANUAL_MOVE", "0.13"),
+    ("ATTRITION_WHILE_MOVING_FACTOR", "1.3"),
+    ("ATTRITION_DAMAGE_ORG", "0.013"),
+    ("ATTRITION_STR_DAMAGE_CHANCE", "0.23"),
+    ("ATTRITION_DAMAGE_STR", "0.033"),
     ("UNIT_EXPERIENCE_PER_COMBAT_HOUR", "11"),
     ("UNIT_EXPERIENCE_SCALE", "1.1"),
     ("EXPERIENCE_FACTOR_NON_CARRIER_GAIN", "0.043"),
@@ -326,11 +346,12 @@ const AIR: &[(&str, &str)] = &[
     ("NAVAL_STRIKE_CARRIER_MULTIPLIER", "4.3"),
     ("AIR_AGILITY_TO_NAVAL_STRIKE_AGILITY", "0.023"),
     ("CARRIER_PLANES_AMOUNT_FOR_POSITIONING", "83"),
-    ("CARRIER_HOURS_DELAY_AFTER_EACH_COMBAT", "3"),
     ("HOURS_DELAY_AFTER_EACH_COMBAT", "5"),
     ("NAVAL_COMBAT_EXTERNAL_PLANES_JOIN_RATIO", "0.063"),
     ("NAVAL_COMBAT_EXTERNAL_PLANES_JOIN_RATIO_PER_DAY", "0.33"),
     ("NAVAL_COMBAT_EXTERNAL_PLANES_MIN_CAP", "13"),
+    ("ACE_WING_SIZE", "70"),
+    ("ACE_WING_SIZE_MAX_BONUS", "3"),
     ("CARRIER_SIZE_STAT_INCREMENT", "12"),
     ("CAPACITY_PENALTY", "2.3"),
 ];
@@ -340,6 +361,9 @@ const MILITARY: &[(&str, &str)] = &[
     ("UNIT_EXP_LEVELS", "{ 0.17, 0.37, 0.57, 0.77 }"),
     ("ARMY_EXP_BASE_LEVEL", "1"),
     ("COMMANDER_LEVEL_UP_STAT_COUNT", "2"),
+    ("NAVY_LEADER_LEVEL_UP_STAT_WEIGHTS", "{ 7, 3, 5, 5 }"),
+    ("BASE_LEADER_TRAIT_GAIN_XP", "0.43"),
+    ("SHIP_MORALE_TO_ORG_REGAIN_BASE", "0.23"),
 ];
 
 const INTEL: &[(&str, &str)] = &[("NAVY_INTEL_BASE_SPOTTING_BONUS_MIN_INTEL_FOR_BONUS", "13"), ("NAVY_INTEL_BASE_SPOTTING_BONUS_MAX_INTEL_FOR_BONUS", "83")];
@@ -369,6 +393,8 @@ const HULLS: &str = "equipments = {
 		surface_detection = 13
 		surface_visibility = 37
 		sub_visibility = 1
+		naval_range = 1900
+		naval_dominance_factor = 230
 		build_cost_ic = 2700
 	}
 	zz_battle_hull_1 = { archetype = zz_battle_hull module_slots = inherit year = 1934 }
@@ -457,6 +483,27 @@ const HULLS: &str = "equipments = {
 		build_cost_ic = 3700
 	}
 	zz_deck_hull_1 = { archetype = zz_deck_hull module_slots = inherit year = 1934 }
+	zz_tender_hull = {
+		is_archetype = yes
+		type = support_ship
+		module_slots = { zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } } }
+		default_modules = { zz_engine_slot = zz_boilers }
+		manpower = 210
+		max_strength = 31
+		max_organisation = 39
+		reliability = 0.83
+		naval_speed = 23
+		surface_detection = 3
+		surface_visibility = 13
+		sub_visibility = 1
+		build_cost_ic = 510
+	}
+	zz_tender_hull_1 = {
+		archetype = zz_tender_hull
+		module_slots = inherit
+		year = 1934
+		modifier_stat = { modifier = zz_fleet_aid value = 100 type = naval_support }
+	}
 	zz_freighter_hull = {
 		is_archetype = yes
 		type = convoy
@@ -559,6 +606,7 @@ const UNITS: &str = "sub_units = {
 	zz_destroyer = { sprite = zz_destroyer type = { screen_ship } need = { zz_picket_hull = 1 } priority = 1 }
 	zz_submarine = { sprite = zz_submarine type = { submarine } need = { zz_diving_hull = 1 } priority = 1 }
 	zz_carrier = { sprite = zz_carrier type = { capital_ship carrier } need = { zz_deck_hull = 1 } priority = 4 }
+	zz_tender = { sprite = zz_tender type = { support_ship } need = { zz_tender_hull = 1 } priority = 1 }
 }
 ";
 
@@ -567,7 +615,7 @@ const TECHNOLOGIES: &str = "technologies = {
 		start_year = 1934
 		research_cost = 1
 		folder = { name = zz_naval_folder position = { x = 0 y = 0 } }
-		enable_equipments = { zz_battle_hull_1 zz_cruise_hull_1 zz_picket_hull_1 zz_diving_hull_1 zz_deck_hull_1 zz_freighter_hull_1 zz_kite_1 }
+		enable_equipments = { zz_battle_hull_1 zz_cruise_hull_1 zz_picket_hull_1 zz_diving_hull_1 zz_deck_hull_1 zz_tender_hull_1 zz_freighter_hull_1 zz_kite_1 }
 		enable_equipment_modules = { zz_long_gun zz_short_gun zz_quick_gun zz_tube zz_charge zz_boilers }
 		path = { leads_to_tech = zz_range_tables research_cost_coeff = 1 }
 	}
@@ -673,7 +721,21 @@ leader_maneuvering_skills = {
 leader_coordination_skills = {
 	1 = { type = navy modifier = { screening_efficiency = 0.013 } }
 	2 = { type = navy modifier = { screening_efficiency = 0.023 } }
-	3 = { type = navy modifier = { screening_efficiency = 0.033 } }
+	3 = { type = navy modifier = { screening_efficiency = 0.033 } building_module_modifier = { naval_damage_factor = 0.7 } }
+}
+";
+
+const ACES: &str = "modifiers = {
+	zz_steady_hand = {
+		type = naval_bomber
+		chance = 0.5
+		effect = { naval_strike_targetting_factor = 0.4 }
+	}
+}
+";
+
+const MEDALS: &str = "unit_medals = {
+	zz_sea_cross = { frame = 1 icon = GFX_zz_kite_1 cost = 3 ship_modifiers = { naval_damage_factor = 0.7 } }
 }
 ";
 
@@ -687,7 +749,7 @@ const TERRAIN: &str = "categories = {
 }
 ";
 
-const STATICS: &str = "night = { naval_detection = -0.23 naval_hit_chance = -0.07 }
+const STATICS: &str = "night = { naval_detection = -0.23 naval_hit_chance = -0.07 air_bombing_targetting = -2 }
 screening_bonus = { naval_hit_chance = 0.17 }
 capital_screening_bonus = { naval_hit_chance = 0.07 }
 pride_of_the_fleet = { naval_damage_factor = 0.07 }
@@ -702,6 +764,7 @@ weather_blizzard = { naval_detection = -0.33 }
 weather_sandstorm = { naval_detection = -0.27 }
 weather_arctic_water = { naval_accidents_chance = 0.07 }
 naval_mines_effect = { naval_accidents_chance = 0.27 }
+zz_fleet_aid = { naval_damage_factor = 0.7 }
 ";
 
 const NAMES: &[(&str, &str)] = &[
@@ -791,7 +854,7 @@ fn pictures() -> String {
             writeln!(text, "\tspriteType = {{ name = \"{name}\" texturefile = \"{PICTURE}\" }}").expect("writing to a String cannot fail");
         }
     }
-    for kind in ["battleship", "cruiser", "destroyer", "submarine", "carrier", "freighter"] {
+    for kind in ["battleship", "cruiser", "destroyer", "submarine", "carrier", "tender", "freighter"] {
         writeln!(text, "\tspriteType = {{ name = \"GFX_navalcombat_ship_icon_zz_{kind}\" texturefile = \"{PICTURE}\" noOfFrames = 2 }}").expect("writing to a String cannot fail");
     }
     text.push_str("}\n");
@@ -885,6 +948,8 @@ pub fn world(folder: &Path, name: &str, layers: Vec<synthetic_game::Mod>) -> Wor
         .file("common/characters/zz_admirals.txt", format!("characters = {{\n{ADVISOR}{}{}}}\n", admiral("ZZA_marsk", "Aldo Marsk"), admiral("ZZB_teel", "Bryn Teel")))
         .file("common/terrain/zz_navy_terrain.txt", TERRAIN)
         .file("common/modifiers/zz_statics.txt", STATICS)
+        .file("common/unit_medals/zz_medals.txt", MEDALS)
+        .file("common/aces/zz_aces.txt", ACES)
         .file(&format!("history/countries/{OWN} - {OWN_NAME}.txt"), history("ZZA_marsk", "ZZA_fleet"))
         .file(&format!("history/countries/{RIVAL} - {RIVAL_NAME}.txt"), history("ZZB_teel", "ZZB_fleet"))
         .file("history/units/ZZA_fleet.txt", order_of_battle(OWN, 3, 8, 0))
@@ -1157,11 +1222,16 @@ fn campaign(hour: i32) -> Vec<TableRows> {
     rows
 }
 
+fn design(name: &str, hull: &str, modules: &[(&str, &str)]) -> Value {
+    let modules: serde_json::Map<String, Value> = modules.iter().chain(&[("zz_engine_slot", "zz_boilers")]).map(|(slot, module)| ((*slot).to_owned(), json!(module))).collect();
+    json!({ "name": name, "hull": hull, "modules": modules, "upgrades": {}, "maker": null })
+}
+
+pub fn tender() -> Value {
+    design("Tender", "zz_tender_hull_1", &[])
+}
+
 pub fn designs() -> Vec<Value> {
-    let design = |name: &str, hull: &str, modules: &[(&str, &str)]| {
-        let modules: serde_json::Map<String, Value> = modules.iter().chain(&[("zz_engine_slot", "zz_boilers")]).map(|(slot, module)| ((*slot).to_owned(), json!(module))).collect();
-        json!({ "name": name, "hull": hull, "modules": modules, "upgrades": {}, "maker": null })
-    };
     vec![
         design("Anvil", "zz_battle_hull_1", &[("zz_main_slot", LONG_GUN), ("zz_side_slot", "zz_quick_gun")]),
         design("Rover", "zz_cruise_hull_1", &[("zz_main_slot", "zz_quick_gun")]),

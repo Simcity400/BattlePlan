@@ -93,7 +93,7 @@ pub fn conditions(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
                 });
                 parts::field(m, "Weather", |m| {
                     let changing = !held.weather_changes.is_empty();
-                    let recorded = changing.then(|| (None, wording::RECORDED_WEATHER.to_owned()));
+                    let recorded = changing.then(|| (None, wording::RECORDED.to_owned()));
                     let weathers: Vec<_> = recorded.into_iter().chain(Weather::ALL.map(|weather| (Some(weather), weather.name().to_owned()))).collect();
                     let now = (!changing).then_some(held.weather);
                     if let Some(Some(weather)) = m.select(id.with("weather"), "Weather", &now, &weathers, c.simulator_condition_width) {
@@ -116,7 +116,10 @@ pub fn conditions(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
                         }
                     });
                 };
-                hour(m, "Battle Starts", held.start_hour, |held, to| held.start_hour = to);
+                hour(m, "Battle Starts", held.start_hour, |held, to| {
+                    held.game_hour = held.game_hour.map(|hour| hour + i32::from(to) - i32::from(held.start_hour));
+                    held.start_hour = to;
+                });
                 hour(m, "Sunrise", held.sunrise, |held, to| held.sunrise = to);
                 hour(m, "Sunset", held.sunset, |held, to| held.sunset = to);
                 match held.opening {
@@ -126,13 +129,11 @@ pub fn conditions(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
                             desk.change(None, |setup| setup.conditions.attacker = attacker);
                         }
                     }),
-                    Opening::Hunting => parts::field(m, "Days To Search", |m| {
-                        m.row(m.kit.menu.gap, |m| {
-                            if let Some(to) = parts::stepper(m, id.with("days"), "Days To Search", f64::from(held.search_days), wording::SEARCH_DAYS, "") {
-                                desk.change(Some(id.with("days")), |setup| setup.conditions.search_days = to as u16);
-                            }
-                        });
-                    }),
+                    Opening::Hunting => {
+                        if let Some(to) = parts::stepped(m, id.with("days"), "Days To Search", "Days To Search", f64::from(held.search_days), wording::SEARCH_DAYS) {
+                            desk.change(Some(id.with("days")), |setup| setup.conditions.search_days = to as u16);
+                        }
+                    }
                 }
             });
         });

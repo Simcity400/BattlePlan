@@ -85,7 +85,9 @@ fn battle(request: &Request, opened: &Opened, wanted: &str) -> Result<Setup, Fai
     let battle = wanted.trim().parse().ok().and_then(|at: usize| battles.get(at));
     let battle = battle.ok_or_else(|| Failure::usage("simulator.battle", format!("The recording has {} naval battles, numbered from 0.", battles.len())))?;
     let hour = held.asked.unwrap_or(battle.start_hour);
-    Ok(held.read(|source| naval_record::battle(source, &battle.id, hour))?.value)
+    let mut fought = held.read(|source| naval_record::battle(source, &battle.id, hour))?.value;
+    opened.lab.settle(&mut fought.setup, &fought.bonuses);
+    Ok(fought.setup)
 }
 
 fn saved(text: &str) -> Result<Option<Shared>, Failure> {

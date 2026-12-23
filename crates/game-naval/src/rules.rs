@@ -1,5 +1,6 @@
 use content_reader_define_values::Defines;
 use std::cell::RefCell;
+use game_base::naval_supremacy::ShipPower;
 use std::io;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +94,39 @@ pub struct Learning {
     pub most: i64,
     pub levels: Vec<i64>,
     pub base_level: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub from_ships: i64,
+    pub hourly: i64,
+    pub gain: i64,
+    pub task_forces: i64,
+    pub picks: i32,
+    pub weights: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sailing {
+    pub recovery: i64,
+    pub control_recovery: i64,
+    pub away: Vec<i64>,
+    pub near: Vec<i64>,
+    pub least_organisation: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SupportNeed {
+    pub share: i64,
+    pub power: ShipPower,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attrition {
+    pub moving: i64,
+    pub organisation: i64,
+    pub strength_chance: i64,
+    pub strength: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,11 +257,12 @@ pub struct Rules {
     pub carrier_strike: i64,
     pub strike_agility: i64,
     pub full_carrier_planes: i64,
-    pub carrier_delay: i32,
     pub air_delay: i32,
     pub joining_planes: i64,
     pub joining_planes_daily: i64,
     pub least_joining_planes: i32,
+    pub ace_wing: i64,
+    pub most_ace_effect: i64,
     pub deck_planes: i64,
     pub air_targets: [[i64; 2]; 5],
     pub silhouettes: [i64; 6],
@@ -236,6 +271,10 @@ pub struct Rules {
     pub mines: Mines,
     pub air_search: AirSearch,
     pub learning: Learning,
+    pub command: Command,
+    pub attrition: Attrition,
+    pub sailing: Sailing,
+    pub support: SupportNeed,
 }
 
 impl Rules {
@@ -379,11 +418,12 @@ impl Rules {
             carrier_strike: air_fixed("NAVAL_STRIKE_CARRIER_MULTIPLIER")?,
             strike_agility: air_fixed("AIR_AGILITY_TO_NAVAL_STRIKE_AGILITY")?,
             full_carrier_planes: air_fixed("CARRIER_PLANES_AMOUNT_FOR_POSITIONING")?,
-            carrier_delay: air_whole("CARRIER_HOURS_DELAY_AFTER_EACH_COMBAT")?,
             air_delay: air_whole("HOURS_DELAY_AFTER_EACH_COMBAT")?,
             joining_planes: air_fixed("NAVAL_COMBAT_EXTERNAL_PLANES_JOIN_RATIO")?,
             joining_planes_daily: air_fixed("NAVAL_COMBAT_EXTERNAL_PLANES_JOIN_RATIO_PER_DAY")?,
             least_joining_planes: air_whole("NAVAL_COMBAT_EXTERNAL_PLANES_MIN_CAP")?,
+            ace_wing: air_fixed("ACE_WING_SIZE")?,
+            most_ace_effect: air_fixed("ACE_WING_SIZE_MAX_BONUS")?,
             deck_planes: air_whole("CARRIER_SIZE_STAT_INCREMENT").map(i64::from)?,
             silhouettes: {
                 let planes = |kind: &str| whole(&format!("SHIP_SILHOUETTE_VALUE_PLANES_{kind}")).map(i64::from);
@@ -467,6 +507,36 @@ impl Rules {
                 levels: ask("NMilitary", "UNIT_EXP_LEVELS", Kind::List)?,
                 base_level: small("NMilitary", "ARMY_EXP_BASE_LEVEL").map(i64::from)?,
             },
+            command: Command {
+                from_ships: fixed("LEADER_EXPERIENCE_SCALE")?,
+                hourly: first("NMilitary", "BASE_LEADER_TRAIT_GAIN_XP", Kind::Fixed)?,
+                gain: fixed("XP_GAIN_FACTOR")?,
+                task_forces: whole("ADMIRAL_TASKFORCE_CAP").map(i64::from)?,
+                picks: small("NMilitary", "COMMANDER_LEVEL_UP_STAT_COUNT")?,
+                weights: ask("NMilitary", "NAVY_LEADER_LEVEL_UP_STAT_WEIGHTS", Kind::List)?,
+            },
+            attrition: Attrition {
+                moving: fixed("ATTRITION_WHILE_MOVING_FACTOR")?,
+                organisation: fixed("ATTRITION_DAMAGE_ORG")?,
+                strength_chance: fixed("ATTRITION_STR_DAMAGE_CHANCE")?,
+                strength: fixed("ATTRITION_DAMAGE_STR")?,
+            },
+            support: SupportNeed {
+                share: fixed("SHIP_SUPPORT_NEED_FACTOR")?,
+                power: ShipPower {
+                    range_neutral: fixed("DOMINANCE_PER_SHIP_PER_RANGE_NEUTRAL")?,
+                    speed_neutral: fixed("DOMINANCE_PER_SHIP_PER_SPEED_NEUTRAL")?,
+                    carrier_size: fixed("DOMINANCE_PER_SHIP_PER_CARRIER_SIZE")?,
+                    heavy_gun_attack: fixed("DOMINANCE_PER_SHIP_PER_HEAVY_GUN_ATTACK")?,
+                },
+            },
+            sailing: Sailing {
+                recovery: first("NMilitary", "SHIP_MORALE_TO_ORG_REGAIN_BASE", Kind::Fixed)?,
+                control_recovery: fixed("NAVAL_DOMINANCE_ORG_RECOVERY")?,
+                away: list("ORG_COST_WHILE_MOVING")?,
+                near: list("ORG_COST_WHILE_MOVING_IN_MISSION_ZONE")?,
+                least_organisation: fixed("MIN_ORG_ON_MANUAL_MOVE")?,
+            },
             mines: Mines {
                 balance: fixed("ACCIDENTS_CHANCE_BALANCE_FACTOR")?,
                 critical_chance: fixed("NAVAL_MINES_ACCIDENT_CRITICAL_HIT_CHANCES")?,
@@ -494,6 +564,8 @@ impl Rules {
             ("SUBMARINE_ESCAPE_RATIOS", rules.submarine_escape_ratios.len(), 5),
             ("AIR_MISSION_SPOTTING_FACTORS", rules.hunting.air_missions.len(), 18),
             ("MISSION_SPREADS", rules.hunting.mission_spreads.len(), 5),
+            ("ORG_COST_WHILE_MOVING", rules.sailing.away.len(), 5),
+            ("ORG_COST_WHILE_MOVING_IN_MISSION_ZONE", rules.sailing.near.len(), 5),
             ("MIN_REPAIR_FOR_JOINING_COMBATS", rules.hunting.least_repair.len(), 1),
         ] {
             if held < needed {

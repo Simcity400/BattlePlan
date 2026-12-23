@@ -19,7 +19,7 @@ use naval_loadout::content::{Content, gathered};
 use naval_loadout::design;
 use naval_setup::SCALE;
 use naval_setup::catalogue::{
-    Catalogue, Country, Designer, GrandDoctrine, Hull, Line, Module, Named, Role, Slot, Spirit, Subdoctrine, Technology, Upgrade,
+    Ace, Catalogue, Country, Designer, GrandDoctrine, Hull, Line, Module, Named, Role, Slot, Spirit, Subdoctrine, Technology, Upgrade,
 };
 use naval_setup::setup::{Design, OWN_BONUSES};
 use std::collections::{BTreeMap, BTreeSet};
@@ -477,6 +477,23 @@ impl Shelves<'_> {
         terrains
     }
 
+    fn medals(&self) -> Vec<Named> {
+        let medals = self.content.medals.iter();
+        let mut medals: Vec<Named> =
+            medals.map(|(name, medal)| self.wording.named(name, None, self.wording.modifiers(&medal.ship), medal.icon.as_deref().and_then(sprite))).collect();
+        medals.sort_by(|a, b| a.name.cmp(&b.name));
+        medals
+    }
+
+    fn aces(&self) -> Vec<Ace> {
+        let aces = self.content.aces.iter();
+        let mut aces: Vec<Ace> = aces
+            .map(|(name, effect)| Ace { item: self.wording.named(name, None, self.wording.modifiers(effect), None), fighter: gathered(effect)[Factor::AceSpeed] != 0 })
+            .collect();
+        aces.sort_by(|a, b| a.item.name.cmp(&b.item.name));
+        aces
+    }
+
     fn traits(&self, raw: &[Item], terrains: &[Named]) -> Vec<Named> {
         let kinds: BTreeMap<String, Vec<String>> = raw
             .iter()
@@ -590,6 +607,8 @@ impl Lab {
             catalogue.terrains = shelves.terrains();
             catalogue.traits = shelves.traits(&leaders, &catalogue.terrains);
             catalogue.parts = shelves.parts();
+            catalogue.medals = shelves.medals();
+            catalogue.aces = shelves.aces();
             catalogue.known = shelves.known();
             catalogue.labels = wording.labels();
             let dynamics = content.dynamics.definitions.values().filter(|held| naval_loadout::spirits::naval(held));

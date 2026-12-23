@@ -13,7 +13,11 @@ mod wording;
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::{GatherOptions, executable, gather};
 use engine_executable::executable_tables::{self, Tables};
+use game_naval::factors::Factor;
+use naval_loadout::assemble::nation_bonuses;
 use naval_loadout::content::Content;
+use naval_setup::setup::{OWN_BONUSES, Setup};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
@@ -48,6 +52,23 @@ impl Lab {
             .build()
             .map_err(io::Error::other)?;
         Ok(Self { layers, starts, content, tables, workers })
+    }
+
+    pub fn settle(&self, setup: &mut Setup, recorded: &[BTreeMap<String, BTreeMap<String, i64>>; 2]) {
+        self.scoped(|| {
+            for (side, recorded) in setup.sides.iter_mut().zip(recorded) {
+                for nation in &mut side.nations {
+                    let Some(recorded) = recorded.get(&nation.tag) else { continue };
+                    let known = nation_bonuses(&self.content, nation).total();
+                    for &factor in Factor::ALL {
+                        let left = recorded.get(factor.name()).copied().unwrap_or(0) - known[factor];
+                        if left != 0 {
+                            nation.bonuses.entry(OWN_BONUSES.to_owned()).or_default().insert(factor.name().to_owned(), left);
+                        }
+                    }
+                }
+            }
+        });
     }
 
     pub fn layers(&self) -> &ResolvedLayers {

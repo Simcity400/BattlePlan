@@ -7,6 +7,8 @@ use replay_data::rows::{
 use replay_frame::frame::Tables;
 use std::collections::{BTreeMap, BTreeSet};
 
+const DAY: i32 = 24;
+
 pub const FLEETS: &[Table] = &[
     Table::CountryLinks,
     Table::Countries,
@@ -28,6 +30,7 @@ pub const SIDE: &[Table] = &[
     Table::Fleets,
     Table::TaskForces,
     Table::TaskForceCounterInputs,
+    Table::TaskForceMissions,
     Table::NavalMissionTaskForces,
     Table::NavalRepairTaskForces,
     Table::Ships,
@@ -56,6 +59,7 @@ pub const SIDE: &[Table] = &[
     Table::CharacterPortraits,
     Table::AirBases,
     Table::AirWings,
+    Table::AirAces,
     Table::WingEquipment,
     Table::AirSortieSpecialBases,
 ];
@@ -67,6 +71,34 @@ pub const BATTLE: &[Table] = &[
     Table::NavalCombatParticipants,
     Table::NavalCombatShips,
     Table::WeatherRegions,
+];
+
+const DESIGNS: &[Table] =
+    &[Table::VariantDefinitions, Table::VariantModules, Table::VariantUpgrades, Table::VariantStats, Table::LexicalTokens];
+
+pub const JOINING: &[Table] = &[
+    Table::CountryLinks,
+    Table::Countries,
+    Table::CountryAppearance,
+    Table::CountryCounterInputs,
+    Table::Fleets,
+    Table::TaskForces,
+    Table::TaskForceCounterInputs,
+    Table::TaskForceMissions,
+    Table::NavalMissionTaskForces,
+    Table::NavalRepairTaskForces,
+    Table::Ships,
+    Table::ShipModels,
+    Table::VariantDefinitions,
+    Table::VariantModules,
+    Table::VariantUpgrades,
+    Table::VariantStats,
+    Table::LexicalTokens,
+    Table::AirBases,
+    Table::AirWings,
+    Table::AirAces,
+    Table::WingEquipment,
+    Table::AirSortieSpecialBases,
 ];
 
 pub fn unread(refusal: &Refusal) -> String {
@@ -86,20 +118,64 @@ pub struct Held<'a> {
     pub source: Source<'a>,
     pub hour: i32,
     rows: HourRows,
+    later: Vec<HourRows>,
     slots: BTreeMap<u32, u32>,
+}
+
+fn read(source: &Source<'_>, hour: i32, tables: &[Table]) -> Result<HourRows, Refusal> {
+    let tables: Vec<TableId> = tables.iter().copied().map(TableId::from).collect();
+    let generation = Generation::new(0);
+    let mut batch = source.reader.batch(&generation);
+    let asked = batch.rows(&At { revision: source.reader.revision(), line: source.line.id, hour }, &tables);
+    batch.run(None).take(asked)
+}
+
+fn next_held(source: &Source<'_>, table: Table, hour: i32) -> Option<i32> {
+    let last = source.line.stretches.iter().find(|stretch| (stretch.first..=stretch.last).contains(&hour))?.last;
+    let mut reach = DAY;
+    loop {
+        let until = hour.saturating_add(reach).min(last);
+        let generation = Generation::new(0);
+        let mut batch = source.reader.batch(&generation);
+        let asked = batch.lifetimes(source.line, TableId::from(table), hour..=until);
+        let lives = batch.run(None).take(asked).ok()?;
+        let held = lives.stretches.iter().filter_map(|lived| {
+            let start = lived.unknown.iter().fold(hour, |from, &(first, end)| if first <= from { from.max(end.saturating_add(1)) } else { from });
+            (start <= until).then_some(start)
+        });
+        if let Some(found) = held.min() {
+            return Some(found);
+        }
+        if until == last {
+            return None;
+        }
+        reach = reach.saturating_mul(DAY);
+    }
 }
 
 impl<'a> Held<'a> {
     pub fn read(source: Source<'a>, hour: i32, wanted: &[&[Table]]) -> Result<Self, Refusal> {
         let tables: BTreeSet<Table> = wanted.iter().copied().flatten().copied().collect();
-        let tables: Vec<TableId> = tables.into_iter().map(TableId::from).collect();
-        let generation = Generation::new(0);
-        let mut batch = source.reader.batch(&generation);
-        let asked = batch.rows(&At { revision: source.reader.revision(), line: source.line.id, hour }, &tables);
-        let rows = batch.run(None).take(asked)?;
-        let mut held = Self { source, hour, rows, slots: BTreeMap::new() };
+        let designed = tables.contains(&Table::VariantDefinitions);
+        let rows = read(&source, hour, &tables.into_iter().collect::<Vec<_>>())?;
+        let mut held = Self { source, hour, rows, later: Vec::new(), slots: BTreeMap::new() };
+        if designed
+            && !held.whole::<tables::VariantDefinitions>()
+            && let Some(later) = next_held(&source, Table::VariantDefinitions, hour)
+        {
+            held.borrow(later, DESIGNS)?;
+        }
         held.slots = held.rows::<tables::CountryLinks>().iter().map(|row| (row.id, row.canonical_slot)).collect();
         Ok(held)
+    }
+
+    pub fn borrow(&mut self, hour: i32, tables: &[Table]) -> Result<(), Refusal> {
+        self.later.push(read(&self.source, hour, tables)?);
+        Ok(())
+    }
+
+    pub fn every<T: TableSchema<Row: 'static>>(&self) -> impl Iterator<Item = &T::Row> {
+        self.later.iter().rev().chain([&self.rows]).flat_map(rows::<T>)
     }
 
     pub fn rows<T: TableSchema>(&self) -> &[T::Row] {
@@ -118,8 +194,10 @@ impl<'a> Held<'a> {
     }
 
     pub fn row<T: TableSchema>(&self, key: u128) -> Option<&T::Row> {
-        let rows = self.rows::<T>();
-        rows.binary_search_by_key(&key, RowCodec::key).ok().map(|at| &rows[at])
+        [&self.rows].into_iter().chain(&self.later).find_map(|held| {
+            let rows = rows::<T>(held);
+            rows.binary_search_by_key(&key, RowCodec::key).ok().map(|at| &rows[at])
+        })
     }
 
     pub fn slot(&self, country: u32) -> Option<u32> {

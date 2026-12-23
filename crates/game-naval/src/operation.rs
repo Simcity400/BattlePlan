@@ -1,4 +1,4 @@
-use crate::battle::{Arrival, Muster, Plan, Wound};
+use crate::battle::{Arrival, Journey, Muster, Plan, Wound};
 use crate::dice::Dice;
 use crate::encounter::{
     self, Choice, Contact, Convoys, Decryption, Hangar, Hunt, Mission, Posture, Quarry, Region, RepairPriority, Side,
@@ -24,6 +24,7 @@ pub struct Station {
     pub hangars: Vec<Hangar>,
     pub efficiency: i64,
     pub hours_away: i32,
+    pub lines_up: Option<i32>,
     pub mines: i64,
 }
 
@@ -114,7 +115,12 @@ impl Operation {
 
     fn joins(&self, rules: &Rules, muster: &mut Muster, (side, force): (usize, usize), hour: i32, ships: Vec<(usize, i32)>) {
         let station = &self.waters[side].stations[force];
-        muster.arrivals.push(Arrival { hour, side, ships });
+        let journey = match station.lines_up {
+            Some(_) => Journey::Seen,
+            None if station.mission == Mission::StrikeForce && station.hours_away > 0 => Journey::Coming,
+            None => Journey::Hunting,
+        };
+        muster.arrivals.push(Arrival { hour, side, ships, journey });
         if station.mission == Mission::ConvoyEscort && hour < 2 && muster.escort[side] == 0 {
             let (own, rival) = (self.waters[side].dominance, self.waters[1 - side].dominance);
             muster.escort[side] = encounter::escort_positioning(rules, own, rival);
@@ -124,7 +130,7 @@ impl Operation {
     fn sails(&self, muster: &mut Muster, side: usize, count: usize) {
         let ships = self.waters[side].convoy_ships.clone().take(count).map(|ship| (ship, 0)).collect::<Vec<_>>();
         if !ships.is_empty() {
-            muster.arrivals.push(Arrival { hour: 0, side, ships });
+            muster.arrivals.push(Arrival { hour: 0, side, ships, journey: Journey::Hunting });
         }
     }
 
@@ -134,10 +140,11 @@ impl Operation {
             muster.attacker = attacker.unwrap_or_else(|| usize::from(dice.roll() < SCALE / 2));
             for side in 0..2 {
                 for (force, station) in self.waters[side].stations.iter().enumerate() {
-                    if station.hours_away > 0 {
-                        self.joins(rules, &mut muster, (side, force), station.hours_away, station.ships.clone().map(|ship| (ship, 0)).collect());
+                    let hour = station.hours_away.max(0);
+                    if let Some(waits) = station.lines_up {
+                        self.joins(rules, &mut muster, (side, force), hour, station.ships.clone().map(|ship| (ship, waits)).collect());
                     } else {
-                        self.arrives(rules, hunt, &mut muster, (side, force), 0, dice);
+                        self.arrives(rules, hunt, &mut muster, (side, force), hour, dice);
                     }
                 }
                 self.sails(&mut muster, side, usize::MAX);
@@ -147,12 +154,14 @@ impl Operation {
         let contact = encounter::hunt(rules, hunt, dice);
         let Some(met) = &contact.engagement else { return (contact, None) };
         muster.attacker = met.attacker;
+        muster.hunted = met.hours;
         let foe = 1 - met.attacker;
         let travel = |force: usize| {
             let held = &self.waters[met.attacker].stations[force];
             if held.mission == Mission::StrikeForce { held.hours_away.max(0) } else { 0 }
         };
         let first = met.forces.iter().map(|&force| travel(force)).min().unwrap_or(0);
+        muster.sailed = first;
         for &force in &met.forces {
             self.arrives(rules, hunt, &mut muster, (met.attacker, force), travel(force) - first, dice);
         }
@@ -176,6 +185,7 @@ impl Operation {
             .mined
             .iter()
             .map(|hit| Wound {
+                hour: hit.hour.min(met.hours),
                 side: hit.side,
                 ship: self.waters[hit.side].stations[hit.force].ships.start + hit.ship,
                 strength: hit.strength,

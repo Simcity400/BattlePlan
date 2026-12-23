@@ -28,10 +28,11 @@ pub enum Mission {
     StrikeForce,
     ConvoyRaiding,
     ConvoyEscort,
+    NoMission,
 }
 
 impl Mission {
-    pub const ALL: [Self; 4] = [Self::Patrol, Self::StrikeForce, Self::ConvoyRaiding, Self::ConvoyEscort];
+    pub const ALL: [Self; 5] = [Self::Patrol, Self::StrikeForce, Self::ConvoyRaiding, Self::ConvoyEscort, Self::NoMission];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -39,6 +40,7 @@ impl Mission {
             Self::StrikeForce => "Strike Force",
             Self::ConvoyRaiding => "Convoy Raiding",
             Self::ConvoyEscort => "Convoy Escort",
+            Self::NoMission => "No Mission",
         }
     }
 }
@@ -96,6 +98,8 @@ pub struct Group {
     pub damage: BTreeMap<String, u32>,
     #[serde(default)]
     pub pride: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub medals: BTreeSet<String>,
 }
 
 impl Group {
@@ -107,6 +111,10 @@ impl Group {
 
 const fn whole() -> i64 {
     SCALE
+}
+
+const fn all(share: &i64) -> bool {
+    *share == SCALE
 }
 
 pub const TRAINED: i64 = 20_000;
@@ -131,11 +139,27 @@ pub struct TaskForce {
     pub supply: i64,
     #[serde(default)]
     pub arrives: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines_up: Option<u32>,
     #[serde(default)]
     pub repair: RepairPriority,
     #[serde(default = "whole")]
     pub efficiency: i64,
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub led: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaving: bool,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub ordered_out: u32,
     pub ships: Vec<Group>,
+}
+
+const fn nothing(count: &u32) -> bool {
+    *count == 0
+}
+
+const fn yes() -> bool {
+    true
 }
 
 const fn balanced() -> u8 {
@@ -151,6 +175,12 @@ pub struct Commander {
     pub portrait: Option<String>,
     #[serde(default)]
     pub level: i32,
+    #[serde(default)]
+    pub experience: i64,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub fleet_ships: u32,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub fleet_task_forces: u32,
     pub attack: i32,
     pub defence: i32,
     pub maneuvering: i32,
@@ -195,6 +225,24 @@ pub struct AirGroup {
     pub air_defence: i64,
     pub agility: i64,
     pub speed: i64,
+    #[serde(default)]
+    pub night_penalty: i64,
+    #[serde(default = "whole", skip_serializing_if = "all")]
+    pub getting_through: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joins: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ace: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Headquarters {
+    pub attack: i32,
+    pub defence: i32,
+    pub maneuvering: i32,
+    pub coordination: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +262,8 @@ pub struct Nation {
     pub forces: Vec<TaskForce>,
     #[serde(default)]
     pub planes: Vec<AirGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headquarters: Vec<Headquarters>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +334,8 @@ pub struct Conditions {
     pub terrain: String,
     #[serde(default)]
     pub region: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_hour: Option<i32>,
     #[serde(default)]
     pub weather: Weather,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -333,6 +385,7 @@ impl Default for Conditions {
         Self {
             terrain: "ocean".into(),
             region: None,
+            game_hour: None,
             weather: Weather::Clear,
             weather_changes: Vec::new(),
             arctic_water: false,

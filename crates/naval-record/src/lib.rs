@@ -4,12 +4,15 @@ mod conditions;
 mod country;
 mod fleets;
 mod hour;
+mod interceptions;
 mod ships;
+mod sources;
 mod wings;
 
-pub use battles::{BattleChoice, battle, battles};
+pub use battles::{BattleChoice, Fought, battle, battles};
 pub use fleets::{FleetChoice, fleets, side};
 pub use game_model::battle_link::NavalBattleKey;
+pub use sources::Bonuses;
 
 use dataset::Facts;
 use recording::{Line, Reader};

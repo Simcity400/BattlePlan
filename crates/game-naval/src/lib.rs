@@ -1,5 +1,6 @@
 pub mod air;
 pub mod battle;
+pub mod command;
 pub mod concealment;
 pub mod damage;
 pub mod dice;
