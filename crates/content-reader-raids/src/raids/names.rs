@@ -11,16 +11,9 @@ const REFUSED: &str = "a name file that declares or could declare it was refused
 
 impl Groups {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        layers.cached_content(
-            "raids",
-            "unit_name_groups",
-            1,
-            |layers| {
-                let (database, warnings) =
-                    division_names::read_directories(layers, &division_names::DIRECTORIES, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
-                Ok(Self { database, warnings })
-            },
-        )
+        let names = content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read);
+        let (database, warnings) = division_names::read_directories(layers, &division_names::DIRECTORIES, &names)?;
+        Ok(Self { database, warnings })
     }
 
     pub fn refused(&self) -> impl Iterator<Item = (&str, &str)> {

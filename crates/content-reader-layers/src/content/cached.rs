@@ -176,16 +176,22 @@ impl ResolvedLayers {
         key: Digest,
         decode: impl FnOnce(&Arc<Vec<u8>>, usize) -> Option<T>,
     ) -> Option<T> {
-        let tracing = self.tracing_reads();
-        let (witnesses, bytes, at) = disk_cache::read_witnessed(path, version, key, tracing)?;
+        let (tracing, overlaid) = (self.tracing_reads(), self.shows_visual_mods());
+        let (witnesses, bytes, at) = disk_cache::read_witnessed(path, version, key, tracing || overlaid)?;
         let value = decode(&bytes, at)?;
-        if tracing {
-            for witness in witnesses.reads {
-                self.trace_read(
-                    &witness.path,
-                    witness.layer.and_then(|layer| usize::try_from(layer).ok()),
-                    outcome(witness.outcome),
-                );
+        for witness in witnesses.reads {
+            let layer = witness.layer.and_then(|layer| usize::try_from(layer).ok());
+            if let Some(layer) = layer.filter(|layer| overlaid && self.is_overlay_layer(*layer))
+                && matches!(witness.outcome, WitnessOutcome::Bytes { .. })
+            {
+                self.supplied(&witness.path, |file| {
+                    if file.layer == layer {
+                        self.note_overlay(layer, self.layers[layer].record_name(&file.path));
+                    }
+                });
+            }
+            if tracing {
+                self.trace_read(&witness.path, layer, outcome(witness.outcome));
             }
         }
         Some(value)

@@ -51,6 +51,7 @@ app-update.workspace = true
 blake3.workspace = true
 catalogue = { workspace = true, features = ["test-support"] }
 content-reader-defines.workspace = true
+content-reader-gui.workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-localisation.workspace = true

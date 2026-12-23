@@ -1,3 +1,4 @@
+pub mod blocks;
 pub mod content;
 pub mod disk_cache;
 pub mod kept;
