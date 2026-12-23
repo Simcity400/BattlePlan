@@ -1,7 +1,8 @@
+/// `railways.txt`, and where railways may run.
 namespace content.map.railways
 
 @derive(Eq)
-pub struct RailwayAdjacency {}
+pub struct RailwayAdjacency { priv neighbors: Vec<Vec<u32>> }
 
 @derive(Eq, Default)
 pub struct Railway {
@@ -9,7 +10,56 @@ pub struct Railway {
     pub provinces: Vec<i32>
 }
 
-pub fn read(layers: content.layers.Layers) -> Vec<Railway> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn RailwayAdjacency.read(layers: content.layers.Layers) -> RailwayAdjacency needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn RailwayAdjacency.read_with_map(layers: content.layers.Layers, map: content.map.MapData) -> RailwayAdjacency needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn RailwayAdjacency.neighbors(railway_adjacency: RailwayAdjacency, province: u32) -> Option<[u32]> from { railway_adjacency } { sys.missing() }
+/// The number of the next word, and whether there was one.
+priv fn next(mut reader: content.script.native.Reader) -> (bool, i32) {
+    let any = reader.advance()
+    reader.settle_current()
+    (any, content.parser.decimal_i32(reader.current.text))
+}
+pub fn parse(input: [u8]) -> Vec<Railway> {
+    let lexed = content.script.native.lex(input, .KeepMark)
+    let reader = content.script.native.Reader.new(lexed.tokens)
+    let out: Vec<Railway> = []
+    loop {
+        let (any, level) = next(mut reader)
+        if !any { return out }
+        let (_, count) = next(mut reader)
+        let provinces: Vec<i32> = []
+        // Past the end of the file the game goes on with zeros, as many as the count says.
+        for _ in 0..std.num.max(count, 0) {
+            let (_, province) = next(mut reader)
+            provinces.push(province)
+        }
+        if provinces.len() >= 2 { out.push(Railway { level, provinces }) }
+    }
+}
+/// The railways a new campaign begins with; none if the map has no such file.
+pub fn read(layers: content.layers.Layers) -> Vec<Railway> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read("map/railways.txt") catch { failure => {
+        if failure.cause == .NotFound { return [] }
+        fail content.Failure.content("map/railways.txt: ${failure.why}")
+    } }
+    parse(bytes)
+}
+
+priv fn RailwayAdjacency.of(move lists: Vec<Vec<u32>>, authored: [u8]) -> RailwayAdjacency fails { content.Failure } {
+    let _ = content.map.adjacencies.append_authored(mut lists, authored)?
+    RailwayAdjacency { neighbors: lists }
+}
+/// Which provinces a railway may go on to.
+pub fn RailwayAdjacency.read(layers: content.layers.Layers) -> RailwayAdjacency needs { content.Reading } fails { content.Failure } {
+    let authored = content.map.adjacencies.read_authored(layers, content.map.terrain.read_default_map(layers)?)?
+    let (_, raster) = content.map.read_provinces(layers)?
+    RailwayAdjacency.of(raster.neighbours(), authored)?
+}
+/// As `read`, from a map that the caller holds.
+pub fn RailwayAdjacency.read_with_map(layers: content.layers.Layers, map: content.map.MapData) -> RailwayAdjacency needs { content.Reading } fails { content.Failure } {
+    let authored = content.map.adjacencies.read_authored(layers, content.map.terrain.read_default_map(layers)?)?
+    let runs = content.map.raster.ProvinceRuns.of(map.width.to_u64(), map.height.to_u64(), map.province_ids)?
+    if runs.largest().to_u64() >= map.definitions.len() { fail content.Failure.content("adjacency raster dimensions or province identities are invalid") }
+    RailwayAdjacency.of(runs.neighbours(map.definitions.len()), authored)?
+}
+pub fn RailwayAdjacency.neighbors(railway_adjacency: RailwayAdjacency, province: u32) -> Option<[u32]> from { railway_adjacency } {
+    if province == 0 || province.to_u64() >= railway_adjacency.neighbors.len() { return .None }
+    .Some(railway_adjacency.neighbors[province.to_u64()])
+}

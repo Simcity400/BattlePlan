@@ -34,9 +34,9 @@ priv fn TerrainCosts.cost(terrain: TerrainCosts, x: i32, y: i32) -> i64 fails { 
     terrain.costs[index.to_u64()]
 }
 
-pub fn ProvinceGraph.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure } {
+pub fn ProvinceGraph.read(layers: content.layers.Layers, words: content.script.Vocabulary, names: content.script.key_names.KeyNames) -> (ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure } {
     let files = content.map.terrain.read_default_map(layers)?
-    let rules = content.map.adjacency_rules.read_map(layers, files, names)?
+    let rules = content.map.adjacency_rules.read_map(layers, words, files, names)?
     let definitions = layers.read(files.file("definitions")?)?
     let map = content.map.province_geometry.engine_map(definitions, layers.read(files.file("provinces")?)?)?
     let path = content.map.adjacency_rules.map_file(files, "adjacencies")?

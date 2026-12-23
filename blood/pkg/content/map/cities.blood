@@ -1,3 +1,4 @@
+/// `cities.txt`: which models fill the cities of the map.
 namespace content.map.cities
 
 @derive(Eq, Default)
@@ -21,6 +22,109 @@ pub struct CityBuilding {
     pub meshes: Vec<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> (Cities, content.image.Indexed) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Cities.group_for(cities: Cities, color_index: u8) -> Option<view CityGroup> from { cities } { sys.missing() }
-pub fn CityGroup.building_for(city_group: CityGroup, distance: u32) -> Option<view CityBuilding> from { city_group } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Group, Building }
+
+/// The building for a distance from the city's edge: the last one that begins there or before.
+pub fn CityGroup.building_for(city_group: CityGroup, distance: u32) -> Option<view CityBuilding> from { city_group } {
+    let at = city_group.buildings.len()
+    while at > 0 {
+        at -= 1
+        if city_group.buildings[at].distance <= distance { return .Some(city_group.buildings[at]) }
+    }
+    .None
+}
+pub fn Cities.group_for(cities: Cities, color_index: u8) -> Option<view CityGroup> from { cities } {
+    for at in 0..cities.groups.len() { if cities.groups[at].color_index == color_index { return .Some(cities.groups[at]) } }
+    .None
+}
+
+priv fn scalar(field: content.parser.Item) -> [u8] from { field } { field.value.scalar() ?? "" }
+priv fn key_text(field: content.parser.Item) -> str { if field.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" } }
+priv fn integer(field: content.parser.Item, mut errors: Vec<str>) -> content.parser.Scanned<i32> {
+    let scanned = content.parser.scan_i32(scalar(field))
+    if scanned is .NoMatch { errors.push("${key_text(field)} = ${std.text.from_utf8_lossy(scalar(field))} does not scan as an integer") }
+    scanned
+}
+priv fn shape(node: Node, field: content.script.native.Field, mut errors: Vec<str>) -> content.script.native.Shape<Node> {
+    match (node, field.word()) {
+        (.File, "city_group") => .Object(.Group)
+        (.Group, "building") => .Object(.Building)
+        (.Building, "mesh") => .List
+        (.File, "types_source" | "pixel_step_x" | "pixel_step_y") => .One
+        (.Group, "color_index" | "density") => .One
+        (.Building, "distance") => .One
+        _ => {
+            errors.push("line ${field.key.line}: key ${std.text.from_utf8_lossy(field.key.text)} is reported")
+            .Skip
+        }
+    }
+}
+
+/// The game builds no cities at all if the file has one error, and neither do we.
+pub fn parse(words: content.script.Vocabulary, input: [u8]) -> Cities fails { content.Failure } {
+    let errors: Vec<str> = []
+    let read = content.script.native.read(words, input, .KeepMark, .Persistent(Node.File), .None, { node, field => shape(node, field, mut errors) })
+    let unsettled: Option<str> = if read.unsettled is .Some(cause) { .Some(cause.text()) } else if read.misreads.len() > 0 { .Some(read.misreads[0].text()) } else { .None }
+    if unsettled is .Some(why) { fail content.Failure.content("the port cannot tell whether the game records an error here: $why") }
+    let cities = Cities { types_source: "", pixel_step_x: 1, pixel_step_y: 1, groups: [] }
+    for field in read.items {
+        if field.keyword_is("types_source") {
+            cities.types_source = field.value.read_str() catch { refused => fail content.Failure.content("cities types_source: ${refused.why()}") }
+        } else if field.keyword_is("pixel_step_x") || field.keyword_is("pixel_step_y") {
+            if integer(field, mut errors) is .Stored(value) {
+                if value < 0 { fail content.Failure.content("cities ${key_text(field)}: negative step $value") }
+                if field.keyword_is("pixel_step_x") { cities.pixel_step_x = value.to_u32() } else { cities.pixel_step_y = value.to_u32() }
+            }
+        } else if field.keyword_is("city_group") {
+            cities.groups.push(parse_group(content.fields.block(field.value, "city_group")?, mut errors)?)
+        }
+    }
+    if errors.len() > 0 { fail content.Failure.content("${errors[0]}: city settings contain a reader error; no city sprawl is built") }
+    if cities.types_source.is_empty() { fail content.Failure.content("cities types_source is absent or empty") }
+    if cities.pixel_step_x == 0 || cities.pixel_step_y == 0 { fail content.Failure.content("map/cities.txt has a zero pixel step") }
+    cities
+}
+priv fn parse_group(items: [content.parser.Item], mut errors: Vec<str>) -> CityGroup fails { content.Failure } {
+    let group = CityGroup { color_index: 0, density: 0.0, buildings: [] }
+    for field in items {
+        if field.keyword_is("color_index") {
+            match integer(field, mut errors) {
+                .Stored(value) => group.color_index = value.to_u8()
+                .NoMatch => {}
+                .End => fail content.Failure.content("city_group color_index: unsupported failed integer scan")
+            }
+        } else if field.keyword_is("density") {
+            let text = scalar(field)
+            if content.parser.scan_f32(text) is .Some(value) {
+                if !value.is_finite() { fail content.Failure.content("city_group density: nonfinite value") }
+                group.density = value.to_f64()
+            } else if !std.bytes.trim_ascii(text).is_empty() {
+                errors.push("density = ${std.text.from_utf8_lossy(text)} does not scan as a float")
+            }
+        } else if field.keyword_is("building") {
+            let building = CityBuilding { distance: 0, meshes: [] }
+            for own in content.fields.block(field.value, "city_group building")? {
+                if own.keyword_is("distance") {
+                    if integer(own, mut errors) is .Stored(value) {
+                        if value < 0 { fail content.Failure.content("city_group building distance: negative value $value") }
+                        building.distance = value.to_u32()
+                    }
+                } else if own.keyword_is("mesh") {
+                    for item in content.fields.block(own.value, "city_group building mesh")? {
+                        building.meshes.push(item.value.read_str() catch { refused => fail content.Failure.content("city_group building mesh: ${refused.why()}") })
+                    }
+                }
+            }
+            group.buildings.push(building)
+        }
+    }
+    group
+}
+/// The cities and the picture whose colours say where which group stands.
+pub fn read(layers: content.layers.Layers, words: content.script.Vocabulary) -> (Cities, content.image.Indexed) needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read("map/cities.txt")?
+    let cities = parse(words, bytes) catch { content.Failure { why, .. } => fail content.Failure.content("map/cities.txt: $why") }
+    let picture = content.map.terrain_images.read_indexed_image(layers, cities.types_source)?
+    (cities, picture)
+}
