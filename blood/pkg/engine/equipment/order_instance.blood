@@ -220,6 +220,7 @@ priv fn walk_part(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, gro
 }
 
 /// How many orders were met, and which one is being looked at.
+@derive(Copy)
 priv struct Census { visited: u64, entering: Option<u64> }
 
 /// The two kinds of successors.

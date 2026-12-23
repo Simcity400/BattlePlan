@@ -172,11 +172,11 @@ pub fn EquipmentVariant.walk_definitions_carried<D: std.Default>(variants: [Regi
             design_rows.push(deep.len())
             if wanted[i] { deep.push(sources[i].address) }
         }
-        let variants = engine.memory.gather([source.address for source in sources], DEFINITION_SHAPE.now())
-        let kinds = engine.memory.gather([variants.get(i, definition) ?? 0 for i in 0..sources.len()], TYPE_SHAPE.now())
+        let heads = engine.memory.gather([source.address for source in sources], DEFINITION_SHAPE.now())
+        let kinds = engine.memory.gather([heads.get(i, definition) ?? 0 for i in 0..sources.len()], TYPE_SHAPE.now())
         let archetypes = engine.memory.gather([kinds.get(i, archetype) ?? 0 for i in 0..sources.len()], TYPE_HEAD)
         let designs = engine.memory.gather(move deep, DESIGN_SHAPE.now())
-        let batch = DefinitionBatch { variants: move variants, kinds: move kinds, archetypes: move archetypes, designs: move designs, design_rows: move design_rows }
+        let batch = DefinitionBatch { variants: move heads, kinds: move kinds, archetypes: move archetypes, designs: move designs, design_rows: move design_rows }
         let i: u64 = 0
         for known in move carried {
             let read = try push_definition(sources[i], i, batch, mut bytes)
