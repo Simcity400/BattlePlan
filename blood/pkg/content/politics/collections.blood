@@ -2,9 +2,9 @@ namespace content.politics.collections
 
 pub struct Database {
     priv entries: std.BTreeMap<Vec<u8>, Result<content.parser.Item, str>>
+    pub notes: Vec<str>
     /// What made the rest of a file unreadable.
     priv unread: Vec<str>
-    pub notes: Vec<str>
 }
 
 @derive(Eq)

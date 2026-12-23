@@ -68,7 +68,7 @@ def main():
         for folder in (user, mod):
             shutil.rmtree(folder, ignore_errors=True)
         (user / "mod").mkdir(parents=True)
-        (user / "settings.txt").write_text("")
+        (user / "settings.txt").write_text('language="l_english"\n')
         (user / "dlc_load.json").write_text('{"enabled_mods":["mod/broken.mod"],"disabled_dlcs":[]}\n')
         (user / "mod/broken.mod").write_text(f'version="1"\ntags={{\n\t"Balance"\n}}\nname="Broken"\nsupported_version="1.20.*"\npath="{mod.as_posix()}"\n', newline="\n")
         # Few files in some folders, all in others, so that some readers get through.

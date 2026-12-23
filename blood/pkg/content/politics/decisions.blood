@@ -35,8 +35,8 @@ pub struct Decision {
 pub struct Database {
     pub entries: std.BTreeMap<Vec<u8>, Decision>
     pub categories: std.BTreeMap<Vec<u8>, Vec<u8>>
-    pub notes: Vec<str>
     priv power_balance_categories: std.BTreeSet<Vec<u8>>
+    pub notes: Vec<str>
     /// Why nothing here is sure.
     priv unread: Option<str>
     priv cuts: Vec<Cut>
