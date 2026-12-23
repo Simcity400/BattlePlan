@@ -140,7 +140,7 @@ pub fn read_animation(bytes: [u8]) -> Animation fails { content.Failure } {
         let rotation: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
         if child.floats("t") is .Some(values) && values.len() >= 3 { translation = [values[0], values[1], values[2]] }
         if child.floats("q") is .Some(values) && values.len() >= 4 { rotation = [values[0], values[1], values[2], values[3]] }
-        joints.push(AnimationJoint { name: child.name.clone(), channels: if child.string("sa") is .Some(channels) { channels.clone() } else { "" }, translation, rotation, scale: first_float(child, "s", 1.0) })
+        joints.push(AnimationJoint { name: child.name.clone(), channels: if child.string("sa") is .Some(channels) { channels.to_owned() } else { "" }, translation, rotation, scale: first_float(child, "s", 1.0) })
     }
     let samples: u32 = 0
     if info.ints("sa") is .Some(values) && values.len() > 0 && values[0] >= 0 { samples = values[0].to_u32() }

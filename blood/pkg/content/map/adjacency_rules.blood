@@ -213,9 +213,9 @@ pub fn parse(words: content.script.Vocabulary, input: [u8], names: Option<view c
 pub fn map_file(files: content.script.terrain.DefaultMap, key: str) -> str fails { content.Failure } {
     files.file(key) catch { content.Failure { .. } => fail content.Failure.content("map/default.map names no $key; the game would load none, which is not supported") }
 }
-pub fn read(layers: content.layers.Layers, words: content.script.Vocabulary, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } { read_map(layers, words, content.map.terrain.read_default_map(layers)?, names)? }
-pub fn read_map(layers: content.layers.Layers, words: content.script.Vocabulary, files: content.script.terrain.DefaultMap, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } {
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } { read_map(layers, content.map.terrain.read_default_map(layers)?, names)? }
+pub fn read_map(layers: content.layers.Layers, files: content.script.terrain.DefaultMap, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } {
     let path = map_file(files, "adjacency_rules")?
     let bytes = layers.read(path) catch { failure => fail content.map.movement.within(failure, path) }
-    parse(words, bytes, .Some(names)) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+    parse(layers.words(), bytes, .Some(names)) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
 }

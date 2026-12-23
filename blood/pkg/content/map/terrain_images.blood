@@ -32,12 +32,9 @@ pub fn read_world_normal(layers: content.layers.Layers, decode: content.image.De
                 fail content.Failure.content("${texture.path} is a ${format_name(texture.image.format)} texture of ${texture.image.faces} faces and $levels levels, which the map's HeightNormal upload does not take")
             }
             let (width, height) = (texture.image.width, texture.image.height)
-            let mips = texture.image.mips
-            let levels = std.Vec.take(mut mips, 0)?
-            let level = std.Vec.replace(mut levels, 0, content.image.MipLevel { width: 0, height: 0, data: [] })?
-            content.image.Rgba { width, height, pixels: level.data }
+            content.image.Rgba { width, height, pixels: std.mem.replace(mut texture.image.mips[0][0].data, []) }
         }
-    } catch { std.NotFound {} => fail content.Failure.content("the picture has no level") }
+    }
 }
 priv fn format_name(format: content.image.TextureFormat) -> str {
     match format { .Bc1 => "Bc1", .Bc2 => "Bc2", .Bc3 => "Bc3", .Bc7 { srgb } => "Bc7 { srgb: $srgb }", .Rgba8 => "Rgba8", .B5G6R5 => "B5G6R5", .B5G5R5A1 => "B5G5R5A1" }

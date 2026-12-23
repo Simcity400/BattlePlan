@@ -64,7 +64,7 @@ priv fn Reader.name(mut reader: Reader) -> str fails { content.Failure } {
 priv fn latin1(bytes: [u8]) -> str {
     if std.bytes.is_ascii(bytes) { return std.text.from_utf8_lossy(bytes) }
     let out = ""
-    for byte in bytes { std.text.push_char(mut out, byte.to_u32()) }
+    for byte in bytes { std.text.push_char(mut out, std.text.Char(byte.to_u32())) }
     out
 }
 priv fn hex(byte: u8) -> str {

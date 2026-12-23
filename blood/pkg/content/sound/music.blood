@@ -38,7 +38,7 @@ pub fn Music.read(layers: content.layers.Layers, names: content.script.key_names
     }
     for file in content.layers.load_order("music/", ".txt", layers.descriptor_paths("music", [".txt"])?) {
         let bytes = layers.read_uncovered(file)?
-        music.read_songs(bytes, std.text.from_utf8_lossy(file), names)
+        music.read_songs(layers.words(), bytes, std.text.from_utf8_lossy(file), names)
     }
     music
 }
@@ -100,8 +100,8 @@ priv fn shape(node: Node, field: content.script.native.Field) -> content.script.
     }
 }
 
-priv fn Music.read_songs(mut music: Music, bytes: [u8], path: str, names: content.script.key_names.KeyNames) {
-    let read = content.script.native.read(bytes, .KeepMark, .File(Node.File), .Some(names), { node, field => shape(node, field) })
+priv fn Music.read_songs(mut music: Music, words: content.script.Vocabulary, bytes: [u8], path: str, names: content.script.key_names.KeyNames) {
+    let read = content.script.native.read(words, bytes, .KeepMark, .File(Node.File), .Some(names), { node, field => shape(node, field) })
     if read.unsettled is .Some(cause) { music.notes.note("$path: songs after an unsettled read are unknown (${cause.text()})") }
     for misread in read.misreads { music.notes.note("$path: ${misread.text()}") }
     let station: Option<str> = .None

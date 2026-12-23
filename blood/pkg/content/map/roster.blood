@@ -98,24 +98,24 @@ priv fn Family.mentioned(family: Family, bytes: [u8]) -> bool {
     }
 }
 /// The names a file declares that the game's reader refuses.
-priv fn Family.recover(family: Family, words: content.script.Vocabulary, bytes: [u8]) -> std.BTreeSet<str> {
+priv fn Family.recover(family: Family, bytes: [u8]) -> std.BTreeSet<str> {
     let names: std.BTreeSet<str> = std.BTreeSet.new()
     match family {
         .Objects => {
-            let explored = content.script.native.recover.recover_declared_names(words, bytes, .SkipMark, ObjectNode.Top, { node => match node { .Mesh => .Some(.FirstExact), .NamedObject => .Some(.LastKeyword), _ => .None } }, { node, field => .Exact(object_shape(node, field)) })
+            let explored = content.script.native.recover.recover_declared_names(bytes, .SkipMark, ObjectNode.Top, { node => match node { .Mesh => .Some(.FirstExact), .NamedObject => .Some(.LastKeyword), _ => .None } }, { node, field => .Exact(object_shape(node, field)) })
             add_names(explored.names, mut names)
         }
         .Assets => {
-            let explored = content.script.native.recover.recover_declared_names(words, bytes, .SkipMark, EntityNode.Top, { node => if node == .Entity { .Some(.LastKeyword) } else { .None } }, { node, field => entity_recovery(node, field) })
+            let explored = content.script.native.recover.recover_declared_names(bytes, .SkipMark, EntityNode.Top, { node => if node == .Entity { .Some(.LastKeyword) } else { .None } }, { node, field => entity_recovery(node, field) })
             add_names(explored.names, mut names)
-            add_names(named_blocks(words, bytes, "animation", true, .FirstExact), mut names)
-            add_names(named_blocks(words, bytes, "light", false, .LastKeyword), mut names)
+            add_names(named_blocks(bytes, "animation", true, .FirstExact), mut names)
+            add_names(named_blocks(bytes, "light", false, .LastKeyword), mut names)
         }
     }
     names
 }
-priv fn named_blocks(words: content.script.Vocabulary, bytes: [u8], key: str, with_file: bool, policy: content.script.native.recover.NamePolicy) -> std.BTreeSet<Vec<u8>> {
-    let explored = content.script.native.recover.recover_declared_names(words, bytes, .SkipMark, false, { inside => if inside { .Some(policy) } else { .None } }, { inside, field =>
+priv fn named_blocks(bytes: [u8], key: str, with_file: bool, policy: content.script.native.recover.NamePolicy) -> std.BTreeSet<Vec<u8>> {
+    let explored = content.script.native.recover.recover_declared_names(bytes, .SkipMark, false, { inside => if inside { .Some(policy) } else { .None } }, { inside, field =>
         if inside {
             if field.keyword_is("name") || with_file && field.keyword_is("file") { .Exact(.One) } else { .Exact(content.script.native.untraced(field)) }
         } else if field.keyword_is(key) {
@@ -238,7 +238,7 @@ priv fn read_settled(family: Family, words: content.script.Vocabulary, bytes: [u
     let (items, logged) = family.read(words, bytes, path)?
     ParsedFile { document, items, overlay_names: .None, logged }
 }
-priv fn read_file(layers: content.layers.Layers, words: content.script.Vocabulary, file: [u8], family: Family) -> FileOutcome needs { content.Reading } {
+priv fn read_file(layers: content.layers.Layers, file: [u8], family: Family) -> FileOutcome needs { content.Reading } {
     let path = std.text.from_utf8_lossy(file)
     let bytes = layers.read_uncovered(file) catch { content.Failure { why, .. } => return .Unreadable { why: "$path ($why)", names: std.BTreeSet.new(), path } }
     if !family.mentioned(bytes) { return .Skip }
@@ -248,15 +248,15 @@ priv fn read_file(layers: content.layers.Layers, words: content.script.Vocabular
     match move tree {
         .Ok(document) => {
             has_tree = true
-            let settled = try read_settled(family, words, bytes, path, document)
+            let settled = try read_settled(family, layers.words(), bytes, path, document)
             match move settled { .Ok(parsed) => return .Parsed(parsed), .Err(failure) => why = failure.why.clone() }
         }
         .Err(failure) => why = failure.why.clone()
     }
-    let names = family.recover(words, bytes)
+    let names = family.recover(bytes)
     if !has_tree { lexical_names(bytes).for_each { name => let _ = names.insert(name.clone()) } }
     if layers.supplied_by_visual_mod(file) && layers.without_overlays() is .Some(recorded) {
-        let own = try read_recorded(recorded, words, file, path, family)
+        let own = try read_recorded(recorded, file, path, family)
         if move own is .Ok(parsed) {
             layers.note_overlay_refusal("descriptor $path ($why)")
             parsed.overlay_names = .Some(names)
@@ -265,22 +265,22 @@ priv fn read_file(layers: content.layers.Layers, words: content.script.Vocabular
     }
     .Unreadable { why: "$path ($why)", names, path }
 }
-priv fn read_recorded(recorded: content.layers.Layers, words: content.script.Vocabulary, file: [u8], path: str, family: Family) -> ParsedFile needs { content.Reading } fails { content.Failure } {
+priv fn read_recorded(recorded: content.layers.Layers, file: [u8], path: str, family: Family) -> ParsedFile needs { content.Reading } fails { content.Failure } {
     let bytes = recorded.read_uncovered(file)?
-    read_settled(family, words, bytes, path, parse_tree(bytes)?)?
+    read_settled(family, recorded.words(), bytes, path, parse_tree(bytes)?)?
 }
 
 priv struct Declared { definition: EntityDefinition, version: i32 }
 /// The roster while files are read into it.
 priv struct Building { roster: Roster, entities: Map<str, Declared> }
 
-pub fn Roster.read(layers: content.layers.Layers, words: content.script.Vocabulary) -> Roster needs { content.Reading, sys.maths.C } fails { content.Failure } {
+pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Reading, sys.maths.C } fails { content.Failure } {
     let interface = layers.descriptor_paths("interface", [".gfx"])?
     let gfx = layers.descriptor_paths("gfx", [".gfx", ".asset"])?
     let object_paths = content.map.object_file_order(interface, gfx)
     let asset_paths = content.layers.load_order("gfx/", ".asset", gfx)
-    let object_files = std.tasks.par_map(object_paths) { path => read_file(layers, words, path, .Objects) }
-    let asset_files = std.tasks.par_map(asset_paths) { path => read_file(layers, words, path, .Assets) }
+    let object_files = std.tasks.par_map(object_paths) { path => read_file(layers, path, .Objects) }
+    let asset_files = std.tasks.par_map(asset_paths) { path => read_file(layers, path, .Assets) }
 
     let empty = RosterDescriptors { meshes: std.BTreeMap.new(), animations: std.BTreeMap.new(), entities: [], attachments: Map.new() }
     let building = Building { roster: Roster { descriptors: empty, lights: std.BTreeMap.new(), logged: [], unreadable: [], unreadable_names: std.BTreeMap.new(), clones: std.BTreeMap.new() }, entities: Map.new() }
@@ -300,7 +300,7 @@ pub fn Roster.read(layers: content.layers.Layers, words: content.script.Vocabula
     let animations: std.BTreeMap<str, Vec<AnimationDefinition>> = std.BTreeMap.new()
     at = 0
     for outcome in move asset_files {
-        let file: view Vec<u8> = asset_paths[at]
+        let file: [u8] = asset_paths[at]
         let path = std.text.from_utf8_lossy(file)
         at += 1
         let taken = building.roster.take(outcome)
@@ -394,7 +394,7 @@ priv fn loaded_animation(layers: content.layers.Layers, declarations: [Animation
             fail failure
         } }
         let root = content.map.mesh.parse(bytes) catch { content.Failure { .. } => continue }
-        if root.child("info") is .Some(_) && root.child("samples") is .Some(_) { return own.clone() }
+        if root.child("info") is .Some(_) && root.child("samples") is .Some(_) { return own.to_owned() }
     }
     declarations[last].clone()
 }
@@ -406,7 +406,9 @@ priv fn Building.declare(mut building: Building, value: content.parser.Value, fi
     if name.is_empty() { return .None }
     let parent = content.map.last_text(fields, "clone") ?? ""
     let mesh = content.map.last_text(fields, "pdxmesh") ?? ""
-    for text in [name, parent, mesh] { if text.len() > ENTITY_NAME { fail content.Failure.invalid("$path: entity $name names $text, longer than the $ENTITY_NAME bytes the engine keeps") } }
+    short_enough(path, name, name)?
+    short_enough(path, name, parent)?
+    short_enough(path, name, mesh)?
     let version: i32 = if content.map.last_keyword(fields, "version") is .Some(said) && said.scalar() is .Some(text) { content.parser.decimal_i32(text) } else { 0 }
     if !parent.is_empty() && building.roster.unreadable_names.get_cloned(parent) is .Some(unread) && !building.roster.unreadable_names.contains(name) { building.roster.unreadable_names.insert(name.clone(), unread) }
     if !parent.is_empty() && !building.entities.contains(parent) {
@@ -447,6 +449,9 @@ priv fn Building.declare(mut building: Building, value: content.parser.Value, fi
         if building.entities.get_cloned(parent) is .Some(held) { building.entities.insert(name.clone(), Declared { definition: overlay(held.definition, definition), version: held.version }) }
     }
     .Some(name)
+}
+priv fn short_enough(path: str, name: str, text: str) fails { content.Failure } {
+    if text.len() > ENTITY_NAME { fail content.Failure.invalid("$path: entity $name names $text, longer than the $ENTITY_NAME bytes the engine keeps") }
 }
 /// A clone: its parent with its own declarations over it.
 priv fn overlay(parent: EntityDefinition, child: EntityDefinition) -> EntityDefinition {
@@ -765,7 +770,8 @@ pub fn TextureIndex.resolve(index: TextureIndex, directory: str, authored: str) 
     let at = authored.find(".tga") catch { std.NotFound {} => std.u64.MAX }
     if at != std.u64.MAX { key = "${authored[..at]}.dds${authored[at + 4..]}" }
     if index.paths.get_view(std.bytes.of_str(key)) is .Some(path) {
-        return std.text.from_utf8_slice(path) catch { std.Malformed {} => fail content.Failure.invalid("texture $authored resolves to ${std.text.from_utf8_lossy(path)}, whose path isn't UTF-8 text") }
+        let shown = std.text.from_utf8_lossy(path)
+        return std.text.from_utf8_slice(path) catch { std.Malformed {} => fail content.Failure.invalid("texture $authored resolves to $shown, whose path isn't UTF-8 text") }
     }
     if directory.is_empty() { authored.clone() } else { "$directory/$authored" }
 }

@@ -153,7 +153,7 @@ pub fn load(layers: content.layers.Layers, names: content.script.key_names.KeyNa
 pub fn read_country_colors(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> CountryColors needs { content.Reading } fails { content.Failure } {
     let colors = CountryColors { use_overlord_color: std.BTreeMap.new() }
     for path in content.layers.script_files(layers, "common/autonomous_states/", ".txt")? {
-        for item in content.script.autonomy_definitions.settled_definitions(layers.read(path)?, names)? {
+        for item in content.script.autonomy_definitions.settled_definitions(layers.words(), layers.read(path)?, names)? {
             let .Some(fields) = item.value.items() else { continue }
             let id: Option<str> = .None
             let inherit = false

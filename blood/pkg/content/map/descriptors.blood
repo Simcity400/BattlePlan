@@ -214,7 +214,8 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
     let seen: Vec<str> = []
     let wanted = name.clone()
     while descriptors.entity(wanted) is .Some(own) {
-        chain.push(own)
+        let link: view EntityDefinition = own
+        chain.push(link)
         let .Some(parent) = own.clone else { break }
         if seen.contains(parent) || chain.len() > descriptors.entity_count() { break }
         seen.push(parent.clone())
@@ -270,7 +271,7 @@ pub fn DescriptorView.resolve_entity(descriptors: DescriptorView, name: str) -> 
     }
     let .Some(mesh) = inherited.mesh else { return .None }
     let .Some(definition) = descriptors.meshes.get_view(mesh) else { return .None }
-    let state: str = if inherited.default_state is .Some(own) { own.clone() } else { DEFAULT_STATE }
+    let state: str = if inherited.default_state is .Some(own) { own.to_owned() } else { DEFAULT_STATE }
     let animation: Option<view AnimationDefinition> = .None
     if inherited.states.get_view(state) is .Some(variants) {
         for (declared, file) in definition.animations {
@@ -301,7 +302,7 @@ pub fn Roster.unreadable_attachment(roster: Roster, root: str) -> Option<(str, s
     while pending.len() > 0 {
         let name = std.Vec.pop(mut pending) ?? ""
         if !seen.insert(name.clone()) { continue }
-        if roster.unreadable_names.get_view(name) is .Some(path) { return .Some((name, path.clone())) }
+        if roster.unreadable_names.get_view(name) is .Some(path) { return .Some((name, path.to_owned())) }
         if roster.descriptors.attachments.get_view(name) is .Some(links) { for link in links { pending.push(link.clone()) } }
     }
     .None
