@@ -12,6 +12,8 @@ test "a line holds a reading until the next one" {
     assert series.value_at(value.RowKey.of("fuel"), 149) == .Some((110, known(3)))
     assert series.value_at(value.RowKey.of("fuel"), 109) is .None
     let history = series.lines()[line].history
+    assert series.origin() == 100 && series.reasons().len() == 1
+    assert history.point(0).reading.is_figure() && !history.point(1).reading.is_figure()
     assert history.filled() == 200 && history.len() == 3
     let all = history.range(0, 200)
     assert all.min == -2.0 && all.max == 3.0 && all.is_missing() && all.is_absent() && all.breaks_before() && !all.breaks_after()

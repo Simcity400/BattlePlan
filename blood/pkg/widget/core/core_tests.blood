@@ -36,3 +36,15 @@ test "a click on a legend hides and shows" {
     assert toggled(["a"], "b") == ["a", "b"] && toggled(["a", "b"], "a") == ["b"]
     assert LegendAt.of("side") is .Side && LegendAt.of("when-needed") is .Top
 }
+test "a row for what is left out, and one with two names" {
+    assert TipRow.rest(3).stands_for() == 3 && TipRow.rest(3).tip.text() == "+3 More"
+    let row = TipRow { label: "x", tip: .Pending }
+    assert row.paired(Pair { from: "Danzig", to: "Berlin" }).label == "Danzig → Berlin"
+}
+test "an axis of two years names both" {
+    let from = game.time.HOUR_EPOCH + 1936 * 365 * 24
+    let axis = DateAxis { from, to: from + 24 * 365 * 2 - 1, width: 600.0, finest: .Year }
+    let ticks = ticks_at(axis, DateStep { unit: .Year, every: 1 }, draw.style.FamilyStyles.DESIGN.date_axis, false, { words => words.len().to_f32() * 6.0 })
+    let named = [tick.label.clone() ?? "" for tick in ticks if tick.year is .Some(_)]
+    assert ticks[0].label == .Some("1936") && ticks[0].major && named == ["1936", "1937"]
+}
