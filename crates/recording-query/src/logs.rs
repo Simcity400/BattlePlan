@@ -32,7 +32,7 @@ pub(crate) fn appended(ctx: &Ctx<'_>, at: &At, table: TableId) -> Result<LogAt, 
     }
     let standing = info.standing_at(at.hour);
     ctx.admit()?;
-    let read = ctx.inner.source.appended(run, table, at.hour).map_err(|error| Refusal::from(unreadable(&error)))?;
+    let read = ctx.inner.source.with(|source| source.appended(run, table, at.hour)).map_err(|error| Refusal::from(unreadable(&error)))?;
     let (rows, cells, columns) = amended(read, at.hour);
     Ok(LogAt { at: *at, run, standing, columns, rows, cells })
 }

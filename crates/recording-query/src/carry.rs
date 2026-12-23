@@ -478,7 +478,7 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Pl
                 continue;
             }
             ctx.admit()?;
-            let born = ctx.inner.source.births(stretch.run, table, first..=last).map_err(|error| Refusal::from(unreadable(&error)))?;
+            let born = ctx.inner.source.with(|source| source.births(stretch.run, table, first..=last)).map_err(|error| Refusal::from(unreadable(&error)))?;
             rows.push((stretch, born));
         }
         return Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: Carried::Log { rows } });
@@ -513,8 +513,8 @@ fn cut(stretches: &[Stretch], walk: &[usize], run: RunId, hour: Hour) -> Hour {
 fn page(ctx: &Ctx<'_>, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: Option<&[u16]>) -> Result<(Vec<crate::LogRow>, Vec<Cell<'static>>, usize), Refusal> {
     ctx.admit()?;
     match fields {
-        Some(fields) => ctx.inner.source.log_through_fields(run, table, rows, through, fields),
-        None => ctx.inner.source.log_through(run, table, rows, through),
+        Some(fields) => ctx.inner.source.with(|source| source.log_through_fields(run, table, rows, through, fields)),
+        None => ctx.inner.source.with(|source| source.log_through(run, table, rows, through)),
     }
     .map_err(|error| Refusal::from(unreadable(&error)))
 }
@@ -542,7 +542,7 @@ pub(crate) fn line_log_rows(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usi
     let (_, held) = ctx.table(run, table)?;
     let through = cut(stretches, &walk.stretches, run, at.hour);
     ctx.admit()?;
-    let (rows, mut cells, columns) = ctx.inner.source.log_through_rows(run, table, rows, through).map_err(|error| Refusal::from(unreadable(&error)))?;
+    let (rows, mut cells, columns) = ctx.inner.source.with(|source| source.log_through_rows(run, table, rows, through)).map_err(|error| Refusal::from(unreadable(&error)))?;
     if rows.is_empty() {
         return Ok(LogAt { at: *at, run, standing: held.standing_at(through), columns, rows, cells });
     }
@@ -561,7 +561,7 @@ pub(crate) fn line_log_rows(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usi
             continue;
         }
         ctx.admit()?;
-        let born = ctx.inner.source.births(other, amended.table, first..=through).map_err(|error| Refusal::from(unreadable(&error)))?;
+        let born = ctx.inner.source.with(|source| source.births(other, amended.table, first..=through)).map_err(|error| Refusal::from(unreadable(&error)))?;
         if born.is_empty() {
             continue;
         }
@@ -623,7 +623,7 @@ pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, r
             continue;
         }
         ctx.admit()?;
-        let born = ctx.inner.source.births(other, amended.table, first..=through).map_err(|error| Refusal::from(unreadable(&error)))?;
+        let born = ctx.inner.source.with(|source| source.births(other, amended.table, first..=through)).map_err(|error| Refusal::from(unreadable(&error)))?;
         if born.is_empty() {
             continue;
         }

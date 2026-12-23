@@ -471,8 +471,7 @@ impl<'a> Bytes<'a> {
         Ok(acc)
     }
 
-    #[inline]
-    pub(crate) fn sum_d2_zigzags(&mut self, mut count: usize) -> Result<i64, Refused> {
+    pub(crate) fn sum_d2_zigzags(&mut self, mut count: usize) -> Result<(i64, i64), Refused> {
         let bytes = self.bytes;
         let len = bytes.len();
         let mut pos = self.at;
@@ -515,7 +514,7 @@ impl<'a> Bytes<'a> {
             count -= 1;
         }
         self.at = pos;
-        Ok(acc)
+        Ok((acc, prev_d1))
     }
 
     #[inline]
@@ -576,7 +575,7 @@ impl<'a> Bytes<'a> {
     }
 
     #[inline]
-    pub(crate) fn sum_d2_zigzags_scaled(&mut self, mut count: usize, scale: i128, what: &'static str, err: &'static str) -> Result<i64, Refused> {
+    pub(crate) fn sum_d2_zigzags_scaled(&mut self, mut count: usize, scale: i128, what: &'static str, err: &'static str) -> Result<(i64, i64), Refused> {
         let bytes = self.bytes;
         let len = bytes.len();
         let mut pos = self.at;
@@ -629,7 +628,7 @@ impl<'a> Bytes<'a> {
             count -= 1;
         }
         self.at = pos;
-        Ok(acc.wrapping_mul(scale as i64))
+        Ok((acc.wrapping_mul(scale as i64), prev_d1))
     }
 
     #[inline]
@@ -668,17 +667,18 @@ impl<'a> Bytes<'a> {
                     continue;
                 }
                 if (word & 0x8080_8080_8080_8080) == 0 {
+                    let (mut end, mut next, mut backward, mut held) = (prev_h, prev_hd, 0i64, 0u32);
                     for b in word.to_le_bytes() {
-                        let hdd = unzig(u64::from(b));
-                        let hd = prev_hd.checked_add(hdd).ok_or_else(|| Refused::damaged(what, "names an hour out of range"))?;
-                        let h_i64 = prev_h.checked_add(hd).ok_or_else(|| Refused::damaged(what, "names an hour out of range"))?;
-                        if h_i64 <= prev_h || h_i64 > max_h {
-                            return Err(Refused::damaged(what, order_err));
-                        }
-                        prev_h = h_i64;
-                        prev_hd = hd;
-                        apply += u32::from(h_i64 <= upto);
+                        next = next.wrapping_add(unzig(u64::from(b)));
+                        backward |= next - 1;
+                        end = end.wrapping_add(next);
+                        held += u32::from(end <= upto);
                     }
+                    if backward < 0 || end > max_h {
+                        return Err(Refused::damaged(what, order_err));
+                    }
+                    apply += held;
+                    (prev_h, prev_hd) = (end, next);
                     pos += 8;
                     count -= 8;
                     continue;
@@ -714,6 +714,87 @@ impl<'a> Bytes<'a> {
         Ok(apply)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the run's bounds, the two splits, where naming starts and the two texts a damaged run is refused with")]
+    pub(crate) fn split_hours(&mut self, mut count: usize, base: i32, last: i32, after: i32, from: i32, through: i32, named: &mut Vec<i32>, what: &'static str, order: &'static str) -> Result<(u32, u32), Refused> {
+        let (base, last) = (i64::from(base), i64::from(last));
+        if from >= through {
+            return Ok((self.count_hours_le(count, base, last, i64::from(after), what, order)?, 0));
+        }
+        let (after, from, through) = (i64::from(after), i64::from(from), i64::from(through));
+        let (mut hour, mut step) = (base, 1i64);
+        let (mut early, mut before, mut upto) = (0u32, 0u32, 0u32);
+        let mut note = |hour: i64| {
+            before += u32::from(hour <= after);
+            if hour <= through {
+                upto += 1;
+                if hour > from {
+                    named.push(hour as i32);
+                }
+            }
+        };
+        while count > 0 {
+            if count >= 8
+                && let Some(word) = self.word(self.at)
+                && word & 0x8080_8080_8080_8080 == 0
+            {
+                let (mut end, mut next, mut backward) = (hour, step, 0i64);
+                if word == 0 {
+                    backward = step - 1;
+                    end = end.wrapping_add(step.wrapping_mul(8));
+                } else {
+                    for byte in word.to_le_bytes() {
+                        next = next.wrapping_add(unzig(u64::from(byte)));
+                        backward |= next - 1;
+                        end = end.wrapping_add(next);
+                    }
+                }
+                if backward >= 0 && end > hour && end <= last {
+                    if end <= from.min(after) {
+                        early += 8;
+                    } else if hour < through {
+                        for byte in word.to_le_bytes() {
+                            step += unzig(u64::from(byte));
+                            hour += step;
+                            note(hour);
+                        }
+                    }
+                    (hour, step) = (end, next);
+                    self.at += 8;
+                    count -= 8;
+                    continue;
+                }
+            }
+            step = step.checked_add(self.zigzag()?).ok_or_else(|| Refused::damaged(what, "names an hour out of range"))?;
+            let next = hour.checked_add(step).ok_or_else(|| Refused::damaged(what, "names an hour out of range"))?;
+            if next <= hour || next > last {
+                return Err(Refused::damaged(what, order));
+            }
+            hour = next;
+            note(hour);
+            count -= 1;
+        }
+        Ok((early + before, upto - before))
+    }
+
+    fn word(&self, at: usize) -> Option<u64> {
+        self.bytes.get(at..at + 8).map(|bytes| u64::from_le_bytes(bytes.try_into().expect("eight bytes")))
+    }
+
+    #[inline]
+    pub fn repeats(&mut self, length: usize, most: usize) -> usize {
+        if !(1..=8).contains(&length) || length > self.at {
+            return 0;
+        }
+        let held = u64::MAX >> (64 - 8 * length);
+        let Some(last) = self.word(self.at - length) else { return 0 };
+        let mut found = 0;
+        while found < most && self.word(self.at).is_some_and(|word| (word ^ last) & held == 0) {
+            self.at += length;
+            found += 1;
+        }
+        found
+    }
+
     #[inline(never)]
     fn skip_varint_slow(&mut self) -> Result<(), Refused> {
         let bytes = self.bytes;
@@ -736,6 +817,14 @@ impl<'a> Bytes<'a> {
     fn varint_slow(&mut self, first: u8) -> Result<u64, Refused> {
         let bytes = self.bytes;
         let mut pos = self.at;
+        if let Some(word) = self.word(pos - 1) {
+            let ends = !word & 0x8080_8080_8080_8080;
+            if ends != 0 {
+                let length = ends.trailing_zeros() / 8 + 1;
+                self.at = pos - 1 + length as usize;
+                return Ok(join_sevens(word & (u64::MAX >> (64 - 8 * length))));
+            }
+        }
         let mut value = u64::from(first & 0x7f);
         let mut shift = 7u32;
         loop {
@@ -830,6 +919,12 @@ impl<'a> Bytes<'a> {
         }
         Ok(width)
     }
+}
+
+fn join_sevens(word: u64) -> u64 {
+    let pairs = (word & 0x007f_007f_007f_007f) | ((word & 0x7f00_7f00_7f00_7f00) >> 1);
+    let fours = (pairs & 0x0000_3fff_0000_3fff) | ((pairs & 0x3fff_0000_3fff_0000) >> 2);
+    (fours & 0x0fff_ffff) | ((fours & 0x0fff_ffff_0000_0000) >> 4)
 }
 
 pub fn packed(bytes: &[u8], width: u32, at: usize) -> u64 {

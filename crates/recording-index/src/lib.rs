@@ -2,10 +2,12 @@ mod epoch;
 pub mod ids;
 mod read_at;
 pub mod revision;
+mod rows;
 
 pub use epoch::{ALL_CHUNKS, CHUNK, ChunkRange, Codec, EpochEntry, EpochPart, EpochParts, Extent, chunks_of};
 pub use ids::{ColumnId, Field, FormId, HOURS_A_DAY, HOURS_A_YEAR, Hour, Key, Ordinal, ReasonId, RunId, StringId, TableId, year_of};
 pub use read_at::ReadAt;
+pub use rows::RowSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Carry {

@@ -4,8 +4,7 @@ use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use crate::file::File;
-use crate::source::{CompactEpoch, Plane};
-use crate::source::{Chunks, Cursor, Epoch, EpochEntry, Lexicon, LogRows, Marks, RunInfo, Source, YearPage};
+use crate::source::{Epoch, EpochEntry, Lexicon, LogRows, Marks, RunInfo, Source, Start, Window, YearPage};
 use crate::{Cell, ColumnId, Facts, FormId, Hour, Key, LogRow, RecordingFile, Refused, Revision, RunId, TableId};
 
 pub struct OverlaySource {
@@ -162,145 +161,26 @@ impl Source for OverlaySource {
         }
     }
 
-    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
+    fn window(&self, run: RunId, column: ColumnId, entry: &EpochEntry, window: &Window<'_>, start: Start) -> io::Result<Epoch> {
         match self.route(column.table) {
-            Some((ov_idx, local)) => self.overlays[ov_idx].epoch_shifted(
-                run,
-                ColumnId { table: local, field: column.field },
-                entry,
-                chunks,
-                self.reason_offset(run, ov_idx),
-            ),
-            None => self.primary.epoch(run, column, entry, chunks),
+            Some((at, local)) => self.overlays[at].window_shifted(run, ColumnId { table: local, field: column.field }, entry, window, self.reason_offset(run, at), start),
+            None => self.primary.window(run, column, entry, window, start),
         }
     }
 
-    fn cells(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, wanted: &[u32]) -> io::Result<Vec<Cell<'static>>> {
-        match self.route(column.table) {
-            Some((ov_idx, local)) => self.overlays[ov_idx].cells_shifted(
-                run,
-                ColumnId { table: local, field: column.field },
-                entry,
-                chunks,
-                hour,
-                wanted,
-                self.reason_offset(run, ov_idx),
-            ),
-            None => self.primary.cells(run, column, entry, chunks, hour, wanted),
-        }
-    }
-
-    fn cursors(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>, skip_snapshot: bool) -> io::Result<Box<dyn Cursor>> {
-        match self.route(column.table) {
-            Some((ov_idx, local)) => self.overlays[ov_idx].cursor_shifted(
-                run,
-                ColumnId { table: local, field: column.field },
-                entry,
-                plane,
-                reuse,
-                skip_snapshot,
-                self.reason_offset(run, ov_idx),
-            ),
-            None => self.primary.cursor(run, column, entry, plane, reuse, skip_snapshot),
-        }
-    }
-
-    fn seek_plane(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, plane: &mut Plane) -> io::Result<bool> {
-        match self.route(column.table) {
-            Some((ov_idx, local)) => self.overlays[ov_idx].seek_plane_shifted(
-                run,
-                ColumnId { table: local, field: column.field },
-                entry,
-                chunks,
-                hour,
-                plane,
-                self.reason_offset(run, ov_idx),
-            ),
-            None => self.primary.seek_plane(run, column, entry, chunks, hour, plane),
-        }
-    }
-
-    fn seek_bundle_planes(&self, run: RunId, requests: &[(ColumnId, &EpochEntry, Chunks, Hour)], planes: &mut [&mut Plane]) -> io::Result<bool> {
-        if requests.len() < 2 {
-            return Ok(false);
-        }
-        let first_route = self.route(requests[0].0.table).map(|(ov_idx, _)| ov_idx);
-        match first_route {
-            None => {
-                if requests[1..].iter().any(|&(col, ..)| self.route(col.table).is_some()) {
-                    return Ok(false);
-                }
-                self.primary.seek_bundle_planes(run, requests, planes)
+    fn window_bundle(&self, run: RunId, columns: &[(ColumnId, &EpochEntry)], window: &Window<'_>, starts: &mut Vec<Start>) -> io::Result<Option<Vec<Epoch>>> {
+        let routed: Vec<_> = columns.iter().map(|(column, _)| self.route(column.table)).collect();
+        match routed.first() {
+            Some(None) if routed.iter().all(Option::is_none) => self.primary.window_bundle(run, columns, window, starts),
+            Some(&Some((at, _))) => {
+                let local: Option<Vec<(ColumnId, &EpochEntry)>> = columns
+                    .iter()
+                    .zip(&routed)
+                    .map(|(&(column, entry), route)| route.filter(|&(other, _)| other == at).map(|(_, table)| (ColumnId { table, field: column.field }, entry)))
+                    .collect();
+                local.map_or(Ok(None), |local| self.overlays[at].window_bundle_shifted(run, &local, window, self.reason_offset(run, at), starts))
             }
-            Some(ov_idx) => {
-                let mut local_reqs: Vec<(ColumnId, &EpochEntry, Chunks, Hour)> = Vec::with_capacity(requests.len());
-                for &(col, entry, chunks, hour) in requests {
-                    let Some((idx, local)) = self.route(col.table) else { return Ok(false) };
-                    if idx != ov_idx {
-                        return Ok(false);
-                    }
-                    local_reqs.push((ColumnId { table: local, field: col.field }, entry, chunks, hour));
-                }
-                self.overlays[ov_idx].seek_bundle_planes_shifted(run, &local_reqs, planes, self.reason_offset(run, ov_idx))
-            }
-        }
-    }
-
-    fn compact_cached(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> Option<Arc<CompactEpoch>> {
-        match self.route(column.table) {
-            Some((ov_idx, local)) => self.overlays[ov_idx].compact_cached(run, ColumnId { table: local, field: column.field }, entry, chunks),
-            None => self.primary.compact_cached(run, column, entry, chunks),
-        }
-    }
-
-    fn is_compact_hot(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> bool {
-        match self.route(column.table) {
-            Some((ov_idx, local)) => self.overlays[ov_idx].is_compact_hot(run, ColumnId { table: local, field: column.field }, entry, chunks),
-            None => self.primary.is_compact_hot(run, column, entry, chunks),
-        }
-    }
-
-    fn note_compact_seen(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) {
-        match self.route(column.table) {
-            Some((ov_idx, local)) => self.overlays[ov_idx].note_compact_seen(run, ColumnId { table: local, field: column.field }, entry, chunks),
-            None => self.primary.note_compact_seen(run, column, entry, chunks),
-        }
-    }
-
-    fn build_compact_epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Option<Arc<CompactEpoch>>> {
-        match self.route(column.table) {
-            Some((ov_idx, local)) => self.overlays[ov_idx].build_compact_epoch(run, ColumnId { table: local, field: column.field }, entry, chunks),
-            None => self.primary.build_compact_epoch(run, column, entry, chunks),
-        }
-    }
-
-    fn build_bundle_compact_epochs(&self, run: RunId, requests: &[(ColumnId, &EpochEntry, Chunks)]) -> io::Result<Option<Vec<Option<Arc<CompactEpoch>>>>> {
-        if requests.len() < 2 {
-            return Ok(None);
-        }
-        let first_route = self.route(requests[0].0.table).map(|(ov_idx, _)| ov_idx);
-        match first_route {
-            None => {
-                if requests[1..].iter().any(|&(col, ..)| self.route(col.table).is_some()) {
-                    return Ok(None);
-                }
-                self.primary.build_bundle_compact_epochs(run, requests)
-            }
-            Some(ov_idx) => {
-                let mut local_reqs: Vec<(ColumnId, &EpochEntry, Chunks)> = Vec::with_capacity(requests.len());
-                for &(col, entry, chunks) in requests {
-                    let Some((idx, local)) = self.route(col.table) else { return Ok(None) };
-                    if idx != ov_idx {
-                        return Ok(None);
-                    }
-                    local_reqs.push((ColumnId { table: local, field: col.field }, entry, chunks));
-                }
-                self.overlays[ov_idx].build_bundle_compact_epochs(run, &local_reqs)
-            }
+            _ => Ok(None),
         }
     }
 

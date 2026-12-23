@@ -61,7 +61,7 @@ impl KeyRuns {
         let idx = self.runs.partition_point(|r| r.start <= k);
         let run = self.runs.get(idx.checked_sub(1)?)?;
         let off = k - run.start;
-        (off < u64::from(run.len)).then_some(run.first_ord + off as u32)
+        (off < u64::from(run.len)).then(|| run.first_ord + off as u32)
     }
 
     fn bytes(&self) -> usize {
@@ -513,14 +513,6 @@ impl Cache {
 
     pub fn get(&self, item: &Item) -> Option<Held> {
         self.read().get(item)
-    }
-
-    pub fn contains(&self, item: &Item) -> bool {
-        self.read().store.entries.contains_key(item)
-    }
-
-    pub fn room(&self, bytes: u64) -> bool {
-        self.held().saturating_add(bytes) <= self.cap
     }
 
     pub fn line(&self, line: LineId) -> Option<Arc<Resolved>> {

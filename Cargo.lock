@@ -8223,6 +8223,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "read-threads"
+version = "0.1.0"
+dependencies = [
+ "job-priority",
+ "rayon",
+]
+
+[[package]]
 name = "recorded-content"
 version = "0.1.0"
 dependencies = [
@@ -9205,6 +9213,7 @@ dependencies = [
 name = "recording"
 version = "0.1.0"
 dependencies = [
+ "read-threads",
  "recording-format",
  "recording-query",
  "replay-columnar",
@@ -9256,7 +9265,7 @@ dependencies = [
  "foldhash 0.2.0",
  "lz4_flex",
  "proptest",
- "rayon",
+ "read-threads",
  "recording-index",
  "replay-data",
  "serde_json",
@@ -9303,7 +9312,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "job-priority",
- "rayon",
+ "read-threads",
  "recording-index",
  "recording-line",
  "replay-columnar",
