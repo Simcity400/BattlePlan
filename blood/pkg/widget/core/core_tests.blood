@@ -30,7 +30,7 @@ test "names of the game's files stay off a card" {
     assert number.lines(9).len() == 1
 }
 test "a name is cut where it still says which one it is" {
-    assert unique_ends(["1st Panzer Division", "1st Infantry Division", "Hood"]) == [10, 12, 4]
+    assert unique_ends(["1st Copper Kites", "1st Lanterns Kites", "Wren"]) == [10, 12, 4]
     assert first_word("12 - Panzer Lehr") == "12 - Panzer"
     assert word_ends("a (b)") == [1]
     assert word_ends("Hood ( sunk") == [4]
