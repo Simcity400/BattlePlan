@@ -1,9 +1,9 @@
 """Compares unit E13 with the Rust crates (Python 3.11+): what every reader of `engine.research` and `engine.projects` answers
-over a recorded run of the game, and over the same memory with changed and missing words.
+over a recorded run of the game, over the same memory with changed and missing words, and with objects that `made.rs` puts there.
 
     python blood/apps/parity/E13/reference.py CHECKOUT                       (a checkout of blood/Z6-recorder)
     python tools/boat.py build --release -p trace-replay --example research --out DIR      (in that checkout)
-    python blood/apps/parity/E13/compare.py OUT GAME_FILE TRACE CAPTURES --rust DIR/research.exe [--seeds N] [--rate N] [--ship]
+    python blood/apps/parity/E13/compare.py OUT GAME_FILE TRACE CAPTURES --rust DIR/research.exe [--seeds N] [--rate N] [--games N] [--ship]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. OUT gets both sides' answers. `--built PROGRAM` is the Blood side when it is built already, `--ship`
@@ -24,6 +24,7 @@ options.add_argument("what", nargs="+", help="GAME_FILE TRACE CAPTURES")
 options.add_argument("--rust", type=Path, help="the finished Rust side")
 options.add_argument("--seeds", default="0")
 options.add_argument("--rate", default="20000")
+options.add_argument("--games", default="0", help="how many made games, each the last hour with other objects in it")
 options.add_argument("--ship", action="store_true")
 options.add_argument("--only", choices=["rust", "blood"])
 options.add_argument("--built", type=Path, help="the Blood side, built already")
@@ -98,7 +99,7 @@ def agree():
 
 def run(program, side):
     (out / f"research.{side}").unlink(missing_ok=True)
-    said = subprocess.run([str(program), *options.what, options.seeds, options.rate, (out / f"research.{side}").as_posix()], stderr=subprocess.PIPE)
+    said = subprocess.run([str(program), *options.what, options.seeds, options.rate, (out / f"research.{side}").as_posix(), options.games], stderr=subprocess.PIPE)
     (out / f"holes.{side}").write_bytes(said.stderr)
     count = said.stderr.count(b"\n")
     print(f"{side}: exit {said.returncode}, reads that the trace cannot answer: {count}")

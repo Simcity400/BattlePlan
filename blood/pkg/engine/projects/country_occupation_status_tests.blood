@@ -165,10 +165,10 @@ test "a law's name keeps every byte and must end where it says" {
     made.put_table(0x1000, LAW_VTABLE_RVA)
     made.put_text(0x1000 + LAW_NAME.offset, [0x6c, 0, 0xff, 0x77])
     let names: Vec<u8> = []
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE) } { assert push_law(0x1000, mut names)? == engine.memory.Span { start: 0, length: 4 } }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE), engine.memory.Known.Nothing } { assert push_law(0x1000, mut names)? == engine.memory.Span { start: 0, length: 4 } }
     assert names == [0x6cu8, 0, 0xff, 0x77]
     made.put_8(0x1000 + LAW_NAME.offset + 4, 1)
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE) } { assert engine.country.why(try push_law(0x1000, mut names)) == "occupation law string terminator unreadable or invalid" }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE), engine.memory.Known.Nothing } { assert engine.country.why(try push_law(0x1000, mut names)) == "occupation law string terminator unreadable or invalid" }
 }
 
 priv fn selections_in(made: engine.country.Made) -> (str, Vec<TemplateSelection>) {
@@ -203,7 +203,7 @@ test "how urgent garrisons are keeps its sign" {
     let made = occupied_state()
     for priority in [1i32, 0, -7, std.i32.MIN, std.i32.MAX] {
         made.put_i32(HOLDER + STATUS_PRIORITY.offset, priority)
-        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE) } { assert CountryOccupationStatus.template_priority(0x3000)? == priority }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE), engine.memory.Known.Nothing } { assert CountryOccupationStatus.template_priority(0x3000)? == priority }
     }
 }
 

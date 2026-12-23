@@ -1,0 +1,259 @@
+namespace engine.projects
+
+priv const SEEN_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const FIELD: u64 = 0x1000
+priv const LAND: u64 = 0x3000
+priv const OTHER_LAND: u64 = 0x5000
+priv const DIVISION: u64 = 0x7000
+priv const FLEET: u64 = 0x7800
+priv const TASK_FORCE: u64 = 0x8000
+priv const GUNS: [u64; 3] = [0x8400, 0x8800, 0x8c00]
+priv const DIVISION_HANDLE: u64 = (7u64 << 32) | 3
+
+/// A unit with its viewers: the country, and how well it sees the unit.
+priv fn put_unit(mut made: engine.country.Made, at: u64, class: exe.Rva, handle: u64, viewers: [(u32, u8)]) {
+    made.put_table(at, class)
+    made.put_64(at + engine.army.Unit.HANDLE.offset, handle)
+    let list = made.alloc(viewers.len() * VIEWER_STRIDE)
+    made.put_list(at + engine.army.Unit.VIEWER_DATA.offset, if viewers.len() == 0 { 0 } else { list }, viewers.len().to_u32())
+    for i in 0..viewers.len() {
+        made.put_32(list + i * VIEWER_STRIDE + VIEWER_AT, viewers[i].0)
+        made.put_8(list + i * VIEWER_STRIDE + VIEWER_LEVEL_AT, viewers[i].1)
+    }
+}
+/// Country 1 has a division, a task force and two railway guns, country 3 has one railway gun.
+priv fn seen_units() -> engine.country.Made {
+    let made = engine.country.Made.new(FIELD, 0x9000)
+    made.put_list(FIELD + engine.world.GameState.COUNTRIES.offset, 0x2000, 3)
+    made.put_list(FIELD + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 4)
+    for (slot, country, id) in [(1u64, LAND, 1u32), (2, OTHER_LAND, 3)] {
+        made.put_64(0x2000 + slot * 8, country)
+        made.put_32(0x2100 + slot * 4, slot.to_u32())
+        made.put_table(country, engine.country.Country.VTABLE_RVA)
+        made.put_32(country + engine.country.Country.ID.offset, id)
+    }
+    made.put_32(0x210c, 2)
+    put_pointers(mut made, LAND + engine.country.Country.DIVISIONS.offset, 0x9000, [DIVISION])
+    put_pointers(mut made, LAND + engine.country.Country.FLEETS.offset, 0x9100, [FLEET])
+    made.put_table(FLEET, engine.ship.Fleet.VTABLE_RVA)
+    put_pointers(mut made, FLEET + engine.ship.Fleet.TASK_FORCES.offset, 0x9200, [TASK_FORCE])
+    put_pointers(mut made, LAND + engine.country.Country.RAILWAY_UNITS.offset, 0x9300, [GUNS[0], GUNS[1]])
+    put_pointers(mut made, OTHER_LAND + engine.country.Country.RAILWAY_UNITS.offset, 0x9400, [GUNS[2]])
+    put_unit(mut made, DIVISION, engine.army.Army.VTABLE_RVA, DIVISION_HANDLE, [(4, 255), (std.u32.MAX, 4)])
+    put_unit(mut made, TASK_FORCE, engine.ship.TaskForce.VTABLE_RVA, std.u64.MAX, [(2, 3)])
+    put_unit(mut made, GUNS[0], engine.parts.RailwayGun.VTABLE_RVA, (17u64 << 32) | 13, [(1, 17), (2, 18)])
+    put_unit(mut made, GUNS[1], engine.parts.RailwayGun.VTABLE_RVA, (18u64 << 32) | 13, [(1, 18)])
+    put_unit(mut made, GUNS[2], engine.parts.RailwayGun.VTABLE_RVA, (19u64 << 32) | 13, [(1, 19)])
+    made
+}
+priv fn seen_in(made: engine.country.Made) -> (str, Vec<UnitViewerEntryRow>) {
+    let rows: Vec<UnitViewerEntryRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try UnitViewerEntry.walk(FIELD, mut rows)) }
+    (why, rows)
+}
+priv fn seen_with(made: engine.country.Made, divisions: [DivisionSource]) -> (str, Vec<UnitViewerEntryRow>) {
+    let rows: Vec<UnitViewerEntryRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try UnitViewerEntry.walk_with_divisions(FIELD, divisions, mut rows)) }
+    (why, rows)
+}
+
+test "viewers come country by country: divisions, task forces, railway guns, with the game's own levels" {
+    let made = seen_units()
+    let (why, rows) = seen_in(made)
+    assert why == ""
+    assert rows == [
+        UnitViewerEntryRow { unit: DIVISION_HANDLE, ordinal: 0, viewer: 4, level: -1 }
+        UnitViewerEntryRow { unit: DIVISION_HANDLE, ordinal: 1, viewer: std.u32.MAX, level: 4 }
+        UnitViewerEntryRow { unit: std.u64.MAX, ordinal: 0, viewer: 2, level: 3 }
+        UnitViewerEntryRow { unit: (17u64 << 32) | 13, ordinal: 0, viewer: 1, level: 17 }
+        UnitViewerEntryRow { unit: (17u64 << 32) | 13, ordinal: 1, viewer: 2, level: 18 }
+        UnitViewerEntryRow { unit: (18u64 << 32) | 13, ordinal: 0, viewer: 1, level: 18 }
+        UnitViewerEntryRow { unit: (19u64 << 32) | 13, ordinal: 0, viewer: 1, level: 19 }
+    ]
+    let (same, shared) = seen_with(made, [DivisionSource { pointer: DIVISION, canonical: 1 }])
+    assert same == ""
+    assert shared == rows
+    assert seen_with(made, [DivisionSource { pointer: DIVISION, canonical: 2 }, DivisionSource { pointer: DIVISION, canonical: 1 }]).0 == "shared division census country order invalid"
+    assert seen_with(made, [DivisionSource { pointer: DIVISION, canonical: 3 }]).0 == "shared division census references an absent country"
+}
+
+test "a missing member, another class and a torn list refuse the whole table" {
+    let made = seen_units()
+    let viewers = engine.army.Unit.VIEWER_DATA.offset
+    let handle = engine.army.Unit.HANDLE.offset
+    let torn = "unit viewer vector header invalid"
+    for (broken, reason) in [
+        (made.with_64(0x9000, 0), DIVISIONS.member.clone())
+        (made.with_64(0x9200, 0), TASK_FORCES.member.clone())
+        (made.with_64(0x9308, 0), RAILWAY_GUNS.member.clone())
+        (made.with_64(0x9100, 0), FLEETS.member.clone())
+        (made.with_32(LAND + engine.country.Country.RAILWAY_UNITS.offset + 12, 3), RAILWAY_GUNS.list.clone())
+        (made.with_64(DIVISION, 0x1234), "unit vtable mismatch or identity unreadable")
+        (made.with_64(GUNS[0], 0x1234), "unit vtable mismatch or identity unreadable")
+        (made.with_64(FLEET, 0x1234), "fleet vtable mismatch")
+        (made.with_64(DIVISION + handle, 0), "nonnull unit has a null reference handle")
+        (made.with_64(GUNS[0] + handle, 0), "nonnull unit has a null reference handle")
+        (made.with_64(DIVISION + viewers, 0), torn.clone())
+        (made.with_64(GUNS[0] + viewers, 0), torn.clone())
+        (made.with_32(DIVISION + viewers + 12, 9), torn.clone())
+        (made.with_64(GUNS[1] + viewers, 0xffff_fff0), "unit viewer entry block unreadable")
+        (made.without(DIVISION + viewers, 8), "unit handle or viewer vector header unreadable")
+    ] { assert seen_in(broken).0 == reason }
+}
+
+test "units that nobody sees give an empty table" {
+    let made = seen_units()
+    for unit in [DIVISION, TASK_FORCE, GUNS[0], GUNS[1], GUNS[2]] { made.put_32(unit + engine.army.Unit.VIEWER_DATA.offset + 12, 0) }
+    let (why, rows) = seen_in(made)
+    assert (why, rows.len()) == ("", 0)
+}
+
+test "many divisions with many viewers are all read, and one that is gone refuses them" {
+    let made = seen_units()
+    let count: u64 = 200
+    let units = made.alloc(count * 0x400)
+    let sources: Vec<DivisionSource> = []
+    let expected: Vec<UnitViewerEntryRow> = []
+    for i in 0..count {
+        let viewers = [((i + entry).to_u32(), (entry % 7).to_u8()) for entry in 0..i % 40]
+        put_unit(mut made, units + i * 0x400, engine.army.Army.VTABLE_RVA, ((i + 1) << 32) | 3, viewers)
+        sources.push(DivisionSource { pointer: units + i * 0x400, canonical: 1 })
+        for entry in 0..viewers.len() { expected.push(UnitViewerEntryRow { unit: ((i + 1) << 32) | 3, ordinal: entry.to_u32(), viewer: viewers[entry].0, level: viewers[entry].1.to_i8() }) }
+    }
+    let (why, rows) = seen_with(made, sources)
+    assert why == ""
+    assert rows[..expected.len()] == expected[..]
+    // An entry of the first block, one of a later block, and the head of a list.
+    let first = made.get_64(sources[37].pointer + engine.army.Unit.VIEWER_DATA.offset) + 3 * VIEWER_STRIDE
+    let later = made.get_64(sources[75].pointer + engine.army.Unit.VIEWER_DATA.offset) + 33 * VIEWER_STRIDE
+    assert seen_with(made.without(first, 4), sources).0 == "unit viewer entry block unreadable"
+    assert seen_with(made.without(later, 4), sources).0 == "unit viewer entry block unreadable"
+    assert seen_with(made.without(sources[90].pointer + engine.army.Unit.VIEWER_DATA.offset, 16), sources).0 == "unit handle or viewer vector header unreadable"
+}
+
+/// States with their owners and controllers, from number 1 on.
+priv fn some_states(holders: [(u32, u32)]) -> engine.country.Made {
+    let made = engine.country.Made.new(0x100, 0x4000)
+    made.put_list(0x100 + engine.world.GameState.STATES.offset, 0xf00, holders.len().to_u32() + 1)
+    for i in 0..holders.len() {
+        let state = 0x1000 + i * 0x1000
+        made.put_64(0xf00 + (i + 1) * 8, state)
+        made.put_table(state, engine.world.State.VTABLE_RVA)
+        made.put_32(state + engine.world.State.ID.offset, i.to_u32() + 1)
+        made.put_32(state + engine.world.State.OWNER.offset, holders[i].0)
+        made.put_32(state + engine.world.State.CONTROLLER.offset, holders[i].1)
+    }
+    made
+}
+priv fn states_in(made: engine.country.Made, mut slots: Option<u32>) -> (str, Vec<StateRow>) {
+    let rows: Vec<StateRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try VisibilityInputs.walk_states(0x100, mut slots, mut rows)) }
+    (why, rows)
+}
+
+test "states in their owner's hand are passed over, and the length of the list is told even when the walk fails" {
+    let slots: Option<u32> = .None
+    let (why, rows) = states_in(some_states([(1, 1), (0, 2)]), mut slots)
+    assert (why, rows.len()) == ("", 0)
+    let holed = some_states([(1, 1), (1, 1), (1, 1)])
+    holed.put_64(0xf10, 0)
+    let (hole, nothing) = states_in(holed, mut slots)
+    assert (hole, nothing.len(), slots) == ("", 0, .Some(4))
+    // Another country holds the state, whose modifiers cannot be read.
+    assert states_in(some_states([(1, 2)]), mut slots).0 != ""
+    assert slots == .Some(2)
+    let empty: Vec<(u32, u32)> = []
+    assert states_in(some_states(empty), mut slots).0 == "state array unreadable or empty"
+    assert slots == .None
+}
+
+/// Two countries, of which the first has the modifier.
+priv fn combat_intel(raw: i64) -> engine.country.Made {
+    let made = seen_units()
+    let list = LAND + engine.parts.Country.MODIFIER_ACCUMULATOR.offset
+    made.put_list(list, 0x9500, 1)
+    made.put_32(0x9500, VisibilityInputs.UNIT_MODIFIER)
+    made.put_i64(0x9508, raw)
+    let definitions = made.alloc((VisibilityInputs.UNIT_MODIFIER.to_u64() + 1) * engine.world.ModifierDefinition.STRIDE)
+    made.put_elsewhere(engine.world.ModifierDefinition.TABLE_RVA.at, definitions)
+    made
+}
+
+test "only countries that see more or less of a battle have a row" {
+    for (raw, count) in [(-12_345i64, 1u64), (0, 0)] {
+        let rows: Vec<CountryRow> = []
+        let asked: Vec<CountryRow> = []
+        provide { engine.memory.Memory.Recorded(combat_intel(raw).image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } {
+            VisibilityInputs.walk_countries(FIELD, mut rows)?
+            VisibilityInputs.walk_countries_with(FIELD, mut asked) { country, _list => engine.memory.ModifierValue { raw: 7, present: country.id == 3 } }?
+        }
+        assert rows.len() == count
+        if count == 1 { assert rows[0] == CountryRow { country: 1, unit_modifier: raw } }
+        assert asked == [CountryRow { country: 3, unit_modifier: 7 }]
+    }
+}
+
+test "the game's switches are numbers of the program" {
+    let made = engine.country.Made.new(0x1000, 0x10)
+    let bytes = [0u8 for _ in 0..16]
+    bytes[INSTANT_DECISIONS_RVA.at - 0x33ddaa0] = 1
+    bytes[HUMAN_AI_RVA.at - 0x33ddaa0] = 2
+    made.more.push(engine.memory.Stretch { address: 0x33ddaa0, bytes })
+    made.put_elsewhere(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA.at, 0x1234_5678)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } {
+        assert (VisibilityInputs.instant_decisions()?, VisibilityInputs.human_ai()?, VisibilityInputs.dlc_mask()?) == (1u8, 2u8, 0x1234_5678u32)
+    }
+    provide { engine.memory.Memory.Recorded(engine.country.Made.new(0x1000, 0x10).image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } {
+        assert engine.country.why(try VisibilityInputs.human_ai()) == "human_ai byte unreadable"
+    }
+}
+
+/// The player is country 7 and may plan two of three kinds of raids.
+priv fn planned_raids() -> engine.country.Made {
+    let made = engine.country.Made.new(0x1000, 0x6000)
+    made.put_64(FIELD + engine.world.GameState.RAID_SYSTEM.offset, 0x2800)
+    made.put_table(0x2800, engine.parts.RaidSystem.VTABLE_RVA)
+    let cache = 0x2800 + PLAYER_CACHE_AT
+    made.put_table(cache, PLAYER_CACHE_VTABLE_RVA)
+    made.put_32(cache + PLAYER_COUNTRY_AT, 7)
+    made.put_list(cache + PLAYER_ALLOWED_AT, 0x3000, 2)
+    // Two places of two bytes each: 2 and 0.
+    made.put_32(0x3000, 2)
+    made.put_elsewhere(engine.world.RaidDatabase.SINGLETON_RVA.at, 0x4000)
+    made.put_list(0x4000 + engine.world.RaidDatabase.DEFINITIONS.offset, 0x4800, 3)
+    for i in 0..3u64 {
+        let definition = 0x5000 + i * 0x20
+        made.put_64(0x4800 + i * 8, definition)
+        made.put_table(definition, engine.world.RaidDatabase.TYPE_VTABLE_RVA)
+        made.put_32(definition + engine.world.RaidDatabase.TYPE_TOKEN.offset, 0x100 + i.to_u32())
+    }
+    made
+}
+priv fn player_in(made: engine.country.Made) -> PlayerStatus fails { engine.memory.Refused } {
+    let known = engine.world.TypeTokens.empty()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } { PlayerStatusCache.read(FIELD, mut known)? }
+}
+
+test "the player's raids are told by their keywords in the order of the game" {
+    let made = planned_raids()
+    assert player_in(made)? == PlayerStatus { country: 7, allowed: [0x102, 0x100] }
+    for (broken, reason) in [
+        (made.with_64(0x2800 + PLAYER_CACHE_AT, 0), "player raid cache vtable mismatch")
+        (made.with_64(0x2800, 0), "raid system vtable mismatch")
+        (made.with_32(0x3000, 3), "player raid cache index outside the raid database")
+        (made.with_64(0x4810, 0), "raid database definition unreadable or null")
+        (made.with_32(0x4000 + engine.world.RaidDatabase.DEFINITIONS_COUNT.offset, std.u32.MAX), "raid database count unreadable")
+    ] { assert engine.country.why(try player_in(broken)) == reason }
+}
+
+test "the places in the program that change resistance and portraits are all named once" {
+    let changes = [(place.name.clone(), place.rva.at) for place in ResistanceChanges.sites()]
+    let portraits = [(place.name.clone(), place.rva.at) for place in CharacterPortraits.mutations()]
+    assert (changes.len(), portraits.len()) == (25, 6)
+    for list in [changes, portraits] {
+        for i in 0..list.len() { for j in 0..i { assert list[i].0 != list[j].0 && list[i].1 != list[j].1 } }
+    }
+}

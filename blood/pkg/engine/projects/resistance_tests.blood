@@ -64,7 +64,7 @@ test "the tooltip's inputs name the objects that change them and the lists that 
     assert row.receivers == [0x6000u64, CONTROLLER_AT, OCCUPIED_AT, OCCUPIED_DIPLOMACY, RELATION_AT, 0x6000 + engine.world.State.COUNTRY_MODIFIERS.offset, CONTROLLER_DIPLOMACY]
     let modifiers = engine.parts.Country.MODIFIER_ACCUMULATOR.offset
     assert (row.sources[0], row.sources[2], row.sources[3]) == (CONTROLLER_AT + modifiers, RELATION_AT + engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset, OCCUPIED_AT + modifiers)
-    assert row.sources[1] == 0x12000 + engine.world.State.COUNTRY_MODIFIER_STRIDE
+    assert row.sources[1] == 0x6000 + engine.world.State.BASE_MODIFIERS.offset
     assert row.added == [ResistanceAdded { value: -12_345_678, controller: -1, occupied: 2, localisation: b"fixture".to_vec() }]
     assert row.effects[0].len() + row.effects[1].len() == 0
 }
@@ -125,7 +125,7 @@ test "resistance keeps whole numbers and the game's own flag" {
     made.put_i64(OWN + RESISTANCE_COMPLIANCE_SPEED.offset, -123_456)
     made.put_32(OWN + RESISTANCE_COUNTRY.offset, 0x8000_0001)
     made.put_8(OWN + RESISTANCE_ACTIVE.offset, 3)
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE) } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE), engine.memory.Known.Nothing } {
         assert Resistance.read(RESISTING)? == ResistanceRow { state: 7, country: 0x8000_0001, level: std.i32.MAX.to_i64() + 9, speed: -8_765_432_100, compliance: 1_234_567, compliance_speed: -123_456, active: 3 }
     }
 }

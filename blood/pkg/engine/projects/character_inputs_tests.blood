@@ -1,0 +1,447 @@
+namespace engine.projects
+
+priv const PEOPLE_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const STAGE: u64 = 0x1000
+priv const MANAGER: u64 = 0x2000
+priv const FIRST_MAN: u64 = 0x3000
+priv const SECOND_MAN: u64 = 0x3400
+priv const THIRD_MAN: u64 = 0x3800
+priv const REGISTRY: u64 = 0x8000
+priv const REGISTRY_ENTRIES: u64 = 0x8100
+priv const OPERATIVE_AT: u64 = 0xa000
+priv const PRESENT: u64 = (77u64 << 32) | engine.army.UnitLeader.REFERENCE_TYPE.to_u64()
+priv const GONE: u64 = (78u64 << 32) | engine.army.UnitLeader.REFERENCE_TYPE.to_u64()
+priv const CODENAME_AT: u64 = OPERATIVE_AT + engine.parts.OperativeLeader.CODENAME.offset
+
+priv fn put_character(mut made: engine.country.Made, at: u64, id: u32) {
+    made.put_table(at, engine.equipment.Character.VTABLE_RVA)
+    made.put_32(at + engine.equipment.Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+    made.put_32(at + engine.equipment.Character.ID.offset, id)
+}
+/// A map of the game with one entry, or none when `entry` is 0.
+priv fn put_map(mut made: engine.country.Made, at: u64, head: u64, entry: u64) {
+    made.put_64(at, head)
+    made.put_64(at + 8, if entry == 0 { 0 } else { 1 })
+    for link in [engine.memory.TreeNode.LEFT.offset, engine.memory.TreeNode.PARENT.offset, engine.memory.TreeNode.RIGHT.offset] {
+        made.put_64(head + link, if entry == 0 { head } else { entry })
+        if entry != 0 { made.put_64(entry + link, head) }
+    }
+    // The colour and the flag that it is the head.
+    made.put_8(head + engine.memory.TreeNode.NIL.offset - 1, 1)
+    made.put_8(head + engine.memory.TreeNode.NIL.offset, 1)
+}
+priv fn put_pointers(mut made: engine.country.Made, at: u64, data: u64, pointers: [u64]) {
+    made.put_list(at, data, pointers.len().to_u32())
+    for i in 0..pointers.len() { made.put_64(data + i * 8, pointers[i]) }
+}
+
+/// Three characters: one leads a country, advises and is a scientist, one is an operative, and one was an operative whose
+/// object is gone.
+priv fn three_characters() -> engine.country.Made {
+    let made = engine.country.Made.new(0x100, 0xc000)
+    made.put_64(STAGE + engine.world.GameState.CHARACTER_MANAGER.offset, MANAGER)
+    made.put_table(MANAGER, engine.equipment.CharacterManager.VTABLE_RVA)
+    put_pointers(mut made, MANAGER + engine.equipment.CharacterManager.HISTORICAL.offset, 0x2100, [FIRST_MAN, SECOND_MAN])
+    put_pointers(mut made, MANAGER + engine.equipment.CharacterManager.DYNAMIC.offset, 0x2200, [THIRD_MAN])
+    for (at, id, heads) in [(FIRST_MAN, 11u32, 0x4800u64), (SECOND_MAN, 12, 0x4880), (THIRD_MAN, 13, 0x4900)] {
+        put_character(mut made, at, id)
+        put_map(mut made, at + engine.equipment.Character.LEADER_MAP_HEAD.offset, heads, 0)
+        put_map(mut made, at + engine.equipment.Character.ADVISOR_MAP_HEAD.offset, heads + 0x40, 0)
+    }
+    for (at, token, ordinal) in [(0x6000u64, 101u32, 1u32), (0x6200, 102, 2)] {
+        made.put_table(at, engine.parts.CountryLeader.TRAIT_VTABLE_RVA)
+        made.put_32(at + 8, token)
+        made.put_32(at + engine.parts.CountryLeader.TRAIT_ORDINAL.offset, ordinal)
+    }
+    made.put_table(0x6400, engine.equipment.Scientist.TRAIT_VTABLE_RVA)
+    made.put_32(0x6408, 201)
+    put_map(mut made, FIRST_MAN + engine.equipment.Character.LEADER_MAP_HEAD.offset, 0x4000, 0x4040)
+    made.put_i32(0x4040 + engine.parts.CharacterLeaderNode.IDEOLOGY.offset, 5)
+    made.put_64(0x4040 + engine.parts.CharacterLeaderNode.LEADER.offset, 0x5000)
+    made.put_table(0x5000, engine.parts.CountryLeader.VTABLE_RVA)
+    made.put_64(0x5000 + engine.parts.CountryLeader.CHARACTER.offset, FIRST_MAN)
+    put_pointers(mut made, 0x5000 + engine.parts.CountryLeader.TRAITS.offset, 0x5100, [0x6000, 0x6200])
+    put_map(mut made, FIRST_MAN + engine.equipment.Character.ADVISOR_MAP_HEAD.offset, 0x4100, 0x4140)
+    made.put_64(0x4140 + engine.parts.CharacterAdvisorNode.ADVISOR.offset, 0x5200)
+    made.put_table(0x5200, engine.equipment.Advisor.VTABLE_RVA)
+    made.put_64(0x5200 + engine.equipment.Advisor.CHARACTER.offset, FIRST_MAN)
+    put_pointers(mut made, 0x5200 + engine.equipment.Advisor.TRAITS.offset, 0x5300, [0x6200])
+    made.put_64(FIRST_MAN + engine.equipment.Character.SCIENTIST.offset, 0x5400)
+    made.put_table(0x5400, engine.equipment.Scientist.VTABLE_RVA)
+    put_pointers(mut made, 0x5400 + engine.equipment.Scientist.TRAIT_DATA.offset, 0x5600, [0x6400])
+    made.put_64(SECOND_MAN + engine.equipment.Character.OPERATIVE.offset, PRESENT)
+    made.put_64(THIRD_MAN + engine.equipment.Character.OPERATIVE.offset, GONE)
+    made.put_elsewhere(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, REGISTRY)
+    made.put_64(REGISTRY + engine.equipment.ReferenceRegistry.ENTRIES, REGISTRY_ENTRIES)
+    made.put_32(REGISTRY + engine.equipment.ReferenceRegistry.COUNT.offset, 1)
+    made.put_32(REGISTRY + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    made.put_8(REGISTRY + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.put_8(REGISTRY_ENTRIES + 13 * 24 + 4, 255)
+    let bucket = REGISTRY_ENTRIES + bucket_of(PRESENT) * 24
+    made.put_8(bucket + 4, 1)
+    made.put_64(bucket + 8, PRESENT)
+    made.put_64(bucket + 16, OPERATIVE_AT)
+    made.put_table(OPERATIVE_AT, engine.parts.OperativeLeader.VTABLE_RVA)
+    made.put_32(OPERATIVE_AT + engine.army.UnitLeader.TYPE.offset, engine.army.UnitLeader.REFERENCE_TYPE)
+    made.put_32(OPERATIVE_AT + engine.army.UnitLeader.ID.offset, 77)
+    made.put_32(OPERATIVE_AT + engine.army.UnitLeader.OWNER.offset, 9)
+    put_pointers(mut made, OPERATIVE_AT + engine.army.UnitLeader.TRAIT_DATA.offset, 0x7000, [0x7100])
+    made.put_64(OPERATIVE_AT + engine.army.UnitLeader.SKILL.offset, 0x7c00)
+    made.put_i32(OPERATIVE_AT + engine.army.UnitLeader.CATEGORY.offset, 3)
+    made.put_text(OPERATIVE_AT + engine.army.UnitLeader.NAME.offset, b"Alias")
+    made.put_table(CODENAME_AT, engine.army.NameGroupMember.VTABLE_RVA)
+    made.put_32(CODENAME_AT + engine.army.NameGroupMember.TYPE.offset, 2)
+    made.put_text(CODENAME_AT + engine.army.NameGroupMember.FIRST_NAME_TEXT.offset, b"GROUP")
+    made.put_text(CODENAME_AT + engine.army.NameGroupMember.OVERRIDE_NAME.offset, b"")
+    made.put_8(CODENAME_AT + engine.army.NameGroupMember.FLAG_A.offset, 1)
+    made.put_table(0x7100, engine.parts.UnitLeaderTrait.VTABLE_RVA)
+    made.put_32(0x7100 + engine.parts.UnitLeaderTrait.ORDINAL.offset, 3)
+    made.put_table(0x7c00, engine.parts.UnitLeaderSkill.VTABLE_RVA)
+    made.put_i32(0x7c00 + engine.parts.UnitLeaderSkill.LEVEL.offset, 4)
+    made
+}
+
+priv struct People { traits: engine.memory.Outcome, operatives: engine.memory.Outcome, tables: CharacterInputsTables }
+priv fn people_in(made: engine.country.Made) -> People {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+        let (tables, traits, operatives) = CharacterInputs.walk(STAGE)
+        People { traits, operatives, tables }
+    }
+}
+/// The traits of each row, one after the other.
+priv fn role_rows(tables: CharacterInputsTables) -> Vec<(u32, CharacterInputsRole, Vec<CharacterInputsTrait>)> {
+    [(row.character, row.role, tables.trait_values[row.start..row.start + row.len].to_vec()) for row in tables.traits]
+}
+priv fn known_trait(token: u32, ordinal: u32) -> CharacterInputsTrait { CharacterInputsTrait { token, ordinal: .Some(ordinal) } }
+
+test "every role and every operative is read in the order of the game's lists" {
+    let found = people_in(three_characters())
+    assert found.traits == .Rows(3)
+    assert found.operatives == .Rows(2)
+    assert role_rows(found.tables) == [
+        (11u32, CharacterInputsRole.CountryLeader(5), [known_trait(101, 1), known_trait(102, 2)])
+        (11, CharacterInputsRole.Advisor(0), [known_trait(102, 2)])
+        (11, CharacterInputsRole.Scientist, [CharacterInputsTrait { token: 201, ordinal: .None }])
+    ]
+    let present = found.tables.operatives[0].clone()
+    assert (present.character, present.reference, present.leader) == (12u32, PRESENT, .Some(CharacterInputsLeader { category: 3, owner: 9, skill_level: .Some(4) }))
+    assert found.tables.definitions[present.start..present.start + present.len] == [3u32]
+    let gone = found.tables.operatives[1].clone()
+    assert (gone.character, gone.reference, gone.leader, gone.len) == (13u32, GONE, .None, 0)
+    assert gone.name == .None && gone.codename == .None
+}
+
+priv fn occupants_in(made: engine.country.Made) -> Vec<CharacterInputsOccupant> {
+    let occupants: Vec<CharacterInputsOccupant> = []
+    for (pointer, character) in [(FIRST_MAN, 11u32), (SECOND_MAN, 12), (THIRD_MAN, 13)] {
+        let occupant = CharacterInputsOccupant { pointer, character, leaders: [0; 16], advisors: [0; 16], scientist: made.get_64(pointer + engine.equipment.Character.SCIENTIST.offset), operative: made.get_64(pointer + engine.equipment.Character.OPERATIVE.offset) }
+        for i in 0..16u64 {
+            occupant.leaders[i] = made.bytes[pointer + engine.equipment.Character.LEADER_MAP_HEAD.offset - made.base + i]
+            occupant.advisors[i] = made.bytes[pointer + engine.equipment.Character.ADVISOR_MAP_HEAD.offset - made.base + i]
+        }
+        occupants.push(occupant)
+    }
+    occupants
+}
+/// Reads the characters one by one. The roles of character 11 come from `held` when there are any.
+priv fn census_in(made: engine.country.Made, occupants: [CharacterInputsOccupant], held: [TraitRow], values: [CharacterInputsTrait]) -> People {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+        let walk = CensusWalk.new()
+        for occupant in occupants {
+            if occupant.character == 11 && held.len() != 0 { walk.carry(held, values) } else { walk.roles(occupant) }
+            walk.scientist(occupant)
+            walk.operative(occupant)
+        }
+        let (tables, traits, operatives) = CensusWalk.finish(move walk)
+        People { traits, operatives, tables }
+    }
+}
+
+test "characters read one by one give the same rows, and rows that the caller still has are not read again" {
+    let made = three_characters()
+    let whole = people_in(made)
+    let occupants = occupants_in(made)
+    let nothing: Vec<TraitRow> = []
+    let fresh = census_in(made, occupants, nothing, whole.tables.trait_values)
+    assert fresh.traits == whole.traits && fresh.operatives == whole.operatives
+    assert fresh.tables.traits == whole.tables.traits
+    assert fresh.tables.operatives == whole.tables.operatives
+    assert fresh.tables.bytes == whole.tables.bytes
+    // The roles themselves are gone from memory.
+    let gone = made.without(0x4000, 0x200).without(0x5000, 0x400)
+    let carried = census_in(gone, occupants, whole.tables.traits[..2], whole.tables.trait_values)
+    assert carried.traits == whole.traits
+    assert role_rows(carried.tables) == role_rows(whole.tables)
+    assert census_in(gone, occupants, nothing, whole.tables.trait_values).traits == .Unavailable("character role map sentinel unreadable")
+}
+
+test "an operative's name and codename are kept, and a codename that is none has a reason" {
+    let made = three_characters()
+    let found = people_in(made)
+    assert found.tables.bytes == b"AliasGROUP"
+    let row = found.tables.operatives[0].clone()
+    assert row.name == .Some(engine.memory.Span { start: 0, length: 5 })
+    if row.codename is .Some(names) {
+        assert names.kind == 2
+        assert names.group == engine.memory.Span { start: 5, length: 5 }
+    } else { assert false }
+    // The name that the game has made up of it doesn't matter.
+    let other = made.clone()
+    for i in 0..4u64 { other.put_64(CODENAME_AT + engine.army.NameGroupMember.CACHED_NAME.offset + i * 8, 0x5a5a_5a5a_5a5a_5a5a) }
+    assert people_in(other).tables.operatives == found.tables.operatives
+    // Nor does the category of a commander.
+    assert people_in(made.with_32(OPERATIVE_AT + engine.army.UnitLeader.CATEGORY.offset, 0)).tables.operatives[0].codename.is_some()
+    let kind = people_in(made.with_32(CODENAME_AT + engine.army.NameGroupMember.TYPE.offset, 1))
+    assert kind.operatives == .Rows(2)
+    assert kind.tables.operatives[0].codename == .None
+    assert kind.tables.operatives[0].codename_reason == .Some("operative codename member is not type two")
+    let table = people_in(made.with_64(CODENAME_AT, 0))
+    assert table.operatives == .Rows(2)
+    assert table.tables.operatives[0].codename_reason == .Some("division name vtable mismatch")
+}
+
+/// A text in place, or elsewhere in memory when `heap` is an address.
+priv fn put_name(mut made: engine.country.Made, at: u64, text: [u8], heap: u64) {
+    if heap == 0 {
+        made.put_64(at, 0)
+        made.put_64(at + 8, 0)
+        made.put_text(at, text)
+        return
+    }
+    made.put(heap, text)
+    made.put_8(heap + text.len(), 0)
+    made.put_64(at, heap)
+    made.put_64(at + 16, text.len())
+    made.put_64(at + 24, std.num.max(text.len(), 31))
+}
+
+test "an operative that the caller has kept is stored as if it were read again" {
+    let made = three_characters()
+    let long = [0x61u8 + (i % 26).to_u8() for i in 0..300u64]
+    let occupant = occupants_in(made)[1]
+    let no_text: Vec<u8> = []
+    for (group, group_heap) in [(b"GROUP".to_vec(), 0u64), (b"GROUP-KEY-ON-THE-HEAP".to_vec(), 0x9000), (long.clone(), 0x9000)] {
+        put_name(mut made, CODENAME_AT + engine.army.NameGroupMember.FIRST_NAME_TEXT.offset, group, group_heap)
+        for (is_programmatic, name, heap) in [(0u8, no_text.clone(), 0u64), (0, b"Code".to_vec(), 0), (0, no_text.clone(), 0x9400), (0, b"Code".to_vec(), 0x9400), (0, long.clone(), 0x9400), (1, no_text.clone(), 0)] {
+            made.put_8(CODENAME_AT + engine.army.NameGroupMember.FLAG_B.offset, is_programmatic)
+            put_name(mut made, CODENAME_AT + engine.army.NameGroupMember.OVERRIDE_NAME.offset, name, heap)
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+                let first = CensusWalk.new()
+                first.operative(occupant)
+                let kept = first.last_operative()
+                assert kept.is_some()
+                if kept is .Some(held) {
+                    assert held.is_whole()
+                    assert held.definitions() == [3u32]
+                    assert held.text().len() == 5 + group.len() + name.len()
+                    let read = CensusWalk.new()
+                    read.operative(occupant)
+                    read.operative(occupant)
+                    let carried = CensusWalk.new()
+                    carried.operative(occupant)
+                    carried.carry_operative(held)
+                    let (one, _, how) = CensusWalk.finish(move read)
+                    let (two, _, same) = CensusWalk.finish(move carried)
+                    assert how == same
+                    assert one.operatives == two.operatives
+                    assert one.definitions == two.definitions
+                    assert one.bytes == two.bytes
+                }
+            }
+        }
+    }
+}
+
+test "a broken role and a broken operative each refuse their own table, a broken character both" {
+    let made = three_characters()
+    let role = people_in(made.with_64(0x5200, 1))
+    assert role.traits == .Unavailable("advisor role vtable or character parent mismatch")
+    assert role.operatives == .Rows(2)
+    assert role.tables.traits.len() == 0
+    let operative = people_in(made.with_64(0x7100, 1))
+    assert operative.traits == .Rows(3)
+    assert operative.operatives == .Unavailable("operative trait vtable mismatch")
+    let unskilled = people_in(made.with_64(OPERATIVE_AT + engine.army.UnitLeader.SKILL.offset, 0)).tables.operatives[0].clone()
+    assert unskilled.leader == .Some(CharacterInputsLeader { category: 3, owner: 9, skill_level: .None })
+    let character = people_in(made.with_32(THIRD_MAN + engine.equipment.Character.TYPE.offset, 74))
+    assert character.traits == character.operatives
+    assert character.traits != .Rows(3)
+}
+
+priv const LONG_TOKEN: [u8; 24] = b"GER_hjalmar_schacht_idea"
+priv const TOKENS: u64 = MANAGER + TOKEN_TABLE_AT
+/// The game's table with three keywords of advisors, one of which lies elsewhere in memory.
+priv fn three_tokens() -> engine.country.Made {
+    let made = engine.country.Made.new(0x1000, 0x5000)
+    made.put_64(STAGE + engine.world.GameState.CHARACTER_MANAGER.offset, MANAGER)
+    made.put_table(MANAGER, engine.equipment.CharacterManager.VTABLE_RVA)
+    made.put_64(TOKENS + TOKEN_BUCKETS_AT, 0x3000)
+    made.put_32(TOKENS + TOKEN_COUNT_AT, 3)
+    made.put_32(TOKENS + TOKEN_MASK_AT, 7)
+    made.put_8(TOKENS + TOKEN_REACH_AT, 1)
+    for (bucket, text) in [(1u64, b"b_idea".to_vec()), (4, LONG_TOKEN.to_vec()), (8, b"a_idea".to_vec())] {
+        made.put_8(0x3000 + bucket * BUCKET_STRIDE + BUCKET_DISTANCE_AT, 1)
+        put_name(mut made, 0x3000 + bucket * BUCKET_STRIDE + BUCKET_TEXT_AT, text, if text.len() > 15 { 0x5000 } else { 0 })
+    }
+    made.put_8(0x3000 + 9 * BUCKET_STRIDE + BUCKET_DISTANCE_AT, 0xff)
+    made
+}
+priv fn tokens_in(made: engine.country.Made) -> (str, AdvisorTokenTable) {
+    let table = AdvisorTokenTable.new()
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+        why = engine.country.why(try AdvisorTokens.walk(STAGE, mut table, { _manager, _header => false }))
+    }
+    (why, table)
+}
+
+test "keywords of advisors are copied whole in the order of the game's table" {
+    let (why, table) = tokens_in(three_tokens())
+    assert why == ""
+    assert [table.bytes[row.start..row.start + row.len].to_vec() for row in table.rows] == [b"b_idea".to_vec(), LONG_TOKEN.to_vec(), b"a_idea".to_vec()]
+}
+
+test "keywords that the caller still has are not read again" {
+    let made = three_tokens()
+    let table = AdvisorTokenTable.new()
+    let heard: Vec<u64> = []
+    provide { engine.memory.Memory.Recorded(made.without(0x3000, 8).image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+        assert !AdvisorTokens.walk(STAGE, mut table, { manager, _header =>
+            heard.push(manager)
+            true
+        })?
+    }
+    assert heard == [MANAGER]
+    assert table.rows.len() == 0
+}
+
+test "the game's empty table has no keywords and may not count any" {
+    let made = three_tokens()
+    made.put_64(TOKENS + TOKEN_BUCKETS_AT, NO_BUCKETS_RVA.at)
+    made.put_32(TOKENS + TOKEN_COUNT_AT, 0)
+    made.put_32(TOKENS + TOKEN_MASK_AT, 0)
+    made.put_8(TOKENS + TOKEN_REACH_AT, 0)
+    let (why, table) = tokens_in(made)
+    assert (why, table.rows.len()) == ("", 0)
+    assert tokens_in(made.with_32(TOKENS + TOKEN_COUNT_AT, 1)).0 == "advisor token table counts keys in the empty buckets"
+}
+
+test "a table of keywords that was caught while it changed is refused" {
+    let made = three_tokens()
+    let early = made.clone()
+    early.put_8(0x3000 + 2 * BUCKET_STRIDE + BUCKET_DISTANCE_AT, 0xff)
+    let unended = made.clone()
+    unended.put_8(0x5000 + 24, 0x21)
+    for (broken, reason) in [
+        (made.with_64(MANAGER, 1), "character manager vtable mismatch")
+        (made.with_32(TOKENS + TOKEN_COUNT_AT, 2), "advisor token buckets exceed the count")
+        (made.with_32(TOKENS + TOKEN_COUNT_AT, 4), "advisor token buckets differ from the count")
+        (made.with_32(TOKENS + TOKEN_COUNT_AT, 9), "advisor token count exceeds its buckets")
+        (early, "advisor token end bucket inside the table")
+    ] { assert tokens_in(broken).0 == reason }
+    assert tokens_in(unended).0 != ""
+}
+
+/// A country with two scientists, the first with four skills.
+priv fn two_scientists() -> engine.country.Made {
+    let made = engine.country.Made.new(0x1000, 0x9000)
+    made.put_list(STAGE + engine.world.GameState.COUNTRIES.offset, 0x2000, 2)
+    made.put_list(STAGE + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 2)
+    made.put_64(0x2000, std.u64.MAX)
+    made.put_64(0x2008, 0x3000)
+    made.put_32(0x2104, 1)
+    made.put_table(0x3000, engine.country.Country.VTABLE_RVA)
+    made.put_32(0x3000 + engine.country.Country.ID.offset, 1)
+    made.put_64(0x3000 + engine.country.Country.SCIENTIST_ROSTER.offset, 0x9000)
+    put_pointers(mut made, 0x9000 + ROSTER_ENTRIES_AT, 0x9200, [0x9300, 0x9400])
+    for (entry, character, id, scientist) in [(0x9300u64, 0x5000u64, 265u32, 0x7000u64), (0x9400, 0x6000, 266, 0x7400)] {
+        made.put_64(entry + ENTRY_CHARACTER_AT, character)
+        put_character(mut made, character, id)
+        made.put_64(character + engine.equipment.Character.SCIENTIST.offset, scientist)
+        made.put_table(scientist, engine.equipment.Scientist.VTABLE_RVA)
+    }
+    made.put_list(0x7000 + engine.equipment.Scientist.TRAIT_DATA.offset, 0x8800, 2)
+    made.put_list(0x7000 + engine.equipment.Scientist.SKILLS.offset, 0x8000, 4)
+    for i in 0..4u64 { made.put_32(0x8000 + i * engine.parts.ScientistSkillEntry.STRIDE + engine.parts.ScientistSkillEntry.TOKEN.offset, 22_213 + i.to_u32()) }
+    made.put_i32(0x8000 + engine.parts.ScientistSkillEntry.LEVEL.offset, 2)
+    made.put_i64(0x8000 + engine.parts.ScientistSkillEntry.STRIDE + engine.parts.ScientistSkillEntry.EXPERIENCE.offset, 21_918_000)
+    made.put_8(0x7000 + engine.equipment.Scientist.ACTIVE.offset, 253)
+    made
+}
+priv fn scientists_in(made: engine.country.Made, with_injury: bool) -> (str, ScientistRosterTables) {
+    let tables = ScientistRosterTables.new()
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try ScientistRoster.walk(STAGE, with_injury, mut tables)) }
+    (why, tables)
+}
+
+test "scientists keep the order of their country, their counts and every skill as it is" {
+    let made = two_scientists()
+    let (why, found) = scientists_in(made, true)
+    assert why == ""
+    let first = ScientistRosterRow { country: 1, ordinal: 0, character: 265, trait_count: 2, skill_count: 4, active: .Some(253), injury_days: .Some(0), template_visibility: .Some(0), template_origin: .None }
+    assert found.scientists == [first, ScientistRosterRow { ordinal: 1, character: 266, trait_count: 0, skill_count: 0, active: .Some(0), ..first }]
+    assert [(row.ordinal, row.token, row.level, row.experience_raw) for row in found.skills] == [(0u32, 22_213u32, 2, 0), (1, 22_214, 0, 21_918_000), (2, 22_215, 0, 0), (3, 22_216, 0, 0)]
+    let (_, plain) = scientists_in(made, false)
+    assert plain.scientists[0] == ScientistRosterRow { injury_days: .None, template_visibility: .None, ..first }
+    // Whether he is at work cannot be read. Everything else stands.
+    let (hidden, partly) = scientists_in(made.without(0x7000 + engine.equipment.Scientist.ACTIVE.offset, 1), true)
+    assert hidden == ""
+    assert partly.scientists == [ScientistRosterRow { active: .None, ..first }, found.scientists[1]]
+    assert partly.skills == found.skills
+}
+
+test "skills keep their sign and the whole keyword" {
+    let made = two_scientists()
+    made.put_i32(0x8000 + engine.parts.ScientistSkillEntry.LEVEL.offset, -7)
+    made.put_32(0x8000 + engine.parts.ScientistSkillEntry.TOKEN.offset, 0xdead_56c6)
+    made.put_i64(0x8000 + engine.parts.ScientistSkillEntry.EXPERIENCE.offset, std.i64.MIN)
+    assert scientists_in(made, true).1.skills[0] == SkillRow { character: 265, ordinal: 0, token: 0xdead_56c6, level: -7, experience_raw: std.i64.MIN }
+}
+
+test "a country without a list of scientists has none, and a broken list refuses the table" {
+    let made = two_scientists()
+    let (why, nobody) = scientists_in(made.with_64(0x3000 + engine.country.Country.SCIENTIST_ROSTER.offset, 0), true)
+    assert (why, nobody.scientists.len(), nobody.skills.len()) == ("", 0, 0)
+    for (broken, reason) in [
+        (made.with_64(0x9200, 0), "scientist roster entry unreadable or null")
+        (made.with_64(0x9300 + ENTRY_CHARACTER_AT, 0), "scientist roster entry has a null character")
+        (made.with_64(0x5000, 1), "scientist character vtable mismatch")
+        (made.with_64(0x7000, 1), "scientist vtable mismatch")
+        (made.with_64(0x6000 + engine.equipment.Character.SCIENTIST.offset, 0), "rostered scientist character has no scientist role")
+        (made.with_32(0x7000 + engine.equipment.Scientist.TRAIT_COUNT.offset, std.u32.MAX), "scientist trait count is negative")
+    ] { assert scientists_in(broken, true).0 == reason }
+}
+
+priv const COMMANDER: u64 = 0x1000
+priv const PERSON: u64 = 0x3000
+priv const PERSON_TEMPLATE: u64 = 0x4000
+priv const ROLE_AT: u64 = 0x5000
+priv fn one_commander() -> engine.country.Made {
+    let made = engine.country.Made.new(0x1000, 0x5000)
+    made.put_table(PERSON_TEMPLATE, engine.equipment.CharacterTemplate.VTABLE_RVA)
+    made.put_table(ROLE_AT, ROLE_VTABLE_RVA)
+    made.put_table(ROLE_AT + ROLE_VISIBLE_AT, engine.equipment.Conjunction.VTABLE_RVA)
+    made
+}
+priv fn shown_in(made: engine.country.Made) -> (u8, Option<(u64, u64, u32)>) fails { engine.memory.Refused } {
+    let names: Vec<u8> = []
+    let used: u64 = 0
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { UnitLeaderVisibility.visibility(COMMANDER, PERSON, mut names, mut used)? }
+}
+
+test "a commander's own role decides whether he is shown, and else the one of his character's template" {
+    let made = one_commander()
+    assert shown_in(made)? == (0u8, .None)
+    let own = made.with_64(COMMANDER + engine.army.UnitLeader.VISIBILITY_CHOICE.offset, ROLE_AT)
+    assert shown_in(own)? == (2u8, .None)
+    let linked = made.clone()
+    linked.put_8(COMMANDER + engine.army.UnitLeader.TEMPLATE_VISIBILITY.offset, 1)
+    linked.put_64(PERSON + engine.equipment.Character.TEMPLATE.offset, PERSON_TEMPLATE)
+    // The game makes characters whose template says nothing of a commander.
+    assert shown_in(linked)? == (0u8, .None)
+    assert engine.country.why(try shown_in(linked.with_64(PERSON_TEMPLATE, 0x1234))) == "character template identity mismatch"
+    linked.put_64(PERSON_TEMPLATE + TEMPLATE_ROLE_AT, ROLE_AT)
+    assert shown_in(linked)? == (2u8, .None)
+    assert engine.country.why(try shown_in(linked.with_64(ROLE_AT, 0x1234))) == "unit leader role identity mismatch"
+}

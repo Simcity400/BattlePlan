@@ -1,0 +1,13 @@
+unit = "E13"
+folders = ["pkg/engine/research", "pkg/engine/projects"]
+rust = "research GAME_FILE TRACE CAPTURES SEEDS RATE OUT"
+blood = "parity_e13 GAME_FILE TRACE CAPTURES SEEDS RATE OUT"
+inputs = "Z6's recorded runs of the game; the Rust side is an example of trace-replay that blood/apps/parity/E13/reference.py lays into a checkout of blood/Z6-recorder"
+
+[[case]]
+kind = "trace"
+what = "every reader of both folders at each of the 26 hours of the recorded day"
+
+[[case]]
+kind = "trace"
+what = "every reader again in the memory of the last hour with changed and missing words: rows or the words of the refusal"

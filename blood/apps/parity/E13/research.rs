@@ -1,6 +1,7 @@
 #![allow(warnings)]
 #[macro_use]
 mod line;
+mod made;
 mod pages;
 mod projects;
 mod rows;
@@ -329,8 +330,9 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [exe, trace, captures, seeds, rate, out] = &args[..] else { return Err("usage: research GAME_EXE TRACE CAPTURES SEEDS RATE OUT".into()) };
-    let (captures, seeds, rate): (u32, u64, u64) = (captures.parse()?, seeds.parse()?, rate.parse()?);
+    let [exe, trace, captures, seeds, rate, out, games] = &args[..] else { return Err("usage: research GAME_EXE TRACE CAPTURES SEEDS RATE OUT GAMES".into()) };
+    let (captures, seeds, rate, games): (u32, u64, u64, u64) = (captures.parse()?, seeds.parse()?, rate.parse()?, games.parse()?);
+    let beside = std::path::Path::new(out).with_file_name("edits");
     let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
     let file = std::fs::read(trace)?;
     let mut reader = Reader::new(&file)?;
@@ -348,12 +350,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         while let Some(more) = next.take_if(|step| step.kind == MORE) { memory.apply(&more); next = reader.next()?; }
         if step.kind != Kind::GateClosed as u32 || step.what != 1 { continue }
         let state = step.long(0) as usize;
-        let mut text = format!("hour {}\n", step.hour);
-        hour(&Damaged { inner: &memory, seed: 0, rate }, base, state, &mut text);
-        to.write_all(text.as_bytes())?;
+        if games == 0 {
+            let mut text = format!("hour {}\n", step.hour);
+            hour(&Damaged { inner: &memory, seed: 0, rate }, base, state, &mut text);
+            to.write_all(text.as_bytes())?;
+        }
         for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((captured, hole)); }
         captured += 1;
         if captured == captures {
+            for game in 1..=games {
+                let edits = made::make(&memory, base, state, game, &countries(&memory, base, state));
+                std::fs::write(beside.with_extension(game.to_string()), made::write(&edits))?;
+                let edited = made::Edited { inner: &memory, edits };
+                for seed in 0..=seeds {
+                    let mut text = format!("seed {}\n", game * 1_000 + seed);
+                    hour(&Damaged { inner: &edited, seed, rate }, base, state, &mut text);
+                    to.write_all(text.as_bytes())?;
+                }
+                memory.told.borrow_mut().holes.clear();
+            }
+            if games != 0 { break }
             for seed in 1..=seeds {
                 let mut text = format!("seed {seed}\n");
                 hour(&Damaged { inner: &memory, seed, rate }, base, state, &mut text);

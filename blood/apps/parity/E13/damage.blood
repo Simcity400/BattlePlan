@@ -1,4 +1,5 @@
-/// The memory of the trace in which some words have changed or are gone, always the same ones for a seed.
+/// The memory of the trace in which some words have changed or are gone, always the same ones for a seed, or in which a file
+/// has put other objects.
 namespace parity_e13
 
 /// Reads that the Rust side made in one hour and the trace could not answer, by where they begin. A read of ours that holds a
@@ -84,6 +85,63 @@ priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64, holes: Ho
             if place / 8 != word { continue }
             let shift = place % 8 * 8
             to[i] = (to[i] & (keep >> shift).to_u8()) ^ (turn >> shift).to_u8()
+        }
+    }
+    true
+}
+
+/// Bytes that a file puts into memory: stretches in address order that do not touch.
+struct Edits { starts: Vec<u64>, stretches: Vec<Vec<u8>> }
+
+/// A line for each stretch: the address, then the bytes in hexadecimal digits.
+fn Edits.parse(text: str) -> Edits {
+    let edits = Edits { starts: [], stretches: [] }
+    let words = game.text.words(text)
+    for i in 0..words.len() / 2 {
+        let digits = std.bytes.of_str(words[i * 2 + 1])
+        edits.starts.push(std.num.parse_u64(words[i * 2]) ?? 0)
+        edits.stretches.push([digit(digits[at * 2]) * 16 + digit(digits[at * 2 + 1]) for at in 0..digits.len() / 2])
+    }
+    edits
+}
+priv fn digit(letter: u8) -> u8 { if letter >= 0x61 { letter - 0x61 + 10 } else { letter - 0x30 } }
+
+layer Edited(edits: view Edits): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if read_edited(address, mut bytes[..width], edits) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_edited(address, mut to, edits) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !read_edited(objects[i].wrapping_add(part.from), mut to[at..at + part.length], edits) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+
+/// What the file does not put comes from the memory below, piece by piece.
+priv fn read_edited(address: u64, mut to: [u8], edits: Edits) -> bool needs { engine.memory.Memory } {
+    if to.len() == 0 { return true }
+    if !engine.memory.is_readable_range(address, to.len()) { return false }
+    let end = address + to.len()
+    let next = std.slice.partition_point(edits.starts.view_of()) { start => start <= address }
+    if next > 0 && edits.starts[next - 1] + edits.stretches[next - 1].len() > address { next -= 1 }
+    let at = address
+    while at < end {
+        if next < edits.starts.len() && edits.starts[next] <= at {
+            let stop = std.num.min(edits.starts[next] + edits.stretches[next].len(), end)
+            sys.bytes.copy(mut to[at - address..stop - address], edits.stretches[next][at - edits.starts[next]..stop - edits.starts[next]])
+            at = stop
+            next += 1
+        } else {
+            let stop = if next < edits.starts.len() { std.num.min(edits.starts[next], end) } else { end }
+            if !engine.memory.Memory.copy(at, mut to[at - address..stop - address]) { return false }
+            at = stop
         }
     }
     true

@@ -124,7 +124,7 @@ test "two projects with one number are refused when the table is whole, and a pa
 
 /// The state of a machine at 0x1000.
 priv fn state_in(made: engine.country.Made) -> ProjectStateMachineState fails { engine.memory.Refused } {
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
         let copies = engine.memory.gather([0x1000u64], ProjectStateMachine.FIELDS)
         machine_state(copies, 0, need(read_phase(current_state(copies, 0)), "phase")?, machine_sites()?)?
     }
@@ -166,7 +166,7 @@ test "what a context does not have is not read, and what it has is exact" {
     let absent = made.clone()
     for number in [CONTEXT_COUNTRY.offset, CONTEXT_SCIENTIST.offset, CONTEXT_STATE.offset] { absent.put_8(0x2000 + number + 4, 0) }
     let holed = absent.without(0x2000 + CONTEXT_COUNTRY.offset, 4).without(0x2000 + CONTEXT_SCIENTIST.offset, 4).without(0x2000 + CONTEXT_STATE.offset, 4)
-    provide { engine.memory.Memory.Recorded(holed.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+    provide { engine.memory.Memory.Recorded(holed.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
         assert read_context(0x2000)? == ProjectContextRow {
             province: -7
             progress: -1
@@ -179,11 +179,11 @@ test "what a context does not have is not read, and what it has is exact" {
             state_reference: .None
         }
     }
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
         let row = read_context(0x2000)?
         assert (row.country_present, row.country_reference) == (0xffu8, .Some(std.u32.MAX))
     }
-    provide { engine.memory.Memory.Recorded(made.without(0x2000 + CONTEXT_COUNTRY.offset, 4).image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+    provide { engine.memory.Memory.Recorded(made.without(0x2000 + CONTEXT_COUNTRY.offset, 4).image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
         assert engine.country.why(try read_context(0x2000)) == "project context present payload unreadable"
     }
 }
@@ -194,12 +194,12 @@ test "a history row keeps its place, and both of its method tables are checked" 
     made.put_64(0x2008, std.u64.MAX)
     made.put_table(0x2000 + HISTORY_CONTEXT.offset, CONTEXT_VTABLE_RVA)
     made.put_i32(0x2000 + HISTORY_DATE.offset, std.i32.MIN)
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
         let row = read_history(0x2000, 3, 4, 5)?
         assert (row.owner, row.project, row.ordinal) == (3u32, 4u32, 5u32)
         assert (row.prototype_reward_handle, row.option_handle, row.date) == (std.u32.MAX, std.u32.MAX, std.i32.MIN)
     }
-    provide { engine.memory.Memory.Recorded(made.with_64(0x2000 + HISTORY_CONTEXT.offset, 0).image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+    provide { engine.memory.Memory.Recorded(made.with_64(0x2000 + HISTORY_CONTEXT.offset, 0).image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
         assert engine.country.why(try read_history(0x2000, 3, 4, 5)) == "project context vtable unreadable or mismatched"
     }
 }
@@ -214,11 +214,11 @@ test "the reward that waits is found by its place in the definition, not by its 
         made.put_64(0x2000 + i * DEFINITION_REWARD_STRIDE, 0x3000 + i * 0x1000)
         made.put_32(0x3000 + i * 0x1000 + engine.parts.Project.REWARD_TOKEN.offset, 77)
     }
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
         assert Project.pending_reward_ordinal(0x1000, 0x4000)? == 1
         assert engine.country.why(try Project.pending_reward_ordinal(0x1000, 0x6000)) == "pending reward object is absent from its template"
     }
-    provide { engine.memory.Memory.Recorded(made.with_64(definition, 0).image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+    provide { engine.memory.Memory.Recorded(made.with_64(definition, 0).image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
         assert engine.country.why(try Project.pending_reward_ordinal(0x1000, 0x4000)) == "pending reward template identity mismatch"
     }
 }
