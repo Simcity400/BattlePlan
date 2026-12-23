@@ -1,3 +1,4 @@
+/// What the levels of commanders cost and give.
 namespace content.names.unit_leader.skills
 
 @derive(Copy, Eq, Ord)
@@ -9,12 +10,108 @@ pub enum Component {
     Maneuvering
     Coordination
 }
+fn component_of(word: str) -> Option<Component> {
+    match word {
+        "leader_attack_skills" => .Some(.Attack)
+        "leader_defense_skills" => .Some(.Defense)
+        "leader_planning_skills" => .Some(.Planning)
+        "leader_logistics_skills" => .Some(.Logistics)
+        "leader_maneuvering_skills" => .Some(.Maneuvering)
+        "leader_coordination_skills" => .Some(.Coordination)
+        _ => .None
+    }
+}
+priv fn Component.key(component: Component) -> str {
+    match component {
+        .Attack => "leader_attack_skills"
+        .Defense => "leader_defense_skills"
+        .Planning => "leader_planning_skills"
+        .Logistics => "leader_logistics_skills"
+        .Maneuvering => "leader_maneuvering_skills"
+        .Coordination => "leader_coordination_skills"
+    }
+}
+/// The kind of commander: 0 field marshals, 1 generals, 2 admirals, 3 operatives.
+fn leader_category(word: str) -> Option<i32> {
+    match word { "field_marshal" => .Some(0), "corps_commander" => .Some(1), "navy" => .Some(2), "operative" => .Some(3), _ => .None }
+}
 
-pub struct Skills {}
+@derive(Eq, Default)
+pub struct Skills {
+    /// The experience by kind of commander and level.
+    priv costs: std.BTreeMap<(i32, i32), i32>
+    /// By component, kind of commander and level.
+    priv components: std.BTreeMap<(Component, i32, i32), content.script.modifiers.Modifiers>
+    priv unavailable: bool
+    conditions: Vec<content.names.unit_leader.Conditional>
+    component_conditions: Vec<content.names.unit_leader.Conditional>
+    priv warnings: Vec<str>
+}
 
-pub fn Skills.warnings(skills: Skills) -> [str] from { skills } { sys.missing() }
-pub fn Skills.conditions(skills: Skills) -> [content.names.unit_leader.Conditional] from { skills } { sys.missing() }
-pub fn Skills.component_conditions(skills: Skills) -> [content.names.unit_leader.Conditional] from { skills } { sys.missing() }
-pub fn Skills.component_modifiers(skills: Skills, component: Component, level: i32, category: i32) -> Option<view content.script.modifiers.Modifiers> from { skills } fails { content.Refused } { sys.missing() }
-pub fn Skills.components(skills: Skills) -> Vec<(Component, i32, i32, view content.script.modifiers.Modifiers)> from { skills } fails { content.Refused } { sys.missing() }
-pub fn Skills.next_required_experience(skills: Skills, level: i32, category: i32) -> Option<Option<i32>> { sys.missing() }
+pub fn Skills.warnings(skills: Skills) -> [str] from { skills } { skills.warnings }
+pub fn Skills.conditions(skills: Skills) -> [content.names.unit_leader.Conditional] from { skills } { skills.conditions }
+pub fn Skills.component_conditions(skills: Skills) -> [content.names.unit_leader.Conditional] from { skills } { skills.component_conditions }
+
+pub fn Skills.component_modifiers(skills: Skills, component: Component, level: i32, category: i32) -> Option<view content.script.modifiers.Modifiers> from { skills } fails { content.Refused } {
+    if skills.unavailable || category < 0 || category >= 4 { fail content.Refused { why: "the component skill table or category is unavailable" } }
+    skills.components.get_view((component, category, level))
+}
+/// Every level of every component: component, kind of commander, level and what it gives.
+pub fn Skills.components(skills: Skills) -> Vec<(Component, i32, i32, view content.script.modifiers.Modifiers)> from { skills } fails { content.Refused } {
+    if skills.unavailable { fail content.Refused { why: "the component skill table is unavailable" } }
+    let keys: Vec<(Component, i32, i32)> = []
+    skills.components.for_each { key, _ => keys.push(key) }
+    let out: Vec<(Component, i32, i32, view content.script.modifiers.Modifiers)> = []
+    for at in 0..keys.len() { if skills.components.get_view(keys[at]) is .Some(modifiers) { out.push((keys[at].0, keys[at].1, keys[at].2, modifiers)) } }
+    out
+}
+/// The experience for the level after this one; the inner value is empty if there is none.
+pub fn Skills.next_required_experience(skills: Skills, level: i32, category: i32) -> Option<Option<i32>> {
+    if skills.unavailable || category < 0 || category >= 4 { .None } else { .Some(skills.costs.get_cloned((category, level.wrapping_add(1)))) }
+}
+
+/// Reads a table of levels; without a component it is that of the costs.
+fn Skills.read(mut skills: Skills, levels: [content.parser.Item], path: str, component: Option<Component>) {
+    let table = if component is .Some(component) { component.key() } else { "leader_skills" }
+    for definition in levels {
+        let key: Vec<u8> = if definition.key is .Some(key) { key.clone() } else { [] }
+        let name = content.script.native.lossy(key)
+        let level = content.parser.decimal_i32(key)
+        if level <= 0 {
+            skills.note("$path: $table key $name reads level $level, not a positive level; the game reports it and skips its block")
+            continue
+        }
+        if definition.value is .Block(fields) { skills.read_level(fields, path, "$table level $name", component, level) }
+    }
+}
+priv fn Skills.read_level(mut skills: Skills, fields: [content.parser.Item], path: str, place: str, component: Option<Component>, level: i32) {
+    let cost: i32 = 0
+    let category: i32 = 4
+    let modifiers = content.script.modifiers.Modifiers.default()
+    for field in fields {
+        let value: Vec<u8> = if field.value.scalar() is .Some(value) { value.to_vec() } else { [] }
+        let word = if field.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" }
+        match word {
+            "cost" => match content.parser.scan_i32(value) {
+                .Stored(read) => cost = read
+                .End => {}
+                .NoMatch => skills.note("$path: $place cost ${content.script.native.lossy(value)} does not scan as an integer; the game reports it and keeps $cost")
+            }
+            "type" => if leader_category(field.value_keyword() ?? "") is .Some(named) { category = named } else {
+                let mark = if field.quoted() { " (quoted)" } else { "" }
+                skills.note("$path: $place type ${content.script.native.lossy(value)}$mark is not a leader-category keyword; the game reports it and the level keeps its category")
+            }
+            "modifier" => if component is .Some(_) && field.value.items() is .Some(items) { modifiers.read_all(items) }
+            _ => {}
+        }
+    }
+    if category == 4 { return }
+    if component is .Some(component) { skills.components.insert((component, category, level), modifiers) } else { skills.costs.insert((category, level), cost) }
+}
+priv fn Skills.note(mut skills: Skills, what: str) { skills.warn("Commander skill levels: $what.") }
+priv fn Skills.warn(mut skills: Skills, move warning: str) { if !skills.warnings.contains(warning) { skills.warnings.push(warning) } }
+/// Nobody can say what the levels are, for this reason.
+fn Skills.refuse(mut skills: Skills, reason: str) {
+    skills.unavailable = true
+    skills.warn("Commander skill progress unavailable: $reason")
+}

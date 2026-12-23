@@ -1,0 +1,589 @@
+/// Fills the equipment database file by file, in the game's order.
+namespace content.names.equipment
+
+/// What an entry of `duplicate_archetypes` asks for.
+priv struct Duplicate {
+    token: content.parser.Token
+    name: Vec<u8>
+    archetype: Option<content.parser.Token>
+    only_archetype: bool
+    no_slots: bool
+    category: u64
+    sprite: Vec<u8>
+    air_map_icon_frame: Option<i32>
+    /// For stats, by their number.
+    operations: Vec<(u64, Operation, i64)>
+}
+@derive(Copy, Eq)
+priv enum Operation { Set, Multiply, Add }
+
+priv struct ReadFile { bytes: Vec<u8>, read: content.script.native.Read, reading: Reading }
+
+/// Reads the whole database. Where it cannot be followed to its end, `lost` says why.
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database.new()
+    if (try content.script.equipment_stats.verified(layers.words())) is .Err(refused) {
+        database.lost = .Some("its start, because it is not read: ${refused.why}")
+        return database
+    }
+    let paths = files(layers)?
+    let loaded = std.tasks.par_map(paths) { path => try read_one(layers, path, names) }
+    let at: u64 = 0
+    for file in move loaded {
+        match move file {
+            .Ok(file) => database.read_file(layers.words(), std.text.from_utf8_lossy(paths[at]), names, file)
+            .Err(failure) => fail failure
+        }
+        if database.lost is .Some(_) { return database }
+        at += 1
+    }
+    database.finalize()
+    database
+}
+priv fn read_one(layers: content.layers.Layers, path: Vec<u8>, names: content.script.key_names.KeyNames) -> ReadFile needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    let (read, reading) = parse(layers.words(), bytes, names, std.BTreeSet.new())
+    ReadFile { bytes, read, reading }
+}
+priv fn parse(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames, move decided: std.BTreeSet<u64>) -> (content.script.native.Read, Reading) {
+    let reading = Reading.new(decided)
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(Node.Top), .Some(names), { node, field => shape(words, node, field, mut reading) })
+    (read, reading)
+}
+
+/// Loads a file, and reads it again as long as a slot turns out to be known already that was taken as new.
+priv fn Database.read_file(mut database: Database, words: content.script.Vocabulary, path: str, names: content.script.key_names.KeyNames, move file: ReadFile) {
+    let ReadFile { bytes, read, reading } = move file
+    let decided: std.BTreeSet<u64> = std.BTreeSet.new()
+    loop {
+        if reading.assumed.is_empty() {
+            database.load_file(words, path, read, reading)
+            return
+        }
+        let loaded = database.clone()
+        loaded.load_file(words, path, read, reading)
+        let wrong: Vec<u64> = []
+        for index in reading.assumed { if index < loaded.slot_trace.len() && loaded.slot_trace[index] { wrong.push(index) } }
+        if wrong.is_empty() {
+            database = loaded
+            return
+        }
+        let is_clean = read.unsettled is .None && read.misreads.is_empty() && !read.has_variables && loaded.lost is .None
+        for index in wrong {
+            let _ = decided.insert(index)
+            if !is_clean { break }
+        }
+        let (next_read, next_reading) = parse(words, bytes, names, decided.clone())
+        read = next_read
+        reading = next_reading
+    }
+}
+
+priv fn Database.load_file(mut database: Database, words: content.script.Vocabulary, path: str, read: content.script.native.Read, reading: Reading) {
+    database.slot_trace.clear()
+    for misread in read.misreads { database.misreads.push("$path ${misread.text()}") }
+    let lost: Option<str> = if read.unsettled is .Some(cause) { .Some(cause.text()) } else { reading.undecided.clone() }
+    if lost is .Some(lost) {
+        database.lost = .Some("$path $lost")
+        return
+    }
+    for item in read.items {
+        let .Some(entries) = item.value.items() else { continue }
+        if (try database.load_table(words, path, item, entries)) is .Err(refused) {
+            database.lost = .Some("$path: ${refused.why}")
+            return
+        }
+    }
+}
+priv fn Database.load_table(mut database: Database, words: content.script.Vocabulary, path: str, table: content.parser.Item, entries: [content.parser.Item]) fails { content.Refused } {
+    if table.keyword_is("equipments") {
+        for entry in entries { database.load_equipment(words, path, entry)? }
+    } else if table.keyword_is("upgrades") {
+        for entry in entries { database.load_upgrade(words, entry) }
+    } else if table.keyword_is("equipment_modules") {
+        database.load_modules(words, entries)
+    } else if table.keyword_is("duplicate_archetypes") {
+        database.load_duplicates(words, path, entries)?
+    }
+}
+
+/// A key as the C library sees it.
+priv fn plain_key(item: content.parser.Item) -> Vec<u8> { if item.key is .Some(key) { content.parser.c_string(key).to_vec() } else { [] } }
+/// The texts of a field that takes one value or a list, and which of them are quoted.
+priv fn texts_of(field: content.parser.Item) -> Vec<(Vec<u8>, bool)> {
+    if field.value.scalar() is .Some(text) { return [(text.to_vec(), field.quoted())] }
+    let texts: Vec<(Vec<u8>, bool)> = []
+    if field.value.items() is .Some(items) {
+        for item in items {
+            let text: Vec<u8> = if item.value.scalar() is .Some(text) { text.to_vec() } else { [] }
+            texts.push((text, item.quoted()))
+        }
+    }
+    texts
+}
+priv fn word_of(item: content.parser.Item) -> str { if item.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" } }
+
+priv fn Database.load_upgrade(mut database: Database, words: content.script.Vocabulary, entry: content.parser.Item) {
+    if content.parser.Token.register(plain_key(entry)) is .Name(name) {
+        if entry.value.items() is .Some(fields) {
+            database.upgrades.insert(name.clone(), Upgrade { stats: content.names.equipment.design.StatGroup.read(words, fields, true), design: content.names.equipment.design.UpgradeDesign.read(fields) })
+        } else {
+            database.upgrades.insert(name.clone(), Upgrade { stats: content.names.equipment.design.StatGroup.read(words, [], true), design: content.names.equipment.design.UpgradeDesign.read([]) })
+        }
+    }
+}
+
+priv fn Database.load_modules(mut database: Database, words: content.script.Vocabulary, entries: [content.parser.Item]) {
+    let limit: Option<Vec<content.parser.Item>> = .None
+    for entry in entries {
+        if entry.keyword_is("limit") { limit = .Some(if entry.value.items() is .Some(fields) { fields.to_vec() } else { [] }) } else { database.load_module(words, entry) }
+    }
+    if limit is .Some(_) {
+        for entry in entries {
+            if entry.keyword_is("limit") { continue }
+            let (at, known) = database.module_place(content.parser.lower(plain_key(entry)))
+            if known { database.modules[at].conditions.limit = limit.clone() }
+        }
+    }
+}
+priv fn Database.load_module(mut database: Database, words: content.script.Vocabulary, entry: content.parser.Item) {
+    let spelling = plain_key(entry)
+    let fields: Vec<content.parser.Item> = if entry.value.items() is .Some(fields) { fields.to_vec() } else { [] }
+    let mask: u64 = 0
+    let conditions = ModuleConditions.default()
+    for field in fields {
+        if field.keyword_is("add_equipment_type") { mask = category_list(words, field) }
+        if field.keyword_is("allowed") && field.value.items() is .Some(triggers) { for trigger in triggers { conditions.allowed.push(trigger.clone()) } }
+    }
+    let folded = content.parser.lower(spelling)
+    let (at, known) = database.module_place(folded)
+    let module = Module {
+        folded, spelling, number: database.modules.len(), mask, conditions
+        design: content.names.equipment.design.ModuleDesign.read(words, fields)
+        stats: content.names.equipment.design.StatGroup.read(words, fields, false)
+    }
+    if known {
+        module.spelling = database.modules[at].spelling.clone()
+        module.number = database.modules[at].number
+        database.modules[at] = module
+    } else {
+        database.modules.insert(at, module) catch { std.NotFound {} => return }
+    }
+}
+
+priv fn Database.register(mut database: Database, move name: Vec<u8>) -> u64 {
+    let at = database.equipment.len()
+    database.by_name.insert(content.parser.lower(name), at)
+    database.equipment.push(Equipment.new(name, at))
+    at
+}
+/// Equipment that is defined again starts over, but the game keeps its figures and some of its names.
+priv fn Database.start_over(mut database: Database, at: u64) {
+    for alias in database.equipment[at].aliases.clone() { let _ = database.by_name.remove(alias) }
+    let old = database.equipment[at].clone()
+    let fresh = Equipment.new(old.name.clone(), at)
+    fresh.model = old.model.clone()
+    fresh.variant_name = old.variant_name.clone()
+    fresh.derived_variant_name = old.derived_variant_name.clone()
+    fresh.visual_level = old.visual_level
+    fresh.model_priority = old.model_priority
+    fresh.depth = old.depth
+    fresh.stats = old.stats
+    database.equipment[at] = fresh
+}
+
+priv fn Database.load_equipment(mut database: Database, words: content.script.Vocabulary, path: str, entry: content.parser.Item) fails { content.Refused } {
+    let key = plain_key(entry)
+    let at = database.get(key) ?? std.u64.MAX
+    if at == std.u64.MAX { at = database.register(key) } else { database.start_over(at) }
+    let name = content.script.native.lossy(database.equipment[at].name)
+    if entry.value.items() is .Some(fields) {
+        for field in fields {
+            if field.keyword() is .None { continue }
+            for what in database.load_field(words, at, name, word_of(field), field)? { database.misreads.push("$path: equipment $name: $what") }
+        }
+    }
+    for forbidden in content.script.equipment_stats.FORBIDDEN_RELIABILITY_SCALED_STATS {
+        for place in 0..database.equipment[at].scaled_by_reliability.len() {
+            if database.equipment[at].scaled_by_reliability[place].index != forbidden { continue }
+            let metadata = content.script.equipment_stats.stat_metadata(words)?
+            let stat = if forbidden < metadata.len() { metadata[forbidden].0.clone() } else { "unknown" }
+            database.misreads.push("$path: equipment $name: '$stat' is not supported in 'scaled_by_reliability'")
+            database.equipment[at].scaled_by_reliability[place].value = 0
+            break
+        }
+    }
+    database.equipment[at].floor_build_cost()
+    for alias in database.equipment[at].aliases.clone() { database.by_name.insert(alias.clone(), at) }
+}
+
+/// Takes in one field and returns what the game reports about it.
+priv fn Database.load_field(mut database: Database, words: content.script.Vocabulary, at: u64, name: str, word: str, field: content.parser.Item) -> Vec<str> fails { content.Refused } {
+    let text: Vec<u8> = if field.value.scalar() is .Some(text) { text.to_vec() } else { b"{".to_vec() }
+    let string: Vec<u8> = field.value.read_string() ?? b"{".to_vec()
+    let notes: Vec<str> = []
+    match word {
+        "supply_truck" => if text == b"yes" { database.equipment[at].supply_truck = true } else if text == b"no" { database.equipment[at].supply_truck = false }
+        "carrier_capable" => if content.parser.read_bool(text) is .Some(said) { database.equipment[at].carrier_capable = said }
+        "is_buildable" => if content.parser.read_bool(text) is .Some(said) { database.equipment[at].is_buildable = said }
+        "is_archetype" => {
+            if content.parser.read_bool(text) is .Some(said) { database.equipment[at].is_archetype = said }
+            if database.equipment[at].is_archetype { database.equipment[at].archetype = .Some(at) }
+        }
+        "archetype" | "parent" | "family" => database.link(at, word, string, mut notes)
+        "sprite" => database.equipment[at].sprite = string.clone()
+        "interface_category" => database.equipment[at].interface_category = string.clone()
+        "model" => database.equipment[at].model = string.clone()
+        "variant_name" => database.equipment[at].variant_name = string.clone()
+        "derived_variant_name" => database.equipment[at].derived_variant_name = string.clone()
+        "alias" => for one in texts_of(field) {
+            match content.parser.Token.c_str(one.0) {
+                .Name(alias) => database.equipment[at].aliases.push(alias.clone())
+                .Rejected => {
+                    let why = "equipment $name alias "
+                    content.push_quoted(mut why, content.script.native.lossy(one.0))
+                    fail content.Refused { why: "$why registers token 0; type registration indexes the text of that token, which the content does not give" }
+                }
+            }
+        }
+        "visual_level" => if content.parser.scan_i32(text) is .Stored(value) { database.equipment[at].visual_level = value }
+        "air_map_icon_frame" => if content.parser.scan_i32(text) is .Stored(value) { database.equipment[at].air_map_icon_frame = value }
+        "visual_tech_level_addition" => if content.parser.scan_i32(text) is .Stored(value) { database.equipment[at].visual_tech_level_addition = value }
+        "allowed_types" => database.equipment[at].allowed_types = category_list(words, field)
+        "type_override" => database.equipment[at].type_override = content.parser.lower(string)
+        "module_add_stats_multiplier" | "module_multiply_stats_multiplier" | "scaled_by_reliability" => if field.value.items() is .Some(fields) { database.equipment[at].take_terms(words, word, fields) }
+        "module_slots" => database.load_slots(at, field, mut notes)
+        "can_convert_from" => if field.value.items() is .Some(items) {
+            for item in items { if item.value.scalar() is .Some(source) { database.equipment[at].can_convert_from.push(content.parser.c_string(source).to_vec()) } }
+        }
+        "upgrades" => if field.value.items() is .Some(items) { for item in items { if item.value.scalar() is .Some(upgrade) { database.add_upgrade(at, upgrade, mut notes) } } }
+        "module_count_limit" => if field.value.items() is .Some(fields) && content.names.equipment.validity.ModuleCountLimit.read(fields) is .Some(limit) {
+            let place: u64 = 0
+            while place < database.equipment[at].module_count_limits.len() && database.equipment[at].module_count_limits[place].key != limit.key { place += 1 }
+            if place < database.equipment[at].module_count_limits.len() { database.equipment[at].module_count_limits[place] = limit.clone() } else { database.equipment[at].module_count_limits.push(limit.clone()) }
+        }
+        "type" => for one in texts_of(field) {
+            let mask = token_category(words, one.0, one.1)
+            if mask == 0 { notes.push("type ${content.script.native.lossy(one.0)} is no equipment category; the category reader reports it") }
+            database.equipment[at].category = database.equipment[at].category | mask
+        }
+        "default_modules" => if field.value.items() is .Some(items) { for item in items { database.equipment[at].set_default_module(item) } }
+        "naval_dominance_factor" => database.equipment[at].naval_dominance_factor = .Some(content.names.equipment.design.number(field))
+        _ => if stat_of(words, word) is .Some(stat) {
+            if content.parser.script_fixed5(text) is .Some(value) {
+                database.equipment[at].stats[stat] = value
+            } else {
+                notes.push("$word ${content.script.native.lossy(text)} does not scan, so the stat keeps ${database.equipment[at].stats[stat]}")
+            }
+        } else if word == "manpower" {
+            database.equipment[at].manpower = .Some(content.names.equipment.design.number(field))
+        } else if word == "resources" {
+            content.names.equipment.design.read_resources(mut database.equipment[at].resources, field)
+        } else if word == "modifier_stat" {
+            if !database.equipment[at].off_sheet.contains(b"modifier_stat".to_vec()) { database.equipment[at].off_sheet.push(b"modifier_stat".to_vec()) }
+        }
+    }
+    notes
+}
+
+/// The fields that name other equipment, which must be known by then.
+priv fn Database.link(mut database: Database, at: u64, word: str, string: Vec<u8>, mut notes: Vec<str>) {
+    let shown = content.script.native.lossy(string)
+    let .Some(found) = database.get(string) else {
+        notes.push(match word {
+            "archetype" => "archetype $shown is no equipment defined before it when it is read, which the equipment reader reports, keeping its archetype"
+            "parent" => "parent $shown is no equipment defined before it, which the equipment reader reports, keeping its parent"
+            _ => "family $shown is no equipment defined before it, which the equipment reader reports, keeping its family"
+        })
+        return
+    }
+    match word {
+        "archetype" => if database.equipment[found].is_archetype {
+            let archetype = database.equipment[found].clone()
+            database.equipment[at].archetype = .Some(found)
+            database.equipment[at].can_convert_from = archetype.can_convert_from.clone()
+            database.equipment[at].stats = archetype.stats
+            database.equipment[at].module_add_stats_multiplier = archetype.module_add_stats_multiplier.clone()
+            database.equipment[at].module_multiply_stats_multiplier = archetype.module_multiply_stats_multiplier.clone()
+            database.equipment[at].scaled_by_reliability = archetype.scaled_by_reliability.clone()
+            database.equipment[at].unread_terms = archetype.unread_terms.clone()
+            database.equipment[at].unread_multipliers = archetype.unread_multipliers.clone()
+            if database.equipment[at].sprite.is_empty() { database.equipment[at].sprite = archetype.sprite.clone() }
+        } else {
+            notes.push("archetype $shown is not an archetype when it is read, which the equipment reader reports, keeping its archetype")
+        }
+        "parent" => {
+            database.equipment[at].parent = found
+            if database.equipment[at].archetype is .None { database.equipment[at].archetype = database.equipment[found].archetype }
+        }
+        _ => database.equipment[at].family = found
+    }
+}
+priv fn Database.add_upgrade(mut database: Database, at: u64, text: [u8], mut notes: Vec<str>) {
+    let shown = content.script.native.lossy(content.parser.c_string(text))
+    if content.parser.Token.c_str(text) is .Name(name) && database.upgrades.get_view(name) is .Some(_) {
+        if database.equipment[at].upgrades.contains(name) { notes.push("upgrade $shown is listed again, which the equipment reader reports, skipping it") } else { database.equipment[at].upgrades.push(name.clone()) }
+    } else {
+        notes.push("upgrade $shown is no known upgrade, which the equipment reader reports, skipping it")
+    }
+}
+priv fn Equipment.take_terms(mut equipment: Equipment, words: content.script.Vocabulary, word: str, fields: [content.parser.Item]) {
+    match word {
+        "module_add_stats_multiplier" => for unread in content.names.equipment.design.read_entries(words, mut equipment.module_add_stats_multiplier, fields) { equipment.unread_multipliers.push((.Add, unread.0, unread.1.clone())) }
+        "module_multiply_stats_multiplier" => for unread in content.names.equipment.design.read_entries(words, mut equipment.module_multiply_stats_multiplier, fields) { equipment.unread_multipliers.push((.Multiply, unread.0, unread.1.clone())) }
+        _ => for unread in content.names.equipment.design.read_entries(words, mut equipment.scaled_by_reliability, fields) { equipment.unread_terms.push(unread.clone()) }
+    }
+}
+priv fn Equipment.set_default_module(mut equipment: Equipment, item: content.parser.Item) {
+    let slot = plain_key(item)
+    let module: Vec<u8> = if item.value.scalar() is .Some(text) { content.parser.c_string(text).to_vec() } else { [] }
+    let token = content.parser.Token.register(slot)
+    for place in 0..equipment.default_modules.len() {
+        if content.parser.Token.register(equipment.default_modules[place].0) == token {
+            equipment.default_modules[place].1 = module
+            return
+        }
+    }
+    equipment.default_modules.push((slot, module))
+}
+
+priv fn Equipment.slot_place(equipment: Equipment, token: content.parser.Token) -> Option<u64> {
+    for place in 0..equipment.module_slots.len() { if content.parser.Token.register(equipment.module_slots[place]) == token { return .Some(place) } }
+    .None
+}
+priv fn Database.load_slots(mut database: Database, at: u64, field: content.parser.Item, mut notes: Vec<str>) {
+    // Slots come from the parent, else from the archetype. An archetype without a parent has nobody to take them from.
+    let parent = database.equipment[at].parent
+    let archetype = database.equipment[at].archetype
+    let has_source = parent != at || archetype != .Some(at)
+    let source: Option<u64> = if parent != at { .Some(parent) } else { archetype }
+    if field.value.items() is .Some(entries) {
+        for entry in entries { database.load_slot(at, entry, has_source, source, mut notes) }
+    } else if field.value_keyword() is .Some(word) && word == "inherit" {
+        if !has_source {
+            notes.push("module_slots = inherit with no parent yet, which the equipment reader reports, keeping its slots")
+        } else if source is .Some(source) {
+            database.equipment[at].module_slots = database.equipment[source].module_slots.clone()
+            database.equipment[at].module_slot_rules = database.equipment[source].module_slot_rules.clone()
+        } else {
+            database.equipment[at].module_slots.clear()
+            database.equipment[at].module_slot_rules.clear()
+        }
+    }
+}
+priv fn Database.load_slot(mut database: Database, at: u64, entry: content.parser.Item, has_source: bool, source: Option<u64>, mut notes: Vec<str>) {
+    let slot = plain_key(entry)
+    let token = content.parser.Token.register(slot)
+    let shown = content.script.native.lossy(slot)
+    let held = database.equipment[at].slot_place(token) is .Some(_)
+    database.slot_trace.push(held)
+    if held {
+        notes.push("module slot $shown is defined again, which the slot reader reports, skipping it")
+        return
+    }
+    match database.slot_rule(at, entry, token, has_source, source) {
+        .Ok(rule) => {
+            database.equipment[at].module_slots.push(slot)
+            database.equipment[at].module_slot_rules.push(rule.clone())
+        }
+        .Err(why) => notes.push("module slot $shown $why, which the slot reader reports, making no slot")
+    }
+}
+priv fn Database.slot_rule(database: Database, at: u64, entry: content.parser.Item, token: content.parser.Token, has_source: bool, source: Option<u64>) -> Result<ModuleSlot, str> {
+    if entry.value.items() is .Some(fields) { return .Ok(ModuleSlot.read(fields)) }
+    if entry.value_keyword() is .Some(word) && word == "inherit" {
+        if !has_source { return .Err("inherits before a parent is specified") }
+        let .Some(source) = source else { return .Err("inherits from the null object, which has no module slot of that name") }
+        return if database.equipment[source].slot_place(token) is .Some(place) { .Ok(database.equipment[source].module_slot_rules[place].clone()) } else { .Err("inherits from ${content.script.native.lossy(database.equipment[source].name)}, which has no module slot of that name") }
+    }
+    let alias: Vec<u8> = if entry.value.scalar() is .Some(text) { content.parser.c_string(text).to_vec() } else { [] }
+    let alias_token = content.parser.Token.register(alias)
+    if !alias_token.is_rejected() && database.equipment[at].slot_place(alias_token) is .Some(place) { return .Ok(database.equipment[at].module_slot_rules[place].clone()) }
+    .Err("copies undefined module slot ${content.script.native.lossy(alias)}")
+}
+
+priv fn Database.load_duplicates(mut database: Database, words: content.script.Vocabulary, path: str, entries: [content.parser.Item]) fails { content.Refused } {
+    let definitions: Vec<Duplicate> = []
+    for entry in entries {
+        let name = plain_key(entry)
+        let token = content.parser.Token.register(name)
+        let at: u64 = 0
+        while at < definitions.len() && definitions[at].token != token { at += 1 }
+        if at == definitions.len() { definitions.push(Duplicate { token, name, archetype: .None, only_archetype: false, no_slots: false, category: 0, sprite: [], air_map_icon_frame: .None, operations: [] }) }
+        if entry.value.items() is .Some(fields) { for field in fields { definitions[at].read_field(words, field) } }
+    }
+    for definition in definitions {
+        let shown = content.script.native.lossy(definition.name)
+        let asked: Vec<u8> = []
+        if definition.archetype is .Some(token) && token is .Name(name) {
+            asked = name.clone()
+        } else {
+            fail content.Refused { why: "duplicate archetype $shown names no archetype, or one whose text is empty or starts with a digit or `-`, so its archetype token is 0; duplicate lookup uses the text of token 0, which the content does not give" }
+        }
+        let shown_asked = content.script.native.lossy(asked)
+        if database.by_name.get_cloned(asked) is .Some(archetype) {
+            if !database.equipment[archetype].is_archetype {
+                database.misreads.push("$path: duplicate archetype $shown: asked to duplicate $shown_asked, which is not an archetype and generates nothing")
+            } else if definition.token.is_rejected() {
+                fail content.Refused { why: "duplicate archetype $shown has a name that is empty or starts with a digit or `-`, token 0; clone generation prefixes the text of that token to each clone's name, which the content does not give" }
+            } else {
+                database.generate(path, definition, archetype)
+            }
+        } else {
+            database.misreads.push("$path: duplicate archetype $shown: asked to duplicate $shown_asked, which is not a known archetype and generates nothing")
+        }
+    }
+}
+priv fn Duplicate.read_field(mut duplicate: Duplicate, words: content.script.Vocabulary, field: content.parser.Item) {
+    match word_of(field) {
+        "archetype" => duplicate.archetype = if field.value.scalar() is .Some(text) { .Some(content.parser.Token.c_str(text)) } else { .None }
+        "only_duplicate_archetype" => if field.value.scalar() is .Some(text) && content.parser.read_bool(text) is .Some(said) { duplicate.only_archetype = said }
+        "module_slots" => if !field.quoted() && field.value.scalar() is .Some(text) && content.parser.same_word(content.parser.c_string(text), "none") { duplicate.no_slots = true }
+        "type" => duplicate.category = category_list(words, field)
+        "sprite" => duplicate.sprite = field.value.read_string() ?? b"{".to_vec()
+        "air_map_icon_frame" => if field.value.scalar() is .Some(text) && content.parser.scan_i32(text) is .Stored(frame) { duplicate.air_map_icon_frame = .Some(frame) }
+        "for_each" => if field.value.items() is .Some(entries) { for entry in entries { duplicate.read_operation(words, entry) } }
+        _ => {}
+    }
+}
+priv fn Duplicate.read_operation(mut duplicate: Duplicate, words: content.script.Vocabulary, entry: content.parser.Item) {
+    let .Some(stat) = stat_of(words, word_of(entry)) else { return }
+    let .Some(statements) = entry.value.items() else { return }
+    if statements.is_empty() { return }
+    let operation: Operation = match word_of(statements[0]) { "set" => .Set, "multiply" => .Multiply, "add" => .Add, _ => return }
+    let .Some(text) = statements[0].value.scalar() else { return }
+    let .Some(value) = content.parser.script_fixed5(text) else { return }
+    for place in 0..duplicate.operations.len() {
+        if duplicate.operations[place].0 == stat {
+            duplicate.operations[place] = (stat, operation, value)
+            return
+        }
+    }
+    duplicate.operations.push((stat, operation, value))
+}
+
+/// Copies an archetype, and its kinds too unless only the archetype is asked for.
+priv fn Database.generate(mut database: Database, path: str, definition: Duplicate, archetype: u64) {
+    let sorted: Vec<u64> = [archetype]
+    if !definition.only_archetype { for at in 0..database.equipment.len() { if at != archetype && database.equipment[at].archetype == .Some(archetype) { sorted.push(at) } } }
+    database.hierarchy_sort(mut sorted, archetype)
+    let originals: Vec<u64> = []
+    for at in sorted { if !database.equipment[at].duplicate { originals.push(at) } }
+    let prefix = database.equipment[archetype].name.clone()
+    let clones: Map<u64, u64> = Map.new()
+    for original in originals {
+        let source = database.equipment[original].clone()
+        let common: u64 = 0
+        while common < source.name.len() && common < prefix.len() && source.name[common] == prefix[common] { common += 1 }
+        let generated = definition.name.clone()
+        for byte in source.name[common..] { generated.push(byte) }
+        if database.by_name.get_cloned(content.parser.lower(generated)) is .Some(_) {
+            database.misreads.push("$path: duplicate archetype ${content.script.native.lossy(definition.name)}: asked to duplicate ${content.script.native.lossy(source.name)} into ${content.script.native.lossy(generated)}, which is already defined and is skipped")
+            continue
+        }
+        let clone = database.register(generated.clone())
+        let copy = source.clone()
+        copy.name = generated
+        copy.aliases.clear()
+        if definition.no_slots {
+            copy.module_slots.clear()
+            copy.module_slot_rules.clear()
+            copy.default_modules.clear()
+            copy.allowed_types = 0
+        }
+        let own_archetype = clone
+        if source.archetype is .Some(link) { own_archetype = clones.get_cloned(link) ?? clone }
+        copy.archetype = .Some(own_archetype)
+        copy.is_archetype = own_archetype == clone
+        copy.parent = clones.get_cloned(source.parent) ?? clone
+        copy.family = original
+        copy.category = definition.category
+        if !definition.sprite.is_empty() { copy.sprite = definition.sprite.clone() }
+        if definition.air_map_icon_frame is .Some(frame) { copy.air_map_icon_frame = frame }
+        copy.duplicate = true
+        for change in definition.operations {
+            let current = copy.stats[change.0]
+            copy.stats[change.0] = match change.1 {
+                .Set => change.2
+                .Add => current.wrapping_add(change.2)
+                .Multiply => current.wrapping_mul(change.2) / 100_000
+            }
+        }
+        copy.floor_build_cost()
+        database.equipment[clone] = copy
+        clones.insert(original, clone)
+    }
+}
+priv fn Database.hierarchy_sort(database: Database, mut types: Vec<u64>, archetype: u64) {
+    for at in 1..types.len() {
+        let to = at
+        while to > 0 && database.before(types[to], types[to - 1], archetype) {
+            let moved = types[to]
+            types[to] = types[to - 1]
+            types[to - 1] = moved
+            to -= 1
+        }
+    }
+}
+/// Whether `a` stands nearer to the archetype than `b`.
+priv fn Database.before(database: Database, a: u64, b: u64, archetype: u64) -> bool {
+    if database.equipment[a].duplicate { return false }
+    if database.equipment[b].duplicate { return true }
+    let left: Option<u64> = .Some(a)
+    let right: Option<u64> = .Some(b)
+    for _ in 0..64 {
+        if left == right { return false }
+        let .Some(at_left) = left else { return true }
+        let .Some(at_right) = right else { return false }
+        if at_left == archetype { return true }
+        if at_right == archetype { return false }
+        left = database.next(at_left)
+        right = database.next(at_right)
+    }
+    false
+}
+
+priv fn Database.finalize(mut database: Database) {
+    if database.cycle() is .Some(cycle) {
+        database.lost = .Some(cycle)
+        return
+    }
+    for at in 0..database.equipment.len() {
+        let priority = database.equipment[at].visual_tech_level_addition
+        let depth: i32 = 0
+        let parent = at
+        while database.equipment[parent].parent != parent {
+            parent = database.equipment[parent].parent
+            priority = priority.wrapping_add(database.equipment[parent].visual_tech_level_addition)
+            depth += 1
+        }
+        let mask: u64 = 0
+        for place in 0..database.equipment[at].default_modules.len() { mask = mask | (database.module_category(database.equipment[at].default_modules[place].1) ?? 0) }
+        database.equipment[at].model_priority = if priority < 1 { 1 } else { priority }
+        database.equipment[at].depth = depth
+        database.equipment[at].module_category = mask
+    }
+    database.rework = content.names.equipment.rework.resolve(database)
+}
+/// The first circle of parents and archetypes.
+priv fn Database.cycle(database: Database) -> Option<str> {
+    let is_done: Vec<bool> = Vec.filled(database.equipment.len(), false)
+    let is_walked: Vec<bool> = Vec.filled(database.equipment.len(), false)
+    for start in 0..database.equipment.len() {
+        let walk: Vec<u64> = []
+        let next: Option<u64> = .Some(start)
+        while next is .Some(at) && !is_done[at] {
+            if is_walked[at] {
+                let names: Vec<str> = []
+                for seen in walk { if seen == at || !names.is_empty() { names.push(content.script.native.lossy(database.equipment[seen].name)) } }
+                names.push(content.script.native.lossy(database.equipment[at].name))
+                return .Some("equipment ${std.text.join(names, " -> ")} link back through their parents and archetypes; equipment finalization follows these links with no cycle guard, so the game would never finish loading this content")
+            }
+            is_walked[at] = true
+            walk.push(at)
+            next = database.next(at)
+        }
+        for seen in walk { is_done[seen] = true }
+    }
+    .None
+}

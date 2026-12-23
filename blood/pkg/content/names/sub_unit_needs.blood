@@ -1,22 +1,140 @@
+/// What equipment each kind of sub-unit needs.
 namespace content.names.unit_leader.sub_unit_needs
 
 @derive(Eq, Default)
 pub struct SubUnitNeeds {
+    /// By the name in small letters.
     pub r#needs: std.BTreeMap<str, Vec<(str, i64)>>
     pub dropped: Vec<str>
 }
-
+/// The needs, and which picture stands for a kind of equipment.
+@derive(Default)
 pub struct DesignerNeeds {
     pub requirements: SubUnitNeeds
+    /// By the equipment's name in small letters.
+    priv counters: Map<str, Vec<Counter>>
 }
-
+@derive(Eq)
 pub struct Counter {
     pub unit: str
     pub sprite: str
 }
+@derive(Eq)
+priv struct Authored {
+    key: str
+    need: Vec<(str, i64)>
+    sprite: str
+    transport: Option<str>
+}
 
-pub fn archetype(database: content.names.equipment.Database, name: str) -> Option<Result<str, content.Failure>> { sys.missing() }
-pub fn SubUnitNeeds.read(layers: content.layers.Layers, database: content.names.equipment.Database) -> SubUnitNeeds needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn SubUnitNeeds.get(sub_unit_needs: SubUnitNeeds, key: str) -> Option<[(str, i64)]> from { sub_unit_needs, key } { sys.missing() }
-pub fn DesignerNeeds.read(layers: content.layers.Layers, database: content.names.equipment.Database) -> DesignerNeeds needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn DesignerNeeds.counters_for(designer_needs: DesignerNeeds, key: str) -> [Counter] from { designer_needs, key } { sys.missing() }
+/// The pictures that may show the unit, the best first.
+pub fn counter_sprites(unit: str, sprite: str) -> Vec<str> {
+    let names = ["GFX_unit_${unit}_icon_medium"]
+    if !sprite.is_empty() && !content.parser.same_word(sprite, unit) { names.push("GFX_unit_${sprite}_icon_medium") }
+    names
+}
+
+pub fn DesignerNeeds.read(layers: content.layers.Layers, database: content.names.equipment.Database) -> DesignerNeeds needs { content.Reading } fails { content.Failure } {
+    if content.names.equipment_facts.unproven_unit_definitions(layers) is .Some(why) { fail content.Failure.invalid(why) }
+    let paths = content.names.unit_leader.sub_units.sub_unit_files(layers)?
+    let files = std.tasks.par_map(paths) { path => try authored_in(layers, path) }
+    let authored: std.BTreeMap<str, Authored> = std.BTreeMap.new()
+    for file in move files {
+        for unit in (match move file { .Ok(units) => units, .Err(failure) => fail failure }) {
+            let identity = content.parser.fold_token(unit.key)
+            // Defined again, the unit keeps the first spelling of its name.
+            let key = if authored.get_view(identity) is .Some(first) { first.key.clone() } else { unit.key.clone() }
+            authored.insert(identity, Authored { key, ..unit.clone() })
+        }
+    }
+    let identities: Vec<str> = []
+    authored.for_each { identity, _ => identities.push(identity.clone()) }
+    let out = DesignerNeeds.default()
+    for identity in identities {
+        let .Some(unit) = authored.get_view(identity) else { continue }
+        let own = canonical(unit.key, unit.need, database, mut out.requirements.dropped)?
+        if counted_kind(unit.to_owned(), own) is .Some(kind) {
+            let folded = content.parser.fold_token(kind)
+            let counters = out.counters.remove(folded) ?? []
+            counters.push(Counter { unit: unit.key.clone(), sprite: unit.sprite.clone() })
+            out.counters.insert(folded, counters)
+        }
+        out.requirements.r#needs.insert(identity.clone(), own)
+    }
+    out
+}
+/// The equipment that the unit stands for: the only one it needs, or what carries it.
+priv fn counted_kind(unit: Authored, own: [(str, i64)]) -> Option<str> {
+    if own.len() == 1 && own[0].1 > 0 && unit.need.len() == 1 { return .Some(own[0].0.clone()) }
+    if unit.transport is .Some(transport) { for need in own { if content.parser.same_word(need.0, transport) && need.1 > 0 { return .Some(transport.clone()) } } }
+    .None
+}
+priv fn authored_in(layers: content.layers.Layers, path: Vec<u8>) -> Vec<Authored> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    units_in(bytes) catch { content.Failure { why, .. } => fail content.Failure.invalid("${std.text.from_utf8_lossy(path)}: $why") }
+}
+priv fn units_in(bytes: [u8]) -> Vec<Authored> fails { content.Failure } {
+    let units: Vec<Authored> = []
+    for root in content.parser.parse(bytes)?.items {
+        if !root.keyword_is("sub_units") { continue }
+        let .Some(items) = root.value.items() else { continue }
+        for item in items {
+            let .Some(key) = item.key else { continue }
+            let .Some(fields) = item.value.items() else { continue }
+            let need: Vec<(str, i64)> = []
+            let unit = Authored { key: text(key)?, need: [], sprite: "", transport: .None }
+            for field in fields {
+                if field.keyword_is("need") { for one in entries(field.value)? { need.push(one.clone()) } }
+                if field.keyword_is("sprite") { unit.sprite = field.value.scalar_str() ?? "" }
+                if field.keyword_is("transport") { unit.transport = field.value.scalar_str() }
+            }
+            unit.need = need
+            units.push(unit)
+        }
+    }
+    units
+}
+priv fn text(bytes: [u8]) -> str fails { content.Failure } { std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Failure.invalid("non-UTF8 authored model key") } }
+
+/// The units that need this equipment and can stand for it.
+pub fn DesignerNeeds.counters_for(own: DesignerNeeds, key: str) -> Vec<Counter> { own.counters.get_cloned(content.parser.fold_token(key)) ?? [] }
+
+pub fn SubUnitNeeds.read(layers: content.layers.Layers, database: content.names.equipment.Database) -> SubUnitNeeds needs { content.Reading } fails { content.Failure } { DesignerNeeds.read(layers, database)?.requirements }
+pub fn SubUnitNeeds.get(own: SubUnitNeeds, key: str) -> Option<[(str, i64)]> from { own } { if own.r#needs.get_view(content.parser.fold_token(key)) is .Some(found) { .Some(found.view_of()) } else { .None } }
+
+/// What a `need` block says.
+pub fn entries(value: content.parser.Value) -> Vec<(str, i64)> fails { content.Failure } {
+    let .Some(items) = value.items() else { fail content.Failure.invalid("model content field is not a block") }
+    let out: Vec<(str, i64)> = []
+    for item in items {
+        let .Some(name) = item.key else { fail content.Failure.invalid("unkeyed subunit equipment requirement") }
+        let .Some(amount) = item.value.scalar_str() else { fail content.Failure.invalid("model content field is not a UTF8 scalar") }
+        let name = text(name)?
+        out.push((name, content.parser.authored_fixed5(amount)?))
+    }
+    out
+}
+/// The needs by archetype. Of several needs for one archetype the last counts.
+pub fn canonical(key: str, need: [(str, i64)], database: content.names.equipment.Database, mut dropped: Vec<str>) -> Vec<(str, i64)> fails { content.Failure } {
+    let out: Vec<(str, i64)> = []
+    for one in need {
+        let .Some(found) = archetype(database, one.0) else {
+            dropped.push("sub-unit $key needs ${one.0}, which is no equipment")
+            continue
+        }
+        let name = match found { .Ok(name) => name.clone(), .Err(failure) => fail failure.clone() }
+        let at: u64 = 0
+        while at < out.len() && out[at].0 != name { at += 1 }
+        if at < out.len() { out[at].1 = one.1 } else { out.push((name, one.1)) }
+    }
+    out
+}
+/// The name of the equipment's archetype, or nothing if there is no such equipment.
+pub fn archetype(database: content.names.equipment.Database, name: str) -> Option<Result<str, content.Failure>> {
+    let .Some(equipment) = database.named(name) else { return .None }
+    let .Some(at) = equipment.archetype else { return .Some(.Err(content.Failure.invalid("equipment $name has no archetype in the content"))) }
+    match (try database.equipment[at].name_str()) {
+        .Ok(own) => .Some(.Ok(own))
+        .Err(refused) => .Some(.Err(content.Failure.invalid("equipment ${content.script.native.lossy(database.equipment[at].name)} cannot be named: ${refused.why()}")))
+    }
+}

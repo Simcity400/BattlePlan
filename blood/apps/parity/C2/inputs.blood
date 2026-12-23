@@ -44,7 +44,8 @@ fn named(rest: str) -> (str, u32) {
     (p[1].clone(), small(p[0]))
 }
 
-fn vocabulary(path: str) -> content.script.Vocabulary needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+/// The game's tables as the Rust side wrote them down.
+pub fn vocabulary(path: str) -> content.script.Vocabulary needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let words: Vec<(u32, str)> = []
     let modifiers: Vec<str> = []
     let registries = exe.registries.RegistryTables.empty()
@@ -109,7 +110,8 @@ fn vocabulary(path: str) -> content.script.Vocabulary needs { std.sys.Fs } fails
     content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.recorded(words, modifiers, .None)), .Ok(registries), .Ok(auxiliary), .Ok(variables))
 }
 
-fn key_names(work: str, stack: str, words: content.script.Vocabulary) -> content.script.key_names.KeyNames needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+/// The names of a stack as the Rust side wrote them down.
+pub fn key_names(work: str, stack: str, words: content.script.Vocabulary) -> content.script.key_names.KeyNames needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let names = content.script.key_names.KeyNames.default()
     for line in lines("$work/names-$stack.txt")? {
         let p = cut(line, 3)

@@ -67,7 +67,7 @@ pub fn read(layers: content.layers.Layers) -> (ModifierDefinitions, Vec<content.
         for at in 0..complete { if read.items[at].key is .Some(key) && content.parser.Token.c_str(key) is .Name(name) { let _ = result.registered.insert(name.clone()) } }
         for misread in read.misreads { warnings.push(content.parser.Diagnostic { kind: misread.kind, text: "Modifier definitions in $path: ${misread.text()}." }) }
         for entry in read.items {
-            let owner = entry.key_str() catch { _ => "<non-text key>" }
+            let owner = (try entry.key_str()).ok() ?? "<non-text key>"
             if entry.value.items() is .Some(fields) { for field in fields { if field.keyword_is("precision") { scans.int32(owner, field) } } }
         }
         let repeated: Vec<str> = []

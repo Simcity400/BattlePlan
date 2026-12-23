@@ -1,0 +1,171 @@
+/// Our answers for `names.rs`: characters and commanders.
+namespace parity_c2
+
+fn authored(one: content.names.characters.Authored) -> str {
+    match one { .Missing => "missing", .Asset(name) => "=${one_line(name)}", .Ambiguous(names) => "?${ss(names.to_vec_cloned())}", .Unknown(why) => refused(why) }
+}
+fn show_role(one: content.names.characters.AdvisorRole) -> str { "${one.character} ${one.slot} ${one.idea_token} ${ss(one.traits)} ${some_int(one.cost)} ${one.ledger} ${show_modifiers(one.modifiers)} ${all(one.research_bonuses, { v => "${v.name}=${v.value}" })}" }
+fn show_leader(one: content.names.characters.LeaderRole) -> str { "${one.character} ${one.ideology} ${ss(one.traits)}" }
+fn some_role(one: Option<view content.names.characters.AdvisorRole>) -> str { if one is .Some(one) { show_role(one) } else { "-" } }
+fn held(answer: Result<Option<view content.names.characters.AdvisorRole>, content.Refused>) -> str { match answer { .Ok(one) => some_role(one), .Err(why) => refused(why.why) } }
+fn some_authored(answer: Result<Option<view content.names.characters.Authored>, content.parser.Gap>) -> str { match answer { .Ok(one) => if one is .Some(one) { authored(one) } else { "-" }, .Err(gap) => refused(gap.text()) } }
+fn visible(answer: Result<Vec<content.names.characters.ScientistVisibilityTemplate>, content.Failure>) -> str { match answer { .Ok(own) => all(own, { one => "${one.line} ${items_or(one.triggers)}" }), .Err(failure) => refused(failure.why) } }
+
+fn people(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading } fails { content.Failure } {
+    let words = layers.words()
+    let start = content.names.characters.Characters.new()
+    let fields = effects(words, "name = Someone traits = { a b } modifier = { army_attack = 0.05 } cost = 100 research_bonus = { x = 0.1 }", .Some(names)).items
+    if (try content.names.characters.officer_template("Officer_One", "army_chief", fields)) is .Ok(officer) {
+        start.register(officer)
+        start.next_file()
+        start.merge(officer.clone())
+    }
+    let (found, warnings) = content.names.characters.read(layers, names, start)?
+    for note in warnings { out.push_str("character note | ${kind_name(note.kind)} ${short(note.text)}\n") }
+    let templates = content.names.characters.leader_templates(layers) catch { content.Refused { why } => fail content.Failure.content(why) }
+    let tags: std.BTreeSet<str> = std.BTreeSet.new()
+    for one in templates {
+        let _ = tags.insert(one.tag.clone())
+        let role = match one.role { .Ok(role) => some_items(role), .Err(why) => refused(why) }
+        out.push_str("template ${std.text.from_utf8_lossy(one.path)} ${one.tag} | ${some_u32(one.line)} | $role\n")
+    }
+    let looked_up = found.to_static_lookup()
+    let asked = tags.to_vec_cloned()
+    asked.push("Officer_One")
+    asked.push("nobody")
+    for tag in asked { character(mut out, found, looked_up, tag) }
+    let (ideas, gap) = found.advisor_tokens()
+    out.push_str("advisors ${ideas.len()} | ${some_gap(gap)}\n")
+    let ideas = ideas.clone()
+    ideas.push("nothing")
+    for idea in ideas { advisor(mut out, found, looked_up, templates, idea) }
+    for path in content.names.characters.paths(layers)? { people_file(mut out, words, std.text.from_utf8_lossy(path), layers.read(path)?, names) }
+}
+fn character(mut out: std.bytes.Bytes, found: content.names.characters.Characters, looked_up: content.names.characters.StaticCharacters, tag: str) {
+    let portraits = match found.portraits(tag) {
+        .Ok(own) => if own is .Some(own) {
+            let all: Vec<str> = []
+            own.for_each { place, one => all.push("${place.0} ${place.1} ${authored(one)}") }
+            std.text.join(all, ",")
+        } else { "-" }
+        .Err(gap) => refused(gap.text())
+    }
+    let roles = match (try found.leader_roles(tag)) { .Ok(own) => if own is .Some(own) { all(own, { one => show_leader(one) }) } else { "-" }, .Err(why) => refused(why.why) }
+    out.push_str("character $tag | ${some_authored(found.name(tag))} | $portraits | $roles | ${yes(found.template_has_unconditional_startup(tag))}\n")
+    let small = match looked_up.small_portraits(tag) { .Ok(own) => if own is .Some(own) { all(own, { one => "${one.0} ${authored(one.1)}" }) } else { "-" }, .Err(gap) => refused(gap.text()) }
+    let leader = match found.leader(tag, "despotism") { .Ok(one) => if one is .Some(one) { ss(one.traits) } else { "-" }, .Err(gap) => refused(gap.text()) }
+    out.push_str("static $tag | ${some_authored(looked_up.name(tag))} | $small | $leader\n")
+}
+fn advisor(mut out: std.bytes.Bytes, found: content.names.characters.Characters, looked_up: content.names.characters.StaticCharacters, templates: [content.names.characters.LeaderTemplate], idea: str) {
+    let is_unknown = false
+    let own = match found.advisor(idea) {
+        .Ok(one) => {
+            is_unknown = one is .None
+            some_role(one)
+        }
+        .Err(gap) => refused(gap.text())
+    }
+    let fixed = match looked_up.advisor(std.text.ascii_upper_str(idea)) { .Ok(one) => if one is .Some(one) { "${one.character} ${one.slot}" } else { "-" }, .Err(gap) => refused(gap.text()) }
+    out.push_str("advisor $idea | $own | $fixed\n")
+    out.push_str("held $idea | ${held(try found.held_advisor(idea, .Err("no recording says so")))}\n")
+    if !is_unknown { return }
+    for one in templates {
+        let .Some(line) = one.line else { continue }
+        let built = content.names.characters.BuiltTemplate { tag: content.parser.fold_token(one.tag), file: one.path.clone(), line: line.to_i32(), generated: false }
+        let told = held(try found.held_advisor(idea, .Ok(built.clone())))
+        if told.contains("no content character template") || told.contains("has no advisor role") { continue }
+        built.generated = true
+        out.push_str("held $idea | ${one.tag} $line | ${held(try found.held_advisor(idea, .Ok(built)))}\n")
+        out.push_str("held $idea | ${one.tag} | $told\n")
+    }
+    let nowhere = content.names.characters.BuiltTemplate { tag: "x", file: std.bytes.of_str("common/characters/none.txt"), line: -4, generated: false }
+    out.push_str("held $idea | ${held(try found.held_advisor(idea, .Ok(nowhere)))}\n")
+}
+fn people_file(mut out: std.bytes.Bytes, words: content.script.Vocabulary, path: str, bytes: [u8], names: content.script.key_names.KeyNames) {
+    let (small, stop) = content.names.characters.portraits(words, bytes, names, "army", "small")
+    let shown: Vec<str> = []
+    small.for_each { name, one => shown.push("$name ${authored(one)}") }
+    out.push_str("people $path | ${short(visible(try content.names.characters.parse_scientist_visibility_templates(bytes)))} | ${short(visible(try content.names.characters.parse_leader_visibility_templates(bytes)))} | ${short(std.text.join(shown, ","))} ${some_line(stop)}\n")
+    let (read, _) = content.names.characters.read_file(words, bytes, names)
+    out.push_str("people file $path | ${show_read(read)}\n")
+    let count: u64 = 0
+    for table in read.items {
+        let .Some(items) = table.value.items() else { continue }
+        for item in items {
+            count += 1
+            if count > 3 { return }
+            let .Some(parts) = item.value.items() else { continue }
+            for field in parts {
+                let .Some(fields) = field.value.items() else { continue }
+                if field.keyword_is("country_leader") { out.push_str("role | ${match (try content.names.characters.country_leader_role("somebody", fields)) { .Ok(one) => show_leader(one), .Err(why) => refused(why.why) }}\n") }
+                if field.keyword_is("advisor") { out.push_str("role | ${match (try content.names.characters.advisor_role("somebody", fields)) { .Ok(one) => show_role(one), .Err(why) => refused(why.why) }}\n") }
+            }
+        }
+    }
+}
+fn odd_people(mut out: std.bytes.Bytes, words: content.script.Vocabulary, work: str, names: content.script.key_names.KeyNames) needs { std.sys.Fs } fails { content.Failure } {
+    let texts = asked_blocks("$work/people.bin")?
+    for at in 0..texts.len() {
+        let (read, stop) = content.names.characters.read_file(words, texts[at], names)
+        out.push_str("odd $at | ${show_read(read)} | ${if stop is .Some(stop) { "${stop.0} ${one_line(stop.1)}" } else { "-" }}\n")
+        let (small, stop) = content.names.characters.portraits(words, texts[at], names, "civilian", "large")
+        let shown: Vec<str> = []
+        small.for_each { name, one => shown.push("${one_line(name)} ${authored(one)}") }
+        out.push_str("odd $at seen | ${visible(try content.names.characters.parse_scientist_visibility_templates(texts[at]))} | ${visible(try content.names.characters.parse_leader_visibility_templates(texts[at]))} | ${std.text.join(shown, ",")} ${some_line(stop)}\n")
+    }
+}
+
+fn trait_adjuster(a: content.names.unit_leader.Adjuster) -> str { "${a.key} ${a.attack} ${a.defence} ${a.movement}" }
+fn conditions_of(own: [content.names.unit_leader.Conditional]) -> str { all(own, { one => one_line(one.text()) }) }
+fn show_trait(one: content.names.unit_leader.TraitEffects) -> str {
+    let units = all(one.sub_units, { unit => "${trait_adjuster(unit.adjuster)} ${show_modifiers(unit.block)}" })
+    let advisors = all(one.advisor_traits, { own => if own is .Some(own) { match own { .Name(name) => "=$name", .Null(name) => "0$name" } } else { "-" } })
+    let head = "${one_line(one.name)} | ${yes(one.army_only)} ${maybe(one.trait_type)} ${one.proximity_offset} ${one.required_experience()} | ${ss(one.override_tooltips)} | ${ss(one.custom_tooltips)} | ${all(one.blocks, { block => show_modifiers(block) })} | ${all(one.adjusters, { a => trait_adjuster(a) })}"
+    "$head | $units | ${all(one.skills, { v => "$v" })} | ${all(one.experience_factors, { own => "${own.0}=${own.1}" })} | ${maybe(one.advisor_slot)} | $advisors | ${conditions_of(one.conditions)} | ${ss(one.unsupported)} | ${ss(one.ignored)}"
+}
+fn given(answer: Result<Option<view content.script.modifiers.Modifiers>, content.Refused>) -> str { match answer { .Ok(own) => if own is .Some(own) { show_modifiers(own) } else { "-" }, .Err(why) => refused(why.why) } }
+fn commanders(mut out: std.bytes.Bytes, layers: content.layers.Layers, database: content.names.equipment.Database, names: content.script.key_names.KeyNames) needs { content.Reading } fails { content.Failure } {
+    let terrains = content.script.terrain.TerrainDefinitions.default()
+    for path in layers.directory_files(content.script.terrain.DEFINITIONS_DIRECTORY, ".txt")? { if (try terrains.append(layers.words(), layers.read(path)?)) is .Err(_) { break } }
+    let leaders = content.names.unit_leader.Leaders.load(layers, names, .Some(terrains))?
+    let traits: view content.names.unit_leader.Traits = leaders.traits
+    out.push_str("commanders | ${yes(leaders.conditional())} | ${short(std.text.join(leaders.misreads, "; "))} | ${ss(traits.unsupported)}\n")
+    out.push_str("spellings | ${yes(content.names.unit_leader.Traits.registered(layers)?.spellings() == traits.spellings())}\n")
+    for one in traits.iter() {
+        out.push_str("trait ${show_trait(one)}\n")
+        let upper = std.text.ascii_upper_str(one.name)
+        let spelling = match (try traits.spelling(upper)) { .Ok(name) => if name is .Some(name) { "$name" } else { "-" }, .Err(why) => refused(why.why) }
+        let key = match (try traits.name_key(upper, "GER", { key => key.len() % 2 == 0 })) { .Ok(name) => maybe(name), .Err(why) => refused(why.why) }
+        let sprite = match (try traits.assignment_sprite(upper)) { .Ok(name) => maybe(name), .Err(why) => refused(why.why) }
+        let ordinal = match (try traits.first_ordinal(upper)) { .Ok(at) => some_i32(at), .Err(why) => refused(why.why) }
+        out.push_str("trait name ${one_line(one.name)} | $spelling | $key | $sprite | $ordinal | ${yes(traits.get(upper) is .Some(_) && traits.contains(upper))}\n")
+    }
+    for at in 0u32..400 { out.push_str("ordinal $at | ${if traits.by_ordinal(at) is .Some(name) { "$name" } else { "-" }}\n") }
+    let skills: view content.names.unit_leader.skills.Skills = leaders.skills
+    out.push_str("skills | ${ss(skills.warnings())} | ${conditions_of(skills.conditions())} | ${conditions_of(skills.component_conditions())}\n")
+    for level in -1i32..15 {
+        let costs: Vec<str> = []
+        for kind in -1i32..5 { costs.push(if skills.next_required_experience(level, kind) is .Some(cost) { some_i32(cost) } else { "-" }) }
+        out.push_str("skill $level | ${std.text.join(costs, ",")}\n")
+    }
+    match (try skills.components()) {
+        .Ok(own) => for one in own {
+            let name = match one.0 { .Attack => "Attack", .Defense => "Defense", .Planning => "Planning", .Logistics => "Logistics", .Maneuvering => "Maneuvering", .Coordination => "Coordination" }
+            out.push_str("component $name ${one.1} ${one.2} | ${show_modifiers(one.3)}\n")
+        }
+        .Err(why) => out.push_str("components | !${why.why}\n")
+    }
+    out.push_str("component | ${given(try skills.component_modifiers(.Attack, 3, 1))} | ${given(try skills.component_modifiers(.Planning, 3, 7))}\n")
+    if names.sub_units is .Some(units) {
+        for name in units.registered() {
+            let capable = match (try content.names.unit_leader.sub_units.air_carrier_capable(units, name, database)) { .Ok(v) => yes(v), .Err(why) => refused(why.why) }
+            let sizes = match (try content.names.unit_leader.sub_units.air_wing_sizes(units, name, database)) { .Ok(own) => all(own, { v => "$v" }), .Err(why) => refused(why.why) }
+            out.push_str("wing ${t(name)} | $capable | $sizes\n")
+        }
+    }
+    let designer = content.names.unit_leader.sub_unit_needs.DesignerNeeds.read(layers, database)?
+    designer.requirements.r#needs.for_each { name, own => out.push_str("need $name | ${all(own, { one => "${one.0}=${one.1}" })} | ${yes(designer.requirements.get(std.text.ascii_upper_str(name)) is .Some(_))}\n") }
+    let packed = match (try content.names.equipment_facts.gather(layers, database)) { .Ok(bytes) => "${bytes.len()} ${sha(bytes)}", .Err(why) => refused(why.why) }
+    out.push_str("needs | ${ss(designer.requirements.dropped)} | $packed\n")
+    for one in database.equipment { if (try one.name_str()) is .Ok(name) { out.push_str("counter $name | ${all(designer.counters_for(name), { own => "${own.unit} ${own.sprite} ${ss(content.names.unit_leader.sub_unit_needs.counter_sprites(own.unit, own.sprite))}" })}\n") } }
+}

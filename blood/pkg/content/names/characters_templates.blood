@@ -1,0 +1,162 @@
+/// Where the templates of characters stand in their files, and when their roles are visible.
+namespace content.names.characters
+
+@derive(Eq)
+pub struct ScientistVisibilityTemplate {
+    pub line: u32
+    pub triggers: Result<Vec<content.parser.Item>, str>
+}
+@derive(Eq)
+pub struct LeaderTemplate {
+    pub path: Vec<u8>
+    pub tag: str
+    /// The line by which the game names the template; nothing if it never reads it.
+    pub line: Option<u32>
+    /// When the role of a commander is visible; nothing if the template has no such role.
+    pub role: Result<Option<Vec<content.parser.Item>>, str>
+}
+
+/// Whose roles are asked for.
+@derive(Copy, Eq)
+priv enum Asked { Leaders, LeaderBlocks, Scientists }
+priv fn Asked.names(asked: Asked, item: content.parser.Item) -> bool {
+    let word = if item.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" }
+    match asked {
+        .Scientists => word == "scientist"
+        .Leaders => word is "corps_commander" | "field_marshal" | "navy_leader"
+        .LeaderBlocks => word is "corps_commander" | "field_marshal" | "navy_leader" | "add_corps_commander_role" | "add_field_marshal_role" | "add_naval_commander_role"
+    }
+}
+priv fn Asked.role(asked: Asked) -> str { if asked == .Scientists { "its scientist role" } else { "its unit leader role" } }
+
+/// How many blocks an entry opens, itself and those inside.
+priv fn blocks_in(item: content.parser.Item) -> u64 {
+    let .Some(items) = item.value.items() else { return 0 }
+    let count: u64 = 1
+    for inner in items { count += blocks_in(inner) }
+    count
+}
+
+/// When the last of the asked roles is visible.
+priv fn visible_role(items: [content.parser.Item], asked: Asked) -> Result<Option<Vec<content.parser.Item>>, str> {
+    let at = items.len()
+    while at > 0 && !asked.names(items[at - 1]) { at -= 1 }
+    if at == 0 { return .Ok(.None) }
+    let .Some(role) = items[at - 1].value.items() else { return .Err("${asked.role()} is not a block") }
+    let visible: Vec<content.parser.Item> = []
+    for item in role {
+        if !item.keyword_is("visible") { continue }
+        let .Some(conditions) = item.value.items() else { return .Err("${asked.role()}'s visible is not a block") }
+        for condition in conditions { visible.push(condition.clone()) }
+    }
+    .Ok(.Some(visible))
+}
+
+/// The templates of one character. `first` is the number of its block.
+priv fn character_templates(path: Vec<u8>, tag: str, items: [content.parser.Item], first: u64, lines: [content.parser.BlockLines], asked: Asked) -> Vec<LeaderTemplate> {
+    let leading: u64 = 0
+    while leading < items.len() && items[leading].keyword_is("instance") { leading += 1 }
+    if leading == 0 {
+        let body: Vec<content.parser.Item> = []
+        for item in items { if !item.keyword_is("instance") { body.push(item.clone()) } }
+        return [LeaderTemplate { path: path.clone(), tag: tag.clone(), line: .Some(lines[first].first_token), role: visible_role(body, asked) }]
+    }
+    let out: Vec<LeaderTemplate> = []
+    let block = first + 1
+    for item in items[..leading] {
+        if leading < items.len() {
+            out.push(LeaderTemplate { path: path.clone(), tag: tag.clone(), line: .None, role: .Err("keys follow its instance blocks") })
+        } else {
+            let (line, role) = instance_role(item, block, lines, asked)
+            out.push(LeaderTemplate { path: path.clone(), tag: tag.clone(), line, role })
+        }
+        block += blocks_in(item)
+    }
+    out
+}
+/// The game names an instance by the line where its `allowed` ends.
+priv fn instance_role(item: content.parser.Item, block: u64, lines: [content.parser.BlockLines], asked: Asked) -> (Option<u32>, Result<Option<Vec<content.parser.Item>>, str>) {
+    let .Some(body) = item.value.items() else { return (.None, .Err("an instance is not a block")) }
+    if body.is_empty() || !body[0].keyword_is("allowed") { return (.None, .Ok(.None)) }
+    if body[0].value.items() is .None { return (.None, .Err("its allowed is not a block")) }
+    (.Some(lines[block + 1].close), visible_role(body[1..], asked))
+}
+
+fn parse_leader_templates(path: Vec<u8>, input: [u8]) -> Vec<LeaderTemplate> fails { content.Failure } {
+    let (document, lines, _) = content.parser.parse_unclosed_lines(input)?
+    let templates: Vec<LeaderTemplate> = []
+    let block: u64 = 0
+    for root in document.items {
+        if root.keyword_is("characters") && root.value.items() is .Some(characters) {
+            let own = block + 1
+            for character in characters {
+                if character.key is .Some(key) && character.value.items() is .Some(items) {
+                    for template in character_templates(path, content.script.native.lossy(key), items, own, lines, .Leaders) { templates.push(template.clone()) }
+                }
+                own += blocks_in(character)
+            }
+        }
+        block += blocks_in(root)
+    }
+    templates
+}
+/// The templates of all commanders.
+pub fn leader_templates(layers: content.layers.Layers) -> Vec<LeaderTemplate> needs { content.Reading } fails { content.Refused } {
+    let paths = layers.directory_files("common/characters", ".txt") catch { content.Failure { why, .. } => fail content.Refused { why: "common/characters cannot be listed: $why" } }
+    let templates: Vec<LeaderTemplate> = []
+    let files = std.tasks.par_map(paths) { path => try templates_in(layers, path) }
+    for file in files {
+        match file { .Ok(own) => for template in own { templates.push(template.clone()) }, .Err(refused) => fail refused.clone() }
+    }
+    templates
+}
+priv fn templates_in(layers: content.layers.Layers, path: Vec<u8>) -> Vec<LeaderTemplate> needs { content.Reading } fails { content.Refused } {
+    let shown = std.text.from_utf8_lossy(path)
+    let bytes = layers.read_uncovered(path) catch { content.Failure { why, .. } => fail content.Refused { why: "$shown cannot be read: $why" } }
+    parse_leader_templates(path, bytes) catch { content.Failure { why, .. } => fail content.Refused { why: "$shown cannot be parsed: $why" } }
+}
+
+/// When the roles of scientists are visible, wherever a file has such a block.
+pub fn parse_scientist_visibility_templates(input: [u8]) -> Vec<ScientistVisibilityTemplate> fails { content.Failure } { role_visibility(input, .Scientists)? }
+/// The same for commanders, also for the roles that effects give.
+pub fn parse_leader_visibility_templates(input: [u8]) -> Vec<ScientistVisibilityTemplate> fails { content.Failure } { role_visibility(input, .LeaderBlocks)? }
+
+priv fn role_visibility(input: [u8], asked: Asked) -> Vec<ScientistVisibilityTemplate> fails { content.Failure } {
+    let (document, lines, _) = content.parser.parse_unclosed_lines(input)?
+    let out: Vec<ScientistVisibilityTemplate> = []
+    let block: u64 = 0
+    for item in document.items { visit(item, mut block, lines, asked, mut out) }
+    out
+}
+/// `block` is the number of the next block to come.
+priv fn visit(item: content.parser.Item, mut block: u64, lines: [content.parser.BlockLines], asked: Asked, mut out: Vec<ScientistVisibilityTemplate>) {
+    let .Some(body) = item.value.items() else { return }
+    block += 1
+    if asked.names(item) {
+        let visible: Option<u64> = .None
+        let own = block
+        for inner in body {
+            if inner.keyword_is("visible") { visible = if inner.value.items() is .Some(_) { .Some(own) } else { .None } }
+            own += blocks_in(inner)
+        }
+        if visible is .Some(visible) { out.push(ScientistVisibilityTemplate { line: lines[visible].open, triggers: settled_visibility(item, asked) }) }
+    }
+    for inner in body { visit(inner, mut block, lines, asked, mut out) }
+}
+priv fn settled_visibility(item: content.parser.Item, asked: Asked) -> Result<Vec<content.parser.Item>, str> {
+    match visible_role([item.clone()], asked) {
+        .Ok(role) => {
+            let conditions = role.clone() ?? []
+            if uses_constant(conditions) { .Err("its visible uses a file-local @ constant, which is not read") } else { .Ok(conditions) }
+        }
+        .Err(why) => .Err(why.clone())
+    }
+}
+priv fn uses_constant(items: [content.parser.Item]) -> bool {
+    for item in items {
+        if !item.key_quoted && item.key is .Some(key) && std.bytes.starts_with(key, "@") { return true }
+        if !item.quoted() && item.value.scalar() is .Some(text) && std.bytes.starts_with(text, "@") { return true }
+        if item.value.items() is .Some(inner) && uses_constant(inner) { return true }
+    }
+    false
+}

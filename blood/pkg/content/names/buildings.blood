@@ -1,3 +1,4 @@
+/// The kinds of buildings and where they stand on the map.
 namespace content.names.buildings
 
 @derive(Eq, Default)
@@ -79,20 +80,480 @@ pub enum Slot {
 }
 
 pub const ENTITY_PREFIX: str = "building_"
+priv const DESTROYED_SUFFIX: str = "_destroyed"
+priv const FOLDER: str = "common/buildings/"
 
-pub fn read_factory_flags(layers: content.layers.Layers) -> Option<Vec<(str, FactoryFlags)>> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> Buildings needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn BuildingType.slot_name(building_type: BuildingType) -> view str from { building_type } { sys.missing() }
-pub fn BuildingType.provincial(building_type: BuildingType) -> bool { sys.missing() }
-pub fn BuildingType.base_maximum(building_type: BuildingType, defines: content.defines_values.Defines) -> i32 fails { content.Failure } { sys.missing() }
-pub fn BuildingType.entity_names(building_type: BuildingType) -> Vec<str> { sys.missing() }
-pub fn BuildingType.destroyed_entity_name(building_type: BuildingType) -> str { sys.missing() }
-pub fn BuildingType.variant_for_level(building_type: BuildingType, level: i32, max_building_levels: i32) -> u64 { sys.missing() }
-pub fn Buildings.infrastructure(buildings: Buildings) -> Option<view BuildingType> from { buildings } fails { content.Refused } { sys.missing() }
-pub fn Buildings.by_token(buildings: Buildings, token: str) -> Option<view BuildingType> from { buildings, token } fails { content.Failure } { sys.missing() }
-pub fn Buildings.slot(buildings: Buildings, name: str) -> Option<Slot> { sys.missing() }
-pub fn Buildings.slot_candidates(buildings: Buildings, slot: str) -> Vec<view BuildingType> from { buildings, slot } { sys.missing() }
-pub fn FactoryFlags.military(factory_flags: FactoryFlags) -> bool { sys.missing() }
-pub fn FactoryFlags.naval(factory_flags: FactoryFlags) -> bool { sys.missing() }
-pub fn FactoryFlags.civilian(factory_flags: FactoryFlags) -> bool { sys.missing() }
-pub fn Slot.spawn(move slot: Slot) -> view SpawnPoint from { slot } { sys.missing() }
+/// The place on the map that the building uses.
+pub fn BuildingType.slot_name(building: BuildingType) -> view str from { building } { if building.spawn_point is .Some(name) { name } else { building.name } }
+/// Whether it stands in a province and not in a state.
+pub fn BuildingType.provincial(building: BuildingType) -> bool { building.province_max is .Some(most) && most > 0 }
+pub fn BuildingType.base_maximum(building: BuildingType, defines: content.defines_values.Defines) -> i32 fails { content.Failure } {
+    let most = (building.province_max ?? 0).to_i32()
+    if most > 0 { most } else if building.state_max > 0 { building.state_max } else { defines.int32("NBuildings", "MAX_BUILDING_LEVELS")? }
+}
+/// The names of its models, one for each size.
+pub fn BuildingType.entity_names(building: BuildingType) -> Vec<str> {
+    if building.show_on_map_meshes == 1 { return ["$ENTITY_PREFIX${building.name}"] }
+    let names: Vec<str> = []
+    let number: i32 = 1
+    while number <= building.show_on_map_meshes {
+        names.push("$ENTITY_PREFIX${building.name}_$number")
+        number += 1
+    }
+    names
+}
+pub fn BuildingType.destroyed_entity_name(building: BuildingType) -> str { "$ENTITY_PREFIX${building.name}$DESTROYED_SUFFIX" }
+/// Which of its models stands for the level.
+pub fn BuildingType.variant_for_level(building: BuildingType, level: i32, max_building_levels: i32) -> u64 {
+    let count = std.num.max(building.show_on_map_meshes, 1).to_u32()
+    let variant = (count.to_f32() * (std.num.max(level, 0).to_f32() / max_building_levels.to_f32())).to_u32()
+    std.num.min(variant, count - 1).to_u64()
+}
+pub fn FactoryFlags.military(flags: FactoryFlags) -> bool { flags.military_production > 0 }
+pub fn FactoryFlags.naval(flags: FactoryFlags) -> bool { flags.naval_production > 0 }
+pub fn FactoryFlags.civilian(flags: FactoryFlags) -> bool { flags.general_production > 0 }
+pub fn FactoryFlags.rocket(flags: FactoryFlags) -> bool { flags.rocket_production > 0 }
+
+/// The building that is a state's infrastructure.
+pub fn Buildings.infrastructure(buildings: Buildings) -> Option<view BuildingType> from { buildings } fails { content.Refused } {
+    for name in buildings.declaration_order {
+        if buildings.repeated_types.get_view(name) is .Some(repeats) {
+            for building in repeats.view_of() {
+                if building.infrastructure { fail content.Refused { why: "building type $name is declared ${repeats.len()} times with differing fields, and one declares it infrastructure" } }
+            }
+        }
+        if buildings.types.get_view(name) is .Some(building) && building.infrastructure { return .Some(building) }
+    }
+    .None
+}
+/// The building of this name; letters may differ in case.
+pub fn Buildings.by_token(buildings: Buildings, token: str) -> Option<view BuildingType> from { buildings } fails { content.Failure } {
+    let first: Option<str> = .None
+    let differs = false
+    for name in buildings.declaration_order {
+        if !content.parser.same_word(name, token) || !buildings.types.contains(name) { continue }
+        if first is .Some(earlier) {
+            if !buildings.same_type(earlier, name) { differs = true }
+        } else {
+            first = .Some(name.clone())
+        }
+    }
+    let .Some(name) = first else { return .None }
+    buildings.repeated_types.for_each { repeated, _ => if content.parser.same_word(repeated, token) { differs = true } }
+    if differs { fail content.Failure.content("building type $token is declared more than once with differing fields") }
+    buildings.types.get_view(name)
+}
+priv fn Buildings.same_type(buildings: Buildings, a: str, b: str) -> bool {
+    if buildings.types.get_view(a) is .Some(earlier) && buildings.types.get_view(b) is .Some(later) { is_same_type(earlier, later) } else { false }
+}
+priv fn is_same_type(earlier: BuildingType, later: BuildingType) -> bool { BuildingType { name: "", ..earlier.clone() } == BuildingType { name: "", ..later.clone() } }
+
+/// The place on the map with this name; letters may differ in case.
+pub fn Buildings.slot(buildings: Buildings, name: str) -> Option<Slot> {
+    let .Some(bucket) = buildings.buckets.get_cloned(content.parser.fold_token(name)) else { return .None }
+    let .Some(spawn) = buildings.spawn_points.get_cloned(bucket) else { return .None }
+    .Some(if buildings.ambiguous_slots.contains(bucket) { .Ambiguous(spawn) } else { .Bucket(spawn) })
+}
+/// Every building that may stand at the place.
+pub fn Buildings.slot_candidates(buildings: Buildings, slot: str) -> Vec<BuildingType> {
+    let found: Vec<BuildingType> = []
+    for name in buildings.declaration_order {
+        if buildings.types.get_view(name) is .Some(building) && (building.name == slot || building.slot_name() == slot) { found.push(building.to_owned()) }
+    }
+    found
+}
+pub fn Slot.spawn(slot: Slot) -> view SpawnPoint from { slot } { match slot { .Bucket(spawn) => spawn, .Ambiguous(spawn) => spawn } }
+
+@derive(Copy)
+priv enum Node { File, Buildings, Building, Spawns, Spawn, Cap, CountryModifier, Speed, Prerequisite, Dependency, Localization, Modifier(content.script.modifiers.Node) }
+
+priv fn building_field(field: content.script.native.Field, key: str, resources: [content.names.resources.Resource]) -> content.script.native.Shape<Node> {
+    match key {
+        "country_modifiers" => .Object(Node.CountryModifier)
+        "state_modifiers" => .Object(Node.Modifier(.Modifier))
+        "construction_speed_factor" => .Object(Node.Speed)
+        "dlc_allowed" => .Trigger
+        "level_cap" => .Object(Node.Cap)
+        "tags" | "specialization" | "modules" => .RawList
+        "province_damage_modifiers" | "state_damage_modifier" => .List
+        "building_prerequisite" => .ObjectIfOpen(Node.Prerequisite)
+        "detecting_intel_type" => if field.value_word() is "civilian" | "army" | "navy" | "airforce" { .One } else { .Skip }
+        "missing_tech_loc" => .ObjectIfOpen(Node.Localization)
+        "spawn_point" | "value" | "is_buildable" | "air_defence" | "base_cost" | "only_costal" | "show_on_map" | "is_port" | "icon_frame" | "naval_production" | "military_production" | "general_production" | "anti_air" | "show_on_map_meshes" | "radar" | "air_base" | "infrastructure" => .One
+        "disable_grow_animation" | "gun_emplacement" | "naval_headquarter" | "naval_supply_hub" | "per_controlled_building_extra_cost" | "drawn_at_distance" | "need_supply" | "allied_build" | "fuel_silo" | "disabled_in_dmz" | "rocket_production" | "naval_fort" | "land_fort" | "refinery" | "nuclear_reactor" | "damage_factor" => .One
+        "rocket_launch_capacity" | "per_level_extra_cost" | "always_shown" | "base_cost_conversion" | "has_destroyed_mesh" | "infrastructure_construction_effect" | "show_modifier" | "hide_if_missing_tech" | "repair_speed_factor" | "affects_energy" | "only_display_if_exists" | "special_icon" | "disable_auto_nudging" | "need_detection" | "supply_node" | "centered" => .One
+        _ => if resource_named(field.key.c_str(), resources) is .Some(_) { .One } else { .Skip }
+    }
+}
+/// The resource of a key `local_resources_NAME`.
+priv fn resource_named(key: [u8], resources: [content.names.resources.Resource]) -> Option<str> {
+    if !std.bytes.starts_with(key, b"local_resources_") { return .None }
+    for resource in resources { if content.parser.same_word(resource.token, key[16..]) { return .Some(resource.token.clone()) } }
+    .None
+}
+
+priv fn read_declarations(words: content.script.Vocabulary, input: [u8], resources: [content.names.resources.Resource], names: Option<view content.script.key_names.KeyNames>) -> content.script.native.Read fails { content.Failure } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.File), names, { node, field =>
+        let key = field.word()
+        match node {
+            .File => match key { "buildings" => .Object(Node.Buildings), "spawn_points" => .Object(Node.Spawns), _ => .Skip }
+            .Buildings => .Object(Node.Building)
+            .Spawns => .Object(Node.Spawn)
+            .Building => building_field(field, key, resources)
+            .CountryModifier => match key { "modifiers" => .Object(Node.Modifier(.Modifier)), "enable_for_controllers" => .List, _ => .Skip }
+            .Speed => match key { "trigger" => .Trigger, "factor" => .One, _ => .Skip }
+            .Prerequisite => if key == "building_dependency" { .ObjectIfOpen(Node.Dependency) } else { .Skip }
+            .Dependency => if key is "building" | "level" { .One } else { .Skip }
+            .Cap => match key {
+                "exclusive_with" => if field.opens() { .List } else { .One }
+                "state_max" | "province_max" | "group_by" | "shares_slots" => .One
+                _ => .Skip
+            }
+            .Spawn => if key == "type" && !(field.value_word() is "province" | "state") { .Skip } else { .One }
+            .Localization => if key == "localization_key" { .One } else { .ObjectIfOpen(Node.Localization) }
+            .Modifier(node) => content.script.modifiers.shape(node, field, { _ => .None }, mut undecided).map({ node => Node.Modifier(node) })
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("buildings: ${cause.text()}") }
+    if undecided.len() > 0 {
+        let lines: Vec<str> = []
+        for one in undecided { lines.push(one.text()) }
+        fail content.Failure.content("buildings (${undecided.len()} unsupported forms): ${std.text.join(lines, "; ")}")
+    }
+    read
+}
+
+priv fn read_integer(item: content.parser.Item, mut value: i32) { if item.value.scalar() is .Some(text) && content.parser.scan_i32(text) is .Stored(next) { value = next } }
+priv fn read_flag(item: content.parser.Item, mut value: bool) { if item.value.scalar() is .Some(text) && content.parser.read_bool(text) is .Some(next) { value = next } }
+priv fn read_strings(item: content.parser.Item, what: str) -> Vec<str> fails { content.Refused } {
+    let texts: Vec<str> = []
+    let .Some(items) = item.value.items() else { return texts }
+    for entry in items { texts.push(entry.value.c_str() catch { refused => fail content.Refused { why: "$what: ${refused.why()}" } }) }
+    texts
+}
+priv fn read_text(item: content.parser.Item, what: str) -> str fails { content.Failure } { item.value.read_str() catch { refused => fail content.Failure.content("$what: ${refused.why()}") } }
+priv fn add_items(mut out: Vec<content.parser.Item>, item: content.parser.Item) { if item.value.items() is .Some(items) { for one in items { out.push(one.clone()) } } }
+
+priv fn read_cap(mut building: BuildingType, field: content.parser.Item) {
+    let most: Option<i32> = if building.province_max is .Some(value) { .Some(value.to_i32()) } else { .None }
+    if field.value.items() is .Some(caps) {
+        for cap in caps {
+            match word_of(cap) {
+                "state_max" => read_integer(cap, mut building.state_max)
+                "province_max" => {
+                    let value = most ?? 0
+                    read_integer(cap, mut value)
+                    most = .Some(value)
+                }
+                "shares_slots" => read_flag(cap, mut building.shares_slots)
+                "group_by" => { if cap.value.scalar() is .Some(group) { building.group_by = .Some(content.parser.c_string(group).to_vec()) } }
+                "exclusive_with" => {
+                    if cap.value.items() is .Some(others) {
+                        for other in others { if other.value.scalar() is .Some(name) { building.exclusive_with.push(content.parser.c_string(name).to_vec()) } }
+                    } else if cap.value.scalar() is .Some(name) {
+                        building.exclusive_with.push(content.parser.c_string(name).to_vec())
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+    building.state_max = std.num.max(building.state_max, 0)
+    building.province_max = if most is .Some(value) {
+        let value = std.num.max(value, 0)
+        .Some(if building.state_max > 0 && value > building.state_max { 0 } else { value.to_u32() })
+    } else {
+        .None
+    }
+}
+priv fn word_of(item: content.parser.Item) -> str { if item.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" } }
+
+@overflow(wrap)
+priv fn add_amount(mut amounts: Vec<(str, i64)>, name: str, amount: i64) {
+    for at in 0..amounts.len() {
+        if amounts[at].0 == name {
+            amounts[at] = (name.clone(), amounts[at].1 + amount)
+            return
+        }
+    }
+    amounts.push((name.clone(), amount))
+}
+
+priv fn read_building(item: content.parser.Item, resources: [content.names.resources.Resource]) -> (BuildingType, FactoryFlags) fails { content.Failure } {
+    let building = BuildingType.default()
+    building.name = content.fields.key_str(item, "building")?
+    building.show_on_map_meshes = 1
+    let flags = FactoryFlags.default()
+    let .Some(fields) = item.value.items() else { return (building, flags) }
+    for field in fields {
+        let what = "building ${building.name} field ${(try field.key_str()).ok() ?? ""}"
+        match word_of(field) {
+            "show_on_map" => {
+                let value = building.show_on_map ?? 0
+                read_integer(field, mut value)
+                building.show_on_map = .Some(value)
+            }
+            "show_on_map_meshes" => read_integer(field, mut building.show_on_map_meshes)
+            "always_shown" => read_flag(field, mut building.always_shown)
+            "drawn_at_distance" => read_flag(field, mut building.drawn_at_distance)
+            "disable_grow_animation" => read_flag(field, mut building.disable_grow_animation)
+            "need_detection" => read_flag(field, mut building.need_detection)
+            "supply_node" => read_flag(field, mut building.supply_node)
+            "is_port" => read_flag(field, mut building.is_port)
+            "naval_headquarter" => read_flag(field, mut building.naval_headquarter)
+            "only_costal" => read_flag(field, mut building.only_costal)
+            "only_display_if_exists" => read_flag(field, mut building.only_display_if_exists)
+            "special_icon" => { building.special_icon = read_text(field, what)? }
+            "dlc_allowed" => add_items(mut building.dlc_allowed, field)
+            "state_modifiers" => add_items(mut building.state_modifiers, field)
+            "has_destroyed_mesh" => read_flag(field, mut building.has_destroyed_mesh)
+            "spawn_point" => { building.spawn_point = .Some(read_text(field, what)?) }
+            "level_cap" => read_cap(mut building, field)
+            "air_defence" => read_integer(field, mut building.air_defence)
+            "anti_air" => read_flag(field, mut building.anti_air)
+            "icon_frame" => read_integer(field, mut building.icon_frame)
+            "specialization" => match (try read_strings(field, what)) {
+                .Ok(names) => {
+                    for name in names {
+                        building.specialization.push(name.clone())
+                        building.specializations.push(name.clone())
+                    }
+                }
+                .Err(refused) => { building.tooltip_refused = .Some(refused.why.clone()) }
+            }
+            "detecting_intel_type" => { building.detecting_intel_type = match field.value_keyword() ?? "" { "civilian" => 0, "army" => 1, "navy" => 2, "airforce" => 3, _ => building.detecting_intel_type } }
+            "military_production" => read_integer(field, mut flags.military_production)
+            "naval_production" => read_integer(field, mut flags.naval_production)
+            "general_production" => read_integer(field, mut flags.general_production)
+            "rocket_production" => read_integer(field, mut flags.rocket_production)
+            "land_fort" => read_integer(field, mut building.land_fort)
+            "naval_fort" => read_integer(field, mut building.naval_fort)
+            "infrastructure" => read_flag(field, mut building.infrastructure)
+            "air_base" => read_flag(field, mut building.air_base)
+            "gun_emplacement" => read_flag(field, mut building.gun_emplacement)
+            "radar" => read_flag(field, mut building.radar)
+            "rocket_launch_capacity" => read_integer(field, mut building.rocket_launch_capacity)
+            "tags" => match (try read_strings(field, what)) {
+                .Ok(tags) => { for tag in tags { building.tags.push(tag.clone()) } }
+                .Err(refused) => { building.raid_refused = .Some(refused.why.clone()) }
+            }
+            _ => {
+                if field.key is .Some(key) && resource_named(content.parser.c_string(key), resources) is .Some(resource) {
+                    add_amount(mut building.local_resources, resource, if field.value.scalar() is .Some(text) { content.parser.script_fixed5(text) ?? 0 } else { content.parser.script_fixed5("") ?? 0 })
+                }
+            }
+        }
+    }
+    (building, flags)
+}
+priv fn read_spawn(item: content.parser.Item) -> SpawnPoint fails { content.Failure } {
+    let spawn = SpawnPoint { name: content.fields.key_str(item, "spawn point")?, max: 1, meshes: 1, provincial: false, is_port: false }
+    let .Some(fields) = item.value.items() else { return spawn }
+    for field in fields {
+        match word_of(field) {
+            "max" => read_integer(field, mut spawn.max)
+            "show_on_map_meshes" => read_integer(field, mut spawn.meshes)
+            "is_port" => read_flag(field, mut spawn.is_port)
+            "type" => { spawn.provincial = match field.value_keyword() ?? "" { "province" => true, "state" => false, _ => spawn.provincial } }
+            _ => ()
+        }
+    }
+    spawn
+}
+
+/// The later point of a name takes the place of the earlier one.
+priv fn insert_spawn(mut spawns: std.BTreeMap<str, SpawnPoint>, mut ambiguous: std.BTreeSet<str>, move spawn: SpawnPoint) {
+    let earlier: Option<str> = .None
+    spawns.for_each { name, _ => if earlier is .None && content.parser.same_word(name, spawn.name) { earlier = .Some(name.clone()) } }
+    if earlier is .Some(name) && spawns.remove(name) is .Some(before) && before != spawn {
+        let _ = ambiguous.insert(before.name.clone())
+        let _ = ambiguous.insert(spawn.name.clone())
+    }
+    spawns.insert(spawn.name.clone(), spawn)
+}
+priv fn mark_repeat(mut ambiguous: std.BTreeSet<str>, earlier: BuildingType, later: BuildingType) {
+    if earlier == later { return }
+    let _ = ambiguous.insert(later.name.clone())
+    if earlier.spawn_point is .Some(name) { let _ = ambiguous.insert(name.clone()) }
+    if later.spawn_point is .Some(name) { let _ = ambiguous.insert(name.clone()) }
+}
+
+priv fn Buildings.note_flags(mut buildings: Buildings, name: str, flags: FactoryFlags) {
+    if buildings.factory_flags.replace(name.clone(), flags) is .Some(earlier) && earlier != flags { let _ = buildings.ambiguous_factory_types.insert(name.clone()) }
+}
+/// Every declaration of a file, before the names of places are looked up.
+priv fn parse_file(words: content.script.Vocabulary, input: [u8], resources: [content.names.resources.Resource], names: Option<view content.script.key_names.KeyNames>) -> Buildings fails { content.Failure } {
+    let read = read_declarations(words, input, resources, names)?
+    let buildings = Buildings.default()
+    for root in read.items {
+        let .Some(items) = root.value.items() else { continue }
+        if root.keyword_is("buildings") {
+            for item in items {
+                let (building, flags) = read_building(item, resources)?
+                let name = building.name.clone()
+                buildings.note_flags(name, flags)
+                if buildings.types.remove(name) is .Some(earlier) {
+                    mark_repeat(mut buildings.ambiguous_slots, earlier, building)
+                    if earlier != building {
+                        let repeats = buildings.repeated_types.remove(name) ?? [earlier.clone()]
+                        repeats.push(building.clone())
+                        buildings.repeated_types.insert(name.clone(), repeats)
+                    }
+                } else {
+                    buildings.declaration_order.push(name.clone())
+                }
+                buildings.types.insert(name, building)
+            }
+        } else if root.keyword_is("spawn_points") {
+            for item in items { insert_spawn(mut buildings.spawn_points, mut buildings.ambiguous_slots, read_spawn(item)?) }
+        }
+    }
+    buildings
+}
+
+/// Looks up the names of places and gives every building a place of its own.
+priv fn Buildings.resolve(mut buildings: Buildings) {
+    let taken: std.BTreeSet<str> = std.BTreeSet.new()
+    buildings.types.for_each { name, _ => let _ = taken.insert(content.parser.fold_token(name)) }
+    let spawns: std.BTreeMap<str, SpawnPoint> = std.BTreeMap.new()
+    let explicit: std.BTreeMap<str, str> = std.BTreeMap.new()
+    buildings.spawn_points.for_each { name, spawn =>
+        let folded = content.parser.fold_token(name)
+        if !taken.contains(folded) {
+            spawns.insert(name.clone(), spawn.clone())
+            explicit.insert(folded, name.clone())
+        }
+    }
+    let types: std.BTreeMap<str, BuildingType> = std.BTreeMap.new()
+    let own_places: Vec<SpawnPoint> = []
+    let ports: Vec<str> = []
+    buildings.types.for_each { name, building =>
+        let own = building.clone()
+        own.spawn_point = if building.spawn_point is .Some(place) { explicit.get_cloned(content.parser.fold_token(place)) } else { .None }
+        if building.is_port && own.spawn_point is .Some(place) { ports.push(place.clone()) }
+        own_places.push(SpawnPoint { name: building.name.clone(), max: building.show_on_map ?? 0, meshes: building.show_on_map_meshes, provincial: building.provincial(), is_port: building.is_port })
+        types.insert(name.clone(), own)
+    }
+    for place in ports {
+        if spawns.remove(place) is .Some(spawn) { spawns.insert(place.clone(), SpawnPoint { name: spawn.name.clone(), max: spawn.max, meshes: spawn.meshes, provincial: spawn.provincial, is_port: true }) }
+    }
+    for own in own_places { spawns.insert(own.name.clone(), own.clone()) }
+    buildings.types = types
+    buildings.spawn_points = spawns
+    let first_of: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for name in buildings.declaration_order {
+        let folded = content.parser.fold_token(name)
+        let .Some(earlier) = first_of.get_cloned(folded) else {
+            first_of.insert(folded, name.clone())
+            continue
+        }
+        if buildings.types.get_view(earlier) is .Some(before) && buildings.types.get_view(name) is .Some(later) && !is_same_type(before, later) {
+            let _ = buildings.ambiguous_slots.insert(earlier)
+            mark_repeat(mut buildings.ambiguous_slots, before, later)
+        }
+    }
+    let at = buildings.declaration_order.len()
+    while at > 0 {
+        at -= 1
+        explicit.insert(content.parser.fold_token(buildings.declaration_order[at]), buildings.declaration_order[at].clone())
+    }
+    let ambiguous: std.BTreeSet<str> = std.BTreeSet.new()
+    buildings.ambiguous_slots.for_each { name => if explicit.get_cloned(content.parser.fold_token(name)) is .Some(bucket) { let _ = ambiguous.insert(bucket) } }
+    buildings.buckets = explicit
+    buildings.ambiguous_slots = ambiguous
+}
+
+priv fn none_declared() -> content.Failure { content.Failure.content("no common/buildings file declares any building") }
+
+/// Reads the buildings. Without names of the content a file whose conditions need them is refused.
+pub fn read_with(layers: content.layers.Layers, names: Option<view content.script.key_names.KeyNames>) -> Buildings needs { content.Reading } fails { content.Failure } {
+    let (resources, warnings) = content.names.resources.read(layers)?
+    if warnings.len() > 0 {
+        let lines: Vec<str> = []
+        for warning in warnings { lines.push(warning.text.clone()) }
+        fail content.Failure.content("building resource registry (${warnings.len()} diagnostics): ${std.text.join(lines, "; ")}")
+    }
+    let buildings = Buildings.default()
+    let declarations: std.BTreeMap<str, Vec<BuildingType>> = std.BTreeMap.new()
+    for file in content.layers.database_paths(layers, FOLDER)? {
+        let parsed = parse_file(layers.words(), layers.read(file)?, resources.declarations, names) catch { content.Failure { why, .. } => fail content.Failure.content("${std.text.from_utf8_lossy(file)}: $why") }
+        parsed.ambiguous_slots.for_each { name => let _ = buildings.ambiguous_slots.insert(name.clone()) }
+        parsed.ambiguous_factory_types.for_each { name => let _ = buildings.ambiguous_factory_types.insert(name.clone()) }
+        parsed.factory_flags.for_each { name, flags => buildings.note_flags(name, flags) }
+        for name in parsed.declaration_order {
+            let .Some(later) = parsed.types.get_cloned(name) else { continue }
+            let all = declarations.remove(name) ?? []
+            if parsed.repeated_types.get_view(name) is .Some(repeats) { for one in repeats.view_of() { all.push(one.clone()) } } else { all.push(later.clone()) }
+            declarations.insert(name.clone(), all)
+            if buildings.types.remove(name) is .Some(earlier) { mark_repeat(mut buildings.ambiguous_slots, earlier, later) } else { buildings.declaration_order.push(name.clone()) }
+            buildings.types.insert(name.clone(), later)
+        }
+        parsed.spawn_points.for_each { _, spawn => insert_spawn(mut buildings.spawn_points, mut buildings.ambiguous_slots, spawn.clone()) }
+    }
+    if buildings.types.is_empty() { fail none_declared() }
+    declarations.for_each { name, all =>
+        let differs = false
+        for at in 1..all.len() { if all[at - 1] != all[at] { differs = true } }
+        if differs { buildings.repeated_types.insert(name.clone(), all.clone()) }
+    }
+    buildings.resolve()
+    buildings
+}
+/// Reads the buildings, at first without the names of the content, as nearly all conditions can be read.
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Buildings needs { content.Reading } fails { content.Failure } {
+    if !are_declared(layers)? { fail none_declared() }
+    if (try read_with(layers, .None)) is .Ok(buildings) { return buildings }
+    let early = names.clone()
+    early.counts.buildings.clear()
+    early.province_buildings.clear()
+    early.effects = content.script.effect_names.EffectNames.default()
+    read_with(layers, .Some(early))?
+}
+/// Whether the content has files for buildings at all.
+pub fn are_declared(layers: content.layers.Layers) -> bool needs { content.Reading } fails { content.Failure } { content.layers.database_paths(layers, FOLDER)?.len() > 0 }
+
+/// Which buildings are factories, in the order of their declarations; nothing if that needs a whole reading.
+pub fn read_factory_flags(layers: content.layers.Layers) -> Option<Vec<(str, FactoryFlags)>> needs { content.Reading } fails { content.Failure } {
+    if !are_declared(layers)? { fail none_declared() }
+    let order: Vec<str> = []
+    let found = Buildings.default()
+    for file in content.layers.database_paths(layers, FOLDER)? {
+        let read = content.script.native.read<u8>(layers.words(), layers.read(file)?, .SkipMark, .File(0u8), .None, { node, field =>
+            match node {
+                0 => if field.keyword_is("buildings") { .Object(1u8) } else { .Skip }
+                1 => .Object(2u8)
+                _ => if field.word() is "military_production" | "naval_production" | "general_production" | "rocket_production" { .One } else { .Skip }
+            }
+        })
+        if read.misreads.len() > 0 { return .None }
+        for block in read.items {
+            if !block.keyword_is("buildings") { continue }
+            let .Some(entries) = block.value.items() else { continue }
+            for entry in entries {
+                let name = content.fields.key_str(entry, "building name") catch { content.Failure { why, .. } => fail content.Failure.content("${std.text.from_utf8_lossy(file)}: $why") }
+                let flags = FactoryFlags.default()
+                if entry.value.items() is .Some(fields) {
+                    for field in fields {
+                        if field.value.scalar() is .Some(text) && std.bytes.starts_with(text, b"@") { return .None }
+                        match word_of(field) {
+                            "military_production" => read_integer(field, mut flags.military_production)
+                            "naval_production" => read_integer(field, mut flags.naval_production)
+                            "general_production" => read_integer(field, mut flags.general_production)
+                            "rocket_production" => read_integer(field, mut flags.rocket_production)
+                            _ => ()
+                        }
+                    }
+                }
+                if !found.factory_flags.contains(name) { order.push(name.clone()) }
+                found.note_flags(name, flags)
+            }
+        }
+    }
+    let factories: Vec<(str, FactoryFlags)> = []
+    for name in order {
+        if found.ambiguous_factory_types.contains(name) { continue }
+        if found.factory_flags.get_cloned(name) is .Some(flags) && (flags.military() || flags.naval() || flags.civilian()) { factories.push((name.clone(), flags)) }
+    }
+    .Some(factories)
+}

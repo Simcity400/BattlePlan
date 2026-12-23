@@ -1,5 +1,105 @@
+/// The needs of sub-units as a recording carries them.
 namespace content.names.equipment_facts
 
-pub const AWAITING_VERDICT: str = "thesub-unitneedsarereadwhentherecordingopens,becausethecollector'sverdictontheloadedcontentneverarrived"
+pub const AWAITING_VERDICT: str = "the sub-unit needs are read when the recording opens, because the collector's verdict on the loaded content never arrived"
 
-pub fn sub_unit_needs(pack: content.save.air.Pack, layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> content.names.unit_leader.sub_unit_needs.SubUnitNeeds needs { content.Reading } fails { content.Refused, E } { sys.missing() }
+/// Works the needs out and packs them, for the recorder.
+pub fn gather(layers: content.layers.Layers, equipment: content.names.equipment.Database) -> Vec<u8> needs { content.Reading } fails { content.Refused } {
+    equipment.complete() catch { content.Failure { why, .. } => fail content.Refused { why: "the equipment database cannot be read: $why" } }
+    let own = content.names.unit_leader.sub_unit_needs.SubUnitNeeds.read(layers, equipment) catch { content.Failure { why, .. } => fail content.Refused { why: "the sub-unit needs cannot be read: $why" } }
+    encode_needs(own)
+}
+
+/// Why nobody can say what sub-units need: a layer that the game did not prove brings definitions of units.
+fn unproven_unit_definitions(layers: content.layers.Layers) -> Option<str> {
+    let found: Option<u64> = .None
+    for index in 0..layers.count() {
+        if found is .Some(_) || layers.unproven_layer(index) is .None { continue }
+        for path in layers.layer(index).replace_paths { if touches_units(path) { found = .Some(index) } }
+    }
+    if found is .None {
+        for one in layers.unproven_paths() {
+            let folded = content.parser.lower(one.0)
+            for units in UNIT_FOLDERS { if found is .None && std.bytes.starts_with(folded, units) { found = .Some(one.1) } }
+        }
+    }
+    let .Some(index) = found else { return .None }
+    let layer = layers.layer(index)
+    let name = layer.name()
+    let why: str = if layers.unproven_layer(index) is .Some(why) { why.to_owned() } else { "" }
+    .Some("the sub-unit equipment needs are withheld: $name carries unit definitions, and $why")
+}
+priv const UNIT_FOLDERS: [str; 2] = ["common/units/", "common/unit_tags/"]
+priv fn touches_units(path: [u8]) -> bool {
+    let folded = content.parser.lower(path)
+    folded.push('/')
+    for units in UNIT_FOLDERS { if std.bytes.starts_with(folded, units) || std.bytes.starts_with(units, folded) { return true } }
+    false
+}
+
+/// The needs of a recording: as it carries them, or worked out if the recorder left that to the reader.
+pub fn sub_unit_needs(pack: content.layers.Pack, layers: content.layers.Layers, equipment: content.names.equipment.Database) -> content.names.unit_leader.sub_unit_needs.SubUnitNeeds needs { content.Reading } fails { content.Refused } {
+    if unproven_unit_definitions(layers) is .Some(why) { fail content.Refused { why } }
+    let section = pack.equipment_section() catch { content.Refused { why } => {
+        if why != AWAITING_VERDICT { fail content.Refused { why } }
+        gather(layers, equipment)?
+    } }
+    decode_needs(section) catch { content.Failure { why, .. } => fail content.Refused { why: "the recording's sub-unit needs cannot be read: $why" } }
+}
+
+priv fn put_u32(mut out: Vec<u8>, value: u64) { for shift in [0u32, 8, 16, 24] { out.push((value >> shift & 0xff).to_u8()) } }
+priv fn put_text(mut out: Vec<u8>, text: str) {
+    put_u32(mut out, text.len())
+    for byte in std.bytes.of_str(text) { out.push(byte) }
+}
+fn encode_needs(own: content.names.unit_leader.sub_unit_needs.SubUnitNeeds) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put_u32(mut out, own.r#needs.len())
+    own.r#needs.for_each { key, need =>
+        put_text(mut out, key)
+        put_u32(mut out, need.len())
+        for one in need.view_of() {
+            put_text(mut out, one.0)
+            let bits = one.1.cast_unsigned()
+            for shift in [0u32, 8, 16, 24, 32, 40, 48, 56] { out.push((bits >> shift & 0xff).to_u8()) }
+        }
+    }
+    put_u32(mut out, own.dropped.len())
+    for dropped in own.dropped { put_text(mut out, dropped) }
+    out
+}
+
+/// Reads the section piece by piece.
+priv struct Input { bytes: Vec<u8>, at: u64 }
+priv fn Input.take(mut input: Input, count: u64) -> Vec<u8> fails { content.Failure } {
+    if count > input.bytes.len() - input.at { fail content.Failure.invalid("fact pack manifest is truncated") }
+    let part = input.bytes[input.at..input.at + count].to_vec()
+    input.at += count
+    part
+}
+priv fn Input.u32(mut input: Input) -> u64 fails { content.Failure } { std.bytes.load_u32_le(input.take(4)?, 0).to_u64() }
+priv fn Input.text(mut input: Input) -> str fails { content.Failure } {
+    let length = input.u32()?
+    std.text.from_utf8_slice(input.take(length)?) catch { std.Malformed {} => fail content.Failure.invalid("fact pack text is not UTF-8"), _ => ? }
+}
+priv fn Input.count(mut input: Input) -> u64 fails { content.Failure } {
+    let count = input.u32()?
+    if count > (input.bytes.len() - input.at) / 4 + 1 { fail content.Failure.invalid("an equipment fact counts more entries than it holds") }
+    count
+}
+fn decode_needs(bytes: [u8]) -> content.names.unit_leader.sub_unit_needs.SubUnitNeeds fails { content.Failure } {
+    let input = Input { bytes: bytes.to_vec(), at: 0 }
+    let out = content.names.unit_leader.sub_unit_needs.SubUnitNeeds.default()
+    for _ in 0..input.count()? {
+        let key = input.text()?
+        let need: Vec<(str, i64)> = []
+        for _ in 0..input.count()? {
+            let archetype = input.text()?
+            need.push((archetype, std.bytes.load_i64_le(input.take(8)?, 0)))
+        }
+        out.r#needs.insert(key, need)
+    }
+    for _ in 0..input.count()? { out.dropped.push(input.text()?) }
+    if input.at != input.bytes.len() { fail content.Failure.invalid("an equipment fact runs past its entries") }
+    out
+}

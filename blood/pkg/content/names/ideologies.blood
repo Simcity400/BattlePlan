@@ -161,14 +161,12 @@ priv fn Ideologies.take_block(mut ideologies: Ideologies, path: Vec<u8>, block: 
     }
     for group in move groups {
         ideologies.coverage.replace(group.token)
-        let known = false
-        for at in 0..ideologies.groups.len() {
+        let known = for at in 0..ideologies.groups.len() {
             if ideologies.groups[at].token == group.token {
                 ideologies.groups[at] = group.clone()
-                known = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !known { ideologies.groups.push(group) }
     }
 }

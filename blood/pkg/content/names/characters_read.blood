@@ -1,0 +1,539 @@
+/// How the files of characters are read.
+namespace content.names.characters
+
+priv const FOLDER: str = "common/characters/"
+
+/// Parts of an advisor's role that have a reader of their own.
+@derive(Copy)
+pub enum Role { Modifier(content.script.modifiers.Node), Mtth }
+
+/// How a field of an advisor's role is read.
+pub fn advisor_field(field: content.script.native.Field) -> content.script.native.Shape<Role> {
+    match field.word() {
+        "available" | "visible" | "allowed" | "do_effect" => .Trigger
+        "on_add" | "on_remove" => .EffectIn(content.script.scopes.ScopeKind.Character.bit())
+        "name" | "slot" | "idea_token" => .Current
+        "desc" | "picture" | "cost" | "removal_cost" | "command_power" | "always_show_on_actions_tooltip" | "can_be_fired" => .One
+        "ledger" => content.script.idea_fields.ledger_shape(field)
+        "modifier" => .Object(Role.Modifier(.Modifier))
+        "ai_will_do" => .Object(Role.Mtth)
+        "traits" => .ListOrSkip
+        "research_bonus" => .ObjectOrSkip(Role.Modifier(.ResearchBonus))
+        _ => .Skip
+    }
+}
+
+@derive(Copy)
+priv enum Node {
+    Top
+    Table
+    Body
+    Instance
+    Portraits
+    Sizes
+    Leader
+    Advisor
+    Role(Role)
+    Military
+    Scientist
+    ScientistSkills
+}
+priv struct Reading {
+    owner: str
+    skipped_portraits: Vec<content.script.native.Misread>
+    undecided: Vec<content.script.modifiers.Undecided>
+    /// The next field is the first of a body or of an instance.
+    body_first: bool
+    instance_first: bool
+    /// The body consists of instances.
+    instances: bool
+    characters: u64
+    /// The first character that is not known, and why.
+    stop: Option<(u64, str)>
+}
+/// The place of the character that is being read.
+priv fn Reading.character(reading: Reading) -> u64 { if reading.characters == 0 { 0 } else { reading.characters - 1 } }
+priv fn Reading.halt(mut reading: Reading, line: u32, what: str) { if reading.stop is .None { reading.stop = .Some((reading.character(), "line $line: $what")) } }
+priv fn Reading.skip_portrait_key(mut reading: Reading, what: str, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    reading.skipped_portraits.push(content.script.native.Misread { line: field.key.line, what: "${reading.owner}: portrait $what `${content.script.native.lossy(field.key.text)}` is not one the game reads; it reports the key and skips its value", kind: .Misread, count: .None })
+    .Skip
+}
+priv fn Reading.shape(mut reading: Reading, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let shape = reading.field(node, field)
+    if reading.stop is .None && reading.undecided.len() > 0 { reading.stop = .Some((reading.character(), reading.undecided[0].text())) }
+    shape
+}
+priv fn Reading.field(mut reading: Reading, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let key = field.word()
+    match node {
+        .Top => if key == "characters" { .Object(Node.Table) } else { .Skip }
+        .Table => {
+            reading.characters += 1
+            reading.owner = content.script.native.lossy(field.key.text)
+            reading.body_first = true
+            reading.instances = false
+            .Object(Node.Body)
+        }
+        .Body => {
+            let is_first = reading.body_first
+            reading.body_first = false
+            if key == "instance" && (is_first || reading.instances) {
+                reading.instances = true
+                reading.instance_first = true
+                return .Object(Node.Instance)
+            }
+            if !reading.instances { return template_field(key) }
+            reading.halt(field.key.line, "${content.script.native.lossy(field.key.text)} follows a character's instances, where the character-body reader reads the body's end")
+            .Skip
+        }
+        .Instance => {
+            if !reading.instance_first { return template_field(key) }
+            reading.instance_first = false
+            if key == "allowed" { return .Trigger }
+            reading.halt(field.key.line, "an instance that does not start with `allowed`, which the character-body reader skips through block skipping")
+            .Skip
+        }
+        .Portraits => if key is "civilian" | "army" | "navy" | "air" | "operative" | "scientist" { .ObjectIfOpen(Node.Sizes) } else { reading.skip_portrait_key("role", field) }
+        .Sizes => if key is "small" | "large" { .One } else { reading.skip_portrait_key("size", field) }
+        .Leader => match key { "id" | "desc" | "expire" => .One, "ideology" => .Current, "traits" => .ListOrSkip, _ => .Skip }
+        .Advisor => advisor_field(field).map({ role => Node.Role(role) })
+        .Role(role) => match role {
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Modifier(modifier) => content.script.modifiers.shape(modifier, field, { _ => .None }, mut reading.undecided).map({ modifier => Node.Role(Role.Modifier(modifier)) })
+        }
+        .Military => match key {
+            "skill" | "attack_skill" | "defense_skill" | "planning_skill" | "logistics_skill" | "maneuvering_skill" | "coordination_skill" | "legacy_id" | "desc" => .One
+            "visible" => .Trigger
+            "traits" => .ListOrSkip
+            _ => .Skip
+        }
+        .Scientist => match key { "desc" => .One, "visible" => .Trigger, "traits" => .List, "skills" => .Object(Node.ScientistSkills), _ => .Skip }
+        .ScientistSkills => .One
+    }
+}
+priv fn template_field(key: str) -> content.script.native.Shape<Node> {
+    match key {
+        "available" | "allowed_civil_war" | "remove" => .Trigger
+        "name" | "nationality" | "can_be_captured" | "generic" => .One
+        "portraits" => .Object(Node.Portraits)
+        "advisor" => .Object(Node.Advisor)
+        "country_leader" => .Object(Node.Leader)
+        "navy_leader" | "field_marshal" | "corps_commander" => .Object(Node.Military)
+        "scientist" => .Object(Node.Scientist)
+        _ => .Skip
+    }
+}
+
+/// Reads a file. The second answer is the first character that is not known, and why.
+pub fn read_file(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> (content.script.native.Read, Option<(u64, str)>) {
+    let reading = Reading { owner: "", skipped_portraits: [], undecided: [], body_first: false, instance_first: false, instances: false, characters: 0, stop: .None }
+    let read = content.script.native.read<Node>(words, input, .SkipMark, .File(Node.Top), .Some(names), { node, field => reading.shape(node, field) })
+    let stop = reading.stop.clone()
+    if stop is .None && read.unsettled is .Some(unsettled) { stop = .Some((reading.character(), "${unsettled.text()}; any character the rest of the file defines is unknown")) }
+    for misread in reading.skipped_portraits { read.misreads.push(misread.clone()) }
+    read.misreads.sort_by_key { misread => misread.line }
+    (read, stop)
+}
+
+@derive(Eq, Default)
+struct AdvisorFields {
+    slot: Option<str>
+    idea_token: Option<str>
+    name: Option<str>
+    traits: Vec<str>
+    cost: Option<i64>
+    ledger: u32
+    modifiers: content.script.modifiers.Modifiers
+    research_bonuses: Vec<content.script.modifiers.Modifier>
+    unheld: content.parser.Unheld
+}
+priv fn word_of(item: content.parser.Item) -> str { if item.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" } }
+priv fn AdvisorFields.apply(mut advisor: AdvisorFields, fields: [content.parser.Item]) {
+    for field in fields {
+        match word_of(field) {
+            "slot" => advisor.slot = advisor.unheld.keep("an advisor's slot", try field.value.c_str())
+            "idea_token" => advisor.idea_token = advisor.unheld.keep("an advisor's idea token", try field.value.c_str())
+            "name" => advisor.name = advisor.unheld.keep("an advisor's name", try field.value.c_str())
+            "cost" => if content.script.modifiers.read_fixed5(field) is .Some(cost) { advisor.cost = .Some(cost) }
+            "ledger" => advisor.ledger = content.script.idea_fields.ledger(advisor.ledger, field)
+            "traits" => for name in traits_of(field, mut advisor.unheld) { advisor.traits.push(name.clone()) }
+            "modifier" => if field.value.items() is .Some(items) { advisor.modifiers.read_all(items) }
+            "research_bonus" => if field.value.items() is .Some(items) { for bonus in content.script.modifiers.research_bonuses(items, mut advisor.unheld) { advisor.research_bonuses.push(bonus.clone()) } }
+            _ => {}
+        }
+    }
+    advisor.unheld.absorb(advisor.modifiers.unheld)
+}
+priv fn traits_of(field: content.parser.Item, mut unheld: content.parser.Unheld) -> Vec<str> {
+    let traits: Vec<str> = []
+    if field.value.items() is .Some(items) { for item in items { if unheld.keep("a trait", try item.value.read_str()) is .Some(name) { traits.push(name) } } }
+    traits
+}
+
+/// One way in which a character can be made.
+@derive(Eq, Default)
+priv struct Template {
+    unconditional_startup: bool
+    name: Option<str>
+    portraits: std.BTreeMap<(str, str), str>
+    advisors: Vec<AdvisorFields>
+    /// Ideology and traits.
+    leaders: Vec<(Option<str>, Vec<str>)>
+    unheld: content.parser.Unheld
+}
+priv fn Template.read(fields: [content.parser.Item]) -> Template {
+    let template = Template.default()
+    for field in fields {
+        match word_of(field) {
+            "name" => template.name = template.unheld.keep("its name", try field.value.read_str())
+            "portraits" => if field.value.items() is .Some(portraits) { for portrait in portraits { template.read_portrait(portrait) } }
+            "advisor" => {
+                let advisor = AdvisorFields.default()
+                if field.value.items() is .Some(own) { advisor.apply(own) }
+                template.unheld.absorb(advisor.unheld)
+                template.advisors.push(advisor)
+            }
+            "country_leader" => template.read_leader(field.value.items() ?? fields[..0])
+            _ => {}
+        }
+    }
+    template
+}
+priv fn Template.read_leader(mut template: Template, fields: [content.parser.Item]) {
+    let ideology: Option<str> = .None
+    let traits: Vec<str> = []
+    for field in fields {
+        if field.keyword_is("ideology") { ideology = template.unheld.keep("a leader's ideology", try field.value.c_str()) }
+        if field.keyword_is("traits") { for name in traits_of(field, mut template.unheld) { traits.push(name.clone()) } }
+    }
+    template.leaders.push((ideology, traits))
+}
+/// A portrait without a size is a large one.
+priv fn Template.read_portrait(mut template: Template, field: content.parser.Item) {
+    let .Some(role) = field.keyword() else { return }
+    let role = content.parser.lower(role)
+    if field.value.items() is .Some(sizes) {
+        for size in sizes { if size.keyword() is .Some(name) && template.unheld.keep("a portrait", try size.value.read_str()) is .Some(picture) { template.portraits.insert((content.script.native.lossy(role), content.script.native.lossy(content.parser.lower(name))), picture) } }
+    } else if template.unheld.keep("a portrait", try field.value.read_str()) is .Some(picture) {
+        template.portraits.insert((content.script.native.lossy(role), "large"), picture)
+    }
+}
+priv fn Template.portrait(template: Template, role: str, size: str) -> Authored { if template.portraits.get_cloned((role.clone(), size.clone())) is .Some(name) { .Asset(name) } else { .Missing } }
+
+/// The ways in which a character can be made: its instances, or its body if it has none.
+priv fn templates_of(items: [content.parser.Item]) -> Vec<Template> {
+    if items.is_empty() || !items[0].keyword_is("instance") {
+        let template = Template.read(items)
+        template.unconditional_startup = true
+        return [template]
+    }
+    let templates: Vec<Template> = []
+    for item in items {
+        if !item.keyword_is("instance") { continue }
+        let own: [content.parser.Item] = item.value.items() ?? items[..0]
+        let template = Template.read(own)
+        template.unconditional_startup = own.len() > 0 && own[0].keyword_is("allowed") && own[0].value.items() is .Some(conditions) && conditions.is_empty()
+        templates.push(template)
+    }
+    templates
+}
+priv fn agreed(templates: [Template], value: (Template) -> Authored) -> Authored {
+    if templates.is_empty() { return .Missing }
+    let result = value(templates[0])
+    for template in templates[1..] { result.agree(value(template)) }
+    result
+}
+
+priv struct Declared { token: str, templates: Vec<Template> }
+/// Every character of a file. The first one with a text that could not be kept moves the stop forward.
+priv fn characters_of(items: [content.parser.Item], move stop: Option<(u64, str)>) -> (Vec<Declared>, Option<(u64, str)>) {
+    let all: Vec<Declared> = []
+    for root in items {
+        if !root.keyword_is("characters") { continue }
+        let characters: [content.parser.Item] = root.value.items() ?? items[..0]
+        for character in characters {
+            let templates = templates_of(character.value.items() ?? items[..0])
+            let cause: Option<str> = .None
+            let token = ""
+            match (try character.key_str()) {
+                .Ok(name) => {
+                    token = name.clone()
+                    for template in templates { if cause is .None && template.unheld.cause() is .Some(why) { cause = .Some("character $name: $why") } }
+                }
+                .Err(refused) => {
+                    if character.key is .Some(key) { token = content.escape_ascii(key) }
+                    cause = .Some("a character's token is ${refused.why()}")
+                }
+            }
+            if cause is .Some(cause) && !(stop is .Some(earlier) && earlier.0 <= all.len()) { stop = .Some((all.len(), cause.clone())) }
+            all.push(Declared { token, templates })
+        }
+    }
+    (all, stop)
+}
+
+/// One portrait of every character of a file, and why some are not known.
+pub fn portraits(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames, role: str, size: str) -> (std.BTreeMap<str, Authored>, Option<str>) {
+    let (read, stop) = read_file(words, input, names)
+    let (declared, stop) = characters_of(read.items, stop)
+    let out: std.BTreeMap<str, Authored> = std.BTreeMap.new()
+    for at in 0..declared.len() {
+        let portrait: Authored = if stop is .Some(stop) && at >= stop.0 { .Unknown(stop.1.clone()) } else { agreed(declared[at].templates, { template => template.portrait(role, size) }) }
+        out.insert(declared[at].token.clone(), agreed_with(out.get_cloned(declared[at].token), portrait))
+    }
+    (out, if stop is .Some(stop) { .Some(stop.1.clone()) } else { .None })
+}
+
+pub fn country_leader_role(character: str, fields: [content.parser.Item]) -> LeaderRole fails { content.Refused } {
+    let template = Template.default()
+    template.read_leader(fields)
+    if template.unheld.cause() is .Some(why) { fail content.Refused { why: "country-leader role: $why" } }
+    leader_roles(character, template)[0].clone()
+}
+pub fn advisor_role(character: str, fields: [content.parser.Item]) -> AdvisorRole fails { content.Refused } {
+    let advisor = AdvisorFields.default()
+    advisor.apply(fields)
+    if advisor.unheld.cause() is .Some(why) { fail content.Refused { why: "advisor role: $why" } }
+    role_of(character, advisor)
+}
+/// Sorted by ideology. The last role for an ideology counts.
+priv fn leader_roles(character: str, template: Template) -> Vec<LeaderRole> {
+    let roles: std.BTreeMap<str, LeaderRole> = std.BTreeMap.new()
+    for leader in template.leaders {
+        let ideology = leader.0.clone() ?? ""
+        roles.insert(content.parser.fold_token(ideology), LeaderRole { character: character.clone(), ideology, traits: leader.1.clone() })
+    }
+    let out: Vec<LeaderRole> = []
+    roles.for_each { _, role => out.push(role.clone()) }
+    out
+}
+priv fn role_of(character: str, advisor: AdvisorFields) -> AdvisorRole {
+    AdvisorRole {
+        character: character.clone(), slot: advisor.slot.clone() ?? "", idea_token: advisor.idea_token.clone() ?? "", traits: advisor.traits.clone(), cost: advisor.cost, ledger: advisor.ledger
+        modifiers: advisor.modifiers.clone(), research_bonuses: advisor.research_bonuses.clone()
+    }
+}
+
+/// What one file defines, and why the rest of it is not known.
+pub struct FileCharacters { pub path: str, pub characters: Characters, pub stop: Option<str> }
+
+priv fn parse_file(words: content.script.Vocabulary, path: Vec<u8>, input: [u8], names: content.script.key_names.KeyNames) -> FileCharacters {
+    let (read, stop) = read_file(words, input, names)
+    let result = Characters.new()
+    for misread in read.misreads { result.notes.push(content.parser.Diagnostic { kind: misread.kind, text: misread.text() }) }
+    let (declared, stop) = characters_of(read.items, stop)
+    let known = declared.len()
+    if stop is .Some(stop) {
+        known = std.num.min(stop.0, declared.len())
+        let refused: Vec<str> = []
+        for one in declared[known..] { refused.push(one.token.clone()) }
+        let shown = if refused.is_empty() { "none" } else { std.text.join(refused, ", ") }
+        result.notes.push(content.parser.Diagnostic { kind: .Unsettled, text: "${stop.1}; the rest of the file cannot be determined; refused characters: $shown" })
+    }
+    let defaulted: std.BTreeSet<str> = std.BTreeSet.new()
+    let scans = content.script.modifiers.ScanFailures.distinct()
+    let sites: Vec<TaggedRoles> = []
+    for one in declared[..known] {
+        for template in one.templates { sites.push(result.take_template(one.token, template, mut defaulted, mut scans)) }
+        result.add_name(one.token, agreed(one.templates, { template => if template.name is .Some(name) { .Asset(name.clone()) } else { .Missing } }))
+        let portraits: std.BTreeMap<(str, str), Authored> = std.BTreeMap.new()
+        for role in PORTRAIT_ROLES { for size in PORTRAIT_SIZES { portraits.insert((role.clone(), size.clone()), agreed(one.templates, { template => template.portrait(role, size) })) } }
+        result.add_portraits(one.token, portraits)
+    }
+    if defaulted.len() > 0 {
+        let all: Vec<str> = []
+        defaulted.for_each { text => all.push(text.clone()) }
+        result.notes.push(content.parser.Diagnostic { kind: .Warning, text: "${all.len()} character roles kept with native role defaults: ${std.text.join(all, "; ")}" })
+    }
+    if scans.warning() is .Some(warning) { result.notes.push(content.parser.Diagnostic { kind: .Misread, text: warning }) }
+    result.place(path, input, sites)
+    FileCharacters { path: std.text.from_utf8_lossy(path), characters: result, stop: if stop is .Some(stop) { .Some(stop.1.clone()) } else { .None } }
+}
+/// Takes in the roles of one template and returns those of its advisors.
+priv fn Characters.take_template(mut characters: Characters, token: str, template: Template, mut defaulted: std.BTreeSet<str>, mut scans: content.script.modifiers.ScanFailures) -> TaggedRoles {
+    if template.unconditional_startup { let _ = characters.unconditional_startup.insert(token.clone()) }
+    let advisors: Vec<AdvisorRole> = []
+    for advisor in template.advisors {
+        if advisor.idea_token is .None || advisor.slot is .None { let _ = defaulted.insert("$token: advisor idea_token or slot missing") }
+        scans.modifiers(token, advisor.modifiers)
+        scans.scan(token, advisor.research_bonuses)
+        let role = role_of(token, advisor)
+        advisors.push(role.clone())
+        if role.idea_token.is_empty() || role.slot.is_empty() { continue }
+        let identity = content.parser.fold_token(role.idea_token)
+        if !characters.advisor_spellings.contains(identity) { characters.advisor_spellings.insert(identity.clone(), role.idea_token.clone()) }
+        characters.advisors.add(identity, role)
+    }
+    let leaders = leader_roles(token, template)
+    characters.leader_sets.add(token.clone(), leaders.clone())
+    for role in leaders {
+        if role.ideology.is_empty() { let _ = defaulted.insert("$token: country_leader ideology missing (native logs an invalid ideology)") }
+        characters.leaders.add((token.clone(), role.ideology.clone()), role.clone())
+    }
+    TaggedRoles { tag: token.clone(), advisors }
+}
+/// Finds the line of every template, by which a recording names it.
+priv fn Characters.place(mut characters: Characters, path: Vec<u8>, input: [u8], move sites: Vec<TaggedRoles>) {
+    let templates = parse_leader_templates(path, input) catch { content.Failure { why, .. } => {
+        characters.unplaced.insert(path.clone(), "its lines cannot be read: $why")
+        return
+    } }
+    for at in 0..sites.len() {
+        let tag = sites[at].tag.clone()
+        if at >= templates.len() || templates[at].tag != tag {
+            let shown = if at < templates.len() { "character ${templates[at].tag}'s" } else { "none" }
+            characters.unplaced.insert(path.clone(), "character $tag's template is read as $shown in the database's order")
+            return
+        }
+        let .Some(line) = templates[at].line else {
+            characters.unplaced.insert(path.clone(), "character $tag has a template the database never reads")
+            return
+        }
+        characters.built.push_entry((path.clone(), line), sites[at].clone())
+    }
+}
+
+/// The character that an officer's idea stands for.
+pub fn officer_template(token: str, group: str, fields: [content.parser.Item]) -> Characters fails { content.Refused } {
+    let advisor = AdvisorFields.default()
+    advisor.slot = .Some(group.clone())
+    advisor.apply(fields)
+    if advisor.unheld.cause() is .Some(cause) { fail content.Refused { why: "advisor $token: $cause" } }
+    let name = advisor.name.clone() ?? ""
+    if name.is_empty() { name = token.clone() }
+    let role = role_of(token, advisor)
+    role.idea_token = token.clone()
+    let identity = content.parser.fold_token(token)
+    let template = Characters.new()
+    template.advisors.add(identity.clone(), role)
+    template.advisor_spellings.insert(identity, token.clone())
+    template.names.insert(token.clone(), .Asset(name.clone()))
+    let portraits: std.BTreeMap<(str, str), Authored> = std.BTreeMap.new()
+    portraits.insert(("army", "small"), .Asset("GFX_idea_$name"))
+    template.portraits.insert(token.clone(), portraits)
+    template
+}
+
+pub fn paths(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { content.layers.script_files(layers, FOLDER, ".txt")? }
+/// Reads every file for itself.
+pub fn read_files(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Vec<FileCharacters> needs { content.Reading } fails { content.Failure } {
+    let paths = paths(layers)?
+    let out: Vec<FileCharacters> = []
+    let files = std.tasks.par_map(paths) { path => try read_one(layers, path, names) }
+    for file in move files { match move file { .Ok(file) => out.push(file), .Err(failure) => fail failure } }
+    out
+}
+priv fn read_one(layers: content.layers.Layers, path: Vec<u8>, names: content.script.key_names.KeyNames) -> FileCharacters needs { content.Reading } fails { content.Failure } { parse_file(layers.words(), path, layers.read(path)?, names) }
+
+/// Adds the files, in their order, to characters that are known already.
+pub fn merge_files(move templates: Characters, move files: Vec<FileCharacters>) -> (Characters, Vec<content.parser.Diagnostic>) {
+    let warnings: Vec<content.parser.Diagnostic> = []
+    for file in move files {
+        templates.next_file()
+        for note in file.characters.notes { warnings.push(content.parser.Diagnostic { kind: note.kind, text: "Characters in ${file.path}: ${note.text}." }) }
+        templates.register(file.characters)
+        if file.stop is .Some(cause) { templates.gap(file.path, cause) }
+        let FileCharacters { characters, .. } = move file
+        templates.merge(characters)
+    }
+    (templates, warnings)
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, move templates: Characters) -> (Characters, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { merge_files(templates, read_files(layers, names)?) }
+
+/// The names of all characters, in small letters.
+pub fn tokens(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let words = layers.words()
+    let tokens: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for file in layers.scan_paths(paths(layers)?, false, { _, bytes => tokens_in(words, bytes) })? { for token in file { let _ = tokens.insert(token.clone()) } }
+    tokens
+}
+fn tokens_in(words: content.script.Vocabulary, bytes: [u8]) -> Vec<Vec<u8>> {
+    if plain_tokens(bytes) is .Some(found) { return found }
+    let read = content.script.native.read<bool>(words, bytes, .SkipMark, .File(false), .None, { in_table, field => if in_table { .SkipIfOpen } else if field.keyword_is("characters") { .Object(true) } else { .Skip } })
+    let found: Vec<Vec<u8>> = []
+    for table in read.items {
+        if !table.keyword_is("characters") { continue }
+        if table.value.items() is .Some(items) { for item in items { found.push(if item.key is .Some(key) { content.parser.lower(content.parser.c_string(key)) } else { [] }) } }
+    }
+    found
+}
+priv fn is_blank(byte: u8) -> bool { byte is ' ' | '\t' | '\n' | '\r' | 12 }
+/// Whether `=` follows, and the place behind it.
+priv fn behind_equals(bytes: [u8], from: u64) -> Option<u64> {
+    let at = from
+    while at < bytes.len() && is_blank(bytes[at]) { at += 1 }
+    if at < bytes.len() && bytes[at] == '=' { .Some(at + 1) } else { .None }
+}
+/// Finds the names without reading what they stand for. Nothing if a variable or an escape needs the real reader.
+priv fn plain_tokens(bytes: [u8]) -> Option<Vec<Vec<u8>>> {
+    let found: Vec<Vec<u8>> = []
+    let end = bytes.len()
+    let at: u64 = if std.bytes.starts_with(bytes, b"\xef\xbb\xbf") { 3 } else { 0 }
+    let depth: u64 = 0
+    let in_table = false
+    let is_announced = false
+    while at < end {
+        let byte = bytes[at]
+        if is_blank(byte) {
+            at += 1
+        } else if byte == '#' {
+            at = std.bytes.find_byte(bytes, at, end, '\n')
+        } else if byte == '{' {
+            depth += 1
+            if depth == 1 && is_announced {
+                in_table = true
+                is_announced = false
+            }
+            at += 1
+        } else if byte == '}' {
+            if depth == 1 { in_table = false }
+            if depth > 0 { depth -= 1 }
+            is_announced = false
+            at += 1
+        } else if byte == '"' {
+            let from = at + 1
+            at = from
+            let has_escape = false
+            while at < end && bytes[at] != '"' {
+                if bytes[at] == '\\' && at + 1 < end {
+                    has_escape = true
+                    at += 2
+                } else {
+                    at += 1
+                }
+            }
+            let to = at
+            if at < end { at += 1 }
+            if depth == 1 && in_table {
+                if has_escape { return .None }
+                if behind_equals(bytes, at) is .Some(behind) {
+                    found.push(content.parser.lower(content.parser.c_string(bytes[from..to])))
+                    at = behind
+                }
+            }
+        } else if depth >= 2 {
+            at += 1
+            while at < end && !(bytes[at] is '{' | '}' | '#' | '"') { at += 1 }
+        } else if byte == '@' && depth == 1 && in_table {
+            return .None
+        } else if byte == '=' {
+            at += 1
+        } else {
+            let from = at
+            while at < end && !is_blank(bytes[at]) && !(bytes[at] is '{' | '}' | '#' | '"' | '=') { at += 1 }
+            let word = bytes[from..at]
+            let behind = behind_equals(bytes, at)
+            if depth == 0 {
+                let is_table = content.parser.same_word(word, "characters")
+                if !is_table { is_announced = false } else if behind is .Some(behind) {
+                    is_announced = true
+                    at = behind
+                }
+            } else if in_table && behind is .Some(behind) {
+                found.push(content.parser.lower(content.parser.c_string(word)))
+                at = behind
+            }
+        }
+    }
+    .Some(found)
+}
