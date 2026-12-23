@@ -65,12 +65,12 @@ pub fn UnitLeader.handles(pointers: [u64], mut output: [u64]) needs { engine.mem
 priv fn is_general(kind: u8, category: i32) -> bool { kind == UnitLeader.KIND_ARMY && (category == 0 || category == 1) }
 pub fn UnitLeader.read_formation_reference(pointer: u64, kind: u8, category: i32) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !is_general(kind, category) { return .None }
-    let general: engine.memory.Object<ArmyLeader> = engine.memory.Object { address: pointer }
+    let general = object<ArmyLeader>(pointer)
     .Some(general.expect(ArmyLeader.FORMATION_REFERENCE, "unit leader formation reference unreadable")?)
 }
 pub fn UnitLeader.read_deployment_command_power(pointer: u64, kind: u8, category: i32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !is_general(kind, category) { return .None }
-    let general: engine.memory.Object<ArmyLeader> = engine.memory.Object { address: pointer }
+    let general = object<ArmyLeader>(pointer)
     .Some(general.expect(ArmyLeader.DEPLOYMENT_COMMAND_POWER_COST, "unit leader deployment command power unreadable")?)
 }
 
@@ -100,12 +100,12 @@ pub struct UnitLeaderRow {
 
 pub fn UnitLeader.read(pointer: u64, expected_character_id: u32) -> UnitLeaderRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let (kind, reference_type, id) = UnitLeader.identity(pointer)?
-    let leader: engine.memory.Object<UnitLeader> = engine.memory.Object { address: pointer }
+    let leader = object<UnitLeader>(pointer)
     let state = "unit leader state unreadable"
     let character_type = leader.expect(UnitLeader.CHARACTER_TYPE, state)?
     let character_id = leader.expect(UnitLeader.CHARACTER_ID, state)?
     let category = leader.expect(UnitLeader.CATEGORY, state)?
-    let skill: engine.memory.Object<engine.parts.UnitLeaderSkill> = engine.memory.Object { address: leader.expect(UnitLeader.SKILL, state)? }
+    let skill = object<engine.parts.UnitLeaderSkill>(leader.expect(UnitLeader.SKILL, state)?)
     let exile_country = leader.expect(UnitLeader.EXILE_COUNTRY, state)?
     if character_type != game.values.native.character.REFERENCE_TYPE || character_id != expected_character_id { return refused("unit leader character reference mismatch")? }
     let row = UnitLeaderRow {
@@ -133,7 +133,7 @@ pub fn UnitLeader.read(pointer: u64, expected_character_id: u32) -> UnitLeaderRo
     row.visibility_choice = flag(leader.expect(UnitLeader.VISIBILITY_CHOICE, inputs)? != 0)
     row.template_visibility = leader.expect(UnitLeader.TEMPLATE_VISIBILITY, inputs)?
     if kind == UnitLeader.KIND_ARMY {
-        let general: engine.memory.Object<ArmyLeader> = engine.memory.Object { address: pointer }
+        let general = object<ArmyLeader>(pointer)
         row.captured = general.expect(ArmyLeader.CAPTURED, inputs)?
     }
     row
@@ -224,7 +224,7 @@ pub struct CommanderLearningTrait {
 /// Pushes the traits of a leader in the game's order.
 pub fn UnitLeader.walk_traits(pointer: u64, leader_id: u32, mut rows: Vec<TraitRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if UnitLeader.identity(pointer)?.2 != leader_id { return refused("unit leader trait parent identity mismatch")? }
-    let leader: engine.memory.Object<UnitLeader> = engine.memory.Object { address: pointer }
+    let leader = object<UnitLeader>(pointer)
     let .Some(traits) = leader.list(UnitLeader.TRAIT_DATA, 8) else { return refused("unit leader trait vector invalid or unreadable")? }
     traits.pointers("unit leader trait pointer unreadable") { ordinal, definition =>
         let (token_id, definition_ordinal, token) = trait_definition(definition)?
@@ -255,7 +255,7 @@ pub fn UnitLeader.visit_trait_factors(pointer: u64, visit: (i32, i32, i64) -> ()
 
 priv fn visit_training(pointer: u64, field: engine.memory.Field<UnitLeader, engine.memory.List>, visit: (i32, i32, i64) -> ()) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let stride = engine.parts.UnitLeaderTraitExperienceEntry.STRIDE
-    let leader: engine.memory.Object<UnitLeader> = engine.memory.Object { address: pointer }
+    let leader = object<UnitLeader>(pointer)
     let .Some(entries) = leader.list(field, stride) else { return refused("unit leader training vector invalid or unreadable")? }
     let expected = site(engine.parts.UnitLeaderTrait.VTABLE_RVA, "unit leader address overflow")?
     let entry: [u8; 16] = [0; 16]
@@ -315,7 +315,7 @@ pub fn UnitLeader.walk_hq_portraits(roots: [OrdersGroupRoot], mut sources: Vec<(
 priv fn push_hq_leaders(roots: [OrdersGroupRoot], mut sources: Vec<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let found: Vec<(u64, u64)> = []
     for root in roots {
-        let group: engine.memory.Object<OrdersGroup> = engine.memory.Object { address: root.pointer }
+        let group = object<OrdersGroup>(root.pointer)
         if group.expect(OrdersGroup.HQ_PROVIDER, "HQ portrait provider unreadable")? == 0 { continue }
         let leader = group.expect(OrdersGroup.LEADER, "HQ portrait leader unreadable")?
         if leader != 0 { found.push((UnitLeader.handle(leader)?, leader)) }
@@ -346,14 +346,14 @@ pub struct PortraitPathRow { pub leader: u64, pub country: u32, pub tag_referenc
 pub fn UnitLeader.walk_portrait_paths(game_state: u64, sources: [(u64, u64)], mut output: Vec<PortraitPathRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if sources.len() == 0 { return }
     let countries = engine.country.CountryReader.new(game_state)?
-    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let state = object<engine.world.GameState>(game_state)
     let .Some(tags) = state.list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE) else { return refused("country tag strings unreadable or invalid")? }
     let rows: Vec<PortraitPathRow> = []
     // The country's own row and its tag, by its slot.
     let known: Map<u32, PortraitPathRow> = Map.new()
     for (leader, pointer) in sources {
         if UnitLeader.handle(pointer)? != leader { return refused("leader portrait path identity mismatch")? }
-        let object: engine.memory.Object<UnitLeader> = engine.memory.Object { address: pointer }
+        let object = object<UnitLeader>(pointer)
         let raw = object.expect(UnitLeader.OWNER, "leader portrait country unreadable")?
         let slot: Option<u32> = if raw == 0 { .None } else { countries.link(raw)? }
         let country: Option<engine.memory.Country> = if slot is .Some(place) { countries.at(place)? } else { .None }
@@ -372,7 +372,7 @@ pub fn UnitLeader.walk_portrait_paths(game_state: u64, sources: [(u64, u64)], mu
     output.append_move(move rows)
 }
 priv fn original_tag(country: engine.memory.Country, tags: engine.memory.List) -> PortraitPathRow needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+    let object = object<engine.country.Country>(country.pointer)
     let original = object.expect(engine.country.Country.ORIGINAL_TAG, "leader portrait original tag unreadable")?
     let reference = if original > 0 { original.to_u32() } else { country.id }
     let .Some(at) = tags.element(reference, engine.memory.Text.STRIDE) else { return refused("leader portrait tag reference outside tag strings")? }

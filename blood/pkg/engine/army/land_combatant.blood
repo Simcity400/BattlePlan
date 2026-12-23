@@ -39,7 +39,7 @@ priv const CountryNode.NEXT: engine.memory.Field<CountryNode, engine.memory.Obje
 priv fn has_country(state: u64, side: engine.memory.Object<LandCombatant>, raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(state)?
     let slot: Option<u32> = if raw == 0 { .None } else { .Some(countries.resolve(raw)?.canonical_slot) }
-    let node: engine.memory.Object<CountryNode> = engine.memory.Object { address: side.expect(LandCombatant.COUNTRIES, "combat country set unreadable")? }
+    let node = object<CountryNode>(side.expect(LandCombatant.COUNTRIES, "combat country set unreadable")?)
     for _ in 0..=countries.count() {
         if node.address == 0 { return false }
         let tag = node.expect(CountryNode.TAG, "combat country tag unreadable")?

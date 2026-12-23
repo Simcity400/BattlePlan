@@ -18,7 +18,7 @@ pub fn LandCombatCountrySets.read(source: LandCombatSource, max_len: u64, mut ta
     let .Some(border) = reader.class(source.pointer)? else { return refused("land country-set source is naval")? }
     if !source.is_header(reader.header(source.pointer, border)?) { return refused("land country-set source changed")? }
     let unreadable = "land combat field unreadable or address overflow"
-    let battle: engine.memory.Object<LandCombat> = engine.memory.Object { address: source.pointer }
+    let battle = object<LandCombat>(source.pointer)
     let sides = [reader.field(battle, LandCombat.ATTACKER)?, reader.field(battle, LandCombat.DEFENDER)?]
     // From the flags to the end of the second set.
     let spans: [[u8; 92]; 2] = [[0; 92]; 2]
