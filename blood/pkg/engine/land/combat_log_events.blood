@@ -33,7 +33,7 @@ pub const CombatLogEvents.ACTIVITY_TEMPLATE: u64 = 25
 pub const CombatLogEvents.ACTIVITY_DAMAGE: u64 = 26
 pub const CombatLogEvents.ACTIVITY_EQUIPMENT: u64 = 27
 
-@derive(Copy, Eq, Default)
+@derive(Copy, Eq)
 pub struct CombatLogEventsFact { pub kind: u64, pub root: u64, pub item: u64, pub values: [u64; 5] }
 
 /// The people an army lost in a month, and how a design has done.
