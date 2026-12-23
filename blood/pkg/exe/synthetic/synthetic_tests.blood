@@ -35,6 +35,15 @@ test "the tables of a game that is only withheld in part" {
     assert "${without_words.registries.withheld() ?? exe.Withheld { part: "", reason: "" }}" == "trigger and effect registries withheld: requires keyword table, which is withheld (gone)"
 }
 
+test "a made-up game proves every fixed word but those it is told not to" {
+    let token = game.values.fixed_tokens.FixedToken.at(4)
+    let made = Executable.empty().keyword(token.id(), "made_up")
+    let words = made.clone().build().keywords
+    for place in 0..game.values.fixed_tokens.FixedToken.COUNT { assert words.get_view()?.proves(game.values.fixed_tokens.FixedToken.at(place)) }
+    assert words.get_view()?.fixed(token)? == "made_up"
+    assert (try made.unproven(token).build().keywords.get_view()?.fixed(token)).is_err()
+}
+
 test "a fixed layout proves the words it names" {
     let token = game.values.fixed_tokens.FixedToken.at(4)
     let other = game.values.fixed_tokens.FixedToken.at(5)

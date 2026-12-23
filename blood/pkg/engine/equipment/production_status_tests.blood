@@ -32,11 +32,11 @@ priv fn production_made() -> Made {
     made.links(LICENSE_AT + LICENSE_EQUIPMENT, 0x6_3000, [LINE_VARIANT, LINE_VARIANT])
     made.room(LINE_VARIANT, 0x500)
     made.identity(LINE_VARIANT, LINE_VARIANT_HANDLE)
-    made.word(LINE_VARIANT + EquipmentVariant.DEFINITION.offset, LINE_TYPE)
+    made.word(LINE_VARIANT + EquipmentVariant.DEFINITION.original, LINE_TYPE)
     made.room(LINE_TYPE, 0x800)
     made.word(LINE_TYPE, EquipmentType.VTABLE_RVA.at)
-    made.word(LINE_TYPE + EquipmentType.ARCHETYPE.offset, LINE_TYPE)
-    for (offset, most) in [(EquipmentType.MAX_MIL_FACTORIES.offset, 150i32), (EquipmentType.MAX_NAV_FACTORIES.offset, 15)] {
+    made.word(LINE_TYPE + EquipmentType.ARCHETYPE.original, LINE_TYPE)
+    for (offset, most) in [(EquipmentType.MAX_MIL_FACTORIES.original, 150i32), (EquipmentType.MAX_NAV_FACTORIES.original, 15)] {
         made.number(LINE_TYPE + offset, most)
         made.byte(LINE_TYPE + offset + 4, 1)
     }
@@ -122,7 +122,7 @@ test "the efficiency is the mean over the factories that a line may have" {
     assert first_line(made) == (150i32, 550 * Q15 / 12)
     made.number(FIRST_LINE + LINE_ACTIVE.offset, 200)
     assert is_refused(lines_of(made), "production line efficiency array shorter than its factories")
-    made.number(LINE_TYPE + EquipmentType.MAX_MIL_FACTORIES.offset, 20)
+    made.number(LINE_TYPE + EquipmentType.MAX_MIL_FACTORIES.original, 20)
     assert first_line(made) == (20i32, (10 * 53 + 10 * 10) * Q15 / 20)
     for active in [0i32, -3] {
         made.number(FIRST_LINE + LINE_ACTIVE.offset, active)
@@ -135,23 +135,23 @@ test "how many factories a line may have comes from the equipment, its archetype
     let made = production_made()
     let archetype: u64 = 0x9_0000
     made.room(archetype, 0x800)
-    made.word(LINE_TYPE + EquipmentType.ARCHETYPE.offset, archetype)
+    made.word(LINE_TYPE + EquipmentType.ARCHETYPE.original, archetype)
     made.word(archetype, EquipmentType.VTABLE_RVA.at)
-    made.number(archetype + EquipmentType.MAX_MIL_FACTORIES.offset, 99)
-    made.byte(archetype + EquipmentType.MAX_MIL_FACTORIES.offset + 4, 1)
+    made.number(archetype + EquipmentType.MAX_MIL_FACTORIES.original, 99)
+    made.byte(archetype + EquipmentType.MAX_MIL_FACTORIES.original + 4, 1)
     assert first_line(made).0 == 150
-    made.byte(LINE_TYPE + EquipmentType.MAX_MIL_FACTORIES.offset + 4, 0)
+    made.byte(LINE_TYPE + EquipmentType.MAX_MIL_FACTORIES.original + 4, 0)
     assert first_line(made).0 == 99
 
     let updated = Made { rooms: made.rooms.clone() }
-    updated.insert(LINE_VARIANT + EquipmentVariant.DEFINITION.offset, LINE_VARIANT + 0x500, 0)
-    updated.insert(LINE_TYPE + EquipmentType.ARCHETYPE.offset, LINE_TYPE + 0x800, 0)
-    updated.number(archetype + EquipmentType.MAX_MIL_FACTORIES.offset + 8, 67)
-    updated.byte(archetype + EquipmentType.MAX_MIL_FACTORIES.offset + 12, 1)
+    updated.insert(LINE_VARIANT + EquipmentVariant.DEFINITION.original, LINE_VARIANT + 0x500, 0)
+    updated.insert(LINE_TYPE + EquipmentType.ARCHETYPE.original, LINE_TYPE + 0x800, 0)
+    updated.number(archetype + EquipmentType.MAX_MIL_FACTORIES.original + 8, 67)
+    updated.byte(archetype + EquipmentType.MAX_MIL_FACTORIES.original + 12, 1)
     let .Ok(rows) = lines_from(updated, true) else { assert false; return }
     assert rows[0].max_factories == 67
 
-    made.byte(archetype + EquipmentType.MAX_MIL_FACTORIES.offset + 4, 0)
+    made.byte(archetype + EquipmentType.MAX_MIL_FACTORIES.original + 4, 0)
     assert is_refused(lines_of(made), "production line factory defines unreadable")
     made.line_defines()
     assert first_line(made).0 == 150
@@ -160,17 +160,17 @@ test "how many factories a line may have comes from the equipment, its archetype
     for table in [engine.parts.NavalProductionLine.VTABLE_RVA, engine.parts.ShipRefitProductionLine.VTABLE_RVA] {
         made.word(FIRST_LINE, table.at)
         assert first_line(made).0 == 15
-        made.byte(LINE_TYPE + EquipmentType.MAX_NAV_FACTORIES.offset + 4, 0)
+        made.byte(LINE_TYPE + EquipmentType.MAX_NAV_FACTORIES.original + 4, 0)
         for (flags, most) in [
             (0u64, 10i32)
             (EquipmentVariant.CAPITAL_SHIP_CLASSIFIER_MASK, 2)
             (EquipmentVariant.FLOATING_HARBOR_CLASSIFIER_MASK | EquipmentVariant.CAPITAL_SHIP_CLASSIFIER_MASK, 3)
             (EquipmentVariant.CONVOY_CLASSIFIER_MASK | EquipmentVariant.FLOATING_HARBOR_CLASSIFIER_MASK, 5)
         ] {
-            made.word(LINE_VARIANT + EquipmentVariant.CLASSIFIER_FLAGS.offset, flags)
+            made.word(LINE_VARIANT + EquipmentVariant.CLASSIFIER_FLAGS.original, flags)
             assert first_line(made).0 == most
         }
-        made.byte(LINE_TYPE + EquipmentType.MAX_NAV_FACTORIES.offset + 4, 1)
+        made.byte(LINE_TYPE + EquipmentType.MAX_NAV_FACTORIES.original + 4, 1)
     }
 }
 
@@ -179,7 +179,7 @@ test "efficiencies and kinds that are broken withhold every line" {
     for (at, value, why) in [
         (list + 12, 21u32, "production line efficiency array invalid")
         (list + 12, 11, "production line efficiency array shorter than its factories")
-        (LINE_VARIANT + EquipmentVariant.DEFINITION.offset, 0, "production line equipment type unreadable or null")
+        (LINE_VARIANT + EquipmentVariant.DEFINITION.original, 0, "production line equipment type unreadable or null")
         (LINE_TYPE, 0x1234, "production line equipment type vtable mismatch")
         (list, 0x8_fff8, "production line efficiency entries unreadable")
     ] {

@@ -222,12 +222,11 @@ fn TemplateUnits.name(mut units: TemplateUnits, unit: u64) -> engine.memory.Text
 
 /// The fields are read one after the other: behind one that cannot be read none counts.
 priv fn read_unit(unit: u64, mut database: Option<Result<engine.army.SubUnitDefinitionDatabase, engine.memory.Refused>>) -> UnitIdentity needs { engine.memory.Game } {
-    let definition: engine.memory.Object<engine.army.SubUnitDefinition> = engine.memory.Object { address: unit }
     let head: [u8; 17] = [0; 17]
     if !engine.memory.read_bytes(unit, mut head) { return UnitIdentity { width: .None, token: unit_refused("template subunit unreadable"), is_local: .Ok(false), category: .Ok(0) } }
-    let index = definition.read(moved(engine.army.SubUnitDefinition.DATABASE_INDEX))
+    let index = engine.memory.read<i32>(unit.wrapping_add(exe.sites.after_strength(engine.army.SubUnitDefinition.DATABASE_INDEX.offset)))
     let kind: [u8; 13] = [0; 13]
-    let has_kind = index.is_some() && engine.memory.read_bytes(definition.address_of(moved(engine.army.SubUnitDefinition.CATEGORY)), mut kind)
+    let has_kind = index.is_some() && engine.memory.read_bytes(unit.wrapping_add(exe.sites.after_strength(engine.army.SubUnitDefinition.CATEGORY.offset)), mut kind)
     let width: Option<i64> = if has_kind { engine.memory.read<i64>(unit.wrapping_add(engine.army.SubUnitDefinition.COMBAT_WIDTH)) } else { .None }
     let category: Result<i32, engine.memory.Refused> = if has_kind { .Ok(engine.army.SubUnitDefinition.category_of(kind)) } else { unit_refused("subunit category unreadable") }
     let token = try unit_token(head)

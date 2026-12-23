@@ -338,7 +338,7 @@ fn provinces<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
 
     let (mut rows, mut bytes) = (Vec::new(), Vec::new());
     let names = cprovince::walk_names(memory, base, state, &mut rows, &mut bytes);
-    line!(out, "names", names.outcome, names.bytes_len, names.required_bytes);
+    line!(out, "names", names.outcome, matches!(names.outcome, Outcome::Rows { .. }).then_some((names.bytes_len, names.required_bytes)));
     for r in &rows[..count_of(names.outcome)] { line!(out, "name", r.province, Text(&bytes[r.start..r.start + r.len])) }
 
     let listed: Vec<u32> = (1..3_000).step_by(3).collect();
@@ -533,7 +533,7 @@ fn states<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
     let mut bytes = Vec::new();
     let scripted = |id: u32| (id % 2 == 0, id % 3 == 0);
     let walk = cstate::read_names_carried_scripted(memory, state, census, &mut rows, Buffer::Growing(&mut bytes), |_| None, scripted);
-    line!(out, "state names", walk.outcome, walk.bytes_len, walk.required_bytes);
+    line!(out, "state names", walk.outcome, walk.bytes_len);
     let named = matches!(walk.outcome, Outcome::Rows { .. });
     for r in &mut rows { if !named { (r.best_vp_index, r.single_controller, r.marked_owners) = (None, None, None); (r.custom_name, r.owner_name) = Default::default() } state_row(out, "whole state", r, &bytes) }
     let mut again = rows.clone();

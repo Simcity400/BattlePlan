@@ -127,7 +127,7 @@ priv fn push_transports<A: engine.equipment.StatWitness>(address: u64, mut speed
     for index in 0..items.count {
         let entry = pool_entry(items, index)?
         if entry.1 == 0 || entry.0 == 0 { continue }
-        let flags = need(engine.memory.read<u64>(entry.0.wrapping_add(exe.sites.after_strength(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.offset))), NO_SPEED)?
+        let flags = need(engine.memory.read<u64>(entry.0.wrapping_add(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.now().offset)), NO_SPEED)?
         if flags & TRANSPORT_FLAG == 0 { continue }
         let stat = engine.equipment.EquipmentVariant.verified_cached_stat(entry.0, 4, witness)?
         if stat.classifier_flags & TRANSPORT_FLAG == 0 { return refused("raid transport classifier changed during read")? }

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# lua.sh OUT: builds oracle/lua.rs inside the crate it asks, leaves the program at OUT and the crate as it was.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../../../../.." && pwd)"; crate="$root/crates/content-reader-define-values"
 mkdir -p "$crate/examples"; cp "$here/lua.rs" "$crate/examples/lua_answers.rs"

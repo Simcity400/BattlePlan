@@ -1,0 +1,91 @@
+/// Sections that several names share: packs of whole sections, and bundles of a table's columns.
+namespace record.file
+
+const MAX_PACK_SLOTS: u64 = 512
+const MAX_BUNDLE_COLUMNS: u64 = 64
+
+/// The bytes that hold the head of any pack or bundle: a kind, a count and the longest list of lengths.
+const LONGEST_SHARED_HEAD: u64 = 1 + 5 + 5 * MAX_PACK_SLOTS
+
+const PACK: str = "a section pack"
+const BUNDLE: str = "a table bundle"
+
+/// How much each slot of a pack or a bundle weighs when its bytes are split between them.
+pub fn slot_weights(raw: [u8]) -> Vec<u64> fails { Refused } {
+    if SectionKind.of(raw)? == .Pack {
+        let c = open_section(.Pack, raw)?
+        return pack_lengths(mut c)?
+    }
+    let c = open_section(.Bundle, raw)?
+    let head = BundleHead.read(mut c)?
+    [column.snapshot_bytes + 4 * column.changes for column in head.columns]
+}
+
+priv fn pack_lengths(mut c: Cursor) -> Vec<u64> fails { Refused } {
+    let count = c.count()?
+    if count < 2 || count > MAX_PACK_SLOTS { fail damaged(PACK, "names an invalid pack slot") }
+    let lengths: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count { lengths.push(c.count()?) }
+    lengths
+}
+
+/// One slot of a pack: a whole section with its own kind.
+pub fn slice_pack(raw: [u8], slot: u16) -> [u8] fails { Refused } {
+    let c = open_section(.Pack, raw)?
+    let lengths = pack_lengths(mut c)?
+    let wanted = slot.to_u64()
+    if wanted >= lengths.len() { fail damaged(PACK, "names an invalid pack slot") }
+    let from: u64 = 0
+    let total: u64 = 0
+    for i in 0..lengths.len() {
+        if i == wanted { from = total }
+        total += lengths[i]
+    }
+    if total != c.remaining() { fail damaged(PACK, "payload length differs from header") }
+    let start = raw.len() - total + from
+    raw[start..start + lengths[wanted]]
+}
+
+/// What a bundle says about its columns before their snapshots.
+struct BundleHead {
+    first: i32
+    /// The last hour any of the columns reaches.
+    through: i32
+    keys: u32
+    columns: Vec<BundleColumn>
+}
+
+@derive(Copy)
+struct BundleColumn {
+    through: i32
+    changes: u64
+    snapshot_bytes: u64
+    law: NumberLaw
+}
+
+fn BundleHead.read(mut c: Cursor) -> BundleHead fails { Refused } {
+    let first = c.hour()?
+    let through = c.hour_after(first, BUNDLE)?
+    let keys = c.count32()?
+    let count = c.count()?
+    if count < 2 || count > MAX_BUNDLE_COLUMNS { fail damaged(BUNDLE, "names an invalid column slot") }
+    let columns: Vec<BundleColumn> = Vec.with_capacity(count)
+    for _ in 0..count { columns.push(BundleColumn.read(mut c, first, through)?) }
+    BundleHead { first, through, keys, columns }
+}
+
+priv fn BundleColumn.read(mut c: Cursor, first: i32, bundle_through: i32) -> BundleColumn fails { Refused } {
+    let through = c.hour_after(first, BUNDLE)?
+    if through > bundle_through { fail damaged(BUNDLE, "column span exceeds bundle span") }
+    let changes = c.count()?
+    let snapshot_bytes = c.count()?
+    let law = match c.u8()? {
+        0 => NumberLaw.unscaled(.Once)
+        1 => NumberLaw.unscaled(.Twice)
+        2 => NumberLaw.unscaled(.SinceLast)
+        3 => NumberLaw.scaled(.Once, mut c)?
+        4 => NumberLaw.scaled(.Twice, mut c)?
+        _ => fail damaged(BUNDLE, "names an unknown column value mode")
+    }
+    BundleColumn { through, changes, snapshot_bytes, law }
+}

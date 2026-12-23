@@ -1,4 +1,3 @@
-// Writes pkg/x86/names.blood: the registers, instruction names and memory sizes of iced-x86, in its order.
 use iced_x86::*;
 use std::fmt::Write;
 

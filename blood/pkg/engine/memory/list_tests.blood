@@ -1,5 +1,6 @@
 namespace engine.memory
 
+@derive(Copy)
 priv struct Stopped { at: u32 }
 
 priv fn header(data: u64, capacity: u32, count: u32) -> Vec<u8> {

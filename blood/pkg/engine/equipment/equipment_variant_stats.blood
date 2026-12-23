@@ -124,15 +124,15 @@ priv const UPGRADES_COUNT: engine.memory.Field<EquipmentVariant, u32> = engine.m
 priv const MODULES_COUNT: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0xc4 }
 priv const BONUS_SOURCES_COUNT: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0xdc }
 priv const NAMED_BONUSES_COUNT: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0xf4 }
-priv const ORGANISATION_BONUSES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x498 }
-priv const ORGANISATION_BONUSES_COUNT: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0x4a4 }
+priv const ORGANISATION_BONUSES: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x498 }
+priv const ORGANISATION_BONUSES_COUNT: engine.memory.Moved<EquipmentVariant, u32> = engine.memory.Moved { original: 0x4a4 }
 priv const TYPE_STATS: u64 = 0x148
-priv const TYPE_ADD_MULTIPLIERS: engine.memory.Field<EquipmentType, engine.memory.List> = engine.memory.Field { offset: 0x3c0 }
-priv const TYPE_MULTIPLY_MULTIPLIERS: engine.memory.Field<EquipmentType, engine.memory.List> = engine.memory.Field { offset: 0x3e0 }
-priv const TYPE_RELIABILITY_BONUSES: engine.memory.Field<EquipmentType, engine.memory.List> = engine.memory.Field { offset: 0x408 }
-priv const TYPE_RELIABILITY_BONUS_COUNT: engine.memory.Field<EquipmentType, i32> = engine.memory.Field { offset: 0x414 }
+priv const TYPE_ADD_MULTIPLIERS: engine.memory.Moved<EquipmentType, engine.memory.List> = engine.memory.Moved { original: 0x3c0 }
+priv const TYPE_MULTIPLY_MULTIPLIERS: engine.memory.Moved<EquipmentType, engine.memory.List> = engine.memory.Moved { original: 0x3e0 }
+priv const TYPE_RELIABILITY_BONUSES: engine.memory.Moved<EquipmentType, engine.memory.List> = engine.memory.Moved { original: 0x408 }
+priv const TYPE_RELIABILITY_BONUS_COUNT: engine.memory.Moved<EquipmentType, i32> = engine.memory.Moved { original: 0x414 }
 
-priv const STAT_SHAPE: PosternLayout<EquipmentVariant> = shape_of([
+priv const STAT_SHAPE: engine.memory.MovedShape<EquipmentVariant> = engine.memory.MovedShape.behind([
     engine.memory.Part { from: 0x270, length: 32 }
     engine.memory.Part { from: 0x2f0, length: 8 }
     engine.memory.Part { from: 0x308, length: 8 }
@@ -149,7 +149,7 @@ priv const STAT_SHAPE: PosternLayout<EquipmentVariant> = shape_of([
     engine.memory.Part { from: 0x18, length: 4 }
     engine.memory.Part { from: 0, length: 16 }
 ], 0x2f0)
-priv const TYPE_STAT_SHAPE: PosternLayout<EquipmentType> = shape_of([
+priv const TYPE_STAT_SHAPE: engine.memory.MovedShape<EquipmentType> = engine.memory.MovedShape.behind([
     engine.memory.Part { from: 0, length: 8 }
     engine.memory.Part { from: 0x2b8, length: 32 }
     engine.memory.Part { from: 0x338, length: 8 }
@@ -274,10 +274,10 @@ fn StatMeta.read(rows: engine.memory.Gathered<EquipmentVariant>, row: u64) -> Op
     let .Some(modules) = rows.read(row, MODULES_COUNT) else { return .None }
     let .Some(bonus_sources) = rows.read(row, BONUS_SOURCES_COUNT) else { return .None }
     let .Some(named_bonuses) = rows.read(row, NAMED_BONUSES_COUNT) else { return .None }
-    let .Some(organisation_bonuses) = rows.read(row, moved(ORGANISATION_BONUSES_COUNT)) else { return .None }
-    let resource_build_cost = rows.read(row, moved(BUILD_COST))
-    let .Some(definition) = rows.read(row, moved(EquipmentVariant.DEFINITION)) else { return .None }
-    let .Some(classifier_flags) = rows.read(row, moved(EquipmentVariant.CLASSIFIER_FLAGS)) else { return .None }
+    let .Some(organisation_bonuses) = rows.read(row, ORGANISATION_BONUSES_COUNT.now()) else { return .None }
+    let resource_build_cost = rows.read(row, BUILD_COST.now())
+    let .Some(definition) = rows.read(row, EquipmentVariant.DEFINITION.now()) else { return .None }
+    let .Some(classifier_flags) = rows.read(row, EquipmentVariant.CLASSIFIER_FLAGS.now()) else { return .None }
     let .Some(equipment_token) = rows.read(row, EquipmentVariant.EQUIPMENT_TOKEN) else { return .None }
     .Some(StatMeta { upgrades, modules, bonus_sources, named_bonuses, organisation_bonuses, resource_build_cost, definition, classifier_flags, equipment_token })
 }
@@ -315,7 +315,7 @@ fn KindStats.read(rows: engine.memory.Gathered<EquipmentType>, row: u64, token: 
         let field: engine.memory.Field<EquipmentType, i64> = engine.memory.Field { offset: TYPE_STATS + exe.sites.native_stat_index(LANE_STATS[lane]) * 8 }
         base[lane] = rows.read(row, field)
     }
-    .Some(KindStats { reliability_bonuses: rows.read(row, moved(TYPE_RELIABILITY_BONUS_COUNT)), base })
+    .Some(KindStats { reliability_bonuses: rows.read(row, TYPE_RELIABILITY_BONUS_COUNT.now()), base })
 }
 
 /// A list of figures and amounts inside an object.
@@ -401,7 +401,7 @@ priv fn add_named_bonuses(variant: u64, mut totals: [Accumulator; 10]) needs { e
 
 priv fn add_organisation_bonuses(variant: u64, mut sites: StatSites, mut totals: [Accumulator; 10]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let lost = "variant stat organisation bonus unreadable"
-    let bonuses = stat_list(variant, moved(ORGANISATION_BONUSES).offset, lost)?
+    let bonuses = stat_list(variant, ORGANISATION_BONUSES.now().offset, lost)?
     visit_pairs(bonuses, lost) { token, value =>
         if value != 0 {
             let lane = sites.lane_of_word(token)?
@@ -460,8 +460,8 @@ priv fn counted(count: i32) -> i32 fails { engine.memory.Refused } { if count ==
 priv fn add_modules(variant: u64, definition: u64, sites: StatSites, mut totals: [Accumulator; 10]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let table = need(sites.module, "variant stat module site unlocated")?
     let lost = "variant stat module multiplier array unreadable"
-    let add_list = stat_list(definition, moved(TYPE_ADD_MULTIPLIERS).offset, lost)?
-    let multiply_list = stat_list(definition, moved(TYPE_MULTIPLY_MULTIPLIERS).offset, lost)?
+    let add_list = stat_list(definition, TYPE_ADD_MULTIPLIERS.now().offset, lost)?
+    let multiply_list = stat_list(definition, TYPE_MULTIPLY_MULTIPLIERS.now().offset, lost)?
     let adding = ModuleFactors.read(add_list)
     let multiplying = ModuleFactors.read(multiply_list)
     let entries = need(engine.memory.List.read(need(plus(variant, EquipmentVariant.MODULES.offset + 8), DESIGN_LOST)?, 16), "variant stat module array unreadable")?
@@ -490,7 +490,7 @@ priv fn add_reliability_bonuses(definition: u64, base: Option<i64>, mut totals: 
     let failures: [Option<str>; 10] = [.None, .None, .None, .None, .None, .None, .None, .None, .None, .None]
     let reliability = try { totals[RELIABILITY].total(need(base, BASE_UNREADABLE)?)? }
     let lost = "variant stat reliability bonus array unreadable"
-    let bonuses = stat_list(definition, moved(TYPE_RELIABILITY_BONUSES).offset, lost)?
+    let bonuses = stat_list(definition, TYPE_RELIABILITY_BONUSES.now().offset, lost)?
     visit_pairs(bonuses, lost) { native, value =>
         if lane_of_native(native) is .Some(lane) && value != 0 {
             let grown_by = try add_share(totals[lane].add, value, reliability)
@@ -590,9 +590,9 @@ pub fn EquipmentVariant.verified_cached_stat<A: StatWitness>(variant: u64, lane:
     let variant_id = EquipmentVariantIdentity.identity_from_header(expected_table, head)?
     let sites = StatSites.locate()
     if !sites.is_rebuild_located { return refuse("variant stat rebuild site unlocated")? }
-    let rows = engine.memory.gather([variant], STAT_SHAPE.current())
+    let rows = engine.memory.gather([variant], STAT_SHAPE.now())
     let meta = need(StatMeta.read(rows, 0), "variant stat metadata unreadable")?
-    let kinds = engine.memory.gather([meta.definition], TYPE_STAT_SHAPE.current())
+    let kinds = engine.memory.gather([meta.definition], TYPE_STAT_SHAPE.now())
     let kind = need(KindStats.read(kinds, 0, meta.equipment_token, sites), UNVERIFIED)?
     let reliability_bonuses = need(kind.reliability_bonuses, UNVERIFIED)?
     let expected = worked_out(variant, meta, kind, reliability_bonuses, mut sites)?

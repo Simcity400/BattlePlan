@@ -4,9 +4,10 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../../../../.." && pwd); out=$1; shift
 mkdir -p "$out"; cd "$root"
+copied=()
+trap 'for file in "${copied[@]}"; do rm -f "$file"; rmdir "$(dirname "$file")" 2>/dev/null || true; done' EXIT
 take() { # crate, program
-    mkdir -p "crates/$1/examples"; cp "$here/$2.rs" "crates/$1/examples/$2.rs"
-    trap 'rm -f "crates/'"$1"'/examples/'"$2"'.rs"; rmdir "crates/'"$1"'/examples" 2>/dev/null || true' EXIT
+    mkdir -p "crates/$1/examples"; copied+=("crates/$1/examples/$2.rs"); cp "$here/$2.rs" "crates/$1/examples/$2.rs"
     CARGO_INCREMENTAL=0 nice -n 10 python tools/cargo.py --local build --release -p "$1" --example "$2"
     cp "$(find target/release/examples -maxdepth 1 -name "$2.exe" -o -maxdepth 1 -name "$2" -type f | head -1)" "$out/"
 }

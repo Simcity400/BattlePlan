@@ -1,0 +1,520 @@
+/// The rows of the unit as cells of a line. `rows.rs` holds the same fields in the same order.
+namespace parity_e6
+
+impl Lined for game.values.equipment.VariantStatEntry {
+    fn lined(value: game.values.equipment.VariantStatEntry, mut out: str) {
+        out.push(" ${value.index} ${value.value}")
+    }
+}
+impl Lined for game.values.equipment.VariantModuleMissionExclusion {
+    fn lined(value: game.values.equipment.VariantModuleMissionExclusion, mut out: str) {
+        out.push(" ${value.module_token} ${value.mask}")
+    }
+}
+impl Lined for game.values.equipment.OrganisationBonus {
+    fn lined(value: game.values.equipment.OrganisationBonus, mut out: str) {
+        out.push(" ${value.key} ${value.value_raw}")
+    }
+}
+impl Lined for game.values.equipment.VariantMissionStats {
+    fn lined(value: game.values.equipment.VariantMissionStats, mut out: str) {
+        out.push(" ${value.mask}")
+        out.push(" ${value.stats.len()} [")
+        for one in value.stats { one.lined(mut out) }
+        out.push(" ]")
+    }
+}
+impl Lined for game.values.equipment.VariantNamedBonus {
+    fn lined(value: game.values.equipment.VariantNamedBonus, mut out: str) {
+        out.push(" ${value.owner} ${value.handle}")
+        put_text(mut out, value.name)
+        put_text(mut out, value.description)
+    }
+}
+impl Lined for game.values.equipment.VariantBonusSource {
+    fn lined(value: game.values.equipment.VariantBonusSource, mut out: str) {
+        value.named.lined(mut out)
+        if value.idea is .Some(bytes) { put_text(mut out, bytes) } else { out.push(" -") }
+        value.idea_token.lined(mut out)
+        out.push(" ${value.stats.len()} [")
+        for one in value.stats { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.terrain_attrition.len()} [")
+        for one in value.terrain_attrition { one.lined(mut out) }
+        out.push(" ]")
+        if value.trait_name is .Some(bytes) { put_text(mut out, bytes) } else { out.push(" -") }
+    }
+}
+impl Lined for game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource> {
+    fn lined(value: game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>, mut out: str) {
+        value.parent.lined(mut out)
+        out.push(" ${value.max_version} ${value.is_frame} ${value.manpower} ${value.auto_upgraded} ${value.highlight} ${value.can_upgrade_type} ${value.can_upgrade_variant} ${value.can_upgrade_modules}")
+        out.push(" ${value.role_icon_index}")
+        if value.division_names_group is .Some(bytes) { put_text(mut out, bytes) } else { out.push(" -") }
+        out.push(" ${value.pending_parent_version} ${value.module_priority_sum}")
+        out.push(" ${value.module_mission_exclusions.len()} [")
+        for one in value.module_mission_exclusions { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.terrain_attrition.len()} [")
+        for one in value.terrain_attrition { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.niches.len()} [")
+        for one in value.niches { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.build_cost}")
+        out.push(" ${value.build_resources.len()} [")
+        for one in value.build_resources { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.design_team}")
+        value.design_team_serialized.lined(mut out)
+        out.push(" ${value.design_team_traits}")
+        out.push(" ${value.design_team_bonus.len()} [")
+        for one in value.design_team_bonus { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.named_bonuses.len()} [")
+        for one in value.named_bonuses { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.bonus_sources.len()} [")
+        for one in value.bonus_sources { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.named_sources.len()} [")
+        for one in value.named_sources { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.mission_stats.len()} [")
+        for one in value.mission_stats { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.stat_cache.len()} [")
+        for one in value.stat_cache { one.lined(mut out) }
+        out.push(" ]")
+    }
+}
+impl Lined for engine.equipment.AdvisorRow {
+    fn lined(value: engine.equipment.AdvisorRow, mut out: str) {
+        out.push(" ${value.pointer} ${value.character} ${value.country} ${value.ordinal} ${value.key_start} ${value.key_len} ${value.idea_start} ${value.idea_len}")
+        out.push(" ${value.slot_start} ${value.slot_len} ${value.modifier_start} ${value.modifier_len}")
+        value.modifier_recorded.lined(mut out)
+        value.modifier_failure.lined(mut out)
+        out.push(" ${value.tooltip_start} ${value.tooltip_len}")
+        value.tooltip_recorded.lined(mut out)
+        value.tooltip_failure.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.DefinitionDemand {
+    fn lined(value: engine.equipment.DefinitionDemand, mut out: str) {
+        out.push(" ${value.characters} ${value.rows} ${value.bytes}")
+    }
+}
+impl Lined for engine.equipment.ModifierDemand {
+    fn lined(value: engine.equipment.ModifierDemand, mut out: str) {
+        out.push(" ${value.rows} ${value.bytes} ${value.tooltip_bytes}")
+    }
+}
+impl Lined for engine.equipment.AllocationEquipmentRow {
+    fn lined(value: engine.equipment.AllocationEquipmentRow, mut out: str) {
+        out.push(" ${value.source_ordinal} ${value.archetype_id} ${value.amount_raw} ${value.archetype_pointer}")
+    }
+}
+impl Lined for engine.equipment.CharacterRow {
+    fn lined(value: engine.equipment.CharacterRow, mut out: str) {
+        out.push(" ${value.id} ${value.country} ${value.name_token_id} ${value.gender} ${value.roster} ${value.ordinal} ${value.name_start} ${value.name_len}")
+        out.push(" ${value.token_start} ${value.token_len} ${value.template}")
+        value.template_identity.lined(mut out)
+        out.push(" ${value.template_file_start} ${value.template_file_len}")
+    }
+}
+impl Lined for engine.equipment.CharacterDemand {
+    fn lined(value: engine.equipment.CharacterDemand, mut out: str) {
+        out.push(" ${value.rows} ${value.bytes}")
+    }
+}
+impl Lined for engine.equipment.CharacterNameWalk {
+    fn lined(value: engine.equipment.CharacterNameWalk, mut out: str) {
+        value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
+        out.push(" ${value.bytes_len} ${value.required_bytes}")
+    }
+}
+impl Lined for engine.equipment.CharacterManagerEntry {
+    fn lined(value: engine.equipment.CharacterManagerEntry, mut out: str) {
+        out.push(" ${value.pointer} ${value.id} ${value.country} ${value.roster} ${value.ordinal}")
+    }
+}
+impl Lined for engine.equipment.CharacterTemplateIdentity {
+    fn lined(value: engine.equipment.CharacterTemplateIdentity, mut out: str) {
+        out.push(" ${value.tag} ${value.line} ${value.generated}")
+    }
+}
+impl Lined for engine.equipment.EquipmentEntryRow {
+    fn lined(value: engine.equipment.EquipmentEntryRow, mut out: str) {
+        out.push(" ${value.source_ordinal} ${value.variant_handle} ${value.amount_raw} ${value.variant_pointer}")
+    }
+}
+impl Lined for engine.equipment.EquipmentVariantRow {
+    fn lined(value: engine.equipment.EquipmentVariantRow, mut out: str) {
+        out.push(" ${value.id} ${value.equipment_token} ${value.archetype_token} ${value.creator_link} ${value.origin_link} ${value.append_variant_name} ${value.obsolete} ${value.classifier_flags}")
+        out.push(" ${value.mission_mask}")
+    }
+}
+impl Lined for engine.equipment.TextSpan {
+    fn lined(value: engine.equipment.TextSpan, mut out: str) {
+        out.push(" ${value.start} ${value.len}")
+    }
+}
+impl Lined for engine.equipment.DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>> {
+    fn lined(value: engine.equipment.DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>, mut out: str) {
+        value.identity.lined(mut out)
+        out.push(" ${value.archetype_pointer}")
+        value.organisation_pointer.lined(mut out)
+        value.source_links.lined(mut out)
+        value.display_name.lined(mut out)
+        value.variant_name.lined(mut out)
+        value.explicit_entity.lined(mut out)
+        out.push(" ${value.icon_active} ${value.icon_kind}")
+        value.icon.lined(mut out)
+        out.push(" ${value.version}")
+        value.design.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.TextOutcome {
+    fn lined(value: engine.equipment.TextOutcome, mut out: str) {
+        value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
+        out.push(" ${value.bytes_len} ${value.required_bytes}")
+    }
+}
+impl Lined for engine.equipment.DesignSourceLinks {
+    fn lined(value: engine.equipment.DesignSourceLinks, mut out: str) {
+        out.push(" ${value.direct.len()} [")
+        for one in value.direct { one.lined(mut out) }
+        out.push(" ]")
+        value.provider.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.StockpileRow {
+    fn lined(value: engine.equipment.StockpileRow, mut out: str) {
+        out.push(" ${value.country} ${value.ordinal} ${value.variant_handle} ${value.amount_raw}")
+    }
+}
+impl Lined for engine.equipment.DivisionRow {
+    fn lined(value: engine.equipment.DivisionRow, mut out: str) {
+        out.push(" ${value.division} ${value.template} ${value.country} ${value.ordinal} ${value.variant_handle} ${value.amount_raw}")
+    }
+}
+impl Lined for engine.equipment.VerifiedStat {
+    fn lined(value: engine.equipment.VerifiedStat, mut out: str) {
+        out.push(" ${value.variant_id} ${value.classifier_flags} ${value.value}")
+    }
+}
+impl Lined for engine.equipment.VariantStatFingerprint {
+    fn lined(value: engine.equipment.VariantStatFingerprint, mut out: str) {
+        out.push(" ${value.upgrades} ${value.modules} ${value.bonus_sources} ${value.named_bonuses} ${value.org_bonuses}")
+        value.resource_build_cost.lined(mut out)
+        out.push(" ${value.definition} ${value.classifier_flags} ${value.equipment_token}")
+        value.dlc_mask.lined(mut out)
+        value.thrust_factor.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.EquipmentVariantOrganisation {
+    fn lined(value: engine.equipment.EquipmentVariantOrganisation, mut out: str) {
+        out.push(" ${value.author} ${value.trait_count}")
+        out.push(" ${value.bonuses.len()} [")
+        for one in value.bonuses { one.lined(mut out) }
+        out.push(" ]")
+    }
+}
+impl Lined for engine.equipment.StatsRow {
+    fn lined(value: engine.equipment.StatsRow, mut out: str) {
+        out.push(" ${value.variant}")
+        for one in value.values { one.lined(mut out) }
+        value.organisation.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.OperationAssignedOperativeRow {
+    fn lined(value: engine.equipment.OperationAssignedOperativeRow, mut out: str) {
+        out.push(" ${value.operation} ${value.ordinal} ${value.operative} ${value.selection}")
+    }
+}
+impl Lined for engine.equipment.EquipmentTotal {
+    fn lined(value: engine.equipment.EquipmentTotal, mut out: str) {
+        out.push(" ${value.archetype} ${value.amount}")
+    }
+}
+impl Lined for engine.equipment.OperationInstanceEquipment {
+    fn lined(value: engine.equipment.OperationInstanceEquipment, mut out: str) {
+        out.push(" ${value.variant} ${value.archetype} ${value.amount}")
+    }
+}
+impl Lined for engine.equipment.OperationInstanceRequirement {
+    fn lined(value: engine.equipment.OperationInstanceRequirement, mut out: str) {
+        out.push(" ${value.amount} ${value.days} ${value.archetype} ${value.equipment} ${value.uses_time}")
+    }
+}
+impl Lined for engine.equipment.OperationInstanceRow {
+    fn lined(value: engine.equipment.OperationInstanceRow, mut out: str) {
+        out.push(" ${value.id} ${value.owner} ${value.target}")
+        value.target_province.lined(mut out)
+        out.push(" ${value.definition_token} ${value.preparation_current} ${value.preparation_required} ${value.flag_40} ${value.auto_repeat} ${value.terminal} ${value.bonus} ${value.detected}")
+        out.push(" ${value.effect_description.start} ${value.effect_description.len}")
+        out.push(" ${value.start_hour} ${value.duration_days} ${value.phase_count} ${value.assigned_slots} ${value.parts_start} ${value.requirement_count} ${value.equipment_count} ${value.equipment_total_count}")
+        out.push(" ${value.equipment_allow_zero}")
+    }
+}
+impl Lined for engine.equipment.OrderInstanceRow {
+    fn lined(value: engine.equipment.OrderInstanceRow, mut out: str) {
+        out.push(" ${value.owner_group} ${value.instance} ${value.country} ${value.order_type} ${value.active} ${value.paradrop_target} ${value.path_start} ${value.path_len}")
+        out.push(" ${value.target_start} ${value.target_len}")
+    }
+}
+impl Lined for engine.equipment.OrderInstanceWalk {
+    fn lined(value: engine.equipment.OrderInstanceWalk, mut out: str) {
+        value.outcome.lined(mut out)
+        value.root_outcome.lined(mut out)
+        out.push(" ${value.visited}")
+        if value.outcome is .Unavailable(_) { return }
+        out.push(" ${value.geometry_len}")
+    }
+}
+impl Lined for engine.equipment.OrderInstanceChildFrontsInputs {
+    fn lined(value: engine.equipment.OrderInstanceChildFrontsInputs, mut out: str) {
+        out.push(" ${value.area_province_count}")
+        value.count.lined(mut out)
+        value.group_child_count.lined(mut out)
+        value.sections.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.OrderInstanceChildFrontsSection {
+    fn lined(value: engine.equipment.OrderInstanceChildFrontsSection, mut out: str) {
+        out.push(" ${value.group} ${value.segment_start} ${value.segment_end}")
+    }
+}
+impl Lined for engine.equipment.OrderInstanceChildFrontsWalk {
+    fn lined(value: engine.equipment.OrderInstanceChildFrontsWalk, mut out: str) {
+        out.push(" ${value.sections} ${value.area_failures} ${value.header_failures} ${value.section_failures}")
+    }
+}
+impl Lined for engine.equipment.PlanRow {
+    fn lined(value: engine.equipment.PlanRow, mut out: str) {
+        out.push(" ${value.owner_group} ${value.instance} ${value.front} ${value.front_valid} ${value.section} ${value.segment_start} ${value.segment_end} ${value.blitz}")
+        out.push(" ${value.withdraw} ${value.fallback} ${value.virtual_order} ${value.has_child}")
+        value.child_fronts.lined(mut out)
+        out.push(" ${value.owner_override}")
+        value.invasion_transports.lined(mut out)
+        value.execution.lined(mut out)
+        out.push(" ${value.assigned_start} ${value.assigned_len} ${value.predecessors_start} ${value.predecessors_len} ${value.successors_start} ${value.successors_len}")
+        for (start, length) in value.names { out.push(" $start $length") }
+    }
+}
+impl Lined for engine.equipment.PlanWalk {
+    fn lined(value: engine.equipment.PlanWalk, mut out: str) {
+        value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
+        out.push(" ${value.assigned} ${value.links} ${value.names}")
+    }
+}
+impl Lined for engine.equipment.ParadropPreparationTerms {
+    fn lined(value: engine.equipment.ParadropPreparationTerms, mut out: str) {
+        out.push(" ${value.target} ${value.country_term}")
+        value.relation_term.lined(mut out)
+        value.leader_term.lined(mut out)
+        out.push(" ${value.days_term}")
+    }
+}
+impl Lined for engine.equipment.ParadropPreparationInputs {
+    fn lined(value: engine.equipment.ParadropPreparationInputs, mut out: str) {
+        out.push(" ${value.progress}")
+        value.terms.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.OrderExecutionInputs {
+    fn lined(value: engine.equipment.OrderExecutionInputs, mut out: str) {
+        value.route_is_ok.lined(mut out)
+        value.paradrop.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.AvailableEquipmentRow {
+    fn lined(value: engine.equipment.AvailableEquipmentRow, mut out: str) {
+        out.push(" ${value.country} ${value.roster_kind} ${value.ordinal} ${value.variant}")
+    }
+}
+impl Lined for engine.equipment.LicenseRow {
+    fn lined(value: engine.equipment.LicenseRow, mut out: str) {
+        out.push(" ${value.country} ${value.ordinal} ${value.variant}")
+    }
+}
+impl Lined for engine.equipment.DesignTemplate {
+    fn lined(value: engine.equipment.DesignTemplate, mut out: str) {
+        out.push(" ${value.uses} ${value.factor}")
+        out.push(" ${value.equipment.len()} [")
+        for one in value.equipment { one.lined(mut out) }
+        out.push(" ]")
+    }
+}
+impl Lined for engine.equipment.ProductionStatusEquipmentLicenseRow {
+    fn lined(value: engine.equipment.ProductionStatusEquipmentLicenseRow, mut out: str) {
+        out.push(" ${value.owner} ${value.ordinal} ${value.giver} ${value.lended_cic} ${value.required_cic} ${value.start_date} ${value.parent} ${value.operand_raw}")
+        out.push(" ${value.equipment_start} ${value.equipment_len}")
+    }
+}
+impl Lined for engine.equipment.ProductionStatusEquipmentLineRow {
+    fn lined(value: engine.equipment.ProductionStatusEquipmentLineRow, mut out: str) {
+        out.push(" ${value.handle} ${value.country} ${value.kind} ${value.variant} ${value.mio} ${value.active_factories} ${value.requested_factories} ${value.cost_raw}")
+        out.push(" ${value.speed_raw} ${value.produced_raw} ${value.priority} ${value.amount} ${value.max_factories} ${value.efficiency_raw}")
+    }
+}
+impl Lined for engine.equipment.ProductionStatusEquipmentModulesUnlocks {
+    fn lined(value: engine.equipment.ProductionStatusEquipmentModulesUnlocks, mut out: str) {
+        out.push(" ${value.country}")
+        out.push(" ${value.unlocked.len()} [")
+        for one in value.unlocked { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.newest.len()} [")
+        for one in value.newest { one.lined(mut out) }
+        out.push(" ]")
+    }
+}
+impl Lined for engine.equipment.FactoryGroup {
+    fn lined(value: engine.equipment.FactoryGroup, mut out: str) {
+        out.push(" ${value.levels} ${value.total_raw} ${value.controlled_raw} ${value.owned_raw} ${value.damaged_raw} ${value.used} ${value.unavailable} ${value.from_subjects}")
+        out.push(" ${value.to_overlord} ${value.from_others} ${value.to_others}")
+    }
+}
+impl Lined for engine.equipment.FactoryRow {
+    fn lined(value: engine.equipment.FactoryRow, mut out: str) {
+        out.push(" ${value.country}")
+        value.military.lined(mut out)
+        value.naval.lined(mut out)
+        value.civilian.lined(mut out)
+        out.push(" ${value.civilian_license_exports} ${value.civilian_trade_exports} ${value.consumer_goods} ${value.special_projects} ${value.license_imports} ${value.trade_imports} ${value.contract_payments}")
+    }
+}
+impl Lined for engine.equipment.ReferencedDivisionTemplateSpan {
+    fn lined(value: engine.equipment.ReferencedDivisionTemplateSpan, mut out: str) {
+        out.push(" ${value.start} ${value.len}")
+    }
+}
+impl Lined for engine.equipment.ReferencedDivisionTemplateRow {
+    fn lined(value: engine.equipment.ReferencedDivisionTemplateRow, mut out: str) {
+        out.push(" ${value.template} ${value.owner}")
+        value.name.lined(mut out)
+        value.name_key.lined(mut out)
+        out.push(" ${value.unit_type}")
+    }
+}
+impl Lined for engine.equipment.ReferencedDivisionTemplateWalk {
+    fn lined(value: engine.equipment.ReferencedDivisionTemplateWalk, mut out: str) {
+        value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
+        out.push(" ${value.bytes_len} ${value.required_bytes} ${value.required_name_bytes}")
+    }
+}
+impl Lined for engine.equipment.SubunitCount {
+    fn lined(value: engine.equipment.SubunitCount, mut out: str) {
+        value.width.lined(mut out)
+        out.push(" ${value.token}")
+        value.local.lined(mut out)
+        out.push(" ${value.count}")
+    }
+}
+impl Lined for engine.equipment.RosterDigest {
+    fn lined(value: engine.equipment.RosterDigest, mut out: str) {
+        out.push(" ${value.roster} ${value.countries} ${value.icon_count} ${value.country_count}")
+    }
+}
+impl Lined for engine.equipment.DisplayName {
+    fn lined(value: engine.equipment.DisplayName, mut out: str) {
+        value.literal.lined(mut out)
+        value.fallback_key.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.ReferencedDivisionTemplateSettings {
+    fn lined(value: engine.equipment.ReferencedDivisionTemplateSettings, mut out: str) {
+        out.push(" ${value.roster_ordinal} ${value.priority} ${value.is_army_hq} ${value.locked} ${value.obsolete} ${value.obsolete_change_date} ${value.force_allow_recruiting} ${value.allow_new_equipment}")
+        out.push(" ${value.allow_foreign_equipment} ${value.parent} ${value.creator_country} ${value.origin_type} ${value.fake_intel}")
+        value.division_cap.lined(mut out)
+        out.push(" ${value.equipment_niche}")
+        value.role.lined(mut out)
+        value.ai_role.lined(mut out)
+        out.push(" ${value.ai_role_fallback} ${value.total_manpower} ${value.command_power_cost} ${value.training_time}")
+    }
+}
+impl Lined for engine.equipment.IconRow {
+    fn lined(value: engine.equipment.IconRow, mut out: str) {
+        value.manpower_exile.lined(mut out)
+        value.names_group.lined(mut out)
+        out.push(" ${value.template} ${value.pointer} ${value.owner} ${value.unit_type}")
+        value.unit_type_failure.lined(mut out)
+        out.push(" ${value.priority_unit}")
+        value.priority_unit_name.lined(mut out)
+        out.push(" ${value.custom_icon} ${value.custom_icon_nato}")
+        value.formation_division_count.lined(mut out)
+        value.display_name.lined(mut out)
+        value.name_key.lined(mut out)
+        value.representative.lined(mut out)
+        value.counts.lined(mut out)
+        for one in value.grids { one.lined(mut out) }
+        for one in value.cells { one.lined(mut out) }
+        for one in value.grid_dimensions { one.lined(mut out) }
+        value.details_fresh.lined(mut out)
+        value.details_failure.lined(mut out)
+        value.settings.lined(mut out)
+        value.forbidden_equipment.lined(mut out)
+        value.equipment_failure.lined(mut out)
+        out.push(" ${value.country} ${value.foreign_country}")
+        value.model_category.lined(mut out)
+        value.model_entity.lined(mut out)
+        value.excluded_variants.lined(mut out)
+        value.model_failure.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.IconWalk {
+    fn lined(value: engine.equipment.IconWalk, mut out: str) {
+        value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
+        out.push(" ${value.name_bytes_len} ${value.bytes_len} ${value.counts_len} ${value.variants_len}")
+    }
+}
+impl Lined for engine.equipment.TechnologySharingFactionSnapshot {
+    fn lined(value: engine.equipment.TechnologySharingFactionSnapshot, mut out: str) {
+        out.push(" ${value.base_raw}")
+        out.push(" ${value.countries.len()} [")
+        for one in value.countries { one.lined(mut out) }
+        out.push(" ]")
+        out.push(" ${value.bonuses.len()} [")
+        for one in value.bonuses { one.lined(mut out) }
+        out.push(" ]")
+    }
+}
+impl Lined for engine.equipment.VariablesRow {
+    fn lined(value: engine.equipment.VariablesRow, mut out: str) {
+        out.push(" ${value.name_start} ${value.name_len} ${value.value_raw}")
+    }
+}
+impl Lined for engine.equipment.VariablesNameWalk {
+    fn lined(value: engine.equipment.VariablesNameWalk, mut out: str) {
+        value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
+        out.push(" ${value.bytes_len} ${value.required_bytes}")
+    }
+}
+impl Lined for engine.equipment.ScopeRow {
+    fn lined(value: engine.equipment.ScopeRow, mut out: str) {
+        value.scope.lined(mut out)
+        out.push(" ${value.entries_start} ${value.entries_len}")
+        value.seed.lined(mut out)
+    }
+}
+impl Lined for engine.equipment.ScopeWalk {
+    fn lined(value: engine.equipment.ScopeWalk, mut out: str) {
+        value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
+        out.push(" ${value.entries_len} ${value.required_entries} ${value.bytes_len} ${value.required_bytes}")
+    }
+}
+impl Lined for engine.equipment.VariablesStore {
+    fn lined(value: engine.equipment.VariablesStore, mut out: str) {
+        value.scope.lined(mut out)
+        out.push(" ${value.container}")
+        put_text(mut out, value.header)
+        value.seed.lined(mut out)
+    }
+}

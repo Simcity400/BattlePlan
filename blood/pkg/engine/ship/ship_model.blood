@@ -83,7 +83,7 @@ priv fn select_design(pointer: u64) -> SelectedModelVariant needs { engine.memor
     let unreadable = "ship model variant fields unreadable"
     if !engine.memory.read_bytes(pointer, mut identity) { fail engine.memory.Refused { why: unreadable } }
     let token = design.expect(engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN, unreadable)?
-    let definition = design.expect(behind_strength(engine.equipment.EquipmentVariant.DEFINITION), unreadable)?
+    let definition = design.expect(engine.equipment.EquipmentVariant.DEFINITION.now(), unreadable)?
     let handle = engine.equipment.EquipmentVariantIdentity.identity_from_header(site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, "ship model module overflow")?, identity)?
     if definition == 0 { fail engine.memory.Refused { why: "ship model equipment definition pointer invalid" } }
     SelectedModelVariant { pointer, handle, definition, token }

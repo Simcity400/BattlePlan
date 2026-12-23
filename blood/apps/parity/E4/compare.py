@@ -6,6 +6,7 @@
 `tools/blood.py build parity_e4.main -o ...`. OUT gets both sides' answers. Exit 1 when a line differs.
 """
 import argparse
+import os
 from collections import Counter
 from itertools import zip_longest
 from pathlib import Path
@@ -19,7 +20,11 @@ options.add_argument("--game", type=Path, required=True)
 options.add_argument("--rust", type=Path, required=True)
 options.add_argument("--blood", type=Path, required=True)
 options.add_argument("--keep", action="store_true", help="use the answers of the Rust side that are already in OUT")
+options.add_argument("--from", dest="first", type=int, default=0, help="how many captures to leave out at the start")
+options.add_argument("--seed", type=int, default=1, help="the first seed of the damage in the last hour")
+options.add_argument("--seeds", type=int, default=60, help="how many seeds")
 options = options.parse_args()
+os.environ.update(E4_FROM=str(options.first), E4_SEED=str(options.seed), E4_SEEDS=str(options.seeds))
 options.out.mkdir(parents=True, exist_ok=True)
 
 
@@ -28,18 +33,21 @@ def answer(path, command):
     path.unlink(missing_ok=True)
     with path.open("wb") as out:
         done = subprocess.run([str(part) for part in command], stdout=out, stderr=subprocess.PIPE)
+    path.with_name(path.name + ".told").write_bytes(done.stderr)
     told = done.stderr.decode(errors="replace").strip().splitlines()
     print(f"  {path.name}: exit {done.returncode}; {told[-1] if told else ''}")
     return done.returncode == 0
 
 
-compared, not_held, differ, failed = Counter(), Counter(), Counter(), False
+compared, whole, not_held, differ, failed = Counter(), Counter(), Counter(), Counter(), False
 for trace in options.traces:
     print(trace.name)
     rust, blood, left_out, asked = (options.out / f"{trace.stem}.{side}" for side in ("rust", "blood", "not_held", "asked"))
     executable = options.game / "hoi4.exe"
     if not (options.keep and rust.exists()) and not answer(rust, [options.rust, "countries", executable, trace]):
         sys.exit("the Rust program failed")
+    told = rust.with_name(rust.name + ".told").read_text(encoding="utf-8", errors="replace").splitlines()
+    carried = {tuple(line.split()[1:3]) for line in told if line.startswith("carried ")}
     with rust.open(encoding="utf-8") as lines:
         missing, questions = [], []
         for line in lines:
@@ -56,11 +64,12 @@ for trace in options.traces:
             name = (a or b).split()[1]
             if a is not None and not a.endswith(" not held\n"):
                 compared[name] += 1
+                whole[name] += (a.split()[0], name) not in carried and not name.startswith("damage.")
             if a != b:
                 differ[name] += 1
                 if sum(differ.values()) <= 20:
                     print(f"  line {number}\n    rust  {(a or '-').rstrip()[:300]}\n    blood {(b or '-').rstrip()[:300]}")
 for name, count in compared.items():
-    print(f"{name}: {count} lines, {differ[name]} differ, {not_held[name]} hours not held")
-print(f"{sum(compared.values())} lines of {len(compared)} tables, {sum(differ.values())} differ")
+    print(f"{name}: {count} lines, {whole[name]} of hours at which the collector read all of it, {differ[name]} differ, {not_held[name]} hours not held")
+print(f"{sum(compared.values())} lines of {len(compared)} tables, {sum(whole.values())} of them of hours at which the collector read all of it, {sum(differ.values())} differ")
 sys.exit(1 if failed or differ or not compared else 0)

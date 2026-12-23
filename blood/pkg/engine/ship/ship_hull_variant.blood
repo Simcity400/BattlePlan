@@ -61,13 +61,13 @@ priv fn read_hull(source: SelectedModelVariant) -> Option<HullVariantInputs> nee
     let handle = (try engine.equipment.EquipmentVariantIdentity.identity_from_header(table, identity)).ok()?
     let variant = the<engine.equipment.EquipmentVariant>(source.pointer)
     if handle != source.handle || variant.read(engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN)? != source.token { return .None }
-    if variant.read(behind_strength(engine.equipment.EquipmentVariant.DEFINITION))? != source.definition { return .None }
+    if variant.read(engine.equipment.EquipmentVariant.DEFINITION.now())? != source.definition { return .None }
     .Some(HullVariantInputs {
         definition_index: definition_index(source)
         module_count: variant.read(HULL_MODULE_COUNT)
         upgrade_level_sum: variant.read(HULL_UPGRADE_LEVELS.now())
         module_priority_sum: variant.read(HULL_MODULE_PRIORITIES.now())
-        version: variant.read(behind_strength(engine.equipment.EquipmentVariant.VERSION))
+        version: variant.read(engine.equipment.EquipmentVariant.VERSION.now())
         organisation_marker: variant.read(HULL_ORGANISATION.now())
     })
 }

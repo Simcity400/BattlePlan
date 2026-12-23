@@ -1,11 +1,12 @@
 /// Wings, their missions, and the losses that the game writes down.
 namespace parity_e7
 
-fn push_wings(state: u64, mut kept: Option<engine.air.AirWingOperands>, mut out: str) -> Vec<engine.air.AirWingSource> needs { engine.memory.Game } {
+fn push_wings(state: u64, every: bool, mut kept: Option<engine.air.AirWingOperands>, mut out: str) -> Vec<engine.air.AirWingSource> needs { engine.memory.Game } {
     let all: Vec<engine.air.AirWingSource> = []
     let operands = std.mem.replace(mut kept, .None) ?? engine.air.AirWingOperands.new()
     for (is_scored, first, end) in [(true, 0u32, std.u32.MAX), (false, 0, std.u32.MAX), (false, 2, 9), (true, 9, 40)] {
         let is_whole = is_scored && first == 0
+        if !is_whole && !every { continue }
         operands.begin()
         let references = engine.equipment.ScopedResolver.new()
         let sources: Vec<engine.air.AirWingSource> = []

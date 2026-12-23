@@ -1,10 +1,19 @@
 /// The tables of one hour, in the order and with the words of `trace-replay countries`.
 namespace parity_e4
 
-struct Lines { hour: i32, name: str, not_held: Map<str, bool>, text: std.bytes.Bytes }
+/// `only` names the one table that is wanted, "" all of them.
+struct Lines { hour: i32, name: str, only: str, not_held: Map<str, bool>, text: std.bytes.Bytes }
+
+fn Lines.read_all(mut lines: Lines, state: u64, mut cache: engine.country.DiscoveryCache) needs { engine.memory.Game } {
+    lines.read_countries(state)
+    lines.read_factions(state)
+    lines.read_relations(state)
+    lines.read_wars(state, mut cache)
+}
 
 /// Begins a table. False when the trace does not hold it.
 priv fn Lines.begin(mut lines: Lines, name: str) -> bool {
+    if lines.only != "" && lines.only != name { return false }
     lines.name = name.clone()
     let is_held = !lines.not_held.contains("${lines.hour} $name")
     if !is_held { lines.text.push_str("${lines.hour} $name not held\n") }
@@ -333,12 +342,13 @@ fn Lines.read_relations(mut lines: Lines, state: u64) needs { engine.memory.Game
         let rows: Vec<engine.country.RelationStatusLinkRow> = []
         let wars = engine.country.WarBuffers {}
         let walk = engine.country.RelationStatus.links_observed_transport(state, mut rows, mut wars, lines.hour)
-        lines.line("walk") { mut to => push_link_walk(mut to, walk) }
+        // What a refused walk has counted until then depends on the order of its reads.
+        if is_told(walk.links) { lines.line("walk") { mut to => push_link_walk(mut to, walk) } }
         lines.line("row") { mut to => push_outcome(mut to, walk.links) }
         if is_told(walk.links) { for row in rows { lines.line("row") { mut to => push_relation_status_link_row(mut to, row) } } }
         lines.line("war") { mut to => push_outcome(mut to, walk.wars) }
         if is_told(walk.wars) { for row in wars.rows { lines.line("war") { mut to => push_war_row(mut to, row) } } }
-        lines.line("countries") { mut to => push_u32s(mut to, wars.countries[..walk.countries_len]) }
+        if is_told(walk.links) { lines.line("countries") { mut to => push_u32s(mut to, wars.countries[..walk.countries_len]) } }
     }
     if lines.begin("relation") { lines.read_statuses(state, [true, true]) { _ => true } }
     if lines.begin("relation_half") { lines.read_statuses(state, [true, false]) { country => country % 2 == 0 } }
@@ -442,7 +452,7 @@ fn Lines.read_wars(mut lines: Lines, state: u64, mut cache: engine.country.Disco
     if lines.begin("participation") {
         let rows: Vec<engine.country.WarRelationRow> = []
         let wars: Vec<u64> = []
-        let _ = try engine.country.WarRelation.walk_owned(state, mut rows, mut wars)
+        if (try engine.country.WarRelation.walk_owned(state, mut rows, mut wars)).is_err() { wars.clear() }
         for war in wars {
             for ledger in engine.country.WarRelationParticipation.DIRECTIONAL_LEDGERS {
                 let held = engine.country.WarRelationParticipationLedger.blank()
@@ -466,7 +476,7 @@ fn Lines.read_wars(mut lines: Lines, state: u64, mut cache: engine.country.Disco
             }
         }
     }
-    if lines.begin("war_overview") { lines.read_overview(state, mut cache) } else { cache = engine.country.DiscoveryCache.new() }
+    if lines.begin("war_overview") { lines.read_overview(state, mut cache) } else if lines.only == "" { cache = engine.country.DiscoveryCache.new() }
 }
 
 priv fn Lines.read_overview(mut lines: Lines, state: u64, mut cache: engine.country.DiscoveryCache) needs { engine.memory.Game } {
@@ -481,6 +491,7 @@ priv fn Lines.read_overview(mut lines: Lines, state: u64, mut cache: engine.coun
     if is_told(outcomes[1]) { for row in goals { lines.line("goal") { mut to => push_war_relation_goals_relation_row(mut to, row) } } }
     lines.line("score") { mut to => push_outcome(mut to, outcomes[2]) }
     if is_told(outcomes[2]) { for row in scores { lines.line("score") { mut to => push_war_relation_overview_country_row(mut to, row) } } }
+    if !is_told(outcomes[0]) { owners.clear() }
     for (country, diplomacy) in owners {
         lines.line("owner") { mut to =>
             push_country(mut to, country)

@@ -5,18 +5,18 @@ namespace engine.world
 pub struct WeatherManager {}
 
 pub const WeatherManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f4138 }
-priv const WeatherManager.PROVINCES: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+pub const WeatherManager.PROVINCES: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x10 }
 pub const WeatherManager.REGIONS: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x40 }
 /// The province that is worked out next, and how many are worked out at a time.
-priv const WeatherManager.UPDATE_CURSOR: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x58 }
-priv const WeatherManager.PROVINCES_PER_UPDATE: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x2f0 }
-priv const WeatherManager.MAX_SNOW: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x1f8 }
-priv const WeatherManager.SEED: engine.memory.Field<WeatherManager, u32> = engine.memory.Field { offset: 0x308 }
-priv const WeatherManager.DISPLAY_SNOW: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x310 }
-priv const WeatherManager.DISPLAY_MUD: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x328 }
-priv const WeatherManager.SUSPEND_FLAGS: engine.memory.Field<WeatherManager, u16> = engine.memory.Field { offset: 0x349 }
-priv const WeatherManager.DAYLIGHT_DIRECTION: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x350 }
-priv const WeatherManager.PROVINCE_CLOCKS: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x370 }
+pub const WeatherManager.UPDATE_CURSOR: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x58 }
+pub const WeatherManager.PROVINCES_PER_UPDATE: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x2f0 }
+pub const WeatherManager.MAX_SNOW: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x1f8 }
+pub const WeatherManager.SEED: engine.memory.Field<WeatherManager, u32> = engine.memory.Field { offset: 0x308 }
+pub const WeatherManager.DISPLAY_SNOW: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x310 }
+pub const WeatherManager.DISPLAY_MUD: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x328 }
+pub const WeatherManager.SUSPEND_FLAGS: engine.memory.Field<WeatherManager, u16> = engine.memory.Field { offset: 0x349 }
+pub const WeatherManager.DAYLIGHT_DIRECTION: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x350 }
+pub const WeatherManager.PROVINCE_CLOCKS: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x370 }
 
 /// Reads one weather manager, whose method table was checked.
 @derive(Copy)

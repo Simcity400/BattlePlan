@@ -29,8 +29,8 @@ priv fn verified<T>(mut out: str, name: str, part: exe.Part<T>, show: (mut str, 
     part.with { value => show(mut out, value) }
 }
 
-/// Every row of every table.
-priv fn everything(mut out: str, tables: exe.tables.Tables) {
+/// Every row of every table, and which classes are what for every `stride`th place that could hold a method table.
+priv fn everything(mut out: str, tables: exe.tables.Tables, stride: u32) {
     out.push("identity ${tables.identity.size} ${exe.build.hex(tables.identity.sha256)}\n")
     verified(mut out, "keywords", tables.keywords) { mut out, table => keyword_rows(mut out, table) }
     verified(mut out, "registries", tables.registries) { mut out, table => registry_rows(mut out, table) }
@@ -52,7 +52,7 @@ priv fn everything(mut out: str, tables: exe.tables.Tables) {
             out.push("${property.name} $shown ${table.exact(property.name).is_some()}\n")
         }
     }
-    verified(mut out, "commands", tables.commands) { mut out, table => command_rows(mut out, table) }
+    verified(mut out, "commands", tables.commands) { mut out, table => command_rows(mut out, table, stride) }
     verified(mut out, "folding", tables.folding) { mut out, table => for (point, letter) in table.letters { out.push("${hexadecimal(point.to_u64())} $letter\n") } }
     verified(mut out, "cursors", tables.cursors) { mut out, table =>
         for slot in table.slots { match slot { .Path(path) => { out.push("path $path\n") }, .Unusable(why) => { out.push("unusable $why\n") } } }
@@ -83,13 +83,14 @@ priv fn keyword_rows(mut out: str, table: exe.keywords.KeywordTables) {
 }
 priv fn owned(value: Option<view str>) -> Option<str> { if value is .Some(text) { .Some(text.to_owned()) } else { .None } }
 
+priv fn shortest(a: u64, b: u64, c: u64) -> u64 { std.num.min(a, std.num.min(b, c)) }
 priv fn registry_rows(mut out: str, table: exe.registries.RegistryTables) {
-    for i in 0..table.triggers.len() {
+    for i in 0..shortest(table.triggers.len(), table.trigger_classes.len(), table.trigger_key_readers.len()) {
         let (id, mask, reader) = table.trigger_classes[i]
         let shown = match reader { .Assign => "assign", .Comparison => "comparison", .Body => "body", .Own(at) => hexadecimal(at) }
         out.push("trigger ${table.triggers[i].0} ${table.triggers[i].1} $id ${hexadecimal(mask.to_u64())} $shown ${table.trigger_key_readers[i].0} ${hexadecimal(table.trigger_key_readers[i].1)}\n")
     }
-    for i in 0..table.effects.len() {
+    for i in 0..shortest(table.effects.len(), table.effect_classes.len(), table.effect_identities.len()) {
         let (id, value, key) = table.effect_classes[i]
         let class = table.effect_identities[i].2
         out.push("effect ${table.effects[i].0} ${table.effects[i].1} $id ${hexadecimal(value)} ${hexadecimal(key)} ${table.effect_identities[i].0} ${table.effect_identities[i].1} ${hexadecimal(class)} ${maybe_text(table.effect_class_name(class))}\n")
@@ -109,7 +110,7 @@ priv fn source_text(source: exe.commands.Source) -> str {
         .ScriptCountry { pointer, length } => "script country $pointer $length"
     }
 }
-priv fn command_rows(mut out: str, table: exe.commands.CommandTables) {
+priv fn command_rows(mut out: str, table: exe.commands.CommandTables, stride: u32) {
     for kind in table.kinds {
         let token = match kind.token { .Constant(value) => "constant $value", .Word(at) => "word ${hexadecimal(at.to_u64())}" }
         let target = match kind.target {
@@ -132,7 +133,7 @@ priv fn command_rows(mut out: str, table: exe.commands.CommandTables) {
             seen += 1
             out.push("object ${hexadecimal(class.to_u64())} ${numbers_text(kinds)}\n")
         }
-        class += 8
+        class += 8 * stride
     }
     out.push("$seen objects\n")
     let secondary: Vec<u64> = []
@@ -194,26 +195,77 @@ priv fn program_rows(mut out: str, file: [u8]) needs { std.tasks.Tasks } fails {
     }
 }
 
+/// A recorded form as it is read: what it means, and a digest of every row.
+priv fn reread(mut out: str, bytes: [u8]) {
+    match (try exe.tables.Tables.from_recorded(bytes)) {
+        .Ok(read) => {
+            check(mut out, read)
+            let rows = ""
+            everything(mut rows, read, 97)
+            out.push("  rows ${sha(rows)}\n")
+        }
+        .Err(refusal) => { out.push("${refusal.why}\n") }
+    }
+}
+
+/// Recorded forms in which the lists that belong together have different lengths, or three words the same number.
+priv fn uneven(mut out: str, encoded: [u8]) fails { exe.Invalid } {
+    let whole = exe.tables.Tables.from_recorded(encoded)?
+    let .Ok(registries) = try whole.registries.get_view() else { return }
+    for list in 0u64..6 {
+        for part in [2u64, std.u64.MAX] {
+            let table = registries.to_owned()
+            match list {
+                0 => table.triggers.truncate(table.triggers.len() / part)
+                1 => table.trigger_classes.truncate(table.trigger_classes.len() / part)
+                2 => table.trigger_key_readers.truncate(table.trigger_key_readers.len() / part)
+                3 => table.effects.truncate(table.effects.len() / part)
+                4 => table.effect_classes.truncate(table.effect_classes.len() / part)
+                _ => table.effect_identities.truncate(table.effect_identities.len() / part)
+            }
+            let read = whole.clone()
+            read.registries = exe.Part.of(move table)
+            out.push("shorter list $list: ")
+            reread(mut out, read.encode())
+        }
+    }
+    let .Ok(keywords) = try whole.keywords.get_view() else { return }
+    let place: u64 = 0
+    while place < game.values.fixed_tokens.FixedToken.COUNT {
+        let id = game.values.fixed_tokens.FixedToken.at(place).id()
+        place += 9
+        let names = keywords.names.clone()
+        let at: u64 = 0
+        while at < names.len() && names[at].0 != id { at += 1 }
+        if at == names.len() { continue }
+        names[at.saturating_sub(1)].0 = id
+        names[std.num.min(at + 2, names.len() - 1)].0 = id
+        let read = whole.clone()
+        read.keywords = exe.Part.of(exe.keywords.KeywordTables.recorded(move names, keywords.modifier_names.clone(), .Some(whole.identity)))
+        out.push("number $id three times: ")
+        reread(mut out, read.encode())
+    }
+}
+
 /// `plan` holds (place in the file, flip) for one changed byte each.
 pub fn tables(plan: [Vec<u64>], file: [u8], documentation: Result<str, str>) -> str needs { std.sys.Stdio, std.tasks.Tasks } fails { exe.Invalid, std.sys.IoError } {
     let identity = exe.build.Identity.of(file)
     let decoded = exe.tables.Tables.decode(identity, file.to_vec(), documentation)
     let out = ""
     check(mut out, decoded)
-    everything(mut out, decoded)
+    everything(mut out, decoded, 1)
     let encoded = decoded.encode()
     check(mut out, exe.tables.Tables.from_recorded(encoded)?)
     let at: u64 = 0
     while at < encoded.len() {
         let damaged = encoded.clone()
         damaged[at] = damaged[at] ^ 0x41
-        match (try exe.tables.Tables.from_recorded(damaged)) {
-            .Ok(read) => { out.push("recorded byte $at: ${sha(read.encode())}\n") }
-            .Err(refusal) => { out.push("recorded byte $at: ${refusal.why}\n") }
-        }
+        out.push("recorded byte $at: ")
+        reread(mut out, damaged)
         if (try exe.tables.Tables.from_recorded(encoded.view_of()[..at])) is .Err(refusal) { out.push("cut to $at: ${refusal.why}\n") }
         at += encoded.len() / 200 + 1
     }
+    uneven(mut out, encoded)?
     let made = exe.build.Recorded { version: "1.2.3", identity: exe.build.Identity.of(b"x") }
     out.push("${maybe_text(made.warning(identity, .None))}\n${maybe_text(made.warning(identity, .Some("9.9")))}\n")
     out.push("${maybe_text(exe.build.Recorded { version: "1.2.3", identity }.warning(identity, .None))}\n")
@@ -253,13 +305,5 @@ priv fn files(folder: str) -> str needs { std.sys.Fs, std.tasks.Tasks } {
     // By the executable's own path the same must come out.
     let .Ok(again) = try exe.tables.Tables.from_executable(paths[0]) else { return "$out  not read again\n" }
     if again.read_whole != installed.read_whole || again.tables.warnings() != warnings { out.push("  another answer by the executable's path\n") }
-    installed.tables.variables.with { names =>
-        let lists: Vec<str> = [listed(names.global), listed(names.country), listed(names.state), listed(names.unit_leader), listed(names.industrial_organisation), listed(names.project)]
-        out.push("  [${std.text.join(lists, ", ")}]\n")
-    }
     out
-}
-priv fn listed(names: [str]) -> str {
-    let quoted: Vec<str> = [game.text.quoted(name) for name in names]
-    "[${std.text.join(quoted, ", ")}]"
 }

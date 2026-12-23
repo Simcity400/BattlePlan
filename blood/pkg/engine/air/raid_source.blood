@@ -31,13 +31,11 @@ fn RaidSource.read_row(address: u64, countries: engine.country.CountryReader) ->
     let source: engine.memory.Object<RaidSource> = engine.memory.Object { address }
     let unreadable = "raid source unreadable"
     let kind_present = source.expect(RaidSource.KIND_PRESENT, unreadable)?
-    let place = source.expect(RaidSource.PROVINCE, unreadable)?
-    let ship_reference_type = source.expect(RaidSource.SHIP_REFERENCE_TYPE, unreadable)?
-    let ship_reference_id = source.expect(RaidSource.SHIP_REFERENCE_ID, unreadable)?
-    let country = source.expect(RaidSource.COUNTRY, unreadable)?
-    let building_location = source.expect(RaidSource.BUILDING_LOCATION, unreadable)?
-    let building_type = source.expect(RaidSource.BUILDING_TYPE, unreadable)?
-    let building_country = source.expect(RaidSource.BUILDING_COUNTRY, unreadable)?
+    let rest: [u8; 0x2c] = [0; 0x2c]
+    if !engine.memory.read_bytes(source.address_of(RaidSource.PROVINCE), mut rest) { return refused(unreadable)? }
+    let first = RaidSource.PROVINCE.offset
+    let place: engine.memory.Object<engine.world.Province> = engine.memory.Object { address: std.bytes.load_u64_le(rest, 0) }
+    let country = std.bytes.load_i32_le(rest, RaidSource.COUNTRY.offset - first)
     if kind_present > 1 { return refused("raid source presence is invalid")? }
     let kind: Option<u32> = .None
     if kind_present != 0 {
@@ -53,5 +51,12 @@ fn RaidSource.read_row(address: u64, countries: engine.country.CountryReader) ->
         province = place.read(engine.world.Province.ID) ?? 0
         if province == 0 { return refused("raid source province id unreadable or zero")? }
     }
-    RaidSourceRow { kind, kind_present, province, ship_reference_type, ship_reference_id, country, building_type, building_location, building_country }
+    RaidSourceRow {
+        kind, kind_present, province, country
+        ship_reference_type: std.bytes.load_u32_le(rest, RaidSource.SHIP_REFERENCE_TYPE.offset - first)
+        ship_reference_id: std.bytes.load_u32_le(rest, RaidSource.SHIP_REFERENCE_ID.offset - first)
+        building_type: std.bytes.load_u32_le(rest, RaidSource.BUILDING_TYPE.offset - first)
+        building_location: std.bytes.load_i32_le(rest, RaidSource.BUILDING_LOCATION.offset - first)
+        building_country: std.bytes.load_i32_le(rest, RaidSource.BUILDING_COUNTRY.offset - first)
+    }
 }
