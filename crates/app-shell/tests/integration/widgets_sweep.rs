@@ -4766,17 +4766,18 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         assert!(!names.iter().any(|name| name.contains("Rifles of")), "{names:?}");
     }
 
-    choose(&mut page, first);
-    let asked = frame(&mut page);
-    answer(&mut page, asked, reading(first));
-    frame(&mut page);
-    page.set_analytics_updating(Some((None, "Made by an older version".into())));
     choose(&mut page, second);
     let asked = frame(&mut page);
-    assert_eq!(page.showing(0).body(), &Body::Waiting);
+    answer(&mut page, asked, reading(second));
+    frame(&mut page);
+    assert_eq!(said(&page), alone(second), "a choice made after an error shows as usual");
+    page.set_analytics_updating(Some((None, "Made by an older version".into())));
+    choose(&mut page, first);
+    let asked = frame(&mut page);
+    assert_eq!((asked.is_empty(), page.showing(0).body()), (false, &Body::Waiting));
     answer(&mut page, asked, Found::NotUpToDate("Made by an older version".into()));
     frame(&mut page);
-    shows_only(&page, first, &[second], "the new choice needs analytics that are being updated");
+    shows_only(&page, second, &[first], "the new choice needs analytics that are being updated");
     let own = page.showing(0).body();
     assert!(!page.showing(0).answered && matches!(own, Body::UpdatingAnalytics { .. }), "{own:?}");
     assert!(app_runtime::measure::standing(Some(own), None, |_| false).settled(), "the update that this widget waits for does not wait for the widget");
