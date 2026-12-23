@@ -1,0 +1,18 @@
+namespace codec.sound
+
+/// An Ogg Vorbis file that is read as it plays.
+pub struct Stream { priv at: u64 }
+
+/// The samples of one packet of a `Stream`.
+pub struct Packet { pub rate: u32, pub channels: u16, pub samples: Vec<f32> }
+
+pub fn Stream.open(move bytes: Vec<u8>) -> Stream needs { sys.maths.C } fails { codec.Refused } { sys.missing() }
+
+/// The next packet, or none at the end.
+pub fn Stream.next(mut stream: Stream) -> Option<Packet> fails { codec.Refused } { sys.missing() }
+
+/// A whole Ogg Vorbis file.
+pub fn decode_ogg(move bytes: Vec<u8>) -> Pcm needs { sys.maths.C } fails { codec.Refused } { sys.missing() }
+
+/// Reads an Ogg Vorbis file up to its first samples.
+pub fn check_ogg(move bytes: Vec<u8>) needs { sys.maths.C } fails { codec.Refused } { sys.missing() }

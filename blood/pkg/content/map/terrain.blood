@@ -1,5 +1,34 @@
+/// The kinds of terrain, and which files a map is made of.
 namespace content.map.terrain
 
-pub fn read_definitions(layers: content.layers.Layers) -> content.script.terrain.TerrainDefinitions needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read(layers: content.layers.Layers) -> (content.script.terrain.TerrainDefinitions, content.script.terrain.DefaultMap) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_default_map(layers: content.layers.Layers) -> content.script.terrain.DefaultMap needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_definitions(layers: content.layers.Layers) -> content.script.terrain.TerrainDefinitions needs { content.Reading } fails { content.Failure } {
+    let files = layers.directory_files("common/terrain", ".txt")?
+    if files.is_empty() { fail content.Failure.content("content has no common/terrain/*.txt file") }
+    let definitions = content.script.terrain.TerrainDefinitions { categories: [], palette: std.BTreeMap.new(), skipped: [] }
+    for file in files {
+        let path = std.text.from_utf8_lossy(file)
+        let skipped = definitions.skipped.len()
+        let bytes = layers.read(file)?
+        definitions.append(layers.words(), bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+        for at in skipped..definitions.skipped.len() { definitions.skipped[at] = "$path: ${definitions.skipped[at]}" }
+    }
+    if definitions.categories.is_empty() { fail content.Failure.content("no common/terrain file declares a category") }
+    definitions
+}
+pub fn read(layers: content.layers.Layers) -> (content.script.terrain.TerrainDefinitions, content.script.terrain.DefaultMap) needs { content.Reading } fails { content.Failure } {
+    let definitions = read_definitions(layers)?
+    (definitions, read_default_map(layers)?)
+}
+pub fn read_default_map(layers: content.layers.Layers) -> content.script.terrain.DefaultMap needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read("map/default.map")?
+    content.script.terrain.parse_default_map(layers.words(), bytes) catch { content.Failure { why, .. } => fail content.Failure.content("map/default.map: $why") }
+}
+
+/// Where a kind of terrain stands, counted from 1; 0 for one that is not declared.
+pub fn ordinal(definitions: content.script.terrain.TerrainDefinitions, name: [u8]) -> i32 { if definitions.category(name) is .Some(at) { at.to_i32() + 1 } else { 0 } }
+/// What a pixel of the terrain bitmap costs an army, by its colour's number.
+pub fn costs(definitions: content.script.terrain.TerrainDefinitions) -> Vec<i64> {
+    let costs: Vec<i64> = Vec.filled(256, 0i64)
+    definitions.palette.for_each { index, entry => if entry.category is .Some(at) { costs[index.to_u64()] = definitions.categories[at].movement_cost } }
+    costs
+}

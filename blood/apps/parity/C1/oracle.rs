@@ -1,0 +1,342 @@
+//! What the Rust app's own code answers for unit C1. `compare.py` builds it against the libraries of the
+//! reference checkout and sets its answers beside those of `main.blood`, line by line.
+use content_reader_image::{bmp, cursor, native, resample, rgba, tga};
+use content_reader_layers::{self as layers, content::{ArtFileRead, ArtFileSource, MountLayer}, script_files, textures};
+use content_reader_parser::{crt::{self, Scanned}, fields, fixed5, parser::{self, Item, Value, decimal::Decimal}, tokens::Token};
+use content_reader_save_core::SavedDate;
+use sha2::{Digest as _, Sha256};
+use std::{collections::BTreeSet, fmt::Write as _, fs, io::Write as _, path::{Path, PathBuf}};
+
+struct Random(u64);
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+}
+
+fn walk(folder: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() { walk(&path, out) } else { out.push(path) }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() }
+fn sha(bytes: &[u8]) -> String { hex(&Sha256::digest(bytes)) }
+fn lines(path: &str) -> Vec<String> { fs::read_to_string(path).unwrap().lines().map(str::to_owned).collect() }
+fn one_line(text: &str) -> String { text.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r") }
+
+fn blocks(path: &str) -> Vec<Vec<u8>> {
+    let bytes = fs::read(path).unwrap();
+    let (mut at, mut out) = (0, Vec::new());
+    while at < bytes.len() {
+        let length = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        out.push(bytes[at + 4..at + 4 + length].to_vec());
+        at += 4 + length;
+    }
+    out
+}
+
+/// The inputs: a list of files by their ending, and words, real ones and made ones.
+fn inputs(folders: &[String], out: &Path) {
+    let mut files = Vec::new();
+    for folder in folders { walk(Path::new(folder), &mut files); }
+    let ending = |path: &PathBuf| path.extension().and_then(|text| text.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let list = |name: &str, endings: &[&str]| {
+        let text: String = files.iter().filter(|path| endings.contains(&ending(path).as_str())).map(|path| format!("{}\n", path.display())).collect();
+        fs::write(out.join(name), text).unwrap();
+    };
+    list("texts.list", &["txt", "gfx", "gui", "asset", "lua", "mod", "dlc", "settings", "yml"]);
+    list("textures.list", &["dds", "tga"]);
+    list("pictures.list", &["dds", "tga", "png", "jpg", "jpeg", "bmp", "ico"]);
+    list("cursors.list", &["cur", "ani"]);
+    let mut words = BTreeSet::new();
+    for path in lines(out.join("texts.list").to_str().unwrap()) {
+        if path.ends_with(".yml") { continue; }
+        words.extend(parser::scalars(&fs::read(path).unwrap()));
+    }
+    let mut r = Random(0x9e37_79b9_7f4a_7c15);
+    let mut kept: Vec<Vec<u8>> = words.into_iter().filter(|word| word.first().is_none_or(|byte| b"0123456789+-. ".contains(byte)) || r.next() % 8 == 0).collect();
+    let alphabet: &[u8] = b"0123456789012345678901234567890123456789....--++eExXpP  \t\n\0aAfFinITyNaN()_#\"yesno\xff\x80";
+    for _ in 0..120_000 {
+        let length = match r.below(8) { 0 => r.below(60), 1 => r.below(30), _ => r.below(12) };
+        kept.push((0..length).map(|_| alphabet[r.below(alphabet.len())]).collect());
+    }
+    for text in ["inf", "-INFINITY", "infin", "nan", "nan(snan)", "NaN(ind)", "nan(abc_1)", "nan(snax", "nan(sind)", "-1.1.1.1", "1936.1.1.1", "1936.2.29.1", "99997.12.31.24", "+1936.+1.1.1", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "18446744073709551615", "18446744073709551616", "0x7fffffffffffffff", "0xffffffffffffffffff", "1e38", "3.4028235e38", "3.4028236e38", "1e-45", "7e-46", "0x1.fffffep127", "0x1.ffffffp127", "0x1p-149", "0x1p-150", "0x1.8p-150", "92233720368547.75807", "92233720368547.75808"] {
+        kept.push(text.as_bytes().to_vec());
+    }
+    for _ in 0..3_000 {
+        let digits = 1 + r.below(900);
+        let mut word: Vec<u8> = (0..digits).map(|_| b'0' + r.below(10) as u8).collect();
+        word.insert(r.below(digits + 1), b'.');
+        if r.below(2) == 0 { write!(word, "e{}", r.below(1200) as i64 - 600).unwrap(); }
+        kept.push(word);
+    }
+    // Exactly between two floats, and a little beside it: decimal and hexadecimal, all sizes.
+    for turn in 0..12_000_u64 {
+        let bits = (r.next() as u32) & 0x7fff_ffff;
+        let bits = if turn % 3 == 0 { bits % 0x0100_0000 } else { bits };
+        let (low, high) = (f32::from_bits(bits), f32::from_bits(bits + 1));
+        if !low.is_finite() || !high.is_finite() { continue; }
+        let middle = (f64::from(low) + f64::from(high)) / 2.0;
+        let exact = format!("{middle:.170}");
+        kept.push(exact.trim_end_matches('0').as_bytes().to_vec());
+        kept.push(format!("{}1", exact).into_bytes());
+        let wide = middle.to_bits();
+        let (fraction, exponent) = (wide & 0xf_ffff_ffff_ffff, (wide >> 52) as i64 - 1023);
+        let tail = ["", "0000000000001", "00000000000000000", "p"][r.below(3)];
+        kept.push(format!("{}0x1.{fraction:013x}{tail}p{exponent}", ["", "-"][r.below(2)]).into_bytes());
+        kept.push(format!("0X{:x}P{}", (1_u64 << 52 | fraction) >> r.below(29), exponent - 52).into_bytes());
+    }
+    let mut file = Vec::new();
+    for word in kept {
+        file.extend_from_slice(&(word.len() as u32).to_le_bytes());
+        file.extend_from_slice(&word);
+    }
+    fs::write(out.join("words.bin"), file).unwrap();
+}
+
+fn scanned<T: std::fmt::Display>(value: Scanned<T>) -> String {
+    match value { Scanned::Stored(value) => value.to_string(), Scanned::End => "end".into(), Scanned::NoMatch => "none".into() }
+}
+fn failed<T>(result: std::io::Result<T>, show: impl FnOnce(T) -> String) -> String {
+    match result { Ok(value) => show(value), Err(error) => format!("!{}{}", if fields::is_content_error(&error) { "content " } else { "" }, one_line(&error.to_string())) }
+}
+
+fn numbers(words: &str) -> String {
+    let mut out = String::new();
+    for word in blocks(words) {
+        let w = &word[..];
+        let float = crt::scan_f32(w);
+        let bits = |value: Option<f32>| value.map_or("none".into(), |value| if value.is_nan() { "nan".into() } else { value.to_bits().to_string() });
+        let item = |quoted: bool, kind| Item { key: Some(word.clone()), key_quoted: quoted, operator: parser::Operator::Equals, value: Value::Scalar(word.clone()), kind };
+        let (bare, quoted) = (item(false, parser::Kind::Bare), item(true, parser::Kind::Quoted));
+        writeln!(out, "{} i{} d{} u{} x{} f{} p{} t{} s{:?} a{} D{} I{} F{} o{:?}/{:?} m{} S{} v{} V{} l{}{} n{}{} b{:?} k{:?} K{:?} N{} T{:?} r{} c{} q{:?}",
+            hex(w), scanned(crt::scan_i32(w)), scanned(crt::scan_d32(w)), scanned(crt::scan_u32(w)), scanned(crt::scan_x32(w)), bits(float),
+            crt::plain_f32(w).map_or("none".into(), |(value, end)| format!("{}@{end}", value.to_bits())), float.map_or(0, crt::truncate_f32),
+            fixed5::script_fixed5(w), failed(fixed5::authored_fixed5(w), |raw| raw.to_string()), fixed5::decimal_fixed5(w), fixed5::decimal_i32(w), fixed5::parse_fixed5_string(w),
+            fixed5::int_operand(w, false), fixed5::int_operand(w, true),
+            failed(Decimal::parse(w), |decimal| format!("{}/{}", decimal.raw, decimal.fractional_digits)),
+            failed(SavedDate::parse(w).and_then(SavedDate::engine_hour), |hour| hour.to_string()),
+            parser::variable_hash(w), parser::folded_hash(w), u8::from(parser::looked_up(w, false)), u8::from(parser::looked_up(w, true)),
+            u8::from(parser::number_token(w, false)), u8::from(parser::number_token(w, true)), parser::read_bool(w),
+            bare.value_keyword(), bare.keyword().map(|keyword| keyword.folded().len()), u8::from(quoted.keyword_is("yes")), Token::c_str(w).key().len(),
+            sha(parser::read_string(w)).get(..8).unwrap(), parser::c_string(w).len(), String::from_utf8_lossy(w)).unwrap();
+    }
+    out
+}
+
+fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+fn tree(out: &mut Vec<u8>, items: &[Item]) {
+    out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+    for item in items {
+        match &item.key { None => out.push(0), Some(key) => { out.push(1); put(out, key) } }
+        out.extend_from_slice(&[u8::from(item.key_quoted), item.operator as u8, item.kind as u8]);
+        match &item.value {
+            Value::Scalar(bytes) => { out.push(0); put(out, bytes) }
+            Value::Block(items) => { out.push(1); tree(out, items) }
+            Value::Tagged { tag, items } => { out.push(2); put(out, tag); tree(out, items) }
+        }
+    }
+}
+fn told(result: std::io::Result<Vec<u8>>) -> String { failed(result, |bytes| format!("{} {}", bytes.len(), &sha(&bytes)[..16])) }
+fn document(items: &[Item]) -> Vec<u8> { let mut out = Vec::new(); tree(&mut out, items); out }
+
+fn readings(out: &mut String, name: &str, bytes: &[u8]) {
+    let lined = parser::parse_unclosed_lines(bytes).map(|(read, lines, closed)| {
+        let mut bytes = document(&read.items);
+        for line in lines { for n in [line.open, line.first_token, line.close] { bytes.extend_from_slice(&n.to_le_bytes()); } }
+        bytes.push(u8::from(closed));
+        bytes
+    });
+    let unclosed = parser::parse_unclosed(bytes).map(|(read, closed)| { let mut bytes = document(&read.items); bytes.push(u8::from(closed)); bytes });
+    let mut words = Vec::new();
+    for word in parser::scalars(bytes) { put(&mut words, &word); }
+    writeln!(out, "{name} | {} | {} | {} | {} | {} {}", told(parser::parse(bytes).map(|read| document(&read.items))), told(parser::parse_save(bytes).map(|read| document(&read.items))), told(unclosed), told(lined), words.len(), &sha(&words)[..16]).unwrap();
+}
+/// Every file as it is, and three times damaged: cut, with one byte changed, with a piece left out.
+fn grammar(list: &str) -> String {
+    let mut out = String::new();
+    let mut r = Random(77);
+    for path in lines(list) {
+        let bytes = fs::read(&path).unwrap();
+        readings(&mut out, &path, &bytes);
+        if bytes.is_empty() { continue; }
+        let cut = r.below(bytes.len());
+        readings(&mut out, "cut", &bytes[..cut]);
+        let (at, byte) = (r.below(bytes.len()), b"{}=<>\"#\\\0 \n"[r.below(11)]);
+        let mut changed = bytes.clone();
+        changed[at] = byte;
+        readings(&mut out, "changed", &changed);
+        let (from, length) = (r.below(bytes.len()), r.below(40));
+        let mut short = bytes[..from].to_vec();
+        short.extend_from_slice(&bytes[(from + length).min(bytes.len())..]);
+        readings(&mut out, "short", &short);
+    }
+    for depth in [126, 127, 128, 129] { readings(&mut out, "deep", format!("{}{}", "a={".repeat(depth), "}".repeat(depth)).as_bytes()); }
+    out
+}
+
+fn texture(result: Result<content_reader_image::dds::Texture, native::Failure>) -> String {
+    match result {
+        Err(failure) => one_line(&format!("!{failure:?}")),
+        Ok(texture) => {
+            let mut hash = Sha256::new();
+            for face in &texture.mips { for level in face { hash.update(level.width.to_le_bytes()); hash.update(level.height.to_le_bytes()); hash.update(&*level.data); } }
+            let base = match rgba::dds_base(texture.clone()) {
+                Ok(image) => {
+                    let small = if u64::from(image.width) * u64::from(image.height) <= 1 << 16 { sha(&resample::resample(&image, image.width / 2 + 1, image.height * 2 / 3 + 1).pixels)[..16].to_owned() } else { "-".into() };
+                    format!("{} {small}", &sha(&image.pixels)[..16])
+                }
+                Err(error) => format!("!{}", one_line(&error.to_string())),
+            };
+            format!("{:?} {}x{} faces {} levels {} {} base {base}", texture.format, texture.width, texture.height, texture.faces, texture.mips.first().map_or(0, Vec::len), &hex(&hash.finalize())[..16])
+        }
+    }
+}
+fn views(out: &mut String, name: &str, bytes: &[u8]) {
+    let plain = |image: std::io::Result<content_reader_image::Rgba8Image>| failed(image, |image| format!("{}x{} {}", image.width, image.height, &sha(&image.pixels)[..16]));
+    let lower = name.to_ascii_lowercase();
+    write!(out, "{name} | {}", texture(native::decode_texture_image(name.as_bytes(), bytes, native::Decode::default()))).unwrap();
+    write!(out, " | {}", texture(native::decode_texture_image_within(name.as_bytes(), bytes, native::Decode { force_pow2_textures: true }, 1 << 20))).unwrap();
+    if lower.ends_with(".tga") { write!(out, " | {}", plain(tga::decode(bytes))).unwrap(); }
+    if lower.ends_with(".bmp") {
+        write!(out, " | {}", failed(bmp::decode_indexed(bytes), |image| format!("{}x{} {} {}", image.width, image.height, &sha(&image.indices)[..16], &sha(image.palette.as_flattened())[..16]))).unwrap();
+        write!(out, " | {}", failed(bmp::rgb_dimensions_prefix(&bytes[..bytes.len().min(200)], bytes.len() as u64), |size| format!("{size:?}"))).unwrap();
+    }
+    out.push('\n');
+}
+/// Every texture as it is.
+fn textures(list: &str) -> String {
+    let mut out = String::new();
+    for path in lines(list) { views(&mut out, &path, &fs::read(&path).unwrap()); }
+    out
+}
+/// The other pictures as they are, and of every picture below 200 KB three damaged ones.
+fn pictures(list: &str) -> String {
+    let mut out = String::new();
+    let mut r = Random(99);
+    for path in lines(list) {
+        let bytes = fs::read(&path).unwrap();
+        if !path.ends_with(".dds") && !path.ends_with(".tga") { views(&mut out, &path, &bytes); }
+        if bytes.len() < 8 || bytes.len() > 200_000 { continue; }
+        views(&mut out, &path, &bytes[..r.below(bytes.len())]);
+        for _ in 0..2 {
+            let mut changed = bytes.clone();
+            let at = r.below(bytes.len().min(700));
+            changed[at] = r.next() as u8;
+            views(&mut out, &path, &changed);
+        }
+    }
+    out
+}
+fn cursors(list: &str) -> String {
+    let mut out = String::new();
+    let mut r = Random(5);
+    let one = |cursor: cursor::Cursor| format!("{}x{} {:?} {}", cursor.image.width, cursor.image.height, cursor.hotspot, &sha(&cursor.image.pixels)[..16]);
+    for path in lines(list) {
+        let bytes = fs::read(&path).unwrap();
+        for turn in 0..20 {
+            let mut bytes = bytes.clone();
+            if turn > 0 { let at = r.below(bytes.len().min(260)); bytes[at] = r.next() as u8; }
+            if turn > 14 { bytes.truncate(r.below(bytes.len())); }
+            let still = failed(cursor::decode(&bytes), one);
+            let moving = failed(cursor::decode_ani(&bytes), |found| format!("{:?} {}", found.steps, found.frames.into_iter().map(one).collect::<Vec<_>>().join(", ")));
+            writeln!(out, "{path} {turn} | {still} | {moving}").unwrap();
+        }
+    }
+    out
+}
+
+/// The system's own words differ from language to language, so both sides leave them out.
+fn unsystem(text: &str) -> String {
+    let mut text = text.replace("\\\\?\\", "");
+    while let Some(end) = text.find("(os error ") {
+        let from = text[..end].rfind(": ").map_or(0, |at| at + 2);
+        let to = end + text[end..].find(')').unwrap() + 1;
+        text.replace_range(from..to, "<system>");
+    }
+    one_line(&text)
+}
+fn refused<T>(result: std::io::Result<T>, show: impl FnOnce(T) -> String) -> String { match result { Ok(value) => show(value), Err(error) => format!("!{:?} {}", error.kind() == std::io::ErrorKind::NotFound, unsystem(&error.to_string())) } }
+fn listed(paths: impl IntoIterator<Item = Vec<u8>>) -> String {
+    let all: Vec<Vec<u8>> = paths.into_iter().collect();
+    let text: Vec<u8> = all.iter().flat_map(|path| [path.as_slice(), b"\n"].concat()).collect();
+    format!("{} {} {}", all.len(), &sha(&text)[..16], all.iter().take(60).map(|path| String::from_utf8_lossy(path).into_owned()).collect::<Vec<_>>().join(" "))
+}
+/// Each installation: what is found, how files are read, how requests are answered, what lists hold.
+fn mounts(list: &str) -> String {
+    let work = Path::new(list).parent().unwrap();
+    let mut out = String::new();
+    for line in lines(list) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let step: usize = parts[2].parse().unwrap();
+        writeln!(out, "== {} {}", parts[0], parts[1]).unwrap();
+        let options = layers::GatherOptions { game_dir: parts[0].into(), user_dir: parts[1].into(), cache_dir: work.join("cache"), dlc_order: None };
+        let found = match layers::gather(&options) { Ok(found) => found, Err(error) => { writeln!(out, "refused {}", unsystem(&error.to_string())).unwrap(); continue } };
+        writeln!(out, "vanilla {} {}", hex(&found.vanilla_hash), found.language).unwrap();
+        for dlc in &found.dlc { writeln!(out, "dlc {} {} {:?}", dlc.id, hex(&dlc.hash), dlc.declared_checksum).unwrap(); }
+        for one in &found.mods { writeln!(out, "mod {} {} | {} | {}", one.id, hex(&one.hash), one_line(&one.display_name), one_line(&one.declared_version)).unwrap(); }
+        for note in &found.order_notes { writeln!(out, "note {} | {:?}", unsystem(&note.text), note.layers.as_ref().map(|roster| (&roster.dlc, &roster.mods))).unwrap(); }
+        for mount in &found.expected_mounts { writeln!(out, "mount {}", unsystem(mount)).unwrap(); }
+        for kind in &found.mount_layers { writeln!(out, "kind {}", match kind { None => "-".into(), Some(MountLayer::Dlc(id)) => format!("dlc {id}"), Some(MountLayer::Mod(id)) => format!("mod {id}") }).unwrap(); }
+        for name in &found.mod_descriptors { writeln!(out, "descriptor {name}").unwrap(); }
+        for (at, why) in &found.withheld { writeln!(out, "withheld {at} {}", unsystem(why)).unwrap(); }
+        for (at, why) in &found.withheld_causes { writeln!(out, "cause {at} {}", unsystem(why)).unwrap(); }
+        let stack = &found.layers;
+        writeln!(out, "effective | {}", refused(stack.effective_paths().map(|paths| paths.map(|(path, layer)| [path, format!(" {layer}").as_bytes()].concat()).collect::<Vec<_>>()), listed)).unwrap();
+        let shown: Vec<Vec<u8>> = stack.art_paths().map(<[u8]>::to_vec).collect();
+        writeln!(out, "art | {}", listed(shown.clone())).unwrap();
+        for path in shown.iter().step_by(step) { writeln!(out, "file {} | {:?} | {}", String::from_utf8_lossy(path), stack.layer_index(path), refused(stack.read_path(path), |bytes| sha(&bytes)[..16].into())).unwrap(); }
+        for request in lines(work.join("requests.list").to_str().unwrap()) {
+            let path = request.as_bytes();
+            let art = refused(stack.art_file_source(path), |source| match source { ArtFileSource::Missing => "missing".into(), ArtFileSource::Unmounted { layer, reason } => format!("unmounted {layer} {}", unsystem(&reason)), ArtFileSource::Mounted { layer, path } => format!("mounted {layer} {}", String::from_utf8_lossy(&path)) });
+            let taken = refused(stack.read_art_file(path), |read| match read { ArtFileRead::Mounted { bytes, .. } => sha(&bytes)[..16].into(), _ => "-".into() });
+            writeln!(out, "ask {request:?} | {} | {} | {} | {:?} | {} | {art} | {taken}", refused(stack.read_path(path), |bytes| sha(&bytes)[..16].into()), refused(stack.read_uncovered_path(path), |bytes| sha(&bytes)[..16].into()),
+                refused(stack.has_file(&request), |has| has.to_string()), stack.layer_index(path), refused(stack.locate_uncovered_path(path), |layer| format!("{layer:?}"))).unwrap();
+        }
+        let owned = |paths: Vec<layers::content::ScriptPath>| paths.iter().map(|path| path.as_bytes().to_vec()).collect::<Vec<_>>();
+        for (folder, endings) in [("gfx", &[".gfx", ".asset"][..]), ("interface", &[".gfx", ".gui"]), ("Interface", &[".GUI"]), ("common", &[".txt"]), ("common/ideas", &[".txt"]), ("events", &[".txt"]), ("history/states", &[".txt"]), ("sound", &[".asset"]), ("music", &[".asset", ".txt"]), ("map", &[".map", ".txt"]), ("none", &[".x"]), ("gfx", &["gfx"]), ("a/../b", &[".x"])] {
+            writeln!(out, "descriptors {folder} {endings:?} | {}", refused(stack.descriptor_paths(folder, endings).map(owned), listed)).unwrap();
+            writeln!(out, "directory {folder} | {}", refused(stack.directory_files(folder, endings[0]).map(owned), listed)).unwrap();
+        }
+        for folder in ["common/ideas/", "common/", "events/", "history/states/", "interface/", "gfx/flags/", "Common/Ideas/"] {
+            writeln!(out, "listed {folder} | {}", refused(stack.listed_layer_paths(folder.as_bytes()).map(|paths| paths.into_iter().collect::<Vec<_>>()), listed)).unwrap();
+            writeln!(out, "suffix {folder} | {}", refused(stack.listed_layer_paths_with_suffix(folder.as_bytes(), b".TXT").map(|paths| paths.into_iter().collect::<Vec<_>>()), listed)).unwrap();
+            writeln!(out, "scripts {folder} | {}", refused(script_files::paths(stack, folder, Some(".txt")).map(owned), listed)).unwrap();
+            writeln!(out, "database {folder} | {}", refused(script_files::database_paths(stack, folder).map(owned), listed)).unwrap();
+            writeln!(out, "order {folder} | {}", listed(script_files::load_order_paths(folder.as_bytes(), b".txt", shown.iter().map(Vec::as_slice)))).unwrap();
+        }
+        for name in ["gfx/flags/GER.tga", "gfx/flags/GER.dds", "gfx\\flags\\GER.png", "gfx//flags//none.dds", "gfx/flags/GER", "", "map/terrain/colormap.tga", "gfx/interface/three.x"] {
+            let located = refused(textures::locate_texture(name.as_bytes(), &|path| stack.locate_uncovered_path(path)), |found| match found { Ok((path, layer)) => format!("{path} {layer}"), Err(why) => one_line(&why.to_string()) });
+            writeln!(out, "texture {name:?} | {located}").unwrap();
+        }
+        let mut lines = Vec::new();
+        layers::content::diagnostics::observe(|| stack.read_uncovered("launcher.txt").ok()).1.append_to(&mut lines);
+        writeln!(out, "told | {lines:?}").unwrap();
+    }
+    out
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let text = match args[0].as_str() {
+        "inputs" => return inputs(&args[2..], Path::new(&args[1])),
+        "numbers" => numbers(&args[1]),
+        "grammar" => grammar(&args[1]),
+        "textures" => textures(&args[1]),
+        "pictures" => pictures(&args[1]),
+        "cursors" => cursors(&args[1]),
+        "mounts" => mounts(&args[1]),
+        other => panic!("no comparison called {other}"),
+    };
+    fs::write(&args[2], text).unwrap();
+}

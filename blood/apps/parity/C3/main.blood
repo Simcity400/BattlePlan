@@ -1,0 +1,527 @@
+/// Writes our answers for unit C3 in the words of `oracle.rs`: the same inputs, the same line for each.
+namespace parity_c3
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln("usage: KIND GAME USER WORK OUT")
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C } {
+        let told = try answer(args, mut out)
+        if told is .Err(failure) {
+            std.sys.Stdio.eprintln(failure.why)
+            return 1
+        }
+    }
+    std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move out)) catch { std.sys.IoError { path, .. } => {
+        std.sys.Stdio.eprintln("cannot write $path")
+        return 1
+    } }
+    0
+}
+fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: "${args[3]}/cache", dlc_order: .None })?
+    defer { let _ = mount.close() }
+    let layers = mount.layers()
+    match args[0] {
+        "models" => models(layers, mut out)?
+        "provinces" => provinces(layers, mut out)?
+        "sounds" => sounds(layers, mut out)?
+        "texts" => texts(layers, mut out)?
+        _ => fail content.Failure.invalid("no comparison called ${args[0]}")
+    }
+}
+
+/// The numbers of the oracle's own generator.
+struct Random { state: u64 }
+@overflow(wrap)
+fn Random.next(mut random: Random) -> u64 {
+    random.state = random.state ^ random.state << 13
+    random.state = random.state ^ random.state >> 7
+    random.state = random.state ^ random.state << 17
+    random.state * 0x2545_f491_4f6c_dd1d
+}
+fn Random.below(mut random: Random, n: u64) -> u64 { random.next() % n }
+
+/// Values one after the other, so that a hash of them stands for all.
+struct Dump { bytes: Vec<u8> }
+fn Dump.new() -> Dump { Dump { bytes: [] } }
+fn Dump.byte(mut d: Dump, x: u8) { d.bytes.push(x) }
+fn Dump.u32(mut d: Dump, x: u32) { d.bytes.push_u32_le(x) }
+fn Dump.i32(mut d: Dump, x: i32) { d.bytes.push_u32_le(x.to_u32()) }
+fn Dump.f32(mut d: Dump, x: f32) { d.bytes.push_u32_le(if x.is_nan() { 0x7fc0_0000 } else { x.to_bits() }) }
+fn Dump.floats(mut d: Dump, xs: [f32]) { for x in xs { d.f32(x) } }
+fn Dump.length(mut d: Dump, x: u64) { d.u32(x.to_u32()) }
+fn Dump.text(mut d: Dump, x: str) {
+    d.length(x.len())
+    d.bytes.push_str(x)
+}
+fn Dump.held(mut d: Dump, xs: [u8]) {
+    d.length(xs.len())
+    d.bytes.push_bytes(xs)
+}
+fn Dump.flag(mut d: Dump, x: bool) { d.bytes.push(if x { 1 } else { 0 }) }
+fn Dump.transform(mut d: Dump, x: content.map.mesh.Transform) {
+    d.floats(x.basis[0])
+    d.floats(x.basis[1])
+    d.floats(x.basis[2])
+    d.floats(x.translation)
+}
+fn Dump.maybe_transform(mut d: Dump, x: Option<content.map.mesh.Transform>) {
+    d.flag(x is .Some(_))
+    if x is .Some(own) { d.transform(own) }
+}
+fn Dump.shown(d: Dump) -> str { "${d.bytes.len()} ${sha(d.bytes)}" }
+fn sha(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    let out = ""
+    for at in 0u64..8 { content.push_hex_byte(mut out, digest[at]) }
+    out
+}
+fn one_line(text: str) -> str { text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r") }
+
+fn dump_mesh(mesh: content.map.mesh.Mesh) -> Dump {
+    let d = Dump.new()
+    d.length(mesh.lod_distances.len())
+    d.floats(mesh.lod_distances)
+    for shape in mesh.shapes {
+        d.text(shape.name)
+        d.flag(shape.lod is .Some(_))
+        if shape.lod is .Some(lod) { d.i32(lod) }
+        for sub in shape.meshes { dump_sub_mesh(mut d, sub) }
+    }
+    for joint in mesh.skeleton {
+        d.text(joint.name)
+        d.u32(joint.index)
+        d.flag(joint.parent is .Some(_))
+        if joint.parent is .Some(parent) { d.u32(parent) }
+        d.maybe_transform(joint.inverse_bind)
+        if joint.inverse_bind is .Some(inverse) {
+            d.f32(inverse.determinant())
+            d.f32(inverse.uniform_scale())
+        }
+        d.maybe_transform(mesh.bind_pose(joint.name))
+    }
+    for name in mesh.locators { d.text(name) }
+    for level in mesh.lods() {
+        d.length(level.len())
+        for at in level { d.text(mesh.shapes[at].name) }
+    }
+    d
+}
+fn dump_pairs(mut d: Dump, xs: Vec<[f32; 2]>) {
+    d.length(xs.len())
+    for x in xs { d.floats(x) }
+}
+fn dump_sub_mesh(mut d: Dump, sub: content.map.mesh.SubMesh) {
+    d.length(sub.child_index)
+    d.length(sub.vertex_count())
+    for x in sub.positions { d.floats(x) }
+    d.length(sub.normals.len())
+    for x in sub.normals { d.floats(x) }
+    d.length(sub.tangents.len())
+    for x in sub.tangents { d.floats(x) }
+    dump_pairs(mut d, sub.uv0)
+    d.flag(sub.uv1 is .Some(_))
+    if sub.uv1 is .Some(uv) { dump_pairs(mut d, uv) }
+    d.flag(sub.uv2 is .Some(_))
+    if sub.uv2 is .Some(uv) { dump_pairs(mut d, uv) }
+    d.flag(sub.uv3 is .Some(_))
+    if sub.uv3 is .Some(uv) { dump_pairs(mut d, uv) }
+    d.length(sub.indices.len())
+    for x in sub.indices { d.u32(x) }
+    d.flag(sub.bounds is .Some(_))
+    if sub.bounds is .Some(bounds) {
+        d.floats(bounds.min)
+        d.floats(bounds.max)
+    }
+    d.flag(sub.material is .Some(_))
+    if sub.material is .Some(material) {
+        d.flag(material.shader is .Some(_))
+        if material.shader is .Some(shader) { d.text(shader) }
+        d.text(material.diffuse)
+        d.text(material.normal)
+        d.text(material.specular)
+    }
+    d.flag(sub.skin is .Some(_))
+    if sub.skin is .Some(skin) {
+        d.u32(skin.bones)
+        for x in skin.joints { for at in 0u64..4 { d.i32(x[at]) } }
+        for x in skin.weights { d.floats(x) }
+        for vertex in [0u64, skin.joints.len() / 2, skin.joints.len()] {
+            for (joint, weight) in skin.influences(vertex) {
+                d.u32(joint)
+                d.f32(weight)
+            }
+        }
+    }
+}
+
+fn told_mesh(bytes: [u8]) -> str {
+    let read = try content.map.mesh.read(bytes)
+    match read { .Ok(mesh) => dump_mesh(mesh).shown(), .Err(failure) => "!${one_line(failure.why)}" }
+}
+fn told_tree(bytes: [u8]) -> str {
+    let read = try content.map.mesh.parse(bytes)
+    match read {
+        .Err(failure) => "!${one_line(failure.why)}"
+        .Ok(root) => {
+            let d = Dump.new()
+            let shape = try content.map.mesh.collision(root)
+            match shape {
+                .Ok(kept) => {
+                    d.flag(kept is .Some(_))
+                    if kept is .Some(own) {
+                        for x in own.positions { d.floats(x) }
+                        for x in own.indices { d.u32(x.to_u32()) }
+                    }
+                }
+                .Err(failure) => d.text(failure.why)
+            }
+            let skeleton = try content.map.mesh.native_skeleton(root, 1.5)
+            match skeleton {
+                .Ok(joints) => for joint in joints {
+                    d.text(joint.name)
+                    d.u32(joint.parent.to_u32())
+                    d.floats(joint.inverse_bind)
+                }
+                .Err(failure) => d.text(failure.why)
+            }
+            d.shown()
+        }
+    }
+}
+fn model_line(mut out: std.bytes.Bytes, name: str, bytes: [u8]) { out.push_str("$name | ${told_mesh(bytes)} | ${told_tree(bytes)}\n") }
+
+fn dump_poses(mut d: Dump, poses: Vec<content.map.mesh.animation.JointPose>) {
+    for pose in poses {
+        d.floats(pose.translation)
+        d.floats(pose.rotation)
+        d.f32(pose.scale)
+    }
+}
+fn models(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let random = Random { state: 99 }
+    let meshes = layers.descriptor_paths("gfx", [".mesh"])?
+    for at in 0..meshes.len() {
+        let bytes = layers.read_uncovered(meshes[at])?
+        model_line(mut out, std.text.from_utf8_lossy(meshes[at]), bytes)
+        if at % 7 != 0 || bytes.is_empty() { continue }
+        let end = random.below(bytes.len())
+        model_line(mut out, "cut", bytes[..end])
+        let place = random.below(bytes.len())
+        bytes[place] = random.next().to_u8()
+        model_line(mut out, "changed", bytes)
+        let early = random.below(std.num.min(bytes.len(), 400))
+        bytes[early] = random.next().to_u8()
+        model_line(mut out, "changed early", bytes)
+    }
+    for path in layers.descriptor_paths("gfx", [".anim"])? {
+        let bytes = layers.read_uncovered(path)?
+        let read = try content.map.mesh.animation.read_animation(bytes)
+        let told: str = match read {
+            .Err(failure) => "!${one_line(failure.why)}"
+            .Ok(animation) => told_animation(layers, meshes, path, animation)?
+        }
+        out.push_str("${std.text.from_utf8_lossy(path)} | $told\n")
+    }
+}
+fn told_animation(layers: content.layers.Layers, meshes: Vec<Vec<u8>>, path: [u8], animation: content.map.mesh.animation.Animation) -> str needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let d = Dump.new()
+    d.f32(animation.fps)
+    d.u32(animation.samples)
+    d.f32(animation.duration())
+    for joint in animation.joints {
+        d.text(joint.name)
+        d.text(joint.channels)
+        d.floats(joint.translation)
+        d.floats(joint.rotation)
+        d.f32(joint.scale)
+    }
+    for frame in [0u32, animation.samples / 2, animation.samples] { dump_poses(mut d, animation.frame_trs(frame)) }
+    dump_poses(mut d, animation.sample(0.137f32, true))
+    dump_poses(mut d, animation.sample(1.71f32, true))
+    dump_poses(mut d, animation.sample(-0.4f32, true))
+    dump_poses(mut d, animation.sample(0.93f32, false))
+    dump_poses(mut d, animation.sample(1e6f32, false))
+    let folder = content.layers.folder_text(path)
+    for own in meshes {
+        if content.layers.folder_text(own) != folder { continue }
+        let bytes = layers.read_uncovered(own)?
+        let read = try content.map.mesh.read(bytes)
+        if read is .Ok(model) {
+            for x in model.palette(animation, animation.samples / 3) { d.transform(x) }
+            for at in 0..std.num.min(model.skeleton.len(), 12) { d.maybe_transform(model.pose(animation, 1, model.skeleton[at].name)) }
+        }
+        break
+    }
+    d.shown()
+}
+
+/// A bitmap of a few provinces, some of them wrong in one way or another.
+fn bitmap(mut random: Random, colours: Vec<[u8; 3]>) -> Vec<u8> {
+    let kinds: [u64; 8] = [24, 24, 24, 24, 8, 16, 1, 32]
+    let bits = kinds[random.below(8)]
+    let width = 1 + random.below(23)
+    let height = 1 + random.below(17)
+    let row = match bits { 24 => (width * 3 + 3) & ~3, 16 => (width * 2 + 3) & ~3, 8 => (width + 3) & ~3, _ => (width + 3) >> 3 }
+    let bytes = Vec.zeroed_u8(54 + row * height)
+    bytes[0] = 'B'
+    bytes[1] = 'M'
+    bytes[10] = 54
+    bytes.put_u32_le(18, width.to_u32())
+    bytes.put_u32_le(22, height.to_u32())
+    bytes[28] = bits.to_u8()
+    if bits == 24 {
+        for y in 0..height {
+            for x in 0..width {
+                let colour = colours[random.below(colours.len())]
+                let at = 54 + y * row + x * 3
+                bytes[at] = colour[2]
+                bytes[at + 1] = colour[1]
+                bytes[at + 2] = colour[0]
+            }
+        }
+    } else {
+        for at in 54..bytes.len() { bytes[at] = random.below(3).to_u8() }
+    }
+    match random.below(12) {
+        0 => {
+            let end = random.below(80)
+            if end < bytes.len() { bytes.truncate(end) }
+        }
+        1 => bytes[30] = 1
+        2 => bytes[25] = 0xff
+        _ => {}
+    }
+    bytes
+}
+
+fn land(definitions: [u8], picture: [u8], step: u64) -> Vec<i64> fails { content.Failure } {
+    let areas = content.map.land_areas.LandAreas.new(definitions)?
+    let at: u64 = 0
+    while at < picture.len() {
+        let end = std.num.min(at + step, picture.len())
+        areas.piece(picture[at..end])?
+        at = end
+    }
+    areas.finish()?
+}
+fn told_land(definitions: [u8], picture: [u8], step: u64) -> str {
+    let read = try land(definitions, picture, step)
+    match read {
+        .Err(failure) => "!${one_line(failure.why)}"
+        .Ok(found) => {
+            let d = Dump.new()
+            for x in found { d.i32(x.to_i32()) }
+            "${found.len()} ${d.shown()}"
+        }
+    }
+}
+fn told_rows(input: [u8]) -> str {
+    let read = try content.map.definition_rows(input)
+    match read {
+        .Err(failure) => "!${one_line(failure.why)}"
+        .Ok(rows) => {
+            let d = Dump.new()
+            for row in rows {
+                d.length(row.line)
+                d.u32(row.id.to_u32())
+                d.bytes.push_bytes(row.rgb)
+                d.held(row.kind)
+                d.flag(row.coastal)
+                d.held(row.terrain)
+                d.byte(row.continent)
+            }
+            let whole = try content.map.read_definitions(input)
+            let kept: str = match whole { .Ok(kept) => "${kept.provinces.len()}", .Err(failure) => "!${one_line(failure.why)}" }
+            "${rows.len()} ${d.shown()} $kept"
+        }
+    }
+}
+fn told_adjacencies(input: [u8]) -> str {
+    let read = try content.map.adjacencies.parse(input)
+    match read {
+        .Err(failure) => "!${one_line(failure.why)}"
+        .Ok(rows) => {
+            let d = Dump.new()
+            for row in rows {
+                d.u32(row.r#from)
+                d.u32(row.to)
+                d.byte(row.kind)
+                d.i32(row.through)
+                d.i32(row.start.0)
+                d.i32(row.start.1)
+                d.i32(row.stop.0)
+                d.i32(row.stop.1)
+                d.flag(row.rule is .Some(_))
+                if row.rule is .Some(rule) { d.held(rule) }
+            }
+            "${rows.len()} ${d.shown()}"
+        }
+    }
+}
+fn told_stacks(input: [u8]) -> str {
+    let read = try content.map.positions.parse_unit_stacks(input)
+    match read {
+        .Err(failure) => "!${one_line(failure.why)}"
+        .Ok(stacks) => {
+            let d = Dump.new()
+            for s in stacks {
+                d.u32(s.province)
+                d.u32(s.kind)
+                d.floats([s.x, s.y, s.z, s.rotation, s.scale])
+            }
+            "${stacks.len()} ${d.shown()}"
+        }
+    }
+}
+fn told_weather(input: [u8]) -> str {
+    let (anchors, skipped) = content.map.positions.parse_weather_positions(input)
+    let d = Dump.new()
+    for a in anchors {
+        d.length(a.line)
+        d.i32(a.r#region)
+        d.floats([a.x, a.y, a.z])
+        d.flag(a.small)
+    }
+    for (line, fields) in skipped {
+        d.length(line)
+        d.length(fields)
+    }
+    "${anchors.len()} ${skipped.len()} ${d.shown()}"
+}
+fn damaged(mut out: std.bytes.Bytes, mut random: Random, name: str, bytes: [u8], told: ([u8]) -> str) {
+    out.push_str("$name | ${told(bytes)}\n")
+    let marks: [u8] = b";\n\r#-+.0x9 \"\xff\0infnan"
+    for _ in 0..400 {
+        if bytes.is_empty() { break }
+        let from = random.below(bytes.len())
+        let piece = bytes[from..std.num.min(from + 700, bytes.len())].to_vec()
+        let changes = 1 + random.below(3)
+        for _ in 0..changes {
+            let at = random.below(piece.len())
+            piece[at] = marks[random.below(marks.len())]
+        }
+        out.push_str("$name piece | ${told(piece)}\n")
+    }
+}
+fn numbers(xs: [u32]) -> str { "[${std.text.join(["$x" for x in xs], ", ")}]" }
+fn told_point(x: Option<[i32; 2]>) -> str { if x is .Some(own) { "Some([${own[0]}, ${own[1]}])" } else { "None" } }
+
+fn provinces(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let random = Random { state: 7 }
+    let definitions = layers.read_uncovered("map/definition.csv") ?? []
+    let picture = layers.read_uncovered("map/provinces.bmp") ?? []
+    damaged(mut out, mut random, "definition.csv", definitions, { bytes => told_rows(bytes) })
+    damaged(mut out, mut random, "adjacencies.csv", layers.read_uncovered("map/adjacencies.csv") ?? [], { bytes => told_adjacencies(bytes) })
+    damaged(mut out, mut random, "unitstacks.txt", layers.read_uncovered("map/unitstacks.txt") ?? [], { bytes => told_stacks(bytes) })
+    damaged(mut out, mut random, "weatherpositions.txt", layers.read_uncovered("map/weatherpositions.txt") ?? [], { bytes => told_weather(bytes) })
+    let d = Dump.new()
+    let buildings = content.map.positions.read_buildings(layers)?
+    for b in buildings {
+        d.u32(b.state)
+        d.text(b.kind)
+        d.floats([b.x, b.y, b.z, b.rotation])
+        d.u32(b.adjacent_sea)
+    }
+    out.push_str("buildings.txt | ${buildings.len()} ${d.shown()}\n")
+    out.push_str("land areas | ${told_land(definitions, picture, 1_048_576)}\n")
+    out.push_str("land areas | ${told_land(definitions, picture, 65_537)}\n")
+
+    let map = content.map.province_geometry.engine_map(definitions, picture)?
+    let geometry = content.map.province_geometry.from_map(map, map.raster.anchors())
+    let middles = Dump.new()
+    middles.i32(geometry.width)
+    middles.i32(geometry.height)
+    geometry.centroids.for_each { id, point =>
+        middles.u32(id)
+        middles.i32(point[0])
+        middles.i32(point[1])
+    }
+    out.push_str("middles | ${geometry.centroids.len()} ${middles.shown()}\n")
+    let boxes = Dump.new()
+    geometry.bounds.for_each { id, sides =>
+        boxes.u32(id)
+        for at in 0u64..4 { boxes.i32(sides[at]) }
+    }
+    out.push_str("boxes | ${geometry.bounds.len()} ${boxes.shown()}\n")
+    let kinds = Dump.new()
+    geometry.land.for_each { id => kinds.u32(id) }
+    geometry.lake.for_each { id => kinds.u32(id) }
+    geometry.nonsea_indices.for_each { id, index =>
+        kinds.u32(id)
+        kinds.i32(index)
+    }
+    out.push_str("kinds | ${geometry.land.len()} ${geometry.lake.len()} ${kinds.shown()}\n")
+    let ids = geometry.centroids.keys_cloned()
+    for _ in 0..3_000 {
+        let some: Vec<u32> = []
+        let count = random.below(6)
+        for _ in 0..count { some.push(ids[random.below(ids.len())]) }
+        let a = ids[random.below(ids.len())]
+        let b = ids[random.below(ids.len())]
+        let nearest: str = if geometry.nearest_to_centre(some) is .Some(id) { "Some($id)" } else { "None" }
+        let distance: str = if geometry.wrapped_distance(a, b) is .Some(length) { "Some($length)" } else { "None" }
+        let flags: str = if geometry.kind_flags(a) is .Some(bits) { "Some($bits)" } else { "None" }
+        out.push_str("${numbers(some)} ${told_point(geometry.state_centre(some))} $nearest $distance $flags\n")
+    }
+
+    let colours: Vec<[u8; 3]> = Vec.from_fn(9) { at => [(at * 20 + 1).to_u8(), 7, at.to_u8()] }
+    let words = ["land", "sea", "lake", "moon"]
+    for turn in 0..6_000 {
+        let csv = ""
+        let rows = random.below(8)
+        for id in 0..rows {
+            let colour = colours[id]
+            let wrong = random.below(60) == 0
+            let some = random.below(100)
+            let most = 3 + random.below(3)
+            csv.push("${if wrong { 9 } else { id }};${colour[0]};${colour[1]};${colour[2]};${words[std.num.min(some, most) % 4]};false;plains;1\n")
+        }
+        let own = bitmap(mut random, colours)
+        let step = 1 + random.below(90)
+        out.push_str("small $turn | ${told_land(csv, own, step)}\n")
+        let width = 1 + random.below(12)
+        let height = 1 + random.below(9)
+        let pixels: Vec<u32> = []
+        for _ in 0..width * height { pixels.push(random.below(7).to_u32()) }
+        let lists = content.map.movement.raster_neighbours(width, height, pixels)?
+        out.push_str("touch $turn | [${std.text.join([numbers(list) for list in lists], ", ")}]\n")
+    }
+}
+
+fn bits(x: f32) -> str {
+    let out = ""
+    let raw = x.to_bits()
+    for at in 0u32..4 { content.push_hex_byte(mut out, (raw >> (24 - at * 8)).to_u8()) }
+    out
+}
+fn range(x: content.sound.Range) -> str { "${bits(x.first)}~${bits(x.second)}" }
+fn place(x: Option<u64>) -> str { if x is .Some(at) { "Some($at)" } else { "None" } }
+fn squeezed(c: Option<content.sound.Compressor>) -> str { if c is .Some(own) { "${own.enabled} ${bits(own.pregain)} ${bits(own.postgain)} ${bits(own.ratio)} ${bits(own.threshold)} ${bits(own.attack)} ${bits(own.release)}" } else { "None" } }
+
+fn sounds(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let catalog = content.sound.Catalog.read(layers)?
+    for s in catalog.sounds { out.push_str("sound ${s.name} ${s.path} ${bits(s.volume)} ${bits(s.priority)} ${s.source} ${place(catalog.sound(s.name))}\n") }
+    for e in catalog.effects {
+        let choices = std.text.join(["${c.sound}x${c.weight}" for c in e.choices], " ")
+        let overflow = match e.overflow { .Fail => "Fail", .Silent => "Silent" }
+        out.push_str("effect ${e.name} [$choices] ${bits(e.volume)} ${place(e.falloff)} ${e.looping} ${e.positional} ${e.max_audible} $overflow ${bits(e.fade_in)} ${bits(e.fade_out)} ${range(e.volume_offset)} ${range(e.delay_offset)} ${bits(e.playback_rate)} ${range(e.playback_rate_offset)} ${e.looping_volume_offset} ${e.looping_delay_offset} ${e.looping_playback_rate_offset} ${e.random_sound_when_looping} ${e.prevent_random_repetition} ${e.polyphony} ${place(e.category)} ${e.source} ${place(catalog.effect(e.name))}\n")
+    }
+    for f in catalog.falloffs { out.push_str("falloff ${f.name} ${bits(f.min_distance)} ${bits(f.max_distance)} ${bits(f.height_scale)} ${match f.curve { .Linear => "Linear", .Logarithmic => "Logarithmic" }} ${place(catalog.falloff(f.name))}\n") }
+    for c in catalog.categories { out.push_str("category ${c.name} ${squeezed(c.compressor)} ${place(catalog.category(c.name))}\n") }
+    out.push_str("compressors ${squeezed(catalog.master_compressor)} | ${squeezed(catalog.music_compressor)}\n")
+    for file in catalog.files { out.push_str("file ${std.text.from_utf8_lossy(file)}\n") }
+    for line in catalog.notes.lines() { out.push_str("note ${one_line(line)}\n") }
+    let battles = content.sound.combat_sounds.Layers.read(layers)?
+    for s in battles.sounds {
+        let plays = ""
+        for n in [0u64, 1, 2, 3, 5, 9, 20, 400] { plays.push(if s.sounds(n) { "1" } else { "0" }) }
+        out.push_str("battle ${s.name} ${s.effect} [${std.text.join(s.units, " ")}] ${s.min} ${if s.max is .Some(max) { "Some($max)" } else { "None" }} ${s.source} $plays\n")
+    }
+    for (unit, at) in battles.slots { out.push_str("slot $unit [${std.text.join(["$x" for x in at], ", ")}]\n") }
+    for line in battles.notes.lines() { out.push_str("note ${one_line(line)}\n") }
+}

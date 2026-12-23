@@ -1,0 +1,34 @@
+namespace codec.deflate
+
+/// Bits that become bytes from the lowest up, as deflate wants them.
+pub struct BitWriter { out: std.bytes.Bytes, held: u64, count: u32 }
+
+fn BitWriter.new(move out: std.bytes.Bytes) -> BitWriter { BitWriter { out: move out, held: 0, count: 0 } }
+
+/// Adds up to 32 bits and writes the whole bytes.
+@inline
+fn BitWriter.put(mut w: BitWriter, bits: u32, count: u32) {
+    w.hold(bits.to_u64(), count)
+    w.write()
+}
+
+/// Adds bits without writing any. The caller keeps count: 64 fit.
+@inline
+fn BitWriter.hold(mut w: BitWriter, bits: u64, count: u32) {
+    w.held |= bits << w.count.to_u64()
+    w.count += count
+}
+
+@inline
+fn BitWriter.write(mut w: BitWriter) {
+    while w.count >= 8 {
+        w.out.push_byte(w.held.to_u8())
+        w.held >>= 8
+        w.count -= 8
+    }
+}
+
+/// Fills the open byte with zeros.
+fn BitWriter.align(mut w: BitWriter) {
+    if w.count != 0 { w.put(0, 8 - w.count) }
+}

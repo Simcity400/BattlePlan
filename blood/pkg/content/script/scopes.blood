@@ -1,3 +1,4 @@
+/// What a script names when it changes whom it speaks of: `ROOT`, `GER`, `event_target:x`, `FROM.capital_scope`.
 namespace content.script.scopes
 
 @derive(Copy, Eq, Ord)
@@ -16,7 +17,6 @@ pub enum Keyword {
     Operation
     Opponent
 }
-
 @derive(Eq)
 pub enum Scope {
     State(i32)
@@ -24,13 +24,14 @@ pub enum Scope {
     Country(str)
     Character(str)
     Keyword(Keyword)
+    /// A number that is none: the game takes it for state 0.
     ZeroNumber(str)
     EventTarget { name: str, then: Option<Box<Scope>> }
     Prefixed { prefix: str, value: str }
     Chain { head: Keyword, then: Box<Scope> }
     Unknown(str)
 }
-
+/// What a trigger can be asked of.
 @derive(Copy, Eq, Ord)
 pub enum ScopeKind {
     State
@@ -48,6 +49,132 @@ pub enum ScopeKind {
     Faction
 }
 
-pub fn Keyword.named(text: [u8]) -> Option<Keyword> { sys.missing() }
-pub fn Keyword.name(move keyword: Keyword) -> view str from { keyword } { sys.missing() }
-pub fn ScopeKind.bit(move scope_kind: ScopeKind) -> u32 { sys.missing() }
+pub fn Keyword.named(text: [u8]) -> Option<Keyword> {
+    match content.script.native.fold_word(text) {
+        "root" => .Some(.Root)
+        "this" => .Some(.This)
+        "prev" => .Some(.Prev)
+        "from" => .Some(.From)
+        "owner" => .Some(.Owner)
+        "controller" => .Some(.Controller)
+        "capital_scope" => .Some(.CapitalScope)
+        "overlord" => .Some(.Overlord)
+        "occupied" => .Some(.Occupied)
+        "character" => .Some(.Character)
+        "faction_leader" => .Some(.FactionLeader)
+        "operation" => .Some(.Operation)
+        "opponent" => .Some(.Opponent)
+        _ => .None
+    }
+}
+pub fn Keyword.name(keyword: Keyword) -> str {
+    match keyword {
+        .Root => "root"
+        .This => "this"
+        .Prev => "prev"
+        .From => "from"
+        .Owner => "owner"
+        .Controller => "controller"
+        .CapitalScope => "capital_scope"
+        .Overlord => "overlord"
+        .Occupied => "occupied"
+        .Character => "character"
+        .FactionLeader => "faction_leader"
+        .Operation => "operation"
+        .Opponent => "opponent"
+    }
+}
+
+/// The bit of the kind in the game's masks.
+pub fn ScopeKind.bit(kind: ScopeKind) -> u32 {
+    match kind {
+        .State => 0x2
+        .Country => 0x4
+        .Character => 0x8
+        .Combat => 0x10
+        .Reference => 0x20
+        .StrategicRegion => 0x40
+        .Operation => 0x80
+        .Unit => 0x100
+        .IndustrialOrganisation => 0x200
+        .PurchaseContract => 0x400
+        .RaidInstance => 0x800
+        .Project => 0x1000
+        .Faction => 0x2000
+    }
+}
+pub const ALL_KINDS: [ScopeKind; 13] = [.State, .Country, .Character, .Combat, .Reference, .StrategicRegion, .Operation, .Unit, .IndustrialOrganisation, .PurchaseContract, .RaidInstance, .Project, .Faction]
+/// The bits of all kinds.
+pub const ANY_SCOPE: u32 = 0x3ffe
+
+/// Whether a trigger with this mask can be asked of something that carries some of the kinds. No bit means anything.
+pub fn mask_accepts(mask: u32, carries: (ScopeKind) -> bool) -> bool {
+    if mask == 0 { return true }
+    for kind in ALL_KINDS { if mask & kind.bit() != 0 && carries(kind) { return true } }
+    false
+}
+
+priv const VARIABLE: str = "var:"
+priv const EVENT_TARGET: str = "event_target:"
+
+/// Reads the name of a scope. The three questions are whether the content has a country of this tag, a character
+/// of this name and whether a word is known to the game.
+pub fn parse(text: str, quoted: bool, is_country: (str) -> bool, is_character: (str) -> bool, is_keyword: (str) -> bool) -> Scope {
+    parse_token(text, content.parser.number_token(text, quoted), quoted, is_country, is_character, is_keyword)
+}
+
+priv fn parse_token(text: str, number: bool, quoted: bool, is_country: (str) -> bool, is_character: (str) -> bool, is_keyword: (str) -> bool) -> Scope {
+    let state = content.parser.decimal_i32(text)
+    if state != 0 { return .State(state) }
+    if text.starts_with(VARIABLE) { return .Variable("${text[VARIABLE.len()..]}") }
+    if text.len() == 3 {
+        if is_country(text) { return .Country(text.clone()) }
+    } else if is_character(text) {
+        return .Character(text.clone())
+    }
+    if number { return .ZeroNumber(text.clone()) }
+    if !quoted && Keyword.named(text) is .Some(keyword) { return .Keyword(keyword) }
+    if text.starts_with(EVENT_TARGET) {
+        let rest = "${text[EVENT_TARGET.len()..]}"
+        if find_byte(rest, '.') is .Some(at) {
+            let then = "${rest[at + 1..]}"
+            return .EventTarget { name: "${rest[..at]}", then: .Some(Box.new(parse_token(then, false, false, is_country, is_character, is_keyword))) }
+        }
+        return .EventTarget { name: "$rest", then: .None }
+    }
+    if find_byte(text, ':') is .Some(at) {
+        let written = "${text[..at]}"
+        if is_keyword(written) {
+            let prefix = content.script.native.fold_word(written)
+            let value: view str = text[at + 1..]
+            if prefix != "scope" || content.parser.same_word(value, "faction") { return .Prefixed { prefix, value: "$value" } }
+            return .Unknown(text.clone())
+        }
+    }
+    if find_byte(text, '.') is .Some(at) && Keyword.named(text[..at]) is .Some(head) {
+        let rest = "${text[at + 1..]}"
+        return .Chain { head, then: Box.new(parse_token(rest, false, false, is_country, is_character, is_keyword)) }
+    }
+    .Unknown(text.clone())
+}
+
+pub fn find_byte(text: [u8], byte: u8) -> Option<u64> {
+    let at = std.bytes.find_byte(text, 0, text.len(), byte)
+    if at < text.len() { .Some(at) } else { .None }
+}
+
+/// The scope as a script writes it.
+pub fn Scope.text(target: Scope) -> str {
+    match target {
+        .State(id) => "$id"
+        .Variable(name) => "$VARIABLE$name"
+        .Country(text) => text.clone()
+        .Character(text) => text.clone()
+        .ZeroNumber(text) => text.clone()
+        .Unknown(text) => text.clone()
+        .Keyword(keyword) => keyword.name()
+        .EventTarget { name, then } => if then is .Some(then) { "$EVENT_TARGET$name.${then.view().text()}" } else { "$EVENT_TARGET$name" }
+        .Prefixed { prefix, value } => "$prefix:$value"
+        .Chain { head, then } => "${head.name()}.${then.view().text()}"
+    }
+}

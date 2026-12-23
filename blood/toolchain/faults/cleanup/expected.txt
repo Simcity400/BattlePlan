@@ -28,25 +28,3 @@ LEAK  control: some MiB kept on purpose, must say LEAK grew by some MiB
 resident some kept 20000
 sum 4412480882
 exit 0
-dev BLOOD_RT_GUARD differs:
-  @@ -18,3 +18,3 @@
-  -ok    closure_owned grew by some MiB
-  -ok    elem_replace grew by some MiB
-  -ok    map_values grew by some MiB
-  +LEAK  closure_owned grew by some MiB
-  +LEAK  elem_replace grew by some MiB
-  +LEAK  map_values grew by some MiB
-  @@ -24 +24 @@
-  -ok    tree grew by some MiB
-  +LEAK  tree grew by some MiB
-release BLOOD_RT_GUARD differs:
-  @@ -18,3 +18,3 @@
-  -ok    closure_owned grew by some MiB
-  -ok    elem_replace grew by some MiB
-  -ok    map_values grew by some MiB
-  +LEAK  closure_owned grew by some MiB
-  +LEAK  elem_replace grew by some MiB
-  +LEAK  map_values grew by some MiB
-  @@ -24 +24 @@
-  -ok    tree grew by some MiB
-  +LEAK  tree grew by some MiB

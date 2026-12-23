@@ -1,0 +1,236 @@
+/// What the table reader says about a game folder. `oracle/tables.rs` writes the same with the Rust one.
+namespace parity_b2
+
+priv fn sha(bytes: [u8]) -> str { exe.build.hex(std.crypto.sha256(bytes)) }
+priv fn numbers_text(numbers: [u64]) -> str {
+    let shown: Vec<str> = ["$number" for number in numbers]
+    "[${std.text.join(shown, ", ")}]"
+}
+/// As Rust prints an `Option<&str>` of plain text.
+priv fn maybe_text(value: Option<str>) -> str { if value is .Some(value) { "Some(${game.text.quoted(value)})" } else { "None" } }
+priv fn maybe_number(value: Option<u32>) -> str { if value is .Some(value) { "Some($value)" } else { "None" } }
+
+/// The text of `executable-tables-check`, without its times and folder.
+priv fn check(mut out: str, tables: exe.tables.Tables) {
+    out.push(if tables.identity.is_recognised() { "recognised\n" } else { "unrecognised\n" })
+    match (try tables.version.get_view()) { .Ok(version) => { out.push("  version: $version\n") }, .Err(withheld) => { out.push("  $withheld\n") } }
+    for (name, digest) in tables.content_digests() {
+        match digest { .Ok(digest) => { out.push("  $name: verified, content ${exe.build.hex(digest)}\n") }, .Err(withheld) => { out.push("  $withheld\n") } }
+    }
+    for withheld in tables.withheld() { out.push("  withheld: $withheld\n") }
+    if tables.build_warning() is .Some(warning) { out.push("  $warning\n") }
+    let encoded = tables.encode()
+    out.push("  recorded ${encoded.len()} bytes ${sha(encoded)}\n")
+}
+
+priv fn verified<T>(mut out: str, name: str, part: exe.Part<T>, show: (mut str, T) -> ()) {
+    out.push("-- $name\n")
+    if part.withheld() is .Some(withheld) { out.push("$withheld\n") }
+    part.with { value => show(mut out, value) }
+}
+
+/// Every row of every table.
+priv fn everything(mut out: str, tables: exe.tables.Tables) {
+    out.push("identity ${tables.identity.size} ${exe.build.hex(tables.identity.sha256)}\n")
+    verified(mut out, "keywords", tables.keywords) { mut out, table => keyword_rows(mut out, table) }
+    verified(mut out, "registries", tables.registries) { mut out, table => registry_rows(mut out, table) }
+    verified(mut out, "auxiliary", tables.auxiliary) { mut out, table => auxiliary_rows(mut out, table) }
+    verified(mut out, "variables", tables.variables) { mut out, table =>
+        for name in table.global { out.push("global $name\n") }
+        for name in table.country { out.push("country $name\n") }
+        for name in table.state { out.push("state $name\n") }
+        for name in table.unit_leader { out.push("unit_leader $name\n") }
+        for name in table.industrial_organisation { out.push("organisation $name\n") }
+        for name in table.project { out.push("project $name\n") }
+    }
+    verified(mut out, "numeric", tables.numeric) { mut out, table =>
+        for property in table.properties {
+            let shown = match property.identity {
+                .Scope { scope, ordinal, handler_rva } => "scope ${std.arena.Ordinal.index(scope)} $ordinal ${hexadecimal(handler_rva.to_u64())}"
+                .Callback { vtable_rva, value_reader_rva, input_reader_rva } => "callback ${hexadecimal(vtable_rva.to_u64())} ${hexadecimal(value_reader_rva.to_u64())} ${hexadecimal(input_reader_rva.to_u64())}"
+            }
+            out.push("${property.name} $shown ${table.exact(property.name).is_some()}\n")
+        }
+    }
+    verified(mut out, "commands", tables.commands) { mut out, table => command_rows(mut out, table) }
+    verified(mut out, "folding", tables.folding) { mut out, table => for (point, letter) in table.letters { out.push("${hexadecimal(point.to_u64())} $letter\n") } }
+    verified(mut out, "cursors", tables.cursors) { mut out, table =>
+        for slot in table.slots { match slot { .Path(path) => { out.push("path $path\n") }, .Unusable(why) => { out.push("unusable $why\n") } } }
+        for number in 0u8..12 {
+            let .Some(action) = exe.cursors.CursorAction.of_u8(number) else { continue }
+            let binding = "none"
+            for bound in table.bindings { if bound.action == action { binding = match bound.slot { .Ok(slot) => "$slot", .Err(why) => why.clone() } } }
+            let path = match (try table.path_for(action)) { .Ok(path) => path.clone(), .Err(refusal) => "! ${refusal.why}" }
+            out.push("${action.name()} $binding $path\n")
+        }
+    }
+}
+
+priv fn keyword_rows(mut out: str, table: exe.keywords.KeywordTables) {
+    for (id, name) in table.names { out.push("$id $name\n") }
+    for place in 0..table.modifier_names.len() { out.push("modifier $place ${table.modifier_names[place]}\n") }
+    for place in 0..game.values.fixed_tokens.FixedToken.COUNT {
+        let token = game.values.fixed_tokens.FixedToken.at(place)
+        let word = match (try table.fixed(token)) { .Ok(word) => "Ok(${game.text.quoted(word)})", .Err(refusal) => "Err(${game.text.quoted(refusal.why)})" }
+        out.push("${token.id()} ${table.proves(token)} $word\n")
+    }
+    match (try table.fixed_modifiers()) { .Ok(names) => { out.push("fixed modifiers ${names.len()}\n") }, .Err(refusal) => { out.push("fixed modifiers ${refusal.why}\n") } }
+    for word in ["Always", "LIMIT", "tag\0rest", "no such word", "", "\u{e9}"] {
+        let lowered = if table.static_keyword(word) is .Some((id, name)) { "Some(($id, ${game.text.quoted(name)}))" } else { "None" }
+        out.push("${game.text.quoted(word)} ${maybe_number(table.id(word))} $lowered\n")
+    }
+    out.push("${maybe_text(owned(table.by_id(0)))} ${maybe_text(owned(table.by_id(std.u32.MAX)))}\n")
+}
+priv fn owned(value: Option<view str>) -> Option<str> { if value is .Some(value) { .Some(value.to_owned()) } else { .None } }
+
+priv fn registry_rows(mut out: str, table: exe.registries.RegistryTables) {
+    for i in 0..table.triggers.len() {
+        let (id, mask, reader) = table.trigger_classes[i]
+        let shown = match reader { .Assign => "assign", .Comparison => "comparison", .Body => "body", .Own(at) => hexadecimal(at) }
+        out.push("trigger ${table.triggers[i].0} ${table.triggers[i].1} $id ${hexadecimal(mask.to_u64())} $shown ${table.trigger_key_readers[i].0} ${hexadecimal(table.trigger_key_readers[i].1)}\n")
+    }
+    for i in 0..table.effects.len() {
+        let (id, value, key) = table.effect_classes[i]
+        let class = table.effect_identities[i].2
+        out.push("effect ${table.effects[i].0} ${table.effects[i].1} $id ${hexadecimal(value)} ${hexadecimal(key)} ${table.effect_identities[i].0} ${table.effect_identities[i].1} ${hexadecimal(class)} ${maybe_text(table.effect_class_name(class))}\n")
+    }
+    for class in [exe.effects.CONTEXT, exe.effects.SCRIPTED, 1] { out.push("context ${hexadecimal(class)} ${maybe_text(table.effect_class_name(class))}\n") }
+}
+
+priv fn source_text(source: exe.commands.Source) -> str {
+    match source {
+        .Country(at) => "country $at"
+        .Reference(at, object) => "reference $at ${std.arena.Ordinal.index(object)}"
+        .References(at, object) => "references $at ${std.arena.Ordinal.index(object)}"
+        .Pointer(at, object) => "pointer $at ${std.arena.Ordinal.index(object)}"
+        .Province(at) => "province $at"
+        .Building { definition, state } => "building $definition $state"
+        .NavalSide { combat, side } => "naval side $combat $side"
+        .ScriptCountry { pointer, length } => "script country $pointer $length"
+    }
+}
+priv fn command_rows(mut out: str, table: exe.commands.CommandTables) {
+    for kind in table.kinds {
+        let token = match kind.token { .Constant(value) => "constant $value", .Word(at) => "word ${hexadecimal(at.to_u64())}" }
+        let target = match kind.target {
+            .Unknown => "unknown"
+            .Country(at) => "country $at"
+            .Group(at) => "group $at"
+            .Unit(at) => "unit $at"
+            .Units(at) => "units $at"
+            .Wings(at) => "wings $at"
+            .Sources(sources) => std.text.join([source_text(source) for source in sources], " and ")
+        }
+        out.push("${hexadecimal(kind.vtable.to_u64())} ${kind.name} $token $target ${hexadecimal(exe.commands.class_hash(kind.name))}\n")
+    }
+    let seen: u64 = 0
+    let class: u32 = 0x2790000
+    while class < 0x310d000 {
+        let kinds: Vec<u64> = []
+        for number in 0..exe.commands.Object.COUNT { if table.is_object(class, std.arena.Ordinal.of(number)) { kinds.push(number) } }
+        if !kinds.is_empty() {
+            seen += 1
+            out.push("object ${hexadecimal(class.to_u64())} ${numbers_text(kinds)}\n")
+        }
+        class += 8
+    }
+    out.push("$seen objects\n")
+    let secondary: Vec<u64> = []
+    for number in 0..exe.commands.Object.COUNT {
+        let object: exe.commands.Object = std.arena.Ordinal.of(number)
+        secondary.push(object.secondary())
+    }
+    out.push("${numbers_text(secondary)}\n")
+}
+
+priv fn named_numbers(mut out: str, name: str, part: exe.Part<Vec<(str, u32)>>) {
+    verified(mut out, name, part) { mut out, rows => for (name, value) in rows.view_of() { out.push("$name $value\n") } }
+}
+priv fn auxiliary_rows(mut out: str, table: exe.auxiliary.AuxiliaryTables) {
+    verified(mut out, "equipment categories", table.equipment_categories) { mut out, rows => for (id, mask, name) in rows.view_of() { out.push("$id ${hexadecimal(mask)} $name\n") } }
+    verified(mut out, "category names", table.category_names) { mut out, rows => for (name, mask) in rows.view_of() { out.push("$name ${hexadecimal(mask)}\n") } }
+    verified(mut out, "stats", table.stat_metadata) { mut out, rows => for (name, label, flag) in rows.view_of() { out.push("$name $label $flag\n") } }
+    named_numbers(mut out, "strategies", table.ai_strategy_types)
+    named_numbers(mut out, "missions", table.missions)
+    named_numbers(mut out, "equipment missions", table.equipment_missions)
+    named_numbers(mut out, "execution types", table.execution_types)
+    named_numbers(mut out, "order types", table.order_types)
+    named_numbers(mut out, "selectors", table.selectors)
+    verified(mut out, "rules", table.rules) { mut out, rules => for rule in rules.view_of() { out.push("${rule.name} ${rule.label} ${rule.is_default} ${rule.fulfilled}\n") } }
+    verified(mut out, "channels", table.air_graph_channels) { mut out, channels =>
+        let numbers: Vec<u64> = [channel.to_u64() for channel in channels.view_of()]
+        out.push("${numbers_text(numbers)}\n")
+    }
+    verified(mut out, "colours", table.air_graph_colors) { mut out, colors =>
+        for color in colors.view_of() {
+            let bits: Vec<u64> = [part.to_bits().to_u64() for part in color]
+            out.push("${numbers_text(bits)}\n")
+        }
+    }
+    verified(mut out, "scale", table.air_graph_scale) { mut out, scale => out.push("${scale.to_bits()}\n") }
+    verified(mut out, "prefix", table.air_detection_override_prefix) { mut out, prefix => out.push("$prefix\n") }
+    verified(mut out, "families", table.category_families) { mut out, f =>
+        out.push("${hexadecimal(f.land)} ${hexadecimal(f.air)} ${hexadecimal(f.naval)} ${hexadecimal(f.ship_designer)} ${hexadecimal(f.tank_designer)} ${hexadecimal(f.plane_designer)}\n")
+    }
+}
+
+priv fn program_rows(mut out: str, file: [u8]) needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let program = exe.program.Program.parse(file.to_vec())?
+    let ranges: Vec<str> = ["(${range.0}, ${range.1})" for range in program.executable_ranges()]
+    out.push("functions ${program.functions().len()} ranges [${std.text.join(ranges, ", ")}] classes ${program.classes().len()}\n")
+    let at: u64 = 0
+    while at < program.classes().len() {
+        let class = program.classes()[at]
+        let name = match (try program.text(class.descriptor + 16)) { .Ok(name) => "Ok(${game.text.quoted(name)})", .Err(refusal) => refusal.why.clone() }
+        out.push("${hexadecimal(class.locator.to_u64())} ${class.offset} ${hexadecimal(class.vtable.to_u64())} $name\n")
+        at += 53
+    }
+    at = 0
+    while at < program.functions().len() {
+        let (start, end) = program.functions()[at]
+        let shown = match (try program.instructions(start, end)) { .Ok(code) => "${code.len()}", .Err(refusal) => refusal.why.clone() }
+        out.push("${hexadecimal(start.to_u64())} ${hexadecimal(end.to_u64())} $shown\n")
+        at += 4001
+    }
+}
+
+/// `plan` holds (place in the file, flip) for one changed byte each.
+pub fn tables(plan: [Vec<u64>], file: [u8], documentation: Result<str, str>) -> str needs { std.sys.Stdio, std.tasks.Tasks } fails { exe.Invalid, std.sys.IoError } {
+    let identity = exe.build.Identity.of(file)
+    let decoded = exe.tables.Tables.decode(identity, file.to_vec(), documentation)
+    let out = ""
+    check(mut out, decoded)
+    everything(mut out, decoded)
+    let encoded = decoded.encode()
+    check(mut out, exe.tables.Tables.from_recorded(encoded)?)
+    let at: u64 = 0
+    while at < encoded.len() {
+        let damaged = encoded.clone()
+        damaged[at] = damaged[at] ^ 0x41
+        match (try exe.tables.Tables.from_recorded(damaged)) {
+            .Ok(read) => { out.push("recorded byte $at: ${sha(read.encode())}\n") }
+            .Err(refusal) => { out.push("recorded byte $at: ${refusal.why}\n") }
+        }
+        if (try exe.tables.Tables.from_recorded(encoded.view_of()[..at])) is .Err(refusal) { out.push("cut to $at: ${refusal.why}\n") }
+        at += encoded.len() / 200 + 1
+    }
+    let made = exe.build.Recorded { version: "1.2.3", identity: exe.build.Identity.of(b"x") }
+    out.push("${maybe_text(made.warning(identity, .None))}\n${maybe_text(made.warning(identity, .Some("9.9")))}\n")
+    out.push("${maybe_text(exe.build.Recorded { version: "1.2.3", identity }.warning(identity, .None))}\n")
+    for known in [exe.build.BUILD_1_19_4_2, exe.build.BUILD_1_19_5, exe.build.BUILD_1_20_1, exe.build.BUILD_1_20_2, exe.build.BUILD_1_20_2_1] { out.push("${known.version} ${known.matches(identity)}\n") }
+    program_rows(mut out, file)?
+    for row in plan {
+        let damaged = file.to_vec()
+        damaged[row[0]] = damaged[row[0]] ^ row[1].to_u8()
+        out.push("changed at ${hexadecimal(row[0])}: ")
+        // The identity stays that of the build, so that nothing but the change makes a difference.
+        check(mut out, exe.tables.Tables.decode(identity, move damaged, documentation))
+    }
+    out
+}
+
+/// The file `pinned.blood` of the registries, made from the reference build.
+pub fn pin(file: [u8]) -> str needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let program = exe.program.Program.parse(file.to_vec())?
+    exe.registries.pinned_source(program, exe.keywords.KeywordTables.decode(program, exe.build.Identity.of(file))?)?
+}

@@ -1,0 +1,13 @@
+/// JPEG files as the game's libjpeg 9a reads them.
+namespace codec.jpeg
+
+/// A file whose headers have been read up to its first scan.
+pub struct Opened { pub width: u32, pub height: u32 }
+
+pub struct Decoded { pub width: u64, pub height: u64, pub components: u64, pub cmyk: bool, pub samples: Vec<u8> }
+
+/// Reads the headers. Ask here whether the picture may be this large, before `decode` makes room for it.
+pub fn open(bytes: [u8]) -> Opened fails { codec.Refused } { sys.missing() }
+
+/// The samples of the whole picture. `bytes` are those that `open` got.
+pub fn Opened.decode(move opened: Opened, bytes: [u8]) -> Decoded fails { codec.Refused } { sys.missing() }

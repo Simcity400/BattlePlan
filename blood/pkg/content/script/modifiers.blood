@@ -1,52 +1,38 @@
+/// Lists of modifiers in ideas, traits, laws and the like.
 namespace content.script.modifiers
 
 @derive(Eq)
 pub struct Modifier {
     pub key: str
+    /// The key in small letters.
     pub name: str
     pub text: str
     pub value: i64
 }
-
-@derive(Eq)
+@derive(Eq, Default)
 pub struct Modifiers {
     pub values: Vec<Modifier>
+    /// Names of the values that the player does not see.
     pub hidden: std.BTreeSet<str>
+    priv tooltips: TooltipTable = TooltipTable.new()
+    /// Names whose value is a block.
+    priv block_values: std.BTreeSet<str>
     pub children: Vec<Modifiers>
     pub unheld: content.parser.Unheld
 }
-
 @derive(Eq)
-pub struct EquipmentBonus {
-    pub equipment: str
-    pub instant: bool
-    pub values: Vec<Modifier>
-}
+pub struct EquipmentBonus { pub equipment: str, pub instant: bool, pub values: Vec<Modifier> }
+@derive(Copy, Eq, Hash)
+pub enum Node { Modifier, Hidden, Targeted, EquipmentBonuses, EquipmentBonus, ResearchBonus }
 
-@derive(Copy, Eq)
-pub enum Node {
-    Modifier
-    Hidden
-    Targeted
-    EquipmentBonuses
-    EquipmentBonus
-    ResearchBonus
-}
-
+/// The modifiers that a file of static ones registers, each with its text key.
 @derive(Eq, Default)
 pub struct Identifiers {
     pub identifiers: Vec<Result<Option<str>, Refusal>>
     pub notes: Vec<str>
 }
-
 @derive(Eq)
-pub struct Refusal {
-    pub file: str
-    pub modifier: str
-    pub key: str
-    pub reason: str
-}
-
+pub struct Refusal { pub file: str, pub modifier: str, pub key: str, pub reason: str }
 @derive(Eq)
 pub struct TargetedModifier {
     pub tag: Option<str>
@@ -54,32 +40,256 @@ pub struct TargetedModifier {
     pub modifiers: Modifiers
 }
 
+/// A field whose reading depends on something the content does not say.
 @derive(Eq)
-pub struct Undecided {
-    pub name: str
-    pub line: u32
-    pub reader: str
-    pub untraced: bool
+pub struct Undecided { pub name: str, pub line: u32, pub reader: str, pub untraced: bool }
+pub fn Undecided.untraced(field: content.script.native.Field, reader: str) -> Undecided { Undecided { name: content.script.native.lossy(field.key.text), line: field.key.line, reader: reader.clone(), untraced: true } }
+pub fn Undecided.text(undecided: Undecided) -> str {
+    let Undecided { name, line, reader, untraced } = undecided.clone()
+    if untraced { return "line $line: $name is read by $reader, which the port does not trace, so what it consumes and defines is unknown" }
+    "line $line: $name has a block value, which $reader reads as its value when $name is registered (the block's contents then read as the enclosing entries) and skips otherwise; the content does not say which"
 }
 
-@derive(Eq)
-pub struct TooltipTable {}
+/// Whether the game or the content has a modifier of this name, if that is known.
+pub fn registered(words: content.script.Vocabulary, key: [u8], names: Option<view content.script.key_names.KeyNames>) -> Option<bool> {
+    let key = content.parser.c_string(key)
+    let known = words.keywords is .Ok(_)
+    if words.keywords is .Ok(tables) {
+        for name in tables.modifier_names { if content.parser.same_word(name, key) { return .Some(true) } }
+    }
+    let .Some(names) = names else { return .None }
+    if names.effects.modifiers.contains(content.parser.lower(key)) { return .Some(true) }
+    if names.effects.modifiers_gap is .Some(_) || !known { .None } else { .Some(false) }
+}
 
-pub fn registered(key: [u8], names: Option<content.script.key_names.KeyNames>) -> Option<bool> { sys.missing() }
-pub fn stored(item: content.parser.Item) -> i64 { sys.missing() }
-pub fn read_fixed5(item: content.parser.Item) -> Option<i64> { sys.missing() }
-pub fn shape(node: Node, field: content.script.native.Field, registry: ([u8]) -> Option<bool>, mut undecided: Vec<Undecided>) -> content.script.native.Shape<Node> { sys.missing() }
-pub fn values(items: [content.parser.Item]) -> Modifiers { sys.missing() }
-pub fn targeted(items: [content.parser.Item]) -> TargetedModifier { sys.missing() }
-pub fn Modifiers.copied(modifiers: Modifiers) -> Modifiers { sys.missing() }
-pub fn Modifiers.effectively_empty(modifiers: Modifiers, eligible: (str) -> bool fails E) -> bool fails { content.Refused, E } { sys.missing() }
-pub fn Modifiers.read(mut modifiers: Modifiers, item: content.parser.Item) { sys.missing() }
-pub fn Modifiers.read_all(mut modifiers: Modifiers, items: [content.parser.Item]) { sys.missing() }
-pub fn Modifiers.retain_values(mut modifiers: Modifiers, keep: (Modifier, bool) -> bool) { sys.missing() }
-pub fn Modifiers.tooltips(modifiers: Modifiers) -> Vec<str> { sys.missing() }
-pub fn Modifiers.tooltip_table(modifiers: Modifiers) -> view TooltipTable from { modifiers } { sys.missing() }
-pub fn Modifiers.listed(modifiers: Modifiers) -> Vec<view Modifier> from { modifiers } { sys.missing() }
-pub fn Undecided.untraced(field: content.script.native.Field, reader: str) -> Undecided { sys.missing() }
-pub fn TooltipTable.keys(tooltip_table: TooltipTable) -> Vec<view str> from { tooltip_table } { sys.missing() }
-pub fn TooltipTable.is_empty(tooltip_table: TooltipTable) -> bool { sys.missing() }
-pub fn TooltipTable.copied(tooltip_table: TooltipTable) -> TooltipTable { sys.missing() }
+/// What the game stores for the value: 0 if it is no number.
+pub fn stored(item: content.parser.Item) -> i64 { read_fixed5(item) ?? 0 }
+pub fn read_fixed5(item: content.parser.Item) -> Option<i64> { if item.value.scalar() is .Some(text) { content.parser.script_fixed5(text) } else { .None } }
+
+/// How a field of a list of modifiers is read. `registry` says whether a name is that of a modifier.
+pub fn shape(node: Node, field: content.script.native.Field, registry: ([u8]) -> Option<bool>, mut undecided: Vec<Undecided>) -> content.script.native.Shape<Node> {
+    let key = field.word()
+    match node {
+        .Targeted => match key {
+            "key" | "tag" => return .One
+            "valid_relation_trigger" => return .Trigger
+            _ => return shape(.Modifier, field, registry, mut undecided)
+        }
+        .Modifier => match key {
+            "name" | "data" | "custom_modifier_tooltip" => return .One
+            "hidden_modifier" => return .ObjectOrSkip(Node.Hidden)
+            "added_modifier" => return .Object(Node.Modifier)
+            _ => ()
+        }
+        .Hidden => ()
+        .EquipmentBonuses => return .Object(Node.EquipmentBonus)
+        .EquipmentBonus => { if key == "instant" { return .One } }
+        .ResearchBonus => return .One
+    }
+    if key.is_empty() && field.key.kind != .Quoted { return .Skip }
+    if !field.skips_block() { return .One }
+    let known: Option<bool> = if node == .EquipmentBonus { .None } else { registry(field.key.text) }
+    if known is .Some(known) { return if known { .One } else { .Skip } }
+    undecided.push(Undecided { name: content.script.native.lossy(field.key.text), line: field.key.line, reader: if node == .EquipmentBonus { "equipment stat reader" } else { "modifier value reader" }, untraced: false })
+    .Skip
+}
+
+priv fn modifier_name(item: content.parser.Item, mut unheld: content.parser.Unheld) -> Option<str> {
+    if item.keyword() is .None && !item.key_quoted { return .None }
+    unheld.keep("a modifier key", try item.key_str())
+}
+priv fn read_value(item: content.parser.Item, mut unheld: content.parser.Unheld) -> Option<Modifier> {
+    let .Some(key) = modifier_name(item, mut unheld) else { return .None }
+    let text = "{"
+    if item.value is .Scalar(bytes) {
+        let .Some(kept) = unheld.keep("modifier $key's value", try content.parser.text(bytes)) else { return .None }
+        text = kept
+    }
+    .Some(Modifier { key: key.clone(), name: content.parser.fold_token(key), text, value: stored(item) })
+}
+
+pub fn Modifiers.copied(modifiers: Modifiers) -> Modifiers {
+    let children: Vec<Modifiers> = []
+    for child in modifiers.children { children.push(child.copied()) }
+    Modifiers { values: modifiers.values.clone(), hidden: modifiers.hidden.clone(), tooltips: modifiers.tooltips.copied(), block_values: modifiers.block_values.clone(), children, unheld: modifiers.unheld.clone() }
+}
+
+/// Whether the player would see nothing of them. `eligible` says whether a name counts.
+pub fn Modifiers.effectively_empty(modifiers: Modifiers, eligible: (str) -> bool fails E) -> bool fails { content.Refused, E } {
+    if !modifiers.tooltips.is_empty() || modifiers.children.len() > 0 { return false }
+    if modifiers.unheld.cause() is .Some(reason) { fail content.Refused { why: "modifier emptiness: $reason (count: 1)" } }
+    for value in modifiers.values { if eligible(value.name)? { return false } }
+    true
+}
+
+pub fn Modifiers.read(mut modifiers: Modifiers, item: content.parser.Item) {
+    let word = if item.keyword() is .Some(keyword) { content.script.native.fold_word(keyword) } else { "" }
+    match word {
+        "name" | "data" => ()
+        "custom_modifier_tooltip" => { if modifiers.unheld.keep("custom_modifier_tooltip", try item.value.read_str()) is .Some(text) { modifiers.tooltips.insert(text) } }
+        "hidden_modifier" => {
+            if item.value.items() is .Some(entries) {
+                for entry in entries {
+                    if read_value(entry, mut modifiers.unheld) is .Some(modifier) {
+                        let _ = modifiers.hidden.insert(modifier.name.clone())
+                        modifiers.store(modifier, entry.value.scalar() is .Some(_))
+                    }
+                }
+            }
+        }
+        "added_modifier" => {
+            let child = if item.value.items() is .Some(entries) { values(entries) } else { Modifiers.default() }
+            modifiers.unheld.absorb(child.unheld)
+            modifiers.children.push(child)
+        }
+        _ => { if read_value(item, mut modifiers.unheld) is .Some(modifier) { modifiers.store(modifier, item.value.scalar() is .Some(_)) } }
+    }
+}
+pub fn Modifiers.read_all(mut modifiers: Modifiers, items: [content.parser.Item]) { for item in items { modifiers.read(item) } }
+
+priv fn Modifiers.store(mut modifiers: Modifiers, move modifier: Modifier, is_scalar: bool) {
+    if is_scalar { let _ = modifiers.block_values.remove(modifier.name) } else { let _ = modifiers.block_values.insert(modifier.name.clone()) }
+    put(mut modifiers.values, modifier)
+}
+/// In the place of the value of the same name, or at the end.
+priv fn put(mut values: Vec<Modifier>, move modifier: Modifier) {
+    for at in 0..values.len() {
+        if values[at].name == modifier.name {
+            values[at] = modifier
+            return
+        }
+    }
+    values.push(modifier)
+}
+
+/// Keeps the values that `keep` wants; its second argument says whether the value is no block.
+pub fn Modifiers.retain_values(mut modifiers: Modifiers, keep: (Modifier, bool) -> bool) {
+    let kept: Vec<Modifier> = []
+    for value in move std.mem.replace(mut modifiers.values, []) {
+        if keep(value, !modifiers.block_values.contains(value.name)) { kept.push(value) } else { let _ = modifiers.block_values.remove(value.name) }
+    }
+    modifiers.values = kept
+}
+pub fn Modifiers.tooltips(modifiers: Modifiers) -> Vec<str> { modifiers.tooltips.keys() }
+pub fn Modifiers.tooltip_table(modifiers: Modifiers) -> view TooltipTable from { modifiers } { modifiers.tooltips }
+/// The values that the player sees.
+pub fn Modifiers.listed(modifiers: Modifiers) -> Vec<view Modifier> from { modifiers } {
+    let listed: Vec<view Modifier> = []
+    for at in 0..modifiers.values.len() {
+        if !modifiers.hidden.contains(modifiers.values[at].name) {
+            let value: view Modifier = modifiers.values[at]
+            listed.push(value)
+        }
+    }
+    listed
+}
+
+pub fn values(items: [content.parser.Item]) -> Modifiers {
+    let result = Modifiers.default()
+    result.read_all(items)
+    result
+}
+pub fn targeted(items: [content.parser.Item]) -> TargetedModifier {
+    let tag: Option<str> = .None
+    let operand: Option<Vec<u8>> = .None
+    let modifiers = Modifiers.default()
+    for item in items {
+        if item.keyword_is("key") || item.keyword_is("tag") {
+            let text = modifiers.unheld.keep("a targeted modifier's tag", try item.value.read_str())
+            operand = if text is .Some(text) { .Some(std.bytes.of_str(text)) } else { .None }
+            tag = if text is .Some(text) { .Some(std.text.ascii_upper_str(text)) } else { .None }
+        } else if !item.keyword_is("valid_relation_trigger") {
+            modifiers.read(item)
+        }
+    }
+    if tag is .Some(text) && (text.contains("[") || text.contains("@") || text.contains(":")) { tag = .None }
+    TargetedModifier { tag, operand, modifiers }
+}
+
+@overflow(wrap)
+priv fn wrapped_sum(a: i64, b: i64) -> i64 { a + b }
+pub fn equipment_bonuses(items: [content.parser.Item], mut unheld: content.parser.Unheld) -> Vec<EquipmentBonus> {
+    let bonuses: Vec<EquipmentBonus> = []
+    for item in items {
+        let .Some(equipment) = unheld.keep("an equipment bonus's equipment", try item.key_str()) else { continue }
+        let instant = false
+        let values: Vec<Modifier> = []
+        let fields: [content.parser.Item] = item.value.items() ?? items[..0]
+        for field in fields {
+            if field.keyword_is("instant") {
+                if field.value.scalar() is .Some(text) && content.parser.read_bool(text) is .Some(said) { instant = said }
+                continue
+            }
+            let .Some(stat) = read_value(field, mut unheld) else { continue }
+            let known = false
+            for value in mut values {
+                if value.name == stat.name {
+                    value.value = wrapped_sum(value.value, stat.value)
+                    known = true
+                    break
+                }
+            }
+            if !known { values.push(stat) }
+        }
+        bonuses.push(EquipmentBonus { equipment, instant, values })
+    }
+    bonuses
+}
+pub fn research_bonuses(items: [content.parser.Item], mut unheld: content.parser.Unheld) -> Vec<Modifier> {
+    let bonuses: Vec<Modifier> = []
+    for item in items { if read_value(item, mut unheld) is .Some(value) { bonuses.push(value) } }
+    bonuses
+}
+
+/// Values that the game could not read as numbers.
+pub struct ScanFailures {
+    count: u64
+    examples: Vec<str>
+    /// Those counted already, where equal ones count once.
+    distinct: Option<std.BTreeSet<(str, str, str)>>
+    unknown_modifiers: Vec<str>
+}
+pub fn ScanFailures.new() -> ScanFailures { ScanFailures { count: 0, examples: [], distinct: .None, unknown_modifiers: [] } }
+pub fn ScanFailures.distinct() -> ScanFailures { ScanFailures { count: 0, examples: [], distinct: .Some(std.BTreeSet.new()), unknown_modifiers: [] } }
+pub fn ScanFailures.note(mut failures: ScanFailures, owner: str, key: str, text: str) {
+    if std.mem.replace(mut failures.distinct, .None) is .Some(seen) {
+        let is_new = seen.insert((owner.clone(), key.clone(), text.clone()))
+        failures.distinct = .Some(seen)
+        if !is_new { return }
+    }
+    failures.count += 1
+    if failures.examples.len() < 5 { failures.examples.push("$owner: $key = $text") }
+}
+priv fn ScanFailures.note_item(mut failures: ScanFailures, owner: str, item: content.parser.Item, text: [u8]) {
+    let key = item.key_str() catch { _ => "<non-text key>" }
+    failures.note(owner, key, content.script.native.lossy(text))
+}
+pub fn ScanFailures.fixed5(mut failures: ScanFailures, owner: str, item: content.parser.Item) {
+    if item.kind != .Open && item.value.scalar() is .Some(text) && read_fixed5(item) is .None { failures.note_item(owner, item, text) }
+}
+pub fn ScanFailures.int32(mut failures: ScanFailures, owner: str, item: content.parser.Item) {
+    if item.kind != .Open && item.value.scalar() is .Some(text) && !(content.parser.scan_i32(text) is .Stored(_)) { failures.note_item(owner, item, text) }
+}
+pub fn ScanFailures.scan(mut failures: ScanFailures, owner: str, values: [Modifier]) {
+    for value in values { if content.parser.script_fixed5(value.text) is .None { failures.note(owner, value.key, value.text) } }
+}
+pub fn ScanFailures.modifiers(mut failures: ScanFailures, owner: str, values: Modifiers) {
+    failures.scan(owner, values.values)
+    for child in values.children { failures.modifiers(owner, child) }
+}
+pub fn ScanFailures.idea_modifiers(mut failures: ScanFailures, words: content.script.Vocabulary, owner: str, values: Modifiers, names: content.script.key_names.KeyNames) {
+    for value in values.values {
+        if content.parser.script_fixed5(value.text) is .Some(_) { continue }
+        if registered(words, value.name, .Some(names)) == .Some(false) { failures.unknown_modifiers.push("$owner: ${value.key} = ${value.text}") } else { failures.note(owner, value.key, value.text) }
+    }
+    for child in values.children { failures.idea_modifiers(words, owner, child, names) }
+}
+pub fn ScanFailures.warning(failures: ScanFailures) -> Option<str> {
+    let unknown = "${failures.unknown_modifiers.len()} unknown modifier keys were reported and refused by the modifier reader: ${std.text.join(failures.unknown_modifiers, "; ")}."
+    let has_unknown = failures.unknown_modifiers.len() > 0
+    if failures.count == 0 { return if has_unknown { .Some(unknown) } else { .None } }
+    let more = failures.count - failures.examples.len()
+    let rest = if more == 0 { "" } else { "; and $more more" }
+    let numeric = "${failures.count} content values failed native numeric conversion; the game's stored destinations are retained: ${std.text.join(failures.examples, "; ")}$rest."
+    .Some(if has_unknown { "$numeric $unknown" } else { numeric })
+}

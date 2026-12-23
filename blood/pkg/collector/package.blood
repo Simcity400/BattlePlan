@@ -1,0 +1,13 @@
+/// What runs inside the game: hooks, the readers behind them and the threads that write the spool.
+Package {
+    name: "collector"
+    caps: []
+    ffi: Ffi {
+        symbols: ["slots_*"]
+        windows: Link {
+            c_sources: ["native/slots.c"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
+            libs: ["synchronization"]
+        }
+    }
+}

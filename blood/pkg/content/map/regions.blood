@@ -1,3 +1,4 @@
+/// The strategic regions: their provinces and their weather through the year.
 namespace content.map.regions
 
 @derive(Eq)
@@ -8,6 +9,8 @@ pub struct StrategicRegion {
     pub naval_terrain: Option<str>
     pub static_modifiers: bool
     pub static_modifier_names: Vec<str>
+    pub periods: Vec<game.time.weather_period.Period>
+    /// Why the weather is not known, if a period cannot be read.
     pub periods_refused: Option<str>
 }
 
@@ -17,5 +20,128 @@ pub struct StrategicRegions {
     pub notes: Vec<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> StrategicRegions needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn StrategicRegion.native_provinces(strategic_region: StrategicRegion, exists: (u32) -> bool) -> Vec<u32> { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Region, Weather, Period, Modifiers }
+priv fn shape(node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match (node, field.word()) {
+        (.File, "strategic_region") => .Object(.Region)
+        (.Region, "id" | "name" | "naval_terrain") => .One
+        (.Region, "provinces") => .List
+        (.Region, "weather") => .Object(.Weather)
+        (.Region, "static_modifiers") => .Object(.Modifiers)
+        (.Modifiers, _) => .One
+        (.Weather, "period") => .Object(.Period)
+        (.Weather, "position") => .SkipIfOpen
+        (.Weather, _) => .SkipBreak
+        (.Period, "between") => .List
+        (.Period, "temperature") => .RawList
+        (.Period, "temperature_day_night") => .SkipIfOpen
+        (.Period, "no_phenomenon" | "rain_light" | "rain_heavy" | "snow" | "blizzard" | "mud" | "sandstorm" | "arctic_water" | "min_snow_level") => .One
+        _ => .Skip
+    }
+}
+
+/// The regions of a file with their numbers, also those the game deletes.
+pub fn parse_file(words: content.script.Vocabulary, input: [u8]) -> Vec<(i32, StrategicRegion)> fails { content.Failure } {
+    let read = content.script.native.read(words, input, .KeepMark, .File(Node.File), .None, { node, field => shape(node, field) })
+    let regions: Vec<(i32, StrategicRegion)> = []
+    for item in read.items { if item.keyword_is("strategic_region") { regions.push(parse_region(item)?) } }
+    regions
+}
+priv fn whole(item: content.parser.Item, other: i32) -> i32 { if item.value.scalar() is .Some(text) { content.parser.scan_i32(text).stored() ?? other } else { other } }
+priv fn text_of(item: content.parser.Item, what: str) -> str fails { content.Failure } { item.value.read_str() catch { refused => fail content.Failure.content("$what: ${refused.why()}") } }
+
+priv fn parse_region(root: content.parser.Item) -> (i32, StrategicRegion) fails { content.Failure } {
+    let out = StrategicRegion { id: 0, name_key: "", provinces: [], naval_terrain: .None, static_modifiers: false, static_modifier_names: [], periods: [], periods_refused: .None }
+    let id: i32 = -1
+    for item in content.fields.block(root.value, "strategic_region")? {
+        if item.keyword_is("id") {
+            id = whole(item, -1)
+        } else if item.keyword_is("name") {
+            out.name_key = text_of(item, "strategic region name")?
+        } else if item.keyword_is("naval_terrain") {
+            out.naval_terrain = .Some(text_of(item, "strategic region naval_terrain")?)
+        } else if item.keyword_is("static_modifiers") {
+            out.static_modifiers = true
+            for modifier in content.fields.block(item.value, "strategic region static_modifiers")? {
+                out.static_modifier_names.push(modifier.key_str() catch { refused => fail content.Failure.content("strategic region static modifier name: ${refused.why()}") })
+            }
+        } else if item.keyword_is("provinces") {
+            for province in content.fields.block(item.value, "strategic region provinces")? {
+                let value = whole(province, 0)
+                if value <= 0 { fail content.Failure.content("strategic region provinces: unsupported province ID $value") }
+                out.provinces.push(value.to_u32())
+            }
+        } else if item.keyword_is("weather") {
+            for period in content.fields.block(item.value, "region weather")? {
+                if !period.keyword_is("period") { continue }
+                let told = parse_period(period)?
+                match told {
+                    .Ok(read) => out.periods.push(read)
+                    .Err(why) => if out.periods_refused is .None { out.periods_refused = .Some(why.clone()) }
+                }
+            }
+        }
+    }
+    if out.name_key == "{" { fail content.Failure.content("strategic region has no name supported for localisation") }
+    out.id = id.to_u32()
+    (id, out)
+}
+/// A period, or why it is not known. What makes the game itself read past its data is a failure.
+priv fn parse_period(period: content.parser.Item) -> Result<game.time.weather_period.Period, str> fails { content.Failure } {
+    let limits = game.time.weather_period.PERIOD_DEFAULT_TEMPERATURE
+    let bounds: [i32; 2] = [game.time.weather_period.PERIOD_DEFAULT_DATE, game.time.weather_period.PERIOD_DEFAULT_DATE]
+    for field in content.fields.block(period.value, "region weather period")? {
+        if field.keyword_is("temperature") {
+            let .Some(values) = field.value.items() else { return .Err("weather period temperature is not a list") }
+            if values.len() < 2 { fail content.Failure.content("strategic region weather temperature: native range reads uninitialized values with fewer than two entries") }
+            for at in 0u64..2 { limits[at] = if values[at].value.scalar() is .Some(text) { content.parser.script_fixed5(text) ?? 0 } else { 0 } }
+        } else if field.keyword_is("between") {
+            let .Some(values) = field.value.items() else { return .Err("weather period between is not a list") }
+            if values.len() != 2 { continue }
+            for at in 0u64..2 {
+                let .Some(said) = values[at].value.scalar() else { return .Err("weather period between bound is a block") }
+                let text = content.parser.c_string(said)
+                let dot = std.bytes.find_byte(text, 0, text.len(), '.')
+                // Anything but one point keeps the bound as it is.
+                if dot == text.len() || std.bytes.find_byte(text, dot + 1, text.len(), '.') < text.len() { continue }
+                bounds[at] = game.time.weather_period.apply_bound(bounds[at], content.parser.decimal_i32(text[..dot]), content.parser.decimal_i32(text[dot + 1..])) catch {
+                    game.Refused { why, .. } => return .Err("weather period bound ${std.text.from_utf8_lossy(said)}: $why")
+                }
+            }
+        }
+    }
+    .Ok(game.time.weather_period.Period { start: bounds[0], end: bounds[1], minimum: limits[0], maximum: limits[1] })
+}
+
+/// The provinces that exist, each once, in the order the region lists them.
+pub fn StrategicRegion.native_provinces(strategic_region: StrategicRegion, exists: (u32) -> bool) -> Vec<u32> {
+    let seen: Set<u32> = Set.new()
+    let out: Vec<u32> = []
+    for province in strategic_region.provinces { if exists(province) && seen.insert(province) { out.push(province) } }
+    out
+}
+
+pub fn read(layers: content.layers.Layers) -> StrategicRegions needs { content.Reading } fails { content.Failure } {
+    let database = StrategicRegions { regions: std.BTreeMap.new(), notes: [] }
+    let sources: Map<u32, str> = Map.new()
+    for file in layers.directory_files("map/strategicregions", ".txt")? {
+        let path = std.text.from_utf8_lossy(file)
+        let bytes = layers.read(file)?
+        let regions = parse_file(layers.words(), bytes) catch { content.Failure { why, .. } => {
+            let layer = "an unnamed layer"
+            if layers.layer_index(file) is .Some(at) && at < layers.count() && layers.layer(at).display_name is .Some(name) { layer = name.clone() }
+            fail content.Failure.content("$path (from $layer): $why")
+        } }
+        for (id, area) in regions {
+            if id < 1 {
+                database.notes.push("$path: strategic region with id $id is deleted by the game because its id is not positive")
+                continue
+            }
+            if sources.get_cloned(area.id) is .Some(previous) { database.notes.push("$path: strategic region $id replaces the one $previous defined") }
+            sources.insert(area.id, path.clone())
+            database.regions.insert(area.id, area.clone())
+        }
+    }
+    database
+}

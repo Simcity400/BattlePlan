@@ -1,3 +1,4 @@
+/// The states at the start of a campaign: provinces, people, resources and buildings.
 namespace content.map.states
 
 @derive(Copy, Eq)
@@ -32,7 +33,12 @@ pub struct StateDefinition {
 }
 
 @derive(Eq)
-pub struct States {}
+pub struct States {
+    priv definitions: std.BTreeMap<u32, StateDefinition>
+    /// The file each state comes from.
+    priv sources: Map<u32, Vec<u8>>
+    priv diagnostics: Map<u32, Vec<str>>
+}
 
 @derive(Copy, Eq)
 pub struct BuildingLevel {
@@ -40,9 +46,300 @@ pub struct BuildingLevel {
     pub conditional: bool
 }
 
-pub fn read<P>(layers: content.layers.Layers, defines: content.sound.Defines, provinces: std.BTreeMap<u32, P>, names: content.script.key_names.KeyNames) -> (States, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_with_diagnostics<P>(layers: content.layers.Layers, defines: content.sound.Defines, provinces: std.BTreeMap<u32, P>, names: content.script.key_names.KeyNames) -> (States, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn States.get(states: States, id: u32) -> Option<view StateDefinition> from { states } { sys.missing() }
-pub fn States.definitions(states: States) -> view std.BTreeMap<u32, StateDefinition> from { states } { sys.missing() }
-pub fn States.source(states: States, id: u32) -> Option<[u8]> from { states } { sys.missing() }
-pub fn States.diagnostics(states: States, id: u32) -> [str] from { states } { sys.missing() }
+/// Whether a name is one of the game's strategic resources.
+priv enum Resource {
+    Found
+    /// It is none; the game reports it and keeps no amount.
+    Null
+    Unknown(str)
+}
+priv struct Resources {
+    tokens: Vec<content.parser.Token>
+    /// Why there may be more of them, if a file could not be read to its end.
+    gap: Option<str>
+}
+priv fn Resources.find(resources: Resources, name: [u8]) -> Resource {
+    let shown = std.text.from_utf8_lossy(content.parser.c_string(name))
+    let token = content.parser.Token.c_str(name)
+    if !token.is_rejected() && resources.tokens.contains(token) { return .Found }
+    if resources.gap is .Some(gap) { return .Unknown("`$shown` names no strategic resource read, and $gap") }
+    // A name that no table holds is looked up as nothing, and so is a resource without a proper name.
+    if !token.is_rejected() && resources.tokens.contains(.Rejected) {
+        return .Unknown("`$shown` is no strategic resource's name, and a resource holds token 0 (a name empty or starting with a digit or `-`): token lookup finds that resource unless the lexer holds a token for `$shown`, which depends on every name the game registered")
+    }
+    .Null
+}
+
+@derive(Copy)
+priv enum ResourceNode { Top, Table, Resource, Modifier(content.script.modifiers.Node) }
+priv fn resource_shape(node: ResourceNode, field: content.script.native.Field, mut tokens: Vec<content.parser.Token>, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<ResourceNode> {
+    match node {
+        .Top => if field.keyword_is("resources") { .Object(.Table) } else { .Skip }
+        .Table => {
+            tokens.push(content.parser.Token.c_str(field.key.text))
+            .Object(.Resource)
+        }
+        .Resource => match field.word() {
+            "icon_frame" | "cic" | "convoys" => .One
+            "modifier" => modifier_shape(.Modifier, field, mut undecided)
+            _ => .Skip
+        }
+        .Modifier(inner) => modifier_shape(inner, field, mut undecided)
+    }
+}
+/// Nothing is known here of the names that may stand for modifiers.
+priv fn modifier_shape(node: content.script.modifiers.Node, field: content.script.native.Field, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<ResourceNode> {
+    content.script.modifiers.shape(node, field, { _ => .None }, mut undecided).map({ own => ResourceNode.Modifier(own) })
+}
+priv fn read_resources(layers: content.layers.Layers) -> Resources needs { content.Reading } fails { content.Failure } {
+    let resources = Resources { tokens: [], gap: .None }
+    for file in content.layers.script_files(layers, "common/resources/", ".txt")? {
+        let bytes = layers.read(file)?
+        let undecided: Vec<content.script.modifiers.Undecided> = []
+        let read = content.script.native.read(layers.words(), bytes, .KeepMark, .File(ResourceNode.Top), .None, { node, field => resource_shape(node, field, mut resources.tokens, mut undecided) })
+        let lost: Option<str> = if undecided.len() > 0 { .Some(undecided[0].text()) } else if read.unsettled is .Some(cause) { .Some(cause.text()) } else { .None }
+        if lost is .Some(why) && resources.gap is .None { resources.gap = .Some("${std.text.from_utf8_lossy(file)} $why; the strategic resources after it are unknown") }
+    }
+    resources
+}
+
+/// What a state file is read against.
+@derive(Copy)
+priv struct Context { words: view content.script.Vocabulary, names: view content.script.key_names.KeyNames, resources: view Resources, most_levels: i32, provinces: u32 }
+
+@derive(Copy)
+priv enum Node { Top, State, Resources, History, Entry, Buildings, Province, Building }
+
+priv fn withheld(field: content.script.native.Field, why: str) -> content.script.native.Shape<Node> {
+    .Reported { kind: .Refused, report: "state script `${std.text.from_utf8_lossy(field.key.c_str())}` is skipped and what it does is not read: $why", read: .Skip }
+}
+priv fn command(context: Context, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "owner" | "controller" => .One
+        "victory_points" => .List
+        "buildings" => if field.opens() { .Object(.Buildings) } else { .Skip }
+        _ => {
+            let shape = try content.script.effect_keys.shaped(context.words, .Some(context.names), field)
+            match move shape { .Ok(own) => own.over(Node.History), .Err(refused) => withheld(field, refused.why) }
+        }
+    }
+}
+/// Where a state's resources cannot be told from other blocks: in which state, and why.
+priv struct Lost { at: u64, why: str }
+priv fn shape(context: Context, node: Node, field: content.script.native.Field, mut dispatched: u64, mut lost: Option<Lost>) -> content.script.native.Shape<Node> {
+    match node {
+        .Top => {
+            if !field.keyword_is("state") { return .Skip }
+            dispatched += 1
+            .Object(.State)
+        }
+        .State => match field.word() {
+            "id" | "name" | "state_category" | "manpower" | "impassable" | "local_supplies" | "buildings_max_level_factor" | "force_link_ownership_to" => .One
+            "provinces" => .Tokens
+            "impassable_ignored_links" => .List
+            "color" => .SkipIfOpen
+            "resources" => .Object(.Resources)
+            "history" => .Object(.History)
+            "state_startup_effect" => {
+                let known = try context.words.registry()
+                match known { .Ok(_) => .EffectIn(content.script.scopes.ScopeKind.State.bit()), .Err(refused) => withheld(field, refused.why) }
+            }
+            _ => .Skip
+        }
+        .Resources => match context.resources.find(field.key.text) {
+            .Found => .One
+            .Null => .Skip
+            .Unknown(why) => {
+                if field.skips_block() && lost is .None { lost = .Some(Lost { at: dispatched - 1, why: "line ${field.key.line}: $why; the block after it is its amount when found and skipped otherwise" }) }
+                .Skip
+            }
+        }
+        .History => if content.parser.decimal_i32(field.key.text) != 0 { .Object(.Entry) } else { command(context, field) }
+        .Entry => command(context, field)
+        .Buildings => if content.parser.decimal_i32(field.key.text) > 0 { .Object(.Province) } else { .ObjectIfOpen(.Building) }
+        .Province => .ObjectIfOpen(.Building)
+        .Building => {
+            if field.keyword_is("level") { return .One }
+            if !field.keyword_is("allowed") { return .Skip }
+            let known = try context.words.registry()
+            match known { .Ok(_) => .Trigger, .Err(refused) => withheld(field, refused.why) }
+        }
+    }
+}
+
+priv fn no_items() -> Vec<content.parser.Item> { [] }
+priv fn items_of(item: content.parser.Item) -> Vec<content.parser.Item> { if item.value.items() is .Some(items) { items.to_vec() } else { no_items() } }
+priv fn scalar(item: content.parser.Item) -> [u8] from { item } { if item.value.scalar() is .Some(text) { text } else { b"" } }
+priv fn scanned(item: content.parser.Item) -> Option<i32> { content.parser.scan_i32(scalar(item)).stored() }
+priv fn key_text(item: content.parser.Item) -> str { if item.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" } }
+priv fn key_number(item: content.parser.Item) -> i32 { if item.key is .Some(key) { content.parser.decimal_i32(key) } else { content.parser.decimal_i32(b"") } }
+
+/// A state with what a person should hear of it.
+priv struct Parsed { state: StateDefinition, notes: Vec<str> }
+
+priv fn parse(context: Context, input: [u8]) -> (Vec<Parsed>, Vec<Diagnostic>) fails { content.Failure } {
+    let dispatched: u64 = 0
+    let lost: Option<Lost> = .None
+    let read = content.script.native.read_in_effect_scope(context.words, input, .KeepMark, .File(Node.Top), .Some(context.names), content.script.scopes.ScopeKind.State.bit(), { node, field => shape(context, node, field, mut dispatched, mut lost) })
+    let misreads = [Diagnostic { kind: note.kind, message: note.text(), cause: .None } for note in read.misreads]
+    let all: Vec<u64> = []
+    for at in 0..read.items.len() { if read.items[at].keyword_is("state") { all.push(at) } }
+    if read.unsettled is .Some(cause) {
+        let being_read: u64 = if read.items.len() > 0 && read.items[read.items.len() - 1].keyword_is("state") { 1 } else { 0 }
+        let at = all.len() - being_read
+        let earlier = if lost is .Some(own) { own.at < at } else { false }
+        if !earlier { lost = .Some(Lost { at, why: cause.text() }) }
+    }
+    if lost is .Some(gap) {
+        let where_ = "the reading there"
+        if gap.at < all.len() {
+            where_ = "the state being read there (no id read yet)"
+            for field in items_of(read.items[all[gap.at]]) { if field.keyword_is("id") { where_ = "the state being read there (id ${(scanned(field) ?? -1).to_u32()} so far)" } }
+        }
+        fail content.Failure.content("${gap.why}; $where_ and every state after it in the file are unknown; the state inventory is unavailable because their ids and candidate provinces cannot be determined")
+    }
+    // What was noted outside of any state may concern each of them.
+    let file_notes = [note.text() for note in read.unattributed_misreads]
+    for at in 0..read.items.len() { if !read.items[at].keyword_is("state") { for note in read.item_misreads[at] { file_notes.push(note.text()) } } }
+    let deferred: Vec<str> = []
+    let states: Vec<Parsed> = []
+    for at in all {
+        let (state, own) = parse_state(content.fields.block(read.items[at].value, "state")?, context)?
+        let notes = file_notes.clone()
+        for note in deferred { notes.push(note.clone()) }
+        for note in read.item_misreads[at] { notes.push(note.text()) }
+        for note in own { notes.push(note.message.clone()) }
+        for note in read.item_misreads[at] { if note.what.starts_with("Deferred effect") { deferred.push("after state ${state.id}'s unported reader: ${note.text()}") } }
+        for note in own { misreads.push(note.clone()) }
+        if state.id.to_i32() > 0 { states.push(Parsed { state, notes }) } else {
+            misreads.push(Diagnostic { kind: .Warning, message: "state id ${state.id.to_i32()} is not positive; the game discards the template", cause: .None })
+        }
+    }
+    (states, misreads)
+}
+
+priv fn misread(mut notes: Vec<Diagnostic>, cause: MisreadCause, move message: str) { notes.push(Diagnostic { kind: .Misread, message, cause: .Some(cause) }) }
+
+priv fn parse_state(items: [content.parser.Item], context: Context) -> (StateDefinition, Vec<Diagnostic>) fails { content.Failure } {
+    let notes: Vec<Diagnostic> = []
+    let state = StateDefinition { id: std.u32.MAX, name_key: .Ok(""), category: .None, impassable: false, manpower: .None, provinces: [], resources: .Ok([]), victory_points: [], buildings: std.BTreeMap.new(), province_buildings: std.BTreeMap.new(), skipped_history: [] }
+    let off_map: Vec<i32> = []
+    for item in items {
+        if item.keyword_is("id") {
+            state.id = (scanned(item) ?? -1).to_u32()
+        } else if item.keyword_is("name") {
+            let said = try item.value.read_str()
+            state.name_key = match said { .Ok(name) => .Ok(name), .Err(refused) => .Err("state name: ${refused.why()}") }
+        } else if item.keyword_is("impassable") {
+            if item.value.scalar() is .Some(text) && content.parser.read_bool(text) is .Some(said) { state.impassable = said } else {
+                misread(mut notes, .InvalidImpassable, "impassable `${content.escape_ascii(scalar(item))}` is not yes or no; the game keeps the previous value")
+            }
+        } else if item.keyword_is("provinces") {
+            for entry in items_of(item) {
+                if !entry.number() { continue }
+                let province = content.parser.decimal_i32(scalar(entry))
+                if province >= 1 && province.to_u32() < context.provinces { state.provinces.push(province.to_u32()) } else { off_map.push(province) }
+            }
+        }
+    }
+    for province in off_map { misread(mut notes, .OffMapProvince, "state ${state.id}: province $province is not on the map (${context.provinces} provinces); the game reports it and keeps it out of the state") }
+    if state.id.to_i32() > 0 {
+        if content.map.last_keyword(items, "state_category") is .Some(category) { state.category = .Some(category.c_str() catch { refused => fail content.Failure.content("state_category: ${refused.why()}") }) }
+    }
+    for item in items { if item.keyword_is("manpower") && scanned(item) is .Some(people) { state.manpower = .Some(people) } }
+    let amounts: Vec<(str, i32)> = []
+    let unknown: Option<str> = .None
+    for item in items {
+        if !item.keyword_is("resources") { continue }
+        for entry in items_of(item) {
+            let name: Vec<u8> = entry.key.clone() ?? []
+            match context.resources.find(name) {
+                .Found => amounts.push((key_text(entry), content.parser.decimal_i32(scalar(entry))))
+                .Null => misread(mut notes, .NonStrategicResource, "state ${state.id}: `${key_text(entry)}` is no strategic resource; the game reports it and keeps no amount")
+                .Unknown(why) => if unknown is .None { unknown = .Some("state ${state.id}: $why") }
+            }
+        }
+    }
+    state.resources = if unknown is .Some(why) { .Err(why.clone()) } else { .Ok(amounts) }
+    for history in items {
+        if !history.keyword_is("history") { continue }
+        for item in items_of(history) {
+            if key_number(item) != 0 || item.keyword_is("if") {
+                state.skipped_history.push(key_text(item))
+            } else if item.keyword_is("victory_points") {
+                let values = items_of(item)
+                if values.len() == 2 { state.victory_points.push((scanned(values[0]) ?? 0, scanned(values[1]) ?? 0)) } else {
+                    misread(mut notes, .InvalidVictoryPoints, "state ${state.id}: victory_points holds ${values.len()} values, not a province and a value; the game records an error and keeps none")
+                }
+            } else if item.keyword_is("buildings") {
+                if item.value.items() is .Some(entries) { state.read_buildings(entries, context) } else {
+                    misread(mut notes, .NonBlockBuildings, "state ${state.id}: buildings is not a block; the game reports it and reads no buildings")
+                }
+            }
+        }
+    }
+    (state, notes)
+}
+
+priv fn building_level(item: content.parser.Item, context: Context) -> BuildingLevel {
+    let level: i32 = 0
+    let conditional = false
+    if item.value.items() is .Some(fields) {
+        for field in fields { if field.keyword_is("level") { level = scanned(field) ?? level } else if field.keyword_is("allowed") { conditional = true } }
+    } else {
+        level = scanned(item) ?? 0
+    }
+    BuildingLevel { level: std.num.min(level, context.most_levels), conditional }
+}
+/// A block under a province's number holds the buildings of that province.
+priv fn StateDefinition.read_buildings(mut state: StateDefinition, items: [content.parser.Item], context: Context) {
+    for item in items {
+        let province = key_number(item)
+        if province > 0 {
+            let own = state.province_buildings.remove(province.to_u32()) ?? std.BTreeMap.new()
+            for inner in items_of(item) { own.insert(std.text.ascii_lower_str(key_text(inner)), building_level(inner, context)) }
+            state.province_buildings.insert(province.to_u32(), own)
+        } else {
+            state.buildings.insert(std.text.ascii_lower_str(key_text(item)), building_level(item, context))
+        }
+    }
+}
+
+pub fn States.get(states: States, id: u32) -> Option<view StateDefinition> from { states } { states.definitions.get_view(id) }
+pub fn States.definitions(states: States) -> view std.BTreeMap<u32, StateDefinition> from { states } { states.definitions }
+/// The file that defines the state.
+pub fn States.source(states: States, id: u32) -> Option<[u8]> from { states } { if states.sources.get_view(id) is .Some(path) { .Some(path.view_of()) } else { .None } }
+/// What a person should hear of the state.
+pub fn States.diagnostics(states: States, id: u32) -> Vec<str> { states.diagnostics.get_cloned(id) ?? [] }
+
+/// Every state as it is before the first day, with what the game or this reader could not take. `provinces`
+/// are the map's definitions.
+pub fn read<P>(layers: content.layers.Layers, defines: content.defines_values.Defines, provinces: std.BTreeMap<u32, P>, names: content.script.key_names.KeyNames) -> (States, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let most_levels = defines.int32("NBuildings", "MAX_BUILDING_LEVELS")?
+    let resources = read_resources(layers)?
+    let context = Context { words: layers.words(), names, resources, most_levels, provinces: provinces.len().to_u32() }
+    let files = content.layers.script_files(layers, "history/states/", ".txt")?
+    let read = std.tasks.par_map(files) { file => try read_state_file(layers, context, file) }
+    let states = States { definitions: std.BTreeMap.new(), sources: Map.new(), diagnostics: Map.new() }
+    let conflicts: Vec<Diagnostic> = []
+    for at in 0..files.len() {
+        let path = std.text.from_utf8_lossy(files[at])
+        let (found, notes) = match read[at] { .Ok(own) => own.clone(), .Err(failure) => fail failure.clone() }
+        for note in notes { conflicts.push(Diagnostic { kind: note.kind, message: "$path ${note.message}; the state follows the game's reading", cause: note.cause }) }
+        for own in found {
+            let id = own.state.id
+            if states.sources.get_view(id) is .Some(kept) {
+                conflicts.push(Diagnostic { kind: .Warning, message: "state $id is defined by both ${std.text.from_utf8_lossy(kept.view_of())} and $path; the game keeps the first", cause: .None })
+                continue
+            }
+            states.sources.insert(id, files[at].clone())
+            states.diagnostics.insert(id, own.notes.clone())
+            states.definitions.insert(id, own.state.clone())
+        }
+    }
+    (states, conflicts)
+}
+priv fn read_state_file(layers: content.layers.Layers, context: Context, file: [u8]) -> (Vec<Parsed>, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(file)?
+    parse(context, bytes) catch { content.Failure { why, .. } => fail content.Failure.content("${std.text.from_utf8_lossy(file)}: $why") }
+}

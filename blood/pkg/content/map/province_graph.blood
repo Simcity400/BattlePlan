@@ -1,3 +1,4 @@
+/// The ways between provinces that raids and airborne troops take.
 namespace content.map.province_graph
 
 @derive(Default)
@@ -21,8 +22,258 @@ pub struct Crossing {
     pub rule: Option<str>
 }
 
-pub fn ProvinceGraph.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn ProvinceGraph.crossing(province_graph: ProvinceGraph, r#from: u32, to: u32) -> Option<view Crossing> from { province_graph } { sys.missing() }
-pub fn ProvinceGraph.unavailable_reason(province_graph: ProvinceGraph, a: u32, b: u32) -> view str from { province_graph } { sys.missing() }
-pub fn ProvinceGraph.neighbor_states(province_graph: ProvinceGraph, members: std.BTreeMap<u32, Vec<u32>>) -> std.BTreeMap<u32, Vec<u32>> fails { content.Failure } { sys.missing() }
-pub fn ProvinceGraph.distance(province_graph: ProvinceGraph, r#from: u32, to: u32) -> Option<i64> { sys.missing() }
+/// What a pixel of the terrain bitmap costs.
+priv struct TerrainCosts { bitmap: content.map.bitmap.NativeBitmap, costs: Vec<i64> }
+priv fn TerrainCosts.cost(terrain: TerrainCosts, x: i32, y: i32) -> i64 fails { content.Refused } {
+    if x < 0 || y < 0 { fail content.Refused { why: "terrain pixel is outside the written bitmap" } }
+    let index: u8 = 0
+    if x.to_u64() < terrain.bitmap.width && y.to_u64() < terrain.bitmap.height {
+        let .Some(byte) = terrain.bitmap.byte(x.to_u64(), y.to_u64()) else { fail content.Refused { why: "terrain pixel is outside the written bitmap" } }
+        index = byte
+    }
+    terrain.costs[index.to_u64()]
+}
+
+pub fn ProvinceGraph.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure } {
+    let files = content.map.terrain.read_default_map(layers)?
+    let rules = content.map.adjacency_rules.read_map(layers, files, names)?
+    let definitions = layers.read(files.file("definitions")?)?
+    let map = content.map.province_geometry.engine_map(definitions, layers.read(files.file("provinces")?)?)?
+    let path = content.map.adjacency_rules.map_file(files, "adjacencies")?
+    let authored = layers.read(path) catch { failure => fail content.map.movement.within(failure, path) }
+    let rows = content.map.adjacencies.parse(authored) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+    let anchors = map.raster.anchors()
+    let geometry = content.map.province_geometry.from_map(map, anchors)
+    let terrain_path = content.layers.normalize_path(files.file("terrain")?)?
+    let terrain_name = std.text.from_utf8_lossy(terrain_path)
+    let terrain_bytes = layers.read(terrain_path)?
+    let bitmap = content.map.bitmap.NativeBitmap.decode(terrain_bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$terrain_name: $why") }
+    if !bitmap.stores_rows() { fail content.Failure.content("$terrain_name: a row of the bitmap is narrower than one stored byte") }
+    let kinds = content.map.terrain.read_definitions(layers)?
+    let graph = derive(map.raster, anchors, rows, TerrainCosts { bitmap, costs: content.map.terrain.costs(kinds) })?
+    graph.crossings = authored_crossings(rows, rules) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+    graph.rules = rules
+    (graph, geometry)
+}
+
+priv fn derive(raster: content.map.raster.ProvinceRaster, anchors: [[i32; 2]], rows: [content.map.adjacencies.Adjacency], terrain: TerrainCosts) -> ProvinceGraph fails { content.Failure } {
+    let (width, height) = (raster.runs.width, raster.runs.height)
+    let targets = raster.neighbours()
+    for row in rows {
+        let (source, target) = (row.r#from, row.to)
+        if source == 0 || source.to_u64() >= targets.len() || target == 0 || target.to_u64() >= targets.len() {
+            fail content.Failure.content("authored adjacency $source;$target names an unavailable province")
+        }
+        if !targets[source.to_u64()].contains(target) { targets[source.to_u64()].push(target) }
+        if !targets[target.to_u64()].contains(source) { targets[target.to_u64()].push(source) }
+    }
+    let crossings = raster.crossings()
+    let points: Vec<[i32; 2]> = []
+    let edges: std.BTreeMap<u32, Vec<(u32, Option<i64>)>> = std.BTreeMap.new()
+    let unavailable: std.BTreeMap<(u32, u32), str> = std.BTreeMap.new()
+    let known: Map<(u32, u32), i64> = Map.new()
+    for source in 0..targets.len() {
+        let own: Vec<(u32, Option<i64>)> = Vec.with_capacity(targets[source].len())
+        for to in targets[source] {
+            // The way back is as long as the way there, and measured already.
+            if to.to_u64() < source {
+                own.push((to, known.get_cloned((to, source.to_u32()))))
+                continue
+            }
+            let (a, b) = (anchors[source], anchors[to.to_u64()])
+            let crossing = crossings.at(source.to_u32(), to) ?? content.map.lines.midpoint(a, b, width.to_i32())
+            let measured = try measure(a, b, crossing, width, height, terrain, mut points)
+            match measured {
+                .Ok(distance) => {
+                    known.insert((source.to_u32(), to), distance)
+                    own.push((to, .Some(distance)))
+                }
+                .Err(refused) => {
+                    unavailable.insert((source.to_u32(), to), refused.why.clone())
+                    own.push((to, .None))
+                }
+            }
+        }
+        if source > 0 { edges.insert(source.to_u32(), own) }
+    }
+    ProvinceGraph { edges, unavailable, crossings: std.BTreeMap.new(), rules: [] }
+}
+priv fn measure(a: [i32; 2], b: [i32; 2], crossing: [i32; 2], width: u64, height: u64, terrain: TerrainCosts, mut points: Vec<[i32; 2]>) -> i64 fails { content.Refused } {
+    content.map.lines.route_points(a, b, crossing, width, height, mut points) catch { content.Failure { why, .. } => fail content.Refused { why: why.clone() } }
+    let side = width.to_i32()
+    let sum: i64 = 0
+    for point in points { sum = sum.wrapping_add(terrain.cost(point[0].wrapping_add(side) % side, point[1])?) }
+    content.map.lines.native_distance_scale(sum)
+}
+
+priv fn authored_crossings(rows: [content.map.adjacencies.Adjacency], rules: [content.map.adjacency_rules.AdjacencyRule]) -> std.BTreeMap<(u32, u32), Crossing> fails { content.Failure } {
+    let out: std.BTreeMap<(u32, u32), Crossing> = std.BTreeMap.new()
+    for row in rows {
+        if row.to == 0 { continue }
+        let rule: Option<str> = .None
+        if row.rule is .Some(wanted) && std.slice.find_index(rules, { own => own.identity == wanted }) is .Some(at) {
+            let name = rules[at].name
+            if std.slice.find_index(rules, { own => own.name == name }) != .Some(at) {
+                fail content.Failure.content("adjacency ${row.r#from};${row.to} names rule $name, which an earlier rule's name text cannot be told apart from")
+            }
+            rule = .Some(name.clone())
+        }
+        out.insert((row.r#from, row.to), Crossing { kind: row.kind, through: row.through, rule: rule.clone() })
+        out.insert((row.to, row.r#from), Crossing { kind: row.kind, through: row.through, rule })
+    }
+    out
+}
+
+pub fn ProvinceGraph.crossing(province_graph: ProvinceGraph, r#from: u32, to: u32) -> Option<view Crossing> from { province_graph } { province_graph.crossings.get_view((r#from, to)) }
+pub fn ProvinceGraph.unavailable_reason(province_graph: ProvinceGraph, a: u32, b: u32) -> view str from { province_graph } {
+    if province_graph.unavailable.get_view((std.num.min(a, b), std.num.max(a, b))) is .Some(why) { why } else { "its terrain cost is unavailable" }
+}
+/// The states beside each state, in the order its provinces meet them.
+pub fn ProvinceGraph.neighbor_states(province_graph: ProvinceGraph, members: std.BTreeMap<u32, Vec<u32>>) -> std.BTreeMap<u32, Vec<u32>> fails { content.Failure } {
+    let state_of: Map<u32, u32> = Map.new()
+    members.for_each { state, provinces =>
+        if state == 0 || state > 32_767 { fail content.Failure.content("state id $state does not fit the engine's 16-bit province state table") }
+        for province in provinces {
+            if !province_graph.edges.contains(province) { fail content.Failure.content("state $state lists province $province, which the map does not define") }
+            state_of.insert(province, state)
+        }
+    }
+    let out: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    members.for_each { state, provinces =>
+        let beside: Vec<u32> = []
+        for province in provinces {
+            if province_graph.edges.get_view(province) is .Some(edges) {
+                for (next, _) in edges.view_of() { if state_of.get_cloned(next) is .Some(other) && other != state && !beside.contains(other) { beside.push(other) } }
+            }
+        }
+        out.insert(state, beside)
+    }
+    out
+}
+/// The length of the way to a province; the game takes 1 for one that is no neighbour.
+pub fn ProvinceGraph.distance(province_graph: ProvinceGraph, r#from: u32, to: u32) -> Option<i64> {
+    let .Some(edges) = province_graph.edges.get_view(r#from) else { return .None }
+    for (id, distance) in edges.view_of() { if id == to { return distance } }
+    .Some(100_000)
+}
+
+/// How far a raid goes, or `.None` if no way leads there.
+pub fn raid_distance(graph: ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, r#from: u32, to: u32, path: RaidPath) -> Option<i64> fails { content.Refused } {
+    let parents: Map<u32, u32> = Map.new()
+    raid_search(graph, geometry, r#from, to, path, mut parents)?
+}
+/// As `raid_distance`, with the provinces on the way, first and last one too.
+pub fn raid_route(graph: ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, r#from: u32, to: u32, path: RaidPath) -> Option<(i64, Vec<u32>)> fails { content.Refused } {
+    let parents: Map<u32, u32> = Map.new()
+    let .Some(distance) = raid_search(graph, geometry, r#from, to, path, mut parents)? else { return .None }
+    let route: Vec<u32> = [to]
+    let at = to
+    while at != r#from {
+        let .Some(before) = parents.get_cloned(at) else { fail content.Refused { why: "raid path province $at has no predecessor" } }
+        at = before
+        route.push(at)
+    }
+    route.reverse()
+    .Some((distance, route))
+}
+
+/// The known way to a province and what is guessed for the whole.
+@derive(Copy)
+priv struct Reached { whole: i64, so_far: i64 }
+priv const UNSEEN: i64 = 0x53e2_d620_fb40
+
+@overflow(wrap)
+priv fn raid_search(graph: ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, r#from: u32, to: u32, path: RaidPath, mut parents: Map<u32, u32>) -> Option<i64> fails { content.Refused } {
+    let width = geometry.width
+    let .Some(target) = geometry.centroids.get_cloned(to) else { fail content.Refused { why: "raid path target $to has no centroid" } }
+    let reached: Map<u32, Reached> = Map.new()
+    let closed: Set<u32> = Set.new()
+    let heap: Vec<(i64, u32)> = []
+    let _ = closed.insert(r#from)
+    reached.insert(r#from, Reached { whole: 0, so_far: 0 })
+    heap_push(mut heap, (0, r#from))
+    while !heap.is_empty() {
+        let id = heap_pop(mut heap)
+        let current = reached.get_cloned(id) ?? Reached { whole: UNSEEN, so_far: UNSEEN }
+        if id == to { return .Some(current.so_far) }
+        let _ = closed.insert(id)
+        let .Some(neighbours) = graph.edges.get_view(id) else { fail content.Refused { why: "raid path province $id has no neighbour table" } }
+        for (next, _) in neighbours.view_of() {
+            if closed.contains(next) { continue }
+            let admitted = match path {
+                .Naval => next == to || flags(geometry, next)? & 3 == 0
+                .Land => flags(geometry, next)? & 1 != 0
+            }
+            if !admitted { continue }
+            let .Some(cost) = graph.distance(id, next) else { fail content.Refused { why: "raid path edge $id->$next distance is unavailable: ${graph.unavailable_reason(id, next)}" } }
+            if cost < 0 { continue }
+            let known = reached.get_cloned(next)
+            let before = known ?? Reached { whole: UNSEEN, so_far: UNSEEN }
+            let so_far = current.so_far + cost
+            if so_far >= before.so_far {
+                if known is .None { reached.insert(next, before) }
+                continue
+            }
+            let left = before.whole - before.so_far
+            if known is .None {
+                let own = geometry.centroids.get_cloned(next) ?? [0, 0]
+                let dx = target[0] - own[0]
+                if dx < -(width / 2) { dx += width }
+                if width / 2 < dx { dx -= width }
+                let dy = target[1] - own[1]
+                left = isqrt(dy * dy + dx * dx).to_i64() * 100_000
+            }
+            reached.insert(next, Reached { whole: left + so_far, so_far })
+            parents.insert(next, id)
+            heap_push(mut heap, (left + so_far, next))
+        }
+    }
+    .None
+}
+priv fn flags(geometry: content.map.province_geometry.ProvinceGeometry, id: u32) -> u8 fails { content.Refused } {
+    let .Some(flags) = geometry.kind_flags(id) else { fail content.Refused { why: "province $id is not defined" } }
+    flags
+}
+/// The root as the game steps towards it; a negative number stays.
+@overflow(wrap)
+priv fn isqrt(squared: i32) -> i32 {
+    if squared <= 1 { return squared }
+    let next = squared / 2
+    loop {
+        let root = next
+        next = (squared / root + root) / 2
+        if next >= root { return root }
+    }
+}
+
+/// The game's heap of provinces still to visit, the nearest on top. Which of two equally near ones comes
+/// first follows from these very steps.
+pub fn heap_pop(mut heap: Vec<(i64, u32)>) -> u32 {
+    let id = heap[0].1
+    let last = heap.len() - 1
+    heap[0] = heap[last]
+    heap.truncate(last)
+    let index: u64 = 0
+    loop {
+        let (left, right) = (2 * index + 1, 2 * index + 2)
+        if left >= heap.len() { return id }
+        if right >= heap.len() {
+            if heap[left].0 <= heap[index].0 { heap.swap(left, index) }
+            return id
+        }
+        if heap[index].0 < heap[left].0 && heap[index].0 < heap[right].0 { return id }
+        let child = if heap[left].0 < heap[right].0 { left } else { right }
+        heap.swap(child, index)
+        index = child
+    }
+}
+pub fn heap_push(mut heap: Vec<(i64, u32)>, entry: (i64, u32)) {
+    heap.push(entry)
+    let index = heap.len() - 1
+    while index > 0 {
+        let parent = (index - 1) / 2
+        if heap[parent].0 < heap[index].0 { return }
+        heap.swap(parent, index)
+        index = parent
+    }
+}

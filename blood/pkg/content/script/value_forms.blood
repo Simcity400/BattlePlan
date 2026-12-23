@@ -1,0 +1,251 @@
+/// How single effects read their values, by the readers that the game gives them. Made from the list of readers.
+namespace content.script.effect_keys.value_readers
+
+/// Where the address of a block's reader stands: with the reader of the value or with that of the keys.
+@derive(Copy)
+enum LoopSource { Inline, ClassKey }
+fn LoopSource.address(source: LoopSource, value: u64, key: u64) -> u64 { match source { .Inline => value, .ClassKey => key } }
+
+@derive(Copy)
+enum Form {
+    One
+    SkipIfOpen
+    Current
+    CurrentOrRaw
+    CurrentOrKeys(LoopSource)
+    ScalarOrKeys(LoopSource)
+    StringOrKeys(LoopSource)
+    Keys(LoopSource)
+    AlwaysKeys(LoopSource)
+    Persistent(u64)
+    RoleKeys(LoopSource)
+    List
+    Ideas
+    Localization
+}
+fn value_form(reader: u64) -> Option<Form> {
+    match reader {
+        0x140309040 => .Some(.SkipIfOpen)
+        0x1403C3C50 | 0x1404B58B0 | 0x1403C1E00 | 0x1403C3660 | 0x1403C3BB0 | 0x1404B5B60 => .Some(.One)
+        0x1403C2830 | 0x1403C4950 | 0x1403C5890 => .Some(.Current)
+        0x1403C4510 => .Some(.CurrentOrRaw)
+        0x1403C1EC0 | 0x1403C2AD0 => .Some(.CurrentOrKeys(.Inline))
+        0x1403C15F0 | 0x1403C3C90 | 0x141436050 | 0x141436070 | 0x141436860 | 0x140333C10 | 0x1403C2760 | 0x1403C27B0 | 0x1403C2D10 => .Some(.ScalarOrKeys(.ClassKey))
+        0x1403C2880 | 0x1403C3ED0 | 0x1403C41A0 | 0x1403C58E0 | 0x1403C5B50 | 0x1403C2FD0 | 0x1403C2120 | 0x1403C4A00 => .Some(.ScalarOrKeys(.Inline))
+        0x1403C2750 | 0x14049C6F0 | 0x14049CB40 | 0x14049CF90 | 0x14049D3E0 | 0x14049D830 | 0x14049E0D0 | 0x14049E520 | 0x141436350 | 0x1403C27C0 => .Some(.Keys(.ClassKey))
+        0x1403C4CE0 | 0x140309310 | 0x1403C5260 => .Some(.Keys(.Inline))
+        0x14049E970 | 0x14049edf0 => .Some(.StringOrKeys(.ClassKey))
+        0x141436040 => .Some(.Localization)
+        0x1403C23D0 => .Some(.Persistent(0x140BF5D60))
+        0x1403C3810 => .Some(.RoleKeys(.Inline))
+        0x140309020 => .Some(.List)
+        0x1403C2420 => .Some(.Ideas)
+        0x14056F280 => .Some(.AlwaysKeys(.Inline))
+        _ => .None
+    }
+}
+
+/// Blocks with keys of their own.
+@derive(Copy)
+enum OwnReader {
+    CaptureGeneral
+    ReleaseGeneral
+    ScientistRole
+    Mission
+    MissionTooltip
+    Promotion
+    RemoveRole
+    DivisionTemplate
+    AddTemplateUnits
+    ColonialTemplate
+    EquipmentVariant
+    TraitTooltip
+    PolicyTooltip
+    Puppet
+    CharacterName
+    CharacterNationality
+    SwapIdeas
+    DecisionTooltip
+    WhitePeace
+    Randomize
+    Popularity
+    One
+    ReleaseCountry
+    Autonomy
+    FocusTree
+    ScoredVariable
+    ScoredArray
+    Supply
+    RandomVariable
+    TargetValue
+    Color
+    OperativeEvent
+    Event
+    Flag
+    Localization
+    SwapCountryTraits
+    CountryTrait
+    SwapRulerTraits
+    CaptureOperative
+    KillOperative
+    TurnOperative
+    CreateOperative
+    Wargoal { expire: bool }
+    RemoveWargoal
+    EquipmentAmount
+    TransferLeaders
+    Resistance
+    RemoveResistance
+    ProjectCompletion
+    CompleteFocus
+    Agency
+    PeaceConference
+    Doctrine
+}
+fn own_reader(address: u64, class: [u8]) -> Option<OwnReader> {
+    match address {
+        0x140311140 => .Some(.CaptureGeneral)
+        0x140311180 => .Some(.ReleaseGeneral)
+        0x1403CD610 => .Some(.ScientistRole)
+        0x1403C2AD0 => .Some(.Mission)
+        0x1403C1EC0 => .Some(.MissionTooltip)
+        0x1403C2FD0 => .Some(.Promotion)
+        0x1403C3810 => .Some(.RemoveRole)
+        0x140BF5D60 => .Some(.DivisionTemplate)
+        0x1403C82E0 => .Some(.AddTemplateUnits)
+        0x1403C9CD0 => .Some(.ColonialTemplate)
+        0x1414C4850 => .Some(.EquipmentVariant)
+        0x140319F20 => .Some(.TraitTooltip)
+        0x140319F30 => .Some(.PolicyTooltip)
+        0x1403C2880 => .Some(.Puppet)
+        0x1403C3ED0 => .Some(.CharacterName)
+        0x1403C41A0 => .Some(.CharacterNationality)
+        0x1403C4CE0 => .Some(.SwapIdeas)
+        0x1403C58E0 => .Some(.DecisionTooltip)
+        0x1403C5B50 => .Some(.WhitePeace)
+        0x1403C6AA0 => .Some(.Randomize)
+        0x1403C7C50 => .Some(.Popularity)
+        0x1403CC110 | 0x1404A0A30 | 0x14056F280 => .Some(.One)
+        0x1403CD0D0 => .Some(.ReleaseCountry)
+        0x1403CD910 => .Some(.Autonomy)
+        0x1403CDBF0 => .Some(.FocusTree)
+        0x1404A0950 => .Some(.ScoredVariable)
+        0x1404A0990 => .Some(.ScoredArray)
+        0x1404A09E0 => .Some(.Supply)
+        0x1404A0A40 => .Some(.RandomVariable)
+        0x1404BE2C0 => .Some(.TargetValue)
+        0x1404D0D60 => .Some(.Color)
+        0x141436880 => .Some(.OperativeEvent)
+        0x141436AD0 => .Some(.Event)
+        0x141436B00 | 0x141436F70 => .Some(.Flag)
+        0x142426550 => .Some(.Localization)
+        0x140309310 => .Some(.SwapCountryTraits)
+        0x1403C2120 => .Some(.CountryTrait)
+        0x1403C5260 => .Some(.SwapRulerTraits)
+        0x1403C9760 => .Some(.CaptureOperative)
+        0x1403CA100 => .Some(.CreateOperative)
+        0x1403CA8A0 => .Some(.Wargoal { expire: true })
+        0x1403CAC20 => .Some(.Wargoal { expire: false })
+        0x1403CD750 => .Some(.RemoveWargoal)
+        0x1404BE0F0 => .Some(.EquipmentAmount)
+        0x1403CEEF0 => .Some(.TransferLeaders)
+        0x140333F20 => .Some(.Resistance)
+        0x140334600 => .Some(.RemoveResistance)
+        0x1404b5fc0 => .Some(.ProjectCompletion)
+        0x1403C9C80 => .Some(.CompleteFocus)
+        0x1403CA0C0 => .Some(.Agency)
+        0x1403C4A00 => .Some(.PeaceConference)
+        0x1405723a0 => .Some(.Doctrine)
+        0x1403CC4E0 => if content.parser.same_word(class, "kill_operative") { .Some(.KillOperative) } else if content.parser.same_word(class, "turn_operative") { .Some(.TurnOperative) } else { .None }
+        _ => .None
+    }
+}
+
+/// How a key of a block is read.
+@derive(Copy)
+enum OwnValue {
+    One
+    Object(Node)
+    ObjectIfOpen(Node)
+    CurrentOrRaw
+    InvalidBlock
+    RawSkipIfOpen
+    ValueListRequired
+    RawListRequired
+    RawList
+    Trigger
+    BoundLocalization
+    Statements(Node)
+    Gender
+    OperativeState
+    Deferred
+}
+fn OwnReader.value(reader: OwnReader, key: str) -> Option<OwnValue> {
+    match reader {
+        .CaptureGeneral => match key { "province" | "country" => .Some(.One), _ => .None }
+        .ReleaseGeneral => match key { "target" | "province" => .Some(.One), _ => .None }
+        .ScientistRole => match key { "character" => .Some(.One), _ => .None }
+        .Mission => match key { "mission" => .Some(.One), _ => .None }
+        .MissionTooltip => match key { "mission" | "desc" => .Some(.One), _ => .None }
+        .DivisionTemplate => match key { "name" | "localization_key" | "priority" | "country" | "obsolete_change_date" | "colonial" | "force_allow_recruiting" | "obsolete" | "template_counter" | "ingame_set_template_counter" | "original_tag" | "allow_new_equipment" | "role" | "division_names_group" | "is_locked" | "foreign_template_tag" | "origin_type" | "override_model" | "is_army_hq" | "is_fake_intel_division" | "equipment_niche" | "allow_foreign_equipment" | "division_limit" => .Some(.One), "parent" => .Some(.ObjectIfOpen(Node.One)), "inherit" => .Some(.RawSkipIfOpen), "support" => .Some(.Object(Node.Units(.Support, .Point))), "regiments" => .Some(.Object(Node.Units(.Regiments, .Point))), "regimental_support" => .Some(.Object(Node.Units(.RegimentalSupport, .Point))), "not_allowed_equipment" => .Some(.Object(Node.EquipmentRestrictions)), "override_model_equipment_category_filter" => .Some(.CurrentOrRaw), "forbidden_equipment_types" => .Some(.Object(Node.One)), _ => .None }
+        .AddTemplateUnits => match key { "template_name" => .Some(.One), "regiments" => .Some(.Object(Node.Units(.Regiments, .Column))), "support" => .Some(.Object(Node.Units(.Support, .Column))), "regimental_support" => .Some(.Object(Node.Units(.RegimentalSupport, .Column))), _ => .None }
+        .ColonialTemplate => match key { "subject" => .Some(.One), "division_template" => .Some(.Object(Node.Keys(0x140BF5D60))), _ => .None }
+        .EquipmentVariant => match key { "type" | "version" | "creator" | "create_if_missing" | "version_name" | "license_creator" => .Some(.One), _ => .None }
+        .TraitTooltip => match key { "trait" | "show_modifiers" => .Some(.One), _ => .None }
+        .PolicyTooltip => match key { "policy" | "show_modifiers" => .Some(.One), _ => .None }
+        .Puppet => match key { "target" | "end_civil_wars" | "end_wars" => .Some(.One), _ => .None }
+        .CharacterName => match key { "name" | "character" => .Some(.One), _ => .None }
+        .CharacterNationality => match key { "target_country" | "character" => .Some(.One), _ => .None }
+        .SwapIdeas => match key { "days" | "remove_idea" | "add_idea" | "add_days" => .Some(.One), _ => .None }
+        .DecisionTooltip => match key { "decision" | "show_effect_tooltip" | "show_modifiers" => .Some(.One), _ => .None }
+        .WhitePeace => match key { "tooltip" | "message" | "tag" => .Some(.One), _ => .None }
+        .Popularity => match key { "ideology" | "popularity" => .Some(.One), _ => .None }
+        .ReleaseCountry => match key { "target" | "autonomous_state" | "autonomy_state" | "freedom_level" | "release_non_owned_controlled" | "force_change_controller_for_non_ally_controlled" => .Some(.One), _ => .None }
+        .Autonomy => match key { "target" | "autonomous_state" | "autonomy_state" | "freedom_level" | "end_civil_wars" | "end_wars" | "keep_subjects" => .Some(.One), _ => .None }
+        .FocusTree => match key { "tree" | "keep_completed" | "copy_completed_from" => .Some(.One), _ => .None }
+        .ScoredVariable => match key { "var" | "scorer" => .Some(.One), _ => .None }
+        .ScoredArray => match key { "array" | "scores" | "scorer" => .Some(.One), _ => .None }
+        .Supply => match key { "var" | "type" | "need" => .Some(.One), _ => .None }
+        .RandomVariable => match key { "min" | "max" | "var" | "integer" => .Some(.One), _ => .None }
+        .TargetValue => match key { "target" | "value" => .Some(.One), _ => .None }
+        .OperativeEvent => match key { "id" | "tooltip" | "trigger_for" | "months" | "days" | "hours" | "random_hours" | "random_days" | "random" | "set_from_from" | "originator" => .Some(.One), "recipient" | "set_from" | "set_root" => .Some(.One), _ => .None }
+        .Event => match key { "id" | "tooltip" | "trigger_for" | "months" | "days" | "hours" | "random_hours" | "random_days" | "random" | "set_from_from" | "originator" => .Some(.One), _ => .None }
+        .Flag => match key { "flag" | "value" | "days" => .Some(.One), _ => .None }
+        .SwapCountryTraits => match key { "ideology" | "remove" | "add" => .Some(.One), _ => .None }
+        .CountryTrait => match key { "ideology" | "trait" => .Some(.One), _ => .None }
+        .SwapRulerTraits => match key { "remove" | "add" => .Some(.One), _ => .None }
+        .CaptureOperative => match key { "captured_by" | "operative" | "ignore_death_chance" => .Some(.One), _ => .None }
+        .KillOperative => match key { "killed_by" | "operative" => .Some(.One), _ => .None }
+        .TurnOperative => match key { "turned_by" | "operative" => .Some(.One), _ => .None }
+        .CreateOperative => match key { "gfx" | "bypass_recruitment" | "available_to_spy_master" | "portrait_tag_override" | "id" | "name" | "female" | "skill" | "picture" | "portrait_path" | "rank" | "desc" | "experience" | "max_traits" | "custom_cost_text" | "link" | "government_in_exile_tag" | "promoted_from_unit" | "cooldown_reason" | "script_id" | "legacy_id" | "leader_modifier_enable_date" | "leader_cooldown_start_date" | "capture_date" | "captured" => .Some(.One), "nationalities" => .Some(.RawListRequired), "traits" => .Some(.RawList), "gender" => .Some(.Gender), "state" => .Some(.OperativeState), "flags" => .Some(.RawSkipIfOpen), "operation" => .Some(.ObjectIfOpen(Node.One)), "traits_to_remove" | "in_progress" | "trait_xp_factor" | "codename" | "mission" | "sub_unit_modifiers" | "dynamic_modifier" => .Some(.Deferred), _ => .None }
+        .Wargoal { expire } => match key { "type" => .Some(.InvalidBlock), "target" => .Some(.One), "expire" => if expire { .Some(.One) } else { .None }, _ => .None }
+        .RemoveWargoal => match key { "target" => .Some(.One), "type" => .Some(.InvalidBlock), _ => .None }
+        .EquipmentAmount => match key { "target" | "type" | "equipment" | "amount" | "new_prioritised" => .Some(.One), "old_prioritised" => .Some(.RawSkipIfOpen), _ => .None }
+        .TransferLeaders => match key { "target" | "size" | "source_organization" | "target_organization" | "stockpile_ratio" | "army_ratio" | "navy_ratio" | "air_ratio" => .Some(.One), "keep_unit_leaders" => .Some(.ValueListRequired), "keep_unit_leaders_trigger" => .Some(.Trigger), _ => .None }
+        .Resistance => match key { "id" | "tooltip" | "amount" | "days" | "occupied" | "occupier" => .Some(.One), _ => .None }
+        .RemoveResistance => match key { "clear" | "occupied" | "occupier" => .Some(.One), _ => .None }
+        .ProjectCompletion => match key { "state" | "project" | "show_modifiers" | "scientist" => .Some(.One), "iteration_output" => .Some(.Statements(Node.IterationOutput)), _ => .None }
+        .CompleteFocus => match key { "focus" | "use_side_message" => .Some(.One), "originator_name" => .Some(.BoundLocalization), _ => .None }
+        .Agency => match key { "name" | "icon" => .Some(.One), _ => .None }
+        .PeaceConference => match key { "tooltip" | "message" | "tag" | "winner_scope" | "loser_scope" | "score_factor" => .Some(.One), _ => .None }
+        .Doctrine => match key { "track" | "folder" | "sub_doctrine" => .Some(.One), _ => .None }
+        _ => .None
+    }
+}
+
+/// What the effects inside a block are asked of.
+@derive(Copy)
+enum ScopePolicy { Set(content.script.scopes.ScopeKind), Any, Preserve, Unknown }
+fn scope_policy(reader: u64) -> ScopePolicy {
+    match reader {
+        0x14030F870 | 0x14030F9D0 | 0x14143CF50 | 0x14143D0D0 => .Set(.Character)
+        0x1403205a0 | 0x140320700 => .Set(.PurchaseContract)
+        0x140320820 | 0x1403208a0 | 0x1403C6920 | 0x1403C7260 | 0x1403C9D60 | 0x1403CB280 | 0x1403CC5D0 => .Set(.Country)
+        0x140333D90 | 0x1403C6A80 => .Set(.State)
+        0x14047e4a0 | 0x14047e600 => .Set(.Unit)
+        0x14144C0A0 | 0x14144C220 => .Set(.IndustrialOrganisation)
+        0x1403CB7B0 => .Any
+        0x140309B60 | 0x14033C050 | 0x14033c620 | 0x14033CAD0 | 0x1403C6670 | 0x1403C76B0 | 0x1403C7830 | 0x1403C79E0 | 0x1403C95A0 | 0x1403CAF50 | 0x1403CAFD0 | 0x1403CB4F0 | 0x1403CBA70 | 0x1403CC020 | 0x1403CC710 | 0x1403CD370 | 0x1403CD420 | 0x1403CDAD0 | 0x1403CE890 | 0x1403CEB20 | 0x1403CF5D0 | 0x14047e770 | 0x1404D0D10 | 0x140572230 | 0x140572280 | 0x1405722d0 | 0x141436c90 | 0x140588290 => .Preserve
+        _ => .Unknown
+    }
+}

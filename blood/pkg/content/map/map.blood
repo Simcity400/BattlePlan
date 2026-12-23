@@ -1,3 +1,4 @@
+/// Provinces: their definitions and the map's picture of them.
 namespace content.map
 
 @derive(Copy, Eq)
@@ -34,8 +35,138 @@ pub struct Definitions {
     pub provinces: std.BTreeMap<u32, ProvinceDefinition>
 }
 
-pub fn read_definitions(input: [u8]) -> Definitions fails { content.Failure } { sys.missing() }
-pub fn province_terrains(input: [u8]) -> std.BTreeMap<u32, Vec<u8>> fails { content.Failure } { sys.missing() }
-pub fn read_country_colors(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> CountryColors needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn load_definitions(layers: content.layers.Layers) -> std.BTreeMap<u32, ProvinceDefinition> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn load(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> MapData needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// One line of `definition.csv` as the game reads it.
+@derive(Eq)
+pub struct DefinitionRow {
+    /// Counted from 1.
+    pub line: u64
+    pub id: u16
+    pub rgb: [u8; 3]
+    pub kind: Vec<u8>
+    pub coastal: bool
+    pub terrain: Vec<u8>
+    pub continent: u8
+}
+
+pub fn DefinitionRow.kind(row: DefinitionRow) -> Option<ProvinceKind> {
+    if row.kind.view_of() == b"land" { .Some(.Land) } else if row.kind.view_of() == b"sea" { .Some(.Sea) } else if row.kind.view_of() == b"lake" { .Some(.Lake) } else { .None }
+}
+
+/// A whole number at the start of a text, as C's `atoi` reads it.
+pub fn engine_number(field: [u8]) -> i64 {
+    let at: u64 = 0
+    while at < field.len() && (field[at] == ' ' || field[at] >= 9 && field[at] <= 13) { at += 1 }
+    let negative = at < field.len() && field[at] == '-'
+    if at < field.len() && (field[at] == '-' || field[at] == '+') { at += 1 }
+    let value: i64 = 0
+    while at < field.len() && field[at] >= '0' && field[at] <= '9' {
+        value = value.saturating_mul(10).saturating_add((field[at] - '0').to_i64())
+        at += 1
+    }
+    std.num.clamp(if negative { -value } else { value }, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+}
+
+pub fn definition_rows(input: [u8]) -> Vec<DefinitionRow> fails { content.Failure } {
+    let text = content.parser.c_string(input)
+    let rows: Vec<DefinitionRow> = []
+    let (start, line): (u64, u64) = (0, 0)
+    while start <= text.len() {
+        let stop = std.bytes.find_byte(text, start, text.len(), '\n')
+        let end = std.bytes.find_byte(text, start, stop, '\r')
+        line += 1
+        // Where each of the first eight columns begins and ends.
+        let columns: Vec<(u64, u64)> = Vec.with_capacity(8)
+        let from = start
+        while columns.len() < 8 {
+            let to = std.bytes.find_byte(text, from, end, ';')
+            columns.push((from, to))
+            if to >= end { break }
+            from = to + 1
+        }
+        start = stop + 1
+        if columns.len() < 3 { continue }
+        if columns.len() == 3 { fail content.Failure.content("definition.csv line $line has three columns; the native blue channel is not determined by the file") }
+        rows.push(DefinitionRow {
+            line
+            id: engine_number(text[columns[0].0..]).to_u16()
+            rgb: [engine_number(text[columns[1].0..]).to_u8(), engine_number(text[columns[2].0..]).to_u8(), engine_number(text[columns[3].0..]).to_u8()]
+            kind: if columns.len() > 4 { text[columns[4].0..columns[4].1].to_vec() } else { [] }
+            coastal: columns.len() > 5 && text[columns[5].0..columns[5].1] == b"true"
+            terrain: if columns.len() > 6 { text[columns[6].0..columns[6].1].to_vec() } else { std.bytes.of_str("unknown") }
+            continent: if columns.len() > 7 { engine_number(text[columns[7].0..]).to_u8() } else { 0 }
+        })
+    }
+    rows
+}
+/// Fails unless each province stands at the place of its number.
+pub fn require_positions(rows: [DefinitionRow]) fails { content.Failure } {
+    for at in 0..rows.len() {
+        if rows[at].id.to_u64() != at {
+            fail content.Failure.content("definition.csv line ${rows[at].line} declares province ${rows[at].id} at native record $at; records whose ID differs from their position are unsupported")
+        }
+    }
+}
+
+pub fn read_definitions(input: [u8]) -> Definitions fails { content.Failure } { Definitions { provinces: defined_provinces(definition_rows(input)?)? } }
+priv fn defined_provinces(rows: [DefinitionRow]) -> std.BTreeMap<u32, ProvinceDefinition> fails { content.Failure } {
+    require_positions(rows)?
+    if rows.is_empty() { fail content.Failure.content("definition.csv contains no provinces") }
+    let provinces: std.BTreeMap<u32, ProvinceDefinition> = std.BTreeMap.new()
+    for row in rows {
+        let .Some(kind) = row.kind() else {
+            fail content.Failure.content("definition.csv line ${row.line} has province kind ${game.text.quoted(std.text.from_utf8_lossy(row.kind))}, which the game stores as kind 1; the map does not support it")
+        }
+        provinces.insert(row.id.to_u32(), ProvinceDefinition { id: row.id.to_u32(), rgb: row.rgb, kind, continent: row.continent })
+    }
+    provinces
+}
+/// The terrain each province's line names.
+pub fn province_terrains(input: [u8]) -> std.BTreeMap<u32, Vec<u8>> fails { content.Failure } {
+    let rows = definition_rows(input)?
+    require_positions(rows)?
+    let terrains: std.BTreeMap<u32, Vec<u8>> = std.BTreeMap.new()
+    for row in rows { terrains.insert(row.id.to_u32(), row.terrain.clone()) }
+    terrains
+}
+
+/// The definitions, with the provinces the game makes up, and the picture.
+pub fn read_provinces(layers: content.layers.Layers) -> (std.BTreeMap<u32, ProvinceDefinition>, content.map.raster.ProvinceRaster) needs { content.Reading } fails { content.Failure } {
+    let files = content.map.terrain.read_default_map(layers)?
+    let rows = definition_rows(layers.read(files.file("definitions")?)?)?
+    let provinces = defined_provinces(rows)?
+    let picture = layers.read(files.file("provinces")?)?
+    let raster = content.map.raster.ProvinceRaster.read(rows, content.map.bitmap.NativeBitmap.decode(picture)?)?
+    if raster.count > 65_536 { fail content.Failure.content("65537 province records exceed the native u16 province IDs") }
+    for (id, rgb) in raster.added { provinces.insert(id, ProvinceDefinition { id, rgb, kind: .Land, continent: 0 }) }
+    (provinces, raster)
+}
+pub fn load_definitions(layers: content.layers.Layers) -> std.BTreeMap<u32, ProvinceDefinition> needs { content.Reading } fails { content.Failure } {
+    let (provinces, _) = read_provinces(layers)?
+    provinces
+}
+pub fn load(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> MapData needs { content.Reading } fails { content.Failure } {
+    let (definitions, raster) = read_provinces(layers)?
+    MapData { width: raster.runs.width.to_u32(), height: raster.runs.height.to_u32(), province_ids: raster.runs.top_down(), definitions, country_colors: read_country_colors(layers, names)? }
+}
+
+/// For each level of autonomy whether its countries show the colour of their overlord.
+pub fn read_country_colors(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> CountryColors needs { content.Reading } fails { content.Failure } {
+    let colors = CountryColors { use_overlord_color: std.BTreeMap.new() }
+    for path in content.layers.script_files(layers, "common/autonomous_states/", ".txt")? {
+        for item in content.script.autonomy_definitions.settled_definitions(layers.words(), layers.read(path)?, names)? {
+            let .Some(fields) = item.value.items() else { continue }
+            let id: Option<str> = .None
+            let inherit = false
+            for field in fields {
+                if field.keyword_is("id") {
+                    let said = field.value.read_str() catch { refused => fail content.Failure.content("autonomy id: ${refused.why()}") }
+                    id = .Some(said)
+                } else if field.keyword_is("use_overlord_color") && field.value.scalar() is .Some(text) && content.parser.read_bool(text) is .Some(said) {
+                    inherit = said
+                }
+            }
+            if move id is .Some(name) { colors.use_overlord_color.insert(std.bytes.of_str(name), inherit) } else { fail content.Failure.content("autonomy_state has no id") }
+        }
+    }
+    colors
+}

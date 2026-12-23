@@ -1,12 +1,14 @@
+/// How the body of a trigger is read.
 namespace content.script.trigger_grammar
 
-@derive(Eq)
+@derive(Copy, Eq, Hash)
 pub enum Node {
     Top
     Tactic
     Trigger
     Modifier
     BoundLocalization
+    /// The number is that of the conditional's `limit` in the shaper.
     Conditional(u64)
     Limit(u64)
     Class(u32, content.script.trigger_keys.KeyReader)
@@ -16,9 +18,288 @@ pub enum Node {
     ScalarFields
 }
 
-pub struct Shaper {}
+/// What the first `limit` of a conditional holds. Only an empty one is read into again.
+@derive(Eq)
+priv enum Limit { Empty, Children, Unknown(str) }
 
-pub fn Shaper.new(names: Option<content.script.key_names.KeyNames>) -> Shaper { sys.missing() }
-pub fn Shaper.set_names(mut shaper: Shaper, names: content.script.key_names.KeyNames) { sys.missing() }
-pub fn Shaper.needs_names(shaper: Shaper, node: Node, field: content.script.native.Field) -> bool { sys.missing() }
-pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> { sys.missing() }
+pub struct Shaper {
+    priv limits: Vec<Limit>
+    words: view content.script.Vocabulary
+    names: Option<view content.script.key_names.KeyNames>
+}
+
+pub fn Shaper.new(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>) -> Shaper { Shaper { limits: [], words, names } }
+pub fn Shaper.set_names(mut shaper: Shaper, names: content.script.key_names.KeyNames) { shaper.names = .Some(names) }
+
+/// Whether nobody can say how the field is read without the names of the content.
+pub fn Shaper.needs_names(shaper: Shaper, node: Node, field: content.script.native.Field) -> bool {
+    if shaper.names is .Some(_) { return false }
+    let key = field.word()
+    match node {
+        .Limit(_) | .Trigger | .Modifier => shaper.load_is_unknown(field)
+        .Conditional(_) => key != "limit" && shaper.load_is_unknown(field)
+        .Class(token, reader) => {
+            let list: u16 = match reader { .ThenLoadKey(list) => list, .Only(list) => list, _ => 0 }
+            if content.script.trigger_keys.own_key(list, key) is .Some(own) {
+                return own == .Value && key == "building" && (try shaper.words.fixed_of(token)) is .Ok(.Some(.NonDamagedBuildingLevelTrigger | .AnyProvinceBuildingLevelTrigger))
+            }
+            reader is .ThenLoadKey(_) && shaper.load_is_unknown(field)
+        }
+        _ => false
+    }
+}
+priv fn Shaper.load_is_unknown(shaper: Shaper, field: content.script.native.Field) -> bool { content.script.key_names.load_key(shaper.words, .None, field) is .Unknown(_) }
+
+pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> { shaper.shape_word(node, field, field.word()) }
+
+priv fn Shaper.shape_word(mut shaper: Shaper, node: Node, field: content.script.native.Field, key: str) -> content.script.native.Shape<Node> {
+    match node {
+        .KeyReader(address) => shaper.native_key(address, field, key)
+        .Mtth => if key == "modifier" { .Body(Node.Modifier) } else { .One }
+        .CollectionOperator => collection_operator(field, key)
+        .ScalarFields => .One
+        .Top => if field.key.c_str() == b"phases" { .List } else { .Object(Node.Tactic) }
+        .Tactic => match key {
+            "base" => .Object(Node.Mtth)
+            "trigger" => .Body(Node.Trigger)
+            "is_attacker" | "active" | "picture" | "phase" | "display_phase" | "countered_by" | "only_show_for" | "aggressiveness" => .One
+            _ => if effect_slot(key) is .Some(_) { .One } else { .Skip }
+        }
+        .Modifier => if key is "factor" | "add" { .One } else { shaper.load(field, key) }
+        .BoundLocalization => if key == "localization_key" { .One } else { .ObjectIfOpen(Node.BoundLocalization) }
+        .Conditional(index) => {
+            if key != "limit" { return shaper.load(field, key) }
+            match shaper.limits[index] {
+                .Empty => .Body(Node.Limit(index))
+                .Children => .Skip
+                .Unknown(why) => .Unsettled("a conditional trigger reads a later limit only into an empty one, and whether the first holds a child is not known here: $why")
+            }
+        }
+        .Limit(index) => {
+            let load = content.script.key_names.load_key(shaper.words, shaper.names, field)
+            shaper.note_child(index, load)
+            shaper.trigger_field(field, key, load)
+        }
+        .Class(token, reader) => {
+            let list: u16 = match reader { .ThenLoadKey(list) => list, .Only(list) => list, _ => 0 }
+            if content.script.trigger_keys.own_key(list, key) is .Some(own) {
+                return if own == .Value { shaper.body_value(token, field, key) } else { .ObjectIfOpen(Node.BoundLocalization) }
+            }
+            match reader {
+                .Only(_) => .Skip
+                .Native(address) => shaper.native_key(address, field, key)
+                .Refused(_) => match (try shaper.words.trigger_name(token)) {
+                    .Ok(name) => refuse_reader(name ?? "$token")
+                    .Err(refused) => .Unsettled(refused.why)
+                }
+                .ThenLoadKey(_) => shaper.load(field, key)
+            }
+        }
+        .Trigger => shaper.load(field, key)
+    }
+}
+
+priv fn Shaper.load(mut shaper: Shaper, field: content.script.native.Field, key: str) -> content.script.native.Shape<Node> {
+    let load = content.script.key_names.load_key(shaper.words, shaper.names, field)
+    shaper.trigger_field(field, key, load)
+}
+
+priv fn Shaper.conditional(mut shaper: Shaper) -> content.script.native.Shape<Node> {
+    shaper.limits.push(.Empty)
+    .Body(Node.Conditional(shaper.limits.len() - 1))
+}
+
+priv fn Shaper.note_child(mut shaper: Shaper, index: u64, load: content.script.key_names.Load) {
+    if shaper.limits[index] == .Children { return }
+    if load.adds_child() == .Some(true) {
+        shaper.limits[index] = .Children
+    } else if load is .Unknown(why) && shaper.limits[index] == .Empty {
+        shaper.limits[index] = .Unknown(why.clone())
+    }
+}
+
+priv fn refuse_reader(name: str) -> content.script.native.Shape<Node> { .Unsettled("unported trigger reader for $name") }
+priv fn refuse_field(field: content.script.native.Field) -> content.script.native.Shape<Node> { refuse_reader(content.script.native.lossy(field.key.c_str())) }
+
+priv fn Shaper.trigger_field(mut shaper: Shaper, field: content.script.native.Field, key: str, move load: content.script.key_names.Load) -> content.script.native.Shape<Node> {
+    match move load {
+        .Conditional => shaper.conditional()
+        .Coded(token, reader) => {
+            if key == "if" { return shaper.conditional() }
+            match reader {
+                .Assign | .Comparison => .One
+                .Body => shaper.class(token, false)
+                .Own(address) => shaper.own_value(token, address, field)
+            }
+        }
+        .Scope => .Body(Node.Trigger)
+        .OneValue => .One
+        .Invalid => .Skip
+        .Unknown(why) => {
+            if !field.opens() && !field.skips_block() { return .One }
+            match (try shaper.words.registry()) {
+                .Err(refused) => .Reported {
+                    kind: .Refused
+                    report: "a trigger is read without its trigger readers, so what it decides is not known: ${refused.why}"
+                    read: content.script.native.untraced_plain(field)
+                }
+                .Ok(_) => .Unsettled("trigger dispatch reads it as a scope's body, one value or an invalid key's skip, and which is not known here: $why")
+            }
+        }
+    }
+}
+
+/// The body of a trigger with keys of its own.
+priv fn Shaper.class(shaper: Shaper, token: u32, if_open: bool) -> content.script.native.Shape<Node> {
+    match (try content.script.trigger_keys.key_reader(shaper.words, token)) {
+        .Ok(reader) => if if_open { .ObjectIfOpen(Node.Class(token, reader)) } else { .Body(Node.Class(token, reader)) }
+        .Err(refused) => .Unsettled(refused.why)
+    }
+}
+
+/// The value of a trigger whose class reads it itself; the address names the reader.
+priv fn Shaper.own_value(shaper: Shaper, token: u32, address: u64, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match address {
+        0x1404540c0 | 0x141446060 | 0x14049F250 | 0x14049F6A0 | 0x14049FAF0 | 0x14049FF40 | 0x1404A0390 => shaper.class(token, false)
+        0x140454140 | 0x140454290 | 0x140454870 | 0x1414461e0 | 0x14046ACF0 | 0x14046ADF0 => shaper.class(token, true)
+        0x140490D60 => .RawList
+        0x14056E240 => .Expression
+        0x140454190 | 0x1404545b0 | 0x140454860 | 0x1404C1810 => .One
+        0x140490D00 => .Current
+        0x1404540d0 => if field.opens() { .SkipIfOpen } else { .One }
+        0x140477CA0 => if field.compares() { .One } else { shaper.class(token, false) }
+        0x140477CC0 => if field.opens() { shaper.class(token, false) } else { .One }
+        0x140497D20 => if field.opens() { refuse_field(field) } else { .One }
+        _ => refuse_field(field)
+    }
+}
+
+/// The value of one of a trigger's own keys.
+priv fn Shaper.body_value(shaper: Shaper, token: u32, field: content.script.native.Field, key: str) -> content.script.native.Shape<Node> {
+    let selector = match (try shaper.words.fixed_of(token)) { .Ok(selector) => selector, .Err(refused) => return .Unsettled(refused.why) }
+    let .Some(trigger) = selector else { return .One }
+    let opens = field.opens()
+    match trigger {
+        .AnyCountryOfTrigger | .AnyCountryWithOriginalTagOfTrigger | .AnyOtherCountryOfTrigger | .AnyOtherCountryWithOriginalTagOfTrigger | .AllCountryOfTrigger | .AnyStateOfTrigger => if key == "target" && opens { .ValueList } else { .One }
+        .HasResourcesInCollectionTrigger | .AnyCollectionElementTrigger | .AllCollectionElementsTrigger => if key == "collection" { collection(field) } else { .One }
+        .CollectionContainsTrigger => if key == "collection" { collection(field) } else if key == "countries" && opens { .ValueList } else { .One }
+        .IsPowerBalanceInRangeTrigger => if key is "id" | "range" { .Current } else { .One }
+        .IsPowerBalanceSideActiveTrigger => if key is "id" | "side" { .Current } else { .One }
+        .HasPowerBalanceTrigger | .HasPowerBalanceModifierTrigger | .PowerBalanceValueTrigger | .PowerBalanceDailyChangeTrigger | .PowerBalanceWeeklyChangeTrigger => if key == "id" { .Current } else { .One }
+        .NumPlanesStationedInRegionsTrigger => if key == "regions" { .RawList } else { .One }
+        .HasResourcesRightsTrigger => if key == "resources" { .RawList } else { .One }
+        .NumDivisionsInStatesTrigger | .NumBattalionsInStatesTrigger => if key is "states" | "types" | "exclude" { .RawList } else { .One }
+        .NavalStrengthComparisonTrigger => if key == "sub_unit_def_weights" { .Object(Node.ScalarFields) } else { .One }
+        .HasAvailableIdeaWithTraitsTrigger | .HasAllowedIdeaWithTraitsTrigger => if key is "idea" | "ignore" && opens { .RawList } else { .One }
+        .AmountTakenIdeasTrigger => if key is "categories" | "slots" && opens { .CheckedList { stores_value: false } } else { .One }
+        .NonDamagedBuildingLevelTrigger => if key == "building" { shaper.building(field, false, "140491A40") } else { .One }
+        .ArmyManpowerInStateTrigger | .DivisionsInBorderStateTrigger => if key == "type" && opens { .Skip } else { .One }
+        .CareerProfileCheckRatioTrigger | .CareerProfileCheckPlaythroughRatioTrigger => if key == "compare" && !is_comparison(field) { .Skip } else { .One }
+        .AnyProvinceBuildingLevelTrigger => match key {
+            "province" => .Object(Node.KeyReader(0x140491320))
+            "building" => shaper.building(field, true, "140491100")
+            "level" => if field.compares() { .One } else { .Skip }
+            _ => .One
+        }
+        .HasLicenseTrigger => if key == "equipment" { .Object(Node.KeyReader(0x1414C4850)) } else { .One }
+        .CanBuildRailwayTrigger | .HasRailwayConnectionTrigger => match key {
+            "path" => .RawList
+            "controller_priority" => .Object(Node.Mtth)
+            _ => .One
+        }
+        .CollectionSizeTrigger => if key == "input" { collection(field) } else { .One }
+        .CountInCollectionTrigger => match key {
+            "collection" => collection(field)
+            "buildings" => .RawList
+            "unit_category" => if opens { .CheckedList { stores_value: true } } else { .One }
+            "unit" => if opens { .Skip } else { .One }
+            _ => .One
+        }
+        _ => .One
+    }
+}
+
+priv fn Shaper.native_key(shaper: Shaper, address: u64, field: content.script.native.Field, key: str) -> content.script.native.Shape<Node> {
+    match address {
+        0x14045AC70 => if !(key is "tooltip" | "var") && field.opens() { .Expression } else { .One }
+        0x140456ff0 | 0x140457940 | 0x14045A7F0 | 0x14045FF80 | 0x140491C10 | 0x140458040 | 0x1403C9110 | 0x140457BC0 | 0x1404571a0 | 0x140457AB0 | 0x14045A250 | 0x1404A0810 | 0x140477D70 => .One
+        0x140456DB0 | 0x14045FD00 => if key == "compare" && !is_comparison(field) { .Skip } else { .One }
+        0x1403CC550 => if key == "var_list" { .List } else { .One }
+        0x1403CC150 => if key == "text" { .RawText } else { .One }
+        0x140491320 => if key is "id" | "all_provinces" | "limit_to_coastal" | "limit_to_border" | "limit_to_naval_base" | "limit_to_victory_point" { .One } else { .Skip }
+        0x1414C4850 => if key is "type" | "version" | "creator" | "create_if_missing" | "version_name" | "license_creator" { .One } else { .Skip }
+        0x140A6A4C0 => match key {
+            "name" => .ObjectIfOpen(Node.BoundLocalization)
+            "operators" => if field.opens() { .Statements(Node.CollectionOperator) } else { .Skip }
+            "input" => .One
+            _ => .Skip
+        }
+        _ => refuse_field(field)
+    }
+}
+
+priv fn collection_operator(field: content.script.native.Field, key: str) -> content.script.native.Shape<Node> {
+    if field.key.text.len() == 0 { return if field.opens() { .Skip } else { .One } }
+    match key {
+        "limit" => .Body(Node.Trigger)
+        "country_and_all_subjects" | "owned_states" | "controlled_states" | "faction_members" => .RawSkip
+        _ => .Skip
+    }
+}
+priv fn collection(field: content.script.native.Field) -> content.script.native.Shape<Node> { if field.opens() { .Object(Node.KeyReader(0x140A6A4C0)) } else { .One } }
+
+/// A building that must stand in a province, or must not; another one is passed over.
+priv fn Shaper.building(shaper: Shaper, field: content.script.native.Field, provincial: bool, reader: str) -> content.script.native.Shape<Node> {
+    let .Some(names) = shaper.names else { return refuse_field(field) }
+    let .Some(name) = field.value.lookup() else { return .Skip }
+    match names.province_buildings.get_cloned(content.parser.lower(name)) {
+        .Some(.Some(value)) => if value == provincial { .One } else { .Skip }
+        .Some(.None) => .Unsettled("ambiguous provincial building in ${content.script.native.lossy(field.key.c_str())} ($reader)")
+        .None => .Skip
+    }
+}
+
+priv fn is_comparison(field: content.script.native.Field) -> bool { field.value_word() is "greater_than" | "less_than" | "equals" | "not_equals" | "greater_than_or_equals" | "less_than_or_equals" }
+
+/// Makes groups that are written as one value the empty groups that the game reads, and says so. The tooltips of
+/// `custom_trigger_tooltip` are taken out, because they are no conditions.
+pub fn empty_scalar_groups(place: str, mut items: Vec<content.parser.Item>, mut logged: Vec<str>) { normalise_trigger_body(place, mut items, mut logged, false) }
+
+pub fn normalise_trigger_body(place: str, mut items: Vec<content.parser.Item>, mut logged: Vec<str>, tooltip_bindings: bool) {
+    for item in mut items { normalise_trigger(place, mut item, mut logged, tooltip_bindings) }
+}
+priv fn normalise_trigger(place: str, mut item: content.parser.Item, mut logged: Vec<str>, tooltip_bindings: bool) {
+    let word = if item.keyword() is .Some(keyword) { content.script.native.fold_word(keyword) } else { "" }
+    let custom_tooltip = word == "custom_trigger_tooltip"
+    let bindings = custom_tooltip || word == "custom_override_tooltip"
+    match std.mem.replace(mut item.value, .Block([])) {
+        .Scalar(text) => {
+            if word is "and" | "or" | "not" | "custom_trigger_tooltip" {
+                let key = if item.key is .Some(key) { content.script.native.lossy(key) } else { "" }
+                logged.push("$place: $key = ${content.script.native.lossy(text)} is not a block: the group reader reports an error and reads no child, and the game keeps the empty group")
+            } else {
+                item.value = .Scalar(text)
+            }
+        }
+        .Block(children) => {
+            if custom_tooltip && !tooltip_bindings { children.retain { child => !is_tooltip(child) } }
+            for child in mut children { if !(tooltip_bindings && bindings && is_tooltip(child)) { normalise_trigger(place, mut child, mut logged, tooltip_bindings) } }
+            item.value = .Block(children)
+        }
+        .Tagged { tag, items } => { item.value = .Tagged { tag, items } }
+    }
+}
+priv fn is_tooltip(item: content.parser.Item) -> bool { item.keyword_is("tooltip") || item.keyword_is("not_tooltip") }
+
+/// The place of an effect that a combat tactic has.
+pub fn effect_slot(keyword: str) -> Option<u64> {
+    match keyword {
+        "combat_width" => .Some(0)
+        "attacker_movement_speed" => .Some(1)
+        "attacker" => .Some(2)
+        "attacker_org_damage_modifier" => .Some(3)
+        "defender" => .Some(4)
+        "defender_org_damage_modifier" => .Some(5)
+        _ => .None
+    }
+}

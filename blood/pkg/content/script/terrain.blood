@@ -1,12 +1,14 @@
+/// Kinds of terrain, and what the map's colours stand for.
 namespace content.script.terrain
 
 @derive(Eq, Default)
 pub struct TerrainDefinitions {
     pub categories: Vec<TerrainCategory>
+    /// By the colour's place in the palette of the terrain picture.
     pub palette: std.BTreeMap<u8, TerrainType>
     pub skipped: Vec<str>
 }
-
+/// The files that `map/default.map` names.
 @derive(Eq, Default)
 pub struct DefaultMap {
     pub definitions: str
@@ -18,7 +20,6 @@ pub struct DefaultMap {
     pub tree_indices: Vec<u8>
     pub other: Vec<(str, str)>
 }
-
 @derive(Eq)
 pub struct TerrainCategory {
     pub name: Vec<u8>
@@ -29,13 +30,14 @@ pub struct TerrainCategory {
     pub combat_support_width: i64
     pub supply_flow_penalty_factor: i64
     pub modifiers: content.script.modifiers.Modifiers
+    /// What it does to single kinds of units.
     pub classes: Vec<(Vec<u8>, content.script.modifiers.Modifiers)>
     pub minimum_seazone_dominance: i64
     pub common_adjuster: TerrainAdjuster
     pub class_adjusters: Vec<TerrainAdjuster>
+    /// The bits of four floats.
     pub color: Result<[u32; 4], str>
 }
-
 @derive(Eq)
 pub struct TerrainType {
     pub name: str
@@ -44,15 +46,275 @@ pub struct TerrainType {
     pub perm_snow: bool
     pub spawn_city: bool
 }
-
 @derive(Copy, Eq, Default)
-pub struct TerrainAdjuster {
-    pub movement: i64
-    pub attack: i64
-    pub defence: i64
+pub struct TerrainAdjuster { pub movement: i64, pub attack: i64, pub defence: i64 }
+
+pub const DEFINITIONS_DIRECTORY: str = "common/terrain"
+
+pub fn TerrainCategory.color(category: TerrainCategory) -> [f32; 4] fails { content.Refused } {
+    match category.color {
+        .Ok(bits) => [std.f32.from_bits(bits[0]), std.f32.from_bits(bits[1]), std.f32.from_bits(bits[2]), std.f32.from_bits(bits[3])]
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
+priv fn TerrainAdjuster.apply(mut adjuster: TerrainAdjuster, fields: [content.parser.Item]) {
+    for field in fields {
+        let .Some(value) = content.script.modifiers.read_fixed5(field) else { continue }
+        match word_of(field) {
+            "movement" => { adjuster.movement = value }
+            "attack" => { adjuster.attack = value }
+            "defence" => { adjuster.defence = value }
+            _ => ()
+        }
+    }
+}
+priv fn word_of(item: content.parser.Item) -> str { if item.keyword() is .Some(keyword) { content.script.native.fold_word(keyword) } else { "" } }
+priv fn members(item: content.parser.Item) -> Vec<view content.parser.Item> from { item } {
+    let members: Vec<view content.parser.Item> = []
+    if item.value.items() is .Some(items) {
+        for at in 0..items.len() {
+            let member: view content.parser.Item = items[at]
+            members.push(member)
+        }
+    }
+    members
 }
 
-pub fn TerrainDefinitions.category(terrain_definitions: TerrainDefinitions, name: [u8]) -> Option<u64> { sys.missing() }
-pub fn TerrainDefinitions.append(mut terrain_definitions: TerrainDefinitions, bytes: [u8]) fails { content.Failure } { sys.missing() }
-pub fn DefaultMap.file(default_map: DefaultMap, key: str) -> str fails { content.Failure } { sys.missing() }
-pub fn TerrainCategory.color(terrain_category: TerrainCategory) -> [f32; 4] fails { content.Refused } { sys.missing() }
+pub fn TerrainDefinitions.category(definitions: TerrainDefinitions, name: [u8]) -> Option<u64> {
+    for at in 0..definitions.categories.len() { if content.parser.same_word(definitions.categories[at].name, name) { return .Some(at) } }
+    .None
+}
+/// The category of a sea, by its name if it has one.
+pub fn TerrainDefinitions.naval_category(definitions: TerrainDefinitions, naval_terrain: Option<str>) -> Option<u64> {
+    if naval_terrain is .Some(name) && definitions.category(name) is .Some(found) { return .Some(found) }
+    definitions.category("ocean")
+}
+
+@derive(Copy)
+priv enum Node { Top, Categories, Terrains, Category, Class, Adjuster, Graphics, Statements, Modifier(content.script.modifiers.Node) }
+
+/// Reads the next file of terrain definitions.
+pub fn TerrainDefinitions.append(mut definitions: TerrainDefinitions, words: content.script.Vocabulary, bytes: [u8]) fails { content.Failure } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(.Top), .None, { node, field =>
+        match node {
+            .Top => match field.word() { "terrain" => .Object(Node.Terrains), "categories" => .Object(Node.Categories), _ => .Skip }
+            .Categories => .Object(Node.Category)
+            .Terrains => .Object(Node.Graphics)
+            .Category => if move category_field(field.word(), field.opens()) is .Some(shape) { shape } else { modifier_shape(.Modifier, field, mut undecided) }
+            .Class => if field.keyword_is("units") { .Object(Node.Adjuster) } else { modifier_shape(.Modifier, field, mut undecided) }
+            .Adjuster => if field.word() is "attack" | "defence" | "movement" { .One } else { .Skip }
+            .Graphics => match field.word() { "color" => .List, "type" | "texture" | "perm_snow" | "spawn_city" => .One, _ => .Skip }
+            .Statements => {
+                if field.fresh && !field.opens() {
+                    .One
+                } else {
+                    undecided.push(content.script.modifiers.Undecided.untraced(field, "the terrain building-level statement reader"))
+                    .Skip
+                }
+            }
+            .Modifier(node) => modifier_shape(node, field, mut undecided)
+        }
+    })
+    if undecided.len() > 0 { fail content.Failure.content("terrain: ${undecided[0].text()}") }
+    if read.unsettled is .Some(cause) { fail content.Failure.content("terrain: ${cause.text()}; the rest of the file is unknown") }
+    for misread in read.misreads { definitions.skipped.push(misread.text()) }
+    for section in read.items {
+        let word = word_of(section)
+        for entry in members(section) {
+            if word == "categories" { definitions.read_category(entry) } else if word == "terrain" { definitions.read_terrain(entry) }
+        }
+    }
+}
+priv fn modifier_shape(node: content.script.modifiers.Node, field: content.script.native.Field, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<Node> {
+    content.script.modifiers.shape(node, field, { _ => .None }, mut undecided).map({ node => Node.Modifier(node) })
+}
+/// How a field of a category is read, or nothing if it is a modifier.
+priv fn category_field(key: str, opens: bool) -> Option<content.script.native.Shape<Node>> {
+    match key {
+        "movement_cost" | "combat_width" | "combat_support_width" | "minimum_seazone_dominance" | "ai_terrain_importance_factor" | "match_value" | "supply_flow_penalty_factor" | "is_water" | "inland_sea" | "naval_terrain" | "worth" | "sound_type" => .Some(.One)
+        "color" => .Some(.Color)
+        "units" => .Some(.Object(Node.Adjuster))
+        "buildings_max_level" => .Some(.Object(Node.Statements))
+        _ => if opens { .Some(.Object(Node.Class)) } else { .None }
+    }
+}
+
+priv fn TerrainDefinitions.read_category(mut definitions: TerrainDefinitions, entry: content.parser.Item) {
+    let name: Vec<u8> = entry.key.clone() ?? []
+    let what = "terrain category ${content.script.native.lossy(name)}"
+    let values: [i64; 4] = [0, 0, 0, 0]
+    let color = content.script.color_reads.ColorReads.new()
+    let category = TerrainCategory {
+        name, naval: false, control_weight: .Some(0), movement_cost: 0, combat_width: 0, combat_support_width: 0, supply_flow_penalty_factor: 0
+        modifiers: content.script.modifiers.Modifiers.default(), classes: [], minimum_seazone_dominance: 0, common_adjuster: TerrainAdjuster.default(), class_adjusters: [], color: .Err("")
+    }
+    for field in members(entry) {
+        let opens = field.value.items() is .Some(_)
+        let slot: u64 = match word_of(field) {
+            "naval_terrain" => {
+                category.naval = field.value.scalar() is .Some(text) && content.parser.read_bool(text) == .Some(true)
+                continue
+            }
+            "worth" => {
+                category.control_weight = if field.value.scalar() is .Some(text) { content.parser.scan_i32(text).stored() } else { .None }
+                continue
+            }
+            "color" => {
+                color.read(field)
+                continue
+            }
+            "minimum_seazone_dominance" => {
+                if content.script.modifiers.read_fixed5(field) is .Some(value) { category.minimum_seazone_dominance = value }
+                continue
+            }
+            "units" => {
+                if field.value.items() is .Some(items) { category.common_adjuster.apply(items) }
+                continue
+            }
+            "movement_cost" => 0
+            "combat_width" => 1
+            "combat_support_width" => 2
+            "supply_flow_penalty_factor" => 3
+            "ai_terrain_importance_factor" | "match_value" | "is_water" | "inland_sea" | "sound_type" | "buildings_max_level" => continue
+            _ => {
+                if opens { category.read_class(field) } else { category.modifiers.read(field) }
+                continue
+            }
+        }
+        if field.value.scalar() is .Some(text) && content.parser.script_fixed5(text) is .Some(value) {
+            values[slot] = value
+        } else {
+            let text = if field.value.scalar() is .Some(text) { content.script.native.lossy(text) } else { "" }
+            let key = if field.key is .Some(key) { content.script.native.lossy(key) } else { "" }
+            definitions.skipped.push("$what: $key $text does not convert to a number, so the game logs it and keeps ${game.values.fixed5.fixed5_to_string(values[slot], -1)}")
+        }
+        if slot == 0 && values[0] < 1_000 { values[0] = 1_000 }
+    }
+    category.movement_cost = values[0]
+    category.combat_width = values[1]
+    category.combat_support_width = values[2]
+    category.supply_flow_penalty_factor = values[3]
+    let shades = color.color
+    category.color = .Ok([shades[0].to_bits(), shades[1].to_bits(), shades[2].to_bits(), shades[3].to_bits()])
+    definitions.categories.push(category)
+}
+priv fn TerrainCategory.read_class(mut category: TerrainCategory, field: content.parser.Item) {
+    let modifiers = content.script.modifiers.Modifiers.default()
+    let adjuster = TerrainAdjuster.default()
+    for member in members(field) {
+        if !member.keyword_is("units") { modifiers.read(member) } else if member.value.items() is .Some(items) { adjuster.apply(items) }
+    }
+    category.classes.push((field.key.clone() ?? [], modifiers))
+    category.class_adjusters.push(adjuster)
+}
+
+priv fn TerrainDefinitions.read_terrain(mut definitions: TerrainDefinitions, entry: content.parser.Item) {
+    let name = if entry.key is .Some(key) { content.script.native.lossy(key) } else { "" }
+    let what = "terrain $name"
+    let errors: Vec<str> = []
+    try {
+        definitions.read_graphics(name, entry, mut errors)?
+        for error in errors { definitions.skipped.push("$what: $error") }
+    } catch {
+        content.Refused { why } => definitions.skipped.push("$what skipped: $why")
+    }
+}
+priv fn TerrainDefinitions.read_graphics(mut definitions: TerrainDefinitions, name: str, entry: content.parser.Item, mut errors: Vec<str>) fails { content.Refused } {
+    let read = TerrainType { name: name.clone(), category: .None, atlas_index: 0, perm_snow: false, spawn_city: false }
+    let indices: Vec<i32> = []
+    for field in members(entry) {
+        let text: Vec<u8> = if field.value.scalar() is .Some(text) { text.to_vec() } else { [] }
+        match word_of(field) {
+            "type" => {
+                read.category = definitions.category(text)
+                if read.category is .None { errors.push("type ${content.script.native.lossy(text)} names no category read before it") }
+            }
+            "color" => {
+                for item in members(field) {
+                    let shade: Vec<u8> = if item.value.scalar() is .Some(text) { text.to_vec() } else { [] }
+                    match content.parser.scan_i32(shade) {
+                        .Stored(index) => {
+                            if index < 0 { fail content.Refused { why: "color index $index is negative" } }
+                            indices.push(index)
+                        }
+                        .End => indices.push(0)
+                        .NoMatch => {
+                            errors.push("a color index is not an i32; it reads as 0")
+                            indices.push(0)
+                        }
+                    }
+                }
+            }
+            "texture" => match content.parser.scan_i32(text) {
+                .Stored(slot) => { read.atlas_index = slot.to_u32() }
+                .End => ()
+                .NoMatch => errors.push("texture is not an i32")
+            }
+            "perm_snow" => { if content.parser.read_bool(text) is .Some(said) { read.perm_snow = said } else { errors.push("perm_snow is not yes or no") } }
+            "spawn_city" => { if content.parser.read_bool(text) is .Some(said) { read.spawn_city = said } else { errors.push("spawn_city is not yes or no") } }
+            _ => ()
+        }
+    }
+    for index in indices { if index <= 255 { definitions.palette.insert(index.to_u8(), read.clone()) } }
+}
+
+pub fn parse_default_map(words: content.script.Vocabulary, input: [u8]) -> DefaultMap fails { content.Failure } {
+    let read = content.script.native.read<()>(words, input, .KeepMark, .Persistent(()), .None, { _, field =>
+        match field.word() {
+            "tree" => .List
+            "definitions" | "provinces" | "positions" | "terrain" | "rivers" | "heightmap" | "tree_definition" | "continent" | "adjacencies" | "adjacency_rules" | "ambient_object" | "seasons" => .One
+            _ => .Skip
+        }
+    })
+    let map = DefaultMap.default()
+    for item in read.items {
+        if !item.keyword_is("tree") { continue }
+        for entry in members(item) {
+            let index = if entry.value.scalar() is .Some(text) { content.parser.scan_i32(text).stored() ?? 0 } else { 0 }
+            if index < 0 || index > 255 { fail content.Failure.content("default.map tree palette index $index cannot be represented by the bitmap") }
+            map.tree_indices.push(index.to_u8())
+        }
+    }
+    map.definitions = named_file(read.items, "definitions")?
+    map.provinces = named_file(read.items, "provinces")?
+    map.terrain = named_file(read.items, "terrain")?
+    map.rivers = named_file(read.items, "rivers")?
+    map.heightmap = named_file(read.items, "heightmap")?
+    map.tree_definition = named_file(read.items, "tree_definition")?
+    for item in read.items {
+        let .Some(keyword) = item.keyword() else { continue }
+        let folded = content.parser.lower(keyword)
+        let key = std.text.from_utf8_slice(folded) catch { std.Malformed {} => fail content.Failure.content("default.map key is not UTF-8") }
+        if key is "positions" | "continent" | "adjacencies" | "adjacency_rules" | "ambient_object" | "seasons" { map.other.push((key, file_text(item, key)?)) }
+    }
+    map
+}
+priv fn named_file(items: [content.parser.Item], key: str) -> str fails { content.Failure } {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if items[at].keyword_is(key) { return file_text(items[at], key)? }
+    }
+    fail content.Failure.content("default.map has no $key")
+}
+priv fn file_text(item: content.parser.Item, key: str) -> str fails { content.Failure } { item.value.c_str() catch { refused => fail content.Failure.content("default.map $key: ${refused.why()}") } }
+
+/// The path of a file that the map names.
+pub fn DefaultMap.file(map: DefaultMap, key: str) -> str fails { content.Failure } {
+    let name: Option<str> = match key {
+        "definitions" => .Some(map.definitions.clone())
+        "provinces" => .Some(map.provinces.clone())
+        "terrain" => .Some(map.terrain.clone())
+        "rivers" => .Some(map.rivers.clone())
+        "heightmap" => .Some(map.heightmap.clone())
+        "tree_definition" => .Some(map.tree_definition.clone())
+        _ => {
+            let found: Option<str> = .None
+            for other in map.other { if other.0 == key { found = .Some(other.1.clone()) } }
+            found
+        }
+    }
+    let .Some(name) = name else { fail content.Failure.content("map/default.map names no $key") }
+    "map/$name"
+}

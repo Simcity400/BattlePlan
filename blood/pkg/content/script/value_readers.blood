@@ -1,4 +1,9 @@
+/// Effects that read their value themselves.
 namespace content.script.effect_keys.value_readers
+
+priv const DIVISION_TEMPLATE_KEYS: u64 = 0x140BF5D60
+priv const EQUIPMENT_VARIANT_KEYS: u64 = 0x1414C4850
+priv const BOUND_LOCALIZATION_KEYS: u64 = 0x142426550
 
 @derive(Copy)
 pub enum Node {
@@ -9,16 +14,369 @@ pub enum Node {
     One
     Units(UnitGroup, Placement)
 }
+@derive(Copy, Eq)
+pub enum UnitGroup { Regiments, Support, RegimentalSupport }
+priv fn UnitGroup.is_support(group: UnitGroup) -> bool { group != .Regiments }
+priv fn UnitGroup.column(group: UnitGroup) -> u64 { match group { .Regiments => 0, .Support => 1, .RegimentalSupport => 2 } }
+/// How the place of a battalion is written.
+@derive(Copy, Eq)
+pub enum Placement { Point, Column }
 
-@derive(Copy)
-pub enum UnitGroup {
-    Regiments
-    Support
-    RegimentalSupport
+priv enum ScalarRead { One, Block, Deferred, Withheld(str) }
+
+/// The shape of an effect with this reader of its value, or nothing if the reader is not ported.
+pub fn shape(words: content.script.Vocabulary, value: u64, key: u64, field: content.script.native.Field) -> Option<content.script.native.Shape<()>> {
+    let .Some(form) = value_form(value) else { return .None }
+    let opens = field.opens()
+    let class = field.key.lookup() ?? field.key.text[..0]
+    let scalar: ScalarRead = .One
+    let source: LoopSource = match form {
+        .One => return .Some(.One)
+        .SkipIfOpen => return .Some(.SkipIfOpen)
+        .Current => return .Some(.Current)
+        .CurrentOrRaw | .Ideas => return .Some(if opens { .RawList } else { .Current })
+        .List => return .Some(if opens { .List } else { .One })
+        .Localization => return .Some(content.script.effect_keys.bound_localization_shape(field))
+        .Persistent(reader) => return keys_shape(reader, class)
+        .AlwaysKeys(source) => return keys_shape(source.address(value, key), class)
+        .CurrentOrKeys(source) => {
+            if !opens { return .Some(.Current) }
+            source
+        }
+        .RoleKeys(source) => {
+            let yes = field.value.c_str() == b"yes"
+            if field.effect_scope == .Some(content.script.scopes.ScopeKind.Character.bit()) {
+                if yes { return .Some(.One) }
+                return .Some(.Reported { kind: .Misread, report: "remove_unit_leader_role in character scope requires exact yes", read: .Skip })
+            }
+            if field.effect_scope is .None && (opens || !yes && field.skips_block()) { return .None }
+            source
+        }
+        .ScalarOrKeys(source) => source
+        .StringOrKeys(source) => {
+            scalar = string_scalar(words, field)
+            source
+        }
+        .Keys(source) => {
+            scalar = .Block
+            source
+        }
+    }
+    let reader = source.address(value, key)
+    if own_reader(reader, class) is .None { return .None }
+    if opens { return .Some(.EffectValueKeys(reader)) }
+    match move scalar {
+        .One => .Some(.One)
+        .Deferred => .None
+        .Withheld(why) => .Some(.Unsettled(why))
+        .Block => .Some(.Reported { kind: .Misread, report: "effect `${content.script.native.lossy(field.key.c_str())}` requires a block", read: .Skip })
+    }
+}
+priv fn keys_shape(reader: u64, class: [u8]) -> Option<content.script.native.Shape<()>> { if own_reader(reader, class) is .Some(_) { .Some(.EffectValueKeys(reader)) } else { .None } }
+
+/// A text is taken as it is; a word only if the game itself knows none like it.
+priv fn string_scalar(words: content.script.Vocabulary, field: content.script.native.Field) -> ScalarRead {
+    if !field.fresh { return .Deferred }
+    if field.value.kind == .Quoted { return .One }
+    if field.value.kind != .Bare || field.value.is_number() { return .Block }
+    match (try words.keyword_table()) {
+        .Ok(tables) => if tables.static_keyword(field.value.c_str()) is .None { .Deferred } else { .Block }
+        .Err(refused) => .Withheld(refused.why)
+    }
 }
 
-@derive(Copy)
-pub enum Placement {
-    Point
-    Column
+/// Whether the effect has the field itself, or nothing if its reader is not ported.
+pub fn is_own_field(value: u64, key: u64, effect: [u8], field: str) -> Option<bool> {
+    let address: u64 = match value_form(value) {
+        .Some(form) => match form {
+            .CurrentOrKeys(source) => source.address(value, key)
+            .ScalarOrKeys(source) => source.address(value, key)
+            .StringOrKeys(source) => source.address(value, key)
+            .Keys(source) => source.address(value, key)
+            .AlwaysKeys(source) => source.address(value, key)
+            .RoleKeys(source) => source.address(value, key)
+            .Persistent(address) => address
+            _ => return .Some(false)
+        }
+        .None => if value == content.script.effect_keys.READ_SCRIPT { key } else { return .None }
+    }
+    if address == content.script.effect_keys.READ_EFFECT { return .Some(false) }
+    let .Some(reader) = own_reader(address, effect) else { return .None }
+    .Some(reader.value(field) is .Some(_))
+}
+
+/// The fields of the effect that are effects themselves.
+pub fn description_fields(words: content.script.Vocabulary, value: u64, key: u64, token: u32, item: content.parser.Item) -> Vec<content.parser.Item> fails { content.Refused } {
+    let name = if item.key is .Some(name) { content.script.native.lossy(name) } else { "" }
+    let .Some(form) = value_form(value) else { fail content.Refused { why: "effect `$name` has no supported value projection" } }
+    let source: LoopSource = match form {
+        .CurrentOrKeys(source) => source
+        .ScalarOrKeys(source) => source
+        .StringOrKeys(source) => source
+        .Keys(source) => source
+        .AlwaysKeys(source) => source
+        .RoleKeys(source) => source
+        .Persistent(address) => return inline_description_fields(address, item, name)?
+        _ => return []
+    }
+    if source is .Inline { return inline_description_fields(value, item, name)? }
+    let items: Vec<content.parser.Item> = if item.value.items() is .Some(items) { items.to_vec() } else { [] }
+    if key == content.script.effect_keys.READ_EFFECT { return items }
+    if (try inline_description_fields(key, item, name)) is .Ok(fields) { return fields }
+    content.script.effect_keys.key_readers.description_fields(words, token, items)?
+}
+priv fn inline_description_fields(address: u64, item: content.parser.Item, name: str) -> Vec<content.parser.Item> fails { content.Refused } {
+    let class: Vec<u8> = if item.keyword() is .Some(keyword) { keyword.to_vec() } else { [] }
+    let .Some(reader) = own_reader(address, class) else { fail content.Refused { why: "effect `$name` has no supported field projection" } }
+    let kept: Vec<content.parser.Item> = []
+    let .Some(items) = item.value.items() else { return kept }
+    for field in items {
+        let word = if field.keyword() is .Some(keyword) { content.script.native.fold_word(keyword) } else { "" }
+        let is_effect = if reader.is_event() { word == "random" && field.value.items() is .Some(_) } else { reader.falls_back_to_effect() && reader.value(word) is .None }
+        if is_effect { kept.push(field.clone()) }
+    }
+    kept
+}
+
+fn OwnReader.falls_back_to_effect(reader: OwnReader) -> bool { reader is .Popularity | .Resistance | .RemoveResistance | .CompleteFocus | .Agency | .Doctrine }
+fn OwnReader.is_event(reader: OwnReader) -> bool { reader is .OperativeEvent | .Event }
+
+pub struct Shaper {
+    address: u64
+    reader: OwnReader
+    class: view content.script.native.Token
+    words: view content.script.Vocabulary
+    names: Option<view content.script.key_names.KeyNames>
+    /// 0 uniform, 1 poisson, 2 binomial.
+    distribution: u8
+    generator_seen: bool
+}
+
+/// The reader of the block of the effect that `class` names; nothing if it is not ported.
+pub fn Shaper.new(address: u64, words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, class: content.script.native.Token) -> Option<Shaper> {
+    let .Some(reader) = own_reader(address, class.lookup() ?? class.text[..0]) else { return .None }
+    .Some(Shaper { address, reader, class, words, names, distribution: 0, generator_seen: false })
+}
+
+pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match node {
+        .One => .One
+        .EquipmentRestrictions => match field.word() {
+            "equipment" => .Object(Node.Keys(EQUIPMENT_VARIANT_KEYS))
+            "equipment_variant_index" => .ObjectIfOpen(Node.One)
+            _ => .One
+        }
+        .Units(group, placement) => shaper.unit(group, placement, field)
+        .Root => shaper.field(shaper.address, shaper.reader, field)
+        .Keys(address) => {
+            let .Some(reader) = own_reader(address, shaper.class.lookup() ?? shaper.class.text[..0]) else { return .Unsettled("a nested reader of values is not ported") }
+            shaper.field(address, reader, field)
+        }
+        .IterationOutput => if !field.fresh && field.opens() { .Skip } else { .One }
+    }
+}
+
+priv fn Shaper.field(mut shaper: Shaper, address: u64, reader: OwnReader, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let key = field.word()
+    match reader {
+        .Promotion => match key {
+            "ideology" => .One
+            "character" => {
+                if field.effect_scope == .Some(content.script.scopes.ScopeKind.Character.bit()) { return .Skip }
+                if field.effect_scope is .Some(_) || !field.skips_block() { return .One }
+                .Reported {
+                    kind: .Unsupported
+                    report: "Deferred effect `promote_character.character`: parse scope unavailable"
+                    read: .Unsettled("promote_character.character: character scope skips the current block; other scopes read one value")
+                }
+            }
+            _ => .Skip
+        }
+        .RemoveRole => if key == "character" { .One } else { .Skip }
+        .One => .One
+        .Color => if key == "color" { .Color } else { .One }
+        .Localization => if key != "localization_key" && field.opens() { .Object(Node.Keys(address)) } else { .One }
+        .Randomize => shaper.randomize(field, key)
+        .Wargoal { .. } => {
+            if key != "generator" { return if reader.value(key) is .Some(value) { shaper.value(value, field) } else { .Skip } }
+            if shaper.generator_seen { return .Reported { kind: .Misread, report: "generator used twice", read: .Skip } }
+            shaper.generator_seen = true
+            if field.opens() { .ValueList } else { .One }
+        }
+        _ => {
+            if reader.is_event() && key == "random" && field.opens() { return shaper.effect(field) }
+            if reader.value(key) is .Some(value) { return shaper.value(value, field) }
+            if reader.falls_back_to_effect() { shaper.effect(field) } else { .Skip }
+        }
+    }
+}
+priv fn Shaper.effect(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> { content.script.effect_keys.shape(shaper.words, shaper.names, field).map({ _ => Node.Root }) }
+
+priv fn misread(report: str) -> content.script.native.Shape<Node> { .Reported { kind: .Misread, report: report.clone(), read: .Skip } }
+
+priv fn Shaper.value(shaper: Shaper, value: OwnValue, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let opens = field.opens()
+    match value {
+        .One => .One
+        .Object(node) => .Object(node)
+        .ObjectIfOpen(node) => .ObjectIfOpen(node)
+        .CurrentOrRaw => if opens { .RawList } else { .Current }
+        .InvalidBlock => if opens { misread("invalid war goal: {") } else { .One }
+        .RawSkipIfOpen => if opens { .RawSkip } else { .One }
+        .ValueListRequired => if opens { .ValueList } else { misread("Unexpected token: integer array requires a block") }
+        .RawListRequired => if opens { .RawList } else { misread("nationalities requires a block") }
+        .RawList => .RawList
+        .Trigger => .Trigger
+        .BoundLocalization => if opens { .Object(Node.Keys(BOUND_LOCALIZATION_KEYS)) } else { .One }
+        .Statements(node) => .Statements(node)
+        .Gender => {
+            let word = if field.current.lookup() is .Some(word) { content.script.native.fold_word(word) } else { "" }
+            if word is "female" | "male" | "undefined" { .One } else { misread("invalid gender") }
+        }
+        .OperativeState => {
+            let word = if field.value.lookup() is .Some(word) { content.script.native.fold_word(word) } else { "" }
+            if word is "killed" | "on_mission" | "on_operation" | "on_capture" | "on_cooldown" | "on_disband" { .One } else { misread("invalid operative state") }
+        }
+        .Deferred => .Reported {
+            kind: .Unsupported
+            report: "Deferred effect `${content.script.native.lossy(shaper.class.c_str())}.${content.script.native.lossy(field.key.c_str())}`: inherited field grammar unavailable; by-key reading retained"
+            read: .ByKey
+        }
+    }
+}
+
+priv fn Shaper.randomize(mut shaper: Shaper, field: content.script.native.Field, key: str) -> content.script.native.Shape<Node> {
+    if key == "distribution" {
+        match content.script.native.lossy(field.value.c_str()) {
+            "uniform" => { shaper.distribution = 0 }
+            "poisson" => { shaper.distribution = 1 }
+            "binomial" => { shaper.distribution = 2 }
+            _ => return .Skip
+        }
+        return .One
+    }
+    if key is "min" | "var" || key == "max" && shaper.distribution != 1 || key == "lambda" && shaper.distribution == 1 { .One } else { .Skip }
+}
+
+/// A battalion of a division template.
+priv fn Shaper.unit(shaper: Shaper, group: UnitGroup, placement: Placement, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let .Some(key) = field.key.lookup() else { return .Skip }
+    let shown = content.script.native.lossy(key)
+    let .Some(names) = shaper.names else { return no_units(shown) }
+    let .Some(units) = names.sub_units else { return no_units(shown) }
+    let name = std.text.from_utf8_slice(key) catch { std.Malformed {} => return .Unsettled("division-template subunit $shown is not UTF-8") }
+    match units.get(name) {
+        .Unknown => return .Skip
+        .Uncertain(reason) => return .Unsettled(reason)
+        .Index(_) => ()
+    }
+    let support = units.support(key) catch { content.Refused { why } => return .Unsettled(why) }
+    if support != group.is_support() { return .Skip }
+    if placement == .Point { return .TemplatePoint }
+    if !field.skips_block() { return .One }
+    let .Some(widths) = names.template_columns else { return .Unsettled("add_units_to_division_template: recorded NMilitary column-width defines unavailable") }
+    let widths = match widths { .Ok(widths) => widths, .Err(reason) => return .Unsettled(reason.clone()) }
+    if content.parser.decimal_i32(field.value.c_str()).to_u32() >= widths[group.column()].to_u32() { .Skip } else { .One }
+}
+priv fn no_units(shown: str) -> content.script.native.Shape<Node> { .Unsettled("division-template subunit `$shown`: content subunit database at this load point is unavailable") }
+
+priv fn point_error(mut reader: content.script.native.Reader, message: str) {
+    let line = reader.current.line
+    reader.misread(line, "division-template point: $message")
+    reader.skip_reported()
+}
+priv fn point_item(move key: Option<Vec<u8>>, token: content.script.native.Token) -> content.parser.Item { content.parser.Item { key, key_quoted: false, operator: .Equals, value: .Scalar(token.text.clone()), kind: token.kind } }
+
+/// Reads the place of a battalion: two numbers, or `x = 1 y = 2`.
+pub fn template_point(mut reader: content.script.native.Reader) -> content.parser.Value {
+    if reader.value.kind != .Open {
+        let value = reader.value.text.clone()
+        point_error(mut reader, "Expected block")
+        return .Scalar(value)
+    }
+    let labels = "xyzw"
+    let items: Vec<content.parser.Item> = []
+    let component: u64 = 0
+    while !reader.is_unsettled() {
+        let ends = reader.peek_ends_block()
+        let token = reader.take()
+        if ends || reader.is_unsettled() { break }
+        if token.is_number() {
+            items.push(point_item(.None, token))
+            component += 1
+            continue
+        }
+        if component >= labels.len() {
+            reader.refuse(token.line, "division-template point for ${content.script.native.lossy(reader.key.c_str())}: nonnumeric component ${content.script.native.lossy(token.c_str())} beyond the initialized x/y/z/w labels; component label is unavailable")
+            break
+        }
+        let label = "${labels[component..component + 1]}"
+        if !token.is_keyword(label) {
+            point_error(mut reader, "Expected component $label")
+            continue
+        }
+        let equals = reader.take()
+        if reader.is_unsettled() { break }
+        if equals.kind != .Equals {
+            point_error(mut reader, "Expected '=' after $label")
+            continue
+        }
+        let number = reader.take()
+        if reader.is_unsettled() { break }
+        if !number.is_number() {
+            point_error(mut reader, "Expected a number after '='")
+            continue
+        }
+        items.push(point_item(.Some(token.text.clone()), number))
+        component += 1
+    }
+    .Block(items)
+}
+
+/// The scope that the effects inside the block of an effect are read for, if it is known.
+pub fn read_script_scope(words: content.script.Vocabulary, token: u32, enclosing: Option<u32>) -> Option<u32> {
+    let token = content.script.effect_keys.class_token(words, token) catch { _ => return .None }
+    let readers = words.effect_class(token) catch { _ => return .None }
+    let .Some(readers) = readers else { return .None }
+    match scope_policy(readers.1) {
+        .Set(kind) => .Some(kind.bit())
+        .Any => .Some(content.script.scopes.ANY_SCOPE)
+        .Preserve => enclosing
+        .Unknown => .None
+    }
+}
+
+priv fn target_kind(target: content.script.scopes.Scope) -> u32 {
+    match target {
+        .Chain { then, .. } => target_kind(then.view())
+        .EventTarget { then, .. } => if then is .Some(then) { target_kind(then.view()) } else { 0 }
+        .Country(_) => content.script.scopes.ScopeKind.Country.bit()
+        .Character(_) => content.script.scopes.ScopeKind.Character.bit()
+        .State(_) => content.script.scopes.ScopeKind.State.bit()
+        .ZeroNumber(_) => content.script.scopes.ScopeKind.State.bit()
+        .Keyword(keyword) => match keyword {
+            .Character => content.script.scopes.ScopeKind.Character.bit()
+            .Owner | .Controller | .Overlord | .Occupied | .FactionLeader => content.script.scopes.ScopeKind.Country.bit()
+            .CapitalScope => content.script.scopes.ScopeKind.State.bit()
+            .Operation => content.script.scopes.ScopeKind.Operation.bit()
+            .Opponent => content.script.scopes.ScopeKind.Combat.bit()
+            _ => 0
+        }
+        .Prefixed { prefix, value } => match prefix {
+            "mio" => content.script.scopes.ScopeKind.IndustrialOrganisation.bit()
+            "sp" => content.script.scopes.ScopeKind.Project.bit()
+            _ => if prefix == "scope" && content.parser.same_word(value, "faction") { content.script.scopes.ScopeKind.Faction.bit() } else { 0 }
+        }
+        _ => 0
+    }
+}
+
+/// The scope that a block of effects with this key is read for.
+pub fn body_scope(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, key: content.script.native.Token, enclosing: Option<u32>) -> Option<u32> {
+    if key.lookup() is .Some(word) {
+        let known = words.effect(word) catch { _ => return .None }
+        if known is .Some(_) { return enclosing }
+    }
+    let .Some(names) = names else { return enclosing }
+    if names.step(key.c_str(), key.kind == .Quoted) is .Scope(target) { .Some(target_kind(target)) } else { enclosing }
 }

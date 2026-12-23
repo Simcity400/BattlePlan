@@ -3,7 +3,7 @@
 /// sound, weather; C4 save, military, politics; C5 units, graphics, focus, raids, settings, tables, aircraft.
 Package {
     name: "content"
-    caps: [.Fs]
+    caps: [.Fs, .Scheduler]
     test_caps: [.Fs, .Env, .Scheduler]
-    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }]
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "codec" }, Dep { name: "exe", caps: [.Fs, .Scheduler] }]
 }

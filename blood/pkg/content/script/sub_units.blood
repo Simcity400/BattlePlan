@@ -1,39 +1,278 @@
+/// The kinds of battalions, companies, ships and wings that a recording's content defines.
 namespace content.script.sub_units
 
 @derive(Eq)
 pub enum SubUnit {
     Index(u32)
     Unknown
+    /// A file could not be read to its end, so nobody knows whether there is one.
     Uncertain(str)
 }
-
+/// What each kind is, or why that is not known. Names are kept in small letters.
+@derive(Eq, Default)
+pub struct SubUnits {
+    /// How the name is written, and its number in the order of the files.
+    priv indices: std.BTreeMap<Vec<u8>, (Vec<u8>, u32)>
+    priv categories: std.BTreeSet<Vec<u8>>
+    priv category_spellings: std.BTreeMap<Vec<u8>, Vec<u8>>
+    priv modifier_names: std.BTreeSet<Vec<u8>>
+    priv units: std.BTreeMap<Vec<u8>, Facts>
+    priv uncertain: Option<str>
+    priv warnings: Vec<str>
+}
 @derive(Eq)
-pub struct SubUnits {}
+priv struct Facts {
+    artillery: Result<bool, str>
+    special_forces: Result<bool, str>
+    support: Result<bool, str>
+    group: Result<Option<Vec<u8>>, str>
+    categories: Result<u64, str>
+    air_wing: Result<AirWing, str>
+}
+priv fn Facts.lost(why: str) -> Facts { Facts { artillery: .Err(why.clone()), special_forces: .Err(why.clone()), support: .Err(why.clone()), group: .Err(why.clone()), categories: .Err(why.clone()), air_wing: .Err(why.clone()) } }
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct AirWing {
-    pub sizes: [i32; 4]
+    /// From land, from carriers, from submarines, from the largest carriers.
+    pub sizes: [i32; 4] = [0, 0, 0, 0]
     pub first_requirement: Option<Vec<u8>>
 }
 
-pub struct ParsedSubUnitFile {}
+pub struct ParsedSubUnitFile {
+    priv categories: Vec<(Vec<u8>, Vec<u8>)>
+    priv modifier_names: Vec<Vec<u8>>
+    priv entries: Vec<Parsed>
+    priv keys: Vec<Vec<u8>>
+    priv misreads: Vec<str>
+    priv unsettled: Option<str>
+}
+priv struct Parsed {
+    unit: Vec<u8>
+    artillery: bool
+    special_forces: bool
+    categories: u64
+    air_wing: AirWing
+    /// Set if the file says something about the group.
+    group: Option<Option<Vec<u8>>>
+    support_bit: Result<u64, str>
+}
 
-pub fn SubUnits.air_wing(sub_units: SubUnits, name: [u8]) -> view AirWing from { sub_units, name } fails { content.Refused } { sys.missing() }
-pub fn SubUnits.registered(sub_units: SubUnits) -> Vec<[u8]> from { sub_units } { sys.missing() }
-pub fn SubUnits.in_content_order(sub_units: SubUnits) -> Vec<[u8]> from { sub_units } { sys.missing() }
-pub fn SubUnits.naval(sub_units: SubUnits, name: [u8]) -> bool fails { content.Refused } { sys.missing() }
-pub fn SubUnits.categories(sub_units: SubUnits) -> view std.BTreeSet<Vec<u8>> from { sub_units } { sys.missing() }
-pub fn SubUnits.category_name(sub_units: SubUnits, token: content.parser.Token) -> Option<view str> from { sub_units, token } fails { content.Refused } { sys.missing() }
-pub fn SubUnits.modifiers(sub_units: SubUnits) -> view std.BTreeSet<Vec<u8>> from { sub_units } { sys.missing() }
-pub fn SubUnits.gap(sub_units: SubUnits) -> Option<view str> from { sub_units } { sys.missing() }
-pub fn SubUnits.get(sub_units: SubUnits, key: str) -> SubUnit { sys.missing() }
-pub fn SubUnits.name(sub_units: SubUnits, index: u32) -> Option<Result<view str, str>> from { sub_units } { sys.missing() }
-pub fn SubUnits.token_name(sub_units: SubUnits, token: content.parser.Token) -> view str from { sub_units, token } fails { content.Refused } { sys.missing() }
-pub fn SubUnits.warnings(sub_units: SubUnits) -> [str] from { sub_units } { sys.missing() }
-pub fn SubUnits.artillery(sub_units: SubUnits, name: [u8]) -> bool fails { content.Refused } { sys.missing() }
-pub fn SubUnits.special_forces(sub_units: SubUnits, name: [u8]) -> bool fails { content.Refused } { sys.missing() }
-pub fn SubUnits.support(sub_units: SubUnits, name: [u8]) -> bool fails { content.Refused } { sys.missing() }
-pub fn SubUnits.group(sub_units: SubUnits, name: [u8]) -> Option<view str> from { sub_units, name } fails { content.Refused } { sys.missing() }
-pub fn SubUnits.category(sub_units: SubUnits, name: [u8]) -> u64 fails { content.Refused } { sys.missing() }
-pub fn SubUnits.parse_file(bytes: [u8], path: str) -> ParsedSubUnitFile { sys.missing() }
-pub fn SubUnits.read(mut sub_units: SubUnits, bytes: [u8], path: str) { sys.missing() }
+pub fn identity(name: [u8]) -> Vec<u8> { content.parser.lower(name) }
+
+priv fn SubUnits.facts(units: SubUnits, name: [u8]) -> view Facts from { units } fails { content.Refused } {
+    let .Some(facts) = units.units.get_view(identity(name)) else {
+        fail content.Refused { why: if units.uncertain is .Some(why) { why.clone() } else { "sub-unit ${content.script.native.lossy(name)} is not in the content's sub_units" } }
+    }
+    facts
+}
+priv fn known<T: std.Clone>(fact: Result<T, str>) -> T fails { content.Refused } { match fact { .Ok(value) => value.clone(), .Err(why) => fail content.Refused { why: why.clone() } } }
+
+pub fn SubUnits.air_wing(units: SubUnits, name: [u8]) -> AirWing fails { content.Refused } { known(units.facts(name)?.air_wing)? }
+pub fn SubUnits.artillery(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { known(units.facts(name)?.artillery)? }
+pub fn SubUnits.special_forces(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { known(units.facts(name)?.special_forces)? }
+pub fn SubUnits.support(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { known(units.facts(name)?.support)? }
+pub fn SubUnits.category(units: SubUnits, name: [u8]) -> u64 fails { content.Refused } { known(units.facts(name)?.categories)? }
+pub fn SubUnits.naval(units: SubUnits, name: [u8]) -> bool fails { content.Refused } { units.category(name)? & game.values.native.equipment_type.SHIP_MASK != 0 }
+pub fn SubUnits.group(units: SubUnits, name: [u8]) -> Option<str> fails { content.Refused } {
+    let .Some(group) = known(units.facts(name)?.group)? else { return .None }
+    .Some(text_or(group, "sub-unit ${content.script.native.lossy(name)}'s group")?)
+}
+priv fn text_or(bytes: [u8], what: str) -> str fails { content.Refused } { std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "$what is not UTF-8" } } }
+
+/// The names as they are written, sorted by their small letters.
+pub fn SubUnits.registered(units: SubUnits) -> Vec<Vec<u8>> {
+    let names: Vec<Vec<u8>> = []
+    units.indices.for_each { _, named => names.push(named.0.clone()) }
+    names
+}
+/// The names as they are written, in the order of their numbers.
+pub fn SubUnits.in_content_order(units: SubUnits) -> Vec<Vec<u8>> {
+    let named: Vec<(Vec<u8>, u32)> = []
+    units.indices.for_each { _, own => named.push(own.clone()) }
+    named.sort_by { a, b => a.1.cmp(b.1) }
+    let names: Vec<Vec<u8>> = []
+    for own in named { names.push(own.0.clone()) }
+    names
+}
+/// Whether the game's word is the name of a unit or of a category of units.
+pub fn SubUnits.names_unit(units: SubUnits, folded: [u8]) -> bool {
+    let found = false
+    units.indices.for_each { _, named => if content.parser.Token.c_str(named.0) == .Name(folded.to_vec()) { found = true } }
+    found
+}
+pub fn SubUnits.categories(units: SubUnits) -> view std.BTreeSet<Vec<u8>> from { units } { units.categories }
+pub fn SubUnits.modifiers(units: SubUnits) -> view std.BTreeSet<Vec<u8>> from { units } { units.modifier_names }
+pub fn SubUnits.gap(units: SubUnits) -> Option<view str> from { units } { if units.uncertain is .Some(why) { .Some(why) } else { .None } }
+pub fn SubUnits.warnings(units: SubUnits) -> [str] from { units } { units.warnings }
+
+/// The category as its first file writes it.
+pub fn SubUnits.category_name(units: SubUnits, token: content.parser.Token) -> Option<str> fails { content.Refused } {
+    let .Name(name) = token else { return .None }
+    if units.category_spellings.get_view(name) is .Some(spelling) { return .Some(text_or(content.parser.c_string(spelling.view_of()), "sub-unit category ${content.script.native.lossy(spelling.view_of())}")?) }
+    if units.uncertain is .Some(why) { fail content.Refused { why: "sub-unit category lookup is uncertain: $why" } }
+    .None
+}
+pub fn SubUnits.get(units: SubUnits, key: str) -> SubUnit {
+    if units.indices.get_view(identity(key)) is .Some(named) { return .Index(named.1) }
+    if units.uncertain is .Some(why) { .Uncertain(why.clone()) } else { .Unknown }
+}
+/// The unit with this number.
+pub fn SubUnits.name(units: SubUnits, index: u32) -> Option<Result<str, str>> {
+    let found: Option<Vec<u8>> = .None
+    units.indices.for_each { _, named => if found is .None && named.1 == index { found = .Some(named.0.clone()) } }
+    let .Some(spelling) = found else { return .None }
+    match (try text_or(spelling, "sub-unit ${content.script.native.lossy(spelling)}'s name")) { .Ok(name) => .Some(.Ok(name)), .Err(refused) => .Some(.Err(refused.why)) }
+}
+/// The unit that the game knows by this word; empty if there is none.
+pub fn SubUnits.token_name(units: SubUnits, token: content.parser.Token) -> str fails { content.Refused } {
+    let found: Option<(Vec<u8>, u32)> = .None
+    units.indices.for_each { _, named =>
+        let earlier = if found is .Some(best) { named.1 < best.1 } else { true }
+        if earlier && content.parser.Token.c_str(named.0) == token { found = .Some(named.clone()) }
+    }
+    if found is .Some(named) { return text_or(content.parser.c_string(named.0), "sub-unit ${content.script.native.lossy(named.0)}'s name")? }
+    if units.uncertain is .Some(why) { fail content.Refused { why: "sub-unit token lookup is uncertain: $why" } }
+    ""
+}
+
+@derive(Copy)
+priv enum Node { Top, Table, Body }
+
+/// Reads a file by itself. What it changes depends on the files before it: `apply_file`.
+pub fn parse_file(words: content.script.Vocabulary, bytes: [u8], path: str) -> ParsedSubUnitFile {
+    let keys: Vec<Vec<u8>> = []
+    let scalar_categories: Vec<u64> = []
+    let support_bit = support_bit(words)
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(.Top), .None, { node, field =>
+        match node {
+            .Top => match field.word() {
+                "sub_units" => .Object(Node.Table)
+                "sub_unit_categories" => .RawList
+                "sub_unit_modifiers" => .List
+                _ => .Skip
+            }
+            .Table => {
+                keys.push(field.key.text.clone())
+                scalar_categories.push(0)
+                .Object(Node.Body)
+            }
+            .Body => match field.word() {
+                "is_artillery_brigade" | "special_forces" | "group" => .One
+                "type" => {
+                    if field.opens() {
+                        .RawListFirst
+                    } else {
+                        let mask = category_of(words, field.current.text, field.current.kind, support_bit)
+                        let last = scalar_categories.len() - 1
+                        scalar_categories[last] = scalar_categories[last] | mask
+                        .Current
+                    }
+                }
+                _ => .ByKey
+            }
+        }
+    })
+    let categories: Vec<(Vec<u8>, Vec<u8>)> = []
+    let modifier_names: Vec<Vec<u8>> = []
+    let entries: Vec<Parsed> = []
+    for item in read.items {
+        let .Some(members) = item.value.items() else { continue }
+        if item.keyword_is("sub_unit_categories") {
+            for category in members {
+                if category.value.scalar() is .Some(text) && content.parser.Token.c_str(text) is .Name(name) { categories.push((name.clone(), content.parser.c_string(text).to_vec())) }
+            }
+        } else if item.keyword_is("sub_unit_modifiers") {
+            for modifier in members {
+                if modifier.value.read_string() is .Some(text) && content.parser.Token.c_str(text) is .Name(name) { modifier_names.push(name.clone()) }
+            }
+        } else if item.keyword_is("sub_units") {
+            for entry in members { entries.push(parse_entry(words, entry, scalar_categories[entries.len()], support_bit)) }
+        }
+    }
+    let misreads: Vec<str> = []
+    for misread in read.misreads { misreads.push("Sub-unit database content: $path ${misread.text()}; the database follows the game's reading.") }
+    let unsettled: Option<str> = if read.unsettled is .Some(cause) { .Some("$path ${cause.text()}") } else { .None }
+    ParsedSubUnitFile { categories, modifier_names, entries, keys, misreads, unsettled }
+}
+priv fn support_bit(words: content.script.Vocabulary) -> Result<u64, str> {
+    match (try content.script.equipment_stats.category_mask(words, "support")) {
+        .Ok(mask) => if mask is .Some(bit) { .Ok(bit) } else { .Err("the recorded equipment categories define no support category") }
+        .Err(refused) => .Err(refused.why)
+    }
+}
+priv fn category_of(words: content.script.Vocabulary, text: [u8], kind: content.parser.Kind, support_bit: Result<u64, str>) -> u64 {
+    if kind != .Bare || support_bit is .Err(_) { return 0 }
+    (content.script.equipment_stats.category_mask(words, content.parser.c_string(text)) ?? .None) ?? 0
+}
+priv fn parse_entry(words: content.script.Vocabulary, entry: content.parser.Item, scalar_categories: u64, support_bit: Result<u64, str>) -> Parsed {
+    let unit: Vec<u8> = if entry.key is .Some(key) { identity(key) } else { [] }
+    let parsed = Parsed { unit, artillery: false, special_forces: false, categories: scalar_categories, air_wing: AirWing.default(), group: .None, support_bit: support_bit.clone() }
+    let .Some(fields) = entry.value.items() else { return parsed }
+    for field in fields {
+        let word = if field.keyword() is .Some(keyword) { content.script.native.fold_word(keyword) } else { "" }
+        match word {
+            "land_air_wing_size" => read_size(field, mut parsed.air_wing.sizes[0])
+            "carrier_air_wing_size" => read_size(field, mut parsed.air_wing.sizes[1])
+            "submarine_carrier_air_wing_size" => read_size(field, mut parsed.air_wing.sizes[2])
+            "mega_carrier_air_wing_size" => read_size(field, mut parsed.air_wing.sizes[3])
+            "need" => {
+                if parsed.air_wing.first_requirement is .None && field.value.items() is .Some(needs) && needs.len() > 0 { parsed.air_wing.first_requirement = needs[0].key.clone() }
+            }
+            "is_artillery_brigade" => read_flag(field, mut parsed.artillery)
+            "special_forces" => read_flag(field, mut parsed.special_forces)
+            "type" => {
+                if field.value.items() is .Some(types) {
+                    for item in types { if item.value.scalar() is .Some(text) { parsed.categories = parsed.categories | category_of(words, text, item.kind, support_bit) } }
+                }
+            }
+            "group" => {
+                let spelling: Vec<u8> = if field.value.scalar() is .Some(text) { content.parser.c_string(text).to_vec() } else { [] }
+                parsed.group = .Some(if content.parser.Token.register(spelling).is_rejected() { .None } else { .Some(spelling) })
+            }
+            _ => ()
+        }
+    }
+    parsed
+}
+priv fn read_size(field: content.parser.Item, mut size: i32) { if field.value.scalar() is .Some(text) && content.parser.scan_i32(text) is .Stored(value) { size = value } }
+priv fn read_flag(field: content.parser.Item, mut flag: bool) { if field.value.scalar() is .Some(text) && content.parser.read_bool(text) is .Some(said) { flag = said } }
+
+/// Takes over what the next file of the folder says.
+pub fn SubUnits.apply_file(mut units: SubUnits, move parsed: ParsedSubUnitFile) {
+    let ParsedSubUnitFile { categories, modifier_names, entries, keys, misreads, unsettled } = move parsed
+    for category in move categories {
+        if !units.category_spellings.contains(category.0) { units.category_spellings.insert(category.0.clone(), category.1.clone()) }
+        let _ = units.categories.insert(category.0.clone())
+    }
+    for name in move modifier_names { let _ = units.modifier_names.insert(name) }
+    for entry in move entries {
+        let group: Result<Option<Vec<u8>>, str> = if entry.group is .Some(group) {
+            .Ok(group.clone())
+        } else if units.units.get_view(entry.unit) is .Some(before) {
+            before.group.clone()
+        } else if units.uncertain is .Some(why) {
+            .Err(why.clone())
+        } else {
+            .Ok(.None)
+        }
+        let (support, categories): (Result<bool, str>, Result<u64, str>) = match entry.support_bit { .Ok(bit) => (.Ok(entry.categories & bit != 0), .Ok(entry.categories)), .Err(why) => (.Err(why.clone()), .Err(why.clone())) }
+        units.units.insert(entry.unit.clone(), Facts { artillery: .Ok(entry.artillery), special_forces: .Ok(entry.special_forces), support, group, categories, air_wing: .Ok(entry.air_wing.clone()) })
+    }
+    for misread in move misreads { units.warnings.push(misread) }
+    if units.uncertain is .None {
+        for key in keys {
+            let name = identity(key)
+            if !units.indices.contains(name) { units.indices.insert(name, (key.clone(), units.indices.len().to_u32() + 1)) }
+        }
+    }
+    if unsettled is .Some(reason) {
+        let indices = if units.uncertain is .None { "every sub-unit first named after it has an unknown index, and " } else { "" }
+        units.warnings.push("Sub-unit database content: $reason; ${indices}every sub-unit's is_artillery_brigade and special_forces are unknown until a later file defines it again; its support category is unknown under the same condition; its group is unknown until explicitly assigned again.")
+        let lost: std.BTreeMap<Vec<u8>, Facts> = std.BTreeMap.new()
+        units.units.for_each { name, _ => lost.insert(name.clone(), Facts.lost(reason)) }
+        if keys.len() > 0 { lost.insert(identity(keys[keys.len() - 1]), Facts.lost(reason)) }
+        units.units = lost
+        if units.uncertain is .None { units.uncertain = .Some(reason.clone()) }
+    }
+}
+pub fn SubUnits.read(mut units: SubUnits, words: content.script.Vocabulary, bytes: [u8], path: str) { units.apply_file(parse_file(words, bytes, path)) }

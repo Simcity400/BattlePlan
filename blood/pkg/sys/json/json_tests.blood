@@ -28,14 +28,14 @@ priv fn front(name: str, km: f64, share: f32) -> Front {
 test "objects have serde_json's bytes" {
     let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/sys/vectors/json.txt")? }).lines()
     let text = "plain \"quoted\" back\\slash / \u{8}\u{c}\n\r\t\u{1}\u{1f}\u{7f} é 中 \u{1f600} \u{2028}"
-    assert std.json.encode(front(text, 12.0, 0.1)) == lines[0]
-    assert std.json.encode(front("", 1e21, 1e-7)) == lines[1]
+    assert std.json.encode(front(text, 12.0, 0.1f32)) == lines[0]
+    assert std.json.encode(front("", 1e21, 1e-7f32)) == lines[1]
     assert std.json.format_pretty(std.json.encode(front("a", 0.5, 2.0)))?.replace("\n", "\\n") == lines[2]
 }
 test "reading takes back what was written, and refuses what a field cannot be" {
     let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/sys/vectors/json.txt")? }).lines()
     let back: Front = std.json.decode(lines[1])?
-    assert back == front("", 1e21, 1e-7)
+    assert back == front("", 1e21, 1e-7f32)
     assert (try std.json.decode<Kind>("\"air_battle\"")) is .Err(_)
 }
 

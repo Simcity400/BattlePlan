@@ -1,3 +1,4 @@
+/// The pictures that say how high, how wet and how green the land is.
 namespace content.map.terrain_images
 
 @derive(Eq)
@@ -9,7 +10,32 @@ pub struct MapImages {
     pub world_normal: content.image.Rgba
 }
 
-pub fn read_map_images(layers: content.layers.Layers, map: content.script.terrain.DefaultMap, decode: content.image.Decode) -> MapImages needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_indexed_image(layers: content.layers.Layers, path: str) -> content.image.Indexed needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_indexed_image_transient(layers: content.layers.Layers, path: str) -> content.image.Indexed needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_world_normal_transient(layers: content.layers.Layers, decode: content.image.Decode) -> content.image.Rgba needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_map_images(layers: content.layers.Layers, map: content.script.terrain.DefaultMap, decode: content.image.Decode) -> MapImages needs { content.Reading } fails { content.Failure } {
+    MapImages {
+        terrain: read_indexed_image(layers, "map/${map.terrain}")?
+        heightmap: read_indexed_image(layers, "map/${map.heightmap}")?
+        rivers: read_indexed_image(layers, "map/${map.rivers}")?
+        trees: read_indexed_image(layers, "map/${map.tree_definition}")?
+        world_normal: read_world_normal(layers, decode)?
+    }
+}
+pub fn read_indexed_image(layers: content.layers.Layers, path: str) -> content.image.Indexed needs { content.Reading } fails { content.Failure } {
+    content.image.decode_indexed_bmp(layers.read(path)?) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+}
+/// The slopes of the land. The game takes them as one plain picture and nothing else.
+pub fn read_world_normal(layers: content.layers.Layers, decode: content.image.Decode) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {
+    match move content.layers.textures.texture(layers, "map/world_normal.bmp", decode, .None)? {
+        .Err(refused) => fail content.Failure.content("map/world_normal.bmp ${refused.why()}")
+        .Ok(texture) => {
+            let levels = if texture.image.mips.len() > 0 { texture.image.mips[0].len() } else { 0 }
+            if texture.image.format != .Rgba8 || texture.image.faces != 1 || texture.image.mips.len() != 1 || levels != 1 {
+                fail content.Failure.content("${texture.path} is a ${format_name(texture.image.format)} texture of ${texture.image.faces} faces and $levels levels, which the map's HeightNormal upload does not take")
+            }
+            let (width, height) = (texture.image.width, texture.image.height)
+            content.image.Rgba { width, height, pixels: std.mem.replace(mut texture.image.mips[0][0].data, []) }
+        }
+    }
+}
+priv fn format_name(format: content.image.TextureFormat) -> str {
+    match format { .Bc1 => "Bc1", .Bc2 => "Bc2", .Bc3 => "Bc3", .Bc7 { srgb } => "Bc7 { srgb: $srgb }", .Rgba8 => "Rgba8", .B5G6R5 => "B5G6R5", .B5G5R5A1 => "B5G5R5A1" }
+}

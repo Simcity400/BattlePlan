@@ -1,0 +1,7 @@
+/// Our side of the comparison of unit B2: what `exe` says about builds of the game, as text.
+Package {
+    name: "parity_b2"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
+}

@@ -1,3 +1,192 @@
+/// The game's scripts, read as the game reads them.
 namespace content.script
 
-pub fn availability() -> [u8; 5] { sys.missing() }
+/// The tables in the game's program that its scripts are read with, for the build a recording was made with. A part
+/// that is not known for this build says why, and its readers refuse. Made once and lent to every reader.
+pub struct Vocabulary {
+    pub keywords: Result<exe.keywords.KeywordTables, exe.Withheld>
+    pub registries: Result<exe.registries.RegistryTables, exe.Withheld>
+    pub auxiliary: Auxiliary
+    priv has_auxiliary: bool
+    pub variables: Result<exe.variables.VariableTables, exe.Withheld>
+    /// From the names in small letters to their numbers.
+    priv triggers: Map<str, u32>
+    priv effects: Map<str, u32>
+    /// The equipment categories that a script may count and that are no triggers.
+    priv counted_equipment: Set<str>
+}
+
+/// Equipment, strategies and rules. Each list can be missing alone.
+pub fn Auxiliary.missing(withheld: exe.Withheld) -> Auxiliary {
+    Auxiliary {
+        equipment_categories: .Err(withheld.clone())
+        category_names: .Err(withheld.clone())
+        stat_metadata: .Err(withheld.clone())
+        ai_strategy_types: .Err(withheld.clone())
+        missions: .Err(withheld.clone())
+        equipment_missions: .Err(withheld.clone())
+        execution_types: .Err(withheld.clone())
+        order_types: .Err(withheld.clone())
+        selectors: .Err(withheld.clone())
+        category_families: .Err(withheld.clone())
+    }
+}
+pub struct Auxiliary {
+    /// (word, mask, name).
+    pub equipment_categories: Result<Vec<(u32, u64, str)>, exe.Withheld>
+    pub category_names: Result<Vec<(str, u64)>, exe.Withheld>
+    /// (name, icon, whether more is better), by the number of the stat.
+    pub stat_metadata: Result<Vec<(str, str, bool)>, exe.Withheld>
+    pub ai_strategy_types: Result<Vec<(str, u32)>, exe.Withheld>
+    pub missions: Result<Vec<(str, u32)>, exe.Withheld>
+    pub equipment_missions: Result<Vec<(str, u32)>, exe.Withheld>
+    pub execution_types: Result<Vec<(str, u32)>, exe.Withheld>
+    pub order_types: Result<Vec<(str, u32)>, exe.Withheld>
+    pub selectors: Result<Vec<(str, u32)>, exe.Withheld>
+    pub category_families: Result<CategoryFamilies, exe.Withheld>
+}
+/// The categories of each family, and those that the designers build.
+@derive(Copy, Eq)
+pub struct CategoryFamilies { pub land: u64, pub air: u64, pub naval: u64, pub ship_designer: u64, pub tank_designer: u64, pub plane_designer: u64 }
+
+pub fn Vocabulary.new(move keywords: Result<exe.keywords.KeywordTables, exe.Withheld>, move registries: Result<exe.registries.RegistryTables, exe.Withheld>, move auxiliary: Result<Auxiliary, exe.Withheld>, move variables: Result<exe.variables.VariableTables, exe.Withheld>) -> Vocabulary {
+    let triggers: Map<str, u32> = Map.new()
+    let effects: Map<str, u32> = Map.new()
+    let counted_equipment: Set<str> = Set.new()
+    if registries is .Ok(tables) {
+        index_names(tables.triggers, mut triggers)
+        index_names(tables.effects, mut effects)
+        if auxiliary is .Ok(lists) && lists.equipment_categories is .Ok(categories) {
+            for category in categories {
+                if find_word(tables.triggers, category.0) is .None { let _ = counted_equipment.insert(category.2.clone()) }
+            }
+        }
+    }
+    let has_auxiliary = auxiliary is .Ok(_)
+    let auxiliary = match move auxiliary { .Ok(lists) => lists, .Err(withheld) => Auxiliary.missing(withheld) }
+    Vocabulary { keywords, registries, auxiliary, has_auxiliary, variables, triggers, effects, counted_equipment }
+}
+/// For work that knows no build of the game: every part is missing.
+pub fn Vocabulary.none() -> Vocabulary {
+    Vocabulary.new(.Err(out_of_scope("keyword table")), .Err(out_of_scope("trigger and effect registries")), .Err(out_of_scope("equipment, strategy and rule tables")), .Err(out_of_scope("built-in variable names")))
+}
+priv fn out_of_scope(part: str) -> exe.Withheld { exe.Withheld { part: part.clone(), reason: "no recording's tables are in scope for this work" } }
+
+/// The first of several equal names counts.
+priv fn index_names(names: [(u32, str)], mut index: Map<str, u32>) {
+    for at in 0..names.len() {
+        let name = content.script.native.fold_word(names[at].1)
+        if !index.contains(name) { index.insert(name, names[at].0) }
+    }
+}
+priv fn find_word(rows: [(u32, str)], token: u32) -> Option<u64> {
+    let at = std.slice.partition_point(rows, { row => row.0 < token })
+    if at < rows.len() && rows[at].0 == token { .Some(at) } else { .None }
+}
+
+pub fn refused(withheld: exe.Withheld) -> content.Refused { content.Refused { why: "$withheld" } }
+
+pub fn Vocabulary.keyword_table(words: Vocabulary) -> view exe.keywords.KeywordTables from { words } fails { content.Refused } {
+    match words.keywords { .Ok(tables) => tables, .Err(withheld) => fail refused(withheld) }
+}
+pub fn Vocabulary.registry(words: Vocabulary) -> view exe.registries.RegistryTables from { words } fails { content.Refused } {
+    match words.registries {
+        .Ok(tables) => tables
+        .Err(withheld) => fail content.Refused { why: "The recording's trigger and effect registries are unavailable, so its scripts are not read: $withheld" }
+    }
+}
+
+/// The number of the trigger, if it is one; letters may differ in case.
+pub fn Vocabulary.trigger(words: Vocabulary, name: [u8]) -> Option<u32> fails { content.Refused } {
+    let _ = words.registry()?
+    words.triggers.lookup(content.script.native.fold_word(name))
+}
+pub fn Vocabulary.effect(words: Vocabulary, name: [u8]) -> Option<u32> fails { content.Refused } {
+    let _ = words.registry()?
+    words.effects.lookup(content.script.native.fold_word(name))
+}
+pub fn Vocabulary.trigger_name(words: Vocabulary, token: u32) -> Option<str> fails { content.Refused } {
+    let tables = words.registry()?
+    if find_word(tables.triggers, token) is .Some(at) { .Some(tables.triggers[at].1.clone()) } else { .None }
+}
+/// The scopes a trigger may stand in, and the reader of its value.
+pub fn Vocabulary.trigger_class(words: Vocabulary, token: u32) -> Option<(u32, exe.registries.TriggerReader)> fails { content.Refused } {
+    let rows = words.registry()?.trigger_classes.view_of()
+    let at = std.slice.partition_point(rows, { row => row.0 < token })
+    if at < rows.len() && rows[at].0 == token { .Some((rows[at].1, rows[at].2)) } else { .None }
+}
+pub fn Vocabulary.trigger_key_reader(words: Vocabulary, token: u32) -> Option<u64> fails { content.Refused } {
+    let rows = words.registry()?.trigger_key_readers.view_of()
+    let at = std.slice.partition_point(rows, { row => row.0 < token })
+    if at < rows.len() && rows[at].0 == token { .Some(rows[at].1) } else { .None }
+}
+/// The readers of an effect's value and of its keys.
+pub fn Vocabulary.effect_class(words: Vocabulary, token: u32) -> Option<(u64, u64)> fails { content.Refused } {
+    let rows = words.registry()?.effect_classes.view_of()
+    let at = std.slice.partition_point(rows, { row => row.0 < token })
+    if at < rows.len() && rows[at].0 == token { .Some((rows[at].1, rows[at].2)) } else { .None }
+}
+/// The name and the identity of an effect's class.
+pub fn Vocabulary.effect_identity(words: Vocabulary, token: u32) -> Option<(str, u64)> fails { content.Refused } {
+    let rows = words.registry()?.effect_identities.view_of()
+    let at = std.slice.partition_point(rows, { row => row.0 < token })
+    if at < rows.len() && rows[at].0 == token { .Some((rows[at].1.clone(), rows[at].2)) } else { .None }
+}
+pub fn Vocabulary.counts_equipment(words: Vocabulary, folded: str) -> bool { words.counted_equipment.contains(folded) }
+
+/// The number of a word that our code relies on, if this build spells it as the reference does.
+pub fn Vocabulary.fixed(words: Vocabulary, token: game.values.fixed_tokens.FixedToken) -> u32 fails { content.Refused } {
+    match words.keywords {
+        .Ok(tables) => if tables.proves(token) { token.id() } else { fail content.Refused { why: token.mismatch() } }
+        .Err(_) => fail content.Refused { why: token.unproven() }
+    }
+}
+pub fn Vocabulary.fixed_of(words: Vocabulary, id: u32) -> Option<game.values.fixed_tokens.FixedToken> fails { content.Refused } {
+    let .Some(token) = game.values.fixed_tokens.FixedToken.of_id(id) else { return .None }
+    let _ = words.fixed(token)?
+    .Some(token)
+}
+/// Whether the number is that of the word.
+pub fn Vocabulary.is_fixed(words: Vocabulary, id: u32, token: game.values.fixed_tokens.FixedToken) -> bool { (words.fixed(token) ?? 0) == id && id != 0 }
+
+/// Which tables are known: keywords, registries, equipment and rules, variables, stats. Part of a result's identity.
+pub fn availability(words: Vocabulary) -> [u8; 5] {
+    let flag = (words.keywords is .Ok(_), words.registries is .Ok(_), words.has_auxiliary, words.variables is .Ok(_), (try content.script.equipment_stats.verified(words)).is_ok())
+    [yes(flag.0), yes(flag.1), yes(flag.2), yes(flag.3), yes(flag.4)]
+}
+priv fn yes(said: bool) -> u8 { if said { 1 } else { 0 } }
+/// What Rust says about bytes that are no text.
+pub fn utf8_error(bytes: [u8]) -> str {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let length = sequence_length(bytes, at)
+        if length > 0 {
+            at += length
+            continue
+        }
+        let bad = invalid_length(bytes, at)
+        return if at + bad >= bytes.len() && is_cut(bytes, at) { "incomplete utf-8 byte sequence from index $at" } else { "invalid utf-8 sequence of $bad bytes from index $at" }
+    }
+    ""
+}
+/// How long the character at `at` is, or 0 if there is none.
+priv fn sequence_length(bytes: [u8], at: u64) -> u64 {
+    let wanted = wanted_length(bytes[at])
+    if wanted == 0 || at + wanted > bytes.len() || good_bytes(bytes, at, wanted) < wanted { 0 } else { wanted }
+}
+priv fn wanted_length(first: u8) -> u64 { if first < 0x80 { 1 } else if first >= 0xc2 && first <= 0xdf { 2 } else if first >= 0xe0 && first <= 0xef { 3 } else if first >= 0xf0 && first <= 0xf4 { 4 } else { 0 } }
+/// How many bytes from `at` on could be the start of one character.
+priv fn good_bytes(bytes: [u8], at: u64, wanted: u64) -> u64 {
+    let good: u64 = 1
+    while good < wanted && at + good < bytes.len() {
+        let byte = bytes[at + good]
+        let first = bytes[at]
+        let low: u8 = if good == 1 && first == 0xe0 { 0xa0 } else if good == 1 && first == 0xf0 { 0x90 } else { 0x80 }
+        let high: u8 = if good == 1 && first == 0xed { 0x9f } else if good == 1 && first == 0xf4 { 0x8f } else { 0xbf }
+        if byte < low || byte > high { break }
+        good += 1
+    }
+    good
+}
+priv fn invalid_length(bytes: [u8], at: u64) -> u64 { if wanted_length(bytes[at]) == 0 { 1 } else { good_bytes(bytes, at, wanted_length(bytes[at])) } }
+priv fn is_cut(bytes: [u8], at: u64) -> bool { wanted_length(bytes[at]) > 0 && good_bytes(bytes, at, wanted_length(bytes[at])) == bytes.len() - at }

@@ -1,16 +1,13 @@
+/// What the key of a trigger stands for.
 namespace content.script.trigger_keys
 
-@derive(Eq)
-pub enum KeyReader {
-    ThenLoadKey(Vec<OwnKey>)
-    Only(Vec<OwnKey>)
-    Native(u64)
-    Refused(u64)
-}
-
+@derive(Copy, Eq)
+pub enum CountKind { Building, Resource, Ideology, Equipment }
+/// Names of the content that are triggers by themselves: how many of a building, how much support for an ideology.
 @derive(Eq, Default)
 pub struct CountTriggerNames {
     pub buildings: std.BTreeSet<Vec<u8>>
+    /// Whether the building stands in a province; nothing if two definitions disagree.
     pub provincial: std.BTreeMap<Vec<u8>, Option<bool>>
     pub ideologies: std.BTreeSet<Vec<u8>>
     pub ideology_types: std.BTreeSet<Vec<u8>>
@@ -18,37 +15,18 @@ pub struct CountTriggerNames {
     pub resources: std.BTreeSet<Vec<u8>>
     pub resources_gap: Option<str>
 }
-
-@derive(Default)
+@derive(Eq, Default)
 pub struct TriggerNames {
     pub scripted: content.script.scripted_trigger_grammar.ScriptedTriggers
     pub counts: Option<CountTriggerNames>
 }
 
-pub struct Key {
-    pub keyword: Option<Vec<u8>>
-    pub text: Vec<u8>
-    pub quoted: bool
-    pub opens: bool
-}
-
-@derive(Eq)
-pub enum OwnKey {
-    Value(str)
-    BoundLocalization(str)
-}
-
-pub enum ScopeStep {
+/// Whether a key is a scope, as far as somebody can say.
+pub enum ScopeStep<W> {
     Scope(content.script.scopes.Scope)
     NotScope
-    Unknown(str)
+    Unknown(W)
 }
-
-pub struct Dispatched<C, T> {
-    pub dispatch: Dispatch<C, T>
-    pub unless_scope: Option<str>
-}
-
 pub enum Dispatch<C, T> {
     Coded
     Scope(content.script.scopes.Scope)
@@ -56,22 +34,91 @@ pub enum Dispatch<C, T> {
     Scripted(T)
     Absent
 }
+pub struct Dispatched<C, T, W> {
+    pub dispatch: Dispatch<C, T>
+    /// Why the key may be a scope after all.
+    pub unless_scope: Option<W>
+}
+@derive(Copy)
+pub struct Key {
+    /// Empty if the game would not look the key up.
+    pub keyword: [u8]
+    pub text: [u8]
+    pub quoted: bool
+    pub opens: bool
+}
+pub fn Key.of(item: content.parser.Item) -> Key from { item } {
+    let whole = if item.key is .Some(key) { key.view_of() } else { item.no_key() }
+    Key { keyword: if item.keyword() is .Some(keyword) { keyword } else { whole[..0] }, text: whole, quoted: item.key_quoted, opens: item.value.items() is .Some(_) }
+}
+priv fn content.parser.Item.no_key(item: content.parser.Item) -> [u8] from { item } { [] }
 
-@derive(Copy, Eq)
-pub enum CountKind {
-    Building
-    Resource
-    Ideology
-    Equipment
+/// Finds what the key stands for, in the order the game asks: its own triggers, scopes, counts, scripted triggers.
+pub fn dispatch<C, T, W>(words: content.script.Vocabulary, key: Key, step: ([u8], bool) -> ScopeStep<W>, count: ([u8]) -> Option<C> fails E, scripted: ([u8]) -> Option<T>) -> Dispatched<C, T, W> fails { content.Refused, E } {
+    if key.keyword.len() > 0 && words.trigger(key.keyword)? is .Some(_) { return Dispatched { dispatch: .Coded, unless_scope: .None } }
+    let unless_scope: Option<W> = .None
+    if key.opens {
+        match step(key.text, key.quoted) {
+            .Scope(target) => return Dispatched { dispatch: .Scope(target), unless_scope: .None }
+            .NotScope => ()
+            .Unknown(why) => { unless_scope = .Some(why) }
+        }
+    }
+    if key.keyword.len() > 0 && count(key.keyword)? is .Some(found) { return Dispatched { dispatch: .Count(found), unless_scope } }
+    let dispatch: Dispatch<C, T> = if scripted(key.text) is .Some(template) { .Scripted(template) } else { .Absent }
+    Dispatched { dispatch, unless_scope }
 }
 
-pub fn frame(template: content.script.scripted_trigger_grammar.Template) -> Vec<u8> { sys.missing() }
-pub fn CountTriggerNames.new(buildings: std.BTreeSet<Vec<u8>>, provincial: std.BTreeMap<Vec<u8>, Option<bool>>, ideologies: std.BTreeSet<Vec<u8>>, ideology_types: std.BTreeSet<Vec<u8>>, ideologies_gap: Option<str>, resources: std.BTreeSet<Vec<u8>>, resources_gap: Option<str>) -> CountTriggerNames { sys.missing() }
-pub fn CountTriggerNames.count_kind(count_trigger_names: CountTriggerNames, text: [u8]) -> Option<CountKind> fails { content.Refused } { sys.missing() }
-pub fn CountTriggerNames.is_building(count_trigger_names: CountTriggerNames, text: [u8]) -> bool { sys.missing() }
-pub fn CountTriggerNames.is_provincial(count_trigger_names: CountTriggerNames, text: [u8]) -> Option<bool> { sys.missing() }
-pub fn CountTriggerNames.is_ideology_type(count_trigger_names: CountTriggerNames, text: [u8]) -> bool fails { content.Refused } { sys.missing() }
-pub fn CountTriggerNames.is_ideology(count_trigger_names: CountTriggerNames, text: [u8]) -> bool fails { content.Refused } { sys.missing() }
-pub fn TriggerNames.new(scripted: content.script.scripted_trigger_grammar.ScriptedTriggers, counts: CountTriggerNames) -> TriggerNames { sys.missing() }
-pub fn TriggerNames.dispatch<C>(trigger_names: TriggerNames, item: content.parser.Item, r#scope: ([u8], bool) -> ScopeStep, count: ([u8]) -> Option<C> fails E) -> Dispatched<C, content.script.scripted_trigger_grammar.Template> fails { content.Refused, E } { sys.missing() }
-pub fn OwnKey.name(move own_key: OwnKey) -> view str from { own_key } { sys.missing() }
+pub fn CountTriggerNames.count_kind(names: CountTriggerNames, words: content.script.Vocabulary, text: [u8]) -> Option<CountKind> fails { content.Refused } {
+    let folded = content.parser.lower(text)
+    if names.buildings.contains(folded) { return .Some(.Building) }
+    if names.resources.contains(folded) { return .Some(.Resource) }
+    if names.resources_gap is .Some(gap) { fail content.Refused { why: "whether ${content.script.native.lossy(text)} names a resource is unknown: $gap" } }
+    if names.is_ideology(text)? { return .Some(.Ideology) }
+    if words.auxiliary.equipment_categories is .Err(withheld) { fail content.Refused { why: "whether ${content.script.native.lossy(text)} names an equipment category is unknown: $withheld" } }
+    let _ = words.registry()?
+    if words.counts_equipment(content.script.native.fold_word(text)) { .Some(.Equipment) } else { .None }
+}
+pub fn CountTriggerNames.is_building(names: CountTriggerNames, text: [u8]) -> bool { names.buildings.contains(content.parser.lower(text)) }
+pub fn CountTriggerNames.is_provincial(names: CountTriggerNames, text: [u8]) -> Option<bool> { names.provincial.get_cloned(content.parser.lower(text)) ?? .None }
+pub fn CountTriggerNames.is_ideology_type(names: CountTriggerNames, text: [u8]) -> bool fails { content.Refused } {
+    if names.ideology_types.contains(content.parser.lower(text)) { return true }
+    if names.ideologies_gap is .Some(gap) { fail content.Refused { why: "whether ${content.script.native.lossy(text)} names an ideology type is unknown: $gap" } }
+    false
+}
+pub fn CountTriggerNames.is_ideology(names: CountTriggerNames, text: [u8]) -> bool fails { content.Refused } {
+    if names.ideologies.contains(content.parser.lower(text)) { return true }
+    if names.ideologies_gap is .Some(gap) { fail content.Refused { why: "whether ${content.script.native.lossy(text)} names an ideology group is unknown: $gap" } }
+    false
+}
+pub fn CountKind.text(kind: CountKind) -> str {
+    match kind {
+        .Building => "a building count trigger"
+        .Resource => "a resource count trigger"
+        .Ideology => "an ideology support trigger"
+        .Equipment => "an equipment category trigger"
+    }
+}
+
+/// The equipment that the category with this number stands for.
+pub fn equipment_category_mask(words: content.script.Vocabulary, token: u32) -> Option<u64> fails { content.Refused } {
+    let categories = match words.auxiliary.equipment_categories { .Ok(categories) => categories, .Err(withheld) => fail content.script.refused(withheld) }
+    let at = std.slice.partition_point(categories, { row => row.0 < token })
+    if at < categories.len() && categories[at].0 == token { .Some(categories[at].1) } else { .None }
+}
+
+/// The name under which a running scripted trigger is on the stack.
+pub fn frame(template: content.script.scripted_trigger_grammar.Template) -> Vec<u8> { content.parser.lower(template.name) }
+/// Why evaluating the template now would never end, if it is on the stack already.
+pub fn cycle(stack: [Vec<u8>], template: content.script.scripted_trigger_grammar.Template) -> Option<str> {
+    let folded = frame(template)
+    for start in 0..stack.len() {
+        if stack[start] == folded {
+            let path = ""
+            for name in stack[start..] { path.push("${content.script.native.lossy(name)} -> ") }
+            path.push(content.script.native.lossy(folded))
+            return .Some("scripted trigger ${content.script.native.lossy(template.name)} calls itself ($path): evaluation has no depth guard, so the game recurses without end")
+        }
+    }
+    .None
+}

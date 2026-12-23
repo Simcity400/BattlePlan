@@ -1,0 +1,67 @@
+/// Spies: what they do, and how long until they are free again. In the game's own steps, which wrap.
+namespace game.model.operatives
+
+pub const ACTIVE_ROSTER: u8 = 0
+
+/// The game's numbers for what a spy is assigned to.
+pub const CAPTURED: u32 = 0
+pub const COOLDOWN: u32 = 1
+priv const DISBANDED: u32 = 2
+pub const MISSION: u32 = 3
+pub const OPERATION: u32 = 4
+pub const KILLED: u32 = 5
+
+pub const COUNTER_INTELLIGENCE: u32 = 3
+pub const OPERATIVE_CATEGORY: i32 = 3
+pub const OPERATIVE_ROLE: u32 = 4
+/// The game writes 1 January of year 1 for "never captured".
+pub const NULL_CAPTURE_HOUR: i32 = game.time.HOUR_EPOCH + 8_760
+
+@overflow(wrap)
+priv fn day_of(hour: i32) -> i32 { (hour - game.time.HOUR_EPOCH) / game.time.HOURS_PER_DAY }
+
+/// Days until a captured spy is out, and how far that is, from 0 to 1.
+@overflow(wrap)
+pub fn capture_progress(captured_hour: i32, now: i32, duration: i32) -> (i32, f32) {
+    let (captured_day, now_day) = (day_of(captured_hour), day_of(now))
+    let remaining = captured_day - now_day + duration
+    let elapsed = std.num.max(now_day - captured_day, 0)
+    (remaining, elapsed.to_f32() / std.num.max(elapsed + remaining, 1).to_f32())
+}
+/// Days, rounded up.
+@overflow(wrap)
+pub fn cooldown_remaining(kind: u32, end: i32, now: i32) -> i32 { if kind == 0 { 0 } else { (end - game.time.HOUR_EPOCH + (23 - (now - game.time.HOUR_EPOCH))) / game.time.HOURS_PER_DAY } }
+@overflow(wrap)
+pub fn skill_progress(experience_raw: i64, cost: i32) -> i64 {
+    let denominator = cost.to_i64() * 100_000
+    if denominator != 0 && experience_raw.to_u64() + 0x7fff_ffff_ffff_fffe < 0xffff_ffff_ffff_fffd { experience_raw * 100_000 / denominator } else { 0xffff_ffff }
+}
+
+pub fn terminal(assignment: u32) -> bool { assignment == DISBANDED || assignment == KILLED }
+pub fn working(roster_kind: u8, assignment: u32, action_variant: Option<u32>, operation: Option<u64>) -> bool {
+    if roster_kind != ACTIVE_ROSTER { return false }
+    if assignment == MISSION { (action_variant ?? 0) != 0 } else if assignment == OPERATION { (operation ?? 0) != 0 } else { false }
+}
+
+/// The game's text for a mission.
+pub fn mission_key(variant: u32) -> Option<str> {
+    match variant {
+        0 => .Some("OPERATIVE_MISSION_NO_MISSION")
+        1 => .Some("OPERATIVE_MISSION_BUILD_INTEL_NETWORK")
+        2 => .Some("OPERATIVE_MISSION_QUIET_INTEL_NETWORK")
+        3 => .Some("OPERATIVE_MISSION_COUNTER_INTELLIGENCE")
+        4 => .Some("OPERATIVE_MISSION_ROOT_OUT_RESISTANCE")
+        5 => .Some("OPERATIVE_MISSION_BOOST_IDEOLOGY")
+        6 => .Some("OPERATIVE_MISSION_CONTROL_TRADE")
+        7 => .Some("OPERATIVE_MISSION_DIPLOMATIC_PRESSURE")
+        8 => .Some("OPERATIVE_MISSION_PROPAGANDA")
+        _ => .None
+    }
+}
+pub fn cooldown_key(kind: u32) -> Option<str> {
+    match kind {
+        2 => .Some("OPERATIVE_HARMED_IN_MISSION")
+        3 => .Some("OPERATIVE_FORCED_INTO_HIDING")
+        _ => .None
+    }
+}

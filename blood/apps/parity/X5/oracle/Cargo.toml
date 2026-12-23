@@ -1,0 +1,17 @@
+[package]
+name = "x5-oracle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+color_quant.workspace = true
+content-reader-sound = { path = "../content-reader-sound" }
+gif.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["bmp", "ico", "png", "tga"] }
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+miniz_oxide = "0.9"
+png.workspace = true
+sha2.workspace = true
+webp-animation.workspace = true
