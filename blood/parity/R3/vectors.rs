@@ -1,10 +1,3 @@
-//! Writes what the Rust app's own code says about damaged revisions and long zstd frames, for the tests of pkg/record/file
-//! and pkg/codec/zstd. All values are made up.
-//!
-//! It is an example of the `recording-format` crate. In a checkout of the app at 19f46a0997:
-//!
-//!     cp blood/parity/R3/vectors.rs crates/recording-format/examples/
-//!     python tools/cargo.py --local run --release -p recording-format --example vectors -- blood/pkg
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -15,7 +8,6 @@ use recording_format::{
 
 const FOOTER_BYTES: usize = 40;
 
-/// A recording of 60 hours that was committed five times.
 fn revisions() -> std::io::Result<Vec<u8>> {
     let mut writer = FileWriter::create(Vec::new())?.with_codec(Codec::Zstd);
     let run = RunId(0);
@@ -38,7 +30,6 @@ fn revisions() -> std::io::Result<Vec<u8>> {
     Ok(writer.into_sink())
 }
 
-/// Where the revision that opens ends and how many damaged ones lie behind it, or why none opens.
 fn answer(bytes: Vec<u8>) -> String {
     match RecordingFile::open(Arc::new(bytes)) {
         Ok(file) => format!("{} {}", file.revision().length, file.damaged_roots()),
@@ -46,7 +37,6 @@ fn answer(bytes: Vec<u8>) -> String {
     }
 }
 
-/// One line for each stretch of places with the same answer.
 fn answers(out: &mut String, kind: &str, count: usize, answer: impl Fn(usize) -> String) {
     let mut first = 0;
     let mut held = answer(0);
@@ -73,7 +63,6 @@ fn damaged(file: &[u8]) -> String {
     answers(&mut out, "flip-another", file.len() - 1, |at| answer(flipped(&hurt, at)));
     let first = (0..file.len()).find(|&at| RecordingFile::open(Arc::new(file[..at].to_vec())).is_ok()).expect("a first revision");
     answers(&mut out, "flip-first", first, |at| answer(flipped(&file[..first], at)));
-    // The last footer lies across two of the stretches that the search reads.
     let from = file.len() - FOOTER_BYTES - 4;
     answers(&mut out, "flip-before-zeros", FOOTER_BYTES + 4, |at| {
         let mut bytes = flipped(file, from + at);
@@ -91,7 +80,6 @@ impl Noise {
         self.0 >> 24
     }
 
-    /// Bytes that change their character every now and then, which is where the library ends a block early.
     fn bytes(&mut self, count: usize) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(count);
         while bytes.len() < count {
@@ -115,7 +103,6 @@ struct Frames {
 }
 
 impl Frames {
-    /// Notes a frame of noise that begins with the number of its line.
     fn add(&mut self, way: &str, (level, window, long): (i32, u32, bool), sizes: &[usize], pack: impl FnOnce(&[Vec<u8>]) -> Vec<u8>) {
         self.lines += 1;
         let mut noise = Noise(self.lines);
@@ -132,7 +119,6 @@ fn zstd((codec, stored): (Codec, Vec<u8>)) -> Vec<u8> {
     stored
 }
 
-/// As `new_compressor` of codec.rs, which is private to its crate.
 fn compressor(level: i32, window: u32) -> Compressor {
     let mut made = Compressor::new(level).expect("a compressor");
     made.cap_window(level, window).expect("a window");
@@ -156,7 +142,6 @@ fn frames() -> String {
         frames.add("parts", (6, 18, false), sizes, |raws| parts(raws, false));
         frames.add("parts", (12, 18, false), sizes, |raws| parts(raws, true));
     }
-    // As the tightener does it: its two lists stay from one frame to the next, and the second begins with 25 bytes that name the base.
     let (mut alone, mut based) = (compressor(19, 18), compressor(19, 23));
     let (mut stored, mut on_base) = (Vec::new(), Vec::new());
     for size in [900_000, 131_072, 262_144, 130_900, 393_216, 40_000, 524_288] {

@@ -1,3 +1,2 @@
-# The libraries' own source, which `python tools/blood.py libs` lays here (libs/zstd.toml, libs/libwebp.toml).
 /zstd/
 /libwebp/
