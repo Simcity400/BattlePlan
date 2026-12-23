@@ -3656,6 +3656,10 @@ fn flags_fill_their_slots_when_a_square_sprite_is_cached() {
             Some(ArtId(1))
         }
 
+        fn settled(&self, handle: &str, _: ArtSize) -> bool {
+            handle == "picture"
+        }
+
         fn look(&self, _: ArtId) -> Option<ArtLook> {
             ArtLook::of([13, 13], &[255; 13 * 13 * 4])
         }
@@ -4601,7 +4605,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use views::OptionValue;
     use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Body, CountryChip, Ctx, Fixed, Text, TextValue, Value};
+    use widget_core::{Body, CountryChip, Ctx, Fixed, FrameControl, Text, TextValue, TimeChip, Value};
 
     const NOW: i32 = 10;
     app_shell::install();
@@ -4625,12 +4629,33 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         Placement { key: 0, view, options, rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
     };
     let title = |choice: Choice| format!("Losses of {} by {}", choice.country, choice.source);
+    let views = ["parts", "ring", "mosaic"];
     let headed = |title: String, country: &str| Presentation {
         title: Some(title),
         country: Some(CountryChip { label: country.into(), art: None, count: None, shown: None, pinned: false }),
         ..Presentation::default()
     };
-    let presented = |choice: Choice| headed(title(choice), choice.country);
+    let presented = |choice: Choice| Presentation {
+        views: Some(widget_core::ViewSwitch {
+            label: "View".into(),
+            choices: views.map(|view| catalogue::view("equipment-losses", view).unwrap().label.to_owned()).into(),
+            ids: views.into(),
+            current: u16::try_from(views.iter().position(|view| *view == choice.view).unwrap()).unwrap(),
+            icon: widget_core::icons::Icon::Layers,
+        }),
+        ..headed(title(choice), choice.country)
+    };
+    let used = |page: &Page| page.hosted(0).view().frame().changing.iter().map(|changing| (changing.control, changing.text.clone())).collect::<Vec<_>>();
+    let painted = |page: &Page, key: scene_marks::Key| page.hosted(0).view().scene().painted().iter().any(|painted| painted.key == key);
+    let marked = |page: &Page, control: FrameControl| painted(page, scene_marks::Key::of(("frame", control)).child("spinner"));
+    let pressed = |page: &Page, control: FrameControl| painted(page, scene_marks::Key::of(("frame", "lit", control)));
+    let lit = |page: &Page, told: &[(FrameControl, String)], when: &str| {
+        assert_eq!(used(page), told, "{when}: every control that was used says what it changes to");
+        for (control, text) in told {
+            assert!(pressed(page, *control) && !marked(page, *control), "{when}: {control:?} stays pressed, without a mark in its first half second, however long the app had rested before");
+            assert!(page.hosted(0).view().semantics().into_iter().any(|node| node.value.is_some_and(|value| value.spoken == *text)), "{when}: a screen reader hears {text}");
+        }
+    };
     let mark = |choice: Choice| format!("Rifles of {}", choice.country);
     let content = |choice: Choice| {
         let columns = catalogue::view("equipment-losses", choice.view).unwrap().reads[0].dataset.columns;
@@ -4669,11 +4694,11 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     let said = |page: &Page| {
         let view = page.hosted(0).view();
         assert!(view.scene().mark_count() > 0, "the widget is never empty");
-        let nodes = view.semantics().into_iter().flat_map(|node| std::iter::once(node.name).chain(node.value.map(|value| value.spoken))).collect::<Vec<_>>();
+        let changing = |words: &String| view.frame().changing.iter().any(|changing| words.contains(&changing.text));
+        let nodes = view.semantics().into_iter().flat_map(|node| std::iter::once(node.name).chain(node.value.map(|value| value.spoken))).filter(|words| !changing(words)).collect::<Vec<_>>();
         (view.body().clone(), view.frame().title.clone(), nodes)
     };
     let says = |page: &Page, words: &str| said(page).2.iter().any(|name| name.contains(words));
-    let waiting = format!(", {}", widget_core::frame::READING.to_lowercase());
     let alone = |choice: Choice| {
         let mut page = Page::new(vec![placement(choice)], timeline::Span::new(0, 24).unwrap()).unwrap();
         page.set_presentation(0, presented(choice));
@@ -4698,7 +4723,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         assert_eq!(marked(&names), marked(&alone(shown).2), "{when}: {names:?}");
         let tip = tip(page).unwrap_or_default();
         assert!(page.showing(0).answered || tip.contains(shown.country), "{when}: the header's tooltip speaks of the figures under it: {tip}");
-        assert!(!others.iter().any(|other| other.country != shown.country && tip.contains(other.country)), "{when}: {tip}");
+        assert!(used(page).iter().filter(|(control, _)| *control != FrameControl::Menu && *control != FrameControl::ViewMenu).all(|(_, text)| tip.contains(text)), "{when}: and says what they change to: {tip}");
         assert!(!names.iter().any(|name| others.iter().any(|other| other.country != shown.country && name.contains(other.country))), "{when}: {names:?}");
         body
     };
@@ -4715,23 +4740,32 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     assert_eq!(said(&page), alone(first));
     assert!(said(&page).2.iter().any(|name| name.contains(&mark(first))), "the picture names whose losses it shows");
 
-    for (old, new) in [(first, second), (second, third), (third, fourth), (fourth, first)] {
+    let country = |from: &str, to: &str| (FrameControl::Country, format!("{from}, changing to {to}"));
+    let view = |from: &str, to: &str| (FrameControl::ViewMenu, format!("{from}, changing to {to}"));
+    for (old, new, told) in [
+        (first, second, vec![country("AAA", "BBB")]),
+        (second, third, vec![(FrameControl::Menu, "Land Losses: Every Destruction, changing to Game's Combat Log".to_owned())]),
+        (third, fourth, vec![view("Parts", "Ring"), country("BBB", "CCC")]),
+        (fourth, first, vec![view("Ring", "Parts"), country("CCC", "AAA"), (FrameControl::Menu, "Land Losses: Game's Combat Log, changing to Every Destruction".to_owned())]),
+    ] {
+        assert!(used(&page).is_empty(), "nothing is lit while the picture shows what is chosen");
         choose(&mut page, new);
         let mut asked = Vec::new();
         for at in 0..4 {
             asked.extend(page.requests(&clock));
             page.update(&cx, &clock, if at == 0 { 3.0 } else { 1.0 / 60.0 }, Fades { enter: 0.2, exit: 0.2 }, |_, _| {});
             let when = format!("frame {at} between {} and {}", title(old), title(new));
-            assert!(!says(&page, &waiting), "{when}: the app had rested for three seconds, but the widget has only begun to wait");
             assert_eq!(shows_only(&page, old, &[new], &when), Body::Held { since: NOW }, "{when}");
             assert!(!page.showing(0).answered, "{when}: the widget's own answer is still to come");
             assert_eq!((page.showing(0).hour, page.showing(0).placement.options.country("country")), (Some(NOW), Some(old.country)), "{when}: what is shown is one thing");
             assert!(says(&page, "Live"), "{when}: the clock has not moved on from these figures");
+            lit(&page, &told, &when);
+            assert!(page.hosted(0).held().is_empty() && page.hosted(0).drawn_view().is_none(), "{when}: the old picture does not decide what a menu shows as chosen");
         }
-        for dt in [0.6, 1.0 / 60.0] {
-            page.update(&cx, &clock, dt, Fades::NONE, |_, _| {});
-        }
-        assert!(says(&page, &waiting), "after half a second of its own the widget says that it reads");
+        page.update(&cx, &clock, 0.6, Fades::NONE, |_, _| {});
+        page.update(&cx, &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        assert!(told.iter().all(|(control, _)| marked(&page, *control)), "after half a second the mark turns on what was used");
+        assert!(!marked(&page, FrameControl::Time), "the time was not what changed");
         assert!(!asked.is_empty(), "{} asks a question of its own", title(new));
         assert!(answer(&mut page, asked, reading(new)).iter().all(|taken| *taken));
         frame(&mut page);
@@ -4801,6 +4835,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     page.set_presentation(0, headed("Losses of the BBB Republic".into(), "BBB Republic"));
     let asked = frame(&mut page);
     assert_eq!(shows_only(&page, second, &[first, later], "another time was chosen, at which the country has another name"), Body::Held { since: NOW });
+    lit(&page, &[(FrameControl::Time, format!("Live, changing to {}", TimeChip::Pinned { hour: Some(4) }.label()))], "another time was chosen");
     let showing = page.showing(0);
     assert_eq!((showing.time, showing.hour, showing.answered), (TimeBind::Follow, Some(NOW), false), "a click on these figures means their hour");
     assert_eq!(showing.presentation.title.as_deref(), Some(&*title(second)));
@@ -4856,6 +4891,9 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         page.stand(0);
         assert_eq!(shows_only(&page, first, &[second], "a group was picked whose members are still to come"), Body::Held { since: NOW });
         assert_eq!((page.showing(0).hour, page.showing(0).answered), (Some(NOW), false), "the old picture stands still and answers for itself");
+        if step < 25 {
+            lit(&page, &[country("AAA", "The Pact")], "a group was picked whose members are still to come");
+        }
     }
     page.arrange(vec![placement(first)]).unwrap();
     page.set_presentation(0, whole_group());
@@ -4863,6 +4901,80 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     answer(&mut page, asked, reading(first));
     frame(&mut page);
     assert_eq!((said(&page).1.as_str(), page.showing(0).answered), ("Losses of the Pact", true), "the group's name comes with the group's figures");
+
+    let tag = |tag: &str| OptionValue::Country(Some(tag.into()));
+    let chart = |country: &str, window: Option<&str>| Presentation { window: window.map(str::to_owned), ..headed("Chart".into(), country) };
+    let choice = |chosen: &str| OptionValue::Choice(chosen.into());
+    let measured = |measure: &str| Presentation { measure: Some(measure.into()), ..chart("Factions", None) };
+    let war = OptionValue::Row(Some("1.0".into()));
+    for ((kind, views), [from, to], [then, now], told) in [
+        (("army-size", ["lines"; 2]), [vec![("follow", tag("AAA"))], vec![("follow", tag("BBB"))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Country, "Top 10, changing")),
+        (("army-size", ["lines"; 2]), [vec![("window", choice("start"))], vec![("window", choice("year"))]], [chart("Top 10", None), chart("Top 10", Some("Year"))], (FrameControl::Time, "Live, changing to Year")),
+        (("army-size", ["lines"; 2]), [vec![], vec![("countryNames", OptionValue::Toggle(false))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Menu, "Country Names: On, changing to Off")),
+        (("faction-strength", ["race"; 2]), [vec![("measure", choice("territory")), ("territoryMeasure", choice("victoryPoints"))], vec![("measure", choice("factories"))]], [measured("Territory"), measured("Factories")], (FrameControl::Measure, "Territory, changing to Factories")),
+        (("war-contribution", ["measure"; 2]), [vec![("country", tag("AAA"))], vec![("country", tag("AAA")), ("war", war)]], [chart("AAA", None), chart("AAA", None)], (FrameControl::Country, "AAA, changing")),
+        (("army-losses-by-month", ["default", "equipment"]), [vec![("country", tag("AAA"))], vec![("country", tag("AAA"))]], [chart("AAA", None), chart("AAA", None)], (FrameControl::ViewMenu, "Manpower, changing to Equipment")),
+    ] {
+        let lines = |view: &str, given: Vec<(&str, OptionValue)>| {
+            let view = catalogue::view(kind, view).unwrap();
+            Placement { key: 0, view, options: view.options(given.into_iter().map(|(option, value)| (option.to_owned(), value))).unwrap(), rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
+        };
+        let mut page = Page::new(vec![lines(views[0], from)], timeline::Span::new(0, 24).unwrap()).unwrap();
+        page.set_presentation(0, then);
+        let asked = frame(&mut page);
+        answer(&mut page, asked, Found::NotShown("Not drawn here".into()));
+        frame(&mut page);
+        page.arrange(vec![lines(views[1], to)]).unwrap();
+        page.set_presentation(0, now);
+        assert_eq!(used(&page), [(told.0, told.1.to_owned())], "{kind}: an option belongs to the control whose menu shows it, and one that is hidden, or that the new view does not know, to none");
+    }
+
+    let narrow = |choice: Choice| Placement { rect: scene_marks::Rect::from_size(0.0, 0.0, 130.0, 320.0), ..placement(choice) };
+    let mut page = Page::new(vec![narrow(first)], timeline::Span::new(0, 24).unwrap()).unwrap();
+    page.set_presentation(0, presented(first));
+    let asked = frame(&mut page);
+    answer(&mut page, asked, reading(first));
+    frame(&mut page);
+    page.arrange(vec![narrow(second)]).unwrap();
+    page.set_presentation(0, presented(second));
+    frame(&mut page);
+    assert!(pressed(&page, FrameControl::Menu) && !pressed(&page, FrameControl::Country), "a control that is folded into the settings presses the settings");
+    page.update(&cx, &clock, 0.6, Fades::NONE, |_, _| {});
+    page.update(&cx, &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!(marked(&page, FrameControl::Menu));
+
+    let designs = |country: &str| {
+        let view = catalogue::view("ship-designs", "default").unwrap();
+        Placement { key: 0, view, options: view.options([("country".into(), tag(country))]).unwrap(), rect: scene_marks::Rect::from_size(0.0, 0.0, 900.0, 320.0) }
+    };
+    let ships = {
+        let columns = catalogue::view("ship-designs", "default").unwrap().reads[0].dataset.columns;
+        let mut table = Table::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let mut row = vec![Cell::Empty; columns.len()];
+        let kind = dataset::categories::Category::CapitalShips.token();
+        for (column, text) in [(dataset::categories::CATEGORY_KEY.key, kind), (dataset::categories::CATEGORY.key, kind), (dataset::NAME.key, "Hood"), ("equipment", "Hood"), ("family", kind), ("state", "Current")] {
+            row[table.column(column).unwrap()] = Cell::Text(TextValue::Known(Text::new(text).unwrap()));
+        }
+        table.push(RowKey::from("AAA#1/1"), row).unwrap();
+        Content::Table(dataset::State::new(table).into())
+    };
+    let mut page = Page::new(vec![designs("AAA")], timeline::Span::new(0, 24).unwrap()).unwrap();
+    page.set_presentation(0, headed("Designs".into(), "AAA"));
+    let source = page.hosted(0).source();
+    for request in frame(&mut page) {
+        let found = if request.source == source { Found::Reading { shows: NOW, quality: timeline::Quality::Exact, content: ships.clone() } } else { Found::NotShown("Not drawn here".into()) };
+        page.deliver(Delivery { request, found });
+    }
+    frame(&mut page);
+    page.arrange(vec![designs("BBB")]).unwrap();
+    page.set_presentation(0, headed("Designs".into(), "BBB"));
+    let menu = |page: &Page| dashboard_engine::hosted::controls().table_menu(page.hosted(0).panel()).expect("the table that is shown has a menu");
+    let columns: Vec<_> = menu(&page).columns.iter().filter(|column| column.shown && !column.locked).map(|column| column.key.clone()).take(2).collect();
+    for column in &columns {
+        let held = menu(&page);
+        page.set_presentation(0, Presentation { table: Some(held.with(held.shown(column, false))), ..headed("Designs".into(), "BBB") });
+    }
+    assert!(columns.len() == 2 && menu(&page).columns.iter().all(|column| !column.shown || !columns.contains(&column.key)), "the second column switched off while the widget waits does not take back the first");
 }
 
 #[test]
@@ -5311,4 +5423,174 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
             golden.display()
         );
     }
+}
+
+#[derive(Default)]
+struct ArrivingArt {
+    held: std::cell::RefCell<BTreeMap<String, Vec<(scene_marks::ArtSize, scene_marks::ArtId)>>>,
+    broken: std::cell::RefCell<BTreeSet<String>>,
+    revision: std::cell::Cell<u64>,
+}
+
+impl ArrivingArt {
+    const BROKEN: scene_marks::ArtId = scene_marks::ArtId(u32::MAX);
+
+    fn arrive(&self, handle: &str, size: scene_marks::ArtSize) {
+        let id = handle.bytes().chain(size[0].to_le_bytes()).chain(size[1].to_le_bytes()).fold(0_u32, |id, byte| id.wrapping_mul(31).wrapping_add(u32::from(byte)));
+        self.held.borrow_mut().entry(handle.to_owned()).or_default().push((size, scene_marks::ArtId(id)));
+        self.revision.set(self.revision.get() + 1);
+    }
+
+    fn fail(&self, handle: &str) {
+        self.broken.borrow_mut().insert(handle.to_owned());
+        self.revision.set(self.revision.get() + 1);
+    }
+}
+
+impl widget_core::art::ArtAtlas for ArrivingArt {
+    fn sprite(&self, handle: &str, size: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
+        if self.broken.borrow().contains(handle) {
+            return Some(Self::BROKEN);
+        }
+        let held = self.held.borrow();
+        let sizes = held.get(handle)?;
+        sizes.iter().find(|(at, _)| *at == size).or(sizes.last()).map(|(_, id)| *id)
+    }
+
+    fn settled(&self, handle: &str, size: scene_marks::ArtSize) -> bool {
+        self.broken.borrow().contains(handle) || self.held.borrow().get(handle).is_some_and(|sizes| sizes.iter().any(|(at, _)| *at == size))
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
+    fn invalidation_revision(&self) -> u64 {
+        0
+    }
+
+    fn placeholder(&self, sprite: scene_marks::ArtId) -> bool {
+        sprite == Self::BROKEN
+    }
+
+    fn look(&self, sprite: scene_marks::ArtId) -> Option<widget_core::art::ArtLook> {
+        let held = self.held.borrow();
+        let (size, _) = held.values().flatten().find(|(_, id)| *id == sprite)?;
+        widget_core::art::ArtLook::of(*size, &vec![u8::MAX; size[0] as usize * size[1] as usize * 4])
+    }
+}
+
+fn arrives_as_if_always_there<F: widget_core::Family>(model: impl Fn() -> widget_core::Valid<F::Model>, broken: &[&str]) {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::art::ArtAtlas;
+    use widget_core::panel::PanelView;
+    use widget_core::{Body, Clock, Ctx, FrameContent, Panel, Subject};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let panel = || {
+        let subject = Subject { subject: "Artwork".into(), things: "Rows".into(), loading_label: None, pinned: false };
+        let mut panel = Panel::<F>::new(FrameContent::default(), subject, (900.0, 420.0));
+        panel.set_model(model(), None);
+        panel.set_body(Body::Picture);
+        panel
+    };
+    let draw = |panel: &mut Panel<F>, art: &ArrivingArt| {
+        let cx = Ctx::new(&tokens, &styles, &text, 1).with_art(art);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+    };
+    let shown = |panel: &Panel<F>| {
+        let marks: Vec<_> = panel.scene().draw_iter().map(|(mark, slot)| {
+            let mark = scene_marks::record::Record { slot: 0, clip: 0, ..mark };
+            (mark, slot.translate, slot.scale, slot.opacity)
+        }).collect();
+        (marks, panel.semantics(), panel.drawn())
+    };
+    let lands = |art: &ArrivingArt, handle: &str, size| if broken.contains(&handle) { art.fail(handle) } else { art.arrive(handle, size) };
+
+    let late = ArrivingArt::default();
+    let mut waited = panel();
+    draw(&mut waited, &late);
+    let mut asked = waited.picture().wants.art.clone();
+    asked.sort_by_key(|(handle, _)| !broken.contains(&&**handle));
+    assert!(asked.len() > 2, "{asked:?}");
+    let ready = ArrivingArt::default();
+    for (handle, size) in &asked {
+        lands(&ready, handle, *size);
+    }
+    let mut whole = panel();
+    draw(&mut whole, &ready);
+    for (handle, size) in &asked {
+        if !broken.contains(&&**handle) {
+            for other in [size.map(|edge| edge.div_ceil(2)), size.map(|edge| edge * 3)] {
+                late.arrive(handle, other);
+                draw(&mut waited, &late);
+                assert!(late.settled(handle, *size) || waited.picture().wants.art.contains(&(handle.clone(), *size)), "{handle} at {size:?} is no longer asked for once {other:?} has come");
+            }
+        }
+        lands(&late, handle, *size);
+        draw(&mut waited, &late);
+    }
+    for panel in [&waited, &whole] {
+        assert!(panel.picture().wants.art.is_empty(), "still asked for: {:?}", panel.picture().wants.art);
+    }
+    let ((now, now_nodes, now_facts), (then, then_nodes, then_facts)) = (shown(&waited), shown(&whole));
+    assert_eq!(now.len(), then.len());
+    for (now, then) in now.iter().zip(&then) {
+        assert_eq!(now, then);
+    }
+    assert_eq!(now_nodes, then_nodes);
+    assert_eq!(now_facts, then_facts);
+}
+
+#[test]
+fn artwork_that_arrives_late_or_in_another_size_first_ends_as_if_it_had_always_been_there() {
+    use widget_core::model::Paint;
+    use widget_core::{Art, Fixed, Format, Valid, Value};
+
+    app_shell::install();
+    let flag = |tag: &str| Art::new(format!("flag-chain/1/{tag}"), tag);
+    arrives_as_if_always_there::<widget_table::TableFamily>(
+        || {
+            use widget_table::{Kind, TableBuilder, Who};
+            let mut table = TableBuilder::new(0);
+            let general = table.who("general", "General").pinned().id();
+            let sides = table.flags("sides", "Sides").id();
+            let skill = table.figure_as("skill", "Skill", Format::Integer, Kind::Skill).icon(Art::new("mod/skill", "Skill")).id();
+            let steel = table.figure("steel", "Steel", Format::Integer).icon(Art::new("mod/steel", "Steel")).id();
+            let coal = table.figure("coal", "Coal", Format::Integer).icon(Art::new("mod/coal", "Coal")).id();
+            for (at, tag) in ["ZZA", "ZZB", "ZZC", "ZZD"].into_iter().enumerate() {
+                let value = |more: i32| Value::known(Fixed::from(more + at as i32));
+                table.row(tag).who(general, Who::named(tag).art(Art::new(format!("mod/portrait-{tag}"), tag))).flags(sides, vec![Who::named(tag).art(flag(tag)), Who::named("Other").art(flag("ZZA"))])
+                    .value(skill, value(3)).value(steel, value(40)).value(coal, value(7));
+            }
+            table.build().unwrap()
+        },
+        &["mod/coal"],
+    );
+    arrives_as_if_always_there::<widget_bars::Bars>(
+        || {
+            use widget_bars::{BarsBuilder, Who};
+            let mut bars = BarsBuilder::race(0, "Manpower", Format::Integer);
+            for (at, tag) in ["ZZA", "ZZB", "ZZC", "ZZD"].into_iter().enumerate() {
+                bars.row(tag, Who::named(tag, Paint::Series(at as u8)).art(flag(tag)), Value::known(Fixed::from(900 - 100 * at as i32)));
+            }
+            Valid::new(bars.finish().unwrap()).unwrap()
+        },
+        &[],
+    );
+    arrives_as_if_always_there::<widget_time_chart::TimeChart>(
+        || {
+            use widget_time_chart::{TimeChartBuilder, Who};
+            let mut chart = TimeChartBuilder::lines(0, 1, "Support", Format::Integer);
+            chart.step().legend(true).end_labels(true);
+            for (at, name) in ["mod_stability", "mod_support", "mod_unity"].into_iter().enumerate() {
+                chart.line(name, Who::named(name, Paint::Series(at as u8)).art(dataset::art::sprite(name, name))).reading(0, Value::known(Fixed::from(80 - 20 * at as i32)));
+            }
+            chart.build().unwrap()
+        },
+        &[],
+    );
 }

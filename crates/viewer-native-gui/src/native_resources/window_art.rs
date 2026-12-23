@@ -1,5 +1,6 @@
 use super::*;
 use crate::lazy_icons::PendingLoad;
+use viewer_runtime::errors::caught;
 use std::cell::Cell;
 use std::sync::{
     Mutex, Once, OnceLock, Weak,
@@ -43,9 +44,26 @@ struct Slot {
 }
 
 enum Item {
-    Sprite(Prepared, Option<AlphaMask>),
+    Sprite(Prepared, Option<AlphaMask>, bool),
     Font(native_text::Font),
     Texture(TextureFile),
+}
+
+impl Item {
+    fn whole(&self) -> bool {
+        match self {
+            Self::Sprite(sprite, _, every_file) => *every_file && sprite.info.refusals.is_empty() && sprite.info.effect.is_ok(),
+            Self::Font(font) => font.glyphs.missing.is_empty() && font.pages.iter().all(Option::is_some) && font.refusals.is_empty(),
+            Self::Texture(texture) => matches!(texture, TextureFile::Loaded(_)),
+        }
+    }
+}
+
+type Read = (Option<Item>, Diagnostics);
+
+struct Ahead {
+    reader: GuiResources,
+    left: std::vec::IntoIter<(Kind, Vec<u8>)>,
 }
 
 pub(super) struct WindowArt {
@@ -55,17 +73,23 @@ pub(super) struct WindowArt {
     version: AtomicU64,
     warnings: Mutex<BTreeSet<String>>,
     reader: Mutex<GuiResources>,
+    ahead: Mutex<Ahead>,
     layers: ResolvedLayers,
     textures: Arc<LazyTextures>,
 }
 
 impl WindowArt {
     pub(super) fn new(
-        reader: GuiResources,
+        reader: impl Fn() -> GuiResources,
         layers: ResolvedLayers,
         assets: &Assets,
+        ahead: Assets,
         textures: &Arc<LazyTextures>,
     ) -> Arc<Self> {
+        let left: Vec<_> = [(Kind::Font, ahead.fonts), (Kind::Texture, ahead.textures), (Kind::Sprite, ahead.sprites)]
+            .into_iter()
+            .flat_map(|(kind, names)| names.into_iter().map(move |name| (kind, name)))
+            .collect();
         let items = [&assets.sprites, &assets.fonts, &assets.textures].map(|names| {
             names
                 .iter()
@@ -86,7 +110,8 @@ impl WindowArt {
             loading: AtomicUsize::new(0),
             version: AtomicU64::new(0),
             warnings: Mutex::default(),
-            reader: Mutex::new(reader),
+            reader: Mutex::new(reader()),
+            ahead: Mutex::new(Ahead { reader: reader(), left: left.into_iter() }),
             layers,
             textures: Arc::clone(textures),
         });
@@ -111,9 +136,59 @@ impl WindowArt {
             .collect()
     }
 
+    pub(super) fn load_next_ahead(&self) -> bool {
+        let mut ahead = self.ahead.lock().unwrap_or_else(|err| err.into_inner());
+        let Ahead { reader, left } = &mut *ahead;
+        let Some((kind, name)) = left.next() else {
+            self.warn(uncovered(reader));
+            return false;
+        };
+        if self.items[kind as usize][&name].ready.get().is_none() {
+            let read = self.read(reader, kind, &name, &mut Vec::new());
+            if read.0.as_ref().is_some_and(Item::whole) {
+                self.keep(kind, &name, read);
+            }
+        }
+        true
+    }
+
+    fn read(&self, reader: &mut GuiResources, kind: Kind, name: &[u8], warnings: &mut Vec<String>) -> Read {
+        let (result, notes) = diagnostics::capture(|| {
+            self.layers.artwork("map window art", |layers| {
+                caught(|| kind.load(reader, layers, name)).unwrap_or_else(|why| Err(io::Error::other(why)))
+            })
+        });
+        let item = result.unwrap_or_else(|error| {
+            warnings.push(format!("Map window art {} could not be read: {error}", lossy(name)));
+            None
+        });
+        if matches!(kind, Kind::Font) {
+            let font = item.as_ref().and_then(|item| match item {
+                Item::Font(font) => Some(font),
+                _ => None,
+            });
+            font_warnings(name, font, warnings);
+        }
+        (item, notes)
+    }
+
+    fn keep(&self, kind: Kind, name: &[u8], (item, notes): Read) {
+        if let Some(Item::Sprite(sprite, ..)) = &item {
+            viewer_runtime::worker_priority::raised(|| { let _ = caught(|| sprite.effects().for_each(|effect| effect.warm())); });
+        }
+        let _ = self.items[kind as usize][name].ready.set((item.map(Box::new), notes));
+    }
+
+    fn warn(&self, warnings: Vec<String>) {
+        self.warnings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(warnings);
+    }
+
     fn get(&self, kind: Kind, name: &[u8], request: bool) -> Option<&Item> {
         let slot = self.items[kind as usize].get(name)?;
-        if request {
+        if request && slot.ready.get().is_none() {
             slot.requested.call_once(|| {
                 self.loading.fetch_add(1, Ordering::Release);
                 self.queue
@@ -124,7 +199,7 @@ impl WindowArt {
                     LazyTextures::schedule(&self.textures);
                 }
             });
-            if slot.ready.get().is_none() && SYNCHRONOUS.get() {
+            if SYNCHRONOUS.get() {
                 self.load_pending();
             }
         }
@@ -145,7 +220,7 @@ impl WindowArt {
         request: bool,
     ) -> Option<(&Prepared, Option<&AlphaMask>)> {
         match self.get(Kind::Sprite, name, request)? {
-            Item::Sprite(sprite, alpha) => Some((sprite, alpha.as_ref())),
+            Item::Sprite(sprite, alpha, _) => Some((sprite, alpha.as_ref())),
             _ => None,
         }
     }
@@ -165,6 +240,10 @@ impl WindowArt {
     }
 }
 
+fn uncovered(reader: &mut GuiResources) -> Vec<String> {
+    std::mem::take(&mut reader.uncovered).iter().map(|path| format!("Map window art: {} is outside the content coverage policy and is not hash-verified.", lossy(path))).collect()
+}
+
 impl Kind {
     fn load(
         self,
@@ -175,10 +254,10 @@ impl Kind {
         let mut images = Vec::new();
         Ok(match self {
             Self::Sprite => {
-                reader.prepare(layers, name, &mut images)?;
+                let every_file = reader.prepare(layers, name, &mut images)?;
                 reader.sprites.remove(name).map(|prepared| {
                     let alpha = reader.alpha.get(&prepared.sheet.texture).cloned();
-                    Item::Sprite(prepared, alpha)
+                    Item::Sprite(prepared, alpha, every_file)
                 })
             }
             Self::Font => {
@@ -214,34 +293,11 @@ impl PendingLoad for WindowArt {
         }
         let mut warnings = Vec::new();
         for (kind, name) in batch {
-            let (result, notes) = diagnostics::capture(|| {
-                self.layers.artwork("map window art", |layers| {
-                    kind.load(&mut reader, layers, &name)
-                })
-            });
-            let item = match result {
-                Ok(item) => item,
-                Err(error) => {
-                    warnings.push(format!(
-                        "Map window art {} could not be read: {error}",
-                        lossy(&name)
-                    ));
-                    None
-                }
-            };
-            if matches!(kind, Kind::Font) {
-                font_warnings(
-                    &name,
-                    item.as_ref().and_then(|item| match item {
-                        Item::Font(font) => Some(font),
-                        _ => None,
-                    }),
-                    &mut warnings,
-                );
+            if self.items[kind as usize][&name].ready.get().is_some() {
+                continue;
             }
-            let _ = self.items[kind as usize][&name]
-                .ready
-                .set((item.map(Box::new), notes));
+            let read = self.read(&mut reader, kind, &name, &mut warnings);
+            self.keep(kind, &name, read);
         }
         warnings.extend(
             reader
@@ -249,11 +305,8 @@ impl PendingLoad for WindowArt {
                 .into_iter()
                 .map(|(name, why)| format!("Map window art: {name}: {why}")),
         );
-        warnings.extend(std::mem::take(&mut reader.uncovered).iter().map(|path| format!("Map window art: {} is outside the content coverage policy and is not hash-verified.", lossy(path))));
-        self.warnings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(warnings);
+        warnings.extend(uncovered(&mut reader));
+        self.warn(warnings);
         self.version.fetch_add(1, Ordering::Release);
         self.textures.bump();
         self.loading.fetch_sub(count, Ordering::Release);

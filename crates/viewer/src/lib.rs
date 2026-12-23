@@ -1508,6 +1508,7 @@ fn run(open: OpenCampaign) -> Result<(), Box<dyn std::error::Error>> {
                 transition_time: None,
                 postfx: options.postfx,
                 no_water: options.no_water,
+                lit_sea_floor: true,
                 no_shadows: options.no_shadows,
                 no_trees: options.no_trees,
                 overlay: Overlay {

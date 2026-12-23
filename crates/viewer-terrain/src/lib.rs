@@ -1,6 +1,7 @@
 
 pub mod river_shader;
 pub mod rivers;
+pub mod sea_cover;
 pub mod sky_shader;
 pub mod terrain;
 mod terrain_coast;

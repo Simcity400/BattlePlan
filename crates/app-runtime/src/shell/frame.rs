@@ -31,8 +31,13 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     crate::native::show_hidden(shell.app.settings().value().show_hidden);
     shell.follow_rewritten();
     shell.dashboard.offer();
+    let step = scene_style::first_step(input.dt);
+    let ticks = |seconds: f64| AppEvent::Tick(if input.clock_held { 0.0 } else { seconds });
     let rested = shell.rested();
-    shell.drain([rested].into());
+    shell.drain([rested, ticks(input.dt - step)].into());
+    if shell.details_shown() {
+        shell.battles.advance(dt - step, input.clock_held);
+    }
     shell.drain(input.app.into());
     shell.routing.typed_key = None;
     shell.routing.shortcut_text = None;
@@ -63,7 +68,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         shell.drain([AppEvent::Library(LibraryEvent::Moved(moved))].into());
     }
     shell.clock_held = input.clock_held;
-    shell.drain([AppEvent::Tick(if input.clock_held { 0.0 } else { input.dt })].into());
+    shell.drain([ticks(step)].into());
     if !shell.first_frame_drawn && shell.held_pool.is_none() {
         shell.await_startup_header_and_groups();
     }
@@ -78,7 +83,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     shell.follow_visual_mods(false);
     let sample = shell.drawn_sample();
     let location = shell.app.page();
-    shell.battles_pass(dt, input.clock_held);
+    shell.battles_pass(step, input.clock_held);
     let borrow = if shell.details_shown() { shell.battles.borrow_map(shell.app.details()) } else { app_state::map::Borrow::None };
     if borrow != shell.app.map_borrowed() {
         shell.drain([AppEvent::MapBorrowed(borrow)].into());

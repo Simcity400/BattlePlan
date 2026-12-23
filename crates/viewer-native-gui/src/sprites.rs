@@ -1425,85 +1425,73 @@ impl SpritePass {
         });
     }
 
+    fn put_on_card(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: usize, entry: &super::lazy_icons::Resident) {
+        let texture = match GuiTexture::upload(
+            device,
+            queue,
+            &format!("lazy icon {}", id - DYNAMIC_BASE),
+            &entry.texture,
+            &self.unpack,
+        ) {
+            Ok(texture) => texture,
+            Err(error) => {
+                if self.failed.insert(id, entry.revision).is_none() {
+                    eprintln!("Warning: an icon texture is not drawn: {error}");
+                }
+                if self.dynamic.remove(&id).is_some() {
+                    self.changed_dynamic.insert(id);
+                }
+                return;
+            }
+        };
+        self.failed.remove(&id);
+        let group = shader_pipeline::gpu::stats::create_bind_group(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("lazy icon"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                }],
+            },
+        );
+        self.changed_dynamic.insert(id);
+        self.dynamic.insert(
+            id,
+            DynamicPage {
+                revision: entry.revision,
+                texture,
+                group,
+            },
+        );
+    }
+
     pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let version = self.lazy.version();
         if self.synced == Some(version) {
             return;
         }
-        let resident = self.lazy.snapshot();
-        let uploaded: HashMap<usize, u64> = self
-            .dynamic
-            .iter()
-            .map(|(id, page)| (*id, page.revision))
-            .collect();
-        let revisions: Vec<(usize, u64)> = resident
-            .iter()
-            .map(|(id, entry)| (*id, entry.revision))
-            .collect();
-        let plan = plan_sync(&uploaded, &self.failed, &revisions);
-        for id in &plan.drop {
-            if self.dynamic.remove(id).is_some() {
-                self.changed_dynamic.insert(*id);
-            }
-            self.failed.remove(id);
-        }
-        for (id, entry) in resident {
-            if !plan.upload.contains(&id) {
+        self.failed.retain(|id, revision| self.lazy.resident(*id).is_some_and(|entry| entry.revision == *revision));
+        for id in self.dynamic.keys().copied().collect::<Vec<_>>() {
+            let Some(entry) = self.lazy.resident(id) else {
+                self.dynamic.remove(&id);
+                self.changed_dynamic.insert(id);
                 continue;
-            }
-            if let Some(page) = self.dynamic.get_mut(&id)
-                && !entry.cells.is_empty()
-            {
-                page.texture.update_cells(
-                    queue,
-                    &entry.texture,
-                    entry.cells.iter().filter_map(|(cell, revision)| {
-                        (*revision > page.revision).then_some(*cell)
-                    }),
-                );
-                page.revision = entry.revision;
-                self.failed.remove(&id);
-                continue;
-            }
-            let texture = match GuiTexture::upload(
-                device,
-                queue,
-                &format!("lazy icon {}", id - DYNAMIC_BASE),
-                &entry.texture,
-                &self.unpack,
-            ) {
-                Ok(texture) => texture,
-                Err(error) => {
-                    if self.failed.insert(id, entry.revision).is_none() {
-                        eprintln!("Warning: an icon texture is not drawn: {error}");
-                    }
-                    if self.dynamic.remove(&id).is_some() {
-                        self.changed_dynamic.insert(id);
-                    }
-                    continue;
-                }
             };
-            self.failed.remove(&id);
-            let group = shader_pipeline::gpu::stats::create_bind_group(
-                &device,
-                &wgpu::BindGroupDescriptor {
-                    label: Some("lazy icon"),
-                    layout: &self.layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&texture.view),
-                    }],
-                },
+            let Some(page) = self.dynamic.get_mut(&id).filter(|page| page.revision != entry.revision) else { continue };
+            if entry.cells.is_empty() {
+                self.put_on_card(device, queue, id, &entry);
+                continue;
+            }
+            page.texture.update_cells(
+                queue,
+                &entry.texture,
+                entry.cells.iter().filter_map(|(cell, revision)| {
+                    (*revision > page.revision).then_some(*cell)
+                }),
             );
-            self.changed_dynamic.insert(id);
-            self.dynamic.insert(
-                id,
-                DynamicPage {
-                    revision: entry.revision,
-                    texture,
-                    group,
-                },
-            );
+            page.revision = entry.revision;
         }
         self.synced = Some(version);
     }
@@ -1615,6 +1603,11 @@ impl SpritePass {
             self.drawn_dynamic.sort_unstable();
             self.drawn_dynamic.dedup();
             self.drawn_dynamic_valid = true;
+            for id in self.drawn_dynamic.clone() {
+                if !self.dynamic.contains_key(&id) && !self.failed.contains_key(&id) && let Some(entry) = self.lazy.resident(id) {
+                    self.put_on_card(device, queue, id, &entry);
+                }
+            }
         }
         self.lazy.mark_drawn(self.drawn_dynamic.iter().copied());
         let moved = (!same && !reordered && current)
@@ -3183,36 +3176,6 @@ fn prepare_draw(
             packet.source_draws(draw.source_draws);
             packet
         })
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct SyncPlan {
-    drop: Vec<usize>,
-    upload: Vec<usize>,
-}
-
-fn plan_sync(
-    uploaded: &HashMap<usize, u64>,
-    failed: &HashMap<usize, u64>,
-    resident: &[(usize, u64)],
-) -> SyncPlan {
-    let live: HashSet<usize> = resident.iter().map(|(id, _)| *id).collect();
-    let mut drop: Vec<usize> = uploaded
-        .keys()
-        .chain(failed.keys())
-        .filter(|id| !live.contains(id))
-        .copied()
-        .collect();
-    drop.sort_unstable();
-    drop.dedup();
-    let upload = resident
-        .iter()
-        .filter(|(id, revision)| {
-            uploaded.get(id) != Some(revision) && failed.get(id) != Some(revision)
-        })
-        .map(|(id, _)| *id)
-        .collect();
-    SyncPlan { drop, upload }
 }
 
 struct Stream {

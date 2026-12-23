@@ -296,7 +296,9 @@ fn a_storm_times_every_seeded_change_to_its_finished_picture() {
 
 #[test]
 fn a_seek_moves_the_sample_and_playing_advances_it_by_the_frames_given() {
+    const LONG: f64 = 0.8;
     app_shell::install();
+    let long = || json!({ "frames": { "count": 1, "dt": LONG } });
     let run = Run::new("play");
     let recording = run.recording("campaign");
     run.play(script([opened(&recording), vec![json!({ "snapshot": run.path("open.json") })]]), &[]);
@@ -306,8 +308,15 @@ fn a_seek_moves_the_sample_and_playing_advances_it_by_the_frames_given() {
         opened(&recording),
         vec![app(json!({ "Playback": { "Seek": at } })), frames(1), json!({ "snapshot": run.path("seek.json") })],
         vec![app(json!({ "Playback": { "Speed": 3 } })), app(json!({ "Playback": "Play" })), json!({ "frames": { "count": 32, "dt": 1.0 / 64.0 } }), json!({ "snapshot": run.path("played.json") })],
+        vec![app(json!({ "Playback": "Pause" })), app(json!({ "Playback": { "Seek": first } })), frames(1)],
+        vec![app(json!({ "Playback": "Play" })), long(), json!({ "snapshot": run.path("begun.json") }), long(), json!({ "snapshot": run.path("went-on.json") })],
     ]);
     run.play(steps, &[]);
+    let hour = |name: &str| run.snapshot(name)["app"]["playback"]["hour"].as_i64().unwrap();
+    let rate = run.snapshot("begun.json")["app"]["playback"]["hours_per_second"].as_f64().unwrap();
+    let begun = hour("begun.json") - first;
+    assert!(begun as f64 <= rate / 60.0, "play begins where it stands: the {LONG} s before the click are not played, but {begun} hours were");
+    assert!((hour("went-on.json") - first) as f64 >= (rate * LONG).min((last - first) as f64).floor(), "a long frame while it plays is played whole");
     let seek = run.snapshot("seek.json");
     assert_eq!(seek["app"]["playback"]["hour"], at);
     assert_eq!(seek["app"]["playback"]["playing"], false);
