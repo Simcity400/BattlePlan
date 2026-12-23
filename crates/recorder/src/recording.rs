@@ -1239,12 +1239,6 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
             let process_exited = CollectorPresence::observe(process.as_ref(), &dll).process_exited;
             let refresh = || CollectorPresence::wait(process.as_ref(), &dll);
             let _lock = finalization_lock(&options.output)?;
-            if replay_io::session_admissions(&session)?.is_some() {
-                let found = session.canonicalize().map_err(|error| failure_text(&session, error))?;
-                if let Some(why) = undecided_elsewhere(root_of(&found)?, &found, &options.output, &deciding_settings()?)? {
-                    return Err(failure_text(&session, why));
-                }
-            }
             let terminal = terminal_outcome(
                 &session,
                 expected.id,
@@ -1253,6 +1247,18 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
                 process_exited,
                 true,
             );
+            if terminal.recovery_allowed && replay_io::session_admissions(&session)?.is_some() {
+                let settings = deciding_settings()?;
+                let undecided = undecided(&session, &settings)?;
+                let found = session.canonicalize().map_err(|error| failure_text(&session, error))?;
+                let why = belongs_elsewhere(root_of(&found)?, &options.output, &settings, &undecided).or_else(|| {
+                    let campaign = undecided.first()?;
+                    Some(format!("whether campaign {campaign} is recorded is not decided yet. Start BattlePlan Recorder: it decides that and keeps the hours"))
+                });
+                if let Some(why) = why {
+                    return Err(failure_text(&session, why));
+                }
+            }
             finalize_cli_session(&session, &options.output, terminal, refresh)
         }
         _ => Err(usage()),
@@ -5224,19 +5230,24 @@ fn kept_by_settings(settings: &RecorderSettings, directory: &Path, campaign: &st
             && replay_io::first_loaded_campaign(directory).is_none_or(|first| first == campaign)
 }
 
-fn undecided_elsewhere(output: &Path, directory: &Path, target: &Path, settings: &RecorderSettings) -> Result<Option<String>, String> {
-    use replay_settings::recorder_settings::{NextLoad, same_path};
+fn undecided(directory: &Path, settings: &RecorderSettings) -> Result<Vec<String>, String> {
     let admissions = replay_io::session_admissions(directory)?.unwrap_or_default();
-    let elsewhere = replay_io::written_campaigns(directory)?.into_iter().find(|campaign| {
-        let new_file = settings.campaigns.get(campaign).is_some_and(|choice| choice.next == NextLoad::NewFile);
+    let mut written = replay_io::written_campaigns(directory)?;
+    written.retain(|campaign| {
         !admissions.loads.contains_key(campaign)
             && !admissions.refused.keys().any(|(refused, _)| refused == campaign)
-            && (new_file || !same_path(&settings.campaign_folder(output, campaign), target))
             && kept_by_settings(settings, directory, campaign)
     });
-    Ok(elsewhere.map(|campaign| {
-        format!("campaign {campaign} belongs in another recording, so nothing is decided about this session, and its hours stay in its folder")
-    }))
+    Ok(written)
+}
+
+fn belongs_elsewhere(output: &Path, target: &Path, settings: &RecorderSettings, undecided: &[String]) -> Option<String> {
+    use replay_settings::recorder_settings::{NextLoad, same_path};
+    let campaign = undecided.iter().find(|campaign| {
+        let new_file = settings.campaigns.get(*campaign).is_some_and(|choice| choice.next == NextLoad::NewFile);
+        new_file || !same_path(&settings.campaign_folder(output, campaign), target)
+    })?;
+    Some(format!("campaign {campaign} belongs in another recording, so nothing is decided about this session, and its hours stay in its folder"))
 }
 
 fn end_session(
@@ -5277,7 +5288,7 @@ fn end_session(
     let mut admission = Admission::resume(directory, &target)?;
     if replay_io::session_admissions(directory)?.is_some() {
         let settings = deciding_settings()?;
-        if let Some(why) = undecided_elsewhere(output, directory, &target, &settings)? {
+        if let Some(why) = belongs_elsewhere(output, &target, &settings, &undecided(directory, &settings)?) {
             return Ok(Abandoned::Refused(why));
         }
         admission.check_journaled(&mut live, &|campaign, _| {

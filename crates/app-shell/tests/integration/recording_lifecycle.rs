@@ -1168,7 +1168,7 @@ fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_
 }
 
 #[test]
-fn hours_that_belong_in_another_recording_stay_in_their_session_even_when_dev_finalize_is_asked_to_save_them() {
+fn hours_nobody_decided_on_stay_in_their_session_even_when_dev_finalize_is_asked_to_save_them() {
     use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
     app_shell::install();
     let root = Folder::new("belong-elsewhere");
@@ -1199,17 +1199,21 @@ fn hours_that_belong_in_another_recording_stay_in_their_session_even_when_dev_fi
     let begun = replay_settings::publication::unsaved_path(&another, recorder::CAMPAIGN);
     std::fs::create_dir_all(begun.parent().unwrap()).unwrap();
     std::fs::write(&begun, &recording[..recording_format::header::HEADER_BYTES]).unwrap();
-    for (out, why) in [(&output, "nothing is decided about this session"), (&another, "Use that folder as --out")] {
+    let finalize_refuses = |out: &Path, why: &str| {
         let ran = recorder::command(&root.0).args(["dev", "finalize"]).arg(&session).arg("--out").arg(out).output().unwrap();
         let reply = recorder::envelope(&ran);
         assert!(reply["ok"] == false && reply["error"].to_string().contains(why), "{reply}");
-    }
+    };
+    finalize_refuses(&another, "Use that folder as --out");
+    finalize_refuses(&output, "nothing is decided about this session");
+    assert_eq!(RecorderSettings::load_from(&settings).unwrap().campaigns[recorder::CAMPAIGN].next, NextLoad::NewFile, "New File is still asked for");
+    drop(RecorderSettings::update_at(&settings, |settings| settings.campaigns.clear()).unwrap());
+    finalize_refuses(&output, "Start BattlePlan Recorder");
     assert_eq!(std::fs::read(&begun).unwrap(), recording[..recording_format::header::HEADER_BYTES], "a recording that was begun elsewhere is left alone");
     assert_eq!(held(&session.join(recorder::CAMPAIGN)), journal, "the journal is the same byte for byte");
     assert!(!session.join("completed.json").exists());
     assert_eq!(std::fs::read(&old).unwrap(), recording);
     assert_eq!(recovery::published(&output), [old], "the hours go into no recording");
-    assert_eq!(RecorderSettings::load_from(&settings).unwrap().campaigns[recorder::CAMPAIGN].next, NextLoad::NewFile, "and New File is still asked for");
 }
 
 #[test]
