@@ -1,8 +1,8 @@
 """Makes user folders whose only mod holds damaged copies of the scripts that politics and military content are read
-from, so that the readers meet what no real content has.
+from, or of the files of states, so that the readers meet what no real content has.
 
-usage: stacks.py --game GAME --out DIR [--mod MOD] [--count N]
-DIR/stacks/broken-K is a user folder, DIR/mods/broken-K its mod.
+usage: stacks.py --game GAME --out DIR [--mod MOD] [--count N] [--states]
+DIR/stacks/broken-K is a user folder, DIR/mods/broken-K its mod; with --states they are called states-K.
 """
 import argparse
 from pathlib import Path
@@ -41,12 +41,12 @@ def damaged(text, r):
     return text[:word.start()] + new + text[word.end():]
 
 
-def scripts(roots):
+def scripts(roots, folders):
     """Each script once, a mod's over the game's."""
     found = {}
     for root in roots:
-        for folder in FOLDERS:
-            base = root / "common" / folder
+        for folder in folders:
+            base = root / folder
             for path in [base] if base.is_file() else sorted(base.rglob("*.txt")):
                 found[path.relative_to(root).as_posix()] = path
     return found
@@ -58,12 +58,14 @@ def main():
     parser.add_argument("--mod", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--count", type=int, default=12)
+    parser.add_argument("--states", action="store_true")
     args = parser.parse_args()
-    files = scripts([args.game, *([args.mod] if args.mod else [])])
+    folders = ["history/states"] if args.states else [f"common/{folder}" for folder in FOLDERS]
+    files = scripts([args.game, *([args.mod] if args.mod else [])], folders)
     texts = {name: path.read_bytes() for name, path in files.items()}
     for at in range(args.count):
         r = random.Random(at)
-        name = f"broken-{at}"
+        name = f"{'states' if args.states else 'broken'}-{at}"
         user, mod = args.out / "stacks" / name, args.out / "mods" / name
         for folder in (user, mod):
             shutil.rmtree(folder, ignore_errors=True)
@@ -71,10 +73,10 @@ def main():
         (user / "settings.txt").write_text('language="l_english"\n')
         (user / "dlc_load.json").write_text('{"enabled_mods":["mod/broken.mod"],"disabled_dlcs":[]}\n')
         (user / "mod/broken.mod").write_text(f'version="1"\ntags={{\n\t"Balance"\n}}\nname="Broken"\nsupported_version="1.20.*"\npath="{mod.as_posix()}"\n', newline="\n")
-        # Few files in some folders, all in others, so that some readers get through.
-        share = {folder: r.choice([0.1, 0.4, 1.0]) for folder in FOLDERS}
+        # Few files in some folders, all in others, so that some readers get through. One bad state may stop them all.
+        share = {folder: r.choice([0.002, 0.01, 0.05] if args.states else [0.1, 0.4, 1.0]) for folder in folders}
         for path, text in texts.items():
-            folder = next(folder for folder in FOLDERS if path.startswith(f"common/{folder}"))
+            folder = next(folder for folder in folders if path.startswith(folder))
             if r.random() > share[folder]:
                 continue
             for _ in range(r.choice([1, 1, 2, 4])):

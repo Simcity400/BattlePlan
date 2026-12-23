@@ -52,6 +52,7 @@ SHOWN = {
     "traits": f"{MILITARY}.leader_traits.LeaderTraits", "leader_trait": f"{MILITARY}.leader_traits.LeaderTrait", "scientist_trait": f"{MILITARY}.scientist_traits.ScientistTrait",
     "projects": f"{MILITARY}.special_projects.Catalog", "reward": f"{MILITARY}.special_projects.PrototypeReward",
     "template": f"{MILITARY}.technology.Template", "technologies": f"(Vec<str>, {DIAGNOSTICS}, {DIAGNOSTICS}, Vec<{MILITARY}.technology.UnreadFile>, {BY_NAME.format('str')})",
+    "script_targets": f"{POLITICS}.country_scorers.ScriptTargets", "technology_equipment": f"({BY_NAME.format('str')}, {DIAGNOSTICS})",
     "technology_folders": f"{MILITARY}.technology.Folders", "folder_shown": "(Option<bool>, Option<bool>)", "enablers": f"{MILITARY}.technology.Enablers", "enabler*": f"{MILITARY}.technology.Enabler",
     "made_up": "(Result<Vec<str>, str>, Vec<str>)",
     "sharing": f"({BY_NAME.format(MILITARY + '.technology_sharing.Group')}, Vec<str>, Vec<str>)", "sharing_group": f"{MILITARY}.technology_sharing.Group",

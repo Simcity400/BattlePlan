@@ -184,7 +184,7 @@ pub struct SavedRoute {
 
 /// The resources that the game's files give each state, by state and resource: the place in the file and the amount.
 @derive(Eq)
-pub struct BaseResources { pub states: std.BTreeSet<u32>, pub rows: std.BTreeMap<(u32, Vec<u8>), (u32, i64)> }
+pub struct BaseResources { pub rows: std.BTreeMap<(u32, Vec<u8>), (u32, i64)>, pub states: std.BTreeSet<u32> }
 
 /// The base resources of every state that `membership` knows.
 pub fn BaseResources.from_states(states: content.map.states.States, membership: content.save.PartialMapMembership) -> BaseResources fails { content.Failure } {

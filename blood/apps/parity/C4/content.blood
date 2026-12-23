@@ -122,6 +122,12 @@ fn politics(layers: content.layers.Layers, given: Given, ask: Ask, mut out: std.
         }
         .Err(failure) => say(mut out, "scorers", "", "!${failure.why}")
     }
+    for folder in ["common/scorers/country", "common/decisions"] {
+        for path in layers.directory_files(folder, ".txt")? {
+            let bytes = layers.read(path)?
+            if (try content.parser.parse_unclosed(bytes)) is .Ok(parsed) { target_lines(mut out, parsed.0.items) }
+        }
+    }
     decision_lines(mut out, "decisions", try content.politics.decisions.read(layers, given.names), ask)
     decision_lines(mut out, "decisions stripped", try content.politics.decisions.read_stripped(layers, given.names), ask)
     match (try content.politics.dynamic_modifiers.read(layers, given.names)) {
@@ -436,6 +442,16 @@ fn military(layers: content.layers.Layers, given: Given, ask: Ask, mut out: std.
     }
 }
 
+/// What every block would say if it were one of a map mode's choices.
+fn target_lines(mut out: std.bytes.Bytes, items: [content.parser.Item]) {
+    for item in items {
+        if item.value is .Block(inside) {
+            say(mut out, "script targets", std.text.from_utf8_lossy(content.politics.key_of(item)), script_targets_seal(content.politics.country_scorers.script_targets(inside)))
+            target_lines(mut out, inside)
+        }
+    }
+}
+
 fn trait_shown(organisation: str, own: content.military.mio_traits.TraitName) -> TraitShown {
     let resolved: Vec<Result<content.script.modifiers.Modifiers, str>> = []
     for seed in 0u64..3 {
@@ -614,6 +630,7 @@ fn technology_lines(layers: content.layers.Layers, given: Given, ask: Ask, mut o
         }
         .Err(failure) => say(mut out, "technologies", "", "!${failure.why}")
     }
+    match (try content.military.technology.read_equipment(layers, given.names, given.equipment)) { .Ok(read) => technology_equipment_line(mut out, "technology equipment", read), .Err(failure) => say(mut out, "technology equipment", "", "!${failure.why}") }
     presentations(mut out)
     match (try content.military.technology.read_folders(layers, given.names)) {
         .Ok(folders) => {

@@ -111,6 +111,11 @@ fn politics<'a, I: Iterator<Item = &'a str>>(mounted: &ResolvedLayers, ask: &imp
         out.show("scorers", &database);
         for name in ask("common/scorers/country") { out.found("scorer", name, database.get(name.as_bytes())); }
     }
+    for folder in ["common/scorers/country", "common/decisions"] {
+        for path in mounted.directory_files(folder, ".txt").unwrap() {
+            if let Ok((document, _)) = content_reader_parser::parser::parse_unclosed(&path.read(mounted).unwrap()) { targets(&document.items, out); }
+        }
+    }
     for (title, read) in [("decisions", decisions::read(mounted)), ("decisions stripped", decisions::read_stripped(mounted))] {
         let Some(database) = out.read(title, read) else { continue };
         for (id, decision) in &database.entries { out.show(title, &(id, decision)); }
@@ -257,6 +262,16 @@ fn politics<'a, I: Iterator<Item = &'a str>>(mounted: &ResolvedLayers, ask: &imp
     let descriptions = static_modifiers::Descriptions::default();
     for name in &fixed { out.found("static text", name, descriptions.get(mounted, name).map(Some)); }
     out.show("static texts", &descriptions.notes());
+}
+
+/// What every block would say if it were one of a map mode's choices.
+fn targets(items: &[Item], out: &mut Out) {
+    for item in items {
+        if let Value::Block(inside) = &item.value {
+            out.say("script targets", &String::from_utf8_lossy(item.key.as_deref().unwrap_or_default()), &seal(&country_scorers::script_targets(inside)));
+            targets(inside, out);
+        }
+    }
 }
 
 /// `TraitName` as both sides can tell it.
@@ -446,6 +461,7 @@ fn technologies<'a, I: Iterator<Item = &'a str>>(mounted: &ResolvedLayers, ask: 
             }
         }
     }
+    if let Some(read) = out.read("technology equipment", technology::read_equipment(mounted)) { out.show("technology equipment", &read); }
     presentations(out);
     if let Some(folders) = out.read("technology folders", technology::read_folders(mounted)) {
         out.show("technology folders", &folders);

@@ -2,7 +2,7 @@
 
 usage: compare.py --rust BUILD_DIR --work DIR --saves DIR --blood PROGRAM [--edits N] [--game GAME --tables FILE --stack USER_FOLDER ...] [KIND ...]
 KIND: save (every field of every save), edits (two saves with small damage, N times each), further (what a save says beside
-that, with the first user folder), content (every reader of politics and military content, for each user folder). FILE is the `tables.txt` that unit C2's comparison writes. The answers lie in
+that, with the first user folder, and one small save with each of the others), content (every reader of politics and military content, for each user folder). FILE is the `tables.txt` that unit C2's comparison writes. The answers lie in
 the folder of the saves.
 """
 import argparse
@@ -92,14 +92,18 @@ def small_save(text):
 
 def repeated(text, change):
     """The save with its first country written twice, as the game does for a country that stands twice in its table."""
-    start = text.index(b"\ncountries={\n") + len(b"\ncountries={\n")
-    depth, at = 0, start
-    while depth or at == start:
-        end = text.index(b"\n", at)
-        depth += text[at:end].endswith(b"{") - (text[at:end] == b"}")
-        at = end + 1
-    country = text[start:at]
-    return text[:at] + (re.sub(rb"=(\d+)\n", rb"=\g<1>7\n", country, count=1) if change else country) + text[at:]
+    lines, depth, first = text.split(b"\n"), 0, None
+    for at, line in enumerate(lines):
+        if line == b"}" and depth == 2 and first:
+            country = lines[first:at + 1]
+            if change:
+                other = next(at for at, line in enumerate(country) if re.search(rb"=\d+$", line))
+                country[other] += b"7"
+            return b"\n".join([*lines[:at + 1], *country, *lines[at + 1:]])
+        if line == b"countries={" and depth == 0:
+            first = at + 1
+        depth += line.endswith(b"{") - (line == b"}")
+    raise SystemExit("the save has no countries")
 
 
 def edits(text, count, seed):
@@ -163,18 +167,18 @@ def main():
         print(f"{name}: {differ} of {lines} lines differ, {size} bytes compared, {refused} refusals")
         failed += differ > 0
 
-    def further(save):
+    def further(save, user):
         nonlocal failed
-        ours, theirs, user, cache = args.saves / f"{save.stem}-further.blood", args.saves / f"{save.stem}-further.rust", args.stack[0], args.saves / "cache"
+        ours, theirs, cache = args.saves / f"{save.stem}-{user.name}.blood", args.saves / f"{save.stem}-{user.name}.rust", args.saves / "cache"
         if not theirs.exists() or theirs.stat().st_mtime < max(rust.stat().st_mtime, save.stat().st_mtime):
             subprocess.run([rust, "further", args.game, user, cache, save, theirs], check=True)
         run = subprocess.run([args.blood, "further", args.game, user.as_posix(), cache.as_posix(), save.as_posix(), ours, args.tables])
         if run.returncode:
-            print(f"further questions on {save.name}: the Blood program ended with {run.returncode}")
+            print(f"further questions on {save.name} and {user.name}: the Blood program ended with {run.returncode}")
             failed += 1
             return
         differ, lines, size, refused = content_differences(ours, theirs)
-        print(f"further questions on {save.name}: {differ} of {lines} answers differ, {size} bytes compared, {refused} refusals", flush=True)
+        print(f"further questions on {save.name} and {user.name}: {differ} of {lines} answers differ, {size} bytes compared, {refused} refusals", flush=True)
         failed += differ > 0
 
     def content(user):
@@ -201,7 +205,9 @@ def main():
             for name, change in (("late-twice.save", False), ("late-apart.save", True)):
                 (args.saves / name).write_bytes(repeated((args.saves / "late.small").read_bytes(), change))
             for save in [*sorted(args.saves.glob("*.txt")), *sorted(args.saves.glob("*.save"))]:
-                further(save)
+                further(save, args.stack[0])
+            for user in args.stack[1:]:
+                further(args.saves / "late-twice.save", user)
         elif kind == "save":
             for save in sorted(args.saves.glob("*.txt")):
                 both("save", [save], save.stem)
