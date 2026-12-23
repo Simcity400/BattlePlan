@@ -1,0 +1,356 @@
+/// Tests of where task forces go, what they are told to do, and how fast and how far they get.
+namespace engine.ship
+
+priv const STATE_AT: u64 = 0x100
+priv const NATION: u64 = 0x400
+priv const GOAL: u64 = 0x1000
+priv const FORCE: u64 = 0x2000
+priv const OTHER_FORCE: u64 = 0x3800
+priv const ROUTES: u64 = 0x3000
+priv const FIGHTS: u64 = 0x3100
+priv const FIGHT: u64 = 0x3200
+priv const SIDE: u64 = 0x3300
+priv const NAVAL_FIGHT: u64 = 0x3500
+priv const REFERENCES: u64 = 0x3c00
+/// The number of fights a unit is in.
+priv const FIGHT_COUNT: u64 = FORCE + engine.army.Unit.COMBAT_REFERENCE_COUNT.offset
+
+/// A task force with two routes that attacks at its goal.
+priv fn under_way() -> MadeGame {
+    let made = MadeGame.new(0x4400)
+    made.put_list(STATE_AT + engine.world.GameState.COUNTRIES.offset, 0x200, 2)
+    made.put_list(STATE_AT + engine.world.GameState.COUNTRY_LINKS.offset, 0x300, 2)
+    made.put_u64(0x208, NATION)
+    made.put_u32(0x304, 1)
+    made.put_u64(NATION, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(NATION + engine.country.Country.ID.offset, 1)
+    made.put_list(STATE_AT + engine.world.GameState.PROVINCES.offset, 0x800, 5)
+    made.put_u64(0x810, GOAL)
+    made.put_u64(GOAL, engine.world.Province.VTABLE_RVA.at)
+    made.put_u32(GOAL + engine.world.Province.ID.offset, 2)
+    made.put_u32(FORCE + engine.army.Unit.LOGICAL_OWNER.offset, 1)
+    made.put_u64(FORCE + engine.army.Unit.MOVEMENT_TARGET.offset, GOAL)
+    made.put_list(FORCE + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, ROUTES, 2)
+    made.put_list(FORCE + engine.army.Unit.ALTERNATE_ROUTE_DATA.offset, ROUTES + 8, 1)
+    for (i, id) in [(0u64, 3u32), (1, 2), (2, 4)] { made.put_u32(ROUTES + i * 4, id) }
+    made.put_list(FORCE + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, FIGHTS, 1)
+    made.put_u64(FIGHTS, FIGHT)
+    made.put_u64(FIGHT, NavalCombat.VTABLE_RVA.at)
+    made.put_u64(FIGHT + NavalCombat.ATTACKER.offset, SIDE)
+    made.put_u64(FIGHT + NavalCombat.PROVINCE.offset, GOAL)
+    made.put_u64(SIDE, NavalCombatant.VTABLE_RVA.at)
+    made.put_u64(SIDE + NavalCombatant.COMBAT.offset, FIGHT)
+    made.put_u64(SIDE + 0x38, 0x3400)
+    made.put_u32(0x3400, 1)
+    made
+}
+priv fn motion_of(made: MadeGame, tasks: [u64]) -> (engine.memory.Outcome, MapMotionCollector) {
+    let collector = MapMotionCollector.new()
+    let end = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        collector.begin(STATE_AT, .None, .Ok(()), .None)
+        for i in 0..tasks.len() { collector.visit(tasks[i], i + 7, { _ => Option<(u64, u64)>.None }, { _ => Option<(u64, u64)>.None }) }
+        collector.finish(.None, { _ => Option<(u64, u64)>.None })
+    }
+    (move end, move collector)
+}
+
+test "motion: both routes, the goal and the side of the battle" {
+    let made = under_way()
+    let (end, motion) = motion_of(made, [FORCE])
+    assert end == .Rows(1) && motion.paths == [3u32, 2, 4].to_vec()
+    assert motion.rows == [MapMotionRow {
+        id: 7, target: 2, combat_role: 1, ordinary_start: 0, ordinary_len: 2, alternate_len: 1, movement_numerator: .Some(0), retreat: .Some(0), withdrawal: .Some(0), naval_transfer: .Some(0)
+        combat_links: .None, fresh: .None, logical_owner: 1, fresh_owner: .None
+    }].to_vec()
+    let defends = made.clone()
+    defends.put_u32(0x3400, 0)
+    let (_, defence) = motion_of(defends, [FORCE])
+    assert defence.rows[0].combat_role == 2
+    let foreign = made.clone()
+    foreign.put_u64(FIGHT, 1)
+    let (refused, _) = motion_of(foreign, [FORCE])
+    assert refused is .Unavailable(_)
+    made.put_list(FORCE + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, ROUTES, 0)
+    made.put_list(FORCE + engine.army.Unit.ALTERNATE_ROUTE_DATA.offset, ROUTES, 0)
+    made.put_list(FORCE + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, FIGHTS, 0)
+    let (idle, rest) = motion_of(made, [FORCE])
+    assert idle == .Rows(1) && rest.rows[0].combat_role == 0 && rest.rows[0].combat_links == .Some([0, 0])
+}
+
+test "motion: the links lead to the first battle and to the first at sea, by their references" {
+    let first: u64 = (0xffff_ffff << 32) | 0xfedc_ba98
+    let naval: u64 = (0x8000_0000 << 32) | 0xfedc_ba98
+    let made = under_way()
+    made.put_registry(REFERENCES)
+    made.put_reference(REFERENCES, first, FIGHT + 0x10)
+    made.put_reference(REFERENCES, naval, NAVAL_FIGHT + 0x10)
+    made.put_list(FORCE + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, FIGHTS, 3)
+    made.put_u64(FIGHTS + 8, NAVAL_FIGHT)
+    made.put_u64(FIGHTS + 16, std.u64.MAX)
+    made.put_u64(FIGHT, engine.army.LandCombat.VTABLE_RVA.at)
+    made.put_u64(FIGHT + 0x10, engine.army.LandCombat.BODY_VTABLE_RVA.at)
+    made.put_u64(FIGHT + 0x18, first)
+    made.put_u64(SIDE, engine.army.LandCombatant.VTABLE_RVA.at)
+    made.put_u64(NAVAL_FIGHT, NavalCombat.VTABLE_RVA.at)
+    made.put_u64(NAVAL_FIGHT + 0x10, 0x2a56e70)
+    made.put_u64(NAVAL_FIGHT + 0x18, naval)
+    let (end, both) = motion_of(made, [FORCE])
+    assert end == .Rows(1) && both.rows[0].combat_links == .Some([first, naval]) && both.rows[0].target == 2 && both.rows[0].combat_role == 1
+    made.put_list(FORCE + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, FIGHTS, 1)
+    let (_, land) = motion_of(made, [FORCE])
+    assert land.rows[0].combat_links == .Some([first, 0])
+    made.put_u64(FIGHT, engine.parts.LandBorderWarCombat.VTABLE_RVA.at)
+    made.put_u64(FIGHT + 0x10, engine.parts.LandBorderWarCombat.BODY_VTABLE_RVA.at)
+    made.put_u64(SIDE, engine.parts.LandBorderWarCombatant.VTABLE_RVA.at)
+    let (_, border) = motion_of(made, [FORCE])
+    assert border.rows[0].combat_links == .Some([first, 0])
+}
+
+test "motion: a number of the arrow that is gone leaves the routes and the other numbers" {
+    let made = under_way()
+    for i in 0u64..0x300 { made.put_u8(OTHER_FORCE + i, made.bytes[FORCE + i]) }
+    made.put_i64(FORCE + engine.army.Army.MOVEMENT_NUMERATOR.offset, -12_345)
+    made.put_u8(FORCE + engine.army.Unit.RETREAT.offset, 0xfe)
+    made.put_u8(FORCE + engine.army.Unit.WITHDRAWAL.offset, 0xfd)
+    made.put_u64(FORCE + engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, 1)
+    let numbers = [(engine.army.Army.MOVEMENT_NUMERATOR.offset, 8u64), (engine.army.Unit.RETREAT.offset, 1), (engine.army.Unit.WITHDRAWAL.offset, 1), (engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, 8)]
+    for missing in 0u64..4 {
+        let game_now = made.clone()
+        game_now.take_away(FORCE + numbers[missing].0, numbers[missing].1)
+        let (end, motion) = motion_of(game_now, [FORCE, OTHER_FORCE])
+        let one = motion.rows[0].clone()
+        let two = motion.rows[1].clone()
+        assert end == .Rows(2) && motion.paths == [3u32, 2, 4, 3, 2, 4].to_vec() && one.target == 2 && two.target == 2 && two.combat_role == 1
+        assert one.movement_numerator == (if missing == 0 { .None } else { .Some(-12_345) }) && one.retreat == (if missing == 1 { .None } else { .Some(0xfe) })
+        assert one.withdrawal == (if missing == 2 { .None } else { .Some(0xfd) }) && one.naval_transfer == (if missing == 3 { .None } else { .Some(1) })
+        assert two.movement_numerator == .Some(0) && two.retreat == .Some(0) && two.withdrawal == .Some(0) && two.naval_transfer == .Some(0)
+    }
+}
+
+priv const DUTY: u64 = FORCE + TaskForce.NAVAL_MISSION.offset
+priv const FIRST_AREA: u64 = 0x3500
+priv const SECOND_AREA: u64 = 0x3600
+priv fn on_mission() -> MadeGame {
+    let made = MadeGame.new(0x4000)
+    made.put_list(STATE_AT + engine.world.GameState.STRATEGIC_REGIONS.offset, 0x3400, 3)
+    for (id, area) in [(1u64, FIRST_AREA), (2, SECOND_AREA)] {
+        made.put_u64(0x3400 + id * 8, area)
+        made.put_u32(area + engine.world.StrategicRegion.ID.offset, id.to_u32())
+    }
+    made.put_u64(DUTY, engine.parts.NavalMission.VTABLE_RVA.at)
+    made.put_u64(DUTY + engine.parts.NavalMission.TASK_FORCE.offset, FORCE)
+    made.put_u32(DUTY + MISSION_OWNER.offset, 42)
+    made.put_u64(DUTY + MISSION_CURRENT_AREA.offset, SECOND_AREA)
+    made.put_list(DUTY + engine.parts.NavalMission.ACCESSIBLE_REGIONS.offset, 0x3700, 3)
+    for (i, area) in [(0u64, SECOND_AREA), (1, FIRST_AREA), (2, SECOND_AREA)] { made.put_u64(0x3700 + i * 8, area) }
+    made
+}
+priv fn missions_of(made: MadeGame) -> (engine.memory.Outcome, MissionCollector) {
+    let collector = MissionCollector.new()
+    let end = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        collector.begin(STATE_AT, .None)
+        collector.visit(FORCE, (7 << 32) | 61)
+        collector.finish(.None)
+    }
+    (move end, move collector)
+}
+
+test "missions: the regions keep their order and their repeats, and a mission belongs to its task force" {
+    let made = on_mission()
+    let (end, missions) = missions_of(made)
+    assert end == .Rows(1) && missions.regions == [2u32, 1, 2].to_vec() && missions.rows == [MissionRow { id: (7 << 32) | 61, owner: 42, current_region: 2, regions_start: 0, regions_len: 3 }].to_vec()
+    let stray = made.clone()
+    stray.put_u64(0x3408, SECOND_AREA)
+    let (lost, _) = missions_of(stray)
+    assert lost is .Unavailable(_)
+    let idle = made.clone()
+    idle.put_u64(DUTY + MISSION_CURRENT_AREA.offset, 0)
+    idle.put_list(DUTY + engine.parts.NavalMission.ACCESSIBLE_REGIONS.offset, 0x3700, 0)
+    let (none, _) = missions_of(idle)
+    assert none == .Rows(0)
+    for (at, value) in [(DUTY, 1u64), (DUTY + engine.parts.NavalMission.TASK_FORCE.offset, 0)] {
+        for busy in [true, false] {
+            let forged = if busy { made.clone() } else { idle.clone() }
+            forged.put_u64(at, value)
+            let (refused, _) = missions_of(forged)
+            assert refused == .Unavailable("naval mission identity mismatch")
+        }
+    }
+}
+
+priv const COMMON: u64 = 0x1000
+priv const STATS: u64 = 0x4000
+priv const OWN_TERMS: u64 = COMMON + COUNTRY_MODIFIER + ACCUMULATOR
+/// A task force that lies nowhere, with its speed and range.
+priv fn at_rest() -> MadeGame {
+    let made = MadeGame.new(0x30000)
+    made.put_list(STATE_AT + engine.world.GameState.COUNTRIES.offset, 0x800, 2)
+    made.put_list(STATE_AT + engine.world.GameState.COUNTRY_LINKS.offset, 0x900, 2)
+    made.put_u64(0x808, COMMON)
+    made.put_u32(0x904, 1)
+    made.put_u64(COMMON, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(COMMON + engine.country.Country.ID.offset, 1)
+    made.put_u32(FORCE + engine.army.Unit.ROSTER_OWNER.offset, 1)
+    made.put_u32(FORCE + engine.army.Unit.LOGICAL_OWNER.offset, 7)
+    made.put_u64(FORCE + engine.army.Unit.STAT_BLOCK.offset, STATS)
+    made.put_u64(STATS, engine.army.SubUnitDefinition.VTABLE_RVA.at)
+    made.put_u32(STATS + 8, std.u32.MAX)
+    made.put_i64(STATS + 0x1a8, 700_001)
+    made.put_i64(STATS + TaskForceMission.STAT_RANGE.offset, 1_000_000)
+    made.put_u8(FORCE + engine.army.Unit.EXILED.offset, 0xfe)
+    made.put_u8(FORCE + engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset, 0xff)
+    made.put_program(engine.world.ModifierDefinition.TABLE_RVA, 0x11000)
+    made.put_program(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, 0)
+    made.put_program(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, 0)
+    made
+}
+priv fn arrival(made: MadeGame, hour: i32, guard: Result<(), engine.memory.Refused>, mut memo: EtaMemo, certificate: Option<(u64, u64)>) -> (FreshEtaInputs, Result<engine.memory.Country, engine.memory.Refused>) {
+    begin_eta(mut memo, STATE_AT, .None)
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        read_eta(FORCE, hour, guard, mut memo, { _ => certificate }, { _ => certificate })
+    }
+    finish_eta(mut memo, true, { _ => certificate })
+    read
+}
+priv fn arrival_now(made: MadeGame) -> FreshEtaInputs {
+    let memo = new_eta()
+    let (inputs, owner) = arrival(made, 17, .Ok(()), mut memo, .None)
+    assert owner is .Ok(country) && country.id == 1 && country.canonical_slot == 1
+    inputs
+}
+
+test "arrival: every number is had without the others" {
+    let made = at_rest()
+    made.take_away(STATS + 0x1a8, 8)
+    let inputs = arrival_now(made)
+    assert inputs.sample_hour == 17 && inputs.base_speed.is_err() && inputs.terrain_class == .Ok(-1) && inputs.speed_modifier == .Ok(0) && inputs.modified_range == .Ok(1_000_000)
+    assert inputs.exiled == .Ok(0xfe) && inputs.strategic_redeployment == .Ok(0xff)
+}
+
+test "arrival: what is kept of a country's modifiers serves only while nothing was written to it" {
+    let made = at_rest()
+    let entries = [(ETA_KEYS[0], 123i64), (ETA_KEYS[1], 5), (ETA_KEYS[2], -100_000)]
+    made.put_modifiers(OWN_TERMS, 0x1800, entries)
+    let memo = new_eta()
+    let (before, _) = arrival(made, 1, .Ok(()), mut memo, .Some((1, 4)))
+    made.put_modifiers(OWN_TERMS, 0x1800, [(ETA_KEYS[0], 250), entries[1], entries[2]])
+    let kept = memo
+    let (same, _) = arrival(made, 2, .Ok(()), mut kept, .Some((1, 4)))
+    assert before.speed_modifier == .Ok(123) && same.speed_modifier == .Ok(123)
+    let (moved, _) = arrival(made, 3, .Ok(()), mut kept, .Some((1, 6)))
+    assert moved.speed_modifier == .Ok(250) && moved.modified_range == arrival_now(made).modified_range
+}
+
+test "arrival: fuel matters only when some is missing, for speed and range apart" {
+    let made = at_rest()
+    let hidden = made.clone()
+    hidden.take_away(FORCE + TaskForceMission.FUEL.offset, 8)
+    let full = arrival_now(hidden)
+    assert full.speed_modifier == .Ok(0) && full.modified_range == .Ok(1_000_000)
+    made.put_i64(FORCE + TaskForce.CURRENT_FUEL_USAGE.offset, 100_000)
+    made.put_i64(FORCE + TaskForceMission.FUEL.offset, 50_000)
+    made.put_program(NO_FUEL_RANGE, (-200_000i64).to_u64())
+    let short = arrival_now(made)
+    assert short.speed_modifier.is_err() && short.modified_range == .Ok(100_000)
+    made.put_program(NO_FUEL_SPEED, (-50_000i64).to_u64())
+    assert arrival_now(made).speed_modifier.is_ok()
+}
+
+test "arrival: terrain counts by the ships of each kind that it slows down" {
+    let made = at_rest()
+    let place: u64 = 0x5000
+    let area: u64 = 0x5800
+    let template: u64 = 0x6000
+    let land: u64 = 0x7000
+    made.put_u64(FORCE + engine.army.Unit.LOCATION.offset, place)
+    made.put_u64(place, engine.world.Province.VTABLE_RVA.at)
+    made.put_u64(place + engine.world.Province.STRATEGIC_REGION.offset, area)
+    made.put_u64(area, engine.world.StrategicRegion.VTABLE_RVA.at)
+    made.put_u32(area + engine.world.StrategicRegion.ID.offset, 3)
+    made.put_u64(area + engine.world.StrategicRegion.TEMPLATE.offset, template)
+    made.put_u64(template, engine.world.StrategicRegion.TEMPLATE_VTABLE_RVA.at)
+    made.put_u64(template + 0x130, land)
+    made.put_u64(land, engine.parts.TerrainType.VTABLE_RVA.at)
+    made.put_u8(land + 0x10, 1)
+    made.put_u64(land + 0x1b8, 0x8500)
+    made.put_u8(land + 0x1c8, 1)
+    made.put_u8(0x8500, 1)
+    made.put_u32(0x8504, 2)
+    made.put_list(land + 0x198, 0x9000, 1)
+    made.put_modifiers(0x9038, 0x9800, [(ETA_KEYS[0], 50_000), (ETA_KEYS[1], 25_000), (ETA_KEYS[2], 10_000)])
+    made.put_modifiers(land + 0xb8, 0x9b00, [(ETA_KEYS[0], -20_000), (ETA_KEYS[1], -20_000), (ETA_KEYS[2], -5_000)])
+    made.put_list(FORCE + TaskForce.SHIPS.offset, 0xa000, 3)
+    for (i, class) in [(0u64, 2u32), (1, 2), (2, 3)] {
+        let ship = 0xb000 + i * 0x1000
+        made.put_u64(0xa000 + i * 8, ship)
+        made.put_u64(ship, Ship.VTABLE_RVA.at)
+        made.put_u64(ship + Ship.TASK_FORCE.original, FORCE)
+        made.put_u32(ship + Ship.CLASS_DATABASE_ID.offset, class)
+    }
+    made.put_u64(STATE_AT + engine.world.GameState.WEATHER_MANAGER.offset, 0xe000)
+    made.put_u64(0xe000, engine.world.WeatherManager.VTABLE_RVA.at)
+    let inputs = arrival_now(made)
+    assert inputs.speed_modifier == .Ok(26_666) && inputs.modified_range == .Ok(1_060_500)
+}
+
+test "arrival: replenishment underway counts the convoys, for those who lent the ships" {
+    let made = at_rest()
+    made.put_list(STATE_AT + engine.world.GameState.COUNTRY_LINKS.offset, 0x900, 3)
+    made.put_u32(0x908, 1)
+    made.put_modifiers(OWN_TERMS, 0x1800, [(ETA_KEYS[4], 50_000)])
+    made.put_u8(FORCE + TaskForceMission.UNDERWAY.offset, 0xfe)
+    made.put_u32(FORCE + engine.army.Unit.EXPEDITIONARY_OWNER.offset, 2)
+    made.put_i32(FORCE + TaskForceMission.REPLENISHMENT.offset, -1)
+    made.put_i32(FORCE + TaskForceMission.REPLENISHMENT.offset + 4, 2)
+    made.put_program(REPLENISHMENT_RANGE, 100_000)
+    assert arrival_now(made).modified_range == .Ok(250_000)
+    made.put_i32(FORCE + TaskForceMission.REPLENISHMENT.offset + 4, 0)
+    assert arrival_now(made).modified_range == .Ok(2_500_000)
+}
+
+test "arrival: the fleet's admiral counts once, and of the attached officers the best" {
+    let made = at_rest()
+    let table: u64 = 0x25000
+    let leader: u64 = (7 << 32) | 4713
+    made.put_registry(table)
+    made.put_reference(table, leader, 0x8000)
+    made.put_u64(FORCE + TaskForce.FLEET.offset, 0x7000)
+    made.put_u64(0x7000, Fleet.VTABLE_RVA.at)
+    made.put_u64(0x7000 + Fleet.LEADER.offset, leader)
+    made.put_u64(0x8000, engine.parts.NavyLeader.VTABLE_RVA.at)
+    made.put_u64(0x8008, leader)
+    made.put_modifiers(0x8000 + TaskForceMission.LEADER_MODIFIERS.offset, 0x8800, [(ETA_KEYS[0], 100), (ETA_KEYS[1], 100)])
+    made.put_list(FORCE + TaskForce.ATTACHED_HEADQUARTERS.offset, 0x9000, 2)
+    let sources = TaskForceMission.UNIT_LEADER_SOURCES
+    for (i, speed, range) in [(0u64, 20i64, -50i64), (1, 30, -100)] {
+        let character = 0xa000 + i * 0x1000
+        let officer = 0xc000 + i * 0x1000
+        let reference = ((2 + i) << 32) | 73
+        made.put_u64(0x9000 + i * 8, 0x9200 + i * 0x100)
+        made.put_u64(0x9200 + i * 0x100 + TaskForceMission.HEADQUARTERS_COMMANDER.offset, 0x9600 + i * 0x100)
+        made.put_u64(0x9600 + i * 0x100 + TaskForceMission.COMMANDER_CHARACTER.offset, reference)
+        made.put_reference(table, reference, character)
+        made.put_u64(character, engine.equipment.Character.VTABLE_RVA.at)
+        made.put_u64(character + 8, reference)
+        made.put_u64(character + TaskForceMission.CHARACTER_UNIT_LEADER.offset, officer)
+        made.put_u64(officer, engine.parts.NavyLeader.VTABLE_RVA.at)
+        made.put_i32(officer + TaskForceMission.UNIT_LEADER_KIND.offset, 2)
+        for k in 0u64..4 {
+            let source = 0xe000 + i * 0x1000 + k * 0x200
+            made.put_u64(officer + sources[k], source)
+            made.put_modifiers(source + TaskForceMission.SOURCE_MODIFIERS.offset, 0x18000 + i * 0x1000 + k * 0x100, [(ETA_KEYS[0], speed), (ETA_KEYS[1], range)])
+        }
+    }
+    let inputs = arrival_now(made)
+    assert inputs.speed_modifier == .Ok(220) && inputs.modified_range == .Ok(1_000_100)
+}
+
+test "arrival: where modifiers may not be read the rest is still there" {
+    let made = at_rest()
+    made.take_away(OWN_TERMS, 16)
+    let memo = new_eta()
+    let why = engine.memory.Refused { why: "fresh task-force modifier layout mismatch" }
+    let (inputs, owner) = arrival(made, 18, .Err(why.clone()), mut memo, .None)
+    assert inputs.speed_modifier == .Err(why.clone()) && inputs.modified_range == .Err(why) && inputs.base_speed == .Ok(700_001) && inputs.terrain_class == .Ok(-1)
+    assert inputs.exiled == .Ok(0xfe) && inputs.strategic_redeployment == .Ok(0xff) && owner.is_ok()
+}

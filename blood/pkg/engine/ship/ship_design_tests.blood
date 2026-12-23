@@ -1,0 +1,195 @@
+/// Tests of what a ship takes from its design: capacity, power, hull, and the copies that are held.
+namespace engine.ship
+
+priv const HOST: u64 = 0x1000
+priv const DESIGN: u64 = 0x3000
+priv const KIND: u64 = 0x5000
+priv const DESIGN_REFERENCE: u64 = (17 << 32) | 70
+priv const TOKEN: u32 = 0x4321
+priv const CARRIER_FLAG: u64 = KIND + engine.parts.EquipmentModule.CARRIER_CACHE_FLAG_CANDIDATE.offset
+
+/// A ship with one design that has one module.
+priv fn carrier() -> MadeGame {
+    let made = MadeGame.new(0x6000)
+    made.put_u64(HOST + Ship.EQUIPMENT_POOL.offset, engine.equipment.EquipmentVariantPool.VTABLE_RVA.at)
+    made.put_list(HOST + Ship.EQUIPMENT_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, 0x2000, 1)
+    made.put_u64(0x2000, DESIGN)
+    made.put_u64(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+    made.put_u64(DESIGN + 8, DESIGN_REFERENCE)
+    made.put_list(DESIGN + MODULE_ENTRIES, 0x4000, 1)
+    made.put_u64(0x4008, KIND)
+    made.put_u64(KIND, engine.parts.EquipmentModule.VTABLE_RVA.at)
+    made.put_u8(CARRIER_FLAG, 1)
+    made
+}
+priv fn capacity(made: MadeGame, flags: u64) -> Result<u32, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        try ShipAirCapacity.air_capacity_kind(HOST, flags)
+    }
+}
+
+test "a carrier's capacity comes from its modules until the game has worked it out" {
+    let made = carrier()
+    let kept = HOST + ShipAirCapacity.MODULE_PREDICATE.original
+    assert capacity(made, 0) == .Ok(2)
+    made.put_u8(kept + 1, 1)
+    assert capacity(made, 0) == .Ok(1)
+    made.put_u8(kept, 1)
+    made.put_u8(CARRIER_FLAG, 0)
+    assert capacity(made, 0) == .Ok(2)
+    made.put_u8(kept + 1, 0)
+    assert capacity(made, 0) == .Ok(1)
+}
+test "the greatest carriers need no look at their modules, and a broken design refuses the rest" {
+    assert capacity(MadeGame.new(2), 0x80) == .Ok(3)
+    let made = carrier()
+    made.put_u64(DESIGN, 0)
+    assert capacity(made, 0).is_err()
+    made.put_u8(HOST + ShipAirCapacity.MODULE_PREDICATE.original + 1, 1)
+    made.put_u8(HOST + ShipAirCapacity.MODULE_PREDICATE.original, 2)
+    assert is_refused(capacity(made, 0), "carrier capacity cache value unsupported")
+}
+
+test "power at sea: a carrier's size, and what is held of a kind while it is said to stand" {
+    let made = MadeGame.new(0x6000)
+    made.put_u64(KIND, engine.equipment.EquipmentType.VTABLE_RVA.at)
+    made.put_u64(KIND + engine.equipment.EquipmentType.ARCHETYPE.offset, KIND)
+    made.put_u64(KIND + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.offset, 1)
+    made.put_u64(KIND + DOMINANCE_WEIGHT.original, 321)
+    for (offset, value) in [(NAVAL_SPEED.offset, 11i64), (NAVAL_RANGE.offset, 22), (HEAVY_ATTACK.offset, 33), (CARRIER_SIZE.original, 44), (CARRIER_SIZE.original + 8, 55)] { made.put_i64(DESIGN + offset, value) }
+    made.put_u64(DESIGN + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.offset, 0x80)
+    let source = SelectedModelVariant { pointer: DESIGN, handle: 70, definition: KIND, token: 0 }
+    let cache = NavalPowerCache.new()
+    let whole: Option<[i64; 5]> = .Some([321, 22, 11, 55, 33])
+    let _ = cache.prepare(.Some((1, 2, 3)))
+    assert power(made, source, mut cache) == whole
+    for i in 0u64..0x600 / 8 { made.put_u64(KIND + i * 8, 0) }
+    assert power(made, source, mut cache) == whole
+    let _ = cache.prepare(.None)
+    assert power(made, source, mut cache).is_none()
+}
+priv fn power(made: MadeGame, source: SelectedModelVariant, mut cache: NavalPowerCache) -> Option<[i64; 5]> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        ShipNavalPower.read_naval_power(source, mut cache)
+    }
+}
+
+priv const LIST: u64 = 0x4000
+/// A design of the second kind in the game's list.
+priv fn hull() -> MadeGame {
+    let made = MadeGame.new(0x6000)
+    made.put_u64(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+    made.put_u64(DESIGN + 8, DESIGN_REFERENCE)
+    made.put_u32(DESIGN + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, TOKEN)
+    made.put_u64(DESIGN + engine.equipment.EquipmentVariant.DEFINITION.offset, KIND)
+    made.put_u64(KIND, engine.equipment.EquipmentType.VTABLE_RVA.at)
+    made.put_u32(KIND + engine.equipment.EquipmentType.TOKEN.offset, TOKEN)
+    made.put_i32(KIND + DEFINITION_INDEX.original, 1)
+    made.put_program(engine.parts.EquipmentDatabase.SINGLETON_RVA, 0x2000)
+    made.put_u64(0x2000, engine.parts.EquipmentDatabase.VTABLE_RVA.at)
+    made.put_list(0x2000 + DEFINITIONS.offset, LIST, 2)
+    made.put_u64(LIST + 8, KIND)
+    made.put_i32(DESIGN + HULL_MODULE_COUNT.offset, std.i32.MIN)
+    made.put_i32(DESIGN + HULL_UPGRADE_LEVELS.original, -1)
+    made.put_i32(DESIGN + HULL_MODULE_PRIORITIES.original, std.i32.MAX)
+    made.put_u8(DESIGN + engine.equipment.EquipmentVariant.VERSION.offset, 255)
+    made.put_i32(DESIGN + HULL_ORGANISATION.original, std.i32.MIN)
+    made
+}
+priv fn hull_source() -> SelectedModelVariant { SelectedModelVariant { pointer: DESIGN, handle: DESIGN_REFERENCE, definition: KIND, token: TOKEN } }
+priv fn hull_inputs(index: i32) -> HullVariantInputs {
+    HullVariantInputs { definition_index: .Some(index), module_count: .Some(std.i32.MIN), upgrade_level_sum: .Some(-1), module_priority_sum: .Some(std.i32.MAX), version: .Some(255), organisation_marker: .Some(std.i32.MIN) }
+}
+priv fn read_hull_of(made: MadeGame, source: SelectedModelVariant, mut memo: ModelMemo) -> Option<HullVariantInputs> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        ShipHullVariant.read_hull_variant(source, mut memo)
+    }
+}
+
+test "a hull keeps its signs, and belongs to the very design that was selected" {
+    let memo = ModelMemo.new()
+    assert read_hull_of(hull(), hull_source(), mut memo) == .Some(hull_inputs(1))
+    for (at, value) in [(DESIGN, 0u64), (DESIGN + 8, DESIGN_REFERENCE + (1 << 32)), (DESIGN + engine.equipment.EquipmentVariant.DEFINITION.offset, KIND + 8)] {
+        let made = hull()
+        made.put_u64(at, value)
+        let fresh = ModelMemo.new()
+        assert read_hull_of(made, hull_source(), mut fresh).is_none()
+    }
+    let made = hull()
+    made.put_u32(DESIGN + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, TOKEN + 1)
+    let fresh = ModelMemo.new()
+    assert read_hull_of(made, hull_source(), mut fresh).is_none()
+}
+
+test "the kind that stands for none has the number -1 and needs no list" {
+    let made = hull()
+    let none = game.values.fixed_tokens.FixedToken.NullDefinition.id()
+    made.put_program(engine.parts.EquipmentDatabase.SINGLETON_RVA, 0)
+    made.put_program(NULL_DEFINITION_RVA, KIND)
+    made.put_u64(KIND, engine.equipment.EquipmentType.NULL_VTABLE_RVA.at)
+    made.put_u32(KIND + engine.equipment.EquipmentType.TOKEN.offset, none)
+    made.put_u32(DESIGN + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, none)
+    made.put_i32(KIND + DEFINITION_INDEX.original, -1)
+    let memo = ModelMemo.new()
+    assert read_hull_of(made, SelectedModelVariant { token: none, ..hull_source() }, mut memo) == .Some(hull_inputs(-1))
+}
+
+test "another design at the same place is read again, and only then" {
+    let made = hull()
+    let memo = ModelMemo.new()
+    assert read_hull_of(made, hull_source(), mut memo) == .Some(hull_inputs(1))
+    let source = SelectedModelVariant { handle: DESIGN_REFERENCE + (1 << 32), ..hull_source() }
+    made.put_u64(DESIGN + 8, source.handle)
+    made.put_i32(DESIGN + HULL_MODULE_COUNT.offset, 7)
+    let expected = HullVariantInputs { module_count: .Some(7), ..hull_inputs(1) }
+    assert read_hull_of(made, source, mut memo) == .Some(expected)
+    assert read_hull_of(MadeGame.new(2), source, mut memo) == .Some(expected)
+}
+
+priv fn held_ship() -> HeldShip {
+    let nothing = Outside { place: NOWHERE, bytes: .None }
+    HeldShip { ship: ShipCopy { pointer: HOST, bytes: [0; 189], known: SHIP_COPY, pool: nothing.clone(), sprite: move nothing }, designs: [] }
+}
+test "a ship's model is the same when only its organisation changed" {
+    let kept = held_ship()
+    assert kept.same_model(kept, 0) && !kept.same_model(kept, 1)
+    let differs: u64 = 0
+    for i in 0..SHIP_COPY {
+        let fresh = held_ship()
+        fresh.ship.bytes[i] = 1
+        let is_organisation = (i >= 93 && i < 109) || (i >= 145 && i < 161) || i >= 165
+        assert fresh.same_model(kept, 0) == is_organisation
+        if !is_organisation { differs += 1 }
+        assert !fresh.same(kept)
+    }
+    assert differs == 93 + 36 + 4
+    let partial = held_ship()
+    partial.ship.known = SHIP_COPY - 16
+    assert !partial.same_model(kept, 0) && !kept.same_model(partial, 0) && partial.variants_complete() && !partial.revalidation_complete()
+    let pooled = held_ship()
+    pooled.ship.pool = Outside { place: engine.memory.Part { from: 0x9000, length: 8 }, bytes: .Some([0, 0, 0, 0, 0, 0, 0, 0]) }
+    let other = pooled.clone()
+    other.ship.pool.bytes = .Some([1, 0, 0, 0, 0, 0, 0, 0])
+    let moved = pooled.clone()
+    moved.ship.pool.place.from += 8
+    // The header of the pool says it has nothing, so these are not whole. The pool alone decides.
+    assert pooled.ship.pool != other.ship.pool && pooled.ship.pool != moved.ship.pool
+}
+
+test "a design that is held with its power has changed when only its power did" {
+    let made = carrier()
+    let (plain, held) = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let fields = ShipFields.new()
+        fields.visit(HOST)
+        let ordinary = fields.held().variants()[0]
+        fields.enable_naval_power()
+        fields.visit(HOST)
+        (ordinary, fields.held().variants()[0])
+    }
+    assert plain.complete() && held.complete() && plain != held
+    made.put_i64(DESIGN + CARRIER_SIZE.original, 123)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let current = ShipFields.new()
+        assert !current.held_variant_unchanged(held) && current.held_variant_unchanged(plain)
+    }
+}

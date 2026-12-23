@@ -38,6 +38,7 @@ pub struct FleetCapture { pub fleets: engine.memory.Outcome, pub task_forces: en
 pub struct FleetTimedCapture { pub capture: FleetCapture, pub read_ticks: [u64; 3] }
 
 /// What the census comes across, in its own order, for whoever goes along.
+@derive(Copy)
 pub enum CensusVisit {
     Country(engine.memory.Country)
     Fleet { pointer: u64, handle: u64 }

@@ -262,10 +262,10 @@ priv fn AirFuelReader.capacity(mut reader: AirFuelReader, pool: FuelPool) -> i32
 priv fn host_kind(host: engine.memory.Object<engine.ship.Ship>, reference: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     check_fuel(host, engine.ship.Ship.VTABLE_RVA)?
     if fuel_field(host, engine.ship.Ship.HANDLE)? != reference { return refused("carrier training host full reference mismatch")? }
-    let formation: u8 = fuel_field(host, engine.memory.Field<engine.ship.Ship, u8> { offset: exe.sites.after_strength(engine.ship.Ship.FORMATION_FLAGS.offset) })?
+    let formation: u8 = fuel_field(host, engine.memory.Field<engine.ship.Ship, u8> { offset: engine.ship.Ship.FORMATION_FLAGS.now().offset })?
     if formation & 0x80 != 0 { return 3 }
     // The game keeps the answer about the modules, and behind it whether it is up to date.
-    let kept = exe.sites.after_strength(engine.ship.ShipAirCapacity.MODULE_PREDICATE.offset)
+    let kept = engine.ship.ShipAirCapacity.MODULE_PREDICATE.now().offset
     let is_current: u8 = fuel_field(host, engine.memory.Field<engine.ship.Ship, u8> { offset: kept + 1 })?
     let special: u8 = if is_current != 0 { fuel_field(host, engine.memory.Field<engine.ship.Ship, u8> { offset: kept })? } else if has_carrier_module(host)? { 1 } else { 0 }
     if special > 1 { return refused("carrier training host capacity type unsupported")? }
