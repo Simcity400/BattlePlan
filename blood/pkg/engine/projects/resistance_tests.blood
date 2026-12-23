@@ -1,0 +1,200 @@
+namespace engine.projects
+
+priv const RESISTED_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const LANDS: u64 = 0x1000
+priv const CONTROLLER_AT: u64 = 0x2000
+priv const OCCUPIED_AT: u64 = 0x4000
+priv const RESISTING: engine.world.StateSource = engine.world.StateSource { pointer: 0x6000, id: 7 }
+priv const OWN: u64 = 0x6000 + engine.world.State.RESISTANCE.offset
+priv const CONTROLLER_DIPLOMACY: u64 = 0x9000
+priv const OCCUPIED_DIPLOMACY: u64 = 0xa000
+priv const RELATION_AT: u64 = 0xb000
+
+/// Country 1 controls state 7, whose people hold to country 3, another number of the country in slot 2. State 9 stirs it up.
+priv fn resisting_state() -> engine.country.Made {
+    let made = engine.country.Made.new(0x100, 0x16000)
+    made.put_list(LANDS + engine.world.GameState.COUNTRIES.offset, 0x11000, 3)
+    made.put_list(LANDS + engine.world.GameState.COUNTRY_LINKS.offset, 0x11100, 4)
+    for (slot, country, diplomacy) in [(1u64, CONTROLLER_AT, CONTROLLER_DIPLOMACY), (2, OCCUPIED_AT, OCCUPIED_DIPLOMACY)] {
+        made.put_64(0x11000 + slot * 8, country)
+        made.put_32(0x11100 + slot * 4, slot.to_u32())
+        made.put_table(country, engine.country.Country.VTABLE_RVA)
+        made.put_32(country + engine.country.Country.ID.offset, slot.to_u32())
+        made.put_64(country + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy)
+        made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+        made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, country)
+    }
+    made.put_32(0x1110c, 2)
+    for (state, id) in [(0x6000u64, 7u32), (0x7000, 9)] {
+        made.put_table(state, engine.world.State.VTABLE_RVA)
+        made.put_32(state + engine.world.State.ID.offset, id)
+    }
+    made.put_32(0x6000 + engine.world.State.CONTROLLER.offset, 1)
+    made.put_64(0x6000 + engine.world.State.COUNTRY_MODIFIERS.offset, 0x12000)
+    made.put_table(OWN, RESISTANCE_VTABLE_RVA)
+    made.put_64(OWN + RESISTANCE_STATE.offset, 0x6000)
+    made.put_32(OWN + RESISTANCE_COUNTRY.offset, 3)
+    made.put_8(OWN + RESISTANCE_ACTIVE.offset, 1)
+    made.put_i64(OWN + RESISTANCE_LEVEL.offset, 1_234_567)
+    made.put_64(OWN + RESISTANCE_FLOW_FROM.offset, 0x7000)
+    made.put_i64(OWN + RESISTANCE_FLOW.offset, 456_789)
+    made.put_i64(OWN + RESISTANCE_GAIN_RATIO.offset, 76_543)
+    made.put_i32(OCCUPIED_DIPLOMACY + EXILE_HOST.offset, 1)
+    made.put_i64(OCCUPIED_DIPLOMACY + LEGITIMACY.offset, 7_654_321)
+    made.put_list(CONTROLLER_DIPLOMACY + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x11200, 3)
+    made.put_64(0x11210, RELATION_AT)
+    made.put_table(RELATION_AT, engine.country.RelationStatus.VTABLE_RVA)
+    made.put_64(RELATION_AT + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, CONTROLLER_DIPLOMACY)
+    made.put_32(RELATION_AT + engine.country.RelationStatus.TARGET_COUNTRY.offset, 2)
+    made.put_list(OWN + RESISTANCE_ADDED.offset, 0x13000, 1)
+    made.put_i64(0x13000 + ADDED_VALUE.offset, -12_345_678)
+    made.put_i32(0x13000 + ADDED_CONTROLLER.offset, -1)
+    made.put_i32(0x13000 + ADDED_OCCUPIED.offset, 2)
+    made.put_text(0x13000 + ADDED_NAME.offset, b"fixture")
+    made
+}
+priv fn hovered(made: engine.country.Made) -> ResistanceHoverInputs fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE), engine.memory.Known.Nothing } { ResistanceHover.read_inputs(LANDS, RESISTING)? }
+}
+
+test "the tooltip's inputs name the objects that change them and the lists that count" {
+    let row = hovered(resisting_state())?
+    assert (row.resistance.level, row.controller, row.exile_host, row.legitimacy) == (1_234_567, 1u32, 1, 7_654_321)
+    assert (row.flow_from, row.flow, row.gain_ratio) == (9u32, 456_789, 76_543)
+    assert row.receivers == [0x6000u64, CONTROLLER_AT, OCCUPIED_AT, OCCUPIED_DIPLOMACY, RELATION_AT, 0x6000 + engine.world.State.COUNTRY_MODIFIERS.offset, CONTROLLER_DIPLOMACY]
+    let modifiers = engine.parts.Country.MODIFIER_ACCUMULATOR.offset
+    assert (row.sources[0], row.sources[2], row.sources[3]) == (CONTROLLER_AT + modifiers, RELATION_AT + engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset, OCCUPIED_AT + modifiers)
+    assert row.sources[1] == 0x12000 + engine.world.State.COUNTRY_MODIFIER_STRIDE
+    assert row.added == [ResistanceAdded { value: -12_345_678, controller: -1, occupied: 2, localisation: b"fixture".to_vec() }]
+    assert row.effects[0].len() + row.effects[1].len() == 0
+}
+
+test "a state that does not resist keeps its inputs as long as its people hold to a country" {
+    let made = resisting_state()
+    made.put_8(OWN + RESISTANCE_ACTIVE.offset, 0)
+    let row = hovered(made)?
+    assert (row.resistance.active, row.resistance.country, row.flow, row.receivers[1]) == (0u8, 3u32, 456_789, CONTROLLER_AT)
+    assert row.added.len() == 1
+    // The number of nobody.
+    let nobody = hovered(made.with_32(OWN + RESISTANCE_COUNTRY.offset, 0x8000_0001).without(LANDS + engine.world.GameState.COUNTRIES.offset, 16))?
+    assert nobody.sources == [0u64; 4]
+    assert (nobody.added.len(), nobody.effects[0].len(), nobody.receivers[0]) == (0, 0, 0x6000)
+}
+
+test "modifiers of resistance come with what they do, and those that are switched off are left out" {
+    let made = resisting_state()
+    let list = OWN + RESISTANCE_EFFECT.offset + EFFECT_LIST.offset
+    made.put_list(list, 0x13100, 2)
+    made.put_32(0x13100, 2)
+    made.put_i64(0x13108, 123_456)
+    made.put_32(0x13110, 5)
+    made.put_i64(0x13118, -765_432)
+    made.put_i32(list + EFFECT_TOOLTIPS_AT, 3)
+    made.put_i32(list + EFFECT_SOURCES_AT, 1)
+    made.put_elsewhere(engine.world.ModifierDefinition.TABLE_RVA.at, 0x14000)
+    made.put_elsewhere(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA.at, 0)
+    let row = hovered(made)?
+    assert row.effects[0] == [(2u32, 123_456i64), (5, -765_432)]
+    assert (row.effect_extras[0].custom_tooltips, row.effect_extras[0].child_sources) == (3u32, 1u32)
+    for key in [2u64, 5] { made.put_32(0x14000 + key * engine.world.ModifierDefinition.STRIDE + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, 1) }
+    let off = hovered(made)?
+    assert (off.effects[0].len(), off.effect_extras[0].custom_tooltips) == (0, 3u32)
+    assert engine.country.why(try hovered(made.with_32(list + EFFECT_SOURCES_AT, std.u32.MAX))) == "occupation effect child count invalid"
+}
+
+test "a foreign state, diplomacy or relation is refused" {
+    let made = resisting_state()
+    for (broken, reason) in [
+        (made.with_64(0x7000, 0), "occupation resistance flow state identity mismatch")
+        (made.with_64(OCCUPIED_DIPLOMACY + engine.parts.DiplomacyStatus.COUNTRY.offset, CONTROLLER_AT), "occupation hover diplomacy identity mismatch")
+        (made.with_64(RELATION_AT, 0), "occupation relation identity mismatch")
+        (made.with_32(RELATION_AT + engine.country.RelationStatus.TARGET_COUNTRY.offset, 1), "occupation relation target mismatch")
+        (made.with_64(0x6000, 0), "resistance state vtable mismatch or unreadable")
+        (made.with_64(OWN, 0), "resistance vtable mismatch")
+        (made.with_64(OWN + RESISTANCE_STATE.offset, 0x7000), "resistance state backlink mismatch")
+        (made.with_32(0x6000 + engine.world.State.ID.offset, 8), "resistance state id differs from slot")
+    ] { assert engine.country.why(try hovered(broken)) == reason }
+    assert engine.country.why(try hovered(made.without(OWN + RESISTANCE_ACTIVE.offset, 1))) == "resistance active byte unreadable"
+}
+
+test "resistance keeps whole numbers and the game's own flag" {
+    let made = resisting_state()
+    made.put_i64(OWN + RESISTANCE_LEVEL.offset, std.i32.MAX.to_i64() + 9)
+    made.put_i64(OWN + RESISTANCE_SPEED.offset, -8_765_432_100)
+    made.put_i64(OWN + RESISTANCE_COMPLIANCE.offset, 1_234_567)
+    made.put_i64(OWN + RESISTANCE_COMPLIANCE_SPEED.offset, -123_456)
+    made.put_32(OWN + RESISTANCE_COUNTRY.offset, 0x8000_0001)
+    made.put_8(OWN + RESISTANCE_ACTIVE.offset, 3)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE) } {
+        assert Resistance.read(RESISTING)? == ResistanceRow { state: 7, country: 0x8000_0001, level: std.i32.MAX.to_i64() + 9, speed: -8_765_432_100, compliance: 1_234_567, compliance_speed: -123_456, active: 3 }
+    }
+}
+
+/// The same with the controller's occupation of country 3, and a definition of resistance in the state and in its cores.
+priv fn marked_state() -> engine.country.Made {
+    let made = resisting_state()
+    made.put_64(CONTROLLER_AT + engine.country.Country.OCCUPATION_STATUS.offset, 0xc000)
+    made.put_table(0xc000, STATUS_VTABLE_RVA)
+    made.put_table(0xc000 + STATUS_SECONDARY.offset, STATUS_SECONDARY_VTABLE_RVA)
+    put_entry(mut made, 0xc000 + STATUS_COUNTRIES.offset, 0x11300, 2, 0xd000)
+    made.put_table(0xd000, DATA_VTABLE_RVA)
+    made.put_64(0xd000 + CountryOccupationData.PARENT_STATUS.offset, 0xc000)
+    made.put_32(0xd000 + DATA_OCCUPIED.offset, 3)
+    made.put_64(0xd000 + DATA_OCCUPIED_COUNTRY.offset, OCCUPIED_AT)
+    for (list, storage, definition, name) in [(OWN + RESISTANCE_DEFINITIONS.offset, 0x13600u64, 0x13400u64, 0x53u8), (0xd000 + CORE_RESISTANCE_DEFINITIONS.offset, 0x13620, 0x13500, 0x43)] {
+        made.put_list(list, storage, 1)
+        made.put_64(storage, definition)
+        made.put_table(definition, DEFINITION_TABLE_RVA)
+        made.put_text(definition + DEFINITION_NAME.offset, [name])
+    }
+    made.put_8(OWN + RESISTANCE_ACTIVE.offset, 0)
+    made
+}
+priv fn marked(made: engine.country.Made) -> ResistanceMapIconsInputs fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE), engine.memory.Known.Nothing } { ResistanceMapIcons.read_inputs(LANDS, RESISTING, Resistance.read(RESISTING)?)? }
+}
+
+test "the map names the state's definitions before those of its cores, also where nobody resists" {
+    let made = marked_state()
+    let found = marked(made)?
+    assert found.receivers == [CONTROLLER_AT, OCCUPIED_AT, 0xc000, OCCUPIED_AT]
+    assert found.markers == .Some(game.values.occupation.Markers { stored_target: .None, core_country: .Some(2), resistance: [b"S".to_vec(), b"C".to_vec()], compliance: [] })
+    // The occupation is about another country than the state's people hold to.
+    made.put_64(0xd000 + DATA_OCCUPIED_COUNTRY.offset, CONTROLLER_AT)
+    made.put_list(0xd000 + CORE_RESISTANCE_DEFINITIONS.offset, 0x13620, 0)
+    let other = marked(made)?
+    assert other.receivers == [CONTROLLER_AT, OCCUPIED_AT, 0xc000, CONTROLLER_AT]
+    assert other.markers == .Some(game.values.occupation.Markers { stored_target: .None, core_country: .Some(1), resistance: [b"S".to_vec()], compliance: [] })
+    assert engine.country.why(try marked(made.with_64(0xd000 + DATA_OCCUPIED_COUNTRY.offset, 0))) == "occupation map core scope country identity mismatch"
+    // The controller has no occupation of that country.
+    made.put_8(0x11304, 0)
+    made.put_32(0xc000 + STATUS_COUNTRIES.offset + 8, 0)
+    let none = marked(made)?
+    assert none.receivers == [CONTROLLER_AT, OCCUPIED_AT, 0xc000, 0]
+    if none.markers is .Some(markers) { assert markers.core_country == .None } else { assert false }
+}
+
+test "a definition that is listed twice is named twice" {
+    let made = marked_state()
+    made.put_list(OWN + RESISTANCE_DEFINITIONS.offset, 0x13600, 2)
+    made.put_64(0x13608, 0x13400)
+    if (marked(made)?).markers is .Some(markers) { assert markers.resistance == [b"S".to_vec(), b"S".to_vec(), b"C".to_vec()] } else { assert false }
+}
+
+test "the stored target is read only where there is neither resistance nor compliance" {
+    let made = marked_state()
+    let at = OWN + RESISTANCE_STORED_TARGET.offset
+    made.put_i64(at, 234_567)
+    // There is resistance, so the target is not even looked at.
+    let _ = marked(made.without(at, 8))?
+    made.put_i64(OWN + RESISTANCE_LEVEL.offset, 0)
+    if (marked(made)?).markers is .Some(markers) { assert markers.stored_target == .Some(234_567) } else { assert false }
+    assert engine.country.why(try marked(made.without(at, 8))) == "occupation map stored target unreadable"
+    made.put_i64(OWN + RESISTANCE_COMPLIANCE.offset, 1)
+    let _ = marked(made.without(at, 8))?
+    // The people hold to nobody.
+    made.put_32(OWN + RESISTANCE_COUNTRY.offset, 0)
+    let nobody = marked(made)?
+    assert nobody.markers == .None
+    assert nobody.receivers == [0u64; 4]
+}

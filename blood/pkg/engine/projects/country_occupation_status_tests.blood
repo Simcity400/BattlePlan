@@ -1,0 +1,286 @@
+namespace engine.projects
+
+priv const OCCUPIED_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const MAP: u64 = 0x1000
+priv const HOLDER: u64 = 0x7000
+priv const DATA_AT: u64 = 0x8400
+priv const GARRISON: u64 = 0x9000
+priv const LAW_AT: u64 = 0xa000
+priv const TEMPLATE_AT: u64 = 0xa100
+priv const HELD_STATE: u64 = 0xb100
+priv const TEMPLATE_HANDLE: u64 = (7u64 << 32) | 52
+
+/// A table of the game with one entry, at `data`.
+priv fn put_entry(mut made: engine.country.Made, at: u64, data: u64, key: u32, value: u64) {
+    made.put_64(at, data)
+    made.put_32(at + 8, 1)
+    made.put_32(at + 12, 1)
+    made.put_8(data + 4, 1)
+    made.put_32(data + 8, key)
+    made.put_64(data + 16, value)
+}
+priv fn put_template(mut made: engine.country.Made, at: u64, handle: u64) {
+    made.put_table(at, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)
+    made.put_64(at + engine.equipment.ReferencedDivisionTemplate.TYPE.offset, handle)
+}
+priv fn put_group(mut made: engine.country.Made, at: u64, occupied: u32) {
+    made.put_table(at, DATA_VTABLE_RVA)
+    made.put_64(at + CountryOccupationData.PARENT_STATUS.offset, HOLDER)
+    made.put_32(at + DATA_OCCUPIED.offset, occupied)
+}
+
+/// Country 1 holds state 1 of country 99, which lies in slot 2.
+priv fn occupied_state() -> engine.country.Made {
+    let made = engine.country.Made.new(MAP, 0xc000)
+    made.put_list(MAP + engine.world.GameState.COUNTRIES.offset, 0x2000, 3)
+    made.put_list(MAP + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 100)
+    made.put_list(MAP + engine.world.GameState.STATES.offset, 0x2400, 3)
+    made.put_32(0x2104, 1)
+    made.put_32(0x2108, 2)
+    made.put_32(0x2100 + 99 * 4, 2)
+    for (slot, country, id, status) in [(1u64, 0x3000u64, 1u32, HOLDER), (2, 0x5000, 99, 0x7200)] {
+        made.put_64(0x2000 + slot * 8, country)
+        made.put_table(country, engine.country.Country.VTABLE_RVA)
+        made.put_32(country + engine.country.Country.ID.offset, id)
+        made.put_64(country + engine.country.Country.OCCUPATION_STATUS.offset, status)
+        made.put_table(status, STATUS_VTABLE_RVA)
+        made.put_table(status + STATUS_SECONDARY.offset, STATUS_SECONDARY_VTABLE_RVA)
+        made.put_table(status + STATUS_MANPOWER.offset, engine.parts.ArmyManpowerValues.VTABLE_RVA)
+    }
+    made.put_64(HOLDER + STATUS_TEMPLATE.offset, TEMPLATE_AT)
+    put_template(mut made, TEMPLATE_AT, TEMPLATE_HANDLE)
+    made.put_64(HOLDER + STATUS_DEFAULT_LAW.offset, LAW_AT)
+    made.put_table(LAW_AT, LAW_VTABLE_RVA)
+    made.put_text(LAW_AT + LAW_NAME.offset, b"civilian")
+    made.put_list(HOLDER + STATUS_MANPOWER.offset + engine.parts.ArmyManpowerValues.DATA.offset, 0xb000, 1)
+    made.put_32(0xb000, 99)
+    made.put_i32(0xb004, -17)
+    put_entry(mut made, HOLDER + STATUS_COUNTRIES.offset, 0x8000, 2, DATA_AT)
+    put_group(mut made, DATA_AT, 99)
+    put_entry(mut made, DATA_AT + DATA_LAWS.offset, 0x8200, 1, LAW_AT)
+    put_entry(mut made, DATA_AT + DATA_GARRISONS.offset, 0x8600, 1, GARRISON)
+    made.put_64(0x2408, HELD_STATE)
+    made.put_table(HELD_STATE, engine.world.State.VTABLE_RVA)
+    made.put_32(HELD_STATE + engine.world.State.ID.offset, 1)
+    made.put_table(GARRISON, GARRISON_VTABLE_RVA)
+    made.put_64(GARRISON + GARRISON_STATE.offset, HELD_STATE)
+    made.put_64(GARRISON + GARRISON_PARENT.offset, DATA_AT)
+    made.put_i64(GARRISON + GARRISON_STRENGTH.offset, std.i64.MAX)
+    made.put_i64(GARRISON + GARRISON_REQUIRED.offset, std.i64.MIN)
+    made.put_i32(GARRISON + GARRISON_REQUIRED_MANPOWER.offset, std.i32.MAX)
+    made.put_8(GARRISON + GARRISON_FLAG.offset, 0xfe)
+    let people = GARRISON + GARRISON_MANPOWER.offset
+    made.put_table(people, engine.parts.ArmyManpowerValues.VTABLE_RVA)
+    made.put_list(people + engine.parts.ArmyManpowerValues.DATA.offset, 0xb800, 2)
+    made.put_32(0xb800, 99)
+    made.put_i32(0xb804, std.i32.MIN)
+    made.put_32(0xb808, 1)
+    made.put_i32(0xb80c, std.i32.MAX)
+    made
+}
+
+priv struct Occupied { outcomes: OccupationOutcomes, tables: OccupationTables }
+priv fn occupied_in(made: engine.country.Made) -> Occupied {
+    let tables = OccupationTables.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE), engine.memory.Known.Nothing } {
+        let outcomes = CountryOccupationStatus.walk(MAP, mut tables)
+        Occupied { outcomes, tables }
+    }
+}
+
+test "laws, garrisons and people keep their numbers, their names and every bit" {
+    let found = occupied_in(occupied_state())
+    assert found.outcomes == OccupationOutcomes { settings: .Rows(2), laws: .Rows(1), group_laws: .Rows(1), garrisons: .Rows(1), manpower: .Rows(2), reserve_manpower: .Rows(1), fallback_law: .None }
+    let tables = found.tables
+    assert tables.names == b"civiliancivilian"
+    assert (tables.settings[0].garrison_template, tables.settings[0].default_law_present, tables.settings[1].default_law_present) == (.Some(TEMPLATE_HANDLE), 1u8, 0u8)
+    assert (tables.laws[0].controller, tables.laws[0].occupied, tables.laws[0].state) == (1u32, 99u32, 1u32)
+    let garrison = tables.garrisons[0].clone()
+    assert (garrison.controller, garrison.occupied, garrison.state, garrison.serialized_flag) == (1u32, 99u32, 1u32, 0xfeu8)
+    assert (garrison.strength_ratio, garrison.garrison_required, garrison.required_manpower) == (std.i64.MAX, std.i64.MIN, std.i32.MAX)
+    // Its equipment is missing with a reason.
+    assert garrison.equipment == .None
+    assert garrison.equipment_failure == .Some("garrison required equipment pool vtable mismatch")
+    assert [(row.source_country, row.amount, row.ordinal) for row in tables.manpower] == [(99u32, std.i32.MIN, 0u32), (1, std.i32.MAX, 1)]
+    assert tables.reserve_manpower == [ReserveManpowerRow { country: 1, ordinal: 0, source_country: 99, amount: -17 }]
+}
+
+test "the countries that one has taken land from keep the game's order and may come twice" {
+    let made = occupied_state()
+    made.put_list(HOLDER + STATUS_ROSTER.offset, 0x9200, 2)
+    made.put_64(0x9200, DATA_AT)
+    made.put_64(0x9208, DATA_AT)
+    made.put_64(DATA_AT + DATA_OCCUPIED_COUNTRY.offset, 0x5000)
+    let found = occupied_in(made)
+    assert found.outcomes.settings == .Rows(2)
+    assert found.tables.occupied == [99u32, 99]
+    assert found.tables.settings[0].occupied == .Some(engine.country.RosterSpan { start: 0, count: 2 })
+    assert found.tables.settings[0].occupied_reason == .None
+    assert found.tables.settings[1].occupied == .Some(engine.country.RosterSpan { start: 2, count: 0 })
+    assert found.tables.group_laws[0].scope_country == .Some(99)
+    let broken = occupied_in(made.with_64(0x9208, 0x8800))
+    assert broken.outcomes.settings == .Rows(2)
+    assert broken.tables.occupied.len() == 0
+    assert broken.tables.settings[0].occupied_reason == .Some("occupied-country roster group vtable mismatch")
+}
+
+test "a broken law refuses the tables with laws alone, and a law of state 0 stays visible" {
+    let made = occupied_state()
+    made.put_32(0x8208, 0)
+    assert occupied_in(made).tables.laws[0].state == 0
+    let broken = occupied_in(made.with_64(LAW_AT, 123)).outcomes
+    assert broken.settings == .Unavailable("occupation law vtable mismatch")
+    assert broken.laws == .Unavailable("occupation law vtable mismatch")
+    assert broken.garrisons == .Rows(1)
+    assert broken.manpower == .Rows(2)
+    assert broken.reserve_manpower == .Rows(1)
+}
+
+test "one state number may have a law in each country's land" {
+    let made = occupied_state()
+    made.put_32(0x8208, 0)
+    made.put_32(HOLDER + STATUS_COUNTRIES.offset + 8, 2)
+    made.put_32(HOLDER + STATUS_COUNTRIES.offset + 12, 2)
+    made.put_8(0x8018 + 4, 1)
+    made.put_32(0x8018 + 8, 1)
+    made.put_64(0x8018 + 16, 0x8800)
+    put_group(mut made, 0x8800, 1)
+    put_entry(mut made, 0x8800 + DATA_LAWS.offset, 0x8a00, 0, LAW_AT)
+    let found = occupied_in(made)
+    assert found.outcomes.laws == .Rows(2)
+    assert [(row.controller, row.occupied, row.state) for row in found.tables.laws] == [(1u32, 1u32, 0u32), (1, 99, 0)]
+}
+
+test "the law that counts where no other does is named by the game's own list" {
+    let made = occupied_state()
+    made.put_elsewhere(LAWS_RVA.at, 0xc000)
+    made.put_64(0xc000 + FALLBACK_LAW_AT, LAW_AT)
+    let found = occupied_in(made)
+    assert found.outcomes.fallback_law == .Some(engine.memory.Span { start: 0, length: 8 })
+    assert found.tables.names[..8] == b"civilian"
+}
+
+test "a law's name keeps every byte and must end where it says" {
+    let made = engine.country.Made.new(0x1000, 0x60)
+    made.put_table(0x1000, LAW_VTABLE_RVA)
+    made.put_text(0x1000 + LAW_NAME.offset, [0x6c, 0, 0xff, 0x77])
+    let names: Vec<u8> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE) } { assert push_law(0x1000, mut names)? == engine.memory.Span { start: 0, length: 4 } }
+    assert names == [0x6cu8, 0, 0xff, 0x77]
+    made.put_8(0x1000 + LAW_NAME.offset + 4, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE) } { assert engine.country.why(try push_law(0x1000, mut names)) == "occupation law string terminator unreadable or invalid" }
+}
+
+priv fn selections_in(made: engine.country.Made) -> (str, Vec<TemplateSelection>) {
+    let rows: Vec<TemplateSelection> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE), engine.memory.Known.Nothing } {
+        why = match (try engine.country.CountryReader.new(MAP)) {
+            .Err(refusal) => refusal.why.clone()
+            .Ok(countries) => engine.country.why(try CountryOccupationStatus.push_template_selections(engine.memory.Country { pointer: 0x3000, id: 1, canonical_slot: 1 }, countries, mut rows))
+        }
+    }
+    (why, rows)
+}
+
+test "templates of garrisons are told for the country, for each occupied one and for a state of its own" {
+    let made = occupied_state()
+    put_entry(mut made, DATA_AT + DATA_TEMPLATES.offset, 0x8800, 0, 0xa200)
+    put_template(mut made, 0xa200, (9u64 << 32) | 52)
+    // An empty place of the table.
+    made.put_64(0x8800 + 24 + 16, std.u64.MAX)
+    let (why, rows) = selections_in(made)
+    assert why == ""
+    assert rows == [
+        TemplateSelection { country: 1, occupied: .None, state: .None, template: .Some(TEMPLATE_HANDLE) }
+        TemplateSelection { country: 1, occupied: .Some(99), state: .None, template: .None }
+        TemplateSelection { country: 1, occupied: .Some(99), state: .Some(0), template: .Some((9u64 << 32) | 52) }
+    ]
+    assert selections_in(made.with_64(0xa200, 0)).0 != ""
+}
+
+test "how urgent garrisons are keeps its sign" {
+    let made = occupied_state()
+    for priority in [1i32, 0, -7, std.i32.MIN, std.i32.MAX] {
+        made.put_i32(HOLDER + STATUS_PRIORITY.offset, priority)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE) } { assert CountryOccupationStatus.template_priority(0x3000)? == priority }
+    }
+}
+
+test "a garrison of another state or another country refuses the garrisons and their people" {
+    let made = occupied_state()
+    for (broken, reason) in [
+        (made.with_64(GARRISON, 0), "state garrison vtable mismatch")
+        (made.with_64(GARRISON + GARRISON_PARENT.offset, 0x8800), "state garrison parent mismatch")
+        (made.with_64(GARRISON + GARRISON_STATE.offset, 0x5000), "state garrison pointer differs from its state slot")
+        (made.with_32(HELD_STATE + engine.world.State.ID.offset, 2), "occupation state id differs from slot")
+        (made.with_32(0x8608, 0), "occupation state id is zero")
+        (made.with_64(DATA_AT + CountryOccupationData.PARENT_STATUS.offset, 0x7200), "occupation data parent mismatch")
+        (made.with_32(DATA_AT + DATA_OCCUPIED.offset, 1), "occupation bucket key differs from occupied country slot")
+    ] {
+        let outcomes = occupied_in(broken).outcomes
+        assert outcomes.garrisons == .Unavailable(reason.clone())
+        assert outcomes.manpower == outcomes.garrisons
+        assert outcomes.settings == .Rows(2)
+    }
+    assert occupied_in(made.without(GARRISON + GARRISON_REQUIRED.offset, 8)).outcomes.garrisons == .Unavailable("state garrison scalars unreadable")
+}
+
+/// The older build's layout of a kind of equipment.
+priv fn put_kind(mut made: engine.country.Made, at: u64, token: u32, active: u8, archetype: u64, cost: i64) {
+    made.put_table(at, engine.equipment.EquipmentType.VTABLE_RVA)
+    made.put_32(at + engine.equipment.EquipmentType.TOKEN.offset, token)
+    made.put_8(at + engine.equipment.EquipmentType.ACTIVE.offset, active)
+    made.put_64(at + engine.equipment.EquipmentType.ARCHETYPE.original, archetype)
+    made.put_i32(at + engine.equipment.EquipmentType.ARCHETYPE_ID.original, -2)
+    made.put_i64(at + engine.equipment.EquipmentType.BUILD_COST_IC.original, cost)
+}
+/// A garrison at 0x1000 that wants `count` times the kind of equipment at 0x4000 and gets as much of it.
+priv fn equipped_garrison(count: u64) -> engine.country.Made {
+    let made = engine.country.Made.new(0x1000, 0x5000)
+    let wanted = 0x1000 + GARRISON_REQUIRED_EQUIPMENT.offset
+    let given = 0x1000 + GARRISON_EQUIPMENT.offset
+    made.put_table(wanted, REQUIRED_VTABLE_RVA)
+    made.put_list(wanted + GarrisonEquipmentPool.DATA.offset, 0x2000, count.to_u32())
+    made.put_table(given, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    made.put_list(given + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, 0x3000, count.to_u32())
+    put_kind(mut made, 0x4000, 700, 2, 0x4000, 200_003)
+    for i in 0..count {
+        made.put_64(0x2000 + i * REQUIRED_STRIDE, 0x4000)
+        made.put_i64(0x2000 + i * REQUIRED_STRIDE + 8, 100_000 + i.to_i64())
+        made.put_64(0x3000 + i * engine.equipment.AllocationEquipmentRow.STRIDE, 0x4000)
+        made.put_i64(0x3000 + i * engine.equipment.AllocationEquipmentRow.STRIDE + 16, 50_000 + i.to_i64())
+    }
+    made
+}
+priv fn equipment_in(made: engine.country.Made) -> (str, Vec<StateGarrisonDataEquipmentRow>) {
+    let rows: Vec<StateGarrisonDataEquipmentRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OCCUPIED_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try push_garrison_equipment(object(0x1000), mut rows)) }
+    (why, rows)
+}
+
+test "equipment that is not in use is wanted all the same, and one that cannot be read is no equipment" {
+    let made = equipped_garrison(1)
+    made.put_8(0x4000 + engine.equipment.EquipmentType.ACTIVE.offset, 0)
+    let (why, rows) = equipment_in(made)
+    assert why == ""
+    assert rows == [StateGarrisonDataEquipmentRow { equipment_token: 700, archetype_token: 700, archetype_active: 0, required_raw: 100_000, required_lookup_raw: 0, allocated_raw: 50_000, weight_raw: 200_003 }]
+    assert equipment_in(made.without(0x4000 + engine.equipment.EquipmentType.BUILD_COST_IC.original, 8)).0 == NO_OPERAND
+    // Nothing is wanted, so nothing else is looked at.
+    let (none, no_rows) = equipment_in(equipped_garrison(0).until(0x1000 + GARRISON_REQUIRED_EQUIPMENT.offset + 24))
+    assert (none, no_rows.len()) == ("", 0)
+}
+
+test "what is wanted of the archetype itself is found by the object, and each kind has its own weight" {
+    let made = equipped_garrison(2)
+    put_kind(mut made, 0x4800, 701, 1, 0x5000, 300_007)
+    put_kind(mut made, 0x5000, 702, 1, 0x5000, 0)
+    made.put_64(0x2000 + REQUIRED_STRIDE, 0x4800)
+    let (why, rows) = equipment_in(made)
+    assert why == ""
+    assert (rows[1].required_lookup_raw, rows[1].allocated_raw, rows[1].weight_raw, rows[1].archetype_token) == (0, 50_000, 300_007, 702u32)
+    made.put_64(0x4800 + engine.equipment.EquipmentType.ARCHETYPE.original, 0x4000)
+    let (_, same) = equipment_in(made)
+    assert (same[1].required_lookup_raw, same[1].required_raw) == (100_000, 100_001)
+}

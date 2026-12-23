@@ -65,7 +65,8 @@ test "a slot keeps its technology, and the bonus spent on it is found by its num
     let row = found.rows[0].clone()
     assert (row.technology_pointer, row.template_pointer, row.template_index, row.slot.database_index) == (RADIO, RADIO_TEMPLATE, 1, 1)
     assert row.token == b"radio"
-    assert (row.progress_raw, row.cost_raw, row.cost_scale_raw, row.speed_bonus_raw, row.bonus_count) == (500_000, 2_000_000, 100_000, 77, 1)
+    assert (row.progress_raw, row.cost_raw, row.cost_scale_raw, row.speed_bonus_raw) == (500_000, 2_000_000, 100_000, 77)
+    assert row.bonus_count == 1
     assert found.bonuses == [BonusRow {
         source_pointer: BONUS
         country: 11
@@ -91,8 +92,8 @@ test "an idle slot has no technology and needs the game's own empty keyword" {
 
 test "long names and thousands of bonuses are all kept" {
     let made = radio_research()
-    let name = [b't' for _ in 0..2_048]
-    let label = [b'b' for _ in 0..4_097]
+    let name = [0x74u8 for _ in 0..2_048]
+    let label = [0x62u8 for _ in 0..4_097]
     for (at, text) in [(RADIO_TEMPLATE + TechnologyTemplate.ID.offset, name.clone()), (BONUS + LimitedUseTechBonus.NAME.offset, label.clone())] {
         let place = made.alloc(text.len() + 1)
         made.put(place, text)

@@ -1,0 +1,224 @@
+namespace engine.projects
+
+priv const PROJECTS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const PROJECT_AT: u64 = 0x5800
+priv const MACHINE_AT: u64 = 0xe000
+priv const HISTORY_AT: u64 = 0xf000
+
+/// A country known by the numbers 1 and 3, with projects that each have finished one thing. Their owner is the number 1.
+priv fn country_with(projects: u64) -> engine.country.Made {
+    let made = project_country()
+    made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, 0x5000, 4)
+    made.put_list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x5100, 4)
+    made.put_64(0x5018, NATION)
+    made.put_32(0x510c, 1)
+    made.put_32(NATION + engine.country.Country.ID.offset, 3)
+    made.put_32(STATUS + engine.equipment.ProgramStatus.OWNER.offset, 3)
+    let first = if projects == 1 { PROJECT_AT } else { made.alloc(projects * engine.parts.Project.POOL_STRIDE) }
+    made.put_list(POOL + engine.equipment.ProjectPool.PROJECTS.offset, first, projects.to_u32())
+    for i in 0..projects {
+        let at = first + i * engine.parts.Project.POOL_STRIDE
+        let machine = if projects == 1 { MACHINE_AT } else { made.alloc(0x268) }
+        let history = if projects == 1 { HISTORY_AT } else { made.alloc(HISTORY_STRIDE) }
+        made.put_table(at, engine.parts.Project.VTABLE_RVA)
+        made.put_32(at + engine.parts.Project.TYPE.offset, game.values.native.project.REFERENCE_TYPE)
+        made.put_32(at + engine.parts.Project.ID.offset, 17 + i.to_u32())
+        made.put_32(at + engine.parts.Project.DEFINITION_HANDLE.offset, 45)
+        made.put_32(at + engine.parts.Project.OWNER.offset, 1)
+        made.put_64(at + engine.parts.Project.STATE_MACHINE.offset, machine)
+        made.put_8(at + engine.parts.Project.STARTED.offset, 1)
+        made.put_list(at + engine.parts.Project.HISTORY.offset, history, 1)
+        put_machine(mut made, machine, 2)
+        made.put_i64(machine + STATES[2] + PHASE_PROGRESS, std.i64.MIN + i.to_i64())
+        made.put_table(history, HISTORY_VTABLE_RVA)
+        made.put_table(history + HISTORY_CONTEXT.offset, CONTEXT_VTABLE_RVA)
+        made.put_i32(history + HISTORY_DATE.offset, std.i32.MIN + i.to_i32())
+    }
+    made
+}
+/// A machine that is in one of its four states.
+priv fn put_machine(mut made: engine.country.Made, at: u64, current: u64) {
+    made.put_table(at, MACHINE_VTABLE_RVA)
+    made.put_64(at + MACHINE_CURRENT.offset, at + STATES[current])
+    made.put_8(at + MACHINE_NOT_COMPLETED.offset, 1)
+    for i in 0..4u64 {
+        made.put_table(at + STATES[i], if i == 0 { PROTOTYPE_VTABLE_RVA } else { SIMPLE_VTABLE_RVA })
+        made.put_32(at + STATES[i] + STATE_NUMBER, i.to_u32() + 10)
+    }
+}
+
+priv struct FoundProjects { projects: engine.memory.Outcome, histories: engine.memory.Outcome, tables: ProjectTables }
+priv fn projects_in(made: engine.country.Made) -> FoundProjects {
+    let tables = ProjectTables.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
+        match (try Project.walk(GAME, { _id => true }, true, mut tables)) {
+            .Ok(outcomes) => FoundProjects { projects: outcomes.0.clone(), histories: outcomes.1.clone(), tables }
+            .Err(refusal) => FoundProjects { projects: .Unavailable(refusal.why.clone()), histories: .Unavailable(refusal.why.clone()), tables }
+        }
+    }
+}
+
+test "projects keep the owner's number that the game gives them, and their history the project" {
+    let found = projects_in(country_with(1))
+    assert found.projects == .Rows(1)
+    assert found.histories == .Rows(1)
+    let project = found.tables.projects[0]
+    assert (project.owner, project.local_id, project.definition_id, project.source_pointer) == (1u32, 17u32, 45u32, PROJECT_AT)
+    assert (project.started, project.completed, project.state.phase_progress) == (1u8, 0u8, std.i64.MIN)
+    let history = found.tables.histories[0]
+    assert (history.owner, history.project, history.ordinal, history.date) == (1u32, 17u32, 0u32, std.i32.MIN)
+}
+
+test "many projects are read page by page, each with its own state and history" {
+    let count: u64 = 129
+    let found = projects_in(country_with(count))
+    assert found.projects == .Rows(count)
+    assert found.histories == .Rows(count)
+    for i in 0..count {
+        let project = found.tables.projects[i]
+        let history = found.tables.histories[i]
+        assert (project.local_id, project.state.phase_progress) == (17 + i.to_u32(), std.i64.MIN + i.to_i64())
+        assert (history.owner, history.project, history.ordinal, history.date) == (1u32, project.local_id, 0u32, std.i32.MIN + i.to_i32())
+    }
+}
+
+test "states and histories fail each alone, a wrong owner refuses both" {
+    let made = country_with(1)
+    let machine = projects_in(made.with_64(MACHINE_AT, 0))
+    assert machine.projects == .Unavailable("project state machine vtable mismatch")
+    assert machine.histories == .Rows(1)
+    assert machine.tables.projects.len() == 0
+    let history = projects_in(made.with_64(HISTORY_AT, 0))
+    assert history.projects == .Rows(1)
+    assert history.histories == .Unavailable("project history vtable unreadable or mismatched")
+    let owner = projects_in(made.with_32(PROJECT_AT + engine.parts.Project.OWNER.offset, 0))
+    assert owner.projects != .Rows(1)
+    assert owner.projects == owner.histories
+}
+
+test "two projects with one number are refused when the table is whole, and a part leaves that to the whole" {
+    let made = country_with(2)
+    let list = made.get_64(POOL + engine.equipment.ProjectPool.PROJECTS.offset)
+    made.put_32(list + engine.parts.Project.POOL_STRIDE + engine.parts.Project.ID.offset, 17)
+    let whole = projects_in(made)
+    assert whole.projects == .Unavailable("duplicate country-local project id")
+    assert whole.histories == .Unavailable("duplicate country-local project history row")
+    let part = ProjectTables.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE), engine.memory.Known.Nothing } {
+        let (projects, histories) = Project.walk(GAME, { _id => true }, false, mut part)?
+        assert projects == .Rows(2)
+        assert histories == .Rows(2)
+        // A country that nobody asks for has no rows.
+        let none = ProjectTables.new()
+        let (nothing, _) = Project.walk(GAME, { id => id != 3 }, true, mut none)?
+        assert nothing == .Rows(0)
+        let known = ProjectTables.new()
+        let (selected, _) = Project.walk_countries(GAME, [engine.memory.Country { pointer: NATION, id: 3, canonical_slot: 1 }], false, mut known)?
+        assert selected == .Rows(2)
+        assert known.projects == part.projects
+    }
+    let (projects, histories) = part.finish()
+    assert projects == .Some("duplicate country-local project id")
+    assert histories == .Some("duplicate country-local project history row")
+}
+
+/// The state of a machine at 0x1000.
+priv fn state_in(made: engine.country.Made) -> ProjectStateMachineState fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+        let copies = engine.memory.gather([0x1000u64], ProjectStateMachine.FIELDS)
+        machine_state(copies, 0, need(read_phase(current_state(copies, 0)), "phase")?, machine_sites()?)?
+    }
+}
+priv fn one_machine(current: u64) -> engine.country.Made {
+    let made = engine.country.Made.new(0x1000, 0x268)
+    put_machine(mut made, 0x1000, current)
+    made.put_i64(0x1000 + STATES[0] + PHASE_PROGRESS, std.i64.MAX - 42)
+    made.put_i32(0x1000 + STATES[0] + PHASE_TARGET, -123)
+    made.put_i32(0x1000 + PROTOTYPE_PROGRESS.offset, 99)
+    made.put_i32(0x1000 + PROTOTYPE_ITERATIONS.offset, std.i32.MAX)
+    made
+}
+
+test "a project's phase is that of the state it is in, and the prototype's numbers are always kept" {
+    let first = state_in(one_machine(1))?
+    assert first == ProjectStateMachineState { current_offset: STATES[1].to_u32(), state_enums: [10, 11, 12, 13], not_completed: 1, phase_progress: 0, phase_target: 0, prototype_progress: 99, iterations: std.i32.MAX }
+    for i in 0..4u64 {
+        let made = one_machine(i)
+        made.put_i64(0x1000 + STATES[i] + PHASE_PROGRESS, std.i64.MIN)
+        made.put_i32(0x1000 + STATES[i] + PHASE_TARGET, std.i32.MAX)
+        assert state_in(made)? == ProjectStateMachineState { current_offset: STATES[i].to_u32(), phase_progress: std.i64.MIN, phase_target: std.i32.MAX, ..first }
+    }
+}
+
+test "a machine in no state of its own, or with a foreign one, is refused" {
+    let made = one_machine(1)
+    assert engine.country.why(try state_in(made.with_64(0x1000 + MACHINE_CURRENT.offset, 0x1001))) == "project current state outside machine"
+    assert engine.country.why(try state_in(made.with_64(0x1000 + STATES[3], 1))) == "project inline state vtable mismatch"
+    made.put_8(0x1000 + MACHINE_NOT_COMPLETED.offset, 2)
+    assert engine.country.why(try state_in(made)) == "project state completion flag invalid"
+}
+
+test "what a context does not have is not read, and what it has is exact" {
+    let made = engine.country.Made.new(0x2000, 0x30)
+    for i in 0..6u64 { made.put_64(0x2000 + i * 8, std.u64.MAX) }
+    made.put_table(0x2000, CONTEXT_VTABLE_RVA)
+    made.put_i32(0x2000 + CONTEXT_PROVINCE.offset, -7)
+    let absent = made.clone()
+    for number in [CONTEXT_COUNTRY.offset, CONTEXT_SCIENTIST.offset, CONTEXT_STATE.offset] { absent.put_8(0x2000 + number + 4, 0) }
+    let holed = absent.without(0x2000 + CONTEXT_COUNTRY.offset, 4).without(0x2000 + CONTEXT_SCIENTIST.offset, 4).without(0x2000 + CONTEXT_STATE.offset, 4)
+    provide { engine.memory.Memory.Recorded(holed.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+        assert read_context(0x2000)? == ProjectContextRow {
+            province: -7
+            progress: -1
+            character_reference: std.u64.MAX
+            country_present: 0
+            country_reference: .None
+            scientist_present: 0
+            scientist_reference: .None
+            state_present: 0
+            state_reference: .None
+        }
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+        let row = read_context(0x2000)?
+        assert (row.country_present, row.country_reference) == (0xffu8, .Some(std.u32.MAX))
+    }
+    provide { engine.memory.Memory.Recorded(made.without(0x2000 + CONTEXT_COUNTRY.offset, 4).image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+        assert engine.country.why(try read_context(0x2000)) == "project context present payload unreadable"
+    }
+}
+
+test "a history row keeps its place, and both of its method tables are checked" {
+    let made = engine.country.Made.new(0x2000, HISTORY_STRIDE)
+    made.put_table(0x2000, HISTORY_VTABLE_RVA)
+    made.put_64(0x2008, std.u64.MAX)
+    made.put_table(0x2000 + HISTORY_CONTEXT.offset, CONTEXT_VTABLE_RVA)
+    made.put_i32(0x2000 + HISTORY_DATE.offset, std.i32.MIN)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+        let row = read_history(0x2000, 3, 4, 5)?
+        assert (row.owner, row.project, row.ordinal) == (3u32, 4u32, 5u32)
+        assert (row.prototype_reward_handle, row.option_handle, row.date) == (std.u32.MAX, std.u32.MAX, std.i32.MIN)
+    }
+    provide { engine.memory.Memory.Recorded(made.with_64(0x2000 + HISTORY_CONTEXT.offset, 0).image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+        assert engine.country.why(try read_history(0x2000, 3, 4, 5)) == "project context vtable unreadable or mismatched"
+    }
+}
+
+test "the reward that waits is found by its place in the definition, not by its name" {
+    let made = engine.country.Made.new(0x1000, 0x5000)
+    let definition: u64 = 0x1400
+    made.put_64(0x1000 + Project.DEFINITION.offset, definition + DEFINITION_INSIDE)
+    made.put_table(definition, DEFINITION_VTABLE_RVA)
+    made.put_list(definition + DEFINITION_INSIDE + DEFINITION_REWARDS, 0x2000, 3)
+    for i in 0..3u64 {
+        made.put_64(0x2000 + i * DEFINITION_REWARD_STRIDE, 0x3000 + i * 0x1000)
+        made.put_32(0x3000 + i * 0x1000 + engine.parts.Project.REWARD_TOKEN.offset, 77)
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+        assert Project.pending_reward_ordinal(0x1000, 0x4000)? == 1
+        assert engine.country.why(try Project.pending_reward_ordinal(0x1000, 0x6000)) == "pending reward object is absent from its template"
+    }
+    provide { engine.memory.Memory.Recorded(made.with_64(definition, 0).image()), exe.sites.Sites.Synthetic(PROJECTS_HERE) } {
+        assert engine.country.why(try Project.pending_reward_ordinal(0x1000, 0x4000)) == "pending reward template identity mismatch"
+    }
+}

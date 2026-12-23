@@ -1,0 +1,347 @@
+namespace engine.projects
+
+priv const HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const GAME: u64 = 0x20000
+priv const NATION: u64 = 0x6000
+priv const STATUS: u64 = 0x8000
+priv const POOL: u64 = 0x9000
+priv const FACILITY: u64 = 0x800
+priv const BUILDING_KIND: u64 = 0x1200
+priv const PROVINCE_AT: u64 = 0x1800
+priv const STATE_AT: u64 = 0x2000
+priv const SCIENTIST: u64 = 0xd000
+
+/// One country, whose number is 1, with its status of special projects.
+priv fn project_country() -> engine.country.Made {
+    let made = engine.country.Made.new(0x100, 0x30000)
+    made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, 0x5000, 2)
+    made.put_64(0x5008, NATION)
+    made.put_list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x5100, 2)
+    made.put_32(0x5104, 1)
+    made.put_table(NATION, engine.country.Country.VTABLE_RVA)
+    made.put_32(NATION + engine.country.Country.ID.offset, 1)
+    made.put_64(NATION + engine.country.Country.PROGRAM_STATUS.offset, STATUS)
+    made.put_table(STATUS, engine.equipment.ProgramStatus.VTABLE_RVA)
+    made.put_64(STATUS + 8, engine.equipment.ProgramStatus.SECONDARY_VTABLE_RVA.at)
+    made.put_32(STATUS + engine.equipment.ProgramStatus.OWNER.offset, 1)
+    made.put_64(STATUS + engine.equipment.ProgramStatus.PROJECT_POOL.offset, POOL)
+    made.put_table(POOL, engine.equipment.ProjectPool.VTABLE_RVA)
+    made
+}
+
+/// A facility that works on nothing, in a province of a state without buildings.
+priv fn idle_facility() -> engine.country.Made {
+    let made = project_country()
+    made.put_table(FACILITY, engine.parts.Program.VTABLE_RVA)
+    made.put_32(FACILITY + engine.parts.Program.TYPE.offset, engine.parts.Program.REFERENCE_TYPE)
+    made.put_32(FACILITY + engine.parts.Program.ID.offset, std.u32.MAX)
+    for at in [engine.parts.Program.OWNER_PRIMARY.offset, engine.parts.Program.OWNER_COPY.offset] {
+        made.put_32(FACILITY + at, 1)
+        made.put_32(FACILITY + at + 4, 1)
+    }
+    made.put_i32(FACILITY + engine.parts.Program.UNREAD_PROTOTYPE_REWARDS.offset, std.i32.MAX)
+    made.put_text(FACILITY + engine.parts.Program.BUILDING.offset, [0x41, 0xff, 0x42])
+    made.put_64(FACILITY + FACILITY_BUILDING_AT, BUILDING_KIND)
+    made.put_i64(FACILITY + FACILITY_SUPPLY_AT, -1)
+    made.put_i64(FACILITY + FACILITY_BASIC_AT, 12_345)
+    made.put_list(STATUS + engine.equipment.ProgramStatus.PROGRAMS.offset, 0x5200, 1)
+    made.put_64(0x5200, FACILITY)
+    made.put_table(BUILDING_KIND, engine.parts.BuildingTemplate.VTABLE_RVA)
+    made.put_list(GAME + engine.world.GameState.PROVINCES.offset, 0x5300, 2)
+    made.put_64(0x5308, PROVINCE_AT)
+    made.put_table(PROVINCE_AT, engine.world.Province.VTABLE_RVA)
+    made.put_32(PROVINCE_AT + engine.world.Province.ID.offset, 1)
+    made.put_64(PROVINCE_AT + engine.world.Province.STATE.offset, STATE_AT)
+    made.put_table(STATE_AT, engine.world.State.VTABLE_RVA)
+    made.put_table(STATE_AT + engine.world.State.BUILDING_STATUS.offset, engine.world.ProvinceBuildings.VTABLE_RVA)
+    made.put_elsewhere(MINIMUM_SUPPLY_RVA.at, 25_000)
+    made
+}
+
+priv fn programs_in(made: engine.country.Made) -> (str, Programs) {
+    let found = Programs.new()
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } { why = engine.country.why(try Program.walk(GAME, mut found)) }
+    (why, found)
+}
+
+test "an idle facility keeps the game's own fields, and says nothing of a project, a scientist or a country" {
+    // Behind the flag that there is a project lies its number, which must not be read.
+    let (why, found) = programs_in(idle_facility().without(FACILITY + engine.parts.Program.ACTIVE_PROJECT_HANDLE.offset, 4))
+    assert why == ""
+    assert found.rows == [ProgramRow {
+        id: std.u32.MAX
+        owner: 1
+        province: 1
+        active_project: .None
+        scientist: 0
+        unread_rewards: std.i32.MAX
+        building: engine.memory.Span { start: 0, length: 3 }
+        assignments: .Some(engine.memory.Span { start: 0, length: 1 })
+        details: .Some(engine.memory.Span { start: 0, length: 4 })
+    }]
+    assert found.names == [0x41u8, 0xff, 0x42]
+    assert found.assignments == [ProgramAssignment { scientist: 0, target: 0, current: 0, timed: 0 }]
+    // Too little supply counts as the game's own minimum.
+    assert [(operand.kind, operand.raw) for operand in found.details] == [
+        (ProgramDetails.BUILDING, 0)
+        (ProgramDetails.SUPPLY, 25_000)
+        (ProgramDetails.BASIC, 12_345)
+        (ProgramDetails.RESOURCES, ONE)
+    ]
+}
+
+test "a facility that contradicts itself refuses the table, and what it works with fails alone" {
+    let made = idle_facility()
+    for (broken, reason) in [
+        (made.with_32(FACILITY + engine.parts.Program.OWNER_COPY.offset, 2), "program owner or province copies mismatch")
+        (made.with_32(FACILITY + engine.parts.Program.ID.offset, 0), "program id is zero")
+        (made.with_64(FACILITY, 0), "program vtable mismatch")
+        (made.with_32(FACILITY + engine.parts.Program.TYPE.offset, 1), "program reference type mismatch")
+        (made.with_64(0x5200, 0), NO_PROGRAM)
+    ] { assert programs_in(broken).0 == reason }
+    let active = made.clone()
+    active.put_8(FACILITY + engine.parts.Program.ACTIVE_FLAG.offset, 1)
+    assert programs_in(active.without(FACILITY + engine.parts.Program.ACTIVE_PROJECT_HANDLE.offset, 4)).0 == "program active project unreadable"
+    let (why, found) = programs_in(made.with_32(PROVINCE_AT + engine.world.Province.ID.offset, 2))
+    assert why == ""
+    assert found.rows[0].details == .None
+    assert found.details.len() == 0
+}
+
+test "scientists who help keep each their own place, timer and flag, and a free place is empty" {
+    let made = engine.country.Made.new(0x1000, 0x400)
+    let count: u64 = 3
+    let places: u64 = 0x1200
+    made.put_list(0x1000 + engine.parts.Program.SUPPORTING_SCIENTISTS.offset, places, count.to_u32())
+    for i in 0..count {
+        let at = places + i * engine.parts.Program.ASSIGNMENT_STRIDE
+        made.put_64(at, std.u64.MAX)
+        made.put_i32(at + engine.parts.Program.ASSIGNMENT_TIMER.offset, std.i32.MIN)
+        made.put_i32(at + engine.parts.Program.ASSIGNMENT_TIMER.offset + 4, std.i32.MAX)
+        made.put_8(at + engine.parts.Program.ASSIGNMENT_TIMED.offset, 253)
+    }
+    provide { engine.memory.Memory.Recorded(made.image()) } {
+        let places = Program.assignments(0x1000, 0)?
+        assert places.len() == count + 1
+        assert places[0] == ProgramAssignment { scientist: 0, target: 0, current: 0, timed: 0 }
+        for i in 1..=count { assert places[i] == ProgramAssignment { scientist: std.u64.MAX, target: std.i32.MIN, current: std.i32.MAX, timed: 253 } }
+    }
+    let last = places + (count - 1) * engine.parts.Program.ASSIGNMENT_STRIDE + engine.parts.Program.ASSIGNMENT_TIMED.offset
+    provide { engine.memory.Memory.Recorded(made.until(last).image()) } { assert engine.country.why(try Program.assignments(0x1000, 0)) == "program scientist timer flag unreadable" }
+}
+
+test "a building's health rounds as the game does and keeps its signs and its largest number" {
+    assert health_of(0, 0, 0) == 0
+    assert health_of(2, 2, -100) == ONE
+    assert health_of(2, 1, 5_000_000) == 75_000
+    assert health_of(-2, -1, 0) == 50_000
+    assert health_of(1, 0, std.i64.MAX) == 0xffff_ffff
+}
+
+/// The number of the entry of a handle in a table of eight.
+@overflow(wrap)
+priv fn bucket_of(handle: u64) -> u64 {
+    let hash = ((handle << 32) | (handle >> 32)) * game.values.native.reference_registry.HASH_MULTIPLIER
+    ((hash >> 32) ^ hash) & 7
+}
+priv const LEADER: u64 = (7u64 << 32) | game.values.native.character.REFERENCE_TYPE.to_u64()
+
+/// The facility at work on a project, in a damaged building, led by an injured scientist with one trait.
+priv fn busy_facility() -> engine.country.Made {
+    let made = idle_facility()
+    made.put_8(FACILITY + engine.parts.Program.ACTIVE_FLAG.offset, 1)
+    made.put_64(FACILITY + engine.parts.Program.SCIENTIST_REFERENCE_TYPE.offset, LEADER)
+    made.put_i64(FACILITY + FACILITY_SUPPLY_AT, 80_000)
+    made.put_i64(FACILITY + FACILITY_BASIC_AT, ONE)
+    made.put_8(BUILDING_KIND + engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset, 1)
+    let buildings = STATE_AT + engine.world.State.BUILDING_STATUS.offset
+    made.put_list(buildings + engine.world.ProvinceBuildings.BUILDING_INDICES.offset, 0x17000, 1)
+    made.put_list(buildings + engine.world.ProvinceBuildings.BUILDINGS.offset, 0x17100, 1)
+    made.put_64(0x17100, 0x17200)
+    made.put_table(0x17200, engine.world.Building.VTABLE_RVA)
+    made.put_8(0x17200 + engine.world.Building.LEVEL.offset, 2)
+    made.put_8(0x17200 + engine.world.Building.HEALTHY_LEVEL.offset, 1)
+    made.put_i64(0x17200 + engine.world.Building.PARTIAL_HEALTH.offset, 5_000_000)
+    made.put_64(0x17200 + engine.world.Building.TEMPLATE.offset, BUILDING_KIND)
+    // The project, whose definition names one modifier twice.
+    made.put_list(POOL + engine.equipment.ProjectPool.PROJECTS.offset, 0xa000, 1)
+    made.put_64(POOL + engine.equipment.ProjectPool.INDEX.offset, 0x9400)
+    made.put_8(0x9400, 1)
+    made.put_table(0xa000, engine.parts.Project.VTABLE_RVA)
+    made.put_64(0xa000 + Project.DEFINITION.offset, 0xb018)
+    made.put_i64(0xa000 + PROJECT_RESOURCES_AT, 50_000)
+    made.put_32(0xb018, 501)
+    made.put_list(0xb018 + DEFINITION_SPEED_KEYS, 0x13000, 2)
+    made.put_32(0x13000, 600)
+    made.put_32(0x13004, 600)
+    made.put_list(BUILDING_KIND + BUILDING_SPECIALIZATIONS_AT, 0xc000, 1)
+    made.put_32(0xc000, 501)
+    made.put_64(STATE_AT + engine.world.State.COUNTRY_MODIFIERS.offset, 0x17500)
+    // The game's table of characters, with the leader alone.
+    made.put_elsewhere(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + game.values.native.character.REFERENCE_TYPE.to_u64() * 8, 0xf000)
+    made.put_64(0xf008, 0xf100)
+    made.put_32(0xf010, 1)
+    made.put_32(0xf014, 7)
+    made.put_8(0xf018, 5)
+    made.put_8(0xf100 + 13 * 24 + 4, 255)
+    let bucket = 0xf100 + bucket_of(LEADER) * 24
+    made.put_8(bucket + 4, 1)
+    made.put_64(bucket + 8, LEADER)
+    made.put_64(bucket + 16, 0xe000)
+    made.put_table(0xe000, engine.equipment.Character.VTABLE_RVA)
+    made.put_32(0xe000 + engine.equipment.Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+    made.put_32(0xe000 + engine.equipment.Character.ID.offset, 7)
+    made.put_64(0xe000 + engine.equipment.Character.SCIENTIST.offset, SCIENTIST)
+    made.put_table(SCIENTIST, engine.equipment.Scientist.VTABLE_RVA)
+    made.put_list(SCIENTIST + engine.equipment.Scientist.SKILLS.offset, 0xc100, 1)
+    made.put_32(0xc100 + engine.parts.ScientistSkillEntry.TOKEN.offset, 501)
+    made.put_i32(0xc100 + engine.parts.ScientistSkillEntry.LEVEL.offset, 2)
+    made.put_list(SCIENTIST + engine.equipment.Scientist.TRAIT_DATA.offset, 0xc200, 1)
+    made.put_64(0xc200, 0xc300)
+    made.put_table(0xc300, engine.equipment.Scientist.TRAIT_VTABLE_RVA)
+    made.put_32(0xc300 + engine.equipment.Scientist.TRAIT_TOKEN.offset, 701)
+    made.put_i32(SCIENTIST + engine.equipment.Scientist.INJURY_DAYS.offset, 8)
+    for (place, value) in [(MINIMUM_RESOURCES_RVA, 20_000u64), (INJURY_FACTOR_RVA, 40_000), (TECHNOLOGY_BONUS_RVA, 1_000), (BASIC_EXPERIENCE_RVA, 10_000), (BREAKTHROUGH_SKILL_GAIN_RVA, 2)] { made.put_elsewhere(place.at, value) }
+    let speeds: Vec<u8> = []
+    speeds.push_u64_le(0x11000)
+    speeds.push_u32_le(3)
+    speeds.push_u32_le(3)
+    made.more.push(engine.memory.Stretch { address: SKILL_SPEED_RVA.at, bytes: speeds })
+    made.put_i64(0x11010, 20_000)
+    made
+}
+priv fn raw_of(details: [ProgramDetailsOperand], kind: u32) -> i64 {
+    for operand in details { if operand.kind == kind { return operand.raw } }
+    -1
+}
+
+test "a facility at work keeps partial health, scarce resources, a key that is named twice and what its scientist gives" {
+    let (why, found) = programs_in(busy_facility())
+    assert why == ""
+    assert found.rows[0].active_project == .Some(0)
+    let details = found.details
+    assert (raw_of(details, ProgramDetails.BUILDING), raw_of(details, ProgramDetails.SUPPLY), raw_of(details, ProgramDetails.RESOURCES), raw_of(details, ProgramDetails.SKILL)) == (75_000, 80_000, 60_000, 120_000)
+    assert (raw_of(details, ProgramDetails.BREAKTHROUGH), raw_of(details, ProgramDetails.TECHNOLOGY), raw_of(details, ProgramDetails.EXPERIENCE)) == (400_000, 2_000, 10_000)
+    assert [(operand.key, operand.ordinal) for operand in details if operand.kind == ProgramDetails.COUNTRY] == [(600u32, 0u32), (600, 1)]
+    assert [operand.raw for operand in details if operand.kind == ProgramDetails.INJURY] == [40_000i64, 40_000]
+    assert [(operand.token, operand.raw) for operand in details if operand.kind == ProgramDetails.TRAIT] == [(701u32, ONE), (701, ONE)]
+}
+
+test "a scientist without the skill works as one of level 0" {
+    let made = busy_facility()
+    made.put_list(SCIENTIST + engine.equipment.Scientist.SKILLS.offset, 0xc100, 0)
+    let details = programs_in(made).1.details
+    assert (raw_of(details, ProgramDetails.BUILDING), raw_of(details, ProgramDetails.SUPPLY), raw_of(details, ProgramDetails.RESOURCES), raw_of(details, ProgramDetails.SKILL)) == (75_000, 80_000, 60_000, ONE)
+    assert (raw_of(details, ProgramDetails.BREAKTHROUGH), raw_of(details, ProgramDetails.TECHNOLOGY), raw_of(details, ProgramDetails.EXPERIENCE)) == (ONE, 0, 10_000)
+}
+
+test "without a country or its status every table of special projects is refused, never empty" {
+    let made = project_country()
+    for (broken, reason) in [
+        (made.with_64(0x5008, 0), "")
+        (made.with_64(NATION + engine.country.Country.PROGRAM_STATUS.offset, 0), "project status pointer is null")
+    ] {
+        let programs = Programs.new()
+        let projects = ProjectTables.new()
+        let points: Vec<BreakthroughProgressRow> = []
+        provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+            for why in [
+                engine.country.why(try Program.walk(GAME, mut programs))
+                engine.country.why(try Project.walk(GAME, { _id => true }, true, mut projects))
+                engine.country.why(try BreakthroughProgress.walk(GAME, mut points))
+            ] { assert why != "" && (reason == "" || why == reason) }
+        }
+    }
+}
+
+/// The map of a country's points with three entries.
+priv const TREE: u64 = STATUS + engine.equipment.ProgramStatus.BREAKTHROUGH.offset
+priv const HEAD: u64 = 0x5400
+priv const LOWEST: u64 = 0x5440
+priv const ROOT: u64 = 0x5480
+priv const HIGHEST: u64 = 0x54c0
+priv fn put_node(mut made: engine.country.Made, at: u64, links: [u64; 3], nil: u8, key: u32, points: i32) {
+    made.put_64(at + engine.memory.TreeNode.LEFT.offset, links[0])
+    made.put_64(at + engine.memory.TreeNode.PARENT.offset, links[1])
+    made.put_64(at + engine.memory.TreeNode.RIGHT.offset, links[2])
+    made.put_8(at + engine.memory.TreeNode.NIL.offset, nil)
+    made.put_32(at + NODE_ENTRY_AT, key)
+    made.put_i32(at + NODE_ENTRY_AT + 4, points)
+}
+priv fn three_points() -> engine.country.Made {
+    let made = project_country()
+    made.put_table(TREE, BreakthroughProgress.VTABLE_RVA)
+    made.put_64(TREE + BreakthroughProgress.TREE_HEADER.offset, HEAD)
+    made.put_64(TREE + BreakthroughProgress.TREE_HEADER.offset + 8, 3)
+    put_node(mut made, HEAD, [LOWEST, ROOT, HIGHEST], 1, 0, 0)
+    put_node(mut made, LOWEST, [HEAD, ROOT, HEAD], 0, 7, std.i32.MIN)
+    put_node(mut made, ROOT, [LOWEST, HEAD, HIGHEST], 0, 11, 65_537)
+    put_node(mut made, HIGHEST, [HEAD, ROOT, HEAD], 0, 15, std.i32.MAX)
+    made
+}
+priv fn points_in(made: engine.country.Made) -> (str, Vec<BreakthroughProgressRow>) {
+    let rows: Vec<BreakthroughProgressRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } { why = engine.country.why(try BreakthroughProgress.walk(GAME, mut rows)) }
+    (why, rows)
+}
+
+test "breakthrough points come in the order of the game's map and keep their sign" {
+    let (why, rows) = points_in(three_points())
+    assert why == ""
+    assert rows == [
+        BreakthroughProgressRow { owner: 1, specialization: 7, points: std.i32.MIN }
+        BreakthroughProgressRow { owner: 1, specialization: 11, points: 65_537 }
+        BreakthroughProgressRow { owner: 1, specialization: 15, points: std.i32.MAX }
+    ]
+}
+
+test "the game orders specializations as signed numbers, and none comes twice" {
+    let made = three_points().with_32(LOWEST + NODE_ENTRY_AT, std.u32.MAX)
+    assert [row.specialization for row in points_in(made).1] == [std.u32.MAX, 11, 15]
+    assert points_in(made.with_32(ROOT + NODE_ENTRY_AT, std.u32.MAX)).0 == "breakthrough keys duplicated or unordered"
+}
+
+test "a map whose size, head or links do not fit is refused, not cut short" {
+    let made = three_points()
+    let count = TREE + BreakthroughProgress.TREE_HEADER.offset + 8
+    for (broken, reason) in [
+        (made.with_64(count, 2), "breakthrough tree exceeds declared size or maximum differs")
+        (made.with_64(count, 4), "breakthrough tree shorter than declared size")
+        (made.with_64(ROOT + engine.memory.TreeNode.PARENT.offset, ROOT), "breakthrough root parent mismatch")
+        (made.with_64(HIGHEST + engine.memory.TreeNode.LEFT.offset, HIGHEST).with_64(HIGHEST + engine.memory.TreeNode.PARENT.offset, HIGHEST), "breakthrough child parent mismatch")
+        (made.with_64(count, 0), "empty breakthrough tree has live links")
+        (made.without(HEAD, 8), "breakthrough tree links unreadable")
+    ] { assert points_in(broken).0 == reason }
+    let empty = made.with_64(count, 0)
+    for at in [engine.memory.TreeNode.LEFT.offset, engine.memory.TreeNode.PARENT.offset, engine.memory.TreeNode.RIGHT.offset] { empty.put_64(HEAD + at, HEAD) }
+    let (why, rows) = points_in(empty)
+    assert (why, rows.len()) == ("", 0)
+}
+
+test "only provinces whose flag is shown are listed" {
+    let made = project_country()
+    made.put_list(STATUS + engine.equipment.ProgramStatus.PROGRAMS.offset, 0x5200, 2)
+    for (i, at, province) in [(0u64, 0x800u64, 2u32), (1, 0xa00, 3)] {
+        made.put_64(0x5200 + i * 8, at)
+        made.put_table(at, engine.parts.Program.VTABLE_RVA)
+        made.put_32(at + engine.parts.Program.PROVINCE_PRIMARY.offset, province)
+    }
+    let idler: u64 = 0xa000
+    let delegate: u64 = 0xb000
+    let map: u64 = 0xc000
+    made.put_elsewhere(engine.parts.InGameIdler.SINGLETON_A_RVA.at, idler)
+    made.put_table(idler, engine.parts.InGameIdler.VTABLE_RVA)
+    made.put_64(idler + engine.parts.InGameIdler.MAP_DELEGATE.offset, delegate)
+    made.put_64(delegate + engine.parts.InGameIdler.GRAPHICAL_MAP.offset, map)
+    made.put_list(map + PROVINCE_GRAPHICS_AT, 0xc800, 4)
+    for province in 1..4u64 { made.put_64(0xc800 + province * 8, 0xe000 + province * 0x2000) }
+    made.put_8(0xe000 + 2 * 0x2000 + FACILITY_FLAG_AT, 1)
+    let shown: Vec<SpecialFacilityFlagsRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } { SpecialFacilityFlags.walk(GAME, mut shown)? }
+    assert shown == [SpecialFacilityFlagsRow { province: 2, flag: 1 }]
+    for broken in [made.with_32(0xa00 + engine.parts.Program.PROVINCE_PRIMARY.offset, 9), made.with_64(idler, 0), made.with_64(0x5200, 0)] {
+        provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } { assert (try SpecialFacilityFlags.walk(GAME, mut shown)).is_err() }
+    }
+}

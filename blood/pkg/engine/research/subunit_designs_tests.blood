@@ -1,0 +1,288 @@
+namespace engine.research
+
+priv const DEFINITIONS: u64 = 0x1800
+priv const GLOBAL: u64 = 0x9000
+priv const CLONE_AT: u64 = 0xa000
+priv const RIFLES: u64 = 0xb000
+priv const TRUCKS: u64 = 0xb800
+priv const KIND: u64 = 0xc000
+priv const NEEDED: u64 = 0xc200
+priv const ESSENTIALS: u64 = 0xc300
+priv const KINDS: u64 = 0xc400
+priv const MULTS: u64 = 0xc500
+priv const MULT_STATS: u64 = 0xc600
+priv const GROUPS: u64 = 0xc700
+priv const MODULES: u64 = 0xc800
+priv const TERRAINS: u64 = 0xc900
+/// Attack, defence and movement of a definition's own five adjusters and of those of two terrains.
+priv const ADJUSTED: [[i64; 3]; 7] = [[-10_000, 0, 0], [0, 15_000, 0], [-20_000, 0, -5_000], [-30_000, -1, 0], [0, 0, -40_000], [5_000, 6_000, 7_000], [-8_000, 0, 1]]
+
+priv fn put_equipment(mut made: engine.country.Made, at: u64, token: u32) {
+    made.put_table(at, engine.equipment.EquipmentType.VTABLE_RVA)
+    made.put_32(at + engine.equipment.EquipmentType.TOKEN.offset, token)
+    made.put_8(at + engine.equipment.EquipmentType.ACTIVE.offset, 1)
+}
+priv fn put_definition(mut made: engine.country.Made, at: u64, token: u32) {
+    made.put_table(at, engine.army.SubUnitDefinition.VTABLE_RVA)
+    made.put_32(at + engine.army.SubUnitDefinition.TOKEN.offset, token)
+    made.put_8(at + engine.army.SubUnitDefinition.IS_REAL.offset, 1)
+}
+priv fn put_adjuster(mut made: engine.country.Made, at: u64, values: [i64; 3]) {
+    made.put_table(at, engine.army.SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA)
+    made.put_i64(at + engine.army.SubUnitDefinition.UNIT_ADJUSTER_ATTACK.offset, values[0])
+    made.put_i64(at + engine.army.SubUnitDefinition.UNIT_ADJUSTER_DEFENCE.offset, values[1])
+    made.put_i64(at + engine.army.SubUnitDefinition.UNIT_ADJUSTER_MOVEMENT.offset, values[2])
+}
+
+/// The game's definition of a battalion, and the one that a country has changed. Laid out as the older builds do.
+priv fn one_clone() -> engine.country.Made {
+    let made = deployed_country()
+    let _ = made.alloc(0x6000)
+    made.put_elsewhere(engine.army.SubUnitDefinitionDatabase.RVA.at, DEFINITIONS)
+    made.put_list(DEPLOYED + engine.parts.DeploymentStatus.LOCAL_SUBUNITS.offset, 0x2200, 1)
+    made.put_64(0x2200, CLONE_AT)
+    made.put_list(DEFINITIONS + engine.army.SubUnitDefinitionDatabase.ENTRIES, 0x2300, 2)
+    made.put_64(0x2308, GLOBAL)
+    put_definition(mut made, GLOBAL, 41)
+    put_definition(mut made, CLONE_AT, 41)
+    put_equipment(mut made, RIFLES, 0x100)
+    put_equipment(mut made, TRUCKS, 0x200)
+    made.put_i64(RIFLES + engine.equipment.EquipmentType.FILL_WEIGHT.original, 300_000)
+    made.put_32(KIND + CATEGORY_TOKEN, 0x300)
+    made.put_64(CLONE_AT + engine.army.SubUnitDefinition.TRANSPORT.offset, TRUCKS)
+    made.put_i64(CLONE_AT + engine.army.SubUnitDefinition.EQUIPMENT_FUEL_FACTOR.offset, 120_000)
+    made.put_i64(CLONE_AT + engine.army.SubUnitDefinition.COMBAT_WIDTH, 200_000)
+    made.put_i64(CLONE_AT + engine.army.SubUnitDefinition.STATS.offset, -5)
+    made.put_i64(CLONE_AT + engine.army.SubUnitDefinition.STATS.offset + 77 * 8, 9)
+    made.put_32(CLONE_AT + engine.army.SubUnitDefinition.GROUP.offset, 0x2f9c)
+    made.put_64(CLONE_AT + engine.army.SubUnitDefinition.AIR_FLAGS.offset, 1 << 24)
+    made.put_8(CLONE_AT + engine.army.SubUnitDefinition.AFFECTS_SPEED.offset, 1)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.offset, NEEDED, 1)
+    made.put_64(NEEDED, RIFLES)
+    made.put_i64(NEEDED + 8, 10_000_000)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.ESSENTIAL_ARCHETYPES.offset, ESSENTIALS, 1)
+    made.put_64(ESSENTIALS, RIFLES)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.CATEGORIES.offset, KINDS, 1)
+    made.put_64(KINDS, KIND)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.BATTALION_MULTS.offset, MULTS, 1)
+    made.put_64(MULTS + GRANT_CATEGORY_AT, KIND)
+    made.put_list(MULTS + GRANT_STATS_AT, MULT_STATS, 1)
+    made.put_8(MULTS + GRANT_ADD_AT, 1)
+    made.put_32(MULT_STATS, 0x3c)
+    made.put_i64(MULT_STATS + GRANT_STAT_VALUE_AT, 4_000)
+    made.put_8(CLONE_AT + engine.army.SubUnitDefinition.UNLOCKED.offset, 1)
+    for at in [GLOBAL, CLONE_AT] { made.put_32(at + engine.army.SubUnitDefinition.DESIGN_COST_MODIFIER.offset, 0x2a7) }
+    for i in 0..5u64 { put_adjuster(mut made, CLONE_AT + engine.army.SubUnitDefinition.DESIGNER_ADJUSTERS[i], ADJUSTED[i]) }
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.offset, TERRAINS, 2)
+    put_adjuster(mut made, TERRAINS, ADJUSTED[5])
+    put_adjuster(mut made, TERRAINS + engine.army.SubUnitDefinition.UNIT_ADJUSTER_STRIDE, ADJUSTED[6])
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.MODULE_NEEDS.offset, GROUPS, 2)
+    made.put_list(GROUPS, MODULES, 2)
+    made.put_list(GROUPS + engine.army.SubUnitDefinition.MODULE_NEED_GROUP_STRIDE, MODULES + 2 * engine.army.SubUnitDefinition.MODULE_NEED_STRIDE, 1)
+    let modules = [(0x400u32, 1i32), (0x401, 2), (0x402, 1)]
+    for i in 0..3u64 {
+        made.put_32(MODULES + i * engine.army.SubUnitDefinition.MODULE_NEED_STRIDE, modules[i].0)
+        made.put_i32(MODULES + i * engine.army.SubUnitDefinition.MODULE_NEED_STRIDE + 4, modules[i].1)
+    }
+    made
+}
+
+/// Makes room for the stat that the newest build has more, with this value.
+priv fn put_newest_stat(mut made: engine.country.Made, definition: u64, span: u64, value: i64) {
+    let first = definition + engine.army.SubUnitDefinition.MAXIMUM_SPEED.offset - made.base
+    let last = definition + span - made.base
+    let moved = made.bytes[first..last].to_vec()
+    sys.bytes.copy(mut made.bytes[first + 8..last + 8], moved)
+    made.put_i64(definition + engine.army.SubUnitDefinition.MAXIMUM_SPEED.offset, value)
+}
+
+priv fn designs_in(made: engine.country.Made, place: exe.sites.Synthetic) -> (str, SubunitDesignTables) {
+    let tables = SubunitDesignTables.new()
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(place), engine.memory.Known.Nothing } { why = engine.country.why(try SubunitDesigns.walk(SCENE, mut tables)) }
+    (why, tables)
+}
+priv fn within<T: Clone>(list: [T], span: engine.equipment.ReferencedDivisionTemplateSpan) -> Vec<T> { list[span.start..span.start + span.len].to_vec() }
+priv fn all_adjusted() -> Vec<i64> {
+    let all: Vec<i64> = []
+    for three in ADJUSTED { for value in three { all.push(value) } }
+    all
+}
+priv fn module_rows() -> Vec<ModuleNeed> { [ModuleNeed { group: 0, token: 0x400, amount: 1 }, ModuleNeed { group: 0, token: 0x401, amount: 2 }, ModuleNeed { group: 1, token: 0x402, amount: 1 }] }
+
+test "the game's definitions come first, then each country's, with all their stats and what the designer needs" {
+    let (why, found) = designs_in(one_clone(), STATS_HERE)
+    assert why == ""
+    assert found.rows.len() == 2
+    let global = found.rows[0]
+    let clone = found.rows[1]
+    assert (global.scope, global.token, global.transport, global.ordinal) == (0u32, 41u32, 0u32, 1u32)
+    assert (global.requirements.len, global.module_needs.len, global.unlocked) == (0, 0, 0u8)
+    assert (clone.scope, clone.token, clone.transport, clone.ordinal) == (1u32, 41u32, 0x200u32, 0u32)
+    assert (clone.fuel_factor, clone.combat_width, clone.group, clone.types) == (120_000, 200_000, 0x2f9cu32, 1u64 << 24)
+    assert (clone.affects_speed, clone.unlocked) == (1u8, 1u8)
+    let stats = within(found.values, clone.stats)
+    assert (stats.len(), stats[0], stats[77]) == (78, -5, 9)
+    assert within(found.requirements, clone.requirements) == [LocalRequirement { archetype_token: 0x100, amount_raw: 10_000_000 }]
+    assert within(found.tokens, clone.essentials) == [0x100u32]
+    assert within(found.tokens, clone.categories) == [0x300u32]
+    let grant = found.grants[clone.battalion_mults.start]
+    assert (grant.category_token, grant.add) == (0x300u32, 1u8)
+    assert found.grant_stats[grant.stats.start] == UnitBonusesStat { selector: 0x3c, value_raw: 4_000 }
+    // Of what is needed and of what is essential, in that order.
+    let weight = LocalRequirement { archetype_token: 0x100, amount_raw: 300_000 }
+    assert within(found.requirements, clone.weights) == [weight, weight]
+    assert (global.cost_modifier, clone.cost_modifier) == (0x2a7u32, 0x2a7u32)
+    assert within(found.module_needs, clone.module_needs) == module_rows()
+    let own = clone.adjusters ?? span(0, 0)
+    assert within(found.values, own) == all_adjusted()
+    assert global.adjusters == .None
+}
+
+test "the newest build has one stat more, and everything behind it is found further on" {
+    let older = designs_in(one_clone(), STATS_HERE).1
+    let made = one_clone()
+    put_newest_stat(mut made, CLONE_AT, engine.army.SubUnitDefinition.DESIGNER_SPAN, 333)
+    made.put_i64(RIFLES + engine.equipment.EquipmentType.FILL_WEIGHT.original + 8, 333_000)
+    made.put_32(MULT_STATS, 63)
+    let (why, found) = designs_in(made, STATS_NEWEST)
+    assert why == ""
+    let clone = found.rows[1]
+    let stats = within(found.values, clone.stats)
+    assert stats[..78] == within(older.values, older.rows[1].stats)[..]
+    assert (stats.len(), stats[78]) == (79, 333)
+    assert found.grant_stats[0].selector == 62
+    assert found.requirements[clone.weights.start].amount_raw == 333_000
+    assert (clone.group, clone.affects_speed, clone.unlocked, clone.cost_modifier) == (0x2f9cu32, 1u8, 1u8, 0x2a7u32)
+    assert within(found.module_needs, clone.module_needs) == module_rows()
+    assert within(found.values, clone.adjusters ?? span(0, 0)) == all_adjusted()
+}
+
+test "an adjuster that cannot be read leaves out the adjusters alone" {
+    let made = one_clone()
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.offset, 0xffff_0000, 2)
+    let (why, found) = designs_in(made, STATS_HERE)
+    assert why == ""
+    assert found.rows[1].adjusters == .None
+    assert found.values.len() == 2 * 78
+}
+
+test "a definition that is not real refuses the table" {
+    let made = one_clone()
+    made.put_8(CLONE_AT + engine.army.SubUnitDefinition.IS_REAL.offset, 0)
+    assert designs_in(made, STATS_HERE).0 == "sub-unit definition identity mismatch"
+}
+
+test "a country whose rows are kept is not read, and one is read again when its deployment has changed" {
+    let made = one_clone()
+    let expected = Deployment { status: DEPLOYED, clones: engine.memory.List { data: 0x2200, count: 1 } }
+    let other = Deployment { status: DEPLOYED, clones: engine.memory.List { data: 0x2200, count: 2 } }
+    let nation = engine.memory.Country { pointer: LAND, id: 1, canonical_slot: 1 }
+    for (wanted, deployment, is_read) in [
+        (DeploymentSelection.Read, Option.Some(expected), true)
+        (DeploymentSelection.Keep, Option.None, false)
+        (DeploymentSelection.Confirm(expected), Option.Some(expected), false)
+        (DeploymentSelection.Confirm(other), Option.Some(expected), true)
+    ] {
+        let tables = SubunitDesignTables.new()
+        let visits: Vec<DeploymentVisit> = []
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATS_HERE), engine.memory.Known.Nothing } {
+            SubunitDesigns.walk_selected(SCENE, mut tables, { _country => wanted }, { visit => visits.push(visit) })?
+        }
+        assert visits == [DeploymentVisit { country: nation, deployment, first_row: 1, is_read }]
+        assert tables.rows.len() == (if is_read { 2 } else { 1 })
+    }
+}
+
+test "the countries of the game are these and no others" {
+    let nation = engine.memory.Country { pointer: LAND, id: 1, canonical_slot: 1 }
+    provide { engine.memory.Memory.Recorded(one_clone().image()), exe.sites.Sites.Synthetic(STATS_HERE), engine.memory.Known.Nothing } {
+        assert SubunitDesigns.has_countries(SCENE, [nation])
+        assert !SubunitDesigns.has_countries(SCENE, [nation, nation])
+        assert !SubunitDesigns.has_countries(SCENE, [engine.memory.Country { id: 2, ..nation }])
+        assert !SubunitDesigns.has_countries(0x10, [nation])
+    }
+}
+
+priv const OTHER_KIND: u64 = 0xb800
+/// A definition with its number in the game's list and what it needs.
+priv fn put_needing(mut made: engine.country.Made, at: u64, needs: [(u64, i64)]) {
+    put_definition(mut made, at, 5)
+    made.put_i32(at + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, 1)
+    let list = made.alloc(needs.len() * 16)
+    made.put_list(at + engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.offset, list, needs.len().to_u32())
+    for i in 0..needs.len() {
+        made.put_64(list + i * 16, needs[i].0)
+        made.put_i64(list + i * 16 + 8, needs[i].1)
+    }
+}
+/// A country with two battalions of its own. The first needs what the game's definition says, the second does not.
+priv fn two_clones() -> engine.country.Made {
+    let made = deployed_country()
+    let _ = made.alloc(0x6000)
+    made.put_elsewhere(engine.army.SubUnitDefinitionDatabase.RVA.at, DEFINITIONS)
+    made.put_list(DEFINITIONS + engine.army.SubUnitDefinitionDatabase.ENTRIES, 0x2300, 2)
+    made.put_64(0x2308, GLOBAL)
+    made.put_list(DEPLOYED + engine.parts.DeploymentStatus.LOCAL_SUBUNITS.offset, 0x2200, 2)
+    made.put_64(0x2200, CLONE_AT)
+    made.put_64(0x2208, 0xa800)
+    put_needing(mut made, GLOBAL, [(RIFLES, 100_000), (OTHER_KIND, 200_000)])
+    put_needing(mut made, CLONE_AT, [(RIFLES, 100_000), (OTHER_KIND, 200_000)])
+    put_needing(mut made, 0xa800, [(RIFLES, 300_000)])
+    put_equipment(mut made, RIFLES, 71)
+    put_equipment(mut made, OTHER_KIND, 72)
+    made
+}
+priv fn local_in(made: engine.country.Made, place: exe.sites.Synthetic, wanted: DeploymentSelection, mut visits: Vec<DeploymentVisit>) -> (str, LocalSubunits) {
+    let found = LocalSubunits.new()
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(place), engine.memory.Known.Nothing } {
+        why = engine.country.why(try DeploymentStatus.walk_local_subunits(SCENE, mut found, { _country => wanted }, { visit, mut output =>
+            visits.push(visit)
+            if !visit.is_read { output.push(visit.country.id, 9, [LocalRequirement { archetype_token: 72, amount_raw: 7 }]) }
+        }))
+    }
+    (why, found)
+}
+
+test "only battalions that need something else than the game's definition are listed" {
+    let visits: Vec<DeploymentVisit> = []
+    let made = two_clones()
+    let (why, found) = local_in(made, STATS_HERE, .Read, mut visits)
+    assert why == ""
+    assert found.rows == [LocalSubunitRow { country: 1, token: 5, requirements: span(0, 1) }]
+    assert found.requirements == [LocalRequirement { archetype_token: 71, amount_raw: 300_000 }]
+    for at in [GLOBAL, CLONE_AT, 0xa800u64] { put_newest_stat(mut made, at, engine.army.SubUnitDefinition.DESIGN_SPAN, 333) }
+    let (newest, same) = local_in(made, STATS_NEWEST, .Read, mut visits)
+    assert newest == ""
+    assert same.rows == found.rows
+    assert same.requirements == found.requirements
+}
+
+test "two battalions of a country under one name are refused when both differ" {
+    let made = two_clones()
+    put_needing(mut made, CLONE_AT, [(OTHER_KIND, 1)])
+    let visits: Vec<DeploymentVisit> = []
+    assert local_in(made, STATS_HERE, .Read, mut visits).0 == "local subunit token repeats within a country"
+}
+
+test "battalions that the caller still has take their place in the order of the countries" {
+    let made = two_clones()
+    let visits: Vec<DeploymentVisit> = []
+    let _ = local_in(made, STATS_HERE, .Read, mut visits)
+    let current = visits[0].deployment ?? Deployment { status: 0, clones: engine.memory.List {} }
+    assert current == Deployment { status: DEPLOYED, clones: engine.memory.List { data: 0x2200, count: 2 } }
+    assert visits[0].is_read
+    let (_, kept) = local_in(made, STATS_HERE, .Confirm(current), mut visits)
+    assert (kept.rows[0].token, kept.requirements[0].amount_raw) == (9u32, 7)
+    assert !visits[1].is_read && visits[1].first_row == 0
+    // The country has lost its second battalion.
+    made.put_list(DEPLOYED + engine.parts.DeploymentStatus.LOCAL_SUBUNITS.offset, 0x2200, 1)
+    let (_, fewer) = local_in(made, STATS_HERE, .Confirm(current), mut visits)
+    assert fewer.rows.len() == 0 && visits[2].is_read
+    // A country that is kept is not looked at.
+    made.put_64(LAND + engine.country.Country.DEPLOYMENT_MANAGER.offset, 0)
+    let (_, carried) = local_in(made, STATS_HERE, .Keep, mut visits)
+    assert carried.rows[0].token == 9
+    assert visits[3].deployment.is_none() && !visits[3].is_read
+}
