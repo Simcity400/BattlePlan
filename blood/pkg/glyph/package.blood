@@ -1,0 +1,15 @@
+/// Fonts, the shaping of text, outlines and the masks that are drawn. Knows no widgets and writes no files.
+Package {
+    name: "glyph"
+    caps: [.Env, .Fs, .Scheduler]
+    deps: [Dep { name: "sys", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["hb_*"]
+        common: Link {
+            c_sources: ["native/harfbuzz.cc"]
+            include_dirs: ["native/harfbuzz/src"]
+            c_flags: ["-std=c++17", "-w"]
+        }
+        linux: Link { libs: ["stdc++"] }
+    }
+}

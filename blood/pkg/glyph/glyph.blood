@@ -1,0 +1,83 @@
+/// What everybody who draws text shares.
+namespace glyph
+
+/// One glyph of one face at one size and weight, numbered in the order of first use by the `Text` that placed it.
+@derive(Copy, Eq, Hash)
+pub struct GlyphId { pub number: u32 }
+
+/// What a text is for. A theme can give each of them a font of its own.
+@derive(Copy, Eq, Hash)
+pub enum TypeFamily { Interface, Display, Tables, Diagnostics, Figures }
+
+@derive(Copy)
+pub struct TypeStyle {
+    /// Pixels on the screen to an em.
+    pub size: f32
+    pub line_height: f32
+    pub weight: u16
+    /// Room after each cluster of letters, in pixels.
+    pub tracking: f32
+    /// Digits of equal width.
+    pub tabular: bool
+    pub family: TypeFamily
+}
+
+/// Whole pixels from the start of the text's base line, `y` down.
+@derive(Copy, Eq)
+pub struct PlacedGlyph { pub id: GlyphId, pub x: i32, pub y: i32 }
+
+pub struct ShapedText {
+    pub glyphs: Vec<PlacedGlyph>
+    pub width: f32
+    pub ascent: f32
+    /// Below the base line, as a positive number.
+    pub descent: f32
+    /// Whether the end was cut off to fit, and dots stand in its place.
+    pub truncated: bool
+}
+
+/// Light letters on a dark ground look thinner than dark ones on a light ground, so they get a little more weight.
+@derive(Copy, Eq, Hash)
+pub enum Ink { Dark, Light }
+
+/// The ink for text of a colour, red in the lowest byte.
+pub fn Ink.of_tint(rgba: u32) -> Ink {
+    let red = rgba & 0xff
+    let green = (rgba >> 8) & 0xff
+    let blue = (rgba >> 16) & 0xff
+    if 2126 * red + 7152 * green + 722 * blue > 1_275_000 { .Light } else { .Dark }
+}
+
+@derive(Copy, Eq, Hash)
+pub struct InkedGlyph { pub id: GlyphId, pub ink: Ink }
+
+/// Its row in the table of glyphs on the card.
+pub fn InkedGlyph.index(glyph: InkedGlyph) -> u32 { glyph.id.number * 2 + (if glyph.ink is .Light { 1 } else { 0 }) }
+
+/// How much of each pixel a glyph covers, from 0 to 255, row by row. `left` and `top` lead from the glyph's place to the
+/// mask's first pixel.
+@derive(Eq)
+pub struct Mask { pub width: u32, pub height: u32, pub left: i32, pub top: i32, pub coverage: Vec<u8> }
+
+/// The outline that stands in for a glyph the card has no room for.
+@derive(Copy, Eq)
+pub struct MissingBox { pub left: i16, pub top: i16, pub width: u16, pub height: u16 }
+
+/// The font family for each kind of text, by the name it has in the list of fonts. `.None` is Inter, which is built in.
+@derive(Eq)
+pub struct Families {
+    pub interface: Option<str> = .None
+    pub display: Option<str> = .None
+    pub tables: Option<str> = .None
+    pub diagnostics: Option<str> = .None
+    pub figures: Option<str> = .None
+}
+pub fn Families.of(families: Families, family: TypeFamily) -> view Option<str> {
+    match family {
+        .Interface => families.interface
+        .Display => families.display
+        .Tables => families.tables
+        .Diagnostics => families.diagnostics
+        .Figures => families.figures
+    }
+}

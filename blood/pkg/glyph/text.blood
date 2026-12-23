@@ -1,0 +1,50 @@
+/// The one maker of text. It owns the fonts, keeps what was shaped, and numbers the glyphs.
+namespace glyph
+
+/// Which fonts a `Text` may take: only those that are built in, or the ones installed on this computer as well.
+@derive(Copy, Eq)
+pub enum Fonts { BuiltIn, Installed }
+
+/// A set of families that `Text.choose` has taken in. Copy it freely.
+@derive(Copy, Eq, Hash)
+pub struct Choice { priv at: u32 }
+
+/// Inter for everything.
+pub const INTER: Choice = Choice { at: 0 }
+
+/// The program makes one and lends it to every thread that lays out or draws text.
+pub linear struct Text { priv state: Mutex<u32> }
+
+pub fn Text.open(fonts: Fonts) -> Text { sys.missing() }
+pub fn Text.close(move text: Text) { let Text { state } = move text; let _ = Mutex.into_inner(move state); sys.missing() }
+
+/// Two equal sets give the same choice.
+pub fn Text.choose(text: Text, families: Families) -> Choice { sys.missing() }
+
+/// Places the glyphs of one line. With `max_width` a longer text loses its end and gets three dots.
+pub fn Text.shape(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> ShapedText { sys.missing() }
+pub fn Text.width(text: Text, choice: Choice, words: str, style: TypeStyle) -> f32 { sys.missing() }
+/// The width of the widest, 0 for none.
+pub fn Text.widest(text: Text, choice: Choice, words: [str], style: TypeStyle) -> f32 { sys.missing() }
+
+/// Draws a glyph. An unknown one, and one without an outline, is empty.
+pub fn Text.mask(text: Text, glyph: InkedGlyph) -> Mask { sys.missing() }
+/// The same for many, shared over the processors, in the order asked.
+pub fn Text.masks(text: Text, glyphs: [InkedGlyph]) -> Vec<Mask> needs { std.tasks.Tasks } { sys.missing() }
+pub fn Text.knows(text: Text, id: GlyphId) -> bool { sys.missing() }
+pub fn Text.missing_box(text: Text, id: GlyphId) -> Option<MissingBox> { sys.missing() }
+
+@derive(Eq)
+pub struct InstalledFamily { pub name: str, pub monospace: bool }
+
+/// Every family a theme can name, in the order of a list to choose from. The first call reads the installed fonts.
+pub fn Text.installed_families(text: Text) -> Vec<InstalledFamily> { sys.missing() }
+/// Whether all these families are built in, so that no installed font has to be read for them.
+pub fn Families.built_in(families: Families) -> bool { sys.missing() }
+
+/// A face of a font file, for what draws with hinted outlines (`draw.shapes`).
+pub struct FontFile { pub name: str, pub bytes: Vec<u8>, pub index: u32 }
+/// The upright face of a family at weight 400.
+pub fn Text.regular(text: Text, family: str) -> Option<FontFile> { sys.missing() }
+/// The installed faces that together cover Chinese, Japanese and Korean.
+pub fn Text.cjk_faces(text: Text) -> Vec<FontFile> { sys.missing() }
