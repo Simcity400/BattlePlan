@@ -1,0 +1,402 @@
+/// Zip archives as the game's own file system (PhysFS) mounts them. What it refuses is refused here too,
+/// with its reason.
+namespace content.layers
+
+priv const LOCAL: u32 = 0x0403_4B50
+priv const CENTRAL: u32 = 0x0201_4B50
+priv const END: u32 = 0x0605_4B50
+priv const LOCATOR64: u32 = 0x0706_4B50
+priv const END64: u32 = 0x0606_4B50
+
+/// One record of the archive's directory.
+@derive(Eq)
+priv struct Record {
+    name: Vec<u8>
+    directory: bool
+    symlink: bool
+    size: u64
+    time: u32
+    local: u64
+    version_needed: u16
+    flags: u16
+    method: u16
+    crc: u32
+    compressed: u64
+}
+priv fn Record.encrypted(record: Record) -> bool { record.flags & 1 != 0 }
+
+/// What an archive holds. `at` finds a record by its exact name; a folder has none.
+priv struct Contents { records: Vec<Record>, at: Map<Vec<u8>, Option<u64>>, crypto: bool }
+
+priv linear struct Archive { fd: std.os.Fd, len: u64, held: std.bytes.Bytes, held_at: u64, pos: u64 }
+
+priv fn system(kind: std.sys.IoKind) -> content.Failure {
+    let cause: content.Cause = match kind { .NotFound => .NotFound, .Denied => .Denied, _ => .System }
+    content.Failure { cause, why: kind.message() }
+}
+
+priv fn open_archive(path: str) -> Archive needs { std.sys.Fs } fails { content.Failure } {
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    let len = std.sys.Fs.size(fd) catch { std.sys.IoError { kind, .. } => {
+        std.sys.Fs.close_quiet(move fd)
+        fail system(kind)
+    } }
+    Archive { fd, len, held: std.bytes.Bytes.new(), held_at: 0, pos: 0 }
+}
+priv fn close_archive(move archive: Archive) needs { std.sys.Fs } {
+    let Archive { fd, .. } = move archive
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv fn past_end() -> content.Failure { content.Failure.invalid("the game's read runs past the archive's end, which fails its mount or open") }
+priv fn unmounted(why: str) -> content.Failure { content.Failure.invalid("the game does not mount this archive: $why") }
+priv fn short(why: str) -> content.Failure { content.Failure.invalid("the game reads this archive member short ($why)") }
+
+/// The next `n` bytes. Small reads come from a piece that is kept.
+priv fn Archive.bytes(mut archive: Archive, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { content.Failure } {
+    if archive.pos > archive.len || n > archive.len - archive.pos { fail past_end() }
+    let from = archive.pos
+    if !(from >= archive.held_at && from + n <= archive.held_at + archive.held.len()) {
+        archive.held.clear()
+        archive.held_at = from
+        let want = std.num.min(std.num.max(n, 65536u64), archive.len - from)
+        while archive.held.len() < want {
+            let got = std.sys.Fs.read_at(archive.fd, from + archive.held.len(), want - archive.held.len(), mut archive.held) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+            if got == 0 { fail past_end() }
+        }
+    }
+    archive.pos = from + n
+    let at = from - archive.held_at
+    archive.held.view_of()[at..at + n].to_vec()
+}
+priv fn Archive.u16(mut archive: Archive) -> u16 needs { std.sys.Fs } fails { content.Failure } { std.bytes.load_u16_le(archive.bytes(2)?, 0) }
+priv fn Archive.u32(mut archive: Archive) -> u32 needs { std.sys.Fs } fails { content.Failure } { std.bytes.load_u32_le(archive.bytes(4)?, 0) }
+priv fn Archive.u64(mut archive: Archive) -> u64 needs { std.sys.Fs } fails { content.Failure } { std.bytes.load_u64_le(archive.bytes(8)?, 0) }
+
+/// The end record, searched backwards in steps of 252 bytes as the game does, at most 65,557 bytes.
+priv fn Archive.find_end(mut archive: Archive) -> Option<u64> needs { std.sys.Fs } fails { content.Failure } {
+    let len = archive.len
+    if len == 0 { return .None }
+    let window = std.num.min(len, 256u64)
+    let start = len - window
+    let total: u64 = 0
+    let buffer: Vec<u8> = []
+    while total < len && total < 65557 {
+        archive.pos = start
+        if total == 0 {
+            buffer = archive.bytes(window)?
+            total = window
+        } else {
+            let fresh = archive.bytes(window - 4)?
+            for at in 0u64..4 { fresh.push(buffer[at]) }
+            buffer = fresh
+            total += window - 4
+        }
+        let at = if window > 4 { window - 4 } else { 0 }
+        while at > 0 {
+            if std.bytes.load_u32_le(buffer, at) == END { return .Some(start + at) }
+            at -= 1
+        }
+        if window < 5 { break }
+        start = if start > window - 4 { start - (window - 4) } else { 0 }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Directory { wide: bool, data_start: u64, offset: u64, count: u64 }
+
+priv fn Archive.directory(mut archive: Archive) -> Directory needs { std.sys.Fs } fails { content.Failure } {
+    let .Some(pos) = archive.find_end()? else { fail unmounted("no end-of-central-directory signature in the backward scan") }
+    archive.pos = pos
+    if archive.u32()? != END { fail unmounted("its end record lacks its signature") }
+    if archive.wide_directory(pos)? is .Some(directory) { return directory }
+    archive.pos = pos + 4
+    if archive.u16()? != 0 || archive.u16()? != 0 { fail unmounted("its end record names another disk") }
+    let count = archive.u16()?
+    if archive.u16()? != count { fail unmounted("its end record's two entry counts differ") }
+    let size = archive.u32()?.to_u64()
+    let offset = archive.u32()?.to_u64()
+    if offset + size > pos { fail unmounted("its central directory runs past its end record") }
+    let data_start = pos - (offset + size)
+    let comment = archive.u16()?.to_u64()
+    if pos + 22 + comment != archive.len { fail unmounted("its end record's comment does not end at the file's end") }
+    Directory { wide: false, data_start, offset: offset + data_start, count: count.to_u64() }
+}
+priv fn Archive.wide_directory(mut archive: Archive, end: u64) -> Option<Directory> needs { std.sys.Fs } fails { content.Failure } {
+    if end < 20 { fail unmounted("its end record starts within 20 bytes of the file's start, leaving no room for a Zip64 locator") }
+    let locator = end - 20
+    archive.pos = locator
+    if archive.u32()? != LOCATOR64 { return .None }
+    if archive.u32()? != 0 { fail unmounted("its Zip64 locator names another disk") }
+    let offset = archive.u64()?
+    if archive.u32()? != 1 { fail unmounted("its Zip64 locator counts other than one disk") }
+    let found = archive.find_wide_end(locator, offset)?
+    if found < offset { fail unmounted("its Zip64 end record lies before the offset its locator names") }
+    let data_start = found - offset
+    archive.pos = found
+    if archive.u32()? != END64 { fail unmounted("its Zip64 end record lacks its signature") }
+    archive.pos += 12
+    if archive.u32()? != 0 || archive.u32()? != 0 { fail unmounted("its Zip64 end record names another disk") }
+    let count = archive.u64()?
+    if archive.u64()? != count { fail unmounted("its Zip64 end record's two entry counts differ") }
+    archive.pos += 8
+    let start = archive.u64()?.wrapping_add(data_start)
+    .Some(Directory { wide: true, data_start, offset: start, count })
+}
+priv fn Archive.find_wide_end(mut archive: Archive, locator: u64, offset: u64) -> u64 needs { std.sys.Fs } fails { content.Failure } {
+    if locator == 0 { fail unmounted("its Zip64 locator is at the file's start, leaving no preceding end record") }
+    archive.pos = offset
+    if archive.u32()? == END64 { return offset }
+    for back in [56u64, 84] {
+        if locator > back {
+            archive.pos = locator - back
+            if archive.u32()? == END64 { return locator - back }
+        }
+    }
+    if offset < locator && locator > 4 {
+        let len = std.num.min(locator - offset, 262144u64)
+        archive.pos = locator - len
+        let buffer = archive.bytes(len)?
+        let at = if len >= 4 { len - 3 } else { 0 }
+        while at > 0 {
+            at -= 1
+            if std.bytes.load_u32_le(buffer, at) == END64 { return locator - len + at }
+        }
+    }
+    fail unmounted("no Zip64 end record at the locator offset or in the preceding scan")
+}
+
+/// The folders and files named so far. `.1` says that a record of its own named it.
+priv fn grow(mut tree: Map<Vec<u8>, (bool, bool)>, name: [u8], directory: bool) -> bool fails { content.Failure } {
+    let key = name.to_vec()
+    if !tree.contains(key) {
+        let end = name.len()
+        while true {
+            while end > 0 && name[end - 1] != '/' { end -= 1 }
+            if end == 0 { break }
+            end -= 1
+            let parent = name[..end].to_vec()
+            if tree.get_cloned(parent) is .Some((folder, _)) {
+                if !folder { fail unmounted("record ${display(name)} lies below ${display(parent)}, a file") }
+                break
+            }
+            tree.insert(parent, (true, false))
+        }
+        tree.insert(name.to_vec(), (directory, false))
+    }
+    let (folder, named) = tree.get_cloned(key) ?? (directory, false)
+    if named { fail unmounted("two records name ${display(name)}") }
+    tree.insert(key, (folder, true))
+    folder
+}
+
+priv fn archive_contents(mut archive: Archive) -> Contents needs { std.sys.Fs } fails { content.Failure } {
+    let directory = archive.directory()?
+    let tree: Map<Vec<u8>, (bool, bool)> = Map.new()
+    tree.insert([], (true, false))
+    let records: Vec<Record> = []
+    archive.pos = directory.offset
+    let crypto = false
+    for _ in 0..directory.count {
+        let record = archive.record(directory, mut tree)?
+        crypto = crypto || record.encrypted()
+        records.push(record)
+    }
+    let at: Map<Vec<u8>, Option<u64>> = Map.new()
+    tree.for_each { name, _ => at.insert(name.clone(), .None) }
+    for index in 0..records.len() { if !records[index].directory { at.insert(records[index].name.clone(), .Some(index)) } }
+    Contents { records, at, crypto }
+}
+priv fn Archive.record(mut archive: Archive, directory: Directory, mut tree: Map<Vec<u8>, (bool, bool)>) -> Record needs { std.sys.Fs } fails { content.Failure } {
+    if archive.u32()? != CENTRAL { fail unmounted("a central record lacks its signature") }
+    let made_by = archive.u16()?
+    let version_needed = archive.u16()?
+    let flags = archive.u16()?
+    let method = archive.u16()?
+    let time = archive.u32()?
+    let crc = archive.u32()?
+    let compressed = archive.u32()?.to_u64()
+    let size = archive.u32()?.to_u64()
+    let name_length = archive.u16()?.to_u64()
+    let remaining = archive.u16()?
+    let comment_length = archive.u16()?.to_u64()
+    let disk = archive.u16()?
+    let _ = archive.u16()?
+    let external = archive.u32()?
+    let offset = archive.u32()?.to_u64()
+    if name_length == 0 { fail content.Failure.invalid("an archive record with an empty name: the ZIP loader tests the byte before its name buffer for `/` (and may write there), which the file does not determine") }
+    let stored = archive.bytes(name_length)?
+    let slash = stored[name_length - 1] == '/'
+    if slash { stored.truncate(name_length - 1) }
+    let host = made_by >> 8
+    let name: Vec<u8> = []
+    for byte in content.parser.c_string(stored) { name.push(if host == 0 && byte == '\\' { '/' } else { byte }) }
+    let folder = grow(mut tree, name, slash)?
+    let dos = host is 0 | 1 | 2 | 4 | 6 | 11 | 13 | 14 | 15 | 18
+    let symlink = !slash && !dos && size != 0 && (external >> 16 & 0xF000) == 0xA000
+    let pos = archive.pos
+    let wide: u64 = 0xFFFF_FFFF
+    if directory.wide && (offset == wide || compressed == wide || size == wide) {
+        while true {
+            if remaining <= 4 { fail unmounted("record ${display(name)} lacks the Zip64 field its sizes call for") }
+            let id = archive.u16()?
+            let length = archive.u16()?
+            pos += 4 + length.to_u64()
+            remaining = remaining.wrapping_sub(4).wrapping_sub(length)
+            if id == 1 {
+                if size == wide { size = archive.wide_size(mut length, name)? }
+                if compressed == wide { compressed = archive.wide_size(mut length, name)? }
+                if offset == wide { offset = archive.wide_size(mut length, name)? }
+                if length != 0 { fail unmounted("record ${display(name)}'s Zip64 field holds more than its sizes") }
+                break
+            }
+            archive.pos = pos
+        }
+    }
+    if disk != 0 { fail unmounted("record ${display(name)} starts on another disk") }
+    archive.pos = pos + remaining.to_u64() + comment_length
+    Record { name, directory: folder, symlink, size, time, local: offset.wrapping_add(directory.data_start), version_needed, flags, method, crc, compressed }
+}
+priv fn Archive.wide_size(mut archive: Archive, mut length: u16, name: [u8]) -> u64 needs { std.sys.Fs } fails { content.Failure } {
+    if length < 8 { fail unmounted("record ${display(name)}'s Zip64 field is too short") }
+    length -= 8
+    archive.u64()?
+}
+
+/// The record a request names. A `$` begins the password in an archive that has encrypted records.
+priv fn find_record(contents: Contents, request: [u8]) -> Option<(u64, Option<Vec<u8>>)> {
+    let name = request.to_vec()
+    if contents.at.get_cloned(name) is .Some(found) { return if found is .Some(index) { .Some((index, .None)) } else { .None } }
+    if !contents.crypto { return .None }
+    let dollar = request.len()
+    while dollar > 0 && request[dollar - 1] != '$' { dollar -= 1 }
+    if dollar == 0 { return .None }
+    let own = request[..dollar - 1].to_vec()
+    if (contents.at.get_cloned(own) ?? .None) is .Some(index) { .Some((index, .Some(request[dollar..].to_vec()))) } else { .None }
+}
+
+/// The old zip cipher.
+priv struct Keys { at: [u32; 3] }
+priv fn crc_step(crc: u32, byte: u8) -> u32 {
+    let value = (crc ^ byte.to_u32()) & 0xFF
+    for _ in 0u32..8 { value = if value & 1 != 0 { value >> 1 ^ 0xEDB8_8320 } else { value >> 1 } }
+    value ^ crc >> 8
+}
+priv fn Keys.new(password: [u8]) -> Keys {
+    let keys = Keys { at: [0x1234_5678, 0x2345_6789, 0x3456_7890] }
+    for byte in password { keys.update(byte) }
+    keys
+}
+@overflow(wrap)
+priv fn Keys.update(mut keys: Keys, byte: u8) {
+    keys.at[0] = crc_step(keys.at[0], byte)
+    keys.at[1] = (keys.at[1] + (keys.at[0] & 0xFF)) * 0x0808_8405 + 1
+    keys.at[2] = crc_step(keys.at[2], (keys.at[1] >> 24).to_u8())
+}
+priv fn Keys.decrypt(mut keys: Keys, byte: u8) -> u8 {
+    let key = keys.at[2] & 0xFFFF | 2
+    let plain = byte ^ (key.wrapping_mul(key ^ 1) >> 8).to_u8()
+    keys.update(plain)
+    plain
+}
+
+/// Where a record's bytes begin, or nothing if its own header does not agree with the directory.
+priv fn Archive.data_of(mut archive: Archive, record: Record) -> Option<u64> needs { std.sys.Fs } fails { content.Failure } {
+    if archive.len < 30 || record.local > archive.len - 30 { return .None }
+    archive.pos = record.local
+    let header = archive.bytes(30)?
+    let (crc, compressed, size) = (std.bytes.load_u32_le(header, 14), std.bytes.load_u32_le(header, 18), std.bytes.load_u32_le(header, 22))
+    if std.bytes.load_u32_le(header, 0) != LOCAL || std.bytes.load_u16_le(header, 4) != record.version_needed || std.bytes.load_u16_le(header, 8) != record.method { return .None }
+    if crc != 0 && crc != record.crc || !agrees(compressed, record.compressed) || !agrees(size, record.size) { return .None }
+    .Some(record.local + 30 + std.bytes.load_u16_le(header, 26).to_u64() + std.bytes.load_u16_le(header, 28).to_u64())
+}
+priv fn agrees(own: u32, central: u64) -> bool { own == 0 || own == std.u32.MAX || own.to_u64() == central }
+
+/// A record's file. Nothing for one that the game does not open, a wrong password included.
+priv fn archive_read(mut archive: Archive, record: Record, password: Option<Vec<u8>>) -> Option<Vec<u8>> needs { std.sys.Fs } fails { content.Failure } {
+    let .Some(data) = archive.data_of(record)? else { return .None }
+    archive.pos = data
+    let keys: Option<Keys> = .None
+    if record.encrypted() {
+        if archive.len < 12 || data > archive.len - 12 { return .None }
+        let header = archive.bytes(12)?
+        let .Some(word) = password else { return .None }
+        let own = Keys.new(word)
+        let last: u8 = 0
+        for byte in header { last = own.decrypt(byte) }
+        let check = if record.flags & 8 != 0 { (record.time >> 8).to_u8() } else { (record.crc >> 24).to_u8() }
+        if last != check { return .None }
+        keys = .Some(own)
+    } else if password is .Some(_) {
+        return .None
+    }
+    if record.method == 0 {
+        if archive.pos > archive.len || record.size > archive.len - archive.pos { fail short("its stored data ends before its uncompressed size") }
+        let bytes = archive.bytes(record.size)?
+        return .Some(decrypted(bytes, mut keys))
+    }
+    .Some(archive.inflate(record, mut keys)?)
+}
+priv fn decrypted(move bytes: Vec<u8>, mut keys: Option<Keys>) -> Vec<u8> {
+    if std.mem.replace(mut keys, .None) is .Some(own) {
+        for at in 0..bytes.len() {
+            let plain = own.decrypt(bytes[at])
+            bytes[at] = plain
+        }
+        keys = .Some(own)
+    }
+    bytes
+}
+priv fn Archive.inflate(mut archive: Archive, record: Record, mut keys: Option<Keys>) -> Vec<u8> needs { std.sys.Fs } fails { content.Failure } {
+    let inflater = codec.deflate.Inflate.new()
+    let out = std.bytes.Bytes.new()
+    let chunk: Vec<u8> = std.Vec.filled(65536, 0u8)
+    let input: Vec<u8> = []
+    let used: u64 = 0
+    let left = record.compressed
+    while out.len() < record.size {
+        if used == input.len() && left > 0 {
+            let n = std.num.min(std.num.min(left, 16384u64), archive.len - std.num.min(archive.pos, archive.len))
+            if n == 0 { break }
+            let stored = archive.bytes(n)?
+            input = decrypted(stored, mut keys)
+            used = 0
+            left -= n
+        }
+        let want = std.num.min(record.size - out.len(), 65536u64)
+        let step = inflater.step(input[used..], mut chunk[..want])
+        used += step.taken
+        out.push_bytes(chunk[..step.made])
+        if !step.going || step.taken == 0 && step.made == 0 && left == 0 { break }
+    }
+    if out.len() < record.size { fail short("it inflates to fewer bytes than its uncompressed size") }
+    out.into_vec()
+}
+
+/// The digest that stands for a record: of its file, or of what the archive stores if nobody can open it.
+priv fn archive_digest(mut archive: Archive, record: Record) -> [u8; 32] needs { std.sys.Fs } fails { content.Failure } {
+    if !record.encrypted() && archive_read(mut archive, record, .None)? is .Some(bytes) { return std.crypto.sha256(bytes) }
+    let hash = std.crypto.Sha256.new()
+    hash.update(b"\0unopened archive record\0")
+    let opening = std.bytes.Bytes.new()
+    opening.push_u16_le(record.version_needed)
+    opening.push_u16_le(record.flags)
+    opening.push_u16_le(record.method)
+    opening.push_u32_le(record.crc)
+    opening.push_u64_le(record.compressed)
+    opening.push_u64_le(record.size)
+    opening.push_u32_le(record.time)
+    hash.update(opening)
+    let start = std.num.min(record.local, archive.len)
+    let end = archive.len
+    if archive.len >= 30 && record.local <= archive.len - 30 {
+        archive.pos = record.local
+        let header = archive.bytes(30)?
+        let data = record.local + 30 + std.bytes.load_u16_le(header, 26).to_u64() + std.bytes.load_u16_le(header, 28).to_u64()
+        end = std.num.min(data.saturating_add(record.compressed), archive.len)
+    }
+    archive.pos = start
+    hash.update(archive.bytes(end - start)?)
+    hash.finish()
+}

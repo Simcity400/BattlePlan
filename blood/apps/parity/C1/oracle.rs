@@ -1,6 +1,7 @@
 //! What the Rust app's own code answers for unit C1. `compare.py` builds it against the libraries of the
 //! reference checkout and sets its answers beside those of `main.blood`, line by line.
 use content_reader_image::{bmp, cursor, native, resample, rgba, tga};
+use content_reader_layers::{self as layers, content::{ArtFileRead, ArtFileSource, MountLayer}, script_files, textures};
 use content_reader_parser::{crt::{self, Scanned}, fields, fixed5, parser::{self, Item, Value, decimal::Decimal}, tokens::Token};
 use content_reader_save_core::SavedDate;
 use sha2::{Digest as _, Sha256};
@@ -51,6 +52,7 @@ fn inputs(folders: &[String], out: &Path) {
         fs::write(out.join(name), text).unwrap();
     };
     list("texts.list", &["txt", "gfx", "gui", "asset", "lua", "mod", "dlc", "settings", "yml"]);
+    list("textures.list", &["dds", "tga"]);
     list("pictures.list", &["dds", "tga", "png", "jpg", "jpeg", "bmp", "ico"]);
     list("cursors.list", &["cur", "ani"]);
     let mut words = BTreeSet::new();
@@ -212,13 +214,19 @@ fn views(out: &mut String, name: &str, bytes: &[u8]) {
     }
     out.push('\n');
 }
-/// Every picture as it is; of those below 200 KB also three damaged ones.
+/// Every texture as it is.
+fn textures(list: &str) -> String {
+    let mut out = String::new();
+    for path in lines(list) { views(&mut out, &path, &fs::read(&path).unwrap()); }
+    out
+}
+/// The other pictures as they are, and of every picture below 200 KB three damaged ones.
 fn pictures(list: &str) -> String {
     let mut out = String::new();
     let mut r = Random(99);
     for path in lines(list) {
         let bytes = fs::read(&path).unwrap();
-        views(&mut out, &path, &bytes);
+        if !path.ends_with(".dds") && !path.ends_with(".tga") { views(&mut out, &path, &bytes); }
         if bytes.len() < 8 || bytes.len() > 200_000 { continue; }
         views(&mut out, &path, &bytes[..r.below(bytes.len())]);
         for _ in 0..2 {
@@ -248,14 +256,86 @@ fn cursors(list: &str) -> String {
     out
 }
 
+/// The system's own words differ from language to language, so both sides leave them out.
+fn unsystem(text: &str) -> String {
+    let mut text = text.replace("\\\\?\\", "");
+    while let Some(end) = text.find("(os error ") {
+        let from = text[..end].rfind(": ").map_or(0, |at| at + 2);
+        let to = end + text[end..].find(')').unwrap() + 1;
+        text.replace_range(from..to, "<system>");
+    }
+    one_line(&text)
+}
+fn refused<T>(result: std::io::Result<T>, show: impl FnOnce(T) -> String) -> String { match result { Ok(value) => show(value), Err(error) => format!("!{:?} {}", error.kind() == std::io::ErrorKind::NotFound, unsystem(&error.to_string())) } }
+fn listed(paths: impl IntoIterator<Item = Vec<u8>>) -> String {
+    let all: Vec<Vec<u8>> = paths.into_iter().collect();
+    let text: Vec<u8> = all.iter().flat_map(|path| [path.as_slice(), b"\n"].concat()).collect();
+    format!("{} {} {}", all.len(), &sha(&text)[..16], all.iter().take(60).map(|path| String::from_utf8_lossy(path).into_owned()).collect::<Vec<_>>().join(" "))
+}
+/// Each installation: what is found, how files are read, how requests are answered, what lists hold.
+fn mounts(list: &str) -> String {
+    let work = Path::new(list).parent().unwrap();
+    let mut out = String::new();
+    for line in lines(list) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let step: usize = parts[2].parse().unwrap();
+        writeln!(out, "== {} {}", parts[0], parts[1]).unwrap();
+        let options = layers::GatherOptions { game_dir: parts[0].into(), user_dir: parts[1].into(), cache_dir: work.join("cache"), dlc_order: None };
+        let found = match layers::gather(&options) { Ok(found) => found, Err(error) => { writeln!(out, "refused {}", unsystem(&error.to_string())).unwrap(); continue } };
+        writeln!(out, "vanilla {} {}", hex(&found.vanilla_hash), found.language).unwrap();
+        for dlc in &found.dlc { writeln!(out, "dlc {} {} {:?}", dlc.id, hex(&dlc.hash), dlc.declared_checksum).unwrap(); }
+        for one in &found.mods { writeln!(out, "mod {} {} | {} | {}", one.id, hex(&one.hash), one_line(&one.display_name), one_line(&one.declared_version)).unwrap(); }
+        for note in &found.order_notes { writeln!(out, "note {} | {:?}", unsystem(&note.text), note.layers.as_ref().map(|roster| (&roster.dlc, &roster.mods))).unwrap(); }
+        for mount in &found.expected_mounts { writeln!(out, "mount {}", unsystem(mount)).unwrap(); }
+        for kind in &found.mount_layers { writeln!(out, "kind {}", match kind { None => "-".into(), Some(MountLayer::Dlc(id)) => format!("dlc {id}"), Some(MountLayer::Mod(id)) => format!("mod {id}") }).unwrap(); }
+        for name in &found.mod_descriptors { writeln!(out, "descriptor {name}").unwrap(); }
+        for (at, why) in &found.withheld { writeln!(out, "withheld {at} {}", unsystem(why)).unwrap(); }
+        for (at, why) in &found.withheld_causes { writeln!(out, "cause {at} {}", unsystem(why)).unwrap(); }
+        let stack = &found.layers;
+        writeln!(out, "effective | {}", refused(stack.effective_paths().map(|paths| paths.map(|(path, layer)| [path, format!(" {layer}").as_bytes()].concat()).collect::<Vec<_>>()), listed)).unwrap();
+        let shown: Vec<Vec<u8>> = stack.art_paths().map(<[u8]>::to_vec).collect();
+        writeln!(out, "art | {}", listed(shown.clone())).unwrap();
+        for path in shown.iter().step_by(step) { writeln!(out, "file {} | {:?} | {}", String::from_utf8_lossy(path), stack.layer_index(path), refused(stack.read_path(path), |bytes| sha(&bytes)[..16].into())).unwrap(); }
+        for request in lines(work.join("requests.list").to_str().unwrap()) {
+            let path = request.as_bytes();
+            let art = refused(stack.art_file_source(path), |source| match source { ArtFileSource::Missing => "missing".into(), ArtFileSource::Unmounted { layer, reason } => format!("unmounted {layer} {}", unsystem(&reason)), ArtFileSource::Mounted { layer, path } => format!("mounted {layer} {}", String::from_utf8_lossy(&path)) });
+            let taken = refused(stack.read_art_file(path), |read| match read { ArtFileRead::Mounted { bytes, .. } => sha(&bytes)[..16].into(), _ => "-".into() });
+            writeln!(out, "ask {request:?} | {} | {} | {} | {:?} | {} | {art} | {taken}", refused(stack.read_path(path), |bytes| sha(&bytes)[..16].into()), refused(stack.read_uncovered_path(path), |bytes| sha(&bytes)[..16].into()),
+                refused(stack.has_file(&request), |has| has.to_string()), stack.layer_index(path), refused(stack.locate_uncovered_path(path), |layer| format!("{layer:?}"))).unwrap();
+        }
+        let owned = |paths: Vec<layers::content::ScriptPath>| paths.iter().map(|path| path.as_bytes().to_vec()).collect::<Vec<_>>();
+        for (folder, endings) in [("gfx", &[".gfx", ".asset"][..]), ("interface", &[".gfx", ".gui"]), ("Interface", &[".GUI"]), ("common", &[".txt"]), ("common/ideas", &[".txt"]), ("events", &[".txt"]), ("history/states", &[".txt"]), ("sound", &[".asset"]), ("music", &[".asset", ".txt"]), ("map", &[".map", ".txt"]), ("none", &[".x"]), ("gfx", &["gfx"]), ("a/../b", &[".x"])] {
+            writeln!(out, "descriptors {folder} {endings:?} | {}", refused(stack.descriptor_paths(folder, endings).map(owned), listed)).unwrap();
+            writeln!(out, "directory {folder} | {}", refused(stack.directory_files(folder, endings[0]).map(owned), listed)).unwrap();
+        }
+        for folder in ["common/ideas/", "common/", "events/", "history/states/", "interface/", "gfx/flags/", "Common/Ideas/"] {
+            writeln!(out, "listed {folder} | {}", refused(stack.listed_layer_paths(folder.as_bytes()).map(|paths| paths.into_iter().collect::<Vec<_>>()), listed)).unwrap();
+            writeln!(out, "suffix {folder} | {}", refused(stack.listed_layer_paths_with_suffix(folder.as_bytes(), b".TXT").map(|paths| paths.into_iter().collect::<Vec<_>>()), listed)).unwrap();
+            writeln!(out, "scripts {folder} | {}", refused(script_files::paths(stack, folder, Some(".txt")).map(owned), listed)).unwrap();
+            writeln!(out, "database {folder} | {}", refused(script_files::database_paths(stack, folder).map(owned), listed)).unwrap();
+            writeln!(out, "order {folder} | {}", listed(script_files::load_order_paths(folder.as_bytes(), b".txt", shown.iter().map(Vec::as_slice)))).unwrap();
+        }
+        for name in ["gfx/flags/GER.tga", "gfx/flags/GER.dds", "gfx\\flags\\GER.png", "gfx//flags//none.dds", "gfx/flags/GER", "", "map/terrain/colormap.tga", "gfx/interface/three.x"] {
+            let located = refused(textures::locate_texture(name.as_bytes(), &|path| stack.locate_uncovered_path(path)), |found| match found { Ok((path, layer)) => format!("{path} {layer}"), Err(why) => one_line(&why.to_string()) });
+            writeln!(out, "texture {name:?} | {located}").unwrap();
+        }
+        let mut lines = Vec::new();
+        layers::content::diagnostics::observe(|| stack.read_uncovered("launcher.txt").ok()).1.append_to(&mut lines);
+        writeln!(out, "told | {lines:?}").unwrap();
+    }
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let text = match args[0].as_str() {
         "inputs" => return inputs(&args[2..], Path::new(&args[1])),
         "numbers" => numbers(&args[1]),
         "grammar" => grammar(&args[1]),
+        "textures" => textures(&args[1]),
         "pictures" => pictures(&args[1]),
         "cursors" => cursors(&args[1]),
+        "mounts" => mounts(&args[1]),
         other => panic!("no comparison called {other}"),
     };
     fs::write(&args[2], text).unwrap();

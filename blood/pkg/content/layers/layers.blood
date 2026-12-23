@@ -2,6 +2,10 @@
 /// earlier one. A `Mount` owns the stack; a `Layers` is the small value everybody reads through.
 namespace content.layers
 
+/// As `ResolveOptions`, and the order of the DLC if the game has told it.
+@derive(Eq, Default)
+pub struct GatherOptions { pub game_dir: str, pub user_dir: str, pub cache_dir: str, pub dlc_order: Option<Vec<str>> }
+
 /// Where the game, the player's own folder and the app's cache lie. An empty folder means none.
 @derive(Eq, Default)
 pub struct ResolveOptions { pub game_dir: str, pub user_dir: str, pub cache_dir: str }
@@ -42,6 +46,7 @@ pub struct Layers {
 }
 
 pub fn Mount.layers(mount: Mount) -> Layers from { mount } { Layers { mount, sees: .Recorded, notes: mount.notes, reads: .None, stop: .None, strict: false } }
+pub fn Layers.words(layers: Layers) -> view content.script.Vocabulary from { layers } { layers.mount.words }
 pub fn Layers.noting(layers: Layers, notes: Notebook) -> Layers from { layers, notes } { Layers { mount: layers.mount, sees: layers.sees, notes, reads: layers.reads, stop: layers.stop, strict: layers.strict } }
 pub fn Layers.logging(layers: Layers, reads: ReadLog) -> Layers from { layers, reads } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: .Some(reads), stop: layers.stop, strict: layers.strict } }
 pub fn Layers.stopped_by(layers: Layers, stop: Stop) -> Layers from { layers, stop } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: layers.reads, stop: .Some(stop), strict: layers.strict } }
@@ -49,10 +54,10 @@ pub fn Layers.strictly(layers: Layers) -> Layers from { layers } { Layers { stri
 
 /// The stack artwork is read from: with the visual mods, if any are shown.
 pub fn Layers.presentation(layers: Layers) -> Layers from { layers } {
-    if layers.sees == .Recorded && layers.mount.shown is .Some(_) { Layers { sees: .Presentation, ..layers } } else { layers }
+    if layers.sees == .Recorded && layers.mount.shown.len() > 0 { Layers { sees: .Presentation, ..layers } } else { layers }
 }
 pub fn Layers.presentation_defines(layers: Layers) -> Option<Layers> from { layers } {
-    if layers.sees == .Recorded && layers.mount.shown_defines is .Some(_) { .Some(Layers { sees: .PresentationDefines, ..layers }) } else { .None }
+    if layers.sees == .Recorded && layers.mount.shown_defines.len() > 0 { .Some(Layers { sees: .PresentationDefines, ..layers }) } else { .None }
 }
 pub fn Layers.recorded_only(layers: Layers) -> Layers from { layers } {
     if layers.sees == .Recorded { Layers { sees: .RecordedOnly, ..layers } } else { layers }

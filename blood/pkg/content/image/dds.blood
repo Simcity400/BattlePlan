@@ -1,0 +1,208 @@
+/// DDS files as the game loads them: most go to the graphics card as they are.
+namespace content.image
+
+pub fn TextureFormat.name(format: TextureFormat) -> str {
+    match format {
+        .Bc1 => "Bc1"
+        .Bc2 => "Bc2"
+        .Bc3 => "Bc3"
+        .Bc7 { srgb } => if srgb { "Bc7 { srgb: true }" } else { "Bc7 { srgb: false }" }
+        .Rgba8 => "Rgba8"
+        .B5G6R5 => "B5G6R5"
+        .B5G5R5A1 => "B5G5R5A1"
+    }
+}
+/// The side of the smallest piece and its bytes.
+pub fn TextureFormat.unit(format: TextureFormat) -> (u32, u64) {
+    match format {
+        .Bc1 => (4, 8)
+        .Bc2 | .Bc3 | .Bc7 { .. } => (4, 16)
+        .Rgba8 => (1, 4)
+        .B5G6R5 | .B5G5R5A1 => (1, 2)
+    }
+}
+pub fn TextureFormat.block_bytes(format: TextureFormat) -> Option<u64> {
+    let (side, bytes) = format.unit()
+    if side == 4 { .Some(bytes) } else { .None }
+}
+/// The bytes of one level.
+pub fn TextureFormat.level_bytes(format: TextureFormat, width: u32, height: u32) -> u64 fails { content.Failure } {
+    let (side, unit) = format.unit()
+    let bytes = units(width, side) * units(height, side) * unit
+    if bytes == 0 { fail content.Failure.invalid("DDS mip level has no pixels") }
+    bytes
+}
+/// The colour of a sixteen bit texel, for the two formats that have such.
+pub fn TextureFormat.sample_16(format: TextureFormat, word: u16) -> Option<[f32; 4]> {
+    match format {
+        .B5G6R5 => .Some([part(word >> 11, 31), part(word >> 5, 63), part(word, 31), 1.0f32])
+        .B5G5R5A1 => .Some([part(word >> 10, 31), part(word >> 5, 31), part(word, 31), part(word >> 15, 1)])
+        _ => .None
+    }
+}
+priv fn part(word: u16, max: u16) -> f32 { (word & max).to_f32() / max.to_f32() }
+
+priv const HEADER: u64 = 128
+priv const CUBE_MAP: u32 = 0x200
+priv const VOLUME: u32 = 0x20_0000
+
+/// How the texels lie in a file that is not compressed.
+@derive(Copy, Eq)
+priv enum Texels { B5G6R5, A1R5G5B5, X1R5G5B5, B8G8R8, B8G8R8A8, B8G8R8X8, R8G8B8A8 }
+@derive(Copy)
+priv enum Form { Blocks(TextureFormat), Texels(Texels) }
+
+priv fn Texels.zero(texels: Texels) -> Zero { match texels { .B5G6R5 | .B8G8R8 | .B8G8R8X8 => .Opaque, _ => .Transparent } }
+priv fn Texels.bytes(texels: Texels) -> u64 { match texels { .B5G6R5 | .A1R5G5B5 | .X1R5G5B5 => 2, .B8G8R8 => 3, _ => 4 } }
+priv fn Texels.format(texels: Texels) -> TextureFormat { match texels { .B5G6R5 => .B5G6R5, .A1R5G5B5 | .X1R5G5B5 => .B5G5R5A1, _ => .Rgba8 } }
+priv fn Texels.convert(texels: Texels, source: [u8]) -> Vec<u8> {
+    if texels is .R8G8B8A8 | .B5G6R5 | .A1R5G5B5 { return source.to_vec() }
+    let step = texels.bytes()
+    let out: Vec<u8> = Vec.with_capacity(source.len() / step * 4)
+    for index in 0..source.len() / step {
+        let at = index * step
+        if texels == .X1R5G5B5 {
+            out.push(source[at])
+            out.push(source[at + 1] | 0x80)
+        } else {
+            out.push(source[at + 2])
+            out.push(source[at + 1])
+            out.push(source[at])
+            out.push(if texels == .B8G8R8A8 { source[at + 3] } else { 255 })
+        }
+    }
+    out
+}
+priv fn Form.bytes(form: Form, width: u32, height: u32) -> u64 {
+    match form {
+        .Blocks(format) => {
+            let (_, unit) = format.unit()
+            units(width, 4) * units(height, 4) * unit
+        }
+        .Texels(texels) => width.to_u64() * height.to_u64() * texels.bytes()
+    }
+}
+priv fn Form.level(form: Form, bytes: [u8], width: u32, height: u32) -> MipLevel {
+    MipLevel { width, height, data: match form { .Blocks(_) => bytes.to_vec(), .Texels(texels) => texels.convert(bytes) } }
+}
+
+priv fn hex(value: u32) -> str {
+    let out = "0x"
+    let digits: str = "0123456789abcdef"
+    let begun = false
+    for turn in 0u32..8 {
+        let digit = (value >> (28 - turn * 4) & 15).to_u64()
+        begun = begun || digit != 0 || turn == 7
+        if begun { out.push(digits[digit..digit + 1]) }
+    }
+    out
+}
+
+/// `.None` for the two codes that the game's reader leaves to others.
+priv fn load_dds(bytes: [u8], room: Room) -> Option<Loaded> fails { Undecoded } {
+    if bytes.len() < HEADER { fail .Undefined("a ${bytes.len()}-byte DDS: DDS decoding reads its 128-byte header past the end of the file") }
+    let (height, width, stored_count) = (word(bytes, 12), word(bytes, 16), word(bytes, 28))
+    let (flags, code, bits) = (word(bytes, 80), word(bytes, 84), word(bytes, 88))
+    let tenth = flags & 4 != 0 && code == word("DX10", 0)
+    if tenth && bytes.len() >= HEADER + 4 && word(bytes, 128) is 98 | 99 { return .Some(load_bc7(bytes, word(bytes, 128) == 99, room)?) }
+    if !tenth && !(code == word("DXT1", 0) || code == word("DXT3", 0) || code == word("DXT5", 0)) && (code == word("DXT2", 0) || code == word("DXT4", 0)) { return .None }
+    let form = if tenth { newer_form(bytes)? } else { older_form(bytes, flags, code, bits)? }
+    let start = if tenth { HEADER + 20 } else { HEADER }
+    let count = if !tenth { stored_count } else if word(bytes, 8) & 0x2_0000 != 0 { std.num.max(stored_count, 1u32) } else { 1 }
+    let cube = word(bytes, 112) & CUBE_MAP != 0 || tenth && word(bytes, 136) & 4 != 0
+    if form is .Blocks(_) {
+        width = width.wrapping_add(3) & 0xFFFF_FFFC
+        height = height.wrapping_add(3) & 0xFFFF_FFFC
+    }
+    oversized(width, height, room)?
+    let (format, zero): (TextureFormat, Zero) = match form { .Blocks(format) => (format, Zero.Transparent), .Texels(texels) => (texels.format(), texels.zero()) }
+    let offset = start
+    let mips: Vec<Vec<MipLevel>> = []
+    let faces: u32 = if cube { 6 } else { 1 }
+    for face in 0..faces {
+        let levels: Vec<MipLevel> = []
+        let (level_width, level_height) = (width, height)
+        loop {
+            let size = form.bytes(level_width, level_height)
+            if offset + size > bytes.len() {
+                if !cube { break }
+                fail .Undefined("a cube-map DDS whose face $face level ${levels.len()} runs past the file: DDS decoding reads the six faces without checking the file's length, so texture creation uploads memory past it")
+            }
+            levels.push(form.level(bytes[offset..offset + size], level_width, level_height))
+            offset += size
+            if level_width == 1 || level_height == 1 || levels.len() >= count.to_u64() { break }
+            if level_width == 0 && level_height == 0 && levels.len() == 2 { break }
+            level_width = level_width >> 1
+            level_height = level_height >> 1
+        }
+        mips.push(levels)
+    }
+    if mips[0].len() == 0 { fail .Undefined("a DDS whose first level runs past the file: DDS decoding keeps no level, and texture creation then creates the texture without initial data") }
+    .Some(Loaded { texture: Texture { format, width, height, faces, mips }, zero })
+}
+priv fn word(bytes: [u8], at: u64) -> u32 { std.bytes.load_u32_le(bytes, at) }
+
+priv fn older_form(bytes: [u8], flags: u32, code: u32, bits: u32) -> Form fails { Undecoded } {
+    if code == word("DXT1", 0) { return .Blocks(.Bc1) }
+    if code == word("DXT3", 0) { return .Blocks(.Bc2) }
+    if code == word("DXT5", 0) { return .Blocks(.Bc3) }
+    if flags & 0x20240 == 0 || bits == 32 { return .Texels(.B8G8R8A8) }
+    if bits == 24 { return .Texels(.B8G8R8) }
+    if bits != 16 { fail .Undefined("a $bits-bit DDS with flags ${hex(flags)}: DDS decoding loads it as format 0x1A, uploaded as B8G8R8X8 with 0-bit rows: the texture does not hold the file's texels") }
+    let (red, green, blue, alpha) = (word(bytes, 92), word(bytes, 96), word(bytes, 100), word(bytes, 104))
+    let rgb = flags & 0x40 != 0
+    let five = red == 0x7C00 && green == 0x3E0 && blue == 0x1F
+    if rgb && red == 0xF800 && green == 0x7E0 && blue == 0x1F { return .Texels(.B5G6R5) }
+    if flags & 0x41 == 0x41 && five && alpha == 0x8000 { return .Texels(.A1R5G5B5) }
+    if rgb && five { return .Texels(.X1R5G5B5) }
+    // The Rust text lists the masks one a line.
+    fail .Undefined("a 16-bit DDS with flags ${hex(flags)} and masks [\n    ${hex(red)},\n    ${hex(green)},\n    ${hex(blue)},\n    ${hex(alpha)},\n]: DDS decoding loads it as format 0, uploaded as B8G8R8X8 with 0-bit rows: the texture does not hold the file's texels")
+}
+
+priv fn newer_form(bytes: [u8]) -> Form fails { Undecoded } {
+    if bytes.len() < HEADER + 20 { fail .Undecodable("a DX10 DDS: truncated DX10 header") }
+    let (kind, dimension, depth, array) = (word(bytes, 128), word(bytes, 132), word(bytes, 24), word(bytes, 140))
+    if dimension != 3 || depth > 1 || word(bytes, 112) & VOLUME != 0 { fail .Unsupported("a DX10 DDS (DXGI format $kind): unsupported resource dimension $dimension or volume depth $depth") }
+    if array != 1 { fail .Unsupported("a DX10 DDS (DXGI format $kind): unsupported texture array size $array") }
+    match kind {
+        70 | 71 | 72 => .Blocks(.Bc1)
+        73 | 74 | 75 => .Blocks(.Bc2)
+        76 | 77 | 78 => .Blocks(.Bc3)
+        27 | 28 | 29 => .Texels(.R8G8B8A8)
+        87 | 90 | 91 => .Texels(.B8G8R8A8)
+        88 | 92 | 93 => .Texels(.B8G8R8X8)
+        85 => .Texels(.B5G6R5)
+        86 => .Texels(.A1R5G5B5)
+        _ => fail .Unsupported("a DX10 DDS with unsupported DXGI format $kind")
+    }
+}
+
+priv fn load_bc7(bytes: [u8], srgb: bool, room: Room) -> Loaded fails { Undecoded } {
+    if bytes.len() < HEADER + 20 { fail bc7_refused("truncated DX10 header") }
+    let (width, height) = (word(bytes, 16), word(bytes, 12))
+    if width == 0 || height == 0 { fail bc7_refused("zero extent ${width}x$height") }
+    oversized(width, height, room)?
+    let (dimension, depth, array) = (word(bytes, 132), word(bytes, 24), word(bytes, 140))
+    if dimension != 3 || depth > 1 || word(bytes, 112) & VOLUME != 0 { fail bc7_refused("unsupported resource dimension $dimension or volume depth $depth") }
+    if word(bytes, 112) & CUBE_MAP != 0 || word(bytes, 136) & 4 != 0 { fail bc7_refused("cube maps are not supported by the BC7 reader") }
+    if array != 1 { fail bc7_refused("unsupported texture array size $array") }
+    let count = if word(bytes, 8) & 0x2_0000 != 0 { std.num.max(word(bytes, 28), 1u32) } else { 1 }
+    let most: u32 = 0
+    let side = std.num.max(width, height)
+    while side > 0 {
+        most += 1
+        side = side >> 1
+    }
+    if count > most { fail bc7_refused("declares $count mip levels but ${width}x$height permits only $most") }
+    let levels: Vec<MipLevel> = []
+    let offset = HEADER + 20
+    for level in 0..count {
+        let (level_width, level_height) = (std.num.max(width >> level, 1u32), std.num.max(height >> level, 1u32))
+        let end = offset + units(level_width, 4) * units(level_height, 4) * 16
+        if end > bytes.len() { fail bc7_refused("truncated declared mip chain at level $level (${level_width}x$level_height): needs bytes $offset..$end, file holds ${bytes.len()} bytes") }
+        levels.push(MipLevel { width: level_width, height: level_height, data: bytes[offset..end].to_vec() })
+        offset = end
+    }
+    Loaded { texture: Texture { format: .Bc7 { srgb }, width, height, faces: 1, mips: [levels] }, zero: .Transparent }
+}
+priv fn bc7_refused(why: str) -> Undecoded { Undecoded.Undecodable("a DX10 BC7 DDS: $why") }
