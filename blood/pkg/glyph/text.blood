@@ -12,39 +12,241 @@ pub struct Choice { priv at: u32 }
 /// Inter for everything.
 pub const INTER: Choice = Choice { at: 0 }
 
-/// The program makes one and lends it to every thread that lays out or draws text.
-pub linear struct Text { priv state: Mutex<u32> }
+/// The program makes one and lends it to every thread that lays out or draws text. The lock is held to look things up and to
+/// store them, not while HarfBuzz shapes or a mask is drawn.
+pub linear struct Text { priv fused: bool, priv state: Mutex<State> }
 
-pub fn Text.open(fonts: Fonts) -> Text { sys.missing() }
-pub fn Text.close(move text: Text) { let Text { state } = move text; let _ = Mutex.into_inner(move state); sys.missing() }
+/// What a glyph's number stands for. The size counts in 64ths of a pixel.
+@derive(Copy, Eq, Hash)
+pub struct GlyphKey { pub face: u16, pub glyph: u32, pub size: u32, pub weight: u16 }
+
+/// So many shaped texts are kept. When there are more, the half that was not asked for the longest goes.
+priv const KEPT_TEXTS: u64 = 16384
+/// The card finds a glyph by 32 bits, one of them for the ink.
+priv const MOST_GLYPHS: u64 = 0x8000_0000
+/// `max_width` where there is none, as the bits of a float.
+priv const NO_LIMIT: u32 = 0x7f80_0000
+
+/// What the lock of a `Text` guards.
+pub linear struct State {
+    faces: Faces
+    ids: Map<GlyphKey, u32>
+    keys: Vec<GlyphKey>
+    numerals: Map<NumeralKey, Numerals>
+    digits: Map<DigitKey, Option<EqualDigit>>
+    shaped: Map<u64, Kept>
+    tick: u64
+}
+
+pub fn Text.open(fonts: Fonts) -> Text needs { glyph.fill.Processor } {
+    Text { fused: glyph.fill.Processor.fuses() != 0, state: Mutex.new(State { faces: open_faces(fonts), ids: Map.new(), keys: [], numerals: Map.new(), digits: Map.new(), shaped: Map.new(), tick: 0 }) }
+}
+pub fn Text.close(move text: Text) needs { glyph.shape.HarfBuzz } {
+    let Text { state, .. } = move text
+    let State { faces, .. } = Mutex.into_inner(move state)
+    close_faces(move faces)
+}
 
 /// Two equal sets give the same choice.
-pub fn Text.choose(text: Text, families: Families) -> Choice { sys.missing() }
+pub fn Text.choose(text: Text, families: Families) -> Choice {
+    text.state.with { mut state => {
+        let at: u64 = 0
+        while at < state.faces.choices.len() && state.faces.choices[at] != families { at += 1 }
+        if at == state.faces.choices.len() { state.faces.choices.push(families.clone()) }
+        Choice { at: at.to_u32() }
+    } }
+}
 
 /// Places the glyphs of one line. With `max_width` a longer text loses its end and gets three dots.
-pub fn Text.shape(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> ShapedText { sys.missing() }
-pub fn Text.width(text: Text, choice: Choice, words: str, style: TypeStyle) -> f32 { sys.missing() }
+pub fn Text.shape(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> ShapedText needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+    let words = glyph.shape.composed(words)
+    let (first, known) = text.state.with { mut state => {
+        let first = state.faces.first(choice.at, style.family, style.weight)
+        let known: Option<ShapedText> = if first is .None { state.compose(words, style, max_width) } else { .None }
+        if known is .None { known = state.recall(words, style, max_width, first) }
+        (first, known)
+    } }
+    if known is .Some(_) { known ?? nothing() } else { shape_new(text, words, style, max_width, first) }
+}
+priv fn nothing() -> ShapedText { ShapedText { glyphs: [], width: 0.0, ascent: 0.0, descent: 0.0, truncated: false } }
+
+pub fn Text.width(text: Text, choice: Choice, words: str, style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+    let words = glyph.shape.composed(words)
+    let (first, known) = text.state.with { mut state => {
+        let first = state.faces.first(choice.at, style.family, style.weight)
+        let known: Option<f32> = if first is .None { state.numeral_width(words, style) } else { .None }
+        if known is .None { known = state.recall_width(words, style, first) }
+        (first, known)
+    } }
+    if known is .Some(width) { width } else { shape_new(text, words, style, .None, first).width }
+}
+
 /// The width of the widest, 0 for none.
-pub fn Text.widest(text: Text, choice: Choice, words: [str], style: TypeStyle) -> f32 { sys.missing() }
+pub fn Text.widest(text: Text, choice: Choice, words: [str], style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+    let widest: f32 = 0.0
+    for one in words { widest = widest.max(text.width(choice, one, style)) }
+    widest
+}
 
 /// Draws a glyph. An unknown one, and one without an outline, is empty.
-pub fn Text.mask(text: Text, glyph: InkedGlyph) -> Mask { sys.missing() }
+pub fn Text.mask(text: Text, one: InkedGlyph) -> Mask needs { sys.maths.C, sys.maths.C64 } {
+    let (path, size) = text.state.with { mut state => {
+        let path = glyph.outline.Path.new()
+        let size: f32 = 0.0
+        let at = one.id.number.to_u64()
+        if at < state.keys.len() {
+            let key = state.keys[at]
+            size = key.size.to_f32() / 64.0
+            if state.faces.font(key.face) is .Some(font) { font.outline(key.glyph, size, font.place(key.weight.to_f32()), mut path) }
+        }
+        (path, size)
+    } }
+    glyph.fill.draw(path, size, one.ink, text.fused)
+}
 /// The same for many, shared over the processors, in the order asked.
-pub fn Text.masks(text: Text, glyphs: [InkedGlyph]) -> Vec<Mask> needs { std.tasks.Tasks } { sys.missing() }
-pub fn Text.knows(text: Text, id: GlyphId) -> bool { sys.missing() }
-pub fn Text.missing_box(text: Text, id: GlyphId) -> Option<MissingBox> { sys.missing() }
+pub fn Text.masks(text: Text, glyphs: [InkedGlyph]) -> Vec<Mask> needs { std.tasks.Tasks, sys.maths.C, sys.maths.C64 } { std.tasks.par_map(glyphs) { one => text.mask(one) } }
+
+pub fn Text.knows(text: Text, id: GlyphId) -> bool { text.state.with { mut state => id.number.to_u64() < state.keys.len() } }
+/// What a glyph's number stands for.
+pub fn Text.key(text: Text, id: GlyphId) -> Option<GlyphKey> { text.state.with { mut state => if id.number.to_u64() < state.keys.len() { Option.Some(state.keys[id.number.to_u64()]) } else { .None } } }
+
+pub fn Text.missing_box(text: Text, id: GlyphId) -> Option<MissingBox> {
+    text.state.with { mut state => {
+        if id.number.to_u64() >= state.keys.len() { Option<MissingBox>.None } else {
+            let key = state.keys[id.number.to_u64()]
+            let face = key.face.to_u64()
+            let (ascent, descent, upem) = (state.faces.faces[face].ascent, state.faces.faces[face].descent, state.faces.faces[face].upem)
+            let size = key.size.to_f32() / 64.0
+            let advance: Option<f32> = if state.faces.font(key.face) is .Some(font) { font.advance_at(key.glyph, size, font.place(key.weight.to_f32())) } else { .None }
+            let above = (ascent * size / upem).round()
+            let below = (descent * size / upem).round()
+            let width = ((advance ?? size * 0.5).round() - 2.0).max(1.0)
+            Option.Some(MissingBox { left: 1, top: (0i16).wrapping_sub(above.to_i16()), width: width.to_u16(), height: (above + below).max(1.0).to_u16() })
+        }
+    } }
+}
 
 @derive(Eq)
 pub struct InstalledFamily { pub name: str, pub monospace: bool }
 
 /// Every family a theme can name, in the order of a list to choose from. The first call reads the installed fonts.
-pub fn Text.installed_families(text: Text) -> Vec<InstalledFamily> { sys.missing() }
+pub fn Text.installed_families(text: Text) -> Vec<InstalledFamily> needs { std.sys.Env, std.sys.Fs } {
+    text.state.with { mut state => {
+        if state.faces.fonts == .Installed { state.faces.need_installed() }
+        if state.faces.installed is .Some(catalogue) { catalogue.families.clone() } else { state.faces.theme.families.clone() }
+    } }
+}
+
+priv const ALL_FAMILIES: [TypeFamily; 5] = [.Interface, .Display, .Tables, .Diagnostics, .Figures]
+
 /// Whether all these families are built in, so that no installed font has to be read for them.
-pub fn Families.built_in(families: Families) -> bool { sys.missing() }
+pub fn Families.built_in(families: Families) -> bool {
+    for family in ALL_FAMILIES { if families.of(family) is .Some(name) { if !glyph.fonts.is_built_in(name) { return false } } }
+    true
+}
 
 /// A face of a font file, for what draws with hinted outlines (`draw.shapes`).
-pub struct FontFile { pub name: str, pub bytes: Vec<u8>, pub index: u32 }
-/// The upright face of a family at weight 400.
-pub fn Text.regular(text: Text, family: str) -> Option<FontFile> { sys.missing() }
-/// The installed faces that together cover Chinese, Japanese and Korean.
-pub fn Text.cjk_faces(text: Text) -> Vec<FontFile> { sys.missing() }
+@derive(Copy, Eq, Hash)
+pub struct FaceId { priv at: u16 }
+
+/// The upright face at weight 400 for each family that `families` names, in the order of `TypeFamily`.
+pub fn Text.regular_faces(text: Text, families: Families) -> Vec<Option<FaceId>> needs { std.sys.Env, std.sys.Fs } {
+    text.state.with { mut state => {
+        let list: List = if families.built_in() || state.faces.fonts == .BuiltIn { .Theme } else { .Installed }
+        if list == .Installed { state.faces.need_installed() }
+        let found: Vec<Option<FaceId>> = []
+        for family in ALL_FAMILIES {
+            let at: Option<u64> = .None
+            if families.of(family) is .Some(name) {
+                if list == .Theme { at = glyph.fonts.nearest(state.faces.theme.faces, name, 400) }
+                else if state.faces.installed is .Some(catalogue) { at = glyph.fonts.nearest(catalogue.faces, name, 400) }
+            }
+            let face: Option<u16> = if at is .Some(at) { state.faces.take(ListedFace { list, at }) } else { .None }
+            found.push(if face is .Some(at) { Option.Some(FaceId { at }) } else { .None })
+        }
+        found
+    } }
+}
+
+/// Chinese, Japanese and Korean, letters that only one of them writes, and two from beyond the first 65,536.
+priv const CJK_SAMPLES: [u32; 8] = [0x4e2d, 0x3042, 0x30a2, 0xd55c, 0x7ebf, 0x555f, 0x2_0bb7, 0x2_82e2]
+
+/// The installed faces that together cover Chinese, Japanese and Korean, in the order of the stand-ins.
+pub fn Text.cjk_faces(text: Text) -> Vec<FaceId> needs { std.sys.Env, std.sys.Fs } {
+    text.state.with { mut state => {
+        state.faces.need_installed()
+        let left: Vec<u32> = [c for c in CJK_SAMPLES]
+        let found: Vec<FaceId> = []
+        for one in state.faces.installed_stand_ins() {
+            if left.len() == 0 { break }
+            let missing: Vec<u32> = [c for c in left if !state.faces.listed_covers(one, [c])]
+            if missing.len() == left.len() { continue }
+            left = missing
+            if state.faces.take(one) is .Some(at) { found.push(FaceId { at }) }
+        }
+        found
+    } }
+}
+
+/// The name of a face and its index in its file.
+pub fn Text.face_name(text: Text, face: FaceId) -> (str, u32) { text.state.with { mut state => (state.faces.faces[face.at.to_u64()].name.clone(), state.faces.faces[face.at.to_u64()].index) } }
+/// Works with what the lock guards, for the folder `hint`, which reads the same files. Nobody else can lay out text meanwhile.
+pub fn Text.with_state<R>(text: Text, work: (mut State) -> R from { work }) -> R { text.state.with(work) }
+/// The face that draws a glyph.
+pub fn GlyphKey.face_id(key: GlyphKey) -> FaceId { FaceId { at: key.face } }
+
+pub fn State.number(mut state: State, key: GlyphKey) -> GlyphId {
+    if state.ids.get_cloned(key) is .Some(known) { return GlyphId { number: known } }
+    let at = state.keys.len()
+    assert at < MOST_GLYPHS
+    state.keys.push(key)
+    let _ = state.ids.insert(key, at.to_u32())
+    GlyphId { number: at.to_u32() }
+}
+
+@inline priv fn sixty_fourths(size: f32) -> u32 { (size * 64.0).round().to_u32() }
+
+/// The question behind a kept answer. Floats are bits.
+pub struct Asked { words: str, size: u32, weight: u16, tracking: u32, tabular: bool, max_width: u32, first: Option<u16> }
+pub struct Kept { asked: Asked, shaped: ShapedText, used: u64 }
+
+priv fn limit_bits(max_width: Option<f32>) -> u32 { if max_width is .Some(most) { most.to_bits() } else { NO_LIMIT } }
+priv fn hash_of(words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> u64 {
+    let look = (style.size.to_bits().to_u64() << 32) | style.tracking.to_bits().to_u64()
+    let kind = (limit_bits(max_width).to_u64() << 32) | (style.weight.to_u64() << 1) | (if style.tabular { 1u64 } else { 0u64 })
+    let face: u64 = if first is .Some(face) { face.to_u64() + 1 } else { 0 }
+    std.hash.xxh64(words, std.hash.mix64(std.hash.mix64(std.hash.mix64(look) ^ kind) ^ face))
+}
+priv fn Asked.is(asked: Asked, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> bool {
+    asked.size == style.size.to_bits() && asked.weight == style.weight && asked.tracking == style.tracking.to_bits() && asked.tabular == style.tabular && asked.max_width == limit_bits(max_width) && asked.first == first && asked.words == words
+}
+
+/// Finds a kept answer and marks it as used.
+priv fn State.find(mut state: State, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> Option<u64> {
+    let hash = hash_of(words, style, max_width, first)
+    let there = if state.shaped.get_view(hash) is .Some(kept) { kept.asked.is(words, style, max_width, first) } else { false }
+    if !there { return .None }
+    state.tick += 1
+    let tick = state.tick
+    let _ = state.shaped.modify(hash) { mut kept => kept.used = tick }
+    .Some(hash)
+}
+priv fn State.recall(mut state: State, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> Option<ShapedText> {
+    let .Some(hash) = state.find(words, style, max_width, first) else { return .None }
+    if state.shaped.get_view(hash) is .Some(kept) { Option.Some(kept.shaped.clone()) } else { .None }
+}
+priv fn State.recall_width(mut state: State, words: str, style: TypeStyle, first: Option<u16>) -> Option<f32> {
+    let .Some(hash) = state.find(words, style, .None, first) else { return .None }
+    if state.shaped.get_view(hash) is .Some(kept) { Option.Some(kept.shaped.width) } else { .None }
+}
+pub fn State.keep(mut state: State, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>, shaped: ShapedText) {
+    if state.shaped.len() >= KEPT_TEXTS {
+        let ages: Vec<u64> = [kept.used for kept in state.shaped.values_view()]
+        ages.sort()
+        let cut = ages[ages.len() / 2]
+        state.shaped.retain { _, kept => kept.used > cut }
+    }
+    state.tick += 1
+    let asked = Asked { words: words.clone(), size: style.size.to_bits(), weight: style.weight, tracking: style.tracking.to_bits(), tabular: style.tabular, max_width: limit_bits(max_width), first }
+    let _ = state.shaped.insert(hash_of(words, style, max_width, first), Kept { asked, shaped: shaped.clone(), used: state.tick })
+}

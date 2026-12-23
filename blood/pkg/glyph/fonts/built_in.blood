@@ -1,0 +1,57 @@
+/// The fonts that lie inside the program. Their licences stand beside them.
+namespace glyph.fonts
+
+/// Inter comes in parts, one for each script. The first is what a text takes when nothing else is asked.
+pub const INTER_PARTS: u32 = 8
+pub fn inter_name(part: u32) -> str from {} {
+    match part {
+        0 => "Inter latin"
+        1 => "Inter latin-ext"
+        2 => "Inter cyrillic"
+        3 => "Inter cyrillic-ext"
+        4 => "Inter greek"
+        5 => "Inter greek-ext"
+        6 => "Inter vietnamese"
+        _ => "Inter symbols"
+    }
+}
+pub fn inter(part: u32) -> Vec<u8> {
+    match part {
+        0 => INTER_LATIN
+        1 => INTER_LATIN_EXT
+        2 => INTER_CYRILLIC
+        3 => INTER_CYRILLIC_EXT
+        4 => INTER_GREEK
+        5 => INTER_GREEK_EXT
+        6 => INTER_VIETNAMESE
+        _ => INTER_SYMBOLS
+    }
+}
+
+/// The families that a theme can name on every computer.
+pub const THEME_FACES: u32 = 10
+pub fn theme_family(face: u32) -> str from {} {
+    match face {
+        0 => "Fraunces"
+        1 => "Source Serif 4"
+        2 | 3 => "IBM Plex Mono"
+        4 | 5 => "IBM Plex Sans Condensed"
+        6 => "Space Grotesk"
+        7 | 8 => "Space Mono"
+        _ => "Manrope"
+    }
+}
+pub fn theme_face(face: u32) -> Vec<u8> {
+    match face {
+        0 => FRAUNCES
+        1 => SOURCE_SERIF_4
+        2 => PLEX_MONO_REGULAR
+        3 => PLEX_MONO_SEMI_BOLD
+        4 => PLEX_SANS_CONDENSED_REGULAR
+        5 => PLEX_SANS_CONDENSED_SEMI_BOLD
+        6 => SPACE_GROTESK
+        7 => SPACE_MONO_REGULAR
+        8 => SPACE_MONO_BOLD
+        _ => MANROPE
+    }
+}

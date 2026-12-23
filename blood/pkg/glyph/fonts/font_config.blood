@@ -1,0 +1,4 @@
+/// The folders that fontconfig's settings name, for systems other than Windows.
+namespace glyph.fonts
+
+priv fn font_config_folders() -> Vec<str> needs { std.sys.Env, std.sys.Fs } { sys.missing() }

@@ -1,0 +1,90 @@
+/// HarfBuzz: from letters to numbered glyphs and where each one stands, in font units.
+namespace glyph.shape
+
+/// The part of `hb.h` and `hb-ot.h` in use. Handles are the library's own pointers.
+pub shareable extern service HarfBuzz {
+    fn blob_create(@ptr data: [u8], len: u32, mode: i32, user: u64, destroy: u64) -> u64 = "hb_blob_create"
+    fn blob_destroy(blob: u64) = "hb_blob_destroy"
+    fn face_create(blob: u64, index: u32) -> u64 = "hb_face_create"
+    fn face_destroy(face: u64) = "hb_face_destroy"
+    fn font_create(face: u64) -> u64 = "hb_font_create"
+    fn font_destroy(font: u64) = "hb_font_destroy"
+    fn font_make_immutable(font: u64) = "hb_font_make_immutable"
+    fn font_set_variations(font: u64, @ptr variations: [Variation], count: u32) = "hb_font_set_variations"
+    fn buffer_create() -> u64 = "hb_buffer_create"
+    fn buffer_destroy(buffer: u64) = "hb_buffer_destroy"
+    /// The text goes as its address and its length, which C takes as an `int`.
+    fn buffer_add_utf8(buffer: u64, text: [u8], from: u32, count: i32) = "hb_buffer_add_utf8"
+    fn buffer_guess(buffer: u64) = "hb_buffer_guess_segment_properties"
+    fn buffer_set_flags(buffer: u64, flags: u32) = "hb_buffer_set_flags"
+    fn buffer_set_direction(buffer: u64, direction: i32) = "hb_buffer_set_direction"
+    fn buffer_set_script(buffer: u64, script: u32) = "hb_buffer_set_script"
+    fn buffer_set_language(buffer: u64, language: u64) = "hb_buffer_set_language"
+    fn shape(font: u64, buffer: u64, @ptr features: [Feature], count: u32) = "hb_shape"
+    fn buffer_length(buffer: u64) -> u32 = "hb_buffer_get_length"
+    fn buffer_infos(buffer: u64, len: u64) -> u64 = "hb_buffer_get_glyph_infos"
+    fn buffer_positions(buffer: u64, len: u64) -> u64 = "hb_buffer_get_glyph_positions"
+    fn copy_infos(@ptr mut to: [Info], from: u64, bytes: u64) -> u64 = "memcpy"
+    fn copy_positions(@ptr mut to: [Position], from: u64, bytes: u64) -> u64 = "memcpy"
+}
+
+@repr(C) @derive(Copy) pub struct Variation { tag: u32, value: f32 }
+@repr(C) @derive(Copy) pub struct Feature { tag: u32, value: u32, start: u32, end: u32 }
+/// `hb_glyph_info_t` and `hb_glyph_position_t`.
+@repr(C) @derive(Copy) pub struct Info { glyph: u32, mask: u32, cluster: u32, own: u32, own_too: u32 }
+@repr(C) @derive(Copy) pub struct Position { advance: i32, advance_down: i32, x: i32, y: i32, own: u32 }
+
+priv const READ_ONLY: i32 = 1
+priv const LEFT_TO_RIGHT: i32 = 4
+priv const RIGHT_TO_LEFT: i32 = 5
+priv const EQUAL_DIGITS: [Feature; 1] = [Feature { tag: 0x746e_756d, value: 1, start: 0, end: 0xffff_ffff }]
+
+/// The text around a run is at an end there.
+pub const TEXT_STARTS: u32 = 1
+pub const TEXT_ENDS: u32 = 2
+
+/// A face at one weight, ready to shape. Threads share it.
+@derive(Copy, Eq)
+pub struct Shaper { priv font: u64 }
+
+/// `file` has to stay where it lies until `Shaper.close`. The weight is `.None` for a face that has only one.
+pub fn Shaper.open(file: [u8], index: u32, weight: Option<u16>) -> Shaper needs { HarfBuzz } {
+    let blob = HarfBuzz.blob_create(file, file.len().to_u32(), READ_ONLY, 0, 0)
+    let face = HarfBuzz.face_create(blob, index)
+    let font = HarfBuzz.font_create(face)
+    if weight is .Some(weight) { HarfBuzz.font_set_variations(font, [Variation { tag: 0x7767_6874, value: weight.to_f32() }], 1) }
+    HarfBuzz.font_make_immutable(font)
+    HarfBuzz.face_destroy(face)
+    HarfBuzz.blob_destroy(blob)
+    Shaper { font }
+}
+pub fn Shaper.close(shaper: Shaper) needs { HarfBuzz } { HarfBuzz.font_destroy(shaper.font) }
+
+@derive(Copy)
+pub struct Ask { flags: u32, right_to_left: bool, script: Option<Script>, equal_digits: bool }
+
+/// Glyphs from left to right, and where each stands. Clusters count bytes from the start of the part.
+pub struct Shaped { infos: Vec<Info>, positions: Vec<Position> }
+
+/// The glyphs of the bytes `from..to` of a text, in one script and direction. What stands around them has no say.
+pub fn Shaper.shape(shaper: Shaper, text: str, from: u64, to: u64, ask: Ask) -> Shaped needs { HarfBuzz } {
+    let part: view str = text[from..to]
+    let buffer = HarfBuzz.buffer_create()
+    HarfBuzz.buffer_set_flags(buffer, ask.flags)
+    HarfBuzz.buffer_add_utf8(buffer, part, 0, part.len().to_i32())
+    HarfBuzz.buffer_guess(buffer)
+    // The guess names the computer's own language, which would make a text depend on where it is read.
+    HarfBuzz.buffer_set_language(buffer, 0)
+    HarfBuzz.buffer_set_direction(buffer, if ask.right_to_left { RIGHT_TO_LEFT } else { LEFT_TO_RIGHT })
+    if ask.script is .Some(script) { HarfBuzz.buffer_set_script(buffer, script.tag()) }
+    HarfBuzz.shape(shaper.font, buffer, EQUAL_DIGITS, if ask.equal_digits { 1 } else { 0 })
+    let count = HarfBuzz.buffer_length(buffer).to_u64()
+    let infos: Vec<Info> = [Info { glyph: 0, mask: 0, cluster: 0, own: 0, own_too: 0 } for _ in 0..count]
+    let positions: Vec<Position> = [Position { advance: 0, advance_down: 0, x: 0, y: 0, own: 0 } for _ in 0..count]
+    if count > 0 {
+        let _ = HarfBuzz.copy_infos(mut infos, HarfBuzz.buffer_infos(buffer, 0), count * 20)
+        let _ = HarfBuzz.copy_positions(mut positions, HarfBuzz.buffer_positions(buffer, 0), count * 20)
+    }
+    HarfBuzz.buffer_destroy(buffer)
+    Shaped { infos, positions }
+}

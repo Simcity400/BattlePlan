@@ -1,0 +1,221 @@
+/// Lays a line of text: which face draws which part, in what order the parts stand, and where the line is cut when it is too long.
+namespace glyph
+
+/// A part of a text that one face draws in one direction and script.
+@derive(Copy)
+priv struct Piece { face: u16, shaper: glyph.shape.Shaper, upem: f32, start: u64, end: u64, right_to_left: bool, script: Option<glyph.shape.Script>, flags: u32 }
+
+@derive(Copy) priv struct LaidGlyph { face: u16, glyph: u32, x: i32, y: i32 }
+/// `advances` holds the width of each cluster by the byte where it starts, when somebody asked for it.
+priv struct Laid { glyphs: Vec<LaidGlyph>, pen: f32, advances: Vec<(u64, f32)> }
+
+priv fn is_plain(words: str) -> bool {
+    let bytes: [u8] = words
+    for b in bytes { if b < 0x20 || b >= 0x7f { return false } }
+    bytes.len() > 0
+}
+priv fn has_letters(words: str) -> bool {
+    let bytes: [u8] = words
+    for b in bytes { if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { return true } }
+    false
+}
+
+/// Shapes a text that nobody has asked for before, and keeps the answer.
+priv fn shape_new(text: Text, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> ShapedText needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+    let levels: Vec<u8> = [one.level for one in glyph.shape.paragraphs_of(words)]
+    let laid = lay(text, words, style, levels, first, max_width is .Some(_))
+    let truncated = false
+    if max_width is .Some(most) {
+        if laid.pen > most + 0.01 {
+            truncated = true
+            let last = laid.last_cut(most, words.len())
+            laid = cut(text, words, style, most, levels, first, last)
+        }
+    }
+    let size = sixty_fourths(style.size)
+    text.state.with { mut state => {
+        let glyphs: Vec<PlacedGlyph> = Vec.with_capacity(laid.glyphs.len())
+        for one in laid.glyphs {
+            let id = state.number(GlyphKey { face: one.face, glyph: one.glyph, size, weight: style.weight })
+            glyphs.push(PlacedGlyph { id, x: one.x, y: one.y })
+        }
+        let main = (first ?? 0).to_u64()
+        let (ascent, descent, upem) = (state.faces.faces[main].ascent, state.faces.faces[main].descent, state.faces.faces[main].upem)
+        let shaped = ShapedText { glyphs, width: laid.pen, ascent: ascent * style.size / upem, descent: descent * style.size / upem, truncated }
+        state.keep(words, style, max_width, first, shaped)
+        shaped
+    } }
+}
+
+/// The longest beginning of a text that fits together with three dots.
+priv fn cut(text: Text, words: str, style: TypeStyle, most: f32, levels: Vec<u8>, first: Option<u16>, last: u64) -> Laid needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    while at < words.len() && at <= last {
+        ends.push(at)
+        at = std.text.next_grapheme(words, at)
+    }
+    for back in 0..ends.len() {
+        let end = ends[ends.len() - 1 - back]
+        let kept: str = "${words[..end]}…"
+        let laid = lay(text, kept, style, levels, first, false)
+        if laid.pen <= most { return laid }
+    }
+    Laid { glyphs: [], pen: 0.0, advances: [] }
+}
+
+/// The byte where the first cluster starts that has no room any more, or the text's end.
+priv fn Laid.last_cut(mut laid: Laid, most: f32, end: u64) -> u64 {
+    laid.advances.sort_by { a, b => a.0.cmp(b.0) }
+    let pen: f32 = 0.0
+    let after: u64 = 0
+    for i in 0..laid.advances.len() {
+        if pen <= most { after = i + 1 }
+        pen += laid.advances[i].1
+    }
+    if after < laid.advances.len() { laid.advances[after].0 } else { end }
+}
+
+priv fn lay(text: Text, words: str, style: TypeStyle, levels: Vec<u8>, first: Option<u16>, measure: bool) -> Laid needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+    let pieces = text.state.with { mut state => pieces_of(mut state, words, style.weight, levels, first) }
+    let laid = Laid { glyphs: [], pen: 0.0, advances: [] }
+    for piece in pieces { laid.add(words, piece, style, measure) }
+    laid
+}
+
+priv fn Laid.add(mut laid: Laid, words: str, piece: Piece, style: TypeStyle, measure: bool) needs { glyph.shape.HarfBuzz } {
+    let shaped = piece.shaper.shape(words, piece.start, piece.end, glyph.shape.Ask { flags: piece.flags, right_to_left: piece.right_to_left, script: piece.script, equal_digits: style.tabular })
+
+    let scale = style.size / piece.upem
+    let last: Option<u32> = .None
+    for i in 0..shaped.infos.len() {
+        let advance = shaped.positions[i].advance.to_f32() * scale
+        let cluster = shaped.infos[i].cluster
+        if last != .Some(cluster) {
+            if last is .Some(_) || laid.glyphs.len() > 0 { laid.pen += style.tracking }
+            last = .Some(cluster)
+            if measure { laid.advances.push((piece.start + cluster.to_u64(), style.tracking)) }
+        }
+        if measure {
+            let at = laid.advances.len() - 1
+            laid.advances[at] = (laid.advances[at].0, laid.advances[at].1 + advance)
+        }
+        let x = (laid.pen + shaped.positions[i].x.to_f32() * scale).round().to_i32()
+        let y = (-(shaped.positions[i].y.to_f32()) * scale).round().to_i32()
+        laid.glyphs.push(LaidGlyph { face: piece.face, glyph: shaped.infos[i].glyph, x, y })
+        laid.pen += advance
+    }
+}
+
+priv fn piece_of(mut state: State, run: FaceRun, weight: u16, right_to_left: bool, whole: u64) -> Piece needs { glyph.shape.HarfBuzz } {
+    let flags: u32 = 0
+    if run.start == 0 { flags = flags | glyph.shape.TEXT_STARTS }
+    if run.end == whole { flags = flags | glyph.shape.TEXT_ENDS }
+    let shaper = state.faces.shaper(run.face, weight)
+    Piece { face: run.face, shaper, upem: state.faces.faces[run.face.to_u64()].upem, start: run.start, end: run.end, right_to_left, script: run.script, flags }
+}
+
+/// The parts of a text from left to right. `levels` are those of the paragraphs of the text before it was cut.
+priv fn pieces_of(mut state: State, words: str, weight: u16, levels: Vec<u8>, first: Option<u16>) -> Vec<Piece> needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+    let main = first ?? 0
+    let end = words.len()
+    if is_plain(words) && state.faces.faces[main.to_u64()].covers_ascii {
+        let script: Option<glyph.shape.Script> = if has_letters(words) { glyph.shape.own_script('a') } else { .None }
+        return [piece_of(mut state, FaceRun { face: main, script, start: 0, end }, weight, false, end)]
+    }
+    let found: Vec<Piece> = []
+    let paragraphs = glyph.shape.paragraphs_of(words)
+    for i in 0..paragraphs.len() {
+        let p = paragraphs[i]
+        let level = if i < levels.len() { levels[i] } else { p.level }
+        let part: view str = words[p.start..p.end]
+        for stretch in glyph.shape.stretches_of(part, level) {
+            let right_to_left = stretch.level % 2 == 1
+            let runs = face_runs(mut state, words, p.start + stretch.start, p.start + stretch.end, right_to_left, first)
+            for k in 0..runs.len() {
+                let run = runs[if right_to_left { runs.len() - 1 - k } else { k }]
+                found.push(piece_of(mut state, run, weight, right_to_left, end))
+            }
+        }
+    }
+    found
+}
+
+@derive(Copy) priv struct FaceRun { face: u16, script: Option<glyph.shape.Script>, start: u64, end: u64 }
+
+priv fn extend(mut runs: Vec<FaceRun>, next: FaceRun) {
+    let count = runs.len()
+    if count > 0 && runs[count - 1].face == next.face && runs[count - 1].script == next.script { runs[count - 1].end = next.end } else { runs.push(next) }
+}
+
+/// Finds a face for each cluster of a stretch. Signs without a script of their own take that of the letters beside them.
+priv fn face_runs(mut state: State, words: str, from: u64, to: u64, right_to_left: bool, first: Option<u16>) -> Vec<FaceRun> needs { std.sys.Env, std.sys.Fs } {
+    let part: view str = words[from..to]
+    let clusters: Vec<Vec<u32>> = []
+    let starts: Vec<u64> = []
+    let own: Vec<Option<glyph.shape.Script>> = []
+    let at: u64 = 0
+    while at < part.len() {
+        let next = std.text.next_grapheme(part, at)
+        let cluster: Vec<u32> = []
+        let script: Option<glyph.shape.Script> = .None
+        let one: view str = part[at..next]
+        for c in one.chars() {
+            let c: u32 = c
+            if script is .None { script = glyph.shape.own_script(c) }
+            cluster.push(c)
+        }
+        starts.push(from + at)
+        clusters.push(move cluster)
+        own.push(script)
+        at = next
+    }
+    let count = clusters.len()
+    let following: Vec<Option<glyph.shape.Script>> = [Option<glyph.shape.Script>.None for _ in 0..count]
+    for back in 1..count {
+        let k = count - 1 - back
+        following[k] = if own[k + 1] is .Some(_) { own[k + 1] } else { following[k + 1] }
+    }
+    let runs: Vec<FaceRun> = []
+    let previous: Option<glyph.shape.Script> = .None
+    for k in 0..count {
+        let letters = clusters[k].len()
+        let lead = clusters[k][0]
+        let script = own[k]
+        if script is .None {
+            let next = following[k]
+            if previous is .Some(p) && glyph.shape.uses(p, lead) { script = previous }
+            else if next is .Some(n) && glyph.shape.uses(n, lead) { script = next }
+            else if previous is .Some(_) { script = previous }
+            else { script = next }
+        }
+        previous = script
+        let start = starts[k]
+        let end = if k + 1 < count { starts[k + 1] } else { to }
+        if right_to_left { for i in 0..letters { if glyph.shape.mirror_of(clusters[k][i]) is .Some(mirror) { clusters[k].push(mirror) } } }
+        if clusters[k].len() > 1 {
+            let whole = state.faces.for_cluster(clusters[k], face_before(runs), first)
+            if whole is .Some(face) {
+                extend(mut runs, FaceRun { face, script, start, end })
+                continue
+            }
+        }
+        // No face has all of it, so each character goes by itself, with its selector if it has one.
+        let here = start
+        let i: u64 = 0
+        while i < letters {
+            let long: u64 = if i + 1 < letters && is_selector(clusters[k][i + 1]) { 2 } else { 1 }
+            let before = face_before(runs)
+            let face: Option<u16> = if long == 2 { state.faces.for_cluster(clusters[k][i..i + 2], before, first) } else { .None }
+            if face is .None { face = state.faces.for_character(clusters[k][i], before, first) }
+            let next = here
+            for n in i..i + long { next += utf8_len(clusters[k][n]) }
+            extend(mut runs, FaceRun { face: face ?? 0, script, start: here, end: next })
+            here = next
+            i += long
+        }
+    }
+    runs
+}
+priv fn face_before(runs: Vec<FaceRun>) -> Option<u16> { if runs.len() > 0 { Option.Some(runs[runs.len() - 1].face) } else { .None } }
+priv fn utf8_len(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x1_0000 { 3 } else { 4 } }

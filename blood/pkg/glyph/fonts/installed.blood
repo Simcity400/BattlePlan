@@ -1,0 +1,84 @@
+/// The fonts installed on this computer, found where the system keeps them.
+namespace glyph.fonts
+
+/// Adds the faces of every font file below a folder. What can't be read is left out.
+priv fn list_folder(folder: str, mut into: Vec<Listed>, mut seen: Set<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
+    if std.os.target() is .Windows { entries.sort_by { a, b => in_windows_order(a.name, b.name) } }
+    for entry in entries {
+        let path = std.path.join(folder, entry.name)
+        let kind = entry.kind
+        if kind is .Symlink {
+            // A link counts once, by what it leads to.
+            path = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => continue }
+            let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+            kind = stat.kind
+            if !seen.insert(path.clone()) { continue }
+        } else if seen.len() > 0 && !seen.insert(path.clone()) { continue }
+        if kind is .File { if is_font(entry.name) { list_file(path, mut into) } }
+        else if kind is .Dir { list_folder(path, mut into, mut seen) }
+    }
+}
+
+priv fn is_font(name: str) -> bool {
+    for end in [".ttf", ".ttc", ".TTF", ".TTC", ".otf", ".otc", ".OTF", ".OTC"] { if name.ends_with(end) && name.len() > 4 { return true } }
+    false
+}
+
+/// The order in which Windows lists a folder: by letters without their case.
+priv fn in_windows_order(a: str, b: str) -> Ordering {
+    let (x, y) = (std.text.upper(a), std.text.upper(b))
+    if x == y { a.cmp(b) } else { x.cmp(y) }
+}
+
+/// Adds the faces of one file. Returns whether it could be read.
+pub fn list_file(path: str, mut into: Vec<Listed>) -> bool needs { std.sys.Fs } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    list_faces(map.view_of(), .File(path.clone()), mut into)
+    let _ = try map.close()
+    true
+}
+
+/// Every installed face, then those that are built in.
+pub fn list_installed() -> Vec<Listed> needs { std.sys.Env, std.sys.Fs } {
+    let faces: Vec<Listed> = []
+    let seen: Set<str> = Set.new()
+    for folder in folders() { list_folder(folder, mut faces, mut seen) }
+    for face in move theme_faces() { faces.push(move face) }
+    faces
+}
+
+priv fn folders() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let found: Vec<str> = []
+    if std.os.target() is .Windows {
+        found.push(std.path.join(std.sys.Env.var("SYSTEMROOT") ?? "C:\\Windows", "Fonts"))
+        if std.sys.Env.var("USERPROFILE") is .Some(home) {
+            found.push(std.path.join(home, "AppData\\Local\\Microsoft\\Windows\\Fonts"))
+            found.push(std.path.join(home, "AppData\\Roaming\\Microsoft\\Windows\\Fonts"))
+        }
+        return found
+    }
+    font_config_folders()
+}
+
+/// The files on Windows that together cover most scripts, in the order they are asked. Reading these is quicker than all.
+priv const WINDOWS_STAND_INS: [str; 12] = [
+    "segoeui.ttf", "Nirmala.ttc", "msyh.ttc", "YuGothM.ttc", "malgun.ttf", "leelawui.ttf", "msjh.ttc", "ebrima.ttf", "gadugi.ttf",
+    "seguihis.ttf", "seguisym.ttf", "arial.ttf",
+]
+
+/// Stand-ins read one file at a time, as long as nobody has asked for all installed fonts.
+pub struct Quick { pub faces: Vec<Listed>, pub stand_ins: Vec<u64>, priv next: u64 }
+pub fn Quick.new() -> Quick { Quick { faces: [], stand_ins: [], next: 0 } }
+/// Reads the next file. False when there are no more.
+pub fn Quick.more(mut quick: Quick) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !(std.os.target() is .Windows) || quick.next == WINDOWS_STAND_INS.len() { return false }
+    let name = WINDOWS_STAND_INS[quick.next]
+    quick.next += 1
+    if std.sys.Env.var("WINDIR") is .Some(windows) {
+        let before = quick.faces.len()
+        let path = std.path.join(std.path.join(windows, "Fonts"), name)
+        if list_file(path, mut quick.faces) { for at in stand_ins_of(quick.faces, before) { quick.stand_ins.push(at) } }
+    }
+    true
+}

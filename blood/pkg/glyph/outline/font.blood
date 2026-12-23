@@ -22,10 +22,10 @@ pub struct Font {
     priv characters: Characters
 }
 
-priv const TRUE_TYPE: u32 = 0x0001_0000
-priv const TRUE: u32 = 0x7472_7565
-priv const OTTO: u32 = 0x4f54_544f
-priv const TTCF: u32 = 0x7474_6366
+pub const TRUE_TYPE: u32 = 0x0001_0000
+pub const TRUE: u32 = 0x7472_7565
+pub const OTTO: u32 = 0x4f54_544f
+pub const TTCF: u32 = 0x7474_6366
 
 /// How many faces the file holds.
 pub fn faces_in(file: [u8]) -> u32 {

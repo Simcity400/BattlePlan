@@ -1,0 +1,242 @@
+/// A list of faces with their names, and the choice among them by the rules of style sheets, as fontdb 0.24.0 takes it.
+namespace glyph.fonts
+
+@derive(Copy, Eq)
+pub enum Slant { Upright, Italic, Oblique }
+
+/// Where a face's file lies.
+@derive(Eq)
+pub enum Place { BuiltIn(u32), File(str) }
+
+pub struct Listed {
+    pub place: Place
+    pub index: u32
+    /// The one in American English comes first.
+    pub families: Vec<str>
+    pub slant: Slant
+    pub weight: u16
+    /// 1 to 9, from narrow to wide; 5 is the usual one.
+    pub width: u16
+    pub monospace: bool
+}
+
+/// The records of a face's tables, sorted by name in every sound file. An unsorted one hides some of them.
+priv struct Tables { file: [u8], list: [u8] }
+
+priv fn Tables.read(file: [u8], index: u32) -> Tables from { file } fails { glyph.outline.Broken } {
+    let start: u64 = 0
+    let kind = glyph.outline.u32_at(file, 0)?
+    if kind == glyph.outline.TTCF {
+        let count = glyph.outline.u32_at(file, 8)?
+        let _ = glyph.outline.part(file, 12, count.to_u64() * 4)?
+        if index >= count { fail glyph.outline.Broken {} }
+        start = glyph.outline.u32_at(file, 12 + index.to_u64() * 4)?.to_u64()
+        if start < 12 + count.to_u64() * 4 { fail glyph.outline.Broken {} }
+        kind = glyph.outline.u32_at(file, start)?
+    } else if index != 0 { fail glyph.outline.Broken {} }
+    if kind != glyph.outline.TRUE_TYPE && kind != glyph.outline.TRUE && kind != glyph.outline.OTTO { fail glyph.outline.Broken {} }
+    let count = glyph.outline.u16_at(file, start + 4)?.to_u64()
+    Tables { file, list: glyph.outline.part(file, start + 12, count * 16)? }
+}
+priv fn Tables.find(tables: Tables, tag: u32) -> Option<[u8]> from { tables } {
+    let low: u64 = 0
+    let high = tables.list.len() / 16
+    while low < high {
+        let middle = (low + high) / 2
+        let here = glyph.outline.u32_at(tables.list, middle * 16) ?? 0
+        if here < tag { low = middle + 1 }
+        else if here > tag { high = middle }
+        else {
+            let from = (glyph.outline.u32_at(tables.list, middle * 16 + 8) ?? 0).to_u64()
+            let len = (glyph.outline.u32_at(tables.list, middle * 16 + 12) ?? 0).to_u64()
+            return (try glyph.outline.part(tables.file, from, len)).ok()
+        }
+    }
+    .None
+}
+
+/// Adds the faces of one file. Those without a name that can be read are left out.
+pub fn list_faces(file: [u8], place: Place, mut into: Vec<Listed>) {
+    let count: u32 = 1
+    if (glyph.outline.u32_at(file, 0) ?? 0) == glyph.outline.TTCF { count = glyph.outline.u32_at(file, 8) ?? 1 }
+    for index in 0..count {
+        let tables = Tables.read(file, index) catch { glyph.outline.Broken {} => continue }
+        let families = names_of(tables) ?? { continue }
+        let (slant, weight, width) = style_of(tables)
+        let monospace = false
+        if tables.find(0x706f_7374) is .Some(post) {
+            monospace = post.len() < 16 || (glyph.outline.u32_at(post, 12) ?? 1) != 0
+            let leans = post.len() < 8 || (glyph.outline.u32_at(post, 4) ?? 1) != 0
+            if slant == .Upright && leans { slant = .Italic }
+        }
+        into.push(Listed { place: place.clone(), index, families, slant, weight, width, monospace })
+    }
+}
+
+priv fn style_of(tables: Tables) -> (Slant, u16, u16) {
+    let usual = (Slant.Upright, 400u16, 5u16)
+    let .Some(os2) = tables.find(0x4f53_2f32) else { return usual }
+    let version = glyph.outline.u16_at(os2, 0) ?? 0xffff
+    let least: u64 = if version == 0 { 78 } else if version == 1 { 86 } else if version <= 4 { 96 } else if version == 5 { 100 } else { return usual }
+    if os2.len() < least { return usual }
+    let flags = glyph.outline.u16_at(os2, 62) ?? 0
+    let width = glyph.outline.u16_at(os2, 6) ?? 5
+    let slant: Slant = if flags & 1 != 0 { .Italic } else if version >= 4 && flags & 0x200 != 0 { .Oblique } else { .Upright }
+    (slant, glyph.outline.u16_at(os2, 4) ?? 0, if width >= 1 && width <= 9 { width } else { 5 })
+}
+
+priv const FAMILY: u16 = 1
+priv const POSTSCRIPT: u16 = 6
+priv const TYPOGRAPHIC_FAMILY: u16 = 16
+
+@derive(Copy)
+priv struct Name { platform: u16, encoding: u16, language: u16, kind: u16, text: [u8] }
+priv fn Name.is_unicode(name: Name) -> bool { name.platform == 0 || (name.platform == 3 && name.encoding <= 1) }
+priv fn Name.is_mac_roman(name: Name) -> bool { name.platform == 1 && name.encoding == 0 }
+priv fn Name.is_american(name: Name) -> bool { (name.platform == 3 && name.language == 0x0409) || (name.platform == 1 && name.encoding == 0 && name.language == 0) }
+/// Its text, `.None` for one that is none.
+priv fn Name.read(name: Name) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    if name.is_unicode() {
+        let at: u64 = 0
+        while at + 1 < name.text.len() {
+            let unit = (glyph.outline.u16_at(name.text, at) ?? 0).to_u32()
+            at += 2
+            if unit >= 0xd800 && unit < 0xe000 {
+                let low = (glyph.outline.u16_at(name.text, at) ?? 0).to_u32()
+                if unit >= 0xdc00 || at + 1 >= name.text.len() || low < 0xdc00 || low >= 0xe000 { return .None }
+                at += 2
+                unit = 0x1_0000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
+            }
+            glyph.shape.push_char(mut out, unit)
+        }
+    } else if name.is_mac_roman() {
+        for b in name.text { glyph.shape.push_char(mut out, if b < 128 { mac_control(b) } else { MAC_ROMAN[(b - 128).to_u64()].to_u32() }) }
+    } else { return .None }
+    .Some(std.text.from_utf8_lossy(out))
+}
+/// Apple's signs for its keys lie among the control characters.
+priv fn mac_control(b: u8) -> u32 { if b == 0x11 { 0x2318 } else if b == 0x12 { 0x21e7 } else if b == 0x13 { 0x2325 } else if b == 0x14 { 0x2303 } else { b.to_u32() } }
+
+priv fn names_in(table: [u8]) -> Vec<Name> from { table } fails { glyph.outline.Broken } {
+    let version = glyph.outline.u16_at(table, 0)?
+    let count = glyph.outline.u16_at(table, 2)?.to_u64()
+    let texts = glyph.outline.u16_at(table, 4)?.to_u64()
+    let at: u64 = 6
+    if version == 1 {
+        let tags = glyph.outline.u16_at(table, 6)?.to_u64() * 4
+        if tags > 0xffff { fail glyph.outline.Broken {} }
+        at = 8 + tags
+    } else if version != 0 { fail glyph.outline.Broken {} }
+    let list = glyph.outline.part(table, at, count * 12)?
+    let storage = glyph.outline.rest(table, std.num.max(texts, at + count * 12))?
+    let found: Vec<Name> = []
+    for i in 0..count {
+        let platform = glyph.outline.u16_at(list, i * 12)?
+        let len = glyph.outline.u16_at(list, i * 12 + 8)?.to_u64()
+        let start = glyph.outline.u16_at(list, i * 12 + 10)?.to_u64()
+        // The first damaged record ends the list.
+        if platform > 4 { break }
+        let text = glyph.outline.part(storage, start, len) ?? { break }
+        found.push(Name { platform, encoding: glyph.outline.u16_at(list, i * 12 + 2)?, language: glyph.outline.u16_at(list, i * 12 + 4)?, kind: glyph.outline.u16_at(list, i * 12 + 6)?, text })
+    }
+    found
+}
+
+priv fn names_of(tables: Tables) -> Option<Vec<str>> {
+    let .Some(table) = tables.find(0x6e61_6d65) else { return .None }
+    let names = names_in(table) catch { glyph.outline.Broken {} => return .None }
+    let families = families_in(names, TYPOGRAPHIC_FAMILY)
+    if families.len() == 0 { families = families_in(names, FAMILY) }
+    if families.len() == 0 { return .None }
+    for name in names {
+        if name.kind == POSTSCRIPT && (name.is_unicode() || name.is_mac_roman()) { return if name.read() is .Some(_) { .Some(move families) } else { .None } }
+    }
+    .None
+}
+priv fn families_in(names: Vec<Name>, kind: u16) -> Vec<str> {
+    let found: Vec<str> = []
+    let american: Option<u64> = .None
+    for name in names {
+        if name.kind != kind || !name.is_unicode() { continue }
+        if name.read() is .Some(text) {
+            if american is .None && name.is_american() { american = .Some(found.len()) }
+            found.push(text.clone())
+        }
+    }
+    if american is .None {
+        for name in names {
+            if name.kind != kind || !name.is_mac_roman() { continue }
+            if name.read() is .Some(text) {
+                if name.is_american() { american = .Some(found.len()) }
+                found.push(text.clone())
+                break
+            }
+        }
+    }
+    if american is .Some(at) {
+        if at != 0 {
+            let first = found[0].clone()
+            found[0] = found[at].clone()
+            found[at] = first
+        }
+    }
+    found
+}
+
+/// The upright face of a family that comes nearest to a weight, by its place in the list.
+pub fn nearest(faces: Vec<Listed>, family: str, weight: u16) -> Option<u64> {
+    let left: Vec<u64> = []
+    for i in 0..faces.len() { for name in faces[i].families { if name == family {
+        left.push(i)
+        break
+    } } }
+    if left.len() == 0 { return .None }
+    let width = near_width(faces, left)
+    left.retain { i => faces[i].width == width }
+    let slant: Slant = .Italic
+    for i in left { if faces[i].slant == .Oblique && slant == .Italic { slant = .Oblique } else if faces[i].slant == .Upright { slant = .Upright } }
+    left.retain { i => faces[i].slant == slant }
+    let chosen = near_weight(faces, left, weight)
+    for i in left { if faces[i].weight == chosen { return .Some(i) } }
+    .None
+}
+/// The usual width, else the widest of the narrow ones, else the narrowest of the wide ones.
+priv fn near_width(faces: Vec<Listed>, left: Vec<u64>) -> u16 {
+    let narrow: u16 = 0
+    let wide: u16 = 0xffff
+    for i in left {
+        let width = faces[i].width
+        if width == 5 { return 5 }
+        if width < 5 { narrow = std.num.max(narrow, width) } else { wide = std.num.min(wide, width) }
+    }
+    if narrow > 0 { narrow } else { wide }
+}
+priv fn near_weight(faces: Vec<Listed>, left: Vec<u64>, weight: u16) -> u16 {
+    let below: Option<u16> = .None
+    let above: Option<u16> = .None
+    let has_400 = false
+    let has_500 = false
+    for i in left {
+        let here = faces[i].weight
+        if here == weight { return weight }
+        if here == 400 { has_400 = true }
+        if here == 500 { has_500 = true }
+        if here < weight { below = .Some(std.num.max(below ?? 0, here)) } else { above = .Some(std.num.min(above ?? 0xffff, here)) }
+    }
+    if weight >= 400 && weight < 450 && has_500 { return 500 }
+    if weight >= 450 && weight <= 500 && has_400 { return 400 }
+    if weight <= 500 { below ?? (above ?? 0) } else { above ?? (below ?? 0) }
+}
+
+/// The upper half of Apple's Roman letters.
+priv const MAC_ROMAN: [u16; 128] = [
+    0x00C4, 0x00C5, 0x00C7, 0x00C9, 0x00D1, 0x00D6, 0x00DC, 0x00E1, 0x00E0, 0x00E2, 0x00E4, 0x00E3, 0x00E5, 0x00E7, 0x00E9, 0x00E8,
+    0x00EA, 0x00EB, 0x00ED, 0x00EC, 0x00EE, 0x00EF, 0x00F1, 0x00F3, 0x00F2, 0x00F4, 0x00F6, 0x00F5, 0x00FA, 0x00F9, 0x00FB, 0x00FC,
+    0x2020, 0x00B0, 0x00A2, 0x00A3, 0x00A7, 0x2022, 0x00B6, 0x00DF, 0x00AE, 0x00A9, 0x2122, 0x00B4, 0x00A8, 0x2260, 0x00C6, 0x00D8,
+    0x221E, 0x00B1, 0x2264, 0x2265, 0x00A5, 0x00B5, 0x2202, 0x2211, 0x220F, 0x03C0, 0x222B, 0x00AA, 0x00BA, 0x03A9, 0x00E6, 0x00F8,
+    0x00BF, 0x00A1, 0x00AC, 0x221A, 0x0192, 0x2248, 0x2206, 0x00AB, 0x00BB, 0x2026, 0x00A0, 0x00C0, 0x00C3, 0x00D5, 0x0152, 0x0153,
+    0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0x00F7, 0x25CA, 0x00FF, 0x0178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+    0x2021, 0x00B7, 0x201A, 0x201E, 0x2030, 0x00C2, 0x00CA, 0x00C1, 0x00CB, 0x00C8, 0x00CD, 0x00CE, 0x00CF, 0x00CC, 0x00D3, 0x00D4,
+    0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC, 0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
+]

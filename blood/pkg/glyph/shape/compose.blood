@@ -85,7 +85,7 @@ priv fn joined(pieces: Vec<Piece>) -> str {
     std.text.from_utf8_lossy(out)
 }
 
-priv fn push_char(mut out: std.bytes.Bytes, c: u32) {
+pub fn push_char(mut out: std.bytes.Bytes, c: u32) {
     if c < 0x80 { out.push_byte(c.to_u8()) }
     else if c < 0x800 {
         out.push_byte((0xc0 | (c >> 6)).to_u8())
