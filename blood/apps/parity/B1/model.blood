@@ -1,6 +1,337 @@
+/// The twin of `model` in reference_model.rs.
 namespace parity.b1
-pub fn air(mut r: Draws, mut o: str) {}
-pub fn model(mut r: Draws, mut o: str) {}
-pub fn battles(mut r: Draws, mut o: str) {}
-pub fn wars(mut r: Draws, mut o: str) {}
-pub fn peace(mut r: Draws, mut o: str) {}
+
+priv fn order_number(order: Ordering) -> i8 { if order is .Less { -1 } else if order is .Equal { 0 } else { 1 } }
+priv fn fraction(x: Result<game.model.apm.Minutes, std.Overflow>) -> Option<(uint.U128, uint.U128)> { if x is .Ok(own) { .Some((own.num, own.den)) } else { .None } }
+priv const FREQUENCIES: [u64; 6] = [0, 1, 1000, 10_000_000, std.u64.MAX, 3_579_545]
+
+pub fn model(mut r: Draws, mut o: str) {
+    for _ in 0..3000 { round_of(mut r, mut o) }
+    o.push("words ${p(game.model.decisions.NO_SELECTION_COST)} ${p(game.model.division_career.KILLS_UNKNOWN)} ${p(game.model.chart_markers.POWER_SPEND_MARKERS)} ${all(game.model.diplomacy.PACT_TOKENS)} ${game.model.operatives.NULL_CAPTURE_HOUR} ${all(game.model.leader_career.LAND_SKILL_ICONS)} ${all(game.model.leader_career.NAVY_SKILL_ICONS)}\n")
+}
+
+priv fn round_of(mut r: Draws, mut o: str) {
+    let a = r.long()
+    let b = r.long()
+    let c = r.long()
+    let x = r.int()
+    let y = r.int()
+    let hour = r.hour()
+    let small = r.below(500).to_i32()
+    o.push("autonomy $a $b $c ${game.model.autonomy.progress_milli(a, b, c)} ${game.model.autonomy.progress_milli(small.to_i64(), 100, 400)} ${p(game.model.autonomy.is_active_subject(x, y, r.below(2).to_u8(), hour))}\n")
+    let ranges = r.many(4, { mut r =>
+        let from = r.below(200).to_i64() - 100
+        (from, r.below(200).to_i64() - 100)
+    })
+    let low = r.below(100).to_i64() - 80
+    let inner = game.model.chart_markers.bop_interior_thresholds(ranges, low, r.below(100).to_i64())
+    let reason = r.word()
+    let delta = r.maybe({ mut r => r.long() })
+    o.push("markers ${game.model.chart_markers.bop_range_side(a, b)} ${p(inner)} ${p(game.model.chart_markers.format_threat_group(reason, delta, r.below(4)))}\n")
+    clock_time(mut r, mut o)
+    killed(mut r, mut o, x, y)
+    lifecycles(mut r, mut o)
+
+    let token = if r.one_in(3) { r.below(0x5000).to_u32() } else { game.model.diplomacy.RELATIONS[r.below(17)].id() }
+    let first = r.below(3).to_u32()
+    let normal = game.model.diplomacy.normalize_pact(token, first, r.below(3).to_u32())
+    o.push("relation $token ${p(game.model.diplomacy.shown_title_key(token))} ${p(try game.model.diplomacy.relation_title_key(token, "word"))} ${p(game.model.diplomacy.pact_kind_words(token))} ${p(game.model.diplomacy.is_mutual_pact(token))} ${p(game.model.diplomacy.incoming_first_pact(token))} ${p(game.model.diplomacy.canonical_pact_kind(token))} ${p(normal)} ${game.model.diplomacy.pact_kind_order(token)}\n")
+
+    let thresholds = r.many(4, { mut r => r.below(900).to_i64() })
+    let level = try game.model.division_career.experience_level(thresholds, r.below(1000).to_i64())
+    o.push("career ${game.model.division_career.enemy_killed_men(a)} ${game.model.division_career.manpower_sum([x, y, small])} ${game.model.division_career.normalized_experience(a, small)} ${game.model.division_career.normalized_experience(b, x)} ${p(level)} ${p(game.model.division_career.experience_level_key(small))} ${p(game.model.division_career.unidentified_awards(small - 100, r.below(300).to_u32()))}\n")
+    let high = r.next()
+    let history = uint.U128.from_halves(high, r.next())
+    let award = r.one_in(3)
+    let status = game.model.division_career.history_status(award, r.below(30).to_i32())
+    let told = try game.model.division_career.history_event_key(r.below(30).to_i32() - 2, "own")
+    let event: Result<str, game.Refused> = match told { .Ok(bytes) => .Ok(std.text.from_utf8_lossy(bytes)), .Err(why) => .Err(why.clone()) }
+    let primary = r.many(3, { mut r => r.below(2).to_u32() })
+    let secondary = r.many(2, { mut r => r.below(2).to_u32() })
+    o.push("history $history ${game.model.division_career.history_division(history)} ${game.model.division_career.history_list(history)} ${game.model.division_career.history_ordinal(history)} ${p(status)} ${p(event)} ${p(game.model.division_career.single_side_country(primary, secondary))}\n")
+
+    let steps: Vec<Result<i64, str>> = r.many(5, { mut r => step_of(mut r) })
+    let totals = try game.model.doctrines.cumulative_thresholds(steps)
+    let ceiling: Option<i64> = if totals is .Ok(own) { game.model.doctrines.track_ceiling(own) } else { .None }
+    o.push("doctrine ${p(totals)} ${p(ceiling)}\n")
+    plans(mut r, mut o, x, y, hour, small)
+    leaders(mut r, mut o)
+    at_sea(mut r, mut o, a, b, x, y, hour, small, token)
+    rest(mut r, mut o, a, b, c, x, y, hour, small)
+    production(mut r, mut o)
+    economy(mut r, mut o)
+}
+
+priv fn clock_time(mut r: Draws, mut o: str) {
+    let minutes = game.model.apm.Minutes.ZERO
+    for _ in 0..r.below(4) {
+        let other = minutes
+        let ticks = uint.U128.ZERO
+        if r.one_in(4) {
+            let wide = uint.U128.from_u64(r.next())
+            ticks = wide.shl(r.below(60))
+        } else {
+            ticks = uint.U128.from_u64(r.below(1u64 << 40))
+        }
+        let frequency = FREQUENCIES[r.below(6)]
+        let added = try minutes.add_ticks(ticks, frequency)
+        let orders = r.below(100_000)
+        let rate = minutes.rate_units(orders, r.below(6).to_u8())
+        o.push("minutes $ticks $frequency ${p(added)} ${minutes.num} ${minutes.den} ${p(minutes.is_positive())} ${p(minutes.to_f64())} ${p(rate)} ${p(minutes.seconds_units(r.below(6).to_u8()))} ${p(fraction(try minutes.minus(other)))} ${p(fraction(try other.minus(minutes)))}\n")
+    }
+}
+
+priv fn who(mut r: Draws) -> (u32, u32) {
+    let slot = r.below(4).to_u32()
+    (slot, r.below(2).to_u32())
+}
+priv fn killed(mut r: Draws, mut o: str, x: i32, y: i32) {
+    let a0 = r.below(1u64 << 24).to_u32()
+    let a1 = r.below(1u64 << 24).to_u32()
+    let b0 = r.next().to_u32()
+    let key = game.model.casualties.Lifetime { a: (a0, a1), b: (b0, r.below(9).to_u32()), start: x }
+    let back = game.model.casualties.Lifetime.of(key.key())
+    let sorted = game.model.casualties.Lifetime.canonical(key.b, key.a, y)
+    o.push("lifetime ${key.key()} ${p(back.a)} ${p(back.b)} ${back.start} ${p(sorted.a)} ${p(sorted.b)} ${sorted.start}\n")
+    let war = r.maybe({ mut r => r.word() })
+    let grouping = game.model.casualties.Grouping { first: 1, last: 2, war, ambiguous: r.one_in(2) }
+    let attribution: u8 = match grouping.attribution() { .One => 0, .Ambiguous => 1, .None => 2 }
+    o.push("attribution $attribution\n")
+    let counters = r.many(8, { mut r =>
+        let one = who(mut r)
+        let two = who(mut r)
+        let taken = r.maybe({ mut r =>
+            let first = r.long()
+            (first, r.long())
+        })
+        game.model.casualties.Counter { a: one, b: two, taken }
+    })
+    let sums = game.model.casualties.fold_pairs(counters, { slot, id => !(slot == 3 && id == 1) }, { slot, id => slot == 2 && id == 0 })
+    o.push("pairs ${p([((pair.by, pair.to), pair.sum.dealt, pair.sum.incomplete) for pair in sums])}\n")
+    let names: [str; 3] = ["Spain", "Spain (to 1939)", "France"]
+    let items: Vec<game.model.casualties.LabelEntry> = r.many(6, { mut r =>
+        let label = names[r.below(3)].clone()
+        game.model.casualties.LabelEntry { label, departed_date: r.maybe({ mut r => "1939" }), fallback_suffix: "" }
+    })
+    for at in 0..items.len() { items[at].fallback_suffix = "${at / 2}" }
+    o.push("labels ${p(game.model.casualties.disambiguate_labels(items))}\n")
+
+    let listings = r.many(8, { mut r =>
+        let first = r.below(40).to_i32()
+        let one = r.below(6).to_u32()
+        let two = r.below(6).to_u32() + 3
+        game.model.civil_wars.Listing { a: one, b: two, first, last: first + r.below(6).to_i32() }
+    })
+    for group in game.model.civil_wars.group_episodes(move listings) {
+        let spans = game.model.civil_wars.side_spans(group)
+        o.push("civil war ${p([((one.a, one.b), one.first, one.last) for one in group])} ${p([(one.holder, one.first, one.last) for one in spans])} ${p(game.model.civil_wars.side_order(spans))} ${p(game.model.civil_wars.episode_id(group[0].first, group[0].a))}\n")
+    }
+    let owned = r.maybe({ mut r => r.below(3).to_i64() - 1 })
+    o.push("at war ${p(game.model.civil_wars.is_at_war(owned, r.maybe({ mut r => r.below(3).to_i64() - 1 })))}\n")
+}
+
+priv fn step_of(mut r: Draws) -> Result<i64, str> { if r.one_in(9) { .Err(r.word()) } else if r.one_in(9) { .Ok(r.long()) } else { .Ok(r.below(1000).to_i64()) } }
+priv fn members(mut r: Draws) -> Vec<game.model.factions.Member> {
+    r.many(8, { mut r =>
+        let country = r.below(6).to_u32()
+        game.model.factions.Member { country, faction: r.below(5) }
+    })
+}
+priv fn end_of(mut r: Draws) -> [Option<u64>; 2] {
+    let first = r.maybe({ mut r => r.below(2) })
+    [first, r.maybe({ mut r => r.below(2) })]
+}
+
+priv fn plans(mut r: Draws, mut o: str, x: i32, y: i32, hour: i32, small: i32) {
+    let last = match r.below(5) {
+        0 => 43_808_760
+        1 => game.model.elections.RESET_LAST_ELECTION
+        2 => x
+        _ => hour
+    }
+    let interval = r.maybe({ mut r => if r.one_in(5) { r.int() } else { r.below(120).to_i32() - 24 } })
+    let cache: Option<i32> = r.maybe({ mut r => r.maybe({ mut r => r.hour() }) }) ?? .None
+    o.push("election $last ${p(game.model.elections.needs_election_cache(last))} ${p(game.model.elections.last_election(last))} ${p(game.model.elections.next_election(last, interval, cache))}\n")
+
+    let factions: Set<u64> = Set.new()
+    for id in 1u64..=3 { let _ = factions.insert(id) }
+    let before = game.model.factions.active_membership(members(mut r), factions)
+    let now = game.model.factions.active_membership(members(mut r), factions)
+    o.push("factions ${p([(one.country, one.faction) for one in before])} ${p([(one.country, one.faction, one.joined) for one in game.model.factions.membership_changes(before, now)])}\n")
+
+    let total = if r.one_in(4) { r.long() } else { r.below(20_000_000).to_i64() }
+    let progress = r.maybe({ mut r =>
+        let raw = if r.one_in(4) { r.long() } else { r.below(20_000_000).to_i64() }
+        (raw, r.maybe({ mut r => if r.one_in(4) { r.long() } else { r.below(200_000).to_i64() } }))
+    })
+    let known = r.maybe({ mut r => total })
+    let figures = game.model.focus.progress_figures_fixed5(progress, known, r.one_in(4))
+    o.push("focus $total ${p((figures.elapsed_days, figures.permyriad, figures.days_left))} ${p(figures.missing)} ${game.model.focus.current_day(r.next().to_u32(), total)} ${game.model.focus.current_day(small.to_u32(), total)} ${p(game.model.focus.format_days_fixed5(total))}\n")
+    let read = end_of(mut r)
+    let dated = r.maybe({ mut r => y })
+    let start = if r.one_in(2) { read } else { end_of(mut r) }
+    o.push("guarantee ${p(game.model.guarantees.guarantee_date(x, dated, read, start))}\n")
+}
+
+priv fn at_sea(mut r: Draws, mut o: str, a: i64, b: i64, x: i32, y: i32, hour: i32, small: i32, token: u32) {
+    let known = r.one_in(2)
+    let counted = game.model.naval_losses.counting_from(known, r.maybe({ mut r => y }), hour)
+    let opening = r.maybe({ mut r => b })
+    o.push("naval month ${game.model.naval_losses.month_start(x)} ${game.model.naval_losses.month_index(x)} ${game.model.naval_losses.month_index(hour)} ${p(game.model.naval_losses.dotted_date(x))} ${p(counted)} ${game.model.naval_losses.month_opening(y, x)} ${p(game.model.naval_losses.month_delta(a, opening, y, hour))}\n")
+    let kind = r.below(2).to_u8()
+    let retention = r.maybe({ mut r => hour })
+    let whole = game.model.naval_losses.partial_note(kind, retention, r.below(4).to_i64() - 1)
+    let other = r.below(2).to_u8()
+    let lost = r.maybe({ mut r => if r.one_in(4) { r.long() } else { r.hour().to_i64() } })
+    let continuous = r.one_in(2)
+    let now = r.below(4).to_i64()
+    o.push("naval notes ${p(whole)} ${p(game.model.naval_losses.month_partial_note(other, lost, hour, continuous, now, r.below(3).to_i64()))}\n")
+    let back = game.model.naval_management.rejoins(r.below(3), { id => id == 2 })
+    let ships = r.many(9, { mut r => r.below(4) })
+    o.push("repair ${p(game.model.naval_management.composition_chosen(token, 5))} ${p(back)} ${p(game.model.naval_management.ships_by_task_force(ships))} ${game.model.naval_management.position(x.to_u32())}\n")
+    o.push("yard ${game.model.naval_yards.ship_maximum(a)} ${p(game.model.naval_yards.finite(a))} ${p(game.model.naval_yards.refit_cost(a))} ${p(game.model.naval_yards.share_hundredths(a, b))} ${p(game.model.naval_yards.share_hundredths(small.to_i64(), 400))}\n")
+}
+
+priv const CATEGORIES: [str; 16] = ["advisors", "ideas", "laws", "decisions", "diplomacy", "dailyCosts", "organisationUpkeep", "scriptEffects", "autonomy", "scientists", "traits", "promotions", "tactics", "raids", "ideas:x", "other"]
+
+priv fn rest(mut r: Draws, mut o: str, a: i64, b: i64, c: i64, x: i32, y: i32, hour: i32, small: i32) {
+    let bomb: Option<u32> = if game.model.nukes.type_token(small.to_u32() % 4) is .Some(token) { .Some(token.id()) } else { .None }
+    let mean = game.model.occupation.mean(a, r.below(5).to_i64() - 1)
+    let phase = r.below(6).to_i32()
+    let launched = game.model.raids.launched(phase, r.maybe({ mut r => r.long() }))
+    let successful = game.model.raids.successful(r.below(7).to_i32())
+    o.push("small ${game.model.nuclear_strikes.building_damage_raw([a, b, c])} ${p(bomb)} ${game.model.nukes.stockpile_total([x, y])} ${p(mean)} ${p(game.model.raids.finite(a))} ${p(launched)} ${p(successful)} ${p(game.model.raids.succeeded(5, r.below(7).to_i32()))}\n")
+    let cooldown = game.model.operatives.cooldown_remaining(r.below(3).to_u32(), x, y)
+    o.push("operative ${p(game.model.operatives.capture_progress(x, y, small))} ${p(game.model.operatives.capture_progress(hour, hour + small, 30))} $cooldown ${game.model.operatives.cooldown_remaining(1, hour + small, hour)} ${game.model.operatives.skill_progress(a, x)} ${game.model.operatives.skill_progress(small.to_i64() * 1000, r.below(4).to_i32() - 1)} ${p(game.model.operatives.terminal(small.to_u32() % 7))}\n")
+    let roster = r.below(2).to_u8()
+    let assignment = r.below(6).to_u32()
+    let variant = r.maybe({ mut r => r.below(2).to_u32() })
+    let operation = r.maybe({ mut r => r.below(2) })
+    o.push("operative at work ${p(game.model.operatives.working(roster, assignment, variant, operation))} ${p(game.model.operatives.mission_key(small.to_u32() % 11))} ${p(game.model.operatives.cooldown_key(small.to_u32() % 5))}\n")
+    let fighting = r.maybe({ mut r => r.one_in(2) })
+    let available = r.one_in(2)
+    let expires = r.maybe({ mut r => r.hour() })
+    let state: u8 = match game.model.wargoals.goal_state(fighting, available, expires, hour) { .AtWar => 0, .Ready => 1, .InUse => 2, .Expired => 3, .Unknown => 4 }
+    let upfront = r.one_in(4)
+    let cost = r.below(3).to_i64() - 1
+    o.push("goal $state ${p(game.model.wargoals.justification_paused(upfront, cost, r.maybe({ mut r => r.below(4).to_i64() - 2 })))}\n")
+    o.push("icon ${p(game.model.power_spending.category_icon(CATEGORIES[r.below(16)]))}\n")
+}
+
+priv fn lifecycle(state: game.model.decisions.Lifecycle) -> str {
+    match state {
+        .Active => "active"
+        .Available => "available"
+        .Completed => "completed"
+        .Failed { observed_hour } => "failed $observed_hour"
+        .Aborted => "aborted"
+        .ReEnableCooldown => "cooldown"
+        .Unsupported { raw } => "unsupported $raw"
+        .NotApplicable { reason } => "no $reason"
+        .NotRecorded { reason } => "unknown $reason"
+    }
+}
+priv fn held_lifecycle(at: u64) -> game.model.decisions.Lifecycle {
+    match at {
+        0 => .Active
+        1 => .Available
+        2 => .Completed
+        3 => .Failed { observed_hour: 3 }
+        4 => .Aborted
+        5 => .ReEnableCooldown
+        _ => .Unsupported { raw: 9 }
+    }
+}
+priv fn held_end(at: u64) -> game.model.decisions.EndKind { if at == 0 { .Completed } else if at == 1 { .Cancelled } else if at == 2 { .TimedOut } else { .Removed } }
+priv fn price(mut r: Draws) -> Option<Option<i64>> { r.maybe({ mut r => r.maybe({ mut r => if r.one_in(3) { 0 } else { r.long() } }) }) }
+priv fn cost_text(cost: game.model.decisions.CurrencyCost) -> str {
+    match cost {
+        .NoSelectionCost => "free"
+        .NotApplicable(why) => "no $why"
+        .NotRecorded(why) => "unknown $why"
+        .Known(spent) => "spent $spent"
+        .Partial { spent_raw, reason } => "at least $spent_raw $reason"
+    }
+}
+
+priv fn lifecycles(mut r: Draws, mut o: str) {
+    let container = r.maybe({ mut r => r.below(8).to_u8() })
+    let valid_operation = !r.one_in(5)
+    let expects_lifecycle = r.one_in(2)
+    let event_instance = r.maybe({ mut r => r.below(2).to_u32() })
+    let script_instance = if r.one_in(3) { r.maybe({ mut r => r.below(2).to_u32() }) } else { event_instance }
+    let event_lifecycle = r.maybe({ mut r => r.below(7).to_i32() })
+    let script_lifecycle = if r.one_in(3) { r.maybe({ mut r => r.below(7).to_i32() }) } else { event_lifecycle }
+    let resolved = game.model.decisions.resolve_lifecycle_change(game.model.decisions.LifecycleEvidence { container, valid_operation, expects_lifecycle, event_instance, script_instance, event_lifecycle, script_lifecycle, observed_hour: 77 })
+    o.push("lifecycle ${p(lifecycle(resolved))} ${p(resolved.is_applicable())}\n")
+    let end = r.maybe({ mut r => held_end(r.below(4)) })
+    let held = r.maybe({ mut r => held_lifecycle(r.below(7)) })
+    let timer = r.one_in(2)
+    let active = r.one_in(2)
+    let code: i32 = match game.model.decisions.resolve_card_status(end, timer, active, r.one_in(2), held) {
+        .Active => 0
+        .Available => 1
+        .Taken => 2
+        .Completed => 3
+        .Failed => 4
+        .Aborted => 5
+        .Cancelled => 6
+        .TimedOut => 7
+        .Removed => 8
+        .Unsupported(raw) => 100 + raw
+    }
+    o.push("card $code\n")
+    let costs = game.model.decisions.CostAccumulator.new()
+    for _ in 0..r.below(5) {
+        let chargeable = r.one_in(2)
+        let partial_read = r.one_in(6)
+        let political = price(mut r)
+        let command = price(mut r)
+        costs.push(game.model.decisions.CostReading { chargeable, partial_read, political, command })
+    }
+    o.push("costs ${p(cost_text(costs.political()))} ${p(cost_text(costs.command()))}\n")
+}
+
+priv fn service(start: game.model.leader_career.ServiceStart) -> str {
+    match start {
+        .Since { hour } => "since $hour"
+        .Before { hour } => "before $hour"
+        .Unknown { reason } => reason.clone()
+    }
+}
+priv fn rank(mut r: Draws) -> game.model.leader_career.LeaderRank {
+    let skill = r.maybe({ mut r => r.below(2).to_i32() })
+    let won = r.below(2)
+    let fought = r.below(2)
+    let components_sum = r.below(2).to_i64()
+    let name = r.maybe({ mut r => if r.below(2) == 0 { "Ada" } else { "Bo" } })
+    game.model.leader_career.LeaderRank { skill, won, fought, components_sum, name, handle: r.below(3) }
+}
+priv const PRIORS: [game.model.leader_career.PriorLeaders; 7] = [.BranchStart, .Gap, .Withheld, .Complete, .Truncated, .Unavailable, .NotRecorded]
+priv fn next_level(level: i32, top: i32) -> Option<Option<i32>> { if level > 6 { .None } else if level < top { .Some(.Some(level)) } else { .Some(.None) } }
+
+priv fn leaders(mut r: Draws, mut o: str) {
+    let prior = PRIORS[r.below(7)]
+    let first = game.model.leader_career.classify_service_start(5, prior)
+    let previous = r.maybe({ mut r => first.clone() })
+    o.push("service ${p(service(first))} ${p(service(game.model.leader_career.step_service_start(6, prior, previous)))} ${p(service(game.model.leader_career.step_service_start(7, .Complete, .Some(first.clone()))))}\n")
+    let raw = r.long()
+    let required = r.long()
+    let factor = game.model.leader_career.trait_experience_kind(r.below(3).to_u8()) is .Factor
+    let needed = game.model.leader_career.required_experience_raw(r.int())
+    let points = game.model.leader_career.experience_points_text(r.below(3_000_000).to_i64() - 1_500_000)
+    o.push("experience ${p(factor)} $needed ${game.model.leader_career.experience_whole(raw)} ${p(game.model.leader_career.experience_progress(raw, required))} ${p(game.model.leader_career.experience_points_text(raw))} ${p(points)} ${game.model.leader_career.portrait_category(r.below(4).to_u8())}\n")
+    let top = r.below(8).to_i32()
+    let highest = game.model.leader_career.maximum_skill(r.below(9).to_i32() - 1, { level => next_level(level, top) })
+    let held = r.maybe({ mut r =>
+        let hour = r.int()
+        (hour, r.below(3).to_u8())
+    })
+    o.push("skill ${p(highest)} ${p(game.model.leader_career.fold_trait_date(held, 9, r.below(3).to_u8()))}\n")
+    let a = rank(mut r)
+    let b = rank(mut r)
+    let one = r.int()
+    let two = r.int()
+    let three = r.int()
+    o.push("rank ${order_number(game.model.leader_career.leader_rank_cmp(a, b))} ${game.model.leader_career.components_sum([one, two, three, r.int()])}\n")
+}
