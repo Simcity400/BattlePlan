@@ -24,7 +24,7 @@ pub struct DisplayGrid {
 /// How many cells the grid has across and down.
 pub fn WeatherManager.display_grid_size() -> [u32; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let map = target(pointer_at_site(engine.parts.Map.SINGLETON_RVA), "weather display map absent or unreadable")?
-    let words = some(engine.memory.read<u64>(map.wrapping_add(engine.parts.Map.WIDTH)), "weather display dimensions unreadable")?
+    let words = some(engine.memory.read<u64>(map.wrapping_add(engine.parts.Map.WIDTH.offset)), "weather display dimensions unreadable")?
     let width = words.to_u32().to_i32() / 4
     let height = (words >> 32).to_u32().to_i32() / 4
     if width <= 0 || height <= 0 { fail engine.memory.Refused { why: "weather display grid has no cells" } }

@@ -87,6 +87,7 @@ priv fn pointer_word(list: engine.memory.List, index: u32, why: str) -> u64 need
 }
 
 /// The three lists of the game that name its countries.
+@derive(Copy)
 priv struct Roster { countries: engine.memory.List, tags: engine.memory.List, links: engine.memory.List, table: u64 }
 
 pub fn Country.walk(game_state: u64, mut output: Vec<CountryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {

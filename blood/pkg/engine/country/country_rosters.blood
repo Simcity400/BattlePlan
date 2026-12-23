@@ -32,7 +32,7 @@ pub struct CounterRosters { pub capture_sent_expeditionaries: bool, pub states: 
 pub struct EffectRosters { pub neighbors: Vec<u32> = [], pub policies: Vec<u32> = [] }
 
 /// Where the lists of one country lie: the states it owns, controls and claims, and its leaders on land and at sea.
-@derive(Copy, Eq)
+@derive(Eq)
 priv struct RosterSpans { states: [RosterSpan; 3], leaders: [RosterSpan; 2], sent: Option<RosterSpan> }
 
 /// The game's object with the characters of a country. `vtable` is where the method table of such an object lies.
