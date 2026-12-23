@@ -1,0 +1,277 @@
+/// Where a raid goes to and comes from, and who stands in its way there.
+namespace engine.air
+
+/// The province or state with a number, 0 for none.
+priv fn numbered(game_state: u64, id: u32, is_province: bool) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if id == 0 { return 0 }
+    let roster = tip_list(game_state, if is_province { engine.world.GameState.PROVINCES.offset } else { engine.world.GameState.STATES.offset }, 8)?
+    let .Some(at) = roster.element(id, 8) else { return 0 }
+    let pointer: u64 = tip(at, 0)?
+    if pointer == 0 { return 0 }
+    tip_table(pointer, if is_province { engine.world.Province.VTABLE_RVA } else { engine.world.State.VTABLE_RVA })?
+    let own: u32 = tip(pointer, if is_province { engine.world.Province.ID.offset } else { engine.world.State.ID.offset })?
+    if own != id { return refused("raid tooltip target identity mismatch")? }
+    pointer
+}
+
+/// The state and the province that a target stands for, 0 for none. A whole state stands for the province nearest to
+/// its centre.
+priv fn target_places(game_state: u64, scope: engine.world.RaidTargetRow) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_provincial = scope.building_flags & 1 != 0
+    let province = numbered(game_state, scope.province, true)?
+    let leader_province = numbered(game_state, scope.leader_province, true)?
+    let named_state = numbered(game_state, scope.state, false)?
+    let building = numbered(game_state, scope.building_location, is_provincial)?
+    let building_state = if building != 0 && is_provincial { tip<u64>(building, engine.world.Province.STATE.offset)? } else { building }
+    let state = if named_state != 0 { named_state }
+        else if province != 0 { tip<u64>(province, engine.world.Province.STATE.offset)? }
+        else if leader_province != 0 { tip<u64>(leader_province, engine.world.Province.STATE.offset)? }
+        else { building_state }
+    let place = if province != 0 { province }
+        else if building != 0 && is_provincial { building }
+        else if leader_province != 0 { leader_province }
+        else if named_state != 0 { nearest_province(named_state)? }
+        else if building_state != 0 { nearest_province(building_state)? }
+        else { 0 }
+    (state, place)
+}
+/// The game's distances wrap.
+priv fn nearest_province(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let template: u64 = tip(state, engine.world.State.TEMPLATE.offset)?
+    let x: i32 = tip(template, 0x148)?
+    let y: i32 = tip(template, 0x14c)?
+    let roster = tip_list(state, engine.world.State.PROVINCES.offset, 8)?
+    let best: Option<(u64, i32)> = .None
+    for index in 0..roster.count {
+        let province: u64 = tip(tip_element(roster, index, 8)?, 0)?
+        let definition: u64 = tip(province, engine.world.Province.DEFINITION.offset)?
+        let dx = tip<i32>(definition, 0xb8)?.wrapping_sub(x)
+        let dy = tip<i32>(definition, 0xbc)?.wrapping_sub(y)
+        let distance = dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy))
+        let is_nearer = if best is .Some(held) { distance < held.1 } else { true }
+        if is_nearer { best = .Some((province, distance)) }
+    }
+    need(best, "raid tooltip target state has no provinces")?.0
+}
+
+/// Whose units stand in the target.
+priv fn push_target_units(state: u64, province: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if state != 0 { sink.push(game.values.raids.operands.TARGET_STATE, game.values.raids.operands.TARGET_STATE_RESISTANCE, tip<i64>(state, 0x278)?) }
+    if province == 0 { return }
+    let roster = tip_list(province, 0x110, 8)?
+    for index in 0..roster.count {
+        let unit: u64 = tip(tip_element(roster, index, 8)?, 0)?
+        sink.push(game.values.raids.operands.TARGET_UNIT_OWNERS, index, tip<u32>(unit, engine.army.Unit.ROSTER_OWNER.offset)?.to_i64())
+    }
+}
+
+priv fn push_target(game_state: u64, scope: engine.world.RaidTargetRow, state: u64, province: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = target_country(game_state, scope)?
+    sink.push(game.values.raids.operands.CONTEXT, game.values.raids.operands.TARGET_COUNTRY, country.to_i64())
+    if province != 0 {
+        sink.push(game.values.raids.operands.CONTEXT, game.values.raids.operands.TARGET_PROVINCE, tip<u32>(province, engine.world.Province.ID.offset)?.to_i64())
+        let its_state: u64 = tip(province, engine.world.Province.STATE.offset)?
+        if its_state != 0 {
+            tip_table(its_state, engine.world.State.VTABLE_RVA)?
+            let cores = tip_list(its_state, 0xb0, 4)?
+            for index in 0..cores.count { sink.push(game.values.raids.operands.TARGET_CORES, index, tip<u32>(tip_element(cores, index, 4)?, 0)?.to_i64()) }
+        }
+    }
+    if state == 0 { return }
+    let provinces = tip_list(state, engine.world.State.PROVINCES.offset, 8)?
+    let first: u64 = if provinces.count == 0 { 0 } else { tip(tip_element(provinces, 0, 8)?, 0)? }
+    if first != 0 {
+        tip_table(first, engine.world.Province.VTABLE_RVA)?
+        let area: u64 = tip(first, engine.world.Province.STRATEGIC_REGION.offset)?
+        if engine.world.StrategicRegion.id(area)? is .Some(id) {
+            sink.push(game.values.raids.operands.CONTEXT, game.values.raids.operands.TARGET_REGION, id.to_i64())
+            push_interception(game_state, country, area, id, mut sink)?
+        }
+    }
+    push_anti_air(state, mut sink)?
+}
+
+/// Whose target it is, 0 for nobody's.
+priv fn target_country(game_state: u64, scope: engine.world.RaidTargetRow) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let in_province = engine.world.Province.CONTROLLER.offset
+    let in_state = engine.world.State.CONTROLLER.offset
+    if scope.building_type != 0 {
+        if scope.building_country > 0 { return scope.building_country.to_u32() }
+        let is_provincial = scope.building_flags & 1 != 0
+        return tip(numbered(game_state, scope.building_location, is_provincial)?, if is_provincial { in_province } else { in_state })?
+    }
+    if scope.province != 0 { return tip(numbered(game_state, scope.province, true)?, in_province)? }
+    if scope.state != 0 { return tip(numbered(game_state, scope.state, false)?, in_state)? }
+    if scope.leader_country is .Some(country) { return country.to_u32() }
+    if scope.leader_refused { return refused("raid tooltip target captor unsupported")? }
+    if scope.leader_province != 0 { return tip(numbered(game_state, scope.leader_province, true)?, in_province)? }
+    0
+}
+
+priv fn air_of(game_state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager: u64 = tip(game_state, engine.world.GameState.STRATEGIC_AIR_MANAGER.offset)?
+    tip_table(manager, engine.parts.StrategicAirManager.VTABLE_RVA)?
+    tip_list(manager, engine.parts.StrategicAirManager.COUNTRY_AIR.offset, 8)?
+}
+
+/// The wings of the target's country that fly over its region.
+priv fn push_interception(game_state: u64, country: u32, area: u64, id: u32, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let .Some(slot) = countries.link(country)? else { return }
+    let air: u64 = tip(tip_element(air_of(game_state)?, slot, 8)?, 0)?
+    if air == 0 { return }
+    tip_table(air, engine.world.StrategicAir.VTABLE_RVA)?
+    if countries.link(tip(air, engine.world.StrategicAir.COUNTRY.offset)?)? != .Some(slot) { return refused("raid tooltip air owner mismatch")? }
+    push_interceptors(tip_list(air, engine.world.StrategicAir.POOLS.offset, 8)?, area, id, mut sink)?
+}
+
+/// A wing's method table and the region of its mission.
+priv const INTERCEPTOR: engine.memory.Shape<engine.parts.AirWing> = engine.memory.Shape.new([TABLE, MISSION_AREA.part()])
+priv const MISSION_AREA: engine.memory.Field<engine.parts.AirWing, u64> = engine.memory.Field { offset: engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.REGION.offset }
+priv const MISSION_WING: engine.memory.Field<engine.parts.AirWing, u64> = engine.memory.Field { offset: engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.WING.offset }
+priv const MISSION_MASK: engine.memory.Field<engine.parts.AirWing, u32> = engine.memory.Field { offset: engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.ENABLED_MASK.offset }
+
+fn push_interceptors(pools: engine.memory.List, area: u64, id: u32, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.parts.AirWing.VTABLE_RVA, "raid tooltip vtable withheld")?
+    let ordinal: u32 = 0
+    for index in 0..pools.count {
+        let pool: u64 = tip(tip_element(pools, index, 8)?, 0)?
+        tip_table(pool, engine.parts.AirWingPool.VTABLE_RVA)?
+        let wings = tip_list(pool, engine.parts.AirWingPool.WINGS.offset, 8)?
+        let first: u32 = 0
+        while first < wings.count {
+            let page = pointers_at(wings, first, std.num.min(wings.count - first, PAGE), NO_TIP)?
+            first += page.len().to_u32()
+            let rows = gather_all(page, INTERCEPTOR, NO_TIP)?
+            for i in 0..rows.len() {
+                if table_of(rows, i) != .Some(table) { return refused("raid tooltip context vtable mismatch")? }
+                if rows.get(i, MISSION_AREA) != .Some(area) { continue }
+                let its_wing: u64 = tip(page[i], MISSION_WING.offset)?
+                tip_table(its_wing, engine.parts.AirWing.VTABLE_RVA)?
+                sink.push(game.values.raids.operands.INTERCEPTION_ENABLED, ordinal, tip<u32>(page[i], MISSION_MASK.offset)?.to_i64())
+                sink.push(game.values.raids.operands.INTERCEPTION_SUPPORTED, ordinal, tip<u32>(its_wing, 0x30)?.to_i64())
+                sink.push(game.values.raids.operands.INTERCEPTION_REGION, ordinal, id.to_i64())
+                sink.push(game.values.raids.operands.INTERCEPTION_PLANES, ordinal, tip<i32>(page[i], engine.parts.AirWing.PLANE_COUNT.offset)?.to_i64())
+                ordinal += 1
+            }
+        }
+    }
+}
+
+/// The healthy levels of the state's buildings of the kinds that shoot at planes.
+priv fn push_anti_air(state: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database: u64 = tip(site(engine.parts.BuildingDatabase.SINGLETON_RVA, "raid tooltip building database withheld")?, 0)?
+    let types = tip_list(database, 0x220, 8)?
+    let status = state.wrapping_add(engine.world.State.BUILDING_STATUS.offset)
+    tip_table(status, engine.world.ProvinceBuildings.VTABLE_RVA)?
+    let indices = tip_list(status, engine.world.ProvinceBuildings.BUILDING_INDICES.offset, 4)?
+    if indices.count == 0 { return }
+    let buildings = tip_list(status, engine.world.ProvinceBuildings.BUILDINGS.offset, 8)?
+    for i in 0..types.count {
+        let kind: u64 = tip(tip_element(types, i, 8)?, 0)?
+        if tip<u8>(kind, engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset)? == 0 { continue }
+        let ordinal: u32 = tip(kind, engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset)?
+        let index: i32 = tip(tip_element(indices, ordinal, 4)?, 0)?
+        if index == -1 { continue }
+        if index < 0 { return refused("raid tooltip negative building index")? }
+        let building: u64 = tip(tip_element(buildings, index.to_u32(), 8)?, 0)?
+        tip_table(building, engine.world.Building.VTABLE_RVA)?
+        if tip<u64>(building, engine.world.Building.TEMPLATE.offset)? != kind { return refused("raid tooltip building template mismatch")? }
+        let type_id: u32 = tip(kind, engine.parts.BuildingTemplate.TYPE_ID.offset)?
+        sink.push(game.values.raids.operands.ANTI_AIR_LEVELS, type_id, tip<i16>(building, engine.world.Building.HEALTHY_LEVEL.offset)?.to_i64())
+    }
+}
+
+/// Which kind of air base the raid starts from, -1 for a ship that is gone.
+priv fn push_source_base(raid: u64, game_state: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let source = raid.wrapping_add(RaidInstance.SOURCE.offset)
+    if tip<u8>(source, 4)? == 0 { return }
+    let kind: u32 = tip(source, RaidSource.KIND.offset)?
+    let base: u64 = 0
+    if kind == 0 {
+        let country = engine.country.CountryReader.new(game_state)?.resolve(tip(source, RaidSource.COUNTRY.offset)?)?
+        let air: u64 = tip(tip_element(air_of(game_state)?, country.canonical_slot, 8)?, 0)?
+        tip_table(air, engine.world.StrategicAir.VTABLE_RVA)?
+        let province: u64 = tip(source, RaidSource.PROVINCE.offset)?
+        tip_table(province, engine.world.Province.VTABLE_RVA)?
+        let state: u64 = tip(province, engine.world.Province.STATE.offset)?
+        tip_table(state, engine.world.State.VTABLE_RVA)?
+        // The bases that the country may use lie by the number of their state.
+        let manager: u64 = tip(air, 0x88)?
+        base = tip(tip_element(tip_list(manager, engine.parts.StrategicAirManager.STATE_AIR_BASES.offset, 8)?, tip(state, engine.world.State.ID.offset)?, 8)?, 0)?
+    } else if kind == game.values.raids.source.KIND_CARRIER || kind == game.values.raids.source.KIND_SUBMARINE {
+        if engine.equipment.ReferenceRegistry.resolve(tip(source, 0x10)?)? is .Some(ship) {
+            tip_table(ship, engine.ship.Ship.VTABLE_RVA)?
+            base = tip(ship, exe.sites.after_strength(engine.ship.Ship.CARRIER_AIR_BASE.offset))?
+        }
+    } else { return }
+    let base_kind: i64 = -1
+    if base != 0 {
+        tip_table(base, engine.parts.AirBase.VTABLE_RVA)?
+        base_kind = tip<i32>(base, engine.parts.AirBase.KIND.offset)?.to_i64()
+    }
+    sink.push(game.values.raids.operands.NAME, game.values.raids.operands.SOURCE_AIR_BASE_KIND, base_kind)
+}
+
+/// Where the wing is now and what the weather and the night do to it there.
+priv fn push_wing_places(wing: u64, game_state: u64, province: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mission = engine.world.StrategicRegion.id(tip(wing, MISSION_AREA.offset)?)?
+    sink.push(game.values.raids.operands.CONTEXT, game.values.raids.operands.WING_MISSION_MASK, tip<u32>(wing, MISSION_MASK.offset)?.to_i64())
+    let .Some(area) = mission else { return }
+    sink.push(game.values.raids.operands.CONTEXT, game.values.raids.operands.WING_REGION, area.to_i64())
+    if province == 0 { return }
+    let id: u32 = tip(province, engine.world.Province.ID.offset)?
+    if id == 0 { return }
+    let manager: u64 = tip(game_state, engine.world.GameState.WEATHER_MANAGER.offset)?
+    tip_table(manager, engine.world.WeatherManager.VTABLE_RVA)?
+    let keys = [game.values.modifier_keys.AIR_STRATEGIC_BOMBER_BOMBING_FACTOR, game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.AIR_AGILITY_FACTOR]
+    let weather = tip_element(tip_list(manager, 0x40, 0x160)?, area, 0x160)?
+    push_tip_modifiers(weather.wrapping_add(0x58), game.values.raids.operands.WEATHER_MODIFIERS, keys, mut sink)?
+    let clock = engine.world.WeatherManagerProvinceWeather.CLOCK_STRIDE
+    let environment = tip_element(tip_list(manager, PROVINCE_CLOCKS.offset, clock)?, id, clock)?
+    sink.push(game.values.raids.operands.CONTEXT, game.values.raids.operands.NIGHT_FACTOR, tip<i64>(environment, 0x240)?)
+    push_tip_modifiers(environment.wrapping_add(0x280), game.values.raids.operands.NIGHT_MODIFIERS, keys, mut sink)?
+    let pool: u64 = tip(wing, engine.parts.AirWing.POOL.offset)?
+    tip_table(pool, engine.parts.AirWingPool.VTABLE_RVA)?
+    let .Some(base) = engine.equipment.ReferenceRegistry.resolve(tip(pool, engine.parts.AirWingPool.AIR_BASE_REFERENCE.offset)?)? else { return }
+    tip_table(base, engine.parts.AirBase.VTABLE_RVA)?
+    let state: u64 = tip(base, engine.parts.AirBase.STATE.offset)?
+    let host: u64 = tip(base, engine.parts.AirBase.HOST_REFERENCE.offset)?
+    if state != 0 { push_base_area(land_base_province(game_state, base, state)?, mut sink)? }
+    let .Some(ship) = engine.equipment.ReferenceRegistry.resolve(host)? else { return }
+    tip_table(ship, engine.ship.Ship.VTABLE_RVA)?
+    let task: u64 = tip(ship, exe.sites.after_strength(engine.ship.Ship.TASK_FORCE.offset))?
+    tip_table(task, engine.ship.TaskForce.VTABLE_RVA)?
+    sink.push(game.values.raids.operands.CONTEXT, game.values.raids.operands.CARRIER_MISSION, tip<i32>(task, 0x374)?.to_i64())
+    if state != 0 { return }
+    let location: u64 = tip(task, engine.army.Unit.LOCATION.offset)?
+    let definition: u64 = tip(location, engine.world.Province.DEFINITION.offset)?
+    // On land the game takes the sea province that the port opens to.
+    if tip<u8>(definition, 0xd2)? & 1 != 0 { location = numbered(game_state, tip(definition, 0xc8)?, true)? }
+    push_base_area(location, mut sink)?
+}
+priv fn push_base_area(province: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if province == 0 { return }
+    tip_table(province, engine.world.Province.VTABLE_RVA)?
+    if engine.world.StrategicRegion.id(tip(province, engine.world.Province.STRATEGIC_REGION.offset)?)? is .Some(id) {
+        sink.push(game.values.raids.operands.CONTEXT, game.values.raids.operands.BASE_REGION, id.to_i64())
+    }
+}
+/// The province of a base on land: its own, or the first that the state has for bases of this kind.
+priv fn land_base_province(game_state: u64, base: u64, state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own: u64 = tip(base, engine.parts.AirBase.PROVINCE.offset)?
+    if own != 0 { return own }
+    tip_table(state, engine.world.State.VTABLE_RVA)?
+    let kind: i32 = tip(base, engine.parts.AirBase.KIND.offset)?
+    let lists = match kind {
+        1 => engine.parts.StrategicAirManager.KIND1_STATE_PROVINCE_LISTS.offset
+        2 => engine.parts.StrategicAirManager.KIND2_STATE_PROVINCE_LISTS.offset
+        _ => engine.parts.StrategicAirManager.DEFAULT_STATE_PROVINCE_LISTS.offset
+    }
+    let manager: u64 = tip(game_state, engine.world.GameState.STRATEGIC_AIR_MANAGER.offset)?
+    tip_table(manager, engine.parts.StrategicAirManager.VTABLE_RVA)?
+    let id: u32 = tip(state, engine.world.State.ID.offset)?
+    let provinces = tip_list(tip_element(tip_list(manager, lists, engine.memory.List.STRIDE)?, id, engine.memory.List.STRIDE)?, 0, 4)?
+    if provinces.count == 0 { return 0 }
+    numbered(game_state, tip(tip_element(provinces, 0, 4)?, 0)?, true)?
+}

@@ -11,6 +11,7 @@ pub fn Made.put_32(mut made: Made, address: u64, value: u32) { made.bytes.put_u3
 pub fn Made.put_i32(mut made: Made, address: u64, value: i32) { made.put_32(address, value.to_u32()) }
 pub fn Made.put_64(mut made: Made, address: u64, value: u64) { made.bytes.put_u64_le(address - made.base, value) }
 pub fn Made.put_i64(mut made: Made, address: u64, value: i64) { made.put_64(address, value.to_u64()) }
+pub fn Made.get_64(made: Made, address: u64) -> u64 { std.bytes.load_u64_le(made.bytes, address - made.base) }
 /// The method table of a class at the start of its object. The program lies at address 0.
 pub fn Made.put_table(mut made: Made, address: u64, table: exe.Rva) { made.put_64(address, table.at) }
 pub fn Made.put_list(mut made: Made, address: u64, data: u64, count: u32) {

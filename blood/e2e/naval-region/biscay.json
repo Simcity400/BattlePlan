@@ -1,0 +1,18 @@
+{
+ "about": "A sea region in the naval mode: dominance, convoys, mines, access",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--mode", "strategic_navy", "--timeout", "120"],
+  ["app", "map", "--move", "2600,1450,400", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "mode"},
+  ["app", "click", "map:2650,1450"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "window"}
+ ]
+}

@@ -1,0 +1,72 @@
+/// Where the missions of all task forces take them.
+namespace engine.ship
+
+/// The regions of a mission lie in the collector's list, from `regions_start` on.
+@derive(Copy, Eq)
+pub struct MissionRow { pub id: u64, pub owner: u32, pub current_region: u32, pub regions_start: u64, pub regions_len: u64 }
+
+/// Collects the missions of one hour. The numbers of the regions are kept for the next hour as long as the caller can
+/// prove that the world is the same.
+pub struct MissionCollector {
+    pub rows: Vec<MissionRow>
+    pub regions: Vec<u32>
+    priv listed: Option<engine.memory.List>
+    priv why: Option<str>
+    priv world: Option<u64>
+    priv numbers: Map<u64, u32>
+}
+pub fn MissionCollector.new() -> MissionCollector { MissionCollector { rows: [], regions: [], listed: .None, why: .None, world: .None, numbers: Map.new() } }
+
+/// Empties the rows for a new hour. `world` stands for the world that the regions belong to, if it is known.
+pub fn MissionCollector.begin(mut collector: MissionCollector, state: u64, world: Option<u64>) needs { engine.memory.Game } {
+    if world.is_none() || world != collector.world { collector.numbers.clear() }
+    collector.world = world
+    collector.rows.clear()
+    collector.regions.clear()
+    let listed = area_list(state)
+    if listed is .Some(areas) && areas.count < 2 { listed = .None }
+    collector.why = if listed.is_none() { .Some("task-force mission region roster invalid") } else { .None }
+    collector.listed = listed
+}
+/// Forgets what was kept from earlier hours.
+pub fn MissionCollector.forget(mut collector: MissionCollector) {
+    collector.numbers.clear()
+    collector.world = .None
+}
+
+/// Adds the mission of a task force. After the first one that is refused nothing more is read.
+pub fn MissionCollector.visit(mut collector: MissionCollector, task: u64, id: u64) needs { engine.memory.Game } {
+    if collector.why.is_some() { return }
+    let read = try push_mission(mut collector, task, id)
+    if read is .Err(refused) { collector.why = .Some(refused.why.clone()) }
+}
+/// How many missions there are. `walk_error` says why the walk through the task forces failed, if it did.
+pub fn MissionCollector.finish(mut collector: MissionCollector, walk_error: Option<str>) -> engine.memory.Outcome {
+    if walk_error.is_none() && collector.why.is_none() { return .Rows(collector.rows.len()) }
+    collector.rows.clear()
+    collector.regions.clear()
+    .Unavailable((if walk_error.is_some() { walk_error.clone() } else { collector.why.clone() }) ?? "")
+}
+
+priv fn push_mission(mut collector: MissionCollector, task: u64, id: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mission = check_mission(task)?
+    let owner = mission.expect(MISSION_OWNER, "naval mission identity unreadable")?
+    let current = mission.expect(MISSION_CURRENT_AREA, "mission current region unreadable")?
+    let .Some(areas) = mission.list(engine.parts.NavalMission.ACCESSIBLE_REGIONS, 8) else { fail engine.memory.Refused { why: "mission accessible regions invalid" } }
+    if current == 0 && areas.count == 0 { return }
+    let current_region = if current == 0 { 0 } else { area_number(mut collector, current)? }
+    let regions_start = collector.regions.len()
+    areas.pointers("mission accessible region pointer unreadable or null") { _, area =>
+        if area == 0 { fail engine.memory.Refused { why: "mission accessible region pointer unreadable or null" } }
+        let number = area_number(mut collector, area)?
+        collector.regions.push(number)
+    }?
+    collector.rows.push(MissionRow { id, owner, current_region, regions_start, regions_len: areas.count.to_u64() })
+}
+priv fn area_number(mut collector: MissionCollector, area: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if collector.numbers.lookup(area) is .Some(known) { return known }
+    let number = the<engine.world.StrategicRegion>(area).expect(engine.world.StrategicRegion.ID, "mission region id unreadable")?
+    if number == 0 || registered(collector.listed, number) != .Some(area) { fail engine.memory.Refused { why: "mission region differs from its registered slot" } }
+    if collector.world.is_some() { collector.numbers.insert(area, number) }
+    number
+}

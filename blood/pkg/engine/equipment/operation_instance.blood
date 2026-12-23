@@ -210,7 +210,7 @@ pub fn OperationInstance.parts(operation: OperationInstance, each: OperationInst
     }
     for i in 0..operation.equipment.count {
         let entry = EquipmentEntry.read(need(operation.equipment.element(i, EquipmentEntry.STRIDE), "operation equipment entry address overflow")?, i)?
-        let definition = engine.memory.Object<EquipmentVariant> { address: entry.variant_pointer }.read(moved(EquipmentVariant.DEFINITION)) ?? 0
+        let definition = engine.memory.Object<EquipmentVariant> { address: entry.variant_pointer }.read(EquipmentVariant.DEFINITION.now()) ?? 0
         if definition == 0 { return refuse("operation equipment variant definition unreadable or null")? }
         each(.Equipment(OperationInstanceEquipment { variant: entry.variant_handle, archetype: archetype_of(definition, "operation equipment archetype unreadable")?, amount: entry.amount_raw }))?
     }
@@ -223,7 +223,7 @@ pub fn OperationInstance.parts(operation: OperationInstance, each: OperationInst
 /// The token of the archetype that a kind of equipment belongs to.
 priv fn archetype_of(equipment: u64, unreadable: str) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     check_type(equipment)?
-    archetype_token(engine.memory.Object<EquipmentType> { address: equipment }.expect(moved(EquipmentType.ARCHETYPE), unreadable)?)?
+    archetype_token(engine.memory.Object<EquipmentType> { address: equipment }.expect(EquipmentType.ARCHETYPE.now(), unreadable)?)?
 }
 priv fn archetype_token(archetype: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if archetype == 0 { return refuse("operation equipment archetype null")? }

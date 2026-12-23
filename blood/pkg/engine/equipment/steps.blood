@@ -25,6 +25,3 @@ priv fn check_table(object: u64, table: exe.Rva, unknown: str, other: str) needs
     if engine.memory.read<u64>(object) != .Some(expected) { fail engine.memory.Refused { why: other.clone() } }
 }
 
-/// The place of a field that lies behind a unit's strength, which Postern 1.20.2 moved.
-@inline
-priv fn moved<Of, T>(field: engine.memory.Field<Of, T>) -> engine.memory.Field<Of, T> needs { exe.sites.Sites } { engine.memory.Field { offset: exe.sites.after_strength(field.offset) } }

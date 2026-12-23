@@ -1,0 +1,98 @@
+"""One wrong value in each kind of answer is found, named and counted (python tools/blood/agree_test.py)."""
+import struct
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+import numpy
+
+import agree
+
+
+def png(texels, filters):
+    """A PNG whose rows use the given filters in turn, so that every one of them is read."""
+    high, wide, channels = texels.shape
+    rows = b""
+    above = numpy.zeros(wide * channels, numpy.int32)
+    for at in range(high):
+        line = texels[at].reshape(-1).astype(numpy.int32)
+        left = numpy.concatenate([numpy.zeros(channels, numpy.int32), line[:-channels]])
+        corner = numpy.concatenate([numpy.zeros(channels, numpy.int32), above[:-channels]])
+        guess = left + above - corner
+        far = numpy.abs(numpy.stack([guess - left, guess - above, guess - corner]))
+        near = numpy.where((far[0] <= far[1]) & (far[0] <= far[2]), left, numpy.where(far[1] <= far[2], above, corner))
+        how = filters[at % len(filters)]
+        rows += bytes([how]) + ((line - [0, left, above, (left + above) // 2, near][how]) & 255).astype(numpy.uint8).tobytes()
+        above = line
+    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    head = struct.pack(">IIBBBBB", wide, high, 8, {1: 0, 3: 2, 4: 6}[channels], 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+class Agree(unittest.TestCase):
+    def folders(self, ours, theirs, allowed=()):
+        with tempfile.TemporaryDirectory() as folder:
+            for side, files in (("ours", ours), ("theirs", theirs)):
+                for name, held in files.items():
+                    path = Path(folder) / side / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(held)
+                (Path(folder) / side).mkdir(exist_ok=True)
+            return agree.folders(Path(folder) / "ours", Path(folder) / "theirs", allowed)
+
+    def test_a_wrong_line_is_named_and_an_equal_text_counts_its_lines(self):
+        lines = [f"run 0 column {at} digest {at * 7919:x}" for at in range(5000)]
+        text = "\n".join(lines).encode()
+        self.assertEqual((self.folders({"a.txt": text}, {"a.txt": text}).differ, self.folders({"a.txt": text}, {"a.txt": text}).compared["lines"]), (0, 5000))
+        lines[4321] = lines[4321][:-1] + "z"
+        found = self.folders({"a.txt": "\n".join(lines).encode()}, {"a.txt": text})
+        self.assertEqual(found.differ, 1)
+        self.assertIn("line 4322", found.first)
+
+    def test_a_missing_last_line_and_a_missing_file_are_differences(self):
+        self.assertEqual(self.folders({"a.txt": b"1\n2\n"}, {"a.txt": b"1\n2\n3\n"}).differ, 1)
+        self.assertIn("only theirs has b.bin", self.folders({"a.txt": b"1\n"}, {"a.txt": b"1\n", "b.bin": b""}).first)
+
+    def test_two_empty_answers_do_not_agree(self):
+        self.assertTrue(self.folders({}, {}).differ)
+        self.assertTrue(self.folders({"a.txt": b""}, {"a.txt": b""}).differ)
+
+    def test_a_wrong_bit_is_named_by_its_place(self):
+        held = bytes(range(256)) * 40
+        wrong = bytearray(held)
+        wrong[7777] ^= 1
+        found = self.folders({"rows": bytes(wrong)}, {"rows": held})
+        self.assertEqual(found.differ, 1)
+        self.assertIn("byte 7777", found.first)
+        self.assertEqual(self.folders({"rows": held + b"x"}, {"rows": held}).differ, 1)
+
+    def test_every_filter_of_a_picture_reads_the_same_texels(self):
+        texels = numpy.random.default_rng(1).integers(0, 256, (23, 17, 4), numpy.uint8)
+        plain = png(texels, [0])
+        self.assertTrue((agree.pixels(plain) == texels).all())
+        for filters in ([1], [2], [3], [4], [0, 1, 2, 3, 4]):
+            self.assertEqual(self.folders({"a.png": png(texels, filters)}, {"a.png": plain}).differ, 0, filters)
+
+    def test_one_step_in_one_channel_of_one_pixel_is_found(self):
+        texels = numpy.random.default_rng(2).integers(0, 255, (40, 30, 4), numpy.uint8)
+        wrong = texels.copy()
+        wrong[31, 12, 2] += 1
+        found = self.folders({"a.png": png(wrong, [4])}, {"a.png": png(texels, [1])})
+        self.assertEqual((found.differ, found.compared["pixels"]), (1, 1200))
+        self.assertIn("12,31:", found.first)
+        self.assertTrue(self.folders({"a.png": png(texels[:, 1:], [0])}, {"a.png": png(texels, [0])}).differ)
+
+    def test_an_allowed_line_is_left_out_whole_and_counted(self):
+        allowed = agree.rules([{"line": r"made by \w+"}])
+        self.assertEqual(self.folders({"a.txt": b"1\nmade by us\n"}, {"a.txt": b"1\nmade by them\n"}, allowed).differ, 0)
+        self.assertEqual(allowed[0][1][0], 2)
+        self.assertEqual(self.folders({"a.txt": b"1\nnot made by us\n"}, {"a.txt": b"1\nmade by them\n"}, agree.rules([{"line": r"made by \w+"}])).differ, 1)
+
+    def test_masking_takes_out_only_the_named_values(self):
+        value = {"build": "x", "result": [{"path": "C:/run/a", "hour": 3}]}
+        self.assertEqual(agree.masked(value, {"build"}, [("C:/run", "(run)")]), {"build": "(masked)", "result": [{"path": "(run)/a", "hour": 3}]})
+
+
+if __name__ == "__main__":
+    unittest.main()

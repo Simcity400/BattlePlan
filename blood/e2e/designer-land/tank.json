@@ -1,0 +1,28 @@
+{
+ "about": "A tank in the modular designer: the design, one slot by category and module, its pictures and its role icons",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "equipment-designs/default"],
+  ["app", "widget", "Equipment Designs", "--option", "country=GER"],
+  ["app", "widget", "Equipment Designs", "--expand"],
+  {"row": "Improved Heavy Tank", "in": "Equipment Designs"},
+  {"keep": "design"},
+  {"hover": "Module Slot: Turret", "in": "Equipment Designer"},
+  {"keep": "slot-hovered"},
+  {"click": "Module Slot: Turret", "in": "Equipment Designer"},
+  {"keep": "categories"},
+  {"click": "Medium Turret Type", "in": "Equipment Designer"},
+  {"keep": "modules"},
+  {"click": "Back", "in": "Equipment Designer"},
+  {"click": "Back", "in": "Equipment Designer"},
+  {"click": "Select Icon", "in": "Equipment Designer"},
+  {"keep": "pictures"},
+  {"click": "Back", "in": "Equipment Designer"},
+  {"click": "Select Equipment Tag", "in": "Equipment Designer"},
+  {"keep": "role-icons"}
+ ]
+}

@@ -1,26 +1,180 @@
+/// How well the aircraft of a carrier can fly in a sea battle, and what they shot down.
 namespace engine.ship
 
 @derive(Copy)
 pub struct NavalAirEfficiencyInputs {}
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct NavalAirEfficiencyInputsModifier { pub raw: i64, pub present: u8 }
 
+/// `source` says how far the plane's home could be followed: 0 no wings, 1 no base, 2 no carrier, 3 a carrier.
 @derive(Eq)
 pub struct NavalAirEfficiencyInputsRow {
-    pub source: u8
-    pub pool_type_flags: u64
-    pub mission: i32
-    pub container_present: u8
-    pub base_crowding: i64
-    pub night: i64
-    pub modifiers: [NavalAirEfficiencyInputsModifier; 3]
-    pub modifier_metadata: [[u32; 2]; 4]
-    pub feature_flags: u32
-    pub eligibility_callback: u8
+    pub source: u8 = 0
+    pub pool_type_flags: u64 = 0
+    pub mission: i32 = 0
+    pub container_present: u8 = 0
+    pub base_crowding: i64 = 0
+    pub night: i64 = 0
+    pub modifiers: [NavalAirEfficiencyInputsModifier; 3] = [NO_MODIFIER, NO_MODIFIER, NO_MODIFIER]
+    pub modifier_metadata: [[u32; 2]; 4] = [[0, 0], [0, 0], [0, 0], [0, 0]]
+    pub feature_flags: u32 = 0
+    pub eligibility_callback: u8 = 0
 }
+priv const NO_MODIFIER: NavalAirEfficiencyInputsModifier = NavalAirEfficiencyInputsModifier { raw: 0, present: 0 }
 
 @derive(Copy, Eq)
 pub struct WingKill { pub wing: u64, pub index: u32, pub category: u64, pub count: i32 }
 
-pub fn NavalAirEfficiencyInputs.wing(reference: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub const NavalAirEfficiencyInputs.METADATA_KEYS: [u32; 4] = [
+    game.values.modifier_keys.CARRIER_TRAFFIC
+    game.values.modifier_keys.CARRIER_NIGHT_TRAFFIC
+    game.values.modifier_keys.SORTIE_EFFICIENCY
+    game.values.modifier_keys.FIGHTER_SORTIE_EFFICIENCY
+]
+
+priv const AIR: Words = Words { withheld: "naval air source site withheld", mismatch: "naval air source identity mismatch" }
+priv const NO_AIR_LIST: str = "naval air array invalid"
+priv const NO_AIR_ELEMENT: str = "naval air array element overflow"
+
+/// A plane in a sea battle.
+priv const PLANE_GROUP: engine.memory.Field<engine.army.FexAir, u64> = engine.memory.Field { offset: 0x8 }
+priv const PLANE_AIR_BASE: engine.memory.Field<engine.army.FexAir, u64> = engine.memory.Field { offset: 0x1c }
+priv const PLANE_WINGS: engine.memory.Field<engine.army.FexAir, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+priv const PLANE_COUNTRY: engine.memory.Field<engine.army.FexAir, u32> = engine.memory.Field { offset: 0x64 }
+
+priv const TASK_MISSION: engine.memory.Field<TaskForce, i32> = engine.memory.Field { offset: 0x4ec }
+priv const COMBAT_WEATHER: engine.memory.Field<NavalCombat, u64> = engine.memory.Field { offset: 0xb0 }
+priv const COMBAT_NIGHT: engine.memory.Field<NavalCombat, i64> = engine.memory.Field { offset: 0xb8 }
+priv const BASE_CROWDING: engine.memory.Field<engine.parts.CountryAirContainer, i64> = engine.memory.Field { offset: 0xd8 }
+priv const WING_KILLS: engine.memory.Moved<engine.parts.AirWing, engine.memory.List> = engine.memory.Moved { original: 0x9f8 }
+priv const KILL: u64 = 16
+
+priv fn air_part(object: u64, offset: u64) -> u64 fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - object { fail engine.memory.Refused { why: "naval air source address overflow" } }
+    object + offset
+}
+
+/// The wing that a reference names, or `.None` when there is no such wing any more.
+pub fn NavalAirEfficiencyInputs.wing(reference: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(secondary) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return .None }
+    if secondary <= engine.parts.AirWing.SECONDARY.offset { return .None }
+    let primary = secondary - engine.parts.AirWing.SECONDARY.offset
+    check_table(primary, engine.parts.AirWing.VTABLE_RVA, AIR)?
+    check_table(secondary, engine.parts.AirWing.SECONDARY_VTABLE_RVA, AIR)?
+    if naval(the<engine.parts.AirWing>(primary), engine.parts.AirWing.REFERENCE_TYPE)? != reference { fail engine.memory.Refused { why: "naval air wing reference mismatch" } }
+    .Some(primary)
+}
+
+/// One value of an accumulator. At address 0 there is none.
+priv fn air_modifier(address: u64, key: u32) -> NavalAirEfficiencyInputsModifier needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if address == 0 { return NO_MODIFIER }
+    if engine.memory.Known.modifier(address, key) is .Some(kept) {
+        match kept {
+            .Ok(value) => return NavalAirEfficiencyInputsModifier { raw: value.raw, present: flag(value.present) }
+            .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+        }
+    }
+    let _ = naval_list(the<NavalObject>(address), FIRST_WORD, 16, NO_AIR_LIST)?
+    let value = engine.world.ModifierAccumulator.lookup_at(address, key)?
+    NavalAirEfficiencyInputsModifier { raw: value.raw, present: flag(value.present) }
+}
+
+pub fn NavalAirEfficiencyInputs.read(state: u64, plane: u64, group: u64, combat: u64) -> NavalAirEfficiencyInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_table(plane, engine.army.FexAir.VTABLE_RVA, AIR)?
+    check_table(combat, NavalCombat.VTABLE_RVA, AIR)?
+    let flown = the<engine.army.FexAir>(plane)
+    if naval(flown, PLANE_GROUP)? != group { fail engine.memory.Refused { why: "naval air group mismatch" } }
+    let wings = naval_list(flown, PLANE_WINGS, 8, NO_AIR_LIST)?
+    let row = NavalAirEfficiencyInputsRow {}
+    if wings.count == 0 { return row }
+    row.source = 1
+    let home = naval(flown, PLANE_AIR_BASE)?
+    let .Some(air_base) = engine.equipment.ReferenceRegistry.resolve(home)? else { return row }
+    check_table(air_base, engine.parts.AirBase.VTABLE_RVA, AIR)?
+    let base = the<engine.parts.AirBase>(air_base)
+    if naval(base, engine.parts.AirBase.HANDLE)? != home { fail engine.memory.Refused { why: "naval air base reference mismatch" } }
+    row.source = 2
+    let host = naval(base, engine.parts.AirBase.HOST_REFERENCE)?
+    let .Some(carrier) = engine.equipment.ReferenceRegistry.resolve(host)? else { return row }
+    check_table(carrier, Ship.VTABLE_RVA, AIR)?
+    if naval(the<Ship>(carrier), Ship.HANDLE)? != host { fail engine.memory.Refused { why: "naval air carrier reference mismatch" } }
+    row.source = 3
+    let task = naval(the<Ship>(carrier), Ship.TASK_FORCE.now())?
+    check_table(task, TaskForce.VTABLE_RVA, AIR)?
+    let owner = naval(the<engine.army.Unit>(task), engine.army.Unit.ROSTER_OWNER)?
+    row.mission = naval(the<TaskForce>(task), TASK_MISSION)?
+    let side = naval(the<engine.parts.FexGroup>(group), engine.parts.FexGroup.SIDE)?
+    check_table(side, NavalCombatant.VTABLE_RVA, AIR)?
+    if naval(the<NavalCombatant>(side), NavalCombatant.COMBAT)? != combat { fail engine.memory.Refused { why: "naval air side combat mismatch" } }
+    row.pool_type_flags = first_wing_flags(wings)?
+    let battle = the<NavalCombat>(combat)
+    row.night = naval(battle, COMBAT_NIGHT)?
+    let countries = engine.country.CountryReader.new(state)?
+    let country = countries.resolve(owner)?
+    row.modifiers[0] = air_modifier(air_part(country.pointer, COUNTRY_MODIFIER + ACCUMULATOR)?, game.values.modifier_keys.CARRIER_NIGHT_TRAFFIC)?
+    let weather = naval(battle, COMBAT_WEATHER)?
+    row.modifiers[1] = air_modifier(if weather == 0 { 0 } else { air_part(weather, ACCUMULATOR)? }, game.values.modifier_keys.CARRIER_TRAFFIC)?
+    row.modifiers[2] = air_modifier(province_weather(state, naval(battle, NavalCombat.PROVINCE)?)?, game.values.modifier_keys.CARRIER_TRAFFIC)?
+    let crowd = naval(flown, PLANE_COUNTRY)?
+    let slot = if crowd == 0 { 0 } else { countries.resolve(crowd)?.canonical_slot }
+    let containers = naval_list(base, engine.parts.AirBase.COUNTRY_CONTAINERS, 8, NO_AIR_LIST)?
+    let container = naval(the<NavalObject>(element_or(containers, slot, 8, NO_AIR_ELEMENT)?), FIRST_WORD)?
+    if container != 0 {
+        check_table(container, engine.parts.CountryAirContainer.VTABLE_RVA, AIR)?
+        row.container_present = 1
+        row.base_crowding = naval(the<engine.parts.CountryAirContainer>(container), BASE_CROWDING)?
+    }
+    push_metadata(NavalAirEfficiencyInputs.METADATA_KEYS, AIR.withheld, "naval air source address overflow", .Some("naval air modifier metadata absent")) { i, found => row.modifier_metadata[i] = found }?
+    let (limits, features) = modifier_features(AIR.withheld, "naval air modifier callback unsupported")?
+    row.eligibility_callback = limits
+    row.feature_flags = features
+    row
+}
+
+/// What kind of aircraft the first wing flies that is still there.
+priv fn first_wing_flags(wings: engine.memory.List) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for index in 0..wings.count {
+        let reference = naval(the<NavalObject>(element_or(wings, index, 8, NO_AIR_ELEMENT)?), FIRST_WORD)?
+        let .Some(primary) = NavalAirEfficiencyInputs.wing(reference)? else { continue }
+        let pool = naval(the<engine.parts.AirWing>(primary), engine.parts.AirWing.POOL)?
+        check_table(pool, engine.parts.AirWingPool.VTABLE_RVA, AIR)?
+        let definition = naval(the<engine.parts.AirWingPool>(pool), engine.parts.AirWingPool.DEFINITION)?
+        check_table(definition, engine.army.SubUnitDefinition.VTABLE_RVA, AIR)?
+        return naval(the<engine.army.SubUnitDefinition>(definition), behind_strength(engine.army.SubUnitDefinition.AIR_FLAGS))?
+    }
+    0
+}
+
+/// The accumulator of the weather in a province.
+priv fn province_weather(state: u64, province: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_table(province, engine.world.Province.VTABLE_RVA, AIR)?
+    let id = naval(the<engine.world.Province>(province), engine.world.Province.ID)?
+    let weather = naval(the<engine.world.GameState>(state), engine.world.GameState.WEATHER_MANAGER)?
+    check_table(weather, engine.world.WeatherManager.VTABLE_RVA, AIR)?
+    let provinces = naval_list(the<engine.world.WeatherManager>(weather), WEATHER_PROVINCES, WEATHER_PROVINCE_STRIDE, NO_AIR_LIST)?
+    air_part(element_or(provinces, id, WEATHER_PROVINCE_STRIDE, NO_AIR_ELEMENT)?, WEATHER_PROVINCE_MODIFIER + ACCUMULATOR)?
+}
+
+/// Pushes what the wings of a plane shot down: a wing's own numbers, by the kind of aircraft.
+priv fn push_kills(plane: u64, mut to: Vec<WingKill>) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_table(plane, engine.army.FexAir.VTABLE_RVA, AIR)?
+    let wings = naval_list(the<engine.army.FexAir>(plane), PLANE_WINGS, 8, NO_AIR_LIST)?
+    let start = to.len()
+    let bytes: [u8; 1024] = [0; 1024]
+    for i in 0..wings.count {
+        let wing = naval(the<NavalObject>(element_or(wings, i, 8, NO_AIR_ELEMENT)?), FIRST_WORD)?
+        let .Some(primary) = NavalAirEfficiencyInputs.wing(wing)? else { continue }
+        let kills = naval_list(the<engine.parts.AirWing>(primary), WING_KILLS.now(), KILL, NO_AIR_LIST)?
+        let first: u32 = 0
+        while first < kills.count {
+            let some = std.num.min((kills.count - first).to_u64(), 1024 / KILL)
+            if !engine.memory.read_bytes(element_or(kills, first, KILL, NO_AIR_ELEMENT)?, mut bytes[..some * KILL]) { fail engine.memory.Refused { why: "naval air kill entries unreadable" } }
+            for at in 0..some {
+                to.push(WingKill { wing, index: first + at.to_u32(), category: std.bytes.load_u64_le(bytes, at * KILL), count: std.bytes.load_u32_le(bytes, at * KILL + 8).to_i32() })
+            }
+            first += some.to_u32()
+        }
+    }
+    [start, to.len() - start]
+}

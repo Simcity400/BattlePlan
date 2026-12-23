@@ -61,9 +61,9 @@ pub fn OrderInstanceRow.key(row: OrderInstanceRow) -> uint.U128 { order_key(row.
 pub struct OrderInstanceVisit {
     pub pointer: u64 = 0
     pub owner: u64 = 0
-    priv instance: u32 = 0
+    instance: u32 = 0
     /// How many orders were met before it.
-    priv sequence: u32 = 0
+    sequence: u32 = 0
     /// Which kinds of successors were followed to their end, and whether they are being followed.
     priv followed: u8 = 0
     priv is_active: bool = false

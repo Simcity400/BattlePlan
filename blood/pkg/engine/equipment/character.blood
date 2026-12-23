@@ -5,7 +5,7 @@ namespace engine.equipment
 pub struct Character {}
 
 pub const Character.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29fb0d0 }
-pub const Character.TYPE: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0x8 }
+pub const Character.TYPE: engine.memory.Field<Character, u32> = engine.memory.Field { offset: 0x8 }
 pub const Character.ID: engine.memory.Field<Character, u32> = engine.memory.Field { offset: 0xc }
 pub const Character.NAME_TOKEN_ID: engine.memory.Field<Character, i32> = engine.memory.Field { offset: 0x18 }
 pub const Character.TEMPLATE: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0x20 }
