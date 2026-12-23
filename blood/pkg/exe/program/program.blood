@@ -168,7 +168,6 @@ pub fn Program.bytes_at(program: Program, rva: u32, len: u64) -> [u8] from { pro
     fail invalid("PE RVA span lacks complete file backing in one section")
 }
 pub fn Program.u8_at(program: Program, rva: u32) -> u8 fails { exe.Invalid } { program.bytes_at(rva, 1)?[0] }
-pub fn Program.u16_at(program: Program, rva: u32) -> u16 fails { exe.Invalid } { std.bytes.load_u16_le(program.bytes_at(rva, 2)?, 0) }
 pub fn Program.u32_at(program: Program, rva: u32) -> u32 fails { exe.Invalid } { std.bytes.load_u32_le(program.bytes_at(rva, 4)?, 0) }
 pub fn Program.u64_at(program: Program, rva: u32) -> u64 fails { exe.Invalid } { std.bytes.load_u64_le(program.bytes_at(rva, 8)?, 0) }
 
