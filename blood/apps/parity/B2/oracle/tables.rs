@@ -3,17 +3,42 @@
 use engine_executable::build::{self, ExecutableIdentity, RecordedBuild};
 use engine_executable::executable_tables::{self as tables, ExecutableTables, auxiliary, commands, cursors, numeric, pe::PeImage, recorded, registries};
 use engine_executable::fixed_tokens::FixedToken;
-use engine_executable::availability::Verified;
+use engine_executable::availability::{Verified, Withheld};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() }
 fn sha(bytes: &[u8]) -> String { hex(&ExecutableIdentity::of(bytes).sha256) }
 
+/// The classes of the commands' operands, as the recorded form lists them: tables of which nothing else is left hold them
+/// behind 46 bytes of heading, six parts of 11 bytes, a mark, no commands and their number, before two parts more.
+fn objects(tables: &ExecutableTables) -> Vec<(u32, u32)> {
+    let mut left = recorded::decode(&recorded::encode(tables)).unwrap();
+    fn gone<T>() -> Verified<T> { Err(Withheld::new("a", "b")) }
+    (left.version, left.keywords, left.registries, left.auxiliary) = (gone(), gone(), gone(), gone());
+    (left.variables, left.numeric, left.folding, left.cursors) = (gone(), gone(), gone(), gone());
+    left.commands.as_mut().unwrap().kinds.clear();
+    let bytes = recorded::encode(&left);
+    let number = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let rows: Vec<_> = (121..bytes.len() - 22).step_by(8).map(|at| (number(at), number(at + 4))).collect();
+    assert_eq!(rows.len(), number(117) as usize);
+    rows
+}
+
 /// The digest of the commands with their place in the list as the last word on their order. The Rust one sorts by name
-/// alone, and the raid commands share one name, so its order among them is that of an unstable sort.
-fn commands_digest(table: &commands::CommandTables) -> [u8; 32] {
-    let mut kinds: Vec<_> = table.kinds.iter().collect();
+/// alone, and the raid commands share one name, so its order among them is that of an unstable sort. With one command a
+/// name both must be the same.
+fn commands_digest(tables: &ExecutableTables) -> [u8; 32] {
+    let masks: Vec<u32> = objects(tables).iter().map(|row| row.1).collect();
+    let mut single = recorded::decode(&recorded::encode(tables)).unwrap().commands.unwrap();
+    let mut seen = HashSet::new();
+    single.kinds.retain(|kind| seen.insert(kind.name.clone()));
+    assert_eq!(digest_of(&single.kinds, masks.clone()), single.content_digest());
+    digest_of(&tables.commands.as_ref().unwrap().kinds, masks)
+}
+fn digest_of(kinds: &[commands::Kind], mut masks: Vec<u32>) -> [u8; 32] {
+    let mut kinds: Vec<_> = kinds.iter().collect();
     kinds.sort_by(|left, right| left.name.cmp(&right.name));
     let mut bytes = Vec::new();
     for kind in kinds {
@@ -53,11 +78,6 @@ fn commands_digest(table: &commands::CommandTables) -> [u8; 32] {
         bytes.push(tag);
         bytes.extend(u32::to_le_bytes(field));
     }
-    let mut masks = Vec::new();
-    for vtable in (0x2700000u32..0x3200000).step_by(8) {
-        let mask = commands::Object::ALL.iter().filter(|&&object| table.object(vtable, object)).fold(0u32, |mask, &object| mask | 1 << object as u8);
-        if mask != 0 { masks.push(mask); }
-    }
     masks.sort_unstable();
     for mask in masks { bytes.extend(mask.to_le_bytes()); }
     ExecutableIdentity::of(&bytes).sha256
@@ -71,7 +91,7 @@ fn check(out: &mut String, tables: &ExecutableTables) {
         Err(error) => { let _ = writeln!(out, "  {error}"); }
     }
     for (name, digest) in tables.content_digests() {
-        let digest = match &tables.commands { Ok(table) if name == "player command table" => digest.map(|_| commands_digest(table)), _ => digest };
+        let digest = if name == "player command table" { digest.map(|_| commands_digest(tables)) } else { digest };
         match digest {
             Ok(digest) => { let _ = writeln!(out, "  {name}: verified, content {}", hex(&digest)); }
             Err(error) => { let _ = writeln!(out, "  {error}"); }
@@ -252,12 +272,11 @@ fn uneven(out: &mut String, encoded: &[u8]) {
     }
 }
 
-/// The same for the classes of the commands' operands, whose list only the recorded form shows.
+/// The same for the classes of the commands' operands, changed in the recorded form itself.
 fn uneven_objects(out: &mut String, encoded: &[u8]) {
     let read = recorded::decode(encoded).unwrap();
-    let Ok(table) = &read.commands else { return };
-    let mask = |vtable| commands::Object::ALL.iter().filter(|&&object| table.object(vtable, object)).fold(0u32, |mask, &object| mask | 1 << object as u8);
-    let objects: Vec<(u32, u32)> = (0x2700000u32..0x3200000).step_by(8).map(|vtable| (vtable, mask(vtable))).filter(|row| row.1 != 0).collect();
+    if read.commands.is_err() { return; }
+    let objects = objects(&read);
     let bytes: Vec<u8> = objects.iter().flat_map(|row| [row.0.to_le_bytes(), row.1.to_le_bytes()].concat()).collect();
     let from = encoded.windows(bytes.len()).position(|window| window == bytes).unwrap();
     let differ = |at: &usize| objects[at - 1].1 != objects[*at].1 && objects[*at].1 != objects[at + 2].1 && objects[at - 1].1 != objects[at + 2].1;

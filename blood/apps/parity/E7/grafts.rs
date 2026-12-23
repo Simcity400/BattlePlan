@@ -40,7 +40,9 @@ impl<M: Memory> Memory for Grafted<'_, M> {
     fn prefetch(&self, _address: usize, _len: usize) {}
 }
 
-pub struct Graft<'a, M> { pub memory: Grafted<'a, M>, base: usize, state: usize, r: Random, pub orders: Vec<[u64; 4]> }
+pub struct Graft<'a, M> { pub memory: Grafted<'a, M>, base: usize, state: usize, r: Random, pub orders: Vec<[u64; 4]>,
+    /// The country of the player whose order is made up at the moment.
+    actor: u32 }
 
 fn site(base: usize, rva: engine_sites::Rva) -> u64 { engine_sites::at(base, rva).map_or(1, |at| at as u64) }
 fn after(offset: usize) -> usize { engine_sites::after_strength(offset) }
@@ -209,7 +211,7 @@ fn keys() -> Vec<u32> {
 }
 
 pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, seed: u64, exe: &Classes) -> Graft<'a, M> {
-    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), orders: Vec::new() };
+    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), orders: Vec::new(), actor: 0 };
     let countries = ccountry::Reader::new(inner, base, state).expect("the recorded run has countries");
     let known: Vec<Country> = (1..countries.count()).filter_map(|slot| countries.at(slot).ok().flatten()).collect();
     let mut roots = Vec::new();
@@ -221,8 +223,9 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     variants.sort_unstable();
     variants.dedup();
     let areas: Vec<usize> = (0..12).map(|i| { let at = g.object(0x100, engine_native::cstrategic_region::VTABLE_RVA); g.table(at + 8, engine_native::cstrategic_region::SECONDARY_VTABLE_RVA); g.u32(at + 0x58, i * 5 + 1); at }).collect();
-    places(&mut g, &known, &areas);
+    places(&mut g, &known, &areas, &wings);
     weather(&mut g, &areas);
+    for country in &known { g.modifiers(country.pointer + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR, &keys()) }
     let armies = armies(&mut g, &known);
     let raids = raids(&mut g, &known, &wings, &variants, &armies, hour);
     let aces = aces(&mut g, &known, &wings);
@@ -244,7 +247,7 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     g
 }
 
-fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize]) {
+fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize], wings: &[cair_wing::Source]) {
     use engine_native::{cbuilding, cprovince, cstate};
     let mut kinds: Vec<usize> = Vec::new();
     for i in 0..5 { let at = g.object(0x510, engine_native_parts::cbuilding_template::VTABLE_RVA); let active = u8::from(!g.r.one_in(4)); g.u32(at + 8, 100 + i); g.u8(at + 0x20, active); g.u32(at + 0x2e0, i); kinds.push(at) }
@@ -272,7 +275,7 @@ fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize]) {
     };
     for (i, &at) in states.iter().enumerate() {
         let template = g.room(0x160);
-        let (x, y, resistance, owner, holder) = (g.r.below(5000) as u32, g.r.below(5000) as u32, g.r.raw(), g.r.pick(known).id, g.r.pick(known).id);
+        let (x, y, resistance, owner, holder) = (g.r.below(5000) as u32, g.r.below(5000) as u32, g.r.raw(), g.r.pick(known).id, if g.r.one_in(3) { g.r.pick(known).id } else { g.r.pick(wings).row.owner });
         g.u32(template + 0x148, x); g.u32(template + 0x14c, y);
         let own: Vec<u64> = provinces.iter().skip(i * 5).take(if i == 7 { 0 } else { 5 }).map(|at| *at as u64).collect();
         g.pointers(at + 0x18, &own); g.u64(at + 0x30, template as u64); g.u32(at + 0x58, i as u32 + 1);
@@ -401,7 +404,7 @@ fn raids<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], wings: &[cair_wing:
             let (outcome, wait, travelled, kind, nukes) = (g.r.below(6) as u32, g.r.below(500) as u32, g.r.raw(), if g.r.one_in(9) { 0 } else { g.r.pick(&kinds) }, g.r.below(3) as u32);
             g.u64(at + 8, handle); g.u32(at + 0x38, phase); g.u32(at + 0x3c, outcome); g.u32(at + 0x44, wait); g.i64(at + 0x50, travelled); g.u64(at + 0x58, owner.pointer as u64); g.u64(at + 0x98, kind as u64); g.u32(at + 0x150, nukes);
             target(g, at + 0xa0);
-            if g.r.one_in(3) { let army = g.r.pick(armies); g.u64(at + 0xc8, army) } else if !g.r.one_in(9) { let wing = g.r.pick(wings).row.id; g.u64(at + 0xd0, wing) }
+            if g.r.one_in(3) { let army = g.r.pick(armies); g.u64(at + 0xc8, army) } else if !g.r.one_in(9) { let wing = g.r.pick(wings); figures(g, wing.pointer); g.u64(at + 0xd0, wing.row.id) }
             source(g, at + 0xd8, known);
             g.pool(at + 0x110, variants);
             let (seen, ended, victim) = (g.r.below(2) as u8, phase == 5 && !g.r.one_in(8), g.r.pick(known).id);
@@ -426,6 +429,16 @@ fn raids<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], wings: &[cair_wing:
     }
     g.registry(craid_instance::REFERENCE_TYPE_VALUE, &raids);
     raids.iter().map(|raid| raid.0).collect()
+}
+/// The figures of a wing, its own and those for missions, of which the recorder read only some.
+fn figures<M: Memory>(g: &mut Graft<'_, M>, wing: usize) {
+    let stride = engine_native::air_wing_mission_stats::mission_stat_stride();
+    for at in (0..0x270).step_by(8) { let value = g.r.raw(); g.i64(wing + 0x390 + at, value) }
+    let roster = wing + after(0x968);
+    let data = g.list(roster, 3, stride);
+    for at in (0..3 * stride).step_by(8) { let value = g.r.raw(); g.i64(data + at, value) }
+    for mission in 0..24 { let index = g.r.pick(&[0u8, 1, 2, 0xff]); g.u8(roster + 0x18 + mission, index) }
+    g.modifiers(wing + 0x238, &keys());
 }
 fn target<M: Memory>(g: &mut Graft<'_, M>, at: usize) {
     match g.r.below(5) {
@@ -525,6 +538,8 @@ fn fuel<M: Memory>(g: &mut Graft<'_, M>, wings: &[cair_wing::Source], areas: &[u
     for wing in wings {
         if !rows.iter().any(|base| base.state.is_none() && base.id == wing.row.air_base) || g.r.one_in(4) { continue }
         let at = wing.pointer + 0x90;
+        // A wing whose mission is on a list keeps it.
+        if g.read(at + mission::REGION) != 0 && !g.r.one_in(300) { continue }
         let trains = g.r.one_in(2);
         let (kind, mode, class, planes, area, table) = (g.r.below(18), g.r.below(3) as u8, g.r.below(4) as u32, g.r.below(100) as u32, g.r.pick(areas), site(g.base, mission::VTABLE_RVA));
         g.u64(at, table); g.u32(at + mission::CURRENT_TYPE, if trains { 0 } else { 1 << kind }); g.u32(at + mission::ENABLED_MASK, if trains { 0x800 } else { 1 << kind });
@@ -559,12 +574,16 @@ fn flights<M: Memory>(g: &mut Graft<'_, M>, roots: &[usize], wings: &[cair_wing:
         if g.r.one_in(3) { g.u64(at + 0x48, handle) }
         g.modifiers(at + 0x238, &wanted); g.text(at + after(0x998));
         let country = g.r.below(90) as u32;
-        if g.r.one_in(9) { g.u32(at + after(0x9c4), country) }
+        // One mission that belongs to another country than its list refuses them all.
+        let flies_for_others = g.r.one_in(9);
+        if flies_for_others { g.u32(at + after(0x9c4), country) }
         let numbers = sent.entry(wing.row.owner_slot as usize).or_default();
-        if numbers.values().any(|list| list.contains(&(at as u64 + 0x90))) || g.r.one_in(4) { continue }
+        if numbers.values().any(|list| list.contains(&(at as u64 + 0x90))) || g.r.one_in(4) || flies_for_others && !g.r.one_in(60) { continue }
         let area = g.r.below(areas.len());
         let (kind, context, class, active, planes) = (g.r.below(18), g.r.below(3) as u8, g.r.below(3) as u32, g.r.below(2) as u8, g.r.below(100) as u32);
         let more = if g.r.one_in(3) { 1 << g.r.below(18) } else { 0 };
+        let able = g.r.next() as u32 >> 14;
+        g.u32(at + 0x30, able);
         let at = at + 0x90;
         g.u64(at, table); g.u32(at + mission::ENABLED_MASK, 1 << kind | more); g.u32(at + mission::CURRENT_TYPE, kind as u32); g.u8(at + mission::CONTEXT_MODE, context);
         g.u32(at + mission::CAPACITY_CLASS, class); g.u8(at + mission::ACTIVE, active); g.u64(at + mission::WING, wing.pointer as u64); g.u64(at + mission::REGION, areas[area] as u64); g.u32(at + mission::EFFECTIVE_AIRCRAFTS, planes);
@@ -576,7 +595,7 @@ fn flights<M: Memory>(g: &mut Graft<'_, M>, roots: &[usize], wings: &[cair_wing:
         let lists = g.list(root + 0x98, 80, 24);
         for (area, missions) in &by_area { g.pointers(lists + *area as usize * 24, missions) }
         let total: usize = by_area.values().map(Vec::len).sum();
-        let odd = usize::from(g.r.one_in(40));
+        let odd = usize::from(g.r.one_in(400));
         g.header(root + 0xb0, lists, total + odd);
         let areas: Vec<u32> = by_area.keys().copied().collect();
         g.numbers(root + 0xc8, &areas);
@@ -688,7 +707,7 @@ fn owned<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], exe: &Classes, kind
             g.u64(side + 0x18, at as u64);
             let count = g.r.below(4);
             let mut from = side + 0x38;
-            for _ in 0..count { let node = g.room(24); let country = g.r.pick(known).id; g.u32(node, country); g.u64(from, node as u64); from = node + 16 }
+            for _ in 0..count { let node = g.room(24); let country = if g.r.one_in(3) { g.actor } else { g.r.pick(known).id }; g.u32(node, country); g.u64(from, node as u64); from = node + 16 }
             let odd = u32::from(g.r.one_in(12));
             g.u32(side + 0x48, count as u32 + odd); g.u64(at + offset, side as u64);
         },
@@ -706,8 +725,6 @@ fn orders<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], exe: &Classes) {
     let listed: Vec<u64> = std::iter::once(nothing).chain(kinds).map(|kind| kind as u64).collect();
     g.pointers(database + 0x40, &listed);
     for (nth, (class, target)) in exe.kinds.iter().enumerate() {
-        if (nth + g.r.below(4)) % 4 != 0 { continue }
-        let at = g.room(0x400);
         let sources: Vec<Source> = match *target {
             Target::Unknown => Vec::new(),
             Target::Country(offset) => vec![Source::Country(offset)],
@@ -717,7 +734,11 @@ fn orders<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], exe: &Classes) {
             Target::Wings(offset) => vec![Source::References(offset, Object::Wing)],
             Target::Sources(sources) => sources.to_vec(),
         };
+        let fights = sources.iter().any(|source| matches!(source, Source::NavalSide { .. }));
+        if !fights && (nth + g.r.below(4)) % 4 != 0 { continue }
+        let at = g.room(0x400);
         let actor = g.r.pick(known).id;
+        g.actor = actor;
         for source in sources {
             if g.r.one_in(8) { continue }
             match source {
