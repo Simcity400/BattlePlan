@@ -272,7 +272,7 @@ def under_ticket(arguments):
         parser.error(f"name one or more of {', '.join(tickets.KINDS)}, then -- and the command")
     if (threads := 2 * (asked.cores or 0)) > os.cpu_count():
         raise Refused(f"This computer has {os.cpu_count()} threads, not {threads}")
-    if not (program := shutil.which(command[0])):
+    if not (program := shutil.which(command[0]) or shutil.which(command[0] + EXE)):
         raise Refused(f"There is no program {command[0]}")
     game = "game" in asked.kinds
     first = game and "game" not in tickets.held()

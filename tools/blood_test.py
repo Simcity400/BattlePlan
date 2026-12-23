@@ -290,6 +290,15 @@ class Tool(Shared):
         for command, *arguments in (["check", "pkg/game"], ["test", "pkg/game"], ["build", "--dev", "k7.main"], ["map"], ["run", "k7.main"]):
             self.assertEqual(blood.kind(command, arguments), "light", command)
 
+    def test_a_command_is_found_before_it_waits_also_without_its_ending(self):
+        program = self.write(self.folder / f"program{blood.EXE}")
+        program.chmod(0o755)
+        with mock.patch.object(tickets, "run", return_value=0) as run:
+            self.assertEqual(blood.main(["ticket", "light", "--", str(self.folder / "program"), "-v"]), 0)
+            self.assertEqual(run.call_args.args[0], [str(program), "-v"])
+            self.assertIn("There is no program no-such-program", self.refusal("ticket", "light", "--", "no-such-program"))
+            run.assert_called_once()
+
     def game(self, *command):
         """The exit code of a command under a game ticket and whether the game lock, one of this test's own, is left."""
         lock = self.folder / "lock" / "game"
