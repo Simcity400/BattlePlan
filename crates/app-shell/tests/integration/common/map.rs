@@ -103,6 +103,12 @@ pub fn world(recording: &Path) -> synthetic_game::Built {
 }
 
 pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Built {
+    let game = installed(variant);
+    record(recording, &game, variant, CAMPAIGN);
+    game
+}
+
+fn installed(variant: &Variant<'_>) -> synthetic_game::Built {
     let installation = synthetic_game::Installation::new("map-sweep")
         .executable(EXECUTABLE)
         .file("localisation/languages.yml", LANGUAGES)
@@ -112,7 +118,14 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         .file("common/units/zz_walkers.txt", SUB_UNITS)
         .file("interface/zz_walkers.gfx", UNIT_ICONS);
     let game = variant.files.iter().fold(installation, |installation, &(path, contents)| installation.file(path, contents));
-    let game = variant.models.iter().fold(game, |installation, &(path, contents)| installation.file(path, contents)).build();
+    variant.models.iter().fold(game, |installation, &(path, contents)| installation.file(path, contents)).build()
+}
+
+pub fn another_campaign(recording: &Path, game: &synthetic_game::Built) {
+    record(recording, game, &Variant::default(), "0b9c8d7e-6f5a-4b3c-8d2e-1f0a9b8c7d6e");
+}
+
+fn record(recording: &Path, game: &synthetic_game::Built, variant: &Variant<'_>, campaign: &str) {
     let executable = dashboard_base::test_fixtures::game::executable().words(synthetic_game::SETTINGS.iter().map(|(key, _)| *key)).executable(EXECUTABLE);
     let tables = variant.withheld.iter().fold(executable, |executable, &(part, reason)| executable.withhold(part, reason)).build();
     engine_executable::executable_tables::enter(Some(tables));
@@ -137,13 +150,12 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
     )
     .expect("the game facts of the synthetic map installation are packed");
-    let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(settled(raided(frame(hour), variant.raid_cache), variant.town), variant.truncated), variant.unavailable.as_ref())).collect());
+    let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(settled(raided(of_campaign(campaign, frame(hour)), variant.raid_cache), variant.town), variant.truncated), variant.unavailable.as_ref())).collect());
     let Record::SessionStart(session) = &mut records[0] else {
         unreachable!("a capture's records start with its session")
     };
     session.identity = identity;
-    replay_live::fixtures::record_with_facts(recording, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], pack).expect("the synthetic map recording is written with its game facts");
-    game
+    replay_live::fixtures::record_with_facts(recording, recorder_derive::writers(), campaign.as_bytes(), &[records], pack).expect("the synthetic map recording is written with its game facts");
 }
 
 pub struct Session {
@@ -301,6 +313,14 @@ impl Drop for Session {
             let _ = std::fs::remove_dir_all(&self.folder);
         }
     }
+}
+
+fn of_campaign(campaign: &str, mut frame: DecodedFrame) -> DecodedFrame {
+    let table = &mut frame.tables[TableId::Campaign.index()];
+    if matches!(&**table, TableView::Complete(_)) {
+        *table = TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: campaign.as_bytes().to_vec(), start: Default::default() }])).into();
+    }
+    frame
 }
 
 fn truncated(mut frame: DecodedFrame, cut: Option<(TableId, i32, u32)>) -> DecodedFrame {
