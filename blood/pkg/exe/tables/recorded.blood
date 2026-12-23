@@ -16,17 +16,14 @@ priv fn push_list<T>(mut out: std.bytes.Bytes, rows: [T], push: (mut std.bytes.B
     for row in rows { push(mut out, row) }
 }
 priv fn push_part<T>(mut out: std.bytes.Bytes, part: exe.Part<T>, push: (mut std.bytes.Bytes, T) -> ()) {
-    match (try part.get_view()) {
-        .Ok(value) => {
-            out.push_byte(0)
-            push(mut out, value)
-        }
-        .Err(withheld) => {
-            out.push_byte(1)
-            push_text(mut out, withheld.part)
-            push_text(mut out, withheld.reason)
-        }
+    if part.withheld() is .Some(withheld) {
+        out.push_byte(1)
+        push_text(mut out, withheld.part)
+        push_text(mut out, withheld.reason)
+        return
     }
+    out.push_byte(0)
+    push(mut out, part.held[0])
 }
 
 pub fn Tables.encode(tables: Tables) -> Vec<u8> {
