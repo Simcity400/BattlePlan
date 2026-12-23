@@ -348,6 +348,7 @@ fn cut_packs(recordings: &[String], out: &Path) {
 }
 /// A small pack with what no recording has: names that come twice, or twice but for their case, an archive among the
 /// layers, layers that are withheld, files over several chunks, and lists that contradict themselves.
+const MADE: [&[u8]; 8] = [b"common/a.txt", b"common/A.txt", b"common/a.txt", b"events/B.txt", b"Events/b.txt", b"common/\xe4.txt", b"interface/c.gui", b"common/a.txt"];
 fn made_pack(r: &mut Random, turn: usize) -> Vec<u8> {
     fn framed(out: &mut Vec<u8>, bytes: &[u8]) { put(out, bytes) }
     let files: Vec<Vec<u8>> = (0..9).map(|at| (0..r.below(700)).map(|byte| (byte * (at + 3)) as u8).collect()).collect();
@@ -357,7 +358,7 @@ fn made_pack(r: &mut Random, turn: usize) -> Vec<u8> {
     manifest.extend_from_slice(&[7; 32]);
     manifest.extend_from_slice(&[8; 32]);
     framed(&mut manifest, if turn == 51 { b"\xff" } else { b"l_german" });
-    let names: [&[u8]; 8] = [b"common/a.txt", b"common/A.txt", b"common/a.txt", b"events/B.txt", b"Events/b.txt", b"common/\xe4.txt", b"interface/c.gui", b"common/a.txt"];
+    let names: [&[u8]; 8] = MADE;
     let layers = 1 + r.below(5);
     manifest.extend_from_slice(&(layers as u32).to_le_bytes());
     for at in 0..layers {
@@ -422,11 +423,14 @@ fn packs(list: &str) -> String {
             mods: of(layers::LayerRole::Mod).map(|layer| replay_identity::Mod { id: layer.id.clone(), display_name: layer.id.clone(), declared_version: String::new(), hash: layer.hash }).collect(),
             coverage_policy: 1, language: pack.language.clone(), recorder_version: "1".into(), collector_hash: [1; 32], verification: replay_identity::Verification::Unchecked,
         };
+        let backed = pack.is_install_backed();
         let options = layers::ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
         let stack = match layers::playback(&identity, Ok(pack), &options) { Ok(found) => found.layers, Err(_) => continue };
         // A pack without files has no list. Which file each request means is an input for the other side, so it lies in a file of its own.
         let mut asked = String::new();
-        let found: Vec<(Vec<u8>, usize)> = match stack.effective_paths() { Ok(paths) => paths.map(|(path, layer)| (path.to_vec(), layer)).collect(), Err(_) => continue };
+        let mut found: Vec<(Vec<u8>, usize)> = stack.effective_paths().map(|paths| paths.map(|(path, layer)| (path.to_vec(), layer)).collect()).unwrap_or_default();
+        // Every name in every layer, also where another layer or another spelling covers it.
+        if !backed { for layer in 0..stack.layers.len() { for name in MADE { found.push((name.to_vec(), layer)); } } }
         for (at, (path, layer)) in found.iter().enumerate() {
             let mut path = path.clone();
             if at % 3 == 1 { path.make_ascii_uppercase(); }
