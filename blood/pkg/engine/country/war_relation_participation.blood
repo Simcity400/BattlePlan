@@ -1,0 +1,17 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct WarRelationParticipation {}
+
+pub const WarRelationParticipation.DELIVERY_FIELDS: [u64; 4] = [0x240, 0x248, 0x250, 0x258]
+pub const WarRelationParticipation.DIRECTIONAL_LEDGERS: [u64; 2] = [0x70, 0xe0]
+
+@derive(Copy, Eq)
+pub struct DeliverySeedWork { pub matrix_entries: u64, pub status_entries: u64, pub nonzero_histories: u64 }
+
+@derive(Eq)
+pub struct WarRelationParticipationLedger { pub scores: game.values.war_participation.Scores, pub captured_provinces: Vec<i32> }
+
+pub fn WarRelationParticipation.read_changed_scores(ledger: u64, changed: u16, mut output: game.values.war_participation.Scores) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn WarRelationParticipation.read_into(ledger: u64, mut output: WarRelationParticipationLedger) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn WarRelationParticipation.walk_delivery_histories(diplomacy: u64, target_matches: (u32, u32) -> bool, visit: (u64, u32, game.values.war_participation.DeliveryHistory) -> () fails E) -> DeliverySeedWork needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }

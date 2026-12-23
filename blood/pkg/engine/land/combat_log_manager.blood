@@ -1,0 +1,38 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct CombatLogManager {}
+
+pub const CombatLogManager.COUNTRY: engine.memory.Field<CombatLogManager, u32> = engine.memory.Field { offset: 0x20 }
+pub const CombatLogManager.GROUPS: engine.memory.Field<CombatLogManager, u64> = engine.memory.Field { offset: 0x8 }
+pub const CombatLogManager.PRUNE_RVA: exe.Rva = exe.Rva { at: 0xd3a9f0 }
+pub const CombatLogManager.RECOVERED_KIND: u8 = 4
+pub const CombatLogManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da260 }
+
+pub enum CombatLogManagerMonths { All, Retaining { whole: bool, sealed: SealedMonths } }
+
+@derive(Copy, Eq)
+pub struct CombatLogManagerRow {
+    pub country: u32
+    pub group: u32
+    pub kind: u8
+    pub month: u16
+    pub variant: u32
+    pub date: i32
+    pub amount_raw: i64
+}
+
+pub struct SealedMonths { pub audit_difference: Option<(u32, u8, i32)> }
+
+pub struct VariantMemo {}
+
+pub fn CombatLogManager.countries_with_deleted_groups(game_state: u64, visit: (u32) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CombatLogManager.deleted_group_with_overflow(manager: u64, group_ptr: u64, mut inline: [CombatLogManagerRow], mut overflow: Vec<CombatLogManagerRow>) -> (u32, engine.memory.Outcome, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CombatLogManager.deleted_logs(manager: u64, mut rows: [CombatLogManagerRow]) -> (u32, engine.memory.Outcome) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CombatLogManager.deleted_logs_with_overflow(manager: u64, mut inline: [CombatLogManagerRow], mut overflow: Vec<CombatLogManagerRow>) -> (u32, engine.memory.Outcome, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CombatLogManager.row_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CombatLogManager.viewing_country(game_state: u64) -> Option<i32> needs { engine.memory.Game } { sys.missing() }
+pub fn CombatLogManager.visit_retained_groups(game_state: u64, visit: (u32, u64, u32, [u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn CombatLogManager.walk_prepared<T>(game_state: u64, mut state: T, select: (mut T, u32) -> Option<CombatLogManagerMonths> fails E, mut rows: Vec<CombatLogManagerRow>, mut memo: VariantMemo) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn CombatLogManagerRow.key(row: CombatLogManagerRow) -> (u32, u32, u8, u16, u32) { sys.missing() }
+pub fn VariantMemo.allocated_bytes(memo: VariantMemo) -> u64 { sys.missing() }

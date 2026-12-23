@@ -1,0 +1,27 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct RaidAirScores {}
+
+pub struct RaidAirScoresHeld {}
+
+pub struct RaidAirScoresRow {
+    pub country: u32
+    pub r#region: u32
+    pub slot: u32
+    pub friendly: i64
+    pub enemy: i64
+    pub impact: i64
+    pub friendly_missions: u16
+    pub enemy_missions: u16
+    pub air_spotting_scale: Option<i64>
+    pub menu: Option<game.values.air_power.Menu>
+}
+
+pub struct RaidAirScoresWalk { pub outcome: engine.memory.Outcome, pub regions: u64, pub countries: u64, pub full: bool }
+
+pub fn RaidAirScores.walk(game: u64, hour: i32, mut held: RaidAirScoresHeld, mut output: Vec<RaidAirScoresRow>) -> RaidAirScoresWalk needs { engine.memory.Game } { sys.missing() }
+pub fn RaidAirScoresHeld.invalidate(mut held: RaidAirScoresHeld) { sys.missing() }
+pub fn RaidAirScoresHeld.certify(mut held: RaidAirScoresHeld, token: Option<u64>) { sys.missing() }
+pub fn RaidAirScoresHeld.grow(mut held: RaidAirScoresHeld, regions: u64, countries: u64, rows: u64) { sys.missing() }
+pub fn RaidAirScoresHeld.allocated_bytes(held: RaidAirScoresHeld) -> u64 { sys.missing() }

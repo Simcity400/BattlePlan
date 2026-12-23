@@ -1,0 +1,74 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct SubunitDesigns {}
+
+pub enum DesignSelection { Read, Share, Carry(HeldDesigns), Confirm }
+
+pub struct DesignVisit { pub country: engine.memory.Country, pub rows: (u64, u64), pub read: bool }
+
+pub struct HeldDesigns {
+    pub rows: Vec<SubunitDesignsRow>
+    pub values: Vec<i64>
+    pub requirements: Vec<LocalRequirement>
+    pub tokens: Vec<u32>
+    pub grants: Vec<UnitBonusesGrant>
+    pub grant_stats: Vec<UnitBonusesStat>
+    pub module_needs: Vec<ModuleNeed>
+}
+
+@derive(Copy, Eq)
+pub struct ModuleNeed { pub group: u32, pub token: u32, pub amount: i32 }
+
+pub struct SubunitDesignsBuffers {
+    pub rows: Vec<SubunitDesignsRow>
+    pub values: Vec<i64>
+    pub requirements: Vec<LocalRequirement>
+    pub tokens: Vec<u32>
+    pub grants: Vec<UnitBonusesGrant>
+    pub grant_stats: Vec<UnitBonusesStat>
+    pub module_needs: Vec<ModuleNeed>
+}
+
+@derive(Copy, Eq)
+pub struct SubunitDesignsCounts {
+    pub rows: u64
+    pub values: u64
+    pub requirements: u64
+    pub tokens: u64
+    pub grants: u64
+    pub grant_stats: u64
+    pub module_needs: u64
+}
+
+@derive(Eq)
+pub struct SubunitDesignsRow {
+    pub scope: u32
+    pub token: u32
+    pub stats: engine.equipment.ReferencedDivisionTemplateSpan
+    pub transport: u32
+    pub fuel_factor: i64
+    pub combat_width: i64
+    pub group: u32
+    pub types: u64
+    pub affects_speed: u8
+    pub requirements: engine.equipment.ReferencedDivisionTemplateSpan
+    pub essentials: engine.equipment.ReferencedDivisionTemplateSpan
+    pub categories: engine.equipment.ReferencedDivisionTemplateSpan
+    pub battalion_mults: engine.equipment.ReferencedDivisionTemplateSpan
+    pub weights: engine.equipment.ReferencedDivisionTemplateSpan
+    pub ordinal: u32
+    pub unlocked: u8
+    pub module_needs: engine.equipment.ReferencedDivisionTemplateSpan
+    pub cost_modifier: u32
+    pub adjusters: Option<engine.equipment.ReferencedDivisionTemplateSpan>
+}
+
+@derive(Eq)
+pub struct SubunitDesignsWalk { pub outcome: engine.memory.Outcome, pub written: SubunitDesignsCounts, pub required: SubunitDesignsCounts }
+
+pub fn SubunitDesigns.countries_match(game_state: u64, expected_len: u64, matches: (u64, engine.memory.Country) -> bool) -> bool needs { engine.memory.Game } { sys.missing() }
+pub fn SubunitDesigns.walk(game_state: u64, mut buffers: SubunitDesignsBuffers) -> SubunitDesignsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn SubunitDesigns.walk_selected(game_state: u64, mut buffers: SubunitDesignsBuffers, held_globals: Option<HeldDesigns>, visit_globals: ((u64, u64)) -> (), select: (engine.memory.Country) -> DesignSelection, visit: (DesignVisit) -> ()) -> SubunitDesignsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn SubunitDesignsBuffers.growing(mut rows: Vec<SubunitDesignsRow>, mut values: Vec<i64>, mut requirements: Vec<LocalRequirement>, mut tokens: Vec<u32>, mut grants: Vec<UnitBonusesGrant>, mut grant_stats: Vec<UnitBonusesStat>, mut module_needs: Vec<ModuleNeed>) -> SubunitDesignsBuffers { sys.missing() }
+pub fn SubunitDesignsBuffers.demand() -> SubunitDesignsBuffers { sys.missing() }

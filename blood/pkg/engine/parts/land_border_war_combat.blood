@@ -1,0 +1,11 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct LandBorderWarCombat {}
+
+pub const LandBorderWarCombat.BODY: engine.memory.Field<LandBorderWarCombat, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const LandBorderWarCombat.BODY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a37290 }
+pub const LandBorderWarCombat.COMBAT_WIDTH: u64 = 0xd8
+pub const LandBorderWarCombat.END_FLAGS: engine.memory.Field<LandBorderWarCombat, engine.memory.Place> = engine.memory.Field { offset: 0xf1 }
+pub const LandBorderWarCombat.TRANSFER_STATE: engine.memory.Field<LandBorderWarCombat, engine.memory.Place> = engine.memory.Field { offset: 0xf0 }
+pub const LandBorderWarCombat.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a371b0 }

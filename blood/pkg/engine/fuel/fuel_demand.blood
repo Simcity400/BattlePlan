@@ -1,0 +1,72 @@
+namespace engine.fuel
+
+@derive(Eq)
+pub struct CachedUnit {
+    pub country: u32
+    pub reference: u64
+    pub parent: u64
+    pub ordinal: u32
+    pub owners: Option<[u32; 3]>
+    pub rate: Option<i64>
+    pub reason: Option<str>
+    pub name: FuelDemandName
+    pub group: Option<u64>
+    pub group_reason: Option<str>
+}
+
+@derive(Eq)
+pub struct FuelDemandContext {
+    pub r#region: u32
+    pub pointer: u64
+    pub weather: FuelDemandSpan
+    pub sums: [i64; 24]
+    pub counts: [i32; 24]
+    pub thresholds: [i64; 24]
+    pub reason: Option<str>
+}
+
+@derive(Eq)
+pub struct FuelDemandCountry {
+    pub country: u32
+    pub instance: Option<u32>
+    pub divisions: FuelDemandSpan
+    pub army_reason: Option<str>
+    pub air_reason: Option<str>
+    pub sites: FuelDemandSpan
+}
+
+@derive(Eq)
+pub struct FuelDemandFleet { pub country: u32, pub reference: u64, pub name: FuelDemandName }
+
+@derive(Eq)
+pub struct FuelDemandName { pub bytes: Option<FuelDemandSpan>, pub reason: Option<str> }
+
+@derive(Eq)
+pub struct FuelDemandSite {
+    pub list: u8
+    pub ordinal: u32
+    pub base: u64
+    pub container_owner: Option<u32>
+    pub capacity: Option<i64>
+    pub demilitarized: Option<u8>
+    pub wings: FuelDemandSpan
+    pub reason: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct FuelDemandSpan { pub start: u64, pub len: u64 }
+
+@derive(Eq)
+pub struct FuelDemandWing {
+    pub reference: u64
+    pub owner: Option<u32>
+    pub country_override: Option<i32>
+    pub owner_reason: Option<str>
+    pub pool_ordinal: u32
+    pub wing_ordinal: u32
+    pub name: FuelDemandName
+    pub inputs: Option<game.values.fuel_demand.AirInputs>
+    pub weather: FuelDemandSpan
+    pub context: Option<u64>
+    pub reason: Option<str>
+}

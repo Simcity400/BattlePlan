@@ -1,0 +1,39 @@
+namespace engine.air
+
+@derive(Copy, Eq)
+pub struct AirRegionalMissionRegistration { pub r#region: u32, pub ordinal: u32, pub pointer: u64 }
+
+@derive(Eq)
+pub struct AirRegionalMissionRoot { pub address: u64, pub canonical_slot: u32, pub headers: [u8; 64] }
+
+@derive(Eq)
+pub struct WingIdentity {
+    pub mission_pointer: u64
+    pub pool: u64
+    pub wing: u64
+    pub owner: u32
+    pub owner_pointer: u64
+    pub owner_slot: u32
+    pub r#region: Option<u32>
+    pub region_pointer: u64
+    pub mission_mask: u32
+    pub air_base: u64
+    pub base_override: u64
+    pub country_override: i32
+    pub ace: u64
+    pub planes: i32
+    pub eligibility_counter: i32
+    pub eligibility_limit: i32
+    pub fuel_inputs: Option<engine.equipment.AirWingFuelInputs>
+}
+
+pub trait AirRegionalMissionCarry {
+    fn plan(mut r#self: Self, root: AirRegionalMissionRoot) -> (u64, bool)
+    fn held(r#self: Self, token: u64) -> [AirRegionalMissionRegistration] from { r#self }
+    fn carried(mut r#self: Self, token: u64)
+    fn record(mut r#self: Self, token: u64, registration: AirRegionalMissionRegistration)
+    fn read(mut r#self: Self, token: u64)
+}
+
+pub fn WingIdentity.new(pointer: u64, pool: u64, row: AirWingRow) -> WingIdentity fails { engine.memory.Refused } { sys.missing() }
+pub fn WingIdentity.effective_country(identity: WingIdentity) -> u32 { sys.missing() }

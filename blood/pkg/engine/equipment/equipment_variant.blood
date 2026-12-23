@@ -1,0 +1,102 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct EquipmentVariant {}
+
+pub const EquipmentVariant.CLASSIFIER_FLAGS: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x408 }
+pub const EquipmentVariant.CREATOR_LINK: engine.memory.Field<EquipmentVariant, engine.memory.Place> = engine.memory.Field { offset: 0x1c }
+pub const EquipmentVariant.DEFINITION: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x3f0 }
+pub const EquipmentVariant.EQUIPMENT_TOKEN: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0x18 }
+pub const EquipmentVariant.MODULES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0xb0 }
+pub const EquipmentVariant.ORIGIN_LINK: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x20 }
+pub fn EquipmentVariant.stat_lanes() -> [StatLane; 10] { sys.missing() }
+pub const EquipmentVariant.STAT_LANE_COUNT: u64 = 10
+pub const EquipmentVariant.TYPE: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x8 }
+pub const EquipmentVariant.UPGRADES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x68 }
+pub const EquipmentVariant.VERSION: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x41c }
+
+pub struct DefinitionRow<D> {
+    pub identity: EquipmentVariantRow
+    pub archetype_pointer: u64
+    pub organisation_pointer: Option<u64>
+    pub source_links: Option<DesignSourceLinks>
+    pub display_name: TextSpan
+    pub variant_name: TextSpan
+    pub explicit_entity: TextSpan
+    pub icon_active: u8
+    pub icon_kind: u32
+    pub icon: TextSpan
+    pub version: u8
+    pub design: D
+}
+
+@derive(Eq)
+pub struct EquipmentVariantOrganisation { pub author: u64, pub trait_count: i32, pub bonuses: Vec<game.values.equipment.OrganisationBonus> }
+
+@derive(Copy, Eq)
+pub struct EquipmentVariantRow {
+    pub id: u64
+    pub equipment_token: u32
+    pub archetype_token: u32
+    pub creator_link: u32
+    pub origin_link: u32
+    pub append_variant_name: u8
+    pub obsolete: u8
+    pub classifier_flags: u64
+    pub mission_mask: u32
+}
+
+@derive(Copy, Eq)
+pub struct QuietToken { pub epoch: u64, pub revision: u64, pub world_epoch: u64, pub world_revision: u64 }
+
+pub struct RegistryRow { pub id: u64 }
+
+@derive(Eq)
+pub struct StatLane { pub stat_index: u64, pub offset: u64, pub name: str, pub mismatch_reason: str }
+
+@derive(Eq)
+pub struct StatsRow { pub variant: u64, pub values: [Option<i64>; 10], pub organisation: EquipmentVariantOrganisation }
+
+@derive(Eq)
+pub struct TextOutcome { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+@derive(Copy, Eq)
+pub struct TextSpan { pub start: u64, pub len: u64 }
+
+@derive(Eq)
+pub struct VariantStatFingerprint {
+    pub upgrades: u32
+    pub modules: u32
+    pub bonus_sources: u32
+    pub named_bonuses: u32
+    pub org_bonuses: u32
+    pub resource_build_cost: Option<i64>
+    pub definition: u64
+    pub classifier_flags: u64
+    pub equipment_token: u32
+    pub dlc_mask: Option<u32>
+    pub thrust_factor: Option<i64>
+}
+
+@derive(Copy, Eq)
+pub struct VerifiedStat { pub variant_id: u64, pub classifier_flags: u64, pub value: i64 }
+
+pub trait StatWitness {
+    fn quiet(r#self: Self) -> QuietToken fails { engine.memory.Refused } { sys.missing() }
+    fn record_withheld(mut r#self: Self, lane: u64, reason: str) { sys.missing() }
+}
+
+pub trait OrganisationCarry {
+    fn fresh(mut r#self: Self, index: u64, source: RegistryRow) -> bool fails { engine.memory.Refused }
+    fn read(mut r#self: Self, index: u64, source: RegistryRow) { sys.missing() }
+    fn stats_carried(mut r#self: Self, source_index: u64, source: RegistryRow, before: QuietToken, move fingerprint: VariantStatFingerprint, raw: [i64; 10], readable: [bool; 10]) -> Option<([Option<i64>; 10], [Option<str>; 10])> { sys.missing() }
+    fn remember_stats(mut r#self: Self, index: u64, source: RegistryRow, move fingerprint: VariantStatFingerprint, raw: [i64; 10], readable: [bool; 10], values: [Option<i64>; 10], refusals: [Option<str>; 10]) { sys.missing() }
+}
+
+pub fn EquipmentVariant.verified_cached_stat<A: StatWitness>(variant: u64, lane: u64, witness: A) -> VerifiedStat needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentVariant.walk_definitions_carried<D: std.Default>(variants: [RegistryRow], mut output: Vec<DefinitionRow<D>>, mut bytes: Vec<u8>, carry: (RegistryRow) -> Option<D> fails E, map: (game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>) -> D fails E) -> TextOutcome needs { engine.memory.Game } fails { E } { sys.missing() }
+pub fn EquipmentVariant.walk_registry(game_state: u64, mut output: Vec<RegistryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentVariant.walk_stats_carried<A: OrganisationCarry, B: StatWitness>(variants: [RegistryRow], mut output: Vec<StatsRow>, mut carry: A, mut witness: B) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn QuietToken.new(epoch: u64, revision: u64) -> QuietToken { sys.missing() }
+pub fn RegistryRow.read(pointer: u64) -> RegistryRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RegistryRow.pointer(move row: RegistryRow) -> u64 { sys.missing() }

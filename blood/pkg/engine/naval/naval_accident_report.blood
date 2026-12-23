@@ -1,0 +1,22 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalAccidentReport {}
+
+pub const NavalAccidentReport.WRITERS: [exe.Rva; 4] = [exe.Rva { at: 0xf1e5f0 }, exe.Rva { at: 0xf160a0 }, exe.Rva { at: 0xf17510 }, exe.Rva { at: 0xf1e6e0 }]
+
+@derive(Copy, Eq)
+pub struct NavalAccidentReportRecord {
+    pub kind: u8
+    pub ordinal: u32
+    pub mine_owner: u32
+    pub r#region: u32
+    pub equipment: u64
+    pub damage: i64
+    pub sunk: u8
+    pub ship: u64
+    pub owner: u32
+    pub expire_hour: i32
+}
+
+pub fn NavalAccidentReport.capture(navy: u64, mut output: Vec<NavalAccidentReportRecord>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

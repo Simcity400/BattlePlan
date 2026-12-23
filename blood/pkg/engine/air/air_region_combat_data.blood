@@ -1,0 +1,50 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct AirRegionCombatData {}
+
+pub const AirRegionCombatData.EQUIPMENT_REFUSALS: [str; 5] = ["equipment pool vtable mismatch", "equipment pool array invalid or unreadable", "equipment entry unreadable", "variant identity unreadable", "variant vtable or reference type mismatch"]
+
+@derive(Copy, Eq)
+pub struct AirRegionCombatDataDamage { pub cause: u32, pub amount: i64 }
+
+@derive(Copy, Eq)
+pub struct AirRegionCombatDataEquipment { pub variant: u64, pub amount_raw: i64 }
+
+@derive(Eq)
+pub struct AirRegionCombatDataHolder {
+    pub owner: u32
+    pub sides: [AirRegionCombatDataSide; 2]
+    pub damage: Vec<AirRegionCombatDataDamage>
+    pub equipment: Vec<AirRegionCombatDataEquipment>
+}
+
+pub struct AirRegionCombatDataReader {}
+
+@derive(Eq)
+pub struct AirRegionCombatDataRecord {
+    pub wing_id: u32
+    pub date: i32
+    pub planes: i32
+    pub mission_mask: u32
+    pub selection: u8
+    pub classification: u8
+    pub copied: u8
+    pub attributed_country: u32
+    pub damage: [(u64, u64); 2]
+    pub equipment: Result<(u64, u64), u8>
+}
+
+@derive(Copy)
+pub struct AirRegionCombatDataRoot { pub country: u32, pub r#region: u32, pub address: u64 }
+
+@derive(Eq)
+pub struct AirRegionCombatDataSide { pub count: u32, pub first: u32, pub records: Vec<AirRegionCombatDataRecord> }
+
+pub fn AirRegionCombatData.locate(game_state: u64, owner: u32, holder: u64) -> Option<AirRegionCombatDataRoot> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirRegionCombatData.read_holder_into(address: u64, since: Option<i32>, mut reader: AirRegionCombatDataReader, mut holder: AirRegionCombatDataHolder) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirRegionCombatData.visit_holders(game_state: u64, visitor: (AirRegionCombatDataRoot) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn AirRegionCombatDataHolder.damage(holder: AirRegionCombatDataHolder, record: AirRegionCombatDataRecord, channel: u64) -> [AirRegionCombatDataDamage] from { holder, record } { sys.missing() }
+pub fn AirRegionCombatDataHolder.equipment(holder: AirRegionCombatDataHolder, record: AirRegionCombatDataRecord) -> [AirRegionCombatDataEquipment] from { holder, record } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirRegionCombatDataReader.new() -> AirRegionCombatDataReader { sys.missing() }
+pub fn AirRegionCombatDataReader.forget_variants(mut reader: AirRegionCombatDataReader) { sys.missing() }

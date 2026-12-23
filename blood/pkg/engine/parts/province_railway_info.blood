@@ -1,0 +1,10 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct ProvinceRailwayInfo {}
+
+pub const ProvinceRailwayInfo.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xf04f70 }
+pub const ProvinceRailwayInfo.DESTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xf05420 }
+pub const ProvinceRailwayInfo.LOAD_TOKEN_RVA: exe.Rva = exe.Rva { at: 0xf07ed0 }
+pub const ProvinceRailwayInfo.PROVINCE_RECORD: engine.memory.Field<ProvinceRailwayInfo, u64> = engine.memory.Field { offset: 0x8 }
+pub const ProvinceRailwayInfo.SET_RAILWAY_RVA: exe.Rva = exe.Rva { at: 0xf08540 }

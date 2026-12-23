@@ -1,0 +1,206 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct Army {}
+
+pub const Army.ACCLIMATIZATION: engine.memory.Field<Army, engine.memory.Place> = engine.memory.Field { offset: 0x4b8 }
+pub const Army.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xcca1b0 }
+pub const Army.EQUIPMENT_DATA: engine.memory.Field<Army, engine.memory.List> = engine.memory.Field { offset: 0x368 }
+pub const Army.EQUIPMENT_POOL: engine.memory.Field<Army, engine.memory.Place> = engine.memory.Field { offset: 0x348 }
+pub const Army.EXPERIENCE: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x430 }
+pub const Army.MANPOWER_DATA: engine.memory.Field<Army, engine.memory.List> = engine.memory.Field { offset: 0x3e0 }
+pub const Army.MANPOWER_VALUES: u64 = 0x3d8
+pub const Army.MAXIMUM_SUPPLY_GRACE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x600 }
+pub const Army.MOVEMENT_NUMERATOR: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x240 }
+pub const Army.NAVAL_TRANSFER_MEMBERSHIP: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x2f8 }
+pub const Army.ORDERS_GROUP: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0xc0 }
+pub const Army.ORGANISATION: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x428 }
+pub const Army.PENDING_STRENGTH_DAMAGE: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x448 }
+pub const Army.REMAINING_SUPPLY_GRACE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x610 }
+pub const Army.REQUESTS: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x478 }
+pub const Army.RETREAT: engine.memory.Field<Army, u8> = engine.memory.Field { offset: 0x24c }
+pub const Army.SECONDARY_BASE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x10 }
+pub const Army.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d6f78 }
+pub const Army.STANDARD_TEMPLATE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x3b8 }
+pub const Army.STRENGTH: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x420 }
+pub const Army.STRENGTH_FACTOR: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x468 }
+pub const Army.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d6d98 }
+
+@derive(Copy, Eq)
+pub struct ArmyCamouflage { pub category: Option<u32> }
+
+@derive(Eq)
+pub struct ArmyRow {
+    pub id: u64
+    pub roster_owner: u32
+    pub logical_owner: u32
+    pub expeditionary_owner: u32
+    pub province: u32
+    pub template: u64
+    pub hit_points: i64
+    pub organisation: i64
+    pub orders_group: u64
+    pub reveal_skip: u8
+    pub theatre: Option<u64>
+}
+
+pub struct DigInMemo {}
+
+@derive(Eq)
+pub struct DivisionSeed {
+    pub pointer: u64
+    pub division: u64
+    pub country_ordinal: Option<u32>
+    pub primary_vtable: Option<u64>
+    pub secondary_vtable: Option<u64>
+    pub handle: Option<u64>
+    pub roster_owner: Option<u32>
+    pub logical_owner: Option<u32>
+    pub expeditionary_owner: Option<u32>
+    pub location: Option<u64>
+    pub standard_template: Option<u64>
+    pub strength: Option<i64>
+    pub organisation: Option<i64>
+    pub orders_group: Option<u64>
+    pub class: Option<u32>
+    pub stat_block: Option<u64>
+    pub ordinary_route: Option<[u8; 16]>
+    pub alternate_route: Option<[u8; 16]>
+    pub combat: Option<[u8; 16]>
+    pub movement_numerator: Option<i64>
+    pub movement_target: Option<u64>
+    pub movement_source: Option<u64>
+    pub naval_transfer_membership: Option<u64>
+    pub retreat: Option<u8>
+    pub strategic_redeployment: Option<u8>
+    pub counter_attrition: Option<i64>
+    pub entrenchment: Option<i64>
+    pub entrenchment_cap: Option<i64>
+    pub counter_supply_status: Option<i64>
+    pub invalid_orders: Option<u8>
+    pub strength_factor: Option<i64>
+    pub model_number: Option<i32>
+    pub acclimatization: Option<[u8; 64]>
+    pub map_entity: Option<u64>
+    pub exiled: Option<u8>
+    pub name_member: Option<u64>
+    pub supply_grace_maximum: Option<i64>
+    pub supply_grace_remaining: Option<i64>
+    pub manpower_values: Option<[u8; 24]>
+    pub movement_priority: Option<i32>
+    pub withdrawal: Option<u8>
+    pub alternate_template: Option<u64>
+    pub separate_counter: Option<u8>
+    pub noncore_supply_bypass: Option<u8>
+    pub out_of_supply_days: Option<i32>
+    pub fuel: Option<i64>
+    pub air_supply: Option<i64>
+    pub route_head: Option<Option<u32>>
+    pub location_id: Option<Option<u32>>
+    pub selected: Option<ArmyLeaderSelected>
+    pub theatre: Option<u64>
+    pub queued_actions: Option<i32>
+    pub experience: Option<i64>
+}
+
+@derive(Copy, Eq)
+pub struct IconInputsRow { pub division: u64, pub separate_counter: u8, pub alternate_template: u64 }
+
+@derive(Copy, Eq)
+pub struct RetreatBanRow { pub division: u64, pub owner: u32, pub bans: u8 }
+
+@derive(Eq)
+pub struct StatusCapacities {
+    pub units: u64
+    pub supply_origins: u64
+    pub manpower: u64
+    pub acclimatization_categories: u64
+    pub thresholds: u64
+    pub modifiers: engine.world.SnapshotCapacity
+    pub membership: MembershipCapacity
+}
+
+pub struct StatusPacket {}
+
+@derive(Eq)
+pub struct StatusRow {
+    pub division: u64
+    pub maximum_hit_points: i64
+    pub maximum_organisation: i64
+    pub movement_organisation: Option<Option<[i64; 2]>>
+    pub entrenchment: i64
+    pub entrenchment_cap: i64
+    pub supply_ratio: i64
+    pub supply_grace_maximum: i64
+    pub supply_grace_remaining: i64
+    pub attrition_value: i64
+    pub attrition_threshold: i64
+    pub attrition: u8
+    pub exercising: u8
+    pub has_order: u8
+    pub invalid_orders: u8
+    pub invalid_orders_reason: Option<i32>
+    pub strength_factor: i64
+    pub model_number: i32
+    pub camouflage: Option<ArmyCamouflage>
+    pub weather_factor: Option<i64>
+    pub move_flags: u8
+    pub out_of_supply_days: Option<i32>
+    pub border_combat_stats: Option<[i64; 3]>
+    pub naming: Option<NameGroupMemberInputs>
+    pub country_ordinal: Option<u32>
+    pub supply: Option<UnitSupplyInputs>
+    pub supply_origins_start: u64
+    pub supply_failure: Option<UnitSupplyInputsFailure>
+}
+
+pub fn Army.capture_division_movers(mut seeds: [DivisionSeed]) -> u64 needs { engine.memory.Game } { sys.missing() }
+pub fn Army.capture_division_seeds(mut seeds: [DivisionSeed]) -> u64 needs { engine.memory.Game } { sys.missing() }
+pub fn Army.commander_entrenchment(root: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.counter_dig_in_selection_with(seed: DivisionSeed, mut memo: DigInMemo, entrenchment: (u64) -> i64 fails E) -> (i64, u8) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn Army.movement_attacking(state: u64, army: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.movement_definition(province: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.movement_destination_controller(province: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.movement_priority_unit(template: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.movement_province_array(state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.movement_route_destination(provinces: engine.memory.List, id: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.movement_route_province(state: u64, route: engine.memory.List, index: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.movement_speed_key_demands(template: u64, mut keys: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.movement_speed_keys(template: u64, mut keys: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.pending_template(army: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.read_icon_inputs(source: engine.equipment.DivisionSource, seed: Option<view DivisionSeed>) -> IconInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Army.walk(game_state: u64, mut output: Vec<ArmyRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DigInMemo.try_with_capacity(divisions: u64) -> DigInMemo { sys.missing() }
+pub fn DigInMemo.vacant() -> DigInMemo { sys.missing() }
+pub fn DigInMemo.capacity(memo: DigInMemo) -> u64 { sys.missing() }
+pub fn DigInMemo.allocated_bytes(memo: DigInMemo) -> u64 { sys.missing() }
+pub fn DigInMemo.clear(mut memo: DigInMemo) { sys.missing() }
+pub fn StatusPacket.new(units: u64) -> StatusPacket { sys.missing() }
+pub fn StatusPacket.vacant() -> StatusPacket { sys.missing() }
+pub fn StatusPacket.with_capacities(move capacities: StatusCapacities) -> StatusPacket { sys.missing() }
+pub fn StatusPacket.clear(mut packet: StatusPacket) { sys.missing() }
+pub fn StatusPacket.outcome(packet: StatusPacket) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn StatusPacket.project(packet: StatusPacket, mut output: Vec<StatusRow>) fails { engine.memory.Refused } { sys.missing() }
+pub fn StatusPacket.supply_origins(packet: StatusPacket, row: StatusRow) -> Option<[UnitSupplyInputsOrigin]> from { packet, row } { sys.missing() }
+pub fn StatusPacket.grow(mut packet: StatusPacket, units: u64, membership: MembershipCapacity) { sys.missing() }
+pub fn StatusPacket.required_capacities(packet: StatusPacket) -> StatusCapacities { sys.missing() }
+pub fn StatusPacket.membership_capacity(packet: StatusPacket) -> MembershipCapacity { sys.missing() }
+pub fn StatusPacket.raise_supply_origins(mut packet: StatusPacket, required: u64) { sys.missing() }
+pub fn StatusPacket.allocated_bytes(packet: StatusPacket) -> u64 { sys.missing() }
+pub fn StatusPacket.unit_maxima(packet: StatusPacket, index: u64) -> Option<DivisionMaxima> { sys.missing() }
+pub fn StatusPacket.commander_movement_at(packet: StatusPacket, position: u64, division: u64, block: u8) -> Option<[Option<i64>; 6]> { sys.missing() }
+pub fn StatusPacket.commander_bans(packet: StatusPacket) -> Vec<Result<Option<RetreatBans>, engine.memory.Refused>> { sys.missing() }
+pub fn StatusPacket.retreat_bans(mut packet: StatusPacket, seeds: [DivisionSeed], source: engine.memory.Outcome, owner: (u32) -> Option<u32> fails E, mut output: Vec<RetreatBanRow>, held: (u64) -> Option<RetreatBans>) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn StatusPacket.status_index_at(packet: StatusPacket, position: u64, division: u64) -> Option<u64> { sys.missing() }
+pub fn StatusPacket.status_index(packet: StatusPacket, division: u64) -> Option<u64> { sys.missing() }
+pub fn StatusPacket.capture(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed], source_outcome: engine.memory.Outcome) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StatusPacket.capture_holding(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed], source_outcome: engine.memory.Outcome, held: [Option<DivisionMaxima>], experience: [Option<i64>]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StatusPacket.prepare_holding_staged(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed], source_outcome: engine.memory.Outcome, held: [Option<DivisionMaxima>], experience: [Option<i64>], staged: (u64) -> Option<Result<DivisionMaxima, engine.memory.Refused>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StatusPacket.prepared_units(packet: StatusPacket) -> u64 { sys.missing() }
+pub fn StatusPacket.capture_border_stats(mut packet: StatusPacket, move demanded: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StatusPacket.fail_border_stats(mut packet: StatusPacket, reason: str) { sys.missing() }
+pub fn StatusPacket.capture_model_inputs(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed], source_outcome: engine.memory.Outcome, mut output: [ModelInputsRow]) -> ModelInputsReport needs { engine.memory.Game } { sys.missing() }
+pub fn StatusPacket.capture_movement_organisation(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed]) -> u64 needs { engine.memory.Game } { sys.missing() }
+pub fn StatusPacket.prepare_status_stitch(mut packet: StatusPacket, parts: [StatusPart]) fails { engine.memory.Refused } { sys.missing() }
+pub fn StatusPacket.stitch_status_parts(mut packet: StatusPacket, parts: [StatusPart]) fails { engine.memory.Refused } { sys.missing() }
+pub fn StatusPacket.finish_status_stitch(mut packet: StatusPacket, parts: [StatusPart]) fails { engine.memory.Refused } { sys.missing() }

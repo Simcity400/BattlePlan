@@ -1,0 +1,135 @@
+/// The one way to read the running game. A reader says `needs { engine.memory.Game }` and never sees where the bytes
+/// come from: the collector provides `Memory.Live`, a test or a comparison `Memory.Recorded`, and `Memory.Traced`
+/// keeps what either of them answers.
+///
+/// An address is a plain `u64` in a signature, named for what it points at. Inside a reader it is an
+/// `Object<Army>`, whose fields are `Field<Army, T>`, so that the offset of one class cannot be used on another.
+///
+/// A reader pushes its rows onto the lists it is given and leaves what was in them. When it fails, the new rows are
+/// not whole, and its caller drops them.
+namespace engine.memory
+
+pub service Memory {
+    /// The `width` low bytes at `address`, zero-extended. `width` is 1, 2, 4 or 8.
+    fn word(address: u64, width: u64) -> Option<u64>
+    /// Fills `to`, or returns false and leaves it in any state.
+    fn copy(address: u64, mut to: [u8]) -> bool
+    /// Copies the parts of each object side by side into the object's row of `to`, `stride` bytes each. Answers how
+    /// many rows from the first one on are whole. The next row holds nothing of use, and those after it were not tried.
+    fn rows(objects: [u64], parts: [Part], stride: u64, mut to: [u8]) -> u64
+    /// These bytes will be read soon.
+    fn hint(_address: u64, _length: u64) { }
+}
+
+/// What a reader may ask for: the memory, where the parts of the program lie, and what this hour's capture knows.
+pub bundle Game = { Memory, exe.sites.Sites, Known }
+
+/// A piece of an object: `length` bytes from the offset `from`.
+@repr(C) @derive(Copy, Eq)
+pub struct Part { pub from: u64, pub length: u64 }
+
+/// Why something could not be read. `why` names the field or the check.
+@derive(Eq)
+pub struct Refused { pub why: str }
+
+/// The end of a table that is captured beside others: how many rows it has, or why it has none.
+@derive(Eq)
+pub enum Outcome { Rows(u64), Unavailable(str) }
+
+/// The rows since `before`, or none of them when the reader failed.
+pub fn Outcome.of<T>(result: Result<(), Refused>, mut rows: Vec<T>, before: u64) -> Outcome {
+    match result {
+        .Ok(_) => .Rows(rows.len() - before)
+        .Err(refused) => {
+            rows.truncate(before)
+            .Unavailable(refused.why.clone())
+        }
+    }
+}
+pub fn Outcome.count(outcome: Outcome) -> u64 { if outcome is .Rows(count) { count } else { 0 } }
+
+/// Addresses above this belong to the system or to nobody. Windows does not say where a fault up there was.
+priv const USER_END: u64 = 1 << 47
+
+@inline(always) @overflow(wrap)
+pub fn is_readable_range(address: u64, length: u64) -> bool { address - 1 < USER_END - length }
+
+priv extern service Batched {
+    fn copy_rows(objects: [u64], parts: [Part], stride: u64, @ptr mut to: [u8]) -> u64 = "engine_copy_rows"
+    fn hint(address: u64, length: u64) = "engine_hint"
+}
+/// What `Memory.Live` stands on.
+pub bundle Native = { sys.memory.Guarded, Batched }
+
+/// The game this program runs in. Reads are guarded against what is not there, not against the game writing at the
+/// same time: read only while the capture holds the game at a proved boundary.
+pub layer Memory.Live: Memory needs { sys.memory.Guarded, Batched } {
+    @inline
+    fn word(address: u64, width: u64) -> Option<u64> {
+        if !is_readable_range(address, width) { return .None }
+        let word: u64 = 0
+        let read = match width {
+            8 => sys.memory.Guarded.read_64(address, mut word)
+            4 => sys.memory.Guarded.read_32(address, mut word)
+            2 => sys.memory.Guarded.read_16(address, mut word)
+            _ => sys.memory.Guarded.read_8(address, mut word)
+        }
+        if read != 0 { .Some(word) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        to.len() == 0 || (is_readable_range(address, to.len()) && sys.memory.Guarded.read_bytes(address, mut to) != 0)
+    }
+    fn rows(objects: [u64], parts: [Part], stride: u64, mut to: [u8]) -> u64 {
+        assert to.len() >= objects.len() * stride
+        let readable = objects.len()
+        for i in 0..objects.len() {
+            if !are_readable(objects[i], parts) {
+                readable = i
+                break
+            }
+        }
+        Batched.copy_rows(objects[..readable], parts, stride, mut to)
+    }
+    fn hint(address: u64, length: u64) { Batched.hint(address, length) }
+}
+
+priv fn are_readable(object: u64, parts: [Part]) -> bool {
+    for part in parts { if object == 0 || !is_readable_range(object.wrapping_add(part.from), part.length) { return false } }
+    true
+}
+
+/// How much was read, for the capture's own accounts.
+@derive(Copy, Eq)
+pub struct ReadCounts { pub words: u64 = 0, pub copies: u64 = 0, pub batches: u64 = 0, pub bytes: u64 = 0 }
+
+/// What was read since the last `take`.
+pub service Counts { fn take() -> ReadCounts }
+
+pub layer Memory.Counted: Memory, Counts needs { Memory } {
+    let words: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let copies: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let batches: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let bytes: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+
+    fn word(address: u64, width: u64) -> Option<u64> {
+        add(words, 1)
+        add(bytes, width)
+        Memory.word(address, width)
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        add(copies, 1)
+        add(bytes, to.len())
+        Memory.copy(address, mut to)
+    }
+    fn rows(objects: [u64], parts: [Part], stride: u64, mut to: [u8]) -> u64 {
+        let whole = Memory.rows(objects, parts, stride, mut to)
+        add(batches, 1)
+        add(bytes, std.num.min(whole + 1, objects.len()) * stride)
+        whole
+    }
+    fn hint(address: u64, length: u64) { Memory.hint(address, length) }
+    fn take() -> ReadCounts {
+        ReadCounts { words: words.replace(0), copies: copies.replace(0), batches: batches.replace(0), bytes: bytes.replace(0) }
+    }
+}
+priv fn add(count: std.cell.Cell<u64>, more: u64) { count.set(count.get().wrapping_add(more)) }

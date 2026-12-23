@@ -1,0 +1,59 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct RailwayManager {}
+
+pub const RailwayManager.PROVINCE_BATCH: engine.memory.Field<RailwayManager, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+
+@derive(Eq)
+pub struct BuildingOutcomes { pub rows: RailwayManagerOutcomes, pub buildings: engine.memory.Outcome, pub required: u64 }
+
+pub struct HeldBatch {
+    pub cooldowns: Vec<ProvinceRailwayInfoRow>
+    pub edges: Vec<RailNeighborRow>
+    pub buildings: Vec<RailwayBuildingRow>
+    pub levels: Vec<i32>
+}
+
+@derive(Eq)
+pub struct InfoOutputs { pub cooldown: i32, pub edges: Vec<RailNeighborRow>, pub building: RailwayBuildingRow, pub levels: Vec<i32> }
+
+@derive(Copy, Eq)
+pub struct RailHeader { pub manager: u64, pub rail: engine.memory.List, pub provinces: engine.memory.List }
+
+@derive(Eq)
+pub struct RailLocation {
+    pub province: u32
+    pub info: u64
+    pub building_status: u64
+    pub identity: [u8; 32]
+    pub provinces: engine.memory.List
+    pub cooldown: Option<i32>
+    pub pairs: Option<[u8; 16]>
+}
+
+@derive(Copy)
+pub struct RailwayManagerFresh {}
+
+@derive(Eq)
+pub struct RailwayManagerOutcomes { pub provinces: engine.memory.Outcome, pub edges: engine.memory.Outcome }
+
+pub trait RailCarry {
+    fn tables(mut r#self: Self, header: RailHeader) { sys.missing() }
+    fn quiet_batch(mut r#self: Self, first: u32, count: u32) -> Option<HeldBatch> { sys.missing() }
+    fn carried_batch(mut r#self: Self) { sys.missing() }
+    fn plan(mut r#self: Self, location: RailLocation) -> (u64, bool)
+    fn held(r#self: Self, token: u64) -> Option<InfoOutputs>
+    fn carried(mut r#self: Self, token: u64)
+    fn read(mut r#self: Self, token: u64, outputs: Option<InfoOutputs>)
+    fn read_batch(mut r#self: Self) { sys.missing() }
+}
+
+pub fn RailwayManager.cooldown_list(game_state: u64, mut ids: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RailwayManager.read_header(game_state: u64) -> RailHeader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RailwayManager.walk_with_selection(game_state: u64, mut province_output: Vec<ProvinceRailwayInfoRow>, mut edge_output: Vec<RailNeighborRow>, mut building_output: Vec<RailwayBuildingRow>, mut levels: RailwayManagerSelectedInputsLevels) -> BuildingOutcomes needs { engine.memory.Game } { sys.missing() }
+pub fn RailwayManager.walk_with_selection_carried<A: RailCarry>(game_state: u64, mut province_output: Vec<ProvinceRailwayInfoRow>, mut edge_output: Vec<RailNeighborRow>, mut building_output: Vec<RailwayBuildingRow>, mut levels: RailwayManagerSelectedInputsLevels, mut carry: A) -> BuildingOutcomes needs { engine.memory.Game } { sys.missing() }
+pub fn RailwayManagerFresh.plan(mut fresh: RailwayManagerFresh, it: RailLocation) -> (u64, bool) { sys.missing() }
+pub fn RailwayManagerFresh.held(fresh: RailwayManagerFresh, it: u64) -> Option<InfoOutputs> { sys.missing() }
+pub fn RailwayManagerFresh.carried(mut fresh: RailwayManagerFresh, it: u64) { sys.missing() }
+pub fn RailwayManagerFresh.read(mut fresh: RailwayManagerFresh, it: u64, it2: Option<InfoOutputs>) { sys.missing() }

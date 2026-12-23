@@ -1,0 +1,27 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct CountrySupplySystemWorld {}
+
+pub const CountrySupplySystemWorld.COUNTRY_COMPANION_DATA: engine.memory.Field<CountrySupplySystemWorld, engine.memory.List> = engine.memory.Field { offset: 0x120 }
+pub const CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA: engine.memory.Field<CountrySupplySystemWorld, engine.memory.List> = engine.memory.Field { offset: 0x108 }
+pub const CountrySupplySystemWorld.PROVINCE_DATA: engine.memory.Field<CountrySupplySystemWorld, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+
+pub struct CountrySupplySystemWorldReader {}
+
+@derive(Copy)
+pub struct CountrySystem { pub pointer: u64, pub country: engine.memory.Country, pub companion: u64 }
+
+pub fn CountrySupplySystemWorld.read_root(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.new(game_state: u64) -> CountrySupplySystemWorldReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.province_count(reader: CountrySupplySystemWorldReader) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.regions(reader: CountrySupplySystemWorldReader, mut output: Vec<WeatherManagerRegionWeatherRow>) fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.custom_sea(reader: CountrySupplySystemWorldReader, region_id: i32, count: u32) -> Vec<i16> fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.provinces(reader: CountrySupplySystemWorldReader, mut output: Vec<WeatherManagerProvinceWeatherRow>) fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.movement_record(reader: CountrySupplySystemWorldReader, id: i32, r#region: bool) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.manager(reader: CountrySupplySystemWorldReader, mut output: Vec<ManagerRow>) fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.counts(reader: CountrySupplySystemWorldReader) -> [u64; 2] { sys.missing() }
+pub fn CountrySupplySystemWorldReader.sources(reader: CountrySupplySystemWorldReader, mut output: Vec<ThreatSourceRow>, mut reasons: Vec<u8>) -> SourceOutcome needs { engine.memory.Game } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.count(reader: CountrySupplySystemWorldReader) -> u32 { sys.missing() }
+pub fn CountrySupplySystemWorldReader.country(reader: CountrySupplySystemWorldReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystemWorldReader.at(reader: CountrySupplySystemWorldReader, slot: u32) -> Option<CountrySystem> fails { engine.memory.Refused } { sys.missing() }

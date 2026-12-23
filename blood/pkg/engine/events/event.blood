@@ -1,0 +1,17 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct Event {}
+
+pub const Event.FIRE_FOR_SENDER: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x425 }
+pub const Event.HIDDEN: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x423 }
+pub const Event.LEADER_CHROME: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x41e }
+pub const Event.MAJOR: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x420 }
+pub const Event.NEWS_CHROME: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x424 }
+pub const Event.OPERATIVE_CHROME: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x41d }
+pub const Event.OPTIONS: engine.memory.Field<Event, u64> = engine.memory.Field { offset: 0x368 }
+pub const Event.OPTION_COUNT: engine.memory.Field<Event, i32> = engine.memory.Field { offset: 0x374 }
+pub const Event.OPTION_TRIGGER_COUNT: engine.memory.Field<Event, i32> = engine.memory.Field { offset: 0x134 }
+pub const Event.REFERENCE: engine.memory.Field<Event, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const Event.TOKEN: engine.memory.Field<Event, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
+pub const Event.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a16008 }

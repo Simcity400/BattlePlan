@@ -1,0 +1,48 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct WarRelationGoalsInventory {}
+
+pub const WarRelationGoalsInventory.ACTIVITIES: engine.memory.Field<WarRelationGoalsInventory, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const WarRelationGoalsInventory.ACTIVITY_SOURCE: engine.memory.Field<WarRelationGoalsInventory, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const WarRelationGoalsInventory.ACTOR: engine.memory.Field<WarRelationGoalsInventory, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+pub const WarRelationGoalsInventory.JUSTIFICATION_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29c1d40 }
+
+@derive(Copy, Eq)
+pub struct WarRelationGoalsInventoryGoal {
+    pub ordinal: u32
+    pub handle: u64
+    pub actor: u32
+    pub recipient: u32
+    pub goal_type: u32
+    pub name_token: u32
+    pub expires: i32
+}
+
+@derive(Eq)
+pub struct WarRelationGoalsInventoryInputs {
+    pub goals: Vec<WarRelationGoalsInventoryGoal>
+    pub justifications: Vec<WarRelationGoalsInventoryJustification>
+    pub targets: Vec<WarRelationGoalsInventoryTarget>
+}
+
+@derive(Copy, Eq)
+pub struct WarRelationGoalsInventoryJustification {
+    pub ordinal: u32
+    pub actor: u32
+    pub recipient: u32
+    pub goal_type: u32
+    pub total_cost: i64
+    pub daily_cost: i64
+    pub progress: i64
+    pub start: i32
+    pub end: i32
+    pub pay_upfront: u8
+    pub threat: i64
+}
+
+@derive(Copy, Eq)
+pub struct WarRelationGoalsInventoryTarget { pub kind: u8, pub goal: u32, pub ordinal: u32, pub value: u64 }
+
+pub fn WarRelationGoalsInventoryInputs.allocated_bytes(inputs: WarRelationGoalsInventoryInputs) -> u64 { sys.missing() }
+pub fn WarRelationGoalsInventoryInputs.read_parts(mut inputs: WarRelationGoalsInventoryInputs, country: engine.memory.Country, diplomacy: u64, changed: [bool; 2]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

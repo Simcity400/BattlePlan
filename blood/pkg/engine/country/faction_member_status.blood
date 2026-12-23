@@ -1,0 +1,32 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct FactionMemberStatus {}
+
+pub const FactionMemberStatus.ACCOUNTS: engine.memory.Field<FactionMemberStatus, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const FactionMemberStatus.STRIDE: u64 = 0xd0
+pub const FactionMemberStatus.UPGRADES: engine.memory.Field<FactionMemberStatus, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+
+@derive(Eq)
+pub struct FactionMemberStatusSnapshot {
+    pub country: u32
+    pub influence: Vec<i64>
+    pub power_projection: Vec<i64>
+    pub influence_share_raw: i64
+    pub power_projection_share_raw: i64
+    pub initiative_raw: i64
+    pub power_projection_rank: i32
+    pub contribution_raw: i64
+    pub contribution_gain: [i64; 2]
+    pub previous_war_score_raw: i64
+    pub upgrades: Vec<FactionMemberStatusUpgrade>
+    pub completed_goals: Vec<Option<u32>>
+}
+
+@derive(Copy, Eq)
+pub struct FactionMemberStatusUpgrade { pub group: u32, pub token: u32 }
+
+pub fn FactionMemberStatus.projection_factors() -> [i64; 7] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionMemberStatus.read_into(accounts: engine.memory.List, index: u32, mut output: FactionMemberStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionMemberStatus.read_selections_into(accounts: engine.memory.List, index: u32, mut output: FactionMemberStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionMemberStatus.read_upgrades(table: u64, mut output: Vec<FactionMemberStatusUpgrade>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

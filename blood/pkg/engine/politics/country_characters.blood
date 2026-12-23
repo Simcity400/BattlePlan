@@ -1,0 +1,44 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct CountryCharacters {}
+
+@derive(Copy, Eq)
+pub struct ActiveRow { pub country: u32, pub ordinal: u32, pub character: Option<u32> }
+
+@derive(Copy)
+pub struct CountryCharactersFresh {}
+
+@derive(Copy, Eq)
+pub struct CountryCharactersPool { pub country: u32, pub object: u64, pub data: u64, pub count: u32 }
+
+@derive(Copy, Eq)
+pub struct CountryCharactersRow {
+    pub country: u32
+    pub ordinal: u32
+    pub character: u32
+    pub idea_start: u64
+    pub idea_len: u64
+    pub slot_start: u64
+    pub slot_len: u64
+}
+
+pub trait AvailableCarry {
+    fn plan(mut r#self: Self, pool: CountryCharactersPool) -> (u64, Option<(u64, u64)>)
+    fn carry(mut r#self: Self, token: u64, mut rows: [CountryCharactersRow], mut bytes: [u8], bytes_start: u64)
+    fn advisor(mut r#self: Self, token: u64, character: u64)
+    fn read(mut r#self: Self, token: u64, rows: [CountryCharactersRow], bytes: [u8], bytes_start: u64)
+}
+
+pub fn CountryCharacters.count_records(game_state: u64) -> [engine.memory.Outcome; 2] needs { engine.memory.Game } { sys.missing() }
+pub fn CountryCharacters.demand_appointed(game_state: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryCharacters.demand_available(game_state: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryCharacters.walk(game_state: u64, mut output: Vec<CountryCharactersRow>, mut bytes: Vec<u8>) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn CountryCharacters.walk_available_carried<A: AvailableCarry>(game_state: u64, mut output: Vec<CountryCharactersRow>, mut bytes: Vec<u8>, mut carry: A, select: (u32) -> bool) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn CountryCharacters.walk_records(game_state: u64, mut active: Vec<ActiveRow>, mut retired: Vec<ActiveRow>) -> [engine.memory.Outcome; 2] needs { engine.memory.Game } { sys.missing() }
+pub fn CountryCharacters.walk_records_buffer(game_state: u64, mut active: Vec<ActiveRow>, mut retired: Vec<ActiveRow>) -> [engine.memory.Outcome; 2] needs { engine.memory.Game } { sys.missing() }
+pub fn CountryCharactersFresh.plan(mut fresh: CountryCharactersFresh, it: CountryCharactersPool) -> (u64, Option<(u64, u64)>) { sys.missing() }
+pub fn CountryCharactersFresh.carry(mut fresh: CountryCharactersFresh, it: u64, mut it2: [CountryCharactersRow], mut it3: [u8], it4: u64) { sys.missing() }
+pub fn CountryCharactersFresh.advisor(mut fresh: CountryCharactersFresh, it: u64, it2: u64) { sys.missing() }
+pub fn CountryCharactersFresh.read(mut fresh: CountryCharactersFresh, it: u64, it2: [CountryCharactersRow], it3: [u8], it4: u64) { sys.missing() }
+pub fn CountryCharactersFresh.character(mut fresh: CountryCharactersFresh, it: u64, it2: u64) { sys.missing() }

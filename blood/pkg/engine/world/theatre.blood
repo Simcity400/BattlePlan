@@ -1,0 +1,71 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct Theatre {}
+
+pub const Theatre.ARMY_GROUP_DATA: engine.memory.Field<Theatre, engine.memory.Place> = engine.memory.Field { offset: 0x98 }
+pub const Theatre.ORDERS_GROUP_DATA: engine.memory.Field<Theatre, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
+pub const Theatre.OWNER: engine.memory.Field<Theatre, u32> = engine.memory.Field { offset: 0x48 }
+pub const Theatre.REFERENCE_TYPE: u32 = 67
+pub const Theatre.VOLUNTEERS_THEATRE: engine.memory.Field<Theatre, i32> = engine.memory.Field { offset: 0x110 }
+pub const Theatre.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f22b8 }
+
+@derive(Copy, Eq)
+pub struct OrdersMembership { pub orders_group: u64, pub theater_group: u64 }
+
+pub struct ReservedLandWalk {
+    pub len: Result<u64, engine.memory.Refused>
+    pub native_count: Option<u32>
+    pub required_rows: u64
+    pub capacity_short: bool
+}
+
+pub struct StationedStorage {
+    pub areas_active: bool
+    pub areas: Vec<engine.parts.ControllerAreaRow>
+    pub area_provinces: Vec<u32>
+    pub units: Vec<StationedUnitRow>
+}
+
+@derive(Copy, Eq)
+pub struct StationedUnitRow { pub theatre: u64, pub ordinal: u32, pub unit: u64 }
+
+@derive(Eq)
+pub struct StationedWalk { pub areas: engine.memory.Outcome, pub units: engine.memory.Outcome, pub provinces_len: u64, pub required_provinces: u64 }
+
+@derive(Copy, Eq)
+pub struct TheatreRow { pub id: u64, pub owner: u32, pub volunteers_theatre: i32, pub ordinal: u32 }
+
+pub struct TheatreStorage {
+    pub land: Vec<TheatreRow>
+    pub land_groups: Vec<engine.parts.TheaterGroupRow>
+    pub land_members: Vec<engine.parts.TheaterGroupMemberRow>
+    pub air: Vec<engine.parts.AirTheatreRow>
+    pub air_groups: Vec<engine.parts.AirGroupRow>
+    pub air_members: Vec<engine.parts.AirGroupMemberRow>
+    pub names: Vec<u8>
+}
+
+@derive(Eq)
+pub struct TheatreWalk {
+    pub land: engine.memory.Outcome
+    pub land_groups: engine.memory.Outcome
+    pub land_members: engine.memory.Outcome
+    pub air: engine.memory.Outcome
+    pub air_groups: engine.memory.Outcome
+    pub air_members: engine.memory.Outcome
+    pub names_len: u64
+    pub names_required: u64
+}
+
+pub struct UnitTheatres {}
+
+pub fn Theatre.count_stationed(game_state: u64, areas_active: bool) -> StationedWalk needs { engine.memory.Game } { sys.missing() }
+pub fn Theatre.read_orders_membership(root: engine.army.OrdersGroupRoot) -> OrdersMembership needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Theatre.unit_theatre(country: u64, theatre: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Theatre.walk_buffers(game_state: u64, details_active: bool, mut buffers: TheatreStorage) -> TheatreWalk needs { engine.memory.Game } { sys.missing() }
+pub fn Theatre.walk_reserved_land_headers_buffer(root: Result<engine.memory.Country, engine.memory.Refused>, mut output: Vec<TheatreRow>, validate_rosters: (u64, u64) -> () fails E) -> ReservedLandWalk needs { engine.memory.Game } fails { E } { sys.missing() }
+pub fn Theatre.walk_stationed_buffers(game_state: u64, mut buffers: StationedStorage) -> StationedWalk needs { engine.memory.Game } { sys.missing() }
+pub fn UnitTheatres.clear(mut theatres: UnitTheatres) { sys.missing() }
+pub fn UnitTheatres.allocated_bytes(theatres: UnitTheatres) -> u64 { sys.missing() }
+pub fn UnitTheatres.handle(mut theatres: UnitTheatres, country: u64, theatre: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

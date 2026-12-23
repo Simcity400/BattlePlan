@@ -1,0 +1,28 @@
+namespace engine.world
+
+@derive(Copy, Eq)
+pub struct ProvinceControllerAreasCounts { pub full: bool, pub quiet: bool, pub changed: u64, pub read: u64, pub carried: u64 }
+
+@derive(Copy, Eq)
+pub struct ProvinceControllerAreasNode { pub label: u32, pub first_land: Option<u32>, pub neighbours: Option<(u64, u64)> }
+
+@derive(Eq)
+pub struct ProvinceControllerAreasOutput { pub nodes: Vec<ProvinceControllerAreasNode>, pub neighbours: Vec<u32> }
+
+@derive(Copy, Eq)
+pub struct ProvinceControllerAreasPointers { pub province: u64, pub definition: u64, pub controller: u64, pub owner: u64 }
+
+pub struct ProvinceControllerAreasStore {
+    pub lished: ProvinceControllerAreasOutput
+    pub lished_current: bool
+    pub force_full: bool
+    pub scope: Vec<u32>
+}
+
+pub fn ProvinceControllerAreasOutput.neighbours(output: ProvinceControllerAreasOutput, node: ProvinceControllerAreasNode) -> Option<[u32]> from { output, node } { sys.missing() }
+pub fn ProvinceControllerAreasOutput.allocated_bytes(output: ProvinceControllerAreasOutput) -> u64 { sys.missing() }
+pub fn ProvinceControllerAreasOutput.clear(mut output: ProvinceControllerAreasOutput) { sys.missing() }
+pub fn ProvinceControllerAreasStore.new() -> ProvinceControllerAreasStore { sys.missing() }
+pub fn ProvinceControllerAreasStore.forget(mut store: ProvinceControllerAreasStore) { sys.missing() }
+pub fn ProvinceControllerAreasStore.allocated_bytes(store: ProvinceControllerAreasStore) -> u64 { sys.missing() }
+pub fn ProvinceControllerAreasStore.capture(mut store: ProvinceControllerAreasStore, mut rows: [game.values.script_flag.Row], pointers: [ProvinceControllerAreasPointers], mut output: ProvinceControllerAreasOutput, take: Option<[u64; 2]>) -> ProvinceControllerAreasCounts needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

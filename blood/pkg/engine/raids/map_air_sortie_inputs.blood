@@ -1,0 +1,52 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct MapAirSortieInputs {}
+
+pub const MapAirSortieInputs.DEFINITION_BATCH: engine.memory.Field<MapAirSortieInputs, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const MapAirSortieInputs.DETECTION_OVERRIDE_WRITER_RVA: exe.Rva = exe.Rva { at: 0x27ffc0 }
+pub const MapAirSortieInputs.MISSION_BATCH: engine.memory.Field<MapAirSortieInputs, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+
+@derive(Copy, Eq)
+pub struct MapAirSortieInputsContainer { pub capacity_raw: i64, pub supply_raw: i64, pub fuel_demand_raw: i64, pub fuel_allocated_raw: i64 }
+
+@derive(Eq)
+pub struct MapAirSortieInputsMission {
+    pub coverage_raw: i64
+    pub reassignment_penalty_raw: i64
+    pub last_target_province: i32
+    pub reached: engine.memory.List
+    pub region_pointer: u64
+    pub cas_ratio_raw: Option<i64>
+    pub interception_alert_gate: Option<bool>
+    pub current_type: Option<u32>
+    pub effective_aircraft: Option<i32>
+    pub normalization: Option<MapAirSortieInputsNormalization>
+}
+
+@derive(Eq)
+pub struct MapAirSortieInputsNormalization {
+    pub night_stat: Option<i64>
+    pub modifiers: [Option<game.values.fuel_demand.RequestedOperand>; 2]
+    pub detection: [Option<i64>; 2]
+    pub patrol: MapAirSortieInputsPatrolInputs
+}
+
+@derive(Copy, Eq)
+pub struct ModifierMetadata { pub flags: u32, pub feature_selector: u32, pub callback_kind: u8 }
+
+pub fn MapAirSortieInputs.country_containers(air_base: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.country_modifier(country: u64) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.definition_air_flags(pool: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.definition_air_flags_gathered(pools: [u64], mut output: [u64]) -> u64 needs { engine.memory.Game } { sys.missing() }
+pub fn MapAirSortieInputs.detection_overrides(mut output: Vec<(u32, i64)>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.efficiency_overrides_fallible(visit: (u32, i64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn MapAirSortieInputs.read_container(containers: engine.memory.List, slot: u32, countries: engine.country.CountryReader) -> Option<MapAirSortieInputsContainer> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.read_missions_with_spotting(missions: [u64], execution: Option<[engine.equipment.AirWingFuelInputs]>, mut spotting: SpottingFactors, mut output: [MapAirSortieInputsMission]) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.read_modifier_metadata() -> ModifierMetadata needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.read_reached(reached: engine.memory.List, mut output: [u32]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.storage_demand(state: u64) -> [u64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.volunteer_hosts(country: u64, mut output: Vec<u32>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.weather_manager(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.weather_modifier(regions: engine.memory.List, r#region: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.weather_regions_from_manager(manager: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

@@ -1,0 +1,15 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct CountryLeader {}
+
+pub const CountryLeader.CHARACTER: engine.memory.Field<CountryLeader, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const CountryLeader.CURRENT_IDEOLOGY: engine.memory.Field<CountryLeader, u64> = engine.memory.Field { offset: 0x140 }
+pub const CountryLeader.IDEOLOGY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ba2d8 }
+pub const CountryLeader.LEADER_ID: engine.memory.Field<CountryLeader, i32> = engine.memory.Field { offset: 0x148 }
+pub const CountryLeader.NULL_IDEOLOGY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ba558 }
+pub const CountryLeader.TRAITS: engine.memory.Field<CountryLeader, engine.memory.List> = engine.memory.Field { offset: 0x50 }
+pub const CountryLeader.TRAIT_ORDINAL: engine.memory.Field<CountryLeader, engine.memory.Place> = engine.memory.Field { offset: 0x1a0 }
+pub const CountryLeader.TRAIT_TOKEN: engine.memory.Field<CountryLeader, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const CountryLeader.TRAIT_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x28678c8 }
+pub const CountryLeader.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29fd8b0 }

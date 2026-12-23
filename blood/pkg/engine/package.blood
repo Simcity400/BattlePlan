@@ -1,0 +1,23 @@
+/// Reading the running game: `engine.memory` reads it, `engine.parts` says where things lie, and each other folder
+/// holds the readers of one subject.
+Package {
+    name: "engine"
+    caps: [.Fs]
+    ffi: Ffi {
+        symbols: ["engine_*"]
+        windows: Link {
+            c_sources: ["native/windows/rows.c"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
+        }
+        linux: Link {
+            c_sources: ["native/linux/rows.c"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
+        }
+    }
+    deps: [
+        Dep { name: "exe", caps: [.Fs], allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "uint", source: .Blood }
+    ]
+}

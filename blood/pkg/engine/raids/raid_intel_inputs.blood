@@ -1,0 +1,35 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct RaidIntelInputs {}
+
+pub const RaidIntelInputs.DEFENSE: engine.memory.Field<RaidIntelInputs, engine.memory.Place> = engine.memory.Field { offset: 0x1 }
+pub fn RaidIntelInputs.keys() -> [u32; 2] { sys.missing() }
+
+@derive(Copy)
+pub struct NoCarry {}
+
+@derive(Copy, Eq)
+pub struct RaidIntelInputsOperative { pub handle: u64, pub defense: i64, pub context: i64 }
+
+@derive(Copy, Eq)
+pub struct RaidIntelInputsRow {
+    pub country: u32
+    pub strategic_present: bool
+    pub country_defense: i64
+    pub crypto_strength: Option<i64>
+    pub operatives_start: u64
+    pub operatives_len: u64
+}
+
+pub struct RaidIntelInputsWalk { pub outcome: engine.memory.Outcome, pub operatives: u64 }
+
+pub trait RaidIntelInputsCarry {
+    fn held(mut r#self: Self, country: engine.memory.Country, header: [u8; 16]) -> Option<[Option<i64>; 2]>
+    fn read(mut r#self: Self, country: engine.memory.Country, header: [u8; 16], answers: [Option<i64>; 2])
+}
+
+pub fn RaidIntelInputs.required_operatives(game: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RaidIntelInputs.walk<A: RaidIntelInputsCarry>(game: u64, mut output: Vec<RaidIntelInputsRow>, mut operatives: Vec<RaidIntelInputsOperative>, mut carry: A) -> RaidIntelInputsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn NoCarry.held(mut carry: NoCarry, it: engine.memory.Country, it2: [u8; 16]) -> Option<[Option<i64>; 2]> { sys.missing() }
+pub fn NoCarry.read(mut carry: NoCarry, it: engine.memory.Country, it2: [u8; 16], it3: [Option<i64>; 2]) { sys.missing() }

@@ -1,0 +1,22 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct StrategicNavy {}
+
+pub const StrategicNavy.FULL_REGIONAL_CONVOY_EFFICIENCY: i64 = 100000
+pub const StrategicNavy.REGION_MISSIONS: engine.memory.Field<StrategicNavy, engine.memory.List> = engine.memory.Field { offset: 0x68 }
+pub const StrategicNavy.REGION_MISSIONS_STRIDE: u64 = 0x18
+pub const StrategicNavy.REGISTERED_MISSIONS: engine.memory.Field<StrategicNavy, engine.memory.List> = engine.memory.Field { offset: 0x110 }
+pub const StrategicNavy.SECONDARY: engine.memory.Field<StrategicNavy, u64> = engine.memory.Field { offset: 0x8 }
+pub const StrategicNavy.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ef980 }
+pub const StrategicNavy.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ef950 }
+
+@derive(Copy, Eq)
+pub struct AccessRow { pub country: u32, pub r#region: u32, pub mode: u8 }
+
+pub fn StrategicNavy.access_modes_buffer(game_state: u64, mut output: Vec<AccessRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicNavy.authenticate(navy: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicNavy.count_access_modes(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicNavy.regional_convoy_efficiency(records: engine.memory.List, r#region: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicNavy.regional_convoys(navy: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicNavy.registered_missions(navy: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

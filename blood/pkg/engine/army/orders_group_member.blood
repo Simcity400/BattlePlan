@@ -1,0 +1,21 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct OrdersGroupMember {}
+
+pub const OrdersGroupMember.GROUP: engine.memory.Field<OrdersGroupMember, u64> = engine.memory.Field { offset: 0x8 }
+pub const OrdersGroupMember.HOST_OFFSET: engine.memory.Field<OrdersGroupMember, engine.memory.Place> = engine.memory.Field { offset: 0xb8 }
+pub const OrdersGroupMember.ORDER_CACHE_DIRTY: engine.memory.Field<OrdersGroupMember, u8> = engine.memory.Field { offset: 0x28 }
+pub const OrdersGroupMember.ROOT_ORDER: engine.memory.Field<OrdersGroupMember, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+
+@derive(Copy, Eq)
+pub struct MembershipCapacity { pub queries: u64, pub groups: u64, pub roots: u64, pub chunks: u64 }
+
+pub trait MembershipSignals {
+    fn prepare(r#self: Self, members: u64) { sys.missing() }
+    fn available(r#self: Self) -> bool { sys.missing() }
+    fn quiet(r#self: Self) -> Option<(u64, u64)> { sys.missing() }
+    fn group(r#self: Self, receiver: u64, slot: u64) -> Option<((u64, u64), u64)> { sys.missing() }
+}
+
+pub fn MembershipCapacity.grown(capacity: MembershipCapacity, required: MembershipCapacity) -> MembershipCapacity { sys.missing() }

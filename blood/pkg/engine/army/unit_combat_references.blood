@@ -1,0 +1,10 @@
+namespace engine.army
+
+pub struct CombatReferencesCapture { pub entries: Vec<MapCombatReference>, pub required: u64, pub written: u64, pub failure: Option<str> }
+
+@derive(Copy, Eq)
+pub struct MapCombatReference { pub combat: u64, pub kind: u8 }
+
+pub fn CombatReferencesCapture.new_buffer(mut entries: Vec<MapCombatReference>) -> CombatReferencesCapture { sys.missing() }
+pub fn CombatReferencesCapture.refuse(mut capture: CombatReferencesCapture, reason: str) { sys.missing() }
+pub fn CombatReferencesCapture.result(capture: CombatReferencesCapture) -> u64 fails { engine.memory.Refused } { sys.missing() }

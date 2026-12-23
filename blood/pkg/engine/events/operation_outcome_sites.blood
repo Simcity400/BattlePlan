@@ -1,0 +1,25 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct OperationOutcomeSites {}
+
+pub const OperationOutcomeSites.COMPLETION_RVA: exe.Rva = exe.Rva { at: 0x149f710 }
+
+pub struct OperationOutcomeSitesObservation { pub row: OperationOutcomeSitesRow }
+
+@derive(Copy, Eq)
+pub struct OperationOutcomeSitesRow {
+    pub owner: u32
+    pub id: u64
+    pub target: u32
+    pub definition_token: u32
+    pub completion_hour: i32
+    pub terminal: u8
+    pub bonus: u8
+    pub detected: u8
+}
+
+pub fn OperationOutcomeSites.observe(pointer: u64) -> OperationOutcomeSitesObservation needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OperationOutcomeSitesObservation.description_len(observation: OperationOutcomeSitesObservation) -> u64 { sys.missing() }
+pub fn OperationOutcomeSitesObservation.copy_description(observation: OperationOutcomeSitesObservation, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OperationOutcomeSitesObservation.copy_description_parts(observation: OperationOutcomeSitesObservation, mut first: [u8], mut second: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

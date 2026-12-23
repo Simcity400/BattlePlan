@@ -1,0 +1,73 @@
+namespace engine.equipment
+
+pub const OperationInstance.DEFINITION: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x48 }
+pub const OperationInstance.DESCRIPTION_MAX_LENGTH: u64 = 0x7fffffffffffffff
+pub const OperationInstance.EFFECT_DESCRIPTION: engine.memory.Field<OperationInstance, engine.memory.Place> = engine.memory.Field { offset: 0xa0 }
+pub const OperationInstance.HANDLE: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x8 }
+pub const OperationInstance.OWNER_COUNTRY: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x50 }
+pub const OperationInstance.TARGET_COUNTRY_ID: engine.memory.Field<OperationInstance, u32> = engine.memory.Field { offset: 0x58 }
+pub const OperationInstance.TARGET_PROVINCE: engine.memory.Field<OperationInstance, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
+pub const OperationInstance.TERMINAL: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x42 }
+pub const OperationInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a38fc0 }
+
+@derive(Copy, Eq)
+pub struct EquipmentTotal { pub archetype: u32, pub amount: i64 }
+
+pub struct OperationInstance {
+    pub row: OperationInstanceRow
+    pub owner_pointer: u64
+    pub assigned: engine.memory.List
+    pub effect_description: engine.memory.Literal
+    pub phases: engine.memory.List
+    pub requirements: engine.memory.List
+    pub equipment: engine.memory.List
+    pub equipment_totals: engine.memory.List
+}
+
+@derive(Copy, Eq)
+pub struct OperationInstanceEquipment { pub variant: u64, pub archetype: u32, pub amount: i64 }
+
+@derive(Copy, Eq)
+pub enum OperationInstancePart {
+    Empty
+    Phase(u32)
+    Requirement(OperationInstanceRequirement)
+    Equipment(OperationInstanceEquipment)
+    EquipmentTotal(EquipmentTotal)
+}
+
+@derive(Copy, Eq)
+pub struct OperationInstanceRequirement { pub amount: i64, pub days: i32, pub archetype: u32, pub equipment: u8, pub uses_time: u8 }
+
+@derive(Eq)
+pub struct OperationInstanceRow {
+    pub id: u64
+    pub owner: u32
+    pub target: u32
+    pub target_province: Option<u32>
+    pub definition_token: u32
+    pub preparation_current: i64
+    pub preparation_required: i64
+    pub flag_40: u8
+    pub auto_repeat: u8
+    pub terminal: u8
+    pub bonus: u8
+    pub detected: u8
+    pub effect_description: engine.country.RelationSubjectName
+    pub start_hour: i32
+    pub duration_days: i32
+    pub phase_count: u32
+    pub assigned_slots: u32
+    pub parts_start: u64
+    pub requirement_count: u32
+    pub equipment_count: u32
+    pub equipment_total_count: u32
+    pub equipment_allow_zero: u8
+}
+
+pub fn OperationInstance.instance(pointer: u64) -> OperationInstance needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OperationInstanceRow.part_count(row: OperationInstanceRow) -> u64 { sys.missing() }
+pub fn OperationInstanceRow.key(row: OperationInstanceRow) -> uint.U128 { sys.missing() }
+pub fn OperationInstanceRow.start(row: OperationInstanceRow) -> u64 { sys.missing() }
+pub fn OperationInstanceRow.len(row: OperationInstanceRow) -> u64 { sys.missing() }
+pub fn OperationInstanceRow.is_empty(row: OperationInstanceRow) -> bool { sys.missing() }

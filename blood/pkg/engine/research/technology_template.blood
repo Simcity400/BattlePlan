@@ -1,0 +1,40 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct TechnologyTemplate {}
+
+pub const TechnologyTemplate.ID: engine.memory.Field<TechnologyTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+pub const TechnologyTemplate.MAX_LEVEL: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x3dc }
+pub const TechnologyTemplate.RESEARCH_COST: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x3e0 }
+pub const TechnologyTemplate.TECHNOLOGY_HANDLE: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x3c }
+pub const TechnologyTemplate.YEAR: engine.memory.Field<TechnologyTemplate, engine.memory.List> = engine.memory.Field { offset: 0x3d8 }
+
+pub struct TechnologyTemplateAdmission {}
+
+pub struct TechnologyTemplateDictionary {
+    pub entries: Vec<TechnologyTemplateEntry>
+    pub names: Vec<u8>
+    pub bytes_len: u64
+    pub required_bytes: u64
+    pub required_capacity: u64
+}
+
+pub struct TechnologyTemplateEntry { pub row: TechnologyTemplateRow, pub template_pointer: u64, pub copied: bool }
+
+@derive(Copy, Eq)
+pub struct TechnologyTemplateRow {
+    pub technology_handle: u32
+    pub database_index: i32
+    pub year: i32
+    pub max_level: i32
+    pub research_cost_raw: i64
+    pub id_start: u64
+    pub id_len: u64
+}
+
+pub fn TechnologyTemplateDictionary.new(mut entries: Vec<TechnologyTemplateEntry>, mut names: Vec<u8>) -> TechnologyTemplateDictionary { sys.missing() }
+pub fn TechnologyTemplateDictionary.outcome(dictionary: TechnologyTemplateDictionary) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn TechnologyTemplateDictionary.refuse(mut dictionary: TechnologyTemplateDictionary, reason: str) { sys.missing() }
+pub fn TechnologyTemplateDictionary.instances(mut entries: Vec<TechnologyTemplateEntry>, mut names: Vec<u8>, mut admissions: Vec<TechnologyTemplateAdmission>) -> TechnologyTemplateDictionary { sys.missing() }
+pub fn TechnologyTemplateDictionary.merge_attempts(mut dictionary: TechnologyTemplateDictionary, admissions: [TechnologyTemplateAdmission]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn TechnologyTemplateDictionary.entry(dictionary: TechnologyTemplateDictionary, database_index: i32) -> Option<view TechnologyTemplateEntry> from { dictionary } { sys.missing() }

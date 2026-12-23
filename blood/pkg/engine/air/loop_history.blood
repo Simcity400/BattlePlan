@@ -1,0 +1,10 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct LoopHistory {}
+
+@derive(Eq)
+pub struct LoopHistoryRow { pub country: u32, pub r#region: u32, pub year_slot: u32, pub year_window_wrapped: u8, pub channels: [i64; 24] }
+
+pub fn LoopHistory.walk(game_state: u64, mut output: Vec<LoopHistoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LoopHistoryRow.key(row: LoopHistoryRow) -> u64 { sys.missing() }

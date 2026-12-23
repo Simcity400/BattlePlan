@@ -1,0 +1,16 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct DiplomacyStatus {}
+
+pub const DiplomacyStatus.COUNTRY: engine.memory.Field<DiplomacyStatus, u64> = engine.memory.Field { offset: 0x2d0 }
+pub const DiplomacyStatus.CURRENT_AUTONOMY_STATUS: engine.memory.Field<DiplomacyStatus, u64> = engine.memory.Field { offset: 0x3b8 }
+pub const DiplomacyStatus.ENEMY_COUNTRIES: engine.memory.Field<DiplomacyStatus, engine.memory.Place> = engine.memory.Field { offset: 0x98 }
+pub const DiplomacyStatus.FACTION: engine.memory.Field<DiplomacyStatus, u64> = engine.memory.Field { offset: 0x2d8 }
+pub const DiplomacyStatus.OVERLORD: engine.memory.Field<DiplomacyStatus, i32> = engine.memory.Field { offset: 0x188 }
+pub const DiplomacyStatus.OWNED_RELATIONS: engine.memory.Field<DiplomacyStatus, u64> = engine.memory.Field { offset: 0x20 }
+pub const DiplomacyStatus.OWNED_WARGOALS: engine.memory.Field<DiplomacyStatus, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
+pub const DiplomacyStatus.RELATIONS: engine.memory.Field<DiplomacyStatus, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+pub const DiplomacyStatus.SUBJECTS: engine.memory.Field<DiplomacyStatus, engine.memory.Place> = engine.memory.Field { offset: 0x170 }
+pub const DiplomacyStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29de5e8 }
+pub const DiplomacyStatus.WARTIME_ALLIES: engine.memory.Field<DiplomacyStatus, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }

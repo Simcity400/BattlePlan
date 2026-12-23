@@ -1,0 +1,7 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct NavalTreeMutations {}
+
+pub const NavalTreeMutations.COUNTRY_SITES: u64 = 2
+pub fn NavalTreeMutations.mutations() -> [AdvisorMutationsMutationSite; 7] { sys.missing() }

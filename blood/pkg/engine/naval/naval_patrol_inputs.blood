@@ -1,0 +1,36 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalPatrolInputs {}
+
+pub fn NavalPatrolInputs.cache_save_tokens() -> [game.values.fixed_tokens.FixedToken; 2] { sys.missing() }
+pub fn NavalPatrolInputs.save_tokens() -> [game.values.fixed_tokens.FixedToken; 3] { sys.missing() }
+
+pub struct NavalPatrolInputsContext {
+    pub leader: u64
+    pub headquarters: Result<u64, engine.memory.Refused>
+    pub local_detection: Option<engine.memory.ModifierValue>
+    pub r#region: Option<u32>
+}
+
+@derive(Eq)
+pub struct NavalPatrolInputsOperands {
+    pub target: Option<u64>
+    pub target_live: Option<u32>
+    pub progress: Option<i64>
+    pub chance: Option<i64>
+    pub surface_detection: Option<i64>
+    pub carrier_detection: Option<i64>
+    pub submarine_detection: Option<i64>
+    pub carrier_submarine_detection: Option<i64>
+    pub surface_visibility: Option<i64>
+    pub submarine_visibility: Option<i64>
+    pub formation_class: Option<i32>
+    pub radar_cache: Option<i64>
+    pub air_cache: Option<i64>
+}
+
+pub fn NavalPatrolInputs.read_context_with_location(visit: engine.ship.TaskForceVisit, original_location: Option<Result<u64, engine.memory.Refused>>, mut headquarters: Vec<u64>) -> NavalPatrolInputsContext needs { engine.memory.Game } { sys.missing() }
+pub fn NavalPatrolInputs.read_header(visit: engine.ship.TaskForceVisit) -> [u8; 16] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalPatrolInputs.read_member_observed_stats(visit: engine.ship.TaskForceVisit, original_header: Option<Result<[u8; 16], engine.memory.Refused>>, original_stats: Option<Result<u64, engine.memory.Refused>>, convoy_demand: bool, mut resolver: engine.equipment.ScopedResolver) -> NavalPatrolInputsOperands needs { engine.memory.Game } { sys.missing() }
+pub fn NavalPatrolInputs.read_owner(visit: engine.ship.TaskForceVisit, header: Result<[u8; 16], engine.memory.Refused>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

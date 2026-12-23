@@ -1,0 +1,23 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct MapAirSortieInputsPatrol {}
+
+pub struct HeldNight {}
+
+@derive(Eq)
+pub struct MapAirSortieInputsPatrolInputs {
+    pub disruption: Option<i64>
+    pub attack: Option<i64>
+    pub defence: Option<i64>
+    pub speed: Option<i64>
+    pub attack_modifier: Option<i64>
+    pub defence_modifier: Option<i64>
+    pub night_applied: Option<i64>
+}
+
+pub struct SpottingFactors {}
+
+pub fn MapAirSortieInputsPatrol.demanded(input: MapAirSortieInputsMission) -> bool { sys.missing() }
+pub fn HeldNight.read(game_state: u64, manager: Result<u64, engine.memory.Refused>) -> Option<HeldNight> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn HeldNight.applied(night: HeldNight, r#region: u64, expected_region: Option<u32>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

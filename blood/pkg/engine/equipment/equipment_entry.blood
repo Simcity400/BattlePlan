@@ -1,0 +1,18 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct EquipmentEntry {}
+
+pub const EquipmentEntry.AMOUNT: engine.memory.Field<EquipmentEntry, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const EquipmentEntry.STRIDE: u64 = 0x10
+pub const EquipmentEntry.VARIANT: engine.memory.Field<EquipmentEntry, engine.memory.Place> = engine.memory.Field { offset: 0x0 }
+
+@derive(Copy, Eq)
+pub struct EquipmentEntryRow { pub source_ordinal: u32, pub variant_handle: u64, pub amount_raw: i64, pub variant_pointer: u64 }
+
+pub fn EquipmentEntry.read(address: u64, source_ordinal: u32) -> EquipmentEntryRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentEntry.walk(array: engine.memory.List, mut output: Vec<EquipmentEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentEntryRow.key(row: EquipmentEntryRow) -> uint.U128 { sys.missing() }
+pub fn EquipmentEntryRow.start(row: EquipmentEntryRow) -> u64 { sys.missing() }
+pub fn EquipmentEntryRow.len(row: EquipmentEntryRow) -> u64 { sys.missing() }
+pub fn EquipmentEntryRow.is_empty(row: EquipmentEntryRow) -> bool { sys.missing() }

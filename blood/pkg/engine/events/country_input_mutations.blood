@@ -1,0 +1,90 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct CountryInputMutations {}
+
+pub const CountryInputMutations.ADD_EXILE_LEGITIMACY: u64 = 90
+pub const CountryInputMutations.ADD_EXILE_MANPOWER: u64 = 86
+pub const CountryInputMutations.ADD_SENT_EXPEDITIONARY: u64 = 96
+pub fn CountryInputMutations.crew_writers() -> (u64, u64) { sys.missing() }
+pub const CountryInputMutations.EFFECT_PROGRESS_SOURCE: u32 = 2
+pub const CountryInputMutations.EXILE_EQUIPMENT_LEGITIMACY: u64 = 92
+pub const CountryInputMutations.FACTION_SHARING_BASE: u64 = 70
+pub const CountryInputMutations.GROW_INTEL_NETWORK: engine.memory.Field<CountryInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x2e }
+pub fn CountryInputMutations.mutations() -> [(AdvisorMutationsMutationSite, CountryInputMutationsReceiver, CountryInputMutationsTables); 98] { sys.missing() }
+pub const CountryInputMutations.PROJECT_DATABASE_RESYNC: engine.memory.Field<CountryInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x36 }
+pub const CountryInputMutations.PROJECT_REWARD_OPTION: engine.memory.Field<CountryInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x34 }
+pub const CountryInputMutations.PROVINCE_WEATHER_REBUILD_RVA: exe.Rva = exe.Rva { at: 0xfa4b50 }
+pub const CountryInputMutations.REBUILD_LOCALIZED_NAME: engine.memory.Field<CountryInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x3e }
+pub const CountryInputMutations.REFRESH_SHIP_CREWS: u64 = 94
+pub const CountryInputMutations.REFRESH_WING_CREWS: u64 = 93
+pub const CountryInputMutations.REMOVE_SENT_EXPEDITIONARY: u64 = 97
+pub const CountryInputMutations.REMOVE_SHIP_CREWS: u64 = 95
+pub const CountryInputMutations.REMOVE_UNIT_LEADER: u64 = 67
+pub const CountryInputMutations.RESEARCH_PROGRESS: u64 = 83
+pub const CountryInputMutations.RESTORE_EXILE_MANPOWER: u64 = 87
+pub const CountryInputMutations.SET_EXILE_LEGITIMACY: u64 = 91
+pub const CountryInputMutations.SET_EXILE_MANPOWER_CAP: u64 = 89
+pub const CountryInputMutations.SET_RECRUITMENT_RATIO: u64 = 85
+pub const CountryInputMutations.SET_RECRUITMENT_TARGET: u64 = 84
+pub const CountryInputMutations.SYNC_RESEARCH_SLOTS: u64 = 15
+pub const CountryInputMutations.USE_EXILE_MANPOWER: u64 = 88
+pub const CountryInputMutations.WEATHER_EXPIRY_REBUILD: u64 = 82
+pub fn CountryInputMutations.weather_writers() -> (u64, u64) { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum CountryInputMutationsReceiver {
+    Country
+    Interception
+    Manpower
+    RelationStatus
+    WarRelation
+    CountryCharacters
+    PoliticalStatus
+    Party
+    Character
+    Scientist
+    ResearchSlot
+    SharedResearchSlot
+    TechnologyStatus
+    Technology
+    SharedTechnology
+    SharedTechnologyStatus
+    CompletedTechnology
+    ProgramStatus
+    FocusProgress
+    Project
+    FactionSharing
+    License
+    DiplomacyStatus
+    Subjects
+    StateOwner
+    StateController
+    TagPointer
+    Every
+}
+
+@derive(Copy, Eq)
+pub struct CountryInputMutationsTables {
+    pub stability: bool
+    pub stability_lines: bool
+    pub research: bool
+    pub technologies: bool
+    pub focus: bool
+    pub intel_networks: bool
+    pub projects: bool
+    pub appearance: bool
+    pub counters: bool
+    pub visibility: bool
+    pub weather: bool
+}
+
+pub fn CountryInputMutations.countries(receiver: CountryInputMutationsReceiver, first: u64, second: u64, visit: (u32) -> ()) -> bool needs { engine.memory.Game } { sys.missing() }
+pub fn CountryInputMutations.faction_sharing_base(group: u64) -> Option<[u8; 16]> needs { engine.memory.Game } { sys.missing() }
+pub fn CountryInputMutations.of_link(raw: u32) -> Option<u32> needs { engine.memory.Game } { sys.missing() }
+pub fn CountryInputMutations.slot_roster(status: u64) -> Option<[u8; 16]> needs { engine.memory.Game } { sys.missing() }
+pub fn CountryInputMutations.unit_leader_counts(characters: u64) -> Option<[u8; 16]> needs { engine.memory.Game } { sys.missing() }
+pub fn CountryInputMutationsReceiver.handle(receiver: CountryInputMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn CountryInputMutationsReceiver.own(receiver: CountryInputMutationsReceiver) -> CountryInputMutationsReceiver { sys.missing() }
+pub fn CountryInputMutationsReceiver.renames(receiver: CountryInputMutationsReceiver) -> bool { sys.missing() }
+pub fn CountryInputMutationsTables.with(tables: CountryInputMutationsTables, other: CountryInputMutationsTables) -> CountryInputMutationsTables { sys.missing() }

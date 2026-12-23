@@ -1,0 +1,78 @@
+namespace engine.air
+
+@derive(Eq)
+pub struct CarrierBase {
+    pub base: u64
+    pub countries: Result<(u64, u64), engine.memory.Refused>
+    pub host_name: Result<Option<(u64, u64)>, engine.memory.Refused>
+}
+
+pub struct CarrierBuffers {
+    pub bases: Vec<CarrierBase>
+    pub registrations: Vec<CarrierRegistration>
+    pub pools: Vec<CarrierPool>
+    pub countries: Vec<CountryOccurrence>
+    pub names: Vec<u8>
+    pub indexed: Vec<Option<IndexedContainer>>
+    pub resolved: Vec<Option<engine.memory.Country>>
+    pub country_terms: Vec<CountryTerms>
+    pub aces: Vec<AceSlot>
+    pub forecasts: Vec<ForecastSlot>
+}
+
+pub struct CarrierCapture {}
+
+@derive(Eq)
+pub struct CarrierDemand {
+    pub bases: u64
+    pub registrations: u64
+    pub pools: u64
+    pub countries: u64
+    pub name_bytes: u64
+    pub indexed: u64
+    pub resolved: u64
+    pub country_terms: u64
+    pub aces: u64
+    pub forecasts: u64
+    pub raw_spans: u64
+    pub raw_bytes: u64
+    pub failure: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct CarrierLengths { pub bases: u64, pub registrations: u64, pub pools: u64, pub countries: u64, pub names: u64 }
+
+@derive(Eq)
+pub struct CarrierPool {
+    pub type_index: i32
+    pub subunit_index: u32
+    pub wings_start: u64
+    pub wings_len: u32
+    pub fuel: AirFuelInputsPacket
+    pub planes_raw: Option<i32>
+}
+
+@derive(Eq)
+pub struct CarrierRegistration {
+    pub base: u64
+    pub country: u32
+    pub slot: u32
+    pub fuel: ContainerFuel
+    pub pools: Result<(u64, u64), engine.memory.Refused>
+}
+
+pub fn CarrierCapture.new(image: u64, game_state: u64, countries: engine.country.CountryReader, mut buffers: CarrierBuffers) -> CarrierCapture needs { engine.memory.Game } { sys.missing() }
+pub fn CarrierCapture.lengths(capture: CarrierCapture) -> CarrierLengths { sys.missing() }
+pub fn CarrierCapture.demand(capture: CarrierCapture) -> CarrierDemand { sys.missing() }
+pub fn CarrierCapture.begin_base(mut capture: CarrierCapture, pointer: u64, handle: u64, host_base: bool) { sys.missing() }
+pub fn CarrierCapture.indexed_header(mut capture: CarrierCapture, indexed_count: u32) { sys.missing() }
+pub fn CarrierCapture.authenticated_base(mut capture: CarrierCapture, source: AirBaseRow) { sys.missing() }
+pub fn CarrierCapture.indexed_container(mut capture: CarrierCapture, country: u32, slot: u32, pointer: u64) { sys.missing() }
+pub fn CarrierCapture.begin_registration(mut capture: CarrierCapture, move fuel: ContainerFuel) { sys.missing() }
+pub fn CarrierCapture.registration_header(mut capture: CarrierCapture, pool_count: u32) { sys.missing() }
+pub fn CarrierCapture.begin_pool(mut capture: CarrierCapture, pointer: u64, members: engine.memory.List) { sys.missing() }
+pub fn CarrierCapture.wing(mut capture: CarrierCapture, pointer: u64) { sys.missing() }
+pub fn CarrierCapture.finish_pool(mut capture: CarrierCapture) { sys.missing() }
+pub fn CarrierCapture.finish_registration(mut capture: CarrierCapture, accepted_wings: Option<u64>) { sys.missing() }
+pub fn CarrierCapture.finish_base(mut capture: CarrierCapture, original_complete: bool) { sys.missing() }
+pub fn CarrierCapture.finish_walk(mut capture: CarrierCapture) { sys.missing() }

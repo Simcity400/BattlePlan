@@ -1,0 +1,14 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct OrdersGroupMutations {}
+
+pub const OrdersGroupMutations.DAILY_UPDATE: engine.memory.Field<OrdersGroupMutations, engine.memory.Place> = engine.memory.Field { offset: 0x3 }
+pub fn OrdersGroupMutations.mutations() -> [(AdvisorMutationsMutationSite, OrdersGroupMutationsReceiver); 6] { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum OrdersGroupMutationsReceiver { First, Second }
+
+pub fn OrdersGroupMutationsReceiver.handle(receiver: OrdersGroupMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn OrdersGroupMutationsReceiver.own(receiver: OrdersGroupMutationsReceiver) -> OrdersGroupMutationsReceiver { sys.missing() }
+pub fn OrdersGroupMutationsReceiver.renames(receiver: OrdersGroupMutationsReceiver) -> bool { sys.missing() }

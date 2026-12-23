@@ -1,0 +1,14 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalMineInputs {}
+
+pub const NavalMineInputs.DECAY_SLICES: engine.memory.Field<NavalMineInputs, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const NavalMineInputs.PERSISTENT_RECEIVER: engine.memory.Field<NavalMineInputs, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub fn NavalMineInputs.writers() -> [(str, exe.Rva); 7] { sys.missing() }
+
+pub fn NavalMineInputs.capture_slice(source: engine.memory.List, part: u64, mut output: Vec<(u32, i64)>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalMineInputs.event_count(navy: u64) -> Option<u32> needs { engine.memory.Game } { sys.missing() }
+pub fn NavalMineInputs.event_decay_slice() -> Option<u64> needs { engine.memory.Game } { sys.missing() }
+pub fn NavalMineInputs.header(navy: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalMineInputs.region_slice(count: u32, r#region: u32) -> Option<u64> { sys.missing() }
