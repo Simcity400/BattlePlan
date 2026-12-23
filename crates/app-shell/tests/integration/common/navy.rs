@@ -1029,7 +1029,7 @@ fn token(name: &str) -> u32 {
 }
 
 const ANVIL: u64 = 41;
-const ANVIL_COST: i64 = 4_428 * SCALE;
+const ANVIL_COST: i64 = 4_560 * SCALE;
 const PICKET: u64 = 42;
 const BARE_PICKET: u64 = 43;
 const PERCH: u64 = 44;
