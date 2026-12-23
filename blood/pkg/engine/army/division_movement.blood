@@ -1,0 +1,178 @@
+/// Where every division goes, which battles it is in and how fast it is.
+namespace engine.army
+
+/// The provinces of the route lie from `path_start` on in the list of all routes, those of the alternate one behind them.
+/// The last five are missing where they could not be read, and `base_speed` for a division that stands still.
+@derive(Eq)
+pub struct MovementRow {
+    pub division: u64
+    pub source: u32
+    pub target: u32
+    pub numerator: i64
+    pub retreat: u8
+    pub strategic_redeployment: u8
+    pub strategic_action: game.values.strategic_action.StrategicAction
+    pub naval_transfer: u8
+    pub combat_count: u32
+    pub combat_role: u8
+    pub combat_province: u32
+    pub map_entity: u8
+    pub path_start: u64
+    pub path_len: u64
+    pub alternate_start: u64
+    pub alternate_len: u64
+    /// Where its battles lie in the list of all, or why they are not known. `.None` when nobody asked.
+    pub combat_references: Option<Result<engine.memory.Span, engine.memory.Refused>>
+    pub withdrawal: Option<u8>
+    pub movement_priority: Option<i32>
+    pub base_speed: Option<i64>
+    pub fuel: Option<i64>
+    pub queued_actions: Option<i32>
+}
+
+pub struct DivisionMovement { pub rows: Vec<MovementRow>, pub paths: Vec<u32>, pub combat_references: Vec<MapCombatReference> }
+
+/// One row for each seed, in their order. One fault refuses all of them, but for what a row can be without.
+pub fn DivisionMovement.capture(
+    game_state: u64, seeds: [DivisionSeed], source: engine.memory.Outcome, mut geometry: engine.world.GeometryPacket, wants_combat_references: bool
+) -> DivisionMovement needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if source is .Unavailable(why) { return refused(why)? }
+    if source.count() != seeds.len() { return refused("division movement source length invalid")? }
+    let state = object<engine.world.GameState>(game_state)
+    let no_root = "division movement root invalid"
+    if state.list(engine.world.GameState.COUNTRIES, 8).is_none() || state.list(engine.world.GameState.COUNTRY_LINKS, 4).is_none() { return refused(no_root)? }
+    geometry.ready() catch { engine.memory.Refused { .. } => fail engine.memory.Refused { why: no_root } }
+    let movement = DivisionMovement { rows: [], paths: [], combat_references: [] }
+    let combats = FirstCombatMemo.new()
+    let identities = CombatIdentities.new()
+    let first: u64 = 0
+    while first < seeds.len() {
+        let some = std.num.min(seeds.len() - first, 32)
+        let provinces: Vec<u64> = []
+        for seed in seeds[first..first + some] {
+            hint_movement(seed)
+            provinces.push(seed.movement_target ?? 0)
+            provinces.push(seed.movement_source ?? 0)
+        }
+        geometry.stage_province_ids(provinces)
+        for seed in seeds[first..first + some] {
+            let row = movement_row(game_state, seed, mut geometry, mut combats, mut movement.paths)?
+            if wants_combat_references {
+                let start = movement.combat_references.len()
+                let count = try push_unit_combat_references(seed.pointer, seed.combat ?? [0; 16], mut movement.combat_references, mut identities)
+                row.combat_references = .Some(match count {
+                    .Ok(length) => .Ok(engine.memory.Span { start, length })
+                    .Err(refusal) => .Err(refusal)
+                })
+            }
+            movement.rows.push(move row)
+        }
+        first += some
+    }
+    read_speeds(seeds, mut movement.rows)
+    movement
+}
+
+priv fn hint_movement(seed: DivisionSeed) needs { engine.memory.Game } {
+    if list_of(seed.ordinary_route, 4) is .Some(route) { engine.memory.Memory.hint(route.data, route.count.to_u64() * 4) }
+    if list_of(seed.alternate_route, 4) is .Some(route) { engine.memory.Memory.hint(route.data, route.count.to_u64() * 4) }
+    if list_of(seed.combat, 8) is .Some(battles) { engine.memory.Memory.hint(battles.data, battles.count.to_u64() * 8) }
+}
+
+priv fn known<T: std.Clone>(value: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(found) = value else { return refused(why)? }
+    found.clone()
+}
+
+priv fn movement_row(game_state: u64, seed: DivisionSeed, mut geometry: engine.world.GeometryPacket, mut combats: FirstCombatMemo, mut paths: Vec<u32>) -> MovementRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if seed.primary_vtable != .Some(site(Army.VTABLE_RVA, "module address overflow")?) { return refused("movement division vtable mismatch")? }
+    if known(seed.handle, PRESENTATION)? != seed.division || seed.division == 0 { return refused("movement division identity changed")? }
+    let route = known(list_of(seed.ordinary_route, 4), "ordinary route invalid")?
+    let alternate = known(list_of(seed.alternate_route, 4), "alternate route invalid")?
+    let numerator = known(seed.movement_numerator, PRESENTATION)?
+    let path_start = paths.len()
+    route.push_numbers(mut paths, "movement route unreadable")?
+    let alternate_start = paths.len()
+    alternate.push_numbers(mut paths, "movement route unreadable")?
+    if route.count != 0 && paths[path_start] == 0 { return refused("nonempty movement route has null next province")? }
+
+    let battles = known(list_of(seed.combat, 8), "division presentation array invalid")?
+    let combat_role: u8 = 0
+    let combat_province: u32 = 0
+    if battles.count != 0 {
+        let battle = engine.memory.read<u64>(battles.data) ?? 0
+        if battle == 0 { return refused("first combat unreadable or null")? }
+        let (role, province) = combats.capture(game_state, battle, seed.logical_owner) { pointer => geometry.acquire_province_id(pointer)? }?
+        combat_role = role
+        combat_province = province
+    }
+    let target_pointer = known(seed.movement_target, PRESENTATION)?
+    let target = geometry.acquire_province_id(target_pointer)?
+    let naval_transfer = flag(known(seed.naval_transfer_membership, PRESENTATION)? != 0)
+    let source = geometry.acquire_province_id(known(seed.movement_source, PRESENTATION)?)?
+    let retreat = known(seed.retreat, PRESENTATION)?
+    let strategic_redeployment = known(seed.strategic_redeployment, PRESENTATION)?
+    let map_entity = flag(known(seed.map_entity, PRESENTATION)? != 0)
+    let is_asked = route.count != 0 && target_pointer == 0 && retreat == 0 && strategic_redeployment != 0
+    MovementRow {
+        division: seed.division
+        source
+        target
+        numerator
+        retreat
+        strategic_redeployment
+        strategic_action: if is_asked { strategic_action(game_state, seed) } else { .Unreached }
+        naval_transfer
+        combat_count: battles.count
+        combat_role
+        combat_province
+        map_entity
+        path_start
+        path_len: route.count.to_u64()
+        alternate_start
+        alternate_len: alternate.count.to_u64()
+        combat_references: .None
+        withdrawal: seed.withdrawal
+        movement_priority: seed.movement_priority
+        base_speed: .None
+        fuel: seed.fuel
+        queued_actions: seed.queued_actions
+    }
+}
+
+priv fn strategic_action(game_state: u64, seed: DivisionSeed) -> game.values.strategic_action.StrategicAction needs { engine.memory.Game } {
+    let inputs = try strategic_inputs(game_state, seed)
+    match inputs {
+        .Ok(inputs) => .Available(inputs)
+        .Err(failure) => .Withheld(failure)
+    }
+}
+priv fn strategic_inputs(game_state: u64, seed: DivisionSeed) -> game.values.strategic_action.StrategicRedeploymentInputs needs { engine.memory.Game } fails { game.values.strategic_action.StrategicActionFailure } {
+    let .Some(owner_raw) = owner_of(seed) else { fail .Owner }
+    let owner = resolved(game_state, owner_raw) catch { engine.memory.Refused { .. } => fail .Owner }
+    Army.strategic_redeployment_inputs(game_state, owner_raw, owner, seed.roster_owner) { try state_of(seed.location) }?
+}
+/// The country that pays for a division: the one it was lent to, or its own.
+priv fn owner_of(seed: DivisionSeed) -> Option<u32> {
+    let lent = seed.expeditionary_owner?
+    if lent.to_i32() > 0 { .Some(lent) } else { seed.roster_owner }
+}
+priv fn resolved(game_state: u64, raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { engine.country.CountryReader.new(game_state)?.resolve(raw)?.pointer }
+/// The state in which a province lies.
+priv fn state_of(province: Option<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let why = "strategic action operand unreadable"
+    let place = known(province, why)?
+    if !has_table(place, engine.world.Province.VTABLE_RVA) { return refused("strategic action object identity mismatch")? }
+    object<engine.world.Province>(place).expect(engine.world.Province.STATE, why)?
+}
+
+/// Fills in the speed of every division that has a route.
+priv fn read_speeds(seeds: [DivisionSeed], mut rows: Vec<MovementRow>) needs { engine.memory.Game } {
+    let moving: Vec<u64> = [i for i in 0..rows.len() if rows[i].path_len != 0 && (seeds[i].stat_block ?? 0) != 0]
+    let speed = moved(SubUnitDefinition.MAXIMUM_SPEED)
+    let blocks = engine.memory.gather([seeds[i].stat_block ?? 0 for i in moving], SPEED.now())
+    let expected = exe.sites.at(SubUnitDefinition.VTABLE_RVA)
+    if expected.is_none() { return }
+    for i in 0..moving.len() { if blocks.read(i, SubUnitDefinition.VTABLE_FIELD) == expected { rows[moving[i]].base_speed = blocks.read(i, speed) } }
+}
+priv const SPEED: engine.memory.MovedShape<SubUnitDefinition> = engine.memory.MovedShape.behind([SubUnitDefinition.VTABLE_FIELD.part(), SubUnitDefinition.MAXIMUM_SPEED.part()], SubUnitDefinition.MAXIMUM_SPEED.offset)

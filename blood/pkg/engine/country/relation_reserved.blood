@@ -1,0 +1,283 @@
+/// What stands between each country and the reserved country, which the game asks for when a province belongs to
+/// nobody, and with whom a country fights side by side.
+///
+/// Each value can be missing alone, with its reason, and the reasons are recorded as well. What was read for a country
+/// is kept in a `ForwardZeroObservation`, so that a second reader says the same of it.
+namespace engine.country
+
+@derive(Eq)
+pub struct CoBelligerentInputs {
+    /// How many were pushed.
+    pub targets: Result<u64, engine.memory.Refused>
+    /// Whether there is a war with the reserved country, and its byte for being over.
+    pub zero_war: Result<[u8; 2], engine.memory.Refused>
+    pub zero_subject: Result<ZeroSubjectInputs, engine.memory.Refused>
+}
+
+@derive(Copy, Eq)
+pub struct ReverseZeroVisibilityInputs {
+    pub target: Option<u32>
+    pub war: Option<[u8; 2]>
+    pub subject: Option<ZeroSubjectInputs>
+    pub military_access: Option<u8>
+}
+priv const NOTHING_SEEN: ReverseZeroVisibilityInputs = ReverseZeroVisibilityInputs { target: .None, war: .None, subject: .None, military_access: .None }
+
+/// `failures` stand in the order of the fields of `value`.
+@derive(Eq)
+pub struct ReverseZeroVisibilityCapture { pub value: Result<ReverseZeroVisibilityInputs, engine.memory.Refused>, pub failures: [Option<str>; 4] }
+
+/// What was read of a country's relation to the reserved country. `.None` was not asked for yet.
+pub struct ForwardZeroObservation {
+    priv status: Option<Result<u64, engine.memory.Refused>> = .None
+    priv target: Option<Result<u32, engine.memory.Refused>> = .None
+    priv war: Option<Result<u64, engine.memory.Refused>> = .None
+    priv war_retired: Option<Result<u8, engine.memory.Refused>> = .None
+    priv subject: Option<Result<u64, engine.memory.Refused>> = .None
+    priv subject_type: Option<Result<u32, engine.memory.Refused>> = .None
+    priv subject_table: Option<Result<bool, engine.memory.Refused>> = .None
+    priv first_party: Option<Result<u32, engine.memory.Refused>> = .None
+    priv second_party: Option<Result<u32, engine.memory.Refused>> = .None
+}
+pub fn ForwardZeroObservation.new() -> ForwardZeroObservation { ForwardZeroObservation {} }
+
+/// Whether the parties say that the first one could not be read while the second one is the reserved country.
+pub fn ZeroSubjectInputs.read_refusal(inputs: ZeroSubjectInputs) -> Option<str> needs { exe.sites.Sites } {
+    if inputs.relation_type == .Some(exe.sites.fixed(.SubjectRelation)) && inputs.parties == .Some([.None, .Some(0)]) { .Some("slot-0 subject first party unreadable") } else { .None }
+}
+
+/// What a country holds against the one in `slot`.
+priv fn status_in(diplomacy: u64, matrix: engine.memory.List, slot: u32) -> engine.memory.Object<RelationStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<RelationStatus>(pointer_word(matrix, slot, "relation status missing")?)
+    if status.address == 0 { return refused("relation status missing")? }
+    let mismatch = "relation status identity mismatch"
+    expect_table(status, RelationStatus.VTABLE_RVA, mismatch, mismatch)?
+    if status.read(RelationStatus.DIPLOMACY_STATUS) != .Some(diplomacy) { return refused(mismatch)? }
+    status
+}
+
+/// Pushes the slots of the countries that fight on the side of this one, in rising order, and reads what it holds
+/// against the reserved country. `observed` is new afterwards.
+pub fn RelationStatus.co_belligerent_inputs(countries: CountryReader, country: engine.memory.Country, mut output: Vec<u32>, mut observed: ForwardZeroObservation) -> CoBelligerentInputs needs { engine.memory.Game } {
+    observed = ForwardZeroObservation {}
+    let source = zero_source(country, mut observed) catch {
+        engine.memory.Refused { why } => return CoBelligerentInputs { targets: try refused(why), zero_war: try refused(why), zero_subject: try refused(why) }
+    }
+    let zero_war = try zero_war(source.zero, mut observed)
+    let zero_subject = try zero_subject(source.zero, mut observed)
+    let before = output.len()
+    let result = try push_co_belligerents(countries, source, mut output)
+    if result is .Err(refusal) {
+        output.truncate(before)
+        return CoBelligerentInputs { targets: try refused(refusal.why), zero_war, zero_subject }
+    }
+    std.slice.sort_u32(mut output[before..])
+    CoBelligerentInputs { targets: .Ok(output.len() - before), zero_war, zero_subject }
+}
+priv struct ZeroSource { diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, matrix: engine.memory.List, zero: engine.memory.Object<RelationStatus> }
+priv fn zero_source(country: engine.memory.Country, mut observed: ForwardZeroObservation) -> ZeroSource needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let source = try zero_status(country)
+    observed.status = .Some(match source {
+        .Ok(found) => .Ok(found.zero.address)
+        .Err(refusal) => .Err(refusal.clone())
+    })
+    let found = source?
+    let target = try found.zero.expect(RelationStatus.TARGET_COUNTRY, "forward-zero relation target unreadable")
+    observed.target = .Some(target.clone())
+    if target != .Ok(0) { return refused("slot-0 relation target mismatch")? }
+    found
+}
+priv fn zero_status(country: engine.memory.Country) -> ZeroSource needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = diplomacy_of(country.pointer, STATUS_DIPLOMACY)?
+    let matrix = relation_matrix(diplomacy.address, "relation matrix unreadable or invalid")?
+    ZeroSource { diplomacy, matrix, zero: status_in(diplomacy.address, matrix, 0)? }
+}
+priv fn zero_war(status: engine.memory.Object<RelationStatus>, mut observed: ForwardZeroObservation) -> [u8; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    observed.war = .Some(try status.expect(RelationStatus.WAR_RELATION, "slot-0 war pointer unreadable"))
+    let war = object<Relation>(kept(observed.war)?)
+    if war.address == 0 { return [0, 0] }
+    observed.war_retired = .Some(try war.expect(Relation.RETIRED, "slot-0 war retired byte unreadable"))
+    [1, kept(observed.war_retired)?]
+}
+priv fn zero_subject(status: engine.memory.Object<RelationStatus>, mut observed: ForwardZeroObservation) -> ZeroSubjectInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    observed.subject = .Some(try status.expect(RelationStatus.SUBJECT_RELATION, "slot-0 subject pointer unreadable"))
+    let subject = object<Relation>(kept(observed.subject)?)
+    if subject.address == 0 { return ZeroSubjectInputs.none() }
+    observed.subject_type = .Some(try subject.expect(Relation.TYPE_ID, "slot-0 subject type unreadable"))
+    let relation_type: Option<u32> = .Some(kept(observed.subject_type)?)
+    if relation_type != .Some(exe.sites.fixed(.SubjectRelation)) { return ZeroSubjectInputs { relation_type, parties: .None } }
+    observed.subject_table = .Some(try has_subject_table(subject, "slot-0 subject module address overflow", "slot-0 subject vtable mismatch"))
+    let _ = kept(observed.subject_table)?
+    let first = try subject.expect(Relation.FIRST_COUNTRY, "slot-0 subject first party unreadable")
+    observed.first_party = .Some(first.clone())
+    if first == .Ok(0) { return ZeroSubjectInputs { relation_type, parties: .Some([.Some(0), .None]) } }
+    let second = try subject.expect(Relation.SECOND_COUNTRY, "slot-0 subject second party unreadable")
+    observed.second_party = .Some(second.clone())
+    // Without the first party the second one decides only when it is the reserved country.
+    if second != .Ok(0) { let _ = settled(first)? }
+    let _ = settled(second)?
+    ZeroSubjectInputs { relation_type, parties: .Some([first.ok(), second.ok()]) }
+}
+priv fn has_subject_table(subject: engine.memory.Object<Relation>, withheld: str, mismatch: str) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(subject, RelationSubject.VTABLE_RVA, withheld, mismatch)?
+    true
+}
+
+priv const WARTIME_ALLIES: engine.memory.Field<engine.parts.DiplomacyStatus, engine.memory.List> = engine.memory.Field { offset: engine.parts.DiplomacyStatus.WARTIME_ALLIES.offset }
+priv fn push_co_belligerents(countries: CountryReader, source: ZeroSource, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let seen: Vec<bool> = Vec.filled(source.matrix.count.to_u64(), false)
+    seen[0] = true
+    if source.zero.expect(RelationStatus.CO_BELLIGERENT, "slot-0 co-belligerent byte unreadable")? != 0 { output.push(0) }
+    for field in [WARTIME_ALLIES, ENEMY_COUNTRIES] {
+        let .Some(list) = source.diplomacy.list(field, 4) else { return refused("co-belligerent candidate vector unreadable or invalid")? }
+        let candidates: Vec<u32> = []
+        list.push_numbers(mut candidates, NO_ENEMY_WORD)?
+        for raw in candidates {
+            if raw == 0 { continue }
+            let .Some(slot) = countries.link(raw)? else { return refused("co-belligerent candidate has no country link")? }
+            if slot.to_u64() >= seen.len() { return refused("co-belligerent target outside relation matrix")? }
+            if seen[slot.to_u64()] { continue }
+            seen[slot.to_u64()] = true
+            let status = status_in(source.diplomacy.address, source.matrix, slot)?
+            let target = status.expect(RelationStatus.TARGET_COUNTRY, "relation status target unreadable")?
+            if target == 0 || countries.link(target)? != .Some(slot) { return refused("relation status target differs from matrix slot")? }
+            if status.expect(RelationStatus.CO_BELLIGERENT, "co-belligerent byte unreadable")? != 0 { output.push(slot) }
+        }
+    }
+}
+
+/// Whether the troops of the reserved country are seen by the country that `observed` was read for.
+pub fn RelationStatus.forward_zero_visibility_inputs(countries: CountryReader, mut observed: ForwardZeroObservation) -> ReverseZeroVisibilityCapture needs { engine.memory.Game } {
+    let failures: [Option<str>; 4] = [.None, .None, .None, .None]
+    let value = try forward_inputs(countries, mut observed, mut failures)
+    ReverseZeroVisibilityCapture { value, failures }
+}
+priv fn forward_inputs(countries: CountryReader, mut observed: ForwardZeroObservation, mut failures: [Option<str>; 4]) -> ReverseZeroVisibilityInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(found) = observed.status else { return refused("forward-zero status observation unattempted")? }
+    let status = object<RelationStatus>(settled(found)?)
+    let value = NOTHING_SEEN
+    if observed.war.is_none() { observed.war = .Some(try status.expect(RelationStatus.WAR_RELATION, "forward-zero war pointer unreadable")) }
+    let war = try war_of(try kept(observed.war), mut observed.war_retired, "forward-zero war retired byte unreadable")
+    value.war = war.clone().ok()
+    failures[1] = reason_of(war)
+    if !is_peace(war) { return value }
+    let access = try status.expect(RelationStatus.MILITARY_ACCESS, "forward-zero military access pointer unreadable")
+    if access is .Ok(pointer) { value.military_access = .Some(if pointer != 0 { 1 } else { 0 }) }
+    failures[3] = reason_of(access)
+    let target = try forward_target(countries, observed.target)
+    value.target = target.clone().ok()
+    failures[0] = reason_of(target)
+    if observed.subject.is_none() { observed.subject = .Some(try status.expect(RelationStatus.SUBJECT_RELATION, "forward-zero subject pointer unreadable")) }
+    let subject = try visible_subject(try kept(observed.subject), .Some(countries.clone()), target, mut observed, mut failures[2])
+    value.subject = subject.clone().ok()
+    if failures[2].is_none() { failures[2] = reason_of(subject) }
+    value
+}
+priv fn forward_target(countries: CountryReader, known: Option<Result<u32, engine.memory.Refused>>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(found) = known else { return refused("forward-zero relation target observation unattempted")? }
+    let raw = settled(found)?
+    if countries.slot_or_reserved(raw)? != 0 { return refused("forward-zero relation target differs from matrix slot")? }
+    raw
+}
+priv fn war_of(pointer: Result<u64, engine.memory.Refused>, mut retired: Option<Result<u8, engine.memory.Refused>>, why: str) -> [u8; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let war = settled(pointer)?
+    if war == 0 { return [0, 0] }
+    if retired.is_none() { retired = .Some(try object<Relation>(war).expect(Relation.RETIRED, why)) }
+    [1, kept(retired)?]
+}
+/// Whether there is no war, or one that is over.
+priv fn is_peace(war: Result<[u8; 2], engine.memory.Refused>) -> bool { if war is .Ok(bytes) { bytes[0] == 0 || bytes[1] != 0 } else { false } }
+
+/// Whom the reserved country holds what against.
+pub struct ReservedVisibilitySource {
+    priv controls: Option<(u64, engine.memory.List)>
+    priv slots: u64
+    priv faction: Result<u64, engine.memory.Refused>
+}
+pub fn ReservedVisibilitySource.new(observed: ReservedVisibilityObservation) -> ReservedVisibilitySource needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = observed.root()?
+    if country.id != 0 || country.canonical_slot != 0 || country.pointer == 0 { return refused("reserved visibility owner is not actual zero")? }
+    let diplomacy = observed.diplomacy()?
+    let matrix = relation_matrix(diplomacy, "relation matrix unreadable or invalid")?
+    ReservedVisibilitySource { controls: .Some((diplomacy, matrix)), slots: matrix.count.to_u64(), faction: try observed.faction() }
+}
+/// How many cells there are, one for each slot of the game's table of countries.
+pub fn ReservedVisibilitySource.required_slots(source: ReservedVisibilitySource) -> u64 { source.slots }
+pub fn ReservedVisibilitySource.clear(mut source: ReservedVisibilitySource) {
+    source.controls = .None
+    source.faction = .Err(engine.memory.Refused { why: "reserved visibility controls cleared" })
+}
+
+/// What the reserved country holds against the one in `slot`. Relations that `forward` has seen from the other side
+/// are not read again.
+pub fn ReservedVisibilitySource.cell(source: ReservedVisibilitySource, countries: Option<CountryReader>, slot: u32, forward: Option<view ForwardZeroObservation>) -> ReverseZeroVisibilityCapture needs { engine.memory.Game } {
+    let failures: [Option<str>; 4] = [.None, .None, .None, .None]
+    let value = try reverse_inputs(source, countries, slot, forward, mut failures)
+    ReverseZeroVisibilityCapture { value, failures }
+}
+priv fn reverse_inputs(source: ReservedVisibilitySource, countries: Option<CountryReader>, slot: u32, forward: Option<view ForwardZeroObservation>, mut failures: [Option<str>; 4]) -> ReverseZeroVisibilityInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some((diplomacy, matrix)) = source.controls else { return refused("reserved visibility controls cleared")? }
+    let status = status_in(diplomacy, matrix, slot)?
+    let value = NOTHING_SEEN
+    let war = try reverse_war(status, forward)
+    value.war = war.clone().ok()
+    failures[1] = reason_of(war)
+    if !is_peace(war) { return value }
+    let access = try status.expect(RelationStatus.MILITARY_ACCESS, "reverse-zero military access pointer unreadable")
+    if access is .Ok(pointer) { value.military_access = .Some(if pointer != 0 { 1 } else { 0 }) }
+    failures[3] = reason_of(access)
+    if source.faction.is_err() || (slot == 0 && source.faction != .Ok(0)) { return value }
+    let target = try reverse_target(status, countries, slot)
+    value.target = target.clone().ok()
+    failures[0] = reason_of(target)
+    let pointer = try status.expect(RelationStatus.SUBJECT_RELATION, "reverse-zero subject pointer unreadable")
+    let attempts = ForwardZeroObservation {}
+    if pointer is .Ok(address) && address != 0 && forward is .Some(seen) && seen.subject == .Some(.Ok(address)) { attempts = seen.to_owned() }
+    let subject = try visible_subject(pointer, countries, target, mut attempts, mut failures[2])
+    value.subject = subject.clone().ok()
+    if failures[2].is_none() { failures[2] = reason_of(subject) }
+    value
+}
+priv fn reverse_war(status: engine.memory.Object<RelationStatus>, forward: Option<view ForwardZeroObservation>) -> [u8; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let war = status.expect(RelationStatus.WAR_RELATION, "reverse-zero war pointer unreadable")?
+    let retired: Option<Result<u8, engine.memory.Refused>> = .None
+    if forward is .Some(seen) && seen.war == .Some(.Ok(war)) { retired = seen.war_retired.clone() }
+    war_of(.Ok(war), mut retired, "reverse-zero war retired byte unreadable")?
+}
+priv fn reverse_target(status: engine.memory.Object<RelationStatus>, countries: Option<CountryReader>, slot: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw = status.expect(RelationStatus.TARGET_COUNTRY, "reverse-zero relation target unreadable")?
+    if (raw == 0 && slot != 0) || slot_among(countries, raw)? != slot { return refused("reverse-zero relation target differs from matrix slot")? }
+    raw
+}
+priv fn slot_among(countries: Option<CountryReader>, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 { return 0 }
+    let .Some(reader) = countries else { return refused("reverse-zero positive country links unavailable")? }
+    reader.slot_or_reserved(raw)?
+}
+
+/// The parties of the subject's relation at `pointer`, as far as the game looks at them to know whether `target` is
+/// one. `failure` gets the first thing that is missing.
+priv fn visible_subject(pointer: Result<u64, engine.memory.Refused>, countries: Option<CountryReader>, target: Result<u32, engine.memory.Refused>, mut attempts: ForwardZeroObservation, mut failure: Option<str>) -> ZeroSubjectInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let subject = object<Relation>(settled(pointer)?)
+    if subject.address == 0 { return ZeroSubjectInputs.none() }
+    if attempts.subject_type.is_none() { attempts.subject_type = .Some(try subject.expect(Relation.TYPE_ID, "reverse-zero subject type unreadable")) }
+    let relation_type: Option<u32> = .Some(kept(attempts.subject_type)?)
+    if relation_type != .Some(exe.sites.fixed(.SubjectRelation)) { return ZeroSubjectInputs { relation_type, parties: .None } }
+    if attempts.subject_table.is_none() { attempts.subject_table = .Some(try has_subject_table(subject, "reverse-zero subject module address overflow", "reverse-zero subject vtable mismatch")) }
+    let _ = kept(attempts.subject_table)?
+    if attempts.first_party.is_none() { attempts.first_party = .Some(try subject.expect(Relation.FIRST_COUNTRY, "reverse-zero subject first party unreadable")) }
+    let first = try kept(attempts.first_party)
+    if failure.is_none() { failure = reason_of(first) }
+    let is_first = try is_party(first, target, countries)
+    if target.is_ok() && failure.is_none() { failure = reason_of(is_first) }
+    if is_first == .Ok(true) { return ZeroSubjectInputs { relation_type, parties: .Some([first.ok(), .None]) } }
+    if attempts.second_party.is_none() { attempts.second_party = .Some(try subject.expect(Relation.SECOND_COUNTRY, "reverse-zero subject second party unreadable")) }
+    let second = try kept(attempts.second_party)
+    if failure.is_none() { failure = reason_of(second) }
+    ZeroSubjectInputs { relation_type, parties: .Some([first.ok(), second.ok()]) }
+}
+priv fn is_party(party: Result<u32, engine.memory.Refused>, target: Result<u32, engine.memory.Refused>, countries: Option<CountryReader>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw = settled(party)?
+    let wanted = settled(target)?
+    raw == wanted || (raw != 0 && wanted != 0 && slot_among(countries, raw)? == slot_among(countries, wanted)?)
+}

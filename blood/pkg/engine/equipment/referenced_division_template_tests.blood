@@ -1,0 +1,279 @@
+namespace engine.equipment
+
+const TEMPLATE_AT: u64 = 0x5_0000
+const UNIT_GLOBAL: u64 = 0x7_0000
+const UNIT_LOCAL: u64 = 0x7_8000
+const UNIT_NULL: u64 = 0x9_0000
+const TEMPLATE_HANDLE: u64 = 0xffff_ffff_0000_0034
+
+/// A kind of battalion. Only the one that the database holds at `index` is no copy.
+priv fn Made.battalion(mut made: Made, address: u64, token: u32, index: i32) {
+    made.room(address, 0x5c8)
+    made.word(address, engine.army.SubUnitDefinition.VTABLE_RVA.at)
+    made.half(address + engine.army.SubUnitDefinition.TOKEN.offset, token)
+    made.byte(address + engine.army.SubUnitDefinition.IS_REAL.offset, 1)
+    made.number(address + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, index)
+}
+fn Made.short_bytes(mut made: Made, address: u64, bytes: [u8]) {
+    made.put(address, bytes)
+    made.byte(address + bytes.len(), 0)
+    made.word(address + 0x10, bytes.len())
+    made.word(address + 0x18, 15)
+}
+/// A country with one template: a battalion and an empty place.
+priv fn templates_made() -> Made {
+    let world = MadeWorld.new(1)
+    let made = move world.made
+    made.links(country_at(1) + engine.country.Country.DIVISION_TEMPLATES.offset, 0x4_0000, [TEMPLATE_AT])
+    made.room(TEMPLATE_AT, 0x260)
+    made.word(TEMPLATE_AT, ReferencedDivisionTemplate.VTABLE_RVA.at)
+    made.word(TEMPLATE_AT + 8, TEMPLATE_HANDLE)
+    made.short_bytes(TEMPLATE_AT + TEMPLATE_NAME.offset, [65u8, 0, 255])
+    made.text(TEMPLATE_AT + TEMPLATE_NAME_KEY.offset, "fallback")
+    made.text(TEMPLATE_AT + TEMPLATE_MODEL_ENTITY.offset, "")
+    made.links(TEMPLATE_AT + TEMPLATE_GRIDS[0], 0x6_0000, [UNIT_GLOBAL, 0])
+    made.number(TEMPLATE_AT + 0x1c0, -1)
+    made.number(TEMPLATE_AT + ReferencedDivisionTemplate.COUNTRY_OPERAND_289A.offset, 7)
+    made.number(TEMPLATE_AT + 0x1f4, -1)
+    made.battalion(UNIT_GLOBAL, 777, 1)
+    made.text(UNIT_GLOBAL + engine.army.SubUnitDefinition.NAME.offset, "infantry")
+    made.number(UNIT_GLOBAL + engine.army.SubUnitDefinition.CATEGORY.offset, 4)
+    made.battalion(UNIT_LOCAL, 777, 1)
+    made.room(UNIT_NULL, 0x600)
+    made.word(UNIT_NULL, engine.army.SubUnitDefinition.NULL_VTABLE_RVA.at)
+    made.room(engine.army.SubUnitDefinition.NULL_OBJECT_RVA.at, 8)
+    made.word(engine.army.SubUnitDefinition.NULL_OBJECT_RVA.at, UNIT_NULL)
+    made.room(engine.army.SubUnitDefinitionDatabase.RVA.at, 8)
+    made.word(engine.army.SubUnitDefinitionDatabase.RVA.at, 0x9_8000)
+    made.room(0x9_8000, 0x100)
+    made.links(0x9_8000 + engine.army.SubUnitDefinitionDatabase.ENTRIES, 0x9_9000, [UNIT_NULL, UNIT_GLOBAL])
+    made
+}
+/// The same with counted battalions and a design that it may not use.
+priv fn models_made() -> Made {
+    let made = templates_made()
+    made.room(0x8_0000, 32)
+    made.list(TEMPLATE_AT + TEMPLATE_COUNTS, 0x8_0000, 2)
+    made.word(0x8_0000, UNIT_GLOBAL)
+    made.number(0x8_0008, 2)
+    made.word(0x8_0010, UNIT_LOCAL)
+    made.number(0x8_0018, -1)
+    made.links(TEMPLATE_AT + TEMPLATE_EXCLUDED, 0x8_0100, [0x8_0200u64])
+    made.room(0x8_0200, 0x20)
+    made.identity(0x8_0200, 0x0000_0009_0000_0046)
+    made
+}
+
+struct IconsRead { walk: IconWalk, rows: Vec<IconRow>, bytes: Vec<u8>, counts: Vec<SubunitCount>, variants: Vec<u64>, names: Vec<u8> }
+priv fn icons_read() -> IconsRead needs { engine.memory.Game } {
+    let rows: Vec<IconRow> = []
+    let bytes: Vec<u8> = []
+    let counts: Vec<SubunitCount> = []
+    let variants: Vec<u64> = []
+    let names: Vec<u8> = []
+    let every = EveryTemplate { details: true }
+    let walk = ReferencedDivisionTemplate.walk_icons_with_selected_details(MADE_STATE, mut rows, mut bytes, mut counts, mut variants, mut names, { _country => () }, mut every)
+    IconsRead { walk: move walk, rows: move rows, bytes: move bytes, counts: move counts, variants: move variants, names: move names }
+}
+priv fn icons_of(made: Made) -> IconsRead {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { icons_read() }
+}
+priv fn IconsRead.counted(read: IconsRead, span: ReferencedDivisionTemplateSpan) -> Vec<SubunitCount> { read.counts[span.start..span.start + span.len].to_vec() }
+priv fn battalions(token: u32, local: bool, count: i32) -> SubunitCount { SubunitCount { width: .Some(0), token, local, count } }
+priv fn span(start: u64, len: u64) -> ReferencedDivisionTemplateSpan { ReferencedDivisionTemplateSpan { start, len } }
+
+test "a template keeps what its counter and its model are made from" {
+    let made = models_made()
+    made.word(TEMPLATE_AT + TEMPLATE_REPRESENTATIVE, UNIT_LOCAL)
+    made.byte(TEMPLATE_AT + 0x208, 1)
+    made.word(TEMPLATE_AT + 0x200, 1 << 5)
+    made.text(TEMPLATE_AT + TEMPLATE_MODEL_ENTITY.offset, "GER_x_entity")
+    let read = icons_of(made)
+    assert read.walk == IconWalk { outcome: .Rows(1), name_bytes_len: 3 + 8, bytes_len: 20, counts_len: 5, variants_len: 1 }
+    let row: view IconRow = read.rows[0]
+    assert row.template == TEMPLATE_HANDLE && row.pointer == TEMPLATE_AT && row.owner == 1 && row.unit_type == 1 && row.unit_type_failure.is_none()
+    assert row.priority_unit == 777 && row.custom_icon == -1 && row.country == 7 && row.foreign_country == -1
+    assert read.bytes == std.bytes.of_str("infantryGER_x_entity") && row.priority_unit_name == span(0, 8) && row.model_entity == span(8, 12) && row.model_category == .Some(1 << 5)
+    assert row.representative == battalions(777, true, 0)
+    assert read.counts == [battalions(777, false, 2), battalions(777, true, -1), battalions(777, false, 1), battalions(777, false, 1), SubunitCount {}]
+    assert row.counts == span(0, 2) && row.grids[0] == span(2, 1) && row.grids[1] == span(5, 0) && row.grids[2] == span(5, 0)
+    assert read.variants == [0x0000_0009_0000_0046u64]
+    assert row.display_name == .Some(DisplayName { literal: span(0, 3), fallback_key: .None }) && read.names[..3] == [65u8, 0u8, 255u8]
+}
+
+test "every grid is counted cell by cell" {
+    let made = templates_made()
+    made.links(TEMPLATE_AT + TEMPLATE_GRIDS[0], 0x6_1000, [UNIT_GLOBAL, UNIT_LOCAL, UNIT_GLOBAL, 0, UNIT_NULL])
+    made.links(TEMPLATE_AT + TEMPLATE_GRIDS[1], 0x6_2000, [UNIT_LOCAL, UNIT_LOCAL])
+    made.links(TEMPLATE_AT + TEMPLATE_GRIDS[2], 0x6_3000, [UNIT_GLOBAL])
+    let read = icons_of(made)
+    assert read.walk.outcome == .Rows(1) && read.rows[0].model_failure.is_none() && read.rows[0].counts.len == 0
+    assert read.counted(read.rows[0].grids[0]) == [battalions(777, false, 2), battalions(777, true, 1), battalions(0, false, 1)]
+    assert read.counted(read.rows[0].grids[1]) == [battalions(777, true, 2)] && read.counted(read.rows[0].grids[2]) == [battalions(777, false, 1)]
+    made.word(TEMPLATE_AT + TEMPLATE_GRIDS[1], 0xb_fff8)
+    let torn = icons_of(made)
+    assert torn.walk.outcome == .Rows(1) && torn.rows[0].model_failure == .Some("template grid cells unreadable") && torn.rows[0].priority_unit == 777 && torn.counts.is_empty()
+}
+
+test "the rows of the day keep both names and the kind of unit" {
+    let made = models_made()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<ReferencedDivisionTemplateRow> = []
+        let bytes: Vec<u8> = []
+        assert ReferencedDivisionTemplate.walk(MADE_STATE, mut rows, mut bytes) == ReferencedDivisionTemplateWalk { outcome: .Rows(1), bytes_len: 11, required_bytes: 11, required_name_bytes: 11 }
+        assert rows[0] == ReferencedDivisionTemplateRow { template: TEMPLATE_HANDLE, owner: 1, name: span(0, 3), name_key: span(3, 8), unit_type: 1 }
+        assert bytes[..3] == [65u8, 0u8, 255u8] && bytes[3..11] == std.bytes.of_str("fallback")
+    }
+}
+
+test "a kind of unit that the template names itself comes first, and one that is unreadable has a reason" {
+    let made = templates_made()
+    made.number(TEMPLATE_AT + ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE.offset, 123)
+    assert icons_of(made).rows[0].unit_type == 123
+    made.number(TEMPLATE_AT + ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE.offset, 0)
+    made.cut(UNIT_GLOBAL + engine.army.SubUnitDefinition.CATEGORY.offset)
+    let read = icons_of(made)
+    assert read.walk.outcome == .Rows(1) && read.rows[0].unit_type_failure == .Some("subunit category unreadable")
+}
+
+test "without a model of its own the template shows the unit of its counter" {
+    let read = icons_of(templates_made())
+    let row: view IconRow = read.rows[0]
+    assert row.representative == battalions(777, false, 0) && row.model_category.is_none() && read.bytes == std.bytes.of_str("infantry")
+    assert read.counts == [battalions(777, false, 1), battalions(777, false, 1), SubunitCount {}] && row.counts.len == 0 && read.variants.is_empty()
+}
+
+test "the count of battalions wraps as the game's does, and a unit without a name is refused" {
+    for count in [65_535u64, 65_536, 65_537] {
+        let made = templates_made()
+        let cells: Vec<u64> = Vec.filled(count, UNIT_GLOBAL)
+        made.links(TEMPLATE_AT + TEMPLATE_GRIDS[0], 0x100_0000, cells)
+        let read = icons_of(made)
+        let expected: u32 = if count == 65_536 { 0 } else { 777 }
+        assert read.walk.outcome == .Rows(1) && read.rows[0].representative.token == expected && read.rows[0].priority_unit == expected
+        assert read.counted(read.rows[0].grids[0]) == [battalions(777, false, count.to_i32())]
+    }
+    let nameless = templates_made()
+    nameless.half(UNIT_GLOBAL + engine.army.SubUnitDefinition.TOKEN.offset, 0)
+    assert said(icons_of(nameless).walk.outcome) == "real template subunit has unsupported zero token"
+}
+
+test "without the database a template keeps its counter and loses its model" {
+    let made = models_made()
+    made.list(0x9_8000 + engine.army.SubUnitDefinitionDatabase.ENTRIES, 0, 0)
+    let read = icons_of(made)
+    let row: view IconRow = read.rows[0]
+    assert read.walk.outcome == .Rows(1) && row.priority_unit == 777 && row.custom_icon == -1 && read.bytes == std.bytes.of_str("infantry")
+    assert row.model_failure.is_some() && row.representative == SubunitCount {} && row.model_entity.len == 0 && row.counts.len == 0 && read.counts.is_empty() && read.variants.is_empty()
+}
+
+test "a model that fails leaves nothing behind, and the next template begins where it began" {
+    let made = models_made()
+    let copy: Vec<u8> = Vec.zeroed_u8(0x260)
+    assert made_copy(made, TEMPLATE_AT, mut copy)
+    made.room(0xa_0000, 0x260)
+    made.put(0xa_0000, copy)
+    made.word(0xa_0008, 0xffff_fffe_0000_0034)
+    made.links(country_at(1) + engine.country.Country.DIVISION_TEMPLATES.offset, 0x4_1000, [TEMPLATE_AT, 0xa_0000])
+    made.links(TEMPLATE_AT + TEMPLATE_EXCLUDED, 0x8_0300, [UNIT_GLOBAL])
+    let read = icons_of(made)
+    assert read.walk.outcome == .Rows(2) && read.walk.counts_len == 5 && read.walk.variants_len == 1 && read.bytes == std.bytes.of_str("infantryinfantry")
+    let failed: view IconRow = read.rows[0]
+    assert failed.model_failure.is_some() && failed.priority_unit == 777 && failed.country == 7 && failed.priority_unit_name == span(0, 8) && failed.model_entity == span(8, 0) && failed.counts == span(0, 0) && failed.excluded_variants == span(0, 0)
+    let good: view IconRow = read.rows[1]
+    assert good.model_failure.is_none() && good.priority_unit_name == span(8, 8) && good.counts == span(0, 2) && good.excluded_variants == span(0, 1) && good.grids[0] == span(2, 1)
+}
+
+test "the count of divisions keeps its sign, and only the second origin is an exile's" {
+    for count in [std.i32.MIN, -7, -1, 0, 1, 2, 3, std.i32.MAX] {
+        let made = templates_made()
+        made.number(TEMPLATE_AT + 0x1c8, count)
+        made.number(TEMPLATE_AT + 0x1f8, count)
+        let read = icons_of(made)
+        assert read.rows[0].formation_division_count == .Some(count) && read.rows[0].manpower_exile == (count == 2)
+    }
+}
+
+priv fn template_identity(made: Made) -> Result<u64, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try ReferencedDivisionTemplate.identity(TEMPLATE_AT) }
+}
+test "a template's handle keeps all of its bits" {
+    let made = Made.with(TEMPLATE_AT, 16)
+    made.word(TEMPLATE_AT, ReferencedDivisionTemplate.VTABLE_RVA.at)
+    made.word(TEMPLATE_AT + 8, TEMPLATE_HANDLE)
+    assert template_identity(made).ok() == .Some(TEMPLATE_HANDLE)
+    made.byte(TEMPLATE_AT + 8, 0x33)
+    assert is_refused(template_identity(made), "division template vtable or reference type mismatch")
+    made.cut(TEMPLATE_AT + 8)
+    assert is_refused(template_identity(made), "division template identity unreadable")
+}
+
+test "the group of names is kept, and a broken one costs only the details" {
+    let made = templates_made()
+    made.room(0xa_0000, 0x100)
+    made.word(TEMPLATE_AT + TEMPLATE_NAMES_GROUP, 0xa_0000)
+    made.word(0xa_0000, engine.army.NameGroupMember.GROUP_VTABLE_RVA.at)
+    made.text(0xa_0000 + engine.army.NameGroupMember.GROUP_KEY.offset, "MOD_NAMES")
+    let read = icons_of(made)
+    let .Some(group) = read.rows[0].names_group else { assert false; return }
+    assert read.bytes[group.start..group.start + group.len] == std.bytes.of_str("MOD_NAMES")
+    made.word(0xa_0000, 0)
+    let broken = icons_of(made)
+    assert broken.walk.outcome == .Rows(1) && !broken.rows[0].details_fresh && broken.rows[0].details_failure == .Some("template naming group identity mismatch") && broken.rows[0].model_failure.is_none()
+}
+
+test "details that cannot be read cost neither the icon nor the model" {
+    let healthy = icons_of(templates_made())
+    provide { engine.memory.Memory.Holed(templates_made(), TEMPLATE_AT + 0x60, 8, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let read = icons_read()
+        let row: view IconRow = read.rows[0]
+        assert read.walk.outcome == .Rows(1) && !row.details_fresh && row.details_failure == .Some("template extension operands unreadable")
+        assert row.custom_icon == healthy.rows[0].custom_icon && row.representative == healthy.rows[0].representative && row.model_failure.is_none()
+        for i in 0..3u64 { assert row.cells[i].len == 0 }
+    }
+}
+
+test "the places of a template keep their holes, and the settings the game's numbers" {
+    let made = templates_made()
+    made.half(TEMPLATE_AT + 0x60, 2 | (3 << 16))
+    made.links(TEMPLATE_AT + TEMPLATE_GRIDS[0], 0x6_1000, [UNIT_GLOBAL, 0, UNIT_LOCAL, UNIT_NULL, 0, UNIT_GLOBAL])
+    for (at, value) in [(0x1ccu64, 7u8), (0x235, 2), (0x236, 4), (0x250, 3), (0x25c, 254), (0x1dc, 2), (0x1c5, 2), (0x1c6, 5), (0x258, 1)] { made.byte(TEMPLATE_AT + at, value) }
+    for (at, value) in [(0x1a4u64, -9i32), (0x1d8, -2), (0x1e0, 11), (0x1e8, -1), (0x190, -6_000), (0x1a0, -44), (0x254, -11)] { made.number(TEMPLATE_AT + at, value) }
+    made.amount(TEMPLATE_AT + 0x198, -1_234_567)
+    made.word(TEMPLATE_AT + 0x188, 0xfeed_beef_0000_0034)
+    made.links(TEMPLATE_AT + TEMPLATE_FORBIDDEN, 0x8_0100, [0x8_0200u64, 0x8_0200])
+    made.room(0x8_0200, 0x20)
+    made.word(0x8_0200, EquipmentType.VTABLE_RVA.at)
+    made.half(0x8_0208, 0xffff_fffe)
+    let read = icons_of(made)
+    let row: view IconRow = read.rows[0]
+    assert read.walk.outcome == .Rows(1) && row.model_failure.is_none() && row.grid_dimensions[0] == 2 | (3 << 16)
+    assert read.counted(row.cells[0]) == [battalions(777, false, 1), SubunitCount {}, battalions(777, true, 1), battalions(0, false, 1), SubunitCount {}, battalions(777, false, 1)]
+    let settings = row.settings
+    assert settings.priority == -9 && settings.is_army_hq == 7 && settings.locked == 2 && settings.obsolete == 4 && settings.force_allow_recruiting == 3 && settings.equipment_niche == 254
+    assert settings.role == .Some(0xffff_fffe) && settings.ai_role.is_none() && settings.ai_role_fallback == std.u32.MAX && settings.total_manpower == -6_000 && settings.command_power_cost == -1_234_567
+    assert settings.training_time == -44 && settings.allow_new_equipment == 2 && settings.allow_foreign_equipment == 5 && settings.parent == 0xfeed_beef_0000_0034 && settings.division_cap == .Some(-11)
+    assert read.variants == [0xffff_fffeu64, 0xffff_fffeu64]
+    made.word(TEMPLATE_AT + TEMPLATE_FORBIDDEN, 0xb_fff8)
+    let torn = icons_of(made)
+    assert torn.walk.outcome == .Rows(1) && torn.rows[0].equipment_failure.is_some() && torn.rows[0].model_failure.is_none() && torn.rows[0].settings == settings
+    for i in 0..3u64 { assert torn.rows[0].cells[i] == row.cells[i] }
+}
+
+test "a template without a name of its own shows the key of the game's" {
+    let made = templates_made()
+    made.short_bytes(TEMPLATE_AT + TEMPLATE_NAME.offset, [])
+    let read = icons_of(made)
+    assert read.rows[0].display_name == .Some(DisplayName { literal: span(0, 0), fallback_key: .Some(span(0, 8)) }) && read.names == std.bytes.of_str("fallback")
+    made.short_bytes(TEMPLATE_AT + TEMPLATE_NAME_KEY.offset, [])
+    let nameless = icons_of(made)
+    assert nameless.rows[0].display_name == .Some(DisplayName { literal: span(0, 0), fallback_key: .Some(span(0, 0)) }) && nameless.names.is_empty()
+    let long = std.bytes.of_str("template literal longer than inline storage")
+    made.room(0xa_0000, 64)
+    made.long_text(TEMPLATE_AT + TEMPLATE_NAME.offset, 0xa_0000, long)
+    let named = icons_of(made)
+    assert named.rows[0].display_name == .Some(DisplayName { literal: span(0, long.len()), fallback_key: .None }) && named.names == long
+    made.word(TEMPLATE_AT + TEMPLATE_NAME.offset, 0xa_8000)
+    let torn = icons_of(made)
+    assert torn.walk.outcome == .Rows(1) && torn.rows[0].display_name.is_none() && torn.names.is_empty()
+}

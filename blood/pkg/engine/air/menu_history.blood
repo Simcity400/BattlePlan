@@ -1,27 +1,144 @@
+/// The game's three windows of air war over a region as a whole: days, which roll up into months, which roll up into
+/// years. The game's own air menu sums over them.
+///
+/// The collector keeps a copy of each history and moves it on by the rules of the game, so that only the current day
+/// has to be read again.
 namespace engine.air
 
-pub const MenuHistory.LEVELS: engine.memory.Field<MenuHistory, engine.memory.Place> = engine.memory.Field { offset: 0x3 }
+/// Sums in one record.
+pub const MenuHistory.CHANNELS: u64 = 89
+/// Days, months and years.
+pub const MenuHistory.LEVELS: u64 = 3
 pub const MenuHistory.REFUSALS: [str; 7] = ["air menu history header unreadable", "air menu history identity invalid", "air menu history window unreadable", "air menu history window invalid", "air menu history record pointer unreadable", "air menu history record identity invalid", "air menu history channels unreadable"]
+priv const NO_VALUES: [i64; 89] = [0; 89]
 
+/// Where a window stands. Its record `current` is still being added to. Once `wrapped`, all records hold something.
+@derive(Copy, Eq)
+pub struct MenuHistoryWindow { pub capacity: u32 = 0, pub current: u32 = 0, pub wrapped: bool = false }
+
+@derive(Eq)
+pub struct MenuHistoryRecord { pub level: u8, pub slot: u32, pub values: [i64; 89] }
+
+/// `records` has only those with a value that is not 0, by level and slot. With `roll_up` 1 the higher level takes the
+/// newest record with a value above 0, with 0 it takes the sum.
 @derive(Eq)
 pub struct MenuHistory { pub roll_up: i32, pub windows: [MenuHistoryWindow; 3], pub records: Vec<MenuHistoryRecord> }
 
+/// The current day alone.
 @derive(Eq)
-pub struct MenuHistoryCurrent { pub roll_up: i32, pub windows: [MenuHistoryWindow; 3], pub values: Vec<i64> }
+pub struct MenuHistoryCurrent { pub roll_up: i32, pub windows: [MenuHistoryWindow; 3], pub values: [i64; 89] }
 
-@derive(Eq)
-pub struct MenuHistoryRecord { pub level: u8, pub slot: u32, pub values: Vec<i64> }
+/// The first record that does not lie before this level and slot.
+fn MenuHistory.place(history: MenuHistory, level: u8, slot: u32) -> u64 {
+    let low: u64 = 0
+    let high = history.records.len()
+    while low < high {
+        let middle = (low + high) / 2
+        let record = history.records[middle]
+        if record.level < level || (record.level == level && record.slot < slot) { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+fn MenuHistory.holds(history: MenuHistory, at: u64, level: u8, slot: u32) -> bool {
+    at < history.records.len() && history.records[at].level == level && history.records[at].slot == slot
+}
+fn MenuHistory.values_at(history: MenuHistory, level: u8, slot: u32) -> [i64; 89] {
+    let at = history.place(level, slot)
+    if history.holds(at, level, slot) { history.records[at].values } else { NO_VALUES }
+}
 
-pub struct MenuHistoryScratch {}
+pub fn MenuHistory.set(mut history: MenuHistory, level: u8, slot: u32, values: [i64; 89]) {
+    let at = history.place(level, slot)
+    let holds = history.holds(at, level, slot)
+    if values[..] == NO_VALUES[..] {
+        if holds { let _ = history.records.try_remove(at) }
+    } else if holds { history.records[at].values = values }
+    else { insert(mut history.records, at, MenuHistoryRecord { level, slot, values }) }
+}
+priv fn insert<T>(mut to: Vec<T>, at: u64, move value: T) {
+    to.insert(at, move value) catch { std.NotFound {} => { assert false } }
+}
 
-@derive(Copy, Eq)
-pub struct MenuHistoryWindow { pub capacity: u32, pub current: u32, pub wrapped: bool }
+/// Moves a window on by one record. True when it went round.
+priv fn MenuHistory.step(mut history: MenuHistory, level: u64) -> bool {
+    history.windows[level].current += 1
+    if history.windows[level].current < history.windows[level].capacity { return false }
+    history.windows[level].current = 0
+    history.windows[level].wrapped = true
+    true
+}
 
-pub fn MenuHistory.capture(histories: [u64], mut scratch: MenuHistoryScratch, each: (u64, Result<MenuHistory, engine.memory.Refused>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn MenuHistory.capture_current(histories: [u64], mut scratch: MenuHistoryScratch, each: (u64, Result<MenuHistoryCurrent, engine.memory.Refused>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn MenuHistory.allocated_bytes(history: MenuHistory) -> u64 { sys.missing() }
-pub fn MenuHistory.set(mut history: MenuHistory, level: u8, slot: u32, move values: Vec<i64>) fails { engine.memory.Refused } { sys.missing() }
-pub fn MenuHistory.advance(mut history: MenuHistory, count: u64) fails { engine.memory.Refused } { sys.missing() }
-pub fn MenuHistory.apply_current(mut history: MenuHistory, current: MenuHistoryCurrent) -> bool fails { engine.memory.Refused } { sys.missing() }
-pub fn MenuHistoryScratch.new() -> MenuHistoryScratch { sys.missing() }
-pub fn MenuHistoryScratch.allocated_bytes(scratch: MenuHistoryScratch) -> u64 { sys.missing() }
+/// What the finished records of a window come to. The game's sums wrap, and then stop at a limit.
+priv fn MenuHistory.aggregate(history: MenuHistory, level: u8, include_current: bool) -> [i64; 89] {
+    let window = history.windows[level.to_u64()]
+    let start = if window.wrapped { window.current } else { 0u32 }
+    let count = if window.wrapped { window.capacity } else { window.current }
+    let first = history.place(level, 0)
+    let end = first
+    while end < history.records.len() && history.records[end].level == level { end += 1 }
+    if history.roll_up == 1 {
+        let newest: Option<(u32, u64)> = .None
+        for at in first..end {
+            let position = window.position(history.records[at].slot, start)
+            if position >= count || !has_gain(history.records[at].values) { continue }
+            if newest is .Some(found) && found.0 > position { continue }
+            newest = .Some((position, at))
+        }
+        return if newest is .Some(found) { history.records[found.1].values } else { NO_VALUES }
+    }
+    let sum = NO_VALUES
+    let split = history.place(level, start)
+    for at in split..end { if window.position(history.records[at].slot, start) < count { add_to(mut sum, history.records[at].values) } }
+    for at in first..split { if window.position(history.records[at].slot, start) < count { add_to(mut sum, history.records[at].values) } }
+    if include_current && !window.wrapped {
+        let at = history.place(level, window.current)
+        if history.holds(at, level, window.current) { add_to(mut sum, history.records[at].values) }
+    }
+    sum
+}
+/// How many records after the oldest one a slot was written.
+priv fn MenuHistoryWindow.position(window: MenuHistoryWindow, slot: u32, start: u32) -> u32 { (slot + window.capacity - start) % window.capacity }
+priv fn has_gain(values: [i64; 89]) -> bool {
+    for value in values { if value > 0 { return true } }
+    false
+}
+priv fn add_to(mut sum: [i64; 89], values: [i64; 89]) {
+    let limit = game.values.native.air_history.WINDOW_SUM_LIMIT
+    for i in 0..sum.len() { sum[i] = std.num.clamp(sum[i].wrapping_add(values[i]), -limit, limit) }
+}
+
+/// Moves the days on by `count`, as the game does at the end of each.
+pub fn MenuHistory.advance(mut history: MenuHistory, count: u64) fails { engine.memory.Refused } {
+    for window in history.windows { if window.capacity == 0 { return refused(MenuHistory.REFUSALS[3])? } }
+    for _ in 0..count {
+        let wrapped = history.step(0)
+        let monthly = history.aggregate(0, !wrapped)
+        let month = history.windows[1].current
+        history.set(1, month, monthly)
+        if wrapped {
+            if history.step(1) {
+                let yearly = history.aggregate(1, false)
+                let year = history.windows[2].current
+                history.set(2, year, yearly)
+                let _ = history.step(2)
+            }
+            let next = history.windows[1].current
+            history.set(1, next, NO_VALUES)
+        } else {
+            let yearly = history.aggregate(1, true)
+            let year = history.windows[2].current
+            history.set(2, year, yearly)
+        }
+        let day = history.windows[0].current
+        history.set(0, day, NO_VALUES)
+    }
+}
+
+/// Takes over the current day. True when it differs from the one that is held.
+pub fn MenuHistory.apply_current(mut history: MenuHistory, current: MenuHistoryCurrent) -> bool fails { engine.memory.Refused } {
+    if current.roll_up != history.roll_up || current.windows[..] != history.windows[..] { return refused("air menu history moved without an observed advance")? }
+    let day = history.windows[0].current
+    if history.values_at(0, day)[..] == current.values[..] { return false }
+    history.set(0, day, current.values)
+    true
+}

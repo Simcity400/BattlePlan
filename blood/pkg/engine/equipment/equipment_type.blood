@@ -1,33 +1,36 @@
+/// A kind of equipment, as `CEquipmentType` holds it.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct EquipmentType {}
 
 pub const EquipmentType.ACTIVE: engine.memory.Field<EquipmentType, u8> = engine.memory.Field { offset: 0x10 }
-pub const EquipmentType.ARCHETYPE: engine.memory.Field<EquipmentType, u64> = engine.memory.Field { offset: 0x538 }
-pub const EquipmentType.ARCHETYPE_ID: engine.memory.Field<EquipmentType, i32> = engine.memory.Field { offset: 0x478 }
-pub const EquipmentType.BUILD_COST_IC: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x3b0 }
-pub const EquipmentType.CONVERSION_FAMILY: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x5b6 }
-pub const EquipmentType.CONVERT_FROM_COUNT: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x4fc }
-pub const EquipmentType.DESIGN_COST_MODIFIER: engine.memory.Field<EquipmentType, u32> = engine.memory.Field { offset: 0x5bc }
-pub const EquipmentType.FILL_WEIGHT: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x3b0 }
-pub const EquipmentType.HULL_SPRITE: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x118 }
-pub const EquipmentType.IS_ARCHETYPE: engine.memory.Field<EquipmentType, u8> = engine.memory.Field { offset: 0x5b5 }
-pub const EquipmentType.MAX_MIL_FACTORIES: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x600 }
-pub const EquipmentType.MAX_NAV_FACTORIES: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x608 }
+pub const EquipmentType.ARCHETYPE: engine.memory.Moved<EquipmentType, u64> = engine.memory.Moved { original: 0x538 }
+pub const EquipmentType.ARCHETYPE_ID: engine.memory.Moved<EquipmentType, i32> = engine.memory.Moved { original: 0x478 }
+pub const EquipmentType.BUILD_COST_IC: engine.memory.Moved<EquipmentType, i64> = engine.memory.Moved { original: 0x3b0 }
+pub const EquipmentType.CONVERSION_FAMILY: engine.memory.Moved<EquipmentType, u8> = engine.memory.Moved { original: 0x5b6 }
+pub const EquipmentType.CONVERT_FROM_COUNT: engine.memory.Moved<EquipmentType, i32> = engine.memory.Moved { original: 0x4fc }
+pub const EquipmentType.DESIGN_COST_MODIFIER: engine.memory.Moved<EquipmentType, u32> = engine.memory.Moved { original: 0x5bc }
+pub const EquipmentType.FILL_WEIGHT: engine.memory.Moved<EquipmentType, i64> = engine.memory.Moved { original: 0x3b0 }
+pub const EquipmentType.HULL_SPRITE: engine.memory.Field<EquipmentType, engine.memory.Text> = engine.memory.Field { offset: 0x118 }
+pub const EquipmentType.IS_ARCHETYPE: engine.memory.Moved<EquipmentType, u8> = engine.memory.Moved { original: 0x5b5 }
+pub const EquipmentType.MAX_MIL_FACTORIES: engine.memory.Moved<EquipmentType, engine.memory.Place> = engine.memory.Moved { original: 0x600 }
+pub const EquipmentType.MAX_NAV_FACTORIES: engine.memory.Moved<EquipmentType, engine.memory.Place> = engine.memory.Moved { original: 0x608 }
+/// The stat that Postern 1.20.2 put in: from here on everything lies 8 bytes further on.
+pub const EquipmentType.MAX_STRENGTH_FACTOR: engine.memory.Moved<EquipmentType, i64> = engine.memory.Moved { original: 0x338 }
 pub const EquipmentType.NORMALIZE_FIRST_CLEAR: u64 = 0x181
 pub const EquipmentType.NORMALIZE_FIRST_SELECTOR: u64 = 0x40
 pub const EquipmentType.NORMALIZE_SECOND_CLEAR: u64 = 0x101
 pub const EquipmentType.NORMALIZE_SECOND_SELECTOR: u64 = 0x80
 pub const EquipmentType.NORMALIZE_THIRD_SELECTOR: u64 = 0x100
 pub const EquipmentType.NULL_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b5f70 }
-pub const EquipmentType.PRIMARY_CATEGORY_FLAGS: engine.memory.Field<EquipmentType, u64> = engine.memory.Field { offset: 0x5a0 }
-pub const EquipmentType.PRODUCTION_COST_MAX_MODIFIER: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x5b8 }
-pub const EquipmentType.SECONDARY_CATEGORY_FLAGS: engine.memory.Field<EquipmentType, u64> = engine.memory.Field { offset: 0x5a8 }
+pub const EquipmentType.PRIMARY_CATEGORY_FLAGS: engine.memory.Moved<EquipmentType, u64> = engine.memory.Moved { original: 0x5a0 }
+pub const EquipmentType.PRODUCTION_COST_MAX_MODIFIER: engine.memory.Moved<EquipmentType, u32> = engine.memory.Moved { original: 0x5b8 }
+pub const EquipmentType.SECONDARY_CATEGORY_FLAGS: engine.memory.Moved<EquipmentType, u64> = engine.memory.Moved { original: 0x5a8 }
 pub const EquipmentType.SLOTS_COUNT: engine.memory.Field<EquipmentType, i32> = engine.memory.Field { offset: 0x7c }
 pub const EquipmentType.SPECIAL_POOL_MASK: u64 = 1
 pub const EquipmentType.STATS_BASE: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x148 }
-pub const EquipmentType.STOCKPILE_INDEX: engine.memory.Field<EquipmentType, u32> = engine.memory.Field { offset: 0x598 }
-pub const EquipmentType.SUPPLY_TRUCK: engine.memory.Field<EquipmentType, u8> = engine.memory.Field { offset: 0x44b }
+pub const EquipmentType.STOCKPILE_INDEX: engine.memory.Moved<EquipmentType, u32> = engine.memory.Moved { original: 0x598 }
+pub const EquipmentType.SUPPLY_TRUCK: engine.memory.Moved<EquipmentType, u8> = engine.memory.Moved { original: 0x44b }
 pub const EquipmentType.TOKEN: engine.memory.Field<EquipmentType, u32> = engine.memory.Field { offset: 0x8 }
 pub const EquipmentType.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b5e20 }

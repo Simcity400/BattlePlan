@@ -1,0 +1,138 @@
+/// The lines of the comparison, one for each row. `ships.rs` writes the same ones.
+namespace parity_e5
+
+/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
+trait Cells { fn cells(value: Self, mut out: str) }
+impl Cells for u8 { fn cells(value: u8, mut out: str) { out.push(" $value") } }
+impl Cells for u16 { fn cells(value: u16, mut out: str) { out.push(" $value") } }
+impl Cells for i16 { fn cells(value: i16, mut out: str) { out.push(" $value") } }
+impl Cells for u32 { fn cells(value: u32, mut out: str) { out.push(" $value") } }
+impl Cells for i32 { fn cells(value: i32, mut out: str) { out.push(" $value") } }
+impl Cells for u64 { fn cells(value: u64, mut out: str) { out.push(" $value") } }
+impl Cells for i64 { fn cells(value: i64, mut out: str) { out.push(" $value") } }
+impl Cells for bool { fn cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+impl<T: Cells> Cells for Option<T> { fn cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.cells(mut out) } else { out.push(" -") } } }
+impl<T: Cells> Cells for Result<T, engine.memory.Refused> {
+    fn cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.cells(mut out)
+            .Err(refused) => {
+                out.push(" !")
+                out.push(refused.why)
+            }
+        }
+    }
+}
+impl<A: Cells, B: Cells> Cells for (A, B) {
+    fn cells(value: (A, B), mut out: str) {
+        value.0.cells(mut out)
+        value.1.cells(mut out)
+    }
+}
+impl<A: Cells, B: Cells, C: Cells> Cells for (A, B, C) {
+    fn cells(value: (A, B, C), mut out: str) {
+        value.0.cells(mut out)
+        value.1.cells(mut out)
+        value.2.cells(mut out)
+    }
+}
+impl Cells for engine.memory.List { fn cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl Cells for engine.memory.Country { fn cells(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
+impl Cells for engine.memory.ModifierValue {
+    fn cells(value: engine.memory.ModifierValue, mut out: str) {
+        value.raw.cells(mut out)
+        value.present.cells(mut out)
+    }
+}
+impl Cells for engine.memory.Outcome {
+    fn cells(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => {
+                out.push(" !")
+                out.push(why)
+            }
+        }
+    }
+}
+impl Cells for engine.ship.NavalCombatSummaryInputsModifier { fn cells(value: engine.ship.NavalCombatSummaryInputsModifier, mut out: str) { out.push(" ${value.raw} ${value.present}") } }
+impl Cells for engine.ship.NavalAirEfficiencyInputsModifier { fn cells(value: engine.ship.NavalAirEfficiencyInputsModifier, mut out: str) { out.push(" ${value.raw} ${value.present}") } }
+impl Cells for engine.ship.SkillDefinition {
+    fn cells(value: engine.ship.SkillDefinition, mut out: str) { out.push(" ${value.present} ${value.valid} ${value.level} ${value.required_experience} ${value.category}") }
+}
+impl Cells for engine.ship.TaskForceFields {
+    fn cells(value: engine.ship.TaskForceFields, mut out: str) {
+        out.push(" ${value.pointer} ${value.vtable} ${value.handle} ${value.roster_owner} ${value.location} ${value.fleet} ${value.mine_exposure} ${value.modifiers}")
+        value.influences_count.cells(mut out)
+    }
+}
+impl Cells for engine.ship.HullVariantInputs {
+    fn cells(value: engine.ship.HullVariantInputs, mut out: str) {
+        value.definition_index.cells(mut out)
+        value.module_count.cells(mut out)
+        value.upgrade_level_sum.cells(mut out)
+        value.module_priority_sum.cells(mut out)
+        value.version.cells(mut out)
+        value.organisation_marker.cells(mut out)
+    }
+}
+impl Cells for engine.army.UnitSupplyInputsFailure {
+    fn cells(value: engine.army.UnitSupplyInputsFailure, mut out: str) {
+        out.push(match value {
+            .Unreadable => " unreadable"
+            .InvalidOrigins => " invalid"
+            .OriginsChanged => " changed"
+        })
+    }
+}
+impl Cells for engine.army.UnitSupplyInputs {
+    fn cells(value: engine.army.UnitSupplyInputs, mut out: str) {
+        out.push(" ${value.asked} ${value.received} ${value.from_state} ${value.air_drops} ${value.disruption}")
+        for demand in [value.division_demand, value.airplane_demand, value.ship_demand] { out.push(" ${demand.count} ${demand.value}") }
+        match value.origins_len {
+            .Ok(count) => count.cells(mut out)
+            .Err(failure) => failure.cells(mut out)
+        }
+    }
+}
+impl Cells for engine.ship.FreshEtaInputs {
+    fn cells(value: engine.ship.FreshEtaInputs, mut out: str) {
+        value.sample_hour.cells(mut out)
+        value.base_speed.cells(mut out)
+        value.speed_modifier.cells(mut out)
+        value.terrain_class.cells(mut out)
+        value.modified_range.cells(mut out)
+        value.exiled.cells(mut out)
+        value.strategic_redeployment.cells(mut out)
+    }
+}
+
+fn all<T: Cells>(mut out: str, values: [T]) { for value in values { value.cells(mut out) } }
+
+/// A line of one value.
+fn say<T: Cells>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    value.cells(mut out)
+    out.push("\n")
+}
+fn say_two<A: Cells, B: Cells>(mut out: str, tag: str, one: A, two: B) {
+    out.push(tag)
+    one.cells(mut out)
+    two.cells(mut out)
+    out.push("\n")
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+fn put_text(mut out: str, bytes: [u8]) {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    out.push(" x")
+    out.push(digits.into_str() ?? "")
+}
+fn put_span(mut out: str, bytes: [u8], span: Option<engine.memory.Span>) {
+    if span is .Some(place) { put_text(mut out, bytes[place.start..place.start + place.length]) } else { out.push(" -") }
+}

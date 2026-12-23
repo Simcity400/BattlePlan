@@ -1,7 +1,62 @@
+/// Whether a kind of equipment belongs to one of the wanted categories, remembered while the game's definitions stand.
 namespace engine.equipment
 
-pub struct CategoryCache {}
+pub struct CategoryCache {
+    /// The state of the definitions that the answers belong to. Without one nothing may be asked.
+    certificate: Option<(u64, u64, u64)> = .None
+    answers: Map<(u64, u64), Result<bool, engine.memory.Refused>> = Map.new()
+    /// The kinds that the question at hand came through.
+    path: Vec<u64> = []
+}
 
-pub fn CategoryCache.prepare(mut cache: CategoryCache, certificate: Option<(u64, u64, u64)>) { sys.missing() }
-pub fn CategoryCache.allocated_bytes(cache: CategoryCache) -> u64 { sys.missing() }
-pub fn CategoryCache.classify(mut cache: CategoryCache, pointer: u64, mask: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CategoryCache.prepare(mut cache: CategoryCache, certificate: Option<(u64, u64, u64)>) {
+    if certificate.is_none() || cache.certificate != certificate { cache.answers.clear() }
+    cache.certificate = certificate
+    cache.path.clear()
+}
+
+pub fn CategoryCache.allocated_bytes(cache: CategoryCache) -> u64 {
+    cache.answers.capacity() * std.mem.size_of<((u64, u64), Result<bool, engine.memory.Refused>)>() + cache.path.cap() * 8
+}
+
+pub fn CategoryCache.classify(mut cache: CategoryCache, pointer: u64, mask: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    cache.path.clear()
+    let answer = try cache.classified(pointer, mask)
+    if answer is .Err(refused) && cache.certificate.is_some() && !cache.answers.contains((pointer, mask)) { cache.answers.insert((pointer, mask), .Err(refused.clone())) }
+    answer?
+}
+
+priv fn CategoryCache.classified(mut cache: CategoryCache, pointer: u64, mask: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if cache.certificate.is_none() { return refuse("equipment category writer certificate unavailable")? }
+    if cache.answers.get_view((pointer, mask)) is .Some(known) {
+        match known {
+            .Ok(answer) => return answer
+            .Err(refused) => return refuse(refused.why)?
+        }
+    }
+    if pointer == 0 || cache.path.contains(pointer) { return refuse("equipment category archetype cycle or null")? }
+    let table = need(engine.memory.read<u64>(pointer), "equipment category identity unreadable")?
+    if exe.sites.which(table, [EquipmentType.VTABLE_RVA, EquipmentType.NULL_VTABLE_RVA]).is_none() { return refuse("equipment category identity mismatch")? }
+    let kind: engine.memory.Object<EquipmentType> = engine.memory.Object { address: pointer }
+    let archetype = kind.expect(EquipmentType.ARCHETYPE.now(), "equipment category archetype unreadable")?
+    cache.path.push(pointer)
+    let answer = archetype != pointer && cache.classified(archetype, mask)?
+    if !answer {
+        let flags: [u8; 16] = [0; 16]
+        fill(kind.address_of(EquipmentType.PRIMARY_CATEGORY_FLAGS.now()), mut flags, "equipment category flags unreadable")?
+        let primary = std.bytes.load_u64_le(flags, 0)
+        if primary == 0 { primary = engine.memory.Object<EquipmentType> { address: archetype }.expect(EquipmentType.PRIMARY_CATEGORY_FLAGS.now(), "equipment archetype category unreadable")? }
+        answer = normalized(primary | std.bytes.load_u64_le(flags, 8)) & mask != 0
+    }
+    let _ = cache.path.try_pop()
+    cache.answers.insert((pointer, mask), .Ok(answer))
+    answer
+}
+
+/// Of the categories that exclude each other only the one that counts stays.
+priv fn normalized(category: u64) -> u64 {
+    if category & EquipmentType.NORMALIZE_FIRST_SELECTOR != 0 { return category & ~EquipmentType.NORMALIZE_FIRST_CLEAR }
+    if category & EquipmentType.NORMALIZE_SECOND_SELECTOR != 0 { return category & ~EquipmentType.NORMALIZE_SECOND_CLEAR }
+    if category & EquipmentType.NORMALIZE_THIRD_SELECTOR != 0 { return category & ~EquipmentType.SPECIAL_POOL_MASK }
+    category
+}

@@ -1,6 +1,28 @@
+/// The doctrine folders that a faction shares.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct DoctrineSharingStatus {}
+const DoctrineSharingStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a38780 }
+const DoctrineSharingStatus.FOLDERS: engine.memory.Field<DoctrineSharingStatus, engine.memory.List> = engine.memory.Field { offset: 0x08 }
 
-pub fn DoctrineSharingStatus.read_into(status: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+@derive(Copy)
+struct DoctrineFolderTemplate {}
+const DoctrineFolderTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2796f30 }
+const DoctrineFolderTemplate.TOKEN: engine.memory.Field<DoctrineFolderTemplate, u32> = engine.memory.Field { offset: 0x08 }
+
+/// Puts the tokens of the folders into `output` in place of what was there.
+pub fn DoctrineSharingStatus.read_into(status: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_table(status, DoctrineSharingStatus.VTABLE_RVA, "faction doctrine status vtable address overflow", "faction doctrine sharing status vtable mismatch")?
+    let shared: engine.memory.Object<DoctrineSharingStatus> = engine.memory.Object { address: status }
+    let folders = need(shared.list(DoctrineSharingStatus.FOLDERS, 8), "faction doctrine sharing folders unreadable or invalid")?
+    let expected = need(exe.sites.at(DoctrineFolderTemplate.VTABLE_RVA), "faction doctrine folder vtable address overflow")?
+    output.clear()
+    for ordinal in 0..folders.count {
+        let at = need(folders.element(ordinal, 8), "faction doctrine sharing folder unreadable or null")?
+        let folder: engine.memory.Object<DoctrineFolderTemplate> = engine.memory.Object { address: engine.memory.read<u64>(at) ?? 0 }
+        if folder.address == 0 { return refuse("faction doctrine sharing folder unreadable or null")? }
+        if engine.memory.read<u64>(folder.address) != .Some(expected) { return refuse("faction doctrine folder vtable mismatch")? }
+        output.push(folder.expect(DoctrineFolderTemplate.TOKEN, "faction doctrine folder token unreadable")?)
+    }
+}

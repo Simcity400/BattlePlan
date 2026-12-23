@@ -1,0 +1,153 @@
+/// Clock, players, threat and weather.
+namespace parity_e3
+
+/// Every country of the table that can be read.
+fn countries(state: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } {
+    let found: Vec<engine.memory.Country> = []
+    let opened = try engine.country.CountryReader.new(state)
+    if opened is .Ok(reader) {
+        for slot in 1..reader.count() {
+            let country = try reader.at(slot)
+            if country is .Ok(.Some(country)) { found.push(country) }
+        }
+    }
+    found
+}
+/// A read of a pointer that says 0 when it cannot.
+fn pointer(address: u64) -> u64 needs { engine.memory.Game } { engine.memory.read<u64>(address) ?? 0 }
+
+fn push_clock(state: u64, mut out: str) needs { engine.memory.Game } {
+    say(mut out, "sites", try engine.world.GameState.clock_sites())
+    say(mut out, "transfer", try engine.world.GameState.state_transfer_done())
+    let clock = engine.world.GameState.read_clock()
+    if clock is .Some(c) { say(mut out, "clock", ((c.game_state, c.hour, c.start), (c.play_time, c.play_session_started_at, c.seed), (text(c.campaign_id), c.speed, c.tick_busy))) }
+    else { out.push("clock -\n") }
+    let size = engine.world.GameState.read_country_registry_size()
+    if size is .Some(size) { say(mut out, "registry", (size.countries, size.links, size.tags, size.slots())) } else { out.push("registry -\n") }
+    say(mut out, "regions", engine.world.GameState.read_strategic_region_count())
+    match (try engine.world.GameState.local_player(state)) {
+        .Ok(ids) => say(mut out, "local", (ids[0], ids[1]))
+        .Err(refused) => out.push("local !${refused.why}\n")
+    }
+    say(mut out, "date", (try engine.world.GameDate.read_raw(state + 0x4a8), try engine.world.GameDate.read_raw(state + 0x4a0), try engine.world.GameDate.read_raw(state)))
+    push_control(state, mut out)
+}
+priv fn push_control(state: u64, mut out: str) needs { engine.memory.Game } {
+    match (try engine.world.AiControl.read(state)) {
+        .Err(refused) => out.push("control !${refused.why}\n")
+        .Ok(first) => {
+            let control = first
+            let opened = try engine.country.CountryReader.new(state)
+            if opened is .Ok(reader) {
+                for country in countries(state) {
+                    let own = try control.autonomous(reader, country.id, country.canonical_slot)
+                    say(mut out, "control", (country.id, own))
+                }
+                let none = try control.autonomous(reader, 0, 0)
+                let far = try control.autonomous(reader, 70_000, 9_000)
+                say(mut out, "control", (none, far))
+            }
+        }
+    }
+}
+
+fn push_threat(state: u64, mut out: str) needs { engine.memory.Game } {
+    match (try engine.world.WorldThreatReader.new(state)) {
+        .Err(refused) => out.push("threat !${refused.why}\n")
+        .Ok(reader) => {
+            let row = reader.manager()
+            let counts = reader.counts()
+            say(mut out, "threat", ((row.total_raw, row.source_count, row.country_aggregate_count), counts[0], counts[1]))
+            let rows: Vec<engine.world.ThreatSourceRow> = []
+            let reasons: Vec<u8> = []
+            let walk = reader.sources(mut rows, mut reasons)
+            say(mut out, "threats", (walk.outcome.clone(), walk.bytes_len, walk.required_bytes))
+            for r in rows {
+                let reason = text(reasons[r.reason_start..r.reason_start + r.reason_len])
+                say(mut out, "threat source", ((r.ordinal, r.country, r.second_country), (r.current_raw, r.final_raw, r.daily_raw), r.date, move reason))
+            }
+            let aggregates: Vec<engine.world.AggregateRow> = []
+            let read = try reader.aggregates(mut aggregates)
+            say(mut out, "aggregates", filled(read, aggregates.len()))
+            if read.is_ok() { for r in aggregates { say(mut out, "aggregate", (r.country_slot, r.total_raw)) } }
+        }
+    }
+}
+
+fn push_weather(state: u64, mut out: str) needs { engine.memory.Game } {
+    match (try engine.world.WeatherManager.display_grid_size()) {
+        .Ok(size) => say(mut out, "grid size", (size[0], size[1]))
+        .Err(refused) => out.push("grid size !${refused.why}\n")
+    }
+    match (try engine.world.WeatherManagerReader.new(state)) {
+        .Err(refused) => out.push("weather !${refused.why}\n")
+        .Ok(reader) => push_weather_of(reader, mut out)
+    }
+}
+priv fn triple<T: std.Copy>(values: Result<[T; 3], engine.memory.Refused>) -> Result<(T, T, T), engine.memory.Refused> {
+    match values {
+        .Ok(v) => .Ok((v[0], v[1], v[2]))
+        .Err(refused) => .Err(engine.memory.Refused { why: refused.why.clone() })
+    }
+}
+fn pair<T: std.Copy>(values: Result<[T; 2], engine.memory.Refused>) -> Result<(T, T), engine.memory.Refused> {
+    match values {
+        .Ok(v) => .Ok((v[0], v[1]))
+        .Err(refused) => .Err(engine.memory.Refused { why: refused.why.clone() })
+    }
+}
+priv fn push_weather_of(reader: engine.world.WeatherManagerReader, mut out: str) needs { engine.memory.Game } {
+    say(mut out, "weather", (try reader.max_snow(), try reader.temperature_words(), pair<u8>(try reader.suspend_flags()), triple<i64>(try reader.daylight_direction()), pair<i64>(try reader.daylight_feather())))
+    say(mut out, "weather lists", (try reader.region_count(), try reader.province_count(), pair<engine.memory.List>(try reader.display_arrays()), try reader.province_clocks()))
+    let regions: Vec<engine.world.WeatherManagerRegionWeatherRow> = []
+    let read = try reader.regions(mut regions)
+    say(mut out, "region weather", filled(read, regions.len()))
+    if read.is_ok() { for r in regions { say(mut out, "region", ((r.id, r.max_snow, r.light_rain), (r.heavy_rain, r.snow, r.blizzard), (r.sandstorm, r.arctic_water))) } }
+    let provinces: Vec<engine.world.WeatherManagerProvinceWeatherRow> = []
+    let read = try reader.provinces(mut provinces)
+    say(mut out, "province weather", filled(read, provinces.len()))
+    if read.is_ok() {
+        for r in provinces { say(mut out, "province", ((r.id, r.snow, r.permanent_snow), (r.display_snow, r.display_mud, r.raw_mud), (r.temperature, r.drift, r.staged_temperature), (r.working_drift, r.local_hour, r.night_factor))) }
+    }
+    for id in [-1i32, 0, 1, 2, 17, 60, 100, 200, 5_000] {
+        say(mut out, "region record", (id, try reader.movement_record(id, true)))
+        for count in [0u32, 1, 7, 40] {
+            match (try reader.custom_sea(id, count)) {
+                .Ok(values) => say(mut out, "custom sea", every<i16>(values))
+                .Err(refused) => out.push("custom sea !${refused.why}\n")
+            }
+        }
+    }
+    for step in 0i32..381 {
+        // Every 37th province, and two that do not exist.
+        push_record(reader, if step < 379 { step * 37 } else if step == 379 { -1 } else { 100_000 }, mut out)
+    }
+    match (try reader.display_grid()) {
+        .Err(refused) => out.push("grid !${refused.why}\n")
+        .Ok(grid) => {
+            say(mut out, "grid", ((grid.size[0], grid.size[1]), grid.refresh_interval, grid.refresh_identity, grid.edge_bytes()))
+            let edges: Vec<u8> = Vec.filled(grid.edge_bytes(), 0u8)
+            let read = try grid.read_edges(mut edges)
+            if read.is_err() { edges.clear() }
+            say(mut out, "edges", (read, text(edges)))
+        }
+    }
+}
+priv fn push_record(reader: engine.world.WeatherManagerReader, id: i32, mut out: str) needs { engine.memory.Game } {
+    let found = try reader.movement_record(id, false)
+    let record = if found is .Ok(at) { at } else { 0u64 }
+    say(mut out, "record", (id, found))
+    if record == 0 { return }
+    let header: [u8; 16] = [0; 16]
+    let list: Option<engine.memory.List> = if engine.memory.read_bytes(record + engine.world.WeatherManagerProvinceWeather.STATIC_MODIFIERS.offset, mut header) { engine.world.WeatherManagerProvinceWeather.static_modifier_list(header) } else { .None }
+    say(mut out, "statics", list)
+    let .Some(list) = list else { return }
+    let bytes: Vec<u8> = []
+    let read = try engine.world.WeatherManagerProvinceWeather.read_static_modifiers(list, exe.sites.at(engine.parts.StaticModifier.VTABLE_RVA) ?? 1, mut bytes)
+    if read.is_err() { bytes.clear() }
+    say(mut out, "static", (read, text(bytes)))
+    let entries: Vec<(u32, i64)> = []
+    let heard = try engine.world.ModifierAccumulator.entries_at(record + engine.world.WeatherManagerProvinceWeather.MODIFIERS.offset) { key, value => entries.push((key, value)) }
+    if heard.is_err() { entries.clear() }
+    say(mut out, "weather entries", (heard, every<(u32, i64)>(entries)))
+}

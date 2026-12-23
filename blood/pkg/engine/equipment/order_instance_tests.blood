@@ -1,0 +1,507 @@
+namespace engine.equipment
+
+const ORDERS_TABLE: u64 = 0x1_0000
+const ORDERS_BUCKETS: u64 = 0x1_1000
+const ORDERS_GROUP: u64 = 0x2_0000
+const ORDERS_ROOTS: u64 = 0x2_1000
+const FIRST_ORDER: u64 = 0x3_0000
+const SECOND_ORDER: u64 = 0x3_1000
+const CHILD_ORDER: u64 = 0x3_2000
+const CHILDREN_A: u64 = 0x4_0000
+const CHILDREN_B: u64 = 0x4_0100
+const ORDER_PATH: u64 = 0x4_1000
+const ORDER_TARGETS: u64 = 0x4_2000
+const GROUP_KIND: u64 = game.values.native.orders_group.REFERENCE_TYPE.to_u64()
+const GROUP_HANDLE: u64 = (0xffff_ffffu64 << 32) | GROUP_KIND
+
+fn Made.order(mut made: Made, address: u64, instance: u32, kind: i32) {
+    made.room(address, 0x400)
+    made.word(address, OrderInstance.VTABLE_RVA.at)
+    made.word(address + OrderInstance.OWNER.offset, ORDERS_GROUP)
+    made.half(address + OrderInstance.ID.offset, instance)
+    made.number(address + OrderInstance.TYPE.offset, kind)
+}
+/// A list at a place of its own.
+fn Made.links(mut made: Made, address: u64, data: u64, orders: [u64]) {
+    made.room(data, orders.len() * 8)
+    made.pointers(address, data, orders)
+}
+fn Made.numbers(mut made: Made, address: u64, data: u64, numbers: [u32]) {
+    made.room(data, numbers.len() * 4)
+    made.list(address, data, numbers.len().to_u32())
+    for i in 0..numbers.len() { made.half(data + i * 4, numbers[i]) }
+}
+/// The registry of army groups with room for 8, and the groups.
+fn Made.registry(mut made: Made, groups: [(u64, u64)]) {
+    made.room(ReferenceRegistry.LOW_ROOTS_RVA.at + GROUP_KIND * 8, 8)
+    made.word(ReferenceRegistry.LOW_ROOTS_RVA.at + GROUP_KIND * 8, ORDERS_TABLE)
+    made.room(ORDERS_TABLE, 32)
+    made.word(ORDERS_TABLE + ReferenceRegistry.ENTRIES, ORDERS_BUCKETS)
+    made.half(ORDERS_TABLE + ReferenceRegistry.COUNT.offset, groups.len().to_u32())
+    made.half(ORDERS_TABLE + ReferenceRegistry.MASK.offset, 7)
+    made.byte(ORDERS_TABLE + ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.room(ORDERS_BUCKETS, 14 * engine.parts.ReferenceBucket.STRIDE)
+    made.byte(ORDERS_BUCKETS + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, engine.parts.ReferenceBucket.TERMINAL_DISTANCE)
+    for i in 0..groups.len() {
+        let bucket = ORDERS_BUCKETS + i * engine.parts.ReferenceBucket.STRIDE
+        made.byte(bucket + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+        made.word(bucket + engine.parts.ReferenceBucket.TYPE.offset, groups[i].1)
+        made.word(bucket + engine.parts.ReferenceBucket.OBJECT.offset, groups[i].0)
+        made.room(groups[i].0, 0x240)
+        made.word(groups[i].0, engine.army.OrdersGroup.VTABLE_RVA.at)
+        made.word(groups[i].0 + engine.army.OrdersGroup.HANDLE.offset, groups[i].1)
+        made.word(groups[i].0 + engine.army.OrdersGroup.NAME.offset + 0x18, 15)
+    }
+    made.room(ReferenceRegistry.INVALID_REFERENCE_RVA.at, 8)
+    made.word(ReferenceRegistry.INVALID_REFERENCE_RVA.at, std.u64.MAX)
+}
+/// A group with two orders, both of which the same third one follows.
+fn orders_made() -> Made {
+    let made = Made.new()
+    made.registry([(ORDERS_GROUP, GROUP_HANDLE)])
+    made.half(ORDERS_GROUP + engine.army.OrdersGroup.COUNTRY.offset, 0xffff_fffe)
+    made.links(ORDERS_GROUP + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, ORDERS_ROOTS, [FIRST_ORDER, SECOND_ORDER])
+    made.order(FIRST_ORDER, 0, OrderInstance.TYPE_LINE)
+    made.order(SECOND_ORDER, std.u32.MAX, 5)
+    made.order(CHILD_ORDER, 0x8000_0000, std.i32.MIN)
+    made.links(FIRST_ORDER + OrderInstance.SUCCESSOR_DATA.offset, CHILDREN_A, [CHILD_ORDER])
+    made.links(SECOND_ORDER + OrderInstance.SUCCESSOR_DATA.offset, CHILDREN_B, [CHILD_ORDER])
+    made.numbers(FIRST_ORDER + OrderInstance.PATH_DATA.offset, ORDER_PATH, [std.u32.MAX, 9, 9])
+    made.numbers(FIRST_ORDER + TARGET_STATE_DATA.offset, ORDER_TARGETS, [0x8000_0000, 7])
+    made.byte(FIRST_ORDER + ACTIVE.offset, 0xff)
+    made.half(FIRST_ORDER + PARADROP_TARGET.offset, std.u32.MAX)
+    made
+}
+
+/// Everything that a walk over the orders leaves behind.
+struct Orders { walk: OrderInstanceWalk, rows: Vec<OrderInstanceRow>, geometry: Vec<u32>, groups: Vec<engine.army.OrdersGroupRoot>, visits: Vec<OrderInstanceVisit>, lists: SuccessorLists }
+fn orders_of(made: Made) -> Orders {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<OrderInstanceRow> = []
+        let geometry: Vec<u32> = []
+        let groups: Vec<engine.army.OrdersGroupRoot> = []
+        let visits: Vec<OrderInstanceVisit> = []
+        let lists = SuccessorLists {}
+        let walk = OrderInstance.walk_listing_successors(mut rows, mut geometry, mut groups, mut visits, mut lists)
+        Orders { walk: move walk, rows: move rows, geometry: move geometry, groups: move groups, visits: move visits, lists: move lists }
+    }
+}
+fn orders_said(made: Made) -> str { said(orders_of(made).walk.outcome) }
+/// The orders in the order in which they were met.
+fn met_orders(visits: [OrderInstanceVisit]) -> Vec<(u32, u64, u64, u32)> {
+    let all: Vec<(u32, u64, u64, u32)> = []
+    for visit in visits { if visit.pointer != 0 { all.push((visit.sequence, visit.pointer, visit.owner, visit.instance)) } }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    all
+}
+
+test "orders keep their numbers and the provinces of their paths, and one that follows two is there once" {
+    let orders = orders_of(orders_made())
+    assert orders.walk == OrderInstanceWalk { outcome: .Rows(3), root_outcome: .Rows(1), geometry_len: 5, visited: 3 }
+    let rows: view Vec<OrderInstanceRow> = orders.rows
+    assert rows[0].owner_group == GROUP_HANDLE && rows[0].instance == 0 && rows[0].country == 0xffff_fffe && rows[0].active == 255 && rows[0].paradrop_target == std.u32.MAX
+    assert rows[0].key() == uint.U128.from_halves(0xffff_ffff, GROUP_KIND << 32)
+    assert orders.geometry[rows[0].path_start..rows[0].path_start + rows[0].path_len] == [std.u32.MAX, 9u32, 9u32]
+    assert orders.geometry[rows[0].target_start..rows[0].target_start + rows[0].target_len] == [0x8000_0000u32, 7u32]
+    assert rows[1].instance == 0x8000_0000 && rows[1].order_type == std.i32.MIN && rows[1].path_len + rows[1].target_len == 0
+    assert rows[2].instance == std.u32.MAX
+    assert met_orders(orders.visits) == [(0u32, FIRST_ORDER, 0u64, 0u32), (1u32, CHILD_ORDER, 0u64, 0x8000_0000u32), (2u32, SECOND_ORDER, 0u64, std.u32.MAX)]
+}
+
+/// One group with 32 orders in its first list, which lies in front of the orders.
+priv fn long_roster() -> Made {
+    let made = Made.new()
+    made.registry([(ORDERS_GROUP, GROUP_HANDLE)])
+    let orders: Vec<u64> = [0x10_0000 + i * 0x1000 for i in 0..32u64]
+    for i in 0..32u64 { made.order(orders[i], i.to_u32() + 1, OrderInstance.TYPE_LINE) }
+    made.links(ORDERS_GROUP + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, ORDERS_ROOTS, orders)
+    made
+}
+priv fn holed_orders(move made: Made, hole: u64) -> OrderInstanceWalk {
+    provide { engine.memory.Memory.Holed(move made, hole, 1, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<OrderInstanceRow> = []
+        let geometry: Vec<u32> = []
+        let groups: Vec<engine.army.OrdersGroupRoot> = []
+        let visits: Vec<OrderInstanceVisit> = []
+        let lists = SuccessorLists {}
+        OrderInstance.walk_listing_successors(mut rows, mut geometry, mut groups, mut visits, mut lists)
+    }
+}
+
+test "a long list of orders stops at the first that cannot be entered" {
+    let empty = long_roster()
+    empty.word(ORDERS_ROOTS + 8, 0)
+    let of_empty = orders_of(empty)
+    assert said(of_empty.walk.outcome) == ORDER_POINTER && of_empty.walk.visited == 1 && of_empty.rows.is_empty() && of_empty.lists.census().is_empty()
+    let twice = long_roster()
+    twice.word(ORDERS_ROOTS + 8, 0x10_0000)
+    assert orders_of(twice).walk.outcome == .Rows(31)
+    let descendant = long_roster()
+    descendant.list(0x10_0000 + OrderInstance.SUCCESSOR_DATA.offset, ORDERS_ROOTS + 8, 1)
+    assert orders_of(descendant).walk.outcome == .Rows(32)
+    let foreign = long_roster()
+    foreign.word(0x10_0000, 0)
+    let of_foreign = holed_orders(move foreign, 0x10_4000)
+    assert said(of_foreign.outcome) == "army order vtable mismatch" && of_foreign.visited == 0
+    let torn = holed_orders(long_roster(), ORDERS_ROOTS + 20 * 8)
+    assert said(torn.outcome) == ORDER_POINTER && torn.visited == 20
+}
+
+test "an invasion says how many ships it needs only when it watches for them" {
+    let made = Made.new()
+    made.order(FIRST_ORDER, 1, OrderInstance.TYPE_INVASION)
+    made.word(FIRST_ORDER + 8, INVASION_SUBSCRIBER_VTABLE_RVA.at)
+    for count in [0i32, -3, std.i32.MIN, std.i32.MAX] {
+        made.number(FIRST_ORDER + INVASION_TRANSPORTS.offset, count)
+        assert transports_of(made) == .Some(count)
+    }
+    let other = Made { rooms: made.rooms.clone() }
+    other.word(FIRST_ORDER + 8, 0)
+    assert transports_of(other).is_none()
+    made.cut(FIRST_ORDER + INVASION_TRANSPORTS.offset)
+    assert transports_of(made).is_none()
+}
+priv fn transports_of(made: Made) -> Option<i32> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows = engine.memory.gather([FIRST_ORDER], PLAN_SHAPE)
+        transports(rows, 0)
+    }
+}
+
+/// The plans of the orders that `orders` has met, and those of their groups.
+@derive(Eq)
+struct Plans {
+    walk: PlanWalk
+    rows: Vec<PlanRow>
+    assigned: Vec<u64>
+    links: Vec<u32>
+    names: Vec<u8>
+    placement: Vec<u32>
+    hosts: Vec<u64>
+    hosts_said: str
+    groups: str
+    group_rows: Vec<engine.army.PlanRow>
+    group_orders: Vec<u32>
+    group_names: Vec<u8>
+}
+fn plans_read(orders: Orders) -> Plans needs { engine.memory.Game } {
+    let rows: Vec<PlanRow> = []
+    let assigned: Vec<u64> = []
+    let links: Vec<u32> = []
+    let names: Vec<u8> = []
+    let order = PlanOrder {}
+    let hosts: Option<AssignedSources> = .Some(AssignedSources {})
+    let count = orders.walk.root_outcome.count()
+    let walk = OrderInstance.walk_plans_ordered_with_sources(orders.groups[..count], orders.visits, orders.lists, orders.walk.outcome, mut rows, mut assigned, mut links, mut names, mut order, mut hosts)
+    let group_rows: Vec<engine.army.PlanRow> = []
+    let group_orders: Vec<u32> = []
+    let group_names: Vec<u8> = []
+    let read = try engine.army.OrdersGroup.walk_plans(orders.groups[..count], orders.walk.root_outcome, orders.visits, orders.walk.outcome, mut group_rows, mut group_orders, mut group_names)
+    if read is .Err(_) {
+        group_rows.clear()
+        group_orders.clear()
+        group_names.clear()
+    }
+    let sources = move hosts ?? AssignedSources {}
+    let kept = try sources.outcome()
+    Plans {
+        walk: move walk
+        rows: move rows
+        assigned: move assigned
+        links: move links
+        names: move names
+        placement: order.rows().to_vec()
+        hosts: sources.pointers().to_vec()
+        hosts_said: if kept is .Err(refused) { refused.why.clone() } else { "" }
+        groups: if read is .Err(refused) { refused.why.clone() } else { "" }
+        group_rows: move group_rows
+        group_orders: move group_orders
+        group_names: move group_names
+    }
+}
+fn plans_of(made: Made, orders: Orders) -> Plans {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { plans_read(orders) }
+}
+/// The place of the plan of an order.
+fn Plans.find(plans: Plans, instance: u32) -> u64 {
+    for i in 0..plans.rows.len() { if plans.rows[i].instance == instance { return i } }
+    assert false
+    0
+}
+fn Plans.name(plans: Plans, row: u64, n: u64) -> Vec<u8> {
+    let (start, length) = plans.rows[row].names[n]
+    plans.names[start..start + length].to_vec()
+}
+fn Plans.successors(plans: Plans, row: u64) -> Vec<u32> { plans.links[plans.rows[row].successors_start..plans.rows[row].successors_start + plans.rows[row].successors_len].to_vec() }
+fn Plans.predecessors(plans: Plans, row: u64) -> Vec<u32> { plans.links[plans.rows[row].predecessors_start..plans.rows[row].predecessors_start + plans.rows[row].predecessors_len].to_vec() }
+
+/// Makes the second order a named arrow.
+priv fn Made.named(mut made: Made) {
+    made.number(SECOND_ORDER + OrderInstance.TYPE.offset, OrderInstance.TYPE_MOVE)
+    for offset in OrderInstance.NAME_STRINGS { made.word(SECOND_ORDER + offset + 0x18, 15) }
+    made.text(SECOND_ORDER + OrderInstance.NAME_STRINGS[0], "fixture_key")
+    made.room(0x7_0000, 32)
+    made.long_text(SECOND_ORDER + OrderInstance.NAME_STRINGS[4], 0x7_0000, std.bytes.of_str("Synthetic Heights"))
+}
+
+test "an arrow keeps its six names, and a line has none" {
+    let made = orders_made()
+    made.named()
+    made.text(SECOND_ORDER + OrderInstance.NAME_STRINGS[1], "o_x")
+    let orders = orders_of(made)
+    let plans = plans_of(made, orders)
+    assert plans.walk == PlanWalk { outcome: .Rows(3), assigned: 0, links: 2, names: 11 + 3 + 17 }
+    let arrow = plans.find(std.u32.MAX)
+    assert plans.name(arrow, 0) == std.bytes.of_str("fixture_key") && plans.name(arrow, 1) == std.bytes.of_str("o_x") && plans.name(arrow, 2).is_empty() && plans.name(arrow, 4) == std.bytes.of_str("Synthetic Heights")
+    let nameless: [(u64, u64); 6] = [(0, 0); 6]
+    assert plans.rows[plans.find(0)].names == nameless
+    made.word(SECOND_ORDER + OrderInstance.NAME_STRINGS[4], 0x7_1000)
+    assert said(plans_of(made, orders).walk.outcome) == "string terminator unreadable or invalid"
+}
+
+const PLAN_UNIT: u64 = 0x6_0000
+const PLAN_MEMBERS: u64 = 0x5_0000
+fn Made.unit(mut made: Made, address: u64, handle: u64) {
+    made.room(address, 0x100)
+    made.word(address, engine.army.Army.VTABLE_RVA.at)
+    made.word(address + engine.army.Army.SECONDARY_BASE.offset, engine.army.Army.SECONDARY_VTABLE_RVA.at)
+    made.word(address + engine.army.Unit.HANDLE.offset, handle)
+}
+
+test "a plan keeps its bytes, its front and who carries it out" {
+    let made = orders_made()
+    made.word(FIRST_ORDER + FRONT_BINDING.offset, (17u64 << 32) | 66)
+    made.half(FIRST_ORDER + FRONT_SECTION.offset, 9)
+    made.number(FIRST_ORDER + SEGMENT_START.offset, -1)
+    made.number(FIRST_ORDER + SEGMENT_END.offset, 7)
+    made.put(FIRST_ORDER + OrderInstance.MOVE_SPECIAL.offset, [255u8, 128])
+    made.put(FIRST_ORDER + FALLBACK.offset, [3u8, 4])
+    made.byte(FIRST_ORDER + HAS_CHILD.offset, 2)
+    made.word(FIRST_ORDER + OWNER_OVERRIDE.offset, ORDERS_GROUP)
+    made.unit(PLAN_UNIT, 0xffff_fffe_0000_0033)
+    let member = PLAN_UNIT + engine.army.Unit.SCHEDULED_MEMBER.offset
+    made.links(FIRST_ORDER + OrderInstance.ASSIGNED_MEMBER_DATA.offset, PLAN_MEMBERS, [member, member])
+    let orders = orders_of(made)
+    let plans = plans_of(made, orders)
+    assert plans.walk == PlanWalk { outcome: .Rows(3), assigned: 2, links: 2, names: 0 }
+    let first: view PlanRow = plans.rows[0]
+    assert first.front_valid == 1 && first.front == (17u64 << 32) | 66 && first.section == 9 && first.segment_start == -1 && first.segment_end == 7
+    assert first.blitz == 255 && first.withdraw == 128 && first.fallback == 3 && first.virtual_order == 4 && first.has_child == 2 && first.owner_override == GROUP_HANDLE
+    assert first.assigned_start == 0 && first.assigned_len == 2 && plans.assigned == [0xffff_fffe_0000_0033u64, 0xffff_fffe_0000_0033u64] && plans.hosts == [PLAN_UNIT, PLAN_UNIT]
+    made.word(PLAN_UNIT, 0)
+    let foreign = plans_of(made, orders)
+    assert said(foreign.walk.outcome) == "plan assigned division identity mismatch" && foreign.hosts_said == NO_HOSTS && foreign.rows.is_empty()
+    let failed = orders_of(made)
+    failed.walk.outcome = .Unavailable("anything")
+    assert said(plans_of(made, failed).walk.outcome) == "plans require a complete army order census"
+}
+
+test "a group's plan names its orders in the game's order" {
+    let made = orders_made()
+    let orders = orders_of(made)
+    let plans = plans_of(made, orders)
+    assert plans.groups == "" && plans.group_rows.len() == 1 && plans.group_orders == [0u32, std.u32.MAX] && plans.group_rows[0].primary_len == 2 && plans.group_rows[0].fallback_len == 0
+    made.word(ORDERS_ROOTS + 8, 0x7777_0000)
+    assert plans_of(made, orders).groups == "root order absent from its group's census"
+}
+
+test "neighbours of a plan keep their order and must have been met" {
+    let made = orders_made()
+    made.links(CHILD_ORDER + OrderInstance.PREDECESSOR_DATA.offset, 0x4_4000, [SECOND_ORDER, FIRST_ORDER, FIRST_ORDER])
+    made.links(FIRST_ORDER + OrderInstance.SUCCESSOR_DATA.offset, 0x4_0200, [CHILD_ORDER, CHILD_ORDER])
+    let orders = orders_of(made)
+    let plans = plans_of(made, orders)
+    assert plans.walk.outcome == .Rows(3)
+    assert plans.predecessors(plans.find(0x8000_0000)) == [std.u32.MAX, 0u32, 0u32] && plans.successors(plans.find(0)) == [0x8000_0000u32, 0x8000_0000u32]
+    made.word(0x4_4000, 0x9999)
+    assert said(plans_of(made, orders).walk.outcome) == "plan graph reference absent from owning census"
+}
+
+test "successors that only a virtual or a fallback order names are met too, and a broken census leaves no order" {
+    let made = orders_made()
+    made.links(FIRST_ORDER + OrderInstance.SUCCESSOR_DATA.offset, 0x4_0200, [CHILD_ORDER, SECOND_ORDER])
+    made.order(0x3_3000, 17, OrderInstance.TYPE_LINE)
+    made.links(FIRST_ORDER + VIRTUAL_SUCCESSOR_DATA.offset, 0x4_6100, [0x3_3000u64])
+    made.links(0x3_3000 + OrderInstance.SUCCESSOR_DATA.offset, 0x4_6200, [CHILD_ORDER, FIRST_ORDER])
+    made.order(0x3_5000, 19, OrderInstance.TYPE_MOVE)
+    for offset in OrderInstance.NAME_STRINGS { made.word(0x3_5000 + offset + 0x18, 15) }
+    made.links(ORDERS_GROUP + engine.army.OrdersGroup.SECONDARY_ORDER_DATA.offset, 0x4_6000, [0x3_5000u64])
+    made.links(0x3_5000 + OrderInstance.SUCCESSOR_DATA.offset, 0x4_6300, [SECOND_ORDER])
+    made.links(CHILD_ORDER + OrderInstance.PREDECESSOR_DATA.offset, 0x4_4000, [SECOND_ORDER, FIRST_ORDER])
+    let orders = orders_of(made)
+    let plans = plans_of(made, orders)
+    assert plans.walk.outcome == .Rows(5) && plans.groups == "" && plans.successors(plans.find(0)) == [0x8000_0000u32, std.u32.MAX]
+    assert plans.successors(plans.find(17)) == [0x8000_0000u32, 0u32] && plans.successors(plans.find(19)) == [std.u32.MAX]
+    // The game has moved on since the orders were met.
+    made.links(FIRST_ORDER + OrderInstance.SUCCESSOR_DATA.offset, 0x4_6400, [SECOND_ORDER, CHILD_ORDER])
+    let later = plans_of(made, orders)
+    assert later.successors(later.find(0)) == [std.u32.MAX, 0x8000_0000u32]
+    made.half(FIRST_ORDER + OrderInstance.SUCCESSOR_DATA.offset + 8, 0)
+    assert said(plans_of(made, orders).walk.outcome) == "plan graph header invalid"
+    made.half(FIRST_ORDER + OrderInstance.SUCCESSOR_DATA.offset + 8, 2)
+    made.links(CHILD_ORDER + OrderInstance.SUCCESSOR_DATA.offset, 0x4_6500, [FIRST_ORDER])
+    let circle = orders_of(made)
+    assert said(circle.walk.outcome) == "army order successor cycle" && circle.lists.census().is_empty()
+}
+
+test "virtual successors are followed on their own" {
+    let made = orders_made()
+    let node: u64 = 0x3_3000
+    let leaf: u64 = 0x3_4000
+    made.order(node, 17, OrderInstance.TYPE_LINE)
+    made.order(leaf, 18, OrderInstance.TYPE_LINE)
+    made.links(FIRST_ORDER + VIRTUAL_SUCCESSOR_DATA.offset, 0x4_3000, [node])
+    made.links(SECOND_ORDER + VIRTUAL_SUCCESSOR_DATA.offset, 0x4_3100, [node])
+    made.links(node + VIRTUAL_SUCCESSOR_DATA.offset, 0x4_3200, [CHILD_ORDER])
+    made.links(CHILD_ORDER + VIRTUAL_SUCCESSOR_DATA.offset, 0x4_3300, [leaf])
+    made.links(node + OrderInstance.SUCCESSOR_DATA.offset, 0x4_3400, [FIRST_ORDER])
+    made.numbers(leaf + OrderInstance.PATH_DATA.offset, 0x4_3500, [9u32, 9])
+    let orders = orders_of(made)
+    assert orders.walk.outcome == .Rows(5) && orders.walk.geometry_len == 7
+    let instances: Vec<u32> = [row.instance for row in orders.rows]
+    assert instances == [0u32, 17u32, 18u32, 0x8000_0000u32, std.u32.MAX]
+    assert orders.geometry[orders.rows[2].path_start..orders.rows[2].path_start + 2] == [9u32, 9u32]
+    made.links(leaf + VIRTUAL_SUCCESSOR_DATA.offset, 0x4_3600, [FIRST_ORDER])
+    assert orders_said(made) == "army order virtual successor cycle"
+}
+
+test "the orders of the other two lists are met without what follows them" {
+    let made = orders_made()
+    made.list(ORDERS_GROUP + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, 0, 0)
+    made.list(ORDERS_GROUP + engine.army.OrdersGroup.SECONDARY_ORDER_DATA.offset, ORDERS_ROOTS, 1)
+    made.list(ORDERS_GROUP + engine.army.OrdersGroup.TERTIARY_ORDER_DATA.offset, ORDERS_ROOTS + 8, 1)
+    let orders = orders_of(made)
+    assert orders.walk.outcome == .Rows(2) && orders.rows[0].instance == 0 && orders.rows[1].instance == std.u32.MAX
+}
+
+test "circles, foreign owners, numbers that stand twice and broken lists are refused" {
+    let circle = orders_made()
+    circle.links(CHILD_ORDER + OrderInstance.SUCCESSOR_DATA.offset, 0x4_3000, [FIRST_ORDER])
+    assert orders_said(circle) == "army order successor cycle"
+    let foreign = orders_made()
+    foreign.word(CHILD_ORDER + OrderInstance.OWNER.offset, ORDERS_GROUP + 8)
+    foreign.cut(CHILD_ORDER + OrderInstance.OWNER.offset + 8)
+    assert orders_said(foreign) == "army order owner backlink mismatch"
+    let twice = orders_made()
+    twice.half(CHILD_ORDER + OrderInstance.ID.offset, 0)
+    assert orders_said(twice) == "duplicate native army order reference"
+    let small = orders_made()
+    small.half(FIRST_ORDER + OrderInstance.PATH_DATA.offset + 8, 2)
+    assert orders_said(small) == ORDER_LISTS
+    let far = orders_made()
+    far.word(FIRST_ORDER + OrderInstance.PATH_DATA.offset, 0x9_9000)
+    assert orders_said(far) == "army order geometry unreadable"
+}
+
+test "a broken registry is no empty one" {
+    let short = orders_made()
+    short.byte(ORDERS_TABLE + ReferenceRegistry.OVERFLOW_DISTANCE.offset, 1)
+    assert orders_said(short) == "orders registry header invalid"
+    let small = orders_made()
+    small.half(ORDERS_TABLE + ReferenceRegistry.MASK.offset, 3)
+    small.byte(ORDERS_TABLE + ReferenceRegistry.OVERFLOW_DISTANCE.offset, 4)
+    assert orders_said(small) == "orders registry header invalid"
+    let more = orders_made()
+    more.half(ORDERS_TABLE + ReferenceRegistry.COUNT.offset, 2)
+    assert orders_said(more) == "orders registry occupancy mismatch"
+    let none = orders_made()
+    none.list(ORDERS_GROUP + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, 0, 0)
+    assert orders_of(none).walk.outcome == .Rows(0)
+    let shared = ReferenceRegistry.STATIC_EMPTY_RVA.at
+    none.word(ORDERS_TABLE + ReferenceRegistry.ENTRIES, shared)
+    none.half(ORDERS_TABLE + ReferenceRegistry.COUNT.offset, 0)
+    none.half(ORDERS_TABLE + ReferenceRegistry.MASK.offset, 0)
+    none.byte(ORDERS_TABLE + ReferenceRegistry.OVERFLOW_DISTANCE.offset, 0)
+    none.room(shared, 2 * engine.parts.ReferenceBucket.STRIDE)
+    none.byte(shared + engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, engine.parts.ReferenceBucket.TERMINAL_DISTANCE)
+    assert orders_of(none).walk.outcome == .Rows(0)
+}
+
+/// Orders with everything that a plan can have.
+priv fn plans_made() -> Made {
+    let made = orders_made()
+    made.named()
+    made.unit(PLAN_UNIT, 0xffff_fffe_0000_0033)
+    let member = PLAN_UNIT + engine.army.Unit.SCHEDULED_MEMBER.offset
+    made.links(FIRST_ORDER + OrderInstance.ASSIGNED_MEMBER_DATA.offset, PLAN_MEMBERS, [member, member, member])
+    made.word(FIRST_ORDER + OWNER_OVERRIDE.offset, ORDERS_GROUP)
+    made.room(0x7_0100, 32)
+    made.long_text(ORDERS_GROUP + engine.army.OrdersGroup.NAME.offset, 0x7_0100, std.bytes.of_str("Synthetic Army Group Epsilon"))
+    made.word(ORDERS_GROUP + engine.army.OrdersGroup.NAME.offset + 0x18, 31)
+    made.word(SECOND_ORDER + OrderInstance.NAME_STRINGS[4] + 0x18, 31)
+    made.half(ORDERS_GROUP + 0x110, 0x7fc0_1234)
+    made
+}
+priv fn holed_plans(made: Made, orders: Orders, hole: u64, length: u64, is_single: bool) -> Plans {
+    let image = Made { rooms: made.rooms.clone() }
+    provide { engine.memory.Memory.Holed(move image, hole, length, is_single), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { plans_read(orders) }
+}
+const PLAN_OBJECTS: [(u64, u64); 11] = [
+    (FIRST_ORDER, 0x380), (SECOND_ORDER, 0x380), (CHILD_ORDER, 0x380), (ORDERS_GROUP, 0x230), (PLAN_UNIT, 0x20), (PLAN_MEMBERS, 24)
+    (ORDERS_ROOTS, 16), (CHILDREN_A, 8), (CHILDREN_B, 8), (0x7_0000, 24), (0x7_0100, 32)
+]
+priv fn note(mut reasons: Vec<str>, plans: Plans) {
+    for why in [said(plans.walk.outcome), plans.groups.clone()] { if !reasons.contains(why) { reasons.push(why.clone()) } }
+}
+
+test "plans copied many at a time equal those read field by field, whatever is torn or damaged" {
+    let made = plans_made()
+    let orders = orders_of(made)
+    let clean = plans_of(made, orders)
+    assert clean.walk == PlanWalk { outcome: .Rows(3), assigned: 3, links: 2, names: 28 } && clean.groups == "" && clean.group_rows.len() == 1
+    assert clean.group_names == std.bytes.of_str("Synthetic Army Group Epsilon") && clean.group_rows[0].red == 0x7fc0_1234
+    assert clean == holed_plans(made, orders, 0, 0, true)
+    let reasons: Vec<str> = []
+    for (object, size) in PLAN_OBJECTS {
+        for i in 0..size / 8 {
+            for length in [1u64, 8] {
+                let copied = holed_plans(made, orders, object + i * 8, length, false)
+                assert copied == holed_plans(made, orders, object + i * 8, length, true)
+                note(mut reasons, copied)
+            }
+        }
+        for i in 0..size {
+            let old: [u8; 1] = [0]
+            assert made_copy(made, object + i, mut old)
+            made.byte(object + i, old[0] ^ 0x81)
+            let copied = plans_of(made, orders)
+            assert copied == holed_plans(made, orders, 0, 0, true)
+            note(mut reasons, copied)
+            made.byte(object + i, old[0])
+        }
+    }
+    for reason in [
+        "plan order identity mismatch"
+        "plan group vtable mismatch"
+        "plan group census identity changed"
+        "plan order census identity changed"
+        "plan graph header invalid"
+        "plan graph pointers unreadable"
+        "plan graph reference absent from owning census"
+        "string header invalid"
+        "string terminator unreadable or invalid"
+        "string bytes unreadable"
+        "plan assigned member header invalid"
+        "plan member null or unreadable"
+        "plan assigned division identity mismatch"
+        "group plan root array invalid"
+        "group plan root pointer unreadable"
+        "root order absent from its group's census"
+    ] { assert reasons.contains(reason) }
+}
+
+test "a plan can be found from the place of its order in the census" {
+    let made = plans_made()
+    let orders = orders_of(made)
+    let plans = plans_of(made, orders)
+    let slots = OrderInstance.census_orders(orders.visits, orders.lists.census())
+    assert plans.placement.len() == 3 && slots.len() == 3
+    for i in 0..3u64 {
+        let visit = orders.visits[slots[i].to_u64()]
+        let row: view PlanRow = plans.rows[plans.placement[i].to_u64()]
+        assert row.owner_group == orders.groups[visit.owner].handle && row.instance == visit.instance
+    }
+    for i in 1..3u64 { assert plans.rows[i - 1].key() < plans.rows[i].key() }
+    orders.walk.outcome = .Unavailable("census")
+    assert plans_of(made, orders).placement.is_empty()
+}

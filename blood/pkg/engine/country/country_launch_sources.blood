@@ -1,8 +1,11 @@
+/// From where the reserved country could launch: the states it owns and its naval bases.
 namespace engine.country
 
 @derive(Copy)
 pub struct CountryLaunchSources {}
 
+/// Nothing uses this any more. It goes when `NavyInputs.capture_launch` no longer names it.
+@derive(Copy)
 pub struct CountryLaunchSourcesOccurrence {}
 
 @derive(Copy, Eq)
@@ -11,9 +14,77 @@ pub struct LaunchNavalBase { pub base_province: u32, pub country: u32 }
 @derive(Eq)
 pub struct NavalCapture { pub required: u64, pub provider: Result<NavalProvider, engine.memory.Refused> }
 
+/// The country has no navy, or a navy with so many bases.
 @derive(Copy, Eq)
 pub enum NavalProvider { NativeNull, Bases(u64) }
 
-pub struct ReservedOwnedStates {}
+/// The reserved country and how many states it owns. The states themselves are read later in the hour.
+pub struct ReservedOwnedStates { priv country: Result<engine.memory.Country, engine.memory.Refused>, priv owned: Result<i32, engine.memory.Refused> }
 
-pub fn CountryLaunchSources.capture_naval_buffer(navy: u64, mut scratch: Vec<CountryLaunchSourcesOccurrence>, mut output: Vec<LaunchNavalBase>) -> NavalCapture needs { engine.memory.Game } { sys.missing() }
+pub const Country.OWNED_STATES: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x478 }
+priv const FEW: str = "reserved launch object is null"
+
+pub fn ReservedOwnedStates.new(game_state: u64) -> ReservedOwnedStates needs { engine.memory.Game } {
+    let country = try Country.read_reserved_observation(game_state).country()
+    ReservedOwnedStates { country, owned: try owned_states(country) }
+}
+priv fn owned_states(country: Result<engine.memory.Country, engine.memory.Refused>) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    object<Country>(settled(country)?.pointer).expect(Country.OWNED_STATE_COUNT, "reserved owned state count unreadable")?
+}
+pub fn ReservedOwnedStates.root(states: ReservedOwnedStates) -> engine.memory.Country fails { engine.memory.Refused } { settled(states.country)? }
+pub fn ReservedOwnedStates.count(states: ReservedOwnedStates) -> i32 fails { engine.memory.Refused } { settled(states.owned)? }
+
+/// The numbers of the states that the reserved country owns, in the game's order.
+pub fn ReservedOwnedStates.capture(states: ReservedOwnedStates, game_state: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = states.root()?
+    let count = states.count()?
+    if count == 0 { return }
+    if count < 0 { return refused("reserved launch state count is negative")? }
+    // The count was read before, together with the names. The rest of the list must fit it.
+    let header = Vec.zeroed_u8(engine.memory.List.HEADER)
+    if !engine.memory.read_bytes(object<Country>(country.pointer).address_of(Country.OWNED_STATES), mut header[..12]) { return refused("reserved launch state descriptor unreadable")? }
+    header.put_u32_le(engine.memory.List.COUNT.offset, count.to_u32())
+    let .Some(owned) = engine.memory.List.from_header(header, 8) else { return refused("reserved launch state descriptor invalid")? }
+    let .Some(all) = object<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8) else { return refused("reserved launch selecting state array unreadable or invalid")? }
+    owned.pointers("reserved launch pointer array unreadable") { _, pointer => output.push(launch_state(all, pointer)?) }?
+}
+priv fn launch_state(all: engine.memory.List, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refused(FEW)? }
+    let state = object<engine.world.State>(pointer)
+    let .Some(id) = state.read(engine.world.State.ID) else { return refused("reserved launch state body unreadable")? }
+    expect_table(state, engine.world.State.VTABLE_RVA, "reserved launch module address overflow", "reserved launch state identity mismatch")?
+    let .Some(address) = all.element(id, 8) else { return refused("reserved launch state ID outside selecting array")? }
+    let .Some(selected) = engine.memory.read<u64>(address) else { return refused("reserved launch selecting state pointer unreadable")? }
+    if selected != pointer { return refused("reserved launch selecting state identity mismatch")? }
+    id
+}
+
+priv const NAVY_BASES: engine.memory.Field<engine.parts.NavalBase, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+
+/// The bases of a navy, in the game's order. `navy` is 0 for a country without one.
+pub fn CountryLaunchSources.capture_naval_buffer(navy: u64, mut output: Vec<LaunchNavalBase>) -> NavalCapture needs { engine.memory.Game } {
+    if navy == 0 { return NavalCapture { required: 0, provider: .Ok(.NativeNull) } }
+    let holder = object<engine.parts.NavalBase>(navy)
+    let .Some(bases) = holder.list(NAVY_BASES, 8) else { return NavalCapture { required: 0, provider: try refused("reserved launch naval base header unreadable or invalid") } }
+    let before = output.len()
+    let result = try push_naval_bases(holder, bases, mut output)
+    if result is .Err(refusal) {
+        output.truncate(before)
+        return NavalCapture { required: bases.count.to_u64(), provider: .Err(refusal.clone()) }
+    }
+    NavalCapture { required: bases.count.to_u64(), provider: .Ok(.Bases(bases.count.to_u64())) }
+}
+priv fn push_naval_bases(navy: engine.memory.Object<engine.parts.NavalBase>, bases: engine.memory.List, mut output: Vec<LaunchNavalBase>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if bases.count == 0 { return }
+    let country = navy.expect(engine.parts.NavalBase.HOLDER_COUNTRY, "reserved launch naval holder country unreadable")?
+    let mismatch = "reserved launch naval base identity or holder mismatch"
+    bases.pointers("reserved launch pointer array unreadable") { _, pointer =>
+        if pointer == 0 { return refused(FEW)? }
+        let base = object<engine.parts.NavalBase>(pointer)
+        let holder = base.expect(engine.parts.NavalBase.HOLDER, "reserved launch naval base body unreadable")?
+        let base_province = base.expect(engine.parts.NavalBase.PROVINCE_ID, "reserved launch naval base body unreadable")?
+        expect_table(base, engine.parts.NavalBase.VTABLE_RVA, "reserved launch module address overflow", mismatch)?
+        if holder != navy.address { return refused(mismatch)? }
+        output.push(LaunchNavalBase { base_province, country })
+    }?
+}

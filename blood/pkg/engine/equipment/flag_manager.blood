@@ -1,11 +1,101 @@
+/// The flags that scripts have set, `CFlagManager` and `CScriptFlag`.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct FlagManager {}
 
-pub const FlagManager.HEADER: engine.memory.Field<FlagManager, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+/// The manager's method table, and the rows with how many there are and how many fit.
+const FlagManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9d98 }
+const FlagManager.ROWS: engine.memory.Field<FlagManager, u64> = engine.memory.Field { offset: 0x08 }
+const FlagManager.SLOT_COUNT: engine.memory.Field<FlagManager, i32> = engine.memory.Field { offset: 0x10 }
+const FlagManager.ENTRY_COUNT: engine.memory.Field<FlagManager, i32> = engine.memory.Field { offset: 0x14 }
+/// The bytes that `FlagManager.read_header` reads.
+pub const FlagManager.HEADER: u64 = 24
 
-pub fn FlagManager.daily_expiry_writes(manager: u64) -> bool needs { engine.memory.Game } { sys.missing() }
-pub fn FlagManager.read_header(manager: u64) -> Option<[u8; 24]> needs { engine.memory.Game } { sys.missing() }
-pub fn FlagManager.walk(manager: u64, mut output: Vec<game.values.script_flag.Row>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FlagManager.walk_header_buffer(head: Option<[u8; 24]>, mut output: Vec<game.values.script_flag.Row>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+@derive(Copy)
+struct ScriptFlag {}
+const ScriptFlag.STRIDE: u64 = 0x30
+const ScriptFlag.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x279f310 }
+const ScriptFlag.TOKEN_ID: engine.memory.Field<ScriptFlag, u32> = engine.memory.Field { offset: 0x08 }
+const ScriptFlag.DATE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27963d0 }
+const ScriptFlag.DATE: engine.memory.Field<ScriptFlag, u64> = engine.memory.Field { offset: 0x10 }
+const ScriptFlag.SET_HOUR: engine.memory.Field<ScriptFlag, i32> = engine.memory.Field { offset: 0x18 }
+const ScriptFlag.DATE_SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2796400 }
+const ScriptFlag.DATE_SECONDARY: engine.memory.Field<ScriptFlag, u64> = engine.memory.Field { offset: 0x20 }
+const ScriptFlag.VALUE: engine.memory.Field<ScriptFlag, i16> = engine.memory.Field { offset: 0x28 }
+const ScriptFlag.REMAINING_DAYS: engine.memory.Field<ScriptFlag, i16> = engine.memory.Field { offset: 0x2a }
+const ScriptFlag.FIELDS: engine.memory.Shape<ScriptFlag> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 12 }
+    engine.memory.Part { from: 0x10, length: 12 }
+    engine.memory.Part { from: 0x20, length: 12 }
+])
+/// So many rows are copied at once. The count comes from the game: nothing is kept ready for more than there is.
+priv const FLAG_PAGE: u64 = 64
+
+/// Whether the game's daily work can change these flags: one of them runs out some day, or it can't be seen.
+pub fn FlagManager.daily_expiry_writes(manager: u64) -> bool needs { engine.memory.Game } {
+    let flags: engine.memory.Object<FlagManager> = engine.memory.Object { address: manager }
+    let .Some(rows) = flags.read(FlagManager.ROWS) else { return true }
+    let .Some(count) = flags.read(FlagManager.ENTRY_COUNT) else { return true }
+    for index in 0..std.num.max(count, 0).to_u64() {
+        let flag: engine.memory.Object<ScriptFlag> = engine.memory.Object { address: rows.wrapping_add(index * ScriptFlag.STRIDE) }
+        let .Some(days) = flag.read(ScriptFlag.REMAINING_DAYS) else { return true }
+        if days > 0 { return true }
+    }
+    false
+}
+
+pub fn FlagManager.read_header(manager: u64) -> Option<[u8; 24]> needs { engine.memory.Game } {
+    let header: [u8; 24] = [0; 24]
+    if engine.memory.read_bytes(manager, mut header) { .Some(header) } else { .None }
+}
+
+/// Pushes the flags in the order of their tokens.
+pub fn FlagManager.walk(manager: u64, mut output: Vec<game.values.script_flag.Row>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    FlagManager.walk_header_buffer(FlagManager.read_header(manager), mut output)?
+}
+
+/// The same with the header at hand, `.None` for one that could not be read.
+pub fn FlagManager.walk_header_buffer(head: Option<[u8; 24]>, mut output: Vec<game.values.script_flag.Row>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(FlagManager.VTABLE_RVA), "module address overflow")?
+    let header = need(head, "flag manager header unreadable")?
+    if std.bytes.load_u64_le(header, 0) != expected { return refuse("flag manager vtable mismatch")? }
+    let rows = std.bytes.load_u64_le(header, FlagManager.ROWS.offset)
+    let capacity = std.bytes.load_i32_le(header, FlagManager.SLOT_COUNT.offset)
+    let count = std.bytes.load_i32_le(header, FlagManager.ENTRY_COUNT.offset)
+    if capacity < 0 || count < 0 || count > capacity || (count != 0 && rows == 0) { return refuse("flag manager header invalid")? }
+    let found: Vec<game.values.script_flag.Row> = []
+    read_flags(rows, count.to_u64(), mut found)?
+    found.sort_by { a, b => a.token.cmp(b.token) }
+    for i in 1..std.num.max(found.len(), 1) { if found[i - 1].token == found[i].token { return refuse("duplicate flag token")? } }
+    output.append_copy(found)
+}
+
+priv fn read_flags(rows: u64, count: u64, mut to: Vec<game.values.script_flag.Row>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "script flag fields unreadable"
+    if plus(rows, count * ScriptFlag.STRIDE).is_none() { return refuse(if plus(rows, ScriptFlag.DATE_SECONDARY.offset).is_none() { "flag row address overflow" } else { unreadable })? }
+    while to.len() < count {
+        let page = engine.memory.gather_table(rows + to.len() * ScriptFlag.STRIDE, ScriptFlag.STRIDE, std.num.min(count - to.len(), FLAG_PAGE), ScriptFlag.FIELDS)
+        for row in 0..page.len() {
+            if !page.is_whole(row) { return refuse(unreadable)? }
+            to.push(flag_of(page, row)?)
+        }
+    }
+}
+
+priv fn flag_of(page: engine.memory.Gathered<ScriptFlag>, row: u64) -> game.values.script_flag.Row needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let unknown = "module address overflow"
+    let table: engine.memory.Field<ScriptFlag, u64> = engine.memory.Field { offset: 0 }
+    if page.get(row, table) != .Some(need(exe.sites.at(ScriptFlag.VTABLE_RVA), unknown)?) { return refuse("script flag vtable mismatch")? }
+    let dates = need(exe.sites.at(ScriptFlag.DATE_VTABLE_RVA), unknown)?
+    if page.get(row, ScriptFlag.DATE) != .Some(dates) || page.get(row, ScriptFlag.DATE_SECONDARY) != .Some(need(exe.sites.at(ScriptFlag.DATE_SECONDARY_VTABLE_RVA), unknown)?) {
+        return refuse("script flag date vtable mismatch")?
+    }
+    let lost = "script flag fields unreadable"
+    game.values.script_flag.Row {
+        token: need(page.get(row, ScriptFlag.TOKEN_ID), lost)?
+        set_hour: need(page.get(row, ScriptFlag.SET_HOUR), lost)?
+        value: need(page.get(row, ScriptFlag.VALUE), lost)?
+        remaining_days: need(page.get(row, ScriptFlag.REMAINING_DAYS), lost)?
+    }
+}

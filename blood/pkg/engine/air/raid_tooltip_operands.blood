@@ -1,3 +1,5 @@
+/// The numbers that the tooltips of a raid are worked out from, one row for each: what `kind` and `key` mean stands in
+/// `game.values.raids.operands`.
 namespace engine.air
 
 @derive(Copy)
@@ -6,9 +8,224 @@ pub struct RaidTooltipOperands {}
 @derive(Copy, Eq)
 pub struct RaidTooltipOperandsRow { pub raid: u64, pub ordinal: u32, pub kind: u32, pub key: u32, pub raw: i64 }
 
-pub struct RaidTooltipOperandsSink {}
+/// The rows of the raid at hand, numbered from 0.
+struct OperandSink { rows: Vec<RaidTooltipOperandsRow>, raid: u64, first: u64 }
+fn OperandSink.begin(mut sink: OperandSink, raid: u64) {
+    sink.raid = raid
+    sink.first = sink.rows.len()
+}
+fn OperandSink.push(mut sink: OperandSink, kind: u32, key: u32, raw: i64) {
+    let ordinal = (sink.rows.len() - sink.first).to_u32()
+    sink.rows.push(RaidTooltipOperandsRow { raid: sink.raid, ordinal, kind, key, raw })
+}
 
-pub fn RaidTooltipOperands.field<T: engine.memory.Raw>(at: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RaidTooltipOperands.unit(handle: u64, vtable: exe.Rva) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RaidTooltipOperands.wing(game: u64, pointer: u64, mut sink: RaidTooltipOperandsSink) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RaidTooltipOperandsRow.key(row: RaidTooltipOperandsRow) -> u64 { sys.missing() }
+fn OperandSink.push_flag(mut sink: OperandSink, kind: u32, key: u32, is_set: bool) { sink.push(kind, key, if is_set { 1 } else { 0 }) }
+
+/// First what the kinds of raid need, then every raid that has not ended. A raid with a number that cannot be read has
+/// one row that says so.
+pub fn RaidTooltipOperands.walk(game_state: u64, mut output: Vec<RaidTooltipOperandsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let sink = OperandSink { rows: std.mem.take(mut output), raid: 0, first: 0 }
+    let before = sink.rows.len()
+    let result = try walk_operands(game_state, mut sink)
+    output = std.mem.take(mut sink.rows)
+    if result is .Err(refused_walk) {
+        output.truncate(before)
+        return refused(refused_walk.why)?
+    }
+}
+priv fn walk_operands(game_state: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    push_kinds_of_unit(mut sink)?
+    push_requirements(mut sink)?
+    each_raid(game_state) { _, raid =>
+        if raid.phase == game.values.raids.PHASE_ENDED { return }
+        sink.begin((raid.id.to_u64() << 32) | raid.reference_type.to_u64())
+        if (try push_raid(raid.pointer, game_state, mut sink)).is_err() {
+            let first = sink.first
+            sink.rows.truncate(first)
+            sink.push(game.values.raids.operands.UNREADABLE, 0, 0)
+        }
+    }?
+}
+
+priv const NO_TIP: str = "raid tooltip operand unreadable"
+/// A number behind an address that the game gave. 0 is no address.
+fn tip<T: engine.memory.Raw>(at: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if at == 0 { return refused(NO_TIP)? }
+    need(engine.memory.read<T>(at.wrapping_add(offset)), NO_TIP)?
+}
+fn tip_table(at: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own: u64 = tip(at, 0)?
+    if exe.sites.at(table) != Option.Some(own) { return refused("raid tooltip context vtable mismatch")? }
+}
+fn tip_list(at: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(at.wrapping_add(offset), stride), "raid tooltip context array invalid")?
+}
+fn tip_element(list: engine.memory.List, index: u32, stride: u64) -> u64 fails { engine.memory.Refused } { need(list.element(index, stride), "raid tooltip context index out of bounds")? }
+
+// ---- the game's definitions
+
+/// Which kinds of unit the game knows, and whether each is a real one.
+priv fn push_kinds_of_unit(mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kinds = engine.army.SubUnitDefinitionDatabase.read()?.vector()
+    sink.begin(0)
+    for index in 0..kinds.count {
+        let kind: u64 = tip(need(kinds.element(index, 8), "subunit index overflow")?, 0)?
+        tip_table(kind, if index == 0 { engine.army.SubUnitDefinition.NULL_VTABLE_RVA } else { engine.army.SubUnitDefinition.VTABLE_RVA })?
+        let token: u32 = if index == 0 { 0 } else { tip(kind, engine.army.SubUnitDefinition.TOKEN.offset)? }
+        let is_real: u8 = tip(kind, engine.army.SubUnitDefinition.IS_REAL.offset)?
+        sink.push(game.values.raids.operands.SUBUNIT_ACTIVE, token, is_real.to_i64())
+    }
+}
+
+/// The equipment of each kind of raid, in the order in which the game goes through it: by address.
+priv fn push_requirements(mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database: u64 = tip(site(engine.world.RaidDatabase.SINGLETON_RVA, "raid database withheld")?, 0)?
+    let types = need(engine.memory.List.read(database.wrapping_add(engine.world.RaidDatabase.DEFINITIONS.offset), 8), "raid definitions header invalid")?
+    for index in 0..types.count {
+        let raid: u64 = tip(need(types.element(index, 8), "raid definition index overflow")?, 0)?
+        tip_table(raid, engine.world.RaidDatabase.TYPE_VTABLE_RVA)?
+        let token: u32 = tip(raid, engine.world.RaidDatabase.TYPE_TOKEN.offset)?
+        if token == 0 { return refused("raid definition has null type token")? }
+        sink.begin(game.values.raids.operands.definition_key(token))
+        push_equipment_order(raid.wrapping_add(engine.world.RaidDatabase.ESSENTIAL_EQUIPMENT.offset), game.values.raids.operands.ESSENTIAL_ORDER, mut sink)?
+        push_equipment_order(raid.wrapping_add(engine.world.RaidDatabase.ADDITIONAL_EQUIPMENT.offset), game.values.raids.operands.ADDITIONAL_ORDER, mut sink)?
+    }
+}
+/// The number of kinds of equipment in a map, then the keyword of each.
+fn push_equipment_order(map: u64, kind: u32, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tokens: Vec<u32> = []
+    let previous: u64 = 0
+    let total: u64 = 0
+    engine.world.RaidDatabase.equipment_map(map, NO_TIP, { count =>
+        if count > 0x7fff_ffff_ffff_ffff { return refused("raid equipment order count overflow")? }
+        total = count
+    }, { node =>
+        let equipment: u64 = tip(node, engine.world.RaidDatabase.NODE_EQUIPMENT.offset)?
+        if equipment <= previous { return refused("raid equipment pointer order invalid")? }
+        tip_table(equipment, engine.equipment.EquipmentType.VTABLE_RVA)?
+        let token: u32 = tip(equipment, engine.equipment.EquipmentType.TOKEN.offset)?
+        if token == 0 { return refused("raid equipment order token null")? }
+        previous = equipment
+        tokens.push(token)
+    })?
+    sink.push(kind, 0, total.to_i64())
+    for token in tokens { sink.push(kind, token, 0) }
+}
+
+// ---- a raid. Why it cannot be read is not recorded, so every refusal here says the same.
+
+priv fn push_raid(raid: u64, game_state: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let army_reference: u64 = tip(raid, RaidInstance.UNIT.offset)?
+    let wing_reference: u64 = tip(raid, RaidInstance.AIR_WING.offset)?
+    sink.push(game.values.raids.operands.REFERENCES, 0, army_reference.to_i64())
+    sink.push(game.values.raids.operands.REFERENCES, 1, wing_reference.to_i64())
+    let scope = engine.world.RaidTarget.read_row(raid.wrapping_add(RaidInstance.TARGET.offset))?
+    let (state, province) = target_places(game_state, scope)?
+    push_target_units(state, province, mut sink)?
+    push_target(game_state, scope, state, province, mut sink)?
+    let army = tip_unit(army_reference, engine.army.Army.VTABLE_RVA)?
+    let wing = tip_unit(wing_reference, engine.parts.AirWing.VTABLE_RVA)?
+    push_unit_name(army, wing, mut sink)?
+    push_source_name(raid, mut sink)?
+    push_source_base(raid, game_state, mut sink)?
+    if army is .Some(pointer) { push_army(pointer, mut sink)? }
+    if wing is .Some(pointer) {
+        push_wing(pointer, game_state, mut sink)?
+        push_wing_places(pointer, game_state, province, mut sink)?
+    }
+}
+
+/// The unit behind a reference, or `.None` when the game no longer has it.
+priv fn tip_unit(reference: u64, table: exe.Rva) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(pointer) = unit_behind(reference)? else { return .None }
+    tip_table(pointer, table)?
+    .Some(pointer)
+}
+
+priv fn push_army(army: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for (key, offset) in [(game.values.raids.operands.ARMY_STRENGTH, 0x420u64), (game.values.raids.operands.ARMY_ORGANISATION, 0x428), (game.values.raids.operands.ARMY_EXPERIENCE, 0x430)] {
+        sink.push(game.values.raids.operands.ARMY, key, tip<i64>(army, offset)?)
+    }
+    let stats: u64 = tip(army, engine.army.Unit.STAT_BLOCK.offset)?
+    for (key, offset) in [(game.values.raids.operands.ARMY_STATS_RECON, 0xd0u64), (game.values.raids.operands.ARMY_STATS_MAX_STRENGTH, 0x288)] {
+        sink.push(game.values.raids.operands.ARMY_STATS, key, tip<i64>(stats, offset)?)
+    }
+    let roster = tip_list(army, engine.army.Army.MANPOWER_DATA.offset, 8)?
+    for index in 0..roster.count { sink.push(game.values.raids.operands.MANPOWER, index, tip<i32>(tip_element(roster, index, 8)?, 4)?.to_i64()) }
+}
+
+/// The values of these keys in a list of modifiers. Defence and agility come once more in the list's own order, because
+/// the game adds every entry of theirs.
+fn push_tip_modifiers(at: u64, kind: u32, keys: [u32], mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = tip_list(at, 0, engine.parts.ModifierEntry.STRIDE)?
+    let stride = engine.parts.ModifierEntry.STRIDE
+    for index in 0..list.count {
+        let entry = tip_element(list, index, stride)?
+        let key: u32 = tip(entry, 0)?
+        let raw: i64 = tip(entry, 8)?
+        let is_wanted = false
+        for wanted in keys { if wanted == key { is_wanted = true } }
+        if is_wanted && (key == game.values.modifier_keys.AIR_DEFENCE_FACTOR || key == game.values.modifier_keys.AIR_AGILITY_FACTOR) { sink.push(kind, key, raw) }
+    }
+    for key in keys {
+        let lower: u32 = 0
+        let upper = list.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if tip<u32>(tip_element(list, middle, stride)?, 0)? < key { lower = middle + 1 } else { upper = middle }
+        }
+        let .Some(entry) = list.element(lower, stride) else { continue }
+        if tip<u32>(entry, 0)? == key { sink.push(kind, key | game.values.raids.operands.LOOKUP, tip<i64>(entry, 8)?) }
+    }
+}
+
+/// How the wing fights: its own figures and modifiers, its country's and its ace's.
+priv fn push_wing(wing: u64, game_state: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    sink.push(game.values.raids.operands.WING, game.values.raids.operands.WING_EXPERIENCE, tip<i64>(wing, engine.parts.AirWing.EXPERIENCE.offset)?)
+    let index = engine.equipment.AirWingMissionStats.mission_stat_index(wing, 8) catch { _ => return refused(NO_TIP)? }
+    let stats = engine.equipment.AirWingMissionStats.mission_stat_record(wing, index) catch { _ => return refused(NO_TIP)? }
+    for key in game.values.raids.operands.WING_STATS_RECORDED {
+        sink.push(game.values.raids.operands.WING_STATS, key, tip<i64>(stats, exe.sites.native_stat_index(key.to_u64()) * 8)?)
+    }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let raw: i32 = tip(wing, exe.sites.after_strength(engine.parts.AirWing.COUNTRY_OVERRIDE.offset))?
+    let owner = raw.to_u32()
+    if raw <= 0 {
+        let pool: u64 = tip(wing, engine.parts.AirWing.POOL.offset)?
+        let holder: u64 = tip(pool, engine.parts.AirWingPool.OWNER.offset)?
+        owner = tip(holder, engine.world.StrategicAir.COUNTRY.offset)?
+    }
+    let slot = need(countries.link(owner)?, "raid tooltip wing country unresolved")?
+    let country = need(countries.at(slot)?, "raid tooltip wing country absent")?
+    push_tip_modifiers(wing.wrapping_add(engine.parts.AirWing.MODIFIERS.offset), game.values.raids.operands.WING_MODIFIERS, [
+        game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.AIR_AGILITY_FACTOR
+        game.values.modifier_keys.AIR_NIGHT_PENALTY, game.values.modifier_keys.AIR_WEATHER_PENALTY
+    ], mut sink)?
+    push_tip_modifiers(country.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), game.values.raids.operands.WING_COUNTRY_MODIFIERS, [
+        game.values.modifier_keys.AIR_STRATEGIC_BOMBER_BOMBING_FACTOR, game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.AIR_AGILITY_FACTOR
+        game.values.modifier_keys.AIR_ACE_BONUSES_FACTOR, game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR, game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR
+        game.values.modifier_keys.AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_NIGHT_PENALTY, game.values.modifier_keys.AIR_NIGHT_PENALTY
+        game.values.modifier_keys.AIR_WEATHER_PENALTY, game.values.modifier_keys.AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR
+    ], mut sink)?
+    let reference: u64 = tip(wing, engine.parts.AirWing.ACE_REFERENCE.offset)?
+    sink.push(game.values.raids.operands.WING, game.values.raids.operands.WING_ACE_REFERENCE, reference.to_i64())
+    let .Some(ace) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return }
+    tip_table(ace, engine.parts.Ace.VTABLE_RVA)?
+    let alive: u8 = tip(ace, engine.parts.Ace.ALIVE.offset)?
+    sink.push(game.values.raids.operands.ACE, game.values.raids.operands.ACE_ALIVE, alive.to_i64())
+    if alive == 0 { return }
+    let ace_keys = [
+        game.values.modifier_keys.AIR_STRATEGIC_BOMBER_BOMBING_FACTOR, game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.AIR_AGILITY_FACTOR
+        game.values.modifier_keys.AIR_NIGHT_PENALTY, game.values.modifier_keys.AIR_WEATHER_PENALTY
+    ]
+    push_tip_modifiers(ace.wrapping_add(engine.parts.Ace.MODIFIERS.offset), game.values.raids.operands.ACE_MODIFIERS, ace_keys, mut sink)?
+    let kind: u64 = tip(ace, engine.parts.Ace.TYPE_DEFINITION.offset)?
+    push_tip_modifiers(kind.wrapping_add(ACE_TYPE_MODIFIERS), game.values.raids.operands.ACE_TYPE_MODIFIERS, ace_keys, mut sink)?
+    let ace_owner: u64 = tip(ace, engine.parts.Ace.OWNER_COUNTRY.offset)?
+    let _ = countries.of_pointer(ace_owner)?
+    push_tip_modifiers(ace_owner.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), game.values.raids.operands.ACE_OWNER_MODIFIERS, [game.values.modifier_keys.ACE_EFFECTIVENESS_FACTOR], mut sink)?
+    let assigned: u64 = tip(ace, engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset)?
+    if tip_unit(assigned, engine.parts.AirWing.VTABLE_RVA)? is .Some(its_wing) {
+        sink.push(game.values.raids.operands.ACE_WING, game.values.raids.operands.ACE_WING_PLANES, tip<i32>(its_wing, engine.parts.AirWing.PLANE_COUNT.offset)?.to_i64())
+    }
+}

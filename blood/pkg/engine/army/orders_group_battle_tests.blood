@@ -1,0 +1,148 @@
+namespace engine.army
+
+const FIELD_ARMY: u64 = 0x1_1000
+const FRONT: u64 = 0x1_2000
+const THEATRE_AT: u64 = 0x1_3000
+const HIS_GROUP: u64 = 0x1_3400
+const MARSHAL: u64 = 0x1_3800
+const D1: u64 = 0x1_5000
+const D2: u64 = 0x1_6000
+const D3: u64 = 0x1_7000
+const MEMBER_LIST: u64 = 0x1_8000
+const CHILD_LIST: u64 = 0x1_8100
+const ARMIES: u64 = 0x1_8200
+const FRONTS: u64 = 0x1_8300
+
+/// A front with one army of two divisions, both on the lists of one theatre.
+fn battle_order() -> Scene {
+    let scene = Scene.new(0x1_1000, 0x8000)
+    scene.table(THEATRE_AT, engine.world.Theatre.VTABLE_RVA)
+    scene.u64(THEATRE_AT + 8, reference(2, engine.world.Theatre.REFERENCE_TYPE))
+    scene.pointers(THEATRE_AT + 0x80, ARMIES, [FIELD_ARMY])
+    scene.pointers(THEATRE_AT + 0x98, FRONTS, [FRONT])
+    scene.table(HIS_GROUP, engine.parts.TheaterGroup.VTABLE_RVA)
+    scene.u64(HIS_GROUP + 8, reference(45, engine.parts.TheaterGroup.REFERENCE_TYPE))
+    scene.table(MARSHAL, ArmyLeader.VTABLE_RVA)
+    scene.u64(MARSHAL + UnitLeader.TYPE.offset, reference(279, 4713))
+
+    scene.table(FRONT, engine.parts.ArmyGroup.VTABLE_RVA)
+    scene.u64(FRONT + 8, reference(431, 53))
+    scene.u8(FRONT + 0x39, 1)
+    scene.u8(FRONT + 0x38, 3)
+    scene.u32(FRONT + 0x3c, 7)
+    scene.u64(FRONT + 0x40, THEATRE_AT)
+    scene.u64(FRONT + 0x180, HIS_GROUP)
+    scene.list(FRONT + 0x50, MEMBER_LIST, 0)
+    scene.pointers(FRONT + 0x230, CHILD_LIST, [FIELD_ARMY])
+
+    scene.table(FIELD_ARMY, OrdersGroup.VTABLE_RVA)
+    scene.u64(FIELD_ARMY + 8, reference(57, 53))
+    scene.u32(FIELD_ARMY + 0x3c, 7)
+    scene.u64(FIELD_ARMY + 0x40, THEATRE_AT)
+    scene.u64(FIELD_ARMY + 0x180, HIS_GROUP)
+    scene.u64(FIELD_ARMY + 0x1b8, FRONT)
+    scene.u64(FIELD_ARMY + 0x88, MARSHAL)
+    scene.u64(FIELD_ARMY + 0x68, D1 + 0xb8)
+    scene.pointers(FIELD_ARMY + 0x50, MEMBER_LIST, [D1 + 0xb8, D2 + 0xb8])
+    for (at, id, group) in [(D1, 12456u32, FIELD_ARMY), (D2, 14578, FIELD_ARMY), (D3, 20427, 0)] {
+        scene.table(at, Army.VTABLE_RVA)
+        scene.table(at + 0x10, Army.SECONDARY_VTABLE_RVA)
+        scene.u64(at + 0x18, reference(id, 4713))
+        scene.u64(at + 0xc0, group)
+    }
+    scene
+}
+fn order_in(scene: Scene) -> OrderOfBattle fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let roots: Vec<OrdersGroupRoot> = [OrdersGroupRoot { pointer: FIELD_ARMY, handle: reference(57, 53), country: 7 }, OrdersGroupRoot { pointer: FRONT, handle: reference(431, 53), country: 7 }]
+        OrdersGroup.walk_order_of_battle(roots)?
+    }
+}
+
+test "armies, their divisions and the armies of a front keep the game's order" {
+    let battle = order_in(battle_order())?
+    let army = GroupRow {
+        handle: reference(57, 53), country: 7, is_army_group: 0, motorization_level: 0, theatre: reference(2, 67), theatre_ordinal: .Some(0), theater_group: reference(45, 68)
+        parent: reference(431, 53), leader: reference(279, 4713), hq_provider: reference(12456, 4713), pointer: FIELD_ARMY, name: .None
+    }
+    let front = GroupRow { handle: reference(431, 53), is_army_group: 1, motorization_level: 3, parent: 0, leader: 0, hq_provider: 0, pointer: FRONT, ..army }
+    assert battle.groups == [army, front]
+    assert battle.members == [MemberRow { group: reference(57, 53), ordinal: 0, unit: reference(12456, 4713) }, MemberRow { group: reference(57, 53), ordinal: 1, unit: reference(14578, 4713) }]
+    assert battle.children == [ChildRow { group: reference(431, 53), ordinal: 0, child: reference(57, 53) }]
+}
+
+test "a member that is no division of its army refuses all" {
+    for (at, value, words) in [
+        (MEMBER_LIST, D3 + 1, ""), (D2 + 8, 13u64, "orders group member host is not a class-zero army")
+        (D2 + 0xc0, FRONT, "orders group member does not point back at its group"), (MEMBER_LIST + 8, 0, "orders group vector entry unreadable or null")
+    ] {
+        let scene = battle_order()
+        scene.u64(at, value)
+        let found = try order_in(scene)
+        assert found.is_err()
+        assert words == "" || why(found) == words
+    }
+}
+
+/// Both are plain armies.
+fn two_armies() -> Scene {
+    let scene = battle_order()
+    scene.u8(FRONT + 0x39, 0)
+    scene.table(FRONT, OrdersGroup.VTABLE_RVA)
+    scene.u64(FIELD_ARMY + 0x1b8, 0)
+    scene
+}
+
+fn ordinals(scene: Scene) -> Vec<Option<u32>> fails { engine.memory.Refused } {
+    let battle = order_in(scene)?
+    [row.theatre_ordinal for row in battle.groups]
+}
+test "an army's place in its theatre is that of the raw list, and may be missing" {
+    let scene = two_armies()
+    scene.pointers(THEATRE_AT + 0x80, ARMIES, [FRONT, FIELD_ARMY])
+    scene.list(THEATRE_AT + 0x98, 0, 0)
+    assert ordinals(scene)? == [.Some(1), .Some(0)]
+    scene.list(THEATRE_AT + 0x80, ARMIES, 1)
+    assert ordinals(scene)? == [.None, .Some(0)]
+    scene.u64(FIELD_ARMY + 0x40, 0)
+    let without = order_in(scene)?
+    assert without.groups[0].theatre == 0 && without.groups[0].theatre_ordinal == .None
+}
+
+test "a theatre's lists hold each army once, of the right kind and with a way back" {
+    for (pointer, words) in [(FRONT, "theatre roster group subtype mismatch"), (D3, "theatre roster group absent from census")] {
+        let scene = battle_order()
+        scene.u64(ARMIES, pointer)
+        assert why(try order_in(scene)) == words
+    }
+    let away = battle_order()
+    away.u64(FIELD_ARMY + 0x40, 0)
+    away.pointers(THEATRE_AT + 0x98, FRONTS, [FRONT, FIELD_ARMY])
+    assert why(try order_in(away)) == "theatre roster group backlink mismatch"
+    let twice = battle_order()
+    twice.pointers(THEATRE_AT + 0x80, ARMIES, [FIELD_ARMY, FIELD_ARMY])
+    assert why(try order_in(twice)) == "duplicate group in theatre roster"
+    assert why(try order_in(two_armies())) == "theatre roster group subtype mismatch"
+}
+
+test "theatres, their groups and leaders have to be what they are taken for" {
+    for at in [THEATRE_AT, HIS_GROUP, MARSHAL] {
+        let scene = battle_order()
+        scene.u64(at, 7)
+        assert (try order_in(scene)).is_err()
+    }
+    let scene = battle_order()
+    scene.u8(FRONT + 0x39, 0)
+    assert why(try order_in(scene)) == "orders group parent is not an army group"
+    let moved = battle_order()
+    moved.u32(FIELD_ARMY + 0x3c, 9)
+    assert order_in(moved)?.groups[0].country == 7
+}
+
+test "no armies are no fault" {
+    provide { engine.memory.Memory.Recorded(battle_order().image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let nobody: Vec<OrdersGroupRoot> = []
+        let battle = OrdersGroup.walk_order_of_battle(nobody)?
+        assert battle.groups.len() == 0 && battle.members.len() == 0 && battle.children.len() == 0
+    }
+}
