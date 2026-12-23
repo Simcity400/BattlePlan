@@ -9,6 +9,7 @@ pub shareable extern service Look {
     @target(os = "windows") fn thread_of(window: u64, process: u64) -> u32 = "GetWindowThreadProcessId"
     @target(os = "windows") fn thread_state(thread: u32, mut state: ThreadState) -> i32 = "GetGUIThreadInfo"
     @target(os = "windows") fn frame(window: u64, what: u32, mut area: window.win32.Rect, size: u32) -> i32 = "DwmGetWindowAttribute"
+    @target(os = "windows") fn affinity(window: u64, mut affinity: u32) -> i32 = "GetWindowDisplayAffinity"
     @target(os = "windows") fn zoomed(window: u64) -> i32 = "IsZoomed"
     @target(os = "windows") fn iconic(window: u64) -> i32 = "IsIconic"
     @target(os = "windows") fn visible(window: u64) -> i32 = "IsWindowVisible"

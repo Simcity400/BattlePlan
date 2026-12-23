@@ -1,8 +1,8 @@
 // Calls of Windows that no Linux program reaches: every one stands behind a question for the system. Blood still names them,
-// so the linker wants to find them. `x7 headers` and the Linux build say when one is missing here.
-#ifndef _WIN32
+// so the linker wants to find them; a build says when one is missing here. The last lines are the same for Linux on Windows.
 #include <stdlib.h>
 #define NOT_HERE(name) long name(void) { abort(); }
+#ifndef _WIN32
 NOT_HERE(AppendMenuW)
 NOT_HERE(CancelIoEx)
 NOT_HERE(ClientToScreen)
@@ -85,4 +85,14 @@ NOT_HERE(ShowWindow)
 NOT_HERE(TrackPopupMenuEx)
 NOT_HERE(UpdateLayeredWindowIndirect)
 NOT_HERE(WaitForMultipleObjects)
+NOT_HERE(accesskit_windows_subclassing_adapter_new)
+NOT_HERE(accesskit_windows_subclassing_adapter_free)
+NOT_HERE(accesskit_windows_subclassing_adapter_update_if_active)
+NOT_HERE(accesskit_windows_queued_events_raise)
+#else
+NOT_HERE(accesskit_unix_adapter_new)
+NOT_HERE(accesskit_unix_adapter_free)
+NOT_HERE(accesskit_unix_adapter_update_if_active)
+NOT_HERE(accesskit_unix_adapter_update_window_focus_state)
+NOT_HERE(accesskit_unix_adapter_set_root_window_bounds)
 #endif

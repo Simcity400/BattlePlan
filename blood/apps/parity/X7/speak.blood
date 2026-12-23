@@ -1,0 +1,156 @@
+namespace parity_x7
+
+/// The nodes of `tree.txt`, whose first line says what each column is.
+priv fn tree_of(text: str) -> window.access.Tree {
+    let nodes: Vec<window.access.Node> = []
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let part = line.split("\t")
+        let node = window.access.Node { id: id_of(part[0]), role: role_named(part[1]) }
+        if part[2] != "-" { node.children = [id_of(child) for child in part[2].split(",")] }
+        let edge = [std.num.parse_f64(number) ?? 0.0 for number in part[3].split(",")]
+        node.bounds = .Some(window.access.Box { left: edge[0], top: edge[1], right: edge[2], bottom: edge[3] })
+        if part[4] != "-" { node.label = part[4].clone() }
+        if part[5] != "-" { node.value = .Some(part[5].clone()) }
+        if part[6] != "-" { node.description = part[6].clone() }
+        if part[7] != "-" { node.actions = [action_named(name) for name in part[7].split(",")] }
+        match part[8] { "Off" => { node.toggled = .Some(.Off) }, "On" => { node.toggled = .Some(.On) }, "Mixed" => { node.toggled = .Some(.Mixed) }, _ => {} }
+        if part[9] != "-" { node.selected = .Some(part[9] == "true") }
+        if part[10] != "-" { node.expanded = .Some(part[10] == "true") }
+        if part[11] != "-" {
+            let numbers = part[11].split("/")
+            node.range = .Some(window.access.Range { value: std.num.parse_f64(numbers[0]) ?? 0.0, least: number_of(numbers[1]), most: number_of(numbers[2]), step: number_of(numbers[3]) })
+        }
+        if part[12] != "-" {
+            let numbers = part[12].split("/")
+            node.position = .Some((std.num.parse_u64(numbers[0]) ?? 0, std.num.parse_u64(numbers[1]) ?? 0))
+        }
+        match part[13] { "Polite" => { node.live = .Polite }, "Assertive" => { node.live = .Assertive }, _ => {} }
+        match part[14] { "disabled" => { node.disabled = true }, "hidden" => { node.hidden = true }, "modal" => { node.modal = true }, _ => {} }
+        nodes.push(move node)
+    }
+    window.access.Tree { root: window.access.NodeId { number: 1 }, focus: window.access.NodeId { number: 1 }, nodes: move nodes }
+}
+
+priv fn id_of(text: str) -> window.access.NodeId { window.access.NodeId { number: std.num.parse_u64(text) ?? 0 } }
+priv fn number_of(text: str) -> Option<f64> { if text == "-" { .None } else { (try std.num.parse_f64(text)).ok() } }
+
+/// Prints what a reader wants and gives it the tree of the file, until the window is closed.
+priv fn speak(file: str, asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(file) ?? ""
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    let _ = opened(told, false)
+    bell.ask(asks, .Show(MAIN))
+    settle(told, false)
+    say("ready")
+    while (try told.recv()).ok() is .Some(next) {
+        match next {
+            .ReaderCame(_) => {
+                say("a reader came")
+                bell.ask(asks, .Speak { window: MAIN, tree: tree_of(text) })
+            }
+            .ReaderAsks { request, .. } => say("asks ${action_name(request.action)} of ${request.node.number} ${given_text(request.given)}")
+            .CloseAsked(_) => { return }
+            _ => {}
+        }
+    }
+}
+
+priv fn given_text(given: window.access.Given) -> str { match given { .Nothing => "None", .Text(text) => "Value(\"$text\")", .Number(number) => "NumericValue($number)" } }
+
+priv fn role_named(name: str) -> window.access.Role {
+    match name {
+        "Unknown" => .Unknown
+        "Window" => .Window
+        "Dialog" => .Dialog
+        "AlertDialog" => .AlertDialog
+        "Alert" => .Alert
+        "Group" => .Group
+        "Pane" => .Pane
+        "Label" => .Label
+        "Heading" => .Heading
+        "Paragraph" => .Paragraph
+        "Image" => .Image
+        "Button" => .Button
+        "CheckBox" => .CheckBox
+        "RadioButton" => .RadioButton
+        "RadioGroup" => .RadioGroup
+        "Switch" => .Switch
+        "Slider" => .Slider
+        "SpinButton" => .SpinButton
+        "ProgressIndicator" => .ProgressIndicator
+        "Link" => .Link
+        "TextInput" => .TextInput
+        "MultilineTextInput" => .MultilineTextInput
+        "PasswordInput" => .PasswordInput
+        "ComboBox" => .ComboBox
+        "ListBox" => .ListBox
+        "ListBoxOption" => .ListBoxOption
+        "List" => .List
+        "ListItem" => .ListItem
+        "Menu" => .Menu
+        "MenuItem" => .MenuItem
+        "MenuItemCheckBox" => .MenuItemCheckBox
+        "MenuItemRadio" => .MenuItemRadio
+        "Tab" => .Tab
+        "TabList" => .TabList
+        "TabPanel" => .TabPanel
+        "Table" => .Table
+        "Row" => .Row
+        "Cell" => .Cell
+        "ColumnHeader" => .ColumnHeader
+        "RowHeader" => .RowHeader
+        "Toolbar" => .Toolbar
+        "Tooltip" => .Tooltip
+        "Status" => .Status
+        "Canvas" => .Canvas
+        "Splitter" => .Splitter
+        "ScrollView" => .ScrollView
+        "ColorWell" => .ColorWell
+        "GenericContainer" => .GenericContainer
+        "TextRun" => .TextRun
+        _ => .Unknown
+    }
+}
+
+priv fn action_named(name: str) -> window.access.Action {
+    match name {
+        "Click" => .Click
+        "Focus" => .Focus
+        "Blur" => .Blur
+        "Collapse" => .Collapse
+        "Expand" => .Expand
+        "Decrement" => .Decrement
+        "Increment" => .Increment
+        "ScrollDown" => .ScrollDown
+        "ScrollLeft" => .ScrollLeft
+        "ScrollRight" => .ScrollRight
+        "ScrollUp" => .ScrollUp
+        "ScrollIntoView" => .ScrollIntoView
+        "SetValue" => .SetValue
+        "SetTextSelection" => .SetTextSelection
+        "ShowContextMenu" => .ShowContextMenu
+        _ => .Click
+    }
+}
+
+priv fn action_name(action: window.access.Action) -> str {
+    match action {
+        .Click => "Click"
+        .Focus => "Focus"
+        .Blur => "Blur"
+        .Collapse => "Collapse"
+        .Expand => "Expand"
+        .Decrement => "Decrement"
+        .Increment => "Increment"
+        .ScrollDown => "ScrollDown"
+        .ScrollLeft => "ScrollLeft"
+        .ScrollRight => "ScrollRight"
+        .ScrollUp => "ScrollUp"
+        .ScrollIntoView => "ScrollIntoView"
+        .SetValue => "SetValue"
+        .SetTextSelection => "SetTextSelection"
+        .ShowContextMenu => "ShowContextMenu"
+    }
+}

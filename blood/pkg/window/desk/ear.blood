@@ -28,6 +28,8 @@ pub struct Heard {
     cursor: window.Cursor
     held: Held
     mouse: Mouse
+    /// What passes the window on to screen readers.
+    reader_at: u64
 }
 
 /// Whether the pointer is kept in the window.
@@ -117,10 +119,14 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
             window.sdl.EXPOSED => { if reported.one == 0 { ear.tell(.Redraw(id)) } }
             window.sdl.MOUSE_ENTER => ear.point(at)
             window.sdl.MOUSE_LEAVE => { if !(std.os.target() is .Windows) { ear.windows[at].reader.left(mut events) } }
-            window.sdl.FOCUS_GAINED => ear.windows[at].reader.focused(true, mut events)
+            window.sdl.FOCUS_GAINED => {
+                ear.windows[at].reader.focused(true, mut events)
+                ear.tell_readers(at, true)
+            }
             window.sdl.FOCUS_LOST => {
                 ear.let_go(at)
                 ear.windows[at].reader.focused(false, mut events)
+                ear.tell_readers(at, false)
             }
             _ => {}
         }
@@ -189,6 +195,11 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
     then
 }
 
+/// On Linux a reader cannot see for itself which window has the keyboard.
+priv fn Ear.tell_readers(ear: Ear, at: u64, focused: bool) needs { window.access.Kit } {
+    if !(std.os.target() is .Windows) && ear.windows[at].reader_at != 0 { window.access.Kit.focus_linux(ear.windows[at].reader_at, focused) }
+}
+
 /// The mouse's own number for a pen that acts as one.
 const PEN: u32 = 0xffff_fffe
 
@@ -242,6 +253,12 @@ pub fn Ear.look_at(mut ear: Ear, at: u64) -> bool needs { window.System } {
     let shape = shape_of(ear.windows[at].handle, ear.windows[at].native, ear.screens)
     if shape == ear.windows[at].shape { return false }
     ear.windows[at].shape = shape
+    let reader = ear.windows[at].reader_at
+    if !(std.os.target() is .Windows) && reader != 0 {
+        let (left, top) = (shape.at.x.to_f64(), shape.at.y.to_f64())
+        let area = window.access.Box { left, top, right: left + shape.size.width.to_f64(), bottom: top + shape.size.height.to_f64() }
+        window.access.Kit.bounds_linux(reader, area, area)
+    }
     ear.tell(.Shaped { window: ear.windows[at].id, shape })
     true
 }

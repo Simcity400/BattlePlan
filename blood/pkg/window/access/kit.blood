@@ -1,0 +1,167 @@
+/// AccessKit's C library, which speaks UI Automation on Windows and AT-SPI on Linux (libs/accesskit.toml).
+namespace window.access
+
+/// `accesskit_action_data`: a text's address, a number's bits, or what else `kind` says.
+@repr(C) @derive(Copy)
+pub struct AskedWith { pub kind: u32, pub given: [u64; 4] }
+/// `accesskit_action_request`.
+@repr(C) @derive(Copy)
+pub struct Asked { pub action: u8, pub tree: [u8; 16], pub node: u64, pub has_data: bool, pub data: AskedWith }
+
+/// Trees, nodes and adapters are addresses.
+pub shareable extern service Kit {
+    fn node(role: u8) -> u64 = "accesskit_node_new"
+    fn set_bounds(node: u64, area: Box) = "accesskit_node_set_bounds"
+    fn set_label(node: u64, text: std.ffi.CStr) = "accesskit_node_set_label"
+    fn set_value(node: u64, text: std.ffi.CStr) = "accesskit_node_set_value"
+    fn set_description(node: u64, text: std.ffi.CStr) = "accesskit_node_set_description"
+    fn set_children(node: u64, count: u64, @ptr children: [u64]) = "accesskit_node_set_children"
+    fn add_action(node: u64, action: u8) = "accesskit_node_add_action"
+    fn set_toggled(node: u64, toggled: u8) = "accesskit_node_set_toggled"
+    fn set_selected(node: u64, on: bool) = "accesskit_node_set_selected"
+    fn set_expanded(node: u64, on: bool) = "accesskit_node_set_expanded"
+    fn set_number(node: u64, value: f64) = "accesskit_node_set_numeric_value"
+    fn set_least(node: u64, value: f64) = "accesskit_node_set_min_numeric_value"
+    fn set_most(node: u64, value: f64) = "accesskit_node_set_max_numeric_value"
+    fn set_step(node: u64, value: f64) = "accesskit_node_set_numeric_value_step"
+    fn set_position(node: u64, position: u64) = "accesskit_node_set_position_in_set"
+    fn set_count(node: u64, count: u64) = "accesskit_node_set_size_of_set"
+    fn set_live(node: u64, live: u8) = "accesskit_node_set_live"
+    fn set_disabled(node: u64) = "accesskit_node_set_disabled"
+    fn set_hidden(node: u64) = "accesskit_node_set_hidden"
+    fn set_modal(node: u64) = "accesskit_node_set_modal"
+
+    fn update(count: u64, focus: u64) -> u64 = "accesskit_tree_update_with_capacity_and_focus"
+    fn free_update(update: u64) = "accesskit_tree_update_free"
+    fn push(update: u64, id: u64, node: u64) = "accesskit_tree_update_push_node"
+    fn tree(root: u64) -> u64 = "accesskit_tree_info_new"
+    fn set_tree(update: u64, tree: u64) = "accesskit_tree_update_set_tree_info"
+    fn free_request(request: u64) = "accesskit_action_request_free"
+
+    fn windows_adapter(window: u64, came: std.ffi.CFn<u64>, one: u64, asks: std.ffi.CFn<u64>, two: u64) -> u64 = "accesskit_windows_subclassing_adapter_new"
+    fn free_windows_adapter(adapter: u64) = "accesskit_windows_subclassing_adapter_free"
+    fn update_windows(adapter: u64, give: std.ffi.CFn<u64>, user: u64) -> u64 = "accesskit_windows_subclassing_adapter_update_if_active"
+    fn raise(events: u64) = "accesskit_windows_queued_events_raise"
+
+    fn linux_adapter(came: std.ffi.CFn<u64>, one: u64, asks: std.ffi.CFn<u64>, two: u64, left: std.ffi.CFn<u64>, three: u64) -> u64 = "accesskit_unix_adapter_new"
+    fn free_linux_adapter(adapter: u64) = "accesskit_unix_adapter_free"
+    fn update_linux(adapter: u64, give: std.ffi.CFn<u64>, user: u64) = "accesskit_unix_adapter_update_if_active"
+    fn focus_linux(adapter: u64, on: bool) = "accesskit_unix_adapter_update_window_focus_state"
+    fn bounds_linux(adapter: u64, outer: Box, inner: Box) = "accesskit_unix_adapter_set_root_window_bounds"
+}
+
+/// Lets readers see a window. It must happen before the window is shown for the first time. `id` comes back in what they ask.
+pub fn open(native: u64, id: window.Id) -> u64 needs { window.System } {
+    let user = id.number.to_u64()
+    if std.os.target() is .Windows {
+        Kit.windows_adapter(native, window.Callbacks.reader_came(), user, window.Callbacks.reader_asks(), user)
+    } else {
+        Kit.linux_adapter(window.Callbacks.reader_came(), user, window.Callbacks.reader_asks(), user, window.Callbacks.reader_left(), user)
+    }
+}
+
+pub fn close(adapter: u64) needs { window.System } {
+    if adapter == 0 { return }
+    if std.os.target() is .Windows { Kit.free_windows_adapter(adapter) } else { Kit.free_linux_adapter(adapter) }
+}
+
+/// Hands the tree over if a reader is there.
+pub fn speak(adapter: u64, tree: Tree) needs { window.System } {
+    if adapter == 0 { return }
+    let update = Kit.update(tree.nodes.len(), tree.focus.number)
+    Kit.set_tree(update, Kit.tree(tree.root.number))
+    for node in tree.nodes { Kit.push(update, node.id.number, made(node)) }
+    // The library asks for the update only when somebody listens; the cell says whether it did.
+    let .Some(cell) = window.sdl.Sdl.allocate(8) else { Kit.free_update(update); return }
+    window.sdl.Sdl.copy_addresses(cell.raw(), [update], 8)
+    if std.os.target() is .Windows {
+        let events = Kit.update_windows(adapter, window.Callbacks.reader_gets(), cell.raw())
+        if events != 0 { Kit.raise(events) }
+    } else {
+        Kit.update_linux(adapter, window.Callbacks.reader_gets(), cell.raw())
+    }
+    let left: [u64; 1] = [0]
+    window.sdl.Sdl.copy_out(mut left, cell.raw(), 8)
+    if left[0] != 0 { Kit.free_update(update) }
+    window.sdl.Sdl.free(cell.raw())
+}
+
+priv fn made(node: Node) -> u64 needs { Kit } {
+    let out = Kit.node(node.role.code())
+    if node.bounds is .Some(area) { Kit.set_bounds(out, area) }
+    provide { std.mem.Arena } {
+        if !node.label.is_empty() { Kit.set_label(out, window.sdl.text(node.label)) }
+        if node.value is .Some(value) { Kit.set_value(out, window.sdl.text(value)) }
+        if !node.description.is_empty() { Kit.set_description(out, window.sdl.text(node.description)) }
+    }
+    let children: Vec<u64> = [child.number for child in node.children]
+    if children.len() > 0 { Kit.set_children(out, children.len(), children) }
+    for action in node.actions { Kit.add_action(out, action.code()) }
+    if node.toggled is .Some(toggled) { Kit.set_toggled(out, match toggled { .Off => 0, .On => 1, .Mixed => 2 }) }
+    if node.selected is .Some(on) { Kit.set_selected(out, on) }
+    if node.expanded is .Some(on) { Kit.set_expanded(out, on) }
+    if node.range is .Some(range) {
+        Kit.set_number(out, range.value)
+        if range.least is .Some(least) { Kit.set_least(out, least) }
+        if range.most is .Some(most) { Kit.set_most(out, most) }
+        if range.step is .Some(step) { Kit.set_step(out, step) }
+    }
+    if node.position is .Some((position, count)) {
+        Kit.set_position(out, position)
+        Kit.set_count(out, count)
+    }
+    match node.live { .Off => {}, .Polite => Kit.set_live(out, 1), .Assertive => Kit.set_live(out, 2) }
+    if node.disabled { Kit.set_disabled(out) }
+    if node.hidden { Kit.set_hidden(out) }
+    if node.modal { Kit.set_modal(out) }
+    out
+}
+
+/// The events of ours that bring a reader's word to the main thread; it may come on any.
+pub const CAME: i32 = 1
+pub const LEFT: i32 = 2
+pub const ASKS: i32 = 3
+
+priv fn post(what: i32, id: u64, one: u64) -> bool needs { window.sdl.Sdl } {
+    let event = window.sdl.UserEvent { kind: window.sdl.USER, reserved: 0, at: 0, window: id.to_u32(), code: what, one, two: 0 }
+    window.sdl.Sdl.push(mut event)
+}
+
+/// Answers without a tree. The program hears of it and sends one.
+@c_fn("window_reader_came")
+pub fn reader_came(id: u64) -> u64 {
+    provide { window.sdl.Sdl } { let _ = post(CAME, id, 0) }
+    0
+}
+
+@c_fn("window_reader_left")
+pub fn reader_left(id: u64) { provide { window.sdl.Sdl } { let _ = post(LEFT, id, 0) } }
+
+@c_fn("window_reader_asks")
+pub fn reader_asks(request: u64, id: u64) {
+    provide { window.System, std.Unsafe } {
+        let asked = std.ffi.Ptr.from_raw<Asked>(request).read()
+        let given: Given = if !asked.has_data { .Nothing } else {
+            match asked.data.kind {
+                1 => .Text(window.sdl.text_at(asked.data.given[0]))
+                2 => .Number(std.f64.from_bits(asked.data.given[0]))
+                _ => .Nothing
+            }
+        }
+        Kit.free_request(request)
+        let .Some(action) = Action.coded(asked.action) else { return }
+        let .Ok(number) = std.hot.try_box_new_shared(Request { node: NodeId { number: asked.node }, action, given }) else { return }
+        if !post(ASKS, id, number) { let _ = std.hot.try_box_into_inner<Request>(number) }
+    }
+}
+
+/// Gives the update in the cell away, once.
+@c_fn("window_reader_gets")
+pub fn reader_gets(cell: u64) -> u64 {
+    provide { std.Unsafe } {
+        let at = std.ffi.MutPtr.from_raw<u64>(cell)
+        let update = at.read()
+        at.write(0)
+        update
+    }
+}

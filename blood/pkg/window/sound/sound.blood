@@ -1,4 +1,8 @@
-/// The sound device the person chose as the default. Samples go out exactly as they come in: no resampling, no mixing.
+/// The sound device that the person chose as the default, through SDL. Samples go out exactly as they come in: the stream has
+/// the device's own rate, channels and format, so nothing is converted or mixed here. When the person chooses another device
+/// while it plays, SDL moves the stream there and converts from then on, until it is opened anew.
+///
+/// A task that plays opens, fills and closes its own `Output`. It is done before `window.Desk.close`.
 namespace window.sound
 
 @derive(Copy, Eq)
@@ -11,16 +15,57 @@ pub struct Failed { pub why: str }
 
 pub linear struct Output { priv stream: window.sdl.Stream, pub device: Device }
 
-/// Starts silent and plays what is put in.
-pub fn Output.open() -> Output needs { window.sdl.Sdl } fails { Failed } { assert false; Output { stream: window.sdl.Stream.none(), device: Device { name: "", rate: 0, channels: 0, format: .F32 } } }
+/// Starts silent and plays what is put in. Between two pieces that come too late it is silent.
+pub fn Output.open() -> Output needs { window.sdl.Sdl } fails { Failed } {
+    if !window.sdl.Sdl.init(window.sdl.AUDIO) { fail Failed { why: window.sdl.why() } }
+    let (spec, frames): (window.sdl.AudioSpec, i32) = (window.sdl.AudioSpec { format: 0, channels: 0, rate: 0 }, 0)
+    if !window.sdl.Sdl.audio_format(window.sdl.DEFAULT_PLAYBACK, mut spec, mut frames) || spec.channels <= 0 || spec.rate <= 0 {
+        let why = window.sdl.why()
+        window.sdl.Sdl.quit_part(window.sdl.AUDIO)
+        fail Failed { why }
+    }
+    // A device with whole numbers of 16 bits gets them; everything else takes floats or has SDL turn them into its own.
+    let format: Format = if spec.format == window.sdl.AUDIO_S16 { .S16 } else { .F32 }
+    if format is .F32 { spec.format = window.sdl.AUDIO_F32 }
+    let device = Device { name: "", rate: spec.rate.to_u32(), channels: spec.channels.to_u32(), format }
+    let stream = window.sdl.Sdl.open_stream(window.sdl.DEFAULT_PLAYBACK, mut spec, 0, 0)
+    if stream.missing() || !window.sdl.Sdl.resume_stream(stream) {
+        let why = window.sdl.why()
+        if !stream.missing() { window.sdl.Sdl.close_stream(stream) }
+        window.sdl.Sdl.quit_part(window.sdl.AUDIO)
+        fail Failed { why }
+    }
+    let name = window.desk.text_of(window.sdl.Sdl.audio_name(window.sdl.Sdl.stream_device(stream)))
+    device.name = if name.is_empty() { "audio output" } else { name }
+    Output { stream, device }
+}
 
-/// Adds whole frames: one sample for each channel. For a device of `Format.S16` they are cut to it as Rust does.
-pub fn Output.put(output: Output, samples: [f32]) needs { window.sdl.Sdl } fails { Failed } { assert false }
+/// Adds whole frames: one sample for each channel. For `Format.S16` they become whole numbers as in Rust, cut towards zero.
+pub fn Output.put(output: Output, samples: [f32]) needs { window.sdl.Sdl } fails { Failed } {
+    if samples.len() % output.device.channels.to_u64() != 0 { fail Failed { why: "a frame is not whole" } }
+    if samples.len() == 0 { return }
+    let done = match output.device.format {
+        .F32 => window.sdl.Sdl.put_f32(output.stream, samples, (samples.len() * 4).to_i32())
+        .S16 => {
+            let whole: Vec<i16> = [(sample * 32768.0f32).to_i16() for sample in samples]
+            window.sdl.Sdl.put_s16(output.stream, whole, (whole.len() * 2).to_i32())
+        }
+    }
+    if !done { fail Failed { why: window.sdl.why() } }
+}
 
-/// How many frames wait to be played.
-pub fn Output.waiting(output: Output) -> u64 needs { window.sdl.Sdl } { assert false; 0 }
+/// How many frames wait to be played. While this stays the same although it is not 0, the device has stopped taking them.
+pub fn Output.waiting(output: Output) -> u64 needs { window.sdl.Sdl } {
+    let bytes = window.sdl.Sdl.queued(output.stream)
+    if bytes <= 0 { return 0 }
+    bytes.to_u64() / (output.device.channels.to_u64() * (match output.device.format { .F32 => 4u64, .S16 => 2u64 }))
+}
 
-/// Whether the device went away. Then close it and open the one that is the default now.
-pub fn Output.lost(output: Output) -> bool needs { window.sdl.Sdl } { assert false; true }
+/// Whether the device went away. Then close this and open the one that is the default now.
+pub fn Output.lost(output: Output) -> bool needs { window.sdl.Sdl } { window.sdl.Sdl.stream_device(output.stream) == 0 }
 
-pub fn Output.close(move output: Output) needs { window.sdl.Sdl } { let Output { .. } = move output; assert false }
+pub fn Output.close(move output: Output) needs { window.sdl.Sdl } {
+    let Output { stream, .. } = move output
+    window.sdl.Sdl.close_stream(stream)
+    window.sdl.Sdl.quit_part(window.sdl.AUDIO)
+}

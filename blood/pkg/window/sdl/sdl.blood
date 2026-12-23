@@ -70,6 +70,12 @@ pub struct DropEvent {
 @repr(C) @derive(Copy)
 pub struct UserEvent { pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub code: i32, pub one: u64, pub two: u64 }
 
+/// An event that the program made itself: the window and the code share the first word of the rest.
+pub fn Event.of_ours(event: Event) -> UserEvent {
+    let first = event.rest[0]
+    UserEvent { kind: event.kind, reserved: 0, at: event.at, window: (first & 0xffff_ffff).to_u32(), code: (first >> 32u32).to_i32(), one: event.rest[1], two: event.rest[2] }
+}
+
 @repr(C) @derive(Copy)
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
 
@@ -161,6 +167,7 @@ pub shareable extern service Sdl {
     fn copy_bytes(to: u64, @ptr from: [u8], bytes: u64) = "SDL_memcpy"
     fn copy_ints(to: u64, @ptr from: [i32], bytes: u64) = "SDL_memcpy"
     fn copy_addresses(to: u64, @ptr from: [u64], bytes: u64) = "SDL_memcpy"
+    fn copy_out(@ptr mut to: [u64], from: u64, bytes: u64) = "SDL_memcpy"
     fn copy_numbers(@ptr mut to: [u32], from: std.ffi.MutPtr<u32>, bytes: u64) = "SDL_memcpy"
     fn copy_mode(mut to: DisplayMode, from: std.ffi.Ptr<DisplayMode>, bytes: u64) = "SDL_memcpy"
     fn is_main_thread() -> bool = "SDL_IsMainThread"
@@ -244,8 +251,8 @@ pub shareable extern service Sdl {
     fn open_stream(device: u32, mut spec: AudioSpec, callback: u64, user: u64) -> Stream = "SDL_OpenAudioDeviceStream"
     fn close_stream(stream: Stream) = "SDL_DestroyAudioStream"
     fn resume_stream(stream: Stream) -> bool = "SDL_ResumeAudioStreamDevice"
-    fn put_f32(stream: Stream, samples: std.ffi.Ptr<f32>, bytes: i32) -> bool = "SDL_PutAudioStreamData"
-    fn put_s16(stream: Stream, samples: std.ffi.Ptr<i16>, bytes: i32) -> bool = "SDL_PutAudioStreamData"
+    fn put_f32(stream: Stream, @ptr samples: [f32], bytes: i32) -> bool = "SDL_PutAudioStreamData"
+    fn put_s16(stream: Stream, @ptr samples: [i16], bytes: i32) -> bool = "SDL_PutAudioStreamData"
     fn queued(stream: Stream) -> i32 = "SDL_GetAudioStreamQueued"
     fn stream_device(stream: Stream) -> u32 = "SDL_GetAudioStreamDevice"
 }

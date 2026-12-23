@@ -20,6 +20,8 @@ pub struct Open {
     /// The window it covers, and its picture.
     over: Option<window.Id>
     canvas: Option<window.overlay.Canvas>
+    /// What passes the window on to screen readers.
+    reader: u64
     /// Where the window was before it filled the screen, on Windows.
     before: Option<window.win32.Rect>
 }
@@ -122,6 +124,7 @@ priv fn Hand.carry_out(mut hand: Hand, move ask: window.Ask) needs { window.Syst
             let copied = try window.clipboard.set_file(path)
             if copied is .Err(window.Failed { why }) { hand.tell(.Refused { ask: "CopyFile", why }) }
         }
+        .Speak { window: id, tree } => { if hand.find(id) is .Some(at) { window.access.speak(hand.windows[at].reader, tree) } }
         .Pick { ticket, pick } => hand.pick(ticket, move pick)
         .Tray(look) => hand.show_icon(move look)
         .Notify { title, text } => {
@@ -217,11 +220,12 @@ priv fn Hand.open(mut hand: Hand, id: window.Id, wish: window.Wish) needs { wind
         let _ = window.sdl.Sdl.set_size(handle, units(size.width.to_i32(), density), units(size.height.to_i32(), density))
     }
     if wish.maximised { let _ = window.sdl.Sdl.maximize(handle) }
-    hand.windows.push(Open { id, handle, native: address, frame, over, canvas: .None, before: .None })
+    let reader = if over.is_some() { 0 } else { window.access.open(address, id) }
+    hand.windows.push(Open { id, handle, native: address, frame, over, canvas: .None, reader, before: .None })
     let ear: Ear = std.hot.box_take(hand.ear)
     let shape = shape_of(handle, address, ear.screens)
     ear.windows.push(Heard {
-        id, number: window.sdl.Sdl.window_number(handle), handle, native: address, reader: window.input.Reader.new(windows), shape, cursor: .Default, held: .Free, mouse: Mouse {}
+        id, number: window.sdl.Sdl.window_number(handle), handle, native: address, reader: window.input.Reader.new(windows), shape, cursor: .Default, held: .Free, mouse: Mouse {}, reader_at: reader
     })
     if over.is_some() { ear.covering = true }
     ear.tell(.Opened { window: id, native, shape })
@@ -243,7 +247,7 @@ priv fn native_of(handle: window.sdl.Window) -> window.Native needs { window.sdl
 }
 
 priv fn Hand.close_window(mut hand: Hand, at: u64) needs { window.System } {
-    let (id, handle, canvas) = (hand.windows[at].id, hand.windows[at].handle, hand.windows[at].canvas)
+    let (id, handle, canvas, reader) = (hand.windows[at].id, hand.windows[at].handle, hand.windows[at].canvas, hand.windows[at].reader)
     let _ = (try hand.windows.remove(at)).ok()
     if canvas is .Some(canvas) { canvas.close() }
     let ear: Ear = std.hot.box_take(hand.ear)
@@ -252,6 +256,7 @@ priv fn Hand.close_window(mut hand: Hand, at: u64) needs { window.System } {
         let _ = (try ear.windows.remove(at)).ok()
     }
     std.hot.box_put(hand.ear, move ear)
+    window.access.close(reader)
     window.sdl.Sdl.destroy_window(handle)
     hand.tell(.Closed(id))
 }
@@ -349,6 +354,18 @@ pub fn set_up(move told: std.sync.Sink<window.Told>, move asks: std.sync.Receive
 }
 
 pub fn left(hand: u64) -> bool { std.hot.with_box(hand) { held: Hand => held.left } }
+
+/// What a reader said (`window.access.reader_asks` and its like), on its way to the program.
+pub fn pass_on(hand: u64, event: window.sdl.UserEvent) {
+    let ear = std.hot.with_box(hand) { held: Hand => held.ear }
+    let id = window.Id { number: event.window }
+    match event.code {
+        window.access.CAME => say(ear, .ReaderCame(id))
+        window.access.LEFT => say(ear, .ReaderLeft(id))
+        window.access.ASKS => say(ear, .ReaderAsks { window: id, request: std.hot.box_into_inner<window.access.Request>(event.one) })
+        _ => {}
+    }
+}
 
 /// After `run`: closes what is still open and takes the bell down.
 pub fn clear_away(hand: u64, bell: u64) needs { window.System } {

@@ -23,11 +23,11 @@ pub enum Toggled { Off, On, Mixed }
 pub enum Live { Off, Polite, Assertive }
 
 /// In the pixels of the window.
-@derive(Copy, Eq)
+@repr(C) @derive(Copy, Eq)
 pub struct Box { pub left: f64, pub top: f64, pub right: f64, pub bottom: f64 }
 
 @derive(Copy, Eq)
-pub struct Range { pub value: f64, pub least: f64, pub most: f64, pub step: f64 }
+pub struct Range { pub value: f64, pub least: Option<f64> = .None, pub most: Option<f64> = .None, pub step: Option<f64> = .None }
 
 @derive(Eq)
 pub struct Node {

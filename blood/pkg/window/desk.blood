@@ -61,7 +61,7 @@ pub fn Desk.run(desk: Desk) needs { System } fails { Failed } {
         let event = window.sdl.Event.new()
         if !window.sdl.Sdl.wait(mut event) { fail Failed { why: window.sdl.why() } }
         // It came while the ear was busy or from another thread, so it goes past the ear once more.
-        if event.kind < window.sdl.USER { let _ = window.sdl.Sdl.push_again(mut event) }
+        if event.kind < window.sdl.USER { let _ = window.sdl.Sdl.push_again(mut event) } else { window.desk.pass_on(desk.hand, event.of_ours()) }
     }
 }
 
