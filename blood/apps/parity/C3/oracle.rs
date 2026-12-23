@@ -306,7 +306,7 @@ struct Value { kind: usize, text: String, number: i64 }
 impl Value {
     fn made(random: &mut Random) -> Self {
         let words = ["", "Berlin", "\u{e9}t\u{e9}", "a\0b", "ZZ", "x y z", "\u{4e2d}\u{6587}"];
-        let edges = [0, 1, -1, 999, 1000, -1000, 99_999, 100_000, 1_234_567, -7_654_321, 2_147_483_647, -2_147_483_648, 50_000, 149_999, 99_999_999, 123_456_789_012, i64::MIN, i64::MAX];
+        let edges = [0, 1, -1, 999, 1000, -1000, 99_999, 100_000, 1_234_567, -7_654_321, 2_147_483_647, -2_147_483_648, 50_000, 149_999, 99_999_999, 123_456_789_012, 100_000_000, -100_000_000, 99_999_999_999, 100_000_000_000, 1_000_000, 999_999, 1_000_000_000, 100_000_000_000_000, i64::MIN, i64::MAX];
         let number = if random.below(3) == 0 { edges[random.below(edges.len())] } else { (random.next() as i64) >> random.below(64) };
         Self { kind: random.below(4), text: words[random.below(words.len())].into(), number }
     }
