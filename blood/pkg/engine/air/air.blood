@@ -61,3 +61,6 @@ priv fn pointers_at(list: engine.memory.List, first: u32, count: u32, why: str) 
 }
 /// Pointers of a list that are read at once.
 priv const PAGE: u32 = 64
+
+/// A field of a kind of unit that Postern 1.20.2 moved. It goes when `SubUnitDefinition` says so itself (E2).
+fn behind_strength<T>(offset: u64) -> engine.memory.Field<engine.army.SubUnitDefinition, T> needs { exe.sites.Sites } { engine.memory.Moved<engine.army.SubUnitDefinition, T> { original: offset }.now() }

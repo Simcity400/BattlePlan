@@ -1,0 +1,191 @@
+namespace engine.air
+
+priv const FLYING: u64 = 0x43_0000
+priv const FLYING_POOL: u64 = FLYING + RaidInstance.EQUIPMENT.offset
+priv const FLYING_ITEMS: u64 = 0x44_0000
+priv const FLYING_WING: u64 = 0x45_0000
+priv const FLYING_ARMY: u64 = 0x46_0000
+priv const FLYING_STATS: u64 = 0x47_0000
+priv const FLYING_ACE: u64 = 0x48_0000
+priv const FLYING_KIND: u64 = 0x49_0000
+priv const TRANSPORT: u64 = 0x4a_0000
+priv const TRANSPORT_KIND: u64 = 0x4b_0000
+priv const RIFLE: u64 = 0x4c_0000
+priv const SPEED_DEFINITIONS: u64 = 0x60_0000
+priv const SPEED_KEY: u32 = game.values.modifier_keys.AIR_MAXIMUM_SPEED_FACTOR
+priv const FLYING_REFERENCES: [u64; 3] = [(1u64 << 32) | 71, (2u64 << 32) | 69, (3u64 << 32) | 70]
+
+/// An army and a wing with an ace are on a raid with five transport planes. Country 1 plays it, the ace is from 3.
+priv fn flying_game() -> Made {
+    let made = Made.new()
+    made.countries(4, 0)
+    made.i32(GAME + engine.world.GameState.CURRENT_HOUR.offset, 100)
+    made.u64(GAME + engine.world.GameState.RAID_SYSTEM.offset, 0x40_0000)
+    made.table(0x40_0000, engine.parts.RaidSystem.VTABLE_RVA)
+    made.list(0x40_0000 + engine.parts.RaidSystem.COUNTRY_STATUSES.offset, 0x41_0000, 1)
+    made.zeros(0x41_0000, engine.world.CountryRaidStatus.STRIDE)
+    made.list(0x41_0018, 0x42_0000, 1)
+    made.u64(0x42_0000, FLYING)
+    made.zeros(FLYING, 0x200)
+    made.table(FLYING, RaidInstance.VTABLE_RVA)
+    made.u32(FLYING + RaidInstance.REFERENCE_TYPE.offset, RaidInstance.TYPE)
+    made.u32(FLYING + RaidInstance.ID.offset, 9)
+    made.i32(FLYING + RaidInstance.PHASE.offset, 4)
+    made.u64(FLYING + RaidInstance.UNIT.offset, FLYING_REFERENCES[0])
+    made.u64(FLYING + RaidInstance.AIR_WING.offset, FLYING_REFERENCES[1])
+    made.u64(FLYING + RaidInstance.OWNER_OBJECT.offset, 0x42_1000)
+    made.u32(0x42_1008, 1)
+    made.list(FLYING_POOL + engine.equipment.EquipmentVariantPool.ITEMS.offset, FLYING_ITEMS, 2)
+    let items = [TRANSPORT, 5, RIFLE, 7]
+    for i in 0..4u64 { made.u64(FLYING_ITEMS + i * 8, items[i]) }
+    made.zeros(TRANSPORT, 0x500)
+    made.zeros(TRANSPORT_KIND, 0x500)
+    made.table(TRANSPORT, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.u64(TRANSPORT + engine.equipment.EquipmentVariant.TYPE.offset, (41u64 << 32) | 70)
+    made.u32(TRANSPORT + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 41)
+    made.u64(TRANSPORT + engine.equipment.EquipmentVariant.DEFINITION.original, TRANSPORT_KIND)
+    made.table(TRANSPORT_KIND, engine.equipment.EquipmentType.VTABLE_RVA)
+    made.u32(TRANSPORT_KIND + engine.equipment.EquipmentType.TOKEN.offset, 41)
+    made.i64(TRANSPORT_KIND + engine.equipment.EquipmentType.STATS_BASE.offset + 62 * 8, 300_000)
+    made.u64(TRANSPORT + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.original, TRANSPORT_FLAG | 1)
+    made.i64(TRANSPORT + engine.equipment.EquipmentVariant.MAXIMUM_SPEED_STAT.original, 300_000)
+    made.u64(RIFLE + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.original, 0x20)
+    made.i64(RIFLE + engine.equipment.EquipmentVariant.MAXIMUM_SPEED_STAT.original, 1)
+    made.u64(BASE + engine.world.ModifierDefinition.TABLE_RVA.at, SPEED_DEFINITIONS)
+    let definition = SPEED_DEFINITIONS + SPEED_KEY.to_u64() * engine.world.ModifierDefinition.STRIDE
+    made.u32(definition + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, 0)
+    made.u32(definition + engine.world.ModifierDefinition.FLAGS.offset, 0)
+    made.references([(FLYING_REFERENCES[0], FLYING_ARMY + 0x10)])
+    made.references([(FLYING_REFERENCES[1], FLYING_WING + 0x10)])
+    made.references([(FLYING_REFERENCES[2], FLYING_ACE)])
+    made.i64(FLYING_WING + engine.parts.AirWing.MAXIMUM_SPEED.original, 1_200_000)
+    made.u64(FLYING_WING + engine.parts.AirWing.ACE_REFERENCE.offset, FLYING_REFERENCES[2])
+    made.i32(FLYING_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.original, 1)
+    made.i32(FLYING_WING + engine.parts.AirWing.PLANE_COUNT.offset, 50)
+    made.u64(FLYING_ARMY + engine.army.Unit.STAT_BLOCK.offset, FLYING_STATS)
+    made.i64(FLYING_STATS + engine.army.SubUnitDefinition.MAXIMUM_SPEED.offset, 400_000)
+    made.u8(FLYING_ACE + engine.parts.Ace.ALIVE.offset, 1)
+    made.u64(FLYING_ACE + engine.parts.Ace.OWNER_COUNTRY.offset, country_at(3))
+    made.u64(FLYING_ACE + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, FLYING_REFERENCES[1])
+    made.u64(FLYING_ACE + engine.parts.Ace.TYPE_DEFINITION.offset, FLYING_KIND)
+    for (at, data, raw) in [(FLYING_ACE + engine.parts.Ace.MODIFIERS.offset, 0x42_2000u64, 20_000i64), (FLYING_KIND + ACE_TYPE_MODIFIERS, 0x42_3000, 10_000)] {
+        made.list(at, data, 1)
+        made.u64(data, SPEED_KEY.to_u64())
+        made.i64(data + 8, raw)
+    }
+    made
+}
+
+/// Sees that nobody writes to designs.
+priv struct Watcher {}
+impl engine.equipment.StatWitness for Watcher { fn quiet(_own: Watcher) -> engine.equipment.QuietToken fails { engine.memory.Refused } { engine.equipment.QuietToken.new(1, 7) } }
+
+priv fn speeds_of<A: engine.equipment.StatWitness>(made: Made, witness: A) -> (Vec<RaidSpeedInputsRow>, Vec<i64>) fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let memo = engine.world.DefinitionMemo.try_with_capacity(8)
+        let rows: Vec<RaidSpeedInputsRow> = []
+        let speeds: Vec<i64> = []
+        RaidSpeedInputs.walk(GAME, memo, mut rows, mut speeds, witness)?
+        (rows, speeds)
+    }
+}
+
+test "a raid under way tells how fast each part of it can be" {
+    let made = flying_game()
+    let (rows, speeds) = speeds_of(made, Watcher {})?
+    assert rows.len() == 1 && speeds == [300_000i64] && rows[0].key() == ((9u64 << 32) | 84)
+    assert rows[0] == RaidSpeedInputsRow {
+        reference_type: 84, id: 9, phase: 4, outcome: 0, end_hour: .None, wing_max_speed: .Some(1_200_000), army_max_speed: .Some(400_000), transport_len: 1
+        ace_present: 1, ace_alive: 1, ace_speed: 20_000, ace_type_speed: 10_000, ace_wing_planes: .Some(50), ace_owner: .Some(3), wing_country: .Some(1)
+    }
+    // A wing that was not lent belongs to the country of its pool.
+    made.i32(FLYING_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.original, 0)
+    made.u64(FLYING_WING + engine.parts.AirWing.POOL.offset, 0x42_4000)
+    made.u64(0x42_4000 + engine.parts.AirWingPool.OWNER.offset, 0x42_5000)
+    made.u32(0x42_5000 + engine.world.StrategicAir.COUNTRY.offset, 3)
+    assert speeds_of(made, Watcher {})?.0[0].wing_country == Option.Some(3)
+    made.u64(FLYING_ACE + engine.parts.Ace.OWNER_COUNTRY.offset, country_at(1) + 8)
+    assert (try speeds_of(made, Watcher {})).is_err()
+}
+
+test "a transport's speed is not taken unseen, nor when it is not what its design gives" {
+    let made = flying_game()
+    assert why(try speeds_of(made, engine.equipment.NoWitness {})) == "variant stat writer witness unavailable"
+    made.i64(TRANSPORT + engine.equipment.EquipmentVariant.MAXIMUM_SPEED_STAT.original, 999_999)
+    assert (try speeds_of(made, Watcher {})).is_err()
+}
+
+test "without transports in the raid the country's own count, or none" {
+    let made = flying_game()
+    made.u64(FLYING_ITEMS + 8, 0)
+    let production: u64 = 0x42_6000
+    let stock = production + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset
+    made.u64(country_at(1) + engine.country.Country.PRODUCTION_STATUS.offset, production)
+    made.list(stock, 0x42_7000, 1)
+    made.u64(0x42_7000, TRANSPORT)
+    made.i64(0x42_7008, 3)
+    let (rows, speeds) = speeds_of(made, Watcher {})?
+    assert speeds == [300_000i64] && rows[0].transport_len == 1 && rows[0].transport_from_country == 1 && rows[0].transport_fallback == 0
+    made.i64(0x42_7008, 0)
+    let (bare, none) = speeds_of(made, Watcher {})?
+    assert none.len() == 0 && bare[0].transport_len == 0 && bare[0].transport_fallback == 1
+}
+
+test "a raid lives while it flies and for an hour after its end" {
+    assert RaidSpeedInputs.live(4, 0, .None, 100) && !RaidSpeedInputs.live(3, 0, .None, 100) && RaidSpeedInputs.live(5, 3, .Some(99), 100)
+    assert !RaidSpeedInputs.live(5, 3, .Some(98), 100) && !RaidSpeedInputs.live(5, game.values.raids.OUTCOME_CANCELED, .Some(100), 100) && !RaidSpeedInputs.live(5, 3, .None, 100)
+    let made = flying_game()
+    made.i32(FLYING + RaidInstance.PHASE.offset, 2)
+    assert speeds_of(made, Watcher {})?.0.len() == 0
+    made.i32(FLYING + RaidInstance.PHASE.offset, 5)
+    made.i32(FLYING + RaidInstance.OUTCOME.offset, 3)
+    made.u8(FLYING + RaidInstance.END_PRESENT.offset, 1)
+    made.i32(FLYING + RaidInstance.END_HOUR.offset, 99)
+    assert speeds_of(made, Watcher {})?.0[0].end_hour == Option.Some(99)
+}
+
+test "a dead ace and a raid without an army leave their numbers out" {
+    let made = flying_game()
+    made.u8(FLYING_ACE + engine.parts.Ace.ALIVE.offset, 0)
+    made.u64(FLYING + RaidInstance.UNIT.offset, 0)
+    let row = speeds_of(made, Watcher {})?.0[0]
+    assert row.army_max_speed.is_none() && row.ace_present == 1 && row.ace_alive == 0 && row.ace_speed == 0 && row.ace_owner.is_none() && row.wing_country.is_none()
+}
+
+priv fn equipment_of(made: Made) -> (Vec<RaidEquipmentRow>, RaidEquipmentArenas) fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let rows: Vec<RaidEquipmentRow> = []
+        let arenas = RaidEquipmentArenas {}
+        RaidEquipment.walk(GAME, mut rows, mut arenas)?
+        (rows, arenas)
+    }
+}
+
+test "a raid's equipment is kept before it starts and while it flies" {
+    let made = flying_game()
+    made.table(RIFLE, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.u64(RIFLE + engine.equipment.EquipmentVariant.TYPE.offset, (42u64 << 32) | 70)
+    made.i32(FLYING + RaidInstance.NUKES.offset, 2)
+    let totals: u64 = 0x42_8000
+    let archetypes = [0x42_9000u64, 0x42_a000]
+    made.list(FLYING_POOL + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, totals, 2)
+    made.zeros(totals, 48)
+    for (i, token, amount) in [(0u64, 0x3309u32, 5i64), (1, 0x330a, 0x53e2_d620_fb40)] {
+        made.u64(totals + i * 24, archetypes[i])
+        made.i64(totals + i * 24 + engine.equipment.AllocationEquipmentRow.AMOUNT.offset, amount)
+        made.table(archetypes[i], engine.equipment.EquipmentType.VTABLE_RVA)
+        made.u32(archetypes[i] + engine.equipment.EquipmentType.TOKEN.offset, token)
+    }
+    let (rows, arenas) = equipment_of(made)?
+    assert rows.len() == 1 && rows[0].key() == ((9u64 << 32) | 84) && rows[0].nukes == 2 && rows[0].items_len == 2 && rows[0].archetypes_len == 2
+    assert arenas.variants == [(41u64 << 32) | 70, (42 << 32) | 70] && arenas.amounts == [5i64, 7]
+    assert arenas.archetype_tokens == [0x3309u32, 0x330a] && arenas.archetype_amounts == [5i64, 0x53e2_d620_fb40]
+    made.u64(archetypes[1], 0)
+    assert why(try equipment_of(made)) == "raid pool archetype vtable mismatch"
+    made.table(archetypes[1], engine.equipment.EquipmentType.VTABLE_RVA)
+    made.i32(FLYING + RaidInstance.PHASE.offset, 3)
+    assert equipment_of(made)?.0.len() == 1
+    made.i32(FLYING + RaidInstance.PHASE.offset, 5)
+    made.i32(FLYING + RaidInstance.OUTCOME.offset, game.values.raids.OUTCOME_CANCELED)
+    assert equipment_of(made)?.0.len() == 0
+}

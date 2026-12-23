@@ -1,0 +1,127 @@
+namespace engine.air
+
+priv const MISSION_AREAS: u64 = 0x40_0000
+priv const MISSION_IDS: u64 = 0x41_0000
+priv const MISSION_MEMBERS: u64 = 0x42_0000
+priv const MISSION_WINGS: [u64; 2] = [0x43_0000, 0x44_0000]
+
+/// The country in slot 1 has the wings 101 and 202 over region 5. The game lists the second one first.
+priv fn mission_game() -> Made {
+    let made = Made.new()
+    made.countries(2, 2)
+    made.air_wars(2)
+    let air = air_at(1)
+    made.list(air + engine.world.StrategicAir.REGIONAL_MISSIONS.offset, MISSION_AREAS, 6)
+    made.zeros(MISSION_AREAS, 6 * engine.memory.List.STRIDE)
+    made.list(MISSION_AREAS + 5 * engine.memory.List.STRIDE, MISSION_MEMBERS, 2)
+    made.list(air + engine.world.StrategicAir.ALL_ACTIVE_MISSIONS.offset, MISSION_MEMBERS, 2)
+    made.list(air + engine.world.StrategicAir.ACTIVE_MISSION_REGIONS.offset, MISSION_IDS, 1)
+    made.u32(MISSION_IDS, 5)
+    made.u64(MISSION_MEMBERS, mission_at(1))
+    made.u64(MISSION_MEMBERS + 8, mission_at(0))
+    made
+}
+priv fn mission_at(wing: u64) -> u64 { MISSION_WINGS[wing] + engine.parts.AirWing.MISSION.offset }
+priv fn mission_wings() -> Vec<WingIdentity> {
+    [
+        WingIdentity { mission_pointer: mission_at(0), wing: 101, owner: 3, area: .Some(5) }
+        WingIdentity { mission_pointer: mission_at(1), wing: 202, owner: 1, area: .Some(5) }
+    ]
+}
+priv fn missions_of<C: AirRegionalMissionCarry>(made: Made, wings: [WingIdentity], mut carry: C) -> Vec<AirRegionalMissionRow> fails { MissionsRefused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let rows: Vec<AirRegionalMissionRow> = []
+        AirRegionalMission.walk(GAME, wings, mut rows, mut carry)?
+        rows
+    }
+}
+priv fn fresh_missions(made: Made, wings: [WingIdentity]) -> Vec<AirRegionalMissionRow> fails { MissionsRefused } {
+    let none = NoCarry.new()
+    missions_of(made, wings, mut none)?
+}
+priv fn mission_refusal(made: Made, wings: [WingIdentity]) -> (str, Option<u32>, Option<u32>) {
+    let read = try fresh_missions(made, wings)
+    if read is .Err(refused) { (refused.why.clone(), refused.country_slot, refused.area) } else { ("", .None, .None) }
+}
+priv const IN_ORDER: [AirRegionalMissionRow; 2] = [AirRegionalMissionRow { wing: 202, ordinal: 0 }, AirRegionalMissionRow { wing: 101, ordinal: 1 }]
+
+test "missions come in the order of the region's list" {
+    assert fresh_missions(mission_game(), mission_wings())? == IN_ORDER.to_vec()
+}
+
+test "a region may be listed without a mission, but not a mission without its region" {
+    let made = mission_game()
+    made.list(air_at(1) + engine.world.StrategicAir.ACTIVE_MISSION_REGIONS.offset, MISSION_IDS, 2)
+    made.u32(MISSION_IDS, 2)
+    made.u32(MISSION_IDS + 4, 5)
+    for data in [0u64, MISSION_MEMBERS + 0x100] {
+        made.list(MISSION_AREAS + 2 * engine.memory.List.STRIDE, data, 0)
+        assert fresh_missions(made, mission_wings())? == IN_ORDER.to_vec()
+    }
+    let empty = mission_game()
+    empty.list(MISSION_AREAS + 5 * engine.memory.List.STRIDE, 0, 0)
+    assert mission_refusal(empty, mission_wings()).0 == "regional and all-active mission counts differ"
+    empty.list(air_at(1) + engine.world.StrategicAir.ALL_ACTIVE_MISSIONS.offset, 0, 0)
+    assert fresh_missions(empty, mission_wings())?.len() == 0
+}
+
+test "a mission of nobody refuses them all, and says where" {
+    let made = mission_game()
+    made.u64(MISSION_MEMBERS, 0xdead_beef)
+    assert mission_refusal(made, mission_wings()) == ("registered mission missing from AirWings", Option.Some(1u32), Option.Some(5u32))
+    let moved = mission_wings()
+    moved[0].area = .Some(6)
+    assert mission_refusal(mission_game(), moved).0 == "registered mission owner or region differs from AirWings"
+    let sorted = mission_game()
+    sorted.list(air_at(1) + engine.world.StrategicAir.ACTIVE_MISSION_REGIONS.offset, MISSION_IDS, 2)
+    sorted.u32(MISSION_IDS + 4, 5)
+    assert mission_refusal(sorted, mission_wings()).0 == "active mission regions out of order"
+}
+
+/// Keeps what was read, and gives it again when told to.
+priv struct Holding { held: Vec<AirRegionalMissionRegistration> = [], recorded: Vec<AirRegionalMissionRegistration> = [], roots: Vec<(u64, u32)> = [], gives: bool = false, carried: u32 = 0, read: u32 = 0 }
+impl AirRegionalMissionCarry for Holding {
+    fn plan(mut own: Holding, root: AirRegionalMissionRoot) -> (u64, bool) {
+        own.roots.push((root.address, root.canonical_slot))
+        own.recorded.clear()
+        (7, own.gives)
+    }
+    fn held(own: Holding, _token: u64) -> [AirRegionalMissionRegistration] { own.held.view_of() }
+    fn carried(mut own: Holding, _token: u64) { own.carried += 1 }
+    fn record(mut own: Holding, _token: u64, registration: AirRegionalMissionRegistration) { own.recorded.push(registration) }
+    fn read(mut own: Holding, _token: u64) { own.read += 1 }
+}
+
+test "missions that are carried give the same rows, and nobody looks at the region's list" {
+    let carry = Holding {}
+    let made = mission_game()
+    assert missions_of(made, mission_wings(), mut carry)? == IN_ORDER.to_vec()
+    assert carry.read == 1 && carry.carried == 0 && carry.roots == [(air_at(1), 1u32)] && carry.recorded.len() == 2
+    assert carry.recorded[0].area == 5 && carry.recorded[0].ordinal == 0 && carry.recorded[0].pointer == mission_at(1)
+    carry.held = std.mem.replace(mut carry.recorded, [])
+    carry.gives = true
+    for address in [MISSION_IDS, MISSION_AREAS + 5 * engine.memory.List.STRIDE, MISSION_MEMBERS] { made.forget(address) }
+    assert missions_of(made, mission_wings(), mut carry)? == IN_ORDER.to_vec()
+    assert carry.read == 1 && carry.carried == 1
+    let renamed = mission_wings()
+    renamed[0].wing = 303
+    assert missions_of(made, renamed, mut carry)?[1].wing == 303
+}
+
+test "carried missions that no longer fit the wings are read again" {
+    let carry = Holding {}
+    let _ = missions_of(mission_game(), mission_wings(), mut carry)?
+    carry.held = std.mem.replace(mut carry.recorded, [])
+    carry.gives = true
+    let moved = mission_wings()
+    moved[1].area = .Some(6)
+    let foreign = mission_wings()
+    foreign[0].owner = 0
+    let missing: Vec<WingIdentity> = []
+    missing.push(mission_wings()[0])
+    for wings in [moved, foreign, missing] {
+        let read = try missions_of(mission_game(), wings, mut carry)
+        assert read.is_err() && read == try fresh_missions(mission_game(), wings)
+    }
+    assert carry.carried == 0 && carry.read == 1
+}

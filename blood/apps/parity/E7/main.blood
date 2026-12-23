@@ -99,6 +99,8 @@ priv fn commands_of(game: [u8]) -> exe.commands.CommandTables needs { std.tasks.
 /// Without `is_whole` only what a graft changes is read.
 fn push_hour(state: u64, hour: i32, is_whole: bool, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
     if !is_whole {
+        let rows = push_bases(state, mut out)
+        push_carriers(state, rows, false, mut kept.reuse, mut out)
         let some = push_wings(state, false, mut kept.operands, mut out)
         push_wing_details(some, mut out)
         push_missions(state, some, mut kept.missions, mut out)
@@ -112,7 +114,8 @@ fn push_hour(state: u64, hour: i32, is_whole: bool, mut kept: Kept, mut out: str
         return
     }
     let bases = push_bases(state, mut out)
-    push_registrations(state, bases, mut kept.reuse, mut out)
+    push_registrations(state, mut kept.reuse, mut out)
+    push_carriers(state, bases, true, mut kept.reuse, mut out)
     push_state_orders(state, bases, mut out)
     let wings = push_wings(state, true, mut kept.operands, mut out)
     push_wing_details(wings, mut out)
