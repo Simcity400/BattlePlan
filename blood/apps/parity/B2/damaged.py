@@ -1,5 +1,6 @@
-"""Folders of a game in which something is missing or damaged: damaged.py OUT GAME. Prints their paths."""
-import pathlib, shutil, sys
+"""Folders of a game in which something is missing or damaged: damaged.py OUT GAME [COMMAND ...]. Prints their paths. On
+Windows two more hold a documentation that this program keeps for itself, whole or its first bytes, while COMMAND runs."""
+import os, pathlib, shutil, subprocess, sys
 out, game = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 shutil.rmtree(out, ignore_errors=True)
 FILE = 'documentation/dynamic_variables_documentation.md'
@@ -23,7 +24,13 @@ documents = {
 def folder(name, executable=b'x'):
     made = out / name; made.mkdir(parents=True)
     if executable is not None: (made / 'hoi4.exe').write_bytes(executable)
-    print(made.as_posix()); return made
+    print(made.as_posix(), flush=True); return made
 folder('no-executable', None); folder('no-documentation'); (folder('no-file') / 'documentation').mkdir(); (folder('a-folder') / FILE).mkdir(parents=True)
-for name, text in documents.items():
-    made = folder(name); (made / 'documentation').mkdir(); (made / FILE).write_bytes(text)
+def documented(name, text):
+    made = folder(name); (made / 'documentation').mkdir(); (made / FILE).write_bytes(text); return made / FILE
+for name, text in documents.items(): documented(name, text)
+if len(sys.argv) > 3 and os.name == 'nt':
+    import _winapi, msvcrt
+    held = _winapi.CreateFile(str(documented('held', whole)), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+    locked = open(documented('locked', whole), 'rb'); msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, 4096)
+if len(sys.argv) > 3: sys.exit(subprocess.run(sys.argv[3:]).returncode)
