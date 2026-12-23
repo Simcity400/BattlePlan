@@ -698,17 +698,17 @@ fn orders<M: Memory>(memory: &M, base: usize, state: usize, orders: &[[u64; 4]],
 
 /// Places in the game that no reader looks at, because only hooks use them.
 fn places() -> String {
-    let mut places: Vec<(&str, u32)> = Vec::new();
+    let mut places: Vec<(&str, usize)> = Vec::new();
     for site in &command_inputs::SITES {
         places.push(("order", site.rva.0));
-        places.extend(site.spans.iter().map(|&length| ("order length", length as u32)));
+        places.extend(site.spans.iter().map(|&length| ("order length", length)));
     }
     places.extend(air_loss_sites::SITES.iter().map(|site| (site.name, site.rva.0)));
     places.extend(engine_air_history::air_history_mutations::MUTATIONS.iter().map(|site| (site.name, site.rva.0)));
     places.extend(engine_air_history::air_record_mutations::MUTATIONS.iter().map(|site| (site.name, site.rva.0)));
     places.extend(cair_wing::replacement::MUTATIONS.iter().map(|site| (site.name, site.rva.0)));
     places.extend([
-        ("setting", cair_wing::replacement::SETTING as u32), ("command wings", cair_wing::replacement::COMMAND_WINGS as u32), ("fight", combat::VTABLE_RVA.0), ("prune", combat::PRUNE_RVA.0),
+        ("setting", cair_wing::replacement::SETTING), ("command wings", cair_wing::replacement::COMMAND_WINGS), ("fight", combat::VTABLE_RVA.0), ("prune", combat::PRUNE_RVA.0),
         ("fight wing", engine_air_history::sair_wing_combat_data::VTABLE_RVA.0), ("damage", engine_air_history::sdamage_entry::VTABLE_RVA.0), ("add damage", engine_air_history::sdamage_entry::UPDATE_RVA.0),
         ("country score", score::COUNTRY_SCORE_MULTIPLIER_RVA.0), ("army score", score::ARMY_SCORE_MULTIPLIER_RVA.0), ("navy score", score::NAVY_SCORE_MULTIPLIER_RVA.0),
         ("air score", score::AIR_SCORE_MULTIPLIER_RVA.0), ("industry score", score::INDUSTRY_SCORE_MULTIPLIER_RVA.0), ("province score", score::PROVINCE_SCORE_MULTIPLIER_RVA.0),
