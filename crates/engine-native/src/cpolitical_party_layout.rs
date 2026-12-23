@@ -10,7 +10,7 @@ pub const IDEOLOGY_GROUP: usize = 0x18;
 
 pub const COUNTRY_LEADERS: usize = 0x70;
 
-pub const COUNTRY_LEADER_COUNT: usize = 0x7c;
+pub(crate) const COUNTRY_LEADER_COUNT: usize = 0x7c;
 
 pub const POPULARITY: usize = 0x88;
 pub const TAG: usize = 0x20;

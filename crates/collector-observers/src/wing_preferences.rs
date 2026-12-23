@@ -160,7 +160,7 @@ pub fn read(memory: &impl Memory, pointer: usize, id: u64) -> Option<u8> {
     value
 }
 
-pub(crate) struct Scope {
+pub struct Scope {
     split: bool,
     complete: bool,
 }
@@ -287,8 +287,7 @@ impl Hooks {
     pub(crate) unsafe fn new(base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
         let callbacks = [deploy as *const () as usize, setting as *const () as usize];
-        if cfg!(feature = "wing_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|site| crate::verified(base, site.rva).is_ok())
         {

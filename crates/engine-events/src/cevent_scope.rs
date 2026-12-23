@@ -5,10 +5,10 @@ pub const FROM: usize = 0x20;
 pub const ROOT: usize = 0x18;
 pub const PREV: usize = 0x28;
 pub const COUNTRY_TAG: usize = 0x08;
-pub const RANDOM_A: usize = 0x0c;
-pub const RANDOM_B: usize = 0x10;
+pub(crate) const RANDOM_A: usize = 0x0c;
+pub(crate) const RANDOM_B: usize = 0x10;
 pub const STRATEGIC_REGION: usize = 0x48;
-pub const COMBAT_CONTEXT: usize = 0x60;
+pub(crate) const COMBAT_CONTEXT: usize = 0x60;
 pub const STATE_ID: usize = 0xa8;
 pub const SIZE: usize = 0xb0;
 pub const NO_COUNTRY: u32 = 0;
@@ -16,7 +16,7 @@ pub const SET_COUNTRY_RVA: Rva = Rva(0x0058_1970);
 pub const EQUALS_RVA: Rva = Rva(0x0057_f3a0);
 
 pub const REFERENCE_FIELDS: [usize; 9] = [0x50, 0x58, 0x68, 0x70, 0x78, 0x80, 0x88, 0x90, 0x98];
-pub const TARGET_STORAGE: usize = 0xa0;
+pub(crate) const TARGET_STORAGE: usize = 0xa0;
 const ADDRESS_HASH_MULTIPLIER: usize = 0x9e37_79b9_7f4a_7c15;
 const TARGET_RECORD_BYTES: usize = 0x70;
 

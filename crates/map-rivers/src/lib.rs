@@ -5,20 +5,20 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-pub const SOURCE_INDEX: u8 = 0;
-pub const JUNCTION_MAX_INDEX: u8 = 2;
-pub const BODY_MIN_INDEX: u8 = 3;
-pub const BODY_MAX_INDEX: u8 = 99;
+pub(crate) const SOURCE_INDEX: u8 = 0;
+pub(crate) const JUNCTION_MAX_INDEX: u8 = 2;
+pub(crate) const BODY_MIN_INDEX: u8 = 3;
+pub(crate) const BODY_MAX_INDEX: u8 = 99;
 pub const MIN_RIVER_POINTS: usize = 3;
 
-pub const WIDTH_BASE: f32 = 0.60;
-pub const WIDTH_PER_INDEX: f64 = 0.17;
+pub(crate) const WIDTH_BASE: f32 = 0.60;
+pub(crate) const WIDTH_PER_INDEX: f64 = 0.17;
 
 pub fn width_for_index(index: u8) -> f32 {
     (f64::from(index) * (WIDTH_PER_INDEX / 2.0) + f64::from(WIDTH_BASE / 2.0)) as f32 * 2.0
 }
 
-pub fn is_body(index: u8) -> bool {
+pub(crate) fn is_body(index: u8) -> bool {
     (BODY_MIN_INDEX..=BODY_MAX_INDEX).contains(&index)
 }
 

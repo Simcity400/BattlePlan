@@ -28,8 +28,6 @@ impl State {
     }
 
     fn flush(&mut self) {
-        #[cfg(feature = "acquisition_profile")]
-        crate::acquisition_profile::boundary(self.current, ReadCounts::take_current());
         if let Some(key) = engine_sites::take_taint() {
             withhold(self.current, key);
         }
@@ -135,8 +133,6 @@ impl Scope {
             state.flush();
             std::mem::replace(&mut state.current, TableId::Clock.index())
         });
-        #[cfg(feature = "acquisition_profile")]
-        crate::acquisition_profile::enter();
         Self {
             previous,
             _thread: PhantomData,
@@ -150,12 +146,10 @@ impl Drop for Scope {
             state.flush();
             state.current = self.previous;
         });
-        #[cfg(feature = "acquisition_profile")]
-        crate::acquisition_profile::leave();
     }
 }
 
-#[cfg(any(test, feature = "test-support", feature = "acquisition_profile"))]
+#[cfg(any(test, feature = "test-support"))]
 mod counted {
     use super::*;
     use engine_native_memory::read_counts::{ReadChange, ReadObserver};
@@ -187,7 +181,6 @@ mod counted {
     impl Capture {
         pub fn new() -> Self {
             let scope = Scope::new();
-            #[cfg(not(feature = "acquisition_profile"))]
             let _ = ReadCounts::take_current();
             let counts = COUNTS.replace(ZERO);
             let observer = ReadCounts::replace_observer(Some(record));
@@ -209,7 +202,6 @@ mod counted {
 
         fn restore(&mut self, tables: Option<&mut TableCounts>) {
             if let Some((previous, observer)) = self.previous.take() {
-                #[cfg(not(feature = "acquisition_profile"))]
                 let _ = ReadCounts::take_current();
                 ReadCounts::replace_observer(observer);
                 COUNTS.with_borrow_mut(|counts| {
@@ -248,7 +240,7 @@ mod counted {
     }
 }
 
-#[cfg(any(test, feature = "test-support", feature = "acquisition_profile"))]
+#[cfg(any(test, feature = "test-support"))]
 pub use counted::{Capture, merge, snapshot, snapshot_into};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -289,8 +281,6 @@ pub mod fixtures {
     impl<K: Eq + Hash> Drop for Recorded<'_, K> {
         fn drop(&mut self) {
             let counts = self.capture.take().unwrap().finish();
-            #[cfg(feature = "acquisition_profile")]
-            super::merge(&counts);
             let mut by_key = self.trace.0.lock().unwrap();
             let total = by_key.entry(self.key.take().unwrap()).or_insert(ZERO);
             for (total, counts) in total.iter_mut().zip(counts) {

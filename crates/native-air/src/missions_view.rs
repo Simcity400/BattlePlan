@@ -18,7 +18,7 @@ const CHOOSE: &str = "Choose a country to see its air missions.";
 const MISSING: &str = "Air missions were not recorded";
 const ABSENT: &str = "Not recorded for this region at this hour";
 const UNSUMMED: &str = "The wings in all regions do not fit one figure";
-pub const WINGS_UNIT: &str = "Wings";
+pub(crate) const WINGS_UNIT: &str = "Wings";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
@@ -35,7 +35,7 @@ fn region_text(t: &Table, row: usize, column: usize) -> TextValue {
     }
 }
 
-pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn missions_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let name_col = t.column(dataset::NAME.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;

@@ -27,61 +27,7 @@ impl Frame {
         self.encode_with_sizes(out).map(|_| ())
     }
 
-    pub fn table_encoded_sizes(&self) -> io::Result<[usize; TABLE_COUNT]> {
-        self.table_encoded_sizes_version(FormatVersion::CURRENT)
-    }
-
-    pub fn table_encoded_sizes_version(
-        &self,
-        format: FormatVersion,
-    ) -> io::Result<[usize; TABLE_COUNT]> {
-        let mode = self.capture_mode()?;
-        TableId::ALL
-            .map(|table| {
-                if !table_stored(table, mode) {
-                    return Ok(0);
-                }
-                let bytes = match &self.tables[table.index()] {
-                    TableUpdate::NotRecorded { .. } => 1,
-                    TableUpdate::Snapshot(rows) => 1 + rows.recorded_rows_bytes()?,
-                    TableUpdate::Truncated { rows, .. } => 5 + rows.recorded_rows_bytes()?,
-                    TableUpdate::Unavailable { reason } => 5 + reason.len(),
-                    TableUpdate::Incompatible {
-                        source_format,
-                        recorded_bytes,
-                        ..
-                    } if *source_format == format => *recorded_bytes,
-                    TableUpdate::Incompatible { reason, .. } => 5 + reason.len(),
-                    TableUpdate::Unchanged { .. } => 5,
-                    TableUpdate::Delta {
-                        changed, deleted, ..
-                    } => {
-                        validate_delta(table, changed, deleted)?;
-                        let mut size = 13;
-                        let mut previous = 0;
-                        for row in changed {
-                            size += rows::varint_bytes(row.key - previous)
-                                + row.recorded_fields.div_ceil(8)
-                                + row.values.len();
-                            previous = row.key;
-                        }
-                        previous = 0;
-                        for &key in deleted {
-                            size += rows::varint_bytes(key - previous);
-                            previous = key;
-                        }
-                        size
-                    }
-                };
-                Ok(bytes)
-            })
-            .into_iter()
-            .collect::<io::Result<Vec<_>>>()?
-            .try_into()
-            .map_err(|_| invalid("table size catalog mismatch"))
-    }
-
-    pub fn encode_with_sizes(&self, out: &mut Vec<u8>) -> io::Result<[usize; TABLE_COUNT]> {
+    pub(crate) fn encode_with_sizes(&self, out: &mut Vec<u8>) -> io::Result<[usize; TABLE_COUNT]> {
         let mode = self.capture_mode()?;
         allocation::reserve(out, 38 + 8 * TABLE_COUNT)?;
         out.extend_from_slice(&self.branch.to_le_bytes());
@@ -173,7 +119,7 @@ impl Frame {
         Self::decode_selected(input, None)
     }
 
-    pub fn decode_selected(
+    pub(crate) fn decode_selected(
         input: &mut Decoder<'_>,
         selected: Option<&[TableId]>,
     ) -> io::Result<Self> {
@@ -239,16 +185,6 @@ pub fn decode_update(
     input: &mut Decoder<'_>,
 ) -> io::Result<TableUpdate> {
     decode_retained_update(table, format, None, keyframe, true, input)
-}
-
-pub fn decode_recorded_update(
-    table: TableId,
-    format: FormatVersion,
-    mode: CaptureMode,
-    keyframe: bool,
-    input: &mut Decoder<'_>,
-) -> io::Result<TableUpdate> {
-    decode_retained_update(table, format, Some(mode), keyframe, true, input)
 }
 
 fn decode_retained_update(

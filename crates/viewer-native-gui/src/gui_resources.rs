@@ -222,7 +222,7 @@ pub enum HitMode {
     NativeGeometry,
 }
 
-pub fn observer_hit_rectangles(
+pub(crate) fn observer_hit_rectangles(
     control: &native::Element,
     layout: &Layout,
     origin: [i32; 2],

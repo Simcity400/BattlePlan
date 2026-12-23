@@ -43,7 +43,7 @@ pub struct Limits {
     pub admiral_level: i32,
 }
 
-pub const USUAL_EXPERIENCE: i64 = 100 * crate::SCALE;
+pub(crate) const USUAL_EXPERIENCE: i64 = 100 * crate::SCALE;
 
 impl Limits {
     pub fn usual(setup: &Setup, side: u8, production: i64) -> Self {

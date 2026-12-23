@@ -38,8 +38,9 @@ mod panel;
 mod tooltip;
 
 pub use facts::{Art, Asked, Facts, View, Window};
-pub use panel::{Panel, PanelBytes, TipPanel};
-pub use tooltip::{Tip, TooltipArt};
+pub use panel::{Panel, TipPanel};
+pub use tooltip::Tip;
+pub(crate) use tooltip::TooltipArt;
 pub use viewer_native_gui::text::strip_markup;
 pub use viewer_native_gui::tooltip_state::{HoverState, TooltipDefines};
 
@@ -54,8 +55,8 @@ pub const STEADY_TICK: Tick = Tick {
 pub const DEFAULT_VIEWPORT: [u32; 2] = [2752, 1152];
 pub const BLANK_VALUE: &str = "";
 pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
-pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
-pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const RENDER_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DECODED_FRAMES: usize = 4;
 const MAX_SURFACE_DIM: u32 = 4096;
 const BITMAP_FORMAT: &str =
@@ -492,7 +493,7 @@ impl SharedInterface {
     }
 }
 
-pub struct CachedWindow {
+pub(crate) struct CachedWindow {
     pub guis: Arc<native::Guis>,
     pub gui: GuiResources,
     pub localisation: Arc<Localisation>,
@@ -641,7 +642,7 @@ impl CachedWindow {
         self.tooltip = TooltipArt::read(&self.gui, self.guis.as_ref(), Arc::clone(&self.localisation)).map(|art| Arc::new(art.with_icons(&self.gui, &self.tooltip_icons)));
     }
 
-    pub fn ensure_tooltip_icons<'t>(
+    pub(crate) fn ensure_tooltip_icons<'t>(
         &mut self,
         gpu: &GpuContext,
         layers: &ResolvedLayers,
@@ -669,7 +670,7 @@ impl CachedWindow {
         self.textures.resident_bytes() + self.pass.held_bytes()
     }
 
-    pub fn ensure_assets(
+    pub(crate) fn ensure_assets(
         &mut self,
         gpu: &GpuContext,
         layers: &ResolvedLayers,
@@ -787,7 +788,7 @@ pub struct OffscreenOutput {
     pub origin: [f32; 2],
 }
 
-pub fn normalize_scale(scale: f32) -> f32 {
+pub(crate) fn normalize_scale(scale: f32) -> f32 {
     if scale.is_finite() && valid_ui_scale(scale) {
         (scale * 100.0).round() / 100.0
     } else if scale.is_finite() {
@@ -1347,7 +1348,7 @@ pub fn container_holder(layout: &Layout, container_path: &str) -> Option<native_
     })
 }
 
-pub fn merge_composed_layout(main_layout: &Layout, sub_windows: &[ComposedSubWindow]) -> Layout {
+pub(crate) fn merge_composed_layout(main_layout: &Layout, sub_windows: &[ComposedSubWindow]) -> Layout {
     let extra_parts: usize = sub_windows.iter().map(|sub| sub.parts.len()).sum();
     let mut parts = Vec::with_capacity(main_layout.parts.len() + extra_parts);
     let main_len = main_layout.parts.len();
@@ -1399,7 +1400,7 @@ fn empty_art_refusal(layout: &Layout) -> GameWindowError {
 }
 
 
-pub fn compose_batch(layout: &Layout, sheets: &dyn Sheets) -> Result<(Batch, [i32; 4]), GameWindowError> {
+pub(crate) fn compose_batch(layout: &Layout, sheets: &dyn Sheets) -> Result<(Batch, [i32; 4]), GameWindowError> {
     if layout.parts.is_empty() {
         return Err(empty_art_refusal(layout));
     }
@@ -1419,7 +1420,7 @@ pub fn compose_batch(layout: &Layout, sheets: &dyn Sheets) -> Result<(Batch, [i3
     Ok((shifted, extent))
 }
 
-pub fn surface_pixels(logical_size: [u32; 2], scale: f32) -> Result<[u32; 2], GameWindowError> {
+pub(crate) fn surface_pixels(logical_size: [u32; 2], scale: f32) -> Result<[u32; 2], GameWindowError> {
     let scale = normalize_scale(scale);
     let pixel_w = (logical_size[0] as f32 * scale).round() as u64;
     let pixel_h = (logical_size[1] as f32 * scale).round() as u64;
@@ -1438,7 +1439,7 @@ pub fn surface_pixels(logical_size: [u32; 2], scale: f32) -> Result<[u32; 2], Ga
 }
 
 
-pub fn render_batch_pixels(
+pub(crate) fn render_batch_pixels(
     gpu: &GpuContext,
     pass: &mut SpritePass,
     batch: &Batch,
@@ -1488,7 +1489,7 @@ pub fn render_batch_pixels(
     Ok((rgba, pixel_size))
 }
 
-pub fn refused_draws(pass: &SpritePass) -> Result<(), GameWindowError> {
+pub(crate) fn refused_draws(pass: &SpritePass) -> Result<(), GameWindowError> {
     if pass.native_refusals.is_empty() {
         return Ok(());
     }
@@ -1503,7 +1504,7 @@ pub fn refused_draws(pass: &SpritePass) -> Result<(), GameWindowError> {
     )))
 }
 
-pub fn render_batch_offscreen(
+pub(crate) fn render_batch_offscreen(
     gpu: &GpuContext,
     pass: &mut SpritePass,
     batch: &Batch,
@@ -1546,7 +1547,7 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, GameW
     Ok(out)
 }
 
-pub fn encode_base64(bytes: &[u8]) -> String {
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -1584,7 +1585,7 @@ impl TextIcons for RegistryIcons<'_> {
     }
 }
 
-pub fn element_by_path<'a>(root: &'a Element, path: &str) -> Option<&'a Element> {
+pub(crate) fn element_by_path<'a>(root: &'a Element, path: &str) -> Option<&'a Element> {
     if root.path == path {
         return Some(root);
     }
@@ -1646,7 +1647,7 @@ fn region_alpha_mask(
     }))
 }
 
-pub struct RegionActions<'a> {
+pub(crate) struct RegionActions<'a> {
     pub close_paths: &'a [&'a str],
     pub tooltips: &'a BTreeMap<String, GameWindowTooltip>,
     pub views: &'a BTreeMap<String, String>,
@@ -1660,7 +1661,7 @@ fn button_label(element: &Element, localisation: &Localisation) -> Option<String
     (!text.is_empty()).then_some(text)
 }
 
-pub fn regions_from_layout(
+pub(crate) fn regions_from_layout(
     roots: &[&Element],
     regions: &[Region],
     origin: [f32; 2],

@@ -11,10 +11,10 @@ use crate::components::Availability;
 use crate::icons::Icon;
 use crate::menu::{Kind as Mark, Menu, build};
 
-pub const NEW_DESIGN: &str = "New Design";
+pub(crate) const NEW_DESIGN: &str = "New Design";
 pub const DUPLICATE: &str = "Duplicate";
-pub const NOT_FITTED: &str = "Empty";
-pub const NO_DESIGNER: &str = "No Designer";
+pub(crate) const NOT_FITTED: &str = "Empty";
+pub(crate) const NO_DESIGNER: &str = "No Designer";
 
 type Place = (usize, usize, usize);
 

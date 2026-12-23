@@ -8,10 +8,11 @@ use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Value};
 use widget_models::upgrades::{Branch, Held, Upgrade, UpgradesDelta, UpgradesModel};
 
-pub use layout::{Size, UpgradesLayout, UpgradesState, UpgradesTarget, latest, working};
-pub use marks::{BRANCHES, LATEST, State, list_key, state};
+pub use layout::{Size, latest, working};
+pub(crate) use layout::{UpgradesLayout, UpgradesState, UpgradesTarget};
+pub use marks::{BRANCHES, State, list_key, state};
 
-pub const NOT_UPGRADED: &str = "Not Upgraded";
+pub(crate) const NOT_UPGRADED: &str = "Not Upgraded";
 pub const IN_PROGRESS: &str = "In Progress";
 pub const ACQUIRED: &str = "Acquired";
 pub const PROGRESS: &str = "Progress";

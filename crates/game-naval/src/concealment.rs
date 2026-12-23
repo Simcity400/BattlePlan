@@ -26,7 +26,7 @@ impl Search {
         self.enemy_detection > 0 && Self::found(rules, self.enemy_detection, self.exposed(rules), dice)
     }
 
-    pub fn betrayed_by_torpedoes(&self, rules: &Rules, reveal_bonus: i64, dice: &mut Dice) -> bool {
+    pub(crate) fn betrayed_by_torpedoes(&self, rules: &Rules, reveal_bonus: i64, dice: &mut Dice) -> bool {
         self.enemy_detection > 0
             && Self::found(
                 rules,

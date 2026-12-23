@@ -296,7 +296,7 @@ pub fn rail(rows: Rect, view: (f32, f32, f32), f: &scene_style::FrameStyle) -> O
     Some((track, Rect::new(track.x0, (track.y0 + travel).round(), track.x1, (track.y0 + travel + length).round())))
 }
 
-pub fn rail_across(columns: Rect, view: (f32, f32, f32), f: &scene_style::FrameStyle) -> Option<(Rect, Rect)> {
+pub(crate) fn rail_across(columns: Rect, view: (f32, f32, f32), f: &scene_style::FrameStyle) -> Option<(Rect, Rect)> {
     let (window, travel, length) = thumb(columns.width(), view, f)?;
     let y0 = (columns.y1 + f.rail_gap).round();
     let track = Rect::new(columns.x0, y0, columns.x0 + window, y0 + f.rail_width);

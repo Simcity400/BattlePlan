@@ -17,32 +17,12 @@ use replay_data::{rows, rows::TableId, rows::tables};
 use replay_frame::frame::TableView;
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub static TERM_MEMO_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static TERM_MEMO_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub static SOURCE_MEMO_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub fn member_phase_data() -> impl serde::Serialize {
-    use std::sync::atomic::Ordering::Relaxed;
-    let phases = &engine_native_naval::naval_member_details::MEMBER_PHASES;
-    let mut frequency = 0;
-    let known = unsafe {
-        windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&raw mut frequency)
-    } != 0;
-    let ns = |ticks: u64| {
-        (known && frequency > 0)
-            .then(|| (u128::from(ticks) * 1_000_000_000 / frequency as u128) as u64)
-    };
-    crate::status::status!({
-        "members": phases[0].load(Relaxed),
-        "members_ns": ns(phases[3].load(Relaxed)),
-        "weapon_contexts": phases[1].load(Relaxed),
-        "weapon_contexts_ns": ns(phases[2].load(Relaxed)),
-        "scope": "cumulative since attach: naval combat member detail reads and their time, and the live ships' weapon contexts (weapon modifier sources) within it",
-    })
+    pub(crate) static SOURCE_MEMO_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn source_memo() -> Option<engine_native_naval::naval_ship_modifier_inputs::SourceMemo> {

@@ -18,7 +18,7 @@ use crate::icons::Icon;
 
 pub use build::Menu;
 pub use host::{Surface, popover, sheets, surface};
-pub use modal::{Modal, ModalResponse, modal};
+pub use modal::{Modal, modal};
 pub use layout::{Laid, Placed, lay_out};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,10 +249,10 @@ pub fn since<T: Clone + PartialEq + Send + Sync + 'static>(ctx: &egui::Context, 
     }
 }
 
-pub fn egui_rect(r: Rect) -> egui::Rect {
+pub(crate) fn egui_rect(r: Rect) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(r.x0, r.y0), egui::pos2(r.x1, r.y1))
 }
 
-pub fn from_egui(r: egui::Rect) -> Rect {
+pub(crate) fn from_egui(r: egui::Rect) -> Rect {
     Rect::new(r.min.x, r.min.y, r.max.x, r.max.y)
 }

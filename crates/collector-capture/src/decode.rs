@@ -873,52 +873,6 @@ pub struct RefusalHour {
     pub capitulation: engine_native_memory::walk::Outcome,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-/// # Safety
-/// Only an isolated collector test may run this fixture. The test must own the global capture,
-/// decode and allocation-failure state and supply the frame claimed by that fixture.
-pub unsafe fn refusal_exercise(
-    shared: &Shared,
-    index: usize,
-    hour: i32,
-    arm: impl FnOnce(),
-) -> RefusalHour {
-    let payload = {
-        let _setup =
-            collector_memory::terminal::enter(collector_memory::terminal::Phase::Bootstrap);
-        exercise_projects().expect("the projects payload records its span")
-    };
-    arm();
-    let job = DecodeJob {
-        index,
-        hour,
-        game_elapsed: 1,
-        projects_refresh: true,
-        projects_payload: Some(payload),
-        capitulation_refresh: true,
-        capitulation_payload: Some(CapitulationJob::new()),
-        ..Default::default()
-    };
-    process_owned_job(shared, job, &mut AirBasesMemo::default());
-    let frame = unsafe { &*shared.frames[index].load(Ordering::Acquire) };
-    let outcomes = frame.extended.outcomes();
-    let hour = RefusalHour {
-        terminal: collector_memory::terminal::failed(),
-        published:
-        // SAFETY: The sole spool consumer takes responsibility for the decoded slot until recycle.
-        unsafe { shared.frames.pop_ready() } == Some(index),
-        projects: PROJECTS.map(|table| outcomes[table.index()]),
-        capitulation: outcomes[CAPITULATION[0].index()],
-    };
-    if !hour.terminal {
-        let _setup =
-            collector_memory::terminal::enter(collector_memory::terminal::Phase::Bootstrap);
-        // SAFETY: This owner has finished using the frame and no other stage or helper borrows it.
-        unsafe { shared.prepare_frame_for_reuse(index) };
-    }
-    hour
-}
-
 /// # Safety
 /// Only the runtime may start decode, once after preparing its payload pools and before the hourly
 /// hook can submit work. Join it through detach_drain before releasing that storage.
@@ -1537,30 +1491,14 @@ fn process_job(
 
 #[inline]
 fn account_decode(shared: &Shared, tables: &[TableId], ticks: &[u64]) {
-    #[cfg(feature = "acquisition_profile")]
-    for (&table, &ticks) in tables.iter().zip(ticks) {
-        collector_memory::acquisition_profile::overlapped(table, shared.ns(ticks as i64));
-    }
-    #[cfg(not(feature = "acquisition_profile"))]
     let _ = (shared, tables, ticks);
 }
 
 fn decode_presentation(shared: &Shared, index: usize) {
     failure::stage("division presentation", None);
     let frame = unsafe { &mut *shared.frames[index].load(Ordering::Acquire) };
-    #[cfg(feature = "acquisition_profile")]
-    let started = collector_primitives::clock::qpc();
     let ticks = frame.extended.decode_division_presentation_inputs();
     account_decode(shared, &[TableId::DivisionMovement], &ticks[..1]);
-    #[cfg(feature = "acquisition_profile")]
-    account_decode(
-        shared,
-        &[TableId::DivisionStatus],
-        &[(collector_primitives::clock::qpc()
-            .saturating_sub(started)
-            .max(0) as u64)
-            .saturating_sub(ticks[0])],
-    );
     if let Some(store) = frame.extended.take_settled_army_store() {
         shared.return_army_stat_store(store);
     }

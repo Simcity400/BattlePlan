@@ -20,7 +20,7 @@ fn spelled(frame: &DecodedFrame, token: u32) -> Result<&str, String> {
     std::str::from_utf8(spelling(frame, token)?).map_err(|error| error.to_string())
 }
 
-pub fn modifier_eligible(frame: &DecodedFrame, name: &str) -> Result<bool, String> {
+pub(crate) fn modifier_eligible(frame: &DecodedFrame, name: &str) -> Result<bool, String> {
     let definition = frame
         .complete::<tables::ModifierDefinitions>()
         .map_err(|error| error.to_string())?
@@ -70,7 +70,7 @@ pub fn organisation_modifier_value(
     Ok(game_base::modifiers::clamped(definition.flags, entry.value))
 }
 
-pub fn local_modifier(
+pub(crate) fn local_modifier(
     frame: &DecodedFrame,
     organisation: &rows::IndustrialOrganisationRow,
     details: &rows::IndustrialOrganisationDetailsRow,
@@ -167,7 +167,7 @@ pub fn owner_roster<'a>(
         .ok_or_else(unavailable)
 }
 
-pub fn attach_quote(base: i32, local: i64, country: i64) -> i32 {
+pub(crate) fn attach_quote(base: i32, local: i64, country: i64) -> i32 {
     let sum = ONE.wrapping_add(local).wrapping_add(country);
     let factor = sum.wrapping_mul(ONE) / ONE;
     let raw = i64::from(base).wrapping_mul(factor).wrapping_mul(ONE) / ONE;

@@ -22,9 +22,9 @@ use views::history::data_paint;
 pub const NOT_READ: &str = "This country's casualties were not read at this hour";
 pub const UNHELD: &str = "This country was not held at this hour.";
 pub const NO_COUNTRY: &str = "Choose a country to see its casualties with each opponent";
-pub const NO_OPPONENT: &str = "No War Casualties Yet";
-pub const TAKEN_SIDE: &str = "Taken";
-pub const DEALT_SIDE: &str = "Dealt";
+pub(crate) const NO_OPPONENT: &str = "No War Casualties Yet";
+pub(crate) const TAKEN_SIDE: &str = "Taken";
+pub(crate) const DEALT_SIDE: &str = "Dealt";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const BETWEEN: OptionSpec = OptionSpec {
@@ -401,7 +401,7 @@ pub static MATRIX: View = View {
     program: Program::HeatMatrix(project_matrix),
 };
 
-pub static OPPONENTS: View = View {
+pub(crate) static OPPONENTS: View = View {
     kind: "casualties-between",
     view: "opponents",
     title: TITLE,

@@ -249,7 +249,7 @@ pub fn decode_record(
     })
 }
 
-pub fn fill_display(
+pub(crate) fn fill_display(
     memory: &impl Memory,
     [snow, mud]: [Array; 2],
     provinces: u32,

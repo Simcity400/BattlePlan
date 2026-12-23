@@ -53,7 +53,7 @@ pub fn read_indexed_image_transient(
     bmp::decode_indexed(&bytes).map_err(|error| invalid(format!("{path}: {error}")))
 }
 
-pub fn read_world_normal(layers: &ResolvedLayers, decode: Decode) -> io::Result<Rgba8Image> {
+pub(crate) fn read_world_normal(layers: &ResolvedLayers, decode: Decode) -> io::Result<Rgba8Image> {
     world_normal(&|path| layers.read_uncovered_path(path), decode)
 }
 

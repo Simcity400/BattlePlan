@@ -18,15 +18,15 @@ mod families;
 mod rework;
 mod validity;
 pub use families::{CategoryFamilies, ModularDesigner, category_families, modular_categories};
-pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleProblem, ModuleValidity};
+pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleProblem};
 mod groups;
 pub use design::{
-    Amount, ComposedStats, DesignParts, MissionGroup, MissionTerm, ModularPlane, ModuleConversion, ModuleDesign,
+    Amount, DesignParts, MissionGroup, MissionTerm, ModularPlane, ModuleDesign,
     ModuleXpRules, ResourcePool, StatComponents, StatContribution, StatGroup, StatSource, StatValue, UpgradeCurrency,
     UpgradeDesign, UpgradeXpRules, finished_stat, module_save_xp, ranked_lines, 
 };
 
-pub use groups::{GROUPS_DIRECTORY, Group, Groups};
+pub use groups::{Group, Groups};
 
 use std::{
     collections::{BTreeMap, BTreeSet},

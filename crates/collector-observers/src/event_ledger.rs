@@ -162,7 +162,7 @@ impl<T: Event> EventLedger<T> {
         self.hourly_peak_capacity.store(0, Ordering::Relaxed);
     }
     #[cfg(all(test, feature = "tap-foreign-probe"))]
-    pub fn foreign_probe_state(&self) -> (Option<(usize, usize)>, usize, usize) {
+    pub(crate) fn foreign_probe_state(&self) -> (Option<(usize, usize)>, usize, usize) {
         let store = self.store.lock().unwrap();
         (
             store.claim.as_ref().map(|claim| claim.key),
@@ -175,7 +175,7 @@ impl<T: Event> EventLedger<T> {
             .load(Ordering::Acquire)
             .max(self.required.load(Ordering::Acquire))
     }
-    pub fn refuse_preparation(&self, reason: &'static str) {
+    pub(crate) fn refuse_preparation(&self, reason: &'static str) {
         *self
             .prepare_last_refusal
             .lock()
@@ -432,7 +432,7 @@ impl<T: Event> EventLedger<T> {
             self.partial_intervals.fetch_add(1, Ordering::Relaxed);
         }
     }
-    pub fn interval_incomplete(&self) -> bool {
+    pub(crate) fn interval_incomplete(&self) -> bool {
         self.poisoned.load(Ordering::SeqCst)
             || self.active.load(Ordering::SeqCst) != 0
             || self

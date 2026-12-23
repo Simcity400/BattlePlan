@@ -101,7 +101,7 @@ families! {
 }
 
 impl Family {
-    pub fn owns_patch_family(self, group: &str) -> bool {
+    pub(crate) fn owns_patch_family(self, group: &str) -> bool {
         self.name() == group
             || matches!(
                 (self, group),

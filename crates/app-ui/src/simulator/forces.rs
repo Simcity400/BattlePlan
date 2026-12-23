@@ -12,10 +12,10 @@ use crate::icons::Icon;
 use crate::menu::build::Segments;
 use crate::menu::{Menu, build};
 
-pub const ADD_FORCE: &str = "Add Task Force";
-pub const ADD_SHIPS: &str = "Add Ships";
-pub const ADD_MEDAL: &str = "Add Medal";
-pub const REMOVE_COUNTRY: &str = "Remove Country";
+pub(crate) const ADD_FORCE: &str = "Add Task Force";
+pub(crate) const ADD_SHIPS: &str = "Add Ships";
+pub(crate) const ADD_MEDAL: &str = "Add Medal";
+pub(crate) const REMOVE_COUNTRY: &str = "Remove Country";
 pub const NO_COUNTRY: &str = "Choose a fleet for this side first, from the arrow beside its name.";
 pub const NO_DESIGNS: &str = "This country has no ship designs yet. Add one under Ship Designs.";
 

@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 pub const FILL: f32 = 0.9;
 pub const HALF: f32 = 0.5;
-pub const FINAL_SCALE: f32 = 0.8;
+pub(crate) const FINAL_SCALE: f32 = 0.8;
 pub const NUDGE: f32 = 3.0;
-pub const AXIS_BIAS: f32 = 1.2;
-pub const FONT_SIZE_CONV: f32 = 20.0;
-pub const FADE_START: f32 = 0.7;
-pub const MAX_SPACES: usize = 19;
-pub const RUN_NEAR_BIAS: f32 = 1.4;
+pub(crate) const AXIS_BIAS: f32 = 1.2;
+pub(crate) const FONT_SIZE_CONV: f32 = 20.0;
+pub(crate) const FADE_START: f32 = 0.7;
+pub(crate) const MAX_SPACES: usize = 19;
+pub(crate) const RUN_NEAR_BIAS: f32 = 1.4;
 
 const TANGENT_STEP: f32 = 0.01;
 const MIN_PIXEL: f32 = i64::MIN as f32;
@@ -78,7 +78,7 @@ pub struct PlacedName {
     pub spaces_inserted: usize,
 }
 
-pub fn label_alpha(layer_alpha: f32) -> f32 {
+pub(crate) fn label_alpha(layer_alpha: f32) -> f32 {
     let max_d2 = f32::MAX;
     let span = max_d2 - max_d2 * FADE_START * FADE_START;
     ((max_d2 / span) * layer_alpha).clamp(0.0, 1.0)
@@ -94,7 +94,7 @@ pub struct ProvinceMoments {
     pub syy: u64,
 }
 
-pub fn scan_province_moments(map: &ProvinceMap<'_>) -> Vec<ProvinceMoments> {
+pub(crate) fn scan_province_moments(map: &ProvinceMap<'_>) -> Vec<ProvinceMoments> {
     if !map.is_well_formed() || map.width > 65_536 || map.height > 65_536 {
         return Vec::new();
     }
@@ -122,7 +122,7 @@ pub fn scan_province_moments(map: &ProvinceMap<'_>) -> Vec<ProvinceMoments> {
     moments
 }
 
-pub fn id_bitset(ids: impl Iterator<Item = u32>) -> Option<Vec<u64>> {
+pub(crate) fn id_bitset(ids: impl Iterator<Item = u32>) -> Option<Vec<u64>> {
     let mut max_id = 0u32;
     let mut collected = Vec::new();
     for id in ids {
@@ -175,7 +175,7 @@ pub fn place_name(input: &NameInput<'_>, metrics: &dyn GlyphMetrics) -> Option<P
     place_name_with_moments(input, metrics, None, None)
 }
 
-pub fn place_name_with_moments(
+pub(crate) fn place_name_with_moments(
     input: &NameInput<'_>,
     metrics: &dyn GlyphMetrics,
     moments: Option<&[ProvinceMoments]>,

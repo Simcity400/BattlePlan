@@ -145,7 +145,7 @@ pub fn offensive(content: &Content, design: &Design) -> bool {
     held.unwrap_or(true)
 }
 
-pub fn ship_stats(equipment: &[i64], unit: &UnitType, bonuses: &StatList, minimum_speed: i64) -> Result<Stats, String> {
+pub(crate) fn ship_stats(equipment: &[i64], unit: &UnitType, bonuses: &StatList, minimum_speed: i64) -> Result<Stats, String> {
     let mut own = unit.stats.clone();
     for (&index, &value) in bonuses {
         *own.entry(index).or_default() += value;

@@ -16,7 +16,7 @@ pub const REGION_MISSIONS: usize = 0x68;
 pub const REGION_MISSIONS_STRIDE: usize = 0x18;
 pub const REGISTERED_MISSIONS: usize = 0x110;
 pub const REGIONAL_OPERANDS: usize = 0xc8;
-pub const REGIONAL_CONVOYS: usize = 0x98;
+pub(crate) const REGIONAL_CONVOYS: usize = 0x98;
 pub const REGIONAL_CONVOYS_STRIDE: usize = 0x30;
 pub const REGIONAL_CONVOY_EFFICIENCY: usize = 0x10;
 pub const FULL_REGIONAL_CONVOY_EFFICIENCY: i64 = 100_000;
@@ -101,7 +101,7 @@ pub(crate) fn regional_inputs(
     with_identity(memory, base, navy, || regional_array(memory, navy))
 }
 
-pub fn regional_array(memory: &impl Memory, navy: usize) -> Result<Array, &'static str> {
+pub(crate) fn regional_array(memory: &impl Memory, navy: usize) -> Result<Array, &'static str> {
     let root = navy
         .checked_add(REGIONAL_OPERANDS)
         .ok_or("navy regional root overflow")?;

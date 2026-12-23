@@ -455,7 +455,7 @@ pub fn read_sprites_with(bytes: &[u8], dynamic: &DynamicTokens) -> Sprites {
     read
 }
 
-pub const BOOTSTRAP: [&str; 3] = [
+pub(crate) const BOOTSTRAP: [&str; 3] = [
     "interface/load_screen.gfx",
     "interface/load_screen_font.gfx",
     "interface/core_bare_minimum.gfx",
@@ -541,7 +541,7 @@ pub fn read_layers_direct(layers: &ResolvedLayers) -> io::Result<Vec<(String, Sp
     files.into_iter().collect()
 }
 
-pub fn object_gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
+pub(crate) fn object_gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
     let mut order = gfx_order(layers)?;
     order.extend(content_reader_layers::script_files::load_order_paths(
         b"gfx/",

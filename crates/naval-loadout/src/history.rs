@@ -101,14 +101,6 @@ pub fn countries(layers: &ResolvedLayers) -> io::Result<Vec<(String, String)>> {
     Ok(Library::shared(layers)?.files.iter().map(|(tag, path)| (tag.clone(), path.to_string())).collect())
 }
 
-pub fn has_navy(layers: &ResolvedLayers, tag: &str, date: Date) -> io::Result<bool> {
-    let library = Library::shared(layers)?;
-    let mut reader = Reader::new(layers, &library, tag, date);
-    reader.history()?;
-    reader.fleets()?;
-    Ok(reader.start.ships().next().is_some())
-}
-
 pub fn read(layers: &ResolvedLayers, tag: &str, date: Date) -> io::Result<Start> {
     let library = Library::shared(layers)?;
     let mut reader = Reader::new(layers, &library, tag, date);

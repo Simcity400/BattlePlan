@@ -106,7 +106,7 @@ fn unknown_command(name: &str) -> Failure {
     Failure::usage("command.unknown", format!("battleplan-cli has no command `{name}`.")).hint(suggest(&nearest, "", "Run `battleplan-cli --help` for the commands.")).details(json!({ "nearest": nearest }))
 }
 
-pub fn suggest(nearest: &[String], prefix: &str, then: &str) -> String {
+pub(crate) fn suggest(nearest: &[String], prefix: &str, then: &str) -> String {
     if nearest.is_empty() { then.to_owned() } else { format!("Nearest: {}. {then}", nearest.iter().map(|name| format!("{prefix}{name}")).collect::<Vec<_>>().join(", ")) }
 }
 
@@ -316,7 +316,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Ask
     Ok(Asked::Run(request))
 }
 
-pub fn schema_refused(asked: u32) -> Failure {
+pub(crate) fn schema_refused(asked: u32) -> Failure {
     Failure::failed(if asked < SCHEMA_VERSION { "schema.older" } else { "schema.newer" }, format!("This battleplan-cli serves schema version {SCHEMA_VERSION}, not {asked}."))
 }
 
@@ -396,7 +396,7 @@ pub fn words_of(example: &str) -> Vec<String> {
     words
 }
 
-pub fn example_args(command: &Command) -> Value {
+pub(crate) fn example_args(command: &Command) -> Value {
     match parse(words_of(command.example).into_iter().map(OsString::from), Path::new("")) {
         Ok(Asked::Run(request)) => Value::Object(request.args),
         _ => json!({}),
@@ -473,7 +473,7 @@ fn arg_schema(arg: &Arg) -> Value {
     schema
 }
 
-pub fn args_schema(command: &Command) -> Value {
+pub(crate) fn args_schema(command: &Command) -> Value {
     let mut properties = Map::new();
     for arg in &command.args {
         properties.insert(arg.key(), arg_schema(arg));

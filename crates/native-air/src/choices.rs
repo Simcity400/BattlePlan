@@ -16,7 +16,7 @@ use crate::missions::region_name;
 const REGION_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Region");
 const CAUSE_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The cause's proved name, or Cause <id> (Unproved) for a cause id the recording holds that no proof names").label("Cause");
 
-pub static LOSS_REGIONS: Descriptor = Descriptor {
+pub(crate) static LOSS_REGIONS: Descriptor = Descriptor {
     name: "air.loss-regions",
     version: 1,
     title: "Regions with recorded air losses",
@@ -29,7 +29,7 @@ pub static LOSS_REGIONS: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while AirLossTotals is not complete; a region absent from the recording's strategic region definitions is named Region <id> as partial with why",
 };
 
-pub static LOSS_CAUSES: Descriptor = Descriptor {
+pub(crate) static LOSS_CAUSES: Descriptor = Descriptor {
     name: "air.loss-causes",
     version: 1,
     title: "Causes of recorded air losses",
@@ -44,7 +44,7 @@ pub static LOSS_CAUSES: Descriptor = Descriptor {
 
 const INPUTS: &[Input] = &[Input { table: TableId::AirLossTotals, columns: &[], keyed: false }];
 
-pub static REGIONS_DATASET: Dataset = Dataset {
+pub(crate) static REGIONS_DATASET: Dataset = Dataset {
     descriptor: &LOSS_REGIONS,
     inputs: INPUTS,
     stored: Stored::Nothing,
@@ -53,7 +53,7 @@ pub static REGIONS_DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(LossChoices::new(Axis::Region, Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
 };
 
-pub static CAUSES_DATASET: Dataset = Dataset {
+pub(crate) static CAUSES_DATASET: Dataset = Dataset {
     descriptor: &LOSS_CAUSES,
     inputs: INPUTS,
     stored: Stored::Nothing,
@@ -74,7 +74,7 @@ pub static REGION_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 
-pub static CAUSE_CHOICES: Choices = Choices {
+pub(crate) static CAUSE_CHOICES: Choices = Choices {
     dataset: &LOSS_CAUSES,
     key: "",
     label: "name",
@@ -89,7 +89,7 @@ pub static CAUSE_CHOICES: Choices = Choices {
 pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Air Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
 pub const CAUSES: OptionSpec = OptionSpec { name: "causes", label: "Loss Causes", kind: OptionKind::Rows(&CAUSE_CHOICES) };
 
-pub fn cause_label(cause: u32) -> String {
+pub(crate) fn cause_label(cause: u32) -> String {
     match cause_name(cause) {
         Some(name) => name.to_owned(),
         None => format!("Cause {cause} (Unproved)"),
@@ -109,7 +109,7 @@ pub static STRATEGIC_REGIONS: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while WeatherRegions is not complete; a region absent from the recording's strategic region definitions is named Region <id> as partial with why",
 };
 
-pub static STRATEGIC_DATASET: Dataset = Dataset {
+pub(crate) static STRATEGIC_DATASET: Dataset = Dataset {
     descriptor: &STRATEGIC_REGIONS,
     inputs: &[Input { table: TableId::WeatherRegions, columns: &[], keyed: false }],
     stored: Stored::Nothing,
@@ -118,7 +118,7 @@ pub static STRATEGIC_DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(LossChoices::new(Axis::Strategic, Arc::clone(&facts.names), Arc::clone(&facts.definitions)).showing(facts.show_hidden)),
 };
 
-pub static STRATEGIC_CHOICES: Choices = Choices {
+pub(crate) static STRATEGIC_CHOICES: Choices = Choices {
     dataset: &STRATEGIC_REGIONS,
     key: "",
     label: "name",
@@ -130,7 +130,7 @@ pub static STRATEGIC_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 
-pub const PICKED_REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&STRATEGIC_CHOICES) };
+pub(crate) const PICKED_REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&STRATEGIC_CHOICES) };
 
 pub fn picked(options: &Options) -> Vec<u32> {
     options.rows(PICKED_REGIONS.name).iter().filter_map(|key| key.parse::<u32>().ok()).collect()
@@ -171,7 +171,7 @@ fn columns(axis: Axis) -> Vec<Column> {
     axis.descriptor().columns.iter().map(|c| Column::new(c.key, c.label)).collect()
 }
 
-pub struct LossChoices {
+pub(crate) struct LossChoices {
     axis: Axis,
     names: Arc<Names>,
     definitions: Arc<Definitions>,

@@ -442,7 +442,7 @@ struct Service {
     departed: f64,
     cars: Vec<usize>,
 }
-pub type RouteGeometry = Arc<(super::railways::TrainRoute, Vec<f32>)>;
+pub(crate) type RouteGeometry = Arc<(super::railways::TrainRoute, Vec<f32>)>;
 
 #[derive(Clone)]
 struct Route {

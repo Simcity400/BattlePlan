@@ -26,7 +26,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 
-pub const SEASON_COLUMNS: usize = 8;
+pub(crate) const SEASON_COLUMNS: usize = 8;
 pub fn tree_fade(defines: &MapDefines, height: f32) -> f32 {
     let [near, far] = defines.tree_fade;
     if height > far {
@@ -35,7 +35,7 @@ pub fn tree_fade(defines: &MapDefines, height: f32) -> f32 {
     1.0 - (height.max(near) - near) / (far - near)
 }
 
-pub fn mapobject_name(index: u8) -> String {
+pub(crate) fn mapobject_name(index: u8) -> String {
     format!("mapobject_{index}")
 }
 
@@ -103,7 +103,7 @@ impl TreeImage<'_> {
     }
 }
 
-pub fn rotation_for(index: u32) -> f32 {
+pub(crate) fn rotation_for(index: u32) -> f32 {
     let counter = 0xae66_136bu32.wrapping_add(index);
     let mut state = 0xd4b5_37a3u32.wrapping_sub(counter.wrapping_mul(0x4ad6_85b3));
     state = (state ^ (state >> 8)).wrapping_add(0x68e3_1da4);
@@ -349,7 +349,7 @@ pub struct TreeMask {
 
 const RIVER_INDEX_LIMIT: u8 = 254;
 
-pub fn tree_mask(rivers: &IndexedImage) -> io::Result<TreeMask> {
+pub(crate) fn tree_mask(rivers: &IndexedImage) -> io::Result<TreeMask> {
     let (width, height) = (rivers.width as usize, rivers.height as usize);
     if width < 2 || height < 2 || rivers.indices.len() != width * height {
         return Err(invalid(format!(

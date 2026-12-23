@@ -3,30 +3,30 @@ use std::sync::Arc;
 use widget_data::Art;
 
 pub use widget_data::art::FLAG_PREFIX;
-pub const EQUIPMENT_SPRITE_PREFIX: &str = "equipment/1/sprite/";
-pub const EQUIPMENT_PATH_PREFIX: &str = "equipment/1/path/";
-pub const EQUIPMENT_UNRESOLVED_PREFIX: &str = "equipment/1/unresolved/";
+pub(crate) const EQUIPMENT_SPRITE_PREFIX: &str = "equipment/1/sprite/";
+pub(crate) const EQUIPMENT_PATH_PREFIX: &str = "equipment/1/path/";
+pub(crate) const EQUIPMENT_UNRESOLVED_PREFIX: &str = "equipment/1/unresolved/";
 pub const UNIT_PREFIX: &str = "unit/1/";
-pub const SPRITE_PREFIX: &str = "sprite/1/";
-pub const FIRST_SPRITE_PREFIX: &str = "first-sprite/1/";
-pub const PORTRAIT_PREFIX: &str = "portrait/1/";
-pub const RESOURCE_PREFIX: &str = "resource/1/";
-pub const TEXT_ICON_PREFIX: &str = "text-icon/1/";
-pub const TEMPLATE_PREFIX: &str = "template/1/";
-pub const STAND_IN_PREFIX: &str = "stand-in/1/";
-pub const BADGE_PREFIX: &str = "badge/1/";
-pub const ALPHA_PREFIX: &str = "alpha/1/";
+pub(crate) const SPRITE_PREFIX: &str = "sprite/1/";
+pub(crate) const FIRST_SPRITE_PREFIX: &str = "first-sprite/1/";
+pub(crate) const PORTRAIT_PREFIX: &str = "portrait/1/";
+pub(crate) const RESOURCE_PREFIX: &str = "resource/1/";
+pub(crate) const TEXT_ICON_PREFIX: &str = "text-icon/1/";
+pub(crate) const TEMPLATE_PREFIX: &str = "template/1/";
+pub(crate) const STAND_IN_PREFIX: &str = "stand-in/1/";
+pub(crate) const BADGE_PREFIX: &str = "badge/1/";
+pub(crate) const ALPHA_PREFIX: &str = "alpha/1/";
 
 pub const FALLBACK: &str = "GFX_default_fallback_texture";
 pub const IDEA_UNKNOWN: &str = "GFX_idea_unknown";
 pub const GOAL_UNKNOWN: &str = "GFX_goal_unknown";
 pub const DECISION_UNKNOWN: &str = "GFX_decision_unknown";
-pub const TRAIT_UNKNOWN: &str = "GFX_trait_unknown";
-pub const PORTRAIT_UNKNOWN: &str = "GFX_portrait_unknown";
-pub const UNIT_UNKNOWN: &str = "GFX_unit_category_unknown";
+pub(crate) const TRAIT_UNKNOWN: &str = "GFX_trait_unknown";
+pub(crate) const PORTRAIT_UNKNOWN: &str = "GFX_portrait_unknown";
+pub(crate) const UNIT_UNKNOWN: &str = "GFX_unit_category_unknown";
 pub const EVENT_UNKNOWN: &str = "GFX_report_event_PLACEHOLDER";
 
-pub const EQUIPMENT_TYPE_ABSENT_REASON: &str = "No equipment type icon sprite is defined in the recording's content";
+pub(crate) const EQUIPMENT_TYPE_ABSENT_REASON: &str = "No equipment type icon sprite is defined in the recording's content";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EquipmentIcon<'a> {

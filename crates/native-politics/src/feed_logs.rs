@@ -24,56 +24,56 @@ use widget_data::{Bound, Fixed, Reason, Text, TextValue, Value};
 
 use crate::occurrence::{self, Aim, DecisionScope, Naming};
 
-pub const SCRIPT_EVENT: u8 = 8;
-pub const NEWS_EVENT: u8 = 9;
-pub const EVENT_OPTION: u8 = 10;
+pub(crate) const SCRIPT_EVENT: u8 = 8;
+pub(crate) const NEWS_EVENT: u8 = 9;
+pub(crate) const EVENT_OPTION: u8 = 10;
 pub const SELECTED: u8 = 11;
 pub const REMOVED: u8 = 12;
 pub const CANCELLED: u8 = 13;
 pub const TIMED_OUT: u8 = 14;
-pub const ACTIVATED: u8 = 15;
+pub(crate) const ACTIVATED: u8 = 15;
 pub const COMPLETED: u8 = 16;
-pub const REENABLED: u8 = 18;
-pub const TIMEOUT_EFFECT: u8 = 22;
-pub const DURATION_CHANGED: u8 = 23;
+pub(crate) const REENABLED: u8 = 18;
+pub(crate) const TIMEOUT_EFFECT: u8 = 22;
+pub(crate) const DURATION_CHANGED: u8 = 23;
 
 pub const NO_TOKEN: &str = "The recording names no decision or event for this occurrence";
 pub const NO_COUNTRY: &str = "The recording names no country for this occurrence";
-pub const NO_TARGET: &str = "The decision has no target country";
-pub const NO_SENDER: &str = "The event has no separate sender";
-pub const NO_DESCRIPTION: &str = "The event has no description in the recording's content";
-pub const OPENED_BEFORE: &str = "The occurrence opened before its first recorded event";
-pub const NOT_AN_OCCURRENCE: &str = "Not applicable to one of the occurrence's events";
-pub const NO_CHOICE: &str = "No choice was recorded by this date";
-pub const AWAITING: &str = "Awaiting choice";
-pub const EXPIRED: &str = "Expired without a choice";
+pub(crate) const NO_TARGET: &str = "The decision has no target country";
+pub(crate) const NO_SENDER: &str = "The event has no separate sender";
+pub(crate) const NO_DESCRIPTION: &str = "The event has no description in the recording's content";
+pub(crate) const OPENED_BEFORE: &str = "The occurrence opened before its first recorded event";
+pub(crate) const NOT_AN_OCCURRENCE: &str = "Not applicable to one of the occurrence's events";
+pub(crate) const NO_CHOICE: &str = "No choice was recorded by this date";
+pub(crate) const AWAITING: &str = "Awaiting choice";
+pub(crate) const EXPIRED: &str = "Expired without a choice";
 pub const NO_OPTIONS: &str = "The event offers no choice";
 pub const UNSEEN: &str = "The recording does not show whether this event waited for a choice";
-pub const NOT_WRITTEN: &str = "The game writes this description only when it shows the event to a player";
+pub(crate) const NOT_WRITTEN: &str = "The game writes this description only when it shows the event to a player";
 const WINDOW_UNKNOWN: u8 = 0;
 const WINDOW_NOT_SHOWN: u8 = 1;
 pub const STOPPED: &str = "The recording stopped following this event before it was answered or expired";
 pub const UNSEEN_END: &str = "The recording did not see this event answered or expire";
 
-pub fn past_due(due: i64, hour: i64) -> bool {
+pub(crate) fn past_due(due: i64, hour: i64) -> bool {
     due.div_euclid(24) < hour.div_euclid(24)
 }
-pub const NO_OPTION: &str = "The chosen option was not recorded";
+pub(crate) const NO_OPTION: &str = "The chosen option was not recorded";
 pub const NO_PLACE: &str = "No target state";
 pub const PLACE_NOT_RECORDED: &str = "Target state not recorded";
 
 pub const TAKEN: &str = "Taken";
 pub const ACTIVE: &str = "Active";
-pub const AVAILABLE_WORD: &str = "Available";
+pub(crate) const AVAILABLE_WORD: &str = "Available";
 pub const DONE: &str = "Completed";
-pub const FAILED_WORD: &str = "Failed";
-pub const ABORTED_WORD: &str = "Aborted";
-pub const CANCELLED_WORD: &str = "Cancelled";
-pub const TIMED_OUT_WORD: &str = "Timed out";
-pub const REMOVED_WORD: &str = "Removed";
-pub const REENABLE_COOLDOWN_WORD: &str = "Re-enable cooldown";
+pub(crate) const FAILED_WORD: &str = "Failed";
+pub(crate) const ABORTED_WORD: &str = "Aborted";
+pub(crate) const CANCELLED_WORD: &str = "Cancelled";
+pub(crate) const TIMED_OUT_WORD: &str = "Timed out";
+pub(crate) const REMOVED_WORD: &str = "Removed";
+pub(crate) const REENABLE_COOLDOWN_WORD: &str = "Re-enable cooldown";
 pub const CHOSEN: &str = "Chosen";
-pub const FIRED_AGAIN: &str = "Fired again \u{b7} the event awaiting choice was kept";
+pub(crate) const FIRED_AGAIN: &str = "Fired again \u{b7} the event awaiting choice was kept";
 
 const FEED_FIELDS: [&str; 21] = [
     "hour",
@@ -155,7 +155,7 @@ pub static DECISIONS: Descriptor = Descriptor {
     missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap and an active decision's status becomes not recorded until its next event; a decision whose opening came before the stretch is begun at its first recorded event, saying so; when country appearance or political parties are unavailable at the hour, decision names are marked partial because overrides could not be checked; when event feed history is absent, incomplete or refused, mission lifecycle states are not recorded naming why; on a partial feed read, costs are withheld",
 };
 
-pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECISIONS, inputs: &DECISION_INPUTS, kind: Kind::Log, seed: Seed::RunStart, open: open_decisions, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Concatenate, dataset::form::Served::Hours).display(&["decision", "category", "place", "token", "price"])) };
+pub(crate) static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECISIONS, inputs: &DECISION_INPUTS, kind: Kind::Log, seed: Seed::RunStart, open: open_decisions, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Concatenate, dataset::form::Served::Hours).display(&["decision", "category", "place", "token", "price"])) };
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
@@ -184,7 +184,7 @@ pub static CHOICES: Descriptor = Descriptor {
     missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap, and an event still awaiting a choice has its choice not recorded from then until its next recorded event; an event still awaiting when a session joins the one before it goes on in the joining session when the game it took up still holds the same pending event, and is not recorded, naming the join, when it does not; an option chosen for an event fired before the branch is begun as its own occurrence, saying so; an event the recording never saw the game hold for a choice has its choice not recorded naming why; when an event definition, title, description or option text is absent, ambiguous or uses unexpanded scripted text, the cell is partial or not recorded naming why",
 };
 
-pub static CHOICES_DATASET: StreamDataset = StreamDataset { descriptor: &CHOICES, inputs: &CHOICE_INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open: open_choices, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["event", "option", "description", "letter", "token"])) };
+pub(crate) static CHOICES_DATASET: StreamDataset = StreamDataset { descriptor: &CHOICES, inputs: &CHOICE_INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open: open_choices, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["event", "option", "description", "letter", "token"])) };
 
 pub mod decision {
     pub const DATE: usize = 0;
@@ -194,10 +194,10 @@ pub mod decision {
     pub const TARGET: usize = 4;
     pub const STATUS: usize = 5;
     pub const TIMER: usize = 6;
-    pub const TIMER_FROM: usize = 7;
+    pub(crate) const TIMER_FROM: usize = 7;
     pub const COUNTRY: usize = 8;
-    pub const PP_COST: usize = 9;
-    pub const CP_COST: usize = 10;
+    pub(crate) const PP_COST: usize = 9;
+    pub(crate) const CP_COST: usize = 10;
     pub const ART: usize = 11;
     pub const PLACE: usize = 12;
     pub const TOKEN: usize = 13;
@@ -212,10 +212,10 @@ pub mod choice {
     pub const OPTION: usize = 4;
     pub const RESOLVED: usize = 5;
     pub const COUNTRY: usize = 6;
-    pub const SENDER: usize = 7;
+    pub(crate) const SENDER: usize = 7;
     pub const DESCRIPTION: usize = 8;
     pub const ART: usize = 9;
-    pub const LETTER: usize = 10;
+    pub(crate) const LETTER: usize = 10;
     pub const TOKEN: usize = 11;
     pub const EXPIRES: usize = 12;
 }
@@ -663,7 +663,7 @@ pub(crate) fn option_key(token: Option<&str>, ordinal: Option<i64>) -> NameKey {
     NameKey::List(vec![optional_text(token), ordinal])
 }
 
-pub fn option_letter(ordinal: u64) -> String {
+pub(crate) fn option_letter(ordinal: u64) -> String {
     let mut letters = Vec::new();
     let mut at = ordinal.saturating_add(1);
     while at > 0 {
@@ -1065,7 +1065,7 @@ struct Occurrence {
     named: NameKey,
 }
 
-pub struct FeedLog {
+pub(crate) struct FeedLog {
     which: Which,
     out: LogOut,
     definitions: Arc<Definitions>,

@@ -76,7 +76,7 @@ const SORTED_ENTRIES: [(u32, usize); VALUE_COUNT] = {
     }
     entries
 };
-pub const CENSUS_KEYS: usize = VALUE_COUNT;
+pub(crate) const CENSUS_KEYS: usize = VALUE_COUNT;
 
 pub type Certificate = (u64, u64);
 
@@ -1796,7 +1796,7 @@ impl TaskForceStats {
         Self::capture_with_visibility(memory, original, true)
     }
 
-    pub fn capture_detection(memory: &impl Memory, original: ResultWord<usize>) -> Self {
+    pub(crate) fn capture_detection(memory: &impl Memory, original: ResultWord<usize>) -> Self {
         Self::capture_with_visibility(memory, original, false)
     }
 

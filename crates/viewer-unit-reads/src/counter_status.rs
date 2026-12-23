@@ -20,7 +20,7 @@ impl SupplyThresholds {
 
 }
 
-pub const MAXIMUM_FLOOR: i64 = 100;
+pub(crate) const MAXIMUM_FLOOR: i64 = 100;
 
 pub fn effective_maximum(recorded: i64) -> i64 {
     recorded.max(MAXIMUM_FLOOR)
@@ -155,7 +155,7 @@ pub fn supply_frame(supply_ratio: i64, thresholds: SupplyThresholds) -> Option<u
     }
 }
 
-pub fn supply_frame_interval(bounds: [i64; 2], thresholds: SupplyThresholds) -> SupplyFrame {
+pub(crate) fn supply_frame_interval(bounds: [i64; 2], thresholds: SupplyThresholds) -> SupplyFrame {
     let [low, high] = bounds;
     let first = supply_frame(low, thresholds);
     for threshold in [thresholds.very_low, thresholds.low, thresholds.show] {
@@ -215,7 +215,7 @@ pub fn stack_supply_frame(members: &[Member], thresholds: SupplyThresholds) -> S
     decided.unwrap_or(SupplyFrame::Hidden)
 }
 
-pub fn digin_frame(members: &[Member]) -> Option<u32> {
+pub(crate) fn digin_frame(members: &[Member]) -> Option<u32> {
     let mut any = false;
     let mut at_cap = true;
     for member in members {
@@ -229,7 +229,7 @@ pub fn digin_frame(members: &[Member]) -> Option<u32> {
     any.then(|| u32::from(at_cap))
 }
 
-pub fn order_glyphs(members: &[Member]) -> (Option<bool>, Option<bool>) {
+pub(crate) fn order_glyphs(members: &[Member]) -> (Option<bool>, Option<bool>) {
     let mut possible = 0b0001_u8;
     for member in members {
         if !member.grouped {

@@ -54,10 +54,6 @@ impl PassKey {
         self
     }
 
-    pub fn unformed(&self) -> Option<&str> {
-        self.unformed.as_deref()
-    }
-
     fn clear(&mut self) {
         self.bytes.clear();
         self.parts.clear();

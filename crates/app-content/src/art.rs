@@ -19,7 +19,7 @@ use widget_data::{ArtAtlas, ArtLook};
 
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
 
-pub fn load_stored((data, largest): (&Path, u32), name: &str, size: ArtSize) -> Result<Image, Unavailable> {
+pub(crate) fn load_stored((data, largest): (&Path, u32), name: &str, size: ArtSize) -> Result<Image, Unavailable> {
     let ([width, height], rgba) = app_base::theme_file::stored_rgba(data, name, largest).map_err(unavailable)?;
     let image = Image { name: name.to_owned(), width, height, rgba, fallback: None };
     Ok(if width > size[0] || height > size[1] { image.sized(contained([width, height], size)) } else { image })

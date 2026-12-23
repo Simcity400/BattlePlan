@@ -5,7 +5,7 @@ mod pose;
 pub use pose::{Free, Lens, PITCH_LIMIT, Pose};
 
 pub const FOV_Y: f32 = 0.785;
-pub const NEAR: f32 = 5.0;
+pub(crate) const NEAR: f32 = 5.0;
 pub const FAR: f32 = 4000.0;
 pub const WATER_HEIGHT: f32 = 9.5;
 
@@ -318,7 +318,7 @@ impl Camera {
         }
     }
 
-    pub fn turned_from(&self, other: &Camera) -> Option<(f32, f32)> {
+    pub(crate) fn turned_from(&self, other: &Camera) -> Option<(f32, f32)> {
         let turn = match (&self.pose, &other.pose) {
             (pose, other) if pose == other => Some(0.0),
             (Pose::Free(free), Pose::Free(other)) if free.lens == other.lens => {
@@ -338,7 +338,7 @@ impl Camera {
         turn.filter(|_| same).map(|turn| ((dx * dx + dz * dz).sqrt(), turn))
     }
 
-    pub fn free_moved_from(&self, other: &Camera) -> Option<(f32, f32)> {
+    pub(crate) fn free_moved_from(&self, other: &Camera) -> Option<(f32, f32)> {
         let (Pose::Free(free), Pose::Free(other_free)) = (&self.pose, &other.pose) else {
             return self.turned_from(other);
         };
@@ -528,7 +528,7 @@ impl Camera {
         self.project([world[0] + offset, world[1], world[2]], viewport)
     }
 
-    pub fn wrap_offset(&self, world: [f32; 3], viewport: [u32; 2]) -> f32 {
+    pub(crate) fn wrap_offset(&self, world: [f32; 3], viewport: [u32; 2]) -> f32 {
         self.wrap_offset_with(&self.view_projection(viewport), world, viewport)
     }
 
@@ -582,7 +582,7 @@ impl Camera {
         self.ray_at_ndc([x, y], viewport)
     }
 
-    pub fn pan_direction(&self, screen: [f32; 2], viewport: [u32; 2]) -> [f32; 3] {
+    pub(crate) fn pan_direction(&self, screen: [f32; 2], viewport: [u32; 2]) -> [f32; 3] {
         let ray = self.pick_ray(screen, viewport);
         let Basis { right, up, .. } = self.basis();
         let across = right[0] * ray[0] + right[1] * ray[1] + right[2] * ray[2];
@@ -594,7 +594,7 @@ impl Camera {
         ]
     }
 
-    pub fn ray_at_ndc(&self, [x, y]: [f32; 2], viewport: [u32; 2]) -> [f32; 3] {
+    pub(crate) fn ray_at_ndc(&self, [x, y]: [f32; 2], viewport: [u32; 2]) -> [f32; 3] {
         let lens = self.lens_for(viewport);
         let tangent = (lens.fov_y * 0.5).tan();
         let reciprocal_w = 1.0 / (1.0 / lens.near);
@@ -755,7 +755,7 @@ impl Camera {
         frustum::bounds(&self.reach_points(viewport, range, band))
     }
 
-    pub fn reach_points(&self, viewport: [u32; 2], range: f32, band: [f32; 2]) -> Vec<[f32; 3]> {
+    pub(crate) fn reach_points(&self, viewport: [u32; 2], range: f32, band: [f32; 2]) -> Vec<[f32; 3]> {
         let near = self.lens().near;
         let corners = frustum::corners(self, viewport, near, range.max(near));
         frustum::in_band(&corners, band[0], band[1])
@@ -865,7 +865,7 @@ fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -899,9 +899,9 @@ pub struct Slack {
 impl Slack {
     pub const NONE: Self = Self { pad: 0.0, turn: 0.0 };
 
-    pub const PAN: Self = Self { pad: PAD, turn: 0.0 };
+    pub(crate) const PAN: Self = Self { pad: PAD, turn: 0.0 };
 
-    pub const TURNING: Self = Self { pad: PAD, turn: TURN };
+    pub(crate) const TURNING: Self = Self { pad: PAD, turn: TURN };
 
     pub fn at(self, distance: f32) -> f32 {
         self.pad + self.turn * distance

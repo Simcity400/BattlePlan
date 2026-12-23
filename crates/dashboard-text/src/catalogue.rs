@@ -63,7 +63,7 @@ impl<T> CachedResult<T> {
         self.get_or_init_shared(|| read().map(Arc::new))
     }
 
-    pub fn get_or_init_shared(&self, read: impl FnOnce() -> io::Result<Arc<T>>) -> io::Result<Arc<T>> {
+    pub(crate) fn get_or_init_shared(&self, read: impl FnOnce() -> io::Result<Arc<T>>) -> io::Result<Arc<T>> {
         let mut value = self.value.lock().unwrap_or_else(|error| error.into_inner());
         if value.is_none() {
             let (result, noted) = capture(read);
@@ -134,7 +134,7 @@ pub fn created_gui_sprite<'a>(
         .map_err(|why| invalid(format!("{name} is not declared, and its fallback: {why}")))
 }
 
-pub fn text_icon_sprite<'a>(
+pub(crate) fn text_icon_sprite<'a>(
     sprites: &'a SpriteSet,
     alias: &str,
 ) -> io::Result<&'a content_reader_gfx::gfx::SpriteType> {
@@ -274,7 +274,7 @@ impl Refusals {
             .collect()
     }
 
-    pub fn counted_diagnostic_lines(&self, what: &str) -> Vec<(String, usize)> {
+    pub(crate) fn counted_diagnostic_lines(&self, what: &str) -> Vec<(String, usize)> {
         self.0
             .iter()
             .map(|(reason, identities)| {
@@ -485,8 +485,6 @@ pub struct Catalogue {
             BTreeSet<String>,
         )>,
     >,
-    presentation_localisation:
-        content_reader_layers::content::ByMode<Once<(Result<Arc<Localisation>, String>, BTreeSet<String>)>>,
     pub gui_decode: Result<content_reader_image::native::Decode, String>,
     pub verification: Vec<String>,
     pub warnings: Vec<String>,
@@ -520,28 +518,6 @@ impl Catalogue {
         });
         content_reader_layers::content::credit_overlay_refusals(fallbacks);
         guis.as_deref().map_err(invalid)
-    }
-
-    pub fn presentation_localisation(&self) -> io::Result<Arc<Localisation>> {
-        let layers = &self.content.layers;
-        if !layers.presentation().shows_visual_mods() {
-            return Ok(Arc::clone(&self.localisation));
-        }
-        let (localisation, fallbacks) = self.presentation_localisation.current().get_or_init(|| {
-            let (localisation, fallbacks) =
-                content_reader_layers::content::observe_overlay_refusals(|| {
-                    layers.artwork("localisation", |stack| {
-                        use content_reader_localisation::localisation::{read, read_shared};
-                        read_shared(stack, &self.localisation.language, read)
-                    })
-                });
-            (
-                localisation.map_err(|error| error.to_string()),
-                fallbacks,
-            )
-        });
-        content_reader_layers::content::credit_overlay_refusals(fallbacks);
-        localisation.clone().map_err(invalid)
     }
 
 
@@ -613,7 +589,6 @@ impl Catalogue {
             localisation,
             sprites,
             guis: Default::default(),
-            presentation_localisation: Default::default(),
             gui_decode,
             verification,
             warnings,
@@ -693,7 +668,7 @@ impl Catalogue {
         })
     }
 
-    pub fn has_presentation_key(&self, key: &str) -> bool {
+    pub(crate) fn has_presentation_key(&self, key: &str) -> bool {
         let key = key.split('\0').next().unwrap_or_default();
         if key.is_empty() || self.localisation.get(key).is_some() {
             return true;
@@ -747,7 +722,7 @@ impl Catalogue {
 
 
 
-    pub fn cached_states(&self) -> Result<&crate::scripted_text::StateContent, String> {
+    pub(crate) fn cached_states(&self) -> Result<&crate::scripted_text::StateContent, String> {
         used(Reader::States);
         self.state_content
             .get_or_init(|| {
@@ -763,7 +738,7 @@ impl Catalogue {
     }
 
 
-    pub fn refuse_finding(&self, finding: Finding) {
+    pub(crate) fn refuse_finding(&self, finding: Finding) {
         note_own(&finding.message, &finding.subject);
         if isolated() {
             return;
@@ -782,7 +757,7 @@ impl Catalogue {
             .collect()
     }
 
-    pub fn refusal_entries(&self) -> Vec<(String, Option<usize>)> {
+    pub(crate) fn refusal_entries(&self) -> Vec<(String, Option<usize>)> {
         let texts = |refused: &Refusals| -> Vec<(String, Option<usize>)> {
             refused
                 .counted_diagnostic_lines("texts are not shown")
@@ -807,7 +782,7 @@ impl Catalogue {
         lines
     }
 
-    pub fn reader_warning_lines(&self) -> Vec<String> {
+    pub(crate) fn reader_warning_lines(&self) -> Vec<String> {
         if let Some(readers) = reporting(|own| own.readers.clone()) {
             return self.used_reader_warning_lines(&readers);
         }
@@ -893,7 +868,7 @@ pub fn read_texture(layers: &ResolvedLayers, path: &str, decode: Decode) -> io::
 
 
 
-pub fn gui_texture(layers: &ResolvedLayers, name: &[u8], decode: Decode) -> io::Result<Rgba8Image> {
+pub(crate) fn gui_texture(layers: &ResolvedLayers, name: &[u8], decode: Decode) -> io::Result<Rgba8Image> {
     layers.artwork(
         &format!("texture {}", String::from_utf8_lossy(name)),
         |stack| stack_gui_texture(stack, name, decode),
@@ -968,7 +943,7 @@ fn strip_frame(sprite: &content_reader_gfx::gfx::SpriteType, frame: u32) -> bool
     }
 }
 
-pub fn sprite_artwork<T>(
+pub(crate) fn sprite_artwork<T>(
     layers: &ResolvedLayers,
     sprite: &content_reader_gfx::gfx::SpriteType,
     mut render: impl FnMut(&ResolvedLayers, &content_reader_gfx::gfx::SpriteType) -> io::Result<T>,
@@ -997,7 +972,7 @@ pub fn recorded_sprites(layers: &ResolvedLayers) -> Arc<Result<SpriteSet, String
     }))
 }
 
-pub fn sprite_image_key(
+pub(crate) fn sprite_image_key(
     sprite: &content_reader_gfx::gfx::SpriteType,
     decode: Decode,
     frame: u32,
@@ -1017,17 +992,11 @@ pub fn sprite_image_key(
 type ImageEntry = Once<(Result<String, String>, BTreeSet<String>)>;
 
 #[derive(Default)]
-pub struct SpriteImages {
+pub(crate) struct SpriteImages {
     entries: Mutex<BTreeMap<String, Arc<ImageEntry>>>,
 }
 
 impl SpriteImages {
-    pub fn contains(&self, key: &str) -> bool {
-        self.entries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .contains_key(key)
-    }
 
     fn get(&self, key: String, render: impl FnOnce() -> io::Result<String>) -> io::Result<String> {
         let slot = Arc::clone(

@@ -3,7 +3,7 @@ use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use engine_native::ccountry;
 use crate::{cgraphical_map, cin_game_idler, nproject_cprogram, nproject_cprogram_status};
 
-pub const FACILITY_FLAG: usize = 0x175b;
+pub(crate) const FACILITY_FLAG: usize = 0x175b;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

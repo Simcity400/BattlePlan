@@ -15,8 +15,6 @@ static PREPARED: AtomicUsize = AtomicUsize::new(0);
 static PATCHED: AtomicBool = AtomicBool::new(false);
 static FORWARDED: AtomicBool = AtomicBool::new(false);
 static ORIGINAL: [AtomicUsize; MUTATIONS.len()] = [const { AtomicUsize::new(0) }; MUTATIONS.len()];
-#[cfg(feature = "order_membership_oracle")]
-static HOOK_READS: AtomicU64 = AtomicU64::new(0);
 static CALLS: collector_primitives::asymmetric::CallCounters<{ MUTATIONS.len() }> =
     collector_primitives::asymmetric::CallCounters::new();
 static GLOBAL_REVOCATIONS: AtomicU64 = AtomicU64::new(0);
@@ -86,7 +84,7 @@ impl Hooks {
     /// The runtime owns the authenticated image and this patch family's lifetime.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, String> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "order_membership_changes") {
+        {
             let callbacks = [
                 invalidate as *const () as usize,
                 add_root as *const () as usize,
@@ -188,8 +186,6 @@ fn mark(index: usize, first: usize, _second: usize) -> Notification<'static> {
     CALLS.bump(index);
     let memory = unsafe { LiveMemory::new() };
     match receiver_group(MUTATIONS[index].1, first, |address| {
-        #[cfg(feature = "order_membership_oracle")]
-        HOOK_READS.fetch_add(1, Ordering::Relaxed);
         engine_native_memory::read::<u64>(&memory, address)
     }) {
         Some(group) => GROUPS.notify(group),
@@ -252,10 +248,6 @@ pub fn status() -> impl serde::Serialize {
     })
 }
 
-#[cfg(feature = "order_membership_oracle")]
-pub fn hook_reads() -> u64 {
-    HOOK_READS.load(Ordering::Relaxed)
-}
 
 #[cfg(test)]
 mod tests {

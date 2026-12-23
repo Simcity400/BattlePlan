@@ -4,7 +4,7 @@ pub use engine_build::*;
 
 pub const FIXED_MODIFIER_GAP: u32 = 0x29a;
 
-pub fn version_banner(read_only_data: &[&[u8]]) -> Verified<String> {
+pub(crate) fn version_banner(read_only_data: &[&[u8]]) -> Verified<String> {
     let mut found = None;
     for data in read_only_data {
         for at in memchr::memmem::find_iter(data, b" v") {

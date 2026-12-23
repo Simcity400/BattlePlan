@@ -145,7 +145,7 @@ impl DrawPacket {
 }
 
 #[derive(Default)]
-pub struct EntitySimulations(
+pub(crate) struct EntitySimulations(
     BTreeMap<String, BTreeMap<(viewer_models::entity_animation::EventKey, usize), EntityRuntime>>,
 );
 

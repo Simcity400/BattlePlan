@@ -8,7 +8,7 @@ use crate::targeting::Role;
 use crate::{Weapon, gunnery, ratio, rounded, scaled};
 use game_base::fixed5::SCALE;
 
-pub const FULLY_SPOTTED: i64 = 100 * SCALE;
+pub(crate) const FULLY_SPOTTED: i64 = 100 * SCALE;
 const NIGHT_FROM: i64 = 80_000;
 const EXPONENTIALS: [i64; 44] = [
     2,
@@ -508,7 +508,7 @@ fn air_spotting(hunting: &Hunting, side: &Side<'_>, visible: Levels) -> i64 {
     scaled(diminishing(scaled(scaled(seen, side.air_reach), hunting.air_detection)), hunting.from_air)
 }
 
-pub fn base_spotting(rules: &Rules, region: &Region, side: &Side<'_>, prey: Prey<'_>) -> BaseSpotting {
+pub(crate) fn base_spotting(rules: &Rules, region: &Region, side: &Side<'_>, prey: Prey<'_>) -> BaseSpotting {
     let hunting = &rules.hunting;
     let visible = match prey {
         Prey::TaskForce(force) => force.visibility(hunting),
@@ -554,7 +554,7 @@ fn search_factor(hunting: &Hunting, side: &Side<'_>, force: &TaskForce<'_>) -> i
     if force.supply < SCALE { scaled(factor, force.supply) } else { factor }
 }
 
-pub fn pursuit(rules: &Rules, side: &Side<'_>, force: &TaskForce<'_>, prey: Prey<'_>, darkness: i64) -> Pursuit {
+pub(crate) fn pursuit(rules: &Rules, side: &Side<'_>, force: &TaskForce<'_>, prey: Prey<'_>, darkness: i64) -> Pursuit {
     let hunting = &rules.hunting;
     let search = search_factor(hunting, side, force);
     let own_factor = force.detection_factor();
@@ -711,7 +711,7 @@ pub fn stands(rules: &Rules, force: &TaskForce<'_>, enemy: &Might) -> Choice {
     if force.risk == Risk::AlwaysEngage || bold.saturating_mul(odds) >= SCALE * SCALE { Choice::Fights } else { Choice::Runs }
 }
 
-pub fn convoys_caught(rules: &Rules, force: &TaskForce<'_>, convoys: &Convoys, dice: &mut Dice) -> i32 {
+pub(crate) fn convoys_caught(rules: &Rules, force: &TaskForce<'_>, convoys: &Convoys, dice: &mut Dice) -> i32 {
     let hunting = &rules.hunting;
     let seen = force.detection(force.detection_factor()).surface;
     let share = scaled(seen, hunting.convoys_found) + scaled(dice.roll() - 50_000, hunting.convoys_found_luck);
@@ -720,7 +720,7 @@ pub fn convoys_caught(rules: &Rules, force: &TaskForce<'_>, convoys: &Convoys, d
     i32::try_from(caught).unwrap_or(convoys.count)
 }
 
-pub fn escort_positioning(rules: &Rules, own_dominance: i64, rival_dominance: i64) -> i64 {
+pub(crate) fn escort_positioning(rules: &Rules, own_dominance: i64, rival_dominance: i64) -> i64 {
     let hunting = &rules.hunting;
     let needed = if hunting.control_threshold < SCALE {
         ratio(scaled(hunting.control_threshold, rival_dominance), SCALE - hunting.control_threshold)
@@ -735,7 +735,7 @@ pub fn escort_positioning(rules: &Rules, own_dominance: i64, rival_dominance: i6
     scaled(share.min(SCALE), hunting.escort_positioning)
 }
 
-pub fn ships_at_start(rules: &Rules, force: &TaskForce<'_>, battle_hours: i32) -> usize {
+pub(crate) fn ships_at_start(rules: &Rules, force: &TaskForce<'_>, battle_hours: i32) -> usize {
     let hunting = &rules.hunting;
     if force.ships.is_empty() || battle_hours >= 2 {
         return 0;
@@ -761,7 +761,7 @@ pub fn arrival_hours(rules: &Rules, force: &TaskForce<'_>) -> i32 {
     i32::try_from(rounded(ratio(hours, coordination))).unwrap_or(i32::MAX)
 }
 
-pub fn line_up(rules: &Rules, force: &TaskForce<'_>, battle_hours: i32, dice: &mut Dice) -> Vec<i32> {
+pub(crate) fn line_up(rules: &Rules, force: &TaskForce<'_>, battle_hours: i32, dice: &mut Dice) -> Vec<i32> {
     let present = ships_at_start(rules, force, battle_hours);
     if present == force.ships.len() {
         return vec![0; present];

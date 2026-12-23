@@ -30,7 +30,7 @@ pub(crate) struct Memo {
 }
 
 impl Memo {
-    pub fn try_with_scratch() -> std::io::Result<Self> {
+    pub(crate) fn try_with_scratch() -> std::io::Result<Self> {
         Ok(Self {
             worker: true,
             inner: InnerMemo::try_with_scratch()?,
@@ -68,12 +68,12 @@ impl Memo {
     }
 }
 
-pub fn read_outer(memory: &impl Memory, root: usize) -> Result<Map, &'static str> {
+pub(crate) fn read_outer(memory: &impl Memory, root: usize) -> Result<Map, &'static str> {
     Map::read(memory, root + ROUTE_MAP, OUTER_STRIDE, 4)
 }
 
 #[derive(Default)]
-pub struct InnerMemo {
+pub(crate) struct InnerMemo {
     parent: Option<u32>,
     map: Option<Map>,
     parents: std::collections::HashMap<u32, Option<Map>>,
@@ -82,7 +82,7 @@ pub struct InnerMemo {
 }
 
 impl InnerMemo {
-    pub fn try_with_scratch() -> std::io::Result<Self> {
+    pub(crate) fn try_with_scratch() -> std::io::Result<Self> {
         Ok(Self {
             worker: true,
             ..Self::default()
@@ -129,7 +129,7 @@ impl InnerMemo {
     }
 }
 
-pub fn read_edge_buffer(
+pub(crate) fn read_edge_buffer(
     memory: &impl Memory,
     base: usize,
     outer: &Map,

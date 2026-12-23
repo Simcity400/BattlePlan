@@ -163,8 +163,7 @@ impl Hooks {
     pub unsafe fn new(memory: &impl Memory, base: usize) -> Result<Self, String> {
         let mut hooks = Vec::new();
         let mut located = [(0, [0; 16]); SITES];
-        if cfg!(feature = "mission_changes")
-            && MUTATIONS.iter().zip(&mut located).all(|(site, slot)| {
+        if MUTATIONS.iter().zip(&mut located).all(|(site, slot)| {
                 collector_hooks::located_hook(base, site.rva)
                     .map(|code| *slot = code)
                     .is_ok()
@@ -187,11 +186,7 @@ impl Hooks {
             ground_crews: unsafe { crate::ground_crew_changes::Hooks::new(memory, base) }?,
             detection: unsafe { crate::air_detection_changes::Hooks::new(memory, base) }?,
             naval_map: unsafe { crate::naval_map_changes::Hooks::new(memory, base) }?,
-            fleet_regions: if cfg!(feature = "mission_changes") {
-                unsafe { collector_observers::fleet_region_changes::Hooks::new(memory, base) }?
-            } else {
-                collector_observers::fleet_region_changes::Hooks::disabled()
-            },
+            fleet_regions: unsafe { collector_observers::fleet_region_changes::Hooks::new(memory, base) }?,
         })
     }
     pub fn set_enabled(&mut self, enabled: bool) -> Result<bool, String> {

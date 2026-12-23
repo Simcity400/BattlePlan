@@ -8,12 +8,12 @@ use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::clock::{NO_COMMANDS_REASON, Stretch, put_stretch, take_stretch};
 
-pub const NO_PLAYER: &str = "No player's pause or speed command was seen making this change: the game made it, or the recording could not tell whose command did.";
+pub(crate) const NO_PLAYER: &str = "No player's pause or speed command was seen making this change: the game made it, or the recording could not tell whose command did.";
 pub const OBSERVER: &str = "The player was observing, with no country.";
 pub const EARLIER: &str = "This part of the recording was made before pause and speed commands were recorded, so the player who made this change is not known.";
-pub const SPEED_UNRECORDED: &str = "The recorder did not yet keep game speed";
-pub const UNROSTERED_PLAYER: &str = "The player who made this change was not on the recorded player roster.";
-pub const UNROSTERED: &str = "The player who made this change was not on the recorded player roster, so their country is not known.";
+pub(crate) const SPEED_UNRECORDED: &str = "The recorder did not yet keep game speed";
+pub(crate) const UNROSTERED_PLAYER: &str = "The player who made this change was not on the recorded player roster.";
+pub(crate) const UNROSTERED: &str = "The player who made this change was not on the recorded player roster, so their country is not known.";
 
 #[derive(Clone, Copy, Default)]
 struct Hours {
@@ -57,7 +57,7 @@ pub const CHANGE: ColumnSpec = ColumnSpec::new("change", CellKind::Text, "The st
 pub const PLAYER: ColumnSpec = ColumnSpec::new("player", CellKind::Text, "The in-game name of the player whose pause or speed command made the change; not recorded where no player's command was seen making it").label("Player");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The holder slot of that player's country at the hour, named by the view through world.holders; not applicable for an observer").label("Country");
 
-pub static CLOCK_CHANGES: Descriptor = Descriptor {
+pub(crate) static CLOCK_CHANGES: Descriptor = Descriptor {
     name: "players.clock-changes",
     version: 6,
     title: "Pause and speed changes",

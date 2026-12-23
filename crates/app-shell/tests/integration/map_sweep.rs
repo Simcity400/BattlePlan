@@ -398,6 +398,25 @@ impl Drop for Scripted {
 }
 
 #[test]
+fn a_map_rendered_with_a_data_folder_keeps_its_map_data_there_and_not_in_the_users() {
+    let folder = std::env::temp_dir().join(format!("battleplan-map-data-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let (recording, data, users, picture) = (folder.join("map.battleplan"), folder.join("data"), folder.join("users"), folder.join("map.png"));
+    let game = common::map::world(&recording);
+    common::save_folders(&data, &game.game_dir, &game.user_dir);
+    let mut command = std::process::Command::new(common::battleplan());
+    command.arg("render").arg(&recording).args(["--target", "map", "--hour", "0", "--size", "640x360", "--out"]).arg(&picture).arg("--data").arg(&data);
+    command.env("BATTLEPLAN_CLI_SHIM", "1").env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
+    let out = command.envs(platform::redirect(&users, &users)).output().unwrap();
+    assert!(out.status.success() && picture.is_file(), "the map is pictured: {}", String::from_utf8_lossy(&out.stdout));
+    let kept = |profile: &Path| dashboard_core::config::Config::content_cache_dir_in(&platform::Folders::under(profile, profile)).unwrap().join("map-cache");
+    assert!(!common::files_in(&kept(&data)).is_empty(), "its map data is kept beside its settings");
+    assert!(!kept(&users).exists(), "none of it is in the user's own folder");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing() {
     use serde_json::json;
 
@@ -483,9 +502,11 @@ fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_t
             json!({ "measure": { "name": "map_load" } }),
             json!({ "app": { "Go": "Map" } }),
             json!({ "until-pictured": { "name": "map_load", "seconds": 60.0 } }),
+            json!({ "until-map-parts": { "seen": "reached", "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("pictured.json").to_string_lossy() }),
             json!({ "app": { "Campaign": [0, "Close"] } }),
-            json!({ "wait": 2000 }),
+            json!({ "until-map-parts": { "seen": "stopped", "seconds": 60.0 } }),
+            json!({ "until-map-parts": { "seen": "awaited", "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
             json!("release-map-parts"),
             json!("settle"),

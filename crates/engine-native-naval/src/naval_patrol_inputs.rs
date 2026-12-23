@@ -6,14 +6,14 @@ pub const CHANCE: usize = 0x78;
 pub const PROGRESS: usize = 0x80;
 pub const TARGET: usize = 0x88;
 pub const SURFACE_DETECTION: usize = 0x138;
-pub const CARRIER_DETECTION: usize = 0x160;
-pub const SUBMARINE_DETECTION: usize = 0x140;
-pub const CARRIER_SUBMARINE_DETECTION: usize = 0x158;
-pub const SURFACE_VISIBILITY: usize = 0x148;
-pub const SUBMARINE_VISIBILITY: usize = 0x150;
-pub const FORMATION_CLASS: usize = 0x4b8;
-pub const RADAR_CACHE: usize = 0x20;
-pub const AIR_CACHE: usize = 0x28;
+pub(crate) const CARRIER_DETECTION: usize = 0x160;
+pub(crate) const SUBMARINE_DETECTION: usize = 0x140;
+pub(crate) const CARRIER_SUBMARINE_DETECTION: usize = 0x158;
+pub(crate) const SURFACE_VISIBILITY: usize = 0x148;
+pub(crate) const SUBMARINE_VISIBILITY: usize = 0x150;
+pub(crate) const FORMATION_CLASS: usize = 0x4b8;
+pub(crate) const RADAR_CACHE: usize = 0x20;
+pub(crate) const AIR_CACHE: usize = 0x28;
 pub const SAVE_TOKENS: [engine_sites::FixedToken; 3] = [
     engine_sites::FixedToken::PatrolTarget,
     engine_sites::FixedToken::NavalMissionSpotting,
@@ -233,7 +233,7 @@ pub struct Context {
 }
 
 #[cfg(test)]
-pub fn read_context(
+pub(crate) fn read_context(
     memory: &impl Memory,
     base: usize,
     visit: cfleet::TaskForceVisit,

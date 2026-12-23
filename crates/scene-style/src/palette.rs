@@ -115,9 +115,6 @@ impl Palette {
         self.seen[i].apart(colour)
     }
 
-    pub fn touching_safe(&self) -> usize {
-        crate::gate::touching_safe(&self.slots, crate::generated::GATE.cvd_target, crate::generated::GATE.normal_floor)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

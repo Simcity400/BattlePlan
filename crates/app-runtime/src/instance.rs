@@ -14,7 +14,7 @@ pub const NOT_SEEN_OPEN: &str = "The BattlePlan already running on this data fol
 pub const CLOSING: &str = "The BattlePlan already running on this data folder is closing, so it can’t take the recording; open it again once it has closed";
 pub const GONE: &str = "The BattlePlan that was running on this data folder closed before it took the recording; open it again";
 pub const TOO_LONG: &str = "The path handed to the running BattlePlan is longer than any path the system allows";
-pub const GARBLED: &str = "The running BattlePlan was handed a message it doesn’t understand";
+pub(crate) const GARBLED: &str = "The running BattlePlan was handed a message it doesn’t understand";
 
 const OPEN: u8 = b'O';
 const ACTIVATE: u8 = b'A';
@@ -168,11 +168,11 @@ impl Arrivals {
         self.queue.try_iter().collect()
     }
 
-    pub fn take_controls(&self) -> Vec<Control> {
+    pub(crate) fn take_controls(&self) -> Vec<Control> {
         self.controls.as_ref().map(|controls| controls.try_iter().collect()).unwrap_or_default()
     }
 
-    pub fn serve_controls(&mut self, name: &str) -> Result<(), String> {
+    pub(crate) fn serve_controls(&mut self, name: &str) -> Result<(), String> {
         let mut listener = app_agent::channel::Listener::bind(name).map_err(|error| format!("BattlePlan can't take agent requests at {name}: {error}"))?;
         let (sender, controls) = mpsc::channel::<Control>();
         self.controls = Some(controls);
@@ -346,7 +346,7 @@ mod pipe {
             Self { name: format!(r"\\.\pipe\{app}.{session}.{}.open", super::identity_hash(&[user.as_bytes(), profile])), user: user.to_owned() }
         }
 
-        pub fn for_profile(config: &Path) -> Result<Self, String> {
+        pub(crate) fn for_profile(config: &Path) -> Result<Self, String> {
             Ok(Self::named(crate::chrome::app_name(), &super::profile_key(config)?, &user_sid()?, session()?))
         }
 
@@ -516,9 +516,9 @@ mod socket {
 
     use super::{Arrival, Arrivals, Claimed, Handed, LONGEST_MESSAGE};
 
-    pub const RUNTIME_SHARED: &str = "The runtime folder BattlePlan would hand recordings through can be entered by other users, so it is not used";
-    pub const SOCKET_TOO_LONG: &str = "The path of the socket a second BattlePlan would hand recordings through is longer than a socket path may be";
-    pub const NOT_OURS: &str = "Something that isn’t a socket this user made is where BattlePlan hands recordings, so it was left alone";
+    pub(crate) const RUNTIME_SHARED: &str = "The runtime folder BattlePlan would hand recordings through can be entered by other users, so it is not used";
+    pub(crate) const SOCKET_TOO_LONG: &str = "The path of the socket a second BattlePlan would hand recordings through is longer than a socket path may be";
+    pub(crate) const NOT_OURS: &str = "Something that isn’t a socket this user made is where BattlePlan hands recordings, so it was left alone";
     const LONGEST_SOCKET: usize = 107;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -541,7 +541,7 @@ mod socket {
         unsafe { libc::geteuid() }
     }
 
-    pub fn owner_only(folder: &Path) -> Result<(), String> {
+    pub(crate) fn owner_only(folder: &Path) -> Result<(), String> {
         let meta = std::fs::symlink_metadata(folder).map_err(|error| format!("Couldn’t read the runtime folder {}: {error}", folder.display()))?;
         if !meta.is_dir() || meta.uid() != user() || meta.mode() & 0o077 != 0 {
             return Err(format!("{RUNTIME_SHARED}: {}", folder.display()));
@@ -559,7 +559,7 @@ mod socket {
             Ok(Self { path })
         }
 
-        pub fn for_profile(config: &Path) -> Result<Self, String> {
+        pub(crate) fn for_profile(config: &Path) -> Result<Self, String> {
             let profile = super::profile_key(config)?;
             let runtime = match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_absolute()) {
                 Some(folder) => folder,

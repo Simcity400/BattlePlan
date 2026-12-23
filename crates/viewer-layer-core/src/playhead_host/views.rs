@@ -75,7 +75,7 @@ pub struct Keyed {
 pub struct HeldKeys(Vec<(usize, Arc<BTreeSet<u64>>)>);
 
 impl HeldKeys {
-    pub fn of_tables(held: Vec<(usize, Arc<BTreeSet<u64>>)>) -> Self {
+    pub(crate) fn of_tables(held: Vec<(usize, Arc<BTreeSet<u64>>)>) -> Self {
         Self(held)
     }
 
@@ -126,7 +126,7 @@ impl Whole {
 }
 
 
-pub const FIRST_MAKE_NS: u64 = 500_000;
+pub(crate) const FIRST_MAKE_NS: u64 = 500_000;
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,7 +301,7 @@ impl Columns {
         view
     }
 
-    pub fn failed_make(&mut self, table: usize, payload: &(dyn std::any::Any + Send)) -> SharedView {
+    pub(crate) fn failed_make(&mut self, table: usize, payload: &(dyn std::any::Any + Send)) -> SharedView {
         let failure = view::HeadFailure {
             table: TableId::ALL[table],
             kind: view::HeadFailureKind::Panicked(panicked(payload)),
@@ -316,7 +316,7 @@ impl Columns {
         view
     }
 
-    pub fn keyed_made(&mut self, table: usize, columns: u64, from: Source<'_>, keys: &BTreeSet<u64>, order: &mut Vec<(u128, u32)>, made: &mut Made) -> (SharedView, Option<view::HeadFailure>) {
+    pub(crate) fn keyed_made(&mut self, table: usize, columns: u64, from: Source<'_>, keys: &BTreeSet<u64>, order: &mut Vec<(u128, u32)>, made: &mut Made) -> (SharedView, Option<view::HeadFailure>) {
         self.keyed_from(table, columns, from, order, made, |order| view::make_of(TableId::ALL[table], from.0, (from.1, columns), from.2, |key| keys.contains(&prefix(key)), order))
     }
 
@@ -576,7 +576,7 @@ impl Made {
         self.on = self.on.take().or(other.on);
     }
 
-    pub fn made_on(&mut self) {
+    pub(crate) fn made_on(&mut self) {
         if self.on.is_none() {
             self.on = std::thread::current().name().map(str::to_owned);
         }
@@ -624,7 +624,7 @@ pub fn keyed(lives: &Lives) -> Option<&[u128]> {
     lives.keys().filter(|keys| keys.len() == lives.len())
 }
 
-pub fn holds_rows(view: &SharedView) -> bool {
+pub(crate) fn holds_rows(view: &SharedView) -> bool {
     matches!(view.held(), TableView::Complete(_) | TableView::Truncated { .. })
 }
 
@@ -1216,7 +1216,7 @@ impl Store {
         (essential, deferred)
     }
 
-    pub fn set_posting(&self, active: bool) {
+    pub(crate) fn set_posting(&self, active: bool) {
         self.shared.posting.store(active, Ordering::Release);
     }
 
@@ -1523,11 +1523,11 @@ impl Views {
         open(&self.shared, name, needs, false, pace, false)
     }
 
-    pub fn reader_through(&self, name: &'static str, needs: &[Need], pace: Pace) -> Reader {
+    pub(crate) fn reader_through(&self, name: &'static str, needs: &[Need], pace: Pace) -> Reader {
         open(&self.shared, name, needs, false, pace, true)
     }
 
-    pub fn reader_later(&self, name: &'static str, needs: &[Need], pace: Pace) -> Reader {
+    pub(crate) fn reader_later(&self, name: &'static str, needs: &[Need], pace: Pace) -> Reader {
         let id = self.shared.next.fetch_add(1, Ordering::AcqRel);
         lock(&self.shared.asked).push(Asked::Open { id, name, needs: needs.to_vec(), pace });
         self.shared.note_demand();
@@ -2442,7 +2442,7 @@ impl Reader {
         readers.get(Self::place(&readers, self.id)?)?.frame().cloned()
     }
 
-    pub fn frame_now_through(&self, hour: Hour) -> Option<Arc<DecodedFrame>> {
+    pub(crate) fn frame_now_through(&self, hour: Hour) -> Option<Arc<DecodedFrame>> {
         let readers = match self.shared.readers.try_lock() {
             Ok(readers) => readers,
             Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
@@ -2470,7 +2470,7 @@ impl Reader {
         newest.chain(reading.older.iter().flatten().filter(|&&(_, at)| at == seek).map(|(frame, _)| frame)).find(|frame| frame.hour == hour).cloned()
     }
 
-    pub fn frame_now(&self) -> Option<Arc<DecodedFrame>> {
+    pub(crate) fn frame_now(&self) -> Option<Arc<DecodedFrame>> {
         let readers = match self.shared.readers.try_lock() {
             Ok(readers) => readers,
             Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),

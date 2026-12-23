@@ -14,8 +14,8 @@ pub mod industrial_organisation;
 pub mod naval_battle;
 pub mod refusal;
 
-pub const NO_FRAMES: &str = "The game windows read only through the recording’s reader.";
-pub const NO_EVENT: &str = "That row names no event the feed recorded.";
+pub(crate) const NO_FRAMES: &str = "The game windows read only through the recording’s reader.";
+pub(crate) const NO_EVENT: &str = "That row names no event the feed recorded.";
 pub const NO_TEMPLATE: &str = "That row names no division template.";
 
 pub fn open(subject: Subject<'_>, reading: &Reading<'_>) -> Result<(&'static dyn Window, Facts), GameWindowError> {

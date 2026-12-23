@@ -12,7 +12,7 @@ use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 use crate::missions::region_name;
 
 pub const PAIRS: usize = 12;
-pub const CHANNEL_COUNT: usize = PAIRS * 2;
+pub(crate) const CHANNEL_COUNT: usize = PAIRS * 2;
 const BUILDINGS_BOMBED_PAIR: usize = 0;
 
 const DETAIL_CHANNELS: [u8; PAIRS] = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 8, 12];
@@ -22,7 +22,7 @@ fn decimals(channel: usize) -> u8 {
     if channel % PAIRS == BUILDINGS_BOMBED_PAIR { 3 } else { 5 }
 }
 
-pub fn localisation_key(pair: usize, enemy: bool) -> Option<String> {
+pub(crate) fn localisation_key(pair: usize, enemy: bool) -> Option<String> {
     let detail = *DETAIL_CHANNELS.get(pair)?;
     Some(format!("AIRVIEW_DETAILS_CHANNEL_{}", detail + if enemy { PAIRS as u8 } else { 0 }))
 }
@@ -36,7 +36,7 @@ pub const COL_VIEWER: &str = "viewer";
 pub const COL_REGION: &str = "region";
 pub const COL_NAME: &str = "name";
 
-pub const CHANNEL_COLS: [&str; CHANNEL_COUNT] = [
+pub(crate) const CHANNEL_COLS: [&str; CHANNEL_COUNT] = [
     "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11",
     "c12", "c13", "c14", "c15", "c16", "c17", "c18", "c19", "c20", "c21", "c22", "c23",
 ];
@@ -48,7 +48,7 @@ const CHANNEL_FIELDS: [&str; CHANNEL_COUNT] = [
     "channels[18]", "channels[19]", "channels[20]", "channels[21]", "channels[22]", "channels[23]",
 ];
 
-pub const STAT_MISSING: &str = "The air statistics value was not recorded at this hour";
+pub(crate) const STAT_MISSING: &str = "The air statistics value was not recorded at this hour";
 pub const SHARED_SLOT: &str = "This country has more than one air statistics reading in this region at this hour, so which is its own is not known";
 pub const UNSCALED: &str = "This air statistic is too large to show";
 const UNPLACED_WHY: &str = "Some air statistics could not be placed on a country at this hour";
@@ -83,7 +83,7 @@ const COLUMNS: [ColumnSpec; 3 + CHANNEL_COUNT] = [
     ColumnSpec::new("c23", CellKind::Value, "Recorded air statistics channel 23 (enemy)").label("Channel 12 (Enemy)").decimals(5),
 ];
 
-pub static STATISTICS: Descriptor = Descriptor {
+pub(crate) static STATISTICS: Descriptor = Descriptor {
     name: "air.statistics",
     version: 1,
     title: "Air statistics by region",

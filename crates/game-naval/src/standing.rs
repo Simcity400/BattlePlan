@@ -163,7 +163,7 @@ fn force(rules: &Rules, own: &Might, enemy: &Might) -> i64 {
     scaled(scaled(guns, scaled(screened, 25_000) + 75_000), scaled(health, 75_000) + 25_000)
 }
 
-pub fn odds(rules: &Rules, own: &Might, enemy: &Might) -> i64 {
+pub(crate) fn odds(rules: &Rules, own: &Might, enemy: &Might) -> i64 {
     ratio(force(rules, own, enemy), force(rules, enemy, own).max(10_000)).min(10 * SCALE)
 }
 

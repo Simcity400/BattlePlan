@@ -4,6 +4,7 @@ use engine_native::{carmy, cequipment_variant::{self as variant, pool as pool}};
 #[cfg(all(test, feature = "tap-foreign-probe"))]
 mod foreign_unwind;
 
+#[cfg(test)]
 static SERIAL: Mutex<()> = Mutex::new(());
 
 pub fn with_active_observer(check: impl FnOnce()) {
@@ -15,14 +16,6 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-pub fn fresh_demand() -> std::sync::MutexGuard<'static, ()> {
-    let serial = SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    HOURLY_PEAK_EVENTS.store(0, Ordering::Relaxed);
-    EVENT_REQUIRED.store(0, Ordering::Relaxed);
-    serial
 }
 #[cfg(test)]
 static FORWARDED: Mutex<[usize; 8]> = Mutex::new([0; 8]);

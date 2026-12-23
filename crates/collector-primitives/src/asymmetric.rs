@@ -375,21 +375,7 @@ pub fn flush_writers_for(tag: usize) -> bool {
     flushed
 }
 
-#[inline]
-pub fn flush_writers() -> bool {
-    if QUIESCENCE.load(Acquire) == QUIESCENCE_ACTIVE {
-        let epoch = QUIESCENCE_EPOCH.load(Acquire);
-        if TAG_STATE.iter().all(|bucket| {
-            let writes = bucket.writes.load(SeqCst);
-            writes < epoch || writes == bucket.cleansed.load(SeqCst)
-        }) {
-            return false;
-        }
-    }
-    flush_writers_uncached()
-}
-
-pub const RETAIN_BIT: usize = 1 << (usize::BITS - 1);
+pub(crate) const RETAIN_BIT: usize = 1 << (usize::BITS - 1);
 
 #[repr(align(64))]
 pub struct FlightGate {

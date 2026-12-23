@@ -21,7 +21,7 @@ impl OfflineMixer {
         Self::with_seed(source, DEFAULT_SEED)
     }
 
-    pub fn with_seed(source: Arc<Source>, seed: u32) -> Self {
+    pub(crate) fn with_seed(source: Arc<Source>, seed: u32) -> Self {
         let mut engine = Engine::new(seed);
         engine.set_content(Some(Arc::clone(&source.content)));
         Self {

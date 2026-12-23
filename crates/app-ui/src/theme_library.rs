@@ -32,7 +32,7 @@ fn wires(ctx: &egui::Context, theme: &Theme) -> Wires {
     made
 }
 
-pub fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>) {
+pub(crate) fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>) {
     let c = m.kit.c;
     let theme = app_state::look::chosen(settings);
     let Wires { light, dark } = wires(&m.ctx(), &theme);
@@ -110,7 +110,7 @@ impl CardAct {
     }
 }
 
-pub fn pasted(text: &str, settings: &Settings) -> Result<Theme, String> {
+pub(crate) fn pasted(text: &str, settings: &Settings) -> Result<Theme, String> {
     let theme = app_base::theme_file::read_text(text.trim().as_bytes(), PASTED)?;
     if let Some(saved) = settings.themes.iter().find(|saved| saved.id == theme.id) {
         return Err(format!("{} “{}”; edit that one instead.", app_base::theme_file::ALREADY_SAVED, saved.name));

@@ -42,7 +42,7 @@ impl Tween {
         *self = Tween { from: self.value(), to, elapsed: 0.0, curve: Some(curve) };
     }
 
-    pub fn aim_after(&mut self, to: f32, curve: Curve, delay: f32, reduced: bool) {
+    pub(crate) fn aim_after(&mut self, to: f32, curve: Curve, delay: f32, reduced: bool) {
         let started = (to - self.to).abs() > f32::EPSILON;
         self.aim(to, curve, reduced);
         if started && self.moving() {
@@ -221,7 +221,7 @@ impl Motion {
         self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.level.moving() || self.grow.moving() || self.others.moving() || self.tint.is_some_and(|tint| tint.moving()) || self.speed.is_some() || self.seek.is_some()
     }
 
-    pub fn layout_moving(&self) -> bool {
+    pub(crate) fn layout_moving(&self) -> bool {
         self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.level.moving() || self.grow.moving() || self.others.moving() || self.speed.is_some() || self.seek.is_some()
     }
 }

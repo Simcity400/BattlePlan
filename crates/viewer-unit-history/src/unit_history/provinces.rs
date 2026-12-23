@@ -118,7 +118,7 @@ impl Provinces {
         self.records.len() != before
     }
 
-    pub fn install_targets(&mut self, from: &Targets, to: &Targets) -> bool {
+    pub(crate) fn install_targets(&mut self, from: &Targets, to: &Targets) -> bool {
         let changed = self.ensure_ascending(to.0.provinces.keys().copied());
         self.install_lands(from, to);
         changed
@@ -128,7 +128,7 @@ impl Provinces {
         from + self.records[from..].partition_point(|record| record.id < id)
     }
 
-    pub fn ensure_ascending(&mut self, ids: impl IntoIterator<Item = u32>) -> bool {
+    pub(crate) fn ensure_ascending(&mut self, ids: impl IntoIterator<Item = u32>) -> bool {
         let (mut at, mut last) = (0, None);
         let missing: Vec<_> = ids
             .into_iter()
@@ -144,7 +144,7 @@ impl Provinces {
         !missing.is_empty() && self.ensure(missing)
     }
 
-    pub fn install_lands(&mut self, from: &Targets, to: &Targets) {
+    pub(crate) fn install_lands(&mut self, from: &Targets, to: &Targets) {
         let mut old = from.0.provinces.keys().copied().peekable();
         let mut new = to.0.provinces.iter().peekable();
         let mut at = 0;
@@ -172,7 +172,7 @@ impl Provinces {
         }
     }
 
-    pub fn prepare_inputs(&mut self, targets: &Targets, naval: &naval::History) {
+    pub(crate) fn prepare_inputs(&mut self, targets: &Targets, naval: &naval::History) {
         let _join_span = viewer_gpu::profiling::span("units_prepare_inputs");
         self.join_sparse(targets, naval);
     }

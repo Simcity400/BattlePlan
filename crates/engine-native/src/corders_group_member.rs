@@ -5,7 +5,6 @@ pub const ROOT_ORDER: usize = 0x20;
 pub const ORDER_CACHE_DIRTY: usize = 0x28;
 pub const ROOT_ORDER_RVA: Rva = Rva(0x00c4_5310);
 pub const HOST_OFFSET: usize = crate::cunit::SCHEDULED_MEMBER;
-pub const UNIT_ACCESSOR_VTABLE_SLOT: usize = 0x20;
 
 use engine_native_memory::{Memory, cpdx_array::Array};
 use crate::{corder_instance as order, corders_group as group};
@@ -54,7 +53,7 @@ impl MembershipCapacity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MembershipQuery {
+pub(crate) struct MembershipQuery {
     pub member: usize,
     pub own_group: usize,
 }
@@ -181,10 +180,6 @@ impl MembershipPacket {
         self.required
     }
 
-    pub fn overflowed(&self) -> bool {
-        self.overflowed
-    }
-
     pub fn allocated_bytes(&self) -> usize {
         self.queries.capacity() * size_of::<QueryInput>()
             + self.groups.capacity() * size_of::<GroupInput>()
@@ -236,7 +231,7 @@ impl MembershipPacket {
         self.overflowed = false;
     }
 
-    pub fn push_query(&mut self, query: MembershipQuery) -> Result<usize, &'static str> {
+    pub(crate) fn push_query(&mut self, query: MembershipQuery) -> Result<usize, &'static str> {
         self.required.queries = self.required.queries.saturating_add(1);
         reserve(
             &mut self.queries,
@@ -348,7 +343,7 @@ impl MembershipPacket {
         self.group_with(at, || group_identity(memory, base, at))
     }
 
-    pub fn admit_group(&mut self, at: usize) -> Result<(), &'static str> {
+    pub(crate) fn admit_group(&mut self, at: usize) -> Result<(), &'static str> {
         if at != 0 {
             self.group_with(at, || Ok(()))?;
         }

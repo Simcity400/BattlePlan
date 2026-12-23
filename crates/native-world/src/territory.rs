@@ -27,7 +27,7 @@ pub const RULE_PARAM: ParamSpec = ParamSpec {
     meaning: "Which territorial rule to count: controlled, owned or occupied",
 };
 
-pub const BREAKDOWN_RULE_PARAM: ParamSpec = ParamSpec {
+pub(crate) const BREAKDOWN_RULE_PARAM: ParamSpec = ParamSpec {
     name: "rule",
     choices: &["controlled", "owned"],
     default: "controlled",
@@ -179,7 +179,7 @@ pub const fn info(measure: &str, rule: &str) -> MeasureInfo {
     }
 }
 
-pub const ALL_TOTAL_COLUMNS: [&str; 12] = [
+pub(crate) const ALL_TOTAL_COLUMNS: [&str; 12] = [
     "controlled_states",
     "owned_states",
     "occupied_states",
@@ -229,7 +229,7 @@ static PARTS: [[Part; 1]; 12] = [
     part_of("states", "controlled"),
 ];
 
-pub fn series_for(instance: &Instance) -> CountrySeries {
+pub(crate) fn series_for(instance: &Instance) -> CountrySeries {
     let meta = info(instance.params.get(MEASURE_PARAM.name).unwrap_or("states"), instance.params.get(RULE_PARAM.name).unwrap_or("controlled"));
     CountrySeries {
         descriptor: &TERRITORY,

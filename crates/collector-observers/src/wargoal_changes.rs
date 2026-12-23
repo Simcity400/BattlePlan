@@ -34,15 +34,15 @@ static INVENTORY_BYTES: AtomicUsize = AtomicUsize::new(0);
 static CALLS: [AtomicU64; mutations::SITES.len()] =
     [const { AtomicU64::new(0) }; mutations::SITES.len()];
 
-pub fn reset_forwarder(enabled: bool) {
+pub(crate) fn reset_forwarder(enabled: bool) {
     RESET_FORWARDER.store(enabled, Ordering::SeqCst);
     observe();
 }
-pub fn country_reset_forwarder(enabled: bool) {
+pub(crate) fn country_reset_forwarder(enabled: bool) {
     COUNTRY_RESET_FORWARDER.store(enabled, Ordering::SeqCst);
     observe();
 }
-pub fn country_reset(country: usize) -> Guard {
+pub(crate) fn country_reset(country: usize) -> Guard {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let mut id = None;
     let named = countries::countries(

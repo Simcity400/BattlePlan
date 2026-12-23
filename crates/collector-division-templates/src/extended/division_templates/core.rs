@@ -250,7 +250,7 @@ impl Store {
         carried
     }
 
-    pub fn would_carry(
+    pub(crate) fn would_carry(
         &self,
         template: u64,
         pointer: usize,
@@ -268,7 +268,7 @@ impl Store {
             .is_some_and(|at| self.entries[at].renewed)
     }
 
-    pub fn core_of(&self, template: u64) -> Option<native::IconCore<'_>> {
+    pub(crate) fn core_of(&self, template: u64) -> Option<native::IconCore<'_>> {
         let entry = &self.entries[self.lookup(template)?];
         Some(native::IconCore {
             row: entry.core.row,
@@ -382,7 +382,7 @@ impl Store {
         entry.carried.then_some(entry.speed.as_deref()).flatten()
     }
 
-    pub fn remember_speed(&mut self, template: u64, keys: Option<&[u32]>, changes: &dyn Changes) {
+    pub(crate) fn remember_speed(&mut self, template: u64, keys: Option<&[u32]>, changes: &dyn Changes) {
         let Some(at) = self.lookup(template) else {
             self.changed = true;
             return;
@@ -412,7 +412,7 @@ impl Store {
         };
     }
 
-    pub fn core_serial(&self, row: &native::IconRow) -> u64 {
+    pub(crate) fn core_serial(&self, row: &native::IconRow) -> u64 {
         if row.model_failure.is_some() || row.unit_type_failure.is_some() {
             return 0;
         }
@@ -431,7 +431,7 @@ impl Store {
         clippy::too_many_arguments,
         reason = "patching one dirty template updates its core, certificate, deployment and speed keys together"
     )]
-    pub fn patch_dirty(
+    pub(crate) fn patch_dirty(
         &mut self,
         changes: &dyn Changes,
         certificate: Certificate,

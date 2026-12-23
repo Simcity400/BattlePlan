@@ -194,7 +194,7 @@ pub fn line<R>(m: &mut Menu<'_>, first: bool, label: &str, control: impl FnOnce(
     m.setting_row(label, build::Height::Row, control)
 }
 
-pub fn noted_line<R>(m: &mut Menu<'_>, first: bool, label: &str, note: &str, control: impl FnOnce(&mut Menu<'_>) -> R) -> R {
+pub(crate) fn noted_line<R>(m: &mut Menu<'_>, first: bool, label: &str, note: &str, control: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     if !first {
         crate::settings_page::hairline(m, true);
     }
@@ -221,12 +221,12 @@ pub fn section(m: &mut Menu<'_>, title: &str, note: &str) {
     });
 }
 
-pub fn effect_grid(m: &mut Menu<'_>, lines: &[Line], width: f32) {
+pub(crate) fn effect_grid(m: &mut Menu<'_>, lines: &[Line], width: f32) {
     let least = m.kit.c.simulator_stat_min_width;
     grid(m, width, least, lines, |m, held| effects(m, std::slice::from_ref(held), 1));
 }
 
-pub fn pictured_line<R>(m: &mut Menu<'_>, first: bool, (art, icon): (Option<Art>, Icon), label: &str, note: &str, control: impl FnOnce(&mut Menu<'_>) -> R) -> R {
+pub(crate) fn pictured_line<R>(m: &mut Menu<'_>, first: bool, (art, icon): (Option<Art>, Icon), label: &str, note: &str, control: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     if !first {
         crate::settings_page::hairline(m, true);
     }
@@ -267,7 +267,7 @@ pub fn segments(m: &mut Menu<'_>, id: Id, segments: &build::Segments<'_>) -> Opt
     m.boxed(Style { size: taffy::Size { width: auto(), height: length(height) }, justify_content: JustifyContent::CENTER, flex_shrink: 0.0, ..build::column(0.0) }, |m| m.segments(id, segments))
 }
 
-pub fn railed_column<R>(m: &mut Menu<'_>, id: Id, width: f32, height: f32, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
+pub(crate) fn railed_column<R>(m: &mut Menu<'_>, id: Id, width: f32, height: f32, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     let outer = width + rail(m);
     m.boxed(Style { size: taffy::Size { width: length(outer), height: length(height) }, flex_shrink: 0.0, ..build::column(0.0) }, |m| railed(m, id, height, add))
 }
@@ -277,7 +277,7 @@ pub fn quiet(m: &mut Menu<'_>, text: &str) {
     m.text(text, TypeRole::Label, ink);
 }
 
-pub fn quiet_label(m: &mut Menu<'_>, text: &str) {
+pub(crate) fn quiet_label(m: &mut Menu<'_>, text: &str) {
     let ink = m.kit.c.quiet_ink;
     m.label(text, TypeRole::Label, ink, false);
 }
@@ -412,7 +412,7 @@ pub fn searched(m: &mut Menu<'_>, id: Id, label: &str) -> String {
     text.trim().to_lowercase()
 }
 
-pub fn side_mark(m: &Menu<'_>, side: usize) -> ColourRole {
+pub(crate) fn side_mark(m: &Menu<'_>, side: usize) -> ColourRole {
     if side == 0 { m.kit.c.simulator_own_mark } else { m.kit.c.simulator_rival_mark }
 }
 

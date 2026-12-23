@@ -10,14 +10,14 @@ use engine_sites::Rva;
 
 pub const STATUS: usize = engine_native::cfaction::UPGRADE_STATUS;
 pub const VTABLE_RVA: Rva = Rva(0x02a3_87d0);
-pub const MEMBER_UPGRADES: usize = 0x08;
+pub(crate) const MEMBER_UPGRADES: usize = 0x08;
 pub const RESEARCH_SHARING: usize = 0x28;
 pub const DOCTRINE_SHARING: usize = 0x78;
 pub const SLOTS: usize = engine_native::cfaction::ADVISOR_SLOTS - STATUS;
 pub const OWNER: usize = engine_native::cfaction::UPGRADE_STATUS_FACTION - STATUS;
 pub const UNSET_CHANGE_HOUR_RVA: Rva = Rva(0x30feb68);
 pub const SLOT_STRIDE: usize = engine_native::cfaction::ADVISOR_SLOT_STRIDE;
-pub const SLOT_ADVISOR: usize = 0;
+pub(crate) const SLOT_ADVISOR: usize = 0;
 pub const SLOT_COUNTRY: usize = engine_native::cfaction::ADVISOR_SLOT_COUNTRY;
 pub const SLOT_SPYMASTER_DATE: usize = 0x10;
 pub const SLOT_SPYMASTER_MODIFIER: usize = 0x28;

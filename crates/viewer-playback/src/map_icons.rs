@@ -23,7 +23,7 @@ pub struct MapIcons {
     pub lazy: Arc<LazyTextures>,
 }
 
-pub struct LoadedCoreIcons {
+pub(crate) struct LoadedCoreIcons {
     pub combat: combat::Assets,
     pub images: Vec<GuiSource>,
     pub fonts: text::Fonts,
@@ -35,7 +35,7 @@ pub struct LoadedCoreIcons {
 
 impl MapIcons {
     #[expect(clippy::too_many_arguments, reason = "The content stack plus the client's settings.")]
-    pub fn load_core_with_products(
+    pub(crate) fn load_core_with_products(
         products: Option<&map_content::loader::Loader>,
         layers: &ResolvedLayers,
         (defines, graphics): (
@@ -278,8 +278,7 @@ fn decode_sprite_type(name: &str, bytes: &[u8]) -> Result<gfx::SpriteType, Strin
 
 fn try_load_cached_spriteset(layers: &ResolvedLayers) -> Option<gfx::SpriteSet> {
     let key = spriteset_cache_key(layers);
-    let cache_dir = layers.cache_dir()?;
-    let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "spriteset");
+    let path = layers.saved()?.entry("gui", "spriteset");
     let payload = content_reader_layers::disk_cache::read_verified(&path, 1, key)?;
     let bytes = Arc::new(payload);
     let (sprites, end) = gfx::SpriteSet::from_kept(&bytes, 0, decode_sprite_type).ok()?;
@@ -291,12 +290,11 @@ fn try_load_cached_spriteset(layers: &ResolvedLayers) -> Option<gfx::SpriteSet> 
 
 fn save_cached_spriteset(layers: &ResolvedLayers, sprites: &gfx::SpriteSet) {
     let key = spriteset_cache_key(layers);
-    let Some(cache_dir) = layers.cache_dir() else {
+    let Some(saved) = layers.saved() else {
         return;
     };
-    let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "spriteset");
     let sprites = sprites.clone();
-    content_reader_layers::disk_cache::save_lazy(path, 1, key, layers.standing(), move || {
+    content_reader_layers::disk_cache::save_lazy(saved.entry("gui", "spriteset"), 1, key, layers.standing(), move || {
         let mut payload = Vec::new();
         sprites.keep(&mut payload, encode_sprite_type).ok().map(|()| payload)
     });

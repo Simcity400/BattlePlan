@@ -87,7 +87,7 @@ impl Bonuses {
         helped(content, design, &self.equipment.iter().collect::<Vec<_>>())
     }
 
-    pub fn of_unit(&self, unit: &UnitType) -> StatList {
+    pub(crate) fn of_unit(&self, unit: &UnitType) -> StatList {
         let mut sum = StatList::new();
         for (_, _, blocks) in &self.units {
             for (name, stats) in blocks {

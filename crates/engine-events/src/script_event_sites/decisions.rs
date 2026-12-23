@@ -1,36 +1,27 @@
 use super::Site;
 use engine_sites::Rva;
 
-pub const fn call_span_len(site: Site) -> usize {
-    if site.rva.0 == REACTIVATE_TARGETED_DAYS.rva.0 {
-        REACTIVATE_TARGETED_STATE.rva.0 - site.rva.0
-    } else if site.rva.0 == REQUEST_TARGETED_TIMED.rva.0 {
-        REQUEST_TARGETED.rva.0 - site.rva.0
-    } else {
-        16
-    }
-}
-pub const TIMED_PASS: Site = Site {
+pub(crate) const TIMED_PASS: Site = Site {
     name: "DecisionTimedPass",
     rva: Rva(0x0077f130),
 };
-pub const TARGETED_PASS: Site = Site {
+pub(crate) const TARGETED_PASS: Site = Site {
     name: "DecisionTargetedPass",
     rva: Rva(0x0077ecd0),
 };
-pub const TARGETED_TIMED_PASS: Site = Site {
+pub(crate) const TARGETED_TIMED_PASS: Site = Site {
     name: "DecisionTargetedTimedPass",
     rva: Rva(0x0077ee10),
 };
-pub const REMOVAL_PASS: Site = Site {
+pub(crate) const REMOVAL_PASS: Site = Site {
     name: "DecisionRemovalPass",
     rva: Rva(0x0077f660),
 };
-pub const TAKEN_PASS: Site = Site {
+pub(crate) const TAKEN_PASS: Site = Site {
     name: "DecisionTakenPass",
     rva: Rva(0x00780140),
 };
-pub const ERASE_TIMER_RANGE: Site = Site {
+pub(crate) const ERASE_TIMER_RANGE: Site = Site {
     name: "DecisionEraseTimerRange",
     rva: Rva(0x0077d750),
 };
@@ -42,19 +33,19 @@ pub const RESTORE: Site = Site {
     name: "DecisionRestore",
     rva: Rva(0x0077bbc0),
 };
-pub const RANDOM_INCREMENT: Site = Site {
+pub(crate) const RANDOM_INCREMENT: Site = Site {
     name: "DecisionRandomIncrement",
     rva: Rva(0x0077ffe0),
 };
-pub const COUNTRY_CANDIDATE: Site = Site {
+pub(crate) const COUNTRY_CANDIDATE: Site = Site {
     name: "DecisionCountryCandidate",
     rva: Rva(0x0076a610),
 };
-pub const STATE_CANDIDATES: Site = Site {
+pub(crate) const STATE_CANDIDATES: Site = Site {
     name: "DecisionStateCandidates",
     rva: Rva(0x0076f400),
 };
-pub const GLOBAL_STATES: Site = Site {
+pub(crate) const GLOBAL_STATES: Site = Site {
     name: "DecisionGlobalStates",
     rva: Rva(0x0076cef0),
 };
@@ -66,39 +57,39 @@ pub const CONTROLLED_STATES: Site = Site {
     name: "DecisionControlledStates",
     rva: Rva(0x0076d310),
 };
-pub const RELATED_STATES: Site = Site {
+pub(crate) const RELATED_STATES: Site = Site {
     name: "DecisionRelatedStates",
     rva: Rva(0x0076d4a0),
 };
-pub const FILTER_CANDIDATES: Site = Site {
+pub(crate) const FILTER_CANDIDATES: Site = Site {
     name: "DecisionFilterCandidates",
     rva: Rva(0x0077a4e0),
 };
-pub const IGNORE_TOKEN: Site = Site {
+pub(crate) const IGNORE_TOKEN: Site = Site {
     name: "DecisionIgnoreToken",
     rva: Rva(0x01581a10),
 };
-pub const UNIGNORE_TOKEN: Site = Site {
+pub(crate) const UNIGNORE_TOKEN: Site = Site {
     name: "DecisionUnignoreToken",
     rva: Rva(0x01581ea0),
 };
-pub const APPEND_TAKEN: Site = Site {
+pub(crate) const APPEND_TAKEN: Site = Site {
     name: "DecisionAppendTaken",
     rva: Rva(0x0077d9b7),
 };
-pub const APPEND_REMOVAL: Site = Site {
+pub(crate) const APPEND_REMOVAL: Site = Site {
     name: "DecisionAppendRemoval",
     rva: Rva(0x0077da64),
 };
-pub const TRANSFER_REENABLE: Site = Site {
+pub(crate) const TRANSFER_REENABLE: Site = Site {
     name: "DecisionTransferReenable",
     rva: Rva(0x007802f7),
 };
-pub const APPEND_REENABLE: Site = Site {
+pub(crate) const APPEND_REENABLE: Site = Site {
     name: "DecisionAppendReenable",
     rva: Rva(0x00780336),
 };
-pub const EXPIRY_TRANSFER: Site = Site {
+pub(crate) const EXPIRY_TRANSFER: Site = Site {
     name: "DecisionExpiryTransfer",
     rva: Rva(0x0077f7d3),
 };
@@ -118,15 +109,15 @@ pub const REACTIVATE_TARGETED_STATE: Site = Site {
     name: "DecisionReactivateTargetedState",
     rva: Rva(0x003606e5),
 };
-pub const CONSOLE_DAYS: Site = Site {
+pub(crate) const CONSOLE_DAYS: Site = Site {
     name: "DecisionConsoleDays",
     rva: Rva(0x00272008),
 };
-pub const CONSOLE_ALL_DAYS: Site = Site {
+pub(crate) const CONSOLE_ALL_DAYS: Site = Site {
     name: "DecisionConsoleAllDays",
     rva: Rva(0x0027208d),
 };
-pub const IGNORE_ALL_SELECTED: Site = Site {
+pub(crate) const IGNORE_ALL_SELECTED: Site = Site {
     name: "DecisionIgnoreAllSelected",
     rva: Rva(0x011e0dcc),
 };
@@ -138,63 +129,63 @@ pub const REQUEST_TARGETED: Site = Site {
     name: "DecisionRequestTargeted",
     rva: Rva(0x00377990),
 };
-pub const HOURLY_REENABLE_BEGIN: Site = Site {
+pub(crate) const HOURLY_REENABLE_BEGIN: Site = Site {
     name: "DecisionHourlyReenableBegin",
     rva: Rva(0x00777f07),
 };
-pub const REFRESH_REENABLE_BEGIN: Site = Site {
+pub(crate) const REFRESH_REENABLE_BEGIN: Site = Site {
     name: "DecisionRefreshReenableBegin",
     rva: Rva(0x0077f542),
 };
-pub const TIMED_CANCEL_CUT: Site = Site {
+pub(crate) const TIMED_CANCEL_CUT: Site = Site {
     name: "DecisionTimedCancelCut",
     rva: Rva(0x0077f295),
 };
-pub const TIMED_REMOVE_CUT: Site = Site {
+pub(crate) const TIMED_REMOVE_CUT: Site = Site {
     name: "DecisionTimedRemoveCut",
     rva: Rva(0x0077f2ca),
 };
-pub const TIMED_REMOVE_ALTERNATE_CUT: Site = Site {
+pub(crate) const TIMED_REMOVE_ALTERNATE_CUT: Site = Site {
     name: "DecisionTimedRemoveAlternateCut",
     rva: Rva(0x0077f305),
 };
-pub const TIMED_ACTIVE_CANCEL_CUT: Site = Site {
+pub(crate) const TIMED_ACTIVE_CANCEL_CUT: Site = Site {
     name: "DecisionTimedActiveCancelCut",
     rva: Rva(0x0077f344),
 };
-pub const TARGETED_CANCEL_CUT: Site = Site {
+pub(crate) const TARGETED_CANCEL_CUT: Site = Site {
     name: "DecisionTargetedCancelCut",
     rva: Rva(0x0077ed67),
 };
-pub const TARGETED_REMOVE_CUT: Site = Site {
+pub(crate) const TARGETED_REMOVE_CUT: Site = Site {
     name: "DecisionTargetedRemoveCut",
     rva: Rva(0x0077ed97),
 };
-pub const TARGETED_TIMED_CANCEL_CUT: Site = Site {
+pub(crate) const TARGETED_TIMED_CANCEL_CUT: Site = Site {
     name: "DecisionTargetedTimedCancelCut",
     rva: Rva(0x0077ef4b),
 };
-pub const TARGETED_TIMED_REMOVE_CUT: Site = Site {
+pub(crate) const TARGETED_TIMED_REMOVE_CUT: Site = Site {
     name: "DecisionTargetedTimedRemoveCut",
     rva: Rva(0x0077ef75),
 };
-pub const TARGETED_TIMED_ACTIVE_CANCEL_CUT: Site = Site {
+pub(crate) const TARGETED_TIMED_ACTIVE_CANCEL_CUT: Site = Site {
     name: "DecisionTargetedTimedActiveCancelCut",
     rva: Rva(0x0077efb9),
 };
-pub const TIMED_RETIRED: Site = Site {
+pub(crate) const TIMED_RETIRED: Site = Site {
     name: "DecisionTimedRetired",
     rva: Rva(0x0077f1bf),
 };
-pub const EXPLICIT_TIMED_RETIRED: Site = Site {
+pub(crate) const EXPLICIT_TIMED_RETIRED: Site = Site {
     name: "DecisionExplicitTimedRetired",
     rva: Rva(0x0077d8ac),
 };
-pub const REMOVAL_EXPIRED_CUT: Site = Site {
+pub(crate) const REMOVAL_EXPIRED_CUT: Site = Site {
     name: "DecisionRemovalExpiredCut",
     rva: Rva(0x0077f770),
 };
-pub const REMOVAL_RETIRED: Site = Site {
+pub(crate) const REMOVAL_RETIRED: Site = Site {
     name: "DecisionRemovalRetired",
     rva: Rva(0x0077f7fb),
 };
@@ -206,27 +197,27 @@ pub const TARGETED_SELECTION_RESULT: Site = Site {
     name: "DecisionTargetedSelectionResult",
     rva: Rva(0x0077dd79),
 };
-pub const TARGETED_IGNORE_RESULT: Site = Site {
+pub(crate) const TARGETED_IGNORE_RESULT: Site = Site {
     name: "DecisionTargetedIgnoreResult",
     rva: Rva(0x011e138f),
 };
-pub const AUTO_MISSION_ACTIVATION: Site = Site {
+pub(crate) const AUTO_MISSION_ACTIVATION: Site = Site {
     name: "AutoMissionActivation",
     rva: Rva(0x0077f850),
 };
-pub const TIMED_SELECTION: Site = Site {
+pub(crate) const TIMED_SELECTION: Site = Site {
     name: "TimedDecisionSelection",
     rva: Rva(0x0077ddc0),
 };
-pub const TARGETED_IGNORE_COMMAND: Site = Site {
+pub(crate) const TARGETED_IGNORE_COMMAND: Site = Site {
     name: "TargetedIgnoreCommand",
     rva: Rva(0x011e1280),
 };
-pub const IGNORE_ALL_COMMAND: Site = Site {
+pub(crate) const IGNORE_ALL_COMMAND: Site = Site {
     name: "IgnoreAllDecisionsCommand",
     rva: Rva(0x011e0d10),
 };
-pub const TARGETED_REMOVAL_REQUEST: Site = Site {
+pub(crate) const TARGETED_REMOVAL_REQUEST: Site = Site {
     name: "TargetedRemovalRequest",
     rva: Rva(0x00377860),
 };
@@ -234,15 +225,15 @@ pub const CANDIDATE_FINALIZATION: Site = Site {
     name: "DecisionCandidateFinalization",
     rva: Rva(0x00780440),
 };
-pub const EXTEND_MISSION_TIMEOUT_CALL: Site = Site {
+pub(crate) const EXTEND_MISSION_TIMEOUT_CALL: Site = Site {
     name: "ExtendMissionTimeoutCall",
     rva: Rva(0x003623e1),
 };
-pub const EXTEND_DECISION_REMOVAL_CALL: Site = Site {
+pub(crate) const EXTEND_DECISION_REMOVAL_CALL: Site = Site {
     name: "ExtendDecisionRemovalCall",
     rva: Rva(0x0036245c),
 };
-pub const REPLACE_EVENT_RETIREMENT_CALL: Site = Site {
+pub(crate) const REPLACE_EVENT_RETIREMENT_CALL: Site = Site {
     name: "ReplaceEventRetirementCall",
     rva: Rva(0x00a5a6a7),
 };
@@ -320,7 +311,7 @@ pub const HOURLY_UPDATE: Site = Site {
     name: "DecisionHourlyUpdate",
     rva: Rva(0x777e30),
 };
-pub const REFRESH_UPDATE: Site = Site {
+pub(crate) const REFRESH_UPDATE: Site = Site {
     name: "DecisionRefreshUpdate",
     rva: Rva(0x77f510),
 };
@@ -329,7 +320,7 @@ pub const CLEAR_CANDIDATES: Site = Site {
     rva: Rva(0x007807df),
 };
 
-pub const TAKEN_TIMER_RETIRED: Site = Site {
+pub(crate) const TAKEN_TIMER_RETIRED: Site = Site {
     name: "DecisionTakenTimerRetired",
     rva: Rva(0x0078037c),
 };

@@ -14,20 +14,6 @@ pub fn active_membership(
     members.into_iter().filter(|&(_, faction)| factions.contains(&faction)).collect()
 }
 
-pub fn membership_step(
-    country: u32,
-    prev: Option<u64>,
-    curr: Option<u64>,
-) -> [Option<MembershipChange>; 2] {
-    if prev == curr {
-        return [None, None];
-    }
-    [
-        prev.map(|faction| MembershipChange { country, faction, joined: false }),
-        curr.map(|faction| MembershipChange { country, faction, joined: true }),
-    ]
-}
-
 pub fn membership_changes(
     prev: &BTreeMap<u32, u64>,
     curr: &BTreeMap<u32, u64>,

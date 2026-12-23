@@ -674,6 +674,49 @@ fn a_hidden_window_draws_nothing_pauses_and_resumes_on_its_own() {
 }
 
 #[test]
+fn a_graphics_driver_that_fails_while_a_picture_is_fetched_is_started_anew_and_only_twice_in_a_row_ends_the_window() {
+    use app_capture::present::{Acquired, SurfaceAction, SurfaceState};
+    use wgpu::CurrentSurfaceTexture::{Lost, Validation};
+    let then = |failure, window: &mut SurfaceState, device_lost| app_shell::window::fetched(failure, window, device_lost).1;
+    let mut window = SurfaceState::default();
+    for (failure, device_lost, next) in [(Validation, true, SurfaceAction::Skip), (Lost, false, SurfaceAction::Recreate), (Validation, true, SurfaceAction::Skip)] {
+        assert_eq!(then(failure, &mut window, device_lost), next, "the first failure since the last picture is recovered from");
+        assert_eq!(window.after(Acquired::Frame, false), SurfaceAction::Draw, "and a picture that works makes it forgotten");
+    }
+    assert_eq!(then(Validation, &mut window, true), SurfaceAction::Skip);
+    assert!(matches!(then(Validation, &mut window, true), SurfaceAction::End(_)), "a driver that fails again before any picture is not started anew for ever");
+    assert!(matches!(then(Validation, &mut SurfaceState::default(), false), SurfaceAction::End(_)), "a mistake of our own is not taken for a failed driver");
+}
+
+#[test]
+fn a_popped_out_map_stays_open_when_the_graphics_device_is_lost() {
+    app_shell::install();
+    let run = Run::new("popped-lost");
+    let recording = run.recording("campaign");
+    let script_path = run.dir.join("popped.json");
+    let steps = script([vec![
+        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
+        app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }),
+        json!("device-lost"), frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
+    ]]);
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(battleplan());
+    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally: {}", said(&out));
+    let losses = ["before.json", "after.json"].map(|name| {
+        let seen = run.snapshot(name);
+        assert_eq!(seen["app"]["popout"]["state"], "open", "{name}: {:#}", seen["app"]["popout"]);
+        seen["frames"]["deviceLosses"].as_u64().unwrap()
+    });
+    assert_eq!(losses[1], losses[0] + 1, "the device really was lost while the map was popped out");
+}
+
+#[test]
 fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_window_is_rebuilt() {
     app_shell::install();
     let run = Run::new("lost");
@@ -4700,6 +4743,29 @@ fn a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so() {
 }
 
 #[test]
+fn a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_app_closes() {
+    app_shell::install();
+    let run = Run::new("unshared-folder");
+    let chosen = run.dir.join("elsewhere");
+    std::fs::create_dir_all(shared_folders(&run)).unwrap();
+    let steps = script([
+        past_first_run(),
+        vec![json!({ "press": "Settings" }), frames(2)],
+        type_folder("Paradox User Folder", &chosen.to_string_lossy()),
+        vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("unshared.json") })],
+        vec![app(json!({ "Leave": "Close" })), frames(2), json!({ "snapshot": run.path("asked.json") })],
+        vec![json!({ "rename": [shared_folders(&run), run.dir.join("in the way")] }), app(json!({ "Leaving": "Save" })), frames(60)],
+    ]);
+    let end = run.play(steps, &[]);
+    let unshared = run.snapshot("unshared.json");
+    assert_eq!(unshared["app"]["writes"]["settings"]["state"], "failed", "{:#} {:?}", unshared["app"]["writes"], notices(&unshared));
+    let asked = run.snapshot("asked.json");
+    assert_eq!(asked["app"]["leaving"]["state"], "asking", "closing names it instead of losing it: {:#}", asked["app"]["leaving"]);
+    assert_eq!(end["app"]["leaving"]["state"], "going", "{:#}", end["app"]["leaving"]);
+    assert_eq!(shared(&run).user, Some(chosen), "saving again keeps the folder");
+}
+
+#[test]
 fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     app_shell::install();
     let run = Run::new("blocked-folder");
@@ -7843,6 +7909,25 @@ fn the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads
         shown(&mut wrong, "once the results are worked out again");
     }
     assert!(wrong.is_empty(), "{} answers are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn what_an_ended_program_left_half_written_in_the_app_s_folder_is_gone_after_the_next_start() {
+    app_shell::install();
+    let run = Run::new("cut-off-list");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    synthetic_of(&library.join("alpha.battleplan"), b"campaign-alpha");
+    let mut ended = Command::new(battleplan()).arg("--help").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    ended.wait().unwrap();
+    let folder = run.data().join(platform::Layout::CURRENT.app_folder());
+    std::fs::create_dir_all(&folder).unwrap();
+    let (cut_off, other) = (folder.join(format!(".tmp.{}.3", ended.id())), folder.join(format!(".tmp.{}.3.txt", ended.id())));
+    std::fs::write(&cut_off, b"cut off").unwrap();
+    std::fs::write(&other, b"not ours").unwrap();
+    run.play(script([vec![frames(1), json!("settle"), frames(1)]]), &["--library", library.to_str().unwrap()]);
+    assert!(folder.join("library-index.json").exists(), "the library was listed and saved");
+    assert!(!cut_off.exists() && other.exists(), "only the half-written file is cleared away");
 }
 
 #[test]

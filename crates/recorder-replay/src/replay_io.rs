@@ -29,13 +29,13 @@ mod ending;
 mod session;
 
 pub use ending::{
-    finalize_session, finalize_session_ahead, finalize_session_outcome, finalize_session_outcome_with_progress,
+    finalize_session_ahead, finalize_session_outcome,
     write_session_end,
 };
 pub use session::{
-    Discarded, LOADS_FILE, Live, Load, RESTARTS_FILE, Unsaved, WRITING_FILE, discard_waiting, first_loaded_campaign, is_restart,
+    Discarded, Live, Load, RESTARTS_FILE, Unsaved, discard_waiting, first_loaded_campaign, is_restart,
     is_unsaved_recording, journal_campaigns, locate, note_discard, noted_discards, recorded_before_load,
-    reconcile_session, save_recovered, save_waiting, session_loads, unsaved, unsaved_bytes, waiting_name, written_campaigns,
+    reconcile_session, save_recovered, save_waiting, unsaved, unsaved_bytes, waiting_name, written_campaigns,
 };
 use content_reader_localisation::localisation::Localisation;
 use replay_settings::recorder_settings::RecorderSettings;
@@ -367,7 +367,7 @@ fn segment_number(name: &str) -> Result<Option<u32>> {
         .map_err(|_| format!("spool segment number exceeds u32: {name}"))
 }
 
-pub fn segment_paths(directory: &Path) -> Result<Vec<(u32, PathBuf)>> {
+pub(crate) fn segment_paths(directory: &Path) -> Result<Vec<(u32, PathBuf)>> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(directory).map_err(|error| failure(directory, error))? {
         let entry = entry.map_err(|error| failure(directory, error))?;
@@ -422,8 +422,8 @@ pub struct Admissions {
     pub refused: BTreeMap<(String, i64), Refusal>,
 }
 
-pub const ADMISSIONS_FILE: &str = "admitted.json";
-pub const ADMISSION_MARKER: &str = "recorder.json";
+pub(crate) const ADMISSIONS_FILE: &str = "admitted.json";
+pub(crate) const ADMISSION_MARKER: &str = "recorder.json";
 
 impl Admissions {
     fn to_json(&self, target: &Path) -> serde_json::Value {

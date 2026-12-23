@@ -11,8 +11,6 @@ pub const COUNTRY_AGGREGATES: usize = 0x28;
 pub const AGGREGATE_STRIDE: usize = 0x08;
 pub const SOURCE_STRIDE: usize = 0x08;
 pub const UPDATE_TOTAL_RVA: Rva = Rva(0x00f8_3ad0);
-pub const CLAMP_CEILING: i64 = 10_000_000;
-pub const SCALAR_DIVISOR: i64 = 100;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ManagerRow {

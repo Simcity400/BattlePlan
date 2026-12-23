@@ -15,7 +15,7 @@ pub struct RecordingName {
     pub by_tag: Option<String>,
 }
 
-pub const RECORDING_MARK: &str = " (Recording)";
+pub(crate) const RECORDING_MARK: &str = " (Recording)";
 
 impl RecordingName {
     pub fn stem(&self) -> String {
@@ -31,7 +31,7 @@ impl RecordingName {
         self.with_tail(&tail)
     }
 
-    pub fn temporary_stem(&self) -> String {
+    pub(crate) fn temporary_stem(&self) -> String {
         let first = self.years.map(|(first, _)| format!(" {first}")).unwrap_or_default();
         self.with_tail(&format!("{first}{RECORDING_MARK}"))
     }
@@ -58,7 +58,7 @@ fn years((first, last): (Hour, Hour)) -> Option<(i32, i32)> {
     Some((year(first)?, year(last)?))
 }
 
-pub fn name_tables() -> Vec<TableId> {
+pub(crate) fn name_tables() -> Vec<TableId> {
     country_tables()
 }
 
@@ -204,7 +204,7 @@ fn more_than_one_player(frame: &DecodedFrame) -> bool {
     roster(frame) == Some(true)
 }
 
-pub fn known_multiplayer(replay: &Recorded, spans: usize) -> io::Result<Option<bool>> {
+pub(crate) fn known_multiplayer(replay: &Recorded, spans: usize) -> io::Result<Option<bool>> {
     let mut known = true;
     let mut multiplayer = false;
     let chosen: Vec<_> = replay.index.iter().take(spans).collect();
@@ -227,11 +227,7 @@ pub fn known_multiplayer(replay: &Recorded, spans: usize) -> io::Result<Option<b
     Ok(known.then_some(false))
 }
 
-pub fn multiplayer(replay: &Recorded, spans: usize) -> io::Result<bool> {
-    multiplayer_among(replay, replay.index.iter().take(spans).collect())
-}
-
-pub fn multiplayer_after(replay: &Recorded, read: &[Span]) -> io::Result<bool> {
+pub(crate) fn multiplayer_after(replay: &Recorded, read: &[Span]) -> io::Result<bool> {
     let unread: Vec<Span> = replay
         .index
         .iter()
@@ -343,7 +339,7 @@ impl Contents {
         self
     }
 
-    pub fn for_prediction(replay: &Recorded) -> io::Result<Self> {
+    pub(crate) fn for_prediction(replay: &Recorded) -> io::Result<Self> {
         let multiplayer = known_multiplayer(replay, replay.index.len())?;
         let mut contents = Self::of(replay, multiplayer == Some(true))?;
         contents.multiplayer = multiplayer;

@@ -17,7 +17,7 @@ mod resources;
 mod selected_attack;
 mod selection;
 mod strategic_air;
-pub use strategic_air::{RegionalDetection, assignment_checks, regional_detection};
+pub use strategic_air::{RegionalDetection, assignment_checks};
 mod strategic_navy;
 pub use strategic_navy::{dominance_hover, region_dominance};
 pub use selected_attack::template_display_name;
@@ -385,7 +385,7 @@ fn localise(loc: &Localisation, key: &str, args: &[(&str, Arg<'_>)]) -> Result<S
 }
 
 pub const GUN_EMPLACEMENT: &str = "Gun emplacement";
-pub const SPECIAL_FACILITY: &str = "Special facility";
+pub(crate) const SPECIAL_FACILITY: &str = "Special facility";
 pub const READING: &str = "Reading...";
 
 pub fn tables_for(mode: &ModeHover) -> &'static [TableId] {

@@ -46,7 +46,7 @@ impl Names {
         Self::with_technique(device, effect, samples, format, depth_format, None)
     }
 
-    pub fn with_technique(
+    pub(crate) fn with_technique(
         device: &wgpu::Device,
         effect: &Arc<Effect>,
         samples: u32,

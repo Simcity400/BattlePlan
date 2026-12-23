@@ -2,15 +2,15 @@
 pub const STRIDE: usize = 0x28;
 pub const HASH: usize = 0x00;
 pub const OCCUPIED: usize = 0x04;
-pub const TARGET_TAG_ID: usize = 0x08;
+pub(crate) const TARGET_TAG_ID: usize = 0x08;
 pub const TOKENS: usize = 0x10;
 pub const TOKEN_CAPACITY: usize = 0x18;
-pub const TOKEN_COUNT: usize = 0x1c;
-pub const TOKEN_STRIDE: usize = 0x04;
+pub(crate) const TOKEN_COUNT: usize = 0x1c;
+pub(crate) const TOKEN_STRIDE: usize = 0x04;
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, read_slice};
 
-pub(crate) struct Entry {
+pub struct Entry {
     pub hash: u32,
     pub distance: u8,
     pub target: u32,

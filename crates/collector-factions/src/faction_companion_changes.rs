@@ -168,7 +168,6 @@ fn site_error(site: &str, operation: &str, cause: impl std::fmt::Display) -> Str
 }
 pub struct Hooks {
     hooks: Vec<(Family, OwnedHook)>,
-    available: [bool; FAMILIES],
 }
 impl Hooks {
     /// # Safety
@@ -176,147 +175,139 @@ impl Hooks {
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, String> {
         BASE.store(base, Ordering::Release);
         let mut hooks = Vec::new();
-        let available = [cfg!(feature = "faction_changes"); FAMILIES];
         let mut located = [(0, [0; 16]); MUTATIONS.len()];
-        if cfg!(feature = "faction_changes") {
-            for ((site, _, _), slot) in MUTATIONS.iter().zip(&mut located) {
-                *slot = engine_sites::hook(base, site.rva)
-                    .and_then(|code| Ok((code.address, code.sentinel::<16>()?)))
-                    .map_err(|cause| site_error(site.name, "sentinel verification", cause))?;
-            }
+        for ((site, _, _), slot) in MUTATIONS.iter().zip(&mut located) {
+            *slot = engine_sites::hook(base, site.rva)
+                .and_then(|code| Ok((code.address, code.sentinel::<16>()?)))
+                .map_err(|cause| site_error(site.name, "sentinel verification", cause))?;
         }
-        if available.iter().any(|value| *value) {
-            let callbacks = [
-                select_rule as *const () as usize,
-                remove_rule as *const () as usize,
-                reset_rules as *const () as usize,
-                add_programme as *const () as usize,
-                remove_programme as *const () as usize,
-                remove_country as *const () as usize,
-                transfer as *const () as usize,
-                refund as *const () as usize,
-                contribute as *const () as usize,
-                clear as *const () as usize,
-                0,
-                0,
-                account_entry_12 as *const () as usize,
-                account_entry_13 as *const () as usize,
-                account_entry_14 as *const () as usize,
-                account_entry_15 as *const () as usize,
-                account_entry_16 as *const () as usize,
-                account_entry_17 as *const () as usize,
-                account_entry_18 as *const () as usize,
-                account_entry_19 as *const () as usize,
-                account_entry_20 as *const () as usize,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                minimum_upgrade as *const () as usize,
-                doctrine_folder as *const () as usize,
-                0,
-                0,
-                0,
-                0,
-                0,
-                account_projection as *const () as usize,
-                0,
-                0,
-                0,
-                0,
-                extraction_complete as *const () as usize,
-                influence_phase as *const () as usize,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                advisor_60 as *const () as usize,
-                advisor_61 as *const () as usize,
-                advisor_62 as *const () as usize,
-                advisor_63 as *const () as usize,
-                advisor_64 as *const () as usize,
-                advisor_65 as *const () as usize,
-                rank_phase as *const () as usize,
-                0,
-                0,
-                projection_factory as *const () as usize,
-                0,
-                projection_heavy_ship as *const () as usize,
-                projection_other_ship as *const () as usize,
-                projection_combat_air as *const () as usize,
-                projection_other_air as *const () as usize,
-                0,
-                projection_phase as *const () as usize,
-                passive_phase as *const () as usize,
-                influence_share_phase as *const () as usize,
-            ];
-            engine_allocation::reserve(&mut hooks, MUTATIONS.len())
-                .map_err(|cause| site_error("all sites", "hook allocation", cause))?;
-            for (index, ((site, family, patch), &(at, original))) in
-                MUTATIONS.iter().zip(&located).enumerate()
-            {
-                if !available[*family as usize] {
-                    continue;
+        let callbacks = [
+            select_rule as *const () as usize,
+            remove_rule as *const () as usize,
+            reset_rules as *const () as usize,
+            add_programme as *const () as usize,
+            remove_programme as *const () as usize,
+            remove_country as *const () as usize,
+            transfer as *const () as usize,
+            refund as *const () as usize,
+            contribute as *const () as usize,
+            clear as *const () as usize,
+            0,
+            0,
+            account_entry_12 as *const () as usize,
+            account_entry_13 as *const () as usize,
+            account_entry_14 as *const () as usize,
+            account_entry_15 as *const () as usize,
+            account_entry_16 as *const () as usize,
+            account_entry_17 as *const () as usize,
+            account_entry_18 as *const () as usize,
+            account_entry_19 as *const () as usize,
+            account_entry_20 as *const () as usize,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            minimum_upgrade as *const () as usize,
+            doctrine_folder as *const () as usize,
+            0,
+            0,
+            0,
+            0,
+            0,
+            account_projection as *const () as usize,
+            0,
+            0,
+            0,
+            0,
+            extraction_complete as *const () as usize,
+            influence_phase as *const () as usize,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            advisor_60 as *const () as usize,
+            advisor_61 as *const () as usize,
+            advisor_62 as *const () as usize,
+            advisor_63 as *const () as usize,
+            advisor_64 as *const () as usize,
+            advisor_65 as *const () as usize,
+            rank_phase as *const () as usize,
+            0,
+            0,
+            projection_factory as *const () as usize,
+            0,
+            projection_heavy_ship as *const () as usize,
+            projection_other_ship as *const () as usize,
+            projection_combat_air as *const () as usize,
+            projection_other_air as *const () as usize,
+            0,
+            projection_phase as *const () as usize,
+            passive_phase as *const () as usize,
+            influence_share_phase as *const () as usize,
+        ];
+        engine_allocation::reserve(&mut hooks, MUTATIONS.len())
+            .map_err(|cause| site_error("all sites", "hook allocation", cause))?;
+        for (index, ((site, family, patch), &(at, original))) in
+            MUTATIONS.iter().zip(&located).enumerate()
+        {
+            let hook = match patch {
+                Patch::Tap => OwnedHook::Store(
+                    unsafe {
+                        Tap::new(
+                            at,
+                            if *family as usize == Family::Accounts as usize {
+                                account_store
+                            } else if *family as usize == Family::Pools as usize {
+                                pool_store
+                            } else {
+                                unlock
+                            },
+                            index,
+                            original,
+                        )
+                    }
+                    .map_err(|cause| site_error(site.name, "construction", cause))?,
+                ),
+                Patch::Call => {
+                    let displacement = i32::from_le_bytes(original[1..5].try_into().unwrap());
+                    let target = at
+                        .checked_add(5)
+                        .and_then(|at| at.checked_add_signed(displacement as isize))
+                        .ok_or_else(|| {
+                            site_error(site.name, "call target", "address overflow")
+                        })?;
+                    let hook = unsafe { Hook::new_call(at, callbacks[index], original) }
+                        .map_err(|cause| site_error(site.name, "construction", cause))?;
+                    ORIGINAL[index].store(target, Ordering::Release);
+                    OwnedHook::Entry(hook)
                 }
-                let hook = match patch {
-                    Patch::Tap => OwnedHook::Store(
-                        unsafe {
-                            Tap::new(
-                                at,
-                                if *family as usize == Family::Accounts as usize {
-                                    account_store
-                                } else if *family as usize == Family::Pools as usize {
-                                    pool_store
-                                } else {
-                                    unlock
-                                },
-                                index,
-                                original,
-                            )
-                        }
-                        .map_err(|cause| site_error(site.name, "construction", cause))?,
-                    ),
-                    Patch::Call => {
-                        let displacement = i32::from_le_bytes(original[1..5].try_into().unwrap());
-                        let target = at
-                            .checked_add(5)
-                            .and_then(|at| at.checked_add_signed(displacement as isize))
-                            .ok_or_else(|| {
-                                site_error(site.name, "call target", "address overflow")
-                            })?;
-                        let hook = unsafe { Hook::new_call(at, callbacks[index], original) }
-                            .map_err(|cause| site_error(site.name, "construction", cause))?;
-                        ORIGINAL[index].store(target, Ordering::Release);
-                        OwnedHook::Entry(hook)
-                    }
-                    _ => {
-                        let hook = unsafe { Hook::new(at, callbacks[index], original) }
-                            .map_err(|cause| site_error(site.name, "construction", cause))?;
-                        ORIGINAL[index].store(hook.trampoline(), Ordering::Release);
-                        OwnedHook::Entry(hook)
-                    }
-                };
-                hooks.push((*family, hook));
-            }
+                _ => {
+                    let hook = unsafe { Hook::new(at, callbacks[index], original) }
+                        .map_err(|cause| site_error(site.name, "construction", cause))?;
+                    ORIGINAL[index].store(hook.trampoline(), Ordering::Release);
+                    OwnedHook::Entry(hook)
+                }
+            };
+            hooks.push((*family, hook));
         }
-        Ok(Self { hooks, available })
+        Ok(Self { hooks })
     }
     pub fn set_enabled(&mut self, enabled: bool) -> Result<bool, String> {
         if !enabled {
@@ -338,20 +329,15 @@ impl Hooks {
         })? {
             return Ok(false);
         }
-        for (family, watches) in WATCHES.iter().enumerate() {
-            watches.set_enabled(enabled && self.available[family]);
+        for watches in &WATCHES {
+            watches.set_enabled(enabled);
         }
         Ok(true)
     }
     pub fn busy_sites(&mut self) -> Vec<&'static str> {
-        let available = self.available;
         self.hooks
             .iter_mut()
-            .zip(
-                MUTATIONS
-                    .iter()
-                    .filter(|(_, family, _)| available[*family as usize]),
-            )
+            .zip(MUTATIONS.iter())
             .filter_map(|((_, hook), (site, _, _))| {
                 hook.hook().publication_busy().then_some(site.name)
             })
@@ -818,11 +804,8 @@ mod tests {
         }
         .unwrap();
         let family = MUTATIONS[0].1;
-        let mut available = [false; FAMILIES];
-        available[family as usize] = true;
         let mut hooks = ManuallyDrop::new(Hooks {
             hooks: vec![(family, OwnedHook::Entry(hook))],
-            available,
         });
         assert_eq!(hooks.set_enabled(true), Ok(false));
         assert_eq!(hooks.busy_sites(), [MUTATIONS[0].0.name]);

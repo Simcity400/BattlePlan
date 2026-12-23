@@ -106,9 +106,9 @@ fn no_activity() -> TextValue {
     TextValue::NotApplicable(label("No air activity"))
 }
 
-pub const OUTSIDE_THEATRES: &str = "Outside selected air theatres";
+pub(crate) const OUTSIDE_THEATRES: &str = "Outside selected air theatres";
 const NO_SELECTED_SIDE: &str = "No selected side has a score";
-pub const NOT_ACTIVE_HERE: &str = "This side is not active in this region";
+pub(crate) const NOT_ACTIVE_HERE: &str = "This side is not active in this region";
 
 fn quiet_state(theatres: Option<&BTreeSet<u32>>, region: u32) -> TextValue {
     match theatres {
@@ -118,13 +118,13 @@ fn quiet_state(theatres: Option<&BTreeSet<u32>>, region: u32) -> TextValue {
 }
 pub const CHOOSE_PROMPT: &str = "Choose a country to see air superiority from its viewpoint";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
-pub const NO_SIDES_READ: &str = "This view reads no per-side air superiority dataset (air.superiority-sides).";
+pub(crate) const NO_SIDES_READ: &str = "This view reads no per-side air superiority dataset (air.superiority-sides).";
 const UNRANKED_WHY: &str = "A region's air superiority scores are not recorded at this hour.";
 const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
 const ENEMIES: &str = "Enemies";
-pub const SUPERIORITY_HEAD: &str = "Superiority";
-pub const EVERY_THEATRE: &str = "Every Theatre";
+pub(crate) const SUPERIORITY_HEAD: &str = "Superiority";
+pub(crate) const EVERY_THEATRE: &str = "Every Theatre";
 
 fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> [widget_data::frame::Phrase; 2] {
     let counted = widget_data::format::counted(regions, "Region", "Regions");

@@ -21,8 +21,8 @@ use engine_executable::modifier_keys;
 use engine_sites::Rva;
 
 const MODIFIER_ACCUMULATOR: usize = 0x10;
-pub const LEADER_ACCUMULATOR: usize = carmy_leader::MOVEMENT_MODIFIER + MODIFIER_ACCUMULATOR;
-pub const RELATION_ACCUMULATOR: usize = crelation_status::MODIFIER + MODIFIER_ACCUMULATOR;
+pub(crate) const LEADER_ACCUMULATOR: usize = carmy_leader::MOVEMENT_MODIFIER + MODIFIER_ACCUMULATOR;
+pub(crate) const RELATION_ACCUMULATOR: usize = crelation_status::MODIFIER + MODIFIER_ACCUMULATOR;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

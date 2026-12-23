@@ -11,8 +11,6 @@ doctest = false
 test = false
 bench = false
 
-[features]
-
 [dependencies]
 blake3.workspace = true
 job-priority.workspace = true

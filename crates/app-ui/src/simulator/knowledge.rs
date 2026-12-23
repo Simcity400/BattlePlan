@@ -10,9 +10,9 @@ use crate::components::{Availability, Kind, Size};
 use crate::icons::Icon;
 use crate::menu::{Menu, build};
 
-pub const ADD_BONUS: &str = "Add A Bonus";
+pub(crate) const ADD_BONUS: &str = "Add A Bonus";
 pub const NOT_CHOSEN: &str = "Not Chosen";
-pub const CLEAR_RESEARCH: &str = "Clear";
+pub(crate) const CLEAR_RESEARCH: &str = "Clear";
 
 fn matches(held: &Named, wanted: &str) -> bool {
     wanted.is_empty() || held.name.to_lowercase().contains(wanted) || held.detail.iter().any(|line| line.label.to_lowercase().contains(wanted))

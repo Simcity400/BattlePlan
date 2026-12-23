@@ -11,10 +11,10 @@ use crate::components::{Availability, MenuItem};
 use crate::icons::Icon;
 use crate::menu::{Menu, build};
 
-pub const CHANGE_FLEET: &str = "Choose A Fleet";
-pub const ADD_ALLY: &str = "Add An Ally";
-pub const TYPICAL: &str = "Typical Enemies";
-pub const NO_FLEET: &str = "No Fleet";
+pub(crate) const CHANGE_FLEET: &str = "Choose A Fleet";
+pub(crate) const ADD_ALLY: &str = "Add An Ally";
+pub(crate) const TYPICAL: &str = "Typical Enemies";
+pub(crate) const NO_FLEET: &str = "No Fleet";
 
 pub(super) const fn icon(panel: Panel) -> Icon {
     match panel {

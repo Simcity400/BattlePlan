@@ -32,7 +32,7 @@ impl Shown {
     }
 }
 
-pub const UNSHARED: &str = "This share cannot be worked out from the recorded figures.";
+pub(crate) const UNSHARED: &str = "This share cannot be worked out from the recorded figures.";
 
 fn unprintable(error: impl std::fmt::Display) -> Formatted {
     crate::missing::met(&format!("This figure cannot be printed: {error}."), None, None);
@@ -43,7 +43,7 @@ pub fn printed(value: &Value, format: &Format) -> Formatted {
     format_value(value, format, &FormatOptions::default()).unwrap_or_else(unprintable)
 }
 
-pub fn to_magnitude(value: &Value, format: &Format) -> Format {
+pub(crate) fn to_magnitude(value: &Value, format: &Format) -> Format {
     match (format, value.measured()) {
         (Format::Number(number), Some(v)) if number.decimals > 0 => {
             let small = v.trunc().unsigned_abs().checked_ilog10().is_none_or(|digits| digits == 0);
