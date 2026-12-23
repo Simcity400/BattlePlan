@@ -2401,7 +2401,7 @@
         "hulls,modules"
       ],
       "name": "simulator catalogue",
-      "notes": "With --recording, `recorded` holds its fleets at --hour (default the last) and all its naval battles, numbered from 0 for `battle N`.",
+      "notes": "With --recording, `recorded` holds its fleets at --hour (default the last) and all its naval battles, numbered from 0 for `battle N`. `fleetGaps` and `battleGaps` say what the recording lacks for those lists.",
       "positional": [],
       "result": {
         "properties": {
@@ -2460,6 +2460,12 @@
           },
           "recorded": {
             "properties": {
+              "battleGaps": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "battles": {
                 "items": {
                   "properties": {
@@ -2512,6 +2518,12 @@
               },
               "branch": {
                 "type": "integer"
+              },
+              "fleetGaps": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "fleets": {
                 "items": {
@@ -2573,7 +2585,9 @@
               "branch",
               "hour",
               "fleets",
-              "battles"
+              "battles",
+              "fleetGaps",
+              "battleGaps"
             ],
             "type": "object"
           },

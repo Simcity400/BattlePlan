@@ -413,9 +413,10 @@ fn each_hour_of_the_typical_battle_counts_only_what_is_there() {
     let first = screened.iter().position(|grounded| !grounded).unwrap_or(usize::MAX);
     assert!(bare.len() > first && !bare.contains(&false), "only what the screen adds lets most of them fly afterwards: {bare:?}");
     let [full, over] = [navy::ROOM_OVER_THE_ENEMY, navy::ROOM_OVER_THE_ENEMY + 1].map(|count| {
-        battle["sides"][0]["nations"][0]["planes"][0]["planes"] = json!(count);
-        let hours = bench.run("crowded", &battle)["hours"].clone();
-        hours.as_array().unwrap().iter().find(|hour| planes(hour) > 0).unwrap()["sides"][0]["crowded"] == true
+        let mut sky = versus(&[(CARRIER, 1), (DESTROYER, 4)], &[(BATTLESHIP, 2), (DESTROYER, 4)]);
+        sky["sides"][0]["nations"][0]["planes"] = battle["sides"][0]["nations"][0]["planes"].clone();
+        sky["sides"][0]["nations"][0]["planes"][0]["planes"] = json!(count);
+        bench.run("crowded", &sky)["hours"][0]["sides"][0]["crowded"] == true
     });
     assert!(!full && over, "one plane more than the enemy fleet leaves room for is too many: {full} and {over}");
     let mut decks = versus(&[(CARRIER, 1), (DESTROYER, 2)], &[(DESTROYER, 2)]);

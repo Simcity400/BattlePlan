@@ -808,7 +808,7 @@ const NAMES: &[(&str, &str)] = &[
 const PICTURE: &str = "gfx/interface/zz_counter.dds";
 pub const GUN_MOD: &str = "zz_guns";
 pub const DISENGAGE_AT: i32 = 400;
-pub const ROOM_OVER_THE_ENEMY: i32 = 2 * 73 + 5 * 33 + 2;
+pub const ROOM_OVER_THE_ENEMY: i32 = 2 * 73 + 2;
 
 pub struct World {
     pub game: synthetic_game::Built,

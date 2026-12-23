@@ -893,13 +893,13 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 let lists = ["countries?", "hulls?", "planes?", "designers?", "technologies?", "grandDoctrines?", "tracks?", "subdoctrines?", "spirits?", "traits?", "terrains?", "parts?", "medals?", "aces?", "enemies?"].map(|list| (list, arr(any())));
                 let battle = obj(&[("startHour", int()), ("endHour", int()), ("region", s()), ("sides", arr(strings())), ("ships", arr(int())), ("sunk", arr(int())), ("convoys", boolean())]);
                 let fleet = obj(&[("id", int()), ("tag", s()), ("country", s()), ("name", s()), ("mission", opt(s())), ("ships", int()), ("region", opt(s()))]);
-                let recorded = obj(&[("branch", int()), ("hour", int()), ("fleets", arr(fleet)), ("battles", arr(battle))]);
+                let recorded = obj(&[("branch", int()), ("hour", int()), ("fleets", arr(fleet)), ("battles", arr(battle)), ("fleetGaps", strings()), ("battleGaps", strings())]);
                 let mut fields = vec![("content?", s()), ("years?", arr(int())), ("modules?", any()), ("upgrades?", any()), ("labels?", any()), ("notes?", strings()), ("bonuses?", strings()), ("recorded?", recorded)];
                 fields.extend(lists);
                 obj(&fields)
             },
             errors: errors!(RECORDING_ERRORS, SIMULATOR_ERRORS),
-            notes: "With --recording, `recorded` holds its fleets at --hour (default the last) and all its naval battles, numbered from 0 for `battle N`.",
+            notes: "With --recording, `recorded` holds its fleets at --hour (default the last) and all its naval battles, numbered from 0 for `battle N`. `fleetGaps` and `battleGaps` say what the recording lacks for those lists.",
             example: "simulator catalogue --fields hulls,modules",
         },
         Command {
