@@ -1710,6 +1710,7 @@ impl Viewer {
     pub(crate) fn close_playhead(&mut self) {
         self.full_rendered = None;
         self.camera_layers_return = None;
+        self.building_models_coming = false;
         self.window_layout = None;
         self.scene_target.request = None;
         for _ in 0..2 {
@@ -2649,6 +2650,7 @@ impl Viewer {
         let country = self.overlay_tables.as_ref().map(|tables| tables.ours()).or(side.products().ours);
         if self.scene_target.request.as_ref().is_none_or(|held| {
             held.branch != branch || held.epoch != epoch || held.country != country || !side.same_buildings_request(&held.view, view)
+                || (&held.view.perspective, held.view.fog) != (&view.perspective, view.fog)
                 || held.scripts_schema.as_ref() != scripts_schema || !viewer_layers_political::scripts::Scripts::same_request(&held.view, view)
         }) {
             self.scene_target.request = Some(DrawnMapRequest { branch, epoch, country, scripts_schema: scripts_schema.cloned(), view: view.clone() });
