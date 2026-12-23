@@ -1,77 +1,33 @@
+/// A task force: whose it is, where it lies and where it goes, and what it is told to do.
 namespace engine.ship
 
 @derive(Copy)
 pub struct TaskForce {}
 
-pub const TaskForce.ATTACHED_HEADQUARTERS: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x728 }
-pub const TaskForce.FLEET: engine.memory.Field<TaskForce, u64> = engine.memory.Field { offset: 0x340 }
-pub const TaskForce.NAVAL_MISSION: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x360 }
-pub const TaskForce.REPAIR_TARGET: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x4c0 }
 pub const TaskForce.SECONDARY_BASE: engine.memory.Field<TaskForce, u64> = engine.memory.Field { offset: 0x10 }
 pub const TaskForce.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dfae0 }
-pub fn TaskForce.task_fields() -> [(u64, u64); 30] { sys.missing() }
+pub const TaskForce.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29df900 }
+pub const TaskForce.FLEET: engine.memory.Field<TaskForce, u64> = engine.memory.Field { offset: 0x340 }
 pub const TaskForce.SHIPS: engine.memory.Field<TaskForce, engine.memory.List> = engine.memory.Field { offset: 0x348 }
+/// The mission, an object of its own inside the task force, and its kind.
+pub const TaskForce.NAVAL_MISSION: engine.memory.Field<TaskForce, engine.parts.NavalMission> = engine.memory.Field { offset: 0x360 }
+pub const TaskForce.MISSION: engine.memory.Field<TaskForce, u32> = engine.memory.Field { offset: 0x374 }
+pub const TaskForce.REPAIR_PARENT: engine.memory.Field<TaskForce, u64> = engine.memory.Field { offset: 0x4b0 }
+pub const TaskForce.DETACHED_ACTIVITY: engine.memory.Field<TaskForce, i32> = engine.memory.Field { offset: 0x4b8 }
+pub const TaskForce.REPAIR_TARGET: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x4c0 }
+pub const TaskForce.REPAIR_LAST_MISSION: engine.memory.Field<TaskForce, i32> = engine.memory.Field { offset: 0x4f0 }
 pub const TaskForce.FUEL: engine.memory.Field<TaskForce, i64> = engine.memory.Field { offset: 0x4f8 }
+/// How much it wants when it has all.
 pub const TaskForce.FUEL_CAPACITY: engine.memory.Field<TaskForce, i64> = engine.memory.Field { offset: 0x500 }
+/// The doctrines that count for it, a tree by the kind of ship.
 pub const TaskForce.DOCTRINES: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x640 }
 pub const TaskForce.MODIFIER: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x658 }
+/// The officers that are attached to it, and how many there are.
 pub const TaskForce.INFLUENCES: engine.memory.Field<TaskForce, engine.memory.List> = engine.memory.Field { offset: 0x728 }
-pub const TaskForce.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29df900 }
-
-pub struct FleetLeaders { pub carried: u64, pub read: u64 }
-
-pub struct MapMotionCollector {}
-
-@derive(Eq)
-pub struct MapMotionRow {
-    pub id: u64
-    pub target: u32
-    pub combat_role: u8
-    pub ordinary_start: u64
-    pub ordinary_len: u64
-    pub alternate_len: u64
-    pub movement_numerator: Option<i64>
-    pub retreat: Option<u8>
-    pub withdrawal: Option<u8>
-    pub naval_transfer: Option<u8>
-    pub combat_links: Option<[u64; 2]>
-    pub fresh: Option<FreshEtaInputs>
-    pub logical_owner: u32
-    pub fresh_owner: Option<Result<engine.memory.Country, engine.memory.Refused>>
-}
-
-@derive(Eq)
-pub struct MapMotionWalk { pub outcome: engine.memory.Outcome, pub paths_len: u64, pub required_paths: u64 }
-
-pub struct MissionCollector {}
-
-@derive(Copy, Eq)
-pub struct MissionRow { pub id: u64, pub owner: u32, pub current_region: u32, pub regions_start: u64, pub regions_len: u64 }
-
-@derive(Eq)
-pub struct MissionWalk { pub outcome: engine.memory.Outcome, pub regions_len: u64, pub required_regions: u64 }
-
-pub struct SupplyOrigins { pub origins: Vec<engine.army.UnitSupplyInputsOrigin>, pub len: u64, pub required: u64 }
-
-@derive(Eq)
-pub struct TaskForceCounterRow {
-    pub id: u64
-    pub is_in_regions: u8
-    pub running_away: u8
-    pub engagement_rule: i32
-    pub mission_region_count: i32
-    pub bombardment_region: u32
-    pub repair_parent: u64
-    pub detached_activity: i32
-    pub repair_last_mission: i32
-    pub received_supply_ratio: i64
-    pub attached_headquarters: i32
-    pub name: Option<(u64, u64)>
-    pub supply: Option<engine.army.UnitSupplyInputs>
-    pub supply_origins_start: u64
-    pub supply_failure: Option<engine.army.UnitSupplyInputsFailure>
-    pub port_mission: Option<TaskForcePortMissionInputs>
-}
+pub const TaskForce.ATTACHED_HEADQUARTERS: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x728 }
+priv const TASK_OFFICERS: engine.memory.Field<TaskForce, i32> = engine.memory.Field { offset: 0x734 }
+/// How far it lies in memory, to have it near before it is read.
+priv const TASK_LENGTH: u64 = 0x750
 
 @derive(Copy, Eq)
 pub struct TaskForceRow {
@@ -86,31 +42,137 @@ pub struct TaskForceRow {
     pub combat_references: i32
 }
 
-pub struct WorldHold<V> { pub held: u64, pub read: u64 }
+/// `name` and `supply_origins_start` point into the lists of the walk. `supply_failure` says why the supply or its
+/// origins are missing.
+@derive(Eq)
+pub struct TaskForceCounterRow {
+    pub id: u64
+    pub is_in_regions: u8
+    pub running_away: u8
+    pub engagement_rule: i32
+    pub mission_region_count: i32
+    pub bombardment_region: u32
+    pub repair_parent: u64
+    pub detached_activity: i32
+    pub repair_last_mission: i32
+    pub received_supply_ratio: i64
+    pub attached_headquarters: i32
+    pub name: Option<engine.memory.Span> = .None
+    pub supply: Option<engine.army.UnitSupplyInputs> = .None
+    pub supply_origins_start: u64 = 0
+    pub supply_failure: Option<engine.army.UnitSupplyInputsFailure> = .None
+    pub port_mission: Option<TaskForcePortMissionInputs> = .None
+}
 
-pub struct WorldTerrainCache {}
+/// The provinces that a walk has met, by where they lie.
+priv struct ProvinceIds { listed: engine.memory.List, known: Map<u64, u32> }
+priv fn province_id(mut ids: ProvinceIds, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if ids.known.lookup(pointer) is .Some(id) { return id }
+    let id = Fleet.province(ids.listed, pointer)?
+    ids.known.insert(pointer, id)
+    id
+}
 
-pub fn FleetLeaders.begin(mut leaders: FleetLeaders) { sys.missing() }
-pub fn FleetLeaders.forget(mut leaders: FleetLeaders) { sys.missing() }
-pub fn FleetLeaders.allocated_bytes(leaders: FleetLeaders) -> u64 { sys.missing() }
-pub fn MapMotionCollector.new(game_state: u64, mut rows: Vec<MapMotionRow>, mut paths: Vec<u32>, mut combats: engine.army.FirstCombatMemo) -> MapMotionCollector needs { engine.memory.Game } { sys.missing() }
-pub fn MapMotionCollector.with_censuses(move collector: MapMotionCollector, mut censuses: TaskForceFreshEtaCensuses) -> MapMotionCollector { sys.missing() }
-pub fn MapMotionCollector.with_fresh_hour(move collector: MapMotionCollector, hour: i32) -> MapMotionCollector { sys.missing() }
-pub fn MapMotionCollector.with_fresh_modifier_guard(move collector: MapMotionCollector, guard: Result<(), engine.memory.Refused>) -> MapMotionCollector { sys.missing() }
-pub fn MapMotionCollector.with_world_locations(move collector: MapMotionCollector, mut held: WorldHold<(u32, u64)>) -> MapMotionCollector { sys.missing() }
-pub fn MapMotionCollector.with_world_terrains(move collector: MapMotionCollector, mut held: WorldTerrainCache) -> MapMotionCollector { sys.missing() }
-pub fn MapMotionCollector.with_fleet_leaders(move collector: MapMotionCollector, mut held: FleetLeaders, fleets: fn(u64) -> Option<(u64, u64)>, leaders: fn(u64) -> Option<(u64, u64)>) -> MapMotionCollector { sys.missing() }
-pub fn MapMotionCollector.visit(mut collector: MapMotionCollector, pointer: u64, id: u64) { sys.missing() }
-pub fn MapMotionCollector.finish(move collector: MapMotionCollector, graph_error: Option<str>) -> MapMotionWalk { sys.missing() }
-pub fn MissionCollector.new(game_state: u64, mut rows: Vec<MissionRow>, mut arena: Vec<u32>) -> MissionCollector needs { engine.memory.Game } { sys.missing() }
-pub fn MissionCollector.with_region_ids(move collector: MissionCollector, mut held: WorldHold<u32>) -> MissionCollector { sys.missing() }
-pub fn MissionCollector.visit(mut collector: MissionCollector, pointer: u64, id: u64) { sys.missing() }
-pub fn MissionCollector.finish(move collector: MissionCollector, graph_error: Option<str>) -> MissionWalk { sys.missing() }
-pub fn TaskForceRow.key(row: TaskForceRow) -> uint.U128 { sys.missing() }
-pub fn TaskForceRow.allocated_bytes(row: TaskForceRow) -> u64 { sys.missing() }
-pub fn WorldHold.begin<V: std.Copy>(mut hold: WorldHold<V>, world: Option<u64>) { sys.missing() }
-pub fn WorldHold.forget<V: std.Copy>(mut hold: WorldHold<V>) { sys.missing() }
-pub fn WorldHold.allocated_bytes<V: std.Copy>(hold: WorldHold<V>) -> u64 { sys.missing() }
-pub fn WorldTerrainCache.begin(mut cache: WorldTerrainCache, world: Option<u64>) { sys.missing() }
-pub fn WorldTerrainCache.forget(mut cache: WorldTerrainCache) { sys.missing() }
-pub fn WorldTerrainCache.allocated_bytes(cache: WorldTerrainCache) -> u64 { sys.missing() }
+/// What a task force must be to belong to a fleet's list: its fields, copied for many at once.
+priv const TASK_SECONDARY: engine.memory.Field<engine.army.Unit, u64> = engine.memory.Field { offset: TaskForce.SECONDARY_BASE.offset }
+priv const TASK_MISSION_KIND: engine.memory.Field<engine.army.Unit, u32> = engine.memory.Field { offset: TaskForce.MISSION.offset }
+
+/// Checks a task force of `fleet` and answers its reference.
+priv fn task_identity(rows: engine.memory.Gathered<engine.army.Unit>, row: u64, fleet: u64, tables: [u64; 2]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if rows.read(row, TASK_TABLE) != .Some(tables[0]) || rows.read(row, TASK_SECONDARY) != .Some(tables[1]) { fail engine.memory.Refused { why: "task force vtable mismatch" } }
+    let .Some(id) = rows.read(row, engine.army.Unit.HANDLE) else { fail engine.memory.Refused { why: "task force handle unreadable" } }
+    if id == 0 { fail engine.memory.Refused { why: "non-null task force has null handle" } }
+    if rows.read(row, TASK_FLEET) != .Some(fleet) { fail engine.memory.Refused { why: "task force parent differs from fleet roster" } }
+    id
+}
+/// Where the two method tables of a task force lie.
+priv fn task_tables() -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let primary = site(TaskForce.VTABLE_RVA, "module address overflow")?
+    [primary, site(TaskForce.SECONDARY_VTABLE_RVA, "module address overflow")?]
+}
+
+priv fn task_force_row(rows: engine.memory.Gathered<engine.army.Unit>, row: u64, id: u64, fleet: u64, mut provinces: ProvinceIds) -> TaskForceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = engine.memory.Refused { why: "task force fields unreadable" }
+    let .Some(roster_owner) = rows.read(row, engine.army.Unit.ROSTER_OWNER) else { fail unreadable }
+    let .Some(expeditionary_owner) = rows.read(row, engine.army.Unit.EXPEDITIONARY_OWNER) else { fail unreadable }
+    let .Some(logical_owner) = rows.read(row, engine.army.Unit.LOGICAL_OWNER) else { fail unreadable }
+    let .Some(location) = rows.read(row, engine.army.Unit.LOCATION) else { fail unreadable }
+    let .Some(mission) = rows.read(row, TASK_MISSION_KIND) else { fail unreadable }
+    let .Some(route_count) = rows.read(row, engine.army.Unit.ORDINARY_ROUTE_COUNT) else { fail unreadable }
+    let .Some(combat_references) = rows.read(row, engine.army.Unit.COMBAT_REFERENCE_COUNT) else { fail unreadable }
+    let province = if location == 0 { 0 } else { province_id(mut provinces, location)? }
+    TaskForceRow { id, fleet, roster_owner, logical_owner, expeditionary_owner: expeditionary_owner.to_u32(), province, mission, route_count, combat_references }
+}
+
+/// Refuses a mission that is not the one of this task force.
+priv fn check_mission(task: u64) -> engine.memory.Object<engine.parts.NavalMission> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mission = the<TaskForce>(task).part(TaskForce.NAVAL_MISSION)
+    let table = the<NavalObject>(mission.address).read(FIRST_WORD)
+    let owner = the<NavalObject>(mission.address).read(MISSION_TASK)
+    if table.is_none() || owner.is_none() { fail engine.memory.Refused { why: "naval mission identity unreadable" } }
+    if table != .Some(site(engine.parts.NavalMission.VTABLE_RVA, "module address overflow")?) || owner != .Some(task) { fail engine.memory.Refused { why: "naval mission identity mismatch" } }
+    mission
+}
+priv const MISSION_TASK: engine.memory.Field<NavalObject, u64> = engine.memory.Field { offset: engine.parts.NavalMission.TASK_FORCE.offset }
+priv const MISSION_OWNER: engine.memory.Field<engine.parts.NavalMission, u32> = engine.memory.Field { offset: 0x10 }
+priv const MISSION_IS_IN_AREAS: engine.memory.Field<engine.parts.NavalMission, u8> = engine.memory.Field { offset: engine.parts.NavalMission.IS_IN_REGIONS.offset }
+priv const MISSION_RUNNING_AWAY: engine.memory.Field<engine.parts.NavalMission, u8> = engine.memory.Field { offset: 0x31 }
+priv const MISSION_BOMBARDED: engine.memory.Field<engine.parts.NavalMission, u64> = engine.memory.Field { offset: engine.parts.NavalMission.BOMBARDMENT_REGION.offset }
+priv const MISSION_CURRENT_AREA: engine.memory.Field<engine.parts.NavalMission, u64> = engine.memory.Field { offset: 0x70 }
+
+/// What the counter of a task force shows, without its name, its supply and its stay in port.
+priv fn counter_row(state: u64, task: u64, id: u64) -> TaskForceCounterRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mission = check_mission(task)?
+    let force = the<TaskForce>(task)
+    let unreadable = "naval counter fields unreadable"
+    let row = TaskForceCounterRow {
+        id
+        is_in_regions: mission.expect(MISSION_IS_IN_AREAS, unreadable)?
+        running_away: mission.expect(MISSION_RUNNING_AWAY, unreadable)?
+        engagement_rule: mission.expect(engine.parts.NavalMission.ENGAGEMENT_RULE, unreadable)?
+        mission_region_count: 0
+        bombardment_region: 0
+        repair_parent: force.expect(TaskForce.REPAIR_PARENT, unreadable)?
+        detached_activity: force.expect(TaskForce.DETACHED_ACTIVITY, unreadable)?
+        repair_last_mission: force.expect(TaskForce.REPAIR_LAST_MISSION, unreadable)?
+        received_supply_ratio: the<engine.army.Unit>(task).expect(engine.army.Unit.RECEIVED_SUPPLY_RATIO, unreadable)?
+        attached_headquarters: force.expect(TASK_OFFICERS, unreadable)?
+    }
+    let bombarded = mission.expect(MISSION_BOMBARDED, unreadable)?
+    let .Some(areas) = mission.list(engine.parts.NavalMission.ACCESSIBLE_REGIONS, 8) else { fail engine.memory.Refused { why: "naval mission accessible regions invalid" } }
+    row.mission_region_count = areas.count.to_i32()
+    if bombarded == 0 { return row }
+    let area = the<engine.world.StrategicRegion>(bombarded)
+    if table_at(bombarded) != .Some(site(engine.world.StrategicRegion.VTABLE_RVA, "module address overflow")?) { fail engine.memory.Refused { why: "bombardment region vtable mismatch" } }
+    let number = area.expect(engine.world.StrategicRegion.ID, "bombardment region id unreadable")?
+    if number == 0 || registered(area_list(state), number) != .Some(bombarded) { fail engine.memory.Refused { why: "bombardment region differs from registered slot" } }
+    row.bombardment_region = number
+    row
+}
+priv fn table_at(object: u64) -> Option<u64> needs { engine.memory.Game } { engine.memory.read<u64>(object) }
+
+/// The game's list of strategic regions by their number.
+priv fn area_list(state: u64) -> Option<engine.memory.List> needs { engine.memory.Game } { engine.memory.List.read(the<engine.world.GameState>(state).address_of(engine.world.GameState.STRATEGIC_REGIONS), 8) }
+/// What the game's list of regions or provinces holds at a number.
+priv fn registered(listed: Option<engine.memory.List>, number: u32) -> Option<u64> needs { engine.memory.Game } { engine.memory.read<u64>(listed?.element(number, 8)?) }
+
+priv const TASK_NAME: engine.memory.Field<TaskForce, engine.memory.Text> = engine.memory.Field { offset: 0x258 }
+priv const TASK_NAME_REASONS: engine.army.TextReasons = engine.army.TextReasons {
+    header: "task-force cached name header invalid"
+    pointer: "task-force cached name pointer unreadable or null"
+    bytes: "task-force cached name bytes unreadable"
+    end: "task-force cached name terminator unreadable or invalid"
+}
+/// Pushes the name of a task force as the game last worked it out.
+pub fn TaskForce.cached_name(pointer: u64, id: u64, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let primary = site(TaskForce.VTABLE_RVA, "task-force cached name module address overflow")?
+    let secondary = site(TaskForce.SECONDARY_VTABLE_RVA, "task-force cached name module address overflow")?
+    let unreadable = "task-force cached name identity unreadable"
+    let table = the<engine.army.Unit>(pointer).expect(TASK_TABLE, unreadable)?
+    let second = the<engine.army.Unit>(pointer).expect(TASK_SECONDARY, unreadable)?
+    let handle = the<engine.army.Unit>(pointer).expect(engine.army.Unit.HANDLE, unreadable)?
+    if table != primary || second != secondary || id == 0 || handle != id { fail engine.memory.Refused { why: "task-force cached name identity changed or invalid" } }
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(the<TaskForce>(pointer).address_of(TASK_NAME), mut header) { fail engine.memory.Refused { why: "task-force cached name header unreadable" } }
+    engine.army.NameGroupMember.copy_string(header, mut names, TASK_NAME_REASONS)?
+}
