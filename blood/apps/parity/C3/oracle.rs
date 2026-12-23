@@ -1,5 +1,6 @@
 //! What the Rust app's own code answers for unit C3. `compare.py` builds it against the libraries of the
 //! reference checkout and sets its answers beside those of `main.blood`, line by line.
+use content_reader_gui::{flags, gui::native::{self as gui, fonts, resources, sprites}, pdxshader::{self, program}, train_gfx};
 use content_reader_layers::{self as layers, ResolvedLayers, script_files::ScriptPath};
 use content_reader_localisation::localisation::{self as texts, Argument, Cause, Localisation, View};
 use content_reader_map::{adjacencies, map, movement, positions, province_geometry::{ProvinceGeometry, land_areas::LandAreas}};
@@ -676,6 +677,382 @@ fn roster(stack: &ResolvedLayers, out: &mut String) {
     for (name, parent) in &roster.clones { out.push_str(&format!("clone {name} {parent}\n")); }
 }
 
+fn refusals<'a>(d: &mut Dump, all: impl IntoIterator<Item = &'a gui::Refusal>) { for own in all { d.text(&own.to_string()); d.text(&own.path); d.text(&own.key); d.0.push(own.cause as u8); } d.0.push(255); }
+fn coordinate(d: &mut Dump, x: &gui::Coordinate) { d.i32(x.value); d.0.extend([u8::from(x.percent), u8::from(x.from_position), u8::from(x.auto)]); }
+fn position(d: &mut Dump, x: &gui::Position) { for x in [&x.x, &x.y].into_iter().chain(&x.min).chain(&x.max).chain(&x.step) { coordinate(d, x); } }
+fn size(d: &mut Dump, x: &gui::Size) { for x in x.size.iter().chain(&x.min).chain(&x.max).chain(&x.step) { coordinate(d, x); } d.0.push(u8::from(x.preserve_aspect_ratio)); }
+fn margin(d: &mut Dump, x: &gui::Margin) { for x in [&x.left, &x.top, &x.right, &x.bottom] { coordinate(d, x); } }
+fn formatted(d: &mut Dump, x: &content_reader_script::localization_binding::FormattedLocalization) {
+    use content_reader_script::localization_binding::FormattedLocalization as F;
+    match x { F::Key(key) => { d.0.push(0); held(d, key); } F::Formatter { formatter, token } => { d.0.push(1); held(d, formatter); held(d, token); } F::Token(token) => { d.0.push(2); held(d, token); } }
+}
+fn bound(d: &mut Dump, x: &content_reader_script::localization_binding::BoundLocalization) {
+    use content_reader_script::localization_binding::BoundValue;
+    d.u32(x.nodes.len() as u32);
+    for node in &x.nodes { formatted(d, &node.key); d.u32(node.arguments.len() as u32); for own in &node.arguments { held(d, &own.name); match &own.value { BoundValue::Localization(x) => { d.0.push(0); formatted(d, x); } BoundValue::Node(at) => { d.0.push(1); d.u32(*at as u32); } } } }
+}
+fn ints(d: &mut Dump, xs: &[i32]) { for &x in xs { d.i32(x); } }
+fn yes(d: &mut Dump, xs: &[bool]) { for &x in xs { d.0.push(u8::from(x)); } }
+fn element(d: &mut Dump, own: &gui::Element) {
+    use gui::Fields;
+    for x in [own.kind.keyword(), own.kind.lookup(), &own.spelling, &own.path, &own.name()] { d.text(x); }
+    held(d, own.name_bytes());
+    let c = &own.common;
+    for (hash, key) in [(c.tooltip, &c.tooltip_key), (c.delayed_tooltip, &c.delayed_tooltip_key), (c.disabled_tooltip, &c.disabled_tooltip_key), (c.disabled_tooltip_delayed, &c.disabled_tooltip_delayed_key), (0, &c.hint_tag)] { d.u32(hash as u32); d.u32((hash >> 32) as u32); held(d, key); }
+    let a = &c.tooltip_anchor;
+    yes(d, &[own.hide, a.set, a.relative, a.below, c.context_aware_tooltip]);
+    ints(d, &[a.x, a.y]);
+    bound(d, &c.bound_tooltip);
+    match &own.fields {
+        Fields::Container(x) => {
+            for x in [&x.position, &x.show_position, &x.hide_position, &x.closed_position, &x.open_position, &x.peek_position, &x.peek_check_top_left] { position(d, x); }
+            size(d, &x.size); size(d, &x.peek_check_size);
+            for x in [x.orientation, x.origo] { d.text(x.name()); d.i32(x.gui_value()); }
+            d.maybe(x.clipping, |d, x| d.0.push(u8::from(x)));
+            margin(d, &x.margin); margin(d, &x.background_margin);
+            d.floats(&[x.scale, x.scroll_wheel_factor, x.vertical_scroll_step, x.horizontal_scroll_step]);
+            d.0.extend([x.show_animation as u8, x.hide_animation as u8, x.fade as u8, x.drag_scroll]);
+            ints(d, &[x.fade_time, x.fade_delay, x.show_animation_time, x.hide_animation_time]);
+            yes(d, &[x.moveable, x.autohide_scrollbars, x.click_to_front, x.smooth_scrolling, x.peek]);
+            for x in [&x.vertical_scrollbar, &x.horizontal_scrollbar, &x.show_sound, &x.hide_sound] { held(d, x); }
+        }
+        Fields::Icon(x) => { held(d, &x.sprite); d.floats(&x.position); d.floats(&[x.scale, x.rotation]); d.0.push(x.orientation as u8); d.i32(x.frame); yes(d, &[x.always_transparent, x.center_position, x.center_on_anchor]); }
+        Fields::Button(x) => {
+            ints(d, &x.position); ints(d, &x.size); ints(d, &x.border_size); d.i32(x.frame); d.floats(&[x.scale, x.rotation]);
+            d.maybe(x.orientation, |d, x| d.0.push(x as u8));
+            d.0.extend([x.format as u8, x.vertical_alignment as u8]);
+            yes(d, &[x.center_position, x.always_transparent, x.enabled, x.multiline, x.no_click_sound]);
+            for x in [&x.sprite, &x.orientation_text, &x.font, &x.text, &x.parent, &x.up_sprite, &x.down_sprite, &x.over_sprite, &x.dissable_sprite, &x.lua_click, &x.callback_type, &x.callback_argument, &x.up_sound, &x.down_sound, &x.over_sound, &x.click_sound] { held(d, x); }
+            for x in &x.shortcuts { held(d, x); }
+            for sprite_click in [&b""[..], b"clink"] { for defaults in [gui::DefaultSounds::default(), gui::DefaultSounds { click: Some(b"c".to_vec()), over: Some(b"o".to_vec()), down: Some(Vec::new()), up: Some(b"u".to_vec()) }] { let s = x.sounds(sprite_click, &defaults); for x in [s.over, s.down, s.up, s.click, s.uncheck] { d.maybe(x, |d, x| held(d, &x)); } } }
+        }
+        Fields::TextBox(x) => {
+            for x in [&x.font, &x.text, &x.scrollbar_type] { held(d, x); }
+            ints(d, &x.position); ints(d, &x.border_size); d.u32(x.max_width); d.u32(x.max_height);
+            d.0.extend([x.format as u8, x.orientation as u8, x.vertical_alignment as u8, x.text_color_code]);
+            yes(d, &[x.always_transparent, x.fixed_size, x.truncate, x.multiline, x.ignore_special_chars, x.context_aware]);
+            bound(d, &x.bound_text);
+        }
+        Fields::Grid(x) => { position(d, &x.position); size(d, &x.size); size(d, &x.slot_size); ints(d, &[x.format, x.orientation, x.max_slots[0], x.max_slots[1]]); d.0.push(u8::from(x.add_horizontal)); margin(d, &x.padding); }
+        Fields::List(x) => { held(d, &x.parent); ints(d, &x.position); ints(d, &x.size); d.0.extend([x.format as u8, x.orientation as u8, u8::from(x.first_on_top)]); d.i32(x.spacing); }
+        Fields::PositionType(x) => { ints(d, &x.position); d.f32(x.scale); }
+        Fields::ListBox(x) => {
+            for x in [&x.offset, &x.size, &x.position, &x.border_size] { ints(d, x); }
+            for x in [&x.parent, &x.scrollbar_type, &x.background, &x.drop_down, &x.heading, &x.orientation, &x.member_name] { held(d, x); }
+            d.maybe(x.priority, |d, x| d.f32(x));
+            ints(d, &[x.horizontal, x.spacing, x.scrollbar_side]); yes(d, &[x.always_transparent, x.clipping]);
+        }
+        Fields::EditBox(x) => { for x in [&x.font, &x.texture, &x.text] { held(d, x); } ints(d, &x.slots); for x in [x.position(), x.size(), x.border_size(), x.cursor()] { ints(d, &x); } d.i32(x.orientation()); d.0.extend([x.flags(), u8::from(x.is_multiline())]); }
+        Fields::Scrollbar(x) => {
+            for x in [&x.position, &x.size, &x.border_size] { ints(d, x); }
+            for &x in &x.slots { d.u32(x); }
+            yes(d, &[x.min_value_set, x.lockable, x.drag, x.use_range_limit]);
+            ints(d, &[x.horizontal, x.scroll_speed, x.listed]);
+            for x in [x.range_limit_min, x.range_limit_max] { d.i32(x as i32); d.i32((x >> 32) as i32); }
+            for x in [&x.slider, &x.track, &x.right_button, &x.left_button, &x.range_limit_min_icon, &x.range_limit_max_icon, &x.parent] { held(d, x); }
+            ints(d, &x.slider_pos_shift()); d.floats(&[x.max_value(), x.step_size(), x.start_value(), x.priority()]); d.maybe(x.min_value(), |d, x| d.f32(x));
+        }
+        Fields::ExtendedScrollbar(x) => {
+            position(d, &x.position); size(d, &x.size); size(d, &x.tile_size); d.0.extend([x.orientation as u8, x.origo as u8]);
+            for x in [x.max_value, x.min_value, x.step_size, x.start_value, x.smooth_scrolling] { d.i32(x as i32); d.i32((x >> 32) as i32); }
+            yes(d, &[x.horizontal, x.lockable, x.drag, x.click_only, x.set_track_frame_on_change, x.background.is_some(), x.track.is_some(), x.slider.is_some(), x.increase_button.is_some(), x.decrease_button.is_some()]);
+        }
+        Fields::DropDown(x) => { position(d, &x.position); yes(d, &[x.clipping, x.expanded_on_top, x.hide_header_on_expand, x.contract_on_leave, x.expand_button.is_some(), x.expanded_window.is_some()]); d.maybe(x.switch_frame_on_expand, |d, x| d.0.push(u8::from(x))); }
+        Fields::Browser(x) => { ints(d, &x.slots); held(d, &x.sprite); ints(d, &x.position()); ints(d, &x.size()); }
+        Fields::Window(x) => {
+            for x in [&x.position, &x.show_position, &x.hide_position] { ints(d, x); }
+            for x in &x.size { match x { gui::WindowExtent::Pixels(x) => { d.0.push(0); d.i32(*x); } gui::WindowExtent::MaxResolution { less } => { d.0.push(1); d.i32(*less); } } }
+            d.0.push(x.orientation as u8); ints(d, &[x.animation_type, x.animation_time, x.moveable]); yes(d, &[x.click_to_front, x.full_screen]); d.maybe(x.priority, |d, x| d.f32(x));
+            for x in [&x.parent, &x.background, &x.vertical_scrollbar, &x.horizontal_scrollbar, &x.horizontal_border, &x.vertical_border, &x.up_sound, &x.down_sound] { held(d, x); }
+            for &x in &x.unlisted { d.u32(x as u32); }
+        }
+        Fields::TextSprite(x) => { for x in [&x.font, &x.texture, &x.text] { held(d, x); } ints(d, &x.position); ints(d, &x.border_size); ints(d, &[x.format, x.max_width, x.max_height]); d.0.extend([u8::from(x.fixed_size), x.orientation as u8]); for x in &x.text_blocks { d.floats(&x.color); held(d, &x.font); held(d, &x.text); ints(d, &x.position); ints(d, &x.size); d.i32(x.format); } }
+        Fields::Other => d.0.push(77),
+    }
+    refusals(d, own.refusals());
+    let nested = own.nested();
+    d.u32(nested.len() as u32);
+    for x in nested { element(d, x); }
+}
+/// Every way to look for something in a window.
+fn sought(d: &mut Dump, root: &gui::Element) {
+    let mut names = std::collections::BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(own) = stack.pop() { names.insert(own.name_bytes().to_vec()); stack.extend(own.nested()); }
+    refusals(d, root.subtree_refusals());
+    let path = |found: Option<&gui::Element>| found.map(|own| own.path.clone());
+    for name in names.iter().take(60) {
+        for kind in [gui::Kind::Container, gui::Kind::Icon, gui::Kind::Button, gui::Kind::TextBox, gui::Kind::Grid, gui::Kind::List, gui::Kind::PositionType, gui::Kind::Window] { for found in [root.find(kind, name), root.find_recursive(kind, name)] { d.maybe(path(found), |d, x| d.text(&x)); } }
+        for found in [root.find_instance(name), root.find_list_recursive(name), root.child_named(name), root.path_named(&String::from_utf8_lossy(name)), root.path_named(&format!("{}/{}", root.children.first().map_or_else(String::new, |own| own.name().into_owned()), String::from_utf8_lossy(name)))] { d.maybe(path(found), |d, x| d.text(&x)); }
+    }
+}
+fn guis(name: &str, all: &gui::Guis, out: &mut String) {
+    let mut d = Dump::default();
+    let sounds = all.default_sounds();
+    for x in [sounds.click, sounds.over, sounds.down, sounds.up] { d.maybe(x, |d, x| held(d, &x)); }
+    for size in [[1920, 1080], [2560, 1440], [0, 0], [1024, 768]] { yes(&mut d, &[all.fits_viewport(size)]); }
+    for (file, own) in all.refusals() { d.text(file); d.text(&own.to_string()); }
+    out.push_str(&format!("{name} {} {}\n", all.files.len(), d.shown()));
+    for (file, own) in &all.files {
+        for template in own.templates() {
+            let mut d = Dump::default();
+            element(&mut d, template);
+            sought(&mut d, template);
+            let kept = |found: Option<&gui::Element>| found.is_some_and(|found| std::ptr::eq(found, template));
+            out.push_str(&format!("{name} {file} {} {} {} {} {}\n", one_line(&template.name()), kept(own.template(template.name_bytes())), kept(all.template(template.name().to_ascii_uppercase())), all.text_box_named(template.name_bytes()), d.shown()));
+        }
+        for refusal in own.refusals() { out.push_str(&format!("{name} {file} !{}\n", one_line(&refusal.to_string()))); }
+    }
+}
+fn windows(stack: &ResolvedLayers, out: &mut String) {
+    let all = gui::read_layers(stack).unwrap();
+    guis("windows", &all, out);
+    guis("windows wide", &gui::read_shared_layers(stack, Some([1920, 1080])).unwrap(), out);
+    for (_, own) in &all.files {
+        for template in own.templates() {
+            let window = template.name().into_owned();
+            let mut warnings = Vec::new();
+            for child in template.children.iter().filter(|own| own.kind == gui::Kind::Button).take(4) { let tip = gui::window_button_tooltip(&all, &window, &child.name(), &mut warnings); out.push_str(&format!("tooltip {window} {} {}\n", child.name(), tip.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |tip| one_line(&tip)))); }
+            for icon in ["icon", "bg", "nothing"] { let sprite = gui::window_icon_sprite(&all, &window, icon, &mut warnings); out.push_str(&format!("icon {window} {icon} {}\n", sprite.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |x| x))); }
+            for inner in template.children.iter().filter(|own| own.kind == gui::Kind::Container).take(2) { let name = inner.name(); let found = gui::window_icon_frame(&all, &window, &[&name], inner.children.iter().find(|own| own.kind == gui::Kind::Icon).map_or("none".into(), |own| own.name()).as_ref(), &mut warnings); out.push_str(&format!("frame {window} {name} {}\n", found.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |(x, at)| format!("{x} {at}")))); }
+            for line in &warnings { out.push_str(&format!("warning {}\n", one_line(line))); }
+        }
+    }
+    for window in ["countrypoliticsview", "COUNTRYSTATEVIEW", "topbar", "no_such_window", "main_menu", "tech_infantry"] {
+        guis(&format!("only {window}"), &gui::read_window_layers(stack, window).unwrap(), out);
+        let mut warnings = Vec::new();
+        let sprite = gui::window_button_sprite_in_layers(stack, window, "close_button", &mut warnings);
+        out.push_str(&format!("sprite {window} {} {warnings:?}\n", sprite.unwrap_or_else(|error| format!("!{}", one_line(&error.to_string())))));
+    }
+    // Pieces of the real files with a few words changed.
+    let mut random = Random(777);
+    let texts: Vec<Vec<u8>> = all.files.iter().map(|(path, _)| stack.read(path).unwrap().to_vec()).collect();
+    let words: [&[u8]; 44] = [b"{", b"}", b"=", b"\"", b" ", b"\n", b"#", b"50%", b"100%%", b"%", b"auto", b"-1", b"@x", b"1 2 3 4 5 6 7 8 9 10 11 12 13 14", b"max_resolution", b"parent = \"p\"", b"parent = a", b"name = \"a\"", b"name = \"p\"", b"position = { x = 1 y = 2 }", b"position = { 1 }", b"size = { x = 1 }", b"size = { width = 100% height = 100%% min = { width = 3 } }", b"windowType = {", b"containerWindowType = {", b"scrollbarType = {", b"extendedScrollbarType = {", b"dropDownBoxType = {", b"expandButton = {", b"background = {", b"gridBoxType = {", b"editBoxType = {", b"browserType = {", b"slider_pos_shift = { 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 }", b"slider_pos_shift = { x = 1 y = 2 }", b"max_slots = { 1 2 3 4 5 0 }", b"bound_tooltip = { localization_key = a B = { localization_key = c } }", b"minValue = 0", b"spriteType = \"some_long_sprite_name\"", b"textBlock = { size = { x=1 y=2 } position = { x=5 y=5 } color = { 255 0 1 } }", b"fullScreen = yes", b"buttonType = {", b"iconType = {", b"listBoxType = {"];
+    for turn in 0..6_000 {
+        let text = &texts[random.below(texts.len())];
+        if text.len() < 10 { continue; }
+        let from = random.below(text.len());
+        let mut piece = b"guiTypes = {\n".to_vec();
+        piece.extend(&text[from..(from + 1200).min(text.len())]);
+        for _ in 0..random.below(9) { let at = random.below(piece.len()); let end = (at + random.below(6)).min(piece.len()); piece.splice(at..end, words[random.below(words.len())].iter().copied()); }
+        let own = if turn % 3 == 0 { gui::read_at(&piece, [800, 600]) } else { gui::read(&piece) };
+        let mut d = Dump::default();
+        for template in own.templates() { element(&mut d, template); yes(&mut d, &[own.template(template.name_bytes()).is_some_and(|found| std::ptr::eq(found, template)), own.text_box_named(template.name_bytes())]); }
+        refusals(&mut d, own.refusals());
+        out.push_str(&format!("piece {turn} {} {}\n", own.templates().len(), d.shown()));
+    }
+}
+
+fn plain(d: &mut Dump, x: &sprites::Plain) {
+    for x in [&x.texture, &x.effect_file, &x.click_sound, &x.masking_texture] { held(d, x); }
+    held(d, x.effect());
+    ints(d, &[x.frames, x.frame_direction, x.texture_id]);
+    ints(d, &x.grid());
+    d.floats(&[x.default_animation_time, x.stretch, x.v_scale]);
+    for x in [x.frame_step, x.dx_offset, x.anchor, x.draw_step([0.25, 0.5])] { d.floats(&x); }
+    yes(d, &[x.transparence_check, x.transparence_check_set, x.always_transparent, x.can_be_lowres, x.flip_u, x.legacy_lazy_load, x.generate_mip_maps]);
+    d.u32(x.animations.len() as u32);
+    for x in &x.animations { held(d, &x.mask_file); held(d, &x.texture_file); d.floats(&[x.rotation, x.time, x.delay]); d.floats(&x.texture_scale); d.floats(&x.rotation_offset); d.0.push(u8::from(x.looping)); ints(d, &[x.kind, x.blend_mode, x.texture_size[0], x.texture_size[1]]); d.u32(x.frames); d.u32(x.trigger_frames); }
+    ints(d, &resources::frame_extent(x, [512, 77]));
+    d.floats(&resources::frame_geometry(x, [512, 77]));
+}
+fn text_block(d: &mut Dump, x: &gui::TextBlock) { d.floats(&x.color); held(d, &x.font); held(d, &x.text); ints(d, &x.position); ints(d, &x.size); d.i32(x.format); }
+fn sprite(d: &mut Dump, own: &sprites::SpriteFacts) {
+    use sprites::SpriteKind as K;
+    held(d, &own.name); d.0.push(own.load_type); d.text(own.kind.keyword()); held(d, own.kind.click_sound());
+    d.maybe(own.kind.plain(), plain);
+    match &own.kind {
+        K::Plain(_) => {}
+        K::FrameAnimated { animation: x, .. } => { d.floats(&[x.seconds_per_frame, x.pause_on_loop]); yes(d, &[x.looping, x.play_on_show]); }
+        K::Tile { size, .. } => ints(d, size),
+        K::MaskedShield { shield: x, .. } => { for x in [&x.texture1, &x.texture2, &x.effect_file] { held(d, x); } d.0.push(u8::from(x.small)); }
+        K::CorneredTile(x) => { d.u32(x.frames); held(d, &x.texture); held(d, &x.effect_file); held(d, x.effect()); ints(d, &x.size); ints(d, &x.border); yes(d, &[x.always_transparent, x.tiling_center, x.looping]); d.maybe(x.animation_rate, |d, x| d.f32(x)); }
+        K::Progress(x) => { for x in [&x.texture1, &x.texture2, &x.effect_file] { held(d, x); } ints(d, &x.size); d.floats(&x.color); d.floats(&x.color_two); yes(d, &[x.horizontal, x.always_transparent]); d.i32(x.steps); }
+        K::Text(x) => { d.u32(x.frames); for x in [&x.texture, &x.effect_file, &x.click_sound] { held(d, x); } d.f32(x.default_animation_time); }
+        K::Resizeable(x) => { d.u32(x.frames); held(d, &x.texture); ints(d, &x.size); }
+        K::CircularProgress(x) => { held(d, &x.texture1); held(d, &x.texture2); d.i32(x.size); d.floats(&[x.rotation, x.amount]); }
+        K::PieChart(x) => { d.maybe(x.size, |d, x| d.i32(x)); for x in &x.colors { d.floats(x); } }
+        K::LineChart(x) => { ints(d, &x.size); held(d, &x.effect_file); d.f32(x.half_width); }
+    }
+    refusals(d, &own.refusals);
+    match sprites::usable(own) { Ok((name, texture, frames)) => { d.text(name); d.maybe(texture, |d, x| d.text(&x)); d.u32(frames); } Err(why) => d.text(&why) }
+}
+fn object(d: &mut Dump, own: &sprites::ObjectFacts) {
+    use sprites::ObjectKind as K;
+    held(d, &own.name); d.floats(&[own.scale, own.cull_distance_squared]);
+    match &own.kind {
+        K::Arrow(x) => { d.0.push(0); d.floats(&[x.size, x.end_at, x.heading]); d.floats(&x.color); d.floats(&x.color_two); d.maybe(x.height, |d, x| d.f32(x)); d.maybe(x.arrow_type, |d, x| d.i32(x)); for x in [&x.texture, &x.normal, &x.specular, &x.overlay, &x.effect] { held(d, x); } }
+        K::AnimatedMapText(x) => { d.0.push(1); d.f32(x.speed); text_block(d, &x.text_block); d.floats(&x.position); d.i32(x.max_width); }
+        K::PdxMesh => d.0.push(2),
+        K::PdxParticle => d.0.push(3),
+    }
+    refusals(d, &own.refusals);
+}
+fn colors(d: &mut Dump, all: &fonts::TextColors) { for (code, color) in all { d.0.push(*code); d.floats(color); } d.0.push(255); }
+fn font(d: &mut Dump, x: &fonts::FontFacts) {
+    held(d, &x.name); d.u32(x.color); d.u32(x.border_color); for x in &x.files { held(d, x); } d.0.push(u8::from(x.icons_add_height)); d.f32(x.icon_scale); colors(d, &x.text_colors);
+    ints(d, &x.offsets); ints(d, &x.cursor_offset()); ints(d, &x.selection_offset()); for x in x.viewport { d.maybe(x, |d, x| d.i32(x)); } d.floats(&x.aux_color); refusals(d, &x.refusals);
+}
+fn sprite_file(d: &mut Dump, file: &sprites::Sprites) {
+    for own in &file.sprites { sprite(d, own); d.maybe(file.get(&own.name), |d, x| d.0.push(x.load_type)); }
+    for own in &file.objects { object(d, own); d.maybe(file.object(&own.name), |d, x| d.f32(x.scale)); }
+    for own in &file.fonts { match own { fonts::FontEvent::Font(x) => { d.0.push(0); font(d, x); } fonts::FontEvent::Override(x) => { d.0.push(1); held(d, &x.name); for x in x.files.iter().chain(&x.languages) { held(d, x); } } } }
+    d.maybe(file.text_colors.as_ref(), colors);
+    d.maybe(file.cursor_offset, |d, x| ints(d, &x));
+    d.maybe(file.selection_offset, |d, x| ints(d, &x));
+    refusals(d, &file.refusals);
+    d.maybe(file.overlay_fallback.as_ref(), |d, x| d.text(x));
+}
+fn summary(d: &mut Dump, x: resources::SpriteSummary<'_>) { yes(d, &[x.leader_portrait, x.lazy_plain_base, x.has_texture]); d.maybe(x.lazy_effect, held); }
+fn registry(name: &str, all: &resources::Registry, out: &mut String) {
+    let mut d = Dump::default();
+    colors(&mut d, &all.text_colors); ints(&mut d, &all.cursor_offset); ints(&mut d, &all.selection_offset);
+    let (objects, lines) = all.objects_and_refusals();
+    d.u32(objects.len() as u32);
+    for line in &lines { d.text(line); }
+    refusals(&mut d, all.refusals());
+    out.push_str(&format!("{name} {} {}\n", all.visible_sprites().len(), d.shown()));
+    let mut d = Dump::default();
+    let mut count = 0;
+    all.for_each_visible_sprite_summary(|key, x| { count += 1; held(&mut d, key); summary(&mut d, x); });
+    out.push_str(&format!("{name} summaries {count} {}\n", d.shown()));
+    for key in all.visible_sprites().keys().copied().chain([&b"GFX_nothing"[..], b"", b"GFX_over\0rest"]) {
+        let mut d = Dump::default();
+        d.maybe(all.sprite_summary(key), summary);
+        match all.create(key) { resources::Lookup::Defined(x) => { d.0.push(0); sprite(&mut d, x); } resources::Lookup::Fallback(x) => { d.0.push(1); held(&mut d, &x.name); } resources::Lookup::Nothing => d.0.push(2) }
+        out.push_str(&format!("{name} {} {:?} {}\n", key.escape_ascii(), all.sprite_file(key), d.shown()));
+    }
+}
+fn glyphs(d: &mut Dump, x: &fonts::GlyphSet) {
+    d.maybe(x.line_height, |d, x| d.i32(x)); d.maybe(x.base, |d, x| d.i32(x)); for x in &x.pages { held(d, x); } for x in &x.missing { d.text(x); }
+    for (id, x) in &x.glyphs { d.u32(*id); d.u32(x.page); ints(d, &[x.x, x.y, x.width, x.height, x.xoffset, x.yoffset, x.xadvance]); for (a, b) in &x.kernings { d.u32(*a); d.i32(*b); } }
+}
+fn told_sprites(stack: &ResolvedLayers, out: &mut String) {
+    let files = sprites::read_object_layers(stack).unwrap();
+    for (path, file) in &files { let mut d = Dump::default(); sprite_file(&mut d, file); out.push_str(&format!("file {path} {} {} {} {} {}\n", file.sprites.len(), file.objects.len(), file.fonts.len(), file.refusals.len(), d.shown())); for line in &file.refusals { out.push_str(&format!("file {path} !{}\n", one_line(&line.to_string()))); } }
+    let refused = sprites::Refused::of(&files);
+    for (name, why) in &refused.names { out.push_str(&format!("refused {name} {}\n", one_line(why))); }
+    for line in &refused.lines { out.push_str(&format!("refused line {}\n", one_line(line))); }
+    let all = resources::Registry::load(stack).unwrap();
+    registry("registry", &all, out);
+    for font in all.fonts.fonts() {
+        for (at, family) in font.families.iter().enumerate() {
+            let set = fonts::load_glyphs(family, &|path: &[u8]| stack.read_uncovered_path(path).ok());
+            let mut d = Dump::default(); glyphs(&mut d, &set);
+            out.push_str(&format!("font {} {at} {} {} {} {}\n", font.facts.name.escape_ascii(), family.languages.len(), set.glyphs.len(), set.missing.len(), d.shown()));
+        }
+        for language in ["l_english", "l_russian", "l_japanese", "l_simp_chinese"] { out.push_str(&format!("family {} {language} {}\n", font.facts.name.escape_ascii(), font.family(language.as_bytes()).files.iter().map(|x| x.escape_ascii().to_string()).collect::<Vec<_>>().join(" "))); }
+        out.push_str(&format!("found {} {:?} {:?}\n", font.facts.name.escape_ascii(), all.fonts.get(&font.facts.name).map(|x| x.facts.files.len()), all.fonts.get_or_fallback(b"no such font").map(|x| x.facts.name.escape_ascii().to_string())));
+    }
+    let mut loaded = 0;
+    for (at, (name, facts)) in all.visible_sprites().into_iter().enumerate() {
+        let Some(plain) = facts.kind.plain() else { continue };
+        if at % 29 != 0 { continue; }
+        loaded += 1;
+        let shown = match resources::stack_texture(stack, &plain.texture, Default::default()) { Err(error) => format!("!!{error}"), Ok(Err(why)) => format!("!{why}"), Ok(Ok(x)) => { let mut d = Dump::default(); for level in x.image.mips.iter().flatten() { d.u32(level.width); d.u32(level.height); held(&mut d, &level.data); } format!("{} {}x{} {}", x.path, x.width, x.height, d.shown()) } };
+        out.push_str(&format!("texture {} {}\n", name.escape_ascii(), one_line(&shown)));
+    }
+    out.push_str(&format!("textures {loaded}\n"));
+    // A few sprites laid over the others.
+    let some: Vec<sprites::SpriteFacts> = all.visible_sprites().into_iter().step_by(401).enumerate().map(|(at, (_, facts))| { let mut own = facts.clone(); if at % 2 == 0 { own.name = format!("GFX_over{}", at / 4).into_bytes(); } own.load_type = 9; own }).collect();
+    let over = resources::Registry::with_sprites(std::sync::Arc::new(all), "laid over".into(), some);
+    registry("over", &over, out);
+    // Pieces of the real files with a few words changed.
+    let mut random = Random(555);
+    let texts: Vec<Vec<u8>> = files.iter().map(|(path, _)| stack.read_uncovered_path(path.as_bytes()).unwrap().to_vec()).collect();
+    let dynamic = sprites::read_dynamic_tokens(stack).unwrap();
+    let words: [&[u8]; 40] = [b"{", b"}", b"=", b"\"", b" ", b"\n", b"#", b"-1", b"0.5", b"@x", b"name = \"a\"", b"spriteType = {", b"frameAnimatedSpriteType = {", b"tileSpriteType = {", b"maskedShieldType = {", b"corneredTileSpriteType = {", b"progressbartype = {", b"textSpriteType = {", b"circularProgressBarType = {", b"pieChartType = {", b"lineChartType = {", b"arrowType = {", b"animatedmaptext = {", b"pdxmesh = {", b"bitmapfont = {", b"bitmapfont_override = {", b"textcolors = { A = { 1 2 3 } B = { 255 255 0 } \xe4 = { 1 1 1 } }", b"cursor_offset = { 1 2 3 4 5 6 7 }", b"selection_offset = { x = 3 y = 4 }", b"anchor = { 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 }", b"dx_offset = { x = 1 y = 2 z = 3 w = 4 }", b"dx_offset = { 1 2 1 1 5 }", b"animation = { animationtype = \"rotating\" animationtexturescale = { x = 2 y = 0 } animationrotationoffset = { 1 2 0 0 5 6 7 } animationframes = { 1 2 33 } }", b"animation = { animationtexturescale = { 1 2 3 4 5 6 7 8 9 } }", b"masking_texture = \"gfx/some/mask/that/is/long.dds\"", b"legacy_lazy_load = no", b"colors = { hsv { 0.3 0.4 0.5 } rgb { 1 2 3 } nothing = 1 }", b"fontfiles = { \"a\" \"b\" }", b"path = \"x\"", b"meshsettings = { name = 1 index = 2 foo = 3 \"q\" = 4 type = 5 }"];
+    for turn in 0..8_000 {
+        let text = &texts[random.below(texts.len())];
+        if text.len() < 10 { continue; }
+        let from = random.below(text.len());
+        let mut piece = [&b"spriteTypes = {\n"[..], b"objectTypes = {\n", b"bitmapfonts = {\n"][random.below(3)].to_vec();
+        piece.extend(&text[from..(from + 1000).min(text.len())]);
+        for _ in 0..random.below(9) { let at = random.below(piece.len()); let end = (at + random.below(6)).min(piece.len()); piece.splice(at..end, words[random.below(words.len())].iter().copied()); }
+        let own = sprites::read_sprites_with(&piece, &dynamic);
+        let mut d = Dump::default(); sprite_file(&mut d, &own);
+        out.push_str(&format!("piece {turn} {} {} {} {}\n", own.sprites.len(), own.objects.len(), own.fonts.len(), d.shown()));
+    }
+}
+
+fn blend(d: &mut Dump, x: &pdxshader::BlendState) { yes(d, &[x.enable, x.alpha_test]); for x in [x.source, x.dest, x.op, x.source_alpha, x.dest_alpha, x.op_alpha, x.write_mask] { d.u32(x); } }
+fn depth(d: &mut Dump, x: &pdxshader::DepthStencilState) { yes(d, &[x.depth_enable, x.stencil_enable]); for x in [x.depth_write_mask, x.depth_function, x.stencil_read_mask, x.stencil_write_mask, x.front_fail, x.front_depth_fail, x.front_pass, x.front_function, x.stencil_ref] { d.u32(x); } }
+fn raster(d: &mut Dump, x: &pdxshader::RasterizerState) { d.u32(x.fill_mode); d.u32(x.cull_mode); d.i32(x.depth_bias); d.floats(&[x.depth_bias_clamp, x.slope_scaled_depth_bias]); yes(d, &[x.front_ccw, x.scissor, x.multisample]); }
+fn effect(d: &mut Dump, own: &pdxshader::Effect) {
+    d.text(&own.path); d.0.extend(own.identity);
+    for (name, id) in &own.includes { d.text(name); d.maybe(id.as_ref(), |d, x| d.0.extend(x)); }
+    for stage in &own.stages {
+        for x in &stage.samplers { held(d, &x.name); d.u32(x.kind); d.u32(x.index); d.f32(x.lod_bias); ints(d, &[x.min_lod, x.max_lod, x.max_anisotropy]); d.0.extend([x.mag as u8, x.min as u8, x.mip as u8, x.address_u as u8, x.address_v as u8]); }
+        for x in &stage.constant_buffers { for &x in &x.arguments { d.u32(x); } for (a, b, c) in &x.members { held(d, a); held(d, b); d.i32(*c); } }
+        for x in &stage.vertex_structs { held(d, &x.name); for x in &x.members { for x in [&x.directive, &x.kind, &x.name, &x.semantic] { held(d, x); } } }
+        for (a, b) in &stage.main_code { held(d, a); held(d, b); }
+        held(d, &stage.code);
+    }
+    for x in &own.techniques { for x in [&x.name, &x.vertex_shader, &x.pixel_shader, &x.blend_state, &x.depth_stencil_state, &x.rasterizer_state].into_iter().chain(&x.defines) { held(d, x); } blend(d, &own.blend(x)); d.0.push(u8::from(own.technique(&x.name).is_some_and(|found| std::ptr::eq(found, x)))); }
+    for (name, x) in &own.blend_states { held(d, name); blend(d, x); }
+    for (name, x) in &own.depth_stencil_states { held(d, name); depth(d, x); }
+    for (name, x) in &own.rasterizer_states { held(d, name); raster(d, x); }
+    match own.sampler_slots() { Ok(slots) => for x in slots { d.maybe(x, |d, x| held(d, &x.name)); }, Err(why) => d.text(&why) }
+}
+fn declared(d: &mut Dump, own: &program::Declarations) {
+    for x in &own.samplers { d.text(&x.name); d.u32(x.index); d.0.extend([u8::from(x.cube), x.mag as u8, x.min as u8, x.mip as u8, x.u as u8, x.v as u8, x.w as u8]); d.f32(x.lod_bias); ints(d, &[x.min_lod, x.max_lod]); }
+    for x in &own.structures { d.text(&x.name); d.text(&x.body); for x in &x.members { for x in [&x.ty, &x.name, &x.semantic] { d.text(x); } } }
+    for x in &own.buffers { d.u32(x.index); d.u32(x.legacy_register); d.text(&x.body); }
+    for x in &own.code { d.text(&x.path); d.text(&x.text); }
+    for x in &own.entries { d.text(&x.name); d.text(&x.source.path); d.text(&x.source.text); }
+}
+fn told_program(d: &mut Dump, own: &program::Program) {
+    d.text(&own.effect); d.0.extend(own.identity); for x in &own.dependencies { held(d, x); } for x in &own.warnings { d.text(x); } d.text(&own.header.path); d.text(&own.header.text);
+    for stage in [program::Stage::Common, program::Stage::Vertex, program::Stage::Pixel] { declared(d, own.declarations(stage)); }
+    for index in 0..18 { d.maybe(own.sampler(index), |d, x| d.text(&x.name)); }
+    for x in &own.techniques {
+        d.0.push(u8::from(own.technique(&x.name.to_ascii_uppercase()).is_some_and(|found| std::ptr::eq(found, x))));
+        blend(d, &own.blend(x)); depth(d, &own.depth_stencil(x)); raster(d, &own.rasterizer(x));
+        for stage in [program::Stage::Common, program::Stage::Vertex, program::Stage::Pixel] { d.text(&own.hlsl(x, stage, &["PLACE 1".into(), "OTHER(a) a".into()]).unwrap_or_else(|why| format!("!{why}"))); }
+    }
+}
+fn shaders(stack: &ResolvedLayers, out: &mut String) {
+    let mut names: Vec<Vec<u8>> = stack.descriptor_paths("gfx", &[".shader"]).unwrap().iter().map(|path| path.text().into_owned().into_bytes()).collect();
+    names.extend([b"gfx/FX/buttonstate.lua".to_vec(), b"gfx/FX/progress.lua".to_vec(), b"gfx/FX/nothing.lua".to_vec(), b"".to_vec(), b"gfx/FX/text.lua.lua".to_vec()]);
+    for name in &names {
+        let mut d = Dump::default();
+        d.maybe(pdxshader::load(stack, name), |d, x| effect(d, &x));
+        out.push_str(&format!("effect {} {} {}\n", name.escape_ascii(), pdxshader::effect_path(name).escape_ascii(), d.shown()));
+        let own = match program::read(stack, name) { Ok(own) => own, Err(why) => { out.push_str(&format!("program {} !{}\n", name.escape_ascii(), one_line(&why))); continue; } };
+        let mut d = Dump::default(); told_program(&mut d, &own);
+        out.push_str(&format!("program {} {} {} {} {}\n", name.escape_ascii(), own.techniques.len(), own.dependencies.len(), own.warnings.len(), d.shown()));
+        // Every word behind `float` anywhere in the code, and a few that are none.
+        let mut floats = std::collections::BTreeSet::from(["nothing".to_owned()]);
+        for code in own.common.code.iter().chain(&own.pixel.code) { let words: Vec<&str> = code.text.split_whitespace().collect(); for pair in words.windows(2) { if pair[0] == "float" { floats.insert(pair[1].trim_end_matches(';').to_owned()); } } }
+        for float in floats.iter().take(120) { out.push_str(&format!("float {float} {}\n", one_line(&own.static_float(float, &["PLACE=1".into()]).map_or_else(|why| format!("!{why}"), |x| format!("{:08x}", x.to_bits()))))); }
+    }
+    // Flags in every size, and the trains.
+    let defines = content_reader_defines::defines::read(stack).unwrap();
+    for set in [flags::FlagSet::Normal, flags::FlagSet::Medium, flags::FlagSet::Small] {
+        let cell = flags::FlagSet::cell(set, &defines).unwrap();
+        out.push_str(&format!("flags {} {cell:?}\n", set.directory()));
+        let mut random = Random(17);
+        for path in stack.descriptor_paths(set.directory().trim_end_matches('/'), &[".tga"]).unwrap() {
+            let mut bytes = path.read_uncovered(stack).unwrap().to_vec();
+            for turn in 0..2 {
+                let shown = match flags::decode_checked(&bytes, cell) { Ok(x) => format!("{}x{} {}", x.width, x.height, sha(&x.pixels)), Err(why) => format!("{why:?}") };
+                out.push_str(&format!("flag {} {turn} {shown}\n", path.text()));
+                if bytes.is_empty() { break; }
+                let at = random.below(bytes.len().min(20)); bytes[at] = random.next() as u8;
+                if random.below(3) == 0 { let end = random.below(bytes.len()); bytes.truncate(end); }
+            }
+        }
+    }
+    let roster = mesh::Roster::read(stack).unwrap();
+    let cultures = train_gfx::cultures(stack).unwrap();
+    out.push_str(&format!("cultures {cultures:?}\n"));
+    let database = train_gfx::Database::read(stack, &train_gfx::Registries { is_tag: &|tag| ["GER", "SOV", "ENG", "USA", "FRA", "ITA", "JAP"].contains(&tag), cultures: &cultures, has_entity: &|name| roster.has_entity(name) }).unwrap();
+    for x in &database.wagons { let mut d = Dump::default(); d.floats(&[x.scale, x.rotation, x.length]); d.floats(&x.shift); out.push_str(&format!("wagon {} {}\n", x.entity, d.shown())); }
+    for (name, table) in std::iter::once(("default", &database.default)).chain(database.countries.iter().map(|(a, b)| (a.as_str(), b))).chain(database.cultures.iter().map(|(a, b)| (a.as_str(), b))) { for (key, x) in table { out.push_str(&format!("consist {name} {key} {:?} {:?} {:?} {:?} {:?} {:?}\n", x.wagon_0, x.wagon_1, x.wagon_2, x.wagon_last, x.wagons, x.fixed().collect::<Vec<_>>())); } }
+    for line in &database.diagnostics { out.push_str(&format!("train note {}\n", one_line(line))); }
+    for tag in [None, Some("GER"), Some("AFG")] { for culture in [None, Some("western_european_gfx"), Some("asian_gfx")] { for kind in ["train_equipment_1", "TRAIN_EQUIPMENT", "armored_train_equipment_1", "nothing"] { let found = database.lookup(tag, culture, kind, "train_equipment"); out.push_str(&format!("train {tag:?} {culture:?} {kind} {:?}\n", found.map(|(level, x)| (level, x.wagons.clone())))); } } }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let [_, kind, game, user, work, result] = &args[..] else { panic!("usage: oracle KIND GAME USER WORK OUT") };
@@ -687,6 +1064,18 @@ fn main() {
         "provinces" => provinces(&stack, &mut out),
         "sounds" => sounds(&stack, &mut out),
         "texts" => told_texts(&stack, &mut out),
+        "windows" => {
+            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
+            content_reader_script::scope_tables(Some(tables), || windows(&stack, &mut out));
+        }
+        "sprites" => {
+            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
+            content_reader_script::scope_tables(Some(tables), || told_sprites(&stack, &mut out));
+        }
+        "shaders" => {
+            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
+            content_reader_script::scope_tables(Some(tables), || shaders(&stack, &mut out));
+        }
         "scripts" => {
             let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
             content_reader_script::scope_tables(Some(tables), || scripts(&stack, &mut out));

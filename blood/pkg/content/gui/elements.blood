@@ -1,0 +1,1221 @@
+/// Reads the elements of a `.gui` file key by key, as the game's own readers do.
+namespace content.gui.native
+
+struct Label { parent: Option<u64>, text: str }
+/// A file while it is read. Element paths hold names that are known only at the end of an element, so
+/// everything keeps the number of its label until the file is done.
+struct Parser {
+    reader: content.gui.reader.Reader
+    /// From here on nobody knows where the game reads.
+    poison: Option<Refusal>
+    labels: Vec<Label>
+    unnamed: i32
+    default_sounds: DefaultSounds
+    /// Words that mods add to the game's.
+    dynamic: Option<view std.BTreeSet<Vec<u8>>>
+}
+/// What every element has while it is read.
+struct Base {
+    node: u64
+    name: Vec<u8>
+    hide: bool
+    common: Common
+    children: Vec<Element>
+    refusals: Vec<Refusal>
+    /// The first reason for each key.
+    refused: std.BTreeMap<str, str>
+}
+
+fn Parser.new(words: content.script.Vocabulary, bytes: [u8], unnamed: i32) -> Parser from { words } {
+    Parser { reader: content.gui.reader.Reader.new(words, content.script.native.lex(bytes, .KeepMark)), poison: .None, labels: [Label { parent: .None, text: "" }], unnamed, default_sounds: DefaultSounds.default(), dynamic: .None }
+}
+fn Parser.next(mut p: Parser) -> bool { p.reader.native.next_key() }
+fn Parser.word(mut p: Parser) -> str { p.reader.word() }
+fn Parser.text(p: Parser) -> [u8] from { p } { p.reader.native.value.text }
+fn Parser.string(p: Parser) -> Vec<u8> { content.gui.reader.read_string(p.text()) }
+fn Parser.value_is(p: Parser, word: str) -> bool { p.reader.native.value.is_keyword(word) }
+fn Parser.set_bool(p: Parser, mut target: bool) { if content.parser.read_bool(p.text()) is .Some(flag) { target = flag } }
+fn Parser.set_i32(p: Parser, mut target: i32) { if content.parser.scan_i32(p.text()).stored() is .Some(value) { target = value } }
+fn Parser.set_u32(p: Parser, mut target: u32) { if content.parser.scan_u32(p.text()).stored() is .Some(value) { target = value } }
+fn Parser.set_f32(p: Parser, mut target: f32) { if content.parser.scan_f32(p.text()) is .Some(value) { target = value } }
+fn Parser.set_fixed(p: Parser, mut target: i64) { if content.parser.script_fixed5(p.text()) is .Some(value) { target = value } }
+
+fn keep_refusal(mut refusals: Vec<Refusal>, move refusal: Refusal) { if !refusals.contains(refusal) { refusals.push(refusal) } }
+fn record(mut refusals: Vec<Refusal>, node: u64, key: str, move reason: str, cause: Cause) { keep_refusal(mut refusals, Refusal { path: "", key: key.clone(), reason, cause, node }) }
+fn Base.refuse(mut base: Base, key: str, move reason: str) { if !base.refused.contains(key) { base.refused.insert(key.clone(), reason) } }
+/// Where the game reads from here is unknown.
+fn Parser.poisoned(mut p: Parser, mut refusals: Vec<Refusal>, node: u64, key: str, reason: str) {
+    let refusal = Refusal { path: "", key: key.clone(), reason: "$reason; where the game reads from here is undefined, so everything not finished before it is refused", cause: .Unaligned, node }
+    keep_refusal(mut refusals, refusal.clone())
+    if p.poison is .None { p.poison = .Some(refusal) }
+}
+fn Parser.label(mut p: Parser, parent: Option<u64>) -> u64 {
+    p.labels.push(Label { parent, text: "" })
+    p.labels.len() - 1
+}
+
+fn read_file(words: content.script.Vocabulary, bytes: [u8], unnamed: i32) -> (Gui, i32) {
+    let p = Parser.new(words, bytes, unnamed)
+    let blocks: Vec<Vec<Element>> = []
+    while p.next() {
+        match p.word() {
+            "guitypes" => {
+                let block = p.gui_types()
+                blocks.push(block)
+            }
+            "default_clicksound" => { p.default_sounds.click = .Some(p.string()) }
+            "default_oversound" => { p.default_sounds.over = .Some(p.string()) }
+            "default_downsound" => { p.default_sounds.down = .Some(p.string()) }
+            "default_upsound" => { p.default_sounds.up = .Some(p.string()) }
+            _ => p.reader.unexpected()
+        }
+    }
+    let after = p.unnamed
+    (p.finish(blocks), after)
+}
+priv fn Parser.gui_types(mut p: Parser) -> Vec<Element> {
+    let templates: Vec<Element> = []
+    while p.next() {
+        if template_kind(p.word()) is .Some(kind) {
+            let element = p.element(kind, .None, true)
+            templates.push(element)
+        } else { p.reader.unexpected() }
+    }
+    templates
+}
+/// The order in which the game fills its registry: of a name that stands twice, the last put in counts.
+priv fn batch_order(count: u64) -> Vec<u64> {
+    let inserted: Vec<bool> = Vec.from_fn(count) { _ => false }
+    let order: Vec<u64> = Vec.with_capacity(count)
+    let step = (count + 1) / 2
+    let start = count
+    while step > 0 {
+        start = start / 2
+        let index = start
+        while index < count {
+            if !inserted[index] { order.push(index) }
+            inserted[index] = true
+            index += step
+        }
+        step = if step < 3 { step / 2 } else { (step + 1) / 2 }
+    }
+    for index in 0..count { if !inserted[index] { order.push(index) } }
+    order
+}
+priv fn Parser.finish(move p: Parser, move blocks: Vec<Vec<Element>>) -> Gui {
+    let Parser { reader, poison, labels, default_sounds, .. } = move p
+    let paths: Vec<str> = Vec.with_capacity(labels.len())
+    for label in labels {
+        let path: str = if label.parent is .Some(parent) { "${paths[parent]}.${label.text}" } else { label.text.clone() }
+        paths.push(path)
+    }
+    let gui = Gui { templates: [], default_sounds, registered: std.BTreeMap.new(), refused: [] }
+    for block in move blocks {
+        let first = gui.templates.len()
+        let sorted: Vec<u64> = Vec.from_fn(block.len()) { at => at }
+        sorted.sort_by { a, b => std.slice.cmp(block[a].named, block[b].named).then(a.cmp(b)) }
+        for position in batch_order(sorted.len()) { gui.registered.insert(content.parser.lower(block[sorted[position]].named), first + sorted[position]) }
+        for own in move block {
+            own.set_paths(paths)
+            gui.templates.push(own)
+        }
+    }
+    for (key, reason) in reader.unknown { record(mut gui.refused, 0, key, reason.clone(), .Unread) }
+    if move poison is .Some(own) { keep_refusal(mut gui.refused, own) }
+    for refusal in mut gui.refused { refusal.path = paths[refusal.node].clone() }
+    gui
+}
+priv fn set_part_paths(mut part: Option<Box<Element>>, paths: Vec<str>) {
+    if std.mem.replace(mut part, .None) is .Some(held) {
+        let own = std.Box.take(mut held)
+        own.set_paths(paths)
+        part = .Some(Box.new(own))
+    }
+}
+fn Element.set_paths(mut element: Element, paths: Vec<str>) {
+    element.path = paths[element.node].clone()
+    for refusal in mut element.refused { refusal.path = paths[refusal.node].clone() }
+    for child in mut element.children { child.set_paths(paths) }
+    if !(element.fields is .Container(_) | .Grid(_) | .ExtendedScrollbar(_) | .DropDown(_)) { return }
+    element.fields = match std.mem.replace(mut element.fields, .Other) {
+        .Container(held) => {
+            let own = std.Box.take(mut held)
+            for part in mut own.backgrounds { part.set_paths(paths) }
+            .Container(Box.new(own))
+        }
+        .Grid(held) => {
+            let own = std.Box.take(mut held)
+            set_part_paths(mut own.background, paths)
+            .Grid(Box.new(own))
+        }
+        .ExtendedScrollbar(held) => {
+            let own = std.Box.take(mut held)
+            set_part_paths(mut own.background, paths)
+            set_part_paths(mut own.track, paths)
+            set_part_paths(mut own.slider, paths)
+            set_part_paths(mut own.increase_button, paths)
+            set_part_paths(mut own.decrease_button, paths)
+            .ExtendedScrollbar(Box.new(own))
+        }
+        .DropDown(held) => {
+            let own = std.Box.take(mut held)
+            set_part_paths(mut own.expand_button, paths)
+            set_part_paths(mut own.expanded_window, paths)
+            let inner = std.Box.take(mut own.inner)
+            inner.set_paths(paths)
+            own.inner = Box.new(inner)
+            .DropDown(Box.new(own))
+        }
+        other => other
+    }
+}
+
+/// What may stand in `guiTypes`.
+priv fn template_kind(word: str) -> Option<Kind> {
+    match word {
+        "containerwindowtype" => .Some(.Container)
+        "guibuttontype" => .Some(.GuiButton)
+        "textboxtype" => .Some(.TextSprite)
+        "scrollbartype" => .Some(.Scrollbar)
+        "windowtype" => .Some(.Window)
+        "listboxtype" => .Some(.ListBox)
+        "editboxtype" => .Some(.EditBox)
+        "positiontype" => .Some(.PositionType)
+        "icontype" => .Some(.Icon)
+        "instanttextboxtype" => .Some(.TextBox)
+        "overlappingelementsboxtype" => .Some(.List)
+        "extendedscrollbartype" => .Some(.ExtendedScrollbar)
+        "dropdownboxtype" => .Some(.DropDown)
+        "browsertype" => .Some(.Browser)
+        "curvegraphtype" => .Some(.CurveGraph)
+        "radiobuttongrouptype" => .Some(.Other("radioButtonGroupType"))
+        "scrollbargrouptype" => .Some(.Other("scrollbargroupType"))
+        "layout" => .Some(.Other("layout"))
+        "dropdownmenutype" => .Some(.Other("dropDownMenuType"))
+        _ => .None
+    }
+}
+priv fn container_child(word: str) -> Option<Kind> {
+    match word {
+        "containerwindowtype" => .Some(.Container)
+        "icontype" => .Some(.Icon)
+        "buttontype" => .Some(.Button)
+        "checkboxtype" => .Some(.Checkbox)
+        "instanttextboxtype" => .Some(.TextBox)
+        "gridboxtype" => .Some(.Grid)
+        "overlappingelementsboxtype" => .Some(.List)
+        "positiontype" => .Some(.PositionType)
+        "listboxtype" => .Some(.ListBox)
+        "smoothlistboxtype" => .Some(.SmoothListBox)
+        "editboxtype" => .Some(.EditBox)
+        "extendedscrollbartype" => .Some(.ExtendedScrollbar)
+        "dropdownboxtype" => .Some(.DropDown)
+        "browsertype" => .Some(.Browser)
+        "curvegraphtype" => .Some(.CurveGraph)
+        "scrollbartype" => .Some(.Scrollbar)
+        _ => .None
+    }
+}
+priv fn window_child(word: str) -> Option<Kind> {
+    match word {
+        "icontype" => .Some(.Icon)
+        "checkboxtype" => .Some(.Checkbox)
+        "multispritebuttontype" => .Some(.MultiSpriteButton)
+        "guibuttontype" => .Some(.GuiButton)
+        "instanttextboxtype" => .Some(.TextBox)
+        "textboxtype" => .Some(.TextSprite)
+        "editboxtype" => .Some(.EditBox)
+        "windowtype" => .Some(.Window)
+        "listboxtype" => .Some(.ListBox)
+        "smoothlistboxtype" => .Some(.SmoothListBox)
+        "overlappingelementsboxtype" => .Some(.List)
+        "scrollbartype" => .Some(.Scrollbar)
+        "browsertype" => .Some(.Browser)
+        "curvegraphtype" => .Some(.CurveGraph)
+        "dropdownboxtype" => .Some(.DropDown)
+        _ => .None
+    }
+}
+
+/// The key that has just been read, as the file spells it, begins an element.
+priv fn Parser.element(mut p: Parser, kind: Kind, parent: Option<u64>, named: bool) -> Element {
+    let spelled = std.text.from_utf8_lossy(p.reader.native.key.text)
+    p.element_called(kind, spelled, parent, named)
+}
+priv fn Parser.base(mut p: Parser, parent: Option<u64>) -> Base { Base { node: p.label(parent), name: [], hide: false, common: Common.new(), children: [], refusals: [], refused: std.BTreeMap.new() } }
+priv fn Parser.element_called(mut p: Parser, kind: Kind, move spelled: str, parent: Option<u64>, named: bool) -> Element {
+    let base = p.base(parent)
+    let fields: Fields = match kind {
+        .Container => .Container(Box.new(p.container(mut base)))
+        .Icon => .Icon(Box.new(p.icon(mut base)))
+        .Button | .Checkbox | .GuiButton | .MultiSpriteButton => .Button(Box.new(p.button(mut base)))
+        .TextBox => .TextBox(Box.new(p.text_box(mut base)))
+        .Grid => .Grid(Box.new(p.grid(mut base)))
+        .List => .List(Box.new(p.list(mut base)))
+        .PositionType => .PositionType(Box.new(p.position_type(mut base)))
+        .ListBox | .SmoothListBox => .ListBox(Box.new(p.list_box(mut base)))
+        .TextSprite => .TextSprite(Box.new(p.text_sprite(mut base)))
+        .EditBox => .EditBox(Box.new(p.edit_box(mut base)))
+        .Scrollbar => .Scrollbar(Box.new(p.scrollbar(mut base)))
+        .ExtendedScrollbar => .ExtendedScrollbar(Box.new(p.extended_scrollbar(mut base)))
+        .DropDown => .DropDown(Box.new(p.drop_down(mut base)))
+        .Browser => .Browser(Box.new(p.browser(mut base, false)))
+        .CurveGraph => .Browser(Box.new(p.browser(mut base, true)))
+        .Window => .Window(Box.new(p.window(mut base)))
+        .Other(keyword) => {
+            record(mut base.refusals, base.node, "", "is a $keyword, a guiTypes kind no container or window builds, which this reader does not read (its block is read to its end)", .Unread)
+            p.reader.unexpected()
+            .Other
+        }
+    }
+    if named && base.name.is_empty() {
+        base.name = bytes_of("unnamed_gui_${p.unnamed}")
+        p.unnamed = p.unnamed.wrapping_add(1)
+    }
+    p.close(kind, spelled, base, fields)
+}
+priv fn bytes_of(text: str) -> Vec<u8> { [byte for byte in std.bytes.of_str(text)] }
+priv fn Parser.close(mut p: Parser, kind: Kind, move spelled: str, move base: Base, move fields: Fields) -> Element {
+    let Base { node, name, hide, common, children, refusals, refused } = move base
+    p.labels[node].text = if name.is_empty() { "<$spelled>" } else { std.text.from_utf8_lossy(name) }
+    refused.for_each { key, reason => record(mut refusals, node, key, reason.clone(), .Unread) }
+    if p.poison is .Some(poison) { keep_refusal(mut refusals, poison.clone()) }
+    Element { kind: kind.clone(), spelling: spelled, path: "", named: name, hide, common, fields, children, refused: refusals, node }
+}
+
+/// The keys that every element has. The game passes over those it does not know.
+priv fn Parser.generic(mut p: Parser, mut base: Base, word: str) {
+    match word {
+        "name" => { base.name = p.string() }
+        "dontrender" => {}
+        "tooltip" | "tooltiptext" | "pdx_tooltip" => {
+            base.common.tooltip = tooltip_hash(p.text())
+            base.common.tooltip_key = content.parser.c_string(p.text()).to_vec()
+        }
+        "delayedtooltiptext" | "pdx_tooltip_delayed" => {
+            base.common.delayed_tooltip = tooltip_hash(p.text())
+            base.common.delayed_tooltip_key = content.parser.c_string(p.text()).to_vec()
+        }
+        "pdx_disabled_tooltip" => {
+            base.common.disabled_tooltip = tooltip_hash(p.text())
+            base.common.disabled_tooltip_key = content.parser.c_string(p.text()).to_vec()
+        }
+        "pdx_disabled_tooltip_delayed" => {
+            base.common.disabled_tooltip_delayed = tooltip_hash(p.text())
+            base.common.disabled_tooltip_delayed_key = content.parser.c_string(p.text()).to_vec()
+        }
+        "hint_tag" => { base.common.hint_tag = p.string() }
+        "hide" => p.set_bool(mut base.hide)
+        "pdx_tooltip_anchor" => {
+            base.common.tooltip_anchor.set = true
+            p.tooltip_anchor(mut base.common.tooltip_anchor)
+        }
+        "context_aware_tooltip" | "bound_tooltip" => if base.common.bound_tooltip.is_empty() {
+            base.common.bound_tooltip = p.bound_localization()
+            if word == "context_aware_tooltip" { base.common.context_aware_tooltip = true }
+        }
+        _ => p.reader.unexpected()
+    }
+}
+/// The FNV-1a hash of a text, by which the game keeps the keys of its tooltips.
+@overflow(wrap)
+pub fn tooltip_hash(text: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in content.parser.c_string(text) { hash = (hash ^ byte.to_u64()) * 0x0000_0100_0000_01b3 }
+    hash
+}
+priv fn Parser.tooltip_anchor(mut p: Parser, mut anchor: TooltipAnchor) {
+    while p.next() {
+        match p.word() {
+            "x" => p.set_i32(mut anchor.x)
+            "y" => p.set_i32(mut anchor.y)
+            "relative" => p.set_bool(mut anchor.relative)
+            "below" => p.set_bool(mut anchor.below)
+            _ => p.reader.unexpected()
+        }
+    }
+}
+priv fn formatted(text: [u8]) -> content.script.localization_binding.FormattedLocalization { content.script.localization_binding.FormattedLocalization.parse(content.parser.c_string(text)) }
+priv fn Parser.bound_localization(mut p: Parser) -> content.script.localization_binding.BoundLocalization {
+    let nodes: Vec<content.script.localization_binding.BoundNode> = []
+    if p.reader.native.value.kind != .Open {
+        nodes.push(content.script.localization_binding.BoundNode { key: formatted(p.text()), arguments: [] })
+        return content.script.localization_binding.BoundLocalization { nodes }
+    }
+    nodes.push(content.script.localization_binding.BoundNode { key: formatted(b""), arguments: [] })
+    let open: Vec<u64> = [0]
+    while open.len() > 0 {
+        let node = open[open.len() - 1]
+        if p.reader.ends_block() {
+            let _ = p.reader.read()
+            open.truncate(open.len() - 1)
+            continue
+        }
+        let _ = p.reader.native.key_operator_value()
+        if p.reader.native.key.is_keyword("localization_key") {
+            nodes[node].key = formatted(p.text())
+            continue
+        }
+        let name = p.reader.native.key.c_str().to_vec()
+        let value: content.script.localization_binding.BoundValue = .Localization(formatted(p.text()))
+        if p.reader.native.value.kind == .Open {
+            nodes.push(content.script.localization_binding.BoundNode { key: formatted(b""), arguments: [] })
+            open.push(nodes.len() - 1)
+            value = .Node(nodes.len() - 1)
+        }
+        nodes[node].arguments.push(content.script.localization_binding.BoundArgument { name, value })
+    }
+    if nodes[0].key.is_empty_key() { nodes.clear() }
+    content.script.localization_binding.BoundLocalization { nodes }
+}
+
+/// Adds a child. Of two with one name the first stays, and what the second broke is the parent's.
+priv fn adopt(mut base: Base, move child: Element) {
+    if place_of(base.children, false, child.named) is .None {
+        base.children.push(child)
+        return
+    }
+    for refusal in child.refused { if refusal.cause == .Unaligned { record(mut base.refusals, refusal.node, refusal.key, refusal.reason.clone(), refusal.cause) } }
+}
+
+priv fn new_container() -> Container {
+    let (position, size) = (Position.new(), Size.new())
+    Container { position, show_position: position, hide_position: position, size, orientation: .UpperLeft, origo: .UpperLeft, clipping: .None, margin: Margin.new(), background_margin: Margin.new(), backgrounds: [], scale: 1.0, show_animation: .None, hide_animation: .None, fade: .None, fade_time: 1000, fade_delay: 0, show_animation_time: 10, hide_animation_time: 10, moveable: false, autohide_scrollbars: true, vertical_scrollbar: [], horizontal_scrollbar: [], click_to_front: false, smooth_scrolling: false, scroll_wheel_factor: 15.0, vertical_scroll_step: 1.0, horizontal_scroll_step: 1.0, drag_scroll: 0, closed_position: position, open_position: position, peek_position: position, peek_check_top_left: position, peek_check_size: size, peek: false, show_sound: [], hide_sound: [] }
+}
+priv fn Parser.container(mut p: Parser, mut base: Base) -> Container {
+    let own = new_container()
+    while p.next() { p.container_key(mut base, mut own) }
+    own
+}
+priv fn Parser.container_key(mut p: Parser, mut base: Base, mut own: Container) {
+    let word = p.word()
+    if container_child(word) is .Some(kind) {
+        let child = p.element(kind, .Some(base.node), true)
+        adopt(mut base, child)
+        return
+    }
+    match word {
+        "position" => {
+            p.position(mut base, "position", mut own.position)
+            own.show_position = own.position
+            own.hide_position = own.position
+        }
+        "show_position" => p.position(mut base, word, mut own.show_position)
+        "hide_position" => p.position(mut base, word, mut own.hide_position)
+        "closed_position" => {
+            p.position(mut base, word, mut own.closed_position)
+            own.peek = true
+        }
+        "open_position" => {
+            p.position(mut base, word, mut own.open_position)
+            own.peek = true
+        }
+        "peek_position" => {
+            p.position(mut base, word, mut own.peek_position)
+            own.peek = true
+        }
+        "peek_check_top_left" => {
+            p.position(mut base, word, mut own.peek_check_top_left)
+            own.peek = true
+        }
+        "size" => p.size(mut base, word, mut own.size)
+        "peek_check_size" => {
+            p.size(mut base, word, mut own.peek_check_size)
+            own.peek = true
+        }
+        "orientation" => { own.orientation = Orientation.of_token(p.reader.native.value) ?? .UpperLeft }
+        "origo" => { own.origo = Orientation.of_token(p.reader.native.value) ?? .UpperLeft }
+        "clipping" => { own.clipping = .Some(content.parser.read_bool(p.text()) ?? false) }
+        "margin" => p.margin(mut base, word, mut own.margin)
+        "background_margin" => p.margin(mut base, word, mut own.background_margin)
+        "background" => {
+            let part = p.element_called(.Button, "background", .Some(base.node), false)
+            own.backgrounds.push(part)
+        }
+        "scale" => p.set_f32(mut own.scale)
+        "scroll_wheel_factor" => p.set_f32(mut own.scroll_wheel_factor)
+        "vertical_scroll_step" => p.set_f32(mut own.vertical_scroll_step)
+        "horizontal_scroll_step" => p.set_f32(mut own.horizontal_scroll_step)
+        "animation_type" => {
+            own.show_animation = p.animation()
+            own.hide_animation = own.show_animation
+        }
+        "show_animation_type" => { own.show_animation = p.animation() }
+        "hide_animation_type" => { own.hide_animation = p.animation() }
+        "fade_type" => { own.fade = p.animation() }
+        "fade_time" => p.set_i32(mut own.fade_time)
+        "fade_delay" => p.set_i32(mut own.fade_delay)
+        "animation_time" => {
+            p.set_i32(mut own.show_animation_time)
+            p.set_i32(mut own.hide_animation_time)
+        }
+        "show_animation_time" => p.set_i32(mut own.show_animation_time)
+        "hide_animation_time" => p.set_i32(mut own.hide_animation_time)
+        "moveable" => p.set_bool(mut own.moveable)
+        "autohide_scrollbars" => p.set_bool(mut own.autohide_scrollbars)
+        "click_to_front" => p.set_bool(mut own.click_to_front)
+        "smooth_scrolling" => p.set_bool(mut own.smooth_scrolling)
+        "verticalscrollbar" => { own.vertical_scrollbar = p.string() }
+        "horizontalscrollbar" => { own.horizontal_scrollbar = p.string() }
+        "upsound" | "show_sound" => { own.show_sound = p.string() }
+        "downsound" | "hide_sound" => { own.hide_sound = p.string() }
+        "drag_scroll" => {
+            let buttons = p.drag_scroll()
+            own.drag_scroll = own.drag_scroll | buttons
+        }
+        _ => p.generic(mut base, word)
+    }
+}
+priv fn Parser.animation(p: Parser) -> Animation { if p.value_is("accelerated") { .Accelerated } else if p.value_is("decelerated") { .Decelerated } else if p.value_is("smoothstep") { .Smoothstep } else if p.value_is("linear") { .Linear } else { .None } }
+priv fn mouse_button(token: content.script.native.Token) -> u8 { if token.is_keyword("left") { 1 } else if token.is_keyword("middle") { 2 } else if token.is_keyword("right") { 4 } else { 0 } }
+priv fn Parser.drag_scroll(mut p: Parser) -> u8 {
+    if p.reader.native.value.kind != .Open { return mouse_button(p.reader.native.value) }
+    let buttons: u8 = 0
+    loop {
+        if p.reader.ends_block() {
+            let _ = p.reader.read()
+            return buttons
+        }
+        let token = p.reader.take()
+        if !p.reader.read_ok { return buttons }
+        buttons = buttons | mouse_button(token)
+    }
+}
+
+/// The number of an axis: none was read, or one was, or the game stores what lay in its memory before.
+@derive(Copy, Eq)
+pub enum Axis { Untouched, Value(i32), Undefined }
+/// The third and the sixth token of a block: `{ x = 1 y = 2 }`, whatever the others are.
+priv fn Parser.point_tokens(mut p: Parser) -> [Option<content.script.native.Token>; 2] {
+    let (first, second): (Option<content.script.native.Token>, Option<content.script.native.Token>) = (.None, .None)
+    for place in 0..7 {
+        let token = p.reader.take()
+        if !p.reader.read_ok { break }
+        if place == 2 { first = .Some(token) } else if place == 5 { second = .Some(token) }
+    }
+    [first, second]
+}
+fn Parser.int_point(mut p: Parser) -> [Axis; 2] {
+    let tokens = p.point_tokens()
+    let kept: Option<i32> = .None
+    let point: [Axis; 2] = [.Untouched, .Untouched]
+    for axis in 0u64..2 {
+        let .Some(token) = tokens[axis] else { break }
+        if content.parser.scan_i32(token.text).stored() is .Some(value) { kept = .Some(value) }
+        point[axis] = if kept is .Some(value) { .Value(value) } else { .Undefined }
+    }
+    point
+}
+priv fn Parser.point(mut p: Parser, mut base: Base, key: str, mut target: [i32; 2]) {
+    let point = p.int_point()
+    for axis in 0u64..2 {
+        match point[axis] {
+            .Untouched => {}
+            .Value(value) => { target[axis] = value }
+            .Undefined => {
+                base.refuse(key, "scans nothing of its first value, so the integer point reader stores its uninitialised local: an undefined read")
+                return
+            }
+        }
+    }
+}
+priv fn Parser.fresh_point(mut p: Parser, mut base: Base, key: str) -> [i32; 2] {
+    let point: [i32; 2] = [0, 0]
+    p.point(mut base, key, mut point)
+    point
+}
+
+priv fn Parser.icon(mut p: Parser, mut base: Base) -> Icon {
+    let own = Icon { sprite: [], position: [0.0, 0.0], scale: 1.0, orientation: .UpperLeft, frame: 1, rotation: 0.0, always_transparent: false, center_position: false, center_on_anchor: false }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "spritetype" | "quadtexturesprite" | "buttonmesh" => { own.sprite = p.string() }
+            "position" => {
+                let point = p.fresh_point(mut base, "position")
+                own.position = [point[0].to_f32(), point[1].to_f32()]
+            }
+            "scale" => p.set_f32(mut own.scale)
+            "orientation" => { own.orientation = Orientation.parse(p.string()) }
+            "frame" => p.set_i32(mut own.frame)
+            "rotation" => p.set_f32(mut own.rotation)
+            "alwaystransparent" | "allwaystransparent" => p.set_bool(mut own.always_transparent)
+            "centerposition" => p.set_bool(mut own.center_position)
+            "center_on_anchor" => p.set_bool(mut own.center_on_anchor)
+            "font" | "text" | "buttontext" | "buttonfont" => {}
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+priv fn Parser.text_format(p: Parser, mut target: TextFormat) { if p.value_is("left") { target = .Left } else if p.value_is("right") { target = .Right } else if p.value_is("centre") || p.value_is("center") { target = .Center } }
+priv fn Parser.vertical_alignment(p: Parser, mut target: VerticalAlignment) { if p.value_is("top") { target = .Top } else if p.value_is("center") || p.value_is("centre") { target = .Center } else if p.value_is("bottom") { target = .Bottom } }
+priv fn Parser.button(mut p: Parser, mut base: Base) -> Button {
+    let own = Button { sprite: [], position: [0, 0], scale: 1.0, rotation: 0.0, frame: 0, orientation_text: b"UPPER_LEFT", orientation: .None, center_position: false, always_transparent: false, enabled: true, font: [], text: [], format: .Center, vertical_alignment: .Center, multiline: false, size: [0, 0], border_size: [0, 0], parent: [], up_sprite: [], down_sprite: [], over_sprite: [], dissable_sprite: [], shortcuts: [], lua_click: [], callback_type: [], callback_argument: [], up_sound: [], down_sound: [], over_sound: [], click_sound: [], no_click_sound: false }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "position" => p.point(mut base, word, mut own.position)
+            "size" => p.point(mut base, word, mut own.size)
+            "bordersize" => { own.border_size = p.fresh_point(mut base, "borderSize") }
+            "scale" => p.set_f32(mut own.scale)
+            "rotation" => p.set_f32(mut own.rotation)
+            "frame" => p.set_i32(mut own.frame)
+            "format" => p.text_format(mut own.format)
+            "vertical_alignment" => p.vertical_alignment(mut own.vertical_alignment)
+            "centerposition" => p.set_bool(mut own.center_position)
+            "alwaystransparent" => p.set_bool(mut own.always_transparent)
+            "enabled" => p.set_bool(mut own.enabled)
+            "multiline" => p.set_bool(mut own.multiline)
+            "no_clicksound" => p.set_bool(mut own.no_click_sound)
+            "spritetype" | "quadtexturesprite" => { own.sprite = p.string() }
+            "font" | "buttonfont" | "origo" => { own.font = p.string() }
+            "text" | "buttontext" => { own.text = p.string() }
+            "parent" => { own.parent = p.string() }
+            "orientation" => { own.orientation_text = p.string() }
+            "upsprite" => { own.up_sprite = p.string() }
+            "downsprite" => { own.down_sprite = p.string() }
+            "dissablesprite" => { own.dissable_sprite = p.string() }
+            "oversprite" => { own.over_sprite = p.string() }
+            "luaclick" => { own.lua_click = p.string() }
+            "callback_type" => { own.callback_type = p.string() }
+            "callback_argument" => { own.callback_argument = p.string() }
+            "web_link" => {
+                own.callback_type = b"web_link"
+                own.callback_argument = p.string()
+            }
+            "upsound" => { own.up_sound = p.string() }
+            "downsound" => { own.down_sound = p.string() }
+            "oversound" => { own.over_sound = p.string() }
+            "clicksound" => {
+                own.click_sound = p.string()
+                if own.click_sound.view_of() == b"none" {
+                    own.no_click_sound = true
+                    own.click_sound.clear()
+                }
+            }
+            "shortcut" => own.shortcuts.push(p.string())
+            "open_browser" => p.reader.unexpected()
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+priv fn Parser.text_box(mut p: Parser, mut base: Base) -> TextBox {
+    let own = TextBox { font: [], position: [0, 0], format: .Left, max_width: 0, max_height: 0, text: [], orientation: .UpperLeft, vertical_alignment: .Top, always_transparent: false, border_size: [0, 0], scrollbar_type: [], fixed_size: false, truncate: true, multiline: true, text_color_code: 0, ignore_special_chars: false, bound_text: content.script.localization_binding.BoundLocalization.default(), context_aware: false }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "font" => { own.font = p.string() }
+            "text" => { own.text = p.string() }
+            "scrollbartype" => { own.scrollbar_type = p.string() }
+            "texturefile" => {}
+            "size" => { let _ = p.point_tokens() }
+            "position" => p.point(mut base, "position", mut own.position)
+            "bordersize" => p.point(mut base, "borderSize", mut own.border_size)
+            "format" => p.text_format(mut own.format)
+            "vertical_alignment" => p.vertical_alignment(mut own.vertical_alignment)
+            "maxwidth" => p.set_u32(mut own.max_width)
+            "maxheight" => p.set_u32(mut own.max_height)
+            "orientation" => { own.orientation = Orientation.parse(p.string()) }
+            "fixedsize" => p.set_bool(mut own.fixed_size)
+            "truncate" => p.set_bool(mut own.truncate)
+            "multiline" => p.set_bool(mut own.multiline)
+            "alwaystransparent" | "allwaystransparent" => p.set_bool(mut own.always_transparent)
+            "ignore_special_chars" => p.set_bool(mut own.ignore_special_chars)
+            "text_color_code" => {
+                let code = content.parser.c_string(p.text())
+                if code.len() == 1 { own.text_color_code = code[0] }
+            }
+            "context_aware_text" | "bound_text" => if own.bound_text.is_empty() {
+                own.bound_text = p.bound_localization()
+                if word == "context_aware_text" { own.context_aware = true }
+            }
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+priv fn grid_format(text: [u8]) -> i32 {
+    let names = ["UP", "DOWN", "LEFT", "RIGHT", "UPPER_LEFT", "LOWER_LEFT", "UPPER_RIGHT"]
+    for at in 0u64..7 { if std.bytes.of_str(names[at]) == text { return at.to_i32() } }
+    0
+}
+/// The numbers of the game's own enumeration, but a quoted word is looked up in another table.
+priv fn Parser.grid_orientation(p: Parser) -> i32 {
+    for at in 0u64..9 { if p.value_is(ORIENTATIONS[at].0) { return at.to_i32() } }
+    if !p.reader.native.value.quoted { return 0 }
+    match std.text.from_utf8_lossy(content.parser.lower(content.parser.c_string(p.text()))) {
+        "upper_right" => 1
+        "lower_left" => 2
+        "lower_right" => 3
+        "center" | "center_left" | "center_right" => 4
+        "center_up" => 7
+        "center_down" => 8
+        _ => 0
+    }
+}
+priv fn Parser.grid(mut p: Parser, mut base: Base) -> Grid {
+    let own = Grid { position: Position.new(), size: Size.new(), slot_size: Size.new(), format: 0, orientation: 0, max_slots: [-1, -1], add_horizontal: true, padding: Margin.new(), background: .None }
+    // Of two backgrounds the first counts, and the game never looks into the second.
+    while p.next() {
+        let word = p.word()
+        match word {
+            "position" => p.position(mut base, "position", mut own.position)
+            "size" => p.size(mut base, word, mut own.size)
+            "slotsize" => p.size(mut base, word, mut own.slot_size)
+            "format" => { own.format = grid_format(content.parser.c_string(p.text())) }
+            "orientation" => { own.orientation = p.grid_orientation() }
+            "add_horizontal" => p.set_bool(mut own.add_horizontal)
+            "max_slots_horizontal" => p.set_i32(mut own.max_slots[0])
+            "max_slots_vertical" => p.set_i32(mut own.max_slots[1])
+            "max_slots" => {
+                let (written, broken) = p.components()
+                let spilt = try spill("integer component reader", written, 0x1b8, heap(0x1d0, "container reader"), { offset, bits =>
+                    own.write(offset, bits)
+                    .None
+                })
+                p.component_refusals(mut base, "max_slots", spilt, broken)
+            }
+            "padding" => p.margin(mut base, "padding", mut own.padding)
+            "background" => if own.background is .None {
+                let part = p.element_called(.Button, "background", .Some(base.node), false)
+                own.background = .Some(Box.new(part))
+            }
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+/// Writes to the place in the game's own object, for lists of numbers that run on past their field.
+priv fn Grid.write(mut grid: Grid, offset: u64, bits: u32) {
+    match offset {
+        0x1b8 => { grid.max_slots[0] = bits.to_i32() }
+        0x1bc => { grid.max_slots[1] = bits.to_i32() }
+        0x1c0 => { grid.format = bits.to_i32() }
+        0x1c4 => { grid.orientation = bits.to_i32() }
+        0x1c8 => { grid.add_horizontal = bits.to_u8() != 0 }
+        _ => {}
+    }
+}
+priv fn Parser.component_refusals(mut p: Parser, mut base: Base, key: str, spilt: Result<(), content.Refused>, broken: Option<str>) {
+    if spilt is .Err(refused) { base.refuse(key, refused.why.clone()) }
+    if broken is .Some(reason) { p.poisoned(mut base.refusals, base.node, key, reason) }
+}
+priv fn Parser.list(mut p: Parser, mut base: Base) -> List {
+    let own = List { parent: [], position: [0, 0], size: [0, 0], format: .Left, spacing: 1, first_on_top: false, orientation: .UpperLeft }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "parent" => { own.parent = p.string() }
+            "position" => p.point(mut base, word, mut own.position)
+            "size" => p.point(mut base, word, mut own.size)
+            "format" => if p.value_is("center") || p.value_is("centre") { own.format = .Center } else if p.value_is("right") { own.format = .Right } else if p.value_is("left") { own.format = .Left } else if p.value_is("up") { own.format = .Up } else if p.value_is("down") { own.format = .Down } else { p.reader.unexpected() }
+            "orientation" => { own.orientation = Orientation.parse(p.string()) }
+            "spacing" => p.set_i32(mut own.spacing)
+            "first_on_top" => p.set_bool(mut own.first_on_top)
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+priv fn Parser.position_type(mut p: Parser, mut base: Base) -> PositionType {
+    let own = PositionType { position: [0, 0], scale: 1.0 }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "position" => p.point(mut base, word, mut own.position)
+            "scale" => p.set_f32(mut own.scale)
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+priv fn Parser.list_box(mut p: Parser, mut base: Base) -> ListBox {
+    let own = ListBox { offset: [0, 0], size: [0, 0], position: [0, 0], border_size: [0, 0], parent: [], scrollbar_type: [], priority: .None, horizontal: 0, background: [], drop_down: [], heading: [], spacing: 1, orientation: [], member_name: [], always_transparent: false, clipping: true, scrollbar_side: 1 }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "offset" => p.point(mut base, word, mut own.offset)
+            "size" => p.point(mut base, word, mut own.size)
+            "position" => p.point(mut base, word, mut own.position)
+            "bordersize" => p.point(mut base, word, mut own.border_size)
+            "parent" => { own.parent = p.string() }
+            "scrollbartype" => { own.scrollbar_type = p.string() }
+            "background" => { own.background = p.string() }
+            "dropdown" => { own.drop_down = p.string() }
+            "heading" => { own.heading = p.string() }
+            "orientation" => { own.orientation = p.string() }
+            "membername" => { own.member_name = p.string() }
+            "priority" => if content.parser.scan_f32(p.text()) is .Some(value) { own.priority = .Some(value) }
+            "horizontal" => p.set_i32(mut own.horizontal)
+            "step" | "spacing" => p.set_i32(mut own.spacing)
+            "alwaystransparent" | "allwaystransparent" => p.set_bool(mut own.always_transparent)
+            "clipping" => p.set_bool(mut own.clipping)
+            "scrollbar_side" => {
+                let side = p.string()
+                if content.parser.same_word(side, "left") { own.scrollbar_side = 0 } else if content.parser.same_word(side, "right") { own.scrollbar_side = 1 }
+            }
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+/// Another spelling and other numbers than `text_format`.
+fn Parser.old_format(p: Parser, mut target: i32) { if p.value_is("centre") { target = 2 } else if p.value_is("right") { target = 1 } else if p.value_is("left") { target = 0 } }
+priv fn Parser.text_sprite(mut p: Parser, mut base: Base) -> TextSprite {
+    let own = TextSprite { font: [], texture: [], text: [], position: [0, 0], border_size: [0, 0], format: 0, max_width: 0, max_height: 0, fixed_size: false, orientation: .UpperLeft, text_blocks: [] }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "position" => p.point(mut base, word, mut own.position)
+            "bordersize" => p.point(mut base, word, mut own.border_size)
+            "textblock" => {
+                let block = TextBlock.new()
+                p.text_block(mut block)
+                own.text_blocks.push(block)
+            }
+            "orientation" => { own.orientation = Orientation.parse(p.string()) }
+            "font" => { own.font = p.string() }
+            "texturefile" => { own.texture = p.string() }
+            "text" => { own.text = p.string() }
+            "format" => p.old_format(mut own.format)
+            "maxheight" => p.set_i32(mut own.max_height)
+            "maxwidth" => p.set_i32(mut own.max_width)
+            "fixedsize" => p.set_bool(mut own.fixed_size)
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+fn TextBlock.new() -> TextBlock { TextBlock { color: [1.0, 1.0, 1.0, 1.0], font: [], text: [], position: [0, 0], size: [0, 0], format: 0 } }
+priv fn read_point(point: [Axis; 2]) -> [i32; 2] { [if point[0] is .Value(x) { x } else { 0 }, if point[1] is .Value(y) { y } else { 0 }] }
+fn Parser.text_block(mut p: Parser, mut block: TextBlock) {
+    while p.next() {
+        match p.word() {
+            "font" => { block.font = p.string() }
+            "text" => { block.text = p.string() }
+            "size" => {
+                let point = p.int_point()
+                block.size = read_point(point)
+            }
+            "position" => {
+                let point = p.int_point()
+                let to = read_point(point)
+                for axis in 0u64..2 { block.size[axis] = block.size[axis].wrapping_add(block.position[axis].wrapping_sub(to[axis])) }
+                block.position = to
+            }
+            "color" => p.color(mut block.color)
+            "format" => p.old_format(mut block.format)
+            _ => {}
+        }
+    }
+}
+priv fn Parser.edit_box(mut p: Parser, mut base: Base) -> EditBox {
+    let own = EditBox { font: b"null_font", texture: [], text: [], slots: [0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 1, 0] }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "position" | "size" | "bordersize" => {
+                let (written, broken) = p.components()
+                let start: u64 = match word { "position" => 0x150, "size" => 0x158, _ => 0x160 }
+                let spilt = try spill("integer component reader", written, start, heap(0x180, "container reader"), { offset, bits =>
+                    own.slots[(offset - 0x150) / 4] = bits.to_i32()
+                    .None
+                })
+                p.component_refusals(mut base, word, spilt, broken)
+            }
+            "cursor" => {
+                let point = p.fresh_point(mut base, "cursor")
+                own.slots[6] = point[0]
+                own.slots[7] = point[1]
+            }
+            "font" => { own.font = p.string() }
+            "texturefile" => { own.texture = p.string() }
+            "text" => { own.text = p.string() }
+            "orientation" => { own.slots[8] = Orientation.parse(p.string()).gui_value() }
+            "is_multiline" => if content.parser.read_bool(p.text()) is .Some(flag) { own.slots[10] = own.slots[10] & ~0xff | (if flag { 1 } else { 0 }) }
+            "ignore_tab_navigation" => p.set_flag(mut own.slots[9], 1)
+            "instanttextboxtype" => p.set_flag(mut own.slots[9], 2)
+            "use_special_chars" => p.set_flag(mut own.slots[9], 4)
+            "only_numbers" => p.set_flag(mut own.slots[9], 8)
+            "ignore_enter" => p.set_flag(mut own.slots[9], 16)
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+priv fn Parser.set_flag(p: Parser, mut flags: i32, bit: i32) { flags = if content.parser.read_bool(p.text()) ?? false { flags | bit } else { flags & ~bit } }
+
+priv fn Parser.scrollbar(mut p: Parser, mut base: Base) -> Scrollbar {
+    let own = Scrollbar { position: [0, 0], size: [0, 0], border_size: [0, 0], slots: [0, 0, 0, 0, 0, 0, 0, 0], min_value_set: false, horizontal: 0, scroll_speed: 1, lockable: false, drag: true, use_range_limit: false, range_limit_min: 0, range_limit_max: 0, slider: [], track: [], right_button: [], left_button: [], range_limit_min_icon: [], range_limit_max_icon: [], parent: [], listed: 12 }
+    // Whether a list of numbers ran over the pointer through which the game makes the children.
+    let lost_factory = false
+    while p.next() {
+        let word = p.word()
+        match word {
+            "guibuttontype" | "buttontype" | "icontype" => {
+                if lost_factory { base.refuse(word, "follows a slider_pos_shift whose eleventh or twelfth component wrote the child factory pointer, which the scrollbar reader calls through for this child: a heap address the replay does not hold") }
+                let child = p.element(match word { "guibuttontype" => .GuiButton, "buttontype" => .Button, _ => .Icon }, .Some(base.node), true)
+                // Of two with one name the later stays.
+                base.children.retain({ held => !held.is_named(child.named) })
+                base.children.push(child)
+            }
+            "position" => p.point(mut base, word, mut own.position)
+            "size" => p.point(mut base, word, mut own.size)
+            "bordersize" => p.point(mut base, word, mut own.border_size)
+            "slider_pos_shift" => {
+                let (written, broken) = p.components()
+                let spilt = try spill("integer component reader", written, 0x1f0, heap(0x2a0, "container reader"), { offset, bits => own.write(offset, bits, mut lost_factory) })
+                p.component_refusals(mut base, word, spilt, broken)
+            }
+            "maxvalue" => p.set_slot(mut own.slots[2])
+            "minvalue" => if content.parser.scan_f32(p.text()) is .Some(value) {
+                own.slots[3] = value.to_bits()
+                own.min_value_set = true
+            }
+            "stepsize" => p.set_slot(mut own.slots[4])
+            "startvalue" => p.set_slot(mut own.slots[5])
+            "priority" => p.set_slot(mut own.slots[6])
+            "horizontal" => p.set_i32(mut own.horizontal)
+            "scroll_speed" => p.set_i32(mut own.scroll_speed)
+            "lockable" => p.set_bool(mut own.lockable)
+            "drag" => p.set_bool(mut own.drag)
+            "userangelimit" => p.set_bool(mut own.use_range_limit)
+            "rangelimitmin" => p.set_fixed(mut own.range_limit_min)
+            "rangelimitmax" => p.set_fixed(mut own.range_limit_max)
+            "slider" => { own.slider = p.string() }
+            "track" => { own.track = p.string() }
+            "rightbutton" => { own.right_button = p.string() }
+            "leftbutton" => { own.left_button = p.string() }
+            "rangelimitminicon" => { own.range_limit_min_icon = p.string() }
+            "rangelimitmaxicon" => { own.range_limit_max_icon = p.string() }
+            "parent" => { own.parent = p.string() }
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+priv fn Parser.set_slot(p: Parser, mut slot: u32) { if content.parser.scan_f32(p.text()) is .Some(value) { slot = value.to_bits() } }
+priv fn half(value: i64, upper: bool, bits: u32) -> i64 { if upper { (value.to_u64() & 0xffff_ffff | bits.to_u64() << 32).to_i64() } else { (value.to_u64() & 0xffff_ffff_0000_0000 | bits.to_u64()).to_i64() } }
+/// The scrollbar's object in the game's memory, from its first slot on.
+priv fn Scrollbar.write(mut bar: Scrollbar, offset: u64, bits: u32, mut lost_factory: bool) -> Option<str> {
+    if offset >= 0x1f0 && offset <= 0x20c {
+        bar.slots[(offset - 0x1f0) / 4] = bits
+        if offset == 0x1fc { bar.min_value_set = true }
+    } else if offset is 0x218 | 0x21c {
+        lost_factory = true
+    } else if offset >= 0x220 && offset <= 0x23c {
+        return .Some("the child map (the name tree's virtual-function table at the image's load address and its root), which the scrollbar post-load pass walks in every post-load pass: addresses the replay does not hold")
+    } else if offset is 0x240 | 0x244 && bits != 0 {
+        return .Some("the child map's batch queue, which the scrollbar destructor walks and frees: bits that are no block")
+    } else {
+        match offset {
+            0x260 => { bar.horizontal = bits.to_i32() }
+            0x268 | 0x26c | 0x278 | 0x27c => return .Some("the listed field ids' vector (its data and allocator pointers), which the scrollbar destructor frees through that allocator: a heap or load address the replay does not hold")
+            0x274 => { bar.listed = bits.to_i32() }
+            0x280 => {
+                bar.lockable = bits.to_u8() != 0
+                bar.drag = (bits >> 8).to_u8() != 0
+            }
+            0x288 => { bar.range_limit_min = half(bar.range_limit_min, false, bits) }
+            0x28c => { bar.range_limit_min = half(bar.range_limit_min, true, bits) }
+            0x290 => { bar.range_limit_max = half(bar.range_limit_max, false, bits) }
+            0x294 => { bar.range_limit_max = half(bar.range_limit_max, true, bits) }
+            0x298 => { bar.use_range_limit = bits.to_u8() != 0 }
+            0x29c => { bar.scroll_speed = bits.to_i32() }
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// A part of a scrollbar. The first counts; the game reads the keys of a second one as the scrollbar's own.
+priv fn Parser.part(mut p: Parser, base: Base, mut part: Option<Box<Element>>, named: bool) {
+    if part is .Some(_) { return }
+    let own = p.element(.Button, .Some(base.node), named)
+    part = .Some(Box.new(own))
+}
+priv fn Parser.extended_scrollbar(mut p: Parser, mut base: Base) -> ExtendedScrollbar {
+    let own = ExtendedScrollbar { position: Position.new(), size: Size.new(), tile_size: Size.new(), orientation: .UpperLeft, origo: .UpperLeft, max_value: 0, min_value: 0, step_size: 100_000, start_value: 0, smooth_scrolling: 100_000, horizontal: false, lockable: false, drag: true, click_only: false, set_track_frame_on_change: false, background: .None, track: .None, slider: .None, increase_button: .None, decrease_button: .None }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "background" => p.part(base, mut own.background, false)
+            "track" => p.part(base, mut own.track, true)
+            "slider" => p.part(base, mut own.slider, true)
+            "increasebutton" => p.part(base, mut own.increase_button, true)
+            "decreasebutton" => p.part(base, mut own.decrease_button, true)
+            "position" => p.position(mut base, word, mut own.position)
+            "size" => p.size(mut base, word, mut own.size)
+            "tilesize" => p.size(mut base, word, mut own.tile_size)
+            "orientation" => { own.orientation = Orientation.of_token(p.reader.native.value) ?? .UpperLeft }
+            "origo" => { own.origo = Orientation.of_token(p.reader.native.value) ?? .UpperLeft }
+            "maxvalue" => p.set_fixed(mut own.max_value)
+            "minvalue" => p.set_fixed(mut own.min_value)
+            "stepsize" => p.set_fixed(mut own.step_size)
+            "startvalue" => p.set_fixed(mut own.start_value)
+            "smooth_scrolling" => p.set_fixed(mut own.smooth_scrolling)
+            "horizontal" => p.set_bool(mut own.horizontal)
+            "lockable" => p.set_bool(mut own.lockable)
+            "drag" => p.set_bool(mut own.drag)
+            "clickonly" => p.set_bool(mut own.click_only)
+            "settrackframeonchange" => p.set_bool(mut own.set_track_frame_on_change)
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+/// A drop-down hands every key that is not its own to a container it holds, but for a few it passes over.
+priv fn Parser.drop_down(mut p: Parser, mut base: Base) -> DropDown {
+    let inner = p.base(.Some(base.node))
+    let window = new_container()
+    let (position, expand_button, expanded_window): (Position, Option<Box<Element>>, Option<Box<Element>>) = (Position.new(), .None, .None)
+    let (clipping, expanded_on_top, hide_header_on_expand, contract_on_leave, switch_frame_on_expand): (bool, bool, bool, bool, Option<bool>) = (true, true, false, false, .None)
+    while p.next() {
+        match p.word() {
+            "name" => { base.name = p.string() }
+            "position" => p.position(mut base, "position", mut position)
+            "clipping" => p.set_bool(mut clipping)
+            "expandedontop" => p.set_bool(mut expanded_on_top)
+            "hideheaderonexpand" => p.set_bool(mut hide_header_on_expand)
+            "contractonleave" => p.set_bool(mut contract_on_leave)
+            "switch_frame_on_expand" => if content.parser.read_bool(p.text()) is .Some(flag) { switch_frame_on_expand = .Some(flag) }
+            "expandbutton" => p.part(base, mut expand_button, true)
+            "expandedwindow" => if expanded_window is .None {
+                let own = p.element(.Container, .Some(base.node), true)
+                expanded_window = .Some(Box.new(own))
+            }
+            "show_position" | "hide_position" | "animation_type" | "animation_time" | "show_animation_type" | "hide_animation_type" | "show_animation_time" | "hide_animation_time" | "autohide_scrollbars" | "drag_scroll" | "verticalscrollbar" | "horizontalscrollbar" => p.reader.unexpected()
+            _ => p.container_key(mut inner, mut window)
+        }
+    }
+    let held = p.close(.Container, "", inner, .Container(Box.new(window)))
+    DropDown { position, clipping, expanded_on_top, hide_header_on_expand, contract_on_leave, switch_frame_on_expand, expand_button, expanded_window, inner: Box.new(held) }
+}
+priv fn Browser.write(mut browser: Browser, slot: u64, bits: u32) -> Option<str> {
+    browser.slots[slot] = bits.to_i32()
+    .None
+}
+priv fn Parser.browser(mut p: Parser, mut base: Base, curve: bool) -> Browser {
+    let own = Browser { slots: [0, 0, 0, 0], sprite: [] }
+    let sprite = CxxString.new()
+    let start: u64 = if curve { 0xf0 } else { 0x100 }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "position" | "size" => {
+                let (written, broken) = p.components()
+                let spilt = try spill("integer component reader", written, start + (if word == "position" { 0 } else { 8 }), heap(start + 0x30, "GUI object factory"), { offset, bits => if offset >= start + 0x10 { sprite.write(offset - start - 0x10, bits) } else { own.write((offset - start) / 4, bits) } })
+                if spilt is .Err(refused) { base.refuse(word, refused.why.clone()) } else {
+                    let text = try sprite.text()
+                    match text { .Ok(own_text) => { own.sprite = own_text.clone() }, .Err(refused) => base.refuse(word, "leaves spriteType (its string) unreadable: ${refused.why}") }
+                }
+                if broken is .Some(reason) { p.poisoned(mut base.refusals, base.node, word, reason) }
+            }
+            "spritetype" => {
+                let text = try sprite.assigned(p.string())
+                match text { .Ok(own_text) => { own.sprite = own_text.clone() }, .Err(refused) => base.refuse("spritetype", refused.why.clone()) }
+            }
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+priv fn Parser.window(mut p: Parser, mut base: Base) -> Window {
+    let own = Window { position: [0, 0], show_position: [0, 0], hide_position: [0, 0], size: [.Pixels(0), .Pixels(0)], orientation: .UpperLeft, animation_type: 1, animation_time: 10, moveable: 1, click_to_front: false, full_screen: false, priority: .None, parent: [], background: [], vertical_scrollbar: [], horizontal_scrollbar: [], horizontal_border: [], vertical_border: [], up_sound: [], down_sound: [], unlisted: [] }
+    while p.next() {
+        let word = p.word()
+        if window_child(word) is .Some(kind) {
+            let child = p.element(kind, .Some(base.node), true)
+            if child.kind is .GuiButton | .MultiSpriteButton && child.named == own.background { own.unlisted.push(base.children.len()) }
+            base.children.push(child)
+            continue
+        }
+        match word {
+            "position" => p.point(mut base, word, mut own.position)
+            "show_position" => p.point(mut base, word, mut own.show_position)
+            "hide_position" => p.point(mut base, word, mut own.hide_position)
+            "size" => p.window_size(mut base, mut own)
+            "orientation" => { own.orientation = Orientation.parse(p.string()) }
+            "animation_type" => { own.animation_type = match std.text.from_utf8_lossy(content.parser.lower(p.string())) { "accelerated" => 0, "smoothstep" => 2, "linear" => 3, _ => 1 } }
+            "animation_time" => p.set_i32(mut own.animation_time)
+            "moveable" => p.set_i32(mut own.moveable)
+            "click_to_front" => p.set_bool(mut own.click_to_front)
+            "fullscreen" => p.set_bool(mut own.full_screen)
+            "priority" => if content.parser.scan_f32(p.text()) is .Some(value) { own.priority = .Some(value) }
+            "parent" => { own.parent = p.string() }
+            "background" => { own.background = p.string() }
+            "verticalscrollbar" => { own.vertical_scrollbar = p.string() }
+            "horizontalscrollbar" => { own.horizontal_scrollbar = p.string() }
+            "horizontalborder" => { own.horizontal_border = p.string() }
+            "verticalborder" => { own.vertical_border = p.string() }
+            "upsound" => { own.up_sound = p.string() }
+            "downsound" => { own.down_sound = p.string() }
+            _ => p.generic(mut base, word)
+        }
+    }
+    own
+}
+/// A window may be as large as the screen, less where it lies.
+priv fn Parser.window_size(mut p: Parser, mut base: Base, mut own: Window) {
+    let tokens = p.point_tokens()
+    let less = if own.show_position == [0, 0] { own.position } else { own.show_position }
+    let kept: Option<i32> = .None
+    for axis in 0u64..2 {
+        let .Some(token) = tokens[axis] else { break }
+        if token.is_keyword("max_resolution") { own.size[axis] = .MaxResolution { less: less[axis] } } else if token.is_number() {
+            if content.parser.scan_i32(token.text).stored() is .Some(value) { kept = .Some(value) }
+            if kept is .Some(value) { own.size[axis] = .Pixels(value) } else { base.refuse("size", "scans nothing of a number, so the window size reader stores its uninitialised local: an undefined read") }
+        }
+    }
+}
+
+/// `{ x = 1 y = 50% }`, with bounds and steps.
+fn Parser.position(mut p: Parser, mut base: Base, key: str, mut target: Position) {
+    if p.reader.native.current.kind != .Open { return }
+    while !p.reader.ends_block() {
+        let token = p.reader.take()
+        if !p.reader.read_ok { break }
+        if token.is_keyword("x") { p.coordinate(mut base, "$key.x", mut target.x, false) } else if token.is_keyword("y") { p.coordinate(mut base, "$key.y", mut target.y, false) } else if token.is_keyword("min") { p.bound(mut base, "$key.min", mut target.min, false) } else if token.is_keyword("max") { p.bound(mut base, "$key.max", mut target.max, false) } else if token.is_keyword("step") { p.bound(mut base, "$key.step", mut target.step, false) } else { p.reader.unexpected() }
+    }
+    let _ = p.reader.take()
+}
+fn Parser.size(mut p: Parser, mut base: Base, key: str, mut target: Size) {
+    if p.reader.native.current.kind != .Open { return }
+    while !p.reader.ends_block() {
+        let token = p.reader.take()
+        if !p.reader.read_ok { break }
+        if token.is_keyword("width") { p.coordinate(mut base, "$key.width", mut target.size[0], true) } else if token.is_keyword("height") { p.coordinate(mut base, "$key.height", mut target.size[1], true) } else if token.is_keyword("min") { p.bound(mut base, "$key.min", mut target.min, true) } else if token.is_keyword("max") { p.bound(mut base, "$key.max", mut target.max, true) } else if token.is_keyword("step") { p.bound(mut base, "$key.step", mut target.step, true) } else if token.is_keyword("preserve_aspect_ratio") {
+            if p.reader.take().kind == .Equals && content.parser.read_bool(p.reader.take().text) is .Some(flag) { target.preserve_aspect_ratio = flag }
+        } else { p.reader.unexpected() }
+    }
+    let _ = p.reader.take()
+}
+priv fn Parser.bound(mut p: Parser, mut base: Base, key: str, mut target: [Coordinate; 2], size: bool) {
+    let operator = p.reader.take()
+    if !p.reader.read_ok { return }
+    if operator.kind == .Equals {
+        let value = p.reader.take()
+        if !p.reader.read_ok { return }
+        if value.kind == .Open {
+            let names = if size { ["width", "height"] } else { ["x", "y"] }
+            while !p.reader.ends_block() {
+                let token = p.reader.take()
+                if !p.reader.read_ok { break }
+                if token.is_keyword(names[0]) { p.coordinate(mut base, "$key.${names[0]}", mut target[0], size) } else if token.is_keyword(names[1]) { p.coordinate(mut base, "$key.${names[1]}", mut target[1], size) } else { p.reader.unexpected() }
+            }
+            let _ = p.reader.take()
+            return
+        }
+    }
+    p.reader.unexpected()
+}
+fn Parser.margin(mut p: Parser, mut base: Base, key: str, mut target: Margin) {
+    if p.reader.native.current.kind != .Open {
+        p.reader.unexpected()
+        return
+    }
+    while !p.reader.ends_block() {
+        let token = p.reader.take()
+        if !p.reader.read_ok { break }
+        if token.is_keyword("left") { p.coordinate(mut base, "$key.left", mut target.left, false) } else if token.is_keyword("top") { p.coordinate(mut base, "$key.top", mut target.top, false) } else if token.is_keyword("right") { p.coordinate(mut base, "$key.right", mut target.right, false) } else if token.is_keyword("bottom") { p.coordinate(mut base, "$key.bottom", mut target.bottom, false) }
+    }
+    let _ = p.reader.take()
+}
+/// `= 12`, `= 50%`, `= 100%%` (a size: of what lies beyond the position) or `= auto`.
+priv fn Parser.coordinate(mut p: Parser, mut base: Base, move key: str, mut target: Coordinate, size: bool) {
+    let _ = p.reader.take()
+    if !p.reader.read_ok { return }
+    let value = p.reader.take()
+    if !p.reader.read_ok { return }
+    if value.is_keyword("auto") {
+        target.value = 0
+        target.auto = true
+        return
+    }
+    let text = value.c_str()
+    let count = text.len()
+    if count == 0 || size && count == 1 && text[0] == '%' {
+        base.refuse(key, "is ${content.gui.reader.display(value)}, whose conversion reads 4 GiB past its text through the unchecked string byte lookup, an invalid read")
+        return
+    }
+    let percent = text[count - 1] == '%'
+    let from_position = size && percent && count >= 2 && text[count - 2] == '%'
+    if percent { target.percent = true }
+    if from_position { target.from_position = true }
+    target.auto = false
+    target.value = content.parser.decimal_i32(text[..count - (if from_position { 2 } else if percent { 1 } else { 0 })])
+}
+/// The numbers of a block as the file writes them, each with its place, and why the game's `reader` loses its
+/// way in it.
+priv fn Parser.numbers(mut p: Parser, reader: str) -> (Vec<(u64, Vec<u8>)>, Option<str>) {
+    let found: Vec<(u64, Vec<u8>)> = []
+    let names = ["x", "y", "z", "w"]
+    let index: u64 = 0
+    loop {
+        if p.reader.ends_block() {
+            let _ = p.reader.read()
+            return (found, .None)
+        }
+        let number = p.reader.take()
+        if !number.is_number() {
+            if index >= 4 { return (found, .Some("holds ${content.gui.reader.display(number)} after four components, which the $reader compares with a label read past its table of four")) }
+            if !number.is_keyword(names[index]) || p.reader.take().kind != .Equals {
+                p.reader.unexpected()
+                continue
+            }
+            number = p.reader.take()
+            if !number.is_number() {
+                p.reader.unexpected()
+                continue
+            }
+        }
+        found.push((index, number.text.clone()))
+        index += 1
+    }
+}
+/// The whole numbers of a block.
+fn Parser.components(mut p: Parser) -> (Vec<(u64, u32)>, Option<str>) {
+    if p.reader.native.value.kind != .Open {
+        p.reader.unexpected()
+        return ([], .None)
+    }
+    let (found, broken) = p.numbers("integer component reader")
+    let written: Vec<(u64, u32)> = []
+    for (index, text) in found { if content.parser.scan_i32(text).stored() is .Some(value) { written.push((index, value.to_u32())) } }
+    (written, broken)
+}
+/// The numbers of a block with fractions, as the bits of each.
+fn Parser.axis_components(mut p: Parser) -> (Vec<(u64, u32)>, Option<str>) {
+    if p.reader.native.value.kind != .Open { return ([], .None) }
+    let (found, broken) = p.numbers("axis component reader")
+    let written: Vec<(u64, u32)> = []
+    for (index, text) in found { if content.parser.scan_f32(text) is .Some(value) { written.push((index, value.to_bits())) } }
+    if broken is .Some(reason) {
+        let nowhere: Vec<Refusal> = []
+        p.poisoned(mut nowhere, 0, "", reason)
+    }
+    (written, broken)
+}
+/// Three parts of 255 or of 1 and perhaps a fourth, or a packed hexadecimal number.
+fn Parser.color(mut p: Parser, mut color: [f32; 4]) {
+    let first = p.reader.native.current.clone()
+    if first.is_number() {
+        let packed: u32 = 0
+        match content.parser.scan_x32(first.text) { .Stored(value) => { packed = value }, .End => {}, .NoMatch => return }
+        color = [(packed >> 16 & 255).to_f32() / 255.0, (packed >> 8 & 255).to_f32() / 255.0, (packed & 255).to_f32() / 255.0, (packed >> 24).to_f32() / 255.0]
+        return
+    }
+    if first.kind != .Open { return }
+    for at in 0u64..3 {
+        if content.parser.scan_f32(p.reader.take().text) is .Some(value) { color[at] = value }
+        if color[at] > 1.0 { color[at] = color[at] / 255.0 }
+    }
+    color[3] = 1.0
+    let last = p.reader.take()
+    if last.kind != .Close {
+        if content.parser.scan_f32(last.text) is .Some(value) { color[3] = value }
+        let _ = p.reader.take()
+    }
+}

@@ -1,6 +1,81 @@
+/// What a window of the game says of one of its buttons or icons.
 namespace content.gui.native.windows
 
-pub fn window_button_tooltip(guis: content.gui.native.Guis, window: str, button: str, mut warnings: Vec<str>) -> str fails { content.Failure } { sys.missing() }
-pub fn window_button_sprite_in_layers(layers: content.layers.Layers, window: str, button: str, mut warnings: Vec<str>) -> str needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn window_icon_sprite(guis: content.gui.native.Guis, window: str, icon: str, mut warnings: Vec<str>) -> str fails { content.Failure } { sys.missing() }
-pub fn window_icon_frame(guis: content.gui.native.Guis, window: str, containers: [str], icon: str, mut warnings: Vec<str>) -> (str, i32) fails { content.Failure } { sys.missing() }
+priv fn invalid(move why: str) -> content.Failure { content.Failure.invalid(why) }
+priv fn texts(refusals: [content.gui.native.Refusal]) -> Vec<str> { [own.text() for own in refusals] }
+priv fn text_or(bytes: [u8], what: str) -> str fails { content.Failure } {
+    let read = try content.parser.text(bytes)
+    match read { .Ok(text) => text.clone(), .Err(refused) => fail invalid("$what is ${refused.why()}") }
+}
+
+priv fn window_button(guis: content.gui.native.Guis, window: str, button: str, mut warnings: Vec<str>) -> view content.gui.native.Element from { guis } fails { content.Failure } {
+    let element = kept_container_window(guis, window, mut warnings)?
+    let .Some(child) = element.find(.Button, button) else { fail invalid("$window has no $button button") }
+    let refusals = texts(element.refusals())
+    for own in texts(child.refusals()) { refusals.push(own.clone()) }
+    if refusals.len() > 0 { fail invalid("$window.$button: ${refusals.len()} GUI refusals: ${std.text.join(refusals, "; ")}") }
+    child
+}
+pub fn window_button_tooltip(guis: content.gui.native.Guis, window: str, button: str, mut warnings: Vec<str>) -> str fails { content.Failure } {
+    let child = window_button(guis, window, button, mut warnings)?
+    let key = text_or(child.common.tooltip_key, "$window.$button: tooltip")?
+    if key.is_empty() { fail invalid("$button in $window has no tooltip") }
+    key
+}
+priv fn window_button_sprite(guis: content.gui.native.Guis, window: str, button: str, mut warnings: Vec<str>) -> str fails { content.Failure } {
+    let child = window_button(guis, window, button, mut warnings)?
+    let .Some(own) = child.button() else { fail invalid("$window.$button: button fields unavailable") }
+    let name = text_or(own.sprite, "$window.$button: sprite")?
+    if name.is_empty() { fail invalid("$button in $window names no sprite") }
+    name
+}
+/// Reads only the files that may declare the window, and all of them if that is not enough.
+pub fn window_button_sprite_in_layers(layers: content.layers.Layers, window: str, button: str, mut warnings: Vec<str>) -> str needs { content.Reading } fails { content.Failure } {
+    let narrow = try content.gui.native.read_window_layers(layers, window)
+    if narrow is .Ok(guis) {
+        let notes: Vec<str> = []
+        let sprite = try window_button_sprite(guis, window, button, mut notes)
+        if sprite is .Ok(name) {
+            for note in notes { warnings.push(note.clone()) }
+            return name.clone()
+        }
+    }
+    window_button_sprite(content.gui.native.read_layers(layers)?, window, button, mut warnings)?
+}
+pub fn window_icon_sprite(guis: content.gui.native.Guis, window: str, icon: str, mut warnings: Vec<str>) -> str fails { content.Failure } { window_icon_frame(guis, window, [], icon, mut warnings)?.0 }
+/// The sprite of an icon and its frame, through the containers named on the way.
+pub fn window_icon_frame(guis: content.gui.native.Guis, window: str, containers: [str], icon: str, mut warnings: Vec<str>) -> (str, i32) fails { content.Failure } {
+    let element = kept_container_window(guis, window, mut warnings)?
+    icon_in(element, window, containers, 0, icon, texts(element.refusals()))?
+}
+priv fn icon_in(element: content.gui.native.Element, window: str, containers: [str], at: u64, icon: str, move refusals: Vec<str>) -> (str, i32) fails { content.Failure } {
+    if at < containers.len() {
+        let .Some(inner) = element.find_recursive(.Container, containers[at]) else { fail invalid("$window has no ${containers[at]} container") }
+        for own in texts(inner.refusals()) { refusals.push(own.clone()) }
+        return icon_in(inner, window, containers, at + 1, icon, refusals)?
+    }
+    let .Some(child) = element.find_recursive(.Icon, icon) else { fail invalid("$window has no $icon icon") }
+    for own in texts(child.refusals()) { refusals.push(own.clone()) }
+    if refusals.len() > 0 { fail invalid("$window.$icon: ${refusals.len()} GUI refusals: ${std.text.join(refusals, "; ")}") }
+    let .Some(fields) = child.icon() else { fail invalid("$window.$icon: icon fields unavailable") }
+    let name = text_or(fields.sprite, "$window.$icon: sprite")?
+    if name.is_empty() { fail invalid("$icon in $window names no sprite") }
+    (name, fields.frame)
+}
+/// The declaration of a window that the game keeps. A file that nobody can read to its end may hold another.
+priv fn kept_container_window(guis: content.gui.native.Guis, window: str, mut warnings: Vec<str>) -> view content.gui.native.Element from { guis } fails { content.Failure } {
+    let declared: Vec<str> = []
+    let kept: Option<u64> = .None
+    for at in 0..guis.files.len() {
+        for template in guis.files[at].1.templates() { if template.is_named(window) { declared.push(guis.files[at].0.clone()) } }
+        if guis.files[at].1.template(window) is .Some(_) { kept = .Some(at) }
+    }
+    if declared.len() > 1 { warnings.push("$window is declared ${declared.len()} times (${std.text.join(declared, ", ")}); the native registry selects the kept declaration.") }
+    for at in kept ?? 0..guis.files.len() {
+        for refusal in guis.files[at].1.refusals() { if refusal.cause == .Unaligned { fail invalid("$window: GUI file ${guis.files[at].0} may register the window in its unread suffix: ${refusal.text()}") } }
+    }
+    let .Some(file) = kept else { fail invalid("no interface file declares a $window window") }
+    let .Some(element) = guis.files[file].1.template(window) else { fail invalid("no interface file declares a $window window") }
+    if !(element.kind is .Container) { fail invalid("$window is ${element.kind.keyword()}, not the containerWindowType the game opens") }
+    element
+}

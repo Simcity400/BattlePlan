@@ -1,3 +1,4 @@
+/// The interface's windows as the game reads them from `interface/*.gui`.
 namespace content.gui.native
 
 @derive(Copy, Eq)
@@ -7,6 +8,7 @@ pub enum Cause {
     Unrecorded
 }
 
+/// What a declaration is, by the word it begins with.
 @derive(Eq)
 pub enum Kind {
     Container
@@ -112,23 +114,24 @@ pub struct TextSprite {
     pub text_blocks: Vec<TextBlock>
 }
 
+/// What the kind of an element has of its own. In boxes, because every look at a case copies what it holds.
 @derive(Eq)
 pub enum Fields {
     Container(Box<Container>)
-    Icon(Icon)
-    Button(Button)
-    TextBox(TextBox)
-    Grid(Grid)
-    List(List)
-    PositionType(PositionType)
-    ListBox(ListBox)
-    EditBox(EditBox)
-    Scrollbar(Scrollbar)
-    ExtendedScrollbar(ExtendedScrollbar)
-    DropDown(DropDown)
-    Browser(Browser)
-    Window(Window)
-    TextSprite(TextSprite)
+    Icon(Box<Icon>)
+    Button(Box<Button>)
+    TextBox(Box<TextBox>)
+    Grid(Box<Grid>)
+    List(Box<List>)
+    PositionType(Box<PositionType>)
+    ListBox(Box<ListBox>)
+    EditBox(Box<EditBox>)
+    Scrollbar(Box<Scrollbar>)
+    ExtendedScrollbar(Box<ExtendedScrollbar>)
+    DropDown(Box<DropDown>)
+    Browser(Box<Browser>)
+    Window(Box<Window>)
+    TextSprite(Box<TextSprite>)
     Other
 }
 
@@ -137,15 +140,22 @@ pub struct Element {
     pub kind: Kind
     pub spelling: str
     pub path: str
+    named: Vec<u8>
     pub hide: bool
     pub common: Common
     pub fields: Fields
     pub children: Vec<Element>
+    refused: Vec<Refusal>
+    node: u64
 }
 
 @derive(Eq)
 pub struct Guis {
     pub files: Vec<(str, Gui)>
+    /// Sorted: the name in small letters, its file and its place there.
+    registered: Vec<(Vec<u8>, u64, u64)>
+    comparisons: Option<Comparisons>
+    needs_viewport: bool
 }
 
 @derive(Eq, Default)
@@ -423,8 +433,14 @@ pub struct Common {
     pub context_aware_tooltip: bool
 }
 
-@derive(Eq)
-pub struct Gui {}
+/// One file. A name that is declared twice stands for the declaration the game's registry keeps.
+@derive(Eq, Default)
+pub struct Gui {
+    templates: Vec<Element>
+    default_sounds: DefaultSounds
+    registered: std.BTreeMap<Vec<u8>, u64>
+    refused: Vec<Refusal>
+}
 
 @derive(Eq)
 pub struct Refusal {
@@ -432,6 +448,8 @@ pub struct Refusal {
     pub key: str
     pub reason: str
     pub cause: Cause
+    /// Where the path is written down while the file is read.
+    node: u64
 }
 
 @derive(Copy, Eq, Default)
@@ -491,50 +509,467 @@ pub struct DefaultSounds {
     pub up: Option<Vec<u8>>
 }
 
-pub fn read(bytes: [u8]) -> Gui { sys.missing() }
-pub fn read_layers(layers: content.layers.Layers) -> Guis needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Kind.keyword(kind: Kind) -> view str from { kind } { sys.missing() }
-pub fn Kind.lookup(kind: Kind) -> view str from { kind } { sys.missing() }
-pub fn Button.sounds(button: Button, sprite_click: [u8], defaults: DefaultSounds) -> ButtonSounds { sys.missing() }
-pub fn EditBox.position(edit_box: EditBox) -> [i32; 2] { sys.missing() }
-pub fn EditBox.size(edit_box: EditBox) -> [i32; 2] { sys.missing() }
-pub fn EditBox.border_size(edit_box: EditBox) -> [i32; 2] { sys.missing() }
-pub fn EditBox.cursor(edit_box: EditBox) -> [i32; 2] { sys.missing() }
-pub fn EditBox.orientation(edit_box: EditBox) -> i32 { sys.missing() }
-pub fn EditBox.flags(edit_box: EditBox) -> u8 { sys.missing() }
-pub fn Element.name(element: Element) -> str { sys.missing() }
-pub fn Element.name_bytes(element: Element) -> [u8] from { element } { sys.missing() }
-pub fn Element.is_named(element: Element, name: [u8]) -> bool { sys.missing() }
-pub fn Element.refusals(element: Element) -> [Refusal] from { element } { sys.missing() }
-pub fn Element.nested(element: Element) -> Vec<view Element> from { element } { sys.missing() }
-pub fn Element.subtree_refusals(element: Element) -> Vec<view Refusal> from { element } { sys.missing() }
-pub fn Element.find(element: Element, kind: Kind, name: [u8]) -> Option<view Element> from { element } { sys.missing() }
-pub fn Element.find_instance(element: Element, name: [u8]) -> Option<view Element> from { element } { sys.missing() }
-pub fn Element.find_recursive(element: Element, kind: Kind, name: [u8]) -> Option<view Element> from { element } { sys.missing() }
-pub fn Element.find_list_recursive(element: Element, name: [u8]) -> Option<view Element> from { element } { sys.missing() }
-pub fn Element.path_named(element: Element, path: str) -> Option<view Element> from { element, path } { sys.missing() }
-pub fn Element.container(element: Element) -> Option<view Container> from { element } { sys.missing() }
-pub fn Element.icon(element: Element) -> Option<view Icon> from { element } { sys.missing() }
-pub fn Element.window(element: Element) -> Option<view Window> from { element } { sys.missing() }
-pub fn Element.button(element: Element) -> Option<view Button> from { element } { sys.missing() }
-pub fn Element.text_box(element: Element) -> Option<view TextBox> from { element } { sys.missing() }
-pub fn Element.grid(element: Element) -> Option<view Grid> from { element } { sys.missing() }
-pub fn Element.list(element: Element) -> Option<view List> from { element } { sys.missing() }
-pub fn Element.position_type(element: Element) -> Option<view PositionType> from { element } { sys.missing() }
-pub fn Guis.fits_viewport(guis: Guis, viewport: [i32; 2]) -> bool { sys.missing() }
-pub fn Guis.default_sounds(guis: Guis) -> DefaultSounds { sys.missing() }
-pub fn Guis.new(files: Vec<(str, Gui)>) -> Guis { sys.missing() }
-pub fn Guis.template(guis: Guis, name: [u8]) -> Option<view Element> from { guis } { sys.missing() }
-pub fn Guis.text_box_named(guis: Guis, name: [u8]) -> bool { sys.missing() }
-pub fn Guis.refusals(guis: Guis) -> Vec<(view str, view Refusal)> from { guis } { sys.missing() }
-pub fn Orientation.name(move orientation: Orientation) -> view str from { orientation } { sys.missing() }
-pub fn Orientation.from_value(value: i32) -> Option<Orientation> { sys.missing() }
-pub fn Scrollbar.priority(scrollbar: Scrollbar) -> f32 { sys.missing() }
-pub fn Browser.position(browser: Browser) -> [i32; 2] { sys.missing() }
-pub fn Browser.size(browser: Browser) -> [i32; 2] { sys.missing() }
-pub fn Gui.template(gui: Gui, name: [u8]) -> Option<view Element> from { gui } { sys.missing() }
-pub fn Gui.templates(gui: Gui) -> [Element] from { gui } { sys.missing() }
-pub fn Gui.text_box_named(gui: Gui, name: [u8]) -> bool { sys.missing() }
-pub fn Gui.refusals(gui: Gui) -> [Refusal] from { gui } { sys.missing() }
-pub fn Coordinate.pixels(value: i32) -> Coordinate { sys.missing() }
+pub fn Refusal.text(refusal: Refusal) -> str {
+    if refusal.key.is_empty() { return if refusal.path.is_empty() { refusal.reason.clone() } else { "${refusal.path}: ${refusal.reason}" } }
+    if refusal.path.is_empty() { "${refusal.key}: ${refusal.reason}" } else { "${refusal.path}.${refusal.key}: ${refusal.reason}" }
+}
+pub fn Kind.keyword(kind: Kind) -> str {
+    match kind {
+        .Container => "containerWindowType"
+        .Icon => "iconType"
+        .Button => "buttonType"
+        .Checkbox => "checkboxType"
+        .GuiButton => "guiButtonType"
+        .MultiSpriteButton => "multiSpriteButtonType"
+        .TextBox => "instantTextBoxType"
+        .Grid => "gridBoxType"
+        .List => "OverlappingElementsBoxType"
+        .PositionType => "positionType"
+        .ListBox => "listBoxType"
+        .SmoothListBox => "smoothListboxType"
+        .TextSprite => "textBoxType"
+        .EditBox => "editBoxType"
+        .Scrollbar => "scrollbarType"
+        .ExtendedScrollbar => "extendedScrollbarType"
+        .DropDown => "dropDownBoxType"
+        .Browser => "browserType"
+        .CurveGraph => "curveGraphType"
+        .Window => "windowType"
+        .Other(keyword) => keyword.clone()
+    }
+}
+/// How the game looks for one of these in a window.
+pub fn Kind.lookup(kind: Kind) -> str {
+    match kind {
+        .Container => "container lookup"
+        .Icon => "icon lookup"
+        .Button => "button lookup"
+        .TextBox => "text box lookup"
+        .Grid => "grid lookup"
+        .List => "list lookup"
+        .PositionType => "position instance lookup"
+        _ => "no lookup this reader models"
+    }
+}
+
+priv const ORIENTATIONS: [(str, Orientation); 9] = [("upper_left", .UpperLeft), ("upper_right", .UpperRight), ("lower_left", .LowerLeft), ("lower_right", .LowerRight), ("center", .Center), ("center_left", .CenterLeft), ("center_right", .CenterRight), ("center_up", .CenterUp), ("center_down", .CenterDown)]
+pub fn Orientation.name(orientation: Orientation) -> str {
+    for (name, own) in ORIENTATIONS { if own == orientation { return name.clone() } }
+    "upper_left"
+}
+pub fn Orientation.from_value(value: i32) -> Option<Orientation> { if value >= 0 && value < 9 { .Some(ORIENTATIONS[value.to_u64()].1) } else { .None } }
+/// The number the interface's own reader keeps for it.
+pub fn Orientation.gui_value(orientation: Orientation) -> i32 { match orientation { .UpperLeft | .CenterLeft | .CenterRight => 0, .UpperRight => 1, .LowerLeft => 2, .LowerRight => 3, .Center => 4, .CenterUp => 5, .CenterDown => 6 } }
+fn Orientation.of_token(token: content.script.native.Token) -> Option<Orientation> {
+    for (name, own) in ORIENTATIONS { if token.is_keyword(name) { return .Some(own) } }
+    .None
+}
+/// The reader of old elements knows neither `center_left` nor `center_right`.
+fn Orientation.parse(text: [u8]) -> Orientation {
+    for (name, own) in ORIENTATIONS { if content.parser.same_word(text, name) { return if own is .CenterLeft | .CenterRight { .UpperLeft } else { own } } }
+    .UpperLeft
+}
+
+pub fn Coordinate.pixels(value: i32) -> Coordinate { Coordinate { value, percent: false, from_position: false, auto: false } }
+priv const UNBOUNDED: Coordinate = Coordinate { value: 0, percent: false, from_position: false, auto: true }
+priv const ONE: Coordinate = Coordinate { value: 1, percent: false, from_position: false, auto: false }
+fn no_coordinate() -> Coordinate { Coordinate.pixels(0) }
+pub fn Position.new() -> Position { Position { x: no_coordinate(), y: no_coordinate(), min: [UNBOUNDED, UNBOUNDED], max: [UNBOUNDED, UNBOUNDED], step: [ONE, ONE] } }
+pub fn Size.new() -> Size { Size { size: [no_coordinate(), no_coordinate()], min: [UNBOUNDED, UNBOUNDED], max: [UNBOUNDED, UNBOUNDED], step: [ONE, ONE], preserve_aspect_ratio: false } }
+fn Margin.new() -> Margin { Margin { left: no_coordinate(), top: no_coordinate(), right: no_coordinate(), bottom: no_coordinate() } }
+fn Common.new() -> Common {
+    Common { tooltip: 0, tooltip_key: [], delayed_tooltip: 0, delayed_tooltip_key: [], disabled_tooltip: 0, disabled_tooltip_key: [], disabled_tooltip_delayed: 0, disabled_tooltip_delayed_key: [], hint_tag: [], tooltip_anchor: TooltipAnchor { set: false, x: 0, y: 0, relative: true, below: true }, bound_tooltip: content.script.localization_binding.BoundLocalization.default(), context_aware_tooltip: false }
+}
+
+pub fn Button.sounds(button: Button, sprite_click: [u8], defaults: DefaultSounds) -> ButtonSounds {
+    let click: Option<Vec<u8>> = .None
+    if !button.no_click_sound { click = first_sound(button.click_sound, first_sound(sprite_click, kept_sound(defaults.click, button))) }
+    ButtonSounds {
+        over: first_sound(button.over_sound, kept_sound(defaults.over, button))
+        up: first_sound(button.up_sound, kept_sound(defaults.up, button))
+        uncheck: first_sound(button.up_sound, click.clone())
+        down: first_sound(button.down_sound, kept_sound(defaults.down, button))
+        click
+    }
+}
+priv fn first_sound(own: [u8], move otherwise: Option<Vec<u8>>) -> Option<Vec<u8>> { if own.is_empty() { otherwise } else { .Some(own.to_vec()) } }
+priv fn kept_sound(sound: Option<Vec<u8>>, button: Button) -> Option<Vec<u8>> { if sound is .Some(own) && !own.is_empty() && !button.no_click_sound { .Some(own.clone()) } else { .None } }
+
+pub fn EditBox.position(edit_box: EditBox) -> [i32; 2] { [edit_box.slots[0], edit_box.slots[1]] }
+pub fn EditBox.size(edit_box: EditBox) -> [i32; 2] { [edit_box.slots[2], edit_box.slots[3]] }
+pub fn EditBox.border_size(edit_box: EditBox) -> [i32; 2] { [edit_box.slots[4], edit_box.slots[5]] }
+pub fn EditBox.cursor(edit_box: EditBox) -> [i32; 2] { [edit_box.slots[6], edit_box.slots[7]] }
+pub fn EditBox.orientation(edit_box: EditBox) -> i32 { edit_box.slots[8] }
+pub fn EditBox.flags(edit_box: EditBox) -> u8 { edit_box.slots[9].to_u8() }
+pub fn EditBox.is_multiline(edit_box: EditBox) -> bool { edit_box.slots[10].to_u8() != 0 }
+pub fn Scrollbar.slider_pos_shift(scrollbar: Scrollbar) -> [i32; 2] { [scrollbar.slots[0].to_i32(), scrollbar.slots[1].to_i32()] }
+pub fn Scrollbar.max_value(scrollbar: Scrollbar) -> f32 { std.f32.from_bits(scrollbar.slots[2]) }
+pub fn Scrollbar.min_value(scrollbar: Scrollbar) -> Option<f32> { if scrollbar.min_value_set { .Some(std.f32.from_bits(scrollbar.slots[3])) } else { .None } }
+pub fn Scrollbar.step_size(scrollbar: Scrollbar) -> f32 { std.f32.from_bits(scrollbar.slots[4]) }
+pub fn Scrollbar.start_value(scrollbar: Scrollbar) -> f32 { std.f32.from_bits(scrollbar.slots[5]) }
+pub fn Scrollbar.priority(scrollbar: Scrollbar) -> f32 { std.f32.from_bits(scrollbar.slots[6]) }
+pub fn Browser.position(browser: Browser) -> [i32; 2] { [browser.slots[0], browser.slots[1]] }
+pub fn Browser.size(browser: Browser) -> [i32; 2] { [browser.slots[2], browser.slots[3]] }
+
+pub fn Element.name(element: Element) -> str { std.text.from_utf8_lossy(element.named) }
+pub fn Element.name_bytes(element: Element) -> [u8] from { element } { element.named }
+pub fn Element.is_named(element: Element, name: [u8]) -> bool { content.parser.same_word(element.named, name) }
+pub fn Element.refusals(element: Element) -> [Refusal] from { element } { element.refused }
+/// What an element holds besides its children: its backgrounds and parts, in the order the game reads them.
+fn Element.parts(element: Element) -> Vec<view Element> from { element } {
+    let out: Vec<view Element> = []
+    if element.container() is .Some(own) {
+        for at in 0..own.backgrounds.len() {
+            let part: view Element = own.backgrounds[at]
+            out.push(part)
+        }
+    }
+    if element.grid() is .Some(grid) && lent(grid.background) is .Some(own) {
+        let part: view Element = own
+        out.push(part)
+    }
+    if element.extended_scrollbar() is .Some(bar) {
+        if lent(bar.background) is .Some(own) {
+            let part: view Element = own
+            out.push(part)
+        }
+        if lent(bar.track) is .Some(own) {
+            let part: view Element = own
+            out.push(part)
+        }
+        if lent(bar.slider) is .Some(own) {
+            let part: view Element = own
+            out.push(part)
+        }
+        if lent(bar.increase_button) is .Some(own) {
+            let part: view Element = own
+            out.push(part)
+        }
+        if lent(bar.decrease_button) is .Some(own) {
+            let part: view Element = own
+            out.push(part)
+        }
+    }
+    if element.drop_down() is .Some(drop_down) {
+        if lent(drop_down.expand_button) is .Some(own) {
+            let part: view Element = own
+            out.push(part)
+        }
+        if lent(drop_down.expanded_window) is .Some(own) {
+            let part: view Element = own
+            out.push(part)
+        }
+        out.push(drop_down.inner.view())
+    }
+    out
+}
+/// Its parts, then its children.
+pub fn Element.nested(element: Element) -> Vec<view Element> from { element } {
+    let out = element.parts()
+    for at in 0..element.children.len() {
+        let child: view Element = element.children[at]
+        out.push(child)
+    }
+    out
+}
+/// Every refusal of the element and all that lies in it, each once.
+pub fn Element.subtree_refusals(element: Element) -> Vec<Refusal> {
+    let out: Vec<Refusal> = []
+    element.gather_refusals(mut out)
+    out
+}
+priv fn Element.gather_refusals(element: Element, mut out: Vec<Refusal>) {
+    for refusal in element.refused { if !out.contains(refusal) { out.push(refusal.clone()) } }
+    for own in element.nested() { own.gather_refusals(mut out) }
+}
+/// A window and a scrollbar find the last child of a name, everything else the first.
+priv fn Element.finds_last(element: Element) -> bool { element.kind is .Window | .Scrollbar }
+fn place_of(children: [Element], last: bool, name: [u8]) -> Option<u64> {
+    let found: Option<u64> = .None
+    for at in 0..children.len() { if (last || found is .None) && children[at].is_named(name) { found = .Some(at) } }
+    found
+}
+pub fn Element.find(element: Element, kind: Kind, name: [u8]) -> Option<view Element> from { element } {
+    if kind is .PositionType { return element.find_instance(name) }
+    let last = element.finds_last()
+    let found: Option<u64> = .None
+    for at in 0..element.children.len() { if (last || found is .None) && element.children[at].kind == kind && element.children[at].is_named(name) { found = .Some(at) } }
+    if found is .Some(at) { .Some(element.children[at]) } else { .None }
+}
+/// By its exact name.
+pub fn Element.find_instance(element: Element, name: [u8]) -> Option<view Element> from { element } {
+    for at in 0..element.children.len() { if element.children[at].kind is .PositionType && element.children[at].named.view_of() == name { return .Some(element.children[at]) } }
+    .None
+}
+/// In the window itself, then in the containers in it, in their order.
+pub fn Element.find_recursive(element: Element, kind: Kind, name: [u8]) -> Option<view Element> from { element } {
+    if element.find(kind, name) is .Some(found) { return .Some(found) }
+    for at in 0..element.children.len() {
+        if element.children[at].kind is .Container && element.children[at].find_recursive(kind, name) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+pub fn Element.find_list_recursive(element: Element, name: [u8]) -> Option<view Element> from { element } { element.find_recursive(.List, name) }
+pub fn Element.child_named(element: Element, name: [u8]) -> Option<view Element> from { element } { if place_of(element.children, element.finds_last(), name) is .Some(at) { .Some(element.children[at]) } else { .None } }
+/// The element at a path of names divided by `/`.
+pub fn Element.path_named(element: Element, path: str) -> Option<view Element> from { element } { element.at_path(if path.is_empty() { [] } else { path.split("/") }, 0) }
+priv fn Element.at_path(element: Element, names: Vec<str>, at: u64) -> Option<view Element> from { element } {
+    if at == names.len() { return .Some(element) }
+    if element.nested_named(names[at]) is .Some(own) { own.at_path(names, at + 1) } else { .None }
+}
+priv fn Element.nested_named(element: Element, name: [u8]) -> Option<view Element> from { element } {
+    let last = element.finds_last()
+    if last && element.child_named(name) is .Some(child) { return .Some(child) }
+    let parts = element.parts()
+    for at in 0..parts.len() {
+        let part: view Element = parts[if last { parts.len() - 1 - at } else { at }]
+        if part.is_named(name) { return .Some(part) }
+    }
+    if last { .None } else { element.child_named(name) }
+}
+pub fn Element.container(element: Element) -> Option<view Container> from { element } { match element.fields.container() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.icon(element: Element) -> Option<view Icon> from { element } { match element.fields.icon() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.window(element: Element) -> Option<view Window> from { element } { match element.fields.window() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.button(element: Element) -> Option<view Button> from { element } { match element.fields.button() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.text_box(element: Element) -> Option<view TextBox> from { element } { match element.fields.text_box() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.grid(element: Element) -> Option<view Grid> from { element } { match element.fields.grid() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.list(element: Element) -> Option<view List> from { element } { match element.fields.list() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.position_type(element: Element) -> Option<view PositionType> from { element } { match element.fields.position_type() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.scrollbar(element: Element) -> Option<view Scrollbar> from { element } { match element.fields.scrollbar() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.extended_scrollbar(element: Element) -> Option<view ExtendedScrollbar> from { element } { match element.fields.extended_scrollbar() { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.drop_down(element: Element) -> Option<view DropDown> from { element } { match element.fields.drop_down() { .Some(own) => .Some(own.view()), .None => .None } }
+priv fn Fields.container(fields: Fields) -> Option<view Box<Container>> from { fields } { match fields { .Container(own) => .Some(own), _ => .None } }
+priv fn Fields.icon(fields: Fields) -> Option<view Box<Icon>> from { fields } { match fields { .Icon(own) => .Some(own), _ => .None } }
+priv fn Fields.window(fields: Fields) -> Option<view Box<Window>> from { fields } { match fields { .Window(own) => .Some(own), _ => .None } }
+priv fn Fields.button(fields: Fields) -> Option<view Box<Button>> from { fields } { match fields { .Button(own) => .Some(own), _ => .None } }
+priv fn Fields.text_box(fields: Fields) -> Option<view Box<TextBox>> from { fields } { match fields { .TextBox(own) => .Some(own), _ => .None } }
+priv fn Fields.grid(fields: Fields) -> Option<view Box<Grid>> from { fields } { match fields { .Grid(own) => .Some(own), _ => .None } }
+priv fn Fields.list(fields: Fields) -> Option<view Box<List>> from { fields } { match fields { .List(own) => .Some(own), _ => .None } }
+priv fn Fields.position_type(fields: Fields) -> Option<view Box<PositionType>> from { fields } { match fields { .PositionType(own) => .Some(own), _ => .None } }
+priv fn Fields.scrollbar(fields: Fields) -> Option<view Box<Scrollbar>> from { fields } { match fields { .Scrollbar(own) => .Some(own), _ => .None } }
+priv fn Fields.extended_scrollbar(fields: Fields) -> Option<view Box<ExtendedScrollbar>> from { fields } { match fields { .ExtendedScrollbar(own) => .Some(own), _ => .None } }
+priv fn Fields.drop_down(fields: Fields) -> Option<view Box<DropDown>> from { fields } { match fields { .DropDown(own) => .Some(own), _ => .None } }
+priv fn lent(part: Option<Box<Element>>) -> Option<view Element> from { part } { match lent_box(part) { .Some(own) => .Some(own.view()), .None => .None } }
+priv fn lent_box(part: Option<Box<Element>>) -> Option<view Box<Element>> from { part } { match part { .Some(own) => .Some(own), .None => .None } }
+priv fn Element.has_text_box(element: Element, name: [u8]) -> bool {
+    if element.kind is .TextSprite && element.named.view_of() == name { return true }
+    for own in element.nested() { if own.has_text_box(name) { return true } }
+    false
+}
+
+pub fn Gui.template(gui: Gui, name: [u8]) -> Option<view Element> from { gui } { if gui.registered.get_cloned(content.parser.lower(name)) is .Some(at) { .Some(gui.templates[at]) } else { .None } }
+pub fn Gui.templates(gui: Gui) -> [Element] from { gui } { gui.templates }
+pub fn Gui.text_box_named(gui: Gui, name: [u8]) -> bool {
+    for own in gui.templates { if own.has_text_box(name) { return true } }
+    false
+}
+pub fn Gui.refusals(gui: Gui) -> [Refusal] from { gui } { gui.refused }
+
+/// Whether these layouts are also right for a window of this size.
+pub fn Guis.fits_viewport(guis: Guis, viewport: [i32; 2]) -> bool { guis.comparisons is .Some(tested) && tested.matches(viewport) }
+pub fn Guis.needs_viewport(guis: Guis) -> bool { guis.needs_viewport }
+pub fn Guis.default_sounds(guis: Guis) -> DefaultSounds {
+    let sounds = DefaultSounds.default()
+    for (_, gui) in guis.files {
+        if gui.default_sounds.click is .Some(own) { sounds.click = .Some(own.clone()) }
+        if gui.default_sounds.over is .Some(own) { sounds.over = .Some(own.clone()) }
+        if gui.default_sounds.down is .Some(own) { sounds.down = .Some(own.clone()) }
+        if gui.default_sounds.up is .Some(own) { sounds.up = .Some(own.clone()) }
+    }
+    sounds
+}
+pub fn Guis.new(move files: Vec<(str, Gui)>) -> Guis {
+    let registered: Vec<(Vec<u8>, u64, u64)> = []
+    registry(files).for_each { name, place => registered.push((name.clone(), place.0, place.1)) }
+    Guis { files, registered, comparisons: .None, needs_viewport: false }
+}
+/// The names of all files; a later file takes a name over.
+fn registry(files: [(str, Gui)]) -> std.BTreeMap<Vec<u8>, (u64, u64)> {
+    let all: std.BTreeMap<Vec<u8>, (u64, u64)> = std.BTreeMap.new()
+    for file in 0..files.len() { files[file].1.registered.for_each { name, at => all.insert(name.clone(), (file, at)) } }
+    all
+}
+fn template_at(files: [(str, Gui)], file: u64, at: u64) -> view Element from { files } { files[file].1.templates[at] }
+pub fn Guis.template(guis: Guis, name: [u8]) -> Option<view Element> from { guis } {
+    let wanted = content.parser.lower(name)
+    let (low, high): (u64, u64) = (0, guis.registered.len())
+    while low < high {
+        let middle = (low + high) / 2
+        match std.slice.cmp(guis.registered[middle].0, wanted) {
+            .Less => { low = middle + 1 }
+            .Greater => { high = middle }
+            .Equal => return .Some(template_at(guis.files, guis.registered[middle].1, guis.registered[middle].2))
+        }
+    }
+    .None
+}
+pub fn Guis.text_box_named(guis: Guis, name: [u8]) -> bool {
+    for (_, gui) in guis.files { if gui.text_box_named(name) { return true } }
+    false
+}
+/// With the file of each.
+pub fn Guis.refusals(guis: Guis) -> Vec<(str, Refusal)> {
+    let out: Vec<(str, Refusal)> = []
+    for (path, gui) in guis.files { for refusal in gui.refused { out.push((path.clone(), refusal.clone())) } }
+    out
+}
+
+/// Reads files one after the other: elements without a name are counted through all of them.
+@derive(Copy, Default)
+pub struct Context { unnamed: i32 }
+pub fn Context.new() -> Context { Context { unnamed: 0 } }
+pub fn Context.read(mut context: Context, words: content.script.Vocabulary, bytes: [u8]) -> Gui {
+    let (gui, unnamed) = read_file(words, bytes, context.unnamed)
+    context.unnamed = unnamed
+    gui
+}
+/// Reads the files at once, as if none had an element without a name, and those again where that was wrong.
+pub fn Context.read_all(mut context: Context, words: content.script.Vocabulary, files: [Vec<u8>]) -> Vec<Gui> needs { std.tasks.Tasks } {
+    let first = std.tasks.par_map(files) { bytes => read_file(words, bytes, 0) }
+    let guis: Vec<Gui> = Vec.with_capacity(first.len())
+    let at: u64 = 0
+    for (gui, named) in move first {
+        if named != 0 && context.unnamed != 0 {
+            let (again, _) = read_file(words, files[at], context.unnamed)
+            guis.push(again)
+        } else { guis.push(gui) }
+        context.unnamed = context.unnamed.wrapping_add(named)
+        at += 1
+    }
+    guis
+}
+/// One file on its own, where no window knows how large the screen is.
+pub fn read(words: content.script.Vocabulary, bytes: [u8]) -> Gui { read_one(words, bytes, .None) }
+pub fn read_at(words: content.script.Vocabulary, bytes: [u8], viewport: [i32; 2]) -> Gui { read_one(words, bytes, .Some(viewport)) }
+priv fn read_one(words: content.script.Vocabulary, bytes: [u8], size: Option<[i32; 2]>) -> Gui {
+    let context = Context.new()
+    let files: Vec<(str, Gui)> = [("", context.read(words, bytes))]
+    let tested = Viewport.new(size)
+    inherit(mut files, 1, mut tested)
+    let (_, gui) = std.Vec.pop(mut files) ?? ("", Gui.default())
+    gui
+}
+
+priv const LOAD_SCREEN: str = "interface/load_screen.gui"
+/// The interface's files but the loading screen, in the order the game reads them.
+priv fn interface_files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let paths: Vec<Vec<u8>> = []
+    for path in content.layers.load_order("interface/", ".gui", layers.listed("interface/", "")?) { if path.view_of() != std.bytes.of_str(LOAD_SCREEN) { paths.push(path.clone()) } }
+    paths
+}
+/// The loading screen comes first and is finished before the rest is read.
+priv fn finished(move files: Vec<(str, Gui)>, size: Option<[i32; 2]>) -> Guis {
+    let tested = Viewport.new(size)
+    if files.len() > 0 && files[0].0 == LOAD_SCREEN { inherit(mut files, 1, mut tested) }
+    let count = files.len()
+    inherit(mut files, count, mut tested)
+    let guis = Guis.new(files)
+    guis.needs_viewport = tested.needed
+    if size is .Some(_) || !tested.needed { guis.comparisons = .Some(tested.comparisons) }
+    guis
+}
+pub fn read_layers(layers: content.layers.Layers) -> Guis needs { content.Reading } fails { content.Failure } { read_layers_at(layers, .None)? }
+/// `size` is that of the game's window when it read the files: an extent of `max_resolution` depends on it.
+pub fn read_layers_at(layers: content.layers.Layers, size: Option<[i32; 2]>) -> Guis needs { content.Reading } fails { content.Failure } {
+    let context = Context.new()
+    let files: Vec<(str, Gui)> = []
+    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }
+    read_into(layers, mut files, mut context, interface_files(layers)?)?
+    finished(files, size)
+}
+priv fn read_into(layers: content.layers.Layers, mut files: Vec<(str, Gui)>, mut context: Context, paths: Vec<Vec<u8>>) needs { content.Reading } fails { content.Failure } {
+    let texts: Vec<Vec<u8>> = Vec.with_capacity(paths.len())
+    for read in move layers.read_paths(paths) { match read { .Ok(bytes) => texts.push(bytes), .Err(failure) => fail failure } }
+    layers.check_stop()?
+    let at: u64 = 0
+    for gui in move context.read_all(layers.words(), texts) {
+        files.push((std.text.from_utf8_lossy(paths[at]), gui))
+        at += 1
+    }
+    layers.check_stop()?
+}
+/// Only the files that may declare the window, or name it if none does.
+pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } {
+    let context = Context.new()
+    let files: Vec<(str, Gui)> = []
+    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) && holds_word(bytes, window) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }
+    let paths = interface_files(layers)?
+    let wanted = content.parser.lower(window)
+    let found = layers.scan_paths(paths, false, { _, bytes => if window_names(bytes).contains(wanted) { 2u8 } else if holds_word(bytes, window) { 1 } else { 0 } })?
+    let least: u8 = if found.contains(2) { 2 } else { 1 }
+    let matched: Vec<Vec<u8>> = []
+    for at in 0..paths.len() { if found[at] >= least { matched.push(paths[at].clone()) } }
+    read_into(layers, mut files, mut context, matched)?
+    finished(files, .None)
+}
+/// Whether a text holds a word, in any case.
+priv fn holds_word(text: [u8], word: [u8]) -> bool {
+    if word.is_empty() { return true }
+    if text.len() < word.len() { return false }
+    let first = content.parser.small(word[0])
+    for at in 0..text.len() - word.len() + 1 { if content.parser.small(text[at]) == first && content.parser.same_word(text[at..at + word.len()], word) { return true } }
+    false
+}
+priv fn is_letter(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' }
+priv fn is_word(byte: u8) -> bool { is_letter(byte) || byte >= '0' && byte <= '9' || byte == '_' }
+priv fn is_blank(byte: u8) -> bool { byte is ' ' | '\t' | '\n' | '\r' | 12 }
+priv fn past_blanks(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && is_blank(bytes[at]) { at += 1 }
+    at
+}
+/// The names of the windows a file declares, in small letters, without reading the file as the game does.
+priv fn window_names(bytes: [u8]) -> Vec<Vec<u8>> {
+    let found: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    let depth: u32 = 0
+    let opens = false
+    let windows: Vec<u32> = []
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if byte == '#' {
+            while at < bytes.len() && bytes[at] != '\n' { at += 1 }
+        } else if byte == '"' {
+            at += 1
+            while at < bytes.len() && bytes[at] != '"' { at += if bytes[at] == '\\' && at + 1 < bytes.len() { 2 } else { 1 } }
+            if at < bytes.len() { at += 1 }
+        } else if byte == '{' {
+            depth += 1
+            if opens { windows.push(depth) }
+            opens = false
+            at += 1
+        } else if byte == '}' {
+            if windows.len() > 0 && windows[windows.len() - 1] == depth { windows.truncate(windows.len() - 1) }
+            if depth > 0 { depth -= 1 }
+            opens = false
+            at += 1
+        } else if is_letter(byte) || byte == '_' {
+            let from = at
+            while at < bytes.len() && is_word(bytes[at]) { at += 1 }
+            let word = bytes[from..at]
+            let next = past_blanks(bytes, at)
+            let assigned = next < bytes.len() && bytes[next] == '='
+            if content.parser.same_word(word, "containerWindowType") || content.parser.same_word(word, "windowType") {
+                if assigned { opens = true }
+            } else if assigned && windows.len() > 0 && windows[windows.len() - 1] == depth && content.parser.same_word(word, "name") {
+                let start = past_blanks(bytes, next + 1)
+                if start < bytes.len() {
+                    let (name, end) = name_at(bytes, start)
+                    if !name.is_empty() { found.push(name) }
+                    at = end
+                }
+            }
+        } else { at += 1 }
+    }
+    found
+}
+priv fn name_at(bytes: [u8], start: u64) -> (Vec<u8>, u64) {
+    if bytes[start] == '"' {
+        let end = start + 1
+        while end < bytes.len() && bytes[end] != '"' && bytes[end] != '\n' { end += 1 }
+        return (content.parser.lower(bytes[start + 1..end]), if end < bytes.len() && bytes[end] == '"' { end + 1 } else { end })
+    }
+    let end = start
+    while end < bytes.len() && !is_blank(bytes[end]) && !(bytes[end] is '{' | '}' | '#' | '=') { end += 1 }
+    (content.parser.lower(bytes[start..end]), end)
+}

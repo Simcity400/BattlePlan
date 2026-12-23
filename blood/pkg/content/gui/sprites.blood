@@ -1,3 +1,4 @@
+/// The sprites, fonts and other objects that the game reads from its `.gfx` files.
 namespace content.gui.native.sprites
 
 @derive(Eq)
@@ -34,19 +35,20 @@ pub struct TextSprite {
     pub click_sound: Vec<u8>
 }
 
+/// In boxes, because every look at a case copies what it holds.
 @derive(Eq)
 pub enum SpriteKind {
-    Plain(Plain)
-    FrameAnimated { plain: Plain, animation: FrameAnimation }
-    Tile { plain: Plain, size: [i32; 2] }
-    MaskedShield { plain: Plain, shield: Box<MaskedShield> }
-    CorneredTile(CorneredTile)
-    Progress(Progress)
-    Text(TextSprite)
-    Resizeable(Resizeable)
-    CircularProgress(CircularProgress)
-    PieChart(PieChart)
-    LineChart(LineChart)
+    Plain(Box<Plain>)
+    FrameAnimated { plain: Box<Plain>, animation: FrameAnimation }
+    Tile { plain: Box<Plain>, size: [i32; 2] }
+    MaskedShield { plain: Box<Plain>, shield: Box<MaskedShield> }
+    CorneredTile(Box<CorneredTile>)
+    Progress(Box<Progress>)
+    Text(Box<TextSprite>)
+    Resizeable(Box<Resizeable>)
+    CircularProgress(Box<CircularProgress>)
+    PieChart(Box<PieChart>)
+    LineChart(Box<LineChart>)
 }
 
 @derive(Eq, Default)
@@ -58,6 +60,7 @@ pub struct Sprites {
     pub cursor_offset: Option<[i32; 2]>
     pub selection_offset: Option<[i32; 2]>
     pub refusals: Vec<content.gui.native.Refusal>
+    /// What was wrong with a mod's file, where the recorded one took its place.
     pub overlay_fallback: Option<str>
 }
 
@@ -168,8 +171,8 @@ pub struct ObjectFacts {
 
 @derive(Eq)
 pub enum ObjectKind {
-    Arrow(ArrowDefinition)
-    AnimatedMapText(AnimatedMapTextDefinition)
+    Arrow(Box<ArrowDefinition>)
+    AnimatedMapText(Box<AnimatedMapTextDefinition>)
     PdxMesh
     PdxParticle
 }
@@ -198,14 +201,884 @@ pub struct AnimatedMapTextDefinition {
     pub max_width: i32
 }
 
-pub fn read_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn SpriteKind.keyword(sprite_kind: SpriteKind) -> view str from { sprite_kind } { sys.missing() }
-pub fn SpriteKind.click_sound(sprite_kind: SpriteKind) -> [u8] from { sprite_kind } { sys.missing() }
-pub fn SpriteKind.plain(sprite_kind: SpriteKind) -> Option<view Plain> from { sprite_kind } { sys.missing() }
-pub fn Sprites.get(sprites: Sprites, name: [u8]) -> Option<view SpriteFacts> from { sprites, name } { sys.missing() }
-pub fn Sprites.object(sprites: Sprites, name: [u8]) -> Option<view ObjectFacts> from { sprites, name } { sys.missing() }
-pub fn Plain.effect(plain: Plain) -> [u8] from { plain } { sys.missing() }
-pub fn Plain.frame_direction_y(plain: Plain) -> bool { sys.missing() }
-pub fn Plain.grid(plain: Plain) -> [i32; 2] { sys.missing() }
-pub fn Plain.draw_step(plain: Plain, along: [f32; 2]) -> [f32; 2] { sys.missing() }
-pub fn CorneredTile.effect(cornered_tile: CorneredTile) -> [u8] from { cornered_tile } { sys.missing() }
+pub const DEFAULT_EFFECT: str = "gfx/FX/buttonstate.lua"
+priv const RADIANS: f32 = 0.017_453_292f32
+
+pub fn SpriteKind.keyword(sprite_kind: SpriteKind) -> str {
+    match sprite_kind {
+        .Plain(_) => "spritetype"
+        .FrameAnimated { .. } => "frameanimatedspritetype"
+        .Tile { .. } => "tilespritetype"
+        .MaskedShield { .. } => "maskedshieldtype"
+        .CorneredTile(_) => "corneredtilespritetype"
+        .Progress(_) => "progressbartype"
+        .Text(_) => "textspritetype"
+        .Resizeable(_) => "resizeablespritetype"
+        .CircularProgress(_) => "circularprogressbartype"
+        .PieChart(_) => "piecharttype"
+        .LineChart(_) => "linecharttype"
+    }
+}
+pub fn SpriteKind.click_sound(sprite_kind: SpriteKind) -> Vec<u8> {
+    if sprite_kind is .Text(own) { return own.view().click_sound.clone() }
+    if sprite_kind.plain() is .Some(own) { own.click_sound.clone() } else { [] }
+}
+priv fn SpriteKind.plain_box(sprite_kind: SpriteKind) -> Option<view Box<Plain>> from { sprite_kind } { match sprite_kind { .Plain(own) => .Some(own), .FrameAnimated { plain, .. } => .Some(plain), .Tile { plain, .. } => .Some(plain), .MaskedShield { plain, .. } => .Some(plain), _ => .None } }
+/// What four of the kinds have in common.
+pub fn SpriteKind.plain(sprite_kind: SpriteKind) -> Option<view Plain> from { sprite_kind } { match sprite_kind.plain_box() { .Some(own) => .Some(own.view()), .None => .None } }
+/// The last of a name counts.
+pub fn Sprites.get(sprites: Sprites, name: [u8]) -> Option<view SpriteFacts> from { sprites } {
+    let at = sprites.sprites.len()
+    while at > 0 {
+        at -= 1
+        if sprites.sprites[at].name.view_of() == name { return .Some(sprites.sprites[at]) }
+    }
+    .None
+}
+pub fn Sprites.object(sprites: Sprites, name: [u8]) -> Option<view ObjectFacts> from { sprites } {
+    let at = sprites.objects.len()
+    while at > 0 {
+        at -= 1
+        if sprites.objects[at].name.view_of() == name { return .Some(sprites.objects[at]) }
+    }
+    .None
+}
+priv fn effect_or_default(own: Vec<u8>) -> Vec<u8> { if own.is_empty() { default_effect() } else { own.clone() } }
+priv fn default_effect() -> Vec<u8> { b"gfx/FX/buttonstate.lua" }
+pub fn Plain.effect(plain: Plain) -> Vec<u8> { effect_or_default(plain.effect_file) }
+pub fn CorneredTile.effect(cornered_tile: CorneredTile) -> Vec<u8> { effect_or_default(cornered_tile.effect_file) }
+pub fn Plain.frame_direction_y(plain: Plain) -> bool { plain.frame_direction == 1 }
+/// How many frames lie beside and below each other.
+pub fn Plain.grid(plain: Plain) -> [i32; 2] { if plain.frame_direction_y() { [1, plain.frames] } else { [plain.frames, 1] } }
+pub fn Plain.draw_step(plain: Plain, along: [f32; 2]) -> [f32; 2] { match plain.frame_direction { 0 => [along[0], 0.0], 1 => [0.0, along[1]], 2 => along, _ => plain.frame_step } }
+
+fn Plain.new() -> Plain {
+    Plain { texture: [], frames: 1, animations: [], default_animation_time: 1.0, effect_file: default_effect(), transparence_check: false, transparence_check_set: false, click_sound: [], always_transparent: false, can_be_lowres: false, frame_direction: 0, frame_step: [0.0, 0.0], flip_u: false, texture_id: -1, masking_texture: [], legacy_lazy_load: true, dx_offset: [-0.5, 0.5], anchor: [0.0, 0.0], stretch: 1.0, v_scale: 1.0, generate_mip_maps: false }
+}
+priv fn new_animation() -> AnimationData {
+    AnimationData { mask_file: [], texture_file: [], rotation: 0.0, looping: true, time: 1.0, delay: 0.0, texture_scale: [1.0, 1.0], rotation_offset: [0.0, 0.0], kind: 0, blend_mode: 0, frames: std.u32.MAX, trigger_frames: 0, texture_size: [0, 0] }
+}
+
+pub fn read(words: content.script.Vocabulary, bytes: [u8], dynamic: std.BTreeSet<Vec<u8>>) -> Sprites {
+    let p = content.gui.native.Parser.new(words, bytes, 0)
+    p.dynamic = .Some(dynamic)
+    let out = Sprites.default()
+    while p.next() { if p.word() is "spritetypes" | "objecttypes" | "bitmapfonts" { p.gfx_block(mut out) } else { p.reader.unexpected() } }
+    let own: Vec<content.gui.native.Refusal> = []
+    for (key, reason) in p.reader.unknown { content.gui.native.record(mut own, 0, key, reason.clone(), .Unread) }
+    if p.poison is .Some(poison) { content.gui.native.keep_refusal(mut own, poison.clone()) }
+    for refusal in move own { out.refusals.push(refusal) }
+    out
+}
+/// Words that a mod registers in files of their own.
+pub fn read_dynamic_tokens(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let folder: str = "common/synchronized_dynamic_tokens/"
+    let out: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for path in layers.listed(folder, "")? {
+        let name = path.view_of()[folder.len()..]
+        if std.bytes.find_byte(name, 0, name.len(), '/') < name.len() || !std.bytes.ends_with(name, ".txt") { continue }
+        let reader = content.gui.reader.Reader.new(layers.words(), content.script.native.lex(layers.read(path)?, .KeepMark))
+        for token in reader.string_list() { if token.len() > 0 && !(token[0] >= '0' && token[0] <= '9') && token[0] != '-' { let _ = out.insert(content.parser.lower(token)) } }
+    }
+    out
+}
+
+priv const BOOTSTRAP: [str; 3] = ["interface/load_screen.gfx", "interface/load_screen_font.gfx", "interface/core_bare_minimum.gfx"]
+/// The files in the order the game reads them: three before all others.
+pub fn gfx_order(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let order: Vec<Vec<u8>> = []
+    for path in BOOTSTRAP { if layers.has(path)? { order.push([byte for byte in std.bytes.of_str(path)]) } }
+    for path in content.layers.load_order("interface/", ".gfx", layers.listed("interface/", ".gfx")?) {
+        let first = false
+        for own in BOOTSTRAP { if std.bytes.of_str(own) == path.view_of() { first = true } }
+        if !first { order.push(path.clone()) }
+    }
+    order
+}
+/// With the files that lie beside the models.
+fn object_gfx_order(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let order = gfx_order(layers)?
+    for path in content.layers.load_order("gfx/", ".gfx", layers.listed("gfx/", "")?) { order.push(path.clone()) }
+    order
+}
+pub fn read_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } { read_paths(layers, gfx_order(layers)?)? }
+pub fn read_object_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } { read_paths(layers, object_gfx_order(layers)?)? }
+priv fn read_paths(layers: content.layers.Layers, order: Vec<Vec<u8>>) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } {
+    layers.check_stop()?
+    let dynamic = read_dynamic_tokens(layers)?
+    let read = std.tasks.par_map(order) { path => try read_one(layers, path, dynamic) }
+    let out: Vec<(str, Sprites)> = Vec.with_capacity(read.len())
+    let at: u64 = 0
+    for one in move read {
+        match move one {
+            .Ok(file) => {
+                if file.overlay_fallback is .Some(refusal) { layers.note_overlay_refusal(refusal.clone()) }
+                out.push((std.text.from_utf8_lossy(order[at]), file))
+            }
+            .Err(failure) => fail failure
+        }
+        at += 1
+    }
+    out
+}
+/// One file. If a visual mod's own file breaks and the recorded one doesn't, the recorded one counts.
+pub fn read_one(layers: content.layers.Layers, path: [u8], dynamic: std.BTreeSet<Vec<u8>>) -> Sprites needs { content.Reading } fails { content.Failure } {
+    let name = std.text.from_utf8_lossy(path)
+    let file = read(layers.words(), layers.read(path)?, dynamic)
+    if first_refusal(file) is .Some(refusal) && layers.supplied_by_visual_mod(path) && layers.without_overlays() is .Some(recorded) {
+        let bytes = try recorded.read(path)
+        if bytes is .Ok(own) {
+            let other = read(layers.words(), own, dynamic)
+            if first_refusal(other) is .None {
+                file = other
+                file.overlay_fallback = .Some("interface file $name ($refusal)")
+            }
+        }
+    }
+    place_refusals(mut file.refusals, name)
+    for sprite in mut file.sprites { place_refusals(mut sprite.refusals, name) }
+    for object in mut file.objects { place_refusals(mut object.refusals, name) }
+    file
+}
+priv fn place_refusals(mut refusals: Vec<content.gui.native.Refusal>, name: str) { for own in mut refusals { own.path = if own.path.is_empty() { name.clone() } else { "$name: ${own.path}" } } }
+/// Every refusal of a file: its own, those of its sprites, those of its objects.
+fn Sprites.all_refusals(file: Sprites) -> Vec<content.gui.native.Refusal> {
+    let out = file.refusals.clone()
+    for sprite in file.sprites { for own in sprite.refusals { out.push(own.clone()) } }
+    for object in file.objects { for own in object.refusals { out.push(own.clone()) } }
+    out
+}
+priv fn first_refusal(file: Sprites) -> Option<str> {
+    let all = file.all_refusals()
+    if all.len() > 0 { .Some(all[0].text()) } else { .None }
+}
+
+/// The name, the texture as a path of our own and the number of frames, or why the sprite can't be shown.
+pub fn usable(facts: SpriteFacts) -> (str, Option<str>, u32) fails { content.Refused } {
+    if facts.refusals.len() > 0 { fail content.Refused { why: std.text.join([own.text() for own in facts.refusals], "; ") } }
+    let name = std.text.from_utf8_slice(facts.name) catch { std.Malformed {} => fail content.Refused { why: "its name is not UTF-8" } }
+    let texture: Vec<u8> = []
+    let frames: u32 = 1
+    if facts.kind.plain() is .Some(own) {
+        if own.frames < 0 { fail content.Refused { why: "its noOfFrames is ${own.frames}" } }
+        texture = own.texture.clone()
+        frames = own.frames.to_u32()
+    }
+    match facts.kind {
+        .CorneredTile(own) => {
+            texture = own.view().texture.clone()
+            frames = own.view().frames
+        }
+        .Text(own) => {
+            texture = own.view().texture.clone()
+            frames = own.view().frames
+        }
+        .Resizeable(own) => {
+            texture = own.view().texture.clone()
+            frames = own.view().frames
+        }
+        _ => {}
+    }
+    if texture.is_empty() { return (name, .None, frames) }
+    let path = std.text.from_utf8_slice(texture) catch { std.Malformed {} => fail content.Refused { why: "its textureFile is not UTF-8" } }
+    (name, .Some(content_path(path)), frames)
+}
+/// Divided by single `/`, with none at the ends.
+priv fn content_path(raw: str) -> str {
+    let out: Vec<u8> = []
+    let gap = false
+    for byte in std.bytes.of_str(raw) {
+        if byte is '/' | '\\' { gap = true } else {
+            if gap && out.len() > 0 { out.push('/') }
+            gap = false
+            out.push(byte)
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+/// The sprites that can't be shown, by name, and a line for each refusal.
+@derive(Eq)
+pub struct Refused { pub names: std.BTreeMap<str, str>, pub lines: Vec<str> }
+pub fn Refused.of(files: [(str, Sprites)]) -> Refused {
+    let out = Refused { names: std.BTreeMap.new(), lines: [] }
+    for (path, file) in files {
+        for refusal in file.refusals { out.lines.push("$path: ${refusal.text()}") }
+        for facts in file.sprites {
+            let shown = try usable(facts)
+            match shown {
+                .Ok(own) => { let _ = out.names.remove(own.0) }
+                .Err(refused) => {
+                    let name = std.text.from_utf8_lossy(facts.name)
+                    out.lines.push("$path: sprite ${game.text.quoted(name)} is refused: ${refused.why}")
+                    let own = try std.text.from_utf8_slice(facts.name)
+                    if own is .Ok(known) { out.names.insert(known.clone(), "$path: ${refused.why}") }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A sprite of one of the four kinds that share `Plain`, while it is read.
+priv struct Drawn {
+    what: DrawnKind
+    plain: Plain
+    animation: FrameAnimation
+    size: [i32; 2]
+    shield: MaskedShield
+    image: Image
+}
+@derive(Copy, Eq)
+priv enum DrawnKind { Plain, FrameAnimated, Tile, MaskedShield }
+/// The first reason for each key.
+priv struct Declared { name: Vec<u8>, load_type: u8, refused: std.BTreeMap<str, str> }
+priv fn Declared.refuse(mut own: Declared, key: str, move reason: str) { if !own.refused.contains(key) { own.refused.insert(key.clone(), reason) } }
+
+fn content.gui.native.Parser.gfx_block(mut p: content.gui.native.Parser, mut out: Sprites) {
+    while p.next() {
+        let word = p.word()
+        match word {
+            "spritetype" | "quadtexturesprite" => out.sprites.push(p.drawn(.Plain))
+            "frameanimatedspritetype" => out.sprites.push(p.drawn(.FrameAnimated))
+            "tilespritetype" => out.sprites.push(p.drawn(.Tile))
+            "maskedshieldtype" => out.sprites.push(p.drawn(.MaskedShield))
+            "corneredtilespritetype" => out.sprites.push(p.cornered_tile())
+            "progressbartype" => out.sprites.push(p.progress())
+            "textspritetype" => out.sprites.push(p.text_sprite_type())
+            "resizeablespritetype" => out.sprites.push(p.resizeable())
+            "circularprogressbartype" => out.sprites.push(p.circular_progress())
+            "piecharttype" => out.sprites.push(p.pie_chart())
+            "linecharttype" => out.sprites.push(p.line_chart())
+            "arrowtype" => out.objects.push(p.arrow())
+            "animatedmaptext" => out.objects.push(p.map_text())
+            "pdxmesh" => out.objects.push(p.model())
+            "pdxparticle" => out.objects.push(p.particle())
+            "bitmapfont" => out.fonts.push(.Font(p.font()))
+            "bitmapfont_override" => out.fonts.push(.Override(p.font_override()))
+            "textcolors" => {
+                let table: std.BTreeMap<u8, [f32; 4]> = std.BTreeMap.new()
+                let refusals: Vec<content.gui.native.Refusal> = []
+                p.text_colors(mut table, mut refusals)
+                for own in refusals { out.refusals.push(own.clone()) }
+                out.text_colors = .Some(table)
+            }
+            "cursor_offset" | "selection_offset" => {
+                let (written, broken) = p.components()
+                let value: [i32; 2] = [0, 0]
+                let spilt = try content.gui.native.spill("integer component reader", written, 0, content.gui.native.End { size: 0x80, past: "the saved R14, RDI and RBP and the return address, which the epilogue restores: the caller's registers and return are undefined" }, { offset, bits => write_offset(mut value, offset, bits) })
+                if spilt is .Err(refused) { content.gui.native.record(mut out.refusals, 0, word, refused.why.clone(), .Unread) }
+                if broken is .Some(reason) { p.poisoned(mut out.refusals, 0, word, reason) }
+                if word == "cursor_offset" { out.cursor_offset = .Some(value) } else { out.selection_offset = .Some(value) }
+            }
+            _ => p.reader.unexpected()
+        }
+    }
+}
+priv fn write_offset(mut value: [i32; 2], offset: u64, bits: u32) -> Option<str> {
+    if offset < 8 { value[offset / 4] = bits.to_i32() }
+    if offset is 0x10 | 0x14 && bits != 0 { return .Some("the graphics file reader's out-pointer, which it reads after its field dispatch and, when it is not null, calls through: bits that are no object") }
+    .None
+}
+
+priv fn declared() -> Declared { Declared { name: [], load_type: 0, refused: std.BTreeMap.new() } }
+/// The keys that every sprite has.
+priv fn content.gui.native.Parser.base_key(mut p: content.gui.native.Parser, mut own: Declared, word: str) {
+    match word {
+        "name" => { own.name = p.string() }
+        "loadtype" => { own.load_type = match std.text.from_utf8_lossy(p.string()) { "FRONTEND" => 1, "BACKEND" => 2, "INGAME" => 3, _ => 0 } }
+        "norefcount" => {}
+        _ => p.reader.unexpected()
+    }
+}
+priv fn content.gui.native.Parser.finished(p: content.gui.native.Parser, move own: Declared, move kind: SpriteKind) -> SpriteFacts {
+    let Declared { name, load_type, refused } = move own
+    let refusals: Vec<content.gui.native.Refusal> = []
+    refused.for_each { key, reason => content.gui.native.record(mut refusals, 0, key, reason.clone(), .Unread) }
+    name_refusals(mut refusals, name)
+    if p.poison is .Some(poison) { content.gui.native.keep_refusal(mut refusals, poison.clone()) }
+    SpriteFacts { name, load_type, kind, refusals }
+}
+priv fn name_refusals(mut refusals: Vec<content.gui.native.Refusal>, name: [u8]) { for own in mut refusals { own.path = std.text.from_utf8_lossy(name) } }
+priv fn content.gui.native.Parser.axes(mut p: content.gui.native.Parser, mut own: Declared, key: str, mut target: [i32; 2]) {
+    let point = p.int_point()
+    for axis in 0u64..2 {
+        match point[axis] {
+            .Untouched => {}
+            .Value(value) => { target[axis] = value }
+            .Undefined => {
+                own.refuse(key, "scans nothing of its first value, so the integer point reader stores its uninitialised local: an undefined read")
+                return
+            }
+        }
+    }
+}
+
+priv fn content.gui.native.Parser.drawn(mut p: content.gui.native.Parser, what: DrawnKind) -> SpriteFacts {
+    let own = declared()
+    let sprite = Drawn { what, plain: Plain.new(), animation: FrameAnimation { seconds_per_frame: 1.0, looping: false, play_on_show: false, pause_on_loop: 0.0 }, size: [0, 0], shield: MaskedShield { texture1: [], texture2: [], effect_file: [], small: false }, image: Image.new() }
+    while p.next() {
+        let word = p.word()
+        let done = match what {
+            .FrameAnimated => p.animated_key(mut sprite.animation, word)
+            .MaskedShield => p.shield_key(mut sprite.shield, word)
+            .Tile => word == "size"
+            .Plain => false
+        }
+        if done && what == .Tile { p.axes(mut own, "size", mut sprite.size) }
+        if !done { p.plain_key(mut own, mut sprite, word) }
+    }
+    let failures = sprite.image.finish(mut sprite.plain, allocation(what).size)
+    for (key, reason) in failures { own.refuse(key, reason.clone()) }
+    let Drawn { plain, animation, size, shield, .. } = move sprite
+    let kind: SpriteKind = match what {
+        .Plain => .Plain(Box.new(plain))
+        .FrameAnimated => .FrameAnimated { plain: Box.new(plain), animation }
+        .Tile => .Tile { plain: Box.new(plain), size }
+        .MaskedShield => .MaskedShield { plain: Box.new(plain), shield: Box.new(shield) }
+    }
+    p.finished(own, kind)
+}
+priv fn content.gui.native.Parser.animated_key(mut p: content.gui.native.Parser, mut own: FrameAnimation, word: str) -> bool {
+    match word {
+        "animation_rate_fps" => {
+            p.set_f32(mut own.seconds_per_frame)
+            own.seconds_per_frame = 1.0 / own.seconds_per_frame
+        }
+        "animation_rate_spf" => p.set_f32(mut own.seconds_per_frame)
+        "looping" => p.set_bool(mut own.looping)
+        "play_on_show" => p.set_bool(mut own.play_on_show)
+        "pause_on_loop" => p.set_f32(mut own.pause_on_loop)
+        _ => return false
+    }
+    true
+}
+priv fn content.gui.native.Parser.shield_key(mut p: content.gui.native.Parser, mut own: MaskedShield, word: str) -> bool {
+    match word {
+        "texturefile1" => { own.texture1 = p.string() }
+        "texturefile2" => { own.texture2 = p.string() }
+        "effectfile" => { own.effect_file = p.string() }
+        "small" => p.set_bool(mut own.small)
+        _ => return false
+    }
+    true
+}
+priv fn content.gui.native.Parser.plain_key(mut p: content.gui.native.Parser, mut own: Declared, mut sprite: Drawn, word: str) {
+    match word {
+        "noofframes" => p.set_i32(mut sprite.plain.frames)
+        "texturefile" => { sprite.plain.texture = p.string() }
+        "animation" => {
+            let block = try p.animation_block()
+            match move block {
+                .Ok(record) => if move record is .Some(known) {
+                    let kept = try sprite.image.records.append(known)
+                    if kept is .Err(refused) { own.refuse("animation", refused.why.clone()) }
+                }
+                .Err(refused) => own.refuse("animation", refused.why.clone())
+            }
+        }
+        "defaultanimationtime" => p.set_f32(mut sprite.plain.default_animation_time)
+        "effectfile" => { sprite.plain.effect_file = p.string() }
+        "transparencecheck" => {
+            p.set_bool(mut sprite.plain.transparence_check)
+            sprite.plain.transparence_check_set = true
+        }
+        "clicksound" => {
+            let text = try sprite.image.click.assigned(p.string())
+            match text { .Ok(kept) => { sprite.plain.click_sound = kept.clone() }, .Err(refused) => own.refuse(word, refused.why.clone()) }
+        }
+        "masking_texture" => {
+            let text = try sprite.image.masking.assigned(p.string())
+            match text { .Ok(kept) => { sprite.plain.masking_texture = kept.clone() }, .Err(refused) => own.refuse(word, refused.why.clone()) }
+        }
+        "allwaystransparent" | "alwaystransparent" => p.set_bool(mut sprite.plain.always_transparent)
+        "can_be_lowres" => p.set_bool(mut sprite.plain.can_be_lowres)
+        "framedirectiony" => { sprite.plain.frame_direction = if content.parser.read_bool(p.text()) ?? false { 1 } else { 0 } }
+        "legacy_lazy_load" => p.set_bool(mut sprite.plain.legacy_lazy_load)
+        "generate_mip_maps" => p.set_bool(mut sprite.plain.generate_mip_maps)
+        "anchor" | "dx_offset" => {
+            let (written, broken) = p.axis_components()
+            if broken is .Some(reason) {
+                own.refuse(word, reason.clone())
+                return
+            }
+            sprite.image.writer = word.clone()
+            let spilt = try content.gui.native.spill("axis component reader", written, if word == "anchor" { 0xe8 } else { 0x1c8 }, allocation(sprite.what), { offset, bits => sprite.write(offset, bits) })
+            if spilt is .Err(refused) { own.refuse(word, refused.why.clone()) }
+        }
+        _ => p.base_key(mut own, word)
+    }
+}
+priv fn allocation(what: DrawnKind) -> content.gui.native.End { match what { .FrameAnimated | .Tile => content.gui.native.heap(0x200, "graphics file reader"), .MaskedShield => content.gui.native.heap(0x2c0, "graphics resource reader"), .Plain => content.gui.native.heap(0x1f0, "graphics file reader") } }
+/// Writes to the place in the game's own object, for lists of numbers that run on past their field.
+priv fn Drawn.write(mut sprite: Drawn, offset: u64, bits: u32) -> Option<str> {
+    let float = std.f32.from_bits(bits)
+    let (first, second, third, fourth) = (bits.to_u8() != 0, (bits >> 8).to_u8() != 0, (bits >> 16).to_u8() != 0, (bits >> 24).to_u8() != 0)
+    if offset >= 0x1f0 {
+        match sprite.what {
+            .FrameAnimated => match offset {
+                0x1f0 => { sprite.animation.seconds_per_frame = float }
+                0x1f8 => { sprite.animation.pause_on_loop = float }
+                0x1fc => {
+                    sprite.animation.looping = first
+                    sprite.animation.play_on_show = second
+                }
+                _ => {}
+            }
+            .Tile => if offset < 0x1f8 { sprite.size[(offset - 0x1f0) / 4] = bits.to_i32() }
+            .MaskedShield => return .Some("the masked sprite type's graphics pointer, to which the flag atlas selection adds the flag atlas's offset: a heap address the replay does not hold")
+            .Plain => {}
+        }
+        return .None
+    }
+    if offset >= 0x118 && offset <= 0x12c { return content.gui.native.broken(try sprite.image.records.write(offset - 0x118, bits, sprite.image.writer)) }
+    if offset >= 0x130 && offset <= 0x14c {
+        sprite.image.handles[(offset - 0x130) / 4] = bits
+        return .None
+    }
+    if offset >= 0x180 && offset <= 0x19c { return sprite.image.masking.write(offset - 0x180, bits) }
+    if offset >= 0x1a8 && offset <= 0x1c4 { return sprite.image.click.write(offset - 0x1a8, bits) }
+    match offset {
+        0xe8 => { sprite.plain.anchor[0] = float }
+        0xec => { sprite.plain.anchor[1] = float }
+        0xf4 => { sprite.plain.stretch = float }
+        0xf8 => { sprite.plain.v_scale = float }
+        0x100 => { sprite.plain.frame_step[0] = float }
+        0x104 => { sprite.plain.frame_step[1] = float }
+        0x10c => { sprite.plain.frame_direction = bits.to_i32() }
+        0x110 => {
+            sprite.plain.flip_u = first
+            sprite.plain.always_transparent = second
+        }
+        0x170 | 0x174 => { sprite.image.base_texture[(offset - 0x170) / 4] = bits }
+        0x178 | 0x17c => { sprite.image.mask_texture[(offset - 0x178) / 4] = bits }
+        0x1a0 => { sprite.plain.texture_id = bits.to_i32() }
+        0x1c8 => { sprite.plain.dx_offset[0] = float }
+        0x1cc => { sprite.plain.dx_offset[1] = float }
+        0x1d0 => {
+            sprite.plain.transparence_check = first
+            sprite.plain.transparence_check_set = second
+            sprite.plain.can_be_lowres = third
+            sprite.plain.legacy_lazy_load = fourth
+        }
+        0x1d4 => { sprite.plain.generate_mip_maps = second }
+        0x1d8 | 0x1dc => if bits != 0 { return .Some("the second vector's data pointer, which the sprite destructor frees through its allocator when it is not null: bits that are no block") }
+        _ => {}
+    }
+    .None
+}
+
+/// What the game's object holds besides our fields, as far as numbers can overwrite it.
+priv struct Image {
+    records: content.gui.native.GameList<Record>
+    masking: content.gui.native.CxxString
+    click: content.gui.native.CxxString
+    handles: [u32; 8]
+    base_texture: [u32; 2]
+    mask_texture: [u32; 2]
+    /// The key that wrote last.
+    writer: str
+}
+/// An animation, and whether numbers overwrote the pointers to its mask and its texture.
+@derive(Eq)
+priv struct Record { data: AnimationData, mask: bool, texture: bool }
+priv fn Image.new() -> Image {
+    Image { records: content.gui.native.GameList.new(content.gui.native.ListSite { what: "the animation records' vector", append: "sprite reader", readers: "texture release, effect program selection and sprite instance constructor", destructor: "sprite destructor" }), masking: content.gui.native.CxxString.new(), click: content.gui.native.CxxString.new(), handles: [std.u32.MAX; 8], base_texture: [0, 0], mask_texture: [0, 0], writer: "anchor" }
+}
+priv fn Image.finish(image: Image, mut plain: Plain, end: u64) -> Vec<(str, str)> {
+    let failures: Vec<(str, str)> = []
+    let records = try image.records.visible()
+    match records {
+        .Ok(known) => { plain.animations = [own.data.clone() for own in known] }
+        .Err(refused) => failures.push(("animation", refused.why.clone()))
+    }
+    let masking = try image.masking.text_within(end - 0x180)
+    match masking {
+        .Ok(text) => { plain.masking_texture = text.clone() }
+        .Err(refused) => failures.push((image.writer.clone(), "leaves masking_texture unreadable, which the animation initialization loads: ${refused.why}"))
+    }
+    let click = try image.click.text_within(end - 0x1a8)
+    if click is .Ok(text) { plain.click_sound = text.clone() }
+    let lazy = plain.legacy_lazy_load
+    let untouched = true
+    for at in 0u64..8 { if image.handles[at] != std.u32.MAX { untouched = false } }
+    if lazy && plain.animations.len() > 0 && !untouched { failures.push((image.writer.clone(), "wrote the animation records' technique handles, which the animation initialization rewrites only for an eagerly loaded sprite and effect program selection resolves by the renderer's registration index, which the replay does not hold")) }
+    if !lazy && records is .Ok(known) {
+        for own in known {
+            if own.mask && own.data.mask_file.is_empty() || own.texture && own.data.texture_file.is_empty() {
+                failures.push(("animation", "has a texture pointer animationrotationoffset wrote (mask or texture) for a file that is not set, which the animation initialization does not replace and effect program selection binds as a texture"))
+                break
+            }
+        }
+    }
+    if image.base_texture != [0, 0] && (lazy || plain.texture.is_empty()) { failures.push((image.writer.clone(), "wrote the base texture pointer, which the animation initialization replaces only for an eagerly loaded sprite with a textureFile, so the sprite draw binds the written bits as a texture")) }
+    if image.mask_texture != [0, 0] && image.masking.is_empty() { failures.push((image.writer.clone(), "wrote the masking texture pointer, which the animation initialization replaces only when masking_texture is set, so the sprite draw binds the written bits as the mask")) }
+    failures
+}
+
+/// What lies behind the two numbers of `animationtexturescale` in the frame of the function that reads them.
+priv struct Frame { scale: [f32; 2], low: Option<u32>, high: Option<u32>, allocator: bool }
+priv fn Frame.write(mut frame: Frame, offset: u64, bits: u32) -> Option<str> {
+    if offset < 8 { frame.scale[offset / 4] = std.f32.from_bits(bits) } else if offset == 0x18 { frame.low = .Some(bits) } else if offset == 0x1c { frame.high = .Some(bits) } else if offset >= 0x28 && offset <= 0x34 { frame.allocator = true }
+    .None
+}
+/// What breaks when that function returns.
+priv fn Frame.returned(frame: Frame) -> Option<str> {
+    if frame.low is .None && frame.high is .None { return if frame.allocator { .Some("animationtexturescale wrote the key loop's allocator (the persistent key loop's allocator address or vtable), through which its return path frees its buffer: a stack or load address the replay does not hold") } else { .None } }
+    if frame.low is .Some(low) && low == 0 && frame.high is .Some(high) && high == 0 { return .None }
+    .Some("animationtexturescale wrote the key loop's buffer pointer (the persistent key loop's), which its return path frees when it is not null: bits that are not the inline buffer's stack address, which the replay does not hold")
+}
+priv fn Record.write(mut record: Record, offset: u64, bits: u32) -> Option<str> {
+    match offset {
+        0x60 => { record.data.rotation_offset[0] = std.f32.from_bits(bits) }
+        0x64 => { record.data.rotation_offset[1] = std.f32.from_bits(bits) }
+        0x68 => { record.data.kind = bits.to_i32() }
+        0x6c => { record.data.blend_mode = bits.to_i32() }
+        0x70 => { record.data.frames = bits }
+        0x74 => { record.data.trigger_frames = bits }
+        0x78 | 0x7c => if bits != 0 { record.mask = true }
+        0x80 | 0x84 => if bits != 0 { record.texture = true }
+        0x88 => { record.data.texture_size[0] = bits.to_i32() }
+        _ => { record.data.texture_size[1] = bits.to_i32() }
+    }
+    .None
+}
+priv fn first_reason(mut failure: Option<str>, move reason: str) { if failure is .None { failure = .Some(reason) } }
+/// An animation, or nothing for one without a type.
+priv fn content.gui.native.Parser.animation_block(mut p: content.gui.native.Parser) -> Option<Record> fails { content.Refused } {
+    let own = Record { data: new_animation(), mask: false, texture: false }
+    let frame = Frame { scale: [0.0, 0.0], low: .None, high: .None, allocator: false }
+    let failure: Option<str> = .None
+    while p.next() {
+        match p.word() {
+            "animationmaskfile" => { own.data.mask_file = p.string() }
+            "animationtexturefile" => { own.data.texture_file = p.string() }
+            "animationrotation" => { own.data.rotation = (content.parser.scan_f32(p.text()) ?? 0.0) * RADIANS }
+            "animationlooping" => p.set_bool(mut own.data.looping)
+            "animationtime" => p.set_f32(mut own.data.time)
+            "animationdelay" => p.set_f32(mut own.data.delay)
+            "animationtype" => match std.text.from_utf8_lossy(content.parser.lower(p.string())) {
+                "scrolling" => { own.data.kind = 1 }
+                "rotating" | "rotating_cw" => { own.data.kind = 2 }
+                "rotating_ccw" => { own.data.kind = 3 }
+                "pulsing" => { own.data.kind = 4 }
+                _ => {}
+            }
+            "animationblendmode" => match std.text.from_utf8_lossy(content.parser.lower(p.string())) {
+                "add" => { own.data.blend_mode = 0 }
+                "multiply" => { own.data.blend_mode = 1 }
+                "overlay" => { own.data.blend_mode = 2 }
+                "normal" => { own.data.blend_mode = 3 }
+                _ => {}
+            }
+            "animationtexturescale" => {
+                let (written, broken) = p.axis_components()
+                frame.scale = [0.0, 0.0]
+                let spilt = try content.gui.native.spill("axis component reader", written, 0, content.gui.native.End { size: 0x238, past: "persistent key loop's saved XMM6 and then its saved registers and return address: the caller's registers are undefined" }, { offset, bits => frame.write(offset, bits) })
+                if spilt is .Err(refused) { first_reason(mut failure, "animationtexturescale ${refused.why}") }
+                if broken is .Some(reason) { first_reason(mut failure, reason.clone()) }
+                for axis in 0u64..2 { own.data.texture_scale[axis] = if frame.scale[axis] == 0.0 { 1.0 } else { 1.0 / frame.scale[axis] } }
+            }
+            "animationrotationoffset" => {
+                let (written, broken) = p.axis_components()
+                if broken is .Some(reason) { first_reason(mut failure, reason.clone()) }
+                let spilt = try content.gui.native.spill("axis component reader", written, 0x60, content.gui.native.End { size: 0x90, past: "past the record, the saved register after the sprite reader's record: the caller's registers are undefined" }, { offset, bits => own.write(offset, bits) })
+                if spilt is .Err(refused) { first_reason(mut failure, "animationrotationoffset ${refused.why}") }
+            }
+            "animationframes" => {
+                let values = p.int_list()
+                if values.len() > 0 { own.data.frames = 0 }
+                for value in values { own.data.frames = own.data.frames | 1u32 << (value & 31).to_u32() }
+            }
+            "animationtriggerframes" => { for value in p.int_list() { own.data.trigger_frames = own.data.trigger_frames | 1u32 << (value & 31).to_u32() } }
+            _ => {}
+        }
+    }
+    if failure is .None { failure = frame.returned() }
+    if failure is .Some(why) { fail content.Refused { why: why.clone() } }
+    if own.data.kind == 0 { .None } else { .Some(own) }
+}
+priv fn content.gui.native.Parser.int_list(mut p: content.gui.native.Parser) -> Vec<i32> { [content.parser.scan_i32(text).stored() ?? 0 for text in p.token_list()] }
+/// The tokens up to the end of the block.
+priv fn content.gui.native.Parser.token_list(mut p: content.gui.native.Parser) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    loop {
+        if p.reader.ends_block() {
+            let _ = p.reader.read()
+            return out
+        }
+        out.push(p.reader.take().text.clone())
+    }
+}
+
+priv fn content.gui.native.Parser.cornered_tile(mut p: content.gui.native.Parser) -> SpriteFacts {
+    let own = declared()
+    let tile = CorneredTile { frames: 1, texture: [], size: [0, 0], border: [0, 0], effect_file: [], always_transparent: false, tiling_center: false, animation_rate: .None, looping: false }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "noofframes" => p.set_u32(mut tile.frames)
+            "texturefile" => { tile.texture = p.string() }
+            "effectfile" => { tile.effect_file = p.string() }
+            "size" => p.axes(mut own, word, mut tile.size)
+            "bordersize" => p.axes(mut own, word, mut tile.border)
+            "allwaystransparent" | "alwaystransparent" => p.set_bool(mut tile.always_transparent)
+            "tilingcenter" => p.set_bool(mut tile.tiling_center)
+            "looping" => p.set_bool(mut tile.looping)
+            "animation_rate_fps" => if content.parser.scan_f32(p.text()) is .Some(value) { tile.animation_rate = .Some(value) }
+            "animation_rate_spf" => {
+                if content.parser.scan_f32(p.text()) is .Some(value) { tile.animation_rate = .Some(value) }
+                if tile.animation_rate is .Some(rate) { tile.animation_rate = .Some(1.0 / rate) }
+            }
+            _ => p.base_key(mut own, word)
+        }
+    }
+    p.finished(own, .CorneredTile(Box.new(tile)))
+}
+priv fn content.gui.native.Parser.progress(mut p: content.gui.native.Parser) -> SpriteFacts {
+    let own = declared()
+    let bar = Progress { texture1: [], texture2: [], size: [0, 0], color: [1.0, 1.0, 1.0, 1.0], color_two: [1.0, 1.0, 1.0, 1.0], effect_file: [], horizontal: true, always_transparent: false, steps: 100 }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "texturefile1" => { bar.texture1 = p.string() }
+            "texturefile2" => { bar.texture2 = p.string() }
+            "effectfile" => { bar.effect_file = p.string() }
+            "size" => p.axes(mut own, word, mut bar.size)
+            "steps" => p.set_i32(mut bar.steps)
+            "color" => p.color(mut bar.color)
+            "colortwo" => p.color(mut bar.color_two)
+            "horizontal" => p.set_bool(mut bar.horizontal)
+            "allwaystransparent" | "alwaystransparent" => p.set_bool(mut bar.always_transparent)
+            _ => p.base_key(mut own, word)
+        }
+    }
+    p.finished(own, .Progress(Box.new(bar)))
+}
+priv fn content.gui.native.Parser.text_sprite_type(mut p: content.gui.native.Parser) -> SpriteFacts {
+    let own = declared()
+    let sprite = TextSprite { frames: 1, texture: [], default_animation_time: 1.0, effect_file: [], click_sound: [] }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "noofframes" => p.set_u32(mut sprite.frames)
+            "texturefile" => { sprite.texture = p.string() }
+            "defaultanimationtime" => p.set_f32(mut sprite.default_animation_time)
+            "effectfile" => { sprite.effect_file = p.string() }
+            "clicksound" => { sprite.click_sound = p.string() }
+            _ => p.base_key(mut own, word)
+        }
+    }
+    p.finished(own, .Text(Box.new(sprite)))
+}
+priv fn content.gui.native.Parser.resizeable(mut p: content.gui.native.Parser) -> SpriteFacts {
+    let own = declared()
+    let sprite = Resizeable { frames: 1, texture: [], size: [0, 0] }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "noofframes" | "defaultanimationtime" => p.set_u32(mut sprite.frames)
+            "texturefile" => { sprite.texture = p.string() }
+            "size" => p.axes(mut own, word, mut sprite.size)
+            _ => p.base_key(mut own, word)
+        }
+    }
+    p.finished(own, .Resizeable(Box.new(sprite)))
+}
+priv fn content.gui.native.Parser.circular_progress(mut p: content.gui.native.Parser) -> SpriteFacts {
+    let own = declared()
+    let bar = CircularProgress { texture1: [], texture2: [], size: 0, rotation: 0.0, amount: 0.0 }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "texturefile1" => { bar.texture1 = p.string() }
+            "texturefile2" => { bar.texture2 = p.string() }
+            "size" => p.set_i32(mut bar.size)
+            "rotation" => {
+                p.set_f32(mut bar.rotation)
+                bar.rotation = bar.rotation * RADIANS
+            }
+            "amount" => p.set_f32(mut bar.amount)
+            _ => p.base_key(mut own, word)
+        }
+    }
+    p.finished(own, .CircularProgress(Box.new(bar)))
+}
+priv fn content.gui.native.Parser.pie_chart(mut p: content.gui.native.Parser) -> SpriteFacts {
+    let own = declared()
+    let chart = PieChart { size: .None, colors: [] }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "size" => if content.parser.scan_i32(p.text()).stored() is .Some(value) { chart.size = .Some(value) }
+            "colors" => p.pie_colors(mut chart.colors)
+            _ => p.base_key(mut own, word)
+        }
+    }
+    p.finished(own, .PieChart(Box.new(chart)))
+}
+priv fn content.gui.native.Parser.pie_colors(mut p: content.gui.native.Parser, mut colors: Vec<[f32; 4]>) {
+    // A key that is no colour repeats the one before.
+    let color: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+    loop {
+        if p.reader.ends_block() {
+            let _ = p.reader.take()
+            return
+        }
+        let _ = p.next()
+        if p.reader.native.key.is_keyword("hsv") {
+            p.color(mut color)
+            let rgb = hsv_to_rgb(color[0] * 0.708_333_3f32, color[1] * 2.55f32, color[2] * 2.55f32)
+            color = [rgb[0], rgb[1], rgb[2], color[3]]
+        } else if p.reader.native.key.is_keyword("rgb") { p.color(mut color) } else { p.reader.unexpected() }
+        colors.push(color)
+    }
+}
+priv fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    if s == 0.0 { return [v, v, v] }
+    let i = (h * 6.0).floor()
+    if !(i < 5.0) { i = 5.0 }
+    let f = h * 6.0 - i
+    let p = v * (1.0 - s)
+    let q = v * (1.0 - f * s)
+    let t = v * (1.0 - (1.0 - f) * s)
+    match i.to_i32() { 0 => [v, t, p], 1 => [q, v, p], 2 => [p, v, t], 3 => [p, q, v], 4 => [t, p, v], _ => [v, p, q] }
+}
+priv fn content.gui.native.Parser.line_chart(mut p: content.gui.native.Parser) -> SpriteFacts {
+    let own = declared()
+    let chart = LineChart { size: [0, 0], effect_file: b"gfx/FX/linechart.lua", half_width: 0.5 }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "size" => p.axes(mut own, word, mut chart.size)
+            "effectfile" => { chart.effect_file = p.string() }
+            "linewidth" => { chart.half_width = (content.parser.script_fixed5(p.text()) ?? 0).to_f32() / 100_000.0 * 0.5 }
+            _ => p.base_key(mut own, word)
+        }
+    }
+    p.finished(own, .LineChart(Box.new(chart)))
+}
+
+priv fn new_object(move kind: ObjectKind) -> ObjectFacts { ObjectFacts { name: [], scale: 1.0, cull_distance_squared: 184_900.0, kind, refusals: [] } }
+priv fn content.gui.native.Parser.object_key(mut p: content.gui.native.Parser, mut own: ObjectFacts, word: str) {
+    match word {
+        "name" => { own.name = p.string() }
+        "scale" => p.set_f32(mut own.scale)
+        "cull_distance" => {
+            p.set_f32(mut own.cull_distance_squared)
+            own.cull_distance_squared = own.cull_distance_squared * own.cull_distance_squared
+        }
+        _ => p.reader.unexpected()
+    }
+}
+priv fn content.gui.native.Parser.finished_object(p: content.gui.native.Parser, move own: ObjectFacts) -> ObjectFacts {
+    if p.poison is .Some(poison) { content.gui.native.keep_refusal(mut own.refusals, poison.clone()) }
+    name_refusals(mut own.refusals, own.name)
+    own
+}
+priv fn content.gui.native.Parser.arrow(mut p: content.gui.native.Parser) -> ObjectFacts {
+    let own = new_object(.PdxMesh)
+    let arrow = ArrowDefinition { size: 1.0, end_at: 1.0, color: [1.0, 1.0, 1.0, 1.0], color_two: [1.0, 1.0, 1.0, 1.0], height: .None, arrow_type: .None, heading: 0.2f32, texture: [], normal: [], specular: [], overlay: [], effect: [] }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "size" => p.set_f32(mut arrow.size)
+            "endat" => p.set_f32(mut arrow.end_at)
+            "height" => if content.parser.scan_f32(p.text()) is .Some(value) { arrow.height = .Some(value) }
+            "type" => if content.parser.scan_i32(p.text()).stored() is .Some(value) { arrow.arrow_type = .Some(value) }
+            "heading" => p.set_f32(mut arrow.heading)
+            "texture" => { arrow.texture = p.string() }
+            "normal" => { arrow.normal = p.string() }
+            "specular" => { arrow.specular = p.string() }
+            "overlay" => { arrow.overlay = p.string() }
+            "effect" => { arrow.effect = p.string() }
+            "color" => p.color(mut arrow.color)
+            "colortwo" => p.color(mut arrow.color_two)
+            _ => p.object_key(mut own, word)
+        }
+    }
+    own.kind = .Arrow(Box.new(arrow))
+    p.finished_object(own)
+}
+priv fn content.gui.native.Parser.map_text(mut p: content.gui.native.Parser) -> ObjectFacts {
+    let own = new_object(.PdxMesh)
+    let text = AnimatedMapTextDefinition { speed: 0.01f32, text_block: content.gui.native.TextBlock.new(), position: [0.0, 0.0, 0.0], max_width: -1 }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "position" => {
+                let (written, broken) = p.axis_components()
+                let failure = broken.clone()
+                for (index, bits) in written {
+                    if index < 3 { text.position[index] = std.f32.from_bits(bits) } else if index == 3 { text.max_width = bits.to_i32() } else if failure is .None { failure = .Some("position component ${index + 1} writes past the 0xF0-byte animated map text object allocated by the graphics file reader through the axis component reader") }
+                }
+                if failure is .Some(reason) { p.poisoned(mut own.refusals, 0, word, reason) }
+            }
+            "speed" => p.set_f32(mut text.speed)
+            "maxwidth" => p.set_i32(mut text.max_width)
+            "textblock" => p.text_block(mut text.text_block)
+            _ => p.object_key(mut own, word)
+        }
+    }
+    own.kind = .AnimatedMapText(Box.new(text))
+    p.finished_object(own)
+}
+/// Of a model only its name and size are kept here; `content.map.mesh` reads the rest.
+priv fn content.gui.native.Parser.model(mut p: content.gui.native.Parser) -> ObjectFacts {
+    let own = new_object(.PdxMesh)
+    while p.next() {
+        let word = p.word()
+        match word {
+            "file" | "preload_textures" => {}
+            "animation" => { while p.next() { if !(p.word() is "id" | "type") { p.reader.unexpected() } } }
+            "variant" => { while p.next() { if !(p.word() is "pdxmesh" | "weight") { p.reader.unexpected() } } }
+            "meshsettings" => { while p.next() { if !p.names_setting() { p.reader.unexpected() } } }
+            _ => p.object_key(mut own, word)
+        }
+    }
+    p.finished_object(own)
+}
+/// A setting of a mesh may be called by any word that the game has no number for.
+priv fn content.gui.native.Parser.names_setting(p: content.gui.native.Parser) -> bool {
+    let key: view content.script.native.Token = p.reader.native.key
+    if key.quoted { return true }
+    let .Some(word) = key.lookup() else { return !key.is_number() }
+    match p.reader.words.keywords {
+        .Err(_) => false
+        .Ok(tables) => {
+            if tables.static_keyword(word) is .Some(found) { return found.1 is "name" | "shader" | "index" | "shader_file" }
+            if p.dynamic is .Some(dynamic) && dynamic.contains(content.parser.lower(word)) { return false }
+            !key.is_number()
+        }
+    }
+}
+priv fn content.gui.native.Parser.particle(mut p: content.gui.native.Parser) -> ObjectFacts {
+    let own = new_object(.PdxParticle)
+    while p.next() {
+        let word = p.word()
+        if word != "type" { p.object_key(mut own, word) }
+    }
+    p.finished_object(own)
+}
+/// The colours of texts by the letter that chooses them. Of two for one letter the first counts, but for 0.
+fn content.gui.native.Parser.text_colors(mut p: content.gui.native.Parser, mut table: std.BTreeMap<u8, [f32; 4]>, mut refusals: Vec<content.gui.native.Refusal>) {
+    let _ = p.reader.take()
+    while p.reader.native.current.kind != .Close {
+        if p.reader.native.at_end() {
+            p.poisoned(mut refusals, 0, "textcolors", "ends with the file on a token that is not `}`, which the text color reader reads forever")
+            return
+        }
+        let code: u8 = if p.reader.native.current.text.len() > 0 { p.reader.native.current.text[0] } else { 0 }
+        let _ = p.reader.take()
+        let _ = p.reader.take()
+        let color: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+        p.color(mut color)
+        let _ = p.reader.take()
+        if code >= 0x80 {
+            let shown = ""
+            content.push_hex_byte(mut shown, code)
+            content.gui.native.record(mut refusals, 0, "textcolors", "has the code byte 0x$shown, which the text color reader sign-extends into an index 192 GiB past the table: an invalid read", .Unread)
+            continue
+        }
+        if code == 0 || !table.contains(code) { table.insert(code, color) }
+    }
+}

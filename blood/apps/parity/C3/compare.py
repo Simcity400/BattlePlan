@@ -3,8 +3,8 @@ runs it and the Blood program on the same installation and shows where the first
 
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME --user FOLDER [--blood PROGRAM] [KIND ...]
 BUILD_DIR is target/release/build of the checkout of blood-reference, FOLDER holds dlc_load.json and the mods.
-KIND: models provinces sounds texts scripts
-`scripts` needs tables.txt and names-STACK.txt of unit C2's comparison in the work folder's `names`.
+KIND: models provinces sounds texts scripts windows sprites shaders
+The last four need tables.txt and names-STACK.txt of unit C2's comparison in the work folder's `names`.
 """
 import argparse
 import itertools
@@ -12,8 +12,8 @@ from pathlib import Path
 import subprocess
 
 HERE = Path(__file__).parent
-CRATES = ["content_reader_parser", "content_reader_defines", "content_reader_division_names", "content_reader_key_names", "content_reader_regions", "content_reader_script", "content_reader_scripted_localisation", "content_reader_states", "content_reader_wargoals", "content_reader_weather", "engine_executable", "content_reader_layers", "content_reader_localisation", "content_reader_map", "content_reader_mesh", "content_reader_sound", "sha2"]
-KINDS = ["models", "provinces", "sounds", "texts", "scripts"]
+CRATES = ["content_reader_parser", "content_reader_defines", "content_reader_division_names", "content_reader_gui", "content_reader_key_names", "content_reader_regions", "content_reader_script", "content_reader_scripted_localisation", "content_reader_states", "content_reader_wargoals", "content_reader_weather", "engine_executable", "content_reader_layers", "content_reader_localisation", "content_reader_map", "content_reader_mesh", "content_reader_sound", "sha2"]
+KINDS = ["models", "provinces", "sounds", "texts", "scripts", "windows", "sprites", "shaders"]
 
 
 def oracle(build, work):

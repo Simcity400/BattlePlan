@@ -22,7 +22,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     0
 }
 fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
-    let words = if args[0] == "scripts" { words_of(args[3])? } else { content.script.Vocabulary.none() }
+    let words = if args[0] is "scripts" | "windows" | "sprites" | "shaders" { words_of(args[3])? } else { content.script.Vocabulary.none() }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: "${args[3]}/cache", dlc_order: .None })?
     let stack = args[2].split("/")
     mount.words = words
@@ -33,6 +33,9 @@ fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys
         "provinces" => provinces(layers, mut out)?
         "sounds" => sounds(layers, mut out)?
         "texts" => texts(layers, mut out)?
+        "windows" => windows(layers, mut out)?
+        "sprites" => sprites(layers, mut out)?
+        "shaders" => shaders(layers, mut out)?
         "scripts" => scripts(layers, names_of(args[3], stack[stack.len() - 1], layers.words())?, mut out)?
         _ => fail content.Failure.invalid("no comparison called ${args[0]}")
     }
