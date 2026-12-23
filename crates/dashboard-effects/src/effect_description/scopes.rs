@@ -9,7 +9,7 @@ use replay_data::rows::{
 
 const COUNTRY_SLOT: u64 = mask::<CountryRow>(&["canonical_slot"]);
 const MEMBERSHIP: u64 = mask::<OperativeMembershipRow>(&["ordinal"]);
-const ORGANISATION: u64 = mask::<IndustrialOrganisationRow>(&["country", "ordinal", "token"]);
+const ORGANISATION: u64 = mask::<IndustrialOrganisationRow>(&["owner", "country", "ordinal", "token"]);
 const FACTION_MEMBER: u64 = mask::<FactionMemberRow>(&["faction", "ordinal"]);
 const SCIENTIST: u64 = mask::<ScientistRow>(&["country", "ordinal"]);
 const SCIENTIST_ACTIVE: u64 = mask::<ScientistRow>(&["active"]);

@@ -393,12 +393,16 @@ pub struct Newest {
     pub damaged_roots: usize,
 }
 
+fn open_once(file: File) -> io::Result<RecordingFile> {
+    Ok(RecordingFile::open(Arc::new(file))?)
+}
+
 pub fn newest(path: &Path) -> io::Result<Newest> {
-    newest_in(&open_reading(path)?)
+    newest_in(&open_once(reading(path)?)?)
 }
 
 pub fn newest_of(file: &File) -> io::Result<Newest> {
-    newest_in(&open_same(file)?)
+    newest_in(&open_once(reading_again(file)?)?)
 }
 
 pub fn require_intact(recording: &RecordingFile) -> Result<(), recording_format::Refused> {
@@ -409,7 +413,7 @@ pub fn require_intact(recording: &RecordingFile) -> Result<(), recording_format:
 }
 
 pub fn intact_newest(path: &Path) -> io::Result<Newest> {
-    let recording = open_reading(path)?;
+    let recording = open_once(reading(path)?)?;
     require_intact(&recording)?;
     newest_in(&recording)
 }

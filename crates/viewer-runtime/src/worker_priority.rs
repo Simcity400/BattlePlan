@@ -114,7 +114,11 @@ pub(crate) fn current_priority() -> Option<i32> {
 }
 
 pub fn waking(wake: impl Fn() + Send + Sync + 'static) -> impl Fn() + Send + Sync + 'static {
-    move || at_least(Some(Class::Kept.level()), || wake())
+    move || raised(&wake)
+}
+
+pub fn raised(work: impl FnOnce()) {
+    at_least(Some(Class::Kept.level()), work);
 }
 
 pub fn at_least(priority: Option<i32>, work: impl FnOnce()) {
