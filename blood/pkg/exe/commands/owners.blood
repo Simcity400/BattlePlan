@@ -31,6 +31,8 @@ pub enum Object {
     MarketAccessRequest
 }
 
+pub const Object.COUNT: u64 = 25
+
 /// The object's place in a class's mask of kinds.
 pub fn Object.mask(object: Object) -> u32 { 1u32 << std.arena.Ordinal.index(object).to_u32() }
 /// How far behind the object's start a command's pointer to it leads: the part of the object that the command knows.
