@@ -282,6 +282,35 @@ class Tool(Shared):
             env = blood.environment(installed)
             self.assertEqual((env["BLOOD_JOBS"], "BLOOD_THREADS" in env), ("2", False), "a timed run has no limits but the caller's")
 
+    def test_the_compiler_reads_every_piece_as_it_stands_when_its_turn_comes(self):
+        blood.install(self.pin())
+        self.write(self.tree.parent / "tools" / "blood" / "refused.py")
+        piece, joined = self.tree / "pkg" / "collector" / "air" / "hooks.def", self.tree / "pkg" / "collector" / "native" / "hooks.def"
+        self.write(piece, "HOOK(wings, AIR, (u64))\n")
+        ran = []
+
+        def run(command, env, **options):
+            ran.append(joined.read_text(encoding="utf-8").splitlines()[1:])
+            return 0
+
+        quiet = self.write(blood.quiet_file(), "the lead times the drag")
+
+        def changed(_):
+            self.write(piece, "HOOK(sorties, AIR, (u64))\n")
+            quiet.unlink()
+
+        with mock.patch.object(tickets, "run", run):
+            with mock.patch.object(tickets.time, "sleep", side_effect=changed), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(blood.main(["build", "--emit", "cdylib", "collector"]), 0)
+            for at, command in enumerate((["check"], ["test", "pkg/collector"], ["refused"])):
+                self.write(piece, f"HOOK(wings_{at}, AIR, (u64))\n")
+                self.assertEqual(blood.main(command), 0)
+            self.assertEqual(ran, [["HOOK(sorties, AIR, (u64))"], *([f"HOOK(wings_{at}, AIR, (u64))"] for at in range(3))])
+            self.write(piece, "wings\n")
+            for command in ("check", "refused"):
+                self.assertIn("collector/air/hooks.def:1: ", self.refusal(command))
+            self.assertEqual(len(ran), 4, "nothing runs on an older list")
+
     def test_what_fills_the_computer_needs_a_heavy_ticket(self):
         self.assertEqual(blood.kind("check", ["pkg/game"]), "heavy", "the first command of a checkout reads everything")
         (self.tree / ".blood").mkdir()
@@ -289,6 +318,15 @@ class Tool(Shared):
             self.assertEqual(blood.kind(command, arguments), "heavy", command)
         for command, *arguments in (["check", "pkg/game"], ["test", "pkg/game"], ["build", "--dev", "k7.main"], ["map"], ["run", "k7.main"]):
             self.assertEqual(blood.kind(command, arguments), "light", command)
+
+    def test_a_command_is_found_before_it_waits_also_without_its_ending(self):
+        program = self.write(self.folder / f"program{blood.EXE}")
+        program.chmod(0o755)
+        with mock.patch.object(tickets, "run", return_value=0) as run:
+            self.assertEqual(blood.main(["ticket", "light", "--", str(self.folder / "program"), "-v"]), 0)
+            self.assertEqual(run.call_args.args[0], [str(program), "-v"])
+            self.assertIn("There is no program no-such-program", self.refusal("ticket", "light", "--", "no-such-program"))
+            run.assert_called_once()
 
     def game(self, *command):
         """The exit code of a command under a game ticket and whether the game lock, one of this test's own, is left."""
@@ -372,7 +410,7 @@ class Tool(Shared):
             return 1 if command == "test" else 0
 
         def ci():
-            with mock.patch.object(blood, "compiler", compiler), mock.patch.object(tickets, "run", return_value=0), \
+            with mock.patch.object(blood, "compiler", compiler), mock.patch.object(tickets, "run", return_value=0), mock.patch.object(blood, "uncommitted", return_value=0), \
                     mock.patch.object(blood, "hook", return_value=0) as hook, contextlib.redirect_stdout(io.StringIO()) as said:
                 return blood.main(["ci"]), said.getvalue(), hook.call_args_list
 
@@ -400,10 +438,27 @@ class Tool(Shared):
             return 0
 
         with mock.patch.object(tickets, "run", run), mock.patch.object(tickets.time, "sleep", side_effect=lambda _: quiet.unlink()), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+                mock.patch.object(blood, "uncommitted", return_value=0), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(blood.main(["ci"]), 0)
         self.assertEqual(ran, [(name, {"heavy"}, False) for name in ("ci.py", "test-python.py", "check")])
         self.assertRegex(said.getvalue(), r"^Waiting for a heavy ticket: .*QUIET exists \(the lead times the drag\)\n$")
+
+    def test_ci_stops_at_a_file_that_only_this_checkout_has(self):
+        def git(*command):
+            subprocess.run(["git", *command], cwd=self.tree.parent, check=True, capture_output=True)
+
+        git("init")
+        self.pin()
+        git("add", "blood")
+        self.write(self.tree.parent / ".gitignore", "/blood/.blood/\n")
+        self.write(self.tree / ".blood" / "journal")
+        self.write(self.tree / "package.lock", "Lock {}\n")
+        with contextlib.redirect_stdout(io.StringIO()) as steps, contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(blood.main(["ci"]), 1)
+        self.assertIn("Stopped there; not run: text, ", steps.getvalue())
+        self.assertEqual(said.getvalue(), "Not in Git, so nobody else gets them:\nblood/package.lock\n")
+        git("add", "blood/package.lock")
+        self.assertEqual(blood.uncommitted(), 0)
 
     def test_a_unit_marked_done_has_no_stub(self):
         self.write(self.tree / "parity" / "K7.done")

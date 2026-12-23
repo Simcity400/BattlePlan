@@ -1,0 +1,7 @@
+/// The game's numbers, and Rust's rules for numbers and text.
+Package {
+    name: "game"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "uint", source: .Blood }]
+}
