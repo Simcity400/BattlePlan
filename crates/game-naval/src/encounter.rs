@@ -872,7 +872,7 @@ impl Hunt<'_> {
                         }
                     }
                     Mission::ConvoyRaiding if hunter.eager(rules) => {
-                        for (group, convoys) in enemy.convoys.iter().enumerate().filter(|(_, convoys)| convoys.count > 0) {
+                        for (group, convoys) in enemy.convoys.iter().enumerate() {
                             follow(None, group, Prey::Convoys(convoys));
                         }
                     }

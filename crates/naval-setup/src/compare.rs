@@ -174,9 +174,9 @@ fn wing(held: &AirGroup, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn nation(held: &Nation, catalogue: &Catalogue) -> Vec<Fact> {
-    let Nation { tag: _, technologies, doctrine, other_doctrines, ideas, bonuses, targets: _, designs, forces, planes, headquarters, convoys } = held;
+    let Nation { tag: _, technologies, doctrine, other_doctrines, ideas, bonuses, targets: _, designs, forces, planes, headquarters, convoys: _ } = held;
     let mut out: Vec<Fact> = forces.iter().flat_map(|held| force(held, designs, catalogue)).collect();
-    out.extend(convoys.iter().map(|held| (wording::convoys(held), wording::count(held.count))));
+    out.extend(held.merchants().map(|held| (wording::convoys(held), wording::count(held.count))));
     out.extend(designs.iter().flat_map(|held| design(held, catalogue)));
     out.push(("Grand Doctrine".into(), doctrine.grand.as_deref().map_or(NONE, |key| catalogue.named(key)).to_owned()));
     for (track, held) in &doctrine.tracks {
