@@ -290,6 +290,51 @@ fn only_loaded_links_are_actions(bench: &mut Bench) {
 }
 
 #[test]
+fn scratch_pictures_asked_for_with_and_without_the_layout_between() {
+    use app_shell::details::game::{self, Games, Reply, Step};
+    app_shell::install();
+    let mut bench = Bench::new(Area::new(0.0, 40.0, 1920.0, 1000.0), 1.5);
+    let blank = {
+        let gpu = &bench.gpu.map;
+        Arc::new(viewer_window_host::Composition::blank(&gpu.device, &gpu.queue, [1280, 720]).unwrap())
+    };
+    let mut told = Vec::new();
+    for (view, wanted) in [(Area::new(0.0, 40.0, 1920.0, 1000.0), 1), (Area::new(0.0, 40.0, 960.0, 540.0), 2)] {
+        for synced in [false, true] {
+            bench.reset(view, 1.5);
+            let mut games = Games::default();
+            bench.details.step(DetailsEvent::Open(Opening { endpoint: game::DESIGNER.into(), fit: Fit::Centred, size: (960.0, 720.0), ..opening("first", Area::new(100.0, 100.0, 40.0, 20.0)) }));
+            let id = bench.details.top().unwrap().id;
+            let (mut count, mut scales, mut seen) = (0, Vec::new(), Vec::new());
+            for _ in 0..12 {
+                let mut jobs = Vec::new();
+                for step in games.follow(&bench.details, 1.5, Some(("one campaign", "r1", 1)), None, &[]) {
+                    match step {
+                        Step::Compose(job) => jobs.push(job),
+                        Step::Resize { id, rect } => drop(bench.details.step(DetailsEvent::Resize { id, rect })),
+                        Step::Close(id) => drop(bench.details.step(DetailsEvent::Close(id))),
+                        Step::Move { id, dx, dy } => drop(bench.details.step(DetailsEvent::Drag { id, dx, dy })),
+                    }
+                }
+                if synced {
+                    let px = Rect::new(view.x * 1.5, view.y * 1.5, view.right() * 1.5, view.bottom() * 1.5);
+                    games.sync(&bench.details, px, &mut bench.renderer, &bench.tokens, &bench.styles, &*bench.text, 1.5, 1).unwrap();
+                }
+                seen.push((games.get(id).is_some_and(|held| held.composition().is_some()), bench.details.window(id).unwrap().rect.w));
+                for job in jobs {
+                    count += 1;
+                    scales.push(job.view.scale);
+                    assert!(games.composed(Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Ok(Arc::clone(&blank)) }));
+                }
+            }
+            println!("SCRATCH view {}x{} synced {synced}: {count} pictures, scales {scales:?}, (picture shown, width) per frame {seen:?}", view.w, view.h);
+            told.push((synced, count, wanted));
+        }
+    }
+    assert!(told.iter().all(|(_, count, wanted)| count == wanted), "{told:?}");
+}
+
+#[test]
 fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change() {
     use app_shell::details::game::{self, Campaign, Games, Job, Reply, Step};
     use viewer_window_host::{GameWindowError, Service, WindowCache, WindowCacheKey};
