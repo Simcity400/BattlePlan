@@ -74,9 +74,25 @@ priv fn Made.pairs(mut made: Made, at: u64, pairs: [(u32, i64)]) needs { engine.
     }
     made.header(at, data, pairs.len().to_u32())
 }
-/// Equipment with its amounts, and the archetypes that stand before it.
-priv fn Made.pool(mut made: Made, at: u64, entries: [(u64, i64)]) needs { engine.memory.Game } {
+/// The archetype of a design, and its number.
+priv fn archetype_of(variant: u64) -> (i32, u64) needs { engine.memory.Game } {
+    let kind = engine.memory.read<u64>(variant + exe.sites.after_strength(engine.equipment.EquipmentVariant.DEFINITION.original)) ?? 0
+    let archetype = engine.memory.read<u64>(kind + exe.sites.after_strength(engine.equipment.EquipmentType.ARCHETYPE.original)) ?? 0
+    (engine.memory.read<i32>(archetype + exe.sites.after_strength(engine.equipment.EquipmentType.ARCHETYPE_ID.original)) ?? 0, archetype)
+}
+/// Equipment with its amounts in the order of its archetypes, and before it where each archetype begins.
+priv fn Made.pool(mut made: Made, at: u64, held: [(u64, i64)]) needs { engine.memory.Game } {
+    let entries = held.to_vec()
+    entries.sort_by { a, b => archetype_of(a.0).0.cmp(archetype_of(b.0).0) }
     made.table(at, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    let groups = made.room(entries.len() * 0x18)
+    for i in 0..entries.len() {
+        made.u64(groups + i * 0x18, archetype_of(entries[i].0).1)
+        made.u32(groups + i * 0x18 + 8, i.to_u32())
+        made.u32(groups + i * 0x18 + 12, 1)
+        made.i64(groups + i * 0x18 + 16, 3 - i.to_i64())
+    }
+    made.header(at + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, groups, entries.len().to_u32())
     let data = made.room(entries.len() * 16)
     for i in 0..entries.len() {
         made.u64(data + i * 16, entries[i].0)

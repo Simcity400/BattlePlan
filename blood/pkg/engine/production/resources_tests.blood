@@ -25,6 +25,7 @@ priv fn trading_world(length: u64) -> Works {
         works.list(HOLDINGS[i] + engine.parts.CountryResources.EXPORT_BUCKETS.offset, BUCKETS[i], 2)
         for pool in 0..POOL_COUNT {
             let amounts = HELD_AMOUNTS + i * 0x800 + pool * 0x80
+            works.table(HOLDINGS[i] + POOLS[pool].offset, exe.Rva { at: 0x29ce1e8 })
             works.list(HOLDINGS[i] + POOLS[pool].offset + 8, amounts, 2)
             works.i64(amounts + 16, 4_294_967_297 + pool.to_i64())
             works.u32(amounts + 24, 19)
