@@ -1,0 +1,213 @@
+namespace engine.air
+
+priv fn told(sink: OperandSink) -> Vec<(u32, i64)> { [(row.key, row.raw) for row in sink.rows] }
+priv fn new_sink() -> OperandSink { OperandSink { rows: [], raid: 7, first: 0 } }
+
+test "a modifier is looked up as the game does, and those that it adds up come one by one" {
+    let made = Made.new()
+    let defence = game.values.modifier_keys.AIR_DEFENCE_FACTOR
+    let night = game.values.modifier_keys.AIR_NIGHT_PENALTY
+    let entries = [(defence, 7i64), (defence, 9), (night, -11)]
+    entries.sort_by_key { entry => entry.0 }
+    made.modifiers(0x40_0000, 0x41_0000, entries)
+    let sink = new_sink()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let keys = [defence, game.values.modifier_keys.AIR_AGILITY_FACTOR, night]
+        push_tip_modifiers(0x40_0000, game.values.raids.operands.WING_MODIFIERS, keys, mut sink)?
+    }
+    let lookup = game.values.raids.operands.LOOKUP
+    assert told(sink) == [(defence, 7i64), (defence, 9), (lookup | defence, 7), (lookup | night, -11)]
+}
+
+// ---- planes over the target
+
+priv const POOL_OF_70: u64 = 0x40_0000
+priv const TARGET_AREA: u64 = 0x9000
+priv fn wing_of_70(i: u64) -> u64 { 0x50_0000 + i * 0x1000 }
+/// Seventy wings, of which every third flies over the target.
+priv fn defended() -> Made {
+    let made = Made.new()
+    made.u64(0x41_0000, POOL_OF_70)
+    made.table(POOL_OF_70, engine.parts.AirWingPool.VTABLE_RVA)
+    made.list(POOL_OF_70 + engine.parts.AirWingPool.WINGS.offset, 0x42_0000, 70)
+    for i in 0..70u64 {
+        let wing = wing_of_70(i)
+        made.u64(0x42_0000 + i * 8, wing)
+        made.table(wing, engine.parts.AirWing.VTABLE_RVA)
+        made.u64(wing + MISSION_AREA.offset, if i % 3 == 0 { TARGET_AREA } else { 0 })
+        made.u64(wing + MISSION_WING.offset, wing)
+        made.u32(wing + MISSION_MASK.offset, 4 | i.to_u32())
+        made.u32(wing + 0x30, 4)
+        made.i32(wing + engine.parts.AirWing.PLANE_COUNT.offset, 10 + i.to_i32())
+    }
+    // The last one is listed as the fifth once more.
+    made.u64(0x42_0000 + 69 * 8, wing_of_70(5))
+    made
+}
+priv fn interceptors_of(made: Made) -> Vec<RaidTooltipOperandsRow> fails { engine.memory.Refused } {
+    let sink = new_sink()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        push_interceptors(engine.memory.List { data: 0x41_0000, count: 1 }, TARGET_AREA, 61, mut sink)?
+    }
+    sink.rows
+}
+
+test "only wings over the target count, each as often as it is listed" {
+    let made = defended()
+    let rows = interceptors_of(made)?
+    let planes = [(row.key, row.raw) for row in rows if row.kind == game.values.raids.operands.INTERCEPTION_PLANES]
+    assert rows.len() == 23 * 4 && planes[0] == (0u32, 10i64) && planes[1] == (1u32, 13i64) && planes[2] == (2u32, 16i64)
+    for row in rows { if row.kind == game.values.raids.operands.INTERCEPTION_REGION { assert row.raw == 61 } }
+    made.u64(0x42_0000 + 69 * 8, wing_of_70(3))
+    let twice = interceptors_of(made)?
+    assert twice.len() == 24 * 4 && twice[twice.len() - 1].raw == 13
+    made.u64(wing_of_70(40), 1)
+    assert why(try interceptors_of(made)) == "raid tooltip context vtable mismatch"
+}
+
+// ---- names
+
+priv const NAMED_WING: u64 = 0x43_0000
+priv fn wing_name_of(made: Made) -> Vec<RaidTooltipOperandsRow> fails { engine.memory.Refused } {
+    let sink = new_sink()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } { push_unit_name(.None, .Some(NAMED_WING), mut sink)? }
+    sink.rows
+}
+priv fn named_wing(far: u64, length: u64, capacity: u64) -> Made {
+    let made = Made.new()
+    let at = NAMED_WING + engine.parts.AirWing.NAME.original
+    made.zeros(at, 32)
+    made.u64(NAMED_WING + engine.parts.AirWing.RAID_REFERENCE.original, 0)
+    made.u64(at, far)
+    made.u64(at + 16, length)
+    made.u64(at + 24, capacity)
+    made
+}
+/// The bytes in the pieces of one kind.
+priv fn pieces(rows: Vec<RaidTooltipOperandsRow>, kind: u32) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let length: u64 = 0
+    for row in rows {
+        if row.kind != kind { continue }
+        if row.key == std.u32.MAX { length = row.raw.to_u64() } else {
+            assert row.key.to_u64() * 8 == bytes.len()
+            for i in 0..8u64 { bytes.push(((row.raw.to_u64() >> (i * 8)) & 0xff).to_u8()) }
+        }
+    }
+    bytes.truncate(length)
+    bytes
+}
+
+test "a wing's name comes in pieces of eight bytes" {
+    let kind = game.values.raids.operands.WING_NAME
+    for length in [0u64, 1, 8, 15, 16, 41] {
+        let text = [(0x41 + i % 26).to_u8() for i in 0..length]
+        let made = named_wing(0, length, std.num.max(length, 15))
+        let at = NAMED_WING + engine.parts.AirWing.NAME.original
+        if length <= 15 { made.put(at, text) } else { made.far_text(at, 0x44_0000, text) }
+        let rows = wing_name_of(made)?
+        assert rows.len() == 5 + (length + 7) / 8 && rows[4].kind == kind && rows[4].key == std.u32.MAX && pieces(rows, kind) == text
+    }
+}
+
+test "a name that cannot be read has one row, and it says why" {
+    let far: u64 = 0x44_0000
+    for (length, capacity, pointer, is_ended, code) in [
+        (16u64, 15u64, far, true, -1i64), (0, 14, far, true, -1), (3, 31, 0, true, -2), (3, 31, far, false, -3), (3, 31, std.u64.MAX - 1, true, -4), (3, 31, 0x45_0000, true, -5)
+    ] {
+        let made = named_wing(pointer, length, capacity)
+        made.zeros(far, 4)
+        if !is_ended { made.u8(far + 3, 1) }
+        let rows = wing_name_of(made)?
+        assert rows.len() == 5 && rows[4].kind == game.values.raids.operands.WING_NAME && rows[4].key == std.u32.MAX && rows[4].raw == code
+    }
+}
+
+priv const MEMBER: u64 = 0x46_0000
+priv fn member_of(made: Made) -> Vec<RaidTooltipOperandsRow> fails { engine.memory.Refused } {
+    let sink = new_sink()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        push_member(MEMBER, game.values.raids.operands.SOURCE_NAME, game.values.raids.operands.SOURCE_NAME_GROUP, game.values.raids.operands.SOURCE_CUSTOM_NAME, .Some(game.values.raids.operands.SOURCE_CACHED_NAME), mut sink)?
+    }
+    sink.rows
+}
+priv fn ship_member(shown: str) -> Made {
+    let made = Made.new()
+    made.zeros(MEMBER, 0xb0)
+    made.table(MEMBER, engine.army.NameGroupMember.VTABLE_RVA)
+    made.i32(MEMBER + engine.army.NameGroupMember.TYPE.offset, 1)
+    made.short_text(MEMBER + engine.army.NameGroupMember.OVERRIDE_NAME.offset, "Old")
+    made.u8(MEMBER + engine.army.NameGroupMember.FLAG_B.offset, 1)
+    let at = MEMBER + engine.army.NameGroupMember.CACHED_NAME.offset
+    if shown.len() <= 15 { made.short_text(at, shown) } else { made.far_text(at, 0x47_0000, std.bytes.of_str(shown)) }
+    made
+}
+
+test "the name that the game shows for a ship is told beside what it is made of" {
+    let shown_kind = game.values.raids.operands.SOURCE_CACHED_NAME
+    let kind = game.values.raids.operands.SOURCE_NAME
+    for shown in ["HMS Hood", "Schlachtschiff Bismarck", ""] {
+        let rows = member_of(ship_member(shown))?
+        assert pieces(rows, shown_kind) == std.bytes.of_str(shown)
+        let programmatic = [row.raw for row in rows if row.kind == kind && row.key == game.values.raids.operands.NAME_MEMBER_PROGRAMMATIC]
+        assert programmatic == [1i64]
+        for i in 0..rows.len() { assert rows[i].ordinal == i.to_u32() }
+    }
+    let made = ship_member("Hood")
+    made.u64(MEMBER + engine.army.NameGroupMember.CACHED_NAME.offset + 24, 0)
+    let rows = member_of(made)?
+    let shown = [row.raw for row in rows if row.kind == shown_kind]
+    let lengths = [row.raw for row in rows if row.kind == kind && row.key == game.values.raids.operands.NAME_MEMBER_OVERRIDE_NAME_LENGTH]
+    assert shown == [-1i64] && lengths == [3i64]
+}
+
+// ---- what the kinds of raid need
+
+test "the kinds of unit keep their keyword and the byte that says whether they are real" {
+    let made = Made.new()
+    made.u64(BASE + engine.army.SubUnitDefinitionDatabase.RVA.at, 0x40_0000)
+    made.list(0x40_0000 + engine.army.SubUnitDefinitionDatabase.ENTRIES, 0x41_0000, 2)
+    for (i, table, token, real) in [(0u64, engine.army.SubUnitDefinition.NULL_VTABLE_RVA, 5u32, 0u8), (1, engine.army.SubUnitDefinition.VTABLE_RVA, 91, 255)] {
+        let kind = 0x42_0000 + i * 0x1000
+        made.u64(0x41_0000 + i * 8, kind)
+        made.table(kind, table)
+        made.u32(kind + engine.army.SubUnitDefinition.TOKEN.offset, token)
+        made.u8(kind + engine.army.SubUnitDefinition.IS_REAL.offset, real)
+    }
+    let sink = new_sink()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } { push_kinds_of_unit(mut sink)? }
+    assert told(sink) == [(0u32, 0i64), (91, 255)]
+    made.forget(0x42_1000 + engine.army.SubUnitDefinition.IS_REAL.offset)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } { assert (try push_kinds_of_unit(mut sink)).is_err() }
+}
+
+priv fn order_of(made: Made) -> Vec<(u32, i64)> fails { engine.memory.Refused } {
+    let sink = new_sink()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } { push_equipment_order(0x40_0000, game.values.raids.operands.ESSENTIAL_ORDER, mut sink)? }
+    told(sink)
+}
+test "equipment comes in the order of its addresses, and a map that is not sound is refused" {
+    let made = Made.new()
+    let kinds = [0x42_0000u64, 0x43_0000]
+    made.equipment_map(0x40_0000, 0x41_0000, [(kinds[0], 1), (kinds[1], 1)])
+    for (kind, token) in [(kinds[0], 900u32), (kinds[1], 7)] {
+        made.table(kind, engine.equipment.EquipmentType.VTABLE_RVA)
+        made.u32(kind + engine.equipment.EquipmentType.TOKEN.offset, token)
+    }
+    let second: u64 = 0x41_0080 + engine.world.RaidDatabase.NODE_EQUIPMENT.offset
+    assert order_of(made)? == [(0u32, 2i64), (900, 0), (7, 0)]
+    made.u64(second, kinds[0])
+    assert why(try order_of(made)) == "raid equipment pointer order invalid"
+    made.u64(second, kinds[1])
+    made.u64(0x40_0008, 1)
+    assert why(try order_of(made)) == "raid equipment order exceeds stored count"
+    made.u64(0x40_0008, 3)
+    assert why(try order_of(made)) == "raid equipment order ended early"
+    made.u8(0x41_0000 + engine.memory.TreeNode.NIL.offset, 0)
+    assert why(try order_of(made)) == "raid equipment order sentinel invalid"
+    let empty = Made.new()
+    empty.equipment_map(0x40_0000, 0x41_0000, [])
+    assert order_of(empty)? == [(0u32, 0i64)]
+    empty.forget(0x41_0000 + engine.memory.TreeNode.NIL.offset)
+    assert (try order_of(empty)).is_err()
+}

@@ -1,0 +1,205 @@
+namespace engine.air
+
+priv const DECK_LIST: u64 = 0x4c_0000
+priv const DECK_KINDS: [u64; 3] = [0x50_0000, 0x51_0000, 0x52_0000]
+priv const DECK_AIRS: [u64; 2] = [0x53_0000, 0x54_0000]
+priv const DECK_DATABASE: u64 = 0x55_0000
+priv const DECK_ENTRIES: u64 = 0x56_0000
+priv const DECK_COSTS: u64 = 0x57_0000
+priv const DECK_SHIP: u64 = 0x58_0000
+priv const DECK_NAME: u64 = 0x59_0000
+priv const DECK_HOST: u64 = (123u64 << 32) | 51
+
+priv fn Made.kind_of_plane(mut made: Made, kind: u64, is_real: bool, token: u32) {
+    made.table(kind, if is_real { engine.army.SubUnitDefinition.VTABLE_RVA } else { engine.army.SubUnitDefinition.NULL_VTABLE_RVA })
+    made.zeros(kind + 8, 9)
+    made.u32(kind + engine.army.SubUnitDefinition.TOKEN.offset, token)
+    made.u8(kind + engine.army.SubUnitDefinition.IS_REAL.offset, if is_real { 1 } else { 0 })
+}
+
+/// The planes of `room_game` stand on a ship: three wings of nobody's, the first one twice, and a pool of number 9 that
+/// is empty.
+priv fn deck_game() -> Made {
+    let made = base_game()
+    made.rooms(SHIP_BASE)
+    made.list(SHIP_BASE + engine.parts.AirBase.REGISTERED_CONTAINERS.offset, DECK_LIST, 2)
+    for i in 0..2u64 { made.u64(DECK_LIST + i * 8, ROOMS[i]) }
+    for (i, demand, allocated) in [(0u64, -7i64, 11i64), (1, 23, 29)] {
+        made.i64(ROOMS[i] + engine.parts.CountryAirContainer.FUEL_DEMAND_RAW.offset, demand)
+        made.i64(ROOMS[i] + engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset, allocated)
+    }
+    made.u64(BASE + engine.army.SubUnitDefinitionDatabase.RVA.at, DECK_DATABASE)
+    made.u64(BASE + engine.army.SubUnitDefinition.NULL_OBJECT_RVA.at, DECK_KINDS[2])
+    made.list(DECK_DATABASE + engine.army.SubUnitDefinitionDatabase.ENTRIES, DECK_ENTRIES, 2)
+    made.u64(DECK_ENTRIES, DECK_KINDS[2])
+    made.u64(DECK_ENTRIES + 8, DECK_KINDS[1])
+    made.kind_of_plane(DECK_KINDS[0], true, 987)
+    made.kind_of_plane(DECK_KINDS[1], true, 987)
+    made.kind_of_plane(DECK_KINDS[2], false, game.values.fixed_tokens.FixedToken.NullDefinition.id())
+    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, 1)
+    made.i32(DECK_KINDS[0] + 0x60, std.i32.MIN)
+    made.i32(DECK_KINDS[2] + 0x60, -17)
+    for (i, country, kind) in [(0u64, 0u32, DECK_KINDS[0]), (1, 2, DECK_KINDS[2])] {
+        made.u64(ROOM_POOLS[i] + engine.parts.AirWingPool.AIR_BASE_REFERENCE.offset, SHIP_BASE_ID)
+        made.u64(ROOM_POOLS[i] + engine.parts.AirWingPool.OWNER.offset, DECK_AIRS[i])
+        made.u64(ROOM_POOLS[i] + engine.parts.AirWingPool.DEFINITION.offset, kind)
+        made.table(DECK_AIRS[i], engine.world.StrategicAir.VTABLE_RVA)
+        made.u32(DECK_AIRS[i] + engine.world.StrategicAir.COUNTRY.offset, country)
+    }
+    made.list(ROOM_POOLS[0] + engine.parts.AirWingPool.WINGS.offset, POOL_WINGS, 3)
+    for (i, wing) in [(0u64, 0u64), (1, 0), (2, 1)] { made.u64(POOL_WINGS + i * 8, ROOM_WINGS[wing]) }
+    for (i, planes, flying) in [(0u64, 3i32, 2u32), (1, 1, 1)] {
+        let wing = ROOM_WINGS[i]
+        let mission = wing + engine.parts.AirWing.MISSION.offset
+        made.table(mission, engine.parts.AirMission.VTABLE_RVA)
+        made.u32(mission + engine.parts.AirMission.CURRENT_TYPE.offset, 2)
+        made.u32(mission + engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset, flying)
+        made.u8(mission + engine.parts.AirMission.CONTEXT_MODE.offset, 2)
+        made.u64(mission + engine.parts.AirMission.REGION.offset, 0)
+        made.i32(wing + engine.parts.AirWing.PLANE_COUNT.offset, planes)
+        made.i64(wing + engine.parts.AirWing.BASE_FUEL.original, 100_000)
+        made.u64(wing + engine.parts.AirWing.ACE_REFERENCE.offset, 0)
+        made.i32(wing + engine.parts.AirWing.COUNTRY_OVERRIDE.original, 5)
+    }
+    for slot in 1..3u32 { made.list(country_at(slot) + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0, 0) }
+    made.list(BASE + engine.parts.AirFuelDefines.MISSION_COSTS_RVA.at, DECK_COSTS, 19)
+    for i in 0..19u64 { made.i64(DECK_COSTS + i * 8, if i == 1 { 200_000 } else if i == 18 { 9_000_000 } else { 100_000 }) }
+    made.i64(BASE + engine.parts.AirFuelDefines.AIR_WEIGHT_RVA.at, 100_000)
+    // Nobody else is on a ship, and this ship is gone.
+    made.references([((1u64 << 32) | 51, DECK_SHIP)])
+    made
+}
+priv fn deck_of(made: Made) -> (RegistrationWalk, RegistrationBuffers, CarrierRows) fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let rows: Vec<AirBaseRow> = []
+        AirBase.walk(GAME, mut rows)?
+        let countries = engine.country.CountryReader.new(GAME)?
+        let carrier = CarrierCapture.new(GAME, countries)
+        let buffers = RegistrationBuffers {}
+        let none = NoReuse {}
+        let walk = AirBase.walk_registrations_with_carrier(GAME, mut buffers, rows, mut carrier, SlotMode {}, mut none)
+        (walk, buffers, carrier.rows)
+    }
+}
+priv const DECK_SPAN: engine.memory.Span = engine.memory.Span { start: 0, length: 1 }
+
+test "what a page of a carrier asks comes with the same walk" {
+    let made = deck_game()
+    let (walk, found, deck) = deck_of(made)?
+    let (plain, bare) = registered(made, false)
+    assert walk == plain && found.registrations == bare.registrations && found.wings == bare.wings && found.wings.len() == 3
+    assert deck.bases.len() == 1 && deck.bases[0].base == SHIP_BASE_ID && deck.bases[0].host_name == .Ok(engine.memory.Span { start: 0, length: 0 })
+    assert deck.bases[0].countries == .Ok(engine.memory.Span { start: 0, length: 2 }) && deck.countries == [CountryOccurrence { country: 0, slot: 0 }, CountryOccurrence { country: 9, slot: 2 }]
+    assert deck.registrations[0].fuel == ContainerFuel { demand: .Ok(-7), allocated: .Ok(11) } && deck.registrations[1].fuel == ContainerFuel { demand: .Ok(23), allocated: .Ok(29) }
+    assert deck.registrations[0].pools == .Ok(DECK_SPAN) && deck.registrations[1].country == 9 && deck.registrations[1].pools == .Ok(engine.memory.Span { start: 1, length: 1 })
+    assert deck.pools[0].type_index == std.i32.MIN && deck.pools[0].subunit_index == 1 && deck.pools[0].wings_len == 3
+    assert deck.pools[0].fuel == AirFuelInputsPacket { current: .Some(1_000_000), maximum: .Some(1_400_000) }
+    // Nobody's kind of plane, and a pool without wings burns nothing.
+    assert deck.pools[1].type_index == -17 && deck.pools[1].subunit_index == 0 && deck.pools[1].fuel == AirFuelInputsPacket { current: .Some(0), maximum: .Some(0) }
+}
+
+test "a fault in the fuel leaves the planes, and a fault in the planes leaves the ship's name" {
+    let made = deck_game()
+    made.forget(ROOM_WINGS[0] + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.REGION.offset)
+    let (walk, _, deck) = deck_of(made)?
+    assert walk.outcome == engine.memory.Outcome.Rows(2) && deck.registrations[0].pools == .Ok(DECK_SPAN)
+    assert deck.pools[0].fuel.current.is_none() && deck.pools[0].fuel.current_failure.is_some() && deck.pools[0].fuel.maximum == Option.Some(1_400_000)
+    assert deck.pools[1].fuel.current == Option.Some(0)
+    let broken = deck_game()
+    broken.u32(SHIP_BASE + engine.parts.AirBase.COUNTRY_CONTAINERS.offset + 12, 5)
+    broken.u32(SHIP_BASE + engine.parts.AirBase.COUNTRY_CONTAINERS.offset + 8, 4)
+    let (lost_walk, _, bare) = deck_of(broken)?
+    assert lost_walk.outcome is .Unavailable(_) && bare.bases[0].host_name.is_ok() && bare.bases[0].countries.is_err() && bare.registrations.len() == 0
+}
+
+/// What is known of the second pool, whose kind of plane lies at `kind`.
+priv fn pool_at(made: Made, count: u32) -> CarrierPool fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(GAME)?
+        let resolved = Resolved.new()
+        let database = PoolDatabase.new()
+        let room = IndexedContainer { base: SHIP_BASE_ID, pointer: ROOMS[1], country: 9, slot: 2 }
+        AirBase.state_pool(room, ROOM_POOLS[1], engine.memory.List { data: 0xdead_0000, count }, 17, countries, mut resolved, mut database)?
+    }
+}
+priv fn pool_game() -> Made {
+    let made = deck_game()
+    made.u64(ROOM_POOLS[1] + engine.parts.AirWingPool.DEFINITION.offset, DECK_KINDS[0])
+    made
+}
+
+test "a pool is known without a look at its wings" {
+    for count in [0u32, 3] {
+        let pool = pool_at(pool_game(), count)?
+        assert pool.wings_start == 17 && pool.wings_len == count && pool.type_index == std.i32.MIN && pool.subunit_index == 1
+    }
+}
+
+test "a pool of another base or country, or of a kind that the game does not list, is refused" {
+    let made = pool_game()
+    let base = ROOM_POOLS[1] + engine.parts.AirWingPool.AIR_BASE_REFERENCE.offset
+    let definition = ROOM_POOLS[1] + engine.parts.AirWingPool.DEFINITION.offset
+    made.u64(base, SHIP_BASE_ID ^ (1u64 << 32))
+    assert why(try pool_at(made, 0)) == "carrier registered pool belongs to another base"
+    made.u64(base, SHIP_BASE_ID)
+    made.u32(DECK_AIRS[1] + engine.world.StrategicAir.COUNTRY.offset, 5)
+    assert why(try pool_at(made, 0)) == "carrier registered pool country differs from its container"
+    made.u32(DECK_AIRS[1] + engine.world.StrategicAir.COUNTRY.offset, 2)
+    made.u32(DECK_KINDS[1] + engine.army.SubUnitDefinition.TOKEN.offset, 988)
+    assert why(try pool_at(made, 0)) == "carrier pool definition differs from its content database entry"
+    made.u64(definition, DECK_KINDS[2])
+    let none = pool_at(made, 0)?
+    assert none.type_index == -17 && none.subunit_index == 0
+    made.u64(DECK_ENTRIES, DECK_KINDS[0])
+    assert why(try pool_at(made, 0)) == "carrier null definition differs from the native content singleton"
+    made.u64(DECK_ENTRIES, DECK_KINDS[2])
+    made.u8(DECK_KINDS[2] + engine.army.SubUnitDefinition.IS_REAL.offset, 2)
+    assert why(try pool_at(made, 0)) == "carrier pool definition identity mismatch"
+}
+
+test "a kind of plane is told by its place in the game's list, not by its keyword" {
+    let made = pool_game()
+    let twin: u64 = 0x5a_0000
+    made.list(DECK_DATABASE + engine.army.SubUnitDefinitionDatabase.ENTRIES, DECK_ENTRIES, 3)
+    made.u64(DECK_ENTRIES + 16, twin)
+    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, 2)
+    for token in [987u32, 0] {
+        made.kind_of_plane(DECK_KINDS[0], true, token)
+        made.kind_of_plane(twin, true, token)
+        assert pool_at(made, 0)?.subunit_index == 2
+    }
+}
+
+priv fn host_of(made: Made, host: u64) -> (engine.memory.Span, Vec<u8>) fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let references = engine.equipment.ScopedResolver.new()
+        let names: Vec<u8> = [0x7f, 0x7f, 0x7f]
+        let source = AirBaseRow { id: SHIP_BASE_ID, state: .None, province: .None, host, capacity: 0, kind: 0 }
+        let name = host_name(source, mut references, mut names)?
+        (name, names)
+    }
+}
+
+test "a base without a ship has an empty name, and a ship that cannot be found has none" {
+    let made = deck_game()
+    assert host_of(made, 0)?.0.length == 0 && host_of(made, DECK_HOST)?.0.length == 0
+    made.forget(BASE + engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + 51 * 8)
+    assert (try host_of(made, DECK_HOST)).is_err()
+}
+
+test "a ship's name is taken as the game keeps it, if it is that ship" {
+    let made = deck_game()
+    let text = std.bytes.of_str("A retained carrier name in the current language")
+    text[18] = 0
+    made.references([(DECK_HOST, DECK_SHIP)])
+    made.table(DECK_SHIP, engine.ship.Ship.VTABLE_RVA)
+    made.u64(DECK_SHIP + engine.ship.Ship.HANDLE.offset, DECK_HOST)
+    made.u64(DECK_SHIP + engine.ship.Ship.NAME_MEMBER.original, DECK_NAME)
+    made.zeros(DECK_NAME, 0x80)
+    made.table(DECK_NAME, engine.army.NameGroupMember.VTABLE_RVA)
+    made.far_text(DECK_NAME + engine.army.NameGroupMember.CACHED_NAME.offset, 0x5b_0000, text)
+    let (name, names) = host_of(made, DECK_HOST)?
+    assert name == engine.memory.Span { start: 3, length: text.len() } && names[3..].to_vec() == text
+    made.u64(DECK_SHIP + engine.ship.Ship.HANDLE.offset, DECK_HOST ^ (1u64 << 32))
+    assert (try host_of(made, DECK_HOST)).is_err()
+}
