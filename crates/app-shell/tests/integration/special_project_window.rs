@@ -113,12 +113,12 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     texts.rebind(&whole, &renewed);
     texts.keep([&renewed, &other].into_iter());
     assert!(Arc::ptr_eq(&text, &texts.of(&renewed).text(handle.facts()).unwrap()), "the reader that takes the open one's place, when its analytics arrive, takes what was kept too");
-    let before = texts.of(&other).text(handle.facts()).unwrap();
+    let old_content = texts.of(&other).text(handle.facts()).unwrap();
     handle.facts().definitions.release_caches();
     let changed = Arc::new(app_shell::io::open(&path, &app_state::session::Joins::new()).unwrap().1);
     changed.reload_content();
     texts.rebind(&other, &changed);
-    assert!(!Arc::ptr_eq(&before, &texts.of(&changed).text(handle.facts()).unwrap()), "but not when the game's content has changed with them");
+    assert!(!Arc::ptr_eq(&old_content, &texts.of(&changed).text(handle.facts()).unwrap()), "but not when the game's content has changed with them");
     let kept = Arc::downgrade(&text);
     drop((text, owner));
     texts.keep([&other].into_iter());
