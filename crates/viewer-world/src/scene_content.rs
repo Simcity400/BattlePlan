@@ -46,6 +46,7 @@ pub struct TerrainParts<T> {
     pub atlas: T,
     pub atlas_normal: T,
     pub colormap: T,
+    pub tint_of_visual_mods: bool,
     pub city_lights: T,
     pub snow: T,
     pub mud_diffuse: T,

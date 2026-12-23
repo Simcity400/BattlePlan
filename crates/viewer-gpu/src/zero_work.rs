@@ -53,6 +53,10 @@ const COLOUR_LAYERS: [Function; 3] = [
     },
 ];
 
+pub fn checked(program: &Program) -> bool {
+    [LAND, WATER].iter().any(|checked| checked.effect == program.effect && checked.is(program))
+}
+
 pub fn edit(program: &Program, technique: &Technique) -> Option<Program> {
     let checked = [LAND, WATER].into_iter().find(|checked| {
         program.effect == checked.effect && technique.name.eq_ignore_ascii_case(checked.technique)
