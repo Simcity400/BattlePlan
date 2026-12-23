@@ -208,10 +208,6 @@ impl Town {
     fn pixels(rgba: &[u8]) -> usize {
         rgba.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180).count()
     }
-
-    fn pictured(path: &std::path::Path) -> usize {
-        Self::pixels(&app_capture::Shot::read_png(path).unwrap().rgba)
-    }
 }
 
 #[test]
