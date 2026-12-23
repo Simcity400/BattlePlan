@@ -1,7 +1,8 @@
 """Puts one wrong value after another into the package and checks that the comparison finds each.
 
-usage: python wrong.py TREE RUST WORK CHECKOUT FONTS       TREE: a copy of this repository that may be changed (`git archive`);
-                                                           the rest as for compare.py. Builds with `blood` from the PATH.
+usage: python wrong.py TREE RUST WORK CHECKOUT FONTS [NAME] TREE: a copy of this repository that may be changed (`git archive`);
+                                                           the rest as for compare.py. Builds with `blood` from the PATH. NAME: only the
+                                                           wrong values whose name begins so.
 """
 from pathlib import Path
 import subprocess
@@ -22,6 +23,7 @@ WRONG = [
     ("native: how the place of a mark is rounded", "native/shaper.cc", "static float &operator+=(float &place, glyph_change change) { return place += change.exact; }", "static float &operator+=(float &place, glyph_change change) { return place += (hb_position_t) change; }", "lay"),
     ("native: the order of a folder", "native/folder.c", "if (kind) add(n, kind, entry->d_name);", "if (kind && entry->d_name[0] != 'D') add(n, kind, entry->d_name);", "names"),
 ]
+WRONG = [one for one in WRONG if one[0].startswith((sys.argv[6:] or [""])[0])]
 missed = 0
 for what, name, right, wrong, part in WRONG:
     file = package / name
