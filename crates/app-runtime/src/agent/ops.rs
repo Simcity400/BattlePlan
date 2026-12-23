@@ -514,7 +514,7 @@ impl Operator<'_> {
             pictured = false;
             waiting.push(json!({ "widget": 0, "title": "Analytics", "reason": app_details::native::ANALYTICS_UPDATING }));
         }
-        let windows = shell.windows_awaited();
+        let windows = shell.windows_awaited(self.frames.window());
         pictured &= windows.is_empty();
         waiting.extend(windows.into_iter().map(|reason| json!({ "widget": 0, "title": "Window", "reason": reason })));
         (pictured, waiting)
@@ -833,12 +833,15 @@ impl Operator<'_> {
         loop {
             let shell = self.frames.view();
             let Some(file) = shell.agent_file.as_ref().filter(|file| file.asked) else { return Ok(()) };
-            let Some(path) = file.path.clone().filter(|_| file.refused.is_none()) else { return Ok(()) };
+            if file.answers_due == 0 && (file.path.is_none() || file.refused.is_some()) {
+                return Ok(());
+            }
+            let path = file.path.clone().unwrap_or_default();
             let slot = shell.app.campaigns().holding(&path).and_then(|role| shell.app.campaigns().slot(role));
             let refused = shell.app.notices().about(&app_state::notice::About::Fact(app_state::app::FOLDER_REFUSED.into())).map(|notice| notice.text.clone());
             let chosen = file.folder.is_none_or(|folder| folder.get(shell.app.settings().value()) == Some(&path));
             let ended = match (shell.app.files().state(), slot.map(app_state::session::Slot::state)) {
-                _ if !file.taken => None,
+                _ if file.answers_due > 0 => None,
                 (Files::Busy { .. }, _) if file.job => None,
                 (Files::Failed { why, .. }, _) if file.job => Some(Err(why.clone())),
                 (_, Some(Campaign::Opening { .. })) => None,

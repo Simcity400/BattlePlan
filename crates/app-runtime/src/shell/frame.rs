@@ -71,7 +71,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     shell.follow_resources();
     shell.follow_game_settings();
     shell.follow_visual_mods(false);
-    let sample = shell.app.sample();
+    let sample = shell.drawn_sample();
     let location = shell.app.page();
     shell.battles_pass(dt, input.clock_held);
     let borrow = if shell.details_shown() { shell.battles.borrow_map(shell.app.details()) } else { app_state::map::Borrow::None };

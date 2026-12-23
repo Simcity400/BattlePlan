@@ -194,7 +194,8 @@ fn a_file_window_never_opens_and_takes_the_file_it_is_given() {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "mine", "a path that is refused is never written: {more:?}");
     }
     let made = root.path.join("made.json");
-    app.run(&["app", "click", "Export Theme: New Theme", "--file", made.to_str().unwrap()]);
+    let (_, exported) = cli(&root, &["app", "click", "Export Theme: New Theme", "--file", made.to_str().unwrap(), "--session", "default"]);
+    assert_eq!((&exported["ok"], &exported["warnings"], made.is_file()), (&json!(true), &Value::Null, true), "{exported}");
     assert!(std::fs::read_to_string(&made).unwrap().contains("battleplan-theme"));
 }
 

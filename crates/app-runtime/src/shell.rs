@@ -512,7 +512,7 @@ pub(crate) struct AgentFile {
     pub unwritable: Option<app_agent::Failure>,
     pub asked: bool,
     pub refused: Option<app_agent::Failure>,
-    pub taken: bool,
+    pub answers_due: u32,
     pub job: bool,
     pub folder: Option<crate::settings_page::Folder>,
 }
@@ -3023,6 +3023,7 @@ impl Shell {
         use crate::io::Picker;
         let Some(file) = &mut self.agent_file else { return Picker::Window };
         file.asked = true;
+        file.answers_due += 1;
         if writes && file.path.is_some() && (file.refused.is_some() || file.unwritable.is_some()) {
             file.refused = file.refused.take().or_else(|| file.unwritable.take());
             return Picker::Given(None);
@@ -4426,7 +4427,7 @@ impl Shell {
         let bar = (self.popout_central.top() * chrome_ppp).round().max(0.0) as u32;
         let bar = if full_screen { 0 } else { bar.min(frame.size[1].saturating_sub(1)) };
         let area = embed::Area { x: 0, y: bar, width: frame.size[0], height: frame.size[1] - bar };
-        self.map_pass(self.app.sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
+        self.map_pass(self.drawn_sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
         if open && !over_chrome && out.platform.cursor_icon == egui::CursorIcon::Default {
             out.platform.cursor_icon = self.map_cursor;
         }
@@ -4536,7 +4537,6 @@ impl Shell {
             let request = match crate::map::battle_request(selection, clock, held.ending.as_ref()) {
                 Ok(request) => request,
                 Err(why) => {
-                    held.failed = true;
                     held.note = Some(why);
                     continue;
                 }
@@ -5101,12 +5101,22 @@ impl Shell {
         out
     }
 
-    pub(crate) fn windows_awaited(&self) -> Vec<String> {
-        let time_runs = !self.clock_held && (self.app.sample().is_some_and(|sample| sample.playing) || self.battles.playing());
+    fn drawn_sample(&self) -> Option<playback_clock::Sample> {
+        self.app.sample().map(|sample| playback_clock::Sample { playing: sample.playing && !self.clock_held, ..sample })
+    }
+
+    pub(crate) fn lent_hour(&self) -> Option<i32> {
+        let lent = self.details_shown() && self.app.map_place() != Some(MapSurface::PopOut);
+        lent.then(|| self.battles.lend(self.app.details())).flatten().map(|lend| lend.sample.hour())
+    }
+
+    pub(crate) fn windows_awaited(&self, clock_runs_on: bool) -> Vec<String> {
+        let playing = self.app.sample().is_some_and(|sample| sample.playing) || self.battles.playing();
         if !self.details_shown() {
             Vec::new()
-        } else if time_runs {
-            self.battles.animating().then(|| crate::details::battle::APPEARING.to_owned()).into_iter().collect()
+        } else if clock_runs_on && playing {
+            let opening = self.battles.opening() || self.games.opening() || self.leaders.opening() || self.reader_windows.opening();
+            opening.then(|| "a window is still opening".to_owned()).into_iter().collect()
         } else {
             self.windows_unfinished()
         }
