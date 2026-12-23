@@ -564,6 +564,7 @@ impl Stockpile {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.designs.forget();
+        self.classified = None;
         self.sums = Sums::default();
         self.refused = true;
         self.series_dark = true;

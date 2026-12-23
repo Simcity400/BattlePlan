@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::Arc;
 
+use dataset::fold::Seed;
 use dataset::level::{Held, Population, RECORDED};
 use dataset::stream::{Dark, Decoder};
 use dataset::{Facts, Instance, Registration, fold};
@@ -34,7 +35,7 @@ fn readable(stood: &Stood) -> bool {
     matches!(stood, Stood::Held { standing: Standing::Complete | Standing::Truncated { .. }, .. })
 }
 
-fn pieces_of(standings: &[recording::Standings]) -> Vec<Piece> {
+fn pieces_of(standings: &[recording::Standings], over_a_period: bool) -> Vec<Piece> {
     let mut at = vec![0usize; standings.len()];
     let mut out: Vec<Piece> = Vec::new();
     loop {
@@ -48,7 +49,7 @@ fn pieces_of(standings: &[recording::Standings]) -> Vec<Piece> {
         if first <= last {
             let run = held.iter().map(|run| run_of(&run.stood)).collect::<Option<Vec<_>>>().and_then(|runs| runs.first().copied());
             match out.last_mut() {
-                Some(before) if before.last.checked_add(1) == Some(first) && before.run == run => before.last = last,
+                Some(before) if before.last.checked_add(1) == Some(first) && before.run == run && (!over_a_period || run.is_none()) => before.last = last,
                 _ => out.push(Piece { first, last, run }),
             }
         }
@@ -180,6 +181,11 @@ struct Following<'a> {
 }
 
 impl Following<'_> {
+    fn wake(&self, after: i32, through: i32) -> Option<i32> {
+        let own = self.fold.next_wake().filter(|&wake| wake != i32::MIN && wake > after && wake <= through);
+        own.into_iter().chain(self.driver.next_identity(after, through)).min()
+    }
+
     fn begin(&mut self, hour: i32) -> io::Result<()> {
         self.store.begin_hour(hour, &[])?;
         for (table, ..) in self.tables {
@@ -290,7 +296,7 @@ fn run_chunk(
     loop {
         let next = events.peek().map(|event| event.hour).into_iter().chain(loads.peek().map(|load| load.hour)).min();
         let until = next.map_or(last, |hour| hour - 1);
-        while let Some(wake) = following.fold.next_wake().filter(|&wake| wake != i32::MIN && wake > before && wake <= until) {
+        while let Some(wake) = following.wake(before, until) {
             if generation.load() != expected {
                 return Ok(None);
             }
@@ -365,7 +371,8 @@ pub fn timeline_with_warmup(
     let threads = i32::try_from(job_priority::usable_processors()).unwrap_or(i32::MAX).max(1);
     let hours = CHUNK_HOURS.max((through - scan_from) / threads.saturating_mul(2));
     let mut tasks: Vec<(i32, i32, i32, bool)> = Vec::new();
-    for piece in pieces_of(&standings).into_iter().filter(|piece| piece.last >= from) {
+    let over_a_period = warmup > i32::from(registration.seed() == Seed::HourBefore);
+    for piece in pieces_of(&standings, over_a_period).into_iter().filter(|piece| piece.last >= from) {
         let mut next = piece.first.max(from);
         if piece.run.is_none() {
             tasks.push((next, next, piece.last, false));
