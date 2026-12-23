@@ -12,7 +12,7 @@ blood/e2e/NAME/CASE.json is one script:
 
 "size" is in points, so every look shows the same layout. A step is a command of battleplan-cli, word by word, run in a headless session of its own profile. The app's time stands
 still between commands and runs in equal steps inside `app wait --seconds`, so moving things look the same in every run.
-A picture is kept only when the map reports itself whole and two pictures in a row are the same.
+A picture is kept only when the map reports itself whole and the picture stays the same.
 The map's own moving parts, water, clouds, markers, follow the wall's clock in the app as it ships. With
 BATTLEPLAN_REFERENCE_CLOCK in the environment, which this tool sets, they start at second 10 and move only while
 `app wait --seconds` runs. The Rust side is therefore the exporter's build of the app, and ours has to do the same.
@@ -57,8 +57,9 @@ LOOKS = ("dark@1", "light@1.5")
 SIZE = (1500, 950)
 MINUTES = 15
 ROWS_FAR = 80
-REST = 120
+REST = 180
 LOOK_AGAIN = 0.5
+QUIET_ON_MAP = 8
 HIDDEN = {"build", "started", "pid", "bytes", "waitedSeconds", "generation", "ref", "path", "folder", "out", "gpu"}
 KEPT_STATE = ("documents", "tooltips", "copied", "focus", "appearanceInUse", "themeInUse", "map")
 UNSTEADY = {"given", "opened", "revived", "destroyed", "ending", "popoutDrawn", "revision", "memory", "seconds"}
@@ -146,16 +147,17 @@ class App:
             time.sleep(LOOK_AGAIN)
 
     def still(self):
-        """A picture that is the same twice in a row with half a second between, while the app's own time stands: what was
-        still being read when the last step ended has arrived."""
+        """A picture that stays the same for a while, while the app's own time stands: what was still being read when the
+        last step ended has arrived. On the map, pieces come in one by one, some of them seconds after the others."""
         self.map_whole()
-        until, last = time.monotonic() + REST, None
+        until, last, same = time.monotonic() + REST, None, 0
         while True:
             shot = Path(self.told(["app", "shot", "--session", "e2e"], keep=False)["path"]).read_bytes()
-            if shot == last:
+            same = same + 1 if shot == last else 0
+            if same == (QUIET_ON_MAP if self.on_map else 1):
                 return shot
             if time.monotonic() > until:
-                raise Refused(f"the picture still changed after {REST} s")
+                raise Refused(f"the picture still changed after {REST} s: {agree.picture(shot, last, 'the last two')}")
             last = shot
             time.sleep(LOOK_AGAIN)
 
