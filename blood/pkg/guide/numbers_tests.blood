@@ -1,0 +1,23 @@
+/// Where `std` and Rust part without an error.
+namespace guide.numbers
+
+test "numbers and texts as Rust writes and reads them" {
+    let whole: str = ""
+    game.text.push_display(mut whole, 1e21)
+    assert whole == "1000000000000000000000" && "${1e21f64}" == "1e21"
+    assert game.text.fixed(0.125, 2) == "0.12" && std.text.fmt_f64_fixed(0.125, 2) == "0.13"
+    assert game.number.rem_euclid(-7, -3) == 2 && (-7i64).rem_floor(-3) == -1
+    assert game.number.total_cmp(-0.0, 0.0) is .Less && std.Ord.cmp(-0.0f64, 0.0f64) is .Equal
+    assert game.text.trim("\u{a0}a ") == "a" && std.text.trim("\u{a0}a ") == "\u{a0}a"
+    assert game.text.upper("Straße") == "STRASSE" && std.text.upper("Straße") == "STRAßE"
+    assert std.text.ascii_lower_str("ÀB") == "Àb" && std.text.eq_ignore_ascii_case("éA", "éa") && !std.text.eq_ignore_ascii_case("é", "É")
+    assert game.text.lines("a\r") == ["a\r"] && std.text.lines("a\r") == ["a"]
+    assert game.text.quoted("a\u{1b}") == "\"a\\u{1b}\"" && std.text.fmt_quoted("a\u{1b}") == "\"a\\x1b\""
+}
+
+test "a copy is whole or stops" {
+    let to: [u8; 4] = [0; 4]
+    sys.bytes.copy(mut to[1..3], b"ab")
+    assert to == [0, 'a', 'b', 0]
+    assert std.slice.copy_from(mut to[0..1], b"xyz") == 1       // two bytes are lost without a word
+}
