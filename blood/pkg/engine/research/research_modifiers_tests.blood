@@ -1,0 +1,455 @@
+namespace engine.research
+
+priv const SPEED_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const SPEED_NEWEST: exe.sites.Synthetic = exe.sites.Synthetic { is_postern_1_20_2: true }
+priv const WORLD: u64 = 0x1000
+priv const NATION: u64 = 0x3000
+priv const NATION_STATUS: u64 = 0x5000
+priv const TECH: u64 = 0x6000
+priv const TECH_TEMPLATE: u64 = 0x7000
+priv const METADATA: u64 = 0x10000
+priv const OWN_MODIFIERS: u64 = NATION + engine.parts.Country.MODIFIER_ACCUMULATOR.offset
+priv const SETTINGS: ResearchModifiersContext = ResearchModifiersContext { minimum: 10_000, license: 20_000, sharing_maximum: 50_000, ahead_factor: 200_000 }
+
+/// One country, known by the numbers 1 and 2.
+priv fn one_nation() -> engine.country.Made {
+    let made = engine.country.Made.new(WORLD, 0x40000)
+    made.put_list(WORLD + engine.world.GameState.COUNTRIES.offset, 0x2000, 3)
+    made.put_list(WORLD + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 3)
+    for id in 1..3u64 {
+        made.put_64(0x2000 + id * 8, NATION)
+        made.put_32(0x2100 + id * 4, 1)
+    }
+    put_nation(mut made, NATION, NATION_STATUS, 1)
+    made.put_elsewhere(engine.world.ModifierDefinition.TABLE_RVA.at, METADATA)
+    made
+}
+priv fn put_nation(mut made: engine.country.Made, at: u64, status: u64, id: u32) {
+    made.put_table(at, engine.country.Country.VTABLE_RVA)
+    made.put_32(at + engine.country.Country.ID.offset, id)
+    made.put_64(at + engine.country.Country.TECHNOLOGY_STATUS.offset, status)
+    made.put_table(status, TechnologyStatus.VTABLE_RVA)
+    made.put_64(status + TechnologyStatus.COUNTRY.offset, at)
+}
+priv fn put_modifier(mut made: engine.country.Made, at: u64, storage: u64, key: u32, raw: i64) {
+    made.put_list(at, storage, 1)
+    made.put_32(storage, key)
+    made.put_i64(storage + 8, raw)
+}
+/// The list of the country's technologies with the one in the slot.
+priv fn put_own_technology(mut made: engine.country.Made) {
+    made.put_list(NATION_STATUS + TechnologyStatus.TECHNOLOGIES.offset, 0x8400, 1)
+    made.put_64(0x8400, TECH)
+    made.put_table(TECH, Technology.VTABLE_RVA)
+    made.put_32(TECH + Technology.DEFINITION_INDEX.offset, 7)
+    made.put_64(TECH + Technology.STATUS.offset, NATION_STATUS)
+    made.put_64(TECH + Technology.TEMPLATE.offset, TECH_TEMPLATE)
+    made.put_i32(TECH + Technology.LEVEL.offset, 1)
+}
+
+priv fn busy_slot() -> ResearchInputsRow {
+    let slot = ResearchSlotRow { country: 1, index: 0, technology_handle: 7, database_index: 0, technology_present: 1, research_speed_raw: 0, banked_days_raw: 0, applied_days_raw: 0 }
+    ResearchInputsRow { technology_pointer: TECH, template_pointer: TECH_TEMPLATE, template_year: 1938, template_index: 1, template_max_level: 1, ..idle_row(slot, NATION_STATUS, ResearchInputsContext { cost_scale_raw: 0, cost_debug: 0 }) }
+}
+
+priv fn speed_in(made: engine.country.Made, place: exe.sites.Synthetic, inputs: [ResearchInputsRow], has_roster: bool) -> (str, Vec<ResearchModifiersRow>) {
+    let rows: Vec<ResearchModifiersRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(place), engine.memory.Known.Nothing } {
+        let witnesses = ResearchModifiersSharingWitnesses.new()
+        why = match (try engine.country.CountryReader.new(WORLD)) {
+            .Err(refusal) => refusal.why.clone()
+            .Ok(countries) => {
+                let nation = engine.memory.Country { pointer: NATION, id: 1, canonical_slot: 1 }
+                engine.country.why(try ResearchModifiers.walk_country(countries, nation, .Ok(SETTINGS), inputs, has_roster, mut witnesses, mut rows))
+            }
+        }
+    }
+    (why, rows)
+}
+priv fn speeds(made: engine.country.Made) -> (str, Vec<ResearchModifiersRow>) { speed_in(made, SPEED_HERE, [busy_slot()], false) }
+/// The rows of one kind.
+priv fn of_kind(rows: [ResearchModifiersRow], kind: ResearchModifiersKind) -> Vec<ResearchModifiersRow> { [row.clone() for row in rows if row.kind == kind] }
+priv fn raw_of(rows: [ResearchModifiersRow], kind: ResearchModifiersKind) -> Option<i64> {
+    for row in rows { if row.kind == kind { return .Some(row.raw) } }
+    .None
+}
+
+test "a technology in a slot gives twelve rows, and an idle country none" {
+    let made = one_nation()
+    made.put_i64(TECH + CATEGORY_SPEED.offset, -25_001)
+    made.put_i64(TECH + DESIGN_TEAM_SPEED.offset, 12_345)
+    made.put_8(TECH + USES_EXPERIENCE.offset, 2)
+    made.put_i64(TECH_TEMPLATE + TEMPLATE_EXPERIENCE_SPEED.offset, 100_003)
+    let (why, rows) = speeds(made)
+    assert why == ""
+    assert rows.len() == 12
+    assert (raw_of(rows, .CategorySpeed), raw_of(rows, .DesignTeam), raw_of(rows, .Experience)) == (.Some(-25_001), .Some(12_345), .Some(100_003))
+    assert (raw_of(rows, .License), raw_of(rows, .Scientist), raw_of(rows, .Year)) == (.Some(0), .Some(0), .Some(1938))
+    assert (raw_of(rows, .AheadFactor), raw_of(rows, .MinimumSpeed), raw_of(rows, .SharingMaximum)) == (.Some(200_000), .Some(10_000), .Some(50_000))
+    let idle = busy_slot()
+    idle.slot.technology_present = 0
+    // Nothing of the country is looked at.
+    let (nothing, none) = speed_in(made.without(NATION_STATUS, 0x200).without(TECH, 0x1000), SPEED_HERE, [idle], false)
+    assert (nothing, none.len()) == ("", 0)
+}
+
+test "every value that cannot be read refuses the rows" {
+    let made = one_nation()
+    made.put_8(TECH + USES_EXPERIENCE.offset, 1)
+    for (at, reason) in [
+        (OWN_MODIFIERS, "research modifier array unreadable")
+        (OWN_MODIFIERS + 0x18, "research modifier array unreadable")
+        (NATION_STATUS + TechnologyStatus.SHARING_GROUPS.offset, "research modifier array unreadable")
+        (TECH + CATEGORY_SPEED.offset, "research modifier operands unreadable")
+        (TECH + DESIGN_TEAM.offset, "research modifier operands unreadable")
+        (TECH + IDEA_SOURCES.offset, "research modifier operands unreadable")
+        (TECH_TEMPLATE + TEMPLATE_EXPERIENCE_SPEED.offset, "research XP modifier unreadable")
+    ] { assert speeds(made.without(at, 8)).0 == reason }
+}
+
+test "the groups of an idle country are listed when they are asked for, each time it is named" {
+    let made = one_nation()
+    let count: u64 = 5_000
+    let pointers = made.alloc(count * 8)
+    let group = made.alloc(16)
+    made.put_list(NATION_STATUS + TechnologyStatus.SHARING_GROUPS.offset, pointers, count.to_u32())
+    made.put_table(group, FACTION_SHARING_VTABLE_RVA)
+    made.put_32(group + 8, 19)
+    for i in 0..count { made.put_64(pointers + i * 8, group) }
+    let idle = busy_slot()
+    idle.slot.technology_present = 0
+    let slots = [idle]
+    let cut = made.without(group + 12, 4).without(OWN_MODIFIERS, 16)
+    assert speed_in(cut, SPEED_HERE, slots, false).1.len() == 0
+    let (why, rows) = speed_in(cut, SPEED_HERE, slots, true)
+    assert why == ""
+    assert rows.len() == count + 1
+    assert (rows[0].kind, rows[0].raw, rows[0].count) == (.SharingRoster, -1, 5_000u32)
+    for i in 1..rows.len() { assert (rows[i].kind, rows[i].index, rows[i].raw) == (.SharingRoster, NO_SLOT, 19) }
+    made.put_table(group, TechnologyStatus.VTABLE_RVA)
+    assert speed_in(made, SPEED_HERE, slots, true).0 == "scripted sharing group identity unsupported"
+}
+
+test "sources that name each other in a ring are refused, and a very deep tree is not" {
+    let made = one_nation()
+    made.put_list(OWN_MODIFIERS + 0x18, 0x8000, 1)
+    made.put_64(0x8000, OWN_MODIFIERS - 0x10)
+    assert speeds(made).0 == "research modifier source cycle"
+    let depth: u64 = 1_000
+    let first = made.alloc(depth * 0x100)
+    made.put_64(0x8000, first)
+    for i in 0..depth - 1 {
+        let node = first + i * 0x100
+        made.put_list(node + 0x28, node + 0x80, 1)
+        made.put_64(node + 0x80, node + 0x100)
+    }
+    assert speeds(made).0 == ""
+    let last = first + (depth - 1) * 0x100
+    made.put_list(last + 0x28, last + 0x80, 1)
+    made.put_64(last + 0x80, first)
+    assert speeds(made).0 == "research modifier source cycle"
+}
+
+test "the country's sources are listed once for all slots, with their sign and with what decides whether they count" {
+    let made = one_nation()
+    let key = game.values.modifier_keys.RESEARCH_SPEED_FACTOR
+    put_modifier(mut made, OWN_MODIFIERS, 0x8000, key, -12_000)
+    made.put_list(OWN_MODIFIERS + 0x18, 0x8100, 1)
+    made.put_64(0x8100, 0x8200)
+    put_modifier(mut made, 0x8210, 0x8300, key, -12_000)
+    made.put_text(0x8258, b"slow_idea")
+    let second = busy_slot()
+    second.slot.index = 1
+    let slots = [busy_slot(), second]
+    let (why, rows) = speed_in(made, SPEED_HERE, slots, false)
+    assert why == ""
+    let sources = of_kind(rows, .CountrySource)
+    assert sources.len() == 1
+    assert (sources[0].index, sources[0].raw) == (NO_SLOT, -12_000)
+    assert sources[0].name == b"slow_idea"
+    let flags = game.values.modifiers.CLAMP_MAXIMUM
+    made.put_32(METADATA + key.to_u64() * engine.world.ModifierDefinition.STRIDE + engine.world.ModifierDefinition.FLAGS.offset, flags)
+    let (_, limited) = speeds(made)
+    let speed = of_kind(limited, .CountrySpeed)[0].clone()
+    assert (speed.raw, speed.auxiliary) == (-12_000, 0)
+    let behind = [row.raw for row in limited if row.kind == .ModifierMetadata && row.source_id == speed.ordinal]
+    assert behind == [flags.to_i64()]
+}
+
+test "ideas and scripts that add to a technology are named" {
+    let made = one_nation()
+    made.put_list(TECH + IDEA_SOURCES.offset, 0x8000, 1)
+    made.put_64(0x8000, 0x8100)
+    made.put_i64(0x8100 + IDEA_AMOUNT_AT, -15_000)
+    made.put_64(0x8100 + IDEA_AT, 0x8200)
+    made.put_table(0x8200, engine.parts.Idea.VTABLE_RVA)
+    made.put_text(0x8200 + engine.parts.Idea.TOKEN.offset, b"idea_penalty")
+    made.put_list(TECH + IDEA_SOURCES.offset + SCRIPT_SOURCES_AT, 0x8400, 2)
+    for i in 0..2u64 { made.put_64(0x8400 + i * SCRIPT_STRIDE, 0x8500 + i * 0x100) }
+    made.put_text(0x8400 + SCRIPT_NAME_AT, b"script_bonus")
+    made.put_i64(0x8500 + SCRIPT_AMOUNT_AT, 25_000)
+    let (why, rows) = speeds(made)
+    assert why == ""
+    let ideas = of_kind(rows, .IdeaSource)
+    assert ideas.len() == 1
+    assert ideas[0].raw == -15_000 && ideas[0].name == b"idea_penalty"
+    // The second script adds nothing and is left out.
+    let scripts = of_kind(rows, .ScriptSource)
+    assert scripts.len() == 1
+    assert scripts[0].raw == 25_000 && scripts[0].name == b"script_bonus"
+    assert speeds(made.with_64(0x8200, 0)).0 == "research idea identity mismatch"
+}
+
+/// A country that holds a licence for the equipment of its technology, and has a scientist for its category.
+priv fn licensed_nation() -> engine.country.Made {
+    let made = one_nation()
+    made.put_list(TECH + TECHNOLOGY_EQUIPMENT.offset, 0x8000, 1)
+    made.put_64(0x8000, 0x8100)
+    made.put_64(NATION + engine.country.Country.PRODUCTION_STATUS.offset, 0x9000)
+    made.put_list(0x9000 + PRODUCTION_LICENSES_AT, 0x9200, 1)
+    made.put_64(0x9200, 0x9300)
+    made.put_64(0x9300 + engine.equipment.EquipmentVariant.DEFINITION.original, 0x8100)
+    made.put_list(TECH + IDEA_SOURCES.offset + CATEGORIES_AT, 0x9800, 1)
+    made.put_32(0x9800, 17)
+    put_scientists(mut made, 0)
+    made.put_8(0xa104, 1)
+    made.put_32(0xa108, 17)
+    made.put_i64(0xa110, 8_765)
+    made
+}
+/// The country's table of its scientists, empty. `overflow` is how far a key may lie behind its place.
+priv fn put_scientists(mut made: engine.country.Made, overflow: u8) {
+    made.put_64(NATION + engine.country.Country.PROGRAM_STATUS.offset, 0xa000)
+    made.put_table(0xa000, engine.equipment.ProgramStatus.VTABLE_RVA)
+    made.put_64(0xa008, engine.equipment.ProgramStatus.SECONDARY_VTABLE_RVA.at)
+    made.put_32(0xa010, 1)
+    made.put_64(0xa000 + SCIENTIST_MAP_AT, 0xa100)
+    made.put_8(0xa000 + SCIENTIST_MAP_AT + 16, overflow)
+}
+
+test "a licence and a scientist count only for the technology's own equipment and category" {
+    let made = licensed_nation()
+    let (why, rows) = speeds(made)
+    assert why == ""
+    assert (raw_of(rows, .License), raw_of(rows, .ScientistCategory), raw_of(rows, .Scientist)) == (.Some(20_000), .Some(8_765), .Some(1))
+    assert raw_of(speeds(made.with_32(0xa108, 18)).1, .ScientistCategory) == .Some(0)
+    let older = 0x9300 + engine.equipment.EquipmentVariant.DEFINITION.original
+    let newest = made.with_64(older + 8, 0x8200)
+    assert raw_of(speed_in(newest, SPEED_NEWEST, [busy_slot()], false).1, .License) == .Some(0)
+    newest.put_64(older, 0)
+    newest.put_64(older + 8, 0x8100)
+    assert raw_of(speed_in(newest, SPEED_NEWEST, [busy_slot()], false).1, .License) == .Some(20_000)
+    newest.put_64(older + 8, 0)
+    assert speed_in(newest, SPEED_NEWEST, [busy_slot()], false).0 == NO_POINTER
+}
+
+test "a scientist is named by his character, and one that is not his own is refused" {
+    let made = licensed_nation()
+    made.put_list(0xa118, 0xa200, 1)
+    made.put_64(0xa200, 0xb000)
+    made.put_table(0xb000, engine.equipment.Scientist.VTABLE_RVA)
+    made.put_64(0xb008, 0xc000)
+    put_modifier(mut made, 0xb000 + SCIENTIST_MODIFIERS_AT, 0xb200, game.values.modifier_keys.SCIENTIST_RESEARCH_BONUS_FACTOR, 50_000)
+    made.put_table(0xc000, engine.equipment.Character.VTABLE_RVA)
+    made.put_32(0xc000 + engine.equipment.Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+    made.put_32(0xc000 + engine.equipment.Character.ID.offset, 91)
+    made.put_64(0xc000 + engine.equipment.Character.SCIENTIST.offset, 0xb000)
+    made.put_text(0xc000 + engine.equipment.Character.TOKEN.offset, b"scientist_name")
+    let (why, rows) = speeds(made)
+    assert why == ""
+    let source = of_kind(rows, .ScientistSource)[0].clone()
+    assert (source.raw, source.source_id, source.count) == (50_000, 91u32, 17u32)
+    assert source.name == b"scientist_name"
+    assert raw_of(rows, .ScientistCategory) == .Some(8_765)
+    assert speeds(made.with_64(0xc000 + engine.equipment.Character.SCIENTIST.offset, 0xb100)).0 == "research scientist character identity mismatch"
+}
+
+test "categories that fall on one place of the table are both found" {
+    let made = one_nation()
+    made.put_list(TECH + IDEA_SOURCES.offset + CATEGORIES_AT, 0x9800, 2)
+    made.put_32(0x9800, 17)
+    made.put_32(0x9804, 18)
+    put_scientists(mut made, 1)
+    for (at, category, distance) in [(0xa100u64, 17u32, 1u8), (0xa100 + SCIENTIST_BUCKET, 18, 2)] {
+        made.put_8(at + 4, distance)
+        made.put_32(at + 8, category)
+        made.put_i64(at + 16, std.i64.MAX)
+    }
+    let (why, rows) = speeds(made)
+    assert why == ""
+    assert [(row.source_id, row.raw) for row in of_kind(rows, .ScientistCategory)] == [(17u32, std.i64.MAX), (18, std.i64.MAX)]
+    assert speeds(made.without(0xa100 + SCIENTIST_BUCKET, 8)).0 == "research scientist bucket unreadable"
+}
+
+/// A group of a faction with these members and as many bonuses.
+priv fn put_group(mut made: engine.country.Made, members: [u32], bonuses: [i64]) {
+    made.put_list(NATION_STATUS + TechnologyStatus.SHARING_GROUPS.offset, 0x8000, 1)
+    made.put_64(0x8000, 0x8100)
+    made.put_table(0x8100, FACTION_SHARING_VTABLE_RVA)
+    made.put_32(0x8100 + TechnologySharingGroup.ID.offset, 4)
+    made.put_i64(0x8100 + TechnologySharingGroup.BASE_BONUS.offset, 10_000)
+    let numbers = made.alloc(members.len() * 4)
+    let values = made.alloc(bonuses.len() * 8)
+    made.put_list(0x8100 + TechnologySharingGroup.MEMBERS.offset, numbers, members.len().to_u32())
+    made.put_list(0x8100 + TechnologySharingGroup.BONUSES.offset, values, bonuses.len().to_u32())
+    for i in 0..members.len() { made.put_32(numbers + i * 4, members[i]) }
+    for i in 0..bonuses.len() { made.put_i64(values + i * 8, bonuses[i]) }
+}
+
+test "a group's member is the country by any of its numbers, and brings its level and what led there" {
+    let made = one_nation()
+    put_group(mut made, [2], [5_000])
+    put_own_technology(mut made)
+    let (why, rows) = speeds(made)
+    assert why == ""
+    let group = of_kind(rows, .Sharing)[0].clone()
+    assert (group.raw, group.auxiliary, group.count, group.source_id) == (10_000, 5_000, 1u32, 4u32)
+    made.put_list(TECH + TECHNOLOGY_PREDECESSORS.offset, 0x8500, 1)
+    made.put_64(0x8500, 0x8600)
+    made.put_32(0x8600 + Technology.CLASSIFIER.offset, 6)
+    let (_, further) = speeds(made)
+    assert raw_of(further, .SharingPredecessor) == .Some(6)
+    let member = of_kind(further, .SharingMember)[0].clone()
+    assert (member.raw, member.auxiliary, member.source_id) == (1, 1, 2u32)
+    // Doctrines are shared in another way.
+    made.put_8(TECH_TEMPLATE + TEMPLATE_IS_DOCTRINE.offset, 1)
+    let (doctrine, own) = speeds(made.without(TECH_TEMPLATE + TEMPLATE_CATEGORIES.offset, 8))
+    assert doctrine == ""
+    assert raw_of(own, .SharingDoctrine) == .Some(1)
+    assert of_kind(own, .Sharing).len() == 0
+}
+
+test "a group with a template has its name and filters, and a faction's one the members of the faction" {
+    let made = one_nation()
+    put_group(mut made, [2], [5_000])
+    put_own_technology(mut made)
+    made.put_table(0x8100, TechnologySharingGroup.VTABLE_RVA)
+    made.put_64(0x8100 + TechnologySharingGroup.TEMPLATE.offset, 0x8800)
+    made.put_table(0x8800, SHARING_TEMPLATE_VTABLE_RVA)
+    made.put_text(0x8800 + SHARING_NAME.offset, b"commonwealth")
+    made.put_list(0x8800 + SHARING_FILTERS.offset, 0x8900, 1)
+    made.put_text(0x8900, b"radar_tech")
+    made.put_32(0x8900 + CATEGORY_NUMBER_AT, 55)
+    made.put_list(TECH_TEMPLATE + TEMPLATE_CATEGORIES.offset, 0x8900, 1)
+    let (why, rows) = speeds(made)
+    assert why == ""
+    assert of_kind(rows, .Sharing)[0].name == b"commonwealth"
+    let filter = of_kind(rows, .SharingFilter)[0].clone()
+    assert (filter.source_id, filter.count) == (55u32, of_kind(rows, .Sharing)[0].ordinal)
+    assert filter.name == b"radar_tech"
+    assert (of_kind(rows, .SharingCategory)[0].source_id, of_kind(rows, .SharingCategory)[0].count) == (55u32, std.u32.MAX)
+
+    made.put_8(0x8800 + SHARING_IS_FACTION.offset, 1)
+    made.put_64(NATION + engine.country.Country.DIPLOMACY_STATUS.offset, 0x9000)
+    assert of_kind(speeds(made).1, .Sharing)[0].count == 0
+    made.put_64(0x9000 + engine.parts.DiplomacyStatus.FACTION.offset, 0x9100)
+    made.put_table(0x9100, engine.country.Faction.VTABLE_RVA)
+    made.put_list(0x9100 + engine.country.Faction.MEMBERS.offset, 0x9400, 1)
+    made.put_64(0x9400, 0x9500)
+    made.put_32(0x9500 + MEMBER_NUMBER_AT, 1)
+    let (faction, members) = speeds(made)
+    assert faction == ""
+    assert (of_kind(members, .Sharing)[0].count, of_kind(members, .SharingMember)[0].source_id) == (1u32, 1u32)
+    assert speeds(made.with_64(0x9100, 0)).0 == "research sharing faction identity mismatch"
+}
+
+test "a group may have thousands of members, and those without the technology are listed as well" {
+    let made = one_nation()
+    let others: u32 = 4_999
+    let slots = others + 2
+    let links = made.alloc(slots.to_u64() * 4)
+    made.put_list(WORLD + engine.world.GameState.COUNTRY_LINKS.offset, links, slots)
+    made.put_32(links + 4, 1)
+    for number in 2..slots { made.put_32(links + number.to_u64() * 4, 2) }
+    let nation = made.alloc(0x2000)
+    let status = made.alloc(0x200)
+    made.put_64(0x2010, nation)
+    put_nation(mut made, nation, status, 2)
+    put_own_technology(mut made)
+    let members = [number for number in 2..slots]
+    members.push(1)
+    let bonuses = [i.to_i64() + 100 for i in 0..members.len()]
+    put_group(mut made, members, bonuses)
+    let (why, rows) = speeds(made)
+    assert why == ""
+    let group = of_kind(rows, .Sharing)[0].clone()
+    assert (group.raw, group.auxiliary, group.count) == (10_000, others.to_i64() + 100, others + 1)
+    let found = [row.source_id for row in rows if row.kind == .SharingMissingMember]
+    assert found.len() == others.to_u64()
+    for i in 0..found.len() { assert found[i] == i.to_u32() + 2 }
+    assert [row.source_id for row in rows if row.kind == .SharingMember] == [1u32]
+}
+
+priv fn grants_in(made: engine.country.Made, status: u64, applied: [BonusRow]) -> (str, Vec<ResearchModifiersRow>) {
+    let rows: Vec<ResearchModifiersRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SPEED_HERE), engine.memory.Known.Nothing } {
+        let witnesses = ResearchModifiersSharingWitnesses.new()
+        let none: Vec<ResearchInputsRow> = []
+        why = match (try engine.country.CountryReader.new(WORLD)) {
+            .Err(refusal) => refusal.why.clone()
+            .Ok(countries) => {
+                let nation = engine.memory.Country { pointer: NATION, id: 1, canonical_slot: 1 }
+                engine.country.why(try ResearchModifiersGrants.walk_country(countries, nation, .Err(engine.memory.Refused { why: "not needed" }), none, status, applied, false, mut witnesses, mut rows))
+            }
+        }
+    }
+    (why, rows)
+}
+
+test "bonuses that wait are listed with their uses and restrictions, also for a country without slots" {
+    let made = one_nation()
+    let speed: u64 = 0x9000
+    let cost: u64 = 0xa000
+    made.put_i32(NATION_STATUS + TechnologyStatus.NEXT_BONUS_ID.offset, -7)
+    made.put_list(NATION_STATUS + TechnologyStatus.LIMITED_BONUSES.offset, 0x8000, 1)
+    made.put_list(NATION_STATUS + TechnologyStatus.COST_REDUCTIONS.offset, 0x8010, 1)
+    made.put_64(0x8000, speed)
+    made.put_64(0x8010, cost)
+    made.put_table(speed, LimitedUseTechBonus.VTABLE_RVA)
+    made.put_i32(speed + LimitedUseTechBonus.ID.offset, -3)
+    made.put_i32(speed + LimitedUseTechBonus.USES.offset, -2)
+    made.put_i32(speed + LimitedUseTechBonus.CLAIMS.offset, 4)
+    made.put_i64(speed + LimitedUseTechBonus.SPEED_BONUS.offset, std.i64.MIN)
+    made.put_i64(speed + LimitedUseTechBonus.AHEAD_REDUCTION.offset, std.i64.MAX)
+    made.put_text(speed + LimitedUseTechBonus.NAME.offset, b"synthetic grant")
+    made.put_list(speed + LimitedUseTechBonus.TECHNOLOGIES.offset, 0xb000, 2)
+    made.put_list(speed + LimitedUseTechBonus.CATEGORIES.offset, 0xb020, 1)
+    made.put_64(0xb000, TECH_TEMPLATE)
+    made.put_64(0xb008, TECH_TEMPLATE)
+    made.put_64(0xb020, 0xc000)
+    made.put_i32(TECH_TEMPLATE + TechnologyTemplate.DATABASE_INDEX.offset, 5_000)
+    made.put_32(TECH_TEMPLATE + TechnologyTemplate.TECHNOLOGY_HANDLE.offset, 0xfedc_ba98)
+    made.put_32(0xc000 + CATEGORY_TOKEN_AT, 0xdead_beef)
+    made.put_table(cost, LimitedUseTechCostReduction.VTABLE_RVA)
+    made.put_i32(cost + LimitedUseTechCostReduction.ID.offset, 9)
+    made.put_i32(cost + LimitedUseTechCostReduction.USES.offset, 8)
+    made.put_i64(cost + LimitedUseTechCostReduction.REDUCTION.offset, -12_345)
+    made.put_text(cost + LimitedUseTechCostReduction.NAME.offset, b"cost grant")
+    let nothing: Vec<BonusRow> = []
+    let (why, rows) = grants_in(made, 0, nothing)
+    assert why == ""
+    for row in rows { assert row.index == ResearchModifiersGrants.INVENTORY_INDEX }
+    assert [(row.kind, row.raw, row.auxiliary, row.count) for row in rows] == [
+        (.GrantCounter, -7, 0, 0u32)
+        (.SpeedGrant, std.i64.MIN, std.i64.MAX, 0)
+        (.GrantUses, -2, 4, 0)
+        (.GrantTechnology, 0xfedc_ba98, 5_000, 0)
+        (.GrantTechnology, 0xfedc_ba98, 5_000, 0)
+        (.GrantCategory, 0xdead_beef, 0, 0)
+        (.CostGrant, -12_345, 0, 0)
+        (.GrantUses, 8, 0, 1)
+    ]
+    assert rows[1].name == b"synthetic grant"
+    assert (rows[1].source_id, rows[7].source_id) == ((-3i32).to_u32(), 9u32)
+
+    // A bonus that was read when it was spent is not read again.
+    let value = LimitedUseTechBonusValue { id: -3, name: b"synthetic grant".to_vec(), ahead_reduction_raw: std.i64.MAX, speed_bonus_raw: std.i64.MIN }
+    let applied = [BonusRow { source_pointer: speed, country: 1, index: 0, ordinal: 0, technology_handle: 0, resolved: 1, value, cost_reduction_raw: .None }]
+    let gone = made.without(speed, 8).without(speed + LimitedUseTechBonus.NAME.offset, 32).without(NATION_STATUS, 8)
+    let (reused, same) = grants_in(gone, NATION_STATUS, applied)
+    assert reused == ""
+    assert same == rows
+    assert grants_in(made.without(speed + LimitedUseTechBonus.USES.offset, 4), 0, nothing).0 == GRANT_USES
+}

@@ -1,0 +1,353 @@
+/// Special projects, occupation, characters and visibility.
+namespace parity_e13
+
+impl E13Cells for engine.memory.Span { fn e13_cells(value: engine.memory.Span, mut out: str) { out.push(" ${value.start} ${value.length}") } }
+impl E13Cells for engine.army.NameGroupMemberInputs {
+    fn e13_cells(value: engine.army.NameGroupMemberInputs, mut out: str) {
+        out.push(" ${value.kind} ${value.order} ${value.ordered} ${value.programmatic}")
+        value.custom.e13_cells(mut out)
+        value.group.e13_cells(mut out)
+        out.push(" ${value.template}")
+    }
+}
+impl E13Cells for engine.projects.CharacterInputsRole {
+    fn e13_cells(value: engine.projects.CharacterInputsRole, mut out: str) {
+        match value {
+            .CountryLeader(ideology) => out.push(" 1 $ideology")
+            .Advisor(ordinal) => out.push(" 2 $ordinal")
+            .Scientist => out.push(" 3")
+        }
+    }
+}
+impl E13Cells for game.values.occupation.EffectExtra { fn e13_cells(value: game.values.occupation.EffectExtra, mut out: str) { out.push(" ${value.child_sources} ${value.custom_tooltips}") } }
+impl E13Cells for game.values.occupation.Markers {
+    fn e13_cells(value: game.values.occupation.Markers, mut out: str) {
+        value.stored_target.e13_cells(mut out)
+        value.core_country.e13_cells(mut out)
+        out.push(" ${value.resistance.len()}")
+        for name in value.resistance { put_text(mut out, name) }
+        out.push(" ${value.compliance.len()}")
+        for name in value.compliance { put_text(mut out, name) }
+    }
+}
+impl E13Cells for [u64; 4] { fn e13_cells(value: [u64; 4], mut out: str) { all(mut out, value) } }
+impl E13Cells for [u64; 7] { fn e13_cells(value: [u64; 7], mut out: str) { all(mut out, value) } }
+impl E13Cells for [u32; 4] { fn e13_cells(value: [u32; 4], mut out: str) { all(mut out, value) } }
+impl E13Cells for [game.values.occupation.EffectExtra; 2] { fn e13_cells(value: [game.values.occupation.EffectExtra; 2], mut out: str) { all(mut out, value) } }
+impl E13Cells for [Vec<(u32, i64)>; 2] {
+    fn e13_cells(value: [Vec<(u32, i64)>; 2], mut out: str) {
+        every(value[0]).e13_cells(mut out)
+        every(value[1]).e13_cells(mut out)
+    }
+}
+impl E13Cells for Vec<engine.projects.ResistanceAdded> {
+    fn e13_cells(value: Vec<engine.projects.ResistanceAdded>, mut out: str) {
+        out.push(" ${value.len()} [")
+        all(mut out, value)
+        out.push(" ]")
+    }
+}
+
+/// Both outcomes of a walk that failed as a whole are its failure.
+priv fn both(read: Result<(engine.memory.Outcome, engine.memory.Outcome), engine.memory.Refused>) -> (engine.memory.Outcome, engine.memory.Outcome) {
+    match read {
+        .Ok(outcomes) => (outcomes.0.clone(), outcomes.1.clone())
+        .Err(refused) => (.Unavailable(refused.why.clone()), .Unavailable(refused.why.clone()))
+    }
+}
+priv fn push_project_rows(tag: str, read: Result<(engine.memory.Outcome, engine.memory.Outcome), engine.memory.Refused>, tables: engine.projects.ProjectTables, mut out: str) {
+    say(mut out, tag, both(read))
+    say_all(mut out, tag, tables.projects)
+    say_all(mut out, "project history", tables.histories)
+}
+
+fn push_projects(state: u64, countries: [engine.memory.Country], mut out: str) needs { engine.memory.Game } {
+    let programs = engine.projects.Programs.new()
+    let read = try engine.projects.Program.walk(state, mut programs)
+    say(mut out, "programs", filled(read, programs.rows.len()))
+    if read.is_ok() {
+        for row in programs.rows {
+            out.push("program ${row.id} ${row.owner} ${row.province}")
+            row.active_project.e13_cells(mut out)
+            out.push(" ${row.scientist} ${row.unread_rewards}")
+            put_text(mut out, row.building.of(programs.names))
+            row.assignments.is_some().e13_cells(mut out)
+            row.details.is_some().e13_cells(mut out)
+            out.push("\n")
+            if row.assignments is .Some(span) { say_all(mut out, "assignment", programs.assignments[span.start..span.start + span.length]) }
+            if row.details is .Some(span) { say_all(mut out, "operand", programs.details[span.start..span.start + span.length]) }
+        }
+    }
+    let points: Vec<engine.projects.BreakthroughProgressRow> = []
+    let broken = try engine.projects.BreakthroughProgress.walk(state, mut points)
+    say(mut out, "breakthroughs", filled(broken, points.len()))
+    if broken.is_ok() { say_all(mut out, "breakthrough", points) }
+    let flags: Vec<engine.projects.SpecialFacilityFlagsRow> = []
+    let flagged = try engine.projects.SpecialFacilityFlags.walk(state, mut flags)
+    say(mut out, "facility flags", filled(flagged, flags.len()))
+    if flagged.is_ok() { say_all(mut out, "facility flag", flags) }
+
+    let tables = engine.projects.ProjectTables.new()
+    push_project_rows("project", try engine.projects.Project.walk(state, { _id => true }, true, mut tables), tables, mut out)
+    for i in 0..tables.projects.len() {
+        let at = tables.projects[i].source_pointer
+        let pending = engine.memory.read<u64>(at + engine.parts.Project.PENDING_REWARD.offset) ?? 0
+        if pending != 0 { say(mut out, "reward", (pending, try engine.projects.Project.pending_reward_ordinal(at, pending))) }
+        if i % 20 == 0 { say(mut out, "no reward", try engine.projects.Project.pending_reward_ordinal(at, 12_345)) }
+    }
+    tables.clear()
+    push_project_rows("some project", try engine.projects.Project.walk(state, { id => id % 3 == 0 }, true, mut tables), tables, mut out)
+    let some = countries[std.num.min(countries.len(), 10)..std.num.min(countries.len(), 40)]
+    tables.clear()
+    push_project_rows("project of some", try engine.projects.Project.walk_countries(state, some, true, mut tables), tables, mut out)
+    tables.clear()
+    let part = try engine.projects.Project.walk(state, { id => id % 2 == 0 }, false, mut tables)
+    say(mut out, "part", census_error(part))
+    push_project_rows("project of a part", part, tables, mut out)
+    tables.clear()
+    let part_of_some = try engine.projects.Project.walk_countries(state, some, false, mut tables)
+    say(mut out, "part", census_error(part_of_some))
+    push_project_rows("project of a part of some", part_of_some, tables, mut out)
+}
+priv fn census_error(read: Result<(engine.memory.Outcome, engine.memory.Outcome), engine.memory.Refused>) -> Option<str> { if read is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+
+fn push_occupation(state: u64, countries: [engine.memory.Country], mut out: str) needs { engine.memory.Game } {
+    let tables = engine.projects.OccupationTables.new()
+    let outcomes = engine.projects.CountryOccupationStatus.walk(state, mut tables)
+    out.push("occupation")
+    for outcome in [outcomes.settings.clone(), outcomes.laws.clone(), outcomes.group_laws.clone(), outcomes.garrisons.clone(), outcomes.manpower.clone(), outcomes.reserve_manpower.clone()] { outcome.e13_cells(mut out) }
+    if outcomes.fallback_law is .Some(name) { put_text(mut out, name.of(tables.names)) } else { out.push(" -") }
+    out.push("\n")
+    for row in tables.settings {
+        out.push("rule")
+        row.e13_cells(mut out)
+        put_text(mut out, tables.names[row.law_start..row.law_start + row.law_len])
+        if row.occupied is .Some(span) { every(tables.occupied[span.start..span.start + span.count]).e13_cells(mut out) } else { out.push(" -") }
+        out.push("\n")
+    }
+    for row in tables.laws { say(mut out, "law", (row, text(tables.names[row.name_start..row.name_start + row.name_len]))) }
+    for row in tables.group_laws { say(mut out, "group law", (row, text(tables.names[row.name_start..row.name_start + row.name_len]))) }
+    for row in tables.garrisons {
+        out.push("garrison")
+        row.e13_cells(mut out)
+        if row.equipment is .Some((start, count)) { every(tables.equipment[start..start + count]).e13_cells(mut out) } else { out.push(" -") }
+        out.push("\n")
+    }
+    say_all(mut out, "garrison manpower", tables.manpower)
+    say_all(mut out, "reserve manpower", tables.reserve_manpower)
+
+    let .Ok(reader) = try engine.country.CountryReader.new(state) else { return }
+    for country in countries {
+        let rows: Vec<engine.projects.TemplateSelection> = []
+        let chosen = try engine.projects.CountryOccupationStatus.push_template_selections(country, reader, mut rows)
+        say(mut out, "garrison templates", (try engine.projects.CountryOccupationStatus.template_priority(country.pointer), chosen.clone()))
+        if chosen.is_ok() { say_all(mut out, "garrison template", rows) }
+    }
+    let .Some(states) = engine.memory.List.read(state + engine.world.GameState.STATES.offset, 8) else { return }
+    for id in 1..std.num.min(states.count, 3_000) {
+        let pointer = engine.memory.read<u64>(states.data + id.to_u64() * 8) ?? 0
+        if pointer == 0 { continue }
+        let source = engine.world.StateSource { pointer, id }
+        say(mut out, "resistance", try engine.projects.ResistanceHover.read_inputs(state, source))
+        match (try engine.projects.Resistance.read(source)) {
+            .Err(refused) => out.push("resistance row !${refused.why}\n")
+            .Ok(row) => say(mut out, "resistance icons", (row, try engine.projects.ResistanceMapIcons.read_inputs(state, source, row)))
+        }
+    }
+    for place in engine.projects.ResistanceChanges.sites() {
+        let receiver = match place.receiver {
+            .Resistance => 0u32
+            .Diplomacy => 1u32
+            .Relation => 2u32
+            .OccupationData => 3u32
+            .OccupationHolder => 4u32
+        }
+        say(mut out, "resistance site", (text(std.bytes.of_str(place.name)), place.rva.at, receiver))
+    }
+}
+
+fn push_operative(tag: str, row: engine.projects.OperativeRow, definitions: [u32], bytes: [u8], mut out: str) {
+    out.push(tag)
+    row.e13_cells(mut out)
+    every(definitions).e13_cells(mut out)
+    if row.name is .Some(name) { put_text(mut out, name.of(bytes)) } else { out.push(" -") }
+    if row.codename is .Some(names) { put_text(mut out, names.group.of(bytes)) } else { out.push(" -") }
+    out.push("\n")
+}
+priv fn push_inputs(tag: str, tables: engine.projects.CharacterInputsTables, traits: engine.memory.Outcome, operatives: engine.memory.Outcome, mut out: str) {
+    say(mut out, tag, (traits.clone(), operatives.clone()))
+    for row in tables.traits { say(mut out, "traits", (row, every(tables.trait_values[row.start..row.start + row.len]))) }
+    for row in tables.operatives { push_operative("operative", row, tables.definitions[row.start..row.start + row.len], tables.bytes, mut out) }
+}
+
+fn push_characters(state: u64, mut out: str) needs { engine.memory.Game } {
+    let tokens = engine.projects.AdvisorTokenTable.new()
+    let read = try engine.projects.AdvisorTokens.walk(state, mut tokens, { _manager, _header => false })
+    say(mut out, "tokens", if read is .Err(refused) { engine.memory.Outcome.Unavailable(refused.why.clone()) } else { engine.memory.Outcome.Rows(tokens.rows.len()) })
+    if read.is_ok() { for row in tokens.rows { say(mut out, "token", (row.start, row.len, text(tokens.bytes[row.start..row.start + row.len]))) } }
+    for keep in [true, false] { push_asked(state, keep, mut out) }
+
+    let (all, traits, operatives) = engine.projects.CharacterInputs.walk(state)
+    push_inputs("inputs of characters", all, traits, operatives, mut out)
+    let entries: Vec<engine.equipment.CharacterManagerEntry> = []
+    let _ = try engine.equipment.CharacterManager.visit(state) { entry => entries.push(entry) }
+    let occupants: Vec<engine.projects.CharacterInputsOccupant> = []
+    for entry in entries { if occupant_at(entry) is .Some(occupant) { occupants.push(occupant) } }
+    let held: Vec<Option<engine.projects.HeldOperative>> = []
+    push_census(occupants, all, false, mut held, mut out)
+    push_census(occupants, all, true, mut held, mut out)
+
+    for with_injury in [true, false] {
+        let tables = engine.projects.ScientistRosterTables.new()
+        let listed = try engine.projects.ScientistRoster.walk(state, with_injury, mut tables)
+        say(mut out, "scientists", filled(listed, tables.scientists.len()))
+        if listed.is_err() { continue }
+        for row in tables.scientists {
+            out.push("scientist")
+            row.e13_cells(mut out)
+            if row.template_origin is .Some((start, length, _)) { put_text(mut out, tables.names[start..start + length]) } else { out.push(" -") }
+            out.push("\n")
+        }
+        say_all(mut out, "skill", tables.skills)
+    }
+    for entry in entries {
+        let handle = engine.memory.read<u64>(entry.pointer.wrapping_add(engine.equipment.Character.UNIT_LEADER.offset)) ?? 0
+        if handle == 0 { continue }
+        let .Some(leader) = (try engine.equipment.ReferenceRegistry.resolve(handle)).ok() ?? .None else { continue }
+        let names: Vec<u8> = []
+        let used: u64 = 0
+        let seen = try engine.projects.UnitLeaderVisibility.visibility(leader, entry.pointer, mut names, mut used)
+        let shown = if seen.is_ok() { used } else { 0 }
+        say(mut out, "commander", (handle, seen, text(names[..shown])))
+    }
+    for place in engine.projects.CharacterPortraits.mutations() { say(mut out, "portrait site", (text(std.bytes.of_str(place.name)), place.rva.at)) }
+}
+
+/// Asks for the tokens, and says whether the caller still has them.
+priv fn push_asked(state: u64, keep: bool, mut out: str) needs { engine.memory.Game } {
+    let tokens = engine.projects.AdvisorTokenTable.new()
+    let heard: Vec<(u64, [u8; 25])> = []
+    let read = try engine.projects.AdvisorTokens.walk(state, mut tokens, { manager, header =>
+        heard.push((manager, header))
+        keep
+    })
+    out.push("tokens asked")
+    let was_read = true
+    match read {
+        .Err(refused) => out.push(" !${refused.why}")
+        .Ok(fresh) => {
+            was_read = fresh
+            tokens.rows.len().e13_cells(mut out)
+        }
+    }
+    was_read.e13_cells(mut out)
+    out.push(" ${heard.len()}\n")
+    for (manager, header) in heard {
+        out.push("tokens heard $manager")
+        put_text(mut out, header)
+        out.push("\n")
+    }
+}
+
+priv fn occupant_at(entry: engine.equipment.CharacterManagerEntry) -> Option<engine.projects.CharacterInputsOccupant> needs { engine.memory.Game } {
+    let person = engine.memory.Object<engine.equipment.Character> { address: entry.pointer }
+    let leaders: [u8; 16] = [0; 16]
+    let advisors: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(person.address_of(engine.equipment.Character.LEADER_MAP_HEAD), mut leaders) || !engine.memory.read_bytes(person.address_of(engine.equipment.Character.ADVISOR_MAP_HEAD), mut advisors) { return .None }
+    let .Some(scientist) = person.read(engine.equipment.Character.SCIENTIST) else { return .None }
+    let .Some(operative) = person.read(engine.equipment.Character.OPERATIVE) else { return .None }
+    .Some(engine.projects.CharacterInputsOccupant { pointer: entry.pointer, character: entry.id, leaders, advisors, scientist, operative })
+}
+
+/// Reads the characters one by one and takes every third one's roles from `all`. The second time the operatives come from
+/// `held`, which the first time fills.
+priv fn push_census(occupants: [engine.projects.CharacterInputsOccupant], all: engine.projects.CharacterInputsTables, is_carried: bool, mut held: Vec<Option<engine.projects.HeldOperative>>, mut out: str) needs { engine.memory.Game } {
+    let walk = engine.projects.CensusWalk.new()
+    let at: u64 = 0
+    let next: u64 = 0
+    for i in 0..occupants.len() {
+        let occupant = occupants[i]
+        let first = at
+        while at < all.traits.len() && all.traits[at].character == occupant.character { at += 1 }
+        let roles = first
+        while roles < at && all.traits[roles].role != .Scientist { roles += 1 }
+        let since = walk.stored()
+        if i % 3 == 1 && at != first { walk.carry(all.traits[first..roles], all.trait_values) } else { walk.roles(occupant) }
+        walk.scientist(occupant)
+        if i % 50 == 0 && walk.traits_complete() {
+            let (rows, _) = walk.stored_since(since)
+            say(mut out, "since", (since, every(rows)))
+        }
+        if occupant.operative == 0 { continue }
+        if !is_carried {
+            let before = walk.operatives_stored()
+            walk.operative(occupant)
+            let last: Option<engine.projects.HeldOperative> = if walk.operatives_stored() == before { .None } else { walk.last_operative() }
+            if last is .Some(kept) { push_operative("held", kept.row(), kept.definitions(), kept.text(), mut out) }
+            held.push(move last)
+        } else if next < held.len() {
+            let is_kept = if held[next] is .Some(kept) { kept.is_whole() } else { false }
+            if is_kept && held[next] is .Some(kept) { walk.carry_operative(kept) } else { walk.operative(occupant) }
+            next += 1
+        }
+    }
+    let (tables, traits, operatives) = engine.projects.CensusWalk.finish(move walk)
+    push_inputs(if is_carried { "carried" } else { "read" }, tables, traits, operatives, mut out)
+}
+
+priv fn push_seen(tag: str, read: Result<(), engine.memory.Refused>, rows: [engine.projects.UnitViewerEntryRow], mut out: str) {
+    say(mut out, tag, filled(read, rows.len()))
+    if read.is_err() || rows.len() == 0 { return }
+    let bytes: Vec<u8> = Vec.with_capacity(rows.len() * 17)
+    for row in rows {
+        bytes.push_u64_le(row.unit)
+        bytes.push_u32_le(row.ordinal)
+        bytes.push_u32_le(row.viewer)
+        bytes.push(row.level.to_u8())
+    }
+    say(mut out, tag, digest_of(bytes))
+    let i: u64 = 0
+    while i < rows.len() {
+        say(mut out, tag, rows[i])
+        i += 100
+    }
+}
+
+fn push_visibility(state: u64, divisions: [Division], mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.projects.CountryRow> = []
+    let read = try engine.projects.VisibilityInputs.walk_countries(state, mut rows)
+    say(mut out, "country sight", filled(read, rows.len()))
+    if read.is_ok() { say_all(mut out, "country sight", rows) }
+    rows.clear()
+    let asked = try engine.projects.VisibilityInputs.walk_countries_with(state, mut rows) { country, list =>
+        let own = engine.world.ModifierAccumulator.lookup_at(list, engine.projects.VisibilityInputs.UNIT_MODIFIER)?
+        engine.memory.ModifierValue { raw: own.raw + 1_000, present: country.id % 2 == 0 }
+    }
+    say(mut out, "asked sight", filled(asked, rows.len()))
+    if asked.is_ok() { say_all(mut out, "asked sight", rows) }
+    let states: Vec<engine.projects.StateRow> = []
+    let slots: Option<u32> = .None
+    let looked = try engine.projects.VisibilityInputs.walk_states(state, mut slots, mut states)
+    say(mut out, "state sight", (filled(looked, states.len()), slots))
+    if looked.is_ok() { say_all(mut out, "state sight", states) }
+    say(mut out, "switches", (try engine.projects.VisibilityInputs.dlc_mask(), try engine.projects.VisibilityInputs.human_ai(), try engine.projects.VisibilityInputs.instant_decisions()))
+
+    let seen: Vec<engine.projects.UnitViewerEntryRow> = []
+    push_seen("seen", try engine.projects.UnitViewerEntry.walk(state, mut seen), seen, mut out)
+    let entries = [engine.projects.DivisionSource { pointer: division.source.pointer, canonical: division.slot } for division in divisions]
+    for turn in 0..3 {
+        if turn == 1 && entries.len() > 1 { entries.truncate(entries.len() - 1) }
+        if turn == 2 && entries.len() > 1 {
+            let one = entries[0].clone()
+            entries[0] = entries[entries.len() - 1].clone()
+            entries[entries.len() - 1] = one
+        }
+        seen.clear()
+        push_seen("seen with", try engine.projects.UnitViewerEntry.walk_with_divisions(state, entries, mut seen), seen, mut out)
+    }
+    let known = engine.world.TypeTokens.empty()
+    match (try engine.projects.PlayerStatusCache.read(state, mut known)) {
+        .Ok(player) => say(mut out, "player", (player.country, every(player.allowed)))
+        .Err(refused) => out.push("player !${refused.why}\n")
+    }
+}

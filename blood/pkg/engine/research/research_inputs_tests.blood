@@ -1,0 +1,194 @@
+namespace engine.research
+
+priv const SPENT_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const OWNER_AT: u64 = 0x100
+priv const OWN_STATUS: u64 = 0x10000
+priv const SLOT: u64 = 0x12000
+priv const RADIO: u64 = 0x13000
+priv const RADIO_TEMPLATE: u64 = 0x14000
+priv const BONUS: u64 = 0x15000
+priv const SLOT_LIST: u64 = 0x17000
+priv const SPENT_LIST: u64 = 0x18000
+priv const HELD_LIST: u64 = 0x18100
+priv const COSTS: ResearchInputsContext = ResearchInputsContext { cost_scale_raw: 100_000, cost_debug: 0 }
+
+/// A country that researches radio in its only slot and spends a bonus on it.
+priv fn radio_research() -> engine.country.Made {
+    let made = engine.country.Made.new(OWNER_AT, 0x20000)
+    made.put_64(OWNER_AT + engine.country.Country.TECHNOLOGY_STATUS.offset, OWN_STATUS)
+    made.put_table(OWN_STATUS, TechnologyStatus.VTABLE_RVA)
+    made.put_64(OWN_STATUS + TechnologyStatus.COUNTRY.offset, OWNER_AT)
+    made.put_list(OWN_STATUS + TechnologyStatus.RESEARCH_SLOTS.offset, SLOT_LIST, 1)
+    made.put_64(SLOT_LIST, SLOT)
+    made.put_table(SLOT, ResearchSlot.VTABLE_RVA)
+    made.put_64(SLOT + ResearchSlot.STATUS.offset, OWN_STATUS)
+    made.put_32(SLOT + ResearchSlot.TECHNOLOGY_HANDLE.offset, 7)
+    made.put_i64(SLOT + ResearchSlot.RESEARCH_SPEED.offset, 150_000)
+    made.put_64(SLOT + ResearchSlot.TECHNOLOGY.offset, RADIO)
+    made.put_table(RADIO, Technology.VTABLE_RVA)
+    made.put_32(RADIO + Technology.DEFINITION_INDEX.offset, 7)
+    made.put_64(RADIO + Technology.STATUS.offset, OWN_STATUS)
+    made.put_64(RADIO + Technology.TEMPLATE.offset, RADIO_TEMPLATE)
+    made.put_32(RADIO + Technology.CLASSIFIER.offset, Technology.CLASSIFIER_ACTIVE)
+    made.put_i64(RADIO + Technology.LIVE_PROGRESS.offset, 500_000)
+    made.put_i64(RADIO + Technology.APPLIED_SPEED_BONUS.offset, 77)
+    made.put_i32(RADIO_TEMPLATE + TechnologyTemplate.DATABASE_INDEX.offset, 1)
+    made.put_32(RADIO_TEMPLATE + TechnologyTemplate.TECHNOLOGY_HANDLE.offset, 7)
+    made.put_i64(RADIO_TEMPLATE + TechnologyTemplate.RESEARCH_COST.offset, 2_000_000)
+    made.put_text(RADIO_TEMPLATE + TechnologyTemplate.ID.offset, b"radio")
+    made.put_list(RADIO + Technology.APPLIED_BONUS_IDS.offset, SPENT_LIST, 1)
+    made.put_i32(SPENT_LIST, -7)
+    made.put_list(OWN_STATUS + TechnologyStatus.LIMITED_BONUSES.offset, HELD_LIST, 1)
+    made.put_64(HELD_LIST, BONUS)
+    made.put_table(BONUS, LimitedUseTechBonus.VTABLE_RVA)
+    made.put_i32(BONUS + LimitedUseTechBonus.ID.offset, -7)
+    made.put_text(BONUS + LimitedUseTechBonus.NAME.offset, b"bonus_radio")
+    made.put_i64(BONUS + LimitedUseTechBonus.SPEED_BONUS.offset, 100_000)
+    made.put_i64(BONUS + LimitedUseTechBonus.AHEAD_REDUCTION.offset, 200_000)
+    made
+}
+
+priv struct Assignments { slots: engine.memory.Outcome, spent: engine.memory.Outcome, status: u64, rows: Vec<ResearchInputsRow>, bonuses: Vec<BonusRow> }
+
+priv fn assigned_in(made: engine.country.Made) -> Assignments {
+    let rows: Vec<ResearchInputsRow> = []
+    let bonuses: Vec<BonusRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SPENT_HERE), engine.memory.Known.Nothing } {
+        let (slots, spent, status) = ResearchInputs.walk_country(OWNER_AT, 11, .Ok(COSTS), mut rows, mut bonuses)
+        Assignments { slots, spent, status, rows, bonuses }
+    }
+}
+
+test "a slot keeps its technology, and the bonus spent on it is found by its number" {
+    let found = assigned_in(radio_research())
+    assert (found.slots.clone(), found.spent.clone(), found.status) == (.Rows(1), .Rows(1), OWN_STATUS)
+    let row = found.rows[0].clone()
+    assert (row.technology_pointer, row.template_pointer, row.template_index, row.slot.database_index) == (RADIO, RADIO_TEMPLATE, 1, 1)
+    assert row.token == b"radio"
+    assert (row.progress_raw, row.cost_raw, row.cost_scale_raw, row.speed_bonus_raw, row.bonus_count) == (500_000, 2_000_000, 100_000, 77, 1)
+    assert found.bonuses == [BonusRow {
+        source_pointer: BONUS
+        country: 11
+        index: 0
+        ordinal: 0
+        technology_handle: 7
+        resolved: 1
+        value: LimitedUseTechBonusValue { id: -7, name: b"bonus_radio".to_vec(), ahead_reduction_raw: 200_000, speed_bonus_raw: 100_000 }
+        cost_reduction_raw: .None
+    }]
+}
+
+test "an idle slot has no technology and needs the game's own empty keyword" {
+    let made = radio_research()
+    made.put_64(SLOT + ResearchSlot.TECHNOLOGY.offset, 0)
+    assert assigned_in(made).slots == .Unavailable("idle research slot handle mismatch")
+    made.put_32(SLOT + ResearchSlot.TECHNOLOGY_HANDLE.offset, idle_keyword())
+    let found = assigned_in(made)
+    assert found.slots == .Rows(1)
+    assert found.spent == .Rows(0)
+    assert (found.rows[0].slot.technology_present, found.rows[0].status_pointer, found.rows[0].token.len(), found.rows[0].template_pointer) == (0u8, OWN_STATUS, 0, 0)
+}
+
+test "long names and thousands of bonuses are all kept" {
+    let made = radio_research()
+    let name = [b't' for _ in 0..2_048]
+    let label = [b'b' for _ in 0..4_097]
+    for (at, text) in [(RADIO_TEMPLATE + TechnologyTemplate.ID.offset, name.clone()), (BONUS + LimitedUseTechBonus.NAME.offset, label.clone())] {
+        let place = made.alloc(text.len() + 1)
+        made.put(place, text)
+        made.put_64(at, place)
+        made.put_64(at + 16, text.len())
+        made.put_64(at + 24, text.len())
+    }
+    let ids = made.alloc(5_000 * 4)
+    for i in 0..5_000u64 { made.put_i32(ids + i * 4, -7) }
+    made.put_list(RADIO + Technology.APPLIED_BONUS_IDS.offset, ids, 5_000)
+    // The bonus is the first of many, so the rest of the list is never read.
+    let held = made.alloc(64 * 8)
+    for i in 0..64u64 { made.put_64(held + i * 8, BONUS) }
+    made.put_list(OWN_STATUS + TechnologyStatus.LIMITED_BONUSES.offset, held, 5_000)
+    let found = assigned_in(made)
+    assert found.slots == .Rows(1)
+    assert found.spent == .Rows(5_000)
+    assert found.rows[0].token == name
+    for i in 0..5_000u64 { assert (found.bonuses[i].ordinal, found.bonuses[i].value.name.len()) == (i.to_u32(), 4_097) }
+}
+
+test "slots come in the order of their numbers, and so do their bonuses" {
+    let made = radio_research()
+    let second = SLOT + 0x100
+    for word in 0..9u64 { made.put_64(second + word * 8, made.get_64(SLOT + word * 8)) }
+    made.put_32(SLOT + ResearchSlot.INDEX.offset, 1)
+    made.put_list(OWN_STATUS + TechnologyStatus.RESEARCH_SLOTS.offset, SLOT_LIST, 2)
+    made.put_64(SLOT_LIST + 8, second)
+    let found = assigned_in(made)
+    assert found.slots == .Rows(2)
+    assert found.spent == .Rows(2)
+    assert [row.slot.index for row in found.rows] == [0u32, 1]
+    assert [row.index for row in found.bonuses] == [0u32, 1]
+    made.put_32(SLOT + ResearchSlot.INDEX.offset, 0)
+    assert assigned_in(made).slots == .Unavailable("duplicate research slot index")
+}
+
+test "a bonus that nobody lists keeps its number alone, and a slot of another country is refused" {
+    let made = radio_research()
+    made.put_i32(SPENT_LIST, 99)
+    let found = assigned_in(made)
+    assert found.spent == .Rows(1)
+    assert (found.bonuses[0].value.id, found.bonuses[0].resolved, found.bonuses[0].source_pointer) == (99, 0u8, 0)
+    let foreign = assigned_in(made.with_64(SLOT + ResearchSlot.STATUS.offset, 0))
+    assert foreign.slots == .Unavailable("research slot status backlink mismatch")
+    assert foreign.spent == foreign.slots
+    assert foreign.rows.len() == 0
+}
+
+test "a cost reduction is looked for only when no bonus of speed has the number" {
+    let made = radio_research()
+    let reduction = BONUS + 0x200
+    let list = HELD_LIST + 0x100
+    made.put_i32(SPENT_LIST, 99)
+    made.put_list(OWN_STATUS + TechnologyStatus.COST_REDUCTIONS.offset, list, 1)
+    made.put_64(list, reduction)
+    made.put_table(reduction, LimitedUseTechCostReduction.VTABLE_RVA)
+    made.put_i32(reduction + LimitedUseTechCostReduction.ID.offset, 99)
+    made.put_text(reduction + LimitedUseTechCostReduction.NAME.offset, b"doctrine_bonus")
+    made.put_i64(reduction + LimitedUseTechCostReduction.REDUCTION.offset, 25_000)
+    let found = assigned_in(made)
+    assert found.spent == .Rows(1)
+    assert found.bonuses[0].value.name == b"doctrine_bonus"
+    assert (found.bonuses[0].cost_reduction_raw, found.bonuses[0].value.speed_bonus_raw, found.bonuses[0].source_pointer) == (.Some(25_000), 0, reduction)
+    let gone = made.without(OWN_STATUS + TechnologyStatus.COST_REDUCTIONS.offset, 16)
+    assert assigned_in(gone).spent == .Unavailable("research bonus roster invalid")
+    assert assigned_in(gone).slots == .Rows(1)
+    gone.put_i32(SPENT_LIST, -7)
+    let quick = assigned_in(gone)
+    assert quick.spent == .Rows(1)
+    assert quick.bonuses[0].cost_reduction_raw == .None
+}
+
+test "two bonuses with one number refuse the bonuses and leave the slots" {
+    let made = radio_research()
+    made.put_list(RADIO + Technology.APPLIED_BONUS_IDS.offset, SPENT_LIST, 2)
+    made.put_i32(SPENT_LIST + 4, 5)
+    made.put_list(OWN_STATUS + TechnologyStatus.LIMITED_BONUSES.offset, HELD_LIST, 2)
+    made.put_64(HELD_LIST + 8, BONUS)
+    let found = assigned_in(made)
+    assert found.slots == .Rows(1)
+    assert found.spent == .Unavailable("duplicate research bonus ID")
+    assert found.bonuses.len() == 0
+}
+
+test "the settings of research are two numbers of the program" {
+    let made = engine.country.Made.new(0x1000, 0x10)
+    let without = made.clone()
+    made.put_elsewhere(Technology.BASE_COST_SCALE_RVA.at, 85_000)
+    made.put_elsewhere(Technology.BASE_COST_DEBUG_FLAG_RVA.at, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SPENT_HERE), engine.memory.Known.Nothing } {
+        let read = ResearchInputsContext.read()?
+        assert (read.cost_scale_raw, read.cost_debug) == (85_000, 1u8)
+        assert read.digest() != ResearchInputsContext { cost_scale_raw: 85_000, cost_debug: 0 }.digest()
+    }
+    provide { engine.memory.Memory.Recorded(without.image()), exe.sites.Sites.Synthetic(SPENT_HERE), engine.memory.Known.Nothing } {
+        assert engine.country.why(try ResearchInputsContext.read()) == "research cost defines unreadable"
+    }
+}

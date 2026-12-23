@@ -1,0 +1,85 @@
+/// usage: parity_e13 GAME_FILE TRACE CAPTURES SEEDS RATE OUT
+/// `research.rs` says what is written. The reads that its side could not do lie in `holes.rust` beside OUT.
+namespace parity_e13
+
+struct Failure { text: str }
+
+fn push_hour(state: u64, mut out: str) needs { engine.memory.Game } {
+    let countries = countries_of(state)
+    let divisions = divisions_of(countries)
+    out.push("countries ${countries.len()} ${divisions.len()}\n")
+    push_research(state, countries, mut out)
+    push_training(state, countries, divisions, mut out)
+    push_projects(state, countries, mut out)
+    push_occupation(state, countries, mut out)
+    push_characters(state, mut out)
+    push_visibility(state, divisions, mut out)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 6 {
+            std.sys.Stdio.eprintln("usage: parity_e13 GAME_FILE TRACE CAPTURES SEEDS RATE OUT")
+            return 2
+        }
+        try {
+            provide { std.tasks.PoolTasks } { compare(args)? }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+priv fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
+
+priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let captures = number(args[2])?
+    let seeds = number(args[3])?
+    let rate = number(args[4])?
+    let holes = holes_of(read_file(std.path.join(std.path.parent(args[5]) ?? "", "holes.rust"))?.into_str() ?? "", captures)
+    let recorded = read_file(args[1])?
+    let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
+    let game = read_file(args[0])?
+    let located = exe.sites.Located.from_file(game, exe.build.Identity.of(game).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let words = exe.sites.FixedWords.Unknown
+    let out = ""
+    let done: u64 = 0
+    provide { engine.trace.Replayed(move trace) } {
+        while done < captures {
+            let next = engine.trace.Replay.next() catch {
+                halt => {
+                    // The rows so far show where a read went astray.
+                    write_all(args[5], out)?
+                    fail Failure { text: halt.text() }
+                }
+            }
+            let .Some(step) = next else { fail Failure { text: "the trace has $done captures" } }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            out.push("hour ${step.hour}\n")
+            provide { Damaged(0, rate, holes[done]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { push_hour(state, mut out) }
+            done += 1
+            if done < captures { continue }
+            // Goes to no other place after this, so that a read outside the trace is only refused.
+            let undamaged = try engine.trace.Replay.next()
+            if undamaged is .Err(halt) {
+                write_all(args[5], out)?
+                std.sys.Stdio.eprintln(halt.text())
+            }
+            for seed in 1..=seeds {
+                out.push("seed $seed\n")
+                provide { Damaged(seed, rate, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { push_hour(state, mut out) }
+            }
+        }
+    }
+    write_all(args[5], out)?
+}
+priv fn write_all(path: str, out: str) needs { std.sys.Fs } fails { Failure } { std.sys.Fs.write(path, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } } }

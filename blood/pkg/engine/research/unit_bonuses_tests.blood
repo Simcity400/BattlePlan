@@ -1,0 +1,122 @@
+namespace engine.research
+
+priv const STATS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const STATS_NEWEST: exe.sites.Synthetic = exe.sites.Synthetic { is_postern_1_20_2: true }
+priv const SCENE: u64 = 0x1000
+priv const LAND: u64 = 0x3000
+priv const DEPLOYED: u64 = 0x5000
+priv const FIRST_BONUS: u64 = 0x5800
+priv const SECOND_BONUS: u64 = FIRST_BONUS + BONUS_STRIDE
+priv const EXACT: u64 = 0x6000
+priv const BY_CATEGORY: u64 = 0x6800
+priv const GIVEN: u64 = 0x7000
+priv const GIVEN_STATS: u64 = 0x7100
+priv const OF_CATEGORY: u64 = 0x7200
+priv const RECIPIENT: u64 = 0x7300
+priv const LONG_LABEL: [u8; 20] = b"a label on the heap."
+
+/// One country with its deployment.
+priv fn deployed_country() -> engine.country.Made {
+    let made = engine.country.Made.new(SCENE, 0x8000)
+    made.put_list(SCENE + engine.world.GameState.COUNTRIES.offset, 0x2000, 2)
+    made.put_list(SCENE + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 2)
+    made.put_64(0x2008, LAND)
+    made.put_32(0x2104, 1)
+    made.put_table(LAND, engine.country.Country.VTABLE_RVA)
+    made.put_32(LAND + engine.country.Country.ID.offset, 1)
+    made.put_64(LAND + engine.country.Country.DEPLOYMENT_MANAGER.offset, DEPLOYED)
+    made.put_table(DEPLOYED, engine.parts.DeploymentStatus.VTABLE_RVA)
+    made.put_64(DEPLOYED + engine.parts.DeploymentStatus.OWNER.offset, LAND)
+    made
+}
+priv fn put_bonus(mut made: engine.country.Made, at: u64, kind: u32, id: u32, number: i32) {
+    made.put_table(at, BONUS_VTABLE_RVA)
+    made.put_table(at + BONUS_PAYLOAD_AT, BONUS_PAYLOAD_VTABLE_RVA)
+    made.put_32(at + BONUS_KIND_AT, kind)
+    made.put_32(at + BONUS_SOURCE_ID_AT, id)
+    made.put_i32(at + BONUS_SOURCE_NUMBER_AT, number)
+}
+priv fn put_battalion(mut made: engine.country.Made, at: u64, token: u32, width: i64, stats: [(u64, i64)]) {
+    made.put_table(at, engine.army.SubUnitDefinition.VTABLE_RVA)
+    made.put_32(at + engine.army.SubUnitDefinition.TOKEN.offset, token)
+    made.put_i64(at + engine.army.SubUnitDefinition.COMBAT_WIDTH, width)
+    for (number, value) in stats { made.put_i64(at + engine.army.SubUnitDefinition.STATS.offset + number * 8, value) }
+}
+
+/// Two bonuses: one for a battalion that gives stats to a category, and for another category, and one for nobody.
+priv fn two_bonuses() -> engine.country.Made {
+    let made = deployed_country()
+    made.put_list(DEPLOYED + engine.parts.DeploymentStatus.UNIT_BONUSES.offset, FIRST_BONUS, 2)
+    put_bonus(mut made, FIRST_BONUS, 2, 0x11, -3)
+    made.put_text(FIRST_BONUS + BONUS_LABEL_AT, b"named")
+    made.put_list(FIRST_BONUS + BONUS_BATTALIONS_AT, 0x7400, 1)
+    made.put_64(0x7400, EXACT)
+    made.put_list(FIRST_BONUS + BONUS_CATEGORIES_AT, 0x7500, 1)
+    made.put_64(0x7500, OF_CATEGORY)
+    made.put_64(0x7508, BY_CATEGORY)
+    put_bonus(mut made, SECOND_BONUS, 5, 0x22, 1)
+    made.put(0x7600, LONG_LABEL)
+    made.put_64(SECOND_BONUS + BONUS_LABEL_AT, 0x7600)
+    made.put_64(SECOND_BONUS + BONUS_LABEL_AT + 16, 20)
+    made.put_64(SECOND_BONUS + BONUS_LABEL_AT + 24, 31)
+    put_battalion(mut made, EXACT, 41, -50_000, [(0, 25_000), (77, -1)])
+    made.put_list(EXACT + engine.army.SubUnitDefinition.BATTALION_MULTS.offset, GIVEN, 1)
+    made.put_64(GIVEN + GRANT_CATEGORY_AT, RECIPIENT)
+    made.put_list(GIVEN + GRANT_STATS_AT, GIVEN_STATS, 2)
+    made.put_8(GIVEN + GRANT_ADD_AT, 1)
+    made.put_32(GIVEN_STATS, 3)
+    made.put_i64(GIVEN_STATS + GRANT_STAT_VALUE_AT, 10_000)
+    made.put_32(GIVEN_STATS + GRANT_STAT_STRIDE, 3)
+    put_battalion(mut made, BY_CATEGORY, 99, 0, [(5, 7)])
+    made.put_32(OF_CATEGORY + CATEGORY_TOKEN, 61)
+    made.put_32(RECIPIENT + CATEGORY_TOKEN, 62)
+    made
+}
+
+priv fn bonuses_in(made: engine.country.Made, place: exe.sites.Synthetic) -> (str, UnitBonusTables) {
+    let tables = UnitBonusTables.new()
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(place), engine.memory.Known.Nothing } { why = engine.country.why(try UnitBonuses.walk(SCENE, mut tables)) }
+    (why, tables)
+}
+priv fn span(start: u64, len: u64) -> engine.equipment.ReferencedDivisionTemplateSpan { engine.equipment.ReferencedDivisionTemplateSpan { start, len } }
+
+test "bonuses keep where they come from, whom they are for and what they are called, in the order of the game" {
+    let (why, found) = bonuses_in(two_bonuses(), STATS_HERE)
+    assert why == ""
+    assert found.rows == [
+        UnitBonusesRow { country: 1, ordinal: 0, source_kind: 2, source_id: 0x11, source_number: -3, label: span(0, 5), targets: span(0, 2) }
+        UnitBonusesRow { country: 1, ordinal: 1, source_kind: 5, source_id: 0x22, source_number: 1, label: span(5, 20), targets: span(2, 0) }
+    ]
+    assert found.labels == b"nameda label on the heap."
+    assert found.targets == [
+        UnitBonusesTarget { category: false, token: 41, combat_width_raw: -50_000, stats: span(0, 2), grants: span(0, 1) }
+        UnitBonusesTarget { category: true, token: 61, combat_width_raw: 0, stats: span(4, 1), grants: span(1, 0) }
+    ]
+    assert found.grants == [UnitBonusesGrant { category_token: 62, add: 1, display_as_percentage: 0, stats: span(2, 2) }]
+    assert [(stat.selector, stat.value_raw) for stat in found.stats] == [(0u32, 25_000), (77, -1), (3, 10_000), (3, 0), (5, 7)]
+}
+
+test "the newest build has one stat more, and the recording counts it last" {
+    let made = two_bonuses()
+    made.put_i64(EXACT + engine.army.SubUnitDefinition.STATS.offset + 77 * 8, 0)
+    put_battalion(mut made, EXACT, 41, -50_000, [(62, 111), (63, 222), (78, -1)])
+    made.put_32(GIVEN_STATS, 78)
+    made.put_32(GIVEN_STATS + GRANT_STAT_STRIDE, 62)
+    let (why, found) = bonuses_in(made, STATS_NEWEST)
+    assert why == ""
+    assert [(stat.selector, stat.value_raw) for stat in found.stats[..6]] == [(0u32, 25_000), (62, 222), (77, -1), (78, 111), (77, 10_000), (78, 0)]
+}
+
+test "objects of another class and numbers that the game does not know refuse the bonuses by name" {
+    let made = two_bonuses()
+    for (broken, reason) in [
+        (made.with_64(SECOND_BONUS, 0), "unit bonus entry identity mismatch")
+        (made.with_64(FIRST_BONUS + BONUS_PAYLOAD_AT, 0), "unit bonus payload identity mismatch")
+        (made.with_64(BY_CATEGORY, 0), "unit bonus definition identity mismatch")
+        (made.with_32(SECOND_BONUS + BONUS_KIND_AT, BONUS_KINDS), "unit bonus source kind unknown")
+        (made.with_32(GIVEN_STATS, 78), "unit bonus battalion grant stat selector outside the stat block")
+        (made.with_64(DEPLOYED + engine.parts.DeploymentStatus.OWNER.offset, 0), "deployment status country mismatch")
+        (made.with_32(OF_CATEGORY + CATEGORY_TOKEN, 0), "sub-unit category token unreadable or null")
+    ] { assert bonuses_in(broken, STATS_HERE).0 == reason }
+}

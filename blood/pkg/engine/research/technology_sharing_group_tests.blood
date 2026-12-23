@@ -1,0 +1,71 @@
+namespace engine.research
+
+priv const GROUPS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const GAME: u64 = 0x1000
+priv const GROUP: u64 = 0x5000
+
+/// One group with two members. The second is known by another number of the same country.
+priv fn one_group() -> engine.country.Made {
+    let made = engine.country.Made.new(GAME, 0x6000)
+    made.put_list(GAME + engine.world.GameState.TECH_SHARING_GROUPS.offset, 0x2000, 1)
+    made.put_64(0x2000, GROUP)
+    made.put_table(GROUP, TechnologySharingGroup.VTABLE_RVA)
+    made.put_32(GROUP + TechnologySharingGroup.ID.offset, 1)
+    made.put_i64(GROUP + TechnologySharingGroup.BASE_BONUS.offset, -7_000_000_001)
+    made.put_list(GROUP + TechnologySharingGroup.MEMBERS.offset, 0x6000, 2)
+    made.put_list(GROUP + TechnologySharingGroup.BONUSES.offset, 0x6100, 2)
+    made.put_32(0x6000, 1)
+    made.put_32(0x6004, 3)
+    made.put_i64(0x6100, std.i64.MIN)
+    made.put_i64(0x6108, 9_000_000_007)
+    made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, 0x3000, 3)
+    made.put_list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x3200, 4)
+    for (slot, pointer) in [(1u64, 0x4000u64), (2, 0x4100)] {
+        made.put_64(0x3000 + slot * 8, pointer)
+        made.put_32(0x3200 + slot * 4, slot.to_u32())
+        made.put_table(pointer, engine.country.Country.VTABLE_RVA)
+        made.put_32(pointer + engine.country.Country.ID.offset, slot.to_u32())
+    }
+    made.put_32(0x320c, 2)
+    made
+}
+
+priv fn grouped(made: engine.country.Made) -> (str, Vec<TechnologySharingGroupRow>, Vec<MemberRow>) {
+    let groups: Vec<TechnologySharingGroupRow> = []
+    let members: Vec<MemberRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(GROUPS_HERE), engine.memory.Known.Nothing } {
+        why = engine.country.why(try TechnologySharingGroup.walk(GAME, mut groups, mut members))
+    }
+    (why, groups, members)
+}
+
+test "a group's members keep the numbers the game gives them, their order and every bit of their bonus" {
+    let (why, groups, members) = grouped(one_group())
+    assert why == ""
+    assert groups == [TechnologySharingGroupRow { id: 1, base_bonus: -7_000_000_001, member_count: 2 }]
+    assert members == [MemberRow { group: 1, ordinal: 0, country: 1, bonus: std.i64.MIN }, MemberRow { group: 1, ordinal: 1, country: 3, bonus: 9_000_000_007 }]
+}
+
+test "a group whose lists do not fit together is refused" {
+    let made = one_group()
+    let count = TechnologySharingGroup.BONUSES.offset + engine.memory.List.COUNT.offset
+    assert grouped(made.with_32(GROUP + count, 1)).0 == "technology-sharing member and bonus counts differ"
+    assert grouped(made.with_32(0x6004, 0)).0 != ""
+    assert grouped(made.with_32(GROUP + TechnologySharingGroup.MEMBERS.offset + engine.memory.List.COUNT.offset, 0xffff_ffff)).0 == "technology-sharing member array unreadable or invalid"
+    assert grouped(made.with_32(GROUP + TechnologySharingGroup.ID.offset, 0)).0 == "technology-sharing group identity unreadable or invalid"
+    assert grouped(made.with_64(GROUP, 0)).0 == "technology-sharing group vtable mismatch"
+    let twice = one_group()
+    twice.put_list(GAME + engine.world.GameState.TECH_SHARING_GROUPS.offset, 0x2000, 2)
+    twice.put_64(0x2008, GROUP)
+    assert grouped(twice).0 == "duplicate technology-sharing group identity"
+}
+
+test "a game without groups needs none of its countries" {
+    let made = engine.country.Made.new(GAME, 0x800)
+    let at = GAME + engine.world.GameState.TECH_SHARING_GROUPS.offset
+    if at + 16 > GAME + 0x800 { let _ = made.alloc(at + 16 - GAME) }
+    let (why, groups, members) = grouped(made)
+    assert (why, groups.len(), members.len()) == ("", 0, 0)
+    assert grouped(made.with_32(at + engine.memory.List.COUNT.offset, 1)).0 == "technology-sharing group array unreadable or invalid"
+}

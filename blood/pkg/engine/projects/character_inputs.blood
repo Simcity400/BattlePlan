@@ -198,6 +198,10 @@ pub fn CensusWalk.operatives_stored(walk: CensusWalk) -> u64 { walk.tables.opera
 /// An operative with his traits and his names, to be kept from one hour to the next.
 @derive(Eq)
 pub struct HeldOperative { priv row: OperativeRow, priv definitions: Vec<u32>, priv text: Vec<u8> }
+/// His row. Its spans lie in `definitions` and `text`.
+pub fn HeldOperative.row(held: HeldOperative) -> OperativeRow { held.row.clone() }
+pub fn HeldOperative.definitions(held: HeldOperative) -> [u32] { held.definitions.view_of() }
+pub fn HeldOperative.text(held: HeldOperative) -> [u8] { held.text.view_of() }
 /// Whether both names were read. Only then he can be kept.
 pub fn HeldOperative.is_whole(held: HeldOperative) -> bool { held.row.name_reason.is_none() && held.row.codename_reason.is_none() }
 

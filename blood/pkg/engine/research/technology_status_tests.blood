@@ -1,0 +1,288 @@
+namespace engine.research
+
+priv const HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+/// The keyword of a slot that is not used.
+priv fn idle_keyword() -> u32 { provide { exe.sites.Sites.Synthetic(HERE) } { exe.sites.fixed(.IdleResearch) } }
+priv const COUNTRY_AT: u64 = 0x1000
+priv const STATUS_AT: u64 = 0x3000
+priv const TECHNOLOGY_A: u64 = 0x4000
+priv const TECHNOLOGY_B: u64 = 0x5000
+priv const TEMPLATE_A: u64 = 0x6000
+priv const TEMPLATE_B: u64 = 0x7000
+priv const SLOT_A: u64 = 0x8000
+priv const SLOT_B: u64 = 0x8100
+priv const ALL: u64 = 0x9000
+priv const COMPLETED: u64 = 0x9100
+priv const SLOTS: u64 = 0x9200
+
+/// A country with two technologies. The first in the game's list, B, is researched; the third, A, is in a slot.
+priv fn two_technologies() -> engine.country.Made {
+    let made = engine.country.Made.new(COUNTRY_AT, 0xa000)
+    put_status(mut made)
+    made.put_list(STATUS_AT + TechnologyStatus.TECHNOLOGIES.offset, ALL, 3)
+    made.put_list(STATUS_AT + TechnologyStatus.RESEARCHED_DATA.offset, COMPLETED, 1)
+    made.put_list(STATUS_AT + TechnologyStatus.RESEARCH_SLOTS.offset, SLOTS, 2)
+    made.put_64(ALL, TECHNOLOGY_B)
+    made.put_64(ALL + 16, TECHNOLOGY_A)
+    made.put_64(COMPLETED, TECHNOLOGY_B)
+    made.put_64(SLOTS, SLOT_B)
+    made.put_64(SLOTS + 8, SLOT_A)
+    put_technology(mut made, TECHNOLOGY_A, TEMPLATE_A, 3, 4, -2, std.i64.MIN + 9)
+    put_technology(mut made, TECHNOLOGY_B, TEMPLATE_B, 17, 0x100, 9, std.i64.MAX - 8)
+    made.put_i32(TEMPLATE_A + TechnologyTemplate.DATABASE_INDEX.offset, 3)
+    made.put_i32(TEMPLATE_B + TechnologyTemplate.DATABASE_INDEX.offset, 1)
+    put_slot(mut made, SLOT_A, TECHNOLOGY_A, 3, 0)
+    put_slot(mut made, SLOT_B, 0, idle_keyword(), 1)
+    made
+}
+priv fn put_status(mut made: engine.country.Made) {
+    made.put_64(COUNTRY_AT + engine.country.Country.TECHNOLOGY_STATUS.offset, STATUS_AT)
+    made.put_table(STATUS_AT, TechnologyStatus.VTABLE_RVA)
+    made.put_64(STATUS_AT + TechnologyStatus.COUNTRY.offset, COUNTRY_AT)
+}
+priv fn put_technology(mut made: engine.country.Made, at: u64, template: u64, handle: u32, classifier: u32, level: i32, progress: i64) {
+    made.put_table(at, Technology.VTABLE_RVA)
+    made.put_32(at + Technology.DEFINITION_INDEX.offset, handle)
+    made.put_64(at + Technology.STATUS.offset, STATUS_AT)
+    made.put_64(at + Technology.TEMPLATE.offset, template)
+    made.put_32(at + Technology.CLASSIFIER.offset, classifier)
+    made.put_i32(at + Technology.LEVEL.offset, level)
+    made.put_i64(at + Technology.LIVE_PROGRESS.offset, progress)
+    made.put_i64(at + Technology.AHEAD_REDUCTION_YEARS.offset, -8_123_456_789)
+    made.put_text(template + TechnologyTemplate.ID.offset, b"tech")
+    made.put_32(template + TechnologyTemplate.TECHNOLOGY_HANDLE.offset, handle)
+    made.put_i32(template + TechnologyTemplate.YEAR.offset, 1940)
+    made.put_i32(template + TechnologyTemplate.MAX_LEVEL.offset, 12)
+    made.put_i64(template + TechnologyTemplate.RESEARCH_COST.offset, 7_654_321_234)
+}
+priv fn put_slot(mut made: engine.country.Made, at: u64, technology: u64, handle: u32, index: u32) {
+    made.put_table(at, ResearchSlot.VTABLE_RVA)
+    made.put_64(at + ResearchSlot.STATUS.offset, STATUS_AT)
+    made.put_32(at + ResearchSlot.TECHNOLOGY_HANDLE.offset, handle)
+    made.put_64(at + ResearchSlot.TECHNOLOGY.offset, technology)
+    made.put_32(at + ResearchSlot.INDEX.offset, index)
+    made.put_i64(at + ResearchSlot.RESEARCH_SPEED.offset, 5_123_456_789)
+    made.put_i64(at + ResearchSlot.BANKED_DAYS.offset, -5_234_567_890)
+    made.put_i64(at + ResearchSlot.APPLIED_DAYS.offset, 6_345_678_901)
+}
+
+/// What one reading of the country's technologies gave.
+priv struct Walked { why: str, rows: Vec<TechnologyRow>, pointers: Vec<u64> }
+
+priv fn walked(made: engine.country.Made, mut definitions: TechnologyTemplateDictionary) -> Walked {
+    let rows: Vec<TechnologyRow> = []
+    let pointers: Vec<u64> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        why = engine.country.why(try TechnologyStatus.walk_technologies(COUNTRY_AT, 7, mut rows, mut pointers, mut definitions))
+    }
+    Walked { why, rows, pointers }
+}
+priv fn walked_slots(made: engine.country.Made) -> (str, Vec<ResearchSlotRow>) {
+    let rows: Vec<ResearchSlotRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        why = engine.country.why(try TechnologyStatus.walk_slots(COUNTRY_AT, 7, mut rows))
+    }
+    (why, rows)
+}
+
+test "technologies keep their order in the game's list, their full width and the gaps between them" {
+    let definitions = TechnologyTemplateDictionary.new()
+    let found = walked(two_technologies(), mut definitions)
+    assert found.why == ""
+    assert found.pointers == [TECHNOLOGY_B, TECHNOLOGY_A]
+    let row = TechnologyRow {
+        country: 7
+        technology_handle: 17
+        database_index: 1
+        applied_bonus_count: 0
+        classifier: 0x100
+        level: 9
+        researched: 1
+        progress_raw: std.i64.MAX - 8
+        ahead_reduction_years_raw: -8_123_456_789
+    }
+    let other = TechnologyRow { technology_handle: 3, database_index: 3, classifier: 4, level: -2, researched: 0, progress_raw: std.i64.MIN + 9, ..row }
+    assert found.rows == [row, other]
+    let templates = definitions.rows()?
+    assert templates.len() == 2
+    assert templates[0] == TechnologyTemplateRow { technology_handle: 17, database_index: 1, year: 1940, max_level: 12, research_cost_raw: 7_654_321_234, id_start: 0, id_len: 4 }
+    assert (templates[1].database_index, templates[1].id_start) == (3, 4)
+    assert definitions.names == b"techtech"
+}
+
+test "research slots come in the order of their numbers, the idle one without a technology" {
+    let (why, slots) = walked_slots(two_technologies())
+    assert why == ""
+    let busy = ResearchSlotRow {
+        country: 7
+        index: 0
+        technology_handle: 3
+        database_index: 3
+        technology_present: 1
+        research_speed_raw: 5_123_456_789
+        banked_days_raw: -5_234_567_890
+        applied_days_raw: 6_345_678_901
+    }
+    assert slots == [busy, ResearchSlotRow { index: 1, technology_handle: idle_keyword(), database_index: 0, technology_present: 0, ..busy }]
+}
+
+test "a definition is read once, and two countries that name different ones refuse the list" {
+    let made = two_technologies()
+    let definitions = TechnologyTemplateDictionary.new()
+    let _ = walked(made, mut definitions)
+    assert (definitions.row_of(TECHNOLOGY_B), definitions.row_of(TECHNOLOGY_A)) == (.Some(0), .Some(1))
+    definitions.begin_roster()
+    assert definitions.row_of(TECHNOLOGY_B).is_none()
+    let changed = made.with_32(TEMPLATE_A + TechnologyTemplate.YEAR.offset, 2000)
+    assert walked(changed, mut definitions).why == ""
+    assert definitions.rows()?[1].year == 1940
+    definitions.clear()
+    assert walked(changed, mut definitions).why == ""
+    assert definitions.rows()?[1].year == 2000
+    assert definitions.names.len() == 8
+    let _ = walked(made.with_64(TECHNOLOGY_A + Technology.TEMPLATE.offset, TEMPLATE_B), mut definitions)
+    assert engine.country.why(try definitions.rows()) == "technology occurrence has inconsistent template pointers"
+}
+
+test "a part notes the definitions that its countries name, and the whole reads them" {
+    let made = two_technologies()
+    let part = TechnologyTemplateDictionary.new_part()
+    assert walked(made, mut part).why == ""
+    assert walked(made, mut part).why == ""
+    assert part.admissions().len() == 2
+    assert part.rows()?.len() == 0
+    let whole = TechnologyTemplateDictionary.new()
+    let _ = walked(made, mut whole)
+    let merged = TechnologyTemplateDictionary.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        merged.merge(part.admissions())
+        merged.merge(part.admissions())
+    }
+    assert merged.rows()? == whole.rows()?
+    assert merged.names == whole.names
+}
+
+test "technologies that contradict the country are refused, never missing without a word" {
+    let made = two_technologies()
+    for (broken, reason) in [
+        (made.with_64(STATUS_AT + TechnologyStatus.COUNTRY.offset, 0), "technology status country backlink mismatch")
+        (made.with_64(ALL + 16, TECHNOLOGY_B), "duplicate technology pointer in country roster")
+        (made.with_64(TECHNOLOGY_A + Technology.STATUS.offset, 0), "technology status backlink mismatch")
+        (made.with_64(TECHNOLOGY_A, 0), "technology vtable mismatch")
+        (made.with_64(TECHNOLOGY_A + Technology.TEMPLATE.offset, 0), "technology template is null")
+        (made.with_64(COMPLETED, TECHNOLOGY_A + 1), "technology vtable mismatch")
+        (made.with_64(COMPLETED, 0), "researched technology pointer unreadable or null")
+        (made.without(TECHNOLOGY_A + Technology.LIVE_PROGRESS.offset, 8), "technology fields unreadable")
+        (made.without(ALL, 8), "technology roster pointers unreadable")
+        (made.with_32(STATUS_AT + TechnologyStatus.RESEARCHED_DATA.offset + 12, 4).with_32(STATUS_AT + TechnologyStatus.RESEARCHED_DATA.offset + 8, 4), "researched roster exceeds all-technology roster")
+    ] {
+        let definitions = TechnologyTemplateDictionary.new()
+        assert walked(broken, mut definitions).why == reason
+    }
+}
+
+test "a researched technology that the country's own list lacks is refused, also after another country" {
+    let made = two_technologies()
+    let definitions = TechnologyTemplateDictionary.new()
+    assert walked(made, mut definitions).why == ""
+    let missing = made.with_64(ALL + 16, 0).with_64(COMPLETED, TECHNOLOGY_A)
+    assert walked(missing, mut definitions).why == "researched technology missing from country roster"
+    let twin = missing.with_32(TECHNOLOGY_A + Technology.DEFINITION_INDEX.offset, 17)
+    assert walked(twin, mut definitions).why == "researched technology pointer disagrees with country roster"
+}
+
+test "researched technologies must rise by their handles as signed numbers" {
+    let made = two_technologies()
+    made.put_list(STATUS_AT + TechnologyStatus.RESEARCHED_DATA.offset, COMPLETED, 2)
+    made.put_64(COMPLETED + 8, TECHNOLOGY_A)
+    let definitions = TechnologyTemplateDictionary.new()
+    assert walked(made, mut definitions).why == "researched technology roster is not strictly ordered"
+    for place in [TECHNOLOGY_B + Technology.DEFINITION_INDEX.offset, TEMPLATE_B + TechnologyTemplate.TECHNOLOGY_HANDLE.offset] { made.put_32(place, 0xffff_fffe) }
+    definitions.clear()
+    let found = walked(made, mut definitions)
+    assert found.why == ""
+    assert [row.researched for row in found.rows] == [1u8, 1]
+}
+
+test "two technologies may share a handle, and each keeps its own numbers" {
+    let made = two_technologies()
+    let handle = 0xffff_fffeu32
+    for at in [TECHNOLOGY_A, TECHNOLOGY_B] { made.put_32(at + Technology.DEFINITION_INDEX.offset, handle) }
+    for at in [TEMPLATE_A, TEMPLATE_B] { made.put_32(at + TechnologyTemplate.TECHNOLOGY_HANDLE.offset, handle) }
+    made.put_i32(TEMPLATE_A + TechnologyTemplate.YEAR.offset, 2001)
+    made.put_i32(TEMPLATE_A + TechnologyTemplate.MAX_LEVEL.offset, 2)
+    made.put_i64(TEMPLATE_A + TechnologyTemplate.RESEARCH_COST.offset, 17)
+    made.put_i32(TECHNOLOGY_A + Technology.APPLIED_BONUS_COUNT.offset, 3)
+    let definitions = TechnologyTemplateDictionary.new()
+    for _ in 0..50 {
+        let rows = walked(made, mut definitions).rows
+        assert [(row.database_index, row.technology_handle, row.researched, row.applied_bonus_count) for row in rows] == [(1, handle, 1u8, 0), (3, handle, 0, 3)]
+    }
+    let last = definitions.rows()?[1]
+    assert (last.year, last.max_level, last.research_cost_raw) == (2001, 2, 17)
+}
+
+test "a list of many technologies is read page by page, and one that is gone refuses the table" {
+    let made = two_technologies()
+    let count: u64 = 128
+    let list = made.alloc(count * 8)
+    let done = made.alloc(count * 8)
+    let instances = made.alloc(count * 0x200)
+    let templates = made.alloc(count * 0x400)
+    made.put_list(STATUS_AT + TechnologyStatus.TECHNOLOGIES.offset, list, 128)
+    made.put_list(STATUS_AT + TechnologyStatus.RESEARCHED_DATA.offset, done, 97)
+    for i in 0..count {
+        let at = instances + i * 0x200
+        let template = templates + i * 0x400
+        put_technology(mut made, at, template, (i + 1).to_u32(), 4, 1, std.i64.MAX - i.to_i64())
+        made.put_i32(template + TechnologyTemplate.DATABASE_INDEX.offset, (i + 1).to_i32())
+        made.put_64(list + i * 8, at)
+        made.put_64(done + i * 8, at)
+    }
+    let definitions = TechnologyTemplateDictionary.new()
+    let found = walked(made, mut definitions)
+    assert found.why == ""
+    assert found.rows.len() == count
+    for i in 0..count {
+        let row = found.rows[i]
+        assert (row.technology_handle, row.progress_raw, row.researched) == ((i + 1).to_u32(), std.i64.MAX - i.to_i64(), if i < 97 { 1 } else { 0 })
+    }
+    for (gone, kept) in [(31u64, 0u64), (64, 64)] {
+        definitions.clear()
+        let partly = walked(made.without(instances + gone * 0x200 + Technology.LIVE_PROGRESS.offset, 8), mut definitions)
+        assert partly.why == "technology fields unreadable"
+        assert partly.rows.len() == kept
+    }
+}
+
+test "research slots that contradict themselves are refused" {
+    let made = two_technologies()
+    for (broken, reason) in [
+        (made.with_32(SLOT_B + ResearchSlot.TECHNOLOGY_HANDLE.offset, 7), "idle research slot handle mismatch")
+        (made.with_32(SLOT_B + ResearchSlot.TECHNOLOGY_HANDLE.offset, idle_keyword() + 1), "idle research slot handle mismatch")
+        (made.with_32(SLOT_B + ResearchSlot.INDEX.offset, 0), "duplicate research slot index")
+        (made.with_32(SLOT_B + ResearchSlot.INDEX.offset, 2), "research slot index outside roster")
+        (made.with_32(SLOT_A + ResearchSlot.TECHNOLOGY_HANDLE.offset, 9), "research slot technology handle mismatch")
+        (made.with_64(SLOT_A + ResearchSlot.STATUS.offset, 0), "research slot status backlink mismatch")
+        (made.with_64(SLOT_A, 0), "research slot vtable mismatch")
+        (made.with_32(TEMPLATE_A + TechnologyTemplate.DATABASE_INDEX.offset, 0), "research slot template identity mismatch")
+        (made.without(SLOT_A + ResearchSlot.INDEX.offset, 4), "research slot fields unreadable")
+    ] {
+        let (why, rows) = walked_slots(broken)
+        assert why == reason
+        assert rows.len() == 0
+    }
+}
+
+test "the doctrine level keeps its sign and needs the country's own status" {
+    let made = engine.country.Made.new(COUNTRY_AT, 0x3000)
+    put_status(mut made)
+    made.put_i32(STATUS_AT + TechnologyStatus.LAND_DOCTRINE_LEVEL.offset, std.i32.MIN)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } { assert TechnologyStatus.land_doctrine_level(COUNTRY_AT)? == std.i32.MIN }
+    made.put_64(STATUS_AT + TechnologyStatus.COUNTRY.offset, 0x1001)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        assert engine.country.why(try TechnologyStatus.land_doctrine_level(COUNTRY_AT)) == "technology status country backlink mismatch"
+    }
+}

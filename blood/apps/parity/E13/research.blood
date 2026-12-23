@@ -1,0 +1,272 @@
+/// Technologies, bonuses, training, battalions and upgrades.
+namespace parity_e13
+
+impl E13Cells for engine.equipment.ReferencedDivisionTemplateSpan { fn e13_cells(value: engine.equipment.ReferencedDivisionTemplateSpan, mut out: str) { out.push(" ${value.start} ${value.len}") } }
+impl E13Cells for engine.country.RosterSpan { fn e13_cells(value: engine.country.RosterSpan, mut out: str) { out.push(" ${value.start} ${value.count}") } }
+/// The kinds as Rust numbers them.
+impl E13Cells for engine.research.ResearchModifiersKind {
+    fn e13_cells(value: engine.research.ResearchModifiersKind, mut out: str) {
+        for i in 0..KINDS.len() { if KINDS[i] == value { out.push(" $i") } }
+    }
+}
+priv const KINDS: [engine.research.ResearchModifiersKind; 32] = [
+    .Technology, .CountrySpeed, .CategorySpeed, .DesignTeam, .Experience, .Sharing, .License, .Scientist, .Year, .AheadFactor, .MinimumSpeed, .CountrySource, .IdeaSource, .ScriptSource, .ScientistSource, .SharingMultiplier
+    .SharingMaximum, .ModifierMetadata, .ScientistCategory, .SharingMember, .SharingPredecessor, .SharingFilter, .SharingCategory, .SharingDoctrine, .SharingMissingMember, .GrantCounter, .SpeedGrant, .CostGrant, .GrantUses
+    .GrantTechnology, .GrantCategory, .SharingRoster
+]
+
+/// A number for a whole list, of its bytes.
+@overflow(wrap)
+fn digest_of(bytes: [u8]) -> u64 {
+    let hash = 0xcbf2_9ce4_8422_2325u64
+    for byte in bytes { hash = (hash ^ byte.to_u64()) * 0x0100_0000_01b3 }
+    hash
+}
+
+/// A line for each row.
+fn say_all<T: E13Cells>(mut out: str, tag: str, rows: [T]) { for row in rows { say(mut out, tag, row) } }
+
+fn countries_of(state: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } {
+    let found: Vec<engine.memory.Country> = []
+    let .Ok(reader) = try engine.country.CountryReader.new(state) else { return found }
+    for slot in 1..reader.count() { if ((try reader.at(slot)).ok() ?? .None) is .Some(country) { found.push(country) } }
+    found
+}
+
+/// A division as each of its readers wants it.
+@derive(Copy)
+struct Division { source: engine.equipment.DivisionSource, slot: u32 }
+
+fn divisions_of(countries: [engine.memory.Country]) -> Vec<Division> needs { engine.memory.Game } {
+    let found: Vec<Division> = []
+    for country in countries {
+        let .Some(list) = engine.memory.List.read(country.pointer.wrapping_add(engine.country.Country.DIVISIONS.offset), 8) else { continue }
+        for i in 0..std.num.min(list.count, 2_000) {
+            let pointer = engine.memory.read<u64>(list.data + i.to_u64() * 8) ?? 0
+            if pointer == 0 { continue }
+            let .Some(division) = engine.memory.read<u64>(pointer.wrapping_add(engine.army.Unit.HANDLE.offset)) else { continue }
+            found.push(Division { source: engine.equipment.DivisionSource { pointer, division, template: 0, country: country.id }, slot: country.canonical_slot })
+        }
+    }
+    found
+}
+
+priv fn push_definitions(tag: str, dictionary: engine.research.TechnologyTemplateDictionary, mut out: str) {
+    match (try dictionary.rows()) {
+        .Err(refused) => out.push("$tag !${refused.why}\n")
+        .Ok(rows) => {
+            out.push("$tag ${rows.len()}\n")
+            for row in rows { say(mut out, tag, (row, text(dictionary.names[row.id_start..row.id_start + row.id_len]))) }
+        }
+    }
+}
+
+fn push_research(state: u64, countries: [engine.memory.Country], mut out: str) needs { engine.memory.Game } {
+    let input_settings = try engine.research.ResearchInputsContext.read()
+    let modifier_settings = try engine.research.ResearchModifiersContext.read()
+    out.push("settings")
+    match input_settings {
+        .Ok(settings) => settings.digest().e13_cells(mut out)
+        .Err(refused) => out.push(" !${refused.why}")
+    }
+    match modifier_settings {
+        .Ok(settings) => settings.digest().e13_cells(mut out)
+        .Err(refused) => out.push(" !${refused.why}")
+    }
+    out.push("\n")
+    let groups: Vec<engine.research.TechnologySharingGroupRow> = []
+    let members: Vec<engine.research.MemberRow> = []
+    let shared = try engine.research.TechnologySharingGroup.walk(state, mut groups, mut members)
+    say(mut out, "sharing", filled(shared, groups.len()))
+    if shared.is_ok() {
+        say_all(mut out, "sharing group", groups)
+        say_all(mut out, "sharing member", members)
+    }
+
+    let dictionary = engine.research.TechnologyTemplateDictionary.new()
+    for country in countries {
+        let rows: Vec<engine.research.TechnologyRow> = []
+        let pointers: Vec<u64> = []
+        let read = try engine.research.TechnologyStatus.walk_technologies(country.pointer, country.id, mut rows, mut pointers, mut dictionary)
+        say(mut out, "technologies", (country.id, filled(read, rows.len()), try engine.research.TechnologyStatus.land_doctrine_level(country.pointer)))
+        if read.is_ok() { for i in 0..rows.len() { say(mut out, "technology", (rows[i], pointers[i])) } }
+    }
+    push_definitions("definition", dictionary, mut out)
+
+    let whole = engine.research.TechnologyTemplateDictionary.new()
+    let size = countries.len() / 3 + 1
+    let first: u64 = 0
+    while first < countries.len() {
+        let end = std.num.min(first + size, countries.len())
+        let part = engine.research.TechnologyTemplateDictionary.new_part()
+        for country in countries[first..end] {
+            let rows: Vec<engine.research.TechnologyRow> = []
+            let pointers: Vec<u64> = []
+            let read = try engine.research.TechnologyStatus.walk_technologies(country.pointer, country.id, mut rows, mut pointers, mut part)
+            say(mut out, "technologies of a part", filled(read, rows.len()))
+        }
+        whole.merge(part.admissions())
+        out.push("merged 0 ${part.admissions().len()}\n")
+        first = end
+    }
+    push_definitions("merged definition", whole, mut out)
+
+    let .Ok(reader) = try engine.country.CountryReader.new(state) else { return }
+    let witnesses = engine.research.ResearchModifiersSharingWitnesses.new()
+    for i in 0..countries.len() { push_country_research(i, countries[i], reader, input_settings, modifier_settings, mut witnesses, mut out) }
+}
+
+priv fn push_country_research(i: u64, country: engine.memory.Country, reader: engine.country.CountryReader, input_settings: Result<engine.research.ResearchInputsContext, engine.memory.Refused>, modifier_settings: Result<engine.research.ResearchModifiersContext, engine.memory.Refused>, mut witnesses: engine.research.ResearchModifiersSharingWitnesses, mut out: str) needs { engine.memory.Game } {
+    let slots: Vec<engine.research.ResearchSlotRow> = []
+    let read = try engine.research.TechnologyStatus.walk_slots(country.pointer, country.id, mut slots)
+    say(mut out, "slots", (country.id, filled(read, slots.len())))
+    say_all(mut out, "slot", slots)
+    let rows: Vec<engine.research.ResearchInputsRow> = []
+    let spent: Vec<engine.research.BonusRow> = []
+    let (assigned, applied, at) = engine.research.ResearchInputs.walk_country(country.pointer, country.id, input_settings, mut rows, mut spent)
+    say(mut out, "inputs", (assigned.clone(), applied.clone(), at))
+    say_all(mut out, "input", rows)
+    say_all(mut out, "bonus", spent)
+    if assigned is .Unavailable(_) { return }
+    let found: Vec<engine.research.ResearchModifiersRow> = []
+    let granted = try engine.research.ResearchModifiersGrants.walk_country(reader, country, modifier_settings, rows, if i % 3 == 0 { 0 } else { at }, spent, i % 2 == 0, mut witnesses, mut found)
+    push_modifiers("modifiers", "modifier", granted, found, mut out)
+    if i % 5 != 0 { return }
+    found.clear()
+    let own = engine.research.ResearchModifiersSharingWitnesses.new()
+    let alone = try engine.research.ResearchModifiers.walk_country(reader, country, modifier_settings, rows, i % 2 == 1, mut own, mut found)
+    push_modifiers("modifiers alone", "modifier alone", alone, found, mut out)
+    found.clear()
+    let nothing: Vec<engine.research.ResearchInputsRow> = []
+    let groups = try engine.research.ResearchModifiers.walk_country(reader, country, modifier_settings, nothing, true, mut own, mut found)
+    push_modifiers("groups alone", "group alone", groups, found, mut out)
+}
+priv fn push_modifiers(head: str, tag: str, read: Result<(), engine.memory.Refused>, rows: [engine.research.ResearchModifiersRow], mut out: str) {
+    say(mut out, head, filled(read, rows.len()))
+    if read.is_ok() { say_all(mut out, tag, rows) }
+}
+
+priv fn push_designs(tag: str, read: Result<(), engine.memory.Refused>, tables: engine.research.SubunitDesignTables, mut out: str) {
+    say(mut out, tag, filled(read, tables.rows.len()))
+    if read.is_err() || tables.rows.len() == 0 { return }
+    say_all(mut out, tag, tables.rows)
+    let bytes: [Vec<u8>; 6] = [[], [], [], [], [], []]
+    for value in tables.values { bytes[0].push_u64_le(value.to_u64()) }
+    for row in tables.requirements {
+        bytes[1].push_u32_le(row.archetype_token)
+        bytes[1].push_u64_le(row.amount_raw.to_u64())
+    }
+    for token in tables.tokens { bytes[2].push_u32_le(token) }
+    for row in tables.grants {
+        bytes[3].push_u32_le(row.category_token)
+        bytes[3].push(row.add)
+        bytes[3].push(row.display_as_percentage)
+        bytes[3].push_u64_le(row.stats.start)
+        bytes[3].push_u64_le(row.stats.len)
+    }
+    for row in tables.grant_stats {
+        bytes[4].push_u32_le(row.selector)
+        bytes[4].push_u64_le(row.value_raw.to_u64())
+    }
+    for row in tables.module_needs {
+        bytes[5].push_u32_le(row.group)
+        bytes[5].push_u32_le(row.token)
+        bytes[5].push_u32_le(row.amount.to_u32())
+    }
+    out.push("design lists")
+    for one in bytes { digest_of(one).e13_cells(mut out) }
+    out.push("\n")
+}
+
+/// Which countries are read again: the first of four, kept without a look, confirmed, or confirmed with another list.
+priv fn selection_of(before: [engine.research.DeploymentVisit], country: engine.memory.Country) -> engine.research.DeploymentSelection {
+    for i in 0..before.len() {
+        if before[i].country != country { continue }
+        if i % 4 == 0 { return .Read }
+        if i % 4 == 1 { return .Keep }
+        let .Some(own) = before[i].deployment else { return .Read }
+        return .Confirm(if i % 8 == 7 { engine.research.Deployment { status: own.status, clones: engine.memory.List { data: own.clones.data, count: own.clones.count + 1 } } } else { own })
+    }
+    .Read
+}
+priv fn say_visits(tag: str, visits: [engine.research.DeploymentVisit], mut out: str) { for visit in visits { say(mut out, tag, (visit.country, visit.deployment, visit.first_row, visit.is_read)) } }
+
+fn push_training(state: u64, countries: [engine.memory.Country], divisions: [Division], mut out: str) needs { engine.memory.Game } {
+    for country in countries { say(mut out, "templates", try engine.research.DeploymentStatus.template_state(country)) }
+    let trained = engine.research.Deployments.new()
+    let read = try engine.research.DeploymentStatus.walk(state, mut trained)
+    say(mut out, "training", filled(read, trained.conveyors.len()))
+    if read.is_ok() {
+        for row in trained.conveyors { say(mut out, "conveyor", (row, text(trained.names[row.name_start..row.name_start + row.name_len]))) }
+        for row in trained.lines { say(mut out, "line", (row, text(trained.custom_names[row.custom_name_start..row.custom_name_start + row.custom_name_len]))) }
+        say_all(mut out, "line manpower", trained.manpower)
+        say_all(mut out, "line equipment", trained.equipment)
+    }
+
+    let bonuses = engine.research.UnitBonusTables.new()
+    let found = try engine.research.UnitBonuses.walk(state, mut bonuses)
+    say(mut out, "unit bonuses", filled(found, bonuses.rows.len()))
+    if found.is_ok() && bonuses.rows.len() != 0 {
+        for row in bonuses.rows { say(mut out, "unit bonus", (row, text(bonuses.labels[row.label.start..row.label.start + row.label.len]))) }
+        say_all(mut out, "bonus target", bonuses.targets)
+        say_all(mut out, "bonus grant", bonuses.grants)
+        say_all(mut out, "bonus stat", bonuses.stats)
+    }
+
+    push_battalions(state, countries, mut out)
+
+    let sources = [division.source for division in divisions]
+    let groups: Vec<engine.research.ArmyUpgradesRow> = []
+    let requests: Vec<engine.research.ArmyUpgradeRequestRow> = []
+    let deliveries: Vec<engine.research.UpgradeDeliveryRow> = []
+    let produced: Vec<engine.research.ProducedRow> = []
+    let outcomes = engine.research.ArmyUpgrades.walk(sources, mut groups, mut requests, mut deliveries, mut produced)
+    say(mut out, "upgrades", (outcomes.groups.clone(), outcomes.requests.clone(), outcomes.deliveries.clone(), outcomes.produced.clone()))
+    say_all(mut out, "upgrade group", groups)
+    say_all(mut out, "upgrade request", requests)
+    say_all(mut out, "upgrade delivery", deliveries)
+    say_all(mut out, "upgrade design", produced)
+}
+
+priv fn push_battalions(state: u64, countries: [engine.memory.Country], mut out: str) needs { engine.memory.Game } {
+    let all = engine.research.SubunitDesignTables.new()
+    let before: Vec<engine.research.DeploymentVisit> = []
+    let read = try engine.research.SubunitDesigns.walk_selected(state, mut all, { _country => engine.research.DeploymentSelection.Read }, { visit => before.push(visit) })
+    push_designs("design", read, all, mut out)
+    let globals: u64 = 0
+    if read.is_ok() { globals = if before.len() == 0 { all.rows.len() } else { before[0].first_row } }
+    say(mut out, "global designs", globals)
+    let some = engine.research.SubunitDesignTables.new()
+    let visits: Vec<engine.research.DeploymentVisit> = []
+    let again = try engine.research.SubunitDesigns.walk_selected(state, mut some, { country => selection_of(before, country) }, { visit => visits.push(visit) })
+    push_designs("some design", again, some, mut out)
+    say_visits("design visit", visits, mut out)
+    let other = countries.to_vec()
+    if other.len() > 0 { other[other.len() - 1].id += 1 }
+    say(mut out, "same countries", (engine.research.SubunitDesigns.has_countries(state, countries), engine.research.SubunitDesigns.has_countries(state, other), engine.research.SubunitDesigns.has_countries(state, countries[std.num.min(countries.len(), 1)..])))
+
+    let own = engine.research.LocalSubunits.new()
+    let first: Vec<engine.research.DeploymentVisit> = []
+    let local = try engine.research.DeploymentStatus.walk_local_subunits(state, mut own, { _country => engine.research.DeploymentSelection.Read }, { visit, mut _output => first.push(visit) })
+    push_local("local battalion", local, own, mut out)
+    let kept = engine.research.LocalSubunits.new()
+    let seen: Vec<engine.research.DeploymentVisit> = []
+    let partly = try engine.research.DeploymentStatus.walk_local_subunits(state, mut kept, { country => selection_of(first, country) }, { visit, mut output =>
+        seen.push(visit)
+        if !visit.is_read { push_held(visit.country, first, own, mut output) }
+    })
+    push_local("some battalion", partly, kept, mut out)
+    say_visits("battalion visit", seen, mut out)
+}
+/// Pushes the rows that `own` has of a country.
+priv fn push_held(country: engine.memory.Country, visits: [engine.research.DeploymentVisit], own: engine.research.LocalSubunits, mut output: engine.research.LocalSubunits) {
+    for i in 0..visits.len() {
+        if visits[i].country != country { continue }
+        let end = if i + 1 < visits.len() { visits[i + 1].first_row } else { own.rows.len() }
+        for row in own.rows[visits[i].first_row..end] { output.push(row.country, row.token, own.requirements[row.requirements.start..row.requirements.start + row.requirements.len]) }
+    }
+}
+priv fn push_local(tag: str, read: Result<(), engine.memory.Refused>, subunits: engine.research.LocalSubunits, mut out: str) {
+    say(mut out, tag, filled(read, subunits.rows.len()))
+    if read.is_ok() { for row in subunits.rows { say(mut out, tag, (row, every(subunits.requirements[row.requirements.start..row.requirements.start + row.requirements.len]))) } }
+}

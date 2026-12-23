@@ -1,0 +1,13 @@
+/// Our side of the comparison of unit E13: the readers of `engine.research` and `engine.projects` over a recorded run of the
+/// game.
+Package {
+    name: "parity_e13"
+    entry: "parity_e13.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "game" }
+    ]
+}
