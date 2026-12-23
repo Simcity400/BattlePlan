@@ -45,6 +45,8 @@ test "a plan that could leave its bounds is not made" {
     assert Plan.new([PlannedRead { to: std.u64.MAX, ..read }], [], [], 4).is_none()
     assert Plan.new([read], [PlannedCheck { after_reads: 2, ..check }], Vec.zeroed_u8(4), 4).is_none()
     assert Plan.new([read], [check, PlannedCheck { after_reads: 0, ..check }], Vec.zeroed_u8(4), 4).is_none()
-    let .Some(plan) = Plan.new([read], [], [], 4) else { fail Refused { why: "no plan" } }
-    assert Plan.with_hints(move plan, [PlannedHint { after_reads: 2, address: 0x1000, length: 8 }]).is_none()
+    for hint in [PlannedHint { after_reads: 2, address: 0x1000, length: 8 }, PlannedHint { after_reads: 0, address: 0x1000, length: 1 << 48 }] {
+        let .Some(plan) = Plan.new([read], [], [], 4) else { fail Refused { why: "no plan" } }
+        assert Plan.with_hints(move plan, [hint]).is_none()
+    }
 }
