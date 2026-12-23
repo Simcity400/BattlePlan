@@ -182,8 +182,8 @@ impl Ahead {
 
 impl Drop for Ahead {
     fn drop(&mut self) {
-        self.generation.move_to(u64::MAX);
         self.asked.clear();
+        self.generation.move_to(u64::MAX);
         self.lanes = None;
     }
 }

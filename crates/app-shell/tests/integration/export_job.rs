@@ -33,19 +33,23 @@ fn child_role_entry() {
         std::process::exit(code);
     }
     if std::env::var_os(ROLE).is_some_and(|role| role == "mf-worker-that-fails-its-test") {
-        std::process::exit(end_once_opened());
+        std::process::exit(serve_all_but_the_test());
     }
 }
 
-fn end_once_opened() -> i32 {
+fn serve_all_but_the_test() -> i32 {
     use std::io::Read;
 
     let mut input = std::io::stdin().lock();
-    let mut kind_and_length = [0; 5];
-    input.read_exact(&mut kind_and_length).unwrap();
-    let length = u32::from_le_bytes(kind_and_length[1..].try_into().unwrap());
-    std::io::copy(&mut input.take(u64::from(length)), &mut std::io::sink()).unwrap();
-    1
+    let mut open = vec![0; 5];
+    input.read_exact(&mut open).unwrap();
+    let length = u32::from_le_bytes(open[1..5].try_into().unwrap()) as usize;
+    open.resize(5 + length, 0);
+    input.read_exact(&mut open[5..]).unwrap();
+    if String::from_utf8_lossy(&open).contains(".probe.mp4") {
+        return 1;
+    }
+    i32::from(video_export::mf_worker::serve(std::io::Cursor::new(open).chain(input), std::io::stdout().lock()).is_err())
 }
 
 fn worker() -> WorkerCommand {
