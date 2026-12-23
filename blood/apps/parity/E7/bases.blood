@@ -26,7 +26,7 @@ impl engine.air.RegistrationReuse for Reuse {
     fn container(mut own: Reuse, country: u32) { own.countries.push(country) }
     fn walked(mut own: Reuse, move output: engine.air.WalkedBase) {
         own.said.push("walked ${output.slots}")
-        output.sought_plan.cells(mut own.said)
+        output.sought_plan.tell(mut own.said)
         if output.plan is .Some(plan) { own.said.push(" ${plan.len()}") } else { own.said.push(" -") }
         own.said.push(" ${output.rows.len()} ${output.wings_start} ${output.wings.len()} ${own.countries.len()}\n")
         if output.plan is .Some(plan) { for entry in plan { own.said.push("entry ${entry.slot} ${entry.container}\n") } }
@@ -39,7 +39,7 @@ impl engine.air.RegistrationReuse for Reuse {
 
 priv fn push_registered(mut out: str, walk: engine.air.RegistrationWalk, buffers: engine.air.RegistrationBuffers) {
     out.push("registrations")
-    walk.outcome.cells(mut out)
+    walk.outcome.tell(mut out)
     out.push(" ${walk.dense_bases} ${walk.reused_bases}\n")
     if walk.outcome is .Unavailable(_) { return }
     for row in buffers.registrations { say(mut out, "registration", row) }
@@ -82,18 +82,18 @@ priv fn push_carrier(rows: engine.air.CarrierRows, mut out: str) {
     out.push("carrier ${rows.bases.len()} ${rows.registrations.len()} ${rows.pools.len()} ${rows.countries.len()} ${rows.names.len()}\n")
     for row in rows.bases {
         out.push("carrier base ${row.base}")
-        row.countries.cells(mut out)
+        row.countries.tell(mut out)
         match row.host_name {
             .Ok(name) => put_text(mut out, rows.names[name.start..name.start + name.length])
-            .Err(refused) => refused.why.cells(mut out)
+            .Err(refused) => refused.why.tell(mut out)
         }
         out.push("\n")
     }
     for row in rows.registrations {
         out.push("carrier registration ${row.base} ${row.country} ${row.slot}")
-        row.fuel.demand.cells(mut out)
-        row.fuel.allocated.cells(mut out)
-        row.pools.cells(mut out)
+        row.fuel.demand.tell(mut out)
+        row.fuel.allocated.tell(mut out)
+        row.pools.tell(mut out)
         out.push("\n")
     }
     for row in rows.pools { say(mut out, "carrier pool", row) }

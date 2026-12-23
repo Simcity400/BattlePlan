@@ -28,9 +28,9 @@ priv fn fuel_game() -> Made {
     made.u32(FUEL_MISSION + engine.parts.AirMission.CURRENT_TYPE.offset, 2)
     made.u32(FUEL_MISSION + engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset, 2)
     made.i32(FUEL_WING + engine.parts.AirWing.PLANE_COUNT.offset, 3)
-    made.i64(FUEL_WING + engine.parts.AirWing.BASE_FUEL.offset, 100_000)
+    made.i64(FUEL_WING + engine.parts.AirWing.BASE_FUEL.original, 100_000)
     made.u64(FUEL_WING + engine.parts.AirWing.ACE_REFERENCE.offset, 0)
-    made.i32(FUEL_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.offset, 0)
+    made.i32(FUEL_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.original, 0)
     made.u8(FUEL_MISSION + engine.parts.AirMission.CONTEXT_MODE.offset, 2)
     made.u64(FUEL_MISSION + engine.parts.AirMission.REGION.offset, 0)
     made.list(define_at(engine.parts.AirFuelDefines.MISSION_COSTS_RVA), FUEL_COSTS, 19)
@@ -100,9 +100,9 @@ priv fn Made.training(mut made: Made) {
     made.table(FUEL_HOST, engine.ship.Ship.VTABLE_RVA)
     made.u64(FUEL_HOST + engine.ship.Ship.HANDLE.offset, host)
     made.u64(FUEL_BASE + engine.parts.AirBase.HOST_REFERENCE.offset, host)
-    made.u8(FUEL_HOST + engine.ship.Ship.FORMATION_FLAGS.offset, 0x80)
+    made.u8(FUEL_HOST + engine.ship.Ship.FORMATION_FLAGS.original, 0x80)
     made.u64(FUEL_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.offset, 1u64 << 10)
-    made.i32(FUEL_KIND + engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.offset + 12, 6)
+    made.i32(FUEL_KIND + engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.original + 12, 6)
 }
 
 test "an empty pool burns nothing and asks for nothing" {
@@ -170,8 +170,8 @@ test "a wing trains only when its base is full enough" {
 test "a ship whose modules the game has not looked at is asked for them" {
     let made = fuel_game()
     made.training()
-    made.u8(FUEL_HOST + engine.ship.Ship.FORMATION_FLAGS.offset, 0)
-    made.u8(FUEL_HOST + engine.ship.ShipAirCapacity.MODULE_PREDICATE.offset + 1, 0)
+    made.u8(FUEL_HOST + engine.ship.Ship.FORMATION_FLAGS.original, 0)
+    made.u8(FUEL_HOST + engine.ship.ShipAirCapacity.MODULE_PREDICATE.original + 1, 0)
     let pool = FUEL_HOST + engine.ship.Ship.EQUIPMENT_POOL.offset
     made.table(pool, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
     made.list(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, 0x5c_0000, 2)
@@ -185,7 +185,7 @@ test "a ship whose modules the game has not looked at is asked for them" {
     made.u64(0x5c_4008, 0x5c_8000)
     made.table(0x5c_8000, engine.parts.EquipmentModule.VTABLE_RVA)
     made.u8(0x5c_8000 + MODULE_IS_CARRIER.offset, 1)
-    made.i32(FUEL_KIND + engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.offset + 8, 6)
+    made.i32(FUEL_KIND + engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.original + 8, 6)
     assert fuel_of(made, [FUEL_WING])?.current == Option.Some(300_000)
     // Every design is looked at, also behind the one that decided.
     made.forget(0x5c_2000)

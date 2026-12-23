@@ -16,7 +16,7 @@ priv fn Made.wing(mut made: Made, wing: u64, pool: u64, id: u64) {
     made.table(wing + engine.parts.AirWing.SECONDARY.offset, engine.parts.AirWing.SECONDARY_VTABLE_RVA)
     made.u64(wing + engine.parts.AirWing.REFERENCE_TYPE.offset, id)
     made.u64(wing + engine.parts.AirWing.POOL.offset, pool)
-    made.u64(wing + engine.parts.AirWing.NAME.offset + 24, 15)
+    made.u64(wing + engine.parts.AirWing.NAME.original + 24, 15)
 }
 priv fn Made.wing_pool(mut made: Made, pool: u64, base: u64, list: u64, wings: [u64]) {
     made.zeros(pool, 0x48)
@@ -40,7 +40,7 @@ fn wing_game() -> Made {
         made.wing(wing, WING_POOL, id)
         made.i32(wing + engine.parts.AirWing.PLANE_COUNT.offset, std.i32.MIN)
         made.u32(wing + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.ENABLED_MASK.offset, 0x8000_0800)
-        made.i32(wing + engine.parts.AirWing.COUNTRY_OVERRIDE.offset, std.i32.MIN)
+        made.i32(wing + engine.parts.AirWing.COUNTRY_OVERRIDE.original, std.i32.MIN)
     }
     made.u64(WING_A + engine.parts.AirWing.BASE_OVERRIDE.offset, 0xffff_ffff_0000_0041)
     made.u64(WING_A + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.REGION.offset, WING_AREA)
@@ -78,7 +78,7 @@ priv fn wing_census(made: Made, first: u32, end: u32, is_scored: bool) -> WingCe
 test "wings keep their references, signs and the country that they fly for" {
     let made = wing_game()
     made.i32(WING_A + engine.parts.AirWing.ELIGIBILITY_COUNTER.offset, std.i32.MIN)
-    made.i32(WING_A + engine.parts.AirWing.ELIGIBILITY_LIMIT, std.i32.MAX)
+    made.i32(WING_A + engine.parts.AirWing.ELIGIBILITY_LIMIT.offset, std.i32.MAX)
     made.u8(WING_A + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.ACTIVE.offset, 1)
     made.u8(WING_B + engine.parts.AirWing.ELIGIBILITY_VETO.offset, 1)
     let wings = wings_of(made)?
@@ -96,7 +96,7 @@ test "wings keep their references, signs and the country that they fly for" {
     made.u32(WING_A + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.ENABLED_MASK.offset, engine.parts.AirWing.TACTICAL_MISSION)
     let again = wings_of(made)?
     assert again[0].row.mission_region == Option.Some(0) && again[0].row.attached_orders_group == Option.Some(0)
-    made.u64(WING_A + engine.parts.AirWing.ATTACHED_ORDERS_GROUP.offset, WING_AREA)
+    made.u64(WING_A + engine.parts.AirWing.ATTACHED_ORDERS_GROUP.original, WING_AREA)
     assert wings_of(made)?[0].row.attached_orders_group.is_none()
 }
 
@@ -228,7 +228,7 @@ test "a wing's losses and experience keep their width" {
 /// The figure for bombing buildings of the first wing, when its mission's figures are those with this number.
 priv fn bombing_of(made: Made, index: u8) -> Option<i64> fails { engine.memory.Refused } {
     let changed = Made { bytes: made.bytes.clone() }
-    changed.u8(WING_A + engine.parts.AirWing.MISSION_STATS.offset + engine.parts.AirWing.MISSION_STAT_INDEXES.offset + 3, index)
+    changed.u8(WING_A + engine.parts.AirWing.MISSION_STATS.original + engine.parts.AirWing.MISSION_STAT_INDEXES.offset + 3, index)
     wings_of(changed)?[0].row.strategic_bombing_raw
 }
 test "a wing on a bombing mission has that mission's figure, or its own" {
@@ -236,7 +236,7 @@ test "a wing on a bombing mission has that mission's figure, or its own" {
     let figures: u64 = 0x48_0000
     made.u32(WING_A + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.ENABLED_MASK.offset, 8)
     made.zeros(figures, 3 * engine.parts.AirWing.MISSION_STAT_STRIDE)
-    made.list(WING_A + engine.parts.AirWing.MISSION_STATS.offset, figures, 3)
+    made.list(WING_A + engine.parts.AirWing.MISSION_STATS.original, figures, 3)
     made.i64(WING_A + engine.parts.AirWing.DEFAULT_STATS.offset + 0x32 * 8, 765_432)
     made.i64(figures + 2 * engine.parts.AirWing.MISSION_STAT_STRIDE + 0x32 * 8, std.i64.MIN)
     assert bombing_of(made, 2)? == Option.Some(std.i64.MIN) && bombing_of(made, 0xff)? == Option.Some(765_432)
@@ -252,7 +252,7 @@ test "a wing's name is read byte by byte, and its loss is its own" {
     let texts: [Vec<u8>; 4] = [[], std.bytes.of_str("Player %d"), [0xff, 0, 0x58], long]
     for text in texts {
         let made = wing_game()
-        let at = WING_A + engine.parts.AirWing.NAME.offset
+        let at = WING_A + engine.parts.AirWing.NAME.original
         if text.len() <= 15 { made.put(at, text) } else { made.put(0x48_0000, text) }
         if text.len() > 15 { made.u8(0x48_0000 + text.len(), 0) }
         if text.len() > 15 { made.u64(at, 0x48_0000) }
@@ -286,7 +286,7 @@ priv const WING_MISSION: u64 = WING_A + engine.parts.AirWing.MISSION.offset
 priv fn fuel_wing(current: u32) -> Made {
     let made = wing_game()
     made.table(WING_MISSION, engine.parts.AirMission.VTABLE_RVA)
-    made.i64(WING_A + engine.parts.AirWing.BASE_FUEL.offset, 123_456)
+    made.i64(WING_A + engine.parts.AirWing.BASE_FUEL.original, 123_456)
     made.u32(WING_MISSION + engine.parts.AirMission.CURRENT_TYPE.offset, current)
     made.u64(WING_MISSION + engine.parts.AirMission.WING.offset, WING_A)
     made
@@ -346,7 +346,7 @@ priv fn transport_game() -> Made {
     made.list(0x4b_0000 + engine.army.SubUnitDefinitionDatabase.ENTRIES, 0x4b_1000, 2)
     made.u64(0x4b_1000, 0)
     made.u64(0x4b_1008, PLANE_KIND)
-    made.u64(WING_A + engine.parts.AirWing.RAID_REFERENCE.offset, RAID_REFERENCE_WORD)
+    made.u64(WING_A + engine.parts.AirWing.RAID_REFERENCE.original, RAID_REFERENCE_WORD)
     made.table(RAID_OF_WING, RaidInstance.VTABLE_RVA)
     made.u64(RAID_OF_WING + RaidInstance.HANDLE.offset, RAID_REFERENCE_WORD)
     made.references([(RAID_REFERENCE_WORD, RAID_OF_WING)])
@@ -365,7 +365,7 @@ priv fn carried(made: Made) -> (Option<u32>, Option<RaidReference>, Option<u64>,
 test "a transport wing that waits names its raid" {
     assert carried(transport_game()) == (Option.Some(1u32), Option.Some(RaidReference { raw: RAID_REFERENCE_WORD, resolves: true }), Option.Some(RAID_OF_WING), 0u64)
     let none = transport_game()
-    none.u64(WING_A + engine.parts.AirWing.RAID_REFERENCE.offset, 0)
+    none.u64(WING_A + engine.parts.AirWing.RAID_REFERENCE.original, 0)
     none.forget(BASE + engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + RaidInstance.TYPE.to_u64() * 8)
     assert carried(none) == (Option.Some(1u32), Option.Some(RaidReference { raw: 0, resolves: false }), Option.Some(0u64), 0u64)
     let fighter = transport_game()

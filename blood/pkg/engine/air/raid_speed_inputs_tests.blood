@@ -43,14 +43,14 @@ priv fn flying_game() -> Made {
     made.table(TRANSPORT, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
     made.u64(TRANSPORT + engine.equipment.EquipmentVariant.TYPE.offset, (41u64 << 32) | 70)
     made.u32(TRANSPORT + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 41)
-    made.u64(TRANSPORT + engine.equipment.EquipmentVariant.DEFINITION.offset, TRANSPORT_KIND)
+    made.u64(TRANSPORT + engine.equipment.EquipmentVariant.DEFINITION.original, TRANSPORT_KIND)
     made.table(TRANSPORT_KIND, engine.equipment.EquipmentType.VTABLE_RVA)
     made.u32(TRANSPORT_KIND + engine.equipment.EquipmentType.TOKEN.offset, 41)
     made.i64(TRANSPORT_KIND + engine.equipment.EquipmentType.STATS_BASE.offset + 62 * 8, 300_000)
-    made.u64(TRANSPORT + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.offset, TRANSPORT_FLAG | 1)
-    made.i64(TRANSPORT + engine.equipment.EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 300_000)
-    made.u64(RIFLE + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.offset, 0x20)
-    made.i64(RIFLE + engine.equipment.EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 1)
+    made.u64(TRANSPORT + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.original, TRANSPORT_FLAG | 1)
+    made.i64(TRANSPORT + engine.equipment.EquipmentVariant.MAXIMUM_SPEED_STAT.original, 300_000)
+    made.u64(RIFLE + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.original, 0x20)
+    made.i64(RIFLE + engine.equipment.EquipmentVariant.MAXIMUM_SPEED_STAT.original, 1)
     made.u64(BASE + engine.world.ModifierDefinition.TABLE_RVA.at, SPEED_DEFINITIONS)
     let definition = SPEED_DEFINITIONS + SPEED_KEY.to_u64() * engine.world.ModifierDefinition.STRIDE
     made.u32(definition + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, 0)
@@ -58,9 +58,9 @@ priv fn flying_game() -> Made {
     made.references([(FLYING_REFERENCES[0], FLYING_ARMY + 0x10)])
     made.references([(FLYING_REFERENCES[1], FLYING_WING + 0x10)])
     made.references([(FLYING_REFERENCES[2], FLYING_ACE)])
-    made.i64(FLYING_WING + engine.parts.AirWing.MAXIMUM_SPEED.offset, 1_200_000)
+    made.i64(FLYING_WING + engine.parts.AirWing.MAXIMUM_SPEED.original, 1_200_000)
     made.u64(FLYING_WING + engine.parts.AirWing.ACE_REFERENCE.offset, FLYING_REFERENCES[2])
-    made.i32(FLYING_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.offset, 1)
+    made.i32(FLYING_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.original, 1)
     made.i32(FLYING_WING + engine.parts.AirWing.PLANE_COUNT.offset, 50)
     made.u64(FLYING_ARMY + engine.army.Unit.STAT_BLOCK.offset, FLYING_STATS)
     made.i64(FLYING_STATS + engine.army.SubUnitDefinition.MAXIMUM_SPEED.offset, 400_000)
@@ -99,7 +99,7 @@ test "a raid under way tells how fast each part of it can be" {
         ace_present: 1, ace_alive: 1, ace_speed: 20_000, ace_type_speed: 10_000, ace_wing_planes: .Some(50), ace_owner: .Some(3), wing_country: .Some(1)
     }
     // A wing that was not lent belongs to the country of its pool.
-    made.i32(FLYING_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.offset, 0)
+    made.i32(FLYING_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.original, 0)
     made.u64(FLYING_WING + engine.parts.AirWing.POOL.offset, 0x42_4000)
     made.u64(0x42_4000 + engine.parts.AirWingPool.OWNER.offset, 0x42_5000)
     made.u32(0x42_5000 + engine.world.StrategicAir.COUNTRY.offset, 3)
@@ -111,7 +111,7 @@ test "a raid under way tells how fast each part of it can be" {
 test "a transport's speed is not taken unseen, nor when it is not what its design gives" {
     let made = flying_game()
     assert why(try speeds_of(made, engine.equipment.NoWitness {})) == "variant stat writer witness unavailable"
-    made.i64(TRANSPORT + engine.equipment.EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 999_999)
+    made.i64(TRANSPORT + engine.equipment.EquipmentVariant.MAXIMUM_SPEED_STAT.original, 999_999)
     assert (try speeds_of(made, Watcher {})).is_err()
 }
 

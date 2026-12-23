@@ -116,9 +116,9 @@ test "a wing counts by the figure of its first mission" {
     let figures: u64 = 0x41_0000
     let made = Made.new()
     made.zeros(wing, 0xa40)
-    let index = wing + engine.parts.AirWing.MISSION_STATS.offset + engine.parts.AirWing.MISSION_STAT_INDEXES.offset
+    let index = wing + engine.parts.AirWing.MISSION_STATS.original + engine.parts.AirWing.MISSION_STAT_INDEXES.offset
     made.i64(wing + engine.parts.AirWing.DEFAULT_STATS.offset + 0x33 * 8, 73)
-    made.list(wing + engine.parts.AirWing.MISSION_STATS.offset, figures, 2)
+    made.list(wing + engine.parts.AirWing.MISSION_STATS.original, figures, 2)
     made.zeros(figures, 2 * engine.parts.AirWing.MISSION_STAT_STRIDE)
     made.i64(figures + engine.parts.AirWing.MISSION_STAT_STRIDE + 0x33 * 8, -29)
     let leaf = ScoreLeaf { id: 69, planes: .Ok(-4), score_stat: .None }

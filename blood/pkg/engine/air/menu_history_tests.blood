@@ -78,7 +78,7 @@ priv fn put_history(mut made: Made, at: u64) {
         for slot in 0..capacity.to_u64() {
             let record = window + 0x200 + slot * 0x400
             made.u64(window + 0x100 + slot * 8, record)
-            made.list(record + engine.parts.LoopHistoryRecordFields.VALUES, record + 0x40, 89)
+            made.list(record + engine.parts.LoopHistoryRecordFields.VALUES.offset, record + 0x40, 89)
             made.u64(record + engine.parts.LoopHistoryRecordFields.HISTORY.offset, at)
             made.zeros(record + 0x40, 89 * 8)
             made.u64(record + 0x40 + 5 * 8, level * 100 + slot)

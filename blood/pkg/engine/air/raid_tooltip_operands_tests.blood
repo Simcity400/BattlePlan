@@ -75,9 +75,9 @@ priv fn wing_name_of(made: Made) -> Vec<RaidTooltipOperandsRow> fails { engine.m
 }
 priv fn named_wing(far: u64, length: u64, capacity: u64) -> Made {
     let made = Made.new()
-    let at = NAMED_WING + engine.parts.AirWing.NAME.offset
+    let at = NAMED_WING + engine.parts.AirWing.NAME.original
     made.zeros(at, 32)
-    made.u64(NAMED_WING + engine.parts.AirWing.RAID_REFERENCE.offset, 0)
+    made.u64(NAMED_WING + engine.parts.AirWing.RAID_REFERENCE.original, 0)
     made.u64(at, far)
     made.u64(at + 16, length)
     made.u64(at + 24, capacity)
@@ -103,7 +103,7 @@ test "a wing's name comes in pieces of eight bytes" {
     for length in [0u64, 1, 8, 15, 16, 41] {
         let text = [(0x41 + i % 26).to_u8() for i in 0..length]
         let made = named_wing(0, length, std.num.max(length, 15))
-        let at = NAMED_WING + engine.parts.AirWing.NAME.offset
+        let at = NAMED_WING + engine.parts.AirWing.NAME.original
         if length <= 15 { made.put(at, text) } else { made.far_text(at, 0x44_0000, text) }
         let rows = wing_name_of(made)?
         assert rows.len() == 5 + (length + 7) / 8 && rows[4].kind == kind && rows[4].key == std.u32.MAX && pieces(rows, kind) == text

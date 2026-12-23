@@ -57,9 +57,9 @@ priv fn deck_game() -> Made {
         made.u8(mission + engine.parts.AirMission.CONTEXT_MODE.offset, 2)
         made.u64(mission + engine.parts.AirMission.REGION.offset, 0)
         made.i32(wing + engine.parts.AirWing.PLANE_COUNT.offset, planes)
-        made.i64(wing + engine.parts.AirWing.BASE_FUEL.offset, 100_000)
+        made.i64(wing + engine.parts.AirWing.BASE_FUEL.original, 100_000)
         made.u64(wing + engine.parts.AirWing.ACE_REFERENCE.offset, 0)
-        made.i32(wing + engine.parts.AirWing.COUNTRY_OVERRIDE.offset, 5)
+        made.i32(wing + engine.parts.AirWing.COUNTRY_OVERRIDE.original, 5)
     }
     for slot in 1..3u32 { made.list(country_at(slot) + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0, 0) }
     made.list(BASE + engine.parts.AirFuelDefines.MISSION_COSTS_RVA.at, DECK_COSTS, 19)
@@ -194,7 +194,7 @@ test "a ship's name is taken as the game keeps it, if it is that ship" {
     made.references([(DECK_HOST, DECK_SHIP)])
     made.table(DECK_SHIP, engine.ship.Ship.VTABLE_RVA)
     made.u64(DECK_SHIP + engine.ship.Ship.HANDLE.offset, DECK_HOST)
-    made.u64(DECK_SHIP + engine.ship.Ship.NAME_MEMBER.offset, DECK_NAME)
+    made.u64(DECK_SHIP + engine.ship.Ship.NAME_MEMBER.original, DECK_NAME)
     made.table(DECK_NAME, engine.army.NameGroupMember.VTABLE_RVA)
     made.far_text(DECK_NAME + engine.army.NameGroupMember.CACHED_NAME.offset, 0x5b_0000, text)
     let (name, names) = host_of(made, DECK_HOST)?

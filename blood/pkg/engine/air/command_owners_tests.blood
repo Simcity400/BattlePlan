@@ -10,7 +10,7 @@ priv const LINE_TABLE: exe.Rva = exe.Rva { at: 0x0123_4560 }
 
 /// The classes that these tests make, as the game's program would tell them.
 priv fn order_tables() -> exe.commands.CommandTables {
-    let objects = [
+    let objects: Vec<(u32, u32)> = [
         (engine.army.OrdersGroup.VTABLE_RVA.at.to_u32(), exe.commands.Object.Group.mask()), (engine.world.Theatre.VTABLE_RVA.at.to_u32(), exe.commands.Object.Theatre.mask())
         (engine.parts.TheaterGroup.VTABLE_RVA.at.to_u32(), exe.commands.Object.TheatreGroup.mask()), (RaidInstance.VTABLE_RVA.at.to_u32(), exe.commands.Object.Raid.mask())
         (LINE_TABLE.at.to_u32(), exe.commands.Object.ProductionLine.mask())
@@ -18,12 +18,12 @@ priv fn order_tables() -> exe.commands.CommandTables {
     objects.sort_by { a, b => a.0.cmp(b.0) }
     exe.commands.CommandTables { kinds: [], objects }
 }
-priv fn owner_of_order(made: Made, sources: Vec<exe.commands.Source>) -> CommandOwner fails { engine.memory.Refused } {
+priv fn owner_of_order(made: Made, sources: [exe.commands.Source]) -> CommandOwner fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
         let tables = order_tables()
         let buildings = CommandBuildings { database: 0, header: [0; 16], kinds: [] }
         let owners = CommandOwners.new(GAME, BASE, tables, buildings)
-        owners.target(ORDER, .Sources(sources), 1, 1)?
+        owners.target(ORDER, .Sources(sources.to_vec()), 1, 1)?
     }
 }
 

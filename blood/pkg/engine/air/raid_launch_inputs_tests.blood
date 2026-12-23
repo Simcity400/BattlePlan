@@ -82,9 +82,9 @@ priv fn launch_game() -> Made {
     made.stock(0, LAUNCH_ARCHETYPE, 4_000_000)
     made.table(LAUNCH_ARCHETYPE, engine.equipment.EquipmentType.VTABLE_RVA)
     made.u32(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.TOKEN.offset, 0x3309)
-    made.i32(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.ARCHETYPE_ID.offset, 7)
+    made.i32(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.ARCHETYPE_ID.original, 7)
     made.table(LAUNCH_EQUIPMENT, engine.equipment.EquipmentType.VTABLE_RVA)
-    made.u64(LAUNCH_EQUIPMENT + engine.equipment.EquipmentType.ARCHETYPE.offset, LAUNCH_ARCHETYPE)
+    made.u64(LAUNCH_EQUIPMENT + engine.equipment.EquipmentType.ARCHETYPE.original, LAUNCH_ARCHETYPE)
     let thirty: Vec<(u64, i32)> = [(LAUNCH_EQUIPMENT, 30)]
     made.raid_types([thirty])
     made.air_wars(2)
@@ -165,7 +165,7 @@ test "a base without room for the country has no capacity, and a strange base lo
 test "the stock counts whole pieces, up to the most that a raid needs" {
     let made = launch_game()
     let other: u64 = 0x4b_0000
-    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.ARCHETYPE.offset, LAUNCH_ARCHETYPE)
+    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.ARCHETYPE.original, LAUNCH_ARCHETYPE)
     let thirty: Vec<(u64, i32)> = [(LAUNCH_EQUIPMENT, 30)]
     let more: Vec<(u64, i32)> = [(LAUNCH_ARCHETYPE, 35)]
     made.raid_types([thirty, more])
@@ -206,12 +206,12 @@ test "an ace's numbers are kept as they are stored, and those of a dead one not 
 test "planes for volunteers are counted whole, kind by kind, while the game's kinds stand" {
     let made = launch_game()
     made.u32(country_at(1) + engine.country.Country.VOLUNTEER_HOSTS_COUNT.offset, 1)
-    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.ARCHETYPE.offset, LAUNCH_ARCHETYPE)
-    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.offset, game.values.native.equipment_type.PLANE_MASK)
-    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.SECONDARY_CATEGORY_FLAGS.offset, 0)
+    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.ARCHETYPE.original, LAUNCH_ARCHETYPE)
+    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, game.values.native.equipment_type.PLANE_MASK)
+    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.SECONDARY_CATEGORY_FLAGS.original, 0)
     // The second kind says nothing itself, so its archetype counts.
-    made.u64(LAUNCH_EQUIPMENT + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.offset, 0)
-    made.u64(LAUNCH_EQUIPMENT + engine.equipment.EquipmentType.SECONDARY_CATEGORY_FLAGS.offset, 0)
+    made.u64(LAUNCH_EQUIPMENT + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, 0)
+    made.u64(LAUNCH_EQUIPMENT + engine.equipment.EquipmentType.SECONDARY_CATEGORY_FLAGS.original, 0)
     made.list(LAUNCH_PRODUCTION + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, LAUNCH_ROWS, 2)
     made.stock(0, LAUNCH_ARCHETYPE, 15_999_999)
     made.stock(1, LAUNCH_ARCHETYPE, -199_999)
@@ -219,7 +219,7 @@ test "planes for volunteers are counted whole, kind by kind, while the game's ki
     air.prepare(.Some((1, 2, 3)))
     assert launches_of(made, true, mut air).1.countries[0].volunteer_stockpile_planes == Option.Some(158)
     // The same certificate: nobody asks again what a kind is.
-    made.forget(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.offset)
+    made.forget(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original)
     air.prepare(.Some((1, 2, 3)))
     assert launches_of(made, true, mut air).1.countries[0].volunteer_stockpile_planes == Option.Some(158)
     air.prepare(.Some((1, 2, 4)))
