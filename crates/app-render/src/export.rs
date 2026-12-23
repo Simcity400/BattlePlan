@@ -685,7 +685,7 @@ impl Control {
     fn test_encoder(&self) -> EncoderControl {
         let encoder = EncoderControl::new();
         self.test_encoders.lock().unwrap_or_else(PoisonError::into_inner).push(encoder.clone());
-        if self.cancelled() {
+        if self.cancelled() || self.encoder.is_terminated() {
             encoder.terminate();
         }
         encoder
