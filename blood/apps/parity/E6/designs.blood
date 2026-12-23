@@ -59,6 +59,7 @@ fn push_designs(state: u64, mut kept: Kept, mut out: str) -> Vec<engine.equipmen
     let variants: Vec<engine.equipment.RegistryRow> = []
     let listed = try engine.equipment.EquipmentVariant.walk_registry(state, mut variants)
     say(mut out, "designs", outcome(listed, variants.len()))
+    if listed.is_err() { variants.clear() }
     for row in variants { say(mut out, "design", (row.id, row.pointer())) }
 
     let rows: Vec<engine.equipment.DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []

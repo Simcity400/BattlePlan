@@ -48,6 +48,8 @@ impl Put for Outcome {
 macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.push_str($tag); $($value.put($out);)* $out.push('\n'); }} }
 
 fn count_of(outcome: Outcome) -> usize { match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 } }
+/// A length that a walk gives, 0 after a failure: what it has counted until then matters to nobody.
+fn whole(outcome: Outcome, len: usize) -> usize { if matches!(outcome, Outcome::Unavailable { .. }) { 0 } else { len } }
 fn done(result: Result<(), &'static str>) -> Result<u8, &'static str> { result.map(|()| 0) }
 
 // ---- memory with damage ----
@@ -192,7 +194,7 @@ impl designs::OrganisationCarry for Some7 {
 }
 
 fn definition_rows(out: &mut String, tag: &str, walk: designs::TextOutcome, rows: &[designs::DefinitionRow<Option<State>>], bytes: &[u8]) {
-    line!(out, tag, walk.outcome, walk.bytes_len);
+    line!(out, tag, walk.outcome, whole(walk.outcome, walk.bytes_len));
     for r in &rows[..count_of(walk.outcome)] {
         line!(out, tag, r, text(bytes, r.display_name.start, r.display_name.len), text(bytes, r.variant_name.start, r.variant_name.len), text(bytes, r.explicit_entity.start, r.explicit_entity.len), text(bytes, r.icon.start, r.icon.len));
     }
@@ -394,7 +396,7 @@ fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String)
         let (mut rows, mut bytes) = (Vec::new(), Vec::new());
         // Every second template is known already.
         let walk = ccharacter::walk_entry(memory, base, entry, |at| files.get(&at).filter(|_| at % 32 == 0).map(|(identity, file)| ccharacter::template::Known { identity: *identity, file }), Buffer::Growing(&mut rows), Buffer::Growing(&mut bytes));
-        line!(out, "named", walk.outcome, walk.bytes_len);
+        line!(out, "named", walk.outcome, whole(walk.outcome, walk.bytes_len));
         for r in &rows[..count_of(walk.outcome)] {
             let file = text(&bytes, r.template_file_start, r.template_file_len);
             line!(out, "named", r, text(&bytes, r.name_start, r.name_len), text(&bytes, r.token_start, r.token_len), Text(file.0));
@@ -407,7 +409,7 @@ fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String)
             if walk.outcome == (Outcome::Rows { len: 0 }) { continue }
             let len = count_of(walk.outcome);
             let walk = if with_modifiers { cadvisor::append_tooltips(memory, &mut rows[..len], Buffer::Growing(&mut bytes), walk) } else { walk };
-            line!(out, "advisor", walk.outcome, walk.bytes_len);
+            line!(out, "advisor", walk.outcome, whole(walk.outcome, walk.bytes_len));
             for r in &rows[..len] {
                 line!(out, "advisor", r, text(&bytes, r.key_start, r.key_len), text(&bytes, r.idea_start, r.idea_len), text(&bytes, r.slot_start, r.slot_len), text(&bytes, r.modifier_start, r.modifier_len), text(&bytes, r.tooltip_start, r.tooltip_len));
             }
@@ -442,7 +444,7 @@ impl cvariables::VariableCarry for Half {
 }
 
 fn scope_lines(out: &mut String, tag: &str, walk: cvariables::ScopeWalk, scopes: &[cvariables::ScopeRow], rows: &[cvariables::Row], names: &[u8]) {
-    line!(out, tag, walk.outcome, walk.entries_len, walk.bytes_len);
+    line!(out, tag, walk.outcome, whole(walk.outcome, walk.entries_len), whole(walk.outcome, walk.bytes_len));
     for s in &scopes[..count_of(walk.outcome)] {
         line!(out, tag, s);
         for r in &rows[s.entries_start..s.entries_start + s.entries_len] { line!(out, "variable", r, text(names, r.name_start as usize, r.name_len as usize)) }
@@ -451,7 +453,7 @@ fn scope_lines(out: &mut String, tag: &str, walk: cvariables::ScopeWalk, scopes:
 
 fn variable<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
     let walk = cvariables::count_scopes(memory, base, state);
-    line!(out, "scope count", walk.required_entries, walk.required_bytes);
+    line!(out, "scope count", whole(walk.outcome, walk.required_entries), whole(walk.outcome, walk.required_bytes));
     let (mut scopes, mut rows, mut names) = (Vec::new(), Vec::new(), Vec::new());
     let walk = cvariables::walk_scopes(memory, base, state, &mut scopes, &mut rows, &mut names);
     scope_lines(out, "scope", walk, &scopes, &rows, &names);
@@ -473,7 +475,7 @@ fn variable<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, o
     if same == Ok(true) { for r in &after { line!(out, "value", r) } }
     let mut names = Vec::new();
     let walk = cvariables::walk_head_buffer(memory, base, heads[0], Buffer::Growing(&mut kept.entries), Buffer::Growing(&mut names));
-    line!(out, "globals", walk.outcome, walk.bytes_len);
+    line!(out, "globals", walk.outcome, whole(walk.outcome, walk.bytes_len));
     kept.entries.truncate(count_of(walk.outcome));
 }
 
@@ -504,11 +506,11 @@ fn template<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) 
     line!(out, "roster lengths", done(heard), Every(&lengths));
     let count = templates::count(memory, base, state);
     let found = match count.outcome { Outcome::Truncated { len, unread_rows } => Outcome::Rows { len: len + unread_rows as usize }, other => other };
-    line!(out, "template count", found, count.required_bytes);
+    line!(out, "template count", found, whole(found, count.required_bytes));
     let (mut rows, mut bytes) = (Vec::new(), Vec::new());
     let mut memo = vec![(0, 0); count.required_memo.max(1_024)];
     let walk = templates::walk(memory, base, state, &mut rows, &mut bytes, &mut memo);
-    line!(out, "template", walk.outcome, walk.bytes_len);
+    line!(out, "template", walk.outcome, whole(walk.outcome, walk.bytes_len));
     for r in &rows[..count_of(walk.outcome)] { line!(out, "template", r, text(&bytes, r.name.start, r.name.len), text(&bytes, r.name_key.start, r.name_key.len)) }
 
     let mut every = |tag: &str, range: Option<std::ops::Range<u32>>, out: &mut String| {

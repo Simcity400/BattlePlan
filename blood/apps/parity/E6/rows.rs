@@ -1,5 +1,6 @@
 //! The rows of the unit as cells of a line. `rows.blood` holds the same fields in the same order.
 use super::{Every, Put, Text};
+use engine_native_memory::walk::Outcome;
 
 impl Put for game_values::equipment::VariantStatEntry {
     fn put(&self, out: &mut String) {
@@ -145,6 +146,7 @@ impl Put for engine_native::ccharacter::Demand {
 impl Put for engine_native::ccharacter::NameWalk {
     fn put(&self, out: &mut String) {
         self.outcome.put(out);
+        if matches!(self.outcome, Outcome::Unavailable { .. }) { return }
         self.bytes_len.put(out);
         self.required_bytes.put(out);
     }
@@ -211,6 +213,7 @@ impl Put for engine_native::cequipment_variant::DefinitionRow<Option<game_values
 impl Put for engine_native::cequipment_variant::TextOutcome {
     fn put(&self, out: &mut String) {
         self.outcome.put(out);
+        if matches!(self.outcome, Outcome::Unavailable { .. }) { return }
         self.bytes_len.put(out);
         self.required_bytes.put(out);
     }
@@ -349,8 +352,9 @@ impl Put for engine_native::corder_instance::Walk {
     fn put(&self, out: &mut String) {
         self.outcome.put(out);
         self.root_outcome.put(out);
-        self.geometry_len.put(out);
         self.visited.put(out);
+        if matches!(self.outcome, Outcome::Unavailable { .. }) { return }
+        self.geometry_len.put(out);
     }
 }
 impl Put for engine_native::corder_instance::child_fronts::Inputs {
@@ -406,6 +410,7 @@ impl Put for engine_native::corder_instance::PlanRow {
 impl Put for engine_native::corder_instance::PlanWalk {
     fn put(&self, out: &mut String) {
         self.outcome.put(out);
+        if matches!(self.outcome, Outcome::Unavailable { .. }) { return }
         self.assigned.put(out);
         self.links.put(out);
         self.names.put(out);
@@ -541,6 +546,7 @@ impl Put for engine_native::creferenced_division_template::Row {
 impl Put for engine_native::creferenced_division_template::Walk {
     fn put(&self, out: &mut String) {
         self.outcome.put(out);
+        if matches!(self.outcome, Outcome::Unavailable { .. }) { return }
         self.bytes_len.put(out);
         self.required_bytes.put(out);
         self.required_name_bytes.put(out);
@@ -630,6 +636,7 @@ impl Put for engine_native::creferenced_division_template::IconRow {
 impl Put for engine_native::creferenced_division_template::IconWalk {
     fn put(&self, out: &mut String) {
         self.outcome.put(out);
+        if matches!(self.outcome, Outcome::Unavailable { .. }) { return }
         self.name_bytes_len.put(out);
         self.bytes_len.put(out);
         self.counts_len.put(out);
@@ -653,6 +660,7 @@ impl Put for engine_native::cvariables::Row {
 impl Put for engine_native::cvariables::NameWalk {
     fn put(&self, out: &mut String) {
         self.outcome.put(out);
+        if matches!(self.outcome, Outcome::Unavailable { .. }) { return }
         self.bytes_len.put(out);
         self.required_bytes.put(out);
     }
@@ -668,6 +676,7 @@ impl Put for engine_native::cvariables::ScopeRow {
 impl Put for engine_native::cvariables::ScopeWalk {
     fn put(&self, out: &mut String) {
         self.outcome.put(out);
+        if matches!(self.outcome, Outcome::Unavailable { .. }) { return }
         self.entries_len.put(out);
         self.required_entries.put(out);
         self.bytes_len.put(out);

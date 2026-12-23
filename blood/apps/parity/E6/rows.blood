@@ -130,6 +130,7 @@ impl Lined for engine.equipment.CharacterDemand {
 impl Lined for engine.equipment.CharacterNameWalk {
     fn lined(value: engine.equipment.CharacterNameWalk, mut out: str) {
         value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
         out.push(" ${value.bytes_len} ${value.required_bytes}")
     }
 }
@@ -177,6 +178,7 @@ impl Lined for engine.equipment.DefinitionRow<Option<game.values.equipment.Varia
 impl Lined for engine.equipment.TextOutcome {
     fn lined(value: engine.equipment.TextOutcome, mut out: str) {
         value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
         out.push(" ${value.bytes_len} ${value.required_bytes}")
     }
 }
@@ -267,7 +269,9 @@ impl Lined for engine.equipment.OrderInstanceWalk {
     fn lined(value: engine.equipment.OrderInstanceWalk, mut out: str) {
         value.outcome.lined(mut out)
         value.root_outcome.lined(mut out)
-        out.push(" ${value.geometry_len} ${value.visited}")
+        out.push(" ${value.visited}")
+        if value.outcome is .Unavailable(_) { return }
+        out.push(" ${value.geometry_len}")
     }
 }
 impl Lined for engine.equipment.OrderInstanceChildFrontsInputs {
@@ -303,6 +307,7 @@ impl Lined for engine.equipment.PlanRow {
 impl Lined for engine.equipment.PlanWalk {
     fn lined(value: engine.equipment.PlanWalk, mut out: str) {
         value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
         out.push(" ${value.assigned} ${value.links} ${value.names}")
     }
 }
@@ -398,6 +403,7 @@ impl Lined for engine.equipment.ReferencedDivisionTemplateRow {
 impl Lined for engine.equipment.ReferencedDivisionTemplateWalk {
     fn lined(value: engine.equipment.ReferencedDivisionTemplateWalk, mut out: str) {
         value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
         out.push(" ${value.bytes_len} ${value.required_bytes} ${value.required_name_bytes}")
     }
 }
@@ -463,6 +469,7 @@ impl Lined for engine.equipment.IconRow {
 impl Lined for engine.equipment.IconWalk {
     fn lined(value: engine.equipment.IconWalk, mut out: str) {
         value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
         out.push(" ${value.name_bytes_len} ${value.bytes_len} ${value.counts_len} ${value.variants_len}")
     }
 }
@@ -485,6 +492,7 @@ impl Lined for engine.equipment.VariablesRow {
 impl Lined for engine.equipment.VariablesNameWalk {
     fn lined(value: engine.equipment.VariablesNameWalk, mut out: str) {
         value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
         out.push(" ${value.bytes_len} ${value.required_bytes}")
     }
 }
@@ -498,6 +506,7 @@ impl Lined for engine.equipment.ScopeRow {
 impl Lined for engine.equipment.ScopeWalk {
     fn lined(value: engine.equipment.ScopeWalk, mut out: str) {
         value.outcome.lined(mut out)
+        if value.outcome is .Unavailable(_) { return }
         out.push(" ${value.entries_len} ${value.required_entries} ${value.bytes_len} ${value.required_bytes}")
     }
 }
