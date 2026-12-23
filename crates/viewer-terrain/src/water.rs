@@ -1,6 +1,6 @@
 use viewer_gpu::gpu_contract::{SeaBed, Targets};
 use wgpu;
-use std::{cell::RefCell, io, sync::Arc};
+use std::{cell::{Cell, RefCell}, io, sync::Arc};
 use viewer_gpu::gpu_contract::DEPTH_FORMAT;
 
 pub struct WaterPass {
@@ -9,6 +9,9 @@ pub struct WaterPass {
     map: [u32; 2],
     samples: u32,
     format: wgpu::TextureFormat,
+    copies: Cell<usize>,
+    whole: Cell<bool>,
+    whole_before: Cell<bool>,
 }
 
 impl WaterPass {
@@ -24,6 +27,9 @@ impl WaterPass {
             map,
             samples,
             format,
+            copies: Cell::new(0),
+            whole: Cell::new(false),
+            whole_before: Cell::new(false),
         }
     }
     pub fn shows_snow_mud(&self) -> bool {
@@ -58,6 +64,24 @@ impl WaterPass {
             .and_then(|water| water.sea_bed.1.clone())
     }
 
+    pub fn begin_frame(&self) {
+        self.whole_before.set(self.whole.take());
+        self.copies.set(0);
+    }
+
+    pub fn end_frame(&self, copies: usize) -> bool {
+        self.whole.set(copies != 0 && self.copies.get() == copies);
+        self.whole.get()
+    }
+
+    pub fn drawn(&self, high: bool, refractions: bool) -> Option<Arc<shader_pipeline::library::Effect>> {
+        let compiled = self.compiled.borrow();
+        let (technique, water) = compiled.as_ref().filter(|_| self.whole_before.get())?;
+        (technique == super::water_shader::technique(high, refractions))
+            .then(|| water.as_ref().ok().map(|water| Arc::clone(&water.effect)))
+            .flatten()
+    }
+
     pub fn warm(&self, device: &wgpu::Device, high: bool, refractions: bool) {
         self.compile(device, super::water_shader::technique(high, refractions));
     }
@@ -65,6 +89,9 @@ impl WaterPass {
     fn compile(&self, device: &wgpu::Device, technique: &'static str) {
         let mut compiled = self.compiled.borrow_mut();
         if compiled.as_ref().is_none_or(|(name, _)| name != technique) {
+            self.copies.set(0);
+            self.whole.set(false);
+            self.whole_before.set(false);
             *compiled = Some((
                 technique.into(),
                 super::water_shader::Water::new(
@@ -118,9 +145,11 @@ impl WaterPass {
         inputs: super::water_shader::Inputs<'_>,
     ) -> io::Result<()> {
         let compiled = self.compiled.borrow();
-        viewer_gpu::gpu_contract::compiled(
+        let drawn = viewer_gpu::gpu_contract::compiled(
             &compiled.as_ref().expect("compiled above").1,
-        )?
-        .draw(arena, encoder, targets, inputs)
+        )
+        .and_then(|water| water.draw(arena, encoder, targets, inputs));
+        self.copies.set(self.copies.get() + usize::from(drawn.is_ok()));
+        drawn
     }
 }

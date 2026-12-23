@@ -9,7 +9,7 @@ use widget_core::value::Direction;
 use widget_core::{Button, Ctx, Drawn, Family, Hit, Input, Intent, Nav, Out, Previous, Rows, Shown};
 
 use crate::facts::{self, name_of};
-use crate::layout::{self, Mark, Resize, TableLayout, TableState, TableTarget};
+use crate::layout::{self, Mark, PlacedKind, Resize, TableLayout, TableState, TableTarget};
 use crate::marks;
 use crate::model::{Kind, TableCell, TableModel, Visibility};
 use crate::order;
@@ -120,6 +120,26 @@ impl Family for TableFamily {
 
     fn drawn(model: &TableModel, layout: &TableLayout) -> Vec<Drawn> {
         drawn(model, layout)
+    }
+
+    fn unshown(model: &TableModel, layout: &TableLayout, shown: &dyn Fn(&widget_core::Art) -> bool) -> Vec<Drawn> {
+        let rows = layout.placed.iter().filter(|p| !p.ghost && p.kind == PlacedKind::Row);
+        let marks = rows.flat_map(|p| p.outs.iter().flat_map(move |out| out.marks.iter().map(move |mark| (p, out.column, mark))));
+        marks
+            .filter_map(|(p, column, mark)| {
+                let (art, item) = match mark {
+                    Mark::TrimmedArt { art, .. } => (art, 0),
+                    Mark::Art { art, item, .. } => (art, (*item)?),
+                    _ => return None,
+                };
+                (!shown(art)).then(|| Drawn { subject: p.key.0.clone(), fact: facts::Field::Art(item).name(&model.columns()[column].key), shown: Shown::Missing })
+            })
+            .collect()
+    }
+
+    fn outlives_art(model: &TableModel, layout: &TableLayout, cx: &Ctx<'_>) -> bool {
+        let icons = layout.heads.iter().filter(|head| model.look(head.column).subject.is_none()).filter_map(|head| head.icon.as_ref());
+        !icons.map(|(_, art)| art).any(|art| widget_core::art::missing(art, cx))
     }
 }
 
@@ -631,7 +651,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let focus = matches!(target, TableTarget::Cell(_, c) if *c == model.columns()[column].key);
         let whole = out(column).is_some_and(|o| !o.partial);
         let shown_whole = whole && !focus;
-        let cell = facts::compose(model, row, column, None);
+        let cell = facts::compose(model, row, column);
         if whole {
             for item in cell.items() {
                 seen.shows(crate::facts::item_fact(cell.key, item.field), item.text().drawn.clone());
@@ -761,7 +781,7 @@ pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
         let said_elsewhere = l.fit.folded.iter().chain(&l.fit.idle);
         for &column in said_elsewhere {
             let key = &model.columns()[column].key;
-            for item in facts::compose(model, row, column, None).items() {
+            for item in facts::compose(model, row, column).items() {
                 out.push(Drawn { subject: subject.clone(), fact: item.field.name(key), shown: item.shown() });
             }
         }

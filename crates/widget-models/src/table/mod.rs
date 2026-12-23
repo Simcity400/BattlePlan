@@ -21,6 +21,6 @@ pub fn exact_text(model: &TableModel, row: usize, column: usize) -> String {
     if column == model::INFO || column >= model.columns().len() || row >= model.len() {
         return String::new();
     }
-    facts::compose(model, row, column, None).copy()
+    facts::compose(model, row, column).copy()
 }
 

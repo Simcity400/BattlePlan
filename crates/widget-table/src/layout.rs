@@ -233,7 +233,7 @@ pub enum Mark {
     Rule { rect: Rect, role: ColourRole },
     Hatch { rect: Rect },
     Patch { rect: Rect },
-    Art { rect: Rect, art: Art, radius: f32, alone: bool },
+    Art { rect: Rect, art: Art, radius: f32, alone: bool, item: Option<u32> },
     TrimmedArt { rect: Rect, art: Art },
     Line { from: Point, to: Point, width: f32, colour: Color },
     Sector { centre: Point, radius: f32, angles: (f32, f32), colour: Color },
@@ -268,7 +268,6 @@ pub struct CellOut {
     pub marks: Vec<Mark>,
     pub areas: Vec<(TableTarget, Rect)>,
     pub spoken: Option<Spoken>,
-    pub art: Vec<(Field, Arc<str>)>,
     pub partial: bool,
     pub sub_whole: bool,
 }
@@ -488,7 +487,7 @@ fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
         {
             return None;
         }
-        let facts = crate::facts::compose(model, row, column, None);
+        let facts = crate::facts::compose(model, row, column);
         let item = *facts.items().first()?;
         if item.value().is_some_and(widget_core::Value::is_zero) {
             return None;
@@ -1739,7 +1738,7 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
                 let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, cx) + st.tree_indent } else { 0.0 };
                 let (art_w, _, gap) = c.artwork(model, st);
                 let acts = if acting == Some(c.column) { resting_actions(model, row, over, cx) } else { 0.0 };
-                let facts = crate::facts::compose(model, row, c.column, None);
+                let facts = crate::facts::compose(model, row, c.column);
                 let named = widget_core::format::name_or_tag(facts.item(Field::Value)?.text().clone(), tag);
                 let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
                 let role = if strong { TypeRole::BodyStrong } else { st.name_font };
@@ -2077,7 +2076,7 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             {
                 let rect = Rect::from_size(x, f32::midpoint(height, -st.flag_h), st.flag_w, st.flag_h).round();
                 let radius = cx.radius(scene_style::RadiusRole::Mark).min(f32::midpoint(rect.height(), 0.0));
-                p.marks.push((ROW, Mark::Art { rect, art: art.clone(), radius, alone: false }));
+                p.marks.push((ROW, Mark::Art { rect, art: art.clone(), radius, alone: false, item: None }));
                 x += st.flag_w + st.flag_gap;
             }
             let comparison = model.spec().looks.iter().any(|l| l.subject.is_some() && !l.bars);
@@ -2333,7 +2332,7 @@ impl Families {
             {
                 return day;
             }
-            crate::facts::compose(model, row, column, None).items().iter().map(|item| item.text().drawn.as_str()).collect::<Vec<_>>().join(" ")
+            crate::facts::compose(model, row, column).items().iter().map(|item| item.text().drawn.as_str()).collect::<Vec<_>>().join(" ")
         })
     }
 
@@ -2470,19 +2469,18 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     }
     let kind = model.look(c.column).kind;
     if info.band.is_some() && kind != Kind::Who {
-        return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true, sub_whole: false };
+        return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, partial: true, sub_whole: false };
     }
     if Some(ci) == g.acting {
         let at_rest = if row_acts(model, row, cx) { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
         let room = if g.fit.buttons_over && !(r.hovered || r.focused) { at_rest } else { actions_width(model, row, cx) };
         cc.x1 = (cc.x1 - room).max(cc.x0);
     }
-    let placed = cells::place(&mut cc, &g.fit.cols);
+    let spoken = Some(Spoken { rect: cell_rect, ..cells::place(&mut cc, &g.fit.cols) });
     let CellCx { mut marks, mut areas, partial, sub_whole, .. } = cc;
     if (!tree_cell || r.open.is_none()) && r.quiet.get(ci).copied().unwrap_or(false) {
         marks.retain(Mark::is_shown);
     }
     areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
-    let spoken = placed.spoken.map(|s| Spoken { rect: cell_rect, ..s });
-    CellOut { column: c.column, pinned: c.pinned, marks, areas, spoken, art: placed.art, partial, sub_whole }
+    CellOut { column: c.column, pinned: c.pinned, marks, areas, spoken, partial, sub_whole }
 }

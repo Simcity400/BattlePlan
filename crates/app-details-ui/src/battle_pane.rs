@@ -165,9 +165,11 @@ impl Pen<'_, '_> {
         let size = widget_data::art::pixels(rect);
         let rect = widget_data::art::snapped(rect);
         let tint = if icon.tinted { self.ink(ColourRole::TextPrimary) } else { Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX) };
-        match self.art.sprite(&icon.handle, size) {
-            Some(id) => self.b.art(key, rect, id, 0.0, tint),
-            None => self.wants.push((Arc::clone(&icon.handle), size)),
+        if let Some(id) = self.art.sprite(&icon.handle, size) {
+            self.b.art(key, rect, id, 0.0, tint);
+        }
+        if !self.art.settled(&icon.handle, size) {
+            self.wants.push((Arc::clone(&icon.handle), size));
         }
     }
 

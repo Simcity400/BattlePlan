@@ -23,50 +23,45 @@ fn look<'a>(cx: &Ctx<'a>) -> crate::flag::Look<'a> {
     crate::flag::Look { tokens: cx.tokens, styles: cx.styles, atlas: cx.art }
 }
 
-fn wanted<T: Hash + Clone>(out: &mut Out<T>, wanted: crate::flag::Wanted) {
-    if let Some((handle, size)) = wanted {
-        out.want_art(&handle, size);
+fn drew<T: Hash + Clone>(out: &mut Out<T>, art: &Art, size: scene_marks::ArtSize, cx: &Ctx<'_>) {
+    if art.why_missing().is_none() {
+        out.drew_art(&art.handle, size, cx.art);
     }
 }
 
 pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, cx: &Ctx<'_>) {
-    let shown = crate::flag::art_in(&mut out.b, &look(cx), key, rect, art, radius, crate::flag::Tone::FULL);
-    wanted(out, shown);
+    crate::flag::art_in(&mut out.b, &look(cx), key, rect, art, radius, crate::flag::Tone::FULL);
+    drew(out, art, pixels(rect), cx);
 }
 
 pub fn art_toned<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, tone: crate::flag::Tone, cx: &Ctx<'_>) {
-    let shown = crate::flag::art_in(&mut out.b, &look(cx), key, rect, art, radius, tone);
-    wanted(out, shown);
+    crate::flag::art_in(&mut out.b, &look(cx), key, rect, art, radius, tone);
+    drew(out, art, pixels(rect), cx);
 }
 
 pub fn trimmed_icon<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, opacity: f32, cx: &Ctx<'_>) -> bool {
     let size = pixels(rect).map(|edge| edge.saturating_add(edge));
     let sprite = cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
-    match sprite.filter(|&sprite| !cx.art.placeholder(sprite)) {
-        Some(sprite) => {
-            let white = Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX).with_alpha(opacity);
-            match cx.art.look(sprite) {
-                Some(seen) => {
-                    let lifted = lift(seen.luminance, crate::flag::panel_luminance(cx.tokens), scene_style::mark_floor()).unwrap_or(0.0);
-                    let fitted = trimmed(snapped(rect), &seen);
-                    out.b.art_lifted(key, fitted, sprite, 0.0, white, lifted);
-                    let [width, height] = pixels(fitted);
-                    if seen.size[0] < width || seen.size[1] < height {
-                        out.want_art(&art.handle, size);
-                    }
-                }
-                None => out.b.art(key, snapped(rect), sprite, 0.0, white),
+    let awaited = sprite.is_none() && art.why_missing().is_none();
+    let placed = sprite.filter(|&sprite| !cx.art.placeholder(sprite));
+    if let Some(sprite) = placed {
+        let white = Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX).with_alpha(opacity);
+        match cx.art.look(sprite) {
+            Some(seen) => {
+                let lifted = lift(seen.luminance, crate::flag::panel_luminance(cx.tokens), scene_style::mark_floor()).unwrap_or(0.0);
+                let fitted = trimmed(snapped(rect), &seen);
+                out.b.art_lifted(key, fitted, sprite, 0.0, white, lifted);
             }
+            None => out.b.art(key, snapped(rect), sprite, 0.0, white),
         }
-        None if sprite.is_none() && art.why_missing().is_none() => out.want_art(&art.handle, size),
-        None => return false,
     }
-    true
+    drew(out, art, size, cx);
+    placed.is_some() || awaited
 }
 
 pub fn flag<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
-    let shown = crate::flag::flag(&mut out.b, &look(cx), key, rect, art);
-    wanted(out, shown);
+    crate::flag::flag(&mut out.b, &look(cx), key, rect, art);
+    drew(out, art, pixels(rect), cx);
 }
 
 pub fn flag_alone<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
@@ -102,8 +97,8 @@ pub fn fitted(rect: Rect, art: &Art, cx: &Ctx<'_>) -> Option<Rect> {
 }
 
 pub fn emblem<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
-    let shown = crate::flag::emblem(&mut out.b, &look(cx), key, rect, art);
-    wanted(out, shown);
+    crate::flag::emblem(&mut out.b, &look(cx), key, rect, art);
+    drew(out, art, pixels(rect), cx);
 }
 
 pub fn stand_in<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {

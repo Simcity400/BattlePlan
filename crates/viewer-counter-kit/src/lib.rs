@@ -1796,6 +1796,10 @@ impl Countries {
         self.all_flag_keys().into_iter().collect()
     }
 
+    pub fn flags_by_country(&self) -> Vec<Vec<String>> {
+        self.tags_map().keys().filter_map(|&slot| self.flag_keys(slot)).collect()
+    }
+
     fn all_flag_keys(&self) -> BTreeSet<String> {
         self.tags_map()
             .keys()
