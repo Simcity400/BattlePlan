@@ -1,0 +1,450 @@
+/// What is read from the made save, part by part: each line stands for a rule.
+namespace content.save
+
+fn held<K: std.Ord, V>(map: std.BTreeMap<K, V>, key: K) -> view V from { map } fails { content.Failure } {
+    let .Some(found) = map.get_view(key) else { fail invalid("the made save lacks it") }
+    found
+}
+fn only<T>(found: Option<T>) -> view T from { found } fails { content.Failure } {
+    match found { .Some(own) => own, .None => fail invalid("the made save lacks it") }
+}
+/// The words of a list that may not be there.
+priv fn told_of(words: Option<Vec<Vec<u8>>>) -> str { if words is .Some(list) { told(list) } else { "none" } }
+priv const AAA: [u8] = b"AAA"
+
+test "the head of a save and what a country holds" {
+    let save = read_sample()?
+    assert save.date.text() == "1936.1.2.3" && save.campaign_id == bytes("made-campaign") && save.version == bytes("Made v1") && save.seed == 77
+    assert save.counters.debug_current_ref_id == 101 && save.counters.theater_group_index == 106 && save.counters.multiplayer_random_count == 113
+    assert save.player == .Some(bytes("AAA")) && save.players[0].id == 5 && save.players[0].country_leader && save.players[1].id == -1
+    let own = held(save.countries, AAA.to_vec())?
+    assert own.major && own.cosmetic_tag == .Some(bytes("AAA_x")) && raw(own.political_power) == 1_000_000 && raw(own.stability) == 50_000
+    // What is not saved is nothing, only the men left over are 0.
+    assert own.war_support is .None && own.manpower_residual == 0 && own.recruitment_ratio == .Some(100) && own.exile_manpower == .Some(3) && own.exile_manpower_cap is .None
+    // Negative numbers of a list wrap.
+    assert own.cores == [12, 4_294_967_283] && told(own.civil_war_targets) == "BBB" && own.volunteer_permissions[0].count == 2
+    assert only(own.convoy_equipment)?[0].id_type == 70 && raw(only(own.naval_mines)?.get_cloned(4)) == 150_000 && only(own.naval_region_access)? == [(4, 2)]
+    // A region without an efficiency counts as a record and is left out.
+    assert only(own.regional_convoy_efficiency)?.keys_cloned() == [4]
+    let other = held(save.countries, bytes("BBB"))?
+    assert !other.major && other.naval_mines is .None && other.naval_region_access is .None && other.convoy_equipment is .None
+}
+
+test "relations are numbered in the order they stand, those with tables of their own too" {
+    let save = read_sample()?
+    let war = save.war_relations[0].clone()
+    assert told([war.roster_owner, war.target, war.first, war.second]) == "AAA BBB AAA BBB" && !war.cancel && war.first_was_instigator
+    assert war.first_casualties == 1 && war.second_casualties == 2 && war.first_unknown_casualties == 3 && war.second_unknown_casualties == 4 && war.first_goals == [handle(1, 36)]
+    let ledger = only(war.participation[0])?
+    assert ledger.equipment_damage == 100_000 && ledger.air_damage == 300_000 && ledger.strategic_bombing == 400_000 && ledger.lend_lease_received == 900_000 && ledger.captured_provinces == [7, 8]
+    assert war.participation[1] is .None
+    assert save.relation_tuples.len() == 1 && save.relation_tuples[0].ordinal == 2 && save.relation_tuples[0].kind == bytes("made_rights")
+    assert save.relation_opinions[0].cached_sum == -5
+    let sent = save.war_delivery_histories[0].clone()
+    assert (sent.industry_sent, sent.fuel_sent, sent.industry_received, sent.fuel_received) == (100_000, 200_000, 300_000, 400_000)
+    let intel = held(save.country_intel, AAA.to_vec())?
+    assert intel.len() == 2 && (intel[0].civilian, intel[0].army, intel[0].navy, intel[0].air) == (100_000, 0, 0, 200_000) && save.country_intel.len() == 1
+    let goal = held(save.war_goals, handle(1, 36))?
+    assert goal.states == [13] && told(goal.countries) == "CCC" && told(goal.puppets) == "DDD" && goal.name == bytes("made_name")
+    let inventory = held(save.wargoal_countries, AAA.to_vec())?
+    // The place counts among all timed activities.
+    assert inventory.goals == [handle(1, 36)] && inventory.available == [0] && inventory.justifications[0].ordinal == 1 && inventory.justifications[0].pay_upfront
+    assert held(save.country_rosters.goals, handle(1, 36))?.states == [13] && held(save.country_rosters.owned_goals, AAA.to_vec())? == [0]
+}
+
+test "states and provinces" {
+    let save = read_sample()?
+    let state = held(save.states, 12)?
+    assert state.owner == .Some(bytes("AAA")) && state.controller == .Some(bytes("BBB")) && state.manpower_available == .Some(1000) && state.manpower_locked is .None
+    assert state.population == .Some(.Some(5000)) && state.strategic_locations == [(bytes("made_place"), 7)] && told(state.contested_owners) == "CCC"
+    assert held(save.states, 13)?.population is .None && held(save.states, 13)?.controller is .None
+    let province = held(save.provinces, 7)?
+    assert province.owner is .None && province.controller == .Some(bytes("BBB")) && province.victory_points == .Some(5) && told(province.strategic_locations) == "made_spot"
+    assert save.equipment_definitions.get_cloned((1, 70)) == .Some(bytes("made_tank"))
+}
+
+test "a faction with its goals, slots, theatres and accounts" {
+    let save = read_sample()?
+    let own = held(save.factions, handle(1, 55))?
+    assert told(own.members) == "AAA BBB" && own.color == .Some([1, 2, 3]) && own.color_overridden == .Some(true)
+    assert own.advisor_slots.len() == 2 && own.advisor_slots[0] == .Some(bytes("made_advisor")) && own.advisor_slots[1] is .None
+    assert own.theatres[0].commander == .Some(handle(9, 61)) && own.theatres[0].regions == [4, 4_294_967_295] && told(own.theatres[0].hidden) == "BBB"
+    assert own.goals.manifest == .Some(bytes("made_manifest")) && own.goals.goals[0].date == hour_of("1936.1.1.1")? && told(own.goals.completed) == "done_goal" && told(own.goals.cancelled) == "lost_goal"
+    // The game's word for no date has an hour of its own.
+    assert own.goals.extra_slots.get_cloned(bytes("made_term")) == .Some(2) && own.goals.term_dates == [content.parser.SavedDate.INVALID_HOUR]
+    let more = own.companions
+    assert only(more.extracted)?[0].1.raw == 100_000 && raw(more.projection_effects) == 50_000 && more.research == .Some(true) && more.manpower_unlocked == .Some(false)
+    assert told(more.rules) == "made_rule" && more.programmes == [handle(4, 80), 0] && told(more.sharing_countries) == "CCC" && more.sharing_bonuses[0].raw == 10_000
+    assert more.advisor_slots[0].modifier.name == bytes("slot_name") && more.advisor_slots[0].modifier.entries[0].1.raw == 10_000 && more.advisor_slots[0].spymaster.name.is_empty() && more.advisor_slots[0].date == .Some(hour_of("1936.1.1.1")?)
+    assert more.advisor_slots[1].owner is .None && told(more.minimum_upgrades) == "least_up" && told(more.doctrine_folders) == "made_land" && more.manpower[0].amount == 100
+    let accounts = only(save.faction_accounts)?
+    let account = held(accounts.entries, 1)?
+    assert accounts.count == 3 && account.influence_count == 2 && raw(account.influence.get_cloned(0)) == 50_000 && account.initiative.raw == 100_000 && account.contribution.raw == 0
+    assert account.gain.len() == 2 && account.previous_score.raw == 300_000 && told(account.upgrades) == "own_up" && told(account.completed) == "own_goal"
+}
+
+test "divisions, their templates and railway guns" {
+    let save = read_sample()?
+    let division = held(save.divisions, handle(1, 51))?
+    assert division.roster_owner == bytes("AAA") && division.logical_owner == bytes("BBB") && division.province == .Some(7) && division.hit_points.raw == 100_000 && division.organisation.raw == 50_000
+    assert (division.country_intel[0].viewer, division.country_intel[0].timer_low, division.country_intel[0].level) == (1, 2, 3)
+    let shown = division.presentation
+    assert shown.movement_priority == .Some(2) && shown.path == [8, 9] && shown.queued_actions == 2 && raw(shown.officer_experience) == 200_000 && raw(shown.disrupted_supply) == 10_000
+    // The words about gaining are not kept.
+    let climate = only(shown.acclimatization)?
+    assert climate.entries.len() == 1 && climate.entries[0].0 == bytes("made_cold") && raw(climate.maximum) == 9_000_000
+    let history = only(shown.history)?
+    assert history.amount == .Some(1) && history.career.len() == 1 && history.career[0].inherit && history.career[0].provinces == [7] && history.awards[0].medal == .Some(bytes("made_medal")) && history.awards[0].medal_count
+    let template = held(save.division_templates, handle(1, 52))?
+    assert template.composition.keys_cloned() == [(0, 0, 1), (1, 0, 0), (2, 2, 0)] && template.custom_icon == -1 && !template.custom_icon_nato && template.excluded_variants == [handle(2, 70)] && template.model_category == .Some(8)
+    assert template.name_present && !template.name_key_present && !template.model_entity_present && template.settings.locked && template.settings.obsolete_change_date == .Some(content.parser.SavedDate.INVALID_HOUR) && template.settings.forbidden_equipment == [11]
+    assert held(save.division_template_owners, handle(1, 52))? == bytes("AAA")
+    let gun = held(save.railway_guns, handle(1, 54))?
+    assert gun.combats == [handle(1, 3)] && gun.province is .None && gun.strength.raw == 100_000
+}
+
+test "fleets, task forces and ships" {
+    let save = read_sample()?
+    let fleet = held(save.fleets, handle(1, 41))?
+    assert fleet.owner == bytes("AAA") && fleet.home_base == .Some(7) && fleet.leader is .None
+    let force = held(save.task_forces, handle(1, 43))?
+    assert force.fleet == handle(1, 41) && force.mission == 2 && force.target == .Some(4_294_967_295) && !force.retreat
+    let first = held(save.ships, handle(1, 42))?
+    assert first.roster_ordinal == 0 && first.has_criticals && first.sunk_convoys == 2 && first.experience.raw == 0 && only(first.ship_name)?.override_name == .Some(bytes("Made Ship"))
+    assert held(save.ships, handle(2, 42))?.roster_ordinal == 1 && !held(save.ships, handle(2, 42))?.has_criticals
+    let managed = held(save.naval_management.task_forces, handle(1, 43))?
+    let wanted = only(only(managed.composition)?.requirements)?
+    assert managed.repair_split && managed.repair_children == [handle(2, 43)] && (wanted[1].sub_unit, wanted[1].role, wanted[1].amount) == (2, 5, 4) && only(managed.composition)?.fulfillment is .None
+    assert held(save.naval_management.fleets, handle(1, 41))?.automated_homebase == .Some(true) && held(save.naval_management.ships, handle(2, 42))?.refit_production_line == .Some(handle(5, 30))
+    // A base without a priority has 1.
+    assert save.naval_management.bases[0].priority == 1 && save.naval_management.bases[0].ships == [handle(1, 42)]
+    assert held(save.naval_management.countries, AAA.to_vec())?.max_factories_for_repair == .Some(15) && held(save.naval_management.countries, AAA.to_vec())?.max_allowed_dockyards_to_repair == .Some(3)
+    let mission = held(save.naval_missions.task_forces, handle(1, 43))?
+    assert mission.fleet == handle(1, 41) && mission.mission == 2 && raw(mission.fuel) == 500_000 && mission.headquarters == 1 && mission.convoys == .Some(3)
+    assert held(held(save.naval_missions.presence, AAA.to_vec())?, 4)? == [1, 2] && save.naval_missions.presence.len() == 1
+    let launch = save.country_naval_launch
+    assert launch[0].ordinal == 0 && only(launch[0].naval_bases)?[0].province == 7 && told(only(launch[0].naval_bases)?[0].countries) == "BBB" && launch[1].naval_bases is .None
+}
+
+test "what the counters are fed with" {
+    let own = read_sample()?.counter_inputs
+    assert held(own.prides, AAA.to_vec())? == .Some(handle(1, 42)) && held(own.prides, bytes("BBB"))? is .None && held(own.sent_volunteers, AAA.to_vec())? == [0]
+    assert held(own.first_divisions, AAA.to_vec())? == handle(1, 51) && own.first_divisions.len() == 1 && held(own.division_orders, bytes("BBB"))?.is_empty() && held(own.fleet_orders, AAA.to_vec())? == [handle(1, 41)]
+    let force = held(own.task_forces, handle(1, 43))?
+    assert force.is_in_regions == .Some(true) && force.accessible_regions == .Some([4]) && force.attached_headquarters == 1 && force.strike_force_target == .Some(0) && told(force.target_ship_types) == "made_ship"
+    let fleet = held(own.fleets, handle(1, 41))?
+    assert fleet.color == .Some([1, 2, 3]) && fleet.strategic_regions == .Some([4]) && fleet.task_forces == [handle(1, 43)]
+    assert held(own.naval_transfers, handle(1, 47))? == [handle(1, 51)] && held(own.naval_transfer_inputs, handle(1, 47))?.source == .Some(7)
+}
+
+test "orders and fronts of the battle plans" {
+    let save = read_sample()?
+    let group = handle(1, 53)
+    let order = held(save.plans.orders, (group, 1))?
+    assert order.front == .Some(handle(1, 66)) && order.order_type == 3 && order.invasion_transports == .Some(5) && order.successors == [2] && told(order.names) == " made_op    "
+    assert order.child_fronts[0].group == handle(2, 53) && order.child_fronts[0].segment_end == 1
+    // Only a naval invasion has transports.
+    assert held(save.plans.orders, (group, 2))?.invasion_transports is .None && save.plans.orders.contains((group, 3))
+    let lists = held(save.plans.group_orders, group)?
+    assert lists[0] == [1] && lists[1] == [2]
+    let front = held(save.plans.fronts, handle(1, 66))?
+    assert front.section_ids == [4, 5] && front.section_ends == [2, 6] && front.pairs == [7, 8, 8, 9, 9, 7]
+    assert held(save.plans.colors, group)? == .Some([1, 2, 255]) && held(save.plans.colors, handle(2, 53))? is .None && held(save.plans.group_names, group)? == .Some(bytes("Made Army"))
+    let army = held(save.army_orders, (group, 1))?
+    assert army.active == 255 && army.paradrop_target == 4_294_967_295 && army.path == [7] && army.target_states == [12] && held(save.army_orders, (group, 2))?.active == 0
+}
+
+test "battles on land, border wars and battles at sea" {
+    let save = read_sample()?
+    let battle = held(save.land_combats, handle(1, 3))?
+    assert battle.attackers == [handle(1, 51)] && battle.defenders.is_empty() && battle.details.sides[0].committed == [handle(1, 51)] && battle.details.sides[1].reserves == [handle(2, 51)] && battle.details.sides[0].air_counts == [2]
+    // A side's country counts in a border war only.
+    assert !battle.details.border_war && battle.details.sides[0].border_country is .None && battle.details.transfer_state is .None
+    let log = only(battle.details.sides[0].log)?
+    assert log.counters.len() == 30 && log.counters[29] == 29 && log.activities[0].units == [handle(2, 51)] && log.leaders == [(handle(8, 61), 4)] && log.damage[0].value.raw == 100_000 && log.victory == .Some(true) && log.side.manpower == .Some(5)
+    let border = held(save.land_combats, handle(2, 3))?.details
+    assert border.border_war && border.transfer_state == .Some(false) && raw(border.combat_width) == 8_000_000 && border.sides[0].border_country == .Some(bytes("AAA")) && border.sides[0].border_state == .Some(12) && border.sides[0].border_lose_event == .Some(bytes("made.2"))
+    let sea = held(save.naval_combats, handle(3, 3))?
+    assert sea.attackers == [handle(1, 43)] && sea.attacker_positioning.raw == 100_000 && sea.defender_positioning.raw == 300_000 && sea.transfers == [0] && sea.details.retreating[0] == .Some(true) && sea.details.retreating[1] is .None
+    // Slot by slot: whether it is gone, its group, its place among those like it.
+    let places = sea.details.member_positions[0]
+    assert held(places, 1)? == [0, 0, 0] && held(places, 2)? == [1, 0, 0] && held(places, 3)? == [0, 0, 1] && sea.details.group_counts == [2, 0]
+    assert sea.details.retired[0].len() == 1 && sea.details.retired[0][0].state == 4_294_967_295 && sea.details.retired[0][0].details.sunk_by == .Some(bytes("AAA")) && !save.naval_combat_participants.contains((handle(3, 3), 0, 2))
+    let member = held(save.naval_combat_participants, (handle(3, 3), 0, 1))?
+    assert member.ship == .Some(handle(1, 42)) && member.details.last_target == .Some((true, 3)) && member.details.damage_entries[0].ship == 0 && member.details.damage_entries[0].damage.raw == 200_000
+    let plane = sea.details.planes[0][0].clone()
+    assert plane.source == 0 && (plane.initial, plane.current, plane.casualties) == (10, 8, 2) && plane.date == .Invalid && plane.flags == [true, false] && plane.wings[0] == [handle(1, 48)] && plane.wings[1].is_empty()
+    assert plane.naval_hits[0].target == 4_294_967_295 && plane.naval_hits[0].last_hit && plane.air_hits[0].count == 1
+    assert only(sea.details.damage_by_type[0])?[0].1.raw == 150_000
+}
+
+test "air bases, wings, aces and statistics" {
+    let save = read_sample()?
+    let air = save.air
+    assert air.bases[0].state == .Some(12) && air.bases[0].containers[0].fuel_demand.raw == 150_000 && air.bases[0].containers[0].fuel_allocated.raw == 0 && air.bases[1].host == .Some(handle(5, 42)) && air.bases[1].kind == 3
+    assert air.aces[0].alive && air.aces[0].ordinal == 0 && !air.aces[1].alive && air.aces[1].ordinal == 1 && air.aces[1].killer_ace == 0 && air.aces[1].name.is_empty()
+    assert air.wings[0].pool_type == bytes("made_pool") && air.wings[0].ace == .Some(handle(1, 49)) && air.wings[0].equipment.entries[0].amount.raw == 9_950_000 && air.ground_crews[0].enabled
+    // Friends come first, whatever the order in the save; a word may be written without a sign.
+    let records = air.regions[0].entries
+    assert records[0].side == 0 && records[0].wing_id == 2 && records[0].mission_mask == 4_294_967_295 && records[0].damage[0][0].cause == 4_294_967_295 && records[0].damage[1][0].amount.raw == 50_000 && records[0].attributed_country == bytes("CCC")
+    assert records[1].side == 1 && records[1].wing_id == 3 && records[1].selection && records[1].attributed_country.is_empty()
+    // The made numbers count from 0, so each says where it stood: the second year's row begins at 89.
+    let year = air.statistics[0].clone()
+    assert year.year_slot == 1 && year.year_window_wrapped && year.channels[0] == 89 * 100_000 && year.channels[4] == (89 + 10) * 100_000 && year.channels[23] == (89 + 81) * 100_000
+    // The day before the first is the last of the ring.
+    let day = air.daily_statistics[0].clone()
+    assert day.current_slot == 0 && day.current_fields[88] == 88 * 100_000 && day.previous_fields[0] == 29 * 89 * 100_000 && air.daily_statistics.len() == 1
+    // A ring of days that cannot be read is told and loses nothing else.
+    assert air.statistics[1].channels[0] == 0 && air.daily_errors == ["AAA region 5: air daily history has invalid native capacity or cursor"]
+    let wing = held(save.air_wings, handle(1, 48))?
+    assert wing.owner == bytes("AAA") && wing.country_override == bytes("BBB") && wing.air_base == handle(1, 2) && wing.mission_mask == 4_294_967_294 && wing.region_change_penalty == .Some(25_000) && wing.transfer_progress == .Some(50_000) && wing.pool_ordinal == 0
+}
+
+test "characters, and those that are left after loading" {
+    let own = read_sample()?.characters
+    let manager = only(own.manager)?
+    let person = held(manager.characters, handle(1, 67))?
+    assert person.roster == 0 && person.ordinal == 1 && only(person.portraits)?[1].identity == bytes("GFX_s") && person.country_leaders[0].id == .Some(4) && told(person.country_leaders[0].traits) == "made_lead" && person.advisors[0].idea == .Some(bytes("made_idea"))
+    let scientist = only(person.scientist)?
+    assert scientist.active && scientist.injury_days == .Some(3) && scientist.skills[0].level == .Some(2) && scientist.traits is .None && only(person.flags)?[0].remaining_days == .Some(3)
+    let leader = held(manager.unit_leaders, handle(8, 61))?
+    assert leader.character == handle(1, 67) && leader.category == 1 && leader.components == [4, 3, 2, 1] && leader.captured && leader.trait_experience[0].experience.raw == 1_000_000 && leader.timed_traits[0].days == 5 && leader.experience.raw == 0
+    // At sea the third and fourth skill have other words.
+    let admiral = held(manager.unit_leaders, handle(10, 61))?
+    assert admiral.category == 2 && admiral.components == [5, 0, 6, 7] && !admiral.captured
+    assert held(own.portraits, handle(8, 61))?[1] == bytes("made_picture") && own.portraits.contains(handle(11, 61))
+    let left = manager.loaded()
+    assert left.characters.keys_cloned() == [handle(1, 67)] && held(left.characters, handle(1, 67))?.ordinal == 0 && left.unit_leaders.keys_cloned() == [handle(8, 61)]
+    let ability = held(own.abilities, AAA.to_vec())?[0].clone()
+    assert ability.leader == .Some(handle(8, 61)) && ability.num_units == .Some(3) && raw(ability.cost) == 500_000
+    assert held(own.appointed_advisors, AAA.to_vec())?[0].character == handle(1, 67) && held(own.character_status, AAA.to_vec())?[0].advisor == .Some(true) && held(own.retired_character_status, AAA.to_vec())?[0].character == handle(2, 67)
+}
+
+test "the battle log, the session, the weather and the targets of events" {
+    let save = read_sample()?
+    let log = save.combat_log.countries[0].groups[0].clone()
+    assert log.enemy[0].pool.equipment[0].amount.raw == 300_000 && log.losses.is_empty() && log.manpower[0].losses == [1, 2, 3] && log.manpower[0].date == hour_of("1936.1.1.2")? && (log.templates[0].wins, log.templates[0].total) == (1, 2) && log.battles[0].attacker
+    let battle = save.combat_log.battles[0].clone()
+    assert battle.id == 5 && !battle.player_is_attacker && battle.attacker.modifiers == [(1, 2)] && battle.attacker.leader == .Some(handle(8, 61)) && battle.defender.manpower == .Some(6)
+    let threats = only(save.session.threat_sources)?
+    assert save.session.speed == .Some(3) && threats[0].daily.raw == -10_000 && told(threats[0].extra_keys) == "odd" && threats[1].ordinal == 1 && threats[1].tag is .None
+    let province = only(save.weather.provinces)?[0].clone()
+    assert save.weather.present && province.slot == 0 && province.province == .Some(7) && raw(province.temperature) == -325_000 && only(province.custom_modifiers)? == [("made_mod", 2)] && only(save.weather.provinces)?[1].province is .None
+    let area = only(save.weather.regions)?[0].clone()
+    assert area.slot == 4 && area.r#region == .Some(9) && area.rain_light == .Some(true) && area.rain_heavy is .None && only(area.active_modifiers)? == [3, 5]
+    // A bit for each kind that is there, also for an object that is none: a character, a faction and a region.
+    let target = save.saved_event_targets[0].clone()
+    assert target.state == 12 && target.character == 8 && target.present == 1 + 256 + 512 && told(target.extra_keys) == "odd_key"
+}
+
+test "buildings, construction, occupation and resources" {
+    let own = read_sample()?.construction
+    let plant = held(own.state_buildings, (12, bytes("made_plant")))?
+    assert plant.level == 2 && plant.healthy_level == 1 && plant.partial_health.raw == 50_000 && held(own.province_buildings, (7, bytes("made_fort")))?.location == 7 && held(own.country_buildings, (AAA.to_vec(), bytes("made_office")))?.location == 0
+    let line = held(own.building_construction, handle(2, 30))?
+    assert line.repair_levels == .Some(2) && line.target_location == 12 && line.production.queue_ordinal == 0 && line.production.active_factories == 0 && line.production.speed.raw == 0
+    let railway = held(own.railway_construction, handle(3, 30))?
+    assert railway.production.queue_ordinal == 1 && railway.route == [7, 8] && railway.target_level == 2 && !railway.cancelled && own.railway_gun_repairs[0].queue_ordinal == 2 && own.railway_gun_repairs[0].id is .None && own.railway_gun_repairs[0].railway_gun == .Some(handle(1, 54))
+    let settings = held(own.occupation_settings, AAA.to_vec())?
+    assert settings.garrison_template == .Some(handle(1, 52)) && told(settings.occupied) == "BBB" && held(settings.group_laws, bytes("BBB"))? == .Some(bytes("hard_law"))
+    assert held(own.state_occupation_laws, (AAA.to_vec(), bytes("BBB"), 13))?.law == bytes("soft_law") && held(own.country_reserve_manpower, AAA.to_vec())?[0].amount == 5
+    let garrison = held(own.state_garrisons, (AAA.to_vec(), 13))?
+    assert garrison.required_manpower == 10 && garrison.serialized_flag && garrison.manpower[0].amount == 7 && only(garrison.equipment_need)?[0].1.raw == 100_000 && garrison.strength_ratio.raw == 0 && garrison.equipment is .None
+    let resistance = held(own.state_resistance, 12)?
+    assert resistance.active && resistance.level.raw == 500_000 && resistance.compliance.raw == 100_000 && resistance.added[0].occupied is .None && told(resistance.definitions.compliance) == "made_comp"
+    assert told(held(own.occupation_definitions, (AAA.to_vec(), bytes("BBB")))?.resistance) == "held_res" && held(own.country_collaboration, (AAA.to_vec(), bytes("BBB")))?.progress.raw == 50_000 && held(own.surrender_recipients, AAA.to_vec())? == bytes("BBB")
+    assert held(own.state_resources, (12, bytes("made_ore")))?.raw == 800_000 && held(own.state_dynamic_modifiers, 12)?[0].values[0].raw == 50_000 && !own.state_dynamic_modifiers.contains(13)
+    let resources = held(own.country_resources, AAA.to_vec())?
+    let origin = resources.origins[0].clone()
+    // The first efficiency is that of the convoys, the second the origin's own.
+    assert resources.origin_states == [12] && raw(origin.client_efficiency[0]) == 50_000 && raw(origin.efficiency) == 75_000 && origin.request == .Some(3) && origin.rights == [(bytes("made_ore"), bytes("BBB"))] && only(origin.route)?.land_path == [7, 8]
+    // The kind of a route has eight bits in the game.
+    assert only(origin.route)?.kind == 1 && resources.rights_origins[0].1 == bytes("CCC") && resources.rights_origins[0].0.state == .Some(13) && held(resources.delivery_routes, bytes("BBB"))?.to_state == .Some(13) && resources.building_overrides[0].1[0].0 == 2
+}
+
+test "fuel, trade, supply and the market" {
+    let own = read_sample()?.economy
+    let country = held(own.countries, AAA.to_vec())?
+    let fuel = only(country.fuel)?
+    assert fuel.current.raw()? == 32 * 32_768 + 16_384 && fuel.maximum.raw()? == 64 * 32_768 + 1 && fuel.gain_per_oil.raw == 300_000 && fuel.consumers[0].requested.raw == 300_000
+    assert fuel.history.len() == 25 && fuel.history[0].index == -1 && fuel.history[24].index == 23 && fuel.history[3].requested[2].raw == 300_000 && fuel.history[3].received[0].raw == 400_000
+    let experience = only(country.experience)?
+    assert experience.army_raw == .Some(49_152) && experience.navy_raw is .None && experience.armies_for_training_raw == 65_536
+    let windows = match only(country.logistics)? { .History(series) => held(series, 1)?.windows.clone(), .Empty => fail invalid("no windows") }
+    assert windows[0].record(1, 2)? == [300_000, 400_000] && windows[1].record(0, 3)? == [0, 0, 0] && windows[2].is_full
+    assert refusal(try windows[0].record(2, 2)) == "save logistics slot is outside its window" && refusal(try windows[0].record(0, 3)) == "save logistics data is not the window's records of the expected size"
+    let sold = only(country.exports)?[0].clone()
+    assert sold.id == handle(1, 92) && sold.request is .None && (sold.required_cic, sold.lended_cic) == (3, 4) && sold.convoys.assigned == 0
+    let pools = only(country.pools)?
+    assert pools.produced[0].1.raw == 800_000 && pools.to_use[0][0].1.raw == 100_000 && pools.to_use[2].is_empty()
+    // A lease without needs has no terms.
+    assert only(country.lend_lease)?[0].terms is .None && only(country.market)?.auto_send_market_access && held(own.countries, bytes("BBB"))?.fuel is .None
+    let supply = held(only(own.supply)?, AAA.to_vec())?
+    assert (supply.motorization[0].province, supply.motorization[0].node_type, supply.motorization[0].level) == (7, 0, 2) && supply.motorization[0].actor == bytes("BBB") && supply.disrupted[0].node_type == 1 && supply.temp_nodes[0].base
+    assert supply.foreign_homebases[0].province == 10 && supply.foreign_homebases[0].inner_province == 11 && supply.foreign_homebases[0].decay.raw == 600_000 && !supply.foreign_homebases[0].base
+    let purchase = held(only(own.purchases)?, handle(1, 90))?
+    assert purchase.client.id == handle(2, 91) && purchase.client.convoys.required == 5 && purchase.route_efficiency_sum.raw == 80_000 && purchase.completed_deliveries == 7 && purchase.collected.raw == 300_000
+    let terms = only(own.market_terms)?
+    let runtime = only(terms[0].runtime)?
+    assert !terms[0].request && terms[0].levels[0].variant == handle(1, 70) && terms[0].levels[0].level == bytes("high") && told_of(terms[0].subsidies[0].targets) == "EEE" && terms[0].subsidies[1].trigger == .Some(bytes("made_trigger"))
+    assert runtime.period_days == 30 && runtime.variables.len() == 1 && runtime.variable_state == .Some([7, 8]) && runtime.history_collected.raw == 600_000 && runtime.route_length == 6
+    assert terms[1].request && terms[1].runtime is .None && terms[1].seller == bytes("CCC")
+}
+
+test "politics, focuses, research and decisions" {
+    let save = read_sample()?
+    let own = held(save.governance.countries, AAA.to_vec())?
+    let politics = only(own.politics)?
+    assert raw(politics.parties.get_cloned(bytes("made_party"))) == 6_050_000 && only(held(politics.names, bytes("made_party"))?.keys)?.1 == bytes("Party") && held(politics.names, bytes("other_party"))?.default is .None
+    assert held(politics.leaders, bytes("made_party"))?[0].character == (1, 67) && told(politics.ideas) == "made_idea" && politics.timed_ideas[0].days == 3 && politics.last_election == .Some(.Invalid)
+    let focus = only(own.focus)?
+    assert focus.completed[0].token == bytes("old_focus") && focus.completed[0].originator is .None && focus.completed[1].token == bytes("shared_focus") && focus.completed[1].originator == .Some(bytes("BBB"))
+    let research = only(own.research)?
+    // Grants of speed come before grants of cost.
+    assert research.technologies[0].1.level == .Some(1) && raw(research.slots[0].points) == 200_000 && !research.grants[0].cost && research.grants[0].speed_raw == 50_000 && told(research.grants[0].categories) == "made_cat" && research.grants[1].cost && research.grants[1].uses == 0 && research.grants[1].cost_raw == 25_000
+    let decisions = only(own.decisions)?
+    // The words for the state of a decision have other places when it is aimed at somebody.
+    assert decisions.containers[0][0].lifecycle is .None && decisions.containers[1].is_empty() && decisions.containers[2][0].lifecycle == .Some(4) && decisions.containers[3][0].lifecycle == .Some(2) && decisions.containers[4][0].lifecycle == .Some(0)
+    assert decisions.containers[3][0].target == .Some(.Country(bytes("BBB"))) && decisions.containers[4][0].target == .Some(.Numeric(4_294_967_283)) && decisions.containers[4][0].ignore == .Some(true) && told(decisions.taken) == "once" && decisions.random_items[0].target == 2
+    assert own.capital == .Some(12) && own.preferred_tactic == .Some(4) && own.focus_tree == .Some(bytes("made_tree"))
+    let sharing = save.governance.tech_sharing[0].clone()
+    assert told(sharing.countries) == "AAA BBB" && sharing.bonuses[1].raw == 20_000
+    let balance = only(save.governance.power_balances)?[0].clone()
+    assert balance.value.raw == 50_000 && balance.trending == bytes("l") && balance.overrides[0].gfx == bytes("GFX_l") && told(balance.modifiers) == "made_one made_two"
+    let doctrine = only(save.governance.doctrine)?[0].clone()
+    assert doctrine.enable_tactic == [1, -2] && doctrine.folders[0].tracks[0].leaders_daily_mastery[0].leader == (8, 61) && told(doctrine.folders[0].completed_subdoctrines) == "made_done" && doctrine.equipment_bonuses[0].equipment_bonus == 2
+    // An empty entry is a place that is used up.
+    assert doctrine.cost_reductions[0] is .None && only(doctrine.cost_reductions[1])?.cost_factor.raw == -50_000 && only(doctrine.daily_mastery[0])?.relevant_tracks.track_index == .Some(1) && doctrine.daily_mastery[1] is .None
+}
+
+test "agencies, diplomacy and sources of intelligence" {
+    let pack = read_sample()?.intel
+    let own = held(pack.countries, AAA.to_vec())?
+    let agency = only(own.agency)?
+    let spy = agency.operatives[0].clone()
+    assert agency.active_count == 1 && agency.unknown_f0 == 3 && agency.admission_ceiling == 2 && agency.upgrades[0].level == 2 && agency.captured[0].operative == 0 && agency.upgrade_progress.raw == 0
+    assert spy.mission_present && spy.mission_name == .Some(bytes("made_mission")) && spy.mission_state == .Some(12) && spy.captured == .Some(bytes("BBB")) && only(spy.codename)?.custom == .Some(bytes("Made"))
+    // An empty tag is no captor.
+    let recruits = only(agency.recruitment)?
+    assert recruits.recruitable[0].captured is .None && !recruits.recruitable[0].mission_present && recruits.other_rosters[0].0 == bytes("made_list")
+    assert only(only(agency.cryptology)?.targets)?[0].decryption == .Some(true) && only(agency.cryptology)?.intel_source_country == .Some(bytes("AAA"))
+    let diplomacy = only(own.diplomacy)?
+    assert diplomacy.capitulated == .Some(true) && only(diplomacy.subjects)?[0].autonomy_ratio.raw == 50_000 && only(diplomacy.autonomy)?.state == bytes("made_autonomy") && only(own.flags)?[0].value == -1 && only(own.variables)?.entries[0].name == bytes("made_own_var")
+    let actions = only(own.incoming_actions)?
+    assert actions[0].ordinal == 2 && actions[0].kind == bytes("made_action") && actions[1].ordinal == 3 && actions[1].actor == bytes("CCC")
+    let operation = only(only(own.operations)?.running)?[0].clone()
+    assert operation.terminal && !operation.bonus && only(operation.operative_slots)?[0].operative == .Some(handle(11, 61)) && only(operation.operative_slots)?[1].operative is .None && only(operation.resources)?[1] == .Factories { amount: 2, days: 10 }
+    assert told(only(only(own.operation_tokens)?.operation_assets)?[0].names) == "made_asset"
+    let sources = only(own.sources)?
+    assert sources.allied == [[0, 100_000, 0, 0]] && sources.contributions[0][0][0].target == 5 && sources.contributions[0][0][0].values == [100_000, 0, 0, 0] && sources.discriminant == .Some(4_294_967_295) && only(sources.cheat)?.pool == 0
+    assert sources.statics[0].next_id == 2 && sources.statics[0].sources[0].removed && sources.statics[0].sources[0].values[0].values == [0, 0, 0, 100_000] && sources.dynamics[0].pending[0].values[1] == 100_000 && sources.dynamics[0].accumulated.is_empty()
+    assert only(own.radar_source)?.pool == 3 && own.token_source is .None
+    // A plain value under the word `random` is counted, not kept; the second word of the state is the seed.
+    let variables = only(pack.global_variables)?
+    assert variables.entries.len() == 1 && variables.seed == .Some(2) && variables.reserved_entries == 1
+    assert only(held(only(pack.state_variables)?, 12)?)?.entries[0].value.raw == 200_000 && held(only(pack.state_variables)?, 13)? is .None
+}
+
+test "networks of intelligence" {
+    let pack = read_sample()?.intel
+    let own = held(only(pack.strategic_operatives)?, 1)?
+    let network = own.networks[0].clone()
+    assert network.state_ids == [12, 13] && network.selectors == [0, -1] && network.gains[1].raw == 20_000 && network.gains_from_operatives[0].raw == 100_000 && network.gains_from_adjacency[0].raw == 200_000 && network.local_quiet == [true, false]
+    assert only(network.coverage)?.owned_worth == 3 && only(network.source)?.id == 4 && network.subnetworks[0].gain_factor.raw == 50_000 && network.subnetworks[0].target_from_counterintelligence.raw == 400_000 && !network.subnetworks[0].quiet
+    let more = network.auxiliary
+    assert more.vertices == .Some(3) && more.edges == [(0, 1), (1, 2)] && more.depth == [0, 1] && more.operatives == [(handle(8, 61), 1)]
+    let part = more.subnetworks[0].clone()
+    assert part.states[0].0 == 12 && part.operatives == [0] && raw(part.detection[0]) == 10_000 && part.detection[1] is .None && part.records[0].country == bytes("CCC") && raw(part.records[0].fields.get_cloned(bytes("made_part"))) == 100_000
+    assert raw(own.mission_activity) == 100_000 && own.operation_activity is .None && only(own.trade_influence)?[0].1.raw == 50_000 && only(own.diplomatic_pressure)?[0].tension == 32_768
+    assert own.recent_propaganda_effort[0].stability == 16_384 && own.propaganda_weekly_drift.war_support == -32_768
+}
+
+test "losses at sea, supremacy, railways and theatres" {
+    let own = read_sample()?.naval_history
+    let reports = held(own.accident_reports, AAA.to_vec())?
+    // An accident has one country, a mine two; each kind is counted by itself.
+    assert reports[0].kind == 0 && reports[0].ordinal == 0 && told(reports[0].countries) == "AAA" && !reports[0].sunk && reports[1].kind == 1 && reports[1].ordinal == 0 && told(reports[1].countries) == "AAA BBB" && reports[1].sunk
+    assert own.sunk_convoys[0].convoys == 2 && own.sunk_ships[0].assisted_kill && !own.sunk_ships[0].cause_record && own.sunk_ships[0].battle == 0 && own.sunk_ships[0].province == .Some(9)
+    let result = held(own.results, handle(4, 3))?
+    assert result.naval_strike && !result.port_strike && result.sides[0].members[0].id == handle(1, 42) && result.sides[0].members[0].sunk_by == .Some(bytes("BBB")) && result.sides[0].details.planes[0].lost == .Some(1) && told(result.admitted) == "CCC" && told(result.sides[0].countries) == "AAA"
+    let supremacy = only(own.supremacy_regions)?
+    assert only(held(supremacy, 4)?.values)?[0].decline_from.raw == 500_000 && held(supremacy, 5)?.values is .None && held(only(own.railways)?, 7)?.cooldown == .Some(3)
+    let theatres = held(only(own.theatre_countries)?, AAA.to_vec())?
+    let land = theatres.land[0].clone()
+    assert land.groups[0].members == [handle(1, 53)] && land.units == [handle(1, 51)] && land.area_representatives == [7, 8] && land.definitions.len() == 2
+    // Armies and army groups are counted apart.
+    assert land.definitions[0].theatre_ordinal == 0 && !land.definitions[0].is_army_group && land.definitions[0].members == [handle(1, 51)] && land.definitions[0].distance == .Some(0) && land.definitions[1].theatre_ordinal == 0 && land.definitions[1].is_army_group && land.definitions[1].children == [handle(1, 53)]
+    let staff = only(land.definitions[0].hq_deployment)?
+    assert staff.priority == 1 && staff.required[0].1.raw == 100_000 && staff.order == 3
+    assert theatres.air[0].groups[0].wings == [handle(1, 48)] && theatres.air[0].groups[0].name.is_empty()
+}
+
+test "equipment, production and deployment" {
+    let own = read_sample()?.production
+    let tank = held(only(own.variants)?, handle(1, 70))?
+    assert only(tank.modules)?[0].definition == bytes("made_gun") && only(tank.upgrades)?[0].level == 3 && tank.version == .Some(2) && tank.organisation == .Some(handle(3, 44)) && tank.organisation_bonuses[0].1.raw == 10_000 && tank.design.parent == .Some(handle(2, 70)) && tank.design.named_bonuses == .Some([5, 6]) && told_of(tank.design.ideas) == "design_idea"
+    let country = held(only(own.countries)?, AAA.to_vec())?
+    let production = only(country.production)?
+    // In the order of the save, not kind by kind.
+    assert production.lines[0].kind == 1 && production.lines[1].kind == 0 && production.lines[1].converting && !production.lines[0].converting && production.lines[1].factory_efficiencies == [16_384] && production.lines[1].base.active_factories == .Some(3)
+    assert production.licenses == .Some([handle(1, 70)]) && only(production.license_records)?[0].equipment == [handle(2, 70)] && production.available_variants == .Some([handle(1, 70)]) && production.foreign_lease_variants.is_empty() && production.stockpile is .None
+    let company = production.organisations[0].clone()
+    assert company.history[0].units == 5 && raw(company.details.fixed.get_cloned(bytes("research_bonus"))) == 10_000 && company.details.integers.get_cloned(bytes("size")) == .Some(2) && told(company.details.unlocked) == "made_t" && told(company.details.queued) == "made_q" && told(company.details.allowed_policies) == "made_policy"
+    // An organisation keeps a plain `random` as a variable, at the end.
+    let variables = only(company.details.variables)?
+    assert variables.reserved_entries == 0 && variables.entries.len() == 2 && variables.entries[1].name == bytes("random") && variables.entries[1].value.raw == 500_000
+    assert (production.policies[0].cost, production.policies[0].cooldown_days) == (10, 20) && production.design_templates[0].factor.raw == 50_000 && told(production.project_modules) == "made_gun"
+    let conveyor = only(country.deployment)?[0].clone()
+    assert conveyor.name.is_empty() && conveyor.lines[0].name_order == .Some(3) && only(only(conveyor.lines[0].deployment)?.manpower_have)?[0].value == 10 && only(conveyor.lines[0].deployment)?.manpower_need is .None
+    let division = held(only(own.divisions)?, handle(1, 51))?
+    let upgrades = only(division.upgrades)?
+    assert upgrades.priority == .Some(4_294_967_295) && upgrades.requests[0].equipment is .None && upgrades.requests[0].total.raw == 200_000 && upgrades.deliveries[0].status == .Some(1)
+    let templates = held(own.template_states, AAA.to_vec())?
+    assert templates.lock_all && templates.garrison_priority == .Some(1) && templates.next_hq_order == .Some(2) && templates.selected_staff == .Some(.None)
+    let chosen = only(templates.garrisons)?
+    assert held(chosen, (.None, .None))? == .Some(handle(1, 52)) && held(chosen, (.Some(bytes("BBB")), .None))? is .None && held(chosen, (.Some(bytes("BBB")), .Some(13)))? == .Some(handle(1, 52))
+    let bonuses = match held(own.unit_bonuses, AAA.to_vec())? { .Ok(list) => list.clone(), .Err(why) => fail invalid(why.clone()) }
+    // Priorities are no stats.
+    assert bonuses[0].kind == .Some(bytes("made_kind")) && raw(bonuses[0].targets[0].combat_width) == 200_000 && bonuses[0].targets[0].stats.len() == 1 && bonuses[0].targets[0].grants[0].add == .Some(true) && bonuses[0].targets[0].grants[0].stats[0].1.raw == 20_000
+}
+test "bonuses to units that cannot be read are told and lose nothing else" {
+    let save = content.save.parse(made_save().replace("type=made_kind", "kind=made_kind"))?
+    assert held(save.production.unit_bonuses, AAA.to_vec())? == .Err("unit modifier entry has an unknown field kind") && save.divisions.len() == 1
+}
+
+test "special projects, raids and peace conferences" {
+    let own = read_sample()?.projects
+    let country = held(own.countries, AAA.to_vec())?
+    assert only(country.nukes)?[0].ready == 1
+    let status = only(country.status)?
+    let program = held(status.programs, handle(1, 80))?
+    assert status.program_order == [handle(1, 80)] && program.scientist == .Some(handle(1, 67)) && program.assignments.len() == 2 && program.assignments[1].scientist == 0 && program.assignments[1].timed && program.active_project is .None
+    let project = held(status.projects, handle(2, 81))?
+    assert project.started && !project.completed && project.iterations == 3 && project.history[0].context.country == .Some(4_294_967_295) && project.history[0].context.state is .None && project.variables.entries.is_empty() && held(status.breakthroughs, bytes("made_field"))? == 2
+    let raids = only(own.raids)?[0].clone()
+    let raid = raids.instances[0].clone()
+    // A phase or an outcome counts from 1; 0 is none.
+    assert raid.phase == 2 && raid.outcome == 3 && only(raid.source)?.kind == 5 && only(raid.source)?.building_location == .Some(7) && raid.detected && raid.army == .Some(handle(1, 51)) && raid.air_wing is .None && raid.end_date == .Some(.Invalid)
+    assert raids.cooldowns[0].target.leader_province == .Some(8) && told(raids.used_types) == "made_raid" && only(own.raid_targets)?[0].valid && only(own.raid_targets)?[0].detected == [0, 1]
+    let peace = held(only(own.conferences)?, handle(1, 96))?
+    let action = held(peace.bids, AAA.to_vec())?[0].actions[0].clone()
+    assert peace.finalized && held(peace.history_turns, AAA.to_vec())? == 2 && action.flags == [false, true, false, false] && action.cost == 10 && raw(action.ratio) == 50_000
+}
+
+test "an amount of fuel is a binary fraction that the save rounds down" {
+    // A 32,768th is 0.000030517..., which the game writes as 0.00003.
+    let cases: [(str, i64); 5] = [("0.00003", 1), ("-0.00003", -1), ("+1", 32_768), ("0.99996", 32_767), ("2", 65_536)]
+    for one in cases { assert content.save.economy.FuelQuantity.parse(one.0)?.raw()? == one.1 }
+    let wrong: [(str, str); 6] = [
+        ("", "invalid saved fixed15 quantity")
+        ("1.", "invalid saved fixed15 quantity")
+        ("1.000001", "fixed15 quantity exceeds save formatter precision")
+        ("999999999999999999999999999999999999999", "saved fixed15 quantity exceeds i128")
+        ("99999999999999999999", "saved fixed15 decimal has no exact supported native preimage")
+        ("--281474976710656.00000", "native fixed15 text serializer cannot represent i64::MIN as a valid decimal")
+    ]
+    for one in wrong {
+        let read = try content.save.economy.FuelQuantity.parse(one.0)
+        assert (match move read { .Ok(quantity) => refusal(try quantity.raw()), .Err(failure) => failure.why }) == one.1
+    }
+}

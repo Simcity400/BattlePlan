@@ -1,7 +1,8 @@
 """Compares unit C4 with the Rust app's own code, on text saves that text_save.py wrote and on the content of user folders.
 
 usage: compare.py --rust BUILD_DIR --work DIR --saves DIR --blood PROGRAM [--edits N] [--game GAME --tables FILE --stack USER_FOLDER ...] [KIND ...]
-KIND: save (every field of every save), edits (two saves with small damage, N times each), further (what a save says beside
+KIND: save (every field of every save), edits (two saves with small damage, N times each), small (the made save of the package's
+own tests, and whether Rust refuses each damage in the words that they hold), further (what a save says beside
 that, with the first user folder, and one small save with each of the others), content (every reader of politics and military content, for each user folder). FILE is the `tables.txt` that unit C2's comparison writes. The answers lie in
 the folder of the saves.
 """
@@ -135,6 +136,19 @@ def edits(text, count, seed):
     return bytes(out)
 
 
+def small_tests():
+    """The made save of pkg/content/save/sample_tests.blood, and the rows of refusals_tests.blood: a place, what comes there, the refusal."""
+    folder = Path(__file__).parents[3] / "pkg/content/save"
+    counted = lambda count: " ".join(map(str, range(count)))
+    fuel = "".join(f"history={{ index={index} fuel=1.00000 consumed=0.50000 fuel_gain=0.25 other=0.00000 requested={{ 1 2 3 }} received={{ 4 5 6 }} }} " for index in range(-1, 24))
+    text = re.search(r'SAMPLE: str = r#"(.*?)"#', (folder / "sample_tests.blood").read_text(encoding="utf-8"), re.DOTALL)[1]
+    for word, long in (("<YEARS>", counted(5 * 89)), ("<DAYS>", counted(30 * 89)), ("<HOURS>", counted(30)), ("<FUEL>", fuel)):
+        text = text.replace(word, long)
+    word = r'"((?:[^"\\]|\\.)*)"'
+    rows = re.findall(rf"^    \({word}, {word}, {word}\)$", (folder / "refusals_tests.blood").read_text(encoding="utf-8"), re.MULTILINE)
+    return text.encode(), [[re.sub(r"\\(.)", r"\1", cell) for cell in row] for row in rows]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rust", type=Path, required=True)
@@ -197,6 +211,25 @@ def main():
         print(f"content of {user.name}: {differ} of {lines} answers differ, {size} bytes compared, {refused} refusals", flush=True)
         failed += differ > 0
 
+    def small():
+        nonlocal failed
+        text, rows = small_tests()
+        save, changes = args.saves / "made.small", args.saves / "made.edits"
+        save.write_bytes(text)
+        both("save", [save], "made")
+        out = bytearray()
+        for place, instead, _ in rows:
+            assert text.count(place.encode()) == 1, place
+            for number in (text.index(place.encode()), len(place.encode()), len(instead.encode())):
+                out += number.to_bytes(4, "little")
+            out += instead.encode()
+        changes.write_bytes(out)
+        both("edits", [save, changes], "made-edits")
+        said = (args.saves / "made-edits.rust").read_text(encoding="utf-8").split("\n")[:-1]
+        differ = abs(len(said) - len(rows)) + sum(words != f"!{row[2]}" for words, row in zip(said, rows))
+        print(f"the tests' own refusals: {differ} of {len(rows)} are not Rust's")
+        failed += differ > 0
+
     for kind in args.kinds or ["save", "edits", *(["content"] if args.stack else [])]:
         if kind == "content":
             for user in args.stack:
@@ -208,6 +241,8 @@ def main():
                 further(save, args.stack[0])
             for user in args.stack[1:]:
                 further(args.saves / "late-twice.save", user)
+        elif kind == "small":
+            small()
         elif kind == "save":
             for save in sorted(args.saves.glob("*.txt")):
                 both("save", [save], save.stem)

@@ -17,6 +17,11 @@ inputs = "a late and a modded save cut down to a few of each kind of block, with
 compares = "the hash of every field of the save, or the words in which it is refused"
 
 [[case]]
+kind = "small"
+inputs = "the made save of the package's own tests (`pkg/content/save/sample_tests.blood`) and its 217 damages (`refusals_tests.blood`)"
+compares = "every field of the save, and whether Rust refuses each damage in the words that the tests hold"
+
+[[case]]
 kind = "further"
 inputs = """the same saves, one with its first country written twice and one with a second copy that differs, on the game's own content; the
 former also on ten user folders with damaged files of states (`stacks.py --states`)"""
