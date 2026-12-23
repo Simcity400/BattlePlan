@@ -1,0 +1,183 @@
+/// What scripts leave behind, in the order and the words of the Rust app's Lua library, mlua 0.12.3.
+namespace lua
+
+/// Runs one script and takes `NDefines`.
+priv fn left_by(source: str) -> Global needs { Native } fails { Error } {
+    let script = Script.new(Limits {})?
+    defer script.close()
+    script.run("test.lua", std.bytes.of_str(source))?
+    script.global("NDefines")?
+}
+
+/// Why a script fails.
+priv fn failure_of(source: str, limits: Limits) -> str needs { Native } {
+    try {
+        let script = Script.new(limits)?
+        defer script.close()
+        script.run("test.lua", std.bytes.of_str(source))?
+        "nothing"
+    } catch { Error { why } => why.clone() }
+}
+
+priv fn shown(value: Value) -> str {
+    match value {
+        .Boolean(held) => "$held"
+        .Integer(number) => "$number"
+        .Number(number) => "bits ${number.to_bits()}"
+        .Text(text) => "'${std.text.from_utf8_lossy(text)}'"
+        .Table(id) => "table ${id.at}"
+        _ => value.type_name()
+    }
+}
+
+priv fn all_of(tables: Tables, table: TableId) -> str {
+    let out = ""
+    for entry in tables.entries(table) { out.push("${shown(entry.key)} = ${shown(entry.value)}; ") }
+    out
+}
+
+priv fn asked(global: Global, section: str, name: str) -> str {
+    let .Table(root) = global.value else { return "no table" }
+    let .Table(table) = global.tables.raw_get_text(root, section) else { return "no section" }
+    let value = global.tables.get_text(table, name) catch { Error { why } => return why.clone() }
+    if value is .Text(text) { text_of(text) catch { Error { why } => why.clone() } } else { shown(value) }
+}
+
+priv const SOME: str = "NDefines = { NGame = { START = \"1936.1.1.12\", LAG = 0.5, DAYS = { 10, 20, 30 }, ON = true }, [7] = -0.0, Same = {} }\nNDefines.Same.back = NDefines"
+
+priv fn check_order(global: Global) {
+    assert global.is_own && shown(global.value) == "table 0"
+    assert all_of(global.tables, TableId { at: 0 }) == "'Same' = table 1; 7 = bits 9223372036854775808; 'NGame' = table 2; "
+    assert all_of(global.tables, TableId { at: 1 }) == "'back' = table 0; "
+    assert all_of(global.tables, TableId { at: 2 }) == "'DAYS' = table 3; 'START' = '1936.1.1.12'; 'ON' = true; 'LAG' = bits 4602678819172646912; "
+    assert all_of(global.tables, TableId { at: 3 }) == "1 = 10; 2 = 20; 3 = 30; "
+}
+
+test "tables come out in the order of Lua's next, also after a way through another Lua" {
+    provide { Native } {
+        let global = left_by(SOME)?
+        check_order(global)
+        let copy = Tables.new()
+        let known = Copied.new()
+        let value = copy.take_from(global.tables, global.value, mut known)?
+        let script = Script.new(Limits {})?
+        defer script.close()
+        script.set_global("NDefines", copy, value)?
+        check_order(script.global("NDefines")?)
+    }
+}
+
+test "a table finds each kind of key, and equal numbers are one key" {
+    let tables = Tables.new()
+    let table = tables.add()
+    let other = tables.add()
+    tables.put(table, .Integer(0), .Integer(1))
+    tables.put(table, .Number(-0.0), .Integer(2))
+    tables.put(table, .Number(0.5), .Integer(3))
+    tables.put(table, .Boolean(true), .Integer(4))
+    tables.put(table, .Boolean(false), .Integer(5))
+    tables.put(table, .Table(other), .Integer(6))
+    tables.put(table, .Text(std.bytes.of_str("0")), .Integer(7))
+    assert all_of(tables, table) == "0 = 2; ${shown(.Number(0.5))} = 3; true = 4; false = 5; table 1 = 6; '0' = 7; "
+    assert shown(tables.raw_get(table, .Number(0.0))) == "2" && shown(tables.raw_get(table, .Boolean(false))) == "5"
+    assert shown(tables.raw_get(table, .Table(other))) == "6" && shown(tables.raw_get_text(table, "0")) == "7"
+    assert tables.raw_get(table, .Table(table)).is_nil() && tables.raw_get(table, .Number(std.f64.NAN)).is_nil()
+}
+
+test "a number is an integer where an i64 holds it exactly" {
+    provide { Native } {
+        let global = left_by("NDefines = { A = { edge = 2^63, below = -2^63, under = -2^63 - 2048, whole = 3.0, zero = -0.0, half = 0.5 } }")?
+        assert asked(global, "A", "edge") == shown(.Number(9223372036854775808.0)) && asked(global, "A", "below") == "-9223372036854775808"
+        assert asked(global, "A", "under") == shown(.Number(-9223372036854777856.0)) && asked(global, "A", "whole") == "3"
+        assert asked(global, "A", "zero") == "bits 9223372036854775808" && asked(global, "A", "half") == shown(.Number(0.5))
+    }
+}
+
+// A search through all entries for each new one would take hours here.
+test "a million numbered entries are no more work each than ten" {
+    provide { Native } {
+        let global = left_by("NDefines = {} for i = 1, 1000000 do NDefines[i] = i * 2 end")?
+        let copy = Tables.new()
+        let known = Copied.new()
+        let .Table(table) = copy.take_from(global.tables, global.value, mut known)? else { assert false; return }
+        assert copy.entries(table).len() == 1000000
+        for n in 1i64..=1000000 { assert copy.raw_get(table, .Integer(n)) is .Integer(held) && held == n * 2 }
+        assert copy.raw_get(table, .Integer(1000001)).is_nil()
+    }
+}
+
+test "errors have the words and the traceback of the Rust app" {
+    provide { Native } {
+        assert failure_of("local function wrong(x) return x.y.z end\nwrong({})", Limits {}) == "runtime error: [string \"test.lua\"]:1: attempt to index field 'y' (a nil value)\nstack traceback:\n\t[C]: in ?\n\t[string \"test.lua\"]:1: in local 'wrong'\n\t[string \"test.lua\"]:2: in main chunk"
+        let deep = failure_of("local function f(n) if n == 0 then error(\"bottom\") end f(n - 1) return end\nf(60)", Limits {})
+        let level = "\n\t[string \"test.lua\"]:1: in upvalue 'f'"
+        assert deep.starts_with("runtime error: [string \"test.lua\"]:1: bottom\nstack traceback:\n\t[C]: in ?\n\t[C]: in function 'error'$level")
+        assert deep.ends_with("in local 'f'\n\t[string \"test.lua\"]:2: in main chunk")
+        assert deep.contains("$level\n\t...\t(skipping 43 levels)$level") && deep.split(level).len() == 18
+        assert failure_of("NDefines = {\n", Limits {}) == "syntax error: [string \"test.lua\"]:2: unexpected symbol near '<eof>'"
+        let script = Script.new(Limits {})?
+        defer script.close()
+        let why = try { script.run("a\0b", [])?; "" } catch { Error { why } => why.clone() }
+        assert why == "runtime error: invalid name: nul byte found in provided data at position: 1"
+    }
+}
+
+test "a script ends at its last step and at its memory limit, whatever it catches" {
+    provide { Native } {
+        let steps = Limits { step_instructions: 1000, steps: 5 }
+        assert failure_of("while true do end", steps).starts_with("runtime error: define script exceeded its instruction limit")
+        assert failure_of("while true do pcall(function() while true do end end) end", steps).starts_with("runtime error: define script exceeded its instruction limit")
+        // The sixth thousand is the last one. An empty turn of a loop is one instruction.
+        assert failure_of("for i = 1, 5900 do end", steps) == "nothing"
+        assert failure_of("for i = 1, 6050 do end", steps) != "nothing"
+        let memory = Limits { memory_bytes: 4194304 }
+        assert failure_of("local t = {} while true do t[#t + 1] = {} end", memory) == "memory error: not enough memory"
+        assert failure_of("local t = {} for i = 1, 1000 do t[i] = {} end", memory) == "nothing"
+    }
+}
+
+test "a key that a table doesn't have is asked of its metatable" {
+    let traceback = "\nstack traceback:\n\t[C]: in ?\n\t[C]: in ?"
+    provide { Native } {
+        let global = left_by("""
+            NDefines = {}
+            local function behind(key, index) NDefines[key] = setmetatable({ own = 1 }, { __index = index }) return NDefines[key] end
+            behind("Table", { name = 2 })
+            local loop = {}
+            setmetatable(loop, { __index = behind("Loop", loop) })
+            behind("Number", 0.5)
+            behind("Function", function() return 1 end)
+            local last = { name = 3 }
+            for tables = 2, 101 do
+                last = setmetatable({}, { __index = last })
+                if tables == 100 then NDefines.Deep = last end
+            end
+            NDefines.Deeper = last
+            """)?
+        assert asked(global, "Table", "own") == "1" && asked(global, "Table", "name") == "2" && asked(global, "Table", "none") == "nil"
+        assert asked(global, "Loop", "name") == "runtime error: loop in gettable$traceback"
+        assert asked(global, "Deep", "name") == "3" && asked(global, "Deeper", "name") == "runtime error: loop in gettable$traceback"
+        assert asked(global, "Number", "name") == "runtime error: attempt to index a number value$traceback"
+        assert asked(global, "Function", "own") == "1"
+        assert asked(global, "Function", "name") == "runtime error: only the script can tell what 'name' is"
+    }
+}
+
+test "a function can't be copied and is refused by its name" {
+    provide { Native } {
+        let global = left_by("NDefines = { print = pcall }")?
+        let copy = Tables.new()
+        let known = Copied.new()
+        let refused = try { let _ = copy.take_from(global.tables, global.value, mut known)?; "nothing" } catch { Unsupported { type_name } => type_name.clone() }
+        assert refused == "function"
+    }
+}
+
+test "bytes that aren't UTF-8 are named as Rust names them" {
+    provide { Native } {
+        let global = left_by("NDefines = { A = { cut = \"a\\226\\130\", bad = \"\\226\\130A\", late = \"ok\\255\" } }")?
+        assert asked(global, "A", "cut") == "error converting Lua string to &str (incomplete utf-8 byte sequence from index 1)"
+        assert asked(global, "A", "bad") == "error converting Lua string to &str (invalid utf-8 sequence of 2 bytes from index 0)"
+        assert asked(global, "A", "late") == "error converting Lua string to &str (invalid utf-8 sequence of 1 bytes from index 2)"
+    }
+}
