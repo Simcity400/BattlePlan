@@ -714,13 +714,18 @@ fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_
     let campaign = recorder::Campaign::new(&root.0);
     let mut game = a_process_named_as_the_game(&root);
     let process = recorder_platform::windows::Process::open(game.0.id(), false).unwrap();
-    let earlier = campaign.spool_in(&output, 0..HOURS, true, Some((process.pid, process.start_time)));
+    let this_game = Some((process.pid, process.start_time));
+    let paused = campaign.spool_in(&output, "session-0", 0..0, false, this_game);
+    std::fs::write(paused.join("bin").join("collector.dll"), vec![7; COLLECTOR]).unwrap();
+    recorder_replay::replay_io::begin_admissions(&paused, &output, false).unwrap_or_else(|why| panic!("{why}"));
+    let earlier = campaign.spool_in(&output, "session-1", 0..HOURS, true, this_game);
     std::fs::write(earlier.join("bin").join("collector.dll"), b"no longer in the game").unwrap();
     recorder_replay::replay_io::begin_admissions(&earlier, &output, false).unwrap_or_else(|why| panic!("{why}"));
 
     let (mut recorder, mut said) = a_recorder_whose_collector_cannot_load(&root, COLLECTOR);
     said_until(&mut said, "Verifying game");
     assert!(earlier.join("completed.json").is_file(), "the earlier try is ended before the next one goes on");
+    assert!(paused.join("completed.json").is_file() && !paused.join("bin").exists(), "a try that failed while the game was paused holds no hour, so it bars nothing and leaves nothing");
     let saved = recorder_replay::replay_io::locate(&output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the earlier try's hours are in a recording");
     let span = {
         let _serial = common::recording_readers();
@@ -731,7 +736,7 @@ fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_
     for (tried, wait) in ["in 5 s", "in 10 s", "in 20 s"].into_iter().enumerate() {
         let line = said_until(&mut said, "Trying again");
         assert!(line.contains(wait) && line.contains("collector module is absent"), "try {tried} failed after the collector was copied, and says when the next one comes: {line}");
-        let tries: Vec<PathBuf> = std::fs::read_dir(output.join("sessions")).unwrap().map(|entry| entry.unwrap().path()).filter(|folder| *folder != earlier).collect();
+        let tries: Vec<PathBuf> = std::fs::read_dir(output.join("sessions")).unwrap().map(|entry| entry.unwrap().path()).filter(|folder| *folder != earlier && *folder != paused).collect();
         assert_eq!(tries.len(), tried + 1, "each try had a session of its own: {tries:?}");
         let left: u64 = tries.iter().flat_map(|folder| common::files_in(folder)).map(|file| file.metadata().unwrap().len()).sum();
         assert!(left < COLLECTOR as u64 / 100, "{} failed tries left {left} bytes behind", tried + 1);

@@ -5205,15 +5205,16 @@ fn end_session(
             Err(refusal)
         })?;
     }
-    let spooled = replay_io::written_campaigns(directory)?;
+    let mut spooled = replay_io::written_campaigns(directory)?;
     let admissions = replay_io::session_admissions(directory)?;
-    let undecided = |campaign: &&String| {
+    let undecided = |campaign: &String| {
         admissions.as_ref().is_some_and(|admissions| {
-            !admissions.loads.contains_key(*campaign)
-                && !admissions.refused.keys().any(|(refused, _)| refused == *campaign)
+            !admissions.loads.contains_key(campaign)
+                && !admissions.refused.keys().any(|(refused, _)| refused == campaign)
         })
     };
-    if let Some(campaign) = spooled.iter().find(undecided) {
+    spooled.retain(|campaign| !undecided(campaign) || live.has_more_to_read(campaign));
+    if let Some(campaign) = spooled.iter().find(|campaign| undecided(campaign)) {
         return Err(failure_text(directory, format!("whether the hours of campaign {campaign} are kept could not be decided yet")));
     }
     let noted = replay_io::noted_discards(directory)?;
