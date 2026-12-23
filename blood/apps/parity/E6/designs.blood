@@ -18,7 +18,7 @@ fn pointer(address: u64) -> u64 needs { engine.memory.Game } { engine.memory.rea
 /// The outcome of a reader that pushes rows, of which `rows` are there now.
 fn outcome<T>(result: Result<T, engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if result is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows) } }
 /// A line of a tag, an outcome and rows, a line for each.
-fn table<T: Lined>(mut out: str, tag: str, result: Result<(), engine.memory.Refused>, rows: [T]) {
+fn table<T: E6Cells>(mut out: str, tag: str, result: Result<(), engine.memory.Refused>, rows: [T]) {
     say(mut out, tag, outcome(result, rows.len()))
     if result.is_ok() { for row in rows { say(mut out, tag, row) } }
 }
@@ -48,7 +48,7 @@ priv fn push_definitions(mut out: str, tag: str, walk: engine.equipment.TextOutc
     say(mut out, tag, (walk.outcome.clone(), walk.bytes_len))
     for row in rows {
         out.push(tag)
-        row.lined(mut out)
+        row.e6_cells(mut out)
         for span in [row.display_name, row.variant_name, row.explicit_entity, row.icon] { put_text(mut out, bytes[span.start..span.start + span.len]) }
         out.push("\n")
     }
@@ -72,9 +72,9 @@ fn push_designs(state: u64, mut kept: Kept, mut out: str) -> Vec<engine.equipmen
     links.dedup()
     for source in links {
         out.push("bonus source")
-        source.lined(mut out)
-        (try engine.equipment.EquipmentVariantDesign.bonus_source_size(source)).lined(mut out)
-        (try engine.equipment.EquipmentVariantDesign.read_bonus_source(source)).lined(mut out)
+        source.e6_cells(mut out)
+        (try engine.equipment.EquipmentVariantDesign.bonus_source_size(source)).e6_cells(mut out)
+        (try engine.equipment.EquipmentVariantDesign.read_bonus_source(source)).e6_cells(mut out)
         out.push("\n")
     }
 
@@ -149,10 +149,10 @@ fn push_production(state: u64, mut kept: Kept, mut out: str) needs { engine.memo
     for country in countries(state) {
         let status = try engine.equipment.ProductionStatus.pointer(country.pointer)
         out.push("production")
-        status.lined(mut out)
-        (try engine.equipment.ProductionStatus.manager(country)).lined(mut out)
+        status.e6_cells(mut out)
+        (try engine.equipment.ProductionStatus.manager(country)).e6_cells(mut out)
         match status {
-            .Ok(found) => (try engine.equipment.ProductionStatus.country_pointer(found)).lined(mut out)
+            .Ok(found) => (try engine.equipment.ProductionStatus.country_pointer(found)).e6_cells(mut out)
             .Err(refused) => out.push(" !${refused.why}")
         }
         out.push("\n")
@@ -161,7 +161,7 @@ fn push_production(state: u64, mut kept: Kept, mut out: str) needs { engine.memo
             .Err(refused) => out.push("budgets !${refused.why}\n")
             .Ok(entries) => {
                 out.push("budgets ${entries.len()} [")
-                for entry in entries { entry.lined(mut out) }
+                for entry in entries { entry.e6_cells(mut out) }
                 out.push(" ]\n")
                 for entry in entries { say(mut out, "budget", engine.equipment.ProductionStatusDesignTemplates.selected(entries, entry.equipment)) }
             }
