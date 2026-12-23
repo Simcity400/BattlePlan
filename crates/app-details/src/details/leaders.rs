@@ -717,7 +717,7 @@ impl Leaders {
     }
 
     pub fn opening(&self) -> bool {
-        self.held.values().any(|held| held.shown.is_none()) && self.unfinished().next().is_some()
+        self.held.iter().any(|(id, held)| matches!(showing(&self.reads, held, *id), None | Some(Read::Loading)))
     }
 
     pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {

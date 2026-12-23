@@ -833,7 +833,8 @@ impl Operator<'_> {
         loop {
             let shell = self.frames.view();
             let Some(file) = shell.agent_file.as_ref().filter(|file| file.asked) else { return Ok(()) };
-            if file.answers_due == 0 && (file.path.is_none() || file.refused.is_some()) {
+            let working = file.job && matches!(shell.app.files().state(), Files::Busy { .. });
+            if file.answers_due == 0 && !working && (file.path.is_none() || file.refused.is_some()) {
                 return Ok(());
             }
             let path = file.path.clone().unwrap_or_default();

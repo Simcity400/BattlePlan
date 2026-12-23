@@ -1405,7 +1405,8 @@ impl Battles {
     }
 
     pub fn opening(&self) -> bool {
-        self.animating() || self.held.values().any(|held| held.wants_view() && !held.failed && held.presented.is_none())
+        let unlinked = |held: &Held| matches!(held.link, Link::Wanted | Link::Asked);
+        self.animating() || self.held.values().any(|held| unlinked(held) || held.wants_view() && !held.failed && held.presented.is_none())
     }
 
     pub fn animating(&self) -> bool {
