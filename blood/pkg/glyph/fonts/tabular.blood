@@ -1,0 +1,4 @@
+/// Inter with digits of equal width in place of its usual ones, for a drawer that can't ask for the font's `tnum` form.
+namespace glyph.fonts
+
+pub fn tabular_inter() -> Option<Vec<u8>> { sys.missing() }

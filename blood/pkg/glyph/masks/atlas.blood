@@ -1,0 +1,49 @@
+/// Where each mask lies on the card: square cells of one size to a page, given out and taken back by use.
+namespace glyph.masks
+
+@derive(Copy, Eq)
+pub struct AtlasEntry {
+    pub page: u16 = 0
+    pub x: u16 = 0
+    pub y: u16 = 0
+    pub w: u16 = 0
+    pub h: u16 = 0
+    pub left: i16 = 0
+    pub top: i16 = 0
+    /// A box is drawn instead, because every cell was taken.
+    pub missing: bool = false
+}
+
+/// Pixels to write to a page before the next picture.
+pub struct AtlasUpload { pub page: u16, pub x: u32, pub y: u32, pub w: u32, pub h: u32, pub coverage: Vec<u8> }
+
+@derive(Copy, Eq)
+pub struct AtlasStats {
+    pub pages: u64
+    pub max_pages: u64
+    pub page_bytes: u64
+    pub resident: u64
+    pub referenced: u64
+    pub evictions: u64
+    pub refused: u64
+}
+
+pub struct Atlas { priv page_size: u32 }
+
+/// `page_size` is a page's side in pixels. As many pages as fit the budget, at least one.
+pub fn Atlas.new(page_size: u32, budget_bytes: u64) -> Atlas { sys.missing() }
+pub fn Atlas.page_size(atlas: Atlas) -> u32 { sys.missing() }
+pub fn Atlas.stats(atlas: Atlas) -> AtlasStats { sys.missing() }
+
+/// One more user for each glyph. Masks that are not there yet are drawn over the processors.
+pub fn Atlas.acquire(mut atlas: Atlas, text: glyph.Text, glyphs: [glyph.InkedGlyph]) needs { std.tasks.Tasks } { sys.missing() }
+/// Draws the masks of a set ahead, so that the first `acquire` finds them. They have no user yet.
+pub fn Atlas.warm(mut atlas: Atlas, text: glyph.Text, glyphs: [glyph.InkedGlyph]) needs { std.tasks.Tasks } { sys.missing() }
+/// One user less. The mask stays until its cell is needed.
+pub fn Atlas.release(mut atlas: Atlas, glyph: glyph.InkedGlyph) { sys.missing() }
+/// Gives cells that have become free to the glyphs that wait for one.
+pub fn Atlas.retry(mut atlas: Atlas, text: glyph.Text) { sys.missing() }
+
+pub fn Atlas.take_uploads(mut atlas: Atlas) -> Vec<AtlasUpload> { sys.missing() }
+/// What changed in the table of glyphs, in order; a later line for the same glyph wins.
+pub fn Atlas.take_table(mut atlas: Atlas) -> Vec<(glyph.InkedGlyph, AtlasEntry)> { sys.missing() }

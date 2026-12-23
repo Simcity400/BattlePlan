@@ -1,0 +1,10 @@
+# HarfBuzz, which turns text into numbered glyphs and their advances. Its version is the one that the Rust app's harfrust
+# 0.13.3 follows, so both place the same glyphs. pkg/glyph/native/harfbuzz.cc builds it.
+version = "14.3.1"
+address = "https://github.com/harfbuzz/harfbuzz/releases/download/14.3.1/harfbuzz-14.3.1.tar.xz"
+sha256 = "9dae9538aae2ffdf70cec31f2c27bf68e2aaeeae3112688467697d5faf6194f7"
+into = "pkg/glyph/native/harfbuzz"
+
+[take]    # folder or file of the archive = its place
+"harfbuzz-14.3.1/src" = "src"
+"harfbuzz-14.3.1/COPYING" = "COPYING"
