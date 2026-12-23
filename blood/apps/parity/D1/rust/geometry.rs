@@ -4,18 +4,21 @@ use scene_marks::*;
 use scene_style::*;
 use std::fmt::Write as _;
 
+/// Without the sign of 0: which of 0 and -0 is the smaller is left open by Rust itself.
+fn plus(r: Rect) -> Rect { Rect::new(r.x0 + 0.0, r.y0 + 0.0, r.x1 + 0.0, r.y1 + 0.0) }
+
 pub fn cases() -> String {
     let mut out = String::new();
     let r = &mut Random(31337);
     let text = |v: Rect| v.to_array().map(bits).join(" ");
     let tokens = [Mode::Dark, Mode::Light].map(|m| Tokens::resolve(Theme::built_in(m), Scale::ONE));
     for case in 0..3000u64 {
-        let v: [f32; 12] = std::array::from_fn(|i| if r.below(40) == 0 { r.pick(&[0.0, f32::NAN, f32::INFINITY, 1e-7]) } else if i % 3 == 0 { r.between(-300.0, 300.0).round() } else { r.between(-300.0, 300.0) });
+        let v: [f32; 12] = std::array::from_fn(|i| if r.below(40) == 0 { r.pick(&[0.0, f32::NAN, f32::INFINITY, 1e-7]) } else if i % 3 == 0 { r.between(-300.0, 300.0).round() + 0.0 } else { r.between(-300.0, 300.0) });
         let (a, b) = (Rect::new(v[0], v[1], v[2], v[3]), Rect::new(v[4], v[5], v[6], v[7]));
         let p = Point::new(v[8], v[9]);
         let (c, d) = (Color(r.next() as u32), Color(r.next() as u32));
         write!(out, "case {} {:08x} {:08x}\t", v.map(bits).join(" "), c.0, d.0).unwrap();
-        write!(out, "{} {} {} {} {} ", text(a.centred(v[8], v[9])), text(a.round()), text(a.union(&b)), text(a.translate(v[8], v[9])), text(a.inset(v[8]))).unwrap();
+        write!(out, "{} {} {} {} {} ", text(a.centred(v[8], v[9])), text(plus(a.round())), text(a.union(&b)), text(a.translate(v[8], v[9])), text(a.inset(v[8]))).unwrap();
         write!(out, "{} {} {} {} {} ", a.is_empty(), a.intersects(&b), a.contains(p), bits(a.centre().x), bits(a.centre().y)).unwrap();
         let t = Transform::project((v[0], v[1]), (v[2], v[3]), (v[4], v[5]), (v[6], v[7]));
         let q = t.apply(p);

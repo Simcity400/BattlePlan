@@ -14,3 +14,4 @@ scene-controls.workspace = true
 scene-text.workspace = true
 widget-core.workspace = true
 widget-data.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision", "float_roundtrip"] }

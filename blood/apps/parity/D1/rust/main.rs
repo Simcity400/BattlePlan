@@ -42,6 +42,10 @@ fn main() {
     let folder = PathBuf::from(env::args().nth(1).expect("the folder to write to"));
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("style.txt"), style::cases()).unwrap();
+    for name in ["marks", "backdrop"] {
+        let text = fs::read_to_string(format!("crates/scene-render/src/{name}.wgsl")).unwrap().replace('\r', "");
+        fs::write(folder.join(format!("{name}_wgsl.txt")), text).unwrap();
+    }
     // What both sides obey, and what the Rust scene answers.
     let scripts: Vec<Vec<String>> = (1..=400).map(marks::script).collect();
     fs::write(folder.join("marks.in"), scripts.iter().flatten().map(|l| format!("{l}\n")).collect::<String>()).unwrap();

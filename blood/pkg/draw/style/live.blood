@@ -216,6 +216,8 @@ priv fn shown_value(v: std.json.Value) -> str {
         for i in 0..v.len() { if v.at_view(i) is .Some(item) { list.push(shown_value(item)) } }
         return "[${std.text.join(list, ",")}]"
     }
+    // An exponent is written with its sign.
+    if v.is_number() { return v.encode().replace("e", "e+").replace("e+-", "e-").replace("e++", "e+") }
     if !v.is_object() { return v.encode() }
     let list: Vec<str> = []
     for key in sorted_keys(v) { if v.get_view(key) is .Some(item) { list.push("\"$key\":${shown_value(item)}") } }

@@ -69,7 +69,7 @@ pub fn cases(tokens: &str, styles: &str) -> String {
                 let old = &text[a..b];
                 let new = if r.below(9) == 0 { r.pick(&["null", "[]", "{}", "true", "\"round\""]).to_owned() } else if old.starts_with('"') {
                     if r.below(3) == 0 { let (c, d) = r.pick(&spans.values); text[c..d].to_owned() } else { r.pick(&["\"\"", "\"#123456\"", "\"=accent\"", "\"=text-primary/0.5\"", "\"=text-primary\"", "\"=sequential.3\"", "\"=diverging.9\"", "\"=glow/1.5\"", "\"rgba(1,2,300,0.5)\"", "\"rgba(12, 200,3,0.5)\"", "\"none\"", "7", "\"calm\"", "\"hue\"", "\"0 2px 4px =shadow\"", "\"1 2 3 4 rgba(0,0,0,0.5), 0 1 2 #000000\"", "\"cubic-bezier(0.1, 0.2, 0.3)\"", "\"-0.03em\"", "\"accent\""]).to_owned() }
-                } else if let Ok(n) = old.parse::<f64>() { let n = [0.0, -1.0, n * 1.1, n + 1.0, 0.5, 1e39, 70000.0, 3.0][r.below(8) as usize]; format!("{n}") } else { r.pick(&["true", "false", "1", "\"x\""]).to_owned() };
+                } else if let Ok(n) = old.parse::<f64>() { match r.below(8) { 0 => "1e39".to_owned(), k => format!("{}", [0.0, -1.0, n * 1.1, n + 1.0, 0.5, 70000.0, 3.0][k as usize - 1]) } } else { r.pick(&["true", "false", "1", "\"x\""]).to_owned() };
                 (a, b, new)
             }
         };

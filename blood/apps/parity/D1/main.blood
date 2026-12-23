@@ -3,6 +3,10 @@ namespace parity_d1
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
+    if args.len() == 1 && args[0] == "steady" {
+        provide { sys.maths.C } { std.sys.Stdio.write_out(steady_answer()) catch { std.sys.IoError { .. } => return 1 } }
+        return 0
+    }
     if args.len() != 3 || args[1] != "--out" {
         std.sys.Stdio.eprintln("usage: parity_d1 REFERENCE --out OUT")
         return 2
@@ -23,6 +27,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             answer_file("${args[0]}/live.txt", "${args[2]}/live.txt") { cases, mut out => live_answers(cases, tokens, styles, mut out) }?
             answer_file("${args[0]}/keys.txt", "${args[2]}/keys.txt") { cases, mut out => key_answers(cases, mut out) }?
             answer_file("${args[0]}/motion.txt", "${args[2]}/motion.txt") { cases, mut out => motion_answers(cases, mut out) }?
+            std.sys.write_text("${args[2]}/marks_wgsl.txt", std.text.from_utf8_slice(draw.card.MARKS_WGSL)?)?
+            std.sys.write_text("${args[2]}/backdrop_wgsl.txt", std.text.from_utf8_slice(draw.card.BACKDROP_WGSL)?)?
             0
         } catch {
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot read or write $path"); 1 }
