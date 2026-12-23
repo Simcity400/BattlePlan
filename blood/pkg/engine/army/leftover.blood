@@ -1,0 +1,4 @@
+/// Types that only the signatures of other folders still name. Each goes away with its last mention.
+namespace engine.army
+
+pub struct NameGroupMemberNames { pub bytes: Vec<u8>, pub len: u64, pub required: u64 }
