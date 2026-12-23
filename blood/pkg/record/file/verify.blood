@@ -1,4 +1,4 @@
-/// Reads every section of a recording to its end, or names the first one that is damaged.
+/// Reads every section of a recording to its end, or names what is damaged.
 namespace record.file
 
 @derive(Copy)
@@ -12,8 +12,10 @@ pub struct Verified {
     pub zstd_on: u64
 }
 
-/// Checks and unpacks each section the last revision names and compares its kind with the place that names it.
+/// Checks and unpacks each section the last revision names and compares its kind with the place that names it. The last
+/// one is the last that was written: a recording that only opens at an earlier one is refused.
 pub fn Container.verify(container: Container, mut unpacker: Unpacker) -> Verified needs { Reading } fails { Refused } {
+    if container.damaged_roots > 0 { fail damaged("the latest revision", "failed its integrity check") }
     let claims = container.distinct_claims(mut unpacker)?
     let bytes: u64 = 0
     for claim in claims {

@@ -32,7 +32,8 @@ pub fn NotOpened.text(refused: NotOpened) -> str {
 }
 
 /// Opens the newest whole revision of the recording at `path`. Damage in any run refuses all of it: whoever
-/// asks about a damaged recording learns that it is damaged.
+/// asks about a damaged recording learns that it is damaged. Later revisions that are damaged refuse nothing, as in the
+/// Rust app: `container.damaged_roots` counts them, and whoever shows the recording has to say so.
 pub fn Recording.open(path: str, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
     let container = Container.open(path, .Today) catch { refused => fail .File(refused) }
     errdefer container.close()

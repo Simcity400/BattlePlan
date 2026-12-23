@@ -126,3 +126,66 @@ test "broken frames are refused in the library's words" {
         assert out == raw
     }
 }
+
+/// The bytes that `Noise` of blood/parity/R3/vectors.rs gives.
+@derive(Copy)
+priv struct Noise { state: u64 }
+
+@overflow(wrap)
+priv fn Noise.next(mut noise: Noise) -> u64 {
+    noise.state = noise.state * 0x5851_f42d_4c95_7f2d + 0x1405_7b7e_f767_814f
+    noise.state >> 24
+}
+
+priv fn Noise.bytes(mut noise: Noise, count: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(count)
+    while bytes.len() < count {
+        let length = 1_000 + noise.next() % 90_000
+        let kind = noise.next() % 4
+        let row = noise.next() % 40
+        for at in 0..std.num.min(length, count - bytes.len()) {
+            bytes.push(match kind {
+                0 => noise.next().to_u8()
+                1 => (noise.next() % 5 * 40).to_u8()
+                2 => (at % 24 * (row + at / 240) % 251).to_u8()
+                _ => (at / 700).to_u8()
+            })
+        }
+    }
+    bytes
+}
+
+/// Each line of frames.txt is a frame that the Rust app's own code packed (blood/parity/R3/vectors.rs): the way, the
+/// effort, the lengths of what went in, and the length and digest of what came out.
+test "long frames have the Rust app's bytes, whichever way they are packed" {
+    let told = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/codec/vectors/frames.txt")? }
+    let line: u64 = 0
+    let ways: Vec<str> = []
+    provide { Library } {
+        for frame in told.split("\n") {
+            if frame.is_empty() { continue }
+            line += 1
+            let fields = frame.split("\t")
+            let noise = Noise { state: line }
+            let raws: Vec<Vec<u8>> = []
+            for size in fields[4].split(",") { raws.push(noise.bytes(std.num.parse_u64(size)?)) }
+            let packer = Packer.open(Effort { level: std.num.parse_i32(fields[1])?, window_log: std.num.parse_u32(fields[2])?, long_distance: fields[3] == "1" })?
+            defer packer.close()
+            let stored: Vec<u8> = b"head".to_vec()
+            match fields[0] {
+                "long" => packer.pack_long(raws[0], mut stored)?
+                "parts" => packer.pack_parts(raws, mut stored)?
+                "steps" => assert packer.pack_on([], raws[0], mut stored) { => true }?
+                _ => {
+                    let both = raws[0][100_000..].to_vec()
+                    both.push_bytes(raws[1])
+                    assert packer.pack_on(raws[0], both, mut stored) { => true }?
+                }
+            }
+            let digest = std.enc.hex_str(std.hash.blake3(stored[4..])[..16])
+            assert "${stored.len() - 4} $digest" == "${fields[5]} ${fields[6]}"
+            if !ways.contains(fields[0]) { ways.push(fields[0].clone()) }
+        }
+    }
+    assert line > 30 && ways.len() == 4
+}

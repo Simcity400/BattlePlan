@@ -140,7 +140,8 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
     }
     let bits = plan.key_bits
     if plan.check is .Some(rule) { checks.push(quote { $rule($row)? }) }
-    std.meta.emit(b, [
+    // The quotes add to `b`, so they come before `emit` reads it.
+    let functions: Vec<std.meta.ImplFn> = [
         std.meta.ImplFn { name: "columns", overflow: .Default, body: quote { [..$columns] } },
         std.meta.ImplFn { name: "key_bits", overflow: .Default, body: quote { $bits } },
         std.meta.ImplFn { name: "key", overflow: .Default, body: key },
@@ -151,5 +152,6 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
         std.meta.ImplFn { name: "take_columns", overflow: .Default, body: quote { ..$takes; } },
         std.meta.ImplFn { name: "put_changes", overflow: .Default, body: quote { ..$put_changes; } },
         std.meta.ImplFn { name: "take_changes", overflow: .Default, body: quote { ..$take_changes; } },
-    ])
+    ]
+    std.meta.emit(b, functions)
 }

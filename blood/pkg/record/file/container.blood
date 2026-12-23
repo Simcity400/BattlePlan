@@ -25,20 +25,24 @@ pub linear struct Container {
     pub length: u64
     /// The bytes of the revision's root and its footer.
     pub root_bytes: u64
+    /// How many later revisions were finished and are damaged now. Unless it is 0, this is an older state of the recording
+    /// than the last one written: whoever shows it has to say that hours may be missing, and nobody may write onto it.
+    pub damaged_roots: u64
     pub root: Root
     /// Every run, by number.
     pub runs: Vec<RunRef>
 }
 
-/// Opens the newest whole revision of the recording at `path`. Of its contents only the list of runs is read.
+/// Opens the newest whole revision of the recording at `path`, and counts the damaged ones behind it. Of its contents
+/// only the list of runs is read.
 pub fn Container.open(path: str, cells: Cells) -> Container needs { Reading } fails { Refused } {
     let fd = std.sys.Fs.open(path, .Read) catch { e => fail .Unopened { detail: os_error_text(e.kind) } }
     errdefer std.sys.Fs.close_quiet(move fd)
     let format = read_header(fd)?
-    let (footer, raw_root) = newest_root(fd)?
+    let Newest { footer, root: raw_root, damaged_roots } = newest_root(fd)?
     let root = Root.decode(raw_root)?
     let runs = all_runs(fd, footer.end, root)?
-    Container { fd: move fd, format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, root, runs }
+    Container { fd: move fd, format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, damaged_roots, root, runs }
 }
 
 /// How the parts are written that belong to no column.
