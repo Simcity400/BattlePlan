@@ -1,0 +1,50 @@
+/// The command line. So far it answers `dev inspect` and `dev sizes`, with the words and exit codes of the Rust app.
+namespace battleplan_cli
+
+/// Why a command has no answer, for the person who gave it.
+struct Failed { message: str }
+
+@derive(Copy)
+priv enum Command { Inspect, Sizes }
+
+priv fn Command.words(command: Command) -> str {
+    match command {
+        .Inspect => "dev inspect"
+        .Sizes => "dev sizes"
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let command: Command = match std.text.join(args.slice(0, std.num.min(args.len(), 2)), " ") {
+        "dev inspect" => .Inspect
+        "dev sizes" => .Sizes
+        _ => {
+            std.sys.Stdio.eprintln("$INSPECT_USAGE\n$SIZES_USAGE")
+            return 2
+        }
+    }
+    let options = args.slice(2, args.len())
+    let (out, status) = provide { std.tasks.PoolTasks, codec.zstd.Library } {
+        try { (run(command, options)?, 0u8) } catch { Failed { message } => (failure_line(command, message), 1u8) }
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+priv fn run(command: Command, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let out = match command {
+        .Inspect => inspect(options)?
+        .Sizes => sizes(options)?
+    }
+    out.push_str("{\"command\":\"${command.words()}\",\"ok\":true,\"result\":{\"exitCode\":0},\"schemaVersion\":3,\"unstable\":true}\n")
+    out
+}
+
+priv fn failure_line(command: Command, message: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"command\":\"${command.words()}\",\"error\":{\"class\":\"failed\",\"code\":\"dev.failed\",\"details\":{\"exitCode\":1},\"message\":")
+    std.json.push_str(mut out, message)
+    out.push_str("},\"ok\":false,\"schemaVersion\":3,\"unstable\":true}\n")
+    out
+}

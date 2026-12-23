@@ -1,0 +1,165 @@
+/// The container's integers, read in order from a borrowed section.
+namespace record.file
+
+@derive(Copy)
+pub struct Cursor {
+    priv bytes: [u8]
+    priv at: u64
+}
+
+pub fn Cursor.over(bytes: [u8]) -> Cursor { Cursor { bytes, at: 0 } }
+
+@inline
+pub fn Cursor.position(c: Cursor) -> u64 { c.at }
+
+@inline
+pub fn Cursor.remaining(c: Cursor) -> u64 { c.bytes.len() - c.at }
+
+/// How much room to make for a list of `count` items, each of which takes a byte or more.
+@inline
+pub fn Cursor.room_for(c: Cursor, count: u64) -> u64 { std.num.min(count, c.remaining()) }
+
+/// Refuses bytes left over after the last field of `what`.
+pub fn Cursor.finish(c: Cursor, what: str) fails { Refused } {
+    if c.remaining() > 0 { fail damaged(what, "has ${c.remaining()} bytes after its end") }
+}
+
+@cold
+priv fn short(what: str) -> Refused { damaged("a section", "ends inside $what") }
+
+@cold
+priv fn too_wide() -> Refused { damaged("a section", "holds a number wider than 64 bits") }
+
+@inline
+pub fn Cursor.u8(mut c: Cursor) -> u8 fails { Refused } {
+    if c.at >= c.bytes.len() { fail short("a byte") }
+    let byte = c.bytes[c.at]
+    c.at += 1
+    byte
+}
+
+@inline
+pub fn Cursor.flag(mut c: Cursor) -> bool fails { Refused } { c.u8()? != 0 }
+
+@inline
+pub fn Cursor.u32(mut c: Cursor) -> u32 fails { Refused } { std.bytes.load_u32_le(c.raw(4)?, 0) }
+
+@inline
+pub fn Cursor.u64(mut c: Cursor) -> u64 fails { Refused } { std.bytes.load_u64_le(c.raw(8)?, 0) }
+
+@inline
+pub fn Cursor.raw(mut c: Cursor, count: u64) -> [u8] fails { Refused } {
+    if count > c.remaining() { fail short("a byte run") }
+    let from = c.at
+    c.at += count
+    c.bytes[from..c.at]
+}
+
+/// The next `count` bytes, without passing them. They stay readable while the cursor moves on.
+@inline
+pub fn Cursor.ahead(c: Cursor, count: u64) -> [u8] fails { Refused } {
+    if count > c.remaining() { fail short("a byte run") }
+    c.bytes[c.at..c.at + count]
+}
+
+@inline
+pub fn Cursor.skip(mut c: Cursor, count: u64) fails { Refused } {
+    if count > c.remaining() { fail short("a byte run") }
+    c.at += count
+}
+
+/// A cursor over the next `count` bytes alone.
+@inline
+pub fn Cursor.within(mut c: Cursor, count: u64) -> Cursor fails { Refused } { Cursor.over(c.raw(count)?) }
+
+@inline
+pub fn Cursor.blob(mut c: Cursor) -> [u8] fails { Refused } {
+    let count = c.count()?
+    c.raw(count)?
+}
+
+@inline
+pub fn Cursor.varint(mut c: Cursor) -> u64 fails { Refused } {
+    let first = c.u8()?
+    if first < 0x80 { first.to_u64() } else { c.long_varint(first)? }
+}
+
+@inline @overflow(wrap)
+pub fn Cursor.long_varint(mut c: Cursor, first: u8) -> u64 fails { Refused } {
+    let value = (first & 0x7f).to_u64()
+    let shift: u64 = 7
+    loop {
+        let byte = c.u8()?
+        if shift == 63 && byte > 1 { fail too_wide() }
+        value |= (byte & 0x7f).to_u64() << shift
+        if byte < 0x80 { return value }
+        shift += 7
+        if shift > 63 { fail too_wide() }
+    }
+}
+
+/// Passes over `count` varints by counting the bytes that end one.
+pub fn Cursor.skip_varints(mut c: Cursor, count: u64) fails { Refused } {
+    let left = count
+    while left >= 8 && c.remaining() >= 8 {
+        let ends = ~std.bytes.load_u64_le(c.bytes, c.at) & 0x8080_8080_8080_8080
+        left -= ends.popcount()
+        c.at += 8
+    }
+    while left > 0 {
+        if c.u8()? < 0x80 { left -= 1 }
+    }
+}
+
+@inline
+pub fn Cursor.count32(mut c: Cursor) -> u32 fails { Refused } {
+    let value = c.varint()?
+    if value > std.u32.MAX { fail damaged("a section", "holds a count wider than 32 bits") }
+    value.to_u32()
+}
+
+@inline
+pub fn Cursor.count(mut c: Cursor) -> u64 fails { Refused } { c.count32()?.to_u64() }
+
+@inline
+pub fn Cursor.zigzag(mut c: Cursor) -> i64 fails { Refused } { unzig(c.varint()?) }
+
+@inline
+pub fn Cursor.hour(mut c: Cursor) -> i32 fails { Refused } { hour_of(c.zigzag()?, "a section", "names an hour out of range")? }
+
+/// The hour `span` hours after `from`, for a field that stores a length instead of an end.
+@inline
+pub fn Cursor.hour_after(mut c: Cursor, from: i32, what: str) -> i32 fails { Refused } {
+    let span = c.count32()?
+    hour_of(from.to_i64() + span.to_i64(), what, "ends out of range")?
+}
+
+@inline
+pub fn hour_of(value: i64, what: str, detail: str) -> i32 fails { Refused } {
+    if value < std.i32.MIN.to_i64() || value > std.i32.MAX.to_i64() { fail damaged(what, detail) }
+    value.to_i32()
+}
+
+@inline @overflow(wrap)
+pub fn unzig(value: u64) -> i64 { (value >> 1).to_i64() ^ -((value & 1).to_i64()) }
+
+const CHECK_MULTIPLIER: u64 = 0x9e37_79b9_7f4a_7c15
+
+@inline @overflow(wrap)
+priv fn check_step(hash: u64, word: u64) -> u64 { ((hash ^ word) * CHECK_MULTIPLIER).rotate_left(29) }
+
+/// The 64-bit check a section's extent carries over its stored bytes.
+@overflow(wrap)
+pub fn check_of(bytes: [u8]) -> u64 {
+    let hash = bytes.len() * CHECK_MULTIPLIER
+    let whole = bytes.len() & ~7u64
+    let at: u64 = 0
+    while at < whole {
+        hash = check_step(hash, std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    let tail: u64 = 0
+    for i in 0..bytes.len() - whole { tail |= bytes[whole + i].to_u64() << (8 * i) }
+    hash = check_step(hash, tail)
+    hash ^ (hash >> 32)
+}

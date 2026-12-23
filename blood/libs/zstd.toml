@@ -1,0 +1,14 @@
+# libzstd, which packs the sections of a recording. It is the source that Cargo.lock pins for the Rust app, so both apps
+# give the same bytes the same frame. pkg/codec/native/zstd.c builds it.
+version = "1.6.0"
+address = "https://static.crates.io/crates/zstd-sys/zstd-sys-2.2.0+zstd.1.6.0.crate"
+sha256 = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+into = "pkg/codec/native/zstd"
+
+[take]    # folder or file of the archive = its place
+"zstd-sys-2.2.0+zstd.1.6.0/zstd/lib/common" = "common"
+"zstd-sys-2.2.0+zstd.1.6.0/zstd/lib/compress" = "compress"
+"zstd-sys-2.2.0+zstd.1.6.0/zstd/lib/decompress" = "decompress"
+"zstd-sys-2.2.0+zstd.1.6.0/zstd/lib/zstd.h" = "zstd.h"
+"zstd-sys-2.2.0+zstd.1.6.0/zstd/lib/zstd_errors.h" = "zstd_errors.h"
+"zstd-sys-2.2.0+zstd.1.6.0/zstd/LICENSE" = "LICENSE"
