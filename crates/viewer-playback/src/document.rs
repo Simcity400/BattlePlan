@@ -464,7 +464,7 @@ fn load_pictures_ahead(content: &std::sync::Weak<Content>, pages: Option<ColdPag
         for keys in &countries {
             let Some(content) = content.upgrade() else { return };
             let flags = size(&content.icons.counters);
-            flags.warm(keys.iter().find(|key| flags.contains(key)).map(String::as_str));
+            flags.warm_in_turn(std::slice::from_ref(keys));
         }
     }
     while windows && content.upgrade().is_some_and(|content| content.icons.combat.gui.load_window_art_ahead() || content.icons.counters.gui.load_window_art_ahead()) {}
@@ -2641,11 +2641,11 @@ impl Document {
                     let flags = Arc::clone(&h_icons.read()?.0.counters.flags);
                     let (playback_lock, flag_frame) = playback.read()?;
                     let keys = if let Some(crate::map_source::Current::Frame(frame)) = flag_frame {
-                        counters::initial_flags::initial_small_flag_keys(frame).ok()
+                        counters::initial_flags::flags_by_country(frame).ok()
                     } else if let crate::map_source::Current::Frame(frame) = lock(&playback_lock)
                         .current()
                     {
-                        counters::initial_flags::initial_small_flag_keys(frame).ok()
+                        counters::initial_flags::flags_by_country(frame).ok()
                     } else {
                         None
                     };
@@ -2655,7 +2655,7 @@ impl Document {
                         let _ = std::thread::Builder::new()
                             .name("initial small flags".into())
                             .spawn(move || {
-                                flags.warm(keys.iter().map(String::as_str));
+                                flags.warm_in_turn(&keys);
                             });
                     }
                     Ok(())
@@ -4157,10 +4157,6 @@ impl OverlayAir {
 }
 
 impl OverlayTables {
-    pub(crate) fn warm_counter_flags(&self, assets: &counters::CounterAssets) {
-        self.counters.warm_flags(assets);
-    }
-
     pub fn prepared_naval_dominance_sources(
         &self,
     ) -> Option<Arc<viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap>> {
@@ -5666,7 +5662,7 @@ impl<'a> Hour<'a> {
     ) -> io::Result<DumpOverlay<'a>> {
         let layers = OverlayLayers::omitting(omitted);
         let tables = self.hour_tables(perspective, None)?;
-        tables.warm_counter_flags(&self.icons.counters);
+        tables.counters().countries().warm_flags(&self.icons.counters, &Default::default());
         let mut view = CounterView::new(counter_settings);
         view.set_mode(mode);
         let prepared = self.prepare_overlay_at(camera, viewport, ui_scale, &tables, &view, &OverlayRows::default())?;

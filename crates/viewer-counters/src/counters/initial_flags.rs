@@ -9,12 +9,8 @@ use viewer_foundation::country_index::CountryIndex;
 use viewer_foundation::tables::core;
 
 
-pub fn initial_small_flag_keys(frame: &DecodedFrame) -> io::Result<Vec<String>> {
-    Ok(countries(frame)?.small_flag_keys())
-}
-
 pub fn flags_by_country(frame: &DecodedFrame) -> io::Result<Vec<Vec<String>>> {
-    Ok(countries(frame)?.flags_by_country())
+    Ok(countries(frame)?.flags_unlike(&Countries::default()))
 }
 
 fn countries(frame: &DecodedFrame) -> io::Result<Countries> {

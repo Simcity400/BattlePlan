@@ -250,7 +250,7 @@ fn folded_cmp(folded: &str, key: &str) -> std::cmp::Ordering {
 #[derive(Default)]
 struct FlagState {
     cells: HashMap<String, Option<u32>>,
-    decoded: HashMap<String, Rgba8Image>,
+    decoded: HashMap<String, Option<Rgba8Image>>,
     keys: Vec<String>,
     pending: BTreeSet<String>,
     pages: Vec<usize>,
@@ -387,46 +387,48 @@ impl LazyFlags {
         found
     }
 
-    pub fn warm<'a>(&self, keys: impl IntoIterator<Item = &'a str>) {
+    pub fn warm_in_turn(&self, countries: &[Vec<String>]) {
         let _serial = lock(&self.warming);
-        let keys: Vec<String> = {
-            let state = lock(&self.state);
-            keys.into_iter()
-                .filter(|key| {
-                    self.file(key).is_some()
-                        && !state.cells.contains_key(*key)
-                        && !state.decoded.contains_key(*key)
-                })
-                .map(str::to_owned)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect()
-        };
-        let images = viewer_runtime::parallel::map(&keys, |key| caught(|| (self.read)(key)).ok().flatten());
-        let mut state = lock(&self.state);
-        for (key, image) in keys.into_iter().zip(images) {
-            if let Some(image) = image.filter(|_| !state.cells.contains_key(&key)) {
-                state.decoded.insert(key, image);
+        self.warm(countries);
+    }
+
+    pub fn warm(&self, countries: &[Vec<String>]) {
+        loop {
+            let keys: Vec<&String> = {
+                let state = lock(&self.state);
+                countries.iter().filter_map(|candidates| self.unread(&state, candidates)).collect::<BTreeSet<_>>().into_iter().collect()
+            };
+            if keys.is_empty() {
+                return;
+            }
+            let images = viewer_runtime::parallel::map(&keys, |key| caught(|| (self.read)(key)).ok().flatten());
+            let mut state = lock(&self.state);
+            for (key, image) in keys.into_iter().zip(images) {
+                if !state.cells.contains_key(key) {
+                    state.decoded.insert(key.clone(), image);
+                }
             }
         }
     }
 
-    pub fn acquire(&self, candidates: &[&str]) -> Option<(usize, [f32; 4])> {
-        let queued = {
-            let mut state = lock(&self.state);
-            let mut queued = false;
-            for key in candidates {
-                if self.file(key).is_some() && !state.cells.contains_key(*key) {
-                    state.pending.insert((*key).to_owned());
-                    queued = true;
+    fn unread<'a>(&self, state: &FlagState, candidates: &'a [String]) -> Option<&'a String> {
+        let known = |key: &String| state.cells.get(key).map(Option::is_some).or_else(|| state.decoded.get(key).map(Option::is_some));
+        candidates.iter().find(|&key| self.file(key).is_some() && known(key) != Some(false)).filter(|&key| known(key).is_none())
+    }
+
+    pub fn acquire(&self, candidates: &[String]) -> Option<(usize, [f32; 4])> {
+        loop {
+            let key = candidates.iter().find(|key| self.contains(key))?;
+            {
+                let mut state = lock(&self.state);
+                if let Some(Some(cell)) = state.cells.get(key) {
+                    let (page, uv) = self.pages.uv(*cell);
+                    return Some((state.pages[page as usize], uv));
                 }
+                state.pending.insert(key.clone());
             }
-            queued
-        };
-        if queued {
             self.load_pending();
         }
-        self.resolve(candidates)
     }
 
     pub fn get(&self, key: &str) -> Option<(usize, [f32; 4])> {
@@ -461,7 +463,7 @@ impl PendingLoad for LazyFlags {
                 if state.cells.contains_key(&key) {
                     continue;
                 }
-                if let Some(image) = state.decoded.remove(&key) {
+                if let Some(image) = state.decoded.remove(&key).flatten() {
                     images.insert(key, Ok(Some(image)));
                 } else {
                     keys.push(key);
