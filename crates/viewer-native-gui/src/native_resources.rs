@@ -794,7 +794,7 @@ impl GuiResources {
         layers: &ResolvedLayers,
         name: &[u8],
         images: &mut Vec<GuiSource>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let (result, diagnostics) =
             diagnostics::capture(|| self.prepare_inner(layers, name, images));
         diagnostics.credit();
@@ -809,12 +809,10 @@ impl GuiResources {
         layers: &ResolvedLayers,
         name: &[u8],
         images: &mut Vec<GuiSource>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         if self.recorded_registry.is_none() {
-            if let Some((prepared, _)) = self.prepare_from(Stack::Retried, layers, name, images)? {
-                self.sprites.insert(name.to_vec(), prepared);
-            }
-            return Ok(());
+            let made = self.prepare_from(Stack::Retried, layers, name, images)?;
+            return Ok(self.keep_sprite(name, made));
         }
         let (shown, noted) =
             diagnostics::capture(|| self.prepare_from(Stack::Shown, layers, name, images));
@@ -833,14 +831,17 @@ impl GuiResources {
                 own_noted.credit();
                 layers.note_overlay_refusal(format!("sprite {} ({why})", lossy(name)));
                 self.sprites.insert(name.to_vec(), own);
-                return Ok(());
+                return Ok(false);
             }
         }
         noted.credit();
-        if let Some((prepared, _)) = shown? {
-            self.sprites.insert(name.to_vec(), prepared);
-        }
-        Ok(())
+        Ok(self.keep_sprite(name, shown?))
+    }
+
+    fn keep_sprite(&mut self, name: &[u8], made: Option<(Prepared, Option<String>)>) -> bool {
+        let Some((prepared, broken)) = made else { return false };
+        self.sprites.insert(name.to_vec(), prepared);
+        broken.is_none()
     }
 
     fn prepare_from(

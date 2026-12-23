@@ -44,7 +44,7 @@ struct Slot {
 }
 
 enum Item {
-    Sprite(Prepared, Option<AlphaMask>),
+    Sprite(Prepared, Option<AlphaMask>, bool),
     Font(native_text::Font),
     Texture(TextureFile),
 }
@@ -52,7 +52,7 @@ enum Item {
 impl Item {
     fn whole(&self) -> bool {
         match self {
-            Self::Sprite(sprite, _) => sprite.info.missing.is_none() && sprite.info.refusals.is_empty() && sprite.info.effect.is_ok(),
+            Self::Sprite(sprite, _, every_file) => *every_file && sprite.info.refusals.is_empty() && sprite.info.effect.is_ok(),
             Self::Font(font) => font.glyphs.missing.is_empty() && font.pages.iter().all(Option::is_some) && font.refusals.is_empty(),
             Self::Texture(texture) => matches!(texture, TextureFile::Loaded(_)),
         }
@@ -173,7 +173,7 @@ impl WindowArt {
     }
 
     fn keep(&self, kind: Kind, name: &[u8], (item, notes): Read) {
-        if let Some(Item::Sprite(sprite, _)) = &item {
+        if let Some(Item::Sprite(sprite, ..)) = &item {
             viewer_runtime::worker_priority::raised(|| { let _ = caught(|| sprite.effects().for_each(|effect| effect.warm())); });
         }
         let _ = self.items[kind as usize][name].ready.set((item.map(Box::new), notes));
@@ -220,7 +220,7 @@ impl WindowArt {
         request: bool,
     ) -> Option<(&Prepared, Option<&AlphaMask>)> {
         match self.get(Kind::Sprite, name, request)? {
-            Item::Sprite(sprite, alpha) => Some((sprite, alpha.as_ref())),
+            Item::Sprite(sprite, alpha, _) => Some((sprite, alpha.as_ref())),
             _ => None,
         }
     }
@@ -254,10 +254,10 @@ impl Kind {
         let mut images = Vec::new();
         Ok(match self {
             Self::Sprite => {
-                reader.prepare(layers, name, &mut images)?;
+                let every_file = reader.prepare(layers, name, &mut images)?;
                 reader.sprites.remove(name).map(|prepared| {
                     let alpha = reader.alpha.get(&prepared.sheet.texture).cloned();
-                    Item::Sprite(prepared, alpha)
+                    Item::Sprite(prepared, alpha, every_file)
                 })
             }
             Self::Font => {
