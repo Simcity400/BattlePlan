@@ -2,44 +2,134 @@
 runs it and the Blood program on the same inputs and shows where the first lines differ.
 
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME [--mod MOD] [--blood PROGRAM] [KIND ...]
-BUILD_DIR is target/release/build of the checkout of blood-reference. KIND: numbers grammar textures pictures cursors mounts (after stacks.py) packs (after `oracle.exe cut-packs WORK RECORDING ..`)\n      recorded (after both) defines visual (after stacks.py)
+BUILD_DIR is target/release/build of the checkout of blood-reference. KIND: numbers grammar textures pictures cursors mounts (after stacks.py)
+      packs (after `oracle.exe cut-packs WORK RECORDING ..`) recorded (after both) defines visual (after stacks.py)
+      extra changes helpers places (after more.py)
 """
 import argparse
 import itertools
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 
 HERE = Path(__file__).parent
 CRATES = ["content_reader_define_values", "content_reader_image", "content_reader_layers", "content_reader_parser", "content_reader_save_core", "recording_format", "replay_identity", "sha2", "zstd"]
+INPUTS = {"numbers": "words.bin", "grammar": "texts.list", "textures": "textures.list", "pictures": "pictures.list", "cursors": "cursors.list", "mounts": "stacks.list", "packs": "packs.list", "recorded": "recorded.list", "defines": "defines.list", "visual": "visual.list",
+          "extra": "extra.list", "changes": "changes/steps.list", "helpers": "helpers.list", "places": "places.list"}
 
 
-def oracle(build, work):
-    program, source = work / "oracle.exe", HERE / "oracle.rs"
-    if program.exists() and program.stat().st_mtime > source.stat().st_mtime:
+NEEDED = "blake3 content_reader_image content_reader_parser engine_allocation engine_executable job_priority miniz_oxide replay_identity rmp_serde serde serde_json sha2 windows_sys zstd".split()
+
+
+def libraries(build, work):
+    """The libraries for the oracle, chosen once for a work folder. The layers' crate is compiled anew from this checkout's source, with
+    the feature that gives the recorder its writer of packs, because the reference checkout holds it without."""
+    chosen, own = work / "libraries.txt", work / "libcontent_reader_layers.rlib"
+    if chosen.exists():
+        return chosen
+    folders = [x for folder in sorted(build.glob("*/*/out")) for x in ("-L", f"dependency={folder.as_posix()}")]
+    (work / "folders.txt").write_text("\n".join(folders))
+    built = {name: sorted(build.glob(f"*/*/out/lib{name}-*.rlib"), key=lambda path: -path.stat().st_mtime) for name in {*CRATES, *NEEDED}}
+    source = HERE.parents[3] / "crates/content-reader-layers/src/lib.rs"
+    several = [name for name in NEEDED if len(built[name]) > 1]
+    for picked in itertools.product(*(built[name] for name in several)):
+        use = {name: built[name][0] for name in NEEDED} | dict(zip(several, picked))
+        externs = [x for name, path in use.items() for x in ("--extern", f"{name}={path.as_posix()}")]
+        command = ["rustc", "+1.100.1", "--edition", "2024", "--crate-name", "content_reader_layers", "--crate-type", "rlib", "-O", "--cap-lints", "allow", "--cfg", 'feature="recording"', str(source), "-o", str(own), *externs, f"@{work / 'folders.txt'}"]
+        if subprocess.run(command, capture_output=True).returncode == 0:
+            externs = {name: use.get(name, built[name][0]) for name in CRATES} | {"content_reader_layers": own}
+            chosen.write_text("\n".join(folders + [x for name, path in externs.items() for x in ("--extern", f"{name}={path.as_posix()}")]))
+            return chosen
+    raise SystemExit("no set of the reference checkout's libraries fits the layers' crate")
+
+
+def compiled(source, program, build, work):
+    if program.exists() and program.stat().st_mtime > max(path.stat().st_mtime for path in (source, *HERE.glob("*.rs"))):
         return program
-    # Chosen once for a work folder: a build going on in that checkout leaves newer libraries that don't fit together yet.
-    chosen = work / "args.txt"
-    if not chosen.exists():
-        args = [x for folder in sorted(build.glob("*/*/out")) for x in ("-L", f"dependency={folder.as_posix()}")]
-        for name in CRATES:
-            found = max(build.glob(f"*/*/out/lib{name}-*.rlib"), key=lambda path: path.stat().st_mtime)
-            args += ["--extern", f"{name}={found.as_posix()}"]
-        chosen.write_text("\n".join(args))
-    subprocess.run(["rustc", "+1.100.1", "--edition", "2024", "-C", "linker=lld-link", "-O", str(source), f"@{chosen}", "-o", str(program)], check=True)
+    subprocess.run(["rustc", "+1.100.1", "--edition", "2024", "-C", "linker=lld-link", "-O", str(source), f"@{libraries(build, work)}", "-o", str(program)], check=True)
     return program
 
 
-def differences(ours, theirs, shown=5):
+PLACES_HEAD = """use content_reader_parser::{fields::invalid as content_error, parser::{self, Document}};
+use replay_identity::same_mod_id;
+use std::{fmt::Write as _, fs, io, path::{Path, PathBuf}};
+mod folder { pub fn names(path: &std::path::Path) -> std::io::Result<Vec<std::ffi::OsString>> { std::fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.file_name())).collect() } }
+fn invalid(why: impl Into<String>) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why.into()) }
+#[derive(Clone, Copy, PartialEq)]
+enum Location { Folder, Archive }
+"""
+PLACES_TAIL = """
+fn unsystem(text: &str) -> String {
+    let mut text = text.replace("\\\\\\\\?\\\\", "");
+    while let Some(end) = text.find("(os error ") { let from = text[..end].rfind(": ").map_or(0, |at| at + 2); let to = end + text[end..].find(')').unwrap() + 1; text.replace_range(from..to, "<system>"); }
+    text.replace('\\\\', "\\\\\\\\")
+}
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut out = String::new();
+    for line in fs::read_to_string(&args[1]).unwrap().lines() {
+        let p: Vec<&str> = line.split('\\t').collect();
+        let some = |text: &'static str| text;
+        let _ = some;
+        let found = same_mod_here(p[0], Path::new(p[1]), (!p[2].is_empty()).then(|| Path::new(p[2])), (!p[3].is_empty()).then_some(p[3]), if p[4] == "folder" { Location::Folder } else { Location::Archive });
+        writeln!(out, "{line} | {}", match found { Ok(path) => unsystem(&path.display().to_string()), Err(error) => format!("!{} {}", error.kind() == io::ErrorKind::NotFound, unsystem(&error.to_string())) }).unwrap();
+    }
+    fs::write(&args[2], out).unwrap();
+}
+"""
+
+
+def places(build, work):
+    """The app compiles the functions that find a mod by a Windows path only for Linux. Here they are cut out of its source."""
+    source = (HERE.parents[3] / "crates/content-reader-layers/src/content.rs").read_text(encoding="utf-8")
+    cut = []
+    for name in ("scalar", "located", "windows_parts", "same_mod_here", "installed_mod_id", "folded_path", "folded_candidates"):
+        cut.append(re.search(rf"^(?:pub\(super\) )?fn {name}\(.*?^}}$", source, re.M | re.S).group().replace("pub(super) ", ""))
+    text = PLACES_HEAD + "\n".join(cut) + PLACES_TAIL
+    path = work / "places.rs"
+    if not path.exists() or path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8")
+    return compiled(path, work / "places.exe", build, work)
+
+
+def folders_that_change(work, rust, env):
+    """Each program gets its own copy of the folders, and a list of steps that begins with where its copy lies."""
+    steps = (work / "changes/steps.list").read_text(encoding="utf-8")
+    lists = {}
+    for who in ("rust", "blood"):
+        root = work / "changes" / who
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.copytree(work / "changes/base", root)
+        for path in root.glob("*/player/mod/*.mod"):
+            path.write_text(path.read_text().replace("@ROOT@", root.as_posix()), newline="\n")
+        for line in (work / "changes/packs.list").read_text().splitlines():
+            pack = root / line.removeprefix("~/")
+            if who == "rust":
+                case = root / pack.stem
+                subprocess.run([rust, "carry", case / "game", case / "player", work / "changes/cache", pack], check=True, env=env)
+            else:
+                shutil.copy(work / "changes/rust" / pack.name, pack)
+        lists[who] = work / f"changes/{who}.list"
+        lists[who].write_text(f"{root.as_posix()}\n{steps}", encoding="utf-8", newline="\n")
+    return lists
+
+
+def differences(ours, theirs, shown):
     count = lines = 0
+    where = ""
     with open(ours, encoding="utf-8", errors="surrogateescape", newline="\n") as a, open(theirs, encoding="utf-8", errors="surrogateescape", newline="\n") as b:
-        for lines, (x, y) in enumerate(itertools.zip_longest(a, b), 1):
+        for x, y in itertools.zip_longest(a, b):
+            lines += 1
+            if y and y.startswith(("== ", "> case", "pick ")):
+                where = y.strip()[:140]
             if x != y:
                 count += 1
                 if count <= shown:
                     parts = [(p, q) for p, q in itertools.zip_longest((x or "").split(" | "), (y or "").split(" | ")) if p != q]
-                    print(f"  line {lines}: {(y or '').split(' | ')[0][:150]!r}")
+                    print(f"  line {lines}, below {where!r}: {(y or '').split(' | ')[0][:150]!r}")
                     for p, q in parts[:3]:
                         print(f"    blood {(p or '')[:260]!r}\n    rust  {(q or '')[:260]!r}")
     return count, lines
@@ -54,27 +144,28 @@ def main():
     parser.add_argument("--mod")
     parser.add_argument("--blood", type=Path)
     parser.add_argument("--without-tables", action="store_true", help="for a branch without unit C2: leave out what Rust says about the tables of the game's program")
+    parser.add_argument("--show", type=int, default=5)
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
-    rust = oracle(args.rust, args.work)
-    # The app's own code must never reach the data folder of whoever runs this.
+    rust = compiled(HERE / "oracle.rs", args.work / "oracle.exe", args.rust, args.work)
     theirs_only = os.environ | {name: str((args.work / "data").resolve()) for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")} | ({"C1_WITHOUT_TABLES": "1"} if args.without_tables else {})
     if not (args.work / "words.bin").exists():
         subprocess.run([rust, "inputs", args.work, args.game, *([args.mod] if args.mod else [])], check=True, env=theirs_only)
-    inputs = {"numbers": "words.bin", "grammar": "texts.list", "textures": "textures.list", "pictures": "pictures.list", "cursors": "cursors.list", "mounts": "stacks.list", "packs": "packs.list", "recorded": "recorded.list", "defines": "defines.list", "visual": "visual.list"}
     failed = 0
-    for kind in args.kinds or inputs:
-        source, theirs, ours = args.work / inputs[kind], args.work / f"{kind}.rust", args.work / f"{kind}.blood"
-        if not theirs.exists() or theirs.stat().st_mtime < rust.stat().st_mtime:
-            subprocess.run([rust, kind, source, theirs], check=True, env=theirs_only)
+    for kind in args.kinds or INPUTS:
+        source, theirs, ours = args.work / INPUTS[kind], args.work / f"{kind}.rust", args.work / f"{kind}.blood"
+        program = places(args.rust, args.work) if kind == "places" else rust
+        lists = folders_that_change(args.work, rust, theirs_only) if kind == "changes" else {"rust": source, "blood": source}
+        if kind == "changes" or not theirs.exists() or theirs.stat().st_mtime < max(program.stat().st_mtime, source.stat().st_mtime):
+            subprocess.run([program, kind, lists["rust"], theirs], check=True, env=theirs_only)
         if args.blood:
-            run = subprocess.run([args.blood, kind, source, ours])
+            run = subprocess.run([args.blood, kind, lists["blood"], ours])
             if run.returncode:
                 print(f"{kind}: the Blood program ended with {run.returncode}")
                 failed += 1
                 continue
-            count, lines = differences(ours, theirs)
+            count, lines = differences(ours, theirs, args.show)
             print(f"{kind}: {count} of {lines} lines differ")
             failed += count > 0
     raise SystemExit(1 if failed else 0)

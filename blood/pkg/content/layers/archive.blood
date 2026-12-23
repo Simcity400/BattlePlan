@@ -10,7 +10,7 @@ priv const END64: u32 = 0x0606_4B50
 
 /// One record of the archive's directory.
 @derive(Eq)
-priv struct Record {
+struct Record {
     name: Vec<u8>
     directory: bool
     symlink: bool
@@ -25,7 +25,7 @@ priv struct Record {
     /// Its own header agrees with the directory, so that the game opens it.
     opens: bool
 }
-priv fn Record.encrypted(record: Record) -> bool { record.flags & 1 != 0 }
+fn Record.encrypted(record: Record) -> bool { record.flags & 1 != 0 }
 
 /// What an archive holds. `at` finds a record by its exact name; a folder has none.
 priv struct Contents { records: Vec<Record>, at: Map<Vec<u8>, Option<u64>>, crypto: bool }

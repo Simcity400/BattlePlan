@@ -33,14 +33,19 @@ pub struct Layer {
     pub facts: Facts
     /// Its place in the pack.
     priv pack_at: Option<u64>
+    priv recorded: Option<RecordedLayer>
+    /// Its files were read, so that their digests are known.
+    priv hashed: bool
     priv inventory: Inventory
     /// The digest of the descriptor that counts: for a mod only what it says to the game, not where it lies.
     priv descriptor_digest: Option<[u8; 32]>
     /// The digest of the whole descriptor when it was read.
     priv descriptor_read: Option<[u8; 32]>
 }
+/// What the recording says of a layer's files as a whole: their digest, whether they lay in an archive, and the digest of the pack.
+priv struct RecordedLayer { hash: [u8; 32], archive: bool, pack: [u8; 32] }
 priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> Layer {
-    Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, dlc_name: .None, facts: .Own, pack_at: .None, inventory: empty_inventory(), descriptor_digest: .None, descriptor_read: .None }
+    Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, dlc_name: .None, facts: .Own, pack_at: .None, recorded: .None, hashed: false, inventory: empty_inventory(), descriptor_digest: .None, descriptor_read: .None }
 }
 /// How the layer is called when a person reads it.
 pub fn Layer.name(layer: Layer) -> str { layer.display_name.clone() ?? (layer.visual_mod_name.clone() ?? layer.id.clone()) }
@@ -53,16 +58,21 @@ pub fn Layer.covered_files(layer: Layer) -> Vec<Vec<u8>> {
     out
 }
 pub fn Layer.is_overlay(layer: Layer) -> bool { layer.visual_mod_name is .Some(_) }
+/// Whether a file of the layer is refused when it is not the one whose digest is known.
+fn Layer.verifies(layer: Layer) -> bool { layer.facts == .Own && (!layer.is_overlay() || layer.hashed) }
 
 /// Which layers a stack has, by their place in `Mount.layers`, from the bottom.
 pub struct Stack {
     pub at: Vec<u64>
     /// Every file that can be seen, by its path in small letters: the place in `at` that answers, and the
     /// path as that layer writes it.
-    priv effective: Vec<Seen>
-    priv context: [u8; 32]
+    priv effective: Vec<Topmost>
+    /// Visual mods show their defines too.
+    priv defines: bool
+    /// A digest for each layer, of all that it can answer.
+    priv digests: Vec<[u8; 32]>
 }
-priv struct Seen { lower: Vec<u8>, layer: u64, member: u64 }
+priv struct Topmost { lower: Vec<u8>, layer: u64, member: u64 }
 
 pub linear struct Mount {
     pub layers: Vec<Layer>
@@ -82,9 +92,11 @@ pub linear struct Mount {
     pub base_uncompared: bool
     /// How much was read to compare or to name the content.
     pub hashed: HashStats = HashStats {}
+    priv standing: Standing
 }
 pub fn Mount.close(move mount: Mount) -> Notes {
-    let Mount { notes, packs, .. } = move mount
+    let Mount { notes, packs, standing, .. } = move mount
+    standing.close()
     packs.drain_with { move pack => pack.close() }
     notes.close()
 }
@@ -92,6 +104,13 @@ pub fn Mount.close(move mount: Mount) -> Notes {
 /// A layer whose files are not those of the recording.
 @derive(Eq)
 pub struct ChangedLayer { pub kind: str, pub id: str, pub recorded: [u8; 32], pub installed: [u8; 32] }
+/// As a failure, with both digests.
+pub fn ChangedLayer.refusal(changed: ChangedLayer) -> content.Failure {
+    let hex: [str; 2] = ["", ""]
+    for byte in changed.recorded { content.push_hex_byte(mut hex[0], byte) }
+    for byte in changed.installed { content.push_hex_byte(mut hex[1], byte) }
+    content.Failure.invalid("${changed.kind} ${changed.id}: content hash mismatch (expected ${hex[0]}, found ${hex[1]})")
+}
 pub fn ChangedLayer.text(changed: ChangedLayer) -> str { "${changed.kind} ${changed.id} changed since the recording (content hash mismatch)" }
 
 @derive(Eq)

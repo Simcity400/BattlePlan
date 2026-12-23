@@ -15,12 +15,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "textures" => provide { sys.maths.C } { textures(args[1], mut out)? }
             "pictures" => provide { sys.maths.C } { pictures(args[1], mut out)? }
             "cursors" => cursors(args[1], mut out)?
-            "mounts" => provide { std.tasks.PoolTasks, codec.zstd.Library } { mounts(args[1], mut out)? }
+            "mounts" => provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } { mounts(args[1], mut out)? }
             "defines" => provide { lua.Native } { defines(args[1], mut out)? }
-            "visual" => provide { std.tasks.PoolTasks, codec.zstd.Library } { visual(args[1], mut out)? }
-            "recorded" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recorded(args[1], mut out)? }
-            "hashes" => provide { std.tasks.PoolTasks, codec.zstd.Library } { hashes(args[1], mut out)? }
-            "packs" => provide { std.tasks.PoolTasks, codec.zstd.Library } { packs(args[1], mut out)? }
+            "visual" => provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } { visual(args[1], mut out)? }
+            "recorded" => provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } { recorded(args[1], mut out)? }
+            "hashes" => provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } { hashes(args[1], mut out)? }
+            "extra" => provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } { extra(args[1], mut out)? }
+            "changes" => provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } { changes(args[1], mut out)? }
+            "helpers" => helpers(args[1], mut out)?
+            "places" => provide { sys.files.Native } { places(args[1], mut out)? }
+            "packs" => provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } { packs(args[1], mut out)? }
             _ => {
                 std.sys.Stdio.eprintln("no comparison called ${args[0]}")
                 return 2
@@ -624,6 +628,19 @@ fn answers(layers: content.layers.Layers, requests: Vec<str>, step: u64, mut out
     let lines: Vec<str> = []
     book.close().append_to(mut lines)
     out.push_str("told | ${quoted_list(lines)}\n")
+    let some: Vec<Vec<u8>> = []
+    for at in 0..shown.len() { if at % step == 0 { some.push(shown[at].clone()) } }
+    also(layers, requests, some, mut out)
+}
+
+/// The mods that a path written on Windows means on another system.
+fn places(list: str, mut out: std.bytes.Bytes) needs { content.Files } fails { std.sys.IoError, std.Malformed } {
+    for line in lines_of(list)? {
+        let parts = line.split("\t")
+        let found = try content.layers.same_mod_here(parts[0], parts[1], if parts[2] == "" { .None } else { .Some(parts[2].clone()) }, parts[3], parts[4] == "folder")
+        let text: str = match found { .Ok(path) => unsystem(path), .Err(failure) => refusal(failure) }
+        out.push_str("$line | $text\n")
+    }
 }
 
 fn packs(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {

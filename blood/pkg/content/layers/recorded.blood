@@ -3,7 +3,7 @@ namespace content.layers
 
 @derive(Eq, Default)
 pub struct Roster { pub dlc: Vec<str>, pub mods: Vec<str> }
-priv fn Roster.names(roster: Roster, layer: Layer) -> bool {
+fn Roster.names(roster: Roster, layer: Layer) -> bool {
     match layer.role {
         .Dlc => roster.dlc.contains(layer.id)
         .Mod => {
@@ -45,13 +45,13 @@ priv fn pack_differs(pack: Pack, identity: Identity) -> Option<str> {
 }
 
 /// A layer as the recording names it. `at` is its place in the pack.
-priv struct Wanted { role: LayerRole, id: str, replace_paths: Vec<Vec<u8>>, dlc_name: Option<str>, withheld: Option<str>, at: Option<u64> }
+priv struct Wanted { role: LayerRole, id: str, replace_paths: Vec<Vec<u8>>, dlc_name: Option<str>, withheld: Option<str>, at: Option<u64>, recorded: RecordedLayer }
 
 priv fn wanted_from(pack: Pack) -> Vec<Wanted> {
     let out: Vec<Wanted> = []
     for at in 0..pack.layers.len() {
         let layer: view PackLayer = pack.layers[at]
-        out.push(Wanted { role: layer.role, id: layer.id.clone(), replace_paths: layer.replace_paths.clone(), dlc_name: layer.dlc_name.clone(), withheld: layer.withheld.clone(), at: .Some(at) })
+        out.push(Wanted { role: layer.role, id: layer.id.clone(), replace_paths: layer.replace_paths.clone(), dlc_name: layer.dlc_name.clone(), withheld: layer.withheld.clone(), at: .Some(at), recorded: RecordedLayer { hash: layer.hash, archive: layer.archive, pack: pack.fingerprint } })
     }
     out
 }
@@ -70,7 +70,12 @@ priv fn wanted_without(identity: Identity, game_dir: str, why: str) -> Vec<Wante
         if is_folder(joined(game_dir, "tweakergui_assets")) { names.push((.AboveMods, "tweakergui_assets")) } else if is_file(joined(game_dir, "tweakergui_assets.zip")) { names.push((.AboveMods, "tweakergui_assets.zip")) }
     }
     let out: Vec<Wanted> = []
-    for (role, id) in move names { out.push(Wanted { role, id, replace_paths: [], dlc_name: .None, withheld: .Some(why.clone()), at: .None }) }
+    for (role, id) in move names {
+        let hash = if role == .Vanilla { identity.vanilla_hash } else { [0u8; 32] }
+        if role == .Dlc { for dlc in identity.dlc { if dlc.id == id { hash = dlc.hash } } }
+        if role == .Mod { for one in identity.mods { if one.id == id { hash = one.hash } } }
+        out.push(Wanted { role, id, replace_paths: [], dlc_name: .None, withheld: .Some(why.clone()), at: .None, recorded: RecordedLayer { hash, archive: false, pack: [0u8; 32] } })
+    }
     out
 }
 
@@ -97,7 +102,7 @@ priv fn mod_name(id: str, identity: Identity) -> Option<str> {
 }
 
 /// Where the installation has the layer, and its descriptor.
-priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, mods: Vec<Candidate>, claimed: Vec<str>) -> (LayerSource, Option<str>) needs { std.sys.Fs } fails { content.Refused } {
+priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, mods: Vec<Candidate>, claimed: Vec<str>) -> (LayerSource, Option<str>) needs { content.Files } fails { content.Refused } {
     match wanted.role {
         .Vanilla => (LayerSource.Folder(game_dir.clone()), Option<str>.None)
         .Builtin | .AboveMods => {
@@ -114,7 +119,7 @@ priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, m
             for path in descriptors { if last_name(folder_of(path)) == wanted.id { own.push(path.clone()) } }
             if own.len() == 0 { fail content.Refused { why: "not installed" } }
             if own.len() > 1 { fail content.Refused { why: "several installed descriptors have its id" } }
-            let found = described(wanted.id.clone(), own[0], game_dir, false) catch { content.Failure { cause, why } => fail content.Refused { why: if cause == .NotFound { "not installed" } else { why } } }
+            let found = described(wanted.id.clone(), own[0], game_dir, false, .None) catch { content.Failure { cause, why } => fail content.Refused { why: if cause == .NotFound { "not installed" } else { why } } }
             (found.layer.source.clone(), found.layer.descriptor.clone())
         }
         .Mod => recorded_mod(mods, wanted.id, claimed)?
@@ -125,16 +130,20 @@ priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, m
 /// Mounts what a recording was made with. `pack` holds the files it carries; `missing` says why there is none.
 /// What can't be had is named in the mount's lines and refused when somebody reads it.
 pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions) -> Mount needs { content.Reading } fails { content.Failure } {
-    let unsaved = Unsaved.new()
-    mount_recorded_with(identity, move pack, missing, options, mut unsaved)?
+    let memory = Memory.new()
+    mount_recorded_with(identity, move pack, missing, options, .None, mut memory)?
 }
-pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, mut unsaved: Unsaved) -> Mount needs { content.Reading } fails { content.Failure } {
+/// For a program that mounts more than once, and for somebody who may ask it to stop: then it fails with `.Stopped`.
+pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory) -> Mount needs { content.Reading } fails { content.Failure } {
     let hashed = HashStats {}
-    let mount = mounted(identity, move pack, missing, options, mut unsaved, mut hashed)?
+    let mount = mounted(identity, move pack, missing, options, stop, mut memory, mut hashed)?
     mount.hashed = hashed
     mount
 }
-priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, mut unsaved: Unsaved, mut hashed: HashStats) -> Mount needs { content.Reading } fails { content.Failure } {
+priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory, mut hashed: HashStats) -> Mount needs { content.Reading } fails { content.Failure } {
+    let seen = Seen.new()
+    seen.root(options.game_dir)
+    seen.root(options.user_dir)
     let game_dir = (try canonical(options.game_dir)).ok() ?? ""
     let user_dir = (try canonical(options.user_dir)).ok() ?? ""
     let nowhere = joined(options.cache_dir, "art-not-installed")
@@ -161,6 +170,8 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
     for one in wanted { has_mods = has_mods || one.role == .Mod }
     for one in identity.mods { claimed.push(one.id.clone()) }
     let mods: Vec<Candidate> = if has_mods { discover(game_dir, user_dir, .None) ?? [] } else { [] }
+    for path in descriptors { seen.file(path) }
+    for one in mods { if one.descriptor != "" { seen.file(one.descriptor) } }
 
     let layers: Vec<Layer> = []
     let unshown: Vec<str> = []
@@ -173,16 +184,21 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
         layer.dlc_name = one.dlc_name.clone()
         layer.withheld = one.withheld.clone()
         layer.pack_at = one.at
+        layer.recorded = .Some(one.recorded.clone())
         if identity.loaded.absent.names(layer) {
             absent.push("${told_name(one, identity)} was not loaded by the game, so its files are left out, as the game left them out")
             continue
         }
         let place: Result<(LayerSource, Option<str>), content.Refused> = if game_dir == "" { .Err(content.Refused { why: "the game folder is not set" }) } else { try installed_source(one, game_dir, descriptors, mods, claimed) }
         let problem: Option<str> = .None
+        if stop is .Some(asked) && (try asked.check()) is .Err(failure) {
+            held.drain_with { move own => own.close() }
+            fail failure.clone()
+        }
         match place {
             .Ok((source, descriptor)) => {
                 layer.source = source.clone()
-                let taken = try inventory_layer(mut layer, true)
+                let taken = try inventory_layer(mut layer, true, mut seen)
                 if taken is .Err(failure) { problem = .Some(failure.why.clone()) } else { layer.descriptor = descriptor.clone() }
             }
             .Err(refused) => problem = .Some(refused.why.clone())
@@ -206,9 +222,9 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
     let changed: Vec<ChangedLayer> = []
     let uncompared = false
     if install_backed {
-        let book = open_book(options.cache_dir, mut unsaved)
+        let book = open_book(options.cache_dir, mut memory)
         uncompared = !compare_installed(mut layers, identity, game_dir, mut changed, mut lines, mut book)
-        hashed = close_book(move book, game_dir, user_dir, mut unsaved)
+        hashed = close_book(move book, game_dir, user_dir, mut memory)
     }
     let failed = try follow(mut layers, identity.loaded, mut lines)
     let stacks = if failed is .Err(failure) { Result<Stack, content.Failure>.Err(failure.clone()) } else { try stacked(layers, all_of(layers), false) }
@@ -228,7 +244,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
     }
     let tables: Option<str> = if held.len() > 0 { if held[0].executable is .Err(reason) { .Some(reason.clone()) } else { .None } } else { .Some(why.clone()) }
     if tables is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, standing: Standing.new(seen) }
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.
@@ -272,7 +288,7 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
             if layers[index].role == .Mod && (try portable_of(bytes)) is .Ok(digest) { layers[index].descriptor_digest = .Some(digest) }
             descriptor = .Some((last_name(path), layers[index].descriptor_digest ?? [0u8; 32]))
         }
-        let digested = try digest_layer(mut layers[index], mut book)
+        let digested = try digest_layer(mut layers[index], mut book, .None)
         match digested {
             .Ok(digest) => match layers[index].role {
                 .Vanilla => {

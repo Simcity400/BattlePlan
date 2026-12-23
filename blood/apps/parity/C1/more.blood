@@ -1,0 +1,443 @@
+/// What the first comparisons passed over, in the words of `more.rs`: the other ways to ask layers, the installation of a
+/// recording, the packs that recorders write, the digests that name a stack, and files that change under a mount.
+namespace parity_c1
+
+/// Says for each digest which one it equals, by the order in which they came.
+struct Classes { seen: Vec<[u8; 32]> }
+fn Classes.of(mut classes: Classes, digest: [u8; 32]) -> str {
+    for at in 0..classes.seen.len() { if classes.seen[at] == digest { return "$at" } }
+    classes.seen.push(digest)
+    "new ${classes.seen.len() - 1}"
+}
+fn keys(mut classes: Classes, layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let shown = layers.presentation()
+    out.push_str("keys ${classes.of(layers.context_digest())} | ${classes.of(layers.art_stack_key())} | ${classes.of(layers.base_only().context_digest())} | ${classes.of(shown.context_digest())} | ${classes.of(shown.strictly().art_stack_key())} | ${classes.of(layers.recorded_only().art_stack_key())}\n")
+}
+fn told_flag(result: Result<bool, content.Failure>) -> str { match result { .Ok(flag) => "$flag", .Err(failure) => refusal(failure) } }
+fn told_text(text: Option<str>) -> str { if text is .Some(own) { unsystem(own) } else { "-" } }
+fn told_names(result: Result<std.BTreeSet<str>, content.Failure>) -> str {
+    match result {
+        .Ok(names) => {
+            let all: Vec<str> = []
+            names.for_each { name => all.push(quoted(name)) }
+            "{${std.text.join(all, ", ")}}"
+        }
+        .Err(failure) => refusal(failure)
+    }
+}
+fn told_scan(result: Result<Vec<str>, content.Failure>) -> str { match result { .Ok(found) => std.text.join(found, ","), .Err(failure) => refusal(failure) } }
+fn told_outcome(outcome: content.layers.ReadOutcome) -> str {
+    match outcome { .Bytes { length, digest } => "$length ${hex(digest[..8])}", .Probe(there) => "$there", .Error(failure) => refusal(failure) }
+}
+fn whole_pieces(layers: content.layers.Layers, request: str) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let all: Vec<u8> = []
+    layers.read_pieces(request, { piece => for byte in piece { all.push(byte) } })?
+    all
+}
+
+/// The other ways to ask a stack, each for every request.
+fn also(layers: content.layers.Layers, requests: Vec<str>, some: Vec<Vec<u8>>, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let base = layers.base_only()
+    for request in requests {
+        let prefix = try layers.read_prefix(request, 7)
+        let prefix_text: str = match prefix { .Ok(found) => "${sha16(found.0)} ${found.1}", .Err(failure) => refusal(failure) }
+        let opened = try layers.open_request(request)
+        let opened_text: str = match opened { .Ok(found) => if found is .Some(bytes) { sha16(bytes) } else { "None" }, .Err(failure) => refusal(failure) }
+        let one: Vec<Vec<u8>> = [std.bytes.of_str(request)]
+        let plain = try layers.scan_paths(one, false, { at, bytes => "$at ${sha16(bytes)}" })
+        let loose = try layers.scan_paths(one, true, { at, bytes => "$at ${sha16(bytes)}" })
+        let unproven: str = if content.layers.sanitize(request) is .Some(path) && layers.unproven_answer(path) is .Some((layer, why)) { "$layer $why" } else { "-" }
+        out.push_str("also ${quoted(request)} | ${told_flag(try layers.stamped(request))} | ${told_flag(try layers.uncovered_from_base(request))} | ${told_bytes(try base.read(request))} | ${told_flag(try base.has(request))} | $prefix_text | $opened_text | ${told_bytes(try whole_pieces(layers, request))} | ${told_scan(plain)} | ${told_scan(loose)} | $unproven\n")
+    }
+    let inside: Vec<Vec<u8>> = []
+    for path in some { if content.layers.covered(path) { inside.push(path.clone()) } }
+    let plain = try layers.scan_paths(inside, false, { at, bytes => "$at ${sha16(bytes)}" })
+    out.push_str("scan ${inside.len()} | ${sha16(std.bytes.of_str(told_scan(plain)))}\n")
+    let loose = try layers.scan_paths(some, true, { at, bytes => "$at ${sha16(bytes)}" })
+    out.push_str("scan all ${some.len()} | ${sha16(std.bytes.of_str(told_scan(loose)))}\n")
+    let read: Vec<str> = []
+    for one in layers.read_paths(inside) { read.push(told_bytes(one)) }
+    out.push_str("read all | ${sha16(std.bytes.of_str(std.text.join(read, ",")))}\n")
+    for layer in 0..layers.count() + 1 {
+        let copies: Vec<str> = []
+        let unproven: Vec<str> = []
+        for request in requests {
+            copies.push(told_bytes(try layers.read_copy(layer, request)))
+            unproven.push(told_bytes(try layers.read_unproven(layer, request)))
+        }
+        if layers.count() <= 9 { for at in 0..requests.len() { out.push_str("copy $layer ${quoted(requests[at])} | ${copies[at]} | ${unproven[at]}\n") } } else {
+            out.push_str("copies $layer | ${sha16(std.bytes.of_str(std.text.join(copies, ",")))} | ${sha16(std.bytes.of_str(std.text.join(unproven, ",")))}\n")
+        }
+    }
+    let log = content.layers.ReadLog.new()
+    for request in requests {
+        let logging = layers.logging(log)
+        let _ = try logging.read(request)
+        let _ = try logging.read_uncovered(request)
+        let _ = try logging.has(request)
+        let _ = try logging.locate_uncovered(request)
+    }
+    for read in log.close() { out.push_str("log ${quoted(std.text.from_utf8_lossy(read.path))} | ${told_layer(read.layer)} | ${told_outcome(read.outcome)}\n") }
+    let names: Vec<Vec<u8>> = [std.bytes.of_str("gfx/flags/GER.tga"), std.bytes.of_str("gfx\\flags\\\\GER.dds"), std.bytes.of_str("gfx/interface/three.dds"), std.bytes.of_str("none.dds"), std.bytes.of_str("no ending"), std.bytes.of_str("")]
+    for path in some { if names.len() < 14 && (path.view_of().len() > 4 && (std.bytes.ends_with(content.parser.lower(path), ".dds") || std.bytes.ends_with(content.parser.lower(path), ".tga"))) { names.push(path.clone()) } }
+    for name in names {
+        let found = try content.layers.textures.texture(layers, name, content.image.Decode { force_pow2_textures: false }, .None)
+        let text: str = match found {
+            .Ok(found) => match found { .Ok(own) => "${own.path} ${own.width}x${own.height} ${own.image.format.name()} ${sha16(own.image.mips[0][0].data)}", .Err(refused) => "!${refused.native_failure()} ${unsystem(refused.why())}" }
+            .Err(failure) => refusal(failure)
+        }
+        out.push_str("decoded ${quoted(std.text.from_utf8_lossy(name))} | $text\n")
+    }
+}
+
+fn identity_of(found: content.layers.Gathered, game: str) -> content.layers.Identity needs { std.sys.Fs } {
+    let exe = std.sys.Fs.read("$game/hoi4.exe") ?? []
+    content.layers.Identity { exe_hash: std.crypto.sha256(exe), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: content.layers.Loaded { unproven: nobody(), absent: nobody(), order: nobody(), shadowed: nobody() } }
+}
+fn nobody() -> content.layers.Roster { content.layers.Roster { dlc: [], mods: [] } }
+fn ids_of(identity: content.layers.Identity) -> content.layers.Roster {
+    let ids = nobody()
+    for dlc in identity.dlc { ids.dlc.push(dlc.id.clone()) }
+    for one in identity.mods { ids.mods.push(one.id.clone()) }
+    ids
+}
+fn loaded_as(how: str, ids: content.layers.Roster) -> content.layers.Loaded {
+    let loaded = content.layers.Loaded { unproven: nobody(), absent: nobody(), order: nobody(), shadowed: nobody() }
+    match how {
+        "absent" => loaded.absent = nth(ids, 2, 0)
+        "unproven" => {
+            loaded.unproven = nth(ids, 2, 0)
+            loaded.shadowed = nth(ids, 4, 0)
+        }
+        "order" => {
+            loaded.order = ids.clone()
+            loaded.order.dlc.reverse()
+            loaded.order.mods.reverse()
+        }
+        "partly" => loaded.order = nth(ids, 2, 1)
+        _ => ()
+    }
+    loaded
+}
+fn show_layers(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } {
+    for at in 0..layers.count() {
+        let layer: view content.layers.Layer = layers.layer(at)
+        out.push_str("layer $at ${layer.role} ${layer.id} | ${unsystem(layer.name())} | ${told_text(layer.art_unmounted)} | ${told_text(layer.unproven)}\n")
+    }
+    out.push_str("dlc names ${told_names(try layers.dlc_names())}\n")
+}
+fn show_mount(mount: content.layers.Mount, mut out: std.bytes.Bytes) needs { content.Reading } {
+    for line in mount.lines { out.push_str("line ${unsystem(line)}\n") }
+    for one in mount.changed { out.push_str("changed ${one.text()}\n") }
+    let exact = try mount.exact()
+    let exact_text: str = match exact { .Ok(_) => "yes", .Err(failure) => refusal(failure) }
+    out.push_str("exact $exact_text\n")
+    show_layers(mount.layers(), mut out)
+}
+
+fn extra(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
+    let work = std.path.parent(list.replace("\\", "/")) ?? "."
+    let requests = lines_of("$work/requests.list")?
+    let classes = Classes { seen: [] }
+    for line in lines_of(list)? {
+        out.push_str("== $line\n")
+        let parts = line.split("\t")
+        let told = match parts[0] {
+            "gather" => try extra_gather(parts, work, requests, mut classes, mut out)
+            "resolve" => try extra_resolve(parts, work, requests, mut classes, mut out)
+            "over" => try extra_over(parts, work, requests, mut classes, mut out)
+            _ => Result<(), content.Failure>.Err(content.Failure.invalid("no case ${parts[0]}"))
+        }
+        if told is .Err(failure) { out.push_str("refused ${unsystem(failure.why)}\n") }
+    }
+}
+fn gather_options(game: str, user: str, work: str) -> content.layers.GatherOptions { content.layers.GatherOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$work/cache", dlc_order: .None } }
+
+/// An installation: its names and keys, the packs a recorder writes of it, and the same layers as the game loaded them.
+fn extra_gather(parts: Vec<str>, work: str, requests: Vec<str>, mut classes: Classes, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let memory = content.layers.Memory.new()
+    let stop = content.layers.Stop.new()
+    stop.request()
+    let stopped = try content.layers.gather_with(gather_options(parts[1], parts[2], work), .Some(stop), mut memory)
+    match move stopped {
+        .Ok(made) => {
+            let (mount, _) = move made
+            let _ = mount.close()
+            out.push_str("not stopped\n")
+        }
+        .Err(failure) => out.push_str("stopped ${failure.cause == .Stopped} ${unsystem(failure.why)}\n")
+    }
+    let (mount, found) = content.layers.gather(gather_options(parts[1], parts[2], work))?
+    out.push_str("notes ${told_text(found.order_note())} | ${told_text(found.unproven_note(mount))}\n")
+    show_layers(mount.layers(), mut out)
+    keys(mut classes, mount.layers(), mut out)
+    also(mount.layers(), requests, [], mut out)
+    let identity = identity_of(found, parts[1])
+    for (tables, equipment) in [(Result<Vec<u8>, str>.Ok(std.bytes.of_str("the tables")), "no equipment"), (.Err("the tables are not known"), "")] {
+        let pack = try content.layers.write_pack(mount, identity, found.language, found.withheld, tables, equipment)
+        let text: str = match pack { .Ok(bytes) => "${bytes.len()} ${sha16(bytes)}", .Err(failure) => refusal(failure) }
+        out.push_str("pack $text\n")
+    }
+    let nameless = identity.clone()
+    nameless.mods = []
+    let refused = try content.layers.write_pack(mount, nameless, found.language, [], .Err(""), "")
+    out.push_str("pack without mods ${told_bytes(refused)}\n")
+    for how in ["absent", "unproven", "order", "partly"] {
+        out.push_str("as loaded $how\n")
+        let other = try mount.as_loaded(loaded_as(how, ids_of(identity)))
+        match move other {
+            .Ok(own) => {
+                show_layers(own.layers(), mut out)
+                keys(mut classes, own.layers(), mut out)
+                answers(own.layers(), requests, 40, mut out)
+                let _ = own.close()
+            }
+            .Err(failure) => out.push_str("refused ${unsystem(failure.why)}\n")
+        }
+    }
+    let _ = mount.close()
+}
+
+/// A recording made with one installation, looked for in another.
+fn extra_resolve(parts: Vec<str>, work: str, requests: Vec<str>, mut classes: Classes, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let (mount, found) = content.layers.gather(gather_options(parts[1], parts[2], work))?
+    let identity = identity_of(found, parts[1])
+    let _ = mount.close()
+    identity.loaded = loaded_as(parts[5], ids_of(identity))
+    match parts[5] {
+        "renamed" => for one in mut identity.mods { one.id = "${one.id}x" }
+        "numbered" => for one in mut identity.mods { one.id = "00${one.id}" }
+        "withheld" => for one in mut identity.mods { one.hash = content.layers.WITHHELD_HASH }
+        "twice" => if identity.mods.len() > 0 { identity.mods.push(identity.mods[0].clone()) }
+        "dlc" => identity.dlc.push(content.layers.Dlc { id: "dlc999_none", hash: [0u8; 32], declared_checksum: .None })
+        _ => ()
+    }
+    let own = content.layers.resolve(identity, content.layers.ResolveOptions { game_dir: parts[3].clone(), user_dir: parts[4].clone(), cache_dir: "$work/cache" })?
+    show_mount(own, mut out)
+    keys(mut classes, own.layers(), mut out)
+    answers(own.layers(), requests, 40, mut out)
+    let _ = own.close()
+}
+
+fn opened_pack(path: str) -> content.layers.Pack needs { content.Reading } fails { content.Failure } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail content.Failure.invalid("no pack") }
+    let length = bytes.len()
+    content.layers.Pack.open(.Held(bytes), length)?
+}
+fn identity_from(pack: content.layers.Pack) -> content.layers.Identity {
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded: loaded_as("", nobody()) }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "Mod ${layer.id}", declared_version: "", hash: layer.hash }) }
+    }
+    identity
+}
+fn chosen(pick: str) -> Vec<content.layers.visual.Choice> {
+    let selected: Vec<content.layers.visual.Choice> = []
+    for id in pick.split(",") { if id != "" { selected.push(content.layers.visual.Choice { id: id.clone(), name: "name of $id" }) } }
+    selected
+}
+/// Visual mods over what a recording carries.
+fn extra_over(parts: Vec<str>, work: str, requests: Vec<str>, mut classes: Classes, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let pack = opened_pack(parts[1])?
+    let identity = identity_from(pack)
+    let mount = content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: parts[2].clone(), user_dir: parts[3].clone(), cache_dir: "$work/cache" })?
+    let told = try over_picks(mut mount, parts, work, requests, mut classes, mut out)
+    let _ = mount.close()
+    if told is .Err(failure) { fail failure.clone() }
+}
+fn over_picks(mut mount: content.layers.Mount, parts: Vec<str>, work: str, requests: Vec<str>, mut classes: Classes, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let options = content.layers.ResolveOptions { game_dir: parts[2].clone(), user_dir: parts[4].clone(), cache_dir: "$work/cache" }
+    let go = content.layers.Stop.new()
+    for one in content.layers.visual.installed(options, go)? { out.push_str("installed ${one.id} | ${unsystem(one.name)} | ${one.recorded_id} | ${unsystem(one.source)} | ${unsystem(one.problem.clone() ?? "-")}\n") }
+    let recorded: Vec<content.layers.visual.RecordedMod> = []
+    keys(mut classes, mount.layers(), mut out)
+    for pick in parts[5].split(";") {
+        out.push_str("pick $pick\n")
+        show_plan(mut out, content.layers.visual.apply(mut mount, options, chosen(pick), recorded, go)?)
+        let layers = mount.layers()
+        let shown = layers.presentation()
+        out.push_str("shows ${shown.shows_visual_mods()} ${quoted_list(shown.visual_mod_names())}\n")
+        show_layers(shown, mut out)
+        keys(mut classes, layers, mut out)
+        answers(shown, requests, 7, mut out)
+        if layers.presentation_defines() is .Some(defines) {
+            out.push_str("defines ${defines.reads_visual_defines()}\n")
+            answers(defines, requests, 7, mut out)
+        }
+        answers(layers, requests, 40, mut out)
+        pieces(layers, mut out)
+    }
+}
+struct Line { width: u64 }
+fn broken(why: str) -> content.Failure { content.Failure { cause: .System, why: why.clone() } }
+/// Artwork that a visual mod may spoil, defines of the look, and what is noted of both.
+fn pieces(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let book = content.layers.Notebook.new()
+    let other = content.layers.Notebook.new()
+    let own = layers.noting(book)
+    for (name, stack) in [("usual", own), ("strict", own.strictly())] {
+        let art = stack.artwork("a picture", { one => if one.shows_visual_mods() { .Err(broken("broken in the mod")) } else { try one.read("interface/main.gui") } })
+        let both = stack.artwork("no picture", { one => try one.read("interface/none.gui") })
+        out.push_str("artwork $name | ${told_bytes(art)} | ${told_bytes(both)}\n")
+        let (graphics, plain) = (Line { width: 7 }, Line { width: 3 })
+        let shown: Option<view Line> = .Some(graphics)
+        let read = stack.graphics_define("a line", shown, plain, { line => if line.width == 7 { Result<u64, content.Failure>.Err(broken("no such define")) } else { Result<u64, content.Failure>.Ok(line.width * 2) } })
+        let good = stack.graphics_define("a line", shown, plain, { line => Result<u64, content.Failure>.Ok(line.width * 2) })
+        let alone = stack.graphics_define("a line", .None, plain, { line => Result<u64, content.Failure>.Err(broken("not here either ${line.width}")) })
+        let neither = stack.graphics_define("two lines", shown, plain, { line => Result<u64, content.Failure>.Err(broken("not ${line.width}")) })
+        out.push_str("defines $name | ${told_number(read)} | ${told_number(good)} | ${told_number(alone)} | ${told_number(neither)}\n")
+        let items: Vec<str> = []
+        for (key, below, fails_shown, fails_recorded) in [("one", true, false, false), ("two", true, true, false), ("three", true, true, true), ("four", false, true, false)] {
+            items.push(told_number(stack.artwork_item("$name $key", below, { from_recording => if from_recording { if fails_recorded { .Err(broken("no recorded one")) } else { .Ok(1u64) } } else if fails_shown { .Err(broken("no shown one")) } else { .Ok(2u64) } })))
+        }
+        out.push_str("items $name | ${std.text.join(items, " | ")}\n")
+    }
+    let _ = try layers.noting(other).read_uncovered("launcher.txt")
+    let _ = try layers.presentation().noting(other).read_uncovered("gfx/flags/GER.tga")
+    layers.noting(other).note_shader_warning("a shader")
+    let notes = book.close()
+    let more = other.close()
+    out.push_str("refused ${told_names(.Ok(notes.refused.clone()))}\n")
+    for (name, both) in [("one", false), ("both", true)] {
+        let all = notes.clone()
+        if both { all.merge(more) }
+        let lines: Vec<str> = ["Content: 3 file(s) read outside the recorded content coverage policy 1: old.", "Artwork from visual mods: old.", "kept"]
+        all.append_to(mut lines)
+        out.push_str("told $name ${all.is_empty()} | ${quoted_list(lines)}\n")
+    }
+}
+fn told_number(result: Result<u64, content.Failure>) -> str { match result { .Ok(value) => "$value", .Err(failure) => "!${failure.why}" } }
+
+/// What a session of `changes` has open.
+linear struct Session { mounts: Vec<content.layers.Mount>, identity: Option<content.layers.Identity>, pack: Vec<u8>, memory: content.layers.Memory, classes: Classes, writers: Vec<std.os.Fd>, picks: Vec<content.layers.visual.Choice> }
+
+/// Files that change under a mount. Each line is a step; `~` stands for the folder that this program works in.
+fn changes(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
+    let lines = lines_of(list)?
+    let root = lines[0].clone()
+    let session = Session { mounts: Vec.new_linear(), identity: .None, pack: [], memory: content.layers.Memory.new(), classes: Classes { seen: [] }, writers: Vec.new_linear(), picks: [] }
+    for at in 1..lines.len() {
+        out.push_str("> ${lines[at].replace("\t", " ")}\n")
+        let parts: Vec<str> = []
+        for part in lines[at].split("\t") { parts.push(part.replace("~", root)) }
+        let told = try step(mut session, parts, root, mut out)
+        if told is .Err(failure) { out.push_str("  !${failure.cause == .NotFound} ${brief(failure.why, root)}\n") }
+    }
+    let Session { mounts, writers, .. } = move session
+    mounts.drain_with { move mount => { let _ = mount.close() } }
+    writers.drain_with { move fd => std.sys.Fs.close_quiet(move fd) }
+}
+fn brief(why: str, root: str) -> str { unsystem(why.replace(root.replace("/", "\\"), "~").replace(root, "~")) }
+fn system_failure(error: std.sys.IoError) -> content.Failure { broken("the step failed at ${error.path}: ${error.kind.message()}") }
+fn put_file(path: str, text: str) needs { std.sys.Fs } fails { content.Failure } { std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) } }
+
+fn step(mut session: Session, parts: Vec<str>, root: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    match parts[0] {
+        "case" => {
+            let open = std.mem.replace(mut session.mounts, Vec.new_linear())
+            open.drain_with { move mount => { let _ = mount.close() } }
+            session.classes = Classes { seen: [] }
+            session.picks = []
+        }
+        "record" => {
+            let (mount, found) = content.layers.gather(content.layers.GatherOptions { game_dir: parts[1].clone(), user_dir: parts[2].clone(), cache_dir: "$root/cache", dlc_order: .None })?
+            let identity = identity_of(found, parts[1])
+            let pack = try content.layers.write_pack(mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")
+            let _ = mount.close()
+            session.pack = pack?
+            session.identity = .Some(identity)
+            out.push_str("  recorded ${session.pack.len()}\n")
+        }
+        "pack" => {
+            session.pack = std.sys.Fs.read(parts[1]) catch { std.sys.IoError { .. } => fail content.Failure.invalid("no pack") }
+            let pack = opened_pack(parts[1])?
+            session.identity = .Some(identity_from(pack))
+            pack.close()
+        }
+        "mount" | "installed" => {
+            // A program that mounts anew hands on what it has learnt.
+            if session.mounts.len() > 0 { session.memory.learn(session.mounts[0]) }
+            let open = std.mem.replace(mut session.mounts, Vec.new_linear())
+            open.drain_with { move mount => { let _ = mount.close() } }
+            if parts[0] == "mount" {
+                let length = session.pack.len()
+                let pack = content.layers.Pack.open(.Held(session.pack.clone()), length)?
+                let identity = session.identity.clone() ?? identity_from(pack)
+                let mount = content.layers.mount_recorded_with(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: parts[1].clone(), user_dir: parts[2].clone(), cache_dir: "$root/cache" }, .None, mut session.memory)?
+                for one in mount.changed { out.push_str("  changed ${one.text()}\n") }
+                out.push_str("  unproven ${mount.layers().unproven_paths().len()}\n")
+                session.mounts.push_linear(move mount)
+            } else {
+                let (mount, _) = content.layers.gather_with(content.layers.GatherOptions { game_dir: parts[1].clone(), user_dir: parts[2].clone(), cache_dir: "$root/cache", dlc_order: .None }, .None, mut session.memory)?
+                session.mounts.push_linear(move mount)
+            }
+        }
+        "looks" => {
+            let plan = content.layers.visual.apply(mut session.mounts[0], content.layers.ResolveOptions { game_dir: parts[1].clone(), user_dir: parts[2].clone(), cache_dir: "$root/cache" }, chosen(parts[3]), [], content.layers.Stop.new())?
+            out.push_str("  order ${plan.order.len()}\n")
+            for warning in plan.warnings { out.push_str("  warning ${brief(warning, root)}\n") }
+        }
+        "listen" => session.mounts[0].listen(session.mounts[0].folders())
+        "stir" => session.mounts[0].stir()
+        "validate" => { let told = try session.mounts[0].validate(); out.push_str(if told is .Ok(_) { "  stands\n" } else { "  over\n" }) }
+        "admit" => { let told = try session.mounts[0].admit(); out.push_str(if told is .Ok(_) { "  stands\n" } else { "  over\n" }) }
+        "unsound" => out.push_str("  ${session.mounts[0].is_unsound()} ${session.mounts[0].failed_reads() > 0}\n")
+        "keys" => keys(mut session.classes, session.mounts[0].layers(), mut out)
+        "read" => out.push_str("  ${shown_text(try session.mounts[0].layers().read(parts[1]), root)}\n")
+        "uncovered" => out.push_str("  ${shown_text(try session.mounts[0].layers().read_uncovered(parts[1]), root)}\n")
+        "shown" => out.push_str("  ${shown_text(try session.mounts[0].layers().presentation().read_uncovered(parts[1]), root)}\n")
+        "has" => {
+            let there = try session.mounts[0].layers().has(parts[1])
+            out.push_str("  ${match there { .Ok(flag) => "$flag", .Err(failure) => brief_refusal(failure, root) }}\n")
+        }
+        "layer" => out.push_str("  ${told_layer(session.mounts[0].layers().layer_index(parts[1]))}\n")
+        "list" => out.push_str("  ${told_paths(try session.mounts[0].layers().descriptor_paths(parts[1], [parts[2].clone()]))}\n")
+        "names" => {
+            let names = try session.mounts[0].layers().dlc_names()
+            out.push_str("  ${if names is .Err(failure) { brief_refusal(failure, root) } else { told_names(names) }}\n")
+        }
+        "write" => put_file(parts[1], parts[2])?
+        "again" => {
+            // Another text of the same length, and the date that it had.
+            let old = std.sys.Fs.stat(parts[1]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+            if parts.len() > 3 {
+                put_file("${parts[1]}.other", parts[2])?
+                std.sys.Fs.rename("${parts[1]}.other", parts[1]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+            } else {
+                put_file(parts[1], parts[2])?
+            }
+            let date = std.sys.FileTime.At { value: old.modified }
+            std.sys.Fs.set_times(parts[1], date, date) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+        }
+        "remove" => std.sys.Fs.remove_tree(parts[1]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+        "move" => std.sys.Fs.rename(parts[1], parts[2]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+        "copy" => put_file(parts[2], std.sys.Fs.read_text(parts[1]) ?? "")?
+        "folder" => std.sys.Fs.make_dir_all(parts[1]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+        "link" => std.sys.Fs.link_os(std.path.OsPath.from_str(parts[1]), std.path.OsPath.from_str(parts[2])) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+        "clock" => {
+            // Until the disk's clock has moved on, so that what follows gets another date.
+            let probe = "$root/clock"
+            put_file(probe, "tick")?
+            let before = std.sys.Fs.stat(probe) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+            while true {
+                put_file(probe, "tick")?
+                let now = std.sys.Fs.stat(probe) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+                if now.modified.ns > before.modified.ns { break }
+            }
+        }
+        "open" => {
+            let fd = std.sys.Fs.open(parts[1], .ReadWrite) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+            if parts.len() > 2 { std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { std.sys.IoError { .. } => out.push_str("  no lock\n") } }
+            session.writers.push_linear(move fd)
+        }
+        "put" => { let _ = std.sys.Fs.write_at(session.writers[0], 0, std.bytes.of_str(parts[1])) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) } }
+        "shut" => {
+            let open = std.mem.replace(mut session.writers, Vec.new_linear())
+            open.drain_with { move fd => std.sys.Fs.close_quiet(move fd) }
+        }
+        _ => fail content.Failure.invalid("no step ${parts[0]}")
+    }
+}
+fn shown_text(result: Result<Vec<u8>, content.Failure>, root: str) -> str { match result { .Ok(bytes) => quoted(std.text.from_utf8_lossy(bytes)), .Err(failure) => brief_refusal(failure, root) } }
+fn brief_refusal(failure: content.Failure, root: str) -> str { "!${failure.cause == .NotFound} ${brief(if failure.why.starts_with("content file changed since it was read") { "content file changed since it was read" } else { failure.why }, root)}" }
