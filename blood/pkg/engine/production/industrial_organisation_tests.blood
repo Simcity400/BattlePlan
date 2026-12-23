@@ -1,0 +1,315 @@
+/// Industrial organisations: who has which, what was built under them, and what they have become.
+namespace engine.production
+
+priv const ORG_STATUS: u64 = YARD
+priv const ORG_LIST: u64 = YARD + 0x600
+priv const ORGS: [u64; 2] = [YARD + 0x800, YARD + 0xc00]
+priv const DESIGNED: u64 = YARD + 0x1000
+priv const FIRST_REFERENCE: u64 = (25u64 << 32) | 79
+priv const SECOND_REFERENCE: u64 = (27u64 << 32) | 79
+priv const DESIGN_A: u64 = (1354u64 << 32) | 70
+priv const DESIGN_B: u64 = (7u64 << 32) | 70
+
+/// The first country has two organisations. Two designs were built under the first one, in a table of 8 buckets and 5 more
+/// places.
+priv fn organised_world(length: u64) -> Works {
+    let works = two_countries(0x1400 + length)
+    works.u64(FIRST_COUNTRY + engine.country.Country.PRODUCTION_STATUS.offset, ORG_STATUS)
+    works.u64(SECOND_COUNTRY + engine.country.Country.PRODUCTION_STATUS.offset, ORG_STATUS + 0x300)
+    for (status, country) in [(ORG_STATUS, FIRST_COUNTRY), (ORG_STATUS + 0x300, SECOND_COUNTRY)] {
+        works.table(status, engine.equipment.ProductionStatus.VTABLE_RVA)
+        works.u64(status + engine.equipment.ProductionStatus.COUNTRY.offset, country)
+    }
+    works.list(ORG_STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset, ORG_LIST, 2)
+    works.words(ORG_LIST, [ORGS[0], ORGS[1]])
+    for (at, reference, token, owner) in [(ORGS[0], FIRST_REFERENCE, 0x8000_1234u32, 5u32), (ORGS[1], SECOND_REFERENCE, 0x8000_1235, 9)] {
+        works.table(at, engine.parts.IndustrialOrganisation.VTABLE_RVA)
+        works.u64(at + IndustrialOrganisation.REFERENCE.offset, reference)
+        works.u32(at + IndustrialOrganisation.TOKEN.offset, token)
+        works.u32(at + engine.parts.IndustrialOrganisation.OWNER.offset, owner)
+        works.text(at + IndustrialOrganisation.NAME.offset, "", 0)
+        works.text(at + IndustrialOrganisation.ICON.offset, "", 0)
+    }
+    works.text(ORGS[0] + IndustrialOrganisation.ICON.offset, "GFX_idea_x", 0)
+    works.text(ORGS[1] + IndustrialOrganisation.NAME.offset, "renamed_key", 0)
+    works.u64(ORGS[0] + IndustrialOrganisation.HISTORY.offset, DESIGNED)
+    works.u32(ORGS[0] + IndustrialOrganisation.HISTORY_COUNT.offset, 2)
+    works.i32(ORGS[0] + IndustrialOrganisation.HISTORY_LAST.offset, 7)
+    works.u8(ORGS[0] + IndustrialOrganisation.HISTORY_OVERFLOW.offset, 5)
+    put_designed(mut works, 0, DESIGN_A, 2116)
+    put_designed(mut works, 2, DESIGN_B, -3)
+    works.u8(DESIGNED + 13 * HISTORY_STRIDE + HISTORY_DISTANCE, 0xff)
+    works
+}
+priv fn put_designed(mut works: Works, slot: u64, variant: u64, units: i32) {
+    let at = DESIGNED + slot * HISTORY_STRIDE
+    works.u8(at + HISTORY_DISTANCE, 1)
+    works.u64(at + HISTORY_ITEM, variant)
+    works.i32(at + HISTORY_UNITS, units)
+}
+
+priv struct HeardOf { countries: Vec<u32> = [], pointers: Vec<u64> = [] }
+impl IndustrialOrganisationVisitor for HeardOf {
+    fn country(mut own: HeardOf, country: engine.memory.Country, _status: u64) { own.countries.push(country.id) }
+    fn organisation(mut own: HeardOf, pointer: u64, _row: IndustrialOrganisationRow) { own.pointers.push(pointer) }
+}
+priv struct Organised { outcomes: IndustrialOrganisationOutcomes, rows: Vec<IndustrialOrganisationRow>, history: Vec<HistoryRow>, bytes: Vec<u8>, heard: HeardOf }
+priv fn organised(works: Works) -> Organised {
+    let rows: Vec<IndustrialOrganisationRow> = []
+    let history: Vec<HistoryRow> = []
+    let bytes: Vec<u8> = []
+    let heard = HeardOf {}
+    let outcomes = provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { IndustrialOrganisation.walk_with(GAME, mut rows, mut history, mut bytes, mut heard) }
+    Organised { outcomes, rows, history, bytes, heard }
+}
+
+test "organisations keep the list's order, their keys and what was built under them" {
+    let found = organised(organised_world(0))
+    assert found.outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Rows(2) }
+    let first = found.rows[0]
+    let second = found.rows[1]
+    assert first.reference == FIRST_REFERENCE && first.country == 5 && first.ordinal == 0 && first.owner == 5 && first.token == 0x8000_1234
+    assert second.reference == SECOND_REFERENCE && second.ordinal == 1 && second.owner == 9
+    assert first.name.len == 0 && found.bytes[first.icon.start..first.icon.start + first.icon.len] == std.bytes.of_str("GFX_idea_x") && found.bytes[second.name.start..second.name.start + second.name.len] == std.bytes.of_str("renamed_key")
+    assert found.history == [HistoryRow { organisation: FIRST_REFERENCE, variant: DESIGN_A, units: 2116, design_hour: .None }, HistoryRow { organisation: FIRST_REFERENCE, variant: DESIGN_B, units: -3, design_hour: .None }]
+    assert found.heard.countries == [5, 7] && found.heard.pointers == [ORGS[0], ORGS[1]]
+}
+
+test "the slots of the countries can be walked in parts" {
+    let works = organised_world(0)
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        assert (try IndustrialOrganisation.country_slots(GAME)) == .Ok(4)
+        for (slots, count, has_country) in [((0u32, 1u32), 0u64, false), ((1, 2), 2, true), ((2, 4), 0, true), ((1, std.u32.MAX), 2, true)] {
+            let rows: Vec<IndustrialOrganisationRow> = []
+            let history: Vec<HistoryRow> = []
+            let bytes: Vec<u8> = []
+            let heard = HeardOf {}
+            let (outcomes, has_any) = IndustrialOrganisation.walk_slots_with(GAME, slots, mut rows, mut history, mut bytes, mut heard)
+            assert outcomes.organisations == .Rows(count) && has_any == has_country
+        }
+    }
+}
+
+test "the hour of a design counts only when it is there" {
+    let works = organised_world(0)
+    works.u8(DESIGNED + HISTORY_HAS_HOUR, 1)
+    works.i32(DESIGNED + HISTORY_HOUR, -123)
+    works.i32(DESIGNED + 2 * HISTORY_STRIDE + HISTORY_HOUR, 999)
+    let found = organised(works)
+    assert found.history[0].design_hour == .Some(-123) && found.history[0].units == 2116 && found.history[1].design_hour.is_none()
+}
+
+test "a history of more than 65536 places is read to its own end" {
+    let buckets: u64 = 1 << 16
+    let slots = buckets + 18
+    let works = organised_world((slots + 1) * HISTORY_STRIDE)
+    works.i32(ORGS[0] + IndustrialOrganisation.HISTORY_LAST.offset, buckets.to_i32() - 1)
+    works.u8(ORGS[0] + IndustrialOrganisation.HISTORY_OVERFLOW.offset, 18)
+    works.u32(ORGS[0] + IndustrialOrganisation.HISTORY_COUNT.offset, 3)
+    works.u8(DESIGNED + 13 * HISTORY_STRIDE + HISTORY_DISTANCE, 0)
+    put_designed(mut works, buckets + 1, (8u64 << 32) | 70, 4242)
+    works.u8(DESIGNED + (buckets + 1) * HISTORY_STRIDE + HISTORY_DISTANCE, 3)
+    works.u8(DESIGNED + slots * HISTORY_STRIDE + HISTORY_DISTANCE, 0xff)
+    let found = organised(works)
+    assert found.outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Rows(3) }
+    assert found.history[2] == HistoryRow { organisation: FIRST_REFERENCE, variant: (8u64 << 32) | 70, units: 4242, design_hour: .None }
+    works.u8(DESIGNED + (buckets + 1) * HISTORY_STRIDE + HISTORY_DISTANCE, 0xff)
+    assert organised(works).outcomes.history == .Unavailable("organisation history sentinel inside its table")
+}
+
+test "a broken history costs only the histories" {
+    let geometry = "organisation history table geometry invalid"
+    for (last, more) in [(2, 5u8), (7, 4), (std.i32.MAX, 33), (-1, 5), (0, 2), (-2, 5)] {
+        let works = organised_world(0)
+        works.i32(ORGS[0] + IndustrialOrganisation.HISTORY_LAST.offset, last)
+        works.u8(ORGS[0] + IndustrialOrganisation.HISTORY_OVERFLOW.offset, more)
+        assert organised(works).outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Unavailable(geometry) }
+    }
+    for (address, value, expected) in [
+        (DESIGNED + HISTORY_STRIDE, 0xff_0000_0000u64, "organisation history sentinel inside its table")
+        (ORGS[0] + IndustrialOrganisation.HISTORY_COUNT.offset, 0x7_0000_0003, "organisation history count mismatch")
+        (DESIGNED + HISTORY_ITEM, (1354u64 << 32) | 79, "organisation history key is not a variant")
+        (ORGS[0] + IndustrialOrganisation.HISTORY.offset, DESIGNED + 0x3c0, "organisation history unreadable")
+        (ORGS[0] + IndustrialOrganisation.HISTORY.offset, 0, "organisation history table invalid")
+    ] {
+        let works = organised_world(0)
+        works.u64(address, value)
+        let found = organised(works)
+        assert found.outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Unavailable(expected) } && found.history.is_empty()
+    }
+    let none = organised_world(0)
+    none.u32(ORGS[0] + IndustrialOrganisation.HISTORY_COUNT.offset, 0)
+    none.u64(ORGS[0] + IndustrialOrganisation.HISTORY.offset, 0)
+    assert organised(none).outcomes.history == .Rows(0)
+}
+
+test "a foreign organisation costs both tables" {
+    for (address, value, expected) in [
+        (ORG_LIST + 8, 0u64, "organisation pointer null")
+        (ORGS[1], 0x1234, "organisation vtable or reference mismatch")
+        (ORGS[1] + 8, (27u64 << 32) | 70, "organisation vtable or reference mismatch")
+        (ORGS[1] + 8, 79, "organisation vtable or reference mismatch")
+        (ORG_LIST + 8, YARD + 0x1400 - 16, "organisation fields unreadable")
+        (ORGS[1] + IndustrialOrganisation.NAME.offset + 16, 16, "organisation name unreadable or invalid")
+        (ORG_STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset, YARD + 0x1400, "organisation pointers unreadable")
+    ] {
+        let works = organised_world(0)
+        works.table(YARD + 0x1400 - 16, engine.parts.IndustrialOrganisation.VTABLE_RVA)
+        works.u64(YARD + 0x1400 - 8, SECOND_REFERENCE)
+        works.u64(address, value)
+        let found = organised(works)
+        assert found.outcomes == IndustrialOrganisationOutcomes.unavailable(expected) && found.rows.is_empty() && found.bytes.is_empty()
+    }
+}
+
+priv const ORG: u64 = 0x1_1000
+priv const ORG_TRAITS: u64 = 0x1_2000
+priv const ORG_QUEUE: u64 = 0x1_3000
+priv fn detailed_organisation(length: u64) -> Works {
+    let works = Works.new(0x1_0000, 0x3000 + length)
+    works.u64(ORG + DETAIL_UNLOCKED.offset, ORG_TRAITS)
+    works.words(ORG_TRAITS, [ORG_TRAITS, ORG_TRAITS, ORG_TRAITS])
+    works.u8(ORG_TRAITS + 0x19, 1)
+    let variables = ORG + IndustrialOrganisationDetails.VARIABLES.offset
+    works.table(variables, exe.Rva { at: 0x2853318 })
+    works.u32(variables + engine.equipment.Variables.SEED.offset, 1)
+    works.table(variables + 0x18, exe.Rva { at: 0x30fd1a0 })
+    works.table(ORG + IndustrialOrganisationDetails.FLAGS.offset, exe.Rva { at: 0x29d9d98 })
+    works
+}
+priv fn detail(works: Works, holes: [u64], mut row: IndustrialOrganisationDetailsRow, fresh: IndustrialOrganisationDetailsFreshness) -> str { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { why(try IndustrialOrganisationDetails.capture_selected(ORG, (17u64 << 32) | 79, 5, mut row, fresh)) } }
+priv const EVERYTHING: IndustrialOrganisationDetailsFreshness = IndustrialOrganisationDetailsFreshness { rosters: true, variables: true, flags: true }
+
+test "waiting traits keep their order and stand twice, and optional parts count when they are there" {
+    let works = detailed_organisation(0x100)
+    works.list(ORG + DETAIL_QUEUED.offset, ORG_QUEUE, 4)
+    let tokens = [77u32, 42, 77, std.u32.MAX]
+    for i in 0..4u64 { works.u32(ORG_QUEUE + i * QUEUED_STRIDE + QUEUED_TOKEN, tokens[i]) }
+    works.i32(ORG + DETAIL_POINTS.offset, 7)
+    works.i32(ORG + DETAIL_QUEUE_INDEX.offset, 2)
+    works.i32(ORG + DETAIL_SIZE.offset, 19)
+    works.i64(ORG + DETAIL_FUNDS.offset, 123456)
+    works.i32(ORG + DETAIL_TASK_CAPACITY.offset, 9)
+    works.u64(ORG + DETAIL_SOURCE.offset, std.u64.MAX)
+    works.i32(ORG + DETAIL_COOLDOWN.offset, -912)
+    let row = IndustrialOrganisationDetailsRow.new()
+    assert detail(works, [], mut row, EVERYTHING) == ""
+    assert row.organisation == (17u64 << 32) | 79 && row.country == 5 && row.queued == tokens && row.unlocked.is_empty() && row.variables.seed == .Some(1) && row.flags.is_empty()
+    assert row.state.points == 7 && row.state.queue_index == 2 && row.state.size == 19 && row.state.funds_raw == 123456 && row.state.task_capacity == 9
+    assert row.state.source_location.is_none() && row.state.cooldown_hour.is_none()
+    works.u8(ORG + DETAIL_HAS_SOURCE.offset, 1)
+    works.u8(ORG + DETAIL_HAS_COOLDOWN.offset, 1)
+    assert detail(works, [], mut row, EVERYTHING) == ""
+    assert row.state.source_location == .Some([std.u32.MAX; 2]) && row.state.cooldown_hour == .Some(-912)
+}
+
+test "a long queue is read to its last entry, or refused" {
+    let works = detailed_organisation(5000 * 16)
+    works.list(ORG + DETAIL_QUEUED.offset, ORG_QUEUE, 5000)
+    works.u32(ORG_QUEUE + 4999 * QUEUED_STRIDE + QUEUED_TOKEN, 991)
+    let row = IndustrialOrganisationDetailsRow.new()
+    assert detail(works, [], mut row, EVERYTHING) == "" && row.queued.len() == 5000 && row.queued[4999] == 991
+    assert detail(works, [ORG_QUEUE + 4999 * 16 + 11], mut row, EVERYTHING) == "organisation detail field unreadable"
+}
+
+test "what an organisation works on is a technology, a line or nothing yet" {
+    let works = detailed_organisation(0x3000)
+    works.list(ORG + engine.parts.IndustrialOrganisation.PRODUCTION_LINES.offset, ORG_QUEUE, 2)
+    for i in 0..2u64 { works.table(ORG_QUEUE + i * TASK_STRIDE, TASK_VTABLE) }
+    let row = IndustrialOrganisationDetailsRow.new()
+    let nothing = game.values.industrial_organisations.Task { technology: .None, line: .None }
+    assert detail(works, [], mut row, EVERYTHING) == "" && row.tasks == [nothing, nothing]
+    let (technology, status, country, template, line) = (0x1_4000u64, 0x1_4300u64, 0x1_4700u64, 0x1_4900u64, 0x1_5000u64)
+    works.u64(ORG_QUEUE + TASK_TECHNOLOGY, technology)
+    works.table(technology, TaskTechnology.VTABLE_RVA)
+    works.u32(technology + TaskTechnology.HANDLE.offset, 91)
+    works.u64(technology + TaskTechnology.STATUS.offset, status)
+    works.u64(status + TaskTechnologyStatus.COUNTRY.offset, country)
+    works.u32(country + engine.country.Country.ID.offset, 31)
+    works.u64(technology + TaskTechnology.TEMPLATE.offset, template)
+    works.i32(template + TaskTechnologyTemplate.INDEX.offset, -3)
+    works.u32(template + TaskTechnologyTemplate.TOKEN.offset, 101)
+    works.u64(ORG_QUEUE + TASK_STRIDE + TASK_LINE, line)
+    works.table(line, engine.parts.MilitaryProductionLine.VTABLE_RVA)
+    works.u64(line + 8, (17u64 << 32) | 51)
+    assert detail(works, [], mut row, EVERYTHING) == ""
+    assert row.tasks[0].technology == .Some(game.values.industrial_organisations.Technology { country: 31, handle: 91, index: -3, token: 101 }) && row.tasks[1].line == .Some((17u64 << 32) | 51)
+    works.u64(line, 1)
+    assert detail(works, [], mut row, EVERYTHING) == "organisation task line identity mismatch"
+    works.u64(ORG_QUEUE, 1)
+    assert detail(works, [], mut row, EVERYTHING) == "organisation task vtable mismatch"
+}
+
+test "a day's reading takes the numbers and leaves the lists as they are" {
+    let works = detailed_organisation(0x100)
+    let row = IndustrialOrganisationDetailsRow.new()
+    row.queued = [9, 3, 9]
+    row.state.policy = 111
+    works.i32(ORG + DETAIL_POLICY.offset, 771)
+    works.i64(ORG + DETAIL_RESEARCH_BONUS.offset, 123)
+    works.i64(ORG + DETAIL_RESEARCH_COST.offset, 456)
+    works.i64(ORG + DETAIL_PRODUCTION_COST.offset, 789)
+    works.i64(ORG + DETAIL_FUNDS_FACTOR.offset, 654)
+    works.i64(ORG + DETAIL_SIZE_FACTOR.offset, 321)
+    works.i32(ORG + DETAIL_TEAM_COST.offset, 17)
+    works.i32(ORG + DETAIL_TASK_CAPACITY.offset, 11)
+    works.u8(ORG + DETAIL_HAS_COOLDOWN.offset, 1)
+    works.i32(ORG + DETAIL_COOLDOWN.offset, 654321)
+    works.i64(ORG + DETAIL_FUNDS.offset, 998877)
+    works.i32(ORG + DETAIL_SIZE.offset, 4)
+    works.i32(ORG + DETAIL_POINTS.offset, 2)
+    works.i32(ORG + DETAIL_QUEUE_INDEX.offset, 1)
+    // The parts that are not asked for may be anything.
+    let holes = [ORG + DETAIL_UNLOCKED.offset, ORG + IndustrialOrganisationDetails.VARIABLES.offset, ORG + IndustrialOrganisationDetails.FLAGS.offset]
+    assert detail(works, holes, mut row, IndustrialOrganisationDetailsFreshness { rosters: false, variables: false, flags: false }) == ""
+    assert row.queued == [9, 3, 9]
+    assert row.state == game.values.industrial_organisations.State {
+        research_bonus_raw: 123, task_capacity: 11, research_assign_cost_raw: 456, production_assign_cost_raw: 789, design_team_change_cost: 17, funds_gain_factor_raw: 654, size_cost_factor_raw: 321
+        funds_raw: 998877, size: 4, points: 2, upgrades: 0, queue_index: 1, policy: 771, cooldown_hour: .Some(654321), source_location: .None
+    }
+}
+
+test "a policy keeps its name, country and score, which the game works out once" {
+    let works = Works.new(0x1_4000, 0x800)
+    let status = 0x1_4000u64
+    let policy = 0x1_4600u64
+    works.list(status + engine.equipment.ProductionStatus.POLICIES.offset, 0x1_4500, 1)
+    works.u64(0x1_4500, policy)
+    works.table(policy, engine.equipment.ProductionStatus.POLICY_VTABLE_RVA)
+    works.u32(policy + OrganisationPolicy.TOKEN.offset, 19)
+    works.i32(policy + OrganisationPolicy.COST.offset, -7)
+    works.i32(policy + OrganisationPolicy.DAYS.offset, 31)
+    works.u32(policy + OrganisationPolicy.COUNTRY.offset, std.u32.MAX)
+    works.i64(policy + OrganisationPolicy.CACHED_SCORE.offset, std.i64.MIN)
+    works.text(policy + OrganisationPolicy.NAME.offset, "k", 0)
+    works.u8(policy + OrganisationPolicy.NAME.offset, 0xff)
+    works.u64(policy + OrganisationPolicy.NAME.offset + 16, 3)
+    let rows: Vec<game.values.industrial_organisations.Policy> = []
+    let read = game.values.industrial_organisations.Policy { token: 19, cost: -7, days: 31, country: std.u32.MAX, name: [0xff, 0, 0], cached_score_raw: std.i64.MIN }
+    assert offered(works, status, mut rows, true) == "" && rows == [read]
+    works.i32(policy + OrganisationPolicy.COST.offset, 23)
+    works.i32(policy + OrganisationPolicy.DAYS.offset, 71)
+    works.u64(policy + OrganisationPolicy.NAME.offset + 24, 0)
+    assert offered(works, status, mut rows, false) == "" && rows == [game.values.industrial_organisations.Policy { cost: 23, days: 71, ..read }]
+    works.u64(policy, 1)
+    assert offered(works, status, mut rows, true) == "organisation policy vtable mismatch"
+}
+priv fn offered(works: Works, status: u64, mut rows: Vec<game.values.industrial_organisations.Policy>, fresh: bool) -> str { provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } { why(try IndustrialOrganisationDetails.capture_policies_selected(status, mut rows, fresh)) } }
+
+test "the price of a policy follows the country's modifier" {
+    let key = game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST
+    let modifiers = FIRST_COUNTRY + engine.parts.Country.MODIFIER_ACCUMULATOR.offset
+    let works = two_countries(0x100)
+    works.list(modifiers, YARD, 3)
+    works.global(engine.world.ModifierDefinition.TABLE_RVA, [0x20_0000])
+    for i in 0..3u64 { works.words(YARD + i * 16, [key.to_u64() - 1 + i, [11u64, (-75_000i64).to_u64(), 13][i]]) }
+    let definition = Vec.zeroed_u8(engine.world.ModifierDefinition.STRIDE)
+    let place = engine.memory.Stretch { address: 0x20_0000 + key.to_u64() * engine.world.ModifierDefinition.STRIDE, bytes: move definition }
+    works.globals.push(move place)
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        assert (try IndustrialOrganisationDetails.policy_cost_modifier(FIRST_COUNTRY)) == .Ok(-75_000)
+        assert !(try IndustrialOrganisationDetails.policy_cost_modifier(YARD + 0x100)).is_ok()
+    }
+    works.u32(YARD + 16, key + 7)
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert (try IndustrialOrganisationDetails.policy_cost_modifier(FIRST_COUNTRY)) == .Ok(0) }
+}

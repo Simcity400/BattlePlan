@@ -1,0 +1,119 @@
+/// The lines of the comparison: a tag and its cells, one blank before each. `production.rs` writes the same ones.
+namespace parity_e12
+
+/// Nothing is `-`, a refusal `!why`, a list its length and its values in brackets.
+trait E12Cells { fn e12_cells(value: Self, mut out: str) }
+impl E12Cells for u8 { fn e12_cells(value: u8, mut out: str) { out.push(" $value") } }
+impl E12Cells for u16 { fn e12_cells(value: u16, mut out: str) { out.push(" $value") } }
+impl E12Cells for i16 { fn e12_cells(value: i16, mut out: str) { out.push(" $value") } }
+impl E12Cells for u32 { fn e12_cells(value: u32, mut out: str) { out.push(" $value") } }
+impl E12Cells for i32 { fn e12_cells(value: i32, mut out: str) { out.push(" $value") } }
+impl E12Cells for u64 { fn e12_cells(value: u64, mut out: str) { out.push(" $value") } }
+impl E12Cells for i64 { fn e12_cells(value: i64, mut out: str) { out.push(" $value") } }
+impl E12Cells for bool { fn e12_cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+/// A reader that only says whether it could.
+impl E12Cells for () { fn e12_cells(_value: (), mut out: str) { out.push(" 0") } }
+impl E12Cells for str {
+    fn e12_cells(value: str, mut out: str) {
+        out.push(" ")
+        out.push(value)
+    }
+}
+impl<T: E12Cells> E12Cells for Option<T> { fn e12_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e12_cells(mut out) } else { out.push(" -") } } }
+impl<T: E12Cells> E12Cells for Result<T, engine.memory.Refused> {
+    fn e12_cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.e12_cells(mut out)
+            .Err(refused) => {
+                out.push(" !")
+                out.push(refused.why)
+            }
+        }
+    }
+}
+impl<A: E12Cells, B: E12Cells> E12Cells for (A, B) {
+    fn e12_cells(value: (A, B), mut out: str) {
+        value.0.e12_cells(mut out)
+        value.1.e12_cells(mut out)
+    }
+}
+impl<A: E12Cells, B: E12Cells, C: E12Cells> E12Cells for (A, B, C) {
+    fn e12_cells(value: (A, B, C), mut out: str) {
+        value.0.e12_cells(mut out)
+        value.1.e12_cells(mut out)
+        value.2.e12_cells(mut out)
+    }
+}
+impl<T: E12Cells> E12Cells for Vec<T> { fn e12_cells(value: Vec<T>, mut out: str) { every(mut out, value) } }
+impl E12Cells for engine.memory.List { fn e12_cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl E12Cells for engine.memory.Outcome {
+    fn e12_cells(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => {
+                out.push(" !")
+                out.push(why)
+            }
+        }
+    }
+}
+impl E12Cells for engine.army.UnitSupplyInputsFailure {
+    fn e12_cells(value: engine.army.UnitSupplyInputsFailure, mut out: str) {
+        out.push(match value {
+            .Unreadable => " unreadable"
+            .InvalidOrigins => " invalid"
+            .OriginsChanged => " changed"
+        })
+    }
+}
+impl E12Cells for engine.production.RocketTick {
+    fn e12_cells(value: engine.production.RocketTick, mut out: str) {
+        value.country.e12_cells(mut out)
+        value.variant.e12_cells(mut out)
+        value.spent_raw.e12_cells(mut out)
+        value.instant_raw.e12_cells(mut out)
+        value.failure.reason().e12_cells(mut out)
+    }
+}
+
+fn all<T: E12Cells>(mut out: str, values: [T]) { for value in values { value.e12_cells(mut out) } }
+/// How many there are, and each of them.
+fn every<T: E12Cells>(mut out: str, values: [T]) {
+    out.push(" ${values.len()} [")
+    all(mut out, values)
+    out.push(" ]")
+}
+/// A line of one value.
+fn say<T: E12Cells>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    value.e12_cells(mut out)
+    out.push("\n")
+}
+/// A line of a list.
+fn say_every<T: E12Cells>(mut out: str, tag: str, values: [T]) {
+    out.push(tag)
+    every(mut out, values)
+    out.push("\n")
+}
+/// What came of a reader, and a line for each row if it could read them.
+fn table<T: E12Cells>(mut out: str, many: str, one: str, read: Result<(), engine.memory.Refused>, rows: [T]) {
+    say(mut out, many, counted(read, rows.len()))
+    if read.is_ok() { for row in rows { say(mut out, one, row) } }
+}
+fn counted(read: Result<(), engine.memory.Refused>, count: u64) -> engine.memory.Outcome { if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(count) } }
+fn outcome_table<T: E12Cells>(mut out: str, many: str, one: str, outcome: engine.memory.Outcome, rows: [T]) {
+    say(mut out, many, outcome)
+    for row in rows { say(mut out, one, row) }
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+fn put_text(mut out: str, bytes: [u8]) {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    out.push(" x")
+    out.push(digits.into_str() ?? "")
+}

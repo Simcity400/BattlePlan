@@ -1,0 +1,262 @@
+/// Construction queues, and what a hook on construction reads of a line.
+namespace engine.production
+
+/// The queue of the first country: a building line, then a railway of the provinces 7, 4 and 7.
+priv const QUEUE_STATUS: u64 = YARD
+priv const QUEUE: u64 = YARD + 0x400
+priv const BUILDER: u64 = YARD + 0x1000
+priv const RAILWAY: u64 = YARD + 0x1100
+priv const GUN_REPAIR: u64 = YARD + 0x1200
+priv const SECOND_BUILDER: u64 = YARD + 0x1300
+priv const QUEUE_ROUTE: u64 = YARD + 0x1400
+/// A building of the kind 123 in state 1.
+priv const SITE: u64 = YARD + 0x1800
+priv const SITE_STATE: u64 = YARD + 0x2000
+priv const SITE_STATUS: u64 = SITE_STATE + engine.world.State.BUILDING_STATUS.offset
+priv const STATE_SLOTS: u64 = YARD + 0x1700
+priv const BUILDER_NUMBER: u64 = 0x1_ffff_ffff
+priv const RAILWAY_NUMBER: u64 = 0xffff_ffff_0000_0001
+
+priv fn queued_world() -> Works {
+    let works = two_countries(0x2200)
+    works.list(GAME + engine.world.GameState.STATES.offset, STATE_SLOTS, 2)
+    works.list(GAME + engine.world.GameState.PROVINCES.offset, STATE_SLOTS + 0x20, 2)
+    works.words(STATE_SLOTS, [0, SITE_STATE])
+    for (country, status) in [(FIRST_COUNTRY, QUEUE_STATUS), (SECOND_COUNTRY, QUEUE_STATUS + 0x800)] {
+        works.u64(country + engine.country.Country.PRODUCTION_STATUS.offset, status)
+        works.table(status, engine.equipment.ProductionStatus.VTABLE_RVA)
+        works.u64(status + engine.equipment.ProductionStatus.COUNTRY.offset, country)
+    }
+    works.list(QUEUE_STATUS + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, QUEUE, 2)
+    works.words(QUEUE, [BUILDER, RAILWAY])
+    put_line(mut works, BUILDER, BUILDING_LINE_VTABLE, BUILDER_NUMBER)
+    put_line(mut works, RAILWAY, RAILWAY_LINE_VTABLE, RAILWAY_NUMBER)
+    works.u64(BUILDER + LINE_BUILDING.offset, SITE)
+    works.i32(BUILDER + LINE_REPAIR_LEVELS.offset, 2)
+    works.i32(RAILWAY + RailwayProductionLine.BASE_LEVEL.offset, -5)
+    works.i32(RAILWAY + RailwayProductionLine.TARGET_LEVEL.offset, 7)
+    works.u8(RAILWAY + RAILWAY_COMPLETED.offset, 1)
+    works.i32(RAILWAY + RailwayProductionLine.CURRENT_SEGMENT.offset, -1)
+    works.i64(RAILWAY + RailwayProductionLine.REMAINING_COST.offset, 5_678_901_234)
+    works.list(RAILWAY + RailwayProductionLine.ROUTE.offset, QUEUE_ROUTE, 3)
+    works.numbers(QUEUE_ROUTE, [7, 4, 7])
+    works.table(SITE_STATE, engine.world.State.VTABLE_RVA)
+    works.u32(SITE_STATE + engine.world.State.ID.offset, 1)
+    works.table(SITE_STATUS, engine.world.ProvinceBuildings.VTABLE_RVA)
+    works.u32(SITE_STATUS + engine.world.ProvinceBuildings.FLAGS.offset, 0x102)
+    works.u32(SITE_STATUS + engine.world.ProvinceBuildings.ID.offset, 1)
+    works.u32(SITE_STATUS + engine.world.ProvinceBuildings.COUNTRY.offset, 0x8000_0001)
+    works.table(SITE, engine.world.Building.VTABLE_RVA)
+    works.u64(SITE + engine.world.Building.BUILDING_STATUS.offset, SITE_STATUS)
+    works.u32(SITE + engine.world.Building.TYPE_ID.offset, 123)
+    works.i16(SITE + engine.world.Building.LEVEL.offset, 9)
+    works.i16(SITE + engine.world.Building.HEALTHY_LEVEL.offset, -3)
+    works.global_bytes(INSTANT_CONSTRUCTION, [0])
+    works.global(INVALID_REFERENCE, [std.u64.MAX])
+    works.i32(GAME + engine.world.GameState.CURRENT_HOUR.offset, 120)
+    works
+}
+priv fn put_line(mut works: Works, at: u64, table: exe.Rva, id: u64) {
+    works.table(at, table)
+    works.u64(at + LINE_HANDLE.offset, id)
+    works.u64(at + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, QUEUE_STATUS)
+    works.i32(at + LINE_ACTIVE.offset, 27)
+    works.i64(at + LINE_COST.offset, 9_876_543_210)
+    works.i64(at + LINE_SPEED.offset, -4_321_098_765)
+    works.i64(at + LINE_PRODUCED.offset, 7_654_321_098)
+    works.i32(at + LINE_PRIORITY.offset, -9)
+    works.i32(at + engine.parts.ProductionLine.AMOUNT.offset, 50)
+    works.i32(at + LINE_CREATED.offset, 60_788_575)
+}
+
+priv struct Queued { buildings: Vec<BuildingProductionLineRow>, railways: Vec<RailwayProductionLineRow>, route: Vec<u32>, walk: BuildingProductionLineWalk }
+priv fn walked(works: Works) -> Queued {
+    let buildings: Vec<BuildingProductionLineRow> = []
+    let railways: Vec<RailwayProductionLineRow> = []
+    let route: Vec<u32> = [99]
+    let walk = provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { BuildingProductionLine.walk(GAME, mut buildings, mut railways, mut route) }
+    Queued { buildings, railways, route, walk }
+}
+
+test "a queue of both kinds keeps handles, signs and the way of the railway" {
+    let found = walked(queued_world())
+    assert found.walk == BuildingProductionLineWalk { buildings: .Rows(1), railways: .Rows(1) }
+    assert found.buildings == [BuildingProductionLineRow {
+        id: BUILDER_NUMBER, country: 5, queue_ordinal: 0, active_factories: 27, cost: 9_876_543_210, speed: -4_321_098_765, produced: 7_654_321_098, priority: -9, amount: 50, created_hour: 60_788_575
+        building_type: 123, target_flags: 0x102, target_location: 1, target_state: 1, target_country: 0x8000_0001, repair_levels: 2
+    }]
+    assert found.railways == [RailwayProductionLineRow {
+        id: RAILWAY_NUMBER, country: 5, queue_ordinal: 1, active_factories: 27, cost: 9_876_543_210, speed: -4_321_098_765, produced: 7_654_321_098, priority: -9, amount: 50, created_hour: 60_788_575
+        base_level: -5, target_level: 7, completed: 1, current_segment: -1, remaining_cost: 5_678_901_234, route_start: 1, route_len: 3
+    }]
+    assert found.route == [99, 7, 4, 7]
+}
+
+test "the repair of a railway gun has no row and counts in the queue" {
+    let works = queued_world()
+    works.list(QUEUE_STATUS + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, QUEUE, 3)
+    works.words(QUEUE, [BUILDER, GUN_REPAIR, RAILWAY])
+    works.table(GUN_REPAIR, GUN_REPAIR_LINE_VTABLE)
+    let found = walked(works)
+    assert found.walk == BuildingProductionLineWalk { buildings: .Rows(1), railways: .Rows(1) }
+    assert found.buildings[0].queue_ordinal == 0 && found.railways[0].queue_ordinal == 2
+}
+
+test "a broken target costs the buildings, an unknown kind of line both tables" {
+    let works = queued_world()
+    works.u64(BUILDER + LINE_BUILDING.offset, 0)
+    let found = walked(works)
+    assert found.walk == BuildingProductionLineWalk { buildings: .Unavailable(NO_TARGET), railways: .Rows(1) } && found.buildings.is_empty()
+    works.u64(BUILDER, 0)
+    let none = walked(works)
+    assert none.walk == BuildingProductionLineWalk { buildings: .Unavailable(ODD_LINE), railways: .Unavailable(ODD_LINE) } && none.railways.is_empty() && none.route == [99]
+    let stateless = queued_world()
+    stateless.i32(GAME + engine.world.GameState.STATES.offset + 12, 3)
+    let without = walked(stateless)
+    assert without.walk == BuildingProductionLineWalk { buildings: .Unavailable("construction target state array unreadable or invalid"), railways: .Rows(1) }
+}
+
+test "factories are counted by kind, building and repair, the damaged ones with them" {
+    let works = queued_world()
+    works.list(QUEUE_STATUS + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, QUEUE, 4)
+    works.words(QUEUE, [BUILDER, RAILWAY, GUN_REPAIR, SECOND_BUILDER])
+    works.table(GUN_REPAIR, GUN_REPAIR_LINE_VTABLE)
+    works.i32(GUN_REPAIR + LINE_ACTIVE.offset, 4)
+    works.i32(GUN_REPAIR + LINE_DAMAGED.offset, 1)
+    works.u64(GUN_REPAIR + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, QUEUE_STATUS)
+    put_line(mut works, SECOND_BUILDER, BUILDING_LINE_VTABLE, 44)
+    works.u64(SECOND_BUILDER + LINE_BUILDING.offset, SITE)
+    works.i32(SECOND_BUILDER + LINE_REPAIR_LEVELS.offset, 2)
+    works.i32(SECOND_BUILDER + LINE_ACTIVE.offset, 3)
+    let used: Vec<FactoryUse> = [FactoryUse { kind: 9, building_type: 9, repairing: false, factories: 9 }]
+    assert why(factories(works, mut used)) == ""
+    assert used == [
+        FactoryUse { kind: KIND_BUILDING, building_type: 123, repairing: true, factories: 30 }
+        FactoryUse { kind: KIND_RAILWAY, building_type: 0, repairing: false, factories: 27 }
+        FactoryUse { kind: KIND_GUN_REPAIR, building_type: 0, repairing: true, factories: 5 }
+    ]
+    // A line without factories is not even looked at.
+    works.i32(BUILDER + LINE_REPAIR_LEVELS.offset, 0)
+    works.i32(RAILWAY + LINE_ACTIVE.offset, 0)
+    works.u64(RAILWAY, 0)
+    assert why(factories(works, mut used)) == ""
+    assert used == [
+        FactoryUse { kind: KIND_BUILDING, building_type: 123, repairing: false, factories: 27 }
+        FactoryUse { kind: KIND_GUN_REPAIR, building_type: 0, repairing: true, factories: 5 }
+        FactoryUse { kind: KIND_BUILDING, building_type: 123, repairing: true, factories: 3 }
+    ]
+    works.u64(GUN_REPAIR + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, QUEUE_STATUS + 0x100)
+    assert why(factories(works, mut used)) == "construction line production status backlink mismatch"
+}
+priv fn factories(works: Works, mut used: Vec<FactoryUse>) -> Result<(), engine.memory.Refused> { provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try BuildingProductionLine.factory_use(QUEUE_STATUS, mut used) } }
+
+priv const BUILDER_IDENTITY: ConstructionIcSitesIdentity = ConstructionIcSitesIdentity { country: 5, building_type: 123, target_flags: 0x102, target_location: 1, target_state: 1, target_country: 0x8000_0001, route_first: .None, route_last: .None }
+priv const RAILWAY_IDENTITY: ConstructionIcSitesIdentity = ConstructionIcSitesIdentity { country: 5, building_type: 0, target_flags: 0, target_location: 0, target_state: 0, target_country: 0, route_first: .Some(7), route_last: .Some(7) }
+
+test "a count is told as it was before the game clears it" {
+    for count in [0, 1, std.i32.MAX, std.i32.MIN] {
+        let works = queued_world()
+        works.i32(BUILDER + engine.parts.ProductionLine.AMOUNT.offset, count)
+        provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+            assert (try ConstructionIcSites.count_reset(BUILDER)) == .Ok((BUILDER_NUMBER, count, .Some(BUILDER_IDENTITY)))
+            assert !(try ConstructionIcSites.count_reset(0)).is_ok() && !(try ConstructionIcSites.count_reset(RAILWAY)).is_ok()
+        }
+        // Without its production status the line has no name, and is told all the same.
+        provide { engine.memory.Memory.Recorded(works.torn([QUEUE_STATUS])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert (try ConstructionIcSites.count_reset(BUILDER)) == .Ok((BUILDER_NUMBER, count, .None)) }
+    }
+}
+
+test "a finished line is told with its hour, and whether a railway was cancelled" {
+    for (line, is_railway, flag) in [(BUILDER, false, 1u8), (RAILWAY, true, 0), (RAILWAY, true, 1)] {
+        let works = queued_world()
+        works.u8(RAILWAY + RAILWAY_COMPLETED.offset, flag)
+        let (number, identity) = if is_railway { (RAILWAY_NUMBER, RAILWAY_IDENTITY) } else { (BUILDER_NUMBER, BUILDER_IDENTITY) }
+        let told = ConstructionIcSitesCompletion { line: number, identity: .Some(identity), hour: 120, cancelled: is_railway && flag != 0 }
+        provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert (try ConstructionIcSites.completion(line, is_railway)) == .Ok(told) }
+        provide { engine.memory.Memory.Recorded(works.torn([QUEUE_STATUS])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert (try ConstructionIcSites.completion(line, is_railway)) == .Ok(ConstructionIcSitesCompletion { identity: .None, ..told }) }
+        provide { engine.memory.Memory.Recorded(works.torn([line + 3])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert why(try ConstructionIcSites.completion(line, is_railway)) == "construction completion line unreadable" }
+    }
+    let stationary = queued_world()
+    stationary.list(RAILWAY + RailwayProductionLine.ROUTE.offset, 0, 0)
+    provide { engine.memory.Memory.Recorded(stationary.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        let told = (try ConstructionIcSites.completion(RAILWAY, true)).ok()
+        assert told is .Some(event) && event.identity == .Some(ConstructionIcSitesIdentity { route_first: .None, route_last: .None, ..RAILWAY_IDENTITY })
+    }
+    for hole in [SITE + engine.world.Building.TYPE_ID.offset, FIRST_COUNTRY + engine.country.Country.PRODUCTION_STATUS.offset, SITE_STATE + engine.world.State.ID.offset] {
+        provide { engine.memory.Memory.Recorded(queued_world().torn([hole])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+            let told = (try ConstructionIcSites.completion(BUILDER, false)).ok()
+            assert told is .Some(event) && event.identity.is_none()
+        }
+    }
+}
+
+test "a line that was finished with its partner is checked against the queue it leaves" {
+    let works = queued_world()
+    works.i32(BUILDER + engine.parts.ProductionLine.AMOUNT.offset, 0)
+    works.i32(BUILDER + LINE_PRIORITY.offset, 0)
+    assert linked(works, [], QUEUE_STATUS) == .Ok(ConstructionIcSitesCompletion { line: BUILDER_NUMBER, identity: .Some(BUILDER_IDENTITY), hour: 120, cancelled: false })
+    assert why(linked(works, [], QUEUE_STATUS + 1)) == "linked construction completion owner mismatch"
+    assert why(linked(works, [GAME + engine.world.GameState.CURRENT_HOUR.offset], QUEUE_STATUS)) == "construction completion hour unreadable"
+    works.u64(QUEUE, BUILDER + 1)
+    assert why(linked(works, [], QUEUE_STATUS)) == "linked construction completion roster receiver mismatch"
+    works.i32(BUILDER + LINE_PRIORITY.offset, 2)
+    assert why(linked(works, [], QUEUE_STATUS)) == "linked construction completion roster index invalid"
+    works.i32(BUILDER + engine.parts.ProductionLine.AMOUNT.offset, 1)
+    assert why(linked(works, [], QUEUE_STATUS)) == "linked construction completion amount is not zero"
+}
+priv fn linked(works: Works, holes: [u64], status: u64) -> Result<ConstructionIcSitesCompletion, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try ConstructionIcSites.linked_completion(status, BUILDER) } }
+
+test "what the game is about to spend comes with the line's partner and the cheat" {
+    let works = queued_world()
+    works.i64(BUILDER + LINE_BANK.offset, 50_000)
+    works.u64(BUILDER + LINE_LINKED.offset, std.u64.MAX)
+    let plain = ConstructionIcSitesOperands { line: BUILDER_NUMBER, identity: .Some(BUILDER_IDENTITY), bank: 50_000, cost: 9_876_543_210, speed: -4_321_098_765, repair: false, partner: .None, instant: false }
+    for levels in [-1, 0, 2] {
+        works.i32(BUILDER + LINE_REPAIR_LEVELS.offset, levels)
+        assert spending(works, [], BUILDER, false) == .Ok(ConstructionIcSitesOperands { repair: levels > 0, ..plain })
+        assert spending(works, [QUEUE_STATUS], BUILDER, false) == .Ok(ConstructionIcSitesOperands { repair: levels > 0, identity: .None, ..plain })
+    }
+    works.u64(BUILDER + LINE_LINKED.offset, 9)
+    works.global_bytes(INSTANT_CONSTRUCTION, [1])
+    assert spending(works, [], BUILDER, false) == .Ok(ConstructionIcSitesOperands { repair: true, partner: .Some(9), instant: true, ..plain })
+    works.i64(RAILWAY + LINE_BANK.offset, 7)
+    assert spending(works, [PLANTED.base + INSTANT_CONSTRUCTION.at, PLANTED.base + INVALID_REFERENCE.at], RAILWAY, true) == .Ok(ConstructionIcSitesOperands { line: RAILWAY_NUMBER, identity: .Some(RAILWAY_IDENTITY), bank: 7, ..plain })
+}
+priv fn spending(works: Works, holes: [u64], line: u64, railway: bool) -> Result<ConstructionIcSitesOperands, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try ConstructionIcSites.operands(line, railway) } }
+
+test "a line's levels, and what its partner at the same building still builds" {
+    let works = queued_world()
+    put_line(mut works, SECOND_BUILDER, BUILDING_LINE_VTABLE, 44)
+    works.i32(SECOND_BUILDER + engine.parts.ProductionLine.AMOUNT.offset, -8)
+    works.list(SITE + engine.world.Building.PRIMARY_CONSTRUCTION_LINES.offset, QUEUE, 1)
+    works.list(SITE + engine.world.Building.SECONDARY_CONSTRUCTION_LINES.offset, QUEUE + 0x40, 1)
+    works.u64(QUEUE + 0x40, SECOND_BUILDER)
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        assert (try ConstructionIcSites.advance_levels(BUILDER)) == .Ok(AdvanceLevels { line: BUILDER_NUMBER, amount: 50, repair_levels: 2, level: 9, healthy_level: -3 })
+        assert (try ConstructionIcSites.linked_partner_amount(BUILDER, 44)) == .Ok(.Some(-8))
+        assert (try ConstructionIcSites.linked_partner_amount(BUILDER, BUILDER_NUMBER)) == .Ok(.Some(50))
+        assert (try ConstructionIcSites.linked_partner_amount(BUILDER, 45)) == .Ok(.None)
+        // Five events for the building, one for each province of the railway.
+        assert (try ConstructionIcSites.events_per_pass(GAME)) == .Ok(8)
+    }
+}
+
+test "a railway is built at once for the country that is looked at" {
+    for (playing, observed, is_instant) in [(5, 0u32, true), (6, 0, true), (7, 5, false), (0, 5, true), (-1, 6, true), (0, 7, false), (0, 0, false)] {
+        for flag in [0u8, 1] {
+            let works = queued_world()
+            works.global_bytes(INSTANT_CONSTRUCTION, [flag])
+            works.i32(GAME + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, playing)
+            works.u32(GAME + engine.world.GameState.OBSERVED_COUNTRY.offset, observed)
+            provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+                assert (try ConstructionIcSites.railway_instant(RAILWAY)) == .Ok(flag == 1 && is_instant)
+                assert (try ConstructionIcSites.railway_instant_owned(5)) == .Ok(flag == 1 && is_instant)
+            }
+        }
+    }
+    let works = queued_world()
+    provide { engine.memory.Memory.Recorded(works.torn([PLANTED.base + INSTANT_CONSTRUCTION.at])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert why(try ConstructionIcSites.railway_instant(RAILWAY)) == "construction output instant flag unreadable" }
+    works.global_bytes(INSTANT_CONSTRUCTION, [1])
+    works.i32(GAME + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, 6)
+    provide { engine.memory.Memory.Recorded(works.torn([COUNTRY_NUMBERS + 6 * 4])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert why(try ConstructionIcSites.railway_instant(RAILWAY)) == "construction output instant country link unreadable" }
+}

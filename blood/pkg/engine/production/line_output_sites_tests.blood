@@ -1,0 +1,216 @@
+/// What a hook on output reads of a line.
+namespace engine.production
+
+priv const OUTPUT_LINE: u64 = YARD + 0x100
+priv const OUTPUT_DESIGN: u64 = YARD + 0x400
+priv const OUTPUT_KIND: u64 = YARD + 0x1000
+priv const OUTPUT_STATUS: u64 = YARD + 0x1800
+priv const OUTPUT_SOURCES: u64 = YARD + 0x2000
+priv const OUTPUT_SOURCE: u64 = YARD + 0x2100
+priv const DESIGN_NUMBER: u64 = 0x99_0000_0046
+/// Where a design keeps its cost as a stat, and once more by itself.
+priv const COST_STAT: u64 = 0x368
+priv const WHOLE_COST: u64 = 0x3d0
+
+priv fn converting_line() -> Works {
+    let works = two_countries(0x3000)
+    works.u8(OUTPUT_LINE + engine.equipment.ProductionStatusEquipmentLine.CONVERSION.offset, 1)
+    works.u64(OUTPUT_LINE + LineOutputSites.LINE_VARIANT.offset, OUTPUT_DESIGN)
+    works.u64(OUTPUT_DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, OUTPUT_KIND)
+    works.u64(OUTPUT_DESIGN + engine.equipment.EquipmentVariantDesign.PARENT.original, 0x9_0000_0046)
+    works.u64(OUTPUT_LINE + CONVERSION_DATA.offset, OUTPUT_SOURCES)
+    works.i32(OUTPUT_LINE + CONVERSION_COUNT.offset, 2)
+    works.u64(OUTPUT_SOURCES, OUTPUT_SOURCE)
+    works.u64(OUTPUT_SOURCE + engine.parts.EquipmentConversionSource.SOURCE_VARIANT.offset, 0x2a_0000_0046)
+    works
+}
+priv fn converts(works: Works, holes: [u64]) -> Result<bool, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try LineOutputSites.converting(OUTPUT_LINE) } }
+priv fn converted_from(works: Works, holes: [u64]) -> Result<Option<u64>, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try LineOutputSites.conversion_source(OUTPUT_LINE) } }
+
+test "a line converts when it says so and other equipment can become its design" {
+    let works = converting_line()
+    assert converts(works, []) == .Ok(true)
+    assert !converts(works, [OUTPUT_LINE + engine.equipment.ProductionStatusEquipmentLine.CONVERSION.offset]).is_ok()
+    assert !converts(works, [OUTPUT_DESIGN + engine.equipment.EquipmentVariantDesign.PARENT.original]).is_ok()
+    works.i32(OUTPUT_DESIGN + engine.equipment.EquipmentVariant.ORIGIN_LINK.offset, 7)
+    assert converts(works, []) == .Ok(false)
+    works.i32(OUTPUT_KIND + engine.equipment.EquipmentType.CONVERT_FROM_COUNT.original, 1)
+    assert converts(works, []) == .Ok(true)
+
+    let without_parent = converting_line()
+    without_parent.u64(OUTPUT_DESIGN + engine.equipment.EquipmentVariantDesign.PARENT.original, 0)
+    assert converts(without_parent, []) == .Ok(false)
+    without_parent.u8(OUTPUT_KIND + engine.equipment.EquipmentType.CONVERSION_FAMILY.original, 1)
+    assert converts(without_parent, []) == .Ok(true)
+
+    let without_kind = converting_line()
+    without_kind.u64(OUTPUT_DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, 0)
+    assert !converts(without_kind, []).is_ok()
+    let without_design = converting_line()
+    without_design.u64(OUTPUT_LINE + LineOutputSites.LINE_VARIANT.offset, 0)
+    assert converts(without_design, []) == .Ok(false)
+    let ordinary = converting_line()
+    ordinary.u8(OUTPUT_LINE + engine.equipment.ProductionStatusEquipmentLine.CONVERSION.offset, 0)
+    assert converts(ordinary, []) == .Ok(false)
+}
+
+test "the first of a line's sources says what is converted, and a missing one is no source" {
+    let works = converting_line()
+    assert converted_from(works, []) == .Ok(.Some(0x2a_0000_0046))
+    assert !converted_from(works, [OUTPUT_LINE + CONVERSION_COUNT.offset]).is_ok() && !converted_from(works, [OUTPUT_SOURCES]).is_ok() && !converted_from(works, [OUTPUT_SOURCE + engine.parts.EquipmentConversionSource.SOURCE_VARIANT.offset]).is_ok()
+    works.u32(OUTPUT_SOURCE + engine.parts.EquipmentConversionSource.SOURCE_VARIANT.offset, 0x99)
+    assert why(converted_from(works, [])) == "production line conversion source is not an equipment variant"
+    works.u64(OUTPUT_SOURCE + engine.parts.EquipmentConversionSource.SOURCE_VARIANT.offset, 0)
+    assert converted_from(works, []) == .Ok(.None)
+    works.u64(OUTPUT_SOURCES, 0)
+    assert converted_from(works, []) == .Ok(.None)
+    works.i32(OUTPUT_LINE + CONVERSION_COUNT.offset, 0)
+    assert converted_from(works, [OUTPUT_SOURCES]) == .Ok(.None)
+    works.i32(OUTPUT_LINE + CONVERSION_COUNT.offset, -1)
+    assert !converted_from(works, []).is_ok()
+}
+
+/// Both cheats are off, and the first country is played.
+priv fn spending_world() -> Works {
+    let works = two_countries(0)
+    works.global_bytes(INSTANT_CONSTRUCTION, [0])
+    works.global_bytes(INSTANT_ARMY_TRAINING, [0])
+    works.i32(GAME + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, 5)
+    works
+}
+priv fn spends(works: Works, holes: [u64], country: u32, producer: u64, speed: i64) -> Result<(i64, i64), engine.memory.Refused> { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try LineOutputSites.applied_spending(country, producer, speed) } }
+
+test "a line spends its speed, or a cheat gives it" {
+    let works = spending_world()
+    for producer in 0..PRODUCER_KINDS { for speed in [std.i64.MIN, -1, 0, 125_001, std.i64.MAX] { assert spends(works, [], 5, producer, speed) == .Ok((speed, 0)) } }
+    let built = spending_world()
+    built.global_bytes(INSTANT_CONSTRUCTION, [255])
+    for producer in 0..PRODUCER_KINDS { assert spends(built, [PLANTED.base + INSTANT_ARMY_TRAINING.at, PLANTED.base + engine.world.GameState.SINGLETON_RVA.at], 5, producer, -123) == .Ok((0, -123)) }
+
+    // The cheat for units counts for ships and railway guns of the country that is looked at.
+    let trained = spending_world()
+    trained.global_bytes(INSTANT_ARMY_TRAINING, [1])
+    for producer in [1u64, 2] {
+        for country in [5u32, 6] { assert spends(trained, [], country, producer, 900_001) == .Ok((0, 900_001)) }
+        assert spends(trained, [], 7, producer, 900_001) == .Ok((900_001, 0))
+    }
+    for producer in [0u64, 3] { assert spends(trained, [], 5, producer, 900_001) == .Ok((900_001, 0)) }
+    trained.i32(GAME + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, -1)
+    trained.u32(GAME + engine.world.GameState.OBSERVED_COUNTRY.offset, 7)
+    assert spends(trained, [], 7, 1, 88) == .Ok((0, 88))
+    trained.u32(GAME + engine.world.GameState.OBSERVED_COUNTRY.offset, 0)
+    assert spends(trained, [], 7, 1, 88) == .Ok((88, 0))
+}
+
+test "what of the spending cannot be read is told by name" {
+    let works = spending_world()
+    assert why(spends(works, [], 5, 4, 1)) == "production output producer unsupported"
+    assert why(spends(works, [PLANTED.base + INSTANT_CONSTRUCTION.at], 5, 0, 1)) == "production output instant flag unreadable"
+    assert why(spends(works, [PLANTED.base + INSTANT_ARMY_TRAINING.at], 5, 1, 1)) == "production output instant army training flag unreadable"
+    works.global_bytes(INSTANT_ARMY_TRAINING, [1])
+    assert why(spends(works, [PLANTED.base + engine.world.GameState.SINGLETON_RVA.at], 5, 2, 1)) == "production output instant viewing state unreadable or null"
+    let observed = GAME + engine.world.GameState.OBSERVED_COUNTRY.offset
+    assert spends(works, [observed], 5, 1, 1) == .Ok((0, 1))
+    assert why(spends(works, [COUNTRY_NUMBERS + 6 * 4], 6, 1, 1)) == "production output instant country link unreadable"
+    works.i32(GAME + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, -1)
+    assert why(spends(works, [observed], 5, 1, 1)) == "production output instant viewing country unreadable"
+}
+
+priv fn owned_line(table: exe.Rva) -> Works {
+    let works = two_countries(0x3000)
+    works.table(OUTPUT_LINE, table)
+    works.u64(OUTPUT_LINE + 8, 0x11_0000_0021)
+    works.u64(OUTPUT_LINE + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, OUTPUT_STATUS)
+    works.table(OUTPUT_STATUS, engine.equipment.ProductionStatus.VTABLE_RVA)
+    works.u64(OUTPUT_STATUS + engine.equipment.ProductionStatus.COUNTRY.offset, FIRST_COUNTRY)
+    works.u64(FIRST_COUNTRY + engine.country.Country.PRODUCTION_STATUS.offset, OUTPUT_STATUS)
+    works
+}
+priv fn owner(works: Works, holes: [u64], line: u64) -> Result<u32, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try LineOutputSites.producing_country(line) } }
+
+test "a line belongs to the country of its production status" {
+    for table in [engine.parts.MilitaryProductionLine.VTABLE_RVA, engine.parts.NavalProductionLine.VTABLE_RVA, engine.parts.RailwayGunProductionLine.VTABLE_RVA, engine.parts.ShipRefitProductionLine.VTABLE_RVA] { assert owner(owned_line(table), [], OUTPUT_LINE) == .Ok(5) }
+    for (address, expected) in [
+        (OUTPUT_LINE, "production line vtable mismatch")
+        (OUTPUT_LINE + 8, "production line handle is null")
+        (OUTPUT_LINE + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, "production status vtable mismatch")
+        (OUTPUT_STATUS, "production status vtable mismatch")
+        (OUTPUT_STATUS + engine.equipment.ProductionStatus.COUNTRY.offset, "production status country unreadable or null")
+        (FIRST_COUNTRY, "production country vtable mismatch")
+        (FIRST_COUNTRY + engine.country.Country.ID.offset, "production country id is zero")
+        (FIRST_COUNTRY + engine.country.Country.PRODUCTION_STATUS.offset, "production country status mismatch")
+    ] {
+        let works = owned_line(engine.parts.MilitaryProductionLine.VTABLE_RVA)
+        assert !owner(works, [address + 3], OUTPUT_LINE).is_ok()
+        works.u64(address, 0)
+        assert why(owner(works, [], OUTPUT_LINE)) == expected
+    }
+    let works = owned_line(engine.parts.MilitaryProductionLine.VTABLE_RVA)
+    for line in [0, std.u64.MAX - 8] { assert !owner(works, [], line).is_ok() }
+}
+
+/// Nobody writes designs while a test reads them.
+priv struct Unwatched {}
+impl engine.equipment.StatWitness for Unwatched { fn quiet(_own: Unwatched) -> engine.equipment.QuietToken fails { engine.memory.Refused } { engine.equipment.QuietToken.new(1, 7) } }
+
+priv fn rocket_line(is_cheat: bool) -> Works {
+    let works = owned_line(RocketLine.VTABLE_RVA)
+    works.u64(OUTPUT_LINE + RocketLine.STATUS.offset, OUTPUT_STATUS)
+    works.u64(OUTPUT_LINE + RocketLine.VARIANT.offset, OUTPUT_DESIGN)
+    works.i64(OUTPUT_LINE + RocketLine.SPEED.offset, 175_003)
+    works.table(OUTPUT_DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    works.u64(OUTPUT_DESIGN + 8, DESIGN_NUMBER)
+    works.u64(OUTPUT_DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, OUTPUT_KIND)
+    works.u32(OUTPUT_DESIGN + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 41)
+    works.table(OUTPUT_KIND, engine.equipment.EquipmentType.VTABLE_RVA)
+    works.u32(OUTPUT_KIND + engine.equipment.EquipmentType.TOKEN.offset, 41)
+    works.global_bytes(INSTANT_CONSTRUCTION, [if is_cheat { 1u8 } else { 0 }])
+    works
+}
+priv fn put_cost(mut works: Works, cost: i64) {
+    works.i64(OUTPUT_KIND + engine.equipment.EquipmentType.BUILD_COST_IC.original, cost)
+    works.i64(OUTPUT_DESIGN + WHOLE_COST, cost)
+    works.i64(OUTPUT_DESIGN + COST_STAT, cost)
+}
+priv fn launch<A: engine.equipment.StatWitness>(works: Works, holes: [u64], witness: A) -> Option<RocketTick> { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { LineOutputSites.read_rocket_spending(OUTPUT_LINE, witness) } }
+priv const ROCKET_TICK: RocketTick = RocketTick { country: 5, variant: DESIGN_NUMBER, spent_raw: 0, instant_raw: 0, failure: .None }
+
+test "a rocket line spends its speed, and with the cheat at least the cost of a piece" {
+    for speed in [std.i64.MIN, -175_003, 0, 175_003, std.i64.MAX] {
+        let works = rocket_line(false)
+        works.i64(OUTPUT_LINE + RocketLine.SPEED.offset, speed)
+        assert launch(works, [OUTPUT_LINE + 8, OUTPUT_DESIGN + COST_STAT], Unwatched {}) == .Some(RocketTick { spent_raw: speed, ..ROCKET_TICK })
+        for cost in [std.i64.MIN, -950_009, 0, 950_009, std.i64.MAX] {
+            let cheat = rocket_line(true)
+            cheat.i64(OUTPUT_LINE + RocketLine.SPEED.offset, speed)
+            put_cost(mut cheat, cost)
+            assert launch(cheat, [], Unwatched {}) == .Some(RocketTick { instant_raw: std.num.max(speed, cost), ..ROCKET_TICK })
+        }
+    }
+    let nameless = rocket_line(false)
+    nameless.u64(OUTPUT_DESIGN + 8, 70)
+    assert launch(nameless, [], Unwatched {}) == .Some(RocketTick { variant: 70, spent_raw: 175_003, ..ROCKET_TICK })
+    nameless.u64(OUTPUT_LINE + RocketLine.VARIANT.offset, 0)
+    assert launch(nameless, [OUTPUT_LINE + RocketLine.STATUS.offset, PLANTED.base + INSTANT_CONSTRUCTION.at], Unwatched {}) == .None
+}
+
+test "what of a rocket line cannot be read is told, and never as nothing spent" {
+    let works = rocket_line(false)
+    for (hole, country, variant, failure) in [
+        (OUTPUT_LINE + RocketLine.STATUS.offset, 0u32, DESIGN_NUMBER, RocketFailure.Country)
+        (FIRST_COUNTRY + engine.country.Country.ID.offset, 0, DESIGN_NUMBER, RocketFailure.Country)
+        (OUTPUT_LINE + RocketLine.VARIANT.offset, 5, 0, RocketFailure.Design)
+        (OUTPUT_DESIGN, 5, 0, RocketFailure.Design)
+        (OUTPUT_LINE, 5, DESIGN_NUMBER, RocketFailure.Line)
+        (OUTPUT_LINE + RocketLine.SPEED.offset, 5, DESIGN_NUMBER, RocketFailure.Amount)
+        (PLANTED.base + INSTANT_CONSTRUCTION.at, 5, DESIGN_NUMBER, RocketFailure.Instant)
+    ] { assert launch(works, [hole], Unwatched {}) == .Some(RocketTick { country, variant, failure, ..ROCKET_TICK }) }
+    let cheat = rocket_line(true)
+    put_cost(mut cheat, 500_000)
+    let refused: Option<RocketTick> = .Some(RocketTick { failure: .Instant, ..ROCKET_TICK })
+    assert launch(cheat, [], engine.equipment.NoWitness {}) == refused
+    assert launch(cheat, [OUTPUT_DESIGN + COST_STAT], Unwatched {}) == refused
+    cheat.i64(OUTPUT_DESIGN + COST_STAT, 999_999)
+    assert launch(cheat, [], Unwatched {}) == refused
+    for raw in 0..7u8 { assert RocketFailure.from_raw(raw).reason().is_none() == (raw == 0) }
+}

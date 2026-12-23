@@ -1,0 +1,284 @@
+/// The international market: contracts, and what countries offer and agree on.
+namespace engine.production
+
+priv const MARKET: u64 = YARD
+priv const MARKET_STATUS: [u64; 2] = [YARD + 0x100, YARD + 0x200]
+priv const OWNED: u64 = YARD + 0x300
+priv const BY_SELLER: u64 = YARD + 0x340
+priv const BY_BUYER: u64 = YARD + 0x380
+priv const SOLD: u64 = YARD + 0x400
+priv const BOUGHT: u64 = YARD + 0x440
+priv const CONTRACTS: [u64; 2] = [YARD + 0x1000, YARD + 0x2000]
+
+/// Two contracts by which the first country sells to the second. The list has the higher number first.
+priv fn contracted_world() -> Works {
+    let works = two_countries(0x3000)
+    works.u64(GAME + engine.world.GameState.MARKET_MANAGER.offset, MARKET)
+    for i in 0..2u64 {
+        works.u64((if i == 0 { FIRST_COUNTRY } else { SECOND_COUNTRY }) + engine.country.Country.EQUIPMENT_MARKET_STATUS.offset, MARKET_STATUS[i])
+        works.u64(MARKET_STATUS[i] + MARKET_MANAGER.offset, MARKET)
+    }
+    works.list(MARKET, OWNED, 2)
+    // The lists by country have the places of the countries' slots: 1 for the first, 2 for the second.
+    works.list(MARKET + MARKET_SELLERS.offset, BY_SELLER, 3)
+    works.list(MARKET + MARKET_BUYERS.offset, BY_BUYER, 3)
+    works.list(BY_SELLER + MarketContractManager.COUNTRY_VECTOR_STRIDE, SOLD, 2)
+    works.list(BY_BUYER + 2 * MarketContractManager.COUNTRY_VECTOR_STRIDE, BOUGHT, 2)
+    for i in 0..2u64 {
+        for list in [OWNED, SOLD, BOUGHT] { works.u64(list + i * 8, CONTRACTS[i]) }
+        let contract = CONTRACTS[i]
+        works.table(contract, PurchaseContract.VTABLE_RVA)
+        works.u64(contract + PurchaseContract.ID_TYPE.offset, ((2 - i) << 32) | PurchaseContract.TYPE.to_u64())
+        works.u32(contract + PurchaseContract.SELLER.offset, 5)
+        works.u32(contract + PurchaseContract.BUYER.offset, 7)
+        works.i32(contract + PurchaseContract.SPEED.offset, 7)
+        works.i32(contract + PurchaseContract.CONVOYS_ASSIGNED.offset, 11)
+        works.i32(contract + PurchaseContract.CONVOYS_TOTAL.offset, 13)
+        works.i64(contract + PurchaseContract.EFFICIENCY.offset, 0x1_1234_5678)
+        works.i32(contract + PurchaseContract.DAYS.offset, 25)
+        works.i64(contract + PurchaseContract.FACTORY_PROGRESS.offset, std.i64.MAX)
+        works.i64(contract + PurchaseContract.EQUIPMENT_PROGRESS.offset, -123_456_789_012)
+        works.i64(contract + PurchaseContract.COLLECTED.offset, 0x2_1234_5678)
+        works.i32(contract + PurchaseContract.COMPLETED.offset, 2)
+    }
+    works
+}
+priv fn contracts(works: Works, holes: [u64]) -> Result<Vec<PurchaseContractRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        try {
+            let rows: Vec<PurchaseContractRow> = []
+            PurchaseContract.walk(GAME, mut rows)?
+            rows
+        }
+    }
+}
+
+test "contracts come by rising number with every amount as wide as the game has it" {
+    let rows = contracts(contracted_world(), []).ok() ?? []
+    let first = PurchaseContractRow {
+        id: (1u64 << 32) | 81, seller: 5, buyer: 7, speed: 7, convoys_assigned: 11, convoys_total: 13, route_efficiency_sum_raw: 0x1_1234_5678, route_days: 25
+        factory_cic_progress_raw: std.i64.MAX, equipment_transfer_progress_raw: -123_456_789_012, collected_raw: 0x2_1234_5678, completed_deliveries: 2
+    }
+    assert rows == [first, PurchaseContractRow { id: (2u64 << 32) | 81, ..first }]
+}
+
+test "a market without contracts still has to be the countries' own" {
+    let works = contracted_world()
+    works.list(MARKET, 0, 0)
+    assert contracts(works, []) == .Ok([])
+    works.u64(MARKET_STATUS[0] + MARKET_MANAGER.offset, 1)
+    assert !contracts(works, []).is_ok()
+    let odd = contracted_world()
+    odd.u32(MARKET + 12, std.u32.MAX)
+    assert !contracts(odd, []).is_ok()
+}
+
+test "a contract that a list lacks or doubles refuses them all, and foreign entries of a list do not matter" {
+    for (address, value) in [
+        (OWNED, 0u64)
+        (CONTRACTS[1], 0)
+        (BOUGHT + 8, CONTRACTS[0])
+        (CONTRACTS[1] + PurchaseContract.ID_TYPE.offset, (2u64 << 32) | 81)
+        (CONTRACTS[1] + PurchaseContract.ID_TYPE.offset, 1u64 << 32)
+        (MARKET_STATUS[1] + MARKET_MANAGER.offset, 1)
+    ] {
+        let works = contracted_world()
+        works.u64(address, value)
+        assert !contracts(works, []).is_ok()
+    }
+    assert !contracts(contracted_world(), [CONTRACTS[1] + PurchaseContract.COMPLETED.offset + 3]).is_ok()
+    let works = contracted_world()
+    works.list(BY_SELLER + MarketContractManager.COUNTRY_VECTOR_STRIDE, SOLD, 3)
+    works.u64(SOLD + 16, 0xdead_beef)
+    assert (contracts(works, []).ok() ?? []).len() == 2
+    works.u64(OWNED + 8, CONTRACTS[0])
+    assert why(contracts(works, [])) == "duplicate owned market contract id"
+}
+
+priv const POOL_AT: u64 = YARD + 0x100
+priv const POOL_ITEMS: u64 = YARD + 0x500
+priv const POOL_VARIANT: u64 = YARD + 0x800
+priv const POOL_KIND: u64 = YARD + 0x900
+priv const POOL_TRIGGER: u64 = YARD + 0xa00
+priv const PRICES_HEAD: u64 = YARD + 0xc00
+priv const PRICES: u64 = YARD + 0x1000
+
+priv fn put_pool(mut works: Works, at: u64, items: u64, amounts: [i64]) {
+    works.table(at, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    works.list(at + engine.equipment.EquipmentVariantPool.ITEMS.offset, items, amounts.len().to_u32())
+    for i in 0..amounts.len() {
+        works.u64(items + i * 16, POOL_VARIANT)
+        works.i64(items + i * 16 + 8, amounts[i])
+    }
+    works.table(POOL_VARIANT, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    works.u64(POOL_VARIANT + 8, (5000u64 << 32) | 70)
+}
+/// A tree of as many price levels as asked for, each the right child of the one before.
+priv fn put_prices(mut works: Works, at: u64, count: u64) {
+    works.words(at, [PRICES_HEAD, count])
+    let first = if count == 0 { PRICES_HEAD } else { PRICES }
+    works.words(PRICES_HEAD, [first, first, if count == 0 { PRICES_HEAD } else { PRICES + (count - 1) * 0x30 }])
+    works.u8(PRICES_HEAD + 0x19, 1)
+    for i in 0..count {
+        let node = PRICES + i * 0x30
+        works.words(node, [PRICES_HEAD, if i == 0 { PRICES_HEAD } else { node - 0x30 }, if i + 1 == count { PRICES_HEAD } else { node + 0x30 }])
+        works.u64(node + PriceNode.VARIANT.offset, ((i + 1) << 32) | 70)
+        works.u32(node + PriceNode.LEVEL.offset, (i % 3).to_u32())
+    }
+}
+priv fn put_subsidies(mut works: Works, at: u64) {
+    works.list(at, POOL_ITEMS, 2)
+    works.table(POOL_KIND, engine.equipment.EquipmentType.VTABLE_RVA)
+    works.u32(POOL_KIND + engine.equipment.EquipmentType.TOKEN.offset, 98765)
+    for i in 0..2u64 {
+        works.i64(POOL_ITEMS + i * SubsidyEntry.STRIDE, if i == 0 { 0 } else { -123456789 })
+        works.u64(POOL_ITEMS + i * SubsidyEntry.STRIDE + SubsidyEntry.ARCHETYPE.offset, POOL_KIND)
+    }
+    works.list(POOL_ITEMS + SubsidyEntry.COUNTRIES.offset, YARD + 0x700, 3)
+    works.numbers(YARD + 0x700, [5000, 7, 5000])
+    let second = POOL_ITEMS + SubsidyEntry.STRIDE
+    works.u8(second + SubsidyEntry.KIND.offset, SubsidyEntry.OF_TRIGGER)
+    works.u64(second + SubsidyEntry.TRIGGER.offset, POOL_TRIGGER)
+    works.table(POOL_TRIGGER, TRIGGER_VTABLE)
+    works.text(POOL_TRIGGER + TRIGGER_NAME, "mod_trigger", 0)
+}
+priv fn empty_draft() -> MarketLedgerDraft { MarketLedgerDraft { equipment: MarketLedgerPool { allow_zero: false, equipment: [] }, price_levels: [], subsidies: [] } }
+
+test "a pool keeps nothing, less than nothing and wide amounts in their order" {
+    let works = two_countries(0x2000)
+    put_pool(mut works, POOL_AT, POOL_ITEMS, [0, -9, std.i32.MAX.to_i64() + 17])
+    works.u8(POOL_AT + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, 1)
+    let pool = MarketLedgerPool { allow_zero: false, equipment: [MarketLedgerEquipment { variant: 1, amount_raw: 1 }] }
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } { assert why(try MarketLedger.pool(POOL_AT, mut pool)) == "" }
+    let variant = (5000u64 << 32) | 70
+    assert pool == MarketLedgerPool { allow_zero: true, equipment: [MarketLedgerEquipment { variant, amount_raw: 0 }, MarketLedgerEquipment { variant, amount_raw: -9 }, MarketLedgerEquipment { variant, amount_raw: std.i32.MAX.to_i64() + 17 }] }
+    provide { engine.memory.Memory.Recorded(works.torn([POOL_AT + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset])), exe.sites.Sites.Synthetic(PLANTED) } { assert why(try MarketLedger.pool(POOL_AT, mut pool)) == "market pool zero-entry flag unreadable" }
+    works.u32(POOL_VARIANT + 8, 71)
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } { assert !(try MarketLedger.pool(POOL_AT, mut pool)).is_ok() }
+}
+
+priv fn drafted(works: Works) -> Result<MarketLedgerDraft, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+        try {
+            let draft = empty_draft()
+            MarketLedger.draft(POOL_AT, mut draft)?
+            draft
+        }
+    }
+}
+priv fn subsidised_draft() -> Works {
+    let works = two_countries(0x2000)
+    put_subsidies(mut works, POOL_AT + MarketLedger.DRAFT_SUBSIDIES.offset)
+    put_pool(mut works, POOL_AT + MarketLedger.DRAFT_EQUIPMENT.offset, YARD + 0x600, [])
+    put_prices(mut works, POOL_AT + MarketLedger.DRAFT_PRICE_LEVELS.offset, 7)
+    works
+}
+
+test "subsidies go to named countries or to those a trigger finds" {
+    let draft = drafted(subsidised_draft()).ok() ?? empty_draft()
+    assert draft.subsidies == [
+        MarketLedgerSubsidy { cic_raw: 0, archetype: 98765, kind: 0, targets: [5000, 7, 5000], trigger: [] }
+        MarketLedgerSubsidy { cic_raw: -123456789, archetype: 98765, kind: 1, targets: [], trigger: std.bytes.of_str("mod_trigger").to_vec() }
+    ]
+    let odd = subsidised_draft()
+    odd.u8(POOL_ITEMS + SubsidyEntry.KIND.offset, 2)
+    assert why(drafted(odd)) == "market subsidy condition unsupported"
+    let foreign = subsidised_draft()
+    foreign.u64(POOL_TRIGGER, 0)
+    assert why(drafted(foreign)) == "market subsidy trigger vtable mismatch"
+}
+
+test "price levels are all kept, and an odd level or a torn tree refuses them" {
+    let draft = drafted(subsidised_draft()).ok() ?? empty_draft()
+    assert draft.price_levels.len() == 7
+    for i in 0..7u64 { assert draft.price_levels[i] == PriceLevel { variant: ((i + 1) << 32) | 70, level: (i % 3).to_i32() } }
+    let none = subsidised_draft()
+    put_prices(mut none, POOL_AT + MarketLedger.DRAFT_PRICE_LEVELS.offset, 0)
+    assert drafted(none) is .Ok(empty) && empty.price_levels.is_empty()
+    let odd = subsidised_draft()
+    odd.u32(PRICES + PriceNode.LEVEL.offset, 3)
+    assert why(drafted(odd)) == "market price level unsupported"
+    let torn = subsidised_draft()
+    torn.u64(PRICES + 0x30 + 8, PRICES_HEAD)
+    assert why(drafted(torn)) == "market price map traversal invalid"
+}
+
+test "a contract has the prices agreed on and the amounts asked for" {
+    let works = two_countries(0x2000)
+    let contract = POOL_AT
+    let handle = (5000u64 << 32) | PurchaseContract.TYPE.to_u64()
+    works.table(contract, PurchaseContract.VTABLE_RVA)
+    works.u64(contract + 8, handle)
+    let draft = contract + MarketLedger.DRAFT.offset
+    put_pool(mut works, draft, POOL_ITEMS, [99_999])
+    put_pool(mut works, draft + MarketLedger.DRAFT_EQUIPMENT.offset, POOL_ITEMS + 0x100, [1_200_000])
+    put_prices(mut works, draft + MarketLedger.DRAFT_PRICE_LEVELS.offset, 0)
+    let terms = empty_draft()
+    let agreed = MarketLedgerPool { allow_zero: false, equipment: [] }
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+        assert why(try MarketLedger.contract_terms(contract, handle, mut terms, mut agreed)) == ""
+        assert why(try MarketLedger.contract_terms(contract, handle + (1u64 << 32), mut terms, mut agreed)) == "market terms contract identity mismatch"
+    }
+    let variant = (5000u64 << 32) | 70
+    assert terms.equipment.equipment == [MarketLedgerEquipment { variant, amount_raw: 1_200_000 }] && agreed.equipment == [MarketLedgerEquipment { variant, amount_raw: 99_999 }]
+}
+
+test "the subsidies that a country has paid are not the sum of its grants" {
+    let works = two_countries(0x2000)
+    let status = YARD + 0x300
+    works.u64(FIRST_COUNTRY + engine.country.Country.EQUIPMENT_MARKET_STATUS.offset, status)
+    works.u64(status + MARKET_MANAGER.offset, 0x2800)
+    works.u64(status + MarketLedger.COUNTRY_BACKLINK.offset, FIRST_COUNTRY)
+    works.i64(status + MarketLedger.COUNTRY_SUBSIDY_TOTAL.offset, -123456)
+    let ledger = MarketLedgerCountry { country: 0, stockpile: MarketLedgerPool { allow_zero: false, equipment: [] }, price_levels: [], subsidies: [], subsidy_total_raw: 0, auto_send_market_access: true }
+    let country = engine.memory.Country { pointer: FIRST_COUNTRY, canonical_slot: 1, id: 5 }
+    let asked = MarketLedgerDemand { stockpile: false, price_levels: false, subsidies: true, automation: false }
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+        assert why(try MarketLedger.country(country, 0x2800, asked, mut ledger)) == ""
+        assert ledger.country == 5 && ledger.subsidies.is_empty() && ledger.subsidy_total_raw == -123456 && ledger.auto_send_market_access
+        assert why(try MarketLedger.country(country, 0x2801, asked, mut ledger)) == "market ledger country or manager backlink mismatch"
+        assert why(try MarketLedger.country(country, 0x2801, MarketLedgerDemand { subsidies: false, ..asked }, mut ledger)) == ""
+    }
+}
+
+/// 500 designs of one archetype, by the number of their kind, 250 in the first version and 250 in the second. The design asked
+/// for is another object than the one in the pool.
+priv fn sorted_pool(is_later: bool) -> (Works, u64) {
+    let more: u64 = if is_later { 8 } else { 0 }
+    let count: u64 = 500
+    let works = two_countries(0x5800 + (count + 1) * 0x800)
+    let archetype = YARD + 0x200
+    let groups = YARD + 0x100
+    let items = YARD + 0x1000
+    works.table(POOL_AT + 0x700, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    works.list(POOL_AT + 0x700 + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, groups, 1)
+    works.list(POOL_AT + 0x700 + engine.equipment.EquipmentVariantPool.ITEMS.offset, items, count.to_u32())
+    works.words(groups, [archetype, count << 32])
+    works.u32(archetype + engine.equipment.EquipmentType.ARCHETYPE_ID.original + more, 17)
+    for i in 0..count + 1 {
+        // The last one has the place of the 251st.
+        let at = YARD + 0x5000 + i * 0x800
+        let place = if i == count { 250 } else { i }
+        works.table(at, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+        works.u64(at + 8, ((i + 1) << 32) | 70)
+        let model = at + 0x400
+        works.u64(at + engine.equipment.EquipmentVariant.DEFINITION.original + more, model)
+        works.u8(at + engine.equipment.EquipmentVariant.VERSION.original + more, (place / 250).to_u8())
+        works.u32(at + engine.equipment.EquipmentVariant.CREATOR_LINK.offset, 5)
+        works.u32(at + engine.equipment.EquipmentVariant.ORIGIN_LINK.offset, 7)
+        works.u64(model + engine.equipment.EquipmentType.ARCHETYPE.original + more, archetype)
+        works.u32(model + engine.equipment.EquipmentType.ARCHETYPE_ID.original + more, (place % 250).to_u32())
+        if i < count { works.words(items + i * 16, [at, i]) }
+    }
+    (works, YARD + 0x5000 + count * 0x800)
+}
+
+test "a design is found in a sorted pool by its kind, version and countries" {
+    for is_later in [false, true] {
+        let (works, wanted) = sorted_pool(is_later)
+        provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(if is_later { PLANTED_LATER } else { PLANTED }), engine.memory.Known.Nothing } {
+            let found = try MarketLedger.selected_item(POOL_AT + 0x700, wanted)
+            assert found is .Ok(row) && row.source_ordinal == 250 && row.amount_raw == 250 && row.variant_handle >> 32 == 251
+        }
+    }
+}

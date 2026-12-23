@@ -1,0 +1,311 @@
+/// Railways between made-up provinces, and the infrastructure of made-up states.
+namespace engine.production
+
+priv const RAILS: u64 = YARD
+priv const RAIL_SLOTS: u64 = YARD + 0x100
+
+/// Provinces with railways: each has an info, a building and a list of all its neighbours in the definition.
+priv struct Railways { works: Works, count: u64, neighbours: u64 }
+priv fn Railways.province(rails: Railways, id: u64) -> u64 { RAIL_SLOTS + (rails.count + 1) * 16 + (id - 1) * 0x700 }
+priv fn Railways.definition(rails: Railways, id: u64) -> u64 { rails.province(id) + 0x300 }
+priv fn Railways.info(rails: Railways, id: u64) -> u64 { rails.province(id) + 0x400 }
+priv fn Railways.building(rails: Railways, id: u64) -> u64 { rails.province(id) + 0x480 }
+priv fn Railways.pairs(rails: Railways, id: u64) -> u64 { rails.province(1) + rails.count * 0x700 + (id - 1) * rails.neighbours * 12 }
+priv fn Railways.levels(rails: Railways, id: u64) -> u64 { rails.pairs(id) + rails.neighbours * 8 }
+priv fn Railways.new(count: u64, neighbours: u64) -> Railways {
+    let rails = Railways { works: two_countries(0x100 + (count + 1) * 16 + count * (0x700 + neighbours * 12)), count, neighbours }
+    rails.works.u64(GAME + engine.world.GameState.RAIL_MANAGER.offset, RAILS)
+    rails.works.table(RAILS, MANAGER_VTABLE)
+    rails.works.list(RAILS + engine.parts.RailwayManager.PROVINCE_INFO_TABLE.offset, RAIL_SLOTS, count.to_u32() + 1)
+    rails.works.list(GAME + engine.world.GameState.PROVINCES.offset, RAIL_SLOTS + (count + 1) * 8, count.to_u32() + 1)
+    for id in 1..=count {
+        let (province, definition) = (rails.province(id), rails.definition(id))
+        rails.works.u64(RAIL_SLOTS + (count + 1 + id) * 8, province)
+        rails.works.table(province, engine.world.Province.VTABLE_RVA)
+        rails.works.u32(province + engine.world.Province.ID.offset, id.to_u32())
+        rails.works.u64(province + engine.world.Province.DEFINITION.offset, definition)
+        rails.works.u32(definition + engine.world.ProvinceDefinition.ID.offset, id.to_u32())
+        rails.works.u32(definition + engine.world.ProvinceDefinition.NEIGHBOUR_COUNT.offset, neighbours.to_u32())
+    }
+    rails
+}
+/// Gives a province railways to these neighbours, and levels to the neighbours by their place in the definition.
+priv fn Railways.lay(mut rails: Railways, id: u64, pairs: [(i32, i32)], levels: [i32]) {
+    let info = rails.info(id)
+    rails.works.u64(RAIL_SLOTS + id * 8, info)
+    rails.works.table(info, INFO_VTABLE)
+    rails.works.u64(info + INFO_DEFINITION.offset, rails.definition(id))
+    rails.works.u64(info + INFO_BUILDING_STATUS.offset, rails.province(id) + engine.world.Province.BUILDING_STATUS.offset)
+    rails.works.list(info + INFO_PAIRS.offset, rails.pairs(id), pairs.len().to_u32())
+    for i in 0..pairs.len() {
+        rails.works.i32(rails.pairs(id) + i * 8, pairs[i].0)
+        rails.works.i32(rails.pairs(id) + i * 8 + 4, pairs[i].1)
+    }
+    rails.works.list(info + INFO_LEVELS.offset, rails.levels(id), levels.len().to_u32())
+    for i in 0..levels.len() { rails.works.i32(rails.levels(id) + i * 4, levels[i]) }
+}
+priv fn Railways.build(mut rails: Railways, id: u64, level: i16, healthy: i16) {
+    let building = rails.building(id)
+    rails.works.u64(rails.info(id) + INFO_BUILDING.offset, building)
+    rails.works.table(building, engine.world.Building.VTABLE_RVA)
+    rails.works.u64(building + engine.world.Building.BUILDING_STATUS.offset, rails.province(id) + engine.world.Province.BUILDING_STATUS.offset)
+    rails.works.i16(building + engine.world.Building.LEVEL.offset, level)
+    rails.works.i16(building + engine.world.Building.HEALTHY_LEVEL.offset, healthy)
+    rails.works.i64(building + engine.world.Building.PARTIAL_HEALTH.offset, 5_000_000)
+}
+/// Province 1 has railways to 2 and 3 with a damaged building, province 3 has one to 1 and waits after a change of hands.
+priv fn three_provinces() -> Railways {
+    let rails = Railways.new(3, 3)
+    rails.lay(1, [(2, 7), (3, std.i32.MAX)], [0, 5, std.i32.MIN])
+    rails.lay(3, [(1, std.i32.MIN)], [])
+    rails.works.u32(rails.definition(3) + engine.world.ProvinceDefinition.NEIGHBOUR_COUNT.offset, 0)
+    rails.works.i32(rails.info(3) + INFO_COOLDOWN.offset, std.i32.MAX)
+    rails.build(1, 4, 2)
+    rails
+}
+
+priv struct Laid { outcomes: RailwayManagerOutcomes, rows: RailRows }
+priv fn laid(rails: Railways, holes: [u64]) -> Laid {
+    let rows = RailRows.new()
+    let outcomes = provide { engine.memory.Memory.Recorded(rails.works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { RailwayManager.walk_with_selection(GAME, mut rows) }
+    Laid { outcomes, rows }
+}
+priv fn health(level: i16, healthy: i16, partial: Option<i64>) -> Result<Option<game.values.railways.RailwayBuildingState>, engine.memory.Refused> { .Ok(.Some(game.values.railways.RailwayBuildingState { building: .Some(game.values.railways.RailwayBuildingHealth { level, healthy, partial }) })) }
+
+test "railways lead both ways, each with its own level, and a building says how sound they are" {
+    let rails = three_provinces()
+    let found = laid(rails, [])
+    assert found.outcomes == RailwayManagerOutcomes { provinces: .Rows(2), edges: .Rows(3), buildings: .Rows(2) }
+    assert found.rows.cooldowns == [ProvinceRailwayInfoRow { province: 1, cooldown_ticks: 0, building_bound: true }, ProvinceRailwayInfoRow { province: 3, cooldown_ticks: std.i32.MAX, building_bound: false }]
+    assert found.rows.edges == [RailNeighborRow { from_province: 1, to_province: 2, level: 7 }, RailNeighborRow { from_province: 1, to_province: 3, level: std.i32.MAX }, RailNeighborRow { from_province: 3, to_province: 1, level: std.i32.MIN }]
+    assert found.rows.levels == [0, 5, std.i32.MIN]
+    assert found.rows.buildings == [
+        RailwayBuildingRow { province: 1, building: health(4, 2, .Some(5_000_000)), selection: SelectionRow { levels: .Ok(LevelSpan { first: 0, len: 3, positive: true }), pair_count: .Ok(2), building_level: .Ok(.Some(.Some(4))) } }
+        RailwayBuildingRow { province: 3, building: .Ok(.None), selection: SelectionRow { levels: .Ok(LevelSpan { first: 3, len: 0, positive: false }), pair_count: .Ok(1), building_level: .Ok(.None) } }
+    ]
+}
+
+test "a building that cannot be read costs its own row, a cooldown or a list of railways its own table" {
+    let rails = three_provinces()
+    let whole = laid(rails, [])
+    let broken = laid(rails, [rails.building(1) + engine.world.Building.PARTIAL_HEALTH.offset])
+    assert broken.outcomes == whole.outcomes && broken.rows.edges == whole.rows.edges && why(broken.rows.buildings[0].building.clone()) == "fresh railway partial health unreadable" && broken.rows.buildings[1] == whole.rows.buildings[1]
+    let timeless = laid(rails, [rails.info(3) + INFO_COOLDOWN.offset])
+    assert timeless.outcomes == RailwayManagerOutcomes { provinces: .Unavailable(NO_COOLDOWN), edges: .Rows(3), buildings: .Rows(2) } && why(timeless.rows.buildings[1].building.clone()) == NO_COOLDOWN
+    // The count is known although the list is not, or makes no sense.
+    for (count, holes) in [(2, [rails.info(1) + INFO_PAIRS.offset + 1]), (-1, [])] {
+        let odd = three_provinces()
+        for i in 0..3u64 { odd.works.i32(odd.levels(1) + i * 4, 0) }
+        odd.works.i32(odd.info(1) + INFO_PAIRS.offset + 12, count)
+        let found = laid(odd, holes)
+        assert found.outcomes.provinces == .Rows(2) && found.outcomes.edges == .Unavailable(NO_NEIGHBOURS) && !found.rows.buildings[0].building.is_ok()
+        if holes.is_empty() { assert found.rows.buildings[0].selection.pair_count == .Ok(count) && found.rows.buildings[0].selection.building_level == .Ok(.Some(.Some(4))) }
+    }
+}
+
+test "no railways at all are known to be none" {
+    let rails = three_provinces()
+    for id in [1u64, 3] { rails.works.list(rails.info(id) + INFO_PAIRS.offset, 0, 0) }
+    assert laid(rails, []).outcomes.edges == .Rows(0)
+    rails.works.words(RAIL_SLOTS, [0, 0, 0, 0])
+    assert laid(rails, []).outcomes == RailwayManagerOutcomes { provinces: .Rows(0), edges: .Rows(0), buildings: .Rows(0) }
+}
+
+test "a manager or a province that does not fit together refuses all three tables" {
+    let rails = three_provinces()
+    for (address, value) in [
+        (GAME + engine.world.GameState.RAIL_MANAGER.offset, 0u64)
+        (RAILS, 0)
+        (RAILS + engine.parts.RailwayManager.PROVINCE_INFO_TABLE.offset + 8, 3u64 << 32 | 4)
+        (rails.definition(1) + engine.world.ProvinceDefinition.ID.offset, 3)
+        (rails.info(1), 0)
+        (rails.info(1) + INFO_DEFINITION.offset, rails.definition(1) + 3)
+        (rails.info(1) + INFO_BUILDING_STATUS.offset, rails.province(2) + engine.world.Province.BUILDING_STATUS.offset)
+        (rails.province(1) + engine.world.Province.ID.offset, 3)
+    ] {
+        let odd = three_provinces()
+        odd.works.u64(address, value)
+        let found = laid(odd, [])
+        assert found.outcomes.provinces is .Unavailable(_) && found.outcomes.edges == found.outcomes.provinces && found.outcomes.buildings == found.outcomes.provinces
+        assert found.rows.cooldowns.is_empty() && found.rows.edges.is_empty() && found.rows.buildings.is_empty() && found.rows.levels.is_empty()
+    }
+}
+
+test "neighbours come by rising number, and none is the province itself" {
+    for (pairs, is_right) in [([(2, 1), (3, 1)], true), ([(3, 1), (2, 1)], false), ([(2, 1), (2, 1)], false), ([(1, 1), (3, 1)], false), ([(0, 1), (3, 1)], false), ([(-2, 1), (3, 1)], false)] {
+        let rails = Railways.new(3, 3)
+        rails.lay(1, pairs, [0, 0, 0])
+        let found = laid(rails, [])
+        assert found.outcomes.edges == (if is_right { engine.memory.Outcome.Rows(2) } else { engine.memory.Outcome.Unavailable("rail neighbors duplicate, unsorted or invalid") }) && found.outcomes.provinces == .Rows(1)
+    }
+}
+
+/// 200 provinces with railways to the first `pairs` others.
+priv fn many_provinces(pairs: u64, levels: u64) -> Railways {
+    let count: u64 = 200
+    let rails = Railways.new(count, levels)
+    for id in 1..=count {
+        let others: Vec<(i32, i32)> = [(other.to_i32(), other.to_i32() - 2) for other in 1..=pairs + 1 if other != id]
+        rails.lay(id, others[..pairs], [i.to_i32() - 2 for i in 0..levels])
+        rails.build(id, 1, 1)
+    }
+    rails
+}
+
+test "batches of provinces and of neighbours join without a seam" {
+    for (pairs, levels) in [(1u64, 1u64), (3, 7), (70, 70)] {
+        let found = laid(many_provinces(pairs, levels), [])
+        assert found.outcomes == RailwayManagerOutcomes { provinces: .Rows(200), edges: .Rows(200 * pairs), buildings: .Rows(200) }
+        let last = found.rows.buildings[199]
+        assert found.rows.cooldowns[199].province == 200 && last.selection.levels == .Ok(LevelSpan { first: 199 * levels, len: levels, positive: levels > 3 })
+        assert found.rows.levels[199 * levels..] == [i.to_i32() - 2 for i in 0..levels]
+        assert found.rows.edges[200 * pairs - 1] == RailNeighborRow { from_province: 200, to_province: pairs.to_u32(), level: pairs.to_i32() - 2 }
+    }
+}
+
+/// Keeps every third province, and the batch that begins at 64.
+priv struct KeptRails { rows: RailRows, asked: u64 = 0, held: u64 = 0, whole: u64 = 0, broken: u64 = 0, batches: u64 = 0 }
+impl RailCarry for KeptRails {
+    fn tables(mut _own: KeptRails, header: RailHeader) { assert header.manager == RAILS && header.rail.count == header.provinces.count }
+    fn push_batch(mut own: KeptRails, first: u32, count: u32, mut rows: RailRows) -> bool {
+        if first != 64 { return false }
+        assert count == 64
+        for id in 64..128u32 { rows.cooldowns.push(ProvinceRailwayInfoRow { province: id, cooldown_ticks: 9, building_bound: true }) }
+        own.held += 64
+        true
+    }
+    fn plan(mut own: KeptRails, location: RailLocation) -> (u64, bool) {
+        own.asked += 1
+        (location.province.to_u64(), location.province % 3 == 0)
+    }
+    fn push_held(mut own: KeptRails, token: u64, mut rows: RailRows) {
+        own.held += 1
+        rows.edges.push(RailNeighborRow { from_province: token.to_u32(), to_province: 1000, level: 1 })
+        rows.buildings.push(own.rows.buildings[0].clone())
+    }
+    fn read(mut own: KeptRails, token: u64, rows: RailRows, place: Option<RailInfoRows>) {
+        if place is .Some(found) {
+            own.whole += 1
+            assert rows.edges[found.edges_start..].len() == 3 && rows.levels[found.levels_start..].len() == 7 && rows.buildings[rows.buildings.len() - 1].province == token.to_u32()
+        } else { own.broken += 1 }
+    }
+    fn end_batch(mut own: KeptRails) { own.batches += 1 }
+}
+
+test "what somebody keeps of the railways takes its place among the rows" {
+    let rails = many_provinces(3, 7)
+    let own = KeptRails { rows: laid(rails, []).rows }
+    let rows = RailRows.new()
+    // Something of province 1 is missing.
+    provide { engine.memory.Memory.Recorded(rails.works.torn([rails.info(1) + INFO_LEVELS.offset])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { let _ = RailwayManager.walk_with_selection_carried(GAME, mut rows, mut own) }
+    let kept: u64 = 21 + 24
+    assert own.asked == 200 - 64 && own.held == 64 + kept && own.broken == 1 && own.whole == 200 - 64 - kept - 1 && own.batches == 3
+    assert rows.cooldowns.len() == 200 && rows.cooldowns[63].cooldown_ticks == 9 && rows.edges.len() == kept + (200 - 64 - kept) * 3
+    assert rows.edges[6].to_province == 1000
+}
+
+test "the provinces that wait are a list of numbers" {
+    let rails = three_provinces()
+    rails.works.list(RAILS + COOLDOWN_PROVINCES.offset, rails.levels(3), 2)
+    rails.works.numbers(rails.levels(3), [3, 9])
+    let ids: Vec<u32> = [7]
+    provide { engine.memory.Memory.Recorded(rails.works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert why(try RailwayManager.cooldown_list(GAME, mut ids)) == "" && ids == [3, 9] }
+    rails.works.u64(RAILS, 1)
+    provide { engine.memory.Memory.Recorded(rails.works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert why(try RailwayManager.cooldown_list(GAME, mut ids)) == "rail manager vtable mismatch" && ids.is_empty() }
+}
+
+priv fn share(rails: Railways, holes: [u64], from: u64, to: u64) -> Result<i64, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(rails.works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try railway_percentage(GAME, rails.province(from), rails.province(to)) } }
+
+test "a train goes by the level of its way, less the damage, and not while the province waits" {
+    let rails = three_provinces()
+    rails.works.global(BEST_RAILWAY, [5])
+    let partial = rails.building(1) + engine.world.Building.PARTIAL_HEALTH.offset
+    assert share(rails, [], 1, 2) == .Ok(87_500) && !share(rails, [partial], 1, 2).is_ok()
+    rails.works.i32(rails.info(1) + INFO_COOLDOWN.offset, -1)
+    assert share(rails, [], 1, 2) == .Ok(87_500)
+    rails.works.i32(rails.info(1) + INFO_COOLDOWN.offset, 1)
+    assert share(rails, [rails.info(1) + INFO_PAIRS.offset], 1, 2) == .Ok(0) && share(rails, [], 2, 1) == .Ok(0)
+    rails.works.i32(rails.info(1) + INFO_COOLDOWN.offset, 0)
+    rails.works.global(BEST_RAILWAY, [0])
+    assert share(rails, [], 1, 2) == .Ok(0)
+    rails.works.global(BEST_RAILWAY, [5])
+    rails.works.u64(rails.info(1) + INFO_BUILDING.offset, 0)
+    assert share(rails, [], 1, 2) == .Ok(0)
+    rails.works.u64(rails.info(1) + INFO_BUILDING_STATUS.offset, 0)
+    assert why(share(rails, [], 1, 2)) == "ETA railway province backlink mismatch"
+}
+
+priv const BUILDING_KINDS: u64 = YARD
+priv const INFRASTRUCTURE: u64 = YARD + 0x400
+priv const KIND_LIST: u64 = YARD + 0x800
+priv fn built_state(i: u64) -> u64 { YARD + 0x1000 + i * 0x600 }
+/// Four states whose infrastructure has the level 4, of which 2 are sound.
+priv fn built_states() -> Works {
+    let works = two_countries(0x1000 + 4 * 0x600)
+    works.global(engine.parts.BuildingDatabase.SINGLETON_RVA, [BUILDING_KINDS])
+    works.global(DEFAULT_MAXIMUM, [5])
+    works.u64(BUILDING_KINDS + DATABASE_INFRASTRUCTURE.offset, INFRASTRUCTURE)
+    works.list(BUILDING_KINDS + engine.parts.BuildingDatabase.TEMPLATES.offset, KIND_LIST, 2)
+    works.u64(KIND_LIST + 8, INFRASTRUCTURE)
+    works.u8(INFRASTRUCTURE + engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset, 1)
+    works.u32(INFRASTRUCTURE + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, 1)
+    works.u32(INFRASTRUCTURE + engine.parts.BuildingTemplate.TYPE_ID.offset, 71)
+    works.i32(INFRASTRUCTURE + TEMPLATE_PROVINCE_MAXIMUM.offset, 4)
+    works.i32(INFRASTRUCTURE + TEMPLATE_STATE_MAXIMUM.offset, 8)
+    for i in 0..4u64 {
+        let state = built_state(i)
+        let (status, building, lists) = (state + engine.world.State.BUILDING_STATUS.offset, state + 0x300, state + 0x580)
+        works.table(status, engine.world.ProvinceBuildings.VTABLE_RVA)
+        works.list(status + engine.world.ProvinceBuildings.BUILDING_INDICES.offset, lists, 2)
+        works.list(status + engine.world.ProvinceBuildings.BUILDINGS.offset, lists + 8, 1)
+        works.u64(lists + 8, building)
+        works.table(building, engine.world.Building.VTABLE_RVA)
+        works.u64(building + engine.world.Building.BUILDING_STATUS.offset, status)
+        works.u64(building + engine.world.Building.TEMPLATE.offset, INFRASTRUCTURE)
+        works.u32(building + engine.world.Building.TYPE_ID.offset, 71)
+        works.i16(building + engine.world.Building.LEVEL.offset, 4)
+        works.i16(building + engine.world.Building.HEALTHY_LEVEL.offset, 2)
+    }
+    works
+}
+priv fn state_shares(works: Works, holes: [u64], count: u64) -> Vec<Result<i64, engine.memory.Refused>> {
+    let rows: Vec<StateFractionRow> = []
+    let sources = [engine.world.StateSource { pointer: built_state(i), id: i.to_u32() + 1 } for i in 0..count]
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { RailwayManagerFreshInputs.state_fractions_carried(sources, mut rows) { _place => .None } }
+    [row.fraction.clone() for row in rows]
+}
+
+test "infrastructure is the sound levels by the most there may be, as the kind says it for provinces, states or neither" {
+    for (of_province, of_state, else_, healthy, expected) in [(4, 8, 5, 2, 50_000i64), (0, 8, 5, 2, 25_000), (0, -2, 5, 2, 40_000), (0, 0, -5, -2, 40_000), (0, 0, 0, 2, 0xffff_ffff)] {
+        let works = built_states()
+        works.i32(INFRASTRUCTURE + TEMPLATE_PROVINCE_MAXIMUM.offset, of_province)
+        works.i32(INFRASTRUCTURE + TEMPLATE_STATE_MAXIMUM.offset, of_state)
+        works.global(DEFAULT_MAXIMUM, [else_.to_u32().to_u64()])
+        works.i16(built_state(0) + 0x300 + engine.world.Building.HEALTHY_LEVEL.offset, healthy.to_i16())
+        assert state_shares(works, [], 1) == [.Ok(expected)]
+    }
+}
+
+test "a state without infrastructure has none, whatever else cannot be read" {
+    let works = built_states()
+    let maximum = INFRASTRUCTURE + TEMPLATE_PROVINCE_MAXIMUM.offset
+    works.list(built_state(1) + engine.world.State.BUILDING_STATUS.offset + engine.world.ProvinceBuildings.BUILDING_INDICES.offset, 0, 0)
+    works.i32(built_state(2) + 0x584, -1)
+    works.u64(built_state(3) + 0x588, 0)
+    let shares = state_shares(works, [maximum], 4)
+    assert !shares[0].is_ok() && shares[1..].to_vec() == [.Ok(0), .Ok(0), .Ok(0)]
+    works.u8(INFRASTRUCTURE + engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset, 0)
+    assert state_shares(works, [maximum], 4) == [.Ok(0), .Ok(0), .Ok(0), .Ok(0)]
+}
+
+test "a foreign building costs its state, a broken database all of them" {
+    let works = built_states()
+    for share in state_shares(works, [INFRASTRUCTURE + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset], 2) { assert !share.is_ok() }
+    works.u64(built_state(0) + 0x300 + engine.world.Building.TEMPLATE.offset, 0)
+    let shares = state_shares(works, [], 2)
+    assert why(shares[0].clone()) == "ETA infrastructure building identity mismatch" && shares[1] == .Ok(50_000)
+    let rows: Vec<StateFractionRow> = []
+    let sources = [engine.world.StateSource { pointer: built_state(0), id: 1 }, engine.world.StateSource { pointer: 0, id: 2 }]
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { RailwayManagerFreshInputs.state_fractions_carried(sources, mut rows) { place => if place == 0 { .Some(.Ok(7)) } else { .None } } }
+    assert rows == [StateFractionRow { state: 1, fraction: .Ok(7) }, StateFractionRow { state: 2, fraction: .Err(engine.memory.Refused { why: "ETA infrastructure state identity mismatch" }) }]
+}

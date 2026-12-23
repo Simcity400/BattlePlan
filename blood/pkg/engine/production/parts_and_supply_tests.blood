@@ -1,0 +1,171 @@
+/// The modules and upgrades of designs, supply that is cut off, and what supply knows of provinces.
+namespace engine.production
+
+priv const DESIGN: u64 = 0x1000
+priv const DESIGN_ENTRIES: u64 = 0x1180
+priv const PART: u64 = 0x1200
+
+priv fn equipped_design() -> Works {
+    let works = Works.new(DESIGN, 0x300)
+    works.table(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    works.u64(DESIGN + 8, 0x8000_0000_0000_0046)
+    works
+}
+priv fn upgraded_design() -> Works {
+    let works = equipped_design()
+    let upgrades = DESIGN + engine.equipment.EquipmentVariant.UPGRADES.offset
+    works.table(upgrades, engine.parts.EquipmentUpgradesInstance.VTABLE_RVA)
+    works.list(upgrades + engine.parts.EquipmentUpgradesInstance.ENTRIES.offset, DESIGN_ENTRIES, 1)
+    works.words(DESIGN_ENTRIES, [PART, 0xcece_cece_cece_ceff])
+    works.table(PART, engine.parts.EquipmentUpgrade.VTABLE_RVA)
+    works.i32(PART + UPGRADE_TOKEN.offset, std.i32.MIN)
+    works
+}
+priv fn upgrades(works: Works, holes: [u64]) -> Result<Vec<EquipmentUpgradesInstanceRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED) } {
+        try {
+            let rows: Vec<EquipmentUpgradesInstanceRow> = []
+            EquipmentUpgradesInstance.walk([engine.equipment.RegistryRow.read(DESIGN)?], mut rows)?
+            rows
+        }
+    }
+}
+
+test "an upgrade has its keyword and its level without the bytes behind it" {
+    let works = upgraded_design()
+    assert upgrades(works, [PART + 0x18]) == .Ok([EquipmentUpgradesInstanceRow { variant: 0x8000_0000_0000_0046, source_ordinal: 0, definition_token: std.i32.MIN, definition_pointer: PART, level: 255 }])
+    assert why(upgrades(works, [PART + 11])) == "upgrade definition identity unreadable"
+    works.u64(PART, 1)
+    assert why(upgrades(works, [])) == "upgrade definition vtable mismatch"
+    let list = DESIGN + engine.equipment.EquipmentVariant.UPGRADES.offset
+    works.u32(list + engine.parts.EquipmentUpgradesInstance.ENTRIES.offset + 12, 0)
+    assert upgrades(works, []) == .Ok([])
+    works.u64(list, 1)
+    assert why(upgrades(works, [])) == "variant upgrade instance vtable mismatch"
+}
+
+priv fn modules(works: Works) -> Result<Vec<EquipmentModuleContainerRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+        try {
+            let rows: Vec<EquipmentModuleContainerRow> = []
+            EquipmentModuleContainer.walk([engine.equipment.RegistryRow.read(DESIGN)?], mut rows)?
+            rows
+        }
+    }
+}
+
+test "a module has its slot and keyword, and none may be missing" {
+    let works = equipped_design()
+    works.list(DESIGN + MODULE_LIST.offset, DESIGN_ENTRIES, 1)
+    works.words(DESIGN_ENTRIES, [std.u32.MAX.to_u64(), PART])
+    works.table(PART, engine.parts.EquipmentModule.VTABLE_RVA)
+    works.u32(PART + MODULE_TOKEN.offset, 0x8765_4321)
+    works.u8(PART + engine.parts.EquipmentModule.ACTIVE.offset, 0xff)
+    assert modules(works) == .Ok([EquipmentModuleContainerRow { variant: 0x8000_0000_0000_0046, source_ordinal: 0, slot: std.u32.MAX, definition_token: 0x8765_4321, definition_active: 0xff, definition_pointer: PART }])
+    works.u64(DESIGN_ENTRIES + 8, 0)
+    assert why(modules(works)) == "module definition pointer null or invalid"
+}
+
+/// A table of eight places, of which the second and the third are taken.
+priv const CUT_OFF: u64 = 0x1000
+priv const CUT_BUCKETS: u64 = 0x1400
+priv fn cut_off_supply() -> Works {
+    let works = Works.new(CUT_OFF, 0x600)
+    works.u64(CUT_OFF + engine.world.CountrySupplySystem.DISRUPTED_BUCKETS.offset, CUT_BUCKETS)
+    works.u32(CUT_OFF + engine.world.CountrySupplySystem.DISRUPTED_COUNT.offset, 2)
+    works.u32(CUT_OFF + engine.world.CountrySupplySystem.DISRUPTED_MASK.offset, 3)
+    works.u8(CUT_OFF + engine.world.CountrySupplySystem.DISRUPTED_MAX_DISTANCE.offset, 2)
+    for (index, province, value) in [(1u64, 1u32, std.i64.MAX), (2, 5, std.i64.MIN)] {
+        let bucket = CUT_BUCKETS + index * DisruptedSupplyBucket.STRIDE
+        works.u8(bucket + DisruptedSupplyBucket.DISTANCE_PLUS_ONE.offset, index.to_u8())
+        works.u32(bucket + BUCKET_KEY, province)
+        works.i64(bucket + BUCKET_VALUE, value)
+    }
+    works.u8(CUT_BUCKETS + 6 * DisruptedSupplyBucket.STRIDE + DisruptedSupplyBucket.DISTANCE_PLUS_ONE.offset, BUCKET_END)
+    works
+}
+priv fn cut_off(works: Works, holes: [u64]) -> Result<Vec<DisruptedSupplyBucketRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED) } {
+        try {
+            let rows: Vec<DisruptedSupplyBucketRow> = []
+            push_disrupted(CUT_OFF, 19, mut rows)?
+            rows
+        }
+    }
+}
+
+test "supply that is cut off comes in the order of the game's table" {
+    assert cut_off(cut_off_supply(), []) == .Ok([
+        DisruptedSupplyBucketRow { country: 19, bucket_index: 1, province: 1, node_type: 0, value: std.i64.MAX }
+        DisruptedSupplyBucketRow { country: 19, bucket_index: 2, province: 5, node_type: 0, value: std.i64.MIN }
+    ])
+}
+
+test "a table that the game's own search would lose refuses its rows" {
+    let key = CUT_BUCKETS + 2 * DisruptedSupplyBucket.STRIDE + BUCKET_KEY
+    for (province, expected) in [(1u32, "duplicate disrupted supply key"), (2, "disrupted supply key probe distance differs"), (0, "disrupted supply province is zero")] {
+        let works = cut_off_supply()
+        works.u32(key, province)
+        assert why(cut_off(works, [])) == expected
+    }
+    let few = cut_off_supply()
+    few.u32(CUT_OFF + engine.world.CountrySupplySystem.DISRUPTED_COUNT.offset, 1)
+    assert why(cut_off(few, [])) == "disrupted supply occupied count differs"
+    let endless = cut_off_supply()
+    endless.u8(CUT_BUCKETS + 6 * DisruptedSupplyBucket.STRIDE + DisruptedSupplyBucket.DISTANCE_PLUS_ONE.offset, 0)
+    assert why(cut_off(endless, [])) == "disrupted supply end sentinel invalid"
+}
+
+test "an empty table keeps its old places, which nobody looks at" {
+    let works = cut_off_supply()
+    works.u32(CUT_OFF + engine.world.CountrySupplySystem.DISRUPTED_COUNT.offset, 0)
+    let end = CUT_BUCKETS + 6 * DisruptedSupplyBucket.STRIDE + DisruptedSupplyBucket.DISTANCE_PLUS_ONE.offset
+    assert cut_off(works, [end, CUT_BUCKETS + 0x1c]) == .Ok([])
+    assert why(cut_off(works, [CUT_OFF + engine.world.CountrySupplySystem.DISRUPTED_MAX_DISTANCE.offset])) == "disrupted supply header unreadable"
+    assert why(cut_off(cut_off_supply(), [end])) == "disrupted supply end sentinel invalid"
+}
+
+priv const SUPPLY_ROOT: u64 = YARD
+priv const SUPPLY_LIST: u64 = YARD + 0x1000
+priv fn supplied_world(count: u32) -> Works {
+    let works = two_countries(0x1000 + count.to_u64() * SUPPLY_DATA_STRIDE)
+    works.u64(GAME + engine.world.GameState.SUPPLY_SYSTEM.offset, SUPPLY_ROOT)
+    works.table(SUPPLY_ROOT, engine.world.CountrySupplySystemWorld.VTABLE_RVA)
+    works.table(SUPPLY_ROOT + 8, engine.world.CountrySupplySystemWorld.SECONDARY_VTABLE_RVA)
+    works.list(GAME + engine.world.GameState.PROVINCES.offset, 0x9_0000, count)
+    works.list(SUPPLY_ROOT + engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset, SUPPLY_LIST, count)
+    for i in 1..count.to_u64() {
+        let at = SUPPLY_LIST + i * SUPPLY_DATA_STRIDE
+        works.u64(at, std.u64.MAX)
+        works.u32(at + SUPPLY_CONTROLLER, 0x8000_ffff)
+        works.u32(at + SUPPLY_NODE_LEVEL, 0x0403_0201)
+        works.u32(at + SUPPLY_FLAGS, 0xa5a5_a5ff)
+    }
+    works
+}
+priv fn supplies(works: Works, holes: [u64]) -> Result<Vec<ProvinceSupplyDataRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED) } {
+        try {
+            let rows: Vec<ProvinceSupplyDataRow> = []
+            ProvinceSupplyData.walk(GAME, mut rows)?
+            rows
+        }
+    }
+}
+
+test "every province but none has its supply, however many there are" {
+    for count in [67u32, 20_152] {
+        // Behind the flags of the last province nothing is read.
+        let rows = supplies(supplied_world(count), [SUPPLY_LIST + count.to_u64() * SUPPLY_DATA_STRIDE - 7]).ok() ?? []
+        assert rows.len() == count.to_u64() - 1
+        for i in 0..rows.len() { assert rows[i] == ProvinceSupplyDataRow { province: i.to_u32() + 1, controller_index: std.u16.MAX, capital_country_index: 0x8000, supply_node_level: 1, naval_base_level: 2, flags: 0xff } }
+    }
+}
+
+test "supply for another number of provinces refuses the table" {
+    let works = supplied_world(3)
+    works.u32(GAME + engine.world.GameState.PROVINCES.offset + 12, 2)
+    assert why(supplies(works, [])) == "province supply slot count differs from province array"
+    works.u64(SUPPLY_ROOT, 0)
+    assert why(supplies(works, [])) == "supply system vtable mismatch"
+}

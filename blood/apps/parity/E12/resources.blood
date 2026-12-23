@@ -1,0 +1,110 @@
+/// Resources, trade and lend-lease, the map of convoys, the parts of designs, and supply.
+namespace parity_e12
+
+priv const MONTHLY: u64 = 0xd8
+priv const PERCENTAGE: u64 = 0x118
+priv const ONCE: u64 = 0x158
+
+fn push_resources(state: u64, places: Places, mut out: str) needs { engine.memory.Game } {
+    let kinds = kinds_of(mut out)
+    let amounts: Vec<engine.production.CountryResourcesRow> = []
+    let read_amounts = try engine.production.CountryResources.walk(state, kinds, mut amounts)
+    table(mut out, "amounts", "amount", read_amounts, amounts)
+    let again: Vec<engine.production.CountryResourcesRow> = []
+    let heard: Vec<(u32, u64)> = []
+    let read_again = try engine.production.CountryResources.walk_with_country(state, kinds, mut again) { country, resources => heard.push((country.id, resources)) }
+    say(mut out, "heard amounts", counted(read_again, again.len()))
+    if read_again.is_ok() && again.len() != 0 { say_every(mut out, "heard amounts", heard) }
+    let deposits: Vec<engine.production.StateResourceEntryRow> = []
+    let read_deposits = try engine.production.StateResourceEntry.walk(state, mut deposits)
+    table(mut out, "deposits", "deposit", read_deposits, deposits)
+    let leases: Vec<engine.production.LendLeaseExchangeRow> = []
+    let read_leases = try engine.production.LendLeaseExchange.walk(state, mut leases)
+    table(mut out, "leases", "lease", read_leases, leases)
+    for exchange in places.exchanges {
+        say(mut out, "lease identity", (exchange, try engine.production.LendLeaseExchange.identity(exchange)))
+        let said = ""
+        let read = push_schedules(exchange, mut said)
+        say(mut out, "schedules", read)
+        if read.is_ok() { out.push(said) }
+    }
+    let trades: Vec<engine.production.ResourceExchangeRow> = []
+    let read_trades = try engine.production.ResourceExchange.walk(state, kinds, mut trades)
+    table(mut out, "trades", "trade", read_trades, trades)
+    push_opinions(state, places.countries, mut out)
+}
+priv fn push_schedules(exchange: u64, mut said: str) -> Result<u64, engine.memory.Refused> needs { engine.memory.Game } {
+    let headers: Vec<engine.production.ScheduleHeader> = []
+    let items: Vec<engine.production.ScheduleItem> = []
+    let read = try engine.production.LendLeaseExchange.schedules([exchange + MONTHLY, exchange + PERCENTAGE, exchange + ONCE], { header => headers.push(header) }, { item => items.push(item) })
+    for header in headers { say(mut said, "schedule", header) }
+    for item in items { say(mut said, "scheduled", item) }
+    read
+}
+priv fn kinds_of(mut out: str) -> Vec<engine.production.StrategicResourceRow> needs { engine.memory.Game } {
+    let kinds: Vec<engine.production.StrategicResourceRow> = []
+    let read = try engine.production.StrategicResource.walk(mut kinds)
+    table(mut out, "kinds", "kind", read, kinds)
+    if read.is_err() { kinds.clear() }
+    kinds
+}
+priv fn push_opinions(state: u64, countries: [engine.memory.Country], mut out: str) needs { engine.memory.Game } {
+    match (try engine.country.CountryReader.new(state)) {
+        .Err(refused) => out.push("opinions !${refused.why}\n")
+        .Ok(reader) => {
+            let count = std.num.min(countries.len(), 24)
+            for i in 0..count {
+                out.push("opinions ${countries[i].id}")
+                for j in 0..count {
+                    if i == j { continue }
+                    let influence: i64 = if (i + j) % 3 == 0 { 0 } else { 1_234_567 }
+                    (try engine.production.TradeOpinion.read_current(state, reader, countries[i].id, countries[j].id, influence)).e12_cells(mut out)
+                }
+                out.push("\n")
+            }
+        }
+    }
+}
+
+fn push_map(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows = engine.production.ResourceMapOutputs.new()
+    let found = engine.production.ResourceMap.walk(state, mut rows)
+    outcome_table(mut out, "origins", "origin", found.origins, rows.origins)
+    outcome_table(mut out, "rights", "right", found.rights, rows.rights)
+    outcome_table(mut out, "oil", "oil", found.oil, rows.oil)
+    outcome_table(mut out, "clients", "client", found.clients, rows.clients)
+    for origin in rows.origins { push_route(mut out, "origin route", engine.production.RouteKey { class: engine.parts.ResourceMap.ORIGIN_ROUTE_CLASS, country: origin.country, other: origin.state }, origin.route_address, .None) }
+    for client in rows.clients { push_route(mut out, "client route", client.route, client.route_address, if client.category == engine.parts.ResourceMap.MARKET { .Some(state) } else { .None }) }
+    let regional: Vec<engine.production.RegionalRow> = []
+    let read_regional = try engine.production.ResourceMap.walk_regional(state, rows.origins, rows.clients, mut regional)
+    table(mut out, "regional", "regional", read_regional, regional)
+    let weights: Vec<engine.production.RegionWeightRow> = []
+    let read_weights = try engine.production.ResourceMap.walk_region_weights(state, mut weights)
+    table(mut out, "weights", "weight", read_weights, weights)
+    let ignored = ""
+    let kinds = kinds_of(mut ignored)
+    let temporaries: Vec<engine.production.TemporaryRow> = []
+    let read_temporaries = try engine.production.ResourceMap.walk_temporary(state, kinds, mut temporaries)
+    table(mut out, "temporaries", "temporary", read_temporaries, temporaries)
+}
+priv fn push_route(mut out: str, tag: str, key: engine.production.RouteKey, address: u64, market: Option<u64>) needs { engine.memory.Game } {
+    let path: Vec<u32> = []
+    let route = try engine.production.ResourceMap.read_route(key, address, market, mut path)
+    say(mut out, tag, route)
+    if route.is_ok() { say_every(mut out, "way", path) }
+}
+
+fn push_equipment(state: u64, places: Places, mut out: str) needs { engine.memory.Game } {
+    let modules: Vec<engine.production.EquipmentModuleContainerRow> = []
+    let read_modules = try engine.production.EquipmentModuleContainer.walk(places.variants, mut modules)
+    table(mut out, "modules", "module", read_modules, modules)
+    let upgrades: Vec<engine.production.EquipmentUpgradesInstanceRow> = []
+    let read_upgrades = try engine.production.EquipmentUpgradesInstance.walk(places.variants, mut upgrades)
+    table(mut out, "upgrades", "upgrade", read_upgrades, upgrades)
+    let disrupted: Vec<engine.production.DisruptedSupplyBucketRow> = []
+    let read_disrupted = try engine.production.DisruptedSupplyBucket.walk(state, mut disrupted)
+    table(mut out, "disrupted", "disrupted", read_disrupted, disrupted)
+    let supplies: Vec<engine.production.ProvinceSupplyDataRow> = []
+    let read_supplies = try engine.production.ProvinceSupplyData.walk(state, mut supplies)
+    table(mut out, "supplies", "supply", read_supplies, supplies)
+}

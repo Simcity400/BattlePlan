@@ -1,0 +1,312 @@
+/// Resources, what countries have of them, trade in them, and lend-lease.
+namespace engine.production
+
+/// The resources of the two countries, one trade by which the second buys from the first, and one kind of resource.
+priv const HOLDINGS: [u64; 2] = [YARD, YARD + 0x1000]
+priv const HELD_AMOUNTS: u64 = YARD + 0x2000
+priv const BUCKETS: [u64; 2] = [YARD + 0x3000, YARD + 0x3100]
+priv const TRADE: u64 = YARD + 0x3200
+priv const IMPORT_LIST: u64 = YARD + 0x3400
+priv const EXPORT_LIST: u64 = YARD + 0x3440
+priv const METAL: u64 = YARD + 0x3500
+priv const KINDS: u64 = YARD + 0x3700
+priv const KIND_SLOTS: u64 = YARD + 0x3780
+priv const KIND_KEYS: u64 = YARD + 0x37c0
+priv const NO_KIND: u64 = YARD + 0x37f0
+priv const METAL_ROW: StrategicResourceRow = StrategicResourceRow { id: 1, token: 19, active: 1, factory_cost: 4_294_967_300, address: METAL }
+
+priv fn trading_world(length: u64) -> Works {
+    let works = two_countries(0x3800 + length)
+    for i in 0..2u64 {
+        let country = if i == 0 { FIRST_COUNTRY } else { SECOND_COUNTRY }
+        works.u64(country + engine.country.Country.RESOURCES.offset, HOLDINGS[i])
+        works.table(HOLDINGS[i], engine.parts.CountryResources.VTABLE_RVA)
+        works.u32(HOLDINGS[i] + engine.parts.CountryResources.OWNER.offset, if i == 0 { 5 } else { 7 })
+        works.list(HOLDINGS[i] + engine.parts.CountryResources.EXPORT_BUCKETS.offset, BUCKETS[i], 2)
+        for pool in 0..POOL_COUNT {
+            let amounts = HELD_AMOUNTS + i * 0x800 + pool * 0x80
+            works.table(HOLDINGS[i] + POOLS[pool].offset, engine.world.StrategicResourcePool.VTABLE_RVA)
+            works.list(HOLDINGS[i] + POOLS[pool].offset + 8, amounts, 2)
+            works.i64(amounts + 16, 4_294_967_297 + pool.to_i64())
+            works.u32(amounts + 24, 19)
+        }
+    }
+    put_trade(mut works, TRADE, 0x1234_5678_0000_0033)
+    works.list(HOLDINGS[1] + engine.parts.CountryResources.IMPORT_ROUTES.offset, IMPORT_LIST, 1)
+    works.u64(IMPORT_LIST, TRADE)
+    works.list(BUCKETS[0] + engine.parts.CountryResources.EXPORT_BUCKET_STRIDE, EXPORT_LIST, 1)
+    works.u64(EXPORT_LIST, TRADE)
+    works.table(METAL, engine.parts.StrategicResource.VTABLE_RVA)
+    works.i32(METAL + engine.parts.StrategicResource.INDEX.offset, 1)
+    works.u32(METAL + engine.parts.StrategicResource.TOKEN_ID.offset, 19)
+    works.u8(METAL + engine.parts.StrategicResource.ACTIVE.offset, 1)
+    works.i64(METAL + engine.parts.StrategicResource.FACTORY_COST.offset, 4_294_967_300)
+    works.global(engine.parts.StrategicResourceDatabase.SINGLETON_RVA, [KINDS])
+    works.list(KINDS + engine.parts.StrategicResourceDatabase.ITEMS.offset, KIND_SLOTS, 2)
+    works.words(KIND_SLOTS, [NO_KIND, METAL])
+    works.list(KINDS + engine.parts.StrategicResourceDatabase.KEYS.offset, KIND_KEYS, 1)
+    works.u32(KIND_KEYS, 19)
+    works
+}
+priv fn put_trade(mut works: Works, at: u64, reference: u64) {
+    works.table(at, EXCHANGE_VTABLE)
+    works.u64(at + ResourceExchange.REFERENCE.offset, reference)
+    works.u8(at + ResourceExchange.REGISTERED.offset, 1)
+    works.u32(at + ResourceExchange.OWNER.offset, 7)
+    works.u64(at + EXCHANGE_EXPORTER.offset, HOLDINGS[0])
+    works.u32(at + EXCHANGE_IMPORTER.offset, 7)
+    works.u64(at + ResourceExchange.RESOURCE.offset, METAL)
+    works.i64(at + ResourceExchange.DELIVERED.offset, 4_294_967_299)
+    works.i64(at + ResourceExchange.EFFICIENCY_A.offset, 100_000)
+    works.i64(at + ResourceExchange.EFFICIENCY_B.offset, 99_999)
+    works.i32(at + EXCHANGE_FACTORIES.offset, 9)
+    works.i32(at + ResourceExchange.ASSIGNED_FACTORIES.offset, 8)
+}
+
+test "a kind of resource is known by its place and keyword, whatever the keyword spells" {
+    let works = trading_world(0)
+    works.u8(METAL + engine.parts.StrategicResource.ACTIVE.offset, 0)
+    works.u32(METAL + engine.parts.StrategicResource.TOKEN_ID.offset, 0xfedc_ba98)
+    assert why(kinds(works)) == "resource descriptor disagrees with database identity"
+    works.u32(KIND_KEYS, 0xfedc_ba98)
+    assert kinds(works) == .Ok([StrategicResourceRow { token: 0xfedc_ba98, active: 0, ..METAL_ROW }])
+}
+priv fn kinds(works: Works) -> Result<Vec<StrategicResourceRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+        try {
+            let rows: Vec<StrategicResourceRow> = []
+            StrategicResource.walk(mut rows)?
+            rows
+        }
+    }
+}
+
+priv fn holdings(works: Works, holes: [u64], known: [StrategicResourceRow]) -> Result<Vec<CountryResourcesRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        try {
+            let rows: Vec<CountryResourcesRow> = []
+            CountryResources.walk(GAME, known, mut rows)?
+            rows
+        }
+    }
+}
+
+test "what a country has of a resource keeps every bit of its nine amounts" {
+    let works = trading_world(0)
+    // The second pool is the adjustment.
+    let place = (0..POOL_COUNT).to_vec().position { pool => POOLS[pool].offset == engine.parts.CountryResources.ADJUSTMENT_POOL.offset } ?? 0
+    works.i64(HELD_AMOUNTS + place * 0x80 + 16, -4_294_967_297)
+    let rows = holdings(works, [], [METAL_ROW]).ok() ?? []
+    assert rows.len() == 2 && rows[0].country == 5 && rows[0].resource == 1 && rows[1].country == 7
+    assert rows[0].adjustment == -4_294_967_297 && rows[0].produced == 4_294_967_297 && rows[0].exported == 4_294_967_305
+}
+
+test "amounts under another keyword, a pool of another length or a missing amount refuse the table" {
+    let two = [StrategicResourceRow { id: 1, ..METAL_ROW }, StrategicResourceRow { id: 2, ..METAL_ROW }]
+    let works = trading_world(0)
+    for i in 0..2u64 {
+        for pool in 0..POOL_COUNT {
+            works.u32(HOLDINGS[i] + POOLS[pool].offset + 8 + 12, 3)
+            works.u32(HOLDINGS[i] + POOLS[pool].offset + 8 + 8, 3)
+            works.i64(HELD_AMOUNTS + i * 0x800 + pool * 0x80 + 32, 1_000 + pool.to_i64())
+            works.u32(HELD_AMOUNTS + i * 0x800 + pool * 0x80 + 40, 19)
+        }
+    }
+    let rows = holdings(works, [], two).ok() ?? []
+    assert rows.len() == 4 && rows[1].country == 5 && rows[1].resource == 2 && rows[1].produced == 1_000 && rows[3].country == 7 && rows[3].resource == 2
+    assert why(holdings(works, [], [METAL_ROW])) == "resource pool count disagrees with database or capacity" && !holdings(works, [], []).is_ok()
+    assert why(holdings(works, [HELD_AMOUNTS + 32], two)) == "resource value record unreadable"
+    // The four bytes behind a keyword are nobody's.
+    assert holdings(works, [HELD_AMOUNTS + 16 + 12], two).is_ok()
+    works.u32(HELD_AMOUNTS + 24, 20)
+    assert !holdings(works, [], two).is_ok()
+}
+
+priv fn trades(works: Works, holes: [u64]) -> Result<Vec<ResourceExchangeRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        try {
+            let rows: Vec<ResourceExchangeRow> = []
+            ResourceExchange.walk(GAME, [METAL_ROW], mut rows)?
+            rows
+        }
+    }
+}
+priv const TRADE_ROW: ResourceExchangeRow = ResourceExchangeRow {
+    id: 0x1234_5678_0000_0033, exporter: 5, importer: 7, resource: 1, import_ordinal: 0, export_ordinal: 0, convoys_assigned: 0, convoys_required: 0, efficiency_a: 100_000, efficiency_b: 99_999, delivered: 4_294_967_299
+    required_factories: 9, assigned_factories: 8, no_trade_influence: 0, no_resources: 0
+}
+
+test "a trade keeps its handle and the ends of every number" {
+    let works = trading_world(0)
+    works.i32(TRADE + ResourceExchange.CONVOYS_ASSIGNED.offset, std.i32.MIN)
+    works.i32(TRADE + ResourceExchange.CONVOYS_REQUIRED.offset, std.i32.MAX)
+    works.i64(TRADE + ResourceExchange.EFFICIENCY_A.offset, std.i64.MIN)
+    works.i64(TRADE + ResourceExchange.EFFICIENCY_B.offset, std.i64.MAX)
+    works.u8(TRADE + ResourceExchange.NO_TRADE_INFLUENCE.offset, 0xff)
+    works.u8(TRADE + ResourceExchange.NO_RESOURCES.offset, 0x80)
+    assert trades(works, []) == .Ok([ResourceExchangeRow { convoys_assigned: std.i32.MIN, convoys_required: std.i32.MAX, efficiency_a: std.i64.MIN, efficiency_b: std.i64.MAX, no_trade_influence: 0xff, no_resources: 0x80, ..TRADE_ROW }])
+}
+
+test "a trade stands exactly once in the list of the seller" {
+    let works = trading_world(0)
+    let list = BUCKETS[0] + engine.parts.CountryResources.EXPORT_BUCKET_STRIDE
+    works.list(list, 0, 0)
+    assert why(trades(works, [])) == "trade exchange absent from counterpart vector"
+    works.list(list, EXPORT_LIST, 2)
+    works.u64(EXPORT_LIST + 8, TRADE)
+    assert why(trades(works, [])) == "duplicate trade exchange in counterpart vector"
+    works.list(list, EXPORT_LIST, 1)
+    works.u8(TRADE + ResourceExchange.REGISTERED.offset, 0)
+    assert why(trades(works, [])) == "trade exchange has no registered native handle"
+}
+
+test "many trades keep the buyer's order and say their place at the seller" {
+    let count: u64 = 64
+    let imports = YARD + 0x3800
+    let exports = imports + count * 8
+    let first = exports + count * 8
+    let works = trading_world(count * 0x110)
+    works.list(HOLDINGS[1] + engine.parts.CountryResources.IMPORT_ROUTES.offset, imports, count.to_u32())
+    works.list(BUCKETS[0] + engine.parts.CountryResources.EXPORT_BUCKET_STRIDE, exports, count.to_u32())
+    for i in 0..count {
+        let at = first + i * 0x100
+        put_trade(mut works, at, ((i + 1) << 32) | 0x33)
+        works.i64(at + ResourceExchange.DELIVERED.offset, 4_294_967_299 + i.to_i64())
+        works.u64(imports + i * 8, at)
+        works.u64(exports + (count - i - 1) * 8, at)
+    }
+    let expected: Vec<ResourceExchangeRow> = [ResourceExchangeRow { id: ((i + 1) << 32) | 0x33, import_ordinal: i.to_u32(), export_ordinal: (count - i - 1).to_u32(), delivered: 4_294_967_299 + i.to_i64(), ..TRADE_ROW } for i in 0..count]
+    assert trades(works, []) == .Ok(expected)
+    works.u64(first + 0x100 + EXCHANGE_EXPORTER.offset, HOLDINGS[1])
+    assert !trades(works, []).is_ok()
+}
+
+priv const LENT: [u64; 2] = [YARD + 0x4000, YARD + 0x4400]
+priv const LENT_LIST: u64 = YARD + 0x3800
+priv const LENT_ITEMS: u64 = YARD + 0x5000
+priv const LENT_DESIGNS: u64 = YARD + 0x7000
+
+priv fn design_at(id: u32) -> u64 { LENT_DESIGNS + id.to_u64() * 0x20 }
+priv fn put_lent(mut works: Works, pool: u64, items: u64, entries: [(u32, i64)]) {
+    works.table(pool, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    works.list(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, items, entries.len().to_u32())
+    for i in 0..entries.len() {
+        let (id, amount) = entries[i]
+        works.table(design_at(id), engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+        works.u64(design_at(id) + 8, (id.to_u64() << 32) | 70)
+        works.u64(items + i * 16, design_at(id))
+        works.i64(items + i * 16 + 8, amount)
+    }
+}
+/// The first country lends twice.
+priv fn lending_world() -> Works {
+    let works = trading_world(0x4400)
+    works.list(HOLDINGS[0] + LendLeaseExchange.OUTGOING.offset, LENT_LIST, 2)
+    works.words(LENT_LIST, [LENT[0], LENT[1]])
+    for i in 0..2u64 {
+        works.table(LENT[i], engine.parts.ResourceMap.LEND_LEASE_VTABLE_RVA)
+        works.u64(LENT[i] + LendLeaseExchange.HANDLE.offset, ((97730 + i) << 32) | 4713)
+        works.u64(LENT[i] + LendLeaseExchange.GIVER_RESOURCES.offset, HOLDINGS[0])
+        works.u32(LENT[i] + LendLeaseExchange.RECEIVER.offset, if i == 0 { 2 } else { 9 })
+    }
+    put_lent(mut works, LENT[0] + LendLeaseExchange.DELIVERED.offset, LENT_ITEMS, [(23, 1_800_000), (22, 6_600_000)])
+    put_lent(mut works, LENT[0] + LendLeaseExchange.SUNK.offset, LENT_ITEMS + 0x100, [])
+    put_lent(mut works, LENT[1] + LendLeaseExchange.DELIVERED.offset, LENT_ITEMS + 0x200, [(57, 4_600_000)])
+    put_lent(mut works, LENT[1] + LendLeaseExchange.SUNK.offset, LENT_ITEMS + 0x300, [(57, 300_000)])
+    works
+}
+priv fn lent(works: Works, holes: [u64]) -> Result<Vec<LendLeaseExchangeRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        try {
+            let rows: Vec<LendLeaseExchangeRow> = []
+            LendLeaseExchange.walk(GAME, mut rows)?
+            rows
+        }
+    }
+}
+
+test "every agreement says what arrived and then what was sunk" {
+    assert lent(lending_world(), []) == .Ok([
+        LendLeaseExchangeRow { giver: 5, exchange: 97730, kind: 0, variant: 23, receiver: 2, amount_raw: 1_800_000 }
+        LendLeaseExchangeRow { giver: 5, exchange: 97730, kind: 0, variant: 22, receiver: 2, amount_raw: 6_600_000 }
+        LendLeaseExchangeRow { giver: 5, exchange: 97731, kind: 0, variant: 57, receiver: 9, amount_raw: 4_600_000 }
+        LendLeaseExchangeRow { giver: 5, exchange: 97731, kind: 1, variant: 57, receiver: 9, amount_raw: 300_000 }
+    ])
+}
+
+test "an agreement of another form refuses the table by name" {
+    for (address, value, expected) in [
+        (LENT[0], 8u64, "lend-lease exchange vtable mismatch")
+        (LENT[0] + LendLeaseExchange.SUNK.offset, 8, "lend-lease pool vtable mismatch")
+        (LENT_LIST + 8, 0, "lend-lease exchange pointer null")
+        (design_at(22) + 8, 71, "variant vtable or reference type mismatch")
+        (LENT_ITEMS + 16, design_at(23), "lend-lease pool names a variant twice")
+    ] {
+        let works = lending_world()
+        works.u64(address, value)
+        assert why(lent(works, [])) == expected
+    }
+    assert why(lent(lending_world(), [LENT[0] + LendLeaseExchange.DELIVERED.offset + 3])) == "lend-lease exchange unreadable"
+}
+
+test "an agreement's handle may have any type" {
+    for kind in [0u64, 53, 4713, std.u32.MAX.to_u64()] {
+        let works = lending_world()
+        works.u64(LENT[0] + LendLeaseExchange.HANDLE.offset, (97730u64 << 32) | kind)
+        provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert (try LendLeaseExchange.identity(LENT[0])) == .Ok(LendLeaseExchangeIdentity { id: (97730u64 << 32) | kind, giver: 5, receiver: 2 }) }
+    }
+}
+
+test "the three schedules of an agreement come whole and in order" {
+    let works = lending_world()
+    let sources = [LENT[0] + LendLeaseExchange.MONTHLY_NEED.offset, LENT[0] + LendLeaseExchange.PERCENTAGE_NEED.offset, LENT[0] + LendLeaseExchange.ONCE_NEED.offset]
+    for i in 0..3u64 {
+        put_lent(mut works, sources[i], LENT_ITEMS + 0x400 + i * 0x100, [(23, i.to_i64() - 1), (22, 0), (23, 9_000_000_017)])
+        works.u8(sources[i] + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, if i == 1 { 1 } else { 0 })
+    }
+    let headers: Vec<ScheduleHeader> = []
+    let items: Vec<ScheduleItem> = []
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        let read: Result<u64, engine.memory.Refused> = try LendLeaseExchange.schedules(sources, { header => headers.push(header) }, { item => items.push(item) })
+        assert read == .Ok(9)
+    }
+    assert headers == [ScheduleHeader { counts: [3; 3], allow_zero: [false, true, false] }] && items.len() == 9
+    assert items[0].amount_raw == -1 && items[3].mode == 1 && items[8].ordinal == 2 && items[8].amount_raw == 9_000_000_017 && items[0].variant == items[2].variant
+}
+
+priv const DEPOSIT_STATE: u64 = YARD + 0x100
+priv const DEPOSIT_TEMPLATE: u64 = YARD + 0x800
+priv const DEPOSITS: u64 = YARD + 0xa00
+priv fn deposits(count: i32, second: u32, holes: [u64]) -> Result<Vec<StateResourceEntryRow>, engine.memory.Refused> {
+    let works = two_countries(0xb00)
+    works.list(GAME + engine.world.GameState.STATES.offset, YARD, 2)
+    works.u64(YARD + 8, DEPOSIT_STATE)
+    works.table(DEPOSIT_STATE, engine.world.State.VTABLE_RVA)
+    works.u32(DEPOSIT_STATE + engine.world.State.ID.offset, 1)
+    works.u64(DEPOSIT_STATE + engine.world.State.TEMPLATE.offset, DEPOSIT_TEMPLATE)
+    works.table(DEPOSIT_TEMPLATE, engine.parts.StateTemplate.VTABLE_RVA)
+    works.u32(DEPOSIT_TEMPLATE + engine.parts.StateTemplate.ID.offset, 1)
+    works.u64(DEPOSIT_TEMPLATE + TEMPLATE_RESOURCES.offset, DEPOSITS)
+    works.i32(DEPOSIT_TEMPLATE + TEMPLATE_RESOURCES.offset + 8, 3)
+    works.i32(DEPOSIT_TEMPLATE + TEMPLATE_RESOURCES.offset + 12, count)
+    works.i64(DEPOSITS, std.i32.MAX.to_i64() + 987_654)
+    works.u32(DEPOSITS + 8, 55)
+    works.i64(DEPOSITS + 16, -5_000_000_001)
+    works.u32(DEPOSITS + 24, second)
+    works.u32(DEPOSITS + 40, 55)
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED) } {
+        try {
+            let rows: Vec<StateResourceEntryRow> = []
+            StateResourceEntry.walk(GAME, mut rows)?
+            rows
+        }
+    }
+}
+
+test "deposits keep wide amounts and those without a resource, and no resource stands twice" {
+    let first = StateResourceEntryRow { state: 1, resource: 55, ordinal: 0, amount: std.i32.MAX.to_i64() + 987_654 }
+    assert deposits(2, std.u32.MAX, []) == .Ok([first, StateResourceEntryRow { state: 1, resource: std.u32.MAX, ordinal: 1, amount: -5_000_000_001 }])
+    assert deposits(0, std.u32.MAX, []) == .Ok([])
+    assert why(deposits(2, 55, [])) == "duplicate resource id in state vector"
+    assert !deposits(2, 56, [DEPOSITS + 24]).is_ok() && !deposits(4, 56, []).is_ok()
+}

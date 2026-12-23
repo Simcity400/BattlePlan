@@ -1,0 +1,225 @@
+/// What production is worked out from, the market, construction and output, and industrial organisations.
+namespace parity_e12
+
+fn push_modifiers(state: u64, places: Places, mut out: str) needs { engine.memory.Game } {
+    let context = try engine.production.ProductionModifiersContext.read()
+    say(mut out, "context", context)
+    let half: u32 = if places.countries.is_empty() { 2 } else { places.countries[places.countries.len() / 2].canonical_slot }
+    let trees = engine.production.AttritionModifierBreakdownBuffers.new()
+    for round in 0..3u64 {
+        let rows = engine.production.ProductionModifiersBuffers.new()
+        let known: Option<engine.production.ProductionModifiersContext> = .None
+        let slots = if round == 0 { (1u32, std.u32.MAX) } else if round == 1 { (1u32, half) } else { (half, std.u32.MAX) }
+        let provided: Option<Result<engine.production.ProductionModifiersContext, engine.memory.Refused>> = if round == 0 { .None } else { .Some(context.clone()) }
+        let read = try engine.production.ProductionModifiers.capture_slots(state, slots, provided, mut known, mut rows)
+        say(mut out, if round == 0 { "modified" } else if round == 1 { "modified first" } else { "modified rest" }, (read.clone(), known))
+        if read.is_err() { continue }
+        for row in rows.countries { say(mut out, "modified country", row) }
+        for row in rows.lines {
+            out.push("modified line ${row.handle} ${row.country} ${row.variant} ${row.organisation} ${row.kind} ${row.active_factories} ${row.resource_penalty}")
+            all(mut out, [row.organisation_dirty, row.conversion, row.licensed, row.conversion_output, row.refit_output, row.naval_efficiency, row.naval_output])
+            all(mut out, row.bonuses)
+            every(mut out, rows.efficiencies[row.efficiencies[0]..row.efficiencies[0] + row.efficiencies[1]])
+            out.push("\n")
+        }
+        for row in rows.requests { say(mut out, "asked", row) }
+        if round != 0 { continue }
+        trees.requests = rows.requests.clone()
+        for i in 0..rows.countries.len() { if i % 3 == 0 { for key in [1u32, 0xffff] { trees.requests.push(engine.production.AttritionModifierBreakdownRequest { accumulator: rows.countries[i].accumulator, key }) } } }
+    }
+    engine.production.AttritionModifierBreakdown.capture(mut trees)
+    out.push("trees 0 ${trees.roots.len()}\n")
+    for root in trees.roots {
+        out.push("tree ${root.accumulator} ${root.key} ${root.nodes[1]}")
+        root.failure.e12_cells(mut out)
+        out.push("\n")
+        for node in trees.nodes[root.nodes[0]..root.nodes[0] + root.nodes[1]] {
+            out.push("tree node ${node.children} ${node.value}")
+            put_text(mut out, trees.text[node.name[0]..node.name[0] + node.name[1]])
+            out.push("\n")
+        }
+    }
+}
+
+priv const DRAFT: u64 = 0x18
+priv const DRAFT_EQUIPMENT: u64 = 0x48
+priv fn no_pool() -> engine.production.MarketLedgerPool { engine.production.MarketLedgerPool { allow_zero: false, equipment: [] } }
+priv fn no_draft() -> engine.production.MarketLedgerDraft { engine.production.MarketLedgerDraft { equipment: no_pool(), price_levels: [], subsidies: [] } }
+priv fn no_market() -> engine.production.MarketLedgerCountry { engine.production.MarketLedgerCountry { country: 0, stockpile: no_pool(), price_levels: [], subsidies: [], subsidy_total_raw: 0, auto_send_market_access: false } }
+
+fn push_market(state: u64, places: Places, mut out: str) needs { engine.memory.Game } {
+    let contracts: Vec<engine.production.PurchaseContractRow> = []
+    let read_contracts = try engine.production.PurchaseContract.walk(state, mut contracts)
+    table(mut out, "contracts", "contract", read_contracts, contracts)
+    let output = no_market()
+    for i in 0..places.countries.len() {
+        let country = places.countries[i]
+        let read = try engine.production.MarketLedger.country(country, places.manager, engine.production.MarketLedgerDemand.ALL, mut output)
+        say(mut out, "market", (country.id, read.clone()))
+        if read.is_err() {
+            output = no_market()
+            continue
+        }
+        say(mut out, "market country", output)
+        let part = engine.production.MarketLedgerDemand { stockpile: i % 2 == 0, price_levels: i % 3 == 0, subsidies: i % 5 == 0, automation: i % 7 == 0 }
+        let some = no_market()
+        let read_part = try engine.production.MarketLedger.country(country, places.manager + i % 9 / 8, part, mut some)
+        say(mut out, "market part", (read_part.clone(), part.any()))
+        if read_part.is_ok() { say(mut out, "market part", some) }
+    }
+    let pools = places.stocks.clone()
+    for i in 0..places.contracts.len() {
+        let (pointer, id) = places.contracts[i]
+        let terms = no_draft()
+        let agreed = no_pool()
+        let read = try engine.production.MarketLedger.contract_terms(pointer, id ^ (if i % 8 == 7 { 1u64 } else { 0u64 }), mut terms, mut agreed)
+        say(mut out, "terms", (id, read.clone()))
+        if read.is_ok() {
+            out.push("terms")
+            terms.e12_cells(mut out)
+            agreed.e12_cells(mut out)
+            out.push("\n")
+        }
+        let draft = no_draft()
+        let read_draft = try engine.production.MarketLedger.draft(pointer + DRAFT, mut draft)
+        say(mut out, "draft", read_draft)
+        if read_draft.is_ok() { say(mut out, "draft", draft) }
+        pools.push(pointer + DRAFT)
+        pools.push(pointer + DRAFT + DRAFT_EQUIPMENT)
+    }
+    for i in 0..std.num.min(places.statuses.len(), 20) { pools.push(places.statuses[i].1 + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset) }
+    for pool in pools { push_pool(pool, places.variants, mut out) }
+}
+priv fn push_pool(pool: u64, variants: [engine.equipment.RegistryRow], mut out: str) needs { engine.memory.Game } {
+    let found = no_pool()
+    let read = try engine.production.MarketLedger.pool(pool, mut found)
+    say(mut out, "pool", (pool, read.clone()))
+    if read.is_ok() { say(mut out, "pool", found) }
+    let wanted: Vec<u64> = []
+    let at: u64 = 0
+    while at < variants.len() {
+        wanted.push(variants[at].pointer())
+        at += variants.len() / 4 + 1
+    }
+    if (try engine.equipment.EquipmentVariantPool.entries(pool)) is .Ok(list) {
+        for ordinal in 0..std.num.min(list.count, 6) {
+            let entry = list.element(ordinal, engine.equipment.EquipmentEntry.STRIDE)
+            if entry is .Some(address) && (try engine.equipment.EquipmentEntry.read(address, ordinal)) is .Ok(row) { wanted.push(row.variant_pointer) }
+        }
+    }
+    for variant in wanted { say(mut out, "offered", try engine.production.MarketLedger.selected_item(pool, variant)) }
+}
+
+fn push_construction(state: u64, places: Places, mut out: str) needs { engine.memory.Game } {
+    let buildings: Vec<engine.production.BuildingProductionLineRow> = []
+    let railways: Vec<engine.production.RailwayProductionLineRow> = []
+    let provinces: Vec<u32> = []
+    let walk = engine.production.BuildingProductionLine.walk(state, mut buildings, mut railways, mut provinces)
+    outcome_table(mut out, "building lines", "building line", walk.buildings, buildings)
+    say(mut out, "railway lines", walk.railways)
+    for row in railways {
+        out.push("railway line")
+        row.e12_cells(mut out)
+        every(mut out, provinces[row.route_start..row.route_start + row.route_len])
+        out.push("\n")
+    }
+    say(mut out, "construction events", try engine.production.ConstructionIcSites.events_per_pass(state))
+    say(mut out, "output events", try engine.production.LineOutputSites.output_events_per_pass(state))
+    for (country, status) in places.statuses {
+        let used: Vec<engine.production.FactoryUse> = []
+        let read = try engine.production.BuildingProductionLine.factory_use(status, mut used)
+        say(mut out, "factories", (country, read.clone()))
+        if read.is_ok() { say_every(mut out, "factories", used) }
+        say(mut out, "at once", try engine.production.ConstructionIcSites.railway_instant_owned(country))
+    }
+    for i in 0..places.queued.len() { push_site(places, i, mut out) }
+    for i in 0..places.products.len() {
+        let (country, line) = places.products[i]
+        say(mut out, "line source", try engine.production.LineOutputSites.conversion_source(line))
+        say(mut out, "line converts", try engine.production.LineOutputSites.converting(line))
+        say(mut out, "line country", try engine.production.LineOutputSites.producing_country(line))
+        let speed = engine.memory.read<i64>(line + 0x60) ?? 9_999
+        say(mut out, "line spends", try engine.production.LineOutputSites.applied_spending(country, i % 5, speed))
+        if i % 9 == 0 { say(mut out, "rocket", engine.production.LineOutputSites.read_rocket_spending(line, Quiet {})) }
+    }
+}
+/// Nobody writes designs while they are read.
+priv struct Quiet {}
+impl engine.equipment.StatWitness for Quiet { fn quiet(_own: Quiet) -> engine.equipment.QuietToken fails { engine.memory.Refused } { engine.equipment.QuietToken.new(1, 1) } }
+
+priv fn push_site(places: Places, i: u64, mut out: str) needs { engine.memory.Game } {
+    let (status, line) = places.queued[i]
+    let of_building = try engine.production.ConstructionIcSites.operands(line, false)
+    let of_railway = try engine.production.ConstructionIcSites.operands(line, true)
+    say(mut out, "site reset", try engine.production.ConstructionIcSites.count_reset(line))
+    say(mut out, "site building", try engine.production.ConstructionIcSites.completion(line, false))
+    say(mut out, "site railway", try engine.production.ConstructionIcSites.completion(line, true))
+    say(mut out, "site levels", try engine.production.ConstructionIcSites.advance_levels(line))
+    say(mut out, "site linked", try engine.production.ConstructionIcSites.linked_completion(status, line))
+    say(mut out, "site instant", try engine.production.ConstructionIcSites.railway_instant(line))
+    say(mut out, "site spends", of_building)
+    say(mut out, "site rails spend", of_railway)
+    let next = engine.memory.read<u64>(places.queued[(i + 1) % places.queued.len()].1 + 8) ?? 0
+    let partner: u64 = 5
+    if of_building is .Ok(found) && found.partner is .Some(known) { partner = known }
+    for other in [partner, next] { say(mut out, "site partner", try engine.production.ConstructionIcSites.linked_partner_amount(line, other)) }
+    say(mut out, "rocket", engine.production.LineOutputSites.read_rocket_spending(line, Quiet {}))
+}
+
+fn push_organisations(state: u64, places: Places, mut out: str) needs { engine.memory.Game } {
+    let slots = try engine.production.IndustrialOrganisation.country_slots(state)
+    say(mut out, "slots", slots)
+    let half = (slots.ok() ?? 2) / 2
+    for round in 0..3u64 {
+        let rows: Vec<engine.production.IndustrialOrganisationRow> = []
+        let history: Vec<engine.production.HistoryRow> = []
+        let bytes: Vec<u8> = []
+        let heard = Heard {}
+        let has_country = true
+        let found = engine.production.IndustrialOrganisationOutcomes.unavailable("")
+        if round == 0 { found = engine.production.IndustrialOrganisation.walk_with(state, mut rows, mut history, mut bytes, mut heard) }
+        else {
+            let (outcomes, has_any) = engine.production.IndustrialOrganisation.walk_slots_with(state, if round == 1 { (0, half) } else { (half, std.u32.MAX) }, mut rows, mut history, mut bytes, mut heard)
+            found = outcomes
+            has_country = has_any
+        }
+        out.push(if round == 0 { "organisations" } else if round == 1 { "first organisations" } else { "other organisations" })
+        found.organisations.e12_cells(mut out)
+        found.history.e12_cells(mut out)
+        has_country.e12_cells(mut out)
+        out.push("\n")
+        for row in rows {
+            out.push("organisation")
+            row.e12_cells(mut out)
+            put_text(mut out, bytes[row.name.start..row.name.start + row.name.len])
+            put_text(mut out, bytes[row.icon.start..row.icon.start + row.icon.len])
+            out.push("\n")
+        }
+        for row in history { say(mut out, "designed", row) }
+        if rows.len() != 0 {
+            out.push("heard organisations")
+            every(mut out, heard.countries)
+            every(mut out, heard.found)
+            out.push("\n")
+        }
+    }
+    for i in 0..places.organisations.len() {
+        let (pointer, reference, country) = places.organisations[i]
+        let row = engine.production.IndustrialOrganisationDetailsRow.new()
+        for fresh in [engine.production.IndustrialOrganisationDetailsFreshness.ALL, engine.production.IndustrialOrganisationDetailsFreshness { rosters: i % 2 == 0, variables: i % 3 == 0, flags: i % 5 == 0 }] {
+            let read = try engine.production.IndustrialOrganisationDetails.capture_selected(pointer, reference, country, mut row, fresh)
+            say(mut out, "details", (reference, read.clone()))
+            if read.is_ok() { say(mut out, "details", row) }
+        }
+    }
+    for i in 0..std.num.min(places.countries.len(), places.statuses.len()) {
+        let country = places.countries[i]
+        let policies: Vec<game.values.industrial_organisations.Policy> = []
+        for fresh in [true, false] {
+            let read = try engine.production.IndustrialOrganisationDetails.capture_policies_selected(places.statuses[i].1, mut policies, fresh)
+            say(mut out, "policies", (country.id, read.clone()))
+            if read.is_ok() { say_every(mut out, "policies", policies) }
+        }
+        say(mut out, "policy cost", try engine.production.IndustrialOrganisationDetails.policy_cost_modifier(country.pointer))
+    }
+}

@@ -1,0 +1,108 @@
+/// The memory of the trace in which some words have changed or are gone, always the same ones for a seed, or in which made-up
+/// words lie over the recorded ones.
+namespace parity_e12
+
+/// Reads that the Rust side made in one hour and the trace could not answer, by where they begin, and each byte that was
+/// missing in them. A read of ours that holds a whole one of them is refused like it. Any other read that the trace does not
+/// hold ends the comparison.
+struct Holes { starts: Vec<u64>, lengths: Vec<u64> }
+
+/// The holes of each of `hours`. A line has an hour, an address and a length, in rising order.
+fn holes_of(text: str, hours: u64) -> Vec<Holes> {
+    let all = [Holes { starts: [], lengths: [] } for _ in 0..hours]
+    let numbers = [std.num.parse_u64(word) ?? 0 for word in game.text.words(text)]
+    for line in 0..numbers.len() / 3 {
+        let hour = numbers[line * 3]
+        all[hour].starts.push(numbers[line * 3 + 1])
+        all[hour].lengths.push(numbers[line * 3 + 2])
+    }
+    all
+}
+priv fn Holes.is_missing(holes: Holes, address: u64, length: u64) -> bool {
+    let at = std.slice.partition_point(holes.starts.view_of()) { start => start < address }
+    while at < holes.starts.len() && holes.starts[at] < address + length {
+        if holes.starts[at] + holes.lengths[at] <= address + length { return true }
+        at += 1
+    }
+    false
+}
+
+/// A made-up addition to the recorded hour: words by their number, which is the address by 8.
+struct Plant { name: str, words: Map<u64, u64> }
+
+@overflow(wrap)
+priv fn mixed(word: u64, seed: u64) -> u64 {
+    let h = word ^ (seed * 0x9e37_79b9_7f4a_7c15)
+    h = (h ^ (h >> 30)) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 27)) * 0x94d0_49bb_1331_11eb
+    h ^ (h >> 31)
+}
+/// What becomes of a word: which bits stay and which are turned over then. `.None` for one that is gone.
+priv fn change_of(h: u64) -> Option<(u64, u64)> {
+    match (h >> 32) % 8 {
+        0 => .None
+        1 => .None
+        2 => .Some((0, 0))
+        3 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 64)))
+        4 => .Some((0, (h >> 40) & 0xff))
+        5 => .Some((0xffff_ffff, 0))
+        6 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 4 * 8)))
+        _ => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
+    }
+}
+
+/// Seed 0 changes nothing. Over a plant only its own words change.
+layer Damaged(seed: u64, rate: u64, holes: view Holes, made: view Map<u64, u64>): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if read_damaged(address, mut bytes[..width], seed, rate, holes, made) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_damaged(address, mut to, seed, rate, holes, made) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !read_damaged(objects[i].wrapping_add(part.from), mut to[at..at + part.length], seed, rate, holes, made) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+
+priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64, holes: Holes, made: Map<u64, u64>) -> bool needs { engine.memory.Memory } {
+    let length = to.len()
+    if length == 0 { return true }
+    if address < 0x1_0000 || address > 0x7fff_ffff_0000 - std.num.min(length, 0x1000_0000) { return false }
+    if seed == 0 && made.len() == 0 { return !holes.is_missing(address, length) && engine.memory.Memory.copy(address, mut to) }
+    let changes: Vec<(u64, u64, u64)> = []
+    if seed != 0 {
+        for word in address / 8..=(address + length - 1) / 8 {
+            let h = mixed(word, seed)
+            if h % rate != 0 || made.len() != 0 && !made.contains(word) { continue }
+            let .Some((keep, turn)) = change_of(h) else { return false }
+            changes.push((word, keep, turn))
+        }
+    }
+    if !read_made(address, mut to, made) { return false }
+    for (word, keep, turn) in changes {
+        for i in 0..length {
+            let place = address + i
+            if place / 8 != word { continue }
+            let shift = place % 8 * 8
+            to[i] = (to[i] & (keep >> shift).to_u8()) ^ (turn >> shift).to_u8()
+        }
+    }
+    true
+}
+/// The recorded bytes with the made-up words over them. Bytes that only those hold need not be recorded.
+priv fn read_made(address: u64, mut to: [u8], made: Map<u64, u64>) -> bool needs { engine.memory.Memory } {
+    let is_recorded = engine.memory.Memory.copy(address, mut to)
+    if made.len() == 0 { return is_recorded }
+    for i in 0..to.len() {
+        let place = address + i
+        if made.lookup(place / 8) is .Some(word) { to[i] = (word >> (place % 8 * 8)).to_u8() }
+        else if !is_recorded && !engine.memory.Memory.copy(place, mut to[i..i + 1]) { return false }
+    }
+    true
+}

@@ -1,0 +1,196 @@
+/// usage: parity_e12 GAME_FILE TRACE CAPTURES SEEDS RATE MADE_SEEDS MADE_RATE MADE OUT
+///        parity_e12 plant GAME_FILE TRACE CAPTURES MADE
+/// `production.rs` says what is written. The reads that its side could not do lie in `holes.rust` beside OUT. `plant` writes
+/// the made-up additions to the last of the hours.
+namespace parity_e12
+
+struct Failure { text: str }
+
+/// What is taken over from one hour to the next.
+struct Kept { rails: Keep, word: engine.production.SpeedWord }
+priv fn Kept.new() -> Kept { Kept { rails: Keep.new(), word: engine.production.SpeedWord.new() } }
+
+/// Where the objects of an hour lie, as undamaged memory has them.
+struct Places {
+    countries: Vec<engine.memory.Country> = []
+    statuses: Vec<(u32, u64)> = []
+    queued: Vec<(u64, u64)> = []
+    products: Vec<(u32, u64)> = []
+    exchanges: Vec<u64> = []
+    stocks: Vec<u64> = []
+    manager: u64 = 0
+    contracts: Vec<(u64, u64)> = []
+    variants: Vec<engine.equipment.RegistryRow> = []
+    sources: Vec<engine.world.StateSource> = []
+    organisations: Vec<(u64, u64, u32)> = []
+}
+struct Heard { countries: Vec<(u32, u64)> = [], found: Vec<(u64, u64, u32)> = [] }
+impl engine.production.IndustrialOrganisationVisitor for Heard {
+    fn country(mut own: Heard, country: engine.memory.Country, status: u64) { own.countries.push((country.id, status)) }
+    fn organisation(mut own: Heard, pointer: u64, row: engine.production.IndustrialOrganisationRow) { own.found.push((pointer, row.reference, row.country)) }
+}
+
+priv fn listed(at: u64) -> Vec<u64> needs { engine.memory.Game } {
+    let found: Vec<u64> = []
+    let .Some(list) = engine.memory.List.read(at, 8) else { return found }
+    for index in 0..std.num.min(list.count, 3_000) {
+        let pointer = engine.memory.read<u64>(list.element(index, 8) ?? 0) ?? 0
+        if pointer != 0 { found.push(pointer) }
+    }
+    found
+}
+fn places_of(state: u64) -> Places needs { engine.memory.Game } {
+    let found = Places {}
+    if (try engine.country.CountryReader.new(state)) is .Ok(reader) {
+        for slot in 1..std.num.max(reader.count(), 1) { if (try reader.at(slot)) is .Ok(.Some(country)) { found.countries.push(country) } }
+    }
+    for country in found.countries.clone() {
+        let status = engine.memory.read<u64>(country.pointer + engine.country.Country.PRODUCTION_STATUS.offset) ?? 0
+        if status != 0 {
+            found.statuses.push((country.id, status))
+            for line in listed(status + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset) { found.queued.push((status, line)) }
+            for line in listed(status + engine.equipment.ProductionStatus.LINES.offset) { found.products.push((country.id, line)) }
+        }
+        let resources = engine.memory.read<u64>(country.pointer + engine.country.Country.RESOURCES.offset) ?? 0
+        if resources != 0 { found.exchanges.append_copy(listed(resources + engine.production.LendLeaseExchange.OUTGOING.offset)) }
+        let market = engine.memory.read<u64>(country.pointer + engine.country.Country.EQUIPMENT_MARKET_STATUS.offset) ?? 0
+        let stock: u64 = if market != 0 { engine.memory.read<u64>(market) ?? 0 } else { 0 }
+        if stock != 0 { found.stocks.push(stock + engine.production.MarketLedger.STOCKPILE_EQUIPMENT.offset) }
+    }
+    found.manager = engine.memory.read<u64>(state + engine.world.GameState.MARKET_MANAGER.offset) ?? 0
+    if found.manager != 0 { for contract in listed(found.manager) { found.contracts.push((contract, engine.memory.read<u64>(contract + 8) ?? 0)) } }
+    let variants: Vec<engine.equipment.RegistryRow> = []
+    if (try engine.equipment.EquipmentVariant.walk_registry(state, mut variants)) is .Ok(_) { found.variants = move variants }
+    let states: Vec<engine.world.StateRow> = []
+    let sources: Vec<engine.world.StateSource> = []
+    let walked = try engine.world.State.walk_with(state, mut states) { source => sources.push(source) }
+    if walked.is_ok() { found.sources = move sources }
+    let heard = Heard {}
+    let rows: Vec<engine.production.IndustrialOrganisationRow> = []
+    let history: Vec<engine.production.HistoryRow> = []
+    let bytes: Vec<u8> = []
+    let _ = engine.production.IndustrialOrganisation.walk_with(state, mut rows, mut history, mut bytes, mut heard)
+    found.organisations = heard.found.clone()
+    found
+}
+
+priv fn push_hour(state: u64, hour: i32, words: exe.keywords.KeywordTables, places: Places, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    push_resources(state, places, mut out)
+    push_map(state, mut out)
+    push_equipment(state, places, mut out)
+    push_rails(state, places, mut kept, mut out)
+    push_guns(state, .Some(hour), words, mut kept, mut out)
+    push_guns(state, .None, words, mut kept, mut out)
+    push_modifiers(state, places, mut out)
+    push_market(state, places, mut out)
+    push_construction(state, places, mut out)
+    push_organisations(state, places, mut out)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let is_plant = args.len() == 5 && args[0] == "plant"
+        if args.len() != 9 && !is_plant {
+            std.sys.Stdio.eprintln("usage: parity_e12 GAME_FILE TRACE CAPTURES SEEDS RATE MADE_SEEDS MADE_RATE MADE OUT | parity_e12 plant GAME_FILE TRACE CAPTURES MADE")
+            return 2
+        }
+        try {
+            provide { std.tasks.PoolTasks } { if is_plant { plant(args)? } else { compare(args)? } }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+priv fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
+priv fn write_all(path: str, out: str) needs { std.sys.Fs } fails { Failure } { std.sys.Fs.write(path, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } } }
+
+/// The words of each plant. A line has the number of a word and its value, or `plant` and a name.
+priv fn plants_of(text: str) -> Vec<Plant> fails { Failure } {
+    let found: Vec<Plant> = []
+    let words = game.text.words(text)
+    for i in 0..words.len() / 2 {
+        if words[i * 2] == "plant" {
+            found.push(Plant { name: words[i * 2 + 1].to_owned(), words: Map.new() })
+            continue
+        }
+        let last = found.len() - 1
+        found[last].words.insert(number(words[i * 2])?, number(words[i * 2 + 1])?)
+    }
+    found
+}
+
+priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let captures = number(args[2])?
+    let seeds = number(args[3])?
+    let rate = number(args[4])?
+    let made_seeds = number(args[5])?
+    let made_rate = number(args[6])?
+    let plants: Vec<Plant> = if args[7] == "-" { [] } else { plants_of(read_file(args[7])?.into_str() ?? "")? }
+    let holes = holes_of(read_file(std.path.join(std.path.parent(args[8]) ?? "", "holes.rust"))?.into_str() ?? "", captures)
+    let recorded = read_file(args[1])?
+    let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
+    let game = read_file(args[0])?
+    let located = exe.sites.Located.from_file(game, exe.build.Identity.of(game).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let installed = exe.tables.Tables.from_executable(args[0]) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of ${args[0]}" } }
+    let keywords = installed.tables.keywords.get_view() catch { exe.Withheld { reason, .. } => fail Failure { text: reason } }
+    let fixed = keywords.fixed_words()
+    let nothing: Map<u64, u64> = Map.new()
+    let kept = Kept.new()
+    let out = ""
+    let done: u64 = 0
+    provide { engine.trace.Replayed(move trace) } {
+        while done < captures {
+            let next = engine.trace.Replay.next() catch {
+                halt => {
+                    // The rows so far show where a read went astray.
+                    write_all(args[8], out)?
+                    fail Failure { text: halt.text() }
+                }
+            }
+            let .Some(step) = next else { fail Failure { text: "the trace has $done captures" } }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            out.push("hour ${step.hour}\n")
+            let places = Places {}
+            provide { Damaged(0, rate, holes[done], nothing), exe.sites.Sites.Installed(located, fixed), engine.memory.Known.Nothing } {
+                places = places_of(state)
+                push_hour(state, step.hour, keywords, places, mut kept, mut out)
+            }
+            done += 1
+            if done < captures { continue }
+            // Goes to no other place after this, so that a read outside the trace is only refused.
+            let undamaged = try engine.trace.Replay.next()
+            if undamaged is .Err(halt) {
+                write_all(args[8], out)?
+                std.sys.Stdio.eprintln(halt.text())
+            }
+            for seed in 1..=seeds {
+                out.push("seed $seed\n")
+                provide { Damaged(seed, rate, holes[done - 1], nothing), exe.sites.Sites.Installed(located, fixed), engine.memory.Known.Nothing } { push_hour(state, step.hour, keywords, places, mut kept, mut out) }
+            }
+            for made in plants {
+                let own = Places {}
+                provide { Damaged(0, made_rate, holes[done - 1], made.words), exe.sites.Sites.Installed(located, fixed), engine.memory.Known.Nothing } { own = places_of(state) }
+                for seed in 0..=made_seeds {
+                    out.push("plant ${made.name} $seed\n")
+                    let fresh = Kept.new()
+                    provide { Damaged(seed, made_rate, holes[done - 1], made.words), exe.sites.Sites.Installed(located, fixed), engine.memory.Known.Nothing } { push_hour(state, step.hour, keywords, own, mut fresh, mut out) }
+                }
+            }
+        }
+    }
+    write_all(args[8], out)?
+}
+
+priv fn plant(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    fail Failure { text: "nothing to plant yet" }
+}

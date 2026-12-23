@@ -1,0 +1,591 @@
+/// The rows of the comparison as cells of a line, each value in the order of `production.rs`.
+namespace parity_e12
+impl E12Cells for engine.production.StrategicResourceRow {
+    fn e12_cells(value: engine.production.StrategicResourceRow, mut out: str) {
+        value.id.e12_cells(mut out)
+        value.token.e12_cells(mut out)
+        value.active.e12_cells(mut out)
+        value.factory_cost.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.CountryResourcesRow {
+    fn e12_cells(value: engine.production.CountryResourcesRow, mut out: str) {
+        value.country.e12_cells(mut out)
+        value.resource.e12_cells(mut out)
+        value.produced.e12_cells(mut out)
+        value.adjustment.e12_cells(mut out)
+        value.imported.e12_cells(mut out)
+        value.used.e12_cells(mut out)
+        value.special_total.e12_cells(mut out)
+        value.production_demand.e12_cells(mut out)
+        value.to_export.e12_cells(mut out)
+        value.base_export.e12_cells(mut out)
+        value.exported.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.StateResourceEntryRow {
+    fn e12_cells(value: engine.production.StateResourceEntryRow, mut out: str) {
+        value.state.e12_cells(mut out)
+        value.resource.e12_cells(mut out)
+        value.ordinal.e12_cells(mut out)
+        value.amount.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.LendLeaseExchangeRow {
+    fn e12_cells(value: engine.production.LendLeaseExchangeRow, mut out: str) {
+        value.giver.e12_cells(mut out)
+        value.exchange.e12_cells(mut out)
+        value.kind.e12_cells(mut out)
+        value.variant.e12_cells(mut out)
+        value.receiver.e12_cells(mut out)
+        value.amount_raw.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.LendLeaseExchangeIdentity {
+    fn e12_cells(value: engine.production.LendLeaseExchangeIdentity, mut out: str) {
+        value.id.e12_cells(mut out)
+        value.giver.e12_cells(mut out)
+        value.receiver.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.ScheduleHeader {
+    fn e12_cells(value: engine.production.ScheduleHeader, mut out: str) {
+        all(mut out, value.counts)
+        all(mut out, value.allow_zero)
+    }
+}
+impl E12Cells for engine.production.ScheduleItem {
+    fn e12_cells(value: engine.production.ScheduleItem, mut out: str) {
+        value.mode.e12_cells(mut out)
+        value.ordinal.e12_cells(mut out)
+        value.variant.e12_cells(mut out)
+        value.amount_raw.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.ResourceExchangeRow {
+    fn e12_cells(value: engine.production.ResourceExchangeRow, mut out: str) {
+        value.id.e12_cells(mut out)
+        value.exporter.e12_cells(mut out)
+        value.importer.e12_cells(mut out)
+        value.resource.e12_cells(mut out)
+        value.import_ordinal.e12_cells(mut out)
+        value.export_ordinal.e12_cells(mut out)
+        value.convoys_assigned.e12_cells(mut out)
+        value.convoys_required.e12_cells(mut out)
+        value.efficiency_a.e12_cells(mut out)
+        value.efficiency_b.e12_cells(mut out)
+        value.delivered.e12_cells(mut out)
+        value.required_factories.e12_cells(mut out)
+        value.assigned_factories.e12_cells(mut out)
+        value.no_trade_influence.e12_cells(mut out)
+        value.no_resources.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.RouteKey {
+    fn e12_cells(value: engine.production.RouteKey, mut out: str) {
+        value.class.e12_cells(mut out)
+        value.country.e12_cells(mut out)
+        value.other.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.OriginRow {
+    fn e12_cells(value: engine.production.OriginRow, mut out: str) {
+        value.state.e12_cells(mut out)
+        value.country.e12_cells(mut out)
+        value.list.e12_cells(mut out)
+        value.ordinal.e12_cells(mut out)
+        value.efficiency.e12_cells(mut out)
+        value.route_factor.e12_cells(mut out)
+        value.local_resources_factor.e12_cells(mut out)
+        value.bad.e12_cells(mut out)
+        all(mut out, value.convoys)
+        value.convoys_base.e12_cells(mut out)
+        value.route_address.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.RightsRow {
+    fn e12_cells(value: engine.production.RightsRow, mut out: str) {
+        value.ordinal.e12_cells(mut out)
+        value.state.e12_cells(mut out)
+        value.resource.e12_cells(mut out)
+        value.holder.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.OilRow {
+    fn e12_cells(value: engine.production.OilRow, mut out: str) {
+        value.country.e12_cells(mut out)
+        value.factor.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.TemporaryRow {
+    fn e12_cells(value: engine.production.TemporaryRow, mut out: str) {
+        value.state.e12_cells(mut out)
+        value.resource.e12_cells(mut out)
+        value.amount.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.ClientRow {
+    fn e12_cells(value: engine.production.ClientRow, mut out: str) {
+        value.owner_ordinal.e12_cells(mut out)
+        value.other_ordinal.e12_cells(mut out)
+        value.address.e12_cells(mut out)
+        value.handle.e12_cells(mut out)
+        value.category.e12_cells(mut out)
+        value.owner.e12_cells(mut out)
+        value.other.e12_cells(mut out)
+        value.route.e12_cells(mut out)
+        value.bad.e12_cells(mut out)
+        all(mut out, value.convoys)
+        all(mut out, value.efficiency)
+        value.convoys_base.e12_cells(mut out)
+        value.route_address.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.RouteRow {
+    fn e12_cells(value: engine.production.RouteRow, mut out: str) {
+        value.key.e12_cells(mut out)
+        value.kind.e12_cells(mut out)
+        value.r#from.e12_cells(mut out)
+        value.to.e12_cells(mut out)
+        value.source_state.e12_cells(mut out)
+        value.destination_state.e12_cells(mut out)
+        value.path_start.e12_cells(mut out)
+        value.path_len.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.RegionWeightRow {
+    fn e12_cells(value: engine.production.RegionWeightRow, mut out: str) {
+        value.area.e12_cells(mut out)
+        value.weight.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.RegionalRow {
+    fn e12_cells(value: engine.production.RegionalRow, mut out: str) {
+        value.country.e12_cells(mut out)
+        value.area.e12_cells(mut out)
+        value.efficiency.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.EquipmentModuleContainerRow {
+    fn e12_cells(value: engine.production.EquipmentModuleContainerRow, mut out: str) {
+        value.variant.e12_cells(mut out)
+        value.source_ordinal.e12_cells(mut out)
+        value.slot.e12_cells(mut out)
+        value.definition_token.e12_cells(mut out)
+        value.definition_active.e12_cells(mut out)
+        value.definition_pointer.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.EquipmentUpgradesInstanceRow {
+    fn e12_cells(value: engine.production.EquipmentUpgradesInstanceRow, mut out: str) {
+        value.variant.e12_cells(mut out)
+        value.source_ordinal.e12_cells(mut out)
+        value.definition_token.e12_cells(mut out)
+        value.definition_pointer.e12_cells(mut out)
+        value.level.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.DisruptedSupplyBucketRow {
+    fn e12_cells(value: engine.production.DisruptedSupplyBucketRow, mut out: str) {
+        value.country.e12_cells(mut out)
+        value.bucket_index.e12_cells(mut out)
+        value.province.e12_cells(mut out)
+        value.node_type.e12_cells(mut out)
+        value.value.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.ProvinceSupplyDataRow {
+    fn e12_cells(value: engine.production.ProvinceSupplyDataRow, mut out: str) {
+        value.province.e12_cells(mut out)
+        value.controller_index.e12_cells(mut out)
+        value.capital_country_index.e12_cells(mut out)
+        value.supply_node_level.e12_cells(mut out)
+        value.naval_base_level.e12_cells(mut out)
+        value.flags.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.RailHeader {
+    fn e12_cells(value: engine.production.RailHeader, mut out: str) {
+        value.manager.e12_cells(mut out)
+        value.rail.e12_cells(mut out)
+        value.provinces.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.ProvinceRailwayInfoRow {
+    fn e12_cells(value: engine.production.ProvinceRailwayInfoRow, mut out: str) {
+        value.province.e12_cells(mut out)
+        value.cooldown_ticks.e12_cells(mut out)
+        value.building_bound.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.RailNeighborRow {
+    fn e12_cells(value: engine.production.RailNeighborRow, mut out: str) {
+        value.from_province.e12_cells(mut out)
+        value.to_province.e12_cells(mut out)
+        value.level.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.RailwayBuildingRow {
+    fn e12_cells(value: engine.production.RailwayBuildingRow, mut out: str) {
+        value.province.e12_cells(mut out)
+        value.building.e12_cells(mut out)
+        value.selection.e12_cells(mut out)
+    }
+}
+impl E12Cells for game.values.railways.RailwayBuildingState {
+    fn e12_cells(value: game.values.railways.RailwayBuildingState, mut out: str) {
+        value.building.e12_cells(mut out)
+    }
+}
+impl E12Cells for game.values.railways.RailwayBuildingHealth {
+    fn e12_cells(value: game.values.railways.RailwayBuildingHealth, mut out: str) {
+        value.level.e12_cells(mut out)
+        value.healthy.e12_cells(mut out)
+        value.partial.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.StateFractionRow {
+    fn e12_cells(value: engine.production.StateFractionRow, mut out: str) {
+        value.state.e12_cells(mut out)
+        value.fraction.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.SelectionRow {
+    fn e12_cells(value: engine.production.SelectionRow, mut out: str) {
+        value.levels.e12_cells(mut out)
+        value.pair_count.e12_cells(mut out)
+        value.building_level.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.LevelSpan {
+    fn e12_cells(value: engine.production.LevelSpan, mut out: str) {
+        value.first.e12_cells(mut out)
+        value.len.e12_cells(mut out)
+        value.positive.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.army.MapCombatReference {
+    fn e12_cells(value: engine.army.MapCombatReference, mut out: str) {
+        value.combat.e12_cells(mut out)
+        value.kind.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.army.UnitSupplyInputsDemand {
+    fn e12_cells(value: engine.army.UnitSupplyInputsDemand, mut out: str) {
+        value.count.e12_cells(mut out)
+        value.value.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.army.UnitSupplyInputsOrigin {
+    fn e12_cells(value: engine.army.UnitSupplyInputsOrigin, mut out: str) {
+        value.province.e12_cells(mut out)
+        value.requested.e12_cells(mut out)
+        value.received.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.army.UnitSupplyInputs {
+    fn e12_cells(value: engine.army.UnitSupplyInputs, mut out: str) {
+        value.asked.e12_cells(mut out)
+        value.received.e12_cells(mut out)
+        value.from_state.e12_cells(mut out)
+        value.air_drops.e12_cells(mut out)
+        value.disruption.e12_cells(mut out)
+        value.division_demand.e12_cells(mut out)
+        value.airplane_demand.e12_cells(mut out)
+        value.ship_demand.e12_cells(mut out)
+        match value.origins_len {
+            .Ok(count) => count.e12_cells(mut out)
+            .Err(failure) => failure.e12_cells(mut out)
+        }
+    }
+}
+impl E12Cells for engine.production.EtaOperands {
+    fn e12_cells(value: engine.production.EtaOperands, mut out: str) {
+        value.numerator.e12_cells(mut out)
+        value.current_speed.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.FreshEta {
+    fn e12_cells(value: engine.production.FreshEta, mut out: str) {
+        value.sample_hour.e12_cells(mut out)
+        value.maximum_speed.e12_cells(mut out)
+        value.land_supply_factor.e12_cells(mut out)
+        value.orders_group.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.ProductionModifiersContext {
+    fn e12_cells(value: engine.production.ProductionModifiersContext, mut out: str) {
+        value.start.e12_cells(mut out)
+        value.cap.e12_cells(mut out)
+        value.gain.e12_cells(mut out)
+        value.balance.e12_cells(mut out)
+        all(mut out, value.factory_speed)
+        all(mut out, value.retention)
+        value.conversion.e12_cells(mut out)
+        value.module_mask.e12_cells(mut out)
+        all(mut out, value.bonus_keys)
+    }
+}
+impl E12Cells for engine.production.ProductionModifiersCountry {
+    fn e12_cells(value: engine.production.ProductionModifiersCountry, mut out: str) {
+        value.country.e12_cells(mut out)
+        value.accumulator.e12_cells(mut out)
+        value.power_raw.e12_cells(mut out)
+        value.slot.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.AttritionModifierBreakdownRequest {
+    fn e12_cells(value: engine.production.AttritionModifierBreakdownRequest, mut out: str) {
+        value.accumulator.e12_cells(mut out)
+        value.key.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.PurchaseContractRow {
+    fn e12_cells(value: engine.production.PurchaseContractRow, mut out: str) {
+        value.id.e12_cells(mut out)
+        value.seller.e12_cells(mut out)
+        value.buyer.e12_cells(mut out)
+        value.speed.e12_cells(mut out)
+        value.convoys_assigned.e12_cells(mut out)
+        value.convoys_total.e12_cells(mut out)
+        value.route_efficiency_sum_raw.e12_cells(mut out)
+        value.route_days.e12_cells(mut out)
+        value.factory_cic_progress_raw.e12_cells(mut out)
+        value.equipment_transfer_progress_raw.e12_cells(mut out)
+        value.collected_raw.e12_cells(mut out)
+        value.completed_deliveries.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.MarketLedgerEquipment {
+    fn e12_cells(value: engine.production.MarketLedgerEquipment, mut out: str) {
+        value.variant.e12_cells(mut out)
+        value.amount_raw.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.MarketLedgerPool {
+    fn e12_cells(value: engine.production.MarketLedgerPool, mut out: str) {
+        value.allow_zero.e12_cells(mut out)
+        value.equipment.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.PriceLevel {
+    fn e12_cells(value: engine.production.PriceLevel, mut out: str) {
+        value.variant.e12_cells(mut out)
+        value.level.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.MarketLedgerSubsidy {
+    fn e12_cells(value: engine.production.MarketLedgerSubsidy, mut out: str) {
+        value.cic_raw.e12_cells(mut out)
+        value.archetype.e12_cells(mut out)
+        value.kind.e12_cells(mut out)
+        value.targets.e12_cells(mut out)
+        value.trigger.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.MarketLedgerCountry {
+    fn e12_cells(value: engine.production.MarketLedgerCountry, mut out: str) {
+        value.country.e12_cells(mut out)
+        value.stockpile.e12_cells(mut out)
+        value.price_levels.e12_cells(mut out)
+        value.subsidies.e12_cells(mut out)
+        value.subsidy_total_raw.e12_cells(mut out)
+        value.auto_send_market_access.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.MarketLedgerDraft {
+    fn e12_cells(value: engine.production.MarketLedgerDraft, mut out: str) {
+        value.equipment.e12_cells(mut out)
+        value.price_levels.e12_cells(mut out)
+        value.subsidies.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.equipment.EquipmentEntryRow {
+    fn e12_cells(value: engine.equipment.EquipmentEntryRow, mut out: str) {
+        value.source_ordinal.e12_cells(mut out)
+        value.variant_handle.e12_cells(mut out)
+        value.amount_raw.e12_cells(mut out)
+        value.variant_pointer.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.BuildingProductionLineRow {
+    fn e12_cells(value: engine.production.BuildingProductionLineRow, mut out: str) {
+        value.id.e12_cells(mut out)
+        value.country.e12_cells(mut out)
+        value.queue_ordinal.e12_cells(mut out)
+        value.active_factories.e12_cells(mut out)
+        value.cost.e12_cells(mut out)
+        value.speed.e12_cells(mut out)
+        value.produced.e12_cells(mut out)
+        value.priority.e12_cells(mut out)
+        value.amount.e12_cells(mut out)
+        value.created_hour.e12_cells(mut out)
+        value.building_type.e12_cells(mut out)
+        value.target_flags.e12_cells(mut out)
+        value.target_location.e12_cells(mut out)
+        value.target_state.e12_cells(mut out)
+        value.target_country.e12_cells(mut out)
+        value.repair_levels.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.FactoryUse {
+    fn e12_cells(value: engine.production.FactoryUse, mut out: str) {
+        value.kind.e12_cells(mut out)
+        value.building_type.e12_cells(mut out)
+        value.repairing.e12_cells(mut out)
+        value.factories.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.RailwayProductionLineRow {
+    fn e12_cells(value: engine.production.RailwayProductionLineRow, mut out: str) {
+        value.id.e12_cells(mut out)
+        value.country.e12_cells(mut out)
+        value.queue_ordinal.e12_cells(mut out)
+        value.active_factories.e12_cells(mut out)
+        value.cost.e12_cells(mut out)
+        value.speed.e12_cells(mut out)
+        value.produced.e12_cells(mut out)
+        value.priority.e12_cells(mut out)
+        value.amount.e12_cells(mut out)
+        value.created_hour.e12_cells(mut out)
+        value.base_level.e12_cells(mut out)
+        value.target_level.e12_cells(mut out)
+        value.completed.e12_cells(mut out)
+        value.current_segment.e12_cells(mut out)
+        value.remaining_cost.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.ConstructionIcSitesIdentity {
+    fn e12_cells(value: engine.production.ConstructionIcSitesIdentity, mut out: str) {
+        value.country.e12_cells(mut out)
+        value.building_type.e12_cells(mut out)
+        value.target_flags.e12_cells(mut out)
+        value.target_location.e12_cells(mut out)
+        value.target_state.e12_cells(mut out)
+        value.target_country.e12_cells(mut out)
+        value.route_first.e12_cells(mut out)
+        value.route_last.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.ConstructionIcSitesCompletion {
+    fn e12_cells(value: engine.production.ConstructionIcSitesCompletion, mut out: str) {
+        value.line.e12_cells(mut out)
+        value.identity.e12_cells(mut out)
+        value.hour.e12_cells(mut out)
+        value.cancelled.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.AdvanceLevels {
+    fn e12_cells(value: engine.production.AdvanceLevels, mut out: str) {
+        value.line.e12_cells(mut out)
+        value.amount.e12_cells(mut out)
+        value.repair_levels.e12_cells(mut out)
+        value.level.e12_cells(mut out)
+        value.healthy_level.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.ConstructionIcSitesOperands {
+    fn e12_cells(value: engine.production.ConstructionIcSitesOperands, mut out: str) {
+        value.line.e12_cells(mut out)
+        value.identity.e12_cells(mut out)
+        value.bank.e12_cells(mut out)
+        value.cost.e12_cells(mut out)
+        value.speed.e12_cells(mut out)
+        value.repair.e12_cells(mut out)
+        value.partner.e12_cells(mut out)
+        value.instant.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.IndustrialOrganisationRow {
+    fn e12_cells(value: engine.production.IndustrialOrganisationRow, mut out: str) {
+        value.reference.e12_cells(mut out)
+        value.country.e12_cells(mut out)
+        value.ordinal.e12_cells(mut out)
+        value.owner.e12_cells(mut out)
+        value.token.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.HistoryRow {
+    fn e12_cells(value: engine.production.HistoryRow, mut out: str) {
+        value.organisation.e12_cells(mut out)
+        value.variant.e12_cells(mut out)
+        value.units.e12_cells(mut out)
+        value.design_hour.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.IndustrialOrganisationDetailsRow {
+    fn e12_cells(value: engine.production.IndustrialOrganisationDetailsRow, mut out: str) {
+        value.organisation.e12_cells(mut out)
+        value.country.e12_cells(mut out)
+        value.state.e12_cells(mut out)
+        value.unlocked.e12_cells(mut out)
+        value.queued.e12_cells(mut out)
+        value.allowed_policies.e12_cells(mut out)
+        value.tasks.e12_cells(mut out)
+        value.variables.e12_cells(mut out)
+        value.flags.e12_cells(mut out)
+    }
+}
+impl E12Cells for game.values.industrial_organisations.State {
+    fn e12_cells(value: game.values.industrial_organisations.State, mut out: str) {
+        value.research_bonus_raw.e12_cells(mut out)
+        value.task_capacity.e12_cells(mut out)
+        value.research_assign_cost_raw.e12_cells(mut out)
+        value.production_assign_cost_raw.e12_cells(mut out)
+        value.design_team_change_cost.e12_cells(mut out)
+        value.funds_gain_factor_raw.e12_cells(mut out)
+        value.size_cost_factor_raw.e12_cells(mut out)
+        value.funds_raw.e12_cells(mut out)
+        value.size.e12_cells(mut out)
+        value.points.e12_cells(mut out)
+        value.upgrades.e12_cells(mut out)
+        value.queue_index.e12_cells(mut out)
+        value.policy.e12_cells(mut out)
+        value.cooldown_hour.e12_cells(mut out)
+        if value.source_location is .Some(place) { all(mut out, place) } else { out.push(" -") }
+    }
+}
+impl E12Cells for game.values.industrial_organisations.Policy {
+    fn e12_cells(value: game.values.industrial_organisations.Policy, mut out: str) {
+        value.token.e12_cells(mut out)
+        value.cost.e12_cells(mut out)
+        value.days.e12_cells(mut out)
+        value.country.e12_cells(mut out)
+        value.name.e12_cells(mut out)
+        value.cached_score_raw.e12_cells(mut out)
+    }
+}
+impl E12Cells for game.values.industrial_organisations.Technology {
+    fn e12_cells(value: game.values.industrial_organisations.Technology, mut out: str) {
+        value.country.e12_cells(mut out)
+        value.handle.e12_cells(mut out)
+        value.index.e12_cells(mut out)
+        value.token.e12_cells(mut out)
+    }
+}
+impl E12Cells for game.values.industrial_organisations.Task {
+    fn e12_cells(value: game.values.industrial_organisations.Task, mut out: str) {
+        value.technology.e12_cells(mut out)
+        value.line.e12_cells(mut out)
+    }
+}
+impl E12Cells for game.values.industrial_organisations.Variable {
+    fn e12_cells(value: game.values.industrial_organisations.Variable, mut out: str) {
+        value.name.e12_cells(mut out)
+        value.value_raw.e12_cells(mut out)
+    }
+}
+impl E12Cells for game.values.industrial_organisations.Variables {
+    fn e12_cells(value: game.values.industrial_organisations.Variables, mut out: str) {
+        value.seed.e12_cells(mut out)
+        value.entries.e12_cells(mut out)
+    }
+}
+impl E12Cells for game.values.script_flag.Row {
+    fn e12_cells(value: game.values.script_flag.Row, mut out: str) {
+        value.token.e12_cells(mut out)
+        value.set_hour.e12_cells(mut out)
+        value.value.e12_cells(mut out)
+        value.remaining_days.e12_cells(mut out)
+    }
+}

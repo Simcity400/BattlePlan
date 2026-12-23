@@ -1,0 +1,172 @@
+/// Railways, what is kept of them from one hour to the next, the infrastructure of states, and railway guns.
+namespace parity_e12
+
+priv struct Held { cooldowns: Vec<engine.production.ProvinceRailwayInfoRow> = [], edges: Vec<engine.production.RailNeighborRow> = [], buildings: Vec<engine.production.RailwayBuildingRow> = [], levels: Vec<i32> = [] }
+priv struct HeldProvince { location: engine.production.RailLocation, rows: Held }
+/// Keeps the railways of every other province and all of each third batch as they were read.
+struct Keep {
+    priv header: Option<engine.production.RailHeader> = .None
+    priv provinces: Map<u32, HeldProvince> = Map.new()
+    priv batches: Map<u32, Held> = Map.new()
+    priv planned: Map<u32, engine.production.RailLocation> = Map.new()
+    priv now: Held = Held {}
+    priv is_broken: bool = false
+    priv batch: u32 = 0
+    priv counts: [u64; 6] = [0; 6]
+}
+fn Keep.new() -> Keep { Keep {} }
+
+/// The row with its levels from `first` on.
+priv fn rebased(row: engine.production.RailwayBuildingRow, first: u64) -> engine.production.RailwayBuildingRow {
+    let moved = row.clone()
+    if row.selection.levels is .Ok(span) { moved.selection.levels = .Ok(engine.production.LevelSpan { first, ..span }) }
+    moved
+}
+priv fn Keep.add(mut keep: Keep, province: u32) {
+    let is_known = keep.provinces.contains(province)
+    if !is_known {
+        keep.is_broken = true
+        return
+    }
+    let first = keep.now.levels.len()
+    if keep.provinces.get_view(province) is .Some(held) {
+        keep.now.cooldowns.append_copy(held.rows.cooldowns)
+        keep.now.edges.append_copy(held.rows.edges)
+        keep.now.buildings.push(rebased(held.rows.buildings[0], first))
+        keep.now.levels.append_copy(held.rows.levels)
+    }
+}
+impl engine.production.RailCarry for Keep {
+    fn tables(mut own: Keep, header: engine.production.RailHeader) {
+        own.counts[0] += 1
+        if own.header != .Some(header) {
+            own.provinces.clear()
+            own.batches.clear()
+        }
+        own.header = .Some(header)
+        own.now = Held {}
+        own.is_broken = false
+    }
+    fn push_batch(mut own: Keep, first: u32, _count: u32, mut rows: engine.production.RailRows) -> bool {
+        own.batch = first
+        if first % 192 != 0 { return false }
+        let .Some(held) = own.batches.get_view(first) else { return false }
+        let levels = rows.levels.len()
+        rows.cooldowns.append_copy(held.cooldowns)
+        rows.edges.append_copy(held.edges)
+        for row in held.buildings {
+            let start: u64 = if row.selection.levels is .Ok(span) { span.first } else { 0 }
+            rows.buildings.push(rebased(row, levels + start))
+        }
+        rows.levels.append_copy(held.levels)
+        own.counts[1] += 1
+        true
+    }
+    fn plan(mut own: Keep, location: engine.production.RailLocation) -> (u64, bool) {
+        own.counts[2] += 1
+        own.planned.insert(location.province, location)
+        let is_held = if own.provinces.get_view(location.province) is .Some(held) { held.location == location } else { false }
+        (location.province.to_u64(), location.province % 2 == 0 && is_held)
+    }
+    fn push_held(mut own: Keep, token: u64, mut rows: engine.production.RailRows) {
+        own.counts[3] += 1
+        if own.provinces.get_view(token.to_u32()) is .Some(held) {
+            rows.edges.append_copy(held.rows.edges)
+            rows.buildings.push(rebased(held.rows.buildings[0], rows.levels.len()))
+            rows.levels.append_copy(held.rows.levels)
+        }
+        own.add(token.to_u32())
+    }
+    fn read(mut own: Keep, token: u64, rows: engine.production.RailRows, place: Option<engine.production.RailInfoRows>) {
+        let province = token.to_u32()
+        if place is .Some(found) && own.planned.lookup(province) is .Some(location) {
+            own.counts[4] += 1
+            let cooldown = engine.production.ProvinceRailwayInfoRow { province, cooldown_ticks: found.cooldown, building_bound: engine.production.ProvinceRailwayInfo.building_bound(location.identity) }
+            let held = Held { cooldowns: [cooldown], edges: rows.edges[found.edges_start..].to_vec(), buildings: [rebased(rows.buildings[rows.buildings.len() - 1], 0)], levels: rows.levels[found.levels_start..].to_vec() }
+            own.provinces.insert(province, HeldProvince { location, rows: move held })
+        } else {
+            own.counts[5] += 1
+            let _ = own.provinces.remove(province)
+        }
+        own.add(province)
+    }
+    fn end_batch(mut own: Keep) {
+        let now = own.now.clone()
+        own.now = Held {}
+        if own.is_broken { let _ = own.batches.remove(own.batch) } else { own.batches.insert(own.batch, move now) }
+        own.is_broken = false
+    }
+}
+
+fn push_rails(state: u64, places: Places, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    say(mut out, "rails", try engine.production.RailwayManager.read_header(state))
+    let ids: Vec<u32> = []
+    let read = try engine.production.RailwayManager.cooldown_list(state, mut ids)
+    say(mut out, "cooldowns", read)
+    if read.is_ok() { say_every(mut out, "cooldowns", ids) }
+    let rows = engine.production.RailRows.new()
+    let found = engine.production.RailwayManager.walk_with_selection(state, mut rows)
+    outcome_table(mut out, "rail provinces", "rail province", found.provinces, rows.cooldowns)
+    outcome_table(mut out, "rail edges", "rail edge", found.edges, rows.edges)
+    outcome_table(mut out, "rail buildings", "rail building", found.buildings, rows.buildings)
+    for row in rows.buildings { if row.selection.levels is .Ok(span) && span.len != 0 { say_every(mut out, "rail levels", rows.levels[span.first..span.first + span.len]) } }
+
+    let held = engine.production.RailRows.new()
+    let carried = engine.production.RailwayManager.walk_with_selection_carried(state, mut held, mut kept.rails)
+    out.push("carried rails")
+    all(mut out, [carried.provinces, carried.edges, carried.buildings])
+    all(mut out, kept.rails.counts)
+    out.push("\n")
+    for i in 0..held.cooldowns.len() { if i >= rows.cooldowns.len() || rows.cooldowns[i] != held.cooldowns[i] { say(mut out, "carried province", (i, held.cooldowns[i])) } }
+    for i in 0..held.edges.len() { if i >= rows.edges.len() || rows.edges[i] != held.edges[i] { say(mut out, "carried edge", (i, held.edges[i])) } }
+    for i in 0..held.buildings.len() {
+        let row = rebased(held.buildings[i], 0)
+        let levels = levels_of(held, i)
+        if i >= rows.buildings.len() || rebased(rows.buildings[i], 0) != row || levels_of(rows, i) != levels { say(mut out, "carried building", (i, row, levels)) }
+    }
+
+    let fractions: Vec<engine.production.StateFractionRow> = []
+    engine.production.RailwayManagerFreshInputs.state_fractions_carried(places.sources, mut fractions) { place =>
+        if place % 11 == 7 { .Some(.Err(engine.memory.Refused { why: "kept without" })) } else if place % 5 == 3 { .Some(.Ok(77)) } else { .None }
+    }
+    for row in fractions { say(mut out, "fraction", row) }
+}
+priv fn levels_of(rows: engine.production.RailRows, at: u64) -> Option<Vec<i32>> { if rows.buildings[at].selection.levels is .Ok(span) { .Some(rows.levels[span.first..span.first + span.len].to_vec()) } else { .None } }
+
+fn push_guns(state: u64, hour: Option<i32>, words: exe.keywords.KeywordTables, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let guns = engine.production.RailwayGuns.new()
+    let combats = engine.army.FirstCombatMemo.new()
+    let read = try engine.production.RailwayGunCounterInputs.walk(state, hour, words, mut kept.word, mut combats, mut guns)
+    say(mut out, "guns", counted(read, guns.rows.len()))
+    if read.is_err() || guns.rows.len() == 0 { return }
+    say(mut out, "gun names", guns.name_failures)
+    for row in guns.rows {
+        out.push("gun ${row.gun} ${row.roster_owner} ${row.expeditionary_owner} ${row.logical_owner} ${row.province}")
+        all(mut out, [row.naval_transfer, row.transfer_action_status, row.exiled, row.retreat, row.strategic_redeployment])
+        out.push(" ${row.reference_entry_count} ${row.assignee_group} ${row.subunit_token} ${row.current_strength} ${row.maximum_strength} ${row.received_supply_ratio}")
+        row.railway_building_level.e12_cells(mut out)
+        out.push(" ${row.target} ${row.combat_role} ${row.combat_province} ${row.combat_count}")
+        row.attacking.e12_cells(mut out)
+        row.theatre.e12_cells(mut out)
+        row.queued_actions.e12_cells(mut out)
+        row.withdrawal.e12_cells(mut out)
+        out.push("\ngun way")
+        every(mut out, guns.paths[row.ordinary_start..row.ordinary_start + row.ordinary_len])
+        every(mut out, guns.paths[row.alternate_start..row.alternate_start + row.alternate_len])
+        out.push("\ngun name")
+        if row.name is .Some(name) { put_text(mut out, guns.names[name.start..name.start + name.length]) } else { out.push(" -") }
+        out.push("\n")
+        say(mut out, "gun speed", row.eta)
+        say(mut out, "gun fresh", row.fresh)
+        out.push("gun fresh fault")
+        row.fresh_failure.e12_cells(mut out)
+        all(mut out, row.fresh_failures)
+        out.push("\n")
+        say(mut out, "gun supply", (row.supply, row.supply_failure))
+        if row.supply is .Some(supply) && supply.origins_len is .Ok(count) { say_every(mut out, "gun origins", guns.supply_origins[row.supply_origins_start..row.supply_origins_start + count]) }
+        out.push("gun battles")
+        if row.combat_references is .Some(battles) { every(mut out, guns.combat_references[battles.start..battles.start + battles.length]) } else { out.push(" -") }
+        row.combat_references_failure.e12_cells(mut out)
+        out.push("\n")
+    }
+}

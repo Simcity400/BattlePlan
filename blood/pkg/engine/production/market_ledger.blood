@@ -26,7 +26,7 @@ pub const MarketLedger.DRAFT_EQUIPMENT: engine.memory.Field<MarketLedger, engine
 priv const MarketLedger.DRAFT_SUBSIDIES: engine.memory.Field<MarketLedger, engine.memory.List> = engine.memory.Field { offset: 0x90 }
 priv const MarketLedger.DRAFT_PRICE_LEVELS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
 /// The same of a country.
-priv const MarketLedger.STOCKPILE_EQUIPMENT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+pub const MarketLedger.STOCKPILE_EQUIPMENT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
 priv const MarketLedger.COUNTRY_PRICE_LEVELS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
 priv const MarketLedger.COUNTRY_SUBSIDY_TOTAL: engine.memory.Field<MarketLedger, i64> = engine.memory.Field { offset: 0x20 }
 priv const MarketLedger.COUNTRY_SUBSIDIES: engine.memory.Field<MarketLedger, engine.memory.List> = engine.memory.Field { offset: 0x28 }
@@ -66,6 +66,7 @@ pub struct MarketLedgerCountry {
 /// Which parts of a country's market are wanted.
 @derive(Copy, Eq, Default)
 pub struct MarketLedgerDemand { pub stockpile: bool, pub price_levels: bool, pub subsidies: bool, pub automation: bool }
+pub const MarketLedgerDemand.ALL: MarketLedgerDemand = MarketLedgerDemand { stockpile: true, price_levels: true, subsidies: true, automation: true }
 pub fn MarketLedgerDemand.any(demand: MarketLedgerDemand) -> bool { demand.stockpile || demand.price_levels || demand.subsidies || demand.automation }
 
 @derive(Eq, Default)
