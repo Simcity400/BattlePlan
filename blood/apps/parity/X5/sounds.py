@@ -328,6 +328,18 @@ def ogg(rng):
     return data
 
 
+def endless(rng, over):
+    """A stream with a packet that goes on over 258 pages: just above the most that is kept, or just below it."""
+    packets = vorbis_packets(rng, count=2, channels=2)
+    size = 255 * 255
+    pages = [data for _, data in paged(rng, 7, packets, 255, last=False)]
+    for i in range(258): pages.append(page(-1, 7, len(pages), 1 if i else 0, [255] * 255, bytes([4]) + bytes(size - 1) if i == 0 else bytes(size)))
+    rest = 16 * 1024 * 1024 - 258 * size + over
+    pages.append(page(5000, 7, len(pages), 1, [255] * (rest // 255) + ([rest % 255] if over <= 0 else []), bytes(rest if over <= 0 else rest // 255 * 255)))
+    pages.append(page(6000, 7, len(pages), 4, [3], b"\0\1\2"))
+    return b"".join(pages)
+
+
 def pages_of(data):
     """The pages of a good file as (start, end)."""
     at, found = 0, []

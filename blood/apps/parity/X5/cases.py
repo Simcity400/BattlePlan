@@ -1,6 +1,6 @@
 """Writes the inputs of unit X5's comparison and the list of its cases. The same seed gives the same cases.
 
-usage: python cases.py GAME FOLDER KIND...     KIND: lz4 png inflate picture jpeg wave ogg madeogg pixels encode
+usage: python cases.py GAME FOLDER KIND...     KIND: lz4 zstd png inflate picture jpeg wave ogg madeogg pixels encode
 GAME is a copy of the game. FOLDER gets the made files and KIND.tsv; it holds game content, so it lies outside the repository.
 A case is a line: kind, options, file, what to do to the file first (see `changed` in oracle/src/main.rs).
 """
@@ -66,6 +66,23 @@ def lz4(rng):
             yield "lz4", "-", made(f"lz4/{size}-{turn}", sample(rng, size)), "-"
     files = game(".png", ".tga", ".wav", ".bmp")
     for size, path in rng.sample([f for f in files if f[0] < 3_000_000], 150): yield "lz4", "-", path, "-"
+
+
+# Level and window of every packer in the app, and whether it looks far back.
+EFFORTS = [(1, 15, ""), (1, 16, ""), (1, 17, ""), (6, 18, ""), (12, 18, ""), (12, 22, ",far"), (17, 20, ""), (19, 18, ""), (19, 23, "")]
+
+
+def zstd(rng):
+    """As `recording-format` packs: up to 256 KiB in one go, longer data through the library's buffers, some on a base."""
+    small = [made(f"zstd/{i}", sample(rng, rng.choice([0, 1, 100, 5000, 131072, 262144, rng.randrange(262144)]))) for i in range(60)]
+    small += [path for size, path in rng.sample([f for f in game(".tga", ".wav", ".bmp") if f[0] <= 262144], 60)]
+    large = [path for size, path in rng.sample([f for f in game(".tga", ".wav", ".bmp") if 262144 < f[0] < 6_000_000], 90)]
+    large += [made(f"zstd/l{i}", sample(rng, rng.randrange(262145, 3_000_000))) for i in range(30)]
+    for way, paths in [("whole", small), ("long", large), ("on", small[:20] + large[:20])]:
+        for path in paths:
+            for level, window, far in rng.sample(EFFORTS, 3) if way != "on" else [(19, 23, "")]:
+                broken = f",break={rng.randrange(1000)}" if rng.random() < 0.2 and Path(path).stat().st_size > 1 else ""
+                yield "zstd", f"level={level},window={window}{far},way={way}{broken}", path, "-"
 
 
 def chunk(name, data, crc=None):
@@ -424,6 +441,9 @@ def ogg(rng):
 
 
 def madeogg(rng):
+    for over in (0, 600):
+        path = made(f"madeogg/endless{over}.ogg", sounds.endless(random.Random(over), over))
+        yield "stream", "-", path, "-"
     for i in range(6000):
         data = sounds.ogg(rng)
         path = made(f"madeogg/{i}.ogg", data)
@@ -433,7 +453,7 @@ def madeogg(rng):
             for recipe in damage(rng, len(data), 1): yield "ogg", "-", path, recipe
 
 
-CASES = {"wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
+CASES = {"zstd": zstd, "wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
 
 if __name__ == "__main__":
     for kind in KINDS:

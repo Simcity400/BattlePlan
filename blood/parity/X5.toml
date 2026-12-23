@@ -1,0 +1,61 @@
+# What unit X5 compares. The Rust side asks the app's own libraries, not the app, so `blood.py compare` has no program for it:
+# blood/apps/parity/X5/oracle is that side, built inside a checkout of the reference commit.
+#
+#   oracle/build.sh CHECKOUT PROGRAMS                              builds x5-oracle
+#   python cases.py GAME WORK pixels; x5-oracle pixels WORK/pixels.tsv WORK/pixels        raw pixels for the encoders
+#   python cases.py GAME WORK lz4 inflate png encode picture jpeg wave madeogg ogg        GAME is a copy of the game
+#   python compare.py x5-oracle X5 WORK lz4 inflate png encode picture jpeg wave madeogg ogg
+#
+# Every input is a file of the game or made by cases.py; none comes from Blood code. An answer is the sizes and the SHA-256
+# of the bytes, pixels or samples, or the words of the refusal.
+folders = ["pkg/codec/lz4", "pkg/codec/deflate", "pkg/codec/png", "pkg/codec/gif", "pkg/codec/webp", "pkg/codec/picture", "pkg/codec/jpeg", "pkg/codec/sound"]
+
+[[case]]
+name = "lz4"
+kind = "bytes"
+what = "blocks of 201 made texts of 0 to 1,000,000 bytes and of 150 files of the game"
+
+[[case]]
+name = "inflate"
+kind = "bytes"
+what = "raw deflate streams, whole and damaged, in pieces of several sizes: the bytes, and what each call takes and gives"
+
+[[case]]
+name = "png"
+kind = "bytes"
+what = "PNG files read in every way the app reads them: files of the game, made ones of every colour, depth and interlacing, damaged ones"
+
+[[case]]
+name = "encode"
+kind = "bytes"
+what = "PNG (three packings), GIF and WebP written from pixels of the game's pictures and from made ones"
+
+[[case]]
+name = "picture"
+kind = "bytes"
+what = "every .tga, .bmp, .ico and .jpg of the game, 300 .png, made BMP, ICO and TGA files, damaged ones"
+
+[[case]]
+name = "jpeg"
+kind = "bytes"
+what = "every JPEG of the game, made ones of every process and sampling, damaged ones"
+
+[[case]]
+name = "wave"
+kind = "bytes"
+what = "every WAVE file of the game, 1,200 damaged ones, 6,000 made ones of every encoding, half of them damaged once more"
+
+[[case]]
+name = "madeogg"
+kind = "bytes"
+what = "6,000 made Ogg Vorbis streams with random setups, both floors, all residues, 1 to 8 channels, mixed and chained streams, wrong pages; a third damaged once more"
+
+[[case]]
+name = "ogg"
+kind = "bytes"
+what = "every Ogg Vorbis file of the game whole, its first part cut, damaged, and changed with its checksums put right"
+
+# Not a difference in what is heard or seen, but in how it is compared:
+# - A damaged Vorbis stream can make sums that are no number (NaN). Rust leaves their bits open, so both sides write one NaN.
+# - Where the Rust library panics, Blood must refuse the file. This happens for PNG only (4 of 7,580): a palette whose
+#   length is not a multiple of three.

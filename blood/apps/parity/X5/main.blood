@@ -5,7 +5,7 @@ namespace parity_x5
 struct Failure { text: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, sys.maths.C, sys.maths.C64, codec.webp.Library } {
+    provide { std.sys.Host, sys.maths.C, sys.maths.C64, codec.webp.Library, codec.zstd.Library } {
         let args = std.os.args()
         if args.len() != 2 {
             std.sys.Stdio.eprintln("usage: X5 CASES OUT")
@@ -23,7 +23,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C, sys.maths.C64, codec.webp.Library } fails { Failure } {
+priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C, sys.maths.C64, codec.webp.Library, codec.zstd.Library } fails { Failure } {
     let lines = (std.sys.Fs.read_text(cases) catch { _ => fail Failure { text: "cannot read $cases" } }).lines()
     let said = std.bytes.Bytes.new()
     for index in 0..lines.len() {
@@ -41,9 +41,10 @@ priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C, sys.ma
     std.sys.Fs.write(out, said.into_vec()) catch { _ => fail Failure { text: "cannot write $out" } }
 }
 
-priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.maths.C, sys.maths.C64, codec.webp.Library } fails { codec.Refused, Failure } {
+priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.maths.C, sys.maths.C64, codec.webp.Library, codec.zstd.Library } fails { codec.Refused, Failure } {
     match kind {
         "lz4" => file(codec.lz4.compress(bytes))
+        "zstd" => zstd(bytes, options)?
         "png" => read_png(bytes, options)?
         "picture" => picture(bytes, options)?
         "jpeg" => read_jpeg(bytes)?
@@ -106,6 +107,48 @@ priv fn hash(bytes: [u8]) -> str {
     text.to_str() ?? ""
 }
 priv fn file(bytes: [u8]) -> str { "${bytes.len()} ${hash(bytes)}" }
+
+priv fn zstd(raw: [u8], options: str) -> str needs { codec.zstd.Library } fails { codec.Refused } {
+    zstd_twice(raw, options) catch { codec.zstd.Refused { why } => fail codec.Refused { why: why.clone() } }
+}
+
+/// Twice, because the app keeps its packers.
+priv fn zstd_twice(raw: [u8], options: str) -> str needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let effort = codec.zstd.Effort {
+        level: number(option(options, "level") ?? "").to_i32(), window_log: number(option(options, "window") ?? "").to_u32(), long_distance: has(options, "far")
+    }
+    let packer = codec.zstd.Packer.open(effort)?
+    defer packer.close()
+    let first = zstd_once(mut packer, raw, options)?
+    let second = zstd_once(mut packer, raw, options)?
+    "$first $second"
+}
+
+priv fn zstd_once(mut packer: codec.zstd.Packer, raw: [u8], options: str) -> str needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let way = option(options, "way") ?? ""
+    let base = if way == "on" { raw.len() / 3 } else { 0 }
+    let want = raw[base..]
+    let out: Vec<u8> = []
+    if way == "whole" { packer.pack(want, mut out)? }
+    if way == "long" { packer.pack_long(want, mut out)? }
+    if way == "on" {
+        let whole = packer.pack_on(raw[..base], want, mut out) { => true }?
+        assert whole
+    }
+    let said = file(out)
+    if option(options, "break") is .Some(at) {
+        let at = number(at) % out.len()
+        out[at] = out[at] ^ 0x10
+    }
+    let back = Vec.zeroed_u8(want.len())
+    let unpacker = codec.zstd.Unpacker.open()
+    defer unpacker.close()
+    let count = try { if base == 0 { unpacker.unpack(out, mut back)? } else { unpacker.unpack_on(raw[..base], out, mut back)? } }
+    match count {
+        .Ok(count) => "$said ${file(back[..count])}"
+        .Err(refused) => "$said ${refused.why}"
+    }
+}
 
 priv fn width_of(bytes: [u8]) -> u32 { std.bytes.load_u32_le(bytes, 0) }
 priv fn height_of(bytes: [u8]) -> u32 { std.bytes.load_u32_le(bytes, 4) }

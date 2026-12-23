@@ -199,6 +199,33 @@ fn inflate(bytes: &[u8], arg: &str) -> Result<String, String> {
     Ok(format!("{} {} {}", out.len(), hex(&out), hex(calls.as_bytes())))
 }
 
+/// The app's own wrapper of libzstd, with room for the frame as `recording-format` makes it.
+fn zstd(raw: &[u8], arg: &str) -> Result<String, String> {
+    use engine_allocation::zstd::{Compressor, Decompressor, bound};
+    let level = option(arg, "level").unwrap().parse().unwrap();
+    let mut c = Compressor::new(level).unwrap();
+    c.cap_window(level, option(arg, "window").unwrap().parse().unwrap()).unwrap();
+    if option(arg, "far").is_some() { c.enable_ldm().unwrap() }
+    c.disable_content_size().unwrap();
+    let base = raw.len() / 3;
+    let mut said = String::new();
+    // Twice, because the app keeps its compressors.
+    for _ in 0..2 {
+        let (mut out, want) = match option(arg, "way").unwrap() {
+            "whole" => { let mut out = Vec::with_capacity(bound(raw.len())); c.compress_append(raw, &mut out).unwrap(); (out, raw) }
+            "long" => { let mut out = Vec::with_capacity((raw.len() / 8).clamp(64 << 10, 512 << 10)); c.compress_stream(raw, &mut out).unwrap(); (out, raw) }
+            "on" => { let mut out = Vec::new(); assert!(c.compress_prefixed_while(&raw[..base], &raw[base..], &mut out, &mut || true).unwrap()); (out, &raw[base..]) }
+            other => panic!("way {other}"),
+        };
+        write!(said, "{} {} ", out.len(), hex(&out)).unwrap();
+        if let Some(at) = option(arg, "break") { let at = at.parse::<usize>().unwrap() % out.len(); out[at] ^= 0x10 }
+        let (mut d, mut back) = (Decompressor::new().unwrap(), Vec::with_capacity(want.len()));
+        let done = if option(arg, "way") == Some("on") { d.decompress_append_prefixed(&raw[..base], &out, &mut back) } else { d.decompress_append(&out, &mut back) };
+        match done { Ok(_) => write!(said, "{} {} ", back.len(), hex(&back)).unwrap(), Err(e) => write!(said, "{} ", e.name()).unwrap() }
+    }
+    Ok(said.trim_end().to_owned())
+}
+
 fn pcm(pcm: content_reader_sound::wav::Pcm) -> String {
     format!("{} {} {:?} {} {}", pcm.rate, pcm.channels, pcm.format, pcm.samples.len(), hex(&floats(&pcm.samples)))
 }
@@ -220,6 +247,7 @@ fn stream(bytes: Vec<u8>) -> Result<String, String> {
 fn answer(kind: &str, arg: &str, bytes: Vec<u8>) -> Result<String, String> {
     match kind {
         "lz4" => { let out = lz4_flex::block::compress(&bytes); Ok(format!("{} {}", out.len(), hex(&out))) }
+        "zstd" => zstd(&bytes, arg),
         "png" => png_read(&bytes, arg),
         "picture" => picture(&bytes, arg),
         "jpeg" => native::jpeg(&bytes).map(|(w, h, c, k, s)| format!("{w} {h} {c} {k} {}", hex(&s))),
