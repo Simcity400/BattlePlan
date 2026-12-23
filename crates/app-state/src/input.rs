@@ -142,7 +142,7 @@ impl Input {
         self.recording
     }
 
-    pub fn set_recording(&mut self, recording: bool) {
+    pub(crate) fn set_recording(&mut self, recording: bool) {
         self.recording = recording;
     }
 

@@ -195,7 +195,7 @@ impl DetectionContext<'_, '_> {
     }
 }
 
-pub fn regional_detection(
+pub(crate) fn regional_detection(
     content: &super::counter_content::Content,
     frame: &replay_frame::frame::DecodedFrame,
     ours: u32,

@@ -221,7 +221,7 @@ fn conversion_of(memory: &impl Memory, line: usize) -> (ConversionSource, u64) {
     }
 }
 
-pub fn refuse_spending(reason: &'static str) {
+pub(crate) fn refuse_spending(reason: &'static str) {
     SPENDING_REFUSALS.fetch_add(1, Ordering::Relaxed);
     let _ = FIRST_SPENDING_REFUSAL.set(reason);
 }
@@ -290,7 +290,7 @@ impl OutputKind {
 }
 
 impl Entry {
-    pub fn rocket_event(&self) -> crate::rocket_output::Entry {
+    pub(crate) fn rocket_event(&self) -> crate::rocket_output::Entry {
         use crate::rocket_output::Entry as Rocket;
         match self.kind {
             OutputKind::Equipment => Rocket::Equipment,
@@ -328,7 +328,7 @@ pub fn native_retention_required() -> bool {
     rocket_observer::retention_required()
 }
 
-pub fn rocket_unavailable_reason() -> Option<&'static str> {
+pub(crate) fn rocket_unavailable_reason() -> Option<&'static str> {
     rocket_observer::unavailable_reason()
 }
 

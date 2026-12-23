@@ -43,14 +43,6 @@ impl Out {
         self.bytes.push(value as u8);
     }
 
-    pub fn varint128(&mut self, mut value: u128) {
-        while value >= 0x80 {
-            self.bytes.push((value as u8) | 0x80);
-            value >>= 7;
-        }
-        self.bytes.push(value as u8);
-    }
-
     pub fn zigzag(&mut self, value: i64) {
         self.varint(zig(value));
     }
@@ -61,7 +53,7 @@ impl Out {
         self.bits(values.iter().copied(), width);
     }
 
-    pub fn pack_signed(&mut self, values: &[i64]) {
+    pub(crate) fn pack_signed(&mut self, values: &[i64]) {
         let base = values.iter().copied().min().unwrap_or(0);
         let width = stored_width(width_of(values.iter().fold(0, |all, &value| all | value.wrapping_sub(base) as u64)));
         self.zigzag(base);
@@ -78,17 +70,17 @@ impl Out {
         len
     }
 
-    pub fn pack_signed_size(values: &[i64]) -> usize {
+    pub(crate) fn pack_signed_size(values: &[i64]) -> usize {
         let base = values.iter().copied().min().unwrap_or(0);
         let width = stored_width(width_of(values.iter().fold(0, |all, &value| all | value.wrapping_sub(base) as u64)));
         Self::varint_len(zig(base)) + 1 + packed_bytes(values.len(), width)
     }
 
-    pub fn zigzag_varint_size(values: &[i64]) -> usize {
+    pub(crate) fn zigzag_varint_size(values: &[i64]) -> usize {
         values.iter().map(|&v| Self::varint_len(zig(v))).sum()
     }
 
-    pub fn pack_varint(&mut self, values: &[u64]) {
+    pub(crate) fn pack_varint(&mut self, values: &[u64]) {
         let byte_len: usize = values.iter().map(|&v| Self::varint_len(v)).sum();
         self.varint(byte_len as u64);
         self.bytes.reserve(byte_len);
@@ -97,7 +89,7 @@ impl Out {
         }
     }
 
-    pub fn pack_zigzag_varint(&mut self, values: &[i64]) {
+    pub(crate) fn pack_zigzag_varint(&mut self, values: &[i64]) {
         let byte_len = Self::zigzag_varint_size(values);
         self.varint(byte_len as u64);
         self.bytes.reserve(byte_len);
@@ -181,20 +173,20 @@ pub fn width_of(all: u64) -> u32 {
     64 - all.leading_zeros()
 }
 
-pub fn stored_width(width: u32) -> u32 {
+pub(crate) fn stored_width(width: u32) -> u32 {
     if width == 0 { 0 } else { width.next_power_of_two().max(8) }
 }
 
-pub fn packed_bytes(count: usize, width: u32) -> usize {
+pub(crate) fn packed_bytes(count: usize, width: u32) -> usize {
     (count * width as usize).div_ceil(8)
 }
 
-pub fn plane_bytes(count: usize) -> usize {
+pub(crate) fn plane_bytes(count: usize) -> usize {
     count.div_ceil(4)
 }
 
 #[inline]
-pub fn plane_all_zero(plane: &[u8], start: usize, len: usize) -> bool {
+pub(crate) fn plane_all_zero(plane: &[u8], start: usize, len: usize) -> bool {
     if len == 0 {
         return true;
     }
@@ -238,7 +230,7 @@ pub fn plane_all_zero(plane: &[u8], start: usize, len: usize) -> bool {
 }
 
 #[inline]
-pub fn plane_count_carries(plane: &[u8], start: usize, len: usize) -> usize {
+pub(crate) fn plane_count_carries(plane: &[u8], start: usize, len: usize) -> usize {
     if len == 0 {
         return 0;
     }
@@ -351,7 +343,7 @@ impl<'a> Bytes<'a> {
     }
 
     #[inline(always)]
-    pub fn skip_varint(&mut self) -> Result<(), Refused> {
+    pub(crate) fn skip_varint(&mut self) -> Result<(), Refused> {
         let rest = &self.bytes[self.at..];
         let &first = rest.first().ok_or_else(|| Self::short("a byte"))?;
         if first < 0x80 {
@@ -369,7 +361,7 @@ impl<'a> Bytes<'a> {
     }
 
     #[inline]
-    pub fn skip_varints(&mut self, mut count: usize) -> Result<(), Refused> {
+    pub(crate) fn skip_varints(&mut self, mut count: usize) -> Result<(), Refused> {
         let bytes = self.bytes;
         let len = bytes.len();
         let mut pos = self.at;
@@ -431,7 +423,7 @@ impl<'a> Bytes<'a> {
     }
 
     #[inline]
-    pub fn sum_zigzags(&mut self, mut count: usize) -> Result<i64, Refused> {
+    pub(crate) fn sum_zigzags(&mut self, mut count: usize) -> Result<i64, Refused> {
         let bytes = self.bytes;
         let len = bytes.len();
         let mut pos = self.at;
@@ -480,7 +472,7 @@ impl<'a> Bytes<'a> {
     }
 
     #[inline]
-    pub fn sum_d2_zigzags(&mut self, mut count: usize) -> Result<i64, Refused> {
+    pub(crate) fn sum_d2_zigzags(&mut self, mut count: usize) -> Result<i64, Refused> {
         let bytes = self.bytes;
         let len = bytes.len();
         let mut pos = self.at;
@@ -527,7 +519,7 @@ impl<'a> Bytes<'a> {
     }
 
     #[inline]
-    pub fn sum_zigzags_scaled(&mut self, mut count: usize, scale: i128, what: &'static str, err: &'static str) -> Result<i64, Refused> {
+    pub(crate) fn sum_zigzags_scaled(&mut self, mut count: usize, scale: i128, what: &'static str, err: &'static str) -> Result<i64, Refused> {
         let bytes = self.bytes;
         let len = bytes.len();
         let mut pos = self.at;
@@ -584,7 +576,7 @@ impl<'a> Bytes<'a> {
     }
 
     #[inline]
-    pub fn sum_d2_zigzags_scaled(&mut self, mut count: usize, scale: i128, what: &'static str, err: &'static str) -> Result<i64, Refused> {
+    pub(crate) fn sum_d2_zigzags_scaled(&mut self, mut count: usize, scale: i128, what: &'static str, err: &'static str) -> Result<i64, Refused> {
         let bytes = self.bytes;
         let len = bytes.len();
         let mut pos = self.at;
@@ -641,7 +633,7 @@ impl<'a> Bytes<'a> {
     }
 
     #[inline]
-    pub fn count_hours_le(
+    pub(crate) fn count_hours_le(
         &mut self,
         mut count: usize,
         base_h: i64,
@@ -764,27 +756,6 @@ impl<'a> Bytes<'a> {
         }
     }
 
-    #[inline]
-    pub fn varint128(&mut self) -> Result<u128, Refused> {
-        let first = self.u8()?;
-        if first < 0x80 {
-            return Ok(u128::from(first));
-        }
-        let mut value = u128::from(first & 0x7f);
-        let mut shift = 7u32;
-        loop {
-            let byte = self.u8()?;
-            if shift > 127 || (shift == 126 && byte > 3) {
-                return Err(Refused::damaged("a section", "holds a key wider than 128 bits"));
-            }
-            value |= u128::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Ok(value);
-            }
-            shift += 7;
-        }
-    }
-
     #[inline(always)]
     pub fn varint_u32(&mut self) -> Result<u32, Refused> {
         u32::try_from(self.varint()?).map_err(|_| Refused::damaged("a section", "holds a count wider than 32 bits"))
@@ -811,7 +782,7 @@ impl<'a> Bytes<'a> {
         Ok(())
     }
 
-    pub fn unpack_signed(&mut self, count: usize, out: &mut Vec<i64>) -> Result<(), Refused> {
+    pub(crate) fn unpack_signed(&mut self, count: usize, out: &mut Vec<i64>) -> Result<(), Refused> {
         let base = self.zigzag()?;
         let width = self.width()?;
         let bytes = self.raw(packed_bytes(count, width))?;
@@ -819,7 +790,7 @@ impl<'a> Bytes<'a> {
         Ok(())
     }
 
-    pub fn unpack_varint(&mut self, count: usize, out: &mut Vec<u64>) -> Result<(), Refused> {
+    pub(crate) fn unpack_varint(&mut self, count: usize, out: &mut Vec<u64>) -> Result<(), Refused> {
         let byte_len = self.count()?;
         let slice = self.raw(byte_len)?;
         let mut sub = Bytes::new(slice);
@@ -831,7 +802,7 @@ impl<'a> Bytes<'a> {
         Ok(())
     }
 
-    pub fn unpack_zigzag_varint(&mut self, count: usize, out: &mut Vec<i64>) -> Result<(), Refused> {
+    pub(crate) fn unpack_zigzag_varint(&mut self, count: usize, out: &mut Vec<i64>) -> Result<(), Refused> {
         let byte_len = self.count()?;
         let slice = self.raw(byte_len)?;
         let mut sub = Bytes::new(slice);
@@ -886,7 +857,7 @@ pub fn packed(bytes: &[u8], width: u32, at: usize) -> u64 {
     }
 }
 
-pub fn unpack_range<T>(bytes: &[u8], width: u32, range: std::ops::Range<usize>, out: &mut Vec<T>, map: impl Fn(u64) -> T) {
+pub(crate) fn unpack_range<T>(bytes: &[u8], width: u32, range: std::ops::Range<usize>, out: &mut Vec<T>, map: impl Fn(u64) -> T) {
     let (start, end) = (range.start, range.end);
     match width {
         0 => out.extend((start..end).map(|_| map(0))),

@@ -25,7 +25,7 @@ pub fn link_slot(links: &[CountryLinkRow], raw: u32) -> Option<u32> {
     link_slot_in(&replay_frame::frame::Rowset::Decoded(links), raw)
 }
 
-pub fn link_slot_in(
+pub(crate) fn link_slot_in(
     links: &replay_frame::frame::Rowset<'_, CountryLinkRow>,
     raw: u32,
 ) -> Option<u32> {
@@ -49,7 +49,7 @@ pub fn link_slot_in(
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecordedRows<'a, R> {
+pub(crate) enum RecordedRows<'a, R> {
     Complete(R),
     Truncated { rows: R, missing: u32 },
     Unavailable { reason: &'a str },
@@ -57,19 +57,8 @@ pub enum RecordedRows<'a, R> {
 }
 
 impl<R> RecordedRows<'_, R> {
-    pub fn missing_reason(&self, table: TableId, hour: i32) -> Option<String> {
-        let what = table.words();
-        match self {
-            Self::Complete(_) => None,
-            Self::Truncated { missing, .. } => {
-                Some(crate::scope::partly_recorded(&what, missing))
-            }
-            Self::Unavailable { reason } => Some(unavailable_reason(&what, reason)),
-            Self::NotRecorded { mode } => Some(not_recorded(hour, table, mode)),
-        }
-    }
 
-    pub fn into_rows(self, table: TableId, hour: i32) -> Result<(R, Option<String>), String> {
+    pub(crate) fn into_rows(self, table: TableId, hour: i32) -> Result<(R, Option<String>), String> {
         let what = table.words();
         match self {
             Self::Complete(rows) => Ok((rows, None)),
@@ -95,7 +84,7 @@ pub fn not_recorded(hour: i32, table: TableId, mode: impl std::fmt::Display) -> 
     format!("{} is not recorded at hour {hour} in a {mode} recording", table.words())
 }
 
-pub fn recorded_rows_in<'a, T: replay_data::rows::TableSchema>(
+pub(crate) fn recorded_rows_in<'a, T: replay_data::rows::TableSchema>(
     frame: replay_frame::frame::HourFrame<'a>,
     mask: u64,
 ) -> io::Result<RecordedRows<'a, replay_frame::frame::Rowset<'a, T::Row>>> {

@@ -88,7 +88,7 @@ impl Trees {
         self.outcome
     }
 
-    pub fn samples_outcome(&self) -> Outcome {
+    pub(crate) fn samples_outcome(&self) -> Outcome {
         if self.oracle {
             self.outcome
         } else {

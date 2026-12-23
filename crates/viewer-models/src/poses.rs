@@ -70,7 +70,7 @@ pub struct Made {
 }
 
 impl Made {
-    pub fn set_for(&self, pass: Pass) -> Arc<Set> {
+    pub(crate) fn set_for(&self, pass: Pass) -> Arc<Set> {
         self.sets
             .iter()
             .find(|(at, _)| *at == pass)

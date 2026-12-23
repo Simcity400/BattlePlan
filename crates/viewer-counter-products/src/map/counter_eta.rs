@@ -24,7 +24,7 @@ pub(crate) fn map_arrival(remaining: i64) -> Arrival {
     }
 }
 
-pub const ESTIMATED_SUFFIX: &str = " (estimated)";
+pub(crate) const ESTIMATED_SUFFIX: &str = " (estimated)";
 
 pub fn sentence(
     localisation: &content_reader_localisation::localisation::Localisation,
@@ -50,7 +50,7 @@ pub fn sentence(
         .map_err(|refusal| refusal.to_string())
 }
 
-pub fn estimated_sentence(
+pub(crate) fn estimated_sentence(
     localisation: &content_reader_localisation::localisation::Localisation,
     arrival: &Arrival,
     ours: bool,

@@ -43,7 +43,7 @@ pub const STACK: ParamSpec = ParamSpec {
     meaning: "Whether a month's equipment is split by equipment type or by the army group each army belonged to at the hour the month's figure was read",
 };
 
-pub static EQUIPMENT_LOSSES_MONTHS: Descriptor = Descriptor {
+pub(crate) static EQUIPMENT_LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.equipment-losses-months",
     version: 10,
     title: "Army equipment ledgers of each month the recording has seen",
@@ -265,7 +265,7 @@ impl ReadBound {
     }
 }
 
-pub struct EquipmentMonths {
+pub(crate) struct EquipmentMonths {
     definitions: Arc<Definitions>,
     ledger: Ledger,
     by_group: bool,

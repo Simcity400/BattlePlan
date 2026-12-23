@@ -2,13 +2,14 @@ use engine_sites::Rva;
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native::{carmy, ccountry, cgame_state, cprovince, cunit};
 
-pub const MODIFIER_LIMIT: usize = 96;
-pub const SUPPLY_TERM_LIMIT: usize = 64;
-pub const ACCLIMATIZATION_LIMIT: usize = 64;
+pub(crate) const MODIFIER_LIMIT: usize = 96;
+pub(crate) const SUPPLY_TERM_LIMIT: usize = 64;
+pub(crate) const ACCLIMATIZATION_LIMIT: usize = 64;
 
 pub use crate::land_reinforcement_inputs::{
-    AcclimatizationTerm, ContextRow, ModifierTerm, SupplyTerm, TransportTerm,
+    ContextRow, ModifierTerm,
 };
+pub(crate) use crate::land_reinforcement_inputs::{AcclimatizationTerm, SupplyTerm, TransportTerm};
 
 fn field<T: engine_native_memory::memory::Raw>(
     memory: &impl Memory,

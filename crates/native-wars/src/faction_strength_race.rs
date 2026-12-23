@@ -27,7 +27,7 @@ pub const COUNT: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built")], default: "free" }.shown_when(views::When::equal(MEASURE.name, "factories")),
 };
 
-pub const TERRITORY_MEASURE: OptionSpec = OptionSpec {
+pub(crate) const TERRITORY_MEASURE: OptionSpec = OptionSpec {
     name: "territoryMeasure",
     label: "Territory Measure",
     kind: OptionKind::Choice {
@@ -42,13 +42,13 @@ pub const RULE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled"), ("owned", "Owned")], default: "controlled" }.shown_when(views::When::equal(MEASURE.name, "territory")),
 };
 
-pub static FACTION_CHOICES: Choices = Choices { dataset: &FACTION_NAMES, key: crate::factions::FACTION.key, label: "name", art: None, group: None, choose: "Choose Factions", find: "Find A Faction", every: None, unset: Unset::Every };
+pub(crate) static FACTION_CHOICES: Choices = Choices { dataset: &FACTION_NAMES, key: crate::factions::FACTION.key, label: "name", art: None, group: None, choose: "Choose Factions", find: "Find A Faction", every: None, unset: Unset::Every };
 
 pub const FACTIONS: OptionSpec = OptionSpec { name: "factions", label: "Factions", kind: OptionKind::Rows(&FACTION_CHOICES) };
 
 pub const OPTIONS: &[OptionSpec] = &[FACTIONS, MEASURE, COUNT, TERRITORY_MEASURE, RULE, views::chart::HIDDEN];
 
-pub fn chosen_factions(options: &Options) -> Option<std::collections::BTreeSet<u64>> {
+pub(crate) fn chosen_factions(options: &Options) -> Option<std::collections::BTreeSet<u64>> {
     let keys = options.rows(FACTIONS.name);
     (!keys.is_empty()).then(|| keys.iter().filter_map(|key| key.strip_prefix("faction#").and_then(|id| id.parse().ok())).collect())
 }

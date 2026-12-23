@@ -272,7 +272,7 @@ impl<'a> Name<'a> {
         )
         .or_else(rebuild)
     }
-    pub fn source_air_base_kind(&self) -> Result<i64, String> {
+    pub(crate) fn source_air_base_kind(&self) -> Result<i64, String> {
         self.value(NAME, SOURCE_AIR_BASE_KIND)
     }
 }

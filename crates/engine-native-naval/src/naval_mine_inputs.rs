@@ -3,9 +3,9 @@ use engine_native::cgame_state;
 use engine_sites::Rva;
 use std::ops::Range;
 
-pub const REGIONAL_MINES: usize = 0xc8;
+pub(crate) const REGIONAL_MINES: usize = 0xc8;
 pub const DECAY_SLICES: usize = 24;
-pub const DECAY_CLOCK_ORIGIN: i32 = 43_800_000;
+pub(crate) const DECAY_CLOCK_ORIGIN: i32 = 43_800_000;
 pub const PERSISTENT_RECEIVER: usize = 8;
 
 pub const WRITERS: [(&str, Rva); 7] = [

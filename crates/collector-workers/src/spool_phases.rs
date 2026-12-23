@@ -59,54 +59,10 @@ pub struct Steps<O = ()> {
     current: std::sync::atomic::AtomicU8,
     walls: [std::sync::atomic::AtomicU64; STEPS],
     gated: std::sync::atomic::AtomicU64,
-    #[cfg(feature = "phase_cpu")]
-    cycles: [std::sync::atomic::AtomicU64; Phase::Wait as usize + 1],
-    #[cfg(feature = "phase_cpu")]
-    cycle_failures: std::sync::atomic::AtomicU64,
 }
 
-#[cfg(feature = "phase_cpu")]
-static TABLE_NS: [std::sync::atomic::AtomicU64; replay_data::rows::TABLE_COUNT] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; replay_data::rows::TABLE_COUNT];
 
-#[cfg(feature = "phase_cpu")]
-/// # Safety
-/// Only this session's originating spool may publish the timings of its completed frame.
-pub unsafe fn add_table_ns(table_ns: &[u64; replay_data::rows::TABLE_COUNT]) {
-    for (sum, ns) in TABLE_NS.iter().zip(table_ns) {
-        sum.fetch_add(*ns, std::sync::atomic::Ordering::Relaxed);
-    }
-}
 
-#[cfg(feature = "phase_cpu")]
-pub fn status() -> impl serde::Serialize {
-    let tables: std::collections::BTreeMap<String, u64> = replay_data::rows::TableId::ALL
-        .iter()
-        .map(|table| {
-            (
-                format!("{table:?}"),
-                TABLE_NS[table.index()].load(std::sync::atomic::Ordering::Relaxed),
-            )
-        })
-        .filter(|(_, ns)| *ns != 0)
-        .collect();
-    let load = |steps: &Steps| {
-        steps
-            .cycles
-            .each_ref()
-            .map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
-    };
-    collector_status::status::status!({
-        "order": "Receive Observe ConvertCore ConvertPacks HelperWait Merge Statistics Recycle Compare Encode Columnar Write Commit Observers Sizing Retire Flush Status Wait",
-        "spool": load(&SPOOL).as_slice().to_vec(),
-        "helper": load(&HELPER).as_slice().to_vec(),
-        "sizing": load(&SIZING).as_slice().to_vec(),
-        "cycle_query_failures": [&SPOOL, &HELPER, &SIZING]
-            .map(|steps| steps.cycle_failures.load(std::sync::atomic::Ordering::Relaxed))
-            .to_vec(),
-        "table_ns": tables,
-    })
-}
 
 impl<O: PhaseObserver> Steps<O> {
     const fn new(observer: O) -> Self {
@@ -115,10 +71,6 @@ impl<O: PhaseObserver> Steps<O> {
             current: std::sync::atomic::AtomicU8::new(Phase::Wait as u8),
             walls: [const { std::sync::atomic::AtomicU64::new(0) }; STEPS],
             gated: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(feature = "phase_cpu")]
-            cycles: [const { std::sync::atomic::AtomicU64::new(0) }; Phase::Wait as usize + 1],
-            #[cfg(feature = "phase_cpu")]
-            cycle_failures: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -164,8 +116,6 @@ impl<O: PhaseObserver> Steps<O> {
             self,
             _phase,
             collector_primitives::clock::qpc(),
-            #[cfg(feature = "phase_cpu")]
-            thread_cycles(),
             std::marker::PhantomData,
         )
     }
@@ -181,7 +131,6 @@ pub struct Span<'a, O: PhaseObserver = ()>(
     &'a Steps<O>,
     Phase,
     i64,
-    #[cfg(feature = "phase_cpu")] Option<u64>,
     std::marker::PhantomData<*mut ()>,
 );
 
@@ -212,17 +161,6 @@ impl<O: PhaseObserver> Drop for Span<'_, O> {
             (collector_primitives::clock::qpc() - self.2).max(0) as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
-        #[cfg(feature = "phase_cpu")]
-        match cycles_since(self.3) {
-            Some(cycles) => {
-                self.0.cycles[phase].fetch_add(cycles, std::sync::atomic::Ordering::Relaxed);
-            }
-            None => {
-                self.0
-                    .cycle_failures
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
     }
 }
 

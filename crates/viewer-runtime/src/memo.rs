@@ -207,7 +207,7 @@ impl PartialEq for TableKey {
     }
 }
 
-pub const NOT_AN_INPUT: &str = "not an input of this layer";
+pub(crate) const NOT_AN_INPUT: &str = "not an input of this layer";
 
 pub fn project(frame: &DecodedFrame, tables: &[TableId]) -> DecodedFrame {
     let mut keep = [false; TABLE_COUNT];

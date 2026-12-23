@@ -44,7 +44,7 @@ pub const STRATEGIC_ACTION: Family = Family {
     tables: &[],
 };
 
-pub const NAVAL_TRANSFER: Family = Family {
+pub(crate) const NAVAL_TRANSFER: Family = Family {
     name: "naval transfer speed",
     keys: &[keys::NAVAL_SPEED_FACTOR, keys::NAVAL_MINES_EFFECT_REDUCTION],
     tokens: &[],
@@ -83,14 +83,14 @@ pub const AIR_MAP: Family = Family {
     tables: &[],
 };
 
-pub const RAILWAY_SPEED: Family = Family {
+pub(crate) const RAILWAY_SPEED: Family = Family {
     name: "railway gun speed",
     keys: &[],
     tokens: &[FixedToken::MaximumSpeed],
     tables: &[],
 };
 
-pub const LAND_COMBAT_DIVISIONS: Family = Family {
+pub(crate) const LAND_COMBAT_DIVISIONS: Family = Family {
     name: "land combat divisions",
     keys: &[
         keys::LAND_REINFORCE_RATE,
@@ -104,7 +104,7 @@ pub const LAND_COMBAT_DIVISIONS: Family = Family {
     ],
 };
 
-pub const DIVISION_STATUS: Family = Family {
+pub(crate) const DIVISION_STATUS: Family = Family {
     name: "division status",
     keys: &[
         keys::UNIT_UPKEEP_ATTRITION_FACTOR,
@@ -121,35 +121,35 @@ pub const ATTRITION: Family = Family {
     tables: &[],
 };
 
-pub const SELECTED_ATTACK_WEATHER_ATTACK: Family = Family {
+pub(crate) const SELECTED_ATTACK_WEATHER_ATTACK: Family = Family {
     name: "selected attack weather attack",
     keys: &[keys::ARMY_ATTACK_FACTOR],
     tokens: &[],
     tables: &[],
 };
 
-pub const SELECTED_ATTACK_WEATHER_BREAKTHROUGH: Family = Family {
+pub(crate) const SELECTED_ATTACK_WEATHER_BREAKTHROUGH: Family = Family {
     name: "selected attack weather breakthrough",
     keys: &[keys::BREAKTHROUGH_FACTOR],
     tokens: &[],
     tables: &[],
 };
 
-pub const SELECTED_ATTACK_NIGHT: Family = Family {
+pub(crate) const SELECTED_ATTACK_NIGHT: Family = Family {
     name: "selected attack night",
     keys: &[keys::LAND_NIGHT_ATTACK],
     tokens: &[],
     tables: &[],
 };
 
-pub const SELECTED_ATTACK_FORT: Family = Family {
+pub(crate) const SELECTED_ATTACK_FORT: Family = Family {
     name: "selected attack fort",
     keys: &[keys::LAND_BUNKER_EFFECTIVENESS_FACTOR],
     tokens: &[],
     tables: &[],
 };
 
-pub const RETREAT_BANS: Family = Family {
+pub(crate) const RETREAT_BANS: Family = Family {
     name: "commander retreat bans",
     keys: &[
         keys::CANNOT_RETREAT_WHILE_DEFENDING,
@@ -200,7 +200,7 @@ pub const NAVAL_WEAPONS: Family = Family {
     tables: &[],
 };
 
-pub const NAVAL_SUMMARY: Family = Family {
+pub(crate) const NAVAL_SUMMARY: Family = Family {
     name: "naval combat summary",
     keys: &[
         keys::NAVAL_ENEMY_POSITIONING_IN_INITIAL_ATTACK,
@@ -213,7 +213,7 @@ pub const NAVAL_SUMMARY: Family = Family {
     tables: &[TableId::NavalCombatDetails],
 };
 
-pub const NAVAL_AIR: Family = Family {
+pub(crate) const NAVAL_AIR: Family = Family {
     name: "naval air efficiency",
     keys: &[
         keys::CARRIER_TRAFFIC,
@@ -271,7 +271,7 @@ pub const RESEARCH: Family = Family {
     tables: &[TableId::ResearchModifiers],
 };
 
-pub const COUNTRY_VISIBILITY: Family = Family {
+pub(crate) const COUNTRY_VISIBILITY: Family = Family {
     name: "country visibility",
     keys: &[keys::INTEL_FROM_COMBAT_FACTOR],
     tokens: &[],
@@ -295,7 +295,7 @@ pub const POWER_BALANCE: Family = Family {
     ],
 };
 
-pub const STATE_RESOURCES: Family = Family {
+pub(crate) const STATE_RESOURCES: Family = Family {
     name: "state resources",
     keys: &[
         keys::STATE_RESOURCES_FACTOR,
@@ -305,21 +305,21 @@ pub const STATE_RESOURCES: Family = Family {
     tables: &[TableId::StateResourceInputs],
 };
 
-pub const COUNTRY_RECRUITMENT: Family = Family {
+pub(crate) const COUNTRY_RECRUITMENT: Family = Family {
     name: "country recruitment",
     keys: &native_values::country::RECRUITMENT_MODIFIER_KEYS,
     tokens: &[],
     tables: &[TableId::CountryCounterInputs],
 };
 
-pub const COUNTRY_AIR_COMBAT: Family = Family {
+pub(crate) const COUNTRY_AIR_COMBAT: Family = Family {
     name: "country air combat modifiers",
     keys: &native_values::country::AIR_COMBAT_MODIFIER_KEYS,
     tokens: &[],
     tables: &[TableId::CountryCounterInputs],
 };
 
-pub const STATE_RECRUITMENT: Family = Family {
+pub(crate) const STATE_RECRUITMENT: Family = Family {
     name: "state recruitment",
     keys: &[
         keys::LOCAL_MANPOWER,
@@ -345,14 +345,14 @@ pub const COMMAND_POWER: Family = Family {
     tables: &[TableId::CountryCommandPower],
 };
 
-pub const COUNTRY_ACE_MODIFIERS: Family = Family {
+pub(crate) const COUNTRY_ACE_MODIFIERS: Family = Family {
     name: "country ace modifiers",
     keys: &[keys::AIR_ACE_BONUSES_FACTOR, keys::ACE_EFFECTIVENESS_FACTOR],
     tokens: &[],
     tables: &[TableId::CountryCommandPower],
 };
 
-pub const RAID_UNIT_SPEED: Family = Family {
+pub(crate) const RAID_UNIT_SPEED: Family = Family {
     name: "raid unit speed",
     keys: &[keys::AIR_MAXIMUM_SPEED_FACTOR],
     tokens: &[],
@@ -370,14 +370,14 @@ pub const INVASION_PREPARATION: Family = Family {
     tables: &[TableId::InvasionPreparations],
 };
 
-pub const PARADROP_PREPARATION: Family = Family {
+pub(crate) const PARADROP_PREPARATION: Family = Family {
     name: "paradrop preparation",
     keys: &[keys::AIR_INVASION_PREPARATION, keys::AIR_INVASION_PREP_DAYS],
     tokens: &[],
     tables: &[],
 };
 
-pub const PARADROP_TRANSPORT: Family = Family {
+pub(crate) const PARADROP_TRANSPORT: Family = Family {
     name: "paradrop transport weight",
     keys: &[keys::PARATROOPER_WEIGHT_FACTOR],
     tokens: &[],
@@ -419,7 +419,7 @@ pub const RESEARCH_IDLE: Family = Family {
     ],
 };
 
-pub const ORACLE_FIXED15: Family = Family {
+pub(crate) const ORACLE_FIXED15: Family = Family {
     name: "save oracle fixed15 tokens",
     keys: &[],
     tokens: &[FixedToken::Fixed15Formatter],
@@ -446,21 +446,21 @@ pub const RAID_SUCCESS: Family = Family {
     tables: &[TableId::RaidTooltipOperands],
 };
 
-pub const RAID_INTEL: Family = Family {
+pub(crate) const RAID_INTEL: Family = Family {
     name: "raid target intel",
     keys: &[keys::INTELLIGENCE_AGENCY_DEFENSE, keys::CRYPTO_STRENGTH],
     tokens: &[],
     tables: &[TableId::RaidIntelInputs],
 };
 
-pub const ORACLE_INFRASTRUCTURE: Family = Family {
+pub(crate) const ORACLE_INFRASTRUCTURE: Family = Family {
     name: "save oracle infrastructure",
     keys: &[],
     tokens: &[FixedToken::StateInfrastructureBuilding],
     tables: &[],
 };
 
-pub const PRODUCTION_MODIFIERS: Family = Family {
+pub(crate) const PRODUCTION_MODIFIERS: Family = Family {
     name: "production modifier hovers",
     keys: &native_values::production_modifiers::KEYS,
     tokens: &[],
@@ -470,7 +470,7 @@ pub const PRODUCTION_MODIFIERS: Family = Family {
     ],
 };
 
-pub const DESIGN_ORGANISATION_CHANGE: Family = Family {
+pub(crate) const DESIGN_ORGANISATION_CHANGE: Family = Family {
     name: "design organisation change cost",
     keys: &[keys::MILITARY_INDUSTRIAL_ORGANIZATION_DESIGN_TEAM_CHANGE_COST],
     tokens: &[],
@@ -484,7 +484,7 @@ pub const DIVISION_BRIGADE_HEIGHT: Family = Family {
     tables: &[TableId::DesignCountryModifiers],
 };
 
-pub const ORGANISATION_POLICY_COST: Family = Family {
+pub(crate) const ORGANISATION_POLICY_COST: Family = Family {
     name: "organisation policy cost",
     keys: &[keys::MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST],
     tokens: &[],

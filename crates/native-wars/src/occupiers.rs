@@ -11,9 +11,9 @@ use views::series::part_key;
 pub const ABSENT: &str = "The country occupies no state with active resistance at this hour";
 pub const UNRECORDED: &str = "The average resistance was not recorded at this hour";
 pub const SATURATED: &str = "The average resistance cannot be given: the recorded sum of resistance is saturated";
-pub const COMPLIANCE_UNRECORDED: &str = "The average compliance was not recorded at this hour";
-pub const COMPLIANCE_SATURATED: &str = "The average compliance cannot be given: the recorded sum of compliance is saturated";
-pub const STATES_UNRECORDED: &str = "The number of states behind the averages was not recorded at this hour";
+pub(crate) const COMPLIANCE_UNRECORDED: &str = "The average compliance was not recorded at this hour";
+pub(crate) const COMPLIANCE_SATURATED: &str = "The average compliance cannot be given: the recorded sum of compliance is saturated";
+pub(crate) const STATES_UNRECORDED: &str = "The number of states behind the averages was not recorded at this hour";
 
 pub const RESISTANCE: ColumnSpec = ColumnSpec::new("resistance", CellKind::Value, "The average resistance over the states the country occupies with active resistance, in percent: the recorded sum of their resistance divided by their number, truncated toward zero as the game does; the recording holds hundred-thousandths of a percent")
     .label("Average Resistance")
@@ -27,11 +27,11 @@ pub const COMPLIANCE: ColumnSpec = ColumnSpec::new("compliance", CellKind::Value
 
 pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "The number of states the averages are taken over: the states the country occupies with active resistance, as recorded").label("States");
 
-pub const RESISTED: u32 = 0;
-pub const COMPLIED: u32 = 1;
+pub(crate) const RESISTED: u32 = 0;
+pub(crate) const COMPLIED: u32 = 1;
 pub const HELD: u32 = 2;
 
-pub static OCCUPIERS: Descriptor = Descriptor {
+pub(crate) static OCCUPIERS: Descriptor = Descriptor {
     name: "wars.occupiers",
     version: 2,
     title: "Average resistance and compliance by occupier",
@@ -82,7 +82,7 @@ fn counted(states: Option<i64>) -> Option<Reading> {
 
 type Cells = (Option<i64>, Option<i64>, Option<i64>);
 
-pub struct Occupiers {
+pub(crate) struct Occupiers {
     out: SeriesOut,
     sum: usize,
     compliance: usize,

@@ -95,10 +95,6 @@ impl GlyphAtlas {
         self.page_size
     }
 
-    pub fn max_pages(&self) -> usize {
-        self.max_pages
-    }
-
     pub fn stats(&self) -> AtlasStats {
         AtlasStats {
             pages: self.pages.len(),

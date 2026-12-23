@@ -71,7 +71,7 @@ fn build(stack: &recording_facts::RecordedStack) -> Result<Arc<Text>, String> {
     })
 }
 
-pub fn technology_tables() -> Vec<TableId> {
+pub(crate) fn technology_tables() -> Vec<TableId> {
     let mut tables: Vec<TableId> = dashboard_effects::effect_description::recorded_tables()
         .chain([
             TableId::TechnologyDefinitions,

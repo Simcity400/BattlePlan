@@ -46,14 +46,6 @@ pub fn not_declared(table: TableId) -> SharedView {
     SharedView(Arc::clone(&views().views[table.index()]), None, None, None, None, None)
 }
 
-pub fn undeclared_reads() -> u64 {
-    READS.load(Ordering::Relaxed)
-}
-
-pub fn outside_reads() -> u64 {
-    OUTSIDE.load(Ordering::Relaxed)
-}
-
 pub fn reading<T>(fields: u64, read: impl FnOnce() -> T) -> T {
     access(Some(fields), read)
 }
@@ -90,7 +82,7 @@ pub fn discovering_fields<T>(read: impl FnOnce() -> T) -> (T, Vec<(TableId, u64)
     (value, found.into_iter().map(|(table, fields)| (table, fields.unwrap_or(0))).collect())
 }
 
-pub fn discovering_projections<T>(read: impl FnOnce() -> T) -> (T, Projections) {
+pub(crate) fn discovering_projections<T>(read: impl FnOnce() -> T) -> (T, Projections) {
     struct Leave;
     impl Drop for Leave {
         fn drop(&mut self) {
@@ -183,7 +175,7 @@ pub(super) fn held_rows(rows: std::ops::Range<usize>, table: TableId, held: u64)
     });
 }
 
-pub fn column_read(at: usize, column: usize) {
+pub(crate) fn column_read(at: usize, column: usize) {
     if DEPTH.with(Cell::get) == 0 || column >= 64 {
         return;
     }

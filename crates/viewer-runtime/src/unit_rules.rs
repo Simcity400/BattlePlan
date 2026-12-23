@@ -28,7 +28,7 @@ pub fn leader_directory_path(tag: &[u8], picture: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub const PATROL: u32 = 1;
-pub const LEADER_DIRECTORY: &str = "gfx/leaders/";
+pub(crate) const LEADER_DIRECTORY: &str = "gfx/leaders/";
 pub const STANDSTILL: u32 = 0;
 pub const ATTACKING: u32 = 9;
 pub const DEFENDING: u32 = 10;

@@ -40,7 +40,7 @@ pub trait GlyphMetrics {
     }
 }
 
-pub const MAP_FONT: &str = "tahoma_60";
+pub(crate) const MAP_FONT: &str = "tahoma_60";
 const COLOR_CODE: char = '\u{11}';
 
 type Page = (usize, [f32; 2]);

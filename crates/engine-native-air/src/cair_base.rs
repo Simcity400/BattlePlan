@@ -70,35 +70,7 @@ pub fn state_pool_inputs_with_database<M: Memory>(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the registration, pool, members and first wing locate one carrier pool, and the resolved links are caller-owned"
-)]
-pub fn state_pool_inputs<M: Memory>(
-    memory: &M,
-    image: usize,
-    registration: CarrierIndexedCertificate,
-    pool: usize,
-    members: Array,
-    wings_start: usize,
-    countries: &ccountry::Reader<'_, M>,
-    resolved: &mut [ResolvedLink],
-) -> Result<CarrierPool, &'static str> {
-    let mut database = PoolDatabase::default();
-    state_pool_inputs_with_database(
-        memory,
-        image,
-        registration,
-        pool,
-        members,
-        wings_start,
-        countries,
-        resolved,
-        &mut database,
-    )
-}
-
-pub fn carrier_host_name_demand(
+pub(crate) fn carrier_host_name_demand(
     memory: &impl Memory,
     image: usize,
     source: &Row,
@@ -202,7 +174,7 @@ pub struct SlotMode {
     pub dense: bool,
 }
 
-pub fn dense_plan(
+pub(crate) fn dense_plan(
     memory: &impl Memory,
     image: usize,
     base: usize,
@@ -910,7 +882,7 @@ pub fn walk_registrations_planned<M: Memory>(
     walk_registrations_inner::<M, M>(memory, base, game_state, buffers, &[], None, slots, reuse)
 }
 
-pub fn walk_registrations_with_carrier<M: Memory, O: Memory>(
+pub(crate) fn walk_registrations_with_carrier<M: Memory, O: Memory>(
     memory: &M,
     base: usize,
     game_state: usize,

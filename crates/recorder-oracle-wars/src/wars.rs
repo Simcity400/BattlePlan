@@ -10,10 +10,10 @@ use replay_frame::frame::DecodedFrame;
 
 use super::{CountryContext, Report, TokenNames, complete, invalid, required_country_tag};
 
-pub const ENDED_WAR_LIMITATION: &str =
+pub(crate) const ENDED_WAR_LIMITATION: &str =
     "Retired owned war occurrences have no comparable serialized live goal list.";
 
-pub const LIMITATIONS: &[&str] = &[
+pub(crate) const LIMITATIONS: &[&str] = &[
     "The text save does not serialize war relation retired bytes.",
     "The text save does not serialize diplomacy-owned war occurrence order.",
     "The game does not store grouped war identities, group start/end hours or participant join/leave hours.",

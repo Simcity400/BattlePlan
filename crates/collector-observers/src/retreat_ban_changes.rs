@@ -39,7 +39,7 @@ pub fn collect() {
 }
 
 pub fn forwarder(enabled: bool) {
-    WATCHES.set_enabled(cfg!(feature = "retreat_ban_changes") && enabled);
+    WATCHES.set_enabled(enabled);
 }
 
 /// Free the watch tables once the forwarding patches were removed and

@@ -13,7 +13,6 @@ bench = false
 
 [features]
 test-support = []
-memory-labels = ["engine-allocation/memory-labels"]
 
 [dependencies]
 content-reader-defines.workspace = true

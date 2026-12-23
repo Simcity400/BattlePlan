@@ -28,18 +28,18 @@ pub const STATUS_COUNT: usize = 15;
 pub const AUTHENTICATED: u8 = 0;
 pub const NULL_DEFINITION: u8 = 1;
 pub const DATABASE_UNAVAILABLE: u8 = 2;
-pub const DATABASE_UNSUPPORTED: u8 = 3;
-pub const CATALOG_CAPACITY: u8 = 4;
+pub(crate) const DATABASE_UNSUPPORTED: u8 = 3;
+pub(crate) const CATALOG_CAPACITY: u8 = 4;
 pub const DEFINITION_NOT_REGISTERED: u8 = 5;
-pub const DEFINITION_VTABLE_MISMATCH: u8 = 6;
-pub const DEFINITION_INVALID: u8 = 7;
-pub const DEFINITION_UNREADABLE: u8 = 8;
-pub const BRANCH_UNAVAILABLE: u8 = 9;
-pub const BRANCH_OWNER_MISMATCH: u8 = 10;
-pub const UPGRADE_TOKEN_UNAVAILABLE: u8 = 11;
-pub const BRANCH_TOKEN_UNAVAILABLE: u8 = 12;
-pub const LEXER_CHANGED: u8 = 13;
-pub const DUPLICATE_MEMBERSHIP: u8 = 14;
+pub(crate) const DEFINITION_VTABLE_MISMATCH: u8 = 6;
+pub(crate) const DEFINITION_INVALID: u8 = 7;
+pub(crate) const DEFINITION_UNREADABLE: u8 = 8;
+pub(crate) const BRANCH_UNAVAILABLE: u8 = 9;
+pub(crate) const BRANCH_OWNER_MISMATCH: u8 = 10;
+pub(crate) const UPGRADE_TOKEN_UNAVAILABLE: u8 = 11;
+pub(crate) const BRANCH_TOKEN_UNAVAILABLE: u8 = 12;
+pub(crate) const LEXER_CHANGED: u8 = 13;
+pub(crate) const DUPLICATE_MEMBERSHIP: u8 = 14;
 
 pub fn status_name(status: u8) -> &'static str {
     match status {
@@ -105,8 +105,8 @@ impl Default for Current {
     }
 }
 
-pub const UPGRADE_TIME_MODIFIER: &[u8] = b"agency_upgrade_time";
-pub const FACTORY_USE_MODIFIER: &[u8] = b"civilian_factory_use";
+pub(crate) const UPGRADE_TIME_MODIFIER: &[u8] = b"agency_upgrade_time";
+pub(crate) const FACTORY_USE_MODIFIER: &[u8] = b"civilian_factory_use";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refusal {

@@ -13,11 +13,11 @@ pub const GROUP_ACTIVITY_RVA: Rva = Rva(0x00d3_d3c0);
 pub const OPENED: u64 = 10;
 pub const EXITED: u64 = 11;
 pub const HIT: u64 = 12;
-pub const OPENING_WORDS: usize = 6;
+pub(crate) const OPENING_WORDS: usize = 6;
 pub const MEMBER_WORDS: usize = 4;
 pub const EXIT_WORDS: usize = 11;
 pub const HIT_WORDS: usize = 8;
-pub const HITS_PER_MEMBER: usize = 2;
+pub(crate) const HITS_PER_MEMBER: usize = 2;
 
 pub const COMBAT_UNREADABLE: u8 = 1;
 pub const DIVISION_UNREADABLE: u8 = 2;
@@ -25,7 +25,7 @@ pub const SIDE_UNKNOWN: u8 = 4;
 pub const HOUR_UNREADABLE: u8 = 8;
 pub const POOL_UNREADABLE: u8 = 16;
 pub const TARGET_UNREADABLE: u8 = 4;
-pub const ARMY_UNREADABLE: u8 = 8;
+pub(crate) const ARMY_UNREADABLE: u8 = 8;
 pub const NO_SIDE: u8 = u8::MAX;
 
 pub const fn optional(value: Option<i32>) -> u64 {

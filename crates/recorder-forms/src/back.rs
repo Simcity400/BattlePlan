@@ -24,10 +24,10 @@ use crate::named::{Columns as NamedColumns, Naming, Shared, naming_of};
 use crate::{TABLE, cells, form_name, kind_of};
 
 pub const NOT_IN_FORMAT: &str = "not in this recording format";
-pub const NOT_ASSEMBLED: &str = "not assembled at an hour";
+pub(crate) const NOT_ASSEMBLED: &str = "not assembled at an hour";
 pub const NAMES_UNRESOLVED: &str = "names not resolved";
 pub const NOT_CURRENT: &str = "analytics not up to date";
-pub const UPDATES_WHEN_FINISHED: &str = "This recording's analytics update once the recorder has finished it";
+pub(crate) const UPDATES_WHEN_FINISHED: &str = "This recording's analytics update once the recorder has finished it";
 pub const NOT_UPDATED: &str = "This recording's analytics could not be updated, and opening it again tries once more";
 
 #[derive(Clone, Copy, Debug)]
@@ -59,7 +59,7 @@ pub fn unwritten(registration: Registration, why: &str) -> Refusal {
     refused(NOT_IN_FORMAT, format!("{} is {NOT_IN_FORMAT}: {why}", registration.name()))
 }
 
-pub fn not_current(reader: &Reader) -> Refusal {
+pub(crate) fn not_current(reader: &Reader) -> Refusal {
     let recording = reader.file().is_some_and(|file| !file.root().open.is_empty());
     refused(NOT_CURRENT, (if recording { UPDATES_WHEN_FINISHED } else { NOT_UPDATED }).to_owned())
 }
@@ -1652,7 +1652,7 @@ fn dropped(decl: &Decl, registration: Registration) -> impl Iterator<Item = &'st
     registration.descriptor().columns.iter().filter(move |column| !kept(decl, column)).map(|column| column.key)
 }
 
-pub const COUNTRIES_AT_THE_HOUR: [&str; 5] = ["naval.losses", "naval.sunk-classes", "air.losses", "air.bombing-totals", "wars.scoreboard"];
+pub(crate) const COUNTRIES_AT_THE_HOUR: [&str; 5] = ["naval.losses", "naval.sunk-classes", "air.losses", "air.bombing-totals", "wars.scoreboard"];
 
 pub fn names_resolve(decl: &Decl, registration: Registration) -> Result<(), Refusal> {
     let at_the_hour = COUNTRIES_AT_THE_HOUR.contains(&registration.name());
@@ -1662,17 +1662,6 @@ pub fn names_resolve(decl: &Decl, registration: Registration) -> Result<(), Refu
         return Ok(());
     }
     Err(refused(NAMES_UNRESOLVED, format!("{}'s columns {} are names the recording's facts give, and the reader does not resolve them yet", registration.name(), unresolved.join(", "))))
-}
-
-pub fn names_refused(decl: &Decl, registration: Registration) -> Vec<&'static str> {
-    let Some(naming) = naming_of(registration.name()) else { return Vec::new() };
-    registration
-        .descriptor()
-        .columns
-        .iter()
-        .map(|column| column.key)
-        .filter(|&key| !naming.country_cell(key) && !naming.resolves(key) && dropped(decl, registration).any(|dropped| dropped == key))
-        .collect()
 }
 
 fn copies_countries(decl: &Decl, registration: Registration) -> bool {
@@ -1904,7 +1893,7 @@ impl FormedRead {
         }
     }
 
-    pub fn attrs_unchanged_since(&self, hour: i32) -> bool {
+    pub(crate) fn attrs_unchanged_since(&self, hour: i32) -> bool {
         (self.hour == hour) || self.attrs.unchanged_since(hour)
     }
 
@@ -2939,26 +2928,6 @@ impl Shared for Countries<'_> {
     }
 }
 
-pub fn countries_same_identities(a: &State, b: &State) -> bool {
-    let ra = a.table.rows();
-    let rb = b.table.rows();
-    if ra.len() != rb.len() {
-        return false;
-    }
-    let cols_a = a.table.columns();
-    let cols_b = b.table.columns();
-    let idx_a = COUNTRY_CELLS.map(|spec| cols_a.iter().position(|c| &*c.key == spec));
-    let idx_b = COUNTRY_CELLS.map(|spec| cols_b.iter().position(|c| &*c.key == spec));
-    ra.iter().zip(rb).all(|(row_a, row_b)| {
-        row_a.key == row_b.key
-            && idx_a.iter().zip(&idx_b).all(|(&ia, &ib)| match (ia, ib) {
-                (Some(ia), Some(ib)) => row_a.cells[ia] == row_b.cells[ib],
-                (None, None) => true,
-                _ => false,
-            })
-    })
-}
-
 pub fn countries_identity_digest(state: &State) -> [u8; 32] {
     use widget_data::model::{Codec as _, Writer};
     let cols = state.table.columns();
@@ -3107,11 +3076,9 @@ impl Replayer {
         store.clear_run_first();
         store.settle();
         driver.hour_with(hour, false, &store, &mut jobs, |job, at| {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner(job.registration.name()), engine_allocation::labels::Kind::Operator);
             job.fold.hour(at);
         }, || ()).map_err(failed)?;
         for job in &mut jobs {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner(job.registration.name()), engine_allocation::labels::Kind::Operator);
             settle_replayed(job.fold, bytes);
         }
         Ok(())
@@ -3180,11 +3147,9 @@ impl Replayer {
             for (from, driver, cohort) in &mut cohorts {
                 if *from <= hour {
                     driver.hour_with(hour, false, &store, cohort, |job, at| {
-                        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner(job.registration.name()), engine_allocation::labels::Kind::Operator);
                         job.fold.hour(at);
                     }, || ()).map_err(failed(hour))?;
                     for job in cohort.iter_mut() {
-                        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner(job.registration.name()), engine_allocation::labels::Kind::Operator);
                         settle_replayed(job.fold, bytes);
                     }
                 }

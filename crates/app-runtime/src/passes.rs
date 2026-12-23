@@ -59,11 +59,11 @@ impl Passes {
         self.cpu_ns[pass as usize]
     }
 
-    pub fn frame_ns(&self) -> u64 {
+    pub(crate) fn frame_ns(&self) -> u64 {
         self.since.saturating_sub(self.began)
     }
 
-    pub fn answer_wait(&self) -> Option<Duration> {
+    pub(crate) fn answer_wait(&self) -> Option<Duration> {
         self.answer_wait
     }
 

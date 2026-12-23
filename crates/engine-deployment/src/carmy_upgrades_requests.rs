@@ -1,7 +1,7 @@
 pub use engine_native_parts::carmy_upgrades_requests_layout::*;
 
 #[cfg(test)]
-pub const REQUESTS_CAPACITY: usize = 0x38;
+pub(crate) const REQUESTS_CAPACITY: usize = 0x38;
 
 use engine_native_memory::{Memory, read};
 use engine_native::cequipment_variant::pool::DivisionSource;

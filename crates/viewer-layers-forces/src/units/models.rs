@@ -376,7 +376,7 @@ impl Models {
         held.answered.clear();
     }
 
-    pub fn join_ships(&mut self, ships: Option<&crate::ships::Ships>) -> bool {
+    pub(crate) fn join_ships(&mut self, ships: Option<&crate::ships::Ships>) -> bool {
         let Some((hour, prepared)) = self.prepared.clone() else { return false };
         let (Some(shipless), Some(ships)) = (&self.shipless, ships) else { return false };
         if self.joined == Some(ships.seq()) {

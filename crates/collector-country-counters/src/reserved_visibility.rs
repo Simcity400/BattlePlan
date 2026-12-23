@@ -90,7 +90,7 @@ impl Captured {
         }
     }
 
-    pub fn capture_cell<M: Memory>(
+    pub(crate) fn capture_cell<M: Memory>(
         &mut self,
         source: &crelation_status::ReservedVisibilitySource,
         memory: &M,

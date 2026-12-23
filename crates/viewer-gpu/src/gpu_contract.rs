@@ -391,7 +391,7 @@ pub const SOFTWARE_RENDERER_NOTICE: &str = "Software renderer: no graphics card 
      map was found, so it is drawn on the CPU and will be slow.";
 
 #[derive(Clone, Debug)]
-pub struct AdapterCandidate {
+pub(crate) struct AdapterCandidate {
     pub name: String,
     pub device_type: wgpu::DeviceType,
     pub backend: wgpu::Backend,
@@ -426,7 +426,7 @@ impl AdapterCandidate {
     }
 }
 
-pub fn choose_adapter(
+pub(crate) fn choose_adapter(
     candidates: &[AdapterCandidate],
     power: wgpu::PowerPreference,
 ) -> io::Result<usize> {

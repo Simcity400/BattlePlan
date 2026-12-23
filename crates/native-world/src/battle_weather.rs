@@ -5,7 +5,7 @@ use replay_data::rows::WeatherRegionRow;
 
 use crate::weather::condition_code;
 
-pub const REGION_ABSENT: &str = "Weather was not recorded for this battle's region at this hour";
+pub(crate) const REGION_ABSENT: &str = "Weather was not recorded for this battle's region at this hour";
 
 pub fn day_of(hour: i32) -> i32 {
     (hour - HOUR_EPOCH).div_euclid(HOURS_PER_DAY)

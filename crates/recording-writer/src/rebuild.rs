@@ -66,7 +66,7 @@ pub struct Extras {
     pub bases: HashMap<usize, u64>,
 }
 
-pub fn read_extras(raw: &[u8]) -> io::Result<Extras> {
+pub(crate) fn read_extras(raw: &[u8]) -> io::Result<Extras> {
     let mut kept = HashMap::new();
     let mut listed = HashMap::new();
     let mut bases = HashMap::new();
@@ -285,7 +285,7 @@ impl Place<'_> {
     }
 }
 
-pub fn rebuild_store(
+pub(crate) fn rebuild_store(
     file: &RecordingFile,
     run: RunId,
     store: &mut Store,

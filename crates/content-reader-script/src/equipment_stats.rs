@@ -58,7 +58,7 @@ pub fn unit_bonus_stat_index(keyword: &[u8]) -> Result<Option<usize>, String> {
 
 
 pub const RELIABILITY_STAT: usize = 65;
-pub const RELIABILITY_FACTOR_STAT: usize = 66;
+pub(crate) const RELIABILITY_FACTOR_STAT: usize = 66;
 pub const CARRIER_SIZE_STAT: usize = 72;
 pub const BUILD_COST_IC_STAT: usize = 77;
 pub const FORBIDDEN_RELIABILITY_SCALED_STATS: [usize; 4] = [

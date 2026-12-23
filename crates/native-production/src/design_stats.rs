@@ -20,11 +20,11 @@ pub const STATS: ColumnSpec = ColumnSpec::new(
 )
 .label("Stats");
 
-pub const STAT_INDEX_ROW: &str = "$stats";
+pub(crate) const STAT_INDEX_ROW: &str = "$stats";
 
 const COLUMNS: [ColumnSpec; 1] = [STATS];
 
-pub static DESIGN_STATS: Descriptor = Descriptor {
+pub(crate) static DESIGN_STATS: Descriptor = Descriptor {
     name: "production.design-stats",
     version: 3,
     title: "Equipment design stats",
@@ -145,7 +145,7 @@ pub struct StatIndex<'a> {
 }
 
 impl<'a> StatIndex<'a> {
-    pub fn from_table(table: &'a Table) -> Option<Self> {
+    pub(crate) fn from_table(table: &'a Table) -> Option<Self> {
         let col = table.column(STATS.key)?;
         let row = table.position(&RowKey::from(STAT_INDEX_ROW))?;
         let text = table.cell(row, col).text()?.text()?;
@@ -184,7 +184,7 @@ enum DecodedCache<'a> {
     NoDesignState,
 }
 
-pub struct DesignStatRow<'a> {
+pub(crate) struct DesignStatRow<'a> {
     lanes: DecodedLanes<'a>,
     cache: DecodedCache<'a>,
 }
@@ -237,7 +237,7 @@ impl<'a> DesignStatRow<'a> {
         Some(Self { lanes, cache })
     }
 
-    pub fn from_table(table: &'a Table, stats_col: usize, design: &str) -> Option<Self> {
+    pub(crate) fn from_table(table: &'a Table, stats_col: usize, design: &str) -> Option<Self> {
         let row = table.position(&RowKey::from(design))?;
         let text = table.cell(row, stats_col).text()?.text()?;
         Self::parse(text.as_str())
@@ -274,17 +274,6 @@ impl<'a> DesignStatRow<'a> {
             }
         }
     }
-}
-
-
-pub fn stat_value(table: &Table, design: &str, keyword: &str) -> Value {
-    let (Some(col), Some(index)) = (table.column(STATS.key), StatIndex::from_table(table)) else {
-        return Value::NotRecorded(reason(NO_STATS_ROW));
-    };
-    let Some(row) = DesignStatRow::from_table(table, col, design) else {
-        return Value::NotRecorded(reason(NO_STATS_ROW));
-    };
-    row.value(&index, keyword)
 }
 
 struct StatMeta {
@@ -464,7 +453,7 @@ fn row_signature(
     (u128::from(h1) << 64) | u128::from(h2)
 }
 
-pub struct DesignStats {
+pub(crate) struct DesignStats {
     definitions: Arc<Definitions>,
     meta: Option<StatMeta>,
     creator_col: usize,

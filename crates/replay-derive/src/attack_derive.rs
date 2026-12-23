@@ -9,11 +9,11 @@ pub type Fact<T> = Result<T, String>;
 pub const ONE: i64 = 100_000;
 pub const TERRAIN: u32 = 0x1b;
 pub const RIVER: u32 = 0x0a;
-pub const FORT: u32 = 0x09;
+pub(crate) const FORT: u32 = 0x09;
 pub const WEATHER: u32 = 0x1c;
 pub const NIGHT: u32 = 0x1d;
-pub const ENEMY_AIR: u32 = 0x0e;
-pub const NIGHT_THRESHOLD: i64 = 80_000;
+pub(crate) const ENEMY_AIR: u32 = 0x0e;
+pub(crate) const NIGHT_THRESHOLD: i64 = 80_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -80,7 +80,7 @@ pub fn river(unit: [i64; 2], leader: i64, define: i64) -> [i64; 2] {
     unit.map(|value| value.wrapping_add(adjustment))
 }
 
-pub fn fort_base(country: Option<i64>, state: i64, define: i64) -> i64 {
+pub(crate) fn fort_base(country: Option<i64>, state: i64, define: i64) -> i64 {
     match country {
         None => define,
         Some(country) => mul(country.wrapping_add(ONE).wrapping_add(state), define),
@@ -106,7 +106,7 @@ pub fn night(stat: i64, define: i64, country: i64, leader: i64) -> i64 {
         .wrapping_add(leader)
 }
 
-pub fn has_snow(snow: i64, permanent: i64, ceiling: i64) -> bool {
+pub(crate) fn has_snow(snow: i64, permanent: i64, ceiling: i64) -> bool {
     permanent.wrapping_add(snow).min(ceiling) > 0
 }
 

@@ -64,51 +64,6 @@ impl Holds {
     };
 }
 
-pub fn phase_data() -> impl serde::Serialize {
-    let load = |index: usize| PHASES[index].load(std::sync::atomic::Ordering::Relaxed);
-    let held = |index: usize| WORLD_HOLDS[index].load(std::sync::atomic::Ordering::Relaxed);
-    let mut frequency = 0;
-    let hz = unsafe {
-        windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&raw mut frequency)
-    } != 0;
-    let ns = |ticks: u64| {
-        (hz && frequency > 0)
-            .then(|| (u128::from(ticks) * 1_000_000_000 / frequency as u128) as u64)
-    };
-    crate::status::status!({
-        "captures": load(0),
-        "task_forces": load(1),
-        "walk_ns": ns(load(2)),
-        "missions_ns": ns(load(3)),
-        "motion_ns": ns(load(4)),
-        "fresh_eta_task_forces": engine_native::ctask_force::FRESH_ETA[0]
-            .load(std::sync::atomic::Ordering::Relaxed),
-        "fresh_eta_ns": ns(engine_native::ctask_force::FRESH_ETA[1]
-            .load(std::sync::atomic::Ordering::Relaxed)),
-        "world_holds": {
-            "region_ids_held": held(0),
-            "region_ids_read": held(1),
-            "locations_held": held(2),
-            "locations_read": held(3),
-            "fleet_leaders_carried": held(4),
-            "fleet_leaders_read": held(5),
-        },
-        "scope": "cumulative since attach: the counter walk's captures, task forces visited (each task force's fields gathered in one guarded call after its identity read), and the whole walk's time with the part spent in the mission reader and the motion reader, of which fresh_eta_ns is the fresh ETA graph (every motion capture since attach, counted in fresh_eta_task_forces); the rest is the fleet and task-force census, counter, cached-name, supply and port-mission reads; world_holds counts mission region ids and fresh ETA location region and terrain answered from those held for the native world occurrence and those read (an unobserved world, a new world or a failed Ordinary family holds none), and fresh ETA fleet leaders served while the fleet's leader-binding certificate and the leader's naval tree certificate, each taken before its read, hold, and those read",
-    })
-}
-
-pub fn fresh_eta_data() -> impl serde::Serialize {
-    crate::status::status!({
-        "base_speed_refused": FRESH_REFUSALS[0].load(std::sync::atomic::Ordering::Relaxed),
-        "speed_modifier_refused": FRESH_REFUSALS[1].load(std::sync::atomic::Ordering::Relaxed),
-        "terrain_class_refused": FRESH_REFUSALS[2].load(std::sync::atomic::Ordering::Relaxed),
-        "modified_range_refused": FRESH_REFUSALS[3].load(std::sync::atomic::Ordering::Relaxed),
-        "exiled_refused": FRESH_REFUSALS[4].load(std::sync::atomic::Ordering::Relaxed),
-        "strategic_redeployment_refused": FRESH_REFUSALS[5].load(std::sync::atomic::Ordering::Relaxed),
-        "scope": "cumulative component refusals in current-hour task-force counter ETA demand; old motion remains available",
-    })
-}
-
 pub fn movement_arrow_data() -> impl serde::Serialize {
     crate::status::status!({
         "movement_numerator_refused": ARROW_REFUSALS[0].load(std::sync::atomic::Ordering::Relaxed),
@@ -468,16 +423,6 @@ impl Captured {
         self.locations.forget();
         self.terrains.forget();
         self.fleet_leaders.forget();
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn hold_census(&mut self, census: ctask_force::HeldCensus) {
-        self.censuses.held.push(census);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn held_censuses(&self) -> usize {
-        self.censuses.held.len()
     }
 
     pub fn reset(&mut self) {

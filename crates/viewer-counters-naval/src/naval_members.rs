@@ -137,14 +137,14 @@ pub struct NavalMember {
 }
 
 pub const NOT_WALKED: &str = "not in its province's mixed occupant array";
-pub const DOCKED: &str = "docked: the naval base shows it";
+pub(crate) const DOCKED: &str = "docked: the naval base shows it";
 pub const MODE: &str = "the map mode keeps no such task force";
 pub const IN_COMBAT: &str = "in combat";
 pub const ON_MISSION: &str = "on its mission here: the mission icon shows it";
 pub const UNSEEN: &str = "unseen, or its roster owner is not a linked country";
-pub const SKIP_UNRECORDED: &str = "its mission skip's counter inputs or current region are not recorded";
+pub(crate) const SKIP_UNRECORDED: &str = "its mission skip's counter inputs or current region are not recorded";
 
-pub fn sea_place(force: &ForceFields, kinds: UnitKinds, joins: &impl NavalJoins) -> (Sea, Option<Placement>) {
+pub(crate) fn sea_place(force: &ForceFields, kinds: UnitKinds, joins: &impl NavalJoins) -> (Sea, Option<Placement>) {
     let ordinal = match joins.mixed(force.id, force.province) {
         Some(Some(ordinal)) => ordinal,
         Some(None) => return (Sea::Out(NOT_WALKED), None),
@@ -172,7 +172,7 @@ pub fn sea_place(force: &ForceFields, kinds: UnitKinds, joins: &impl NavalJoins)
     (sea, Some(placement))
 }
 
-pub fn port_place(force: &ForceFields, joins: &impl NavalJoins) -> Port {
+pub(crate) fn port_place(force: &ForceFields, joins: &impl NavalJoins) -> Port {
     if force.province == 0 || force.fleet == 0 || !joins.land(force.province) || !joins.base(force.province) {
         return Port::Out;
     }

@@ -137,7 +137,7 @@ pub fn begin_delayed_census(
         .ok()
         .flatten()
 }
-pub use crate::event_feed_history::recovery::PreparedOwner;
+pub(crate) use crate::event_feed_history::recovery::PreparedOwner;
 
 pub fn delayed_country_work(
     memory: &impl Memory,
@@ -440,7 +440,7 @@ pub fn finish_delayed_census(context: DelayedCensus, complete: bool) {
         }
     });
 }
-pub fn scheduled_delayed(country: usize) {
+pub(crate) fn scheduled_delayed(country: usize) {
     let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
         return;
     };
@@ -476,7 +476,7 @@ pub fn scheduled_delayed(country: usize) {
         script_demands(store);
     });
 }
-pub fn retired_delayed(pointer: usize, pass: Option<(usize, u64)>, visited: bool) {
+pub(crate) fn retired_delayed(pointer: usize, pass: Option<(usize, u64)>, visited: bool) {
     let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
         return;
     };
@@ -1242,7 +1242,7 @@ pub fn record(
     });
 }
 
-pub fn record_delayed_step(country: usize, count: u32, finished: bool, quiet: bool) {
+pub(crate) fn record_delayed_step(country: usize, count: u32, finished: bool, quiet: bool) {
     let Some(owner) = (unsafe { SHARED.load(Ordering::Acquire).as_ref() }) else {
         return;
     };
@@ -1278,7 +1278,7 @@ pub fn record_delayed_step(country: usize, count: u32, finished: bool, quiet: bo
     });
 }
 
-pub fn record_script(
+pub(crate) fn record_script(
     observe: impl FnOnce(
         &native::provenance::World<'_, engine_native_memory::memory::LiveMemory>,
         &engine_native_memory::memory::LiveMemory,
@@ -1321,7 +1321,7 @@ pub fn script_instance(frame: usize, instance: u32) {
     }
 }
 
-pub fn script_window(frame: usize, verdict: Option<replay_data::event_feed_rows::WindowVerdict>) {
+pub(crate) fn script_window(frame: usize, verdict: Option<replay_data::event_feed_rows::WindowVerdict>) {
     if let Some(owner) = unsafe { SHARED.load(Ordering::SeqCst).as_ref() } {
         let _ = owner.observe(Role::ScriptInstance, |store| {
             if let Some(generation) = observed(owner, store) {
@@ -1331,7 +1331,7 @@ pub fn script_window(frame: usize, verdict: Option<replay_data::event_feed_rows:
     }
 }
 
-pub fn registered_script_instance(state: usize, event: usize, scope: usize, instance: u32) {
+pub(crate) fn registered_script_instance(state: usize, event: usize, scope: usize, instance: u32) {
     if let Some(owner) = unsafe { SHARED.load(Ordering::SeqCst).as_ref() } {
         let _ = owner.observe(Role::PendingRegistration, |store| {
             let Some(generation) = observed(owner, store) else {

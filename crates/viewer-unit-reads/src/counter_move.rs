@@ -51,7 +51,7 @@ pub fn stack_kind(input: StackKindInputs) -> u32 {
         + input.direction.filter(|&index| index < 8).unwrap_or(0) as u32
 }
 
-pub fn snaps_to_stack(class: CounterClass, kind: u32, combat_role: u8, combat_count: u32) -> bool {
+pub(crate) fn snaps_to_stack(class: CounterClass, kind: u32, combat_role: u8, combat_count: u32) -> bool {
     let stand_off = match class {
         CounterClass::Division | CounterClass::TaskForce => matches!(kind, 9 | 10),
         CounterClass::RailwayGun => kind == 10,
@@ -606,7 +606,7 @@ impl DivisionRoutes {
     }
 }
 
-pub const ENDPOINT_EXTENSION: f32 = 0.25;
+pub(crate) const ENDPOINT_EXTENSION: f32 = 0.25;
 
 pub const SUBDIVISIONS: u32 = 20;
 
@@ -1207,7 +1207,7 @@ impl DrawnLayout {
         Self::at_continuity(hour, 0)
     }
 
-    pub fn at_continuity(hour: i32, continuity: u64) -> Self {
+    pub(crate) fn at_continuity(hour: i32, continuity: u64) -> Self {
         let id = NEXT_LAYOUT_ID.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Self {
             token: Arc::new(LayoutToken {
@@ -1897,7 +1897,7 @@ thread_local! { static SPLINE_MS: Cell<f64> = const { Cell::new(0.0) }; }
 pub fn take_profile() -> f64 {
     SPLINE_MS.with(|value| value.replace(0.0))
 }
-pub struct ProfileTimer(Option<Instant>);
+pub(crate) struct ProfileTimer(Option<Instant>);
 impl ProfileTimer {
     pub fn start() -> Self {
         Self(profiling().then(Instant::now))

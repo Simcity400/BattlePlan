@@ -66,54 +66,54 @@ impl ThemeInputs {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Input {
+pub enum Input {
     Canvas,
     Accent,
     Glow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Anchor {
+pub enum Anchor {
     Input(Input),
     Neutral,
     Role(ColourRole),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Keep {
+pub enum Keep {
     Fixed,
     Offset(Anchor),
     Hue(Anchor),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FloorOn {
+pub enum FloorOn {
     Calm,
     Panels,
     Role(ColourRole),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Floor {
+pub struct Floor {
     pub ratio: f64,
     pub on: FloorOn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Ends {
+pub struct Ends {
     pub soft: Colour,
     pub strong: Colour,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Rule {
+pub struct Rule {
     pub keep: Keep,
     pub floor: Option<Floor>,
     pub contrast: Option<Ends>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Source {
+pub enum Source {
     Literal { srgb: Srgb8, alpha: f32, rule: Rule },
     Input { input: Input, alpha: Option<f32> },
     Role { role: ColourRole, alpha: Option<f32> },

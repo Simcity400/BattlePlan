@@ -32,9 +32,9 @@ macro_rules! lines {
 
 const GROWING: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::FROM, chart::TO, chart::LOG, chart::LEGEND, chart::HIDDEN];
 
-pub const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
-pub const AIR_TOTAL: u32 = 0;
-pub const AIR_SPLIT: OptionSpec = chart::split_when("Split By Aircraft Type", crate::air_force::HAS_PARTS);
+pub(crate) const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
+pub(crate) const AIR_TOTAL: u32 = 0;
+pub(crate) const AIR_SPLIT: OptionSpec = chart::split_when("Split By Aircraft Type", crate::air_force::HAS_PARTS);
 const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, AIR_SPLIT, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::SPLIT_END_LABELS, chart::SPLIT_LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO, chart::LEGEND, chart::HIDDEN];
 
 fn air_force_lines(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
@@ -55,7 +55,7 @@ fn air_force_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: 
     series::step(&look, &lines, slice, model, gains, hour)
 }
 
-pub static AIR_FORCE_LINES: View = View {
+pub(crate) static AIR_FORCE_LINES: View = View {
     kind: "air-force-size",
     view: "lines",
     title: "Air Force Size",
@@ -82,7 +82,7 @@ fn navy_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut 
     series::step(&NAVY, &Lines::of(options, beside), slice, model, gains, hour)
 }
 
-pub static NAVY_LINES: View = View {
+pub(crate) static NAVY_LINES: View = View {
     kind: "navy-size",
     view: "lines",
     title: "Navy Size",
@@ -94,7 +94,7 @@ pub static NAVY_LINES: View = View {
     program: Program::TimeChart(Stepping { project: navy, step: navy_step, trailing: chart::trailing }),
 };
 
-pub const NUCLEAR: Look = Look { measure: "Nuclear Weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
+pub(crate) const NUCLEAR: Look = Look { measure: "Nuclear Weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
 
 lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear Arsenal", "Lines", crate::nuclear::NUCLEAR, GROWING);
 
@@ -117,7 +117,7 @@ fn territory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: 
     series::step(&look, &Lines::of(options, beside).unit(unit), slice, model, gains, hour)
 }
 
-pub static TERRITORY_LINES: View = View {
+pub(crate) static TERRITORY_LINES: View = View {
     kind: "territory",
     view: "lines",
     title: "Territory",
@@ -138,10 +138,10 @@ pub static TERRITORY_LINES: View = View {
 pub const POLITICAL_POWER: Look = Look { measure: "Political Power", format: Format::Decimal1, decimals: crate::political_power::POINTS.decimals, step: true, absent: crate::political_power::ABSENT };
 
 pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
-pub const POWER_DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::decimals(0) };
+pub(crate) const POWER_DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::decimals(0) };
 const POLITICAL_POWER_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::WINDOW, AREA, chart::END_LABELS, POWER_DECIMALS, chart::FROM, chart::TO, chart::LOG, chart::LEGEND, chart::HIDDEN];
 
-pub fn power_format(options: &Options) -> Format {
+pub(crate) fn power_format(options: &Options) -> Format {
     Format::Number(NumberFormat::new(options.count(POWER_DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0)))
 }
 
@@ -175,7 +175,7 @@ fn political_power_step(options: &Options, slice: &Slice, beside: &Beside<'_>, m
     series::step(&political_power_look(options), &power_lines(options, beside)?, slice, model, gains, hour)
 }
 
-pub const POLITICAL_POWER_LINES: View = View {
+pub(crate) const POLITICAL_POWER_LINES: View = View {
     kind: "political-power",
     view: "default",
     title: "Political Power",
@@ -187,7 +187,7 @@ pub const POLITICAL_POWER_LINES: View = View {
     program: Program::TimeChart(Stepping { project: political_power, step: political_power_step, trailing: chart::trailing }),
 };
 
-pub static POLITICAL_POWER_COUNTRY: View = View {
+pub(crate) static POLITICAL_POWER_COUNTRY: View = View {
     view: "country",
     label: "One Country",
     options: &[COUNTRY, chart::WINDOW, AREA, chart::END_LABELS, POWER_DECIMALS, chart::FROM, chart::TO, chart::LOG, chart::LEGEND, chart::HIDDEN],

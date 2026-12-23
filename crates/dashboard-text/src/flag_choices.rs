@@ -150,7 +150,7 @@ pub fn ruling_groups(frame: &dyn DecodedSource) -> io::Result<RulingGroups> {
     ruling_groups_in(HourFrame::Decoded(frame))
 }
 
-pub fn ruling_groups_in(frame: HourFrame<'_>) -> io::Result<RulingGroups> {
+pub(crate) fn ruling_groups_in(frame: HourFrame<'_>) -> io::Result<RulingGroups> {
     let (countries, incomplete) = match recorded_rows_in::<tables::Countries>(frame, 0)?
         .into_rows(replay_data::rows::TableId::Countries, frame.hour())
     {

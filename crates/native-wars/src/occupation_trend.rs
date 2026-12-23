@@ -9,12 +9,12 @@ use crate::occupation_trend_race::{DIGITS, RANK, format};
 use crate::occupiers::{ABSENT, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
 
 pub const FACTS: &[series::Fact] = &[series::Fact { part: HELD, label: STATES.label, format: Format::Integer, decimals: 0 }];
-pub const STATE_COUNT: widget_data::tooltip::SampleCount = widget_data::tooltip::SampleCount { label: STATES.label, singular: "state", plural: "states" };
+pub(crate) const STATE_COUNT: widget_data::tooltip::SampleCount = widget_data::tooltip::SampleCount { label: STATES.label, singular: "state", plural: "states" };
 
-pub const AVERAGE_RESISTANCE: &str = "Average Resistance";
-pub const AVERAGE_COMPLIANCE: &str = "Average Compliance";
+pub(crate) const AVERAGE_RESISTANCE: &str = "Average Resistance";
+pub(crate) const AVERAGE_COMPLIANCE: &str = "Average Compliance";
 pub const LOOK: Look = Look { measure: AVERAGE_RESISTANCE, format: Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
-pub const MIX_LOOK: Look = Look { measure: "Average Resistance and Compliance", ..LOOK };
+pub(crate) const MIX_LOOK: Look = Look { measure: "Average Resistance and Compliance", ..LOOK };
 
 fn line_look(options: &Options) -> Look {
     let measure = match crate::occupation_trend_race::measures(options) {

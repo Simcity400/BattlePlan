@@ -22,9 +22,9 @@ use super::{
     sprites::{NO_TEXTURE, SpriteSheet},
 };
 
-pub const TEXT_EFFECT: &str = "gfx/FX/text.lua";
+pub(crate) const TEXT_EFFECT: &str = "gfx/FX/text.lua";
 
-pub const CIRCULAR_EFFECT: &str = "gfx/FX/circularprogressbar.shader";
+pub(crate) const CIRCULAR_EFFECT: &str = "gfx/FX/circularprogressbar.shader";
 
 pub use content_reader_gui::gui::native::resources::SHIELD_OVERLAY_EFFECT;
 

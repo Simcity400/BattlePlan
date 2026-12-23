@@ -348,7 +348,7 @@ pub fn mio_rosters(pointer: usize) -> Option<Token> {
 pub fn mio_policy_reload() -> Notification<'static> {
     WATCHES[Domain::IndustrialOrganisationPolicies as usize].notify(0)
 }
-pub fn mio_policy_observation(enabled: bool) {
+pub(crate) fn mio_policy_observation(enabled: bool) {
     WATCHES[Domain::IndustrialOrganisationPolicies as usize]
         .set_enabled(enabled && POLICY_SCORE_OBSERVED.load(Ordering::SeqCst));
 }
@@ -437,8 +437,7 @@ impl Hooks {
         let mut doctrines = false;
         let mut gain_taps = Vec::new();
         let mut world_hooks = 0;
-        if cfg!(feature = "world_input_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|(site, _)| crate::located(base, site.rva).is_ok())
         {

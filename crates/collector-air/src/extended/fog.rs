@@ -624,7 +624,7 @@ impl Captured {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn decode_registrations_payload(
+    pub(crate) fn decode_registrations_payload(
         &mut self,
         base: usize,
         job: &super::air::AirBasesJob,
@@ -641,7 +641,7 @@ impl Captured {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn decode_registrations_with_carrier_payload(
+    pub(crate) fn decode_registrations_with_carrier_payload(
         &mut self,
         base: usize,
         job: &super::air::AirBasesJob,
@@ -662,7 +662,7 @@ impl Captured {
         );
     }
 
-    pub fn prepare_decode(
+    pub(crate) fn prepare_decode(
         &mut self,
         job: &super::air::AirBasesJob,
         bases: &mut super::air::carrier::Bases,
@@ -676,7 +676,7 @@ impl Captured {
     }
 
     #[expect(clippy::too_many_arguments, reason = "one decode's borrowed parts")]
-    pub fn decode_registrations_prepared(
+    pub(crate) fn decode_registrations_prepared(
         &mut self,
         base: usize,
         job: &super::air::AirBasesJob,
@@ -928,7 +928,7 @@ fn merge_carried_log(
 }
 
 #[derive(Debug, Default)]
-pub struct RegistrationsMemo {
+pub(crate) struct RegistrationsMemo {
     rows: Vec<cair_base::RegistrationRow>,
     wings: Vec<u64>,
     required_wings: usize,
@@ -942,12 +942,12 @@ impl RegistrationsMemo {
 }
 
 impl Captured {
-    pub fn registrations_memo_context(&self) -> Option<[usize; 2]> {
+    pub(crate) fn registrations_memo_context(&self) -> Option<[usize; 2]> {
         self.registrations_raw_mode
             .then_some([self.registrations.rows.len(), self.wings.first.len()])
     }
 
-    pub fn registrations_memo_complete(&self) -> bool {
+    pub(crate) fn registrations_memo_complete(&self) -> bool {
         matches!(self.registrations.outcome, Outcome::Rows { .. })
             && valid_arena(
                 self.registrations.outcome,
@@ -956,7 +956,7 @@ impl Captured {
             )
     }
 
-    pub fn save_registrations_memo(&self, memo: &mut RegistrationsMemo) {
+    pub(crate) fn save_registrations_memo(&self, memo: &mut RegistrationsMemo) {
         debug_assert!(self.registrations_memo_complete());
         memo.rows.clear();
         memo.wings.clear();
@@ -972,7 +972,7 @@ impl Captured {
         memo.required_wings = self.wings.required;
     }
 
-    pub fn restore_registrations_memo(&mut self, memo: &RegistrationsMemo) {
+    pub(crate) fn restore_registrations_memo(&mut self, memo: &RegistrationsMemo) {
         self.registrations.rows[..memo.rows.len()].copy_from_slice(&memo.rows);
         self.registrations.outcome = Outcome::Rows {
             len: memo.rows.len(),
@@ -993,7 +993,7 @@ pub struct RegistrationsSnapshot {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Captured {
-    pub fn collect_registrations_direct(
+    pub(crate) fn collect_registrations_direct(
         rows_cap: usize,
         wings_cap: usize,
         memory: &impl Memory,
@@ -1120,15 +1120,16 @@ fn arena_first<R: ArenaRow<T>, T: Default + Clone + PartialEq>(
     arena.required = required;
 }
 
-pub const RADAR_N: usize = 1;
-pub const INTEL_N: usize = 1;
+pub(crate) const RADAR_N: usize = 1;
+pub(crate) const INTEL_N: usize = 1;
 
 mod owned;
 
 pub use owned::{
-    IntelCopyContext, IntelCopyReport, OwnedFogJob, RadarCopyContext, RadarCopyReport,
+    IntelCopyContext, IntelCopyReport, RadarCopyContext, RadarCopyReport,
     copy_intel_refresh_with_divisions, copy_radar_refresh,
 };
+pub(crate) use owned::OwnedFogJob;
 
 pub type RadarJob = OwnedFogJob<radar_group::Row>;
 pub type IntelJob = OwnedFogJob<unit_viewer_entry::Row>;

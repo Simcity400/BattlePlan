@@ -13,40 +13,40 @@ use widget_data::{Bound, Fixed, Format, TextValue, Value};
 pub const NOT_RECORDED: &str = "Player orders were not recorded in this campaign.";
 pub const ABSENT: &str = "No player of this country was observed in this hour.";
 pub const GAP: &str = "Totals exclude gaps in player order tracking.";
-pub const HOUR_UNKNOWN: &str = "Player orders or play time were not fully recorded for this hour; the rate is unknown.";
-pub const RATE_UNKNOWN: &str = "Player orders or play time were not fully recorded for this period; the rate is unknown.";
-pub const ORDERS_UNKNOWN: &str = "Player orders were not recorded for this period.";
-pub const PAUSED_UNKNOWN: &str = "Paused player orders were not recorded for this period.";
-pub const BELOW: &str = "The rate is above zero but below the smallest step this figure keeps.";
+pub(crate) const HOUR_UNKNOWN: &str = "Player orders or play time were not fully recorded for this hour; the rate is unknown.";
+pub(crate) const RATE_UNKNOWN: &str = "Player orders or play time were not fully recorded for this period; the rate is unknown.";
+pub(crate) const ORDERS_UNKNOWN: &str = "Player orders were not recorded for this period.";
+pub(crate) const PAUSED_UNKNOWN: &str = "Paused player orders were not recorded for this period.";
+pub(crate) const BELOW: &str = "The rate is above zero but below the smallest step this figure keeps.";
 const RATE_OVERFLOW: &str = "The exact rate exceeds the supported range.";
 const NO_NAME: &str = "The game reported no name for this player.";
 const WALKED: &str = "Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them";
 
-pub const WINDOW_SECONDS: u128 = 60;
+pub(crate) const WINDOW_SECONDS: u128 = 60;
 
-pub const RATE_DECIMALS: u8 = 6;
-pub const SECONDS_DECIMALS: u8 = 6;
-pub const SERIES_DECIMALS: u8 = 3;
+pub(crate) const RATE_DECIMALS: u8 = 6;
+pub(crate) const SECONDS_DECIMALS: u8 = 6;
+pub(crate) const SERIES_DECIMALS: u8 = 3;
 
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "Empty in the stored table; the view names the row through world.countries at the hour").label("Country");
 pub const PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "Empty in the stored table; the view paints the row through world.countries at the hour");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "Empty in the stored table; the view flags the row through world.countries at the hour");
-pub const EAPM: ColumnSpec = ColumnSpec::new("eapm", CellKind::Value, "Counted player orders since this history's first hour per counted real minute since that hour (unpaused orders per unpaused minute, labelled eAPM; with paused counted, every order per minute present, labelled APM), cut (never rounded) to millionths; a lower bound when some orders could not be confirmed as player gameplay orders").label("eAPM").unit("Actions Per Minute").decimals(RATE_DECIMALS);
+pub(crate) const EAPM: ColumnSpec = ColumnSpec::new("eapm", CellKind::Value, "Counted player orders since this history's first hour per counted real minute since that hour (unpaused orders per unpaused minute, labelled eAPM; with paused counted, every order per minute present, labelled APM), cut (never rounded) to millionths; a lower bound when some orders could not be confirmed as player gameplay orders").label("eAPM").unit("Actions Per Minute").decimals(RATE_DECIMALS);
 pub const ORDERS: ColumnSpec = ColumnSpec::new("orders", CellKind::Value, "Counted player-issued gameplay orders since this history's first hour: those given while unpaused, or with paused counted every one; a lower bound when some orders could not be confirmed as player gameplay orders").label("Actions").unit("Orders");
 pub const PAUSED: ColumnSpec = ColumnSpec::new("paused", CellKind::Value, "Player-issued gameplay orders given while paused since this history's first hour; a lower bound when some paused orders could not be confirmed as player gameplay orders").label("Paused Actions").unit("Orders");
-pub const PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Counted real time the country's players were present since this history's first hour (unpaused time, labelled Played; with paused counted, all recorded time, labelled Present), co-op players counted once, cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
-pub const PLAYER_PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Counted real time the player was present for the country since this history's first hour (unpaused time, labelled Played; with paused counted, all recorded time, labelled Present), cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
+pub(crate) const PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Counted real time the country's players were present since this history's first hour (unpaused time, labelled Played; with paused counted, all recorded time, labelled Present), co-op players counted once, cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
+pub(crate) const PLAYER_PLAYED: ColumnSpec = ColumnSpec::new("played", CellKind::Value, "Counted real time the player was present for the country since this history's first hour (unpaused time, labelled Played; with paused counted, all recorded time, labelled Present), cut to millionths of a second").label("Played").unit("Seconds").decimals(SECONDS_DECIMALS);
 pub const PLAYER: ColumnSpec = ColumnSpec::new("player", CellKind::Text, "The player's in-game name; a player the game reported no name for is told apart by the game's player key").label("Player");
 pub const PART: ColumnSpec = ColumnSpec::new(views::series::PART, CellKind::Value, "The player's number in the stretch, in order of first appearance, keeping the players of one country apart").label("Player Number");
 pub const SLOT: ColumnSpec = ColumnSpec::new(views::series::SLOT, CellKind::Value, "The country's holder slot in world.countries, as a whole-number cell").label("Slot");
 
-pub const PAUSED_PARAM: ParamSpec = ParamSpec {
+pub(crate) const PAUSED_PARAM: ParamSpec = ParamSpec {
     name: "paused",
     choices: &["left-out", "counted"],
     default: "left-out",
     meaning: "left-out counts only orders given while unpaused over unpaused time (eAPM); counted counts every order, paused or not, over all recorded time a player was present (APM)",
 };
-pub const AXIS_PARAM: ParamSpec = ParamSpec {
+pub(crate) const AXIS_PARAM: ParamSpec = ParamSpec {
     name: "axis",
     choices: &["real", "game"],
     default: "real",
@@ -75,7 +75,7 @@ pub static DATASET: Dataset = Dataset {
     open,
 };
 
-pub static PLAYER_APM: Descriptor = Descriptor {
+pub(crate) static PLAYER_APM: Descriptor = Descriptor {
     name: "players.player-apm",
     version: 4,
     title: "eAPM by player",
@@ -88,7 +88,7 @@ pub static PLAYER_APM: Descriptor = Descriptor {
     missing: "Withheld when commands were not recorded or the command index is unreadable; the rate and actions are lower bounds when any of the player's counted orders since this history's first hour is unresolved or unclassified, and not recorded when counted orders or time were not fully recorded (with paused counted, also when any paused order could not be attributed to a player or kind) or the capture's clock jumped while the player was being measured; paused actions are not recorded when the pause state of any hour is unknown; a rate with no counted time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; players on countries the recording cannot place on a slot are counted as unplaced, never dropped",
 };
 
-pub static PLAYER_DATASET: Dataset = Dataset {
+pub(crate) static PLAYER_DATASET: Dataset = Dataset {
     descriptor: &PLAYER_APM,
     inputs: &[],
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Hours).walked(WALKED)),
@@ -116,7 +116,7 @@ pub struct Wording {
     pub window_short: &'static str,
 }
 
-pub const UNPAUSED: Wording = Wording {
+pub(crate) const UNPAUSED: Wording = Wording {
     hour_no_time: "No unpaused time was observed in this hour.",
     no_time: "No unpaused time was observed in this period.",
     time_unknown: "Unpaused play time was not recorded for this period.",

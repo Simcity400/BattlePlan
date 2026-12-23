@@ -2015,7 +2015,7 @@ fn drain_buffer(mut output: engine_native_memory::walk::Buffer<'_, Entry>) -> Re
     Ok(Drain::Rows(len))
 }
 
-pub fn deletion_unavailable() -> Option<&'static str> {
+pub(crate) fn deletion_unavailable() -> Option<&'static str> {
     if UNHOOKED.get().is_some() {
         Some("division deletion capture requires original destruction writers")
     } else if let Some(reason) = SUPPLEMENTAL_UNHOOKED.get() {
@@ -3612,12 +3612,3 @@ pub fn status() -> impl serde::Serialize {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn synthetic_restore_hooks(original: Hook, supplemental: Hook) -> Hooks {
-    Hooks {
-        original: vec![(native::SiteId::Land, original)],
-        supplemental: vec![(native::SiteId::Paradrop, supplemental)],
-        publication_attempted: false,
-    }
-}
