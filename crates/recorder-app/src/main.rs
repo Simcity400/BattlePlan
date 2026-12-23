@@ -550,9 +550,7 @@ impl ApplicationHandler<AppEvent> for App {
         if window.window.id() != id {
             return;
         }
-        if !matches!(event, WindowEvent::RedrawRequested) {
-            window.event(&event);
-        }
+        window.event(&event);
         if self.panel.is_none() {
             return;
         }

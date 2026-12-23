@@ -1396,7 +1396,7 @@ impl Recorder {
             if !inner.trying {
                 inner.sticky = None;
             }
-            inner.loaded = opening.as_ref().map(|(loaded, ..)| (loaded.campaign.clone(), loaded.load));
+            inner.loaded = loaded.as_ref().map(|loaded| (loaded.campaign.clone(), loaded.load));
             inner.seen = false;
             inner.hours = 0;
             inner.earlier = None;
@@ -1833,6 +1833,7 @@ fn loaded_live(mut live: snapshot::Live, loaded: Option<LoadedCampaign>) -> snap
     let Some(loaded) = loaded else { return live };
     if live.campaign.as_deref() != Some(loaded.campaign.as_str()) {
         live.campaign = Some(loaded.campaign);
+        live.first_hour = None;
         live.flag_keys = None;
     }
     live.hour = Some(loaded.hour);

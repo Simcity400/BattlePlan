@@ -3866,8 +3866,7 @@ impl<S: Schedule> Processor<S> {
         collector_memory::terminal::committed_hour();
         let stats = &mut self.stats;
         stats.hours += 1;
-        let earlier = stats.first_hour.filter(|_| stats.campaign.as_ref() == Some(&id));
-        stats.first_hour = Some(earlier.map_or(clock.hour, |first| first.min(clock.hour)));
+        stats.first_hour = campaign.tracker.first_recorded_hour();
         stats.campaign = Some(engine_allocation::string(&id)?);
         stats.last_hour = Some(clock.hour);
         stats.player = viewed;
@@ -6290,6 +6289,8 @@ mod tests {
         // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
         // consuming it.
         unsafe { processor.frame(&load(ID, 9999, 30)) }.unwrap();
+        let status = serde_json::to_value(processor.status_fields().unwrap()).unwrap();
+        assert_eq!((&status["first_hour"], &status["last_hour"]), (&10.into(), &30.into()), "a campaign returned to still starts where it was first recorded");
         // SAFETY: This spool's frame and command processing have finished before its processor is
         // closed.
         unsafe { processor.detach() }.unwrap();
