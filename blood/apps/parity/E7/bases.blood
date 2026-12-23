@@ -47,7 +47,7 @@ priv fn push_registered(mut out: str, walk: engine.air.RegistrationWalk, buffers
 }
 priv fn take_said(mut said: str, mut out: str) { out.push(std.mem.replace(mut said, "")) }
 
-fn push_registrations(state: u64, bases: [engine.air.AirBaseRow], mut reuse: Reuse, mut out: str) needs { engine.memory.Game } {
+fn push_registrations(state: u64, mut reuse: Reuse, mut out: str) needs { engine.memory.Game } {
     let first = engine.air.RegistrationBuffers {}
     let walk = engine.air.AirBase.walk_registrations(state, mut first)
     push_registered(mut out, walk, first)
@@ -59,16 +59,21 @@ fn push_registrations(state: u64, bases: [engine.air.AirBaseRow], mut reuse: Reu
     let again_walk = engine.air.AirBase.walk_registrations_planned(state, mut again, engine.air.SlotMode { dense: false }, mut reuse)
     take_said(mut reuse.said, mut out)
     push_registered(mut out, again_walk, again)
+}
+
+fn push_carriers(state: u64, bases: [engine.air.AirBaseRow], every: bool, mut reuse: Reuse, mut out: str) needs { engine.memory.Game } {
+    let none = engine.air.NoReuse {}
     let read = try engine.country.CountryReader.new(state)
     let .Ok(countries) = read else { return }
     for is_dense in [false, true] {
+        if is_dense && !every { continue }
         let carrier = engine.air.CarrierCapture.new(state, countries)
         let buffers = engine.air.RegistrationBuffers {}
         let slots = engine.air.SlotMode { dense: is_dense }
         let carried = if is_dense { engine.air.AirBase.walk_registrations_with_carrier(state, mut buffers, bases, mut carrier, slots, mut reuse) }
             else { engine.air.AirBase.walk_registrations_with_carrier(state, mut buffers, bases, mut carrier, slots, mut none) }
         take_said(mut reuse.said, mut out)
-        push_registered(mut out, carried, buffers)
+        if every { push_registered(mut out, carried, buffers) }
         push_carrier(carrier.rows, mut out)
     }
 }

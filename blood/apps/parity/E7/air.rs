@@ -229,6 +229,8 @@ impl Kept {
 /// Without `whole` only what a graft changes is read.
 fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, whole: bool, kept: &mut Kept, out: &mut String) {
     if !whole {
+        let rows = bases(memory, base, state, kept, out);
+        carriers(memory, base, state, &rows, false, kept, out);
         let sources = wings(memory, base, state, false, kept, out);
         regional(memory, base, state, &sources, kept, out);
         let found = histories(memory, base, state, kept, out);
@@ -240,7 +242,9 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, whole: bool
         return orders(memory, base, state, &kept.orders, out);
     }
     let bases = bases(memory, base, state, kept, out);
-    registrations(memory, base, state, &bases, kept, out);
+    registrations(memory, base, state, kept, out);
+    carriers(memory, base, state, &bases, true, kept, out);
+    state_orders(memory, base, state, &bases, kept, out);
     let sources = wings(memory, base, state, true, kept, out);
     regional(memory, base, state, &sources, kept, out);
     let found = histories(memory, base, state, kept, out);
@@ -272,7 +276,7 @@ fn registered(out: &mut String, walk: &cair_base::RegistrationWalk, registration
     for wing in &wings[..walk.wings_len] { line!(out, "registered wing", wing) }
 }
 
-fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair_base::Row], kept: &mut Kept, out: &mut String) {
+fn registrations<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
     let Kept { registrations, wings, resolved, reuse, .. } = kept;
     let walk = cair_base::walk_registrations(memory, base, state, cair_base::RegistrationBuffers { registrations, wings, resolved });
     registered(out, &walk, registrations, wings);
@@ -281,8 +285,13 @@ fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair
     let walk = cair_base::walk_registrations_planned(memory, base, state, cair_base::RegistrationBuffers { registrations, wings, resolved }, cair_base::SlotMode { dense: false }, Some(&mut *reuse));
     out.push_str(&std::mem::take(&mut reuse.said));
     registered(out, &walk, registrations, wings);
+}
+
+fn carriers<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair_base::Row], every: bool, kept: &mut Kept, out: &mut String) {
+    let Kept { registrations, wings, resolved, reuse, .. } = kept;
     let Ok(countries) = ccountry::Reader::new(memory, base, state) else { return };
     for dense in [false, true] {
+        if dense && !every { continue }
         let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, mut i, mut j) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut carrier = cair_base::CarrierCapture::new(memory, base, state, &countries, cair_base::CarrierBuffers {
             bases: &mut a, registrations: &mut b, pools: &mut c, countries: &mut d, names: &mut e, indexed: &mut f, resolved: &mut g, country_terms: &mut h, aces: &mut i, forecasts: &mut j,
@@ -291,7 +300,7 @@ fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair
         let walk = cair_base::walk_registrations_with_carrier_planned(memory, base, state, cair_base::RegistrationBuffers { registrations, wings, resolved }, bases, &mut carrier, cair_base::SlotMode { dense }, carry);
         let lengths = carrier.lengths();
         out.push_str(&std::mem::take(&mut reuse.said));
-        registered(out, &walk, registrations, wings);
+        if every { registered(out, &walk, registrations, wings) }
         line!(out, "carrier", lengths.bases, lengths.registrations, lengths.pools, lengths.countries, lengths.names);
         for row in &a[..lengths.bases] {
             line!(out, "carrier base", row.base, row.countries, row.host_name.map(|name| name.map(|name| Text(&e[name.0..name.0 + name.1]))));
@@ -300,6 +309,11 @@ fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair
         for row in &c[..lengths.pools] { line!(out, "carrier pool", row) }
         for row in &d[..lengths.countries] { line!(out, "carrier country", row) }
     }
+}
+
+fn state_orders<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair_base::Row], kept: &mut Kept, out: &mut String) {
+    let Kept { resolved, .. } = kept;
+    let Ok(countries) = ccountry::Reader::new(memory, base, state) else { return };
     let Some(manager) = pointer(memory, state + STRATEGIC_AIR_MANAGER) else { return };
     let mut database = cair_base::PoolDatabase::default();
     for (row, list) in bases.iter().filter_map(|row| Some((row, row.state?))).flat_map(|row| [0x90, 0xa8, 0xc0].map(|list| (row, list))) {
