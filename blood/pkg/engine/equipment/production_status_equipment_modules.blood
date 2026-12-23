@@ -19,15 +19,15 @@ pub struct ProductionStatusEquipmentModulesUnlocks { pub country: u32, pub unloc
 
 /// Where the two lists of a country lay. The game makes a new list when it unlocks a module.
 @derive(Copy, Eq)
-priv struct ModuleLists { slot: u32, status: u64, unlocked: engine.memory.List, newest: engine.memory.List }
+struct ModuleLists { slot: u32, status: u64, unlocked: engine.memory.List, newest: engine.memory.List }
 
 pub struct ProductionStatusEquipmentModulesMemo {
-    priv lists: Vec<ModuleLists>
-    priv unlocks: Vec<ProductionStatusEquipmentModulesUnlocks>
-    priv is_current: bool
+    lists: Vec<ModuleLists> = []
+    unlocks: Vec<ProductionStatusEquipmentModulesUnlocks> = []
+    is_current: bool = false
 }
 
-pub fn ProductionStatusEquipmentModulesMemo.new() -> ProductionStatusEquipmentModulesMemo { ProductionStatusEquipmentModulesMemo { lists: [], unlocks: [], is_current: false } }
+pub fn ProductionStatusEquipmentModulesMemo.new() -> ProductionStatusEquipmentModulesMemo { ProductionStatusEquipmentModulesMemo {} }
 
 pub fn ProductionStatusEquipmentModulesMemo.forget(mut memo: ProductionStatusEquipmentModulesMemo) {
     memo.lists.clear()

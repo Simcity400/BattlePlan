@@ -120,7 +120,7 @@ priv fn read_design(variant: u64, rows: engine.memory.Gathered<EquipmentVariant>
     let names: Option<Vec<u8>> = .None
     if group != 0 {
         check_design_table(group, engine.army.NameGroupMember.GROUP_VTABLE_RVA, "variant division naming group identity mismatch")?
-        names = .Some(design_text(engine.memory.Object<engine.army.NameGroupMember> { address: group }, engine.army.NameGroupMember.GROUP_KEY)?)
+        names = .Some(design_text(engine.memory.Object<engine.army.NameGroup> { address: group }, engine.army.NameGroupMember.GROUP_KEY)?)
     }
     let exclusions = module_exclusions(design.late_list(MODULE_MISSION_EXCLUSIONS, 16)?)?
     let terrain = design_amounts(design.late_list(TERRAIN_ATTRITION, 8)?, "variant design array entry unreadable")?

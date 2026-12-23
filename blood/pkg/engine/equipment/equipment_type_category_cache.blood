@@ -1,13 +1,12 @@
 /// Whether a kind of equipment belongs to one of the wanted categories, remembered while the game's definitions stand.
 namespace engine.equipment
 
-@derive(Default)
 pub struct CategoryCache {
     /// The state of the definitions that the answers belong to. Without one nothing may be asked.
-    priv certificate: Option<(u64, u64, u64)>
-    priv answers: Map<(u64, u64), Result<bool, engine.memory.Refused>>
+    certificate: Option<(u64, u64, u64)> = .None
+    answers: Map<(u64, u64), Result<bool, engine.memory.Refused>> = Map.new()
     /// The kinds that the question at hand came through.
-    priv path: Vec<u64>
+    path: Vec<u64> = []
 }
 
 pub fn CategoryCache.prepare(mut cache: CategoryCache, certificate: Option<(u64, u64, u64)>) {
