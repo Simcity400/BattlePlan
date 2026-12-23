@@ -2,6 +2,7 @@
 Package {
     name: "codec"
     caps: []
+    test_caps: [.Fs]
     ffi: Ffi {
         symbols: ["ZSTD_*", "WebP*", "memcpy"]
         common: Link {

@@ -29,6 +29,12 @@ fn floats(samples: &[f32]) -> Vec<u8> {
     samples.iter().flat_map(|s| s.to_bits().to_le_bytes()).collect()
 }
 
+/// A damaged Vorbis file can make sums that are no number. Rust leaves the bits of such a NaN open, so all count as one.
+fn plain(mut samples: Vec<f32>) -> Vec<f32> {
+    for s in &mut samples { if s.is_nan() { *s = f32::from_bits(0x7fc0_0000) } }
+    samples
+}
+
 /// `flip:AT:MASK`, `cut:LENGTH`, `add:BYTE:COUNT`, `fill:AT:COUNT:BYTE`, joined by `;`. Places count modulo the length.
 fn changed(mut bytes: Vec<u8>, recipe: &str) -> Vec<u8> {
     for step in recipe.split(';').filter(|s| !s.is_empty() && *s != "-") {
@@ -203,7 +209,7 @@ fn stream(bytes: Vec<u8>) -> Result<String, String> {
     let mut said = Sha256::new();
     loop {
         match stream.decode_next() {
-            Ok(Some(p)) => { packets += 1; said.update(format!("{} {} {};", p.rate, p.channels, p.samples.len())); said.update(floats(&p.samples)) }
+            Ok(Some(p)) => { packets += 1; said.update(format!("{} {} {};", p.rate, p.channels, p.samples.len())); said.update(floats(&plain(p.samples))) }
             Ok(None) => break,
             Err(why) => return Err(format!("after {packets}: {why}")),
         }
@@ -222,7 +228,7 @@ fn answer(kind: &str, arg: &str, bytes: Vec<u8>) -> Result<String, String> {
         "webp" => webp_write(&bytes, arg),
         "inflate" => inflate(&bytes, arg),
         "wave" => content_reader_sound::wav::decode(&bytes).map(pcm).map_err(|e| e.to_string()),
-        "ogg" => content_reader_sound::ogg::decode(bytes).map(pcm),
+        "ogg" => content_reader_sound::ogg::decode(bytes).map(|p| pcm(content_reader_sound::wav::Pcm { samples: plain(p.samples), ..p })),
         "probe" => content_reader_sound::ogg::probe(bytes).map(|()| "sound".to_owned()),
         "stream" => stream(bytes),
         other => panic!("kind {other}"),

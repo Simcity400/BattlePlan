@@ -1,0 +1,41 @@
+namespace codec.lz4
+
+test "blocks are lz4_flex's" {
+    provide { std.sys.Host } { for case in codec.small("lz4")? { assert case.gives(compress(case.bytes)) } }
+}
+
+test "a block unpacks to what it was made of" {
+    for count in [0u64, 1, 13, 70_000, 200_000] {
+        let raw = [(i * i / 7 % 23).to_u8() for i in 0..count]
+        let block = compress(raw)
+        let out: Vec<u8> = []
+        let at: u64 = 0
+        loop {
+            let token = block[at].to_u64()
+            at += 1
+            let literals = longer(block, token >> 4, mut at)
+            out.push_bytes(block[at..at + literals])
+            at += literals
+            if at == block.len() { break }
+            let back = block[at].to_u64() | block[at + 1].to_u64() << 8
+            at += 2
+            for _ in 0..longer(block, token & 15, mut at) + 4 {
+                let byte = out[out.len() - back]
+                out.push(byte)
+            }
+        }
+        assert out == raw
+    }
+}
+
+/// A length whose four bits are full goes on in the bytes behind.
+priv fn longer(block: [u8], first: u64, mut at: u64) -> u64 {
+    let length = first
+    if first < 15 { return length }
+    loop {
+        let more = block[at].to_u64()
+        at += 1
+        length += more
+        if more < 255 { return length }
+    }
+}

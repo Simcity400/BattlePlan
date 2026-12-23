@@ -6,24 +6,37 @@ pub fn header(bytes: [u8], how: Reading) -> Header fails { Fault } {
     s.read_header(bytes)?
 }
 
+/// The picture that `read` would give, without its pixels: size, colour and depth. Reads up to where the pixels begin.
+pub fn output(bytes: [u8], how: Reading) -> Header fails { Fault } {
+    let s = Stream.new(how)
+    let header = s.begin(bytes, how)?
+    s.output_of(header, how)
+}
+
 /// The file's first picture.
 pub fn read(bytes: [u8], how: Reading) -> Picture fails { Fault } { decode(bytes, how, true)? }
 
 /// Reads every row and keeps none.
 pub fn check(bytes: [u8], how: Reading) fails { Fault } { let _ = decode(bytes, how, false)? }
 
-priv fn decode(bytes: [u8], how: Reading, keep: bool) -> Picture fails { Fault } {
-    let s = Stream.new(how)
+/// Reads up to the pixels and refuses a picture too large to hold.
+priv fn Stream.begin(mut s: Stream, bytes: [u8], how: Reading) -> Header fails { Fault } {
     let header = s.read_header(bytes)?
     let first = s.output_of(header, how)
     let size = first.row_bytes(header.width).checked_mul(header.height.to_u64()) catch { std.Overflow {} => fail Fault.Limits }
     if size > std.i64.MAX.to_u64() { fail .Limits }
     s.read_until_image(bytes)?
-    // A transparent colour may come after the header, and changes what comes out.
-    let output = s.output_of(header, how)
-    let row_bytes = output.row_bytes(header.width)
+    let row_bytes = s.output_of(header, how).row_bytes(header.width)
     if s.limit < row_bytes { fail .Limits }
     s.limit -= row_bytes
+    header
+}
+
+priv fn decode(bytes: [u8], how: Reading, keep: bool) -> Picture fails { Fault } {
+    let s = Stream.new(how)
+    let header = s.begin(bytes, how)?
+    let output = s.output_of(header, how)
+    let row_bytes = output.row_bytes(header.width)
     let rows = Rows.new(header)
     let pixels: Vec<u8> = []
     let change: Option<Change> = .None

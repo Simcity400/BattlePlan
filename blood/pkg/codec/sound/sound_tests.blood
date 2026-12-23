@@ -1,0 +1,38 @@
+namespace codec.sound
+
+priv fn matches(case: codec.Small, sound: Pcm) -> bool {
+    let bytes: Vec<u8> = []
+    for sample in sound.samples { bytes.push_u32_le(sample.to_bits()) }
+    case.answer.starts_with("${sound.rate} ${sound.channels} ") && case.gives(bytes)
+}
+
+test "small WAVE files sound as in the app" {
+    provide { std.sys.Host } {
+        for case in codec.small("wave")? {
+            try { assert matches(case, decode_wave(case.bytes)?) } catch { refusal => assert case.refused(refusal.text()) }
+        }
+    }
+}
+
+test "small Ogg Vorbis files sound as in the app" {
+    provide { std.sys.Host, sys.maths.C, sys.maths.C64 } {
+        for case in codec.small("ogg")? {
+            try {
+                let sound = decode_ogg(case.bytes.clone())?
+                assert matches(case, sound)
+                check_ogg(case.bytes.clone())?
+                let stream = Stream.open(case.bytes.clone())?
+                let samples: Vec<f32> = []
+                while stream.next()? is .Some(packet) { samples.append_copy(packet.samples) }
+                assert samples.len() == sound.samples.len()
+            } catch { codec.Refused { why } => assert case.refused(why) }
+        }
+    }
+}
+
+test "frames of one and of two channels" {
+    let mono = Pcm { rate: 1, channels: 1, format: .F32, samples: [1.0f32, 2.0f32] }
+    assert mono.frames() == 2 && mono.frame(1) == [2.0f32, 2.0f32]
+    let stereo = Pcm { rate: 1, channels: 2, format: .F32, samples: [1.0f32, 2.0f32, 3.0f32, 4.0f32] }
+    assert stereo.frames() == 2 && stereo.frame(1) == [3.0f32, 4.0f32]
+}
