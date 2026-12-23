@@ -84,7 +84,7 @@ pub struct PreparedWalk { priv active: [bool; 2], priv has_country: bool, priv t
 /// changed since the last walk, if that is known.
 pub fn RelationStatus.walk_with(game_state: u64, mut opinions: Vec<OpinionRow>, mut tuples: Vec<TupleRow>, active: [bool; 2], mut baseline: RelationStatusBaseline, observed: Option<RelationStatusBaselineObservation>, select: (u32) -> bool) -> RelationStatusWalk needs { engine.memory.Game } {
     let shards: Vec<WalkShard> = []
-    let prepared = RelationStatus.prepare_shards(game_state, active, mut baseline, observed, select, 1, mut shards) catch { RelationStatusWalk { opinions, tuples } => return RelationStatusWalk { opinions, tuples } }
+    let prepared = RelationStatus.prepare_shards(game_state, active, mut baseline, observed, select, 1, mut shards) catch { ended => return ended.clone() }
     shards[0].capture()
     RelationStatus.finish_shards(move prepared, shards, mut opinions, mut tuples, mut baseline)
 }
