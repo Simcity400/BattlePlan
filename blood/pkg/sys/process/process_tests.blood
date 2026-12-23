@@ -79,25 +79,42 @@ test "memory in use is seen" {
     }
 }
 
-/// More than a step of the coarse clock, which is 15.6 ms on Windows.
-priv const STEP: u64 = 20_000_000
 priv fn work() -> u64 {
     let sum: u64 = 1
     for at in 0u64..60_000_000 { sum = std.u64.black_box(sum.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(at)) }
     sum
 }
+/// Windows charges a thread with the whole step in which its clock ticks, 15.6 ms, so on a busy computer the coarse time is
+/// off by some steps either way. Only the fine one can be held against the clock.
 test "processor time counts work" {
     provide { Native, std.sys.Host } {
         let meter = Meter.new()
-        let (process, thread, wall, fine) = (process_ns(), thread_ns(), std.sys.Clock.now(), meter.thread_ns())
+        let (process, thread) = (process_ns(), thread_ns())
         let _ = work()
-        let spent = thread_ns() - thread
-        let passed = std.sys.Clock.now() - wall
-        assert spent > 0
-        assert process_ns() - process + STEP >= spent
+        let (wall, fine) = (std.sys.Clock.now(), meter.thread_ns())
+        let _ = work()
         let finely = meter.thread_ns() - fine
-        // The first fine answer may still be a coarse one.
-        assert finely <= passed + 2 * STEP && finely + 2 * STEP >= spent
+        let passed = std.sys.Clock.now() - wall
+        assert finely > 1_000_000 && finely <= passed + passed / 50
+        while thread_ns() == thread { let _ = work() }
+        assert process_ns() > process
+    }
+}
+
+priv fn use_much() -> u64 {
+    let block: Vec<u8> = Vec.filled(64 * MIB, 7)
+    block.len()
+}
+test "the highest memory is remembered after it was given back" {
+    provide { Native, std.sys.Host } {
+        assert use_much() == 64 * MIB
+        let census = ChildCensus.new()
+        let number = census.track("this one", std.sys.Process.pid())
+        let sample = census.sample()
+        census.close()
+        assert number == .Some(1)
+        assert sample.children[0].alive && sample.children[0].current.private > 0
+        assert sample.children[0].observed_peak_private >= sample.children[0].current.private + 32 * MIB
     }
 }
 
@@ -127,7 +144,8 @@ test "children are counted while they live and remembered when they end" {
         let gone = census.prune_exited()
         assert gone.len() == 1 && gone[0].id == 1 && !gone[0].alive
         assert gone[0].current.private == 0 && gone[0].current.working_set == 0
-        assert gone[0].observed_peak_private >= sample.children[0].current.private
+        assert sample.children[0].current.peak_private > 0
+        assert gone[0].observed_peak_private >= sample.children[0].current.peak_private
         assert ended(one)
 
         assert census.untrack(1) == .None
