@@ -64,9 +64,6 @@ impl MapIcons {
                 let _stage = viewer_runtime::load_record::stage("icons.registry");
                 content_reader_gui::gui::native::resources::Registry::load_object_layers_kept(layers)
             });
-            let h_spriteset_cached = content_reader_layers::parallel::spawn(scope, move || {
-                try_load_cached_spriteset(layers)
-            });
             let combat_pre = std::sync::Mutex::new(Some(content_reader_layers::parallel::spawn(scope, move || {
                 let _stage = viewer_runtime::load_record::stage("icons.combat_pre");
                 combat::PreloadedCombat::load(products, layers, regions, graphics)
@@ -75,31 +72,14 @@ impl MapIcons {
             let arrow_font = viewer_gpu::ribbon_content::arrow_text_font(layers);
             let windows = content_reader_layers::parallel::join(h_windows);
             let registry = content_reader_layers::parallel::join(h_registry);
-            let cached = content_reader_layers::parallel::join(h_spriteset_cached);
             let loaded = (|| -> io::Result<LoadedCoreIcons> {
             let arrow_font = arrow_font?;
             let windows = windows?;
             let layouts = viewer_counter_kit::Layouts::read(&windows);
             let registry = registry?;
-            let sprites = match cached {
-                Some(sprites) => sprites,
-                None => {
-                    let _stage = viewer_runtime::load_record::stage("icons.spriteset_build");
-                    let built = if registry.files.is_empty() {
-                        gfx::SpriteSet::new(
-                            &content_reader_gui::gui::native::sprites::read_object_layers(layers)?,
-                        )
-                    } else {
-                        gfx::SpriteSet::new(&registry.files)
-                    }
-                    .following(layers);
-                    save_cached_spriteset(layers, &built);
-                    built
-                }
-            };
             let interface = Interface {
-                sprites,
-                registry: Arc::new(registry),
+                sprites: gfx::SpriteSet::of(&registry).following(layers),
+                registry,
                 decode,
             };
             let counter_font = layouts
@@ -247,55 +227,4 @@ impl MapIcons {
         warnings.extend(counters.defer_window_art(layers, localisation, extra, textures));
         warnings
     }
-}
-
-fn spriteset_cache_key(layers: &ResolvedLayers) -> content_reader_layers::disk_cache::Digest {
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("gui_spriteset/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_fixed(&layers.art_stack_key());
-    hasher.finish()
-}
-
-fn encode_sprite_type(sprite: &gfx::SpriteType) -> Result<Vec<u8>, String> {
-    let facts = content_reader_gui::gui::native::sprites::encode_facts(&sprite.facts)?;
-    rmp_serde::to_vec(&(&sprite.texture, sprite.frames, sprite.source_file.as_ref(), facts))
-        .map_err(|error| error.to_string())
-}
-
-fn decode_sprite_type(name: &str, bytes: &[u8]) -> Result<gfx::SpriteType, String> {
-    let (texture, frames, source_file, facts_bytes): (Option<String>, u32, String, Vec<u8>) =
-        rmp_serde::from_slice(bytes).map_err(|error| error.to_string())?;
-    let facts = content_reader_gui::gui::native::sprites::decode_facts(&facts_bytes)?;
-    Ok(gfx::SpriteType {
-        name: name.to_owned(),
-        texture,
-        frames,
-        source_file: Arc::from(source_file),
-        facts,
-    })
-}
-
-fn try_load_cached_spriteset(layers: &ResolvedLayers) -> Option<gfx::SpriteSet> {
-    let key = spriteset_cache_key(layers);
-    let path = layers.saved()?.entry("gui", "spriteset");
-    let payload = content_reader_layers::disk_cache::read_verified(&path, 1, key)?;
-    let bytes = Arc::new(payload);
-    let (sprites, end) = gfx::SpriteSet::from_kept(&bytes, 0, decode_sprite_type).ok()?;
-    if end != bytes.len() {
-        return None;
-    }
-    Some(sprites)
-}
-
-fn save_cached_spriteset(layers: &ResolvedLayers, sprites: &gfx::SpriteSet) {
-    let key = spriteset_cache_key(layers);
-    let Some(saved) = layers.saved() else {
-        return;
-    };
-    let sprites = sprites.clone();
-    content_reader_layers::disk_cache::save_lazy(saved.entry("gui", "spriteset"), 1, key, layers.standing(), move || {
-        let mut payload = Vec::new();
-        sprites.keep(&mut payload, encode_sprite_type).ok().map(|()| payload)
-    });
 }
