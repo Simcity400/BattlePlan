@@ -47,7 +47,7 @@ priv fn decode(bytes: [u8], how: Reading, keep: bool) -> Picture fails { Fault }
                 if pixels.is_empty() { pixels = Vec.filled(row_bytes * header.height.to_u64(), 0) }
                 let part = output.row_bytes(width)
                 if change is .Some(change) { change.apply(rows.row(), mut line.slice_mut(0, part)) }
-                pass.spread(line[..part], y, output.pixel_bits(), row_bytes, mut pixels)
+                pass.spread(line[..part], width.to_u64(), y, output.pixel_bits(), row_bytes, mut pixels)
             }
         }
     }
@@ -82,15 +82,13 @@ priv fn count_every(size: u32, every: u32, from: u32) -> u32 { if size <= from {
 priv fn Pass.across(pass: Pass, width: u32) -> u32 { count_every(width, pass.every_x, pass.from_x) }
 priv fn Pass.down(pass: Pass, height: u32) -> u32 { count_every(height, pass.every_y, pass.from_y) }
 
-/// Puts row `y` of the pass where its pixels belong.
-priv fn Pass.spread(pass: Pass, row: [u8], y: u32, bits: u64, row_bytes: u64, mut pixels: [u8]) {
+/// Puts the `width` pixels of the pass's row `y` where they belong.
+priv fn Pass.spread(pass: Pass, row: [u8], width: u64, y: u32, bits: u64, row_bytes: u64, mut pixels: [u8]) {
     let start = (y.to_u64() * pass.every_y.to_u64() + pass.from_y.to_u64()) * row_bytes
     if bits < 8 {
         let mask = (1u64 << bits) - 1
-        for x in 0..row.len() * 8 / bits {
+        for x in 0..width {
             let to = (x * pass.every_x.to_u64() + pass.from_x.to_u64()) * bits
-            // The last byte of a row may hold more pixels than the row has.
-            if to + bits > row_bytes * 8 { break }
             let value = row[x * bits >> 3].to_u64() >> (8 - bits - (x * bits & 7)) & mask
             let at = start + (to >> 3)
             pixels[at] = pixels[at] | (value << (8 - bits - (to & 7))).to_u8()
@@ -98,7 +96,7 @@ priv fn Pass.spread(pass: Pass, row: [u8], y: u32, bits: u64, row_bytes: u64, mu
         return
     }
     let size = bits >> 3
-    for x in 0..row.len() / size {
+    for x in 0..width {
         let to = start + (x * pass.every_x.to_u64() + pass.from_x.to_u64()) * size
         for i in 0..size { pixels[to + i] = row[x * size + i] }
     }

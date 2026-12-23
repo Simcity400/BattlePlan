@@ -1,0 +1,211 @@
+namespace codec.gif
+
+@derive(Copy)
+priv struct Neuron { r: f64, g: f64, b: f64, a: f64 }
+
+@derive(Copy)
+priv struct Colour { r: i32, g: i32, b: i32, a: i32 }
+
+/// The colours that stand for a picture's own: Anthony Dekker's NeuQuant (1994) with the changes of pngnq, as `color_quant` has it.
+pub struct Colours {
+    priv network: Vec<Neuron>
+    priv bias: Vec<f64>
+    priv often: Vec<f64>
+    /// Sorted by green.
+    priv found: Vec<Colour>
+    /// For each green where to begin to look.
+    priv starts: Vec<u64>
+}
+
+/// Looks at every `sample`-th pixel of `rgba`; `count` is 2 to 256.
+pub fn Colours.of(sample: i32, count: u64, rgba: [u8]) -> Colours {
+    let network: Vec<Neuron> = Vec.with_capacity(count)
+    for i in 0..count {
+        let grey = i.to_f64() * 256.0 / count.to_f64()
+        network.push(Neuron { r: grey, g: grey, b: grey, a: if i < 16 { i.to_f64() * 16.0 } else { 255.0 } })
+    }
+    let colours = Colours {
+        network: move network, bias: Vec.filled(count, 0.0), often: Vec.filled(count, 1.0 / count.to_f64())
+        found: [], starts: Vec.filled(256, 0)
+    }
+    colours.learn(sample, rgba)
+    for n in colours.network { colours.found.push(Colour { r: rounded(n.r), g: rounded(n.g), b: rounded(n.b), a: rounded(n.a) }) }
+    colours.sort()
+    colours
+}
+
+/// Red, green and blue of each colour.
+pub fn Colours.rgb(colours: Colours) -> Vec<u8> {
+    let rgb: Vec<u8> = Vec.with_capacity(colours.found.len() * 3)
+    for c in colours.found {
+        rgb.push(c.r.to_u8())
+        rgb.push(c.g.to_u8())
+        rgb.push(c.b.to_u8())
+    }
+    rgb
+}
+
+/// The colour nearest to four bytes of RGBA.
+pub fn Colours.nearest(colours: Colours, pixel: [u8]) -> u64 {
+    let first = colours.starts[pixel[1].to_u64()]
+    let least = std.i32.MAX
+    let best = first
+    for i in first..colours.found.len() { if !closer(colours.found[i], pixel, i, mut least, mut best) { break } }
+    let i = first
+    while i > 0 {
+        i -= 1
+        if !closer(colours.found[i], pixel, i, mut least, mut best) { break }
+    }
+    best
+}
+
+/// Notes the colour if it is nearer than the best so far. False when its green alone is too far off, as all behind it are.
+@inline
+priv fn closer(c: Colour, pixel: [u8], at: u64, mut least: i32, mut best: u64) -> bool {
+    let distance = square(c.g, pixel[1])
+    if distance > least { return false }
+    distance += square(c.r, pixel[0])
+    if distance >= least { return true }
+    distance += square(c.b, pixel[2])
+    if distance >= least { return true }
+    distance += square(c.a, pixel[3])
+    if distance < least {
+        least = distance
+        best = at
+    }
+    true
+}
+
+@inline
+priv fn square(a: i32, b: u8) -> i32 {
+    let away = a - b.to_i32()
+    away * away
+}
+
+priv fn rounded(x: f64) -> i32 { if x < 0.0 { 0 } else if x > 255.0 { 255 } else { (x + 0.5).to_i32() } }
+
+@inline
+priv fn move_towards(mut n: Neuron, alpha: f64, to: Neuron) {
+    n.b -= alpha * (n.b - to.b)
+    n.g -= alpha * (n.g - to.g)
+    n.r -= alpha * (n.r - to.r)
+    n.a -= alpha * (n.a - to.a)
+}
+
+/// Moves the neurons near `at` towards a pixel, the nearer the more.
+priv fn Colours.move_near(mut colours: Colours, alpha: f64, radius: i32, at: i32, to: Neuron) {
+    let low = std.num.max(at - radius, 0)
+    let high = std.num.min(at + radius, colours.network.len().to_i32())
+    let up = at + 1
+    let down = at - 1
+    let step: i32 = 0
+    while up < high || down > low {
+        let square = radius.to_f64() * radius.to_f64()
+        let part = alpha * (square - step.to_f64() * step.to_f64()) / square
+        step += 1
+        if up < high {
+            move_towards(mut colours.network[up.to_u64()], part, to)
+            up += 1
+        }
+        if down > low {
+            move_towards(mut colours.network[down.to_u64()], part, to)
+            down -= 1
+        }
+    }
+}
+
+/// The neuron that should learn a pixel: the nearest, but those that win often are held back.
+priv fn Colours.contest(mut colours: Colours, pixel: Neuron) -> i32 {
+    let least = std.f64.MAX
+    let least_biased = std.f64.MAX
+    let best: u64 = 0
+    let best_biased: i32 = -1
+    for i in 0..colours.network.len() {
+        let limit = least_biased + colours.bias[i]
+        let n = colours.network[i]
+        let distance = (n.b - pixel.b).abs()
+        distance += (n.r - pixel.r).abs()
+        if distance < least || distance < limit {
+            distance += (n.g - pixel.g).abs()
+            distance += (n.a - pixel.a).abs()
+            if distance < least {
+                least = distance
+                best = i
+            }
+            let biased = distance - colours.bias[i]
+            if biased < least_biased {
+                least_biased = biased
+                best_biased = i.to_i32()
+            }
+        }
+        colours.often[i] -= colours.often[i] / 1024.0
+        colours.bias[i] += colours.often[i]
+    }
+    colours.often[best] += 1.0 / 1024.0
+    colours.bias[best] -= 1.0
+    best_biased
+}
+
+priv fn Colours.learn(mut colours: Colours, sample: i32, rgba: [u8]) {
+    let pixels = rgba.len() / 4
+    let wanted = pixels / sample.to_u64()
+    let slower = 30 + (sample - 1) / 3
+    let every = std.num.max(wanted / std.num.max(colours.network.len() >> 1, 100), 1)
+    // Steps by a prime that doesn't divide the count, so that no pixel comes twice.
+    let step: u64 = 503
+    for prime in [499u64, 491, 487] {
+        if pixels % prime != 0 {
+            step = prime
+            break
+        }
+    }
+    let alpha: i32 = 1024
+    let wide = colours.network.len().to_i32() / 8 * 64
+    let radius = radius_of(wide)
+    let at: u64 = 0
+    for i in 1..=wanted {
+        let p = rgba[at * 4..at * 4 + 4]
+        let pixel = Neuron { r: p[0].to_f64(), g: p[1].to_f64(), b: p[2].to_f64(), a: p[3].to_f64() }
+        let winner = colours.contest(pixel)
+        let part = alpha.to_f64() / 1024.0
+        move_towards(mut colours.network[winner.to_u64()], part, pixel)
+        if radius > 0 { colours.move_near(part, radius, winner, pixel) }
+        at += step
+        while at >= pixels { at -= pixels }
+        if i % every == 0 {
+            alpha -= alpha / slower
+            wide -= wide / 30
+            radius = radius_of(wide)
+        }
+    }
+}
+
+priv fn radius_of(wide: i32) -> i32 { if wide >> 6 <= 1 { 0 } else { wide >> 6 } }
+
+/// Sorts the colours by green, as the original does it, and notes where each green begins.
+priv fn Colours.sort(mut colours: Colours) {
+    let before: u64 = 0
+    let start: u64 = 0
+    for i in 0..colours.found.len() {
+        let place = i
+        let green = colours.found[i].g
+        for j in i + 1..colours.found.len() {
+            if colours.found[j].g < green {
+                place = j
+                green = colours.found[j].g
+            }
+        }
+        let first = colours.found[place]
+        colours.found[place] = colours.found[i]
+        colours.found[i] = first
+        if green.to_u64() != before {
+            colours.starts[before] = (start + i) >> 1
+            for j in before + 1..green.to_u64() { colours.starts[j] = i }
+            before = green.to_u64()
+            start = i
+        }
+    }
+    let last = colours.found.len() - 1
+    colours.starts[before] = (start + last) >> 1
+    for j in before + 1..256 { colours.starts[j] = last }
+}

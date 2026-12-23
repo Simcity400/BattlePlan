@@ -39,7 +39,9 @@ def main():
         want = kept.read_text(encoding="utf-8").splitlines()
         lines, got = answers(blood, [], folder, kind, "blood")
         differ = [i for i in range(len(lines)) if want[i] != got[i] and not (want[i] == "panicked" and (got[i] or "").startswith("refused"))]
-        for i in differ[:12]: print(f"  {i}: {lines[i][:200]}\n    rust  {want[i][:300]}\n    blood {(got[i] or 'nothing')[:300]}")
+        told = [f"{i}\t{lines[i]}\n    rust  {want[i][:400]}\n    blood {(got[i] or 'nothing')[:400]}\n" for i in differ]
+        (folder / f"{kind}.differ").write_text("".join(told), encoding="utf-8", newline="\n")
+        print("".join(told[:6]), end="")
         refused = sum(text.startswith("refused") for text in want)
         print(f"{kind}: {len(lines)} cases, {refused} of them refused, {want.count('panicked')} where Rust stops, {len(differ)} differ")
         failed |= bool(differ) or "?" in want
