@@ -1783,34 +1783,19 @@ impl Countries {
         }
     }
 
-    pub fn warm_flags(&self, assets: &CounterArt) {
-        let keys = self.all_flag_keys();
+    pub fn warm_flags(&self, assets: &CounterArt, last: &Self) {
+        let changed = self.flags_unlike(last);
         for flags in [&assets.flags, &assets.medium_flags, &assets.large_flags] {
-            flags.warm(keys.iter().map(String::as_str));
+            flags.warm(&changed);
         }
     }
 
-
-
-    pub fn small_flag_keys(&self) -> Vec<String> {
-        self.all_flag_keys().into_iter().collect()
-    }
-
-    pub fn flags_by_country(&self) -> Vec<Vec<String>> {
-        self.tags_map().keys().filter_map(|&slot| self.flag_keys(slot)).collect()
-    }
-
-    fn all_flag_keys(&self) -> BTreeSet<String> {
-        self.tags_map()
-            .keys()
-            .filter_map(|&slot| self.flag_keys(slot))
-            .flatten()
-            .collect()
+    pub fn flags_unlike(&self, last: &Self) -> Vec<Vec<String>> {
+        self.tags_map().keys().filter(|&&slot| !self.same_flag(last, slot)).filter_map(|&slot| self.flag_keys(slot)).collect()
     }
 
     pub fn flag_now(&self, flags: &LazyFlags, slot: u32) -> Option<(usize, [f32; 4])> {
-        let keys = self.flag_keys(slot)?;
-        flags.acquire(&keys.iter().map(String::as_str).collect::<Vec<_>>())
+        flags.acquire(&self.flag_keys(slot)?)
     }
 
     pub fn known_side(&self, slot: u32) -> Option<Allegiance> {

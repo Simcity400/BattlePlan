@@ -1254,6 +1254,7 @@ impl Overlay {
             tabled: None,
             tabled_raids: None,
             tabled_count: 0,
+            flagged: None,
             published_tables: None,
             laying: None,
             laid: None,
@@ -1490,6 +1491,7 @@ struct Maker {
     tabled: Option<Tabled>,
     tabled_raids: Option<TabledRaids>,
     tabled_count: u64,
+    flagged: Option<Arc<viewer_counter_kit::Countries>>,
     published_tables: Option<(u64, u64, Hour, Choice)>,
     laying: Option<(usize, Arc<Presentation>)>,
     laid: Option<Laid>,
@@ -1809,6 +1811,10 @@ impl Maker {
         }
         let built = match made {
             Ok(tables) => {
+                let countries = tables.counters().countries();
+                if let Some(last) = self.flagged.replace(Arc::clone(countries)).filter(|last| !Arc::ptr_eq(last, countries)) {
+                    countries.warm_flags(&self.content.icons.counters, &last);
+                }
                 self.tables = Some(tables);
                 self.tabled = Some(tabled.clone());
                 self.tabled_raids = Some(raids_key);
