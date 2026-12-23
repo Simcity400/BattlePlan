@@ -1,13 +1,26 @@
+/// What aircraft of one kind did to a ship or a wing.
 namespace engine.ship
 
 @derive(Copy)
 pub struct NavalCombatAirHit {}
 
-pub fn NavalCombatAirHit.record() -> [engine.memory.Part; 1] { sys.missing() }
+pub const NavalCombatAirHit.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a56fd8 }
+priv const NavalCombatAirHit.VARIANT: engine.memory.Field<NavalCombatAirHit, engine.memory.Object<HitVariant>> = engine.memory.Field { offset: 0x8 }
+priv const NavalCombatAirHit.COUNT: engine.memory.Field<NavalCombatAirHit, i32> = engine.memory.Field { offset: 0x10 }
+priv const NavalCombatAirHit.COUNTRY: engine.memory.Field<NavalCombatAirHit, u32> = engine.memory.Field { offset: 0x14 }
+@derive(Copy)
+priv struct HitVariant {}
+priv const HitVariant.HANDLE: engine.memory.Field<HitVariant, u64> = engine.memory.Field { offset: 0x8 }
 
 @derive(Copy, Eq)
 pub struct NavalCombatAirHitRow { pub variant: u64, pub count: i32, pub country: u32 }
 
-pub fn NavalCombatAirHit.read(pointer: u64) -> NavalCombatAirHitRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCombatAirHitRow.key(row: NavalCombatAirHitRow) -> uint.U128 { sys.missing() }
-pub fn NavalCombatAirHitRow.allocated_bytes(row: NavalCombatAirHitRow) -> u64 { sys.missing() }
+pub fn NavalCombatAirHit.read(pointer: u64) -> NavalCombatAirHitRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hit: engine.memory.Object<NavalCombatAirHit> = engine.memory.Object { address: pointer }
+    if table_of(pointer)? != site(NavalCombatAirHit.VTABLE_RVA, "naval air hit module withheld")? { fail engine.memory.Refused { why: "naval air hit vtable mismatch" } }
+    let variant = naval(hit, NavalCombatAirHit.VARIANT)?
+    if variant.address == 0 || table_of(variant.address)? != site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, "naval air hit variant module withheld")? {
+        fail engine.memory.Refused { why: "naval air hit variant identity mismatch" }
+    }
+    NavalCombatAirHitRow { variant: naval(variant, HitVariant.HANDLE)?, count: naval(hit, NavalCombatAirHit.COUNT)?, country: naval(hit, NavalCombatAirHit.COUNTRY)? }
+}

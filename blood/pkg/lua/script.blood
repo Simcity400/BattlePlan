@@ -1,30 +1,89 @@
 /// Runs scripts one after the other in one Lua.
 namespace lua
 
-/// How much a script may use.
+/// How much all scripts of one Lua may use together.
 @derive(Copy)
 pub struct Limits {
     pub memory_bytes: u64 = 268435456
     /// Lua counts its instructions in steps of this many.
     pub step_instructions: u32 = 1000000
-    /// It ends when another step begins after this many.
+    /// Another step after this many ends the script.
     pub steps: u32 = 100
 }
 
-/// The C side. Lua's own jumps never leave it.
+/// native/script.c. No error of Lua leaves it by a jump.
 pub shareable extern service Native {
-    fn close(lua: u64) = "bp_lua_close"
+    fn open(memory_bytes: u64, step_instructions: u32, steps: u32) -> u64 = "bp_lua_open"
+    fn close(script: u64) = "bp_lua_close"
+    fn run(script: u64, source: [u8], @ptr name: [u8]) -> i32 = "bp_lua_run"
+    fn is_spent(script: u64) -> i32 = "bp_lua_is_spent"
+    fn take(script: u64, @ptr name: [u8]) -> i32 = "bp_lua_take"
+    fn give(script: u64, @ptr parcel: [u8], @ptr name: [u8]) -> i32 = "bp_lua_give"
+    fn result_len(script: u64) -> u64 = "bp_lua_result_len"
+    fn result(script: u64, mut out: [u8]) = "bp_lua_result"
 }
 
 /// A Lua with the string, table and math libraries, but without `dofile`, `loadfile` and `print`. Close it when all
 /// values have been taken out.
-pub linear struct Script { priv lua: u64 }
+pub linear struct Script { priv at: u64 }
 
-pub fn Script.new(limits: Limits) -> Script needs { Native } fails { Error } { missing() }
+pub fn Script.new(limits: Limits) -> Script needs { Native } fails { Error } {
+    let at = Native.open(limits.memory_bytes, limits.step_instructions, limits.steps)
+    if at == 0 { fail Error { why: "memory error: not enough memory" } }
+    Script { at }
+}
+
 /// Runs `source`. Errors name it as `[string "name"]`. A script that has spent its steps can't hide it.
-pub fn Script.run(mut s: Script, name: str, source: [u8]) needs { Native } fails { Error } { missing() }
+pub fn Script.run(mut s: Script, name: str, source: [u8]) needs { Native } fails { Error } {
+    let c_name = with_end(name)?
+    s.check(Native.run(s.at, source, c_name))?
+    if Native.is_spent(s.at) != 0 { fail Error { why: "define script exceeded its instruction limit" } }
+}
+
 /// Takes a global variable out, whole.
-pub fn Script.global(mut s: Script, name: str) -> Global needs { Native } fails { Error } { missing() }
+pub fn Script.global(mut s: Script, name: str) -> Global needs { Native } fails { Error } {
+    let c_name = with_end(name)?
+    s.check(Native.take(s.at, c_name))?
+    let bytes = s.result()
+    unpack(bytes)
+}
+
 /// Builds the tables anew in this Lua, entry after entry, and puts `value` in a global variable.
-pub fn Script.set_global(mut s: Script, name: str, tables: Tables, value: Value) needs { Native } fails { Error } { missing() }
-pub fn Script.close(move s: Script) needs { Native } { let Script { lua } = move s; Native.close(lua) }
+pub fn Script.set_global(mut s: Script, name: str, tables: Tables, value: Value) needs { Native } fails { Error } {
+    let c_name = with_end(name)?
+    let parcel = pack(tables, value)
+    s.check(Native.give(s.at, parcel, c_name))?
+}
+
+pub fn Script.close(move s: Script) needs { Native } {
+    let Script { at } = move s
+    Native.close(at)
+}
+
+priv fn Script.result(s: Script) -> Vec<u8> needs { Native } {
+    let len = Native.result_len(s.at)
+    let bytes = std.bytes.Bytes.zeroed(len)
+    Native.result(s.at, mut bytes.slice_mut(0, len))
+    bytes.into_vec()
+}
+
+/// Turns what C answered into an `Error`. The words in front are those of the library mlua.
+priv fn Script.check(s: Script, status: i32) needs { Native } fails { Error } {
+    let kind = match status {
+        0 => return
+        2 => "syntax"
+        3 => "memory"
+        _ => "runtime"
+    }
+    let text = std.text.from_utf8_lossy(s.result())
+    fail Error { why: "$kind error: $text" }
+}
+
+/// The name as C reads it, with a 0 behind it.
+priv fn with_end(name: str) -> Vec<u8> fails { Error } {
+    let bytes = std.bytes.of_str(name)
+    let end = std.bytes.find_byte(bytes, 0, bytes.len(), 0)
+    if end < bytes.len() { fail Error { why: "runtime error: invalid name: nul byte found in provided data at position: $end" } }
+    bytes.push(0)
+    bytes
+}

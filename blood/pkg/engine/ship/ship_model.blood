@@ -1,0 +1,132 @@
+/// What a ship looks like: the design that it is mostly built from, and the numbers that choose its picture.
+namespace engine.ship
+
+/// A field with an `Option` is had without the others. `carrier_air_base` is 0 for a ship without one.
+@derive(Eq)
+pub struct ModelRow {
+    pub ship: u64
+    pub variant: u64 = 0
+    pub hull_sprite: Vec<u8> = []
+    pub fallback_sprite: Vec<u8>
+    pub model_number: i32
+    pub formation_flags: u64
+    pub roster_ordinal: u32
+    pub definition_valid: u8
+    pub carrier_air_base: u64 = 0
+    pub maximum_strength: i64
+    pub anti_air_base: i64
+    pub maximum_organisation: i64 = 0
+    pub has_criticals: Option<u32> = .None
+    pub air_capacity_kind: Option<u32> = .None
+    pub positive_equipment_flags: u64
+    pub subunit_index: Option<i32> = .None
+    pub hull_variant: Option<HullVariantInputs> = .None
+    pub naval_power: Option<[i64; 5]> = .None
+}
+
+/// A design by where it lies, with what proves that it is still that one.
+@derive(Copy, Eq, Hash)
+pub struct SelectedModelVariant { priv pointer: u64, priv handle: u64, priv definition: u64, priv token: u32 }
+
+/// The pictures of the kinds of equipment that were met. The game never changes them while it runs a campaign.
+pub struct ModelMemo { priv hulls: Map<(u64, u32), Hull>, priv hull_variants: HullMemo }
+/// `is_null` for the kind that stands for none.
+priv struct Hull { sprite: Vec<u8>, is_null: bool }
+
+pub fn ModelMemo.new() -> ModelMemo { ModelMemo { hulls: Map.new(), hull_variants: new_hulls() } }
+pub fn ModelMemo.reset(mut memo: ModelMemo) {
+    memo.hulls.clear()
+    memo.hull_variants = new_hulls()
+}
+
+/// The model of the ship that `source` counted, and the design it comes from, if the ship has one.
+pub fn Ship.read_model_with_selection(pointer: u64, source: ShipRow, mut memo: ModelMemo) -> (ModelRow, Option<SelectedModelVariant>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let ship = the<Ship>(pointer)
+    let unreadable = "ship model fields unreadable"
+    let table = ship.expect(SHIP_TABLE, unreadable)?
+    let id = ship.expect(Ship.HANDLE, unreadable)?
+    let task = ship.expect(behind_strength(Ship.TASK_FORCE), unreadable)?
+    let formation_flags = ship.expect(behind_strength(Ship.FORMATION_FLAGS), unreadable)?
+    let model_number = ship.expect(behind_strength(Ship.MODEL_NUMBER), unreadable)?
+    if table != site(Ship.VTABLE_RVA, "ship model module overflow")? || id != source.id || id.to_u32() != Ship.HANDLE_TYPE { fail engine.memory.Refused { why: "ship model identity differs from census" } }
+    if task == 0 { fail engine.memory.Refused { why: "ship model task force pointer invalid" } }
+    let task_table = the<engine.army.Unit>(task).expect(TASK_TABLE, "ship model task force identity unreadable")?
+    let task_handle = the<engine.army.Unit>(task).expect(engine.army.Unit.HANDLE, "ship model task force identity unreadable")?
+    if task_table != site(TaskForce.VTABLE_RVA, "ship model module overflow")? || task_handle != source.task_force || source.task_force == 0 { fail engine.memory.Refused { why: "ship model task force differs from census" } }
+    let (selected, positive_equipment_flags) = engine.equipment.EquipmentVariantPool.model_selection(ship.address_of(Ship.EQUIPMENT_POOL))?
+    let row = ModelRow {
+        ship: id
+        fallback_sprite: engine.memory.TextAt.read(ship.address_of(Ship.FALLBACK_SPRITE))?.bytes()?
+        model_number, formation_flags, positive_equipment_flags
+        roster_ordinal: source.roster_ordinal
+        definition_valid: ship.expect(Ship.DEFINITION_VALID, "ship definition-valid byte unreadable")?
+        maximum_strength: ship.expect(Ship.MAXIMUM_STRENGTH, "ship maximum strength unreadable")?
+        anti_air_base: 0
+    }
+    let carried = ship.expect(behind_strength(Ship.CARRIER_AIR_BASE), "ship carrier air base unreadable")?
+    row.anti_air_base = ship.expect(Ship.ANTI_AIR_BASE, "ship anti-air base unreadable")?
+    row.carrier_air_base = carrier_base(id, carried)?
+    let selection: Option<SelectedModelVariant> = .None
+    if selected != 0 {
+        let chosen = select_design(selected)?
+        row.variant = chosen.handle
+        row.hull_sprite = hull_sprite(chosen, mut memo)?
+        selection = .Some(chosen)
+    }
+    retain_source(mut memo.hull_variants, selection)
+    (row, selection)
+}
+
+priv fn select_design(pointer: u64) -> SelectedModelVariant needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let identity: [u8; 16] = [0; 16]
+    let design = the<engine.equipment.EquipmentVariant>(pointer)
+    let unreadable = "ship model variant fields unreadable"
+    if !engine.memory.read_bytes(pointer, mut identity) { fail engine.memory.Refused { why: unreadable } }
+    let token = design.expect(engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN, unreadable)?
+    let definition = design.expect(behind_strength(engine.equipment.EquipmentVariant.DEFINITION), unreadable)?
+    let handle = engine.equipment.EquipmentVariantIdentity.identity_from_header(site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, "ship model module overflow")?, identity)?
+    if definition == 0 { fail engine.memory.Refused { why: "ship model equipment definition pointer invalid" } }
+    SelectedModelVariant { pointer, handle, definition, token }
+}
+
+/// The picture of the design's kind. Only a design that a country made may be of the kind that stands for none.
+priv fn hull_sprite(chosen: SelectedModelVariant, mut memo: ModelMemo) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_made = chosen.handle >> 32 != 0
+    if memo.hulls.get_view((chosen.definition, chosen.token)) is .Some(hull) {
+        if hull.is_null && !is_made { fail engine.memory.Refused { why: "ship model equipment definition identity mismatch" } }
+        return hull.sprite.clone()
+    }
+    let header: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(chosen.definition, mut header) { fail engine.memory.Refused { why: "ship model equipment definition identity unreadable" } }
+    let table = std.bytes.load_u64_le(header, 0)
+    let token = std.bytes.load_u32_le(header, 8)
+    let is_null = table != site(engine.equipment.EquipmentType.VTABLE_RVA, "ship model module overflow")?
+    if token != chosen.token || (is_null && !(is_made && is_null_definition(chosen.definition, table, token))) { fail engine.memory.Refused { why: "ship model equipment definition identity mismatch" } }
+    let sprite = engine.memory.TextAt.read(the<engine.equipment.EquipmentType>(chosen.definition).address_of(engine.equipment.EquipmentType.HULL_SPRITE))?.bytes()?
+    memo.hulls.insert((chosen.definition, chosen.token), Hull { sprite: sprite.clone(), is_null })
+    sprite
+}
+
+/// The reference of the air base on a ship, or 0 without one.
+priv fn carrier_base(ship: u64, pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return 0 }
+    let base = the<engine.parts.AirBase>(pointer)
+    if !base.is_at(engine.parts.AirBase.VTABLE_RVA) { fail engine.memory.Refused { why: "ship carrier air base identity invalid" } }
+    let handle = base.expect(engine.parts.AirBase.HANDLE, "ship air base handle unreadable")?
+    if handle >> 32 == 0 || handle.to_u32() != engine.parts.AirBase.TYPE || base.read(engine.parts.AirBase.HOST_REFERENCE) != .Some(ship) {
+        fail engine.memory.Refused { why: "ship carrier air base has null handle" }
+    }
+    handle
+}
+
+/// The number of the ship's type of unit.
+pub fn Ship.read_model_subunit_index(pointer: u64, source: ShipRow) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 12] = [0; 12]
+    let ship = the<Ship>(pointer)
+    if pointer == 0 { fail engine.memory.Refused { why: "ship subunit address overflow" } }
+    if !engine.memory.read_bytes(ship.address_of(Ship.SUBUNIT_DEFINITION), mut header) { fail engine.memory.Refused { why: "ship subunit identity unreadable" } }
+    if std.bytes.load_u64_le(header, 0) != site(engine.army.SubUnitDefinition.VTABLE_RVA, "ship subunit module overflow")? || std.bytes.load_i32_le(header, 8) != source.class_id {
+        fail engine.memory.Refused { why: "ship subunit identity differs from census" }
+    }
+    ship.expect(behind_strength(Ship.SUBUNIT_INDEX), "ship subunit index unreadable")?.to_i32()
+}

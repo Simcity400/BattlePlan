@@ -1,0 +1,84 @@
+/// What the readers of ships and sea battles share: reading a field with the words they refuse with.
+namespace engine.ship
+
+priv fn no_site(why: str) -> engine.memory.Refused { engine.memory.Refused { why: why.clone() } }
+
+/// Where a site lies in this build, or a refusal that carries `why`.
+priv fn site(place: exe.Rva, why: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = exe.sites.at(place) else { fail no_site(why) }
+    address
+}
+
+/// The address of a field, for an object that must be there.
+priv fn naval_address<Of, T>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> u64 fails { engine.memory.Refused } {
+    if object.address == 0 { fail engine.memory.Refused { why: "null naval object pointer" } }
+    if field.offset > std.u64.MAX - object.address { fail engine.memory.Refused { why: "naval address overflow" } }
+    object.address_of(field)
+}
+
+/// A field of a ship, a side, a combat or what belongs to them.
+priv fn naval<Of, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let address = naval_address(object, field)?
+    let .Some(value) = engine.memory.read<T>(address) else { fail engine.memory.Refused { why: "naval field unreadable" } }
+    value
+}
+
+/// Fills `to` from the place where a field begins.
+priv fn naval_bytes<Of, T>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>, mut to: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let address = naval_address(object, field)?
+    if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: "naval field unreadable" } }
+}
+
+/// The method table at the start of an object.
+priv fn table_of(object: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let whole: engine.memory.Object<NavalObject> = engine.memory.Object { address: object }
+    naval(whole, NavalObject.TABLE)?
+}
+@derive(Copy)
+priv struct NavalObject {}
+priv const NavalObject.TABLE: engine.memory.Field<NavalObject, u64> = engine.memory.Field { offset: 0 }
+
+/// The pointer that a list of a sea battle holds.
+priv fn naval_pointer(list: engine.memory.List, index: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = list.element(index, 8) else { fail engine.memory.Refused { why: "naval array address overflow" } }
+    let .Some(pointer) = engine.memory.read<u64>(address) else { fail engine.memory.Refused { why: "naval array pointer unreadable" } }
+    pointer
+}
+
+/// The text at an address, or a refusal that carries `why` whatever is wrong with it.
+priv fn text_or(address: u64, why: str) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.memory.read_text(address) catch { engine.memory.Refused { .. } => fail engine.memory.Refused { why: why.clone() } }
+}
+
+/// The object of class `Of` at an address.
+@inline
+priv fn the<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// A field that Postern 1.20.2 moved, because it lies behind a unit's strength.
+@inline
+priv fn behind_strength<Of, T>(field: engine.memory.Field<Of, T>) -> engine.memory.Field<Of, T> needs { engine.memory.Game } {
+    engine.memory.Field { offset: exe.sites.after_strength(field.offset) }
+}
+
+/// The list in a field, or a refusal that carries `invalid` when no list can lie there.
+priv fn naval_list<Of, T>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>, stride: u64, invalid: str) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    naval_bytes(object, field, mut header)?
+    let .Some(list) = engine.memory.List.from_header(header, stride) else { fail engine.memory.Refused { why: invalid.clone() } }
+    list
+}
+
+priv fn element_or(list: engine.memory.List, index: u32, stride: u64, why: str) -> u64 fails { engine.memory.Refused } {
+    let .Some(address) = list.element(index, stride) else { fail engine.memory.Refused { why: why.clone() } }
+    address
+}
+
+/// What a reader says when an object is not of the class it should be, or when that cannot be told.
+priv struct Words { withheld: str, mismatch: str }
+
+/// Checks the method table of an object that must be there.
+priv fn check_table(object: u64, table: exe.Rva, words: Words) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if object == 0 || table_of(object)? != site(table, words.withheld)? { fail engine.memory.Refused { why: words.mismatch.clone() } }
+}
+
+priv fn flag(is_set: bool) -> u8 { if is_set { 1 } else { 0 } }

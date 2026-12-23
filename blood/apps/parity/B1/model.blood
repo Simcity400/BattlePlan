@@ -111,7 +111,7 @@ priv fn killed(mut r: Draws, mut o: str, x: i32, y: i32) {
     let names: [str; 3] = ["Spain", "Spain (to 1939)", "France"]
     let items: Vec<game.model.casualties.LabelEntry> = r.many(6, { mut r =>
         let label = names[r.below(3)].clone()
-        game.model.casualties.LabelEntry { label, departed_date: r.maybe({ mut r => "1939" }), fallback_suffix: "" }
+        game.model.casualties.LabelEntry { label, departed_date: r.maybe({ mut _r => "1939" }), fallback_suffix: "" }
     })
     for at in 0..items.len() { items[at].fallback_suffix = "${at / 2}" }
     o.push("labels ${p(game.model.casualties.disambiguate_labels(items))}\n")
@@ -164,22 +164,22 @@ priv fn plans(mut r: Draws, mut o: str, x: i32, y: i32, hour: i32, small: i32) {
         let raw = if r.one_in(4) { r.long() } else { r.below(20_000_000).to_i64() }
         (raw, r.maybe({ mut r => if r.one_in(4) { r.long() } else { r.below(200_000).to_i64() } }))
     })
-    let known = r.maybe({ mut r => total })
+    let known = r.maybe({ mut _r => total })
     let figures = game.model.focus.progress_figures_fixed5(progress, known, r.one_in(4))
     o.push("focus $total ${p((figures.elapsed_days, figures.permyriad, figures.days_left))} ${p(figures.missing)} ${game.model.focus.current_day(r.next().to_u32(), total)} ${game.model.focus.current_day(small.to_u32(), total)} ${p(game.model.focus.format_days_fixed5(total))}\n")
     let read = end_of(mut r)
-    let dated = r.maybe({ mut r => y })
+    let dated = r.maybe({ mut _r => y })
     let start = if r.one_in(2) { read } else { end_of(mut r) }
     o.push("guarantee ${p(game.model.guarantees.guarantee_date(x, dated, read, start))}\n")
 }
 
 priv fn at_sea(mut r: Draws, mut o: str, a: i64, b: i64, x: i32, y: i32, hour: i32, small: i32, token: u32) {
     let known = r.one_in(2)
-    let counted = game.model.naval_losses.counting_from(known, r.maybe({ mut r => y }), hour)
-    let opening = r.maybe({ mut r => b })
+    let counted = game.model.naval_losses.counting_from(known, r.maybe({ mut _r => y }), hour)
+    let opening = r.maybe({ mut _r => b })
     o.push("naval month ${game.model.naval_losses.month_start(x)} ${game.model.naval_losses.month_index(x)} ${game.model.naval_losses.month_index(hour)} ${p(game.model.naval_losses.dotted_date(x))} ${p(counted)} ${game.model.naval_losses.month_opening(y, x)} ${p(game.model.naval_losses.month_delta(a, opening, y, hour))}\n")
     let kind = r.below(2).to_u8()
-    let retention = r.maybe({ mut r => hour })
+    let retention = r.maybe({ mut _r => hour })
     let whole = game.model.naval_losses.partial_note(kind, retention, r.below(4).to_i64() - 1)
     let other = r.below(2).to_u8()
     let lost = r.maybe({ mut r => if r.one_in(4) { r.long() } else { r.hour().to_i64() } })
@@ -313,7 +313,7 @@ priv fn next_level(level: i32, top: i32) -> Option<Option<i32>> { if level > 6 {
 priv fn leaders(mut r: Draws, mut o: str) {
     let prior = PRIORS[r.below(7)]
     let first = game.model.leader_career.classify_service_start(5, prior)
-    let previous = r.maybe({ mut r => first.clone() })
+    let previous = r.maybe({ mut _r => first.clone() })
     o.push("service ${p(service(first))} ${p(service(game.model.leader_career.step_service_start(6, prior, previous)))} ${p(service(game.model.leader_career.step_service_start(7, .Complete, .Some(first.clone()))))}\n")
     let raw = r.long()
     let required = r.long()

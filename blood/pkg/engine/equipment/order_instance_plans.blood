@@ -114,6 +114,7 @@ pub fn OrderInstance.walk_plans_ordered_with_sources(groups: [engine.army.Orders
         links.truncate(links_before)
         names.truncate(names_before)
         order.rows.clear()
+        sources.reset()
         sources.fail(NO_HOSTS)
         answer.outcome = .Unavailable(refused.why.clone())
     } else {

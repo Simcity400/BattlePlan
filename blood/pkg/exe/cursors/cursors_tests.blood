@@ -26,7 +26,9 @@ priv const INLINE_RVA: u32 = 0x3100
 priv const BAD_UTF8_RVA: u32 = 0x3140
 priv const EMBED_NUL_RVA: u32 = 0x3180
 
+@derive(Copy)
 priv enum PushMode { Full, Inert, NoGrowth }
+@derive(Copy)
 priv struct Wrong {
     has_prologue: bool = true
     moves_stack_after_call: bool = false
@@ -203,9 +205,9 @@ priv fn made_up_program(wrong: Wrong) -> exe.program.Program needs { std.tasks.T
     image.pointer(IAT_ALLOC, ALLOC_STUB_FN)
     image.pointer(IAT_FREE, if wrong.same_import { ALLOC_STUB_FN } else { FREE_STUB_FN })
     image.words(RTTI_TYPE + 16, ".?AVSynthMouse@@")
-    image.put_u32(RTTI_LOCATOR, 1)
-    image.put_u32(RTTI_LOCATOR + 12, RTTI_TYPE)
-    image.put_u32(RTTI_LOCATOR + 20, RTTI_LOCATOR)
+    image.put_u32_le(RTTI_LOCATOR, 1)
+    image.put_u32_le(RTTI_LOCATOR + 12, RTTI_TYPE)
+    image.put_u32_le(RTTI_LOCATOR + 20, RTTI_LOCATOR)
     image.pointer(MOUSE_TABLE - 8, RTTI_LOCATOR)
     for slot in 0u32..5 { image.pointer(MOUSE_TABLE + slot * 8, if slot == (LOADER_SLOT / 8).to_u32() { LOADER_FN } else { DUMMY_FN }) }
     image.function(init_code())

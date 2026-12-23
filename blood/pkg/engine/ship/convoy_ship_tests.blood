@@ -1,0 +1,19 @@
+namespace engine.ship
+
+test "a convoy's speed comes from its variant, and only when asked" {
+    let game = MadeGame.new(0x500)
+    game.put_u64(0x80, ConvoyShip.VTABLE_RVA.at)
+    game.put_u64(0x88, 0x9876)
+    game.put_u64(0x98, 0x200)
+    game.put_u64(0x200, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+    game.put_u64(0x408, 321_000)
+    let other = game.clone()
+    other.put_u64(0x200, 0)
+    provide { engine.memory.Memory.Recorded(game.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert ConvoyShip.read(0x80, 0x9876, true)?.speed == 321_000
+        assert ConvoyShip.read(0x80, 0x9876, false)?.speed == 0
+    }
+    provide { engine.memory.Memory.Recorded(other.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert (try ConvoyShip.read(0x80, 0x9876, true)) == .Err(engine.memory.Refused { why: "convoy ship variant identity mismatch" })
+    }
+}

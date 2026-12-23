@@ -1,3 +1,4 @@
+/// The sea battles that are being fought, their two sides and who takes part.
 namespace engine.ship
 
 @derive(Copy)
@@ -13,7 +14,7 @@ pub const NavalCombat.RESULT_FLAG_B: engine.memory.Field<NavalCombat, engine.mem
 pub const NavalCombat.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a56d98 }
 
 @derive(Eq)
-pub struct NavalCombatCapture { pub combats: engine.memory.Outcome, pub participants: engine.memory.Outcome, pub required_group_capacity: u64 }
+pub struct NavalCombatCapture { pub combats: engine.memory.Outcome, pub participants: engine.memory.Outcome }
 
 @derive(Copy, Eq)
 pub struct NavalCombatRow {
@@ -26,10 +27,134 @@ pub struct NavalCombatRow {
     pub registry_ordinal: u32
 }
 
+/// `read_ticks` are the time spent on the combats and on those who take part.
 @derive(Eq)
 pub struct NavalCombatTimedCapture { pub capture: NavalCombatCapture, pub read_ticks: [u64; 2] }
 
-pub fn NavalCombat.storage_demand(game_state: u64) -> NavalCombatCapture needs { engine.memory.Game } { sys.missing() }
-pub fn NavalCombat.walk_timed(game_state: u64, mut combats: Vec<NavalCombatRow>, mut participants: Vec<NavalCombatantRow>, mut groups: Vec<u64>, now: (u64) -> u64) -> NavalCombatTimedCapture needs { engine.memory.Game } { sys.missing() }
-pub fn NavalCombatRow.key(row: NavalCombatRow) -> uint.U128 { sys.missing() }
-pub fn NavalCombatRow.allocated_bytes(row: NavalCombatRow) -> u64 { sys.missing() }
+/// The list of every combat of the game, also those on land.
+priv fn combat_list(game_state: u64) -> Option<engine.memory.List> needs { engine.memory.Game } {
+    let game: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    engine.memory.List.read(game.address_of(engine.world.GameState.COMBATS).wrapping_add(8), 8)
+}
+
+/// Reads every sea battle and those who take part. `now(0)` and `now(1)` are asked for the time before and after each part.
+pub fn NavalCombat.walk_timed(game_state: u64, mut combats: Vec<NavalCombatRow>, mut participants: Vec<NavalCombatantRow>, now: (u64) -> u64) -> NavalCombatTimedCapture needs { engine.memory.Game } {
+    let start = now(0)
+    let ticks: u64 = 0
+    let ends = Ends { combats: .None, participants: .None }
+    let before = (combats.len(), participants.len())
+    let walked = try walk_combats(game_state, mut combats, mut participants, mut ends, mut ticks, now)
+    if walked is .Err(refused) { ends = Ends { combats: .Some(refused.why.clone()), participants: .Some(refused.why.clone()) } }
+    let capture = NavalCombatCapture {
+        combats: ended(ends.combats, mut combats, before.0)
+        participants: ended(ends.participants, mut participants, before.1)
+    }
+    let total = now(0).saturating_sub(start)
+    NavalCombatTimedCapture { capture, read_ticks: [total.saturating_sub(ticks), ticks] }
+}
+
+/// Why the rows of each table cannot be had.
+priv struct Ends { combats: Option<str>, participants: Option<str> }
+
+priv fn ended<T>(why: Option<str>, mut rows: Vec<T>, before: u64) -> engine.memory.Outcome {
+    if why is .Some(reason) {
+        rows.truncate(before)
+        return .Unavailable(reason.clone())
+    }
+    .Rows(rows.len() - before)
+}
+
+priv fn walk_combats(game_state: u64, mut combats: Vec<NavalCombatRow>, mut participants: Vec<NavalCombatantRow>, mut ends: Ends, mut ticks: u64, now: (u64) -> u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = combat_list(game_state) else { fail engine.memory.Refused { why: "naval combat registry unreadable or invalid" } }
+    let at_sea = site(NavalCombat.VTABLE_RVA, "naval combat vtable overflow")?
+    let on_land = [site(engine.army.LandCombat.VTABLE_RVA, "land combat vtable overflow")?, site(engine.parts.LandBorderWarCombat.VTABLE_RVA, "border combat vtable overflow")?]
+    let provinces: Option<engine.memory.List> = .None
+    for index in 0..list.count {
+        let body = naval_pointer(list, index)?
+        if body == 0 { fail engine.memory.Refused { why: "null combat registry entry" } }
+        let table = table_of(body)?
+        if table != at_sea {
+            if table == on_land[0] || table == on_land[1] { continue }
+            fail engine.memory.Refused { why: "unclassified combat registry object" }
+        }
+        let combat: engine.memory.Object<NavalCombat> = engine.memory.Object { address: body }
+        let handle = naval(combat, NavalCombat.HANDLE)?
+        if handle == 0 { fail engine.memory.Refused { why: "naval combat reference invalid" } }
+        let roots = [naval(combat, NavalCombat.ATTACKER)?, naval(combat, NavalCombat.DEFENDER)?]
+        if roots[0] == roots[1] { fail engine.memory.Refused { why: "naval combat sides alias" } }
+        let read_scalars = ends.combats.is_none()
+        let attacker = NavalCombatant.side(roots[0], body, read_scalars)?
+        let defender = NavalCombatant.side(roots[1], body, read_scalars)?
+        if read_scalars {
+            let row = try combat_row(game_state, combat, handle, index, attacker, defender, mut provinces)
+            match row {
+                .Ok(row) => combats.push(row)
+                .Err(refused) => ends.combats = .Some(refused.why.clone())
+            }
+        }
+        if ends.participants.is_none() {
+            let from = now(1)
+            let read = try push_members(handle, roots, mut participants)
+            ticks = ticks.saturating_add(now(0).saturating_sub(from))
+            if read is .Err(refused) { ends.participants = .Some(refused.why.clone()) }
+        }
+    }
+}
+
+priv fn combat_row(game_state: u64, combat: engine.memory.Object<NavalCombat>, id: u64, registry_ordinal: u32, attacker: NavalCombatantSide, defender: NavalCombatantSide, mut provinces: Option<engine.memory.List>) -> NavalCombatRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (attacker_positioning, attacker_anti_air) = scalars_or_why(attacker)?
+    let (defender_positioning, defender_anti_air) = scalars_or_why(defender)?
+    let province: engine.memory.Object<engine.world.Province> = engine.memory.Object { address: naval(combat, NavalCombat.PROVINCE)? }
+    if table_of(province.address)? != site(engine.world.Province.VTABLE_RVA, "naval province vtable overflow")? { fail engine.memory.Refused { why: "naval combat province vtable mismatch" } }
+    let id_of = naval(province, engine.world.Province.ID)?
+    if id_of == 0 { fail engine.memory.Refused { why: "naval combat province id is zero" } }
+    if provinces.is_none() {
+        let game: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+        provinces = game.list(engine.world.GameState.PROVINCES, 8)
+    }
+    let .Some(list) = provinces else { fail engine.memory.Refused { why: "naval province registry unreadable or invalid" } }
+    if naval_pointer(list, id_of)? != province.address { fail engine.memory.Refused { why: "naval province registry pointer mismatch" } }
+    NavalCombatRow { id, province: id_of, attacker_positioning, defender_positioning, attacker_anti_air, defender_anti_air, registry_ordinal }
+}
+priv fn scalars_or_why(side: NavalCombatantSide) -> (i64, i64) fails { engine.memory.Refused } {
+    match side.scalars {
+        .Ok(scalars) => scalars
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+
+/// Pushes the members of every group of both sides, each group once: a side lists its own groups, and each group names
+/// the one it fights.
+priv fn push_members(combat: u64, sides: [u64; 2], mut output: Vec<NavalCombatantRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.parts.FexGroup.VTABLE_RVA, "naval group vtable overflow")?
+    let seen: Set<u64> = Set.new()
+    for side in 0u64..2 {
+        let listed = groups_of(sides[side])?
+        for index in 0..listed.count {
+            let group = naval_pointer(listed, index)?
+            if group == 0 { fail engine.memory.Refused { why: "null naval side group" } }
+            if table_of(group)? != table { fail engine.memory.Refused { why: "naval group vtable mismatch" } }
+            let object: engine.memory.Object<engine.parts.FexGroup> = engine.memory.Object { address: group }
+            if naval(object, engine.parts.FexGroup.SIDE)? != sides[side] { fail engine.memory.Refused { why: "naval forward group side mismatch" } }
+            let opponent = naval(object, engine.parts.FexGroup.OPPONENT_GROUP)?
+            let other: engine.memory.Object<engine.parts.FexGroup> = engine.memory.Object { address: opponent }
+            if opponent != 0 && (table_of(opponent)? != table || naval(other, engine.parts.FexGroup.SIDE)? != sides[1 - side]) {
+                fail engine.memory.Refused { why: "naval opposing group identity or side mismatch" }
+            }
+            let _ = seen.insert(group)
+            if opponent != 0 { let _ = seen.insert(opponent) }
+        }
+    }
+    for group in seen.items_view() {
+        let object: engine.memory.Object<engine.parts.FexGroup> = engine.memory.Object { address: group }
+        let owner = naval(object, engine.parts.FexGroup.SIDE)?
+        if owner != sides[0] && owner != sides[1] { fail engine.memory.Refused { why: "naval group belongs to another combat" } }
+        let side: u8 = if owner == sides[0] { 0 } else { 1 }
+        let .Some(members) = object.list(engine.parts.FexGroup.MEMBERS, 8) else { fail engine.memory.Refused { why: "naval member array unreadable or invalid" } }
+        for index in 0..members.count {
+            let member = naval_pointer(members, index)?
+            if member == 0 { fail engine.memory.Refused { why: "null naval group member" } }
+            output.push(member_row(member, group, combat, side)?)
+        }
+    }
+}

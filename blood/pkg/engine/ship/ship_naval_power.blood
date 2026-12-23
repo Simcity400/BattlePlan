@@ -1,10 +1,64 @@
+/// What a ship's design adds to its country's power at sea.
 namespace engine.ship
 
 @derive(Copy)
 pub struct ShipNavalPower {}
 
-pub struct NavalPowerCache {}
+priv const HEAVY_ATTACK: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x1d8 }
+/// The range lies behind the speed.
+priv const NAVAL_SPEED: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x208 }
+priv const NAVAL_RANGE: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x210 }
+priv const CARRIER_SIZE: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x340 }
+/// A design with this flag keeps another carrier size, 8 bytes behind the first.
+priv const OTHER_CARRIER_SIZE: u64 = 1 << 7
+priv const DOMINANCE_WEIGHT: engine.memory.Field<engine.equipment.EquipmentType, i64> = engine.memory.Field { offset: 0x450 }
+/// The categories of equipment that are ships.
+priv const SHIP_CATEGORIES: u64 = game.values.native.equipment_type.SHIP_MASK
 
-pub fn ShipNavalPower.read_naval_power(source: SelectedModelVariant, mut cache: NavalPowerCache) -> Option<[i64; 5]> needs { engine.memory.Game } { sys.missing() }
-pub fn NavalPowerCache.prepare(mut cache: NavalPowerCache, certificate: Option<(u64, u64, u64)>) -> bool { sys.missing() }
-pub fn NavalPowerCache.allocated_bytes(cache: NavalPowerCache) -> u64 { sys.missing() }
+priv fn carrier_size(flags: u64) -> engine.memory.Field<engine.equipment.EquipmentVariant, i64> needs { engine.memory.Game } {
+    let first = behind_strength(CARRIER_SIZE)
+    if flags & OTHER_CARRIER_SIZE == 0 { first } else { engine.memory.Field { offset: first.offset + 8 } }
+}
+
+/// The weights of the kinds of ships, remembered while the game's definitions stand.
+pub struct NavalPowerCache {
+    priv certificate: Option<(u64, u64, u64)>
+    priv categories: engine.equipment.CategoryCache
+    /// `.None` for a kind whose weight cannot be read.
+    priv weights: Map<u64, Option<i64>>
+}
+pub fn NavalPowerCache.new() -> NavalPowerCache { NavalPowerCache { certificate: .None, categories: engine.equipment.CategoryCache {}, weights: Map.new() } }
+
+/// Takes over the state of the definitions that holds from now on, and answers whether it is another one.
+pub fn NavalPowerCache.prepare(mut cache: NavalPowerCache, certificate: Option<(u64, u64, u64)>) -> bool {
+    let is_changed = cache.certificate != certificate
+    if is_changed || certificate.is_none() { cache.weights.clear() }
+    cache.categories.prepare(certificate)
+    cache.certificate = certificate
+    is_changed
+}
+
+/// How much a kind of equipment weighs in the fight for a sea. What is no ship weighs nothing.
+priv fn weight_of(mut cache: NavalPowerCache, definition: u64) -> Option<i64> needs { engine.memory.Game } {
+    if cache.certificate.is_none() { return .None }
+    if cache.weights.lookup(definition) is .Some(known) { return known }
+    let is_ship = try cache.categories.classify(definition, SHIP_CATEGORIES)
+    let weight: Option<i64> = match is_ship {
+        .Ok(ship) => if ship { the<engine.equipment.EquipmentType>(definition).read(behind_strength(DOMINANCE_WEIGHT)) } else { .Some(0) }
+        .Err(_) => .None
+    }
+    cache.weights.insert(definition, weight)
+    weight
+}
+
+/// Weight, range, speed, carrier size and heavy attack of a design, all 0 when it has no weight.
+pub fn ShipNavalPower.read_naval_power(source: SelectedModelVariant, mut cache: NavalPowerCache) -> Option<[i64; 5]> needs { engine.memory.Game } {
+    let weight = weight_of(mut cache, source.definition)?
+    if weight == 0 { return .Some([0, 0, 0, 0, 0]) }
+    let variant = the<engine.equipment.EquipmentVariant>(source.pointer)
+    let speed = variant.read(NAVAL_SPEED)?
+    let range = variant.read(NAVAL_RANGE)?
+    let attack = variant.read(HEAVY_ATTACK)?
+    let flags = variant.read(behind_strength(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS))?
+    .Some([weight, range, speed, variant.read(carrier_size(flags))?, attack])
+}
