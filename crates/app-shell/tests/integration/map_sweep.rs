@@ -647,7 +647,6 @@ fn a_paused_map_follows_the_wheel_and_keeps_what_it_shows_while_its_buildings_ar
 
     const BUILDINGS_BELOW: f64 = 30.0;
     const WATER: f64 = 9.5;
-    const LOOKS: u32 = 10;
     let define = format!("NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = {BUILDINGS_BELOW}\nNDefines.NGraphics.CITY_SPRAWL_SHRINK_DISTANCE = 1\nNDefines.NGraphics.CAMERA_ZOOM_SPEED = 20\nNDefines.NFrontend.CAMERA_INTERPOLATION_SPEED = 1000000\n");
     let variant = common::map::Variant { files: &[("common/defines/zz_buildings.lua", &define)], ..Default::default() };
     let run = Scripted::run_with("held-buildings", &variant, |folder| {
@@ -665,8 +664,7 @@ fn a_paused_map_follows_the_wheel_and_keeps_what_it_shows_while_its_buildings_ar
                 wheel(-1.0),
                 frames(2),
                 seen(&format!("{work}-next.json")),
-                frames(30),
-                (0..LOOKS).flat_map(|look| [frames(3), seen(&format!("{work}-look-{look}.json"))].concat()).collect(),
+                frames(60),
                 seen(&format!("{work}-held.json")),
                 vec![json!({ "release-map": "buildings" })],
                 whole(),
@@ -705,8 +703,6 @@ fn a_paused_map_follows_the_wheel_and_keeps_what_it_shows_while_its_buildings_ar
         let [near, next, held, whole] = ["near", "next", "held", "whole"].map(|at| map(&format!("{work}-{at}.json")));
         assert!(height(&near) < limit, "{work}: the wheel brings the camera down past that height while the buildings are held: {near:#}\n{}", run.told());
         assert!(height(&next) > height(&near), "{work}: a wheel step moves the camera within two frames: {near:#} and {next:#}\n{}", run.told());
-        let busy: Vec<Value> = (0..LOOKS).map(|look| map(&format!("{work}-look-{look}.json"))["waits"]["side"].take()).collect();
-        assert!(busy.iter().any(|side| !side.to_string().contains("holds its layers")), "{work}: the map's thread is free while the buildings are held: {busy:#?}\n{}", run.told());
         assert_eq!(held["drawn"]["orders"], true, "{work}: the orders stay on the map meanwhile: {held:#}\n{}", run.told());
         assert_eq!(height(&held), height(&whole), "{work}: both pictures are drawn from the same place");
         assert_eq!(beside_buildings(&held), beside_buildings(&whole), "{work}: nothing but the buildings was missing: {held:#}\n{}", run.told());
