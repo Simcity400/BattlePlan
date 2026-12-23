@@ -1,0 +1,86 @@
+/// Numbers as Rust writes them. Text that reaches a file, a reply or a picture goes through here.
+namespace game.text
+
+/// `{:?}`: the shortest digits that read back, always with a point or an exponent.
+pub fn push_debug(mut out: str, x: f64) {
+    let short: str = ""
+    std.text.push_f64_shortest(mut short, x)
+    out.push(tie_away(move short, x))
+}
+pub fn push_debug_f32(mut out: str, x: f32) {
+    let short: str = ""
+    std.text.push_f32_shortest(mut short, x)
+    out.push(tie_away(move short, x.to_f64()))
+}
+
+/// When `x` lies exactly between the two shortest spellings, Rust takes the larger and Blood the even
+/// one. Then `x` is `short` with a 5 behind its digits: a whole number of 2^-places, whose digits are
+/// that number times 5^places. No shortest spelling has the digits for more than 25 places.
+priv fn tie_away(move short: str, x: f64) -> str {
+    let point = short.find(".") ?? return short
+    let end = short.find("e") ?? short.len()
+    let exponent = if end == short.len() { 0 } else { std.text.parse_i64(short[end + 1..]) ?? 0 }
+    let places = (end - point).to_i64() - exponent
+    if places < 2 || places > 25 { return short }
+    let halves = x.abs() * (1u64 << places.to_u64()).to_f64()
+    let digits: u64 = 0
+    for at in 0..end { if std.text.is_ascii_digit(short.byte(at)) { digits = digits * 10 + (short.byte(at) - '0').to_u64() } }
+    let exact = halves.to_u64()
+    for _ in 0..places { exact = exact.saturating_mul(5) }
+    if halves.fract() != 0.0 || exact != digits * 10 + 5 { return short }
+    let last = (short.byte(end - 1) - '0').to_u64() + 1
+    "${short[..end - 1]}$last${short[end..]}"
+}
+
+/// `{}`: the same digits written out in full, with no exponent and no bare `.0`.
+pub fn push_display(mut out: str, x: f64) {
+    let short: str = ""
+    push_debug(mut short, x)
+    push_plain(mut out, short)
+}
+pub fn push_display_f32(mut out: str, x: f32) {
+    let short: str = ""
+    push_debug_f32(mut short, x)
+    push_plain(mut out, short)
+}
+
+/// `{:.n}`.
+pub fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, decimals) }
+pub fn fixed_f32(x: f32, decimals: u64) -> str { std.text.fmt_f32_fixed_ties_even(x, decimals) }
+
+/// `short` without its exponent.
+priv fn push_plain(mut out: str, short: str) {
+    let bytes: [u8] = short
+    let from: u64 = 0
+    if bytes.len() > 0 && bytes[0] == '-' {
+        out.push("-")
+        from = 1
+    }
+    let mark = std.bytes.find_byte(bytes, from, bytes.len(), 'e')
+    let point = std.bytes.find_byte(bytes, from, mark, '.')
+    let whole: view str = short[from..point]
+    let part: view str = if point < mark { short[point + 1..mark] } else { "" }
+    if part == "0" { part = "" }
+    if mark == bytes.len() {
+        out.push(whole)
+        if part != "" { out.push(".$part") }
+        return
+    }
+    let exponent = std.text.parse_i64(short[mark + 1..]) ?? 0
+    if exponent < 0 {
+        out.push("0.")
+        for _ in 1..exponent.unsigned_abs() { out.push("0") }
+        out.push(whole)
+        out.push(part)
+        return
+    }
+    let places = exponent.to_u64()
+    out.push(whole)
+    if part.len() <= places {
+        out.push(part)
+        for _ in part.len()..places { out.push("0") }
+    } else {
+        out.push(part[..places])
+        out.push(".${part[places..]}")
+    }
+}

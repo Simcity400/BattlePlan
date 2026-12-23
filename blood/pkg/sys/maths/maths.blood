@@ -1,0 +1,81 @@
+/// The maths whose last bits are the C runtime's own. Rust calls the same functions, so on one computer pictures and
+/// files keep their bytes; another runtime or processor may round the last bit another way, in Rust as here.
+/// Everything that is exact by definition (`sqrt`, `fma`, `floor`, `ceil`, `trunc`, `round`, `fract`, `rem_euclid`,
+/// `signum`) is the same in `std` and needs no service. So is `hypot` of `f32`, but not that of `f64`.
+namespace sys.maths
+
+pub shareable extern service C {
+    fn sin(x: f32) -> f32 = "sinf"
+    fn cos(x: f32) -> f32 = "cosf"
+    fn tan(x: f32) -> f32 = "tanf"
+    fn asin(x: f32) -> f32 = "asinf"
+    fn acos(x: f32) -> f32 = "acosf"
+    fn atan(x: f32) -> f32 = "atanf"
+    fn atan2(y: f32, x: f32) -> f32 = "atan2f"
+    fn exp(x: f32) -> f32 = "expf"
+    fn exp2(x: f32) -> f32 = "exp2f"
+    fn ln(x: f32) -> f32 = "logf"
+    fn log2(x: f32) -> f32 = "log2f"
+    fn log10(x: f32) -> f32 = "log10f"
+    fn pow(x: f32, y: f32) -> f32 = "powf"
+    /// Rust's `x.powi(n)` with an `n` worked out while running. For a number in the source use `powi` below.
+    fn powi(x: f32, n: i32) -> f32 = "sys_powif"
+}
+
+pub shareable extern service C64 {
+    fn sin(x: f64) -> f64 = "sin"
+    fn cos(x: f64) -> f64 = "cos"
+    fn tan(x: f64) -> f64 = "tan"
+    fn asin(x: f64) -> f64 = "asin"
+    fn acos(x: f64) -> f64 = "acos"
+    fn atan(x: f64) -> f64 = "atan"
+    fn atan2(y: f64, x: f64) -> f64 = "atan2"
+    fn exp(x: f64) -> f64 = "exp"
+    fn exp2(x: f64) -> f64 = "exp2"
+    fn ln(x: f64) -> f64 = "log"
+    fn log2(x: f64) -> f64 = "log2"
+    fn log10(x: f64) -> f64 = "log10"
+    fn pow(x: f64, y: f64) -> f64 = "pow"
+    /// As in `C`.
+    fn powi(x: f64, n: i32) -> f64 = "sys_powi"
+    /// On Linux Rust brings a function of its own, whose answer is always the nearest number.
+    fn cbrt(x: f64) -> f64 = "sys_cbrt"
+    fn hypot(x: f64, y: f64) -> f64 = "hypot"
+}
+
+/// Rust's `x.powi(3)` with a number in the source: squares and multiplies in LLVM's order. With an exponent worked out
+/// while running Rust calls `pow` on Windows, so then write `C.powi(x, n)`.
+pub fn powi(x: f32, n: i32) -> f32 {
+    let result: f32 = 1.0
+    let factor = x
+    let left = n.unsigned_abs()
+    loop {
+        if left & 1 != 0 { result *= factor }
+        left >>= 1
+        if left == 0 { break }
+        factor *= factor
+    }
+    if n < 0 { 1.0 / result } else { result }
+}
+pub fn powi_f64(x: f64, n: i32) -> f64 {
+    let result: f64 = 1.0
+    let factor = x
+    let left = n.unsigned_abs()
+    loop {
+        if left & 1 != 0 { result *= factor }
+        left >>= 1
+        if left == 0 { break }
+        factor *= factor
+    }
+    if n < 0 { 1.0 / result } else { result }
+}
+
+/// Rust's `to_radians`: its factors are rounded once, and each form has its own.
+@inline
+pub fn to_radians(degrees: f32) -> f32 { degrees * std.f32.from_bits(0x3c8e_fa35) }
+@inline
+pub fn to_radians_f64(degrees: f64) -> f64 { degrees * (std.f64.PI / 180.0) }
+@inline
+pub fn to_degrees(radians: f32) -> f32 { radians * std.f32.from_bits(0x4265_2ee1) }
+@inline
+pub fn to_degrees_f64(radians: f64) -> f64 { radians * (180.0 / std.f64.PI) }

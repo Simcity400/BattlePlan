@@ -1,0 +1,633 @@
+/// What a peace conference settled: from the game's own finalizer where it was recorded, otherwise from what changed
+/// hands around the conference's end.
+namespace game.model.peace
+
+// A country is its slot and its number.
+
+@derive(Copy, Eq)
+pub struct PeaceDates { pub before_hour: i32, pub after_hour: i32 }
+@derive(Eq, Default)
+pub struct PeaceGovernment { pub ruling_party: Option<u32>, pub party_token: Option<str>, pub leader_ideology: Option<str> }
+/// A country as it was at an hour.
+@derive(Eq)
+pub struct PeaceTransferCountry { pub slot: u32, pub country_id: u32, pub tag: str, pub hour: i32 }
+
+/// Victory points are kept as text, with the hour they were read.
+@derive(Eq)
+pub struct StateTransfer { pub state: u32, pub from_country: PeaceTransferCountry, pub to_country: PeaceTransferCountry, pub victory_points: Option<str>, pub victory_points_read_hour: Option<i32> }
+@derive(Eq)
+pub struct NewSubject { pub overlord: str, pub subject: str, pub autonomy_state: str, pub start_hour: i32 }
+@derive(Eq)
+pub struct GovernmentChange { pub country: str, pub before: PeaceGovernment, pub after: PeaceGovernment }
+@derive(Eq)
+pub struct PeaceReleasedState { pub state: u32, pub from_country: PeaceTransferCountry, pub victory_points: Option<str>, pub victory_points_read_hour: Option<i32> }
+/// `from`: the tags that gave land, sorted. The transfers are sorted by state.
+@derive(Eq)
+pub struct CountryReleased { pub to_country: PeaceTransferCountry, pub from: Vec<str>, pub transfers: Vec<PeaceReleasedState> }
+@derive(Eq)
+pub enum PeaceChange { StateTransfer(StateTransfer), NewSubject(NewSubject), GovernmentChange(GovernmentChange), CountryReleased(CountryReleased) }
+
+/// `derived`: worked out from a comparison, not told by the game.
+@derive(Eq)
+pub struct PeaceItem { pub derived: bool, pub dates: PeaceDates, pub winner: Option<str>, pub change: PeaceChange }
+
+@derive(Copy, Eq)
+pub enum PeaceObservation { RecordedConference, ConferenceNotRecorded, ConferenceUnknown }
+@derive(Eq)
+pub struct PeaceTransferredState { pub state: u32, pub from_country: PeaceTransferCountry, pub to_country: PeaceTransferCountry, pub dates: PeaceDates, pub victory_points: Option<str>, pub victory_points_read_hour: Option<i32> }
+
+@derive(Eq)
+pub struct PeaceCapturedAction {
+    pub country: u32
+    pub turn: u32
+    pub ordinal: u32
+    pub giver: u32
+    pub taker_tag: Option<str>
+    pub giver_tag: Option<str>
+    pub form: u8
+    pub state: Option<i32>
+    pub country_operand: Option<u32>
+    pub country_operand_tag: Option<str>
+    pub ship: Option<str>
+}
+@derive(Eq)
+pub struct PeaceCapturedTransfer { pub state: i32, pub from_country: Option<PeaceTransferCountry>, pub to_country: Option<PeaceTransferCountry> }
+@derive(Eq)
+pub struct PeaceCapturedSubject { pub subject: u32, pub overlord_tag: Option<str>, pub subject_tag: Option<str> }
+/// What the game's finalizer did. A tag that was not recorded is nothing.
+@derive(Eq)
+pub struct PeaceCaptured {
+    pub hour: i32
+    pub publication_hour: i32
+    pub winners: Vec<Option<str>>
+    pub losers: Vec<Option<str>>
+    pub actions: Vec<PeaceCapturedAction>
+    pub transfers: Vec<PeaceCapturedTransfer>
+    pub subjects: Vec<PeaceCapturedSubject>
+}
+
+@derive(Eq)
+pub struct PeaceDeal {
+    pub id: str
+    pub derived: bool
+    pub observation: PeaceObservation
+    pub conference_id: Option<str>
+    pub first_observed_hour: i32
+    pub last_observed_hour: i32
+    pub first_finalized_hour: Option<i32>
+    pub end_hour: Option<i32>
+    pub end_is_by: bool
+    pub first_absent_hour: Option<i32>
+    pub winners: Vec<str>
+    pub losers: Vec<str>
+    pub items: Vec<PeaceItem>
+    pub captured: Option<PeaceCaptured>
+    pub capture_unavailable: Option<str>
+    pub capture_observed_hour: Option<i32>
+    pub capture_unavailable_hour: Option<i32>
+    pub transfers: Vec<PeaceTransferredState>
+    pub limitations: Vec<str>
+}
+
+/// One recorded difference around a conference's end.
+@derive(Copy, Eq)
+pub struct Outcome {
+    pub after: i32
+    pub ordinal: u32
+    pub observation: u8
+    pub conference: Option<u64>
+    pub before: i32
+    pub change: u8
+    pub group: u32
+    pub state: u32
+    pub from: (u32, u32)
+    pub to: (u32, u32)
+    pub victory_points: Option<i64>
+}
+/// A conference as the recording listed it at `hour`.
+@derive(Copy, Eq, Default)
+pub struct ConferenceSpan {
+    pub conference: u64
+    pub hour: i32
+    pub first_observed_hour: i32
+    pub last_observed_hour: i32
+    pub first_finalized_hour: Option<i32>
+    pub first_absent_hour: Option<i32>
+    pub comparison: u8
+    pub compared_hour: Option<i32>
+}
+@derive(Copy, Eq, Default)
+pub struct SettledAction {
+    pub country: u32
+    pub turn: u32
+    pub ordinal: u32
+    pub taker: u32
+    pub giver: u32
+    pub form: u8
+    pub state: Option<i32>
+    pub country_operand: Option<u32>
+    pub ship: Option<u64>
+}
+@derive(Copy, Eq, Default)
+pub struct SettledTransfer { pub state: i32, pub taker: u32, pub automatic: bool }
+@derive(Copy, Eq, Default)
+pub struct SettledSubject { pub overlord: u32, pub subject: u32 }
+/// One call of the game's finalizer, as recorded. `omitted`: how much of it was not read.
+@derive(Eq, Default)
+pub struct Settlement {
+    pub publication_hour: i32
+    pub sequence: u64
+    pub conference: Option<u64>
+    pub hour: Option<i32>
+    pub winners: Vec<u32>
+    pub losers: Vec<u32>
+    pub actions: Vec<SettledAction>
+    pub transfers: Vec<SettledTransfer>
+    pub subjects: Vec<SettledSubject>
+    pub failure: Option<Vec<u8>>
+    pub omitted: u64
+}
+@derive(Eq)
+pub struct PeaceWarning { pub hour: Option<i32>, pub text: str }
+
+/// The country behind a raw link, and its tag.
+@derive(Eq)
+pub struct RawCountry { pub identity: (u32, u32), pub tag: str }
+@derive(Eq)
+pub struct Subjection { pub start_hour: i32, pub level: Option<str> }
+
+/// What the other tables of the recording say about countries at an hour.
+pub trait Joins {
+    fn tag_at(joins: Self, identity: (u32, u32), hour: i32) -> Option<str>
+    fn raw_at(joins: Self, raw: u32, hour: i32) -> Option<RawCountry>
+    fn subject_at(joins: Self, overlord: (u32, u32), subject: (u32, u32), hour: i32) -> Option<Subjection>
+    fn government_at(joins: Self, country: (u32, u32), hour: i32) -> Option<PeaceGovernment>
+}
+
+/// The last listing of each conference, sorted by its number and first hour.
+pub fn listings(rows: [ConferenceSpan]) -> Vec<ConferenceSpan> {
+    let sorted = rows.to_vec()
+    sorted.sort_by { a, b => a.conference.cmp(b.conference).then(a.first_observed_hour.cmp(b.first_observed_hour)).then(a.hour.cmp(b.hour)) }
+    let out: Vec<ConferenceSpan> = []
+    for row in sorted {
+        let last = out.len()
+        if last > 0 && out[last - 1].conference == row.conference && out[last - 1].first_observed_hour == row.first_observed_hour { out[last - 1] = row } else { out.push(row) }
+    }
+    out
+}
+
+priv const OBSERVATION_RECORDED: u8 = 0
+priv const OBSERVATION_NOT_RECORDED: u8 = 1
+priv const CHANGE_TRANSFER: u8 = 0
+priv const CHANGE_NEW_SUBJECT: u8 = 1
+priv const CHANGE_GOVERNMENT: u8 = 2
+priv const CHANGE_RELEASED: u8 = 3
+priv const COMPARISON_COMPARED: u8 = 1
+priv const COMPARISON_NO_BEFORE: u8 = 2
+priv const COMPARISON_OVERLAPPED: u8 = 3
+
+priv fn country_at<J: Joins>(joins: J, identity: (u32, u32), hour: i32) -> Option<PeaceTransferCountry> {
+    let tag = joins.tag_at(identity, hour)?
+    .Some(PeaceTransferCountry { slot: identity.0, country_id: identity.1, tag, hour })
+}
+priv fn raw_country<J: Joins>(joins: J, raw: u32, hour: i32) -> Option<PeaceTransferCountry> {
+    let held = joins.raw_at(raw, hour)?
+    .Some(PeaceTransferCountry { slot: held.identity.0, country_id: held.identity.1, tag: held.tag, hour })
+}
+priv fn raw_tag<J: Joins>(joins: J, raw: u32, hour: i32) -> Option<str> {
+    let held = joins.raw_at(raw, hour)?
+    .Some(held.tag)
+}
+priv fn points_text(points: Option<i64>) -> Option<str> { if points is .Some(own) { .Some("$own") } else { .None } }
+
+/// The hour from which a deal belongs in a list.
+priv fn hour_of(deal: PeaceDeal) -> i32 {
+    if deal.captured is .Some(captured) { return captured.hour }
+    let hour = deal.end_hour ?? (deal.first_finalized_hour ?? deal.first_observed_hour)
+    for item in deal.items { hour = std.num.max(hour, item.dates.after_hour) }
+    hour
+}
+/// The hour from which the recording knew all of it.
+priv fn known_at(deal: PeaceDeal) -> i32 {
+    let hour = std.num.max(hour_of(deal), deal.capture_observed_hour ?? std.i32.MIN)
+    if deal.captured is .Some(captured) { return std.num.max(hour, captured.publication_hour) }
+    if deal.end_hour is .Some(_) { std.num.max(hour, deal.first_absent_hour ?? hour) } else { hour }
+}
+
+priv fn empty_deal(id: str, observation: PeaceObservation, hour: i32) -> PeaceDeal {
+    PeaceDeal {
+        id: id.clone(), derived: true, observation, conference_id: .None, first_observed_hour: hour, last_observed_hour: hour, first_finalized_hour: .None,
+        end_hour: .None, end_is_by: false, first_absent_hour: .None, winners: [], losers: [], items: [], captured: .None, capture_unavailable: .None,
+        capture_observed_hour: .None, capture_unavailable_hour: .None, transfers: [],
+        limitations: ["Conference participants and war name are not recorded; sides are inferred only from qualifying transfers."],
+    }
+}
+
+/// Fills a deal with what changed between the two hours that its rows compare.
+priv fn populate<J: Joins>(mut deal: PeaceDeal, rows: [Outcome], joins: J) {
+    if rows.len() == 0 { return }
+    let dates = PeaceDates { before_hour: rows[0].before, after_hour: rows[0].after }
+    let (before, after) = (dates.before_hour, dates.after_hour)
+    let (winners, losers): (std.BTreeSet<str>, std.BTreeSet<str>) = (std.BTreeSet.new(), std.BTreeSet.new())
+    let unnamed: std.BTreeSet<u32> = std.BTreeSet.new()
+    let released: Vec<Outcome> = []
+    let items: Vec<PeaceItem> = []
+    for row in rows {
+        match row.change {
+            CHANGE_TRANSFER => {
+                let (giver, taker) = (country_at(joins, row.from, before), country_at(joins, row.to, after))
+                if giver is .Some(from_country) && taker is .Some(to_country) {
+                    let _ = winners.insert(to_country.tag.clone())
+                    let _ = losers.insert(from_country.tag.clone())
+                    let read_hour: Option<i32> = if row.victory_points is .Some(_) { .Some(after) } else { .None }
+                    let transfer = StateTransfer { state: row.state, from_country: from_country.clone(), to_country: to_country.clone(), victory_points: points_text(row.victory_points), victory_points_read_hour: read_hour }
+                    items.push(PeaceItem { derived: true, dates, winner: .Some(to_country.tag.clone()), change: .StateTransfer(transfer) })
+                } else {
+                    let _ = unnamed.insert(row.state)
+                }
+            }
+            CHANGE_NEW_SUBJECT => {
+                let (subject, overlord) = (joins.tag_at(row.from, after), joins.tag_at(row.to, after))
+                let relation = joins.subject_at(row.to, row.from, after)
+                if overlord is .Some(master) && subject is .Some(servant) && relation is .Some(held) {
+                    let change = NewSubject { overlord: master.clone(), subject: servant.clone(), autonomy_state: held.level.clone() ?? "", start_hour: held.start_hour }
+                    items.push(PeaceItem { derived: true, dates, winner: .Some(master.clone()), change: .NewSubject(change) })
+                } else {
+                    deal.limitations.push("A new subject at hour $after is not recorded with its countries and relation; it is not shown.")
+                }
+            }
+            CHANGE_GOVERNMENT => {
+                let tag = joins.tag_at(row.from, after)
+                let (old, new) = (joins.government_at(row.from, before), joins.government_at(row.from, after))
+                if tag is .Some(country) {
+                    if old is .Some(earlier) && new is .Some(later) {
+                        items.push(PeaceItem { derived: true, dates, winner: .None, change: .GovernmentChange(GovernmentChange { country: country.clone(), before: earlier.clone(), after: later.clone() }) })
+                    } else {
+                        deal.limitations.push("Government of $country is not recorded at both reads.")
+                    }
+                } else {
+                    deal.limitations.push("A government change at hour $after names a country that holds no tag; it is not shown.")
+                }
+            }
+            CHANGE_RELEASED => released.push(row)
+            _ => {}
+        }
+    }
+    // One item for each released country, sorted by country.
+    released.sort_by { a, b => std.Ord.cmp(a.to, b.to) }
+    let start: u64 = 0
+    while start < released.len() {
+        let end = start
+        while end < released.len() && released[end].to == released[start].to { end += 1 }
+        let group = released.view_of()[start..end].to_vec()
+        start = end
+        let freed = country_at(joins, group[0].to, after)
+        let from: std.BTreeSet<str> = std.BTreeSet.new()
+        let transfers: Vec<PeaceReleasedState> = []
+        for row in group {
+            let owner: Option<PeaceTransferCountry> = if freed is .Some(_) { country_at(joins, row.from, before) } else { .None }
+            if owner is .Some(from_country) {
+                let _ = from.insert(from_country.tag.clone())
+                let read_hour: Option<i32> = if row.victory_points is .Some(_) { .Some(after) } else { .None }
+                transfers.push(PeaceReleasedState { state: row.state, from_country: from_country.clone(), victory_points: points_text(row.victory_points), victory_points_read_hour: read_hour })
+            } else {
+                let _ = unnamed.insert(row.state)
+            }
+        }
+        if transfers.is_empty() { continue }
+        transfers.sort_by { a, b => a.state.cmp(b.state) }
+        if freed is .Some(to_country) { items.push(PeaceItem { derived: true, dates, winner: .None, change: .CountryReleased(CountryReleased { to_country: to_country.clone(), from: from.to_vec_cloned(), transfers }) }) }
+    }
+    if !unnamed.is_empty() {
+        let states = std.text.join(["$state" for state in unnamed.to_vec_cloned()], ", ")
+        deal.limitations.push("States {$states} changed hands between countries that hold no tag at hours $before or $after; the outcome list is incomplete.")
+    }
+    if items.is_empty() { deal.limitations.push("No attributable transfers were observed; an empty list does not prove a white peace or no settlement actions.") }
+    if winners.is_empty() { deal.limitations.push("Without qualifying transfers, participant sides and subject/government-only settlements cannot be attributed.") }
+    if before == std.i32.MAX || before + 1 != after { deal.limitations.push("The outcome reads span several hours; only their net difference is known, not individual action times.") }
+    deal.winners = winners.to_vec_cloned()
+    deal.losers = losers.to_vec_cloned()
+    items.sort_by { a, b => item_cmp(a, b) }
+    deal.items = items
+}
+
+/// Transfers by the taker and the state, then subjects, governments and released countries by their tag.
+priv fn item_cmp(a: PeaceItem, b: PeaceItem) -> Ordering {
+    let (left, right) = (item_order(a.change), item_order(b.change))
+    left.group.cmp(right.group).then(left.tag.cmp(right.tag)).then(left.state.cmp(right.state))
+}
+priv struct ItemOrder { group: u8, tag: str, state: u32 }
+priv fn item_order(change: PeaceChange) -> ItemOrder {
+    match change {
+        .StateTransfer(transfer) => ItemOrder { group: 0, tag: transfer.to_country.tag.clone(), state: transfer.state }
+        .NewSubject(new) => ItemOrder { group: 1, tag: new.subject.clone(), state: 0 }
+        .GovernmentChange(changed) => ItemOrder { group: 2, tag: changed.country.clone(), state: 0 }
+        .CountryReleased(released) => ItemOrder { group: 3, tag: released.to_country.tag.clone(), state: 0 }
+    }
+}
+
+priv fn conference_deal<J: Joins>(span: ConferenceSpan, rows: [Outcome], joins: J) -> PeaceDeal {
+    let deal = empty_deal("conference:${span.conference}:${span.first_observed_hour}", .RecordedConference, span.first_observed_hour)
+    deal.conference_id = .Some("${span.conference}")
+    deal.last_observed_hour = span.last_observed_hour
+    deal.first_finalized_hour = span.first_finalized_hour
+    deal.first_absent_hour = span.first_absent_hour
+    if span.first_absent_hour is .Some(absent) {
+        deal.end_is_by = span.last_observed_hour == std.i32.MAX || span.last_observed_hour + 1 != absent
+        deal.end_hour = .Some(if deal.end_is_by { absent } else { span.last_observed_hour })
+    } else if span.first_finalized_hour is .Some(finalized) {
+        deal.end_hour = .Some(finalized)
+        deal.end_is_by = true
+    }
+    if span.comparison == COMPARISON_COMPARED {
+        populate(mut deal, rows, joins)
+    } else {
+        deal.limitations.push(if span.comparison == COMPARISON_NO_BEFORE {
+            "No complete ownership and war read before settlement; outcomes are not recorded."
+        } else if span.comparison == COMPARISON_OVERLAPPED {
+            "Sampled conferences overlap this comparison; outcomes cannot be assigned to one."
+        } else if deal.end_hour is .Some(_) {
+            "No complete ownership and war read after settlement; outcomes are not recorded."
+        } else {
+            "No end was observed; the conference outcome is not recorded."
+        })
+    }
+    deal
+}
+/// A deal that no recorded conference stands behind.
+priv fn outcome_deal<J: Joins>(rows: [Outcome], joins: J) -> PeaceDeal {
+    let deal = empty_deal("outcome:${rows[0].after}:${rows[0].group}", if rows[0].observation == OBSERVATION_NOT_RECORDED { .ConferenceNotRecorded } else { .ConferenceUnknown }, rows[0].after)
+    deal.end_hour = .Some(rows[0].after)
+    deal.end_is_by = true
+    populate(mut deal, rows, joins)
+    deal.limitations.push("Connected war-end transfer pairs group this outcome; the data cannot prove how many conferences produced it.")
+    deal
+}
+
+pub struct Folded { pub deals: Vec<PeaceDeal>, pub warnings: Vec<PeaceWarning> }
+/// All peace deals, the latest first.
+pub fn fold<J: Joins>(spans: [ConferenceSpan], outcomes: [Outcome], settled: [Settlement], joins: J) -> Folded {
+    let warnings: Vec<PeaceWarning> = []
+    let unsampled: Vec<Outcome> = []
+    for row in outcomes {
+        if row.observation != OBSERVATION_RECORDED {
+            unsampled.push(row)
+        } else if row.conference is .None {
+            warnings.push(PeaceWarning { hour: .Some(row.after), text: "A compared conference's outcome at hour ${row.after} names no conference; it is not shown." })
+        }
+    }
+    let deals: Vec<PeaceDeal> = []
+    for span in spans {
+        let rows = [row for row in outcomes if row.observation == OBSERVATION_RECORDED && row.conference == .Some(span.conference) && span.compared_hour == .Some(row.after)]
+        deals.push(conference_deal(span, rows, joins))
+    }
+    unsampled.sort_by { a, b => a.after.cmp(b.after).then(a.group.cmp(b.group)) }
+    let start: u64 = 0
+    while start < unsampled.len() {
+        let end = start
+        while end < unsampled.len() && unsampled[end].after == unsampled[start].after && unsampled[end].group == unsampled[start].group { end += 1 }
+        deals.push(outcome_deal(unsampled.view_of()[start..end], joins))
+        start = end
+    }
+    // The state's points at an hour: the last row that has some.
+    let points: Map<(u32, i32), i64> = Map.new()
+    for row in outcomes { if row.victory_points is .Some(own) { points.insert((row.state, row.after), own) } }
+
+    let exact: Set<(u32, i32)> = Set.new()
+    let kept: Map<u64, Vec<PeaceItem>> = Map.new()
+    let seen: Set<u64> = Set.new()
+    for row in settled {
+        if !seen.insert(row.sequence) { continue }
+        let .Some(conference) = row.conference else {
+            let why = if row.failure is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
+            warnings.push(PeaceWarning { hour: .Some(row.publication_hour), text: "A finalizer conference identity was unavailable: $why" })
+            continue
+        }
+        let at = deal_of(mut deals, conference, row)
+        settle(mut deals[at], at, row, points, joins, mut exact, mut kept)
+    }
+    for at in 0..deals.len() {
+        let items = std.mem.replace(mut deals[at].items, [])
+        // What the game itself told replaces what was worked out for the same state and hour.
+        items.retain { item => !item.derived || !(item.change is .StateTransfer(transfer) && exact.contains((transfer.state, item.dates.after_hour))) }
+        for item in items { add_transfers(mut deals[at].transfers, item, exact) }
+        for item in kept.remove(at) ?? [] { add_transfers(mut deals[at].transfers, item, exact) }
+        deals[at].items = items
+    }
+    deals.retain { deal => !deal.derived || deal.conference_id is .Some(_) || !deal.items.is_empty() }
+    deals.sort_by { a, b => (b.end_hour ?? b.last_observed_hour).cmp(a.end_hour ?? a.last_observed_hour).then(a.id.cmp(b.id)) }
+    Folded { deals, warnings }
+}
+
+/// The place of the deal that a settlement belongs to: the last listing of its conference that began by then, else the
+/// first one, else a new deal.
+priv fn deal_of(mut deals: Vec<PeaceDeal>, conference: u64, row: Settlement) -> u64 {
+    let id: Option<str> = .Some("$conference")
+    let ends = row.hour ?? row.publication_hour
+    let (first, last): (Option<u64>, Option<u64>) = (.None, .None)
+    for at in 0..deals.len() {
+        if deals[at].conference_id != id { continue }
+        let hour = deals[at].first_seen()
+        if first is .None || (first is .Some(held) && hour < deals[held].first_seen()) { first = .Some(at) }
+        if hour <= ends && (last is .None || (last is .Some(held) && hour >= deals[held].first_seen())) { last = .Some(at) }
+    }
+    if last is .Some(at) { return at }
+    if first is .Some(at) { return at }
+    let deal = empty_deal("captured:$conference:${row.sequence}", .RecordedConference, ends)
+    deal.conference_id = id
+    deal.capture_observed_hour = .Some(row.publication_hour)
+    deals.push(move deal)
+    deals.len() - 1
+}
+priv fn PeaceDeal.first_seen(deal: PeaceDeal) -> i32 { deal.first_observed_hour }
+
+/// Puts what the game's finalizer told into a deal. `at` is the deal's place.
+priv fn settle<J: Joins>(mut deal: PeaceDeal, at: u64, row: Settlement, points: Map<(u32, i32), i64>, joins: J, mut exact: Set<(u32, i32)>, mut kept: Map<u64, Vec<PeaceItem>>) {
+    let published = row.publication_hour
+    if row.hour is .None || row.failure is .Some(_) || row.omitted != 0 {
+        let why = if row.failure is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else if row.hour is .None { "finalizer hour unavailable" } else { "capture capacity exceeded" }
+        let reason = "Finalizer capture unavailable or truncated (at least ${row.omitted} unread operands): $why"
+        deal.capture_unavailable = .Some(reason.clone())
+        deal.capture_unavailable_hour = .Some(published)
+        deal.limitations.push(reason)
+        return
+    }
+    let hour = row.hour ?? published
+    deal.derived = false
+    deal.capture_unavailable = .None
+    deal.capture_unavailable_hour = .None
+    deal.first_finalized_hour = .Some(hour)
+    deal.last_observed_hour = std.num.max(deal.last_observed_hour, hour)
+    deal.end_hour = .Some(hour)
+    deal.end_is_by = false
+    deal.limitations = ["Finalization destroys ordered actions; a completed save can validate retained outcomes only."]
+    let winners = [raw_tag(joins, raw, hour) for raw in row.winners]
+    let losers = [raw_tag(joins, raw, hour) for raw in row.losers]
+    deal.winners = present(winners)
+    deal.losers = present(losers)
+    if deal.winners.len() != row.winners.len() || deal.losers.len() != row.losers.len() { deal.limitations.push("Some participant tags are not recorded at the finalizer hour; their raw references are preserved.") }
+
+    // Who gave each state, unless two actions name two countries.
+    let givers: Map<i32, Option<u32>> = Map.new()
+    for action in row.actions {
+        let .Some(state) = action.state else { continue }
+        let giver: Option<u32> = .Some(action.giver)
+        givers.insert(state, if givers.get_cloned(state) is .Some(old) && old != giver { .None } else { giver })
+    }
+    let transfers: Vec<PeaceCapturedTransfer> = []
+    let undrawable: Set<u32> = Set.new()
+    let without_ends: u64 = 0
+    for transfer in row.transfers {
+        let giver: Option<u32> = if transfer.automatic { .None } else { givers.get(transfer.state) ?? .None }
+        let from_country: Option<PeaceTransferCountry> = if giver is .Some(raw) { raw_country(joins, raw, hour) } else { .None }
+        let to_country = raw_country(joins, transfer.taker, hour)
+        if from_country is .None || to_country is .None {
+            without_ends += 1
+            if transfer.state >= 0 { let _ = undrawable.insert(transfer.state.to_u32()) }
+        }
+        transfers.push(PeaceCapturedTransfer { state: transfer.state, from_country, to_country })
+    }
+    let earlier = std.mem.replace(mut deal.items, [])
+    for transfer in transfers {
+        if transfer.state < 0 { continue }
+        if transfer.from_country is .Some(from_country) && transfer.to_country is .Some(to_country) {
+            let state = transfer.state.to_u32()
+            let _ = exact.insert((state, published))
+            let own = points.get_cloned((state, published))
+            let read_hour: Option<i32> = if own is .Some(_) { .Some(published) } else { .None }
+            let change = StateTransfer { state, from_country: from_country.clone(), to_country: to_country.clone(), victory_points: points_text(own), victory_points_read_hour: read_hour }
+            deal.items.push(PeaceItem { derived: false, dates: PeaceDates { before_hour: hour, after_hour: hour }, winner: .Some(to_country.tag.clone()), change: .StateTransfer(change) })
+        }
+    }
+    // What was worked out stays only for the states that the game's word can't draw.
+    for item in earlier {
+        if !item.derived || item.dates.after_hour != published { continue }
+        if item.change is .StateTransfer(transfer) && undrawable.contains(transfer.state) { deal.items.push(item.clone()) }
+        if item.change is .CountryReleased(released) {
+            let states: Vec<PeaceReleasedState> = []
+            for state in released.transfers { if undrawable.contains(state.state) { states.push(state.clone()) } }
+            if !states.is_empty() { kept.push_entry(at, PeaceItem { derived: true, dates: item.dates, winner: .None, change: .CountryReleased(CountryReleased { to_country: released.to_country.clone(), from: released.from.clone(), transfers: states }) }) }
+        }
+    }
+    if !undrawable.is_empty() { deal.limitations.push("$without_ends transfers with unrecorded event-hour endpoint identities remain in captured transfers; the country graph cannot draw those endpoints.") }
+    let actions: Vec<PeaceCapturedAction> = []
+    for action in row.actions {
+        let operand: Option<str> = if action.country_operand is .Some(raw) { raw_tag(joins, raw, hour) } else { .None }
+        let ship: Option<str> = if action.ship is .Some(id) { .Some("$id") } else { .None }
+        actions.push(PeaceCapturedAction {
+            country: action.country, turn: action.turn, ordinal: action.ordinal, giver: action.giver, taker_tag: raw_tag(joins, action.taker, hour), giver_tag: raw_tag(joins, action.giver, hour),
+            form: action.form, state: action.state, country_operand: action.country_operand, country_operand_tag: operand, ship,
+        })
+    }
+    let subjects = [PeaceCapturedSubject { subject: held.subject, overlord_tag: raw_tag(joins, held.overlord, hour), subject_tag: raw_tag(joins, held.subject, hour) } for held in row.subjects]
+    deal.captured = .Some(PeaceCaptured { hour, publication_hour: published, winners, losers, actions, transfers, subjects })
+}
+priv fn present(tags: [Option<str>]) -> Vec<str> {
+    let out: Vec<str> = []
+    for tag in tags { if tag is .Some(own) { out.push(own.clone()) } }
+    out
+}
+
+/// The states that an item moved. Of a released country only those that the game did not tell itself.
+priv fn add_transfers(mut out: Vec<PeaceTransferredState>, item: PeaceItem, exact: Set<(u32, i32)>) {
+    if item.change is .StateTransfer(transfer) {
+        out.push(PeaceTransferredState {
+            state: transfer.state, from_country: transfer.from_country.clone(), to_country: transfer.to_country.clone(), dates: item.dates,
+            victory_points: transfer.victory_points.clone(), victory_points_read_hour: transfer.victory_points_read_hour,
+        })
+    }
+    if item.change is .CountryReleased(released) {
+        for state in released.transfers {
+            if exact.contains((state.state, item.dates.after_hour)) { continue }
+            out.push(PeaceTransferredState {
+                state: state.state, from_country: state.from_country.clone(), to_country: released.to_country.clone(), dates: item.dates,
+                victory_points: state.victory_points.clone(), victory_points_read_hour: state.victory_points_read_hour,
+            })
+        }
+    }
+}
+
+/// A state changing hands: from `shown` on it counts, and from `worth`'s hour on its victory points do. `to` and
+/// `from` are its place among the deals.
+@derive(Copy, Eq)
+pub struct Move { pub shown: i32, pub deal: u64, pub transfer: u64, pub worth: Option<(i32, game.number.Wide)> }
+/// All of them, by the hour they count from.
+pub fn moves(deals: [PeaceDeal]) -> Vec<Move> {
+    let out: Vec<Move> = []
+    for deal in 0..deals.len() {
+        let known = known_at(deals[deal])
+        for transfer in 0..deals[deal].transfers.len() {
+            let shown = std.num.max(deals[deal].transfers[transfer].dates.after_hour, known)
+            let worth: Option<(i32, game.number.Wide)> = .None
+            if deals[deal].transfers[transfer].victory_points is .Some(text) && deals[deal].transfers[transfer].victory_points_read_hour is .Some(read) {
+                let points = std.num.parse_i64(text) catch { std.Malformed { .. } | std.Overflow {} => 0 }
+                worth = .Some((std.num.max(read, shown), game.number.Wide.from_i64(points)))
+            }
+            out.push(Move { shown, deal, transfer, worth })
+        }
+    }
+    out.sort_by { a, b => a.shown.cmp(b.shown) }
+    out
+}
+
+@derive(Copy, Eq)
+pub struct TallyStep { pub hour: i32, pub gained: u32, pub lost: u32, pub named: u64 }
+@derive(Copy, Eq)
+pub struct TallyRead { pub hour: i32, pub points: game.number.Wide }
+/// What a country won and lost, step by step. `named` points into `names`.
+@derive(Eq)
+pub struct Tally { pub identity: (u32, u32), pub names: Vec<(str, i32)>, pub steps: Vec<TallyStep>, pub reads: Vec<TallyRead> }
+@derive(Eq)
+pub struct Counted { pub identity: (u32, u32), pub tag: str, pub hour: i32, pub gained: u32, pub lost: u32, pub net: i64, pub net_victory_points: Option<game.number.Wide> }
+
+/// Sorted by country.
+pub fn tallies(deals: [PeaceDeal], moves: [Move]) -> Vec<Tally> {
+    let out: Vec<Tally> = []
+    let places: Map<(u32, u32), u64> = Map.new()
+    for step in moves {
+        for gained in [true, false] {
+            let country = if gained { deals[step.deal].transfers[step.transfer].to_country.clone() } else { deals[step.deal].transfers[step.transfer].from_country.clone() }
+            let identity = (country.slot, country.country_id)
+            let at = places.get(identity) ?? out.len()
+            if at == out.len() {
+                places.insert(identity, at)
+                out.push(Tally { identity, names: [], steps: [], reads: [] })
+            }
+            add_step(mut out[at], country, step, gained)
+        }
+    }
+    for tally in mut out {
+        tally.reads.sort_by { a, b => a.hour.cmp(b.hour) }
+        let sum = game.number.Wide.ZERO
+        for read in mut tally.reads {
+            sum = sum.wrapping_add(read.points)
+            read.points = sum
+        }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.identity, b.identity) }
+    out
+}
+priv fn add_step(mut tally: Tally, country: PeaceTransferCountry, step: Move, gained: bool) {
+    let count = tally.steps.len()
+    let last = if count > 0 { tally.steps[count - 1] } else { TallyStep { hour: 0, gained: 0, lost: 0, named: 0 } }
+    if count == 0 || country.hour >= tally.names[last.named].1 {
+        tally.names.push((country.tag.clone(), country.hour))
+        last.named = tally.names.len() - 1
+    }
+    tally.steps.push(TallyStep { hour: step.shown, gained: last.gained + (if gained { 1u32 } else { 0 }), lost: last.lost + (if gained { 0u32 } else { 1 }), named: last.named })
+    if step.worth is .Some((hour, points)) { tally.reads.push(TallyRead { hour, points: if gained { points } else { game.number.Wide.ZERO.wrapping_sub(points) } }) }
+}
+/// The sums up to an hour. The points only where every step has been read.
+pub fn Tally.at(tally: Tally, through: i32) -> Option<Counted> {
+    let counted: u64 = 0
+    while counted < tally.steps.len() && tally.steps[counted].hour <= through { counted += 1 }
+    if counted == 0 { return .None }
+    let step = tally.steps[counted - 1]
+    let read: u64 = 0
+    while read < tally.reads.len() && tally.reads[read].hour <= through { read += 1 }
+    let points: Option<game.number.Wide> = if read == counted { .Some(tally.reads[read - 1].points) } else { .None }
+    .Some(Counted {
+        identity: tally.identity, tag: tally.names[step.named].0.clone(), hour: tally.names[step.named].1, gained: step.gained, lost: step.lost,
+        net: step.gained.to_i64() - step.lost.to_i64(), net_victory_points: points,
+    })
+}
