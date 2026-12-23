@@ -1,10 +1,12 @@
 pub const UNCONFIRMED_BY_SCRIPT: &str = "the script withheld the confirmation";
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use platform::network::over_network;
 use same_file::Handle;
 
 pub const RECORDING_DESTINATION: &str = "BattlePlan never writes over a recording, the game install or the Paradox user folder";
@@ -19,6 +21,7 @@ pub struct Protection {
     pub folders: Vec<PathBuf>,
     pub recordings: Vec<PathBuf>,
     pub asked: Option<Box<Asked>>,
+    pub own: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,12 +35,26 @@ impl Protection {
         let both = |pick: fn(&app_state::settings::Folders) -> &Option<PathBuf>| [pick(saved), pick(session)].into_iter().flatten().cloned().collect::<Vec<_>>();
         let mut folders = both(|folders| &folders.game);
         folders.extend(both(|folders| &folders.user));
-        Self { open, folders, recordings: both(|folders| &folders.recordings), asked: None }
+        Self { open, folders, recordings: both(|folders| &folders.recordings), ..Self::default() }
     }
 
     pub fn asking(self, asked: Option<&app_state::settings::Folders>, session: &app_state::settings::Folders, roots: &[PathBuf]) -> Self {
         let asked = asked.map(|asked| Box::new(Asked { protection: Self::of(Vec::new(), asked, session), roots: roots.to_vec() }));
         Self { asked, ..self }
+    }
+
+    pub fn keeping_own(self, own: &[PathBuf]) -> Self {
+        Self { own: own.to_vec(), ..self }
+    }
+
+    fn at(&self, place: &Path) -> Cow<'_, Self> {
+        if over_network(place) || !within(place, &self.own) { Cow::Borrowed(self) } else { Cow::Owned(self.on_local_drives()) }
+    }
+
+    fn on_local_drives(&self) -> Self {
+        let local = |paths: &[PathBuf]| paths.iter().filter(|path| !over_network(path)).cloned().collect();
+        let asked = self.asked.as_ref().map(|asked| Box::new(Asked { protection: asked.protection.on_local_drives(), roots: asked.roots.clone() }));
+        Self { open: local(&self.open), folders: local(&self.folders), recordings: local(&self.recordings), asked, own: self.own.clone() }
     }
 
     pub fn guarded(&self) -> Vec<PathBuf> {
@@ -46,7 +63,7 @@ impl Protection {
     }
 
     pub fn can_refresh_in(&self, folder: &Path) -> bool {
-        std::fs::canonicalize(folder).is_ok_and(|resolved| !within(&resolved, &self.guarded()))
+        std::fs::canonicalize(folder).is_ok_and(|resolved| !within(&resolved, &self.at(&resolved).guarded()))
     }
 }
 
@@ -135,7 +152,7 @@ fn component_eq(left: std::path::Component<'_>, right: std::path::Component<'_>)
     }
 }
 
-fn lexical_within(path: &Path, folder: &Path) -> bool {
+pub(crate) fn lexical_within(path: &Path, folder: &Path) -> bool {
     let mut path_parts = path.components();
     let mut any = false;
     for expected in folder.components() {
@@ -172,12 +189,14 @@ pub fn judge(protection: &Protection, destination: &Path) -> Result<(), String> 
     if is_recording_name(destination) {
         return refused();
     }
+    let place = nearest_existing(destination);
+    let protection = place.as_deref().map_or(Cow::Borrowed(protection), |place| protection.at(place));
     if let Ok(existing) = Handle::from_path(destination) {
         if protection.open.iter().any(|open| Handle::from_path(open).is_ok_and(|handle| handle == existing)) {
             return refused();
         }
     }
-    match nearest_existing(destination) {
+    match place {
         Some(ancestor) if within(&ancestor, &protection.guarded()) => refused(),
         Some(_) => Ok(()),
         None => Err(format!("{} names no folder that exists, so it was not written.", destination.display())),

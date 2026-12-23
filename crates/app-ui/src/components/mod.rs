@@ -3,6 +3,7 @@ mod card;
 pub mod picker;
 
 use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, TypeRole};
@@ -801,7 +802,7 @@ fn text_tooltip_placed(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str,
     let max_width = c.text_tooltip_max_width.min((viewport.width() - c.text_tooltip_edge - c.text_tooltip_edge).max(c.text_tooltip_min_width));
     let pad_y = if compact { c.text_tooltip_compact_pad_y } else { c.text_tooltip_pad_y };
     let on = kit.floating();
-    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Hover, elevation: Some(c.tooltip_elevation) };
+    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Hover, elevation: Some(c.tooltip_elevation), kept: None };
     let scope = PopoverScope::opened(held.is_none(), false);
     let _ = crate::menu::surface(ctx, &on, &shape, scope, opacity, place, |m| {
         let inner = (max_width - c.text_tooltip_pad_x - c.text_tooltip_pad_x).max(0.0);
@@ -1266,29 +1267,34 @@ fn outside_ring(c: &ChromeStyle, pointer: Option<egui::Pos2>, at: CardPlace, hol
     (1..=parts.len()).rev().find_map(|kept| nearest(&parts[..kept])).unwrap_or(wanted)
 }
 
-fn drawn_key() -> egui::Id {
-    egui::Id::new("tooltip drawn lines")
-}
-
 fn card_lines(c: &ChromeStyle, tip: &Tooltip) -> Vec<TipRow> {
     let rows = crate::CARD_ROWS.get().expect("call app_ui::install before drawing hover cards");
     rows(tip, c.tooltip_rows_count as usize, c.tooltip_list_count as usize)
 }
 
-pub fn card_printed(ctx: &egui::Context, c: &ChromeStyle, tip: &Tooltip) -> Vec<(String, String)> {
-    let drawn = ctx.data(|d| d.get_temp::<std::sync::Arc<(Tooltip, Vec<(String, String)>)>>(drawn_key()));
-    match drawn {
-        Some(drawn) if drawn.0 == *tip => drawn.1.clone(),
-        _ => card_lines(c, tip).into_iter().map(|row| (row.label, row.value.printed().0)).collect(),
+fn card(ctx: &egui::Context, on: &Kit, tip: &Tooltip, shown: Option<&CardShown>) -> Arc<card::Card> {
+    let text = crate::menu::measure(ctx);
+    let room = ctx.content_rect().width() - on.c.popover_edge - on.c.popover_edge;
+    match shown.map(|shown| &shown.card).filter(|card| card.says(tip, &text, room)) {
+        Some(card) => Arc::clone(card),
+        None => Arc::new(card::Card::new(on, text, tip, card_lines(&on.c, tip), room)),
     }
 }
 
-#[derive(Clone, Copy)]
+pub fn card_printed(ctx: &egui::Context, kit: &Kit, tip: &Tooltip) -> Vec<(String, String)> {
+    card(ctx, &kit.floating(), tip, None).printed()
+}
+
+#[derive(Clone)]
 struct CardShown {
     started: f64,
     frame: u64,
     within: egui::Rect,
     at: egui::Pos2,
+    card: Arc<card::Card>,
+    width: f32,
+    viewport: egui::Rect,
+    laid: Arc<crate::menu::Laid>,
 }
 
 impl CardShown {
@@ -1320,21 +1326,18 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, at: 
             ctx.layer_painter(plate).rect_filled(anchor.expand(c.tooltip_mark_gap), rounding, kit.ink(c.row_hover_band));
         }
     }
-    let measure = crate::menu::measure(ctx);
-    let natural = |text: &str, role: TypeRole| measure.width(text, &on.tokens.type_scale.get(role)).ceil();
-    let card = card::Card::new(c, &natural, tip, card_lines(c, tip), viewport.width() - c.popover_edge - c.popover_edge);
+    let shown_key = id.with("card shown");
+    let shown = ctx.data(|data| data.get_temp::<CardShown>(shown_key)).filter(|shown| shown.frame.saturating_add(1) >= frame_nr && shown.within == within);
+    let card = card(ctx, &on, tip, shown.as_ref());
     if !card.headed() && card.is_empty() {
         return;
     }
-    ctx.data_mut(|data| data.insert_temp(drawn_key(), std::sync::Arc::new((tip.clone(), card.printed()))));
     let track = hole.is_none() && !card.is_empty() && hovered_column(c, pointer, anchor, within).is_some();
     let held_key = id.with("tip held width");
     let held = ctx.data(|data| data.get_temp::<(f32, u64, egui::Rect)>(held_key)).filter(|(_, last, over)| track && last.saturating_add(1) >= frame_nr && *over == within);
     let wanted = card.width();
     let width = held.map(|(width, ..)| width).filter(|&width| width >= wanted && width - wanted <= c.tooltip_value_gap).unwrap_or(wanted);
-    let shown_key = id.with("card shown");
-    let shown = ctx.data(|data| data.get_temp::<CardShown>(shown_key)).filter(|shown| shown.frame.saturating_add(1) >= frame_nr && shown.within == within);
-    let started = shown.map_or_else(|| ctx.input(|input| input.time), |shown| shown.started);
+    let started = shown.as_ref().map_or_else(|| ctx.input(|input| input.time), |shown| shown.started);
     let opacity = crate::menu::eased(ctx, kit, scene_style::Motion { duration_ms: c.text_tooltip_fade_ms, easing: kit.tokens.motion.overlay_in.easing }, started);
     let room = viewport.shrink(c.text_tooltip_edge);
     let shape = crate::menu::Surface {
@@ -1350,6 +1353,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, at: 
         radius: Some(c.tooltip_radius),
         material: scene_style::FloatingSurface::Hover,
         elevation: Some(c.tooltip_elevation),
+        kept: shown.as_ref().filter(|shown| Arc::ptr_eq(&shown.card, &card) && shown.width == width && shown.viewport == viewport).map(|shown| Arc::clone(&shown.laid)),
     };
     let place = |size: Vec2| {
         if tip.names_all {
@@ -1361,10 +1365,10 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, at: 
             let above_axis = anchor.bottom() - size.y;
             origin.y = origin.y.min(above_axis.max(viewport.top() + c.text_tooltip_edge));
         }
-        shown.map_or(origin, |shown| shown.glided(ctx, kit, origin))
+        shown.as_ref().map_or(origin, |shown| shown.glided(ctx, kit, origin))
     };
     let hosted = crate::menu::surface(ctx, &on, &shape, PopoverScope::opened(shown.is_none(), false), opacity, place, |m| card.draw(m, width, room.width()));
-    ctx.data_mut(|data| data.insert_temp(shown_key, CardShown { started, frame: frame_nr, within, at: hosted.rect.min }));
+    ctx.data_mut(|data| data.insert_temp(shown_key, CardShown { started, frame: frame_nr, within, at: hosted.rect.min, card, width, viewport, laid: hosted.laid }));
     if track {
         ctx.data_mut(|data| data.insert_temp(held_key, (width, frame_nr, within)));
     }
