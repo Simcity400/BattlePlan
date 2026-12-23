@@ -78,6 +78,9 @@ pub struct WebpLoop {
     at_ms: i32,
 }
 
+// SAFETY: libwebp's encoder and picture own the memory they point to and keep nothing for the thread that made them, and only one thread at a time has the loop.
+unsafe impl Send for WebpLoop {}
+
 fn webp_error(error: webp_animation::Error) -> io::Error {
     io::Error::other(format!("The WebP encoder refused the loop: {error:?}"))
 }

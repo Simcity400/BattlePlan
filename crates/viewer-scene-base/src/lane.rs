@@ -85,12 +85,12 @@ impl<T: Send + 'static> Lane<T> {
         if self.worker.is_none() && !self.refused {
             let (jobs, inbox) = mpsc::channel::<Job<T>>();
             let (finished, done) = mpsc::channel();
-            let name = self.name;
+            let (name, class) = (self.name, viewer_runtime::worker_priority::calling());
             let spawned = thread::Builder::new()
                 .name(self.name.to_owned())
                 .spawn_carried(move || {
                     let _cost = replay_frame::cpu::scope(name, Some("lane"));
-                    viewer_runtime::worker_priority::frame_priority();
+                    viewer_runtime::worker_priority::enter(class);
                     while let Ok(job) = inbox.recv() {
                         if finished.send(catch_unwind(AssertUnwindSafe(job))).is_err() {
                             return;

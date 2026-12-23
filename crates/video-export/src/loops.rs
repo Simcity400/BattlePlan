@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::gif_loop::GifLoop;
@@ -10,6 +11,19 @@ use crate::webp_loop::WebpLoop;
 pub enum Encoding {
     Gif { colours: u32 },
     Webp { quality: f32, frame_bytes: Option<usize> },
+}
+
+pub const GIF_THREADS: usize = 4;
+const WEBP_BYTES_A_PIXEL: usize = 28;
+
+impl Encoding {
+    pub fn held_bytes(self, size: [u32; 2], threads: usize) -> u64 {
+        let bytes_a_pixel = match self {
+            Encoding::Gif { .. } => crate::gif_loop::bytes_a_pixel(threads),
+            Encoding::Webp { .. } => WEBP_BYTES_A_PIXEL,
+        };
+        u64::from(size[0]) * u64::from(size[1]) * bytes_a_pixel as u64
+    }
 }
 
 struct Counted<W> {
@@ -40,22 +54,22 @@ pub struct Encoder<W: Write> {
 }
 
 impl<W: Write> Encoder<W> {
-    pub fn new(output: W, size: [u32; 2], fps: u32, encoding: Encoding) -> io::Result<Self> {
+    pub fn new(output: W, size: [u32; 2], fps: u32, encoding: Encoding, threads: usize) -> io::Result<Self> {
         let output = Counted { output, bytes: 0 };
         let writer = match encoding {
-            Encoding::Gif { colours } => Writer::Gif(GifLoop::new(output, size, fps, colours, colours > crate::size_plan::SMALLEST_PALETTE)?),
+            Encoding::Gif { colours } => Writer::Gif(GifLoop::new(output, size, fps, colours, colours > crate::size_plan::SMALLEST_PALETTE, threads)?),
             Encoding::Webp { quality, frame_bytes } => Writer::Webp(Box::new(WebpLoop::new(size, fps, quality, frame_bytes)?), output),
         };
         Ok(Self { writer, size })
     }
 
-    pub fn push_rgba(&mut self, pixels: &[u8], stop: &AtomicBool) -> io::Result<()> {
+    pub fn push_rgba(&mut self, pixels: Arc<Vec<u8>>, stop: &AtomicBool) -> io::Result<()> {
         if stop.load(Ordering::Acquire) {
             return Err(cancelled());
         }
         match &mut self.writer {
             Writer::Gif(gif) => gif.push_rgba(pixels),
-            Writer::Webp(webp, _) => webp.push_rgba(pixels),
+            Writer::Webp(webp, _) => webp.push_rgba(&pixels),
         }
     }
 
@@ -63,19 +77,17 @@ impl<W: Write> Encoder<W> {
         let too_large = || io::Error::new(io::ErrorKind::InvalidInput, "The loop's frame data is too large to address");
         let bytes = u64::from(from[0]).checked_mul(u64::from(from[1])).and_then(|n| n.checked_mul(4)).ok_or_else(too_large)?;
         let frame_len = usize::try_from(bytes).map_err(|_| too_large())?;
-        let mut pixels = Vec::new();
         for index in order {
             if stop.load(Ordering::Acquire) {
                 return Err(cancelled());
             }
             source.seek(SeekFrom::Start(bytes.checked_mul(u64::from(index)).ok_or_else(too_large)?))?;
-            pixels.resize(frame_len, 0);
+            let mut pixels = vec![0; frame_len];
             source.read_exact(&mut pixels)?;
-            if from == self.size {
-                self.push_rgba(&pixels, stop)?;
-            } else {
-                self.push_rgba(&shrink(&pixels, from, self.size), stop)?;
+            if from != self.size {
+                pixels = shrink(&pixels, from, self.size);
             }
+            self.push_rgba(Arc::new(pixels), stop)?;
         }
         Ok(())
     }

@@ -90,6 +90,14 @@ pub fn frame_priority() {
     enter(Class::Frame);
 }
 
+pub fn calling() -> Class {
+    match current_priority() {
+        Some(priority) if priority < Class::Normal.level() => Class::Worker,
+        Some(priority) if priority == Class::Normal.level() => Class::Normal,
+        _ => Class::Frame,
+    }
+}
+
 pub(crate) fn current_priority() -> Option<i32> {
     #[cfg(windows)]
     {

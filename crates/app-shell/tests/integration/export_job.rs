@@ -32,6 +32,24 @@ fn child_role_entry() {
         }
         std::process::exit(code);
     }
+    if std::env::var_os(ROLE).is_some_and(|role| role == "mf-worker-that-fails-its-test") {
+        std::process::exit(serve_all_but_the_test());
+    }
+}
+
+fn serve_all_but_the_test() -> i32 {
+    use std::io::Read;
+
+    let mut input = std::io::stdin().lock();
+    let mut open = vec![0; 5];
+    input.read_exact(&mut open).unwrap();
+    let length = u32::from_le_bytes(open[1..5].try_into().unwrap()) as usize;
+    open.resize(5 + length, 0);
+    input.read_exact(&mut open[5..]).unwrap();
+    if String::from_utf8_lossy(&open).contains(".probe.mp4") {
+        return 1;
+    }
+    i32::from(video_export::mf_worker::serve(std::io::Cursor::new(open).chain(input), std::io::stdout().lock()).is_err())
 }
 
 fn worker() -> WorkerCommand {
@@ -608,11 +626,20 @@ fn a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_st
     let refused = app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().expect("the command line refuses a 2160p video through FFmpeg");
     assert!(refused.starts_with("A 3840 × 2160 export through FFmpeg needs about ") && refused.ends_with("2560 × 1440 fits"), "{refused}");
     assert_eq!((lab.devices, lab.workers), (0, 0), "refused before any graphics device or encoder worker");
+
+    let settings = Settings { export_backend: app_state::settings::ExportBackend::MediaFoundation, ..Settings::default() };
+    std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+    for (size, workers) in [("3840x1868", 1), ("3840x1870", 0)] {
+        let args = command(&["export", "--recording", &path_text, "--target", "map", "--from-hour", "10", "--to-hour", "12", "--size", size, "--data", &data_text, "--out", &out_text]);
+        let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
+        let stopped = app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().expect("this test has no graphics device");
+        assert_eq!((lab.workers, stopped.contains(" of memory, over ")), (workers, workers == 0), "the largest map through Media Foundation that fits one frame at a time is let in, the next is not: {size}: {stopped}");
+    }
 }
 
 #[test]
 fn a_2160p_page_video_through_media_foundation_peaks_within_what_its_admission_counts() {
-    use app_capture::capture::{ExportMedia, estimate_export, query_allocator_commitment};
+    use app_capture::capture::{ExportMedia, FRAMES_IN_FLIGHT, estimate_holding, query_allocator_commitment};
 
     struct Peaks {
         device: wgpu::Device,
@@ -651,7 +678,7 @@ fn a_2160p_page_video_through_media_foundation_peaks_within_what_its_admission_c
     let done = app_shell::export::run(&run, &mut peaks).unwrap_or_else(|stopped| panic!("{}", stopped.why()));
     assert_eq!((done.size, done.frames, done.samples), ([3840, 2160], 10, Some(10)), "the 2160p page encodes its 10 frames");
     let encoder: u64 = std::fs::read_to_string(&peak).unwrap().parse().unwrap();
-    let counted = estimate_export([3840, 2160], ExportMedia::Video(video_export::Backend::MediaFoundation), 2, 0).phases[0];
+    let counted = estimate_holding([3840, 2160], ExportMedia::Video(video_export::Backend::MediaFoundation), (2, 0), FRAMES_IN_FLIGHT).phases[0];
     println!("4K_PAGE_JOB backend={:?} encoder_peak_private={encoder} gpu_allocated_before={before:?} gpu_allocated_peak={} counted={counted:?}", done.backend, peaks.gpu);
     assert!(encoder <= counted.children_private_bytes, "the encoder's peak of {encoder} bytes is over the {} admission counts", counted.children_private_bytes);
     if let Some(before) = before {
@@ -830,4 +857,42 @@ fn a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the
         assert!(from_cli.hashes.raw.is_empty());
         assert_eq!(dir.names(), ["campaign.battleplan"], "nothing was published and no stage is left");
     }
+}
+
+#[test]
+fn a_video_whose_encoder_fails_its_test_ends_with_the_encoder_s_reason_and_leaves_the_file_that_was_there() {
+    #[cfg(windows)]
+    let media_foundation = video_export::mf::probe().map(drop);
+    #[cfg(not(windows))]
+    let media_foundation: Result<(), String> = Err("Windows Media Foundation is only available on Windows".to_owned());
+    if let Err(why) = media_foundation {
+        println!("not run: {why}");
+        return;
+    }
+    let _serial = common::recording_readers();
+    let dir = Scratch::new("test-refused");
+    let path = dir.recording();
+    let out = dir.0.join("clip.mp4");
+    std::fs::write(&out, b"existing export bytes").unwrap();
+    let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+    let (recording, reader) = admit(&path);
+    let mut recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), video(10, 39), &out), &document(), &recording, &reader).unwrap();
+    recipe.inputs.backend = video_export::BackendChoice::MediaFoundation;
+    let mut worker = worker();
+    worker.env = vec![(ROLE.into(), "mf-worker-that-fails-its-test".into())];
+    let (control, shared, gpu_device) = (Control::default(), published(&path), device(&gpu));
+    let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: Some(worker), control: &control, work: Work { job: 60, generation: 1 } };
+    let mut stages = Stages::default();
+    match app_shell::export::run(&run, &mut stages) {
+        Err(Stopped::Failed { why, fault, partial }) => {
+            assert!(why.contains("the encoder worker exited before it started"), "{why}");
+            assert_eq!(fault, app_shell::export::Fault::Encoder);
+            assert!(partial.is_none(), "an encoder that cannot finish a file offers no partial one");
+        }
+        Err(Stopped::Cancelled) => panic!("nobody cancelled the export"),
+        Ok(done) => panic!("the export trusted an encoder that failed its test: {}", done.path.display()),
+    }
+    assert!(stages.reached.iter().all(|(stage, _)| *stage != Stage::Encode), "no frame went to an encoder that failed its test: {:?}", stages.reached);
+    assert_eq!(std::fs::read(&out).unwrap(), b"existing export bytes", "the file that was there stays");
+    assert_eq!(dir.names(), ["campaign.battleplan", "clip.mp4"], "no staged file, test file or sidecar is left");
 }
