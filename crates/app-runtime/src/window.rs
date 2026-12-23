@@ -337,6 +337,9 @@ fn fit(surface: &mut wgpu::Surface<'static>, drawable: &Drawable, gpu: &Gpu, (si
     let set_up = default.and_then(|default| {
         viewer::embed::configure(surface, gpu.device(), &wgpu::SurfaceConfiguration { usage, format: gpu.format, present_mode: crate::shell::present_mode(vsync), view_formats: vec![], ..default })
     });
+    if gpu.lost().is_some() {
+        return Ok(false);
+    }
     let Err(why) = set_up else {
         state.set_up();
         return Ok(true);
@@ -1099,7 +1102,9 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 let dt = frame_elapsed(&mut last, Instant::now());
                 driver.wait -= dt;
                 let want = (state.size, shell.vsync());
-                if state.visible() && configured != Some(want) {
+                if !state.visible() {
+                    lost.set_up();
+                } else if configured != Some(want) {
                     configured = fit_main(&mut surface, &drawable, shell.gpu(), want, &mut lost)?;
                 }
                 let visible = state.visible() && configured.is_some();
@@ -1200,13 +1205,11 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 let (old, prev_shared) = shell.replace_gpu(gpu, None)?;
                 let next_instance = shell.gpu().instance().clone();
                 surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
-                lost.set_up();
                 configured = fit_main(&mut surface, &drawable, shell.gpu(), (state.size, shell.vsync()), &mut lost)?;
                 started_anew(shell.gpu(), &mut lost).map_err(|why| format!("The window can’t be drawn any more: {why}"))?;
                 if let Some(held) = popped.as_mut()
                     && let Err(why) = next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|surface| {
                         held.surface = surface;
-                        held.lost.set_up();
                         fit_popout(held, shell.gpu())?;
                         started_anew(shell.gpu(), &mut held.lost).map_err(|why| format!("{}: {why}", crate::map::POPOUT_STOPPED))
                     })
