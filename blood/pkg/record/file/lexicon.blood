@@ -1,0 +1,23 @@
+/// The words of a run's standings and missing cells, by number.
+namespace record.file
+
+const LEXICON: str = "a lexicon block"
+
+pub fn Container.lexicon(container: Container, directory: RunDirectory, mut unpacker: Unpacker) -> Vec<str> needs { Reading } fails { Refused } {
+    let words: Vec<str> = []
+    for extent in directory.lexicon { read_words_onto(container.section(extent, mut unpacker)?, mut words)? }
+    words
+}
+
+fn read_words_onto(raw: [u8], mut words: Vec<str>) fails { Refused } {
+    let c = open_section(.Lexicon, raw)?
+    let first = c.count()?
+    if first != words.len() { fail damaged(LEXICON, "starts at string $first, not ${words.len()}") }
+    for _ in 0..c.count()? {
+        words.push(std.text.from_utf8_slice(c.blob()?) catch {
+            std.Malformed { .. } => fail damaged(LEXICON, "holds text that is not UTF-8")
+            _ => ?
+        })
+    }
+    c.finish(LEXICON)?
+}
