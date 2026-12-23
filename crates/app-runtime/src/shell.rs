@@ -5122,7 +5122,7 @@ impl Shell {
         if !self.details_shown() {
             Vec::new()
         } else if clock_runs_on && playing {
-            let opening = self.app.details().waiting().is_some() || self.battles.animating();
+            let opening = self.app.details().waiting().is_some() || self.battles.opening() || self.games.opening() || self.leaders.opening() || self.reader_windows.opening();
             opening.then(|| OPENING.to_owned()).into_iter().collect()
         } else {
             self.windows_unfinished()
@@ -5460,7 +5460,9 @@ impl Shell {
         if !self.details_shown() {
             return;
         }
-        let unseen: Vec<_> = self.app.details().windows().iter().filter(|window| !window.seen).map(|window| (window.id, self.ready(window), window.late)).collect();
+        let pressing = self.app.input().holder(crate::input::POINTER).is_some();
+        let ready = |window: &app_state::details::Window| self.ready(window) && !(pressing && !self.games.replaced(self.app.details(), window.id).is_empty());
+        let unseen: Vec<_> = self.app.details().windows().iter().filter(|window| !window.seen).map(|window| (window.id, ready(window), window.late)).collect();
         self.routing.awaited.retain(|id, _| unseen.iter().any(|(unseen, ..)| unseen == id));
         for (id, ready, late) in unseen {
             if ready {

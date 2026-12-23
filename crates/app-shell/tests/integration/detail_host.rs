@@ -374,6 +374,38 @@ fn a_game_window_is_seen_once_its_picture_fits_it_and_is_not_there_for_anybody_b
 }
 
 #[test]
+fn a_larger_game_window_that_replaces_one_at_the_edge_lies_in_the_view() {
+    app_shell::install();
+    let view = Area::new(0.0, 40.0, 1280.0, 760.0);
+    let mut bench = Bench::new(view, 1.0);
+    let blank = |bench: &Bench, size| {
+        let gpu = &bench.gpu.map;
+        Arc::new(viewer_window_host::Composition::blank(&gpu.device, &gpu.queue, size).unwrap())
+    };
+    let mut games = Games::default();
+    let mut open = |bench: &mut Bench, subject: &str, picture: &Arc<viewer_window_host::Composition>| {
+        bench.details.step(DetailsEvent::Open(Opening { endpoint: game::DESIGNER.into(), fit: Fit::Centred, size: (960.0, 720.0), ..opening(subject, Area::new(100.0, 100.0, 40.0, 20.0)) }));
+        for _ in 0..6 {
+            for job in game_frame(bench, &mut games) {
+                assert!(games.composed(game::Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Ok(Arc::clone(picture)) }));
+            }
+        }
+        let [window] = bench.details.windows() else { panic!("one designer is open") };
+        assert!(window.seen);
+        (window.id, window.rect)
+    };
+    let (small, large) = (blank(&bench, [960, 720]), blank(&bench, [1280, 720]));
+    let (first, _) = open(&mut bench, "small", &small);
+    bench.details.step(DetailsEvent::Drag { id: first, dx: 400.0, dy: 0.0 });
+    let edge = bench.details.window(first).unwrap().rect;
+    assert!(edge.right() > view.right(), "the first one hangs over the edge: {edge:?}");
+    let (_, same) = open(&mut bench, "as small", &small);
+    assert_eq!(same, edge, "one of the same size takes its place as it is");
+    let (_, larger) = open(&mut bench, "large", &large);
+    assert_eq!((larger.x, larger.w, larger.h), (0.0, 1280.0, 720.0), "a larger one is moved into the view");
+}
+
+#[test]
 fn a_game_window_opened_while_time_plays_is_seen_with_its_first_whole_answer_and_never_with_a_picture_that_does_not_fit() {
     app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1920.0, 1000.0), 1.5);

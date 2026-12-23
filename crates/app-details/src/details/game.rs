@@ -1195,7 +1195,7 @@ impl Games {
             let rect = logical.and_then(|logical| snug(logical, place, details.viewport())).unwrap_or(place);
             if rect != window.rect {
                 steps.push(Step::Resize { id: window.id, rect });
-                if old.is_some() {
+                if old.is_some_and(|old| (rect.w, rect.h) == (old.rect.w, old.rect.h)) {
                     let fitted = details.fits(rect);
                     steps.push(Step::Move { id: window.id, dx: rect.x - fitted.x, dy: rect.y - fitted.y });
                 }
@@ -1340,6 +1340,10 @@ impl Games {
 
     pub fn waiting(&self) -> bool {
         self.held.values().any(|held| held.asked.is_some())
+    }
+
+    pub fn opening(&self) -> bool {
+        self.held.values().any(|held| held.shown.is_none() && held.refused.is_none() && held.failed.is_none())
     }
 
     pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {

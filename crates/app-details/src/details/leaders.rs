@@ -723,6 +723,10 @@ impl Leaders {
         accepted
     }
 
+    pub fn opening(&self) -> bool {
+        self.held.iter().any(|(id, held)| matches!(showing(&self.reads, held, *id), None | Some(Read::Loading)))
+    }
+
     pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.held.iter().filter(|(id, held)| matches!(self.reads.get(&held.read_key(**id)), None | Some(Read::Loading))).map(|_| "a commander's dossier is being read")
     }

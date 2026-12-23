@@ -1433,6 +1433,11 @@ impl Battles {
         self.held.values().any(|held| held.clock.as_ref().is_some_and(Local::playing))
     }
 
+    pub fn opening(&self) -> bool {
+        let unlinked = |held: &Held| matches!(held.link, Link::Wanted | Link::Asked);
+        self.animating() || self.held.values().any(|held| unlinked(held) || held.wants_view() && !held.failed && held.presented.is_none())
+    }
+
     pub fn animating(&self) -> bool {
         !self.closing.is_empty() || self.held.values().any(Held::animating)
     }
