@@ -1,0 +1,10 @@
+/// The game's shaders: their files, their HLSL, and SPIR-V that counts as Direct3D does.
+Package {
+    name: "shade"
+    caps: [.Fs]
+    ffi: Ffi {
+        // The compiler is a library of its own, called through its COM tables.
+        symbols: ["LoadLibraryW", "GetProcAddress", "@indirect"]
+    }
+    deps: [Dep { name: "wgpu", allow_ffi: true }]
+}
