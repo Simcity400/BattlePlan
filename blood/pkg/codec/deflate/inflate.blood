@@ -13,10 +13,408 @@ pub struct Step {
     pub going: bool
 }
 
-/// A raw deflate stream that is unpacked piece by piece.
-pub struct Inflate { priv done: bool }
+/// Where a stream waits between two calls. The names are miniz_oxide's.
+@derive(Copy, Eq)
+priv enum State {
+    ReadBlockHeader, BlockTypeNoCompression, RawHeader, RawReadFirstByte, RawStoreFirstByte, RawCopy
+    ReadTableSizes, ReadCodeSizeSizes, ReadCodeSizes, ReadExtraBitsCodeSize
+    DecodeLitlen, WriteSymbol, ReadExtraBitsLitlen, DecodeDistance, ReadExtraBitsDistance, WriteMatch
+    BlockDone, DoneForever, Damaged
+}
 
-pub fn Inflate.new() -> Inflate { sys.missing() }
+@derive(Copy, Eq)
+priv enum Pause { Input, Output, Done, Failed }
+
+/// A raw deflate stream that is unpacked piece by piece.
+pub struct Inflate {
+    /// The last 32 KiB of output, written round and round.
+    priv window: Vec<u8>
+    priv at: u64
+    /// Bytes from `at` on that no output has taken yet.
+    priv waiting: u64
+    priv last: Pause
+    priv state: State
+    priv bits: u64
+    priv count: u64
+    priv counter: u64
+    priv distance: u64
+    priv extra: u64
+    priv last_block: bool
+    /// Numbers read before the codes: how many sizes there are of each kind, or a stored block's header.
+    priv sizes: [u64; 3]
+    priv header: u32
+    priv lengths: Vec<u8>
+    priv literals: Table
+    priv distances: Table
+    priv code_sizes: Table
+}
+
+pub fn Inflate.new() -> Inflate {
+    Inflate {
+        window: Vec.filled(WINDOW, 0), at: 0, waiting: 0, last: .Input
+        state: .ReadBlockHeader, bits: 0, count: 0, counter: 0, distance: 0, extra: 0, last_block: false
+        sizes: [0, 0, 0], header: 0, lengths: Vec.filled(512, 0)
+        literals: Table.new(), distances: Table.new(), code_sizes: Table.new()
+    }
+}
 
 /// Unpacks as much of `input` as fits into `out`.
-pub fn Inflate.step(mut inflate: Inflate, input: [u8], mut out: [u8]) -> Step { sys.missing() }
+pub fn Inflate.step(mut inflate: Inflate, input: [u8], mut out: [u8]) -> Step {
+    if inflate.last == .Failed { return Step { taken: 0, made: 0, going: false } }
+    if inflate.waiting != 0 {
+        let made = inflate.hand_out(mut out, 0)
+        return Step { taken: 0, made, going: inflate.last != .Done || inflate.waiting != 0 }
+    }
+    let taken: u64 = 0
+    let made: u64 = 0
+    loop {
+        let start = inflate.at
+        inflate.last = inflate.run(input, mut taken)
+        inflate.waiting = inflate.at - start
+        inflate.at = start
+        let more = inflate.hand_out(mut out, made)
+        made += more
+        if inflate.last == .Failed || (inflate.last == .Input && input.is_empty()) { return Step { taken, made, going: false } }
+        if inflate.last == .Done || taken == input.len() || made == out.len() || inflate.waiting != 0 {
+            return Step { taken, made, going: inflate.last != .Done || inflate.waiting != 0 }
+        }
+    }
+}
+
+/// Moves what waits to `out` from `made` on, as far as it fits.
+priv fn Inflate.hand_out(mut inflate: Inflate, mut out: [u8], made: u64) -> u64 {
+    let count = std.num.min(inflate.waiting, out.len() - made)
+    for i in 0..count { out[made + i] = inflate.window[inflate.at + i] }
+    inflate.waiting -= count
+    inflate.at = (inflate.at + count) & WINDOW_MASK
+    count
+}
+
+/// Goes on until the input is used up, the window's end is reached or the stream ends. `at` moves on.
+priv fn Inflate.run(mut inflate: Inflate, input: [u8], mut taken: u64) -> Pause {
+    let from = taken
+    let pause = inflate.go_on(input, mut taken)
+    if pause == .Input { return if inflate.at == WINDOW { .Output } else { .Input } }
+    // Whole bytes that were read ahead go back, but only those of this call.
+    let back = std.num.min(inflate.count >> 3, taken - from)
+    taken -= back
+    inflate.count -= back << 3
+    inflate.bits &= (1u64 << inflate.count) - 1
+    pause
+}
+
+/// Reads bytes until `count` bits are there. False when the input ends first.
+@inline
+priv fn Inflate.need(mut inflate: Inflate, count: u64, input: [u8], mut taken: u64) -> bool {
+    while inflate.count < count {
+        if taken == input.len() { return false }
+        inflate.bits |= input[taken].to_u64() << inflate.count
+        inflate.count += 8
+        taken += 1
+    }
+    true
+}
+
+@inline
+priv fn Inflate.take_bits(mut inflate: Inflate, count: u64) -> u64 {
+    let bits = inflate.bits & ((1u64 << count) - 1)
+    inflate.bits >>= count
+    inflate.count -= count
+    bits
+}
+
+/// The next symbol of a table, or none when the input ends first.
+@inline
+priv fn Inflate.symbol(mut inflate: Inflate, kind: u8, input: [u8], mut taken: u64) -> Option<u64> {
+    loop {
+        let (symbol, length) = match kind {
+            0 => inflate.literals.find(inflate.bits, inflate.count)
+            1 => inflate.distances.find(inflate.bits, inflate.count)
+            _ => inflate.code_sizes.find(inflate.bits, inflate.count)
+        }
+        if length != 0 {
+            inflate.bits >>= length
+            inflate.count -= length
+            return .Some(symbol)
+        }
+        if taken == input.len() { return .None }
+        inflate.bits |= input[taken].to_u64() << inflate.count
+        inflate.count += 8
+        taken += 1
+    }
+}
+
+priv fn Inflate.go_on(mut z: Inflate, input: [u8], mut taken: u64) -> Pause {
+    loop {
+        match z.state {
+            .ReadBlockHeader => {
+                if !z.need(3, input, mut taken) { return .Input }
+                z.last_block = z.take_bits(1) == 1
+                match z.take_bits(2) {
+                    0 => z.state = .BlockTypeNoCompression
+                    1 => {
+                        for i in 0..288u64 { z.lengths[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 } }
+                        for i in 288..320u64 { z.lengths[i] = 5 }
+                        z.sizes = [288, 32, 0]
+                        z.state = z.build()
+                    }
+                    2 => {
+                        z.counter = 0
+                        z.state = .ReadTableSizes
+                    }
+                    _ => z.state = .Damaged
+                }
+            }
+            .BlockTypeNoCompression => {
+                let _ = z.take_bits(z.count & 7)
+                z.counter = 0
+                z.header = 0
+                z.state = .RawHeader
+            }
+            .RawHeader => {
+                if z.counter < 4 {
+                    if !z.need(8, input, mut taken) { return .Input }
+                    let byte = z.take_bits(8).to_u32()
+                    z.header |= byte << (z.counter * 8).to_u32()
+                    z.counter += 1
+                } else {
+                    z.counter = (z.header & 0xffff).to_u64()
+                    z.state = if z.header >> 16 != (~z.header & 0xffff) { .Damaged } else if z.counter == 0 { .BlockDone } else if z.count != 0 { .RawReadFirstByte } else { .RawCopy }
+                }
+            }
+            .RawReadFirstByte => {
+                if !z.need(8, input, mut taken) { return .Input }
+                z.distance = z.take_bits(8)
+                z.state = .RawStoreFirstByte
+            }
+            .RawStoreFirstByte => {
+                if z.at == WINDOW { return .Output }
+                z.window[z.at] = z.distance.to_u8()
+                z.at += 1
+                z.counter -= 1
+                z.state = if z.counter == 0 || z.count == 0 { .RawCopy } else { .RawReadFirstByte }
+            }
+            .RawCopy => {
+                if z.counter == 0 {
+                    z.state = .BlockDone
+                    continue
+                }
+                if z.at == WINDOW { return .Output }
+                let count = std.num.min(std.num.min(WINDOW - z.at, input.len() - taken), z.counter)
+                if count == 0 { return .Input }
+                sys.bytes.copy(mut z.window.slice_mut(z.at, z.at + count), input[taken..taken + count])
+                z.at += count
+                taken += count
+                z.counter -= count
+            }
+            .ReadTableSizes => {
+                if z.counter < 3 {
+                    let count: u64 = if z.counter == 2 { 4 } else { 5 }
+                    if !z.need(count, input, mut taken) { return .Input }
+                    let size = z.take_bits(count)
+                    z.sizes[z.counter] = size + (if z.counter == 0 { 257 } else if z.counter == 1 { 1 } else { 4 })
+                    z.counter += 1
+                } else {
+                    for i in 0..19u64 { z.lengths[i] = 0 }
+                    z.counter = 0
+                    z.state = if z.sizes[0] <= 286 && z.sizes[1] <= 30 { .ReadCodeSizeSizes } else { .Damaged }
+                }
+            }
+            .ReadCodeSizeSizes => {
+                if z.counter < z.sizes[2] {
+                    if !z.need(3, input, mut taken) { return .Input }
+                    let size = z.take_bits(3).to_u8()
+                    z.lengths[ORDER[z.counter].to_u64()] = size
+                    z.counter += 1
+                } else {
+                    z.counter = 0
+                    z.state = if z.code_sizes.build(z.lengths[..19], false) { .ReadCodeSizes } else { .Damaged }
+                }
+            }
+            .ReadCodeSizes => {
+                if z.counter < z.sizes[0] + z.sizes[1] {
+                    let .Some(symbol) = z.symbol(2, input, mut taken) else { return .Input }
+                    if symbol < 16 {
+                        z.lengths[z.counter] = symbol.to_u8()
+                        z.counter += 1
+                    } else if symbol == 16 && z.counter == 0 {
+                        z.state = .Damaged
+                    } else {
+                        z.distance = symbol
+                        z.extra = if symbol == 16 { 2 } else if symbol == 17 { 3 } else { 7 }
+                        z.state = .ReadExtraBitsCodeSize
+                    }
+                } else {
+                    z.state = if z.counter == z.sizes[0] + z.sizes[1] { z.build() } else { .Damaged }
+                }
+            }
+            .ReadExtraBitsCodeSize => {
+                if !z.need(z.extra, input, mut taken) { return .Input }
+                let times = z.take_bits(z.extra) + (if z.distance == 18 { 11 } else { 3 })
+                let size = if z.distance == 16 { z.lengths[z.counter - 1] } else { 0 }
+                for i in z.counter..z.counter + times { z.lengths[i] = size }
+                z.counter += times
+                z.state = .ReadCodeSizes
+            }
+            .DecodeLitlen => {
+                let .Some(symbol) = z.symbol(0, input, mut taken) else { return .Input }
+                z.counter = symbol
+                if symbol < 256 {
+                    z.state = .WriteSymbol
+                } else if symbol == 256 {
+                    z.state = .BlockDone
+                } else if symbol > 285 {
+                    z.state = .Damaged
+                } else {
+                    let (base, extra) = LENGTHS[symbol - 257]
+                    z.counter = base
+                    z.extra = extra
+                    z.state = if extra != 0 { .ReadExtraBitsLitlen } else { .DecodeDistance }
+                }
+            }
+            .WriteSymbol => {
+                if z.at == WINDOW { return .Output }
+                z.window[z.at] = z.counter.to_u8()
+                z.at += 1
+                z.state = .DecodeLitlen
+            }
+            .ReadExtraBitsLitlen => {
+                if !z.need(z.extra, input, mut taken) { return .Input }
+                let more = z.take_bits(z.extra)
+                z.counter += more
+                z.state = .DecodeDistance
+            }
+            .DecodeDistance => {
+                let .Some(symbol) = z.symbol(1, input, mut taken) else { return .Input }
+                if symbol > 29 {
+                    z.state = .Damaged
+                } else {
+                    let (base, extra) = DISTANCES[symbol]
+                    z.distance = base
+                    z.extra = extra
+                    z.state = if extra != 0 { .ReadExtraBitsDistance } else { .WriteMatch }
+                }
+            }
+            .ReadExtraBitsDistance => {
+                if !z.need(z.extra, input, mut taken) { return .Input }
+                let more = z.take_bits(z.extra)
+                z.distance += more
+                z.state = .WriteMatch
+            }
+            .WriteMatch => {
+                let count = std.num.min(z.counter, WINDOW - z.at)
+                let source = z.at + WINDOW - z.distance
+                for i in 0..count { z.window[z.at + i] = z.window[(source + i) & WINDOW_MASK] }
+                z.at += count
+                z.counter -= count
+                if z.counter != 0 { return .Output }
+                z.state = .DecodeLitlen
+            }
+            .BlockDone => {
+                if z.last_block {
+                    let _ = z.take_bits(z.count & 7)
+                    z.state = .DoneForever
+                } else {
+                    z.state = .ReadBlockHeader
+                }
+            }
+            .DoneForever => return .Done
+            .Damaged => return .Failed
+        }
+    }
+}
+
+/// The codes of the block, whose sizes lie one behind the other.
+priv fn Inflate.build(mut z: Inflate) -> State {
+    let literals = z.sizes[0]
+    let all = literals + z.sizes[1]
+    if z.distances.build(z.lengths[literals..all], true) && z.literals.build(z.lengths[..literals], true) { .DecodeLitlen } else { .Damaged }
+}
+
+/// A code to look up. Codes of up to ten bits are found at once, longer ones by counting.
+struct Table { fast: Vec<u16>, counts: [u32; 16], symbols: Vec<u16> }
+
+/// What a bit that no code uses stands for: a symbol that is never valid.
+priv const NO_CODE: u16 = 1 << 9 | 286
+
+fn Table.new() -> Table { Table { fast: Vec.filled(1024, NO_CODE), counts: [0; 16], symbols: Vec.filled(288, 0) } }
+
+/// False when the sizes don't make a whole code. `loose` lets a code of a single bit be half empty, or a code be empty.
+fn Table.build(mut t: Table, sizes: [u8], loose: bool) -> bool {
+    t.counts = [0; 16]
+    for size in sizes { t.counts[size.to_u64()] += 1 }
+    t.counts[0] = 0
+    let room: i64 = 1
+    let longest: u64 = 0
+    for length in 1..16u64 {
+        room = room * 2 - t.counts[length].to_i64()
+        if room < 0 { return false }
+        if t.counts[length] > 0 { longest = length }
+    }
+    if room != 0 && !(loose && longest <= 1) { return false }
+    let next: [u32; 17] = [0; 17]
+    let first: [u32; 17] = [0; 17]
+    let code: u32 = 0
+    let place: u32 = 0
+    for length in 1..16u64 {
+        next[length] = code
+        first[length] = place
+        code = (code + t.counts[length]) << 1
+        place += t.counts[length]
+    }
+    std.slice.fill(mut t.fast, NO_CODE)
+    for symbol in 0..sizes.len() {
+        let size = sizes[symbol].to_u64()
+        if size == 0 { continue }
+        t.symbols[first[size].to_u64()] = symbol.to_u16()
+        first[size] += 1
+        let at = (next[size].to_u16().reverse_bits() >> (16 - size).to_u16()).to_u64()
+        next[size] += 1
+        if size <= 10 {
+            while at < 1024 {
+                t.fast[at] = (size << 9 | symbol).to_u16()
+                at += 1u64 << size
+            }
+        } else {
+            t.fast[at & 1023] = 0
+        }
+    }
+    true
+}
+
+/// The symbol at the front of `bits` and its size, which is 0 when `count` bits are too few to tell.
+@inline
+fn Table.find(t: Table, bits: u64, count: u64) -> (u64, u64) {
+    let entry = t.fast[bits & 1023].to_u64()
+    if entry != 0 {
+        let size = entry >> 9
+        return if size <= count { (entry & 511, size) } else { (0, 0) }
+    }
+    t.find_long(bits, count)
+}
+
+priv fn Table.find_long(t: Table, bits: u64, count: u64) -> (u64, u64) {
+    let code: u64 = 0
+    let first: u64 = 0
+    let place: u64 = 0
+    for size in 1..=std.num.min(count, 15) {
+        code = code << 1 | (bits >> (size - 1) & 1)
+        let used = t.counts[size].to_u64()
+        if code < first + used { return (t.symbols[place + code - first].to_u64(), size) }
+        place += used
+        first = (first + used) << 1
+    }
+    (0, 0)
+}
+
+/// The shortest length of each symbol from 257 on, and how many more bits tell it exactly.
+priv const LENGTHS: [(u64, u64); 29] = [
+    (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 0), (11, 1), (13, 1), (15, 1), (17, 1), (19, 2), (23, 2), (27, 2),
+    (31, 2), (35, 3), (43, 3), (51, 3), (59, 3), (67, 4), (83, 4), (99, 4), (115, 4), (131, 5), (163, 5), (195, 5), (227, 5), (258, 0),
+]
+/// The same for distances.
+priv const DISTANCES: [(u64, u64); 30] = [
+    (1, 0), (2, 0), (3, 0), (4, 0), (5, 1), (7, 1), (9, 2), (13, 2), (17, 3), (25, 3), (33, 4), (49, 4), (65, 5), (97, 5), (129, 6),
+    (193, 6), (257, 7), (385, 7), (513, 8), (769, 8), (1025, 9), (1537, 9), (2049, 10), (3073, 10), (4097, 11), (6145, 11),
+    (8193, 12), (12_289, 12), (16_385, 13), (24_577, 13),
+]

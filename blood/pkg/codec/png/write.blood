@@ -132,7 +132,7 @@ priv fn apply_filter(filter: u8, above: [u8], line: [u8], pixel: u64, mut out: [
 
 /// Of the bytes left, above, and above left the one nearest to left + above - above left.
 @inline
-priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let from_c = b.to_i32() - c.to_i32()
     let from_b = a.to_i32() - c.to_i32()
     let pa = from_c.abs()

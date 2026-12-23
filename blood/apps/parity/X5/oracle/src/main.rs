@@ -49,8 +49,13 @@ fn option<'a>(arg: &'a str, name: &str) -> Option<&'a str> {
     arg.split(',').find_map(|part| part.strip_prefix(name)).and_then(|rest| if rest.is_empty() { Some("") } else { rest.strip_prefix('=') })
 }
 
-fn png_decoder(bytes: &[u8], arg: &str) -> png::Decoder<Cursor<Vec<u8>>> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes.to_vec()));
+trait Source: std::io::BufRead + std::io::Seek {}
+impl<T: std::io::BufRead + std::io::Seek> Source for T {}
+
+fn png_decoder(bytes: &[u8], arg: &str) -> png::Decoder<Box<dyn Source>> {
+    let whole = Cursor::new(bytes.to_vec());
+    let source: Box<dyn Source> = if option(arg, "buffered").is_some() { Box::new(std::io::BufReader::new(whole)) } else { Box::new(whole) };
+    let mut decoder = png::Decoder::new(source);
     let mut t = png::Transformations::IDENTITY;
     if option(arg, "expand").is_some() { t |= png::Transformations::EXPAND }
     if option(arg, "alpha").is_some() { t |= png::Transformations::ALPHA }
@@ -75,9 +80,8 @@ fn png_read(bytes: &[u8], arg: &str) -> Result<String, String> {
     }
     let mut reader = decoder.read_info().map_err(kind)?;
     if option(arg, "check").is_some() {
-        let mut rows = 0;
-        while reader.next_row().map_err(kind)?.is_some() { rows += 1 }
-        return Ok(format!("{rows} rows"));
+        while reader.next_row().map_err(kind)?.is_some() {}
+        return Ok("whole".to_owned());
     }
     let size = reader.output_buffer_size().ok_or("no size")?;
     let mut buf = vec![0; size];

@@ -4,7 +4,7 @@ namespace codec.png
 @derive(Copy, Eq)
 pub enum Color { Grayscale, Rgb, Indexed, GrayscaleAlpha, Rgba }
 
-priv const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
 
 fn Color.samples(color: Color) -> u64 {
     match color {
@@ -42,6 +42,8 @@ pub struct Reading {
     pub limit: u64 = 67_108_864
     /// Passes over the texts in the file, which otherwise count against the limit.
     pub ignore_texts: bool = false
+    /// The Rust app reads the file through a buffer of 8 KiB here. When a file has two faults, that decides which it names.
+    pub buffered: bool = false
 }
 
 pub struct Picture { pub width: u32, pub height: u32, pub color: Color, pub depth: u8, pub row_bytes: u64, pub pixels: Vec<u8> }
@@ -50,13 +52,9 @@ pub struct Picture { pub width: u32, pub height: u32, pub color: Color, pub dept
 @derive(Eq)
 pub enum Fault { Io(str), Format(str), Parameter(str), Limits }
 
-pub fn Fault.text(fault: Fault) -> str { sys.missing() }
-
-/// What the first chunk says, before anything after it is read.
-pub fn header(bytes: [u8]) -> Header fails { Fault } { sys.missing() }
-
-/// The file's first picture.
-pub fn read(bytes: [u8], how: Reading) -> Picture fails { Fault } { sys.missing() }
-
-/// Reads every row and keeps none.
-pub fn check(bytes: [u8], how: Reading) fails { Fault } { sys.missing() }
+pub fn Fault.text(fault: Fault) -> str {
+    match fault {
+        .Io(why) | .Format(why) | .Parameter(why) => why.clone()
+        .Limits => "limits are exceeded"
+    }
+}
