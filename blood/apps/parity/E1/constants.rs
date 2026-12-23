@@ -1,5 +1,3 @@
-//! Writes every offset, address and number of the engine crates that `constants.blood` names, in the same order.
-//! usage: constants OUT
 use std::{fmt::Write as _, fs};
 fn main() {
     let mut out = String::new();
