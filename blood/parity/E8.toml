@@ -1,0 +1,13 @@
+folders = ["blood/pkg/engine/land"]
+
+[[case]]
+kind = "trace"
+what = "every reader of engine.land over the recorded day, 26 hours with up to five battles, 500 armies and 583 orders, and over its last hour with words that are changed or missing"
+rust = "blood/apps/parity/E8/land.rs"
+blood = "parity_e8 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT"
+
+[[case]]
+kind = "vectors"
+what = "the same over the last hour with made-up leaders, tactics, border wars, combat logs, invasions, paradrops, medals, headquarters, reserves at sea and on land, and abilities, each world damaged as well"
+rust = "blood/apps/parity/E8/grafts.rs"
+blood = "parity_e8 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT"

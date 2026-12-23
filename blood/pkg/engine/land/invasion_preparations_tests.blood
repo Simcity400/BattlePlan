@@ -1,0 +1,125 @@
+namespace engine.land
+
+priv const INVADERS: u64 = 0x7_0000_0035
+priv const MATRIX: u64 = 0x4400
+priv const RELATED: u64 = 0x4800
+priv const INVADERS_AT: u64 = 0x6000
+priv const ABOVE_AT: u64 = 0x6800
+priv const LANDING: u64 = 0x7000
+priv const EARLIER: u64 = 0x7800
+priv const CARRIER: u64 = 0x9000
+
+/// Country 2 at 0x3000 plans a landing against country 3, which holds the first province of the way. The list of
+/// modifiers of each source holds other values, so that a mistaken source shows.
+priv fn landing() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x1_8000)
+    let keys = [game.values.modifier_keys.INVASION_PREPARATION, game.values.modifier_keys.NAVAL_INVASION_PREP_DAYS, game.values.modifier_keys.INVASION_PREPARATION_AGAINST]
+    made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x2000, 3)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 4)
+    for (slot, country, id) in [(1u64, 0x3000u64, 2u32), (2, 0x3800, 3)] {
+        made.put_u64(0x2000 + slot * 8, country)
+        made.put_u64(country, engine.country.Country.VTABLE_RVA.at)
+        made.put_u32(country + engine.country.Country.ID.offset, id)
+    }
+    for (id, slot) in [(1u64, 1u32), (2, 1), (3, 2)] { made.put_u32(0x2100 + id * 4, slot) }
+    made.put_modifiers(0x3000 + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0x1_0000, [(keys[0], -10_000i64), (keys[1], 200_000)])
+    made.put_u64(0x3000 + engine.country.Country.DIPLOMACY_STATUS.offset, 0x5000)
+    made.put_u64(0x5000, engine.parts.DiplomacyStatus.VTABLE_RVA.at)
+    made.put_list(0x5000 + engine.parts.DiplomacyStatus.RELATIONS.offset, MATRIX, 3)
+    made.put_u64(MATRIX + 16, RELATED)
+    made.put_u64(RELATED, engine.country.RelationStatus.VTABLE_RVA.at)
+    made.put_modifiers(RELATED + engine.country.RelationStatus.MODIFIER.offset + OWN_ACCUMULATOR, 0x1_0100, [(keys[0], 30_000i64), (keys[2], 40_000)])
+    made.put_list(0x1000 + engine.world.GameState.PROVINCES.offset, 0x2200, 8)
+    made.put_u64(0x2200 + 5 * 8, 0xa000)
+    made.put_u64(0xa000, engine.world.Province.VTABLE_RVA.at)
+    made.put_u32(0xa000 + engine.world.Province.ID.offset, 5)
+    made.put_u64(0xa000 + engine.world.Province.STATE.offset, 0xb000)
+    made.put_u64(0xb000, engine.world.State.VTABLE_RVA.at)
+    made.put_u32(0xb000 + engine.world.State.CONTROLLER.offset, 3)
+    made.put_u64(INVADERS_AT + engine.army.OrdersGroup.HANDLE.offset, INVADERS)
+    made.put_u32(INVADERS_AT + engine.army.OrdersGroup.COUNTRY.offset, 2)
+    made.put_u64(INVADERS_AT + engine.army.OrdersGroup.LEADER.offset, 0xc000)
+    made.put_u64(INVADERS_AT + engine.army.OrdersGroup.HQ_PROVIDER.offset, CARRIER)
+    made.put_list(INVADERS_AT + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, 0x6400, 1)
+    made.put_u64(0x6400, LANDING)
+    made.put_modifier(0xc000 + engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset + OWN_ACCUMULATOR, 0x1_0200, keys[0], 50_000)
+    made.put_u64(CARRIER + engine.army.OrdersGroupMember.GROUP.offset, INVADERS_AT)
+    made.put_i32(LANDING + engine.equipment.OrderInstance.TYPE.offset, engine.equipment.OrderInstance.TYPE_INVASION)
+    made.put_u64(LANDING + engine.equipment.OrderInstance.OWNER.offset, INVADERS_AT)
+    made.put_u32(LANDING + engine.equipment.OrderInstance.ID.offset, 9)
+    made.put_i64(LANDING + engine.equipment.OrderInstance.ACCUMULATED_PREPARATION.offset, 1_234_567)
+    made.put_list(LANDING + engine.equipment.OrderInstance.PATH_DATA.offset, 0x7400, 2)
+    made.put_u32(0x7400, 5)
+    made.put_u32(0x7404, 6)
+    made.put_list(LANDING + engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA.offset, 0x7500, 2)
+    made.put_u64(0x7500, 0xd000)
+    made.put_u64(0x7508, CARRIER)
+    made.put_program(engine.world.ModifierDefinition.TABLE_RVA, 0x1_1000)
+    made.grow(0x1_1000 + 0x1000 * engine.world.ModifierDefinition.STRIDE)
+    made
+}
+priv fn prepared(made: engine.ship.MadeGame) -> Result<InvasionPreparationsRow, engine.memory.Refused> {
+    let reserved = engine.memory.ReservedCountry.of(.Ok(engine.memory.Country { pointer: 0x100, canonical_slot: 0, id: 0 }))
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), Known.Nobody(reserved) } { try read_landing() }
+}
+priv fn read_landing() -> InvasionPreparationsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    read_invasion(engine.country.NativeReferenceContext.new(0x1000), engine.world.Province.invasion_provinces(0x1000)?, LANDING, INVADERS_AT, engine.world.DefinitionMemo.try_with_capacity(8))?
+}
+/// Knows the country that stands for nobody.
+priv layer Known.Nobody(reserved: engine.memory.ReservedCountry): engine.memory.Known {
+    fn reserved_country(_game_state: u64) -> Option<engine.memory.ReservedCountry> { .Some(reserved.with_result(try reserved.country())) }
+}
+
+test "a landing records every term, each from its own source" {
+    let expected = InvasionPreparationsRow { owner_group: INVADERS, instance: 9, progress: 1_234_567, target: 3, country_term: -10_000, relation_term: .Some(30_000), relation_bonus: .Some(40_000), leader_term: .Some(50_000), leader_applies: 1, days_term: 200_000, unit_owner: 0 }
+    assert prepared(landing()) == .Ok(expected)
+    assert expected.key() == uint.U128.from_halves(7, (0x35u64 << 32) | 9)
+}
+
+test "the leader counts when the first order of his headquarters is the landing" {
+    // The order of the army above, when the army's own names nobody.
+    let made = landing()
+    made.put_u64(0x6400, EARLIER)
+    made.put_u64(INVADERS_AT + engine.army.OrdersGroup.PARENT.offset, ABOVE_AT)
+    made.put_list(ABOVE_AT + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, 0x6c00, 1)
+    made.put_u64(0x6c00, LANDING)
+    assert prepared(made)?.leader_applies == 1
+    made.put_u64(INVADERS_AT + engine.army.OrdersGroup.PARENT.offset, 0)
+    let alone = prepared(made)?
+    assert alone.leader_term == .Some(50_000) && alone.leader_applies == 0
+    // An earlier order that names the headquarters comes first.
+    made = landing()
+    made.put_list(INVADERS_AT + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, 0x6400, 2)
+    made.put_u64(0x6400, EARLIER)
+    made.put_u64(0x6408, LANDING)
+    made.put_list(EARLIER + engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA.offset, 0x7900, 1)
+    made.put_u64(0x7900, CARRIER)
+    assert prepared(made)?.leader_applies == 0
+    for field in [engine.army.OrdersGroup.LEADER.offset, engine.army.OrdersGroup.HQ_PROVIDER.offset] {
+        made = landing()
+        made.put_u64(INVADERS_AT + field, 0)
+        let row = prepared(made)?
+        assert row.leader_term.is_none() && row.leader_applies == 0
+    }
+}
+
+test "an order without a way aims at nobody, and its own country gives only the bonus" {
+    let made = landing()
+    made.put_list(LANDING + engine.equipment.OrderInstance.PATH_DATA.offset, 0x7400, 0)
+    let row = prepared(made)?
+    assert row.target == 0 && row.relation_term.is_none() && row.relation_bonus.is_none()
+    made.put_u64(MATRIX, RELATED)
+    row = prepared(made)?
+    assert row.relation_term.is_none() && row.relation_bonus == .Some(40_000)
+    // A number that leads to the country itself.
+    made = landing()
+    made.put_u32(0x210c, 1)
+    made.put_u64(MATRIX + 8, RELATED)
+    row = prepared(made)?
+    assert row.target == 3 && row.relation_term.is_none() && row.relation_bonus == .Some(40_000)
+    for id in [8u32, 0] {
+        made = landing()
+        made.put_u32(0x7400, id)
+        assert prepared(made).is_err()
+    }
+}

@@ -1,0 +1,54 @@
+namespace engine.land
+
+priv fn bare_seed(pointer: u64) -> engine.army.DivisionSeed { engine.army.DivisionSeed.of(pointer, 1) }
+priv fn way_header(data: u64, count: u32) -> [u8; 16] {
+    let header: [u8; 16] = [0; 16]
+    std.bytes.store_u64_le(mut header, 0, data)
+    std.bytes.store_u32_le(mut header, 8, count)
+    std.bytes.store_u32_le(mut header, 12, count)
+    header
+}
+
+test "nothing of a design is not looked at, less than nothing is held" {
+    let made = engine.ship.MadeGame.new(0x2000)
+    put_variant(mut made, 0x1000, 19)
+    put_pool(mut made, 0x100 + engine.army.Army.EQUIPMENT_POOL.offset, 0x900, [(std.u64.MAX, 0i64), (0x1000, -2)])
+    let held: Vec<engine.equipment.EquipmentEntryRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert DivisionPanelOperands.held_variants(bare_seed(0x100)) { row => held.push(row) }? == 2
+    }
+    assert held.len() == 1 && held[0].source_ordinal == 1 && held[0].amount_raw == -2 && held[0].variant_handle == variant_handle(19)
+    // In Postern 1.20.2 the terrains lie eight bytes further.
+    for shift in [0u64, 8] {
+        let shifted = made
+        shifted.put_list(0x1000 + 0x3a0 + shift, 0x1800, 1)
+        shifted.put_i64(0x1800, 42)
+        provide { engine.memory.Memory.Recorded(shifted.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: shift != 0 }), engine.memory.Known.Nothing } {
+            let terrains: Vec<(u32, i64)> = []
+            assert DivisionPanelOperands.terrain(0x1000, variant_handle(19)) { index, value => terrains.push((index, value)) }? == 1
+            assert terrains.view_of() == [(0u32, 42i64)][..]
+        }
+    }
+}
+
+test "a division on its way counts for the next province, any other for where it stands" {
+    let made = engine.ship.MadeGame.new(0x2000)
+    made.put_list(0x100 + engine.world.GameState.PROVINCES.offset, 0x800, 8)
+    made.put_u64(0x800 + 7 * 8, 0x1000)
+    made.put_u32(0x900, 7)
+    made.put_u32(0x904, 3)
+    made.put_u32(0x1000 + engine.world.Province.ID.offset, 7)
+    let seed = bare_seed(0x1900)
+    seed.ordinary_route = .Some(way_header(0x900, 2))
+    seed.location = .Some(0x1800)
+    assert selected(made, seed) == .Ok(0x1000u64)
+    let wrong = made
+    wrong.put_u32(0x1000 + engine.world.Province.ID.offset, 8)
+    assert why(selected(wrong, seed)) == "attrition route province identity mismatch"
+    seed.ordinary_route = .Some(way_header(0x900, 0))
+    assert selected(made, seed) == .Ok(0x1800u64)
+}
+priv fn selected(made: engine.ship.MadeGame, seed: engine.army.DivisionSeed) -> Result<u64, engine.memory.Refused> {
+    let roster: Option<engine.memory.List> = .None
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try DivisionPanelOperands.selected_province_in(mut roster, 0x100, seed) }
+}

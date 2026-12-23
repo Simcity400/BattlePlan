@@ -19,7 +19,7 @@ impl Random {
     pub fn pick<T: Copy>(&mut self, of: &[T]) -> T { of[self.below(of.len())] }
 }
 
-pub struct Graft<'a, M> { inner: &'a M, objects: Vec<(usize, Vec<u8>)>, changed: BTreeMap<usize, u8>, base: usize, state: usize, r: Random }
+pub struct Graft<'a, M> { inner: &'a M, objects: Vec<(usize, Vec<u8>)>, changed: BTreeMap<usize, u8>, base: usize, state: usize, r: Random, odd: bool }
 impl<M: Memory> Memory for Graft<'_, M> {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
         if to.is_empty() { return true }
@@ -79,11 +79,12 @@ impl<M: Memory> Graft<'_, M> {
         if len <= 15 { self.put(at, &bytes); self.u64(at + 24, 15) } else { let far = self.room(len + 1); self.put(far, &bytes); self.u64(at, far as u64); self.u64(at + 24, (len + len / 2) as u64) }
         self.u64(at + 16, len as u64);
     }
+    fn name(&mut self, at: usize) { loop { self.text(at); if self.read(at + 16) != 0 || self.r.one_in(60) { break } } }
     fn modifiers(&mut self, at: usize, keys: &[u32]) {
         let mut some: Vec<u32> = keys.iter().copied().filter(|_| !self.r.one_in(3)).collect();
         some.extend((0..self.r.below(4)).map(|_| 1 + self.r.below(0x6ff) as u32));
         some.sort_unstable();
-        if !self.r.one_in(12) { some.dedup() }
+        if !self.odd || !self.r.one_in(90) { some.dedup() }
         let data = self.list(at, some.len(), 16);
         for (i, key) in some.iter().enumerate() { let value = self.r.raw(); self.u32(data + i * 16, *key); self.i64(data + i * 16 + 8, value) }
     }
@@ -119,7 +120,7 @@ const KEYS: [u32; 26] = [
 ];
 
 pub fn make<'a, M: Memory>(inner: &'a M, base: usize, state: usize, seed: u64) -> Graft<'a, M> {
-    let mut g = Graft { inner, objects: Vec::new(), changed: BTreeMap::new(), base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1) };
+    let mut g = Graft { inner, objects: Vec::new(), changed: BTreeMap::new(), base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), odd: seed % 5 == 4 };
     let countries = ccountry::Reader::new(inner, base, state).expect("the recorded run has countries");
     let known: Vec<Country> = (1..countries.count()).filter_map(|slot| countries.at(slot).ok().flatten()).collect();
     let seeds = super::divisions(inner, base, state);
@@ -135,6 +136,21 @@ pub fn make<'a, M: Memory>(inner: &'a M, base: usize, state: usize, seed: u64) -
     g.u64(session, started);
     rules(&mut g);
     for country in &known { g.modifiers(country.pointer + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR, &KEYS) }
+    for country in &known {
+        let pool = country.pointer + ccountry::CONVOY_STATE;
+        let (assigned, valid, held) = (g.r.below(40) as u32, u8::from(!g.r.one_in(4)), g.r.below(90) as i64 * 100_000);
+        g.table(pool, engine_native_parts::cconvoys::VTABLE_RVA); g.u64(pool + engine_native_parts::cconvoys::COUNTRY, country.pointer as u64); g.u32(pool + engine_native_parts::cconvoys::ASSIGNED, assigned);
+        g.u8(pool + engine_native_parts::cconvoys::CACHE_VALID, valid); g.i64(pool + engine_native_parts::cconvoys::CACHE_RAW, held);
+    }
+    let own = read::<i32>(&g, state + cgame_state::LOCAL_PLAYER_COUNTRY).unwrap_or(0) as u32;
+    let player = known.iter().find(|country| country.id == own).map_or(0, |country| g.read(country.pointer + ccountry::LOGISTICS_STATUS));
+    let mut series = [0; 16];
+    if player != 0 && read::<[u8; 16]>(&g, player + 8).is_some_and(|header| { series = header; true }) {
+        for country in &known {
+            let status = g.object(0x40, engine_sites::Rva(0x2a2_ec48));
+            g.put(status + 8, &series); g.u64(status + 0x20, country.pointer as u64); g.u64(country.pointer + ccountry::LOGISTICS_STATUS, status as u64);
+        }
+    }
     let tactics = tactics(&mut g, &known);
     let leaders = leaders(&mut g, &known, &roots, &tactics);
     commands(&mut g, &roots, &leaders, &seeds);
@@ -179,7 +195,7 @@ fn tactics<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) -> Vec<usize> {
     for id in 0..7 {
         let at = g.object(0x200, if id == 6 { cnull_combat_tactic::VTABLE_RVA } else { ccombat_tactic::VTABLE_RVA });
         let key = g.r.pick(&KEYS);
-        g.text(at + ccombat_tactic::TOKEN); g.u32(at + ccombat_tactic::ID, id * 3 + 1); g.u32(at + ccombat_tactic::COUNTER_ID, id); g.u32(at + ccombat_tactic::MODIFIER_KEY, key);
+        g.name(at + ccombat_tactic::TOKEN); g.u32(at + ccombat_tactic::ID, id * 3 + 1); g.u32(at + ccombat_tactic::COUNTER_ID, id); g.u32(at + ccombat_tactic::MODIFIER_KEY, key);
         found.push(at);
     }
     for country in known { if g.r.one_in(3) { let tactic = g.r.pick(&found[..6]); g.u64(country.pointer + engine_native_memory::country_identity::PREFERRED_TACTIC, tactic as u64) } }
@@ -205,7 +221,7 @@ fn leaders<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], roots: &[corders_
     let traits: Vec<usize> = (0..9).map(|i| {
         let at = g.object(0xa90, cunit_leader_trait::VTABLE_RVA);
         let (kind, relevant, mask) = (g.r.below(5) as u32, g.r.below(2) as u8, g.r.next() as u32);
-        g.u32(at + cunit_leader_trait::TOKEN_ID, 500 + i); g.text(at + cunit_leader_trait::TOKEN); g.u32(at + cunit_leader_trait::REQUIRED_EXPERIENCE, i * 100); g.u32(at + cunit_leader_trait::ORDINAL, i);
+        g.u32(at + cunit_leader_trait::TOKEN_ID, 500 + i); g.name(at + cunit_leader_trait::TOKEN); g.u32(at + cunit_leader_trait::REQUIRED_EXPERIENCE, i * 100); g.u32(at + cunit_leader_trait::ORDINAL, i);
         g.u32(at + cunit_leader_trait::CATEGORY_MASK, mask); g.u32(at + cunit_leader_trait::KIND, kind); g.u8(at + 0xa74, relevant);
         at
     }).collect();
@@ -247,7 +263,7 @@ impl<M: Memory> Graft<'_, M> {
         self.table(at, engine_sites::Rva(0x27c_6ec8));
         let count = if variants.is_empty() { 0 } else { self.r.below(5) };
         let mut some: Vec<usize> = (0..count).map(|_| self.r.pick(variants)).collect();
-        if !self.r.one_in(15) { some.sort_unstable(); some.dedup() }
+        if !self.odd || !self.r.one_in(90) { some.sort_unstable(); some.dedup() }
         let items = self.list(at + 0x20, some.len(), 16);
         for (i, variant) in some.iter().enumerate() { let amount = if self.r.one_in(6) { 0 } else { self.r.raw() }; self.u64(items + i * 16, *variant as u64); self.i64(items + i * 16 + 8, amount) }
         let totals = self.list(at + 8, some.len(), 24);
@@ -300,14 +316,14 @@ fn fights<M: Memory>(g: &mut Graft<'_, M>, battles: &[cland_combat::Source], roo
             for i in 0..count { let (from, to, amount) = (g.r.pick(known).id, g.r.pick(known).id, g.r.raw()); let at = harm + i * 32; g.table(at, engine_sites::Rva(0x29d_a030)); g.u32(at + 8, from); g.u32(at + 12, to); g.u32(at + 16, from); g.i64(at + 24, amount) }
             for i in 0..30 { let hours = g.r.below(500) as u32; g.u32(observer + 0x270 + i * 4, hours) }
         }
-        if nth != 0 || seed % 3 != 0 { continue }
+        if nth > 1 || seed % 2 != 0 { continue }
         g.table(battle.pointer, border::VTABLE_RVA); g.table(battle.pointer + border::BODY, border::BODY_VTABLE_RVA);
         let (width, stage, ends) = (g.r.raw(), g.r.below(3) as u8, g.r.next());
         g.i64(battle.pointer + border::COMBAT_WIDTH, width); g.u8(battle.pointer + border::TRANSFER_STATE, stage);
         for i in 0..3 { g.u8(battle.pointer + border::END_FLAGS + i, (ends >> i) as u8 & 1) }
         for side in battle.sides {
             let (country, place) = (g.r.pick(known).id, 1 + g.r.below(90) as u32);
-            g.table(side, border_side::VTABLE_RVA); g.u32(side + border_side::COUNTRY, country); g.u32(side + border_side::STATE, place); g.text(side + border_side::WIN_EVENT); g.text(side + border_side::LOSE_EVENT);
+            g.table(side, border_side::VTABLE_RVA); g.u32(side + border_side::COUNTRY, country); g.u32(side + border_side::STATE, place); g.name(side + border_side::WIN_EVENT); g.name(side + border_side::LOSE_EVENT);
         }
     }
 }
@@ -335,7 +351,7 @@ fn logbook<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], roots: &[corders_
         let (date, province, flags) = (now - g.r.below(9_000) as i32, 1 + g.r.below(9_000) as u32, g.r.next() as u32 & 0x0101_0101);
         g.table(at, engine_sites::Rva(0x29d_a120)); g.u32(at + 0x430, date as u32); g.u32(at + 0x440, province); g.u32(at + 0x444, flags);
         for side in [8, 0x218] { g.logged_side(at + side, variants, known) }
-        let odd = g.r.one_in(20);
+        let odd = g.odd && g.r.one_in(9);
         g.put(refs + i * 2, &[held * (1 + i as u8), 0]); g.u8(used + i, held ^ u8::from(odd));
     }
     for (rva, data) in [(0x33ea870, records), (0x33ea888, refs), (0x33ea8a0, used)] { let at = site(g.base, engine_sites::Rva(rva)); g.header(at, data, count) }
@@ -356,7 +372,7 @@ fn log_of<M: Memory>(g: &mut Graft<'_, M>, roots: &[corders_group::Root], varian
         for _ in 0..count {
             date += 720 + g.r.below(60) as i32;
             let entry = g.object(0x68, engine_sites::Rva([0x29d_9ef0, 0x29d_9f40, 0x29d_a1c0][kind.saturating_sub(5)]));
-            if kind < 7 { let reason = if g.r.one_in(60) { 9 } else { kind as u32 }; g.u32(entry + 8, reason); g.u32(entry + 0x18, date as u32) }
+            if kind < 7 { let reason = if g.odd && g.r.one_in(90) { 9 } else { kind as u32 }; g.u32(entry + 8, reason); g.u32(entry + 0x18, date as u32) }
             if kind < 6 { g.pool(entry + 0x28, variants) }
             if kind == 6 { for i in 0..3 { let lost = g.r.next() as u32 % 9_000; g.u32(entry + 0x28 + i * 4, lost) } }
             if kind == 7 { let (design, wins, all) = (g.r.next(), g.r.below(40) as u32, if g.r.one_in(9) { u32::MAX } else { 90 }); g.u64(entry + 8, design); g.u32(entry + 0x18, wins); g.u32(entry + 0x1c, all); g.u32(entry + 0x28, date as u32) }
@@ -384,6 +400,7 @@ fn orders<M: Memory>(g: &mut Graft<'_, M>, roots: &[corders_group::Root], seeds:
                 let kind = g.r.pick(&[3_u32, 4, 4]);
                 let ready = u8::from(!g.r.one_in(6)) * (1 + g.r.below(3) as u8);
                 let progress = g.r.raw();
+                for text in [0x1a0, 0x120, 0x140, 0x160, 0x180, 0x1c0] { g.text(order + text) }
                 g.u32(order + order::TYPE, kind); g.u8(order + order::CONDITION_CACHE, ready); g.i64(order + order::ACCUMULATED_PREPARATION, progress);
                 let members = g.read_list(order + order::ASSIGNED_MEMBER_DATA, 40);
                 let places: Vec<usize> = members.iter().filter_map(|member| stands.get(&member.wrapping_sub(cunit::SCHEDULED_MEMBER)).copied()).collect();
@@ -501,8 +518,6 @@ fn reserves<M: Memory>(g: &mut Graft<'_, M>, seeds: &[carmy::DivisionSeed], know
         for i in 0..420 { let (ours, theirs, harm) = (g.r.below(900) as i64 - 9, g.r.below(900) as i64 - 300, -(g.r.below(90_000) as i64)); g.i64(entries + i * 0xa0, ours); g.i64(entries + i * 0xa0 + 8, theirs); g.i64(entries + i * 0xa0 + 0x18, harm) }
     }
 }
-
-fn engine_native::carmy_combat_inputs::EXILE_ORIGIN -> i32 { 2 }
 
 fn powers<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], leaders: &[usize]) {
     let kinds: Vec<usize> = (0..5).map(|i| {

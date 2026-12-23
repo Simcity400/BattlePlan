@@ -91,7 +91,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
 
 /// The objects that damage may lie around, the same ones as in `grafts.rs`.
 priv fn centres_of(state: u64) -> Vec<u64> needs { engine.memory.Game } {
-    let found = [state]
+    let found: Vec<u64> = [state]
     let roots: Vec<engine.army.OrdersGroupRoot> = []
     let _ = try engine.army.OrdersGroup.walk_roots(mut roots)
     for i in 0..roots.len() { if i % 3 == 0 { found.push(roots[i].pointer) } }

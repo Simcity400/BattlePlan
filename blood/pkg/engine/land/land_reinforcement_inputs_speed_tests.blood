@@ -1,0 +1,8 @@
+namespace engine.land
+
+test "a share lies between nothing and twice the slowest speed" {
+    for (base, factor, slowest, expected) in [
+        (400_000i64, 100_000i64, 400_000i64, 0i64), (600_000, 100_000, 400_000, 50_000), (600_000, 90_000, 400_000, 35_000), (200_000, 100_000, 400_000, 0), (2_000_000, 100_000, 400_000, 200_000)
+        (600_000, 100_000, 0, 200_000), (1, 150_000, 1, 0), (2, 150_000, 1, 200_000), (600_000, 100_000, -400_000, 0)
+    ] { assert speed_share(base, factor, slowest)? == expected }
+}

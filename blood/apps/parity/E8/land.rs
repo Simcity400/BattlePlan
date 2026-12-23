@@ -208,7 +208,6 @@ fn divisions<M: Memory>(memory: &M, base: usize, state: usize) -> Vec<carmy::Div
 
 fn rules<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     for (define, value) in movement_defines::DEFINES.iter().zip(movement_defines::capture(memory, base)) { line!(out, "rule", define.name, value) }
-    line!(out, "clock", land_events::state_hour(memory, base));
     line!(out, "viewer", log::viewing_country(memory, state));
     let (mut rows, mut provinces) = (Vec::new(), Vec::new());
     let walk = battle_sounds::walk(memory, base, &mut rows, &mut provinces);
@@ -232,9 +231,25 @@ fn stores<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
             line!(out, "write", available, write);
         }
     }
+    for row in &rows {
+        if row.archetype % 9 != 0 { continue }
+        let record = today(memory, row.balance_history);
+        for (balance, archetype) in [(row.balance_raw, row.archetype), (row.balance_raw + 1, row.archetype), (0, 1_000)] {
+            line!(out, "write", logistics::balance_write_stores(memory, record, archetype), logistics::balance_identity(memory, record, archetype));
+            let (available, write) = logistics::balance_write_with_signal(memory, base, record, balance, archetype, (row.balance_values, (row.archetype % 40) as usize * 8), None);
+            line!(out, "write", available, write);
+        }
+    }
     let (mut kinds, mut rows) = (Vec::new(), Vec::new());
     let outcome = logistics::availability::walk(memory, base, state, &mut kinds, &mut rows);
     all(out, "short", outcome, &rows);
+}
+
+fn today<M: Memory>(memory: &M, history: usize) -> usize {
+    let word = |at: usize| read::<u64>(memory, at).unwrap_or(0) as usize;
+    let window = word(history + 0x10);
+    let slot = read::<u32>(memory, window + 0x24).unwrap_or(0) as usize;
+    word(word(window + 8) + slot * 8)
 }
 
 fn schools<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
@@ -288,6 +303,7 @@ fn folder<M: Memory>(memory: &M, base: usize, at: usize, owner: usize, out: &mut
 
 fn roads<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
     line!(out, "roads", supply_node::storage_demand(memory, base, state));
+    kept.routes.begin(memory, base, state);
     for (part, parts, some) in [(0, 1, false), (1, 3, false), (0, 2, true)] {
         let (mut rows, mut paths) = (Vec::new(), Vec::new());
         let report = if some { supply_node::walk_part_selected(memory, base, state, part, parts, &mut rows, &mut paths, &mut kept.routes, &|country| country % 3 == 1) } else { supply_node::walk_part(memory, base, state, part, parts, &mut rows, &mut paths, &mut kept.routes) };
@@ -343,9 +359,11 @@ fn panels<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[carmy::Divi
         let mut held = Vec::new();
         let done = panel::held_variants(memory, base, seed, |row| { held.push(row); if held.len() == 30 { Err("thirty") } else { Ok(()) } });
         line!(out, "held", done, held);
-        let mut terms = Vec::new();
-        let done = panel::terrain(memory, base, seed.pointer, seed.division, |key, value| { terms.push((key, value)); if terms.len() == 30 { Err("thirty") } else { Ok(()) } });
-        line!(out, "terrain", done, terms);
+        for row in &held {
+            let mut terms = Vec::new();
+            let done = panel::terrain(memory, base, row.variant_pointer, row.variant_handle, |key, value| { terms.push((key, value)); if terms.len() == 30 { Err("thirty") } else { Ok(()) } });
+            line!(out, "terrain", done, terms);
+        }
         let province = panel::selected_province(memory, state, seed);
         line!(out, "selected", province, panel::selected_province_in(memory, &mut roster, state, seed), province.and_then(|province| panel::province_state(memory, base, province)));
     }
@@ -515,6 +533,7 @@ fn battles<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[carmy::Div
         }
         for (place, (&pointer, &handle)) in pointers.iter().zip(handles).enumerate() { fighter(memory, base, state, &countries, &mut sources, &mut groups, &mut scratch, pointer, handle, nth % 5 == 0 && place == 0, out) }
         combat_events(memory, base, source.pointer, source.sides, pointers, out);
+        for nth_seed in 0..seeds.len().min(8) { for side in source.sides { wipe(memory, base, side, seeds[nth_seed * 11 % seeds.len()].pointer, out) } }
     }
     line!(out, "reserve", "of all");
     for (nth, seed) in seeds.iter().enumerate() {
@@ -524,9 +543,10 @@ fn battles<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[carmy::Div
     let pointers: Vec<usize> = seeds.iter().step_by(37).map(|seed| seed.pointer).collect();
     for (nth, &army) in pointers.iter().enumerate() {
         line!(out, "killer", land_events::killer_handle(memory, base, army));
-        let location = read::<u64>(memory, army + engine_native::cunit::LOCATION).unwrap_or(0) as usize;
+        let first = read::<u64>(memory, pointers[(nth + 2) % pointers.len()] + engine_native::cunit::LOCATION).unwrap_or(0) as usize;
+        let second = read::<u64>(memory, army + engine_native::cunit::LOCATION).unwrap_or(0) as usize;
         for killer in [0, pointers[(nth + 1) % pointers.len()]] {
-            let plan = land_events::DestructionPlan::read(memory, base, state, location, army, killer);
+            let plan = land_events::DestructionPlan::read(memory, base, first, second, army, killer);
             line!(out, "destroyed", plan.as_ref().map(|plan| (plan.words, plan.division())).map_err(|why| *why));
             if let Ok(plan) = plan { words(|put| plan.copy(memory, base, put), out) }
         }
@@ -615,12 +635,13 @@ fn combat_events<M: Memory>(memory: &M, base: usize, combat: usize, sides: [usiz
         let mut found = Vec::new();
         hit.copy(&mut |word| found.push(word));
         line!(out, "hit", hit, edges::Hit::decode(&found[1..]), edges::Hit::decode(&found[..3]), found);
-        for side in sides {
-            let plan = land_wipe::WipePlan::read(memory, base, side, army);
-            line!(out, "wipe", plan.as_ref().map(|plan| plan.as_ref().map(|plan| plan.words)).map_err(|why| *why));
-            if let Ok(Some(plan)) = plan { words(|put| plan.copy(memory, base, put), out) }
-        }
+        for side in sides { wipe(memory, base, side, army, out) }
     }
+}
+fn wipe<M: Memory>(memory: &M, base: usize, side: usize, army: usize, out: &mut String) {
+    let plan = land_wipe::WipePlan::read(memory, base, side, army);
+    line!(out, "wipe", plan.as_ref().map(|plan| plan.as_ref().map(|plan| plan.words)).map_err(|why| *why));
+    if let Ok(Some(plan)) = plan { words(|put| plan.copy(memory, base, put), out) }
 }
 
 trait MapLen { fn map_len(self) -> Result<usize, &'static str>; }

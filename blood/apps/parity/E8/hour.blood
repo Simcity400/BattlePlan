@@ -39,7 +39,6 @@ fn push_rules(state: u64, mut out: str) needs { engine.memory.Game } {
     let defines = engine.land.MovementDefines.defines()
     let values = engine.land.MovementDefines.capture()
     for i in 0..defines.len() { say_two(mut out, "rule", defines[i].name, values[i]) }
-    say(mut out, "clock", try engine.land.state_hour())
     say(mut out, "viewer", engine.land.CombatLogManager.viewing_country(state))
     let rows: Vec<engine.land.BattleSoundsRow> = []
     let provinces: Vec<u32> = []
@@ -64,9 +63,25 @@ fn push_stores(state: u64, mut out: str) needs { engine.memory.Game } {
             say_two(mut out, "write", available, write)
         }
     }
+    for row in rows {
+        if row.archetype % 9 != 0 { continue }
+        let record = today(row.balance_history)
+        for (balance, archetype) in [(row.balance_raw, row.archetype), (row.balance_raw + 1, row.archetype), (0i64, 1_000u32)] {
+            say_two(mut out, "write", engine.land.LogisticsStatus.balance_write_stores(record, archetype), try engine.land.LogisticsStatus.balance_identity(record, archetype))
+            let (available, write) = engine.land.LogisticsStatus.balance_write_with_signal(record, balance, archetype, (row.balance_values, (row.archetype % 40).to_u64() * 8))
+            say_two(mut out, "write", available, write)
+        }
+    }
     let short: Vec<engine.land.LogisticsStatusAvailabilityRow> = []
     let walked = try engine.land.LogisticsStatusAvailability.walk(state, mut short)
     say_rows(mut out, "short", walked, short)
+}
+
+/// Where the record of today lies in a history of the stores.
+priv fn today(history: u64) -> u64 needs { engine.memory.Game } {
+    let window = word(history + 0x10)
+    let slot = engine.memory.read<u32>(window + 0x24) ?? 0
+    word(word(window + 8) + slot.to_u64() * 8)
 }
 
 fn push_schools(state: u64, mut out: str) needs { engine.memory.Game } {
@@ -97,7 +112,8 @@ fn push_schools(state: u64, mut out: str) needs { engine.memory.Game } {
         if slot % 32 == 0 || walk.is_err() || abilities.len() != 0 {
             say_two(mut out, "ability", slot, try engine.land.ActiveAbilityRecord.demand(address))
             say_rows(mut out, "ability", walk, abilities)
-            say_text(mut out, "ability names", if walk.is_ok() { names } else { [] })
+            if walk.is_err() { names.clear() }
+            say_text(mut out, "ability names", names)
         }
     }
 }
@@ -156,6 +172,7 @@ priv fn push_folder(at: u64, owner: u64, mut out: str) needs { engine.memory.Gam
 
 fn push_roads(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
     say(mut out, "roads", try engine.land.SupplyNode.storage_demand(state))
+    kept.routes.begin(state)
     for (part, parts, some) in [(0u64, 1u64, false), (1u64, 3u64, false), (0u64, 2u64, true)] {
         let rows: Vec<engine.land.SupplyNodeRow> = []
         let paths: Vec<u32> = []
@@ -170,14 +187,22 @@ fn push_roads(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Ga
 
 fn push_careers(seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game } {
     let tables = engine.land.SeedVtables.resolve()
-    let both = engine.land.UnitHistory.batch_officer_and_career([seed.pointer for seed in seeds])
+    let pointers: Vec<u64> = []
+    for seed in seeds { pointers.push(seed.pointer) }
+    let both = engine.land.UnitHistory.batch_officer_and_career(pointers)
     for nth in 0..seeds.len() {
         let seed = seeds[nth]
         let roots = try engine.land.UnitHistory.roots(seed)
         out.push("career")
         done(try engine.land.UnitHistory.validate_seed_with(tables, seed)).e8_cells(mut out)
         match roots {
-            .Ok(found) => ((found.history, found.store, found.amount), found.count(false), found.count(true)).e8_cells(mut out)
+            .Ok(found) => {
+                found.history.e8_cells(mut out)
+                found.store.e8_cells(mut out)
+                found.amount.e8_cells(mut out)
+                found.count(false).e8_cells(mut out)
+                found.count(true).e8_cells(mut out)
+            }
             .Err(refused) => refused.why.e8_cells(mut out)
         }
         both[nth].0.e8_cells(mut out)
@@ -235,12 +260,14 @@ fn push_panels(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) need
             if held.len() == 30 { fail engine.memory.Refused { why: "thirty" } }
         }
         say_two(mut out, "held", holds, held)
-        let terms: Vec<(u32, i64)> = []
-        let fits = try engine.land.DivisionPanelOperands.terrain(seed.pointer, seed.division) { key, value =>
-            terms.push((key, value))
-            if terms.len() == 30 { fail engine.memory.Refused { why: "thirty" } }
+        for row in held {
+            let terms: Vec<(u32, i64)> = []
+            let fits = try engine.land.DivisionPanelOperands.terrain(row.variant_pointer, row.variant_handle) { key, value =>
+                terms.push((key, value))
+                if terms.len() == 30 { fail engine.memory.Refused { why: "thirty" } }
+            }
+            say_two(mut out, "terrain", fits, terms)
         }
-        say_two(mut out, "terrain", fits, terms)
         let nowhere: Option<engine.memory.List> = .None
         let province = try engine.land.DivisionPanelOperands.selected_province_in(mut nowhere, state, seed)
         let again = try engine.land.DivisionPanelOperands.selected_province_in(mut roster, state, seed)
@@ -483,15 +510,17 @@ fn push_battles(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) nee
         }
         for place in 0..battle.pointers.len() { push_fighter(state, countries, mut shared, battle.pointers[place], battle.handles[place], nth % 5 == 0 && place == 0, mut out) }
         push_combat_events(battle.source.pointer, battle.source.sides, battle.pointers, mut out)
+        for nth_seed in 0..std.num.min(seeds.len(), 8) { for side in battle.source.sides { push_wipe(side, seeds[nth_seed * 11 % seeds.len()].pointer, mut out) } }
     }
     say(mut out, "reserve", "of all")
     for nth in 0..seeds.len() { if nth % 6 == 0 { push_fighter(state, countries, mut shared, seeds[nth].pointer, seeds[nth].division, nth % 30 == 0, mut out) } }
     let armies = [seeds[nth].pointer for nth in 0..seeds.len() if nth % 37 == 0]
     for nth in 0..armies.len() {
         say(mut out, "killer", try engine.land.LandEvents.killer_handle(armies[nth]))
-        let location = word(armies[nth] + engine.army.Unit.LOCATION.offset)
+        let first = word(armies[(nth + 2) % armies.len()] + engine.army.Unit.LOCATION.offset)
+        let second = word(armies[nth] + engine.army.Unit.LOCATION.offset)
         for killer in [0u64, armies[(nth + 1) % armies.len()]] {
-            let plan = try engine.land.DestructionPlan.read(state, location, armies[nth], killer)
+            let plan = try engine.land.DestructionPlan.read(first, second, armies[nth], killer)
             match plan {
                 .Ok(found) => {
                     say_two(mut out, "destroyed", found.words, found.division())
@@ -508,7 +537,8 @@ fn push_battles(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) nee
 struct Carried { sources: engine.land.CombatSources, groups: engine.army.GroupKeys }
 
 priv fn push_fighter(state: u64, countries: Result<engine.country.CountryReader, engine.memory.Refused>, mut shared: Carried, pointer: u64, handle: u64, twice: bool, mut out: str) needs { engine.memory.Game } {
-    for own in (if twice { [handle, handle ^ 1] } else { [handle] }) {
+    for own in [handle, handle ^ 1] {
+        if own != handle && !twice { continue }
         let names: Vec<u8> = []
         let row = try engine.land.DivisionCombatInputs.capture_stats(pointer, own, mut shared.groups, mut names)
         say(mut out, "fighter", said(row))
@@ -650,18 +680,19 @@ priv fn push_army_events(combat: u64, sides: [u64; 2], army: u64, nth: u64, mut 
     engine.land.LandEdgesHit.decode(told[..3]).e8_cells(mut out)
     told.e8_cells(mut out)
     out.push("\n")
-    for own in sides {
-        match (try engine.land.WipePlan.read(own, army)) {
-            .Ok(plan) => {
-                if plan is .Some(found) {
-                    say(mut out, "wipe", found.words)
-                    let words: Vec<u64> = []
-                    let read = try found.copy_to() { word => words.push(word) }
-                    say_words(mut out, read, words)
-                } else { say(mut out, "wipe", Option<u8>.None) }
-            }
-            .Err(refused) => say(mut out, "wipe", refused.why)
+    for own in sides { push_wipe(own, army, mut out) }
+}
+priv fn push_wipe(side: u64, army: u64, mut out: str) needs { engine.memory.Game } {
+    match (try engine.land.WipePlan.read(side, army)) {
+        .Ok(plan) => {
+            if plan is .Some(found) {
+                say(mut out, "wipe", found.words)
+                let words: Vec<u64> = []
+                let read = try found.copy_to() { word => words.push(word) }
+                say_words(mut out, read, words)
+            } else { say(mut out, "wipe", Option<u8>.None) }
         }
+        .Err(refused) => say(mut out, "wipe", refused.why)
     }
 }
 

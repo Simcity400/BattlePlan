@@ -1,0 +1,105 @@
+namespace engine.land
+
+priv const FOUGHT: u64 = 0x8000_0001_0000_003e
+
+test "who won: a finished retreat decides, then the larger progress, and a tie is the defender's" {
+    assert LandEvents.winners([0, 0], [std.i64.MAX, std.i64.MIN]) == 1
+    assert LandEvents.winners([0, 0], [7, 7]) == 2
+    assert LandEvents.winners([2, 2], [0, 0]) == 3
+    assert LandEvents.winners([0, 2], [99, 0]) == 2
+    assert LandEvents.border_winners([0, 0, 1], [255, 255])? == 0
+    assert LandEvents.border_winners([1, 1, 1], [255, 255])? == 1
+    assert LandEvents.border_winners([0, 0, 0], [0, 1])? == 1
+    assert LandEvents.border_winners([0, 0, 0], [1, 1])? == 0
+    assert (try LandEvents.border_winners([0, 0, 0], [255, 0])).is_err()
+}
+
+/// A battle at 0x2000 with the sides 0x3000 and 0x4000. Each has lost 91 men and no equipment.
+priv fn fought() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x1_c000)
+    made.put_program(engine.world.GameState.SINGLETON_RVA, 0x1000)
+    made.put_i32(0x1000 + engine.world.GameState.CURRENT_HOUR.offset, 80)
+    made.put_u64(0x2000, engine.army.LandCombat.VTABLE_RVA.at)
+    made.put_u64(0x2000 + engine.army.LandCombat.HANDLE.offset, FOUGHT)
+    made.put_u64(0x2000 + engine.army.LandCombat.ATTACKER.offset, 0x3000)
+    made.put_u64(0x2000 + engine.army.LandCombat.DEFENDER.offset, 0x4000)
+    made.put_u64(0x2000 + engine.army.LandCombat.PROVINCE.offset, 0x5000)
+    made.put_i32(0x2000 + engine.army.LandCombat.DAY.offset, 4)
+    made.put_i32(0x2000 + engine.army.LandCombat.DURATION.offset, 9)
+    made.put_u64(0x5000, engine.world.Province.VTABLE_RVA.at)
+    made.put_u32(0x5000 + engine.world.Province.ID.offset, 42)
+    for side in [0x3000u64, 0x4000] {
+        made.put_u64(side, engine.army.LandCombatant.VTABLE_RVA.at)
+        made.put_u64(side + engine.army.LandCombatant.COMBAT.offset, 0x2000)
+        let observer = side + engine.army.LandCombatant.STATS_OBSERVER.offset
+        made.put_u64(observer, StatsObserver.VTABLE_RVA.at)
+        made.put_i32(observer + StatsObserver.MANPOWER_LOSS.offset, 91)
+        put_pool(mut made, observer + StatsObserver.EQUIPMENT_LOSSES.offset, 0, [])
+        made.put_i64(side + engine.army.LandCombatant.PROGRESS.offset, std.i64.MIN)
+    }
+    made
+}
+priv fn losses_of(made: engine.ship.MadeGame) -> Result<Vec<u64>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try loss_words() }
+}
+priv fn loss_words() -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let plan = LossesPlan.read(0x2000)?
+    let words: Vec<u64> = []
+    plan.copy_to() { word => words.push(word) }?
+    assert plan.words == words.len() + 1
+    words
+}
+
+test "the losses at the end of a battle need both sides and what the game observed of them" {
+    let made = fought()
+    let words = losses_of(made)?
+    assert words.view_of()[1..] == [FOUGHT, 91u64, 0, 91, 0][..]
+    made.put_u64(0x4000 + engine.army.LandCombatant.COMBAT.offset, 0x9999)
+    assert losses_of(made).is_err()
+    made = fought()
+    made.put_u64(0x4000 + engine.army.LandCombatant.STATS_OBSERVER.offset, 0)
+    assert losses_of(made).is_err()
+}
+
+priv fn result_of(made: engine.ship.MadeGame) -> Result<Vec<u64>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try result_words(false) }
+}
+priv fn result_words(without_candidates: bool) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let whole = ResultPlan.read(0x2000, .None)?
+    let plan = if without_candidates { whole.without_candidates() } else { whole }
+    let words: Vec<u64> = []
+    plan.copy_to() { word => words.push(word) }?
+    assert plan.words == words.len() + 1
+    words
+}
+/// The countries of the attacker, each a node of the game's own list.
+priv fn put_countries(mut made: engine.ship.MadeGame, tags: [u32]) {
+    let list = 0x3000 + engine.army.LandCombatant.COUNTRIES.offset
+    made.put_u64(list, if tags.len() == 0 { 0 } else { 0x1_a000 })
+    made.put_u64(list + 8, if tags.len() == 0 { 0 } else { 0x1_a000 + (tags.len() - 1) * 0x20 })
+    made.put_i32(list + 16, tags.len().to_i32())
+    for i in 0..tags.len() {
+        made.put_u32(0x1_a000 + i * 0x20, tags[i])
+        made.put_u64(0x1_a010 + i * 0x20, if i + 1 == tags.len() { 0 } else { 0x1_a020 + i * 0x20 })
+    }
+}
+
+test "the result of a battle lists the countries of each side in the game's order" {
+    let made = fought()
+    put_countries(mut made, [1, 2, 3, 4, 5])
+    let words = result_of(made)?
+    assert words[1] == FOUGHT && words[6] == 2
+    assert words[11..17] == [5u64, 1, 2, 3, 4, 5][..]
+    let end = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { LandEvents.dispatch_inputs(0x2000, 0x4000, 0x3000)? }
+    assert end.0.handle == FOUGHT && end.0.sides == [0x3000, 0x4000] && end.1 == 1
+    // A participant that is no division is refused, unless nobody asks for the candidates.
+    made.put_list(0x3000 + engine.army.LandCombatant.UNITS.offset, 0x7000, 1)
+    made.put_u64(0x7000, 0x8000)
+    made.put_u64(0x8000, 17)
+    assert result_of(made).is_err()
+    let skipped = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { result_words(true)? }
+    assert skipped.len() == words.len()
+    made = fought()
+    made.take_away(0x3000 + engine.army.LandCombatant.PROGRESS.offset + 7, 1)
+    assert result_of(made).is_err()
+}

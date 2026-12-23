@@ -1,0 +1,140 @@
+namespace engine.land
+
+priv const BATTLE: u64 = 0x8000_0002_0000_003e
+priv const FIRST: u64 = 0x8000_0001_0000_1269
+priv const SECOND: u64 = 0x8000_0001_0000_126a
+priv const THIRD: u64 = 0x8000_0001_0000_126b
+priv const EDGE_GROUP: u64 = 0x8000_0004_0000_0010
+
+priv fn put_army(mut made: engine.ship.MadeGame, at: u64, handle: u64, people: [i32; 2], casualties: i32) {
+    made.put_u64(at, engine.army.Army.VTABLE_RVA.at)
+    made.put_u64(at + engine.army.Unit.HANDLE.offset, handle)
+    made.put_list(at + engine.army.Army.MANPOWER_DATA.offset, at + 0x4000, 2)
+    for i in 0u64..2 {
+        made.put_u32(at + 0x4000 + i * 8, 7)
+        made.put_i32(at + 0x4004 + i * 8, people[i])
+    }
+    made.put_i32(at + engine.parts.UnitHistory.CAREER_COUNTER.offset, casualties)
+}
+/// A battle at 0x2000. The attacker has the division at 0x1_0000, the defender those at 0x2_0000 and 0x3_0000 and
+/// something at 0x4_0000 that is none.
+priv fn opened() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x7_0000)
+    made.put_program(engine.world.GameState.SINGLETON_RVA, 0x1000)
+    made.put_i32(0x1000 + engine.world.GameState.CURRENT_HOUR.offset, 80)
+    made.put_u64(0x2000, engine.army.LandCombat.VTABLE_RVA.at)
+    made.put_u64(0x2000 + engine.army.LandCombat.HANDLE.offset, BATTLE)
+    made.put_u64(0x2000 + engine.army.LandCombat.ATTACKER.offset, 0x3000)
+    made.put_u64(0x2000 + engine.army.LandCombat.DEFENDER.offset, 0x3800)
+    for (side, units, count) in [(0x3000u64, 0x5000u64, 1u32), (0x3800, 0x5800, 3)] {
+        made.put_u64(side, engine.army.LandCombatant.VTABLE_RVA.at)
+        made.put_u64(side + engine.army.LandCombatant.COMBAT.offset, 0x2000)
+        made.put_list(side + engine.army.LandCombatant.UNITS.offset, units, count)
+    }
+    for (slot, army) in [(0x5000u64, 0x1_0000u64), (0x5800, 0x2_0000), (0x5808, 0x3_0000), (0x5810, 0x4_0000)] { made.put_u64(slot, army) }
+    put_army(mut made, 0x1_0000, FIRST, [9000, 1000], 300)
+    put_army(mut made, 0x2_0000, SECOND, [5000, 0], 0)
+    put_army(mut made, 0x3_0000, THIRD, [1, 2], 40)
+    made.put_u64(0x4_0000, 0x1234)
+    made
+}
+priv fn opening_of(made: engine.ship.MadeGame) -> Option<Vec<u64>> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let opening = LandEdgesOpening.read(0x2000)?
+        let words: Vec<u64> = []
+        opening.copy_to() { word => words.push(word) }
+        assert opening.words == words.len() + 1
+        .Some(words)
+    }
+}
+/// What an exit says when nothing changes between its two halves.
+priv fn exit_of(made: engine.ship.MadeGame, army: u64) -> Option<Vec<u64>> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let exit = LandEdgesExit.before(army, 0x2000)?
+        .Some(exit_words(exit, army))
+    }
+}
+priv fn exit_words(exit: LandEdgesExit, army: u64) -> Vec<u64> needs { engine.memory.Game } {
+    let words: Vec<u64> = []
+    exit.copy_to(army) { word => words.push(word) }
+    assert LandEdges.EXIT_WORDS == words.len() + 1
+    words
+}
+priv fn number(value: i32) -> u64 { LandEdges.optional(.Some(value)) }
+
+test "an opening has each side's divisions with their people and casualties" {
+    let words = opening_of(opened()) ?? []
+    let none = (LandEdges.DIVISION_UNREADABLE.to_u64() << 8) | 1
+    assert words.view_of() == [
+        LandEdges.OPENED, BATTLE, number(80), 0, 4
+        0, FIRST, number(10_000), number(300)
+        1, SECOND, number(5000), number(0)
+        1, THIRD, number(3), number(40)
+        none, 0, 0, 0
+    ][..]
+}
+
+test "an opening is withheld by name when a side belongs to another battle" {
+    let made = opened()
+    made.put_u64(0x3800 + engine.army.LandCombatant.COMBAT.offset, 0x9999)
+    let words = opening_of(made) ?? []
+    assert words.view_of() == [LandEdges.OPENED, BATTLE, number(80), LandEdges.COMBAT_UNREADABLE.to_u64(), 0][..]
+}
+
+test "a battle at sea and one that the game never registered have no edge" {
+    let made = opened()
+    made.put_u64(0x2000 + engine.army.LandCombat.HANDLE.offset, 0)
+    assert opening_of(made).is_none() && exit_of(made, 0x1_0000).is_none()
+    made = opened()
+    made.put_u64(0x2000, engine.ship.NavalCombat.VTABLE_RVA.at)
+    assert opening_of(made).is_none()
+}
+
+test "an exit has the casualties from before and after the game wrote them down" {
+    let made = opened()
+    made.put_i64(0x2_0000 + engine.army.Army.PENDING_STRENGTH_DAMAGE.offset, 2_500_000)
+    let before = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { LandEdgesExit.before(0x2_0000, 0x2000) }
+    made.put_i32(0x2_0000 + engine.parts.UnitHistory.CAREER_COUNTER.offset, 812)
+    made.put_i32(0x2_4004, 4188)
+    made.put_i64(0x2_0000 + engine.army.Army.PENDING_STRENGTH_DAMAGE.offset, 0)
+    let .Some(exit) = move before else { panic("no exit") }
+    let words = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { exit_words(exit, 0x2_0000) }
+    assert words.view_of() == [LandEdges.EXITED, BATTLE, number(80), 0, 1, SECOND, number(0), number(812), number(4188), 2_500_000][..]
+}
+
+test "an exit names what it could not read" {
+    let made = opened()
+    put_army(mut made, 0x5_0000, FIRST, [1, 1], 5)
+    made.take_away(0x5_0000 + engine.army.Army.PENDING_STRENGTH_DAMAGE.offset, 8)
+    let stranger = exit_of(made, 0x5_0000) ?? []
+    assert stranger[3] & LandEdges.SIDE_UNKNOWN.to_u64() != 0 && stranger[5] == FIRST
+    let nobody = exit_of(opened(), 0x4_0000) ?? []
+    assert nobody[3] & LandEdges.DIVISION_UNREADABLE.to_u64() != 0 && nobody[5] == 0
+    made = opened()
+    made.take_away(0x1000 + engine.world.GameState.CURRENT_HOUR.offset, 4)
+    assert (exit_of(made, 0x1_0000) ?? [])[2] == LandEdges.optional(.None)
+    assert LandEdges.unpack(number(-3)) == .Some(-3) && LandEdges.unpack(LandEdges.optional(.None)).is_none()
+}
+
+priv fn hit_of(made: engine.ship.MadeGame, observer: u64, attacker: u64, target: u64, strength: i64) -> LandEdgesHit {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { LandEdgesHit.read(observer, attacker, target, strength) }
+}
+test "a hit names its battle, who hit whom, and the attacker's army" {
+    let made = opened()
+    made.put_u64(0x1_0000 + engine.army.Army.ORDERS_GROUP.offset, 0x6_0000)
+    made.put_u64(0x6_0000 + engine.army.OrdersGroup.HANDLE.offset, EDGE_GROUP)
+    let observer = 0x3000 + engine.army.LandCombatant.STATS_OBSERVER.offset
+    let hit = hit_of(made, observer, 0x1_0000, 0x2_0000, 412_345)
+    assert hit == LandEdgesHit { combat: BATTLE, attacker: FIRST, target: SECOND, army: EDGE_GROUP, strength: 412_345, withheld: 0 }
+    let words: Vec<u64> = []
+    hit.copy_to() { word => words.push(word) }
+    assert LandEdges.HIT_WORDS == words.len() + 1 && LandEdgesHit.decode(words) == .Some(hit)
+    // A division in no army has none, which is not the same as one that cannot be read.
+    let outside = hit_of(made, 0x3800 + engine.army.LandCombatant.STATS_OBSERVER.offset, 0x2_0000, 0x1_0000, 7)
+    assert outside.army == 0 && outside.withheld == 0
+    let stranger = hit_of(made, 0x6_8000, 0x4_0000, 0x5_0000, 1)
+    assert stranger.combat == 0 && stranger.attacker == 0 && stranger.target == 0 && stranger.army == 0 && stranger.withheld != 0
+    let other: [u64; 7] = [LandEdges.EXITED, 0, 0, 0, 0, 0, 0]
+    let short: [u64; 3] = [LandEdges.HIT, 0, 0]
+    assert LandEdgesHit.decode(other).is_none() && LandEdgesHit.decode(short).is_none()
+}

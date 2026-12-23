@@ -1,0 +1,100 @@
+namespace engine.land
+
+/// Every node before its branches, as the game's own function goes through the tree.
+priv fn in_order(node: u32, count: u32, mut out: Vec<u32>) {
+    if node >= count { return }
+    out.push(node)
+    for branch in 1u32..=4 { in_order(node * 4 + branch, count, mut out) }
+}
+test "the nodes come in the order of the game's own walk" {
+    for count in [0u32, 1, 2, 4, 5, 6, 7, 20, 21, 22, 84, 85, 86, 341] {
+        let expected: Vec<u32> = []
+        in_order(0, count, mut expected)
+        let walked: Vec<u32> = []
+        let node: Option<u32> = if count > 0 { .Some(0) } else { .None }
+        while node is .Some(index) {
+            walked.push(index)
+            node = next_node(index, count)
+        }
+        assert walked == expected
+    }
+    assert next_node(std.u32.MAX / 2, std.u32.MAX) == .Some(std.u32.MAX / 2 + 1)
+}
+
+/// A battle in a node of the tree: the bits of its middle and its radius, its sound, and its provinces.
+priv struct Noise { node: u64, x: u32, z: u32, radius: u32, sound: u64, provinces: Vec<u32> }
+priv const NOISE: u64 = 0x1_0000
+priv const NOISY_PROVINCES: u64 = 0x2_0000
+/// A tree with seven nodes. The battles stand in the order in which their nodes hold them.
+priv fn noises(battles: [Noise]) -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x3_0000)
+    made.put_program(SOUND_MANAGER_RVA, 0x100)
+    made.put_list(0x100 + SOUND_NODES, 0x1000, 7)
+    for node in 0u64..7 {
+        let list = 0x2000 + node * 0x100
+        let count: u32 = 0
+        for i in 0..battles.len() {
+            if battles[i].node != node { continue }
+            let at = NOISE + i * 0x200
+            made.put_u64(list + count.to_u64() * 8, at)
+            count += 1
+            made.put_u32(at, battles[i].x)
+            made.put_u32(at + 4, battles[i].z)
+            made.put_u32(at + SOUND_RADIUS, battles[i].radius)
+            made.put_u64(at + SOUND_PLAYED, battles[i].sound)
+            made.put_list(at + SOUND_PROVINCES, at + 0x100, battles[i].provinces.len().to_u32())
+            for n in 0..battles[i].provinces.len() {
+                let id = battles[i].provinces[n]
+                let province = NOISY_PROVINCES + id.to_u64() * 0x100
+                made.put_u64(at + 0x100 + n * 8, province)
+                made.put_u64(province, engine.world.Province.VTABLE_RVA.at)
+                made.put_u32(province + engine.world.Province.ID.offset, id)
+            }
+        }
+        made.put_list(0x1018 + node * SOUND_NODE_STRIDE, list, count)
+    }
+    made
+}
+priv fn heard(made: engine.ship.MadeGame) -> Result<(Vec<BattleSoundsRow>, Vec<u32>), engine.memory.Refused> {
+    let rows: Vec<BattleSoundsRow> = []
+    let provinces: Vec<u32> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try BattleSounds.walk(mut rows, mut provinces) }
+    match read {
+        .Ok(_) => .Ok((move rows, move provinces))
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "battles come in the order of the tree with the very bits of their circles" {
+    let one = Noise { node: 0, x: 0x8000_0000, z: 7, radius: 0x7fc0_1234, sound: 0, provinces: [44u32].to_vec() }
+    let two = Noise { node: 1, x: 2, z: 0, radius: 9, sound: 0x1_0000_0042, provinces: [30u32, 10, 20].to_vec() }
+    let three = Noise { node: 1, x: 3, z: 0, radius: 9, sound: 0, provinces: [] }
+    let six = Noise { node: 2, x: 6, z: 0, radius: 9, sound: 0, provinces: [60u32].to_vec() }
+    let four = Noise { node: 5, x: 4, z: 0, radius: 9, sound: 0, provinces: [40u32, 40].to_vec() }
+    let five = Noise { node: 6, x: 5, z: 0, radius: 9, sound: 0, provinces: [50u32].to_vec() }
+    let (rows, provinces) = heard(noises([one, two, three, six, four, five]))?
+    assert rows.len() == 6 && rows[0].center_x == 0x8000_0000 && rows[0].center_z == 7 && rows[0].radius == 0x7fc0_1234
+    for i in 1u64..6 { assert rows[i].ordinal == i.to_u32() && rows[i].center_x == i.to_u32() + 1 && rows[i].sounding == (i == 1) }
+    assert provinces.view_of() == [44u32, 30, 10, 20, 40, 40, 50, 60][..]
+    assert rows[1].provinces_start == 1 && rows[1].provinces_len == 3 && rows[2].provinces_len == 0 && rows[5].provinces_start == 7
+}
+
+test "without a manager it is quiet, and what is wrong is refused by name" {
+    let quiet = engine.ship.MadeGame.new(16)
+    quiet.put_program(SOUND_MANAGER_RVA, 0)
+    assert heard(quiet)?.0.len() == 0
+    assert why(heard(engine.ship.MadeGame.new(16))) == "battle sound manager pointer unreadable"
+    let one = Noise { node: 0, x: 1, z: 0, radius: 9, sound: 0, provinces: [7u32].to_vec() }
+    let province = NOISY_PROVINCES + 0x700
+    for (at, value, expected) in [
+        (province, 0x1234u64, "battle sound member is not a province"), (NOISE + 0x100, 0, "battle sound member province null"), (0x2000, 0, "battle sound battle pointer null")
+        (0x2000, 0x90_0000, "battle sound battle unreadable"), (NOISE + SOUND_PROVINCES + 8, 0x2_0000_0001, "battle sound member array invalid"), (0x100 + SOUND_NODES + 8, 0x2_0000_0001, "battle sound tree header invalid")
+    ] {
+        let made = noises([one])
+        made.put_u64(at, value)
+        assert why(heard(made)) == expected
+    }
+    let made = noises([one])
+    made.put_u32(province + engine.world.Province.ID.offset, 0)
+    assert why(heard(made)) == "battle sound member province id not positive"
+}

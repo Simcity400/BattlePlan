@@ -1,0 +1,48 @@
+namespace engine.land
+
+/// A country with 65 theatres of one army, or one theatre of 65 armies. Only the last army is the leader's, and it
+/// belongs to an army group with a leader of its own.
+priv fn led(many_theatres: bool) -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x2_1000)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x3000, 2)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x3100, 2)
+    made.put_u64(0x3008, 0x4000)
+    made.put_u32(0x3104, 1)
+    made.put_u64(0x4000, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(0x4000 + engine.country.Country.ID.offset, 1)
+    made.put_u32(0x8000 + engine.army.UnitLeader.OWNER.offset, 1)
+    for theatre in [0x9000u64, 0x1_2000] { made.put_u64(theatre, engine.world.Theatre.VTABLE_RVA.at) }
+    for army in [0x1_5000u64, 0x1_4000] { made.put_u64(army, engine.army.OrdersGroup.VTABLE_RVA.at) }
+    made.put_u64(0x1_4000 + engine.army.OrdersGroup.LEADER.offset, 0x8000)
+    made.put_u64(0x1_4000 + engine.army.OrdersGroup.PARENT.offset, 0x1_1000)
+    made.put_u64(0x1_1000, engine.parts.ArmyGroup.VTABLE_RVA.at)
+    made.put_u64(0x1_1000 + engine.army.OrdersGroup.LEADER.offset, 0xd000)
+    made.put_u64(0xd000, engine.army.ArmyLeader.VTABLE_RVA.at)
+    let armies = engine.world.Theatre.ORDERS_GROUP_DATA.offset
+    let (first, last): (u64, u64) = if many_theatres { (0x9000u64, 0x1_2000) } else { (0x1_5000, 0x1_4000) }
+    for i in 0u64..65 { made.put_u64(0x2_0000 + i * 8, if i == 64 { last } else { first }) }
+    if many_theatres {
+        made.put_list(0x4000 + COUNTRY_THEATRES.offset, 0x2_0000, 65)
+        made.put_list(0x9000 + armies, 0xa000, 1)
+        made.put_u64(0xa000, 0x1_5000)
+        made.put_list(0x1_2000 + armies, 0x1_3000, 1)
+        made.put_u64(0x1_3000, 0x1_4000)
+    } else {
+        made.put_list(0x4000 + COUNTRY_THEATRES.offset, 0xa000, 1)
+        made.put_u64(0xa000, 0x9000)
+        made.put_list(0x9000 + armies, 0x2_0000, 65)
+    }
+    made
+}
+priv fn above(made: engine.ship.MadeGame) -> Result<u64, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try parent_commander(engine.country.CountryReader.new(0x1000)?, 0x8000) }
+}
+
+test "the leader above is found in the last theatre and in the last army" {
+    for many_theatres in [false, true] {
+        let made = led(many_theatres)
+        assert above(made) == .Ok(0xd000u64)
+        made.put_u64(0xd000, 0)
+        assert why(above(made)) == "tactic context vtable mismatch"
+    }
+}

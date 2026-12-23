@@ -1,0 +1,64 @@
+namespace engine.land
+
+/// Three countries in the slots 1 and 3, a database with the empty tactic and two others, and doctrines in which the
+/// first country has unlocked three times.
+priv fn unlocked() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0xa000)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x2000, 4)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 4)
+    for (slot, country, id, link) in [(1u64, 0x3000u64, 2u32, 0u32), (3, 0x4000, 3, 3)] {
+        made.put_u64(0x2000 + slot * 8, country)
+        made.put_u64(country, engine.country.Country.VTABLE_RVA.at)
+        made.put_u32(country + engine.country.Country.ID.offset, id)
+        made.put_u32(0x2100 + slot * 4, link)
+    }
+    made.put_u32(0x2108, 1)
+    made.put_u64(0x1000 + CountryTacticUnlocks.DOCTRINE_SYSTEM.offset, 0x5000)
+    made.put_list(0x5000 + CountryTacticUnlocks.DOCTRINE_ROWS.offset, 0x5100, 4)
+    made.put_u32(tactic_row(1) + CountryTacticUnlocks.ROW_TAG, 2)
+    made.put_u32(tactic_row(3) + CountryTacticUnlocks.ROW_TAG, 3)
+    made.put_list(tactic_row(1) + CountryTacticUnlocks.TACTICS, 0x6000, 3)
+    for (i, tactic) in [(0u64, 0x7200u64), (1, 0x7100), (2, 0x7200)] { made.put_u64(0x6000 + i * 8, tactic) }
+    made.put_program(engine.army.CombatTactic.DATABASE_RVA, 0x8000)
+    made.put_list(0x8000 + engine.army.CombatTactic.DATABASE_ENTRIES, 0x8100, 3)
+    for (i, tactic, table) in [(0u64, 0x7000u64, engine.parts.NullCombatTactic.VTABLE_RVA), (1, 0x7100, engine.army.CombatTactic.VTABLE_RVA), (2, 0x7200, engine.army.CombatTactic.VTABLE_RVA), (3, 0x7300, engine.army.CombatTactic.VTABLE_RVA)] {
+        if i < 3 { made.put_u64(0x8100 + i * 8, tactic) }
+        made.put_u64(tactic, table.at)
+        made.put_i32(tactic + engine.army.CombatTactic.ID.offset, i.to_i32())
+    }
+    made
+}
+priv fn tactic_row(slot: u64) -> u64 { 0x5100 + slot * CountryTacticUnlocks.DOCTRINE_STRIDE }
+priv fn unlocks_of(made: engine.ship.MadeGame) -> Result<(Vec<CountryTacticUnlocksRow>, Vec<u32>), engine.memory.Refused> {
+    let rows: Vec<CountryTacticUnlocksRow> = []
+    let unlocks: Vec<u32> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try CountryTacticUnlocks.capture(0x1000, mut rows, mut unlocks) }
+    match read {
+        .Ok(root) => {
+            assert root == CountryTacticUnlocksRoot { status_data: 0x5100, status_count: 4 }
+            .Ok((move rows, move unlocks))
+        }
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "tactics are given by their numbers in the game's order, the empty one as 0" {
+    let (rows, unlocks) = unlocks_of(unlocked())?
+    assert rows.view_of() == [CountryTacticUnlocksRow { country: 2, unlock_start: 0, unlock_count: 3 }, CountryTacticUnlocksRow { country: 3, unlock_start: 3, unlock_count: 0 }][..]
+    assert unlocks.view_of() == [2u32, 1, 2][..]
+    let made = unlocked()
+    made.put_u64(0x6008, 0x7000)
+    assert unlocks_of(made)?.1.view_of() == [2u32, 0, 2][..]
+}
+
+test "a tactic that is not loaded, a wrong database and a row of another country are refused" {
+    for (at, value, expected) in [
+        (0x6008u64, 0x7300u64, "country tactic unlock names no loaded tactic"), (0x6008, 0, "country tactic unlock names no loaded tactic"), (0x7100, 0, "tactic database entry identity invalid")
+        (0x7000, engine.army.CombatTactic.VTABLE_RVA.at, "tactic database entry identity invalid"), (0x8110, 0x7100, "tactic database entry identity invalid")
+        (0x7200 + engine.army.CombatTactic.ID.offset, 7, "tactic database entry identity invalid"), (tactic_row(1) + CountryTacticUnlocks.ROW_TAG, 3, "country tactic unlock row names another country")
+    ] {
+        let made = unlocked()
+        made.put_u64(at, value)
+        assert why(unlocks_of(made)) == expected
+    }
+}

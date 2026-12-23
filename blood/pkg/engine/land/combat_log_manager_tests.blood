@@ -1,0 +1,185 @@
+namespace engine.land
+
+/// October and November of 1943.
+priv const OCTOBER: i32 = 60_827_868
+priv const NOVEMBER: i32 = 60_827_979
+priv const LOGGED_STATE: u64 = 0x1000
+priv const LOGGED_MANAGERS: u64 = 0x2000
+priv const LOGGED_REGISTRY: u64 = 0x3000
+
+/// A month of an army's log: which of the first five lists it stands in, its reason, its date, and its designs by number
+/// with their amounts.
+priv struct Month { kind: u64, reason: i32, date: i32, pool: Vec<(u32, i64)> }
+priv fn month(kind: u64, reason: i32, date: i32, pool: [(u32, i64)]) -> Month { Month { kind, reason, date, pool: pool.to_vec() } }
+
+/// Memory that grows with what is put into it.
+priv struct Log { made: engine.ship.MadeGame, end: u64 }
+priv fn Log.room(mut log: Log, size: u64) -> u64 {
+    let at = log.end
+    log.end += (size + 0xf) / 0x10 * 0x10
+    log.made.grow(log.end)
+    at
+}
+/// Four slots: no manager in the first and the third, country 7 in the second, and country 3 without a log in the last.
+priv fn new_log(armies: [(u32, Vec<Month>)]) -> Log {
+    let log = Log { made: engine.ship.MadeGame.new(0x8000), end: 0x8000 }
+    log.made.put_list(LOGGED_STATE + engine.world.GameState.COMBAT_LOGS.offset, LOGGED_MANAGERS, 4)
+    log.put_manager(1, 7, armies)
+    log.put_manager(3, 3, [])
+    log.made.put_registry(LOGGED_REGISTRY)
+    log
+}
+/// The month at a place of an army's list, by the address of the manager's first army.
+priv fn Log.put_manager(mut log: Log, slot: u64, country: u32, armies: [(u32, Vec<Month>)]) {
+    let manager = log.room(CombatLogManager.SIZE)
+    log.made.put_u64(LOGGED_MANAGERS + slot * 8, manager)
+    log.made.put_u64(manager, CombatLogManager.VTABLE_RVA.at)
+    log.made.put_u32(manager + CombatLogManager.COUNTRY.offset, country)
+    let list = log.room(armies.len() * 8)
+    log.made.put_list(manager + CombatLogManager.GROUPS.offset, list, armies.len().to_u32())
+    for i in 0..armies.len() {
+        let army = log.room(CombatLogOrdersGroups.SIZE)
+        log.made.put_u64(list + i * 8, army)
+        log.made.put_u64(army, CombatLogOrdersGroups.VTABLE_RVA.at)
+        log.made.put_u64(army + CombatLogOrdersGroups.GROUP.offset, army_handle(armies[i].0))
+        for kind in 0u64..5 { log.put_months(army + LOG_LISTS[kind], kind, armies[i].1) }
+    }
+}
+priv fn Log.put_months(mut log: Log, at: u64, kind: u64, months: Vec<Month>) {
+    let count: u64 = 0
+    for one in months { if one.kind == kind { count += 1 } }
+    let list = log.room(count * 8 + 8)
+    log.made.put_list(at, list, count.to_u32())
+    let place: u64 = 0
+    for one in months {
+        if one.kind != kind { continue }
+        let loss = log.room(EquipmentLoss.SIZE)
+        log.made.put_u64(list + place * 8, loss)
+        place += 1
+        log.made.put_u64(loss, EquipmentLoss.VTABLE_RVA.at)
+        log.made.put_i32(loss + EquipmentLoss.REASON.offset, one.reason)
+        log.made.put_i32(loss + EquipmentLoss.DATE.offset, one.date)
+        let entries: Vec<(u64, i64)> = []
+        for i in 0..one.pool.len() {
+            let design = log.room(16)
+            put_variant(mut log.made, design, one.pool[i].0)
+            entries.push((design, one.pool[i].1))
+        }
+        let data = log.room(entries.len() * 16 + 16)
+        put_pool(mut log.made, loss + EquipmentLoss.POOL.offset, data, entries)
+    }
+}
+priv fn army_handle(id: u32) -> u64 { (id.to_u64() << 32) | engine.army.OrdersGroup.REFERENCE_TYPE.to_u64() }
+
+priv fn two_armies() -> Log {
+    let first = [
+        month(0, 0, OCTOBER, [(1326u32, 300_000i64), (1327, 100_000)]), month(0, 0, NOVEMBER, [(1326, 2_600_000)]), month(1, 1, NOVEMBER, [(1329, 900_000)])
+        month(3, 3, OCTOBER, [(5215, 200_000)]), month(4, 0, OCTOBER, [(1846, 100_000)])
+    ].to_vec()
+    let second = [month(1, 1, OCTOBER, [])].to_vec()
+    new_log([(12793u32, move first), (12794, move second)])
+}
+
+/// The rows of a walk, for the countries that `select` takes.
+priv fn rows_of(made: engine.ship.MadeGame, select: (u32) -> Option<bool>, mut sealed: SealedMonths) -> Result<Vec<CombatLogManagerRow>, engine.memory.Refused> {
+    let rows: Vec<CombatLogManagerRow> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try CombatLogManager.walk(LOGGED_STATE, { country => select(country) }, mut sealed, mut rows) }
+    match read {
+        .Ok(_) => .Ok(move rows)
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+priv fn whole(log: Log) -> Result<Vec<CombatLogManagerRow>, engine.memory.Refused> {
+    let sealed = SealedMonths.new()
+    rows_of(log.made, { _ => .Some(true) }, mut sealed)
+}
+priv fn logged(group: u32, kind: u8, date: i32, variant: u32, amount_raw: i64) -> CombatLogManagerRow { CombatLogManagerRow { country: 7, group, kind, month: game.time.month_bucket(date).to_u16(), variant, date, amount_raw } }
+
+test "every army and month is read in the game's order, and what was recovered may have any reason" {
+    let rows = whole(two_armies())?
+    assert rows.view_of() == [
+        logged(12793, 0, OCTOBER, 1326, 300_000), logged(12793, 0, OCTOBER, 1327, 100_000), logged(12793, 0, NOVEMBER, 1326, 2_600_000)
+        logged(12793, 1, NOVEMBER, 1329, 900_000), logged(12793, 3, OCTOBER, 5215, 200_000), logged(12793, 4, OCTOBER, 1846, 100_000)
+    ][..]
+    assert rows[0].month == 1943 * 12 + 9 && rows[2].month == 1943 * 12 + 10
+    assert whole(new_log([]))?.len() == 0
+    // The other lists hold only months of their own reason.
+    assert why(whole(new_log([(1u32, [month(0, 1, OCTOBER, [])].to_vec())]))) == "combat log month reason differs from its array"
+    assert why(whole(new_log([(1u32, [month(0, 0, NOVEMBER, []), month(0, 0, OCTOBER, [])].to_vec())]))) == "combat log months repeat or are out of order"
+}
+
+test "a pool is given in the order of its designs, and a design stands in it once" {
+    let rows = whole(new_log([(1u32, [month(0, 0, OCTOBER, [(30u32, 3i64), (10, 1), (40, 4), (20, 2)])].to_vec())]))?
+    for i in 0..4 { assert rows[i].variant == (i.to_u32() + 1) * 10 && rows[i].amount_raw == i.to_i64() + 1 }
+    assert why(whole(new_log([(1u32, [month(0, 0, OCTOBER, [(1u32, 1i64), (2, 2), (3, 3), (1, 4)])].to_vec())]))) == "combat log pool names a variant twice"
+}
+
+test "pools, months and armies go on behind the 64 that are read at once" {
+    let pool: Vec<(u32, i64)> = [(design + 1, design.to_i64()) for design in 0u32..70]
+    let months: Vec<Month> = []
+    for i in 0i32..70 { months.push(month(0, 0, OCTOBER + i * 24 * 31, pool)) }
+    let rows = whole(new_log([(1u32, move months)]))?
+    assert rows.len() == 70 * 70 && rows[70 * 70 - 1].variant == 70 && rows[70 * 70 - 1].amount_raw == 69
+    for i in 1u64..70 { assert rows[(i - 1) * 70].month < rows[i * 70].month }
+    let armies: Vec<(u32, Vec<Month>)> = []
+    for i in 0u32..70 { armies.push((i + 1, [month(0, 0, OCTOBER, [(1u32, i.to_i64())])].to_vec())) }
+    let of_armies = whole(new_log(armies))?
+    assert of_armies.len() == 70 && of_armies[69].group == 70 && of_armies[69].amount_raw == 69
+}
+
+test "sealed months are kept, the last ones and what was recovered are read again" {
+    let three = [month(0, 0, OCTOBER - 24 * 31, [(1326u32, 1i64)]), month(0, 0, OCTOBER, [(1326, 1)]), month(0, 0, NOVEMBER, [(1326, 1)]), month(4, 0, OCTOBER - 24 * 31, [(1326, 1)])].to_vec()
+    let log = new_log([(9u32, move three)])
+    let sealed = SealedMonths.new()
+    let first = rows_of(log.made, { _ => .Some(true) }, mut sealed)?
+    assert first.len() == 4
+    let again = rows_of(log.made, { _ => .Some(false) }, mut sealed)?
+    assert again == first && sealed.take_differences().len() == 0
+    // A country that nobody has read before is read whole, also when only the last months were asked for.
+    sealed.forget(7)
+    assert rows_of(log.made, { _ => .Some(false) }, mut sealed)? == first
+}
+
+test "a country that nobody asked for is not followed, but its header has to be right" {
+    let log = two_armies()
+    let sealed = SealedMonths.new()
+    let manager = 0x8000u64
+    // The class of its first army is wrong.
+    log.made.put_u64(manager + 0x40, 8)
+    assert rows_of(log.made, { country => if country != 7 { .Some(true) } else { .None } }, mut sealed)?.len() == 0
+    log.made.put_u64(manager, 8)
+    assert rows_of(log.made, { _ => .None }, mut sealed).is_err()
+}
+
+test "a log whose army is gone is deleted, and says so once" {
+    let log = two_armies()
+    assert gone(log.made) == .Ok([7u32].to_vec())
+    log.made.put_reference(LOGGED_REGISTRY, army_handle(12793), 0x100)
+    assert gone(log.made) == .Ok([7u32].to_vec())
+    let rows: Vec<CombatLogManagerRow> = []
+    provide { engine.memory.Memory.Recorded(log.made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { assert CombatLogManager.deleted_logs(0x8000, mut rows)? == 7 }
+    // The army that is left has rows, the one that is gone has none.
+    assert rows.len() == 0
+    log.made.put_reference(LOGGED_REGISTRY, army_handle(12794), 0x100)
+    assert gone(log.made) == .Ok([].to_vec())
+    let all_gone = two_armies()
+    provide { engine.memory.Memory.Recorded(all_gone.made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { assert CombatLogManager.deleted_logs(0x8000, mut rows)? == 7 }
+    assert rows.len() == 6 && rows[0] == logged(12793, 0, OCTOBER, 1326, 300_000)
+}
+priv fn gone(made: engine.ship.MadeGame) -> Result<Vec<u32>, engine.memory.Refused> {
+    let countries: Vec<u32> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try CombatLogManager.countries_with_deleted_groups(LOGGED_STATE) { country => countries.push(country) } }
+    match read {
+        .Ok(_) => .Ok(move countries)
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "the country that somebody looks at keeps its sign" {
+    let made = engine.ship.MadeGame.new(0x3000)
+    made.put_i32(LOGGED_STATE + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, -1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert CombatLogManager.viewing_country(LOGGED_STATE) == .Some(-1)
+        assert CombatLogManager.viewing_country(0x10_0000).is_none()
+    }
+}

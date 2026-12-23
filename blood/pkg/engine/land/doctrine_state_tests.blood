@@ -1,0 +1,41 @@
+namespace engine.land
+
+test "a track says how far it is, and must belong to the folder and the country that it is asked for" {
+    let made = engine.ship.MadeGame.new(0x1000)
+    made.put_u64(0x800, SUB_TEMPLATE_VTABLE.at)
+    made.put_u32(0x800 + TEMPLATE_TOKEN.offset, 91_234)
+    made.put_u64(0x400, DoctrineState.TRACK_VTABLE.at)
+    made.put_u64(0x400 + SUB_TEMPLATE.offset, 0x800)
+    made.put_i32(0x400 + DoctrineState.REWARDS.offset, 7)
+    made.put_i64(0x400 + DoctrineState.MASTERY.offset, 200_000)
+    made.put_i64(0x400 + DoctrineState.BANK.offset, -1)
+    made.put_i64(0x400 + DoctrineState.DAILY.offset, 21_345)
+    made.put_u64(0x400 + TRACK_OWNER.offset, 57)
+    made.put_u64(0x400 + TRACK_FOLDER.offset, 91)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert DoctrineState.track(0x400, 57, 91)? == DoctrineStateTrack { sub: .Some(91_234), rewards: 7, mastery: 200_000, bank: -1, daily: 21_345, effective_daily: 0 }
+        assert why(try DoctrineState.track(0x400, 58, 91)) == "doctrine track owner changed"
+    }
+    made.take_away(0x400 + DoctrineState.MASTERY.offset, 8)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { assert why(try DoctrineState.track(0x400, 57, 91)) == "doctrine field unreadable" }
+}
+
+test "a grant's filter may name nothing, and the track with the number 0 is a track" {
+    let made = engine.ship.MadeGame.new(0x400)
+    made.put_u64(0x100, DoctrineState.GRANT_VTABLE.at)
+    let filter = 0x100 + GRANT_FILTER.offset
+    made.put_u64(filter, DoctrineState.FILTER_VTABLE.at)
+    made.put_i32(filter + FILTER_TRACK_INDEX.offset, -1)
+    made.put_i64(0x100 + GRANT_BONUS.offset, -9)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert DoctrineState.grant(0x100)? == (DoctrineStateFilter { track: .None, folder: .None, grand: .None, sub: .None, track_index: .None }, 0, -9, 0)
+    }
+    made.put_i32(filter + FILTER_TRACK_INDEX.offset, 0)
+    made.put_u64(0x300, TRACK_TEMPLATE_VTABLE.at)
+    made.put_u32(0x300 + TEMPLATE_TOKEN.offset, 91)
+    made.put_u64(filter + FILTER_TRACK.offset, 0x300)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let (found, _, _, _) = DoctrineState.grant(0x100)?
+        assert found.track == .Some(91) && found.track_index == .Some(0)
+    }
+}

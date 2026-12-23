@@ -1,0 +1,92 @@
+namespace engine.land
+
+/// Two abilities in the list at 0x1100. The first has a leader and a strategic region, the second neither.
+priv fn powers() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x6000)
+    made.put_list(0x1100, 0x2000, 2)
+    for i in 0u64..2 {
+        let record = 0x2000 + i * ActiveAbilityRecord.STRIDE
+        let ability = 0x3000 + i * 0x200
+        made.put_u64(record, ability)
+        made.put_u32(record + ActiveAbilityRecord.COUNTRY.offset, 99)
+        made.put_i32(record + ActiveAbilityRecord.DIVISION_COUNT.offset, -17)
+        made.put_i32(record + ActiveAbilityRecord.ACTIVATION_HOUR.offset, 60_789_123)
+        made.put_u8(record + ActiveAbilityRecord.PHASE.offset, i.to_u8())
+        made.put_i64(record + ActiveAbilityRecord.ALLOCATED_COMMAND_POWER.offset, -9_007_199_254_740_991)
+        made.put_u64(ability, Ability.VTABLE_RVA.at)
+        made.put_text(ability + Ability.TOKEN.offset, "ability")
+        made.put_i32(ability + Ability.TARGET_KIND.offset, 2)
+        made.put_u8(ability + Ability.ALLOCATE_COST.offset, 1 - i.to_u8())
+        made.put_i32(ability + Ability.DURATION_HOURS.offset, -1)
+        made.put_i32(ability + Ability.COOLDOWN_HOURS.offset, std.i32.MAX)
+    }
+    made.put_u64(0x2000 + ActiveAbilityRecord.CASTER.offset, 0x4000)
+    made.put_u64(0x4000, engine.army.ArmyLeader.VTABLE_RVA.at)
+    made.put_u64(0x4000 + engine.army.UnitLeader.TYPE.offset, CASTER)
+    made.put_u64(0x2000 + ActiveAbilityRecord.STRATEGIC_REGION.offset, 0x4100)
+    made.put_u64(0x4100, engine.world.StrategicRegion.VTABLE_RVA.at)
+    made.put_u64(0x4100 + engine.world.StrategicRegion.SECONDARY.offset, engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
+    made.put_u32(0x4100 + engine.world.StrategicRegion.ID.offset, std.u32.MAX)
+    made
+}
+priv const CASTER: u64 = (0xffff_ffff << 32) | engine.army.UnitLeader.REFERENCE_TYPE.to_u64()
+priv fn abilities(made: engine.ship.MadeGame) -> Result<(Vec<ActiveAbilityRecordRow>, Vec<u8>), engine.memory.Refused> {
+    let rows: Vec<ActiveAbilityRecordRow> = []
+    let names: Vec<u8> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try ActiveAbilityRecord.walk(42, 0x1100, mut rows, mut names) }
+    match read {
+        .Ok(_) => .Ok((move rows, move names))
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "an ability keeps its signs, its place, and says when nobody uses it on nothing" {
+    let (rows, names) = abilities(powers())?
+    assert names.view_of() == std.bytes.of_str("abilityability")
+    let first = ActiveAbilityRecordRow {
+        country: 42, ordinal: 0, scope_country: 99, token_start: 0, token_len: 7, caster: .Some(CASTER), strategic_region: .Some(std.u32.MAX), division_count: -17, activation_hour: 60_789_123, phase: ActiveAbilityRecord.ACTIVE
+        allocate_cost: 1, allocated_command_power: -9_007_199_254_740_991, duration_hours: -1, cooldown_hours: std.i32.MAX, target_kind: 2
+    }
+    assert rows.len() == 2 && rows[0] == first
+    let second = first
+    second.ordinal = 1
+    second.token_start = 7
+    second.caster = .None
+    second.strategic_region = .None
+    second.phase = ActiveAbilityRecord.COOLDOWN
+    second.allocate_cost = 0
+    assert rows[1] == second
+    provide { engine.memory.Memory.Recorded(powers().image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { assert ActiveAbilityRecord.demand(0x1100)? == (2u64, 14u64) }
+}
+
+test "a long name and a phase that nobody knows are kept as they are" {
+    let made = powers()
+    let name = Vec.filled(300, 0xffu8)
+    made.put_long_text(0x3000 + Ability.TOKEN.offset, 0x5000, name)
+    made.put_u8(0x2000 + ActiveAbilityRecord.PHASE.offset, 255)
+    let (rows, names) = abilities(made)?
+    assert rows[0].phase == 255 && rows[0].token_len == 300 && names[..300] == name.view_of() && rows[1].token_start == 300
+}
+
+test "one wrong object refuses the country, and an empty list is no fault" {
+    for at in [0x3200u64, 0x4000, 0x4100, 0x4100 + engine.world.StrategicRegion.SECONDARY.offset] {
+        let made = powers()
+        made.put_u64(at, 0)
+        assert abilities(made).is_err()
+    }
+    let made = powers()
+    made.put_u32(0x4000 + engine.army.UnitLeader.TYPE.offset, 999)
+    assert abilities(made).is_err()
+    made = powers()
+    made.put_i32(0x110c, -1)
+    assert abilities(made).is_err()
+    made = powers()
+    made.put_u64(0x3000 + Ability.TOKEN.offset + 0x10, 16)
+    assert abilities(made).is_err()
+    made = powers()
+    made.put_u8(0x3200 + Ability.TOKEN.offset + 7, 1)
+    assert abilities(made).is_err()
+    made = powers()
+    made.put_list(0x1100, 0, 0)
+    assert abilities(made)?.0.len() == 0
+}
