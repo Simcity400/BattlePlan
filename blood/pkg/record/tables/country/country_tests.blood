@@ -7,8 +7,8 @@ priv fn world() -> (Vec<record.tables.domains.presentation.LocalPlayerRow>, Vec<
     player.country = 4
     let link: record.tables.domains.world.CountryLinkRow = blank(4)
     link.canonical_slot = 9
-    let country: record.tables.domains.world.CountryRow = blank(9)
-    country.id = 4
+    let country: record.tables.domains.world.CountryRow = blank(4)
+    country.canonical_slot = 9
     country.tag = std.bytes.of_str("SPA")
     let appearance: record.tables.domains.presentation.CountryAppearanceRow = blank(4)
     appearance.cosmetic_tag = std.bytes.of_str("SPA_red")
