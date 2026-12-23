@@ -7,7 +7,7 @@ pub const CountryAirContainer.CAPACITY_RAW: engine.memory.Field<CountryAirContai
 pub const CountryAirContainer.COUNTRY: engine.memory.Field<CountryAirContainer, u32> = engine.memory.Field { offset: 0xb0 }
 pub const CountryAirContainer.FUEL_ALLOCATED_RAW: engine.memory.Field<CountryAirContainer, i64> = engine.memory.Field { offset: 0xf0 }
 pub const CountryAirContainer.FUEL_DEMAND_RAW: engine.memory.Field<CountryAirContainer, i64> = engine.memory.Field { offset: 0xe0 }
-pub const CountryAirContainer.POOLS: engine.memory.Field<CountryAirContainer, engine.memory.Place> = engine.memory.Field { offset: 0xb8 }
+pub const CountryAirContainer.POOLS: engine.memory.Field<CountryAirContainer, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
 pub const CountryAirContainer.POOLS_COUNT: engine.memory.Field<CountryAirContainer, i32> = engine.memory.Field { offset: 0xc4 }
 pub const CountryAirContainer.SIZE: u64 = 0xf8
 pub const CountryAirContainer.SORTIE_CAPACITY_FACTOR_RAW: engine.memory.Field<CountryAirContainer, engine.memory.Place> = engine.memory.Field { offset: 0xd8 }

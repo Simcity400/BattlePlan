@@ -1,11 +1,27 @@
+/// The modifiers that decide how much may be built in a state and what its factories use.
 namespace engine.world
 
 @derive(Copy)
 pub struct StateBuildingInputs {}
 
-pub struct StateBuildingInputsKeys {}
+/// The names of the modifiers in scripts, by the place that `values_of` takes.
+priv const BUILDING_INPUTS: [str; 8] = [
+    "local_building_slots"
+    "local_building_slots_factor"
+    "global_building_slots"
+    "global_building_slots_factor"
+    "local_factories"
+    "local_factory_energy_consumption"
+    "local_factory_energy_consumption_per_infrastructure"
+    "factory_energy_consumption"
+]
+priv const OWNER_STATE: [u64; 2] = [0, 1]
+priv const OWNER_COUNTRY: [u64; 2] = [2, 3]
+priv const CONTROLLER_STATE: [u64; 3] = [4, 5, 6]
+priv const CONTROLLER_COUNTRY: [u64; 1] = [7]
 
-@derive(Eq)
+/// Each group of values is `.None` when one of them could not be read.
+@derive(Copy, Eq)
 pub struct StateBuildingInputsRow {
     pub state: u32
     pub owner: u32
@@ -18,5 +34,120 @@ pub struct StateBuildingInputsRow {
     pub energy_factor: Option<i64>
 }
 
-pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKeys, mut output: Vec<StateBuildingInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StateBuildingInputsKeys.allocated_bytes(keys: StateBuildingInputsKeys) -> u64 { sys.missing() }
+/// The keys of the modifiers, looked up again when the game made its table anew.
+pub struct StateBuildingInputsKeys { priv keys: Vec<Option<u32>>, priv list: Option<engine.memory.List> }
+pub fn StateBuildingInputsKeys.new() -> StateBuildingInputsKeys { StateBuildingInputsKeys { keys: [], list: .None } }
+
+priv fn StateBuildingInputsKeys.resolve(mut held: StateBuildingInputsKeys) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = ModifierDefinition.table()?
+    if held.list == .Some(list) { return }
+    held.list = .None
+    let names = [std.bytes.of_str(name) for name in BUILDING_INPUTS]
+    let (keys, found_in) = ModifierDefinition.keys_by_names_at(names)?
+    held.keys = move keys
+    held.list = .Some(found_in)
+}
+
+/// A modifier with what decides whether it counts.
+@derive(Copy)
+priv struct InputKey { key: u32, operands: game.values.modifiers.Operands }
+/// What the states of a country share.
+@derive(Copy)
+priv struct CountryInputs { slots: Option<[i64; 2]>, energy: Option<i64>, factor: Option<i64> }
+
+priv const INPUT_SHAPE: engine.memory.Shape<State> = engine.memory.Shape.new([
+    State.TABLE.part()
+    State.ID.part()
+    State.OWNER.part()
+    State.CONTROLLER.part()
+    State.EXTRA_SHARED_SLOTS.part()
+    engine.memory.Part { from: State.COUNTRY_MODIFIERS.offset, length: 17 }
+])
+
+/// Pushes a row for every state.
+pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKeys, mut output: Vec<StateBuildingInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    held.resolve()?
+    let keys = [input_key(key) for key in held.keys]
+    let countries = engine.country.CountryReader.new(game_state)?
+    let known: Map<u32, CountryInputs> = Map.new()
+    let list = some(engine.memory.Object<GameState> { address: game_state }.list(GameState.STATES, 8), "state roster unreadable")?
+    let state_table = site(State.VTABLE_RVA, NO_TABLE)?
+    let status_table = site(engine.equipment.ProductionStatus.VTABLE_RVA, NO_TABLE)?
+    list.pages("state roster unreadable") { first, page =>
+        let numbers = [first + i.to_u32() for i in 0..page.len() if page[i] != 0]
+        let records = engine.memory.gather([pointer for pointer in page if pointer != 0], INPUT_SHAPE)
+        for i in 0..numbers.len() { if !records.is_whole(i) { fail engine.memory.Refused { why: "state building input fields unreadable" } } }
+        for i in 0..numbers.len() {
+            if records.get(i, State.TABLE) != .Some(state_table) || records.get(i, State.ID) != .Some(numbers[i]) { fail engine.memory.Refused { why: "state building input identity invalid" } }
+            let owner = records.get(i, State.OWNER) ?? 0
+            let controller = records.get(i, State.CONTROLLER) ?? 0
+            let of_owner = country_inputs(countries, keys, status_table, owner, mut known)
+            let of_controller = country_inputs(countries, keys, status_table, controller, mut known)
+            output.push(StateBuildingInputsRow {
+                state: numbers[i]
+                owner
+                controller
+                extra_shared_slots: records.get(i, State.EXTRA_SHARED_SLOTS) ?? 0
+                owner_state: two_values(state_modifiers(countries, records, i, owner), keys, OWNER_STATE)
+                owner_country: if of_owner is .Some(country) { country.slots } else { .None }
+                controller_state: three_values(state_modifiers(countries, records, i, controller), keys, CONTROLLER_STATE)
+                controller_country: if of_controller is .Some(country) { country.energy } else { .None }
+                energy_factor: if of_controller is .Some(country) { country.factor } else { .None }
+            })
+        }
+    }?
+}
+priv fn input_key(key: Option<u32>) -> Option<InputKey> needs { engine.memory.Game } {
+    let key = key?
+    .Some(InputKey { key, operands: (try ModifierDefinition.operands(key)).ok()? })
+}
+
+/// Where a state keeps its modifiers for a country.
+priv fn state_modifiers(countries: engine.country.CountryReader, records: engine.memory.Gathered<State>, at: u64, raw: u32) -> Option<u64> needs { engine.memory.Game } {
+    let header: [u8; 17] = [0; 17]
+    sys.bytes.copy(mut header, records.bytes(at, State.COUNTRY_MODIFIERS.offset, 17)?)
+    let found = try State.country_modifier_accumulator_with_canonical(records.object(at).address, raw, header) { raw => if raw == 0 { 0u32 } else { countries.canonical(raw)? } }
+    if found is .Ok(address) { .Some(address) } else { .None }
+}
+
+/// What the modifiers in the list at `address` come to, by the places of the keys. `.None` when a key is unknown, two
+/// are the same, or the list cannot be read.
+priv fn values_of(address: Option<u64>, keys: [Option<InputKey>], wanted: [u64], mut to: [i64]) -> bool needs { engine.memory.Game } {
+    let .Some(address) = address else { return false }
+    let sorted: Vec<(InputKey, u64)> = []
+    for i in 0..wanted.len() {
+        let .Some(key) = keys[wanted[i]] else { return false }
+        sorted.push((key, i))
+    }
+    sorted.sort_by { a, b => a.0.key.cmp(b.0.key) }
+    for i in 1..sorted.len() { if sorted[i - 1].0.key == sorted[i].0.key { return false } }
+    let numbers = [entry.0.key for entry in sorted]
+    let found = [engine.memory.ModifierValue { raw: 0, present: false } for _ in 0..sorted.len()]
+    if (try ModifierAccumulator.lookup_many_at(address, numbers, mut found)).is_err() { return false }
+    for i in 0..sorted.len() { to[sorted[i].1] = if found[i].present { sorted[i].0.operands.effective(found[i].raw) } else { 0 } }
+    true
+}
+priv fn two_values(address: Option<u64>, keys: [Option<InputKey>], wanted: [u64; 2]) -> Option<[i64; 2]> needs { engine.memory.Game } {
+    let values: [i64; 2] = [0, 0]
+    if values_of(address, keys, wanted, mut values) { .Some(values) } else { .None }
+}
+priv fn three_values(address: Option<u64>, keys: [Option<InputKey>], wanted: [u64; 3]) -> Option<[i64; 3]> needs { engine.memory.Game } {
+    let values: [i64; 3] = [0, 0, 0]
+    if values_of(address, keys, wanted, mut values) { .Some(values) } else { .None }
+}
+
+priv fn country_inputs(countries: engine.country.CountryReader, keys: [Option<InputKey>], status_table: u64, raw: u32, mut known: Map<u32, CountryInputs>) -> Option<CountryInputs> needs { engine.memory.Game } {
+    let country = (try countries.resolve(raw)).ok()?
+    if known.lookup(country.canonical_slot) is .Some(inputs) { return .Some(inputs) }
+    let list: Option<u64> = .Some(country_accumulator(country.pointer))
+    let energy: [i64; 1] = [0]
+    let has_energy = values_of(list, keys, CONTROLLER_COUNTRY, mut energy)
+    let inputs = CountryInputs { slots: two_values(list, keys, OWNER_COUNTRY), energy: if has_energy { .Some(energy[0]) } else { .None }, factor: energy_factor(country.pointer, status_table) }
+    known.insert(country.canonical_slot, inputs)
+    .Some(inputs)
+}
+priv fn energy_factor(country: u64, status_table: u64) -> Option<i64> needs { engine.memory.Game } {
+    let status = engine.memory.Object<engine.equipment.ProductionStatus> { address: engine.memory.Object<engine.country.Country> { address: country }.read(engine.country.Country.PRODUCTION_STATUS)? }
+    if status.address == 0 || engine.memory.read<u64>(status.address)? != status_table { return .None }
+    status.read(engine.equipment.ProductionStatus.FACTORY_ENERGY_FACTOR)
+}

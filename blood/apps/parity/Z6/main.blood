@@ -1,0 +1,75 @@
+/// `parity_z6 fuel TRACE`: the fuel of every country at every hour, line for line what the Rust tool
+/// `trace-replay fuel` prints. `parity_z6 calls TRACE`: every call of a hook with its registers.
+/// `parity_z6 marks TRACE`: the relations that the hooks on the game's writers saw change.
+namespace parity_z6
+
+struct Failure { text: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let commands: Vec<str> = ["fuel", "calls", "marks"]
+    if args.len() != 2 || !commands.contains(args[0]) {
+        std.sys.Stdio.eprintln("usage: parity_z6 fuel|calls|marks TRACE")
+        return 2
+    }
+    try {
+        print_all(args[0], args[1])?
+        0
+    } catch {
+        Failure { text } => {
+            std.sys.Stdio.eprintln(text)
+            1
+        }
+    }
+}
+
+priv fn print_all(what: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+    let trace = engine.trace.File.open(move file) catch { halt => fail Failure { text: "$path: ${halt.text()}" } }
+    provide { engine.trace.Replayed(move trace) } {
+        let lines = std.bytes.Bytes.new()
+        let opinions = Opinions { hooks: Map.new(), calls: [] }
+        loop {
+            let next = engine.trace.Replay.next() catch { halt => fail Failure { text: "$path: ${halt.text()}" } }
+            let .Some(step) = next else { break }
+            let before = engine.trace.Replay.told()
+            if what == "calls" { push_call(mut lines, step)? } else if what == "marks" { opinions.follow(mut lines, step)? } else { push_fuel(mut lines, step)? }
+            let after = engine.trace.Replay.told()
+            if after.exact > before.exact && after.carried == before.carried && what == "fuel" { std.sys.Stdio.eprintln("hour ${step.hour}: the collector read all of it at this hour") }
+            if lines.len() > 0x10_0000 { flush(mut lines)? }
+        }
+        flush(mut lines)?
+        let told = engine.trace.Replay.told()
+        std.sys.Stdio.eprintln("reads ${told.reads}, at their place ${told.exact}, from an earlier place ${told.carried}: words confirmed by the next read ${told.confirmed}, changed at the next read ${told.changed_later}, not read again ${told.open}; refused ${told.refused}")
+    }
+}
+
+priv fn flush(mut lines: std.bytes.Bytes) needs { std.sys.Stdio } fails { Failure } {
+    std.sys.Stdio.write_out(lines) catch { std.sys.IoError { .. } => fail Failure { text: "the answer could not be printed" } }
+    lines.clear()
+}
+
+priv fn push_call(mut lines: std.bytes.Bytes, step: engine.trace.Step) fails { Failure } {
+    if step.kind != .Hook { return }
+    let call = step.hook_call() catch { halt => fail Failure { text: halt.text() } }
+    lines.push_str("${step.number} hour ${step.hour} hook ${step.what} thread ${step.thread} ${call.rcx} ${call.rdx} ${call.r8} ${call.r9} ${call.stack[0]} ${call.stack[5]} ${call.vectors[2]}\n")
+}
+
+/// `None` stands for "no value", as the Rust tool writes it.
+priv fn push_fuel(mut lines: std.bytes.Bytes, step: engine.trace.Step) needs { engine.memory.Memory, engine.trace.Replay } fails { Failure } {
+    if step.kind != .GateClosed || step.what != 1 { return }
+    let game: engine.memory.Object<GameState> = engine.memory.Object { address: word(step, 0)? }
+    let .Some(country) = engine.trace.Replay.site(COUNTRY_SITE) else { fail Failure { text: "the trace has no site of CCountry" } }
+    let .Some(fuel_status) = engine.trace.Replay.site(FUEL_STATUS_SITE) else { fail Failure { text: "the trace has no site of CCountryFuelStatus" } }
+    let fuel = Hour.read(game, Tables { country, fuel_status })
+    let hour = step.hour
+    if fuel.rows_failed is .Some(why) { lines.push_str("$hour fuel Unavailable { reason: \"$why\" }\n") } else {
+        for row in fuel.rows {
+            let instance = if row.country_instance is .Some(id) { "$id" } else { "none" }
+            lines.push_str("$hour fuel ${row.country} $instance ${row.current} ${row.maximum} ${row.lend_lease_gain} ${row.gained} ${row.consumed} ${row.other} ${row.received[0]} ${row.received[1]} ${row.received[2]}\n")
+        }
+    }
+    if fuel.consumers_failed is .Some(why) { lines.push_str("$hour consumer Unavailable { reason: \"$why\" }\n") } else {
+        for row in fuel.consumers { lines.push_str("$hour consumer ${row.country} ${row.index} ${row.priority} ${row.requested} ${row.received}\n") }
+    }
+}

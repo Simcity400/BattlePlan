@@ -4,7 +4,7 @@ namespace engine.parts
 pub struct UpgradeDelivery {}
 
 pub const UpgradeDelivery.FIXED_POINT_SCALE: i64 = 100000
-pub const UpgradeDelivery.PRODUCED_EQUIPMENT_POOL: engine.memory.Field<UpgradeDelivery, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+pub const UpgradeDelivery.PRODUCED_EQUIPMENT_POOL: engine.memory.Field<UpgradeDelivery, engine.memory.List> = engine.memory.Field { offset: 0x20 }
 pub const UpgradeDelivery.PROGRESS: engine.memory.Field<UpgradeDelivery, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
 pub const UpgradeDelivery.PROGRESS_AVAILABLE_STATUS: u32 = 1
 pub const UpgradeDelivery.STATUS: engine.memory.Field<UpgradeDelivery, engine.memory.Place> = engine.memory.Field { offset: 0x8 }

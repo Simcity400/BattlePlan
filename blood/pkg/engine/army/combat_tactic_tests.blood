@@ -1,0 +1,75 @@
+namespace engine.army
+
+const COUNTRY_AT: u64 = 0x1000
+const TACTIC_AT: u64 = 0x2800
+const DEFINITIONS: u64 = 0x3000
+
+fn tactic_scene() -> Scene {
+    let scene = Scene.new(COUNTRY_AT, 0x3000)
+    scene.u64(COUNTRY_AT + 0x15d0, TACTIC_AT)
+    scene.table(TACTIC_AT, CombatTactic.VTABLE_RVA)
+    scene.i32(TACTIC_AT + 0x98, 7)
+    scene.text(TACTIC_AT + 0x10, "ab")
+    scene.u32(TACTIC_AT + 0x174, 5)
+    scene
+}
+fn preferred_of(scene: Scene) -> (CombatTacticPreferred, Vec<u8>) {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let token: Vec<u8> = []
+        let preferred = CombatTactic.preferred(COUNTRY_AT, 9, mut token)
+        let identity = CombatTactic.preferred_identity(COUNTRY_AT, 9)
+        assert identity.outcome == preferred.outcome && identity.pointer == preferred.pointer && identity.row.tactic_id == preferred.row.tactic_id
+        (move preferred, move token)
+    }
+}
+
+test "no preferred tactic is not the same as an unknown one" {
+    let scene = tactic_scene()
+    let (preferred, token) = preferred_of(scene)
+    assert preferred == CombatTacticPreferred { outcome: .Rows(1), row: CombatTacticRow { country: 9, tactic_id: 7, token_len: 2 }, pointer: TACTIC_AT, required_token_bytes: 2 }
+    assert token == b"ab"
+    scene.table(TACTIC_AT, engine.parts.NullCombatTactic.VTABLE_RVA)
+    let (none, _) = preferred_of(scene)
+    assert none.outcome == .Rows(1) && none.row.tactic_id == 0
+    scene.u64(COUNTRY_AT + 0x15d0, 0)
+    assert preferred_of(scene).0.outcome == .Unavailable("preferred tactic pointer unreadable or null")
+    scene.u64(COUNTRY_AT + 0x15d0, TACTIC_AT + 8)
+    assert preferred_of(scene).0.outcome == .Unavailable("preferred tactic vtable mismatch")
+}
+
+test "a tactic is known without its name" {
+    let scene = tactic_scene()
+    scene.u64(TACTIC_AT + 0x10, 0x9000_0000)
+    scene.u64(TACTIC_AT + 0x20, 200)
+    scene.u64(TACTIC_AT + 0x28, 200)
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let token: Vec<u8> = []
+        assert CombatTactic.preferred_identity(COUNTRY_AT, 9) == CombatTacticPreferred { outcome: .Rows(1), row: CombatTacticRow { country: 9, tactic_id: 7 }, pointer: TACTIC_AT, required_token_bytes: 0 }
+        assert CombatTactic.preferred(COUNTRY_AT, 9, mut token).outcome.count() == 0
+    }
+}
+
+test "a tactic's weight keeps the largest numbers" {
+    let scene = tactic_scene()
+    scene.list(COUNTRY_AT + 0x5b8, 0x2b00, 1)
+    scene.u32(0x2b00, 5)
+    scene.i64(0x2b08, std.i64.MAX)
+    let definition = DEFINITIONS + 5 * engine.world.ModifierDefinition.STRIDE
+    let context = WeightContext { country_factor_raw: std.i64.MAX, definitions: DEFINITIONS }
+    let (preferred, _) = preferred_of(scene)
+    assert weight_of(scene, preferred, context)? == .Some(WeightRow {
+        country: 9, tactic_id: 7, modifier_key: 5, metadata_flags: 0, metadata_gate: 0
+        country_factor_raw: std.i64.MAX, accumulator_raw: std.i64.MAX, accumulator_entry_present: 1
+    })
+    assert weight_of(scene, CombatTacticPreferred { outcome: .Rows(1), row: CombatTacticRow {}, pointer: 0, required_token_bytes: 0 }, context)? == .None
+    for offset in [engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, engine.world.ModifierDefinition.FLAGS.offset] {
+        let other = scene.clone()
+        other.i32(definition + offset, 16)
+        assert why(try weight_of(other, preferred, context)) == "preferred tactic modifier metadata branch unsupported"
+    }
+    let unknown = CombatTacticPreferred { outcome: .Unavailable("unknown"), row: CombatTacticRow {}, pointer: 0, required_token_bytes: 0 }
+    assert why(try weight_of(scene, unknown, context)) == "preferred tactic identity unavailable for weight"
+}
+fn weight_of(scene: Scene, preferred: CombatTacticPreferred, context: WeightContext) -> Option<WeightRow> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { CombatTactic.weight(COUNTRY_AT, preferred, context)? }
+}

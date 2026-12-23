@@ -5,6 +5,7 @@ namespace engine.army
 pub struct LandCombatant {}
 
 pub const LandCombatant.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x02a2_36a0 }
+pub const LandCombatant.VTABLE_FIELD: engine.memory.Field<LandCombatant, u64> = engine.memory.Field { offset: 0 }
 pub const LandCombatant.FLAGS: engine.memory.Field<LandCombatant, u32> = engine.memory.Field { offset: 0x08 }
 pub const LandCombatant.COMBAT: engine.memory.Field<LandCombatant, u64> = engine.memory.Field { offset: 0x18 }
 pub const LandCombatant.UNITS: engine.memory.Field<LandCombatant, engine.memory.List> = engine.memory.Field { offset: 0x20 }
@@ -29,6 +30,11 @@ pub const LandCombatant.BORDER_MODIFIER: engine.memory.Field<LandCombatant, i64>
 pub const LandCombatant.BORDER_DIG_IN_FACTOR: engine.memory.Field<LandCombatant, i64> = engine.memory.Field { offset: 0x560 }
 pub const LandCombatant.BORDER_TERRAIN_FACTOR: engine.memory.Field<LandCombatant, i64> = engine.memory.Field { offset: 0x568 }
 
+/// Whether a method table is that of a side, on land, in a border war or at sea.
+priv fn is_combatant(table: Option<u64>) -> bool needs { exe.sites.Sites } {
+    table == exe.sites.at(LandCombatant.VTABLE_RVA) || table == exe.sites.at(engine.parts.LandBorderWarCombatant.VTABLE_RVA) || table == exe.sites.at(engine.ship.NavalCombatant.VTABLE_RVA)
+}
+
 /// A country in a side's set.
 @derive(Copy)
 priv struct CountryNode {}
@@ -39,7 +45,7 @@ priv const CountryNode.NEXT: engine.memory.Field<CountryNode, engine.memory.Obje
 priv fn has_country(state: u64, side: engine.memory.Object<LandCombatant>, raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(state)?
     let slot: Option<u32> = if raw == 0 { .None } else { .Some(countries.resolve(raw)?.canonical_slot) }
-    let node: engine.memory.Object<CountryNode> = engine.memory.Object { address: side.expect(LandCombatant.COUNTRIES, "combat country set unreadable")? }
+    let node = object<CountryNode>(side.expect(LandCombatant.COUNTRIES, "combat country set unreadable")?)
     for _ in 0..=countries.count() {
         if node.address == 0 { return false }
         let tag = node.expect(CountryNode.TAG, "combat country tag unreadable")?

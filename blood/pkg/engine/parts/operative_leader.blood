@@ -25,7 +25,7 @@ pub const OperativeLeader.OPERATION_REFERENCE: engine.memory.Field<OperativeLead
 pub const OperativeLeader.OWNER_COUNTRY: engine.memory.Field<OperativeLeader, u32> = engine.memory.Field { offset: 0x120 }
 pub const OperativeLeader.PENDING_MISSION: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xf88 }
 pub const OperativeLeader.PENDING_MISSION_PRESENT: engine.memory.Field<OperativeLeader, u8> = engine.memory.Field { offset: 0xfa8 }
-pub const OperativeLeader.PORTRAIT_GFX: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0x100 }
+pub const OperativeLeader.PORTRAIT_GFX: engine.memory.Field<OperativeLeader, engine.memory.Text> = engine.memory.Field { offset: 0x100 }
 pub const OperativeLeader.SET_OWNER_RVA: exe.Rva = exe.Rva { at: 0xc7bc30 }
 pub const OperativeLeader.SKILL_OBJECT: engine.memory.Field<OperativeLeader, u64> = engine.memory.Field { offset: 0xe60 }
 pub const OperativeLeader.TRAITS: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xdc8 }

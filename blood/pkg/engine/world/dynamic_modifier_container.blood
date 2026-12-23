@@ -51,7 +51,7 @@ priv fn push_dynamic_modifiers(country: u64, country_id: u32, mut output: Vec<Dy
     let byte_start = tokens.len()
     let value_start = values.len()
     let container = engine.memory.Object<engine.country.Country> { address: country }.address_of(engine.country.Country.DYNAMIC_MODIFIERS)
-    let expected = table(DynamicModifierContainer.VTABLE_RVA, NO_TABLE)?
+    let expected = site(DynamicModifierContainer.VTABLE_RVA, NO_TABLE)?
     let identity: [u8; 16] = [0; 16]
     if !engine.memory.read_bytes(container, mut identity) { fail engine.memory.Refused { why: "dynamic modifier container identity unreadable" } }
     if std.bytes.load_u64_le(identity, 0) != expected || std.bytes.load_u64_le(identity, DynamicModifierContainer.COUNTRY.offset) != country {

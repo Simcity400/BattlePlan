@@ -1,23 +1,19 @@
+/// Wars between two countries, and what each side has lost in them.
 namespace engine.country
 
 @derive(Copy)
 pub struct WarRelation {}
 
-pub const WarRelation.FIRST_WAS_INSTIGATOR: engine.memory.Field<WarRelation, u8> = engine.memory.Field { offset: 0x158 }
 pub const WarRelation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dcc08 }
-
-@derive(Copy, Eq)
-pub struct OwnedSnapshotCapacity {
-    pub vectors: u64
-    pub root_slots: u64
-    pub root_capacity: u64
-    pub words: u64
-    pub initialized_count_cells: u64
-    pub count_capacity: u64
-    pub allocated_bytes: u64
-}
-
-pub struct OwnedSnapshotScratch {}
+pub const WarRelation.FIRST_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x50 }
+pub const WarRelation.SECOND_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x58 }
+pub const WarRelation.FIRST_UNKNOWN_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x60 }
+pub const WarRelation.SECOND_UNKNOWN_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x68 }
+pub const WarRelation.THREAT: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x150 }
+pub const WarRelation.FIRST_WAS_INSTIGATOR: engine.memory.Field<WarRelation, u8> = engine.memory.Field { offset: 0x158 }
+/// The war goals of the first country, by their numbers, and those of the second.
+pub const WarRelation.FIRST_GOALS: engine.memory.Field<WarRelation, engine.memory.List> = engine.memory.Field { offset: 0x168 }
+pub const WarRelation.SECOND_GOALS: engine.memory.Field<WarRelation, engine.memory.List> = engine.memory.Field { offset: 0x180 }
 
 @derive(Copy, Eq)
 pub struct WarRelationRow {
@@ -33,11 +29,91 @@ pub struct WarRelationRow {
     pub first_was_instigator: u8
 }
 
-pub fn WarRelation.read_casualties(wars: [u64], mut rows: [WarRelationRow]) -> bool needs { engine.memory.Game } { sys.missing() }
-pub fn WarRelation.row_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WarRelation.walk_owned(game_state: u64, mut output: Vec<WarRelationRow>, mut scratch: OwnedSnapshotScratch, mut wars: Option<Vec<u64>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn OwnedSnapshotScratch.try_with_capacity(countries: u64) -> OwnedSnapshotScratch { sys.missing() }
-pub fn OwnedSnapshotScratch.capacity(scratch: OwnedSnapshotScratch) -> OwnedSnapshotCapacity { sys.missing() }
-pub fn OwnedSnapshotScratch.allocated_bytes(scratch: OwnedSnapshotScratch) -> u64 { sys.missing() }
-pub fn OwnedSnapshotScratch.grow(mut scratch: OwnedSnapshotScratch, countries: u64) { sys.missing() }
-pub fn WarRelationRow.is_zero(row: WarRelationRow) -> bool { sys.missing() }
+priv const WAR_FIELD: str = "war relation field unreadable or address overflow"
+priv const WAR_WORDS: PairWords = PairWords {
+    diplomacy: DiplomacyWords { unreadable: WAR_FIELD, null: "country diplomacy is null", withheld: "diplomacy vtable mismatch", table: "diplomacy vtable mismatch", owner_unreadable: WAR_FIELD, owner: "diplomacy country mismatch" }
+    field: WAR_FIELD
+    matrix: "war matrix unreadable or invalid"
+    slot: "war endpoint outside matrix or unreadable"
+    no_status: "null relation matrix entry"
+    target: "relation status target differs from matrix slot"
+    disagree: "war endpoint matrix pointers disagree"
+    vector: "war ownership vector unreadable or invalid"
+    entry: "war ownership pointer unreadable"
+    null: "null war ownership entry"
+    count: "war ownership cross-link count mismatch"
+    changed: "war ownership snapshot changed or became unreadable"
+}
+
+/// Every war that goes on, once, and into `wars` where it lies.
+pub fn WarRelation.walk_owned(game_state: u64, mut output: Vec<WarRelationRow>, mut wars: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = CountryReader.new(game_state)?
+    let ends = RelationEnds.new(countries)
+    let is_war = exe.sites.fixed(.WarRelation)
+    let paired: Set<u64> = Set.new()
+    let has_country = false
+    for slot in 1..countries.count() {
+        let .Some(owner) = countries.at(slot)? else { continue }
+        has_country = true
+        let diplomacy = object<engine.parts.DiplomacyStatus>(ends_diplomacy(mut ends, owner, WAR_WORDS.diplomacy)?)
+        let .Some(owned) = diplomacy.list(OWNED_RELATIONS, 8) else { return refused("owned relations unreadable or invalid")? }
+        let relations: Vec<u64> = []
+        push_relations(owned, mut relations, "relation root pointer unreadable", "null owned relation entry")?
+        let kinds = engine.memory.gather(move relations, RELATION_KIND)
+        for i in 0..kinds.len() {
+            let .Some(kind) = kinds.read(i, Relation.TYPE_ID) else { return refused(WAR_FIELD)? }
+            if kind != is_war { continue }
+            let war = object<WarRelation>(kinds.object(i).address)
+            if war_row(mut ends, war, owner, mut paired)? is .Some(row) {
+                output.push(row)
+                wars.push(war.address)
+            }
+        }
+    }
+    if !has_country { return refused(NO_COUNTRIES)? }
+}
+
+/// The row of a war in the list of `owner`, if `owner` is its first country. `paired` holds the wars that were checked
+/// from the other end already.
+priv fn war_row(mut ends: RelationEnds, war: engine.memory.Object<WarRelation>, owner: engine.memory.Country, mut paired: Set<u64>) -> Option<WarRelationRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let relation = object<Relation>(war.address)
+    expect_table(war, WarRelation.VTABLE_RVA, "war vtable withheld", "war relation vtable mismatch")?
+    if relation.expect(Relation.RETIRED, WAR_FIELD)? != 0 { return .None }
+    let first_country = relation.expect(Relation.FIRST_COUNTRY, WAR_FIELD)?
+    let second_country = relation.expect(Relation.SECOND_COUNTRY, WAR_FIELD)?
+    let first = ends.resolve(first_country)?
+    let second = ends.resolve(second_country)?
+    if first.canonical_slot == second.canonical_slot { return refused("war relation endpoints resolve to same country")? }
+    if owner.canonical_slot != first.canonical_slot && owner.canonical_slot != second.canonical_slot { return refused("war relation does not include owning country")? }
+    if paired.insert(war.address) { expect_paired(mut ends, [first, second], RelationStatus.WAR_RELATION, war.address, WAR_WORDS)? }
+    if owner.canonical_slot != first.canonical_slot { return .None }
+    .Some(WarRelationRow {
+        first_country
+        second_country
+        start_hour: relation.expect(Relation.START_HOUR, WAR_FIELD)?
+        end_hour: relation.expect(Relation.END_HOUR, WAR_FIELD)?
+        cancel: relation.expect(Relation.CANCEL, WAR_FIELD)?
+        first_casualties: war.expect(WarRelation.FIRST_CASUALTIES, WAR_FIELD)?
+        second_casualties: war.expect(WarRelation.SECOND_CASUALTIES, WAR_FIELD)?
+        first_unknown_casualties: war.expect(WarRelation.FIRST_UNKNOWN_CASUALTIES, WAR_FIELD)?
+        second_unknown_casualties: war.expect(WarRelation.SECOND_UNKNOWN_CASUALTIES, WAR_FIELD)?
+        first_was_instigator: war.expect(WarRelation.FIRST_WAS_INSTIGATOR, WAR_FIELD)?
+    })
+}
+
+priv const LOSSES: engine.memory.Shape<WarRelation> = engine.memory.Shape.new([WarRelation.FIRST_CASUALTIES.part(), WarRelation.SECOND_CASUALTIES.part(), WarRelation.FIRST_UNKNOWN_CASUALTIES.part(), WarRelation.SECOND_UNKNOWN_CASUALTIES.part()])
+
+/// Reads the losses of the same wars again into their rows. Answers false when it could not, and then the rows are not
+/// to be used.
+pub fn WarRelation.read_casualties(wars: [u64], mut rows: [WarRelationRow]) -> bool needs { engine.memory.Game } {
+    if wars.len() != rows.len() { return false }
+    let losses = engine.memory.gather(wars.to_vec(), LOSSES)
+    for i in 0..rows.len() {
+        if !losses.is_whole(i) { return false }
+        rows[i].first_casualties = losses.get(i, WarRelation.FIRST_CASUALTIES) ?? 0
+        rows[i].second_casualties = losses.get(i, WarRelation.SECOND_CASUALTIES) ?? 0
+        rows[i].first_unknown_casualties = losses.get(i, WarRelation.FIRST_UNKNOWN_CASUALTIES) ?? 0
+        rows[i].second_unknown_casualties = losses.get(i, WarRelation.SECOND_UNKNOWN_CASUALTIES) ?? 0
+    }
+    true
+}

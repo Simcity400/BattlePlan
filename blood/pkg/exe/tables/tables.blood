@@ -1,0 +1,187 @@
+/// Everything that is read out of the game's executable, for the installed game or as a recording holds it. A part that
+/// cannot be read is withheld by name and the others stay.
+namespace exe.tables
+
+priv const VERSION: str = "game version text"
+priv const KEYWORDS: str = "keyword table"
+priv const REGISTRIES: str = "trigger and effect registries"
+priv const AUXILIARY: str = "equipment, strategy and rule tables"
+priv const VARIABLES: str = "built-in variable names"
+priv const NUMERIC: str = "numeric property table"
+priv const COMMANDS: str = "player command table"
+priv const FOLDING: str = "diacritic folding table"
+priv const CURSORS: str = "map cursor registry"
+
+pub struct Tables {
+    pub identity: exe.build.Identity
+    pub version: exe.Part<str>
+    pub keywords: exe.Part<exe.keywords.KeywordTables>
+    pub registries: exe.Part<exe.registries.RegistryTables>
+    pub auxiliary: exe.Part<exe.auxiliary.AuxiliaryTables>
+    pub variables: exe.Part<exe.variables.VariableTables>
+    pub numeric: exe.Part<exe.numeric.NumericTables>
+    pub commands: exe.Part<exe.commands.CommandTables>
+    pub folding: exe.Part<exe.folding.FoldingTable>
+    pub cursors: exe.Part<exe.cursors.CursorTable>
+}
+
+/// Tables of which nothing is known, each part for the same reason.
+pub fn Tables.without(identity: exe.build.Identity, reason: str) -> Tables {
+    Tables {
+        identity
+        version: missing(VERSION, reason)
+        keywords: missing(KEYWORDS, reason)
+        registries: missing(REGISTRIES, reason)
+        auxiliary: missing(AUXILIARY, reason)
+        variables: missing(VARIABLES, reason)
+        numeric: missing(NUMERIC, reason)
+        commands: missing(COMMANDS, reason)
+        folding: missing(FOLDING, reason)
+        cursors: missing(CURSORS, reason)
+    }
+}
+priv fn missing<T>(part: str, reason: str) -> exe.Part<T> { exe.Part.without(exe.Withheld { part: part.clone(), reason: reason.clone() }) }
+
+/// Reads an executable. `documentation` is the text beside it that `exe.variables` reads, or why there is none.
+pub fn Tables.decode(identity: exe.build.Identity, move bytes: Vec<u8>, documentation: Result<str, str>) -> Tables needs { std.tasks.Tasks } {
+    let variables = exe.Part.decoded(VARIABLES, try variables_of(documentation, identity))
+    match (try exe.program.Program.parse(move bytes)) {
+        .Err(refusal) => {
+            let image = exe.Withheld { part: "executable image", reason: refusal.why.clone() }
+            Tables { variables: move variables, ..Tables.without(identity, image.for_part("").reason) }
+        }
+        .Ok(program) => decode_program(program, identity, move variables)
+    }
+}
+priv fn variables_of(documentation: Result<str, str>, identity: exe.build.Identity) -> exe.variables.VariableTables fails { exe.Invalid } {
+    match documentation { .Ok(text) => exe.variables.VariableTables.decode(text, identity)?, .Err(why) => fail exe.Invalid { why: why.clone() } }
+}
+
+priv fn decode_program(program: exe.program.Program, identity: exe.build.Identity, move variables: exe.Part<exe.variables.VariableTables>) -> Tables needs { std.tasks.Tasks } {
+    let (commands, numeric, folding, cursors, version, keywords) = all {
+        try exe.commands.CommandTables.decode(program)
+        try exe.numeric.NumericTables.decode(program)
+        try exe.folding.FoldingTable.decode(program)
+        try exe.cursors.CursorTable.decode(program, identity)
+        try version_of(program)
+        try exe.keywords.KeywordTables.decode(program, identity)
+    }
+    let registries: exe.Part<exe.registries.RegistryTables> = missing(REGISTRIES, "")
+    let auxiliary: exe.Part<exe.auxiliary.AuxiliaryTables> = missing(AUXILIARY, "")
+    match keywords {
+        .Err(refusal) => {
+            let withheld = exe.Withheld { part: KEYWORDS, reason: refusal.why.clone() }
+            registries = exe.Part.without(withheld.for_part(REGISTRIES))
+            auxiliary = exe.Part.without(withheld.for_part(AUXILIARY))
+        }
+        .Ok(words) => {
+            let (found, others) = all { try registries_of(program, words, identity), exe.auxiliary.AuxiliaryTables.decode(program, words, identity) }
+            registries = exe.Part.decoded(REGISTRIES, move found)
+            auxiliary = exe.Part.of(move others)
+        }
+    }
+    Tables {
+        identity
+        version: exe.Part.decoded(VERSION, move version)
+        keywords: exe.Part.decoded(KEYWORDS, move keywords)
+        registries: move registries
+        auxiliary: move auxiliary
+        variables: move variables
+        numeric: exe.Part.decoded(NUMERIC, move numeric)
+        commands: exe.Part.decoded(COMMANDS, move commands)
+        folding: exe.Part.decoded(FOLDING, move folding)
+        cursors: exe.Part.decoded(CURSORS, move cursors)
+    }
+}
+priv fn version_of(program: exe.program.Program) -> str fails { exe.Invalid } {
+    let texts: Vec<[u8]> = []
+    for i in 0..program.sections().len() { if program.sections()[i].is_read_only() { texts.push(program.section_data(i)) } }
+    exe.build.version_banner(texts)?
+}
+priv fn registries_of(program: exe.program.Program, keywords: exe.keywords.KeywordTables, identity: exe.build.Identity) -> exe.registries.RegistryTables fails { exe.Invalid } {
+    let registries = exe.registries.RegistryTables.decode(program, keywords, identity)?
+    if !registries.unmatched.is_empty() { fail exe.Invalid { why: "${registries.unmatched.len()} readers or classes have no counterpart in the reference build" } }
+    registries
+}
+
+/// What to tell the user about a build this release does not know.
+pub fn Tables.build_warning(tables: Tables) -> Option<str> {
+    if (try tables.version.get_view()) is .Ok(version) { tables.identity.warning(.Some(version.to_owned())) } else { tables.identity.warning(.None) }
+}
+/// Everything that is not used, and why.
+pub fn Tables.withheld(tables: Tables) -> Vec<exe.Withheld> {
+    let all: Vec<exe.Withheld> = []
+    for part in [tables.version.withheld(), tables.keywords.withheld(), tables.registries.withheld(), tables.auxiliary.withheld(), tables.variables.withheld(),
+        tables.numeric.withheld(), tables.commands.withheld(), tables.folding.withheld(), tables.cursors.withheld()] { if part is .Some(withheld) { all.push(withheld.clone()) } }
+    if (try tables.auxiliary.get_view()) is .Ok(auxiliary) { for withheld in auxiliary.withheld() { all.push(withheld.clone()) } }
+    all
+}
+pub fn Tables.warnings(tables: Tables) -> Vec<str> {
+    let all: Vec<str> = []
+    if tables.build_warning() is .Some(warning) { all.push(warning) }
+    for withheld in tables.withheld() { all.push("$withheld") }
+    all
+}
+
+/// A digest of what each part means, the same for every build that means the same: (part, digest).
+pub fn Tables.content_digests(tables: Tables) -> Vec<(str, Result<[u8; 32], exe.Withheld>)> {
+    let all: Vec<(str, Result<[u8; 32], exe.Withheld>)> = []
+    all.push((KEYWORDS, match (try tables.keywords.get_view()) { .Ok(part) => .Ok(part.content_digest()), .Err(withheld) => .Err(withheld.clone()) }))
+    all.push((REGISTRIES, match (try tables.registries.get_view()) { .Ok(part) => .Ok(part.content_digest()), .Err(withheld) => .Err(withheld.clone()) }))
+    all.push((AUXILIARY, match (try tables.auxiliary.get_view()) { .Ok(part) => .Ok(part.content_digest()), .Err(withheld) => .Err(withheld.clone()) }))
+    all.push((VARIABLES, match (try tables.variables.get_view()) { .Ok(part) => .Ok(part.content_digest()), .Err(withheld) => .Err(withheld.clone()) }))
+    all.push((NUMERIC, match (try tables.numeric.get_view()) { .Ok(part) => .Ok(part.content_digest()), .Err(withheld) => .Err(withheld.clone()) }))
+    all.push((COMMANDS, match (try tables.commands.get_view()) { .Ok(part) => .Ok(part.content_digest()), .Err(withheld) => .Err(withheld.clone()) }))
+    all.push((FOLDING, match (try tables.folding.get_view()) { .Ok(part) => .Ok(part.content_digest()), .Err(withheld) => .Err(withheld.clone()) }))
+    all.push((CURSORS, match (try tables.cursors.get_view()) { .Ok(part) => .Ok(part.content_digest()), .Err(withheld) => .Err(withheld.clone()) }))
+    all
+}
+
+/// For `exe.sites`: which fixed words this build spells as the reference build does.
+pub fn Tables.fixed_words(tables: Tables) -> exe.sites.FixedWords {
+    if (try tables.keywords.get_view()) is .Ok(keywords) { keywords.fixed_words() } else { .Unknown }
+}
+
+/// The files that the tables are read from.
+pub fn files_of(game_dir: str) -> Vec<str> { [std.path.join(game_dir, "hoi4.exe"), std.path.join(game_dir, exe.variables.DOCUMENTATION_FILE)] }
+
+/// The tables of the installed game.
+pub struct Installed {
+    pub tables: Tables
+    /// False if a file was there and could not be read, so that another try may bring more.
+    pub read_whole: bool
+}
+pub fn Tables.of_game(game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    of_files(std.path.join(game_dir, "hoi4.exe"), game_dir)?
+}
+/// The same for an executable of any name, with its documentation beside it.
+pub fn Tables.of_executable(path: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let folder = std.path.parent(path) catch { NotFound {} => "" }
+    of_files(path, folder)?
+}
+priv fn of_files(path: str, game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let identity = exe.build.Identity.of(bytes)
+    let read_whole = true
+    let documentation: Result<str, str> = try { Result<str, str>.Ok(exe.variables.documentation(game_dir)?) } catch {
+        std.sys.IoError { kind, .. } => {
+            read_whole = kind == .NotFound
+            let why = if kind == .NotFound && !(std.sys.Fs.exists(std.path.join(game_dir, "documentation")) ?? false) { "The system cannot find the path specified. (os error 3)" } else { reason_of(kind) }
+            .Err("dynamic variable documentation could not be read: $why")
+        }
+        std.Malformed { .. } => {
+            read_whole = false
+            .Err("dynamic variable documentation could not be read: stream did not contain valid UTF-8")
+        }
+    }
+    Installed { tables: Tables.decode(identity, move bytes, documentation), read_whole }
+}
+/// Windows' own words, as the Rust app shows them.
+priv fn reason_of(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "The system cannot find the file specified. (os error 2)"
+        .Denied => "Access is denied. (os error 5)"
+        .Other { code } => "os error $code"
+        _ => "the file could not be read"
+    }
+}

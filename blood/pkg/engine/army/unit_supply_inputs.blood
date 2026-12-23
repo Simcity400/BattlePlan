@@ -165,7 +165,7 @@ priv fn origin_of(rows: engine.memory.Gathered<UnitSupplyInputsOrigin>, row: u64
 
 /// How many origins a unit has.
 pub fn UnitSupplyInputs.origin_demand(pointer: u64) -> u64 needs { engine.memory.Game } fails { UnitSupplyInputsFailure } {
-    let unit: engine.memory.Object<UnitSupplyInputs> = engine.memory.Object { address: pointer }
+    let unit = object<UnitSupplyInputs>(pointer)
     let bytes: [u8; 16] = [0; 16]
     if !read_origins_header(unit, mut bytes) { fail .Unreadable }
     let .Some(list) = engine.memory.List.from_header(bytes, UnitSupplyInputsOrigin.STRIDE) else { fail .InvalidOrigins }

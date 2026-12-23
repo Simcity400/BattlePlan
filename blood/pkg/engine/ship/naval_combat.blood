@@ -30,6 +30,6 @@ pub struct NavalCombatRow {
 pub struct NavalCombatTimedCapture { pub capture: NavalCombatCapture, pub read_ticks: [u64; 2] }
 
 pub fn NavalCombat.storage_demand(game_state: u64) -> NavalCombatCapture needs { engine.memory.Game } { sys.missing() }
-pub fn NavalCombat.walk_timed(game_state: u64, mut combats: Vec<NavalCombatRow>, mut participants: Vec<game.values.script_flag.Row>, mut groups: Vec<u64>, now: (u64) -> u64) -> NavalCombatTimedCapture needs { engine.memory.Game } { sys.missing() }
+pub fn NavalCombat.walk_timed(game_state: u64, mut combats: Vec<NavalCombatRow>, mut participants: Vec<NavalCombatantRow>, mut groups: Vec<u64>, now: (u64) -> u64) -> NavalCombatTimedCapture needs { engine.memory.Game } { sys.missing() }
 pub fn NavalCombatRow.key(row: NavalCombatRow) -> uint.U128 { sys.missing() }
 pub fn NavalCombatRow.allocated_bytes(row: NavalCombatRow) -> u64 { sys.missing() }

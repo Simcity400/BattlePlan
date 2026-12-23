@@ -16,7 +16,7 @@ pub fn DynamicModifier.value_count(definition: u64) -> u32 needs { engine.memory
 
 /// Where the name of a definition lies, and its length.
 pub fn DynamicModifier.token(definition: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if engine.memory.read<u64>(definition) != .Some(table(DynamicModifier.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "dynamic modifier definition vtable mismatch" } }
+    if engine.memory.read<u64>(definition) != .Some(site(DynamicModifier.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "dynamic modifier definition vtable mismatch" } }
     DynamicModifier.literal(engine.memory.Object<DynamicModifier> { address: definition }.address_of(DynamicModifier.ID))?
 }
 

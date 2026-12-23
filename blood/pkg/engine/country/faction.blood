@@ -1,32 +1,179 @@
+/// Factions: their names, colours and advisors, and the manpower that members give.
 namespace engine.country
 
 @derive(Copy)
 pub struct Faction {}
 
+pub const Faction.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29e2b58 }
+/// The number that stands for the faction in recordings. Half of it is the kind of the reference.
+pub const Faction.REFERENCE: engine.memory.Field<Faction, u64> = engine.memory.Field { offset: 0x08 }
+pub const Faction.NAME: engine.memory.Field<Faction, engine.memory.Text> = engine.memory.Field { offset: 0x18 }
+pub const Faction.MEMBERS: engine.memory.Field<Faction, engine.memory.List> = engine.memory.Field { offset: 0x58 }
+pub const Faction.MEMBER_COUNT: engine.memory.Field<Faction, i32> = engine.memory.Field { offset: 0x64 }
+pub const Faction.TEMPLATE: engine.memory.Field<Faction, u64> = engine.memory.Field { offset: 0x568 }
+pub const Faction.POWER_PROJECTION_TOTAL: engine.memory.Field<Faction, i64> = engine.memory.Field { offset: 0x818 }
+pub const Faction.INFLUENCE_TOTAL: engine.memory.Field<Faction, i64> = engine.memory.Field { offset: 0x820 }
+pub const Faction.UPGRADE_STATUS: engine.memory.Field<Faction, engine.memory.Place> = engine.memory.Field { offset: 0x838 }
 pub const Faction.ADVISOR_SLOTS: u64 = 0x8d0
 pub const Faction.ADVISOR_SLOT_COUNTRY: engine.memory.Field<Faction, i32> = engine.memory.Field { offset: 0x8 }
 pub const Faction.ADVISOR_SLOT_STRIDE: u64 = 0x1a8
-pub const Faction.EXTRACTED_RESOURCES: engine.memory.Field<Faction, engine.memory.Place> = engine.memory.Field { offset: 0x910 }
-pub const Faction.INFLUENCE_TOTAL: engine.memory.Field<Faction, i64> = engine.memory.Field { offset: 0x820 }
-pub const Faction.MEMBERS: engine.memory.Field<Faction, engine.memory.List> = engine.memory.Field { offset: 0x58 }
-pub const Faction.MEMBER_COUNT: engine.memory.Field<Faction, i32> = engine.memory.Field { offset: 0x64 }
-pub const Faction.POWER_PROJECTION_TOTAL: engine.memory.Field<Faction, engine.memory.Place> = engine.memory.Field { offset: 0x818 }
-pub const Faction.RESEARCH_UNLOCKED: engine.memory.Field<Faction, engine.memory.Place> = engine.memory.Field { offset: 0xa38 }
-pub const Faction.UPGRADE_STATUS: engine.memory.Field<Faction, engine.memory.Place> = engine.memory.Field { offset: 0x838 }
 pub const Faction.UPGRADE_STATUS_FACTION: engine.memory.Field<Faction, engine.memory.Place> = engine.memory.Field { offset: 0x8e8 }
+pub const Faction.MANPOWER_POOL: engine.memory.Field<Faction, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x8f0 }
+pub const Faction.EXTRACTED_RESOURCES: engine.memory.Field<Faction, engine.memory.Place> = engine.memory.Field { offset: 0x910 }
+pub const Faction.IS_COLOR_OVERRIDDEN: engine.memory.Field<Faction, u8> = engine.memory.Field { offset: 0x9c0 }
+pub const Faction.COLOR: engine.memory.Field<Faction, FactionColor> = engine.memory.Field { offset: 0x9d0 }
+pub const Faction.RESEARCH_UNLOCKED: engine.memory.Field<Faction, engine.memory.Place> = engine.memory.Field { offset: 0xa38 }
 pub const Faction.VARIABLES: engine.memory.Field<Faction, engine.memory.Place> = engine.memory.Field { offset: 0xa40 }
-pub const Faction.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29e2b58 }
 
-@derive(Eq)
-pub struct AdvisorRow { pub faction: u64, pub ordinal: u32, pub token_start: u64, pub token_len: u64 }
-
-@derive(Eq)
-pub struct FactionNameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+/// The game's object for a colour, with four 32-bit floats behind its head.
+@derive(Copy)
+pub struct FactionColor {}
+pub const FactionColor.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2796208 }
+pub const FactionColor.COMPONENTS: u64 = 0x10
+priv const COLOR_BYTES: u64 = 0x20
 
 @derive(Copy, Eq)
 pub struct ManpowerContribution { pub country: u32, pub value: i32 }
 
-pub fn Faction.count(game_state: u64) -> FactionNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Faction.count_advisors(game_state: u64) -> FactionNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Faction.manpower_into(faction: u64, mut output: Vec<ManpowerContribution>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Faction.walk_advisors(game_state: u64, mut output: Vec<AdvisorRow>, mut bytes: Vec<u8>) -> FactionNameWalk needs { engine.memory.Game } { sys.missing() }
+/// The token of an advisor lies in the bytes that came with the rows.
+@derive(Eq)
+pub struct AdvisorRow { pub faction: u64, pub ordinal: u32, pub token_start: u64, pub token_len: u64 }
+
+@derive(Copy, Eq)
+pub struct FactionRow {
+    pub id: u64
+    pub name_start: u64
+    pub name_len: u64
+    pub template_token: Option<u32>
+    /// Four 32-bit floats, bit by bit.
+    pub color: [u32; 4]
+    pub color_overridden: u8
+}
+
+@derive(Eq)
+pub struct FactionNameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+/// What a walk over rows with texts has to say in the end. The rows and bytes since the walk began go when it failed.
+priv fn name_walk<T>(result: Result<(), engine.memory.Refused>, mut rows: Vec<T>, rows_before: u64, mut bytes: Vec<u8>, bytes_before: u64) -> FactionNameWalk {
+    let outcome = engine.memory.Outcome.of(result, mut rows, rows_before)
+    if outcome is .Unavailable(_) { bytes.truncate(bytes_before) }
+    FactionNameWalk { outcome, bytes_len: bytes.len() - bytes_before, required_bytes: bytes.len() - bytes_before }
+}
+
+priv const NO_MODULE: str = "module address overflow"
+
+/// The number of the faction at `pointer`.
+pub fn Faction.identity(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let faction = object<Faction>(pointer)
+    expect_table(faction, Faction.VTABLE_RVA, NO_MODULE, "faction vtable mismatch")?
+    let id = faction.expect(Faction.REFERENCE, "faction handle unreadable")?
+    if id == 0 { return refused("non-null faction has null handle")? }
+    id
+}
+
+/// Every faction with its name and colour. `visit` gets the address and the number of each, also of those behind one
+/// whose name cannot be read. Answers besides whether it got all of them.
+pub fn Faction.walk(game_state: u64, mut output: Vec<FactionRow>, mut names: Vec<u8>, visit: (u64, u64) -> ()) -> (FactionNameWalk, bool) needs { engine.memory.Game } {
+    let rows_before = output.len()
+    let bytes_before = names.len()
+    let is_visited = false
+    let result = try walk_factions(game_state, mut output, mut names, mut is_visited, visit)
+    (name_walk(result, mut output, rows_before, mut names, bytes_before), is_visited)
+}
+priv fn walk_factions(game_state: u64, mut output: Vec<FactionRow>, mut names: Vec<u8>, mut is_visited: bool, visit: (u64, u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = FactionSystem.roster(game_state)?
+    let failure: Option<engine.memory.Refused> = .None
+    for index in 0..roster.count {
+        let (pointer, id) = FactionSystem.faction(roster, index) catch {
+            engine.memory.Refused { why } => return refused(if failure is .Some(first) { first.why } else { why })?
+        }
+        visit(pointer, id)
+        if failure.is_some() { continue }
+        let row = try FactionRow.read(object(pointer), id, mut names)
+        match row {
+            .Ok(whole) => output.push(whole)
+            .Err(refusal) => { failure = .Some(refusal.clone()) }
+        }
+    }
+    is_visited = true
+    if failure is .Some(first) { return refused(first.why)? }
+}
+
+priv fn FactionRow.read(faction: engine.memory.Object<Faction>, id: u64, mut names: Vec<u8>) -> FactionRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let name_start = names.len()
+    let (source, name_len) = faction_name(faction.address_of(Faction.NAME))?
+    engine.memory.push_bytes(source, name_len, mut names, "faction name bytes unreadable")?
+    let unreadable = "faction presentation unreadable"
+    let template = object<engine.parts.FactionTemplate>(faction.expect(Faction.TEMPLATE, unreadable)?)
+    let color: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(faction.address_of(Faction.COLOR), mut color) { return refused(unreadable)? }
+    let color_overridden = faction.expect(Faction.IS_COLOR_OVERRIDDEN, unreadable)?
+    let template_token = template_token(template)?
+    let .Some(color_table) = exe.sites.at(FactionColor.VTABLE_RVA) else { return refused(NO_MODULE)? }
+    if std.bytes.load_u64_le(color, 0) != color_table { return refused("faction colour vtable mismatch")? }
+    FactionRow { id, name_start, name_len, template_token, color: color_at(color, FactionColor.COMPONENTS), color_overridden }
+}
+priv fn template_token(template: engine.memory.Object<engine.parts.FactionTemplate>) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if template.address == 0 { return .None }
+    let head: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(template.address, mut head) { return refused("faction template unreadable")? }
+    let .Some(table) = exe.sites.at(engine.parts.FactionTemplate.VTABLE_RVA) else { return refused(NO_MODULE)? }
+    if std.bytes.load_u64_le(head, 0) != table { return refused("faction template vtable mismatch")? }
+    .Some(std.bytes.load_u32_le(head, engine.parts.FactionTemplate.IDENTIFIER_TOKEN.offset))
+}
+/// Where the bytes of a faction's name lie, and how many.
+priv fn faction_name(address: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text = object<engine.memory.Text>(address)
+    let length = text.expect(engine.memory.Text.LENGTH, "faction name length unreadable")?
+    let capacity = text.expect(engine.memory.Text.CAPACITY, "faction name capacity unreadable")?
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("faction name header invalid")? }
+    let source = address
+    if capacity != engine.memory.Text.INLINE_CAPACITY {
+        source = text.expect(engine.memory.Text.DATA, "faction name pointer unreadable or null")?
+        if source == 0 { return refused("faction name pointer unreadable or null")? }
+    }
+    if length > std.u64.MAX - source { return refused("faction name address overflow")? }
+    if engine.memory.read<u8>(source + length) != .Some(0) { return refused("faction name terminator unreadable or invalid")? }
+    (source, length)
+}
+
+/// The advisors that stand in the slots of the factions.
+pub fn Faction.walk_advisors(game_state: u64, mut output: Vec<AdvisorRow>, mut bytes: Vec<u8>) -> FactionNameWalk needs { engine.memory.Game } {
+    let rows_before = output.len()
+    let bytes_before = bytes.len()
+    let result = try walk_advisor_slots(game_state, mut output, mut bytes)
+    name_walk(result, mut output, rows_before, mut bytes, bytes_before)
+}
+priv fn walk_advisor_slots(game_state: u64, mut output: Vec<AdvisorRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = FactionSystem.roster(game_state)?
+    if exe.sites.at(engine.equipment.Advisor.VTABLE_RVA).is_none() { return refused(NO_MODULE)? }
+    for index in 0..roster.count {
+        let (pointer, id) = FactionSystem.faction(roster, index)?
+        let .Some(slots) = engine.memory.List.read(pointer.wrapping_add(Faction.ADVISOR_SLOTS), Faction.ADVISOR_SLOT_STRIDE) else { return refused("faction advisor slots unreadable or invalid")? }
+        for ordinal in 0..slots.count {
+            let .Some(slot) = slots.element(ordinal, Faction.ADVISOR_SLOT_STRIDE) else { return refused("faction advisor slot unreadable")? }
+            let .Some(address) = engine.memory.read<u64>(slot) else { return refused("faction advisor slot unreadable")? }
+            if address == 0 { continue }
+            let advisor = object<engine.equipment.Advisor>(address)
+            expect_table(advisor, engine.equipment.Advisor.VTABLE_RVA, NO_MODULE, "faction advisor vtable mismatch")?
+            let token = [engine.memory.Literal.read(advisor.address_of(engine.equipment.Advisor.IDEA_TOKEN))?]
+            engine.memory.Literal.check(token)?
+            let token_start = bytes.len()
+            engine.memory.Literal.push_all(token, mut bytes)?
+            output.push(AdvisorRow { faction: id, ordinal, token_start, token_len: token[0].length })
+        }
+    }
+}
+
+/// The manpower that each member gives to the faction, instead of what was in `output`.
+pub fn Faction.manpower_into(faction: u64, mut output: Vec<ManpowerContribution>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool = object<Faction>(faction).part(Faction.MANPOWER_POOL)
+    expect_table(pool, engine.parts.ArmyManpowerValues.VTABLE_RVA, "faction manpower vtable address overflow", "faction manpower pool vtable mismatch")?
+    let .Some(source) = engine.memory.List.read(pool.address_of(engine.parts.ArmyManpowerValues.DATA), ManpowerValueEntry.STRIDE) else { return refused("faction manpower contribution array unreadable or invalid")? }
+    output.clear()
+    for ordinal in 0..source.count {
+        let .Some(address) = source.element(ordinal, ManpowerValueEntry.STRIDE) else { return refused("faction manpower contribution address overflow")? }
+        let .Some(both) = engine.memory.read<u64>(address) else { return refused("faction manpower contribution unreadable")? }
+        output.push(ManpowerContribution { country: both.to_u32(), value: (both >> 32).to_i32() })
+    }
+}

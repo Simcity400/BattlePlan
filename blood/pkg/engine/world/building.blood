@@ -67,7 +67,7 @@ priv fn push_pointers(list: engine.memory.List, mut to: Vec<u64>) -> bool needs 
 
 /// Reads the buildings of these places into their rows of `output`. The first building with a fault names it.
 priv fn read_building_rows(places: [BuildingsAt], mut output: [BuildingRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let expected = table(Building.VTABLE_RVA, NO_TABLE)?
+    let expected = site(Building.VTABLE_RVA, NO_TABLE)?
     let pointers: Vec<u64> = []
     let are_readable = true
     for place in places {
