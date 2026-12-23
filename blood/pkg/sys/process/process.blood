@@ -57,15 +57,27 @@ pub fn ended(pid: u32) -> bool needs { Native } {
     !alive
 }
 
-/// Processor time in fine steps, from the thread's own cycles.
+/// A moment on the clock and on the processor's own counter. `main` takes one first of all.
 @derive(Copy)
-pub struct Meter { priv wall: u64, priv counter: u64 }
-pub fn Meter.new() -> Meter needs { Native, std.sys.Clock } { Meter { wall: std.sys.Clock.now(), counter: Native.cycle_counter() } }
-/// Coarse steps in the first millisecond, while a cycle's length is not known well enough.
-pub fn Meter.thread_ns(meter: Meter) -> u64 needs { Native, std.sys.Clock } {
-    let (wall, counter) = (std.sys.Clock.now(), Native.cycle_counter())
-    if wall < meter.wall + 1_000_000 || counter <= meter.counter { return Native.thread_ns() }
-    let cycles = Native.thread_cycles()
-    if cycles == 0 { return Native.thread_ns() }
-    (cycles.to_f64() * ((wall - meter.wall).to_f64() / (counter - meter.counter).to_f64())).to_u64()
+pub struct Anchor { priv wall: u64, priv counter: u64 }
+pub fn Anchor.now() -> Anchor needs { Native, std.sys.Clock } { Anchor { wall: std.sys.Clock.now(), counter: Native.cycle_counter() } }
+
+/// Processor time in fine steps, from the thread's own cycles. One for the whole program, made once and passed on: it
+/// counts every cycle a thread ever used, so another length of a cycle would move all of the past.
+@derive(Copy)
+pub struct Meter { priv ns_per_cycle: Option<f64> }
+/// Works out the length of a cycle from the time since the anchor. Sleeps the rest when that is not yet a millisecond.
+pub fn Anchor.meter(anchor: Anchor) -> Meter needs { Native, std.sys.Clock } {
+    if anchor.counter == 0 { return Meter { ns_per_cycle: .None } }
+    let now = Anchor.now()
+    while now.wall < anchor.wall + 1_000_000 {
+        std.sys.Clock.sleep(std.time.Duration { ns: (anchor.wall + 1_000_000 - now.wall).to_i64() })
+        now = Anchor.now()
+    }
+    let cycles = std.num.max(now.counter.saturating_sub(anchor.counter), 1)
+    Meter { ns_per_cycle: .Some((now.wall - anchor.wall).to_f64() / cycles.to_f64()) }
+}
+/// Never less than the reading before on the same thread. Where there are no cycles (Linux), the system's own time is fine enough.
+pub fn Meter.thread_ns(meter: Meter) -> u64 needs { Native } {
+    if meter.ns_per_cycle is .Some(length) { (Native.thread_cycles().to_f64() * length).to_u64() } else { Native.thread_ns() }
 }
