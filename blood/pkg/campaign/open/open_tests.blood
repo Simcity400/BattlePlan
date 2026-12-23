@@ -1,0 +1,36 @@
+namespace campaign.open
+
+priv fn directory(run: u32, first: i32, through: i32) -> record.file.RunDirectory {
+    let start = record.file.RunStart.nowhere()
+    start.first = first
+    let made = record.file.RunDirectory.starting(run, start)
+    made.through = through
+    made
+}
+priv fn join(hour: i32, rereads: bool) -> record.hour.Join { record.hour.Join { hour, parent: 0, child: 1, carried: true, rereads } }
+
+test "a run that read its parent's last hour again takes over that hour" {
+    assert seam_of(directory(0, 0, 100), directory(1, 100, 200), join(100, true)) == facts.kit.Seam { last: 100, first: 100, handed: 100 }
+}
+
+test "a run from an older save takes over the hour before it, wherever its parent went on to" {
+    assert seam_of(directory(0, 0, 500), directory(1, 100, 200), join(100, false)) == facts.kit.Seam { last: 500, first: 100, handed: 99 }
+    assert seam_of(directory(0, 0, 80), directory(1, 100, 200), join(100, false)) == facts.kit.Seam { last: 80, first: 100, handed: 80 }
+}
+
+priv fn line(stretches: Vec<(u32, i32, i32)>) -> record.hour.Line {
+    let joins: Vec<record.hour.Join> = [record.hour.Join { hour: stretches[at].1, parent: stretches[at - 1].0, child: stretches[at].0, carried: true, rereads: false } for at in 1..stretches.len()]
+    let tip = stretches[stretches.len() - 1].0
+    record.hour.Line {
+        id: tip.to_u64(), branch: record.hour.Branch { id: tip.to_u64(), tip }, joins, gaps: [], live: false
+        stretches: [record.hour.Stretch { run: held.0, first: held.1, last: held.2, read_from: held.1, began: held.1 } for held in stretches]
+    }
+}
+
+test "two lines share what they bring into a run only when they came the same way" {
+    let short = line([(0, 0, 99), (1, 100, 150)])
+    let long = line([(0, 0, 99), (1, 100, 120), (2, 121, 300)])
+    let other = line([(0, 0, 89), (1, 90, 150)])
+    assert came_the_same_way(short, long, 0) && came_the_same_way(short, long, 1)
+    assert !came_the_same_way(short, other, 1) && !came_the_same_way(short, long, 2)
+}
