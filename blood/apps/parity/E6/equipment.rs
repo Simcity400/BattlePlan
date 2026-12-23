@@ -157,13 +157,21 @@ struct Kept {
 }
 
 fn hour<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
+    line!(out, "reader designs");
     let found = design(memory, base, state, kept, out);
+    line!(out, "reader production");
     produce(memory, base, state, kept, out);
+    line!(out, "reader orders");
     order(memory, base, state, out);
+    line!(out, "reader characters");
     character(memory, base, state, out);
+    line!(out, "reader variables");
     variable(memory, base, state, kept, out);
+    line!(out, "reader templates");
     template(memory, base, state, out);
+    line!(out, "reader the rest");
     small(memory, base, state, &found, kept, out);
+    line!(out, "reader fixed words");
     fixed(memory, base, out);
     kept.hours += 1;
 }
