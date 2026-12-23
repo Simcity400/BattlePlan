@@ -1,0 +1,197 @@
+/// The temperatures of an hour from its rows, going on from an hour that was worked out before where it can.
+namespace record.tables.domains.weather.temperature
+
+/// The rows of `WeatherProvinces`, whole or as columns.
+pub trait ProvinceRows {
+    fn len(rows: Self) -> u64
+    /// The province and its temperature in a row.
+    fn row(rows: Self, at: u64) -> (u32, record.tables.domains.weather.ProvinceTemperature) fails { game.Refused }
+    /// The pass, which only the first row has. None without rows.
+    fn pass(rows: Self) -> Option<record.rows.Recorded<Option<record.tables.domains.weather.TemperaturePass>>> fails { game.Refused }
+}
+
+impl ProvinceRows for Vec<record.tables.domains.weather.WeatherProvinceRow> {
+    fn len(rows: Vec<record.tables.domains.weather.WeatherProvinceRow>) -> u64 { rows.len() }
+    fn row(rows: Vec<record.tables.domains.weather.WeatherProvinceRow>, at: u64) -> (u32, record.tables.domains.weather.ProvinceTemperature) fails { game.Refused } { (rows[at].id, rows[at].temperature()) }
+    fn pass(rows: Vec<record.tables.domains.weather.WeatherProvinceRow>) -> Option<record.rows.Recorded<Option<record.tables.domains.weather.TemperaturePass>>> fails { game.Refused } {
+        if rows.is_empty() { .None } else { .Some(rows[0].temperature_pass.clone()) }
+    }
+}
+
+/// `holding` keeps every hour that was asked for, so that going back does not start over.
+pub struct Memo {
+    priv holds: bool
+    priv branch: u64
+    /// Anchor and cursor of the pass that `anchored` belongs to.
+    priv anchor: Option<(i32, i32)>
+    priv anchored: Vec<State>
+    /// The hours of the pass that were used so far.
+    priv consumed: Vec<Option<u32>>
+    priv simulation: Option<Simulation>
+    priv held: Vec<Simulation>
+    priv scratch: Scratch
+    priv incremental: bool
+}
+
+pub fn Memo.new() -> Memo {
+    Memo { holds: false, branch: 0, anchor: .None, anchored: [], consumed: [], simulation: .None, held: [], scratch: Scratch.new(), incremental: false }
+}
+pub fn Memo.holding() -> Memo { Memo { holds: true, ..Memo.new() } }
+
+/// The provinces at the hour that was asked for last. None after a refusal.
+pub fn Memo.simulation(memo: Memo) -> Option<view Simulation> { if memo.simulation is .Some(_) { memo.simulation.as_view() } else { .None } }
+
+/// The provinces that changed since the hour before, if the last answer went on from it.
+pub fn Memo.changes(memo: Memo) -> Option<view [Changed]> { if memo.incremental { .Some(memo.scratch.changed.view_of()) } else { .None } }
+
+pub fn Memo.held(memo: Memo) -> u64 { memo.held.len() }
+pub fn Memo.held_bytes(memo: Memo) -> u64 {
+    let states: u64 = 0
+    for held in memo.held { states += held.states.len() }
+    states * 32
+}
+
+/// Forgets the kept hours that `alive` has no use for. It is asked with branch and hour.
+pub fn Memo.retain_held(mut memo: Memo, alive: (u64, i32) -> bool) {
+    let branch = memo.branch
+    memo.held.retain { held => alive(branch, held.hour) }
+}
+
+priv fn Memo.keep(mut memo: Memo, move simulation: Option<Simulation>) {
+    memo.simulation = simulation
+    memo.scratch.witness = .None
+}
+
+/// Works out the provinces at `hour` of `branch`; `simulation` then has them. `changed` names the rows that differ from
+/// the call before, where the caller knows them.
+pub fn Memo.states<R: ProvinceRows>(mut memo: Memo, branch: u64, hour: i32, rows: R, plan: Result<Plan, str>, changed: Option<[uint.U128]>) fails { game.Refused } {
+    memo.incremental = false
+    memo.scratch.changed.clear()
+    let first = ProvinceRows.pass(rows)?
+    let count = ProvinceRows.len(rows)
+    if !same_anchor(memo, branch, rows, count, first, changed) {
+        let anchored: Vec<State> = Vec.with_capacity(count)
+        let recorded: Vec<State> = []
+        for slot in 0..count {
+            let (id, temperature) = ProvinceRows.row(rows, slot)?
+            if id.to_u64() != slot { fail game.Refused { why: "WeatherProvinces slots are not dense" } }
+            match temperature.known()? {
+                .Anchored(state) => anchored.push(state)
+                .AtHour(degrees) => recorded.push(State { temperature: degrees, drift: 0, staged: 0, working: 0 })
+                .NotRecorded => fail game.Refused { why: "WeatherProvinces temperature not recorded" }
+            }
+        }
+        if !recorded.is_empty() {
+            if !anchored.is_empty() { fail game.Refused { why: "WeatherProvinces mixes anchored and hourly temperatures" } }
+            memo.anchor = .None
+            memo.held.clear()
+            memo.keep(.Some(Simulation { hour, cursor: 0, states: recorded }))
+            return
+        }
+        let pass = pass_of(first, hour)?
+        usable(plan)?
+        if memo.branch != branch || memo.anchor != .Some((pass.anchor, pass.cursor)) || memo.anchored != anchored {
+            memo.branch = branch
+            memo.anchor = .Some((pass.anchor, pass.cursor))
+            memo.anchored = anchored
+            memo.consumed.clear()
+            memo.held.clear()
+            memo.keep(.None)
+        }
+    }
+    let pass = pass_of(first, hour)?
+    match plan {
+        .Ok(content) => memo.follow(hour, pass, content, changed.is_some())?
+        .Err(why) => fail game.Refused { why: "temperature content: $why" }
+    }
+}
+
+priv fn usable(plan: Result<Plan, str>) fails { game.Refused } { if plan is .Err(why) { fail game.Refused { why: "temperature content: $why" } } }
+
+/// Whether the pass is the one the memo began with, looking only at the rows that changed.
+priv fn same_anchor<R: ProvinceRows>(memo: Memo, branch: u64, rows: R, count: u64, first: Option<record.rows.Recorded<Option<record.tables.domains.weather.TemperaturePass>>>, changed: Option<[uint.U128]>) -> bool {
+    let .Some(keys) = changed else { return false }
+    let .Some(read) = first else { return false }
+    let .Value(held) = read else { return false }
+    let .Some(pass) = held else { return false }
+    if memo.branch != branch || memo.anchor != .Some((pass.anchor, pass.cursor)) || count != memo.anchored.len() || count == 0 { return false }
+    for key in keys {
+        if key.high_u64() != 0 || key.low_u64() >= count { return false }
+        let slot = key.low_u64()
+        let same = try {
+            let (id, temperature) = ProvinceRows.row(rows, slot)?
+            id.to_u64() == slot && temperature.known()? == .Anchored(memo.anchored[slot])
+        } catch { game.Refused { .. } => false }
+        if !same { return false }
+    }
+    true
+}
+
+/// The pass of the first row, if it reaches exactly up to `hour`.
+priv fn pass_of(first: Option<record.rows.Recorded<Option<record.tables.domains.weather.TemperaturePass>>>, hour: i32) -> record.tables.domains.weather.TemperaturePass fails { game.Refused } {
+    let .Some(read) = first else { fail game.Refused { why: "WeatherProvinces temperature pass not recorded" } }
+    let .Value(held) = read else { fail game.Refused { why: "WeatherProvinces temperature pass not recorded" } }
+    let .Some(pass) = held else { fail game.Refused { why: "the collector did not read this hour's temperature pass whole" } }
+    if pass.witness.is_none() { fail game.Refused { why: "the temperature pass carries no witness: no derived temperature can be certified" } }
+    if hour.to_i64() - pass.anchor.to_i64() != pass.hours.len().to_i64() {
+        fail game.Refused { why: "the temperature pass records ${pass.hours.len()} hours after its anchor ${pass.anchor}, the frame is hour $hour" }
+    }
+    pass.clone()
+}
+
+/// How many hours of the pass a simulation has behind it.
+priv fn steps(simulation: Simulation, anchor: i32) -> u64 { (simulation.hour.to_i64() - anchor.to_i64()).to_u64() }
+
+/// Goes on from the latest kept hour that lies on the pass.
+priv fn Memo.follow(mut memo: Memo, hour: i32, pass: record.tables.domains.weather.TemperaturePass, plan: Plan, collect: bool) fails { game.Refused } {
+    let agreed: u64 = 0
+    while agreed < memo.consumed.len() && agreed < pass.hours.len() && memo.consumed[agreed] == pass.hours[agreed] { agreed += 1 }
+    memo.consumed.truncate(agreed)
+    let anchor = pass.anchor
+    memo.held.retain { held => steps(held, anchor) <= agreed }
+    if memo.simulation is .Some(simulation) && steps(simulation, anchor) > agreed { memo.keep(.None) }
+
+    let kept: Option<i32> = if memo.simulation is .Some(simulation) { .Some(simulation.hour) } else { .None }
+    let latest: Option<u64> = .None
+    for i in 0..memo.held.len() {
+        let later = if latest is .Some(at) { memo.held[i].hour >= memo.held[at].hour } else { true }
+        if later { latest = .Some(i) }
+    }
+    let start: Option<Simulation> = .None
+    if latest is .Some(at) {
+        if kept is .None || (kept is .Some(own) && memo.held[at].hour > own) { start = .Some(memo.held[at].clone()) }
+    } else if kept.is_none() {
+        start = .Some(Simulation { hour: anchor, cursor: pass.cursor, states: memo.anchored.clone() })
+    }
+    let continued = start.is_none()
+    if start is .Some(begun) {
+        if std.mem.replace(mut memo.simulation, .None) is .Some(previous) && memo.holds && !memo.has_held(previous.hour) { memo.held.push(previous) }
+        memo.keep(.Some(begun))
+    }
+    let .Some(simulation) = std.mem.replace(mut memo.simulation, .None) else { fail game.Refused { why: "the temperature pass has no beginning" } }
+    let own = simulation
+    let from = steps(own, anchor)
+    let incremental = collect && continued && from + 1 == pass.hours.len()
+    for at in from..pass.hours.len() {
+        own.advance(plan, pass.hours[at], incremental, mut memo.scratch) catch {
+            game.Refused { why } => {
+                memo.anchor = .None
+                memo.keep(.None)
+                memo.held.clear()
+                fail game.Refused { why }
+            }
+        }
+        if memo.consumed.len() == at { memo.consumed.push(pass.hours[at]) }
+    }
+    let found = if memo.scratch.witness is .Some(known) { known } else { own.witness() }
+    memo.scratch.witness = .Some(found)
+    if memo.holds && .Some(found) == pass.witness && !memo.has_held(own.hour) { memo.held.push(own.clone()) }
+    memo.simulation = .Some(own)
+    if .Some(found) != pass.witness { fail game.Refused { why: "derived temperatures at hour $hour differ from the recorded witness" } }
+    memo.incremental = incremental
+}
+
+priv fn Memo.has_held(memo: Memo, hour: i32) -> bool {
+    for held in memo.held { if held.hour == hour { return true } }
+    false
+}

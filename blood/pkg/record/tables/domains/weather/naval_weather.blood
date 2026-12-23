@@ -1,0 +1,478 @@
+/// The weather of regions and provinces, and what happens at sea.
+namespace record.tables.domains.weather
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TaskForceMapMotionRow {
+    @record.rows.Row(key_shift: 0) pub task_force: u64
+    pub target: u32
+    pub combat_role: u8
+    pub path: Vec<u32>
+    pub alternate_path: Vec<u32>
+    pub movement_numerator: record.rows.Recorded<Option<i64>>
+    @record.rows.Row(nested: true) pub retreat: record.rows.Recorded<Option<u8>>
+    @record.rows.Row(nested: true) pub withdrawal: record.rows.Recorded<Option<u8>>
+    @record.rows.Row(nested: true) pub naval_transfer: record.rows.Recorded<Option<u8>>
+    @record.rows.Row(nested: true) pub combat_links: record.rows.Recorded<Option<[u64; 2]>>
+    @record.rows.Row(nested: true) pub fresh: record.rows.Recorded<Option<FreshTaskForceCounterEta>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct FreshTaskForceCounterEta {
+    pub sample_hour: record.tables.base.PacketHour
+    pub base_speed: Option<i64>
+    pub speed_modifier: Option<i64>
+    pub terrain_class: Option<i32>
+    pub modified_range: Option<i64>
+    pub exiled: Option<u8>
+    pub strategic_redeployment: Option<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalMineLevelRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub raw_mines: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalRegionAccessRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub mode: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct SunkConvoyRow {
+    @record.rows.Row(key_shift: 64) pub month: i32
+    @record.rows.Row(key_shift: 32) pub killer_country: u32
+    @record.rows.Row(key_shift: 0) pub owner_country: u32
+    pub convoys: i32
+    pub ordinal: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalResultRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub province: u32
+    pub result_hour: i32
+    pub retire_hour: i32
+    pub category: u32
+    pub flag_a: u8
+    pub flag_b: u8
+    pub subtype: u8
+    pub readiness: u8
+    pub winning_side: u8
+    pub losing_side: u8
+    pub province_ordinal: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.weather.check_naval_result_source)
+pub struct NavalResultSourceRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub game_hour: i32
+    pub result: u64
+    pub combat: u64
+    pub merged: bool
+    pub transient: bool
+    pub combat_created_hour: Option<i32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct NavalResultMemberRow {
+    @record.rows.Row(key_shift: 64) pub result: u64
+    @record.rows.Row(key_shift: 0) pub member: u64
+    pub presence_value: u64
+    pub ordinal: u32
+    pub side: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct NavalResultCountryRow {
+    @record.rows.Row(key_shift: 40) pub result: u64
+    @record.rows.Row(key_shift: 32) pub list: u8
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub ordinal: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 0)
+pub struct SunkShipsRow {
+    @record.rows.Row(nested: true) pub entries: Vec<record.tables.base.SunkShipEntry>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.weather.check_naval_province_combat)
+pub struct NavalProvinceCombatRow {
+    @record.rows.Row(key_shift: 0) pub province: u32
+    pub combats: Vec<u64>
+    pub kinds: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalCombatTransferRow {
+    @record.rows.Row(key_shift: 0) pub combat: u64
+    pub transfers: Vec<u64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalTransferUnitRow {
+    @record.rows.Row(key_shift: 0) pub transfer: u64
+    pub units: Vec<u64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TaskForceMissionRow {
+    @record.rows.Row(key_shift: 0) pub task_force: u64
+    pub owner: u32
+    pub current_region: u32
+    pub regions: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.weather.check_weather_region)
+pub struct WeatherRegionRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub max_snow: i64
+    pub light_rain: u8
+    pub heavy_rain: u8
+    pub snow: u8
+    pub blizzard: u8
+    pub sandstorm: u8
+    pub arctic_water: u8
+    @record.rows.Row(nested: true) pub attack: record.rows.Recorded<record.rows.Witnessed<record.tables.base.WeatherRegionAttackInputs>>
+    @record.rows.Row(nested: true) pub combat: record.rows.Recorded<Option<record.tables.base.RegionCombatWeather>>
+    @record.rows.Row(nested: true) pub air_detection: record.rows.Recorded<Option<Option<i64>>>
+    pub map_modifiers_known: record.rows.Recorded<bool>
+    pub naval_detection: record.rows.Recorded<Option<i64>>
+    pub air_attack: record.rows.Recorded<Option<i64>>
+    pub air_defence: record.rows.Recorded<Option<i64>>
+    @record.rows.Row(nested: true) pub air_efficiency: record.rows.Recorded<Option<Vec<game.values.modifier_breakdown.Node>>>
+    @record.rows.Row(nested: true) pub custom_sea: record.rows.Recorded<Option<Vec<i16>>>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct WeatherDisplay {
+    pub width: u32
+    pub height: u32
+    pub refresh_interval: i64
+    pub refresh_identity: u64
+    pub edges: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct WeatherDaylight {
+    pub updated: bool
+    pub held: Option<[i64; 3]>
+    pub held_feather: Option<[i64; 2]>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.weather.check_weather_province)
+pub struct WeatherProvinceRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub snow: i64
+    pub permanent_snow: i64
+    pub display_snow: u8
+    pub display_mud: u8
+    @record.rows.Row(name: "temperature.temperature") pub temperature_temperature: record.rows.Recorded<i64>
+    pub raw_mud: record.rows.Recorded<u8>
+    @record.rows.Row(name: "clock.local_hour") pub clock_local_hour: record.rows.Recorded<i32>
+    @record.rows.Row(name: "clock.night_factor") pub clock_night_factor: record.rows.Recorded<i64>
+    @record.rows.Row(nested: true) pub display: record.rows.Recorded<Option<WeatherDisplay>>
+    @record.rows.Row(name: "clock.source") pub clock_source: record.rows.Recorded<u8>
+    @record.rows.Row(name: "temperature.drift") pub temperature_drift: record.rows.Recorded<i64>
+    @record.rows.Row(name: "temperature.staged") pub temperature_staged: record.rows.Recorded<i64>
+    @record.rows.Row(name: "temperature.working") pub temperature_working: record.rows.Recorded<i64>
+    @record.rows.Row(nested: true) pub temperature_pass: record.rows.Recorded<Option<TemperaturePass>>
+    @record.rows.Row(nested: true) pub modifiers: record.rows.Recorded<Option<ProvinceWeatherModifiers>>
+    @record.rows.Row(nested: true) pub daylight: record.rows.Recorded<Option<WeatherDaylight>>
+    @record.rows.Row(nested: true) pub static_modifiers: record.rows.Recorded<Option<ProvinceStaticModifiers>>
+}
+
+/// The columns `temperature` as one value.
+pub fn WeatherProvinceRow.temperature(row: WeatherProvinceRow) -> ProvinceTemperature {
+    ProvinceTemperature {
+        temperature: row.temperature_temperature
+        drift: row.temperature_drift
+        staged: row.temperature_staged
+        working: row.temperature_working
+    }
+}
+
+/// The columns `clock` as one value.
+pub fn WeatherProvinceRow.clock(row: WeatherProvinceRow) -> DayNightClock {
+    DayNightClock {
+        local_hour: row.clock_local_hour
+        night_factor: row.clock_night_factor
+        source: row.clock_source
+    }
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ProvinceModifierEntry {
+    pub key: u32
+    pub value: i64
+}
+
+@derive(Eq)
+pub struct ProvinceWeatherModifiers {
+    pub entries: Vec<ProvinceModifierEntry>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ProvinceStaticModifier {
+    pub name: Vec<u8>
+    pub days: i32
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ProvinceStaticModifiers {
+    pub entries: Vec<ProvinceStaticModifier>
+}
+
+@derive(Eq, Copy)
+pub struct ProvinceTemperature {
+    pub temperature: record.rows.Recorded<i64>
+    pub drift: record.rows.Recorded<i64>
+    pub staged: record.rows.Recorded<i64>
+    pub working: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy)
+pub struct DayNightClock {
+    pub local_hour: record.rows.Recorded<i32>
+    pub night_factor: record.rows.Recorded<i64>
+    pub source: record.rows.Recorded<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalSupremacyRow {
+    @record.rows.Row(key_shift: 32) pub area: u32
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub region_slot: u32
+    pub current: i64
+    pub base_target: i64
+    pub target: i64
+    pub individual_ratio: i64
+    pub previous: i64
+    pub decline_from: i64
+}
+
+/// Months since the year the game counts from, as the game's convoy losses are kept. None before it.
+pub fn SunkConvoyRow.month_of(hour: i32) -> Option<i32> {
+    let elapsed = hour.to_i64() - game.time.HOUR_EPOCH.to_i64()
+    if elapsed < 0 { return .None }
+    let day = (elapsed / 24) % 365
+    let month: i64 = 0
+    for length in game.time.MONTH_LENGTHS {
+        if day < length.to_i64() { break }
+        day -= length.to_i64()
+        month += 1
+    }
+    .Some((elapsed / (365 * 24) * 12 + month).to_i32())
+}
+
+/// What `NavalProvinceCombatRow.kinds` holds.
+pub const NavalProvinceCombatRow.LAND: u8 = 0
+pub const NavalProvinceCombatRow.BORDER_WAR: u8 = 1
+pub const NavalProvinceCombatRow.NAVAL: u8 = 2
+
+priv fn check_naval_province_combat(row: NavalProvinceCombatRow) fails { record.Invalid } {
+    let valid = row.kinds.len() == row.combats.len()
+    for kind in row.kinds { if kind > NavalProvinceCombatRow.NAVAL { valid = false } }
+    if !valid { fail record.Invalid { why: "invalid province combat kinds" } }
+}
+
+priv fn check_naval_result_source(row: NavalResultSourceRow) fails { record.Invalid } {
+    if row.transient && row.combat_created_hour != .Some(row.game_hour) { fail record.Invalid { why: "transient naval result source lacks same-hour construction" } }
+}
+
+priv fn check_weather_region(row: WeatherRegionRow) fails { record.Invalid } {
+    if row.air_efficiency is .Value(tree) && tree is .Some(nodes) { record.tables.base.check_tree(nodes)? }
+}
+
+priv fn check_weather_province(row: WeatherProvinceRow) fails { record.Invalid } {
+    let _ = row.clock().canonical() catch { game.Refused { why } => fail record.Invalid { why } }
+    let _ = row.temperature().known() catch { game.Refused { why } => fail record.Invalid { why } }
+    if row.modifiers is .Value(read) && read is .Some(modifiers) { modifiers.canonical() catch { game.Refused { why } => fail record.Invalid { why } } }
+}
+
+/// Where the sun stands at `hour`: worked out while the game keeps it up to date, else as it was held.
+pub fn WeatherDaylight.direction(daylight: WeatherDaylight, hour: i32) -> [i64; 3] fails { game.Refused } {
+    if daylight.updated { return record.tables.base.day_night.seasonal_direction(hour) }
+    let .Some(held) = daylight.held else { fail game.Refused { why: "held weather daylight direction unavailable" } }
+    held
+}
+
+pub fn WeatherDaylight.feather(daylight: WeatherDaylight, defines: record.tables.base.day_night.Defines) -> [i64; 2] fails { game.Refused } {
+    if daylight.updated { return record.tables.base.day_night.forecast_feather(defines.day_night_feather) }
+    let .Some(held) = daylight.held_feather else { fail game.Refused { why: "held weather daylight feather unavailable" } }
+    held
+}
+
+/// Each key as its distance from the one before.
+impl record.rows.Value for ProvinceWeatherModifiers {
+    fn zero() -> ProvinceWeatherModifiers { ProvinceWeatherModifiers { entries: [] } }
+    fn put(x: ProvinceWeatherModifiers, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_count(mut out, x.entries.len())?
+        let before: u32 = 0
+        for entry in x.entries {
+            record.codec.push_zigzag(mut out, entry.key.to_i64() - before.to_i64())
+            record.codec.push_zigzag(mut out, entry.value)
+            before = entry.key
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> ProvinceWeatherModifiers fails { record.Invalid } {
+        let count = record.codec.take_count(bytes, mut at, 2)?
+        let entries: Vec<ProvinceModifierEntry> = Vec.with_capacity(count)
+        let key: u32 = 0
+        for _ in 0..count {
+            key = record.codec.moved(key, record.codec.take_zigzag(bytes, mut at)?, "province weather modifier key out of range")?
+            entries.push(ProvinceModifierEntry { key, value: record.codec.take_zigzag(bytes, mut at)? })
+        }
+        ProvinceWeatherModifiers { entries }
+    }
+}
+
+/// The keys rise and none is zero.
+pub fn ProvinceWeatherModifiers.canonical(modifiers: ProvinceWeatherModifiers) fails { game.Refused } {
+    let before: u32 = 0
+    for entry in modifiers.entries {
+        if entry.key <= before { fail game.Refused { why: "province weather modifier keys not positive and increasing" } }
+        before = entry.key
+    }
+}
+
+pub fn ProvinceWeatherModifiers.get(modifiers: ProvinceWeatherModifiers, key: u32) -> Option<i64> {
+    let at = modifiers.entries.partition_point { entry => entry.key < key }
+    if at < modifiers.entries.len() && modifiers.entries[at].key == key { .Some(modifiers.entries[at].value) } else { .None }
+}
+
+/// What a row knows of its province's temperature: everything the game keeps, so that later hours can be worked out; only the
+/// temperature of its own hour, as older recordings have it; or nothing.
+@derive(Copy, Eq)
+pub enum TemperatureRecord { Anchored(record.tables.domains.weather.temperature.State), AtHour(i64), NotRecorded }
+
+/// The columns of a temperature that is known whole. What is staged is kept as its distance from what holds.
+pub fn ProvinceTemperature.anchored(state: record.tables.domains.weather.temperature.State) -> ProvinceTemperature {
+    ProvinceTemperature {
+        temperature: .Value(state.temperature)
+        drift: .Value(state.drift)
+        staged: .Value(state.staged.wrapping_sub(state.temperature))
+        working: .Value(state.working.wrapping_sub(state.drift))
+    }
+}
+
+pub fn ProvinceTemperature.historical(temperature: i64) -> ProvinceTemperature {
+    ProvinceTemperature { temperature: .Value(temperature), drift: .NotRecorded, staged: .NotRecorded, working: .NotRecorded }
+}
+
+pub const ProvinceTemperature.NOT_RECORDED: ProvinceTemperature = ProvinceTemperature { temperature: .NotRecorded, drift: .NotRecorded, staged: .NotRecorded, working: .NotRecorded }
+
+pub fn ProvinceTemperature.known(cells: ProvinceTemperature) -> TemperatureRecord fails { game.Refused } {
+    match (cells.temperature, cells.drift, cells.staged, cells.working) {
+        (.Value(temperature), .Value(drift), .Value(staged), .Value(working)) => .Anchored(record.tables.domains.weather.temperature.State {
+            temperature
+            drift
+            staged: staged.wrapping_add(temperature)
+            working: working.wrapping_add(drift)
+        })
+        (.Value(temperature), .NotRecorded, .NotRecorded, .NotRecorded) => .AtHour(temperature)
+        (.NotRecorded, .NotRecorded, .NotRecorded, .NotRecorded) => .NotRecorded
+        _ => fail game.Refused { why: "WeatherProvinces temperature words are malformed" }
+    }
+}
+
+/// The pass over the provinces since the last whole reading: the seed of every hour that moved the weather. `witness` is
+/// a sum over the temperatures it ends in; without one nothing worked out from the pass can be trusted, and it can't be stored.
+@derive(Eq)
+pub struct TemperaturePass {
+    pub anchor: i32
+    pub cursor: i32
+    pub anchor_seed: Option<u32>
+    pub hours: Vec<Option<u32>>
+    pub witness: Option<u64>
+}
+
+impl record.rows.Value for TemperaturePass {
+    fn zero() -> TemperaturePass { TemperaturePass { anchor: 0, cursor: 0, anchor_seed: .None, hours: [], witness: .None } }
+    fn least() -> u64 { 12 }
+    fn put(x: TemperaturePass, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        out.push_u32_le(x.anchor.to_u32())
+        record.rows.Value.put(x.anchor_seed, mut out)?
+        for hour in x.hours {
+            if hour is .Some(seed) {
+                out.push_byte(1)
+                out.push_u32_le(seed)
+            } else {
+                out.push_byte(0)
+            }
+        }
+        out.push_byte(2)
+        out.push_u32_le(x.cursor.to_u32())
+        let .Some(witness) = x.witness else { fail record.Invalid { why: "a temperature pass without its witness" } }
+        record.codec.push_handle(mut out, witness)
+    }
+    fn take(bytes: [u8], mut at: u64) -> TemperaturePass fails { record.Invalid } {
+        let anchor = record.codec.take_u32_le(bytes, mut at)?.to_i32()
+        let anchor_seed: Option<u32> = record.rows.Value.take(bytes, mut at)?
+        let hours: Vec<Option<u32>> = []
+        loop {
+            match record.codec.take_byte(bytes, mut at)? {
+                0 => hours.push(.None)
+                1 => hours.push(.Some(record.codec.take_u32_le(bytes, mut at)?))
+                2 => break
+                _ => fail record.Invalid { why: "invalid temperature pass hour tag" }
+            }
+        }
+        let cursor = record.codec.take_u32_le(bytes, mut at)?.to_i32()
+        TemperaturePass { anchor, cursor, anchor_seed, hours, witness: .Some(record.codec.take_handle(bytes, mut at)?) }
+    }
+}
+
+/// What a row knows of its province's clock: the game keeps it up to date, holds it still, or nobody recorded it.
+@derive(Copy, Eq)
+pub enum ClockState { Updated, Held(record.tables.base.day_night.Clock), NotRecorded }
+
+/// Older recordings have a clock without a source: it was held.
+pub const DayNightClock.UPDATED: DayNightClock = DayNightClock { local_hour: .Value(0), night_factor: .Value(0), source: .Value(0) }
+pub const DayNightClock.NOT_RECORDED: DayNightClock = DayNightClock { local_hour: .NotRecorded, night_factor: .NotRecorded, source: .NotRecorded }
+
+pub fn DayNightClock.of_held(clock: record.tables.base.day_night.Clock) -> DayNightClock {
+    DayNightClock { local_hour: .Value(clock.local_hour), night_factor: .Value(clock.night_factor), source: .Value(1) }
+}
+
+pub fn DayNightClock.historical(clock: record.tables.base.day_night.Clock) -> DayNightClock {
+    DayNightClock { local_hour: .Value(clock.local_hour), night_factor: .Value(clock.night_factor), source: .NotRecorded }
+}
+
+pub fn DayNightClock.state(clock: DayNightClock, province: u32) -> ClockState fails { game.Refused } {
+    let state = clock.canonical()?
+    if state is .Updated && province == 0 { fail game.Refused { why: "WeatherProvinces slot 0 records an update no native writer makes" } }
+    state
+}
+
+pub fn DayNightClock.canonical(clock: DayNightClock) -> ClockState fails { game.Refused } {
+    let refused = game.Refused { why: "WeatherProvinces day/night clock is malformed" }
+    match (clock.source, clock.local_hour, clock.night_factor) {
+        (.NotRecorded, .NotRecorded, .NotRecorded) => .NotRecorded
+        (source, .Value(local_hour), .Value(night_factor)) => match source {
+            .Value(0) => if local_hour == 0 && night_factor == 0 { .Updated } else { fail refused }
+            .Value(1) | .NotRecorded => .Held(record.tables.base.day_night.Clock { local_hour, night_factor })
+            _ => fail refused
+        }
+        _ => fail refused
+    }
+}

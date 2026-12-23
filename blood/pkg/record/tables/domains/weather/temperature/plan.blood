@@ -1,0 +1,115 @@
+/// The content arranged for the pass over the provinces, which runs once for every hour that is worked out.
+namespace record.tables.domains.weather.temperature
+
+pub struct Plan {
+    pub settings: Settings
+    priv slots: Vec<Slot>
+    /// The active neighbours of all provinces, one after the other.
+    priv neighbours: Vec<u32>
+    /// The periods of each region that a province lies in, or why there are none.
+    priv periods: Vec<Result<Vec<game.time.weather_period.Period>, str>>
+    /// Why the provinces that are broken can't be worked out.
+    priv faults: Vec<str>
+}
+
+@derive(Copy)
+priv struct Slot {
+    active: bool
+    /// The place in `periods`, or none for a province without a region.
+    periods: Option<u32>
+    shift: Shift
+    first: u32
+    end: u32
+    divisor: Reciprocal
+    /// The place in `faults` of a neighbour that does not exist.
+    broken: Option<u32>
+}
+
+/// What the terrain adds to a period's bounds, or the place in `faults` of why nobody knows.
+@derive(Copy)
+priv enum Shift { By(i64), Refused(u32) }
+
+/// Divides by a small count without a division: multiply, then shift. `factor` 0 means that there is nothing to divide by.
+@derive(Copy)
+priv struct Reciprocal { factor: u64, shift: u64 }
+
+priv fn Reciprocal.of(count: u32) -> Reciprocal {
+    if count == 0 { return Reciprocal { factor: 0, shift: 0 } }
+    let shift: u64 = 31
+    while (1u64 << (shift - 31)) < count.to_u64() { shift += 1 }
+    Reciprocal { factor: ((1u64 << shift) + count.to_u64() - 1) / count.to_u64(), shift }
+}
+
+pub fn Plan.new(content: Content) -> Plan {
+    let plan = Plan { settings: content.settings.clone(), slots: Vec.with_capacity(content.provinces.len()), neighbours: [], periods: [], faults: [] }
+    let places: Map<u32, u32> = Map.new()
+    for i in 0..content.provinces.len() {
+        let province = content.provinces[i].clone()
+        let periods: Option<u32> = .None
+        if province.area is .Some(area) {
+            if places.lookup(area) is .Some(place) { periods = .Some(place) } else {
+                let place = plan.periods.len().to_u32()
+                plan.periods.push(region_periods(content, area))
+                places.insert(area, place)
+                periods = .Some(place)
+            }
+        }
+        let shift = match province.terrain {
+            .Ok(terrain) => Shift.By(terrain_shift(content.settings.terrain, terrain))
+            .Err(why) => {
+                plan.faults.push("weather province $i: $why")
+                Shift.Refused((plan.faults.len() - 1).to_u32())
+            }
+        }
+        let broken: Option<u32> = .None
+        for neighbour in province.neighbours {
+            if neighbour.to_u64() >= content.provinces.len() && broken.is_none() {
+                plan.faults.push("weather province $i: neighbour $neighbour outside the weather array")
+                broken = .Some((plan.faults.len() - 1).to_u32())
+            }
+        }
+        let first = plan.neighbours.len().to_u32()
+        if broken.is_none() {
+            for neighbour in province.neighbours { if content.provinces[neighbour.to_u64()].active { plan.neighbours.push(neighbour) } }
+        }
+        let end = plan.neighbours.len().to_u32()
+        plan.slots.push(Slot { active: province.active, periods, shift, first, end, divisor: Reciprocal.of(end - first), broken })
+    }
+    plan
+}
+
+priv fn terrain_shift(modifiers: [TerrainModifier], terrain: Option<i32>) -> i64 {
+    let .Some(own) = terrain else { return 0 }
+    for modifier in modifiers { if modifier.terrain == own { return modifier.value } }
+    0
+}
+
+/// How many provinces the plan covers.
+pub fn Plan.len(plan: Plan) -> u64 { plan.slots.len() }
+
+/// The least and the greatest temperature that the season allows a province. None when it has no season.
+priv fn Plan.bounds(plan: Plan, slot: u64, date: i32) -> Option<(i64, i64)> fails { game.Refused } {
+    let .Some(place) = plan.slots[slot].periods else { return .None }
+    match plan.periods[place.to_u64()] {
+        .Err(why) => fail game.Refused { why: "weather province $slot: $why" }
+        .Ok(periods) => {
+            for period in periods {
+                if period.start <= date && date <= period.end {
+                    match plan.slots[slot].shift {
+                        .By(value) => return .Some((period.minimum.wrapping_add(value), period.maximum.wrapping_add(value)))
+                        .Refused(fault) => fail game.Refused { why: plan.faults[fault.to_u64()].clone() }
+                    }
+                }
+            }
+            .None
+        }
+    }
+}
+
+priv fn region_periods(content: Content, area: u32) -> Result<Vec<game.time.weather_period.Period>, str> {
+    let .Some(held) = content.periods.get_view(area) else { return .Err("region $area has no recorded-content template") }
+    match held {
+        .Ok(periods) => .Ok(periods.clone())
+        .Err(why) => .Err("region $area: $why")
+    }
+}

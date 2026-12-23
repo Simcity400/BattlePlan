@@ -1,0 +1,161 @@
+/// The pass over the provinces, hour by hour. It wraps where the game wraps.
+namespace record.tables.domains.weather.temperature
+
+/// What the game keeps of one province.
+@derive(Copy, Eq)
+pub struct State { pub temperature: i64, pub drift: i64, pub staged: i64, pub working: i64 }
+
+/// All provinces at `hour`. The pass goes on at `cursor`.
+@derive(Eq)
+pub struct Simulation { pub hour: i32, pub cursor: i32, pub states: Vec<State> }
+
+/// A province whose temperature the last hour changed.
+@derive(Copy, Eq)
+pub struct Changed { pub slot: u32, pub before: i64, pub after: i64 }
+
+priv const SCALE: i64 = 100_000
+/// What the game's division answers when it refuses.
+priv const REFUSED: i64 = 0xffff_ffff
+
+/// `sum / active`, where the game's division refuses amounts at the edge of its range.
+priv fn average(sum: i64, active: i32) -> i64 {
+    let denominator = active.to_i64().wrapping_mul(SCALE)
+    if denominator == 0 || sum.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd { return REFUSED }
+    sum.wrapping_mul(SCALE).wrapping_div(denominator)
+}
+
+priv fn average_by(sum: i64, active: i32, divisor: Reciprocal) -> i64 {
+    let magnitude = sum.unsigned_abs()
+    if divisor.factor == 0 || magnitude >= 0x8000_0000 { return average(sum, active) }
+    let quotient = (magnitude.wrapping_mul(divisor.factor) >> divisor.shift).to_i64()
+    if sum < 0 { 0 - quotient } else { quotient }
+}
+
+priv fn smooth(value: i64, target: i64, factor: i64) -> i64 { (target.wrapping_sub(value).wrapping_mul(factor) / SCALE).wrapping_add(value) }
+
+/// The game's random number for a province and hour, from 0 to 99,999.
+priv fn roll(input: u32) -> i32 {
+    let a = input.wrapping_mul(0x7eb8_da44)
+    a = ((a >> 8) ^ a).wrapping_add(0x10d8_365e)
+    a = ((a << 8) ^ a).wrapping_mul(0x6d22_f31b)
+    let b = input.wrapping_mul(0x205a_d647)
+    b = ((b >> 8) ^ b).wrapping_add(0xb4f3_c315)
+    b = ((b << 8) ^ b).wrapping_mul(0x387a_9f3a)
+    let c = ((a >> 8) ^ a).wrapping_sub(((b >> 8) ^ b).wrapping_mul(0x4ad6_85b3))
+    c = ((c >> 8) ^ c).wrapping_add(0x68e3_1da4)
+    c = ((c << 8) ^ c).wrapping_mul(0x1b56_c4e9)
+    c = ((c >> 8) ^ c).wrapping_mul(0x92d6_8ca2)
+    ((((c >> 8) ^ c) & 0x7fff_ffff) % 100_000).to_i32()
+}
+
+/// How many provinces an hour moves on from `cursor`, and where the next hour begins.
+pub fn window_span(cursor: i32, window: i32, count: i32) -> (i32, i32) fails { game.Refused } {
+    if cursor < 0 { fail game.Refused { why: "weather update cursor negative" } }
+    if cursor >= count { return (0, cursor) }
+    let span = if window == std.i32.MIN { count } else { std.num.min(std.num.max(window, 1), count) }
+    (span, ((cursor.to_i64() + span.to_i64()) % count.to_i64()).to_i32())
+}
+
+/// One number for the temperatures of all provinces, to tell whether two sides agree.
+pub fn witness(temperatures: [i64]) -> u64 {
+    let sum: u64 = 0
+    for slot in 0..temperatures.len() { sum = sum.wrapping_add(province_witness(slot.to_u32(), temperatures[slot])) }
+    sum
+}
+
+pub fn Simulation.witness(simulation: Simulation) -> u64 {
+    let sum: u64 = 0
+    for slot in 0..simulation.states.len() { sum = sum.wrapping_add(province_witness(slot.to_u32(), simulation.states[slot].temperature)) }
+    sum
+}
+
+priv fn province_witness(slot: u32, temperature: i64) -> u64 { mixed(mixed(slot.to_u64().wrapping_add(0x9e37_79b9_7f4a_7c15)) ^ temperature.to_u64()) }
+
+priv fn mixed(word: u64) -> u64 {
+    let first = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    let second = (first ^ (first >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb)
+    second ^ (second >> 31)
+}
+
+/// What a pass keeps between two hours, so that it needs no new memory.
+pub struct Scratch {
+    priv staged: Vec<(u32, State, bool)>
+    /// The provinces that the last hour changed, if anybody asked.
+    pub changed: Vec<Changed>
+    /// The witness of the states as they are, if it is known.
+    pub witness: Option<u64>
+}
+
+pub fn Scratch.new() -> Scratch { Scratch { staged: [], changed: [], witness: .None } }
+
+/// Goes on by one hour. Without a seed the weather stood still.
+pub fn Simulation.advance(mut simulation: Simulation, plan: Plan, seed: Option<u32>, collect: bool, mut scratch: Scratch) fails { game.Refused } {
+    let hour = simulation.hour.checked_add(1) catch { std.Overflow {} => fail game.Refused { why: "weather temperature hour overflow" } }
+    if seed is .Some(own) { update(mut simulation, plan, hour, own, collect, mut scratch)? }
+    simulation.hour = hour
+}
+
+/// First every province of the window is worked out from what holds now, then all of them change together.
+priv fn update(mut simulation: Simulation, plan: Plan, hour: i32, seed: u32, collect: bool, mut scratch: Scratch) fails { game.Refused } {
+    let count = simulation.states.len()
+    if plan.len() != count { fail game.Refused { why: "content has ${plan.len()} weather province slots, the recording $count" } }
+    if count > 0x7fff_ffff { fail game.Refused { why: "weather province count exceeds i32" } }
+    let (span, next) = window_span(simulation.cursor, plan.settings.provinces_per_update, count.to_i32())?
+    let date = game.time.weather_period.period_date(hour)
+    scratch.staged.clear()
+    let slot = simulation.cursor.to_u64()
+    for _ in 0..span {
+        if plan.slots[slot].active {
+            let (state, commit) = stage(plan, simulation.states, slot, date, seed)?
+            scratch.staged.push((slot.to_u32(), state, commit))
+        }
+        slot += 1
+        if slot == count { slot = 0 }
+    }
+    for (place, staged, commit) in scratch.staged {
+        let state = staged
+        if commit {
+            state.temperature = state.staged
+            state.drift = state.working
+        }
+        let before = simulation.states[place.to_u64()].temperature
+        if before != state.temperature {
+            if scratch.witness is .Some(known) {
+                scratch.witness = .Some(known.wrapping_sub(province_witness(place, before)).wrapping_add(province_witness(place, state.temperature)))
+            }
+            if collect { scratch.changed.push(Changed { slot: place, before, after: state.temperature }) }
+        }
+        simulation.states[place.to_u64()] = state
+    }
+    simulation.cursor = next
+}
+
+/// A province after its random step and the pull of its neighbours, and whether it changes with this pass.
+priv fn stage(plan: Plan, states: [State], slot: u64, date: i32, seed: u32) -> (State, bool) fails { game.Refused } {
+    let bounds = plan.bounds(slot, date)?
+    let own = plan.slots[slot]
+    if own.broken is .Some(fault) { fail game.Refused { why: plan.faults[fault.to_u64()].clone() } }
+    let state = states[slot]
+    if bounds is .Some((minimum, maximum)) {
+        let step = (roll(slot.to_u32().wrapping_add(seed)).to_i64() - 50_000).wrapping_mul(plan.settings.variation) / SCALE
+        let limit = plan.settings.max_change
+        let lower = (0i64).wrapping_sub(limit)
+        let moved = state.working.wrapping_add(step.wrapping_mul(2))
+        let clamped = if moved < lower { lower } else if moved > limit { limit } else { moved }
+        let temperature = state.temperature.wrapping_add(clamped)
+        state.working = if temperature < minimum { std.num.max(clamped, 0) } else if temperature > maximum { std.num.min(clamped, 0) } else { clamped }
+        state.staged = temperature
+    }
+    let temperatures: i64 = 0
+    let drifts: i64 = 0
+    for i in own.first..own.end {
+        let neighbour = states[plan.neighbours[i.to_u64()].to_u64()]
+        temperatures = temperatures.wrapping_add(neighbour.temperature)
+        drifts = drifts.wrapping_add(neighbour.drift)
+    }
+    let active = (own.end - own.first).to_i32()
+    if active == 0 { return (state, false) }
+    state.staged = smooth(state.staged, average_by(temperatures, active, own.divisor), plan.settings.smoothing)
+    state.working = smooth(state.working, average_by(drifts, active, own.divisor), plan.settings.change_smoothing)
+    (state, true)
+}
