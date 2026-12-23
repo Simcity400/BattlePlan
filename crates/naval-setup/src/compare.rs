@@ -67,7 +67,7 @@ fn conditions(held: &Conditions, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn side(held: &Side, catalogue: &Catalogue) -> Vec<Fact> {
-    let Side { nations, commander, convoys, radar, mines, air_superiority, admirals: _, gaps: _ } = held;
+    let Side { nations, commander, convoys, radar, mines, air_superiority, disengages, admirals: _, gaps: _ } = held;
     let Commander { token: _, name: _, portrait: _, level, experience, fleet_ships, fleet_task_forces, rests, attack, defence, maneuvering, coordination, traits } = commander;
     let mut out: Vec<Fact> = vec![
         ("Admiral".into(), commander.title().unwrap_or(NONE).to_owned()),
@@ -80,6 +80,7 @@ fn side(held: &Side, catalogue: &Catalogue) -> Vec<Fact> {
         ("Radar Cover".into(), share(*radar)),
         ("Air Superiority".into(), share(*air_superiority)),
         ("Mines Laid".into(), share(*mines)),
+        ("Disengages After".into(), if disengages.is_empty() { "Never".into() } else { disengages.iter().map(|hour| format!("{hour} hours")).collect::<Vec<_>>().join(", ") }),
     ];
     out.extend(traits.iter().map(|held| (catalogue.named(held).to_owned(), on(true))));
     for nation in nations {

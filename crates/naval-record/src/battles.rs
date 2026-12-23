@@ -5,7 +5,10 @@ use crate::sources::{Bonuses, Sources};
 use crate::wings::Raids;
 use crate::commander::{self, Rests};
 use crate::{NavalBattleKey, Notes, Read, Source, conditions};
+use content_reader_defines::defines;
+use naval_setup::SCALE;
 use naval_setup::setup::{Attacker, Conditions, Setup, Side};
+use recorded_content::RecordedStack;
 use recording::{At, Generation, HourRows, Refusal, TableId};
 use replay_data::rows::{
     NavalBattleRow, NavalCombatParticipantRow, NavalCombatPlane, NavalCombatShipRow, NavalResultObservationRow, Recorded, TableId as Table, tables,
@@ -13,15 +16,19 @@ use replay_data::rows::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
+const WAITING: u32 = 1;
+const ENGAGED: u32 = 2;
 const ON_THE_WAY: u32 = 4;
+const FLEEING: u32 = 8;
 const ESCAPED: u32 = 16;
 const SUNK: u32 = 32;
+const BY_CHANCE: f64 = 0.001;
 
 const COURSE: [Table; 5] =
     [Table::CountryLinks, Table::Countries, Table::NavalBattles, Table::NavalCombats, Table::NavalCombatParticipants];
 const RESULT: [Table; 3] = [Table::NavalResultObservations, Table::NavalResultSources, Table::NavalCombatResultDetails];
 const JOINING: [Table; 2] = [Table::NavalCombatParticipants, Table::NavalCombatShips];
-const ORDERS: [Table; 3] = [Table::TaskForces, Table::NavalCombatDetails, Table::NavalMissionCommanders];
+const ORDERS: [Table; 4] = [Table::TaskForces, Table::NavalCombatDetails, Table::NavalMissionCommanders, Table::NavalCombatParticipants];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BattleChoice {
@@ -239,10 +246,34 @@ fn joining(source: &Source<'_>, combat: u64, hour: i32, last: i32) -> Result<(Ve
 struct Told {
     ordered_out: BTreeMap<u64, u32>,
     rests: Rests,
+    disengages: [Vec<u32>; 2],
     raids: [Raids; 2],
 }
 
-fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>) -> Result<Told, Refusal> {
+type States = BTreeMap<u64, (u8, u32)>;
+
+fn crowd(held: &Held<'_>) -> Option<usize> {
+    let stack = RecordedStack::of(&held.source.facts.definitions)?;
+    let chance = || defines::read(&stack.content.layers)?.fixed5("NNavy", "COMBAT_RETREAT_DECISION_CHANCE");
+    let chance = engine_executable::executable_tables::scope(stack.tables, chance).ok()? as f64 / SCALE as f64;
+    (chance < 1.0).then(|| (1..).find(|&ships| chance.max(0.0).powi(ships) < BY_CHANCE)).flatten().and_then(|ships| usize::try_from(ships).ok())
+}
+
+fn disengaged(side: u8, before: &States, now: &States, crowd: Option<usize>) -> bool {
+    let there = before.iter().filter(|(_, (at, state))| *at == side && state & (WAITING | ENGAGED | ON_THE_WAY) != 0);
+    let (mut turned, mut told) = (0, false);
+    for (ship, &(_, was)) in there {
+        match (was, now.get(ship).map_or(SUNK, |&(_, state)| state)) {
+            (_, WAITING | ENGAGED | ON_THE_WAY) => return false,
+            (WAITING, FLEEING) | (ON_THE_WAY, ESCAPED) => told = true,
+            (ENGAGED, FLEEING) => turned += 1,
+            _ => {}
+        }
+    }
+    told || crowd.is_some_and(|crowd| turned >= crowd)
+}
+
+fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, (submarines, crowd): (&BTreeSet<u64>, Option<usize>)) -> Result<Told, Refusal> {
     let start = *hours.start();
     let read = source.reader.spread(hours.collect(), |hour| {
         let generation = Generation::new(0);
@@ -253,12 +284,21 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>) -> Resul
         let details = rows::<tables::NavalCombatDetails>(&read).iter().find(|row| row.key() == u128::from(combat));
         let raids = [0, 1].map(|side| details.map(|row| ashore(&row.sides[side].planes, start)).unwrap_or_default());
         let leaders: Vec<(u64, bool)> = commander::resting(rows::<tables::NavalMissionCommanders>(&read)).collect();
-        Ok::<_, Refusal>((hour - start, forces.collect::<BTreeMap<_, _>>(), leaders, raids))
+        let fighting = rows::<tables::NavalCombatParticipants>(&read).iter().filter(|row| row.combat == combat && row.ship != 0 && !submarines.contains(&row.ship));
+        let states: States = fighting.map(|row| (row.ship, (row.side, row.state))).collect();
+        Ok::<_, Refusal>((hour - start, forces.collect::<BTreeMap<_, _>>(), leaders, states, raids))
     });
     let mut before: BTreeMap<u64, (u32, bool)> = BTreeMap::new();
+    let mut stood = States::new();
     let mut found = Told::default();
     for told in read {
-        let (hour, now, leaders, raids) = told?;
+        let (hour, now, leaders, states, raids) = told?;
+        for (side, given) in (0..).zip(&mut found.disengages) {
+            if let (true, Ok(hour)) = (disengaged(side, &stood, &states, crowd), u32::try_from(hour)) {
+                given.push(hour);
+            }
+        }
+        stood = states;
         for (leader, resting) in leaders {
             let held = found.rests.entry(leader).or_insert_with(|| (!resting).then_some(0));
             *held = held.or_else(|| u32::try_from(hour).ok().filter(|_| !resting));
@@ -330,6 +370,7 @@ fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, la
         admirals: commander::roster(held, &ships.iter().map(|ship| ship.slot).collect(), notes),
         nations: nations(held, &ships, &Battle { convoys: owners, region, raids: told.raids[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), rests: told.rests.clone(), joined: Some(joined) }, commander, notes),
         convoys,
+        disengages: told.disengages[at].clone(),
         ..Side::default()
     };
     side.gaps = std::mem::take(notes).into();
@@ -364,7 +405,7 @@ pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Result<Fou
     });
     let mut sources = Sources::of(held.rows::<tables::NavalCombatShips>(), combat);
     sources.merge(more);
-    let told = last_seen.map(|last| orders(source, combat, hour..=last)).transpose().ok().flatten().unwrap_or_else(|| {
+    let told = last_seen.map(|last| orders(source, combat, hour..=last, (&sources.submarines, crowd(&held)))).transpose().ok().flatten().unwrap_or_else(|| {
         notes.add("The recording does not hold every order given during this battle, so task forces stay until the game's own rules make them flee, and no planes come from land.");
         Told::default()
     });

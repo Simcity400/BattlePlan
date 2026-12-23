@@ -3,6 +3,7 @@ use replay_data::rows::{NavalCombatShipRow, NavalShipModifierSource, tables};
 use std::collections::{BTreeMap, BTreeSet};
 
 const COUNTRY: u8 = 0;
+const SUBMARINE: u64 = 1 << 7;
 const HEADQUARTERS: std::ops::RangeInclusive<u8> = 12..=15;
 
 pub type Bonuses = BTreeMap<String, BTreeMap<String, i64>>;
@@ -12,6 +13,7 @@ pub struct Sources {
     countries: BTreeMap<(u8, u32), Vec<(u32, i64)>>,
     headquarters: BTreeMap<u32, BTreeSet<u32>>,
     commanders: [Option<u64>; 2],
+    pub submarines: BTreeSet<u64>,
 }
 
 impl Sources {
@@ -28,6 +30,7 @@ impl Sources {
         for (country, posts) in later.headquarters {
             self.headquarters.entry(country).or_default().extend(posts);
         }
+        self.submarines.extend(later.submarines);
         for (held, more) in self.commanders.iter_mut().zip(later.commanders) {
             *held = held.or(more);
         }
@@ -35,6 +38,9 @@ impl Sources {
 
     fn add(&mut self, rows: &[NavalCombatShipRow], combat: u64) {
         for row in rows.iter().filter(|row| row.combat == combat && row.live_ship != 0) {
+            if row.formation_flags & SUBMARINE != 0 {
+                self.submarines.insert(row.ship);
+            }
             let context = &row.weapon_context;
             if let Some(commander) = self.commanders.get_mut(usize::from(row.side)) {
                 *commander = commander.or((context.commander != 0).then_some(context.commander));

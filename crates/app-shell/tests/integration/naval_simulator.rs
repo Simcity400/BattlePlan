@@ -311,6 +311,28 @@ fn a_task_force_ordered_out_turns_to_flee_at_that_hour_and_no_other_does() {
 }
 
 #[test]
+fn a_side_that_disengages_flees_at_once_and_its_ships_on_the_way_go_home() {
+    let bench = Bench::new("sim-disengage");
+    let mut battle = versus(&[(BATTLESHIP, 2)], &[(BATTLESHIP, 2)]);
+    let forces = battle["sides"][0]["nations"][0]["forces"].as_array_mut().unwrap();
+    let mut coming = forces[0].clone();
+    coming["ships"] = json!([{ "design": CRUISER, "count": 2 }]);
+    coming["arrives"] = json!(1);
+    coming["lines_up"] = json!(9);
+    forces.push(coming);
+    battle["sides"][0]["disengages"] = json!([3]);
+    let hours = bench.run("disengage", &battle)["hours"].clone();
+    let standing = |at: usize, side: usize| -> Vec<String> {
+        let tokens = hours[at]["sides"][side]["tokens"].as_array().unwrap();
+        tokens.iter().map(|token| format!("{} {}", token["class"], token["standing"].as_str().unwrap())).collect()
+    };
+    assert!(standing(2, 0).contains(&"1 arriving".to_owned()) && !standing(2, 0).contains(&"0 escaping".to_owned()), "until then they fight and arrive: {:?}", standing(2, 0));
+    let told = standing(3, 0);
+    assert!(told.iter().all(|ship| ["0 escaping", "0 sunk", "1 escaped"].contains(&ship.as_str())) && told.contains(&"1 escaped".to_owned()), "then every ship flees or goes home: {told:?}");
+    assert!(!standing(3, 1).iter().any(|ship| ship.contains("escaping")), "the other side stays: {:?}", standing(3, 1));
+}
+
+#[test]
 fn ships_recover_until_they_engage_and_tire_when_their_course_leads_away() {
     let bench = Bench::new("sim-tiring");
     let order = |name: &str, (at, class): (usize, usize), change: &dyn Fn(&mut Value)| {
@@ -923,7 +945,7 @@ fn the_battle_window_tells_about_what_is_pointed_at_and_disengage_orders_the_fle
         assert!(told(name).is_some_and(|tip| tip.contains(wanted)), "{name} say what they are: {:?} in {bounds:?}", told(name));
     }
     assert_eq!(told("away"), None, "nothing is told once the pointer has left");
-    let order = named("end", &|label| label == "Ordered Out After");
+    let order = named("end", &|label| label == "Disengage After");
     assert_eq!(order["value"], "0", "the fleet leaves in the hour that was on the screen: {order}");
 }
 
@@ -1064,6 +1086,7 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!(ships, [vec![("Anvil", 1), ("Picket", 1), ("Picket 2", 1)], vec![("Anvil", 1), ("Picket", 1)]], "the recorded ships fight with their recorded designs");
     let types: Vec<_> = classes(&report, 0).iter().map(|class| class["sprite"].as_str().unwrap()).collect();
     assert_eq!(types, ["zz_battleship", "zz_destroyer", "zz_leader"], "a refitted ship is still what it was built as");
+    assert_eq!((&setup["sides"][0]["disengages"], &setup["sides"][1]["disengages"]), (&Value::Null, &json!([navy::RIVAL_DISENGAGES])), "a side whose waiting ships all flee at once was told to disengage");
     assert_eq!(admiral["rests"], navy::ADMIRAL_RESTS, "an admiral new to the fleet gives nothing until the hour they did: {admiral:#}");
     assert!(wins(&report).iter().sum::<f64>() > 0.0, "the battle is fought: {:#}", report["wins"]);
 

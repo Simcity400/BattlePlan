@@ -13,6 +13,7 @@ use crate::icons::Icon;
 use crate::menu::build::Segments;
 use crate::menu::{Menu, build};
 
+pub(crate) const DISENGAGE: &str = "Disengage";
 pub(crate) const ADD_FORCE: &str = "Add Task Force";
 pub(crate) const ADD_SHIPS: &str = "Add Ships";
 pub(crate) const ADD_MEDAL: &str = "Add Medal";
@@ -53,8 +54,27 @@ pub fn nation(setup: &mut Setup, side: usize, at: usize) -> Option<&mut Nation> 
     setup.sides[side].nations.get_mut(at)
 }
 
+fn disengages(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
+    let id = Id::new(("simulator disengages", side));
+    let first = desk.setup.sides[side].disengages.first().copied();
+    m.labelled_noted(DISENGAGE, "Every ship of this side turns to flee, and ships still on their way go home.", |m| {
+        if let Some(to) = m.switch(id, first.is_some(), DISENGAGE, Availability::Open).to {
+            desk.change(None, |setup| setup.sides[side].disengages = to.then_some(0).into_iter().collect());
+        }
+    });
+    if let Some(hours) = first {
+        m.labelled("Disengage After", |m| {
+            if let Some(to) = parts::slider(m, id.with("after"), "Disengage After", f64::from(hours), wording::HOURS_AWAY, "h") {
+                desk.change(Some(id.with("after")), |setup| setup.sides[side].disengages = vec![to as u32]);
+            }
+        });
+    }
+}
+
 pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
     let Some(at) = nations(m, desk, side) else { return };
+    parts::padded(m, |m| disengages(m, desk, side));
+    crate::settings_page::hairline(m, true);
     let held = &desk.setup.sides[side].nations[at];
     for (force, task_force) in held.forces.iter().enumerate() {
         if force > 0 {

@@ -29,6 +29,7 @@ pub struct Force {
     pub setting: Factors,
     pub admirals: Vec<Admiral>,
     pub controls_region: bool,
+    pub disengages: Vec<i32>,
     pub supports: Vec<Support>,
 }
 
@@ -411,6 +412,15 @@ impl<'a> Battle<'a> {
 
     fn obeys(&mut self) {
         for side in 0..2 {
+            if self.plan.sides[side].disengages.contains(&self.hours) {
+                for member in &mut self.members[side] {
+                    member.phase = match member.phase {
+                        Phase::Waiting | Phase::Engaged => Phase::Escaping,
+                        Phase::Arriving(_) => Phase::Escaped,
+                        phase => phase,
+                    };
+                }
+            }
             for at in 0..self.members[side].len() {
                 let ordered = self.ship(side, at).ordered_out == Some(self.hours);
                 if ordered && matches!(self.members[side][at].phase, Phase::Arriving(_) | Phase::Waiting | Phase::Engaged) {
