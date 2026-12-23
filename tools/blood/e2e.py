@@ -12,6 +12,10 @@ blood/e2e/NAME/CASE.json is one script:
 
 "size" is in points, so every look shows the same layout. A step is a command of battleplan-cli, word by word, run in a headless session of its own profile. The app's time stands
 still between commands and runs in equal steps inside `app wait --seconds`, so moving things look the same in every run.
+A picture is kept only when the map reports itself whole and two pictures in a row are the same.
+The map's own moving parts, water, clouds, markers, follow the wall's clock in the app as it ships. With
+BATTLEPLAN_REFERENCE_CLOCK in the environment, which this tool sets, they start at second 10 and move only while
+`app wait --seconds` runs. The Rust side is therefore the exporter's build of the app, and ours has to do the same.
 That is why the scripts are written in commands and not in the steps of `--script`, whose waits run on the clock of the
 wall. The other steps:
 
@@ -53,6 +57,8 @@ LOOKS = ("dark@1", "light@1.5")
 SIZE = (1500, 950)
 MINUTES = 15
 ROWS_FAR = 80
+REST = 120
+LOOK_AGAIN = 0.5
 HIDDEN = {"build", "started", "pid", "bytes", "waitedSeconds", "generation", "ref", "path", "folder", "out", "gpu"}
 KEPT_STATE = ("documents", "tooltips", "copied", "focus", "appearanceInUse", "themeInUse", "map")
 UNSTEADY = {"given", "opened", "revived", "destroyed", "ending", "popoutDrawn", "revision", "memory", "seconds"}
@@ -61,13 +67,14 @@ UNSTEADY = {"given", "opened", "revived", "destroyed", "ending", "popoutDrawn", 
 class App:
     """One program in folders of its own, driven through its command line."""
 
-    def __init__(self, folder, program, look, size, stack, seed=None):
+    def __init__(self, folder, program, look, size, stack, seed, marks):
         self.folder, self.cli, self.stack, self.seed = folder, program, stack, seed
         self.scheme, self.scale = look.split("@")
         self.size = [round(edge * float(self.scale)) for edge in size]
         self.data = folder / "data"
         self.data.mkdir(parents=True)
-        self.environment = {**reference.private(folder / "private"), "BATTLEPLAN_REFERENCE_MARKS": "1", "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent),
+        self.environment = {**reference.private(folder / "private"), "BATTLEPLAN_REFERENCE_CLOCK": "1",
+                            **({"BATTLEPLAN_REFERENCE_MARKS": "1"} if marks else {}), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent),
                             "BATTLEPLAN_TEST_SHADER_CACHE": str(reference.home() / "shaders" / f"{program.parent.name}")}
         Path(self.environment["BATTLEPLAN_TEST_SHADER_CACHE"]).mkdir(parents=True, exist_ok=True)
         self.worked_out = folder / "private" / "agent" / "cache"
@@ -76,7 +83,7 @@ class App:
         self.replies = []
         self.stand_ins = sorted(((str(folder), "(run)"), (folder.as_posix(), "(run)"), (str(reference.home()), "(reference)"),
                                  (reference.home().as_posix(), "(reference)")), key=lambda pair: -len(pair[0]))
-        self.session = False
+        self.session = self.on_map = False
 
     def ask(self, words, keep=True):
         """Runs one command and returns its reply. The reply is kept unless it is only the harness's own."""
@@ -122,8 +129,50 @@ class App:
                 staged.rename(self.seed)
             shutil.rmtree(staged, ignore_errors=True)
 
+    def map_whole(self):
+        """Waits until every layer of the map and its counters stand at the hour that is shown. The app calls the map
+        pictured before that, and two runs can agree on a map that lacks its counters."""
+        if not self.on_map:
+            return
+        until = time.monotonic() + REST
+        while True:
+            report = self.told(["app", "map", "--report", "--session", "e2e"], keep=False).get("report") or {}
+            hour = ((report.get("shown") or {}).get("hour") or {}).get("hour")
+            late = [layer["name"] for layer in report.get("layers", []) if not layer["refused"] and (not layer["ready"] or layer["hour"] not in (None, hour))]
+            if hour is not None and report["loaded"] and not report["shown"]["stale"] and not report["waiting"] and not late and report["counters"]["hour"] == hour:
+                return
+            if time.monotonic() > until:
+                raise Refused(f"the map was not whole after {REST} s: loaded {report.get('loaded')}, waiting {report.get('waiting')}, late {late}, counters at {(report.get('counters') or {}).get('hour')} of {hour}")
+            time.sleep(LOOK_AGAIN)
+
+    def still(self):
+        """A picture that is the same twice in a row with half a second between, while the app's own time stands: what was
+        still being read when the last step ended has arrived."""
+        self.map_whole()
+        until, last = time.monotonic() + REST, None
+        while True:
+            shot = Path(self.told(["app", "shot", "--session", "e2e"], keep=False)["path"]).read_bytes()
+            if shot == last:
+                return shot
+            if time.monotonic() > until:
+                raise Refused(f"the picture still changed after {REST} s")
+            last = shot
+            time.sleep(LOOK_AGAIN)
+
+    def resting(self):
+        """The picture to keep. On the map what glides, the camera and the counters behind it, needs time to come to rest."""
+        if self.on_map:
+            self.still()
+            self.told(["app", "wait", "--seconds", "3", "--session", "e2e"], keep=False)
+        return self.still()
+
     def step(self, words, fails=None):
+        # An animation begins when its data arrives, so everything has to arrive before time runs again.
+        if self.on_map:
+            self.still()
         reply = self.ask([*words, "--session", "e2e"])
+        if words[:2] == ["app", "show"] and reply.get("ok"):
+            self.on_map = words[2] == "map"
         code = None if reply.get("ok") else reply["error"]["code"]
         if code != fails:
             raise Refused(f"`{' '.join(words)}` ended with {code or 'success'}, not {fails or 'success'}: {json.dumps(reply.get('error'), ensure_ascii=False)}")
@@ -159,8 +208,7 @@ class App:
     def keep(self, target):
         """The window's picture, its nodes and its state, as they are now."""
         here = ["--session", "e2e"]
-        shot = self.told(["app", "shot", *here], keep=False)
-        shutil.copyfile(shot["path"], f"{target}.png")
+        Path(f"{target}.png").write_bytes(self.resting())
         nodes = self.told(["app", "ui", "--all", "--limit", "0", *here], keep=False)
         state = self.told(["app", "state", *here], keep=False)
         whole = json.loads(Path(self.told(["app", "state", "--debug", *here], keep=False)["path"]).read_text(encoding="utf-8"))
@@ -208,12 +256,12 @@ def seed_of(script, program):
     return folder / f"{script['recording']}-{script.get('stack', 'no-game')}"
 
 
-def play(script, program, look, out):
+def play(script, program, look, out, marks=False):
     """Runs one script in one look and leaves in `out` what it kept. Returns the card that drew it."""
     out.mkdir(parents=True)
     with workplace() as folder:
         stack = reference.stack(script["stack"]) if script.get("stack") else None
-        app = App(folder, program, look, script.get("size", SIZE), stack, seed_of(script, program))
+        app = App(folder, program, look, script.get("size", SIZE), stack, seed_of(script, program), marks)
         with app:
             count = 0
             for step in script["steps"]:
@@ -232,7 +280,7 @@ def play(script, program, look, out):
         return app.card
 
 
-def scripted(script, program, look, out):
+def scripted(script, program, look, out, marks=False):
     """Runs a script of `--script` steps. Every path in it is a bare name and lands in `out`."""
     out.mkdir(parents=True)
     scheme, scale = look.split("@")
@@ -284,7 +332,7 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="python tools/blood.py e2e", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="+", metavar="NAME[/CASE]")
     parser.add_argument("--program", choices=("blood", "rust"), default="blood")
-    parser.add_argument("--marks", action="store_true", help="the Rust program of the exporter, which also writes the marks of every widget and the sprites of every game window; nothing is kept in the repository")
+    parser.add_argument("--marks", action="store_true", help="also write the marks of every widget and the sprites of every game window, apart from the pictures and not in the repository")
     parser.add_argument("--freeze", action="store_true", help="keep what the Rust program shows; a kept picture is only replaced with --again")
     parser.add_argument("--again", action="store_true")
     parser.add_argument("--look", action="append", help="only this one, like dark@1")
@@ -292,7 +340,7 @@ def main(argv):
     asked = parser.parse_args(argv)
     if asked.freeze and asked.program != "rust":
         parser.error("only the Rust program's pictures are kept")
-    program = reference.program("battleplan-cli", "exporter" if asked.marks else "app") if asked.program == "rust" else blood.TREE / "build" / "release" / f"battleplan-cli{reference.EXE}"
+    program = reference.program("battleplan-cli", "exporter") if asked.program == "rust" else blood.TREE / "build" / "release" / f"battleplan-cli{reference.EXE}"
     if not program.is_file():
         raise Refused(f"{program} is missing: python tools/blood.py build battleplan, then build cli")
     kept_in = reference.home() / ("marks" if asked.marks else "pictures") / reference.commit()
@@ -309,14 +357,14 @@ def main(argv):
                     continue
                 started = time.monotonic()
                 try:
-                    failed += freeze(run, script, program, look, target, held, kept) if asked.freeze else against(run, script, program, look, target, held)
+                    failed += freeze(run, script, program, look, target, held, kept, asked.marks) if asked.freeze else against(run, script, program, look, target, held, asked.marks)
                 except (Refused, subprocess.TimeoutExpired) as trouble:
                     failed += 1
                     print(f"FAIL {name} {look}: {trouble}", flush=True)
                     continue
                 finally:
                     print(f"     {name} {look} took {time.monotonic() - started:.0f} s", flush=True)
-                if asked.freeze and not asked.marks:
+                if asked.freeze and not asked.marks and look in kept["looks"]:
                     record.write_text(json.dumps(kept, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     return 1 if failed else 0
 
@@ -326,10 +374,10 @@ def fresh(folder):
     return folder
 
 
-def freeze(run, script, program, look, target, held, kept):
+def freeze(run, script, program, look, target, held, kept, marks):
     """Keeps what two runs of the Rust program both showed. What differs between them can't judge ours, so it is refused."""
-    card = run(script, program, look, fresh(held / "first"))
-    run(script, program, look, fresh(held / "second"))
+    card = run(script, program, look, fresh(held / "first"), marks)
+    run(script, program, look, fresh(held / "second"), marks)
     found = agree.folders(held / "second", held / "first", diffs=fresh(held / "differs"))
     name = f"{target.parent.parent.name}/{target.parent.name} {look}"
     if found.differ:
@@ -337,17 +385,17 @@ def freeze(run, script, program, look, target, held, kept):
         return 1
     fresh(target).parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(held / "first", target)
-    kept["card"], kept["program"] = card, reference.commit()
+    kept["card"], kept["program"] = card, reference.commit("exporter")
     kept["looks"][look] = digest(target)
     print(f"kept {name}: {found}", flush=True)
     shutil.rmtree(held)
     return 0
 
 
-def against(run, script, program, look, target, held):
+def against(run, script, program, look, target, held, marks):
     if not target.is_dir():
         raise Refused(f"{target} is missing: take it with --program rust --freeze")
-    run(script, program, look, fresh(held / "ours"))
+    run(script, program, look, fresh(held / "ours"), marks)
     found = agree.folders(held / "ours", target, diffs=fresh(held / "differs"))
     print(f"{'FAIL' if found.differ else 'pass'} {target.parent.parent.name}/{target.parent.name} {look}: {found}", flush=True)
     return 1 if found.differ else 0
