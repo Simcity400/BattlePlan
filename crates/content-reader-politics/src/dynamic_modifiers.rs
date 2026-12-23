@@ -10,6 +10,7 @@ pub struct Dynamic {
     pub name: String,
     pub modifiers: modifiers::Modifiers,
     pub scoped_modifiers: Vec<(String, Vec<u8>)>,
+    pub scripted: Vec<String>,
     pub icon: Vec<u8>,
     pub unsupported_keys: BTreeSet<String>,
     pub literal_candidates: BTreeSet<String>,
@@ -247,13 +248,30 @@ fn verify_values(
     }
 }
 
+fn scripted(input: &[u8]) -> BTreeMap<String, Vec<String>> {
+    const OTHERS: [&[u8]; 9] = [
+        b"icon", b"attacker_modifier", b"enable", b"remove_trigger", b"custom_modifier_tooltip", b"hidden_modifier", b"added_modifier", b"name", b"data",
+    ];
+    let Ok((document, _)) = parser::parse_unclosed(input) else { return BTreeMap::new() };
+    let keys = |item: &Item| -> Vec<String> {
+        let fields = item.value.items().unwrap_or_default().iter();
+        let given = fields.filter(|field| field.value.scalar().is_some_and(|value| !constant(value)));
+        let folded = given.filter_map(|field| field.keyword().map(|key| key.folded()));
+        folded.filter(|key| !OTHERS.contains(&key.as_slice())).map(|key| String::from_utf8_lossy(&key).into_owned()).collect()
+    };
+    document.items.iter().filter_map(|item| Some((item.key_str().ok()?.to_owned(), keys(item)))).collect()
+}
+
 pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
     let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut database = Database::default();
     for path in layers.directory_files("common/dynamic_modifiers", ".txt")? {
-        match parse_with_notes(&path.read(layers)?, &names) {
+        let input = path.read(layers)?;
+        match parse_with_notes(&input, &names) {
             Ok((definitions, notes)) => {
-                for definition in definitions {
+                let mut scripted = scripted(&input);
+                for mut definition in definitions {
+                    definition.scripted = scripted.remove(&definition.name).unwrap_or_default();
                     database.refused.remove(&definition.name);
                     database
                         .definitions

@@ -51,6 +51,19 @@ pub fn naval(held: &Dynamic) -> bool {
     gathered(&held.modifiers) != Factors::default() || held.scoped_modifiers.iter().any(|(name, _)| Factors::named(name).is_some())
 }
 
+pub fn recorded(held: &Dynamic, values: &[i64]) -> Option<BTreeMap<String, i64>> {
+    if held.scripted.len() == values.len() {
+        let mut out = gathered(&held.modifiers);
+        for (name, value) in held.scripted.iter().zip(values) {
+            if let Some(factor) = Factors::named(name) {
+                out[factor] += value;
+            }
+        }
+        return Some(out.iter().map(|(factor, value)| (factor.name().to_owned(), value)).collect());
+    }
+    (held.scoped_modifiers.len() == values.len()).then(|| valued(held, |at, _| values[at]))
+}
+
 pub fn valued(held: &Dynamic, value: impl Fn(usize, &[u8]) -> i64) -> BTreeMap<String, i64> {
     let mut out = gathered(&held.modifiers);
     for (at, (name, expression)) in held.scoped_modifiers.iter().enumerate() {

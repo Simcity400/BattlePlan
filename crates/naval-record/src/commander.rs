@@ -34,12 +34,12 @@ pub fn resting(rows: &[NavalMissionCommanderRow]) -> impl Iterator<Item = (u64, 
 
 fn rests(held: &Held<'_>, leader: u64, told: &Rests, notes: &mut Notes) -> u32 {
     let now = || resting(held.rows::<tables::NavalMissionCommanders>()).any(|(held, rests)| held == leader && rests);
-    match told.get(&leader) {
-        Some(Some(hour)) => *hour,
+    let hours = match told.get(&leader) {
+        Some(Some(hour)) => Some(*hour),
         Some(None) => cooldown(held),
         None => now().then(|| cooldown(held)).unwrap_or(Some(0)),
-    }
-    .unwrap_or_else(|| {
+    };
+    hours.unwrap_or_else(|| {
         notes.add("The recording's settings could not be read, so an admiral who just changed fleets already gives bonuses.");
         0
     })

@@ -263,6 +263,7 @@ fn leading(scenery: &Scenery<'_>, side: &Side, commander: &Commander) -> Leading
     let task_forces = i64::from(commander.fleet_task_forces).max(led);
     let own = bonuses.others.get("skill_bonus_factor").copied().unwrap_or(0);
     let share = (attended(scenery.rules, task_forces) + own).max(0);
+    let part = |value: i64| value * share / SCALE;
     let through = |factors: &Factors| {
         let mut held = Factors::default();
         held.add_scaled(factors, share);
@@ -272,13 +273,13 @@ fn leading(scenery: &Scenery<'_>, side: &Side, commander: &Commander) -> Leading
         source.factors = through(&source.factors);
     }
     for (_, factors, attack) in &mut units {
-        (*factors, *attack) = (through(factors), percent(*attack, share - SCALE));
+        (*factors, *attack) = (through(factors), part(*attack));
     }
     Leading {
         total: bonuses.total(),
         bonuses,
-        attack: percent(attack, share - SCALE),
-        night_attack: percent(night_attack, share - SCALE),
+        attack: part(attack),
+        night_attack: part(night_attack),
         units,
         task_forces,
         rests: i32::try_from(commander.rests).unwrap_or(i32::MAX),
