@@ -154,8 +154,8 @@ fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_wh
 
 const TOWN_FILES: [(&str, &str); 6] = [
     ("history/states/1-zz_state.txt", "state = {\n\tid = 1\n\tname = \"STATE_1\"\n\tprovinces = { 1 2 }\n\thistory = { owner = ZZA }\n}\n"),
-    ("common/buildings/zz_town.txt", "buildings = {\n\tzz_town = {\n\t\tbase_cost = 1\n\t\tshow_on_map = 1\n\t\tshow_on_map_meshes = 1\n\t}\n}\n"),
-    ("map/buildings.txt", "1;zz_town;12.0;10.0;12.0;0.0;0\n1;zz_town;12.0;10.0;44.0;0.0;0\n"),
+    ("common/buildings/zz_town.txt", "buildings = {\n\tzz_town = {\n\t\tbase_cost = 1\n\t\tshow_on_map = 1\n\t\tshow_on_map_meshes = 1\n\t\tdisable_grow_animation = yes\n\t}\n}\n"),
+    ("map/buildings.txt", "1;zz_town;12.0;13.0;12.0;0.0;0\n1;zz_town;12.0;13.0;44.0;0.0;0\n"),
     ("gfx/entities/zz_town.gfx", "objectTypes = {\n\tpdxmesh = {\n\t\tname = \"zz_town_mesh\"\n\t\tfile = \"gfx/models/zz_town.mesh\"\n\t\tscale = 1.0\n\t}\n}\n"),
     ("gfx/entities/zz_town.asset", "entity = {\n\tname = \"building_zz_town\"\n\tpdxmesh = \"zz_town_mesh\"\n\tscale = 1.0\n}\n"),
     ("common/defines/zz_town.lua", "NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = 150\n"),
@@ -238,7 +238,7 @@ fn a_film_that_zooms_shows_what_belongs_to_each_height_as_a_single_picture_from_
     let recording = session.folder.join("map.battleplan");
     let (town, names) = (Town::new(), NAMES_IN_THE_COLOUR_OF_THEIR_FADE.shader());
     let mut files = town.files();
-    files.extend([("gfx/FX/mapname.shader", names.as_str()), ("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 150\n")]);
+    files.extend([("gfx/FX/mapname.shader", names.as_str()), ("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 220\n")]);
     let game = common::map::world_with(&recording, &common::map::Variant { files: &files, models: &[(TOWN_MODEL, &town.roof)], town: Some("zz_town"), ..Default::default() });
     let profile = session.profile(&game);
     let made = |command: &str, name: &str, of: &[&str]| {
@@ -255,12 +255,12 @@ fn a_film_that_zooms_shows_what_belongs_to_each_height_as_a_single_picture_from_
     let lettered = |rgba: &[u8]| rgba.chunks_exact(4).filter(|pixel| pixel[0].min(pixel[1]).saturating_sub(pixel[2]) > 30).count();
     let most = |frames: &[Vec<u8>], count: &dyn Fn(&[u8]) -> usize| frames.iter().map(|frame| count(frame)).max().unwrap();
 
-    let (far, near) = (picture("far.png", "24,28,300"), picture("near.png", "24,28,60"));
-    assert!(lettered(&far) > 100 && lettered(&near) == 0, "country names belong to the far height only: {} and {} pixels", lettered(&far), lettered(&near));
-    assert!(Town::pixels(&near) > 100 && Town::pixels(&far) == 0, "the town belongs to the near height only: {} and {} pixels", Town::pixels(&near), Town::pixels(&far));
-
-    let out = film("out.webp", "0:24,28,60", "1:24,28,300");
-    assert!(most(&out, &lettered) * 2 > lettered(&far), "a film that zooms out shows the country names: {} pixels at most, {} in a picture from there", most(&out, &lettered), lettered(&far));
-    let into = film("into.webp", "0:24,28,300", "1:24,28,60");
-    assert!(most(&into, &Town::pixels) * 2 > Town::pixels(&near), "a film that zooms in shows the town: {} pixels at most, {} in a picture from there", most(&into, &Town::pixels), Town::pixels(&near));
+    let [far, low, near] = [picture("far.png", "24,28,300"), picture("low.png", "24,28,180"), picture("near.png", "24,28,60")];
+    let (out, into) = (film("out.webp", "0:24,28,180", "1:24,28,300"), film("into.webp", "0:24,28,300", "1:24,28,60"));
+    let names = [lettered(&far), lettered(&low), most(&out, &lettered)];
+    let towns = [Town::pixels(&near), Town::pixels(&far), most(&into, &Town::pixels)];
+    let told = format!("names from far, from low and in the film that zooms out: {names:?} pixels; the town from near, from far and in the film that zooms in: {towns:?} pixels");
+    assert!(names[0] > 100 && names[1] == 0 && towns[0] > 100 && towns[1] == 0, "a single picture shows the names from far only and the town from near only: {told}");
+    assert!(names[2] * 2 > names[0], "a film that zooms out shows the country names: {told}");
+    assert!(towns[2] * 2 > towns[0], "a film that zooms in shows the town: {told}");
 }
