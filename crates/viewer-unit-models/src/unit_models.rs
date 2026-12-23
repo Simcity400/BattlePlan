@@ -53,7 +53,7 @@ mod ships;
 mod retained_bridge;
 use model_selection::profile::{Stage, Stages};
 
-pub use ships::{Force, ForcePart, ResolvedRoster, ShipGround, ShipPlaces};
+pub use ships::{Force, ForcePart, ResolvedRoster, ShipGround, ShipPlaces, patrol};
 
 use crate::{
     camouflage,
@@ -2948,14 +2948,6 @@ impl PreparedModels {
                 .iter()
                 .flat_map(|formation| formation.targets())
                 .map(|t| (t.mesh, t.instance)),
-        );
-        models.extend(
-            self.ships
-                .combats
-                .battles
-                .values()
-                .flat_map(|battle| battle.targets())
-                .map(|target| (target.mesh, target.instance)),
         );
         models.extend_from_slice(&raids);
         if let Some((lines, _, _)) = &self.convoys {

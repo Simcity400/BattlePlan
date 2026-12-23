@@ -1,10 +1,11 @@
 use viewer_layers_forces::ships::{Roster, Naval};
 use crate::document::Content;
 use replay_frame::frame::DecodedFrame;
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, sync::Arc};
 use viewer_gpu::camera::{MapDefines, MapSize};
 use viewer_unit_reads::counter_move::{RouteWorld, UnitRoute};
 use viewer_foundation::perspective::Vision;
+use viewer_unit_history::unit_history::naval_patrol::Waters;
 use viewer_unit_models::{equipment_graphics::{Decided, LimitValues, Limits}, unit_models::{Force, ForcePart, ShipGround}};
 
 impl Naval for Content {
@@ -22,6 +23,10 @@ impl Naval for Content {
 
     fn region(&self, province: u32) -> Option<u32> {
         self.counters.region(province)
+    }
+
+    fn waters(&self) -> &Arc<Waters> {
+        self.patrol_waters()
     }
 
     fn figure(&self, force: &Force, route: Result<UnitRoute<'_>, &'static str>, link: &dyn Fn(u32) -> Option<u32>, vision: &Vision, skip: &dyn Fn(u32) -> Option<bool>, ordinal: Option<u32>, speed: Option<i32>, day: i32, roster: &mut dyn FnMut() -> Roster) -> ForcePart {

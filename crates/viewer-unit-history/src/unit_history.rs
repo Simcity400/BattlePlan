@@ -15,7 +15,7 @@ use viewer_gpu::{camera::Camera, province_schedule::Update};
 use viewer_unit_reads::model_admission::Gates;
 
 pub mod naval;
-pub mod naval_combat;
+pub mod naval_patrol;
 mod provinces;
 use provinces::Provinces;
 pub use naval::Sources as NavalSources;
@@ -39,6 +39,7 @@ impl ModelSet<'_> {
 
 pub trait UnitScene {
     fn set_unit_models(&mut self, device: &wgpu::Device, assets: ModelSet<'_>, field: Field, steady: bool) -> std::io::Result<()>;
+    fn set_patrols(&mut self, device: &wgpu::Device, assets: ModelSet<'_>, patrols: naval_patrol::Sources) -> std::io::Result<()>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -765,7 +766,7 @@ pub struct History {
     scale_delta: Option<f32>,
     building_time: Option<f32>,
     naval: naval::History,
-    combats: naval_combat::History,
+    patrols: naval_patrol::History,
     provinces: Provinces,
     updates: Vec<(u32, Update)>,
     queued: Vec<(u32, Slot, bool)>,
@@ -911,11 +912,19 @@ impl History {
             .get(&province)
             .is_some_and(|province| province.arrows)
     }
-    pub fn set_naval(&mut self, sources: NavalSources) {
+
+    pub fn set_patrols(&mut self, patrols: naval_patrol::Sources, bounds: Arc<BTreeMap<u32, [f32; 4]>>) {
+        self.patrols.install(patrols, bounds);
+    }
+
+    pub fn set_naval(&mut self, mut sources: NavalSources) {
         self.land_changed();
         let changed = self
             .provinces
             .ensure(sources.candidates.iter().map(|candidate| candidate.province));
+        if let Some(patrols) = sources.patrols.take() {
+            self.set_patrols(patrols, Arc::clone(&self.bounds));
+        }
         self.naval.install(sources);
         {
             let _join_span = viewer_gpu::profiling::span("units_join_naval");
@@ -1014,9 +1023,9 @@ impl History {
         if provinces.is_none() {
             self.scaling_figures = false;
             self.any_shown = false;
+            self.patrols.reset();
         }
         self.naval.reset(provinces);
-        self.combats.reset(provinces);
         self.schedule
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1052,6 +1061,10 @@ impl History {
 
     pub fn scaling_figures(&self) -> bool {
         self.scaling_figures
+    }
+
+    pub fn sailing(&self) -> bool {
+        self.patrols.sailing()
     }
 
     pub fn take_province_frame(&self, time: f32) -> Option<(ProvinceFrame, FrameRestore)> {
@@ -1113,29 +1126,31 @@ impl History {
         let land_shown = gates.units(camera.height);
         let ship_shown = gates.ships(camera.height);
         let arrows_shown = camera.height < gates.arrows;
+        if self.last.is_some_and(|previous| time < previous) {
+            self.reset(None);
+        }
+        let delta = self.last.map_or(0.0, |previous| (time - previous).max(0.0));
+        let patrol = Frame {
+            delta,
+            scale_delta: delta,
+            gates,
+            shown: [land_shown, ship_shown],
+            arrows: arrows_shown,
+            steady: self.steady,
+        };
+        self.patrols.advance(camera, viewport, patrol, &mut self.epoch);
         let placed = if !self.any_shown
             && !land_shown
             && !ship_shown
             && !arrows_shown
             && self.provinces.populated.is_empty()
-            && self.combats.is_empty()
-            && self.raids.is_empty()
-            && self.standing.is_empty()
-            && self.was_moving.is_empty()
             && viewer_scene_base::actor_check::every().is_none()
         {
-            if self.last.is_some_and(|previous| time < previous) {
-                self.reset(None);
-            }
             self.last = Some(time);
             self.scale_delta = None;
             self.movement_delta = None;
             self.scaling_figures = false;
-            let standing = std::mem::take(&mut self.standing_owed).then(Vec::new);
-            viewer_models::Moving {
-                standing,
-                moved: Vec::new(),
-            }
+            self.collect(gates)
         } else {
             if land_shown || ship_shown {
                 self.any_shown = true;
@@ -1153,14 +1168,7 @@ impl History {
                 frame,
                 admission,
             );
-            if !land_shown
-                && !ship_shown
-                && !arrows_shown
-                && self.provinces.populated.is_empty()
-                && self.combats.is_empty()
-                && self.standing.is_empty()
-                && self.was_moving.is_empty()
-            {
+            if !land_shown && !ship_shown && !arrows_shown && self.provinces.populated.is_empty() {
                 self.any_shown = false;
             }
             placed
@@ -1215,9 +1223,6 @@ impl History {
         if deadline.is_some() {
             budget.set_floor(self.floor());
         }
-        if self.last.is_some_and(|previous| time < previous) {
-            self.reset(None);
-        }
         let delta = self.last.map_or(0.0, |previous| (time - previous).max(0.0));
         let scale_delta = match (self.last, self.scale_delta.take()) {
             (Some(_), Some(scale_delta)) => scale_delta,
@@ -1236,7 +1241,6 @@ impl History {
             delta: self.movement_delta.take().unwrap_or(frame.delta),
             ..frame
         };
-        self.combats.begin_frame(frame.delta);
         let schedule_span = viewer_gpu::profiling::span("units_schedule");
         self.queued.clear();
         self.updates.clear();
@@ -1297,7 +1301,6 @@ impl History {
                 if record.province.idle(update, frame, pass)
                     && !record.has_candidates
                     && record.applied_hour()
-                    && !self.combats.holds(id)
                 {
                     counts.idle += 1;
                     if judged {
@@ -1320,13 +1323,12 @@ impl History {
                         counts.lands += province.lands.len() as u64;
                         counts.entities += province.entities.len() as u64;
                         counts.candidates += u64::from(record.has_candidates);
-                        let land_was_shown = province.shown[Kind::Land as usize];
                         let targets = record.targets.as_ref().map(|p| &p.slots);
                         counts.visited += 1;
                         counts.empty += u64::from(
                             province.entities.is_empty() && targets.is_none_or(BTreeMap::is_empty),
                         );
-                        let (formations, combat) = self.naval.representatives(id, animators);
+                        let formations = self.naval.representatives(id, animators);
                         let queued_before = self.queued.len();
                         let was_exhausted = fixed_cap.as_ref().is_some_and(|cap| cap.exhausted);
                         province.visit(
@@ -1343,14 +1345,6 @@ impl History {
                         {
                             next_cursor.get_or_insert(id);
                         }
-                        self.combats.visit(
-                            id,
-                            self.naval.combat(id, combat),
-                            frame,
-                            land_was_shown,
-                            &mut self.epoch,
-                            budget,
-                        );
                         province.finalize_shown(frame, budget);
                         scaling_figures |= province
                             .entities
@@ -1366,8 +1360,6 @@ impl History {
                     }
                     Update::OffScreen => {
                         counts.off_screen += 1;
-                        self.combats
-                            .leave(id, province.shown[Kind::Land as usize], self.steady);
                         province.leave(self.steady);
                     }
                 }
@@ -1429,7 +1421,10 @@ impl History {
             viewer_scene_base::actor_check::checked("unit walk", counts.updates);
         }
         counts.record();
-        self.combats.advance(frame.delta);
+        self.collect(gates)
+    }
+
+    fn collect(&mut self, gates: Gates) -> viewer_models::Moving {
         let raid_epoch = self.raid_epoch;
         let _collect_span = viewer_gpu::profiling::span("units_collect");
         let mut next = std::mem::take(&mut self.standing_next);
@@ -1437,7 +1432,6 @@ impl History {
         next.clear();
         moving.clear();
         self.provinces.standing(&mut next, &mut moving, &self.movement);
-        next.extend(self.combats.placed());
         next.extend(self.raids.iter().map(|&(mesh, instance)| {
             (
                 mesh,
@@ -1447,6 +1441,7 @@ impl History {
                 },
             )
         }));
+        self.patrols.standing(gates.mission_scale, &mut next, &mut moving);
         let kept = !std::mem::take(&mut self.standing_owed)
             && next.len() == self.standing.len()
             && std::iter::zip(&next, &self.standing).all(|(now, held)| {
@@ -1551,15 +1546,4 @@ impl History {
         }
         figures
     }
-
-    pub fn combat_warnings(&self) -> Vec<String> {
-        self.combats.warnings()
-    }
-
-    pub fn combat_clocks(
-        &self,
-    ) -> BTreeMap<(usize, u32, u32), viewer_models::entity_animation::Clock> {
-        self.combats.clocks()
-    }
 }
-

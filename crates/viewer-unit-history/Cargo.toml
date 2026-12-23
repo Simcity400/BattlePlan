@@ -13,7 +13,6 @@ bench = false
 
 [dependencies]
 content-reader-map.workspace = true
-content-reader-mesh.workspace = true
 viewer-gpu.workspace = true
 viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true

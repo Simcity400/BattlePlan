@@ -14,19 +14,6 @@ pub(super) trait Names<'rows> {
     ) -> Result<Option<String>, String>;
 }
 
-pub(super) fn name<'t>(
-    assets: &UnitModelAssets,
-    tag: impl FnOnce() -> Result<&'t str, String>,
-    row: &replay_data::rows::ShipModelRow,
-    graphics: &[u8],
-    definition: Option<(u32, u32)>,
-    hour: Option<&Hour<'_>>,
-) -> Result<Option<String>, String> {
-    name_with_generated(assets, tag, row, graphics, || {
-        generated(assets, row, definition, hour)
-    })
-}
-
 fn name_with_generated<'t>(
     assets: &UnitModelAssets,
     tag: impl FnOnce() -> Result<&'t str, String>,
