@@ -380,21 +380,21 @@ pub fn usable(facts: SpriteFacts) -> (str, Option<str>, u32) fails { content.Ref
         _ => {}
     }
     if texture.is_empty() { return (name, .None, frames) }
-    let path = std.text.from_utf8_slice(texture) catch { std.Malformed {} => fail content.Refused { why: "its textureFile is not UTF-8" } }
-    (name, .Some(content_path(path)), frames)
+    let _ = std.text.from_utf8_slice(texture) catch { std.Malformed {} => fail content.Refused { why: "its textureFile is not UTF-8" } }
+    (name, .Some(std.text.from_utf8_lossy(content_path(texture))), frames)
 }
 /// Divided by single `/`, with none at the ends.
-priv fn content_path(raw: str) -> str {
+fn content_path(raw: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     let gap = false
-    for byte in std.bytes.of_str(raw) {
+    for byte in raw {
         if byte is '/' | '\\' { gap = true } else {
             if gap && out.len() > 0 { out.push('/') }
             gap = false
             out.push(byte)
         }
     }
-    std.text.from_utf8_lossy(out)
+    out
 }
 /// The sprites that can't be shown, by name, and a line for each refusal.
 @derive(Eq)

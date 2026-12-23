@@ -4,7 +4,7 @@
 #   blood build parity_c3.main -o build/parity_c3.exe
 #   python apps/parity/C3/compare.py --rust BUILD --work WORK --game GAME --user USER --blood build/parity_c3.exe
 #   the same with --made: a mod made from the game's files that breaks 1,250 of them a little
-#   the same with --wrong-tree COPY: copies blood/ with a wrong value in 26 files; built there, --wrong shows each is found
+#   the same with --wrong-tree COPY: copies blood/ with a wrong value in 25 files; built there, --wrong shows each is found
 # The Rust side (oracle.rs) calls the Rust app's own crates; both sides write one line for each thing and they must be equal.
 folders = ["pkg/content/gui", "pkg/content/map", "pkg/content/texts", "pkg/content/sound", "pkg/content/weather"]
 
@@ -47,6 +47,11 @@ compares = "sprites, objects, fonts, glyphs, colours, refusals, summaries, what 
 kind = "shaders"
 inputs = "every .shader with its includes; 11,297 flags as they are and with a byte changed; the trains"
 compares = "both readings of an effect, the whole text for the compiler of each technique, constants, flags as pictures, wagons and which train a country has"
+
+[[case]]
+kind = "bare"
+inputs = "windows, shaders and sprites again, without the tables of the game's program"
+compares = "what is refused then, and in which words"
 
 [[case]]
 kind = "rest"

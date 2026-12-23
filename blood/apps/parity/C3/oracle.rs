@@ -1214,6 +1214,8 @@ fn main() {
         "provinces" => provinces(&stack, &mut out),
         "sounds" => sounds(&stack, &mut out),
         "texts" => told_texts(&stack, &mut out),
+        // Without the tables of the game's program nobody knows which words it knows.
+        "bare" => { windows(&stack, &mut out); shaders(&stack, &mut out); told_sprites(&stack, &mut out); }
         "windows" => {
             let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
             content_reader_script::scope_tables(Some(tables), || windows(&stack, &mut out));
