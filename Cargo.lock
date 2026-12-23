@@ -566,6 +566,7 @@ dependencies = [
  "catalogue",
  "catalogue-native",
  "content-reader-defines",
+ "content-reader-gui",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",

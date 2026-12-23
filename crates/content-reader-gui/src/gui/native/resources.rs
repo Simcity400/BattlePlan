@@ -75,37 +75,44 @@ struct KeptRegistry {
     objects: Vec<ObjectFacts>,
     file_refusals: Vec<String>,
     overlay_fallbacks: Vec<String>,
-    refused: sprites::Refused,
+    refused: Arc<sprites::Refused>,
 }
 
 impl KeptRegistry {
     fn read(&self, index: usize) -> Option<(String, SpriteFacts)> {
-        rmp_serde::from_slice(self.table.value(index)?).ok()
+        unpacked(&self.table, index)
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct KeptSprites(Arc<KeptRegistry>);
+fn unpacked(table: &content_reader_layers::kept::CompressedIndexedTable, index: usize) -> Option<(String, SpriteFacts)> {
+    rmp_serde::from_slice(table.value(index)?).ok()
+}
+
+#[derive(Clone)]
+pub struct KeptSprites {
+    table: content_reader_layers::kept::CompressedIndexedTable,
+    refused: Arc<sprites::Refused>,
+}
 
 impl KeptSprites {
     pub fn count(&self) -> usize {
-        self.0.table.len()
+        self.table.len()
     }
 
     pub fn name(&self, index: usize) -> Option<&[u8]> {
-        self.0.table.key(index)
+        self.table.key(index)
     }
 
     pub fn find(&self, name: &[u8]) -> Option<usize> {
-        self.0.table.find(name)
+        self.table.find(name)
     }
 
     pub fn read(&self, index: usize) -> Option<(String, SpriteFacts)> {
-        self.0.read(index)
+        unpacked(&self.table, index)
     }
 
     pub fn refused(&self) -> &sprites::Refused {
-        &self.0.refused
+        &self.refused
     }
 }
 
@@ -179,7 +186,7 @@ impl Registry {
     }
 
     pub fn kept_sprites(&self) -> Option<KeptSprites> {
-        self.kept.clone().map(KeptSprites)
+        self.kept.as_ref().map(|kept| KeptSprites { table: kept.table.clone(), refused: Arc::clone(&kept.refused) })
     }
 
     fn load_kept_with(
@@ -331,7 +338,7 @@ impl Registry {
                 objects: meta.objects,
                 file_refusals: meta.file_refusals,
                 overlay_fallbacks: meta.overlay_fallbacks,
-                refused: meta.refused,
+                refused: Arc::new(meta.refused),
             })),
             fonts: Arc::new(fonts),
             text_colors: Arc::new(meta.text_colors),

@@ -1412,7 +1412,7 @@ const MISSES: &str = "\0what a replaced file dropped";
 pub fn read(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     let cached = layers.product("sprite set", 2, &[], |layers| {
         let registry = Registry::load_layers_kept(layers)?;
-        layers.release_parsers(&["interface file"]);
+        layers.release_parsers(&["interface file", "interface registry kept"]);
         Ok(SpriteSet::of(&registry))
     })?;
     Ok((*cached).clone().following(layers))

@@ -652,6 +652,40 @@ fn a_mod_file_changed_behind_the_same_size_and_date_is_noticed() {
 }
 
 #[test]
+fn a_second_load_names_the_files_a_visual_mod_supplied_like_the_first() {
+    use content_reader_layers::content::visual::{Choice, RecordedMod, apply, installed};
+
+    let sprite = |texture: &str| format!("spriteTypes = {{\n\tspriteType = {{\n\t\tname = \"GFX_zz_bird\"\n\t\ttexturefile = \"gfx/interface/{texture}.dds\"\n\t}}\n}}\n");
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-look-{}", std::process::id())));
+    let look = format!("name=\"look\"\npath=\"{}\"\n", root.0.join("game/mods/look").display().to_string().replace('\\', "/"));
+    let (files, plain, shown) = (mod_files(&root.0), sprite("zz_plain"), sprite("zz_shown"));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(file, text)| (*file, text.as_str()))
+        .chain([("user/mod/look.mod", look.as_str()), ("interface/zz_birds.gfx", plain.as_str()), ("mods/look/interface/zz_birds.gfx", shown.as_str())])
+        .collect();
+    let campaign = Installed::new(&root.0, &files, |_| {});
+    let load = || {
+        let (mut content, cancel) = (campaign.mount(), std::sync::atomic::AtomicBool::new(false));
+        let mods = installed(&campaign.options, &cancel).unwrap();
+        let look = mods.iter().find(|found| found.name == "look").unwrap_or_else(|| panic!("the visual mod is installed: {mods:?}"));
+        let recorded: Vec<RecordedMod> = campaign.identity.mods.iter().map(|recorded| RecordedMod { id: recorded.id.clone(), name: recorded.display_name.clone() }).collect();
+        apply(&mut content.layers, &campaign.options, &[Choice { id: look.id.clone(), name: look.name.clone() }], &recorded, &cancel).unwrap();
+        let registry = content.layers.artwork("sprites", content_reader_gui::gui::native::resources::Registry::load_object_layers_kept).unwrap();
+        let bird = format!("{:?}", registry.sprite(b"GFX_zz_bird"));
+        let mut notes = Vec::new();
+        content.layers.read_warnings().append_to(&mut notes);
+        (bird, notes)
+    };
+    let first = load();
+    assert!(first.1.iter().any(|note| note.contains("look (1)")), "the mod's file is named: {:?}", first.1);
+    while campaign.kept("gui").is_empty() {
+        std::thread::yield_now();
+    }
+    assert_eq!(load(), first, "and named again when the sprites come from the saved data");
+}
+
+#[test]
 fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
     use std::io::{Seek as _, Write as _};
 
