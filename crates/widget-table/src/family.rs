@@ -290,7 +290,10 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             }
             let action = matches!(target, TableTarget::Cell(_, c) if model.column(c).is_some_and(|c| model.look(c).kind == Kind::Action && matches!(model.rows.cell(row, c), TableCell::Action(_))));
             match info.detail.as_ref().filter(|d| cx.offers(&d.detail)) {
-                Some(d) => intents.push(Intent::OpenDetail(widget_core::family::Open::new(d.detail.clone(), d.subject.clone()))),
+                Some(d) => {
+                    s.opening = Some(k.clone());
+                    intents.push(Intent::OpenDetail(widget_core::family::Open::new(d.detail.clone(), d.subject.clone())));
+                }
                 None if info.branch && !action => toggle(model, l, s, k),
                 None => {}
             }
@@ -370,6 +373,9 @@ fn dropped(model: &TableModel, l: &TableLayout, s: &mut TableState, drag: layout
 
 pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
     let mut s = settled(model, l, state);
+    if matches!(input, Input::Leave) {
+        s.opening = None;
+    }
     if resize(model, l, &mut s, input, cx) {
         return (s, Vec::new());
     }

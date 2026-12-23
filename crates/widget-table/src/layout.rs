@@ -167,6 +167,7 @@ pub struct TableState {
     pub resizing: Option<Resize>,
     pub dragging: Option<SubjectDrag>,
     pub anchor: Option<Anchor>,
+    pub opening: Option<RowKey>,
     pub forms: Arc<fit::Held>,
 }
 
@@ -327,7 +328,7 @@ pub struct RowCx {
     pub next_rank: Option<u32>,
     pub level: u32,
     pub open: Option<bool>,
-    pub followed: bool,
+    pub selected: bool,
     pub hovered: bool,
     pub pointed: Option<TableTarget>,
     pub focused: bool,
@@ -1856,7 +1857,7 @@ fn series_of(model: &TableModel, cx: &Ctx<'_>) -> Dealt<RowKey> {
 }
 
 fn same_drawing(a: &Placed, b: &Placed) -> bool {
-    a.height == b.height && a.ghost == b.ghost && a.marks == b.marks && a.scrolled == b.scrolled && a.areas == b.areas && a.name == b.name && a.hour == b.hour && a.level == b.level
+    a.height == b.height && a.ghost == b.ghost && a.marks == b.marks && a.scrolled == b.scrolled && a.areas == b.areas && a.name == b.name && a.hour == b.hour && a.level == b.level && a.selected == b.selected
 }
 
 fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line: usize, top: f32, height: f32, ghost: bool) -> Placed {
@@ -2022,6 +2023,7 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
             let band = Rect::from_size(pane.x, 0.0, pane.width, p.height);
+            p.selected = (g.state.opening.as_ref() == Some(&l.key)).then_some(band);
             crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, band, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
         }
         LineKind::Group(_) => {}
@@ -2140,7 +2142,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
             Some(opened) => opened.get(key).copied().unwrap_or(false),
             None => order::is_open(&model.rows, row, &g.state.open),
         }),
-        followed: model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
+        selected: g.state.opening.as_ref() == Some(key) || model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
         hovered,
         pointed: list.hover.clone().filter(|t| t.is_action() && t.row() == Some(key)),
         focused,
@@ -2177,7 +2179,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     p.open = r.open;
     p.name = cells::name_of(&info.name).spoken;
     let band = Rect::new(x0, 0.0, x1, height);
-    if r.followed {
+    if r.selected {
         p.selected = Some(band);
     } else if r.hovered {
         p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));

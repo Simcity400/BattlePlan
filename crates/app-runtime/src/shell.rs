@@ -990,6 +990,7 @@ struct Routing {
     zoom: ZoomWheel,
     event: Option<egui::Event>,
     hovered: Option<Surface>,
+    opening: Option<(app_state::layout::PlacementId, Option<app_state::details::DetailId>)>,
     pointer: Option<egui::Pos2>,
     keys: HashMap<u32, egui::Key>,
     chrome: Vec<egui::Event>,
@@ -3984,6 +3985,9 @@ impl Shell {
                     self.give(left, egui::Event::PointerGone);
                 }
             }
+            if self.full_screen == Some(FullScreen::Main) {
+                self.battles.drop_closed(self.app.details(), &mut self.renderer, false);
+            }
             self.full_screen = at;
             self.routing.escape = None;
             if at.is_none() {
@@ -5084,8 +5088,16 @@ impl Shell {
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
         }
+        if out.is_empty() {
+            return self.map_waits();
+        }
         out.extend(self.map.surface_waits().into_iter().map(str::to_owned));
-        if out.is_empty() && matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) {
+        out
+    }
+
+    pub(crate) fn map_waits(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.map.surface_waits().into_iter().map(str::to_owned).collect();
+        if out.is_empty() && (self.lent.is_some() || matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))) {
             match self.map.report() {
                 Some(report) if report.loaded => out.extend(report.warnings.into_iter().filter(|line| line.contains(": loading: "))),
                 Some(report) => out.extend(report.waiting),
@@ -5318,6 +5330,7 @@ impl Shell {
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
+        self.routing.opening = placement.map(|placement| (placement, None));
         let Some(spec) = crate::details::spec(&endpoint).filter(|_| !self.withheld_details().contains(&endpoint.as_str())) else {
             self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
             return;
@@ -5372,13 +5385,28 @@ impl Shell {
             (None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
         let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false, clock };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
-        self.dashboard.hover(None, &cx);
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+        let opened = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject).map(|window| window.id);
+        self.routing.opening = placement.map(|placement| (placement, opened));
         if crate::details::reader::hosted(&endpoint)
             && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
         {
             self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
+        }
+        self.redraw = true;
+    }
+
+    fn settle_opening(&mut self) {
+        let Some((placement, id)) = self.routing.opening else { return };
+        let drawn = |id| self.details.facts(id).is_some() || self.battles.drawn(id) || self.games.drawn(id) || self.leaders.drawn(id);
+        if self.details_shown() && id.is_some_and(|id| self.app.details().window(id).is_some() && !drawn(id)) {
+            return;
+        }
+        self.routing.opening = None;
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+        self.dashboard.hover(None, &cx);
+        if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
+            self.dashboard.input(at, &cx, dashboard_engine::Input::Leave);
         }
         self.redraw = true;
     }

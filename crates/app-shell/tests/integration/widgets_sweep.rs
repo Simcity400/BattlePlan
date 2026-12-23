@@ -3210,6 +3210,43 @@ fn comparison_headers_keep_tools_at_the_trailing_edge() {
 }
 
 #[test]
+fn the_row_that_opened_a_window_stays_marked_until_its_window_is_there() {
+    use scene_marks::{Fades, Point};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Body, Button, Clock, Ctx, FrameContent, Intent, Panel, Subject};
+    use widget_table::{TableBuilder, TableFamily, Who};
+
+    let mut table = TableBuilder::new(0);
+    let name = table.who("name", "Name").id();
+    for general in ["Rommel", "Zhukov"] {
+        table.row(general).who(name, Who::named(general)).detail("dossier", "Dossier", general);
+    }
+    let text = scene_text::TextSystem::bundled_only();
+    let (tokens, styles) = (Tokens::resolve(Theme::dark(), Scale::ONE), FamilyStyles::at(Scale::ONE));
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let subject = Subject { subject: "Generals".into(), things: "Generals".into(), loading_label: None, pinned: false };
+    let mut panel = Panel::<TableFamily>::new(FrameContent { title: subject.subject.clone(), ..Default::default() }, subject, (400.0, 300.0));
+    panel.set_model(table.build().unwrap(), None);
+    panel.set_body(Body::Picture);
+    let marked = |panel: &mut Panel<TableFamily>| -> Vec<String> {
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+        panel.layout().unwrap().placed.iter().filter(|row| row.selected.is_some()).map(|row| row.name.clone()).collect()
+    };
+    assert!(marked(&mut panel).is_empty());
+    let layout = panel.layout().unwrap();
+    let middle = |row: usize| Point::new(layout.panes[0].x + layout.panes[0].width / 2.0, layout.rows_top + layout.placed[row].top + layout.placed[row].height / 2.0);
+    let (opened, at, beside) = (layout.placed[1].name.clone(), middle(1), middle(0));
+    panel.press(&cx, at, Button::Primary);
+    assert!(matches!(panel.release(&cx, at, Button::Primary).as_slice(), [Intent::OpenDetail(_)]), "a press on the row opens its window");
+    assert_eq!(marked(&mut panel), std::slice::from_ref(&opened), "the row is marked at once");
+    panel.pointer_move(&cx, beside);
+    assert_eq!(marked(&mut panel), std::slice::from_ref(&opened), "and stays so while the pointer goes over another");
+    panel.pointer_leave(&cx);
+    assert!(marked(&mut panel).is_empty(), "the shell takes the mark away when the window is there");
+}
+
+#[test]
 fn trade_resource_icons_fit_beside_the_heading_and_sort_arrow() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::value::Direction;

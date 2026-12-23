@@ -1120,6 +1120,10 @@ impl Games {
         self.held.contains_key(&id)
     }
 
+    pub fn drawn(&self, id: DetailId) -> bool {
+        self.held.get(&id).is_some_and(|held| held.shown.is_some() || held.note().is_some())
+    }
+
     pub fn get(&self, id: DetailId) -> Option<&Held> {
         self.held.get(&id)
     }

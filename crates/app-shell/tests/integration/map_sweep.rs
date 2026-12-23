@@ -456,7 +456,7 @@ fn a_battle_gives_the_map_back_where_it_was_waits_untouched_behind_full_screen_a
     let mut run = Scripted::new("battle-map");
     let folder = run.folder.clone();
     let rest = || vec![json!({ "frames": { "count": 10, "dt": 1.0 / 60.0 } }), json!("settle"), json!({ "frames": { "count": 60, "dt": 1.0 / 60.0 } })];
-    let whole = || vec![json!({ "measure": { "name": "whole" } }), json!({ "surfaced": { "name": "whole", "seconds": 60.0 } })];
+    let whole = || vec![json!({ "until-snapshot": { "at": "/map/waits", "is": [], "seconds": 60.0 } })];
     let seen = |name: &str| [rest(), vec![json!({ "snapshot": folder.join(name).to_string_lossy() })]].concat();
     let app = |event: Value| vec![json!({ "app": event })];
     let press = |label: &str| [vec![json!({ "press": label })], rest()].concat();
@@ -469,7 +469,7 @@ fn a_battle_gives_the_map_back_where_it_was_waits_untouched_behind_full_screen_a
     battle["app"]["Details"]["Open"]["hour"] = json!(FOUGHT);
     let battle = || [vec![battle.clone()], rest()].concat();
     run.play([
-        [map(), zoom(), zoom(), seen("moved.json"), app(json!({ "Go": "Analytics" })), app(json!({ "Pages": { "Show": ARMY } })), rest(), battle(), press(MAP_TAB), vec![json!({ "wait": 1000 })], seen("battle.json")].concat(),
+        [map(), zoom(), zoom(), seen("moved.json"), app(json!({ "Go": "Analytics" })), app(json!({ "Pages": { "Show": ARMY } })), rest(), battle(), press(MAP_TAB), whole(), seen("battle.json")].concat(),
         [app(json!({ "Details": "Escape" })), rest(), app(json!({ "Go": "Map" })), seen("back.json"), battle(), press(DETAILS_TAB), seen("measured.json")].concat(),
     ].concat());
 

@@ -200,7 +200,10 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         shell.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
     }
     shell.details_pass(location, dt);
-    if let Some(after) = shell.games.due() {
+    shell.settle_opening();
+    if shell.details_shown()
+        && let Some(after) = shell.games.due()
+    {
         shell.due_for("game window tooltip", after.as_secs_f64());
     }
     shell.passes.end(Pass::Details);

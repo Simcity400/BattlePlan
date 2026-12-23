@@ -110,6 +110,10 @@ impl FindState {
         }
     }
 
+    pub(crate) fn seeks_battle(&self) -> bool {
+        self.pending_battle.is_some()
+    }
+
     pub fn focus_battle(&mut self, battle: Option<Battle>) {
         if self.battle != battle {
             self.battle = battle;

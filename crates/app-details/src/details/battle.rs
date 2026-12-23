@@ -1219,6 +1219,10 @@ impl Battles {
         self.held.contains_key(&id)
     }
 
+    pub fn drawn(&self, id: DetailId) -> bool {
+        self.held.get(&id).is_some_and(|held| held.widget.is_some())
+    }
+
     pub fn get(&self, id: DetailId) -> Option<&Held> {
         self.held.get(&id)
     }
@@ -1239,14 +1243,13 @@ impl Battles {
         self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| laid.wants.iter().cloned()).collect()
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, saved: &BattleView) -> Vec<Wanted> {
-        let open: Vec<&Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
-        let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
+    pub fn drop_closed(&mut self, details: &Details, renderer: &mut Renderer, fades: bool) {
+        let gone: Vec<DetailId> = self.held.keys().filter(|id| !details.windows().iter().any(|window| window.id == **id)).copied().collect();
         for id in gone {
             if let Some(held) = self.held.remove(&id) {
                 self.freed_art.extend(held.backdrop.into_iter().flat_map(|backdrop| backdrop.tiles.into_iter().map(|(_, art)| art)));
                 match held.widget {
-                    Some(widget) if !self.reduced => self.closing.push(Closing { id, widget, opacity: held.scene.opacity(), scene: held.scene, rect: held.rect, since: Instant::now() }),
+                    Some(widget) if fades && !self.reduced => self.closing.push(Closing { id, widget, opacity: held.scene.opacity(), scene: held.scene, rect: held.rect, since: Instant::now() }),
                     Some(widget) => {
                         let _ = renderer.remove_widget(widget);
                     }
@@ -1254,6 +1257,11 @@ impl Battles {
                 }
             }
         }
+    }
+
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, saved: &BattleView) -> Vec<Wanted> {
+        self.drop_closed(details, renderer, true);
+        let open: Vec<&Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
         let mut wanted = Vec::new();
         for window in open {
             let Some(kind) = kind(&window.endpoint) else { continue };

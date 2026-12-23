@@ -162,6 +162,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         },
         "accessibility": accessibility,
     });
+    out["map"]["waits"] = json!(shell.map_waits());
     out["map"]["camera"] = json!(shell.map.drawn_from().map(|place| [place.x, place.z, place.height]));
     out["exportPreview"] = match app.export().state() {
         app_state::export::Exporting::Configuring { job, preview, .. } => {
