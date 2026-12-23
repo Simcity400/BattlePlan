@@ -208,15 +208,15 @@ pub fn Program.technique(program: Program, name: str) -> Option<view Technique> 
     .None
 }
 pub fn Program.blend(program: Program, technique: Technique) -> content.gui.pdxshader.BlendState {
-    for own in program.blends { if same(own.name, technique.blend) { return own.value.clone() } }
+    for own in program.blends { if same(own.name, technique.blend) { return own.value } }
     content.gui.pdxshader.BlendState.new()
 }
 pub fn Program.depth_stencil(program: Program, technique: Technique) -> content.gui.pdxshader.DepthStencilState {
-    for own in program.depth_stencils { if same(own.name, technique.depth_stencil) { return own.value.clone() } }
+    for own in program.depth_stencils { if same(own.name, technique.depth_stencil) { return own.value } }
     content.gui.pdxshader.DepthStencilState.new()
 }
 pub fn Program.rasterizer(program: Program, technique: Technique) -> content.gui.pdxshader.RasterizerState {
-    for own in program.rasterizers { if same(own.name, technique.rasterizer) { return own.value.clone() } }
+    for own in program.rasterizers { if same(own.name, technique.rasterizer) { return own.value } }
     content.gui.pdxshader.RasterizerState.new()
 }
 pub fn Program.declarations(program: Program, stage: Stage) -> view Declarations from { program } { match stage { .Common => program.common, .Vertex => program.vertex, .Pixel => program.pixel } }
@@ -287,9 +287,9 @@ priv fn parse(words: content.script.Vocabulary, path: str, bytes: [u8]) -> (Prog
         for define in own.defines { defines.push(text(path, define)?) }
         out.techniques.push(Technique { name, vertex, pixel, defines, blend: text(path, own.blend_state)?, depth_stencil: text(path, own.depth_stencil_state)?, rasterizer: text(path, own.rasterizer_state)? })
     }
-    for (name, value) in file.blend_states { out.blends.push(State { name: text(path, name)?, value: value.clone() }) }
-    for (name, value) in file.depth_stencil_states { out.depth_stencils.push(State { name: text(path, name)?, value: value.clone() }) }
-    for (name, value) in file.rasterizer_states { out.rasterizers.push(State { name: text(path, name)?, value: value.clone() }) }
+    for (name, value) in file.blend_states { out.blends.push(State { name: text(path, name)?, value }) }
+    for (name, value) in file.depth_stencil_states { out.depth_stencils.push(State { name: text(path, name)?, value }) }
+    for (name, value) in file.rasterizer_states { out.rasterizers.push(State { name: text(path, name)?, value }) }
     (out, file.includes.clone())
 }
 priv fn filter(own: content.gui.pdxshader.Filter) -> Filter { match own { .None | .Point => .Point, .Linear => .Linear, .Anisotropic => .Anisotropic } }

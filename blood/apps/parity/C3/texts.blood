@@ -4,8 +4,8 @@ namespace parity_c3
 fn told_cause(cause: content.texts.localisation.Cause) -> str {
     match cause { .CutInsideCharacter => "cut", .NotText => "no text", .Float32Precision { precision } => "precision $precision", .Withheld(why) => "withheld $why" }
 }
-fn told(text: Result<str, content.texts.localisation.Unlocalised>) -> str { match text { .Ok(text) => "+$text", .Err(refused) => "!${refused.why()} (${told_cause(refused.cause)})" } }
-fn or_why(text: Result<str, content.Refused>) -> str { match text { .Ok(text) => text.clone(), .Err(refused) => "!${refused.why}" } }
+fn told(text: Result<str, content.texts.localisation.Unlocalised>) -> str { match text { .Ok(shown) => "+$shown", .Err(refused) => "!${refused.why()} (${told_cause(refused.cause)})" } }
+fn or_why(text: Result<str, content.Refused>) -> str { match text { .Ok(shown) => shown.clone(), .Err(refused) => "!${refused.why}" } }
 
 /// A value for an argument: 0 text, 1 whole, 2 float, 3 fixed.
 struct Value { kind: u64, text: str, number: i64 }

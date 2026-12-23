@@ -43,7 +43,7 @@ fn told_climate(own: content.weather.temperature.Content, mut out: std.bytes.Byt
         let terrain = match x.terrain { .Ok(known) => "Ok(${if known is .Some(index) { "Some($index)" } else { "None" }})", .Err(why) => "Err(${game.text.quoted(why)})" }
         out.push_str("climate $id ${x.active} $area $terrain ${numbers(x.neighbours)}\n")
     }
-    own.periods.for_each { id, x => out.push_str("year $id ${match x { .Ok(all) => "Ok([${std.text.join(["(${own.start}, ${own.end}, ${own.minimum}, ${own.maximum})" for own in all], ", ")}])", .Err(why) => "Err(${game.text.quoted(why)})" }}\n") }
+    own.periods.for_each { id, x => out.push_str("year $id ${match x { .Ok(all) => "Ok([${std.text.join(["(${year.start}, ${year.end}, ${year.minimum}, ${year.maximum})" for year in all], ", ")}])", .Err(why) => "Err(${game.text.quoted(why)})" }}\n") }
 }
 /// Every name has a number but the second.
 fn looked_up(wanted: [str]) -> content.script.modifiers.Identifiers {

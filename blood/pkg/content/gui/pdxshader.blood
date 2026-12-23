@@ -156,7 +156,7 @@ pub fn Effect.technique(effect: Effect, name: [u8]) -> Option<view Technique> fr
     .None
 }
 pub fn Effect.blend(effect: Effect, technique: Technique) -> BlendState {
-    for (name, state) in effect.blend_states { if content.parser.same_word(name, technique.blend_state) { return state.clone() } }
+    for (name, state) in effect.blend_states { if content.parser.same_word(name, technique.blend_state) { return state } }
     BlendState.new()
 }
 /// The sampler of each slot, later declarations over earlier ones.

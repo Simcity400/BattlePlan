@@ -559,7 +559,7 @@ pub fn Orientation.name(orientation: Orientation) -> str {
 pub fn Orientation.from_value(value: i32) -> Option<Orientation> { if value >= 0 && value < 9 { .Some(ORIENTATIONS[value.to_u64()].1) } else { .None } }
 /// The number the interface's own reader keeps for it.
 pub fn Orientation.gui_value(orientation: Orientation) -> i32 { match orientation { .UpperLeft | .CenterLeft | .CenterRight => 0, .UpperRight => 1, .LowerLeft => 2, .LowerRight => 3, .Center => 4, .CenterUp => 5, .CenterDown => 6 } }
-fn Orientation.of_token(token: content.script.native.Token) -> Option<Orientation> {
+fn Orientation.from_token(token: content.script.native.Token) -> Option<Orientation> {
     for (name, own) in ORIENTATIONS { if token.is_keyword(name) { return .Some(own) } }
     .None
 }
