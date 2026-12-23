@@ -3,7 +3,8 @@
     python tools/blood/libs.py [--from DIR ...]
 
 Each archive is taken from a DIR or Cargo's own download folder when it lies there, and else from its address. What does
-not have the pinned SHA-256 is refused. A library that is already there is left alone.
+not have the pinned SHA-256 is refused. A library with a [cargo] table is built here instead (cargo_lib.py). One that is
+already there is left alone.
 """
 import argparse
 import hashlib
@@ -11,12 +12,15 @@ import io
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
 import tomllib
 import urllib.parse
 import urllib.request
+
+import cargo_lib
 
 TREE = Path(__file__).resolve().parents[2] / "blood"
 MARK = ".pinned"
@@ -67,6 +71,8 @@ def lay(data, take, folder):
 def install(manifest, folders):
     text = manifest.read_bytes()
     pin = tomllib.loads(text.decode())
+    if "cargo" in pin:
+        return cargo_lib.install(manifest, pin, TREE / pin["into"], MARK)
     folder, mark = TREE / pin["into"], hashlib.sha256(text).hexdigest()
     if (folder / MARK).is_file() and (folder / MARK).read_text() == mark:
         return "is there"
@@ -87,7 +93,7 @@ def main():
     try:
         for manifest in sorted((TREE / "libs").glob("*.toml")):
             print(f"{manifest.stem}: {install(manifest, folders)}")
-    except (Refused, OSError, tarfile.TarError, KeyError) as refusal:
+    except (Refused, RuntimeError, subprocess.CalledProcessError, OSError, tarfile.TarError, KeyError) as refusal:
         print(f"libs.py: {refusal}", file=sys.stderr)
         return 1
     return 0

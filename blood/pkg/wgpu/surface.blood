@@ -1,0 +1,85 @@
+/// A window as the card sees it. A driver may refuse one at any time, and each refusal is a value the app can try again
+/// after. Windows only so far; choosing a present mode from what the window offers is not here yet.
+namespace wgpu
+
+/// The system's own handles of a window.
+@derive(Copy, Eq)
+pub struct Window {
+    pub instance: u64
+    pub handle: u64
+}
+
+pub linear struct Surface { priv raw: CSurface }
+
+@derive(Copy, Eq) @repr(u32) pub enum PresentMode { Undefined, Fifo, FifoRelaxed, Immediate, Mailbox }
+
+@derive(Copy, Eq)
+pub struct SurfaceAsk {
+    pub width: u32
+    pub height: u32
+    pub format: TextureFormat
+    pub usage: u64 = TextureUsage.RENDER_ATTACHMENT
+    pub present: PresentMode = .Fifo
+}
+
+/// A window's picture to draw into, or why there is none this time.
+@derive(Copy, Eq)
+pub enum Acquired {
+    /// `stale` where it still shows, but the window should be configured again.
+    Ready { texture: Texture, stale: bool }
+    Timeout
+    Outdated
+    Lost
+    Occluded
+}
+
+pub fn Card.new_surface(card: Card, window: Window) -> Surface needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let source = CWindowsSource { chain: CChain { next: 0, kind: WINDOWS_SOURCE }, instance: window.instance, handle: window.handle }
+    let raw = Calls.create_surface(card.instance, CNamed { next: room.windows_source([source]), label: CText.none() })
+    if raw.at == 0 {
+        let fault = CFault { kind: 0, lost: 0, message: CText.none() }
+        Calls.take_instance_fault(card.instance, mut fault)
+        let why = fault.message.read()
+        Calls.free_fault(fault)
+        fail CardFault { why }
+    }
+    Surface { raw }
+}
+
+/// Fits the surface to its window. After a refusal it keeps what it had, and may be asked again.
+pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) needs { Gpu } fails { CardFault } {
+    Calls.configure_surface(surface.raw, CSurfaceConfiguration {
+        next: 0, device: card.device, format: ask.format, usage: ask.usage, width: ask.width, height: ask.height
+        view_format_count: 0, view_formats: 0, alpha: 0, present: ask.present
+    })
+    card.check()?
+}
+
+/// The picture to draw next. It is released after `present`.
+pub fn Surface.acquire(mut surface: Surface, card: Card) -> Acquired needs { Gpu } fails { CardFault } {
+    let given = CSurfaceTexture { next: 0, texture: 0, status: 0 }
+    Calls.acquire(surface.raw, mut given)
+    card.check()?
+    match given.status {
+        1 => .Ready { texture: Texture { at: given.texture }, stale: false }
+        2 => .Ready { texture: Texture { at: given.texture }, stale: true }
+        3 => .Timeout
+        4 => .Outdated
+        5 => .Lost
+        OCCLUDED => .Occluded
+        _ => fail CardFault { why: "The window has not been set up for drawing" }
+    }
+}
+
+pub fn Surface.present(mut surface: Surface, card: Card) needs { Gpu } fails { CardFault } {
+    let status = Calls.present(surface.raw)
+    card.check()?
+    if status != SUCCESS { fail CardFault { why: "The window did not take its picture" } }
+}
+
+pub fn Surface.close(move surface: Surface) needs { Gpu } {
+    let Surface { raw } = move surface
+    Calls.release_surface(raw)
+}
