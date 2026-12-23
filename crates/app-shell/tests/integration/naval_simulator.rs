@@ -225,6 +225,25 @@ fn an_admiral_who_levels_up_in_a_long_battle_makes_the_fleet_fight_better() {
 }
 
 #[test]
+fn an_admiral_new_to_the_fleet_or_with_too_many_task_forces_gives_nothing() {
+    let bench = Bench::new("sim-resting");
+    let lead = |name: &str, change: &dyn Fn(&mut Value)| {
+        let mut battle = versus(&[(BATTLESHIP, 4), (DESTROYER, 8)], &[(BATTLESHIP, 4), (DESTROYER, 8)]);
+        let mut admiral = json!({ "name": "Marsk", "level": 1, "attack": 9, "defence": 9, "maneuvering": 9, "coordination": 9 });
+        change(&mut admiral);
+        battle["sides"][0]["commander"] = admiral;
+        let [own, rival] = wins(&bench.run(name, &battle));
+        own - rival
+    };
+    let heeded = lead("heeded", &|_| ());
+    let resting = lead("resting", &|admiral| admiral["rests"] = json!(360));
+    let crowded = lead("crowded", &|admiral| admiral["fleet_task_forces"] = json!(40));
+    let alone = lead("alone", &|admiral| *admiral = json!({ "name": "", "attack": 0, "defence": 0, "maneuvering": 0, "coordination": 0 }));
+    assert!(heeded > alone + 0.1, "a skilled admiral helps: {heeded} against {alone}");
+    assert!((resting - alone).abs() < 0.05 && (crowded - alone).abs() < 0.05, "neither helps: {resting} resting, {crowded} over the limit, {alone} without an admiral");
+}
+
+#[test]
 fn the_highest_level_admiral_there_commands_from_the_hour_that_fleet_joins() {
     let bench = Bench::new("sim-commander");
     let mut battle = versus(&[(BATTLESHIP, 2)], &[(BATTLESHIP, 2)]);
@@ -1043,6 +1062,9 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!(report["problems"], gaps(&setup), "nothing is missing but what the recording does not hold");
     let ships = [0, 1].map(|side: usize| classes(&report, side).iter().map(|class| (class["name"].as_str().unwrap(), class["count"].as_u64().unwrap())).collect::<Vec<_>>());
     assert_eq!(ships, [vec![("Anvil", 1), ("Picket", 1), ("Picket 2", 1)], vec![("Anvil", 1), ("Picket", 1)]], "the recorded ships fight with their recorded designs");
+    let types: Vec<_> = classes(&report, 0).iter().map(|class| class["sprite"].as_str().unwrap()).collect();
+    assert_eq!(types, ["zz_battleship", "zz_destroyer", "zz_leader"], "a refitted ship is still what it was built as");
+    assert_eq!(admiral["rests"], navy::ADMIRAL_RESTS, "an admiral new to the fleet gives nothing until the hour they did: {admiral:#}");
     assert!(wins(&report).iter().sum::<f64>() > 0.0, "the battle is fought: {:#}", report["wins"]);
 
     let page = Page::new(&bench);
