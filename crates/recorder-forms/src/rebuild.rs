@@ -3,8 +3,9 @@ use std::fmt;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub use dataset::Facts;
@@ -34,146 +35,16 @@ use crate::logs;
 use crate::{Recorded, RecordedForms, Writer, form_name, instances};
 
 pub(crate) mod batch;
+mod queue;
+
+pub use queue::Demand;
+use queue::TaskQueue;
 
 pub(crate) const DEFAULT_CHUNK_HOURS: usize = 720;
 
-const PROCESS_BUDGET_MB: usize = 1_024;
-const MAX_REBUILD_ALLOWANCE_MB: usize = 4_096;
-
-fn occupied_mb() -> usize {
-    let memory = platform::meter::memory();
-    let bytes = if memory.private_working_set > 0 {
-        memory.private_working_set
-    } else {
-        memory.private.max(memory.working_set)
-    };
-    bytes.div_ceil(1 << 20) as usize
-}
-
-fn rebuild_ceiling_mb(occupied: usize, available_phys_mb: Option<usize>) -> usize {
-    match available_phys_mb {
-        Some(avail) => occupied
-            .saturating_add((avail / 3).min(MAX_REBUILD_ALLOWANCE_MB))
-            .max(PROCESS_BUDGET_MB),
-        None => PROCESS_BUDGET_MB,
-    }
-}
-
-fn process_rebuild_budget() -> (usize, usize) {
-    let occupied = occupied_mb();
-    let available = platform::meter::available_physical_memory().map(|bytes| (bytes >> 20) as usize);
-    let ceiling = rebuild_ceiling_mb(occupied, available);
-    (ceiling, ceiling.saturating_sub(occupied))
-}
-
-const MAX_LIGHT_BUCKET_MEM: usize = 36;
-const MAX_LIGHT_BUCKET_CPU: usize = 26;
-const GROUP_BASE_MEM_MB: usize = 20;
-const LEXICAL_BASE_MEM_MB: usize = 9;
-const ENGAGED_MEM_MB: usize = 125;
 const PROGRESS_STEP_HOURS: usize = 256;
 
 const UNPLACED: u32 = u32::MAX;
-
-fn rebuild_threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(1)
-}
-
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum FoldGroup {
-    MonthlySpending,
-    MilitarySpending,
-    LandSpending,
-    OtherSpending,
-    PowerSpending,
-}
-
-impl FoldGroup {
-    fn for_spec(spec: &FormSpec) -> Option<Self> {
-        let params = &spec.instance.params;
-        match spec.decl.name {
-            "production.spending-month-totals" if params.get("scope") != Some("dockyards") => Some(Self::MonthlySpending),
-            "production.spending" => Some(match params.get("scope") {
-                Some("military") => Self::MilitarySpending,
-                Some("land") => Self::LandSpending,
-                _ => Self::OtherSpending,
-            }),
-            "politics.power-spending" => Some(Self::PowerSpending),
-            _ => None,
-        }
-    }
-
-    fn cost(&self, forms: &[FormSpec]) -> (usize, usize) {
-        let extra = forms.len().saturating_sub(1);
-        match self {
-            Self::PowerSpending => (95 + 5 * extra, 18),
-            Self::MonthlySpending => (55 + 25 * extra, 6),
-            Self::OtherSpending => (45 + 4 * extra, 26),
-            Self::MilitarySpending | Self::LandSpending => (45 + 4 * extra, 32),
-        }
-    }
-}
-
-fn dedicated_cost(spec: &FormSpec) -> Option<(usize, usize)> {
-    Some(match spec.decl.name {
-        "land.equipment-losses-months" if spec.instance.params.get("stack") == Some("army-group") => (70, 22),
-        "land.equipment-losses-months" => (95, 34),
-        "production.losses" if spec.instance.params.get("source") == Some("combat-log") => (55, 20),
-        "production.losses" => (75, 32),
-        "production.stockpile" => (55, 22),
-        "world.weather-temperature" => (45, 22),
-        "world.weather-modifiers" => (35, 16),
-        "world.weather" => (30, 12),
-        "production.produced-models" => (75, 21),
-        "land.division-choices" => (65, 21),
-        "production.lines" => (55, 19),
-        "land.battle-details" => (80, 19),
-        "economy.trade-totals" => (55, 18),
-        "land.leader-career" => (105, 17),
-        "politics.feed" => (90, 14),
-        "land.losses-month-totals" => (65, 12),
-        "production.spending-month-totals" => (60, 12),
-        "production.repairs" => (45, 10),
-        "wars.casualty-breakdown" => (45, 10),
-        "air.aces" => (60, 6),
-        "wars.occupation-reserve" => (60, 4),
-        _ => return None,
-    })
-}
-
-fn dataset_weight(name: &str) -> usize {
-    match name {
-        "politics.government-changes" => 16,
-        "land.army" => 12,
-        "air.force-parts" => 10,
-        "world.tension" => 14,
-        "air.wings" | "land.divisions" | "naval.ships" => 14,
-        "wars.occupied-states" => 12,
-        "production.produced" => 10,
-        "economy.licence-totals" => 10,
-        "naval.sunk-classes" => 6,
-        "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
-        "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 4,
-        _ => 1,
-    }
-}
-
-fn memory_cost_mb(spec: &FormSpec, same_decl_as_prev: bool) -> usize {
-    if same_decl_as_prev {
-        return match spec.decl.name {
-            "wars.faction-strength" => 0,
-            "production.produced" => 4,
-            _ => 1,
-        };
-    }
-    match spec.decl.name {
-        "land.service-record" => 28,
-        "land.battles-log" => 16,
-        "economy.trade-totals" | "economy.licence-totals" => 10,
-        "production.produced" => 8,
-        _ => 4,
-    }
-}
 
 fn slice_reads_filter(forms: &[FormSpec]) -> Option<Vec<u32>> {
     let mut allowed: Vec<u32> = Vec::new();
@@ -278,7 +149,7 @@ struct WorkProgress {
 struct ProgressTracker {
     forms_total: usize,
     hours_total: usize,
-    work_total: usize,
+    work_total: AtomicUsize,
     work: Mutex<WorkProgress>,
     started: Instant,
     stale_names: Vec<String>,
@@ -291,7 +162,7 @@ impl ProgressTracker {
         Self {
             forms_total: stale_names.len(),
             hours_total,
-            work_total: hours_total.saturating_mul(buckets.max(1)),
+            work_total: AtomicUsize::new(hours_total.saturating_mul(buckets.max(1))),
             work: Mutex::default(),
             started: Instant::now(),
             stale_names,
@@ -326,10 +197,11 @@ impl ProgressTracker {
         loop {
             let done = work.done;
             drop(work);
-            let scaled = if self.work_total == 0 {
+            let total = self.work_total.load(Ordering::Relaxed);
+            let scaled = if total == 0 {
                 self.hours_total
             } else {
-                ((done as u128).saturating_mul(self.hours_total as u128) / (self.work_total as u128)) as usize
+                ((done as u128).saturating_mul(self.hours_total as u128) / (total as u128)) as usize
             };
             self.emit(0, scaled);
             work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
@@ -646,53 +518,104 @@ struct CaptureNeed {
     immediate: bool,
 }
 
+#[derive(Default)]
 struct HandoffPlan {
     capture_hours: HashMap<RunId, BTreeMap<Hour, CaptureNeed>>,
     child_plans: HashMap<RunId, ChildSeedPlan>,
     remaining_children: HashMap<RunId, usize>,
 }
 
-fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir], buckets: &[BucketTask]) -> HandoffPlan {
-    let mut requested = crate::rewind::Readings::default();
-    for spec in buckets.iter().flat_map(|task| &task.forms) {
-        requested.request(spec.registration.descriptor().name);
+#[derive(Default)]
+struct JoinChecks {
+    rereads: Option<bool>,
+    asked: crate::rewind::Readings,
+    verified: crate::rewind::Readings,
+}
+
+struct Handoffs<'a> {
+    src: &'a RecordingFile,
+    runs: &'a [RunDir],
+    primary: Option<Arc<recording::RecordingSource>>,
+    reader: Mutex<Option<recording::Reader>>,
+    joins: Vec<Mutex<JoinChecks>>,
+}
+
+impl<'a> Handoffs<'a> {
+    fn new(src: &'a RecordingFile, runs: &'a [RunDir], primary: Option<Arc<recording::RecordingSource>>) -> Self {
+        Self { src, runs, primary, reader: Mutex::default(), joins: runs.iter().map(|_| Mutex::default()).collect() }
     }
-    let dirs_by_id: HashMap<RunId, &RunDir> = ordered_runs.iter().map(|dir| (dir.run, dir)).collect();
-    let mut capture_hours: HashMap<RunId, BTreeMap<Hour, CaptureNeed>> = HashMap::new();
-    let mut child_plans: HashMap<RunId, ChildSeedPlan> = HashMap::new();
-    let mut remaining_children: HashMap<RunId, usize> = HashMap::new();
-    for dir in ordered_runs {
-        let Some(join) = dir.start.join.filter(|join| join.carried) else { continue };
-        let Some(&parent_dir) = dirs_by_id.get(&join.parent) else { continue };
-        let read = (join.hour - 1).min(parent_dir.through);
-        let load_hour_follows = recording::links::rereads(src, parent_dir, dir, join.hour);
-        let verified = requested.verified(src, parent_dir, dir, join.hour).unwrap_or_default();
-        if read >= parent_dir.start.first {
-            let need = capture_hours.entry(join.parent).or_default().entry(read).or_default();
-            need.regular_uses += 1;
-            if !load_hour_follows {
-                need.load_uses += 1;
+
+    fn reader(&self) -> io::Result<recording::Reader> {
+        let mut held = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(reader) = &*held {
+            return Ok(reader.clone());
+        }
+        let (limits, threads) = (recording::Limits::default(), recording::Threads::Inline);
+        let reader = match &self.primary {
+            Some(primary) => recording::Reader::open_with_overlays(Arc::clone(primary), Vec::new(), limits, threads),
+            None => recording::Reader::open_with(self.src.read_at(), limits, threads).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?,
+        };
+        Ok(held.insert(reader).clone())
+    }
+
+    fn check(&self, at: usize, parent: &RunDir, hour: Hour, requested: &crate::rewind::Readings) -> io::Result<(bool, crate::rewind::Readings)> {
+        let child = &self.runs[at];
+        let mut held = self.joins[at].lock().unwrap_or_else(PoisonError::into_inner);
+        let rereads = match held.rereads {
+            Some(rereads) => rereads,
+            None => *held.rereads.insert(recording::links::read_rereads(self.src, parent, child, hour).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?),
+        };
+        if !held.asked.holds_all(requested) {
+            let verified = requested.verified(&self.reader()?, self.src, parent, child, hour).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?;
+            held.asked.joined(requested);
+            held.verified.joined(&verified);
+        }
+        Ok((rereads, requested.both(&held.verified)))
+    }
+
+    fn plan(&self, task: &BucketTask, queue: &TaskQueue, cancel: Option<&AtomicBool>) -> io::Result<HandoffPlan> {
+        let mut plan = HandoffPlan::default();
+        if !task.forms.iter().any(|spec| crate::carried(spec.decl, spec.registration)) {
+            return Ok(plan);
+        }
+        let mut requested = crate::rewind::Readings::default();
+        for spec in &task.forms {
+            requested.request(spec.registration.descriptor().name);
+        }
+        let dirs_by_id: HashMap<RunId, &RunDir> = self.runs.iter().map(|dir| (dir.run, dir)).collect();
+        for (at, dir) in self.runs.iter().enumerate() {
+            let Some(join) = dir.start.join.filter(|join| join.carried) else { continue };
+            let Some(&parent_dir) = dirs_by_id.get(&join.parent) else { continue };
+            let read = (join.hour - 1).min(parent_dir.through);
+            check_cancelled(cancel)?;
+            let (load_hour_follows, verified) = queue.shared_work(task, || self.check(at, parent_dir, join.hour, &requested))?;
+            if read >= parent_dir.start.first {
+                let need = plan.capture_hours.entry(join.parent).or_default().entry(read).or_default();
+                need.regular_uses += 1;
+                if !load_hour_follows {
+                    need.load_uses += 1;
+                }
+                need.writer = true;
             }
-            need.writer = true;
+            if load_hour_follows || verified.any() {
+                let need = plan.capture_hours.entry(join.parent).or_default().entry(dir.start.first).or_default();
+                need.load_uses += 1;
+                need.load_writer = true;
+            }
+            plan.child_plans.insert(dir.run, ChildSeedPlan { parent: join.parent, read, parent_through: parent_dir.through, load_hour_follows, verified });
+            *plan.remaining_children.entry(join.parent).or_default() += 1;
         }
-        if load_hour_follows || verified.any() {
-            let need = capture_hours.entry(join.parent).or_default().entry(dir.start.first).or_default();
-            need.load_uses += 1;
-            need.load_writer = true;
+        for pair in self.runs.windows(2) {
+            let parent = &pair[0];
+            if plan.remaining_children.get(&parent.run) == Some(&1)
+                && plan.child_plans.get(&pair[1].run).is_some_and(|child| child.parent == parent.run)
+                && let Some(need) = plan.capture_hours.get_mut(&parent.run).and_then(|hours| hours.get_mut(&parent.through))
+            {
+                need.immediate = true;
+            }
         }
-        child_plans.insert(dir.run, ChildSeedPlan { parent: join.parent, read, parent_through: parent_dir.through, load_hour_follows, verified });
-        *remaining_children.entry(join.parent).or_default() += 1;
+        Ok(plan)
     }
-    for pair in ordered_runs.windows(2) {
-        let parent = &pair[0];
-        if remaining_children.get(&parent.run) == Some(&1)
-            && child_plans.get(&pair[1].run).is_some_and(|plan| plan.parent == parent.run)
-            && let Some(need) = capture_hours.get_mut(&parent.run).and_then(|hours| hours.get_mut(&parent.through))
-        {
-            need.immediate = true;
-        }
-    }
-    HandoffPlan { capture_hours, child_plans, remaining_children }
 }
 
 fn snapshot_writer(dataset: &Recorded, run_id: RunId) -> WriterSnapshot {
@@ -762,7 +685,9 @@ pub type ShardReadySink = Arc<dyn Fn(PathBuf, Vec<String>) + Send + Sync>;
 #[derive(Clone, Default)]
 pub(crate) struct CacheBuildOptions {
     pub wanted_groups: BTreeSet<String>,
-    pub priority_groups: BTreeSet<String>,
+    pub demand: Arc<Demand>,
+    pub lanes: Option<NonZeroUsize>,
+    pub primary: Option<Arc<recording::RecordingSource>>,
     pub codec: Option<Codec>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub progress: Option<ProgressSink>,
@@ -782,25 +707,12 @@ pub(crate) struct CacheBuildReport {
     pub unsettled: Option<crate::local_cache::Lacking>,
 }
 
-fn bucket_group_names(task: &BucketTask) -> Vec<String> {
-    let mut names = Vec::with_capacity(usize::from(task.engaged) + task.forms.len());
-    if task.engaged {
-        names.push(engagement_fold::form::NAME.to_owned());
-    }
-    for spec in &task.forms {
-        names.push(spec.name.clone());
-    }
-    names
-}
-
 fn stale_for_groups(groups: BTreeSet<String>) -> StaleForms {
     let expected = crate::cache::expected_groups();
     let total_groups = expected.len();
-    let mut any_branch_carried = false;
     let mut valid = BTreeSet::new();
     for group in expected {
         if groups.contains(&group.name) {
-            any_branch_carried |= group.branch_carried;
             valid.insert(group.name.clone());
         }
     }
@@ -808,7 +720,6 @@ fn stale_for_groups(groups: BTreeSet<String>) -> StaleForms {
         groups: valid,
         orphans: BTreeSet::new(),
         fresh_forms: BTreeSet::new(),
-        any_branch_carried,
         total_groups,
     }
 }
@@ -851,44 +762,8 @@ pub(crate) fn build_groups_to_cache(
     crate::local_cache::touch_used(&cache_dir);
 
     let stale = stale_for_groups(remaining.clone());
-    let any_branch_carried = stale.any_branch_carried;
-    let mut buckets = plan_buckets(&stale);
-    if !options.priority_groups.is_empty() {
-        let (mut heavy, mut prio, mut rest): (Vec<BucketTask>, Vec<BucketTask>, Vec<BucketTask>) = (Vec::new(), Vec::new(), Vec::new());
-        for task in buckets {
-            let has_priority = (task.engaged && options.priority_groups.contains(engagement_fold::form::NAME))
-                || task.forms.iter().any(|spec| options.priority_groups.contains(&spec.name));
-            if has_priority {
-                prio.push(task);
-            } else if task.cpu >= 18 {
-                heavy.push(task);
-            } else {
-                rest.push(task);
-            }
-        }
-        let mut merged = Vec::with_capacity(heavy.len() + prio.len() + rest.len());
-        let (mut hi, mut pi) = (heavy.into_iter(), prio.into_iter());
-        loop {
-            let mut pushed = false;
-            if let Some(t) = pi.next() {
-                merged.push(t);
-                pushed = true;
-            }
-            if let Some(t) = hi.next() {
-                merged.push(t);
-                pushed = true;
-            }
-            if !pushed {
-                break;
-            }
-        }
-        merged.extend(rest);
-        buckets = merged;
-    }
-    for (id, task) in buckets.iter_mut().enumerate() {
-        task.id = id;
-    }
-
+    let ordered_runs = order_runs(src)?;
+    let Planned { tasks: buckets, shared_memory } = plan_buckets(&ordered_runs, &stale);
     let built_groups: usize = buckets.iter().map(|b| usize::from(b.engaged) + b.forms.len()).sum();
     let stale_names: Vec<String> = remaining.iter().cloned().collect();
     let tracker_opts = RebuildOptions {
@@ -899,7 +774,6 @@ pub(crate) fn build_groups_to_cache(
     let tracker = ProgressTracker::new(stale_names, total_hours, buckets.len(), &tracker_opts);
     tracker.emit(0, 0);
 
-    let ordered_runs = order_runs(src)?;
     if ordered_runs.is_empty() || buckets.is_empty() {
         return Ok(CacheBuildReport {
             built_groups: 0,
@@ -911,32 +785,21 @@ pub(crate) fn build_groups_to_cache(
         });
     }
 
-    let codec = options.codec;
     let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
-    let shared = if buckets.iter().flat_map(|task| &task.forms).any(reads_lexical) {
-        Some(Arc::new(shared_token_texts(src, &ordered_runs)?))
-    } else {
-        None
-    };
-    let handoff_template = if any_branch_carried {
-        plan_handoffs(src, &ordered_runs, &buckets)
-    } else {
-        HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
-    };
+    let texts = TokenTexts { src, runs: &ordered_runs, held: Mutex::default() };
+    let handoffs = Handoffs::new(src, &ordered_runs, options.primary.clone());
     let source_lexicons: Vec<Lexicon> = ordered_runs
         .iter()
         .map(|dir| src.lexicon(dir).map_err(io::Error::from))
         .collect::<io::Result<Vec<_>>>()?;
 
-    let threads = rebuild_threads();
-    let n_threads = threads.min(buckets.len()).max(1);
-    let queue = BudgetQueue::for_process(buckets);
+    let queue = TaskQueue::new(buckets, shared_memory, Arc::clone(&options.demand), options.lanes, false);
     let key_cache: Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>> = Mutex::default();
     let cfg = RunRebuildConfig {
         facts: &facts,
-        codec,
+        codec: options.codec,
         tracker: &tracker,
-        shared: shared.as_ref(),
+        texts: &texts,
         queue: &queue,
         key_cache: &key_cache,
         skip_carry_rows: true,
@@ -957,7 +820,7 @@ pub(crate) fn build_groups_to_cache(
 
     let run_one = |task: &BucketTask| -> io::Result<()> {
         let failed_before = recording_facts::failed_reads();
-        let names = bucket_group_names(task);
+        let names: Vec<String> = task.names().map(str::to_owned).collect();
         let final_path = cache_dir.join(crate::local_cache::bucket_file_name(&names));
         if final_path.exists() {
             if crate::local_cache::open_valid_overlay_for_groups(src, &final_path, &names).is_some() {
@@ -970,10 +833,10 @@ pub(crate) fn build_groups_to_cache(
             let _ = std::fs::remove_file(&final_path);
         }
         let (tmp_path, file) = crate::local_cache::create_temp_for(&final_path)?;
-        let write_result = (|| -> io::Result<()> {
-            let mut writer = FileWriter::create(FileSink::new(file)?)?;
-            if let Some(c) = codec {
-                writer = writer.with_codec(c);
+        let written = (|| -> io::Result<FileSink> {
+            let mut writer = FileWriter::create(DeferredSyncSink(FileSink::new(file)?))?;
+            if let Some(codec) = options.codec {
+                writer = writer.with_codec(codec);
             }
             writer.named(crate::local_cache::PRIMARY_SECTION, &src.identity().root)?;
             let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = source_lexicons
@@ -982,7 +845,7 @@ pub(crate) fn build_groups_to_cache(
                 .collect();
             let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new(vec![None])).collect();
             writer.with_shared_sink(|shared_sink| {
-                run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, 0, &handoff_template, &cfg, shared_sink, &run_shards)
+                run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, 0, &handoffs, &cfg, shared_sink, &run_shards)
             })?;
             check_cancelled(cancel)?;
             for ((dir, shards_lock), (_, shared_lex)) in ordered_runs.iter().zip(run_shards).zip(run_lexicons) {
@@ -993,44 +856,43 @@ pub(crate) fn build_groups_to_cache(
             }
             check_cancelled(cancel)?;
             writer.finish_rebuilt()?;
-            let _ = writer.into_sink().into_inner()?;
-            Ok(())
+            Ok(writer.into_sink().0)
         })();
-        if let Err(err) = write_result {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(err);
-        }
+        let dropping = |path: &Path| {
+            let path = path.to_owned();
+            move |err: io::Error| {
+                let _ = std::fs::remove_file(&path);
+                err
+            }
+        };
+        let file = written.and_then(FileSink::into_inner).map_err(dropping(&tmp_path))?;
+        recording_format::codec::release_thread_scratch();
         let settled = facts.definitions.lacking() == options.lacking
             && !facts.definitions.is_unsound()
             && (options.lacking.is_some() || recording_facts::failed_reads() == failed_before);
-        let final_path = if settled { final_path } else { unsettled_path(&names)? };
-        crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;
-        ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
+        let (tmp_path, final_path) = if settled {
+            (tmp_path, final_path)
+        } else {
+            let final_path = unsettled_path(&names).map_err(dropping(&tmp_path))?;
+            let moved = crate::local_cache::temp_path_for(&final_path);
+            std::fs::rename(&tmp_path, &moved).map_err(dropping(&tmp_path))?;
+            (moved, final_path)
+        };
         if let Some(cb) = on_shard_ready {
-            cb(final_path, names);
+            cb(tmp_path.clone(), names.clone());
         }
+        queue.flushing(task);
+        file.sync_data().map_err(dropping(&tmp_path))?;
+        drop(file);
+        crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;
+        ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path);
         Ok(())
     };
 
-    if n_threads == 1 {
-        drain(&queue, cancel, run_one);
-    } else {
-        std::thread::scope(|scope| {
-            for idx in 0..n_threads {
-                let queue = &queue;
-                let run_one = &run_one;
-                let spawned = std::thread::Builder::new()
-                    .name(format!("bp-cache-{idx}"))
-                    .spawn_scoped(scope, move || drain(queue, cancel, run_one));
-                if spawned.is_err() {
-                    drain(queue, cancel, run_one);
-                }
-            }
-        });
-    }
+    queue.drain("bp-cache", &tracker, run_one);
     recording_format::codec::release_thread_scratch();
-    queue.take_error()?;
     check_cancelled(cancel)?;
+    queue.take_error()?;
     tracker.emit(built_groups, total_hours);
 
     let shown = [None, options.lacking.as_ref(), once.get()];
@@ -1067,15 +929,14 @@ fn rebuild_into_writer<S: Sink + Send>(
         runs: src.runs().len(),
         total_hours,
     };
-    let threads = rebuild_threads();
-    let buckets = plan_buckets(&stale);
+    let ordered_runs = order_runs(src)?;
+    let Planned { tasks: buckets, shared_memory } = plan_buckets(&ordered_runs, &stale);
     let tracker = ProgressTracker::new(stale.groups.iter().cloned().collect(), total_hours, buckets.len(), options);
     tracker.emit(0, 0);
 
     recording_writer::copy_all_but_runs(src, writer, options.resume_caller.as_deref())?;
     check_cancelled(tracker.cancel_flag())?;
 
-    let ordered_runs = order_runs(src)?;
     if ordered_runs.is_empty() {
         writer.commit()?;
         return Ok(report);
@@ -1095,16 +956,8 @@ fn rebuild_into_writer<S: Sink + Send>(
 
     let codec = options.codec;
     let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
-    let shared = if buckets.iter().flat_map(|task| &task.forms).any(reads_lexical) {
-        Some(Arc::new(shared_token_texts(src, &ordered_runs)?))
-    } else {
-        None
-    };
-    let handoff_template = if stale.any_branch_carried {
-        plan_handoffs(src, &ordered_runs, &buckets)
-    } else {
-        HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
-    };
+    let texts = TokenTexts { src, runs: &ordered_runs, held: Mutex::default() };
+    let handoffs = Handoffs::new(src, &ordered_runs, None);
     let bucket_count = buckets.len();
     let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = ordered_runs
         .iter()
@@ -1115,36 +968,22 @@ fn rebuild_into_writer<S: Sink + Send>(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
-    let queue = BudgetQueue::for_process(buckets);
+    let queue = TaskQueue::new(buckets, shared_memory, Arc::default(), None, true);
     let key_cache: Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>> = Mutex::default();
     let cfg = RunRebuildConfig {
         facts: &facts,
         codec,
         tracker: &tracker,
-        shared: shared.as_ref(),
+        texts: &texts,
         queue: &queue,
         key_cache: &key_cache,
         skip_carry_rows: true,
     };
     let cancel = tracker.cancel_flag();
-    let n_threads = threads.min(bucket_count).max(1);
 
     writer.with_shared_sink(|shared_sink| -> io::Result<()> {
-        let run = |task: &BucketTask| run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, task.id, &handoff_template, &cfg, shared_sink, &run_shards);
-        if n_threads == 1 {
-            drain(&queue, cancel, run);
-        } else {
-            std::thread::scope(|scope| {
-                for idx in 0..n_threads {
-                    let queue = &queue;
-                    let run = &run;
-                    let spawned = std::thread::Builder::new().name(format!("bp-rebuild-{idx}")).spawn_scoped(scope, move || drain(queue, cancel, run));
-                    if spawned.is_err() {
-                        drain(queue, cancel, run);
-                    }
-                }
-            });
-        }
+        let run = |task: &BucketTask| run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, task.id, &handoffs, &cfg, shared_sink, &run_shards);
+        queue.drain("bp-rebuild", &tracker, run);
         queue.take_error()?;
         check_cancelled(cancel)?;
         Ok(())
@@ -2220,21 +2059,40 @@ impl<'a> ShardWorker<'a> {
     }
 }
 
-fn shared_token_texts(src: &RecordingFile, runs: &[RunDir]) -> io::Result<SharedTexts> {
-    for dir in runs {
-        let Some(table) = dir.tables.iter().position(|t| t.spec.table == TableId::from(RecordedTable::LexicalTokens)) else { continue };
-        let Some(column) = dir.tables[table].spec.column(Field::Value(0)) else { continue };
-        let Some(entry) = src.epoch_entry(dir, table, column, dir.start.first).map_err(io::Error::from)? else { continue };
-        let mut cursor = EpochCursor::default();
-        src.reopen_streaming(&entry, &mut cursor, &mut NoopEpochSink)?;
-        if cursor.keys() > 0 {
-            return SharedTexts::from_bytes((0..cursor.keys() as u32).filter_map(|ord| match cursor.current_cell(ord) {
-                FCell::Value(FValue::Bytes(bytes)) => Some(bytes),
-                _ => None,
-            }));
+struct TokenTexts<'a> {
+    src: &'a RecordingFile,
+    runs: &'a [RunDir],
+    held: Mutex<Option<Arc<SharedTexts>>>,
+}
+
+impl TokenTexts<'_> {
+    fn for_tables(&self, tables: &[(RecordedTable, Vec<usize>, bool)]) -> io::Result<Option<Arc<SharedTexts>>> {
+        if !tables.iter().any(|(table, _, _)| *table == RecordedTable::LexicalTokens) {
+            return Ok(None);
         }
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.is_none() {
+            *held = Some(Arc::new(self.read()?));
+        }
+        Ok(held.clone())
     }
-    Ok(SharedTexts::default())
+
+    fn read(&self) -> io::Result<SharedTexts> {
+        for dir in self.runs {
+            let Some(table) = dir.tables.iter().position(|t| t.spec.table == TableId::from(RecordedTable::LexicalTokens)) else { continue };
+            let Some(column) = dir.tables[table].spec.column(Field::Value(0)) else { continue };
+            let Some(entry) = self.src.epoch_entry(dir, table, column, dir.start.first).map_err(io::Error::from)? else { continue };
+            let mut cursor = EpochCursor::default();
+            self.src.reopen_streaming(&entry, &mut cursor, &mut NoopEpochSink)?;
+            if cursor.keys() > 0 {
+                return SharedTexts::from_bytes((0..cursor.keys() as u32).filter_map(|ord| match cursor.current_cell(ord) {
+                    FCell::Value(FValue::Bytes(bytes)) => Some(bytes),
+                    _ => None,
+                }));
+            }
+        }
+        Ok(SharedTexts::default())
+    }
 }
 
 fn make_store(tables: &[(RecordedTable, Vec<usize>, bool)], first_hour: Hour, shared: Option<&Arc<SharedTexts>>) -> Store {
@@ -2251,9 +2109,7 @@ fn make_store(tables: &[(RecordedTable, Vec<usize>, bool)], first_hour: Hour, sh
     }
     let mut store = Store::new(kinds, vec![false; count]);
     store.declare_logs(&replay_data::rows::logs()).expect("declare logs");
-    if let Some(shared) = shared
-        && tables.iter().any(|(table, _, _)| *table == RecordedTable::LexicalTokens)
-    {
+    if let Some(shared) = shared {
         store.begin_run_with_shared_texts(first_hour, shared.clone());
     } else {
         store.begin_run(first_hour);
@@ -2275,6 +2131,7 @@ fn engaged_raw_tables() -> Vec<(RecordedTable, Vec<usize>, bool)> {
         .collect()
 }
 
+#[derive(Clone)]
 struct FormSpec {
     decl: &'static decl::Decl,
     registration: Registration,
@@ -2309,246 +2166,77 @@ impl FormSpec {
 
 struct BucketTask {
     id: usize,
-    mem_mb: usize,
-    cpu: usize,
+    memory: u64,
     engaged: bool,
     forms: Vec<FormSpec>,
 }
 
-struct BudgetState {
-    pending: Vec<BucketTask>,
-    used: usize,
-    active: usize,
-    paused: usize,
-    last_occupied: (Instant, usize),
-    error: Option<io::Error>,
+impl BucketTask {
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.engaged.then_some(engagement_fold::form::NAME).into_iter().chain(self.forms.iter().map(|spec| spec.name.as_str()))
+    }
+
+    fn only(&self, form: FormSpec) -> BucketTask {
+        BucketTask { id: self.id, memory: self.memory, engaged: false, forms: vec![form] }
+    }
+
+    fn split_off(&mut self, wanted: impl Fn(&str) -> bool) -> BucketTask {
+        let at = self.forms.iter().position(|spec| wanted(&spec.name)).unwrap_or(0);
+        let form = self.forms.remove(at);
+        self.only(form)
+    }
 }
 
-struct BudgetQueue {
-    ceiling_mb: usize,
-    limit: usize,
-    reserve: usize,
-    state: Mutex<BudgetState>,
-    cv: Condvar,
-    aborted: AtomicBool,
+struct Planned {
+    tasks: Vec<BucketTask>,
+    shared_memory: u64,
 }
 
-impl BudgetQueue {
-    fn for_process(pending: Vec<BucketTask>) -> Self {
-        let (ceiling_mb, headroom) = process_rebuild_budget();
-        Self::with_ceiling(pending, ceiling_mb, headroom)
-    }
-
-    fn with_ceiling(pending: Vec<BucketTask>, ceiling_mb: usize, headroom: usize) -> Self {
-        Self {
-            ceiling_mb,
-            limit: headroom * 4 / 5,
-            reserve: headroom / 10,
-            state: Mutex::new(BudgetState {
-                pending,
-                used: 0,
-                active: 0,
-                paused: 0,
-                last_occupied: (Instant::now(), occupied_mb()),
-                error: None,
-            }),
-            cv: Condvar::new(),
-            aborted: AtomicBool::new(false),
-        }
-    }
-
-    fn available(&self, state: &mut BudgetState) -> usize {
-        if state.active == state.paused {
-            usize::MAX
-        } else {
-            let now = Instant::now();
-            if now.duration_since(state.last_occupied.0) >= Duration::from_millis(200) {
-                state.last_occupied = (now, occupied_mb());
-            }
-            self.ceiling_mb.saturating_sub(state.last_occupied.1).saturating_sub(self.reserve)
-        }
-    }
-
-    fn resume_run(&self, cost: usize, cancel: Option<&AtomicBool>) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.paused += 1;
-        while cost > self.available(&mut state) && !self.aborted.load(Ordering::Acquire) && cancel.is_none_or(|flag| !flag.load(Ordering::Acquire)) {
-            let (next, _) = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
-            state = next;
-        }
-        state.paused -= 1;
-    }
-
-    fn take_next(&self, cancel: Option<&AtomicBool>) -> Option<BucketTask> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            if self.aborted.load(Ordering::Acquire) || cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                return None;
-            }
-            if state.pending.is_empty() {
-                return None;
-            }
-            let available = if state.active == 0 {
-                usize::MAX
-            } else {
-                let avail = self.available(&mut state);
-                self.limit.saturating_sub(state.used).min(avail)
+fn plan_buckets(runs: &[RunDir], stale: &StaleForms) -> Planned {
+    const TASK_MEMORY: u64 = 16 << 20;
+    const VALUE_MEMORY: u64 = 100;
+    const LOG_ROWS_MEMORY: u64 = 4;
+    const ALIVE_SLOT_AND_READ: usize = 3;
+    let mut read = BTreeSet::new();
+    let mut memory_of = |tables: &[(RecordedTable, usize)]| {
+        read.extend(tables.iter().map(|(table, _)| TableId::from(*table)));
+        let held = |dir: &RunDir| -> u64 {
+            let table_memory = |(table, columns): &(RecordedTable, usize)| {
+                let Some(held) = dir.table(TableId::from(*table)) else { return 0 };
+                let log_rows = held.log_blocks.iter().map(|block| u64::from(block.extent.raw)).max().unwrap_or(0);
+                u64::from(held.keys) * (columns + ALIVE_SLOT_AND_READ) as u64 * VALUE_MEMORY + log_rows * LOG_ROWS_MEMORY
             };
-            let idx = state.pending.iter().position(|task| task.mem_mb <= available);
-            if let Some(idx) = idx {
-                let task = state.pending.remove(idx);
-                state.used += task.mem_mb;
-                state.active += 1;
-                return Some(task);
-            }
-            let (next, _) = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
-            state = next;
-        }
-    }
-
-    fn release(&self, mem_mb: usize, error: Option<io::Error>) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.used = state.used.saturating_sub(mem_mb);
-        state.active = state.active.saturating_sub(1);
-        if let Some(err) = error {
-            if state.error.is_none() {
-                state.error = Some(err);
-            }
-            self.aborted.store(true, Ordering::Release);
-        }
-        self.cv.notify_all();
-    }
-
-    fn check_aborted(&self) -> io::Result<()> {
-        if self.aborted.load(Ordering::Acquire) {
-            return Err(io::Error::other("another rebuild worker failed"));
-        }
-        Ok(())
-    }
-
-    fn take_error(&self) -> io::Result<()> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(err) = state.error.take() {
-            return Err(err);
-        }
-        Ok(())
-    }
-}
-
-fn drain(queue: &BudgetQueue, cancel: Option<&AtomicBool>, run: impl Fn(&BucketTask) -> io::Result<()>) {
-    while let Some(task) = queue.take_next(cancel) {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&task))).unwrap_or_else(|payload| Err(stopped(&task, payload.as_ref())));
-        queue.release(task.mem_mb, result.err());
-    }
-    recording_format::codec::release_thread_scratch();
-}
-
-fn stopped(task: &BucketTask, payload: &(dyn std::any::Any + Send)) -> io::Error {
-    let why = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("it gave no reason");
-    let forms: Vec<&str> = task.engaged.then_some(engagement_fold::form::NAME).into_iter().chain(task.forms.iter().map(|spec| spec.name.as_str())).collect();
-    io::Error::other(format!("Rebuilding {} stopped: {why}", forms.join(", ")))
-}
-
-fn reads_lexical(spec: &FormSpec) -> bool {
-    spec.registration.inputs().iter().any(|i| i.table == RecordedTable::LexicalTokens)
-}
-
-fn affinity_key(spec: &FormSpec) -> (u8, usize, bool, usize, &'static str, &str) {
-    let inputs = spec.registration.inputs();
-    let has_slices = inputs.iter().any(|i| i.table == RecordedTable::SliceReads);
-    let has_lexical = inputs.iter().any(|i| i.table == RecordedTable::LexicalTokens);
-    let tier = if has_slices {
-        0
-    } else if has_lexical {
-        1
-    } else {
-        2
+            tables.iter().map(table_memory).sum()
+        };
+        TASK_MEMORY + runs.iter().map(held).max().unwrap_or(0)
     };
-    let specific = inputs
-        .iter()
-        .map(|i| i.table)
-        .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames | RecordedTable::CountryLinks | RecordedTable::Countries | RecordedTable::LexicalTokens | RecordedTable::SliceReads));
-    let primary = specific
-        .or_else(|| inputs.iter().map(|i| i.table).find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames)))
-        .map_or(usize::MAX, RecordedTable::index);
-    (tier, primary, has_lexical, inputs.len(), spec.decl.name, spec.name.as_str())
-}
-
-fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     let mut tasks: Vec<BucketTask> = Vec::new();
-    let mut paired: BTreeMap<FoldGroup, Vec<FormSpec>> = BTreeMap::new();
-    let mut rest: Vec<FormSpec> = Vec::new();
     if stale.groups.contains(engagement_fold::form::NAME) {
-        tasks.push(BucketTask { id: 0, mem_mb: ENGAGED_MEM_MB, cpu: 24, engaged: true, forms: Vec::new() });
+        let tables: Vec<_> = engaged_raw_tables().into_iter().map(|(table, columns, _)| (table, columns.len())).collect();
+        tasks.push(BucketTask { id: 0, memory: memory_of(&tables), engaged: true, forms: Vec::new() });
     }
-    for (decl, reg) in decl::written() {
-        for instance in instances(reg.descriptor()) {
-            let name = form_name(&instance);
-            if !stale.groups.contains(&name) {
-                continue;
-            }
-            let spec = FormSpec { decl, registration: reg, name, instance };
-            if let Some(key) = FoldGroup::for_spec(&spec) {
-                paired.entry(key).or_default().push(spec);
-            } else if let Some((mem_mb, cpu)) = dedicated_cost(&spec) {
-                tasks.push(BucketTask { id: 0, mem_mb, cpu, engaged: false, forms: vec![spec] });
-            } else {
-                rest.push(spec);
-            }
+    for (decl, registration) in decl::written() {
+        let forms: Vec<FormSpec> = instances(registration.descriptor())
+            .into_iter()
+            .map(|instance| FormSpec { decl, registration, name: form_name(&instance), instance })
+            .filter(|spec| stale.groups.contains(&spec.name))
+            .collect();
+        if !forms.is_empty() {
+            let tables: Vec<_> = registration.inputs().iter().map(|input| (input.table, input.columns.len())).collect();
+            tasks.push(BucketTask { id: 0, memory: memory_of(&tables), engaged: false, forms });
         }
     }
-    for (key, forms) in paired {
-        let (mem_mb, cpu) = key.cost(&forms);
-        tasks.push(BucketTask { id: 0, mem_mb, cpu, engaged: false, forms });
-    }
-    rest.sort_by(|a, b| affinity_key(a).cmp(&affinity_key(b)));
-
-    let mut cur: Vec<FormSpec> = Vec::new();
-    let mut cur_mem = 0usize;
-    let mut cur_cpu = 0usize;
-    let mut cur_lexical = false;
-    for spec in rest {
-        let same_decl = cur.last().is_some_and(|prev| prev.decl.name == spec.decl.name);
-        let mem = memory_cost_mb(&spec, same_decl);
-        let cpu = dataset_weight(spec.decl.name);
-        let spec_lexical = reads_lexical(&spec);
-        let lexical_add = if spec_lexical && !cur_lexical { LEXICAL_BASE_MEM_MB } else { 0 };
-        if !cur.is_empty() && (cur_mem + mem + lexical_add > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {
-            tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: std::mem::take(&mut cur) });
-            let first_mem = memory_cost_mb(&spec, false);
-            let first_lexical = if spec_lexical { LEXICAL_BASE_MEM_MB } else { 0 };
-            let first_cpu = dataset_weight(spec.decl.name);
-            cur.push(spec);
-            cur_mem = first_mem + first_lexical;
-            cur_cpu = first_cpu;
-            cur_lexical = spec_lexical;
-        } else {
-            cur.push(spec);
-            cur_mem += mem + lexical_add;
-            cur_cpu += cpu;
-            cur_lexical |= spec_lexical;
-        }
-    }
-    if !cur.is_empty() {
-        tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: cur });
-    }
-
-    tasks.sort_by(|a, b| {
-        b.cpu
-            .cmp(&a.cpu)
-            .then_with(|| b.mem_mb.cmp(&a.mem_mb))
-            .then_with(|| b.engaged.cmp(&a.engaged))
-            .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
-    });
+    tasks.sort_by_key(|task| std::cmp::Reverse(task.memory));
     for (id, task) in tasks.iter_mut().enumerate() {
         task.id = id;
     }
-    tasks
+    let keys = runs.iter().flat_map(|dir| &dir.tables).filter(|table| read.contains(&table.spec.table)).map(|table| u64::from(table.keys)).sum::<u64>();
+    Planned { tasks, shared_memory: keys * size_of::<recording_format::Key>() as u64 }
 }
 
 struct RunRebuildConfig<'a> {
-    queue: &'a BudgetQueue,
-    shared: Option<&'a Arc<SharedTexts>>,
+    queue: &'a TaskQueue,
+    texts: &'a TokenTexts<'a>,
     facts: &'a Facts,
     codec: Option<Codec>,
     tracker: &'a ProgressTracker,
@@ -2571,37 +2259,31 @@ fn cached_keys(
     Ok(Arc::clone(guard.entry((run, table)).or_insert(decoded)))
 }
 
-#[expect(clippy::too_many_arguments, reason = "running one bucket across all runs takes the source, run dirs, run lexicons, task, handoff template, config, shared sink, and shard slots")]
+#[expect(clippy::too_many_arguments, reason = "running one bucket across all runs takes the source, run dirs, run lexicons, task, hand-offs, config, shared sink, and shard slots")]
 fn run_bucket_all_runs<'a>(
     src: &RecordingFile,
     ordered_runs: &[RunDir],
     run_lexicons: &[(Lexicon, Arc<Mutex<LexiconWriter>>)],
     task: &BucketTask,
     shard_slot: usize,
-    handoff_template: &HandoffPlan,
+    handoffs: &Handoffs<'_>,
     cfg: &RunRebuildConfig<'_>,
     shared_sink: &'a (dyn SharedShardSink + 'a),
     run_shards: &[Mutex<Vec<Option<FormShard>>>],
 ) -> io::Result<()> {
     let empty_capture = BTreeMap::new();
-    let mut remaining_children = if task.engaged { HashMap::new() } else { handoff_template.remaining_children.clone() };
-    let mut handoffs: HashMap<RunId, RunHandoff> = HashMap::new();
+    let HandoffPlan { capture_hours, child_plans, mut remaining_children } = handoffs.plan(task, cfg.queue, cfg.tracker.cancel_flag())?;
+    let mut handed: HashMap<RunId, RunHandoff> = HashMap::new();
     for (run_idx, dir) in ordered_runs.iter().enumerate() {
         if run_idx > 0 {
-            cfg.queue.resume_run(task.mem_mb, cfg.tracker.cancel_flag());
-            if cfg.queue.aborted.load(Ordering::Acquire) {
-                return Ok(());
-            }
+            cfg.queue.between_runs(task, cfg.tracker);
         }
+        cfg.queue.check_aborted()?;
         check_cancelled(cfg.tracker.cancel_flag())?;
-        let child_plan = if task.engaged { None } else { handoff_template.child_plans.get(&dir.run) };
+        let child_plan = child_plans.get(&dir.run);
         let drop_parent_after_seed = child_plan.is_some_and(|cp| remaining_children.get(&cp.parent).copied().unwrap_or(0) <= 1);
-        let parent_seed = child_plan.and_then(|cp| handoffs.get_mut(&cp.parent).map(|h| (cp, h)));
-        let capture_at = if task.engaged {
-            &empty_capture
-        } else {
-            handoff_template.capture_hours.get(&dir.run).unwrap_or(&empty_capture)
-        };
+        let parent_seed = child_plan.and_then(|cp| handed.get_mut(&cp.parent).map(|h| (cp, h)));
+        let capture_at = capture_hours.get(&dir.run).unwrap_or(&empty_capture);
         let (source_lexicon, shared_lexicon) = &run_lexicons[run_idx];
         let (shard, handoff) = rebuild_bucket_run(
             src,
@@ -2621,11 +2303,11 @@ fn run_bucket_all_runs<'a>(
         {
             *left = left.saturating_sub(1);
             if *left == 0 {
-                handoffs.remove(&cp.parent);
+                handed.remove(&cp.parent);
             }
         }
         if let Some(handoff) = handoff {
-            handoffs.insert(dir.run, handoff);
+            handed.insert(dir.run, handoff);
         }
     }
     Ok(())
@@ -2644,7 +2326,7 @@ fn rebuild_bucket_run<'a>(
     cfg: &RunRebuildConfig<'_>,
     shared_sink: &'a (dyn SharedShardSink + 'a),
 ) -> io::Result<(FormShard, Option<RunHandoff>)> {
-    let RunRebuildConfig { facts, codec, tracker, shared, .. } = *cfg;
+    let RunRebuildConfig { facts, codec, tracker, .. } = *cfg;
     let branch = dir.start.branch.unwrap_or(u64::from(dir.run.0));
     let first = dir.start.first;
     let through = dir.through;
@@ -2657,6 +2339,7 @@ fn rebuild_bucket_run<'a>(
         sw = sw.with_packed(true);
     }
 
+    let mut shared = None;
     let (mut worker, needed_tables) = if task.engaged {
         let mut engaged = EngagedForm::default();
         {
@@ -2714,6 +2397,7 @@ fn rebuild_bucket_run<'a>(
             Driver::new_serial_for(&items, facts)
         };
         let tables = driver.tables().to_vec();
+        shared = cfg.queue.shared_work(task, || cfg.texts.for_tables(&tables))?;
 
         let mut seeded_ok: HashMap<String, bool> = HashMap::new();
         match (&dir.start.join, parent_seed) {
@@ -2781,7 +2465,7 @@ fn rebuild_bucket_run<'a>(
                 if !replay_first.is_empty()
                     && let Some(store_blob) = parent.hour_stores.get(&first)
                 {
-                    let replay_store = restore_store(store_blob, first, &tables, shared)?;
+                    let replay_store = restore_store(store_blob, first, &tables, shared.as_ref())?;
                     let mut replay_driver = {
                         let items: Vec<(Registration, &dataset::Instance)> = replay_first.iter().map(|&d| (group[d].registration, &group[d].instance)).collect();
                         Driver::new_serial_for(&items, facts)
@@ -2862,7 +2546,7 @@ fn rebuild_bucket_run<'a>(
                 if !replay_read.is_empty()
                     && let Some(store_blob) = parent.hour_stores.get(&read)
                 {
-                    let replay_store = restore_store(store_blob, read, &tables, shared)?;
+                    let replay_store = restore_store(store_blob, read, &tables, shared.as_ref())?;
                     let mut replay_driver = {
                         let items: Vec<(Registration, &dataset::Instance)> = replay_read.iter().map(|&d| (group[d].registration, &group[d].instance)).collect();
                         Driver::new_serial_for(&items, facts)
@@ -2972,7 +2656,7 @@ fn rebuild_bucket_run<'a>(
     };
 
     let slice_filter = if task.engaged { None } else { slice_reads_filter(&task.forms) };
-    let mut store = make_store(&needed_tables, first, shared);
+    let mut store = make_store(&needed_tables, first, shared.as_ref());
     let mut streams: Vec<TableStream> = needed_tables
         .iter()
         .map(|(table, cols, _)| -> io::Result<TableStream> {
@@ -3046,6 +2730,7 @@ fn rebuild_bucket_run<'a>(
         if progress_acc == 0 {
             check_cancelled(cancel)?;
             cfg.queue.check_aborted()?;
+            cfg.queue.follow_demand(task);
         }
         let is_first = hour == first;
         if !is_first

@@ -506,7 +506,7 @@ fn build_timeline(
                 let parent_dir = runs_by_id.get(&join.parent)?;
                 let read = (join.hour - 1).min(parent_dir.through);
                 let load_hour_follows = recording::links::rereads(f, parent_dir, child_dir, join.hour);
-                let verified = readings.verified(f, parent_dir, child_dir, join.hour).unwrap_or_default();
+                let verified = readings.verified(reader, f, parent_dir, child_dir, join.hour).unwrap_or_default();
                 let take_load = takes_up_load && (load_hour_follows || verified.covers(registration.descriptor().name));
                 let (handed, seam) = if take_load {
                     let first = child_dir.start.first;
