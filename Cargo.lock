@@ -586,6 +586,7 @@ dependencies = [
  "playback-clock",
  "recorder-derive",
  "recorder-forms",
+ "recorder-platform",
  "recorder-replay",
  "recording",
  "recording-format",
