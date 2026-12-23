@@ -15,6 +15,6 @@ pub use content::{
     ResolveOptions,
     ResolvedContent, ResolvedLayer, ResolvedLayers, gather, gather_cancellable, hash_cache_dir,
     install_dirs, install_dirs_epoch, playback, playback_shared, release_playback_caches, resolve,
-    scoped_install_dirs, set_hash_cache_dir, set_install_dirs,
+    scoped_install_dirs, replace_install_dirs, set_hash_cache_dir, set_install_dirs,
     with_install_dirs, without_install_dirs,
 };

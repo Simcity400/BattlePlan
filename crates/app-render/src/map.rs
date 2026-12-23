@@ -16,6 +16,7 @@ fn shown_name(name: &str) -> &str {
     if name.is_empty() { "The open game window" } else { name }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folders {
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,

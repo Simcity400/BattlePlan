@@ -89,7 +89,7 @@ impl Library {
         !matches!(&self.state, Listing::Reading { entries, .. } if entries.is_empty())
     }
 
-    fn folder(&self) -> Option<&PathBuf> {
+    pub fn folder(&self) -> Option<&PathBuf> {
         match &self.state {
             Listing::NoFolder => None,
             Listing::Reading { folder, .. } | Listing::Listed { folder, .. } | Listing::Failed { folder, .. } => Some(folder),

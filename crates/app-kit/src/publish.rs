@@ -7,7 +7,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use platform::network::{Identity, identity, over_network};
 
-use crate::folder_answers::FolderAnswers;
+use crate::folder_answers::{ANSWERS_WITHIN, Answer, FolderAnswers, unanswered};
 
 pub const RECORDING_DESTINATION: &str = "BattlePlan never writes over a recording, the game install or the Paradox user folder";
 
@@ -61,7 +61,28 @@ impl Protection {
     }
 
     fn known(&self, path: &Path) -> Option<Identity> {
-        if over_network(path) { self.answers.identity(path) } else { identity(path).ok().flatten() }
+        if !over_network(path) {
+            return identity(path).ok().flatten();
+        }
+        match self.answers.answer(path) {
+            Answer::Reached(found) => found,
+            Answer::Waiting | Answer::HoldsOwnData(_) | Answer::Unreached => None,
+        }
+    }
+
+    fn await_answers(&self, destination: &Path) -> Result<(), String> {
+        let kept: Vec<PathBuf> = self.folders.iter().chain(&self.open).chain(self.asked.iter().flat_map(|asked| &asked.protection.folders)).filter(|kept| over_network(kept)).cloned().collect();
+        if kept.is_empty() || self.answers.own(destination) {
+            return Ok(());
+        }
+        if !over_network(destination) {
+            self.answers.settle(ANSWERS_WITHIN, |folder| kept.iter().any(|kept| kept == folder));
+            return Ok(());
+        }
+        match self.answers.unknown_among(&kept) {
+            Some(kept) => Err(format!("{} BattlePlan never writes there, so {} was not written.", unanswered(&kept), destination.display())),
+            None => Ok(()),
+        }
     }
 
     fn guards(&self, path: &Path) -> bool {
@@ -188,6 +209,11 @@ pub fn is_recording_name(path: &Path) -> bool {
 pub const COORDINATION: &str = "BattlePlan never writes over its own lock files";
 
 pub fn judge(protection: &Protection, destination: &Path) -> Result<(), String> {
+    protection.await_answers(destination)?;
+    judge_known(protection, destination)
+}
+
+fn judge_known(protection: &Protection, destination: &Path) -> Result<(), String> {
     let refused = || Err(format!("{RECORDING_DESTINATION}: {} was not written.", destination.display()));
     if destination.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lock")) {
         return Err(format!("{COORDINATION}: {} was not written.", destination.display()));
@@ -243,7 +269,7 @@ fn inside(root: &Path) -> String {
 
 pub fn holding(roots: &[PathBuf], protection: &Protection) -> Option<String> {
     let own = Own::of(roots);
-    protection.folders.iter().chain(&protection.recordings).find_map(|folder| own.named_inside(folder).or_else(|| own.holding(protection.known(folder)?)))
+    protection.folders.iter().chain(&protection.recordings).find_map(|folder| own.named_inside(folder).or_else(|| own.holding(protection.known(folder)?)).or_else(|| protection.answers.holding(folder)))
 }
 
 pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, stopped: &AtomicBool, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<Option<String>, String> {
@@ -260,7 +286,7 @@ pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, s
             if stopped.load(Ordering::Acquire) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, STOPPED));
             }
-            judge(&published.now(), destination).map_err(io::Error::other)
+            judge_known(&published.now(), destination).map_err(io::Error::other)
         })
     };
     let applied = match lock {

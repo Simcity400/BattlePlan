@@ -24,10 +24,15 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
     match done {
         Done::Opened { role, token, result: Ok(opened) } => {
             dashboard_base::stamps::first("open: ready");
-            if shell.opening.get(&role).is_some_and(|entry| entry.token == token) {
-                shell.opening.remove(&role);
+            let entry = if shell.opening.get(&role).is_some_and(|entry| entry.token == token) { shell.opening.remove(&role) } else { None };
+            let (recording, reader, mut prewarmed, mut art_loader) = *opened;
+            shell.follow_install();
+            let moved_on = entry.and_then(|entry| entry.content.get().cloned()).is_some_and(|with| with != content_reader_layers::install_dirs());
+            if moved_on {
+                reader.reload_content();
+                (prewarmed, art_loader) = (None, None);
             }
-            let (recording, reader, prewarmed, art_loader) = *opened;
+            shell.answers.ask([reader.path()], false);
             let followed = shell.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(following), .. } if following.token == token));
             let previous = shell.readers.insert(role, Arc::clone(&reader));
             shell.readers_rev = shell.readers_rev.wrapping_add(1);
@@ -37,6 +42,9 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             if stale.is_none() && open && held {
                 shell.counts.readers_opened += 1;
                 shell.content_changed.remove(&role);
+                if moved_on {
+                    shell.read_levels(role, &reader);
+                }
                 if followed && previous.is_some() {
                     shell.counts.readers_released += 1;
                     shell.dashboard.refresh_not_up_to_date(role);
@@ -120,6 +128,11 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             if shell.opening.get(&role).is_some_and(|entry| entry.token == token) {
                 shell.opening.remove(&role);
             }
+            match shell.app.campaigns().slot(role).map(app_state::session::Slot::state) {
+                Some(Campaign::Opening { path, .. }) => shell.answers.doubt(path),
+                Some(Campaign::Open { recording, following: Some(_), .. }) => shell.answers.doubt(&recording.path),
+                _ => {}
+            }
             shell.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why, gone }), &mut queue);
         }
         Done::Listed { token, born, result } => {
@@ -136,7 +149,12 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             }
             let event = match result {
                 Ok(entries) => LibraryEvent::Listed { token, entries },
-                Err(why) => LibraryEvent::NotListed { token, why },
+                Err(why) => {
+                    if let Some(folder) = shell.app.library().folder() {
+                        shell.answers.doubt(folder);
+                    }
+                    LibraryEvent::NotListed { token, why }
+                }
             };
             shell.step(AppEvent::Library(event), &mut queue);
         }
@@ -325,13 +343,11 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             let about = About::Fact(format!("folder that doesn’t answer {}", folder.display()));
             match answer {
                 Answer::Waiting => {}
-                Answer::HoldsOwnData => shell.step(AppEvent::FolderAside(folder), &mut queue).map_or((), drop),
+                Answer::HoldsOwnData(_) => shell.step(AppEvent::FolderAside(folder.clone()), &mut queue).map_or((), drop),
                 Answer::Reached(_) => {
                     queue.push_back(AppEvent::Notice(NoticeEvent::End(about)));
+                    queue.push_back(AppEvent::Notice(NoticeEvent::Dismiss(About::Fact(FLAGS.into()))));
                     shell.follow_install();
-                    if matches!(shell.app.map().state(), app_state::map::MapView::Failed { .. }) {
-                        queue.push_back(AppEvent::Map(shell.app.map_place().unwrap_or(MapSurface::Page), MapEvent::Retry));
-                    }
                     shell.redraw = true;
                 }
                 Answer::Unreached => {
@@ -340,6 +356,10 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                         shell.post(about, format!("{} What BattlePlan reads from it stays missing. It is asked again when you open a campaign.", unanswered(&folder)), Dismissal::ByUser);
                     }
                 }
+            }
+            let asked = shell.app.folders_asked().zip(shell.app.asked_folders().cloned());
+            if let Some((token, asked)) = asked.filter(|(_, asked)| [&asked.game, &asked.user, &asked.recordings].contains(&&Some(folder))) {
+                shell.check_folders(token, asked);
             }
         }
         Done::Levels { role, content_gen, revision, levels } => {
