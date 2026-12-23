@@ -1,5 +1,5 @@
-/// What the game means by its numbers, names and dates, and the rules worked out from them. Nothing here
-/// reads a file, a recording or the game's memory.
+/// What the game means by its numbers, names and dates, and the rules worked out from them; and Rust's rules for
+/// numbers and text. Nothing here reads a file, a recording or the game's memory.
 Package {
     name: "game"
     caps: []
