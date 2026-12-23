@@ -83,15 +83,19 @@ pub(super) fn prepare(
     };
     let grid = start.grid;
     let (app, effects) = App::new_with_channel(start, Some(channel));
-    let answers = crate::folder_answers::FolderAnswers::new(folders.roots.clone());
     let (heard, answered) = std::sync::mpsc::channel();
-    let hears = answer_heard(&heard, &wake);
+    let wakes = Arc::clone(&wake);
+    let answers = crate::folder_answers::FolderAnswers::new(folders.roots.clone(), move |folder, answer| {
+        if heard.send((folder, answer)).is_ok() {
+            wakes();
+        }
+    });
     let opened: Vec<PathBuf> = effects.iter().filter_map(|effect| match effect {
         AppEffect::Campaign(_, CampaignEffect::Open { path, .. }) => path.parent().map(std::path::Path::to_owned),
         _ => None,
     }).collect();
     let content = [&effective_folders.game, &effective_folders.user].into_iter().flatten().cloned().collect::<Vec<_>>();
-    answers.ask(content.iter().cloned().chain(effective_folders.recordings.clone()).chain(opened.iter().cloned()), false, &hears);
+    answers.ask(content.iter().cloned().chain(effective_folders.recordings.clone()).chain(opened), false);
     dashboard_base::stamps::ended("startup: settings & pages", settings_began);
     let settings = app.settings().value();
     let system_reduced = crate::style::system_reduced_motion();
@@ -132,7 +136,8 @@ pub(super) fn prepare(
     recorder_forms::local_cache::set_cache_root(folders.content_cache.join("form-cache"));
     content_reader_layers::set_hash_cache_dir(folders.content_cache.clone());
     let held = in_reach(effective_folders.clone(), &answers);
-    content_reader_layers::set_install_dirs(held.game.unwrap_or_default(), held.user.unwrap_or_default());
+    let prepared = (held.game.unwrap_or_default(), held.user.unwrap_or_default());
+    content_reader_layers::set_install_dirs(prepared.0.clone(), prepared.1.clone());
     for effect in effects {
         match effect {
             AppEffect::Library(LibraryEffect::List { token, folder }) => {
@@ -149,6 +154,7 @@ pub(super) fn prepare(
             }
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
                 let (entry, control) = make_opening(token, &wake);
+                let (prepared, opened_with) = (prepared.clone(), Arc::clone(&entry.content));
                 if let Some(previous) = opening.insert(role, entry) {
                     previous.cancel.store(true, std::sync::atomic::Ordering::Release);
                 }
@@ -189,13 +195,17 @@ pub(super) fn prepare(
                     &mut pool,
                     answers.holds_up(&path),
                     move || {
-                        content_answers.settle(crate::folder_answers::OPENING_WAITS, |folder| [&wanted.game, &wanted.user].into_iter().flatten().any(|content| content == folder));
-                        let held = in_reach(wanted.clone(), &content_answers);
-                        if (&held.game, &held.user) == (&wanted.game, &wanted.user) {
-                            content_reader_layers::set_install_dirs(held.game.clone().unwrap_or_default(), held.user.clone().unwrap_or_default());
+                        let cancelled = || control.cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
+                        if !cancelled() {
+                            content_answers.settle(crate::folder_answers::OPENING_WAITS, |folder| [&wanted.game, &wanted.user].into_iter().flatten().any(|content| content == folder));
+                        }
+                        let cancelled = cancelled();
+                        let held = in_reach(wanted, &content_answers);
+                        if !cancelled {
+                            content_reader_layers::replace_install_dirs(&prepared, (held.game.clone().unwrap_or_default(), held.user.clone().unwrap_or_default()));
+                            let _ = opened_with.set(content_reader_layers::install_dirs());
                         }
                         let mut art_folders = art_guard.and_then(|guard| Some((held.game?, held.user?, cache, guard)));
-                        let cancelled = control.cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
                         let result = if cancelled {
                             Err("The recording open was cancelled.".to_owned())
                         } else {
@@ -259,7 +269,7 @@ pub(super) fn prepare(
         wake,
         pipeline_cache_bytes,
         answers,
-        answered: (heard, answered),
+        answered,
     })
 }
 
@@ -442,6 +452,7 @@ pub(super) fn assemble(
         wake,
         lane: crate::lane::Lane::default(),
         published: Arc::default(),
+        map_made_with: None,
         answers,
         answered,
         opening,

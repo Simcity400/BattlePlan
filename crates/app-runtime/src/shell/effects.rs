@@ -21,12 +21,14 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 })
                 .flatten();
             let control = shell.begin_opening(role, token);
+            let opened_with = shell.opening.get(&role).map(|entry| Arc::clone(&entry.content)).unwrap_or_default();
             let apart = shell.answers.holds_up(&path);
             run_where(&mut shell.pool, apart, move || {
                 let cancelled = control.cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
                 let result = if cancelled {
                     Err("The recording open was cancelled.".to_owned())
                 } else {
+                    let _ = opened_with.set(content_reader_layers::install_dirs());
                     replace.and_then(|replace| io::open_watched_immediate(&path, &joins, || match replace {
                         Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
                         None => Ok(()),
@@ -51,12 +53,14 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::Campaign(role, CampaignEffect::Follow { token, path, joins }) => {
             let control = shell.begin_opening(role, token);
+            let opened_with = shell.opening.get(&role).map(|entry| Arc::clone(&entry.content)).unwrap_or_default();
             shell.pool.run(
                 move || {
                     let cancelled = control.cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
                     let result = if cancelled {
                         Err("The recording open was cancelled.".to_owned())
                     } else {
+                        let _ = opened_with.set(content_reader_layers::install_dirs());
                         io::reopen_immediate(&path, &joins)
                     };
                     Done::Opened { role, token, result: result.map(|(recording, reader)| Box::new((recording, Arc::new(reader), None, None))).map_err(unopened(&path)) }
@@ -146,6 +150,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             shell.lent = None;
             shell.ask_folders(true);
             let folders = shell.map_folders();
+            shell.map_made_with = Some(folders.clone());
             let holder = shell.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
             let made = match holder.map(|reader| reader.map_source()).transpose() {
                 Ok(source) => {
@@ -232,12 +237,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::CheckFolders { token, folders } => {
             shell.ask_folders(true);
-            let answers = shell.answers.clone();
-            let (roots, protection) = (shell.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, shell.app.session()).knowing(&answers));
-            shell.saves.run_named("chosen folder".to_owned(), move || {
-                answers.settle(crate::folder_answers::ANSWERS_WITHIN, |folder| protection.folders.iter().chain(&protection.recordings).any(|chosen| chosen == folder));
-                Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) }))
-            }, move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
+            shell.check_folders(token, folders);
         }
         AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document, None),
         AppEffect::Export(effect) => shell.export_effect(effect, queue),

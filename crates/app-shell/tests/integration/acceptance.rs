@@ -4858,6 +4858,32 @@ fn a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_a
     assert_eq!(shared(&run).user, Some(chosen), "saving again keeps the folder");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_reached_over_the_network_that_holds_the_data_is_refused_when_chosen_and_set_aside_when_saved() {
+    use std::path::{Component, Prefix};
+    app_shell::install();
+    let run = Run::new("network-alias");
+    let mut parts = run.dir.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else { panic!("a test folder on a drive: {}", run.dir.display()) };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else { panic!("a test folder on a drive: {}", run.dir.display()) };
+    let alias = Path::new(&format!(r"\\localhost\{}$\", char::from(drive))).join(parts.filter(|part| matches!(part, Component::Normal(_))).collect::<PathBuf>());
+    if !alias.is_dir() {
+        eprintln!("this computer does not share its own drives, so {} cannot be asked", alias.display());
+        return;
+    }
+    let answered = || vec![frames(2), json!({ "wait": 500 }), frames(2), json!("settle"), frames(2)];
+    let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Recordings Folder", &alias.to_string_lossy()), answered()]), &[]);
+    assert_ne!(end["app"]["settings"]["folders"]["recordings"], json!(alias), "the folder is not taken: {:#}", end["app"]["settings"]["folders"]);
+    assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
+
+    share_folders(&run, Some(&alias), None);
+    let end = run.play(script([answered()]), &[]);
+    assert!(notices(&end).iter().any(|text| text.contains(app_state::app::SET_ASIDE)), "the same folder, saved earlier, is set aside: {:?}", notices(&end));
+    assert_eq!((&end["app"]["library"]["state"], &end["library"]["watching"]), (&json!("no-folder"), &Value::Null), "and nothing is read from it");
+    assert_eq!(shared(&run).recordings, Some(alias), "the saved setting itself is left as it was");
+}
+
 #[test]
 fn a_saved_folder_found_to_hold_the_data_after_the_start_is_set_aside_then() {
     app_shell::install();
