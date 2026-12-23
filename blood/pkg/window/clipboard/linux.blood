@@ -1,0 +1,62 @@
+/// A file on the clipboard of Linux: the list of addresses that file managers pass around. Another program asks for it when
+/// it pastes, so the text stays in memory until something else is copied.
+namespace window.clipboard
+
+/// The bytes that go into an address as they are; the Rust app's clipboard library wrote every other one as `%` and two digits.
+priv fn plain(byte: u8) -> bool {
+    byte > 0x20 && byte < 0x7f && !(byte == '#' || byte == ';' || byte == '?' || byte == '[' || byte == ']' || byte == '"' || byte == '%'
+        || byte == '<' || byte == '>' || byte == '\\' || byte == '^' || byte == '`' || byte == '{' || byte == '|' || byte == '}')
+}
+
+/// `file://` and the path.
+pub fn address(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("file://")
+    for byte in std.bytes.of_str(path) {
+        if plain(byte) { out.push_byte(byte) } else {
+            let digits: [u8] = "0123456789ABCDEF"
+            out.push_byte('%')
+            out.push_byte(digits[(byte >> 4u8).to_u64()])
+            out.push_byte(digits[(byte & 15).to_u64()])
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub shareable extern service Files {
+    @target(os = "linux") fn real_path(path: std.ffi.CStr, room: u64) -> Option<std.ffi.CStr> = "realpath"
+    @target(os = "linux") fn free(memory: u64) = "free"
+}
+
+/// The path without links and detours. `.None` when there is no such file.
+priv fn resolved(path: str) -> Option<str> needs { Files } {
+    if !(std.os.target() is .Linux) { return .None }
+    provide { std.mem.Arena } {
+        let .Some(found) = Files.real_path(window.sdl.text(path), 0) else { return .None }
+        let full = (try found.to_str()).ok()
+        Files.free(found.as_ptr())
+        full
+    }
+}
+
+priv fn set_file_on_linux(path: str) needs { window.System } fails { window.Failed } {
+    let .Some(full) = resolved(path) else { fail window.Failed { why: "$path could not be opened" } }
+    let kept = window.sdl.keep_text(address(full))
+    provide { std.mem.Arena } {
+        if !window.sdl.Sdl.offer_clipboard(window.Callbacks.pasted(), window.Callbacks.copied_over(), kept, [c"text/uri-list"], 1) {
+            window.sdl.Sdl.free(kept)
+            fail window.Failed { why: window.sdl.why() }
+        }
+    }
+}
+
+/// Another program pastes. The answer is the address of the text and its length.
+@c_fn("window_pasted")
+pub fn pasted(kept: u64, _kind: u64, size: u64) -> u64 {
+    provide { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(size).write(window.sdl.text_at(kept).len()) }
+    kept
+}
+
+/// Something else was copied.
+@c_fn("window_copied_over")
+pub fn copied_over(kept: u64) { provide { window.sdl.Sdl } { window.sdl.Sdl.free(kept) } }

@@ -171,6 +171,11 @@ pub shareable extern service Sdl {
     fn copy_numbers(@ptr mut to: [u32], from: std.ffi.MutPtr<u32>, bytes: u64) = "SDL_memcpy"
     fn copy_mode(mut to: DisplayMode, from: std.ffi.Ptr<DisplayMode>, bytes: u64) = "SDL_memcpy"
     fn is_main_thread() -> bool = "SDL_IsMainThread"
+    /// Calls it with `user` at once when this is the main thread.
+    fn run_on_main_thread(function: std.ffi.CFn<u64>, user: u64, wait: bool) -> bool = "SDL_RunOnMainThread"
+    /// 0 when there is none.
+    fn load_library(name: std.ffi.CStr) -> u64 = "SDL_LoadObject"
+    fn library_function(library: u64, name: std.ffi.CStr) -> u64 = "SDL_LoadFunction"
 
     /// `filter` gets `user` and the event; `false` keeps the event out of the queue. It runs on the thread that pushes.
     fn set_filter(filter: Option<std.ffi.CFn<|u64, std.ffi.Ptr<Event>| -> bool>>, user: u64) = "SDL_SetEventFilter"
@@ -238,6 +243,8 @@ pub shareable extern service Sdl {
     fn driver() -> Option<std.ffi.CStr> = "SDL_GetCurrentVideoDriver"
 
     fn set_clipboard(text: std.ffi.CStr) -> bool = "SDL_SetClipboardText"
+    /// `give` gets `user`, the kind of data and where to put its length, and answers with the data; `done` ends it.
+    fn offer_clipboard(give: std.ffi.CFn<u64>, done: std.ffi.CFn<u64>, user: u64, @ptr kinds: [std.ffi.CStr], count: u64) -> bool = "SDL_SetClipboardData"
     /// Owned by the caller, who gives it to `free`.
     fn clipboard() -> Option<std.ffi.CStr> = "SDL_GetClipboardText"
 

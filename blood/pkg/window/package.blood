@@ -19,10 +19,12 @@ Package {
             "CreateFileW", "GetFinalPathNameByHandleW", "GetTickCount",
             "CreateEventW", "SetEvent", "ResetEvent", "WaitForMultipleObjects", "ReadDirectoryChangesW", "GetOverlappedResult", "CancelIoEx",
             "RtlMoveMemory",
-            "inotify_init1", "inotify_add_watch", "eventfd", "eventfd_write", "poll", "read", "close", "__errno_location",
+            "inotify_init1", "inotify_add_watch", "eventfd", "eventfd_write", "poll", "read", "close", "__errno_location", "realpath", "free",
             "ImmAssociateContextEx", "DwmSetWindowAttribute", "RegGetValueW",
         ]
         common: Link { c_sources: ["native/elsewhere.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+        // libs/sdl3-linux.sh builds the first. SDL loads the desktop's own libraries when it runs.
+        linux: Link { lib_dirs: ["native/sdl-linux", "native/accesskit"], libs: ["SDL3", "accesskit", "m", "dl", "pthread", "gcc_s"] }
         windows: Link {
             lib_dirs: ["native/sdl", "native/accesskit"]
             libs: ["SDL3", "user32", "gdi32", "shell32", "comctl32", "imm32", "dwmapi", "advapi32", "ole32", "accesskit", "bcrypt", "ntdll", "uiautomationcore", "userenv", "ws2_32", "oleaut32"]

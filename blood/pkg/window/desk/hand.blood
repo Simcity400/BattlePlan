@@ -106,10 +106,9 @@ priv fn Hand.carry_out(mut hand: Hand, move ask: window.Ask) needs { window.Syst
         .Maximise(id) => { if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.maximize(hand.windows[at].handle) } }
         .Restore(id) => { if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.restore(hand.windows[at].handle) } }
         .FullScreen { window: id, on } => { if hand.find(id) is .Some(at) { hand.full_screen(at, on) } }
-        .Drag(id) => hand.drag(id, 2)
-        .DragEdge { window: id, edge } => hand.drag(id, match edge {
-            .West => 10, .East => 11, .North => 12, .NorthWest => 13, .NorthEast => 14, .South => 15, .SouthWest => 16, .SouthEast => 17
-        })
+        .Drag(id) => hand.drag(id, .None)
+        .DragEdge { window: id, edge } => hand.drag(id, .Some(edge))
+        .Click { window: id, at: place } => hand.click(id, place)
         .Point { window: id, cursor } => hand.point(id, cursor)
         .Hold { window: id, on } => hand.hold(id, on)
         .Write { window: id, at: caret } => { if hand.find(id) is .Some(at) { hand.write(at, caret) } }
@@ -138,7 +137,6 @@ priv fn Hand.carry_out(mut hand: Hand, move ask: window.Ask) needs { window.Syst
             hand.left = true
             wake()
         }
-        _ => {}
     }
 }
 
@@ -261,9 +259,36 @@ priv fn Hand.close_window(mut hand: Hand, at: u64) needs { window.System } {
     hand.tell(.Closed(id))
 }
 
-priv fn Hand.drag(hand: Hand, id: window.Id, part: u64) needs { window.System } {
+/// The system moves the window, or the edge, with the pointer from here on.
+priv fn Hand.drag(hand: Hand, id: window.Id, edge: Option<window.Edge>) needs { window.System } {
     let .Some(at) = hand.find(id) else { return }
-    if std.os.target() is .Windows { window.win32.drag(hand.windows[at].native, part, hand.windows[at].frame) }
+    if std.os.target() is .Windows {
+        let part: u64 = if edge is .Some(edge) {
+            match edge { .West => 10, .East => 11, .North => 12, .NorthWest => 13, .NorthEast => 14, .South => 15, .SouthWest => 16, .SouthEast => 17 }
+        } else { 2 }
+        window.win32.drag(hand.windows[at].native, part, hand.windows[at].frame)
+    } else {
+        let direction: i64 = if edge is .Some(edge) {
+            match edge { .NorthWest => 0, .North => 1, .NorthEast => 2, .East => 3, .SouthEast => 4, .South => 5, .SouthWest => 6, .West => 7 }
+        } else { 8 }
+        if on_x11(hand.windows[at].handle, .Drag { direction }) is .Some(why) { hand.refuse("Drag", why) }
+    }
+}
+
+priv fn Hand.click(hand: Hand, id: window.Id, place: window.Place) needs { window.System } {
+    let .Some(at) = hand.find(id) else { return }
+    if std.os.target() is .Windows {
+        let there = ((place.x.to_u32() & 0xffff) | ((place.y.to_u32() & 0xffff) << 16u32)).to_i64()
+        // Moved, down with the left button held, up.
+        for (message, held) in [(0x200u32, 0u64), (0x201u32, 1u64), (0x202u32, 0u64)] {
+            if window.win32.Win32.post(hand.windows[at].native, message, held, there) == 0 { return hand.refuse("Click", window.win32.error()) }
+        }
+        return
+    }
+    if wayland() {
+        return hand.refuse("Click", "os-click has no native driver on Wayland, which gives a client no way to post input to its own window; run the windowed script under X11 (DISPLAY set, WAYLAND_DISPLAY unset)")
+    }
+    if on_x11(hand.windows[at].handle, .Click { x: place.x, y: place.y }) is .Some(why) { hand.refuse("Click", why) }
 }
 
 priv fn Hand.pick(hand: Hand, ticket: u64, move pick: window.dialog.Pick) needs { window.System } {

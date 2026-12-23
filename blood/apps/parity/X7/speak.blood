@@ -40,12 +40,11 @@ priv fn speak(file: str, asks: std.sync.Channel<window.Ask>, told: std.sync.Chan
     let text = std.sys.Fs.read_text(file) ?? ""
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
     bell.ask(asks, .Open { window: MAIN, wish })
-    let _ = opened(told, false)
     bell.ask(asks, .Show(MAIN))
-    settle(told, false)
-    say("ready")
+    // Windows itself may look at a window as soon as it is there, so nothing that is told may be left out.
     while (try told.recv()).ok() is .Some(next) {
         match next {
+            .Opened { .. } => say("ready")
             .ReaderCame(_) => {
                 say("a reader came")
                 bell.ask(asks, .Speak { window: MAIN, tree: tree_of(text) })

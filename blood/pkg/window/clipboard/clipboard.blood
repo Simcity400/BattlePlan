@@ -14,7 +14,7 @@ pub fn set_text(text: str) -> bool needs { window.sdl.Sdl } {
 
 /// The file itself, for the file manager to paste.
 pub fn set_file(path: str) needs { window.System } fails { window.Failed } {
-    if !(std.os.target() is .Windows) { fail window.Failed { why: "not yet" } }
+    if !(std.os.target() is .Windows) { return set_file_on_linux(path)? }
     let .Some(full) = window.win32.full_path(path) else { fail window.Failed { why: "$path could not be opened" } }
     // `DROPFILES`: 20 bytes that say wide texts follow, the path with its zero, and one more zero for the end of the list.
     let bytes = std.bytes.Bytes.new()

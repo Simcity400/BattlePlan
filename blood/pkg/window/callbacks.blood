@@ -12,8 +12,11 @@ pub shareable extern service Callbacks {
     @c_symbol("window_reader_left") fn reader_left() -> std.ffi.CFn<u64>
     @c_symbol("window_reader_asks") fn reader_asks() -> std.ffi.CFn<u64>
     @c_symbol("window_reader_gets") fn reader_gets() -> std.ffi.CFn<u64>
+    @c_symbol("window_on_x11") fn on_x11() -> std.ffi.CFn<u64>
+    @c_symbol("window_pasted") fn pasted() -> std.ffi.CFn<u64>
+    @c_symbol("window_copied_over") fn copied_over() -> std.ffi.CFn<u64>
     @c_symbol("window_dialog") fn dialog() -> std.ffi.CFn<u64>
 }
 
 /// Everything this package needs of the system. `main` provides it.
-pub bundle System = { window.sdl.Sdl, window.win32.Win32, window.access.Kit, Callbacks }
+pub bundle System = { window.sdl.Sdl, window.win32.Win32, window.access.Kit, window.clipboard.Files, Callbacks }

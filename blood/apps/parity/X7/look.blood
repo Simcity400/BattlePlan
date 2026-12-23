@@ -6,16 +6,16 @@ namespace parity_x7
 pub struct ThreadState { pub size: u32 = 72, pub flags: u32 = 0, pub windows: [u64; 6] = [0; 6], pub caret: [i32; 4] = [0; 4] }
 
 pub shareable extern service Look {
-    @target(os = "windows") fn thread_of(window: u64, process: u64) -> u32 = "GetWindowThreadProcessId"
-    @target(os = "windows") fn thread_state(thread: u32, mut state: ThreadState) -> i32 = "GetGUIThreadInfo"
-    @target(os = "windows") fn frame(window: u64, what: u32, mut area: window.win32.Rect, size: u32) -> i32 = "DwmGetWindowAttribute"
-    @target(os = "windows") fn affinity(window: u64, mut affinity: u32) -> i32 = "GetWindowDisplayAffinity"
-    @target(os = "windows") fn zoomed(window: u64) -> i32 = "IsZoomed"
-    @target(os = "windows") fn iconic(window: u64) -> i32 = "IsIconic"
-    @target(os = "windows") fn visible(window: u64) -> i32 = "IsWindowVisible"
-    @target(os = "windows") fn module(@ptr name: Option<[u16]>) -> u64 = "GetModuleHandleW"
-    @target(os = "windows") fn find(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
-    @target(os = "windows") fn protect(at: u64, bytes: u64, how: u32, mut before: u32) -> i32 = "VirtualProtect"
+    fn thread_of(window: u64, process: u64) -> u32 = "GetWindowThreadProcessId"
+    fn thread_state(thread: u32, mut state: ThreadState) -> i32 = "GetGUIThreadInfo"
+    fn frame(window: u64, what: u32, mut area: window.win32.Rect, size: u32) -> i32 = "DwmGetWindowAttribute"
+    fn affinity(window: u64, mut affinity: u32) -> i32 = "GetWindowDisplayAffinity"
+    fn zoomed(window: u64) -> i32 = "IsZoomed"
+    fn iconic(window: u64) -> i32 = "IsIconic"
+    fn visible(window: u64) -> i32 = "IsWindowVisible"
+    fn module(@ptr name: Option<[u16]>) -> u64 = "GetModuleHandleW"
+    fn find(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn protect(at: u64, bytes: u64, how: u32, mut before: u32) -> i32 = "VirtualProtect"
 }
 
 pub fn facts(handle: u64) -> str needs { window.System, Look } {

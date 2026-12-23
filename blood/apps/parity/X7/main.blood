@@ -21,7 +21,7 @@ pub fn main() -> u8 {
         if what == "names" { return names() }
         if what == "sound" { return sound(if given.len() > 1 { .Some(given[1].clone()) } else { .None }) }
         if what == "headers" { headers(); return 0 }
-        provide { std.Unsafe } { focus_within_the_thread() }
+        if std.os.target() is .Windows { provide { std.Unsafe } { focus_within_the_thread() } }
         let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
         let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
         let code: u8 = 1
@@ -64,6 +64,8 @@ priv fn work_of(
             settle(told, false)
             bell.ask(asks, .CopyFile(given[1].clone()))
             settle(told, true)
+            // On Linux the text is ours to give for as long as somebody may paste it.
+            if !(std.os.target() is .Windows) { for _ in 0..6 { settle(told, true) } }
         }
         _ => say("nothing to do")
     }
@@ -71,9 +73,9 @@ priv fn work_of(
     0
 }
 
-/// Takes everything until nothing came for a fifth of a second.
+/// Takes everything until nothing came for half a second.
 priv fn settle(told: std.sync.Channel<window.Told>, loud: bool) needs { std.sys.Stdio } {
-    while (told.recv_timeout(200_000_000)).ok() is .Some(next) { if loud { say(told_text(next)) } }
+    while (told.recv_timeout(500_000_000)).ok() is .Some(next) { if loud { say(told_text(next)) } }
 }
 
 /// Waits until the window is open. Its handle on Windows.
@@ -95,7 +97,7 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
     bell.ask(asks, .Open { window: MAIN, wish })
     let handle = opened(told, loud)
     settle(told, loud)
-    say(facts(handle))
+    if std.os.target() is .Windows { say(facts(handle)) }
     for step in ["open", "show", "resize", "place", "maximise", "restore", "minimise", "to front", "full screen", "window again", "maximise again", "full screen from maximised", "maximised again"] {
         say("-- $step")
         match step {
@@ -111,7 +113,7 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
             _ => {}
         }
         settle(told, loud)
-        say(facts(handle))
+        if std.os.target() is .Windows { say(facts(handle)) }
     }
 }
 
@@ -201,7 +203,7 @@ priv fn overlay(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<windo
     let (handle, whole): (u64, window.Size) = (0, size)
     while (told.recv_timeout(2_000_000_000)).ok() is .Some(next) {
         match next {
-            .Opened { window: CONTROLS, native: .Windows { window: at, .. }, shape } => {
+            .Opened { window: id, native: .Windows { window: at, .. }, shape } if id == CONTROLS => {
                 handle = at
                 whole = shape.size
                 break
@@ -218,17 +220,17 @@ priv fn overlay(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<windo
     bell.ask(asks, .Paint { window: CONTROLS, picture: window.Picture { whole, part: all, bytes: [0u8 for _ in 0..whole.width.to_u64() * whole.height.to_u64() * 4] } })
     say("whole ${not_refused(told)}")
     let part = window.Area { x: 100, y: 200, width: 64, height: 32 }
-    bell.ask(asks, .Paint { window: CONTROLS, picture: window.Picture { whole, part, bytes: [0x80u8 for _ in 0..64 * 32 * 4] } })
+    bell.ask(asks, .Paint { window: CONTROLS, picture: window.Picture { whole, part, bytes: [0x80u8 for _ in 0..8192u64] } })
     say("part ${not_refused(told)}")
     say("painted: ${cover_facts(handle, below)}")
     let outside = window.Area { x: whole.width.to_i32() - 10, y: 0, width: 64, height: 32 }
-    bell.ask(asks, .Paint { window: CONTROLS, picture: window.Picture { whole, part: outside, bytes: [0x80u8 for _ in 0..64 * 32 * 4] } })
+    bell.ask(asks, .Paint { window: CONTROLS, picture: window.Picture { whole, part: outside, bytes: [0x80u8 for _ in 0..8192u64] } })
     if not_refused(told) { say("A PART OUTSIDE WAS TAKEN") }
 }
 
 priv fn not_refused(told: std.sync.Channel<window.Told>) -> bool {
     let fine = true
-    while (told.recv_timeout(300_000_000)).ok() is .Some(next) { if next is .Refused { .. } { fine = false } }
+    while (told.recv_timeout(500_000_000)).ok() is .Some(next) { if next is .Refused { .. } { fine = false } }
     fine
 }
 

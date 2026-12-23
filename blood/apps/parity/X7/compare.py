@@ -1,0 +1,134 @@
+"""Runs every comparison of unit X7 on Windows: python compare.py BLOOD RUST WORK [CASE ..]
+
+BLOOD is `x7.exe`, RUST is `window-oracle.exe`, WORK a folder for what both print. Nothing appears on the screen and the
+user's clipboard, focus and taskbar are left alone. A difference that is meant stands in ALLOWED with its reason; any other one
+is printed, and the program then answers 1.
+"""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+PYTHON = [sys.executable]
+FULL = {"full screen", "full screen from maximised", "maximised again"}
+# case, what differs, why it is meant
+ALLOWED = [
+    ("shapes, popout", "extended style 0x10", "SDL takes dropped files through OLE, winit through WM_DROPFILES, which needs this bit"),
+    ("shapes, popout", "three steps around full screen", "winit leaves the first row empty and cuts the last, and covers only the free part of the screen when the window was maximised; ours covers the screen and comes back maximised"),
+    ("overlay", "styles and both paints", "winit's set_visible takes the layered style away that the app has just given its window, so Windows refuses each of the app's paints (error 87); the Rust lines are read as what its source asks for"),
+    ("tray", "one more line at the end", "ours takes the icon away; the Rust program of the comparison ends without doing so"),
+    ("reader", "class name, password as dots, a combo box that can be opened", "SDL's window class and the newer AccessKit of its C library"),
+]
+
+
+def printed(command):
+    ran = subprocess.run(command, capture_output=True, timeout=120)
+    return ran.stdout.decode("utf-8", "replace").replace("\r\n", "\n").splitlines()
+
+
+def shapes(lines):
+    out, step = [], ""
+    for line in lines:
+        if line.startswith("-- "):
+            step = line[3:]
+        elif step in FULL:
+            # Only that the window covers the whole screen, and that it is maximised again afterwards.
+            line = "covers the screen" if step != "maximised again" and "window 0,0 " in line else f"zoomed {re.search(r'zoomed (.)', line)[1]}" if step == "maximised again" else line
+        else:
+            line = re.sub(r"(style \w+) (\w+)", lambda found: f"{found[1]} {int(found[2], 16) & ~0x10:x}", line)
+        out.append(line)
+    return out
+
+
+def overlay(lines):
+    """The Rust lines as the app's source means them: layered, no place in the taskbar, never active, and painted."""
+    out = []
+    for line in lines:
+        line = line.replace('Err("The parameter is incorrect. (os error 87)")', "true").replace("Ok(())", "true")
+        found = re.search(r"style (\w+) (\w+)", line)
+        if found:
+            style, extended = int(found[1], 16) & ~0x10000, int(found[2], 16)
+            line = line.replace(found[0], f"style {style:x} {(extended if extended & 0x80000 else extended | 0x8080080) & ~0x10:x}")
+        out.append(line)
+    return out
+
+
+def tray(lines):
+    lines = [re.sub(r"Toggle\(Some\(Area \{ x: (-?\d+), y: (-?\d+), width: (\d+), height: (\d+) \}\), \d+\)", r"Toggle \1,\2 \3x\4", line) for line in lines]
+    return lines[:-1] if lines and lines[-1].startswith("icon 2 ") else lines
+
+
+def reader(lines):
+    out = []
+    for line in lines:
+        line = re.sub(r"class '(Window Class|SDL_app)'", "class (window)", line)
+        line = re.sub(r"\| Value '(typed text|•{10})'", "| Value (typed text)", line) if "PasswordInput" in line else line
+        out.append(line.replace(" | ExpandCollapse Collapsed", "") if line.lstrip().startswith("ComboBox") else line)
+    return out
+
+
+def names(lines):
+    return sorted(lines, key=lambda line: int(line.split()[0]))
+
+
+def missing(lines):
+    """A refusal, in the words of either."""
+    return ["refused" if "refused CopyFile" in line else line for line in lines]
+
+
+def cases(work):
+    clip, pick = work / "clip", work / "pick"
+    (clip / "Ordner mit Übung").mkdir(parents=True, exist_ok=True)
+    (clip / "film.mp4").write_text("a")
+    odd = clip / "Ordner mit Übung" / "Straße 日本 😀.mp4"
+    odd.write_text("b")
+    (pick / "folder").mkdir(parents=True, exist_ok=True)
+    (pick / "there.json").write_text("{}")
+    (pick / "film.txt").write_text("x")
+    hidden = [*PYTHON, str(HERE / "apart.py")]
+    yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys"], ["keys"], None
+    yield "shapes", hidden, ["shapes"], ["shapes"], shapes
+    yield "popout", hidden, ["popout"], ["popout"], shapes
+    yield "names", [], ["names"], ["names"], names
+    yield "overlay", hidden, ["overlay"], ["overlay"], overlay
+    yield "tray", [*PYTHON, str(HERE / "tray.py")], ["tray", str(work)], ["tray"], tray
+    for name, path in [("a file", clip / "film.mp4"), ("a folder", clip / "Ordner mit Übung"), ("an odd path", f"{clip}\\Ordner mit Übung\\..\\Ordner mit Übung/{odd.name}"), ("no file", clip / "missing.mp4")]:
+        yield f"clip, {name}", [*PYTHON, str(HERE / "clip.py")], ["copy", str(path)], ["copy", str(path)], lambda lines: [line for line in missing(lines) if line != "refused"]
+    for answer, given in [
+        ("cancel", ["file", "Choose A Theme", "json"]), (str(pick / "there.json"), ["file", "Choose A Theme", "json"]), (str(pick / "film.txt"), ["any", "Choose A Program"]),
+        *[(str(pick / name), ["save", "Export Theme", "json", "Page 1.json"]) for name in ("new", "there", "new.txt", "new.mine")],
+        ("ok", ["folder", "Choose A Folder", str(pick / "folder")]), ("cancel", ["folder", "Choose A Folder", str(pick / "missing")]),
+    ]:
+        yield f"pick, {given[0]}, {Path(answer).name}", [*PYTHON, str(HERE / "pick.py"), answer], ["pick", *given], ["pick", *given], None
+    yield "reader", [*PYTHON, str(HERE / "reader.py")], ["speak", str(HERE / "tree.txt")], ["speak", str(HERE / "tree.txt")], reader
+
+
+def main(arguments):
+    blood, rust, work = (str(Path(argument).resolve()) for argument in arguments[:3])
+    wanted, work = arguments[3:], Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    subprocess.run([rust, "icons", str(work)], check=True)
+    sys.stdout.reconfigure(encoding="utf-8")
+    compared = differ = count = 0
+    for name, runner, ours, theirs, even in cases(work):
+        if wanted and name.split(",")[0] not in wanted:
+            continue
+        sides = [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]
+        for side, lines in zip(("rust", "blood"), sides):
+            (work / f"{re.sub(r'[^a-z0-9]+', '-', name.lower())}.{side}.txt").write_text("\n".join(lines), encoding="utf-8")
+        left, right = (even(lines) if even else lines for lines in sides)
+        wrong = [(at, a, b) for at, (a, b) in enumerate(zip(left + [""] * (len(right) - len(left)), right + [""] * (len(left) - len(right)))) if a != b]
+        # A side that says nothing would agree with another that says nothing.
+        if not left:
+            wrong.append((0, "the Rust program printed nothing", ""))
+        count, compared, differ = count + 1, compared + len(left), differ + len(wrong)
+        print(f"{name}: {len(left)} lines, {len(wrong)} differ")
+        for at, a, b in wrong[:3]:
+            print(f"  line {at + 1}\n    rust  {a[:300]}\n    blood {b[:300]}")
+    print(f"X7: {count} cases, {compared} lines compared, {differ} differ")
+    return 1 if differ or not count else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
