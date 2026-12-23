@@ -323,7 +323,7 @@ fn push_sea_ways(mut out: std.bytes.Bytes, ground: Ground, port: Map<u32, u32>, 
         out.push_str("zones $from $to | ${show(answer)}\n")
     }
     let ports: std.BTreeMap<u32, u32> = std.BTreeMap.new()
-    port.for_each { from, sea => ports.insert(from, sea) }
+    for at in 0..harbours.len() { ports.insert(harbours[at], match at % 40 { 0 => harbours[at], 1 => 99_999, _ => port.get_cloned(harbours[at]) ?? 0 }) }
     let distances = content.units.naval_path.Distances.new(ground.geometry, ports)
     for _ in 0..120 {
         let from = if random.below(4) == 0 { ids[random.below(ids.len())] } else { harbours[random.below(harbours.len())] }

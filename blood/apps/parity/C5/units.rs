@@ -365,8 +365,10 @@ fn sea_ways(out: &mut String, map: &Map, port: &BTreeMap<u32, u32>, ids: &[u32],
         let answer = naval_path::region_reaches(&edges, &map.sea, from, to, |rule| match mixed(turn, 1, rule.len() as u64, 0) % 9 { 0 => Err(format!("{rule} is unknown")), x => Ok(x % 2 == 0) });
         writeln!(out, "zones {from} {to} | {}", show(&answer)).unwrap();
     }
-    let mut distances = naval_path::Distances::new(&map.geometry, port);
+    // Some harbours open to no sea, or to a place that is on no map.
     let harbours: Vec<u32> = port.keys().copied().collect();
+    let ports: BTreeMap<u32, u32> = port.iter().enumerate().map(|(at, (from, sea))| (*from, match at % 40 { 0 => *from, 1 => 99_999, _ => *sea })).collect();
+    let mut distances = naval_path::Distances::new(&map.geometry, &ports);
     for _ in 0..120 {
         let from = if random.below(4) == 0 { ids[random.below(ids.len())] } else { harbours[random.below(harbours.len())] };
         let answers: Vec<String> = (0..60).map(|_| { let to = if random.below(3) == 0 { ids[random.below(ids.len())] } else { harbours[random.below(harbours.len())] }; shown(distances.distance(&map.graph, &map.geometry, from, to), |far| far.to_string()) }).collect();

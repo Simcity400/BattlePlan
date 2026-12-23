@@ -242,6 +242,11 @@ fn saved(random: &mut Random) -> Vec<Vec<u8>> {
     let graphics = names(serde_json::to_string(&MapGraphics::default()).unwrap());
     let audio: Vec<String> = names(serde_json::to_string(&MapAudio::default()).unwrap()).into_iter().filter(|name| name != "units").collect();
     let mut texts: Vec<Vec<u8>> = ["", "{}", " { } ", "[]", "null", "{\"$global\":{}}", "{\"$global\":null}", "{\"a\":{},\"a\":{}}", "{\"a\":{\"graphics\":{}}} x", "{\"\\u0024global\":{\"graphics\":{\"water\":false}}}", "\u{feff}{}", "{\"a\":{\"visualMods\":[]}}", "{\"a\":{\"visualMods\":null}}", "{\"a\":{\"visualMods\":[{\"id\":\"\",\"name\":\"\"}]}}"].iter().map(|text| text.as_bytes().to_vec()).collect();
+    // Every number that a limit is near.
+    for value in ["-1", "0", "1", "2", "3", "4", "5", "8", "16", "255", "256", "1e1", "2.5", "null", "\"2\""] {
+        for (part, name) in [("graphics", "textureQuality"), ("graphics", "samples"), ("audio", "master"), ("audio", "music")] { texts.push(format!("{{\"$$global\":{{\"{part}\":{{\"{name}\":{value}}}}}}}").into_bytes()); }
+    }
+    for value in ["-0.0", "-0.001", "99.99999", "100", "100.00001", "1e39", "1e-50"] { texts.push(format!("{{\"00ff\":{{\"audio\":{{\"voice\":{value}}}}}}}").into_bytes()); }
     for turn in 0..3_000 {
         let wrong = turn % 3 == 0;
         let mut entries = Vec::new();

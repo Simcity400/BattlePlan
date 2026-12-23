@@ -89,6 +89,41 @@ BROKEN = {
 MARKS = [b"{", b"}", b"=", b'"', b"#", b"\n", b" ", b"-1", b"0.5", b"@x", b"yes", b"\xff", b"abc", b"} }", b'name = "a"', b"\0"]
 
 
+# A raid with every field and with fields that are none, and one that comes twice.
+MADE_RAIDS = b"""types = {
+	made_raid = {
+		days_to_prepare = 7 days_re_enable = 3 category = air_raids custom_map_icon = GFX_made custom_terrain_icon = GFX_x command_power = 1.5 nuke_type = nuclear unlimited_ai_range = yes fire_only_once = yes
+		allowed = { always = yes } visible = { always = no } show_target = { has_war_with = FROM } available = { always = yes } launchable = { always = yes } launchable_from = { always = yes } cancel_trigger = { always = no }
+		essential_equipment = { infantry_equipment = 100 nuclear_bomb = 1 no_such_equipment = 3 infantry_equipment = 5 } additional_equipment = { thermonuclear_bomb = 2 artillery_equipment = { 5 } support_equipment = 2147483648 }
+		range_factor = 1.25 max_distance = 900.5 speed_multiplier = 0.5 target_loc_key = made_key target_icon = GFX_t unit_icon = GFX_u equipment_icon = GFX_e ai_min_success_chance = 0.1 ai_will_do = { base = 1 modifier = { factor = 2 always = yes } }
+		target_type = { building = { type = air_base tags = { facility other } level = { min = 1 max = 5 other = 2 } is_coastal = yes } province = { 1 2 3 } province = 9 state = 7 state = { is_coastal = yes } captured_army_leader = yes nothing = 1 }
+		starting_point = { types = { air_base rocket_site naval_base carrier submarine nowhere } building_types = { naval_base made_up } allow_faction_buildings = no }
+		unit_requirements = { battalion_types = { infantry = { min = 2 max = 9 } infantry = { min = 3 } paratrooper = { max = 4 } } equipment = { type = { fighter cas } modules = { bomb_locks { a b } } amount = { min = 10 max = 90 } } }
+		unit_requirements = { equipment = { type = fighter amount = { max = 1 } } }
+		arrow = { type = land } unit_model = { scale = 1.5 entity = "made_entity" default_entity = "other" equipment = 3 start_offset = -2.25 }
+		unit_animations = { stage = { state = "one" intro = "in" at_progress = 0.5 } stage = { state = two at_progress = 1 } stage = { } }
+		success_factors = { success = { base = 0.5 experience = { weight = 0.25 start_weight = -0.5 reference = 2 start_reference = 1 } own_one = { weight = 1 enable = { always = yes } formula = { base = 2 } scope = FROM can_target_affect = yes } own_two = { weight = x } } critical = { base = 1 } disaster = { base = 0.125 } }
+		success_levels = { success = { actor_effects = { add_political_power = 5 } visual_effect = { entity = "a" animation = "b" } custom_sound = c } nonsense = { } }
+		nonsense = { a = b }
+	}
+	made_raid_twice = { category = air_raids } made_raid_twice = { category = nowhere arrow = { type = ballistic } } made_empty = { } made_line = { arrow = { type = line } unit_model = { } target_type = { } }
+}
+types = 5
+categories = { made_category = { visible = { always = yes } free_targeting = yes intel_source = navy } }
+"""
+
+
+def drowned(table, chance):
+    """The map's provinces with many a continent taken away or changed, so that states have some without one."""
+    rows = table.split(b"\n")
+    for at in range(1, len(rows)):
+        fields = rows[at].rstrip(b"\r").split(b";")
+        if len(fields) == 8 and chance.randrange(3) == 0:
+            fields[7] = chance.choice([b"0", b"0", b"0", b"1", b"5", b"200"])
+            rows[at] = b";".join(fields) + (b"\r" if rows[at].endswith(b"\r") else b"")
+    return b"\n".join(rows)
+
+
 def broken(text, chance):
     text = bytearray(text)
     for _ in range(chance.randint(1, 4)):
@@ -112,6 +147,10 @@ def broken_stack(work, game, seed):
                 into = mod / path.relative_to(game)
                 into.parent.mkdir(parents=True, exist_ok=True)
                 into.write_bytes(broken(path.read_bytes(), chance) + (b"\n# $\n" if "graphic_db" in pattern else b""))
+    (mod / "common/raids").mkdir(parents=True, exist_ok=True)
+    (mod / "common/raids/zz_made.txt").write_bytes(MADE_RAIDS if seed % 2 else broken(MADE_RAIDS, chance))
+    (mod / "map").mkdir(exist_ok=True)
+    (mod / "map/definition.csv").write_bytes(drowned((Path(game) / "map/definition.csv").read_bytes(), chance))
     shutil.copytree(work / "stacks/vanilla", user)
     (user / "mod").mkdir()
     (user / "mod/broken.mod").write_text(f'name="Broken"\npath="{mod.resolve().as_posix()}"\n', encoding="utf-8")
@@ -121,24 +160,24 @@ def broken_stack(work, game, seed):
 # One wrong value for each file of the unit that has something to get wrong: the kind, how the lines begin that must show
 # it, and the part between two ` | ` that must.
 WRONG = [
-    ("units/unit_path.blood", "return graph.land_masses[at] }", "return graph.land_masses[at] + 1 }", "moves:vanilla-odd", "place", None),
+    ("units/unit_path.blood", "== to && (exfiltrates || ", "== to && (!exfiltrates || ", "moves:vanilla-odd", "reach", None),
     ("units/invasion.blood", ".wrapping_mul(125_000) / 100_000", ".wrapping_mul(999_000) / 100_000", "moves:vanilla-odd", "landing", None),
     ("units/counter.blood", "request.local_option && !request.strategic", "request.local_option && request.strategic", "moves:vanilla-odd", "route", None),
     ("units/selected.blood", "root.to_i64().wrapping_mul(100_000)", "root.to_i64().wrapping_mul(100_001)", "moves:vanilla-odd", "selected", None),
-    ("units/area.blood", "    200_000\n", "    100_000\n", "moves:vanilla-odd", "selected", None),
+    ("units/area.blood", "area nonsea index outside", "area nonsea index out of", "moves:vanilla-odd", "selected", "index out of"),
     ("units/transport.blood", "whole.wrapping_add(1).to_i32()", "whole.wrapping_add(2).to_i32()", "moves:vanilla-odd", "message", None),
     ("units/cursor.blood", "if owner_raw.to_i32() > 0 { return .FriendlyMove }", "if owner_raw.to_i32() < 0 { return .FriendlyMove }", "moves:vanilla-odd", "pointer", None),
     ("units/naval_path.blood", "UNREACHED: i64 = 6_553_500_000", "UNREACHED: i64 = 6_553_500_001", "moves:vanilla-odd", "far", None),
-    ("units/abilities.blood", "{ key, attack: 0, defence: 0,", "{ key, attack: 1, defence: 0,", "content", "ability ", 3),
-    ("units/state_categories.blood", "if found is .None {", "if found is .None || name.len() == 4 {", "content", "category ", None),
+    ("units/abilities.blood", "${sprite}_animated", "${sprite}_animate", "content", "ability ", 1),
+    ("units/state_categories.blood", "if !field.keyword_is(\"color\") { continue }", "if field.keyword_is(\"color\") { continue }", "content", "category ", None),
     ("graphics/equipment_graphics.blood", "Pool { id, weight: 100_000,", "Pool { id, weight: 100_001,", "content", "models ", None),
-    ("graphics/limits.blood", ".All => all_hold(", ".All => any_holds(", "content", "models ", None),
+    ("graphics/limits.blood", ".All => all_hold(", ".All => any_holds(", "content", "own ", None),
     ("graphics/aircraft.blood", "entity registration diagnostics: ", "entity registration diagnostic: ", "aircraft", "recorded warning", None),
-    ("graphics/gfx.blood", "interface/*.gfx declares no sprite ", "interface/*.gfx declares not sprite ", "sprites", "none", 3),
-    ("graphics/context.blood", "if coastal.contains(province) { break }", "if coastal.contains(province) { continue }", "content", "continent ", None),
+    ("graphics/gfx.blood", "interface/*.gfx declares no sprite ", "interface/*.gfx declares not sprite ", "sprites", "none", 4),
+    ("graphics/context.blood", "if coastal.contains(province) { break }", "if coastal.contains(province) { continue }", "content:broken-1", "continent ", None),
     ("focus/focus.blood", "definition.icons.cases.len() > 0 && ", "definition.icons.cases.len() > 1 && ", "content", "focus ", 4),
     ("raids/raids.blood", "start_offset_raw: 0, scale_raw: 100_000", "start_offset_raw: 1, scale_raw: 100_000", "content", "raid ", 8),
-    ("raids/reader.blood", 'if word == "min" || word == "max" { return .One }', 'if word == "min" { return .One }', "content", "raid ", 6),
+    ("raids/reader.blood", 'if word == "min" || word == "max" { return .One }', 'if word == "min" { return .One }', "content:broken-1", "raid ", 6),
     ("raids/tooltips.blood", "weight: 0, reference: 100_000,", "weight: 0, reference: 100_001,", "content", "raid ", 11),
     ("raids/names.blood", "resolve_any(key, order, ordered)", "resolve_any(key, order, !ordered)", "content", "name ", None),
     ("settings/keys.blood", "if place == 2 { 0 } else { 1 }", "if place == 2 { 1 } else { 0 }", "settings", "keys", None),
@@ -179,7 +218,8 @@ def found_wrong(work):
         name, _, stack = kind.partition(":")
         sides = [(work / f"{name}-{stack or 'vanilla'}.{side}").read_text(encoding="utf-8", errors="surrogateescape").split("\n") for side in ("rust", "blood")]
         shown = [(theirs.split(" | "), ours.split(" | ")) for theirs, ours in zip(*sides) if theirs.lstrip("0123456789 ").startswith(start)]
-        count = sum(theirs != ours if part is None else theirs[part:part + 1] != ours[part:part + 1] for theirs, ours in shown)
+        # `part` may also be words that only the wrong program says.
+        count = sum(theirs != ours if part is None else part in " | ".join(ours) if isinstance(part, str) else theirs[part:part + 1] != ours[part:part + 1] for theirs, ours in shown)
         missed += count == 0
         print(f"{'found ' if count else 'MISSED'} {file}: {bad.strip()!r}, {count} of {len(shown)} lines {start!r} of {kind}")
     return missed

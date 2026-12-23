@@ -145,6 +145,12 @@ fn push_turn(mut out: std.bytes.Bytes, turn: u64, some: [str], mut random: Rando
         }
         out.push_str("$turn entry | ${one_line(entry.name)} | ${quoted_list(entry.also_titles())} | ${some_text(content.aircraft.model.country_tag(entry.references))} | $source\n")
     }
+    for at in 0..index.len() {
+        let entry = index.entry(at)
+        let titles = if index.entry_by_name(entry.name) is .Some(own) { "Some(${quoted_list(own.titles)})" } else { "None" }
+        out.push_str("$turn found | ${yes(entry.is_flyable())} | ${if entry.refusal is .Some(own) { own.kind.picker_text() } else { "-" }} | $titles\n")
+    }
+    out.push_str("$turn found | ${yes(index.entry_by_name("nobody") is .Some(_))}\n")
     for _ in 0..12 {
         let query = if random.below(3) == 0 { "" } else { pick(mut random, some) }
         let first = random.below(8).to_u32()
