@@ -29,12 +29,12 @@ pub fn List.from_header(header: [u8], stride: u64) -> Option<List> {
     .Some(List { data, count })
 }
 
-/// `count` elements from `first` on.
+/// `count` elements from `first` on. A window of nothing needs no address of its own.
 pub fn List.window(list: List, first: u32, count: u32, stride: u64) -> List fails { Refused } {
     if first > list.count || count > list.count - first { fail Refused { why: "array window outside its own count" } }
-    if count == 0 && first == list.count { return List { data: list.data, count: 0 } }
-    let .Some(data) = list.element(first, stride) else { fail Refused { why: "array window address overflow" } }
-    List { data, count }
+    if list.element(first, stride) is .Some(data) { return List { data, count } }
+    if count != 0 { fail Refused { why: "array window address overflow" } }
+    List { data: list.data, count: 0 }
 }
 
 /// The address of an element. `stride` may be another one than the list was read with, so the product is checked as well.

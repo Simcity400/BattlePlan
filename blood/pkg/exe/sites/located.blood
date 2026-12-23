@@ -110,12 +110,16 @@ priv fn Located.code_place(located: Located, function: u64, rva: u32) -> Option<
 
 /// The address of a site in the game at hand.
 @inline
-pub fn Located.find(located: Located, site: exe.Rva) -> Option<u64> {
-    if site.at < std.u32.MAX.to_u64() && find_pair(located.places, site.at.to_u32()) is .Some(live) { return .Some(located.base + live.to_u64()) }
-    (try located.resolve(site)).ok()
-}
-/// The same, with the reason if there is none.
+pub fn Located.find(located: Located, site: exe.Rva) -> Option<u64> { (try located.resolve(site)).ok() }
+/// The same, with the reason if there is none. `which` asks for every candidate of every object that is none of them, so
+/// a site that is found answers by one lookup.
+@inline
 pub fn Located.resolve(located: Located, site: exe.Rva) -> u64 fails { exe.Withheld } {
+    if site.at < std.u32.MAX.to_u64() && find_pair(located.places, site.at.to_u32()) is .Some(live) { return located.base + live.to_u64() }
+    located.work_out(site)?
+}
+/// For a place inside a function that is no site itself, and for the reason why a site is withheld.
+priv fn Located.work_out(located: Located, site: exe.Rva) -> u64 fails { exe.Withheld } {
     if site.at > std.u32.MAX.to_u64() { fail not_located(site, "not a position in the reference build") }
     let rva = site.at.to_u32()
     let live: Option<u32> = .None

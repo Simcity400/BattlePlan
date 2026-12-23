@@ -17,33 +17,18 @@ priv fn read_both(thing: Object<Thing>) -> (Option<u32>, Option<u32>, bool) need
     (thing.read(Thing.FIRST), next.read(Thing.FIRST), Memory.copy(next.address + 4, mut bytes))
 }
 
-test "a traced reading can be repeated without its source" {
-    let thing: Object<Thing> = Object { address: 0x1000 }
+test "a reader answers from recorded memory" {
     provide { Memory.Recorded(two_things()) } {
-        assert read_both(thing) == (.Some(7), .Some(0x0909_0909), true)
-        let kept = provide { Memory.Traced() } {
-            let _ = read_both(thing)
-            Trace.take()
-        }
-        assert kept.stretches().len() == 2
-        provide { Memory.Recorded(move kept) } {
-            assert read_both(thing) == (.Some(7), .Some(0x0909_0909), true)
-            assert Memory.word(0x1000, 4) is .None
-        }
+        assert read_both(Object { address: 0x1000 }) == (.Some(7), .Some(0x0909_0909), true)
+        let rows: [u8; 18] = [0; 18]
+        assert Memory.rows([0x1000, 0x2000, 0x3000], [Part { from: 4, length: 4 }, Part { from: 9, length: 2 }], 6, mut rows) == 2
+        assert rows[..12] == [7u8, 0, 0, 0, 0x20, 0, 9, 9, 9, 9, 9, 9]
     }
 }
 
-test "a trace keeps the parts of whole rows" {
-    provide { Memory.Recorded(two_things()) } {
-        let kept = provide { Memory.Traced() } {
-            let rows: [u8; 18] = [0; 18]
-            assert Memory.rows([0x1000, 0x2000, 0x3000], [Part { from: 4, length: 4 }, Part { from: 9, length: 2 }], 6, mut rows) == 2
-            assert rows[..12] == [7u8, 0, 0, 0, 0x20, 0, 9, 9, 9, 9, 9, 9]
-            Trace.take()
-        }
-        assert kept.stretches().len() == 4
-        assert kept.stretches()[1] == Stretch { address: 0x1009, bytes: [0x20, 0] }
-    }
+test "reads that repeat, touch or overlap become one image, and the later one counts" {
+    let image = Image.joined([Stretch { address: 0x2000, bytes: [5] }, Stretch { address: 0x1002, bytes: [3, 4] }, Stretch { address: 0x1000, bytes: [1, 2, 9] }, Stretch { address: 0x2000, bytes: [6] }])
+    assert image.stretches() == [Stretch { address: 0x1000, bytes: [1, 2, 9, 4] }, Stretch { address: 0x2000, bytes: [6] }]
 }
 
 test "values keep all their bits, and a value that is not whole is refused" {

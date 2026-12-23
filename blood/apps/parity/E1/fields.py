@@ -1,8 +1,11 @@
-"""Compares the engine package with the Rust readers where no Rust program can say it (Python 3.11+): what lies at a field,
-which fields the game moved, and the constants that Rust keeps to itself.
+"""Compares what the engine package declares with the Rust readers (Python 3.11+): the constants, what lies at a field, and which
+fields the game moved. It reads the declarations from the sources, so an owner of a folder may give his constants another form
+(private, a `Moved`, a number) without a change here.
 
-    python blood/apps/parity/E1/fields.py [--folders parts,land,...] [--engine DIR]
+    python blood/apps/parity/E1/fields.py [--folders parts,land,...] [--engine DIR] [--constants FILE]
 
+FILE is what the Rust program of constants.rs wrote (compare.py runs it). Without it only the constants of the `rust` lines are
+compared.
 It looks at every place in the package that makes an `engine.memory.Field` or a `Moved`: a constant of a class, a private
 one, one without an owner, one in a list or a record, a local, and one written in the middle of a call. Tests are left out.
 fields.tsv beside this file has a line for each proven type: the field, its type, and the places in `crates` that show it, a
@@ -14,7 +17,7 @@ file and a quote each. This program refuses
   decides, whatever the constant is called and wherever it stands; a `Shape` of such a class with a bare offset behind the
   new number, and `exe.sites.after_strength` with a field, are refused as well;
 - a field whose class or offset it cannot make out;
-- a constant of engine.memory, engine.parts or engine.deploy that neither constants.blood nor a line here compares.
+- a constant with another value than Rust's, and one of engine.memory, engine.parts or engine.deploy that nothing compares.
 A field of which nothing is known has the type `Place`, and needs no line. Offsets of the classes that moved which are only
 known while the program runs are printed, for a reader to judge, and so are those of a helper for any class.
 
@@ -39,6 +42,8 @@ KIND = r"(?:engine\.memory\.)?(Field|Moved)"
 MAKING = re.compile(rf"(?<![\w.]){KIND}(?:<([\w.]+), ([^{{}}=]+?)>)?\s*\{{\s*(?:offset|original):\s*")
 TYPED = rf"(?<![\w.]){KIND}<([\w.]+), ((?:[^<>=]|<[^<>]*>)+?)>"
 CONSTANT = re.compile(r"^(?:pub |priv )?const ([\w.]+): (.+?) = ", re.M)
+PLACED = re.compile(r"(?:exe\.)?Rva \{ at: ")
+TOKEN = re.compile(r'"(?:[^"\\\n]|\\.)*"|[(\[{)\]},\n]')
 STATEMENT = re.compile(r"(?:^|\s)(?:const|let|fn) ")
 
 
@@ -69,17 +74,25 @@ def uncommented(text):
     return re.sub(r'("(?:[^"\\\n]|\\.)*")|//[^\n]*', lambda m: m[1] or " " * len(m[0]), text)
 
 
-def closed(text, start):
-    """The text from `start` up to the brace that ends it."""
+def cut(text, start, ends):
+    """The text from `start` to the first of `ends` that stands outside every bracket and quotation, and where it goes on."""
     depth = 0
-    for at in range(start, len(text)):
-        if text[at] in "({[":
-            depth += 1
-        elif text[at] in ")}]":
-            if depth == 0:
-                return text[start:at].strip()
-            depth -= 1
-    return text[start:].strip()
+    for found in TOKEN.finditer(text, start):
+        if depth == 0 and found[0] in ends:
+            return text[start:found.start()].strip(), found.end()
+        depth += (found[0] in "([{") - (found[0] in ")]}")
+    return text[start:].strip(), len(text)
+
+
+def closed(text, start):
+    """The text from `start` up to the bracket that ends it."""
+    return cut(text, start, ")]}")[0]
+
+
+def bare(value):
+    """The number inside a field or an address of the program."""
+    found = MAKING.match(value) or PLACED.match(value)
+    return closed(value, found.end()) if found else value
 
 
 class Package:
@@ -94,7 +107,7 @@ class Package:
             space = f"engine.{path.parent.name}"
             self.structs |= {f"{space}.{name}" for name in re.findall(r"\bstruct (\w+)", text)}
             for found in CONSTANT.finditer(text):
-                self.constants.setdefault(f"{space}.{found[1]}", (path, text[found.end():text.index("\n", found.end())].strip()))
+                self.constants.setdefault(f"{space}.{found[1]}", (path, cut(text, found.end(), "\n")[0]))
 
     def number(self, words, space, seen=()):
         """What a sum of numbers, constants and offsets is, or None when only the running program knows."""
@@ -103,8 +116,7 @@ class Package:
             for full in (name, f"{space}.{name}"):
                 if full in self.constants and full not in seen:
                     path, value = self.constants[full]
-                    inner = MAKING.match(value) or re.match(r"(?:exe\.)?Rva \{ at: ", value)
-                    value = self.number(closed(value, inner.end()) if inner else value, f"engine.{path.parent.name}", (*seen, full))
+                    value = self.number(bare(value), f"engine.{path.parent.name}", (*seen, full))
                     return "?" if value is None else str(value)
             return "?"
         words = re.sub(r"\b(0x[\da-fA-F_]+|\d[\d_]*)(?:u64|u32|u8|i32|i64)?\b", lambda m: str(int(m[1], 0)), words)
@@ -116,6 +128,17 @@ class Package:
             return eval(compile(tree, "offset", "eval"), {"__builtins__": {}})
         except (SyntaxError, ValueError, TypeError):
             return None
+
+    def value(self, name):
+        """What a constant is, as the Rust side writes it: one text, or one for each element of a list."""
+        path, words = self.constants[name]
+        elements, at = [], 1
+        while words.startswith("[") and at < len(words):
+            element, at = cut(words, at, ",\n]")
+            elements += [element] if element else []
+        if not words.startswith("["):
+            elements = [words]
+        return [element[1:-1] if element.startswith('"') else str(self.number(bare(element), f"engine.{path.parent.name}")) for element in elements]
 
     def made(self, folders):
         """Every field that is made: (name or None, where, kind, class, type, offset or None, its words)."""
@@ -150,20 +173,20 @@ class Package:
 def rust_value(text, name):
     """The value of a Rust constant that is written out in its source."""
     found = re.search(rf"\bconst {name}: [^=]+= ([^;]+);", text)
-    return None if found is None else plain(re.sub(r"^\w*Rva\((.+)\)$", r"\1", found[1].strip()))
-
-
-def plain(words):
-    words = re.sub(r"\b(0x[\da-fA-F_]+|\d[\d_]*)(?:u64|u32|u8|i32|i64|usize)?\b", lambda m: str(int(m[1], 0)), words)
-    if re.fullmatch(r"\d+ << \d+", words):
-        return str(int(words.split()[0]) << int(words.split()[2]))
-    return words
+    if found is None:
+        return None
+    words = re.sub(r"^\w*Rva\((.+)\)$", r"\1", found[1].strip())
+    if words.startswith('"'):
+        return words[1:-1]
+    first, _, places = words.replace("_", "").partition(" << ")
+    return str(int(first, 0) << int(places or "0", 0))
 
 
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("--engine", type=Path, default=root / "blood" / "pkg" / "engine")
     options.add_argument("--folders")
+    options.add_argument("--constants", type=Path)
     options = options.parse_args()
     folders = options.folders.split(",") if options.folders else sorted({path.parent.name for path in options.engine.glob("*/*.blood")})
     rows, words = table()
@@ -246,30 +269,43 @@ def main():
     for name in rows:
         if name.split(".")[1] in folders and name not in names:
             wrong.append(f"{name} has a line in fields.tsv and is no field")
-    written = set(re.findall(r'"(engine\.[\w.]+)', (here / "constants.blood").read_text(encoding="utf-8")))
-    alone = 0
-    for name, (path, value) in package.constants.items():
-        folder = path.parent.name
+    named = set(re.findall(r'"(engine\.[\w.]+)"', (here / "constants.rs").read_text(encoding="utf-8")))
+    theirs = {}
+    if options.constants:
+        for line in options.constants.read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition("\t")
+            theirs.setdefault(name, []).append(value)
+        if theirs.keys() != named:
+            wrong.append("the Rust program is not of this constants.rs")
+    theirs |= {name: [rust_value(source(file), theirs)] for name, (file, theirs) in words["rust"].items()}
+    gone, equal = [], 0
+    for name, values in theirs.items():
+        folder = name.split(".")[1]
         if folder not in folders:
             continue
-        if name in words["rust"]:
-            file, theirs = words["rust"][name]
-            making = MAKING.match(value) or re.match(r"(?:exe\.)?Rva \{ at: ", value)
-            mine, want = plain(closed(value, making.end()) if making else value), rust_value(source(file), theirs)
-            alone += 1
-            if mine != want:
-                wrong.append(f"{name} is {mine}, and {theirs} of {file} is {want}")
-        elif folder in WHOLE and name not in written and name not in words["own"]:
-            wrong.append(f"{name} is compared with nothing: a line in constants.blood and constants.rs, or `rust` or `own` in fields.tsv")
-    for name in [*words["rust"], *words["own"]]:
-        if name.split(".")[1] in WHOLE and name.split(".")[1] in folders and name not in package.constants:
+        if name in package.constants:
+            mine = package.value(name)
+            equal += mine == values
+            if mine != values:
+                wrong.append(f"{name} is {', '.join(mine)}, and Rust has {', '.join(map(str, values))}")
+        elif folder in WHOLE:
+            wrong.append(f"{name} is compared with Rust and is no constant")
+        else:
+            gone.append(name)
+    for name, (path, _) in package.constants.items():
+        if path.parent.name in WHOLE and path.parent.name in folders and name not in named and name not in words["rust"] and name not in words["own"]:
+            wrong.append(f"{name} is compared with nothing: a line in constants.rs, or `rust` or `own` in fields.tsv")
+    for name in words["own"] - package.constants.keys():
+        if name.split(".")[1] in folders:
             wrong.append(f"{name} has a line in fields.tsv and is no constant")
 
+    if gone:
+        print(f"{len(gone)} constants were taken away by the owners of their folders: {', '.join(gone)}")
     if running:
         print(f"{len(running)} offsets of classes that moved are only known while the program runs:")
         print("\n".join(f"  {line}" for line in running))
     print("\n".join(wrong))
-    print(f"fields: {len(made)} looked at in {len(folders)} folders, {typed} types and {quotes} quotes compared, {sum(entry[4] == 'Place' for entry in made)} say nothing of what they hold; {alone} constants compared with Rust's text; {len(wrong)} wrong")
+    print(f"fields: {len(made)} looked at in {len(folders)} folders, {typed} types and {quotes} quotes compared, {sum(entry[4] == 'Place' for entry in made)} say nothing of what they hold; {equal} constants equal{'' if options.constants else ' (without those of the Rust program: --constants)'}; {len(wrong)} wrong")
     return bool(wrong)
 
 

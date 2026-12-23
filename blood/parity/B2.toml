@@ -20,7 +20,7 @@ refusals of 134 to 173 copies with one byte changed"""
 
 [[case]]
 kind = "files"
-inputs = "the installed game, from whose documentation damaged.py makes 23 folders"
+inputs = "the installed game, from whose documentation damaged.py makes 25 folders; two hold a file that another program keeps for itself"
 compares = "what is read of an installation in which a file is missing, damaged or changed, and the texts that say so"
 
 [[case]]
