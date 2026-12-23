@@ -89,6 +89,7 @@ pub struct KeyInput {
 
 pub shareable extern service Win32 {
     fn last_error() -> u32 = "GetLastError"
+    fn message_box(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
     fn module(@ptr name: Option<[u16]>) -> u64 = "GetModuleHandleW"
     fn allocate(flags: u32, size: u64) -> u64 = "GlobalAlloc"
     fn lock(memory: u64) -> Option<std.ffi.MutPtr<u8>> = "GlobalLock"

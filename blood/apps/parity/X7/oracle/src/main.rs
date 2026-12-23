@@ -578,6 +578,13 @@ fn main() {
         return println!("{}", picked.map_or("nothing".into(), |path| path.display().to_string()));
     }
     #[cfg(windows)]
+    if what == "alert" {
+        // As alert of crates/app-base/src/console.rs.
+        let given: Vec<String> = std::env::args().skip(2).collect();
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(&given[0]).set_description(&given[1]).set_buttons(rfd::MessageButtons::Ok).show();
+        return;
+    }
+    #[cfg(windows)]
     if what == "tray" {
         return icon();
     }

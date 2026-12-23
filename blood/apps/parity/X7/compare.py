@@ -109,6 +109,7 @@ def cases(work):
         ("ok", ["folder", "Choose A Folder", str(pick / "folder")]), ("cancel", ["folder", "Choose A Folder", str(pick / "missing")]),
     ]:
         yield f"pick, {given[0]}, {Path(answer).name}", [*PYTHON, str(HERE / "pick.py"), answer], ["pick", *given], ["pick", *given], None
+    yield "alert", [*PYTHON, str(HERE / "pick.py"), "ok"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], None
     yield "reader", [*PYTHON, str(HERE / "reader.py")], ["speak", str(HERE / "tree.txt")], ["speak", str(HERE / "tree.txt")], reader
 
 

@@ -6,7 +6,7 @@ Package {
         symbols: [
             "SDL_*", "accesskit_*", "window_*", "@indirect",
             "GetLastError", "GetModuleHandleW", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
-            "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "PostMessageW", "SendMessageW",
+            "MessageBoxW", "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "PostMessageW", "SendMessageW",
             "RegisterWindowMessageW", "GetMessageTime", "FindWindowW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos",
             "ShowWindow", "SetForegroundWindow", "GetForegroundWindow", "IsWindowVisible", "IsIconic", "MapVirtualKeyW", "SendInput", "GetWindowRect", "GetClientRect", "ClientToScreen", "GetWindowPlacement",
             "MonitorFromRect", "GetMonitorInfoW", "GetCursorPos", "SetCursorPos", "ClipCursor", "ReleaseCapture",

@@ -13,6 +13,7 @@
 ///   x7 copy FILE         puts a file on the clipboard
 ///   x7 tray FOLDER       puts up the icon with the pictures that `window-oracle icons FOLDER` wrote; `tray.py` clicks it
 ///   x7 pick file|any|save|folder TITLE [ENDING] [NAME|FOLDER]   opens a file dialog and prints the answer
+///   x7 alert TITLE TEXT  says that something went wrong
 ///   x7 drag              asks for things while Windows moves the window in a loop of its own
 ///   x7 told              as `shapes`, but prints what the package tells
 namespace parity_x7
@@ -27,6 +28,7 @@ pub fn main() -> u8 {
         if what == "fetch" { provide { window.Downloads } { for i in 1..given.len() { fetch(given[i]) } }
             return 0
         }
+        if what == "alert" { window.dialog.alert(given[1], given[2]); return 0 }
         if what == "proxies" { return proxies(given[1]) }
         if what == "sound" { return sound(if given.len() > 1 { .Some(given[1].clone()) } else { .None }) }
         if what == "headers" { headers(); return 0 }
