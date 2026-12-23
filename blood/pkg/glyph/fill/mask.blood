@@ -16,8 +16,8 @@ pub fn draw(path: glyph.outline.Path, size: f32, ink: glyph.Ink, fused: bool) ->
     let weight = if ink is .Light { LIGHTER } else { DARKER }
     let pen = weight * sys.maths.C.pow(size / 12.0f32, 0.4f32) * ((40.0f32 - size) / 16.0f32).max(0.0f32).min(1.0f32)
     let empty = glyph.Mask { width: 0, height: 0, left: 0, top: 0, coverage: [] }
-    if path.steps.len() == 0 { return empty }
     let box = bounds_of(path.steps)
+    if !box.any { return empty }
     let wide = pen.to_f64()
     box.x0 -= wide
     box.y0 -= wide
