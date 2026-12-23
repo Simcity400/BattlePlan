@@ -28,6 +28,7 @@ pub struct Ships {
     pub escape: Option<i32>,
     pub leaving: bool,
     pub pride: bool,
+    pub unknown: bool,
     pub flag: Option<Picture>,
     pub title: String,
 }
@@ -37,6 +38,8 @@ pub struct Planes {
     pub icons: Vec<String>,
     pub flying: u32,
     pub full: u32,
+    pub grounded: bool,
+    pub flag: Option<Picture>,
     pub title: String,
 }
 
@@ -65,6 +68,7 @@ pub struct Side {
     pub admiral: Option<Admiral>,
     pub flag: Option<Picture>,
     pub figures: Figures,
+    pub crowded: bool,
     pub ships: Vec<Ships>,
     pub planes: Vec<Planes>,
 }

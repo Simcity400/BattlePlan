@@ -9,7 +9,7 @@ use dashboard_base::flags::{Flags, Image, Unavailable};
 use dashboard_base::products::artwork::{ArtResolution, resolve_equipment_icon, resolve_portrait_entry, resolve_sprite, resolve_text_icon, sprites::unit_icon_key, url_bytes};
 use dashboard_base::products::equipment_icon::Icon;
 use dashboard_base::products::resources::ResourceIcons;
-use dashboard_base::world::country_flags::ShieldStyle;
+use dashboard_base::world::country_flags::{FlagPlace, ShieldStyle};
 use content_reader_layers::content::{GatherOptions, ResolvedContent, executable, facts::Pack};
 use engine_executable::executable_tables::{self, Tables};
 use playback_reader::Campaign;
@@ -49,7 +49,7 @@ pub trait Loader: Send + Sync {
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable>;
 
-    fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
+    fn shield(&self, handle: &str, place: FlagPlace) -> Result<Image, Unavailable>;
 
     fn take_caches(&self) -> Option<Arc<dyn Send + Sync>> {
         None
@@ -148,7 +148,7 @@ type Build = Box<dyn Fn() -> std::io::Result<Arc<Catalogue>> + Send + Sync>;
 struct InstalledCaches {
     catalogue: OnceLock<Result<Arc<Catalogue>, String>>,
     resources: OnceLock<Result<ResourceIcons, String>>,
-    shield: OnceLock<Result<ShieldStyle, String>>,
+    shields: [OnceLock<Result<ShieldStyle, String>>; 2],
 }
 
 pub struct Installed {
@@ -281,17 +281,17 @@ impl Loader for Installed {
         self.unit(unit, edge).map_err(|missing| unavailable(format!("interface/*.gfx declares no sprite {sprite}, so the priority unit is drawn instead, and it is unavailable: {}", missing.reason)))
     }
 
-    fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
+    fn shield(&self, handle: &str, place: FlagPlace) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
         let flags = self.flags.as_ref().map_err(|why| unavailable(why.clone()))?;
         let caches = self.caches();
-        let style = caches.shield.get_or_init(|| self.in_scope(|| crate::shield_flag::style(&catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
+        let style = caches.shields[place as usize].get_or_init(|| self.in_scope(|| crate::shield_flag::style(&catalogue, place))).as_ref().map_err(|why| unavailable(why.clone()))?;
         self.in_scope(|| crate::shield_flag::compose(style, &catalogue.content.layers, flags, handle))
     }
 
     fn take_caches(&self) -> Option<Arc<dyn Send + Sync>> {
         let mut caches = self.caches.write().unwrap_or_else(PoisonError::into_inner);
-        if caches.catalogue.get().is_none() && caches.resources.get().is_none() && caches.shield.get().is_none() {
+        if caches.catalogue.get().is_none() && caches.resources.get().is_none() && caches.shields.iter().all(|shield| shield.get().is_none()) {
             return None;
         }
         let detached = std::mem::take(&mut *caches);

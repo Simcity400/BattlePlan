@@ -186,7 +186,7 @@ pub struct Commander {
     pub maneuvering: i32,
     pub coordination: i32,
     #[serde(default)]
-    pub traits: BTreeSet<String>,
+    pub traits: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

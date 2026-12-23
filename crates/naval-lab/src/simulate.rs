@@ -10,13 +10,14 @@ use game_naval::targeting::Role as Station;
 use naval_loadout::assemble::{Assembled, Class, Source, assemble};
 use naval_setup::catalogue::Role;
 use naval_setup::report::{
-    Cause, ClassReport, Firepower, Hour, Meeting, Reason, Report, Setting, SideHour, SideReport, Sinking, Standing, StatLine, Term,
+    Cause, ClassReport, Firepower, Flying, Hour, Meeting, Reason, Report, Setting, SideHour, SideReport, Sinking, Standing, StatLine, Term,
     Token, WingReport,
 };
 use naval_setup::setup::{AirGroup, Nation, Setup};
 use naval_loadout::content::Content;
 use naval_loadout::design::convoy;
 use rayon::prelude::*;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -134,10 +135,16 @@ fn aloft(content: &Content, setup: &Setup, assembled: &Assembled) -> [Aloft; 2] 
             let kind = (owner, group.equipment.as_deref().unwrap_or(&group.name));
             let line = kinds.iter().position(|held| *held == kind).unwrap_or_else(|| {
                 kinds.push(kind);
-                out.wings.push(WingReport { name: group.name.clone(), icons: wing_icons(content, nation, group) });
+                out.wings.push(WingReport { name: group.name.clone(), nation: owner, icons: wing_icons(content, nation, group) });
                 kinds.len() - 1
             });
             out.lines.push(line);
+        }
+        let mut order: Vec<usize> = (0..kinds.len()).collect();
+        order.sort_by_key(|&at| Reverse(content.equipment.get(kinds[at].1)));
+        out.wings = order.iter().map(|&at| out.wings[at].clone()).collect();
+        for line in &mut out.lines {
+            *line = order.iter().position(|at| at == line).unwrap_or(*line);
         }
         out
     })
@@ -369,7 +376,7 @@ impl Prepared {
             let at = &frame.standing[side];
             let ships = &self.assembled.operation.plan.sides[side].ships;
             let mut tokens: Vec<(Token, i64, i64)> = Vec::new();
-            for ((sight, ship), &class) in frame.ships[side].iter().zip(ships).zip(&self.owners[side]) {
+            for (last, ((sight, ship), &class)) in frame.ships[side].iter().zip(ships).zip(&self.owners[side]).enumerate() {
                 let Some(standing) = standing(sight.phase) else { continue };
                 let stats: Stats = ship.stats;
                 let full = (stats.strength.max(100), ship.maximum_organisation(&stats, &ship.factors));
@@ -380,12 +387,13 @@ impl Prepared {
                 let slot = match found {
                     Some(slot) => slot,
                     None => {
-                        let token = Token { class, count: 0, standing, hidden: sight.hidden, damaged, pride: false, strength: 0.0, organisation: 0.0, escape: 0.0 };
+                        let token = Token { class, count: 0, standing, hidden: sight.hidden, damaged, pride: false, strength: 0.0, organisation: 0.0, escape: 0.0, last };
                         tokens.push((token, 0, 0));
                         tokens.last_mut().unwrap_or_else(|| unreachable!("a token was just added"))
                     }
                 };
                 slot.0.count += 1;
+                slot.0.last = last;
                 slot.0.pride |= ship.pride;
                 slot.0.escape += plain(sight.escape);
                 slot.0.strength += sight.strength as f64;
@@ -414,21 +422,24 @@ impl Prepared {
                     anti_air: plain(frame.firepower[side].anti_air),
                 },
                 planes: self.flying(side, frame),
+                crowded: frame.crowded[side],
                 tokens,
             }
         });
         Hour { hour: frame.hour, clock: frame.clock, night: frame.darkness > SCALE / 2, balance: plain(frame.balance), sides }
     }
 
-    fn flying(&self, side: usize, frame: &Frame) -> Vec<[u32; 2]> {
+    fn flying(&self, side: usize, frame: &Frame) -> Vec<Flying> {
         let held = &self.aloft[side];
-        let mut out = vec![[0; 2]; held.wings.len()];
+        let mut out = vec![Flying::default(); held.wings.len()];
         let here = |ship: usize| frame.ships[side].get(ship).is_some_and(|sight| sight.phase.fighting());
-        for ((wing, &line), planes) in self.assembled.wings.sides[side].iter().zip(&held.lines).zip(&frame.planes[side]) {
+        for ((wing, &line), squadron) in self.assembled.wings.sides[side].iter().zip(&held.lines).zip(&frame.squadrons[side]) {
             if wing.carrier.is_none_or(here) {
-                for (sum, planes) in out[line].iter_mut().zip([*planes, wing.planes]) {
-                    *sum += u32::try_from(planes).unwrap_or(0);
-                }
+                let [now, full] = [squadron.planes, wing.planes].map(|planes| u32::try_from(planes).unwrap_or(0));
+                let line = &mut out[line];
+                line.now += now;
+                line.full += full;
+                line.grounded |= squadron.grounded;
             }
         }
         out
@@ -466,6 +477,7 @@ impl Prepared {
                 design: class.design,
                 name: setup.sides[side].nations[class.nation].designs[class.design].name.clone(),
                 sprite: class.sprite.clone(),
+                rank: class.rank,
                 role: role(class.role),
                 count: u32::try_from(self.owners[side].iter().filter(|owner| **owner == Some(at)).count()).unwrap_or(0),
                 cost: plain(class.stats.cost),

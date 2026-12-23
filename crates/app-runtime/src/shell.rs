@@ -26,6 +26,7 @@ use app_state::map::{MapEffect, MapEvent, MapSurface};
 use app_state::notice::{About, Dismissal, NoticeEvent, Restored, Version};
 use app_state::session::{Campaign, CampaignEffect, CampaignEvent, Recording, RecordingId, Role};
 use app_state::{Ignored, Outcome, Token};
+use dashboard_base::world::country_flags::FlagPlace;
 use dashboard_engine::Delivery;
 use scene_render::{Renderer, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
@@ -2908,7 +2909,7 @@ impl Shell {
             match self.art.loader() {
                 Some(loader) => {
                     let (art, failed) = (Arc::clone(art), Arc::clone(art));
-                    self.pool.run(move || Done::HeaderShield { source, size, result: loader.shield(&art).map(|image| crate::shield_flag::fit(image, size)).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderShield { source, art: failed, size, result: Err(why) });
+                    self.pool.run(move || Done::HeaderShield { source, size, result: loader.shield(&art, FlagPlace::TopBar).map(|image| crate::shield_flag::fit(image, size)).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderShield { source, art: failed, size, result: Err(why) });
                 }
                 None if self.art.without_folders() => {
                     if let Some(why) = self.art.trouble() {

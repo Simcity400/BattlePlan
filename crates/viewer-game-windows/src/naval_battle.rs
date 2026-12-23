@@ -9,6 +9,7 @@ use content_reader_image::{Rgba8Image, dds::Texture};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use viewer_native_gui::naval_window::{self, NavalLayout};
+use viewer_native_gui::native_text::Glyphs;
 use viewer_native_gui::native_gui::{self, Assets, Layout, Resources, lifecycle::Instance};
 use viewer_window_host::naval_battle::{Admiral, Column, Figures, Picture, Planes, Ships, Shown};
 
@@ -16,20 +17,22 @@ pub const WINDOW: &str = "navalcombatview";
 const MODIFIER: &str = "naval_region_modifier_entry";
 const TRAIT: &str = "unit_leader_trait_entry";
 const UNKNOWN_TRAIT: &str = "GFX_trait_unknown";
+const UNKNOWN_LEADER: &str = "GFX_leader_unknown";
+const NO_LEADER: &str = "UNIT_LEADER_NO_LEADER";
 const UNKNOWN_SHIP: &str = "GFX_navalcombat_ship_icon_unknown";
 const SHIP_ICON: &str = "GFX_navalcombat_ship_icon_";
 const TRAITS_SHOWN: i32 = 5;
 const TEXT_FLAG: [i32; 2] = [10, 7];
+const FLAG_ADVANCE: i32 = 12;
+const FLAG_DROP: i32 = 5;
+const FAINT: f32 = 0.5;
 
 const WEATHER: &str = "weather_";
 const SKIES: [(&str, &str); 4] = [("weather_rain_heavy", "storm"), ("weather_rain_light", "rain"), ("weather_blizzard", "snow_storm"), ("weather_snow", "snow")];
 
-const UNUSED: [&str; 9] = [
+const UNUSED: [&str; 6] = [
     "close",
-    "disengage",
-    "progress_attacker",
-    "carrier_penalty_attacker",
-    "carrier_penalty_defender",
+    "progress_defender",
     "leader_attacker_ships_count",
     "leader_defender_ships_count",
     "flag_attacker",
@@ -75,6 +78,7 @@ struct Drawn {
     sky: Option<String>,
     icons: BTreeMap<String, String>,
     planes: BTreeMap<Vec<String>, String>,
+    pride: Option<[f32; 4]>,
 }
 
 fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &AtomicBool) -> Result<Made, GameWindowError> {
@@ -114,16 +118,22 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                     icons.insert(name.clone(), icon.to_owned());
                 }
             }
+            icons.insert(String::new(), UNKNOWN_SHIP.to_owned());
+            assets.sprites.insert(UNKNOWN_LEADER.as_bytes().to_vec());
             let sprites = icons.values().chain(aloft.values()).map(|icon| icon.split(':').next().unwrap_or_default()).chain(sky.as_deref());
             assets.sprites.extend(sprites.map(|name| name.as_bytes().to_vec()));
-            Ok(Prepared { assets, state: Drawn { sky, icons, planes: aloft }, fingerprint: None })
+            let pride = shown.sides.iter().flat_map(|side| &side.ships).any(|ships| ships.pride).then(|| {
+                let defines = content_reader_defines::defines::for_layers(&art.layers).map_err(failed)?;
+                naval_window::pride_color(&defines).map_err(failed)
+            });
+            Ok(Prepared { assets, state: Drawn { sky, icons, planes: aloft, pride: pride.transpose()? }, fingerprint: None })
         },
-        |root, _, _, _, instance, _, drawn| header(root, instance, shown, drawn),
+        |root, _, _, words, instance, _, drawn| header(root, instance, shown, drawn, words.get(NO_LEADER).unwrap_or_default()),
         |plan, layout, root, guis, resources, _, drawn| Rows { layout, root, guis, resources, drawn }.lay(plan, shown),
     )
 }
 
-fn header(root: &Element, instance: &mut Instance, shown: &Shown, drawn: &Drawn) {
+fn header(root: &Element, instance: &mut Instance, shown: &Shown, drawn: &Drawn, nobody: &str) {
     for name in UNUSED {
         hide_by_name(instance, root, &format!("header_container/{name}"));
     }
@@ -132,11 +142,15 @@ fn header(root: &Element, instance: &mut Instance, shown: &Shown, drawn: &Drawn)
         Some(sky) => set_sprite_by_name(instance, root, "header_container/terrain_background", sky),
         None => hide_by_name(instance, root, "header_container/terrain_background"),
     }
-    progress(instance, root, "header_container/progress_defender", shown.balance);
+    progress(instance, root, "header_container/progress_attacker", shown.balance);
     for (side, (who, wnd)) in shown.sides.iter().zip(SIDES) {
+        tint(instance, root, &format!("header_container/carrier_penalty_{who}"), [1.0, 1.0, 1.0, if side.crowded { 1.0 } else { FAINT }]);
+        if side.admiral.as_ref().is_none_or(|admiral| admiral.portrait.is_none()) {
+            set_sprite_by_name(instance, root, &format!("header_container/leader_{who}"), UNKNOWN_LEADER);
+        }
         let Some(admiral) = &side.admiral else {
             hide_by_name(instance, root, &format!("header_container/{who}_stats"));
-            set_text_by_name(instance, root, &format!("header_container/leader_{who}_name"), String::new());
+            set_text_by_name(instance, root, &format!("header_container/leader_{who}_name"), nobody.to_owned());
             figures(instance, root, wnd, &side.figures);
             continue;
         };
@@ -168,6 +182,14 @@ fn progress(instance: &mut Instance, root: &Element, name: &str, percent: i32) {
         && let Ok(bound) = instance.control(root, element)
     {
         bound.progress = Some(percent);
+    }
+}
+
+fn tint(instance: &mut Instance, root: &Element, name: &str, color: [f32; 4]) {
+    if let Some(element) = find_direct(root, name)
+        && let Ok(bound) = instance.control(root, element)
+    {
+        bound.color = Some(color);
     }
 }
 
@@ -245,19 +267,23 @@ impl<'a> Rows<'a> {
         if side == 1 {
             labels.reverse();
         }
+        if ships.unknown {
+            labels = Default::default();
+        }
         Entry {
             kind: if ships.column == Column::Sunk { NavalLayout::Sunk } else { NavalLayout::Ship },
-            icon: self.drawn.icons.get(&ships.sprite),
+            icon: self.drawn.icons.get(if ships.unknown { "" } else { &ships.sprite }),
             frame: 1 + i32::from((side == 0) != ships.leaving),
             labels,
             ships: Some(ships),
-            flag: ships.flag.as_ref(),
+            flag: ships.flag.as_ref().filter(|_| !ships.unknown),
             title: &ships.title,
         }
     }
 
     fn planes(&self, side: usize, planes: &'a Planes) -> Entry<'a> {
-        let mut labels = [format!("{}/{}", planes.flying, planes.full), String::new()];
+        let color = if planes.grounded { 'R' } else { 'W' };
+        let mut labels = [format!("\u{11}{color}{}/{}\u{11}!", planes.flying, planes.full), String::new()];
         if side == 1 {
             labels.reverse();
         }
@@ -267,12 +293,12 @@ impl<'a> Rows<'a> {
             frame: 1 + i32::from(side == 0),
             labels,
             ships: None,
-            flag: None,
+            flag: planes.flag.as_ref(),
             title: &planes.title,
         }
     }
 
-    fn entry(&self, template: &Element, side: usize, held: &Entry<'_>) -> Result<(Layout, [i32; 2]), GameWindowError> {
+    fn entry(&self, template: &Element, side: usize, held: &Entry<'_>) -> Result<(Layout, [i32; 2], Option<[i32; 2]>), GameWindowError> {
         let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);
         let drawn = held.icon.and_then(|icon| icon_size(self.resources, icon));
         let mut size = match drawn {
@@ -285,16 +311,20 @@ impl<'a> Rows<'a> {
             held.ships.is_some_and(|ships| match part {
                 "icon_hidden" => ships.column == Column::Hidden,
                 "escape_progress" => escape.is_some(),
-                "pride" => ships.pride,
-                "bar_str" | "bar_org" => ships.column != Column::Sunk,
+                "pride" => ships.pride && !ships.unknown,
+                "bar_str" | "bar_org" => ships.column != Column::Sunk && !ships.unknown,
                 part => escape.is_some() && part == arrow,
             })
         };
+        let mut flag = None;
         let layout = layout_window(template, self.resources, viewport, |instance| {
             match held.icon {
                 Some(icon) => {
                     set_sprite_by_name(instance, template, "icon", icon);
                     set_frame_by_name(instance, template, "icon", held.frame);
+                    if let Some(pride) = self.drawn.pride.filter(|_| shows("pride")) {
+                        tint(instance, template, "icon", pride);
+                    }
                 }
                 None => hide_by_name(instance, template, "icon"),
             }
@@ -313,8 +343,29 @@ impl<'a> Rows<'a> {
             }
             let hidden = |part: &str| !shows(part);
             size = naval_window::fit(instance, template, held.kind, size, escape.is_some(), &hidden, self.resources, &mut |_, _| {});
+            flag = self.flag(instance, template, side, held.kind, size[0]);
         })?;
-        Ok((layout, size))
+        Ok((layout, size, flag))
+    }
+
+    fn flag(&self, instance: &mut Instance, template: &Element, side: usize, kind: NavalLayout, width: i32) -> Option<[i32; 2]> {
+        let [left, right] = ["desc_left", "desc_right"].map(|name| template.path_named(name));
+        let (left, right) = (left?, right?);
+        let held = if side == 0 { left } else { right };
+        let (text, [from, to]) = (held.text_box()?, [left.text_box()?, right.text_box()?].map(|text| text.position[0]));
+        let font = self.resources.font(&text.font)?;
+        let space = font.glyph(' ').map_or(0, |glyph| glyph.advance);
+        let (x, moved) = match kind {
+            NavalLayout::Ship | NavalLayout::Sunk if side == 0 => (from, 0),
+            NavalLayout::Ship | NavalLayout::Sunk => (width + to - FLAG_ADVANCE, 0),
+            NavalLayout::AirLeft => (width - to + space, FLAG_ADVANCE + space * 2),
+            NavalLayout::AirRight => (from - FLAG_ADVANCE, -FLAG_ADVANCE - space),
+        };
+        if let Ok(bound) = instance.control(template, held) {
+            let [across, down] = bound.offset.unwrap_or_default();
+            bound.offset = Some([across + moved, down]);
+        }
+        Some([x, text.position[1] + FLAG_DROP])
     }
 
     fn grid(&self, plan: &mut ComposedPlan, name: &str, column: Column, entries: &[Entry<'_>]) -> Result<(), GameWindowError> {
@@ -324,7 +375,7 @@ impl<'a> Rows<'a> {
         let viewport = DEFAULT_VIEWPORT.map(|value| value as i32);
         let side = usize::from(name.contains("right_wnd"));
         let laid = entries.iter().map(|entry| self.entry(template, side, entry)).collect::<Result<Vec<_>, _>>()?;
-        let sized: Vec<(&Element, [i32; 2])> = laid.iter().map(|(_, size)| (template, *size)).collect();
+        let sized: Vec<(&Element, [i32; 2])> = laid.iter().map(|(_, size, _)| (template, *size)).collect();
         let rects = if column == Column::Sunk {
             let slots = native_gui::finalize_grid(grid, holder.content, viewport, &vec![template; laid.len()], holder.position).map_err(failed)?;
             slots.items.into_iter().zip(&sized).map(|(at, (_, size))| (at, *size)).collect()
@@ -332,9 +383,10 @@ impl<'a> Rows<'a> {
             naval_window::rectangles(grid, holder.content, viewport, &sized).map_err(failed)?
         };
         let places = native_gui::finalize_grid_resolved(grid, holder.content, &rects, holder.position).map_err(failed)?.places();
-        for (at, (((layout, size), entry), place)) in laid.into_iter().zip(entries).zip(places).enumerate() {
-            if let Some(flag) = entry.flag {
-                plan.illustrations.push((flag_rect(holder.logical, place, size, side), texture(flag)));
+        for (at, (((layout, _, flag), entry), place)) in laid.into_iter().zip(entries).zip(places).enumerate() {
+            if let Some((picture, at)) = entry.flag.zip(flag) {
+                let [x, y] = [0, 1].map(|axis: usize| holder.logical[axis] + place[axis] + at[axis]);
+                plan.illustrations.push(([x, y, TEXT_FLAG[0], TEXT_FLAG[1]].map(|value| value as f32), texture(picture)));
             }
             plan.text(&format!("{name}:{at}"), name, Ok(entry.title.to_owned()));
             plan.sub_windows.push(ComposedSubWindow {
@@ -368,11 +420,8 @@ impl<'a> Rows<'a> {
         }
         for (at, ((icon, frame), place)) in icons.iter().zip(placed.places()).enumerate() {
             let layout = layout_window(entry, self.resources, viewport, |instance| {
-                if let Some(element) = entry.path_named(sprite)
-                    && let Ok(bound) = instance.control(entry, element)
-                {
-                    (bound.sprite, bound.frame) = (Some(icon.as_bytes().to_vec()), Some(*frame));
-                }
+                set_sprite_by_name(instance, entry, sprite, icon);
+                set_frame_by_name(instance, entry, sprite, *frame);
             })?;
             plan.sub_windows.push(ComposedSubWindow {
                 labels: BTreeMap::new(),
@@ -400,10 +449,4 @@ impl<'a> Rows<'a> {
         let icons: Vec<(&str, i32)> = icons.filter_map(|text| text.split_once(':').map_or(Some((text.as_str(), 1)), |(name, frame)| Some((name, frame.trim().parse().ok()?)))).collect();
         self.icons(plan, "header_container/modifier_grid", MODIFIER, "icon", &icons, None)
     }
-}
-
-fn flag_rect(from: [i32; 2], place: [i32; 2], size: [i32; 2], side: usize) -> [f32; 4] {
-    let [width, height] = TEXT_FLAG;
-    let x = if side == 0 { -width } else { size[0] };
-    [from[0] + place[0] + x, from[1] + place[1] + height / 2, width, height].map(|value| value as f32)
 }

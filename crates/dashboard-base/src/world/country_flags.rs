@@ -5,8 +5,27 @@ use content_reader_image::Rgba8Image;
 use dashboard_core::invalid;
 use std::io;
 
-const TOP_BAR: &str = "topbar";
-const PLAYER_FLAG: &str = "player_flag";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlagPlace {
+    TopBar,
+    NavalBattle,
+}
+
+impl FlagPlace {
+    const fn window(self) -> &'static str {
+        match self {
+            Self::TopBar => "topbar",
+            Self::NavalBattle => "navalcombatview",
+        }
+    }
+
+    const fn button(self) -> &'static str {
+        match self {
+            Self::TopBar => "player_flag",
+            Self::NavalBattle => "flag_attacker",
+        }
+    }
+}
 
 pub struct ShieldStyle {
     shield: crate::catalogue::MaskedShield,
@@ -17,19 +36,20 @@ pub struct ShieldStyle {
 }
 
 impl ShieldStyle {
-    pub fn load(catalogue: &Catalogue) -> io::Result<Self> {
+    pub fn load(catalogue: &Catalogue, place: FlagPlace) -> io::Result<Self> {
+        let (window, button) = (place.window(), place.button());
         let decode = *catalogue.gui_decode.as_ref().map_err(|why| {
             invalid(format!(
-                "the top bar's {PLAYER_FLAG} shield artwork is unavailable: {why}"
+                "{window}'s {button} shield artwork is unavailable: {why}"
             ))
         })?;
         let layers = &catalogue.content.layers;
         let mut warnings = Vec::new();
         let (shield, recorded) = if !layers.presentation().shows_visual_mods() {
-            (Self::shown(catalogue, decode, &mut warnings)?, None)
+            (Self::shown(catalogue, place, decode, &mut warnings)?, None)
         } else {
             let (shown, noted) = crate::catalogue::capture_isolated(|| {
-                content_reader_layers::content::strict(|| Self::shown(catalogue, decode, &mut warnings))
+                content_reader_layers::content::strict(|| Self::shown(catalogue, place, decode, &mut warnings))
             });
             match shown {
                 Ok(shield) => {
@@ -41,8 +61,8 @@ impl ShieldStyle {
                     warnings.clear();
                     let name = content_reader_gui::gui::native::window_button_sprite_in_layers(
                         &recorded,
-                        TOP_BAR,
-                        PLAYER_FLAG,
+                        window,
+                        button,
                         &mut warnings,
                     )?;
                     recorded.release_caches();
@@ -50,7 +70,7 @@ impl ShieldStyle {
                     let sprites = (*sprites).as_ref().map_err(|why| invalid(why.clone()))?;
                     let sprite = crate::catalogue::created_gui_sprite(sprites, &name)?;
                     let shield = crate::catalogue::MaskedShield::load(&recorded, sprite, decode)?;
-                    layers.note_overlay_refusal(format!("shield {PLAYER_FLAG} ({error})"));
+                    layers.note_overlay_refusal(format!("shield {button} ({error})"));
                     (shield, Some(recorded))
                 }
             }
@@ -70,6 +90,7 @@ impl ShieldStyle {
 
     fn shown(
         catalogue: &Catalogue,
+        place: FlagPlace,
         decode: content_reader_image::native::Decode,
         warnings: &mut Vec<String>,
     ) -> io::Result<crate::catalogue::MaskedShield> {
@@ -77,8 +98,8 @@ impl ShieldStyle {
         let name = layers.artwork("interface windows", |stack| {
             content_reader_gui::gui::native::window_button_sprite_in_layers(
                 stack,
-                TOP_BAR,
-                PLAYER_FLAG,
+                place.window(),
+                place.button(),
                 warnings,
             )
         })?;

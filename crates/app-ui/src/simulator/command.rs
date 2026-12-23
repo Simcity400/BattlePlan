@@ -55,9 +55,9 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
             desk.change(None, |setup| {
                 let traits = &mut setup.sides[side].commander.traits;
                 if to {
-                    traits.insert(key);
+                    traits.push(key);
                 } else {
-                    traits.remove(&key);
+                    traits.retain(|held| *held != key);
                 }
             });
         }

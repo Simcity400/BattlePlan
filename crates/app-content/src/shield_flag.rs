@@ -5,11 +5,11 @@ use std::sync::Arc;
 use content_reader_image::Rgba8Image;
 use dashboard_base::catalogue::Catalogue;
 use dashboard_base::flags::{Flags, Image, Unavailable};
-use dashboard_base::world::country_flags::ShieldStyle;
+use dashboard_base::world::country_flags::{FlagPlace, ShieldStyle};
 use serde_json::{Value, json};
 
-pub fn style(catalogue: &Catalogue) -> Result<ShieldStyle, String> {
-    let style = ShieldStyle::load(catalogue).map_err(|error| error.to_string())?;
+pub fn style(catalogue: &Catalogue, place: FlagPlace) -> Result<ShieldStyle, String> {
+    let style = ShieldStyle::load(catalogue, place).map_err(|error| error.to_string())?;
     let shield = style.shield();
     if !shield.has_overlay() {
         return Err(format!("{} has no readable overlay (textureFile1)", shield.name()));

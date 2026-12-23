@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,6 +8,7 @@ use app_state::app::Location;
 use app_state::simulator::{Held, Tab};
 use content_reader_layers::ResolveOptions;
 use content_reader_layers::content::ResolvedContent;
+use dashboard_base::world::country_flags::FlagPlace;
 use game_base::fixed5::{fixed5_percent, fixed5_to_string};
 use naval_setup::SCALE;
 use naval_setup::catalogue::{Catalogue, Role};
@@ -24,6 +26,7 @@ const UNNAMED: &str = "Naval Battle";
 const PORTRAIT: scene_marks::ArtSize = [156, 210];
 const FLAG: scene_marks::ArtSize = [41, 26];
 const SMALL_FLAG: scene_marks::ArtSize = [10, 7];
+const UNKNOWN: &str = "Unknown Ships";
 
 pub type Pictures = BTreeMap<(String, scene_marks::ArtSize), Option<Picture>>;
 
@@ -99,14 +102,16 @@ fn column(role: Role, token: &Token) -> Column {
 #[derive(PartialEq)]
 struct Kin<'a> {
     column: Column,
+    unknown: bool,
     convoy: bool,
+    rank: [i32; 2],
     sprite: &'a str,
     nation: usize,
     standing: Standing,
     damaged: bool,
 }
 
-fn ships(held: &SideReport, hour: &SideHour, flags: &dyn Fn(usize) -> Option<Picture>) -> Vec<Ships> {
+fn ships(held: &SideReport, hour: &SideHour, rival: bool, flags: &dyn Fn(usize) -> Option<Picture>) -> Vec<Ships> {
     let mut groups: Vec<(Kin<'_>, Vec<(Option<&ClassReport>, &Token)>)> = Vec::new();
     for token in &hour.tokens {
         let class = token.class.and_then(|at| held.classes.get(at));
@@ -114,19 +119,23 @@ fn ships(held: &SideReport, hour: &SideHour, flags: &dyn Fn(usize) -> Option<Pic
         let standing = if token.standing == Standing::Waiting { Standing::Engaged } else { token.standing };
         let kin = Kin {
             column: column(role, token),
+            unknown: rival && class.is_some() && standing == Standing::Arriving,
             convoy: class.is_none(),
+            rank: class.map_or([0; 2], |class| class.rank),
             sprite: class.map_or(held.convoy.as_str(), |class| class.sprite.as_str()),
             nation: class.map_or(0, |class| class.nation),
             standing,
             damaged: token.damaged,
         };
-        match groups.iter_mut().find(|(held, _)| *held == kin) {
+        match groups.iter_mut().find(|(held, _)| *held == kin || (kin.unknown && held.unknown)) {
             Some((_, members)) => members.push((class, token)),
             None => groups.push((kin, vec![(class, token)])),
         }
     }
-    let dearest = |members: &[(Option<&ClassReport>, &Token)]| members.iter().filter_map(|(class, _)| Some(class.as_ref()?.cost)).fold(0.0, f64::max);
-    groups.sort_by(|(a, x), (b, y)| a.column.cmp(&b.column).then(b.convoy.cmp(&a.convoy)).then(dearest(y).total_cmp(&dearest(x))).then(a.damaged.cmp(&b.damaged)));
+    groups.sort_by_key(|(kin, members)| {
+        let (count, last) = members.iter().fold((0, 0), |(count, last), (_, token)| (count + token.count, token.last.max(last)));
+        (kin.column, Reverse(kin.convoy), Reverse(kin.rank), Reverse(count), kin.damaged, Reverse(last))
+    });
     groups
         .into_iter()
         .map(|(kin, members)| {
@@ -142,8 +151,9 @@ fn ships(held: &SideReport, hour: &SideHour, flags: &dyn Fn(usize) -> Option<Pic
                 escape: (kin.standing == Standing::Escaping).then_some(escape),
                 leaving: matches!(kin.standing, Standing::Escaping | Standing::Escaped),
                 pride: members.iter().any(|(_, token)| token.pride),
+                unknown: kin.unknown,
                 flag: flags(kin.nation),
-                title: members.iter().map(|(class, token)| format!("{} {}", token.count, class.map_or(Role::Convoy.plural(), |class| class.name.as_str()))).collect::<Vec<_>>().join(", "),
+                title: if kin.unknown { UNKNOWN.to_owned() } else { members.iter().map(|(class, token)| format!("{} {}", token.count, class.map_or(Role::Convoy.plural(), |class| class.name.as_str()))).collect::<Vec<_>>().join(", ") },
             }
         })
         .collect()
@@ -160,7 +170,7 @@ fn side(setup: &Setup, report: &Report, hour: &SideHour, at: usize, pictures: &P
         admiral: (!commander.name.is_empty()).then(|| Admiral {
             name: commander.name.clone(),
             skills: [commander.attack, commander.defence, commander.maneuvering, commander.coordination],
-            traits: commander.traits.iter().cloned().collect(),
+            traits: commander.traits.iter().filter(|held| !catalogue.unseen_traits.contains(*held)).cloned().collect(),
             portrait: picture(commander.portrait.as_ref(), PORTRAIT),
         }),
         flag: flag(0, FLAG),
@@ -174,13 +184,14 @@ fn side(setup: &Setup, report: &Report, hour: &SideHour, at: usize, pictures: &P
             capital_screening: share(hour.screening),
             carrier_screening: share(hour.rear_screening),
         },
-        ships: ships(&report.sides[at], hour, &|nation| flag(nation, SMALL_FLAG)),
+        crowded: hour.crowded,
+        ships: ships(&report.sides[at], hour, at == 1, &|nation| flag(nation, SMALL_FLAG)),
         planes: report.sides[at]
             .wings
             .iter()
             .zip(&hour.planes)
-            .filter(|(_, [_, full])| *full > 0)
-            .map(|(wing, &[flying, full])| Planes { icons: wing.icons.clone(), flying, full, title: wing.name.clone() })
+            .filter(|(_, flying)| flying.full > 0)
+            .map(|(wing, flying)| Planes { icons: wing.icons.clone(), flying: flying.now, full: flying.full, grounded: flying.grounded, flag: flag(wing.nation, SMALL_FLAG), title: wing.name.clone() })
             .collect(),
     }
 }
@@ -212,7 +223,8 @@ fn gather(pictures: &mut Pictures, setup: &Setup, catalogue: &Catalogue, loader:
     let portraits = setup.sides.iter().filter_map(|side| Some((side.commander.portrait.as_ref()?, PORTRAIT)));
     for (handle, size) in flags.chain(portraits) {
         pictures.entry((handle.clone(), size)).or_insert_with(|| {
-            let image = crate::art::load(loader, data, handle, size).ok()?;
+            let clothed = loader.filter(|_| size == FLAG).and_then(|loader| loader.shield(handle, FlagPlace::NavalBattle).ok());
+            let image = clothed.or_else(|| crate::art::load(loader, data, handle, size).ok())?;
             Some(Picture { width: image.width, height: image.height, rgba: Arc::new(image.rgba) })
         });
     }

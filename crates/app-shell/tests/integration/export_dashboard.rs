@@ -6,6 +6,7 @@ use app_shell::art::{Art, Done, Loader, Set};
 use app_shell::dashboard::{Export, Settled};
 use app_shell::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer as Draw, draw_and_submit_readback};
 use dashboard_base::flags::{Image, Unavailable};
+use dashboard_base::world::country_flags::FlagPlace;
 use dashboard_engine::live::{At, LineId, Revision};
 use dashboard_engine::{Answer, Question, Refusal, Rejected, Reply, Standing, TimeBind};
 use dataset::art::EquipmentIcon;
@@ -160,7 +161,7 @@ impl Loader for Stub {
     fn template(&self, _: u16, _: Option<&str>, _: u32) -> Result<Image, Unavailable> {
         none("templates")
     }
-    fn shield(&self, _: &str) -> Result<Image, Unavailable> {
+    fn shield(&self, _: &str, _: FlagPlace) -> Result<Image, Unavailable> {
         none("shields")
     }
 }
