@@ -1,0 +1,95 @@
+/// What is said where something is not recorded, and where such reasons are gathered.
+namespace value.missing
+
+/// The words "not recorded" wherever they stand alone.
+pub const NOT_RECORDED: str = "Not Recorded"
+/// What a missing figure is drawn as.
+pub const BLANK: str = ""
+/// What a figure is drawn as while it is being read.
+pub const BUSY: str = "…"
+pub const RECORDING_GAP: str = "Recording Gap"
+pub const AT_HOUR_NOT_RECORDED: str = "not recorded at this hour"
+pub const AT_HOUR_IN_PART: str = "only partly recorded at this hour"
+pub const AT_HOUR_NOT_AVAILABLE: str = "not available at this hour"
+pub fn made_before(what: str) -> str { "This recording was made before the recorder kept $what" }
+/// Two names on one line; the first alone when one of them is empty.
+pub fn slashed(a: str, b: str) -> str { if a.is_empty() || b.is_empty() { a.clone() } else { "$a / $b" } }
+
+/// Why data is not there. `in_part`: only some of it is missing.
+@derive(Eq)
+pub struct Missing { pub why: str, pub in_part: bool = false }
+pub fn Missing.whole(why: str) -> Missing { Missing { why: why.clone() } }
+pub fn Missing.part(why: str) -> Missing { Missing { why: why.clone(), in_part: true } }
+
+/// What made the data unreadable.
+@derive(Eq)
+pub enum Cause {
+    CaptureMode { mode: Option<str> }
+    OlderFormat
+    FormatChanged
+    Mod { mod_name: str, what: str }
+    Dlc { dlc_name: str }
+    GameBuild { version: str }
+    Damage
+}
+/// The cause without its particulars: what the reasons are grouped by.
+pub fn Cause.group(cause: Cause) -> game.values.unheld.Cause {
+    match cause {
+        .CaptureMode { .. } => .CaptureMode
+        .OlderFormat => .OlderFormat
+        .FormatChanged => .FormatChanged
+        .Mod { mod_name, .. } => .Mod { name: mod_name.clone() }
+        .Dlc { dlc_name } => .Dlc { name: dlc_name.clone() }
+        .GameBuild { version } => .GameBuild { version: version.clone() }
+        .Damage => .Damage
+    }
+}
+
+/// What is known of the countries of a ranking.
+@derive(Eq, Default)
+pub struct Population { pub refused: Option<value.Reason>, pub unplaced: u32, pub breakdown: Option<value.Reason> }
+
+/// Where the reasons go that are met while values are put into words. Whoever formats a missing value reports it here, so
+/// that no missing figure goes unsaid.
+pub shareable service Met {
+    /// Without a subject nothing is kept.
+    fn met(data: str, reason: str, cause: Option<Cause>, hour: Option<i32>)
+    /// What is being drawn: the data that `value.format` names. "" when nothing is.
+    fn subject() -> str
+}
+/// For whoever only wants the words.
+pub layer Met.Nowhere: Met {
+    fn met(data: str, reason: str, cause: Option<Cause>, hour: Option<i32>) {}
+    fn subject() -> str { "" }
+}
+/// Keeps them for `Gathered.taken`. `begin` before each widget names its title.
+pub layer Met.Gathering: Met, Gathered {
+    let state: Mutex<Held> = Mutex.new<Held>(nothing())
+    fn met(data: str, reason: str, cause: Option<Cause>, hour: Option<i32>) {
+        if data.is_empty() { return }
+        let group: Option<game.values.unheld.Cause> = if cause is .Some(known) { .Some(known.group()) } else { .None }
+        state.with { mut held => held.unheld.met(data, reason, group, hour) }
+    }
+    fn subject() -> str {
+        let named: str = ""
+        state.with { mut held => named = held.subject.clone() }
+        named
+    }
+    fn begin(subject: str) { state.with { mut held => name_subject(mut held, subject) } }
+    fn end() { state.with { mut held => name_subject(mut held, "") } }
+    fn taken() -> game.values.unheld.Unheld { state.with { mut held => std.mem.replace(mut held.unheld, game.values.unheld.Unheld.new()) } }
+}
+pub shareable service Gathered {
+    fn begin(subject: str)
+    fn end()
+    /// Everything since the last call.
+    fn taken() -> game.values.unheld.Unheld
+}
+priv struct Held { subject: str, unheld: game.values.unheld.Unheld }
+priv fn nothing() -> Held { Held { subject: "", unheld: game.values.unheld.Unheld.new() } }
+priv fn name_subject(mut held: Held, subject: str) { held.subject = subject.clone() }
+/// A reason about what is being drawn.
+pub fn met_here(reason: str, cause: Option<Cause>, hour: Option<i32>) needs { Met } {
+    let subject = Met.subject()
+    Met.met(subject, reason, cause, hour)
+}

@@ -1,0 +1,82 @@
+/// Figures over time: the changes of each line as they were recorded, and what a stretch of them comes to, so that a chart
+/// of any width reads a few summaries and never every hour.
+namespace value.series
+
+/// What a line holds from one change to the next. `reason` counts in `Series.reasons`.
+@derive(Copy, Eq)
+pub enum Reading { Figure { x: value.number.Fixed, bound: Option<value.Bound>, reason: u32 }, Missing { gap: value.Gap, reason: u32 } }
+pub fn Reading.is_figure(reading: Reading) -> bool { reading is .Figure { .. } }
+/// Its height in a chart.
+pub fn Reading.drawn(reading: Reading) -> Option<f32> { if reading is .Figure { x, .. } { .Some(x.plotted()) } else { .None } }
+
+/// What the hours of a stretch come to.
+@derive(Copy, Eq, Default)
+pub struct Summary {
+    pub first: f32
+    pub last: f32
+    /// Of the figures that are recorded whole.
+    pub min: f32
+    pub max: f32
+    /// Of the incomplete ones.
+    pub partial_min: f32
+    pub partial_max: f32
+    pub flags: u8
+}
+/// There is a figure.
+pub const VALUE: u8 = 1
+/// One of them is incomplete.
+pub const PARTIAL: u8 = 2
+/// Hours are not recorded.
+pub const MISSING: u8 = 4
+/// Hours for which there can be no figure.
+pub const ABSENT: u8 = 8
+/// The stretch does not begin with a figure.
+pub const BREAK_BEFORE: u8 = 16
+/// It does not end with one.
+pub const BREAK_AFTER: u8 = 32
+/// One of the figures is recorded whole.
+pub const EXACT: u8 = 64
+/// Only a part of a coarser step lies in the stretch, so nothing is known of it.
+pub const COARSE: u8 = 128
+
+pub const Summary.EMPTY: Summary = Summary { first: 0.0, last: 0.0, min: 0.0, max: 0.0, partial_min: 0.0, partial_max: 0.0, flags: 0 }
+/// Of hours that all hold this.
+pub fn Summary.held(reading: Option<Reading>) -> Summary {
+    let .Some(own) = reading else { return Summary { flags: ABSENT | BREAK_BEFORE | BREAK_AFTER, ..Summary.EMPTY } }
+    match own {
+        .Missing { gap, .. } => Summary { flags: (if gap is .NotApplicable { ABSENT } else { MISSING }) | BREAK_BEFORE | BREAK_AFTER, ..Summary.EMPTY }
+        .Figure { x, bound, .. } => {
+            let y = x.plotted()
+            if bound is .None { Summary { first: y, last: y, min: y, max: y, flags: VALUE | EXACT, ..Summary.EMPTY } } else { Summary { first: y, last: y, partial_min: y, partial_max: y, flags: VALUE | PARTIAL, ..Summary.EMPTY } }
+        }
+    }
+}
+pub fn Summary.is_empty(s: Summary) -> bool { s.flags == 0 }
+pub fn Summary.has_value(s: Summary) -> bool { s.flags & VALUE != 0 }
+pub fn Summary.is_exact(s: Summary) -> bool { s.flags & EXACT != 0 }
+pub fn Summary.is_partial(s: Summary) -> bool { s.flags & PARTIAL != 0 }
+pub fn Summary.is_missing(s: Summary) -> bool { s.flags & MISSING != 0 }
+pub fn Summary.is_absent(s: Summary) -> bool { s.flags & ABSENT != 0 }
+pub fn Summary.breaks_before(s: Summary) -> bool { s.flags & BREAK_BEFORE != 0 }
+pub fn Summary.breaks_after(s: Summary) -> bool { s.flags & BREAK_AFTER != 0 }
+/// A figure in every hour.
+pub fn Summary.is_whole(s: Summary) -> bool { s.flags & (VALUE | BREAK_BEFORE | BREAK_AFTER | MISSING | ABSENT) == VALUE }
+/// The lowest and the highest of all figures.
+pub fn Summary.drawn_min(s: Summary) -> f32 { extent(s.is_exact(), s.min, s.max, s.is_partial(), s.partial_min, s.partial_max).0 }
+pub fn Summary.drawn_max(s: Summary) -> f32 { extent(s.is_exact(), s.min, s.max, s.is_partial(), s.partial_min, s.partial_max).1 }
+priv fn extent(first: bool, low: f32, high: f32, second: bool, other_low: f32, other_high: f32) -> (f32, f32) {
+    if first && second { (low.min(other_low), high.max(other_high)) } else if first { (low, high) } else if second { (other_low, other_high) } else { (0.0, 0.0) }
+}
+/// Of this stretch and the one after it. How a longer stretch is split does not matter.
+pub fn Summary.then(a: Summary, b: Summary) -> Summary {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    let flags = (a.flags | b.flags) & ~(BREAK_BEFORE | BREAK_AFTER)
+    if !a.has_value() || a.breaks_before() { flags |= BREAK_BEFORE }
+    if !b.has_value() || b.breaks_after() { flags |= BREAK_AFTER }
+    let (min, max) = extent(a.is_exact(), a.min, a.max, b.is_exact(), b.min, b.max)
+    let (partial_min, partial_max) = extent(a.is_partial(), a.partial_min, a.partial_max, b.is_partial(), b.partial_min, b.partial_max)
+    let first = if a.has_value() { a.first } else if b.has_value() { b.first } else { 0.0 }
+    let last = if b.has_value() { b.last } else if a.has_value() { a.last } else { 0.0 }
+    Summary { first, last, min, max, partial_min, partial_max, flags }
+}

@@ -1,0 +1,37 @@
+namespace value.series
+
+priv fn known(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+
+test "a line holds a reading until the next one" {
+    let series = Series.new(100, 299)?
+    let line = series.add_line(value.RowKey.of("fuel"))?
+    series.record(line, 110, known(3))?
+    series.record(line, 150, value.not_recorded(value.Reason.of("gap")))?
+    series.record(line, 170, known(-2))?
+    series.finish()
+    assert series.value_at(value.RowKey.of("fuel"), 149) == .Some((110, known(3)))
+    assert series.value_at(value.RowKey.of("fuel"), 109) is .None
+    let history = series.lines()[line].history
+    assert history.filled() == 200 && history.len() == 3
+    let all = history.range(0, 200)
+    assert all.min == -2.0 && all.max == 3.0 && all.is_missing() && all.is_absent() && all.breaks_before() && !all.breaks_after()
+    assert history.range(20, 40).is_whole()
+}
+test "a stretch comes to the same however it is split" {
+    let history = History.new()
+    for at in 0..5000u32 { if at % 7 == 0 { history.push(Point { at, reading: .Figure { x: value.number.Fixed.integer((at * 37 % 101).to_i64()), bound: .None, reason: 0 } }) catch { _ => assert false } } }
+    history.fill(5000)
+    let whole = history.range(3, 4999)
+    let sum = Summary.EMPTY
+    for at in 3..4999u64 { sum = sum.then(history.range(at, at + 1)) }
+    assert whole == sum
+}
+test "a window counts by whole steps" {
+    let step = Summary { first: 1.0, last: 2.0, min: 0.0, max: 4.0, partial_min: 0.0, partial_max: 0.0, flags: VALUE | EXACT }
+    let history = History.after_window(Window.new(4, 0, [step, step, step], .None), .None)
+    assert history.filled() == 48
+    assert history.range(0, 32) == step
+    assert history.range(1, 32).flags & COARSE != 0
+    assert history.at(47) is .None
+}
+test "a change costs sixteen bytes" { assert std.mem.size_of<Packed>() == 16 }

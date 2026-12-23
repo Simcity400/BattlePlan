@@ -1,0 +1,251 @@
+/// The twin of reference_value.rs: numbers, recorded values and their order.
+namespace parity.w1
+
+priv const PIECES: [str; 28] = ["", " ", "Div ", "9", "10", "009", "İ", "i", "I", "ß", "SS", "Ünterseeboot", "ünter", "Σ", "ς", "Жуков", "жуков", "第1軍", "a", "A", "b", "-", "\u{a0}", "1st", "ǅ", "ª", "É", "é"]
+priv fn said(mut d: Draws) -> str {
+    let n = d.below(4)
+    let out: str = ""
+    for _ in 0..n { out.push(PIECES[d.below(28)]) }
+    out
+}
+priv fn halves(high: u64, low: u64) -> game.number.Wide {
+    let half = game.number.Wide.from_u64(1u64 << 32)
+    game.number.Wide.from_u64(high).wrapping_mul(half).wrapping_mul(half).wrapping_add(game.number.Wide.from_u64(low))
+}
+priv fn wide(mut d: Draws) -> game.number.Wide {
+    match d.below(6) {
+        0 => game.number.Wide.from_i64(d.long())
+        1 => {
+            let high = d.next()
+            let low = d.next()
+            halves(high, low)
+        }
+        2 => halves(std.u64.MAX >> 1, std.u64.MAX).wrapping_sub(game.number.Wide.from_u64(d.below(3)))
+        3 => halves(1u64 << 63, 0).wrapping_add(game.number.Wide.from_u64(d.below(3)))
+        4 => {
+            let a = d.long()
+            let b = d.long()
+            game.number.Wide.from_i64(a).wrapping_mul(game.number.Wide.from_i64(b))
+        }
+        _ => game.number.Wide.from_i64(d.amount())
+    }
+}
+priv fn scaled(units: i64, scale: u64) -> value.number.Fixed { value.number.Fixed.from_i64(units, scale.to_u8()) ?? value.number.Fixed.ZERO }
+priv fn power(places: u64) -> i64 { value.number.power_of_ten(places.to_u8()).to_i64_wrapping() }
+priv fn a_figure(mut d: Draws) -> value.number.Fixed {
+    match d.below(8) {
+        0 => value.number.Fixed.ZERO
+        1 => {
+            let units = d.below(2001).to_i64() - 1000
+            scaled(units, d.below(4))
+        }
+        2 => {
+            let units = d.below(20_000_001).to_i64() - 10_000_000
+            scaled(units, d.below(6))
+        }
+        3 => {
+            let units = d.long()
+            scaled(units, d.below(9))
+        }
+        4 => {
+            let units = wide(mut d)
+            value.number.Fixed.from_wide(units, d.below(31).to_u8()) ?? value.number.Fixed.ZERO
+        }
+        5 => {
+            let base = power(d.below(16))
+            value.number.Fixed.integer(base + d.below(3).to_i64() - 1)
+        }
+        6 => scaled(d.below(100_000_000_000).to_i64(), 5)
+        _ => value.number.Fixed.count(d.below(200_000))
+    }
+}
+priv fn small(mut d: Draws) -> f64 {
+    match d.below(6) {
+        0 => 0.0
+        1 => d.below(2001).to_f64() / 1000.0
+        2 => d.below(1_000_001).to_f64() / 1e6
+        3 => d.below(100_000).to_f64() / 7.0
+        4 => -(d.below(1000).to_f64()) / 3.0
+        _ => {
+            let top = d.below(1u64 << 52)
+            let exponent = 1023 + d.below(120) - 60
+            std.f64.from_bits(exponent << 52 | top)
+        }
+    }
+}
+priv fn sign_of(order: Ordering) -> str {
+    match order {
+        .Less => "<"
+        .Equal => "="
+        .Greater => ">"
+    }
+}
+priv fn tried<T: std.Show, E: std.Show>(x: Result<T, E>) -> str {
+    match x {
+        .Ok(own) => "$own"
+        .Err(why) => "!$why"
+    }
+}
+priv fn unless_over(x: Result<value.number.Fixed, std.Overflow>) -> str { if x is .Ok(own) { "$own" } else { "!overflow" } }
+priv fn or_dash(x: Option<value.number.Fixed>) -> str { if x is .Some(own) { "$own" } else { "-" } }
+priv fn quotient(x: Option<value.number.Ratio>) -> str { if x is .Some(own) { "${own.numerator()}/${own.denominator()}" } else { "-" } }
+
+priv const BELOW: [i64; 13] = [1, 2, 5, 8, 10, 40, 125, 3, 7, 1000, 1_048_576, -4, 0]
+priv const FLOATS: [f64; 10] = [std.f64.NAN, std.f64.INFINITY, 1e300, 1e-300, 1e38, 1e39, 5e-324, -0.0, 0.1, 1.0 / 3.0]
+priv const MARKS: [str; 12] = ["", "-", ".", "0", "1", "25", "000", "999999999999999999", " ", "+", "x", "50"]
+
+priv fn numbers(mut d: Draws, mut out: str) {
+    for _ in 0..6000 {
+        let units = wide(mut d)
+        let scale = d.below(34).to_u8()
+        out.push("new ${tried(try value.number.Fixed.from_wide(units, scale))}\n")
+        let a = a_figure(mut d)
+        let b = a_figure(mut d)
+        out.push("one $a ${a.units()} ${a.scale()} ${a.sign()} ${a.trunc()} ${p(a.to_f64())} ${p(a.approx_f64())} ${p(a.plotted())}\n")
+        out.push("two ${sign_of(std.Ord.cmp(a, b))} ${unless_over(try a.checked_add(b))} ${unless_over(try a.checked_sub(b))} ${unless_over(try a.checked_neg())} ${unless_over(try a.abs())}\n")
+        out.push("of ${if (try value.number.Ratio.of(a, b)) is .Ok(x) { quotient(x) } else { "overflow" }}\n")
+        let n = wide(mut d)
+        let m = wide(mut d)
+        let k = wide(mut d)
+        let l = wide(mut d)
+        let x = value.number.Ratio.new(n, m)
+        let y = value.number.Ratio.new(k, l)
+        let order = if x is .Some(left) { if y is .Some(right) { sign_of(std.Ord.cmp(left, right)) } else { "-" } } else { "-" }
+        out.push("ratio ${quotient(x)} ${quotient(y)} $order\n")
+        if x is .Some(own) { out.push("quotient ${p(own.to_f64())} ${own.is_zero()}\n") }
+        out.push("from ${or_dash(value.number.Fixed.from_ratio(n, m))}\n")
+        let top = game.number.Wide.from_i64(d.long())
+        out.push("ending ${or_dash(value.number.Fixed.from_ratio(top, game.number.Wide.from_i64(BELOW[d.below(13)])))}\n")
+        let raw = d.long()
+        let places = d.below(33).to_u8()
+        push_scale(mut out, .Decimal(places), raw)
+        push_scale(mut out, .Binary(places), raw)
+        out.push("float ${tried(try value.number.Fixed.from_f64(small(mut d)))}\n")
+    }
+    for x in FLOATS { out.push("float ${tried(try value.number.Fixed.from_f64(x))}\n") }
+    for _ in 0..6000 {
+        let n = d.below(6)
+        let text: str = ""
+        for _ in 0..n { text.push(MARKS[d.below(12)]) }
+        out.push("parse $text ${tried(try value.number.Fixed.parse(text))}\n")
+    }
+    for _ in 0..400 {
+        let n = d.below(40)
+        let held: Vec<value.number.Fixed> = []
+        for _ in 0..n { held.push(a_figure(mut d)) }
+        held.sort()
+        let rising: Vec<value.number.Fixed> = []
+        for x in held { if rising.is_empty() || rising[rising.len() - 1] != x { rising.push(x) } }
+        out.push("rising ${figures_of(rising)}\nends ${figures_of(value.number.decade_ends(rising))}\n")
+    }
+}
+priv fn push_scale(mut out: str, scale: value.number.Scale, raw: i64) {
+    let made = try scale.fixed(raw)
+    let plotted = if made.is_ok() { p(scale.plotted(raw)) } else { "-" }
+    out.push("scale ${tried(made)} $plotted ${p(scale.denominator())}\n")
+}
+priv fn figures_of(xs: [value.number.Fixed]) -> str { std.text.join(["$x" for x in xs], " ") }
+
+priv const WHY: [str; 6] = ["", " ", "Not read yet", "The country is not recorded", "x", "\u{a0}y"]
+priv fn a_reason(mut d: Draws) -> value.Reason {
+    let text = WHY[d.below(6)].clone()
+    if d.one_in(3) { value.Reason.label(text) ?? value.Reason.of("z") } else { value.Reason.of(text) }
+}
+priv fn recorded(mut d: Draws) -> value.Value<value.number.Fixed> {
+    let x = a_figure(mut d)
+    let why = a_reason(mut d)
+    match d.below(8) {
+        0 => value.part(x, why, .Partial)
+        1 => value.part(x, why, .AtLeast)
+        2 => value.not_recorded(why)
+        3 => value.not_applicable(why)
+        4 => if d.one_in(4) { value.pending(why) } else { .Known(x) }
+        _ => .Known(x)
+    }
+}
+priv fn why_of(reason: value.Reason) -> str { "${reason.text()}${if reason.wording() is .Label { "L" } else { "E" }}" }
+priv fn v(x: value.Value<value.number.Fixed>) -> str { "${std.arena.Ordinal.index(x.kind())}:${or_dash(x.figure())}:${if x.reason() is .Some(why) { why_of(why) } else { "-" }}" }
+priv fn vr(x: value.Value<value.number.Ratio>) -> str { "${std.arena.Ordinal.index(x.kind())}:${quotient(x.figure())}:${if x.reason() is .Some(why) { why_of(why) } else { "-" }}" }
+priv fn vt(x: value.Value<value.Text>) -> str {
+    match x {
+        .Known(text) => "0:${text.text()}:-"
+        .Part { value: text, reason, bound } => "${if bound is .Partial { "2" } else { "3" }}:${text.text()}:${why_of(reason)}"
+        .Absent { gap, reason } => "${match gap { .NotRecorded => "4", .NotApplicable => "5", .Pending => "6" }}::${why_of(reason)}"
+    }
+}
+priv fn a_text(mut d: Draws) -> value.Value<value.Text> {
+    let words = said(mut d)
+    let why = a_reason(mut d)
+    let held = value.text_or(.Some(words), why)
+    let .Known(text) = held else { return held }
+    match d.below(6) {
+        0 => .Part { value: text.clone(), reason: why, bound: .Partial }
+        1 => .Part { value: text.clone(), reason: why, bound: .AtLeast }
+        2 => value.not_applicable(why)
+        3 => value.pending(why)
+        _ => held.clone()
+    }
+}
+priv fn a_direction(mut d: Draws) -> value.Direction { if d.one_in(2) { .Ascending } else { .Descending } }
+
+priv struct Row { at: u64, held: value.Value<value.number.Fixed> }
+priv fn figures(mut d: Draws, mut out: str) {
+    for _ in 0..8000 {
+        let a = recorded(mut d)
+        let b = recorded(mut d)
+        let direction = a_direction(mut d)
+        let exact: Option<value.number.Fixed> = if a.exact() is .Some(_) { a.figure() } else { .None }
+        out.push("value ${v(a)} ${a.is_absent()} ${a.is_zero()} ${a.is_nothing()} ${a.is_below_zero()} ${or_dash(exact)}\n")
+        let difference = if (try value.difference(a, b)) is .Ok(x) { v(x) } else { "overflow" }
+        let share = if (try value.share(a, b)) is .Ok(x) { vr(x) } else { "overflow" }
+        let ratio = if (try value.ratio(a, b)) is .Ok(x) { vr(x) } else { "overflow" }
+        out.push("two ${sign_of(a.compare(b, direction))} $difference $share $ratio\n")
+        let n = d.below(6)
+        let many: Vec<value.Value<value.number.Fixed>> = []
+        for _ in 0..n { many.push(recorded(mut d)) }
+        out.push("sum ${if (try value.sum(many)) is .Ok(x) { v(x) } else { "overflow" }}\n")
+        out.push("most ${if value.largest(many) is .Some(x) { v(x) } else { "-" }}\n")
+        out.push("place ${value.ranks_zero(direction, many)} ${value.holds_place(many)}\n")
+        let rows: Vec<Row> = []
+        for at in 0..many.len() { rows.push(Row { at, held: many[at].clone() }) }
+        let followed = d.below(6)
+        let empty = value.keep_places(mut rows, { row => row.at == followed }, { row => !row.held.is_nothing() })
+        out.push("kept ${std.text.join(["${row.at}" for row in rows], ",")} $empty\n")
+        let t = a_text(mut d)
+        let words = said(mut d)
+        out.push("text ${vt(t)} ${vt(value.relabelled(t, words))}\n")
+        out.push("none ${vt(value.text_or(.None, a_reason(mut d)))}\n")
+    }
+}
+
+priv fn order(mut d: Draws, mut out: str) {
+    for _ in 0..40000 {
+        let a = said(mut d)
+        let b = said(mut d)
+        let k = d.below(3)
+        let l = d.below(3)
+        out.push("natural $a $b ${sign_of(value.natural(a, b))} ${sign_of(value.compare_tie(a, k, b, l))}\n")
+    }
+    for _ in 0..4000 {
+        let x = recorded(mut d)
+        let y = recorded(mut d)
+        let s = recorded(mut d)
+        let t = recorded(mut d)
+        let a = said(mut d)
+        let b = said(mut d)
+        let direction = a_direction(mut d)
+        let rows = value.compare_rows(x, a, 1u64, y, b, 2u64, direction)
+        let shown = value.compare_shown([x.clone(), s], a, 1u64, [y.clone(), t], b, 2u64, direction)
+        let g = a_text(mut d)
+        let h = a_text(mut d)
+        out.push("rows ${sign_of(rows)} ${sign_of(shown)} ${sign_of(g.compare(h, direction))}\n")
+    }
+    for c in 0x41..0x2ff0u32 {
+        let a: str = ""
+        std.text.push_scalar(mut a, c)
+        let b: str = ""
+        std.text.push_scalar(mut b, c + 1)
+        let low = if c == 0x3a3 { "σ" } else { game.text.lower(a) }
+        out.push("letter ${sign_of(value.natural(a, b))} ${sign_of(value.natural("$a$a", "$a$low"))}\n")
+    }
+}

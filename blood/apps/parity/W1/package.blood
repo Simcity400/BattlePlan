@@ -1,0 +1,6 @@
+/// What unit W1 answers for the inputs that the Rust side drew: see reference.rs.
+Package {
+    name: "parity_w1"
+    entry: "parity.w1.main"
+    deps: [Dep { name: "value" }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "uint", source: .Blood }]
+}

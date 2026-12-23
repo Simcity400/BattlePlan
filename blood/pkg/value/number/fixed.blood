@@ -1,0 +1,244 @@
+/// Exact figures. A sum that does not fit fails; nothing is rounded.
+namespace value.number
+
+/// No figure has more digits behind the point.
+pub const MAX_SCALE: u8 = 30
+/// The powers of ten from 0 to `MAX_SCALE`.
+priv const TENS: [game.number.Wide; 31] = powers()
+priv const TENS_F64: [f64; 31] = powers_f64()
+priv fn powers() -> [game.number.Wide; 31] {
+    let tens: [game.number.Wide; 31] = [game.number.Wide.from_i64(1); 31]
+    for at in 1..31 { tens[at] = tens[at - 1].wrapping_mul(game.number.Wide.from_i64(10)) }
+    tens
+}
+priv fn powers_f64() -> [f64; 31] {
+    let tens: [f64; 31] = [1.0; 31]
+    for at in 1..31 { tens[at] = float_of(TENS[at]) }
+    tens
+}
+pub fn power_of_ten(places: u8) -> game.number.Wide requires places <= MAX_SCALE { TENS[places.to_u64()] }
+
+@derive(Copy, Eq)
+pub enum NumberError { ScaleTooLarge, NotFinite, OutOfRange, TooPrecise, NotADecimal }
+impl std.Show for NumberError {
+    fn show(error: NumberError, mut out: str) {
+        out.push(match error {
+            .ScaleTooLarge => "more decimal places than a recorded figure can carry"
+            .NotFinite => "a figure must be finite"
+            .OutOfRange => "the figure is too large to hold exactly"
+            .TooPrecise => "the figure has more decimal places than can be held exactly"
+            .NotADecimal => "the text is not a plain decimal number"
+        })
+    }
+}
+
+/// `units` divided by ten `scale` times. It never ends in a 0 behind the point, so equal figures are equal values.
+@derive(Copy, Eq)
+pub struct Fixed { priv units: game.number.Wide, priv scale: u8 }
+pub const Fixed.ZERO: Fixed = Fixed { units: game.number.Wide.ZERO, scale: 0 }
+
+pub fn Fixed.integer(units: i64) -> Fixed { Fixed { units: game.number.Wide.from_i64(units), scale: 0 } }
+pub fn Fixed.count(items: u64) -> Fixed { Fixed { units: game.number.Wide.from_u64(items), scale: 0 } }
+pub fn Fixed.from_i64(units: i64, scale: u8) -> Fixed fails { NumberError } {
+    if scale > MAX_SCALE { fail NumberError.ScaleTooLarge }
+    without_zeros(units, scale)
+}
+pub fn Fixed.from_wide(units: game.number.Wide, scale: u8) -> Fixed fails { NumberError } {
+    if scale > MAX_SCALE { fail NumberError.ScaleTooLarge }
+    normal(units, scale)
+}
+
+priv fn without_zeros(units: i64, scale: u8) -> Fixed {
+    if units == 0 { return Fixed.ZERO }
+    let (left, places) = (units, scale)
+    while places > 0 && left % 10 == 0 { left /= 10; places -= 1 }
+    Fixed { units: game.number.Wide.from_i64(left), scale: places }
+}
+priv fn normal(units: game.number.Wide, scale: u8) -> Fixed {
+    if scale == 0 { return Fixed { units, scale } }
+    if (try units.to_i64()) is .Ok(small) { return without_zeros(small, scale) }
+    let (left, places) = (magnitude(units), scale)
+    while places > 0 {
+        let (tenth, digit) = left.div_rem_u64(10) catch { std.DivByZero {} => break }
+        if digit != 0 { break }
+        left = tenth
+        places -= 1
+    }
+    Fixed { units: with_sign(units.is_negative(), left), scale: places }
+}
+
+/// Reads the shortest digits that name this float.
+pub fn Fixed.from_f64(value: f64) -> Fixed fails { NumberError } {
+    if !value.is_finite() { fail NumberError.NotFinite }
+    if value == 0.0 { return Fixed.ZERO }
+    let digits: str = ""
+    game.text.push_display(mut digits, value)
+    Fixed.parse(digits) catch { NumberError.ScaleTooLarge => fail NumberError.TooPrecise, _ => ? }
+}
+/// The quotient, when it ends within `MAX_SCALE` digits.
+pub fn Fixed.from_ratio(numerator: game.number.Wide, denominator: game.number.Wide) -> Option<Fixed> {
+    let .Some(reduced) = Ratio.new(numerator, denominator) else { return .None }
+    let .Some(scale) = ending(reduced.denominator) else { return .None }
+    if scale > MAX_SCALE { return .None }
+    let lift = (try TENS[scale.to_u64()].checked_div(reduced.denominator)).ok() ?? return .None
+    let units = (try reduced.numerator.checked_mul(lift)).ok() ?? return .None
+    .Some(normal(units, scale))
+}
+/// How many digits behind the point a fraction in lowest terms has under this denominator; none when it never ends.
+pub fn ending(denominator: game.number.Wide) -> Option<u8> {
+    let left = magnitude(denominator)
+    let twos = left.trailing_zeros()
+    if twos >= 128 { return .None }
+    left = left.shr(twos)
+    let fives: u64 = 0
+    while !left.is_one() {
+        let (fifth, rest) = left.div_rem_u64(5) catch { std.DivByZero {} => return .None }
+        if rest != 0 { return .None }
+        left = fifth
+        fives += 1
+    }
+    .Some(std.num.max(twos, fives).to_u8())
+}
+
+/// Digits with at most one minus before and one point between them.
+pub fn Fixed.parse(text: str) -> Fixed fails { NumberError } {
+    let negative = text.starts_with("-")
+    let body: view str = if negative { text[1..] } else { text[0..] }
+    let point = std.bytes.find_byte(body, 0, body.len(), '.')
+    let whole: view str = body[..point]
+    let part: view str = if point < body.len() { body[point + 1..] } else { "" }
+    if whole.is_empty() || !all_digits(whole) || !all_digits(part) || (point < body.len() && part.is_empty()) { fail NumberError.NotADecimal }
+    let places = part.len()
+    while places > 0 && part.byte(places - 1) == '0' { places -= 1 }
+    if places > MAX_SCALE.to_u64() { fail NumberError.ScaleTooLarge }
+    let units = add_digits(add_digits(game.number.Wide.ZERO, whole)?, part[..places])?
+    normal(if negative { game.number.Wide.ZERO.wrapping_sub(units) } else { units }, places.to_u8())
+}
+priv fn all_digits(text: str) -> bool {
+    for at in 0..text.len() { if !std.text.is_ascii_digit(text.byte(at)) { return false } }
+    true
+}
+priv fn add_digits(before: game.number.Wide, digits: str) -> game.number.Wide fails { NumberError } {
+    let units = before
+    for at in 0..digits.len() {
+        let tens = units.checked_mul(TENS[1]) catch { std.Overflow {} => fail NumberError.OutOfRange }
+        units = tens.checked_add(game.number.Wide.from_u64((digits.byte(at) - '0').to_u64())) catch { std.Overflow {} => fail NumberError.OutOfRange }
+    }
+    units
+}
+
+pub fn Fixed.units(x: Fixed) -> game.number.Wide { x.units }
+pub fn Fixed.scale(x: Fixed) -> u8 { x.scale }
+pub fn Fixed.is_zero(x: Fixed) -> bool { x.units == game.number.Wide.ZERO }
+pub fn Fixed.is_negative(x: Fixed) -> bool { x.units.is_negative() }
+/// -1, 0 or 1.
+pub fn Fixed.sign(x: Fixed) -> i32 { if x.is_negative() { -1 } else if x.is_zero() { 0 } else { 1 } }
+/// What stands before the point.
+pub fn Fixed.trunc(x: Fixed) -> game.number.Wide { if x.scale == 0 { x.units } else { whole_and_rest(x).0 } }
+/// Both parts carry the sign.
+priv fn whole_and_rest(x: Fixed) -> (game.number.Wide, game.number.Wide) {
+    let unit = TENS[x.scale.to_u64()]
+    let whole = x.units.checked_div(unit) catch { std.Overflow {} => return (x.units, game.number.Wide.ZERO) }
+    (whole, x.units.wrapping_sub(whole.wrapping_mul(unit)))
+}
+
+/// The nearest float.
+pub fn Fixed.to_f64(x: Fixed) -> f64 { std.num.parse_f64("$x") ?? std.f64.NAN }
+/// Near enough to draw or to compare lengths; off by a last step now and then.
+pub fn Fixed.approx_f64(x: Fixed) -> f64 { float_of(x.units) / TENS_F64[x.scale.to_u64()] }
+/// The height of a point in a chart.
+pub fn Fixed.plotted(x: Fixed) -> f32 { x.approx_f64().to_f32() }
+
+pub fn Fixed.abs(x: Fixed) -> Fixed fails { std.Overflow } { if x.is_negative() { x.checked_neg()? } else { x } }
+pub fn Fixed.checked_neg(x: Fixed) -> Fixed fails { std.Overflow } { Fixed { units: game.number.Wide.ZERO.checked_sub(x.units)?, scale: x.scale } }
+pub fn Fixed.checked_add(a: Fixed, b: Fixed) -> Fixed fails { std.Overflow } {
+    let scale = std.num.max(a.scale, b.scale)
+    normal(lifted(a, scale)?.checked_add(lifted(b, scale)?)?, scale)
+}
+pub fn Fixed.checked_sub(a: Fixed, b: Fixed) -> Fixed fails { std.Overflow } {
+    let scale = std.num.max(a.scale, b.scale)
+    normal(lifted(a, scale)?.checked_sub(lifted(b, scale)?)?, scale)
+}
+/// The units of `x` with `scale` digits behind the point.
+priv fn lifted(x: Fixed, scale: u8) -> game.number.Wide fails { std.Overflow } {
+    if x.scale == scale { x.units } else { x.units.checked_mul(TENS[(scale - x.scale).to_u64()])? }
+}
+
+impl std.Ord for Fixed {
+    fn unordered(_x: Fixed) -> bool { false }
+    fn cmp(a: Fixed, b: Fixed) -> Ordering {
+        if a.scale == b.scale { return a.units.cmp(b.units) }
+        let scale = std.num.max(a.scale, b.scale)
+        if (try lifted(a, scale)) is .Ok(x) { if (try lifted(b, scale)) is .Ok(y) { return x.cmp(y) } }
+        // One of the two is too large to be written in the other's steps, so they are compared part by part.
+        let (whole, rest) = whole_and_rest(a)
+        let (other_whole, other_rest) = whole_and_rest(b)
+        let order = whole.cmp(other_whole)
+        if !(order is .Equal) { return order }
+        rest.wrapping_mul(TENS[(MAX_SCALE - a.scale).to_u64()]).cmp(other_rest.wrapping_mul(TENS[(MAX_SCALE - b.scale).to_u64()]))
+    }
+}
+/// `-12.5`
+impl std.Show for Fixed {
+    fn show(x: Fixed, mut out: str) {
+        let digits = "${magnitude(x.units)}"
+        if x.is_negative() { out.push("-") }
+        let places = x.scale.to_u64()
+        if places == 0 { out.push(digits); return }
+        for _ in digits.len()..places + 1 { digits = "0$digits" }
+        out.push(digits[..digits.len() - places])
+        out.push(".")
+        out.push(digits[digits.len() - places..])
+    }
+}
+
+/// How raw numbers of a table become figures: divided by a power of ten or of two.
+@derive(Copy, Eq)
+pub enum Scale { Decimal(u8), Binary(u8) }
+pub const Scale.ONE: Scale = .Decimal(0)
+/// What a raw number is divided by.
+pub fn Scale.denominator(scale: Scale) -> Option<i64> {
+    match scale {
+        .Decimal(places) if places <= 18 => (try TENS[places.to_u64()].to_i64()).ok()
+        .Binary(bits) if bits <= MAX_SCALE => .Some(1i64 << bits.to_i64())
+        _ => .None
+    }
+}
+pub fn Scale.fixed(scale: Scale, raw: i64) -> Fixed fails { NumberError } {
+    match scale {
+        .Decimal(places) => Fixed.from_i64(raw, places)?
+        .Binary(bits) => {
+            if bits > MAX_SCALE { fail NumberError.ScaleTooLarge }
+            if raw == 0 { return Fixed.ZERO }
+            let even = std.num.min(raw.to_u64().trailing_zeros(), bits.to_u64())
+            let places = bits.to_u64() - even
+            let fives = game.number.Wide.from_i64(1)
+            for _ in 0..places { fives = fives.wrapping_mul(game.number.Wide.from_i64(5)) }
+            let units = game.number.Wide.from_i64(raw >> even.to_i64()).checked_mul(fives) catch { std.Overflow {} => fail NumberError.OutOfRange }
+            normal(units, places.to_u8())
+        }
+    }
+}
+pub fn Scale.plotted(scale: Scale, raw: i64) -> f32 { if (try scale.fixed(raw)) is .Ok(x) { x.plotted() } else { std.f32.NAN } }
+
+/// Of figures in rising order the first and the last of each power of ten, on both sides of 0. Between 0.0001 and
+/// -0.0001 and beyond 10^18 there is one band each.
+pub fn decade_ends(rising: [Fixed]) -> Vec<Fixed> {
+    let ends: Vec<Fixed> = []
+    for at in 0..rising.len() {
+        let own = band(rising[at])
+        if at == 0 || at + 1 == rising.len() || band(rising[at - 1]) != own || band(rising[at + 1]) != own { ends.push(rising[at]) }
+    }
+    ends
+}
+/// How many of the 46 edges, from -10^18 over -10^-4 and 10^-4 to 10^18, lie at or below `x`.
+priv fn band(x: Fixed) -> u64 {
+    let below: u64 = 0
+    for power in 0..23u64 {
+        let edge = if power < 4 { Fixed { units: TENS[0], scale: (4 - power).to_u8() } } else { Fixed { units: TENS[power - 4], scale: 0 } }
+        if !(edge.cmp(x) is .Greater) { below += 1 }
+        let mirrored = Fixed { units: game.number.Wide.ZERO.wrapping_sub(edge.units), scale: edge.scale }
+        if !(mirrored.cmp(x) is .Greater) { below += 1 }
+    }
+    below
+}

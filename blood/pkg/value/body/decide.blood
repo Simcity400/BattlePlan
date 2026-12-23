@@ -1,0 +1,67 @@
+/// Which body a widget gets from what is known when its frame is built.
+namespace value.body
+
+/// Whether the widget knows what it is about.
+@derive(Eq)
+pub enum Gate { Open, Unbound { message: str }, Loading, Choose { prompt: Option<str> }, Absent { reason: Option<str> }, Failed(Failure) }
+/// Whether the recording holds the hour.
+@derive(Eq)
+pub enum Coverage { Inside, Gap { reason: Option<value.missing.Missing>, span: Option<Span> }, Outside { covers: Option<Span> } }
+@derive(Eq)
+pub enum Reply {
+    Reading
+    Queued
+    Ready
+    Empty(EmptyReason)
+    NotRecorded { reason: Option<value.missing.Missing>, span: Option<Span> }
+    NotApplicable { reason: str }
+    Refused(Refusal)
+    Failed { failure: Failure, origin: Origin }
+}
+/// The picture that is still there: of the asked subject and time, or of another hour.
+@derive(Copy, Eq)
+pub enum Previous { None, Live { hour: i32 }, Stale { hour: i32 } }
+/// How long it has been waited: until 0.4 s nothing is said, from 2 s on what is waited for.
+@derive(Copy, Eq, Ord)
+pub enum Wait { Brief, Noticed, Long }
+pub fn Wait.after(elapsed_ms: u64) -> Wait { if elapsed_ms >= 2000 { .Long } else if elapsed_ms >= 400 { .Noticed } else { .Brief } }
+
+@derive(Eq)
+pub struct BodyFacts { pub fault: Option<Failure>, pub gate: Gate, pub coverage: Coverage, pub reply: Reply, pub previous: Previous, pub wait: Wait }
+
+pub fn decide(facts: BodyFacts) -> Body {
+    if facts.fault is .Some(failure) { return .Failed { failure: failure.clone(), retry: .Render } }
+    if facts.gate is .Unbound { message } { return .Empty(.Unbound { message: message.clone() }) }
+    if facts.coverage is .Outside { covers } { return .OutsideRecording { covers } }
+    match facts.gate {
+        .Open | .Unbound { .. } => {}
+        .Loading => return .Loading { label: .Loading, label_shown: facts.wait is .Long }
+        .Choose { prompt } => return .Choose(.Country { prompt: prompt.clone() })
+        .Absent { reason } => return .NotApplicable { reason: reason.clone() ?? "This country does not exist at this date." }
+        .Failed(failure) => return .Failed { failure: failure.clone(), retry: .Gate }
+    }
+    if facts.coverage is .Gap { reason, span } {
+        return match facts.previous {
+            .Live { hour } => .Held { since: hour }
+            .Stale { hour } => .Held { since: hour }
+            .None => .NotRecorded { reason: reason.clone(), span }
+        }
+    }
+    match facts.reply {
+        .Failed { failure, origin } => .Failed { failure: failure.clone(), retry: match origin { .Stream => .Stream, .Local => .Local } }
+        .Refused(refusal) => .Refused(refusal.clone())
+        .NotRecorded { reason, span } => .NotRecorded { reason: reason.clone(), span }
+        .NotApplicable { reason } => .NotApplicable { reason: reason.clone() }
+        .Empty(reason) => .Empty(reason.clone())
+        .Ready => .Picture
+        .Reading => reading(facts.previous, facts.wait, .Loading)
+        .Queued => reading(facts.previous, facts.wait, .Reading)
+    }
+}
+priv fn reading(previous: Previous, wait: Wait, label: LoadingLabel) -> Body {
+    match previous {
+        .Stale { hour } => .Held { since: hour }
+        .Live { .. } => if wait is .Brief { .Picture } else { .Waiting }
+        .None => .Loading { label, label_shown: wait is .Long }
+    }
+}

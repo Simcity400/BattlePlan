@@ -1,0 +1,23 @@
+namespace value.body
+
+priv fn facts(reply: Reply, previous: Previous, wait: Wait) -> BodyFacts { BodyFacts { fault: .None, gate: .Open, coverage: .Inside, reply, previous, wait } }
+
+test "the picture of before stays while the next one is read" {
+    assert decide(facts(.Reading, .Live { hour: 5 }, .Brief)) == .Picture
+    assert decide(facts(.Reading, .Live { hour: 5 }, .Noticed)) == .Waiting
+    assert decide(facts(.Reading, .Stale { hour: 5 }, .Long)) == .Held { since: 5 }
+    assert decide(facts(.Queued, .None, .Long)) == .Loading { label: .Reading, label_shown: true }
+}
+test "a fault comes before everything, the edge of the recording before the choice of a country" {
+    let failure = Failure { reason: .None, detail: "x" }
+    assert decide(BodyFacts { fault: .Some(failure), ..facts(.Ready, .None, .Brief) }) == .Failed { failure, retry: .Render }
+    assert decide(BodyFacts { gate: .Choose { prompt: .None }, coverage: .Outside { covers: .None }, ..facts(.Ready, .None, .Brief) }) == .OutsideRecording { covers: .None }
+}
+test "words" {
+    provide { value.missing.Met.Nowhere } {
+        let subject = Subject { subject: "fuel", things: "stocks of the army", loading_label: .None, pinned: true }
+        assert Body.text(.Empty(.Nothing { message: .None }), subject).title == .Some("No Stocks of the Army Yet")
+        assert Body.text(.NotRecorded { reason: .None, span: .None }, subject).actions == [.ChangeTime]
+        assert Kind.name(.FailedRetry) == "failed-retry"
+    }
+}

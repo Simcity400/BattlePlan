@@ -1,0 +1,136 @@
+/// Which row comes first: by its values, then by its name, then by its key.
+namespace value
+
+@derive(Copy, Eq)
+pub enum Direction { Ascending, Descending }
+
+/// Rows without a value come last in both directions.
+pub fn Value.compare<T: std.Ord>(a: Value<T>, b: Value<T>, direction: Direction) -> Ordering {
+    if a.is_absent() || b.is_absent() { return std.Ord.cmp(a.is_absent(), b.is_absent()) }
+    let order: Ordering = match a {
+        .Known(x) => against(x, b)
+        .Part { value: x, .. } => against(x, b)
+        .Absent { .. } => .Equal
+    }
+    match direction { .Ascending => order, .Descending => order.reverse() }
+}
+priv fn against<T: std.Ord>(x: T, b: Value<T>) -> Ordering {
+    match b {
+        .Known(y) => std.Ord.cmp(x, y)
+        .Part { value: y, .. } => std.Ord.cmp(x, y)
+        .Absent { .. } => .Equal
+    }
+}
+
+/// Of two rows with equal values the named one comes first, then the order of names, then that of keys.
+pub fn compare_tie<K: std.Ord>(name: str, key: K, other_name: str, other_key: K) -> Ordering {
+    if name.is_empty() != other_name.is_empty() { return if name.is_empty() { .Greater } else { .Less } }
+    let order = natural(name, other_name)
+    if order is .Equal { std.Ord.cmp(key, other_key) } else { order }
+}
+/// By one value, then by name and key.
+pub fn compare_rows<T: std.Ord, K: std.Ord>(value: Value<T>, name: str, key: K, other: Value<T>, other_name: str, other_key: K, direction: Direction) -> Ordering {
+    let order = value.compare(other, direction)
+    if order is .Equal { compare_tie(name, key, other_name, other_key) } else { order }
+}
+/// The same with several values, one after the other.
+pub fn compare_shown<T: std.Ord, K: std.Ord>(shown: [Value<T>], name: str, key: K, other: [Value<T>], other_name: str, other_key: K, direction: Direction) -> Ordering {
+    for at in 0..std.num.min(shown.len(), other.len()) {
+        let order = shown[at].compare(other[at], direction)
+        if !(order is .Equal) { return order }
+    }
+    compare_tie(name, key, other_name, other_key)
+}
+
+/// Texts by their words and numbers: "Div 9" before "Div 10". Letters count the same large and small unless nothing else
+/// differs, then the small one comes first.
+pub fn natural(a: str, b: str) -> Ordering {
+    if a == b { return .Equal }
+    let order = by_runs(a, b)
+    if !(order is .Equal) { return order }
+    order = by_letter_size(a, b)
+    if order is .Equal { std.Ord.cmp(a, b) } else { order }
+}
+impl std.Ord for Text {
+    fn cmp(a: Text, b: Text) -> Ordering { natural(a.text, b.text) }
+    fn unordered(_x: Text) -> bool { false }
+}
+
+/// Digits against digits by their number, letters against letters; digits come before letters.
+priv fn by_runs(a: str, b: str) -> Ordering {
+    let (at, other): (u64, u64) = (0, 0)
+    loop {
+        if at == a.len() || other == b.len() { return std.Ord.cmp(a.len() - at, b.len() - other) }
+        let number = std.text.is_ascii_digit(a.byte(at))
+        if number != std.text.is_ascii_digit(b.byte(other)) { return if number { .Less } else { .Greater } }
+        let end = run_end(a, at, number)
+        let other_end = run_end(b, other, number)
+        let order = if number { by_number(a[at..end], b[other..other_end]) } else { by_letters(a[at..end], b[other..other_end]) }
+        if !(order is .Equal) { return order }
+        at = end
+        other = other_end
+    }
+}
+priv fn run_end(text: str, from: u64, number: bool) -> u64 {
+    let at = from
+    while at < text.len() && std.text.is_ascii_digit(text.byte(at)) == number { at += 1 }
+    at
+}
+priv fn by_number(a: str, b: str) -> Ordering {
+    let (from, other): (u64, u64) = (0, 0)
+    while from < a.len() && a.byte(from) == '0' { from += 1 }
+    while other < b.len() && b.byte(other) == '0' { other += 1 }
+    let order = std.Ord.cmp(a.len() - from, b.len() - other)
+    if order is .Equal { std.Ord.cmp(a[from..], b[other..]) } else { order }
+}
+
+/// Letter by letter as small ones.
+priv fn by_letters(a: str, b: str) -> Ordering {
+    let (at, other): (u64, u64) = (0, 0)
+    // The only letter that becomes two small ones is İ: an i and the dot above it.
+    let (dot, other_dot) = (false, false)
+    loop {
+        let ended = at == a.len() && !dot
+        let other_ended = other == b.len() && !other_dot
+        if ended || other_ended { return if ended && other_ended { .Equal } else if ended { .Less } else { .Greater } }
+        let c: u32 = 0x307
+        if dot { dot = false } else {
+            let letter = std.text.decode_char(a, at)
+            at += letter.len
+            dot = letter.c == 0x130
+            c = small(letter.c)
+        }
+        let d: u32 = 0x307
+        if other_dot { other_dot = false } else {
+            let letter = std.text.decode_char(b, other)
+            other += letter.len
+            other_dot = letter.c == 0x130
+            d = small(letter.c)
+        }
+        if c != d { return if c < d { .Less } else { .Greater } }
+    }
+}
+priv fn small(c: std.text.Char) -> u32 { if c == 0x130 { 0x69 } else { std.text.lower_char(c) } }
+
+/// At the first place where one letter is small and the other is not, the small one comes first.
+priv fn by_letter_size(a: str, b: str) -> Ordering {
+    let (at, other): (u64, u64) = (0, 0)
+    while at < a.len() && other < b.len() {
+        let letter = std.text.decode_char(a, at)
+        let against = std.text.decode_char(b, other)
+        let is_small = is_small_letter(letter.c)
+        if is_small != is_small_letter(against.c) { return if is_small { .Less } else { .Greater } }
+        at += letter.len
+        other += against.len
+    }
+    std.Ord.cmp(a.len() - at, b.len() - other)
+}
+priv fn is_small_letter(c: u32) -> bool {
+    if c < 0x80 { return c >= 0x61 && c <= 0x7a }
+    let (low, high) = (0u64, SMALL_LETTERS.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if SMALL_LETTERS[middle] <= c { low = middle + 1 } else { high = middle }
+    }
+    low % 2 == 1
+}

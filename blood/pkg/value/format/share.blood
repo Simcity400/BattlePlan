@@ -1,0 +1,122 @@
+/// Shares and quotients. A share is written in whole percent, and as 0% or 100% only when it is that.
+namespace value.format
+
+priv const HUNDRED: game.number.Wide = game.number.Wide.from_i64(100)
+priv fn times(a: game.number.Wide, b: i64) -> game.number.Wide fails { FormatError } { a.checked_mul(game.number.Wide.from_i64(b)) catch { std.Overflow {} => fail FormatError.Overflow } }
+priv fn plus(a: game.number.Wide, b: game.number.Wide) -> game.number.Wide fails { FormatError } { a.checked_add(b) catch { std.Overflow {} => fail FormatError.Overflow } }
+priv fn divided(a: game.number.Wide, b: game.number.Wide) -> game.number.Wide fails { FormatError } { a.checked_div(b) catch { std.Overflow {} => fail FormatError.Overflow } }
+priv fn is_positive(x: game.number.Wide) -> bool { !x.is_negative() && x != game.number.Wide.ZERO }
+priv fn is_less(a: game.number.Wide, b: game.number.Wide) -> bool { a.cmp(b) is .Less }
+
+pub fn format_share_ratio(numerator: game.number.Wide, denominator: game.number.Wide) -> str fails { FormatError } {
+    if !is_positive(denominator) { fail FormatError.NonPositiveDenominator }
+    if numerator.is_negative() || is_less(denominator, numerator) { fail FormatError.ShareOutOfRange }
+    if numerator == game.number.Wide.ZERO { return "0%" }
+    if numerator == denominator { return "100%" }
+    let hundred = times(numerator, 100)?
+    let rounded = divided(plus(times(hundred, 2)?, denominator)?, times(denominator, 2)?)?
+    whole_share(is_less(hundred, denominator), rounded.to_i64_wrapping())
+}
+priv fn whole_share(below_one: bool, rounded: i64) -> str { if below_one { "<1%" } else if rounded >= 100 { ">99%" } else { "$rounded%" } }
+/// Whether a share is written as a plain whole number of percent.
+pub fn prints_whole_share(numerator: game.number.Wide, denominator: game.number.Wide) -> bool {
+    if numerator == game.number.Wide.ZERO || numerator == denominator { return true }
+    if !is_positive(denominator) { return false }
+    let .Ok(hundred) = try times(numerator, 100) else { return false }
+    let .Ok(whole) = try times(denominator, 2) else { return false }
+    let .Ok(doubled) = try times(hundred, 2) else { return false }
+    let .Ok(rounding) = try plus(doubled, denominator) else { return false }
+    let .Ok(percent) = try divided(rounding, whole) else { return false }
+    !is_less(hundred, denominator) && is_less(percent, HUNDRED)
+}
+priv fn format_share(share: value.number.Fixed) -> str fails { FormatError } { format_share_ratio(share.units(), value.number.power_of_ten(share.scale()))? }
+
+/// The share that a length in a picture stands for.
+pub fn format_part_share(share: f64) -> str {
+    let percent = share * 100.0
+    if percent.is_nan() || percent <= 0.0 { return "0%" }
+    if percent >= 99.995 { return "100%" }
+    whole_share(percent < 1.0, percent.round().to_i64())
+}
+pub fn format_whole_percent(fraction: f64) -> str { "${game.text.fixed((fraction * 100.0).clamp(0.0, 999.0), 0)}%" }
+pub fn format_tenth_percent(fraction: f64) -> str {
+    let percent = fraction * 100.0
+    if percent > 0.0 && percent < 0.1 { return "<0.1%" }
+    if percent > 99.9 && percent < 100.0 { return ">99.9%" }
+    "${game.text.fixed(percent, 1)}%"
+}
+/// Whole percentages that add up to 100: what rounding down leaves over goes to the largest remainders. Nothing when the
+/// parts are not a whole.
+pub fn whole_percents(fractions: [f64]) -> Option<Vec<u32>> {
+    let raw = [f * 100.0 for f in fractions]
+    let sum: f64 = 0.0
+    for r in raw { sum += r }
+    if !((sum - 100.0).abs() <= 1e-6) { return .None }
+    let said = [r.floor().to_u32() for r in raw]
+    let total: u32 = 0
+    for whole in said { total = total.wrapping_add(whole) }
+    let by_remainder = [at for at in 0..raw.len()]
+    by_remainder.sort_by({ a, b => larger_remainder(raw, a, b) })
+    for n in 0..std.num.min(raw.len(), 100u64.saturating_sub(total.to_u64())) {
+        let at = by_remainder[n]
+        said[at] = said[at].wrapping_add(1)
+    }
+    .Some(said)
+}
+priv fn larger_remainder(raw: [f64], a: u64, b: u64) -> Ordering {
+    let order = game.number.total_cmp(raw[b] - raw[b].floor(), raw[a] - raw[a].floor())
+    if order is .Equal { a.cmp(b) } else { order }
+}
+
+/// A quotient cut off after the places of `format`; its percent sign and unit are added, the figure stays as it is.
+pub fn format_rational(numerator: game.number.Wide, denominator: game.number.Wide, format: NumberFormat) -> str fails { FormatError } {
+    let places = rational_places(numerator, denominator, format.decimals)
+    render(rational_cut(numerator, denominator, places)?, style_of(format, places), false)
+}
+/// The same, rounded to the nearest.
+pub fn format_rational_nearest(numerator: game.number.Wide, denominator: game.number.Wide, format: NumberFormat) -> str fails { FormatError } {
+    if !is_positive(denominator) { fail FormatError.NonPositiveDenominator }
+    let step = value.number.power_of_ten(rational_places(numerator, denominator, format.decimals).to_u8())
+    let scaled = numerator.checked_mul(step) catch { std.Overflow {} => fail FormatError.Overflow }
+    let size = if scaled.is_negative() { game.number.Wide.ZERO.checked_sub(scaled) catch { std.Overflow {} => fail FormatError.Overflow } } else { scaled }
+    let half = divided(denominator, game.number.Wide.from_i64(2))?
+    let rounded = divided(plus(size, half)?, denominator)?
+    if rounded == game.number.Wide.ZERO && numerator != game.number.Wide.ZERO { return format_rational(numerator, denominator, format)? }
+    format_rational(if scaled.is_negative() { game.number.Wide.ZERO.wrapping_sub(rounded) } else { rounded }, step, format)?
+}
+/// The nearest with all its places; a thousand and more without any.
+pub fn format_ratio_padded(numerator: game.number.Wide, denominator: game.number.Wide, places: u8) -> str fails { FormatError } {
+    let text = format_rational_nearest(numerator, denominator, NumberFormat { decimals: places })?
+    let is_large = if (try times(denominator, 1000)) is .Ok(thousand) { !is_less(numerator, thousand) } else { false }
+    if text.starts_with("<") || is_large { text } else { padded(text, places) }
+}
+priv fn amount(x: game.number.Wide) -> uint.U128 {
+    let bits = uint.U128.from_halves(x.shr(64).to_i64_wrapping().to_u64(), x.to_i64_wrapping().to_u64())
+    if x.is_negative() { bits.wrapping_neg() } else { bits }
+}
+priv fn rational_places(numerator: game.number.Wide, denominator: game.number.Wide, wanted: u8) -> u64 {
+    if amount(numerator).ge(amount(denominator).saturating_mul(uint.U128.from_u64(1000))) { 0 } else { std.num.min(wanted, MAX_DISPLAY_DECIMALS).to_u64() }
+}
+priv fn rational_cut(numerator: game.number.Wide, denominator: game.number.Wide, places: u64) -> Cut fails { FormatError } {
+    if !is_positive(denominator) { fail FormatError.NonPositiveDenominator }
+    let below = amount(denominator)
+    let ten = uint.U128.from_u64(10)
+    if !(try below.checked_mul(ten)).is_ok() { fail FormatError.DenominatorTooLarge }
+    let (whole, rest) = amount(numerator).div_rem(below) catch { std.DivByZero {} => fail FormatError.NonPositiveDenominator }
+    let fraction: str = ""
+    for _ in 0..places {
+        let (digit, left) = rest.wrapping_mul(ten).div_rem(below) catch { std.DivByZero {} => fail FormatError.NonPositiveDenominator }
+        fraction.push("${digit.low_u64()}")
+        rest = left
+    }
+    Cut { negative: numerator.is_negative(), zero: numerator == game.number.Wide.ZERO, whole: "$whole", fraction }
+}
+/// Every digit of a quotient in percent, or the quotient itself when its digits never end.
+priv fn format_exact_percent(numerator: game.number.Wide, denominator: game.number.Wide) -> str fails { FormatError } {
+    if !is_positive(denominator) { fail FormatError.NonPositiveDenominator }
+    let .Some(reduced) = value.number.Ratio.new(numerator, denominator) else { fail FormatError.Overflow }
+    let .Some(places) = value.number.ending(reduced.denominator()) else {
+        return "${if numerator.is_negative() { MINUS } else { "" }}${amount(reduced.numerator())}/${reduced.denominator()}%"
+    }
+    render(rational_cut(reduced.numerator(), reduced.denominator(), places.to_u64())?, Style { places: places.to_u64(), percent: true }, false)
+}
