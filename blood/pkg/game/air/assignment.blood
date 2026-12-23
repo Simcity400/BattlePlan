@@ -1,0 +1,60 @@
+/// Which countries stand together in the air at an hour, and under which name a side goes on from hour to hour.
+namespace game.air
+
+@derive(Eq)
+pub struct Run { pub tag: str, pub first_hour: i32, pub last_hour: i32 }
+@derive(Eq)
+pub struct FactionHistory { pub first_hour: i32 = 0, pub members: Vec<Run> = [], pub leaders: Vec<Run> = [], pub incomplete: Vec<(i32, i32)> = [] }
+@derive(Eq)
+pub struct WarRun { pub first: str, pub second: str, pub first_hour: i32, pub last_hour: i32 }
+/// The hours in which a country held a tag.
+@derive(Copy, Eq)
+pub struct Identity { pub first_hour: i32, pub last_hour: i32, pub slot: u32, pub country_id: u32 }
+
+/// Everything about factions and wars that one recording holds, by stretches of hours. The hours of a country's
+/// identities ascend.
+pub struct Groups {
+    pub factions: std.BTreeMap<u64, FactionHistory>
+    pub wars: Vec<WarRun>
+    pub unobserved_factions: Vec<(i32, i32)>
+    pub unobserved_wars: Vec<(i32, i32)>
+    pub identities: std.BTreeMap<str, Vec<Identity>>
+}
+pub fn Groups.new() -> Groups { Groups { factions: std.BTreeMap.new(), wars: [], unobserved_factions: [], unobserved_wars: [], identities: std.BTreeMap.new() } }
+
+/// What earlier hours called the countries and factions, so that a side keeps its key.
+pub struct SideAnchors {
+    pub countries: std.BTreeMap<str, str>
+    pub factions: std.BTreeMap<u64, u64>
+    pub faction_hours: std.BTreeMap<u64, i32>
+    pub country_reads: std.BTreeMap<str, (str, i32)>
+    pub faction_reads: std.BTreeMap<u64, (str, i32)>
+}
+pub fn SideAnchors.new() -> SideAnchors {
+    SideAnchors { countries: std.BTreeMap.new(), factions: std.BTreeMap.new(), faction_hours: std.BTreeMap.new(), country_reads: std.BTreeMap.new(), faction_reads: std.BTreeMap.new() }
+}
+
+@derive(Eq)
+pub struct AssignedSide {
+    /// `f:` and a faction, `w:` and a country of a coalition without one, `c:` and a country alone.
+    pub key: str
+    pub faction: Option<u64>
+    /// The faction that more than half of the fighting members belong to.
+    pub colour_faction: Option<u64>
+    pub factions: Vec<u64>
+    pub leader: Option<str>
+    pub members: Vec<str>
+    /// Members that only fight beside the others.
+    pub co_belligerents: u64
+}
+pub fn AssignedSide.lone(side: AssignedSide) -> bool { side.factions.is_empty() && side.members.len() == 1 }
+
+/// A faction at one hour. `members` ascend.
+pub struct Faction { pub id: u64, pub leader: Option<str>, pub members: Vec<str> }
+
+/// The sides of an hour, or nothing when a country stands in two factions. `factions` ascend by id and `countries`,
+/// which are those that exist, by tag. A leader that is no member counts as none.
+pub fn roster(factions: [Faction], countries: [str], wars: [(str, str)]) -> Option<Vec<AssignedSide>> { sys.missing() }
+
+/// The same sides under the keys that earlier hours gave them, or nothing when a member held no tag then.
+pub fn keyed(groups: Groups, hour: i32, move sides: Vec<AssignedSide>, anchors: SideAnchors) -> Option<Vec<AssignedSide>> { sys.missing() }

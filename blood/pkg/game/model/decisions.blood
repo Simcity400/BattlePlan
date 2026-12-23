@@ -1,0 +1,78 @@
+/// The game's decisions and missions: how they stand and what choosing them cost.
+namespace game.model.decisions
+
+/// The game's lists that a decision can be in.
+pub const TAKEN: u8 = 0
+pub const REENABLE: u8 = 1
+pub const REMOVAL: u8 = 2
+pub const TIMED: u8 = 3
+pub const TARGETED: u8 = 4
+pub const TARGETED_TIMED: u8 = 5
+
+pub const EVENT_FEED_HISTORY_NOT_RECORDED: str = "event feed history was not recorded at this hour"
+pub const EVENT_FEED_HISTORY_INCOMPLETE: str = "event feed history was incomplete or refused at this hour"
+pub const COUNTRY_DECISION_STATE_REFUSED: str = "decision state for this country was refused at this hour"
+pub const DECISION_OCCURRENCE_NOT_FOUND: str = "decision occurrence was not found in event feed history"
+pub const DECISION_CONTAINER_NOT_RECORDED: str = "decision container or instance metadata was not recorded"
+pub const DECISION_INSTANCE_MISMATCH: str = "decision card edges belong to different decision instances"
+pub const DECISION_NO_MISSION_LIFECYCLE: str = "decision has no mission lifecycle state"
+pub const NO_SELECTION_COST: str = "No selection cost"
+
+@derive(Eq)
+pub enum Lifecycle {
+    Active
+    Available
+    Completed
+    Failed { observed_hour: i32 }
+    Aborted
+    ReEnableCooldown
+    Unsupported { raw: i32 }
+    NotApplicable { reason: str }
+    NotRecorded { reason: str }
+}
+pub fn Lifecycle.is_applicable(lifecycle: Lifecycle) -> bool { !(lifecycle is .NotApplicable { .. }) }
+
+/// What the event feed and the script's own state say about one change of a decision.
+@derive(Copy, Eq)
+pub struct LifecycleEvidence {
+    pub container: Option<u8>
+    pub valid_operation: bool
+    pub expects_lifecycle: bool
+    pub event_instance: Option<u32>
+    pub script_instance: Option<u32>
+    pub event_lifecycle: Option<i32>
+    pub script_lifecycle: Option<i32>
+    pub observed_hour: i32
+}
+/// The state after the change, only where both sources agree.
+pub fn resolve_lifecycle_change(evidence: LifecycleEvidence) -> Lifecycle { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum EndKind { Completed, Cancelled, TimedOut, Removed }
+@derive(Copy, Eq)
+pub enum CardStatus { Active, Available, Taken, Completed, Failed, Aborted, Cancelled, TimedOut, Removed, Unsupported(i32) }
+pub fn resolve_card_status(end: Option<EndKind>, has_timer: bool, has_active_edge: bool, has_selected_edge: bool, lifecycle: Option<Lifecycle>) -> CardStatus { sys.missing() }
+
+/// One read of what a decision takes: `.None` was not read, `.Some(.None)` has no such cost.
+@derive(Copy, Eq)
+pub struct CostReading { pub chargeable: bool, pub partial_read: bool, pub political: Option<Option<i64>>, pub command: Option<Option<i64>> }
+@derive(Eq)
+pub enum CurrencyCost {
+    NoSelectionCost
+    NotApplicable(str)
+    NotRecorded(str)
+    Known(game.number.Wide)
+    Partial { spent_raw: game.number.Wide, reason: str }
+}
+
+@derive(Copy, Eq)
+priv struct Currency { sum: game.number.Wide, seen_value: bool, nonzero: bool, unread: bool }
+priv const NOTHING: Currency = Currency { sum: game.number.Wide.ZERO, seen_value: false, nonzero: false, unread: false }
+
+/// Adds up all reads of one card.
+@derive(Copy, Eq)
+pub struct CostAccumulator { priv any_chargeable: bool, priv any_proven: bool, priv political: Currency, priv command: Currency }
+pub fn CostAccumulator.new() -> CostAccumulator { CostAccumulator { any_chargeable: false, any_proven: false, political: NOTHING, command: NOTHING } }
+pub fn CostAccumulator.push(mut costs: CostAccumulator, reading: CostReading) { sys.missing() }
+pub fn CostAccumulator.political(costs: CostAccumulator) -> CurrencyCost { sys.missing() }
+pub fn CostAccumulator.command(costs: CostAccumulator) -> CurrencyCost { sys.missing() }

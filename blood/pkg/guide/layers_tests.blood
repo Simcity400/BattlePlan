@@ -1,0 +1,30 @@
+namespace guide.layers
+
+struct Refused { why: str }
+struct Terrain { hours: Vec<i32>, heights: [f32; 256] }
+@derive(Copy)
+struct Fog { stale: bool }
+impl Layer for Terrain { fn name(layer: Terrain) -> str { "terrain" } fn step(mut layer: Terrain, hour: i32) fails { Refused } { layer.hours.push(hour) } }
+impl Layer for Fog { fn name(layer: Fog) -> str { "fog" } fn step(mut layer: Fog, hour: i32) fails { Refused } { layer.stale = false } }
+
+@deriver(sys.cases.derive_cases)
+pub trait Layer { fn name(layer: Self) -> str from {}; fn step(mut layer: Self, hour: i32) fails { Refused } }
+
+@derive(Layer)
+pub enum AnyLayer { Terrain(Box<Terrain>), Fog(Fog) }        // a new layer is a new case
+
+/// An operation that needs the outside world cannot be in the trait.
+pub fn AnyLayer.turn(mut layer: AnyLayer, angle: f32) -> f32 needs { sys.maths.C } {
+    match layer {
+        .Terrain(terrain) => sys.maths.C.sin(angle) + terrain.view().hours.len().to_f32()
+        .Fog(_) => sys.maths.C.cos(angle)
+    }
+}
+
+test "layers step, tell their type and reach C" {
+    let layers: Vec<AnyLayer> = [.Terrain(Box.new(Terrain { hours: [], heights: [0.0; 256] })), .Fog(Fog { stale: true })]
+    let hour: i32 = 4
+    for layer in mut layers { layer.step(hour)? }
+    assert layers[0] is .Terrain(terrain) && terrain.view().hours == [4]
+    provide { sys.maths.C } { assert layers[0].turn(0.0) == 1.0 && layers[1].turn(0.0) == 1.0 }
+}

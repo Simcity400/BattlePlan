@@ -1,0 +1,116 @@
+/// A land battle over its hours: who fought, what each side lost and how it ended.
+namespace game.model.land_battle
+
+pub const LOSSES_SO_FAR: str = "Losses counted so far; actual losses may be higher. The game counts a side's losses only as its divisions leave the battle."
+pub const IC_UNRECORDED: str = "IC lost not recorded: a lost design has no recorded build cost, or the equipment lost was not read"
+pub const MEN_UNREAD: str = "Men not recorded"
+pub const MEN_PARTIAL_REASON: str = "Men not recorded: a division’s manpower was not read"
+pub const RESULT_ONLY_MEN: str = "This result could not be matched to a recorded live battle, so its men in battle are not known"
+pub const NOT_AT_THIS_HOUR: str = "Not recorded at this hour"
+pub const DIVISIONS_NOT_RECORDED: str = "Divisions not recorded"
+pub const CASUALTIES_NOT_RECORDED: str = "Casualties not recorded"
+pub const PROGRESS_NOT_RECORDED: str = "Progress not recorded"
+pub const RESULT_NOT_RECORDED: str = "Battle result not recorded"
+pub const TERRAIN_PROVINCE_MISSING: str = "Province not recorded"
+pub const NO_EQUIPMENT_READ: str = "No equipment read reached this hour."
+pub const END_HOUR_MISSING: str = "The recording does not give an ending hour."
+/// These two are the naval battle's too.
+pub const COUNTRIES_GAP: str = "The battle’s countries are not recorded at this hour."
+pub const COUNTRIES_INCOMPLETE: str = "The recording does not list every country on this side."
+pub const GAP_RESULT_REASON: str = "The recording does not cover this hour of the battle."
+
+pub const FIXED5_DECIMALS: u8 = 5
+
+/// The end of a chart's scale: 1, 2, 5 or 10 times a power of ten.
+pub fn nice_ceiling(max: i64) -> i64 {
+    let target = std.num.max(max, 1)
+    let base: i64 = 1
+    while base <= std.i64.MAX / 10 && base * 10 <= target { base *= 10 }
+    for step in [1i64, 2, 5, 10] { if base <= std.i64.MAX / step && base * step >= target { return base * step } }
+    target
+}
+
+/// The factory work in `amount_raw` pieces of a design, all in 1/100,000.
+pub fn design_ic_fixed5(amount_raw: i64, build_cost_fixed5: i64) -> Option<i64> { if amount_raw == 0 { .Some(0) } else { narrow(ic_of(amount_raw, build_cost_fixed5)) } }
+/// The same for a list of designs. One unknown price makes the sum unknown.
+pub fn total_ic_fixed5(items: [(i64, Option<i64>)]) -> Option<i64> {
+    let total = game.number.Wide.ZERO
+    for (amount_raw, build_cost) in items { if amount_raw != 0 { total = total.wrapping_add(ic_of(amount_raw, build_cost?)) } }
+    narrow(total)
+}
+priv fn ic_of(amount_raw: i64, cost: i64) -> game.number.Wide {
+    let product = game.number.Wide.from_i64(cost).wrapping_mul(game.number.Wide.from_i64(amount_raw))
+    product.checked_div(game.number.Wide.from_i64(100_000)) catch { std.Overflow {} => game.number.Wide.ZERO }
+}
+priv fn narrow(x: game.number.Wide) -> Option<i64> { (try x.to_i64()).ok() }
+
+@derive(Copy, Eq, Hash)
+pub enum BattleResult { Ongoing, AttackerWon, DefenderWon, Unknown }
+@derive(Eq)
+pub enum ResultAt { Ongoing, UnderWay, AttackerWon, DefenderWon, Unknown { reason: str }, Gap { reason: str } }
+@derive(Eq)
+pub enum Figure<T> { Known { value: T, so_far: bool }, Missing(str) }
+
+/// In every pair the attacker comes first.
+@derive(Eq)
+pub struct CourseRun { pub first_hour: i32, pub last_hour: i32, pub divisions: [Option<u32>; 2], pub men: [Result<i64, str>; 2], pub countries: [Vec<u32>; 2], pub countries_unknown: [bool; 2] }
+@derive(Eq)
+pub struct EquipmentEntry { pub variant: u64, pub name: Option<str>, pub name_missing: Option<str>, pub amount_raw: i64, pub ic_fixed5: Option<i64> }
+@derive(Eq)
+pub struct LossRead { pub hour: i32, pub terminal: bool, pub manpower: [Result<i64, str>; 2], pub ic_fixed5: [Result<i64, str>; 2], pub equipment: [Result<Vec<EquipmentEntry>, str>; 2] }
+@derive(Eq)
+pub struct ProgressRead { pub hour: i32, pub attacker: Result<i64, str> }
+@derive(Eq)
+pub struct MergedDesignLoss { pub name: str, pub name_missing: Option<str>, pub amount_raw: i64, pub ic_fixed5: Option<i64>, pub designs: u64 }
+@derive(Eq)
+pub struct EquipmentAt { pub hour: i32, pub terminal: bool, pub sides: [Result<Vec<MergedDesignLoss>, str>; 2], pub zero_counts: [u64; 2] }
+@derive(Eq)
+pub struct SideFigures { pub divisions: Figure<u32>, pub men: Figure<i64>, pub casualties: Figure<i64>, pub ic_fixed5: Figure<i64> }
+@derive(Eq)
+pub struct SideCountries { pub slots: Vec<u32>, pub missing_reason: Option<str> }
+@derive(Copy, Eq)
+pub struct ChartRun { pub first_hour: i32, pub last_hour: i32, pub value: i64, pub break_before: bool }
+
+/// Runs, reads and progress ascend by hour.
+@derive(Eq)
+pub struct LandBattleCourse {
+    pub key: game.model.battle_link.LandBattleKey
+    pub start_hour: i32
+    pub start_exact: bool
+    pub end_hour: Option<i32>
+    pub end_seen: bool
+    pub end_missing: Option<str>
+    pub province: Option<u32>
+    pub place: Option<str>
+    pub place_missing: Option<str>
+    pub terrain: Option<str>
+    pub terrain_missing: Option<str>
+    pub result: BattleResult
+    pub result_missing: Option<str>
+    pub final_countries: [Vec<u32>; 2]
+    pub final_countries_unknown: [bool; 2]
+    pub peak_divisions: [Option<u32>; 2]
+    pub men_missing: Option<str>
+    pub ic_missing: Option<str>
+    pub runs: Vec<CourseRun>
+    pub reads: Vec<LossRead>
+    pub progress: Vec<ProgressRead>
+    pub gaps: Vec<game.model.battle_link.HourSpan>
+}
+
+/// The end, unless it lies after `as_of`.
+pub fn LandBattleCourse.gated_end_hour(course: LandBattleCourse, as_of: i32) -> Option<i32> { if course.end_hour is .Some(hour) && hour <= as_of { .Some(hour) } else { .None } }
+/// Whether the battle is over at `local_hour`, the last one of `span`.
+pub fn LandBattleCourse.settled(course: LandBattleCourse, local_hour: i32, span: Option<game.model.battle_link.HourSpan>, as_of: i32) -> bool { sys.missing() }
+pub fn LandBattleCourse.countries_at(course: LandBattleCourse, local_hour: i32, settled: bool) -> [SideCountries; 2] { sys.missing() }
+pub fn LandBattleCourse.figures_at(course: LandBattleCourse, local_hour: i32, settled: bool, as_of: i32, format_hour: i32 -> str) -> [SideFigures; 2] { sys.missing() }
+pub fn LandBattleCourse.result_at(course: LandBattleCourse, local_hour: i32, settled: bool) -> ResultAt { sys.missing() }
+/// The losses up to the hour `at`, broken where nothing was recorded.
+pub fn LandBattleCourse.casualty_series(course: LandBattleCourse, at: i32) -> [Vec<ChartRun>; 2] { sys.missing() }
+pub fn LandBattleCourse.division_series(course: LandBattleCourse, at: i32) -> [Vec<ChartRun>; 2] { sys.missing() }
+/// The equipment lost by then, one row a name, the most first. `named` knows better names.
+pub fn LandBattleCourse.equipment_at(course: LandBattleCourse, local_hour: i32, settled: bool, as_of: i32, named: u64 -> Option<str>) -> Option<EquipmentAt> { sys.missing() }
+
+/// `eq:` and `variant|amount|ic|name|missing` rows with `;` between them.
+pub fn encode_equipment_entries(entries: [EquipmentEntry]) -> str { sys.missing() }
+pub fn decode_equipment_entries(encoded: str) -> Option<Vec<EquipmentEntry>> { sys.missing() }

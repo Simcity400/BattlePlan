@@ -1,0 +1,21 @@
+/// Civil wars: which of the game's listings belong to one, and who its sides are.
+namespace game.model.civil_wars
+
+/// Two countries that the game lists as fighting a civil war, and for which hours.
+@derive(Copy, Eq)
+pub struct Listing { pub a: u32, pub b: u32, pub first: i32, pub last: i32 }
+@derive(Copy, Eq)
+pub struct SideSpan { pub holder: u32, pub first: i32, pub last: i32 }
+
+pub fn is_at_war(a_owned_states: Option<i64>, b_owned_states: Option<i64>) -> bool { (a_owned_states ?? 0) > 0 || (b_owned_states ?? 0) > 0 }
+/// Listings that share a country and touch in time are one war.
+pub fn group_episodes(move listings: Vec<Listing>) -> Vec<Vec<Listing>> { sys.missing() }
+/// Every country of the war and its hours in it, sorted by country.
+pub fn side_spans(group: [Listing]) -> Vec<SideSpan> { sys.missing() }
+/// The countries by the hour they joined.
+pub fn side_order(spans: [SideSpan]) -> Vec<u32> {
+    let sorted = spans.to_vec()
+    sorted.sort_by { a, b => a.first.cmp(b.first).then(a.holder.cmp(b.holder)) }
+    [span.holder for span in sorted]
+}
+pub fn episode_id(first: i32, lead_slot: u32) -> str { "$first:$lead_slot" }

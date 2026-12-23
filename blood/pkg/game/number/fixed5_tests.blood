@@ -1,0 +1,17 @@
+/// pkg/game/vectors/fixed5.tsv: a, b, `fraction(a, b)` and `log(a >> 20)`. `-` is where the game would have stopped.
+namespace game.number
+
+test "the game's fixed-point maths equals the Rust app's" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/fixed5.tsv")? }
+    let lines = text.lines()
+    assert lines.len() == 500
+    for line in lines {
+        let cells = line.split("\t")
+        let a = std.text.parse_i64(cells[0])?
+        let b = std.text.parse_i64(cells[1])?
+        let quotient = try fraction(a, b)
+        assert (if quotient is .Ok(x) { "$x" } else { "-" }) == cells[2]
+        let logarithm = try log(a >> 20)
+        assert (if logarithm is .Ok(x) { "$x" } else { "-" }) == cells[3]
+    }
+}

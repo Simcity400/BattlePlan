@@ -1,0 +1,19 @@
+namespace guide.failures
+
+struct Invalid { why: str }
+struct Failure { text: str }
+priv fn read_count(bytes: [u8]) -> u32 fails { Invalid } {
+    if bytes.len() < 4 { fail Invalid { why: "truncated field" } }
+    std.bytes.load_u32_le(bytes, 0)
+}
+
+test "each row of the table of failures" {
+    let path = "a.battleplan"
+    let r = try read_count(b"ab")
+    assert r is .Err(Invalid { why }) && why == "truncated field"
+    assert (try read_count(b"ab")).ok() is .None && (read_count(b"ab") ?? 7) == 7
+    let told = try { read_count(b"ab") catch { Invalid { why } => fail Failure { text: "cannot read $path: $why" } } } catch { Failure { text } => text.len().to_u32() }
+    assert told == 41
+    let (a, b): (i32, i32) = (std.i32.MAX, 1)
+    assert (try a.checked_add(b)).ok() is .None && a.wrapping_add(b) == std.i32.MIN && a.saturating_add(b) == a
+}

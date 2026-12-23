@@ -1,0 +1,134 @@
+/// Names and keys that the game puts together, and the small types that several tables share.
+namespace game.values.air_participants
+
+pub const DONOR: u8 = 0
+pub const ALLY: u8 = 1
+pub const ENEMY: u8 = 2
+
+namespace game.values.country_keys
+
+pub fn qualified(tag: str, key: str) -> str { "${tag}_$key" }
+/// The country's own key when the game's texts have one, otherwise the shared key.
+pub fn chosen(tag: str, key: str, defined: str -> bool) -> str {
+    let own = qualified(tag, key)
+    if defined(own) { own } else { key.clone() }
+}
+
+namespace game.values.equipment_names
+
+/// Whose names an equipment design carries.
+@derive(Copy, Eq)
+pub enum NamingCountry { Origin(u32), Creator(u32) }
+
+pub fn naming_country(creator_link: u32, origin_link: u32) -> NamingCountry {
+    if origin_link.to_i32() >= 1 { .Origin(origin_link) } else { .Creator(creator_link) }
+}
+pub fn variant_suffix(append_variant_name: bool, variant_name: str) -> Option<view str> {
+    if append_variant_name && variant_name != "" { .Some(variant_name) } else { .None }
+}
+pub fn with_suffix(base: str, suffix: str) -> str { "$base $suffix" }
+
+namespace game.values.place_names
+
+/// The keys to look up in turn: the country's own name for the place comes first.
+pub fn victory_point_keys(province: u32, tag: Option<str>) -> Vec<str> {
+    let keys: Vec<str> = []
+    if tag is .Some(own) { keys.push("${own}_VICTORY_POINTS_$province") }
+    keys.push("VICTORY_POINTS_$province")
+    keys
+}
+
+namespace game.values.naval_orders
+
+priv const MISSIONS: [str; 10] = [
+    "NAVAL_MISSION_NAME_HOLD"
+    "NAVAL_MISSION_NAME_PATROL"
+    "NAVAL_MISSION_NAME_STRIKE_FORCE"
+    "NAVAL_MISSION_NAME_CONVOY_RAIDING"
+    "NAVAL_MISSION_NAME_CONVOY_ESCORT"
+    "NAVAL_MISSION_NAME_MINES_PLANTING"
+    "NAVAL_MISSION_NAME_MINES_SWEEPING"
+    "NAVAL_MISSION_NAME_TRAINING"
+    "NAVAL_MISSION_NAME_RESERVE_FLEET"
+    "NAVAL_MISSION_NAME_NAVAL_INVASION_SUPPORT"
+]
+pub fn mission_name(mission: u32) -> Option<str> { if mission < 10 { .Some(MISSIONS[mission.to_u64()].clone()) } else { .None } }
+pub fn engagement_name(rule: i32) -> str { "SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_${rule.wrapping_add(1)}" }
+
+namespace game.values.occupation
+
+@derive(Copy, Eq, Default)
+pub struct EffectExtra { pub child_sources: u32, pub custom_tooltips: u32 }
+@derive(Eq, Default)
+pub struct Markers { pub stored_target: Option<i64>, pub core_country: Option<u32>, pub resistance: Vec<Vec<u8>>, pub compliance: Vec<Vec<u8>> }
+
+namespace game.values.production
+
+/// The mean of `count` efficiencies, which are added up as unsigned numbers.
+pub fn efficiency_average(sum: u64, count: i32) -> i64 { if count <= 0 { 0 } else { (sum << 15).to_i64() / (count.to_i64() << 15) } }
+
+namespace game.values.script_flag
+
+@derive(Copy, Eq, Default)
+pub struct Row { pub token: u32, pub set_hour: i32, pub value: i16, pub remaining_days: i16 }
+
+namespace game.values.modifier_breakdown
+
+/// A tree written in depth-first order: each node says how many children follow it.
+@derive(Eq, Default)
+pub struct Node { pub children: u32, pub value: i64, pub name: Vec<u8> }
+@derive(Copy, Eq, Default)
+pub struct SourceValue { pub key: u32, pub raw: i64 }
+@derive(Eq, Default)
+pub struct SourceNode { pub children: u32, pub name: Vec<u8>, pub values: Vec<SourceValue> }
+
+namespace game.values.air_power
+
+@derive(Copy, Eq, Default)
+pub struct Contribution { pub country: u32, pub amount: i64 }
+@derive(Eq)
+pub struct Menu { pub coverage: i64 = 0, pub reductions: [i64; 4] = [0; 4], pub contributions: [Vec<Contribution>; 2] = [[], []] }
+
+pub fn Menu.is_zero(menu: Menu) -> bool {
+    menu.coverage == 0 && menu.reductions == [0; 4] && menu.contributions[0].is_empty() && menu.contributions[1].is_empty()
+}
+
+namespace game.values.building_damage
+
+/// The order is the recorded number.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Cause { @std.Default(default) Unknown, AirMission, AirNaval, LandCombat, Scripted, Weekly, ProgramTeardown, AbortDismantle }
+pub fn Cause.number(cause: Cause) -> u32 { std.arena.Ordinal.index(cause).to_u32() }
+
+namespace game.values.equipment_destruction
+
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Cause {
+    @std.Default(default) Unknown
+    LandCombat
+    NavalTransport
+    Immediate
+    Attrition
+    Garrison
+    AirNuclear
+    AirAccident
+    AirStrategic
+    AirMissionAa
+    AirLandCombatCas
+    AirRaid
+    AirNavalAa
+    DivisionDestroyed
+    DivisionOverrun
+    DivisionDeleted
+    DivisionDisbanded
+    DivisionCapitulation
+    DivisionScripted
+    DivisionTemplateRemoved
+    ParadropDisruption
+    DivisionMerged
+    ExileEquipment
+    VolunteerReturnEquipment
+    CapitulationEscapeEquipment
+    ScriptedEquipmentFraction
+    ScriptedStockpileFraction
+}
