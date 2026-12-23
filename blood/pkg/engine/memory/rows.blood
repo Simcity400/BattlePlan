@@ -1,7 +1,8 @@
 /// The same fields of many objects, copied in one guarded pass that fetches the next objects ahead.
 namespace engine.memory
 
-/// Which fields of class `Of` to copy. Make it a `const`: `Shape.new([Army.HANDLE.part(), Army.OWNER.part()])`.
+/// Which fields of class `Of` to copy. Make it a `const`: `Shape.new([Army.HANDLE.part(), Army.OWNER.part()])`. A class
+/// that Postern 1.20.2 changed needs a `MovedShape`.
 pub struct Shape<Of> {
     priv parts: Vec<Part>
     priv stride: u64
@@ -32,6 +33,27 @@ priv fn Shape.place<Of>(shape: Shape<Of>, offset: u64, width: u64) -> Option<u64
     let first = shape.places[offset].to_u64()
     if first == 0 || shape.places[offset + width - 1].to_u64() != first + width - 1 { return .None }
     .Some(first - 1)
+}
+
+/// The fields to copy from a class that Postern 1.20.2 changed, for that build and for those before it. Make it a `const`
+/// and gather with `now()`; a row answers for the fields that `Moved.now` gives.
+pub struct MovedShape<Of> { priv original: Shape<Of>, priv postern: Shape<Of> }
+
+/// `kept` stay where they are, `moved` lie 8 bytes further on in Postern 1.20.2.
+pub fn MovedShape.new<Of>(kept: [Part], moved: [MovedPart]) -> MovedShape<Of> {
+    let original: Vec<Part> = [part for part in kept]
+    let postern: Vec<Part> = [part for part in kept]
+    for part in moved {
+        original.push(part.original)
+        postern.push(Part { from: part.original.from + 8, length: part.original.length })
+    }
+    MovedShape.both(Shape.new(original), Shape.new(postern))
+}
+/// For a class where a part grew as well, so that the two rows differ in more than places.
+pub fn MovedShape.both<Of>(move original: Shape<Of>, move postern: Shape<Of>) -> MovedShape<Of> { MovedShape { original: move original, postern: move postern } }
+/// The fields where the game at hand keeps them.
+pub fn MovedShape.now<Of>(shape: MovedShape<Of>) -> view Shape<Of> from { shape } needs { exe.sites.Sites } {
+    if exe.sites.Sites.is_postern_1_20_2() { shape.postern } else { shape.original }
 }
 
 /// The copied fields, one row for each object.

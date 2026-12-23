@@ -3,7 +3,7 @@ namespace engine.research
 @derive(Copy)
 pub struct Technology {}
 
-pub const Technology.AHEAD_REDUCTION_YEARS: engine.memory.Field<Technology, u64> = engine.memory.Field { offset: 0x1c0 }
+pub const Technology.AHEAD_REDUCTION_YEARS: engine.memory.Field<Technology, i64> = engine.memory.Field { offset: 0x1c0 }
 pub const Technology.APPLIED_BONUS_IDS: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x1d0 }
 pub const Technology.APPLIED_SPEED_BONUS: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x1c8 }
 pub const Technology.BASE_COST_SCALE_RVA: exe.Rva = exe.Rva { at: 0x33e41e0 }

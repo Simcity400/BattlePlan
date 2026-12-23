@@ -65,3 +65,46 @@ test "rows read ahead answer once for all, and the rest goes to the game" {
         }
     }
 }
+
+@derive(Copy)
+struct Wing {}
+priv const Wing.POOL: Field<Wing, u32> = Field { offset: 4 }
+priv const Wing.FUEL: Moved<Wing, i64> = Moved { original: 0x10 }
+priv const Wing.WINGS: Moved<Wing, List> = Moved { original: 0x18 }
+priv const WINGS: MovedShape<Wing> = MovedShape.new([Wing.POOL.part()], [Wing.WINGS.span(List.HEADER), Wing.FUEL.part()])
+
+/// A wing at 0x1000. Postern 1.20.2 has the number 77 in front of its fuel.
+priv fn made_wing(is_postern: bool) -> Image {
+    let bytes: Vec<u8> = []
+    for word in [5u64 << 32, 0] { bytes.push_u64_le(word) }
+    if is_postern { bytes.push_u64_le(77) }
+    bytes.push_u64_le(-125_003i64.to_u64())
+    for word in [0x4000u64, 2 << 32 | 3, 0] { bytes.push_u64_le(word) }
+    Image.at(0x1000, bytes)
+}
+
+test "moved fields are read where the game at hand keeps them" {
+    let wing: Object<Wing> = Object { address: 0x1000 }
+    for is_postern in [false, true] {
+        provide { Memory.Recorded(made_wing(is_postern)), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }) } {
+            assert Wing.FUEL.now().offset == (if is_postern { 0x18u64 } else { 0x10 })
+            assert wing.read(Wing.FUEL.now()) == .Some(-125_003)
+            assert wing.list(Wing.WINGS.now(), 8) == .Some(List { data: 0x4000, count: 2 })
+            let rows = gather([0x1000, 0x2000], WINGS.now())
+            assert rows.is_whole(0) && !rows.is_whole(1)
+            assert rows.get(0, Wing.POOL) == .Some(5) && rows.get(0, Wing.FUEL.now()) == .Some(-125_003)
+            let .Some(header) = rows.bytes(0, Wing.WINGS.now().offset, List.HEADER) else { fail Refused { why: "no list" } }
+            assert List.from_header(header, 8) == .Some(List { data: 0x4000, count: 2 })
+        }
+    }
+    // On the wrong build the same reader finds its neighbours.
+    provide { Memory.Recorded(made_wing(true)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        assert wing.read(Wing.FUEL.now()) == .Some(77)
+    }
+}
+
+test "both rows of a moved shape are equally long unless a part grew" {
+    let grown: MovedShape<Wing> = MovedShape.both(Shape.new([Part { from: 0, length: 0x18 }]), Shape.new([Part { from: 0, length: 0x20 }]))
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x18 }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x20 }
+}
