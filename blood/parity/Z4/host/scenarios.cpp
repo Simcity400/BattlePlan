@@ -1138,7 +1138,7 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *what) {
 
 int wmain(int argc, wchar_t **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc == 4 && !wcscmp(argv[1], L"inject")) return inject_from_outside((DWORD)_wtoi(argv[2]), argv[3]);
+    if (argc == 3 && !wcscmp(argv[1], L"inject")) return serve_injections((DWORD)_wtoi(argv[2]));
     if (argc < 4) return 2;
     SetUnhandledExceptionFilter(crashed);
     dll = argv[1];

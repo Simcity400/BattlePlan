@@ -109,7 +109,7 @@ static HMODULE find_module(HANDLE process, const std::wstring &path) {
     return nullptr;
 }
 
-int inject_from_outside(DWORD id, const wchar_t *path) {
+static int inject_from_outside(DWORD id, const wchar_t *path) {
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE | PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_WRITE, FALSE, id);
     size_t size = (wcslen(path) + 1) * sizeof *path, written = 0;
     void *remote = VirtualAllocEx(process, nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -124,19 +124,47 @@ int inject_from_outside(DWORD id, const wchar_t *path) {
     HANDLE thread = CreateRemoteThread(process, nullptr, 0, (LPTHREAD_START_ROUTINE)(theirs + (loader - (uint8_t *)owner)), remote, 0, nullptr);
     if (!thread || WaitForSingleObject(thread, 60000) != WAIT_OBJECT_0) return 3;
     VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-    return find_module(process, path) ? 0 : 4;
+    int code = find_module(process, path) ? 0 : 4;
+    CloseHandle(thread);
+    CloseHandle(process);
+    return code;
 }
+int serve_injections(DWORD id) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
+    static wchar_t path[MAX_PATH * 4];
+    DWORD length, written;
+    while (ReadFile(in, path, sizeof path, &length, nullptr) && length) {
+        int code = inject_from_outside(id, path);
+        if (!WriteFile(out, &code, sizeof code, &written, nullptr)) break;
+    }
+    return 0;
+}
+struct Helper {
+    HANDLE orders = nullptr, answers = nullptr;
+    Helper() {
+        SECURITY_ATTRIBUTES inherited{sizeof inherited, nullptr, TRUE};
+        STARTUPINFOW start{};
+        start.cb = sizeof start;
+        start.dwFlags = STARTF_USESTDHANDLES;
+        if (!CreatePipe(&start.hStdInput, &orders, &inherited, 1 << 16) || !CreatePipe(&answers, &start.hStdOutput, &inherited, 1 << 16)) return;
+        SetHandleInformation(orders, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(answers, HANDLE_FLAG_INHERIT, 0);
+        std::wstring line = L"\"" + self_path() + L"\" inject " + std::to_wstring(GetCurrentProcessId());
+        PROCESS_INFORMATION child;
+        if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child)) { CloseHandle(child.hThread); CloseHandle(child.hProcess); }
+        CloseHandle(start.hStdInput);
+        CloseHandle(start.hStdOutput);
+    }
+    int inject(const std::wstring &path) {
+        DWORD done, code = 9;
+        if (!WriteFile(orders, path.c_str(), (DWORD)(path.size() + 1) * sizeof *path.c_str(), &done, nullptr) || !ReadFile(answers, &code, sizeof code, &done, nullptr)) return 9;
+        return (int)code;
+    }
+};
 bool Recorder::inject() {
-    std::wstring path = bin + L"\\collector.dll", line = L"\"" + self_path() + L"\" inject " + std::to_wstring(GetCurrentProcessId()) + L" \"" + path + L"\"";
-    STARTUPINFOW start{};
-    start.cb = sizeof start;
-    PROCESS_INFORMATION child;
-    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &start, &child)) return false;
-    WaitForSingleObject(child.hProcess, 70000);
-    DWORD code = 9;
-    GetExitCodeProcess(child.hProcess, &code);
-    CloseHandle(child.hThread);
-    CloseHandle(child.hProcess);
+    static Helper helper;
+    std::wstring path = bin + L"\\collector.dll";
+    int code = helper.inject(path);
     module = GetModuleHandleW(path.c_str());
     rehearse = module ? (decltype(rehearse))GetProcAddress(module, "core_rehearse") : nullptr;
     reached = module ? (decltype(reached))GetProcAddress(module, "core_reached") : nullptr;

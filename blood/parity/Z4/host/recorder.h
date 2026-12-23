@@ -58,7 +58,7 @@ struct Recorder {
     void settle() const { wait_until([&] { return !look().unread; }, 30000); }
     bool is_folder_free() const;
 };
-int inject_from_outside(DWORD process, const wchar_t *path);
+int serve_injections(DWORD process);
 
 struct Verdict { size_t frames = 0, events = 0, names = 0, torn = 0, stale = 0, holes = 0, carried = 0, held = 0, broken_hours = 0, numbers = 0, loaded = 0; uint64_t lost = 0; };
 Verdict judge(const Session &session);
