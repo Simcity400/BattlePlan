@@ -212,9 +212,14 @@ pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str,
         lines.push("Artwork, fonts and sounds come from the game installed now, not from the recording; names, numbers and the map are the recording's own, except text a chosen visual mod replaces on the map.")
         if unshown.len() > 0 { lines.push("Artwork of ${std.text.join(unshown, "; ")} is not installed, so placeholders are shown.") }
     }
-    let tables: Option<str> = if held.len() > 0 { if held[0].executable is .Err(reason) { .Some(reason.clone()) } else { .None } } else { .Some(why.clone()) }
-    if tables is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared }
+    let words = content.script.Vocabulary.none()
+    let withheld: Option<str> = if held.len() > 0 { .None } else { .Some(why.clone()) }
+    if held.len() > 0 { words = content.script.Vocabulary.recorded(held[0].executable, held[0].exe_hash) catch { content.Refused { why } => {
+        withheld = .Some(why)
+        content.script.Vocabulary.none()
+    } } }
+    if withheld is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared }
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.

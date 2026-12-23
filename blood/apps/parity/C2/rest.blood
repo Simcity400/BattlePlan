@@ -1,0 +1,121 @@
+/// Our answers for what nothing else in `names.rs` asks for.
+namespace parity_c2
+
+fn rest_of(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { content.Reading, lua.Native } fails { std.sys.IoError, content.Failure } {
+    let words = content.script.Vocabulary.of(exe.tables.Tables.of_game(game_dir)?.tables)
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/vanilla", cache_dir: "$work/cache", dlc_order: .None })?
+    mount.words = words
+    let done = try rest_told(mut out, mount.layers(), work, game_dir)
+    let _ = mount.close()
+    match done { .Ok(_) => (), .Err(failure) => fail failure.clone() }
+}
+fn same_width(a: content.defines_values.Defines, b: content.defines_values.Defines) -> bool {
+    (try a.number("NDefines", "NOTHING")) is .Err(_) && (try a.int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH")).ok() == (try b.int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH")).ok()
+}
+fn rest_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: str, game_dir: str) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let words = layers.words()
+    let own = content.defines.read(layers)?
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(own.clone()))?
+    let names: view content.script.key_names.KeyNames = products.names
+    out.push_str("graphics | ${yes(same_width(content.defines.graphics_for(own, layers), own))}\n")
+    for choice in ["look", "broken"] { look(mut out, own, work, game_dir, choice)? }
+    for at in 0u32..64 { out.push_str("adds $at | ${yes(products.equipment.modules_add(1u64 << at))}\n") }
+    for token in 0u32..100_000 { if (try content.script.trigger_keys.equipment_category_mask(words, token)) is .Ok(found) && found is .Some(mask) { out.push_str("category $token | $mask\n") } }
+    for mask in 0u32..4096 { out.push_str("scopes $mask | ${yes(content.script.scopes.mask_accepts(mask, { kind => kind.bit() % 3 == 1 }))}\n") }
+    out.push_str("literal | ${show_variable(content.script.scoped_variable.ScopedVariable.literal(-7))}\n")
+    if products.buildings is .Some(buildings) { buildings.spawn_points.for_each { name, one => out.push_str("spawn $name | ${if buildings.slot(name) is .Some(slot) { "${slot.spawn().name} ${yes(slot.spawn().max == one.max)}" } else { "-" }}\n") } }
+    let groups = content.names.equipment.groups.Groups.load(layers)?
+    for line in asked_lines("$work/groups.list")? {
+        let into: Vec<Vec<u8>> = [std.bytes.of_str("already"), std.bytes.of_str("infantry_equipment_1")]
+        let asked: Vec<Vec<u8>> = [std.bytes.of_str(line)]
+        let told = match (try groups.expand_into(asked, mut into)) { .Ok(_) => "ok", .Err(why) => refused(why.why) }
+        out.push_str("into $line | $told | ${ts(into)}\n")
+    }
+    let dlcs: std.BTreeSet<str> = std.BTreeSet.new()
+    for name in ["No Step Back", "Graveyard of Empires", "Waking the Tiger"] { let _ = dlcs.insert(name.clone()) }
+    content.names.scripted_triggers.read(layers, names)?.templates.for_each { name, one =>
+        if one.body is .Ok(items) { out.push_str("dlc ${t(name)} | ${if content.script.triggers.dlc_decided(items, dlcs) is .Some(known) { yes(known) } else { "-" }}\n") }
+    }
+    let texts = asked_blocks("$work/made.bin")?
+    for at in 0u64..6000 { made_rest(mut out, words, names, texts[at], at) }
+    let list = std.sys.Fs.read_text("$work/packs.list") ?? ""
+    for path in list.replace("\r", "").split("\n") { if !path.is_empty() { packed_needs(mut out, layers, products.equipment, path)? } }
+}
+/// The defines with a visual mod on top.
+fn look(mut out: std.bytes.Bytes, own: content.defines_values.Defines, work: str, game_dir: str, choice: str) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/vanilla", cache_dir: "$work/cache", dlc_order: .None })?
+    let options = content.layers.ResolveOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/looks", cache_dir: "$work/cache" }
+    let selected = [content.layers.visual.Choice { id: "mod/$choice.mod", name: choice.clone() }]
+    let recorded: Vec<content.layers.visual.RecordedMod> = []
+    let go = content.layers.Stop.new()
+    match (try content.layers.visual.apply(mut mount, options, selected, recorded, go)) {
+        .Ok(plan) => {
+            let layers = mount.layers()
+            let mixed = content.defines.graphics_for(own, layers)
+            out.push_str("look $choice | ${ss(plan.warnings)} | ${yes(layers.presentation_defines() is .Some(_))}\n")
+            for place in [("NGraphics", "ADJACENCY_RULE_DISTANCE_CUTOFF"), ("NGraphics", "NEW_ONE"), ("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH"), ("NGraphics", "AIRBASE_ICON_DISTANCE_CUTOFF")] {
+                out.push_str("look $choice ${place.1} | ${match (try mixed.number(place.0, place.1)) { .Ok(v) => float(v), .Err(failure) => refused(failure.why) }}\n")
+            }
+        }
+        .Err(failure) => out.push_str("look $choice | ${refused(failure.why)}\n")
+    }
+    let told = mount.close()
+    out.push_str("look $choice notes | ${ss(told.fallbacks.to_vec_cloned())}\n")
+}
+fn made_rest(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, text: Vec<u8>, at: u64) {
+    let read = content.script.native.read_in_effect_scope<()>(words, text, .KeepMark, .File(()), .Some(names), 1u32 << (at % 12).to_u32(), { _, field => content.script.effect_keys.shape(words, .Some(names), field) })
+    out.push_str("scoped $at | ${show_read(read)}\n")
+    let shaper = content.script.trigger_grammar.Shaper.new(words, .None)
+    shaper.set_names(names)
+    let named = content.script.native.read<content.script.trigger_grammar.Node>(words, text, .KeepMark, .File(.Trigger), .Some(names), { node, field => shaper.shape(node, field) })
+    out.push_str("named $at | ${show_read(named)}\n")
+    let content.script.native.Lexed { tokens, .. } = content.script.native.lex(text, .KeepMark)
+    let reader = content.script.native.Reader.new(tokens)
+    let walked = std.bytes.Bytes.new()
+    while reader.next_key() {
+        walked.push_str("${token_kind(reader.key.kind)} ")
+        walked.push_bytes(reader.key.text)
+        walked.push_str("=${token_kind(reader.value.kind)} ${yes(reader.at_end())} ")
+        walked.push_bytes(reader.value.text)
+        walked.push_str("\n")
+        if at % 2 == 0 { reader.skip_current_block() }
+    }
+    out.push_str("walked $at | ${walked.len()} ${sha(walked.view_of())}\n")
+    for item in read.items { out.push_str("selected $at | ${selected(item)}\n") }
+    if at < 2000 {
+        let wrapped = std.bytes.of_str("autonomy_state = { ")
+        for byte in text { wrapped.push(byte) }
+        wrapped.push(' ')
+        wrapped.push('}')
+        out.push_str("settled $at | ${match (try content.script.autonomy_definitions.settled_definitions(words, wrapped, names)) { .Ok(items) => show_items(items), .Err(failure) => refused(failure.why) }}\n")
+    }
+}
+struct Unsure { why: str }
+fn selected(item: content.parser.Item) -> str {
+    let scripted = content.script.scripted_keys.ScriptedKey.default()
+    if (try scripted.append(item.value)) is .Err(why) { return refused(why.why) }
+    let turn: u64 = 0
+    let told = try scripted.select({ items =>
+        turn += 1
+        if turn == 5 { fail Unsure { why: "nobody knows" } }
+        items.len() % 3 == 2
+    })
+    let key: Option<str> = match told { .Ok(key) => if key is .Some(key) { .Some("$key") } else { .None }, .Err(unsure) => return refused(unsure.why) }
+    if key is .Some(key) { one_line(key) } else { "-" }
+}
+fn packed_needs(mut out: std.bytes.Bytes, layers: content.layers.Layers, equipment: content.names.equipment.Database, path: str) needs { content.Reading } fails { content.Failure } {
+    let length = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail content.Failure.not_found("cannot read $path") }
+    let pack = content.layers.Pack.open(.At { path: path.clone(), offset: 0 }, length.len) catch { content.Failure { .. } => {
+        out.push_str("pack | refused\n")
+        return
+    } }
+    let told = try content.names.equipment_facts.sub_unit_needs(pack, layers, equipment)
+    pack.close()
+    match told {
+        .Ok(own) => {
+            own.r#needs.for_each { name, need => out.push_str("pack need $name | ${all(need, { one => "${one.0}=${one.1}" })}\n") }
+            out.push_str("pack | ${own.r#needs.len()} | ${ss(own.dropped)}\n")
+        }
+        .Err(why) => out.push_str("pack | ${refused(why.why)}\n")
+    }
+}
