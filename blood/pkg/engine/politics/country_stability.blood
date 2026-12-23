@@ -1,37 +1,43 @@
+/// What makes a country's stability and support for war: the numbers behind them. `country_stability_lines` finds out
+/// which source each modifier has.
 namespace engine.politics
 
 @derive(Copy)
 pub struct CountryStability {}
 
-pub struct CountryStabilityContext {
-    pub manpower_enabled: bool
-    pub keys: CountryStabilityKeys
-    pub defines: [i64; 12]
-    pub world_tension_raw: i64
-    pub language: Vec<u8>
+/// The modifiers that are looked at, in the order in which rows name them. The first `TOTALS` also have a sum.
+priv const KEYS: u64 = 10
+priv const TOTALS: u64 = 8
+priv fn key_names() -> Vec<Vec<u8>> {
+    let names: Vec<Vec<u8>> = []
+    for name in [
+        "stability_factor", "party_popularity_stability_factor", "war_stability_factor", "offensive_war_stability_factor", "defensive_war_stability_factor",
+        "war_support_factor", "stability_weekly", "war_support_weekly", "max_command_power", "max_command_power_mult"
+    ] { names.push(std.bytes.of_str(name)) }
+    names
 }
 
+/// The five penalties, 64 bits each: propaganda against stability, bombing, dead heroes, convoys, propaganda against war.
+priv const PENALTIES: engine.memory.Field<engine.country.Country, engine.memory.Place> = engine.memory.Field { offset: 0x14c0 }
+priv const COASTAL_PROTECTION: engine.memory.Field<engine.country.Country, engine.memory.Place> = engine.memory.Field { offset: 0x1600 }
+priv const AIR_STATISTICS: engine.memory.Field<engine.country.Country, u64> = engine.memory.Field { offset: 0xfc8 }
+priv const PRIDE_SUNK: engine.memory.Field<engine.country.Country, u8> = engine.memory.Field { offset: 0x270 }
+priv const CHILDREN: engine.memory.Field<engine.country.Country, engine.memory.List> = engine.memory.Field { offset: 0x5d0 }
+/// How many countries keep the exiled government of this one.
+priv const HOSTING: engine.memory.Field<engine.parts.DiplomacyStatus, i32> = engine.memory.Field { offset: 0x1f0 }
+
+priv const STATIC_DATABASE_RVA: exe.Rva = exe.Rva { at: 0x33de590 }
+/// The static modifiers that count here, where the database keeps them: for a country that sent an attache, for one at
+/// peace, for one at war, and for one whose pride of the fleet was sunk.
+priv const STATIC_SLOTS: [u64; 4] = [0x90, 0x390, 0x398, 0xc0]
+priv const LANGUAGE_ROOT_RVA: exe.Rva = exe.Rva { at: 0x3667f08 }
+
+priv const DEFINES: [exe.Rva; 12] = [
+    exe.Rva { at: 0x33e2868 }, exe.Rva { at: 0x33e2908 }, exe.Rva { at: 0x33e4480 }, exe.Rva { at: 0x33e4400 }, exe.Rva { at: 0x33e2c48 }, exe.Rva { at: 0x33e2ce0 },
+    exe.Rva { at: 0x33e2d70 }, exe.Rva { at: 0x33e45d8 }, exe.Rva { at: 0x33e4528 }, exe.Rva { at: 0x33df5f0 }, exe.Rva { at: 0x33df678 }, exe.Rva { at: 0x33df9e0 }
+]
+
 @derive(Copy, Eq)
-pub struct CountryStabilityDemand { pub inputs: u64, pub lines: u64, pub bytes: u64, pub children: u64, pub candidates: u64, pub values: u64 }
-
-@derive(Eq)
-pub struct CountryStabilityKeys { pub keys: [Option<u32>; 10], pub table: engine.memory.List }
-
-@derive(Copy, Eq)
-pub enum CountryStabilityKind { Unpaired, Idea, CountryLeader, Ideology, Advisor, Static, StaticScaled, DynamicModifier, DynamicModifierValues }
-
-pub struct CountryStabilityScratch {}
-
-@derive(Copy, Eq)
-pub struct CountryStabilitySpan { pub start: u64, pub len: u64 }
-
-@derive(Eq)
-pub struct CountryWalk { pub lines: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
-
-@derive(Eq)
-pub struct CountryWalkCarry { pub walk: CountryWalk, pub carried_lines: bool, pub line_fingerprint: u64 }
-
-@derive(Eq)
 pub struct InputRow {
     pub country: u32
     pub manpower: engine.country.CountryManpowerRow
@@ -52,31 +58,274 @@ pub struct InputRow {
     pub children: u32
 }
 
-@derive(Eq)
-pub struct LineRow {
-    pub country: u32
-    pub line: u32
-    pub key: u32
-    pub kind: CountryStabilityKind
-    pub identity: CountryStabilitySpan
-    pub identity_id: u32
-    pub secondary: i64
-    pub value: i64
-    pub text: CountryStabilitySpan
+/// The numbers of the modifiers, and the table they come from.
+@derive(Copy, Eq)
+pub struct CountryStabilityKeys { pub keys: [Option<u32>; 10], pub table: engine.memory.List }
+
+pub fn CountryStabilityKeys.resolve() -> CountryStabilityKeys needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (found, table) = engine.world.ModifierDefinition.keys_by_names_at(key_names())?
+    let keys: [Option<u32>; 10] = [.None; 10]
+    for i in 0..KEYS { keys[i] = found[i] }
+    CountryStabilityKeys { keys, table }
+}
+/// Whether the game still has the same table.
+pub fn CountryStabilityKeys.current(keys: CountryStabilityKeys) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { engine.world.ModifierDefinition.table()? == keys.table }
+priv fn has_key(keys: CountryStabilityKeys, key: u32) -> bool { keys.keys[..].any { own => own == .Some(key) } }
+
+/// The keys that have a sum, each once and in rising order.
+priv fn sorted_totals(keys: CountryStabilityKeys) -> Vec<u32> {
+    let sorted: Vec<u32> = []
+    for i in 0..TOTALS { if keys.keys[i] is .Some(key) && !sorted.contains(key) { sorted.push(key) } }
+    sorted.sort()
+    sorted
 }
 
-pub struct WalkTiming {}
+/// What is the same for all countries of an hour.
+pub struct CountryStabilityContext {
+    pub manpower_enabled: bool
+    pub keys: CountryStabilityKeys
+    pub defines: [i64; 12]
+    pub world_tension_raw: i64
+    pub language: Vec<u8>
+    priv operands: [Option<game.values.modifiers.Operands>; 10]
+    priv statics: [u64; 4]
+}
 
-pub fn CountryStability.demand(state: u64) -> CountryStabilityDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryStability.walk_country_memo_timed_or_carry(countries: engine.country.CountryReader, country: engine.memory.Country, context: CountryStabilityContext, mut memo: CountryStabilityObservedMemo, mut scratch: CountryStabilityScratch, mut input: InputRow, mut lines: Vec<LineRow>, mut bytes: Vec<u8>, line_start: u64, byte_start: u64, expected_line_fingerprint: Option<u64>, mut timing: WalkTiming) -> CountryWalkCarry needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryStabilityContext.read(game_state: u64, keys: CountryStabilityKeys) -> CountryStabilityContext needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryStabilityContext.digest(context: CountryStabilityContext) -> u64 { sys.missing() }
-pub fn CountryStabilityDemand.max(demand: CountryStabilityDemand, other: CountryStabilityDemand) -> CountryStabilityDemand { sys.missing() }
-pub fn CountryStabilityKeys.resolve() -> CountryStabilityKeys needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryStabilityKeys.current(keys: CountryStabilityKeys) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryStabilityScratch.with_demand(demand: CountryStabilityDemand) -> CountryStabilityScratch { sys.missing() }
-pub fn CountryStabilityScratch.vacant() -> CountryStabilityScratch { sys.missing() }
-pub fn CountryStabilityScratch.allocated_bytes(scratch: CountryStabilityScratch) -> u64 { sys.missing() }
-pub fn CountryStabilityScratch.batch_fallbacks(scratch: CountryStabilityScratch) -> u64 { sys.missing() }
-pub fn WalkTiming.new(started: i64) -> WalkTiming { sys.missing() }
-pub fn WalkTiming.finish_at(move timing: WalkTiming, ended: i64) -> [u64; 4] { sys.missing() }
+priv const NO_SITE: str = "country stability address overflow"
+priv fn stability_site(site: exe.Rva) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { need(exe.sites.at(site), NO_SITE)? }
+
+/// The pointer at an address, which must not be null.
+priv fn stability_pointer(address: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { stability_target(need(engine.memory.read<u64>(address), "country stability pointer unreadable")?)? }
+priv fn stability_target(pointer: u64) -> u64 fails { engine.memory.Refused } {
+    if pointer == 0 { return refused("country stability pointer null or invalid")? }
+    pointer
+}
+
+pub fn CountryStabilityContext.read(game_state: u64, keys: CountryStabilityKeys) -> CountryStabilityContext needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let defines: [i64; 12] = [0; 12]
+    for i in 0..DEFINES.len() { defines[i] = need(engine.memory.read<i64>(stability_site(DEFINES[i])?), "stability define unreadable")? }
+    let tension = engine.world.WorldThreatReader.new(game_state)?.manager().total_raw
+    let operands: [Option<game.values.modifiers.Operands>; 10] = [.None; 10]
+    for i in 0..KEYS { if keys.keys[i] is .Some(key) { operands[i] = .Some(engine.world.ModifierDefinition.operands(key)?) } }
+    let database = stability_pointer(stability_site(STATIC_DATABASE_RVA)?)?
+    let table = stability_site(engine.parts.StaticModifier.VTABLE_RVA)?
+    let statics: [u64; 4] = [0; 4]
+    for i in 0..STATIC_SLOTS.len() {
+        let modifier = need(engine.memory.read<u64>(database.wrapping_add(STATIC_SLOTS[i])), "static modifier slot unreadable")?
+        if modifier != 0 && engine.memory.read<u64>(modifier) != .Some(table) { return refused("static modifier slot vtable mismatch")? }
+        statics[i] = modifier
+    }
+    CountryStabilityContext { manpower_enabled: true, keys, defines, world_tension_raw: tension, language: game_language()?, operands, statics }
+}
+
+/// The language in which the game writes the names of modifiers.
+priv fn game_language() -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let root = need(engine.memory.read<u64>(stability_site(LANGUAGE_ROOT_RVA)?), "language root unreadable")?
+    if root == 0 { return [] }
+    let text = need(engine.memory.read<u64>(root), "language string pointer unreadable")?
+    if text == 0 { return [] }
+    engine.memory.TextAt.read(text)?.bytes()?
+}
+
+/// A number for everything that the lines of a country depend on beside the country itself.
+pub fn CountryStabilityContext.digest(context: CountryStabilityContext) -> u64 {
+    let digest = StabilityDigest.new()
+    for i in 0..KEYS { digest.mix(i.to_u32(), if context.keys.keys[i] is .Some(key) { key.to_i64() } else { -1 }) }
+    digest.mix(1, context.keys.table.data.to_i64())
+    digest.mix(2, context.keys.table.count.to_i64())
+    for define in context.defines { digest.mix(3, define) }
+    digest.mix(4, context.language.len().to_i64())
+    for byte in context.language { digest.mix(5, byte.to_i64()) }
+    for operands in context.operands {
+        let own = operands ?? game.values.modifiers.Operands { flags: 0, selector: 0, eligibility_flags: 0 }
+        digest.mix(6, own.flags.to_i64())
+        digest.mix(7, own.selector.to_i64())
+        digest.mix(8, own.eligibility_flags.to_i64())
+    }
+    for modifier in context.statics { digest.mix(9, modifier.to_i64()) }
+    digest.digest
+}
+
+/// How many modifiers there were, and a number for all of them in their order.
+@derive(Copy, Eq)
+struct StabilityDigest { count: u32, digest: u64 }
+priv const DIGEST_START: u64 = 0xcbf2_9ce4_8422_2325
+priv const DIGEST_FACTOR: u64 = 0x100_0000_01b3
+fn StabilityDigest.new() -> StabilityDigest { StabilityDigest { count: 0, digest: DIGEST_START } }
+fn StabilityDigest.mix(mut signature: StabilityDigest, key: u32, value: i64) {
+    signature.count += 1
+    let with_key = (signature.digest ^ key.to_u64()).wrapping_mul(DIGEST_FACTOR)
+    signature.digest = (with_key ^ value.to_u64()).wrapping_mul(DIGEST_FACTOR)
+}
+
+/// The numbers of a country, and what its lines depend on. When `line_fingerprint` is that of the hour before and the
+/// context's digest is too, the lines are the same.
+pub struct CountryStabilityInputs { pub row: InputRow, pub line_fingerprint: u64, country: engine.memory.Country, witnesses: [Option<bool>; 4] }
+
+pub fn CountryStability.inputs(countries: engine.country.CountryReader, country: engine.memory.Country, context: CountryStabilityContext) -> CountryStabilityInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = object<engine.country.Country>(country.pointer)
+    let lost = "country stability fields unreadable"
+    // Stability, then support for war.
+    let bases: [u8; 16] = [0; 16]
+    let penalties: [u8; 40] = [0; 40]
+    let coastal: [u8; 8] = [0; 8]
+    let header: [u8; 16] = [0; 16]
+    fill(own.address_of(engine.country.Country.STABILITY), mut bases, lost)?
+    fill(own.address_of(PENALTIES), mut penalties, lost)?
+    fill(own.address_of(COASTAL_PROTECTION), mut coastal, lost)?
+    fill(own.address_of(CHILDREN), mut header, lost)?
+    let pride_sunk: Option<bool> = if own.read(PRIDE_SUNK) is .Some(flag) { .Some(flag != 0) } else { .None }
+    let children = need(engine.memory.List.from_header(header, 8), "country modifier children invalid")?
+    let wars = war_flags(countries, country)?
+    let totals = stability_totals(country, context)?
+    let manpower = if context.manpower_enabled { engine.country.CountryManpower.read_authenticated(country.pointer, wars.diplomacy) } else { engine.country.CountryManpowerRow { ratio: .None, host: .None } }
+    let popularity = ruling_popularity(own)?
+    let row = InputRow {
+        country: country.id
+        manpower
+        stability_raw: signed_at(bases, 0)
+        war_support_raw: signed_at(bases, 8)
+        at_war: wars.at_war
+        offensive_war: wars.offensive
+        defensive_war: wars.defensive
+        ruling_party_popularity_raw: popularity
+        propaganda_stability_q15: signed_at(penalties, 0)
+        coastal_protection_stability_raw: signed_at(coastal, 0)
+        bombing_q15: signed_at(penalties, 8)
+        heroes_q15: signed_at(penalties, 16)
+        convoys_q15: signed_at(penalties, 24)
+        propaganda_war_support_q15: signed_at(penalties, 32)
+        interception_sum_raw: interception_sum(own)?
+        totals
+        children: children.count
+    }
+    let at_peace: Option<bool> = if wars.has_enemies is .Some(has_enemies) { .Some(!has_enemies) } else { .None }
+    CountryStabilityInputs {
+        row
+        line_fingerprint: line_fingerprint(country, children, totals, [wars.sent_attache, wars.has_enemies, pride_sunk])
+        country
+        witnesses: [wars.sent_attache, at_peace, wars.has_enemies, pride_sunk]
+    }
+}
+priv fn signed_at(bytes: [u8], at: u64) -> i64 { std.bytes.load_u64_le(bytes, at).to_i64() }
+
+priv fn line_fingerprint(country: engine.memory.Country, children: engine.memory.List, totals: [Option<i64>; 8], witnesses: [Option<bool>; 3]) -> u64 {
+    let digest = StabilityDigest.new()
+    digest.mix(1, country.pointer.to_i64())
+    digest.mix(2, children.data.to_i64())
+    digest.mix(3, children.count.to_i64())
+    for i in 0..TOTALS { if totals[i] is .Some(total) { digest.mix(10 + i.to_u32(), total) } else { digest.mix(20 + i.to_u32(), 0) } }
+    for i in 0..witnesses.len() { digest.mix(30 + i.to_u32(), if witnesses[i] is .Some(is_so) { if is_so { 1 } else { 0 } } else { -1 }) }
+    digest.digest
+}
+
+priv fn stability_totals(country: engine.memory.Country, context: CountryStabilityContext) -> [Option<i64>; 8] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let sorted = sorted_totals(context.keys)
+    let values = Vec.filled(sorted.len(), engine.memory.ModifierValue { raw: 0, present: false })
+    engine.world.ModifierAccumulator.lookup_many(country.pointer, sorted, mut values)?
+    let totals: [Option<i64>; 8] = [.None; 8]
+    for i in 0..TOTALS {
+        if context.keys.keys[i] is .Some(key) && context.operands[i] is .Some(operands) {
+            for j in 0..sorted.len() { if sorted[j] == key { totals[i] = .Some(if values[j].present { operands.effective(values[j].raw) } else { 0 }) } }
+        }
+    }
+    totals
+}
+
+priv fn ruling_popularity(country: engine.memory.Object<engine.country.Country>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<engine.parts.PoliticalStatus>(stability_pointer(country.address_of(engine.country.Country.POLITICAL_STATUS))?)
+    if need(engine.memory.read<u64>(status.address), "political status unreadable")? != stability_site(engine.parts.PoliticalStatus.VTABLE_RVA)? { return refused("political status vtable mismatch")? }
+    let party = object<engine.equipment.PoliticalParty>(stability_pointer(status.address_of(engine.parts.PoliticalStatus.RULING_PARTY))?)
+    if engine.memory.read<u64>(party.address) != .Some(stability_site(engine.equipment.PoliticalParty.VTABLE_RVA)?) { return refused("ruling party vtable mismatch")? }
+    party.expect(engine.equipment.PoliticalParty.POPULARITY, "ruling party popularity unreadable")?
+}
+
+/// A country's wars. `sent_attache` and `has_enemies` are missing when the game's memory does not say.
+@derive(Copy)
+priv struct WarFlags { at_war: bool, offensive: bool, defensive: bool, has_enemies: Option<bool>, sent_attache: Option<bool>, diplomacy: u64 }
+
+priv fn war_flags(countries: engine.country.CountryReader, country: engine.memory.Country) -> WarFlags needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = object<engine.parts.DiplomacyStatus>(stability_pointer(object<engine.country.Country>(country.pointer).address_of(engine.country.Country.DIPLOMACY_STATUS))?)
+    let lost = "country diplomacy unreadable"
+    let table = need(engine.memory.read<u64>(diplomacy.address), lost)?
+    let header: [u8; 16] = [0; 16]
+    fill(diplomacy.address_of(engine.parts.DiplomacyStatus.OWNED_RELATIONS), mut header, lost)?
+    let owner = diplomacy.expect(engine.parts.DiplomacyStatus.COUNTRY, lost)?
+    if table != stability_site(engine.parts.DiplomacyStatus.VTABLE_RVA)? { return refused("country diplomacy vtable mismatch")? }
+    if stability_target(owner)? != country.pointer { return refused("country diplomacy owner is another country")? }
+    let owned = need(engine.memory.List.from_header(header, 8), "owned relation array invalid")?
+    let war_table = stability_site(engine.country.WarRelation.VTABLE_RVA)?
+    let attache_table = (try exe.sites.Sites.resolve(engine.parts.AttacheRelation.VTABLE_RVA)).ok()
+    let is_attache = exe.sites.fixed(.AttacheRelation)
+    let is_war = exe.sites.fixed(.WarRelation)
+    let flags = WarFlags { at_war: false, offensive: false, defensive: false, has_enemies: .None, sent_attache: .None, diplomacy: diplomacy.address }
+    let has_war = false
+    let has_attache = false
+    let is_attache_unknown = attache_table.is_none()
+    owned.pointers("country stability pointers unreadable") { _, pointer =>
+        let relation = object<engine.country.Relation>(stability_target(pointer)?)
+        let head: [u8; 12] = [0; 12]
+        fill(relation.address, mut head, "relation unreadable")?
+        let kind = std.bytes.load_u32_le(head, engine.country.Relation.TYPE_ID.offset)
+        if kind == is_attache {
+            if attache_table is .Some(expected) {
+                let is_sender: Option<bool> = .None
+                if std.bytes.load_u64_le(head, 0) == expected && relation.read(engine.country.Relation.FIRST_COUNTRY) is .Some(first) { is_sender = (try is_same_country(countries, country, first)).ok() }
+                if is_sender is .Some(is_sender) { has_attache = has_attache || is_sender } else { is_attache_unknown = true }
+            }
+        } else if kind == is_war {
+            if std.bytes.load_u64_le(head, 0) != war_table { return refused("war relation vtable mismatch")? }
+            has_war = true
+            let ends: [u8; 8] = [0; 8]
+            fill(relation.address_of(engine.country.Relation.FIRST_COUNTRY), mut ends, "war relation endpoints unreadable")?
+            let first = std.bytes.load_u32_le(ends, 0)
+            let second = std.bytes.load_u32_le(ends, 4)
+            let first_began = object<engine.country.WarRelation>(relation.address).expect(engine.country.WarRelation.FIRST_WAS_INSTIGATOR, "war relation instigator unreadable")? != 0
+            let attacks = is_same_country(countries, country, if first_began { first } else { second })?
+            let defends = is_same_country(countries, country, if first_began { second } else { first })?
+            flags.offensive = flags.offensive || attacks
+            flags.defensive = flags.defensive || defends
+            if !flags.at_war {
+                let other = countries.resolve(second)?
+                let other_diplomacy = object<engine.parts.DiplomacyStatus>(stability_pointer(object<engine.country.Country>(other.pointer).address_of(engine.country.Country.DIPLOMACY_STATUS))?)
+                flags.at_war = other_diplomacy.expect(HOSTING, "war counterpart diplomacy unreadable")? < 1
+            }
+        }
+    }?
+    if has_attache { flags.sent_attache = .Some(true) } else if !is_attache_unknown { flags.sent_attache = .Some(false) }
+    if has_war { flags.has_enemies = .Some(true) }
+    else if object<engine.country.DiplomacyStatus>(diplomacy.address).read(engine.country.DiplomacyStatus.ENEMY_COUNTRY_COUNT) is .Some(count) { flags.has_enemies = .Some(count != 0) }
+    flags
+}
+/// Whether a number means this country. Two numbers that no country has are the same.
+priv fn is_same_country(countries: engine.country.CountryReader, country: engine.memory.Country, raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    raw == country.id || (raw != 0 && country.id != 0 && countries.link(raw)? == countries.link(country.id)?)
+}
+
+/// The history in which a country counts the bombers that it has met: a ring of rows, each a list of values.
+priv const RING: u64 = 0x10
+priv const RING_COLUMN: u64 = 1
+priv const RING_SATURATION: i64 = 0x53e2_d620_fb40
+
+priv fn interception_sum(country: engine.memory.Object<engine.country.Country>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let statistics = stability_pointer(country.address_of(AIR_STATISTICS))?
+    let ring = stability_pointer(statistics.wrapping_add(RING))?
+    let header: [u8; 41] = [0; 41]
+    fill(ring, mut header, "interception ring unreadable")?
+    let size = std.bytes.load_u32_le(header, 0x20).to_i32()
+    let head = std.bytes.load_u32_le(header, 0x24).to_i32()
+    let is_wrapped = header[0x28] != 0
+    let count = std.num.min(if is_wrapped { size } else { head }, size)
+    if count <= 0 { return 0 }
+    let data = stability_target(std.bytes.load_u64_le(header, 0x08))?
+    let sum: i64 = 0
+    for index in 0..count {
+        let slot = if is_wrapped { head.wrapping_add(index) % size } else { index }
+        if slot < 0 { return refused("interception ring slot negative")? }
+        let values = stability_pointer(stability_pointer(data.wrapping_add(slot.to_u64() * 8))?)?
+        let value = need(engine.memory.read<i64>(values.wrapping_add(RING_COLUMN * 8)), "interception value unreadable")?
+        // The game's own sum wraps before it is cut.
+        sum = std.num.clamp(sum.wrapping_add(value), -RING_SATURATION, RING_SATURATION)
+    }
+    sum
+}

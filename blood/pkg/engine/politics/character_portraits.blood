@@ -1,12 +1,146 @@
+/// The portraits of all characters.
+///
+/// A pass may take every n-th character only, and a character whose list has not changed since the pass before keeps its
+/// portraits. A list that the game has changed since the capture began is taken from the copy that a hook made of it.
 namespace engine.politics
 
 @derive(Copy)
 pub struct CharacterPortraits {}
 
-@derive(Eq)
+/// A character, and which of the portraits are its own: the first, and how many.
+@derive(Copy, Eq)
 pub struct PortraitRow { pub character: u32, pub portraits: [u64; 2] }
 
-pub struct PortraitWalk { pub part: u64, pub parts: u64, pub census: Option<engine.equipment.PortraitCensus>, pub quiet_unchanged: bool }
+/// Every `parts`-th character from the place `part` on. With `quiet_unchanged` no list has changed since the pass before,
+/// so what was kept is taken without a look at it.
+pub struct PortraitWalk { pub part: u64 = 0, pub parts: u64 = 1, pub quiet_unchanged: bool = false }
 
-pub fn CharacterPortraits.count_portraits(state: u64, mut walk: PortraitWalk) -> engine.world.UnitOrderWalk needs { engine.memory.Game } { sys.missing() }
-pub fn CharacterPortraits.walk_portraits(state: u64, mut output: Vec<PortraitRow>, mut entries: Vec<CharacterPortraitEntryRow>, mut walk: PortraitWalk) -> engine.world.UnitOrderWalk needs { engine.memory.Game } { sys.missing() }
+/// Pushes a row for each character, sorted by their numbers. `entries` belongs to `cache`: what stands from the pass
+/// before stays where it was. Without a census the characters are looked up in the game.
+pub fn CharacterPortraits.walk_portraits<A: engine.equipment.PortraitCacheChanges>(
+    state: u64, mut output: Vec<PortraitRow>, mut entries: Vec<CharacterPortraitEntryRow>, walk: PortraitWalk, census: Option<view engine.equipment.PortraitCensus>,
+    mut cache: engine.equipment.PortraitCache, changes: A
+) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    let rows: Vec<PortraitRow> = []
+    let used = push_portraits(state, mut rows, mut entries, walk, census, mut cache, changes) catch {
+        engine.memory.Refused { why } => {
+            cache.invalidate()
+            refused(why)?
+        }
+    }
+    entries.truncate(used)
+    rows.sort_by_key { row => row.character }
+    for i in 1..rows.len() {
+        if rows[i - 1].character == rows[i].character {
+            cache.invalidate()
+            return refused("duplicate character portrait identity")?
+        }
+    }
+    cache.finish(rows.len())
+    for row in rows { output.push(row) }
+}
+
+/// How many portraits there are in the end.
+priv fn push_portraits<A: engine.equipment.PortraitCacheChanges>(
+    state: u64, mut output: Vec<PortraitRow>, mut entries: Vec<CharacterPortraitEntryRow>, walk: PortraitWalk, census: Option<view engine.equipment.PortraitCensus>,
+    mut cache: engine.equipment.PortraitCache, changes: A
+) -> u64 needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    let known: Option<[engine.equipment.PortraitIdentity]> = .None
+    if census is .Some(census) { known = census.rows(state) }
+    let scope = (0u64, state, walk.part, walk.parts)
+    let kept: Option<(u64, u64)> = .None
+    if walk.quiet_unchanged && known is .Some(rows) { kept = cache.prefix_match(scope, rows, walk.part, walk.parts) }
+    cache.begin(scope)
+    let roster: Option<engine.equipment.CharacterManagerRoster> = .None
+    let count: u64 = 0
+    if known is .Some(rows) { count = rows.len() } else {
+        let read = engine.equipment.CharacterManagerRoster.read(state)?
+        count = read.count().to_u64()
+        roster = .Some(read)
+    }
+    let own: u64 = if walk.part < count { (count - walk.part + walk.parts - 1) / walk.parts } else { 0 }
+    let used: u64 = 0
+    let slot: u64 = 0
+    if kept is .Some((rows, portraits)) && portraits <= entries.len() {
+        for key in cache.keys()[..rows] { output.push(PortraitRow { character: key.character, portraits: [key.start, key.count] }) }
+        cache.counts.reused_characters += rows
+        cache.counts.reused_entries += portraits
+        used = portraits
+        slot = rows
+    }
+    let hinted = slot
+    while slot < own {
+        let index = walk.part + slot * walk.parts
+        let pointer: u64 = 0
+        let character: u32 = 0
+        if known is .Some(rows) {
+            while hinted < std.num.min(own, slot + 16) {
+                engine.memory.Memory.hint(rows[walk.part + hinted * walk.parts].pointer.wrapping_add(engine.equipment.Character.PORTRAIT_DATA.offset), 16)
+                hinted += 1
+            }
+            pointer = rows[index].pointer
+            character = rows[index].character
+        }
+        if roster is .Some(roster) {
+            let (at, _, _) = roster.pointer(index.to_u32())?
+            pointer = at
+            character = engine.equipment.Character.identity_header(at)?
+        }
+        let holder = PortraitHolder { pointer, character, slot, start: used, is_known: known.is_some() }
+        let live = try holder.read_live(mut entries, mut cache, changes)
+        let count = engine.equipment.PortraitCache.settled(holder.list(), live) { image => holder.take_image(image, mut entries, mut cache)? }?
+        output.push(PortraitRow { character, portraits: [used, count] })
+        used += count
+        slot += 1
+    }
+    used
+}
+
+/// A character whose portraits are read, as the `slot`-th of its pass. They go to `entries` from `start` on.
+@derive(Copy)
+priv struct PortraitHolder { pointer: u64, character: u32, slot: u64, start: u64, is_known: bool }
+
+priv fn PortraitHolder.list(holder: PortraitHolder) -> u64 { holder.pointer.wrapping_add(engine.equipment.Character.PORTRAIT_DATA.offset) }
+
+/// Reads the list as the game has it now, and answers how many portraits it holds.
+priv fn PortraitHolder.read_live<A: engine.equipment.PortraitCacheChanges>(holder: PortraitHolder, mut entries: Vec<CharacterPortraitEntryRow>, mut cache: engine.equipment.PortraitCache, changes: A) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    if holder.is_known { fill(holder.list(), mut header, "character portrait header unreadable")? } else { header = engine.equipment.Character.portrait_header(holder.pointer)? }
+    let list = need(engine.memory.List.from_header(header, CharacterPortraitEntry.STRIDE), "character portrait array invalid")?
+    let count = list.count.to_u64()
+    let revision = engine.equipment.PortraitCacheChanges.revision(changes, holder.list())
+    let key = engine.equipment.PortraitCacheKey { pointer: holder.pointer, character: holder.character, header, start: holder.start, count, revision }
+    let stands = cache.matches(holder.slot, key) && count <= entries.len() && holder.start <= entries.len() - count
+    if stands {
+        cache.counts.reused_characters += 1
+        cache.counts.reused_entries += count
+    } else {
+        cache.counts.read_characters += 1
+        let hinted: u32 = 0
+        for i in 0..list.count {
+            while hinted < list.count && hinted < i + 4 {
+                engine.memory.Memory.hint(list.data.wrapping_add(hinted.to_u64() * CharacterPortraitEntry.STRIDE), CharacterPortraitEntry.IDENTITY.offset + engine.memory.Text.STRIDE)
+                hinted += 1
+            }
+            let row = CharacterPortraitEntry.read(need(list.element(i, CharacterPortraitEntry.STRIDE), "character portrait entry overflow")?)?
+            put_entry(mut entries, holder.start + i.to_u64(), move row)
+        }
+    }
+    let after = engine.equipment.PortraitCacheChanges.revision(changes, holder.list())
+    let lasting: Option<(u64, u64)> = if revision == after { revision } else { .None }
+    cache.remember(holder.slot, engine.equipment.PortraitCacheKey { pointer: holder.pointer, character: holder.character, header, start: holder.start, count, revision: lasting })
+    if stands && after != revision { return refused("character portrait mutated during acquisition")? }
+    count
+}
+
+/// Takes the list from the copy of it.
+priv fn PortraitHolder.take_image(holder: PortraitHolder, image: engine.equipment.HolderImage, mut entries: Vec<CharacterPortraitEntryRow>, mut cache: engine.equipment.PortraitCache) -> u64 fails { engine.memory.Refused } {
+    let list = need(engine.memory.List.from_header(image.header, CharacterPortraitEntry.STRIDE), "character portrait array invalid")?
+    let count = list.count.to_u64()
+    if count != image.entries().len() { return refused("character portrait pre-image incomplete")? }
+    for i in 0..count { put_entry(mut entries, holder.start + i, entry_of(image.entries()[i].head, image.identity(i)?.to_vec())) }
+    cache.remember(holder.slot, engine.equipment.PortraitCacheKey { pointer: holder.pointer, character: holder.character, header: image.header, start: holder.start, count, revision: .None })
+    count
+}
+
+priv fn put_entry(mut entries: Vec<CharacterPortraitEntryRow>, at: u64, move row: CharacterPortraitEntryRow) { if at < entries.len() { entries[at] = move row } else { entries.push(move row) } }

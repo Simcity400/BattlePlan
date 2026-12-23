@@ -1,6 +1,0 @@
-namespace engine.politics
-
-pub struct CountryStabilityObservedMemo {}
-
-pub fn CountryStabilityObservedMemo.clear(mut memo: CountryStabilityObservedMemo) { sys.missing() }
-pub fn CountryStabilityObservedMemo.allocated_bytes(memo: CountryStabilityObservedMemo) -> u64 { sys.missing() }

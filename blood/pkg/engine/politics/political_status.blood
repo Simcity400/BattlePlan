@@ -1,27 +1,13 @@
+/// The politics of a country: its elections, its parties and who leads them, and its ideas.
 namespace engine.politics
 
 @derive(Copy)
 pub struct PoliticalStatus {}
 
-@derive(Copy)
-pub struct FreshIdeas {}
-
-@derive(Copy)
-pub struct FreshParties {}
-
-@derive(Copy, Eq)
-pub struct IdeaDemand { pub rows: u64, pub bytes: u64 }
-
-@derive(Copy, Eq)
-pub struct IdeaRow { pub ordinal: u32, pub token_start: u64, pub token_len: u64 }
-
-@derive(Copy, Eq)
-pub struct PoliticalStatusIdeas { pub country: u32, pub status: u64, pub data: u64, pub count: u32 }
-
-@derive(Copy, Eq)
-pub struct PoliticalStatusParties { pub country: u32, pub status: u64, pub data: u64, pub count: u32 }
-
-pub struct PoliticalStatusReader {}
+/// The hour of the last election in a country that has had none, as a new country and as a reset one have it. Only then
+/// does the game's own forecast of the next election say more than the last one.
+priv const RESET_LAST_ELECTION: i32 = 43_800_000 - 365 * 24
+priv fn needs_election_cache(last: i32) -> bool { last == engine.parts.GameDate.NULL_RAW_HOUR || last == RESET_LAST_ELECTION }
 
 @derive(Copy, Eq)
 pub struct PoliticalStatusRow {
@@ -34,12 +20,21 @@ pub struct PoliticalStatusRow {
     pub has_elections: bool
 }
 
+/// An idea in force. Its token is a place in the text that came with it.
+@derive(Copy, Eq, Default)
+pub struct IdeaRow { pub ordinal: u32, pub token_start: u64, pub token_len: u64 }
+/// An idea that ends after some days.
 @derive(Copy, Eq)
 pub struct TimedIdeaRow { pub country: u32, pub ordinal: u32, pub token_start: u64, pub token_len: u64, pub days: i32 }
 
-@derive(Eq)
-pub struct TokenWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+/// The list of a country's ideas, and that of its parties.
+@derive(Copy, Eq)
+pub struct PoliticalStatusIdeas { pub country: u32, pub status: u64, pub data: u64, pub count: u32 }
+@derive(Copy, Eq)
+pub struct PoliticalStatusParties { pub country: u32, pub status: u64, pub data: u64, pub count: u32 }
 
+/// What a caller keeps of the leaders of the hour before. `plan` answers a number for the country that the other calls get
+/// back, and how many rows are kept if they still stand.
 pub trait LeaderCarry {
     fn plan(mut own: Self, parties: PoliticalStatusParties) -> (u64, Option<u64>)
     fn carry(mut own: Self, token: u64, mut rows: [LeaderRow])
@@ -47,49 +42,339 @@ pub trait LeaderCarry {
     fn character(mut own: Self, token: u64, character: u64)
     fn read(mut own: Self, token: u64, rows: [LeaderRow])
 }
-
+/// The same for ideas, with the bytes of their text. `same_ideas` hears the pointers of the list from `first` on and says
+/// whether they are the ones that were kept. The rows count their places from the beginning of their own text.
 pub trait IdeaCarry {
-    fn active(own: Self) -> bool { sys.missing() }
     fn plan(mut own: Self, ideas: PoliticalStatusIdeas) -> (u64, Option<(u64, u64)>)
     fn same_ideas(mut own: Self, token: u64, first: u64, chunk: [u64]) -> bool
     fn carry(mut own: Self, token: u64, mut rows: [IdeaRow], mut text: [u8])
     fn idea(mut own: Self, token: u64, slot: u64)
-    fn read(mut own: Self, token: u64, outcome: engine.memory.Outcome, rows: [IdeaRow], text: [u8])
+    fn read(mut own: Self, token: u64, rows: [IdeaRow], text: [u8])
 }
-
+/// The same for parties. Who rules and how popular they are is read anew every time.
 pub trait PartyCarry {
-    fn active(own: Self) -> bool { sys.missing() }
     fn plan(mut own: Self, parties: PoliticalStatusParties) -> (u64, Option<(u64, u64)>)
     fn same_parties(mut own: Self, token: u64, first: u64, chunk: [u64]) -> bool
     fn carry(mut own: Self, token: u64, mut rows: [PoliticalPartyRow], mut text: [u8])
     fn party(mut own: Self, token: u64, party: u64)
-    fn read(mut own: Self, token: u64, outcome: engine.memory.Outcome, rows: [PoliticalPartyRow], text: [u8])
+    fn read(mut own: Self, token: u64, rows: [PoliticalPartyRow], text: [u8])
 }
 
-pub fn PoliticalStatus.party_leader_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticalStatus.timed_idea_demand(state: u64) -> IdeaDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticalStatus.walk_timed_ideas(state: u64, mut output: Vec<TimedIdeaRow>, mut tokens: Vec<u8>) -> TokenWalk needs { engine.memory.Game } { sys.missing() }
-pub fn FreshIdeas.active(ideas: FreshIdeas) -> bool { sys.missing() }
-pub fn FreshIdeas.plan(mut ideas: FreshIdeas, it: PoliticalStatusIdeas) -> (u64, Option<(u64, u64)>) { sys.missing() }
-pub fn FreshIdeas.same_ideas(mut ideas: FreshIdeas, it: u64, it2: u64, it3: [u64]) -> bool { sys.missing() }
-pub fn FreshIdeas.carry(mut ideas: FreshIdeas, it: u64, mut it2: [IdeaRow], mut it3: [u8]) { sys.missing() }
-pub fn FreshIdeas.idea(mut ideas: FreshIdeas, it: u64, it2: u64) { sys.missing() }
-pub fn FreshIdeas.read(mut ideas: FreshIdeas, it: u64, it2: engine.memory.Outcome, it3: [IdeaRow], it4: [u8]) { sys.missing() }
-pub fn FreshParties.active(parties: FreshParties) -> bool { sys.missing() }
-pub fn FreshParties.plan(mut parties: FreshParties, it: PoliticalStatusParties) -> (u64, Option<(u64, u64)>) { sys.missing() }
-pub fn FreshParties.same_parties(mut parties: FreshParties, it: u64, it2: u64, it3: [u64]) -> bool { sys.missing() }
-pub fn FreshParties.carry(mut parties: FreshParties, it: u64, mut it2: [PoliticalPartyRow], mut it3: [u8]) { sys.missing() }
-pub fn FreshParties.party(mut parties: FreshParties, it: u64, it2: u64) { sys.missing() }
-pub fn FreshParties.read(mut parties: FreshParties, it: u64, it2: engine.memory.Outcome, it3: [PoliticalPartyRow], it4: [u8]) { sys.missing() }
-pub fn PoliticalStatusReader.new(country: u64) -> PoliticalStatusReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticalStatusReader.row(reader: PoliticalStatusReader) -> PoliticalStatusRow fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticalStatusReader.row_with_election_cache(reader: PoliticalStatusReader, capture_cache: bool) -> PoliticalStatusRow fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticalStatusReader.parties(reader: PoliticalStatusReader, mut output: Vec<PoliticalPartyRow>, row_start: u64, mut tokens: Vec<u8>, byte_start: u64) -> TokenWalk { sys.missing() }
-pub fn PoliticalStatusReader.parties_carried<A: PartyCarry>(reader: PoliticalStatusReader, country: u32, mut output: Vec<PoliticalPartyRow>, row_start: u64, mut tokens: Vec<u8>, byte_start: u64, mut carry: A) -> TokenWalk { sys.missing() }
-pub fn PoliticalStatusReader.party_leaders(reader: PoliticalStatusReader, country: u32, mut output: Vec<LeaderRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticalStatusReader.party_leaders_buffer(reader: PoliticalStatusReader, country: u32, mut output: Vec<LeaderRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticalStatusReader.party_leaders_carried<A: LeaderCarry>(reader: PoliticalStatusReader, country: u32, mut output: Vec<LeaderRow>, mut carry: A) fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticalStatusReader.ideas(reader: PoliticalStatusReader, mut output: Vec<IdeaRow>, mut tokens: Vec<u8>) -> TokenWalk { sys.missing() }
-pub fn PoliticalStatusReader.ideas_buffer(reader: PoliticalStatusReader, mut output: Vec<IdeaRow>, mut tokens: Vec<u8>) -> TokenWalk { sys.missing() }
-pub fn PoliticalStatusReader.ideas_carried<A: IdeaCarry>(reader: PoliticalStatusReader, country: u32, mut output: Vec<IdeaRow>, mut tokens: Vec<u8>, mut carry: A) -> TokenWalk { sys.missing() }
-pub fn PoliticalStatusReader.timed_ideas(reader: PoliticalStatusReader, country: u32, mut output: Vec<TimedIdeaRow>, mut tokens: Vec<u8>) -> TokenWalk { sys.missing() }
+/// Each keeps nothing.
+@derive(Copy)
+pub struct FreshLeaders {}
+impl LeaderCarry for FreshLeaders {
+    fn plan(mut _own: FreshLeaders, _parties: PoliticalStatusParties) -> (u64, Option<u64>) { (0u64, .None) }
+    fn carry(mut _own: FreshLeaders, _token: u64, mut _rows: [LeaderRow]) {}
+    fn party(mut _own: FreshLeaders, _token: u64, _party: u64) {}
+    fn character(mut _own: FreshLeaders, _token: u64, _character: u64) {}
+    fn read(mut _own: FreshLeaders, _token: u64, _rows: [LeaderRow]) {}
+}
+@derive(Copy)
+pub struct FreshIdeas {}
+impl IdeaCarry for FreshIdeas {
+    fn plan(mut _own: FreshIdeas, _ideas: PoliticalStatusIdeas) -> (u64, Option<(u64, u64)>) { (0u64, .None) }
+    fn same_ideas(mut _own: FreshIdeas, _token: u64, _first: u64, _chunk: [u64]) -> bool { false }
+    fn carry(mut _own: FreshIdeas, _token: u64, mut _rows: [IdeaRow], mut _text: [u8]) {}
+    fn idea(mut _own: FreshIdeas, _token: u64, _slot: u64) {}
+    fn read(mut _own: FreshIdeas, _token: u64, _rows: [IdeaRow], _text: [u8]) {}
+}
+@derive(Copy)
+pub struct FreshParties {}
+impl PartyCarry for FreshParties {
+    fn plan(mut _own: FreshParties, _parties: PoliticalStatusParties) -> (u64, Option<(u64, u64)>) { (0u64, .None) }
+    fn same_parties(mut _own: FreshParties, _token: u64, _first: u64, _chunk: [u64]) -> bool { false }
+    fn carry(mut _own: FreshParties, _token: u64, mut _rows: [PoliticalPartyRow], mut _text: [u8]) {}
+    fn party(mut _own: FreshParties, _token: u64, _party: u64) {}
+    fn read(mut _own: FreshParties, _token: u64, _rows: [PoliticalPartyRow], _text: [u8]) {}
+}
+
+/// The politics of a country that was checked.
+@derive(Copy)
+pub struct PoliticalStatusReader { priv country: engine.memory.Object<engine.country.Country>, priv status: engine.memory.Object<engine.parts.PoliticalStatus> }
+
+pub fn PoliticalStatusReader.new(country: u64) -> PoliticalStatusReader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(country, engine.country.Country.VTABLE_RVA, "politics country vtable mismatch")?
+    let own = object<engine.country.Country>(country)
+    let status = object<engine.parts.PoliticalStatus>(own.read(engine.country.Country.POLITICAL_STATUS) ?? 0)
+    if status.address == 0 { return refused("political status pointer unreadable or null")? }
+    expect_table(status.address, engine.parts.PoliticalStatus.VTABLE_RVA, "political status vtable mismatch")?
+    if status.read(engine.parts.PoliticalStatus.COUNTRY) != .Some(country) { return refused("political status owner mismatch")? }
+    PoliticalStatusReader { country: own, status }
+}
+
+pub fn PoliticalStatusReader.row(reader: PoliticalStatusReader) -> PoliticalStatusRow needs { engine.memory.Game } fails { engine.memory.Refused } { reader.row_with_election_cache(true)? }
+pub fn PoliticalStatusReader.row_with_election_cache(reader: PoliticalStatusReader, capture_cache: bool) -> PoliticalStatusRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let last_election = reader.status.expect(engine.parts.PoliticalStatus.LAST_ELECTION, "last election unreadable")?
+    // The capital, then the original one.
+    let capitals: [u8; 8] = [0; 8]
+    fill(reader.country.address_of(engine.country.Country.CAPITAL), mut capitals, "current capital unreadable")?
+    // From the party in power to whether there are elections.
+    let ruling: [u8; 29] = [0; 29]
+    fill(reader.status.address_of(engine.parts.PoliticalStatus.RULING_PARTY), mut ruling, NO_RULING)?
+    let election_interval = std.bytes.load_u32_le(ruling, engine.parts.PoliticalStatus.ELECTION_FREQUENCY.offset - engine.parts.PoliticalStatus.RULING_PARTY.offset).to_i32()
+    let has_elections = ruling[engine.parts.PoliticalStatus.ELECTIONS_ALLOWED.offset - engine.parts.PoliticalStatus.RULING_PARTY.offset] != 0 && election_interval > 0
+    let party = std.bytes.load_u64_le(ruling, 0)
+    let ruling_party: Option<u32> = if party == 0 { .None } else { .Some(engine.equipment.PoliticalParty.identity(party)?.0) }
+    let wants_cache = capture_cache && has_elections && needs_election_cache(last_election)
+    PoliticalStatusRow {
+        last_election
+        election_interval
+        next_election_cache: if wants_cache { engine.memory.read<i32>(reader.status.address_of(engine.parts.PoliticalStatus.NEXT_ELECTION_CACHE)) } else { .None }
+        capital: std.bytes.load_u32_le(capitals, 0).to_i32()
+        original_capital: std.bytes.load_u32_le(capitals, 4).to_i32()
+        ruling_party
+        has_elections
+    }
+}
+priv const NO_RULING: str = "ruling party pointer unreadable"
+priv const PARTIES_INVALID: str = "political party array header invalid"
+priv const RULING_OUTSIDE: str = "ruling party is outside native party roster"
+priv const NO_POPULARITY: str = "political popularity unreadable"
+
+/// Whether `is_same` says so of all pointers of a list, 32 at a time. A list that cannot be read is not the same.
+priv fn is_same_list(list: engine.memory.List, is_same: (u64, [u64]) -> bool) -> bool needs { engine.memory.Game } {
+    let bytes: [u8; 256] = [0; 256]
+    let first: u64 = 0
+    while first < list.count.to_u64() {
+        let count = std.num.min(list.count.to_u64() - first, 32)
+        if !engine.memory.read_bytes(list.data.wrapping_add(first * 8), mut bytes[..count * 8]) { return false }
+        let page: Vec<u64> = []
+        for i in 0..count { page.push(std.bytes.load_u64_le(bytes, i * 8)) }
+        if !is_same(first, page) { return false }
+        first += count
+    }
+    true
+}
+
+/// A text of this folder, with the names that politics gives to its faults.
+priv fn politics_text(move read: Result<engine.memory.TextAt, engine.memory.Refused>) -> engine.memory.TextAt fails { engine.memory.Refused } {
+    match read {
+        .Ok(text) => text
+        .Err(refusal) => refused(
+            if refusal.why == "string header unreadable" { "politics string header unreadable" }
+            else if refusal.why == "string header invalid" { "politics string header invalid" }
+            else if refusal.why == "string heap pointer invalid" { "politics string heap pointer null or overflow" }
+            else { "politics string terminator unreadable or invalid" }
+        )?
+    }
+}
+priv fn push_politics_text(text: engine.memory.TextAt, mut to: Vec<u8>, why: str) needs { engine.memory.Game } fails { engine.memory.Refused } { text.push_onto(mut to) catch { engine.memory.Refused { .. } => refused(why)? } }
+
+pub fn PoliticalStatusReader.parties(reader: PoliticalStatusReader, mut output: Vec<PoliticalPartyRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fresh = FreshParties {}
+    reader.parties_carried(0, mut output, mut tokens, mut fresh)?
+}
+/// Pushes the parties with their names. `country` is only handed on to `carry`.
+pub fn PoliticalStatusReader.parties_carried<A: PartyCarry>(reader: PoliticalStatusReader, country: u32, mut output: Vec<PoliticalPartyRow>, mut tokens: Vec<u8>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(reader.status.list(engine.parts.PoliticalStatus.PARTIES, 8), PARTIES_INVALID)?
+    let ruling = reader.status.expect(engine.parts.PoliticalStatus.RULING_PARTY, NO_RULING)?
+    let (token, kept) = PartyCarry.plan(mut carry, PoliticalStatusParties { country, status: reader.status.address, data: list.data, count: list.count })
+    let rows_from = output.len()
+    let text_from = tokens.len()
+    if kept is .Some((rows, text)) && rows == list.count.to_u64() && (is_same_list(list) { first, page => PartyCarry.same_parties(mut carry, token, first, page) }) {
+        for _ in 0..rows { output.push(PoliticalPartyRow.default()) }
+        tokens.resize_u8(text_from + text, 0)
+        PartyCarry.carry(mut carry, token, mut output[rows_from..], mut tokens[text_from..])
+        refresh_parties(list, ruling, mut output[rows_from..])?
+    } else {
+        push_parties(list, ruling, mut output, mut tokens, mut carry, token)?
+        PartyCarry.read(mut carry, token, output[rows_from..], tokens[text_from..])
+    }
+    for i in rows_from..output.len() {
+        output[i].token_start += text_from
+        output[i].name_start += text_from
+        output[i].long_name_start += text_from
+    }
+}
+/// Reads what changes from hour to hour in rows that stand.
+priv fn refresh_parties(list: engine.memory.List, ruling: u64, mut rows: [PoliticalPartyRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let has_ruling = ruling == 0
+    list.pointers(NO_POPULARITY) { index, party =>
+        has_ruling = has_ruling || party == ruling
+        rows[index.to_u64()].popularity = object<engine.equipment.PoliticalParty>(party).expect(engine.equipment.PoliticalParty.POPULARITY, NO_POPULARITY)?
+        rows[index.to_u64()].is_ruling = if party == ruling { 1 } else { 0 }
+    }?
+    if !has_ruling { return refused(RULING_OUTSIDE)? }
+}
+/// From the tag of a party to whether its name is the default one.
+priv const PARTY_NAMES: u64 = engine.equipment.PoliticalParty.NAME_DEFAULT.offset + 1 - engine.equipment.PoliticalParty.TAG.offset
+
+priv fn push_parties<A: PartyCarry>(list: engine.memory.List, ruling: u64, mut output: Vec<PoliticalPartyRow>, mut tokens: Vec<u8>, mut carry: A, token: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows_from = output.len()
+    let text_from = tokens.len()
+    let has_ruling = ruling == 0
+    let lost = "political party pointer unreadable or null"
+    let names: Vec<u8> = Vec.zeroed_u8(PARTY_NAMES)
+    list.pointers(lost) { _, pointer =>
+        if pointer == 0 { return refused(lost)? }
+        has_ruling = has_ruling || pointer == ruling
+        PartyCarry.party(mut carry, token, pointer)
+        let party = object<engine.equipment.PoliticalParty>(pointer)
+        let (id, ideology) = engine.equipment.PoliticalParty.identity(pointer)?
+        let ideology_token = politics_text(try engine.memory.TextAt.read(object<engine.parts.IdeologyGroup>(ideology).address_of(engine.parts.IdeologyGroup.TOKEN)))?
+        fill(party.address_of(engine.equipment.PoliticalParty.TAG), mut names, "political party names unreadable")?
+        let name_default = names[PARTY_NAMES - 1]
+        if name_default > 1 { return refused("political party default name flag is not a boolean")? }
+        let name = politics_text(try engine.memory.TextAt.from_header(party.address_of(engine.equipment.PoliticalParty.NAME), text_header(names, engine.equipment.PoliticalParty.NAME.offset - engine.equipment.PoliticalParty.TAG.offset)))?
+        let long_name = politics_text(try engine.memory.TextAt.from_header(party.address_of(engine.equipment.PoliticalParty.LONG_NAME), text_header(names, engine.equipment.PoliticalParty.LONG_NAME.offset - engine.equipment.PoliticalParty.TAG.offset)))?
+        let popularity = party.expect(engine.equipment.PoliticalParty.POPULARITY, NO_POPULARITY)?
+        if output[rows_from..].any({ row => row.id == id }) { return refused("duplicate native political party id")? }
+        let token_start = tokens.len() - text_from
+        push_politics_text(ideology_token, mut tokens, "political party token unreadable")?
+        push_politics_text(name, mut tokens, "political party name unreadable")?
+        push_politics_text(long_name, mut tokens, "political party long name unreadable")?
+        output.push(PoliticalPartyRow {
+            id
+            popularity
+            is_ruling: if pointer == ruling { 1 } else { 0 }
+            token_start
+            token_len: ideology_token.length
+            tag: std.bytes.load_u32_le(names, 0)
+            name_default
+            name_start: token_start + ideology_token.length
+            name_len: name.length
+            long_name_start: token_start + ideology_token.length + name.length
+            long_name_len: long_name.length
+        })
+    }?
+    if !has_ruling { return refused(RULING_OUTSIDE)? }
+}
+
+/// Pushes who leads each party.
+pub fn PoliticalStatusReader.party_leaders(reader: PoliticalStatusReader, country: u32, mut output: Vec<LeaderRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fresh = FreshLeaders {}
+    reader.party_leaders_carried(country, mut output, mut fresh)?
+}
+pub fn PoliticalStatusReader.party_leaders_carried<A: LeaderCarry>(reader: PoliticalStatusReader, country: u32, mut output: Vec<LeaderRow>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let parties = need(reader.status.list(engine.parts.PoliticalStatus.PARTIES, 8), PARTIES_INVALID)?
+    let (token, kept) = LeaderCarry.plan(mut carry, PoliticalStatusParties { country, status: reader.status.address, data: parties.data, count: parties.count })
+    let rows_from = output.len()
+    if kept is .Some(rows) {
+        for _ in 0..rows { output.push(LeaderRow.default()) }
+        LeaderCarry.carry(mut carry, token, mut output[rows_from..])
+        return
+    }
+    let table = need(exe.sites.at(engine.parts.CountryLeader.VTABLE_RVA), NO_MODULE)?
+    let lost = "political party pointer unreadable or null"
+    parties.pointers(lost) { _, pointer =>
+        if pointer == 0 { return refused(lost)? }
+        LeaderCarry.party(mut carry, token, pointer)
+        let (party, _) = engine.equipment.PoliticalParty.identity(pointer)?
+        let leaders = need(engine.memory.List.read(object<engine.equipment.PoliticalParty>(pointer).address_of(engine.equipment.PoliticalParty.COUNTRY_LEADERS), 8), "country leader vector header invalid")?
+        push_leaders(leaders, table, LeaderRow { country, party, ordinal: 0, character: .None, role: .None, leader_id: 0 }, mut output, mut carry, token)?
+    }?
+    LeaderCarry.read(mut carry, token, output[rows_from..])
+}
+/// Pushes the leaders of one party. `blank` says whose they are.
+priv fn push_leaders<A: LeaderCarry>(leaders: engine.memory.List, table: u64, blank: LeaderRow, mut output: Vec<LeaderRow>, mut carry: A, token: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lost = "country leader pointer unreadable or null"
+    leaders.pointers(lost) { ordinal, leader =>
+        if leader == 0 { return refused(lost)? }
+        let head: [u8; 16] = [0; 16]
+        fill(leader, mut head, "country leader unreadable")?
+        if std.bytes.load_u64_le(head, 0) != table { return refused("country leader vtable mismatch")? }
+        let parent = std.bytes.load_u64_le(head, engine.parts.CountryLeader.CHARACTER.offset)
+        let row = blank
+        row.ordinal = ordinal
+        if parent != 0 {
+            LeaderCarry.character(mut carry, token, parent)
+            row.character = .Some(engine.equipment.Character.identity_header(parent)?)
+            row.role = .Some(role_key(parent, leader)?)
+        }
+        row.leader_id = object<engine.parts.CountryLeader>(leader).expect(engine.parts.CountryLeader.LEADER_ID, "country leader id unreadable")?
+        output.push(row)
+    }?
+}
+
+/// Pushes the ideas in force, with their tokens.
+pub fn PoliticalStatusReader.ideas(reader: PoliticalStatusReader, mut output: Vec<IdeaRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fresh = FreshIdeas {}
+    reader.ideas_carried(0, mut output, mut tokens, mut fresh)?
+}
+pub fn PoliticalStatusReader.ideas_carried<A: IdeaCarry>(reader: PoliticalStatusReader, country: u32, mut output: Vec<IdeaRow>, mut tokens: Vec<u8>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(reader.status.list(engine.parts.PoliticalStatus.IDEAS, 8), "active idea array invalid")?
+    let (token, kept) = IdeaCarry.plan(mut carry, PoliticalStatusIdeas { country, status: reader.status.address, data: list.data, count: list.count })
+    let rows_from = output.len()
+    let text_from = tokens.len()
+    if kept is .Some((rows, text)) && rows == list.count.to_u64() && (is_same_list(list) { first, page => IdeaCarry.same_ideas(mut carry, token, first, page) }) {
+        for _ in 0..rows { output.push(IdeaRow.default()) }
+        tokens.resize_u8(text_from + text, 0)
+        IdeaCarry.carry(mut carry, token, mut output[rows_from..], mut tokens[text_from..])
+    } else {
+        push_ideas(list, mut output, mut tokens, mut carry, token)?
+        IdeaCarry.read(mut carry, token, output[rows_from..], tokens[text_from..])
+    }
+    for i in rows_from..output.len() { output[i].token_start += text_from }
+}
+priv fn push_ideas<A: IdeaCarry>(list: engine.memory.List, mut output: Vec<IdeaRow>, mut tokens: Vec<u8>, mut carry: A, token: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text_from = tokens.len()
+    let primary = need(exe.sites.at(engine.parts.Idea.VTABLE_RVA), NO_MODULE)?
+    let secondary = need(exe.sites.at(engine.parts.Idea.SECONDARY_VTABLE_RVA), NO_MODULE)?
+    let lost = "active idea pointer unreadable or null"
+    list.pointers(lost) { ordinal, slot =>
+        if slot == 0 { return refused(lost)? }
+        IdeaCarry.idea(mut carry, token, slot)
+        let idea = object<engine.parts.Idea>(idea_object(slot, primary, secondary)?)
+        let text = politics_text(try engine.memory.TextAt.read(idea.address_of(engine.parts.Idea.TOKEN)))?
+        let token_start = tokens.len() - text_from
+        push_politics_text(text, mut tokens, "active idea token unreadable")?
+        output.push(IdeaRow { ordinal, token_start, token_len: text.length })
+    }?
+}
+/// The idea itself. The list may point at a part of it that has a method table of its own.
+priv fn idea_object(slot: u64, primary: u64, secondary: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(engine.memory.read<u64>(slot), "active idea vtable unreadable")?
+    let idea = slot
+    if table == secondary {
+        if slot < engine.parts.Idea.SECONDARY_BASE.offset { return refused("active idea primary underflow")? }
+        idea = slot - engine.parts.Idea.SECONDARY_BASE.offset
+    } else if table != primary { return refused("active idea vtable mismatch")? }
+    if engine.memory.read<u64>(idea) != .Some(primary) { return refused("active idea primary vtable mismatch")? }
+    idea
+}
+
+/// A place in the list of the ideas that end by themselves.
+@derive(Copy)
+priv struct TimedIdea {}
+priv const TimedIdea.IDEA: u64 = 8
+priv const TimedIdea.DAYS: u64 = 16
+priv const TIMED_AT_ONCE: u32 = 32
+
+/// Pushes the ideas that end by themselves, with their tokens.
+pub fn PoliticalStatusReader.timed_ideas(reader: PoliticalStatusReader, country: u32, mut output: Vec<TimedIdeaRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stride = engine.parts.PoliticalStatus.TIMED_IDEA_STRIDE
+    let list = need(reader.status.list(engine.parts.PoliticalStatus.TIMED_IDEAS, stride), "timed idea array unreadable or invalid")?
+    let entry_table = exe.sites.at(engine.parts.PoliticalStatus.TIMED_IDEA_VTABLE_RVA)
+    let idea_table = exe.sites.at(engine.parts.Idea.VTABLE_RVA)
+    let bytes: [u8; 768] = [0; 768]
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, TIMED_AT_ONCE)
+        let at = need(list.element(first, stride), "timed idea entry address overflow")?
+        if !engine.memory.read_bytes(at, mut bytes[..count.to_u64() * stride]) {
+            for i in 0..count.to_u64() { fill(at.wrapping_add(i * stride), mut bytes[i * stride..(i + 1) * stride], "timed idea entry unreadable")? }
+        }
+        for i in 0..count.to_u64() { if entry_table != .Some(std.bytes.load_u64_le(bytes, i * stride)) { return refused("timed idea entry vtable mismatch")? } }
+        for i in 0..count {
+            let entry = i.to_u64() * stride
+            let idea = std.bytes.load_u64_le(bytes, entry + TimedIdea.IDEA)
+            let table = engine.memory.read<u64>(idea)
+            if table.is_none() || table != idea_table { return refused("timed idea definition vtable mismatch")? }
+            let text = politics_text(try engine.memory.TextAt.read(object<engine.parts.Idea>(idea).address_of(engine.parts.Idea.TOKEN)))?
+            let token_start = tokens.len()
+            push_politics_text(text, mut tokens, "timed idea token bytes unreadable")?
+            output.push(TimedIdeaRow { country, ordinal: first + i, token_start, token_len: text.length, days: std.bytes.load_u32_le(bytes, entry + TimedIdea.DAYS).to_i32() })
+        }
+        first += count
+    }
+}
+
+/// Pushes the ideas of all countries that end by themselves.
+pub fn PoliticalStatus.walk_timed_ideas(state: u64, mut output: Vec<TimedIdeaRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        PoliticalStatusReader.new(country.pointer)?.timed_ideas(country.id, mut output, mut tokens)?
+    }
+}

@@ -1,0 +1,419 @@
+/// Which source each modifier of a country has.
+///
+/// The game keeps the modifiers of a country as a list of unnamed sources, its children. Beside it stand the things that
+/// can be such a source: ideas, the leader, advisors and so on. A source belongs to a child when both hold the same
+/// modifiers in the same order, and a child that fits more than one stays without a source.
+namespace engine.politics
+
+/// Where the modifier lies in what gives it.
+priv const IDEA_MODIFIER: u64 = 0x68
+priv const LEADER_MODIFIER: u64 = 0x68
+priv const IDEOLOGY_MODIFIER: u64 = 0x480
+priv const ADVISOR_MODIFIER: u64 = 0x1a0
+priv const DYNAMIC_CONSTANT: u64 = 0xf8
+priv const DYNAMIC_VALUE_ROWS: engine.memory.Field<engine.world.DynamicModifier, u64> = engine.memory.Field { offset: 0x1b8 }
+priv const DYNAMIC_VALUE_ROW_STRIDE: u64 = 0xd8
+
+@derive(Copy, Eq)
+pub enum CountryStabilityKind { Unpaired, Idea, CountryLeader, Ideology, Advisor, Static, StaticScaled, DynamicModifier, DynamicModifierValues }
+
+/// A place in the text that came with the rows.
+@derive(Copy, Eq, Default)
+pub struct CountryStabilitySpan { pub start: u64, pub len: u64 }
+
+/// The value of one key in one child. `identity` names its source, `text` is what the game shows of a child without one.
+@derive(Copy, Eq)
+pub struct LineRow {
+    pub country: u32
+    pub line: u32
+    pub key: u32
+    pub kind: CountryStabilityKind
+    pub identity: CountryStabilitySpan
+    pub identity_id: u32
+    pub secondary: i64
+    pub value: i64
+    pub text: CountryStabilitySpan
+}
+
+/// A child of a country's modifiers, with its values of the keys that are looked at.
+@derive(Copy)
+priv struct Child { pointer: u64, entries: engine.memory.List, signature: StabilityDigest, display: Display, values: [i64; 10], lines: u32 }
+
+/// A name as the game shows it: where it lies, its length, and a number for its bytes.
+@derive(Copy)
+priv struct Display { address: u64, length: u64, digest: u64 }
+
+/// The modifiers of a source: a list of the game's, or a stretch of the values that were added up.
+@derive(Copy)
+priv enum Content { Entries(engine.memory.List), Values(CountryStabilitySpan) }
+
+/// Something that can be the source of a child. `is_tracked` says whether it has any of the keys that are looked at.
+@derive(Copy)
+priv struct Candidate {
+    kind: CountryStabilityKind
+    content: Content
+    signature: StabilityDigest
+    display: Option<Display>
+    is_tracked: bool
+    identity: Option<u64> = .None
+    identity_id: u32 = 0
+    secondary: i64 = 0
+}
+
+/// Lists that are used again for the next country.
+pub struct CountryStabilityScratch { priv children: Vec<Child>, priv candidates: Vec<Candidate>, priv values: Vec<(u32, i64)>, priv forward: Vec<Option<u64>>, priv backward: Vec<Option<u64>> }
+pub fn CountryStabilityScratch.new() -> CountryStabilityScratch { CountryStabilityScratch { children: [], candidates: [], values: [], forward: [], backward: [] } }
+
+/// Pushes the lines of a country whose numbers were just read, and the names in them.
+pub fn CountryStability.push_lines(inputs: CountryStabilityInputs, context: CountryStabilityContext, mut scratch: CountryStabilityScratch, mut lines: Vec<LineRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    scratch.children.clear()
+    scratch.candidates.clear()
+    scratch.values.clear()
+    push_children(inputs.country, context.keys, mut scratch.children)?
+    if scratch.children.len() != inputs.row.children.to_u64() { return refused("country modifier tree changed during the walk")? }
+    push_candidates(inputs.country, inputs.witnesses, context, mut scratch)?
+    pair_children(mut scratch)?
+    push_line_rows(inputs.country.id, context.keys, scratch, mut lines, mut bytes)?
+}
+
+priv const CHILD: engine.memory.Shape<engine.world.Modifier> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 8 }
+    engine.world.Modifier.ACCUMULATOR.span(16)
+    engine.world.Modifier.DISPLAY_NAME.span(32)
+])
+priv fn push_children(country: engine.memory.Country, keys: CountryStabilityKeys, mut children: Vec<Child>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(object<engine.country.Country>(country.pointer).list(CHILDREN, 8), "country modifier children unreadable")?
+    let table = stability_site(engine.world.Modifier.VTABLE_RVA)?
+    list.pages("country stability pointers unreadable") { _, page =>
+        let heads = engine.memory.gather(page.to_vec(), CHILD)
+        for i in 0..page.len() { if child_entries(heads, i) is .Some(entries) { engine.memory.Memory.hint(entries.data, std.num.min(entries.count.to_u64(), ENTRIES_AT_ONCE) * engine.parts.ModifierEntry.STRIDE) } }
+        for i in 0..page.len() {
+            let modifier = object<engine.world.Modifier>(stability_target(page[i])?)
+            let lost = "country modifier child unreadable"
+            if std.bytes.load_u64_le(need(heads.bytes(i, 0, 8), lost)?, 0) != table { return refused("country modifier child vtable mismatch")? }
+            let name = text_header(need(heads.bytes(i, engine.world.Modifier.DISPLAY_NAME.offset, 32), lost)?, 0)
+            children.push(read_child(modifier, need(child_entries(heads, i), "country modifier child entries invalid")?, name, keys)?)
+        }
+    }?
+}
+priv fn child_entries(heads: engine.memory.Gathered<engine.world.Modifier>, row: u64) -> Option<engine.memory.List> { engine.memory.List.from_header(heads.bytes(row, engine.world.Modifier.ACCUMULATOR.offset, 16)?, engine.parts.ModifierEntry.STRIDE) }
+priv fn read_child(modifier: engine.memory.Object<engine.world.Modifier>, entries: engine.memory.List, name: [u8; 32], keys: CountryStabilityKeys) -> Child needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values: [i64; 10] = [0; 10]
+    let signature = StabilityDigest.new()
+    each_nonzero(entries) { key, value =>
+        signature.mix(key, value)
+        for slot in 0..KEYS { if keys.keys[slot] == .Some(key) { values[slot] = value } }
+    }?
+    let lines: u32 = 0
+    for value in values { if value != 0 { lines += 1 } }
+    let display = display_of(modifier.address_of(engine.world.Modifier.DISPLAY_NAME), name)?
+    Child { pointer: modifier.address, entries, signature, display, values, lines }
+}
+
+priv const TEXT_AT_ONCE: u64 = 1024
+priv fn display_of(address: u64, header: [u8; 32]) -> Display needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text = engine.memory.TextAt.from_header(address, header)?
+    let digest = DIGEST_START ^ text.length
+    let bytes: [u8; 1024] = [0; 1024]
+    let start: u64 = 0
+    while start < text.length {
+        let count = std.num.min(text.length - start, TEXT_AT_ONCE)
+        text.read_chunk(start, mut bytes[..count])?
+        let at: u64 = 0
+        while at + 8 <= count {
+            digest = (digest ^ std.bytes.load_u64_le(bytes, at)).wrapping_mul(DIGEST_FACTOR)
+            at += 8
+        }
+        while at < count {
+            digest = (digest ^ bytes[at].to_u64()).wrapping_mul(DIGEST_FACTOR)
+            at += 1
+        }
+        start += count
+    }
+    Display { address, length: text.length, digest }
+}
+priv fn read_display(address: u64, why: str) -> Display needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    fill(address, mut header, why)?
+    display_of(address, header)?
+}
+/// Whether two names have the same bytes.
+priv fn is_same_name(name: Display, other: Display) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if name.digest != other.digest { return false }
+    let own = engine.memory.TextAt.read(name.address)?
+    let theirs = engine.memory.TextAt.read(other.address)?
+    own.length == other.length && theirs.length == other.length && own.is_same(theirs)?
+}
+
+priv const ENTRIES_AT_ONCE: u64 = 32
+
+/// Walks a list of modifiers and gives those that are not 0.
+priv struct NonzeroCursor { entries: engine.memory.List, next: u64, last_key: u32, bytes: [u8; 512] }
+priv fn nonzero_cursor(entries: engine.memory.List) -> NonzeroCursor { NonzeroCursor { entries, next: 0, last_key: 0, bytes: [0; 512] } }
+priv fn NonzeroCursor.advance(mut cursor: NonzeroCursor) -> Option<(u32, i64)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stride = engine.parts.ModifierEntry.STRIDE
+    while cursor.next < cursor.entries.count.to_u64() {
+        let place = cursor.next % ENTRIES_AT_ONCE
+        if place == 0 {
+            let count = std.num.min(cursor.entries.count.to_u64() - cursor.next, ENTRIES_AT_ONCE)
+            fill(cursor.entries.data.wrapping_add(cursor.next * stride), mut cursor.bytes[..count * stride], "modifier entries unreadable")?
+        }
+        cursor.next += 1
+        let key = std.bytes.load_u32_le(cursor.bytes, place * stride)
+        if key <= cursor.last_key { return refused("modifier entry keys not positive and increasing")? }
+        cursor.last_key = key
+        let value = signed_at(cursor.bytes, place * stride + engine.parts.ModifierEntry.VALUE.offset)
+        if value != 0 { return .Some((key, value)) }
+    }
+    .None
+}
+priv fn each_nonzero(entries: engine.memory.List, each: (u32, i64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let cursor = nonzero_cursor(entries)
+    loop {
+        let step = cursor.advance()?
+        let .Some((key, value)) = step else { return }
+        each(key, value)
+    }
+}
+
+/// The modifier at an address as a source.
+priv fn read_source(modifier: u64, kind: CountryStabilityKind, has_display: bool, keys: CountryStabilityKeys) -> Candidate needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = object<engine.world.Modifier>(modifier)
+    let entries = need(own.list(engine.world.Modifier.ACCUMULATOR, engine.parts.ModifierEntry.STRIDE), "modifier source entries invalid")?
+    let display: Option<Display> = if has_display { .Some(read_display(own.address_of(engine.world.Modifier.DISPLAY_NAME), "source display unreadable")?) } else { .None }
+    let signature = StabilityDigest.new()
+    let is_tracked = false
+    each_nonzero(entries) { key, value =>
+        signature.mix(key, value)
+        is_tracked = is_tracked || has_key(keys, key)
+    }?
+    Candidate { kind, content: .Entries(entries), signature, display, is_tracked }
+}
+
+/// Fetches ahead what `read_source` begins with.
+priv fn hint_source(modifier: u64) needs { engine.memory.Game } { engine.memory.Memory.hint(modifier.wrapping_add(engine.world.Modifier.ACCUMULATOR.offset), engine.world.Modifier.DISPLAY_NAME.offset + 32 - engine.world.Modifier.ACCUMULATOR.offset) }
+
+/// Collects everything that can be a source, in the order in which the game adds them up.
+priv fn push_candidates(country: engine.memory.Country, witnesses: [Option<bool>; 4], context: CountryStabilityContext, mut scratch: CountryStabilityScratch) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = object<engine.country.Country>(country.pointer)
+    let status = object<engine.parts.PoliticalStatus>(stability_pointer(own.address_of(engine.country.Country.POLITICAL_STATUS))?)
+    push_idea_sources(status, context.keys, mut scratch.candidates)?
+    push_party_sources(status, context.keys, mut scratch.candidates)?
+    push_advisor_sources(own, context.keys, mut scratch.candidates)?
+    for i in 0..context.statics.len() {
+        let modifier = context.statics[i]
+        if modifier == 0 || witnesses[i] != .Some(true) { continue }
+        let source = read_source(modifier, .Static, true, context.keys)?
+        source.identity = .Some(modifier.wrapping_add(engine.parts.StaticModifier.NAME.offset))
+        scratch.candidates.push(source)
+    }
+    push_dynamic_sources(own, context.keys, mut scratch)?
+}
+
+priv fn push_idea_sources(status: engine.memory.Object<engine.parts.PoliticalStatus>, keys: CountryStabilityKeys, mut candidates: Vec<Candidate>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let ideas = need(status.list(engine.parts.PoliticalStatus.IDEAS, 8), "active idea array invalid")?
+    let primary = stability_site(engine.parts.Idea.VTABLE_RVA)?
+    let secondary = stability_site(engine.parts.Idea.SECONDARY_VTABLE_RVA)?
+    ideas.pages("country stability pointers unreadable") { _, page =>
+        for slot in page { hint_source(slot.wrapping_add(IDEA_MODIFIER)) }
+        for slot in page {
+            let idea = idea_object(stability_target(slot)?, primary, secondary)?
+            let source = read_source(slot.wrapping_add(IDEA_MODIFIER), .Idea, false, keys)?
+            source.identity = .Some(object<engine.parts.Idea>(idea).address_of(engine.parts.Idea.TOKEN))
+            candidates.push(source)
+        }
+    }?
+}
+
+/// The leader of the party in power, and its ideology.
+priv fn push_party_sources(status: engine.memory.Object<engine.parts.PoliticalStatus>, keys: CountryStabilityKeys, mut candidates: Vec<Candidate>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let party = object<engine.equipment.PoliticalParty>(stability_pointer(status.address_of(engine.parts.PoliticalStatus.RULING_PARTY))?)
+    let header: [u8; 16] = [0; 16]
+    fill(party.address_of(engine.equipment.PoliticalParty.COUNTRY_LEADERS), mut header, "ruling party unreadable")?
+    let ideology = party.expect(engine.equipment.PoliticalParty.IDEOLOGY_GROUP, "ruling party unreadable")?
+    let leaders = need(engine.memory.List.from_header(header, 8), "ruling party leaders invalid")?
+    if leaders.count != 0 {
+        let leader = stability_pointer(leaders.data)?
+        let head: [u8; 16] = [0; 16]
+        let table = stability_site(engine.parts.CountryLeader.VTABLE_RVA)?
+        if !engine.memory.read_bytes(leader, mut head) || std.bytes.load_u64_le(head, 0) != table { return refused("country leader unreadable or vtable mismatch")? }
+        let character = character_number(stability_target(std.bytes.load_u64_le(head, engine.parts.CountryLeader.CHARACTER.offset))?)?
+        let own = read_source(leader.wrapping_add(LEADER_MODIFIER), .CountryLeader, true, keys)?
+        own.identity_id = character
+        candidates.push(own)
+    }
+    let group = object<engine.parts.IdeologyGroup>(stability_target(ideology)?)
+    if engine.memory.read<u64>(group.address) != .Some(stability_site(engine.parts.IdeologyGroup.VTABLE_RVA)?) { return refused("ruling ideology group vtable mismatch")? }
+    let source = read_source(group.address.wrapping_add(IDEOLOGY_MODIFIER), .Ideology, true, keys)?
+    source.identity = .Some(group.address_of(engine.parts.IdeologyGroup.TOKEN))
+    candidates.push(source)
+}
+priv fn character_number(character: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let identity: [u8; 16] = [0; 16]
+    fill(character, mut identity, "character unreadable")?
+    if std.bytes.load_u64_le(identity, 0) != stability_site(engine.equipment.Character.VTABLE_RVA)? || std.bytes.load_u32_le(identity, engine.equipment.Character.TYPE.offset) != game.values.native.character.REFERENCE_TYPE { return refused("character identity mismatch")? }
+    std.bytes.load_u32_le(identity, engine.equipment.Character.ID.offset)
+}
+
+priv fn push_advisor_sources(country: engine.memory.Object<engine.country.Country>, keys: CountryStabilityKeys, mut candidates: Vec<Candidate>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let characters = country.expect(engine.country.Country.CHARACTERS, "country characters pointer unreadable")?
+    if characters == 0 { return }
+    let head: [u8; 24] = [0; 24]
+    fill(characters, mut head[..16], "country characters unreadable")?
+    let wrong = "country characters vtable or owner mismatch"
+    if std.bytes.load_u64_le(head, 0) != stability_site(engine.country.CountryRosters.VTABLE_RVA)? { return refused(wrong)? }
+    if stability_target(std.bytes.load_u64_le(head, engine.country.CountryRosters.OWNER.offset))? != country.address { return refused(wrong)? }
+    let advisors = need(object<engine.parts.CountryCharacters>(characters).list(engine.parts.CountryCharacters.APPOINTED_ADVISORS, 8), "appointed advisor array invalid")?
+    let table = stability_site(engine.equipment.Advisor.VTABLE_RVA)?
+    advisors.pages("country stability pointers unreadable") { _, page =>
+        for pointer in page { hint_source(pointer.wrapping_add(ADVISOR_MODIFIER)) }
+        for pointer in page {
+            let advisor = object<engine.equipment.Advisor>(stability_target(pointer)?)
+            if !engine.memory.read_bytes(advisor.address, mut head) || std.bytes.load_u64_le(head, 0) != table { return refused("appointed advisor unreadable or vtable mismatch")? }
+            let character = character_number(stability_target(std.bytes.load_u64_le(head, engine.equipment.Advisor.CHARACTER.offset))?)?
+            let source = read_source(advisor.address.wrapping_add(ADVISOR_MODIFIER), .Advisor, true, keys)?
+            source.identity = .Some(advisor.address_of(engine.equipment.Advisor.IDEA_TOKEN))
+            source.identity_id = character
+            candidates.push(source)
+        }
+    }?
+}
+
+/// Each dynamic modifier is two sources: what it always gives, and what its variables give.
+priv fn push_dynamic_sources(country: engine.memory.Object<engine.country.Country>, keys: CountryStabilityKeys, mut scratch: CountryStabilityScratch) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stride = engine.world.DynamicModifierEntry.STRIDE
+    let entries = need(engine.memory.List.read(country.address_of(engine.country.Country.DYNAMIC_MODIFIERS).wrapping_add(engine.world.DynamicModifierContainer.ENTRIES), stride), "dynamic modifier entries invalid")?
+    for i in 0..entries.count {
+        let header = engine.world.DynamicModifierEntry.header(need(entries.element(i, stride), "dynamic modifier entry overflow")?)?
+        if header.enabled == 0 { continue }
+        let definition = object<engine.world.DynamicModifier>(header.definition)
+        let _ = engine.world.DynamicModifier.token(definition.address)?
+        let constant = read_source(definition.address.wrapping_add(DYNAMIC_CONSTANT), .DynamicModifier, true, keys)?
+        scratch.candidates.push(from_dynamic(constant, definition, header))
+        let variable = read_variable_source(definition, header.values, keys, mut scratch.values)?
+        scratch.candidates.push(from_dynamic(variable, definition, header))
+    }
+}
+priv fn from_dynamic(source: Candidate, definition: engine.memory.Object<engine.world.DynamicModifier>, header: engine.world.DynamicModifierEntryHeader) -> Candidate {
+    Candidate { identity: .Some(definition.address_of(engine.world.DynamicModifier.ID)), identity_id: header.scope_country, secondary: header.scope_state.to_i64(), ..source }
+}
+/// The variables of a dynamic modifier, added up for each key and sorted. Those that are not 0 go to `values`.
+priv fn read_variable_source(definition: engine.memory.Object<engine.world.DynamicModifier>, own: engine.memory.List, keys: CountryStabilityKeys, mut values: Vec<(u32, i64)>) -> Candidate needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let count = engine.world.DynamicModifier.value_count(definition.address)?
+    if count != own.count { return refused("dynamic modifier values do not match their definition")? }
+    let found = try stability_pointer(definition.address_of(DYNAMIC_VALUE_ROWS))
+    let rows: u64 = if count == 0 { 0 } else { found? }
+    let sums: Vec<(u32, i64)> = []
+    for i in 0..count.to_u64() {
+        let value = need(engine.memory.read<i64>(own.data.wrapping_add(i * 8)), "dynamic modifier value unreadable")?
+        if value == 0 { continue }
+        let key = need(engine.memory.read<i32>(rows.wrapping_add(i * DYNAMIC_VALUE_ROW_STRIDE)), "dynamic modifier value key unreadable")?
+        if key < 0 { return refused("dynamic modifier value key negative")? }
+        let at: u64 = 0
+        while at < sums.len() && sums[at].0 != key.to_u32() { at += 1 }
+        // The game's own sum wraps.
+        if at < sums.len() { sums[at] = (key.to_u32(), sums[at].1.wrapping_add(value)) } else { sums.push((key.to_u32(), value)) }
+    }
+    sums.sort_by_key { pair => pair.0 }
+    let start = values.len()
+    let signature = StabilityDigest.new()
+    let is_tracked = false
+    for (key, value) in sums {
+        if value == 0 { continue }
+        values.push((key, value))
+        signature.mix(key, value)
+        is_tracked = is_tracked || has_key(keys, key)
+    }
+    let display = read_display(definition.address.wrapping_add(DYNAMIC_CONSTANT + engine.world.Modifier.DISPLAY_NAME.offset), "dynamic modifier display unreadable")?
+    Candidate { kind: .DynamicModifierValues, content: .Values(CountryStabilitySpan { start, len: values.len() - start }), signature, display: .Some(display), is_tracked }
+}
+
+/// Whether a child holds what a source gives: the same name and the same modifiers.
+priv fn is_from(child: Child, source: Candidate, values: [(u32, i64)]) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if source.display is .Some(display) && !is_same_name(child.display, display)? { return false }
+    if child.signature != source.signature { return false }
+    let own = nonzero_cursor(child.entries)
+    match source.content {
+        .Entries(entries) => {
+            let theirs = nonzero_cursor(entries)
+            loop {
+                let mine = own.advance()?
+                let wanted = theirs.advance()?
+                if mine != wanted { return false }
+                if mine.is_none() { return true }
+            }
+        }
+        .Values(span) => {
+            for i in span.start..span.start + span.len {
+                let mine = own.advance()?
+                if mine != .Some(values[i]) { return false }
+            }
+            own.advance()?.is_none()
+        }
+    }
+}
+
+/// Finds a source for each child, once from the front and once from the back. Sources stand in the order of the children,
+/// so a child whose two answers differ fits more than one.
+priv fn pair_children(mut scratch: CountryStabilityScratch) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let children = scratch.children.len()
+    let sources = scratch.candidates.len()
+    scratch.forward.clear()
+    scratch.backward.clear()
+    for _ in 0..children {
+        scratch.forward.push(.None)
+        scratch.backward.push(.None)
+    }
+    let next: u64 = 0
+    for i in 0..children {
+        if scratch.children[i].lines == 0 { continue }
+        for source in next..sources {
+            if scratch.candidates[source].is_tracked && is_from(scratch.children[i], scratch.candidates[source], scratch.values)? {
+                scratch.forward[i] = .Some(source)
+                next = source + 1
+                break
+            }
+        }
+    }
+    let limit = sources
+    let left = children
+    while left > 0 {
+        left -= 1
+        if scratch.children[left].lines == 0 { continue }
+        let source = limit
+        while source > 0 {
+            source -= 1
+            if scratch.candidates[source].is_tracked && (scratch.forward[left] == .Some(source) || is_from(scratch.children[left], scratch.candidates[source], scratch.values)?) {
+                scratch.backward[left] = .Some(source)
+                limit = source
+                break
+            }
+        }
+    }
+}
+
+priv fn push_line_rows(country: u32, keys: CountryStabilityKeys, scratch: CountryStabilityScratch, mut lines: Vec<LineRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 0..scratch.children.len() {
+        let child = scratch.children[i]
+        if child.lines == 0 { continue }
+        let row = LineRow { country, line: i.to_u32(), key: 0, kind: .Unpaired, identity: CountryStabilitySpan.default(), identity_id: 0, secondary: 0, value: 0, text: CountryStabilitySpan.default() }
+        if scratch.forward[i] is .Some(at) && scratch.backward[i] == .Some(at) {
+            let source = scratch.candidates[at]
+            row.kind = source.kind
+            row.identity_id = source.identity_id
+            row.secondary = source.secondary
+            if source.identity is .Some(address) { row.identity = push_stability_text(address, mut bytes)? }
+        } else { row.text = push_stability_text(object<engine.world.Modifier>(child.pointer).address_of(engine.world.Modifier.DISPLAY_NAME), mut bytes)? }
+        for slot in 0..KEYS {
+            if child.values[slot] == 0 { continue }
+            let .Some(key) = keys.keys[slot] else { continue }
+            row.key = key
+            row.value = child.values[slot]
+            lines.push(row)
+        }
+    }
+}
+priv fn push_stability_text(address: u64, mut bytes: Vec<u8>) -> CountryStabilitySpan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let span = engine.memory.append_text(address, mut bytes)?
+    CountryStabilitySpan { start: span.start, len: span.length }
+}

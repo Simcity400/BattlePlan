@@ -1,8 +1,210 @@
+/// What a value of a modifier is made of: the tree of its sources, each with a name, in the order in which the game shows
+/// them.
 namespace engine.politics
 
 @derive(Copy)
 pub struct ModifierBreakdown {}
 
+/// A list of modifiers with a name, and with the lists that were added up in it.
+priv const ModifierBreakdown.CHILDREN: engine.memory.Field<ModifierBreakdown, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+priv const ModifierBreakdown.DISPLAY: engine.memory.Field<ModifierBreakdown, engine.memory.Text> = engine.memory.Field { offset: 0x48 }
+/// Where the list of modifiers lies in the source that a child points at.
+priv const CHILD_ACCUMULATOR: u64 = 0x10
+
+/// A node on the way down: its children, and the next one to visit.
+@derive(Copy)
+priv struct TreePlace { address: u64, children: engine.memory.List, next: u32 }
+
+/// How the faults of a tree are called.
+priv struct TreeWords { cycle: str, children: str, child: str }
+priv const SOURCE_WORDS: TreeWords = TreeWords {
+    cycle: "division modifier source null node or ancestor cycle"
+    children: "division modifier source children unreadable"
+    child: "division modifier source child unreadable"
+}
+priv const BREAKDOWN_WORDS: TreeWords = TreeWords {
+    cycle: "modifier breakdown null node or ancestor cycle"
+    children: "modifier breakdown children unreadable or invalid"
+    child: "modifier breakdown child pointer unreadable or null"
+}
+
+/// The children of a node that is none of its own ancestors.
+priv fn tree_children(address: u64, way: [TreePlace], words: TreeWords) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if address == 0 || way.any({ place => place.address == address }) { return refused(words.cycle)? }
+    need(object<ModifierBreakdown>(address).list(ModifierBreakdown.CHILDREN, 8), words.children)?
+}
+/// The next child of the last node on the way. `.None` behind its last one.
+priv fn next_child(mut way: Vec<TreePlace>, words: TreeWords) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let last = way.len() - 1
+    let place = way[last]
+    if place.next == place.children.count { return .None }
+    let slot = need(place.children.element(place.next, 8), words.child)?
+    let pointer = engine.memory.read<u64>(slot) ?? 0
+    if pointer == 0 { return refused(words.child)? }
+    way[last].next += 1
+    .Some(pointer.wrapping_add(CHILD_ACCUMULATOR))
+}
+/// Goes on to the next node in depth-first order. `.None` behind the last one.
+priv fn next_node(mut way: Vec<TreePlace>, words: TreeWords) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    while !way.is_empty() {
+        let child = next_child(mut way, words)?
+        if child.is_some() { return child }
+        way.truncate(way.len() - 1)
+    }
+    .None
+}
+priv fn node_name(address: u64) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let name: Vec<u8> = []
+    let _ = engine.memory.append_text(object<ModifierBreakdown>(address).address_of(ModifierBreakdown.DISPLAY), mut name)?
+    name
+}
+
+/// Calls `visit` with each node of the tree at `root` and its place in the order.
+pub fn ModifierBreakdown.source_nodes(root: u64, visit: (u32, game.values.modifier_breakdown.SourceNode) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let way: Vec<TreePlace> = []
+    let address = root
+    let ordinal: u32 = 0
+    loop {
+        let children = tree_children(address, way, SOURCE_WORDS)?
+        let values: Vec<game.values.modifier_breakdown.SourceValue> = []
+        engine.world.ModifierAccumulator.entries_at(address) { key, raw => values.push(game.values.modifier_breakdown.SourceValue { key, raw }) }?
+        visit(ordinal, game.values.modifier_breakdown.SourceNode { children: children.count, name: node_name(address)?, values: move values })?
+        ordinal += 1
+        way.push(TreePlace { address, children, next: 0 })
+        let .Some(next) = next_node(mut way, SOURCE_WORDS)? else { return }
+        address = next
+    }
+}
+
+/// A node on the way down in a tree of which only some keys are wanted.
+@derive(Copy)
+priv struct FilteredPlace { node: u64, has_values: bool, kept_children: u32 }
+
+/// The same with the values of the wanted keys only. Branches without such a value are left out. A node that has values
+/// and lost all its children gets an empty one, so that it is not taken for a source.
+pub fn ModifierBreakdown.source_nodes_filtered(root: u64, keep_key: (u32) -> bool, visit: (u32, game.values.modifier_breakdown.SourceNode) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let nodes = filtered_nodes(root) { key => keep_key(key) }?
+    let ordinal: u32 = 0
+    for node in nodes {
+        visit(ordinal, node)?
+        ordinal += 1
+    }
+}
+priv fn filtered_nodes(root: u64, keep_key: (u32) -> bool) -> Vec<game.values.modifier_breakdown.SourceNode> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let way: Vec<TreePlace> = []
+    let kept: Vec<FilteredPlace> = []
+    let nodes: Vec<game.values.modifier_breakdown.SourceNode> = []
+    let address = root
+    loop {
+        let children = tree_children(address, way, SOURCE_WORDS)?
+        let values: Vec<game.values.modifier_breakdown.SourceValue> = []
+        engine.world.ModifierAccumulator.entries_at(address) { key, raw => if keep_key(key) { values.push(game.values.modifier_breakdown.SourceValue { key, raw }) } }?
+        let has_values = !values.is_empty()
+        kept.push(FilteredPlace { node: nodes.len(), has_values, kept_children: 0 })
+        nodes.push(game.values.modifier_breakdown.SourceNode { children: 0, name: if has_values { node_name(address)? } else { [] }, values: move values })
+        way.push(TreePlace { address, children, next: 0 })
+        loop {
+            let next = next_child(mut way, SOURCE_WORDS)?
+            if next is .Some(child) {
+                address = child
+                break
+            }
+            let done = way[way.len() - 1]
+            let own = kept[kept.len() - 1]
+            way.truncate(way.len() - 1)
+            kept.truncate(kept.len() - 1)
+            let is_empty = own.kept_children == 0 && !own.has_values
+            if is_empty && !way.is_empty() { nodes.truncate(own.node) }
+            else {
+                let is_cut = done.children.count > 0 && own.kept_children == 0 && own.has_values
+                if is_cut { nodes.push(game.values.modifier_breakdown.SourceNode.default()) }
+                nodes[own.node].children = if is_cut { 1 } else { own.kept_children }
+                if !kept.is_empty() {
+                    let parent = kept.len() - 1
+                    kept[parent].kept_children += 1
+                }
+            }
+            if way.is_empty() { return nodes }
+        }
+    }
+}
+
+/// The tree of one key, with the names of all nodes.
+pub fn ModifierBreakdown.tree(root: u64, key: u32) -> Vec<game.values.modifier_breakdown.Node> needs { engine.memory.Game } fails { engine.memory.Refused } { key_nodes(root, key, true)? }
+/// The tree of one key. Only sources whose value is not 0 have names, because the game prints no others.
+pub fn ModifierBreakdown.printed_nodes(root: u64, key: u32) -> Vec<game.values.modifier_breakdown.Node> needs { engine.memory.Game } fails { engine.memory.Refused } { key_nodes(root, key, false)? }
+
+priv fn key_nodes(root: u64, key: u32, every_name: bool) -> Vec<game.values.modifier_breakdown.Node> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let definitions = engine.world.DefinitionMemo.try_with_capacity(1)
+    let nodes: Vec<game.values.modifier_breakdown.Node> = []
+    let way: Vec<TreePlace> = []
+    let address = root
+    loop {
+        let children = tree_children(address, way, BREAKDOWN_WORDS)?
+        let found = engine.world.ModifierAccumulator.lookup_at(address, key)?
+        let value = if found.present { engine.world.ModifierDefinition.effective_memo(key, found.raw, definitions)? } else { 0 }
+        let name = if every_name || (children.count == 0 && value != 0) { node_name(address)? } else { [] }
+        nodes.push(game.values.modifier_breakdown.Node { children: children.count, value, name: move name })
+        way.push(TreePlace { address, children, next: 0 })
+        let .Some(next) = next_node(mut way, BREAKDOWN_WORDS)? else { return nodes }
+        address = next
+    }
+}
+
+/// The trees of several keys in one walk, as `printed_nodes` gives them. A key whose value cannot be read costs only its
+/// own tree.
+pub fn ModifierBreakdown.printed_keys(root: u64, keys: [u32]) -> Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let trees: Vec<Vec<game.values.modifier_breakdown.Node>> = []
+    let failures: Vec<Option<engine.memory.Refused>> = []
+    let values: Vec<i64> = []
+    for _ in keys {
+        trees.push([])
+        failures.push(.None)
+        values.push(0)
+    }
+    if !keys.is_empty() { print_keys(root, keys, mut trees, mut failures, mut values)? }
+    let output: Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>> = []
+    for i in 0..keys.len() { output.push(if failures[i] is .Some(refusal) { .Err(refusal.clone()) } else { .Ok(std.mem.take(mut trees[i])) }) }
+    output
+}
+priv fn print_keys(root: u64, keys: [u32], mut trees: Vec<Vec<game.values.modifier_breakdown.Node>>, mut failures: Vec<Option<engine.memory.Refused>>, mut values: Vec<i64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let definitions = engine.world.DefinitionMemo.try_with_capacity(keys.len())
+    let way: Vec<TreePlace> = []
+    let address = root
+    loop {
+        let children = tree_children(address, way, BREAKDOWN_WORDS)?
+        let is_named = false
+        for i in 0..keys.len() {
+            values[i] = 0
+            if failures[i].is_some() { continue }
+            match (try engine.world.ModifierAccumulator.requested_effective_memo(address, keys[i], definitions)) {
+                .Ok(value) => { values[i] = value }
+                .Err(refusal) => { failures[i] = .Some(refusal.clone()) }
+            }
+            if children.count == 0 && values[i] != 0 { is_named = true }
+        }
+        let name: Result<Vec<u8>, engine.memory.Refused> = if is_named { try node_name(address) } else { .Ok([]) }
+        for i in 0..keys.len() {
+            if failures[i].is_some() { continue }
+            let own: Vec<u8> = []
+            if children.count == 0 && values[i] != 0 {
+                match name {
+                    .Ok(name) => { own = name.clone() }
+                    .Err(refusal) => {
+                        failures[i] = .Some(refusal.clone())
+                        continue
+                    }
+                }
+            }
+            trees[i].push(game.values.modifier_breakdown.Node { children: children.count, value: values[i], name: move own })
+        }
+        way.push(TreePlace { address, children, next: 0 })
+        let .Some(next) = next_node(mut way, BREAKDOWN_WORDS)? else { return }
+        address = next
+    }
+}
+
+/// What moves a balance of power: the names of its sources, and their trees for each day and each week.
 @derive(Eq)
 pub struct ModifierBreakdownBalance {
     pub sources: Vec<Vec<u8>>
@@ -10,9 +212,74 @@ pub struct ModifierBreakdownBalance {
     pub weekly: Vec<game.values.modifier_breakdown.Node>
 }
 
-pub fn ModifierBreakdown.balance(record: u64) -> ModifierBreakdownBalance needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierBreakdown.balance_sources(record: u64) -> Vec<Vec<u8>> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierBreakdown.printed_keys(root: u64, keys: [u32]) -> Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierBreakdown.printed_nodes(root: u64, key: u32) -> Vec<game.values.modifier_breakdown.Node> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierBreakdown.source_nodes(root: u64, visit: (u32, game.values.modifier_breakdown.SourceNode) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn ModifierBreakdown.source_nodes_filtered(root: u64, keep_key: (u32) -> bool, visit: (u32, game.values.modifier_breakdown.SourceNode) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+@derive(Copy)
+priv struct PowerBalance {}
+priv const PowerBalance.SOURCES: engine.memory.Field<PowerBalance, engine.memory.List> = engine.memory.Field { offset: 0x50 }
+priv const PowerBalance.MODIFIER: engine.memory.Field<PowerBalance, engine.memory.Place> = engine.memory.Field { offset: 0xc8 }
+
+/// Calls `each` with every source of a balance.
+priv fn balance_modifiers(record: u64, each: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let sources = need(object<PowerBalance>(record).list(PowerBalance.SOURCES, 8), "power balance modifier sources unreadable or invalid")?
+    let lost = "power balance static modifier unreadable or null"
+    sources.pointers(lost) { _, source =>
+        if source == 0 { return refused(lost)? }
+        each(source)?
+    }?
+}
+priv fn modifier_name(source: u64) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let name: Vec<u8> = []
+    let _ = engine.memory.append_text(source.wrapping_add(engine.parts.StaticModifier.NAME.offset), mut name)?
+    name
+}
+
+pub fn ModifierBreakdown.balance_sources(record: u64) -> Vec<Vec<u8>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let names: Vec<Vec<u8>> = []
+    balance_modifiers(record) { source => names.push(modifier_name(source)?) }?
+    names
+}
+
+pub fn ModifierBreakdown.balance(record: u64) -> ModifierBreakdownBalance needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let sources: Vec<Vec<u8>> = []
+    // Which sources the game has added up: those that change something.
+    let counted: Vec<u64> = []
+    balance_modifiers(record) { source =>
+        let name = modifier_name(source)?
+        if changes_something(source)? { counted.push(sources.len()) }
+        sources.push(move name)
+    }?
+    let root = object<PowerBalance>(record).address_of(PowerBalance.MODIFIER)
+    let daily = ModifierBreakdown.tree(root, game.values.modifier_keys.POWER_BALANCE_DAILY)?
+    let weekly = ModifierBreakdown.tree(root, game.values.modifier_keys.POWER_BALANCE_WEEKLY)?
+    name_after_sources(mut daily, sources, counted)?
+    name_after_sources(mut weekly, sources, counted)?
+    ModifierBreakdownBalance { sources: move sources, daily: move daily, weekly: move weekly }
+}
+/// Gives the children of the root the names of their sources, which stand in the same order.
+priv fn name_after_sources(mut nodes: Vec<game.values.modifier_breakdown.Node>, sources: Vec<Vec<u8>>, counted: Vec<u64>) fails { engine.memory.Refused } {
+    let fits = nodes[0].children.to_u64() == counted.len() && nodes.len() == counted.len() + 1
+    for i in 1..nodes.len() { if nodes[i].children != 0 { fits = false } }
+    if !fits { return refused("power balance cached modifier children do not match static source order")? }
+    nodes[0].name = []
+    for i in 0..counted.len() { nodes[i + 1].name = sources[counted[i]].clone() }
+}
+
+@derive(Copy)
+priv struct BalanceSource {}
+priv const BalanceSource.ENTRIES: engine.memory.Field<BalanceSource, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+priv const BalanceSource.CHILD_COUNT: engine.memory.Field<BalanceSource, i32> = engine.memory.Field { offset: 0x34 }
+priv const BalanceSource.TOOLTIP_COUNT: engine.memory.Field<BalanceSource, i32> = engine.memory.Field { offset: 0x88 }
+
+/// Whether a source has a tooltip, a source of its own or a modifier that counts.
+priv fn changes_something(source: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = object<BalanceSource>(source)
+    let entries = need(at.list(BalanceSource.ENTRIES, engine.parts.ModifierEntry.STRIDE), "power balance source accumulator unreadable or invalid")?
+    let tooltips = at.expect(BalanceSource.TOOLTIP_COUNT, "power balance source tooltip count unreadable")?
+    let children = at.expect(BalanceSource.CHILD_COUNT, "power balance source child count unreadable")?
+    if tooltips > 0 || children != 0 { return true }
+    let lost = "power balance source modifier key unreadable"
+    for i in 0..entries.count {
+        let key = need(engine.memory.read<u32>(need(entries.element(i, engine.parts.ModifierEntry.STRIDE), lost)?), lost)?
+        if engine.world.ModifierDefinition.enabled(key)? { return true }
+    }
+    false
+}

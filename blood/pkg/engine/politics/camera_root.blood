@@ -1,4 +1,35 @@
+/// Where the camera of the game's map stands.
 namespace engine.politics
+
+@derive(Copy)
+pub struct CameraRoot {}
+
+priv const IDLER_CAMERA: u64 = 0x760
+priv const CameraRoot.OWNER: engine.memory.Field<CameraRoot, u64> = engine.memory.Field { offset: 0x8 }
+/// Where the eye stands and what it looks at, six `f32`: as they were drawn last, and as they are now.
+priv const CameraRoot.RENDER_VIEW_EYE: engine.memory.Field<CameraRoot, engine.memory.Place> = engine.memory.Field { offset: 0x190 }
+priv const CameraRoot.EYE: engine.memory.Field<CameraRoot, engine.memory.Place> = engine.memory.Field { offset: 0x680 }
+priv const CameraRoot.VIEWPORT: engine.memory.Field<CameraRoot, engine.memory.Place> = engine.memory.Field { offset: 0x6c0 }
 
 @derive(Copy, Eq)
 pub struct CameraRootCamera { pub eye: [f32; 3], pub look_at: [f32; 3], pub viewport: [i32; 4] }
+
+/// The camera, if it stood still since the last picture.
+pub fn CameraRoot.read_camera(idler: u64) -> Option<CameraRootCamera> needs { engine.memory.Game } {
+    let root = object<CameraRoot>(engine.memory.read<u64>(idler.wrapping_add(IDLER_CAMERA))?)
+    if root.address == 0 || root.read(CameraRoot.OWNER)? != idler { return .None }
+    let now: [u8; 24] = [0; 24]
+    let drawn: [u8; 24] = [0; 24]
+    let viewport: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(root.address_of(CameraRoot.EYE), mut now) { return .None }
+    if !engine.memory.read_bytes(root.address_of(CameraRoot.RENDER_VIEW_EYE), mut drawn) || now[..] != drawn[..] { return .None }
+    if !engine.memory.read_bytes(root.address_of(CameraRoot.VIEWPORT), mut viewport) { return .None }
+    .Some(CameraRootCamera {
+        eye: [float_at(now, 0), float_at(now, 1), float_at(now, 2)]
+        look_at: [float_at(now, 3), float_at(now, 4), float_at(now, 5)]
+        viewport: [number_at(viewport, 0), number_at(viewport, 1), number_at(viewport, 2), number_at(viewport, 3)]
+    })
+}
+
+priv fn float_at(bytes: [u8], index: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(bytes, index * 4)) }
+priv fn number_at(bytes: [u8], index: u64) -> i32 { std.bytes.load_u32_le(bytes, index * 4).to_i32() }

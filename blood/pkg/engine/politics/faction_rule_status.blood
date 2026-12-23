@@ -1,8 +1,31 @@
+/// The rules that a faction has chosen.
 namespace engine.politics
 
 @derive(Copy)
 pub struct FactionRuleStatus {}
 
-pub const FactionRuleStatus.STATUS: engine.memory.Field<FactionRuleStatus, engine.memory.Place> = engine.memory.Field { offset: 0x570 }
+/// Where it lies in the faction.
+pub const FactionRuleStatus.STATUS: engine.memory.Field<engine.country.Faction, FactionRuleStatus> = engine.memory.Field { offset: 0x570 }
+priv const FactionRuleStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9bb58 }
+priv const FactionRuleStatus.OWNER: engine.memory.Field<FactionRuleStatus, u64> = engine.memory.Field { offset: 0x08 }
+priv const FactionRuleStatus.RULES: engine.memory.Field<FactionRuleStatus, engine.memory.List> = engine.memory.Field { offset: 0x58 }
 
-pub fn FactionRuleStatus.read_into(faction: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+@derive(Copy)
+priv struct RuleDefinition {}
+priv const RuleDefinition.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2797ee8 }
+priv const RuleDefinition.TOKEN: engine.memory.Field<RuleDefinition, u32> = engine.memory.Field { offset: 0x08 }
+
+/// Pushes the names of the rules as the game's words.
+pub fn FactionRuleStatus.read_into(faction: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<engine.country.Faction>(faction).part(FactionRuleStatus.STATUS)
+    if engine.memory.read<u64>(status.address) != .Some(need(exe.sites.at(FactionRuleStatus.VTABLE_RVA), "faction rule vtable address overflow")?) { return refused("faction rule status vtable mismatch")? }
+    if status.read(FactionRuleStatus.OWNER) != .Some(faction) { return refused("faction rule status owner mismatch")? }
+    let rules = need(status.list(FactionRuleStatus.RULES, 8), "faction selected rule array unreadable or invalid")?
+    let table = need(exe.sites.at(RuleDefinition.VTABLE_RVA), "faction rule definition vtable address overflow")?
+    let lost = "faction selected rule pointer unreadable or null"
+    rules.pointers(lost) { _, pointer =>
+        if pointer == 0 { return refused(lost)? }
+        if engine.memory.read<u64>(pointer) != .Some(table) { return refused("faction rule definition vtable mismatch")? }
+        output.push(object<RuleDefinition>(pointer).expect(RuleDefinition.TOKEN, "faction rule definition token unreadable")?)
+    }?
+}

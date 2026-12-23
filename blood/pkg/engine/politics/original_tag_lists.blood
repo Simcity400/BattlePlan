@@ -1,16 +1,40 @@
+/// Which countries stand for the same original country, a list for each.
 namespace engine.politics
 
 @derive(Copy)
 pub struct OriginalTagLists {}
 
+priv const BUCKETS: engine.memory.Field<engine.world.GameState, engine.memory.List> = engine.memory.Field { offset: 0x988 }
+
+/// Which of the members belong to a list.
+@derive(Copy, Eq)
 pub struct OriginalTagListsBucket { pub start: u64, pub len: u64 }
 
-@derive(Eq)
-pub struct OriginalTagListsCapture { pub len: Result<u64, engine.memory.Refused>, pub demand: OriginalTagListsDemand }
+/// A list with its own 16 bytes, to see later whether it is still the same.
+@derive(Copy)
+priv struct TagArray { address: u64, header: [u8; 16], list: engine.memory.List }
 
-@derive(Copy, Eq)
-pub struct OriginalTagListsDemand { pub buckets: u64, pub members: u64 }
+priv fn tag_array(address: u64, stride: u64) -> TagArray needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    fill(address, mut header, "original-tag array header unreadable")?
+    TagArray { address, header, list: need(engine.memory.List.from_header(header, stride), "original-tag array header invalid")? }
+}
+priv fn expect_unchanged(array: TagArray) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let now: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(array.address, mut now) || now[..] != array.header[..] { return refused("original-tag array header changed or unreadable")? }
+}
 
-pub fn OriginalTagLists.capture(state: u64, mut buckets: Vec<OriginalTagListsBucket>, mut members: Vec<u32>) -> OriginalTagListsCapture needs { engine.memory.Game } { sys.missing() }
-pub fn OriginalTagLists.demand(state: u64) -> OriginalTagListsDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn OriginalTagListsDemand.max(demand: OriginalTagListsDemand, other: OriginalTagListsDemand) -> OriginalTagListsDemand { sys.missing() }
+/// Pushes the lists and their members.
+pub fn OriginalTagLists.capture(state: u64, mut buckets: Vec<OriginalTagListsBucket>, mut members: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if state == 0 { return refused("original-tag game state null or overflowed")? }
+    let outer = tag_array(object<engine.world.GameState>(state).address_of(BUCKETS), engine.memory.List.STRIDE)?
+    let arrays: Vec<TagArray> = []
+    for i in 0..outer.list.count { arrays.push(tag_array(need(outer.list.element(i, engine.memory.List.STRIDE), "original-tag bucket address overflow")?, 4)?) }
+    expect_unchanged(outer)?
+    for array in arrays {
+        buckets.push(OriginalTagListsBucket { start: members.len(), len: array.list.count.to_u64() })
+        array.list.push_numbers(mut members, "original-tag member payload unreadable")?
+        expect_unchanged(array)?
+    }
+    expect_unchanged(outer)?
+}

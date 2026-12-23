@@ -1,20 +1,75 @@
+/// The players of a session, and how many of them play each country.
 namespace engine.politics
 
 @derive(Copy)
 pub struct Human {}
 
-pub const Human.FLAGS: engine.memory.Field<Human, engine.memory.Place> = engine.memory.Field { offset: 0x94 }
+pub const Human.FLAGS: engine.memory.Field<engine.equipment.Human, u8> = engine.memory.Field { offset: 0x94 }
 
 @derive(Copy, Eq)
 pub struct ControllerRow { pub country: u32, pub count: i8 }
 
+/// A player. The name has no bytes when the player has set none, and the game shows that of the account.
 @derive(Copy, Eq)
 pub struct HumanRow { pub ordinal: u32, pub id: i32, pub country: u32, pub flags: u8, pub name_start: u64, pub name_len: u64 }
 
-@derive(Eq)
-pub struct NameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+pub fn Human.walk(game_state: u64, mut output: Vec<HumanRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } { push_players(game_state, .None, mut output, mut names)? }
 
-pub fn Human.count_controllers(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Human.walk(game_state: u64, mut output: Vec<HumanRow>, mut names: Vec<u8>) -> NameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Human.walk_controllers(game_state: u64, mut output: Vec<ControllerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Human.walk_decided(game_state: u64, mut output: Vec<HumanRow>, mut names: Vec<u8>, unset: [bool]) -> NameWalk needs { engine.memory.Game } { sys.missing() }
+/// The same when it was decided before which players have set no name.
+pub fn Human.walk_decided(game_state: u64, mut output: Vec<HumanRow>, mut names: Vec<u8>, unset: [bool]) needs { engine.memory.Game } fails { engine.memory.Refused } { push_players(game_state, .Some(unset), mut output, mut names)? }
+
+priv fn push_players(game_state: u64, decided: Option<[bool]>, mut output: Vec<HumanRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = need(object<engine.world.GameState>(game_state).list(engine.world.GameState.PLAYER_RECORDS, engine.equipment.Human.STRIDE), "live player roster unreadable or invalid")?
+    let table = need(exe.sites.at(engine.equipment.Human.VTABLE_RVA), NO_MODULE)?
+    let before = output.len()
+    for ordinal in 0..roster.count {
+        let player = object<engine.equipment.Human>(need(roster.element(ordinal, engine.equipment.Human.STRIDE), "player address overflow")?)
+        if engine.memory.read<u64>(player.address) != .Some(table) { return refused("player vtable unreadable or mismatch")? }
+        let id = player.expect(engine.equipment.Human.PLAYER_KEY, "player key unreadable")?
+        if id == -1 { return refused("live player has invalid native key -1")? }
+        let country = player.expect(engine.equipment.Human.COUNTRY_TAG, "player country unreadable")?
+        let flags = player.expect(Human.FLAGS, "player flags unreadable")?
+        let header: [u8; 32] = [0; 32]
+        fill(player.address_of(engine.equipment.Human.NAME), mut header, "player name unreadable")?
+        if output[before..].any({ row => row.id == id }) { return refused("duplicate native player key")? }
+        let (source, length) = player_name(player, header)?
+        let is_unset = false
+        if decided is .Some(unset) {
+            if ordinal.to_u64() >= unset.len() { return refused("player account name unreadable")? }
+            is_unset = unset[ordinal.to_u64()]
+        } else { is_unset = engine.equipment.Human.name_is_account(player.address)? }
+        let name_start = names.len()
+        if !is_unset {
+            if source == player.address_of(engine.equipment.Human.NAME) { names.push_bytes(header[..length]) } else { engine.memory.push_bytes(source, length, mut names, "player string bytes unreadable")? }
+        }
+        output.push(HumanRow { ordinal, id, country, flags, name_start, name_len: names.len() - name_start })
+    }
+}
+
+/// Where the name lies, and its length.
+priv fn player_name(player: engine.memory.Object<engine.equipment.Human>, header: [u8; 32]) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("player string header invalid")? }
+    if capacity == engine.memory.Text.INLINE_CAPACITY {
+        if header[length] != 0 { return refused("player string terminator invalid")? }
+        return (player.address_of(engine.equipment.Human.NAME), length)
+    }
+    let source = std.bytes.load_u64_le(header, 0)
+    if source == 0 { return refused("player string pointer invalid")? }
+    if length > std.u64.MAX - source { return refused("player string address overflow")? }
+    if engine.memory.read<u8>(source + length) != .Some(0) { return refused("player string terminator unreadable or invalid")? }
+    (source, length)
+}
+
+/// Pushes how many people play each country, as the game counts them.
+pub fn Human.walk_controllers(game_state: u64, mut output: Vec<ControllerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let counts = need(object<engine.world.GameState>(game_state).list(engine.world.GameState.HUMAN_STATUS, 1), "human controller array unreadable or invalid")?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let lost = "human controller count unreadable or outside array"
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let count = need(engine.memory.read<i8>(need(counts.element(country.canonical_slot, 1), lost)?), lost)?
+        output.push(ControllerRow { country: country.id, count })
+    }
+}

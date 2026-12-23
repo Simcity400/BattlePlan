@@ -1,8 +1,18 @@
+/// The research programmes that a faction runs.
 namespace engine.politics
 
 @derive(Copy)
 pub struct FactionProgramStatus {}
 
-pub const FactionProgramStatus.STATUS: engine.memory.Field<FactionProgramStatus, engine.memory.Place> = engine.memory.Field { offset: 0x7c8 }
+/// Where it lies in the faction.
+pub const FactionProgramStatus.STATUS: engine.memory.Field<engine.country.Faction, FactionProgramStatus> = engine.memory.Field { offset: 0x7c8 }
+priv const FactionProgramStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29e2b08 }
+priv const FactionProgramStatus.PROGRAMS: engine.memory.Field<FactionProgramStatus, engine.memory.List> = engine.memory.Field { offset: 0x08 }
 
-pub fn FactionProgramStatus.read_into(faction: u64, mut output: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes the handles of the programmes.
+pub fn FactionProgramStatus.read_into(faction: u64, mut output: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<engine.country.Faction>(faction).part(FactionProgramStatus.STATUS)
+    if engine.memory.read<u64>(status.address) != .Some(need(exe.sites.at(FactionProgramStatus.VTABLE_RVA), "faction programme vtable address overflow")?) { return refused("faction programme status vtable mismatch")? }
+    let programs = need(status.list(FactionProgramStatus.PROGRAMS, 8), "faction programme array unreadable or invalid")?
+    programs.pointers("faction programme reference unreadable") { _, handle => output.push(handle) }?
+}

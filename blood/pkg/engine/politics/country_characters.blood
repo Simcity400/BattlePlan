@@ -1,18 +1,24 @@
+/// The advisors of each country, those in office and those to choose from, and who has served it.
 namespace engine.politics
 
 @derive(Copy)
 pub struct CountryCharacters {}
 
+priv const ACTIVE_CHARACTERS: engine.memory.Field<CountryCharacters, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+priv const RETIRED_CHARACTERS: engine.memory.Field<CountryCharacters, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+/// A record of a character begins with its address.
+priv const RECORD_STRIDE: u64 = 0x10
+priv const AT_ONCE: u32 = 32
+
 @derive(Copy, Eq)
 pub struct ActiveRow { pub country: u32, pub ordinal: u32, pub character: Option<u32> }
 
-@derive(Copy)
-pub struct CountryCharactersFresh {}
-
+/// The advisors that a country can choose from: the object that holds them, and their list.
 @derive(Copy, Eq)
 pub struct CountryCharactersPool { pub country: u32, pub object: u64, pub data: u64, pub count: u32 }
 
-@derive(Copy, Eq)
+/// An advisor. The idea and the slot are places in the text that the walk pushes onto.
+@derive(Copy, Eq, Default)
 pub struct CountryCharactersRow {
     pub country: u32
     pub ordinal: u32
@@ -23,22 +29,213 @@ pub struct CountryCharactersRow {
     pub slot_len: u64
 }
 
+/// What a caller keeps of the hour before. `plan` answers a number for the pool that the other calls get back, and how
+/// many rows and bytes of text are kept if the pool still stands. The rows that `carry` fills in and `read` hears of
+/// count their places from the beginning of the pool's own text.
 pub trait AvailableCarry {
     fn plan(mut own: Self, pool: CountryCharactersPool) -> (u64, Option<(u64, u64)>)
-    fn carry(mut own: Self, token: u64, mut rows: [CountryCharactersRow], mut bytes: [u8], bytes_start: u64)
+    fn carry(mut own: Self, token: u64, mut rows: [CountryCharactersRow], mut bytes: [u8])
     fn advisor(mut own: Self, token: u64, character: u64)
-    fn read(mut own: Self, token: u64, rows: [CountryCharactersRow], bytes: [u8], bytes_start: u64)
+    fn read(mut own: Self, token: u64, rows: [CountryCharactersRow], bytes: [u8])
 }
 
-pub fn CountryCharacters.count_records(game_state: u64) -> [engine.memory.Outcome; 2] needs { engine.memory.Game } { sys.missing() }
-pub fn CountryCharacters.demand_appointed(game_state: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryCharacters.demand_available(game_state: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryCharacters.walk(game_state: u64, mut output: Vec<CountryCharactersRow>, mut bytes: Vec<u8>) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn CountryCharacters.walk_available_carried<A: AvailableCarry>(game_state: u64, mut output: Vec<CountryCharactersRow>, mut bytes: Vec<u8>, mut carry: A, select: (u32) -> bool) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn CountryCharacters.walk_records(game_state: u64, mut active: Vec<ActiveRow>, mut retired: Vec<ActiveRow>) -> [engine.memory.Outcome; 2] needs { engine.memory.Game } { sys.missing() }
-pub fn CountryCharacters.walk_records_buffer(game_state: u64, mut active: Vec<ActiveRow>, mut retired: Vec<ActiveRow>) -> [engine.memory.Outcome; 2] needs { engine.memory.Game } { sys.missing() }
-pub fn CountryCharactersFresh.plan(mut fresh: CountryCharactersFresh, it: CountryCharactersPool) -> (u64, Option<(u64, u64)>) { sys.missing() }
-pub fn CountryCharactersFresh.carry(mut fresh: CountryCharactersFresh, it: u64, mut it2: [CountryCharactersRow], mut it3: [u8], it4: u64) { sys.missing() }
-pub fn CountryCharactersFresh.advisor(mut fresh: CountryCharactersFresh, it: u64, it2: u64) { sys.missing() }
-pub fn CountryCharactersFresh.read(mut fresh: CountryCharactersFresh, it: u64, it2: [CountryCharactersRow], it3: [u8], it4: u64) { sys.missing() }
-pub fn CountryCharactersFresh.character(mut fresh: CountryCharactersFresh, it: u64, it2: u64) { sys.missing() }
+/// Keeps nothing.
+@derive(Copy)
+pub struct CountryCharactersFresh {}
+impl AvailableCarry for CountryCharactersFresh {
+    fn plan(mut _own: CountryCharactersFresh, _pool: CountryCharactersPool) -> (u64, Option<(u64, u64)>) { (0u64, .None) }
+    fn carry(mut _own: CountryCharactersFresh, _token: u64, mut _rows: [CountryCharactersRow], mut _bytes: [u8]) {}
+    fn advisor(mut _own: CountryCharactersFresh, _token: u64, _character: u64) {}
+    fn read(mut _own: CountryCharactersFresh, _token: u64, _rows: [CountryCharactersRow], _bytes: [u8]) {}
+}
+
+/// Pushes who serves each country and who has served it. Each of the two tables ends by itself.
+pub fn CountryCharacters.walk_records(game_state: u64, mut active: Vec<ActiveRow>, mut retired: Vec<ActiveRow>) -> [engine.memory.Outcome; 2] needs { engine.memory.Game } {
+    let active_before = active.len()
+    let retired_before = retired.len()
+    let failures: [Option<str>; 2] = [.None, .None]
+    let shared = try push_records(game_state, mut active, mut retired, mut failures)
+    if shared is .Err(refusal) { for i in 0..2u64 { if failures[i].is_none() { failures[i] = .Some(refusal.why.clone()) } } }
+    [ended(failures[0], mut active, active_before), ended(failures[1], mut retired, retired_before)]
+}
+priv fn ended(failure: Option<str>, mut rows: Vec<ActiveRow>, before: u64) -> engine.memory.Outcome {
+    let .Some(why) = failure else { return .Rows(rows.len() - before) }
+    rows.truncate(before)
+    .Unavailable(why.clone())
+}
+priv fn push_records(game_state: u64, mut active: Vec<ActiveRow>, mut retired: Vec<ActiveRow>, mut failures: [Option<str>; 2]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(exe.sites.at(engine.country.CountryRosters.VTABLE_RVA), NO_MODULE)?
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let .Some(characters) = engine.country.CountryRosters.characters_object(country, table)? else { continue }
+        let own = object<CountryCharacters>(characters)
+        if failures[0].is_none() && (try push_record_list(own.list(ACTIVE_CHARACTERS, RECORD_STRIDE), country.id, mut active)) is .Err(refusal) { failures[0] = .Some(refusal.why.clone()) }
+        if failures[1].is_none() && (try push_record_list(own.list(RETIRED_CHARACTERS, RECORD_STRIDE), country.id, mut retired)) is .Err(refusal) { failures[1] = .Some(refusal.why.clone()) }
+    }
+}
+priv const RECORD_IDENTITY: engine.memory.Shape<engine.equipment.Character> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 16 }])
+priv fn push_record_list(found: Option<engine.memory.List>, country: u32, mut rows: Vec<ActiveRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let records = need(found, "character record array unreadable or invalid")?
+    let bytes: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < records.count {
+        let count = std.num.min(records.count - first, AT_ONCE)
+        fill(need(records.element(first, RECORD_STRIDE), "character record address overflow")?, mut bytes[..count.to_u64() * RECORD_STRIDE], "character records unreadable")?
+        let characters: Vec<u64> = []
+        for i in 0..count.to_u64() {
+            let pointer = std.bytes.load_u64_le(bytes, i * RECORD_STRIDE)
+            if pointer != 0 { characters.push(pointer) }
+        }
+        let identities = engine.memory.gather(move characters, RECORD_IDENTITY)
+        let next: u64 = 0
+        for i in 0..count {
+            let character: Option<u32> = .None
+            if std.bytes.load_u64_le(bytes, i.to_u64() * RECORD_STRIDE) != 0 {
+                character = .Some(engine.equipment.Character.identity_from_header(need(identities.bytes(next, 0, 16), "character identity unreadable")?)?)
+                next += 1
+            }
+            rows.push(ActiveRow { country, ordinal: first + i, character })
+        }
+        first += count
+    }
+}
+
+/// Pushes the advisors in office, with their ideas and the names of their slots.
+pub fn CountryCharacters.walk(game_state: u64, mut output: Vec<CountryCharactersRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fresh = CountryCharactersFresh {}
+    push_advisors(game_state, APPOINTED, mut output, mut bytes, mut fresh) { _ => true }?
+}
+
+/// Pushes the advisors that the selected countries can choose from, with their ideas. Pools that `carry` still has are
+/// not read.
+pub fn CountryCharacters.walk_available_carried<A: AvailableCarry>(game_state: u64, mut output: Vec<CountryCharactersRow>, mut bytes: Vec<u8>, mut carry: A, select: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    push_advisors(game_state, AVAILABLE, mut output, mut bytes, mut carry) { country => select(country) }?
+}
+
+/// Which list is walked, and how its faults are called.
+priv struct AdvisorList {
+    list: engine.memory.Field<engine.parts.CountryCharacters, engine.memory.List>
+    has_slot: bool
+    array: str
+    address: str
+    pointers: str
+    null: str
+    fields: str
+    table: str
+    no_character: str
+    character: str
+    identity: str
+    zero: str
+}
+priv const APPOINTED: AdvisorList = AdvisorList {
+    list: engine.parts.CountryCharacters.APPOINTED_ADVISORS
+    has_slot: true
+    array: "appointed advisor array unreadable or invalid"
+    address: "appointed advisor address overflow"
+    pointers: "appointed advisor pointers unreadable"
+    null: "appointed advisor pointer null"
+    fields: "appointed advisor fields unreadable"
+    table: "appointed advisor vtable mismatch"
+    no_character: "appointed advisor has a null character"
+    character: "appointed advisor character unreadable"
+    identity: "appointed advisor character identity mismatch"
+    zero: "appointed advisor character has a zero id"
+}
+priv const AVAILABLE: AdvisorList = AdvisorList {
+    list: engine.memory.Field { offset: engine.parts.CountryCharacters.AVAILABLE_ADVISORS.offset }
+    has_slot: false
+    array: "available advisor array unreadable or invalid"
+    address: "available advisor address overflow"
+    pointers: "available advisor pointers unreadable"
+    null: "available advisor pointer null"
+    fields: "available advisor fields unreadable"
+    table: "available advisor vtable mismatch"
+    no_character: "available advisor has a null character"
+    character: "available advisor character unreadable"
+    identity: "available advisor character identity mismatch"
+    zero: "available advisor character has a zero id"
+}
+priv const ADVISOR: engine.memory.Shape<engine.equipment.Advisor> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 8 }
+    engine.equipment.Advisor.CHARACTER.part()
+    engine.equipment.Advisor.IDEA_TOKEN.span(32)
+    engine.equipment.Advisor.SLOT.span(32)
+])
+priv const ADVISOR_WITHOUT_SLOT: engine.memory.Shape<engine.equipment.Advisor> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 8 }
+    engine.equipment.Advisor.CHARACTER.part()
+    engine.equipment.Advisor.IDEA_TOKEN.span(32)
+])
+
+priv fn push_advisors<A: AvailableCarry>(game_state: u64, of: AdvisorList, mut output: Vec<CountryCharactersRow>, mut bytes: Vec<u8>, mut carry: A, select: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(exe.sites.at(engine.country.CountryRosters.VTABLE_RVA), NO_MODULE)?
+    let advisor_table = need(exe.sites.at(engine.equipment.Advisor.VTABLE_RVA), NO_MODULE)?
+    let character_table = need(exe.sites.at(engine.equipment.Character.VTABLE_RVA), NO_MODULE)?
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        if !select(country.id) { continue }
+        let .Some(characters) = engine.country.CountryRosters.characters_object(country, table)? else { continue }
+        let list = need(object<engine.parts.CountryCharacters>(characters).list(of.list, 8), of.array)?
+        let (token, kept) = AvailableCarry.plan(mut carry, CountryCharactersPool { country: country.id, object: characters, data: list.data, count: list.count })
+        let rows_from = output.len()
+        let text_from = bytes.len()
+        if kept is .Some((rows, text)) && rows == list.count.to_u64() {
+            for _ in 0..rows { output.push(CountryCharactersRow.default()) }
+            bytes.resize_u8(text_from + text, 0)
+            AvailableCarry.carry(mut carry, token, mut output[rows_from..], mut bytes[text_from..])
+        } else {
+            push_pool(country.id, list, of, advisor_table, character_table, mut output, mut bytes, mut carry, token)?
+            AvailableCarry.read(mut carry, token, output[rows_from..], bytes[text_from..])
+        }
+        for i in rows_from..output.len() {
+            output[i].idea_start += text_from
+            output[i].slot_start += text_from
+        }
+    }
+}
+
+/// Pushes the advisors of one list. Their places count from the end of `bytes` as it was.
+priv fn push_pool<A: AvailableCarry>(
+    country: u32, list: engine.memory.List, of: AdvisorList, table: u64, character_table: u64, mut output: Vec<CountryCharactersRow>, mut bytes: Vec<u8>, mut carry: A, token: u64
+) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text_from = bytes.len()
+    let words: [u8; 256] = [0; 256]
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, AT_ONCE).to_u64()
+        fill(need(list.element(first, 8), of.address)?, mut words[..count * 8], of.pointers)?
+        let pointers: Vec<u64> = []
+        for i in 0..count { pointers.push(std.bytes.load_u64_le(words, i * 8)) }
+        let shape: view engine.memory.Shape<engine.equipment.Advisor> = if of.has_slot { ADVISOR } else { ADVISOR_WITHOUT_SLOT }
+        let roles = engine.memory.gather(move pointers, shape)
+        for i in 0..count {
+            let role = roles.object(i)
+            if role.address == 0 { return refused(of.null)? }
+            if !roles.is_whole(i) { return refused(of.fields)? }
+            if std.bytes.load_u64_le(need(roles.bytes(i, 0, 8), of.fields)?, 0) != table { return refused(of.table)? }
+            let character = roles.get(i, engine.equipment.Advisor.CHARACTER) ?? 0
+            if character == 0 { return refused(of.no_character)? }
+            AvailableCarry.advisor(mut carry, token, character)
+            let identity: [u8; 16] = [0; 16]
+            fill(character, mut identity, of.character)?
+            if std.bytes.load_u64_le(identity, 0) != character_table || std.bytes.load_u32_le(identity, engine.equipment.Character.TYPE.offset) != game.values.native.character.REFERENCE_TYPE { return refused(of.identity)? }
+            let id = std.bytes.load_u32_le(identity, engine.equipment.Character.ID.offset)
+            if id == 0 { return refused(of.zero)? }
+            let idea = engine.memory.Literal.from_header(role.address_of(engine.equipment.Advisor.IDEA_TOKEN), text_header(need(roles.bytes(i, engine.equipment.Advisor.IDEA_TOKEN.offset, 32), of.fields)?, 0))?
+            let texts: Vec<engine.memory.Literal> = [idea]
+            let slot_len: u64 = 0
+            if of.has_slot {
+                let slot = engine.memory.Literal.from_header(role.address_of(engine.equipment.Advisor.SLOT), text_header(need(roles.bytes(i, engine.equipment.Advisor.SLOT.offset, 32), of.fields)?, 0))?
+                texts.push(slot)
+                slot_len = slot.length
+            }
+            engine.memory.Literal.check(texts)?
+            let start = bytes.len() - text_from
+            engine.memory.Literal.push_all(texts, mut bytes)?
+            output.push(CountryCharactersRow { country, ordinal: first + i.to_u32(), character: id, idea_start: start, idea_len: idea.length, slot_start: start + idea.length, slot_len })
+        }
+        first += count.to_u32()
+    }
+}

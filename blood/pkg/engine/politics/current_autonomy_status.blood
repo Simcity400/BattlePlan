@@ -1,9 +1,18 @@
+/// How far a subject has come on its way to more or less autonomy.
 namespace engine.politics
 
 @derive(Copy)
 pub struct CurrentAutonomyStatus {}
 
-@derive(Eq)
+priv const CurrentAutonomyStatus.SCORE: engine.memory.Field<engine.parts.CurrentAutonomyStatus, i64> = engine.memory.Field { offset: 0x08 }
+priv const CurrentAutonomyStatus.PREVIOUS_STATE: engine.memory.Field<engine.parts.CurrentAutonomyStatus, u64> = engine.memory.Field { offset: 0x30 }
+priv const CurrentAutonomyStatus.LOWER_SCORE: engine.memory.Field<engine.parts.CurrentAutonomyStatus, i64> = engine.memory.Field { offset: 0x38 }
+priv const CurrentAutonomyStatus.NEXT_STATE: engine.memory.Field<engine.parts.CurrentAutonomyStatus, u64> = engine.memory.Field { offset: 0x40 }
+priv const CurrentAutonomyStatus.UPPER_SCORE: engine.memory.Field<engine.parts.CurrentAutonomyStatus, i64> = engine.memory.Field { offset: 0x48 }
+priv const CurrentAutonomyStatus.LAST_MODIFIED_HOUR: engine.memory.Field<engine.parts.CurrentAutonomyStatus, u32> = engine.memory.Field { offset: 0x60 }
+
+/// A subject. The names are those of the kinds of autonomy: what it has now, and the ones below and above.
+@derive(Copy, Eq)
 pub struct CurrentAutonomyStatusRow {
     pub subject: u32
     pub score: i64
@@ -15,4 +24,45 @@ pub struct CurrentAutonomyStatusRow {
     pub next: Option<engine.country.RelationSubjectName>
 }
 
-pub fn CurrentAutonomyStatus.walk(game_state: u64, mut output: Vec<CurrentAutonomyStatusRow>, mut names: Vec<u8>) -> engine.country.RelationSubjectNameWalk needs { engine.memory.Game } { sys.missing() }
+priv const SUBJECT_FIELD: str = "subject field unreadable or address overflow"
+
+pub fn CurrentAutonomyStatus.walk(game_state: u64, mut output: Vec<CurrentAutonomyStatusRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        let diplomacy = object<engine.parts.DiplomacyStatus>(object<engine.country.Country>(country.pointer).expect(engine.country.Country.DIPLOMACY_STATUS, SUBJECT_FIELD)?)
+        if diplomacy.address == 0 { return refused("country diplomacy is null")? }
+        expect_table(diplomacy.address, engine.parts.DiplomacyStatus.VTABLE_RVA, "diplomacy vtable mismatch")?
+        if diplomacy.expect(engine.parts.DiplomacyStatus.COUNTRY, SUBJECT_FIELD)? != country.pointer { return refused("diplomacy country mismatch")? }
+        let status = object<engine.parts.CurrentAutonomyStatus>(diplomacy.expect(engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS, SUBJECT_FIELD)?)
+        if status.address == 0 { continue }
+        output.push(autonomy_row(country, status, mut names)?)
+    }
+    if !has_country { return refused("country table has no readable countries")? }
+}
+
+priv fn autonomy_row(country: engine.memory.Country, status: engine.memory.Object<engine.parts.CurrentAutonomyStatus>, mut names: Vec<u8>) -> CurrentAutonomyStatusRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(status.address, engine.parts.CurrentAutonomyStatus.VTABLE_RVA, "current autonomy vtable mismatch")?
+    if status.expect(engine.parts.CurrentAutonomyStatus.SUBJECT_COUNTRY, SUBJECT_FIELD)? != country.pointer { return refused("current autonomy subject country mismatch")? }
+    let state = status.expect(engine.parts.CurrentAutonomyStatus.STATE, SUBJECT_FIELD)?
+    let previous = status.expect(CurrentAutonomyStatus.PREVIOUS_STATE, SUBJECT_FIELD)?
+    let next = status.expect(CurrentAutonomyStatus.NEXT_STATE, SUBJECT_FIELD)?
+    let own_name = engine.country.RelationSubject.definition_name(state)?
+    let previous_name: Option<(u64, u64)> = if previous == 0 { .None } else { .Some(engine.country.RelationSubject.definition_name(previous)?) }
+    let next_name: Option<(u64, u64)> = if next == 0 { .None } else { .Some(engine.country.RelationSubject.definition_name(next)?) }
+    let score = status.expect(CurrentAutonomyStatus.SCORE, SUBJECT_FIELD)?
+    let lower_score = status.expect(CurrentAutonomyStatus.LOWER_SCORE, SUBJECT_FIELD)?
+    let upper_score = status.expect(CurrentAutonomyStatus.UPPER_SCORE, SUBJECT_FIELD)?
+    let last_modified_bits = status.expect(CurrentAutonomyStatus.LAST_MODIFIED_HOUR, SUBJECT_FIELD)?
+    let state_at = push_autonomy_name(own_name, mut names)?
+    let previous_at: Option<engine.country.RelationSubjectName> = if previous_name is .Some(name) { .Some(push_autonomy_name(name, mut names)?) } else { .None }
+    let next_at: Option<engine.country.RelationSubjectName> = if next_name is .Some(name) { .Some(push_autonomy_name(name, mut names)?) } else { .None }
+    CurrentAutonomyStatusRow { subject: country.id, score, lower_score, upper_score, last_modified_bits, state: state_at, previous: previous_at, next: next_at }
+}
+priv fn push_autonomy_name(name: (u64, u64), mut names: Vec<u8>) -> engine.country.RelationSubjectName needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = names.len()
+    engine.memory.push_bytes(name.0, name.1, mut names, "current autonomy name bytes unreadable")?
+    engine.country.RelationSubjectName { start, len: name.1 }
+}

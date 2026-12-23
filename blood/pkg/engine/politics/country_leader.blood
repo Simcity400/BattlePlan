@@ -1,8 +1,11 @@
+/// What a character is as the leader of a party: its ideologies, and the one it follows now.
 namespace engine.politics
 
 @derive(Copy)
 pub struct CountryLeader {}
 
+/// A character's role for one group of ideologies. The ideology that it follows now is missing with a reason, or it is
+/// `.Some(.None)` for none.
 @derive(Eq)
 pub struct CountryLeaderRow {
     pub character: u32
@@ -12,5 +15,65 @@ pub struct CountryLeaderRow {
     pub current_ideology_failure: Option<str>
 }
 
-pub fn CountryLeader.walk(game_state: u64, mut output: Vec<CountryLeaderRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryLeader.walk_entry(entry: engine.equipment.CharacterManagerEntry, mut output: Vec<CountryLeaderRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryLeader.current_ideology(role: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = object<engine.parts.CountryLeader>(role).expect(engine.parts.CountryLeader.CURRENT_IDEOLOGY, "country leader current ideology pointer unreadable")?
+    if pointer == 0 { return .None }
+    let head: [u8; 12] = [0; 12]
+    fill(pointer, mut head, "country leader current ideology unreadable")?
+    let expected = need(exe.sites.at(engine.parts.CountryLeader.IDEOLOGY_VTABLE_RVA), NO_MODULE)?
+    let null_expected = need(exe.sites.at(engine.parts.CountryLeader.NULL_IDEOLOGY_VTABLE_RVA), NO_MODULE)?
+    let table = std.bytes.load_u64_le(head, 0)
+    if table != expected && table != null_expected { return refused("country leader current ideology vtable mismatch")? }
+    .Some(std.bytes.load_u32_le(head, 8))
+}
+
+/// Calls `each` with every role of a character as a leader: the ideology and the address of the role.
+priv fn each_role(character: u64, node_lost: str, null: str, each: (i32, u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let roles = engine.memory.TreeCursor.read(engine.equipment.Character.at(character, engine.equipment.Character.LEADER_MAP_HEAD.offset)?)?
+    let before: Option<i32> = .None
+    loop {
+        let step = roles.advance()?
+        let .Some(node) = step else { break }
+        let value: [u8; 16] = [0; 16]
+        fill(engine.equipment.Character.at(node, engine.parts.CharacterLeaderNode.IDEOLOGY.offset)?, mut value, node_lost)?
+        let ideology = std.bytes.load_u32_le(value, 0).to_i32()
+        if before is .Some(last) && last >= ideology { return refused("country leader ideology map order invalid")? }
+        before = .Some(ideology)
+        let role = std.bytes.load_u64_le(value, 8)
+        if role == 0 { return refused(null)? }
+        each(ideology, role)?
+    }
+}
+
+/// The ideology for which a character has the role at `leader`.
+priv fn role_key(character: u64, leader: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found: Option<i32> = .None
+    each_role(character, "country leader role node unreadable", "country leader role pointer null") { ideology, role =>
+        if role == leader {
+            if found.is_some() { return refused("country leader occurs in multiple role nodes")? }
+            found = .Some(ideology)
+        }
+    }?
+    need(found, "party leader missing from character role map")?
+}
+
+/// Pushes the roles of all characters.
+pub fn CountryLeader.walk(game_state: u64, mut output: Vec<CountryLeaderRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.equipment.CharacterManager.visit(game_state) { entry => CountryLeader.walk_entry(entry, mut output)? }?
+}
+
+/// Pushes the roles of one character.
+pub fn CountryLeader.walk_entry(entry: engine.equipment.CharacterManagerEntry, mut output: Vec<CountryLeaderRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(engine.parts.CountryLeader.VTABLE_RVA), NO_MODULE)?
+    each_role(entry.pointer, "country leader ideology unreadable", "country leader role unreadable or null") { ideology, role =>
+        let head: [u8; 16] = [0; 16]
+        fill(role, mut head, "country leader role header unreadable")?
+        if std.bytes.load_u64_le(head, 0) != expected || std.bytes.load_u64_le(head, engine.parts.CountryLeader.CHARACTER.offset) != entry.pointer { return refused("country leader role vtable or character parent mismatch")? }
+        let row = CountryLeaderRow { character: entry.id, country: entry.country, ideology, current_ideology: .None, current_ideology_failure: .None }
+        match (try CountryLeader.current_ideology(role)) {
+            .Ok(current) => { row.current_ideology = .Some(current) }
+            .Err(refusal) => { row.current_ideology_failure = .Some(refusal.why.clone()) }
+        }
+        output.push(move row)
+    }?
+}
