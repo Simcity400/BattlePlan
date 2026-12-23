@@ -341,7 +341,7 @@ def main(arguments):
             for side, lines in (("rust", left), ("blood", right)):
                 (work / f"{name}.{side}.txt").write_text("\n".join(lines))
             wrong = [line for line in difflib.unified_diff(left, right, "rust", "blood", lineterm="", n=0) if not line.startswith(("---", "+++", "@@"))]
-            if not left:
+            if not any(left):
                 wrong.append("the Rust program printed nothing")
             count, compared, differ = count + 1, compared + len(left), differ + len(wrong)
             print(f"{name}: {len(left)} lines, {len(wrong)} differ")

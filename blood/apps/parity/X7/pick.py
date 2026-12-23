@@ -45,7 +45,7 @@ def dialogs(desktop):
     return [window for window in found if class_of(window) == "#32770" and user32.IsWindowVisible(window)]
 
 
-def wait_for(desktop, seen, seconds=20):
+def wait_for(desktop, seen, seconds=120):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         new = [window for window in dialogs(desktop) if window not in seen]
@@ -81,7 +81,9 @@ def main(arguments):
             time.sleep(0.5)
             if user32.IsWindowVisible(second):
                 user32.PostMessageW(second, 0x466, 6, 0)
-    code = apart.wait(process, 10)
+    if not dialog:
+        raise SystemExit("no dialog came")
+    code = apart.wait(process, 60)
     out += [line.rstrip("\r\n") for line in lines]
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     print("\n".join(out))

@@ -28,7 +28,9 @@ ALLOWED = [
 
 
 def printed(command):
-    ran = subprocess.run(command, capture_output=True, timeout=300)
+    ran = subprocess.run(command, capture_output=True, timeout=600)
+    if b"Traceback" in ran.stderr or b"no dialog came" in ran.stderr:
+        raise SystemExit(f"{command[1:]} broke off: {ran.stderr.decode('utf-8', 'replace')[-600:]}")
     return ran.stdout.decode("utf-8", "replace").replace("\r\n", "\n").splitlines()
 
 
@@ -149,7 +151,7 @@ def main(arguments):
         left, right = (even(lines) if even else lines for lines in sides)
         wrong = [(at, a, b) for at, (a, b) in enumerate(zip(left + [""] * (len(right) - len(left)), right + [""] * (len(left) - len(right)))) if a != b]
         # A side that says nothing would agree with another that says nothing.
-        if not left:
+        if not any(left):
             wrong.append((0, "the side to compare with printed nothing", ""))
         count, compared, differ = count + 1, compared + len(left), differ + len(wrong)
         print(f"{name}: {len(left)} lines, {len(wrong)} differ", flush=True)
