@@ -1,0 +1,97 @@
+namespace exe.keywords
+
+priv const TOKEN_INITIALIZER: u32 = 0x1180
+priv const REGISTRATION: u32 = 0x1190
+priv const DATA: u32 = 0x3000
+
+test "the digest of the words belongs to the exact executable" {
+    assert keyword_digest(.Some(exe.build.PINNED_BUILD.identity())) == .Some(KEYWORDS_DIGEST)
+    for (build, digest) in [(exe.build.BUILD_1_20_1, KEYWORDS_DIGEST_1_20_1), (exe.build.BUILD_1_20_2, KEYWORDS_DIGEST_1_20_2), (exe.build.BUILD_1_20_2_1, KEYWORDS_DIGEST_1_20_2)] {
+        let identity = build.identity()
+        assert keyword_digest(.Some(identity)) == .Some(digest.clone())
+        identity.size += 1
+        assert keyword_digest(.Some(identity)).is_none()
+        identity.size -= 1
+        identity.sha256[0] = identity.sha256[0] ^ 1
+        assert keyword_digest(.Some(identity)).is_none()
+    }
+    assert keyword_digest(.None).is_none()
+}
+
+priv fn registered(initializes: bool) -> Result<Vec<(u32, str)>, exe.Invalid> needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let code = exe.synthetic_program.Code.new(0x1000)
+    code.rip([0x8b, 0x15], DATA)
+    if initializes { code.call(TOKEN_INITIALIZER) }
+    code.rip([0x4c, 0x8d, 0x05], DATA + 4)
+    code.raw([0x8b, 0x10])
+    code.rip([0x48, 0x8d, 0x0d], DATA + 0x40)
+    code.call(REGISTRATION)
+    code.ret()
+    let image = exe.synthetic_program.Synthetic.new()
+    image.function(code)
+    let registration = exe.synthetic_program.Code.new(REGISTRATION)
+    registration.ret()
+    image.function(registration)
+    image.put(TOKEN_INITIALIZER, [0x89, 0x11, 0x48, 0x8b, 0xc1, 0xc3])
+    image.put_u32_le(DATA, 17)
+    image.words(DATA + 4, "Synthetic")
+    let program = image.program()?
+    verify_token_initializer(program, TOKEN_INITIALIZER)?
+    assert (try verify_token_initializer(program, 0x1000)).is_err()
+    try read_keywords(program, program.instructions(0x1000, code.here())?, TOKEN_INITIALIZER, REGISTRATION)
+}
+test "a word is registered with a number made just before" {
+    provide { std.tasks.PoolTasks } {
+        assert registered(true)? == .Ok([(17, "Synthetic")])
+        assert registered(false)?.is_err()
+    }
+}
+test "double and odd words are refused" {
+    assert (try validate_keywords([(1, "entry"), (2, "ENTRY")])).is_err()
+    assert (try validate_keywords([(1, "entry"), (1, "other")])).is_err()
+    assert (try validate_keywords([(1, "two words")])).is_err() && (try validate_keywords([])).is_err()
+    assert validate_keywords([(2, "b"), (1, "a")])? == [(1, "a"), (2, "b")]
+}
+test "the four branches of a modifier agree before a later one replaces them" {
+    let first = ModifierAssignment { key: 7, token: 11, join: 100 }
+    let later = ModifierAssignment { key: 7, token: 12, join: 200 }
+    let rows = [first, first, first, first, later, later, later, later].to_vec()
+    assert reduce_modifier_groups(rows)?.get_cloned(7) == .Some(12)
+    rows[1].token = 13
+    assert (try reduce_modifier_groups(rows)).is_err()
+    rows[1] = first
+    rows[2].join = 101
+    assert (try reduce_modifier_groups(rows)).is_err()
+    assert (try reduce_modifier_groups(rows.view_of()[..3])).is_err()
+}
+priv fn placed(rows: [(u32, u32)]) -> std.BTreeMap<u32, u32> {
+    let places: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for (key, token) in rows { places.insert(key, token) }
+    places
+}
+test "modifiers fill their places, each once" {
+    let words: Vec<(u32, str)> = [(11, "first"), (12, "second")]
+    assert resolve_modifiers(words, placed([(0, 12), (1, 11)]))? == ["second", "first"]
+    assert (try resolve_modifiers(words, placed([(0, 11), (2, 12)]))).is_err()
+    assert (try resolve_modifiers(words, placed([(0, 11), (1, 11)]))).is_err()
+    assert (try resolve_modifiers(words, placed([(0, 13)]))).is_err() && (try resolve_modifiers(words, placed([]))).is_err()
+}
+test "a word is found in any case and up to its zero" {
+    let tables = KeywordTables.recorded([(17, "SyntheticEntry")], [], .None)
+    assert (if tables.by_id(17) is .Some(name) { name == "SyntheticEntry" } else { false }) && tables.by_id(16).is_none()
+    assert tables.static_keyword(b"SYNTHETICENTRY\0other") == .Some((17, "syntheticentry"))
+    assert tables.id(b"syntheticentry\xff").is_none() && tables.id(b"syntheticentry") == .Some(17)
+    assert (try tables.fixed(.Unselected)).is_err() && (try tables.fixed_modifiers()).is_err()
+}
+test "fixed words and modifiers hold only where they are proven" {
+    let unselected: game.values.fixed_tokens.FixedToken = .Unselected
+    let recorded = KeywordTables.synthetic([(unselected.id(), "synthetic_word")], [], false, [])
+    assert !recorded.proves(unselected)
+    let names = ["synthetic_modifier_$i" for i in 0u64..exe.build.FIXED_MODIFIER_GAP.to_u64()]
+    let pinned = KeywordTables.synthetic([(unselected.id(), "synthetic_word")], names.clone(), true, [])
+    assert pinned.proves(unselected) && pinned.fixed(unselected)? == "synthetic_word"
+    assert pinned.fixed_modifier_name(3)? == "synthetic_modifier_3"
+    assert (try pinned.fixed_modifier_name(exe.build.FIXED_MODIFIER_GAP)).err() == .Some(exe.Invalid { why: "modifier 0x29a is not fixed" })
+    assert !KeywordTables.synthetic([], [], true, [unselected]).proves(unselected)
+    assert (try KeywordTables.synthetic([], names, false, []).fixed_modifiers()).is_err()
+}

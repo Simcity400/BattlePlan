@@ -228,7 +228,7 @@ priv fn keyword_runs(code: [x86.Instruction]) -> Vec<Vec<x86.Instruction>> {
     runs
 }
 priv fn order_types(keywords: exe.keywords.KeywordTables, front: Result<FrontControl, exe.Invalid>) -> Vec<(str, u32)> fails { exe.Invalid } {
-    let run = match front { .Ok(front) => front.run.clone(), .Err(refusal) => fail invalid(refusal.why) }
+    let run = match front { .Ok(control) => control.run.clone(), .Err(refusal) => fail invalid(refusal.why) }
     let base: u32 = 0
     let rows: Vec<(str, u32)> = []
     for i in run {
@@ -434,7 +434,8 @@ priv fn display_colors(program: exe.program.Program, code: [x86.Instruction]) ->
 /// Where in its object a small constructor puts the four parts of a colour side by side, if it is one.
 @overflow(wrap)
 priv fn color_constructor(program: exe.program.Program, callee: u32) -> Option<u64> {
-    let decoder = x86.Decoder.new((try program.bytes_at(callee, 64)).ok()?, program.address_of(callee))
+    let .Ok(bytes) = try program.bytes_at(callee, 64) else { return .None }
+    let decoder = x86.Decoder.new(bytes, program.address_of(callee))
     let alpha: x86.Register = .None
     let stores: Vec<(x86.Register, u64)> = []
     let vtable_loaded = false

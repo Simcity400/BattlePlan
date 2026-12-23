@@ -1,0 +1,81 @@
+/// The windows, sprites and the font of a made-up game: what the counters and the windows over the map are built from.
+namespace exe.synthetic
+
+priv const COUNTER: str = "GFX_zz_counter"
+priv const ACTION: str = "GFX_zz_counter_action"
+priv const COMBAT_FRAME: str = "GFX_zz_combat_frame"
+/// (sprite, picture, frames); each frame is four pixels wide and high.
+priv const STRIPS: [(str, str, u32); 3] = [
+    (COUNTER, "gfx/interface/zz_counter.dds", 1)
+    (ACTION, "gfx/interface/zz_counter_action.dds", 13)
+    (COMBAT_FRAME, "gfx/interface/zz_combat_frame.dds", 3)
+]
+
+priv const FONT: str = "zz_font"
+priv const FONT_FILE: str = "gfx/fonts/zz_font"
+priv const FONT_PAGE: u32 = 64
+priv const FIRST_GLYPH: u32 = 32
+priv const GLYPH_COUNT: u32 = 95
+/// Sixteen letters to a line, each three by six pixels in a cell of four by eight.
+priv const GLYPH_COLUMNS: u32 = 16
+
+priv const AT: str = "position = { x = 0 y = 0 }"
+priv const LAND_ICONS: str = "count_selected counter_overlay type bar_org bar_str low_supply attrition onmap_digin_icon onmap_training_icon onmap_action_icon no_orders defending_area invalid_orders flag large_flag hq_badge general_portrait group_marker leader_enroute"
+priv const GUN_ICONS: str = "count_selected group_marker counter_overlay no_orders type bar_str flag large_flag low_supply onmap_action_icon"
+priv const WINDOWS: str = r"naval_combat_mapicon strategicairview air_combat_damage_received naval_region_modifier_entry landcombatview
+    division_combat_attacker_entry division_combat_defender_entry reserve_combat_entry tactics_list_view tactics_list_entry
+    global_modifier_icon_entry modifier_icon_entry navalcombatview navalcombat_ship_entry navalcombatresultswindow
+    naval_combat_results_attacker_survivor_entry naval_combat_results_defender_survivor_entry
+    naval_combat_results_attacker_lost_line_entry naval_combat_results_defender_lost_line_entry
+    naval_combat_results_attacker_lost_ship_entry naval_combat_results_defender_lost_ship_entry
+    naval_combat_results_attacker_air_entry naval_combat_results_defender_air_entry
+    naval_combat_results_attacker_air_lost_line_entry naval_combat_results_defender_air_lost_line_entry
+    naval_combat_results_attacker_lost_air_entry naval_combat_results_defender_lost_air_entry
+    unit_leader_trait_entry unit_leader_exile_trait_entry"
+
+priv fn sprites() -> str {
+    let text = "spriteTypes = {\n"
+    for (name, texture, frames) in STRIPS { text.push("\tspriteType = {\n\t\tname = \"$name\"\n\t\ttexturefile = \"$texture\"\n\t\tnoOfFrames = $frames\n\t}\n") }
+    text.push("}\nbitmapfonts = {\n\tbitmapfont = {\n\t\tname = \"$FONT\"\n\t\tcolor = 0xffffffff\n\t\tfontfiles = { \"$FONT_FILE\" }\n\t}\n}\n")
+    text
+}
+
+priv fn font_fnt() -> str {
+    let text = "info face=\"$FONT\" size=8\ncommon lineHeight=8 base=6 scaleW=$FONT_PAGE scaleH=$FONT_PAGE pages=1\npage id=0 file=\"zz_font.dds\"\nchars count=$GLYPH_COUNT\n"
+    for at in 0..GLYPH_COUNT {
+        text.push("char id=${FIRST_GLYPH + at} x=${at % GLYPH_COLUMNS * 4} y=${at / GLYPH_COLUMNS * 8} width=3 height=6 xoffset=0 yoffset=0 xadvance=4 page=0 chnl=15\n")
+    }
+    text
+}
+priv fn font_texel(x: u32, y: u32) -> [u8; 4] {
+    if y / 8 * GLYPH_COLUMNS + x / 4 < GLYPH_COUNT && x % 4 < 3 && y % 8 < 6 { [255; 4] } else { [0; 4] }
+}
+
+priv fn counter(name: str, icons: str, extra: str) -> str {
+    let window = "\tcontainerWindowType = {\n\t\tname = \"$name\"\n\t\t$AT\n\t\tsize = { width = 64 height = 16 }\n"
+    window.push("\t\tbuttonType = { name = \"count_bg\" $AT spriteType = \"$COUNTER\" }\n")
+    for icon in icons.split(" ") {
+        let sprite = if icon == "onmap_action_icon" { ACTION } else { COUNTER }
+        let hover = if icon == "flag" || icon == "large_flag" { " alwaysTransparent = yes" } else { "" }
+        window.push("\t\ticonType = { name = \"$icon\" $AT spriteType = \"$sprite\"$hover }\n")
+    }
+    window.push("\t\tinstantTextboxType = { name = \"count_txt\" $AT font = \"$FONT\" maxWidth = 32 maxHeight = 16 }$extra\n\t}\n")
+    window
+}
+priv fn icon(name: str, sprite: str) -> str { "iconType = { name = \"$name\" $AT spriteType = \"$sprite\" }" }
+
+priv fn gui() -> str {
+    let text = "guiTypes = {\n"
+    text.push(counter("unit_counter", LAND_ICONS, "\n\t\tpositionType = { name = \"unit_counter_hq_x_offset\" $AT }\n\t\tgridBoxType = { name = \"active_abilities\" $AT size = { width = 64 height = 16 } slotsize = { width = 16 height = 16 } max_slots_horizontal = 4 max_slots_vertical = 1 format = \"UPPER_LEFT\" add_horizontal = yes }"))
+    text.push(counter("unit_counter_railway_gun", GUN_ICONS, ""))
+    text.push("\tcontainerWindowType = { name = \"unit_counter_navy\" $AT size = { width = 64 height = 16 } }\n")
+    text.push("\tcontainerWindowType = { name = \"active_ability_item\" $AT size = { width = 16 height = 16 } ${icon("active_ability", COUNTER)} }\n")
+    text.push("\tcontainerWindowType = { name = \"unit_mapicon\" $AT size = { width = 64 height = 16 } gridBoxType = { name = \"units_box\" $AT size = { width = 64 height = 16 } slotsize = { width = 64 height = 1 } format = \"UPPER_LEFT\" } }\n")
+    text.push("\tpositionType = { name = \"unit_counter_zoomed_in_offset\" $AT }\n")
+    text.push("\tcontainerWindowType = { name = \"land_combat_mapicon\" $AT size = { width = 64 height = 32 } buttonType = { name = \"bg_btn\" $AT spriteType = \"$COUNTER\" }")
+    text.push(" ${icon("battle_indicator_direction", COUNTER)} ${icon("air_superiority_icon", COUNTER)} ${icon("mapicon_land_combat_frame", COMBAT_FRAME)}")
+    text.push(" ${icon("mapicon_land_combat_bombardment", COUNTER)} instantTextboxType = { name = \"combat_progress\" $AT font = \"$FONT\" maxWidth = 32 maxHeight = 16 } }\n")
+    for window in std.text.split_whitespace(WINDOWS) { text.push("\tcontainerWindowType = { name = \"$window\" }\n") }
+    text.push("}\n")
+    text
+}
