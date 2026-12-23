@@ -1,3 +1,5 @@
+/// The aircraft models of a game as a list that people search: what each is called, where it comes from and why some
+/// can't be flown.
 namespace content.aircraft.model
 
 @derive(Eq, Ord, Hash)
@@ -27,8 +29,17 @@ pub struct AircraftEntry {
     pub origin: Option<Origin>
 }
 
+/// The entries in the order they are listed: what can be flown first, by the title that is shown.
 @derive(Eq)
-pub struct CatalogueIndex {}
+pub struct CatalogueIndex {
+    priv version: PresentationVersion
+    priv entries: Vec<ListedEntry>
+    priv origins: Vec<Origin>
+    priv warnings: Vec<str>
+}
+/// An entry and all the words it is found by, in small letters.
+@derive(Eq)
+priv struct ListedEntry { entry: AircraftEntry, search: str }
 
 @derive(Copy, Eq, Ord, Hash)
 pub enum AircraftKind {
@@ -122,21 +133,231 @@ pub struct RecordedDesign {
     pub variants: Vec<str>
 }
 
-pub const UNKNOWN_ORIGIN_TOOLTIP: str = "Nogameormodfileregistersthismodel"
+pub const UNKNOWN_ORIGIN_TEXT: str = "Source unknown"
+pub const UNKNOWN_ORIGIN_TOOLTIP: str = "No game or mod file registers this model"
 
-pub fn Origin.filter(origin: Origin) -> OriginFilter { sys.missing() }
-pub fn Origin.source_text(origin: Origin) -> (view str, Option<str>) from { origin } { sys.missing() }
-pub fn RefusalKind.label(move refusal_kind: RefusalKind) -> view str from { refusal_kind } { sys.missing() }
-pub fn RefusalKind.picker_text(move refusal_kind: RefusalKind) -> view str from { refusal_kind } { sys.missing() }
-pub fn AircraftEntry.also_titles(aircraft_entry: AircraftEntry) -> [str] from { aircraft_entry } { sys.missing() }
-pub fn CatalogueIndex.new(version: PresentationVersion, entries: Vec<AircraftEntry>, available_origins: Vec<Origin>, warnings: Vec<str>) -> CatalogueIndex { sys.missing() }
-pub fn CatalogueIndex.version(catalogue_index: CatalogueIndex) -> view PresentationVersion from { catalogue_index } { sys.missing() }
-pub fn CatalogueIndex.len(catalogue_index: CatalogueIndex) -> u64 { sys.missing() }
-pub fn CatalogueIndex.is_empty(catalogue_index: CatalogueIndex) -> bool { sys.missing() }
-pub fn CatalogueIndex.origins(catalogue_index: CatalogueIndex) -> [Origin] from { catalogue_index } { sys.missing() }
-pub fn CatalogueIndex.warnings(catalogue_index: CatalogueIndex) -> [str] from { catalogue_index } { sys.missing() }
-pub fn CatalogueIndex.entry_by_name(catalogue_index: CatalogueIndex, name: str) -> Option<view AircraftEntry> from { catalogue_index, name } { sys.missing() }
-pub fn CatalogueIndex.entries(catalogue_index: CatalogueIndex) -> Vec<view AircraftEntry> from { catalogue_index } { sys.missing() }
-pub fn CatalogueIndex.page(catalogue_index: CatalogueIndex, query: CatalogueQuery) -> CataloguePage fails { content.Refused } { sys.missing() }
-pub fn CataloguePage.refused_count(catalogue_page: CataloguePage) -> u32 { sys.missing() }
-pub fn ArtSource.label(move art_source: ArtSource) -> view str from { art_source } { sys.missing() }
+/// The game is one source, whatever its DLC; each mod is one.
+priv fn Origin.same_tab(a: Origin, b: Origin) -> bool {
+    match a {
+        .Game { .. } => b is .Game { .. }
+        .Mod { id, .. } => if b is .Mod { id: other, .. } { id == other } else { false }
+    }
+}
+pub fn Origin.matches(origin: Origin, filter: OriginFilter) -> bool {
+    match origin {
+        .Game { .. } => filter is .Game
+        .Mod { id, .. } => match filter { .Modded => true, .Mod(wanted) => id == wanted, _ => false }
+    }
+}
+pub fn Origin.filter(origin: Origin) -> OriginFilter { match origin { .Game { .. } => .Game, .Mod { id, .. } => .Mod(id.clone()) } }
+/// The source's name, and a line that says more.
+pub fn Origin.source_text(origin: Origin) -> (str, Option<str>) {
+    match origin {
+        .Game { dlc } => ("Vanilla", if dlc is .Some(dlc) { .Some("From the $dlc DLC") } else { .None })
+        .Mod { name, .. } => (name.clone(), .None)
+    }
+}
+
+pub fn RefusalKind.label(kind: RefusalKind) -> str {
+    match kind {
+        .Unregistered => "not registered by any descriptor"
+        .Declaration => "a declaration it uses cannot be played"
+        .NoGeometry => "no geometry to draw"
+        .OutsideReplay => "installed mod, not in this replay"
+    }
+}
+pub fn RefusalKind.picker_text(kind: RefusalKind) -> str {
+    match kind {
+        .Declaration => "Can’t be flown: BattlePlan can’t read this model."
+        .Unregistered => "Can’t be flown: its 3D model is missing."
+        .NoGeometry => "Can’t be flown: its 3D model is missing."
+        .OutsideReplay => "Not in this replay’s mod stack"
+    }
+}
+
+pub fn AircraftEntry.is_flyable(entry: AircraftEntry) -> bool { entry.refusal is .None }
+priv fn AircraftEntry.is_from(entry: AircraftEntry, origin: Origin) -> bool { if entry.origin is .Some(known) { known.same_tab(origin) } else { false } }
+priv fn AircraftEntry.matches_origin(entry: AircraftEntry, filter: OriginFilter) -> bool { if entry.origin is .Some(known) { known.matches(filter) } else { filter is .Unknown } }
+/// The titles besides the one that is shown.
+pub fn AircraftEntry.also_titles(entry: AircraftEntry) -> [str] from { entry } { if entry.titles.len() > 1 { entry.titles[1..] } else { entry.titles[..0] } }
+
+pub fn CatalogueIndex.new(version: PresentationVersion, move entries: Vec<AircraftEntry>, available_origins: [Origin], warnings: [str]) -> CatalogueIndex {
+    let keyed: Vec<(bool, str, ListedEntry)> = []
+    for entry in move entries {
+        let shown = if entry.titles.len() > 0 { entry.titles[0].clone() } else { readable_name(entry.name) }
+        keyed.push((entry.refusal is .Some(_), game.text.lower(shown), ListedEntry { search: search_text(entry), entry }))
+    }
+    keyed.sort_by { a, b => by_shown(a.0, a.1, a.2.entry.name, b.0, b.1, b.2.entry.name) }
+    let listed: Vec<ListedEntry> = []
+    for one in move keyed {
+        let (_, _, entry) = move one
+        listed.push(entry)
+    }
+    let origins: Vec<Origin> = []
+    for origin in listed_origins(available_origins) {
+        for item in listed {
+            if item.entry.is_from(origin) {
+                origins.push(origin.clone())
+                break
+            }
+        }
+    }
+    let once: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for warning in warnings { if seen.insert(warning.clone()) { once.push(warning.clone()) } }
+    CatalogueIndex { version: version.clone(), entries: listed, origins, warnings: once }
+}
+priv fn by_shown(a_refused: bool, a: str, a_name: str, b_refused: bool, b: str, b_name: str) -> Ordering {
+    if a_refused != b_refused { return if a_refused { .Greater } else { .Less } }
+    if a != b { a.cmp(b) } else { a_name.cmp(b_name) }
+}
+pub fn CatalogueIndex.version(index: CatalogueIndex) -> view PresentationVersion from { index } { index.version }
+pub fn CatalogueIndex.len(index: CatalogueIndex) -> u64 { index.entries.len() }
+pub fn CatalogueIndex.is_empty(index: CatalogueIndex) -> bool { index.entries.is_empty() }
+pub fn CatalogueIndex.origins(index: CatalogueIndex) -> [Origin] from { index } { index.origins }
+pub fn CatalogueIndex.warnings(index: CatalogueIndex) -> [str] from { index } { index.warnings }
+pub fn CatalogueIndex.entry(index: CatalogueIndex, at: u64) -> view AircraftEntry from { index } { index.entries[at].entry }
+pub fn CatalogueIndex.entry_by_name(index: CatalogueIndex, name: str) -> Option<view AircraftEntry> from { index } {
+    for at in 0..index.entries.len() { if index.entries[at].entry.name == name { return .Some(index.entries[at].entry) } }
+    .None
+}
+
+/// A page of the entries that hold the words and come from the source. The counts are of all of them.
+pub fn CatalogueIndex.page(index: CatalogueIndex, query: CatalogueQuery) -> CataloguePage fails { content.Refused } {
+    if query.count == 0 { fail content.Refused { why: "An aircraft catalogue page needs at least one entry" } }
+    let trimmed: view str = game.text.trim(query.query)
+    let needle = game.text.lower(trimmed)
+    let found: Vec<u64> = []
+    for at in 0..index.entries.len() { if needle.is_empty() || index.entries[at].search.contains(needle) { found.push(at) } }
+    let origins: Vec<OriginCount> = []
+    for origin in index.origins {
+        let of_it: u64 = 0
+        for at in found { if index.entries[at].entry.is_from(origin) { of_it += 1 } }
+        origins.push(OriginCount { origin: origin.clone(), count: counted(of_it) })
+    }
+    let matching: Vec<u64> = []
+    for at in found {
+        let wanted = if query.origin is .Some(filter) { index.entries[at].entry.matches_origin(filter) } else { true }
+        if wanted { matching.push(at) }
+    }
+    let refused: u64 = 0
+    let refusals: Vec<RefusalCount> = []
+    for kind in [RefusalKind.Unregistered, RefusalKind.Declaration, RefusalKind.NoGeometry, RefusalKind.OutsideReplay] {
+        let of_it: u64 = 0
+        for at in matching { if index.entries[at].entry.refusal is .Some(refusal) && refusal.kind == kind { of_it += 1 } else {} }
+        if of_it > 0 { refusals.push(RefusalCount { kind, label: kind.label(), count: counted(of_it) }) }
+        refused += of_it
+    }
+    let entries: Vec<AircraftEntry> = []
+    let first = std.num.min(query.first.to_u64(), matching.len())
+    for at in matching[first..std.num.min(first + query.count.to_u64(), matching.len())] { entries.push(index.entries[at].entry.clone()) }
+    CataloguePage {
+        version: index.version.clone()
+        art_source: .CurrentInstallation
+        matching: counted(matching.len())
+        found: counted(found.len())
+        flyable: counted(matching.len() - refused)
+        first: query.first
+        entries
+        refusals
+        origins
+        warnings: index.warnings.clone()
+    }
+}
+priv fn counted(n: u64) -> u32 { if n > std.u32.MAX.to_u64() { std.u32.MAX } else { n.to_u32() } }
+pub fn CataloguePage.refused_count(page: CataloguePage) -> u32 { page.matching.saturating_sub(page.flyable) }
+pub fn ArtSource.label(source: ArtSource) -> str { match source { .CurrentInstallation => "Current game installation" } }
+
+/// A model's name as words, without the endings that every model has.
+priv fn readable_name(name: str) -> str {
+    let end = name.len()
+    let cut = true
+    while cut {
+        cut = false
+        let base = std.text.ascii_lower_str(name[..end])
+        for suffix in ["_entity", "-entity", "_mesh", "-mesh"] {
+            if !cut && base.ends_with(suffix) {
+                end -= suffix.len()
+                cut = true
+            }
+        }
+    }
+    let spaced = name[..end].replace("_", " ").replace("-", " ").replace(".", " ")
+    let out = ""
+    let words = game.text.words(spaced)
+    for at in 0..words.len() {
+        if at > 0 { out.push(" ") }
+        out.push(words[at])
+    }
+    out
+}
+pub fn model_label(name: str) -> str {
+    let words = readable_name(name)
+    if words.is_empty() { return "Model" }
+    let at: u64 = 1
+    while !words.is_char_boundary(at) { at += 1 }
+    "${game.text.upper(words[..at])}${words[at..]}"
+}
+pub fn primary_label(name: str, titles: [str]) -> str { if titles.len() > 0 { titles[0].clone() } else { model_label(name) } }
+
+priv fn is_country_tag(value: str) -> bool {
+    if value.len() != 3 { return false }
+    for byte in std.bytes.of_str(value) { if !(byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9') { return false } }
+    true
+}
+/// The country in a name the game would look for, otherwise the one whose pool holds the model.
+pub fn country_tag(references: [Reference]) -> Option<str> {
+    for reference in references { if reference is .Ladder { prefix: .Some(prefix), .. } && is_country_tag(prefix) { return .Some(prefix.clone()) } else {} }
+    for reference in references { if reference is .Pool { bucket, .. } && is_country_tag(bucket) { return .Some(bucket.clone()) } else {} }
+    .None
+}
+
+priv fn search_text(entry: AircraftEntry) -> str {
+    let text = "${entry.name}\n${readable_name(entry.name)}\n${std.text.join(entry.titles, " / ")}"
+    for variant in entry.variants { push_line(mut text, variant) }
+    for reference in entry.references {
+        match reference {
+            .Pool { bucket, equipment, .. } => {
+                push_line(mut text, bucket)
+                push_line(mut text, equipment)
+            }
+            .Ladder { key, prefix } => {
+                push_line(mut text, key)
+                push_line(mut text, prefix ?? "")
+            }
+            .Design { equipment } => push_line(mut text, equipment)
+            .CloneOf { of } => push_line(mut text, of)
+            .ClonedBy { by } => push_line(mut text, by)
+        }
+    }
+    game.text.lower(text)
+}
+priv fn push_line(mut text: str, line: str) {
+    text.push("\n")
+    text.push(line)
+}
+
+/// Of the sources of a model's files a mod's comes first, then a DLC's.
+pub fn pick_origin(origins: [Origin]) -> Option<Origin> {
+    for origin in origins { if origin is .Mod { .. } { return .Some(origin.clone()) } }
+    for origin in origins { if origin is .Game { dlc: .Some(_) } { return .Some(origin.clone()) } }
+    if origins.len() > 0 { .Some(origins[0].clone()) } else { .None }
+}
+/// The sources to choose from: the game once, then every mod once.
+priv fn listed_origins(layer_origins: [Origin]) -> Vec<Origin> {
+    let listed: Vec<Origin> = []
+    for origin in layer_origins { if origin is .Game { .. } && listed.is_empty() { listed.push(.Game { dlc: .None }) } }
+    for origin in layer_origins {
+        let known = false
+        for own in listed { known = known || own.same_tab(origin) }
+        if !known { listed.push(origin.clone()) }
+    }
+    listed
+}
+
+/// The game's name of a language without its mark.
+pub fn normalize_language(language: str) -> str {
+    let trimmed: view str = game.text.trim(language)
+    let from: u64 = if trimmed.starts_with("l_") { 2 } else { 0 }
+    if from == trimmed.len() { "english" } else { trimmed[from..] }
+}
