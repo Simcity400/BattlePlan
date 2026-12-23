@@ -54,6 +54,12 @@ struct PoolMetadata { owner: u64, definition: u64, type_index: i32, subunit_inde
 /// The game's list of kinds of plane, read once when the first pool wants it.
 pub struct PoolDatabase { priv kinds: Option<Result<engine.army.SubUnitDefinitionDatabase, engine.memory.Refused>> = .None }
 
+fn PoolDatabase.read(mut database: PoolDatabase) -> engine.army.SubUnitDefinitionDatabase needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if database.kinds is .None { database.kinds = .Some(try engine.army.SubUnitDefinitionDatabase.read()) }
+    let .Some(kept) = database.kinds else { return refused("")? }
+    settled(kept)?
+}
+
 fn pool_metadata(observed: PoolObservation, countries: engine.country.CountryReader, mut resolved: Resolved, mut database: PoolDatabase) -> PoolMetadata needs { engine.memory.Game } fails { engine.memory.Refused } {
     let unreadable = "carrier air-base field unreadable"
     let pool: engine.memory.Object<engine.parts.AirWingPool> = engine.memory.Object { address: observed.pointer }
@@ -74,9 +80,7 @@ priv const PLANE_TYPE_INDEX: engine.memory.Field<engine.army.SubUnitDefinition, 
 /// Which entry of the game's list a definition is, 0 for the one that stands for none.
 priv fn kind_of_plane(definition: engine.memory.Object<engine.army.SubUnitDefinition>, mut database: PoolDatabase) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let (token, is_real) = definition_header(definition)?
-    if database.kinds is .None { database.kinds = .Some(try engine.army.SubUnitDefinitionDatabase.read()) }
-    let .Some(kept) = database.kinds else { return 0 }
-    let kinds = settled(kept)?
+    let kinds = database.read()?
     if is_real {
         let index: i32 = field(definition, engine.memory.Field<engine.army.SubUnitDefinition, i32> { offset: exe.sites.after_strength(engine.army.SubUnitDefinition.DATABASE_INDEX.offset) }, NO_CARRIER_FIELD)?
         let entry = kinds.entry(index)?
