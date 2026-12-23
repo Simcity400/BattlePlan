@@ -1288,7 +1288,8 @@ impl Recorder {
             }
         };
         let automatic = settings.record_every_campaign;
-        let opening = loaded.as_ref().map(|loaded| {
+        let playing = loaded.as_ref().filter(|_| !probe.is_some_and(Probe::at_the_main_menu));
+        let opening = playing.map(|loaded| {
             let recording = targets::recording(&target, &loaded.campaign);
             let bytes = recording
                 .as_ref()

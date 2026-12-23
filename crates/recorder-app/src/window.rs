@@ -61,7 +61,7 @@ impl Gpu {
         self.surface.configure(&self.device, &self.config);
     }
 
-    fn paint(&mut self, window: &Window, ctx: &egui::Context, mut output: egui::FullOutput, background: egui::Color32) {
+    fn paint(&mut self, window: &Window, ctx: &egui::Context, mut output: egui::FullOutput, background: egui::Color32) -> bool {
         for (id, deltas) in &output.textures_delta.set {
             for delta in deltas {
                 self.renderer.update_texture(&self.device, &self.queue, *id, delta);
@@ -73,13 +73,9 @@ impl Gpu {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                ctx.request_repaint();
-                return;
+                return false;
             }
-            _ => {
-                ctx.request_repaint();
-                return;
-            }
+            _ => return false,
         };
         let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: output.pixels_per_point };
@@ -109,6 +105,7 @@ impl Gpu {
         for id in &freed {
             self.renderer.free_texture(id);
         }
+        true
     }
 }
 
@@ -233,12 +230,12 @@ impl PanelWindow {
         let delay = output.viewport_output.get(&egui::ViewportId::ROOT).map(|viewport| viewport.repaint_delay);
         self.state.handle_platform_output(&self.window, output.platform_output.clone());
         let background = self.kit.background();
-        self.gpu.paint(&self.window, &self.ctx, output, background);
+        let painted = self.gpu.paint(&self.window, &self.ctx, output, background);
         let resized = ((used - self.height).abs() >= 1.0).then(|| {
             self.height = used;
             used
         });
-        (out, resized, delay)
+        (out, resized, if painted { delay } else { Some(std::time::Duration::ZERO) })
     }
 
     pub fn place(&self, placement: Option<Placement>) {
