@@ -30,3 +30,4 @@ pub fn Faction.count(game_state: u64) -> FactionNameWalk needs { engine.memory.G
 pub fn Faction.count_advisors(game_state: u64) -> FactionNameWalk needs { engine.memory.Game } { sys.missing() }
 pub fn Faction.manpower_into(faction: u64, mut output: Vec<ManpowerContribution>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
 pub fn Faction.walk_advisors(game_state: u64, mut output: Vec<AdvisorRow>, mut bytes: Vec<u8>) -> FactionNameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn Faction.identity(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
