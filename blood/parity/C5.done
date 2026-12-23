@@ -71,11 +71,16 @@ tables/province_area.blood: 1 of 1 lines "areas" of content
 tables/table_access.blood: 9552 of 9610 lines "key" of pure
 aircraft/aircraft.blood: 1091 of 2834 lines "recorded entry" of aircraft
 aircraft/model.blood: 1920 of 1920 lines "page" of pure
-7 were not: the cases did not reach units/unit_path, units/naval_path, units/abilities, units/state_categories, graphics/gfx,
-graphics/context and raids/reader's upper bounds, or settings/map_display's limit of the texture quality (the value for unit_path changed
-nothing). The cases were extended and other values chosen; the Rust side's answers now hold what the wrong values change for all
-but unit_path (68 lines with the distance of harbours without a way, 65 states where the coast decides, 6 refused qualities). The copy was
-not built again, because the lead asked for a free computer: `compare.py --wrong-tree COPY`, build there, `compare.py --wrong`.
+graphics/gfx.blood: 810 of 33187 lines of sprites (--wrong looked at another part of the line and said MISSED; it looks at the right one now)
+All stood in one program, so two pairs can't be told apart: selected and area (the same kind of line), equipment_graphics and limits.
+7 were not found, because no case reached the place or the value changed nothing: units/unit_path, units/naval_path, units/abilities,
+units/state_categories, graphics/context, raids/reader, settings/map_display. The cases were extended and other values chosen. The Rust
+side's answers now hold what six of the wrong values change (68 lines with the distance of harbours without a way, 65 states where the
+coast decides, 22 sprites of abilities, 13 colours, a raid with upper bounds, 6 refused qualities); unit_path is not shown. The copy
+was not built again, because the lead asked for a free computer: `compare.py --wrong-tree COPY`, build there, `compare.py --wrong`.
+
+LINT
+Two warnings `redundant_self_copy` stay in equipment_graphics.blood: the compiler refuses the lines without the copy.
 
 TESTS
 The Rust crates of the unit have no unit tests.
