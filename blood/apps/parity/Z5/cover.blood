@@ -1,0 +1,126 @@
+/// Which terrain blocks a camera draws, and how coarse each is.
+namespace z5
+
+/// Map pixels along one side of the finest block, and the cells along one side of any block.
+pub const SIDE: u32 = 64
+const TERRAIN_TOP: f32 = 25.5
+const OBJECT_TOP: f32 = 70.0
+/// Beyond each distance a block may be twice as coarse again.
+const COARSER_BEYOND: [f32; 4] = [150.0, 350.0, 750.0, 1600.0]
+
+@derive(Copy, Eq)
+pub struct TerrainBlock {
+    x: u32
+    z: u32
+    step: u32
+    /// Whether the neighbour to the south, north, west and east is coarser, so this edge must follow it.
+    snap: [bool; 4]
+}
+
+priv fn outside(plane: [f32; 4], low: [f32; 3], high: [f32; 3]) -> bool {
+    let x = if plane[0] > 0.0 { high[0] } else { low[0] }
+    let y = if plane[1] > 0.0 { high[1] } else { low[1] }
+    let z = if plane[2] > 0.0 { high[2] } else { low[2] }
+    plane[0] * x + plane[1] * y + plane[2] * z + plane[3] < 0.0
+}
+
+priv fn seen(planes: [[f32; 4]; 6], low: [f32; 3], high: [f32; 3]) -> bool {
+    for plane in planes { if outside(plane, low, high) { return false } }
+    true
+}
+
+/// How far east each visible copy of the map stands: itself first, then outward, west before east.
+pub fn copies(camera: Camera, size: [u32; 2], map: [u32; 2]) -> Vec<f32> needs { CMath } {
+    let planes = planes(camera.view_projection(size))
+    let width = map[0].to_f32()
+    let .Some(reach) = camera.reach(size, 0.0, OBJECT_TOP) else { return [0.0] }
+    let first = (reach[0] / width).floor().to_i32()
+    let last = std.num.max((reach[1] / width).ceil().to_i32() - 1, first)
+    let out: Vec<f32> = []
+    for away in 0..=std.num.max(first.abs(), last.abs()) {
+        for copy in [-away, away] {
+            let offset = copy.to_f32() * width
+            if (away > 0 || out.is_empty()) && (copy == 0 || copy >= first && copy <= last) && seen(planes, [offset, 0.0, 0.0], [width + offset, OBJECT_TOP, map[1].to_f32()]) { out.push(offset) }
+        }
+    }
+    if out.is_empty() { [0.0] } else { out }
+}
+
+priv fn square(x: f32) -> f32 { x * x }
+priv fn nearest_square(low: f32, high: f32, eye: f32) -> f32 { square(low - eye).min(square(high - eye)) }
+
+/// The least squared distance from the eye to each finest block, then to each group of 2x2, 4x4 and so on.
+priv fn distances(columns: u64, rows: u64, eye: [f32; 3], copies: Vec<f32>, levels: u64) -> Vec<Vec<f32>> {
+    let side = SIDE.to_f32()
+    let high = TERRAIN_TOP - eye[1]
+    let finest: Vec<f32> = []
+    for row in 0..rows {
+        let z = row.to_f32() * side
+        let along = nearest_square(z, z + side, eye[2])
+        for column in 0..columns {
+            let x = column.to_f32() * side
+            let across = std.f32.MAX
+            for offset in copies { across = across.min(nearest_square(x + offset, x + side + offset, eye[0])) }
+            finest.push(across + along + high * high)
+        }
+    }
+    let pyramid: Vec<Vec<f32>> = [move finest]
+    let wide = columns
+    for level in 1..=levels {
+        let coarser_wide = (wide + 1) / 2
+        let tall = pyramid[level - 1].len() / wide
+        let least = Vec.filled(coarser_wide * ((tall + 1) / 2), std.f32.MAX)
+        for at in 0..pyramid[level - 1].len() {
+            let group = at / wide / 2 * coarser_wide + at % wide / 2
+            least[group] = least[group].min(pyramid[level - 1][at])
+        }
+        pyramid.push(move least)
+        wide = coarser_wide
+    }
+    pyramid
+}
+
+/// How many times coarser than the finest a block may get when the map is `count` blocks along a side.
+priv fn levels(count: u64) -> u64 { if count % 16 == 0 { 4 } else if count % 8 == 0 { 3 } else if count % 4 == 0 { 2 } else { 1 } }
+
+/// How many times each finest block's place is halved in detail.
+priv fn detail(columns: u64, rows: u64, eye: [f32; 3], copies: Vec<f32>) -> Vec<u32> {
+    let deepest = std.num.min(levels(columns), levels(rows))
+    let pyramid = distances(columns, rows, eye, copies, deepest)
+    let out: Vec<u32> = []
+    for at in 0..rows * columns {
+        let (row, column) = (at / columns, at % columns)
+        let chosen: u32 = 0
+        for level in 1..=deepest {
+            let wide = (columns + (1u64 << level) - 1) >> level
+            if pyramid[level][(row >> level) * wide + (column >> level)] > square(COARSER_BEYOND[level - 1]) { chosen = level.to_u32() }
+        }
+        out.push(chosen)
+    }
+    out
+}
+
+/// The blocks one copy of the map draws, finest first.
+pub fn cover(camera: Camera, size: [u32; 2], map: [u32; 2], offset: f32) -> Vec<TerrainBlock> needs { CMath } {
+    let planes = planes(camera.view_projection(size))
+    let (columns, rows) = ((map[0] / SIDE).to_u64(), (map[1] / SIDE).to_u64())
+    let detail = detail(columns, rows, camera.eye, copies(camera, size, map))
+    let out: Vec<TerrainBlock> = []
+    for at in 0..rows * columns {
+        let (row, column, level) = (at / columns, at % columns, detail[at])
+        let span = 1u64 << level
+        if row % span != 0 || column % span != 0 { continue }
+        let (x, z, step) = (column.to_u32() * SIDE, row.to_u32() * SIDE, span.to_u32())
+        let low: [f32; 3] = [x.to_f32() + offset, 0.0, z.to_f32()]
+        let high: [f32; 3] = [std.num.min(x + SIDE * step, map[0]).to_f32() + offset, TERRAIN_TOP, std.num.min(z + SIDE * step, map[1]).to_f32()]
+        if !seen(planes, low, high) { continue }
+        out.push(TerrainBlock { x, z, step, snap: [
+            row >= span && detail[at - span * columns] > level
+            row + span + 1 < rows && detail[at + span * columns] > level
+            column >= span && detail[at - span] > level
+            column + span + 1 < columns && detail[at + span] > level
+        ] })
+    }
+    out.sort_by { a, b => a.step.cmp(b.step) }
+    out
+}
