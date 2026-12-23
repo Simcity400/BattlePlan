@@ -59,6 +59,14 @@ class Joined(unittest.TestCase):
         join.join(self.packages)
         self.assertFalse(out.exists())
 
+    def test_a_joined_file_that_somebody_wrote_by_hand_is_kept(self):
+        self.piece("collector/native/hooks.def", "HOOK(batch, CLOCK, (u64))")
+        for pieces in ([], ["HOOK(hourly, CLOCK, (u64))"]):
+            if pieces:
+                self.piece("collector/core/hooks.def", *pieces)
+            self.assertIn("collector/native/hooks.def is written by hand", self.refusal())
+            self.assertEqual((self.packages / "collector/native/hooks.def").read_text(encoding="utf-8"), "HOOK(batch, CLOCK, (u64))\n")
+
     def test_wrong_pieces_are_refused_with_their_place(self):
         for name, lines, said in [
             ("collector/a/slots.txt", ["batchesSeen what"], "collector/a/slots.txt:1"),
