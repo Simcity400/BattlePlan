@@ -57,7 +57,7 @@ priv fn groupings(mut r: Draws, mut o: str, world: game.model.war_overview.World
         let named = try world.representative(one.blob, one.pairs, mut orders)
         o.push("blob ${p(one.blob.first)} ${p(one.blob.second)} ${p(one.pairs)} ${p(named)} ${p([(order.first, order.second, order_number(order.order)) for order in orders])}\n")
     }
-    let recorded = r.maybe({ mut r => view })
+    let recorded = r.maybe({ mut _r => view })
     let allied = try world.allied(view, recorded, r.below(count.to_u64()).to_u32())
     o.push("allied ${p(allied)} ${p(world.same_faction(view, 1))} ${p(try world.score(view))}\n")
 }
@@ -111,8 +111,8 @@ priv fn naming(mut r: Draws, mut o: str) {
     let goal = game.model.war_overview.WarGoal { resolved, type_token: 1, state_count, first_state: 9, country_count, first_country: r.below(2).to_u32() }
     let country: Option<u32> = match goal.country() { .None => .None, .Some(.Reserved) => .Some(0), .Some(.Raw(raw)) => .Some(raw + 1) }
     o.push("goal ${p(goal.names())} ${p(goal.state())} ${p(country)}\n")
-    let state = r.maybe({ mut r => "e" })
-    let names = game.model.war_overview.NameArguments { first: "a", second: "b", first_country: "c", second_country: "d", state, country: r.maybe({ mut r => ("f", "g") }) }
+    let state = r.maybe({ mut _r => "e" })
+    let names = game.model.war_overview.NameArguments { first: "a", second: "b", first_country: "c", second_country: "d", state, country: r.maybe({ mut _r => ("f", "g") }) }
     o.push("arguments ${p([(one.name.clone(), one.text.clone()) for one in names.pairs()])}\n")
 }
 
@@ -246,8 +246,8 @@ priv fn transitions(mut r: Draws, mut o: str) {
         let events = game.model.war_transitions.capitulations(mut told, 3, rows)
         o.push("gave up ${p([(event.hour, event.country) for event in events])}\n")
     }
-    let attacking = r.maybe({ mut r => 1u8 }) is .Some(_)
-    let defending = r.maybe({ mut r => 1u8 }) is .Some(_)
+    let attacking = r.maybe({ mut _r => 1u8 }) is .Some(_)
+    let defending = r.maybe({ mut _r => 1u8 }) is .Some(_)
     let missing = game.model.war_transitions.war_start_missing(attacking, defending)
     let from = r.below(9).to_i32()
     let ongoing = game.model.war_transitions.relation_ongoing(from, r.below(9).to_i32(), 5)

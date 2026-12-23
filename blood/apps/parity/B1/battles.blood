@@ -100,7 +100,7 @@ priv fn sinkings(mut r: Draws, mut o: str) {
     let live = r.many(3, { mut r =>
         let first_hour = r.below(20).to_i32()
         let last_hour = first_hour + r.below(12).to_i32()
-        game.model.battle_link.LiveIncarnation { first_hour, last_hour, deletion_hour: r.maybe({ mut r => last_hour + 1 }) }
+        game.model.battle_link.LiveIncarnation { first_hour, last_hour, deletion_hour: r.maybe({ mut _r => last_hour + 1 }) }
     })
     let results = r.many(3, { mut r =>
         let start_hour = r.below(20).to_i32()
@@ -237,14 +237,14 @@ priv fn land_battle(mut r: Draws, mut o: str) {
         let second = entries(mut r)
         game.model.land_battle.LossRead { hour: at, terminal, manpower, ic_fixed5, equipment: [first, second] }
     })
-    let result_only_hour = r.maybe({ mut r => 3i32 })
+    let result_only_hour = r.maybe({ mut _r => 3i32 })
     let end_hour = r.maybe({ mut r => r.below(50).to_i32() })
     let end_seen = r.one_in(2)
     let result_missing = r.maybe({ mut r => r.word() })
     let final_countries = two_slots(mut r)
     let final_countries_unknown = two_flags(mut r)
-    let peak_first = r.maybe({ mut r => 5u32 })
-    let peak_second = r.maybe({ mut r => 6u32 })
+    let peak_first = r.maybe({ mut _r => 5u32 })
+    let peak_second = r.maybe({ mut _r => 6u32 })
     let men_missing = r.maybe({ mut r => r.word() })
     let ic_missing = r.maybe({ mut r => r.word() })
     let course = game.model.land_battle.LandBattleCourse {

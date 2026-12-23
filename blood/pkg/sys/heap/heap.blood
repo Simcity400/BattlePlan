@@ -2,8 +2,10 @@
 namespace sys.heap
 
 pub shareable extern service Native {
+    /// 0 before Windows 11.
     fn committed() -> u64 = "sys_heap_committed"
     fn compact() -> i32 = "sys_heap_compact"
+    /// Read from the mark at byte 16 that only the newer heap has.
     fn is_segmented() -> i32 = "sys_heap_segmented"
 }
 
@@ -16,7 +18,8 @@ pub struct Collecting { priv last: Option<u64> }
 pub fn Collecting.new() -> Collecting { Collecting { last: .None } }
 pub fn Collecting.collect(mut collecting: Collecting) needs { Native, std.sys.Clock } {
     let now = std.sys.Clock.now()
-    if collecting.last is .Some(last) && now < last + 250_000_000 { return }
+    let held = if collecting.last is .Some(last) { now < last + 250_000_000 } else { false }
+    if held { return }
     collecting.last = .Some(now)
     return_freed()
 }
