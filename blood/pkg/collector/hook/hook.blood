@@ -1,0 +1,238 @@
+/// Builds hooks: a patch for the site, a relay close to it and, where the kind has one, a callable
+/// form of what the patch replaces.
+namespace collector.hook
+
+@derive(Copy, Eq)
+@repr(u32)
+pub enum Kind { Inline, CountedInline, PushFrame, Call, CountedCall, IndirectCall, Tap }
+
+/// Where a hook leads: the code the site reaches, the assembly around it whose passage `counter`
+/// counts, and for a tap the word its observer gets.
+@repr(C)
+@derive(Copy)
+pub struct Landing {
+    pub entry: u64
+    pub stub: u64
+    pub stub_end: u64
+    pub counter: u64
+    pub tag: u64
+}
+
+@repr(C)
+pub struct Hook {
+    site: u64
+    original: [u8; 16]
+    patch: [u8; 16]
+    /// How many bytes the patch changes, and how many must be as expected before each change.
+    changed: u64
+    checked: u64
+    /// The relay page and everything callable in it.
+    page: u64
+    /// Unwind data registered with Windows, or 0.
+    table: u64
+    /// A tap's bridge, or the stub of a counted hook.
+    stub: u64
+    stub_end: u64
+    /// Counts the calls between entry and return, or 0.
+    counter: u64
+    published: bool
+    /// What it was before the swap under way.
+    was_published: bool
+    /// The site's bytes changed without a proof that every core sees them.
+    unproved: bool
+    protection: u32
+    kind: Kind
+}
+
+priv const MOVED: u64 = 32
+priv const FRAME_UNWIND: u64 = 64
+priv const FRAME_TABLE: u64 = 80
+
+pub fn kind_of(code: u32) -> Kind fails { Refused } {
+    match code {
+        0 => .Inline
+        1 => .CountedInline
+        2 => .PushFrame
+        3 => .Call
+        4 => .CountedCall
+        5 => .IndirectCall
+        6 => .Tap
+        _ => fail Refused { why: "no such kind of hook" }
+    }
+}
+
+priv fn is_counted(kind: Kind) -> bool { kind == .CountedInline || kind == .CountedCall || kind == .IndirectCall || kind == .Tap }
+
+/// `push rbx; push r15; sub rsp, n; mov rax, [rdx]`, the one prologue that needs unwind data.
+priv fn check_frame(code: [u8; 16]) fails { Refused } {
+    let known = code[..7].eq([0x40, 0x53, 0x41, 0x57, 0x48, 0x83, 0xec]) && code[8..11].eq([0x48, 0x8b, 0x02])
+    if !known || code[7] < 8 || code[7] > 120 || code[7] % 8 != 0 { fail Refused { why: "not the prologue a push-frame hook knows" } }
+}
+
+priv fn check_site(kind: Kind, code: [u8; 16], landing: Landing) fails { Refused } {
+    if kind == .PushFrame { check_frame(code)? }
+    if (kind == .Call || kind == .CountedCall) && code[0] != 0xe8 { fail Refused { why: "a call hook needs a five-byte call" } }
+    if kind == .IndirectCall && !code[..2].eq([0xff, 0x90]) { fail Refused { why: "an indirect-call hook needs a six-byte call [rax+n]" } }
+    // The collector's own shells count each call in the thread's record, so they need no counter here (`Passages`).
+    if (kind == .CountedInline || kind == .CountedCall) && landing.counter == 0 { fail Refused { why: "a counted hook needs its counter" } }
+    if is_counted(kind) && kind != .Tap && (landing.entry < landing.stub || landing.entry >= landing.stub_end) {
+        fail Refused { why: "a counted hook must enter through its own stub" }
+    }
+}
+
+/// The prologue, a jump behind it and unwind data for every step in between.
+priv fn frame_page(mut page: std.bytes.Bytes, code: [u8; 16], site: u64) {
+    page.push_bytes(code[..8])
+    page.push_bytes([0x48, 0xb8])
+    page.push_u64_le(site + 8)
+    page.push_bytes([0xff, 0xe0])
+    let end = page.len()
+    page.resize(FRAME_UNWIND, 0)
+    page.push_bytes([1, 8, 3, 0, 8, (code[7] / 8 - 1) << 4 | 2, 4, 0xf0, 2, 0x30, 0, 0])
+    page.resize(FRAME_TABLE, 0)
+    page.push_u32_le(MOVED.to_u32())
+    page.push_u32_le(end.to_u32())
+    page.push_u32_le(FRAME_UNWIND.to_u32())
+}
+
+/// The relay to `entry`, followed by the replaced instructions for the kinds that call them.
+priv fn relay_page(kind: Kind, entry: u64, code: [u8; 16], checked: u64, site: u64, at: u64) -> std.bytes.Bytes fails { Refused } {
+    let page = std.bytes.Bytes.new()
+    push_jump(mut page, entry)
+    page.resize(MOVED, 0xcc)
+    match kind {
+        .Inline | .CountedInline => page.push_bytes(moved(code[..checked], site, at + MOVED)?)
+        .PushFrame => frame_page(mut page, code, site)
+        _ => {}
+    }
+    page
+}
+
+priv fn patch_for(kind: Kind, code: [u8; 16], distance: i32) -> ([u8; 16], u64) fails { Refused } {
+    if kind == .Tap {
+        let what = carried(code)?
+        return (tap_patch(code, what, distance)?, what.span())
+    }
+    let patch = code
+    patch[0] = if kind == .Inline || kind == .CountedInline || kind == .PushFrame { 0xe9 } else { 0xe8 }
+    std.bytes.store_u32_le_slice(mut patch, 1, distance.to_u32())
+    let changed: u64 = if kind == .PushFrame { 8 } else if kind == .IndirectCall { 6 } else { PATCH_BYTES }
+    for i in PATCH_BYTES..changed { patch[i] = 0x90 }
+    (patch, changed)
+}
+
+/// A tap that returns to a jump's target breaks the processor's own record of return addresses.
+priv fn check_shadow_stack() needs { Windows } fails { Refused } {
+    let flags: u32 = 0
+    if Windows.mitigation(CURRENT_PROCESS, SHADOW_STACK_POLICY, mut flags, 4) == 0 { fail refused_by_windows("the shadow-stack policy can't be read") }
+    if flags & 1 != 0 { fail Refused { why: "a jump tail can't be tapped while shadow stacks are on" } }
+}
+
+pub extern service Observers {
+    /// Writes the jump's target into the bridge's return slot, then calls the bound observer.
+    @c_symbol("hooks_jump_tail") priv fn jump_tail() -> std.ffi.CFn<u64>;
+}
+
+/// Writes a tap's bridge and returns where it starts.
+priv fn build_bridge(site: u64, code: [u8; 16], landing: Landing) -> u64 needs { Windows, Observers, std.Unsafe } fails { Refused } {
+    let what = carried(code)?
+    let target = what.target(code, site)
+    let at = if what == .NearStore { alloc_near(target, TAP_BYTES)? } else { alloc_anywhere(TAP_BYTES)? }
+    errdefer free_pages(at)
+    let plan = TapPlan { at, observer: landing.entry, tag: landing.tag, site, carried: what }
+    if what is .JumpTail(_) {
+        check_shadow_stack()?
+        let binding = std.ffi.MutPtr.from_raw<u64>(at + TAP_BINDING)
+        binding.write_at(0, landing.entry)
+        binding.write_at(1, landing.tag)
+        binding.write_at(2, target)
+        plan = TapPlan { observer: Observers.jump_tail().raw(), tag: at + TAP_BINDING, ..plan }
+    }
+    let page = tap_page(plan, code)?
+    write_bytes(at, page.bytes)
+    seal(at)?
+    register_functions(at + TAP_TABLE, page.functions, at)?
+    at
+}
+
+priv fn free_pages(at: u64) needs { Windows } { let _ = Windows.release(at, 0, RELEASE) }
+
+/// Frees generated code. Pages Windows won't forget stay mapped.
+priv fn drop_code(page: u64, table: u64) needs { Windows } {
+    if table != 0 && Windows.delete_functions(table) == 0 { return }
+    free_pages(page)
+}
+
+/// Builds a hook whose site still holds `code`, of which the first `checked` bytes were verified.
+priv fn build(kind: Kind, site: u64, code: [u8; 16], checked: u64, landing: Landing) -> Hook needs { Windows, Observers, std.Unsafe } fails { Refused } {
+    if checked < PATCH_BYTES || checked > 16 || site > std.u64.MAX - checked { fail Refused { why: "a hook needs 5 to 16 checked bytes" } }
+    check_site(kind, code, landing)?
+    let bridge: u64 = if kind == .Tap { build_bridge(site, code, landing)? } else { 0 }
+    errdefer drop_bridge(bridge)
+    let entry = if bridge != 0 { bridge } else { landing.entry }
+    let page = alloc_near(site, PAGE_BYTES)?
+    errdefer free_pages(page)
+    let (patch, changed) = patch_for(kind, code, near(site + PATCH_BYTES, page)?)?
+    if changed > checked { fail Refused { why: "the patch covers bytes nobody checked" } }
+    write_bytes(page, relay_page(kind, entry, code, checked, site, page)?)
+    seal(page)?
+    let table: u64 = if kind == .PushFrame { page + FRAME_TABLE } else { 0 }
+    if table != 0 { register_functions(table, 1, page)? }
+    let tapped = kind == .Tap
+    Hook {
+        site
+        original: code
+        patch
+        changed
+        // Taps lie so close together that one may start inside the 16 bytes that identified another.
+        checked: if tapped { changed } else { checked }
+        page
+        table
+        stub: if tapped { bridge } else { landing.stub }
+        stub_end: if tapped { bridge + PAGE_BYTES } else { landing.stub_end }
+        counter: if tapped { bridge + TAP_COUNTER } else { landing.counter }
+        published: false
+        was_published: false
+        unproved: false
+        protection: 0
+        kind
+    }
+}
+
+priv fn drop_bridge(bridge: u64) needs { Windows } { if bridge != 0 { drop_code(bridge, bridge + TAP_TABLE) } }
+
+/// What the C side and Windows do for this folder. Whoever places hooks provides it.
+pub bundle Machinery = { Windows, Guard, Observers }
+
+/// What the callback calls to run the function as if nothing were hooked.
+pub fn Hook.callable(h: Hook) -> u64 {
+    match h.kind {
+        .Inline | .CountedInline | .PushFrame => h.page + MOVED
+        .Call | .CountedCall => ((h.site + PATCH_BYTES).to_i64() + std.bytes.load_i32_le(h.original, 1).to_i64()).to_u64()
+        .IndirectCall | .Tap => 0
+    }
+}
+
+/// A hook that is built but not published.
+pub fn place(kind: Kind, site: u64, code: [u8; 16], checked: u64, landing: Landing) -> Hook needs { Machinery, std.Unsafe } fails { Refused } {
+    build(kind, site, code, checked, landing)?
+}
+/// Frees a restored hook. Answers false, and keeps everything, while the hook still owns its site.
+pub fn Hook.remove(h: Hook) -> bool needs { Machinery } { h.dismantle() }
+
+/// Where in the game the hook sits.
+pub fn Hook.at(h: Hook) -> u64 { h.site }
+
+/// The generated code a thread may stand in.
+pub fn Hook.code(h: Hook) -> Stretch { Stretch { begin: h.page, end: h.page + PAGE_BYTES } }
+pub fn Hook.bridge(h: Hook) -> Stretch { if h.kind == .Tap { Stretch { begin: h.stub, end: h.stub + PAGE_BYTES } } else { Stretch { begin: 0, end: 0 } } }
+
+pub fn Hook.owns_site(h: Hook) -> bool { h.published || h.unproved }
+
+/// Frees what the hook built. A hook that still owns its site keeps everything, for ever.
+pub fn Hook.dismantle(h: Hook) -> bool needs { Windows } {
+    if h.owns_site() { return false }
+    if h.kind == .Tap { drop_bridge(h.stub) }
+    drop_code(h.page, h.table)
+    true
+}

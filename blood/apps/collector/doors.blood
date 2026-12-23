@@ -1,0 +1,78 @@
+/// The doors into the DLL. C calls them, each behind its own back stop, and each provides what the code behind it needs.
+/// A door answers 0 when it trapped, and also when the code behind it failed and has said why. The doors of the hooks'
+/// callbacks are in `callbacks.blood`, which `tools/blood/join.py` writes from hooks.def.
+namespace collector_dll
+
+priv fn yes(done: bool) -> u32 { if done { 1 } else { 0 } }
+
+@export("core_begin")
+pub fn begin(module: u64, mut hooks: [collector.hook.Hook], hook_bytes: u64) -> u32 {
+    provide { std.Unsafe, std.mem.Arena, std.sys.SystemFs, std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.hook.Windows, collector.hook.Guard, collector.hook.Observers } {
+        yes(collector.core.begin(module, mut hooks, hook_bytes))
+    }
+}
+
+@export("core_look_for_unseen")
+pub fn look_for_unseen(hooks: [collector.hook.Hook], module: u64) -> u32 {
+    provide { std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.core.Win, collector.core.Core, collector.core.Rehearsal } {
+        yes(collector.core.look_for_unseen(hooks, module))
+    }
+}
+
+@export("core_tell")
+pub fn tell(has_ended: u32) -> u32 {
+    provide { std.sys.Clock.Live, collector.slots.Native, collector.core.Win, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.tell(has_ended != 0)) }
+}
+
+@export("core_take_out")
+pub fn take_out(mut hooks: [collector.hook.Hook], family: u32) -> u32 {
+    provide { std.sys.Clock.Live, collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.hook.Windows, collector.hook.Guard, collector.hook.Observers } {
+        yes(collector.core.take_out(mut hooks, family))
+    }
+}
+
+@export("core_write_end")
+pub fn write_end() -> u32 {
+    provide { collector.slots.Native, collector.core.Win, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.write_end()) }
+}
+
+@export("core_look_for_quiet")
+pub fn look_for_quiet(hooks: [collector.hook.Hook], module: u64) -> u32 {
+    provide { std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.hook.Windows, collector.hook.Guard, collector.hook.Observers } {
+        yes(collector.core.look_for_quiet(hooks, module))
+    }
+}
+
+@export("core_release")
+pub fn release(hooks: [collector.hook.Hook]) -> u32 {
+    provide { collector.slots.Native, collector.core.Core, collector.core.Rehearsal, collector.hook.Windows, collector.hook.Guard, collector.hook.Observers } { yes(collector.core.release(hooks)) }
+}
+
+/// One hour, behind the closed gate: on the reader's thread or, while the game is held, on its own.
+@export("core_read")
+pub fn read(capture: collector.core.Capture) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.core.Core, collector.core.Rehearsal } {
+        match collector.core.read(capture) {
+            .Failed => 0
+            .Staged => 1
+            .Unreadable => 2
+            .Nothing => 3
+        }
+    }
+}
+
+@export("core_write")
+pub fn write(frame: [u8]) -> u32 {
+    provide { collector.slots.Native, collector.core.Win, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.write(frame)) }
+}
+
+@export("core_escaped")
+pub fn escaped(call: collector.core.Call) -> u32 {
+    provide { collector.core.Core, collector.core.Rehearsal } { yes(collector.core.escaped(call)) }
+}
+
+/// While every other thread of the process stands still. `guard.c` starts them again if this traps.
+@export("hooks_held")
+pub fn act_held(mut hooks: [collector.hook.Hook], code: [collector.hook.Stretch], mut threads: [collector.hook.Thread], mut round: collector.hook.Round) -> collector.hook.Outcome {
+    provide { std.Unsafe, collector.hook.Windows, collector.hook.Passages } { collector.hook.act_held(mut hooks, code, mut threads, mut round) }
+}

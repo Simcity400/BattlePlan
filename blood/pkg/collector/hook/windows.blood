@@ -1,0 +1,79 @@
+/// The Windows calls the hooks need, and memory at addresses that belong to someone else.
+namespace collector.hook
+
+priv const PAGE_BYTES: u64 = 4096
+priv const COMMIT_AND_RESERVE: u32 = 0x3000
+priv const RELEASE: u32 = 0x8000
+priv const READ_WRITE: u32 = 0x04
+priv const EXECUTE_READ: u32 = 0x20
+priv const EXECUTE_READ_WRITE: u32 = 0x40
+priv const SHADOW_STACK_POLICY: u32 = 15
+priv const CURRENT_PROCESS: u64 = 0xffff_ffff_ffff_ffff
+priv const CURRENT_THREAD: u64 = 0xffff_ffff_ffff_fffe
+
+@repr(C)
+@align(16)
+priv struct Context { words: [u64; 154] }
+
+pub extern service Windows {
+    priv fn alloc(at: u64, size: u64, kind: u32, protection: u32) -> u64 = "VirtualAlloc";
+    priv fn release(at: u64, size: u64, kind: u32) -> i32 = "VirtualFree";
+    priv fn protect(at: u64, size: u64, protection: u32, mut previous: u32) -> i32 = "VirtualProtect";
+    priv fn flush(process: u64, at: u64, size: u64) -> i32 = "FlushInstructionCache";
+    priv fn last_error() -> u32 = "GetLastError";
+    priv fn add_functions(table: u64, count: u32, base: u64) -> u8 = "RtlAddFunctionTable";
+    priv fn delete_functions(table: u64) -> u8 = "RtlDeleteFunctionTable";
+    priv fn mitigation(process: u64, policy: u32, mut flags: u32, size: u64) -> i32 = "GetProcessMitigationPolicy";
+    priv fn thread_id() -> u32 = "GetCurrentThreadId";
+    priv fn next_thread(process: u64, thread: u64, access: u32, attributes: u32, flags: u32, mut next: u64) -> i32 = "NtGetNextThread";
+    priv fn id_of(thread: u64) -> u32 = "GetThreadId";
+    priv fn suspend(thread: u64) -> u32 = "SuspendThread";
+    priv fn resume(thread: u64) -> u32 = "ResumeThread";
+    priv fn context(thread: u64, mut context: Context) -> i32 = "GetThreadContext";
+    priv fn priority(thread: u64) -> i32 = "GetThreadPriority";
+    priv fn set_priority(thread: u64, priority: i32) -> i32 = "SetThreadPriority";
+    priv fn wait(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject";
+    priv fn close(handle: u64) -> i32 = "CloseHandle";
+}
+
+priv fn refused_by_windows(what: str) -> Refused needs { Windows } { Refused { why: "$what: Windows error ${Windows.last_error()}" } }
+
+priv fn write_bytes(at: u64, bytes: [u8]) needs { std.Unsafe } {
+    let to = std.ffi.MutPtr.from_raw<u8>(at)
+    for i in 0..bytes.len() { to.write_at(i, bytes[i]) }
+}
+
+/// The free memory closest to `site`, so a 32-bit distance reaches it.
+priv fn alloc_near(site: u64, size: u64) -> u64 needs { Windows } fails { Refused } {
+    let block: u64 = 0x10000
+    let home = site & ~(block - 1)
+    let distance = block
+    while distance < 0x7000_0000 {
+        if home > distance {
+            let below = Windows.alloc(home - distance, size, COMMIT_AND_RESERVE, READ_WRITE)
+            if below != 0 { return below }
+        }
+        let above = Windows.alloc(home + distance, size, COMMIT_AND_RESERVE, READ_WRITE)
+        if above != 0 { return above }
+        distance += block
+    }
+    fail Refused { why: "no free memory near the site" }
+}
+
+priv fn alloc_anywhere(size: u64) -> u64 needs { Windows } fails { Refused } {
+    let at = Windows.alloc(0, size, COMMIT_AND_RESERVE, READ_WRITE)
+    if at == 0 { fail refused_by_windows("no memory") }
+    at
+}
+
+/// Makes one written page executable.
+priv fn seal(page: u64) needs { Windows } fails { Refused } {
+    let previous: u32 = 0
+    if Windows.protect(page, PAGE_BYTES, EXECUTE_READ, mut previous) == 0 { fail refused_by_windows("the page can't be made executable") }
+    if Windows.flush(CURRENT_PROCESS, page, PAGE_BYTES) == 0 { fail refused_by_windows("the page can't be flushed") }
+}
+
+/// Tells Windows how to unwind the generated code at `base`.
+priv fn register_functions(table: u64, count: u32, base: u64) needs { Windows } fails { Refused } {
+    if Windows.add_functions(table, count, base) == 0 { fail Refused { why: "Windows refused the unwind data" } }
+}

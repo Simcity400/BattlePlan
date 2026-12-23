@@ -1,0 +1,83 @@
+/// Moves the instructions a patch overwrites, so the original function can still be called.
+namespace collector.hook
+
+/// `jmp` or `call` with a 32-bit distance.
+priv const PATCH_BYTES: u64 = 5
+
+/// `jmp [rip+0]` with the target behind it: reaches any address and changes no register.
+priv fn push_jump(mut code: std.bytes.Bytes, target: u64) {
+    code.push_bytes([0xff, 0x25, 0, 0, 0, 0])
+    code.push_u64_le(target)
+}
+
+/// `call [rip+2]`, then a jump over the target behind it.
+priv fn push_call(mut code: std.bytes.Bytes, target: u64) {
+    code.push_bytes([0xff, 0x15, 2, 0, 0, 0, 0xeb, 8])
+    code.push_u64_le(target)
+}
+
+/// The opposite condition skips the long jump.
+priv fn push_branch(mut code: std.bytes.Bytes, condition: u8, target: u64) {
+    code.push_bytes([0x71 ^ condition, 14])
+    push_jump(mut code, target)
+}
+
+priv fn near(from: u64, target: u64) -> i32 fails { Refused } {
+    let distance = target.to_i64() - from.to_i64()
+    if distance != distance.to_i32().to_i64() { fail Refused { why: "the target is more than 2 GiB away" } }
+    distance.to_i32()
+}
+
+/// The length of the whole instructions a patch at the start of `original` overwrites.
+priv fn replaced_len(original: [u8]) -> u64 fails { Refused } {
+    let span: u64 = 0
+    while span < PATCH_BYTES {
+        let instruction = decode(original, span)?
+        span += instruction.len
+        if instruction.leaves && span < PATCH_BYTES { fail Refused { why: "the function ends inside the replaced bytes" } }
+    }
+    span
+}
+
+@derive(Copy)
+priv struct Move {
+    site: u64
+    span: u64
+    to: u64
+}
+
+/// Where an instruction that ends `end` bytes into the site points.
+priv fn Move.target(m: Move, end: u64, distance: i64) -> u64 fails { Refused } {
+    let target = ((m.site + end).to_i64() + distance).to_u64()
+    if target >= m.site && target < m.site + m.span { fail Refused { why: "an instruction points back into the replaced bytes" } }
+    target
+}
+
+/// `original` rewritten to run at `to`. Unless the function ends with these bytes, a jump leads on to
+/// the first instruction left alone.
+priv fn moved(original: [u8], site: u64, to: u64) -> std.bytes.Bytes fails { Refused } {
+    let m = Move { site, span: replaced_len(original)?, to }
+    let code = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let ended = false
+    while at < m.span {
+        let i = decode(original, at)?
+        let end = at + i.len
+        match i.tie {
+            .Nothing => code.push_bytes(original[at..end])
+            .Data(field) => {
+                let target = m.target(end, std.bytes.load_i32_le(original, at + field).to_i64())?
+                let place = code.len()
+                code.push_bytes(original[at..end])
+                code.put_u32_le(place + field, near(m.to + code.len(), target)?.to_u32())
+            }
+            .Call(distance) => push_call(mut code, m.target(end, distance)?)
+            .Jump(distance) => push_jump(mut code, m.target(end, distance)?)
+            .Branch { condition, distance } => push_branch(mut code, condition, m.target(end, distance)?)
+        }
+        at = end
+        ended = i.leaves
+    }
+    if !ended { push_jump(mut code, m.site + m.span) }
+    code
+}

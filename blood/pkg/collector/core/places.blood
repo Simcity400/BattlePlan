@@ -1,0 +1,67 @@
+/// Where the sites of hooks.def lie in the game that runs: by the site table, and only what passes all its checks. A
+/// function is found by its whole code, so an update of the game that changes one is noticed here and not in the
+/// recording.
+namespace collector.core
+
+/// A site and its bytes, as the program's own table of sites and the running game both have them.
+@derive(Copy)
+pub struct Place {
+    pub address: u64
+    pub code: [u8; 16]
+    /// How many of them were checked. The rest may belong to the next function.
+    pub checked: u64
+}
+
+/// The sites of this build, from the first look at the game to the last frame.
+pub const LOCATED: collector.slots.Root<exe.sites.Located> = collector.slots.Root.at(.CollectorSites)
+
+/// Reads the running image as `exe.sites` wants it.
+priv layer Running(base: u64): exe.sites.Source needs { engine.memory.Memory } {
+    fn copy(rva: u64, mut to: [u8]) -> bool { engine.memory.Memory.copy(base + rva, mut to) }
+}
+
+/// The base of the running program.
+priv fn game_base() -> u64 needs { Win } { Win.module(0) }
+
+/// Finds every site of this build. What can't be found is withheld by name, and costs only what stands on it.
+priv fn find_sites(session: Session) -> Build needs { Win, Core, engine.memory.Memory, collector.slots.Native } fails { Failure } {
+    let base = game_base()
+    let located = provide { Running(base) } {
+        let image = exe.sites.Image.running(base) catch { exe.Withheld { .. } => fail Failure { why: "game executable headers unreadable" } }
+        exe.sites.Located.locate_build(image, session.start.exe.sha256)
+    }
+    let found = located.summary()
+    step("sites_located verified=${found.keys_verified} withheld=${found.code_withheld + found.vtables_withheld + found.data_withheld}", .None)
+    let withheld: Vec<WithheldPart> = []
+    for (_, refusal) in located.withheld() {
+        step("site ${refusal.part}: ${refusal.reason}", .None)
+        withheld.push(WithheldPart { part: refusal.part.clone(), reason: refusal.reason.clone() })
+    }
+    step("sites_moved ${located.moved().len()}", .None)
+    let warning = session.start.exe.warning(.Some(session.start.game_version.clone()))
+    if !LOCATED.open(move located) { fail Failure { why: "no memory for the sites" } }
+    Build { recognised: warning is .None, warning, withheld }
+}
+
+/// The place of one line of hooks.def. `is_entry`: its hook replaces the first bytes of a function.
+priv fn find_place(_name: str, site: u64, _is_entry: bool) -> Place needs { Win, engine.memory.Memory, collector.slots.Native } fails { Withheld } {
+    let found = LOCATED.with { mut located => try place_of(located, site) }
+    match found {
+        .Some(.Ok(place)) => place
+        .Some(.Err(withheld)) => fail Withheld { stage: withheld.stage.clone(), cause: withheld.cause.clone() }
+        .None => fail Withheld { stage: "sentinel", cause: "site withheld: the executable has not been located yet" }
+    }
+}
+
+priv fn place_of(located: exe.sites.Located, site: u64) -> Place fails { Withheld } {
+    let key = exe.Rva { at: site & 0xffff_ffff }
+    let checked: u64 = if site >> 32 == 0 { 16 } else { site >> 32 }
+    let found = located.code(key) catch { exe.Withheld { part, reason } => fail Withheld { stage: "sentinel", cause: "site withheld: $part: $reason" } }
+    let bytes = found.sentinel(checked) catch { exe.Withheld { part, reason } => fail Withheld { stage: "sentinel", cause: "$part withheld: $reason" } }
+    let code: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut code[..checked], bytes)
+    Place { address: found.address, code, checked }
+}
+
+/// Gives back what `find_sites` keeps.
+priv fn forget_sites() needs { collector.slots.Native } { LOCATED.close() }

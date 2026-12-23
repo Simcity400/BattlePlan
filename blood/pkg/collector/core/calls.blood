@@ -1,0 +1,75 @@
+/// The collector's core: hooks in the game, the gate a capture reads behind, and an account of every hour.
+///
+/// Blood answers, C commits. What the game's threads and our own call lies in C (`apps/collector/native`): the frames
+/// around the game's functions, the gate, the marks, the hours, the numbers, the files' last word. C asks Blood, one
+/// call at a time, and acts on the answer only after it came back. So a trap leaves nothing half done.
+namespace collector.core
+
+/// Something that happened in the game, in the order it was reported.
+@repr(C)
+@derive(Copy)
+pub struct Event {
+    /// Given by C. No number is ever given twice.
+    pub number: u64
+    pub hook: u32
+    pub thread: u32
+    pub fields: [u64; 6]
+}
+
+/// In place of a row: any may have changed. It stands there until a callback names one.
+pub const EVERY_ROW: i64 = -1
+
+/// One hooked call of the game, and what our callbacks answer about it. The C shell around the game's function owns the
+/// call and acts on the answer once the callback has returned true (`native/core.h`).
+@repr(C)
+pub struct Call {
+    pub caller: u64
+    /// As their bits, whatever their type is.
+    pub arguments: [u64; 8]
+    pub result: u64
+    /// What `before` leaves for `after`.
+    pub kept: [u64; 2]
+    /// The row that changes, for a hook with marks. Named before the call if it can be told, or else after it.
+    pub row: i64
+    has_event: u32
+    pub hook: u32
+    event: Event
+    priv thread: u64
+    priv depth: u32
+    priv watched: u32
+    priv counted: u32
+}
+
+/// Answers with an event. C gives it its number and thread, unless the callback traps.
+pub fn Call.report(mut call: Call, fields: [u64; 6]) {
+    call.event = Event { number: 0, hook: call.hook, thread: 0, fields }
+    call.has_event = 1
+}
+
+/// A register of the game at the place of a hook, in the order the bridge of a tap stores them.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Register { R15, R14, R13, R12, R11, R10, R9, R8, Rdi, Rsi, Rbp, Rbx, Rdx, Rcx, Rax, Flags }
+
+/// What a TAP, a COUNTED or a PUSH_FRAME line sees: a place the game passes, with all its registers. Nobody tells us when
+/// the function is over. `call.arguments` are RCX, RDX, R8 and R9.
+@repr(C)
+pub struct Notice {
+    pub call: Call
+    registers: [u64; 16]
+    /// Where RSP points: at the way back of the function, or, in a tap, at that of the bridge.
+    pub stack: u64
+}
+pub fn Notice.register(notice: Notice, register: Register) -> u64 { notice.registers[std.arena.Ordinal.index(register)] }
+
+/// What a callback may use. It runs on the game's threads, so it reads and answers, and does nothing else: no files, no
+/// waiting, no lock that another thread may hold for long.
+pub bundle Hooked = { engine.memory.Memory, collector.slots.Native, Words }
+
+/// The words for a failure that a callback is about to answer false for.
+pub shareable extern service Words {
+    priv fn explain(cause: u32, text: [u8]) = "core_explain"
+}
+pub fn refuse(why: str) -> bool needs { Words } {
+    Words.explain(STILL_RUNNING, std.bytes.of_str(why))
+    false
+}

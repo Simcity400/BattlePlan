@@ -1,0 +1,191 @@
+/// What the recorder reads about us while we run: `status.json`, `progress` and `not-continued.json`. The names of the
+/// fields and what they mean are those of the Rust collector, as far as the core can fill them; each part of the
+/// collector that comes later adds its own (`collector.capture.status`).
+namespace collector.core
+
+/// A part of the game that this build doesn't let us read, and why.
+@derive(std.Json)
+pub struct WithheldPart { pub part: str, pub reason: str }
+
+/// What is known about the build of the game that runs.
+@derive(std.Json)
+pub struct Build { pub recognised: bool, pub warning: Option<str>, pub withheld: Vec<WithheldPart> }
+
+@derive(std.Json)
+priv struct CaptureStatus {
+    placement: str
+    beside: u64
+    beside_off_game_core: u64
+    off_game_core_failures: u64
+    held: u64
+    batch_publication: str
+    hours_lost_to_load: u64
+    writer_wait_ns: u64
+    writer_wait_max_ns: u64
+}
+@derive(Copy, std.Json)
+priv struct FamilyCalls { calls: u64, escaped: u64 }
+@derive(std.Json)
+priv struct HookTiming { families: sys.json.Sorted<str, FamilyCalls> }
+
+/// The recorder takes `detached` and `pinned` for the end. Rust also has `detach_refused`, for a recording that couldn't
+/// be finished because somebody was still in the hooks. Ours is always finished first, so that is `pinned` here.
+@derive(std.Json)
+priv struct Status {
+    state: str
+    session: u64
+    process_start_time: u64
+    /// Hours that are in the recording, and hours that ended without getting there.
+    hours: u64
+    dropped_frames: u64
+    dropped_spool_stalled: u64 = 0
+    dropped_frame_limit: u64 = 0
+    drain_complete: bool = false
+    @std.Json(omit_empty: true) error: Option<str> = .None
+    @std.Json(omit_empty: true) warning: Option<str> = .None
+    @std.Json(omit_empty: true) restoration_error: Option<str> = .None
+    worker_panic: Option<str>
+    sample_boundary: str = "after_hourly_update"
+    build: Build
+    failed_hook_families: Vec<Refusal>
+    capture: CaptureStatus
+    hook_timing: HookTiming
+    events: u64
+    worlds: u64
+    captures_refused: u64
+    /// False while a writer that began before its hook stood may still be under way.
+    captures_admitted: bool
+    batch_publication: str
+    hook_calls: u64
+    /// Exceptions the game threw while hooks stood, wherever that was. `.None` when nobody counts.
+    cpp_exceptions: Option<u64>
+    all_exceptions: Option<u64>
+}
+
+/// What the own thread keeps from one step to the next, for the status.
+pub struct Runtime { pub identity: Identity, pub build: Build, priv refusals: Vec<Refusal>, priv frequency: u64 }
+pub const RUNTIME: collector.slots.Root<Runtime> = collector.slots.Root.at(.CollectorRuntime)
+
+/// A line of `progress`.
+pub fn step(text: str, count: Option<i64>) needs { Core } { Core.say(std.bytes.of_str(text), count ?? -1) }
+
+/// Why the recording stopped by itself, or `.None`.
+priv fn stop_reason() -> Option<str> needs { Core } {
+    let text: [u8; 600] = [0; 600]
+    let len: u64 = 0
+    if Core.reason(mut text, mut len) == 0 { .None } else { .Some(std.text.from_utf8_lossy(text[..len])) }
+}
+/// Why the DLL must stay, or `.None`.
+priv fn stay_reason() -> Option<str> needs { Core } {
+    let text: [u8; 600] = [0; 600]
+    let len: u64 = 0
+    Core.staying(mut text, mut len)
+    if len == 0 { .None } else { .Some(std.text.from_utf8_lossy(text[..len])) }
+}
+
+priv fn hook_timing() -> HookTiming needs { Core } {
+    let families: std.BTreeMap<str, FamilyCalls> = std.BTreeMap.new()
+    for family in 0u32..Core.families() {
+        let sum = traffic_of(family)
+        families.insert(family_name(family), FamilyCalls { calls: sum.entered, escaped: sum.escaped })
+    }
+    HookTiming { families: sys.json.Sorted { map: move families } }
+}
+
+priv fn in_ns(ticks: u64, frequency: u64) -> u64 { if frequency == 0 { 0 } else { ticks / frequency * 1_000_000_000 + ticks % frequency * 1_000_000_000 / frequency } }
+
+/// Before the first capture there is nothing to tell but the state. The fields are Rust's.
+@derive(std.Json)
+priv struct EarlyStatus { state: str, session: u64, hours: u64, build: Build }
+priv fn write_early(session: Session, state: str) -> bool needs { Core } {
+    let build = Build { recognised: session.start.exe.is_recognised(), warning: session.start.exe.warning(.Some(session.start.game_version.clone())), withheld: [] }
+    Core.file_write(.Status, std.bytes.of_str(std.json.encode(EarlyStatus { state: state.clone(), session: session.start.identity.session, hours: 0, build }))) != 0
+}
+
+priv fn write_status(state: str) -> bool needs { Core, collector.slots.Native } {
+    let account = Account {}
+    Core.account(mut account)
+    let gate = GateReport {}
+    Core.gate_report(mut gate)
+    let error = stop_reason()
+    let staying = stay_reason()
+    let ended = state == "detached" || state == "pinned"
+    let cpp: u64 = 0
+    let all: u64 = 0
+    let counted = Core.exceptions(mut cpp, mut all) != 0 || cpp + all != 0
+    let panicked = Core.first_panic().to_str() ?? ""
+    let known = RUNTIME.with { mut r => (r.identity, r.build.clone(), r.refusals.clone(), r.frequency) }
+    let (identity, build, refusals, frequency): (Identity, Build, Vec<Refusal>, u64) = known ?? (Identity { session: 0, process_start: 0 }, Build { recognised: false, warning: .None, withheld: [] }, [], 0)
+    let proven = gate.batches_seen != 0
+    let publication = if gate.admitted == 0 { "not published" } else if proven { "proven" } else { "unproven" }
+    let status = Status {
+        state: state.clone()
+        session: identity.session
+        process_start_time: identity.process_start
+        hours: account.ended - account.lost
+        dropped_frames: account.lost
+        drain_complete: ended && error is .None
+        error: move error
+        warning: staying.clone()
+        restoration_error: move staying
+        worker_panic: if panicked == "" { .None } else { .Some(panicked.clone()) }
+        build
+        failed_hook_families: refusals
+        capture: CaptureStatus {
+            placement: if gate.admitted == 0 { "not admitted" } else if proven { "beside the game" } else { "holding the game" }
+            beside: gate.beside
+            beside_off_game_core: gate.away
+            off_game_core_failures: gate.away_failures
+            held: gate.held
+            batch_publication: if gate.admitted == 0 { "not published" } else if proven { "proven: no thread was inside the command batch when its hook was published, so every batch is observed" } else { "unproven: a thread may have been inside the command batch when its hook was published, so every capture holds the game straight after its update" }
+            hours_lost_to_load: account.lost_to_load
+            writer_wait_ns: in_ns(gate.waited, frequency)
+            writer_wait_max_ns: in_ns(gate.longest_wait, frequency)
+        }
+        hook_timing: hook_timing()
+        events: account.next_number
+        worlds: account.world
+        captures_refused: gate.refused
+        captures_admitted: gate.admitted != 0
+        batch_publication: publication
+        hook_calls: traffic().entered
+        cpp_exceptions: if counted { .Some(cpp) } else { .None }
+        all_exceptions: if counted { .Some(all) } else { .None }
+    }
+    let text = std.json.encode(status)
+    // The fields of the other parts stand behind ours, in the same object.
+    let more = collector.capture.status_fields(account)
+    if more != "" { text = "${text[..text.len() - 1]},$more}" }
+    Core.file_write(.Status, std.bytes.of_str(text)) != 0
+}
+
+/// Tells the recorder how things stand. A status that somebody keeps from being replaced can wait for the next one,
+/// but not the last.
+pub fn tell(has_ended: bool) -> bool needs { Win, Core, Rehearsal, collector.slots.Native, std.sys.Clock } {
+    rehearse(.Runtime)
+    if !has_ended {
+        let _ = write_status("recording")
+        return true
+    }
+    let until = Win.milliseconds() + 1000
+    let state = if stay_reason() is .None { "detached" } else { "pinned" }
+    while !write_status(state) {
+        if Win.milliseconds() > until {
+            Core.explain(STILL_RUNNING, std.bytes.of_str("the last status can't be written: Windows error ${Win.last_error()}"))
+            return false
+        }
+        pause(10)
+    }
+    true
+}
+
+/// A campaign whose recording can't go on in this file. The recorder reads this and starts again, with a new file if
+/// `new_file` says so (ADR 0106).
+@derive(std.Json)
+pub struct NotContinued { pub campaign: str, pub reason: str, pub new_file: bool }
+
+/// Names the campaign, and calls the recording off. That is no failure: what was recorded so far is finished as always.
+pub fn refuse_campaign(refused: NotContinued) needs { Core } fails { Failure } {
+    if Core.file_write(.NotContinued, std.bytes.of_str(std.json.encode(refused))) == 0 { fail Failure { why: "the refused campaign could not be named" } }
+    Core.call_off()
+}

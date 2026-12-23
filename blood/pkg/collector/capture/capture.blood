@@ -1,0 +1,158 @@
+/// The place of the hour's capture and of the recording writer. What the core wants from here stands in
+/// `core/runtime.blood`. Until K17, K18 and K19 fill it, this is a small one for the first game runs: it reads the
+/// campaign's clock and every country's capital, and writes them to `small.records` in the session folder. The recorder
+/// finds no hour in its own form then, and says that nothing was recorded.
+namespace collector.capture
+
+priv const SESSION: u32 = 1
+priv const FRAME: u32 = 2
+priv const END: u32 = 3
+
+/// Where the parts of the clock lie that are not in the world itself.
+@derive(Copy)
+priv struct Places { world: u64, load_signal: u64 }
+
+pub struct Small {
+    places: Places
+    identity: collector.core.Identity
+    capitals: Vec<collector.politics.Capital>
+    /// Changes that no mark told of, although the marks were good: a function that writes capitals has no hook.
+    unmarked: u64
+    told: Told
+}
+/// For the status: what was written last.
+priv struct Told { campaign: str = "", first_hour: Option<i32> = .None, last_hour: Option<i32> = .None }
+priv const SMALL: collector.slots.Root<Small> = collector.slots.Root.at(.CollectorSmall)
+
+priv const PLAY_TIME: engine.memory.Field<engine.world.GameState, u64> = engine.memory.Field { offset: 0x490 }
+priv const TICK_BUSY: engine.memory.Field<engine.world.GameState, u8> = engine.memory.Field { offset: 0x4c0 }
+
+priv struct Clock {
+    world: engine.memory.Object<engine.world.GameState>
+    hour: i32
+    play_time: u64
+    load_signal: i64
+    speed: i32
+    is_busy: bool
+    campaign: Vec<u8>
+}
+
+priv fn read_clock(places: Places) -> Clock needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let world: engine.memory.Object<engine.world.GameState> = engine.memory.read<engine.memory.Object<engine.world.GameState>>(places.world) ?? engine.memory.Object { address: 0 }
+    if world.address == 0 { fail engine.memory.Refused { why: "clock game state unreadable" } }
+    let .Some(load_signal) = engine.memory.read<i64>(places.load_signal) else { fail engine.memory.Refused { why: "clock load signal unreadable" } }
+    Clock {
+        world
+        hour: world.expect(engine.world.GameState.CURRENT_HOUR, "clock hour unreadable")?
+        play_time: world.expect(PLAY_TIME, "clock play time unreadable")?
+        load_signal
+        speed: world.expect(engine.world.GameState.SPEED, "clock speed unreadable")?
+        is_busy: world.expect(TICK_BUSY, "clock tick busy unreadable")? != 0
+        campaign: world.text(engine.world.GameState.CAMPAIGN_ID)?
+    }
+}
+
+pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, engine.memory.Memory, std.sys.Fs, collector.slots.Native, std.Unsafe, std.mem.Arena } fails { collector.core.Failure } {
+    let place = collector.core.LOCATED.with { mut located =>
+        let world = located.resolve(engine.world.GameState.SINGLETON_RVA)?
+        let load_signal = located.resolve(engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA)?
+        Places { world, load_signal }
+    } catch { exe.Withheld { part, reason } => fail collector.core.Failure { why: "campaign clock: site withheld: $part: $reason" } }
+    let .Some(places) = place else { fail collector.core.Failure { why: "campaign clock: the executable has not been located yet" } }
+    collector.core.open_marks(0, collector.politics.ROWS)?
+    let path = std.path.join_in(.Windows, session.config.output_dir, "small.records")
+    collector.core.open_records(path, 0)?
+    let head = std.bytes.Bytes.new()
+    head.push_u32_le(SESSION)
+    head.push_u64_le(session.start.identity.session)
+    if !collector.core.append_record(head, false) { fail collector.core.Failure { why: "the recording can't be written" } }
+    if !SMALL.open(Small { places, identity: session.start.identity, capitals: [], unmarked: 0, told: Told {} }) { fail collector.core.Failure { why: "no memory for the reader" } }
+    collector.core.Opened { first_event: 0 }
+}
+
+pub fn forget() needs { collector.slots.Native } { let _ = SMALL.with { mut small => small.capitals = [] } }
+
+/// Which hour the update ended with, for the hook of the hourly update.
+pub fn hour_of(state: u64) -> Option<i32> needs { engine.memory.Memory } {
+    let world: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: state }
+    world.read(engine.world.GameState.CURRENT_HOUR)
+}
+
+priv fn is_marked(marks: Option<Vec<u64>>, row: u32) -> bool {
+    if marks is .Some(words) { row.to_u64() >= collector.politics.ROWS || words[row.to_u64() / 64] >> (row % 64).to_u64() & 1 != 0 } else { true }
+}
+
+pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } {
+    let done = SMALL.with { mut small => (try small.read(capture)) is .Ok(true) } ?? false
+    if done { .Staged } else { .Unreadable }
+}
+
+priv fn Small.read(mut small: Small, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.core.Core } fails { engine.memory.Refused } {
+    let clock = read_clock(small.places)?
+    // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
+    if capture.loaded == 0 && clock.hour.to_i64() != capture.hour { fail engine.memory.Refused { why: "another hour" } }
+    let capitals = collector.politics.read_capitals(clock.world)?
+    let marks = collector.core.take_marks(0, collector.politics.ROWS)
+    let changed: Vec<collector.politics.Capital> = []
+    let unmarked: u64 = 0
+    let has_all = !small.capitals.is_empty()
+    for i in 0..capitals.len() {
+        if has_all && i < small.capitals.len() && small.capitals[i] == capitals[i] { continue }
+        changed.push(capitals[i])
+        if has_all && !is_marked(marks, capitals[i].country) { unmarked += 1 }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(FRAME)
+    out.push_u32_le(clock.hour.to_u32())
+    out.push_u64_le(clock.play_time)
+    out.push_u64_le(clock.load_signal.to_u64())
+    out.push_u32_le(clock.speed.to_u32())
+    out.push_u32_le(if clock.is_busy { 1 } else { 0 })
+    out.push_u64_le(capture.lost_before)
+    out.push_u64_le(capture.world)
+    out.push_u32_le(capture.placement)
+    out.push_u32_le(capture.loaded)
+    out.push_u32_le(if marks.is_some() { 1 } else { 0 })
+    out.push_u64_le(unmarked)
+    out.push_u32_le(clock.campaign.len().to_u32())
+    out.push_bytes(clock.campaign)
+    out.push_u32_le(changed.len().to_u32())
+    for row in changed {
+        out.push_u32_le(row.country)
+        out.push_u32_le(row.state.to_u32())
+    }
+    collector.core.stand(small.identity, collector.core.Standing { campaign: clock.campaign.clone(), load_signal: .Some(clock.load_signal), hour: .Some(clock.hour) })
+    if !collector.core.stage(out) { return false }
+    small.capitals = move capitals
+    small.unmarked += unmarked
+    small.told.campaign = std.text.from_utf8_lossy(clock.campaign)
+    if small.told.first_hour is .None { small.told.first_hour = .Some(clock.hour) }
+    small.told.last_hour = .Some(clock.hour)
+    true
+}
+
+pub fn write(frame: [u8]) -> bool needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } { collector.core.append_record(frame, true) }
+
+pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { collector.core.Core, collector.slots.Native } {
+    let end = std.bytes.Bytes.new()
+    end.push_u32_le(END)
+    end.push_u64_le(account.ended)
+    end.push_u64_le(account.lost)
+    end.push_u64_le(account.lost_to_load)
+    end.push_u32_le(stopped)
+    collector.core.append_record(end, false)
+}
+
+pub fn close() needs { collector.slots.Native } { SMALL.close() }
+
+@derive(std.Json)
+priv struct Fields { campaign: Option<str>, first_hour: Option<i32>, last_hour: Option<i32>, unmarked_changes: u64 }
+
+pub fn status_fields(_account: collector.core.Account) -> str needs { collector.slots.Native } {
+    let fields = SMALL.with { mut small =>
+        Fields { campaign: if small.told.campaign == "" { .None } else { .Some(small.told.campaign.clone()) }, first_hour: small.told.first_hour, last_hour: small.told.last_hour, unmarked_changes: small.unmarked }
+    }
+    let .Some(shown) = fields else { return "" }
+    let text = std.json.encode(shown)
+    "${text[1..text.len() - 1]}"
+}

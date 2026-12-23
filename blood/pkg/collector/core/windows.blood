@@ -1,0 +1,69 @@
+/// Windows, for the runtime: names, files, events and the process we live in.
+namespace collector.core
+
+/// Why a session can't start or go on, in words for the recorder.
+pub struct Failure { why: str }
+
+priv const GENERIC_READ_WRITE: u32 = 0xc000_0000
+priv const SHARE_ALL: u32 = 7
+priv const OPEN_EXISTING: u32 = 3
+priv const OPEN_ALWAYS: u32 = 4
+priv const NORMAL_FILE: u32 = 0x80
+priv const INVALID_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+priv const CREATE_ALWAYS: u32 = 2
+priv const APPEND: u32 = 4
+priv const ALREADY_EXISTS: u32 = 183
+priv const SHARING_VIOLATION: u32 = 32
+
+pub shareable extern service Win {
+    priv fn last_error() -> u32 = "GetLastError"
+    priv fn set_last_error(code: u32) = "SetLastError"
+    priv fn module_path(module: u64, @ptr mut path: [u16], room: u32) -> u32 = "GetModuleFileNameW"
+    /// The game's executable, for a null name.
+    priv fn module(name: u64) -> u64 = "GetModuleHandleW"
+    priv fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    priv fn process_id() -> u32 = "GetCurrentProcessId"
+    priv fn process_times(process: u64, mut created: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+    priv fn counter_frequency(mut out: i64) -> i32 = "QueryPerformanceFrequency"
+    priv fn milliseconds() -> u64 = "GetTickCount64"
+    priv fn create_mutex(attributes: u64, owned: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    priv fn create_event(attributes: u64, manual: i32, set: i32, @ptr name: [u16]) -> u64 = "CreateEventW"
+    priv fn set_event(event: u64) -> i32 = "SetEvent"
+    /// 0 once the object is signalled.
+    priv fn wait(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject"
+    priv fn close(handle: u64) -> i32 = "CloseHandle"
+    priv fn create_file(@ptr path: [u16], access: u32, share: u32, attributes: u64, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    priv fn seek(file: u64, distance: i64, position: u64, from: u32) -> i32 = "SetFilePointerEx"
+    /// The file ends where it was sought to.
+    priv fn cut(file: u64) -> i32 = "SetEndOfFile"
+    priv fn thread_id() -> u32 = "GetCurrentThreadId"
+    priv fn id_of(thread: u64) -> u32 = "GetThreadId"
+    priv fn next_thread(process: u64, thread: u64, access: u32, attributes: u32, flags: u32, mut next: u64) -> i32 = "NtGetNextThread"
+    priv fn thread_information(thread: u64, class: i32, mut out: u64, len: u32, len_out: u64) -> i32 = "NtQueryInformationThread"
+}
+
+priv const CURRENT_PROCESS: u64 = 0xffff_ffff_ffff_ffff
+
+/// Between two looks at something that will be over soon.
+priv fn pause(milliseconds: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(milliseconds)) }
+
+/// For Windows: UTF-16 with a zero behind it.
+priv fn wide(text: str) -> Vec<u16> {
+    let units = std.utf16.utf8_to_utf16(text)
+    units.push(0)
+    units
+}
+
+priv fn windows_failure(what: str) -> Failure needs { Win } { Failure { why: "$what: Windows error ${Win.last_error()}" } }
+
+priv fn module_path(module: u64) -> str needs { Win } fails { Failure } {
+    let units: Vec<u16> = Vec.filled(32768, 0)
+    let len = Win.module_path(module, mut units, 32768).to_u64()
+    if len == 0 || len == 32768 { fail windows_failure("the collector can't find its own path") }
+    std.utf16.utf16_to_utf8_strict(units[..len]) catch { std.Malformed { .. } => fail Failure { why: "the collector's path isn't valid text" } }
+}
+
+/// The part before the last backslash.
+priv fn folder_of(path: str) -> str fails { Failure } {
+    std.path.parent_in(.Windows, path) catch { NotFound {} => fail Failure { why: "the collector has no session folder" } }
+}

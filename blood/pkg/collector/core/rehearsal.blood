@@ -1,0 +1,18 @@
+/// Places where a test can make the collector fail on purpose. This is the file of the build that ships, and that has no
+/// such place: a test puts its own `rehearsal.blood` here, which asks C (`apps/parity/Z4`).
+namespace collector.core
+
+@derive(Copy)
+@repr(u32)
+pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody }
+
+/// In a test's file this asks whether to fail. A service has at least one function, so here it has one that nobody calls.
+pub shareable extern service Rehearsal { priv fn is_stopped() -> u32 = "core_has_stopped" }
+
+@inline
+pub fn rehearse(_place: Rehearsed) needs { Rehearsal } {}
+
+/// A failure that collector.json asks for.
+priv fn prepare_fault(fault: Option<Fault>) needs { Rehearsal } fails { Failure } {
+    if fault.is_some() { fail Failure { why: "alloc_fault requested but this collector can't fail on purpose" } }
+}

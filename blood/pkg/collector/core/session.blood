@@ -1,0 +1,218 @@
+/// What the recorder prepared for us: the session folder, its witness file and `collector.json`. All of it
+/// must name this process, this session, this game and this very DLL before anything in the game is touched.
+namespace collector.core
+
+/// Everything the recorder writes. What the core doesn't use belongs to other parts of the collector.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Config {
+    pub session_id: u64
+    pub output_dir: str
+    pub replay_dir: str
+    pub session_start: Vec<u8>
+    ready_event: str
+    detach_event: str
+    done_event: str
+    idle_event: str
+    cancel_file: str
+    alloc_fault: Option<Fault> = .None
+    pub scripted_maps: Option<std.json.Value> = .None
+    /// Campaigns whose earlier recording is not read.
+    pub without_history: Vec<str> = []
+    pub operation_outcomes: bool = true
+    pub politics_capture: bool = true
+    pub content_order_notes: Vec<std.json.Value> = []
+    pub expected_mounts: Vec<str> = []
+    pub mount_layers: Vec<std.json.Value> = []
+    pub mod_descriptors: Vec<str> = []
+    worker_sampler: Option<str> = .None
+    pub game_score: bool = true
+    pub map_events: Option<Vec<str>> = .None
+}
+
+/// A failure asked for by a test: the `ordinal`th time the phase is reached.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Fault {
+    phase: str
+    ordinal: u64
+    after_hours: u64 = 0
+}
+
+/// Who this session is, as the witness, `collector.json` and Windows must all say.
+@derive(Copy, Eq)
+pub struct Identity {
+    pub session: u64
+    pub process_start: u64
+}
+
+priv const WITNESS_BYTES: u64 = 256
+
+/// The witness the recorder prepared: nothing failed yet, so everything but the identity is zero.
+priv fn read_witness(bytes: [u8]) -> Identity fails { Failure } {
+    if bytes.len() != WITNESS_BYTES { fail Failure { why: "collector bootstrap witness length invalid" } }
+    let sum = std.bytes.load_u32_le(bytes, WITNESS_BYTES - 4)
+    let head = bytes[..8].eq(b"H4OOM\0\0\0") && std.bytes.load_u16_le(bytes, 8) == 1
+    let blank = !bytes[10..16].any({ b => b != 0 }) && !bytes[32..WITNESS_BYTES - 4].any({ b => b != 0 })
+    if !head || !blank || std.hash.crc32(bytes[..WITNESS_BYTES - 4]) != sum { fail Failure { why: "collector bootstrap witness identity invalid" } }
+    Identity { session: std.bytes.load_u64_le(bytes, 16), process_start: std.bytes.load_u64_le(bytes, 24) }
+}
+
+/// Where the recording stands, for the witness of a failure. Its layout is that of `TerminalWitness` in Rust; the phase,
+/// the code and the checksum are C's.
+pub struct Standing {
+    /// 36 letters and dashes, or empty.
+    pub campaign: Vec<u8> = []
+    pub branch: Option<u64> = .None
+    pub load_signal: Option<i64> = .None
+    /// The hour that would be lost first.
+    pub hour: Option<i32> = .None
+    /// The part of the spool that is safe on the disk.
+    pub segment: Option<u32> = .None
+    pub segment_bytes: u64 = 0
+}
+priv const CAMPAIGN_BYTES: u64 = 36
+
+priv fn witness_record(identity: Identity, standing: Standing) -> [u8; 256] {
+    let out: [u8; 256] = [0; 256]
+    let campaign = standing.campaign.len() == CAMPAIGN_BYTES
+    let segment = standing.segment.is_some() && campaign
+    let _ = std.slice.copy_bytes(mut out[..5], b"H4OOM")
+    out[8] = 1
+    out[10] = flag(campaign, 1) | flag(standing.branch.is_some(), 2) | flag(standing.load_signal.is_some(), 4) | flag(standing.hour.is_some(), 8) | flag(segment, 16) | flag(segment, 64)
+    std.bytes.store_u64_le_slice(mut out, 16, identity.session)
+    std.bytes.store_u64_le_slice(mut out, 24, identity.process_start)
+    if campaign { let _ = std.slice.copy_bytes(mut out[32..68], standing.campaign) }
+    std.bytes.store_u64_le_slice(mut out, 68, standing.branch ?? 0)
+    std.bytes.store_u64_le_slice(mut out, 76, (standing.load_signal ?? 0).to_u64())
+    std.bytes.store_u32_le_slice(mut out, 84, (standing.hour ?? 0).to_u32())
+    if segment {
+        std.bytes.store_u32_le_slice(mut out, 88, standing.segment ?? 0)
+        std.bytes.store_u64_le_slice(mut out, 92, standing.segment_bytes)
+        let _ = std.slice.copy_bytes(mut out[100..136], standing.campaign)
+    }
+    out
+}
+priv fn flag(is: bool, bit: u8) -> u8 { if is { bit } else { 0 } }
+
+/// Says where the recording stands from now on. Call it whenever an hour is read or written: if memory runs out later,
+/// this is what the recorder finds.
+pub fn stand(identity: Identity, standing: Standing) needs { Core } { Core.witness_keep(witness_record(identity, standing)) }
+
+/// `SessionStart`, as far as the core checks it.
+pub struct SessionStart {
+    pub identity: Identity
+    process: u32
+    frequency: u64
+    boundary: u8
+    pub game_version: str
+    pub exe: exe.build.Identity
+    collector_sha256: [u8; 32]
+}
+
+/// Reads front to back. Every count and length is checked before it is used.
+@derive(Copy)
+priv struct Cursor { at: u64 }
+priv fn cut_off() -> Failure { Failure { why: "collector session start is cut off" } }
+priv fn Cursor.take(mut c: Cursor, bytes: [u8], count: u64) -> [u8] from { bytes } fails { Failure } {
+    if count > bytes.len() - c.at { fail cut_off() }
+    c.at += count
+    bytes[c.at - count..c.at]
+}
+priv fn Cursor.number(mut c: Cursor, bytes: [u8]) -> u32 fails { Failure } { std.bytes.load_u32_le(c.take(bytes, 4)?, 0) }
+priv fn Cursor.long(mut c: Cursor, bytes: [u8]) -> u64 fails { Failure } { std.bytes.load_u64_le(c.take(bytes, 8)?, 0) }
+priv fn Cursor.skip_text(mut c: Cursor, bytes: [u8]) fails { Failure } {
+    let count = c.number(bytes)?.to_u64()
+    let _ = c.take(bytes, count)?
+}
+priv fn Cursor.digest(mut c: Cursor, bytes: [u8]) -> [u8; 32] fails { Failure } {
+    let digest: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut digest, c.take(bytes, 32)?)
+    digest
+}
+
+/// The layout is that of `SessionStart` and `Identity` in Rust (replay-recording, identity.rs).
+pub fn SessionStart.read(bytes: [u8]) -> SessionStart fails { Failure } {
+    let c = Cursor { at: 0 }
+    let session = c.long(bytes)?
+    let process = c.number(bytes)?
+    let process_start = c.long(bytes)?
+    let frequency = c.long(bytes)?
+    let modes = c.take(bytes, 2)?
+    let boundary = modes[0]
+    let version_bytes = c.number(bytes)?.to_u64()
+    let game_version = std.text.from_utf8_lossy(c.take(bytes, version_bytes)?)
+    let sha256 = c.digest(bytes)?
+    let size = c.long(bytes)?
+    let _ = c.digest(bytes)?
+    for _ in 0..c.number(bytes)? {
+        c.skip_text(bytes)?
+        let _ = c.digest(bytes)?
+        let declared = c.take(bytes, 1)?[0]
+        if declared != 0 { c.skip_text(bytes)? }
+    }
+    for _ in 0..c.number(bytes)? {
+        c.skip_text(bytes)?
+        c.skip_text(bytes)?
+        c.skip_text(bytes)?
+        let _ = c.digest(bytes)?
+    }
+    let _ = c.number(bytes)?
+    c.skip_text(bytes)?
+    c.skip_text(bytes)?
+    let collector_sha256 = c.digest(bytes)?
+    SessionStart { identity: Identity { session, process_start }, process, frequency, boundary, game_version, exe: exe.build.Identity { size, sha256 }, collector_sha256 }
+}
+
+pub fn read_file(path: str, what: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { why: "$what read failed" } }
+}
+
+priv fn process_start() -> u64 needs { Win } fails { Failure } {
+    let created: u64 = 0
+    let ended: u64 = 0
+    let kernel: u64 = 0
+    let user: u64 = 0
+    if Win.process_times(CURRENT_PROCESS, mut created, mut ended, mut kernel, mut user) == 0 { fail windows_failure("GetProcessTimes failed") }
+    created
+}
+
+priv fn hashed(path: str) -> exe.build.Identity needs { std.sys.Fs } fails { Failure } {
+    exe.build.Identity.from_file(path) catch { std.sys.IoError { .. } => fail Failure { why: "collector bootstrap I/O failed" } }
+}
+
+/// Everything there is to know before the game is touched.
+pub struct Session {
+    pub config: Config
+    pub start: SessionStart
+    /// The folder <session>.
+    folder: str
+}
+
+/// Reads and checks all of it. The DLL was loaded from the folder `<session>/bin`.
+priv fn read_session(module: u64) -> Session needs { Win, std.sys.Fs } fails { Failure } {
+    let path = module_path(module)?
+    let bin = folder_of(path)?
+    let folder = folder_of(bin)?
+    let identity = read_witness(read_file(std.path.join_in(.Windows, folder, "collector-failure.bin"), "collector bootstrap witness")?)?
+    let text = read_file(std.path.join_in(.Windows, bin, "collector.json"), "collector config")?
+    let config: Config = std.json.decode(std.text.from_utf8_lossy(text)) catch { std.json.Bad { .. } => fail Failure { why: "collector JSON config invalid" } }
+    if config.worker_sampler is .Some(sampler) && sampler != "" { fail Failure { why: "worker_sampler requested but collector built without the worker_sampler feature" } }
+    let start = SessionStart.read(config.session_start)?
+    if start.identity.session != config.session_id || start.identity.session != identity.session || start.process != Win.process_id() {
+        fail Failure { why: "collector config names another session or process" }
+    }
+    let began = process_start()?
+    if start.identity.process_start != began || identity.process_start != began { fail Failure { why: "collector config process creation time differs" } }
+    let frequency: i64 = 0
+    if Win.counter_frequency(mut frequency) == 0 || start.frequency != frequency.to_u64() { fail Failure { why: "collector config QPC frequency differs" } }
+    if start.boundary != 0 { fail Failure { why: "collector sample boundary differs from session" } }
+    Session { config: move config, start: move start, folder }
+}
+
+/// The files themselves: the game that runs, and this DLL. Reading the game's 56 MB takes a moment, so it comes after our
+/// name in the process is taken.
+priv fn check_files(session: Session, module: u64) needs { Win, std.sys.Fs } fails { Failure } {
+    if hashed(module_path(0)?)? != session.start.exe { fail Failure { why: "collector config executable identity differs from running build" } }
+    if hashed(module_path(module)?)?.sha256 != session.start.collector_sha256 { fail Failure { why: "collector DLL hash differs from session identity" } }
+}

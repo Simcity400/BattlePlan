@@ -1,0 +1,163 @@
+/// Where the functions of a program lie, by its own unwind table. One in eight of the game's functions lies there in
+/// several pieces, often far apart; each further piece names the one it belongs to, up to the piece that begins
+/// the function. And where they go on when they end: a function whose last act is a jump into another is not on the stack
+/// any more while that one works for it.
+namespace collector.core
+
+@repr(C)
+@derive(Copy)
+pub struct Piece {
+    /// Where its function begins. All three count from the program's base.
+    pub first: u32
+    pub begin: u32
+    pub end: u32
+}
+
+pub struct Functions {
+    base: u64
+    /// By function, and by place within it.
+    pub pieces: Vec<Piece>
+}
+
+@derive(Copy)
+pub struct Unreadable {}
+
+pub fn word_at(from: u64) -> u32 needs { engine.memory.Memory } fails { Unreadable } {
+    let .Some(value) = engine.memory.read<u32>(from) else { fail Unreadable {} }
+    value
+}
+pub fn long_at(from: u64) -> u64 needs { engine.memory.Memory } fails { Unreadable } {
+    let .Some(value) = engine.memory.read<u64>(from) else { fail Unreadable {} }
+    value
+}
+pub fn read_into(from: u64, mut to: [u8]) needs { engine.memory.Memory } fails { Unreadable } {
+    if !engine.memory.Memory.copy(from, mut to) { fail Unreadable {} }
+}
+
+/// Windows itself gives up behind so many.
+priv const LONGEST_CHAIN: u32 = 32
+
+/// Follows a piece to the beginning of its function. An odd word in place of the unwind data leads to another entry
+/// of the table, and so do unwind data that carry on another piece's.
+priv fn first_of(base: u64, begin: u32, unwind: u32) -> u32 needs { engine.memory.Memory } fails { Unreadable } {
+    loop (at: u32 = begin, data: u32 = unwind, steps: u32 = 0) {
+        if steps == LONGEST_CHAIN { fail Unreadable {} }
+        let entry = base + (data & ~3u32).to_u64()
+        if data & 1 == 0 {
+            let head = word_at(entry)?
+            if head & 0x20 == 0 { return at }
+            let codes = ((head >> 16) & 0xff).to_u64()
+            entry += 4 + (codes + 1) / 2 * 4
+        }
+        let next = word_at(entry)?
+        let further = word_at(entry + 8)?
+        continue(next, further, steps + 1)
+    }
+}
+
+/// Reads the whole table once. It has 130,000 entries in the game.
+pub fn Functions.of(base: u64) -> Functions needs { engine.memory.Memory } fails { Unreadable } {
+    let headers = base + word_at(base + 0x3c)?.to_u64()
+    let table: Vec<u8> = Vec.filled(word_at(headers + 0xa4)?.to_u64(), 0)
+    read_into(base + word_at(headers + 0xa0)?.to_u64(), mut table)?
+    let pieces: Vec<Piece> = Vec.with_capacity(table.len() / 12)
+    for i in 0..table.len() / 12 {
+        let begin = std.bytes.load_u32_le(table, i * 12)
+        let first = first_of(base, begin, std.bytes.load_u32_le(table, i * 12 + 8))?
+        pieces.push(Piece { first, begin, end: std.bytes.load_u32_le(table, i * 12 + 4) })
+    }
+    pieces.sort_by { a, b => if a.first == b.first { a.begin.cmp(b.begin) } else { a.first.cmp(b.first) } }
+    Functions { base, pieces }
+}
+
+/// The code of the function that begins at `at`, piece by piece. Empty if `at` lies in the middle of one.
+pub fn Functions.whole(f: Functions, at: u64) -> Vec<collector.hook.Stretch> {
+    let code: Vec<collector.hook.Stretch> = []
+    let first = at.wrapping_sub(f.base)
+    let low: u64 = 0
+    let high = f.pieces.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if f.pieces[middle].first.to_u64() < first { low = middle + 1 } else { high = middle }
+    }
+    while low < f.pieces.len() && f.pieces[low].first.to_u64() == first {
+        let p = f.pieces[low]
+        code.push(collector.hook.Stretch { begin: f.base + p.begin.to_u64(), end: f.base + p.end.to_u64() })
+        low += 1
+    }
+    if !code.is_empty() || at < f.base { return code }
+    // One that needs no stack isn't in the table. It ends at the latest where the next one begins.
+    let end = std.u32.MAX
+    for p in f.pieces {
+        if p.begin.to_u64() < first && first < p.end.to_u64() { return code }
+        if p.begin.to_u64() > first && p.begin < end { end = p.begin }
+    }
+    if end != std.u32.MAX { code.push(collector.hook.Stretch { begin: at, end: f.base + end.to_u64() }) }
+    code
+}
+
+/// The same without its first byte: a word on a stack that points there is the function's address, not a way back into it.
+pub fn Functions.code_of(f: Functions, at: u64) -> Vec<collector.hook.Stretch> {
+    let code = f.whole(at)
+    for s in mut code { if s.begin == at { s.begin += 1 } }
+    code
+}
+
+/// Where a function goes on when it ends in a jump. `.None`: a register or a word of memory says so at that moment.
+@derive(Copy, Eq)
+pub struct Tail { pub from: u64, pub to: Option<u64> }
+
+/// Whether a jump through a register or memory leaves the function. The game's compiler writes such a jump with the prefix
+/// REX.W, so that Windows can tell it from the jump into a table of cases, which stays inside.
+priv fn leaves(code: [u8]) -> bool { code.len() > 1 && code[0] == 0x48 && code[1] == 0xff }
+
+/// Every jump that leads out of the function that begins at `at`. Its code is read from front to back; a table of cases
+/// behind the code can add a jump that isn't there, which costs a longer look and never a missed one.
+pub fn Functions.tails(f: Functions, at: u64) -> Vec<Tail> needs { engine.memory.Memory } fails { Unreadable } {
+    let code = f.whole(at)
+    let tails: Vec<Tail> = []
+    for s in code {
+        let bytes: Vec<u8> = Vec.filled(s.end - s.begin, 0)
+        read_into(s.begin, mut bytes)?
+        let position: u64 = 0
+        while position < bytes.len() {
+            let i = x86.decode(bytes[position..], s.begin + position)
+            let flow = i.flow_control()
+            if i.is_invalid() { position += 1; continue }
+            if flow == .UnconditionalBranch || flow == .ConditionalBranch {
+                let to = i.near_branch_target()
+                if to != 0 && !code.any({ p => to >= p.begin && to < p.end }) { tails.push(Tail { from: s.begin + position, to: .Some(to) }) }
+            } else if flow == .IndirectBranch && leaves(bytes[position..]) { tails.push(Tail { from: s.begin + position, to: .None }) }
+            position += i.len()
+        }
+    }
+    tails
+}
+
+/// More helpers than this behind one function are not followed.
+priv const MOST_HELPERS: u64 = 64
+
+/// Everything that may run in the place of a hooked function: its own code, and that of the functions it ends in.
+pub struct Reach {
+    pub code: Vec<collector.hook.Stretch>
+    /// The function ends in one that can't be told beforehand. A call of it that began before its hook may be over for
+    /// us while that one still writes.
+    pub is_open: bool
+}
+pub fn Functions.reach(f: Functions, at: u64) -> Reach needs { engine.memory.Memory } fails { Unreadable } {
+    let reach = Reach { code: f.code_of(at), is_open: false }
+    let known: Vec<u64> = [at]
+    let next: u64 = 0
+    while next < known.len() {
+        for tail in f.tails(known[next])? {
+            let .Some(to) = tail.to else { reach.is_open = true; continue }
+            if known.contains(to) { continue }
+            let helper = f.whole(to)
+            if helper.is_empty() || known.len() > MOST_HELPERS { reach.is_open = true; continue }
+            known.push(to)
+            for s in helper { reach.code.push(s) }
+        }
+        next += 1
+    }
+    reach
+}

@@ -1,0 +1,22 @@
+/// `collector.dll`: everything that runs inside the game. What it does is in `pkg/collector`; here are the C frames around
+/// the game's functions, and the doors through which C calls Blood.
+Package {
+    name: "collector_dll"
+    caps: [.Fs, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: ["core_*", "hooks_*"]
+        windows: Link {
+            c_sources: [
+                "native/shells.c", "native/stubs.S", "native/threads.c", "native/gate.c", "native/cores.c", "native/marks.c", "native/ledger.c",
+                "native/files.c", "native/exceptions.c", "native/dll.c", "native/heap.c", "native/guard.c", "native/walk.c",
+            ]
+            c_flags: ["-std=c17", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Werror"]
+            libs: ["ntdll", "synchronization"]
+        }
+    }
+    deps: [
+        Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

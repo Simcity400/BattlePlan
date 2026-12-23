@@ -1,13 +1,31 @@
-/// What runs inside the game: hooks, the readers behind them and the threads that write the spool.
+/// What runs inside the game: hooks, the readers behind them and the threads that write the spool. Everything in Blood is
+/// here; the C frames and the doors are in `apps/collector`, because only the package a DLL is built from can have exports,
+/// and because a test or another program that links this package has none of them.
 Package {
     name: "collector"
-    caps: []
+    caps: [.Fs, .Clock, .Scheduler]
     ffi: Ffi {
-        symbols: ["slots_*"]
+        symbols: [
+            "slots_*", "core_*", "hooks_*",
+            "VirtualAlloc", "VirtualFree", "VirtualProtect", "FlushInstructionCache", "GetLastError", "SetLastError",
+            "RtlAddFunctionTable", "RtlDeleteFunctionTable", "GetProcessMitigationPolicy",
+            "GetCurrentThreadId", "GetThreadId", "NtGetNextThread", "NtQueryInformationThread",
+            "SuspendThread", "ResumeThread", "GetThreadContext", "GetThreadPriority", "SetThreadPriority",
+            "WaitForSingleObject", "CloseHandle", "GetTickCount64",
+            "GetModuleFileNameW", "GetModuleHandleW", "GetProcAddress", "GetCurrentProcessId", "GetProcessTimes", "QueryPerformanceFrequency",
+            "CreateMutexW", "CreateEventW", "SetEvent", "CreateFileW", "SetFilePointerEx", "SetEndOfFile",
+        ]
         windows: Link {
             c_sources: ["native/slots.c"]
             c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
-            libs: ["synchronization"]
+            libs: ["synchronization", "ntdll"]
         }
     }
+    deps: [
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "x86" }
+    ]
 }

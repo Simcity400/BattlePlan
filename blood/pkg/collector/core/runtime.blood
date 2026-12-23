@@ -1,0 +1,229 @@
+/// The steps of the collector's own thread, from the load to the unload. C calls them one after the other
+/// (`native/dll.c`) through the DLL's doors and keeps what they need, so one that traps costs itself and not the others.
+///
+/// What the collector reads and how it is written is not the core's business. That is `collector.capture`, which has:
+///
+///     open(session) -> Opened                 before any hook stands. Opens the recording, tells the first event number
+///                                             that nothing has used, and opens the marked tables with `open_marks`.
+///     read(capture) -> Answer                 one hour, behind the closed gate. Reads the game first, then takes marks and
+///                                             events, stages the frame last and remembers values only after that.
+///     forget()                                the world was replaced, or a frame was lost with its marks: every value that
+///                                             was carried is void. Called by the core before `read`, never by `read`.
+///     write(frame) -> bool                    on the spool's own thread, one frame at a time, in order.
+///     finish(account, stopped) -> bool        the end of the recording, with the hours that are missing.
+///     close()                                 nobody calls us any more.
+///     status_fields(account) -> str           fields for `status.json`, without the braces.
+///
+/// All of them run behind C's back stop: a trap in one ends the recording there, by count and by name.
+namespace collector.core
+
+priv fn open_event(what: Held, name: str) needs { Win, Core } fails { Failure } {
+    Core.hold(what, Win.create_event(0, 1, 0, wide(name)))
+    if Core.held(what) == 0 { fail windows_failure("an event of the recorder can't be opened") }
+}
+
+priv fn claim_process(start: u64) needs { Win, Core } fails { Failure } {
+    Win.set_last_error(0)
+    let mutex = Win.create_mutex(0, 0, wide("Local\\BattlePlan.Collector.${Win.process_id()}.$start"))
+    let taken = Win.last_error() == ALREADY_EXISTS
+    if mutex == 0 { fail windows_failure("CreateMutexW failed") }
+    if taken {
+        let _ = Win.close(mutex)
+        fail Failure { why: "another collector already runs in this game" }
+    }
+    Core.hold(.Name, mutex)
+}
+
+priv fn is_cancelled(config: Config) -> bool needs { Win, Core, std.sys.Fs } {
+    Win.wait(Core.held(.Detach), 0) == 0 || (std.sys.Fs.exists(config.cancel_file) ?? false)
+}
+
+/// The recorder takes the replay folder back once this lock is gone.
+priv fn reserve_output(config: Config) needs { Win, Core, std.sys.Fs } fails { Failure } {
+    let path = wide(std.path.join_in(.Windows, config.replay_dir, "finalize.lock"))
+    let until = Win.milliseconds() + 60_000
+    loop {
+        if is_cancelled(config) { fail Failure { why: "recording cancelled while waiting for campaign output" } }
+        let file = Win.create_file(path, GENERIC_READ_WRITE, 0, 0, OPEN_ALWAYS, NORMAL_FILE, 0)
+        if file != INVALID_HANDLE {
+            Core.hold(.Output, file)
+            return
+        }
+        if Win.last_error() != SHARING_VIOLATION || Win.milliseconds() > until { fail windows_failure("campaign output is busy or unavailable") }
+        let _ = Win.wait(Core.held(.Detach), 100)
+    }
+}
+
+/// A file of the session folder that C writes to, from now to the end.
+priv fn open_file(what: Held, path: str, access: u32, disposition: u32) needs { Win, Core } fails { Failure } {
+    let file = Win.create_file(wide(path), access, SHARE_ALL, 0, disposition, NORMAL_FILE, 0)
+    if file == INVALID_HANDLE { fail windows_failure("$path can't be opened") }
+    Core.hold(what, file)
+}
+
+/// The files that tell how we fare, before anything can go wrong that they should tell of.
+priv fn open_files(session: Session) needs { Win, Core } fails { Failure } {
+    let folder = wide(session.config.output_dir)
+    Core.session_is(session.start.identity.session)
+    if Core.session_at(folder, folder.len(), session.start.identity.session, session.start.identity.process_start) == 0 { fail Failure { why: "no memory for the paths of the session" } }
+    open_file(.Witness, std.path.join_in(.Windows, session.folder, "collector-failure.bin"), GENERIC_READ_WRITE, OPEN_EXISTING)?
+    open_file(.Detail, std.path.join_in(.Windows, session.config.output_dir, "collector-failure-detail.json"), GENERIC_READ_WRITE, CREATE_ALWAYS)?
+    stand(session.start.identity, Standing {})
+}
+priv fn open_progress(session: Session) needs { Win, Core } fails { Failure } {
+    let path = std.path.join_in(.Windows, session.config.output_dir, "progress")
+    open_file(.Progress, path, GENERIC_READ_WRITE, CREATE_ALWAYS)?
+    // From now on only ever added to, in one piece for each line, whichever thread writes it.
+    let empty = Core.held(.Progress)
+    open_file(.Progress, path, APPEND, OPEN_EXISTING)?
+    let _ = Win.close(empty)
+    Core.progress_opened()
+    step("attach_started", .None)
+}
+
+/// Everything that needs no hook yet.
+priv fn prepare(module: u64) -> Session needs { Win, Core, Rehearsal, engine.memory.Memory, std.sys.Fs, collector.slots.Native, std.Unsafe, std.mem.Arena } fails { Failure } {
+    let session = read_session(module)?
+    // Without the name another collector owns this process, and its files are not ours to write.
+    claim_process(session.start.identity.process_start)?
+    open_files(session)?
+    check_files(session, module)?
+    open_event(.Ready, session.config.ready_event)?
+    open_event(.Detach, session.config.detach_event)?
+    open_event(.Done, session.config.done_event)?
+    open_event(.Idle, session.config.idle_event)?
+    if !write_early(session, "starting") { fail windows_failure("the status can't be written") }
+    open_progress(session)?
+    prepare_fault(session.config.alloc_fault)?
+    let build = find_sites(session)?
+    let frequency: i64 = 0
+    let _ = Win.counter_frequency(mut frequency)
+    if !RUNTIME.open(Runtime { identity: session.start.identity, build: move build, refusals: [], frequency: frequency.to_u64() }) { fail Failure { why: "no memory for the runtime" } }
+    reserve_output(session.config)?
+    step("output_reserved", .None)
+    rehearse(.Runtime)
+    let opened = collector.capture.open(session)?
+    step("history_loaded", .None)
+    if Core.spool_start() == 0 { fail Failure { why: "the spool thread can't start" } }
+    // A missing reader is no failure: then each capture holds the game.
+    let _ = Core.reader_start()
+    step("workers_started", .None)
+    Core.number_from(opened.first_event, opened.first_world)
+    session
+}
+
+/// What the recording says that nothing has used yet.
+@derive(Copy)
+pub struct Opened { pub first_event: u64, pub first_world: u64 = 1 }
+
+/// Makes room for the marks of a table, by its MARKS line in hooks.def. Call it from `collector.capture.open`.
+pub fn open_marks(table: u32, rows: u64) needs { Core } fails { Failure } {
+    if Core.marks_open(table, rows) == 0 { fail Failure { why: "no memory for the marks" } }
+}
+/// The marks of a table since the last time, one bit a row. `.None` when nobody vouches for them: then every row is to be
+/// read. Only for `collector.capture.read`.
+pub fn take_marks(table: u32, rows: u64) -> Option<Vec<u64>> needs { Core } {
+    let words: Vec<u64> = Vec.filled((rows + 63) / 64, 0)
+    if Core.marks_take(table, mut words) == 0 { .None } else { .Some(move words) }
+}
+/// The events that wait, oldest first. Only for `collector.capture.read`.
+pub fn take_events(capture: Capture) -> Vec<Event> needs { Core } {
+    let events: Vec<Event> = Vec.filled(capture.events, Event { number: 0, hook: 0, thread: 0, fields: [0; 6] })
+    let taken = Core.events_take(mut events)
+    events.truncate(taken)
+    events
+}
+/// Hands a frame over. False when there is no memory for it: then nothing in it counts as told.
+pub fn stage(frame: [u8]) -> bool needs { Core } { Core.frame_stage(frame) != 0 }
+/// Whether a family of hooks is not there. What only its callbacks tell is unknown then, and the recording has to say so.
+pub fn is_refused(family: u32) -> bool needs { Core } { Core.family_refused(family) != 0 }
+
+/// What became of a capture.
+@derive(Copy, Eq)
+@repr(u32)
+pub enum Answer {
+    /// Zero is what a trap answers.
+    Failed
+    Staged
+    /// The hour can't be read, so it is lost.
+    Unreadable
+    /// There is nothing to tell. Only of a world before its first update.
+    Nothing
+}
+
+/// One hour, or a world that nobody has read. Whatever was carried from another world is void, before anybody can use it.
+pub fn read(capture: Capture) -> Answer needs { engine.memory.Memory, Core, Rehearsal, collector.slots.Native } {
+    rehearse(.Read)
+    if collector.slots.Slot.CollectorWorld.load() != capture.world {
+        collector.capture.forget()
+        collector.slots.Slot.CollectorWorld.store(capture.world)
+    }
+    collector.capture.read(capture)
+}
+
+/// The first step: from the recorder's files to hooks that stand and are watched.
+pub fn begin(module: u64, mut hooks: [collector.hook.Hook], hook_bytes: u64) -> bool needs { std.Unsafe, std.mem.Arena, std.sys.Fs, std.sys.Clock, Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, collector.hook.Machinery } {
+    let refusals: Vec<Refusal> = []
+    {
+        if hook_bytes != std.mem.size_of<collector.hook.Hook>() { fail Failure { why: "the hooks' memory in C has another shape" } }
+        let session = prepare(module)?
+        let placed = try place_hooks(session, mut hooks, mut refusals)
+        let _ = RUNTIME.with { mut r => r.refusals = std.mem.take(mut refusals) }
+        if placed is .Err(problem) { fail Failure { why: problem.why.clone() } }
+        Core.exceptions_watch()
+        prove(hooks, module, 1000)?
+        Core.watch()
+    } catch {
+        Failure { why } => {
+            step("installation_refused", .None)
+            Core.explain(STILL_RUNNING, std.bytes.of_str(why))
+            return false
+        }
+    }
+    true
+}
+
+/// The end of the recording: the hours no frame stands for, and whether it was called off or had to stop, so that the
+/// file itself never looks complete when it isn't.
+pub fn write_end() -> bool needs { Win, Core, Rehearsal, collector.slots.Native } {
+    rehearse(.Runtime)
+    let account = Account {}
+    Core.account(mut account)
+    if collector.capture.finish(account, Core.stopped()) { return true }
+    Core.explain(STILL_RUNNING, std.bytes.of_str("the recording's end can't be written: Windows error ${Win.last_error()}"))
+    false
+}
+
+/// One frame, on the spool's thread. False ends the recording there.
+pub fn write(frame: [u8]) -> bool needs { Win, Core, Rehearsal, collector.slots.Native } {
+    rehearse(.Write)
+    if collector.capture.write(frame) {
+        rehearse(.Written)
+        return true
+    }
+    Core.explain(STILL_RUNNING, std.bytes.of_str("the recording can't be written: Windows error ${Win.last_error()}"))
+    false
+}
+
+/// The last step before the DLL goes. Nobody is in our code any more. What the last status needs goes with the heap.
+pub fn release(hooks: [collector.hook.Hook]) -> bool needs { Core, Rehearsal, collector.slots.Native, collector.hook.Machinery } {
+    rehearse(.Runtime)
+    let entry = NO_ENTRY
+    for i in 0..hooks.len() {
+        let _ = name_of(i.to_u32(), mut entry)
+        if Core.family_is_there(entry.family) != 0 { let _ = hooks[i].remove() }
+    }
+    collector.capture.close()
+    forget_sites()
+    true
+}
+
+/// The game threw through a hook. C has already put everything right and ended the recording; this only finds
+/// the words for it.
+pub fn escaped(call: Call) -> bool needs { Core, Rehearsal } {
+    rehearse(.Escaped)
+    let entry = NO_ENTRY
+    let name = name_of(call.hook, mut entry)
+    Core.explain(ESCAPED, std.bytes.of_str("$name: the game threw an exception through it, called from 0x${std.text.fmt_hex_u64(call.caller, 0)}"))
+    true
+}

@@ -1,0 +1,77 @@
+/// The proof that no thread is in our code, or can come back to it. Without it the DLL stays loaded: memory
+/// that a thread returns to must not go away.
+namespace collector.core
+
+priv fn image_of(module: u64) -> collector.hook.Stretch needs { engine.memory.Memory } fails { Unreadable } {
+    let headers = module + word_at(module + 0x3c)?.to_u64()
+    collector.hook.Stretch { begin: module, end: module + word_at(headers + 0x50)?.to_u64() }
+}
+
+/// Says why the DLL can't go, unless every thread is out of it for good.
+pub fn look_for_quiet(hooks: [collector.hook.Hook], module: u64) -> bool needs { Win, Core, Rehearsal, engine.memory.Memory, std.sys.Clock, collector.hook.Machinery } {
+    rehearse(.Runtime)
+    if why_not_quiet(hooks, module) is .Some(why) { Core.stay(std.bytes.of_str(why)) }
+    true
+}
+
+/// `.None` once every thread is out of our code. A call that is still running may return within five seconds. One
+/// that the game's exception ended never does: Windows may walk its frame long after our own clean-up, and
+/// nothing says when it is done, except the end of its thread.
+priv fn why_not_quiet(hooks: [collector.hook.Hook], module: u64) -> Option<str> needs { Win, Core, engine.memory.Memory, std.sys.Clock, collector.hook.Machinery } {
+    let image = image_of(module) catch { Unreadable {} => return .Some("its own headers are unreadable") }
+    let ours: Vec<collector.hook.Stretch> = [image]
+    let entry = NO_ENTRY
+    for i in 0..hooks.len() {
+        let _ = name_of(i.to_u32(), mut entry)
+        if Core.family_is_there(entry.family) == 0 { continue }
+        ours.push(hooks[i].code())
+        // The bridge of a tap is a page of its own.
+        let bridge = hooks[i].bridge()
+        if bridge.end != 0 { ours.push(bridge) }
+    }
+    let until = Win.milliseconds() + PATIENCE_MS
+    loop {
+        // Looking stops the whole game, so only when it may help.
+        if Core.occupied() == 0 && collector.hook.look_around(ours.clone()) == .Done { break }
+        let calls = traffic()
+        let running = calls.inside.saturating_sub(calls.escaped)
+        if running == 0 && calls.inside != 0 { return .Some("the game threw an exception through one of its hooks, and Windows may still be unwinding it") }
+        if Win.milliseconds() > until {
+            // Nobody is counted, and still it isn't quiet: a thread found no memory for its record.
+            return .Some(if running == 0 { "a thread that couldn't be counted may still be in it" } else { "$running calls of the game were still in its hooks after five seconds" })
+        }
+        pause(1)
+    }
+    if threads_started_in(image) { .Some("threads of the collector are still running") } else { .None }
+}
+
+priv const QUERY_AND_WAIT: u32 = 0x100040
+priv const START_ADDRESS: i32 = 9
+
+/// Whether a thread that started in this image still runs after five seconds.
+priv fn threads_started_in(image: collector.hook.Stretch) -> bool needs { Win, std.sys.Clock } {
+    let until = Win.milliseconds() + PATIENCE_MS
+    while is_anyone_from(image) {
+        if Win.milliseconds() > until { return true }
+        pause(10)
+    }
+    false
+}
+
+/// Each step needs the handle of the one before. A thread that can't be asked counts as one of ours.
+priv fn is_anyone_from(image: collector.hook.Stretch) -> bool needs { Win } {
+    let own = Win.thread_id()
+    let at: u64 = 0
+    let found = false
+    loop {
+        let next: u64 = 0
+        let status = Win.next_thread(CURRENT_PROCESS, at, QUERY_AND_WAIT, 0, 0, mut next)
+        if at != 0 { let _ = Win.close(at) }
+        if status < 0 { return found || status != NO_MORE_THREADS }
+        at = next
+        let start: u64 = 0
+        if Win.id_of(next) == own || Win.wait(next, 0) == 0 { continue }
+        found = found || Win.thread_information(next, START_ADDRESS, mut start, 8, 0) < 0 || start >= image.begin && start < image.end
+    }
+}
+priv const NO_MORE_THREADS: i32 = -2147483622

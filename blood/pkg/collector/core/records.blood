@@ -1,0 +1,52 @@
+/// A plain file of records, for a part of the collector that has no format of its own yet: the test's recording and the
+/// small one of the first game runs. The real format is the recording writer's (K19). Its rule is the same: **a record
+/// that a crash cut off is not the same as one whose length was damaged.** The first is the last thing in the file, and is
+/// written over. Behind the second there may be hours, and event numbers that were given out, so such a file is refused.
+///
+/// So the length is stored twice, the second time inverted. If the two agree and the record goes on past the end of the
+/// file, it was cut off there. If they don't, the length itself is damaged.
+namespace collector.core
+
+priv const RECORD_HEAD: u64 = 8
+priv const RECORD_BYTES: u64 = 12
+
+/// Shapes a record and hands it to C, which writes all of it or nothing. `is_frame`: from then on its hour counts as written.
+pub fn append_record(record: [u8], is_frame: bool) -> bool needs { Core } {
+    let out = std.bytes.Bytes.with_capacity(record.len() + RECORD_BYTES)
+    out.push_u32_le(record.len().to_u32())
+    out.push_u32_le(~record.len().to_u32())
+    out.push_bytes(record)
+    out.push_u32_le(std.hash.crc32(record))
+    Core.append(out, if is_frame { 1 } else { 0 }) != 0
+}
+
+/// A whole record of a file: where it lies, and where the next one begins.
+@derive(Copy)
+pub struct Record { pub from: u64, pub to: u64, pub next: u64 }
+
+/// The record that begins at `at`, or `.None` where the whole ones end.
+pub fn record_at(bytes: [u8], at: u64) -> Option<Record> fails { Failure } {
+    let left = bytes.len() - at
+    if left < RECORD_HEAD { return .None }
+    let len = std.bytes.load_u32_le(bytes, at)
+    if std.bytes.load_u32_le(bytes, at + 4) != ~len {
+        // A crash of the whole computer can leave a file that is longer than what was written, with zeros behind it.
+        if !bytes[at..].any({ b => b != 0 }) { return .None }
+        fail Failure { why: "the recording is damaged at byte $at, so its event numbers are unknown" }
+    }
+    if len.to_u64() > left - RECORD_HEAD || left - RECORD_HEAD - len.to_u64() < 4 { return .None }
+    let from = at + RECORD_HEAD
+    let to = from + len.to_u64()
+    if std.bytes.load_u32_le(bytes, to) != std.hash.crc32(bytes[from..to]) {
+        fail Failure { why: "the recording is damaged at byte $at, so its event numbers are unknown" }
+    }
+    .Some(Record { from, to, next: to + 4 })
+}
+
+/// Opens such a file behind its last whole record, and cuts off what a crash left there.
+pub fn open_records(path: str, end: u64) needs { Win, Core } fails { Failure } {
+    let file = Win.create_file(wide(path), GENERIC_READ_WRITE, 1, 0, OPEN_ALWAYS, NORMAL_FILE, 0)
+    if file == INVALID_HANDLE { fail windows_failure("the recording can't be opened") }
+    Core.hold(.Recording, file)
+    if Win.seek(file, end.to_i64(), 0, 0) == 0 || Win.cut(file) == 0 { fail windows_failure("the recording can't be written") }
+}

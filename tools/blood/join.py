@@ -14,6 +14,21 @@ slots.txt   one line for each number that a hook, an export or a thread of the D
 hooks.def   the lines of the collector's table of hooks, each `KIND(name, ..)`. They become
             blood/pkg/collector/native/hooks.def, folder by folder in the order of their names, and those of
             blood/pkg/collector/core last: hooks are placed in this order, and the batch and the hour come last.
+            The kinds, and what a line says (apps/collector/native/shells.c makes the C frames from them):
+                FAMILY(name, "its name in the status", OPTIONAL or "why nothing works without it", USES(other), ..)
+                MARKS(name, family)                              a table whose rows its hooks mark
+                HOOK(name, family, marks, duty, asks, site, result, count, (types))    a function of the game, from its entry
+                CALL(..the same..)                               one five-byte call of a function
+                INDIRECT(.., site, slot, result, count, (types)) a call through the table in RAX, `call [rax+slot]`
+                COUNTED(name, family, marks, duty, asks, site)   a function's entry; its end is never seen
+                COUNTED_CALL(..the same..), PUSH_FRAME(..the same..)    the same over a call, and for the one prologue that
+                                                                 needs unwind data
+                TAP(..the same..)                                a place in the middle of a function
+            marks is NO_MARKS or a table; duty is LOOKS, WRITES, VOIDS, or, for the kinds that see no end, INSIDE; asks is
+            BEFORE, AFTER, BOTH or NEITHER, for the kinds that see no end NOTICE or NEITHER. For each callback asked for the
+            folder of the piece has `pub fn NAME_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked }`,
+            or `NAME_after`, or `NAME_notice(mut notice: collector.core.Notice)`. Their doors into the DLL become
+            blood/apps/collector/callbacks.blood.
 
 reach.txt   how an agent reaches what a person can press or set. A block begins with `enum` or `struct` and the full name of
             the type; then a line for each case or field: its name, and one of
@@ -77,7 +92,7 @@ def slots(packages, out):
 
 
 def hooks(packages, out):
-    seen, parts = {}, []
+    seen, parts, families, order = {}, [], {}, []
     found = list(pieces(packages, "hooks.def", out))
     for path, lines in sorted(found, key=lambda piece: piece[0].parent == packages / "collector" / "core"):
         for place, line in lines:
@@ -85,8 +100,36 @@ def hooks(packages, out):
             if not hook:
                 raise Refused(f"{place}: a line of hooks.def is KIND(name, ..) and stands on one line")
             once(seen, hook[1], place)
+            family = line.partition("(")[2].split(",")[1].strip() if not line.startswith(("FAMILY(", "MARKS(")) else None
+            if family and family in families and families[family] != len(order) - 1:
+                raise Refused(f"{place}: the lines of the family {family} stand together, for they are placed together")
+            if family:
+                families[family] = len(order)
+                order.append(family)
         parts.append("\n".join(line for _, line in lines) + "\n")
     return f"/* {MADE.format('hooks.def')} */\n{''.join(parts)}" if seen else None
+
+
+ASKED = {"BEFORE": ("before",), "AFTER": ("after",), "BOTH": ("before", "after"), "NOTICE": ("notice",), "NEITHER": ()}
+PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.core.Words"
+
+
+def callbacks(packages, out):
+    """The doors through which C asks the callbacks that hooks.def names. Only the DLL's own package can have exports."""
+    doors = []
+    for path, lines in pieces(packages, "hooks.def", packages / "collector" / "native" / "hooks.def"):
+        namespace = ".".join(path.parent.relative_to(packages).parts)
+        for place, line in lines:
+            words = [word.strip() for word in line.partition("(")[2].split(",")]
+            if line.startswith(("FAMILY(", "MARKS(")) or not HOOK.match(line):
+                continue
+            if len(words) < 6 or words[4] not in ASKED:
+                raise Refused(f"{place}: the fifth word of a hook says which callbacks it has: {', '.join(ASKED)}")
+            for when in ASKED[words[4]]:
+                name, given = f"{words[0]}_{when}", ("notice", "Notice") if when == "notice" else ("call", "Call")
+                doors.append(f"\n@export(\"core_{name}\")\npub fn {name}(mut {given[0]}: collector.core.{given[1]}) -> u32 {{\n"
+                             f"    provide {{ {PROVIDED} }} {{ yes({namespace}.{name}(mut {given[0]})) }}\n}}\n")
+    return f"/// {MADE.format('hooks.def')}\nnamespace collector_dll\n{''.join(doors)}" if doors else None
 
 
 def text(words):
@@ -140,7 +183,8 @@ def reach(packages, out):
             f"{''.join(tables).replace('    Table {', '    agent.reach.Table {')}] }}\n{''.join(checks)}")
 
 
-JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": hooks, "app/reach/tables.blood": reach}
+JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": hooks, "../apps/collector/callbacks.blood": callbacks,
+          "app/reach/tables.blood": reach}
 
 
 def join(packages):

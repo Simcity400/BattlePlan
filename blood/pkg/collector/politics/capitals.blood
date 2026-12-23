@@ -1,0 +1,30 @@
+/// Every country's capital: the one table of the first game runs, with the marks of the one function that changes it alone
+/// (`set_capital` of `political_status_changes.rs`). Whether that is the only one is what those runs have to show, so the
+/// small recording reads every row at every hour and counts the changes that no mark told of. K9 takes this folder over.
+namespace collector.politics
+
+@derive(Copy, Eq)
+pub struct Capital { pub country: u32, pub state: i32 }
+
+/// A country's own number. No country has a higher one than the table of marks has rows.
+priv const COUNTRY_ID: engine.memory.Field<engine.country.Country, u32> = engine.memory.Field { offset: engine.country.Country.ID }
+pub const ROWS: u64 = 4096
+
+pub fn set_capital_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let country: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: call.arguments[0] }
+    call.row = if country.read(COUNTRY_ID) is .Some(id) { id.to_i64() } else { collector.core.EVERY_ROW }
+    true
+}
+
+/// The capitals of all countries of a world, in the order of the game's list.
+pub fn read_capitals(world: engine.memory.Object<engine.world.GameState>) -> Vec<Capital> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(countries) = world.list(engine.world.GameState.COUNTRIES, 8) else { fail engine.memory.Refused { why: "country list unreadable" } }
+    let rows: Vec<Capital> = Vec.with_capacity(countries.count.to_u64())
+    for i in 0..countries.count {
+        let .Some(at) = countries.element(i, 8) else { fail engine.memory.Refused { why: "country list unreadable" } }
+        let .Some(country) = engine.memory.read<engine.memory.Object<engine.country.Country>>(at) else { fail engine.memory.Refused { why: "country list unreadable" } }
+        if country.address == 0 { continue }
+        rows.push(Capital { country: country.expect(COUNTRY_ID, "country number unreadable")?, state: country.expect(engine.country.Country.CAPITAL, "country capital unreadable")? })
+    }
+    rows
+}

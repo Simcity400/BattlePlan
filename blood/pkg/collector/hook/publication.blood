@@ -1,0 +1,336 @@
+/// What is done while every other thread of the process stands still: swapping the bytes of a whole family
+/// of hooks at once, and looking whether anybody is still in our code. Between the first stop and the last
+/// start nothing here allocates or waits for a lock: a stopped thread may hold it.
+namespace collector.hook
+
+@repr(C)
+@derive(Copy)
+pub struct Thread {
+    handle: u64
+    /// Where it stands and where its stack ends, once held.
+    ip: u64
+    sp: u64
+    id: u32
+    /// Its own priority, to put back when `raised`.
+    priority: i32
+    held: bool
+    raised: bool
+}
+
+@derive(Copy, Eq)
+@repr(u32)
+pub enum Purpose { Restore, Publish, Look }
+
+/// Addresses from `begin` up to `end`.
+@repr(C)
+@derive(Copy)
+pub struct Stretch {
+    pub begin: u64
+    pub end: u64
+}
+
+/// One attempt, shared with the C guard that starts the threads again should Blood trap.
+@repr(C)
+@derive(Copy)
+pub struct Round {
+    purpose: Purpose
+    windows_error: u32
+    /// How many entries of the thread table are in use.
+    threads: u64
+}
+
+@derive(Copy, Eq)
+@repr(u32)
+pub enum Outcome {
+    /// A thread is where the change would hurt it. Nothing changed; try again.
+    Busy
+    Done
+    /// The thread table was too small. Nothing changed.
+    NoRoom
+    /// The site holds bytes nobody expected. Nothing changed.
+    ForeignBytes
+    /// Windows refused something. Nothing changed, unless it was a page that wouldn't close again.
+    Failed
+    /// The change couldn't be made visible to every core, so the old bytes are back.
+    RolledBack
+    Trapped
+}
+
+priv const THREAD_ACCESS: u32 = 0x100c0a
+priv const TIME_CRITICAL: i32 = 15
+priv const PRIORITY_UNKNOWN: i32 = 0x7fff_ffff
+priv const ACCESS_DENIED: u32 = 5
+priv const NO_MORE_THREADS: i32 = -2147483622
+priv const SUSPEND_FAILED: u32 = 0xffff_ffff
+priv const CONTROL_REGISTERS: u64 = 0x100001
+priv const FLAGS_WORD: u64 = 6
+priv const RSP_WORD: u64 = 19
+priv const RIP_WORD: u64 = 31
+
+@derive(Copy, Eq)
+priv enum Search { NoneNew, Found, NoRoom, Failed }
+
+priv fn is_known(threads: [Thread], id: u32) -> bool {
+    for t in threads { if t.id == id { return true } }
+    false
+}
+
+/// Walks this process's own threads and adds those the table doesn't have yet. Each step needs the
+/// handle of the one before, so a known thread's handle is closed one step late.
+priv fn find_threads(mut threads: [Thread], mut round: Round) -> Search needs { Windows } {
+    let known = round.threads
+    let own = Windows.thread_id()
+    let at: u64 = 0
+    let spare = false
+    loop {
+        let next: u64 = 0
+        let status = Windows.next_thread(CURRENT_PROCESS, at, THREAD_ACCESS, 0, 0, mut next)
+        if spare { let _ = Windows.close(at) }
+        if status == NO_MORE_THREADS { break }
+        if status < 0 {
+            round.windows_error = status.to_u32()
+            return .Failed
+        }
+        at = next
+        let id = Windows.id_of(next)
+        spare = id == own || is_known(threads[..known], id)
+        if spare { continue }
+        if round.threads == threads.len() {
+            let _ = Windows.close(next)
+            return .NoRoom
+        }
+        threads[round.threads] = Thread { handle: next, ip: 0, sp: 0, id, priority: 0, held: false, raised: false }
+        round.threads += 1
+    }
+    if round.threads == known { .NoneNew } else { .Found }
+}
+
+priv fn has_ended(t: Thread) -> bool needs { Windows } { Windows.wait(t.handle, 0) == 0 }
+
+/// Stops a thread, unless it is ending. An idle one gets priority first, so that it stops at once.
+priv fn hold(mut t: Thread, mut round: Round) -> bool needs { Windows } {
+    if has_ended(t) { return true }
+    if Windows.suspend(t.handle) == SUSPEND_FAILED {
+        round.windows_error = Windows.last_error()
+        return round.windows_error == ACCESS_DENIED || has_ended(t)
+    }
+    t.held = true
+    t.priority = Windows.priority(t.handle)
+    if t.priority != PRIORITY_UNKNOWN && t.priority < TIME_CRITICAL { t.raised = Windows.set_priority(t.handle, TIME_CRITICAL) != 0 }
+    true
+}
+
+/// Waits until a held thread really stands still, and notes where.
+priv fn locate(mut t: Thread, mut round: Round, mut context: Context) -> bool needs { Windows } {
+    if !t.held { return true }
+    context.words[FLAGS_WORD] = CONTROL_REGISTERS
+    if Windows.context(t.handle, mut context) == 0 {
+        round.windows_error = Windows.last_error()
+        return has_ended(t)
+    }
+    t.ip = context.words[RIP_WORD]
+    t.sp = context.words[RSP_WORD]
+    true
+}
+
+/// Stops every other thread, including those started while it works.
+priv fn hold_everyone(mut threads: [Thread], mut round: Round) -> Search needs { Windows } {
+    let context = Context { words: [0; 154] }
+    let still: u64 = 0
+    loop {
+        for i in still..round.threads { if !hold(mut threads[i], mut round) { return .Failed } }
+        for i in still..round.threads { if !locate(mut threads[i], mut round, mut context) { return .Failed } }
+        still = round.threads
+        let found = find_threads(mut threads, mut round)
+        if found != .Found { return found }
+    }
+}
+
+priv fn let_go(mut threads: [Thread], round: Round) needs { Windows } {
+    for i in 0..round.threads {
+        let t = threads[round.threads - 1 - i]
+        if t.raised { let _ = Windows.set_priority(t.handle, t.priority) }
+        while t.held && Windows.resume(t.handle) == SUSPEND_FAILED && !has_ended(t) {}
+        threads[round.threads - 1 - i].held = false
+    }
+}
+
+priv fn anyone_in(threads: [Thread], begin: u64, end: u64) -> bool {
+    for t in threads { if t.held && t.ip >= begin && t.ip < end { return true } }
+    false
+}
+
+/// `code` is in order.
+pub fn is_in(code: [Stretch], at: u64) -> bool {
+    let low: u64 = 0
+    let high = code.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if code[middle].begin <= at { low = middle + 1 } else { high = middle }
+    }
+    low > 0 && at < code[low - 1].end
+}
+
+/// Whether a thread stands on the site or, for a counted hook, anywhere between entry and return.
+priv fn is_busy(h: Hook, threads: [Thread]) -> bool needs { std.Unsafe } {
+    if anyone_in(threads, h.site, h.site + h.checked) { return true }
+    if h.counter == 0 { return false }
+    std.ffi.Ptr.from_raw<u64>(h.counter).read() != 0
+        || anyone_in(threads, h.page, h.page + PAGE_BYTES)
+        || anyone_in(threads, h.stub, h.stub_end)
+}
+
+priv fn holds(h: Hook, published: bool) -> bool needs { std.Unsafe } {
+    let live = std.ffi.Ptr.from_raw<u8>(h.site)
+    for i in 0..h.checked {
+        let expected = if published && i < h.changed { h.patch[i] } else { h.original[i] }
+        if live.read_at(i) != expected { return false }
+    }
+    true
+}
+
+/// Whether a hook has to be written, or written again, to be `published` for certain.
+priv fn changes(h: Hook, published: bool) -> bool { h.published != published || h.unproved }
+
+priv fn swap(mut h: Hook, publish: bool) needs { std.Unsafe } {
+    let bytes = if publish { h.patch } else { h.original }
+    write_bytes(h.site, bytes[..h.changed])
+    h.published = publish
+    h.unproved = true
+}
+
+/// Makes every core see the sites as they are now, and looks again.
+priv fn prove(mut hooks: [Hook]) -> bool needs { Windows, std.Unsafe } {
+    if Windows.flush(CURRENT_PROCESS, 0, 0) == 0 { return false }
+    for h in mut hooks { h.unproved = !holds(h, h.published) }
+    for h in hooks { if h.unproved { return false } }
+    true
+}
+
+priv fn swap_all(mut hooks: [Hook], threads: [Thread], mut round: Round) -> Outcome needs { Windows, std.Unsafe } {
+    let publish = round.purpose == .Publish
+    for h in hooks { if changes(h, publish) && is_busy(h, threads) { return .Busy } }
+    for h in hooks { if !holds(h, h.published) { return .ForeignBytes } }
+    for h in mut hooks {
+        h.was_published = h.published
+        if changes(h, publish) { swap(mut h, publish) }
+    }
+    if prove(mut hooks) { return .Done }
+    round.windows_error = Windows.last_error()
+    for h in mut hooks { if changes(h, h.was_published) { swap(mut h, h.was_published) } }
+    let _ = prove(mut hooks)
+    .RolledBack
+}
+
+pub extern service Passages {
+    /// Whether a hooked call is under way or a thread waits at the gate.
+    priv fn occupied() -> u32 = "core_occupied";
+}
+
+/// Whether every thread is out of the code in `ours` and out of every hook. A thread in a callback, or in a
+/// function of the game that a callback called, is counted; one that isn't counted yet, or no longer, stands
+/// in our code itself.
+priv fn look(ours: [Stretch], threads: [Thread]) -> Outcome needs { Passages } {
+    if Passages.occupied() != 0 { return .Busy }
+    for t in threads { if t.held && is_in(ours, t.ip) { return .Busy } }
+    .Done
+}
+
+/// The part that runs while the process stands still. The C guard calls it through the DLL's door, and starts the
+/// threads again if it traps. `code` is our own, to look around.
+@budget(max_heap_allocs: 0)
+pub fn act_held(mut hooks: [Hook], code: [Stretch], mut threads: [Thread], mut round: Round) -> Outcome needs { Windows, Passages, std.Unsafe } {
+    let found = hold_everyone(mut threads, mut round)
+    let outcome: Outcome = match found {
+        .NoneNew => match round.purpose {
+            .Look => look(code, threads[..round.threads])
+            .Restore | .Publish => swap_all(mut hooks, threads[..round.threads], mut round)
+        }
+        .NoRoom => .NoRoom
+        .Failed | .Found => .Failed
+    }
+    let_go(mut threads, round)
+    outcome
+}
+
+pub extern service Guard {
+    /// Calls `act_held`, and starts every held thread again if that trapped.
+    priv fn act(mut hooks: [Hook], code: [Stretch], mut threads: [Thread], mut round: Round) -> Outcome = "hooks_guarded";
+}
+
+/// Makes the sites writable. Answers how many it opened.
+priv fn open_sites(mut hooks: [Hook]) -> u64 needs { Windows } {
+    for i in 0..hooks.len() {
+        if Windows.protect(hooks[i].site, hooks[i].checked, EXECUTE_READ_WRITE, mut hooks[i].protection) == 0 { return i }
+    }
+    hooks.len()
+}
+
+/// Backwards, because sites on one page remember each other's change.
+priv fn close_sites(mut hooks: [Hook], opened: u64) -> bool needs { Windows } {
+    let closed = true
+    for i in 0..opened {
+        let h = hooks[opened - 1 - i]
+        let ignored: u32 = 0
+        closed = Windows.protect(h.site, h.checked, h.protection, mut ignored) != 0 && closed
+    }
+    closed
+}
+
+/// While the process stands still on our account, no other program should get our core.
+priv fn act_urgently(mut hooks: [Hook], code: [Stretch], mut threads: Vec<Thread>, mut round: Round) -> Outcome needs { Windows, Guard } {
+    let priority = Windows.priority(CURRENT_THREAD)
+    let _ = Windows.set_priority(CURRENT_THREAD, TIME_CRITICAL)
+    let outcome = Guard.act(mut hooks, code, mut threads, mut round)
+    let _ = Windows.set_priority(CURRENT_THREAD, priority)
+    outcome
+}
+
+/// One attempt with a table of `room` threads, half of them spare for those that start meanwhile.
+priv fn act_in(room: u64, mut hooks: [Hook], code: [Stretch], mut round: Round) -> Outcome needs { Windows, Guard } {
+    let threads: Vec<Thread> = Vec.filled(room, Thread { handle: 0, ip: 0, sp: 0, id: 0, priority: 0, held: false, raised: false })
+    round.threads = 0
+    let found = find_threads(mut threads, mut round)
+    let outcome: Outcome = if found == .Failed {
+        .Failed
+    } else if round.threads * 2 > room {
+        .NoRoom
+    } else {
+        act_urgently(mut hooks, code, mut threads, mut round)
+    }
+    for i in 0..round.threads { let _ = Windows.close(threads[i].handle) }
+    outcome
+}
+
+/// One attempt, with a table that has room for everybody.
+priv fn act(mut hooks: [Hook], code: [Stretch], mut round: Round) -> Outcome needs { Windows, Guard } {
+    let outcome: Outcome = .NoRoom
+    let room: u64 = 64
+    while outcome == .NoRoom {
+        outcome = act_in(room, mut hooks, code, mut round)
+        room *= 2
+    }
+    outcome
+}
+
+/// `Done` when no thread can be in our code, on whatever way.
+pub fn look_around(move ours: Vec<Stretch>) -> Outcome needs { Machinery } {
+    let none: Vec<Hook> = []
+    let round = Round { purpose: .Look, windows_error: 0, threads: 0 }
+    ours.sort_by { a, b => a.begin.cmp(b.begin) }
+    act(mut none, ours, mut round)
+}
+
+/// Publishes or restores a family. Either all its sites change or none does.
+pub fn swap_family(mut hooks: [Hook], publish: bool) -> Outcome needs { Machinery } {
+    let round = Round { purpose: if publish { .Publish } else { .Restore }, windows_error: 0, threads: 0 }
+    if !hooks.any({ h => changes(h, publish) }) { return .Done }
+    let opened = open_sites(mut hooks)
+    let outcome: Outcome = .Failed
+    if opened == hooks.len() {
+        outcome = act(mut hooks, [], mut round)
+    } else {
+        round.windows_error = Windows.last_error()
+    }
+    if close_sites(mut hooks, opened) { outcome } else { .Failed }
+}

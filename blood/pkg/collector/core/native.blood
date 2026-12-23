@@ -1,0 +1,149 @@
+/// The C side of the core, as Blood sees it. Each struct mirrors one in `apps/collector/native`.
+namespace collector.core
+
+/// Where a hook leads, what it must do, and the table it marks: one line of hooks.def.
+@repr(C)
+@derive(Copy)
+pub struct Entry {
+    entry: u64
+    stub: u64
+    stub_end: u64
+    /// Where the site table has it: a position in the reference build, and above it the bytes that count, if not 16.
+    pub site: u64
+    pub family: u32
+    marks: u32
+    pub duty: u32
+    pub kind: u32
+}
+priv const NO_ENTRY: Entry = Entry { entry: 0, stub: 0, stub_end: 0, site: 0, family: 0, marks: 0, duty: 0, kind: 0 }
+pub const WRITES: u32 = 1
+pub const BATCH: u32 = 3
+pub const VOIDS: u32 = 17
+
+/// The hooked calls of one family. `inside` includes the escaped ones, whose threads still run.
+@repr(C)
+@derive(Copy)
+priv struct Traffic { entered: u64, inside: u64, escaped: u64 }
+
+/// What C tells a capture about the hour it reads.
+@repr(C)
+@derive(Copy)
+pub struct Capture {
+    /// Hours that ended before this one and were never read.
+    pub lost_before: u64
+    /// How many events wait.
+    pub events: u64
+    /// The number of the world it reads. Nothing learnt about one world holds in another.
+    pub world: u64
+    /// The hour that ended, by the game's own number.
+    pub hour: i64
+    /// 0 while the game is held, 1 beside it.
+    pub placement: u32
+    /// 1 when no hour ended: a world that was loaded, or the one we came into, before its first update.
+    pub loaded: u32
+}
+
+@repr(C)
+priv struct GateReport {
+    beside: u64 = 0
+    held: u64 = 0
+    refused: u64 = 0
+    longest_wait: u64 = 0
+    waited: u64 = 0
+    /// Whether captures may read, and whether every batch is seen since its hook stands.
+    admitted: u64 = 0
+    batches_seen: u64 = 0
+    away: u64 = 0
+    away_failures: u64 = 0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Account {
+    pub ended: u64 = 0
+    pub lost: u64 = 0
+    pub events: u64 = 0
+    pub next_number: u64 = 0
+    pub world: u64 = 0
+    pub lost_to_load: u64 = 0
+}
+
+/// The handles of a session: the recorder's four events, our name in this process (no second collector while it is
+/// held), the lock on the replay folder, the recording, the failure witness with its detail, and the steps.
+@derive(Copy)
+@repr(u32)
+priv enum Held { Ready, Detach, Done, Idle, Name, Output, Recording, Witness, Detail, Progress }
+
+@derive(Copy)
+@repr(u32)
+priv enum SessionFile { Status, NotContinued }
+
+/// Causes, as in `core.h`.
+priv const STILL_RUNNING: u32 = 0
+priv const ESCAPED: u32 = 2
+
+pub shareable extern service Core {
+    priv fn hooks() -> u32 = "core_hooks"
+    /// Answers the hook's name.
+    priv fn hook(index: u32, mut entry: Entry) -> std.ffi.CStr = "core_hook"
+    priv fn bind(index: u32, original: u64) = "core_bind"
+    priv fn families() -> u32 = "core_families"
+    priv fn family_text(family: u32) -> std.ffi.CStr = "core_family_text"
+    /// Why the recording can't do without it, or NULL.
+    priv fn family_essential(family: u32) -> Option<std.ffi.Ptr<u8>> = "core_family_essential"
+    priv fn family_needs(family: u32, other: u32) -> u32 = "core_family_needs"
+    /// Nothing vouches for its tables any more, so they are read whole.
+    priv fn family_refuse(family: u32) = "core_family_refuse"
+    priv fn family_refused(family: u32) -> u32 = "core_family_refused"
+    /// Whether its hooks were built and may stand in the game.
+    priv fn family_stands(family: u32, yes: u32) = "core_family_stands"
+    priv fn family_is_there(family: u32) -> u32 = "core_family_is_there"
+    priv fn traffic(family: u32, mut sum: Traffic) = "core_traffic"
+    /// The first event number, and the first number of a world, that nothing has used.
+    priv fn number_from(number: u64, world: u64) = "core_number_from"
+    /// From now on hours count and callbacks are asked.
+    priv fn watch() = "core_watch"
+    /// Whether the recording stopped by itself.
+    priv fn stopped() -> u32 = "core_has_stopped"
+    priv fn call_off() = "core_call_off"
+    priv fn account(mut out: Account) = "core_account"
+    priv fn reason(mut text: [u8], mut length: u64) -> u32 = "core_reason"
+    /// Our words for a cause that stopped the recording, or, while it runs, for what we are about to fail at.
+    priv fn explain(cause: u32, text: [u8]) = "core_explain"
+    /// Why the DLL must stay loaded. The first reason wins.
+    priv fn stay(why: [u8]) = "core_stay"
+    priv fn staying(mut text: [u8], mut length: u64) = "core_staying"
+    /// Keeps a handle for the session, so that it survives a trap of ours. 0 while there is none.
+    priv fn hold(what: Held, handle: u64) = "core_hold"
+    priv fn held(what: Held) -> u64 = "core_held"
+    /// Writes one whole record behind the last, or none of it. A frame's hour counts as written from then on.
+    priv fn append(record: [u8], is_frame: u32) -> u32 = "core_append"
+    priv fn session_is(id: u64) = "core_session_is"
+    priv fn session_at(@ptr folder: [u16], units: u64, session: u64, process_start: u64) -> u32 = "core_session_at"
+    priv fn file_write(file: SessionFile, text: [u8]) -> u32 = "core_file_write"
+    priv fn progress_opened() = "core_progress_opened"
+    /// A line of `progress`. A negative count is none.
+    priv fn say(step: [u8], count: i64) = "core_say"
+    priv fn first_panic() -> std.ffi.CStr = "core_first_panic"
+    /// The 256 bytes that say how far we are, in case the next step fails for want of memory.
+    priv fn witness_keep(record: [u8]) = "core_witness_keep"
+    priv fn exceptions_watch() = "core_exceptions_watch"
+    priv fn exceptions(mut cpp: u64, mut all: u64) -> u32 = "core_exceptions"
+    priv fn reader_start() -> u32 = "core_reader_start"
+    /// Whether a hooked call is under way or a thread waits at the gate, as far as one can say while all run.
+    priv fn occupied() -> u32 = "core_occupied"
+    /// Lets captures read. `batches`: whether every batch is seen.
+    priv fn admit(batches: u32) = "core_admit"
+    priv fn gate_report(mut out: GateReport) = "core_gate_report"
+    /// Copies the stack of another thread, to walk out of it frame by frame (`native/walk.c`).
+    priv fn walk(thread: u64) -> u32 = "core_walk"
+    priv fn walk_at() -> u64 = "core_walk_at"
+    priv fn walk_out() -> u32 = "core_walk_out"
+    priv fn walk_word(mut word: u64) -> u32 = "core_walk_word"
+    priv fn walk_ends() = "core_walk_ends"
+    priv fn spool_start() -> u32 = "core_spool_start"
+    priv fn marks_open(table: u32, rows: u64) -> u32 = "core_marks_open"
+    priv fn marks_take(table: u32, mut words: [u64]) -> u32 = "core_marks_take"
+    priv fn events_take(mut out: [Event]) -> u64 = "core_events_take"
+    priv fn frame_stage(bytes: [u8]) -> u32 = "core_frame_stage"
+}

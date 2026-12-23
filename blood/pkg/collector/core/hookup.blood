@@ -1,0 +1,181 @@
+/// Places the hooks of hooks.def in the game and takes them out again, family by family. The hooks themselves lie in C, so
+/// that a trap of ours can't lose one that stands.
+///
+/// A family stands whole or not at all. One that can't be placed is no failure: it stays out by name, those that stand on
+/// it stay out with it, and its tables are read whole at every hour (collector-hook-failures and ADR 0106 in Rust). Only a
+/// family without which no hour can be recorded right is essential, and ends the attach.
+namespace collector.core
+
+/// Why a family stays out, and at which step that was seen.
+priv struct Withheld { stage: str, cause: str }
+
+/// A family that was refused, as the status tells it. The fields and words are those of the Rust collector.
+@derive(std.Json)
+priv struct Refusal { family: str, site: str, stage: str, cause: str, refusal: str }
+
+priv fn name_of(index: u32, mut entry: Entry) -> str needs { Core } { Core.hook(index, mut entry).to_str() ?? "a hook" }
+pub fn family_name(family: u32) -> str needs { Core } { Core.family_text(family).to_str() ?? "a family" }
+
+/// The kinds, as in `collector.hook.Kind`, that replace the first bytes of a function.
+priv fn is_entry(kind: u32) -> bool { kind <= 2 }
+
+/// The lines of one family: from the first to behind the last. They stand together.
+priv fn lines_of(family: u32) -> (u64, u64) needs { Core } fails { Failure } {
+    let entry = NO_ENTRY
+    let first: Option<u64> = .None
+    let end: u64 = 0
+    for i in 0..Core.hooks() {
+        let name = name_of(i, mut entry)
+        if entry.family != family { continue }
+        if first.is_some() && end != i.to_u64() { fail Failure { why: "hooks.def: $name stands apart from its family" } }
+        if first is .None { first = .Some(i.to_u64()) }
+        end = i.to_u64() + 1
+    }
+    (first ?? 0, end)
+}
+
+/// Builds a hook without publishing it.
+priv fn build_hook(index: u32, name: str, entry: Entry, functions: Functions, mut hook: collector.hook.Hook) needs { Win, Core, engine.memory.Memory, collector.slots.Native, collector.hook.Machinery, std.Unsafe, std.mem.Arena } fails { Withheld } {
+    let place = find_place(name, entry.site, is_entry(entry.kind))?
+    if is_entry(entry.kind) && functions.whole(place.address).is_empty() { fail Withheld { stage: "sentinel", cause: "$name isn't the beginning of a function" } }
+    let live: Vec<u8> = Vec.filled(place.checked, 0)
+    read_into(place.address, mut live) catch { Unreadable {} => fail Withheld { stage: "sentinel", cause: "$name is unreadable" } }
+    if !live.view_of().eq(place.code[..place.checked]) { fail Withheld { stage: "sentinel", cause: "somebody else changed $name" } }
+    let landing = collector.hook.Landing { entry: entry.entry, stub: entry.stub, stub_end: entry.stub_end, counter: 0, tag: index.to_u64() }
+    hook = {
+        let kind = collector.hook.kind_of(entry.kind)?
+        collector.hook.place(kind, place.address, place.code, place.checked, landing)?
+    } catch { collector.hook.Refused { why } => fail Withheld { stage: "construction", cause: "$name can't be hooked: $why" } }
+    Core.bind(index, hook.callable())
+}
+
+priv const PATIENCE_MS: u64 = 5000
+
+/// Changes a whole family. Calls that are under way go on unseen; `prove` deals with them.
+priv fn swap(mut hooks: [collector.hook.Hook], publish: bool) -> collector.hook.Outcome needs { Win, std.sys.Clock, collector.hook.Machinery } {
+    let until = Win.milliseconds() + PATIENCE_MS
+    loop {
+        let outcome = collector.hook.swap_family(mut hooks, publish)
+        if outcome != .Busy || Win.milliseconds() > until { return outcome }
+        pause(1)
+    }
+}
+
+priv fn outcome_name(outcome: collector.hook.Outcome) -> str {
+    match outcome {
+        .Busy => "a thread stayed in the way"
+        .Done => "done"
+        .NoRoom => "too many threads"
+        .ForeignBytes => "somebody else changed the function"
+        .Failed => "Windows refused"
+        .RolledBack => "the change couldn't be made certain"
+        .Trapped => "it trapped"
+    }
+}
+
+/// Builds and publishes one family, or leaves the game as it was.
+priv fn place_family(family: u32, functions: Functions, mut hooks: [collector.hook.Hook]) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.sys.Clock, std.Unsafe, collector.hook.Machinery } fails { Failure, Withheld } {
+    let (first, end) = lines_of(family)?
+    let entry = NO_ENTRY
+    let refusal: Option<Withheld> = .None
+    Core.family_stands(family, 1)
+    for i in first..end {
+        let name = name_of(i.to_u32(), mut entry)
+        let built = provide { std.mem.Arena } { try build_hook(i.to_u32(), name, entry, functions, mut hooks[i]) }
+        if built is .Err(withheld) {
+            refusal = .Some(Withheld { stage: withheld.stage.clone(), cause: withheld.cause.clone() })
+            break
+        }
+    }
+    if refusal is .None {
+        let outcome = swap(mut hooks[first..end], true)
+        if outcome == .Done { return }
+        refusal = .Some(Withheld { stage: "publication", cause: "the hooks can't be placed: ${outcome_name(outcome)}" })
+    }
+    // Whatever stands of it goes again. What doesn't go keeps the whole attach from going on: nobody could tell what
+    // half a family sees.
+    let gone = swap(mut hooks[first..end], false) == .Done
+    if gone { for i in first..end { gone = hooks[i].remove() && gone } }
+    if !gone { fail Failure { why: "${family_name(family)} rollback failed: its hooks can't be taken out again" } }
+    Core.family_stands(family, 0)
+    if refusal is .Some(why) { fail Withheld { stage: why.stage.clone(), cause: why.cause.clone() } }
+}
+
+/// Keeps a family out, and with it every family that stands on it.
+priv fn keep_out(family: u32, stage: str, cause: str, mut refusals: Vec<Refusal>) needs { Core } fails { Failure } {
+    if Core.family_refused(family) != 0 { return }
+    let name = family_name(family)
+    Core.family_refuse(family)
+    let refusal = "hook family $name not installed: $cause"
+    step(refusal, .None)
+    refusals.push(Refusal { family: name.clone(), site: sites_of(family)?, stage: stage.clone(), cause: cause.clone(), refusal })
+    if Core.family_essential(family).is_some() { fail Failure { why: "essential hook family not installed: $name: $cause" } }
+    for other in 0u32..Core.families() {
+        if Core.family_needs(other, family) != 0 { keep_out(other, "forwarder", "forwarder $name not installed: $cause", mut refusals)? }
+    }
+}
+priv fn sites_of(family: u32) -> str needs { Core } fails { Failure } {
+    let (first, end) = lines_of(family)?
+    let entry = NO_ENTRY
+    let names: Vec<str> = [name_of(i.to_u32(), mut entry) for i in first..end]
+    std.text.join(names, ", ")
+}
+
+priv fn has_duty(family: u32, duty: u32) -> bool needs { Core } {
+    let entry = NO_ENTRY
+    for i in 0..Core.hooks() {
+        let _ = Core.hook(i, mut entry)
+        if entry.family == family && entry.duty == duty { return true }
+    }
+    false
+}
+
+/// Places every family that can be placed, in the order of the table. Those that see the game throw its world away come
+/// before all others, so that no other hook ever sees a world that nobody told of.
+priv fn place_hooks(session: Session, mut hooks: [collector.hook.Hook], mut refusals: Vec<Refusal>) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.sys.Fs, std.sys.Clock, std.Unsafe, collector.hook.Machinery } fails { Failure } {
+    let functions = Functions.of(game_base()) catch { Unreadable {} => fail Failure { why: "the game's table of functions is unreadable" } }
+    for of_worlds in [true, false] {
+        for family in 0u32..Core.families() {
+            if has_duty(family, VOIDS) != of_worlds || Core.family_refused(family) != 0 { continue }
+            if is_cancelled(session.config) { fail Failure { why: "recording cancelled while hooks were placed" } }
+            rehearse(.Runtime)
+            step("install ${family_name(family)}", .None)
+            place_family(family, functions, mut hooks) catch {
+                Failure { why } => fail Failure { why }
+                Withheld { stage, cause } => keep_out(family, stage, cause, mut refusals)?
+            }
+        }
+    }
+    // One that stands may have been refused since, for the sake of another.
+    for family in 0u32..Core.families() {
+        if Core.family_refused(family) == 0 || Core.family_is_there(family) == 0 { continue }
+        let (first, end) = lines_of(family)?
+        if swap(mut hooks[first..end], false) != .Done { fail Failure { why: "${family_name(family)} rollback failed: its hooks can't be taken out again" } }
+        // A call may be in them still, so what they built stays until the DLL goes.
+    }
+}
+
+/// Gives the game its bytes back, for one family. Tries for five seconds, and otherwise says that the DLL must stay.
+pub fn take_out(mut hooks: [collector.hook.Hook], family: u32) -> bool needs { Win, Core, Rehearsal, std.sys.Clock, collector.hook.Machinery } {
+    rehearse(.Runtime)
+    let (first, end) = lines_of(family) catch { Failure { .. } => return false }
+    if swap(mut hooks[first..end], false) != .Done { Core.stay(std.bytes.of_str("the hooks of ${family_name(family)} can't be taken out of the game")) }
+    true
+}
+
+/// All hooked calls so far.
+priv fn traffic() -> Traffic needs { Core } {
+    let all = Traffic { entered: 0, inside: 0, escaped: 0 }
+    for family in 0u32..Core.families() {
+        let sum = traffic_of(family)
+        all.entered += sum.entered
+        all.inside += sum.inside
+        all.escaped += sum.escaped
+    }
+    all
+}
+priv fn traffic_of(family: u32) -> Traffic needs { Core } {
+    let sum = Traffic { entered: 0, inside: 0, escaped: 0 }
+    Core.traffic(family, mut sum)
+    sum
+}
