@@ -1,11 +1,10 @@
+/// What the game's own map options are in a fresh installation.
 namespace content.settings.map_display.option_defaults
 
+pub const DAY_NIGHT: bool = true
+pub const ALLIED_PLANS: bool = false
 pub const COUNTRY_COUNTER_COLOURS: bool = false
-
 pub const NATO_COUNTERS: bool = false
-
 pub const FOG: bool = true
-
 pub const PLAYER_COUNTERS: bool = false
-
 pub const RADAR: bool = false

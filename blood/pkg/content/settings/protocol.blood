@@ -1,62 +1,58 @@
+/// What the app and its map tell each other.
 namespace content.settings.protocol
 
-@derive(Eq)
-pub struct ObservedCountry {
-    pub slot: u32
-    pub tag: str
-    pub sequence: u64
-}
+/// The longest answer of the map, in bytes.
+pub const MAX_REPLY_BYTES: u64 = 32 * 1024 * 1024
+/// The lowest and the highest scale of the map's interface, and of its pictures a second.
+pub const MAP_UI_SCALE: (f32, f32) = (0.5f32, 3.0f32)
+pub const MAP_FRAME_LIMIT: (f64, f64) = (1.0, 1000.0)
 
-@derive(Eq)
-pub struct FlyAircraftStatus {
-    pub aircraft: Option<str>
-    pub state: FlyAircraftState
-}
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct ObservedCountry { pub slot: u32, pub tag: str, @std.Json(default: true) pub sequence: u64 }
 
-@derive(Eq)
-pub enum FlyAircraftState {
-    Loading
-    Ready
-    Refused { reason: str }
-}
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct FlyAircraftStatus { pub aircraft: Option<str>, pub state: FlyAircraftState }
+@derive(Eq, std.Json)
+@std.Json(tag: "kind", rename_all: "camelCase", deny_unknown_fields: true)
+pub enum FlyAircraftState { Loading, Ready, Refused { reason: str } }
 
-@derive(Copy, Eq)
-pub enum CameraMode {
-    Map
-    Fly
-    Walk
-}
+@derive(Copy, Eq, Default, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum CameraMode { Map, Fly, Walk }
+pub fn CameraMode.next(mode: CameraMode) -> CameraMode { match mode { .Map => .Fly, .Fly => .Walk, .Walk => .Map } }
 
-@derive(Eq)
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
 pub struct MapOptions {
-    pub country: Option<str>
-    pub country_slot: Option<u32>
-    pub country_pinned: bool
-    pub fog: bool
-    pub map_mode: Option<str>
-    pub map_mode_slots: Vec<str>
-    pub picker_hidden: bool
-    pub observed: Option<u64>
+    pub country: Option<str> = .None
+    @std.Json(default: true) pub country_slot: Option<u32> = .None
+    @std.Json(default: true) pub country_pinned: bool = false
+    pub fog: bool = content.settings.map_display.option_defaults.FOG
+    @std.Json(default: true) pub map_mode: Option<str> = .None
+    @std.Json(default: true) pub map_mode_slots: Vec<str> = []
+    @std.Json(default: true) pub picker_hidden: bool = false
+    @std.Json(default: true) pub observed: Option<u64> = .None
 }
 
-@derive(Eq)
-pub struct MapModeChoice {
-    pub token: str
-    pub label: str
-    pub unavailable: Option<str>
-}
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct MapModeChoice { pub token: str, pub label: str, pub unavailable: Option<str> }
 
-@derive(Copy, Eq)
-pub struct MapToggle {
-    pub setting: MapSetting
-}
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct MapToggle { pub setting: MapSetting }
+@derive(Copy, Eq, Ord, Hash, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum MapSetting { DayNight, AlliedPlans, Fog }
 
-@derive(Copy, Eq, Ord, Hash)
-pub enum MapSetting {
-    DayNight
-    AlliedPlans
-    Fog
+/// Changes whenever the recording's file does: its length and when it was written.
+pub fn replay_revision(path: str) -> str needs { std.sys.Fs } fails { content.Failure } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => fail content.settings.system(kind) }
+    if !(stat.kind is .File) { fail content.Failure.invalid("Recording is not a file") }
+    let ns = stat.modified.ns
+    let before = ns < 0
+    let size = ns.unsigned_abs()
+    "${stat.len}:${if before { "-" } else { "" }}${size / 1_000_000_000}:${size % 1_000_000_000}"
 }
-
-pub fn replay_revision(path: str) -> str fails { content.Failure } { sys.missing() }
-pub fn CameraMode.next(move camera_mode: CameraMode) -> CameraMode { sys.missing() }

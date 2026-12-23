@@ -1,21 +1,83 @@
+/// The settings of the installed game: its own files, and the size at which it draws its interface.
 namespace content.settings
 
-@derive(Eq)
-pub struct SettingsKeys {}
+priv const SIZE_LIMIT: u64 = 256 * 1024
 
-@derive(Copy, Eq, Hash)
-pub struct MapOptions {
-    pub day_night: bool
-    pub allied_plans: bool
-    pub country_counter_colours: bool
-    pub nato_counters: bool
+pub fn system(kind: std.sys.IoKind) -> content.Failure {
+    let cause: content.Cause = match kind { .NotFound => .NotFound, .Denied => .Denied, _ => .System }
+    content.Failure { cause, why: kind.message() }
+}
+priv fn other(move why: str) -> content.Failure { content.Failure { cause: .System, why } }
+
+/// Nothing if there is no such file.
+priv fn bounded_read(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { content.Failure } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.sys.IoError { kind, .. } => fail system(kind)
+    }
+    if stat.len > SIZE_LIMIT { fail other("Settings file exceeds its size limit") }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    if bytes.len() > SIZE_LIMIT { fail other("Settings file exceeds its size limit") }
+    .Some(bytes)
 }
 
-@derive(Eq)
-pub struct Desktop {
-    pub physical: [u32; 2]
-    pub dpi: Result<u32, str>
+/// The game's settings in the player's folder; `none()` for a game that never ran.
+pub fn read_keys(words: exe.keywords.KeywordTables, user: str) -> SettingsKeys needs { std.sys.Fs } fails { content.Failure } {
+    let .Some(bytes) = bounded_read(std.path.join(user, "settings.txt"))? else { return SettingsKeys.none() }
+    SettingsKeys.read(words, bytes)
 }
+/// The launcher's display settings.
+pub fn read_pdx(user: str) -> Option<content.parser.Document> needs { std.sys.Fs } fails { content.Failure } {
+    let .Some(bytes) = bounded_read(std.path.join(user, "pdx_settings.txt"))? else { return .None }
+    .Some(content.parser.parse(bytes)?)
+}
+pub fn read_display(words: exe.keywords.KeywordTables, user: str) -> Display needs { std.sys.Fs } fails { content.Failure } {
+    let settings = read_keys(words, user)?
+    let pdx = read_pdx(user)?
+    let entries: Option<Vec<content.parser.Item>> = .None
+    if move pdx is .Some(document) { entries = .Some(document.items) }
+    Display.read(settings, entries)?
+}
+
+@derive(Copy, Eq)
+pub enum DisplayMode { Fullscreen, Windowed, Borderless }
+
+/// A monitor's picture: its pixels, and its scale if Windows tells it.
+@derive(Eq)
+pub struct Desktop { pub physical: [u32; 2], pub dpi: Result<u32, str> }
+priv fn Desktop.known_dpi(desktop: Desktop) -> u32 fails { content.Refused } {
+    match desktop.dpi { .Ok(dpi) => std.num.max(dpi, 1), .Err(why) => fail content.Refused { why: why.clone() } }
+}
+/// The size that a program sees which knows nothing of scales.
+priv fn Desktop.virtualised(desktop: Desktop) -> [u32; 2] fails { content.Refused } {
+    let dpi = desktop.known_dpi()?.to_u64()
+    [((desktop.physical[0].to_u64() * 96 + dpi / 2) / dpi).to_u32(), ((desktop.physical[1].to_u64() * 96 + dpi / 2) / dpi).to_u32()]
+}
+priv fn Desktop.dpi_scale(desktop: Desktop) -> f32 fails { content.Refused } { desktop.known_dpi()?.to_f32() / 96.0f32 }
+
+/// What Windows tells of one monitor.
+@derive(Eq)
+pub struct Monitor { pub device: str, pub primary: bool, pub has_mode: bool, pub desktop: Result<Desktop, str> }
+/// The monitors in the order in which the game counts them: the primary ones first, each device once with what was
+/// told of it last.
+pub fn sdl_order(monitors: [Monitor]) -> Vec<Result<Desktop, str>> {
+    let devices: Vec<str> = []
+    let ordered: Vec<Result<Desktop, str>> = []
+    for primary in [true, false] {
+        for monitor in monitors {
+            if monitor.primary != primary || !monitor.has_mode { continue }
+            if (try devices.index_of(monitor.device)) is .Ok(at) { ordered[at] = monitor.desktop.clone() } else {
+                devices.push(monitor.device.clone())
+                ordered.push(monitor.desktop.clone())
+            }
+        }
+    }
+    ordered
+}
+
+/// The size, scale and mode as they stood after one `graphics` block of the file. The game applies them block by block.
+@derive(Copy, Eq)
+pub struct Clamp { pub gui_scale: Option<f32>, pub size: Option<[u32; 2]>, pub borderless: bool }
 
 @derive(Eq)
 pub struct Display {
@@ -27,46 +89,163 @@ pub struct Display {
 }
 
 @derive(Copy, Eq)
-pub struct Clamp {
-    pub gui_scale: Option<f32>
-    pub size: Option<[u32; 2]>
-    pub borderless: bool
+pub enum Window { Fullscreen, Borderless, Plain }
+
+priv const GUI_REFERENCE: [f32; 2] = [1280.0f32, 720.0f32]
+priv const GUI_SCALE_MIN: f32 = 0.5f32
+priv const CONSTRUCTED_MIN_GUI: [u32; 2] = [1280, 720]
+priv const NO_SUCH_SIZE: str = "the game's window size is not one these monitors can show"
+
+/// The point once a part of it is given. A part that is missing is as the game made it, if that is known.
+priv fn whole_point(key: str, point: [Option<i32>; 2], constructed: Option<[u32; 2]>) -> Option<[u32; 2]> fails { content.Failure } {
+    if point[0] is .None && point[1] is .None { return constructed }
+    let out: [u32; 2] = constructed ?? [0, 0]
+    for axis in 0u64..2 {
+        if point[axis] is .Some(value) {
+            if value <= 0 { fail other("Invalid $key in game settings") }
+            out[axis] = value.to_u32()
+        } else if constructed is .None {
+            fail other("Invalid $key in game settings")
+        }
+    }
+    .Some(out)
 }
 
-@derive(Copy, Eq)
-pub enum DisplayMode {
-    Fullscreen
-    Windowed
-    Borderless
+pub fn Display.read(settings: SettingsKeys, pdx: Option<Vec<content.parser.Item>>) -> Display fails { content.Failure } {
+    if !settings.has(["graphics"]) && !settings.is_absent() { fail other("Missing graphics block in game settings") }
+    let size_point: [Option<i32>; 2] = [.None, .None]
+    let min_gui_point: [Option<i32>; 2] = [.None, .None]
+    let fullscreen = false
+    let borderless = true
+    let display = Display { clamps: [], size: .None, min_gui: CONSTRUCTED_MIN_GUI, mode: .Borderless, display_index: -1 }
+    let size: Option<[u32; 2]> = .None
+    for block in settings.keys {
+        if !(block.keyword is .Some(word) && word == "graphics") { continue }
+        let gui_scale = last_stored(block.keys, ["gui_scale"], { text => content.parser.scan_f32(text) })
+        if gui_scale is .Some(scale) { if !scale.is_finite() { fail other("Invalid gui_scale in game settings") } }
+        for_each_value(block.keys, ["size"], { key => take_point(key, "graphics.size", mut size_point)? }) catch { content.Refused { why } => fail other(why) }
+        for_each_value(block.keys, ["min_gui"], { key => take_point(key, "graphics.min_gui", mut min_gui_point)? }) catch { content.Refused { why } => fail other(why) }
+        fullscreen = last_stored(block.keys, ["fullscreen"], { text => content.parser.read_bool(text) }) ?? fullscreen
+        borderless = last_stored(block.keys, ["borderless"], { text => content.parser.read_bool(text) }) ?? borderless
+        display.display_index = last_stored(block.keys, ["adapter"], { text => content.parser.scan_i32(text).stored() }) ?? display.display_index
+        size = whole_point("size", size_point, .None)?
+        display.clamps.push(Clamp { gui_scale, size, borderless })
+    }
+    display.min_gui = whole_point("min_gui", min_gui_point, .Some(CONSTRUCTED_MIN_GUI))? ?? CONSTRUCTED_MIN_GUI
+    if size is .Some(size) { display.size = .Some([size[0].to_i32(), size[1].to_i32()]) }
+    display.mode = if fullscreen { .Fullscreen } else if borderless { .Borderless } else { .Windowed }
+    if pdx is .Some(entries) { display.apply_pdx(entries) }
+    display
+}
+/// The launcher's settings count after the game's own.
+priv fn Display.apply_pdx(mut display: Display, pdx: [content.parser.Item]) {
+    for category in pdx {
+        if !category.has_key("Graphics") { continue }
+        let .Some(entries) = category.value.items() else { continue }
+        for entry in entries {
+            let .Some(key) = entry.key else { continue }
+            let value = value_of(entry.value)
+            let windowed = display.mode == .Windowed
+            if key.view_of() == b"display_index" {
+                display.display_index = content.parser.decimal_i32(value)
+            } else if key.view_of() == b"display_mode" {
+                display.mode = if value == "borderless_fullscreen" { .Borderless } else if value == "windowed" { .Windowed } else { .Fullscreen }
+            } else if key.view_of() == b"fullscreen_resolution" && !windowed || key.view_of() == b"windowed_resolution" && windowed {
+                if resolution(value) is .Some(size) { display.size = .Some(size) }
+            }
+        }
+    }
+}
+/// The first `value` of an entry, if it is one text.
+priv fn value_of(entry: content.parser.Value) -> str {
+    let .Some(fields) = entry.items() else { return "" }
+    for field in fields { if field.has_key("value") { return field.value.scalar_str() ?? "" } }
+    ""
+}
+priv fn resolution(value: str) -> Option<[i32; 2]> {
+    let parts = value.split("x")
+    if parts.len() == 2 { .Some([content.parser.decimal_i32(parts[0]), content.parser.decimal_i32(parts[1])]) } else { .None }
 }
 
-@derive(Copy, Eq)
-pub enum Window {
-    Fullscreen
-    Borderless
-    Plain
+priv fn primary_desktop(desktops: [Result<Desktop, str>]) -> Desktop fails { content.Refused } {
+    if desktops.len() == 0 { fail content.Refused { why: NO_SUCH_SIZE } }
+    match desktops[0] { .Ok(desktop) => desktop.clone(), .Err(why) => fail content.Refused { why: why.clone() } }
 }
 
-pub fn read_keys(user: str) -> SettingsKeys fails { content.Failure } { sys.missing() }
-pub fn read_pdx(user: str) -> Option<content.parser.Document> fails { content.Failure } { sys.missing() }
-pub fn read_display(user: str) -> Display fails { content.Failure } { sys.missing() }
-pub fn desktops() -> Vec<Result<Desktop, str>> fails { content.Failure } { sys.missing() }
-pub fn invalid(message: str) -> content.Failure { sys.missing() }
-pub fn SettingsKeys.read(bytes: [u8]) -> SettingsKeys { sys.missing() }
-pub fn SettingsKeys.is_absent(settings_keys: SettingsKeys) -> bool { sys.missing() }
-pub fn SettingsKeys.f32_or_constructed(settings_keys: SettingsKeys, path: [str], constructed: f32) -> Option<f32> { sys.missing() }
-pub fn SettingsKeys.bool_or_constructed(settings_keys: SettingsKeys, path: [str], constructed: bool) -> Option<bool> { sys.missing() }
-pub fn SettingsKeys.bool_at(settings_keys: SettingsKeys, path: [str]) -> Option<bool> { sys.missing() }
-pub fn SettingsKeys.has(settings_keys: SettingsKeys, path: [str]) -> bool { sys.missing() }
-pub fn SettingsKeys.force_pow2_textures(settings_keys: SettingsKeys) -> bool { sys.missing() }
-pub fn SettingsKeys.texture_decode(settings_keys: SettingsKeys) -> content.image.Decode { sys.missing() }
-pub fn SettingsKeys.language(settings_keys: SettingsKeys) -> Option<str> { sys.missing() }
-pub fn MapOptions.read(settings: SettingsKeys) -> (MapOptions, Vec<str>) { sys.missing() }
-pub fn Display.read(settings: SettingsKeys, pdx: Option<Vec<content.parser.Item>>) -> Display fails { content.Failure } { sys.missing() }
-pub fn Display.effective_gui_scale(display: Display, display0: Desktop) -> f32 { sys.missing() }
-pub fn Display.window(display: Display, desktops: [Result<Desktop, str>]) -> Option<(Desktop, Window)> { sys.missing() }
-pub fn Display.frame(display: Display, desktops: [Result<Desktop, str>]) -> Option<[u32; 2]> from { display, desktops } { sys.missing() }
-pub fn Display.interface_to_frame(display: Display, frame: [u32; 2], scale: f32) -> f32 { sys.missing() }
-pub fn Display.stretch(display: Display, desktops: [Result<Desktop, str>]) -> Option<f32> { sys.missing() }
-pub fn Display.screen_scale_result(display: Display, desktops: [Result<Desktop, str>]) -> f32 fails { content.Refused } { sys.missing() }
-pub fn Display.screen_scale(display: Display, desktops: [Result<Desktop, str>]) -> Option<f32> { sys.missing() }
+/// The interface's scale on a first monitor like this one.
+pub fn Display.effective_gui_scale(display: Display, first: Desktop) -> f32 {
+    let desktops: Vec<Result<Desktop, str>> = [.Ok(first.clone())]
+    display.gui_scale(desktops) ?? content.settings.constructed.GUI_SCALE
+}
+/// What becomes of the scale from the last block that sets one: each block after it fits it to the window again.
+priv fn Display.gui_scale(display: Display, desktops: [Result<Desktop, str>]) -> f32 fails { content.Refused } {
+    let start: u64 = 0
+    for at in 0..display.clamps.len() { if display.clamps[at].gui_scale is .Some(_) { start = at } }
+    let scale = content.settings.constructed.GUI_SCALE
+    for at in start..display.clamps.len() {
+        let clamp = display.clamps[at]
+        scale = clamp.gui_scale ?? scale
+        if scale < GUI_SCALE_MIN {
+            scale = GUI_SCALE_MIN
+            continue
+        }
+        let frame: [u32; 2] = [0, 0]
+        if !clamp.borderless && clamp.size is .Some(size) { frame = size } else { frame = primary_desktop(desktops)?.virtualised()? }
+        scale = effective_gui_scale(scale, frame)
+    }
+    scale
+}
+/// The scale if the interface fits the window with it, otherwise the largest tenth that does.
+pub fn effective_gui_scale(authored: f32, frame: [u32; 2]) -> f32 {
+    if authored < GUI_SCALE_MIN { return GUI_SCALE_MIN }
+    let fit = (frame[0].to_f32() / GUI_REFERENCE[0]).min(frame[1].to_f32() / GUI_REFERENCE[1])
+    let cap = (fit * 10.0f32).to_i32().to_f32() / 10.0f32
+    if cap < authored { cap } else { authored }
+}
+
+/// The monitor the game is on, and its window there.
+priv fn Display.window_on(display: Display, desktops: [Result<Desktop, str>]) -> (Desktop, Window) fails { content.Refused } {
+    let found = display.display_index < 0 || display.display_index.to_u64() < desktops.len()
+    let desktop = if display.display_index < 0 || !found { primary_desktop(desktops)? } else { primary_desktop(desktops[display.display_index.to_u64()..])? }
+    (desktop, if display.mode == .Fullscreen { .Fullscreen } else if display.mode == .Borderless && found { .Borderless } else { .Plain })
+}
+pub fn Display.window(display: Display, desktops: [Result<Desktop, str>]) -> Option<(Desktop, Window)> { (try display.window_on(desktops)).ok() }
+
+priv fn Display.frame_on(display: Display, desktops: [Result<Desktop, str>]) -> [u32; 2] fails { content.Refused } {
+    let (desktop, window) = display.window_on(desktops)?
+    if window == .Borderless { return desktop.virtualised()? }
+    let .Some(size) = display.size else { return primary_desktop(desktops)?.virtualised()? }
+    if size[0] <= 0 || size[1] <= 0 { fail content.Refused { why: NO_SUCH_SIZE } }
+    [size[0].to_u32(), size[1].to_u32()]
+}
+/// The size the game draws in.
+pub fn Display.frame(display: Display, desktops: [Result<Desktop, str>]) -> Option<[u32; 2]> { (try display.frame_on(desktops)).ok() }
+
+/// Pixels of the frame for one of the interface at this scale.
+@overflow(wrap)
+pub fn Display.interface_to_frame(display: Display, frame: [u32; 2], scale: f32) -> f32 {
+    // Sizes out of a damaged file wrap around, as in the Rust app.
+    let width = std.num.max(frame[0], 1).to_i64()
+    let height = std.num.max(frame[1], 1).to_i64()
+    let min_width = display.min_gui[0].to_i64()
+    let min_height = display.min_gui[1].to_i64()
+    let base = if min_height * width < min_width * height { std.num.max(width, min_width) } else if height < min_height { min_height * width / height } else { width }
+    let logical = (base.to_f32() * (1.0f32 / scale)).to_i32()
+    width.to_f32() / std.num.max(logical, 1).to_f32()
+}
+
+priv fn Display.stretch_on(display: Display, desktops: [Result<Desktop, str>]) -> f32 fails { content.Refused } {
+    let (desktop, window) = display.window_on(desktops)?
+    if window != .Fullscreen { return desktop.dpi_scale()? }
+    let frame = display.frame_on(desktops)?
+    (desktop.physical[0].to_f32() / frame[0].to_f32()).min(desktop.physical[1].to_f32() / frame[1].to_f32())
+}
+/// How much larger the monitor shows the frame.
+pub fn Display.stretch(display: Display, desktops: [Result<Desktop, str>]) -> Option<f32> { (try display.stretch_on(desktops)).ok() }
+
+/// Pixels of the monitor for one of the game's interface.
+pub fn Display.screen_scale_result(display: Display, desktops: [Result<Desktop, str>]) -> f32 fails { content.Refused } {
+    let scale = display.gui_scale(desktops)?
+    display.interface_to_frame(display.frame_on(desktops)?, scale) * display.stretch_on(desktops)?
+}
+pub fn Display.screen_scale(display: Display, desktops: [Result<Desktop, str>]) -> Option<f32> { (try display.screen_scale_result(desktops)).ok() }

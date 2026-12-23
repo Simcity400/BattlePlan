@@ -1,0 +1,200 @@
+/// `settings.txt` of the game, read as the game reads it: a tree of keys whose repeats all count, in their order.
+namespace content.settings
+
+/// What a value of a point is: `Undefined` where the game would store a number that it never set.
+@derive(Copy, Eq)
+pub enum PointAxis { Untouched, Value(i32), Undefined }
+
+@derive(Eq)
+priv struct Key {
+    /// The game's own word for it, if it has one.
+    keyword: Option<str>
+    value: Vec<u8>
+    point: Option<[PointAxis; 2]>
+    keys: Vec<Key>
+}
+
+@derive(Eq)
+pub struct SettingsKeys { priv keys: Vec<Key>, priv absent: bool }
+
+/// The blocks of the file whose keys are known.
+@derive(Copy)
+priv enum Level { Top, Graphics, MapRendering }
+priv enum Case { Unknown, Scalar, Point, Block(Level) }
+
+priv const TOP_WORDS: [str; 60] = [
+    "skip_setup", "telemetry_enabled", "lastplayer", "camera_speed", "lockable", "centered_zoom_in", "camera_tilt", "lasthost", "outliner", "outliner_open"
+    "windowmovetime", "radialstaytime", "hints", "strategic_regions", "editor", "debug_saves", "autosave_tocloud", "combat_sound_random", "max_players"
+    "force_pow2_textures", "difficulty", "autosave", "is_always_aprils_fools", "show_allied_plans", "save_date", "event_sounds", "popup_minor_events"
+    "counter_color_mode", "template_counter", "editor_postfix", "hide_daynight_cycle", "pause_on_popups", "use_ingame_browser", "save_as_binary"
+    "default_offline_wiki", "popup_news", "popup_events", "awards_message_seen", "show_doctrine_details", "use_silhouette_portraits", "hotkey_activation_delay"
+    "hotkey_actualization_delay", "save_career_to_cloud", "show_game_status", "time_last_sub_message", "dev_master_volume", "language", "sound_fx_volume"
+    "music_volume", "scroll_speed", "camera_rotation_speed", "zoom_speed", "mouse_speed", "master_volume", "ambient_volume", "graceful_exit", "voice_volume"
+    "minimap_visible", "last_game_version", "corner_scrolling"
+]
+priv const GRAPHICS_WORDS: [str; 21] = [
+    "adapter", "fullscreen", "refreshrate", "firstrun", "anti_alias_geometry", "dynamic_lights", "debugmonitor", "useranisotropy", "shadows", "gamma", "vsync"
+    "shadowsize", "multisampling", "anisotropicfiltering", "anisotropic_filtering", "multi_sampling", "borderless", "gui_scale", "maxanisotropy"
+    "max_refresh_rate", "disable_3d_model_viewer"
+]
+priv const MAP_WORDS: [str; 19] = [
+    "draw_terrain", "draw_water", "draw_borders", "draw_trees", "draw_rivers", "draw_postfx", "draw_sky", "draw_bloom", "draw_tooltips", "draw_hires_terrain"
+    "draw_citysprawl", "draw_shadows", "draw_weather_effects", "draw_water_reflections", "texture_quality", "draw_units", "draw_buildings", "high_gfx_shaders"
+    "draw_map_full_res"
+]
+priv fn case_of(level: Level, word: str) -> Case {
+    let known = match level {
+        .Top => {
+            if word == "graphics" { return .Block(.Graphics) }
+            if word == "maprenderingoptions" { return .Block(.MapRendering) }
+            holds(TOP_WORDS, word)
+        }
+        .Graphics => {
+            if word == "size" || word == "min_gui" { return .Point }
+            holds(GRAPHICS_WORDS, word)
+        }
+        .MapRendering => holds(MAP_WORDS, word)
+    }
+    if known { .Scalar } else { .Unknown }
+}
+priv fn holds(words: [str], word: str) -> bool {
+    for own in words { if own == word { return true } }
+    false
+}
+
+/// `words` are the installed game's: a key counts only if the game has the word.
+pub fn SettingsKeys.read(words: exe.keywords.KeywordTables, bytes: [u8]) -> SettingsKeys {
+    let reader = content.script.native.Reader.new(content.script.native.lex(bytes, .KeepMark).tokens)
+    SettingsKeys { keys: read_block(mut reader, words, .Top), absent: false }
+}
+/// For a game without settings: every option is as the game makes it.
+pub fn SettingsKeys.none() -> SettingsKeys { SettingsKeys { keys: [], absent: true } }
+pub fn SettingsKeys.is_absent(settings: SettingsKeys) -> bool { settings.absent }
+
+priv fn read_block(mut reader: content.script.native.Reader, words: exe.keywords.KeywordTables, level: Level) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    while reader.next_key() {
+        let key = Key { keyword: .None, value: content.parser.c_string(reader.value.text).to_vec(), point: .None, keys: [] }
+        if reader.key.lookup() is .Some(word) { if words.static_keyword(word) is .Some(found) { key.keyword = .Some(found.1) } }
+        let case: Case = if key.keyword is .Some(word) { case_of(level, word) } else { .Unknown }
+        match case {
+            .Scalar => ()
+            .Point => { key.point = .Some(read_point(mut reader)) }
+            .Block(inner) => { key.keys = read_block(mut reader, words, inner) }
+            .Unknown => reader.skip_reported()
+        }
+        keys.push(key)
+    }
+    keys
+}
+/// `{ x = 1 y = 2 }` by the places of its words, whatever they are. A second value that is no number repeats the first.
+priv fn read_point(mut reader: content.script.native.Reader) -> [PointAxis; 2] {
+    let point: [PointAxis; 2] = [.Untouched, .Untouched]
+    let last: Option<i32> = .None
+    for place in 0u64..7 {
+        if !reader.advance() { break }
+        if reader.current.starts_with_at() {
+            let resolved = reader.resolve(reader.current.clone())
+            reader.current = resolved
+        }
+        if place != 2 && place != 5 { continue }
+        if content.parser.scan_i32(reader.current.text) is .Stored(value) { last = .Some(value) }
+        point[if place == 2 { 0 } else { 1 }] = if last is .Some(value) { .Value(value) } else { .Undefined }
+    }
+    point
+}
+
+/// Hands on every value of the key at the path, in their order.
+priv fn for_each_value(keys: [Key], path: [str], visit: (Key) -> () fails E) fails E {
+    for key in keys {
+        if !(key.keyword is .Some(word) && word == path[0]) { continue }
+        if path.len() == 1 { visit(key)? } else { for_each_value(key.keys, path[1..], visit)? }
+    }
+}
+priv fn last_stored<T>(keys: [Key], path: [str], convert: ([u8]) -> Option<T>) -> Option<T> {
+    let found: Option<T> = .None
+    for_each_value(keys, path, { key => if convert(key.value) is .Some(value) { found = .Some(value) } })
+    found
+}
+
+pub fn SettingsKeys.has(settings: SettingsKeys, path: [str]) -> bool {
+    let found = false
+    for_each_value(settings.keys, path, { _ => found = true })
+    found
+}
+pub fn SettingsKeys.bool_at(settings: SettingsKeys, path: [str]) -> Option<bool> { last_stored(settings.keys, path, { text => content.parser.read_bool(text) }) }
+pub fn SettingsKeys.i32_at(settings: SettingsKeys, path: [str]) -> Option<i32> { last_stored(settings.keys, path, { text => content.parser.scan_i32(text).stored() }) }
+pub fn SettingsKeys.f32_at(settings: SettingsKeys, path: [str]) -> Option<f32> { last_stored(settings.keys, path, { text => content.parser.scan_f32(text) }) }
+pub fn SettingsKeys.string_at(settings: SettingsKeys, path: [str]) -> Option<Vec<u8>> { last_stored(settings.keys, path, { text => Option.Some(content.parser.read_string(text)) }) }
+pub fn SettingsKeys.f32_or_constructed(settings: SettingsKeys, path: [str], constructed: f32) -> Option<f32> {
+    let stored = settings.f32_at(path)
+    if stored is .None && settings.absent { .Some(constructed) } else { stored }
+}
+pub fn SettingsKeys.bool_or_constructed(settings: SettingsKeys, path: [str], constructed: bool) -> Option<bool> {
+    let stored = settings.bool_at(path)
+    if stored is .None && settings.absent { .Some(constructed) } else { stored }
+}
+pub fn SettingsKeys.point_at(settings: SettingsKeys, path: [str]) -> [Option<i32>; 2] fails { content.Refused } {
+    let point: [Option<i32>; 2] = [.None, .None]
+    for_each_value(settings.keys, path, { key => take_point(key, std.text.join(path, "."), mut point)? })?
+    point
+}
+priv fn take_point(key: Key, what: str, mut point: [Option<i32>; 2]) fails { content.Refused } {
+    let .Some(read) = key.point else { return }
+    for axis in 0u64..2 {
+        match read[axis] {
+            .Untouched => ()
+            .Value(value) => { point[axis] = .Some(value) }
+            .Undefined => fail content.Refused { why: "settings.txt $what = { .. } gives a first value %i converts nothing from, so the point reader stores an uninitialised value" }
+        }
+    }
+}
+
+pub fn SettingsKeys.force_pow2_textures(settings: SettingsKeys) -> bool { settings.bool_at(["force_pow2_textures"]) ?? false }
+pub fn SettingsKeys.texture_decode(settings: SettingsKeys) -> content.image.Decode { content.image.Decode { force_pow2_textures: settings.force_pow2_textures() } }
+pub fn SettingsKeys.language(settings: SettingsKeys) -> Option<str> {
+    let .Some(text) = settings.string_at(["language"]) else { return .None }
+    if text.len() == 0 { .None } else { .Some(std.text.from_utf8_lossy(text)) }
+}
+
+/// The game's own map options.
+@derive(Copy, Eq, Hash)
+pub struct MapOptions {
+    pub day_night: bool = content.settings.map_display.option_defaults.DAY_NIGHT
+    pub allied_plans: bool = content.settings.map_display.option_defaults.ALLIED_PLANS
+    pub country_counter_colours: bool = content.settings.map_display.option_defaults.COUNTRY_COUNTER_COLOURS
+    pub nato_counters: bool = content.settings.map_display.option_defaults.NATO_COUNTERS
+}
+/// The options, and a line for each value that could not be read.
+pub fn MapOptions.read(settings: SettingsKeys) -> (MapOptions, Vec<str>) {
+    let unread: Vec<str> = []
+    let options = MapOptions {}
+    options.day_night = !switched(settings, "hide_daynight_cycle", !options.day_night, mut unread)
+    options.allied_plans = switched(settings, "show_allied_plans", options.allied_plans, mut unread)
+    options.country_counter_colours = selected(settings, "counter_color_mode", options.country_counter_colours, 0, mut unread)
+    options.nato_counters = selected(settings, "template_counter", options.nato_counters, 1, mut unread)
+    (options, unread)
+}
+priv fn unread_line(name: str, value: [u8], outcome: str) -> str { "settings.txt $name = ${game.text.quoted(std.text.from_utf8_lossy(value))} could not be read: $outcome" }
+priv fn switched(settings: SettingsKeys, name: str, default: bool, mut unread: Vec<str>) -> bool {
+    let state = default
+    for_each_value(settings.keys, [name], { key =>
+        if content.parser.read_bool(key.value) is .Some(said) { state = said } else { unread.push(unread_line(name, key.value, "the game keeps the value before it")) }
+    })
+    state
+}
+/// Whether the option's number, 0 or 1, is `selects`.
+priv fn selected(settings: SettingsKeys, name: str, default: bool, selects: i32, mut unread: Vec<str>) -> bool {
+    let state = default
+    let unknown: Option<Vec<u8>> = .None
+    for_each_value(settings.keys, [name], { key =>
+        if unknown is .Some(earlier) { unread.push(unread_line(name, earlier, "a later line sets it")) }
+        unknown = .None
+        if content.parser.scan_i32(key.value) is .Stored(value) { state = std.num.clamp(value, 0, 1) == selects } else { unknown = .Some(key.value.clone()) }
+    })
+    if unknown is .Some(value) {
+        unread.push(unread_line(name, value, "the game holds an undefined value for it, so the map takes the game's starting value until the option is chosen"))
+        return default
+    }
+    state
+}

@@ -1,139 +1,115 @@
+/// What the map shows and how loud it is: the settings of one map, and what a campaign or a widget sets of them.
 namespace content.settings.map_display
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
 pub struct MapGraphics {
-    pub samples: u32
-    pub texture_quality: u8
-    pub full_resolution: bool
-    pub high_gfx_shaders: bool
-    pub water_reflections: bool
-    pub shadows: bool
-    pub day_night: bool
-    pub water: bool
-    pub borders: bool
-    pub land_borders: bool
-    pub sea_borders: bool
-    pub demilitarized_zones: bool
-    pub strait_crossings: bool
-    pub rivers: bool
-    pub trees: bool
-    pub railways: bool
-    pub rails: bool
-    pub railway_bridges: bool
-    pub supply_trains: bool
-    pub city_sprawl: bool
-    pub buildings: bool
-    pub map_table: bool
-    pub nuclear_strikes: bool
-    pub bombardment_explosions: bool
-    pub missile_explosions: bool
-    pub map_text: bool
-    pub text_fake_divisions: bool
-    pub text_railway_guns: bool
-    pub text_bombardments: bool
-    pub text_generals: bool
-    pub text_paradrops: bool
-    pub text_resistance: bool
-    pub text_buildings: bool
-    pub weather: bool
-    pub sky: bool
-    pub country_names: bool
-    pub units: bool
-    pub unit_figures: bool
-    pub aircraft: bool
-    pub air_patrols: bool
-    pub air_reconnaissance: bool
-    pub air_support: bool
-    pub air_bombing: bool
-    pub air_combat: bool
-    pub air_kamikaze: bool
-    pub air_supply: bool
-    pub air_missiles: bool
-    pub battle_plans: bool
-    pub front_lines: bool
-    pub offensive_lines: bool
-    pub planned_movement: bool
-    pub naval_invasions: bool
-    pub paradrops: bool
-    pub raid_paths: bool
-    pub plan_labels: bool
-    pub show_allied_plans: bool
-    pub movement_arrows: bool
-    pub counters: bool
-    pub land_counters: bool
-    pub railway_gun_counters: bool
-    pub naval_counters: bool
-    pub port_counters: bool
-    pub base_icons: bool
-    pub theatre_pins: bool
-    pub land_combat_markers: bool
-    pub naval_markers: bool
-    pub raid_icons: bool
-    pub city_names: bool
-    pub tooltips: bool
-    pub nato_counters: Option<bool>
+    pub samples: u32 = 4
+    pub texture_quality: u8 = 0
+    /// The world target size; `draw_map_full_res`.
+    pub full_resolution: bool = true
+    pub high_gfx_shaders: bool = true
+    pub water_reflections: bool = true
+    /// Cast shadows; `draw_shadows`.
+    pub shadows: bool = true
+    /// The day/night cycle, the game's `hide_daynight_cycle` inverted. Off fixes the virtual lights while simulation time and province clocks stay authoritative.
+    pub day_night: bool = content.settings.map_display.option_defaults.DAY_NIGHT
+    pub water: bool = true
+    /// Main switch of the four border parts.
+    pub borders: bool = true
+    pub land_borders: bool = true
+    pub sea_borders: bool = true
+    pub demilitarized_zones: bool = true
+    pub strait_crossings: bool = true
+    pub rivers: bool = true
+    pub trees: bool = true
+    /// Main switch of rails, bridges and supply trains.
+    pub railways: bool = true
+    pub rails: bool = true
+    pub railway_bridges: bool = true
+    pub supply_trains: bool = true
+    pub city_sprawl: bool = true
+    /// Buildings, facilities and floating harbours.
+    pub buildings: bool = true
+    /// The map table frame and its ambient actors.
+    pub map_table: bool = true
+    /// Nuclear and thermonuclear impact effects.
+    pub nuclear_strikes: bool = true
+    /// Critical shore bombardment explosions.
+    pub bombardment_explosions: bool = true
+    /// The explosions where missiles land.
+    pub missile_explosions: bool = true
+    /// Main switch of the floating map text kinds.
+    pub map_text: bool = true
+    pub text_fake_divisions: bool = true
+    pub text_railway_guns: bool = true
+    pub text_bombardments: bool = true
+    pub text_generals: bool = true
+    pub text_paradrops: bool = true
+    pub text_resistance: bool = true
+    pub text_buildings: bool = true
+    pub weather: bool = true
+    pub sky: bool = true
+    /// World country names.
+    pub country_names: bool = true
+    /// Main switch of the 3-D unit figures and aircraft; `draw_units`.
+    pub units: bool = true
+    /// Land, railway-gun, ship and raid figures.
+    pub unit_figures: bool = true
+    /// Main switch of the aircraft mission parts.
+    pub aircraft: bool = true
+    /// Patrol and training flights.
+    pub air_patrols: bool = true
+    pub air_reconnaissance: bool = true
+    /// Close air support.
+    pub air_support: bool = true
+    /// Strategic, carpet and fire bombing.
+    pub air_bombing: bool = true
+    /// Dogfights and interceptions.
+    pub air_combat: bool = true
+    pub air_kamikaze: bool = true
+    pub air_supply: bool = true
+    /// Missiles in flight.
+    pub air_missiles: bool = true
+    /// Main switch of every battle-plan part, raid paths included.
+    pub battle_plans: bool = true
+    pub front_lines: bool = true
+    /// Offensive, fallback and withdrawal lines.
+    pub offensive_lines: bool = true
+    pub planned_movement: bool = true
+    pub naval_invasions: bool = true
+    pub paradrops: bool = true
+    pub raid_paths: bool = true
+    pub plan_labels: bool = true
+    /// Allied battle plans, the game's `show_allied_plans`.
+    pub show_allied_plans: bool = content.settings.map_display.option_defaults.ALLIED_PLANS
+    /// The selected units' movement arrows.
+    pub movement_arrows: bool = true
+    /// Main switch of every counter and map icon part.
+    pub counters: bool = true
+    pub land_counters: bool = true
+    pub railway_gun_counters: bool = true
+    pub naval_counters: bool = true
+    /// Ships in port on naval bases.
+    pub port_counters: bool = true
+    /// Air-base, naval-base, naval HQ and facility icons.
+    pub base_icons: bool = true
+    /// Faction-theatre pins.
+    pub theatre_pins: bool = true
+    pub land_combat_markers: bool = true
+    /// Naval combat, result and mission icons.
+    pub naval_markers: bool = true
+    pub raid_icons: bool = true
+    /// Capital and victory-point names and symbols.
+    pub city_names: bool = true
+    /// Map hover tooltips; the hover itself keeps working.
+    pub tooltips: bool = true
+    /// NATO counter frames (`template_counter`); none, when the game's settings could not be read, uses the recording's game choice.
+    pub nato_counters: Option<bool> = .None
 }
-
-@derive(Copy, Eq, Ord, Hash)
-pub enum MapTextKind {
-    FakeDivisions
-    RailwayGuns
-    Bombardments
-    Generals
-    Paradrops
-    Resistance
-    Buildings
-}
-
-@derive(Copy, Eq, Ord, Hash)
-pub enum AirMission {
-    Patrol
-    Reconnaissance
-    Support
-    Bombing
-    Combat
-    Kamikaze
-    Supply
-    Missile
-}
-
-@derive(Copy, Eq, Ord, Hash)
-pub enum PlanKind {
-    Front
-    Offensive
-    Movement
-    Invasion
-    Paradrop
-    Raid
-    TradeRoute
-}
-
-@derive(Copy, Eq)
-pub struct MapAudio {
-    pub master: f32
-    pub ambient: f32
-    pub units: f32
-    pub combat: f32
-    pub interface: f32
-    pub voice: f32
-    pub music: f32
-}
-
-@derive(Eq, Default)
-pub struct CampaignMapSettings {
-    pub graphics: MapGraphicsOverrides
-    pub audio: MapAudioOverrides
-    pub visual_mods: Option<Vec<content.layers.visual.Choice>>
-}
-
-@derive(Eq)
-pub struct ResolvedMapSettings {
-    pub graphics: MapGraphics
-    pub audio: MapAudio
-    pub visual_mods: Option<Vec<content.layers.visual.Choice>>
-}
-
-@derive(Copy, Eq, Default)
+/// What one place sets of them; the rest is as in the place around it.
+@derive(Copy, Eq, Default, std.Json)
+@std.Json(rename_all: "camelCase", default: true, deny_unknown_fields: true)
 pub struct MapGraphicsOverrides {
     pub samples: Option<u32>
     pub texture_quality: Option<u8>
@@ -206,8 +182,160 @@ pub struct MapGraphicsOverrides {
     pub tooltips: Option<bool>
     pub nato_counters: Option<bool>
 }
+pub fn MapGraphicsOverrides.resolve(own: MapGraphicsOverrides, parent: MapGraphics) -> MapGraphics {
+    MapGraphics {
+        samples: own.samples ?? parent.samples
+        texture_quality: own.texture_quality ?? parent.texture_quality
+        full_resolution: own.full_resolution ?? parent.full_resolution
+        high_gfx_shaders: own.high_gfx_shaders ?? parent.high_gfx_shaders
+        water_reflections: own.water_reflections ?? parent.water_reflections
+        shadows: own.shadows ?? parent.shadows
+        day_night: own.day_night ?? parent.day_night
+        water: own.water ?? parent.water
+        borders: own.borders ?? parent.borders
+        land_borders: own.land_borders ?? parent.land_borders
+        sea_borders: own.sea_borders ?? parent.sea_borders
+        demilitarized_zones: own.demilitarized_zones ?? parent.demilitarized_zones
+        strait_crossings: own.strait_crossings ?? parent.strait_crossings
+        rivers: own.rivers ?? parent.rivers
+        trees: own.trees ?? parent.trees
+        railways: own.railways ?? parent.railways
+        rails: own.rails ?? parent.rails
+        railway_bridges: own.railway_bridges ?? parent.railway_bridges
+        supply_trains: own.supply_trains ?? parent.supply_trains
+        city_sprawl: own.city_sprawl ?? parent.city_sprawl
+        buildings: own.buildings ?? parent.buildings
+        map_table: own.map_table ?? parent.map_table
+        nuclear_strikes: own.nuclear_strikes ?? parent.nuclear_strikes
+        bombardment_explosions: own.bombardment_explosions ?? parent.bombardment_explosions
+        missile_explosions: own.missile_explosions ?? parent.missile_explosions
+        map_text: own.map_text ?? parent.map_text
+        text_fake_divisions: own.text_fake_divisions ?? parent.text_fake_divisions
+        text_railway_guns: own.text_railway_guns ?? parent.text_railway_guns
+        text_bombardments: own.text_bombardments ?? parent.text_bombardments
+        text_generals: own.text_generals ?? parent.text_generals
+        text_paradrops: own.text_paradrops ?? parent.text_paradrops
+        text_resistance: own.text_resistance ?? parent.text_resistance
+        text_buildings: own.text_buildings ?? parent.text_buildings
+        weather: own.weather ?? parent.weather
+        sky: own.sky ?? parent.sky
+        country_names: own.country_names ?? parent.country_names
+        units: own.units ?? parent.units
+        unit_figures: own.unit_figures ?? parent.unit_figures
+        aircraft: own.aircraft ?? parent.aircraft
+        air_patrols: own.air_patrols ?? parent.air_patrols
+        air_reconnaissance: own.air_reconnaissance ?? parent.air_reconnaissance
+        air_support: own.air_support ?? parent.air_support
+        air_bombing: own.air_bombing ?? parent.air_bombing
+        air_combat: own.air_combat ?? parent.air_combat
+        air_kamikaze: own.air_kamikaze ?? parent.air_kamikaze
+        air_supply: own.air_supply ?? parent.air_supply
+        air_missiles: own.air_missiles ?? parent.air_missiles
+        battle_plans: own.battle_plans ?? parent.battle_plans
+        front_lines: own.front_lines ?? parent.front_lines
+        offensive_lines: own.offensive_lines ?? parent.offensive_lines
+        planned_movement: own.planned_movement ?? parent.planned_movement
+        naval_invasions: own.naval_invasions ?? parent.naval_invasions
+        paradrops: own.paradrops ?? parent.paradrops
+        raid_paths: own.raid_paths ?? parent.raid_paths
+        plan_labels: own.plan_labels ?? parent.plan_labels
+        show_allied_plans: own.show_allied_plans ?? parent.show_allied_plans
+        movement_arrows: own.movement_arrows ?? parent.movement_arrows
+        counters: own.counters ?? parent.counters
+        land_counters: own.land_counters ?? parent.land_counters
+        railway_gun_counters: own.railway_gun_counters ?? parent.railway_gun_counters
+        naval_counters: own.naval_counters ?? parent.naval_counters
+        port_counters: own.port_counters ?? parent.port_counters
+        base_icons: own.base_icons ?? parent.base_icons
+        theatre_pins: own.theatre_pins ?? parent.theatre_pins
+        land_combat_markers: own.land_combat_markers ?? parent.land_combat_markers
+        naval_markers: own.naval_markers ?? parent.naval_markers
+        raid_icons: own.raid_icons ?? parent.raid_icons
+        city_names: own.city_names ?? parent.city_names
+        tooltips: own.tooltips ?? parent.tooltips
+        nato_counters: if own.nato_counters is .Some(_) { own.nato_counters } else { parent.nato_counters }
+    }
+}
+pub fn MapGraphicsOverrides.is_empty(own: MapGraphicsOverrides) -> bool { own == MapGraphicsOverrides.default() }
 
-@derive(Copy, Eq, Default)
+/// Parts below a main switch show only while that is on.
+pub fn MapGraphics.land_borders(map: MapGraphics) -> bool { map.borders && map.land_borders }
+pub fn MapGraphics.sea_borders(map: MapGraphics) -> bool { map.borders && map.sea_borders }
+pub fn MapGraphics.demilitarized_zones(map: MapGraphics) -> bool { map.borders && map.demilitarized_zones }
+pub fn MapGraphics.strait_crossings(map: MapGraphics) -> bool { map.borders && map.strait_crossings }
+pub fn MapGraphics.rails(map: MapGraphics) -> bool { map.railways && map.rails }
+pub fn MapGraphics.railway_bridges(map: MapGraphics) -> bool { map.railways && map.railway_bridges }
+pub fn MapGraphics.supply_trains(map: MapGraphics) -> bool { map.railways && map.supply_trains }
+pub fn MapGraphics.unit_figures(map: MapGraphics) -> bool { map.units && map.unit_figures }
+pub fn MapGraphics.aircraft(map: MapGraphics) -> bool { map.units && map.aircraft }
+pub fn MapGraphics.plan_labels(map: MapGraphics) -> bool { map.battle_plans && map.plan_labels }
+pub fn MapGraphics.counter(map: MapGraphics, part: bool) -> bool { map.counters && part }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum AirMission { Patrol, Reconnaissance, Support, Bombing, Combat, Kamikaze, Supply, Missile }
+pub fn MapGraphics.air_mission(map: MapGraphics, mission: AirMission) -> bool {
+    map.aircraft() && match mission {
+        .Patrol => map.air_patrols
+        .Reconnaissance => map.air_reconnaissance
+        .Support => map.air_support
+        .Bombing => map.air_bombing
+        .Combat => map.air_combat
+        .Kamikaze => map.air_kamikaze
+        .Supply => map.air_supply
+        .Missile => map.air_missiles
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum PlanKind { Front, Offensive, Movement, Invasion, Paradrop, Raid, TradeRoute }
+pub fn MapGraphics.plan(map: MapGraphics, kind: PlanKind) -> bool {
+    map.battle_plans && match kind {
+        .Front => map.front_lines
+        .Offensive => map.offensive_lines
+        .Movement => map.planned_movement
+        .Invasion => map.naval_invasions
+        .Paradrop => map.paradrops
+        .Raid => map.raid_paths
+        .TradeRoute => false
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum MapTextKind { FakeDivisions, RailwayGuns, Bombardments, Generals, Paradrops, Resistance, Buildings }
+pub fn MapGraphics.map_text(map: MapGraphics, kind: MapTextKind) -> bool {
+    map.map_text && match kind {
+        .FakeDivisions => map.text_fake_divisions
+        .RailwayGuns => map.text_railway_guns
+        .Bombardments => map.text_bombardments
+        .Generals => map.text_generals
+        .Paradrops => map.text_paradrops
+        .Resistance => map.text_resistance
+        .Buildings => map.text_buildings
+    }
+}
+
+/// From 0 to 100.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct MapAudio {
+    /// `master_volume`.
+    pub master: f32 = 100.0f32
+    /// `ambient_volume`; a fresh install stores 50.
+    pub ambient: f32 = 50.0f32
+    /// Unit, vehicle, train and aircraft sounds; `sound_fx_volume`.
+    pub units: f32 = 100.0f32
+    /// Combat and strike sounds; `sound_fx_volume`.
+    pub combat: f32 = 100.0f32
+    /// The interface's button sounds; `sound_fx_volume`.
+    pub interface: f32 = 100.0f32
+    /// `voice_volume`.
+    pub voice: f32 = 100.0f32
+    /// The music player; off until the user turns it up, never taken from the game.
+    pub music: f32 = 0.0f32
+}
+/// What one place sets of them; the rest is as in the place around it.
+@derive(Copy, Eq, Default, std.Json)
+@std.Json(rename_all: "camelCase", default: true, deny_unknown_fields: true)
 pub struct MapAudioOverrides {
     pub master: Option<f32>
     pub ambient: Option<f32>
@@ -217,24 +345,54 @@ pub struct MapAudioOverrides {
     pub voice: Option<f32>
     pub music: Option<f32>
 }
+pub fn MapAudioOverrides.resolve(own: MapAudioOverrides, parent: MapAudio) -> MapAudio {
+    MapAudio {
+        master: own.master ?? parent.master
+        ambient: own.ambient ?? parent.ambient
+        units: own.units ?? parent.units
+        combat: own.combat ?? parent.combat
+        interface: own.interface ?? parent.interface
+        voice: own.voice ?? parent.voice
+        music: own.music ?? parent.music
+    }
+}
+pub fn MapAudioOverrides.is_empty(own: MapAudioOverrides) -> bool { own == MapAudioOverrides.default() }
+pub fn MapAudio.gain(audio: MapAudio, category: f32) -> f32 { audio.master / 100.0f32 * category / 100.0f32 }
 
-pub fn MapGraphics.land_borders(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.sea_borders(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.demilitarized_zones(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.strait_crossings(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.rails(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.railway_bridges(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.supply_trains(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.unit_figures(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.aircraft(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.air_mission(map_graphics: MapGraphics, mission: AirMission) -> bool { sys.missing() }
-pub fn MapGraphics.plan(map_graphics: MapGraphics, kind: PlanKind) -> bool { sys.missing() }
-pub fn MapGraphics.plan_labels(map_graphics: MapGraphics) -> bool { sys.missing() }
-pub fn MapGraphics.counter(map_graphics: MapGraphics, part: bool) -> bool { sys.missing() }
-pub fn MapGraphics.map_text(map_graphics: MapGraphics, kind: MapTextKind) -> bool { sys.missing() }
-pub fn CampaignMapSettings.validate(campaign_map_settings: CampaignMapSettings) fails { content.Refused } { sys.missing() }
-pub fn ResolvedMapSettings.child(resolved_map_settings: ResolvedMapSettings, settings: CampaignMapSettings) -> ResolvedMapSettings { sys.missing() }
-pub fn MapGraphicsOverrides.resolve(map_graphics_overrides: MapGraphicsOverrides, parent: MapGraphics) -> MapGraphics { sys.missing() }
-pub fn MapGraphicsOverrides.is_empty(map_graphics_overrides: MapGraphicsOverrides) -> bool { sys.missing() }
-pub fn MapAudioOverrides.resolve(map_audio_overrides: MapAudioOverrides, parent: MapAudio) -> MapAudio { sys.missing() }
-pub fn MapAudioOverrides.is_empty(map_audio_overrides: MapAudioOverrides) -> bool { sys.missing() }
+@derive(Eq, Default, std.Json)
+@std.Json(rename_all: "camelCase", default: true, deny_unknown_fields: true)
+pub struct CampaignMapSettings {
+    pub graphics: MapGraphicsOverrides
+    pub audio: MapAudioOverrides
+    /// Installed mods shown over the recording's artwork. Nothing keeps the choice of the place around it. The ids
+    /// are looked up among the installed mods, never joined to a path; a mod that is gone keeps its name.
+    pub visual_mods: Option<Vec<content.layers.visual.Choice>>
+}
+pub fn CampaignMapSettings.validate(settings: CampaignMapSettings) fails { content.Refused } {
+    if settings.graphics.texture_quality is .Some(quality) { if quality > 2 { fail content.Refused { why: "Invalid texture quality" } } }
+    if settings.graphics.samples is .Some(samples) { if !(samples is 1 | 2 | 4 | 8) { fail content.Refused { why: "Invalid anti-aliasing sample count" } } }
+    let audio = settings.audio
+    for volume in [audio.master, audio.ambient, audio.units, audio.combat, audio.interface, audio.voice, audio.music] {
+        if volume is .Some(volume) { if !(volume >= 0.0f32 && volume <= 100.0f32) { fail content.Refused { why: "Invalid volume" } } }
+    }
+    if settings.visual_mods is .Some(mods) {
+        let ids: Set<str> = Set.new()
+        for choice in mods { if choice.id.is_empty() || !ids.insert(choice.id.clone()) { fail content.Refused { why: "Invalid visual mod selection" } } }
+    }
+}
+
+@derive(Eq, Default, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ResolvedMapSettings {
+    pub graphics: MapGraphics
+    pub audio: MapAudio
+    /// The chosen visual mods as a set: sorted by id, without repeats, and empty when none.
+    pub visual_mods: Option<Vec<content.layers.visual.Choice>>
+}
+pub fn ResolvedMapSettings.child(parent: ResolvedMapSettings, settings: CampaignMapSettings) -> ResolvedMapSettings {
+    ResolvedMapSettings {
+        graphics: settings.graphics.resolve(parent.graphics)
+        audio: settings.audio.resolve(parent.audio)
+        visual_mods: if settings.visual_mods is .Some(_) { settings.visual_mods.clone() } else { parent.visual_mods.clone() }
+    }
+}

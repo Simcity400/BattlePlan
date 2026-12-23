@@ -1,26 +1,210 @@
+/// The map's settings as the user chose them, over what the installed game's settings say.
 namespace content.settings.map_settings
 
-pub struct Store {}
+pub const NO_GAME_FOLDER: str = "Choose the game folder so BattlePlan can read your game’s settings."
 
 @derive(Copy, Eq)
-pub struct Game {
-    pub graphics: content.settings.map_display.MapGraphics
-    pub audio: content.settings.map_display.MapAudio
+pub struct Game { pub graphics: content.settings.map_display.MapGraphics, pub audio: content.settings.map_display.MapAudio }
+pub fn Game.constructed() -> Game { Game { graphics: content.settings.map_display.MapGraphics {}, audio: content.settings.map_display.MapAudio {} } }
+
+priv fn volume(keys: content.settings.SettingsKeys, key: str, fallback: f32) -> f32 {
+    let stored = keys.f32_at([key]) ?? std.f32.NAN
+    if stored.is_finite() { std.num.clamp(stored, 0.0f32, 100.0f32) } else { fallback }
+}
+pub fn game_audio(keys: content.settings.SettingsKeys) -> content.settings.map_display.MapAudio {
+    let made = content.settings.map_display.MapAudio {}
+    content.settings.map_display.MapAudio {
+        master: volume(keys, "master_volume", made.master)
+        ambient: volume(keys, "ambient_volume", made.ambient)
+        units: volume(keys, "sound_fx_volume", made.units)
+        combat: volume(keys, "sound_fx_volume", made.combat)
+        interface: volume(keys, "sound_fx_volume", made.interface)
+        voice: volume(keys, "voice_volume", made.voice)
+        music: made.music
+    }
+}
+/// From 0 to 1.
+pub fn game_dev_master(keys: content.settings.SettingsKeys) -> f32 { volume(keys, "dev_master_volume", 50.0f32) / 100.0f32 }
+
+/// What the installed game's own settings say of the map and its sounds.
+pub fn read_game(words: exe.keywords.KeywordTables, user: str) -> Game needs { std.sys.Fs } fails { content.Failure } { game_of(content.settings.read_keys(words, user)?)? }
+pub fn game_of(keys: content.settings.SettingsKeys) -> Game fails { content.Failure } {
+    let game = Game.constructed()
+    if keys.is_absent() {
+        game.graphics.nato_counters = .Some(content.settings.map_display.option_defaults.NATO_COUNTERS)
+        return game
+    }
+    if !keys.has(["graphics"]) { fail content.Failure.invalid("Missing graphics block in game settings") }
+    if !keys.has(["maprenderingoptions"]) { fail content.Failure.invalid("Missing mapRenderingOptions in game settings") }
+    let map = game.graphics
+    let (options, _) = content.settings.MapOptions.read(keys)
+    map.day_night = options.day_night
+    map.show_allied_plans = options.allied_plans
+    map.nato_counters = .Some(options.nato_counters)
+    map.full_resolution = map_option(keys, "draw_map_full_res", map.full_resolution)
+    map.trees = map_option(keys, "draw_trees", map.trees)
+    map.shadows = map_option(keys, "draw_shadows", map.shadows)
+    map.rivers = map_option(keys, "draw_rivers", map.rivers)
+    map.high_gfx_shaders = map_option(keys, "high_gfx_shaders", map.high_gfx_shaders)
+    map.water_reflections = map_option(keys, "draw_water_reflections", map.water_reflections)
+    map.sky = map_option(keys, "draw_sky", map.sky)
+    map.buildings = map_option(keys, "draw_buildings", map.buildings)
+    map.units = map_option(keys, "draw_units", map.units)
+    map.city_sprawl = map_option(keys, "draw_citysprawl", map.city_sprawl)
+    map.weather = map_option(keys, "draw_weather_effects", map.weather)
+    if keys.i32_at(["graphics", "multi_sampling"]) is .Some(samples) {
+        if samples < 0 { fail content.Failure.invalid("Invalid game anti-aliasing") }
+        map.samples = std.num.max(samples, 1).to_u32()
+    }
+    if keys.i32_at(["maprenderingoptions", "texture_quality"]) is .Some(quality) {
+        if quality < 0 || quality > 255 { fail content.Failure.invalid("Invalid game texture quality") }
+        map.texture_quality = quality.to_u8()
+    }
+    let checked: content.settings.map_display.CampaignMapSettings = .default()
+    checked.graphics.samples = .Some(map.samples)
+    checked.graphics.texture_quality = .Some(map.texture_quality)
+    checked.validate() catch { content.Refused { why } => fail content.Failure.invalid(why) }
+    Game { graphics: map, audio: game_audio(keys) }
+}
+priv fn map_option(keys: content.settings.SettingsKeys, key: str, fallback: bool) -> bool { keys.bool_at(["maprenderingoptions", key]) ?? fallback }
+
+/// The sample counts of a graphics card that the settings offer.
+pub fn offered_samples(counts: [u32]) -> Vec<u32> {
+    let offered: Vec<u32> = []
+    for count in [1u32, 2, 4, 8] { if std.slice.contains(counts, count) { offered.push(count) } }
+    offered
 }
 
-pub const NO_GAME_FOLDER: str = "ChoosethegamefoldersoBattlePlancanreadyourgame’ssettings."
+/// The name of a campaign's settings: its number in small hexadecimal letters.
+pub fn campaign_key(campaign_id: [u8]) -> str {
+    let key = ""
+    for byte in campaign_id { content.push_hex_byte(mut key, byte) }
+    key
+}
 
-pub fn game_audio(keys: content.settings.SettingsKeys) -> content.settings.map_display.MapAudio { sys.missing() }
-pub fn game_dev_master(keys: content.settings.SettingsKeys) -> f32 { sys.missing() }
-pub fn read_installed(user: str, game: Option<str>, cache: str) -> Game fails { content.Failure } { sys.missing() }
-pub fn set_sample_counts(counts: [u32]) { sys.missing() }
-pub fn sample_counts() -> Option<Vec<u32>> { sys.missing() }
-pub fn campaign_key(campaign_id: [u8]) -> str { sys.missing() }
-pub fn Store.open() -> Store { sys.missing() }
-pub fn Store.check(store: Store) fails { content.Refused } { sys.missing() }
-pub fn Store.reload(mut store: Store) { sys.missing() }
-pub fn Store.game(store: Store) -> Option<Game> { sys.missing() }
-pub fn Store.generation(store: Store) -> u64 { sys.missing() }
-pub fn Store.get(store: Store, key: str) -> content.settings.map_display.ResolvedMapSettings { sys.missing() }
-pub fn Store.flipped(store: Store, key: str, setting: content.settings.protocol.MapSetting) -> content.settings.map_display.CampaignMapSettings fails { content.Refused } { sys.missing() }
-pub fn Store.save(mut store: Store, key: str, settings: content.settings.map_display.CampaignMapSettings) -> Option<str> fails { content.Failure } { sys.missing() }
+/// The place whose settings all campaigns take over.
+pub const GLOBAL: str = "$$global"
+priv const SIZE_LIMIT: u64 = 4 * 1024 * 1024
+
+/// The saved settings by their place: `GLOBAL`, a campaign's key, or a widget's below it.
+pub struct Store {
+    priv entries: std.BTreeMap<str, content.settings.map_display.CampaignMapSettings>
+    /// Why the file could not be read. Nothing is saved over a file like that.
+    priv error: Option<str>
+    priv game: Game
+    /// Counts the changes.
+    priv generation: u64
+}
+/// The settings in `file`'s bytes; nothing for a file that is not there.
+pub fn Store.open(path: str, file: Option<Vec<u8>>, game: Game) -> Store {
+    let store = Store { entries: std.BTreeMap.new(), error: .None, game, generation: 0 }
+    store.take(path, file)
+    store
+}
+/// For settings that have no file to be in.
+pub fn Store.refused(move why: str, game: Game) -> Store { Store { entries: std.BTreeMap.new(), error: .Some(why), game, generation: 0 } }
+priv fn Store.take(mut store: Store, path: str, file: Option<Vec<u8>>) {
+    let read = try parse(path, file)
+    match move read {
+        .Ok(entries) => {
+            store.entries = entries
+            store.error = .None
+        }
+        .Err(refusal) => { store.error = .Some(refusal.why) }
+    }
+}
+/// Reads the file again. One that can't be read leaves the settings as they were.
+pub fn Store.reload(mut store: Store, path: str, file: Option<Vec<u8>>) {
+    store.generation += 1
+    store.take(path, file)
+}
+pub fn Store.check(store: Store) fails { content.Refused } { if store.error is .Some(why) { fail content.Refused { why: why.clone() } } }
+pub fn Store.game(store: Store) -> Game { store.game }
+pub fn Store.generation(store: Store) -> u64 { store.generation }
+
+/// Checks every entry, so that one wrong value refuses the file by the name of its place.
+priv fn parse(path: str, file: Option<Vec<u8>>) -> std.BTreeMap<str, content.settings.map_display.CampaignMapSettings> fails { content.Refused } {
+    let entries: std.BTreeMap<str, content.settings.map_display.CampaignMapSettings> = std.BTreeMap.new()
+    let .Some(bytes) = file else { return entries }
+    if bytes.len() > SIZE_LIMIT { fail content.Refused { why: "$path: map settings exceed their size limit" } }
+    read_entries(bytes, mut entries) catch {
+        content.Refused { why } => fail content.Refused { why: "$path: $why" }
+        std.json.Bad { .. } => fail content.Refused { why: "$path: these are not map settings by their place" }
+    }
+    let wrong: Option<str> = .None
+    entries.for_each { key, entry => if wrong is .None { entry.validate() catch { content.Refused { why } => { wrong = .Some("$path: $key: $why") } } } }
+    if wrong is .Some(why) { fail content.Refused { why: why.clone() } }
+    entries
+}
+
+priv fn read_entries(bytes: [u8], mut entries: std.BTreeMap<str, content.settings.map_display.CampaignMapSettings>) fails { content.Refused, std.json.Bad } {
+    let whole = std.json.Cursor.new(bytes)
+    let _ = whole.raw()?
+    while whole.next_field()? is .Some(field) {
+        let quoted: Vec<u8> = ['"']
+        for byte in field.key_raw { quoted.push(byte) }
+        quoted.push('"')
+        let key: str = std.json.Cursor.new(quoted).as_str()?
+        let entry: content.settings.map_display.CampaignMapSettings = field.value.decode() catch { bad => fail content.Refused { why: "$key: ${bad.format()}" } }
+        if entries.contains(key) { fail content.Refused { why: "$key: scope given twice" } }
+        entries.insert(key, entry)
+    }
+}
+
+/// What a place takes over from the one around it.
+pub fn Store.inherited(store: Store, key: str) -> content.settings.map_display.ResolvedMapSettings {
+    if key == GLOBAL { return content.settings.map_display.ResolvedMapSettings { graphics: store.game.graphics, audio: store.game.audio, visual_mods: .None } }
+    let at = key.find("/widget/") catch { std.NotFound {} => return store.get(GLOBAL) }
+    store.get(key[..at])
+}
+/// What is set at the place itself.
+pub fn Store.preferences(store: Store, key: str) -> content.settings.map_display.CampaignMapSettings { store.entries.get_cloned(key) ?? content.settings.map_display.CampaignMapSettings.default() }
+pub fn Store.get(store: Store, key: str) -> content.settings.map_display.ResolvedMapSettings {
+    let settings = store.inherited(key).child(store.preferences(key))
+    let mods: Vec<content.layers.visual.Choice> = settings.visual_mods.clone() ?? []
+    mods.sort_by { a, b => a.id.cmp(b.id) }
+    mods.dedup_by { a, b => a.id == b.id }
+    settings.visual_mods = .Some(mods)
+    settings
+}
+/// The place's settings with one of them turned around.
+pub fn Store.flipped(store: Store, key: str, setting: content.settings.protocol.MapSetting) -> content.settings.map_display.CampaignMapSettings fails { content.Refused } {
+    let shown = store.get(key).graphics
+    let settings = store.preferences(key)
+    match setting {
+        .DayNight => { settings.graphics.day_night = .Some(!shown.day_night) }
+        .AlliedPlans => { settings.graphics.show_allied_plans = .Some(!shown.show_allied_plans) }
+        .Fog => fail content.Refused { why: "Fog is the view's own switch, not a map setting" }
+    }
+    settings
+}
+
+/// A change that is ready to be saved: write `bytes`, then hand it to `applied`.
+pub struct Change { pub bytes: Vec<u8>, priv entries: std.BTreeMap<str, content.settings.map_display.CampaignMapSettings> }
+/// The change to the settings that lie in the file now, which another window may have written. Whoever saves holds
+/// the file's lock from reading `file` to writing the change.
+pub fn Store.change(store: Store, path: str, file: Option<Vec<u8>>, key: str, settings: content.settings.map_display.CampaignMapSettings) -> Change fails { content.Failure } {
+    store.saved(path, file)?.with(key, settings)?
+}
+pub fn Store.flip(store: Store, path: str, file: Option<Vec<u8>>, key: str, setting: content.settings.protocol.MapSetting) -> Change fails { content.Failure } {
+    let saved = store.saved(path, file)?
+    saved.with(key, saved.flipped(key, setting) catch { content.Refused { why } => fail content.Failure.invalid(why) })?
+}
+priv fn Store.saved(store: Store, path: str, file: Option<Vec<u8>>) -> Store fails { content.Failure } {
+    store.check() catch { content.Refused { why } => fail content.Failure.invalid(why) }
+    let entries = parse(path, file) catch { content.Refused { why } => fail content.Failure.invalid(why) }
+    Store { entries, error: .None, game: store.game, generation: 0 }
+}
+priv fn Store.with(saved: Store, key: str, settings: content.settings.map_display.CampaignMapSettings) -> Change fails { content.Failure } {
+    settings.validate() catch { content.Refused { why } => fail content.Failure.invalid(why) }
+    let entries = saved.entries.clone()
+    entries.insert(key.clone(), settings.clone())
+    let bytes = std.bytes.of_str(std.json.encode(sys.json.Sorted { map: entries.clone() }))
+    if bytes.len() > SIZE_LIMIT { fail content.Failure.invalid("Map settings exceed their size limit") }
+    Change { bytes, entries }
+}
+pub fn Store.applied(mut store: Store, move change: Change) {
+    let Change { entries, .. } = move change
+    store.entries = entries
+    store.generation += 1
+}
