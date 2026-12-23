@@ -66,7 +66,7 @@ priv fn variant_flags(variant: u64) -> u64 needs { engine.memory.Game } fails { 
     let head: [u8; 16] = [0; 16]
     fill(variant, mut head, "ship equipment variant identity unreadable")?
     let _ = EquipmentVariantIdentity.identity_from_header(need(exe.sites.at(EquipmentVariantIdentity.VTABLE_RVA), "ship equipment module overflow")?, head)?
-    need(engine.memory.read<u64>(need(plus(variant, moved(EquipmentVariant.CLASSIFIER_FLAGS).offset), "ship equipment flag address overflow")?), "ship equipment flags unreadable")?
+    need(engine.memory.read<u64>(need(plus(variant, EquipmentVariant.CLASSIFIER_FLAGS.now().offset), "ship equipment flag address overflow")?), "ship equipment flags unreadable")?
 }
 
 /// Pushes the stockpiles of all countries.

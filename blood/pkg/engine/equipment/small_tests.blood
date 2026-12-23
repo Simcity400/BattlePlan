@@ -3,7 +3,7 @@ namespace engine.equipment
 test "allocations keep duplicates and the ends of the range, and their archetypes are checked" {
     let made = Made.with(0x1000, 0x600)
     made.word(0x1100, EquipmentType.VTABLE_RVA.at)
-    made.half(0x1100 + EquipmentType.ARCHETYPE_ID.offset, std.u32.MAX)
+    made.half(0x1100 + EquipmentType.ARCHETYPE_ID.original, std.u32.MAX)
     let amounts = [std.i64.MIN, 0i64, std.i64.MAX]
     for i in 0..3u64 {
         made.word(0x1000 + i * AllocationEquipmentRow.STRIDE, 0x1100)
@@ -25,8 +25,8 @@ test "the archetype's number is found where Postern 1.20.2 moved it" {
     let made = Made.with(0x1000, 0x600)
     made.word(0x1000, 0x1100)
     made.word(0x1100, EquipmentType.VTABLE_RVA.at)
-    made.half(0x1100 + EquipmentType.ARCHETYPE_ID.offset, 1)
-    made.half(0x1108 + EquipmentType.ARCHETYPE_ID.offset, 2)
+    made.half(0x1100 + EquipmentType.ARCHETYPE_ID.original, 1)
+    made.half(0x1108 + EquipmentType.ARCHETYPE_ID.original, 2)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }), engine.memory.Known.Nothing } {
         assert AllocationEquipmentRow.read(0x1000, 0)?.archetype_id == 2
     }
@@ -375,10 +375,10 @@ test "a census is unchanged only after a whole pass over the same state" {
 test "a category is asked for once while the definitions stand" {
     let made = Made.with(0x1000, 0x2000)
     for at in [0x1000u64, 0x2000] { made.word(at, EquipmentType.VTABLE_RVA.at) }
-    made.word(0x1000 + EquipmentType.ARCHETYPE.offset, 0x1000)
-    made.word(0x2000 + EquipmentType.ARCHETYPE.offset, 0x1000)
-    made.word(0x1000 + EquipmentType.PRIMARY_CATEGORY_FLAGS.offset, 0x40 | 0x181)
-    made.word(0x2000 + EquipmentType.SECONDARY_CATEGORY_FLAGS.offset, 0x8000)
+    made.word(0x1000 + EquipmentType.ARCHETYPE.original, 0x1000)
+    made.word(0x2000 + EquipmentType.ARCHETYPE.original, 0x1000)
+    made.word(0x1000 + EquipmentType.PRIMARY_CATEGORY_FLAGS.original, 0x40 | 0x181)
+    made.word(0x2000 + EquipmentType.SECONDARY_CATEGORY_FLAGS.original, 0x8000)
     let cache = CategoryCache {}
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         assert is_refused(try cache.classify(0x1000, 0x40), "equipment category writer certificate unavailable")

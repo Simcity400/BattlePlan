@@ -1,0 +1,31 @@
+/// Memory made by hand for the tests of this folder.
+namespace engine.ship
+
+/// Bytes from address 0 on. Nothing can be read at address 0 itself, as in the game.
+pub struct MadeGame { priv bytes: Vec<u8> }
+
+pub fn MadeGame.new(size: u64) -> MadeGame { MadeGame { bytes: Vec.zeroed_u8(size) } }
+pub fn MadeGame.put_bytes(mut game: MadeGame, at: u64, bytes: [u8]) { for i in 0..bytes.len() { game.bytes[at + i] = bytes[i] } }
+pub fn MadeGame.put_u8(mut game: MadeGame, at: u64, value: u8) { game.bytes[at] = value }
+pub fn MadeGame.put_u32(mut game: MadeGame, at: u64, value: u32) { for i in 0u64..4 { game.bytes[at + i] = (value >> (i * 8).to_u32()).to_u8() } }
+pub fn MadeGame.put_i32(mut game: MadeGame, at: u64, value: i32) { game.put_u32(at, value.to_u32()) }
+pub fn MadeGame.put_u64(mut game: MadeGame, at: u64, value: u64) { for i in 0u64..8 { game.bytes[at + i] = (value >> (i * 8)).to_u8() } }
+pub fn MadeGame.put_i64(mut game: MadeGame, at: u64, value: i64) { game.put_u64(at, value.to_u64()) }
+/// The header of a list with `count` elements.
+pub fn MadeGame.put_list(mut game: MadeGame, at: u64, data: u64, count: u32) {
+    game.put_u64(at, data)
+    game.put_u32(at + 8, count)
+    game.put_u32(at + 12, count)
+}
+/// A text of up to 15 bytes in its object.
+pub fn MadeGame.put_text(mut game: MadeGame, at: u64, text: str) {
+    assert text.len() <= 15
+    game.put_bytes(at, std.bytes.of_str(text))
+    game.put_u8(at + text.len(), 0)
+    game.put_u64(at + 0x10, text.len())
+    game.put_u64(at + 0x18, 15)
+}
+pub fn MadeGame.image(game: MadeGame) -> engine.memory.Image { engine.memory.Image.at(1, game.bytes.view_of()[1..].to_vec()) }
+
+/// The game's own sites lie at their reference positions, counted from 0.
+pub bundle Made = { exe.sites.Sites.Synthetic, engine.memory.Known.Nothing }

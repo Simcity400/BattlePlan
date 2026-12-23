@@ -1,0 +1,70 @@
+namespace engine.air
+
+priv const PARTICIPANT_A: u64 = 0x4000
+priv const PARTICIPANT_B: u64 = 0x7000
+priv const STATUS_A: u64 = 0xd000
+priv const STATUS_B: u64 = 0xe000
+priv const PARTICIPANTS: u64 = 0x18000
+
+priv fn participants() -> Made {
+    let made = Made.new()
+    for (country, status) in [(PARTICIPANT_A, STATUS_A), (PARTICIPANT_B, STATUS_B)] {
+        made.zeros(country + AirParticipantVectors.DONORS.offset, 16)
+        made.zeros(status, 0x100)
+        made.u64(country + engine.country.Country.DIPLOMACY_STATUS.offset, status)
+        made.table(status, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    }
+    made.list(PARTICIPANT_A + AirParticipantVectors.DONORS.offset, PARTICIPANTS, 2)
+    made.list(STATUS_A + engine.parts.DiplomacyStatus.WARTIME_ALLIES.offset, PARTICIPANTS + 8, 1)
+    made.list(STATUS_B + engine.parts.DiplomacyStatus.ENEMY_COUNTRIES.offset, PARTICIPANTS + 12, 2)
+    let numbers = [2u32, 2, 2, 4, 1]
+    for i in 0..numbers.len() { made.u32(PARTICIPANTS + i * 4, numbers[i]) }
+    made
+}
+priv fn participant_rows(made: Made) -> Vec<AirParticipantVectorsRow> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let statuses = AirParticipantVectors.diplomacy_pointers([PARTICIPANT_A, PARTICIPANT_B])?
+        let staged: Vec<AirParticipantVectorsStaged> = []
+        AirParticipantVectors.headers(8, [(1, PARTICIPANT_A, statuses[0]), (2, PARTICIPANT_B, statuses[1])], mut staged)?
+        let entries = AirParticipantVectors.entries(staged)?
+        let rows: Vec<AirParticipantVectorsRow> = []
+        let at: u64 = 0
+        for country in staged {
+            AirParticipantVectors.push_rows(country.slot, country.counts, entries[at..at + country.count()], mut rows)
+            at += country.count()
+        }
+        assert at == entries.len()
+        rows
+    }
+}
+
+test "participants keep the game's order, repeats and other numbers of a country" {
+    let rows = participant_rows(participants())?
+    let expected = [(1u32, 0u8, 0u32, 2u32), (1, 0, 1, 2), (1, 1, 0, 2), (2, 2, 0, 4), (2, 2, 1, 1)]
+    assert rows.len() == expected.len()
+    for i in 0..rows.len() {
+        let (country, kind, ordinal, other) = expected[i]
+        assert rows[i] == AirParticipantVectorsRow { country, kind, ordinal, other }
+    }
+}
+
+test "participants are refused by name" {
+    let made = participants()
+    made.list(STATUS_B + engine.parts.DiplomacyStatus.ENEMY_COUNTRIES.offset, PARTICIPANTS, 9)
+    assert why(try participant_rows(made)) == "air participant vector longer than the country links"
+    let made = participants()
+    made.u64(STATUS_B, 1)
+    assert why(try participant_rows(made)) == "air participant diplomacy status mismatched"
+    let made = participants()
+    made.u64(PARTICIPANT_B + engine.country.Country.DIPLOMACY_STATUS.offset, 0)
+    assert why(try participant_rows(made)) == "air participant diplomacy pointer null"
+    let made = participants()
+    made.forget(PARTICIPANTS + 16)
+    assert why(try participant_rows(made)) == "air participant entry unreadable"
+    let made = participants()
+    made.forget(STATUS_A + 0x98)
+    assert why(try participant_rows(made)) == "air participant country or diplomacy unreadable"
+    let made = participants()
+    made.u64(STATUS_A + engine.parts.DiplomacyStatus.WARTIME_ALLIES.offset, 0)
+    assert why(try participant_rows(made)) == "air participant vector header invalid"
+}

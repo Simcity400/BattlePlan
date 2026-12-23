@@ -1,0 +1,18 @@
+{
+ "about": "A heavy cruiser in the ship designer: its slots, the picker of one slot by category, a tooltip",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "show", "page:navy"],
+  {"row": "Canarias Class Mk1", "in": "Ship Designs"},
+  {"keep": "design"},
+  {"hover": "Module Slot: Battery", "in": "Equipment Designer"},
+  {"keep": "slot-hovered"},
+  {"click": "Module Slot: Battery", "in": "Equipment Designer"},
+  {"keep": "categories"},
+  {"click": "Medium Battery", "in": "Equipment Designer"},
+  {"keep": "modules"}
+ ]
+}
