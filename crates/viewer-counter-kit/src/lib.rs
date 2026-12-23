@@ -35,7 +35,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use viewer_engagements::combat_selection::Hit;
 use viewer_engagements::engagement_history::CombatFlags;
 use viewer_foundation::allegiance;
@@ -1783,8 +1783,19 @@ impl Countries {
         }
     }
 
+    pub fn warm_changed_flags(self: &Arc<Self>, assets: &CounterArt) {
+        let last = assets.flagged.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        if let Some(last) = last.filter(|last| !Arc::ptr_eq(last, self)) {
+            self.warm_flags(assets, &last);
+        }
+        *assets.flagged.lock().unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(self));
+    }
+
     pub fn warm_flags(&self, assets: &CounterArt, last: &Self) {
         let changed = self.flags_unlike(last);
+        if changed.is_empty() {
+            return;
+        }
         for flags in [&assets.flags, &assets.medium_flags, &assets.large_flags] {
             flags.warm(&changed);
         }
@@ -2252,6 +2263,7 @@ pub struct CounterArt {
     pub flags: Arc<LazyFlags>,
     pub medium_flags: Arc<LazyFlags>,
     pub large_flags: Arc<LazyFlags>,
+    pub flagged: Mutex<Option<Arc<Countries>>>,
     pub types: templates::TypeAtlas,
     pub portraits: counter_portraits::Portraits,
     pub recorded_sheets: BTreeMap<String, SpriteSheet>,

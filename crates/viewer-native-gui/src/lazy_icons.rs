@@ -418,15 +418,14 @@ impl LazyFlags {
 
     pub fn acquire(&self, candidates: &[String]) -> Option<(usize, [f32; 4])> {
         loop {
-            let key = candidates.iter().find(|key| self.contains(key))?;
-            {
-                let mut state = lock(&self.state);
-                if let Some(Some(cell)) = state.cells.get(key) {
-                    let (page, uv) = self.pages.uv(*cell);
-                    return Some((state.pages[page as usize], uv));
-                }
-                state.pending.insert(key.clone());
+            let mut state = lock(&self.state);
+            let key = candidates.iter().find(|&key| self.file(key).is_some() && state.cells.get(key) != Some(&None))?;
+            if let Some(Some(cell)) = state.cells.get(key) {
+                let (page, uv) = self.pages.uv(*cell);
+                return Some((state.pages[page as usize], uv));
             }
+            state.pending.insert(key.clone());
+            drop(state);
             self.load_pending();
         }
     }

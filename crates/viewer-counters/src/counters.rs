@@ -540,6 +540,7 @@ impl CounterAssets {
                 flags,
                 medium_flags,
                 large_flags,
+                flagged: Default::default(),
                 window_cache,
                 types,
                 portraits,
