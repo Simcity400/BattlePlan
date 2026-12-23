@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -16,8 +15,6 @@
 /* Threads keep their level: lowering one needs no right, but raising it again would. */
 int32_t sys_thread_level(void) { return 0; }
 int32_t sys_thread_set_level(int32_t level) { (void)level; return 0; }
-int32_t sys_process_set_background(int32_t background) { return !background || setpriority(PRIO_PROCESS, 0, 5) == 0; }
-int32_t sys_process_background(void) { errno = 0; return getpriority(PRIO_PROCESS, 0) > 0 && !errno; }
 
 /* The first 64 processors as bits, or 0 when there are others. */
 static uint64_t affinity(pid_t pid) {

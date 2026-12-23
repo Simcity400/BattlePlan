@@ -61,19 +61,6 @@ test "long work stays on its cores until it is done" {
     }
 }
 
-test "the process gives way and takes its place back" {
-    // On Linux a process that gave way can't take its place back without a right, so nothing is asked there.
-    if !(std.os.target() is .Windows) { return }
-    provide { Native } {
-        let own = is_background()
-        assert set_background(true)
-        assert is_background()
-        assert set_background(false)
-        assert !is_background()
-        assert set_background(own)
-    }
-}
-
 test "memory in use is seen" {
     provide { Native } {
         let before = memory()

@@ -11,8 +11,6 @@ pub shareable extern service Native {
     fn one_group() -> i32 = "sys_one_group"
     /// The processors of each core of a group, one word a core. Answers how many cores there are.
     fn cores(group: u32, mut masks: [u64]) -> u64 = "sys_cores"
-    fn set_background(background: i32) -> i32 = "sys_process_set_background"
-    fn background() -> i32 = "sys_process_background"
     /// Private bytes, their peak, the working set and its private part. Process 0 is this one.
     fn memory(process: u64, mut out: [u64]) -> i32 = "sys_process_memory"
     fn available_memory() -> u64 = "sys_available_memory"

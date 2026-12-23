@@ -8,8 +8,6 @@
 
 int32_t sys_thread_level(void) { return GetThreadPriority(GetCurrentThread()); }
 int32_t sys_thread_set_level(int32_t level) { return SetThreadPriority(GetCurrentThread(), level); }
-int32_t sys_process_set_background(int32_t background) { return SetPriorityClass(GetCurrentProcess(), background ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS); }
-int32_t sys_process_background(void) { return GetPriorityClass(GetCurrentProcess()) == BELOW_NORMAL_PRIORITY_CLASS; }
 
 int32_t sys_thread_processors(uint64_t *mask, uint32_t *group) {
     GROUP_AFFINITY held = {0};

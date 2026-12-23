@@ -51,10 +51,6 @@ pub fn leave(move before: Before) needs { Native } {
     let _ = Native.set_level(level)
 }
 
-/// Lets the whole process give way to others, or not. Whether the system did it.
-pub fn set_background(background: bool) -> bool needs { Native } { Native.set_background(if background { 1 } else { 0 }) != 0 }
-pub fn is_background() -> bool needs { Native } { Native.background() != 0 }
-
 priv fn current() -> Option<Processors> needs { Native } {
     let (mask, group): (u64, u32) = (0, 0)
     if Native.one_group() == 0 || Native.processors(mut mask, mut group) == 0 { return .None }
