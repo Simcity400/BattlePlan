@@ -64,8 +64,3 @@ priv fn check_division_equipment_deletion(row: DivisionEquipmentDeletionRow) fai
     if row.division_handle >> 32 == 0 { fail record.Invalid { why: "deleted division handle has a null id" } }
     if !row.valid_disposition() { fail record.Invalid { why: "invalid division deletion disposition" } }
 }
-
-impl record.rows.KeyPart for game.values.equipment_destruction.Cause {
-    fn bits(x: game.values.equipment_destruction.Cause) -> uint.U128 { uint.U128.from_u64(std.arena.Ordinal.index(x)) }
-    fn from_bits(bits: uint.U128) -> game.values.equipment_destruction.Cause { std.arena.Ordinal.of(bits.low_u64()) }
-}
