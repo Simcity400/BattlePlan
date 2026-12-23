@@ -3,8 +3,8 @@
 #
 #   oracle/build.sh CHECKOUT PROGRAMS                              builds x5-oracle
 #   python cases.py GAME WORK pixels; x5-oracle pixels WORK/pixels.tsv WORK/pixels        raw pixels for the encoders
-#   python cases.py GAME WORK lz4 inflate png encode picture jpeg wave madeogg ogg        GAME is a copy of the game
-#   python compare.py x5-oracle X5 WORK lz4 inflate png encode picture jpeg wave madeogg ogg
+#   python cases.py GAME WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg   GAME is a copy of the game
+#   python compare.py x5-oracle X5 WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg
 #
 # Every input is a file of the game or made by cases.py; none comes from Blood code. An answer is the sizes and the SHA-256
 # of the bytes, pixels or samples, or the words of the refusal.
@@ -14,6 +14,11 @@ folders = ["pkg/codec/lz4", "pkg/codec/deflate", "pkg/codec/png", "pkg/codec/gif
 name = "lz4"
 kind = "bytes"
 what = "blocks of 201 made texts of 0 to 1,000,000 bytes and of 150 files of the game"
+
+[[case]]
+name = "zstd"
+kind = "bytes"
+what = "Z3's binding against the app's wrapper at every level and window the app packs with: frames in one go, through the library's buffers and on a base, each packed twice by one packer, unpacked again, some damaged first"
 
 [[case]]
 name = "inflate"
