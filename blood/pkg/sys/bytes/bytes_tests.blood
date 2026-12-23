@@ -1,0 +1,13 @@
+namespace sys.bytes
+
+test "a copy is the whole slice" {
+    let from = [i.to_u8() for i in 0u64..100]
+    for length in [0u64, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 33, 64, 99] {
+        let to: Vec<u8> = [200 for _ in 0u64..100]
+        copy(mut to.slice_mut(1, 1 + length), from.view_of()[..length])
+        for i in 0u64..100 { assert to[i] == (if i >= 1 && i <= length { (i - 1).to_u8() } else { 200 }) }
+    }
+    let items: Vec<(u32, u32)> = [(0, 0), (0, 0)]
+    copy_items(mut items.slice_mut(0, 2), [(1u32, 2u32), (3, 4)])
+    assert items == [(1, 2), (3, 4)]
+}

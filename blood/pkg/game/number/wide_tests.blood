@@ -1,0 +1,29 @@
+/// pkg/game/vectors/wide.tsv: a, b, then checked + - * / %, wrapping *, >> 5 and `as i64`. `-` is no answer.
+namespace game.number
+
+priv fn shown(answer: Result<Wide, std.Overflow>) -> str { if answer is .Ok(x) { "$x" } else { "-" } }
+
+test "128-bit arithmetic equals Rust's i128" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/wide.tsv")? }
+    let lines = text.lines()
+    assert lines.len() == 500
+    for line in lines {
+        let cells = line.split("\t")
+        let a = Wide.parse(cells[0])?
+        let b = Wide.parse(cells[1])?
+        assert "$a" == cells[0]
+        assert shown(try a.checked_add(b)) == cells[2]
+        assert shown(try a.checked_sub(b)) == cells[3]
+        assert shown(try a.checked_mul(b)) == cells[4]
+        assert shown(try a.checked_div(b)) == cells[5]
+        assert shown(try a.checked_rem(b)) == cells[6]
+        assert "${a.wrapping_mul(b)}" == cells[7]
+        assert "${a.shr(5)}" == cells[8]
+        assert "${a.to_i64_wrapping()}" == cells[9]
+    }
+}
+
+test "a fixed-point product keeps its full width" {
+    assert mul_div(3_000_000_000_000, -5_000_000_000, 100_000)? == -150_000_000_000_000_000
+    assert (try mul_div(1, 1, 0)) is .Err(_)
+}
