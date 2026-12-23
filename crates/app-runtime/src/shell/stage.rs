@@ -68,7 +68,7 @@ impl Default for Theatre {
 struct Pointed {
     hover: HoverState,
     timing: [f32; 3],
-    tip: Option<(String, TooltipPosition, Arc<Tip>)>,
+    tip: Option<(String, TooltipPosition, Result<Arc<Tip>, String>)>,
     panel: Option<TipPanel>,
     lit: Option<(String, bool, Instant)>,
 }
@@ -373,10 +373,16 @@ impl Theatre {
         *tip = shown.and_then(|(text, point)| {
             let position = anchor.unwrap_or(TooltipPosition { point, anchor: None });
             let same = tip.take().filter(|(held, ..)| held == text).map(|(.., baked)| baked);
-            let kept = same.filter(|_| panel.as_ref().is_some_and(|panel| Arc::ptr_eq(panel.composition(), &composition)));
+            let kept = same.filter(|baked| baked.is_err() || panel.as_ref().is_some_and(|panel| Arc::ptr_eq(panel.composition(), &composition)));
             let baked = match kept {
                 Some(baked) => baked,
-                None => Arc::new(composition.tooltip.as_ref().ok()?.bake(text).ok()?),
+                None => {
+                    let baked = composition.tooltip.as_ref().map_err(Clone::clone).and_then(|art| art.bake(text)).map(Arc::new);
+                    if let Err(why) = &baked {
+                        crate::missing::log_changed("battle window hover", &[], std::slice::from_ref(why));
+                    }
+                    baked
+                }
             };
             Some((text.to_owned(), position, baked))
         });
@@ -391,7 +397,8 @@ impl Theatre {
     }
 
     fn follow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) {
-        let Some(composition) = self.panel.as_ref().map(Panel::composition).filter(|_| self.pointed.tip.is_some()) else { return };
+        let drawn = matches!(self.pointed.tip, Some((.., Ok(_))));
+        let Some(composition) = self.panel.as_ref().map(Panel::composition).filter(|_| drawn) else { return };
         let made = match self.pointed.panel.as_mut() {
             Some(panel) if Arc::ptr_eq(panel.composition(), composition) => Ok(()),
             Some(panel) => panel.replace(device, queue, Arc::clone(composition)),
@@ -408,8 +415,9 @@ impl Theatre {
         glowing.or_else(|| self.pointed.hover.next_change(now, self.pointed.timing))
     }
 
-    pub fn delaying(&self) -> bool {
-        self.pointed.hover.waits()
+    pub fn unfinished(&self) -> impl Iterator<Item = &'static str> {
+        let drawing = self.waiting().then_some("the battle window is still being drawn");
+        drawing.into_iter().chain(self.pointed.hover.waits().then_some("the game’s own delay before a tooltip"))
     }
 
     pub fn pass(&mut self, place: Option<StagePlace>, ppp: f32, size: [u32; 2]) -> Passes<'_> {
@@ -417,7 +425,8 @@ impl Theatre {
         let Some(((origin, scale), clip)) = framed else { return (None, None) };
         let Self { panel, failed, pointed, .. } = self;
         let margins = panel.as_ref().and_then(|panel| panel.composition().tooltip_defines.as_ref().ok()).map_or([0; 4], |defines| defines.offsets);
-        let tip = pointed.tip.as_ref().zip(pointed.panel.as_mut()).map(|((_, position, tip), panel)| {
+        let baked = pointed.tip.as_ref().and_then(|(_, position, tip)| Some((position, tip.as_ref().ok()?)));
+        let tip = baked.zip(pointed.panel.as_mut()).map(|((position, tip), panel)| {
             let at = tip.placed(*position, size.map(|side| side as f32 / scale), margins);
             let screen = PixelClip { x: 0, y: 0, width: size[0], height: size[1] };
             (TipPass { panel, tip: Arc::clone(tip), origin: at.map(|value| (value * scale).round() as i32), scale }, screen)

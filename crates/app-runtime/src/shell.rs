@@ -5142,7 +5142,7 @@ impl Shell {
     pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         if self.full_screen != Some(FullScreen::Main) {
-            out.extend(self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned));
+            out.extend(self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).chain(self.stage.unfinished()).map(str::to_owned));
             let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| widget_core::ArtAtlas::sprite(&self.art, handle, *size).is_none()).count();
             if art > 0 {
                 out.push(format!("{art} pictures in a window are loading"));

@@ -373,7 +373,7 @@ const PRODUCTION: &[(&str, &str)] =
 
 const DOCTRINES: &[(&str, &str)] = &[("DEFAULT_REWARD_MASTERY", "110")];
 
-const GRAPHICS: &[(&str, &str)] = &[("PRIDE_OF_THE_FLEET_MODULATE", "{ 0.5, 0.25, 1.0, 1.0 }")];
+const GRAPHICS: &[(&str, &str)] = &[("PRIDE_OF_THE_FLEET_MODULATE", "{ 0.5, 0.25, 1.0, 1.0 }"), ("TOOLTIP_SHOW_DELAY", "0"), ("TOOLTIP_DELAYED_DELAY", "0"), ("TOOLTIP_HIDE_DELAY", "0")];
 
 const HULLS: &str = "equipments = {
 	zz_battle_hull = {
@@ -752,7 +752,7 @@ const TERRAIN: &str = "categories = {
 ";
 
 const STATICS: &str = "night = { naval_detection = -0.23 naval_hit_chance = -0.07 air_bombing_targetting = -2 }
-screening_bonus = { naval_hit_chance = 0.17 }
+screening_bonus = { naval_hit_chance = 0.17 sortie_efficiency = 0.3 }
 capital_screening_bonus = { naval_hit_chance = 0.07 }
 pride_of_the_fleet = { naval_damage_factor = 0.07 }
 ship_experience_bonus_max = { naval_damage_factor = 0.27 }
