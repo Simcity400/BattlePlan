@@ -290,23 +290,23 @@ fn a_recording_moved_away_while_it_is_written_is_followed_and_an_older_copy_is_l
 }
 
 #[test]
-fn a_campaign_loaded_again_goes_on_in_its_moved_recording_but_not_in_one_that_was_deleted() {
+fn a_recording_that_is_opened_again_after_a_failed_journal_is_the_moved_one_but_not_a_deleted_one() {
     app_shell::install();
-    let root = Folder::new("loaded-again");
+    let root = Folder::new("opened-again");
     let campaign = recorder::Campaign::new(&root.0);
     for (folder, followed) in [("elsewhere", true), ("$Recycle.Bin", false)] {
         let mut session = Session::begin(&root, &campaign, if followed { "moved" } else { "deleted" });
         let moved = session.moved_to(folder);
-        campaign.load_again(&session.folder, 120..150);
+        campaign.go_on_in_another_journal(&session.folder, 120..150);
         session.go_on(usize::MAX);
         let output = session.output.clone();
         let ended = session.end();
         assert_eq!(recovery::published(&output).len(), usize::from(!followed), "{}", ended.display());
         if followed {
-            assert_eq!((ended.parent().and_then(Path::file_name), hours(&ended)), (moved.parent().and_then(Path::file_name), Some((0, 149))), "there is one recording, with the hours of both loads");
+            assert_eq!((ended.parent().and_then(Path::file_name), hours(&ended)), (moved.parent().and_then(Path::file_name), Some((0, 149))), "there is one recording, with the hours of both journals");
         } else {
             assert!(moved.is_file(), "what lies in the recycle bin keeps its name");
-            assert_eq!((hours(&moved), hours(&ended)), (Some((0, 119)), Some((120, 149))), "and the hours of the next load do not go there");
+            assert_eq!((hours(&moved), hours(&ended)), (Some((0, 119)), Some((120, 149))), "and the hours of the next journal do not go there");
         }
     }
 }

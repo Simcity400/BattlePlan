@@ -120,17 +120,11 @@ impl Campaign {
     }
 
     fn records(&self, hours: impl IntoIterator<Item = i32>) -> Vec<Record> {
-        self.branch(1, hours)
-    }
-
-    fn branch(&self, branch: u64, hours: impl IntoIterator<Item = i32>) -> Vec<Record> {
-        let mut records = dashboard_base::test_fixtures::records(branch, hours.into_iter().map(|hour| DecodedFrame { branch, ..frame(hour) }).collect());
-        let [Record::SessionStart(session), Record::BranchStart(start), ..] = &mut records[..] else {
-            unreachable!("a capture's records start with its session and its branch")
+        let mut records = dashboard_base::test_fixtures::records(1, hours.into_iter().map(frame).collect());
+        let Record::SessionStart(session) = &mut records[0] else {
+            unreachable!("a capture's records start with its session")
         };
-        *session = dashboard_base::test_fixtures::session(1);
         session.identity = self.identity.clone();
-        start.session = session.id;
         records
     }
 
@@ -213,8 +207,13 @@ impl Campaign {
         session
     }
 
-    pub fn load_again(&self, session: &Path, hours: Range<i32>) {
-        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 1, CAMPAIGN.as_bytes(), &[self.branch(2, hours)], true).expect("the collector's next journal is written");
+    pub fn go_on_in_another_journal(&self, session: &Path, hours: Range<i32>) {
+        let mut records = self.records(hours);
+        let Record::BranchStart(start) = &mut records[1] else {
+            unreachable!("a capture's session is followed by its branch")
+        };
+        start.first_hour = 0;
+        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 1, CAMPAIGN.as_bytes(), &[records], true).expect("the collector's next journal is written");
     }
 }
 
