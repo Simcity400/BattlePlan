@@ -129,6 +129,9 @@ pub struct Kite {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Watch {
     pub commander: Option<usize>,
+    pub level: i32,
+    pub command: Vec<(&'static str, i64)>,
+    pub leads: Vec<Vec<(&'static str, i64)>>,
     pub ships: Vec<Sighting>,
     pub wings: Vec<Aloft>,
     pub history: [[i64; 6]; 6],

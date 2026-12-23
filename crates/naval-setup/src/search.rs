@@ -54,7 +54,7 @@ impl Limits {
             year: setup.conditions.year,
             navy_experience: USUAL_EXPERIENCE,
             rewards: tracks.map(|track| track.rewards).max().unwrap_or(0),
-            admiral_level: held.commander.level.max(1),
+            admiral_level: held.commanders().into_iter().map(|admiral| admiral.level).max().unwrap_or(0).max(1),
         }
     }
 }

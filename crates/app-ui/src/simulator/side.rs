@@ -38,9 +38,7 @@ fn role_count(desk: &Desk<'_>, side: usize, role: Role) -> u32 {
         .nations
         .iter()
         .flat_map(|nation| nation.forces.iter().flat_map(move |force| force.ships.iter().map(move |group| (nation, group))))
-        .filter(|(nation, group)| {
-            nation.designs.get(group.design).and_then(|design| desk.catalogue.hull(&design.hull)).is_some_and(|hull| hull.role == role)
-        })
+        .filter(|(nation, group)| nation.designs.get(group.design).and_then(|design| desk.catalogue.role(design)) == Some(role))
         .map(|(_, group)| group.count)
         .sum()
 }
@@ -75,8 +73,8 @@ fn summary(desk: &Desk<'_>, side: usize, panel: Panel) -> String {
 fn emblem<'a>(desk: &Desk<'a>, side: usize, panel: Panel) -> Option<&'a str> {
     let held = &desk.setup.sides[side];
     let nation = held.nations.get(desk.sim.view().nation[side])?;
-    let hulls = || nation.designs.iter().filter_map(|design| desk.catalogue.hull(&design.hull));
-    let ship = |wanted: &[Role]| wanted.iter().find_map(|role| hulls().find(|hull| hull.role == *role && hull.item.icon.is_some())).and_then(|hull| hull.item.icon.as_deref());
+    let icon = |role: Role| nation.designs.iter().filter(|design| desk.catalogue.role(design) == Some(role)).find_map(|design| desk.catalogue.hull(&design.hull)?.item.icon.as_deref());
+    let ship = |wanted: &[Role]| wanted.iter().find_map(|&role| icon(role));
     match panel {
         Panel::Forces => ship(&[Role::Capital, Role::Carrier, Role::Screen, Role::Submarine]),
         Panel::Designs => ship(&[Role::Carrier, Role::Screen, Role::Capital, Role::Submarine]),

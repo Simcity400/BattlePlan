@@ -388,7 +388,7 @@ impl Tally {
     }
 }
 
-fn terms(total: &Factors, sources: &[Source], edited: &dyn Fn(&str) -> bool) -> Vec<Term> {
+fn terms<'a>(total: &Factors, sources: impl IntoIterator<Item = &'a Source>, edited: &dyn Fn(&str) -> bool) -> Vec<Term> {
     let mut terms: BTreeMap<&'static str, Term> = BTreeMap::new();
     let blank = |name: &str| Term { key: name.to_owned(), value: 0, sources: Vec::new(), edited: edited(name) };
     for source in sources {
@@ -403,9 +403,9 @@ fn terms(total: &Factors, sources: &[Source], edited: &dyn Fn(&str) -> bool) -> 
     terms.into_values().collect()
 }
 
-fn command_terms(sources: &[Source]) -> Vec<Term> {
+fn command_terms<'a>(sources: impl Iterator<Item = &'a Source> + Clone) -> Vec<Term> {
     let mut total = Factors::default();
-    for source in sources {
+    for source in sources.clone() {
         total.add(&source.factors);
     }
     terms(&total, sources, &|_| false)
@@ -493,7 +493,7 @@ impl Prepared {
                 planes: self.flying(side, frame),
                 crowded: frame.rooms[side].0 < SCALE,
                 watch: Arc::new(self.watch(side, frame)),
-                skills: frame.skills[side].map(|skill| i32::try_from(skill).unwrap_or(0)),
+                skills: frame.commands[side].as_ref().map_or([0; 4], |held| held.skills.map(|skill| i32::try_from(skill).unwrap_or(0))),
                 tokens,
             }
         });
@@ -542,8 +542,21 @@ impl Prepared {
         history[5][4] = frame.ships[foe].iter().map(|sight| sight.received[Killer::Aircraft as usize]).sum();
         let logs = frame.squadrons[side].iter().zip(&frame.logs[side]);
         let enemies = frame.ships[foe].iter();
+        let command = frame.commands[side].as_ref();
+        let bonuses = command.and_then(|held| Some((held.admiral, held.bonuses?)));
+        let listed = |factors: &Factors| factors.iter().map(|(factor, value)| (factor.name(), value)).collect::<Vec<_>>();
+        let lead = |class: usize| {
+            let (admiral, (_, gained)) = bonuses?;
+            let ship = self.owners[side].iter().position(|owner| *owner == Some(class))?;
+            let mut factors = plan[side].ships[ship].leads.get(admiral)?.factors;
+            factors.add(&gained);
+            Some(listed(&factors))
+        };
         Watch {
-            commander: frame.commanders[side],
+            commander: command.map(|held| held.admiral),
+            level: command.map_or(0, |held| held.level),
+            command: bonuses.map_or_else(Vec::new, |(_, (effect, _))| listed(&effect)),
+            leads: (0..self.assembled.classes[side].len()).map(|class| lead(class).unwrap_or_default()).collect(),
             ships: ships.collect(),
             wings: logs
                 .map(|(squadron, log)| Flown {
@@ -652,6 +665,8 @@ impl Prepared {
             .map(|(name, value)| (name.to_owned(), plain(value)))
             .collect()
         });
+        let command = opening.and_then(|frame| frame.commands[side].as_ref()).filter(|held| held.bonuses.is_some());
+        let leader = command.and_then(|held| self.assembled.leaders[side].get(held.admiral));
         SideReport {
             cost: plain(game_naval::outcome::cost(&self.assembled.operation.plan.sides[side].ships)),
             mean_lost: tally.lost(side),
@@ -661,7 +676,7 @@ impl Prepared {
             mean_convoys_sunk: tally.each(held.convoys as f64),
             classes,
             dealt: held.dealt.map(|value| tally.each(plain(value))),
-            command: command_terms(&self.assembled.command[side]),
+            command: command_terms(leader.into_iter().flatten().chain(&self.assembled.command[side])),
             positioning,
             least_screening: plain(held.least_screening) / fought,
             first_positioning: plain(held.positioning) / fought,

@@ -707,6 +707,8 @@ const SUBDOCTRINE: &str = "zz_broadside_school = {
 
 const TRAITS: &str = "leader_traits = {
 	zz_sea_wolf = { type = navy modifier = { naval_damage_factor = 0.03 } }
+	zz_sharp_eye = { type = navy modifier = { positioning = 0.1 } }
+	zz_keen_watch = { type = navy modifier = { spotting_chance = 1.5 } }
 }
 leader_skills = {
 	1 = { cost = 90 type = navy }
@@ -805,9 +807,12 @@ const NAMES: &[(&str, &str)] = &[
     ("zz_broadside_school", "Broadside School"),
     ("zz_bold_captains", "Bold Captains"),
     ("zz_sea_wolf", "Grey Gull"),
+    ("zz_sharp_eye", "Sharp Eye"),
+    ("zz_keen_watch", "Keen Watch"),
     ("zz_deeps", "Zed Deeps"),
     ("ocean", "Zed Ocean"),
     ("DISENGAGE_FROM_COMBAT", "Break Off"),
+    ("HEADER", "$KEY$"),
     ("NAVAL_COMBAT_SHIP_TOOLTIP", "$NAME|W$ $STATUS|Y$: "),
     ("SHIP_AND_TYPE", "$SHIP$ ($TYPE$)"),
     ("DISENGAGE_FROM_COMBAT_DONE", "Breaking Off"),
@@ -816,6 +821,8 @@ const NAMES: &[(&str, &str)] = &[
 const PICTURE: &str = "gfx/interface/zz_counter.dds";
 pub const GUN_MOD: &str = "zz_guns";
 pub const DISENGAGE_AT: i32 = 400;
+pub const PORTRAIT_AT: i32 = 440;
+pub const POSITIONING_AT: [i32; 2] = [480, 500];
 pub const ROOM_OVER_THE_ENEMY: i32 = 2 * 73 + 2;
 
 pub struct World {
@@ -836,11 +843,16 @@ fn window() -> String {
     let label = |name: &str| format!("instantTextboxType = {{ name = \"{name}\" {} font = \"zz_font\" maxWidth = 90 maxHeight = 14 }}", at(0, 0));
     let icon = |name: &str, sprite: &str| format!("iconType = {{ name = \"{name}\" {} spriteType = \"{sprite}\" }}", at(0, 0));
     let disengage = format!("buttonType = {{ name = \"disengage\" {} spriteType = \"GFX_zz_counter\" pdx_tooltip = \"DISENGAGE_FROM_COMBAT\" }}", at(DISENGAGE_AT, 0));
+    let portrait = format!("iconType = {{ name = \"leader_attacker\" {} spriteType = \"GFX_zz_counter\" }}", at(PORTRAIT_AT, 0));
+    let positioning = ["left_wnd", "right_wnd"].into_iter().zip(POSITIONING_AT).map(|(name, x)| {
+        let icon = format!("iconType = {{ name = \"stat_positioning_bg\" {} spriteType = \"GFX_zz_counter\" }}", at(0, 0));
+        format!("containerWindowType = {{ name = \"{name}\" {} size = {{ width = 10 height = 10 }} {icon} }}\n", at(x, 0))
+    });
     let entry = [icon("icon", "GFX_navalcombat_ship_icon_zz_battleship"), label("desc_left"), label("desc_right")].concat();
     format!(
         "guiTypes = {{\ncontainerWindowType = {{ name = \"navalcombatview\" {} size = {{ width = 640 height = 480 }} background = {{ name = \"Background\" spriteType = \"GFX_zz_counter\" }}\n{}containerWindowType = {{ name = \"battle_window\" {} size = {{ width = 640 height = 270 }}\n{} }}\n{} }}\ncontainerWindowType = {{ name = \"navalcombat_ship_entry\" {} size = {{ width = 1 height = 3 }} {entry} }}\ncontainerWindowType = {{ name = \"naval_region_modifier_entry\" {} size = {{ width = 20 height = 20 }} {} }}\n}}\n",
         at(0, 0),
-        holder("header_container", 0, &[label("naval_battle_title"), icon("carrier_penalty_attacker", "GFX_navalcombat_ship_icon_zz_battleship"), icon("carrier_penalty_defender", "GFX_navalcombat_ship_icon_zz_battleship"), grid("modifier_grid", 540), disengage].concat()),
+        holder("header_container", 0, &[label("naval_battle_title"), icon("carrier_penalty_attacker", "GFX_navalcombat_ship_icon_zz_battleship"), icon("carrier_penalty_defender", "GFX_navalcombat_ship_icon_zz_battleship"), grid("modifier_grid", 540), disengage, portrait, positioning.collect()].concat()),
         at(0, 90),
         battle.concat(),
         holder("bottom_wnd", 380, &sides(&|x| grid("grid", x))),

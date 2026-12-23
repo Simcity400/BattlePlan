@@ -293,6 +293,7 @@ pub struct Hunt<'a> {
     pub sides: [Side<'a>; 2],
     pub region: Region,
     pub limit: i32,
+    pub later: Vec<(i32, Hunt<'a>)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -831,6 +832,20 @@ struct Chase {
 }
 
 impl Hunt<'_> {
+    pub(crate) fn at(&self, hour: i32) -> &Self {
+        self.later.iter().rev().find(|(from, _)| *from <= hour).map_or(self, |(_, later)| later)
+    }
+
+    fn rested(&self, rules: &Rules, hour: i32, chases: &mut [Chase]) -> &Self {
+        let now = self.at(hour);
+        if self.later.iter().any(|(from, _)| *from == hour) {
+            for (chase, fresh) in chases.iter_mut().zip(now.chases(rules)) {
+                chase.outlook = fresh.outlook;
+            }
+        }
+        now
+    }
+
     fn night(&self, hour: i32) -> usize {
         let hour = (i32::from(self.region.start_hour) + hour).rem_euclid(24);
         usize::from(self.region.darkness[usize::try_from(hour).unwrap_or(0)] > NIGHT_FROM)
@@ -991,6 +1006,7 @@ impl Hunt<'_> {
         }
         let began = engagement.hours;
         for hour in from + 1..=from + FOLLOWED {
+            let now = self.rested(rules, hour, chases);
             let night = self.night(hour);
             for side in 0..2 {
                 for force in 0..self.sides[side].forces.len() {
@@ -1001,7 +1017,7 @@ impl Hunt<'_> {
                     for at in 0..chases.len() {
                         let chase = &mut chases[at];
                         let known = chase.prey.is_some_and(|prey| fighting[1 - side].contains(&prey));
-                        if chase.side != side || chase.force != force || !known || !self.follows(rules, chase, night, dice) {
+                        if chase.side != side || chase.force != force || !known || !now.follows(rules, chase, night, dice) {
                             continue;
                         }
                         for force in std::mem::take(&mut chase.answer) {
@@ -1026,6 +1042,8 @@ pub fn hunt(rules: &Rules, hunt: &Hunt<'_>, dice: &mut Dice) -> Contact {
     let mut chases = hunt.chases(rules);
     let mut contact = Contact::default();
     for hour in 1..=hunt.limit {
+        let whole = hunt;
+        let hunt = whole.rested(rules, hour, &mut chases);
         let night = hunt.night(hour);
         hunt.mines(rules, hour, &mut contact.mined, dice);
         for side in 0..2 {
@@ -1033,7 +1051,7 @@ pub fn hunt(rules: &Rules, hunt: &Hunt<'_>, dice: &mut Dice) -> Contact {
             let first = ready.filter_map(|chase| hunt.attack(rules, chase, hour)).min_by_key(|found| found.hours);
             if first.is_some() {
                 contact.engagement = first;
-                hunt.reinforced(rules, &mut chases, hour, &mut contact, dice);
+                whole.reinforced(rules, &mut chases, hour, &mut contact, dice);
                 return contact;
             }
             for force in 0..hunt.sides[side].forces.len() {
@@ -1066,7 +1084,7 @@ pub fn hunt(rules: &Rules, hunt: &Hunt<'_>, dice: &mut Dice) -> Contact {
                         let quarry = engagement.quarry;
                         contact.sightings.push(Sighting { side, force, quarry, hours: hour, choice: Choice::Fights });
                     }
-                    hunt.reinforced(rules, &mut chases, hour, &mut contact, dice);
+                    whole.reinforced(rules, &mut chases, hour, &mut contact, dice);
                     return contact;
                 }
                 if raider {

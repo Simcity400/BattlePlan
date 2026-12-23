@@ -183,6 +183,14 @@ impl Member {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub admiral: usize,
+    pub level: i32,
+    pub skills: [usize; 4],
+    pub bonuses: Option<(Factors, Factors)>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Escape {
     pub base: i64,
@@ -486,8 +494,11 @@ impl<'a> Battle<'a> {
         }
     }
 
-    pub fn skills(&self, side: usize) -> [usize; 4] {
-        self.commander[side].map_or([0; 4], |at| self.admirals[side][at].skills)
+    pub fn command(&self, side: usize) -> Option<Command> {
+        let at = self.commander[side]?;
+        let admiral = &self.admirals[side][at];
+        let bonuses = self.heeded(side, Some(at)).map(|_| (admiral.effect, admiral.gained));
+        Some(Command { admiral: at, level: admiral.level, skills: admiral.skills, bonuses })
     }
 
     fn heeded(&self, side: usize, admiral: Option<usize>) -> Option<usize> {

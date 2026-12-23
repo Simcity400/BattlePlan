@@ -1,7 +1,7 @@
 use crate::Lab;
 use crate::conditions::{Conditions, block, definitions, field, word, words};
 use crate::enemies;
-use crate::navy::{Quarters, Starts, bookmarks, look, role};
+use crate::navy::{self, Quarters, Starts, bookmarks, look, role};
 use crate::planes::{Ready, allowed_modules, default_modules};
 use crate::research::Tree;
 use crate::wording::{Wording, lower};
@@ -19,7 +19,7 @@ use naval_loadout::content::{Content, gathered};
 use naval_loadout::design;
 use naval_setup::SCALE;
 use naval_setup::catalogue::{
-    Ace, Catalogue, Country, Designer, GrandDoctrine, Hull, Line, Module, Named, Role, Slot, Spirit, Subdoctrine, Technology, Upgrade,
+    Ace, Catalogue, Country, Designer, GrandDoctrine, Hull, Kind, Line, Module, Named, Role, Slot, Spirit, Subdoctrine, Technology, Upgrade,
 };
 use naval_setup::setup::{Design, OWN_BONUSES};
 use std::collections::{BTreeMap, BTreeSet};
@@ -121,7 +121,7 @@ impl Shelves<'_> {
                     continue;
                 }
             };
-            let role = role(unit.role);
+            let (role, classes) = (role(unit.role), design::classes(content, equipment));
             let slots = equipment
                 .module_slots
                 .iter()
@@ -156,7 +156,8 @@ impl Shelves<'_> {
                 crew: i64::from(design::crew(content, &default)),
                 archetype: equipment.archetype.and_then(|at| content.equipment.equipment.get(at)).map(|held| lower(&held.name)),
                 parts: unit.parts.clone(),
-                classes: design::classes(content, equipment).into_iter().map(|unit| self.wording.named(&unit.key, None, Vec::new(), None)).collect(),
+                classes: classes.iter().map(|unit| self.wording.named(&unit.key, None, Vec::new(), None)).collect(),
+                kinds: classes.iter().map(|unit| Kind { key: unit.key.clone(), role: navy::role(unit.role), needs: unit.needs_modules.clone(), priority: unit.priority }).collect(),
                 default,
             });
         }
@@ -195,6 +196,7 @@ impl Shelves<'_> {
                 year,
                 technology,
                 parts: self.content.units.module_parts.get(module).cloned().unwrap_or_default(),
+                makes_capital: design::makes_capital(self.content, module),
             });
         }
         modules

@@ -70,6 +70,7 @@ pub struct Told<'a> {
     report: &'a Report,
     side: usize,
     watch: &'a Watch,
+    commanders: [&'a str; 2],
     tag: &'a str,
     hour: i32,
     weather: Option<&'static str>,
@@ -136,7 +137,9 @@ impl Phrases {
 impl<'a> Told<'a> {
     pub fn new((phrases, catalogue): (&'a Phrases, &'a Catalogue), setup: &'a Setup, report: &'a Report, hour: usize, side: usize) -> Option<Self> {
         let held = report.hours.get(hour)?;
+        let commander = |at: usize| held.sides[at].watch.commander.and_then(|commander| setup.sides[at].commanders().get(commander)?.title()).unwrap_or_default();
         Some(Self {
+            commanders: [commander(side), commander(1 - side)],
             definitions: Definitions::listed(&phrases.rows, Arc::clone(&phrases.names)),
             tag: setup.sides[side].nations.first().map_or("", |nation| nation.tag.as_str()),
             watch: &held.sides[side].watch,
@@ -184,21 +187,16 @@ impl<'a> Told<'a> {
         }
     }
 
-    fn bonuses(&self, terms: &[Term], factor: &str, prefix: &str, crew: bool) -> Said {
+    fn bonuses(&self, terms: &[Term], lead: &[(&str, i64)], factor: &str, prefix: &str, crew: bool) -> Said {
         let mut text = String::new();
         let sources = terms.iter().find(|term| term.key == factor).map_or(&[][..], |term| &term.sources);
-        let mut leader = 0;
         for (origin, key, value) in sources {
             let name = match origin {
                 Origin::Research => format!("\u{13}tech_mod {}", self.named(key)?),
                 Origin::GrandDoctrine | Origin::Subdoctrine => format!("\u{13}doctrine_mod {}", self.named(key)?),
                 Origin::Spirit | Origin::Medal | Origin::Mines | Origin::Pride | Origin::Edited | Origin::Headquarters => self.named(key)?,
-                Origin::AdmiralSkill | Origin::AdmiralTrait => {
-                    leader += value;
-                    continue;
-                }
                 Origin::Experience if crew => self.named(CREW[usize::from(*value > 0)])?,
-                Origin::Experience | Origin::Terrain | Origin::Weather => continue,
+                Origin::Experience | Origin::Terrain | Origin::Weather | Origin::AdmiralSkill | Origin::AdmiralTrait => continue,
             };
             text.push_str(&self.line(&name, factor, *value, prefix)?);
         }
@@ -211,7 +209,8 @@ impl<'a> Told<'a> {
         for (_, key, value) in sources.iter().filter(|(origin, ..)| *origin == Origin::Terrain) {
             text.push_str(&self.line(&self.named(key)?, factor, *value, prefix)?);
         }
-        text.push_str(&self.line(self.held().commander.title().unwrap_or_default(), factor, leader, prefix)?);
+        let leader = lead.iter().find(|(name, _)| *name == factor).map_or(0, |&(_, value)| value);
+        text.push_str(&self.line(self.commanders[0], factor, leader, prefix)?);
         Ok(text)
     }
 
@@ -220,9 +219,8 @@ impl<'a> Told<'a> {
         let loc = &self.phrases.loc;
         let mut out = Vec::new();
         let head = |name: String| format!("header_container/{name}");
-        let commander = &self.held().commander;
-        if let Some(title) = commander.title() {
-            out.push((head(format!("leader_{who}")), plain(self.phrases.commanders.portrait(title, &AnyIcon, loc))));
+        if !self.commanders[0].is_empty() {
+            out.push((head(format!("leader_{who}")), plain(self.phrases.commanders.portrait(self.commanders[0], &AnyIcon, loc))));
         }
         let skills = self.report.hours.iter().find(|held| held.hour == self.hour).map_or([0; 4], |held| held.sides[self.side].skills);
         for ((component, stat), level) in [(Component::Attack, "attack"), (Component::Defense, "defense"), (Component::Maneuvering, "maneuvering"), (Component::Coordination, "coordination")].into_iter().zip(skills) {
@@ -280,9 +278,8 @@ impl<'a> Told<'a> {
         let [value, base, _, first, escort, detection, ship_ratio, carrier_ratio, recent_join] = self.watch.position;
         let terms = Terms { value, base, escort, detection, ship_ratio, carrier_ratio, recent_join, early_defender: first != 0 };
         let sources = |text: &mut String| {
-            text.push_str(&self.bonuses(&self.own().command, POSITIONING, "", false)?);
-            let rival = self.setup.sides[1 - self.side].commander.title().unwrap_or_default();
-            text.push_str(&self.line(rival, FIRST_ATTACK, first, "")?);
+            text.push_str(&self.bonuses(&self.own().command, &self.watch.command, POSITIONING, "", false)?);
+            text.push_str(&self.line(self.commanders[1], FIRST_ATTACK, first, "")?);
             Ok(())
         };
         texts::positioning_description(terms, sources, &self.phrases.defines, &AnyIcon, &self.phrases.loc)
@@ -334,12 +331,13 @@ impl<'a> Told<'a> {
     }
 
     pub fn leader_trait(&self, token: &str) -> Hover {
-        let made = self.phrases.commanders.trait_hover(token, self.tag, self.held().commander.level, &self.definitions, &AnyIcon, &self.phrases.loc);
+        let made = self.phrases.commanders.trait_hover(token, self.tag, self.watch.level, &self.definitions, &AnyIcon, &self.phrases.loc);
         made.map_or_else(|why| plain(Err(why)), |[text, delayed]| Hover { text, delayed })
     }
 
-    fn class(&self, ship: usize) -> Option<&'a ClassReport> {
-        self.own().classes.get(self.own().roll.ships.get(ship)?.class?)
+    fn class(&self, ship: usize) -> Option<(&'a ClassReport, &'a [(&'static str, i64)])> {
+        let class = self.own().roll.ships.get(ship)?.class?;
+        Some((self.own().classes.get(class)?, self.watch.leads.get(class)?))
     }
 
     fn ships(&self, ships: &[usize]) -> Said {
@@ -386,8 +384,8 @@ impl<'a> Told<'a> {
         use naval_setup::catalogue::Role;
         let [base, duration, ship_speed, detection, total] = sight.escapes;
         let class = self.class(at);
-        let terms = class.map_or(&self.own().command[..], |class| &class.terms[..]);
-        let role = class.map_or(Role::Convoy, |class| class.role);
+        let (terms, lead) = class.map_or((&self.own().command[..], &self.watch.command[..]), |(class, lead)| (&class.terms[..], lead));
+        let role = class.map_or(Role::Convoy, |(class, _)| class.role);
         let factors: &[&str] = match role {
             Role::Convoy => &[CONVOY_RETREAT],
             Role::Submarine => &[SUBMARINE_RETREAT],
@@ -397,7 +395,7 @@ impl<'a> Told<'a> {
         let [front, rear] = self.watch.cover;
         let mut modifiers = String::new();
         for factor in factors {
-            modifiers.push_str(&self.bonuses(terms, factor, "  ", true)?);
+            modifiers.push_str(&self.bonuses(terms, lead, factor, "  ", true)?);
             let mut screened = match role {
                 Role::Capital | Role::Support | Role::Carrier | Role::Convoy => scaled(self.fixed(0, factor), front),
                 Role::Screen | Role::Submarine => 0,
@@ -434,7 +432,8 @@ impl<'a> Told<'a> {
                 plane.efficiency.source = FROM_CARRIER;
                 plane.efficiency.container_present = 1;
                 plane.efficiency.base_crowding = crowding;
-                let country: i64 = self.own().command.iter().find(|term| term.key == NIGHT_TRAFFIC).map_or(0, |term| term.sources.iter().map(|(.., value)| value).sum());
+                let sources = self.own().command.iter().filter(|term| term.key == NIGHT_TRAFFIC).flat_map(|term| &term.sources);
+                let country: i64 = sources.filter(|(origin, ..)| !matches!(origin, Origin::Terrain | Origin::AdmiralSkill | Origin::AdmiralTrait)).map(|(.., value)| value).sum();
                 let dark = scaled(self.fixed(NIGHT, TRAFFIC), self.watch.darkness);
                 for (slot, raw) in [(0, country), (1, weather - SCALE), (2, if night == SCALE { 0 } else { dark })] {
                     plane.efficiency.modifiers[slot].raw = raw;
@@ -464,11 +463,11 @@ impl<'a> Told<'a> {
     }
 
     fn sorties(&self, ship: Option<usize>, fighter: bool) -> Said {
-        let Some(class) = ship.and_then(|ship| self.class(ship)) else { return Ok(String::new()) };
+        let Some((class, lead)) = ship.and_then(|ship| self.class(ship)) else { return Ok(String::new()) };
         let [front, rear] = self.watch.cover;
         let mut text = String::new();
         for factor in SORTIES.into_iter().take(1 + usize::from(fighter)) {
-            text.push_str(&self.bonuses(&class.terms, factor, "  ", true)?);
+            text.push_str(&self.bonuses(&class.terms, lead, factor, "  ", true)?);
             let screened = scaled(self.fixed(0, factor), front) + scaled(self.fixed(1, factor), SCALE - scaled(SCALE - rear, SCALE - front));
             text.push_str(&texts::screening_line(screened, &self.phrases.loc, &AnyIcon)?);
         }

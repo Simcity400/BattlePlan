@@ -25,7 +25,7 @@ fn role(group: &AirGroup) -> &'static str {
 }
 
 fn carriers(desk: &Desk<'_>, nation: &Nation) -> Vec<String> {
-    let deck = |design: usize| nation.designs.get(design).and_then(|design| desk.catalogue.hull(&design.hull)).is_some_and(|hull| hull.role == Role::Carrier);
+    let deck = |design: usize| nation.designs.get(design).and_then(|design| desk.catalogue.role(design)) == Some(Role::Carrier);
     let groups = nation.forces.iter().enumerate().flat_map(|(force, held)| held.ships.iter().enumerate().map(move |(at, group)| (force, at, group.design)));
     groups.filter(|&(.., design)| deck(design)).flat_map(|(force, at, _)| nation.ship_names(force, at)).collect()
 }

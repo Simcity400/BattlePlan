@@ -8,7 +8,7 @@ use std::process::Command;
 use app_shell::chrome::NAVAL_SIMULATOR;
 use app_state::simulator::{Panel, Tab};
 use app_ui::menu::controls::INCREASE;
-use app_ui::simulator::{ALIKE, BATTLE_NAME, COMPARE_THIS, COPY_BATTLE, COULD_NOT_READ, FIND, FLEETS_TO_TRY, NOBODY_LOOKING, NOT_DRAWN, PASTE_CODE, PLAY, RECORDED_BATTLES, SAVE, SAVED, SEND_PATROLS, SHARE, START_IN_BATTLE, UNDO, USE_CODE, USE_FLEET, WHOLE_ENCOUNTER};
+use app_ui::simulator::{ALIKE, BATTLE_NAME, COMPARE_THIS, COPY_BATTLE, COULD_NOT_READ, FIND, FLEETS_TO_TRY, NOBODY_LOOKING, NOT_DRAWN, PASTE_CODE, PLAY, RECORDED_BATTLES, SAVE, SAVED, SEND_PATROLS, SHARE, SOME_LEFT_OUT, START_IN_BATTLE, UNDO, USE_CODE, USE_FLEET, WHOLE_ENCOUNTER};
 use serde_json::{Value, json};
 
 const FIGHT: &str = "InBattle";
@@ -244,6 +244,18 @@ fn an_admiral_new_to_the_fleet_or_with_too_many_task_forces_gives_nothing() {
     let alone = lead("alone", &|admiral| *admiral = json!({ "name": "", "attack": 0, "defence": 0, "maneuvering": 0, "coordination": 0 }));
     assert!(heeded > alone + 0.05, "a skilled admiral helps: {heeded} against {alone}");
     assert!((resting - alone).abs() < 0.03 && (crowded - alone).abs() < 0.03, "neither helps: {resting} resting, {crowded} over the limit, {alone} without an admiral");
+}
+
+#[test]
+fn an_admiral_new_to_the_fleet_helps_the_hunt_from_the_hour_they_count() {
+    let bench = Bench::new("sim-resting-hunt");
+    let mut battle = navy::battle([navy::fleet(OWN, "Patrol", TO_THE_END, &[(CRUISER, 2)]), navy::fleet(RIVAL, "Patrol", "Low", &[(DESTROYER, 1)])], HUNT);
+    let mut hours = |rests: u32| {
+        battle["sides"][0]["commander"] = json!({ "name": "Falke", "level": 1, "attack": 1, "defence": 1, "maneuvering": 1, "coordination": 1, "traits": ["zz_keen_watch"], "rests": rests });
+        number(&bench.run(&format!("rests-{rests}"), &battle)["meeting"]["meanHours"])
+    };
+    let [now, soon, never] = [0, 6, 9_000].map(&mut hours);
+    assert!(now < soon && soon < never, "the fleet finds the enemy later the longer its admiral does not count: {now}, {soon}, {never}");
 }
 
 #[test]
@@ -644,10 +656,15 @@ fn the_search_keeps_to_its_limits_and_its_best_fleet_is_no_worse_than_the_start(
     let mut led = start;
     led["sides"][0]["commander"] = json!({ "name": "Aldo Marsk", "level": 5, "attack": 5, "defence": 5, "maneuvering": 5, "coordination": 5 });
     led["sides"][0]["admirals"] = json!([led["sides"][0]["commander"], { "name": "Junior", "level": 1, "attack": 1, "defence": 1, "maneuvering": 1, "coordination": 1 }]);
+    let mut second = led["sides"][0]["nations"][0]["forces"][0].clone();
+    second["admiral"] = json!({ "name": "Falke", "level": 4, "attack": 4, "defence": 4, "maneuvering": 4, "coordination": 4 });
+    led["sides"][0]["nations"][0]["forces"].as_array_mut().unwrap().push(second);
     let promoted = bench.sim("search", &[&bench.file("led", &led), "--change", "admiral,numbers", "--goal", "cheapest-win", "--most", "admiral=2", "--fleets", "100"]);
     for fleet in promoted["best"].as_array().unwrap() {
-        let admiral = bench.code(fleet["code"].as_str().unwrap())["held"]["Battle"]["sides"][0]["commander"].clone();
-        assert!(admiral["level"].as_i64().unwrap() <= 2, "no admiral is above the limit: {admiral:#}");
+        let side = bench.code(fleet["code"].as_str().unwrap())["held"]["Battle"]["sides"][0].clone();
+        for admiral in [&side["commander"], &side["nations"][0]["forces"][1]["admiral"]] {
+            assert!(admiral["level"].as_i64().unwrap() <= 2, "no admiral is above the limit: {admiral:#}");
+        }
     }
 
     let refit = bench.sim("search", &[&setup, "--change", "designs", "--most", "experience=7", "--fleets", "150"]);
@@ -980,6 +997,23 @@ fn the_battle_window_tells_about_what_is_pointed_at_and_disengage_orders_the_fle
     let bounds: Vec<f64> = window("window")["bounds"].as_array().unwrap().iter().map(number).collect();
     let point = |x: f64, y: f64| [bounds[0] + x, bounds[1] + y];
     let button = point(f64::from(navy::DISENGAGE_AT) + 1.0, 1.0);
+    let mut led = battle;
+    let admiral = |name: &str, level: i32| json!({ "name": name, "level": level, "attack": 1, "defence": 1, "maneuvering": 1, "coordination": 1, "traits": ["zz_sharp_eye"] });
+    let mut second = led["sides"][0]["nations"][0]["forces"][0].clone();
+    second["admiral"] = admiral("Falke", 3);
+    led["sides"][0]["nations"][0]["forces"].as_array_mut().unwrap().push(second);
+    led["sides"][0]["commander"] = admiral("Marsk", 1);
+    led["sides"][0]["nations"][0]["designs"][DESTROYER]["built_as"] = json!("zz_leader");
+    led["sides"][1]["commander"] = admiral("Igel", 2);
+    led["sides"][1]["commander"]["rests"] = json!(360);
+    steps.extend(pasted(bench.code(&bench.file("led", &json!({ "Battle": led })))["code"].as_str().unwrap()));
+    for (name, x) in [("portrait", navy::PORTRAIT_AT), ("positioning", navy::POSITIONING_AT[0]), ("rival positioning", navy::POSITIONING_AT[1])] {
+        let [x, y] = point(f64::from(x) + 1.0, 1.0);
+        steps.push(json!({ "move": { "x": x, "y": y } }));
+        steps.extend(settled());
+        steps.push(page.snapshot(name));
+    }
+    steps.extend(pasted(&shared));
     for (name, [x, y]) in [("battleships", point(101.0, 91.0)), ("destroyers", point(201.0, 91.0)), ("disengage", button), ("away", [2.0, 2.0])] {
         steps.push(json!({ "move": { "x": x, "y": y } }));
         steps.extend(settled());
@@ -995,6 +1029,13 @@ fn the_battle_window_tells_about_what_is_pointed_at_and_disengage_orders_the_fle
         assert!(told(name).is_some_and(|tip| tip.contains(wanted)), "{name} say what they are: {:?} in {bounds:?}", told(name));
     }
     assert_eq!(told("away"), None, "nothing is told once the pointer has left");
+    let tip = |name: &str| page.read(name)["accessibility"].as_array().unwrap().iter().find(|node| node["label"].as_str().is_some_and(|label| label.contains("Anvil") && label.contains("Picket"))).and_then(|node| node["value"].as_str()).unwrap_or_default().to_owned();
+    let [portrait, positioning, rival] = ["portrait", "positioning", "rival positioning"].map(tip);
+    assert!(portrait.contains("Falke") && positioning.contains("Falke") && !positioning.contains("Marsk"), "the admiral who commands is named, with what they add: {portrait:?} {positioning:?}");
+    let seen = page.seen("portrait");
+    let capitals = seen.iter().position(|text| text == "Capital Ships").map(|at| seen[at + 1].as_str());
+    assert_eq!(capitals, Some("12"), "small ships built as a capital class count as capital ships: {seen:?}");
+    assert!(!rival.is_empty() && !rival.contains("Igel"), "an admiral who does not count yet adds nothing: {rival:?}");
     let order = named("end", &|label| label == "Disengage After");
     assert_eq!(order["value"], "0", "the fleet leaves in the hour that was on the screen: {order}");
 }
@@ -1066,7 +1107,9 @@ fn the_page_sends_patrols_out_and_a_search_finds_a_fleet_to_use() {
     let bench = Bench::new("sim-page-search");
     let page = Page::new(&bench);
     let fleet = [(BATTLESHIP, 2), (DESTROYER, 4)];
-    let start = bench.code(&bench.file("start", &json!({ "Battle": versus(&fleet, &fleet) })))["code"].as_str().unwrap().to_owned();
+    let mut whole = versus(&fleet, &fleet);
+    whole["sides"][0]["gaps"] = json!(["Zed Gap"]);
+    let start = bench.code(&bench.file("start", &json!({ "Battle": whole })))["code"].as_str().unwrap().to_owned();
     let best = format!("{USE_FLEET} 1");
     let mut tired = versus(&fleet, &fleet);
     tired["sides"][1]["nations"][0]["forces"][0]["fuel"] = json!(SCALE / 2);
@@ -1105,6 +1148,7 @@ fn the_page_sends_patrols_out_and_a_search_finds_a_fleet_to_use() {
     assert!(!shows(&cleared, &best), "another battle clears what was found for the last one: {cleared:?}");
     let fuel = format!("Enemy: {RIVAL} Line: Fuel");
     assert!(shows(&compared, &fuel) && !shows(&compared, ALIKE), "a difference in fuel is listed: {compared:?}");
+    assert!(shows(&ashore, SOME_LEFT_OUT), "that something was left out of a fleet is said also when the fleets never meet: {ashore:?}");
     assert!(shows(&ashore, NOBODY_LOOKING), "two strike forces wait in port and the page says so: {ashore:?}");
     assert!(!shows(&met, NOBODY_LOOKING) && !figures(&met).is_empty(), "patrols find each other and fight: {met:?}");
     assert!(shows(&found, &best), "the search offers a fleet: {found:?}");

@@ -9,13 +9,22 @@ use crate::retreat::Risk;
 use crate::rules::Rules;
 use crate::scaled;
 use game_base::fixed5::SCALE;
+use std::collections::BTreeSet;
 use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Guidance {
+    pub command: Factors,
+    pub leader: Factors,
+    pub mines: i64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Station {
     pub ships: Range<usize>,
-    pub command: Factors,
-    pub leader: Factors,
+    pub rests: i32,
+    pub resting: Guidance,
+    pub led: Guidance,
     pub mission: Mission,
     pub risk: Risk,
     pub posture: Posture,
@@ -26,7 +35,6 @@ pub struct Station {
     pub efficiency: i64,
     pub hours_away: i32,
     pub lines_up: Option<i32>,
-    pub mines: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,13 +80,14 @@ pub fn mine_share(rules: &Rules, laid: i64, ships: &[crate::ship::Ship], country
 }
 
 impl Operation {
-    fn force<'a>(&'a self, side: usize, station: &Station) -> TaskForce<'a> {
+    fn force<'a>(&'a self, side: usize, station: &Station, hour: i32) -> TaskForce<'a> {
+        let guidance = if station.rests > hour { &station.resting } else { &station.led };
         let ships = &self.plan.sides[side].ships[station.ships.clone()];
         let hangars = station.hangars.clone();
         TaskForce {
             ships,
-            command: station.command,
-            leader: station.leader,
+            command: guidance.command,
+            leader: guidance.leader,
             mission: station.mission,
             risk: station.risk,
             posture: station.posture,
@@ -88,16 +97,21 @@ impl Operation {
             hangars,
             efficiency: station.efficiency,
             hours_away: station.hours_away,
-            mine_chance: station.mines,
+            mine_chance: guidance.mines,
         }
     }
 
     pub fn hunt(&self, limit: i32) -> Hunt<'_> {
+        let rested: BTreeSet<i32> = self.waters.iter().flat_map(|waters| &waters.stations).map(|station| station.rests).filter(|&hour| hour > 0).collect();
+        Hunt { later: rested.into_iter().map(|hour| (hour, self.hunt_from(hour, limit))).collect(), ..self.hunt_from(0, limit) }
+    }
+
+    fn hunt_from(&self, hour: i32, limit: i32) -> Hunt<'_> {
         Hunt {
             sides: [0, 1].map(|at: usize| {
                 let waters = &self.waters[at];
                 Side {
-                    forces: waters.stations.iter().map(|station| self.force(at, station)).collect(),
+                    forces: waters.stations.iter().map(|station| self.force(at, station, hour)).collect(),
                     convoys: waters.convoys,
                     radar: waters.radar,
                     decryption: Decryption::Share(waters.decryption),
@@ -111,13 +125,14 @@ impl Operation {
             }),
             region: self.region,
             limit,
+            later: Vec::new(),
         }
     }
 
     fn arrives(&self, rules: &Rules, hunt: &Hunt<'_>, muster: &mut Muster, who: (usize, usize), hour: i32, dice: &mut Dice) {
         let (side, force) = who;
         let station = &self.waters[side].stations[force];
-        let waits = encounter::line_up(rules, &hunt.sides[side].forces[force], hour, dice);
+        let waits = encounter::line_up(rules, &hunt.at(muster.hunted + hour).sides[side].forces[force], hour, dice);
         self.joins(rules, muster, who, hour, station.ships.clone().zip(waits).collect());
     }
 

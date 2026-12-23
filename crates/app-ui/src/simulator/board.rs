@@ -21,7 +21,7 @@ pub(crate) const UNMET: &str = "The Fleets Never Met";
 pub const NOBODY_LOOKING: &str = "Nobody is looking for the enemy. Strike forces wait in port until a patrol finds something.";
 pub(crate) const NOBODY_AT_SEA: &str = "There is nobody at sea to find. Strike forces wait in port until their own patrol finds something.";
 pub const SEND_PATROLS: &str = "Send Patrols Out";
-pub(crate) const SOME_LEFT_OUT: &str = "Something Was Left Out";
+pub const SOME_LEFT_OUT: &str = "Something Was Left Out";
 pub const PLAY: &str = "Play The Battle";
 pub const PAUSE: &str = "Pause";
 pub const NOT_DRAWN: &str = "The Battle Window Could Not Be Drawn";
@@ -40,21 +40,20 @@ pub fn overview(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
         return;
     }
     let Some(report) = desk.report() else {
+        if !desk.sim.ready() {
+            left_out(m, &desk.setup.sides.iter().flat_map(|side| side.gaps.clone()).collect::<Vec<_>>());
+        }
         parts::waiting(m, desk.sim.ready(), if desk.sim.ready() { FIGHTING } else { ADD_SHIPS }, size.y);
         return;
     };
     if let Some(meeting) = report.meeting.as_ref().filter(|meeting| meeting.met <= 0.0) {
+        left_out(m, &report.problems);
         unmet(m, desk, report, meeting, size.y);
         return;
     }
     score(m, desk);
     m.space(gap);
-    if !report.problems.is_empty() {
-        let problems = report.problems.join("\n");
-        let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, SOME_LEFT_OUT).reason(&problems);
-        parts::card(m, |m| parts::padded(m, |m| m.status(Id::new("simulator left out"), &shown)));
-        m.space(gap);
-    }
+    left_out(m, &report.problems);
     watch(m, desk, report, size);
     m.space(gap);
     let wide = size.x >= m.kit.c.simulator_pair_below;
@@ -69,6 +68,16 @@ pub fn overview(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
             weapons(m, desk, report);
         }
     });
+}
+
+fn left_out(m: &mut Menu<'_>, problems: &[String]) {
+    if problems.is_empty() {
+        return;
+    }
+    let problems = problems.join("\n");
+    let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, SOME_LEFT_OUT).reason(&problems);
+    parts::card(m, |m| parts::padded(m, |m| m.status(Id::new("simulator left out"), &shown)));
+    m.space(m.kit.c.simulator_gap);
 }
 
 pub fn conditions(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
@@ -160,8 +169,8 @@ fn send_patrols(setup: &mut Setup, catalogue: &Catalogue) {
         }
         let size = |nation: &Nation, force: &TaskForce| {
             let heavy = |group: &&Group| {
-                let hull = nation.designs.get(group.design).and_then(|design| catalogue.hull(&design.hull));
-                hull.is_some_and(|hull| matches!(hull.role, Role::Capital | Role::Carrier))
+                let role = nation.designs.get(group.design).and_then(|design| catalogue.role(design));
+                matches!(role, Some(Role::Capital | Role::Carrier))
             };
             let ships = |held: &mut dyn Iterator<Item = &Group>| held.map(|group| group.count).sum::<u32>();
             (ships(&mut force.ships.iter().filter(heavy)), ships(&mut force.ships.iter()))
