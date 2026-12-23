@@ -6,6 +6,7 @@ pub mod data;
 pub mod entry;
 pub use export_nv12 as export_nv;
 pub mod gpu_startup;
+pub(crate) mod graphics_log;
 pub mod headless;
 pub mod instance;
 pub mod measure;

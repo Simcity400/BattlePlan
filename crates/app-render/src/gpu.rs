@@ -46,9 +46,8 @@ impl Gpu {
         Self::from_embed(map, None, None)
     }
 
-    pub fn open_recycled(format: wgpu::TextureFormat) -> Result<Self, String> {
-        let map = embed::Gpu::open_recycled()?;
-        Self::from_embed(map, None, Some(format))
+    pub fn open_after(lost: &Self) -> Result<Self, String> {
+        Self::from_embed(embed::Gpu::open_after(lost.device())?, None, Some(lost.format))
     }
 
     pub fn open_for_window(window: impl Into<wgpu::SurfaceTarget<'static>> + Clone) -> Result<(Self, wgpu::Surface<'static>), String> {
