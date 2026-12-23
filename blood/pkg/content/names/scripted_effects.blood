@@ -1,9 +1,58 @@
+/// Effects that the content writes itself, by name.
 namespace content.names.scripted_effects
 
-@derive(Default)
-pub struct ScriptedEffects {
-    pub bodies: std.BTreeMap<Vec<u8>, Result<Vec<content.parser.Item>, str>>
+priv const FOLDER: str = "common/scripted_effects/"
+
+/// The effects of each name in the order of the files, or why they are not known.
+@derive(Eq, Default)
+pub struct ScriptedEffects { pub bodies: std.BTreeMap<Vec<u8>, Result<Vec<content.parser.Item>, str>> }
+
+/// Adds what a file says of the names that are known.
+pub fn ScriptedEffects.read_file(mut effects: ScriptedEffects, words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) {
+    let read = content.script.native.read<()>(words, bytes, .KeepMark, .File(()), .Some(names), { _, field => if names.scripted_effects.contains(content.parser.lower(field.key.c_str())) { .Effect } else { .One } })
+    for index in 0..read.items.len() {
+        let item: view content.parser.Item = read.items[index]
+        let name: Vec<u8> = if item.key is .Some(key) { content.parser.lower(content.parser.c_string(key)) } else { [] }
+        if !names.scripted_effects.contains(name) { continue }
+        let notes: Vec<str> = []
+        if index < read.item_misreads.len() { for note in read.item_misreads[index] { notes.push(note.text()) } }
+        let before = effects.bodies.remove(name) ?? .Ok([])
+        let after: Result<Vec<content.parser.Item>, str> = if notes.len() > 0 { .Err(std.text.join(notes, "; ")) } else { with_more(before, item) }
+        effects.bodies.insert(name, after)
+    }
+    if read.unsettled is .Some(cause) {
+        let why = cause.text()
+        names.scripted_effects.for_each { name => effects.bodies.insert(name.clone(), .Err(why.clone())) }
+    }
+}
+priv fn with_more(move before: Result<Vec<content.parser.Item>, str>, item: content.parser.Item) -> Result<Vec<content.parser.Item>, str> {
+    match move before {
+        .Ok(body) => {
+            if item.value.items() is .Some(more) { for effect in more { body.push(effect.clone()) } }
+            .Ok(body)
+        }
+        .Err(why) => .Err(why)
+    }
 }
 
-pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> ScriptedEffects needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn ScriptedEffects.read_file(mut scripted_effects: ScriptedEffects, bytes: [u8], names: content.script.key_names.KeyNames) { sys.missing() }
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> ScriptedEffects needs { content.Reading } fails { content.Failure } {
+    let result = ScriptedEffects.default()
+    names.scripted_effects.for_each { name => result.bodies.insert(name.clone(), .Ok([])) }
+    for path in content.layers.load_order(FOLDER, b".txt", layers.listed(FOLDER, "")?) { result.read_file(layers.words(), layers.read(path)?, names) }
+    result
+}
+
+/// The names that the content gives to effects, in small letters.
+pub fn names(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let paths = content.layers.script_files(layers, FOLDER, ".txt")?
+    let found = std.tasks.par_map(paths) { path => try names_in(layers, path) }
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for file in found { match file { .Ok(own) => { for name in own { let _ = names.insert(name.clone()) } }, .Err(failure) => fail failure.clone() } }
+    names
+}
+priv fn names_in(layers: content.layers.Layers, path: Vec<u8>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let read = content.script.native.read<()>(layers.words(), layers.read(path)?, .KeepMark, .File(()), .None, { _, _ => .SkipIfOpen })
+    let names: Vec<Vec<u8>> = []
+    for item in read.items { names.push(if item.key is .Some(key) { content.parser.lower(content.parser.c_string(key)) } else { [] }) }
+    names
+}

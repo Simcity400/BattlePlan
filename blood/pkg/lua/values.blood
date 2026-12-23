@@ -31,7 +31,13 @@ pub struct Entry {
 /// Tables that may hold each other, also in circles. Entries keep the order in which Lua's `next` gives them.
 pub struct Tables { priv tables: Vec<Table> }
 
-priv struct Table { entries: Vec<Entry> }
+priv struct Table {
+    entries: Vec<Entry>
+    /// Where each text key stands in `entries`.
+    texts: Map<Vec<u8>, u64>
+    /// What the metatable's `__index` is: `.Nil` for none.
+    fallback: Value
+}
 
 /// A global variable with every table that can be reached from it.
 pub struct Global {
@@ -41,30 +47,241 @@ pub struct Global {
     pub is_own: bool
 }
 
-priv fn missing<T: ?Discard>() -> T { assert false; missing<T>() }
-
 /// `nil`, `boolean`, `integer`, `number`, `string`, `table`, `function`, `thread`, `userdata`, `lightuserdata` or `error`.
-pub fn Value.type_name(v: Value) -> str { missing() }
-pub fn Value.is_nil(v: Value) -> bool { missing() }
-/// Either kind of number, and nothing else.
-pub fn Value.as_number(v: Value) -> Option<f64> { missing() }
-/// The bytes of a text as `str`. Fails as the Rust app does when they aren't UTF-8.
-pub fn text_of(bytes: [u8]) -> str fails { Error } { missing() }
+pub fn Value.type_name(v: Value) -> str {
+    match v {
+        .Nil => "nil"
+        .Boolean(_) => "boolean"
+        .Integer(_) => "integer"
+        .Number(_) => "number"
+        .Text(_) => "string"
+        .Table(_) => "table"
+        .Opaque(kind) => match kind {
+            .Function => "function"
+            .Thread => "thread"
+            .Userdata => "userdata"
+            .LightUserdata => "lightuserdata"
+            .Error => "error"
+        }
+    }
+}
 
-pub fn Tables.new() -> Tables { missing() }
-pub fn Tables.add(mut t: Tables) -> TableId { missing() }
-/// Sets an entry without asking a metatable. A new key goes to the end, `Script.set_global` brings Lua's own order.
-pub fn Tables.put(mut t: Tables, table: TableId, move key: Value, move value: Value) { missing() }
-/// Copies `value` out of `from` with everything it reaches. A table in `from` becomes one table here, however often it
-/// is met with the same `known`. Fails on what no data can hold.
-pub fn Tables.take_from(mut t: Tables, from: Tables, value: Value, mut known: Copied) -> Value fails { Error } { missing() }
+pub fn Value.is_nil(v: Value) -> bool { v is .Nil }
+
+/// Either kind of number, and nothing else.
+pub fn Value.as_number(v: Value) -> Option<f64> {
+    match v {
+        .Integer(number) => .Some(number.to_f64())
+        .Number(number) => .Some(number)
+        _ => .None
+    }
+}
+
+/// Whether both are the same key of a table. Only the script can tell that of opaque things.
+priv fn is_same(a: Value, b: Value) -> bool {
+    match a {
+        .Integer(_) | .Number(_) => (a.as_number() ?? 0.0) == (b.as_number() ?? std.f64.NAN)
+        .Boolean(x) => b is .Boolean(y) && x == y
+        .Table(x) => b is .Table(y) && x == y
+        .Text(x) => b is .Text(y) && x == y
+        .Nil | .Opaque(_) => false
+    }
+}
+
+/// The bytes of a text as `str`. Fails as the Rust app does when they aren't UTF-8.
+pub fn text_of(bytes: [u8]) -> str fails { Error } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { at, .. } => {
+        let wrong = sequence_len(bytes, at)
+        let what = if wrong == 0 { "incomplete utf-8 byte sequence from index $at" } else { "invalid utf-8 sequence of $wrong bytes from index $at" }
+        fail Error { why: "error converting Lua string to &str ($what)" }
+    } }
+}
+
+/// How many bytes at `at` belong to the sequence that goes wrong, as Rust counts them; 0 if the text ends inside it.
+priv fn sequence_len(bytes: [u8], at: u64) -> u64 {
+    let first = bytes[at]
+    let wanted: u64 = if first >= 0xc2 && first <= 0xdf { 2 } else if first >= 0xe0 && first <= 0xef { 3 } else if first >= 0xf0 && first <= 0xf4 { 4 } else { return 1 }
+    for n in 1..wanted {
+        if at + n == bytes.len() { return 0 }
+        let byte = bytes[at + n]
+        let low: u8 = if n > 1 { 0x80 } else if first == 0xe0 { 0xa0 } else if first == 0xf0 { 0x90 } else { 0x80 }
+        let high: u8 = if n > 1 { 0xbf } else if first == 0xed { 0x9f } else if first == 0xf4 { 0x8f } else { 0xbf }
+        if byte < low || byte > high { return n }
+    }
+    wanted
+}
+
+pub fn Tables.new() -> Tables { Tables { tables: [] } }
+
+pub fn Tables.add(mut t: Tables) -> TableId {
+    t.tables.push(Table { entries: [], texts: Map.new(), fallback: .Nil })
+    TableId { at: (t.tables.len() - 1).to_u32() }
+}
+
+/// Sets an entry without asking a metatable. A new key goes to the end; `Script.set_global` brings Lua's own order.
+pub fn Tables.put(mut t: Tables, table: TableId, move key: Value, move value: Value) {
+    let place = find(t.tables[table.at.to_u64()], key)
+    let entries = t.tables[table.at.to_u64()].entries.len()
+    if place < entries {
+        t.tables[table.at.to_u64()].entries[place].value = move value
+        return
+    }
+    if key is .Text(text) { t.tables[table.at.to_u64()].texts.insert(text.clone(), entries) }
+    t.tables[table.at.to_u64()].entries.push(Entry { key: move key, value: move value })
+}
+
+/// Where a key stands, or behind the last entry.
+priv fn find(table: Table, key: Value) -> u64 {
+    if key is .Text(text) { return table.texts.lookup(text) ?? table.entries.len() }
+    for n in 0..table.entries.len() { if is_same(table.entries[n].key, key) { return n } }
+    table.entries.len()
+}
+
 /// Which tables `Tables.take_from` has copied already.
 pub struct Copied { priv tables: Map<u32, TableId> }
-pub fn Copied.new() -> Copied { missing() }
+pub fn Copied.new() -> Copied { Copied { tables: Map.new() } }
 
-pub fn Tables.entries(t: Tables, table: TableId) -> [Entry] from { t } { missing() }
+/// Something that isn't data, by its `type_name`.
+pub struct Unsupported { pub type_name: str }
+
+/// Copies `value` out of `from` with everything it reaches. A table in `from` becomes one table here, however often it
+/// is met with the same `known`. Fails on the first thing that isn't data.
+pub fn Tables.take_from(mut t: Tables, from: Tables, value: Value, mut known: Copied) -> Value fails { Unsupported } {
+    if value is .Opaque(_) { fail Unsupported { type_name: value.type_name() } }
+    let .Table(id) = value else { return value.clone() }
+    if known.tables.lookup(id.at) is .Some(copy) { return .Table(copy) }
+    let copy = t.add()
+    known.tables.insert(id.at, copy)
+    for entry in from.tables[id.at.to_u64()].entries {
+        let key = t.take_from(from, entry.key, mut known)?
+        let held = t.take_from(from, entry.value, mut known)?
+        t.put(copy, move key, move held)
+    }
+    .Table(copy)
+}
+
+pub fn Tables.entries(t: Tables, table: TableId) -> [Entry] from { t } { t.tables[table.at.to_u64()].entries }
+
 /// The entry of a key, `.Nil` without one, without asking a metatable.
-pub fn Tables.raw_get(t: Tables, table: TableId, key: Value) -> Value { missing() }
-pub fn Tables.raw_get_text(t: Tables, table: TableId, key: str) -> Value { missing() }
+pub fn Tables.raw_get(t: Tables, table: TableId, key: Value) -> Value {
+    let own = t.tables[table.at.to_u64()]
+    let place = find(own, key)
+    if place < own.entries.len() { own.entries[place].value.clone() } else { .Nil }
+}
+
+pub fn Tables.raw_get_text(t: Tables, table: TableId, key: str) -> Value { t.raw_get(table, .Text(std.bytes.of_str(key))) }
+
 /// The entry of a key, or what the table's metatable offers instead. Fails where only running the script could tell.
-pub fn Tables.get_text(t: Tables, table: TableId, key: str) -> Value fails { Error } { missing() }
+pub fn Tables.get_text(t: Tables, table: TableId, key: str) -> Value fails { Error } {
+    let at = table
+    // Lua gives up after so many tables, too.
+    for _ in 0u64..100 {
+        let value = t.raw_get_text(at, key)
+        if !value.is_nil() { return value }
+        match t.tables[at.at.to_u64()].fallback {
+            .Nil => return .Nil
+            .Table(next) => at = next
+            _ => fail Error { why: "runtime error: only the script can tell what '$key' is" }
+        }
+    }
+    fail Error { why: "runtime error: loop in gettable" }
+}
+
+// The bytes between C and Blood. native/script.c describes them.
+priv const FALSE_VALUE: u8 = 1
+priv const TRUE_VALUE: u8 = 2
+priv const NUMBER: u8 = 3
+priv const TEXT: u8 = 4
+priv const TABLE: u8 = 5
+
+priv fn unpack(bytes: [u8]) -> Global {
+    let at: u64 = 0
+    let is_own = take_byte(bytes, mut at) != 0
+    let value = take_value(bytes, mut at)
+    let tables = Tables.new()
+    while at < bytes.len() {
+        let table = tables.add()
+        while take_byte(bytes, mut at) != 0 {
+            let key = take_value(bytes, mut at)
+            let held = take_value(bytes, mut at)
+            tables.put(table, move key, move held)
+        }
+        tables.tables[table.at.to_u64()].fallback = take_value(bytes, mut at)
+    }
+    Global { value: move value, tables: move tables, is_own }
+}
+
+priv fn take_byte(bytes: [u8], mut at: u64) -> u8 {
+    at += 1
+    bytes[at - 1]
+}
+
+priv fn take_value(bytes: [u8], mut at: u64) -> Value {
+    match take_byte(bytes, mut at) {
+        0 => .Nil
+        FALSE_VALUE => .Boolean(false)
+        TRUE_VALUE => .Boolean(true)
+        NUMBER => {
+            at += 8
+            number_of(std.f64.from_bits(std.bytes.load_u64_le(bytes, at - 8)))
+        }
+        TEXT => {
+            let len = std.bytes.load_u32_le(bytes, at).to_u64()
+            at += 4 + len
+            .Text(bytes[at - len..at].to_vec())
+        }
+        TABLE => {
+            at += 4
+            .Table(TableId { at: std.bytes.load_u32_le(bytes, at - 4) })
+        }
+        6 => .Opaque(.Function)
+        7 => .Opaque(.Thread)
+        8 => .Opaque(.Userdata)
+        9 => .Opaque(.LightUserdata)
+        _ => .Opaque(.Error)
+    }
+}
+
+priv fn number_of(number: f64) -> Value {
+    // 2^63 itself turns into the largest `i64`, which is another number.
+    if number >= -9223372036854775808.0 && number < 9223372036854775808.0 {
+        let whole = number.to_i64()
+        if whole.to_f64().to_bits() == number.to_bits() { return .Integer(whole) }
+    }
+    .Number(number)
+}
+
+priv fn pack(tables: Tables, value: Value) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(tables.tables.len().to_u32())
+    for table in tables.tables {
+        out.push_u32_le(table.entries.len().to_u32())
+        for entry in table.entries {
+            put_value(mut out, entry.key)
+            put_value(mut out, entry.value)
+        }
+    }
+    put_value(mut out, value)
+    out
+}
+
+/// What no data can hold is packed as nil, which removes its entry.
+priv fn put_value(mut out: Vec<u8>, value: Value) {
+    match value {
+        .Nil | .Opaque(_) => out.push(0)
+        .Boolean(held) => out.push(if held { TRUE_VALUE } else { FALSE_VALUE })
+        .Integer(_) | .Number(_) => {
+            out.push(NUMBER)
+            out.push_u64_le((value.as_number() ?? 0.0).to_bits())
+        }
+        .Text(text) => {
+            out.push(TEXT)
+            out.push_u32_le(text.len().to_u32())
+            out.append_copy(text)
+        }
+        .Table(id) => {
+            out.push(TABLE)
+            out.push_u32_le(id.at)
+        }
+    }
+}

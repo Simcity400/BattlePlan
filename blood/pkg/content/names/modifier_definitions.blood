@@ -1,7 +1,5 @@
+/// Modifiers that the content adds to the game's own.
 namespace content.names.modifier_definitions
-
-@derive(Eq)
-pub struct ModifierDefinitions {}
 
 @derive(Eq)
 pub struct ModifierDefinition {
@@ -10,7 +8,86 @@ pub struct ModifierDefinition {
     pub precision: i32
     pub postfix: u32
 }
+/// The text key of what stands behind the number.
+pub fn ModifierDefinition.postfix_key(definition: ModifierDefinition) -> Option<str> {
+    match definition.postfix { 1 => .Some("MOD_DAYS"), 2 => .Some("MOD_HOUR"), 4 => .Some("MOD_DAILY"), _ => .None }
+}
 
-pub fn read(layers: content.layers.Layers) -> (ModifierDefinitions, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn ModifierDefinitions.iter(modifier_definitions: ModifierDefinitions) -> Vec<view ModifierDefinition> from { modifier_definitions } { sys.missing() }
-pub fn ModifierDefinitions.get(modifier_definitions: ModifierDefinitions, key: str) -> Option<view ModifierDefinition> from { modifier_definitions, key } { sys.missing() }
+@derive(Eq, Default)
+pub struct ModifierDefinitions {
+    /// Sorted by the name in small letters.
+    priv definitions: Vec<ModifierDefinition>
+    priv registered: std.BTreeSet<Vec<u8>>
+    priv gap: Option<str>
+}
+pub fn ModifierDefinitions.iter(own: ModifierDefinitions) -> [ModifierDefinition] from { own } { own.definitions }
+/// Every name that the game knows after reading the files, in small letters.
+pub fn ModifierDefinitions.registered_names(own: ModifierDefinitions) -> view std.BTreeSet<Vec<u8>> from { own } { own.registered }
+/// Why names may be missing.
+pub fn ModifierDefinitions.gap(own: ModifierDefinitions) -> Option<view str> from { own } { if own.gap is .Some(gap) { .Some(gap) } else { .None } }
+pub fn ModifierDefinitions.get(own: ModifierDefinitions, key: str) -> Option<view ModifierDefinition> from { own } {
+    let name = content.parser.lower(key)
+    let at = std.slice.partition_point(own.definitions, { definition => std.bytes.cmp(content.parser.lower(definition.token), name) == .Less })
+    if at < own.definitions.len() && content.parser.lower(own.definitions[at].token) == name { .Some(own.definitions[at]) } else { .None }
+}
+
+priv fn definition_of(item: content.parser.Item) -> ModifierDefinition fails { content.parser.NotText } {
+    let definition = ModifierDefinition { token: item.key_str()?, flags: 0, precision: 2, postfix: 0 }
+    let .Some(fields) = item.value.items() else { return definition }
+    for field in fields {
+        let word = if field.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" }
+        let value = field.value_keyword() ?? ""
+        match word {
+            "color_type" => { definition.flags = definition.flags | match value { "good" => 0x2, "neutral" => 0x4, _ => 0u32 } }
+            "value_type" => { definition.flags = definition.flags | match value { "percentage" => 0x1, "percentage_in_hundred" => 0x80, "yes_no" => 0x20, _ => 0u32 } }
+            "postfix" => { definition.postfix = match value { "days" => 1, "hours" => 2, "daily" => 4, _ => definition.postfix } }
+            "precision" => { if field.value.scalar() is .Some(text) && content.parser.scan_i32(text) is .Stored(value) { definition.precision = value } }
+            _ => ()
+        }
+    }
+    definition
+}
+
+@derive(Copy)
+priv enum Node { Top, Definition }
+
+pub fn read(layers: content.layers.Layers) -> (ModifierDefinitions, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let warnings: Vec<content.parser.Diagnostic> = []
+    let scans = content.script.modifiers.ScanFailures.new()
+    let result = ModifierDefinitions.default()
+    let known: Set<Vec<u8>> = Set.new()
+    for file in content.layers.script_files(layers, "common/modifier_definitions/", ".txt")? {
+        let path = std.text.from_utf8_lossy(file)
+        let read = content.script.native.read<Node>(layers.words(), layers.read(file)?, .KeepMark, .File(.Top), .None, { node, field => if node is .Top { .Object(Node.Definition) } else if field.keyword_is("category") { .Skip } else { .One } })
+        let complete = read.items.len()
+        if read.unsettled is .Some(gap) {
+            if complete > 0 { complete -= 1 }
+            if result.gap is .None { result.gap = .Some("$path ${gap.text()}") }
+        }
+        for at in 0..complete { if read.items[at].key is .Some(key) && content.parser.Token.c_str(key) is .Name(name) { let _ = result.registered.insert(name.clone()) } }
+        for misread in read.misreads { warnings.push(content.parser.Diagnostic { kind: misread.kind, text: "Modifier definitions in $path: ${misread.text()}." }) }
+        for entry in read.items {
+            let owner = entry.key_str() catch { _ => "<non-text key>" }
+            if entry.value.items() is .Some(fields) { for field in fields { if field.keyword_is("precision") { scans.int32(owner, field) } } }
+        }
+        let repeated: Vec<str> = []
+        for entry in read.items {
+            let definition = definition_of(entry) catch { refused => {
+                warnings.push(content.parser.Diagnostic { kind: .Refused, text: "Modifier definition in $path not read: its name is ${refused.why()}." })
+                continue
+            } }
+            let token = definition.token.clone()
+            if token.len() > 0 && (token.byte(0) >= '0' && token.byte(0) <= '9' || token.byte(0) == '-') {
+                warnings.push(content.parser.Diagnostic { kind: .Refused, text: "Modifier definition $token in $path not registered: a name starting with a digit or `-` is refused." })
+            } else if known.insert(content.parser.lower(token)) {
+                result.definitions.push(definition)
+            } else {
+                repeated.push(token)
+            }
+        }
+        if repeated.len() > 0 { warnings.push(content.parser.Diagnostic { kind: .Warning, text: "Modifier definitions in $path already registered keep their first definition: ${std.text.join(repeated, ", ")}." }) }
+    }
+    result.definitions.sort_by { a, b => std.bytes.cmp(content.parser.lower(a.token), content.parser.lower(b.token)) }
+    if scans.warning() is .Some(text) { warnings.push(content.parser.Diagnostic { kind: .Misread, text }) }
+    (result, warnings)
+}
