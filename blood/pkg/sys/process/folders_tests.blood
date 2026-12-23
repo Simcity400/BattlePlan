@@ -1,0 +1,35 @@
+namespace sys.process
+
+test "a test's own folders pass and the user's are refused" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        Folders.under(folder.path(), folder.path()).refuse_the_users_own()?
+        assert (try Folders.locate(Layout.current(), { name => std.sys.Env.var(name) }).refuse_the_users_own()) is .Err(_)
+    }
+}
+
+test "the user's own folders are known before the app has made them" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-home")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let home = folder.path().clone()
+        let layout = Layout.current()
+        // As the system writes them: with its own separators, and on Windows in any case.
+        let config = if layout is .Windows { "$home\\APPDATA\\Roaming" } else { "$home/.config" }
+        let local = if layout is .Windows { "$home\\AppData\\local" } else { "$home/.local/share" }
+        for made in [false, true] {
+            if made {
+                std.sys.Fs.make_dir_all(config)?
+                std.sys.Fs.make_dir_all(local)?
+            }
+            assert (try refuse_below(Folders.under(config, "$home/elsewhere"), home)) is .Err(_)
+            assert (try refuse_below(Folders.under("$home/elsewhere", local), home)) is .Err(_)
+            refuse_below(Folders.under("$home/elsewhere", "$home/further"), home)?
+        }
+    }
+}
+
+test "the program's own folders come from its environment" {
+    provide { std.sys.Host } { assert Folders.from_env() == Folders.locate(Layout.current(), { name => std.sys.Env.var(name) }) }
+}

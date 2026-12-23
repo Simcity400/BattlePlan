@@ -1,0 +1,165 @@
+/// Every setting is read back from the system after it was asked for.
+namespace sys.process
+
+priv const MIB: u64 = 1 << 20
+
+test "a thread's level is what was asked for, and its own again afterwards" {
+    provide { Native } {
+        let own = Native.level()
+        let there_are_levels = std.os.target() is .Windows
+        for level in [Level.Lowest, Level.Low, Level.Normal, Level.High] {
+            let before = enter(level)
+            assert !there_are_levels || Native.level() == number(level)
+            set_level(level.lowered())
+            assert !there_are_levels || Native.level() == number(level.lowered())
+            leave(move before)
+            assert Native.level() == own
+        }
+        assert [Level.High.lowered(), Level.Normal.lowered(), Level.Low.lowered(), Level.Lowest.lowered()] == [Level.Normal, .Low, .Lowest, .Lowest]
+    }
+}
+
+test "the upper half are the last cores, whole ones" {
+    assert upper_half([0b11, 0b1100, 0b11_0000, 0b1100_0000]) == .Some(0b1111_0000)
+    assert upper_half([0b100, 0b1, 0b10]) == .Some(0b100)
+    assert upper_half([1]) == .None
+    assert upper_half([]) == .None
+    assert last_core([1, 2, 4, 32, 16, 8]) == .Some(32)
+    assert last_core([1, 2, 4, 8, 16]) == .None
+}
+
+test "long work stays on its cores until it is done" {
+    provide { Native } {
+        let .Some(own) = current() else { return }
+        let cores = cores_of_thread()
+        assert !cores.is_empty()
+        for core in cores { assert core & own.mask == core }
+        let level = Native.level()
+
+        let before = enter_half()
+        assert current() == .Some(Processors { mask: upper_half(cores) ?? own.mask, group: own.group })
+        assert !(std.os.target() is .Windows) || Native.level() == number(.Low)
+        leave(move before)
+        assert current() == .Some(own)
+        assert Native.level() == level
+
+        let last = enter_last_core()
+        assert current() == .Some(Processors { mask: last_core(cores) ?? own.mask, group: own.group })
+        leave(move last)
+        assert current() == .Some(own)
+        assert Native.level() == level
+
+        let usable = usable_processors()
+        assert usable >= std.u64.popcount(own.mask)
+        assert std.u64.popcount(Native.process_processors()) == usable
+    }
+}
+
+test "the process gives way and takes its place back" {
+    // On Linux a process that gave way can't take its place back without a right, so nothing is asked there.
+    if !(std.os.target() is .Windows) { return }
+    provide { Native } {
+        let own = is_background()
+        assert set_background(true)
+        assert is_background()
+        assert set_background(false)
+        assert !is_background()
+        assert set_background(own)
+    }
+}
+
+test "memory in use is seen" {
+    provide { Native } {
+        let before = memory()
+        assert before.private > 0 && before.working_set > 0 && before.private_working_set > 0
+        assert before.private_working_set <= before.working_set
+        let block: Vec<u8> = Vec.filled(64 * MIB, 7)
+        let during = memory()
+        assert during.private >= before.private + 60 * MIB
+        assert during.working_set >= before.working_set + 60 * MIB
+        assert during.peak_private >= during.private
+        assert block[64 * MIB - 1] == 7
+        let .Some(available) = available_memory() else { assert false; return }
+        assert available > MIB
+    }
+}
+
+priv fn work() -> u64 {
+    let sum: u64 = 1
+    for at in 0u64..60_000_000 { sum = std.u64.black_box(sum.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(at)) }
+    sum
+}
+test "processor time counts work" {
+    provide { Native, std.sys.Host } {
+        let meter = Meter.new()
+        let (thread, process, wall, fine) = (thread_ns(), process_ns(), std.sys.Clock.now(), meter.thread_ns())
+        let _ = work()
+        let spent = thread_ns() - thread
+        let passed = std.sys.Clock.now() - wall
+        assert spent > 0
+        assert process_ns() - process >= spent
+        let finely = meter.thread_ns() - fine
+        // A step of the coarse clock is 15.6 ms; the first fine answer may still be a coarse one.
+        assert finely <= passed + 40_000_000 && finely + 40_000_000 >= spent
+    }
+}
+
+priv fn waiting() -> std.sys.Command { std.sys.Command { program: "sort", args: [], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 } }
+test "children are counted while they live and remembered when they end" {
+    provide { Native, std.sys.Host } {
+        let first = std.sys.spawn_stdin(waiting())?
+        let second = std.sys.spawn_stdin(waiting()) catch { std.sys.IoError { .. } => { first.abort(); assert false; return } }
+        let census = ChildCensus.new()
+        assert census.track("nobody", 0xffff_fff0) == .None
+        let (one, two) = (first.pid(), second.pid())
+        assert census.track("first", one) == .Some(1)
+        assert census.track("second", two) == .Some(2)
+        assert census.active_count() == 2
+        assert !ended(one)
+
+        let sample = census.sample()
+        assert sample.children.len() == 2
+        assert sample.children[0].role == "first" && sample.children[0].pid == one && sample.children[0].alive
+        assert sample.live_children_working_set == sample.children[0].current.working_set + sample.children[1].current.working_set
+        assert sample.live_children_working_set > 0
+        assert sample.total_private == sample.app.private + sample.live_children_private
+        assert sample.total_working_set == sample.app.working_set + sample.live_children_working_set
+
+        assert (try first.close_exit()) is .Ok(_)
+        assert census.active_count() == 1
+        let gone = census.prune_exited()
+        assert gone.len() == 1 && gone[0].id == 1 && !gone[0].alive
+        assert gone[0].current.private == 0 && gone[0].current.working_set == 0
+        assert gone[0].observed_peak_private >= sample.children[0].current.private
+        assert ended(one)
+
+        assert census.untrack(1) == .None
+        let .Some(last) = census.untrack(2) else { assert false; census.close(); second.abort(); return }
+        assert last.alive && last.role == "second"
+        assert census.active_count() == 0
+        census.close()
+        second.abort()
+        assert ended(two)
+    }
+}
+
+test "stamps are kept in order, some of them once" {
+    provide { Native, std.sys.Host } {
+        let start = std.sys.Clock.now()
+        provide { Stamps.Live(start) } {
+            let began = Began.now()
+            Stamps.keep("load", "main", began, false)
+            Stamps.keep("first picture", "main", began, true)
+            Stamps.keep("load", "worker", began, false)
+            Stamps.keep("first picture", "main", began, true)
+            let taken = Stamps.taken()
+            assert [stamp.name.clone() for stamp in taken] == ["load", "first picture", "load"]
+            assert taken[2].lane == "worker"
+            assert taken[0].at_ns <= std.sys.Clock.now() - start
+        }
+        provide { Stamps.Off } {
+            Stamps.keep("load", "main", Began.now(), false)
+            assert Stamps.taken().is_empty()
+        }
+    }
+}
