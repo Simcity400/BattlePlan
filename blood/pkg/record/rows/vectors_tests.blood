@@ -1,0 +1,88 @@
+/// NAME.columns has the columns of a table, and NAME.rows two tables and the changes between them, written
+/// by the Rust app's own code (vectors.rs of the reference).
+namespace record.rows
+
+/// `std.Name` writes `optional_i32` where Rust's `{:?}` writes `OptionalI32`.
+priv fn folded(text: str) -> str { std.text.ascii_lower_str(text).replace("_", "") }
+
+priv fn check_vectors<T: Row + std.Eq>(name: str) needs { std.sys.Fs, std.test.Asserts } fails { record.Invalid, std.sys.IoError, std.Malformed } {
+    let shown: str = ""
+    for column in Row.columns<T>() {
+        let step = if column.step is .Some(step) { "${step.raw} ${std.Name.name(step.rounding)}" } else { "-" }
+        shown.push("${column.name}\t${std.Name.name(column.kind)}\t$step\n")
+    }
+    assert folded(shown) == folded(std.sys.Fs.read_text("pkg/record/vectors/$name.columns")?)
+    let file = std.sys.Fs.read("pkg/record/vectors/$name.rows")?
+    let at: u64 = 0
+    let tables: Vec<Vec<T>> = []
+    for _ in 0u64..2 {
+        let count = record.codec.take_u32_le(file, mut at)?.to_u64()
+        let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+        let stored = record.codec.take(file, mut at, length)?
+        let read: u64 = 0
+        let rows: Vec<T> = take_rows(count, stored, mut read)?
+        assert read == length && (count > 200 || Row.key_bits<T>() == 0)
+        let again = std.bytes.Bytes.new()
+        put_rows(rows, mut again)?
+        assert again.view_of() == stored
+        tables.push(move rows)
+    }
+    let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let changes = record.codec.take(file, mut at, length)?
+    let written = std.bytes.Bytes.new()
+    assert put_changes_from(tables[1], tables[0], mut written)?
+    assert written.view_of() == changes
+    let new = tables.pop() catch { std.NotFound {} => [] }
+    let old = tables.pop() catch { std.NotFound {} => [] }
+    let applied: u64 = 0
+    assert take_changes_onto(move old, changes, mut applied)? == new
+    assert applied == length
+}
+
+test "supply node rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.land.SupplyNodeRow>("supply_node")? } }
+test "division rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.land.DivisionRow>("division")? } }
+test "ship rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.naval.ShipRow>("ship")? } }
+test "combat participant rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.naval.CombatParticipantRow>("combat_participant")? } }
+
+test "land combat rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.land.CombatRow>("land_combat")? } }
+test "building rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.world.BuildingRow>("building")? } }
+test "transfer rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.world.AirTransferInputRow>("transfer")? } }
+test "controller rows have the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.world.HumanControllerRow>("controller")? } }
+test "a table of one row has the Rust app's bytes" { provide { std.sys.Host } { check_vectors<record.tables.domains.world.CampaignRow>("campaign")? } }
+
+@derive(Eq, Copy, Row)
+@Row(key_bits: 48)
+struct NarrowRow { @Row(key_shift: 32) area: u32, @Row(key_shift: 0) hour: i32, value: i64 }
+
+test "a key field that does not fit its place is refused" {
+    let out = std.bytes.Bytes.new()
+    let rows: Vec<NarrowRow> = [NarrowRow { area: 0xffff, hour: -1, value: 7 }]
+    put_rows(rows, mut out)?
+    let at: u64 = 0
+    assert take_rows<NarrowRow>(1, out, mut at)? == rows
+    let wide: Vec<NarrowRow> = [NarrowRow { area: 0x1_0000, hour: 0, value: 7 }]
+    assert (try put_rows(wide, mut out)) is .Err(record.Invalid { why }) && why == "row key field exceeds its place"
+}
+
+/// A trap would end the app, so no damaged file may cause one: every read ends in rows or a refusal.
+test "damaged rows are refused without a trap" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/ship.rows")? }
+    let tried: u64 = 0
+    let at: u64 = 0
+    let count = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let stored = record.codec.take(file, mut at, length)?.to_vec()
+    let refused: u64 = 0
+    for place in 0..std.num.min(length, 1500) {
+        for damage in [0x80u8, 0xff, 0x01] {
+            stored[place] ^= damage
+            let read: u64 = 0
+            if (try take_rows<record.tables.domains.naval.ShipRow>(count, stored, mut read)) is .Err(_) { refused += 1 }
+            read = 0
+            if (try take_changes_onto<record.tables.domains.naval.ShipRow>([], stored, mut read)) is .Err(_) { refused += 1 }
+            stored[place] ^= damage
+            tried += 2
+        }
+    }
+    assert tried == 9000 && refused > 4500 && refused < tried
+}

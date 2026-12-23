@@ -1,0 +1,163 @@
+/// One column's cells at one hour, by the ordinal of their row.
+namespace record.file
+
+@derive(Copy, Eq)
+pub enum State {
+    Value
+    /// The game had no value, for a reason the lexicon names.
+    Missing
+    /// The recorder does not know.
+    Unrecorded
+    /// The row is not there.
+    Absent
+}
+
+const STATES: [State; 4] = [State.Value, State.Missing, State.Unrecorded, State.Absent]
+
+/// The states that a run of numbers holds a number for: a value's own, or a missing cell's reason.
+@inline
+pub fn State.carries(state: State) -> bool { state == .Value || state == .Missing }
+
+@derive(Copy)
+struct Span {
+    from: u32
+    length: u32
+}
+
+pub struct Plane {
+    pub kind: ColumnKind
+    pub states: Vec<State>
+    /// A number column's values, and the reasons of missing cells in any column.
+    pub numbers: Vec<i64>
+    /// Where a bytes column's values lie in `heap`.
+    spans: Vec<Span>
+    heap: Vec<u8>
+    /// The bytes that rows no longer use. Rows that shared a dictionary entry each count it.
+    priv dead: u64
+}
+
+/// The unused bytes a plane keeps before it packs its values together again.
+const DEAD_BYTES_KEPT: u64 = 65_536
+
+pub fn Plane.with_capacity(kind: ColumnKind, rows: u64) -> Plane {
+    let spans: Vec<Span> = if kind == .Bytes { Vec.with_capacity(rows) } else { [] }
+    Plane { kind, states: Vec.with_capacity(rows), numbers: Vec.with_capacity(rows), spans, heap: [], dead: 0 }
+}
+
+/// A column the recording never declared: every one of its cells is unrecorded.
+pub fn Plane.unrecorded(kind: ColumnKind, rows: u64) -> Plane {
+    let plane = Plane.with_capacity(kind, rows)
+    for _ in 0..rows { plane.push(.Unrecorded) }
+    plane
+}
+
+pub fn Plane.len(plane: Plane) -> u64 { plane.states.len() }
+
+/// The state of a row's cell. A row past the end was not there yet.
+@inline
+pub fn Plane.state(plane: Plane, row: u64) -> State { if row < plane.states.len() { plane.states[row] } else { .Absent } }
+
+/// The bytes of a value, or nothing for any other cell.
+pub fn Plane.bytes(plane: Plane, row: u64) -> [u8] {
+    let span = if plane.state(row) == .Value { plane.spans[row] } else { Span { from: 0, length: 0 } }
+    let from = span.from.to_u64()
+    plane.heap.view_of()[from..from + span.length.to_u64()]
+}
+
+fn Plane.push(mut plane: Plane, state: State) {
+    plane.states.push(state)
+    plane.numbers.push(0)
+    if plane.kind == .Bytes { plane.spans.push(Span { from: 0, length: 0 }) }
+}
+
+@inline
+priv fn Plane.reach(mut plane: Plane, row: u64) {
+    while plane.states.len() <= row { plane.push(.Absent) }
+}
+
+/// Moves a number by `step`, or starts it there when the row held no value before.
+@inline
+fn Plane.step_number(mut plane: Plane, row: u64, step: i64) {
+    plane.reach(row)
+    let before = if plane.states[row] == .Value { plane.numbers[row] } else { 0 }
+    plane.numbers[row] = before.wrapping_add(step)
+    plane.states[row] = .Value
+}
+
+/// The number that a step from this row starts at.
+@inline
+fn Plane.number_before(plane: Plane, row: u64) -> i64 { if plane.state(row) == .Value { plane.numbers[row] } else { 0 } }
+
+/// Turns a cell into one without a value.
+fn Plane.clear(mut plane: Plane, row: u64, state: State, reason: i64) {
+    plane.reach(row)
+    plane.release(row)
+    plane.states[row] = state
+    plane.numbers[row] = reason
+}
+
+priv fn Plane.release(mut plane: Plane, row: u64) {
+    if plane.kind == .Bytes && plane.states[row] == .Value { plane.dead += plane.spans[row].length.to_u64() }
+}
+
+/// Gives a row the bytes that `write` leaves at the end of the heap.
+fn Plane.put_bytes(mut plane: Plane, row: u64, value: [u8]) fails { Refused } {
+    plane.reach(row)
+    plane.release(row)
+    let span = span_at(plane.heap.len(), value.len())?
+    plane.heap.push_bytes(value)
+    plane.spans[row] = span
+    plane.states[row] = .Value
+    if plane.dead >= DEAD_BYTES_KEPT && plane.dead * 2 > plane.heap.len() { plane.compact() }
+}
+
+/// The span of `length` bytes at `from`, which must stay within 32 bits.
+fn span_at(from: u64, length: u64) -> Span fails { Refused } {
+    if from + length > std.u32.MAX.to_u64() { fail damaged("an epoch", "byte heap exceeds 4 GiB") }
+    Span { from: from.to_u32(), length: length.to_u32() }
+}
+
+priv fn Plane.compact(mut plane: Plane) {
+    let packed: Vec<u8> = Vec.with_capacity(plane.heap.len().saturating_sub(plane.dead))
+    for row in 0..plane.states.len() {
+        let from = packed.len().to_u32()
+        packed.push_bytes(plane.bytes(row))
+        plane.spans[row].from = from
+    }
+    plane.heap = move packed
+    plane.dead = 0
+}
+
+/// Two-bit states of a run of cells. A run that is not marked holds values only.
+@derive(Copy)
+struct Marks {
+    marked: bool
+    bits: [u8]
+}
+
+fn Marks.none() -> Marks { Marks { marked: false, bits: [] } }
+
+/// The marks of the next `count` cells, without passing them.
+fn Marks.ahead(c: Cursor, count: u64) -> Marks fails { Refused } { Marks { marked: true, bits: c.ahead((count + 3) / 4)? } }
+
+/// Reads whether a run is marked, and the marks when it is.
+fn Marks.flagged(c: Cursor, count: u64) -> Marks fails { Refused } {
+    let rest = c
+    if rest.flag()? { Marks.ahead(rest, count)? } else { Marks.none() }
+}
+
+@inline @overflow(wrap)
+fn Marks.state(marks: Marks, at: u64) -> State {
+    if !marks.marked { return .Value }
+    STATES[((marks.bits[at >> 2] >> ((at & 3) << 1).to_u8()) & 3).to_u64()]
+}
+
+/// How many of the cells `from..to` carry a number.
+fn Marks.carried(marks: Marks, from: u64, to: u64) -> u64 {
+    if !marks.marked { return to - from }
+    let carried: u64 = 0
+    for at in from..to {
+        if marks.state(at).carries() { carried += 1 }
+    }
+    carried
+}

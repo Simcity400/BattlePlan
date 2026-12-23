@@ -1,0 +1,8 @@
+/// What a recording holds: rows and their bytes, and the file they are kept in.
+Package {
+    name: "record"
+    caps: [.Fs, .Scheduler]
+    // `Unpacker` stands on the zstd library, so whoever provides it here needs this.
+    ffi: Ffi {}
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "lz4" }, Dep { name: "codec", allow_ffi: true }]
+}

@@ -1,0 +1,26 @@
+/// Whoever wants to hear of every cell while an epoch is decoded, not only of the cells at one hour.
+namespace record.file
+
+pub trait Watcher {
+    /// Whether it wants to hear anything at all.
+    fn hears(watcher: Self) -> bool
+    /// An epoch opens with these cells.
+    fn opened(mut watcher: Self, plane: Plane, hour: i32)
+    /// The changes after it, each row's in the order of their hours.
+    fn number(mut watcher: Self, row: u64, hour: i32, number: i64)
+    fn bytes(mut watcher: Self, row: u64, hour: i32, value: [u8])
+    /// A cell without a value. Only a missing one has a reason.
+    fn emptied(mut watcher: Self, row: u64, hour: i32, state: State, reason: i64)
+}
+
+/// Hears nothing, for a read of one hour.
+@derive(Copy)
+pub struct Unwatched {}
+
+impl Watcher for Unwatched {
+    fn hears(watcher: Unwatched) -> bool { let _ = watcher; false }
+    fn opened(mut watcher: Unwatched, plane: Plane, hour: i32) { let _ = plane.len(); let _ = hour }
+    fn number(mut watcher: Unwatched, row: u64, hour: i32, number: i64) { let _ = (row, hour, number) }
+    fn bytes(mut watcher: Unwatched, row: u64, hour: i32, value: [u8]) { let _ = (row, hour, value.len()) }
+    fn emptied(mut watcher: Unwatched, row: u64, hour: i32, state: State, reason: i64) { let _ = (row, hour, state, reason) }
+}

@@ -1,0 +1,223 @@
+/// The recorder's own records: which run holds a branch's hours, and why some hours are missing.
+namespace record.file
+
+const RECORDS: str = "recorder.records"
+pub const RECORDS_MAGIC: [u8; 4] = b"H4CR"
+const HASH_BYTES: u64 = 32
+
+/// A run and the branch of the campaign it records.
+@derive(Copy)
+pub struct RunEntry {
+    pub run: u32
+    pub branch: u64
+}
+
+pub fn RunEntry.read(mut c: Cursor) -> RunEntry fails { Refused } {
+    let run = c.count32()?
+    let branch = c.varint()?
+    let _epoch = c.u8()?
+    let _first_hour = c.count32()?
+    RunEntry { run, branch }
+}
+
+/// Hours of a branch that hold no frame, and the reason.
+pub struct Gap {
+    pub branch: u64
+    pub first: i32
+    pub last: i32
+    pub reason: str
+}
+
+/// How a branch of the campaign started.
+@derive(Copy)
+pub struct BranchStart {
+    pub branch: u64
+    pub session: u64
+    /// Whether it is the first of its session, not one that a load or a jump in time started.
+    pub starts_session: bool
+}
+
+/// One start of the game that was recorded.
+struct Session {
+    id: u64
+    capture: CaptureMode
+    /// The game, its content and its mods, as they are written.
+    content: Vec<u8>
+}
+
+pub struct Records {
+    pub runs: Vec<RunEntry>
+    sessions: Vec<Session>
+    pub branches: Vec<BranchStart>
+    pub gaps: Vec<Gap>
+    /// Where recording stopped: each lasts from the hour after the last one on.
+    pub stops: Vec<Gap>
+}
+
+pub fn Records.none() -> Records { Records { runs: [], sessions: [], branches: [], gaps: [], stops: [] } }
+
+/// Reads the chain of records, oldest first.
+pub fn Container.records(container: Container, mut unpacker: Unpacker) -> Records needs { Reading } fails { Refused } {
+    let records = Records.none()
+    for link in container.record_links(mut unpacker)? { records.read_link(link)? }
+    records.check_branches()?
+    records
+}
+
+/// The raw sections of the chain of records, oldest first.
+pub fn Container.record_links(container: Container, mut unpacker: Unpacker) -> Vec<Vec<u8>> needs { Reading } fails { Refused } {
+    let newest_first: Vec<Vec<u8>> = []
+    let next: Option<Extent> = .None
+    for named in container.root.named {
+        if named.name == RECORDS { next = .Some(named.extent) }
+    }
+    while next is .Some(extent) {
+        let raw = container.section(extent, mut unpacker)?
+        next = link_before(open_section(.Named, raw)?)?
+        newest_first.push(move raw)
+    }
+    let links: Vec<Vec<u8>> = []
+    while newest_first.try_pop() is .Some(link) { links.push(move link) }
+    links
+}
+
+priv fn link_before(body: Cursor) -> Option<Extent> fails { Refused } {
+    let c = body
+    if c.flag()? { .Some(Extent.read_link(mut c)?) } else { .None }
+}
+
+pub fn Records.read_link(mut records: Records, raw: [u8]) fails { Refused } {
+    let c = open_section(.Named, raw)?
+    if c.flag()? { let _before = Extent.read_link(mut c)? }
+    let bytes = c.count()?
+    records.read_sessions(c.ahead(bytes)?)?
+    c.skip(bytes)?
+    for _ in 0..c.count()? {
+        records.runs.push(RunEntry.read(mut c)?)
+    }
+    c.finish("the recorder's records")?
+}
+
+/// Reads seven lists of records: sessions, branches, gaps, controls, notes, cursors and stops.
+priv fn Records.read_sessions(mut records: Records, raw: [u8]) fails { Refused } {
+    if !raw.starts_with(RECORDS_MAGIC) { fail damaged("the recorder's records", "hold no campaign records") }
+    let c = Cursor.over(raw)
+    c.skip(RECORDS_MAGIC.len() + 2)?
+    each_record(mut c) { item => records.sessions.push(read_session(mut item)?) }?
+    each_record(mut c) { item => records.branches.push(read_branch(mut item)?) }?
+    each_record(mut c) { item => records.gaps.push(read_gap(mut item)?) }?
+    for _ in 0..3 { each_record(mut c) { _ => () }? }
+    each_record(mut c) { item => records.stops.push(read_stop(mut item)?) }?
+    c.finish("the recorder's records")?
+}
+
+/// Calls `read` with each item of a list. Counts and lengths are 32-bit here.
+@inline
+pub fn each_record(mut c: Cursor, read: (mut Cursor) -> () fails E) fails { Refused, E } {
+    for _ in 0..c.u32()? {
+        let length = c.u32()?.to_u64()
+        let item = c.within(length)?
+        read(mut item)?
+    }
+}
+
+priv fn read_session(mut c: Cursor) -> Session fails { Refused } {
+    let id = c.u64()?
+    let _process = c.u32()?
+    let _process_start = c.u64()?
+    let _clock_frequency = c.u64()?
+    let _sample_boundary = c.u8()?
+    let .Some(capture) = CaptureMode.from_tag(c.u8()?) else { fail inconsistent("unknown capture mode") }
+    Session { id, capture, content: c.ahead(content_length(c)?)?.to_vec() }
+}
+
+/// The bytes of what two sessions must share: the game's version and files, its DLC, the mods, the
+/// policy they were read under and the language.
+priv fn content_length(identity: Cursor) -> u64 fails { Refused } {
+    let c = identity
+    let _game_version = read_text(mut c)?
+    c.skip(HASH_BYTES + 8 + HASH_BYTES)?
+    for _ in 0..c.u32()? {
+        let _dlc = read_text(mut c)?
+        c.skip(HASH_BYTES)?
+        if c.flag()? { let _checksum = read_text(mut c)? }
+    }
+    for _ in 0..c.u32()? {
+        for _ in 0..3 { let _mod_name_or_version = read_text(mut c)? }
+        c.skip(HASH_BYTES)?
+    }
+    let _policy = c.u32()?
+    let _language = read_text(mut c)?
+    c.position() - identity.position()
+}
+
+priv fn read_branch(mut c: Cursor) -> BranchStart fails { Refused } {
+    let branch = c.u64()?
+    let session = c.u64()?
+    if c.flag()? { let _loaded_hour = c.u32()? }
+    let _first_hour = c.u32()?
+    if c.flag()? {
+        let _parent = c.u64()?
+        let _parent_hour = c.u32()?
+    }
+    BranchStart { branch, session, starts_session: c.u8()? == 0 }
+}
+
+/// Refuses records whose sessions and branches do not fit together.
+priv fn Records.check_branches(records: Records) fails { Refused } {
+    if records.sessions.is_empty() { fail inconsistent("the recording names no session") }
+    if records.sessions.any({ session => session.capture != records.sessions[0].capture }) {
+        fail inconsistent("the recording's sessions name different capture modes")
+    }
+    let sessions: Set<u64> = Set.new()
+    for session in records.sessions {
+        if !sessions.insert(session.id) || !session.content.eq(records.sessions[0].content) { fail inconsistent("duplicate session or conflicting content") }
+    }
+    let branches: Set<u64> = Set.new()
+    let started: Set<u64> = Set.new()
+    for start in records.branches {
+        if !sessions.contains(start.session) || !branches.insert(start.branch) { fail inconsistent("unknown session or duplicate branch") }
+        if start.starts_session && !started.insert(start.session) { fail inconsistent("session has multiple process-start branches") }
+    }
+}
+
+@cold
+fn inconsistent(why: str) -> Refused { .Inconsistent { why: why.clone() } }
+
+priv fn read_gap(mut c: Cursor) -> Gap fails { Refused } {
+    let branch = c.u64()?
+    let first = c.u32()?.to_i32()
+    let last = c.u32()?.to_i32()
+    Gap { branch, first, last, reason: read_text(mut c)? }
+}
+
+priv fn read_stop(mut c: Cursor) -> Gap fails { Refused } {
+    let _spool = read_text(mut c)?
+    let _capture = c.u32()?
+    let branch = c.u64()?
+    let after: i64 = if c.flag()? { c.u32()?.to_i32().to_i64() } else { std.i32.MIN.to_i64() - 1 }
+    Gap { branch, first: std.num.min(after + 1, std.i32.MAX.to_i64()).to_i32(), last: std.i32.MAX, reason: read_text(mut c)? }
+}
+
+priv fn read_text(mut c: Cursor) -> str fails { Refused } {
+    let length = c.u32()?.to_u64()
+    std.text.from_utf8_lossy(c.raw(length)?)
+}
+
+/// The branch that `run` records.
+pub fn Records.branch_of(records: Records, run: u32) -> Option<u64> {
+    let .Some(at) = records.runs.find_index({ entry => entry.run == run }) else { return .None }
+    .Some(records.runs[at].branch)
+}
+
+/// Why `hour` of `branch` holds no frame.
+pub fn Records.gap_reason(records: Records, branch: u64, hour: i32) -> str {
+    let reasons: Vec<str> = []
+    for gap in records.gaps { gap.explain(branch, hour, mut reasons) }
+    for stop in records.stops { stop.explain(branch, hour, mut reasons) }
+    if reasons.len() == 0 { "hour was not recorded" } else { std.text.join(reasons, "; ") }
+}
+
+priv fn Gap.explain(gap: Gap, branch: u64, hour: i32, mut reasons: Vec<str>) {
+    if gap.branch == branch && gap.first <= hour && hour <= gap.last && gap.reason.len() > 0 { reasons.push(gap.reason.clone()) }
+}
