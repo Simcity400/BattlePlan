@@ -1,34 +1,60 @@
 /// The fonts installed on this computer, found where the system keeps them.
 namespace glyph.fonts
 
-/// Adds the faces of every font file below a folder. What can't be read is left out.
-priv fn list_folder(folder: str, mut into: Vec<Listed>, mut seen: Set<str>) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
-    if std.os.target() is .Windows { entries.sort_by { a, b => in_windows_order(a.name, b.name) } }
-    for entry in entries {
-        let path = std.path.join(folder, entry.name)
-        let kind = entry.kind
-        if kind is .Symlink {
-            // A link counts once, by what it leads to.
-            path = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => continue }
-            let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
-            kind = stat.kind
-            if !seen.insert(path.clone()) { continue }
-        } else if seen.len() > 0 && !seen.insert(path.clone()) { continue }
-        if kind is .File { if is_font(entry.name) { list_file(path, mut into) } }
-        else if kind is .Dir { list_folder(path, mut into, mut seen) }
+pub shareable extern service Folders {
+    /// The names in a folder as the system tells them: `f` a file, `d` a folder, `l` a link, then the name and a 0. Returns how
+    /// many bytes that takes, which may be more than `room`, or -1 for a folder that can't be read. `Fs.list` sorts, and the
+    /// order decides between fonts that suit equally well.
+    fn names(path: [u8], @ptr mut to: [u8], room: u64) -> i64 = "glyph_folder_names"
+}
+
+priv fn entries_of(folder: str) -> Vec<str> needs { Folders } {
+    let room: u64 = 0x1_0000
+    loop {
+        let bytes: Vec<u8> = [0 for _ in 0..room]
+        let len = Folders.names(folder, mut bytes, room)
+        if len < 0 { return [] }
+        if len.to_u64() > room {
+            room = len.to_u64()
+            continue
+        }
+        let names: Vec<str> = []
+        let start: u64 = 0
+        for at in 0..len.to_u64() {
+            if bytes[at] != 0 { continue }
+            // A name that is not text can't be opened by one.
+            let name: Vec<u8> = [byte for byte in bytes[start..at]]
+            if (try std.text.from_utf8(name)).ok() is .Some(name) { names.push(name) }
+            start = at + 1
+        }
+        return names
     }
 }
 
-priv fn is_font(name: str) -> bool {
-    for end in [".ttf", ".ttc", ".TTF", ".TTC", ".otf", ".otc", ".OTF", ".OTC"] { if name.ends_with(end) && name.len() > 4 { return true } }
-    false
+/// Adds the faces of every font file below a folder. What can't be read is left out.
+priv fn list_folder(folder: str, mut into: Vec<Listed>, mut seen: Set<str>) needs { Folders, std.sys.Fs } {
+    for entry in entries_of(folder) {
+        let kind = entry.byte(0)
+        let name: str = entry[1..].clone()
+        let path = std.path.join(folder, name)
+        if kind == 'l' {
+            // A link counts once, by what it leads to.
+            path = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => continue }
+            let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+            kind = if stat.kind is .File { 'f' } else if stat.kind is .Dir { 'd' } else { 'l' }
+            if !seen.insert(path.clone()) { continue }
+        } else if seen.len() > 0 && !seen.insert(path.clone()) { continue }
+        if kind == 'f' { if is_font(path) { list_file(path, mut into) } }
+        else if kind == 'd' { list_folder(path, mut into, mut seen) }
+    }
 }
 
-/// The order in which Windows lists a folder: by letters without their case.
-priv fn in_windows_order(a: str, b: str) -> Ordering {
-    let (x, y) = (std.text.upper(a), std.text.upper(b))
-    if x == y { a.cmp(b) } else { x.cmp(y) }
+priv fn is_font(path: str) -> bool {
+    for end in [".ttf", ".ttc", ".TTF", ".TTC", ".otf", ".otc", ".OTF", ".OTC"] {
+        // A file with no more than that for a name has no ending.
+        if path.ends_with(end) && path.len() > 4 && path.byte(path.len() - 5) != '/' && path.byte(path.len() - 5) != '\\' { return true }
+    }
+    false
 }
 
 /// Adds the faces of one file. Returns whether it could be read.
@@ -40,7 +66,7 @@ pub fn list_file(path: str, mut into: Vec<Listed>) -> bool needs { std.sys.Fs } 
 }
 
 /// Every installed face, then those that are built in.
-pub fn list_installed() -> Vec<Listed> needs { std.sys.Env, std.sys.Fs } {
+pub fn list_installed() -> Vec<Listed> needs { Folders, std.sys.Env, std.sys.Fs } {
     let faces: Vec<Listed> = []
     let seen: Set<str> = Set.new()
     for folder in folders() { list_folder(folder, mut faces, mut seen) }

@@ -3,7 +3,7 @@ namespace parity_x3
 struct Fault { why: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
         let words = std.os.args()
         try { run(words)? } catch {
             Fault { why } => {
@@ -19,7 +19,7 @@ pub fn main() -> u8 {
     }
 }
 
-fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
     let command: str = if words.len() > 0 { words[0].clone() } else { "" }
     match command {
         "face" if words.len() == 4 => face(words[1], number(words[2])?, words[3])?
@@ -306,13 +306,13 @@ fn family_at(at: u32) -> glyph.TypeFamily { match at { 0 => .Interface, 1 => .Di
 
 /// `styles` holds lines `choose NAME|NAME|..` and `style SIZE WEIGHT TRACKING TABULAR FAMILY`, `cases` lines
 /// `CHOICE STYLE WIDTH TEXT`. Floats are bits in hex, texts UTF-8 in hex.
-fn lay(kind: str, styles: str, cases: str, to: str, whole: bool) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
+fn lay(kind: str, styles: str, cases: str, to: str, whole: bool) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
     let text = glyph.Text.open(fonts_of(kind)?)
     let answer = try { laid_lines(text, styles, cases, whole)? }
     text.close()
     std.sys.Fs.write(to, answer?)?
 }
-fn laid_lines(text: glyph.Text, styles: str, cases: str, whole: bool) -> Vec<u8> needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } fails { Fault } {
+fn laid_lines(text: glyph.Text, styles: str, cases: str, whole: bool) -> Vec<u8> needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { Fault } {
     let choices: Vec<glyph.Choice> = []
     let looks: Vec<glyph.TypeStyle> = []
     for line in read_text(styles)?.lines() {
@@ -355,7 +355,7 @@ fn laid_lines(text: glyph.Text, styles: str, cases: str, whole: bool) -> Vec<u8>
 }
 
 /// The families to choose from, the face that each picks at every weight, and the order of the stand-ins.
-fn fonts(kind: str, to: str) needs { std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
+fn fonts(kind: str, to: str) needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
     let catalogue = glyph.fonts.Catalogue.over(if fonts_of(kind)? == .Installed { glyph.fonts.list_installed() } else { glyph.fonts.theme_faces() })
     let out = std.bytes.Bytes.new()
     for family in catalogue.families {
@@ -384,13 +384,13 @@ fn show_face(mut out: std.bytes.Bytes, face: glyph.fonts.Listed) {
 /// Runs the steps of a file on an atlas: `take SIZE WEIGHT INK TEXT` lays a text and takes its glyphs, `ahead ..` draws them
 /// first, `back N` gives the glyphs of the N-th text back, `again` lets the waiting ones try. After each step stands what
 /// changed.
-fn atlas(page: u32, budget: u32, steps: str, to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+fn atlas(page: u32, budget: u32, steps: str, to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
     let text = glyph.Text.open(.BuiltIn)
     let answer = try { atlas_steps(text, page, budget, steps)? }
     text.close()
     std.sys.Fs.write(to, answer?)?
 }
-fn atlas_steps(text: glyph.Text, page: u32, budget: u32, steps: str) -> Vec<u8> needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault } {
+fn atlas_steps(text: glyph.Text, page: u32, budget: u32, steps: str) -> Vec<u8> needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault } {
     let atlas = glyph.masks.Atlas.new(page, budget.to_u64())
     let taken: Vec<Vec<glyph.InkedGlyph>> = []
     let out = std.bytes.Bytes.new()

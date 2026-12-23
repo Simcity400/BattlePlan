@@ -11,7 +11,7 @@ priv fn places(text: Text, shaped: ShapedText) -> str {
 }
 
 test "lines of text stand where the Rust app puts them" {
-    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+    provide { std.sys.Host, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz } {
         let text = Text.open(.BuiltIn)
         let fraunces = text.choose(Families { interface: .Some("Fraunces") })
         let heavy = TypeStyle { size: 20.0, weight: 650, tracking: 0.4, tabular: true, ..PLAIN }
@@ -50,7 +50,7 @@ test "the letter A, drawn with either kind of processor" {
 }
 
 test "an atlas with one page gives cells back and lets glyphs wait" {
-    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
         let text = Text.open(.BuiltIn)
         let atlas = glyph.masks.Atlas.new(32, 1)
         let glyphs = [InkedGlyph { id: placed.id, ink: .Dark } for placed in text.shape(INTER, "abcdefgh", PLAIN, .None).glyphs]
