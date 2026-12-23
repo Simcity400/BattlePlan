@@ -63,3 +63,90 @@ pub struct Entry {
     pub role: i32
     pub amount: i32
 }
+
+priv fn integers(items: content.save.Fields, key: str) -> Vec<i32> fails { content.Failure } {
+    let numbers: Vec<i32> = []
+    let .Some(list) = items.block(key)? else { return numbers }
+    for at in 0..list.len() {
+        list.unnamed(at, "naval composition integer list contains a keyed value")?
+        numbers.push(list.int_at(at)?)
+    }
+    numbers
+}
+priv fn entries(items: Option<content.save.Fields>) -> Option<Vec<Entry>> fails { content.Failure } {
+    let .Some(items) = items else { return .None }
+    let units = integers(items, "sub_units")?
+    let roles = integers(items, "roles")?
+    let amounts = integers(items, "amount")?
+    if units.len() != roles.len() || units.len() != amounts.len() { fail content.save.invalid("naval composition parallel lists have different lengths") }
+    let list: Vec<Entry> = []
+    for at in 0..units.len() { list.push(Entry { sub_unit: units[at], role: roles[at], amount: amounts[at] }) }
+    .Some(list)
+}
+priv fn composition_of(items: content.save.Fields) -> Composition fails { content.Failure } {
+    let requirements = entries(items.block("requirements")?)?
+    let fulfillment = entries(items.block("fulfillment")?)?
+    Composition { requirements, fulfillment, template: items.bytes("ai_taskforce_composition")? }
+}
+priv fn repair_ships(base: content.save.Fields) -> Vec<u64> fails { content.Failure } {
+    let ships: Vec<u64> = []
+    let .Some(list) = base.block("ships_in_repair")? else { return ships }
+    for at in 0..list.len() {
+        list.unnamed(at, "naval repair ship list contains a keyed entry")?
+        ships.push(list.handle_at(at)?)
+    }
+    ships
+}
+priv fn task_force(tag: [u8], task: content.save.Fields) -> TaskForce fails { content.Failure } {
+    let repair_mode: Option<i32> = task.int("repair_mode")?
+    let merge_after_repair = task.handle("merge_with_after_repair")?
+    let repair_children = task.handles("repair_child")?
+    let repair_split = task.flag("repair_split")?
+    let repair_target: Option<u32> = task.int("repair_target")?
+    let auto_reinforcement = task.flag("auto_reinforcement")?
+    let refit_variant = task.handle("refit_equipment_variant")?
+    let refit_after_repair = task.handle("refit_to_variant_after_repair")?
+    let composition: Option<Composition> = .None
+    if task.block("ai_taskforce_composition")? is .Some(inside) { composition = .Some(composition_of(inside)?) }
+    TaskForce { country: tag.to_vec(), repair_mode, repair_split, repair_target, auto_reinforcement, refit_variant, refit_after_repair, composition, merge_after_repair, repair_children }
+}
+pub fn read(countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    let pack = Pack { countries: std.BTreeMap.new(), fleets: std.BTreeMap.new(), task_forces: std.BTreeMap.new(), ships: std.BTreeMap.new(), bases: [] }
+    for index in 0..countries.len() {
+        let tag = content.save.any_key(countries.at(index), "naval repair country has no tag")?
+        let items = content.save.block_of(countries.at(index).value)?
+        let country = Country { max_factories_for_repair: .None, max_allowed_dockyards_to_repair: .None, num_used_dockyards: .None }
+        if items.block("production")? is .Some(production) { country.max_factories_for_repair = production.int("max_factories_for_repair")? }
+        if items.block("strategic_navy")? is .Some(navy) {
+            country.max_allowed_dockyards_to_repair = navy.int("max_allowed_dockyards_to_repair")?
+            country.num_used_dockyards = navy.int("num_used_dockyards")?
+            if navy.block("naval_base")? is .Some(bases) {
+                for at in 0..bases.len() {
+                    let province: i32 = content.save.integer(bases.key_at(at, "naval repair base has no province key")?)?
+                    let base = bases.inside(at)?
+                    let ships = repair_ships(base)?
+                    let priority: i32 = base.int("priority")? ?? 1
+                    pack.bases.push(Base { country: tag.to_vec(), province, priority, ships })
+                }
+            }
+        }
+        content.save.insert_unique(mut pack.countries, tag.to_vec(), country, "duplicate naval repair country")?
+        let .Some(units) = items.block("units")? else { continue }
+        for at in units.places("fleet") {
+            let fleet = units.inside(at)?
+            let id = fleet.object_id()?
+            content.save.insert_unique(mut pack.fleets, id, Fleet { country: tag.to_vec(), automated_homebase: fleet.boolean("automated_homebase")? }, "duplicate naval repair fleet")?
+            for place in fleet.places("task_force") {
+                let task = fleet.inside(place)?
+                let row = task_force(tag, task)?
+                content.save.insert_unique(mut pack.task_forces, task.object_id()?, row, "duplicate naval repair task force")?
+                for own in task.places("ship") {
+                    let ship = task.inside(own)?
+                    let ship_id = ship.object_id()?
+                    content.save.insert_unique(mut pack.ships, ship_id, Ship { country: tag.to_vec(), refit_production_line: ship.handle("refit_production_line")? }, "duplicate naval refit ship")?
+                }
+            }
+        }
+    }
+    pack
+}

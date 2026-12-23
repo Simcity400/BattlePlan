@@ -12,3 +12,42 @@ pub struct NavalBaseOccurrence {
     pub province: i32
     pub countries: Vec<Vec<u8>>
 }
+
+/// Whether the entry is written as `key = value`, its key without quotes.
+priv fn plain(item: content.parser.Item) -> bool { !item.key_quoted && item.operator == .Equals }
+/// The one block with this key.
+priv fn singleton(items: content.save.Fields, key: str) -> Option<content.save.Fields> from { items } fails { content.Failure } {
+    let found: Option<u64> = .None
+    for at in items.places(key) {
+        if !plain(items.items[at]) { fail content.save.invalid("naval launch singleton is not an unquoted save assignment") }
+        if found is .Some(_) { fail content.save.invalid("duplicate naval launch save field $key") }
+        found = .Some(at)
+    }
+    if found is .Some(at) { .Some(items.inside(at)?) } else { .None }
+}
+pub fn read(countries: content.save.Fields) -> Vec<CountryNavalLaunchOccurrence> fails { content.Failure } {
+    let all: Vec<CountryNavalLaunchOccurrence> = []
+    for ordinal in 0..countries.len() {
+        if countries.items[ordinal].operator != .Equals { fail content.save.invalid("country emission has a non-equality operator") }
+        let tag = countries.filled_key_at(ordinal, "country emission has no tag")?.to_vec()
+        let naval_bases: Option<Vec<NavalBaseOccurrence>> = .None
+        if singleton(countries.inside(ordinal)?, "strategic_navy")? is .Some(navy) {
+            let list: Vec<NavalBaseOccurrence> = []
+            if singleton(navy, "naval_base")? is .Some(bases) { for at in 0..bases.len() { list.push(naval_base(bases, at)?) } }
+            naval_bases = .Some(list)
+        }
+        all.push(CountryNavalLaunchOccurrence { ordinal, tag, naval_bases })
+    }
+    all
+}
+priv fn naval_base(bases: content.save.Fields, at: u64) -> NavalBaseOccurrence fails { content.Failure } {
+    if !plain(bases.items[at]) { fail content.save.invalid("naval base key is not an unquoted signed integer assignment") }
+    let province: i32 = content.save.integer(bases.key_at(at, "naval base has no signed key")?)?
+    let fields = bases.inside(at)?
+    let countries: Vec<Vec<u8>> = []
+    for place in fields.places("disabled_for_repairs") {
+        if !plain(fields.items[place]) { fail content.save.invalid("naval base country is not an unquoted save assignment") }
+        countries.push(fields.scalar_at(place)?.to_vec())
+    }
+    NavalBaseOccurrence { province, countries }
+}

@@ -276,3 +276,626 @@ pub enum OperationResource {
     Equipment { archetype: Vec<u8>, amount: content.parser.Decimal }
     Factories { amount: i32, days: i32 }
 }
+
+priv fn binary_amount(fields: content.save.Fields, key: str) -> i64 fails { content.Failure } { content.save.economy.FuelQuantity.parse(fields.required(key)?)?.raw()? }
+priv fn propaganda_effort(fields: content.save.Fields) -> PropagandaEffort fails { content.Failure } {
+    PropagandaEffort { stability: binary_amount(fields, "stability")?, war_support: binary_amount(fields, "war_support")? }
+}
+
+priv fn agency_of(items: content.save.Fields) -> Agency fails { content.Failure } {
+    let operatives: Vec<OperativeEntry> = []
+    for at in items.places("operative") { operatives.push(operative_entry(items.inside(at)?)?) }
+    if operatives.len() > std.i32.MAX.to_u64() { fail content.save.invalid("saved agency active count exceeds i32") }
+    let active_count = operatives.len().to_i32()
+    let recruitment: Option<Recruitment> = .None
+    if items.block("recruitment")? is .Some(inside) { recruitment = .Some(recruitment_of(inside)?) }
+    let cryptology: Option<Cryptology> = .None
+    if items.block("cryptology")? is .Some(inside) { cryptology = .Some(cryptology_of(inside)?) }
+    let captured: Vec<CapturedOperativeReference> = []
+    if items.block("captured")? is .Some(entries) {
+        if entries.len() == 0 { fail content.save.invalid("agency writer omits an empty captured-operative roster") }
+        for at in 0..entries.len() {
+            entries.unnamed(at, "captured-operative entry must be anonymous")?
+            let fields = entries.inside(at)?
+            let country = fields.bytes("country")?
+            let .Some(operative) = fields.value("operative")? else { fail content.save.invalid("captured entry lacks operative") }
+            captured.push(CapturedOperativeReference { country, operative: content.save.null_permitted_handle(operative)? })
+        }
+    }
+    let name = items.bytes("name")?
+    let created = items.flag("is_created")?
+    let upgrade_progress = items.decimal("upgrade_progress")? ?? content.save.zero()
+    let upgrade = items.bytes("upgrade")?
+    let upgrades: Vec<AgencyUpgradeLevel> = []
+    if items.block("upgrades")? is .Some(inside) { upgrades = agency_upgrades(inside)? }
+    let defense = items.required_decimal("defense")?
+    let most: i32 = items.required_int("max_operative_count")?
+    Agency {
+        name
+        created
+        upgrade_progress
+        upgrade
+        upgrades
+        defense
+        active_count
+        unknown_f0: most.to_u32()
+        admission_ceiling: items.required_int("usable_operative_slots")?
+        operatives
+        captured
+        recruitment
+        cryptology
+    }
+}
+priv fn agency_upgrades(items: content.save.Fields) -> Vec<AgencyUpgradeLevel> fails { content.Failure } {
+    let entries: Vec<AgencyUpgradeLevel> = []
+    for at in 0..items.len() {
+        let token = items.filled_key_at(at, "agency upgrades entry lacks its definition token")?
+        let level: Option<i32> = if items.items[at].operator == .Equals { (try items.int_at(at)).ok() } else { .None }
+        let .Some(level) = level else { fail content.save.invalid("agency upgrade ${std.text.from_utf8_lossy(token)} is not a signed i32 scalar assignment") }
+        entries.push(AgencyUpgradeLevel { token: token.to_vec(), level })
+    }
+    if entries.len() == 0 { fail content.save.invalid("native agency writer omits empty upgrades lists") }
+    entries
+}
+
+/// What an operative is out to do.
+priv struct Mission { present: bool, name: Option<Vec<u8>>, target: Option<Vec<u8>>, state: Option<i32>, ideology: Option<Vec<u8>> }
+priv fn mission_of(items: content.save.Fields) -> Mission fails { content.Failure } {
+    let .Some(fields) = items.block("mission")? else { return Mission { present: false, name: .None, target: .None, state: .None, ideology: .None } }
+    if fields.len() != 1 { fail content.save.invalid("operative mission must contain exactly one definition") }
+    let name = fields.filled_key_at(0, "operative mission lacks its definition name")?.to_vec()
+    let definition = fields.inside(0)?
+    let target = definition.bytes("target")?
+    if target is .Some(tag) && tag.len() == 0 { fail content.save.invalid("operative mission target is empty") }
+    let state: Option<i32> = definition.int("state")?
+    let ideology = definition.bytes("ideology")?
+    if ideology is .Some(own) && own.len() == 0 { fail content.save.invalid("operative mission ideology is empty") }
+    Mission { present: true, name: .Some(name), target, state, ideology }
+}
+priv fn operative_entry(items: content.save.Fields) -> OperativeEntry fails { content.Failure } {
+    let id = items.object_id()?
+    let nationalities: Vec<Vec<u8>> = []
+    if items.block("nationalities")? is .Some(list) {
+        for at in 0..list.len() {
+            list.unnamed(at, "operative nationalities must be an anonymous list")?
+            let tag = list.scalar_at(at)?.to_vec()
+            if tag.len() == 0 { fail content.save.invalid("operative nationality tag is empty") }
+            nationalities.push(tag)
+        }
+    }
+    let captured = items.bytes("captured")?
+    if captured is .Some(tag) && tag.len() == 0 { captured = .None }
+    let capture_date = items.game_date("capture_date")?
+    let (held, dated) = (captured is .Some(_), capture_date is .Some(_))
+    if held != dated { fail content.save.invalid("operative capturer tag and capture date must be emitted together") }
+    let mission = mission_of(items)?
+    let name = items.bytes("name")?
+    let skill: Option<i32> = items.int("skill")?
+    let experience = items.decimal("experience")?
+    let cooldown_reason = items.bytes("cooldown_reason")?
+    let cooldown_start_date = items.game_date("leader_cooldown_start_date")?
+    let cooldown_end_date = items.game_date("leader_modifier_enable_date")?
+    let state = items.bytes("state")?
+    let operation = items.handle("operation")?
+    let gfx = items.bytes("gfx")?
+    if gfx is .Some(own) && own.len() == 0 { fail content.save.invalid("the leader writer omits an empty portrait gfx") }
+    let codename: Option<content.save.units.DivisionName> = .None
+    if items.block("codename")? is .Some(inside) { codename = .Some(content.save.units.division_name(inside)?) }
+    OperativeEntry {
+        id
+        name
+        skill
+        experience
+        nationalities
+        captured
+        capture_date
+        cooldown_reason
+        cooldown_start_date
+        cooldown_end_date
+        state
+        operation
+        mission_present: mission.present
+        mission_name: mission.name
+        mission_target: mission.target
+        mission_state: mission.state
+        mission_ideology: mission.ideology
+        gfx
+        codename
+    }
+}
+priv fn recruitment_list(list: content.save.Fields) -> Vec<OperativeEntry> fails { content.Failure } {
+    let entries: Vec<OperativeEntry> = []
+    for at in 0..list.len() {
+        list.unnamed(at, "recruitment list must hold anonymous operative blocks")?
+        entries.push(operative_entry(list.inside(at)?)?)
+    }
+    entries
+}
+priv fn recruitment_of(items: content.save.Fields) -> Recruitment fails { content.Failure } {
+    let other_rosters: Vec<(Vec<u8>, Vec<OperativeEntry>)> = []
+    for at in 0..items.len() {
+        let key = items.key_at(at, "recruitment roster lacks its saved name")?
+        if key != b"recruitable_operatives" && key != b"recruitable_operatives_not_to_spy_master" { other_rosters.push((key.to_vec(), recruitment_list(items.inside(at)?)?)) }
+    }
+    let recruitable: Vec<OperativeEntry> = []
+    if items.block("recruitable_operatives")? is .Some(list) { recruitable = recruitment_list(list)? }
+    let not_to_spy_master: Vec<OperativeEntry> = []
+    if items.block("recruitable_operatives_not_to_spy_master")? is .Some(list) { not_to_spy_master = recruitment_list(list)? }
+    Recruitment { recruitable, not_to_spy_master, other_rosters }
+}
+priv fn cryptology_of(items: content.save.Fields) -> Cryptology fails { content.Failure } {
+    let targets: Option<Vec<CryptologyTarget>> = .None
+    if items.block("targets")? is .Some(saved) {
+        let list: Vec<CryptologyTarget> = []
+        for at in 0..saved.len() {
+            saved.unnamed(at, "cryptology targets must be anonymous blocks")?
+            let fields = saved.inside(at)?
+            let target = fields.required("target")?
+            for own in list { if own.target == target { fail content.save.invalid("duplicate cryptology target") } }
+            let decryption = fields.boolean("decryption")?
+            if decryption is .Some(false) { fail content.save.invalid("cryptology decryption explicitly saves no; native writer omits an unset flag") }
+            list.push(CryptologyTarget { target, amount: fields.decimal("amount")?, date: fields.game_date("date")?, decryption })
+        }
+        if list.len() == 0 { fail content.save.invalid("native cryptology writer omits empty target lists") }
+        targets = .Some(list)
+    }
+    let intel_source_country: Option<Vec<u8>> = .None
+    if items.block("intel_source")? is .Some(source) { intel_source_country = source.bytes("country")? }
+    Cryptology { targets, intel_source_country }
+}
+
+/// One of the lists that hold a value for each state of a network. They stand there together or not at all.
+priv fn state_list(network: content.save.Fields, key: str, has_states: bool) -> content.save.Fields from { network } fails { content.Failure } {
+    if network.block(key)? is .Some(list) { return list }
+    if has_states { fail content.save.invalid("intel network lacks $key") }
+    content.save.Fields { items: [] }
+}
+priv fn state_amounts(network: content.save.Fields, key: str, has_states: bool, why: str) -> Vec<content.parser.Decimal> fails { content.Failure } {
+    let list = state_list(network, key, has_states)?
+    let amounts: Vec<content.parser.Decimal> = []
+    for at in 0..list.len() {
+        list.unnamed(at, why)?
+        amounts.push(list.decimal_at(at)?)
+    }
+    amounts
+}
+priv fn state_numbers(network: content.save.Fields, key: str, has_states: bool, why: str) -> Vec<i32> fails { content.Failure } {
+    let list = state_list(network, key, has_states)?
+    let numbers: Vec<i32> = []
+    for at in 0..list.len() {
+        list.unnamed(at, why)?
+        numbers.push(list.int_at(at)?)
+    }
+    numbers
+}
+priv fn network_entry(items: content.save.Fields) -> IntelNetworkEntry fails { content.Failure } {
+    let target = items.required("target")?
+    let inner = items.required_block("intel_network")?
+    let has_states = inner.value("state_id")? is .Some(_)
+    if !has_states && (inner.places("strength").len() > 0 || inner.places("sub_network_id").len() > 0 || inner.places("gain").len() > 0 || inner.places("gain_breakdown").len() > 0) {
+        fail content.save.invalid("intel network parallel arrays lack state_id")
+    }
+    let state_ids = state_numbers(inner, "state_id", has_states, "intel state_id list must be anonymous")?
+    let strengths = state_amounts(inner, "strength", has_states, "intel strength list must be anonymous")?
+    let selectors = state_numbers(inner, "sub_network_id", has_states, "intel sub_network_id list must be anonymous")?
+    let gains = state_amounts(inner, "gain", has_states, "intel gain list must be anonymous")?
+    let gains_from_operatives: Vec<content.parser.Decimal> = []
+    let gains_from_adjacency: Vec<content.parser.Decimal> = []
+    let breakdown = state_list(inner, "gain_breakdown", has_states)?
+    for at in 0..breakdown.len() {
+        breakdown.unnamed(at, "intel gain_breakdown list must be anonymous")?
+        let parts = breakdown.inside(at)?
+        gains_from_operatives.push(parts.required_decimal("operatives")?)
+        gains_from_adjacency.push(parts.required_decimal("adjacencies")?)
+    }
+    let local_quiet: Vec<bool> = []
+    if inner.block("sub_network_is_quiet")? is .Some(list) {
+        for at in 0..list.len() {
+            list.unnamed(at, "intel sub_network_is_quiet list must be anonymous")?
+            local_quiet.push(content.save.boolean_of(list.items[at].value)?)
+        }
+    }
+    let count = state_ids.len()
+    if count != strengths.len() || count != selectors.len() || count != gains.len() || count != gains_from_operatives.len() { fail content.save.invalid("intel parallel arrays have different lengths") }
+    if has_states && count == 0 { fail content.save.invalid("native intel network writer omits empty state lists") }
+    let seen: Set<i32> = Set.new()
+    for id in state_ids { if !seen.insert(id) { fail content.save.invalid("duplicate intel state id in network") } }
+    let subnetworks: Vec<SavedSubnetwork> = []
+    if items.block("sub_intel_networks")? is .Some(list) {
+        for at in 0..list.len() {
+            list.unnamed(at, "intel subnetworks list must be anonymous")?
+            subnetworks.push(subnetwork(list.inside(at)?)?)
+        }
+    }
+    for selector in selectors { if selector >= 0 && selector.to_u64() >= subnetworks.len() { fail content.save.invalid("intel subnetwork selector outside saved subnetworks") } }
+    let auxiliary = content.save.intel_network_auxiliary.read(items, inner)?
+    let source: Option<content.save.intel_sources.Reference> = .None
+    if items.value("intel_source")? is .Some(value) { source = .Some(content.save.intel_sources.reference(value)?) }
+    let coverage: Option<NetworkCoverage> = .None
+    if items.block("coverage")? is .Some(fields) {
+        coverage = .Some(NetworkCoverage { core_states: fields.required_int("core_states")?, controlled_states: fields.required_int("controlled_states")?, owned_worth: fields.required_int("owned_worth")? })
+    }
+    IntelNetworkEntry {
+        auxiliary
+        target
+        source
+        coverage
+        strength_sum: items.decimal("strength_sum")?
+        strength_sum_over_cores: items.decimal("strength_sum_over_cores")?
+        state_strength_max: items.decimal("state_strength_max")?
+        state_ids
+        strengths
+        gains
+        gains_from_operatives
+        gains_from_adjacency
+        local_quiet
+        subnetworks
+        selectors
+    }
+}
+priv fn subnetwork_amount(fields: content.save.Fields, key: str) -> content.parser.Decimal fails { content.Failure } { content.save.needed(fields.decimal(key)?, "intel subnetwork lacks saved $key")? }
+priv fn subnetwork(fields: content.save.Fields) -> SavedSubnetwork fails { content.Failure } {
+    let modifiers = fields.required_block("modifiers")?
+    let strength = subnetwork_amount(fields, "strength")?
+    let gain_factor = subnetwork_amount(modifiers, "intel_network_gain_factor")?
+    SavedSubnetwork {
+        strength
+        gain_factor
+        strength_target: subnetwork_amount(fields, "sub_network_strength_target")?
+        target_from_operatives: subnetwork_amount(fields, "sub_network_strength_target_from_operatives")?
+        target_from_counterintelligence: subnetwork_amount(fields, "sub_network_strength_target_from_counterintelligence")?
+        quiet: fields.flag("sub_network_is_quiet")?
+    }
+}
+
+priv fn activity_level(fields: content.save.Fields, key: str) -> Option<content.parser.Decimal> fails { content.Failure } {
+    let .Some(inside) = fields.block(key)? else { return .None }
+    .Some(content.save.needed(inside.decimal("value")?, "strategic operative $key lacks its value")?)
+}
+priv fn strategic_operative(index: u32, fields: content.save.Fields) -> StrategicOperative fails { content.Failure } {
+    let networks: Vec<IntelNetworkEntry> = []
+    for at in fields.places("intel_network") {
+        let network = network_entry(fields.inside(at)?)?
+        for own in networks { if own.target == network.target { fail content.save.invalid("duplicate intel network target for operative index") } }
+        networks.push(network)
+    }
+    let mission_activity = activity_level(fields, "subversive_activity_level")?
+    let operation_activity = activity_level(fields, "danger_level")?
+    let trade_influence: Option<Vec<(Vec<u8>, content.parser.Decimal)>> = .None
+    if fields.block(TRADE)? is .Some(list) { trade_influence = .Some(trade_influence_of(list)?) }
+    let diplomatic_pressure: Option<Vec<SavedPressure>> = .None
+    if fields.block(PRESSURE)? is .Some(list) { diplomatic_pressure = .Some(diplomatic_pressure_of(list)?) }
+    let recent_propaganda_effort: Vec<PropagandaEffort> = []
+    if fields.block("recent_propaganda_effort")? is .Some(list) {
+        for at in 0..list.len() {
+            list.unnamed(at, "propaganda effort history entry is keyed")?
+            recent_propaganda_effort.push(propaganda_effort(list.inside(at)?)?)
+        }
+    }
+    let propaganda_weekly_drift = PropagandaEffort { stability: 0, war_support: 0 }
+    if fields.block("propaganda_weekly_drift")? is .Some(drift) { propaganda_weekly_drift = propaganda_effort(drift)? }
+    StrategicOperative { index, networks, mission_activity, operation_activity, trade_influence, diplomatic_pressure, recent_propaganda_effort, propaganda_weekly_drift }
+}
+priv fn strategic_operatives_of(items: content.save.Fields) -> std.BTreeMap<u32, StrategicOperative> fails { content.Failure } {
+    let all: std.BTreeMap<u32, StrategicOperative> = std.BTreeMap.new()
+    let saved = items.required_block("strategic_operative")?
+    for at in 0..saved.len() {
+        let index: u32 = content.save.integer(saved.key_at(at, "strategic operative lacks its numeric index key")?)?
+        content.save.insert_unique(mut all, index, strategic_operative(index, saved.inside(at)?)?, "duplicate strategic operative index")?
+    }
+    all
+}
+priv const TRADE: str = "trade_influence_modifier_of_buyers"
+priv const PRESSURE: str = "diplomatic_pressure_from_countries"
+/// A country and what is held against its name.
+priv fn influence_entry(list: content.save.Fields, at: u64, map: str) -> content.save.Fields from { list } fails { content.Failure } {
+    let why = "$map entry must hold a country and its value"
+    list.unnamed(at, why)?
+    let parts = list.inside(at)?
+    if parts.len() != 2 || parts.items[0].key is .Some(_) || parts.items[1].key is .Some(_) { fail content.save.invalid(why) }
+    if parts.scalar_at(0)?.len() == 0 { fail content.save.invalid(why) }
+    parts
+}
+priv fn trade_influence_of(list: content.save.Fields) -> Vec<(Vec<u8>, content.parser.Decimal)> fails { content.Failure } {
+    let entries: Vec<(Vec<u8>, content.parser.Decimal)> = []
+    for at in 0..list.len() {
+        let entry = influence_entry(list, at, TRADE)?
+        entries.push((entry.scalar_at(0)?.to_vec(), entry.decimal_at(1)?))
+    }
+    if entries.len() == 0 { fail content.save.invalid("native writer omits an empty $TRADE") }
+    entries
+}
+priv fn diplomatic_pressure_of(list: content.save.Fields) -> Vec<SavedPressure> fails { content.Failure } {
+    let entries: Vec<SavedPressure> = []
+    for at in 0..list.len() {
+        let entry = influence_entry(list, at, PRESSURE)?
+        let fields = entry.inside(1)?
+        entries.push(SavedPressure { country: entry.scalar_at(0)?.to_vec(), opinion: binary_amount(fields, "opinion")?, tension: binary_amount(fields, "tension")? })
+    }
+    if entries.len() == 0 { fail content.save.invalid("native writer omits an empty $PRESSURE") }
+    entries
+}
+
+priv fn subject_of(owner: [u8], target: [u8], items: content.save.Fields) -> Subject fails { content.Failure } {
+    let cancel = items.boolean("cancel")?
+    if cancel is .Some(false) { fail content.save.invalid("subject relation explicitly saves an unset cancel flag") }
+    let cancelled = cancel is .Some(_)
+    let start_date = items.game_date("start_date")?
+    let end_date = items.game_date("end_date")?
+    if cancelled == start_date is .Some(_) { fail content.save.invalid("subject relation must save start_date exactly when not cancelled") }
+    if start_date is .Some(start) && end_date is .Some(end) && start.engine_hour()? >= end.engine_hour()? { fail content.save.invalid("subject relation end_date is not after start_date") }
+    Subject {
+        roster_owner: owner.to_vec()
+        target: target.to_vec()
+        first: items.required("first")?
+        second: items.required("second")?
+        state: items.bytes("autonomy_state")?
+        autonomy_ratio: items.decimal("value")? ?? content.save.zero()
+        start_date
+        end_date
+        cancel: cancelled
+    }
+}
+priv fn diplomacy_of(owner: [u8], items: content.save.Fields) -> Diplomacy fails { content.Failure } {
+    let capitulated = items.boolean("capitulated")?
+    let capitulated_date = items.game_date("capitulated_date")?
+    let (said, dated) = (capitulated is .Some(_), capitulated_date is .Some(_))
+    if capitulated is .Some(false) || said != dated { fail content.save.invalid("capitulation flag and date must be emitted together for a true flag") }
+    let subjects: Option<Vec<Subject>> = .None
+    if items.block("active_relations")? is .Some(relations) {
+        let list: Vec<Subject> = []
+        for at in 0..relations.len() {
+            let target = relations.filled_key_at(at, "active relation lacks its country target")?
+            if relations.inside(at)?.block("puppet")? is .Some(puppet) { list.push(subject_of(owner, target, puppet)?) }
+        }
+        subjects = .Some(list)
+    }
+    let autonomy: Option<Autonomy> = .None
+    if items.block("autonomy_state")? is .Some(fields) {
+        autonomy = .Some(Autonomy {
+            progress: content.save.needed(fields.decimal("progress")?, "autonomy lacks saved progress")?
+            state: fields.required("current_state")?
+            previous: fields.bytes("prev_state")?
+            next: fields.bytes("next_state")?
+            last_modified: fields.required_date("last_modified_autonomy_date")?
+        })
+    }
+    Diplomacy {
+        subjects
+        autonomy
+        capitulated
+        capitulated_date
+        last_surrender_date: items.game_date("last_surrender_date")?
+        faction_join_date: items.game_date("faction_join_date")?
+        legitimacy: items.decimal("legitimacy")?
+        exile_host: items.bytes("hosting_our_government_in_exile")?
+        exile_army_leaders: items.int("exile_army_leaders")?
+    }
+}
+/// The flags that events set.
+pub fn parse_flags(items: content.save.Fields) -> Vec<Flag> fails { content.Failure } {
+    let list: Vec<Flag> = []
+    for at in 0..items.len() {
+        let name = items.key_at(at, "saved flag lacks its literal key")?.to_vec()
+        let fields = items.inside(at)?
+        let remaining_days: Option<i16> = fields.int("days")?
+        if remaining_days is .Some(days) && days <= 0 { fail content.save.invalid("saved flag duration must be positive when present") }
+        list.push(Flag { name, value: fields.required_int("value")?, date: fields.required_date("date")?, remaining_days })
+    }
+    list
+}
+priv fn operation_tokens_of(items: content.save.Fields) -> Vec<OperationTokens> fails { content.Failure } {
+    let list: Vec<OperationTokens> = []
+    for at in 0..items.len() {
+        let target = items.key_at(at, "operation token list lacks target country")?.to_vec()
+        for own in list { if own.target == target { fail content.save.invalid("duplicate operation-token target country") } }
+        let saved = items.inside(at)?
+        let names: Vec<Vec<u8>> = []
+        for place in 0..saved.len() {
+            saved.unnamed(place, "operation token list contains a keyed entry")?
+            names.push(saved.scalar_at(place)?.to_vec())
+        }
+        if names.len() == 0 { fail content.save.invalid("native operation-token writer omits empty target lists") }
+        list.push(OperationTokens { target, names })
+    }
+    list
+}
+priv fn operation_slots(list: content.save.Fields) -> Vec<OperationSlot> fails { content.Failure } {
+    let slots: Vec<OperationSlot> = []
+    for at in 0..list.len() {
+        list.unnamed(at, "operation slot list contains a keyed entry")?
+        let fields = list.inside(at)?
+        let operative = fields.handle("operative")?
+        let mission: Option<Vec<content.parser.Item>> = .None
+        if fields.block("mission")? is .Some(inside) { mission = .Some(inside.items.to_vec()) }
+        slots.push(OperationSlot { operative, mission })
+    }
+    if slots.len() == 0 { fail content.save.invalid("native operation writer omits empty assigned-slot lists") }
+    slots
+}
+priv fn operation_resources(list: content.save.Fields) -> Vec<OperationResource> fails { content.Failure } {
+    let resources: Vec<OperationResource> = []
+    for at in 0..list.len() {
+        let name = list.filled_key_at(at, "operation resource lacks its name")?
+        if list.items[at].value is .Block(_) {
+            if name != b"civilian_factories" { fail content.save.invalid("operation resource block is not the civilian-factory requirement") }
+            let fields = list.inside(at)?
+            let amount: i32 = fields.required_int("amount")?
+            resources.push(.Factories { amount, days: fields.required_int("days")? })
+        } else {
+            resources.push(.Equipment { archetype: name.to_vec(), amount: list.decimal_at(at)? })
+        }
+    }
+    resources
+}
+priv fn operation_equipment(fields: content.save.Fields) -> content.save.air.EquipmentPool fails { content.Failure } {
+    let allow_zero = fields.needed_flag("allow_zero_entries", "operation equipment pool lacks allow_zero_entries")?
+    let entries: Vec<content.save.air.Equipment> = []
+    let zero = false
+    for at in fields.places("equipment") {
+        let entry = fields.inside(at)?
+        let variant = entry.required_handle("id", "operation equipment entry lacks its variant")?
+        let amount = content.save.needed(entry.decimal("amount")?, "operation equipment entry lacks its amount")?
+        zero = zero || amount.raw == 0
+        entries.push(content.save.air.Equipment { variant, amount })
+    }
+    if !allow_zero && zero { fail content.save.invalid("zero operation equipment entry contradicts the pool writer's omission rule") }
+    content.save.air.EquipmentPool { entries, allow_zero }
+}
+priv fn operation_instance(definition: [u8], items: content.save.Fields) -> OperationInstance fails { content.Failure } {
+    let id = items.object_id()?
+    let target = items.required("target")?
+    let target_province: Option<u32> = items.int("target_provinces")?
+    let date = items.game_date("date")?
+    let duration: Option<i32> = items.int("duration")?
+    let phases = items.words("phases", "operation phase list contains a keyed entry")?
+    if phases is .Some(list) && list.len() == 0 { fail content.save.invalid("native operation writer omits empty phase lists") }
+    let operative_slots: Option<Vec<OperationSlot>> = .None
+    if items.block("operative_slots")? is .Some(list) { operative_slots = .Some(operation_slots(list)?) }
+    let civilian_factories = items.decimal("civilian_factories")?
+    let total = items.decimal("total")?
+    let resources: Option<Vec<OperationResource>> = .None
+    if items.block("resources")? is .Some(list) { resources = .Some(operation_resources(list)?) }
+    let equipment: Option<content.save.air.EquipmentPool> = .None
+    if items.block("equipment")? is .Some(pool) { equipment = .Some(operation_equipment(pool)?) }
+    OperationInstance {
+        definition: definition.to_vec()
+        id
+        target
+        target_province
+        date
+        duration
+        phases
+        operative_slots
+        civilian_factories
+        total
+        resources
+        equipment
+        terminal: items.flag("completed")?
+        bonus: items.flag("outcome_extra")?
+        detected: items.flag("risk_extra")?
+        effect_description: items.bytes("looted")?
+    }
+}
+priv fn operations_of(items: content.save.Fields) -> Operations fails { content.Failure } {
+    let finished: Option<Vec<content.parser.Item>> = .None
+    if items.block("finished")? is .Some(inside) { finished = .Some(inside.items.to_vec()) }
+    let running: Option<Vec<OperationInstance>> = .None
+    if items.block("running")? is .Some(saved) {
+        let instances: Vec<OperationInstance> = []
+        for at in 0..saved.len() {
+            let definition = saved.filled_key_at(at, "running operation lacks its definition name")?
+            let instance = operation_instance(definition, saved.inside(at)?)?
+            for own in instances { if own.id == instance.id { fail content.save.invalid("duplicate running operation id") } }
+            instances.push(instance)
+        }
+        if instances.len() == 0 { fail content.save.invalid("native operation writer omits empty running lists") }
+        running = .Some(instances)
+    }
+    Operations { priority: items.int("priority")?, finished, running }
+}
+
+/// The variables that scripts set, with the state of their random numbers.
+pub fn parse_variables(items: content.save.Fields) -> Variables fails { content.Failure } {
+    let entries: Vec<Variable> = []
+    let seed: Option<u32> = .None
+    let reserved_entries: u64 = 0
+    for at in 0..items.len() {
+        let name = items.key_at(at, "saved variable lacks a literal key")?
+        if name != b"random" {
+            entries.push(Variable { name: name.to_vec(), value: items.decimal_at(at)? })
+        } else if items.items[at].value.items() is .Some(inside) {
+            let words = content.save.Fields { items: inside }
+            if words.len() != 2 || words.items[0].key is .Some(_) || words.items[1].key is .Some(_) { fail content.save.invalid("variable random metadata requires two unsigned words") }
+            let _: u32 = words.int_at(0)?
+            let second: u32 = words.int_at(1)?
+            if seed is .Some(_) { fail content.save.invalid("duplicate variable random metadata") }
+            seed = .Some(second)
+        } else {
+            reserved_entries += 1
+        }
+    }
+    Variables { entries, seed, reserved_entries }
+}
+priv fn variables_of(items: content.save.Fields) -> Option<Variables> fails { content.Failure } {
+    if items.block("variables")? is .Some(inside) { .Some(parse_variables(inside)?) } else { .None }
+}
+
+priv fn incoming_actions_of(items: content.save.Fields) -> Vec<IncomingAction> fails { content.Failure } {
+    let actions: Vec<IncomingAction> = []
+    for at in 0..items.len() {
+        let ordinal: u32 = content.save.integer(items.key_at(at, "incoming diplomatic action lacks its native index key")?)?
+        let saved = items.inside(at)?
+        let id = saved.object_id()?
+        let body: Option<u64> = .None
+        for place in 0..saved.len() {
+            if saved.items[place].has_key(b"id") { continue }
+            if body is .Some(_) { fail content.save.invalid("incoming diplomatic action carries more than one action body") }
+            body = .Some(place)
+        }
+        let place = content.save.needed(body, "incoming diplomatic action lacks its action body")?
+        let kind = saved.key_at(place, "incoming diplomatic action body lacks its definition name")?.to_vec()
+        let fields = saved.inside(place)?
+        actions.push(IncomingAction {
+            ordinal
+            id
+            kind
+            action_type: fields.required_int("type")?
+            initiator_matters: fields.boolean("initiator_matters")?
+            actor: fields.required("actor")?
+            original_actor: fields.required("original_actor")?
+            recipient: fields.required("recipient")?
+            original_recipient: fields.required("original_recipient")?
+            date: fields.required_date("date")?
+            last_command_date: fields.required_date("last_command_date")?
+        })
+    }
+    for at in 1..actions.len() { if actions[at - 1].ordinal >= actions[at].ordinal { fail content.save.invalid("incoming diplomatic action indices are not strictly increasing") } }
+    actions
+}
+
+priv fn country_intel(tag: [u8], items: content.save.Fields) -> Country fails { content.Failure } {
+    let sources: Option<content.save.intel_sources.Sources> = .None
+    if items.value("intel")? is .Some(value) { sources = .Some(content.save.intel_sources.parse(value)?) }
+    let radar_source = content.save.intel_sources.owner_reference(items, "radar")?
+    let token_source = content.save.intel_sources.owner_reference(items, "tokens")?
+    let agency: Option<Agency> = .None
+    if items.block("intelligence_agency")? is .Some(inside) { agency = .Some(agency_of(inside)?) }
+    let diplomacy: Option<Diplomacy> = .None
+    if items.block("diplomacy")? is .Some(inside) { diplomacy = .Some(diplomacy_of(tag, inside)?) }
+    let flags: Option<Vec<Flag>> = .None
+    if items.block("flags")? is .Some(inside) { flags = .Some(parse_flags(inside)?) }
+    let variables = variables_of(items)?
+    let incoming_actions: Option<Vec<IncomingAction>> = .None
+    if items.block("incoming_diplomatic_action")? is .Some(inside) { incoming_actions = .Some(incoming_actions_of(inside)?) }
+    let operation_tokens: Option<OperationTokenManager> = .None
+    if items.block("tokens")? is .Some(tokens) {
+        let assets: Option<Vec<OperationTokens>> = .None
+        if tokens.block("operation_assets")? is .Some(inside) { assets = .Some(operation_tokens_of(inside)?) }
+        operation_tokens = .Some(OperationTokenManager { operation_assets: assets })
+    }
+    let operations: Option<Operations> = .None
+    if items.block("operations")? is .Some(inside) { operations = .Some(operations_of(inside)?) }
+    Country { sources, radar_source, token_source, agency, diplomacy, flags, variables, operation_tokens, incoming_actions, operations }
+}
+pub fn read(root: content.save.Fields, countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    let global_variables = variables_of(root)?
+    let state_variables: Option<std.BTreeMap<u32, Option<Variables>>> = .None
+    if root.block("states")? is .Some(saved) {
+        let states: std.BTreeMap<u32, Option<Variables>> = std.BTreeMap.new()
+        for at in 0..saved.len() {
+            let id: u32 = content.save.integer(saved.key_at(at, "intel state lacks its numeric key")?)?
+            content.save.insert_unique(mut states, id, variables_of(saved.inside(at)?)?, "duplicate state id in intel save pack")?
+        }
+        state_variables = .Some(states)
+    }
+    countries.require()?
+    let held: std.BTreeMap<Vec<u8>, Country> = std.BTreeMap.new()
+    for index in 0..countries.len() {
+        let tag = content.save.filled_key(countries.at(index), "intel country lacks tag")?
+        content.save.insert_unique(mut held, tag.to_vec(), country_intel(tag, content.save.block_of(countries.at(index).value)?)?, "duplicate country tag in intel save pack")?
+    }
+    let strategic_operatives: Option<std.BTreeMap<u32, StrategicOperative>> = .None
+    if root.block("strategic_operatives")? is .Some(inside) { strategic_operatives = .Some(strategic_operatives_of(inside)?) }
+    Pack { countries: held, global_variables, state_variables, strategic_operatives }
+}

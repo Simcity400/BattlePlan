@@ -19,4 +19,40 @@ pub struct ThreatSource {
     pub extra_keys: Vec<Vec<u8>>
 }
 
-pub fn parse(items: [content.parser.Item]) -> Pack fails { content.Failure } { sys.missing() }
+pub fn parse(items: [content.parser.Item]) -> Pack fails { content.Failure } {
+    let root = content.save.Fields { items }
+    let speed: Option<i32> = .None
+    if root.value("speed")? is .Some(value) {
+        let word = content.save.scalar(value)?
+        if word == b"yes" || word == b"no" { fail content.save.invalid("saved speed is a boolean, not an integer index") }
+        speed = .Some(content.save.integer(word)?)
+    }
+    let threat_sources: Option<Vec<ThreatSource>> = .None
+    if root.block("threat")? is .Some(threats) {
+        let sources: Vec<ThreatSource> = []
+        for at in 0..threats.len() {
+            if !threats.items[at].has_key(b"threat") { fail content.save.invalid("world threat block holds a non-threat entry") }
+            sources.push(threat_source(threats.inside(at)?, content.save.ordinal(sources.len(), "saved threat source count exceeds u32")?)?)
+        }
+        threat_sources = .Some(sources)
+    }
+    Pack { speed, threat_sources }
+}
+priv fn threat_source(fields: content.save.Fields, ordinal: u32) -> ThreatSource fails { content.Failure } {
+    let extra_keys: Vec<Vec<u8>> = []
+    for item in fields.items {
+        let known = item.key is .None || item.has_key(b"tag") || item.has_key(b"target") || item.has_key(b"threat") || item.has_key(b"final_threat") || item.has_key(b"daily") || item.has_key(b"date") || item.has_key(b"label")
+        if !known && item.key is .Some(key) { extra_keys.push(key.clone()) }
+    }
+    ThreatSource {
+        ordinal
+        tag: fields.bytes("tag")?
+        target: fields.bytes("target")?
+        threat: fields.required_decimal("threat")?
+        final_threat: fields.required_decimal("final_threat")?
+        daily: fields.required_decimal("daily")?
+        date: fields.required_date("date")?
+        label: fields.bytes("label")?
+        extra_keys
+    }
+}

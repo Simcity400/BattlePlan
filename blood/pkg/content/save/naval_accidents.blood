@@ -11,3 +11,34 @@ pub struct Report {
     pub countries: Vec<Vec<u8>>
     pub expire_date: content.parser.GameDate
 }
+
+pub fn read(countries: content.save.countries.CountriesView) -> std.BTreeMap<Vec<u8>, Vec<Report>> fails { content.Failure } {
+    let all: std.BTreeMap<Vec<u8>, Vec<Report>> = std.BTreeMap.new()
+    for index in 0..countries.len() {
+        let tag = content.save.any_key(countries.at(index), "naval incident country has no tag")?.to_vec()
+        let reports: Vec<Report> = []
+        if content.save.block_of(countries.at(index).value)?.block("strategic_navy")? is .Some(navy) {
+            let ordinals: [u32; 2] = [0, 0]
+            for at in 0..navy.len() {
+                let mine = navy.items[at].has_key(b"mine_report")
+                if !mine && !navy.items[at].has_key(b"naval_accident") { continue }
+                let kind: u64 = if mine { 1 } else { 0 }
+                let fields = navy.inside(at)?
+                let tags: Vec<Vec<u8>> = []
+                for place in fields.places("country") { tags.push(fields.scalar_at(place)?.to_vec()) }
+                if tags.len() != kind + 1 { fail content.save.invalid("naval incident country-key count differs from serializer") }
+                let ordinal = ordinals[kind]
+                if ordinal == std.u32.MAX { fail content.save.invalid("naval incident ordinal overflow") }
+                ordinals[kind] = ordinal + 1
+                let area: u32 = fields.required_int("region")?
+                let equipment = fields.required_handle("equipment", "naval incident equipment missing")?
+                let ship = fields.required_handle("ship", "naval incident ship missing")?
+                let sunk = fields.flag("is_sunk")?
+                let expiry = content.save.needed(fields.bytes("to_discard_date")?, "naval incident expiry date missing")?
+                reports.push(Report { kind: kind.to_u8(), ordinal, r#region: area, equipment, ship, sunk, countries: tags, expire_date: content.parser.GameDate.parse(expiry)? })
+            }
+        }
+        content.save.insert_unique(mut all, tag, reports, "duplicate naval incident country tag")?
+    }
+    all
+}

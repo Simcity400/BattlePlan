@@ -44,4 +44,112 @@ pub struct Source {
     pub values: Vec<Keyed>
 }
 
-pub fn parse(value: content.parser.Value) -> Sources fails { content.Failure } { sys.missing() }
+pub fn reference(value: content.parser.Value) -> Reference fails { content.Failure } {
+    let fields = content.save.block_of(value)?
+    let country = fields.bytes("country")?
+    let pool: i32 = fields.int("pool")? ?? 0
+    let id: Option<i32> = fields.int("id")?
+    let id = content.save.needed(id, "intel source reference lacks id")?
+    let discriminant: Option<i32> = fields.int("discriminant")?
+    Reference { country, pool, id, discriminant: content.save.needed(discriminant, "intel source reference lacks discriminant")?.to_u32() }
+}
+pub fn owner_reference(fields: content.save.Fields, holder: str) -> Option<Reference> fails { content.Failure } {
+    let .Some(inside) = fields.block(holder)? else { return .None }
+    if inside.value("intel_source")? is .Some(value) { .Some(reference(value)?) } else { .None }
+}
+
+/// Civilian, army, navy and air intelligence.
+priv fn lanes(value: content.parser.Value) -> [i64; 4] fails { content.Failure } {
+    let fields = content.save.block_of(value)?
+    let values: [i64; 4] = [lane(fields, "civilian")?, lane(fields, "army")?, lane(fields, "navy")?, lane(fields, "airforce")?]
+    for item in fields.items {
+        if !item.has_key(b"civilian") && !item.has_key(b"army") && !item.has_key(b"navy") && !item.has_key(b"airforce") { fail content.save.invalid("intel source has an unknown lane") }
+    }
+    values
+}
+priv fn lane(fields: content.save.Fields, name: str) -> i64 fails { content.Failure } { if fields.decimal(name)? is .Some(amount) { amount.raw } else { 0 } }
+
+priv fn list(fields: content.save.Fields, name: str) -> content.save.Fields from { fields } fails { content.Failure } { fields.block(name)? ?? content.save.Fields { items: [] } }
+priv fn dense(fields: content.save.Fields, name: str) -> Vec<[i64; 4]> fails { content.Failure } {
+    let saved = list(fields, name)?
+    let all: Vec<[i64; 4]> = []
+    for at in 0..saved.len() {
+        saved.unnamed(at, "intel dense source list has a keyed occurrence")?
+        all.push(lanes(saved.items[at].value)?)
+    }
+    all
+}
+/// Values by the country they are about: as `key = { .. }` or as pairs without a name.
+priv fn keyed(items: content.save.Fields, named: bool) -> Vec<Keyed> fails { content.Failure } {
+    let all: Vec<Keyed> = []
+    for at in 0..items.len() {
+        if named {
+            let target: i32 = content.save.integer(items.key_at(at, "intel source target lacks numeric key")?)?
+            all.push(Keyed { target, values: lanes(items.items[at].value)? })
+        } else {
+            items.unnamed(at, "intel contribution occurrence must be anonymous")?
+            let pair = items.inside(at)?
+            if pair.len() != 2 || pair.items[0].key is .Some(_) || pair.items[1].key is .Some(_) { fail content.save.invalid("intel contribution needs a target and four-lane block") }
+            let target: i32 = pair.int_at(0)?
+            all.push(Keyed { target, values: lanes(pair.items[1].value)? })
+        }
+    }
+    all
+}
+priv fn contributions(fields: content.save.Fields, name: str) -> Vec<Vec<Keyed>> fails { content.Failure } {
+    let saved = list(fields, name)?
+    let pools: Vec<Vec<Keyed>> = []
+    for at in 0..saved.len() {
+        saved.unnamed(at, "intel contribution pool must be positional")?
+        pools.push(keyed(saved.inside(at)?, false)?)
+    }
+    pools
+}
+priv fn static_pool(fields: content.save.Fields) -> StaticPool fails { content.Failure } {
+    let next_id: i32 = fields.int("id")? ?? 0
+    let sources: Vec<Source> = []
+    let saved = list(fields, "intel")?
+    for at in 0..saved.len() {
+        saved.unnamed(at, "static intel source must be positional")?
+        let source = saved.inside(at)?
+        let id: Option<i32> = source.int("id")?
+        let id = content.save.needed(id, "static intel source lacks id")?
+        let removed = source.flag("remove")?
+        sources.push(Source { id, removed, values: keyed(list(source, "intel")?, true)? })
+    }
+    StaticPool { next_id, sources }
+}
+pub fn parse(value: content.parser.Value) -> Sources fails { content.Failure } {
+    let fields = content.save.block_of(value)?
+    let allied = dense(fields, "intel_from_allies")?
+    let cryptology = dense(fields, "intel_from_encryption_decryption")?
+    let kind: Option<i32> = fields.int("discriminant")?
+    let cheat: Option<Reference> = .None
+    if fields.value("cheat")? is .Some(own) { cheat = .Some(reference(own)?) }
+    let from_static = contributions(fields, "intel_from_static_pools")?
+    let from_dynamic = contributions(fields, "intel_from_dynamic_pools")?
+    let from_day_before = contributions(fields, "intel_from_dynamic_pools_prev_day")?
+    let statics: Vec<StaticPool> = []
+    let static_pools = list(fields, "static_intel_pools")?
+    for at in 0..static_pools.len() {
+        static_pools.unnamed(at, "static intel pool must be positional")?
+        statics.push(static_pool(static_pools.inside(at)?)?)
+    }
+    let dynamics: Vec<DynamicPool> = []
+    let dynamic_pools = list(fields, "dynamic_intel_pools")?
+    for at in 0..dynamic_pools.len() {
+        dynamic_pools.unnamed(at, "dynamic intel pool must be positional")?
+        let pool = dynamic_pools.inside(at)?
+        let pending = keyed(list(pool, "accumulator")?, false)?
+        dynamics.push(DynamicPool { pending, accumulated: keyed(list(pool, "values")?, false)? })
+    }
+    Sources {
+        allied
+        cryptology
+        contributions: [from_static, from_dynamic, from_day_before]
+        statics
+        dynamics
+        discriminant: if kind is .Some(kind) { .Some(kind.to_u32()) } else { .None }
+        cheat
+    }
+}

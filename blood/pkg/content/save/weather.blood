@@ -30,4 +30,64 @@ pub struct Region {
     pub active_modifiers: Option<Vec<i64>>
 }
 
-pub fn parse(items: [content.parser.Item]) -> Pack fails { content.Failure } { sys.missing() }
+priv fn slot(entries: content.save.Fields, at: u64) -> u32 fails { content.Failure } { content.save.integer(entries.key_at(at, "weather save entry has no numeric slot key")?)? }
+
+pub fn parse(items: [content.parser.Item]) -> Pack fails { content.Failure } {
+    let root = content.save.Fields { items }
+    let .Some(weather) = root.block("weather")? else { return Pack { present: false, provinces: .None, regions: .None } }
+    let provinces: Option<Vec<Province>> = .None
+    if weather.block("provinces")? is .Some(entries) {
+        let list: Vec<Province> = []
+        for at in 0..entries.len() {
+            let fields = entries.inside(at)?
+            list.push(Province {
+                slot: slot(entries, at)?
+                province: fields.int("province")?
+                snow: fields.decimal("snow")?
+                temperature: fields.decimal("temperature")?
+                mud: fields.boolean("mud")?
+                custom_modifiers: custom_modifiers(fields)?
+            })
+        }
+        provinces = .Some(list)
+    }
+    let areas: Option<Vec<Region>> = .None
+    if weather.block("regions")? is .Some(entries) {
+        let list: Vec<Region> = []
+        for at in 0..entries.len() {
+            let fields = entries.inside(at)?
+            list.push(Region {
+                slot: slot(entries, at)?
+                r#region: fields.int("region")?
+                rain_light: fields.boolean("rain_light")?
+                rain_heavy: fields.boolean("rain_heavy")?
+                snow: fields.boolean("snow")?
+                blizzard: fields.boolean("blizzard")?
+                sandstorm: fields.boolean("sandstorm")?
+                arctic_water: fields.boolean("arctic_water")?
+                active_modifiers: active_modifiers(fields)?
+            })
+        }
+        areas = .Some(list)
+    }
+    Pack { present: true, provinces, regions: areas }
+}
+priv fn custom_modifiers(fields: content.save.Fields) -> Option<Vec<(str, i64)>> fails { content.Failure } {
+    let .Some(saved) = fields.block("custom_modifiers")? else { return .None }
+    let list: Vec<(str, i64)> = []
+    for at in 0..saved.len() {
+        let name = std.text.from_utf8_slice(saved.key_at(at, "weather custom modifier has no name")?) catch { std.Malformed {} => fail content.save.invalid("weather custom modifier name is not UTF-8") }
+        let amount: i64 = saved.int_at(at)?
+        list.push((name, amount))
+    }
+    .Some(list)
+}
+priv fn active_modifiers(fields: content.save.Fields) -> Option<Vec<i64>> fails { content.Failure } {
+    let .Some(saved) = fields.block("active_modifiers")? else { return .None }
+    let list: Vec<i64> = []
+    for at in 0..saved.len() {
+        saved.unnamed(at, "weather active modifier list holds a keyed entry")?
+        list.push(saved.int_at(at)?)
+    }
+    .Some(list)
+}

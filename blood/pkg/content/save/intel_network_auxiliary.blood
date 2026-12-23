@@ -30,3 +30,92 @@ pub struct Subnetwork {
     pub states: Vec<(i32, content.parser.Decimal)>
     pub core_states: Vec<i32>
 }
+
+priv fn list(items: content.save.Fields, key: str) -> content.save.Fields from { items } fails { content.Failure } { items.block(key)? ?? content.save.Fields { items: [] } }
+priv fn integers<T: content.save.Whole>(items: content.save.Fields, key: str) -> Vec<T> fails { content.Failure } {
+    let saved = list(items, key)?
+    let all: Vec<T> = []
+    for at in 0..saved.len() {
+        saved.unnamed(at, "network auxiliary integer list must be anonymous")?
+        all.push(saved.int_at(at)?)
+    }
+    all
+}
+priv fn coverage(items: content.save.Fields, key: str) -> Option<[i32; 3]> fails { content.Failure } {
+    let .Some(fields) = items.block(key)? else { return .None }
+    let core: i32 = fields.required_int("core_states")?
+    let controlled: i32 = fields.required_int("controlled_states")?
+    let worth: i32 = fields.required_int("owned_worth")?
+    .Some([core, controlled, worth])
+}
+priv fn records(items: content.save.Fields, key: str) -> Vec<Record> fails { content.Failure } {
+    let saved = list(items, key)?
+    let all: Vec<Record> = []
+    for at in 0..saved.len() {
+        saved.unnamed(at, "network occupied-country record must be anonymous")?
+        let pair = saved.inside(at)?
+        if pair.len() != 2 { fail content.save.invalid("network occupied-country record must hold a country and its operands") }
+        if pair.items[0].key is .Some(_) || pair.items[1].key is .Some(_) { fail content.save.invalid("network occupied-country record country and operands must be anonymous") }
+        let operands = pair.inside(1)?
+        let fields: std.BTreeMap<Vec<u8>, content.parser.Decimal> = std.BTreeMap.new()
+        for place in 0..operands.len() {
+            let name = operands.key_at(place, "network record operand lacks key")?.to_vec()
+            content.save.insert_unique(mut fields, name, operands.decimal_at(place)?, "duplicate network record operand")?
+        }
+        all.push(Record { country: pair.scalar_at(0)?.to_vec(), fields })
+    }
+    all
+}
+priv fn is_pair(items: content.save.Fields) -> bool { items.len() == 2 && items.items[0].key is .None && items.items[1].key is .None }
+
+priv fn subnetwork(fields: content.save.Fields) -> Subnetwork fails { content.Failure } {
+    let modifiers = list(fields, "modifiers")?
+    let covered = coverage(fields, "coverage_stats")?
+    let coverable = coverage(fields, "total_coverable")?
+    let aggregates: [Option<content.parser.Decimal>; 3] = [fields.decimal("strength_sum")?, fields.decimal("strength_sum_over_cores")?, fields.decimal("national_coverage")?]
+    let detection: [Option<content.parser.Decimal>; 2] = [modifiers.decimal("own_operative_detection_chance")?, modifiers.decimal("own_operative_detection_chance_factor")?]
+    let held = records(fields, "coverage_per_occupied")?
+    let core_states: Vec<i32> = integers(fields, "core_states")?
+    let operatives: Vec<u64> = []
+    let saved = list(fields, "operatives")?
+    for at in 0..saved.len() {
+        saved.unnamed(at, "subnetwork operative occurrence must be anonymous")?
+        operatives.push(content.save.null_permitted_handle(saved.items[at].value)?)
+    }
+    let states: Vec<(i32, content.parser.Decimal)> = []
+    let saved_states = list(fields, "states")?
+    for at in 0..saved_states.len() {
+        let pair = saved_states.inside(at)?
+        if !is_pair(pair) { fail content.save.invalid("subnetwork state occurrence must contain state and strength") }
+        let state: i32 = pair.int_at(0)?
+        states.push((state, pair.decimal_at(1)?))
+    }
+    Subnetwork { coverage: covered, coverable, aggregates, detection, records: held, operatives, states, core_states }
+}
+/// `items` is the network's entry, `local` the block with its states.
+pub fn read(items: content.save.Fields, local: content.save.Fields) -> Network fails { content.Failure } {
+    let ends: Vec<u64> = integers(local, "edges")?
+    if ends.len() % 2 != 0 { fail content.save.invalid("network edges have an unmatched endpoint") }
+    let vertices: Option<u32> = local.int("vertices")?
+    let edges: Vec<(u64, u64)> = []
+    for at in 0..ends.len() / 2 { edges.push((ends[at * 2], ends[at * 2 + 1])) }
+    let depth: Vec<i32> = integers(local, "depth")?
+    let subnetwork_count: Option<i32> = local.int("sub_network_count")?
+    let previous_max_depth: Option<i32> = local.int("prev_max_depth")?
+    let previous_sources: Vec<i32> = integers(local, "prev_gain_sources")?
+    let held = records(items, "max_coverage_by_occupied_tag")?
+    let operatives: Vec<(u64, i32)> = []
+    let saved = list(items, "operatives")?
+    for at in 0..saved.len() {
+        saved.unnamed(at, "network operative occurrence must be anonymous")?
+        let pair = saved.inside(at)?
+        if !is_pair(pair) { fail content.save.invalid("network operative occurrence must contain reference and state") }
+        let operative = content.save.null_permitted_handle(pair.items[0].value)?
+        let state: i32 = pair.int_at(1)?
+        operatives.push((operative, state))
+    }
+    let subnetworks: Vec<Subnetwork> = []
+    let saved_networks = list(items, "sub_intel_networks")?
+    for at in 0..saved_networks.len() { subnetworks.push(subnetwork(saved_networks.inside(at)?)?) }
+    Network { vertices, edges, depth, subnetwork_count, previous_max_depth, previous_sources, operatives, records: held, subnetworks }
+}
