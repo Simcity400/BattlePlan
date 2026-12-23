@@ -56,6 +56,11 @@ kind = "vectors"
 part = "folders"
 what = "the app's folders from 13 forms of path; 132 lines on Windows, 133 on Linux with Rust's folder code built for Linux"
 
+[[case]]
+kind = "vectors"
+part = "constants"
+what = "every public constant of the Rust crates, by constants.py; 466 lines"
+
 [[allowed]]
 where = "game.model.naval_battle: fleet names and reasons with letters beyond ASCII"
 why = "naval_battle.rs escape_field writes each byte of a letter as a letter of its own, so the Rust app shows such names broken. We keep the letters. No case shows it, because the drawn names are ASCII; a test of game.model does."
