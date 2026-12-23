@@ -11,8 +11,9 @@ use crate::components::{Availability, MenuItem};
 use crate::icons::Icon;
 use crate::menu::{Menu, build};
 
-pub(crate) const CHANGE_FLEET: &str = "Choose A Fleet";
-pub(crate) const ADD_ALLY: &str = "Add An Ally";
+pub const CHANGE_FLEET: &str = "Choose A Fleet";
+pub const ADD_ALLY: &str = "Add An Ally";
+pub const STARTING_NAVIES: &str = "Starting Navies";
 pub(crate) const TYPICAL: &str = "Typical Enemies";
 pub(crate) const NO_FLEET: &str = "No Fleet";
 
@@ -232,8 +233,7 @@ fn recorded_fleets(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, id: Id, a
     });
     let label = format!("Use {} {}", chosen.len(), if chosen.len() == 1 { "Task Force" } else { "Task Forces" });
     if m.button_as(id.with("use fleets"), crate::components::Kind::Primary, crate::components::Size::Small, None, &label, !chosen.is_empty()).clicked() {
-        let at = ally.then_some(desk.setup.sides[side].nations.len());
-        desk.send(SimulatorEvent::TakeFleets { side: u8::from(side == 1), at, ids: std::mem::take(&mut chosen) });
+        desk.send(SimulatorEvent::TakeFleets { side: u8::from(side == 1), ally, ids: std::mem::take(&mut chosen) });
         m.scope.close();
     }
     ctx.data_mut(|data| data.insert_temp(chosen_id, chosen));
@@ -267,7 +267,7 @@ fn choose(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, id: Id) {
     if desk.playhead.is_some() {
         let from_id = id.with("recorded");
         let recorded = ctx.data(|data| data.get_temp::<bool>(from_id)).unwrap_or(true);
-        if let Some(at) = m.segments(from_id.with("kind"), &build::Segments::new("Fleets From", &["This Recording", "Starting Navies"], Some(usize::from(!recorded))).full()) {
+        if let Some(at) = m.segments(from_id.with("kind"), &build::Segments::new("Fleets From", &["This Recording", STARTING_NAVIES], Some(usize::from(!recorded))).full()) {
             ctx.data_mut(|data| data.insert_temp(from_id, at == 0));
         }
         if recorded {
@@ -287,14 +287,13 @@ fn choose(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, id: Id) {
                     m.scope.close();
                 }
             }
-            m.caption("Starting Navies");
+            m.caption(STARTING_NAVIES);
         }
         for country in navies {
             let flag = parts::art(country.flag.as_deref(), &country.tag);
             let item = MenuItem { flag, ..MenuItem::new(&country.name) };
             if m.item_as(id.with(("country", country.tag.as_str())), &item).clicked() {
-                let at = ally.then_some(desk.setup.sides[side].nations.len());
-                desk.send(SimulatorEvent::Country { side: number, at, tag: country.tag.clone(), year });
+                desk.send(SimulatorEvent::Country { side: number, ally, tag: country.tag.clone(), year });
                 m.scope.close();
             }
         }

@@ -29,6 +29,7 @@ use crate::menu::{Menu, build};
 pub use board::{COMPARE_THIS, NOBODY_LOOKING, NOT_DRAWN, PLAY, SEND_PATROLS, SOME_LEFT_OUT, START_IN_BATTLE, WHOLE_ENCOUNTER};
 pub use compare::ALIKE;
 pub use search::{FIND, FLEETS_TO_TRY, USE_FLEET};
+pub use side::{ADD_ALLY, CHANGE_FLEET, STARTING_NAVIES};
 
 pub const UNDO: &str = "Undo";
 pub(crate) const REDO: &str = "Redo";

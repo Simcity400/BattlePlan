@@ -8,7 +8,7 @@ use std::process::Command;
 use app_shell::chrome::NAVAL_SIMULATOR;
 use app_state::simulator::{Panel, Tab};
 use app_ui::menu::controls::INCREASE;
-use app_ui::simulator::{ALIKE, BATTLE_NAME, COMPARE_THIS, COPY_BATTLE, COULD_NOT_READ, FIND, FLEETS_TO_TRY, NOBODY_LOOKING, NOT_DRAWN, PASTE_CODE, PLAY, RECORDED_BATTLES, SAVE, SAVED, SEND_PATROLS, SHARE, SOME_LEFT_OUT, START_IN_BATTLE, UNDO, USE_CODE, USE_FLEET, WHOLE_ENCOUNTER};
+use app_ui::simulator::{ADD_ALLY, ALIKE, BATTLE_NAME, CHANGE_FLEET, COMPARE_THIS, COPY_BATTLE, COULD_NOT_READ, FIND, FLEETS_TO_TRY, NOBODY_LOOKING, NOT_DRAWN, PASTE_CODE, PLAY, RECORDED_BATTLES, SAVE, SAVED, SEND_PATROLS, SHARE, SOME_LEFT_OUT, START_IN_BATTLE, STARTING_NAVIES, UNDO, USE_CODE, USE_FLEET, WHOLE_ENCOUNTER};
 use serde_json::{Value, json};
 
 const FIGHT: &str = "InBattle";
@@ -1105,6 +1105,21 @@ fn the_page_fights_edits_undoes_saves_and_shares_a_battle_and_keeps_it_through_a
     assert!(shows(&pasted, "Rover Count") && !shows(&pasted, "Anvil Count"), "the pasted battle replaces the one on screen: {pasted:?}");
     let said = page.notices("copied");
     assert!(said.len() == 1 && said[0].starts_with("Copied"), "copying the battle says so and nothing else: {said:?}");
+}
+
+#[test]
+fn an_ally_without_an_admiral_does_not_fight_under_the_host() {
+    let bench = Bench::with("sim-ally", vec![navy::no_admiral_mod()]);
+    let page = Page::new(&bench);
+    let mut battle = versus(&[(BATTLESHIP, 2)], &[(BATTLESHIP, 2)]);
+    battle["sides"][0]["commander"] = json!({ "name": "Marsk", "level": 3, "attack": 3, "defence": 3, "maneuvering": 3, "coordination": 3 });
+    let code = bench.code(&bench.file("battle", &json!({ "Battle": battle })))["code"].as_str().unwrap().to_owned();
+    let choose = format!("{CHANGE_FLEET}: {OWN_NAME}");
+    let joined = on(&format!("{OWN_NAME} +1"), Panel::Forces);
+    page.play([pasted(&code), pressed(&choose), pressed(ADD_ALLY), pressed(STARTING_NAVIES), pressed(RIVAL_NAME), pressed(&joined), pressed(RIVAL_NAME), pressed("Condition")].concat());
+    let seen = page.read("end");
+    let led = seen["accessibility"].as_array().unwrap().iter().find(|node| node["label"] == "Task Force Admiral").map(|node| node["value"].clone());
+    assert_eq!(led, Some(json!("No Admiral")), "the ally's ships have no admiral, not the host's: {:?}", page.labels("end"));
 }
 
 #[test]

@@ -181,18 +181,18 @@ impl super::Shell {
                     move |why| told(SimulatorEvent::Read { token, result: Err(why) }),
                 );
             }
-            SimulatorEffect::Sail { token, side, at, tag, year } => {
+            SimulatorEffect::Sail { token, side, ally, tag, year } => {
                 let Some(bench) = self.simulator.held() else {
-                    queue.push_back(AppEvent::Simulator(SimulatorEvent::Sailed { token, side, at, result: Err(NOT_LOADED.into()) }));
+                    queue.push_back(AppEvent::Simulator(SimulatorEvent::Sailed { token, side, ally, result: Err(NOT_LOADED.into()) }));
                     return;
                 };
                 self.pool.run_named(
                     "reading a navy".into(),
                     move || {
                         let result = bench.lab.navy(&tag, year).map(Box::new).map_err(|error| error.to_string());
-                        told(SimulatorEvent::Sailed { token, side, at, result })
+                        told(SimulatorEvent::Sailed { token, side, ally, result })
                     },
-                    move |why| told(SimulatorEvent::Sailed { token, side, at, result: Err(why) }),
+                    move |why| told(SimulatorEvent::Sailed { token, side, ally, result: Err(why) }),
                 );
             }
             SimulatorEffect::List { token, branch, hour } => {
@@ -209,7 +209,7 @@ impl super::Shell {
                     move |why| told(SimulatorEvent::Listed { token, result: Err(why) }),
                 );
             }
-            SimulatorEffect::TakeFleets { token, side, at, ids, branch, hour } => {
+            SimulatorEffect::TakeFleets { token, side, ally, ids, branch, hour } => {
                 let reader = self.simulated_reader();
                 let Some(bench) = self.simulator.held() else {
                     queue.push_back(AppEvent::Simulator(SimulatorEvent::Taken { token, result: Err(NOT_LOADED.into()) }));
@@ -221,7 +221,7 @@ impl super::Shell {
                         let read = from_recording(reader.as_deref(), branch, |source| naval_record::side(source, hour, &ids)).flatten();
                         let result = read.map(|mut held| {
                             bench.lab.settle_side(&mut held, &Default::default());
-                            Taken::Fleets { side, at, held: Box::new(held) }
+                            Taken::Fleets { side, ally, held: Box::new(held) }
                         });
                         told(SimulatorEvent::Taken { token, result })
                     },
