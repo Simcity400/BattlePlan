@@ -5,7 +5,7 @@ namespace parity_x5
 struct Failure { text: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, sys.maths.C, codec.webp.Library } {
+    provide { std.sys.Host, sys.maths.C, sys.maths.C64, codec.webp.Library } {
         let args = std.os.args()
         if args.len() != 2 {
             std.sys.Stdio.eprintln("usage: X5 CASES OUT")
@@ -23,7 +23,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C, codec.webp.Library } fails { Failure } {
+priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C, sys.maths.C64, codec.webp.Library } fails { Failure } {
     let lines = (std.sys.Fs.read_text(cases) catch { _ => fail Failure { text: "cannot read $cases" } }).lines()
     let said = std.bytes.Bytes.new()
     for index in 0..lines.len() {
@@ -41,7 +41,7 @@ priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C, codec.
     std.sys.Fs.write(out, said.into_vec()) catch { _ => fail Failure { text: "cannot write $out" } }
 }
 
-priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.maths.C, codec.webp.Library } fails { codec.Refused, Failure } {
+priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.maths.C, sys.maths.C64, codec.webp.Library } fails { codec.Refused, Failure } {
     match kind {
         "lz4" => file(codec.lz4.compress(bytes))
         "png" => read_png(bytes, options)?
@@ -51,6 +51,13 @@ priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.
         "inflate" => inflate(bytes, options)
         "gif" => write_gif(bytes, options)?
         "webp" => write_webp(bytes, options)?
+        "wave" => pcm(codec.sound.decode_wave(bytes) catch { refusal => fail codec.Refused { why: refusal.text() } })
+        "ogg" => pcm(codec.sound.decode_ogg(move bytes)?)
+        "probe" => {
+            codec.sound.check_ogg(move bytes)?
+            "sound"
+        }
+        "stream" => stream(move bytes)?
         _ => fail Failure { text: "no such kind: $kind" }
     }
 }
@@ -215,4 +222,38 @@ priv fn read_jpeg(bytes: [u8]) -> str fails { codec.Refused } {
     if opened.width > 16_384 || opened.height > 16_384 { fail codec.Refused { why: "too large ${opened.width}x${opened.height}" } }
     let d = opened.decode(bytes)?
     "${d.width} ${d.height} ${d.components} ${d.cmyk} ${hash(d.samples)}"
+}
+
+priv fn floats(samples: [f32]) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(samples.len() * 4)
+    for sample in samples { bytes.push_u32_le(sample.to_bits()) }
+    bytes
+}
+
+priv fn pcm(sound: codec.sound.Pcm) -> str {
+    let format = match sound.format {
+        .U8 => "U8"
+        .S16 => "S16"
+        .S32 => "S32"
+        .F32 => "F32"
+    }
+    "${sound.rate} ${sound.channels} $format ${sound.samples.len()} ${hash(floats(sound.samples))}"
+}
+
+priv fn stream(move bytes: Vec<u8>) -> str needs { sys.maths.C, sys.maths.C64 } fails { codec.Refused } {
+    let stream = codec.sound.Stream.open(move bytes)?
+    let packets: u64 = 0
+    let said = std.crypto.Sha256.new()
+    loop {
+        let next = stream.next() catch { codec.Refused { why } => fail codec.Refused { why: "after $packets: $why" } }
+        let .Some(packet) = next else { break }
+        packets += 1
+        let head = std.bytes.Bytes.new()
+        head.push_str("${packet.rate} ${packet.channels} ${packet.samples.len()};")
+        said.update(head.into_vec())
+        said.update(floats(packet.samples))
+    }
+    let text = std.bytes.Bytes.new()
+    for byte in said.finish() { text.push_hex(byte.to_u64(), 2, .Lower) }
+    "$packets packets ${text.to_str() ?? ""}"
 }

@@ -1,0 +1,347 @@
+namespace codec.sound
+
+// Ogg pages as symphonia-format-ogg 0.6.1 finds them, damaged ones included.
+
+/// The most bytes that a page has.
+const PAGE_MOST: u64 = 27 + 255 + 255 * 255
+
+/// "OggS", the first letter highest.
+priv const MARKER: u32 = 0x4f67_6753
+
+@derive(Copy)
+struct PageHeader { position: u64, serial: u32, number: u32, continued: bool, first: bool, last: bool }
+
+/// The page that was read last. Its packets lie one behind the other from `body` on, a part of a packet behind them.
+struct Pages {
+    header: PageHeader
+    lengths: Vec<u64>
+    body: u64
+    body_length: u64
+    sums: [u32; 256]
+}
+
+fn Pages.new() -> Pages {
+    Pages {
+        header: PageHeader { position: 0, serial: 0, number: 0, continued: false, first: false, last: false }
+        lengths: [], body: 0, body_length: 0, sums: SUMS
+    }
+}
+
+priv const SUMS: [u32; 256] = sums()
+priv fn sums() -> [u32; 256] {
+    let table: [u32; 256] = [0; 256]
+    for i in 0..256u64 {
+        let sum = i.to_u32() << 24
+        for _ in 0..8 { sum = if sum & 0x8000_0000 != 0 { sum << 1 ^ 0x04c1_1db7 } else { sum << 1 } }
+        table[i] = sum
+    }
+    table
+}
+
+priv fn Pages.sum(pages: Pages, before: u32, bytes: [u8]) -> u32 {
+    let sum = before
+    for byte in bytes { sum = sum << 8 ^ pages.sums[((sum >> 24).to_u8() ^ byte).to_u64()] }
+    sum
+}
+
+/// Finds and reads the next page. When a sum is wrong, the search goes on right behind the marker.
+fn Pages.try_next(mut pages: Pages, mut source: Source) fails { Fault } {
+    let marker = source.u32()?.swap_bytes()
+    while marker != MARKER { marker = marker << 8 | source.byte()?.to_u32() }
+    let found = source.at
+    let at = source.take(23)?
+    if source.bytes[at] != 0 { fail .Broken("ogg: invalid ogg version") }
+    let flags = source.bytes[at + 1]
+    if flags & 0xf8 != 0 { fail .Broken("ogg: invalid flag bits set") }
+    let header = PageHeader {
+        position: std.bytes.load_u64_le(source.bytes, at + 2), serial: std.bytes.load_u32_le(source.bytes, at + 10)
+        number: std.bytes.load_u32_le(source.bytes, at + 14), continued: flags & 1 != 0, first: flags & 2 != 0, last: flags & 4 != 0
+    }
+    let wanted = std.bytes.load_u32_le(source.bytes, at + 18)
+    let segments = source.bytes[at + 22].to_u64()
+    let total: u64 = 0
+    let length: u64 = 0
+    pages.lengths.clear()
+    for _ in 0..segments {
+        let segment = source.byte()?.to_u64()
+        total += segment
+        length += segment
+        if segment < 255 {
+            pages.lengths.push(length)
+            length = 0
+        }
+    }
+    let body = source.take(total)?
+    let sum = pages.sum(0, source.bytes[at - 4..at + 18])
+    sum = pages.sum(sum, [0u8; 4])
+    sum = pages.sum(sum, source.bytes[at + 22..body + total])
+    if sum != wanted {
+        pages.lengths.clear()
+        pages.body_length = 0
+        if source.scoped && source.to < source.from { fail .Panic }
+        source.at = found
+        fail .Broken("ogg: crc mismatch")
+    }
+    pages.header = header
+    pages.body = body
+    pages.body_length = total
+}
+
+/// The next page that is whole.
+fn Pages.next(mut pages: Pages, mut source: Source) fails { Fault } {
+    loop {
+        try {
+            pages.try_next(mut source)?
+            return
+        } catch {
+            Fault.Broken(_) => ()
+            fault => fail fault
+        }
+    }
+}
+
+/// What a stream's packets are, as its first one tells.
+@derive(Eq)
+enum Kind { Vorbis, Flac, Opus, Other }
+
+/// How long a Vorbis packet is: which modes have long blocks, and the block before.
+@derive(Copy)
+struct Clock { modes: u32, long_modes: u64, short_exp: u64, long_exp: u64, before: Option<u64> }
+
+/// A packet that waits to be played.
+struct Packed { serial: u32, bytes: Vec<u8>, skipped: u64, padding: u64 }
+
+/// The last page of a stream that was read.
+@derive(Copy)
+priv struct Earlier { number: u32, end: Option<i64> }
+
+/// One of the streams whose pages are mixed in a file.
+struct Logical {
+    serial: u32
+    kind: Kind
+    ident: Option<Ident>
+    /// The first packet and the setup packets behind it.
+    headers: Vec<u8>
+    clock: Option<Clock>
+    /// Whether the comments of an Opus stream are still to come.
+    wants_comment: bool
+    waiting: Vec<Packed>
+    /// How many of those that wait are gone.
+    gone: u64
+    part: Vec<u8>
+    earlier: Option<Earlier>
+    /// The number of the first page with sound and whether it is the last too; the number of the last.
+    start: Option<(u32, bool)>
+    end: Option<u32>
+}
+
+/// The most bytes that a packet may take over several pages.
+priv const PACKET_MOST: u64 = 16 * 1024 * 1024
+
+/// A stream by its first packet.
+fn Logical.new(serial: u32, first: [u8]) -> Logical fails { Fault } {
+    let logical = Logical {
+        serial, kind: .Other, ident: .None, headers: [], clock: .None, wants_comment: false, waiting: [], gone: 0, part: []
+        earlier: .None, start: .None, end: .None
+    }
+    if is_flac(first)? {
+        logical.kind = .Flac
+    } else if first.len() == 30 && (try Ident.read(first, "ogg (vorbis)")).ok() is .Some(ident) {
+        logical.kind = .Vorbis
+        logical.ident = .Some(ident)
+        logical.headers.push_bytes(first)
+    } else if is_opus(first) {
+        logical.kind = .Opus
+        logical.wants_comment = true
+    }
+    logical
+}
+
+/// A FLAC stream's first packet. One whose numbers contradict each other refuses the whole file.
+priv fn is_flac(first: [u8]) -> bool fails { Fault } {
+    if first.len() != 51 || first[0] != 0x7f || std.bytes.load_u32_be(first, 1) != 0x464c_4143 || first[5] != 1 { return false }
+    if std.bytes.load_u32_be(first, 9) != 0x664c_6143 || std.bytes.load_u32_be(first, 13) & 0x7fff_ffff != 34 { return false }
+    let info = first[17..]
+    let least = std.bytes.load_u16_be(info, 0)
+    let most = std.bytes.load_u16_be(info, 2)
+    if least < 16 || most < 16 { fail .Broken("flac: minimum block length is 16 samples") }
+    if most < least { fail .Broken("flac: maximum block length is less than the minimum block length") }
+    let least_bytes = std.bytes.load_u32_be(info, 3) & 0xff_ffff
+    let most_bytes = std.bytes.load_u32_be(info, 6) & 0xff_ffff
+    if least_bytes > 0 && most_bytes > 0 && most_bytes < least_bytes { fail .Broken("flac: maximum frame length is less than the minimum frame length") }
+    let packed = std.bytes.load_u32_be(info, 10)
+    if packed >> 12 < 1 || packed >> 12 > 655_350 { fail .Broken("flac: stream sample rate out of bounds") }
+    if ((packed >> 4) & 31) + 1 < 4 { fail .Broken("flac: stream bits per sample are out of bounds") }
+    true
+}
+
+priv fn is_opus(first: [u8]) -> bool {
+    if first.len() < 19 || std.bytes.load_u64_be(first, 0) != 0x4f70_7573_4865_6164 || first[8] > 15 { return false }
+    let channels = first[9]
+    match first[18] {
+        0 => channels == 1 || channels == 2
+        1 => channels >= 1 && channels <= 8
+        _ => false
+    }
+}
+
+/// Whether an Opus stream's comments can be read to their end.
+priv fn has_comments(packet: [u8]) -> bool {
+    if packet.len() < 12 || std.bytes.load_u64_be(packet, 0) != 0x4f70_7573_5461_6773 { return false }
+    let at = 12 + std.bytes.load_u32_le(packet, 8).to_u64()
+    if at + 4 > packet.len() { return false }
+    let count = std.bytes.load_u32_le(packet, at)
+    at += 4
+    for _ in 0..count {
+        if at + 4 > packet.len() { return false }
+        at += 4 + std.bytes.load_u32_le(packet, at).to_u64()
+        if at > packet.len() { return false }
+    }
+    true
+}
+
+/// How many samples a packet of sound adds, and how many of them only begin an overlap.
+priv fn Clock.tick(mut clock: Clock, packet: [u8]) -> (u64, u64) {
+    let bits = Bits.new()
+    let mode = try {
+        if bits.flag(packet)? { return (0, 0) }
+        bits.read(packet, width_of(clock.modes - 1))?
+    } catch { _ => return (0, 0) }
+    if mode >= clock.modes { return (0, 0) }
+    let size = 1u64 << (if clock.long_modes >> mode.to_u64() & 1 == 1 { clock.long_exp } else { clock.short_exp })
+    let before = clock.before
+    clock.before = .Some(size)
+    if before is .Some(before) { (before / 4 + size / 4, 0) } else { (size / 2, size / 2) }
+}
+
+/// Takes a packet in. Gives how long it is if it holds sound.
+priv fn Logical.sort_packet(mut l: Logical, packet: [u8]) -> Option<(u64, u64)> needs { sys.maths.C } fails { Fault } {
+    if packet.is_empty() { return .None }
+    match l.kind {
+        .Other => .None
+        .Flac => if packet[0] == 0xff { .Some((0, 0)) } else { .None }
+        .Opus => {
+            if !l.wants_comment { return .Some((0, 0)) }
+            l.wants_comment = !has_comments(packet)
+            .None
+        }
+        .Vorbis => {
+            if packet[0] & 1 == 0 {
+                let .Some(clock) = l.clock else { return .Some((0, 0)) }
+                let length = clock.tick(packet)
+                l.clock = .Some(clock)
+                return .Some(length)
+            }
+            if packet[0] != 5 { return .None }
+            let _ = setup_body(packet, "ogg (vorbis)") catch { _ => return .None }
+            l.headers.push_bytes(packet)
+            let .Some(ident) = l.ident else { return .None }
+            try {
+                l.clock = .Some(clock_of(packet[7..], ident)?)
+            } catch {
+                Fault.Panic => fail .Panic
+                _ => ()
+            }
+            .None
+        }
+    }
+}
+
+/// Takes in the packets of a page. `beginning` says that the file's headers are still being read.
+fn Logical.read_page(mut l: Logical, pages: Pages, bytes: [u8], beginning: bool) needs { sys.maths.C } fails { Fault } {
+    let header = pages.header
+    let earlier = l.earlier
+    if earlier is .Some(earlier) {
+        if header.number < earlier.number || header.number - earlier.number > 1 { l.part.clear() }
+    }
+    let known_end: Option<i64> = if earlier is .Some(earlier) { earlier.end } else { .None }
+    l.earlier = .Some(Earlier { number: header.number, end: known_end })
+    if !header.continued { l.part.clear() }
+    let at = pages.body
+    let first: u64 = 0
+    if header.continued && l.part.is_empty() {
+        if pages.lengths.is_empty() { return }
+        at += pages.lengths[0]
+        first = 1
+    }
+    let total: u64 = 0
+    let total_skipped: u64 = 0
+    let waiting = l.waiting.len()
+    let lengths: Vec<u64> = []
+    for i in first..pages.lengths.len() {
+        let packet = std.mem.replace(mut l.part, Vec.with_capacity(0))
+        packet.push_bytes(bytes[at..at + pages.lengths[i]])
+        at += pages.lengths[i]
+        if l.sort_packet(packet)? is .Some(length) {
+            total += length.0
+            total_skipped += length.1
+            lengths.push(length.0)
+            l.waiting.push(Packed { serial: l.serial, bytes: move packet, skipped: length.1, padding: 0 })
+        }
+    }
+    let end = pages.body + pages.body_length
+    if at < end {
+        if l.part.len() + (end - at) > PACKET_MOST { fail .Broken("ogg: packet buffer would exceed max size") }
+        l.part.push_bytes(bytes[at..end])
+    }
+    if lengths.is_empty() { return }
+    let page_end = header.position.to_i64()
+    l.earlier = .Some(Earlier { number: header.number, end: .Some(page_end) })
+    let next = if known_end is .Some(known) { known } else { page_end.saturating_sub(total.to_i64()) }
+    if known_end.is_none() && header.last && (beginning || l.is_single_page()) {
+        // The only page: what its position lacks is padding at the end.
+        let sounding = total_skipped.checked_add(header.position) catch { std.Overflow {} => fail .Broken("ogg: duration overflow") }
+        if total >= sounding { next = -total_skipped.to_i64() }
+    }
+    for i in 0..lengths.len() {
+        next = next.saturating_add(lengths[i].to_i64())
+        if next > page_end {
+            let heard = lengths[i] - l.waiting[waiting + i].skipped
+            l.waiting[waiting + i].padding = std.num.min(next.wrapping_sub(page_end).to_u64(), heard)
+        }
+    }
+}
+
+priv fn Logical.is_single_page(l: Logical) -> bool {
+    let .Some(start) = l.start else { return false }
+    let .Some(end) = l.end else { return true }
+    start.1 || start.0 == end
+}
+
+fn Logical.has_packets(l: Logical) -> bool { l.gone < l.waiting.len() }
+
+fn Logical.next_packet(mut l: Logical) -> Option<Packed> {
+    if l.gone == l.waiting.len() { return .None }
+    let packet = std.mem.replace(mut l.waiting[l.gone], Packed { serial: 0, bytes: [], skipped: 0, padding: 0 })
+    l.gone += 1
+    if l.gone == l.waiting.len() {
+        l.waiting.clear()
+        l.gone = 0
+    }
+    .Some(move packet)
+}
+
+/// Whether the lengths of this stream's packets can be told.
+priv fn Logical.has_clock(l: Logical) -> bool { l.kind != .Vorbis || l.clock.is_some() }
+
+/// Notes the first page with sound.
+fn Logical.note_start(mut l: Logical, pages: Pages, bytes: [u8]) {
+    if l.start.is_some() || !l.has_clock() { return }
+    if !pages.header.last && l.clock is .Some(clock) {
+        clock.before = .None
+        let end = pages.header.position.to_i64()
+        let at = pages.body
+        for length in pages.lengths {
+            let (samples, _) = clock.tick(bytes[at..at + length])
+            at += length
+            if end < std.i64.MIN + samples.to_i64() { return }
+            end -= samples.to_i64()
+        }
+    }
+    l.start = .Some((pages.header.number, pages.header.last))
+}
+
+/// Notes the last page.
+fn Logical.note_end(mut l: Logical, pages: Pages) {
+    if l.end.is_none() && l.has_clock() && pages.header.last { l.end = .Some(pages.header.number) }
+}

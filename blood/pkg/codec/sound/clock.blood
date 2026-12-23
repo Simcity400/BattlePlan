@@ -1,0 +1,116 @@
+namespace codec.sound
+
+// symphonia's reader of files walks through the setup packet on its own, only to learn which modes have long blocks. It
+// takes setups that the decoder refuses, and the other way round.
+
+priv fn odd() -> Fault { Fault.Broken("") }
+
+fn clock_of(data: [u8], ident: Ident) -> Clock needs { sys.maths.C } fails { Fault } {
+    let bits = Bits.new()
+    for _ in 0..bits.read(data, 8)? + 1 { bits.skip_book(data)? }
+    for _ in 0..bits.read(data, 6)? + 1 { if bits.read(data, 16)? != 0 { fail odd() } }
+    for _ in 0..bits.read(data, 6)? + 1 {
+        match bits.read(data, 16)? {
+            0 => {
+                bits.skip(data, 54)?
+                let books = bits.read(data, 4)? + 1
+                bits.skip(data, books * 8)?
+            }
+            1 => bits.skip_lines(data)?
+            _ => fail odd()
+        }
+    }
+    for _ in 0..bits.read(data, 6)? + 1 {
+        bits.skip(data, 16 + 72)?
+        let classes = bits.read(data, 6)? + 1
+        bits.skip(data, 8)?
+        let books: u32 = 0
+        for _ in 0..classes {
+            let low = bits.read(data, 3)?
+            let high = if bits.flag(data)? { bits.read(data, 5)? } else { 0 }
+            books += (high << 3 | low).popcount()
+        }
+        bits.skip(data, books * 8)?
+    }
+    for _ in 0..bits.read(data, 6)? + 1 { bits.skip_mapping(data, ident.channels)? }
+    let modes = bits.read(data, 6)? + 1
+    let long_modes: u64 = 0
+    for mode in 0..modes {
+        if bits.flag(data)? { long_modes |= 1u64 << mode.to_u64() }
+        let kinds = bits.read(data, 32)?
+        bits.skip(data, 8)?
+        if kinds != 0 { fail odd() }
+    }
+    if !bits.flag(data)? { fail odd() }
+    Clock { modes, long_modes, short_exp: ident.short_exp, long_exp: ident.long_exp, before: .None }
+}
+
+priv fn Bits.skip_book(mut bits: Bits, data: [u8]) needs { sys.maths.C } fails { Fault } {
+    if bits.read(data, 24)? != 0x564342 { fail odd() }
+    let dimensions = bits.read(data, 16)?
+    let entries = bits.read(data, 24)?
+    if !bits.flag(data)? {
+        if bits.flag(data)? {
+            for _ in 0..entries { if bits.flag(data)? { bits.skip(data, 5)? } }
+        } else {
+            bits.skip(data, entries * 5)?
+        }
+    } else {
+        let entry: u32 = 0
+        bits.skip(data, 5)?
+        loop {
+            entry += bits.read(data, width_of(entries - entry))?
+            if entry > entries { fail odd() }
+            if entry == entries { break }
+        }
+    }
+    let kind = bits.read(data, 4)?
+    if kind > 2 { fail odd() }
+    if kind == 0 { return }
+    bits.skip(data, 32)?
+    bits.skip(data, 32)?
+    let width = bits.read(data, 4)? + 1
+    bits.skip(data, 1)?
+    let count = if kind == 1 {
+        let value = whole_root(entries, dimensions)
+        // Rust panics unless this is the largest root, and its powers wrap.
+        if power(value, dimensions) > entries || power(value.wrapping_add(1), dimensions) <= entries { fail .Panic }
+        value
+    } else {
+        entries.wrapping_mul(dimensions)
+    }
+    bits.skip(data, count.wrapping_mul(width))?
+}
+
+priv fn Bits.skip_lines(mut bits: Bits, data: [u8]) fails { Fault } {
+    let count = bits.read(data, 5)?
+    let stretches: Vec<u64> = []
+    let parts: u64 = 0
+    for _ in 0..count {
+        let part = bits.read(data, 4)?.to_u64()
+        parts = std.num.max(parts, part + 1)
+        stretches.push(part)
+    }
+    let dimensions: Vec<u32> = []
+    for _ in 0..parts {
+        dimensions.push(bits.read(data, 3)? + 1)
+        let sub_bits = bits.read(data, 2)?
+        if sub_bits != 0 { bits.skip(data, 8)? }
+        bits.skip(data, 8u32 << sub_bits)?
+    }
+    bits.skip(data, 2)?
+    let range = bits.read(data, 4)?
+    for part in stretches { bits.skip(data, dimensions[part] * range)? }
+}
+
+priv fn Bits.skip_mapping(mut bits: Bits, data: [u8], channels: u32) fails { Fault } {
+    if bits.read(data, 16)? != 0 { fail odd() }
+    let groups: u32 = if bits.flag(data)? { bits.read(data, 4)? + 1 } else { 1 }
+    if bits.flag(data)? {
+        let steps = bits.read(data, 8)? + 1
+        bits.skip(data, steps * 2 * width_of(channels - 1).to_u32())?
+    }
+    if bits.read(data, 2)? != 0 { fail odd() }
+    if groups > 1 { bits.skip(data, channels * 4)? }
+    bits.skip(data, groups * 24)?
+}

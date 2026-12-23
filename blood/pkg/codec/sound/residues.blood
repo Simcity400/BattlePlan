@@ -1,0 +1,193 @@
+namespace codec.sound
+
+/// The fine structure that lies on the floors: how a group of channels stores it.
+struct Residue {
+    kind: u32
+    begin: u64
+    end: u64
+    part_size: u64
+    class_book: u64
+    /// The books of each class, one for each pass.
+    classes: Vec<[Option<u64>; 8]>
+    passes: u64
+    /// The class of every part, channel by channel. It keeps its length and its old contents, which show through when a
+    /// word names more parts than there are.
+    of_parts: Vec<u8>
+    /// The channels of the second kind, whose numbers take turns.
+    mixed: Vec<f32>
+}
+
+fn Residue.read(mut bits: Bits, data: [u8], book_count: u64) -> Residue fails { Fault } {
+    let kind = bits.read(data, 16)?
+    if kind > 2 { fail .Broken("vorbis: invalid residue type") }
+    let begin = bits.read(data, 24)?.to_u64()
+    let end = bits.read(data, 24)?.to_u64()
+    let part_size = bits.read(data, 24)?.to_u64() + 1
+    let count = bits.read(data, 6)? + 1
+    let class_book = bits.read(data, 8)?.to_u64()
+    if class_book >= book_count { fail .Broken("vorbis: invalid codebook for residue classbook") }
+    if end < begin { fail .Broken("vorbis: invalid residue begin and end") }
+    let used: Vec<u32> = []
+    for _ in 0..count {
+        let low = bits.read(data, 3)?
+        let high = if bits.flag(data)? { bits.read(data, 5)? } else { 0 }
+        used.push(high << 3 | low)
+    }
+    let classes: Vec<[Option<u64>; 8]> = []
+    let passes: u64 = 1
+    for passes_of in used {
+        let books: [Option<u64>; 8] = [.None; 8]
+        for pass in 0..8u64 {
+            if passes_of >> pass.to_u32() & 1 == 0 { continue }
+            let book = bits.read(data, 8)?.to_u64()
+            if book == 0 || book >= book_count { fail .Broken("vorbis: invalid codebook for residue") }
+            books[pass] = .Some(book)
+            passes = std.num.max(passes, pass + 1)
+        }
+        classes.push(books)
+    }
+    Residue { kind, begin, end, part_size, class_book, classes, passes, of_parts: [], mixed: [] }
+}
+
+/// Reads the residues of `channels` for a block of `half` numbers. Each channel has `stride` places in `out`; those in
+/// `silent` have nothing in the file.
+fn Residue.load(mut r: Residue, mut bits: Bits, data: [u8], books: [Book], channels: [u64], silent: [bool], half: u64, mut out: Vec<f32>, stride: u64) fails { Fault } {
+    let all_silent = true
+    for channel in channels { if !silent[channel] { all_silent = false } }
+    if r.kind == 2 {
+        let total = half * channels.len()
+        if r.mixed.len() < total { r.mixed.append_copy(Vec.filled(total - r.mixed.len(), 0.0f32)) }
+        std.slice.fill(mut r.mixed.slice_mut(0, total), 0.0f32)
+        let (from, parts) = r.span(total)
+        r.make_room(parts)
+        if !all_silent {
+            // A packet may end anywhere: what it lacks is silence.
+            r.load_mixed(mut bits, data, books, from, parts) catch {
+                Fault.Bits(_) => ()
+                fault => fail fault
+            }
+        }
+        if channels.len() == 2 {
+            let first = channels[0]
+            // Rust counts the second channel from the first, which is the same for the two channels that we play.
+            let second = first + channels[1]
+            if second >= silent.len() { fail .Panic }
+            for i in 0..half {
+                out[first * stride + i] = r.mixed[2 * i]
+                out[second * stride + i] = r.mixed[2 * i + 1]
+            }
+        } else {
+            for c in 0..channels.len() {
+                for i in 0..half { out[channels[c] * stride + i] = r.mixed[i * channels.len() + c] }
+            }
+        }
+        return
+    }
+    let (from, parts) = r.span(half)
+    r.make_room(parts * channels.len())
+    for channel in channels { std.slice.fill(mut out.slice_mut(channel * stride, channel * stride + half), 0.0f32) }
+    if all_silent { return }
+    r.load_apart(mut bits, data, books, channels, silent, from, parts, mut out, stride) catch {
+        Fault.Bits(_) => ()
+        fault => fail fault
+    }
+}
+
+/// Where the parts begin and how many there are among `total` numbers.
+priv fn Residue.span(r: Residue, total: u64) -> (u64, u64) {
+    let from = std.num.min(r.begin, total)
+    (from, (std.num.min(r.end, total) - from) / r.part_size)
+}
+
+priv fn Residue.make_room(mut r: Residue, parts: u64) {
+    if r.of_parts.len() < parts { r.of_parts.resize_u8(parts, 0) }
+}
+
+/// Spreads the classes that a word names from `at` on.
+priv fn Residue.name_parts(mut r: Residue, word: u32, at: u64, count: u64) {
+    let classes = r.classes.len().to_u32()
+    let left = word
+    let i = count
+    while i > 0 {
+        i -= 1
+        if at + i < r.of_parts.len() { r.of_parts[at + i] = (left % classes).to_u8() }
+        left /= classes
+    }
+}
+
+priv fn Residue.load_mixed(mut r: Residue, mut bits: Bits, data: [u8], books: [Book], from: u64, parts: u64) fails { Fault } {
+    let per_word = books[r.class_book].dimensions
+    for pass in 0..r.passes {
+        let first: u64 = 0
+        while first < parts {
+            if pass == 0 {
+                let word = bits.symbol(data, books[r.class_book].codes)?
+                r.name_parts(word, first, per_word)
+            }
+            for part in first..std.num.min(parts, first + per_word) {
+                if r.classes[r.of_parts[part].to_u64()][pass] is .Some(book) {
+                    add_in_turn(mut bits, data, books[book], mut r.mixed.slice_mut(from + part * r.part_size, from + (part + 1) * r.part_size))?
+                }
+            }
+            first += per_word
+        }
+    }
+}
+
+priv fn Residue.load_apart(mut r: Residue, mut bits: Bits, data: [u8], books: [Book], channels: [u64], silent: [bool], from: u64, parts: u64, mut out: Vec<f32>, stride: u64) fails { Fault } {
+    let per_word = books[r.class_book].dimensions
+    for pass in 0..r.passes {
+        let first: u64 = 0
+        while first < parts {
+            if pass == 0 {
+                for c in 0..channels.len() {
+                    if silent[channels[c]] { continue }
+                    let word = bits.symbol(data, books[r.class_book].codes)?
+                    r.name_parts(word, first + c * parts, per_word)
+                }
+            }
+            for part in first..std.num.min(parts, first + per_word) {
+                for c in 0..channels.len() {
+                    if silent[channels[c]] { continue }
+                    if r.classes[r.of_parts[part + c * parts].to_u64()][pass] is .Some(book) {
+                        let at = channels[c] * stride + from + part * r.part_size
+                        if r.kind == 0 {
+                            add_spread(mut bits, data, books[book], mut out.slice_mut(at, at + r.part_size))?
+                        } else {
+                            add_in_turn(mut bits, data, books[book], mut out.slice_mut(at, at + r.part_size))?
+                        }
+                    }
+                }
+            }
+            first += per_word
+        }
+    }
+}
+
+/// Adds the numbers of each word behind those of the one before.
+priv fn add_in_turn(mut bits: Bits, data: [u8], book: Book, mut out: [f32]) fails { Fault } {
+    let dimensions = book.dimensions
+    let at: u64 = 0
+    while at + dimensions <= out.len() {
+        let row = book.row(mut bits, data)?
+        for d in 0..dimensions { out[at + d] += book.rows[row + d] }
+        at += dimensions
+    }
+}
+
+/// Spreads the numbers of each word evenly over the part.
+priv fn add_spread(mut bits: Bits, data: [u8], book: Book, mut out: [f32]) fails { Fault } {
+    let step = out.len() / book.dimensions
+    for i in 0..step {
+        let row = book.row(mut bits, data)?
+        for d in 0..book.dimensions { out[i + d * step] += book.rows[row + d] }
+    }
+}
+
+/// Reads a word and gives the place of its numbers.
+@inline
+fn Book.row(book: Book, mut bits: Bits, data: [u8]) -> u64 fails { Fault } {
+    let entry = bits.symbol(data, book.codes)?.to_u64()
+    if !book.has_rows { fail .Broken("vorbis: not a vq codebook") }
+    entry * book.dimensions
+}

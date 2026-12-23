@@ -1,18 +1,202 @@
 namespace codec.sound
 
 /// An Ogg Vorbis file that is read as it plays.
-pub struct Stream { priv at: u64 }
+pub struct Stream { priv ogg: Ogg, priv serial: u32, priv vorbis: Vorbis }
 
-/// The samples of one packet of a `Stream`.
+/// The samples of one packet of a `Stream`. The channels take turns.
 pub struct Packet { pub rate: u32, pub channels: u16, pub samples: Vec<f32> }
 
-pub fn Stream.open(move bytes: Vec<u8>) -> Stream needs { sys.maths.C } fails { codec.Refused } { sys.missing() }
+/// "OggS" as a little-endian number holds it.
+priv const OGGS: u32 = 0x5367_674f
+priv const OGG: str = "Ogg Vorbis"
+
+pub fn Stream.open(move bytes: Vec<u8>) -> Stream needs { sys.maths.C, sys.maths.C64 } fails { codec.Refused } {
+    if bytes.len() < 4 || std.bytes.load_u32_le(bytes, 0) != OGGS { fail codec.Refused { why: "not an Ogg Vorbis stream" } }
+    let ogg = Ogg { source: Source.new(move bytes), pages: Pages.new(), streams: [] }
+    ogg.begin() catch { fault => fail fault.refuse(OGG, "not an Ogg Vorbis stream Symphonia reads") }
+    for i in 0..ogg.streams.len() {
+        if ogg.streams[i].kind == .Other { continue }
+        let serial = ogg.streams[i].serial
+        let doing = "unsupported Ogg Vorbis codec"
+        if ogg.streams[i].kind != .Vorbis { fail Fault.Unsupported("core (codec): unsupported audio codec").refuse(OGG, doing) }
+        let vorbis = Vorbis.open(ogg.streams[i].headers) catch { fault => fail fault.refuse(OGG, doing) }
+        return Stream { ogg: move ogg, serial, vorbis: move vorbis }
+    }
+    fail codec.Refused { why: "Ogg Vorbis stream without an audio track" }
+}
 
 /// The next packet, or none at the end.
-pub fn Stream.next(mut stream: Stream) -> Option<Packet> fails { codec.Refused } { sys.missing() }
+pub fn Stream.next(mut stream: Stream) -> Option<Packet> needs { sys.maths.C } fails { codec.Refused } {
+    let samples: Vec<f32> = []
+    if !stream.play(mut samples)? { return .None }
+    .Some(Packet { rate: stream.vorbis.ident.rate, channels: stream.vorbis.ident.channels.to_u16(), samples })
+}
+
+/// Puts the samples of the next packet that can be decoded behind `samples`. False at the end.
+priv fn Stream.play(mut stream: Stream, mut samples: Vec<f32>) -> bool needs { sys.maths.C } fails { codec.Refused } {
+    loop {
+        let next = stream.ogg.next_packet() catch {
+            Fault.End => return false
+            fault => fail fault.refuse(OGG, "unreadable Ogg Vorbis stream")
+        }
+        let .Some(packet) = next else { return false }
+        if packet.serial != stream.serial { continue }
+        let whole = try {
+            stream.vorbis.decode(packet.bytes, packet.skipped, packet.padding, mut samples)?
+            true
+        } catch {
+            Fault.Broken(_) => false
+            fault => fail fault.refuse(OGG, "undecodable Ogg Vorbis stream")
+        }
+        if !whole { continue }
+        let ident = stream.vorbis.ident
+        if ident.channels > 2 { fail codec.Refused { why: "unsupported Ogg Vorbis layout: ${ident.channels} channels at ${ident.rate} Hz" } }
+        return true
+    }
+}
 
 /// A whole Ogg Vorbis file.
-pub fn decode_ogg(move bytes: Vec<u8>) -> Pcm needs { sys.maths.C } fails { codec.Refused } { sys.missing() }
+pub fn decode_ogg(move bytes: Vec<u8>) -> Pcm needs { sys.maths.C, sys.maths.C64 } fails { codec.Refused } {
+    let stream = Stream.open(move bytes)?
+    let samples: Vec<f32> = []
+    if !stream.play(mut samples)? { fail without_audio() }
+    while stream.play(mut samples)? {}
+    Pcm { rate: stream.vorbis.ident.rate, channels: stream.vorbis.ident.channels.to_u16(), format: .F32, samples }
+}
+priv fn without_audio() -> codec.Refused { codec.Refused { why: "Ogg Vorbis stream without audio" } }
 
-/// Reads an Ogg Vorbis file up to its first samples.
-pub fn check_ogg(move bytes: Vec<u8>) needs { sys.maths.C } fails { codec.Refused } { sys.missing() }
+/// Reads an Ogg Vorbis file up to its first packet.
+pub fn check_ogg(move bytes: Vec<u8>) needs { sys.maths.C, sys.maths.C64 } fails { codec.Refused } {
+    let stream = Stream.open(move bytes)?
+    let samples: Vec<f32> = []
+    if !stream.play(mut samples)? { fail without_audio() }
+}
+
+/// A file with the streams that are mixed in it, ordered by their serial numbers.
+struct Ogg { source: Source, pages: Pages, streams: Vec<Logical> }
+
+priv fn place_of(streams: [Logical], serial: u32) -> Option<u64> {
+    for i in 0..streams.len() { if streams[i].serial == serial { return .Some(i) } }
+    .None
+}
+
+priv fn Ogg.begin(mut ogg: Ogg) needs { sys.maths.C } fails { Fault } {
+    ogg.pages.try_next(mut ogg.source)?
+    if !ogg.pages.header.first { fail .Unsupported("ogg: page is not marked as first") }
+    ogg.read_headers()?
+}
+
+/// Reads the headers of the recording whose first page was read last, looks for its ends, and goes back to its first sound.
+priv fn Ogg.read_headers(mut ogg: Ogg) needs { sys.maths.C } fails { Fault } {
+    let streams: Vec<Logical> = []
+    let from = ogg.source.at
+    while ogg.pages.header.first {
+        from = ogg.source.at
+        if !ogg.pages.lengths.is_empty() {
+            let stream = Logical.new(ogg.pages.header.serial, ogg.source.bytes[ogg.pages.body..ogg.pages.body + ogg.pages.lengths[0]])?
+            let place: u64 = 0
+            while place < streams.len() && streams[place].serial < stream.serial { place += 1 }
+            if place < streams.len() && streams[place].serial == stream.serial {
+                streams[place] = move stream
+            } else {
+                streams.push(move stream)
+                let i = streams.len() - 1
+                while i > place {
+                    streams.swap(i, i - 1)
+                    i -= 1
+                }
+            }
+        }
+        ogg.pages.try_next(mut ogg.source)?
+    }
+    loop {
+        if place_of(streams, ogg.pages.header.serial) is .Some(i) {
+            streams[i].read_page(ogg.pages, ogg.source.bytes, true)?
+            if streams[i].has_packets() { break }
+        }
+        from = ogg.source.at
+        ogg.pages.try_next(mut ogg.source)?
+    }
+    ogg.find_starts(mut streams, from)?
+    ogg.find_ends(mut streams, from)?
+    ogg.streams = move streams
+}
+
+priv fn Ogg.find_starts(mut ogg: Ogg, mut streams: Vec<Logical>, from: u64) fails { Fault } {
+    let here = ogg.source.at
+    if here - from > PAGE_MOST { return }
+    ogg.source.scope(PAGE_MOST - (here - from))
+    let probed: Vec<u32> = []
+    let moved = false
+    loop {
+        let serial = ogg.pages.header.serial
+        let .Some(i) = place_of(streams, serial) else { break }
+        if !probed.contains(serial) {
+            streams[i].note_start(ogg.pages, ogg.source.bytes)
+            probed.push(serial)
+        }
+        if probed.len() >= streams.len() { break }
+        ogg.pages.try_next(mut ogg.source) catch { _ => break }
+        moved = true
+    }
+    ogg.source.scoped = false
+    ogg.source.at = here
+    if moved {
+        ogg.source.at = from
+        ogg.pages.next(mut ogg.source)?
+    }
+}
+
+priv fn Ogg.find_ends(mut ogg: Ogg, mut streams: Vec<Logical>, from: u64) fails { Fault } {
+    let total = ogg.source.bytes.len()
+    let scan = streams.len() * PAGE_MOST
+    ogg.source.at = if total >= scan && from <= total - scan { total - scan } else { from }
+    ogg.pages.next(mut ogg.source)?
+    if !ogg.note_ends(mut streams, total)? {
+        // Another recording follows: look for the place where this one ends.
+        let start = from
+        let end = total
+        loop {
+            let middle = (end + start) / 2
+            ogg.source.at = middle
+            ogg.pages.next(mut ogg.source) catch { _ => break }
+            if place_of(streams, ogg.pages.header.serial).is_some() { start = middle } else { end = middle }
+            if end - start < scan { break }
+        }
+        ogg.source.at = start
+        ogg.pages.next(mut ogg.source)?
+        ogg.note_ends(mut streams, end)?
+    }
+    ogg.source.at = from
+    ogg.pages.next(mut ogg.source)?
+}
+
+/// Notes the last pages of the streams from the last page on. False when that page belongs to another recording.
+priv fn Ogg.note_ends(mut ogg: Ogg, mut streams: Vec<Logical>, end: u64) -> bool fails { Fault } {
+    ogg.source.scope(end.wrapping_sub(ogg.source.at))
+    let found = false
+    loop {
+        let .Some(i) = place_of(streams, ogg.pages.header.serial) else { break }
+        streams[i].note_end(ogg.pages)
+        found = true
+        ogg.pages.next(mut ogg.source) catch {
+            Fault.Panic => fail .Panic
+            _ => break
+        }
+    }
+    ogg.source.scoped = false
+    found
+}
+
+priv fn Ogg.next_packet(mut ogg: Ogg) -> Option<Packed> needs { sys.maths.C } fails { Fault } {
+    loop {
+        let place = place_of(ogg.streams, ogg.pages.header.serial)
+        if place is .Some(i) { if ogg.streams[i].next_packet() is .Some(packet) { return .Some(move packet) } }
+        ogg.pages.next(mut ogg.source)?
+        if ogg.pages.header.first {
+            ogg.read_headers()?
+            fail .Reset
+        }
+        if place_of(ogg.streams, ogg.pages.header.serial) is .Some(i) { ogg.streams[i].read_page(ogg.pages, ogg.source.bytes, false)? }
+    }
+}

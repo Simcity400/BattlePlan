@@ -1,11 +1,12 @@
 """Writes the inputs of unit X5's comparison and the list of its cases. The same seed gives the same cases.
 
-usage: python cases.py GAME FOLDER KIND...     KIND: lz4 png inflate picture jpeg wave ogg pixels encode
+usage: python cases.py GAME FOLDER KIND...     KIND: lz4 png inflate picture jpeg wave ogg madeogg pixels encode
 GAME is a copy of the game. FOLDER gets the made files and KIND.tsv; it holds game content, so it lies outside the repository.
 A case is a line: kind, options, file, what to do to the file first (see `changed` in oracle/src/main.rs).
 """
 import os, random, struct, sys, zlib
 from pathlib import Path
+import sounds
 
 GAME, OUT, KINDS = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:]
 MADE = OUT / "made"
@@ -399,7 +400,40 @@ def encode(rng):
         yield "webp", f"quality={rng.choice([0, 33.5, 100, 101, -1])},frames={rng.randrange(0, 3)},size={rng.choice([100, 2000, 30000])}", path, "-"
 
 
-CASES = {"jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
+def wave(rng):
+    files = game(".wav")
+    for size, path in files: yield "wave", "-", path, "-"
+    for size, path in rng.sample([f for f in files if f[0] < 400_000], 300):
+        for recipe in damage(rng, size, 4): yield "wave", "-", path, recipe
+    for i in range(6000):
+        data = sounds.wave(rng)
+        path = made(f"wave/{i}.wav", data)
+        yield "wave", "-", path, "-"
+        if i % 2 == 0:
+            for recipe in damage(rng, len(data), 1): yield "wave", "-", path, recipe
+
+
+def ogg(rng):
+    files = game(".ogg")
+    for size, path in files:
+        yield "ogg", "-", path, "-"
+        yield "probe", "-", path, "-"
+        # The first part of the file, whole or damaged.
+        for recipe in ["", *damage(rng, 200_000, 3)]: yield "ogg", "-", path, f"cut:{rng.randrange(8_000, 200_000)}" + (";" + recipe if recipe else "")
+        for turn in range(3): yield "stream", "-", made(f"ogg/{Path(path).stem}-{turn}.ogg", sounds.twisted_ogg(rng, Path(path).read_bytes()[:rng.randrange(20_000, 150_000)])), "-"
+
+
+def madeogg(rng):
+    for i in range(6000):
+        data = sounds.ogg(rng)
+        path = made(f"madeogg/{i}.ogg", data)
+        yield rng.choice(["ogg", "stream", "stream"]), "-", path, "-"
+        if i % 5 == 0: yield "probe", "-", path, "-"
+        if i % 3 == 0:
+            for recipe in damage(rng, len(data), 1): yield "ogg", "-", path, recipe
+
+
+CASES = {"wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
 
 if __name__ == "__main__":
     for kind in KINDS:
