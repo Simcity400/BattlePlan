@@ -1,13 +1,175 @@
+/// Which goals a war can have, on what terms, and how a war for them is called.
 namespace content.texts.wargoals
 
 pub struct Database {
     pub names: Vec<Vec<u8>>
     pub notes: Vec<str>
+    /// The first file that could not be read, and why.
+    priv gap: Option<str>
+    /// Beside `names`: what a war for the goal is called by, or why that is not known.
+    priv prefixes: Vec<Result<str, str>>
+    priv terms: Vec<Terms>
 }
 
-pub struct Names {}
+pub struct Names { priv names: Map<content.parser.Token, Result<str, str>> }
 
-pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_names(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Names needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.find(database: Database, name: [u8]) -> Option<[u8]> from { database, name } fails { content.Refused } { sys.missing() }
-pub fn Names.prefix(names: Names, token: str) -> view str from { names, token } fails { content.Refused } { sys.missing() }
+/// What a goal costs and demands. Four numbers stand for taking states, liberating, making a puppet and
+/// forcing a government, in this order.
+@derive(Eq)
+pub struct Terms {
+    pub annex: bool
+    pub allowed: Vec<content.parser.Item>
+    pub available: Vec<content.parser.Item>
+    pub limits: [i32; 4]
+    pub cost_factors: [i64; 4]
+    pub threat_factors: [i64; 4]
+    pub conditions: Vec<Vec<content.parser.Item>>
+    pub generate_base_cost: i32
+    pub generate_per_state_cost: i32
+    pub expiry_days: i32
+    pub threat: i64
+}
+
+priv fn place(word: str) -> Option<u64> {
+    match word { "take_states" => .Some(0), "liberate" => .Some(1), "puppet" => .Some(2), "force_government" => .Some(3), _ => .None }
+}
+/// The number before the ending, if the word has it: `puppet_cost` and `_cost` give 2.
+priv fn place_before(word: str, ending: str) -> Option<u64> { if word.ends_with(ending) { place(word[..word.len() - ending.len()]) } else { .None } }
+priv fn add_items(mut into: Vec<content.parser.Item>, item: content.parser.Item) { if item.value.items() is .Some(items) { for own in items { into.push(own.clone()) } } }
+/// Rust's sum wraps here, as the game's does.
+priv fn factor(item: content.parser.Item, before: i64) -> i64 { ((content.script.modifiers.read_fixed5(item) ?? before).wrapping_mul(1_000) / 100_000).wrapping_add(100_000) }
+
+priv fn Terms.read(items: [content.parser.Item]) -> Terms {
+    let out = Terms { annex: false, allowed: [], available: [], limits: [0, 0, 0, 0], cost_factors: [100_000, 100_000, 100_000, 100_000], threat_factors: [100_000, 100_000, 100_000, 100_000], conditions: [[], [], [], []], generate_base_cost: 0, generate_per_state_cost: 0, expiry_days: 0, threat: 0 }
+    for item in items {
+        let .Some(keyword) = item.keyword() else { continue }
+        let word = content.script.native.fold_word(keyword)
+        let number: Option<i32> = if item.value.scalar() is .Some(text) { content.parser.scan_i32(text).stored() } else { .None }
+        if word == "allowed" {
+            add_items(mut out.allowed, item)
+        } else if word == "available" {
+            add_items(mut out.available, item)
+        } else if word == "annex" {
+            if item.value.scalar() is .Some(text) { out.annex = content.parser.read_bool(text) ?? out.annex }
+        } else if word == "threat" {
+            out.threat = content.script.modifiers.read_fixed5(item) ?? out.threat
+        } else if word == "generate_base_cost" {
+            out.generate_base_cost = number ?? out.generate_base_cost
+        } else if word == "generate_per_state_cost" {
+            out.generate_per_state_cost = number ?? out.generate_per_state_cost
+        } else if word == "expire" {
+            out.expiry_days = number ?? out.expiry_days
+        } else if place(word) is .Some(at) {
+            add_items(mut out.conditions[at], item)
+        } else if place_before(word, "_limit") is .Some(at) {
+            out.limits[at] = number ?? out.limits[at]
+        } else if place_before(word, "_threat_factor") is .Some(at) {
+            out.threat_factors[at] = factor(item, out.threat_factors[at])
+        } else if place_before(word, "_cost") is .Some(at) {
+            out.cost_factors[at] = factor(item, out.cost_factors[at])
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv enum Node { File, Types, Type }
+priv fn shape(node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match node {
+        .File => if field.keyword_is("wargoal_types") { .Object(.Types) } else { .Skip }
+        .Types => .Object(.Type)
+        .Type => match field.word() {
+            "allowed" | "available" | "take_states" | "liberate" | "puppet" | "force_government" => .Trigger
+            "instant_reward" => .EffectIn(4)
+            "annex" | "war_name" | "expire" | "threat" | "take_states_limit" | "liberate_limit" | "puppet_limit" | "force_government_limit" => .One
+            "take_states_cost" | "liberate_cost" | "puppet_cost" | "force_government_cost" => .One
+            "take_states_threat_factor" | "liberate_threat_factor" | "puppet_threat_factor" | "force_government_threat_factor" => .One
+            "generate_base_cost" | "generate_per_state_cost" => .One
+            _ => .Skip
+        }
+    }
+}
+pub fn parse(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> Database fails { content.Failure } {
+    let database = Database { names: [], notes: [], gap: .None, prefixes: [], terms: [] }
+    database.add(words, input, names)?
+    database
+}
+priv fn Database.add(mut database: Database, words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) fails { content.Failure } {
+    let read = content.script.native.read(words, input, .KeepMark, .File(Node.File), .Some(names), { node, field => shape(node, field) })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("wargoals: ${cause.text()}") }
+    for types in read.items {
+        if !types.keyword_is("wargoal_types") { continue }
+        let .Some(entries) = types.value.items() else { continue }
+        for entry in entries {
+            let fields: Vec<content.parser.Item> = if entry.value.items() is .Some(own) { own.to_vec() } else { [] }
+            let prefix: Result<str, str> = .Ok("")
+            for field in fields {
+                if !field.keyword_is("war_name") { continue }
+                let said = try field.value.read_str()
+                prefix = match said { .Ok(text) => .Ok(text), .Err(refused) => .Err(refused.why()) }
+            }
+            database.names.push(if entry.key is .Some(key) { content.parser.c_string(key).to_vec() } else { [] })
+            database.prefixes.push(prefix)
+            database.terms.push(Terms.read(fields))
+        }
+    }
+    for note in read.misreads { database.notes.push(note.text()) }
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database { names: [], notes: [], gap: .None, prefixes: [], terms: [] }
+    for file in content.layers.script_files(layers, "common/wargoals/", ".txt")? {
+        let bytes = layers.read(file)?
+        database.add(layers.words(), bytes, names) catch { content.Failure { why, .. } => {
+            let told = "Wargoals unavailable in ${std.text.from_utf8_lossy(file)}: $why"
+            if database.gap is .None { database.gap = .Some(told.clone()) }
+            database.notes.push(told)
+        } }
+    }
+    database
+}
+
+/// The goal as it is written, or `.None` for one that is not declared.
+pub fn Database.find(database: Database, name: [u8]) -> Option<[u8]> from { database } fails { content.Refused } {
+    if database.gap is .Some(why) { fail content.Refused { why: "wargoal definitions uncertain: $why" } }
+    let token = content.parser.Token.c_str(name)
+    for at in 0..database.names.len() { if content.parser.Token.c_str(database.names[at]) == token { return .Some(database.names[at]) } }
+    .None
+}
+/// The terms of a goal; fails if it is declared twice and not alike.
+pub fn Database.terms(database: Database, name: [u8]) -> view Terms from { database } fails { content.Refused } {
+    if database.find(name)? is .None { fail content.Refused { why: "war-goal definition is absent from recorded content" } }
+    let token = content.parser.Token.c_str(name)
+    let first: Option<u64> = .None
+    for at in 0..database.names.len() {
+        if content.parser.Token.c_str(database.names[at]) != token { continue }
+        if first is .Some(before) {
+            if database.terms[before] != database.terms[at] { fail content.Refused { why: "war-goal definition occurrence has differing terms" } }
+        } else {
+            first = .Some(at)
+        }
+    }
+    let .Some(at) = first else { fail content.Refused { why: "war-goal terms are unavailable" } }
+    database.terms[at]
+}
+
+pub fn read_names(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Names needs { content.Reading } fails { content.Failure } {
+    let database = read(layers, names)?
+    if database.gap is .Some(why) { fail content.Failure.content(why.clone()) }
+    let out = Names { names: Map.new() }
+    for at in 0..database.names.len() { out.add(database.names[at], database.prefixes[at]) }
+    out
+}
+priv fn Names.add(mut names: Names, name: [u8], prefix: Result<str, str>) {
+    let token = content.parser.Token.c_str(name)
+    let kept = prefix.clone()
+    if names.names.get_view(token) is .Some(before) {
+        // Two refusals are not alike either: nobody knows what they would have said.
+        if before is .Ok(old) && prefix is .Ok(new) && old == new { return }
+        kept = .Err("war goal type ${game.text.quoted(std.text.from_utf8_lossy(name))} has differing naming overrides in repeated definitions")
+    }
+    names.names.insert(token, kept)
+}
+pub fn Names.prefix(names: Names, token: str) -> view str from { names } fails { content.Refused } {
+    let .Some(held) = names.names.get_view(content.parser.Token.c_str(token)) else { fail content.Refused { why: "war goal type ${game.text.quoted(token)} is absent from the recorded content" } }
+    match held { .Ok(prefix) => prefix, .Err(why) => fail content.Refused { why: why.clone() } }
+}
