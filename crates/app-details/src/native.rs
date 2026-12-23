@@ -22,7 +22,15 @@ pub fn readers_open() -> usize {
 }
 
 pub fn campaign(path: &Path) -> std::io::Result<RecordingId> {
-    let campaign = replay::campaign::file::newest(path)?.campaign.filter(|campaign| !campaign.is_empty()).ok_or_else(|| std::io::Error::other(NO_CAMPAIGN))?;
+    named_campaign(replay::campaign::file::newest(path)?)
+}
+
+pub fn campaign_held(file: &std::fs::File) -> std::io::Result<RecordingId> {
+    named_campaign(replay::campaign::file::newest_of(file)?)
+}
+
+fn named_campaign(newest: replay::campaign::file::Newest) -> std::io::Result<RecordingId> {
+    let campaign = newest.campaign.filter(|campaign| !campaign.is_empty()).ok_or_else(|| std::io::Error::other(NO_CAMPAIGN))?;
     Ok(hex(&campaign))
 }
 

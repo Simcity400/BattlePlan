@@ -125,6 +125,10 @@ impl FileSink {
         self.flush_buf()
     }
 
+    pub fn file(&self) -> &std::fs::File {
+        &self.file
+    }
+
     pub fn into_inner(mut self) -> io::Result<std::fs::File> {
         self.flush_buf()?;
         Ok(self.file)

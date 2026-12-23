@@ -119,8 +119,8 @@ impl Campaign {
         Self { identity, pack }
     }
 
-    fn records(&self, hours: Range<i32>) -> Vec<Record> {
-        let mut records = dashboard_base::test_fixtures::records(1, hours.map(frame).collect());
+    fn records(&self, hours: impl IntoIterator<Item = i32>) -> Vec<Record> {
+        let mut records = dashboard_base::test_fixtures::records(1, hours.into_iter().map(frame).collect());
         let Record::SessionStart(session) = &mut records[0] else {
             unreachable!("a capture's records start with its session")
         };
@@ -170,16 +170,20 @@ impl Campaign {
     }
 
     #[cfg(windows)]
-    pub fn spool(&self, output: &Path, hours: Range<i32>, finished: bool) -> std::path::PathBuf {
+    pub fn spool(&self, output: &Path, hours: impl IntoIterator<Item = i32>, finished: bool) -> std::path::PathBuf {
         self.spool_in(output, "session-1", hours, finished, None)
     }
 
     #[cfg(windows)]
-    pub fn spool_in(&self, output: &Path, name: &str, hours: Range<i32>, finished: bool, game: Option<(u32, u64)>) -> std::path::PathBuf {
+    pub fn spool_in(&self, output: &Path, name: &str, hours: impl IntoIterator<Item = i32>, finished: bool, game: Option<(u32, u64)>) -> std::path::PathBuf {
         let session = output.join("sessions").join(name);
-        let first = hours.start;
+        let mut hours: Vec<i32> = hours.into_iter().collect();
         let paused = hours.is_empty();
-        let mut records = self.records(if paused { first..first + 1 } else { hours });
+        if paused {
+            hours.push(0);
+        }
+        let first = hours[0];
+        let mut records = self.records(hours);
         let mut start = dashboard_base::test_fixtures::session(1);
         start.identity = self.identity.clone();
         if let Some(game) = game {
@@ -201,6 +205,15 @@ impl Campaign {
         let config = serde_json::json!({ "session_id": start.id, "output_dir": session, "replay_dir": output, "session_start": encoded });
         std::fs::write(session.join("bin").join("collector.json"), serde_json::to_vec(&config).unwrap()).unwrap();
         session
+    }
+
+    pub fn go_on_in_another_journal(&self, session: &Path, hours: Range<i32>) {
+        let mut records = self.records(hours);
+        let Record::BranchStart(start) = &mut records[1] else {
+            unreachable!("a capture's session is followed by its branch")
+        };
+        start.first_hour = 0;
+        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 1, CAMPAIGN.as_bytes(), &[records], true).expect("the collector's next journal is written");
     }
 }
 
