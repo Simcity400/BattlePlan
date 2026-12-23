@@ -1,8 +1,6 @@
-// Asks iced-x86 what every opcode is, in every context that can change the answer.
 use iced_x86::*;
 use std::collections::BTreeSet;
 
-/// A family of 256 opcodes with one way to reach it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Space {
     Legacy(u8),
@@ -19,7 +17,6 @@ pub const SPACES: [Space; 17] = [
 ];
 
 impl Space {
-    /// How many contexts it has: for the old encodings 66, F3 or F2, REX.W and 67; for VEX and XOP pp, W and L; for EVEX pp, W, LL and b.
     pub fn contexts(self) -> usize {
         match self {
             Space::Legacy(_) => 24,
@@ -30,17 +27,14 @@ impl Space {
     }
 }
 
-/// What a probe varies besides opcode, context and ModRM.
 #[derive(Clone, Copy)]
 pub struct Extra {
     pub vvvv: u8,
     pub aaa: u8,
     pub sib: u8,
-    /// Whether EVEX names the register in the middle of ModRM 16 higher.
     pub high: bool,
 }
 
-/// The bytes up to and with ModRM, then `sib` and zeros. Returns where the opcode ends.
 pub fn bytes(space: Space, context: usize, opcode: u8, modrm: u8, extra: Extra) -> (Vec<u8>, usize) {
     let mut out = Vec::new();
     let inverted = !extra.vvvv & 15;
@@ -69,7 +63,6 @@ pub fn bytes(space: Space, context: usize, opcode: u8, modrm: u8, extra: Extra) 
     let end = out.len();
     out.push(modrm);
     if space == Space::Now {
-        // Wherever the operands end, the byte behind them is the opcode.
         out.extend([opcode; 14]);
     } else {
         out.push(extra.sib);
@@ -78,7 +71,6 @@ pub fn bytes(space: Space, context: usize, opcode: u8, modrm: u8, extra: Extra) 
     (out, end)
 }
 
-/// REX.W and the 67 prefix of a context of the old encodings: 0 to 23 is 66 (bit 0), then none, F3, F2 (times 2), W (times 6), 67 (times 12).
 pub fn legacy_bits(context: usize) -> (bool, bool) {
     (context / 6 & 1 != 0, context / 12 & 1 != 0)
 }
@@ -87,7 +79,6 @@ pub fn decode(bytes: &[u8]) -> Instruction {
     Decoder::with_ip(64, bytes, 0x1_4000_0000, DecoderOptions::NONE).decode()
 }
 
-/// Whether the byte leads to another table or prefix instead of being an opcode of this one.
 pub fn is_escape(space: Space, opcode: u8, modrm: u8) -> bool {
     match space {
         Space::Legacy(0) => matches!(opcode, 0x0f | 0x26 | 0x2e | 0x36 | 0x3e | 0x40..=0x4f | 0x62 | 0x64..=0x67 | 0xc4 | 0xc5 | 0xf0 | 0xf2 | 0xf3) || opcode == 0x8f && modrm & 0x1f >= 8,
@@ -96,7 +87,6 @@ pub fn is_escape(space: Space, opcode: u8, modrm: u8) -> bool {
     }
 }
 
-/// The code of an opcode for one ModRM byte, or None if nothing makes it valid.
 pub fn code(space: Space, context: usize, opcode: u8, modrm: u8) -> Option<Code> {
     if is_escape(space, opcode, modrm) { return None; }
     let extras: &[Extra] = &[

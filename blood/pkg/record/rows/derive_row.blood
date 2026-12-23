@@ -1,0 +1,157 @@
+/// Writes `record.rows.Row` for a struct from its fields and their attributes.
+namespace record.rows
+
+priv struct ColumnPlan { name: str, ty: std.meta.Ty, nested: bool, step: i64, rounding: str }
+priv struct RowPlan { key_bits: u64, keys: Vec<(str, u64)>, columns: Vec<ColumnPlan>, check: Option<std.meta.Def> }
+
+@budget(max_steps: 20000000)
+pub fn derive_row(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { emit_row(s, plan_row(s)?)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn plan_row(s: std.meta.Schema) -> RowPlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let head = std.meta.def_attrs(s, s.target)
+    let plan = RowPlan { key_bits: std.meta.attr_int(head, "key_bits", 255)?.to_u64(), keys: [], columns: [], check: std.meta.attr_fn(head, "check")? }
+    for f in s.fields() {
+        let shift = std.meta.attr_int(f.attrs, "key_shift", 255)?
+        if shift != 255 {
+            plan.keys.push((f.name.clone(), shift.to_u64()))
+            continue
+        }
+        let step = std.meta.attr_int(f.attrs, "step", 0)?
+        let rounding = std.meta.attr_variant(f.attrs, "rounding")?
+        if std.meta.has_attr(f.attrs, "step")? != rounding.is_some() { fail std.meta.Refused { field: f.name.clone(), reason: "write `step` and `rounding` together, as the Rust column's step has them" } }
+        if rounding.is_some() && step < 2 { fail std.meta.Refused { field: f.name.clone(), reason: "a step is 2 or more stored units" } }
+        plan.columns.push(ColumnPlan { name: f.name.clone(), ty: f.ty, nested: std.meta.attr_bool(f.attrs, "nested")?, step, rounding: rounding ?? "" })
+    }
+    if plan.key_bits > 128 { fail std.meta.Refused { field: "", reason: "write `@record.rows.Row(key_bits: 1 to 128)` on the struct, or 0 for a table of one row" } }
+    if (plan.keys.len() == 0) != (plan.key_bits == 0) { fail std.meta.Refused { field: "", reason: "a key needs a field with `key_shift`, and a table with `key_bits: 0` has none" } }
+    if plan.columns.len() == 0 || plan.columns.len() > 64 { fail std.meta.Refused { field: "", reason: "a row has 1 to 64 columns" } }
+    plan
+}
+
+/// The helpers and arguments every generated function names.
+@derive(Copy)
+priv struct RowNames { cell: std.meta.Def, stepped: std.meta.Def, put_nested: std.meta.Def, take_nested: std.meta.Def, rounding: std.meta.Def, step: std.meta.Def }
+
+priv fn step_of(mut b: std.meta.Builder, n: RowNames, c: ColumnPlan) -> std.meta.Expr {
+    let raw = std.meta.push_expr(mut b, std.meta.ExprNode.LitI64 { value: c.step })
+    let rounding = c.rounding.clone()
+    quote { $(n.step) { raw: $raw, rounding: $(n.rounding).$rounding {} } }
+}
+
+/// The column as it is stored: in steps when it has one.
+priv fn stored(mut b: std.meta.Builder, n: RowNames, c: ColumnPlan, row: std.meta.Expr) -> std.meta.Expr {
+    let name = c.name.clone()
+    if c.step == 0 { return quote { $row.$name } }
+    let step = step_of(mut b, n, c)
+    quote { $(n.stepped).units($row.$name, $step) }
+}
+
+/// The column from what is stored.
+priv fn restored(mut b: std.meta.Builder, n: RowNames, c: ColumnPlan, read: std.meta.Expr) -> std.meta.Expr {
+    if c.step == 0 { return read }
+    let step = step_of(mut b, n, c)
+    quote { $(n.stepped).value($read, $step)? }
+}
+
+priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let n = RowNames {
+        cell: std.meta.declared_use(s, "record.rows.Cell")?
+        stepped: std.meta.declared_use(s, "record.rows.Stepped")?
+        put_nested: std.meta.declared_use(s, "record.rows.put_nested")?
+        take_nested: std.meta.declared_use(s, "record.rows.take_nested")?
+        rounding: std.meta.declared_use(s, "record.rows.Rounding")?
+        step: std.meta.declared_use(s, "record.rows.Step")?
+    }
+    let value = std.meta.declared_use(s, "record.rows.Value")?
+    let column = std.meta.declared_use(s, "record.rows.Column")?
+    let kind = std.meta.declared_use(s, "record.rows.Kind")?
+    let option = std.meta.declared_use(s, "std.Option")?
+    let empty_key = std.meta.declared_use(s, "record.rows.empty_key")?
+    let with_key_part = std.meta.declared_use(s, "record.rows.with_key_part")?
+    let key_part = std.meta.declared_use(s, "record.rows.key_part")?
+    let check_key_part = std.meta.declared_use(s, "record.rows.check_key_part")?
+    let target = s.target
+    let row = std.meta.param(mut b, 0)
+
+    let key = quote { $empty_key() }
+    let checks: Vec<std.meta.Expr> = []
+    let inits: Vec<std.meta.FieldInit> = []
+    for (name, shift) in plan.keys {
+        let field = name.clone()
+        let at = shift
+        let end = plan.key_bits
+        for (_, other) in plan.keys { if other > shift && other < end { end = other } }
+        if at >= end { fail std.meta.Refused { field, reason: "the field's place lies outside the key" } }
+        let width = end - shift
+        checks.push(quote { $check_key_part($row.$field, $width)? })
+        key = quote { $with_key_part($key, $row.$field, $at) }
+        let whole = std.meta.param(mut b, 0)
+        inits.push(std.meta.FieldInit { name: name.clone(), value: quote { $key_part($whole, $at, $width) } })
+    }
+
+    let columns: Vec<std.meta.Expr> = []
+    let differing = quote { 0u64 }
+    let puts: Vec<std.meta.Expr> = []
+    let takes: Vec<std.meta.Expr> = []
+    let put_changes: Vec<std.meta.Expr> = []
+    let take_changes: Vec<std.meta.Expr> = []
+    for i in 0..plan.columns.len() {
+        let c = plan.columns[i]
+        let name = c.name.clone()
+        let ty = c.ty
+        let bit = 1u64 << i
+        let old = std.meta.param(mut b, 1)
+        differing = quote { $differing | (if $row.$name == $old.$name { 0u64 } else { $bit }) }
+        let kind_of = if c.nested { quote { $kind.Opaque {} } } else { quote { $(n.cell).kind::<$(ty)>() } }
+        let step = if c.step == 0 { quote { $option.None {} } } else {
+            let some = step_of(mut b, n, c)
+            quote { $option.Some { value: $some } }
+        }
+        columns.push(quote { $column { name: $name, kind: $kind_of, step: $step } })
+        inits.push(std.meta.FieldInit { name: c.name.clone(), value: if c.nested { quote { $value.zero::<$(ty)>() } } else { quote { $(n.cell).blank::<$(ty)>() } } })
+
+        let kept = stored(mut b, n, c, row)
+        let before = stored(mut b, n, c, old)
+        let out1 = std.meta.param(mut b, 1)
+        let out3 = std.meta.param(mut b, 3)
+        let mask = std.meta.param(mut b, 2)
+        let taken_mask = std.meta.param(mut b, 1)
+        let bytes1 = std.meta.param(mut b, 1)
+        let at2 = std.meta.param(mut b, 2)
+        let bytes2 = std.meta.param(mut b, 2)
+        let at3 = std.meta.param(mut b, 3)
+        if c.nested {
+            puts.push(quote { $(n.put_nested)($kept, mut $out1)? })
+            put_changes.push(quote { if $mask & $bit != 0 { $(n.put_nested)($kept, mut $out3)? } })
+            takes.push(quote { $row.$name = $(n.take_nested)($bytes1, mut $at2)? })
+            take_changes.push(quote { if $taken_mask & $bit != 0 { $row.$name = $(n.take_nested)($bytes2, mut $at3)? } })
+        } else {
+            puts.push(quote { $(n.cell).put($kept, mut $out1)? })
+            put_changes.push(quote { if $mask & $bit != 0 { $(n.cell).put_change($kept, $before, mut $out3)? } })
+            let whole = restored(mut b, n, c, quote { $(n.cell).take::<$(ty)>($bytes1, mut $at2)? })
+            takes.push(quote { $row.$name = $whole })
+            let changed = restored(mut b, n, c, quote { $(n.cell).take_change($kept, $bytes2, mut $at3)? })
+            take_changes.push(quote { if $taken_mask & $bit != 0 { $row.$name = $changed } })
+        }
+    }
+    let bits = plan.key_bits
+    if plan.check is .Some(rule) { checks.push(quote { $rule($row)? }) }
+    // The quotes add to `b`, so they come before `emit` reads it.
+    let functions: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "columns", overflow: .Default, body: quote { [..$columns] } },
+        std.meta.ImplFn { name: "key_bits", overflow: .Default, body: quote { $bits } },
+        std.meta.ImplFn { name: "key", overflow: .Default, body: key },
+        std.meta.ImplFn { name: "blank", overflow: .Default, body: quote { $target { ..$inits } } },
+        std.meta.ImplFn { name: "check", overflow: .Default, body: quote { ..$checks; } },
+        std.meta.ImplFn { name: "differing", overflow: .Default, body: differing },
+        std.meta.ImplFn { name: "put_columns", overflow: .Default, body: quote { ..$puts; } },
+        std.meta.ImplFn { name: "take_columns", overflow: .Default, body: quote { ..$takes; } },
+        std.meta.ImplFn { name: "put_changes", overflow: .Default, body: quote { ..$put_changes; } },
+        std.meta.ImplFn { name: "take_changes", overflow: .Default, body: quote { ..$take_changes; } },
+    ]
+    std.meta.emit(b, functions)
+}

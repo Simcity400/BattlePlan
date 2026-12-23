@@ -1,0 +1,11 @@
+task_force	U64	-
+strength	I64	-
+organisation	I64	-
+experience	I64	1000 TowardZero
+category	U32	-
+sunk_convoys	I32	-
+class_id	I32	-
+acquired_manpower	OptionalI32	-
+required_manpower	OptionalI32	-
+name	Opaque	-
+naming	Opaque	-

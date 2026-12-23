@@ -337,3 +337,7 @@ pub fn folders(_: &mut Draws, o: &mut String) {
     }
     for (name, path) in platform::redirect("a".as_ref(), "b".as_ref()) { l!(o, "redirect", name, path.to_str().unwrap()); }
 }
+
+pub fn constants(_: &mut Draws, o: &mut String) {
+    include!(env!("CONSTANTS"));
+}

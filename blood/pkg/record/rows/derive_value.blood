@@ -1,0 +1,63 @@
+/// Writes `record.rows.Value` for a struct from its fields, in declaration order.
+namespace record.rows
+
+@budget(max_steps: 4000000)
+pub fn derive_value(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_value(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let fields = s.fields()
+    if fields.len() == 0 || fields.len() > 64 { fail std.meta.Refused { field: "", reason: "a nested value has 1 to 64 fields" } }
+    let b = std.meta.builder(s)
+    let value = s.trait_def
+    let put_mask = std.meta.declared_use(s, "record.rows.put_mask")?
+    let take_mask = std.meta.declared_use(s, "record.rows.take_mask")?
+    let refuse_zero = std.meta.declared_use(s, "record.rows.refuse_zero")?
+    let zeros: Vec<std.meta.FieldInit> = []
+    let taken: Vec<std.meta.FieldInit> = []
+    let is_zero = quote { true }
+    let mask = quote { 0u64 }
+    let puts: Vec<std.meta.Expr> = []
+    let count = fields.len()
+    for i in 0..count {
+        let f = fields[i]
+        let ty = f.ty
+        let name = f.name.clone()
+        let x = std.meta.param(mut b, 0)
+        let bit = 1u64 << i
+        zeros.push(std.meta.FieldInit { name: name.clone(), value: quote { $value.zero::<$(ty)>() } })
+        is_zero = quote { $is_zero && $value.is_zero($x.$name) }
+        mask = quote { $mask | (if $value.is_zero($x.$name) { 0u64 } else { $bit }) }
+        let out = std.meta.param(mut b, 1)
+        puts.push(quote { if !$value.is_zero($x.$name) { $value.put($x.$name, mut $out)? } })
+        let bytes = std.meta.param(mut b, 0)
+        let at = std.meta.param(mut b, 1)
+        let held = std.meta.local(mut b, "held")
+        let read = quote {
+            if $held & $bit == 0 { $value.zero::<$(ty)>() } else {
+                let item: $(ty) = $value.take($bytes, mut $at)?;
+                $refuse_zero($value.is_zero(item))?;
+                item
+            }
+        }
+        taken.push(std.meta.FieldInit { name, value: read })
+    }
+    let target = s.target
+    let out = std.meta.param(mut b, 1)
+    let bytes = std.meta.param(mut b, 0)
+    let at = std.meta.param(mut b, 1)
+    let u64_ty = std.meta.u64_ty(mut b)
+    let read_mask = quote { $take_mask($bytes, mut $at, $count)? }
+    let built = quote { $target { ..$taken } }
+    let take = std.meta.let_expr(mut b, "held", u64_ty, read_mask, built)
+    // The quotes add to `b`, so they come before `emit` reads it.
+    let functions: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "zero", overflow: .Default, body: quote { $target { ..$zeros } } },
+        std.meta.ImplFn { name: "is_zero", overflow: .Default, body: is_zero },
+        std.meta.ImplFn { name: "put", overflow: .Default, body: quote { $put_mask(mut $out, $mask); ..$puts; } },
+        std.meta.ImplFn { name: "take", overflow: .Default, body: take },
+    ]
+    std.meta.emit(b, functions)
+}

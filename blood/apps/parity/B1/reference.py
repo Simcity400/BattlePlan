@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tomllib
 
+import constants
+
 here = Path(__file__).resolve().parent
 root = here.parents[3]
 out = Path(sys.argv[1]).resolve()
@@ -34,9 +36,10 @@ for crate in ["game-base", "game-values", "game-model", "game-air", "game-land",
     arguments += ["--extern", f"{crate.replace('-', '_')}={newest(crate)}"]
 keys = re.search(r"pub enum Key \{(.*?)\}", (root / "blood/pkg/game/values/key.blood").read_text(encoding="utf-8"), re.S).group(1)
 (out / "keys.txt").write_text("\n".join(re.findall(r"\w+", keys)), encoding="utf-8")
+(out / "constants.rs").write_text("{\n" + constants.rust_lines() + "}\n", encoding="utf-8")
 (out / "arguments.txt").write_text("\n".join(arguments), encoding="utf-8")
 toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
 program = out / ("reference.exe" if os.name == "nt" else "reference")
 linker = ["-C", "linker=lld-link"] if os.name == "nt" else []
-subprocess.run(["rustc", f"+{toolchain}", "--edition", "2024", "-O", "-A", "warnings", *linker, str(here / "reference.rs"), f"@{out / 'arguments.txt'}", "-o", str(program)], check=True, env={**os.environ, "EGUI_KEYS": str(out / "keys.txt")})
+subprocess.run(["rustc", f"+{toolchain}", "--edition", "2024", "-O", "-A", "warnings", *linker, str(here / "reference.rs"), f"@{out / 'arguments.txt'}", "-o", str(program)], check=True, env={**os.environ, "EGUI_KEYS": str(out / "keys.txt"), "CONSTANTS": str(out / "constants.rs")})
 subprocess.run([str(program), str(out)], check=True)

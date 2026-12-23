@@ -1,0 +1,74 @@
+/// The keys of a table's rows, by ordinal.
+namespace record.file
+
+/// A row's 128-bit key.
+@derive(Copy, Eq, Ord)
+pub struct Key {
+    pub high: u64
+    pub low: u64
+}
+
+const KEY_BLOCK: str = "a key block"
+/// The most keys a block without any lane may claim to hold.
+const MAX_KEYS: u64 = 16_777_216
+/// How far a block's keys were turned before they were split into 32-bit lanes.
+const KEY_ROTATIONS: [u32; 5] = [0, 1, 8, 16, 24]
+
+/// Reads a block of keys onto the end of `keys`, where it must continue.
+pub fn read_keys(raw: [u8], coding: Coding, mut keys: Vec<Key>) fails { Refused } {
+    let c = open_section(.Keys, raw)?
+    let first = c.count()?
+    if first != keys.len() { fail damaged(KEY_BLOCK, "starts at ordinal $first, not ${keys.len()}") }
+    let count = c.count()?
+    if coding.is_early() { read_early_keys(mut c, count, mut keys)? } else { read_split_keys(mut c, count, true, mut keys)? }
+    c.finish(KEY_BLOCK)?
+}
+
+/// Reads `count` keys onto the end of `keys`, written as up to four lanes of 32 bits. In a log the same key may come again.
+fn read_split_keys(mut c: Cursor, count: u64, unique: bool, mut keys: Vec<Key>) fails { Refused } {
+    let first = keys.len()
+    let lanes = c.u8()?
+    let rotation = (lanes >> 4).to_u64()
+    if rotation >= KEY_ROTATIONS.len() { fail damaged(KEY_BLOCK, "holds an unknown key lane mask") }
+    check_key_count(lanes & 15, count, unique, c.remaining())?
+    for _ in 0..count { keys.push(Key { high: 0, low: 0 }) }
+    let block = keys.slice_mut(first, keys.len())
+    for lane in 0..4u8 {
+        if (lanes >> lane) & 1 == 1 { read_key_lane(mut c, lane, mut block)? }
+    }
+    let turn = KEY_ROTATIONS[rotation]
+    if turn > 0 {
+        for key in mut block { key = key.rotated_left(turn) }
+    }
+}
+
+priv fn check_key_count(mask: u8, count: u64, unique: bool, bytes: u64) fails { Refused } {
+    if mask != 0 {
+        if count > bytes * 8 { fail damaged(KEY_BLOCK, "counts more keys than its bytes can hold") }
+        return
+    }
+    if unique && count > 1 { fail damaged(KEY_BLOCK, "holds duplicate zero keys") }
+    if count > MAX_KEYS { fail damaged(KEY_BLOCK, "counts more keys than a block may hold") }
+}
+
+/// Adds one 32-bit lane, written as differences from the key before.
+priv fn read_key_lane(mut c: Cursor, lane: u8, mut keys: [Key]) fails { Refused } {
+    let bytes = c.count()?
+    let steps = c.within(bytes)?
+    let word: u32 = 0
+    let shift = (lane & 1).to_u64() * 32
+    for key in mut keys {
+        let step = steps.zigzag()?
+        if step < std.i32.MIN.to_i64() || step > std.i32.MAX.to_i64() { fail damaged(KEY_BLOCK, "holds a key lane delta out of range") }
+        word = word.wrapping_add(step.to_u32())
+        let part = word.to_u64() << shift
+        if lane < 2 { key.low |= part } else { key.high |= part }
+    }
+    steps.finish("a zigzag varint run")?
+}
+
+/// This key turned left by 1 to 63 bits.
+priv fn Key.rotated_left(key: Key, turn: u32) -> Key {
+    let back = 64 - turn
+    Key { high: (key.high << turn) | (key.low >> back), low: (key.low << turn) | (key.high >> back) }
+}

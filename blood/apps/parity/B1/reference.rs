@@ -29,4 +29,5 @@ fn main() {
     part(&dir, "wars", model::wars);
     part(&dir, "peace", model::peace);
     part(&dir, "folders", values::folders);
+    part(&dir, "constants", values::constants);
 }

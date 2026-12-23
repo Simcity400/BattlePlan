@@ -1,0 +1,3 @@
+ship	U64	-
+owner	U32	-
+state	U32	-
