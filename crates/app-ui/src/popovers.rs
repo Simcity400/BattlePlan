@@ -529,7 +529,12 @@ fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
             return true;
         }
         if let Some(rect) = spot.controls.menu.filter(|rect| rect.contains(pointer)) {
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), crate::shell::WIDGET_SETTINGS, rect, true);
+            let label = spot.controls.menu_label.as_deref().unwrap_or(crate::shell::WIDGET_SETTINGS);
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), label, rect, true);
+            return true;
+        }
+        if let Some((rect, label)) = spot.controls.measure.filter(|rect| !spot.answered && rect.contains(pointer)).zip(spot.controls.measure_label.as_deref()) {
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "measure")), label, rect, false);
             return true;
         }
         if let Some(rect) = spot.controls.country.filter(|rect| rect.contains(pointer)) {
@@ -859,8 +864,11 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
 pub const PERCENT: &str = widget_core::format::PERCENT_SIGN;
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
-    let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
-    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != widget_core::legend_toggle::OPTION && option.name != views::flow::PERIOD.name && option.name != views::flow::SINCE.name && option.name != views::flow::UNTIL.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
+    crate::catalogue::find(view).is_none_or(|view| match view.control_of(&option.name) {
+        Some(widget_core::FrameControl::Menu) => true,
+        Some(widget_core::FrameControl::Country) => matches!(option.kind, OptionKind::Row { .. } | OptionKind::Rows { .. }),
+        _ => false,
+    })
 }
 
 fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {
@@ -1722,10 +1730,10 @@ fn add_country_key(placement: PlacementId) -> Id {
 }
 
 fn country_options<'e>(entry: &'e ViewEntry, placement: &Placement) -> impl Iterator<Item = &'e OptionEntry> {
-    let header = crate::catalogue::header_rows(&placement.view).map(|(spec, _)| spec.name);
+    let view = crate::catalogue::find(&placement.view);
     app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(move |option| match option.kind {
         OptionKind::Country | OptionKind::Countries => true,
-        OptionKind::Row { .. } | OptionKind::Rows { .. } => Some(option.name.as_str()) != header && !row_order(option),
+        OptionKind::Row { .. } | OptionKind::Rows { .. } => view.is_none_or(|view| view.control_of(&option.name) == Some(widget_core::FrameControl::Country)),
         _ => false,
     })
 }

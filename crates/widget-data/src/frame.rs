@@ -555,6 +555,19 @@ pub struct FrameContent {
     pub counted: Option<Scope>,
     pub campaign: Option<String>,
     pub pane: bool,
+    pub changing: Vec<Changing>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changing {
+    pub control: FrameControl,
+    pub text: String,
+}
+
+impl FrameContent {
+    pub fn time_busy(&self) -> bool {
+        self.busy && (self.changing.is_empty() || self.changing.iter().any(|changing| changing.control == FrameControl::Time))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

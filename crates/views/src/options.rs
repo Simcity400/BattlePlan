@@ -274,7 +274,7 @@ impl OptionSpec {
         }
     }
 
-    fn check(&self, value: OptionValue) -> Result<OptionValue, OptionError> {
+    pub(crate) fn check(&self, value: OptionValue) -> Result<OptionValue, OptionError> {
         let invalid = |why| OptionError::Invalid { option: self.name, why };
         match (self.kind.plain(), value) {
             (OptionKind::Choice { choices, .. }, OptionValue::Choice(v)) if choices.iter().any(|(c, _)| **c == *v) => Ok(OptionValue::Choice(v)),
@@ -419,6 +419,19 @@ impl Options {
 
     pub fn get(&self, name: &str) -> Option<&OptionValue> {
         self.0.iter().find(|(n, _)| *n == name).map(|(_, v)| v)
+    }
+
+    pub(crate) fn shown(&self, schema: &[OptionSpec]) -> Vec<bool> {
+        shown(schema, &self.0)
+    }
+
+    pub fn value(&self, name: &str) -> Option<OptionValue> {
+        let looks = [(crate::common::HIGHLIGHT.name, self.4.emphasis), (crate::common::RANK_CHANGES.name, self.4.cues), (crate::common::NAMES.name, self.4.names)];
+        looks.into_iter().find(|(look, _)| *look == name).map(|(_, on)| OptionValue::Toggle(on)).or_else(|| self.get(name).cloned())
+    }
+
+    pub(crate) fn differs(&self, other: &Options, name: &str) -> bool {
+        self.value(name) != other.value(name) || name == crate::common::COUNTRY.name && self.4.following_header != other.4.following_header
     }
 
     pub fn choice(&self, name: &str) -> &str {

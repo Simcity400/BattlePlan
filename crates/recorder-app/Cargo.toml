@@ -28,6 +28,7 @@ replay-data.workspace = true
 replay-identity.workspace = true
 recorder.workspace = true
 recorder-oracle.workspace = true
+recorder-platform.workspace = true
 content-reader-image.workspace = true
 app-state.workspace = true
 chrome-controls.workspace = true
