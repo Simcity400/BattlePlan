@@ -34,16 +34,7 @@ fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyp
         "fonts" if words.len() == 3 => fonts(words[1], words[2])?
         "atlas" if words.len() == 5 => atlas(number(words[1])?, number(words[2])?, words[3], words[4])?
         "listed" if words.len() == 3 => listed(words[1], words[2])?
-        "cjk" if words.len() == 2 => {
-            let text = glyph.Text.open(.Installed)
-            let out = std.bytes.Bytes.new()
-            for face in text.cjk_faces() {
-                let file = text.face_file(face)
-                out.push_str("cjk ${file.name} ${file.index} ${file.size}\n")
-            }
-            text.close()
-            std.sys.Fs.write(words[1], out.into_vec())?
-        }
+        "cjk" if words.len() == 2 => some_faces(words[1])?
         "tabular" if words.len() == 2 => {
             let font = glyph.fonts.tabular_inter() ?? { fail Fault { why: "the numerals do not follow each other" } }
             std.sys.Fs.write(words[1], font)?
@@ -501,6 +492,42 @@ fn atlas_steps(text: glyph.Text, page: u32, budget: u32, steps: str) -> Vec<u8> 
         out.push_str(" ${s.pages} ${s.max_pages} ${s.page_bytes} ${s.resident} ${s.referenced} ${s.evictions} ${s.refused}\n")
     }
     out.into_vec()
+}
+
+const REGULAR: [str; 10] = ["Fraunces", "IBM Plex Mono", "Manrope", "Space Mono", "Source Serif 4", "Arial", "Consolas", "DejaVu Sans", "Segoe UI", "No Such Font"]
+
+/// The faces that together cover Chinese, Japanese and Korean, the families to choose from, the face at 400 of some, and the ink
+/// for many colours.
+fn some_faces(to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let text = glyph.Text.open(.Installed)
+    let out = std.bytes.Bytes.new()
+    for family in text.installed_families() { out.push_str("family ${family.name} ${family.monospace}\n") }
+    for start in [0u64, 5] {
+        let names: Vec<Option<str>> = [Option.Some(REGULAR[start + i].clone()) for i in 0..5u64]
+        let faces = text.regular_faces(glyph.Families { interface: names[0].clone(), display: names[1].clone(), tables: names[2].clone(), diagnostics: names[3].clone(), figures: names[4].clone() })
+        for i in 0..5u64 {
+            out.push_str("regular ${REGULAR[start + i]} ")
+            if faces[i] is .Some(face) {
+                let file = text.face_file(face)
+                out.push_str("${file.index} ${file.size}\n")
+            } else { out.push_str("none\n") }
+        }
+    }
+    let digest = Digest.new()
+    let color: u32 = 0
+    while color < 1 << 24 {
+        digest.byte(if glyph.Ink.of_tint(color | 0xff00_0000) is .Light { 1 } else { 0 })
+        color += 7
+    }
+    out.push_str("inks ")
+    digest.show(mut out)
+    out.push_byte('\n')
+    for face in text.cjk_faces() {
+        let file = text.face_file(face)
+        out.push_str("cjk ${file.name} ${file.index} ${file.size}\n")
+    }
+    text.close()
+    std.sys.Fs.write(to, out.into_vec())?
 }
 
 /// Every face of the font files that `list` names.

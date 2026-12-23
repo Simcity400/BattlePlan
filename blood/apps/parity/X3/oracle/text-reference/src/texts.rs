@@ -11,6 +11,8 @@ fn bits(text: &str) -> f32 {
 
 /// `styles` holds lines `choose NAME|NAME|..` and `style SIZE WEIGHT TRACKING TABULAR FAMILY`, `cases` lines
 /// `CHOICE STYLE WIDTH TEXT`. Floats are bits in hex, texts UTF-8 in hex.
+const REGULAR: [&str; 10] = ["Fraunces", "IBM Plex Mono", "Manrope", "Space Mono", "Source Serif 4", "Arial", "Consolas", "DejaVu Sans", "Segoe UI", "No Such Font"];
+
 pub fn lay(kind: &str, styles: &str, cases: &str, out: &str, whole: bool) {
     let text = match kind {
         "bundled" => TextSystem::bundled_only(),
@@ -97,9 +99,26 @@ pub fn fonts(kind: &str, out: &str) {
     save(out, &answer);
 }
 
-/// The faces that together cover Chinese, Japanese and Korean, and the one that each built-in or installed family has at 400.
+/// The faces that together cover Chinese, Japanese and Korean, the families to choose from, the face at 400 of some, and the ink
+/// for many colours.
 pub fn faces(out: &str) {
     let mut answer = String::new();
+    let catalogue = Catalogue::system();
+    for family in catalogue.families() {
+        writeln!(answer, "family {} {}", family.name, family.monospace).expect("text");
+    }
+    for name in REGULAR {
+        match catalogue.regular(name) {
+            Some((bytes, index)) => writeln!(answer, "regular {name} {index} {}", bytes.len()),
+            None => writeln!(answer, "regular {name} none"),
+        }
+        .expect("text");
+    }
+    let mut digest = Digest::new();
+    for color in (0..1 << 24).step_by(7) {
+        digest.bytes(&[u8::from(scene_text::Ink::of_tint(color | 0xff00_0000) == scene_text::Ink::Light)]);
+    }
+    writeln!(answer, "inks {:016x}", digest.0).expect("text");
     for face in scene_text::cjk_faces() {
         writeln!(answer, "cjk {} {} {}", face.name, face.index, (*face.data).as_ref().len()).expect("text");
     }
