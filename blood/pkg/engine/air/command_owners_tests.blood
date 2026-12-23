@@ -1,0 +1,168 @@
+namespace engine.air
+
+priv const ORDER: u64 = 0x40_0000
+priv const ORDER_LIST: u64 = 0x41_0000
+priv const ORDER_OBJECTS: [u64; 2] = [0x42_0000, 0x43_0000]
+priv const ORDER_STATUS: u64 = 0x44_0000
+priv const ORDER_THEATRE: u64 = 0x45_0000
+/// A method table that stands for a production line here.
+priv const LINE_TABLE: exe.Rva = exe.Rva { at: 0x0123_4560 }
+
+/// The classes that these tests make, as the game's program would tell them.
+priv fn order_tables() -> exe.commands.CommandTables {
+    let objects = [
+        (engine.army.OrdersGroup.VTABLE_RVA.at.to_u32(), exe.commands.Object.Group.mask()), (engine.world.Theatre.VTABLE_RVA.at.to_u32(), exe.commands.Object.Theatre.mask())
+        (engine.parts.TheaterGroup.VTABLE_RVA.at.to_u32(), exe.commands.Object.TheatreGroup.mask()), (RaidInstance.VTABLE_RVA.at.to_u32(), exe.commands.Object.Raid.mask())
+        (LINE_TABLE.at.to_u32(), exe.commands.Object.ProductionLine.mask())
+    ]
+    objects.sort_by { a, b => a.0.cmp(b.0) }
+    exe.commands.CommandTables { kinds: [], objects }
+}
+priv fn owner_of_order(made: Made, sources: Vec<exe.commands.Source>) -> CommandOwner fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let tables = order_tables()
+        let buildings = CommandBuildings { database: 0, header: [0; 16], kinds: [] }
+        let owners = CommandOwners.new(GAME, BASE, tables, buildings)
+        owners.target(ORDER, .Sources(sources), 1, 1)?
+    }
+}
+
+test "an order for a group of theatres is its owner's, else that of the groups it names" {
+    let made = Made.new()
+    // Numbers 1 and 2 stand for the same country, 3 for another.
+    made.countries(4, 0)
+    made.u32(GAME + 0x4008, 1)
+    let groups = [(1u64 << 32) | 66, (2u64 << 32) | 66]
+    let sources: Vec<exe.commands.Source> = [.Reference(0x28, .TheatreGroup), .References(0x30, .Group)]
+    made.u64(ORDER + 0x28, 0)
+    made.list(ORDER + 0x30, ORDER_LIST, 2)
+    for i in 0..2u64 {
+        made.u64(ORDER_LIST + i * 8, groups[i])
+        made.table(ORDER_OBJECTS[i], engine.army.OrdersGroup.VTABLE_RVA)
+        made.u64(ORDER_OBJECTS[i] + engine.army.OrdersGroup.HANDLE.offset, groups[i])
+        made.u32(ORDER_OBJECTS[i] + engine.army.OrdersGroup.COUNTRY.offset, 1)
+    }
+    made.references([(groups[0], ORDER_OBJECTS[0]), (groups[1], ORDER_OBJECTS[1])])
+    assert owner_of_order(made, sources)? == .Country(1)
+    made.u32(ORDER_OBJECTS[1] + engine.army.OrdersGroup.COUNTRY.offset, 2)
+    assert owner_of_order(made, sources)? == .Country(2)
+    made.u32(ORDER_OBJECTS[1] + engine.army.OrdersGroup.COUNTRY.offset, 3)
+    assert why(try owner_of_order(made, sources)) == "command has different acting countries"
+    let theatres: u64 = (1u64 << 32) | engine.parts.TheaterGroup.REFERENCE_TYPE.to_u64()
+    made.references([(theatres, ORDER_STATUS)])
+    made.u64(ORDER + 0x28, theatres)
+    made.table(ORDER_STATUS, engine.parts.TheaterGroup.VTABLE_RVA)
+    made.u64(ORDER_STATUS + engine.parts.TheaterGroup.HANDLE.offset, theatres)
+    made.u64(ORDER_STATUS + engine.parts.TheaterGroup.THEATRE.offset, ORDER_THEATRE)
+    made.table(ORDER_THEATRE, engine.world.Theatre.VTABLE_RVA)
+    made.u32(ORDER_THEATRE + engine.world.Theatre.OWNER.offset, 3)
+    assert owner_of_order(made, sources)? == .Country(3)
+    made.u64(ORDER + 0x28, 0)
+    made.list(ORDER + 0x30, 0, 0)
+    assert owner_of_order(made, sources)? == .Unknown
+}
+
+test "an object that is gone does not count in a list, but one that is another does" {
+    let made = Made.new()
+    made.countries(2, 0)
+    let lines = [(1u64 << 32) | 1, (2u64 << 32) | 1, (3u64 << 32) | 1]
+    let line = ORDER_OBJECTS[0]
+    let sources: Vec<exe.commands.Source> = [.References(0x28, .ProductionLine)]
+    made.references([(lines[1], line)])
+    made.list(ORDER + 0x28, ORDER_LIST, 2)
+    made.u64(ORDER_LIST, lines[0])
+    made.u64(ORDER_LIST + 8, lines[1])
+    made.table(line, LINE_TABLE)
+    made.u64(line + 8, lines[1])
+    made.u64(line + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, ORDER_STATUS)
+    made.u64(ORDER_STATUS + engine.equipment.ProductionStatus.COUNTRY.offset, country_at(1))
+    assert owner_of_order(made, sources)? == .Country(1)
+    made.u64(ORDER_LIST + 8, lines[2])
+    assert owner_of_order(made, sources)? == .Unknown
+    made.u64(ORDER + 0x40, lines[0])
+    assert why(try owner_of_order(made, [.Reference(0x40, .ProductionLine)])) == "command owner reference absent"
+    made.u64(ORDER_LIST + 8, lines[1])
+    made.table(line, engine.army.OrdersGroup.VTABLE_RVA)
+    assert why(try owner_of_order(made, sources)) == "command owner object type unsupported"
+    made.table(line, LINE_TABLE)
+    made.u64(line + 8, lines[0])
+    assert why(try owner_of_order(made, sources)) == "command owner reference identity mismatch"
+}
+
+test "a raid belongs to the country of its status, if that is one" {
+    let made = Made.new()
+    let raid: u64 = (1u64 << 32) | RaidInstance.TYPE.to_u64()
+    let sources: Vec<exe.commands.Source> = [.Reference(0x28, .Raid)]
+    made.references([(raid, ORDER_OBJECTS[0])])
+    made.u64(ORDER + 0x28, raid)
+    made.table(ORDER_OBJECTS[0], RaidInstance.VTABLE_RVA)
+    made.u64(ORDER_OBJECTS[0] + RaidInstance.HANDLE.offset, raid)
+    made.u64(ORDER_OBJECTS[0] + RaidInstance.OWNER_OBJECT.offset, ORDER_STATUS)
+    made.table(ORDER_STATUS, RAID_STATUS_TABLE)
+    made.u32(ORDER_STATUS + 8, 7)
+    assert owner_of_order(made, sources)? == .Country(7)
+    for country in [0i32, -1, std.i32.MIN] {
+        made.i32(ORDER_STATUS + 8, country)
+        assert owner_of_order(made, sources)? == .Unknown
+    }
+    made.table(ORDER_STATUS, engine.country.Country.VTABLE_RVA)
+    assert why(try owner_of_order(made, sources)) == "command raid status identity mismatch"
+}
+
+test "a building is found by its kind's place in the state's list" {
+    let made = Made.new()
+    let database: u64 = 0x46_0000
+    let kinds = [0x47_0000u64, 0x48_0000, 0x49_0000]
+    made.u64(BASE + engine.parts.BuildingDatabase.SINGLETON_RVA.at, database)
+    made.list(database + engine.parts.BuildingDatabase.TEMPLATES.offset, ORDER_LIST, 3)
+    for i in 0..3u64 { made.u64(ORDER_LIST + i * 8, kinds[i]) }
+    made.table(kinds[0], engine.parts.BuildingTemplate.NULL_VTABLE_RVA)
+    for (i, ordinal, is_enabled) in [(1u64, 73u32, 0u8), (2, 5, 0x19)] {
+        made.table(kinds[i], engine.parts.BuildingTemplate.VTABLE_RVA)
+        made.u32(kinds[i] + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, ordinal)
+        made.u8(kinds[i] + engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset, is_enabled)
+    }
+    let state: u64 = 0x4a_0000
+    let status = state + engine.world.State.BUILDING_STATUS.offset
+    let building: u64 = 0x4b_0000
+    made.list(GAME + engine.world.GameState.STATES.offset, 0x4c_0000, 9)
+    made.u64(0x4c_0040, state)
+    made.table(state, engine.world.State.VTABLE_RVA)
+    made.u32(state + engine.world.State.ID.offset, 8)
+    made.table(status, engine.world.ProvinceBuildings.VTABLE_RVA)
+    made.list(status + engine.world.ProvinceBuildings.BUILDING_INDICES.offset, 0x4d_0000, 6)
+    made.i32(0x4d_0014, 0)
+    made.list(status + engine.world.ProvinceBuildings.BUILDINGS.offset, 0x4e_0000, 1)
+    made.u64(0x4e_0000, building)
+    made.table(building, engine.world.Building.VTABLE_RVA)
+    made.u64(building + engine.world.Building.BUILDING_STATUS.offset, status)
+    made.u64(building + engine.world.Building.TEMPLATE.offset, kinds[2])
+    made.u32(status + engine.world.ProvinceBuildings.COUNTRY.offset, 7)
+    let image = made.image()
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let buildings = CommandBuildings.read()?
+        let tables = order_tables()
+        let owners = CommandOwners.new(GAME, BASE, tables, buildings)
+        assert owners.building(2, 8)? == Option.Some(7) && owners.building(1, 8)?.is_none() && why(try owners.building(37, 8)) == "command building definition unsupported"
+    }
+    made.u64(kinds[0], 0)
+    let broken = made.image()
+    provide { engine.memory.Memory.Recorded(move broken), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } { assert (try CommandBuildings.read()).is_err() }
+}
+
+test "a player's name stays out when it is that of his account" {
+    let made = Made.new()
+    let person = ORDER_OBJECTS[0]
+    made.table(person, engine.equipment.Human.VTABLE_RVA)
+    made.i32(person + engine.equipment.Human.PLAYER_KEY.offset, 5)
+    made.u32(person + engine.equipment.Human.COUNTRY_TAG.offset, 3)
+    made.short_text(person + engine.equipment.Human.PLATFORM_USER.offset, "account")
+    for (name, length) in [("account", Option<u64>.None), ("nickname", .Some(8))] {
+        made.short_text(person + engine.equipment.Human.NAME.offset, name)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+            let player = CommandInputs.player_at(person)?
+            let shown: Option<u64> = if player.name is .Some(text) { .Some(text.length) } else { .None }
+            assert player.key == 5 && player.country == 3 && shown == length
+        }
+    }
+}
