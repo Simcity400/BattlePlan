@@ -1,4 +1,7 @@
-/// Answers what `data read` of the Rust app answers, with names from what that app said about the game's content.
+/// Answers what `data read` of the Rust app answers, with names, types and pictures from the content image that app writes
+/// beside its answers. `production.lines` rests on its hour and on what earlier runs summed up;
+/// `land.equipment-losses-months` is a finding over all hours. The Rust app can't open spain1, so long6, the same campaign,
+/// answers for it.
 Package {
     name: "parity_z10"
     entry: "parity_z10.main"

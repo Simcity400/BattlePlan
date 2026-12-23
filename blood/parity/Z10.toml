@@ -1,130 +1,127 @@
-# One answer, from the file: production.lines, which rests on its hour and on what earlier runs summed up, and
-# land.equipment-losses-months, a finding over all hours. Names, types and pictures come from the content image that the Rust
-# side writes beside its answers. The Rust app can't open spain1, so long6, the same campaign, answers for it.
 folders = ["pkg/facts", "pkg/campaign"]
 
 [[case]]
 name = "lines-long8"
 kind = "answers"
-files = ["production.lines*"]
+files = ["production.lines*.txt"]
 rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--full", "on", "--image", "{answer:lines-long8}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--image", "{answer:lines-long8}"]
 
 [[case]]
 name = "losses-long8"
 kind = "answers"
-files = ["land.equipment-losses-months*"]
+files = ["land.equipment-losses-months*.txt"]
 rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--full", "on", "--image", "{answer:losses-long8}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long8}"]
 
 [[case]]
 name = "lines-long6"
 kind = "answers"
-files = ["production.lines*"]
+files = ["production.lines*.txt"]
 rust = ["reference", "answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--full", "on", "--image", "{answer:lines-long6}"]
+blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--image", "{answer:lines-long6}"]
 
 [[case]]
 name = "lines-spain1"
 kind = "answers"
-files = ["production.lines*"]
+files = ["production.lines*.txt"]
 rust = ["reference", "answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--full", "on", "--image", "{answer:lines-long6}"]
+blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--image", "{answer:lines-long6}"]
 
 [[case]]
 name = "losses-long6"
 kind = "answers"
-files = ["land.equipment-losses-months*"]
+files = ["land.equipment-losses-months*.txt"]
 rust = ["reference", "answers", "{recording:long6}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--full", "on", "--image", "{answer:losses-long6}"]
+blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long6}"]
 
 [[case]]
 name = "losses-spain1"
 kind = "answers"
-files = ["land.equipment-losses-months*"]
+files = ["land.equipment-losses-months*.txt"]
 rust = ["reference", "answers", "{recording:long6}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--full", "on", "--image", "{answer:losses-long6}"]
+blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long6}"]
 
 [[case]]
 name = "lines-uk8"
 kind = "answers"
-files = ["production.lines*"]
+files = ["production.lines*.txt"]
 rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--only", "production.lines", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
-blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--only", "production.lines", "--full", "on", "--image", "{answer:lines-uk8}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--only", "production.lines", "--image", "{answer:lines-uk8}"]
 
 [[case]]
 name = "lines-open8"
 kind = "answers"
-files = ["production.lines*"]
+files = ["production.lines*.txt"]
 rust = ["reference", "answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "production.lines", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "production.lines", "--full", "on", "--image", "{answer:lines-open8}"]
+blood = ["answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "production.lines", "--image", "{answer:lines-open8}"]
 
 [[case]]
 name = "lines-joined7"
 kind = "answers"
-files = ["production.lines*"]
+files = ["production.lines*.txt"]
 rust = ["reference", "answers", "{recording:joined7}", "--hours", "{hours:joined7.300}", "--only", "production.lines", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:joined7}", "--hours", "{hours:joined7.300}", "--only", "production.lines", "--full", "on", "--image", "{answer:lines-joined7}"]
+blood = ["answers", "{recording:joined7}", "--hours", "{hours:joined7.300}", "--only", "production.lines", "--image", "{answer:lines-joined7}"]
 
 [[case]]
 name = "lines-main7"
 kind = "answers"
-files = ["production.lines*"]
+files = ["production.lines*.txt"]
 rust = ["reference", "answers", "{recording:main7}", "--hours", "{hours:main7.300}", "--only", "production.lines", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:main7}", "--hours", "{hours:main7.300}", "--only", "production.lines", "--full", "on", "--image", "{answer:lines-main7}"]
+blood = ["answers", "{recording:main7}", "--hours", "{hours:main7.300}", "--only", "production.lines", "--image", "{answer:lines-main7}"]
 
 [[case]]
 name = "lines-fixture6"
 kind = "answers"
-files = ["production.lines*"]
+files = ["production.lines*.txt"]
 rust = ["reference", "answers", "{recording:fixture6}", "--hours", "{hours:fixture6.300}", "--only", "production.lines", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:fixture6}", "--hours", "{hours:fixture6.300}", "--only", "production.lines", "--full", "on", "--image", "{answer:lines-fixture6}"]
+blood = ["answers", "{recording:fixture6}", "--hours", "{hours:fixture6.300}", "--only", "production.lines", "--image", "{answer:lines-fixture6}"]
 
 [[case]]
 name = "lines-fixture8"
 kind = "answers"
-files = ["production.lines*"]
+files = ["production.lines*.txt"]
 rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "production.lines", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "production.lines", "--full", "on", "--image", "{answer:lines-fixture8}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "production.lines", "--image", "{answer:lines-fixture8}"]
 
 [[case]]
 name = "losses-uk8"
 kind = "answers"
-files = ["land.equipment-losses-months*"]
+files = ["land.equipment-losses-months*.txt"]
 rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
-blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "land.equipment-losses-months", "--full", "on", "--image", "{answer:losses-uk8}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-uk8}"]
 
 [[case]]
 name = "losses-open8"
 kind = "answers"
-files = ["land.equipment-losses-months*"]
+files = ["land.equipment-losses-months*.txt"]
 rust = ["reference", "answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "land.equipment-losses-months", "--full", "on", "--image", "{answer:losses-open8}"]
+blood = ["answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-open8}"]
 
 [[case]]
 name = "losses-joined7"
 kind = "answers"
-files = ["land.equipment-losses-months*"]
+files = ["land.equipment-losses-months*.txt"]
 rust = ["reference", "answers", "{recording:joined7}", "--hours", "{hours:joined7.300}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:joined7}", "--hours", "{hours:joined7.300}", "--only", "land.equipment-losses-months", "--full", "on", "--image", "{answer:losses-joined7}"]
+blood = ["answers", "{recording:joined7}", "--hours", "{hours:joined7.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-joined7}"]
 
 [[case]]
 name = "losses-main7"
 kind = "answers"
-files = ["land.equipment-losses-months*"]
+files = ["land.equipment-losses-months*.txt"]
 rust = ["reference", "answers", "{recording:main7}", "--hours", "{hours:main7.300}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:main7}", "--hours", "{hours:main7.300}", "--only", "land.equipment-losses-months", "--full", "on", "--image", "{answer:losses-main7}"]
+blood = ["answers", "{recording:main7}", "--hours", "{hours:main7.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-main7}"]
 
 [[case]]
 name = "losses-fixture6"
 kind = "answers"
-files = ["land.equipment-losses-months*"]
+files = ["land.equipment-losses-months*.txt"]
 rust = ["reference", "answers", "{recording:fixture6}", "--hours", "{hours:fixture6.300}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:fixture6}", "--hours", "{hours:fixture6.300}", "--only", "land.equipment-losses-months", "--full", "on", "--image", "{answer:losses-fixture6}"]
+blood = ["answers", "{recording:fixture6}", "--hours", "{hours:fixture6.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-fixture6}"]
 
 [[case]]
 name = "losses-fixture8"
 kind = "answers"
-files = ["land.equipment-losses-months*"]
+files = ["land.equipment-losses-months*.txt"]
 rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "land.equipment-losses-months", "--full", "on", "--image", "{answer:losses-fixture8}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-fixture8}"]
