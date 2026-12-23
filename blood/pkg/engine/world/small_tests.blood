@@ -1,0 +1,353 @@
+/// The small readers of this folder, with the cases of their Rust tests.
+namespace engine.world
+
+test "a date whose method table is withheld is refused by that name" {
+    for site in [engine.parts.GameDate.VTABLE_RVA, engine.parts.GameDate.PERSISTENT_VTABLE_RVA] {
+        provide { engine.memory.Memory.Recorded(Made.new(0x1000, 0x18).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(site) }), engine.memory.Known.Nothing } {
+            assert why_of(try GameDate.read_raw(0x1000)) == "game date vtable withheld"
+        }
+    }
+}
+
+test "a date is read behind both of its method tables" {
+    let made = Made.new(0x1000, 0x18)
+    made.put_u64(0x1000, engine.parts.GameDate.VTABLE_RVA.at)
+    made.put_i32(0x1008, -5)
+    made.put_u64(0x1010, engine.parts.GameDate.PERSISTENT_VTABLE_RVA.at)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert GameDate.read_raw(0x1000)? == -5 }
+    made.put_u64(0x1010, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try GameDate.read_raw(0x1000)) == "game date vtable mismatch or unreadable" }
+}
+
+test "the local player keeps both words and refuses short reads" {
+    for words in [[5_000u32, 0], [0, 4_999], [0, 0], [std.u32.MAX, 1]] {
+        let made = Made.new(0x1000 + GameState.LOCAL_PLAYER_COUNTRY.offset, 8)
+        made.put_u32(made.base, words[0])
+        made.put_u32(made.base + 4, words[1])
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            assert GameState.local_player(0x1000)? == words
+            assert (try GameState.local_player(std.u64.MAX)).is_err()
+        }
+        for length in 0..8 { provide { engine.memory.Memory.Recorded(made.image_of_first(length)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert (try GameState.local_player(0x1000)).is_err() } }
+    }
+}
+
+priv fn clock_game(length: u64) -> Made {
+    let made = Made.new(0x1000, 0x2001 + length)
+    made.put_u64(GameState.SINGLETON_RVA.at, 0x1000)
+    made.put_i64(GameState.PLAY_SESSION_STARTED_AT_RVA.at, 1_778_888_888)
+    made.put_i32(0x1000 + GameState.CURRENT_HOUR.offset, 1936)
+    let text = 0x1000 + GameState.CAMPAIGN_ID.offset
+    let payload = if length <= 15 { text } else { 0x3000 }
+    made.put_bytes(payload, Vec.filled(length, 97u8))
+    if length > 15 { made.put_u64(text, payload) }
+    made.put_u64(text + 16, length)
+    made.put_u64(text + 24, std.num.max(length, 15))
+    made
+}
+
+test "the clock reads the play time at full width and the campaign's own first hour" {
+    let made = clock_game(3)
+    made.put_u64(0x1000 + 0x490, 9_223_372_036_854_775_809)
+    made.put_i32(0x1000 + 0x4a8, 1900)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let .Some(clock) = GameState.read_clock() else { assert false }
+        assert clock.game_state == 0x1000
+        assert clock.play_time == 9_223_372_036_854_775_809
+        assert clock.play_session_started_at == 1_778_888_888
+        assert clock.hour == 1936
+        assert clock.start == .Some(1900)
+        assert clock.campaign_id == [97, 97, 97]
+        assert clock.with_campaign_id(7u64).campaign_id == 7
+    }
+    made.put_i32(0x1000 + 0x4a8, 1937)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let .Some(clock) = GameState.read_clock() else { assert false }
+        assert clock.start == .None
+    }
+}
+
+test "the campaign's name has the length that the game stored, and needs its end" {
+    for length in [0u64, 15, 16, 127, 128, 129, 5_001] {
+        let made = clock_game(length)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let .Some(clock) = GameState.read_clock() else { assert false }
+            assert clock.campaign_id == Vec.filled(length, 97u8)
+        }
+        made.put_u8(if length <= 15 { 0x1000 + GameState.CAMPAIGN_ID.offset + length } else { 0x3000 + length }, 1)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert GameState.read_clock().is_none() }
+    }
+}
+
+test "the clock needs the constructor that shows where its fields lie" {
+    provide { engine.memory.Memory.Recorded(clock_game(9).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(exe.Rva { at: 0x1d7890 }) }), engine.memory.Known.Nothing } {
+        assert (try GameState.clock_sites()).is_err()
+        assert GameState.read_clock().is_none()
+    }
+}
+
+test "a list of countries is counted while it grows" {
+    let made = Made.new(0x1000, 0x800)
+    made.put_u64(GameState.SINGLETON_RVA.at, 0x1000)
+    made.put_list(0x1000 + GameState.COUNTRIES.offset, 0, 7)
+    made.put_list(0x1000 + GameState.COUNTRY_LINKS.offset, 0, 9)
+    made.put_list(0x1000 + GameState.COUNTRY_TAGS.offset, 0, 8)
+    made.put_list(0x1000 + GameState.STRATEGIC_REGIONS.offset, 0, 3)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let .Some(size) = GameState.read_country_registry_size() else { assert false }
+        assert size == CountryRegistrySize { countries: 7, links: 9, tags: 8 }
+        assert size.slots() == 9
+        assert GameState.read_strategic_region_count() == .Some(3)
+    }
+    made.put_u32(0x1000 + GameState.STRATEGIC_REGIONS.offset + 8, 2)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert GameState.read_strategic_region_count() == .None }
+}
+
+priv fn threat_reason_at(reason: str) -> Made {
+    let made = Made.new(0x1080, 0x180)
+    made.put_u64(0x1080, 0x29f2ff8)
+    made.put_u32(0x1088, 0x8000_0007)
+    made.put_u32(0x108c, std.u32.MAX)
+    made.put_i64(0x1090, std.i64.MIN)
+    made.put_i64(0x1098, std.i64.MAX)
+    made.put_i64(0x10a0, -125_682)
+    made.put_i32(0x10b0, std.i32.MIN)
+    made.put_text(0x10c0, reason)
+    made
+}
+
+test "every word of a threat and its reason survive" {
+    provide { engine.memory.Memory.Recorded(threat_reason_at("Peace").image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reasons: Vec<u8> = [0, 0, 0, 0]
+        assert threat_source_row(3, 0x1080, mut reasons)? == ThreatSourceRow {
+            ordinal: 3
+            country: 0x8000_0007
+            second_country: std.u32.MAX
+            current_raw: std.i64.MIN
+            final_raw: std.i64.MAX
+            daily_raw: -125_682
+            date: std.i32.MIN
+            reason_start: 4
+            reason_len: 5
+        }
+        assert reasons.view_of()[4..] == std.bytes.of_str("Peace")
+    }
+    provide { engine.memory.Memory.Recorded(threat_reason_at("").image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reasons: Vec<u8> = []
+        let row = threat_source_row(0, 0x1080, mut reasons)?
+        assert row.reason_start == 0 && row.reason_len == 0 && reasons.is_empty()
+    }
+}
+
+test "a threat with a broken head or reason is refused by name" {
+    for (at, value, why) in [(0u64, 1u8, "threat source vtable mismatch"), (0x58, 3, "threat source reason header invalid"), (0x45, 33, "threat source reason terminator unreadable or invalid")] {
+        let made = threat_reason_at("Peace")
+        made.put_u8(0x1080 + at, value)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let reasons: Vec<u8> = []
+            assert why_of(try threat_source_row(0, 0x1080, mut reasons)) == why
+        }
+    }
+    provide { engine.memory.Memory.Recorded(threat_reason_at("Peace").image_of_first(0)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reasons: Vec<u8> = []
+        assert why_of(try threat_source_row(0, 0x1080, mut reasons)) == "threat source fields unreadable"
+    }
+}
+
+priv fn threat_game() -> Made {
+    let made = Made.new(0x1000, 0x4000)
+    made.put_u64(0x1000 + GameState.WORLD_THREAT.offset, 0x2000)
+    made.put_u64(0x2000, 0x29f3048)
+    made.put_i64(0x2008, -125_682)
+    made.put_list(0x2000 + WorldThreat.SOURCES.offset, 0x3000, 2)
+    made.put_list(0x2000 + WorldThreat.COUNTRY_AGGREGATES.offset, 0x3100, 3)
+    made.put_u64(0x3000, 0x4000)
+    made.put_u64(0x3008, 0x4100)
+    made.put_i64(0x3108, std.i64.MIN)
+    made.put_i64(0x3110, std.i64.MAX)
+    for (at, amount, reason) in [(0x4000u64, -125_682i64, "Peace"), (0x4100, std.i64.MAX, "")] {
+        made.put_u64(at, 0x29f2ff8)
+        made.put_u32(at + 8, 7)
+        made.put_i64(at + 0x10, amount)
+        made.put_i64(at + 0x18, amount)
+        made.put_text(at + 0x40, reason)
+    }
+    made
+}
+
+test "the threat's total, its sources in order and each country's part keep the game's words" {
+    provide { engine.memory.Memory.Recorded(threat_game().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = WorldThreatReader.new(0x1000)?
+        assert reader.manager() == ManagerRow { total_raw: -125_682, source_count: 2, country_aggregate_count: 3 }
+        assert reader.counts() == [2, 3]
+        let sources: Vec<ThreatSourceRow> = []
+        let reasons: Vec<u8> = []
+        assert reader.sources(mut sources, mut reasons) == SourceOutcome { outcome: .Rows(2), bytes_len: 5, required_bytes: 5 }
+        assert (sources[0].ordinal, sources[0].current_raw, sources[0].country) == (0, -125_682, 7)
+        assert (sources[1].ordinal, sources[1].reason_len, sources[1].final_raw) == (1, 0, std.i64.MAX)
+        assert reasons == std.bytes.of_str("Peace")
+        let parts: Vec<AggregateRow> = []
+        reader.aggregates(mut parts)?
+        assert parts == [AggregateRow { country_slot: 0, total_raw: 0 }, AggregateRow { country_slot: 1, total_raw: std.i64.MIN }, AggregateRow { country_slot: 2, total_raw: std.i64.MAX }]
+    }
+}
+
+test "a broken threat never becomes an empty one" {
+    for at in [0x1000 + GameState.WORLD_THREAT.offset, 0x2000, 0x2000 + WorldThreat.SOURCES.offset] {
+        let made = threat_game()
+        made.put_u64(at, 0)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert (try WorldThreatReader.new(0x1000)).is_err() }
+    }
+    provide { engine.memory.Memory.Recorded(threat_game().image_of_first(0x1020)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert (try WorldThreatReader.new(0x1000)).is_err() }
+    let made = threat_game()
+    made.put_u64(0x3008, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let sources: Vec<ThreatSourceRow> = []
+        let reasons: Vec<u8> = []
+        let outcome = WorldThreatReader.new(0x1000)?.sources(mut sources, mut reasons)
+        assert outcome.outcome == unavailable("threat source pointer unreadable or null")
+        assert outcome.bytes_len == 0 && sources.is_empty() && reasons.is_empty()
+    }
+}
+
+priv fn resource_pool(count: u32) -> Made {
+    let made = Made.new(0x100, 0xf00 + count.to_u64() * 16)
+    made.put_u64(0x100, 0x29ce1e8)
+    made.put_list(0x108, 0x1000, count)
+    for i in 0..count {
+        made.put_i64(0x1000 + i.to_u64() * 16, i.to_i64() - 2500)
+        made.put_u32(0x1008 + i.to_u64() * 16, 40_000 + i)
+    }
+    made
+}
+
+test "a pool has as many resources as the mods define, and keeps zero and negative amounts" {
+    provide { engine.memory.Memory.Recorded(resource_pool(5001).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let amounts: Vec<StoredAmount> = [StoredAmount { token: 1, raw: 1 }]
+        StrategicResourcePool.read_into(0x100, mut amounts)?
+        assert amounts.len() == 5001
+        assert amounts[0] == StoredAmount { token: 40_000, raw: -2500 }
+        assert amounts[2500] == StoredAmount { token: 42_500, raw: 0 }
+        assert amounts[5000] == StoredAmount { token: 45_000, raw: 2500 }
+    }
+}
+
+test "a pool with a bad count or a missing amount is refused" {
+    let amounts: Vec<StoredAmount> = []
+    provide { engine.memory.Memory.Recorded(resource_pool(2).image_of_first(0xf00 + 16 + 11)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try StrategicResourcePool.read_into(0x100, mut amounts)) == "faction resource amount unreadable" }
+    let made = resource_pool(2)
+    made.put_u32(0x114, std.u32.MAX)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try StrategicResourcePool.read_into(0x100, mut amounts)) == "resource pool count disagrees with database or capacity" }
+    let record: [u8; 12] = [5, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0]
+    assert StrategicResourcePool.from_record(record, 9)? == 5
+    assert (try StrategicResourcePool.from_record(record, 8)).is_err()
+}
+
+priv fn dynamic_modifiers() -> Made {
+    let made = Made.new(0x1000, 0x3000)
+    let container = 0x1000 + engine.country.Country.DYNAMIC_MODIFIERS.offset
+    made.put_u64(container, 0x2853f18)
+    made.put_u64(container + 8, 0x1000)
+    made.put_list(container + DynamicModifierContainer.ENTRIES, 0x2800, 2)
+    for i in 0..2u64 {
+        let entry = 0x2800 + i * DynamicModifierEntry.STRIDE
+        made.put_u64(entry, 0x2853ec8)
+        made.put_u32(entry + 0x08, if i == 0 { std.u32.MAX } else { 8 })
+        made.put_i32(entry + 0x0c, if i == 0 { -1 } else { std.i32.MIN })
+        made.put_i32(entry + 0x10, if i == 0 { -1 } else { 0 })
+        made.put_u64(entry + 0x18, 0x2900)
+        made.put_u8(entry + 0x20, i.to_u8())
+        made.put_list(entry + 0x28, 0x2b00, 2)
+    }
+    made.put_u64(0x2900, DynamicModifier.VTABLE_RVA.at)
+    made.put_i32(0x2900 + DynamicModifier.VALUE_COUNT.offset, 2)
+    let name = 0x2900 + DynamicModifier.ID.offset
+    made.put_bytes(name, [97, 0xff, 0])
+    made.put_u64(name + 16, 2)
+    made.put_u64(name + 24, 15)
+    made.put_i64(0x2b00, std.i64.MIN)
+    made.put_i64(0x2b08, std.i64.MAX)
+    made
+}
+
+test "disabled, lasting and expiring modifiers keep their full values" {
+    provide { engine.memory.Memory.Recorded(dynamic_modifiers().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<DynamicModifierContainerRow> = []
+        let tokens: Vec<u8> = [1]
+        let values: Vec<i64> = [1, 2]
+        let walk = DynamicModifierContainer.walk(0x1000, 8, mut rows, 0, mut tokens, 1, mut values, 1)
+        assert walk == DynamicModifierContainerWalk { outcome: .Rows(2), token_bytes: 4, values_len: 4, required_token_bytes: 4, required_values: 4 }
+        assert tokens == [1, 97, 0xff, 97, 0xff]
+        assert values == [1, std.i64.MIN, std.i64.MAX, std.i64.MIN, std.i64.MAX]
+        assert rows[0] == DynamicModifierContainerRow { country: 8, ordinal: 0, scope_country: std.u32.MAX, scope_state: -1, days_remaining: -1, enabled: 0, token_start: 0, token_len: 2, value_start: 0, value_len: 2 }
+        assert rows[1] == DynamicModifierContainerRow { country: 8, ordinal: 1, scope_country: 8, scope_state: std.i32.MIN, days_remaining: 0, enabled: 1, token_start: 2, token_len: 2, value_start: 2, value_len: 2 }
+    }
+}
+
+test "a container that is not this country's is unavailable even when it is empty" {
+    let made = dynamic_modifiers()
+    let container = 0x1000 + engine.country.Country.DYNAMIC_MODIFIERS.offset
+    made.put_u32(container + DynamicModifierContainer.ENTRIES + 12, 0)
+    made.put_u64(container + 8, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<DynamicModifierContainerRow> = []
+        let tokens: Vec<u8> = []
+        let values: Vec<i64> = []
+        assert DynamicModifierContainer.walk(0x1000, 8, mut rows, 0, mut tokens, 0, mut values, 0).outcome == unavailable("dynamic modifier container vtable or country backlink mismatch")
+    }
+}
+
+test "a region is told by its number, and the null pointer by nothing" {
+    let made = Made.new(0x1000, 0x100)
+    made.put_u64(0x1000, StrategicRegion.VTABLE_RVA.at)
+    made.put_u32(0x1000 + StrategicRegion.ID.offset, 41)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert StrategicRegion.id(0)? == .None
+        assert StrategicRegion.id(0x1000)? == .Some(41)
+        assert why_of(try StrategicRegion.id(0x1008)) == "strategic region vtable mismatch"
+        assert why_of(try StrategicRegion.id(0x9000)) == "strategic region identity or id unreadable"
+        assert StrategicRegion.postern_offset(0x68) == 0x68
+    }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } {
+        assert StrategicRegion.postern_offset(0x60) == 0x60
+        assert StrategicRegion.postern_offset(0x68) == 0x70
+    }
+}
+
+test "the attack of each terrain comes in the order of its number" {
+    let made = Made.new(0x1000, 0x1000)
+    made.put_u64(TerrainDatabase.SINGLETON_RVA.at, 0x1000)
+    made.put_list(0x1040, 0x1100, 3)
+    made.put_u64(0x1108, 0x1200)
+    made.put_u64(0x1110, 0x1600)
+    for (at, number, attack) in [(0x1200u64, 9i32, -30_000i64), (0x1600, 4, 20_000)] {
+        made.put_u64(at, engine.parts.TerrainType.VTABLE_RVA.at)
+        made.put_u64(at + 0x168, engine.army.SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA.at)
+        made.put_i32(at + engine.parts.TerrainType.DATABASE_INDEX.offset, number)
+        made.put_i64(at + 0x168 + engine.army.SubUnitDefinition.UNIT_ADJUSTER_ATTACK.offset, attack)
+    }
+    let attacks: Vec<(i32, i64)> = [(1, 1)]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        TerrainDatabase.terrain_attacks(mut attacks)?
+        assert attacks == [(4, 20_000), (9, -30_000)]
+    }
+    made.put_u64(0x1600, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try TerrainDatabase.terrain_attacks(mut attacks)) == "terrain type identity mismatch" }
+}
+
+test "kinds of acclimatization are found by address" {
+    let made = Made.new(0x1000, 0x1000)
+    made.put_u64(0x33de940, 0x1000)
+    made.put_list(0x1000, 0x1100, 2)
+    made.put_u64(0x1100, 0x1800)
+    made.put_u64(0x1108, 0x1400)
+    made.put_u32(0x1820, 70)
+    made.put_u32(0x1420, 60)
+    let categories = AcclimatizationCategoryCategories.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { categories.load()? }
+    assert categories.token(0x1400) == .Some(60)
+    assert categories.token(0x1800) == .Some(70)
+    assert categories.token(0x1401) == .None
+    made.put_u32(0x1420, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try categories.load()) == "acclimatization category token unreadable" }
+}
