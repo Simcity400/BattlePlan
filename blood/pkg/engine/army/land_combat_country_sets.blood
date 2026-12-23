@@ -1,12 +1,72 @@
+/// The countries that a battle on land counts on each side.
 namespace engine.army
 
 @derive(Copy)
 pub struct LandCombatCountrySets {}
 
-@derive(Eq)
-pub enum CountrySetError { Unavailable(str), Truncated { required: u64 } }
-
+/// The countries lie in the list of tags from `start` on: `lens` says how many the attackers have in their first and
+/// second set, then the defenders.
 @derive(Copy, Eq)
 pub struct CountrySetsRow { pub combat: u64, pub indicator: u8, pub flags: [u32; 2], pub start: u64, pub lens: [u64; 4] }
 
-pub fn LandCombatCountrySets.read_country_sets_buffer(source: LandCombatSource, max_len: u64, mut tags: Vec<u32>) -> (CountrySetsRow, u64) needs { engine.memory.Game } fails { CountrySetError } { sys.missing() }
+@derive(Copy)
+priv struct CountrySet { head: u64, tail: u64, count: u64 }
+
+/// Pushes the tags of a battle's four sets, or none of them. A set of more than `max_len` countries is refused.
+pub fn LandCombatCountrySets.read(source: LandCombatSource, max_len: u64, mut tags: Vec<u32>) -> CountrySetsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = source.reader()
+    let .Some(border) = reader.class(source.pointer)? else { return refused("land country-set source is naval")? }
+    if !source.is_header(reader.header(source.pointer, border)?) { return refused("land country-set source changed")? }
+    let unreadable = "land combat field unreadable or address overflow"
+    let battle: engine.memory.Object<LandCombat> = engine.memory.Object { address: source.pointer }
+    let sides = [reader.field(battle, LandCombat.ATTACKER)?, reader.field(battle, LandCombat.DEFENDER)?]
+    // From the flags to the end of the second set.
+    let spans: [[u8; 92]; 2] = [[0; 92]; 2]
+    for side in 0..2 {
+        if !engine.memory.read_bytes(sides[side].wrapping_add(LandCombatant.FLAGS.offset), mut spans[side]) { return refused(unreadable)? }
+    }
+    let start = tags.len()
+    let row = CountrySetsRow {
+        combat: source.id
+        indicator: reader.field(battle, LandCombat.INDICATOR_FRAME_HIGH)?
+        flags: [std.bytes.load_u32_le(spans[0], 0), std.bytes.load_u32_le(spans[1], 0)]
+        start
+        lens: [0; 4]
+    }
+    let sets: [CountrySet; 4] = [CountrySet { head: 0, tail: 0, count: 0 }; 4]
+    for index in 0..4 {
+        let at = (if index % 2 == 0 { LandCombatant.COUNTRIES.offset } else { LandCombatant.SECONDARY_COUNTRIES.offset }) - LandCombatant.FLAGS.offset
+        let head = std.bytes.load_u64_le(spans[index / 2], at)
+        let tail = std.bytes.load_u64_le(spans[index / 2], at + 8)
+        let count = std.bytes.load_i32_le(spans[index / 2], at + 16)
+        if count < 0 || count.to_u64() > max_len { return refused("land country-set count exceeds the country table")? }
+        if (count == 0) != (head == 0) || (count == 0) != (tail == 0) { return refused("land country-set header links inconsistent")? }
+        sets[index] = CountrySet { head, tail, count: count.to_u64() }
+    }
+    for index in 0..4 {
+        push_country_set(sets[index], mut tags) catch { engine.memory.Refused { why } => {
+            tags.truncate(start)
+            fail engine.memory.Refused { why: why.clone() }
+        } }
+        row.lens[index] = sets[index].count
+    }
+    row
+}
+
+/// Each node holds a tag and the nodes before and behind it.
+priv fn push_country_set(set: CountrySet, mut tags: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let node = set.head
+    let previous: u64 = 0
+    let bytes: [u8; 24] = [0; 24]
+    for ordinal in 0..set.count {
+        if !engine.memory.read_bytes(node, mut bytes) { return refused("land combat field unreadable or address overflow")? }
+        let next = std.bytes.load_u64_le(bytes, 16)
+        let is_last = ordinal + 1 == set.count
+        if std.bytes.load_u64_le(bytes, 8) != previous || (is_last && (node != set.tail || next != 0)) || (!is_last && next == 0) {
+            return refused("land country-set node links inconsistent")?
+        }
+        tags.push(std.bytes.load_u32_le(bytes, 0))
+        previous = node
+        node = next
+    }
+}

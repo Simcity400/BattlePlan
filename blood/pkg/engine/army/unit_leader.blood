@@ -1,66 +1,81 @@
+/// A commander or an operative, `CUnitLeader` and the classes made from it.
 namespace engine.army
 
 @derive(Copy)
 pub struct UnitLeader {}
 
-pub const UnitLeader.ADD_EXPERIENCE_RVA: exe.Rva = exe.Rva { at: 0xc6a580 }
-pub const UnitLeader.CATEGORY: engine.memory.Field<UnitLeader, i32> = engine.memory.Field { offset: 0xe7c }
-pub const UnitLeader.CHARACTER_TYPE: engine.memory.Field<UnitLeader, engine.memory.Place> = engine.memory.Field { offset: 0xf48 }
-pub const UnitLeader.DESCRIPTION_TOKEN: engine.memory.Field<UnitLeader, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
-pub const UnitLeader.EXPERIENCE: engine.memory.Field<UnitLeader, engine.memory.Place> = engine.memory.Field { offset: 0xe68 }
-pub const UnitLeader.KIND_ARMY: u8 = 1
-pub const UnitLeader.KIND_NAVY: u8 = 2
-pub const UnitLeader.NAME: engine.memory.Field<UnitLeader, engine.memory.Text> = engine.memory.Field { offset: 0x40 }
-pub const UnitLeader.OWNER: engine.memory.Field<UnitLeader, engine.memory.Place> = engine.memory.Field { offset: 0x120 }
+pub const UnitLeader.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x029d_2530 }
 pub const UnitLeader.REFERENCE_TYPE: u32 = 4713
-pub const UnitLeader.SKILL: engine.memory.Field<UnitLeader, u64> = engine.memory.Field { offset: 0xe60 }
-pub const UnitLeader.TEMPLATE_VISIBILITY: engine.memory.Field<UnitLeader, u8> = engine.memory.Field { offset: 0xf50 }
+pub const UnitLeader.TYPE: engine.memory.Field<UnitLeader, u32> = engine.memory.Field { offset: 0x08 }
+pub const UnitLeader.ID: engine.memory.Field<UnitLeader, u32> = engine.memory.Field { offset: 0x0c }
+pub const UnitLeader.VISIBILITY_CHOICE: engine.memory.Field<UnitLeader, u64> = engine.memory.Field { offset: 0x18 }
+pub const UnitLeader.TOKEN: engine.memory.Field<UnitLeader, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
+pub const UnitLeader.NAME: engine.memory.Field<UnitLeader, engine.memory.Text> = engine.memory.Field { offset: 0x40 }
+pub const UnitLeader.DESCRIPTION_TOKEN: engine.memory.Field<UnitLeader, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
+/// Three texts that say which picture is his.
+priv const PORTRAIT_TEXTS: [u64; 3] = [0xc0, 0xe0, 0x100]
+pub const UnitLeader.OWNER: engine.memory.Field<UnitLeader, u32> = engine.memory.Field { offset: 0x120 }
+pub const UnitLeader.TRAIT_DATA: engine.memory.Field<UnitLeader, engine.memory.List> = engine.memory.Field { offset: 0xdc8 }
 pub const UnitLeader.TIMED_TRAIT_DATA: engine.memory.Field<UnitLeader, engine.memory.List> = engine.memory.Field { offset: 0xde0 }
 pub const UnitLeader.TIMED_TRAIT_STRIDE: u64 = 0x10
-pub const UnitLeader.TOKEN: engine.memory.Field<UnitLeader, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
-pub const UnitLeader.TRAIT_DATA: engine.memory.Field<UnitLeader, u64> = engine.memory.Field { offset: 0xdc8 }
-pub const UnitLeader.TRAIT_EXPERIENCE_DATA: engine.memory.Field<UnitLeader, engine.memory.Place> = engine.memory.Field { offset: 0xdf8 }
-pub const UnitLeader.TYPE: engine.memory.Field<UnitLeader, u64> = engine.memory.Field { offset: 0x8 }
-pub const UnitLeader.VISIBILITY_CHOICE: engine.memory.Field<UnitLeader, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
-pub const UnitLeader.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d2530 }
+pub const UnitLeader.TRAIT_EXPERIENCE_DATA: engine.memory.Field<UnitLeader, engine.memory.List> = engine.memory.Field { offset: 0xdf8 }
+pub const UnitLeader.TRAIT_EXPERIENCE_FACTORS: engine.memory.Field<UnitLeader, engine.memory.List> = engine.memory.Field { offset: 0xe10 }
+pub const UnitLeader.SKILL: engine.memory.Field<UnitLeader, u64> = engine.memory.Field { offset: 0xe60 }
+pub const UnitLeader.EXPERIENCE: engine.memory.Field<UnitLeader, i64> = engine.memory.Field { offset: 0xe68 }
+pub const UnitLeader.CATEGORY: engine.memory.Field<UnitLeader, i32> = engine.memory.Field { offset: 0xe7c }
+priv const UnitLeader.EXILE_COUNTRY: engine.memory.Field<UnitLeader, i32> = engine.memory.Field { offset: 0xed4 }
+/// The type of his character, and behind it the character's number.
+pub const UnitLeader.CHARACTER_TYPE: engine.memory.Field<UnitLeader, u32> = engine.memory.Field { offset: 0xf48 }
+pub const UnitLeader.CHARACTER_ID: engine.memory.Field<UnitLeader, u32> = engine.memory.Field { offset: 0xf4c }
+pub const UnitLeader.TEMPLATE_VISIBILITY: engine.memory.Field<UnitLeader, u8> = engine.memory.Field { offset: 0xf50 }
+pub const UnitLeader.ADD_EXPERIENCE_RVA: exe.Rva = exe.Rva { at: 0x00c6_a580 }
 
-@derive(Copy, Eq)
-pub struct CommanderLearningTrait {
-    pub token_id: i32
-    pub definition_ordinal: i32
-    pub required_experience: i32
-    pub experience: i64
-    pub token_start: u64
-    pub token_len: u64
+pub const UnitLeader.KIND_BASE: u8 = 0
+pub const UnitLeader.KIND_ARMY: u8 = 1
+pub const UnitLeader.KIND_NAVY: u8 = 2
+pub const UnitLeader.KIND_OPERATIVE: u8 = 3
+
+pub fn UnitLeader.has_codename(kind: u8) -> bool { kind == UnitLeader.KIND_OPERATIVE }
+
+/// His kind, the type of his reference and his number.
+pub fn UnitLeader.identity(pointer: u64) -> (u8, u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(pointer, mut header) { return refused("unit leader identity unreadable")? }
+    let class = exe.sites.which(std.bytes.load_u64_le(header, 0), [UnitLeader.VTABLE_RVA, ArmyLeader.VTABLE_RVA, engine.parts.NavyLeader.VTABLE_RVA, engine.parts.OperativeLeader.VTABLE_RVA])
+    let kind = if class == .Some(UnitLeader.VTABLE_RVA) { UnitLeader.KIND_BASE }
+        else if class == .Some(ArmyLeader.VTABLE_RVA) { UnitLeader.KIND_ARMY }
+        else if class == .Some(engine.parts.NavyLeader.VTABLE_RVA) { UnitLeader.KIND_NAVY }
+        else if class == .Some(engine.parts.OperativeLeader.VTABLE_RVA) { UnitLeader.KIND_OPERATIVE }
+        else { return refused("unit leader vtable mismatch")? }
+    let reference_type = std.bytes.load_u32_le(header, UnitLeader.TYPE.offset)
+    if reference_type != UnitLeader.REFERENCE_TYPE { return refused("unit leader reference type mismatch")? }
+    (kind, reference_type, std.bytes.load_u32_le(header, UnitLeader.ID.offset))
+}
+pub fn UnitLeader.handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (_, reference_type, id) = UnitLeader.identity(pointer)?
+    reference_type.to_u64() | (id.to_u64() << 32)
+}
+/// The handles of many leaders, 0 for a null pointer.
+pub fn UnitLeader.handles(pointers: [u64], mut output: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for pointer in pointers { if pointer != 0 { engine.memory.Memory.hint(pointer, 16) } }
+    for i in 0..std.num.min(pointers.len(), output.len()) { output[i] = if pointers[i] == 0 { 0 } else { UnitLeader.handle(pointers[i])? } }
 }
 
-@derive(Copy, Eq)
-pub struct CommanderTrait {
-    pub token_id: i32
-    pub definition_ordinal: i32
-    pub kind: u32
-    pub relevant: u8
-    pub token_start: u64
-    pub token_len: u64
+/// The number that sorts field marshals and generals. Every other leader has none of what follows from it.
+priv fn is_general(kind: u8, category: i32) -> bool { kind == UnitLeader.KIND_ARMY && (category == 0 || category == 1) }
+pub fn UnitLeader.read_formation_reference(pointer: u64, kind: u8, category: i32) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !is_general(kind, category) { return .None }
+    let general: engine.memory.Object<ArmyLeader> = engine.memory.Object { address: pointer }
+    .Some(general.expect(ArmyLeader.FORMATION_REFERENCE, "unit leader formation reference unreadable")?)
+}
+pub fn UnitLeader.read_deployment_command_power(pointer: u64, kind: u8, category: i32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !is_general(kind, category) { return .None }
+    let general: engine.memory.Object<ArmyLeader> = engine.memory.Object { address: pointer }
+    .Some(general.expect(ArmyLeader.DEPLOYMENT_COMMAND_POWER_COST, "unit leader deployment command power unreadable")?)
 }
 
-pub struct PortraitPathRow { pub leader: u64, pub country: u32, pub tag_reference: u32, pub tag: Vec<u8> }
-
-pub struct PortraitRow { pub leader: u64, pub character: u64, pub strings: [Vec<u8>; 3] }
-
-pub struct PortraitTagMemo {}
-
-pub struct PortraitWalk { pub outcome: engine.memory.Outcome, pub sources: engine.memory.Outcome }
-
-@derive(Copy, Eq)
-pub struct TimedTrait { pub token_id: i32, pub definition_ordinal: i32, pub remaining_days: i32 }
-
-@derive(Copy, Eq)
-pub struct TraitRow { pub leader_id: u32, pub ordinal: u32, pub token_id: i32, pub definition_ordinal: i32, pub token_start: u64, pub token_len: u64 }
-
-@derive(Eq)
-pub struct TraitWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
-
+/// `skill_status` is 0 without a skill, 1 when the game holds it for invalid, 2 otherwise. `components` are attack,
+/// defense, planning and logistics of a general, and attack, defense, maneuvering and coordination of an admiral.
 @derive(Eq)
 pub struct UnitLeaderRow {
     pub reference_type: u32
@@ -83,27 +98,284 @@ pub struct UnitLeaderRow {
     pub exile_country: i32
 }
 
+pub fn UnitLeader.read(pointer: u64, expected_character_id: u32) -> UnitLeaderRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (kind, reference_type, id) = UnitLeader.identity(pointer)?
+    let leader: engine.memory.Object<UnitLeader> = engine.memory.Object { address: pointer }
+    let state = "unit leader state unreadable"
+    let character_type = leader.expect(UnitLeader.CHARACTER_TYPE, state)?
+    let character_id = leader.expect(UnitLeader.CHARACTER_ID, state)?
+    let category = leader.expect(UnitLeader.CATEGORY, state)?
+    let skill: engine.memory.Object<engine.parts.UnitLeaderSkill> = engine.memory.Object { address: leader.expect(UnitLeader.SKILL, state)? }
+    let exile_country = leader.expect(UnitLeader.EXILE_COUNTRY, state)?
+    if character_type != game.values.native.character.REFERENCE_TYPE || character_id != expected_character_id { return refused("unit leader character reference mismatch")? }
+    let row = UnitLeaderRow {
+        reference_type, id, character_type, character_id, category, kind, exile_country
+        experience: if kind == UnitLeader.KIND_ARMY || kind == UnitLeader.KIND_NAVY { leader.expect(UnitLeader.EXPERIENCE, "unit leader experience unreadable")? } else { 0 }
+        skill_status: 0, skill_valid: 0, skill_level: 0, skill_required_experience: 0, skill_category: 0, components: [0; 4]
+        owner: 0, captured: 0, visibility_choice: 0, template_visibility: 0
+    }
+    if skill.address != 0 {
+        let expected = site(engine.parts.UnitLeaderSkill.VTABLE_RVA, "unit leader address overflow")?
+        if engine.memory.read<u64>(skill.address) != .Some(expected) { return refused("unit leader skill vtable mismatch")? }
+        let fields = "unit leader skill fields unreadable"
+        row.skill_valid = skill.expect(engine.parts.UnitLeaderSkill.VALID, fields)?
+        row.skill_status = if row.skill_valid == 0 { 1 } else { 2 }
+        let numbers: [u8; 12] = [0; 12]
+        if !engine.memory.read_bytes(skill.address_of(engine.parts.UnitLeaderSkill.LEVEL), mut numbers) { return refused(fields)? }
+        row.skill_level = std.bytes.load_i32_le(numbers, 0)
+        row.skill_required_experience = std.bytes.load_i32_le(numbers, 4)
+        row.skill_category = std.bytes.load_i32_le(numbers, 8)
+    }
+    if kind == UnitLeader.KIND_ARMY { row.components = components(pointer, [ArmyLeader.ATTACK.offset, ArmyLeader.DEFENSE.offset, ArmyLeader.PLANNING.offset, ArmyLeader.LOGISTICS.offset])? }
+    if kind == UnitLeader.KIND_NAVY { row.components = components(pointer, [engine.parts.NavyLeader.ATTACK.offset, engine.parts.NavyLeader.DEFENSE.offset, engine.parts.NavyLeader.MANEUVERING.offset, engine.parts.NavyLeader.COORDINATION.offset])? }
+    let inputs = "unit leader owner or visibility inputs unreadable"
+    row.owner = leader.expect(UnitLeader.OWNER, inputs)?
+    row.visibility_choice = flag(leader.expect(UnitLeader.VISIBILITY_CHOICE, inputs)? != 0)
+    row.template_visibility = leader.expect(UnitLeader.TEMPLATE_VISIBILITY, inputs)?
+    if kind == UnitLeader.KIND_ARMY {
+        let general: engine.memory.Object<ArmyLeader> = engine.memory.Object { address: pointer }
+        row.captured = general.expect(ArmyLeader.CAPTURED, inputs)?
+    }
+    row
+}
+priv fn components(pointer: u64, offsets: [u64; 4]) -> [i32; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values: [i32; 4] = [0; 4]
+    for i in 0..4 {
+        let .Some(value) = engine.memory.read<i32>(pointer.wrapping_add(offsets[i])) else { return refused("unit leader skill components unreadable")? }
+        values[i] = value
+    }
+    values
+}
+
+/// A text of a leader or a trait: its bytes are read once its end is known.
+@derive(Copy)
+priv struct LeaderText { header: [u8; 32], source: u64, length: u64, is_inline: bool }
+
+priv fn LeaderText.from_header(address: u64, header: [u8; 32]) -> LeaderText fails { engine.memory.Refused } {
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("unit leader string header invalid")? }
+    let is_inline = capacity == engine.memory.Text.INLINE_CAPACITY
+    let source = if is_inline { address } else { std.bytes.load_u64_le(header, 0) }
+    if source == 0 { return refused("unit leader string pointer null or invalid")? }
+    LeaderText { header, source, length, is_inline }
+}
+priv fn LeaderText.check_end(text: LeaderText) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let end: Option<u8> = if text.is_inline { .Some(text.header[text.length]) } else { engine.memory.read(text.source.wrapping_add(text.length)) }
+    if end != .Some(0) { return refused("unit leader string terminator invalid or unreadable")? }
+}
+priv fn LeaderText.push(text: LeaderText, mut bytes: Vec<u8>, why: str) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = bytes.len()
+    if text.is_inline { bytes.push_bytes(text.header[..text.length]) } else { engine.memory.push_bytes(text.source, text.length, mut bytes, why)? }
+    engine.memory.Span { start, length: text.length }
+}
+priv fn leader_text(address: u64) -> LeaderText needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(address, mut header) { return refused("unit leader string header unreadable")? }
+    let text = LeaderText.from_header(address, header)?
+    text.check_end()?
+    text
+}
+
+/// How long the name is, and how long the token behind it.
 @derive(Copy, Eq)
 pub struct UnitLeaderText { pub name_len: u64, pub token_len: u64 }
 
-pub fn UnitLeader.handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.handles(pointers: [u64], mut output: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.has_codename(kind: u8) -> bool { sys.missing() }
-pub fn UnitLeader.identity(pointer: u64) -> (u8, u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.read(pointer: u64, expected_character_id: u32) -> UnitLeaderRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.read_codename_buffer(pointer: u64, mut bytes: Vec<u8>, mut len: u64, mut required: u64, mut heap: [bool; 2]) -> NameGroupMemberNaming needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.read_codename_into(pointer: u64, mut bytes: Vec<u8>, r#from: u64, mut len: u64, mut required: u64) -> NameGroupMemberInputs needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.read_deployment_command_power(pointer: u64, kind: u8, category: i32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.read_formation_reference(pointer: u64, kind: u8, category: i32) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.read_name_buffer(pointer: u64, mut bytes: Vec<u8>, mut len: u64, mut required: u64) -> Option<(u64, u64)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.read_text_into(pointer: u64, mut bytes: Vec<u8>, r#from: u64) -> UnitLeaderText needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.read_timed_traits(array: engine.memory.List, visit: (TimedTrait) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.text_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.visit_trait_factors(pointer: u64, visit: (i32, i32, i64) -> ()) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.visit_trait_progress(pointer: u64, visit: (i32, i32, i64) -> ()) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.walk_hq_portraits(roots: [OrdersGroupRoot], mut sources: Vec<(u64, u64)>, mut output: Vec<PortraitRow>) -> PortraitWalk needs { engine.memory.Game } { sys.missing() }
-pub fn UnitLeader.walk_portrait_paths_memo(game_state: u64, sources: [(u64, u64)], mut output: Vec<PortraitPathRow>, mut memo: PortraitTagMemo) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitLeader.walk_traits(pointer: u64, leader_id: u32, mut output: Vec<TraitRow>, mut arena: Vec<u8>) -> TraitWalk needs { engine.memory.Game } { sys.missing() }
-pub fn PortraitTagMemo.required(memo: PortraitTagMemo) -> u64 { sys.missing() }
-pub fn PortraitTagMemo.grow(mut memo: PortraitTagMemo) { sys.missing() }
-pub fn PortraitTagMemo.allocated_bytes(memo: PortraitTagMemo) -> u64 { sys.missing() }
+/// Pushes his name and then his token.
+pub fn UnitLeader.read_text(pointer: u64, mut bytes: Vec<u8>) -> UnitLeaderText needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let name = leader_text(pointer.wrapping_add(UnitLeader.NAME.offset))?
+    let token = leader_text(pointer.wrapping_add(UnitLeader.TOKEN.offset))?
+    let _ = name.push(mut bytes, "unit leader text bytes unreadable")?
+    let _ = token.push(mut bytes, "unit leader text bytes unreadable")?
+    UnitLeaderText { name_len: name.length, token_len: token.length }
+}
+pub fn UnitLeader.read_name(pointer: u64, mut bytes: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    leader_text(pointer.wrapping_add(UnitLeader.NAME.offset))?.push(mut bytes, "unit leader name bytes unreadable")?
+}
+/// What an operative's code name is made of.
+pub fn UnitLeader.read_codename(pointer: u64, mut bytes: Vec<u8>) -> NameGroupMemberInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    NameGroupMember.codename(pointer.wrapping_add(engine.parts.OperativeLeader.CODENAME.offset), mut bytes)?
+}
+
+/// A trait that a leader has. Its token lies in the list of bytes that the walk was given.
+@derive(Copy, Eq)
+pub struct TraitRow { pub leader_id: u32, pub ordinal: u32, pub token_id: i32, pub definition_ordinal: i32, pub token_start: u64, pub token_len: u64 }
+
+@derive(Copy, Eq)
+pub struct CommanderTrait {
+    pub token_id: i32
+    pub definition_ordinal: i32
+    pub kind: u32
+    pub relevant: u8
+    pub token_start: u64
+    pub token_len: u64
+}
+
+@derive(Copy, Eq)
+pub struct CommanderLearningTrait {
+    pub token_id: i32
+    pub definition_ordinal: i32
+    pub required_experience: i32
+    pub experience: i64
+    pub token_start: u64
+    pub token_len: u64
+}
+
+/// Pushes the traits of a leader in the game's order.
+pub fn UnitLeader.walk_traits(pointer: u64, leader_id: u32, mut rows: Vec<TraitRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if UnitLeader.identity(pointer)?.2 != leader_id { return refused("unit leader trait parent identity mismatch")? }
+    let leader: engine.memory.Object<UnitLeader> = engine.memory.Object { address: pointer }
+    let .Some(traits) = leader.list(UnitLeader.TRAIT_DATA, 8) else { return refused("unit leader trait vector invalid or unreadable")? }
+    traits.pointers("unit leader trait pointer unreadable") { ordinal, definition =>
+        let (token_id, definition_ordinal, token) = trait_definition(definition)?
+        token.check_end()?
+        let span = token.push(mut bytes, "unit leader trait token bytes unreadable")?
+        rows.push(TraitRow { leader_id, ordinal, token_id, definition_ordinal, token_start: span.start, token_len: span.length })
+    }?
+}
+/// The number of a trait's token, its place among all traits, and the token.
+priv fn trait_definition(definition: u64) -> (i32, i32, LeaderText) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(engine.parts.UnitLeaderTrait.VTABLE_RVA, "unit leader address overflow")?
+    let unreadable = "unit leader trait identity unreadable"
+    let identity: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(definition, mut identity) { return refused(unreadable)? }
+    if std.bytes.load_u64_le(identity, 0) != expected { return refused("unit leader trait vtable mismatch")? }
+    let .Some(ordinal) = engine.memory.read<i32>(definition.wrapping_add(engine.parts.UnitLeaderTrait.ORDINAL.offset)) else { return refused(unreadable)? }
+    let header: [u8; 32] = [0; 32]
+    let token = definition.wrapping_add(engine.parts.UnitLeaderTrait.TOKEN.offset)
+    if !engine.memory.read_bytes(token, mut header) { return refused(unreadable)? }
+    (std.bytes.load_i32_le(identity, 8), ordinal, LeaderText.from_header(token, header)?)
+}
+
+/// Calls `visit` with the token and the place of every trait he is learning, and what he has of it, and answers how
+/// many there are.
+pub fn UnitLeader.visit_trait_progress(pointer: u64, visit: (i32, i32, i64) -> ()) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { visit_training(pointer, UnitLeader.TRAIT_EXPERIENCE_DATA, visit)? }
+/// The same with what speeds up or slows down his learning.
+pub fn UnitLeader.visit_trait_factors(pointer: u64, visit: (i32, i32, i64) -> ()) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { visit_training(pointer, UnitLeader.TRAIT_EXPERIENCE_FACTORS, visit)? }
+
+priv fn visit_training(pointer: u64, field: engine.memory.Field<UnitLeader, engine.memory.List>, visit: (i32, i32, i64) -> ()) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stride = engine.parts.UnitLeaderTraitExperienceEntry.STRIDE
+    let leader: engine.memory.Object<UnitLeader> = engine.memory.Object { address: pointer }
+    let .Some(entries) = leader.list(field, stride) else { return refused("unit leader training vector invalid or unreadable")? }
+    let expected = site(engine.parts.UnitLeaderTrait.VTABLE_RVA, "unit leader address overflow")?
+    let entry: [u8; 16] = [0; 16]
+    let identity: [u8; 12] = [0; 12]
+    for ordinal in 0..entries.count {
+        let .Some(at) = entries.element(ordinal, stride) else { return refused("unit leader training entry address overflow")? }
+        if !engine.memory.read_bytes(at, mut entry) { return refused("unit leader training entry unreadable")? }
+        let definition = std.bytes.load_u64_le(entry, 0)
+        if !engine.memory.read_bytes(definition, mut identity) { return refused("unit leader training definition unreadable")? }
+        if std.bytes.load_u64_le(identity, 0) != expected { return refused("unit leader training definition vtable mismatch")? }
+        let .Some(place) = engine.memory.read<i32>(definition.wrapping_add(engine.parts.UnitLeaderTrait.ORDINAL.offset)) else { return refused("unit leader training definition ordinal unreadable")? }
+        visit(std.bytes.load_i32_le(identity, 8), place, std.bytes.load_i64_le(entry, 8))
+    }
+    entries.count.to_u64()
+}
+
+/// A trait that ends after some days.
+@derive(Copy, Eq)
+pub struct TimedTrait { pub token_id: i32, pub definition_ordinal: i32, pub remaining_days: i32 }
+
+pub fn UnitLeader.read_timed_traits(traits: engine.memory.List, visit: TimedTrait -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(engine.parts.UnitLeaderTrait.VTABLE_RVA, "unit leader address overflow")?
+    let entry: [u8; 16] = [0; 16]
+    let identity: [u8; 12] = [0; 12]
+    let unreadable = "unit leader timed trait identity unreadable"
+    for i in 0..traits.count {
+        let .Some(at) = traits.element(i, UnitLeader.TIMED_TRAIT_STRIDE) else { return refused("unit leader timed trait address overflow")? }
+        if !engine.memory.read_bytes(at, mut entry) { return refused("unit leader timed trait entries unreadable")? }
+        let definition = std.bytes.load_u64_le(entry, 0)
+        if !engine.memory.read_bytes(definition, mut identity) { return refused(unreadable)? }
+        if std.bytes.load_u64_le(identity, 0) != expected { return refused("unit leader timed trait vtable mismatch")? }
+        let .Some(place) = engine.memory.read<i32>(definition.wrapping_add(engine.parts.UnitLeaderTrait.ORDINAL.offset)) else { return refused(unreadable)? }
+        visit(TimedTrait { token_id: std.bytes.load_i32_le(identity, 8), definition_ordinal: place, remaining_days: std.bytes.load_i32_le(entry, 8) })
+    }
+}
+
+/// The three texts that name a leader's picture. `character` is the reference to his character.
+@derive(Eq)
+pub struct PortraitRow { pub leader: u64, pub character: u64, pub strings: [Vec<u8>; 3] }
+
+/// `sources` is known on its own: the leaders may be, and a picture not.
+@derive(Eq)
+pub struct PortraitWalk { pub outcome: engine.memory.Outcome, pub sources: engine.memory.Outcome }
+
+/// The leaders of all headquarters, each once, in the order of their handles, and their pictures. `sources` gets the
+/// handle and the address of each.
+pub fn UnitLeader.walk_hq_portraits(roots: [OrdersGroupRoot], mut sources: Vec<(u64, u64)>, mut output: Vec<PortraitRow>) -> PortraitWalk needs { engine.memory.Game } {
+    let first = sources.len()
+    push_hq_leaders(roots, mut sources) catch { engine.memory.Refused { why } => {
+        sources.truncate(first)
+        return PortraitWalk { outcome: .Unavailable(why.clone()), sources: .Unavailable(why.clone()) }
+    } }
+    let before = output.len()
+    let read = try push_portraits(sources[first..], mut output)
+    PortraitWalk { outcome: engine.memory.Outcome.of(read, mut output, before), sources: .Rows(sources.len() - first) }
+}
+priv fn push_hq_leaders(roots: [OrdersGroupRoot], mut sources: Vec<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found: Vec<(u64, u64)> = []
+    for root in roots {
+        let group: engine.memory.Object<OrdersGroup> = engine.memory.Object { address: root.pointer }
+        if group.expect(OrdersGroup.HQ_PROVIDER, "HQ portrait provider unreadable")? == 0 { continue }
+        let leader = group.expect(OrdersGroup.LEADER, "HQ portrait leader unreadable")?
+        if leader != 0 { found.push((UnitLeader.handle(leader)?, leader)) }
+    }
+    found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    for i in 0..found.len() {
+        if i > 0 && found[i - 1].0 == found[i].0 {
+            if found[i - 1].1 != found[i].1 { return refused("HQ leader identity has multiple pointers")? }
+        } else { sources.push(found[i]) }
+    }
+}
+priv fn push_portraits(sources: [(u64, u64)], mut output: Vec<PortraitRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for (leader, pointer) in sources {
+        let .Some(character) = engine.memory.read<u64>(pointer.wrapping_add(UnitLeader.CHARACTER_TYPE.offset)) else { return refused("leader portrait character unreadable")? }
+        output.push(PortraitRow { leader, character, strings: [portrait_text(pointer, 0)?, portrait_text(pointer, 1)?, portrait_text(pointer, 2)?] })
+    }
+}
+priv fn portrait_text(pointer: u64, which: u64) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.memory.read_text(pointer.wrapping_add(PORTRAIT_TEXTS[which])) catch { engine.memory.Refused { .. } => refused("leader portrait string invalid")? }
+}
+
+/// Whose pictures a leader's own is looked up among: the tag his country first had. Both are 0 and empty for a leader
+/// without a country.
+@derive(Eq)
+pub struct PortraitPathRow { pub leader: u64, pub country: u32, pub tag_reference: u32, pub tag: Vec<u8> }
+
+/// Pushes a row for each of `sources`, in the order of the leaders' handles.
+pub fn UnitLeader.walk_portrait_paths(game_state: u64, sources: [(u64, u64)], mut output: Vec<PortraitPathRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if sources.len() == 0 { return }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let .Some(tags) = state.list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE) else { return refused("country tag strings unreadable or invalid")? }
+    let rows: Vec<PortraitPathRow> = []
+    // The country's own row and its tag, by its slot.
+    let known: Map<u32, PortraitPathRow> = Map.new()
+    for (leader, pointer) in sources {
+        if UnitLeader.handle(pointer)? != leader { return refused("leader portrait path identity mismatch")? }
+        let object: engine.memory.Object<UnitLeader> = engine.memory.Object { address: pointer }
+        let raw = object.expect(UnitLeader.OWNER, "leader portrait country unreadable")?
+        let slot: Option<u32> = if raw == 0 { .None } else { countries.link(raw)? }
+        let country: Option<engine.memory.Country> = if slot is .Some(place) { countries.at(place)? } else { .None }
+        let row = PortraitPathRow { leader, country: raw, tag_reference: 0, tag: [] }
+        if country is .Some(found) {
+            if !known.contains(found.canonical_slot) { known.insert(found.canonical_slot, original_tag(found, tags)?) }
+            if known.get_view(found.canonical_slot) is .Some(tag) {
+                row.tag_reference = tag.tag_reference
+                row.tag = tag.tag.clone()
+            }
+        }
+        rows.push(move row)
+    }
+    rows.sort_by { a, b => a.leader.cmp(b.leader) }
+    for i in 1..rows.len() { if rows[i - 1].leader == rows[i].leader { return refused("duplicate leader portrait path identity")? } }
+    output.append_move(move rows)
+}
+priv fn original_tag(country: engine.memory.Country, tags: engine.memory.List) -> PortraitPathRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+    let original = object.expect(engine.country.Country.ORIGINAL_TAG, "leader portrait original tag unreadable")?
+    let reference = if original > 0 { original.to_u32() } else { country.id }
+    let .Some(at) = tags.element(reference, engine.memory.Text.STRIDE) else { return refused("leader portrait tag reference outside tag strings")? }
+    let tag = engine.memory.read_text(at) catch { engine.memory.Refused { .. } => refused("leader portrait tag string invalid")? }
+    PortraitPathRow { leader: 0, country: country.id, tag_reference: reference, tag: move tag }
+}

@@ -1,0 +1,67 @@
+/// Made-up memory for the tests of this folder.
+namespace engine.army
+
+/// One stretch of memory from `base` on, all zeros at first.
+struct Scene { base: u64, bytes: Vec<u8> }
+
+fn Scene.new(base: u64, length: u64) -> Scene { Scene { base, bytes: Vec.zeroed_u8(length) } }
+fn Scene.u64(mut scene: Scene, at: u64, value: u64) { scene.bytes.put_u64_le(at - scene.base, value) }
+fn Scene.i64(mut scene: Scene, at: u64, value: i64) { scene.bytes.put_u64_le(at - scene.base, value.to_u64()) }
+fn Scene.u32(mut scene: Scene, at: u64, value: u32) { scene.bytes.put_u32_le(at - scene.base, value) }
+fn Scene.i32(mut scene: Scene, at: u64, value: i32) { scene.bytes.put_u32_le(at - scene.base, value.to_u32()) }
+fn Scene.u8(mut scene: Scene, at: u64, value: u8) { scene.bytes[at - scene.base] = value }
+fn Scene.text(mut scene: Scene, at: u64, text: str) {
+    assert text.len() <= 15
+    for i in 0..text.len() { scene.u8(at + i, text.byte(i)) }
+    scene.u8(at + text.len(), 0)
+    scene.u64(at + 0x10, text.len())
+    scene.u64(at + 0x18, 15)
+}
+fn Scene.list(mut scene: Scene, at: u64, data: u64, count: u32) {
+    scene.u64(at, data)
+    scene.u32(at + 8, count)
+    scene.u32(at + 12, count)
+}
+/// A method table where `SITES` puts it.
+fn Scene.table(mut scene: Scene, at: u64, table: exe.Rva) { scene.u64(at, SITES.base + table.at) }
+
+fn Scene.image(scene: Scene) -> engine.memory.Image { engine.memory.Image.at(scene.base, scene.bytes.clone()) }
+/// The same memory, but the byte at each of these addresses cannot be read.
+fn Scene.torn(scene: Scene, holes: [u64]) -> engine.memory.Image {
+    let sorted = holes.to_vec()
+    sorted.sort()
+    let stretches: Vec<engine.memory.Stretch> = []
+    let from: u64 = 0
+    for hole in sorted {
+        let to = hole - scene.base
+        if to > from { stretches.push(engine.memory.Stretch { address: scene.base + from, bytes: scene.bytes.view_of()[from..to].to_vec() }) }
+        from = to + 1
+    }
+    if from < scene.bytes.len() { stretches.push(engine.memory.Stretch { address: scene.base + from, bytes: scene.bytes.view_of()[from..].to_vec() }) }
+    engine.memory.Image.new(move stretches)
+}
+
+const SITES: exe.sites.Synthetic = exe.sites.Synthetic { base: 0x1_4000_0000 }
+const POSTERN: exe.sites.Synthetic = exe.sites.Synthetic { base: 0x1_4000_0000, is_postern_1_20_2: true }
+
+/// The game writes while it is read: from the second read of the byte at `at` on, it is another one.
+layer Changing(at: u64): engine.memory.Memory needs { engine.memory.Memory } {
+    let reads: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+
+    fn word(address: u64, width: u64) -> Option<u64> { engine.memory.Memory.word(address, width) }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let is_read = engine.memory.Memory.copy(address, mut to)
+        if address <= at && at - address < to.len() {
+            reads.set(reads.get() + 1)
+            if reads.get() > 1 { to[at - address] ^= 1 }
+        }
+        is_read
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        let whole = engine.memory.Memory.rows(objects, parts, stride, mut to)
+        for object in objects { for part in parts { if object + part.from <= at && at - object - part.from < part.length { reads.set(reads.get() + 1) } } }
+        whole
+    }
+}
+
+fn why<T>(result: Result<T, engine.memory.Refused>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }
