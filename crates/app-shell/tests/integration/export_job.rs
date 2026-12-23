@@ -632,10 +632,10 @@ fn a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_st
     let settings = Settings { export_backend: app_state::settings::ExportBackend::MediaFoundation, ..Settings::default() };
     std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
     for (size, workers) in [("3840x1870", 1), ("3840x1872", 0)] {
-        let args = command(&["export-video", "--recording", &path_text, "--target", "map", "--from-hour", "10", "--to-hour", "12", "--size", size, "--data", &data_text, "--out", &out_text]);
+        let args = command(&["export", "--recording", &path_text, "--target", "map", "--from-hour", "10", "--to-hour", "12", "--size", size, "--data", &data_text, "--out", &out_text]);
         let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
         let stopped = app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().expect("this test has no graphics device");
-        assert_eq!(lab.workers, workers, "the largest map through Media Foundation that fits one frame at a time is let in, the next is not: {size}: {stopped}");
+        assert_eq!((lab.workers, stopped.contains(" of memory, over ")), (workers, workers == 0), "the largest map through Media Foundation that fits one frame at a time is let in, the next is not: {size}: {stopped}");
     }
 }
 
