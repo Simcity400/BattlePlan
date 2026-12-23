@@ -1,0 +1,414 @@
+/// The rules of power balances. The game builds their list on the stack, partly in a constructor and partly in place, so
+/// the code that builds it is run by hand and the rows are read off.
+namespace exe.auxiliary
+
+priv const BIG_ALLOCATION: u64 = 0x1000
+/// Where the constructor's flags lie on the stack.
+priv const RULE_FULFILLED_ARGUMENT: u64 = 0x20
+priv const RULE_DEFAULT_ARGUMENT: u64 = 0x30
+priv const FRAME: u64 = 0x100100
+priv const HEAP: u64 = 0x300000
+priv const STRING_OBJECT: u64 = 32
+
+/// The functions that the builder calls, and where a row and its fields lie.
+@derive(Copy)
+priv struct RuleLayout {
+    construct: u32 = 0
+    copy: u32 = 0
+    assign: u32 = 0
+    allocate: u32 = 0
+    release: u32 = 0
+    base: u64 = 0
+    stride: u64 = 0
+    label: u64 = 0
+    token: u64 = 0
+    index: u64 = 0
+    fulfilled: u64 = 0
+    is_default: u64 = 0
+}
+
+/// A constructor that is called for evenly spaced rows, with the code up to its last call.
+priv struct Builder { construct: u32, base: i64, stride: i64, end: u64, code: Vec<x86.Instruction> }
+/// The rows that one function hands to a constructor: (number, distance from the frame), or nothing if a call is unclear.
+priv struct RuleCalls { construct: u32, rows: Vec<(i64, i64)>, is_clear: bool, last: u64 }
+
+/// What an instruction before a call last put into a register.
+priv fn written_to(code: [x86.Instruction], register: x86.Register) -> Option<x86.Instruction> {
+    let at = code.len()
+    while at > 0 {
+        at -= 1
+        if code[at].op0_kind() == .Register && code[at].op0_register().full_register() == register { return .Some(code[at]) }
+    }
+    .None
+}
+priv fn rule_calls(program: exe.program.Program, code: [x86.Instruction], starts: [(u32, u32)]) -> Vec<RuleCalls> {
+    let all: Vec<RuleCalls> = []
+    let arguments: u64 = 0
+    for at in 0..code.len() {
+        if code[at].mnemonic() != .Call { continue }
+        if call_target(program, code[at]) is .Some(target) && is_start(starts, target) {
+            let index: Option<u64> = .None
+            if written_to(code[arguments..at], .R8) is .Some(i) && i.mnemonic() == .Mov { index = exe.machine.immediate(i, 1) }
+            let row: Option<u64> = .None
+            if written_to(code[arguments..at], .RCX) is .Some(i) && i.mnemonic() == .Lea && i.memory_base() == .RBP && i.memory_index() == .None { row = .Some(i.memory_displacement64()) }
+            let place: u64 = 0
+            while place < all.len() && all[place].construct != target { place += 1 }
+            if place == all.len() { all.push(RuleCalls { construct: target, rows: [], is_clear: true, last: 0 }) }
+            all[place].last = at
+            if index is .Some(index) && row is .Some(row) { all[place].rows.push((index.to_i64(), row.to_i64())) } else { all[place].is_clear = false }
+        }
+        arguments = at + 1
+    }
+    all.sort_by { a, b => a.construct.cmp(b.construct) }
+    all
+}
+priv fn is_start(functions: [(u32, u32)], rva: u32) -> bool {
+    for function in functions { if function.0 == rva { return true } }
+    false
+}
+/// The first row's place and the distance between two rows, if all calls agree on them.
+@overflow(wrap)
+priv fn spacing_of(rows: [(i64, i64)]) -> Option<(i64, i64)> {
+    if rows.len() < 2 { return .None }
+    let numbers = rows[1].0 - rows[0].0
+    let distance = rows[1].1 - rows[0].1
+    if numbers == 0 { return .None }
+    // Dividing by -1 is the one division that can overflow.
+    let stride = if numbers == -1 { 0 - distance } else { distance / numbers }
+    if stride * numbers != distance || stride <= 0 { return .None }
+    let base = rows[0].1 - rows[0].0 * stride
+    let seen: Set<i64> = Set.new()
+    for (index, row) in rows { if !seen.insert(index) || row != base + index * stride { return .None } }
+    .Some((base, stride))
+}
+
+priv fn rule_builder(program: exe.program.Program, anchors: Anchors) -> (RuleLayout, Vec<x86.Instruction>) fails { exe.Invalid } {
+    let functions = holders(program, references_of_class(anchors, .Rule)?)?
+    let found: Vec<Builder> = []
+    for bounds in functions {
+        let code = code_of(program, bounds)?
+        for calls in rule_calls(program, code, functions) {
+            if !calls.is_clear { continue }
+            let .Some((base, stride)) = spacing_of(calls.rows) else { continue }
+            found.push(Builder { construct: calls.construct, base, stride, end: calls.last + 1, code: code.clone() })
+        }
+    }
+    let builder = exe.machine.sole(found, "rule row constructor")?
+    let code = builder.code.view_of()[..builder.end].to_vec()
+    let releases: Set<u32> = Set.new()
+    let allocates: Set<u32> = Set.new()
+    for i in 1..code.len() {
+        let first = code[i - 1]
+        if first.mnemonic() == .Cmp && first.op0_register() == .RDX && exe.machine.immediate(first, 1) == .Some(BIG_ALLOCATION) && code[i].mnemonic() == .Jb {
+            if index_of(code, code[i].near_branch_target()) is .Some(at) && call_target(program, code[at]) is .Some(target) { let _ = releases.insert(target) }
+        }
+        if first.mnemonic() == .Mov && first.op0_register() == .ECX && is_immediate(first, 1) && call_target(program, code[i]) is .Some(target) { let _ = allocates.insert(target) }
+    }
+    let release = exe.machine.sole(releases.items_view(), "string release")?
+    let allocate = exe.machine.sole(allocates.items_view(), "string allocation")?
+    let layout = row_layout(program, builder.construct)?
+    layout.construct = builder.construct
+    layout.release = release
+    layout.allocate = allocate
+    layout.base = builder.base.to_u64()
+    layout.stride = builder.stride.to_u64()
+    let assigns: Set<u32> = Set.new()
+    for i in code {
+        let .Some(target) = call_target(program, i) else { continue }
+        if target != layout.construct && target != layout.copy && target != release && target != allocate { let _ = assigns.insert(target) }
+    }
+    layout.assign = exe.machine.sole(assigns.items_view(), "string assignment")?
+    (layout, code)
+}
+
+/// Where a value in the row's constructor comes from: a parameter with something added to it, or an argument on the stack.
+@derive(Copy, Eq)
+priv enum Origin { Parameter(x86.Register, u64), Argument(u64) }
+priv struct Origins { rows: Vec<(x86.Register, Origin)> }
+priv fn origin_of(origins: Origins, register: x86.Register) -> Option<Origin> { exe.machine.get(origins.rows, register.full_register()) }
+priv fn set_origin(mut origins: Origins, register: x86.Register, value: Option<Origin>) {
+    if value is .Some(origin) { exe.machine.put(mut origins.rows, register.full_register(), origin) } else { exe.machine.forget(mut origins.rows, register.full_register()) }
+}
+
+/// (offset in the row, bytes, origin).
+@derive(Copy)
+priv struct Field { offset: u64, width: u64, origin: Origin }
+priv fn field_of(fields: [Field], what: str, width: u64, origin: Origin) -> u64 fails { exe.Invalid } {
+    let found: Vec<u64> = [field.offset for field in fields if field.width == width && field.origin == origin]
+    exe.machine.sole(found, what)?
+}
+
+@overflow(wrap)
+priv fn row_layout(program: exe.program.Program, construct: u32) -> RuleLayout fails { exe.Invalid } {
+    let origins = Origins { rows: [] }
+    for register in [x86.Register.RCX, .RDX, .R8, .R9] { set_origin(mut origins, register, .Some(Origin.Parameter(register, 0))) }
+    let depth: u64 = 0
+    let fields: Vec<Field> = []
+    let label: Option<(u32, u64)> = .None
+    for i in code_of(program, program.function_at(construct)?)? {
+        let mnemonic = i.mnemonic()
+        let to_register = i.op0_kind() == .Register
+        if mnemonic == .Ret { break }
+        if mnemonic == .Push { depth += 8 }
+        else if mnemonic == .Sub && i.op0_register() == .RSP { depth += number_of(i, 1)? }
+        else if mnemonic == .Call {
+            if label.is_none() && call_target(program, i) is .Some(target) && origin_of(origins, .RCX) is .Some(.Parameter(.RCX, offset)) && origin_of(origins, .RDX) == .Some(Origin.Parameter(.R9, 0)) {
+                label = .Some((target, offset))
+            }
+            for register in exe.machine.VOLATILE { set_origin(mut origins, register, .None) }
+        } else if mnemonic is .Mov | .Movzx && to_register && i.op1_kind() == .Register {
+            let origin = origin_of(origins, i.op1_register())
+            set_origin(mut origins, i.op0_register(), origin)
+        } else if mnemonic == .Movzx && to_register && i.op1_kind() == .Memory && i.memory_base() == .RSP && i.memory_index() == .None {
+            let place = i.memory_displacement64()
+            set_origin(mut origins, i.op0_register(), if place >= depth + 8 { .Some(Origin.Argument(place - (depth + 8))) } else { .None })
+        } else if mnemonic == .Add && to_register && is_immediate(i, 1) {
+            let sum: Option<Origin> = .None
+            if origin_of(origins, i.op0_register()) is .Some(.Parameter(register, offset)) { sum = .Some(Origin.Parameter(register, offset + i.immediate(1))) }
+            set_origin(mut origins, i.op0_register(), sum)
+        } else if mnemonic == .Mov && i.op0_kind() == .Memory && i.memory_index() == .None && i.op1_kind() == .Register {
+            if origin_of(origins, i.memory_base()) == .Some(Origin.Parameter(.RCX, 0)) && origin_of(origins, i.op1_register()) is .Some(origin) {
+                fields.push(Field { offset: i.memory_displacement64(), width: i.memory_size().size(), origin })
+            }
+        } else if to_register { set_origin(mut origins, i.op0_register(), .None) }
+    }
+    let .Some((copy, label)) = label else { fail invalid("the row constructor copies no label") }
+    RuleLayout {
+        copy
+        label
+        token: field_of(fields, "row token field", 4, .Parameter(.RDX, 0))?
+        index: field_of(fields, "row index field", 4, .Parameter(.R8, 0))?
+        fulfilled: field_of(fields, "row fulfilled field", 1, .Argument(RULE_FULFILLED_ARGUMENT))?
+        is_default: field_of(fields, "row default field", 1, .Argument(RULE_DEFAULT_ARGUMENT))?
+    }
+}
+
+/// A row as the game holds it.
+priv struct Row { token: u32, label: str, is_default: bool, fulfilled: bool }
+
+/// The machine that builds the rows.
+priv struct Rules {
+    layout: RuleLayout
+    registers: exe.machine.Registers
+    vectors: exe.machine.Vectors
+    memory: exe.machine.Memory
+    strings: Vec<(u64, str)>
+    rows: std.BTreeMap<u32, Row>
+    next_heap: u64
+    has_called: bool
+}
+priv fn rules_with(layout: RuleLayout) -> Rules {
+    let run = Rules { layout, registers: exe.machine.Registers.new(), vectors: exe.machine.Vectors.new(), memory: exe.machine.Memory.new(), strings: [], rows: std.BTreeMap.new(), next_heap: HEAP, has_called: false }
+    let _ = try run.registers.set(.RSP, STACK)
+    let _ = try run.registers.set(.RBP, FRAME)
+    run
+}
+@overflow(wrap)
+priv fn row_at(run: Rules, index: u32) -> u64 { FRAME + run.layout.base + index.to_u64() * run.layout.stride }
+
+priv fn rule_bytes(program: exe.program.Program, run: Rules, address: u64, len: u64) -> Vec<u8> fails { exe.Invalid } {
+    if address >= program.base { return program.bytes_at(program.rva_of(address)?, len)?.to_vec() }
+    run.memory.read(address, len) ?? fail invalid("rules: construction byte is unknown")
+}
+priv fn rule_number(program: exe.program.Program, run: Rules, address: u64, len: u64) -> u64 fails { exe.Invalid } {
+    let bytes = rule_bytes(program, run, address, len)?
+    let value: u64 = 0
+    for i in 0..bytes.len() { value |= bytes[i].to_u64() << (i * 8) }
+    value
+}
+priv fn overwrite_strings(mut run: Rules, address: u64, len: u64) {
+    let end = address.saturating_add(len)
+    run.strings.retain { entry => entry.0.saturating_add(STRING_OBJECT) <= address || end <= entry.0 }
+}
+priv fn store(program: exe.program.Program, mut run: Rules, address: u64, bytes: [u8]) fails { exe.Invalid } {
+    if address >= program.base { fail invalid("rules: construction writes image storage") }
+    overwrite_strings(mut run, address, bytes.len())
+    run.memory.write(address, bytes)
+}
+priv fn forget(program: exe.program.Program, mut run: Rules, address: u64, len: u64) fails { exe.Invalid } {
+    if address >= program.base { fail invalid("rules: construction writes image storage") }
+    overwrite_strings(mut run, address, len)
+    run.memory.forget(address, len)
+}
+
+/// The text of a string object: one that a helper made, or one built in place.
+@overflow(wrap)
+priv fn rule_text(program: exe.program.Program, run: Rules, object: u64) -> str fails { exe.Invalid } {
+    for (at, text) in run.strings { if at == object { return text.clone() } }
+    let len = rule_number(program, run, object + 16, 8)?
+    let capacity = rule_number(program, run, object + 24, 8)?
+    if len > capacity { fail invalid("rules: string length exceeds capacity") }
+    let payload = if capacity <= 15 { object } else { rule_number(program, run, object, 8)? }
+    if len == std.u64.MAX { fail invalid("rules: string extent overflow") }
+    let bytes = rule_bytes(program, run, payload, len + 1)?
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) != len { fail invalid("rules: label length or terminator differs") }
+    std.bytes.to_str(bytes.view_of()[..len]) catch { std.Malformed { .. } => fail invalid("rules: label is not UTF-8") }
+}
+
+/// Runs one of the functions that the builder calls.
+priv fn call_rule_helper(program: exe.program.Program, mut run: Rules, target: u32) fails { exe.Invalid } {
+    run.has_called = true
+    let allocated: Option<u64> = .None
+    if target == run.layout.allocate {
+        let len = known(run.registers, .ECX)?
+        allocated = .Some(run.next_heap)
+        run.next_heap += len + 16
+        if run.next_heap >= program.base { fail invalid("rules: allocation overlaps image") }
+    } else if target == run.layout.release {}
+    else if target == run.layout.assign {
+        let object = known(run.registers, .RCX)?
+        let address = known(run.registers, .RDX)?
+        let len = known(run.registers, .R8D)?
+        let bytes = rule_bytes(program, run, address, len)?
+        if std.bytes.find_byte(bytes, 0, bytes.len(), 0) != bytes.len() { fail invalid("rules: assigned label contains a terminator") }
+        let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => fail invalid("rules: assigned label is not UTF-8") }
+        forget(program, mut run, object, STRING_OBJECT)?
+        run.strings.push((object, text))
+    } else if target == run.layout.copy {
+        let source = known(run.registers, .RDX)?
+        let destination = known(run.registers, .RCX)?
+        let text = rule_text(program, run, source)?
+        forget(program, mut run, destination, STRING_OBJECT)?
+        run.strings.push((destination, text))
+    } else if target == run.layout.construct {
+        let index = known(run.registers, .R8D)?.to_u32()
+        let token = known(run.registers, .EDX)?.to_u32()
+        if known(run.registers, .RCX)? != row_at(run, index) { fail invalid("rules: index and destination disagree") }
+        let label = rule_text(program, run, known(run.registers, .R9)?)?
+        let is_default = rule_number(program, run, STACK + RULE_DEFAULT_ARGUMENT, 1)?
+        let fulfilled = rule_number(program, run, STACK + RULE_FULFILLED_ARGUMENT, 1)?
+        if is_default > 1 || fulfilled > 1 { fail invalid("rules: flag is not boolean") }
+        if run.rows.contains(index) { fail invalid("rules: duplicate constructor index") }
+        run.rows.insert(index, Row { token, label, is_default: is_default != 0, fulfilled: fulfilled != 0 })
+    } else { fail invalid("rules: 1 unsupported construction call") }
+    for register in exe.machine.VOLATILE { run.registers.remove(register) }
+    for register in exe.machine.VOLATILE_VECTORS { run.vectors.remove(register) }
+    if allocated is .Some(address) { set(mut run.registers, .RAX, address)? }
+}
+
+@overflow(wrap)
+priv fn rule_sum(program: exe.program.Program, mut run: Rules, i: x86.Instruction) fails { exe.Invalid } {
+    if i.op0_kind() == .Register && i.op0_register() == .RSP {
+        if run.has_called { fail invalid("rules: the stack pointer moves after a call") }
+        return
+    }
+    let width = width_of(i, 0)?
+    let by: Option<u64> = .Some(1)
+    if i.mnemonic() != .Inc {
+        by = match i.op1_kind() {
+            .Register => run.registers.value(i.op1_register())
+            .Memory => if run.registers.address(i) is .Some(address) { (try rule_number(program, run, address, width)).ok() } else { .None }
+            _ => exe.machine.immediate(i, 1)
+        }
+    }
+    let is_difference = i.mnemonic() == .Sub
+    if i.op0_kind() == .Register {
+        let register = i.op0_register()
+        if run.registers.value(register) is .Some(value) && by is .Some(by) { set(mut run.registers, register, if is_difference { value - by } else { value + by })? }
+        else { run.registers.remove(register) }
+    } else if i.op0_kind() == .Memory {
+        let address = run.registers.address(i) ?? fail invalid("rules: an update's address is unknown")
+        if (try rule_number(program, run, address, width)) is .Ok(value) && by is .Some(by) {
+            let sum = exe.machine.Chunk.of_number(if is_difference { value - by } else { value + by }, 8)
+            store(program, mut run, address, sum.bytes[..width])?
+        } else { forget(program, mut run, address, width)? }
+    } else { fail invalid("rules: unsupported arithmetic destination") }
+}
+
+/// Runs one instruction of the builder. A value that is not known makes its destination unknown.
+priv fn build_rule(program: exe.program.Program, mut run: Rules, i: x86.Instruction) fails { exe.Invalid } {
+    let mnemonic = i.mnemonic()
+    let clears = i.op0_register() == i.op1_register()
+    if mnemonic is .Mov | .Movzx | .Movups | .Movsd {
+        let value = try exe.machine.moved_bytes(run.registers, run.vectors, i, { at, len => try rule_bytes(program, run, at, len) })
+        if i.op0_kind() == .Register && i.op0_register().size() > 8 {
+            if value is .Ok(chunk) { run.vectors.set(i.op0_register(), chunk) } else { run.vectors.remove(i.op0_register()) }
+        } else if i.op0_kind() == .Register {
+            if value is .Ok(chunk) { set(mut run.registers, i.op0_register(), chunk.low())? } else { run.registers.remove(i.op0_register()) }
+        } else if i.op0_kind() == .Memory {
+            let address = run.registers.address(i) ?? fail invalid("rules: a store's address is unknown")
+            if value is .Ok(chunk) { store(program, mut run, address, chunk.bytes[..chunk.len])? } else { forget(program, mut run, address, i.memory_size().size())? }
+        } else { fail invalid("rules: unsupported move destination") }
+    } else if mnemonic == .Lea {
+        if i.op0_register() == .RBP { return }
+        if run.registers.address(i) is .Some(address) { set(mut run.registers, i.op0_register(), address)? } else { run.registers.remove(i.op0_register()) }
+    } else if mnemonic == .Xor && clears { set(mut run.registers, i.op0_register(), 0)? }
+    else if mnemonic == .Xorps && clears { run.vectors.set(i.op0_register(), exe.machine.Chunk.of_number(0, 16)) }
+    else if mnemonic == .Call {
+        if !(i.op0_kind() is .NearBranch64 | .NearBranch32) { fail invalid("rules: indirect construction call") }
+        let target = program.rva_of(i.near_branch_target())?
+        call_rule_helper(program, mut run, target)?
+    } else if mnemonic is .Add | .Sub | .Inc { rule_sum(program, mut run, i)? }
+    else if mnemonic == .Push { if run.has_called { fail invalid("rules: the stack pointer moves after a call") } }
+    else if !(mnemonic is .Cmp | .Jne | .Jbe | .Jb | .Ja | .Nop) { fail invalid("rules: 1 unsupported construction instruction ${mnemonic.name()}") }
+}
+
+/// For each instruction the registers that are not known behind a branch that ends there.
+priv fn branch_merges(program: exe.program.Program, builder: [x86.Instruction], release: u64) -> Vec<Vec<x86.Register>> fails { exe.Invalid } {
+    let merges: Vec<Vec<x86.Register>> = [[] for _ in 0..builder.len()]
+    let last = if builder.is_empty() { 0u64 } else { builder[builder.len() - 1].ip() }
+    for at in 0..builder.len() {
+        if builder[at].flow_control() != .ConditionalBranch { continue }
+        let target = builder[at].near_branch_target()
+        if target > last && builds_nothing(program, target)? { continue }
+        let join = at + 1
+        while join < builder.len() && builder[join].ip() != target { join += 1 }
+        if join == builder.len() { fail invalid("rules: a branch leaves the builder or runs backwards") }
+        for skipped in builder[at + 1..join] {
+            let calls_other = skipped.mnemonic() == .Call && !(skipped.op0_kind() == .NearBranch64 && skipped.near_branch_target() == release)
+            let writes_memory = skipped.op0_kind() == .Memory && !(skipped.mnemonic() is .Cmp | .Test)
+            if calls_other || writes_memory { fail invalid("rules: a branch can skip a metadata write") }
+            if skipped.op0_kind() != .Register { continue }
+            let register = skipped.op0_register()
+            merges[join].push(if register.size() > 8 { register } else { register.full_register() })
+        }
+    }
+    merges
+}
+/// Whether a branch out of the builder only leads to an end.
+priv fn builds_nothing(program: exe.program.Program, address: u64) -> bool fails { exe.Invalid } {
+    let decoder = x86.Decoder.new(program.bytes_at(program.rva_of(address)?, 64)?, address)
+    for _ in 0..16 {
+        let i = decoder.decode()
+        if i.mnemonic() == .Ret { return true }
+        if i.mnemonic() == .Call && i.op0_kind() == .NearBranch64 { return exe.machine.never_returns(program, program.rva_of(i.near_branch_target())?)? }
+        if !(i.mnemonic() is .Pop | .Add | .Lea | .Mov) || i.op0_kind() != .Register { return false }
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn rules(program: exe.program.Program, anchors: Anchors, keywords: exe.keywords.KeywordTables) -> Vec<Rule> fails { exe.Invalid } {
+    let (layout, builder) = rule_builder(program, anchors)?
+    let merges = branch_merges(program, builder, program.address_of(layout.release))?
+    let run = rules_with(layout)
+    for at in 0..builder.len() {
+        for register in merges[at] {
+            run.registers.remove(register)
+            run.vectors.remove(register)
+        }
+        build_rule(program, mut run, builder[at])?
+    }
+    let constructed = run.rows.keys_cloned()
+    if constructed.is_empty() { fail invalid("rules: no constructed rows") }
+    // The rows before the first constructed one were written in place.
+    for index in 0..constructed[0] {
+        let row = row_at(run, index)
+        let token = rule_number(program, run, row + layout.token, 4)?.to_u32()
+        if rule_number(program, run, row + layout.index, 4)? != index.to_u64() { fail invalid("rules: inline row index differs") }
+        let label = rule_text(program, run, row + layout.label)?
+        let is_default = rule_number(program, run, row + layout.is_default, 1)?
+        let fulfilled = rule_number(program, run, row + layout.fulfilled, 1)?
+        if is_default > 1 || fulfilled > 1 { fail invalid("rules: inline flag is not boolean") }
+        run.rows.insert(index, Row { token, label, is_default: is_default != 0, fulfilled: fulfilled != 0 })
+    }
+    let rules: Vec<Rule> = []
+    let names: Set<str> = Set.new()
+    for (index, row) in run.rows.entries_cloned() {
+        if index != rules.len() { fail invalid("rules: missing row index") }
+        let .Some(name) = keywords.by_id(row.token) else { fail invalid("rules: keyword is missing") }
+        if row.label == "" || !names.insert(name.to_owned()) { fail invalid("rules: a label is empty or a rule repeats") }
+        rules.push(Rule { name: name.to_owned(), label: row.label.clone(), is_default: row.is_default, fulfilled: row.fulfilled })
+    }
+    rules
+}
