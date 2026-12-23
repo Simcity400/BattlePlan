@@ -1,0 +1,119 @@
+/// What the rows of the armies are read as.
+namespace record.tables.domains.land
+
+priv fn status() -> DivisionStatusRow { record.rows.Row.blank(uint.U128.ZERO) }
+
+test "experience is shown for a man" {
+    let row = status()
+    row.experience = .Value(.Some(12_345_678))
+    assert row.normalized_experience(1000) == .Some(12_345)
+    assert row.normalized_experience(0) == .Some(0)
+    row.experience = .Value(.Some(std.i64.MAX))
+    assert row.normalized_experience(1) == .Some(0xffff_ffff)
+    row.experience = .Value(.Some(-123_456))
+    assert row.normalized_experience(10) == .Some(-12_345)
+    row.experience = .Value(.None)
+    assert row.normalized_experience(10) == .None
+    row.experience = .NotRecorded
+    assert row.normalized_experience(10) == .None
+}
+
+test "attrition and grace are shown as the game rounds them" {
+    let cases: [(i64, i64, i64); 6] = [(0, 0, 0), (500, 499, 0), (-200, -300, -200), (0, 5, 5), (500, 505, 505), (0, 12_349, 12_340)]
+    for (threshold, value, shown) in cases { assert DivisionStatusRow.displayed_attrition(threshold, value) == shown }
+    let row = status()
+    row.supply_grace_remaining = .Value(3_659_000)
+    row.supply_grace_exact = .Value(.None)
+    assert row.displayed_supply_grace(.Some(72)) == .Some(3_600_000)
+    assert row.displayed_supply_grace(.None) == .Some(3_659_000)
+}
+
+test "a supply footer leaves out what is zero and refuses what says so itself" {
+    let empty: DivisionSupplyFooter = record.rows.Value.zero()
+    let full: DivisionSupplyFooter = record.rows.Value.zero()
+    full.asked = 123_000
+    full.received = std.i64.MIN
+    full.from_state = -5_000
+    full.division_demand = record.tables.base.UnitSupplyDemand { count: 4, value: 123_000 }
+    full.origins = .Some([record.tables.base.UnitSupplyOrigin { province: 42, requested: 123_000, received: 123_000 }])
+    for footer in [empty, full] {
+        let out = std.bytes.Bytes.new()
+        record.rows.Value.put(footer, mut out)?
+        let at: u64 = 0
+        let again: DivisionSupplyFooter = record.rows.Value.take(out, mut at)?
+        assert again == footer && at == out.len()
+    }
+    for bad in [[0u8, 2, 0], [1, 0, 0]] {
+        let at: u64 = 0
+        let read: Result<DivisionSupplyFooter, record.Invalid> = try record.rows.Value.take(bad, mut at)
+        assert read.is_err()
+    }
+}
+
+test "a combat modifier keeps small numbers small and refuses zeros that are written out" {
+    let cases = [
+        CombatModifierValue { id: 0, value_a: 0, value_b: 0 }, CombatModifierValue { id: 62, value_a: 10_000, value_b: 0 }, CombatModifierValue { id: 63, value_a: 0, value_b: -25_000 }
+        CombatModifierValue { id: 1_000, value_a: std.i64.MIN, value_b: std.i64.MAX }, CombatModifierValue { id: std.u32.MAX, value_a: 1, value_b: -1 }
+    ]
+    for item in cases {
+        let out = std.bytes.Bytes.new()
+        record.rows.Value.put(item, mut out)?
+        let at: u64 = 0
+        let again: CombatModifierValue = record.rows.Value.take(out, mut at)?
+        assert again == item && at == out.len()
+    }
+    let refused: Vec<Vec<u8>> = [[1, 0], [2, 0], [252, 255, 255, 255, 255, 15]]
+    for bad in refused {
+        let at: u64 = 0
+        let read: Result<CombatModifierValue, record.Invalid> = try record.rows.Value.take(bad, mut at)
+        assert read.is_err()
+    }
+}
+
+test "only refreshes that the game can make are rows" {
+    let bad: [(u8, u64, u8, u32, u8); 8] = [(0, 0, 0, 0, 1), (1, 0, 1, 0, 2), (0, 7, 0, 0x8000_0000, 1), (3, 0x8000_0000, 0, 0, 1), (3, 0, 0, 1, 1), (3, 0, 0, 0, 2), (2, 0, 0, 0, 1), (2, 0x8000_0000, 0, 0, 1)]
+    for (kind, target, side, viewer, triggers) in bad {
+        assert (try record.rows.check_rows([CombatEngagementRefreshRow { kind, target, side, viewer, triggers }])).is_err()
+    }
+    record.rows.check_rows([CombatEngagementRefreshRow { kind: 0, target: 7, side: 1, viewer: 3, triggers: 1 }])?
+}
+
+test "a ship's modifiers name the row they come from" {
+    let context: NavalShipWeaponContext = record.rows.Value.zero()
+    context.task_force = 77
+    context.country = 5
+    context.commander = 99
+    context.ship_class = 3
+    context.subunit = 12
+    let cases: [(u8, u32, u32, u64, game.values.naval_modifier_trees.Kind, u64, u32); 6] = [
+        (0, 0, 0, 0, .Country, 5, 0), (4, 2, 0x2a, 0, .Doctrine, 77, 0x2a), (5, 0, 0, 0, .Terrain, 77, 3), (10, 0, 12, 0, .CommanderClass, 99, 12), (11, 4, 0, 0, .Critical, 41, 4), (14, 1, 0, 0x55, .Support2, 0x55, 0),
+    ]
+    for (scope, index, selector, reference, kind, id, part) in cases {
+        let source: NavalShipModifierSource = record.rows.Value.zero()
+        source.scope = scope
+        source.index = index
+        source.selector = selector
+        source.reference = reference
+        assert ship_source(41, context, source) == .Some(game.values.naval_modifier_trees.Owner { kind, id, part })
+    }
+    for scope in [16u8, 20, 24, 27, 31, 32] {
+        let source: NavalShipModifierSource = record.rows.Value.zero()
+        source.scope = scope
+        assert ship_source(41, context, source) == .None
+    }
+}
+
+test "a tree is found by its owner and modifier" {
+    let owner = game.values.naval_modifier_trees.Owner { kind: .Commander, id: 66, part: 0 }
+    let row = record.tables.base.NavalModifierTreeRow {
+        kind: owner.kind.number(), owner: 66, sub: 0
+        trees: [record.tables.base.NavalModifierKeyTree { key: 0x1b2, nodes: [game.values.modifier_breakdown.Node { children: 0, value: 5_000, name: std.bytes.of_str("Trait") }] }]
+    }
+    assert record.rows.Row.key(row) == naval_tree_key(owner)
+    let rows: Vec<record.tables.base.NavalModifierTreeRow> = [row]
+    assert find_naval_tree(rows, owner, 0x1b2) == .Some((0, 0))
+    assert find_naval_tree(rows, owner, 0x5a) == .None
+    assert find_naval_tree(rows, game.values.naval_modifier_trees.Owner { kind: .Country, id: 1, part: 0 }, 0x1b2) == .None
+    assert side_sources(0x1b3) == [.Country]
+    assert side_sources(0x5a)[3] == .OpposingCommander
+}

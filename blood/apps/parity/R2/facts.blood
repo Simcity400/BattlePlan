@@ -1,0 +1,517 @@
+/// What the functions of the rows answer. The Rust side drew the rows into NAME.drawn and wrote its answers into facts.text:
+/// `facts` in blood/parity/R2/vectors.rs asks the same questions in the same order.
+namespace parity_r2
+
+priv const HOURS: [i32; 6] = [std.i32.MIN, -1, 0, 43_808_760, 60_759_361, std.i32.MAX]
+priv const AMOUNTS: [i64; 11] = [std.i64.MIN, std.i64.MIN + 1, -123_456_789, -1, 0, 1, 49_999, 50_000, 100_000, 9_876_543_210, std.i64.MAX]
+
+/// The answers so far, and where the rows lie.
+struct Facts { folder: str, text: str, count: u64 }
+
+fn Facts.say<T: R2Text>(mut f: Facts, what: str, x: T) {
+    f.text.push(what)
+    f.text.push("=")
+    R2Text.put(x, mut f.text)
+    f.text.push("\n")
+    f.count += 1
+}
+
+fn told<T>(move x: Result<T, game.Refused>) -> Result<T, str> { match move x { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why) } }
+fn told_row<T>(move x: Result<T, record.Invalid>) -> Result<T, str> { match move x { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why) } }
+
+impl<A: R2Text, B: R2Text> R2Text for (A, B) {
+    fn put(x: (A, B), mut out: str) {
+        R2Text.put(x.0, mut out)
+        out.push("/")
+        R2Text.put(x.1, mut out)
+    }
+}
+impl R2Text for game.number.Wide { fn put(x: game.number.Wide, mut out: str) { out.push("$x") } }
+
+fn drawn<T: record.rows.Row>(f: Facts, name: str) -> Vec<T> needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let file = std.sys.Fs.read("${f.folder}/$name.drawn")?
+    let at: u64 = 0
+    let count = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let stored = record.codec.take(file, mut at, length)?
+    let read: u64 = 0
+    record.rows.take_rows(count, stored, mut read)?
+}
+
+pub fn compare_facts(folder: str, mut seen: Seen) needs { std.sys.Fs } fails { record.Invalid, std.Malformed, std.sys.IoError } {
+    let f = Facts { folder: folder.clone(), text: "", count: 0 }
+    air(mut f)?
+    economy(mut f)?
+    events(mut f)?
+    land(mut f)?
+    naval(mut f)?
+    politics(mut f)?
+    presentation(mut f)?
+    projects(mut f)?
+    wars(mut f)?
+    weather(mut f)?
+    intelligence(mut f)?
+    differences(f, "facts", mut seen)?
+}
+
+/// Compares the answers with those in NAME.text, line by line.
+fn differences(f: Facts, name: str, mut seen: Seen) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let expected = std.sys.Fs.read_text("${f.folder}/$name.text")?
+    let mine = f.text.split("\n")
+    let theirs = expected.split("\n")
+    let wrong: u64 = 0
+    for i in 0..std.num.min(mine.len(), theirs.len()) {
+        if mine[i] == theirs[i] { continue }
+        wrong += 1
+        if wrong <= 40 { seen.said.push_str("$name, answer $i\n  Rust  ${cut(theirs[i], 0)}\n  Blood ${cut(mine[i], 0)}\n") }
+    }
+    if mine.len() != theirs.len() { wrong += 1 }
+    seen.said.push_str("$name: ${f.count} answers of functions, $wrong differ\n")
+    seen.differ += wrong
+}
+
+priv fn air(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let crews: Vec<record.tables.domains.air.AirGroundCrewRow> = drawn(f, "AirGroundCrews")?
+    for row in crews {
+        f.say("supply_summary", row.supply_summary())
+        let other = record.tables.domains.air.AirGroundCrewRow.without_supply(row.country, row.area, row.enabled)
+        f.say("without_supply", other)
+        if row.supply_summary() is .Value(summary) {
+            other.set_supply(summary)
+            f.say("set_supply", other)
+        }
+    }
+    let histories: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> = drawn(f, "AirNavalPatrolHistories")?
+    for row in histories {
+        f.say("is_availability_witness", row.is_availability_witness())
+        f.say("is_window", row.is_window())
+        f.say("is_menu", row.is_menu())
+        f.say("has_values", row.has_values())
+        let channels = try row.channels()
+        f.say("channels", told(channels.clone()))
+        if channels is .Ok(values) {
+            let other = record.tables.domains.air.AirNavalPatrolHistoryRow.availability_witness(row.country)
+            other.set_channels(values)
+            f.say("set_channels", other)
+        }
+        if row.window is .Some(window) { f.say("window_marker", record.tables.domains.air.AirNavalPatrolHistoryRow.window_marker(row.country, row.area, row.level, window, row.index % 2 == 0)) }
+    }
+    let wings: Vec<record.tables.domains.air.AirWingRow> = drawn(f, "AirWings")?
+    for row in wings {
+        f.say("training_stop", row.training_stop())
+        f.say("attachment_coverage", row.attachment_coverage())
+        f.say("assigned_to_raid", row.assigned_to_raid())
+        match (try row.fuel_inputs()) {
+            .Ok(x) => {
+                f.say("base_fuel", x.base_fuel)
+                f.say("current_type", x.current_type)
+                f.say("effective_aircraft", x.effective_aircraft)
+                f.say("context_mode", x.context_mode)
+                f.say("capacity_class", x.capacity_class)
+                f.say("override_resolved", x.override_resolved)
+            }
+            .Err(refused) => f.say("fuel_inputs", refused.why)
+        }
+    }
+    let bombed: Vec<record.tables.domains.air.BuildingBombingDamageRow> = drawn(f, "BuildingBombingDamage")?
+    for row in bombed { f.say("bombing cause", row.cause.as_str()) }
+}
+
+priv fn economy(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let observed: Vec<record.tables.domains.economy.CombatLogObserverRow> = drawn(f, "CombatLogObservers")?
+    for row in observed {
+        let (kind, item, words) = row.fact()
+        f.say("fact", (kind, (item, words)))
+        let key = row.semantic_key()
+        f.say("semantic_key", (key.0, (key.1, (key.2, (key.3, key.4)))))
+        let order = row.logical_order()
+        f.say("logical_order", (order.0, (order.1, (order.2, order.3))))
+        f.say("from_fact", told(try record.tables.domains.economy.CombatLogObserverRow.from_fact(row.combat, row.attacker, row.kind, row.item, words)))
+        f.say("from_fact whole", told(try record.tables.domains.economy.CombatLogObserverRow.from_fact(row.combat, row.attacker, row.kind, row.item, [1, 2, 3, 0, 0])))
+    }
+    for flags in 0u64..64 { f.say("domain", record.tables.domains.economy.EquipmentDomain.of((flags << 1) | (flags >> 5)).flags()) }
+    let fuels: Vec<record.tables.domains.economy.CountryFuelRow> = drawn(f, "CountryFuel")?
+    for row in fuels {
+        if row.award_day is .Value(day) { award(mut f, row.country, day) }
+        if row.demand is .Value(read) { demand(mut f, row.country, read)? }
+    }
+    let changes: Vec<record.tables.domains.economy.VariantChangeRow> = drawn(f, "VariantChanges")?
+    for row in changes {
+        if row.scalar is .Some(change) { f.say("changes_design", change.changes_design()) }
+        if row.snapshot is .Some(snapshot) {
+            let definition = snapshot.definition_row()
+            f.say("definition_row", definition)
+            f.say("matches", snapshot.definition.matches(definition))
+            definition.obsolete ^= 1
+            f.say("matches another", snapshot.definition.matches(definition))
+        }
+    }
+    let definitions: Vec<record.tables.domains.economy.VariantDefinitionRow> = drawn(f, "VariantDefinitions")?
+    let scalars: Vec<record.tables.domains.economy.VariantChangeRow> = drawn(f, "VariantScalarChanges")?
+    for i in 0..std.num.min(definitions.len(), scalars.len()) {
+        let row = definitions[i].clone()
+        if scalars[i].scalar is .Some(change) {
+            f.say("apply_definition", told(try change.apply_definition(mut row)))
+            f.say("applied", row)
+        }
+    }
+    let bonuses: Vec<record.tables.domains.economy.VariantBonusSnapshotRow> = drawn(f, "VariantBonusSnapshots")?
+    for row in bonuses {
+        let source = row.source.clone()
+        if row.trait_name is .Value(name) { source.trait_name = name.clone() }
+        f.say("bonus id", record.tables.domains.economy.variant_bonus_snapshot_id(source))
+        f.say("holds", row.holds(source))
+        f.say("holds another", row.holds(row.source))
+        f.say("snapshot row", record.tables.domains.economy.VariantBonusSnapshotRow.of(9, source))
+    }
+    let deletions: Vec<record.tables.domains.economy.DivisionEquipmentDeletionRow> = drawn(f, "DivisionEquipmentDeletions")?
+    for row in deletions {
+        f.say("disposition", row.disposition.as_str())
+        f.say("is_temporary_transfer", row.disposition.is_temporary_transfer())
+        f.say("event_name", row.event_name())
+    }
+    let conversions: Vec<record.tables.domains.economy.ProductionLineConversionRow> = drawn(f, "ProductionLineConversions")?
+    for row in conversions { f.say("conversion source", told(try row.source())) }
+    let outputs: Vec<record.tables.domains.economy.ProductionLineOutputRow> = drawn(f, "ProductionLineOutput")?
+    for row in outputs { f.say("output purpose", row.output_purpose().raw()) }
+    let stats: Vec<record.tables.domains.economy.VariantStatsRow> = drawn(f, "VariantStats")?
+    for row in stats { for lane in 0u64..12 { f.say("stat", told(try row.stat(lane))) } }
+    f.say("cache stats", record.tables.domains.economy.VariantStatsRow.cache_stats_for(79))
+    let market: Vec<record.tables.domains.economy.MarketEventRow> = drawn(f, "MarketEvents")?
+    for row in market { f.say("delivery", row.delivery_unavailable_reason()) }
+    let modifiers: Vec<record.tables.domains.economy.CountryProductionModifiersRow> = drawn(f, "CountryProductionModifiers")?
+    for row in modifiers {
+        f.say("factory", row.factory_output(false))
+        f.say("dockyard", row.factory_output(true))
+        for tree in row.trees { f.say("modifier", row.modifier(tree.key)) }
+    }
+}
+
+priv fn award(mut f: Facts, country: u32, day: record.tables.domains.economy.FuelAwardDay) {
+    for hour in HOURS {
+        f.say("award hour", day.last_hour.at(hour))
+        f.say("award splittable", day.splittable(hour))
+    }
+    let hour = day.last_hour.at(60_759_361)
+    match (try day.clone().split(country, hour)) {
+        .Ok((rest, rows)) => {
+            f.say("award day", rest)
+            f.say("award recipients", rows)
+        }
+        .Err(refused) => f.say("award split", refused.why)
+    }
+}
+
+priv fn demand(mut f: Facts, country: u32, whole: record.tables.domains.economy.FuelDemandRead) fails { record.Invalid } {
+    f.say("demand splittable", whole.splittable())
+    match (try whole.clone().split(country)) {
+        .Ok((read, parts)) => {
+            f.say("demand read", read)
+            f.say("demand parts", parts)
+            for n in [parts.len(), parts.len() / 2] {
+                let row: record.tables.domains.economy.CountryFuelRow = record.rows.Row.blank(uint.U128.from_u64(country.to_u64()))
+                row.demand = .Value(read.clone())
+                let again: Vec<record.tables.domains.economy.CountryFuelRow> = [row]
+                record.tables.domains.economy.assemble_demand_parts(mut again, parts[..n], .None)
+                f.say("demand assembled", again[0].demand)
+            }
+        }
+        .Err(refused) => f.say("demand split", refused.why)
+    }
+}
+
+priv fn events(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    for code in 0u32..256 {
+        let route = try record.tables.domains.events.EventFeedRoute.of(code.to_u8())
+        if route is .Ok(own) { f.say("route", own.name()) } else { f.say("route", false) }
+    }
+    let feeds: Vec<record.tables.domains.events.EventFeedHistoryRow> = drawn(f, "EventFeedHistory")?
+    for own in feeds {
+        let row = own.clone()
+        row.intern_tokens()?
+        f.say("interned", row)
+    }
+    let rows: Vec<record.tables.domains.events.MapEventsRow> = drawn(f, "MapEvents")?
+    for i in 0..rows.len() {
+        for event in rows[i].events { f.say("family", event.payload.family().name()) }
+        if i != 0 { f.say("continues", rows[i].continues(rows[i - 1])) }
+        let next = rows[i].clone()
+        next.from_hour = rows[i].to_hour
+        next.first_sequence = rows[i].next_sequence
+        f.say("continues next", next.continues(rows[i]))
+    }
+    let strikes: Vec<record.tables.domains.events.NuclearStrikeRow> = drawn(f, "NuclearStrikes")?
+    for row in strikes { for refusal in row.refusals { f.say("nuclear part", row.complete(refusal.part)) } }
+}
+
+priv fn land(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let details: Vec<record.tables.domains.land.LandCombatDetailsRow> = drawn(f, "LandCombatDetails")?
+    for row in details { for side in 0u64..2 { if row.cas_inputs(side) is .Some(inputs) { f.say("cas", inputs) } else { f.say("cas", false) } } }
+    let panels: Vec<record.tables.domains.land.DivisionPanelStatsRow> = drawn(f, "DivisionPanelStats")?
+    let statuses: Vec<record.tables.domains.land.DivisionStatusRow> = drawn(f, "DivisionStatus")?
+    let movements: Vec<record.tables.domains.land.DivisionMovementRow> = drawn(f, "DivisionMovement")?
+    let members: Vec<record.tables.domains.land.LandCombatDivisionRow> = drawn(f, "LandCombatDivisions")?
+    for x in record.tables.domains.land.land_combat_member_values(members, panels, statuses, movements) { f.say("member values", x) }
+    let modifiers: Vec<record.tables.domains.land.LandCombatDivisionModifierRow> = drawn(f, "LandCombatDivisionModifiers")?
+    for row in modifiers { f.say("division_in", row.division_in(members)) }
+    let edges: Vec<record.tables.domains.land.LandCombatEdgesRow> = drawn(f, "LandCombatEdges")?
+    for row in edges { f.say("withheld", row.withheld_reason()) }
+    let nodes: Vec<record.tables.domains.land.SupplyNodeRow> = drawn(f, "SupplyNodes")?
+    for row in nodes { f.say("is_vertex", row.is_vertex()) }
+    let trains: Vec<record.tables.domains.land.TrainInventoryRow> = drawn(f, "TrainInventories")?
+    for row in trains { for at in 0u32..700 { if row.controller_access.get(at) != .Some(0) { f.say("access", (at, row.controller_access.get(at))) } } }
+    for i in 0..std.num.min(movements.len(), panels.len()) {
+        f.say("base_speed", movements[i].base_speed(.Some(panels[i].clone())))
+        f.say("base_speed alone", movements[i].base_speed(.None))
+    }
+    for row in panels {
+        f.say("maximum_hit_points", row.maximum_hit_points())
+        f.say("maximum_organisation", row.maximum_organisation())
+        for selector in 0u64..40 { f.say("word", row.word(selector)) }
+    }
+    for row in statuses { status(mut f, row) }
+    bounds(mut f)
+    let samples: [i64; 24] = [0; 24]
+    for i in 0u64..24 { samples[i] = AMOUNTS[i % 11] }
+    f.say("loss_sum", record.tables.domains.land.LandCombatSideDetails.loss_sum(samples))
+}
+
+priv fn status(mut f: Facts, row: record.tables.domains.land.DivisionStatusRow) {
+    f.say("officer", row.known_officer_experience())
+    f.say("casualties_taken", row.casualties_taken())
+    f.say("panel_source", row.known_panel_source())
+    for manpower in [std.i32.MIN, -5, 0, 1, 7_000, std.i32.MAX] { f.say("normalized_experience", row.normalized_experience(manpower)) }
+    f.say("supply_exact", row.supply_exact())
+    f.say("displayed_supply_ratio", row.displayed_supply_ratio())
+    f.say("ratio bounds", row.recorded_supply_ratio_bounds())
+    for hours in [-1i32, 0, 1, 72, std.i32.MAX] {
+        f.say("grace", row.displayed_supply_grace(.Some(hours)))
+        f.say("grace bounds", row.recorded_supply_grace_bounds(hours))
+    }
+    f.say("no grace", row.displayed_supply_grace(.None))
+    f.say("has_attrition", row.has_attrition())
+}
+
+priv fn bounds(mut f: Facts) {
+    for a in AMOUNTS {
+        f.say("maximum", record.tables.domains.land.DivisionPanelStatsRow.maximum(.Some(a)))
+        f.say("shown_maximum", record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(.None, .Some(a)))
+        for b in AMOUNTS {
+            f.say("shown both", record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(.Some(a), .Some(b)))
+            f.say("displayed_supply", record.tables.domains.land.DivisionStatusRow.displayed_supply(.Some(a), .Some(b)))
+            f.say("ratio_bounds", record.tables.domains.land.DivisionStatusRow.supply_ratio_bounds(.Some(a), .Some(b)))
+            f.say("displayed_attrition", record.tables.domains.land.DivisionStatusRow.displayed_attrition(a, b))
+            f.say("attrition", record.tables.domains.land.DivisionStatusRow.attrition(a, b))
+            let wide: [i64; 2] = [std.num.min(a, b), std.num.max(a, b)]
+            for hours in [-3i32, 0, 1, 72, std.i32.MAX] {
+                f.say("grace_bounds", record.tables.domains.land.DivisionStatusRow.supply_grace_bounds(a, .Some(b), hours))
+                f.say("effective", record.tables.domains.land.DivisionStatusRow.effective_supply_bounds([a, a], b, [b, b], hours))
+                f.say("effective wide", record.tables.domains.land.DivisionStatusRow.effective_supply_bounds(wide, a, wide, hours))
+            }
+        }
+        f.say("ratio alone", record.tables.domains.land.DivisionStatusRow.supply_ratio_bounds(.Some(a), .None))
+        for hours in [-3i32, 0, 1, 72, std.i32.MAX] {
+            f.say("displayed_grace", record.tables.domains.land.DivisionStatusRow.displayed_grace(a, .Some(hours)))
+            f.say("grace_bounds alone", record.tables.domains.land.DivisionStatusRow.supply_grace_bounds(a, .None, hours))
+        }
+    }
+}
+
+priv fn naval(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let lines: Vec<record.tables.domains.naval.NavalRefitProgressRow> = drawn(f, "NavalRefitProgress")?
+    let ships: Vec<record.tables.domains.naval.NavalRefitShipRow> = drawn(f, "NavalRefitShips")?
+    for row in ships {
+        let line: Option<u64> = if row.resolve_line(lines) is .Some(at) { .Some(lines[at].line) } else { .None }
+        f.say("resolve_line", line)
+    }
+    let forces: Vec<record.tables.domains.naval.NavalMissionTaskForceRow> = drawn(f, "NavalMissionTaskForces")?
+    let asked: [u32; 12] = [
+        game.values.modifier_keys.NAVAL_COORDINATION, game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.SPOTTING_CHANCE,
+        game.values.modifier_keys.NIGHT_SPOTTING_CHANCE, game.values.modifier_keys.NAVY_VISIBILITY, game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR, game.values.modifier_keys.NAVAL_RANGE,
+        game.values.modifier_keys.NAVAL_RANGE_FACTOR, game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY, game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.UNDERWAY_REPLENISHMENT_RANGE_FACTOR,
+    ]
+    for row in forces { for i in 0u64..9 { f.say("force value", (asked[i], row.value(asked[i]))) } }
+    let countries: Vec<record.tables.domains.naval.NavalMissionCountryRow> = drawn(f, "NavalMissionCountries")?
+    for row in countries { for key in asked { f.say("country value", told(try row.value(key))) } }
+    let commanders: Vec<record.tables.domains.naval.NavalMissionCommanderRow> = drawn(f, "NavalMissionCommanders")?
+    for row in commanders { for i in 0u64..9 { f.say("commander value", told(try row.value(asked[i]))) } }
+}
+
+priv fn politics(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let changes: Vec<record.tables.domains.politics.CountryPowerChangeRow> = drawn(f, "CountryPowerChanges")?
+    for row in changes {
+        f.say("balance_after", row.balance_after())
+        f.say("realized_delta", row.realized_delta())
+    }
+    for bit in 0u64..11 { f.say("kind_name", record.tables.domains.politics.GlobalSavedEventTargetRow.kind_name((1u64 << bit).to_u16())) }
+    let cores: Vec<record.tables.domains.politics.StateCoreRow> = drawn(f, "StateCores")?
+    for row in cores {
+        f.say("state_locations", row.state_locations())
+        f.say("province_locations", row.province_locations())
+    }
+    let stability: Vec<record.tables.domains.politics.CountryStabilityInputRow> = drawn(f, "CountryStabilityInputs")?
+    for row in stability { f.say("totals", row.totals()) }
+}
+
+priv fn presentation(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let looks: Vec<record.tables.domains.presentation.CountryAppearanceRow> = drawn(f, "CountryAppearances")?
+    for row in looks { f.say("map_color", row.map_color()) }
+    let players: Vec<record.tables.domains.presentation.LocalPlayerRow> = drawn(f, "LocalPlayer")?
+    for row in players { f.say("viewing_country", row.viewing_country()) }
+    let characters: Vec<record.tables.domains.presentation.CharacterPortraitRow> = drawn(f, "CharacterPortraits")?
+    for row in characters {
+        for size in 0u32..4 { for category in 0u32..4 { f.say("portrait_entry", record.tables.domains.presentation.portrait_entry(row.portraits, category, size)) } }
+    }
+    let templates: Vec<record.tables.base.DivisionTemplateRow> = drawn(f, "DivisionTemplates")?
+    let icons: Vec<record.tables.domains.presentation.DivisionTemplateIconRow> = drawn(f, "DivisionTemplateIcons")?
+    for row in icons {
+        for hour in HOURS {
+            let daily: Option<record.tables.base.DivisionTemplateRow> = .None
+            for template in templates { if template.template == row.template { daily = .Some(template.clone()) } }
+            match (try row.display_name_inputs(hour, daily)) {
+                .Ok(parts) => f.say("display_name", (parts.literal, parts.fallback_key))
+                .Err(refused) => f.say("display_name", refused.why)
+            }
+        }
+    }
+    let counters: Vec<record.tables.domains.presentation.CountryCounterInputRow> = drawn(f, "CountryCounterInputs")?
+    for row in counters {
+        for key in 0u32..900 { f.say("air_combat_modifier", told(try row.air_combat_modifier(key))) }
+        if row.directed_wars is .Value(.Some(wars)) { admitted(mut f, wars) }
+    }
+}
+
+priv fn admitted(mut f: Facts, wars: record.tables.domains.presentation.DirectedWars) {
+    let asked: [(i32, i32, u32); 3] = [(5, 3, 3), (5, wars.receiver_raw_id, wars.receiver_slot), (5, 4, 3)]
+    for (hour, id, slot) in asked { f.say("admit", told(yes(try wars.admit(hour, id, slot)))) }
+    if (try wars.admit(5, wars.receiver_raw_id, wars.receiver_slot)).is_ok() { for slot in 0u32..10 { f.say("pointer_active", told(try wars.pointer_active(slot))) } }
+}
+
+priv fn yes(move x: Result<(), game.Refused>) -> Result<bool, game.Refused> { match move x { .Ok(_) => .Ok(true), .Err(refused) => .Err(refused) } }
+
+priv fn answer(x: u32) -> u32 fails { game.Refused } {
+    if x % 7 == 6 { fail game.Refused { why: "nobody knows $x" } }
+    x % 5
+}
+
+priv fn projects(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    for a in AMOUNTS { f.say("nuke", record.tables.domains.projects.NukeRow.shown(a)) }
+    let raids: Vec<record.tables.domains.projects.RaidRow> = drawn(f, "Raids")?
+    for row in raids {
+        f.say("end_hour", row.end_hour_recorded())
+        f.say("completion_country", row.completion_country_recorded())
+    }
+    let aces: Vec<record.tables.domains.projects.AceRangeInputRow> = drawn(f, "AceRangeInputs")?
+    for row in aces {
+        f.say("attack positive", told(try row.type_attack_positive()))
+        f.say("defence positive", told(try row.type_defence_positive()))
+        f.say("speed modifier", told(try row.type_speed_modifier()))
+    }
+    let targets: Vec<record.tables.domains.projects.RaidTargetRow> = drawn(f, "RaidTargets")?
+    for row in targets {
+        let scope = row.scope()
+        f.say("country_with", told(try scope.country_with<game.Refused>({ x => answer(x)? }, { x => answer(x ^ 1)? })))
+        f.say("state_with", told(try scope.state_with<game.Refused>({ x => answer(x)? })))
+    }
+}
+
+priv fn wars(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let grants: Vec<record.tables.domains.wars.DoctrineMasteryGrantRow> = drawn(f, "DoctrineMasteryGrants")?
+    for row in grants { for at in [0u64, 5, std.u64.MAX, row.expiry_events_at_anchor.wrapping_add(3)] { f.say("days_at", row.days_at(at)) } }
+    for a in AMOUNTS { for b in AMOUNTS { f.say("normalized", record.tables.domains.wars.FactionAccountRow.normalized(a, b)) } }
+    let accounts: Vec<record.tables.domains.wars.FactionAccountRow> = drawn(f, "FactionAccounts")?
+    for row in accounts {
+        f.say("initiative", row.initiative())
+        f.say("influence_share", row.influence_share())
+        f.say("projection_share", row.projection_share())
+        f.say("projection", told_row(try row.projection(accounts)))
+        f.say("rank", told_row(try row.rank(accounts)))
+        f.say("statistics", record.tables.domains.wars.FactionAccountRow.statistics(accounts, row.account, row.kind))
+    }
+    let projections: Vec<record.tables.domains.wars.FactionProjectionRow> = drawn(f, "FactionProjections")?
+    for row in projections { f.say("influence_total", told_row(try row.influence_total(accounts))) }
+    let justified: Vec<record.tables.domains.wars.WargoalJustificationRow> = drawn(f, "WargoalJustifications")?
+    for row in justified {
+        f.say("dated_end", row.dated_end())
+        for hour in HOURS { f.say("completion_hour", row.completion_hour(hour)) }
+    }
+    let goals: Vec<record.tables.domains.wars.CountryWargoalRow> = drawn(f, "CountryWargoals")?
+    for row in goals { f.say("serialized_expiry", row.serialized_expiry()) }
+    let sides: Vec<record.tables.domains.wars.WarParticipationRow> = drawn(f, "WarParticipation")?
+    for row in sides {
+        let x = row.scores()
+        let first = "Scores { first: ${x.first}, second: ${x.second}, equipment_damage: ${x.equipment_damage}, province_capture: ${x.province_capture}, air_damage: ${x.air_damage}, strategic_bombing: ${x.strategic_bombing}, "
+        f.say("scores", "${first}sunk_ships: ${x.sunk_ships}, sunk_convoys: ${x.sunk_convoys}, casualties: ${x.casualties}, unknown_casualties: ${x.unknown_casualties}, lend_lease_sent: ${x.lend_lease_sent}, lend_lease_received: ${x.lend_lease_received} }")
+    }
+}
+
+priv fn clock_text(state: record.tables.domains.weather.ClockState) -> str {
+    match state {
+        .Updated => "Updated"
+        .Held(clock) => "Held(Clock { local_hour: ${clock.local_hour}, night_factor: ${clock.night_factor} })"
+        .NotRecorded => "NotRecorded"
+    }
+}
+
+priv fn known_text(known: record.tables.domains.weather.TemperatureRecord) -> str {
+    match known {
+        .Anchored(x) => "Anchored(State { temperature: ${x.temperature}, drift: ${x.drift}, staged: ${x.staged}, working: ${x.working} })"
+        .AtHour(degrees) => "AtHour($degrees)"
+        .NotRecorded => "NotRecorded"
+    }
+}
+
+priv fn known_of(row: record.tables.domains.weather.WeatherProvinceRow) -> str fails { game.Refused } { known_text(row.temperature().known()?) }
+priv fn clock_of(row: record.tables.domains.weather.WeatherProvinceRow) -> str fails { game.Refused } { clock_text(row.clock().state(row.id)?) }
+priv fn whole_clock_of(row: record.tables.domains.weather.WeatherProvinceRow) -> str fails { game.Refused } { clock_text(row.clock().canonical()?) }
+
+priv fn weather(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    for hour in HOURS { f.say("month_of", record.tables.domains.weather.SunkConvoyRow.month_of(hour)) }
+    for i in 0i32..40 { f.say("month_of", record.tables.domains.weather.SunkConvoyRow.month_of(60_759_360 + i * 511)) }
+    for i in 0i32..60 {
+        let own = record.tables.base.day_night.Defines { gmt_offset: 20 * i - 300, south_pole_offset: -1000 * i.to_i64(), north_pole_offset: 100_000 - 500 * i.to_i64(), day_night_feather: 1500 * i.to_i64() }
+        let clock = record.tables.base.day_night.ProvinceClock.new([i * 97 % 5632, i * 61 % 2048], if i % 10 == 9 { [0, 0] } else { [5632, 2048] }, own)
+        for at in 0u64..7 {
+            let hour = if at < 6 { HOURS[at] } else { 60_759_365 + i * 731 }
+            match (try record.tables.base.day_night.HourOperands.new(hour, own)) {
+                .Ok(operands) => {
+                    let x = clock.update(operands)
+                    f.say("province clock", (x.local_hour, (x.night_factor, x.icon_frame())))
+                }
+                .Err(refused) => f.say("province clock", refused.why)
+            }
+            f.say("nights", clock.forecast(record.tables.base.day_night.seasonal_direction(hour), record.tables.base.day_night.forecast_feather(own.day_night_feather)))
+        }
+    }
+    let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = drawn(f, "WeatherProvinces")?
+    let defines = record.tables.base.day_night.Defines { gmt_offset: 0, south_pole_offset: 0, north_pole_offset: 0, day_night_feather: 23_456 }
+    for row in rows {
+        f.say("temperature", told(try known_of(row)))
+        f.say("clock", told(try clock_of(row)))
+        f.say("clock canonical", told(try whole_clock_of(row)))
+        if row.modifiers is .Value(.Some(modifiers)) {
+            f.say("canonical", told(yes(try modifiers.canonical())))
+            for entry in modifiers.entries {
+                f.say("weather modifier", modifiers.get(entry.key))
+                f.say("weather modifier", modifiers.get(entry.key + 1))
+            }
+        }
+        if row.daylight is .Value(.Some(light)) {
+            for hour in HOURS { f.say("direction", told(try light.direction(hour))) }
+            f.say("feather", told(try light.feather(defines)))
+        }
+    }
+}
+
+priv fn intelligence(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let efforts: Vec<record.tables.domains.intelligence.PropagandaEffortRow> = drawn(f, "PropagandaEfforts")?
+    for slot in 0u32..8 { f.say("weekly_drift", record.tables.domains.intelligence.PropagandaEffortRow.weekly_drift(efforts, slot)) }
+    let completions: Vec<record.tables.domains.intelligence.OperationCompletionRow> = drawn(f, "OperationCompletions")?
+    for row in completions { f.say("description_refusal", row.description_refusal()) }
+    let intel: Vec<record.tables.domains.intelligence.CountryIntelRow> = drawn(f, "CountryIntel")?
+    let counts: Vec<(u32, u32)> = []
+    record.tables.domains.intelligence.CountryIntelRow.native_counts(intel).for_each { country, count => counts.push((country, count)) }
+    f.say("native_counts", counts)
+    let auxiliaries: Vec<record.tables.domains.intelligence.IntelNetworkAuxiliaryRow> = drawn(f, "IntelNetworkAuxiliary")?
+    for row in auxiliaries { f.say("label", row.label()) }
+}

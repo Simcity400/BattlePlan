@@ -124,7 +124,7 @@ priv fn unknown_key<T>() -> T {
 
 priv fn recorded(value: record.rows.Recorded<Option<i64>>, missing: str) -> Option<i64> fails { game.Refused } {
     match value {
-        .Value(value) => value
+        .Value(held) => held
         .NotRecorded => fail game.Refused { why: missing.clone() }
     }
 }

@@ -1,0 +1,133 @@
+/// `parity_r2 DIR`: the text of rows that `vectors.rs` wrote into DIR, against the text of the same rows read by our code.
+namespace parity_r2
+
+/// 0 when nothing differs, 1 when something does, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("parity_r2 DIR")
+        return 2
+    }
+    let seen = Seen { tables: 0, rows: 0, bytes: 0, differ: 0, odd: 0, hurt: 0, refused: 0, said: std.bytes.Bytes.new() }
+    try {
+        compare_all(args[0], mut seen)?
+        compare_facts(args[0], mut seen)?
+        compare_traces(args[0], mut seen)?
+    } catch {
+        record.Invalid { why } => std.sys.Stdio.eprintln("refused: $why")
+        game.Refused { why } => std.sys.Stdio.eprintln("refused: $why")
+        std.Malformed { .. } => std.sys.Stdio.eprintln("a text of the Rust side is no text")
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("a file of the Rust side can't be read")
+    }
+    seen.said.push_str("${seen.tables} tables, ${seen.rows} rows, ${seen.bytes} letters: ${seen.differ} tables differ\n")
+    seen.said.push_str("${seen.odd} rows that may break a rule, ${seen.hurt} damaged tables: ${seen.refused} refused, all as in the Rust app unless said otherwise\n")
+    std.sys.Stdio.write_out(seen.said) catch { std.sys.IoError { .. } => return 1 }
+    if seen.differ == 0 && seen.tables == 434 { 0 } else { 1 }
+}
+
+pub struct Seen { pub tables: u64, pub rows: u64, pub bytes: u64, pub differ: u64, pub odd: u64, pub hurt: u64, pub refused: u64, pub said: std.bytes.Bytes }
+
+/// The rows after the changes, as text, up to as many as the Rust side wrote.
+fn compare<T: record.rows.Row + R2Text>(name: str, folder: str, mut seen: Seen) needs { std.sys.Fs, std.sys.Stdio } fails { record.Invalid, std.Malformed, std.sys.IoError } {
+    let file = std.sys.Fs.read("$folder/$name.rows")?
+    let at: u64 = 4
+    let skipped = record.codec.take_u32_le(file, mut at)?.to_u64()
+    at += skipped
+    let count = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let stored = record.codec.take(file, mut at, length)?
+    let read: u64 = 0
+    let rows: Vec<T> = record.rows.take_rows(count, stored, mut read)?
+    let text: str = ""
+    for row in rows[..std.num.min(count, 40)] {
+        R2Text.put(row, mut text)
+        text.push("\n")
+    }
+    compare_rules<T>(name, folder, mut seen)?
+    compare_damage<T>(name, folder, mut seen)?
+    let expected = std.sys.Fs.read_text("$folder/$name.text")?
+    seen.tables += 1
+    seen.rows += std.num.min(count, 40)
+    seen.bytes += expected.len()
+    if text == expected { return }
+    seen.differ += 1
+    let first: u64 = 0
+    while first < text.len() && first < expected.len() && text.byte(first) == expected.byte(first) { first += 1 }
+    let from = first - std.num.min(first, 120)
+    seen.said.push_str("$name differs at letter $first:\n  Rust  ${cut(expected, from)}\n  Blood ${cut(text, from)}\n")
+}
+
+/// Rows that mostly break a rule of their table have to be refused with the words of the Rust app, or taken as there.
+priv fn compare_rules<T: record.rows.Row>(name: str, folder: str, mut seen: Seen) needs { std.sys.Fs } fails { record.Invalid, std.Malformed, std.sys.IoError } {
+    let file = std.sys.Fs.read("$folder/$name.odd")?
+    let expected = std.sys.Fs.read_text("$folder/$name.said")?
+    let at: u64 = 0
+    let told: u64 = 0
+    let wrong: u64 = 0
+    let lines = expected.split("\n")
+    while at < file.len() {
+        let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+        let stored = record.codec.take(file, mut at, length)?
+        let read: u64 = 0
+        let taken: Result<Vec<T>, record.Invalid> = try record.rows.take_rows(1, stored, mut read)
+        let said = match taken {
+            .Ok(rows) => if (try record.rows.check_rows(rows)) is .Err(refused) { refused.why } else { "ok" }
+            .Err(refused) => "not read: ${refused.why}"
+        }
+        if said != "ok" { seen.refused += 1 }
+        if said != lines[told] {
+            wrong += 1
+            if wrong <= 3 { seen.said.push_str("$name, odd row $told\n  Rust  ${lines[told]}\n  Blood $said\n") }
+        }
+        told += 1
+    }
+    seen.odd += told
+    if wrong != 0 { seen.differ += 1 }
+}
+
+/// Rows with one byte changed have to be refused where the Rust app refuses them, and read as the same rows where it doesn't.
+priv fn compare_damage<T: record.rows.Row + R2Text>(name: str, folder: str, mut seen: Seen) needs { std.sys.Fs } fails { record.Invalid, std.Malformed, std.sys.IoError } {
+    let file = std.sys.Fs.read("$folder/$name.hurt")?
+    let expected = std.sys.Fs.read_text("$folder/$name.read")?
+    let lines = expected.split("\n")
+    let at: u64 = 0
+    let count = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let stored = record.codec.take(file, mut at, length)?.to_vec()
+    let told: u64 = 0
+    let wrong: u64 = 0
+    while at < file.len() {
+        let place = record.codec.take_u32_le(file, mut at)?.to_u64()
+        let mask = record.codec.take_byte(file, mut at)?
+        stored[place] ^= mask
+        let said = "refused"
+        let why = ""
+        let read: u64 = 0
+        let taken: Result<Vec<T>, record.Invalid> = try record.rows.take_rows(count, stored, mut read)
+        match taken {
+            .Ok(rows) => {
+                let text: str = ""
+                for row in rows { R2Text.put(row, mut text) }
+                said = "${length - read} left, ${sum_of(text)}"
+            }
+            .Err(refused) => why = refused.why
+        }
+        stored[place] ^= mask
+        if said == "refused" { seen.refused += 1 }
+        if said != lines[told] {
+            wrong += 1
+            if wrong <= 3 { seen.said.push_str("$name, byte $place changed by $mask\n  Rust  ${lines[told]}\n  Blood $said $why\n") }
+        }
+        told += 1
+    }
+    seen.hurt += told
+    if wrong != 0 { seen.differ += 1 }
+}
+
+priv fn sum_of(text: str) -> u64 {
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..text.len() { sum = (sum ^ text.byte(i).to_u64()).wrapping_mul(0x100_0000_01b3) }
+    sum
+}
+
+priv fn cut(text: str, from: u64) -> str { std.text.from_utf8_lossy(std.bytes.of_str(text).view_of()[from..std.num.min(text.len(), from + 200)]) }

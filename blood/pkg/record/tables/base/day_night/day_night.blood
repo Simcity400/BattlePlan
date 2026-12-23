@@ -27,7 +27,7 @@ priv fn fraction(numerator: i64, denominator: i64) -> i64 {
 }
 
 /// Where a province stands to the sun in each hour of the day.
-@derive(Eq, Copy)
+@derive(Eq)
 pub struct ProvinceClock { priv vectors: [[i64; 3]; 24], priv phase: i64 }
 
 pub fn ProvinceClock.new(centroid: [i32; 2], map: [i32; 2], defines: Defines) -> ProvinceClock {
