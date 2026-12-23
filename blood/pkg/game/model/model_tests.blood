@@ -1,0 +1,20 @@
+/// What the comparison with the Rust app can't show.
+namespace game.model
+
+priv fn come_back(side: game.model.naval_battle.NavalFleetSide) -> bool { game.model.naval_battle.decode_fleet_side(game.model.naval_battle.encode_fleet_side(side)) == .Some(side.clone()) }
+
+/// The Rust app breaks these names.
+test "a fleet's name comes back with every letter" {
+    assert come_back(game.model.naval_battle.NavalFleetSide { names: ["Ålesund ; flåte", "第一艦隊", "100 % | Größe\n"], unknown: .Some("à 5 %") })
+    assert come_back(game.model.naval_battle.NavalFleetSide { names: [], unknown: .None })
+    assert game.model.naval_battle.encode_fleet_side(game.model.naval_battle.NavalFleetSide { names: ["Größe;1"], unknown: .None }) == "fl:Größe%3B1|"
+}
+
+test "the relations' numbers are those of the fixed words" {
+    let wanted: [(u32, game.values.fixed_tokens.FixedToken)] = [
+        (game.model.diplomacy.AIR_BASE_ACCESS, .AirBaseAccessRelation)
+        (game.model.diplomacy.GUARANTEE, .GuaranteeRelation)
+    ]
+    for (number, token) in wanted { assert token.id() == number }
+    for number in game.model.diplomacy.PACT_TOKENS { assert game.values.fixed_tokens.FixedToken.of_id(number) is .Some(_) }
+}

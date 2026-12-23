@@ -8,7 +8,7 @@ test "one byte or the length makes it another executable" {
     provide { std.sys.MemFs } {
         let long: Vec<u8> = [(i % 251).to_u8() for i in 0u64..200000]
         std.sys.Fs.write("engine", long)?
-        assert Identity.of_file("engine")? == Identity.of(long)
+        assert Identity.from_file("engine")? == Identity.of(long)
     }
 }
 test "only the exact known builds are recognised" {

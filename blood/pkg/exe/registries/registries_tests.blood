@@ -22,10 +22,10 @@ priv fn made_up() -> exe.synthetic_program.Synthetic {
         image.pointer(vtable - 8, locator)
         image.pointer(vtable, CODE_START)
         image.pointer(vtable + 8, CODE_START)
-        image.put_u32(locator, 1)
-        image.put_u32(locator + 12, descriptor)
-        image.put_u32(locator + 16, 0x3600)
-        image.put_u32(locator + 20, locator)
+        image.put_u32_le(locator, 1)
+        image.put_u32_le(locator + 12, descriptor)
+        image.put_u32_le(locator + 16, 0x3600)
+        image.put_u32_le(locator + 20, locator)
     }
     image
 }
@@ -108,7 +108,7 @@ test "constructors in a circle and crossed class descriptions are refused" {
         assert factory(code)?.is_err()
         let image = made_up()
         with_start(mut image)
-        image.put_u32(0x3400 + 20, 0x3420)
+        image.put_u32_le(0x3400 + 20, 0x3420)
         assert (try class_name(image.program()?, OBJECT_TABLE)).is_err()
     }
 }

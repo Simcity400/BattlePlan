@@ -11,6 +11,7 @@ pub shareable service Stamps {
 }
 @derive(Copy)
 pub struct Began { priv at: u64, priv cpu: u64 }
+pub fn Began.now() -> Began needs { Native, std.sys.Clock } { Began { at: std.sys.Clock.now(), cpu: Native.thread_ns() } }
 
 /// Keeps nothing.
 pub layer Stamps.Off: Stamps {

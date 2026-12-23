@@ -33,7 +33,7 @@ priv fn registered(initializes: bool) -> Result<Vec<(u32, str)>, exe.Invalid> ne
     registration.ret()
     image.function(registration)
     image.put(TOKEN_INITIALIZER, [0x89, 0x11, 0x48, 0x8b, 0xc1, 0xc3])
-    image.put_u32(DATA, 17)
+    image.put_u32_le(DATA, 17)
     image.words(DATA + 4, "Synthetic")
     let program = image.program()?
     verify_token_initializer(program, TOKEN_INITIALIZER)?

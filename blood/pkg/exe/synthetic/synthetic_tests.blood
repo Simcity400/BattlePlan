@@ -1,0 +1,45 @@
+namespace exe.synthetic
+
+test "an installation is on the disk until it is removed" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let made = Installation.new("two").setting("volume", "3").file("common/a.txt", "one").dlc(Dlc.new("dlc001_x", "Pack").file("a/b.txt", "b").disabled()).with_map(Map.quarters())
+        let first = made.build()?
+        defer first.remove()
+        let second = made.build()?
+        defer second.remove()
+        assert first.root() != second.root() && std.sys.Fs.exists(first.cache_dir())?
+        let settings = std.sys.Fs.read_text(std.path.join(first.user_dir(), "settings.txt"))?
+        let mods = std.sys.Fs.read_text(std.path.join(first.user_dir(), "dlc_load.json"))?
+        let descriptor = std.sys.Fs.read_text(std.path.join(first.game_dir(), "dlc/dlc001_x/dlc001_x.dlc"))?
+        let map = std.sys.Fs.read(std.path.join(first.game_dir(), "map/provinces.bmp"))?
+        assert settings == "language=l_english\nvolume=3\ncamera_tilt=70\ncamera_speed=40\nzoom_speed=40\nscroll_speed=40\ncorner_scrolling=no"
+        assert mods == r#"{"enabled_mods":[],"disabled_dlcs":["dlc/dlc001_x/dlc001_x.dlc"]}"#
+        assert descriptor == r#"name="Pack" path="dlc/dlc001_x""#
+        assert map.len() == 54 + 64 * 64 * 3
+        let third = made.build()?
+        let root = third.root()
+        third.remove()
+        assert !std.sys.Fs.exists(root)?
+    }
+}
+
+test "the tables of a game that is only withheld in part" {
+    let made = Executable.empty().word("army").trigger("has_war", 3, .Assign, 5).effect("add_x", 1, 2, 0xfeed).folds(0xe4, 'a').withhold(.Variables, "no documentation")
+    assert made.token("ARMY") == .Some(0x100000) && made.token("add_x") == .Some(0x100002)
+    let tables = made.build()
+    assert tables.withheld() == [exe.Withheld { part: "built-in variable names", reason: "no documentation" }]
+    assert tables.registries.get_view()?.effect_class_name(0xfeed) == .Some("synthetic_effect_class_feed")
+    assert tables.folding.get_view()?.letter(0xe4) == .Some('a')
+    let without_words = Executable.empty().trigger("has_war", 3, .Assign, 5).withhold(.Keywords, "gone").build()
+    assert without_words.withheld().len() == 3
+    assert "${without_words.registries.withheld() ?? exe.Withheld { part: "", reason: "" }}" == "trigger and effect registries withheld: requires keyword table, which is withheld (gone)"
+}
+
+test "a fixed layout proves the words it names" {
+    let token = game.values.fixed_tokens.FixedToken.at(4)
+    let other = game.values.fixed_tokens.FixedToken.at(5)
+    let words = Executable.fixed_layout([token]).unproven(other).build().keywords
+    assert words.get_view()?.fixed(token)? == "synthetic_token_${token.id()}"
+    assert (try words.get_view()?.fixed(other)).is_err()
+    assert words.get_view()?.fixed_modifiers()?.len() == exe.build.FIXED_MODIFIER_GAP.to_u64()
+}
