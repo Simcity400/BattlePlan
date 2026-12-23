@@ -46,12 +46,18 @@ fn conditions(words: content.script.Vocabulary, text: [u8], names: Option<view c
     let shaper = content.script.trigger_grammar.Shaper.new(words, names)
     content.script.native.read<content.script.trigger_grammar.Node>(words, text, .KeepMark, .File(.Trigger), names, { node, field => shaper.shape(node, field) })
 }
-/// Every other shape there is, by turns.
+/// Every other shape there is, by turns. In long texts what is no block is not read as one: every such field goes a level deeper.
 fn shapes(words: content.script.Vocabulary, text: [u8], names: content.script.key_names.KeyNames, first: u64) -> content.script.native.Read {
     let turn = first
     content.script.native.read<u8>(words, text, .SkipMark, .Persistent(0u8), .Some(names), { _, field =>
         turn += 1
-        if turn % 3 != 0 { .Object(1u8) } else { nth_shape(turn, field) }
+        if text.len() > 4000 && !field.opens() {
+            .One
+        } else if turn % 3 != 0 {
+            .Object(1u8)
+        } else {
+            nth_shape(turn, field)
+        }
     })
 }
 fn nth_shape(turn: u64, field: content.script.native.Field) -> content.script.native.Shape<u8> {

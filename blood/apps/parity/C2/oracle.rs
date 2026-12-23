@@ -244,12 +244,12 @@ fn conditions(text: &[u8], names: Option<&KeyNames>) -> Read {
     let mut shaper = trigger_grammar::Shaper::new(names);
     native::read(text, Mode::KeepMark, Top::File(trigger_grammar::Node::Trigger), names, &mut |node, field| shaper.shape(node, field))
 }
-/// Every other shape there is, by turns.
+/// Every other shape there is, by turns. In long texts what is no block is not read as one: every such field goes a level deeper.
 fn shapes(text: &[u8], names: Option<&KeyNames>, first: usize) -> Read {
     let mut turn = first;
     native::read(text, Mode::SkipMark, Top::Persistent(0_u8), names, &mut |_, field| {
         turn += 1;
-        if turn % 3 != 0 { return Shape::Object(1); }
+        if turn % 3 != 0 || text.len() > 4000 && !field.opens() { return if field.opens() || text.len() <= 4000 { Shape::Object(1) } else { Shape::One }; }
         match turn / 3 % 34 {
             0 => Shape::Current, 1 => Shape::ObjectAs(1, b"other".to_vec()), 2 => Shape::ObjectIfOpen(2), 3 => Shape::ObjectOrSkip(2), 4 => Shape::Twice(1), 5 => Shape::List, 6 => Shape::BoundedList(2), 7 => Shape::ListIfOpen,
             8 => Shape::Tokens, 9 => Shape::ListOrSkip, 10 => Shape::Pair(1), 11 => Shape::Strings, 12 => Shape::Discard, 13 => Shape::SkipIfOpen, 14 => Shape::Body(1), 15 => Shape::DiscardBody(1), 16 => Shape::Trigger, 17 => Shape::MtthModifier,
