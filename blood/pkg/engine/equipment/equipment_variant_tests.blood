@@ -120,7 +120,7 @@ test "a design that stands twice in the list, and two with one handle, are all k
 test "a design keeps its parent, its maker, its role and its flags as they stand" {
     let made = variant_made()
     made.room(ReferenceRegistry.LOW_ROOTS_RVA.at + 8, 8)
-    made.word(0x1000 + PARENT.original, 0x1000)
+    made.word(0x1000 + EquipmentVariantDesign.PARENT.original, 0x1000)
     made.word(0x1000 + DESIGN_TEAM.original, 0xffff_ffff_0000_0001)
     made.number(0x1000 + ROLE_ICON_INDEX.original, std.i32.MAX)
     made.short(0x1000 + PENDING_PARENT_VERSION.original, -17)
@@ -138,7 +138,7 @@ test "a design keeps its parent, its maker, its role and its flags as they stand
     }
     assert design.parent == .Some(0xffff_ffff_0000_0046) && design.design_team == 0xffff_ffff_0000_0001 && !design.design_team_serialized
     assert design.role_icon_index == std.i32.MAX && design.pending_parent_version == -17 && design.is_frame == 0xff && design.auto_upgraded == 0x80 && design.manpower == std.i32.MIN
-    made.word(0x1000 + PARENT.original, 0x1100)
+    made.word(0x1000 + EquipmentVariantDesign.PARENT.original, 0x1100)
     assert is_refused(try design_of(made, false), "variant vtable or reference type mismatch")
 }
 
