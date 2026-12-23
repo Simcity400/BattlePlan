@@ -1,17 +1,206 @@
+/// Ideologies, their colours and the kinds of each.
 namespace content.names.ideologies
 
 @derive(Eq)
-pub struct Ideologies {}
+pub struct Ideology { pub token: str, pub color: Result<[f32; 4], str>, pub types: Vec<str> }
 
+/// The place of a group in its file, by which the game picks its picture.
 @derive(Eq)
-pub struct Ideology {
-    pub token: str
-    pub color: Result<[f32; 4], str>
-    pub types: Vec<str>
+priv struct Frame { token: str, place: u32, file: Vec<u8> }
+
+@derive(Eq, Default)
+pub struct Ideologies {
+    priv groups: Vec<Ideology>
+    priv frames: Vec<Frame>
+    priv coverage: content.parser.Coverage
 }
 
-pub fn read(layers: content.layers.Layers) -> (Ideologies, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Ideologies.get(ideologies: Ideologies, token: str) -> Option<view Ideology> from { ideologies, token } fails { content.parser.Gap } { sys.missing() }
-pub fn Ideologies.group_of(ideologies: Ideologies, sub_ideology: str) -> Option<view Ideology> from { ideologies, sub_ideology } fails { content.parser.Gap } { sys.missing() }
-pub fn Ideologies.frame(ideologies: Ideologies, token: str) -> Option<u32> fails { content.Refused } { sys.missing() }
-pub fn Ideologies.groups(ideologies: Ideologies) -> ([Ideology], Option<view content.parser.Gap>) from { ideologies } { sys.missing() }
+/// The group of this name, or the gap that may hide it.
+pub fn Ideologies.get(ideologies: Ideologies, token: str) -> Option<view Ideology> from { ideologies } fails { content.parser.Gap } {
+    let token = content.parser.fold_token(token)
+    if ideologies.coverage.through_first(token) is .Some(gap) { fail gap.to_owned() }
+    for at in 0..ideologies.groups.len() { if content.parser.same_word(ideologies.groups[at].token, token) { return .Some(ideologies.groups[at]) } }
+    .None
+}
+/// The group that a kind of ideology belongs to.
+pub fn Ideologies.group_of(ideologies: Ideologies, sub_ideology: str) -> Option<view Ideology> from { ideologies } fails { content.parser.Gap } {
+    for at in 0..ideologies.groups.len() {
+        for kind in ideologies.groups[at].types {
+            if content.parser.same_word(kind, sub_ideology) {
+                if ideologies.coverage.through_first(ideologies.groups[at].token) is .Some(gap) { fail gap.to_owned() }
+                return .Some(ideologies.groups[at])
+            }
+        }
+    }
+    if ideologies.coverage.any_gap() is .Some(gap) { fail gap.to_owned() }
+    .None
+}
+/// The place of the group's picture.
+pub fn Ideologies.frame(ideologies: Ideologies, token: str) -> Option<u32> fails { content.Refused } {
+    let token = content.parser.fold_token(token)
+    if ideologies.coverage.through_first(token) is .Some(gap) { fail content.Refused { why: gap.text() } }
+    for frame in ideologies.frames { if frame.token == token { return .Some(frame.place) } }
+    .None
+}
+pub fn Ideologies.groups(ideologies: Ideologies) -> ([Ideology], Option<view content.parser.Gap>) from { ideologies } { (ideologies.groups, ideologies.coverage.any_gap()) }
+
+@derive(Copy)
+priv enum Node { Top, Groups, Group, Types, Ideology, Rule(content.script.idea_fields.RuleNode), Modifier(content.script.modifiers.Node) }
+
+priv fn group_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "color" => .Color
+        "types" => .Object(Node.Types)
+        "rules" => .Object(Node.Rule(.Rule))
+        "modifiers" | "faction_modifiers" => .Object(Node.Modifier(.Modifier))
+        "dynamic_faction_names" => .List
+        "war_impact_on_world_tension" | "faction_impact_on_world_tension" | "ai_ideology_wanted_units_factor" | "ai_give_core_state_control_threshold" | "ai_democratic" | "ai_fascist" | "ai_communist" | "can_be_boosted" | "ai_neutral" | "can_collaborate" | "can_host_government_in_exile" => .One
+        _ => .Skip
+    }
+}
+priv fn modifier_field(node: content.script.modifiers.Node, field: content.script.native.Field, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<Node> {
+    content.script.modifiers.shape(node, field, { _ => .None }, mut undecided).map({ node => Node.Modifier(node) })
+}
+
+priv struct FileRead { read: content.script.native.Read, undecided: Vec<content.script.modifiers.Undecided>, refusals: Vec<str> }
+
+/// Reads a file. A group that another file has, or that stands twice in one block, is refused as the game refuses it.
+priv fn read_file(words: content.script.Vocabulary, input: [u8], path: Vec<u8>, frames: [Frame]) -> FileRead {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let owners: std.BTreeMap<Vec<u8>, Vec<u8>> = std.BTreeMap.new()
+    for frame in frames { owners.insert(std.bytes.of_str(frame.token), frame.file.clone()) }
+    let listed: Vec<Vec<u8>> = []
+    let refusals: Vec<str> = []
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.Top), .None, { node, field =>
+        match node {
+            .Top => {
+                if field.keyword_is("ideologies") {
+                    listed.clear()
+                    .Object(Node.Groups)
+                } else {
+                    .StopFile
+                }
+            }
+            .Groups => {
+                let key = content.parser.lower(field.key.c_str())
+                let owner: Vec<u8> = owners.get_cloned(key) ?? []
+                if owners.contains(key) && (owner != path || listed.contains(key)) {
+                    refusals.push("Ideologies in ${content.script.native.lossy(path)}: line ${field.key.line}: Duplicate database id `${content.script.native.lossy(key)}` refused; first defined in ${content.script.native.lossy(owner)}; later block and its sub-ideologies skipped.")
+                    .Discard
+                } else {
+                    if !owners.contains(key) { owners.insert(key.clone(), path.clone()) }
+                    listed.push(key.clone())
+                    .ObjectAs(Node.Group, key)
+                }
+            }
+            .Group => group_field(field)
+            .Types => .Object(Node.Ideology)
+            .Ideology => match field.word() {
+                "color" => .Color
+                "can_be_randomly_selected" => .One
+                _ => modifier_field(.Modifier, field, mut undecided)
+            }
+            .Rule(rule) => content.script.idea_fields.rule_field(rule, field).map({ rule => Node.Rule(rule) })
+            .Modifier(node) => modifier_field(node, field, mut undecided)
+        }
+    })
+    FileRead { read, undecided, refusals }
+}
+
+priv fn roots(items: [content.parser.Item]) -> Vec<Vec<content.parser.Item>> {
+    let roots: Vec<Vec<content.parser.Item>> = []
+    for item in items { if item.keyword_is("ideologies") { roots.push(if item.value.items() is .Some(inner) { inner.to_vec() } else { [] }) } }
+    roots
+}
+/// The groups of a block up to the first whose texts can't be kept, and why.
+priv fn groups_of(block: [content.parser.Item]) -> (Vec<Ideology>, Option<str>) {
+    let groups: Vec<Ideology> = []
+    for item in block {
+        let unheld = content.parser.Unheld.default()
+        let token = unheld.keep("an ideology group's token", try item.key_str())
+        let color = content.script.color_reads.ColorReads.new()
+        let types: Vec<str> = []
+        if item.value.items() is .Some(fields) {
+            for field in fields {
+                if field.keyword_is("color") {
+                    color.read(field)
+                } else if field.keyword_is("types") && field.value.items() is .Some(kinds) {
+                    for kind in kinds { if unheld.keep("a sub-ideology's token", try kind.key_str()) is .Some(name) && !types.contains(name) { types.push(name.clone()) } }
+                }
+            }
+        }
+        if unheld.cause() is .Some(cause) { return (groups, .Some("$cause")) }
+        let .Some(token) = token else { return (groups, .None) }
+        groups.push(Ideology { token, color: .Ok(color.color), types })
+    }
+    (groups, .None)
+}
+
+priv fn Ideologies.number_groups(mut ideologies: Ideologies, path: Vec<u8>, block: [content.parser.Item]) {
+    let listed: Vec<str> = []
+    for group in block { if (try group.key_str()) is .Ok(key) { listed.push(key.clone()) } else { break } }
+    for frame in mut ideologies.frames { if frame.file == path && !listed.contains(frame.token) { frame.place = std.u32.MAX } }
+    for at in 0..listed.len() {
+        ideologies.frames.retain { frame => frame.token != listed[at] }
+        ideologies.frames.push(Frame { token: listed[at].clone(), place: at.to_u32() + 1, file: path.clone() })
+    }
+}
+priv fn Ideologies.is_from(ideologies: Ideologies, token: str, path: Vec<u8>) -> bool {
+    for frame in ideologies.frames { if frame.token == token { return frame.file == path } }
+    false
+}
+priv fn Ideologies.take_block(mut ideologies: Ideologies, path: Vec<u8>, block: [content.parser.Item]) {
+    let (groups, _) = groups_of(block)
+    for at in 0..ideologies.groups.len() {
+        let is_gone = ideologies.is_from(ideologies.groups[at].token, path)
+        for group in groups { if group.token == ideologies.groups[at].token { is_gone = false } }
+        if is_gone {
+            ideologies.groups[at].color = .Ok(content.script.color_reads.WHITE)
+            ideologies.groups[at].types.clear()
+        }
+    }
+    for group in move groups {
+        ideologies.coverage.replace(group.token)
+        let known = false
+        for at in 0..ideologies.groups.len() {
+            if ideologies.groups[at].token == group.token {
+                ideologies.groups[at] = group.clone()
+                known = true
+                break
+            }
+        }
+        if !known { ideologies.groups.push(group) }
+    }
+}
+
+pub fn read(layers: content.layers.Layers) -> (Ideologies, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let warnings: Vec<content.parser.Diagnostic> = []
+    let result = Ideologies.default()
+    for path in content.layers.script_files(layers, "common/ideologies/", "")? {
+        let shown = std.text.from_utf8_lossy(path)
+        result.coverage.next_file()
+        let FileRead { read, undecided, refusals } = read_file(layers.words(), layers.read(path)?, path, result.frames)
+        for text in move refusals { warnings.push(content.parser.Diagnostic { kind: .Refused, text }) }
+        for misread in read.misreads { warnings.push(content.parser.Diagnostic { kind: misread.kind, text: "Ideologies in $shown: ${misread.text()}." }) }
+        let blocks = roots(read.items)
+        let whole: Vec<content.parser.Item> = []
+        for block in blocks { for item in block { whole.push(item.clone()) } }
+        let (_, unheld) = groups_of(whole)
+        let stop: Option<(content.parser.DiagnosticKind, str)> = if undecided.len() > 0 {
+            .Some((.Unsettled, undecided[0].text()))
+        } else if read.unsettled is .Some(cause) {
+            .Some((cause.kind, cause.text()))
+        } else if unheld is .Some(cause) {
+            .Some((.Unsettled, cause.clone()))
+        } else {
+            .None
+        }
+        if stop is .Some(stop) {
+            warnings.push(content.parser.Diagnostic { kind: stop.0, text: "Ideologies in $shown are unknown from ${stop.1}; every group it could declare is refused." })
+            result.coverage.gap(shown, stop.1.clone())
+        }
+        for block in blocks { result.number_groups(path, block) }
+        for block in blocks { result.take_block(path, block) }
+    }
+    (result, warnings)
+}
