@@ -1,0 +1,31 @@
+/// `std.num` reads numbers as Rust's `parse` does. pkg/game/vectors/parse.tsv: a text as its bytes in base 16, then what
+/// Rust reads as u8, u16, u32, i32, u64, i64, and the bits of f64 and f32. `-` is a refusal.
+namespace game.text
+
+priv fn bits_of(x: f64, bits: u64) -> str { if x.is_nan() { "nan" } else { std.text.fmt_hex_u64(bits, 0) } }
+
+test "numbers are read as Rust reads them" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/parse.tsv")? }).lines()
+    assert lines.len() == 693
+    for line in lines {
+        let cells = line.split("\t")
+        let text = unhex(cells[0])
+        let read: Vec<str> = [
+            try { "${std.num.parse_u8(text)?}" } catch { std.Malformed { .. } | std.Overflow {} => "-" }
+            try { "${std.num.parse_u16(text)?}" } catch { std.Malformed { .. } | std.Overflow {} => "-" }
+            try { "${std.num.parse_u32(text)?}" } catch { std.Malformed { .. } | std.Overflow {} => "-" }
+            try { "${std.num.parse_i32(text)?}" } catch { std.Malformed { .. } | std.Overflow {} => "-" }
+            try { "${std.num.parse_u64(text)?}" } catch { std.Malformed { .. } | std.Overflow {} => "-" }
+            try { "${std.num.parse_i64(text)?}" } catch { std.Malformed { .. } | std.Overflow {} => "-" }
+            try {
+                let x = std.num.parse_f64(text)?
+                bits_of(x, x.to_bits())
+            } catch { std.Malformed { .. } => "-" }
+            try {
+                let x = std.num.parse_f32(text)?
+                bits_of(x.to_f64(), x.to_bits().to_u64())
+            } catch { std.Malformed { .. } => "-" }
+        ]
+        assert std.text.join(read, "\t") == std.text.join(cells[1..].to_vec(), "\t")
+    }
+}
