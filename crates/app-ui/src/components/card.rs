@@ -1,16 +1,20 @@
+use std::sync::Arc;
+
+use scene_marks::TextMeasure;
 use scene_style::{ChromeStyle, ColourRole, SpaceRole, TypeRole};
 use taffy::prelude::{auto, length, zero};
 use taffy::{AlignItems, Size, Style};
 use widget_core::tooltip::{Listed, PAIR, Pair, Pattern, Swatch};
 use widget_core::{Art, TipRow, TipValue, Tone, Tooltip};
 
-use super::tone_ink;
+use super::{Kit, tone_ink};
 use crate::menu::build::{Menu, column, fixed, grow, pad, row};
 use crate::menu::{Kind, Lines};
 
 const COUNTED: &str = " \u{d7}";
 
-pub(super) type Measure<'a> = &'a dyn Fn(&str, TypeRole) -> f32;
+type Measure<'a> = &'a dyn Fn(&str, TypeRole) -> f32;
+type Text = Arc<dyn TextMeasure + Send + Sync>;
 
 struct Face {
     text: String,
@@ -20,10 +24,20 @@ struct Face {
     count: Option<String>,
 }
 
-pub(super) struct Card<'a> {
-    c: &'a ChromeStyle,
-    measure: Measure<'a>,
-    tip: &'a Tooltip,
+struct Line {
+    face: Face,
+    hour: Option<String>,
+    label: f32,
+    word: f32,
+    value: f32,
+    width: f32,
+}
+
+pub(super) struct Card {
+    c: ChromeStyle,
+    text: Text,
+    room: f32,
+    tip: Tooltip,
     title: String,
     subtitles: Vec<String>,
     dated: Option<(String, Option<String>)>,
@@ -33,7 +47,9 @@ pub(super) struct Card<'a> {
     names: f32,
     figures: f32,
     compared: [f32; 2],
+    head: f32,
     most: f32,
+    lines: Vec<Line>,
 }
 
 fn spaced(widths: &[f32], gap: f32) -> f32 {
@@ -65,17 +81,20 @@ fn paired(row: &TipRow) -> Option<(&Art, &str, &Art, &str)> {
     Some((from, a, to, b))
 }
 
-impl<'a> Card<'a> {
-    pub(super) fn new(c: &'a ChromeStyle, measure: Measure<'a>, tip: &'a Tooltip, rows: Vec<TipRow>, room: f32) -> Self {
+impl Card {
+    pub(super) fn new(kit: &Kit, text: Text, tip: &Tooltip, rows: Vec<TipRow>, room: f32) -> Self {
+        let c = &kit.c;
+        let measure: Measure<'_> = &|said, role| text.width(said, &kit.tokens.type_scale.get(role)).ceil();
         let (title, sub, hour_line) = tip.heading();
         let title = if tip.title_seen { String::new() } else { title };
         let dated = tip.hour.filter(|&hour| (title.is_empty() && sub.is_none() && hour_line.is_some()) || title == widget_core::date::format_date_time(hour));
         let dated = dated.map(|hour| (widget_core::date::format_day(hour), widget_core::date::format_hour_of_day(hour)));
         let subtitles = if dated.is_some() { Vec::new() } else { sub.into_iter().chain(hour_line).collect() };
         let key = if rows.iter().filter_map(|row| row.swatch).all(solid) { c.tooltip_key_width } else { c.tooltip_swatch_size };
-        let mut card = Self { c, measure, tip, title, subtitles, dated, rows, said: Vec::new(), key, names: 0.0, figures: 0.0, compared: [0.0; 2], most: 0.0 };
-        let pairs = card.rows.iter().filter_map(paired).map(|(_, a, _, b)| card.pair_width(a, b, c.tooltip_value_font)).fold(0.0, f32::max);
-        card.most = (c.tooltip_max_width - c.tooltip_pad_x - c.tooltip_pad_x).max(pairs).max(card.head_width()).min(room - c.tooltip_pad_x - c.tooltip_pad_x).max(0.0);
+        let mut card = Self { c: *c, text: Arc::clone(&text), room, tip: tip.clone(), title, subtitles, dated, rows, said: Vec::new(), key, names: 0.0, figures: 0.0, compared: [0.0; 2], head: 0.0, most: 0.0, lines: Vec::new() };
+        card.head = card.head_width(measure);
+        let pairs = card.rows.iter().filter_map(paired).map(|(_, a, _, b)| card.pair_width(a, b, c.tooltip_value_font, measure)).fold(0.0, f32::max);
+        card.most = (c.tooltip_max_width - c.tooltip_pad_x - c.tooltip_pad_x).max(pairs).max(card.head).min(room - c.tooltip_pad_x - c.tooltip_pad_x).max(0.0);
         card.said = card.rows.iter().map(|row| match &row.value {
             TipValue::List(list) => fit_list(list, card.most - card.lead(row), |said| measure(said, c.tooltip_value_font)).unwrap_or_else(|| row.value.printed().0),
             value => crate::details::layout::value_text(value).0,
@@ -92,7 +111,12 @@ impl<'a> Card<'a> {
                 _ => {}
             }
         }
+        card.lines = (0..card.rows.len()).map(|at| card.measured(at, measure)).collect();
         card
+    }
+
+    pub(super) fn says(&self, tip: &Tooltip, text: &Text, room: f32) -> bool {
+        Arc::ptr_eq(&self.text, text) && self.room == room && self.tip == *tip
     }
 
     pub(super) fn printed(&self) -> Vec<(String, String)> {
@@ -128,7 +152,7 @@ impl<'a> Card<'a> {
     }
 
     fn picture(&self, art: &Art) -> (f32, f32) {
-        let c = self.c;
+        let c = &self.c;
         if self.pictures().count() > 1 || self.single() {
             (c.tooltip_row_flag_width, c.tooltip_row_flag_height)
         } else if art.is_flag() {
@@ -143,22 +167,22 @@ impl<'a> Card<'a> {
         Some((self.tip.art.as_ref()?, &pair.from, self.tip.pair_art.as_ref()?, &pair.to))
     }
 
-    fn pair_width(&self, a: &str, b: &str, role: TypeRole) -> f32 {
-        let c = self.c;
-        spaced(&[c.tooltip_row_flag_width, (self.measure)(a, role), (self.measure)(PAIR.trim(), role), c.tooltip_row_flag_width, (self.measure)(b, role)], c.tooltip_head_gap)
+    fn pair_width(&self, a: &str, b: &str, role: TypeRole, measure: Measure<'_>) -> f32 {
+        let c = &self.c;
+        spaced(&[c.tooltip_row_flag_width, measure(a, role), measure(PAIR.trim(), role), c.tooltip_row_flag_width, measure(b, role)], c.tooltip_head_gap)
     }
 
     fn chord(&self) -> Option<app_state::keys::Chord> {
         self.tip.keys.as_deref().and_then(|text| text.parse().ok())
     }
 
-    fn head_width(&self) -> f32 {
-        let (c, measure) = (self.c, self.measure);
+    fn head_width(&self, measure: Measure<'_>) -> f32 {
+        let c = &self.c;
         if let Some((day, time)) = &self.dated {
             return measure(day, c.tooltip_title_font) + time.as_ref().map_or(0.0, |time| c.tooltip_value_gap + measure(time, TypeRole::Label));
         }
         let title = match self.title_pair() {
-            Some((_, a, _, b)) => self.pair_width(a, b, self.title_role()),
+            Some((_, a, _, b)) => self.pair_width(a, b, self.title_role(), measure),
             None => self.pictures().map(|art| self.picture(art).0 + c.tooltip_head_gap).sum::<f32>() + measure(&self.title, self.title_role()),
         };
         let art = if self.title_pair().is_some() { 0.0 } else { self.pictures().map(|art| self.picture(art).0 + c.tooltip_head_gap).sum() };
@@ -171,7 +195,7 @@ impl<'a> Card<'a> {
     }
 
     fn face(&self, at: usize) -> Face {
-        let (c, row) = (self.c, &self.rows[at]);
+        let (c, row) = (&self.c, &self.rows[at]);
         let missing = crate::details::layout::value_text(&row.value).1;
         let text = self.said[at].clone();
         let art = row.art.clone().filter(|art| !text.is_empty() && (!art.is_flag() || matches!(row.value, TipValue::Text(_))));
@@ -208,7 +232,7 @@ impl<'a> Card<'a> {
     }
 
     fn lead(&self, row: &TipRow) -> f32 {
-        let c = self.c;
+        let c = &self.c;
         if paired(row).is_some() {
             return 0.0;
         }
@@ -229,8 +253,8 @@ impl<'a> Card<'a> {
         if row.strong { self.c.tooltip_title_font } else { self.c.tooltip_font }
     }
 
-    fn face_width(&self, face: &Face, hour: Option<&str>) -> f32 {
-        let (c, measure) = (self.c, self.measure);
+    fn face_width(&self, face: &Face, hour: Option<&str>, measure: Measure<'_>) -> f32 {
+        let c = &self.c;
         let art = face.art.as_ref().map_or(0.0, |art| c.tooltip_head_gap + if art.is_flag() { c.tooltip_row_flag_width } else { c.tooltip_art_width });
         let said = match &face.count {
             Some(count) => measure(count, TypeRole::Label) + c.tooltip_head_gap + self.figures,
@@ -244,13 +268,20 @@ impl<'a> Card<'a> {
         self.tip.row_hour(row).map(widget_core::date::format_date_time)
     }
 
-    fn row_width(&self, at: usize) -> f32 {
-        let (c, row) = (self.c, &self.rows[at]);
+    fn measured(&self, at: usize, measure: Measure<'_>) -> Line {
+        let (row, face) = (&self.rows[at], self.face(at));
+        let (hour, role) = (self.row_hour(row), self.label_role(row));
+        let value = self.face_width(&face, hour.as_deref(), measure);
+        let label = if row.label.is_empty() { 0.0 } else { measure(&row.label, role) };
+        let word = row.label.split_whitespace().next().map_or(0.0, |word| measure(word, role));
+        Line { width: self.row_width(row, (label, value), measure), face, hour, label, word, value }
+    }
+
+    fn row_width(&self, row: &TipRow, (label, value): (f32, f32), measure: Measure<'_>) -> f32 {
+        let c = &self.c;
         let gapped = |width: f32| if width > 0.0 { c.tooltip_value_gap + width } else { 0.0 };
-        let value = self.face_width(&self.face(at), self.row_hour(row).as_deref());
-        let label = if row.label.is_empty() { 0.0 } else { (self.measure)(&row.label, self.label_role(row)) };
         if let Some((_, a, _, b)) = paired(row) {
-            let pair = self.pair_width(a, b, c.tooltip_font);
+            let pair = self.pair_width(a, b, c.tooltip_font, measure);
             return if matches!(row.value, TipValue::Pair(_)) { label + if label > 0.0 { gapped(pair) } else { pair } } else { pair + gapped(value) };
         }
         if let TipValue::Comparison { .. } = &row.value {
@@ -260,15 +291,15 @@ impl<'a> Card<'a> {
     }
 
     pub(super) fn width(&self) -> f32 {
-        let c = self.c;
-        let rows = (0..self.rows.len()).map(|at| self.row_width(at)).fold(self.head_width(), f32::max);
+        let c = &self.c;
+        let rows = self.lines.iter().map(|line| line.width).fold(self.head, f32::max);
         rows.min(self.most).max(c.tooltip_min_width - c.tooltip_pad_x - c.tooltip_pad_x)
     }
 
     pub(super) fn draw(&self, m: &mut Menu<'_>, width: f32, room: f32) {
-        let c = self.c;
+        let c = &self.c;
         if self.compact() {
-            if self.rows.is_empty() { self.head(m, self.most) } else { self.line(m, 0, self.row_width(0).min(self.most)) }
+            if self.rows.is_empty() { self.head(m, self.most) } else { self.line(m, 0, self.lines[0].width.min(self.most)) }
             return;
         }
         if self.rows.is_empty() {
@@ -320,7 +351,7 @@ impl<'a> Card<'a> {
     }
 
     fn framed(&self, m: &mut Menu<'_>, at: usize, first: bool, width: f32) {
-        let (c, row) = (self.c, &self.rows[at]);
+        let (c, row) = (&self.c, &self.rows[at]);
         let compares = self.compares(at).filter(|heads| first || self.compares(at - 1) != Some(heads));
         if !first {
             let section = row.divider || compares.is_some();
@@ -345,7 +376,7 @@ impl<'a> Card<'a> {
     }
 
     fn compared(&self, m: &mut Menu<'_>, label: &str, cells: &[String; 2], font: TypeRole, inks: [ColourRole; 2]) {
-        let c = self.c;
+        let c = &self.c;
         m.row(c.tooltip_value_gap, |m| {
             m.boxed(grow(column(0.0)), |m| m.wrapped(label, c.tooltip_font, c.overlay_quiet_ink));
             for ((cell, width), ink) in cells.iter().zip(self.compared).zip(inks) {
@@ -355,7 +386,7 @@ impl<'a> Card<'a> {
     }
 
     fn pair(&self, m: &mut Menu<'_>, (from, a, to, b): (&Art, &str, &Art, &str), role: TypeRole, ink: ColourRole) {
-        let c = self.c;
+        let c = &self.c;
         m.row(c.tooltip_head_gap, |m| {
             m.flag(from.clone(), c.tooltip_row_flag_width, c.tooltip_row_flag_height);
             m.text(a, role, ink);
@@ -366,7 +397,7 @@ impl<'a> Card<'a> {
     }
 
     fn value(&self, m: &mut Menu<'_>, face: &Face, hour: Option<&str>) {
-        let c = self.c;
+        let c = &self.c;
         m.boxed(Style { flex_shrink: 0.0, align_items: AlignItems::FLEX_END, ..column(0.0) }, |m| {
             m.row(c.tooltip_head_gap, |m| {
                 if let Some(art) = &face.art {
@@ -396,7 +427,7 @@ impl<'a> Card<'a> {
     }
 
     fn art(&self, m: &mut Menu<'_>, art: &Art) {
-        let c = self.c;
+        let c = &self.c;
         if art.is_flag() {
             m.flag(art.clone(), c.tooltip_row_flag_width, c.tooltip_row_flag_height);
         } else {
@@ -405,9 +436,8 @@ impl<'a> Card<'a> {
     }
 
     fn line(&self, m: &mut Menu<'_>, at: usize, width: f32) {
-        let (c, row_, measure) = (self.c, &self.rows[at], self.measure);
-        let face = self.face(at);
-        let hour = self.row_hour(row_);
+        let (c, row_) = (&self.c, &self.rows[at]);
+        let Line { face, hour, label, word, value, width: whole } = &self.lines[at];
         let role = self.label_role(row_);
         let ink = if row_.strong || (self.series(row_) && !self.faint(at)) { c.overlay_ink } else { c.overlay_quiet_ink };
         if let TipValue::Comparison { values, tones, .. } = &row_.value {
@@ -418,7 +448,7 @@ impl<'a> Card<'a> {
             if !valued && row_.label.is_empty() {
                 return self.pair(m, pair, role, c.overlay_ink);
             }
-            let beside = self.row_width(at) <= width;
+            let beside = *whole <= width;
             let body = |m: &mut Menu<'_>| {
                 if valued {
                     self.pair(m, pair, role, c.overlay_ink);
@@ -431,15 +461,13 @@ impl<'a> Card<'a> {
                 if !valued {
                     self.pair(m, pair, role, c.overlay_ink);
                 } else if !face.text.is_empty() || hour.is_some() {
-                    self.value(m, &face, hour.as_deref());
+                    self.value(m, face, hour.as_deref());
                 }
             };
             return if beside { m.row(c.tooltip_head_gap, body) } else { m.column(0.0, body) };
         }
         let (lead, start) = (self.lead(row_), self.start(row_));
         let room = (width - start).max(0.0);
-        let (label, value) = (measure(&row_.label, role), self.face_width(&face, hour.as_deref()));
-        let first_word = row_.label.split_whitespace().next().map_or(0.0, |word| measure(word, role));
         m.row(c.tooltip_head_gap, |m| {
             if row_.indent && row_.label_icon.is_none() {
                 m.space_x(c.tooltip_swatch_size);
@@ -457,22 +485,22 @@ impl<'a> Card<'a> {
             if start > lead {
                 m.space_x(start - lead - c.tooltip_head_gap);
             }
-            if value <= 0.0 {
+            if *value <= 0.0 {
                 m.boxed(grow(column(0.0)), |m| m.wrapped(&row_.label, role, ink));
             } else if row_.label.is_empty() {
-                m.boxed(grow(column(0.0)), |m| self.words(m, &face, c.tooltip_value_lines_count as usize));
-            } else if label.min(first_word.max(room - c.tooltip_value_gap - value)) + c.tooltip_value_gap + value <= room {
+                m.boxed(grow(column(0.0)), |m| self.words(m, face, c.tooltip_value_lines_count as usize));
+            } else if label.min(word.max(room - c.tooltip_value_gap - value)) + c.tooltip_value_gap + value <= room {
                 m.boxed(grow(column(0.0)), |m| m.wrapped(&row_.label, role, ink));
                 m.space_x((c.tooltip_value_gap - c.tooltip_head_gap - c.tooltip_head_gap).max(0.0));
-                self.value(m, &face, hour.as_deref());
+                self.value(m, face, hour.as_deref());
             } else {
                 m.boxed(grow(column(0.0)), |m| {
                     m.wrapped(&row_.label, role, ink);
                     if face.count.is_some() {
-                        return self.value(m, &face, hour.as_deref());
+                        return self.value(m, face, hour.as_deref());
                     }
-                    self.words(m, &face, c.tooltip_value_lines_count as usize);
-                    if let Some(hour) = &hour {
+                    self.words(m, face, c.tooltip_value_lines_count as usize);
+                    if let Some(hour) = hour {
                         m.text(hour, TypeRole::Label, c.overlay_quiet_ink);
                     }
                 });
@@ -481,7 +509,7 @@ impl<'a> Card<'a> {
     }
 
     fn head(&self, m: &mut Menu<'_>, width: f32) {
-        let c = self.c;
+        let c = &self.c;
         let role = self.title_role();
         if let Some((day, time)) = &self.dated {
             m.row(c.tooltip_value_gap, |m| {
@@ -509,7 +537,7 @@ impl<'a> Card<'a> {
                 let (w, h) = self.picture(art);
                 if art.is_flag() { m.flag(art.clone(), w, h) } else { m.inline_art(art.clone(), w, h) }
             }
-            let named = (self.head_width() - art).min((width - art).max(0.0));
+            let named = (self.head - art).min((width - art).max(0.0));
             m.boxed(Style { size: Size { width: length(named), height: auto() }, ..column(0.0) }, |m| {
                 if let Some(chord) = self.chord() {
                     m.row(c.tooltip_head_gap, |m| {

@@ -100,7 +100,7 @@ pub fn toast(ctx: &egui::Context, kit: &Kit, toast: &Toast<'_>) -> Outcome {
     let opacity = super::host::opening(ctx, &kit, toast.id);
     let rise = c.popover_in_offset * (1.0 - opacity);
     let viewport = ctx.content_rect();
-    let shape = Surface { id: toast.id, label: "", order: egui::Order::Foreground, padding: Vec2::new(c.notice_pad_x, kit.menu.compact_pad), width: None, min_width: 0.0, max_height: None, interactable: true, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Menu, page: false, elevation: None };
+    let shape = Surface { id: toast.id, label: "", order: egui::Order::Foreground, padding: Vec2::new(c.notice_pad_x, kit.menu.compact_pad), width: None, min_width: 0.0, max_height: None, interactable: true, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Menu, page: false, elevation: None, kept: None };
     let held = ctx.data(|data| data.get_temp::<f32>(lane_id())).unwrap_or_default();
     let place = |size: Vec2| egui::pos2(viewport.center().x - crate::frame::half(size.x), viewport.bottom() - c.toast_edge - held - size.y + rise);
     let Hosted { inner, rect, .. } = surface(ctx, &kit, &shape, PopoverScope::opened(just_shown, false), opacity, place, |m| body(m, toast));

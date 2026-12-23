@@ -310,6 +310,7 @@ impl Chrome {
         }
         self.ctx.set_theme(if tokens.mode == scene_style::Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light });
         self.kit = Kit::new(tokens, styles, reduced);
+        self.remeasure();
     }
 
     pub fn refont(&mut self, families: &scene_text::Families) {
@@ -323,6 +324,7 @@ impl Chrome {
             None
         };
         self.ctx.set_fonts(crate::style::fonts_for(families, catalogue.as_deref()));
+        self.remeasure();
     }
 
     pub fn kit(&self) -> &Kit {
@@ -331,6 +333,13 @@ impl Chrome {
 
     pub fn measure_with(&mut self, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>) {
         self.measure = Some(text);
+        self.remeasure();
+    }
+
+    fn remeasure(&self) {
+        if let Some(text) = &self.measure {
+            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
+        }
     }
 
     pub fn menus(&self) -> &[crate::menu::Sheet] {
@@ -564,9 +573,6 @@ impl Chrome {
             return out;
         }
         self.kept = None;
-        if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
-        }
         let mut access_acts = Vec::new();
         if let Some(area) = self.area {
             self.published.acts(shown.semantics, area, pixels_per_point * zoom, &events, &mut access_acts);
@@ -891,9 +897,6 @@ impl Chrome {
         viewport.focused = Some(focused);
         let kit = self.kit.clone();
         let mut acts = Vec::new();
-        if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
-        }
         let overlay = &mut self.overlay;
         let mut central = screen;
         let output = self.ctx.run_ui(raw, |ui| {
@@ -1105,7 +1108,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
     }
 
     fn card_printed(&self, tip: &widget_core::Tooltip) -> Vec<(String, String)> {
-        crate::components::card_printed(&self.ctx, &self.kit.c, tip)
+        crate::components::card_printed(&self.ctx, &self.kit, tip)
     }
 
     fn any_popover_open(&self) -> bool {
@@ -2899,6 +2902,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
         radius: None,
         material: scene_style::FloatingSurface::Menu, page: false,
         elevation: Some(scene_style::ElevationRole::Chrome),
+        kept: None,
     };
     let scope = kit_ui::PopoverScope::opened(false, kit_ui::keyboard_led(ctx));
     let hosted = crate::menu::surface(ctx, &floating, &surface, scope, 1.0, |_| screen.min, |m| {
