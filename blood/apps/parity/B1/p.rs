@@ -1,4 +1,3 @@
-//! Drawn inputs, and one way of writing every value. p.blood is its twin.
 pub struct Draws {
     state: u64,
     pub log: Vec<u64>,
@@ -22,7 +21,6 @@ impl Draws {
     pub fn one_in(&mut self, n: u64) -> bool {
         self.below(n) == 0
     }
-    /// Edges, small numbers, game amounts and any bits at all.
     pub fn long(&mut self) -> i64 {
         match self.below(9) {
             0 => 0,
@@ -38,7 +36,6 @@ impl Draws {
             }
         }
     }
-    /// A size that no sum of a few takes out of 64 bits.
     pub fn amount(&mut self) -> i64 {
         match self.below(4) {
             0 => 0,
@@ -56,7 +53,6 @@ impl Draws {
             _ => self.hour(),
         }
     }
-    /// An hour from 1936 to 1950.
     pub fn hour(&mut self) -> i32 {
         60_759_360 + self.below(131_400) as i32
     }

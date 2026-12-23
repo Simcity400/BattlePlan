@@ -2,25 +2,16 @@
 namespace sys.heap
 
 pub shareable extern service Native {
+    /// 0 before Windows 11.
     fn committed() -> u64 = "sys_heap_committed"
     fn compact() -> i32 = "sys_heap_compact"
+    /// Read from the mark at byte 16 that only the newer heap has.
     fn is_segmented() -> i32 = "sys_heap_segmented"
 }
 
-/// Gives freed memory back to the system: at the end of a load, before a long wait.
+/// Gives freed memory back to the system, for all threads at once: at the end of a load, before a long wait. In a program
+/// with the segment heap it takes milliseconds, so the thread that draws never calls it.
 pub fn return_freed() needs { Native } { let _ = Native.compact() }
-
-/// Gives it back every 250 ms at most, for a caller that comes by all the time.
-@derive(Copy)
-pub struct Collecting { priv last: Option<u64> }
-pub fn Collecting.new() -> Collecting { Collecting { last: .None } }
-pub fn Collecting.collect(mut collecting: Collecting) needs { Native, std.sys.Clock } {
-    let now = std.sys.Clock.now()
-    let held = if collecting.last is .Some(last) { now < last + 250_000_000 } else { false }
-    if held { return }
-    collecting.last = .Some(now)
-    return_freed()
-}
 
 /// The bytes the heap has from the system, or nothing when it does not say.
 pub fn committed() -> Option<u64> needs { Native } {

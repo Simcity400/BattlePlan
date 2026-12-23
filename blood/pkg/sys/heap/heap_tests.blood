@@ -2,21 +2,21 @@ namespace sys.heap
 
 test "freed memory goes back to the system" {
     provide { Native, std.sys.Host } {
+        assert committed() != .Some(0)
+        // Guarded memory (`--guard`) does not come from the heap.
+        if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) { return }
+        // Windows 10 can't say.
         let .Some(before) = committed() else { return }
         let held: Vec<Vec<u8>> = []
-        for _ in 0u64..400 { held.push(Vec.filled(100_000, 1)) }
+        for at in 0u64..60_000 { held.push(Vec.filled(500 + at % 7 * 100, 1)) }
         let .Some(during) = committed() else { assert false; return }
-        assert during >= before + 30_000_000
+        assert during >= before + 40_000_000
         held.clear()
+        let .Some(freed) = committed() else { assert false; return }
         return_freed()
         let .Some(after) = committed() else { assert false; return }
-        assert after + 30_000_000 <= during
-
-        let collecting = Collecting.new()
-        collecting.collect()
-        let first = collecting
-        collecting.collect()
-        assert collecting.last == first.last
+        // Windows' older heap keeps several MB of many small blocks until it is asked. glibc shrinks by itself.
+        assert after + (if std.os.target() is .Windows { 2_000_000 } else { 0 }) <= freed
     }
 }
 
