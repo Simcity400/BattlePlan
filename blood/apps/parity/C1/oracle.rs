@@ -326,6 +326,119 @@ fn mounts(list: &str) -> String {
     out
 }
 
+/// The packs of game files that recordings carry, cut out of them; some also damaged.
+fn cut_packs(recordings: &[String], out: &Path) {
+    let mut r = Random(31);
+    let mut list = String::new();
+    let mut put = |name: String, bytes: &[u8]| { fs::write(out.join(&name), bytes).unwrap(); list.push_str(&format!("{}\n", out.join(&name).display())); };
+    for (at, path) in recordings.iter().enumerate() {
+        let file = recording_format::file::RecordingFile::open(std::sync::Arc::new(fs::File::open(path).unwrap())).unwrap();
+        let Some((_, bytes)) = file.fact("session facts").unwrap() else { println!("{path}: no pack"); continue };
+        put(format!("pack-{at}.bin"), &bytes);
+        for turn in 0..12 {
+            let mut bytes = bytes.clone();
+            let place = if turn < 6 { r.below(40) } else { r.below(bytes.len()) };
+            bytes[place] ^= 1 << r.below(8);
+            if turn == 11 { bytes.truncate(place); }
+            put(format!("pack-{at}-{turn}.bin"), &bytes);
+        }
+    }
+    for turn in 0..60 { let bytes = made_pack(&mut r, turn); put(format!("pack-made-{turn}.bin"), &bytes); }
+    fs::write(out.join("packs.list"), list).unwrap();
+}
+/// A small pack with what no recording has: names that come twice, or twice but for their case, an archive among the
+/// layers, layers that are withheld, files over several chunks, and lists that contradict themselves.
+fn made_pack(r: &mut Random, turn: usize) -> Vec<u8> {
+    fn framed(out: &mut Vec<u8>, bytes: &[u8]) { put(out, bytes) }
+    let files: Vec<Vec<u8>> = (0..9).map(|at| (0..r.below(700)).map(|byte| (byte * (at + 3)) as u8).collect()).collect();
+    let all: Vec<u8> = files.concat();
+    let mut manifest = Vec::new();
+    manifest.extend_from_slice(&(if turn == 50 { 3_u32 } else { 1 + (turn % 5 == 4) as u32 }).to_le_bytes());
+    manifest.extend_from_slice(&[7; 32]);
+    manifest.extend_from_slice(&[8; 32]);
+    framed(&mut manifest, if turn == 51 { b"\xff" } else { b"l_german" });
+    let names: [&[u8]; 8] = [b"common/a.txt", b"common/A.txt", b"common/a.txt", b"events/B.txt", b"Events/b.txt", b"common/\xe4.txt", b"interface/c.gui", b"common/a.txt"];
+    let layers = 1 + r.below(5);
+    manifest.extend_from_slice(&(layers as u32).to_le_bytes());
+    for at in 0..layers {
+        manifest.push(if at == 0 { 0 } else if turn == 52 { 2 } else { [1, 3, 4, 5][r.below(4)] });
+        framed(&mut manifest, if at == 0 { "vanilla".into() } else { format!("layer{at}") }.as_bytes());
+        manifest.push(r.below(2) as u8);
+        manifest.extend_from_slice(&[at as u8; 32]);
+        let replaced = if at == 0 { 0 } else { r.below(3) };
+        manifest.extend_from_slice(&(replaced as u32).to_le_bytes());
+        for _ in 0..replaced { framed(&mut manifest, [b"common".as_slice(), b"events", b"Common"][r.below(3)]); }
+        let named = r.below(2);
+        manifest.push(named as u8);
+        if named == 1 { framed(&mut manifest, "Näme".as_bytes()); }
+        if r.below(6) == 0 { manifest.push(1); framed(&mut manifest, b"nobody proved it"); continue }
+        manifest.push(0);
+        let count = r.below(12);
+        manifest.extend_from_slice(&(count as u32).to_le_bytes());
+        for _ in 0..count { framed(&mut manifest, names[r.below(names.len())]); manifest.extend_from_slice(&(r.below(if turn == 53 { 30 } else { 9 }) as u32).to_le_bytes()); }
+    }
+    manifest.extend_from_slice(&9_u32.to_le_bytes());
+    let mut start = 0_u64;
+    for file in &files {
+        manifest.extend_from_slice(&Sha256::digest(file));
+        manifest.extend_from_slice(&start.to_le_bytes());
+        manifest.extend_from_slice(&(file.len() as u64 + u64::from(turn == 54) * 9000).to_le_bytes());
+        start += file.len() as u64;
+    }
+    let pack = |bytes: &[u8]| zstd::bulk::compress(bytes, 3).unwrap();
+    let chunks: Vec<&[u8]> = all.chunks(1 + r.below(900)).collect();
+    let packed: Vec<Vec<u8>> = chunks.iter().map(|chunk| pack(chunk)).collect();
+    manifest.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
+    for (chunk, packed) in chunks.iter().zip(&packed) { manifest.extend_from_slice(&(packed.len() as u32).to_le_bytes()); manifest.extend_from_slice(&(chunk.len() as u32 + u32::from(turn == 55)).to_le_bytes()); }
+    if turn % 2 == 0 { manifest.push(0); framed(&mut manifest, b"tables"); } else { manifest.push(1); framed(&mut manifest, b"no tables"); }
+    match turn % 3 { 0 => { manifest.push(0); manifest.extend_from_slice(&1_u32.to_le_bytes()); manifest.extend_from_slice(&(r.below(if turn == 57 { 90 } else { 9 }) as u32).to_le_bytes()); } 1 => { manifest.push(0); manifest.extend_from_slice(&2_u32.to_le_bytes()); manifest.extend_from_slice(&1_u32.to_le_bytes()); } _ => { manifest.push(1); framed(&mut manifest, b"no equipment"); } }
+    if turn == 56 { manifest.push(0); }
+    let list = pack(&manifest);
+    let mut out = b"H4FP\x01\0".to_vec();
+    out.extend_from_slice(&(list.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+    out.extend_from_slice(&list);
+    for chunk in packed { out.extend_from_slice(&chunk); }
+    out
+}
+fn packs(list: &str) -> String {
+    use content_reader_layers::content::facts::{LayerFacts, Pack};
+    let mut out = String::new();
+    for path in lines(list) {
+        let bytes = fs::read(&path).unwrap();
+        let length = bytes.len() as u64;
+        writeln!(out, "== {path}").unwrap();
+        let pack = match Pack::open(std::sync::Arc::new(bytes), 0, length) { Ok(pack) => std::sync::Arc::new(pack), Err(error) => { writeln!(out, "refused {}", error).unwrap(); continue } };
+        writeln!(out, "pack {} {} {} {} {:?}", pack.language, hex(&pack.exe_hash), hex(&pack.vanilla_hash), pack.is_install_backed(), pack.stats().0).unwrap();
+        writeln!(out, "equipment {}", match pack.equipment_section() { Ok(bytes) => sha(&bytes), Err(why) => format!("!{why}") }).unwrap();
+        for layer in &pack.layers {
+            writeln!(out, "layer {:?} {} {} {} {:?} {:?} {}", layer.role, layer.id, layer.archive, hex(&layer.hash), layer.replace_paths.iter().map(|path| String::from_utf8_lossy(path).into_owned()).collect::<Vec<_>>(), layer.dlc_name,
+                match &layer.facts { LayerFacts::Carried(files) => files.len().to_string(), LayerFacts::Withheld(why) => format!("!{why}") }).unwrap();
+        }
+        let of = |role| pack.layers.iter().filter(move |layer| layer.role == role);
+        let identity = replay_identity::Identity {
+            game_version: "1".into(), exe_hash: pack.exe_hash, exe_size: 1, vanilla_hash: pack.vanilla_hash,
+            dlc: of(layers::LayerRole::Dlc).map(|layer| replay_identity::Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: None }).collect(),
+            mods: of(layers::LayerRole::Mod).map(|layer| replay_identity::Mod { id: layer.id.clone(), display_name: layer.id.clone(), declared_version: String::new(), hash: layer.hash }).collect(),
+            coverage_policy: 1, language: pack.language.clone(), recorder_version: "1".into(), collector_hash: [1; 32], verification: replay_identity::Verification::Unchecked,
+        };
+        let options = layers::ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
+        let stack = match layers::playback(&identity, Ok(pack), &options) { Ok(found) => found.layers, Err(_) => continue };
+        // A pack without files has no list. Which file each request means is an input for the other side, so it lies in a file of its own.
+        let mut asked = String::new();
+        let found: Vec<(Vec<u8>, usize)> = match stack.effective_paths() { Ok(paths) => paths.map(|(path, layer)| (path.to_vec(), layer)).collect(), Err(_) => continue };
+        for (at, (path, layer)) in found.iter().enumerate() {
+            let mut path = path.clone();
+            if at % 3 == 1 { path.make_ascii_uppercase(); }
+            if at % 50 == 7 { path.push(b'x'); }
+            asked.push_str(&format!("{layer}\t{}\n", hex(&path)));
+            writeln!(out, "file {layer} {} | {}", String::from_utf8_lossy(&path), match stack.read_copy(*layer, &path) { Ok(bytes) => sha(&bytes)[..16].to_owned(), Err(error) if error.kind() == std::io::ErrorKind::NotFound => "none".into(), Err(error) => format!("!{error}") }).unwrap();
+        }
+        fs::write(format!("{path}.asked"), asked).unwrap();
+    }
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let text = match args[0].as_str() {
@@ -335,7 +448,9 @@ fn main() {
         "textures" => textures(&args[1]),
         "pictures" => pictures(&args[1]),
         "cursors" => cursors(&args[1]),
+        "cut-packs" => return cut_packs(&args[2..], Path::new(&args[1])),
         "mounts" => mounts(&args[1]),
+        "packs" => packs(&args[1]),
         other => panic!("no comparison called {other}"),
     };
     fs::write(&args[2], text).unwrap();
