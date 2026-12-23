@@ -149,7 +149,7 @@ class Refusals(unittest.TestCase):
     def test_a_search_names_its_folder(self):
         for command in ("find / -name uint*", 'grep x $(find / -type d -name "uint*" | head -1)', "find /c -name x", "find C:/ -name x", "ls; find -L / -name x"):
             self.assertEqual(rules(command), ["whole-drive"], command)
-        for command in ("find . -name x", "find /c/Users/me/work -name x", "find blood -name x", "ls /", "git grep find"):
+        for command in ("find . -name x", "find /c/Users/Player/work -name x", "find blood -name x", "ls /", "git grep find"):
             self.assertEqual(rules(command), [], command)
 
     def test_each_segment_of_a_chain_is_checked(self):

@@ -2,6 +2,7 @@
 
     python tools/blood.py join        writes what changed and prints nothing else
 
+tools/blood.py does this before every command that runs the compiler, so it is needed only to run the compiler without it.
 A piece lies anywhere below blood/pkg and is called:
 
 slots.txt   one line for each number that a hook, an export or a thread of the DLL keeps: its name, then what it holds.
@@ -19,22 +20,23 @@ reach.txt   how an agent reaches what a person can press or set. A block begins 
                 command NAME | ARGUMENT     setting NAME     in TYPE     click WHY     inside WHY
             They become blood/pkg/app/reach/tables.blood, which does not compile when a case or a field has no line.
 
-The joined files are not in Git. A name that stands twice, or a line that is none of these, is refused with its place.
+The joined files are not in Git, so one that somebody wrote by hand is refused and not replaced. A name that stands
+twice, or a line that is none of these, is refused with its place.
 """
+import os
 from pathlib import Path
 import re
 import sys
 
+from tickets import Refused
+
 ROOT = Path(__file__).resolve().parents[2]
-MADE = "Written by tools/blood/join.py from every {} below blood/pkg. Change those."
+BY = "Written by tools/blood/join.py"
+MADE = BY + " from every {} below blood/pkg. Change those."
 SLOTS, THREAD_SLOTS = 2048, 64
 NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 HOOK = re.compile(r"[A-Z][A-Z_]*\((\w+)\s*,")
 REACH = {"command": "Command", "setting": "Setting", "in": "In", "click": "Click", "inside": "Inside"}
-
-
-class Refused(Exception):
-    """A piece that cannot be joined, by its place."""
 
 
 def pieces(packages, name, out):
@@ -142,15 +144,23 @@ JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": ho
 
 
 def join(packages):
-    """Writes the joined files whose text changed, and removes those that no piece is left for."""
+    """Writes the joined files whose text changed, each at once and whole, for another command may be reading it, and
+    removes those that no piece is left for."""
     for name, made in JOINED.items():
         out = packages / name
-        joined = made(packages, out)
+        joined, there = made(packages, out), out.read_text(encoding="utf-8") if out.is_file() else None
+        if joined == there:
+            continue
+        if there is not None and BY not in there.partition("\n")[0]:
+            raise Refused(f"{name} is written by hand, but this file is joined from pieces and not in Git: "
+                          f"move its lines to a piece in the folder they belong to and delete it (tools/blood/join.py)")
         if joined is None:
-            out.unlink(missing_ok=True)
-        elif not out.is_file() or out.read_text(encoding="utf-8") != joined:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(joined, encoding="utf-8", newline="\n")
+            out.unlink()
+            continue
+        out.parent.mkdir(parents=True, exist_ok=True)
+        partial = out.with_name(f"{out.name}.{os.getpid()}.partial")
+        partial.write_text(joined, encoding="utf-8", newline="\n")
+        os.replace(partial, out)
 
 
 def main():
