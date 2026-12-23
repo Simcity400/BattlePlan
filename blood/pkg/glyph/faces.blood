@@ -1,0 +1,256 @@
+/// The faces in use: those built in, those that a theme or an installed font brings, and which of them draws a character.
+namespace glyph
+
+/// A face that has been read. It stays until the `Text` is closed, and so does the place of its file in memory.
+pub struct Face {
+    name: str
+    index: u32
+    /// The file, for a face that is built in; else `map` says which of the open files it is.
+    file: Vec<u8>
+    map: Option<u64>
+    upem: f32
+    ascent: f32
+    descent: f32
+    has_weights: bool
+    covers_ascii: bool
+}
+
+/// Lists of faces, each with numbers of its own.
+@derive(Copy, Eq, Hash)
+pub enum List { Theme, Installed, Quick }
+
+@derive(Copy, Eq, Hash) pub struct ListedFace { list: List, at: u64 }
+@derive(Copy, Eq, Hash) pub struct Pick { choice: u32, family: TypeFamily, weight: u16 }
+@derive(Copy, Eq, Hash) pub struct Weighted { face: u16, weight: u16 }
+
+/// Only `Text` holds one.
+pub linear struct Faces {
+    fonts: Fonts
+    faces: Vec<Face>
+    /// Every font file that was ever looked into stays open, so that the next character does not open three hundred files again.
+    maps: Vec<std.ReadMap>
+    paths: Vec<str>
+    /// Which of the open files a listed face is in.
+    opened: Map<ListedFace, u64>
+    theme: glyph.fonts.Catalogue
+    installed: Option<glyph.fonts.Catalogue>
+    quick: glyph.fonts.Quick
+    /// Where a listed face stands in `faces`.
+    read: Map<ListedFace, u16>
+    /// The face for a character that neither the chosen face nor the one before it has.
+    coverage: Map<u32, Option<u16>>
+    choices: Vec<Families>
+    picked: Map<Pick, Option<u16>>
+    shapers: Map<Weighted, glyph.shape.Shaper>
+}
+
+priv fn open_faces(fonts: Fonts) -> Faces {
+    let faces: Vec<Face> = []
+    for part in 0..glyph.fonts.INTER_PARTS {
+        let file = glyph.fonts.inter(part)
+        let face = read_face(file, 0, glyph.fonts.inter_name(part))
+        assert face is .Some(_)
+        if face is .Some(face) { faces.push(Face { file: file.clone(), ..face.clone() }) }
+    }
+    Faces {
+        fonts
+        faces
+        maps: Vec.new_linear()
+        paths: []
+        opened: Map.new()
+        theme: glyph.fonts.Catalogue.over(glyph.fonts.theme_faces())
+        installed: .None
+        quick: glyph.fonts.Quick.new()
+        read: Map.new()
+        coverage: Map.new()
+        choices: [Families {}]
+        picked: Map.new()
+        shapers: Map.new()
+    }
+}
+priv fn close_faces(move f: Faces) needs { glyph.shape.HarfBuzz } {
+    let Faces { maps, shapers, .. } = move f
+    for shaper in shapers.values_view() { shaper.close() }
+    Vec.drain_with(move maps) { move map => { let _ = try map.close() } }
+}
+
+/// What a face says of itself, without its file.
+priv fn read_face(file: [u8], index: u32, name: str) -> Option<Face> {
+    let font = glyph.outline.Font.read(file, index) catch { glyph.outline.Broken {} => return .None }
+    let (ascent, descent) = font.line()
+    let covers_ascii = true
+    for c in 0x20..0x7fu32 { if !font.covers(c) { covers_ascii = false } }
+    .Some(Face { name: name.clone(), index, file: [], map: .None, upem: font.units_per_em.to_f32(), ascent, descent, has_weights: font.has_weights(), covers_ascii })
+}
+
+pub fn Faces.file(f: Faces, face: u16) -> [u8] from { f } {
+    if f.faces[face.to_u64()].map is .Some(at) { f.maps[at].view_of() } else { f.faces[face.to_u64()].file }
+}
+pub fn Faces.font(f: Faces, face: u16) -> Option<glyph.outline.Font> from { f } { (try glyph.outline.Font.read(f.file(face), f.faces[face.to_u64()].index)).ok() }
+
+priv fn is_selector(c: u32) -> bool { (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xe_0100 && c <= 0xe_01ef) }
+
+/// Whether a font has every character of a cluster, a character with a variation selector as the two together.
+priv fn covers_all(font: glyph.outline.Font, cluster: [u32]) -> bool {
+    for i in 0..cluster.len() {
+        let c = cluster[i]
+        let there = if i > 0 && is_selector(c) { font.variant(cluster[i - 1], c) is .Some(_) } else { font.covers(c) }
+        if !there { return false }
+    }
+    true
+}
+pub fn Faces.covers(f: Faces, face: u16, cluster: [u32]) -> bool { if f.font(face) is .Some(font) { covers_all(font, cluster) } else { false } }
+
+priv fn Faces.listed(f: Faces, one: ListedFace) -> view glyph.fonts.Listed from { f } {
+    match one.list {
+        .Theme => f.theme.faces[one.at]
+        .Quick => f.quick.faces[one.at]
+        .Installed => if f.installed is .Some(catalogue) { catalogue.faces[one.at] } else { f.theme.faces[one.at] }
+    }
+}
+
+/// Reads all installed fonts, once.
+pub fn Faces.need_installed(mut f: Faces) needs { std.sys.Env, std.sys.Fs } { if f.installed is .None { f.installed = .Some(glyph.fonts.Catalogue.over(glyph.fonts.list_installed())) } }
+
+/// The open file of a face at `path`, which is opened if nobody has.
+priv fn Faces.open_file(mut f: Faces, one: ListedFace, path: str) -> Option<u64> needs { std.sys.Fs } {
+    if f.opened.get_cloned(one) is .Some(at) { return .Some(at) }
+    let at: u64 = 0
+    while at < f.paths.len() && f.paths[at] != path { at += 1 }
+    if at == f.paths.len() {
+        let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
+        f.maps.push_linear(move map)
+        f.paths.push(path.clone())
+    }
+    let _ = f.opened.insert(one, at)
+    .Some(at)
+}
+
+/// Whether a listed face has a cluster.
+pub fn Faces.listed_covers(mut f: Faces, one: ListedFace, cluster: [u32]) -> bool needs { std.sys.Fs } {
+    if f.read.get_cloned(one) is .Some(face) { return f.covers(face, cluster) }
+    let index = f.listed(one).index
+    if f.opened.get_cloned(one) is .None {
+        let place = f.listed(one).place.clone()
+        match place {
+            .BuiltIn(face) => return if (try glyph.outline.Font.read(glyph.fonts.theme_face(face), index)).ok() is .Some(font) { covers_all(font, cluster) } else { false }
+            .File(path) => { if f.open_file(one, path) is .None { return false } }
+        }
+    }
+    let at = f.opened.get_cloned(one) ?? { return false }
+    if (try glyph.outline.Font.read(f.maps[at].view_of(), index)).ok() is .Some(font) { covers_all(font, cluster) } else { false }
+}
+
+/// Takes a listed face into use. One that is there already under the same name, with the same bytes, counts as the same.
+pub fn Faces.take(mut f: Faces, one: ListedFace) -> Option<u16> needs { std.sys.Fs } {
+    if f.read.get_cloned(one) is .Some(face) { return .Some(face) }
+    let name = f.listed(one).families[0].clone()
+    let index = f.listed(one).index
+    let place = f.listed(one).place.clone()
+    let map: Option<u64> = .None
+    let file: Vec<u8> = []
+    match place {
+        .BuiltIn(face) => file = glyph.fonts.theme_face(face)
+        .File(path) => {
+            map = f.open_file(one, path)
+            if map is .None { return .None }
+        }
+    }
+    let same: Option<u64> = .None
+    let face: Option<Face> = .None
+    {
+        let bytes: [u8] = if map is .Some(at) { f.maps[at].view_of() } else { file }
+        for at in 0..f.faces.len() {
+            if same is .Some(_) || f.faces[at].name != name || f.faces[at].index != index { continue }
+            let there = f.file(at.to_u16())
+            if there.len() == bytes.len() && std.bytes.cmp(there, bytes) == .Equal { same = .Some(at) }
+        }
+        if same is .None { face = read_face(bytes, index, name) }
+    }
+    let at = same ?? f.faces.len()
+    if at > 0xffff { return .None }
+    if same is .None {
+        let .Some(face) = face else { return .None }
+        f.faces.push(Face { file, map, ..face })
+    }
+    let _ = f.read.insert(one, at.to_u16())
+    .Some(at.to_u16())
+}
+
+/// The face that a theme's choice gives a family of texts at a weight. `.None` is Inter.
+pub fn Faces.first(mut f: Faces, choice: u32, family: TypeFamily, weight: u16) -> Option<u16> needs { std.sys.Env, std.sys.Fs } {
+    if f.choices[choice.to_u64()].of(family) is .None { return .None }
+    let key = Pick { choice, family, weight }
+    if f.picked.get_cloned(key) is .Some(known) { return known }
+    let name: str = ""
+    if f.choices[choice.to_u64()].of(family) is .Some(chosen) { name = chosen.clone() }
+    let found: Option<u16> = .None
+    if glyph.fonts.nearest(f.theme.faces, name, weight) is .Some(at) { found = f.take(ListedFace { list: .Theme, at }) }
+    else if f.fonts == .Installed {
+        f.need_installed()
+        let at: Option<u64> = if f.installed is .Some(catalogue) { glyph.fonts.nearest(catalogue.faces, name, weight) } else { .None }
+        if at is .Some(at) { found = f.take(ListedFace { list: .Installed, at }) }
+    }
+    let _ = f.picked.insert(key, found)
+    found
+}
+
+/// The face for a cluster of characters: the chosen one, else the one before it, else the first that has all of it.
+pub fn Faces.for_cluster(mut f: Faces, cluster: [u32], before: Option<u16>, first: Option<u16>) -> Option<u16> needs { std.sys.Env, std.sys.Fs } {
+    if first is .Some(face) && f.covers(face, cluster) { return .Some(face) }
+    if before is .Some(face) && f.covers(face, cluster) { return .Some(face) }
+    for part in 0..glyph.fonts.INTER_PARTS { if f.covers(part.to_u16(), cluster) { return .Some(part.to_u16()) } }
+    f.stand_in(cluster)
+}
+pub fn Faces.for_character(mut f: Faces, c: u32, before: Option<u16>, first: Option<u16>) -> Option<u16> needs { std.sys.Env, std.sys.Fs } {
+    if first is .Some(face) && f.covers(face, [c]) { return .Some(face) }
+    if before is .Some(face) && f.covers(face, [c]) { return .Some(face) }
+    if f.coverage.get_cloned(c) is .Some(known) { return known }
+    let found = f.for_cluster([c], .None, .None)
+    let _ = f.coverage.insert(c, found)
+    found
+}
+
+/// A face from outside Inter. As long as nobody has asked for all installed fonts, a few files that cover most scripts come first.
+priv fn Faces.stand_in(mut f: Faces, cluster: [u32]) -> Option<u16> needs { std.sys.Env, std.sys.Fs } {
+    if f.fonts == .BuiltIn {
+        for i in 0..f.theme.stand_ins.len() {
+            let one = ListedFace { list: .Theme, at: f.theme.stand_ins[i] }
+            if f.listed_covers(one, cluster) { return f.take(one) }
+        }
+        return .None
+    }
+    if f.installed is .None {
+        let i: u64 = 0
+        loop {
+            while i < f.quick.stand_ins.len() {
+                let one = ListedFace { list: .Quick, at: f.quick.stand_ins[i] }
+                i += 1
+                if f.listed_covers(one, cluster) { return f.take(one) }
+            }
+            if !f.quick.more() { break }
+        }
+    }
+    f.need_installed()
+    let i: u64 = 0
+    while f.installed_stand_in(i) is .Some(one) {
+        if f.listed_covers(one, cluster) { return f.take(one) }
+        i += 1
+    }
+    .None
+}
+/// The installed fonts in the order they are asked for a character that is missing.
+pub fn Faces.installed_stand_in(f: Faces, i: u64) -> Option<ListedFace> {
+    if f.installed is .Some(catalogue) && i < catalogue.stand_ins.len() { Option.Some(ListedFace { list: .Installed, at: catalogue.stand_ins[i] }) } else { .None }
+}
+
+/// The face at a weight, ready to shape.
+pub fn Faces.shaper(mut f: Faces, face: u16, weight: u16) -> glyph.shape.Shaper needs { glyph.shape.HarfBuzz } {
+    let varies = f.faces[face.to_u64()].has_weights
+    let index = f.faces[face.to_u64()].index
+    let key = Weighted { face, weight: if varies { weight } else { 0 } }
+    if f.shapers.get_cloned(key) is .Some(known) { return known }
+    let shaper = glyph.shape.Shaper.open(f.file(face), index, if varies { Option.Some(weight) } else { .None })
+    let _ = f.shapers.insert(key, shaper)
+    shaper
+}

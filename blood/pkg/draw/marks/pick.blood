@@ -1,0 +1,574 @@
+/// What lies at a place of a sheet: marks that have an owner, then the boxes put in with `Out.hit`.
+namespace draw.marks
+
+/// `rect` is what can be seen of all that belongs to the key, `local` the place on its slot.
+@derive(Eq)
+pub struct Hit { pub key: Key, pub act: draw.acts.Act, pub rect: Rect, pub local: Point }
+
+/// A mark with an owner. `bounds` holds it wherever a moving mark is on its way.
+pub struct Region { key: Key, act: draw.acts.Act, reach: Reach, laid: Option<Rect>, state: u32, count: u64, bounds: Option<Rect> }
+/// They are listed when first asked for after a build.
+pub struct Regions { priv list: Vec<Region>, pub is_built: bool, pub has_bounds: bool, priv is_swept: bool, priv fraction: u32 }
+pub fn Regions.new() -> Regions { Regions { list: [], is_built: false, has_bounds: false, is_swept: false, fraction: 0 } }
+
+priv fn posed(m: Mark, fraction: f32) -> [f32; 4] {
+    if m.flags & TWO_STATE == 0 { return m.a }
+    [lerp(m.f[0], m.a[0], fraction), lerp(m.f[1], m.a[1], fraction), lerp(m.f[2], m.a[2], fraction), lerp(m.f[3], m.a[3], fraction)]
+}
+priv fn grown(a: f32, b: f32, at_least: f32) -> (f32, f32) {
+    let (low, high) = (a.min(b), a.max(b))
+    let need = at_least - (high - low)
+    if need > 0.0 { (low - need * 0.5, high + need * 0.5) } else { (low, high) }
+}
+/// One axis of a box after its reach. `spanned` are the ends of the span on the screen.
+priv fn extended(a: f32, b: f32, at_least: f32, spanned: Option<(f32, f32)>) -> (f32, f32) {
+    let (low, high) = grown(a, b, at_least)
+    let .Some(s) = spanned else { return (low, high) }
+    (low.min(s.0.min(s.1)), high.max(s.0.max(s.1)))
+}
+priv fn spanned_x(t: Transform, reach: Reach) -> Option<(f32, f32)> {
+    let .Some(span) = reach.span_x else { return .None }
+    .Some((t.point(Point { x: span.0 }).x, t.point(Point { x: span.1 }).x))
+}
+priv fn spanned_y(t: Transform, reach: Reach) -> Option<(f32, f32)> {
+    let .Some(span) = reach.span_y else { return .None }
+    .Some((t.point(Point { y: span.0 }).y, t.point(Point { y: span.1 }).y))
+}
+priv fn screen_x(t: Transform, x: f32) -> f32 { t.point(Point { x }).x }
+priv fn screen_y(t: Transform, y: f32) -> f32 { t.point(Point { y }).y }
+
+/// How far a point is from a box with round corners; below 0 inside.
+priv fn rounded_box(p: Point, b: Rect, radius: f32, corners: u8) -> f32 {
+    if !b.is_finite() { return std.f32.NAN }
+    let ex = (b.x0 - p.x).max(p.x - b.x1)
+    let ey = (b.y0 - p.y).max(p.y - b.y1)
+    let hx = (b.x1 - b.x0) * 0.5
+    let hy = (b.y1 - b.y0) * 0.5
+    let r = radius.max(0.0).min(hx.min(hy)).max(0.0)
+    let left = b.x0 - p.x > p.x - b.x1
+    let top = b.y0 - p.y > p.y - b.y1
+    let square = if left { if top { SQUARE_TOP_LEFT } else { SQUARE_BOTTOM_LEFT } } else { if top { SQUARE_TOP_RIGHT } else { SQUARE_BOTTOM_RIGHT } }
+    let round: f32 = if corners & square != 0 { 0.0 } else { r }
+    if round > 0.0 && ex > -round && ey > -round { (ex + round).hypot(ey + round) - round } else if ex <= 0.0 && ey <= 0.0 { ex.max(ey) } else { ex.max(0.0).hypot(ey.max(0.0)) }
+}
+priv fn segment_distance(p: Point, a: Point, b: Point) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let len = dx * dx + dy * dy
+    let t: f32 = if len > 0.0 { (((p.x - a.x) * dx + (p.y - a.y) * dy) / len).clamp(0.0, 1.0) } else { 0.0 }
+    (p.x - a.x - t * dx).hypot(p.y - a.y - t * dy)
+}
+priv fn glyph_origin(t: Transform, a: [f32; 4], flags: u8) -> Point {
+    let o = t.point(Point { x: a[0], y: a[1] })
+    Point { x: if flags & HORIZONTAL_SUBPIXEL != 0 { o.x } else { o.x.round() }, y: o.y.round() }
+}
+priv fn text_box(t: Transform, a: [f32; 4], flags: u8, laid: Rect) -> Rect {
+    let o = glyph_origin(t, a, flags)
+    Rect { x0: o.x + laid.x0, y0: o.y + laid.y0, x1: o.x + laid.x1, y1: o.y + laid.y1 }
+}
+priv fn corner_box(t: Transform, a: [f32; 4]) -> Rect { Rect.around(t.point(Point { x: a[0], y: a[1] }), t.point(Point { x: a[2], y: a[3] })) }
+priv fn is_ring(a: [f32; 4]) -> bool { a[0].is_finite() && a[1].is_finite() && a[2].is_finite() && a[3].is_finite() && a[1] > a[0] }
+
+/// Whether a mark, with its reach, is at `p`.
+priv fn holds(m: Mark, t: Transform, fraction: f32, laid: Option<Rect>, reach: Reach, p: Point) -> bool needs { sys.maths.C } {
+    if !(p.x.is_finite() && p.y.is_finite()) { return false }
+    let a = posed(m, fraction)
+    let has_span = reach.span_x is .Some(_) || reach.span_y is .Some(_)
+    match m.kind {
+        RECT => return in_box(corner_box(t, a), m.b[0], m.flags, t, reach, p)
+        ART | GLASS => return in_box(corner_box(t, a), m.b[0], 0, t, reach, p)
+        HATCH => return in_box(corner_box(t, a), m.b[2], 0, t, reach, p)
+        GLYPH => {
+            let .Some(b) = laid else { return false }
+            return in_box(text_box(t, a, m.flags, b), 0.0, 0, t, reach, p)
+        }
+        CAPSULE => {
+            if has_span { return in_box(corner_box(t, a).inset(-m.b[0]), 0.0, 0, t, reach, p) }
+            return segment_distance(p, t.point(Point { x: a[0], y: a[1] }), t.point(Point { x: a[2], y: a[3] })) - m.b[0].max(reach.at_least * 0.5) <= reach.pad
+        }
+        TRAPEZOID => {
+            let (xa, xb) = (screen_x(t, a[0]), screen_x(t, a[1]))
+            let (low, high) = extended(xa, xb, reach.at_least, spanned_x(t, reach))
+            let u: f32 = if xb != xa { ((p.x - xa) / (xb - xa)).clamp(0.0, 1.0) } else { 0.0 }
+            let (y0, y1) = extended(lerp(screen_y(t, a[2]), screen_y(t, a[3]), u), screen_y(t, m.b[0]), reach.at_least, spanned_y(t, reach))
+            return p.x >= low - reach.pad && p.x <= high + reach.pad && p.y >= y0 - reach.pad && p.y <= y1 + reach.pad
+        }
+        BAND => {
+            let (xa, xb) = (screen_x(t, m.b[0]), screen_x(t, m.b[1]))
+            let (low, high) = extended(xa, xb, reach.at_least, spanned_x(t, reach))
+            let e = band_ease(if xb != xa { (p.x - xa) / (xb - xa) } else { 0.0 }, m.b[2])
+            let (y0, y1) = extended(screen_y(t, lerp(a[0], a[2], e)), screen_y(t, lerp(a[1], a[3], e)), reach.at_least, spanned_y(t, reach))
+            return high > low && y1 > y0 && p.x >= low - reach.pad && p.x <= high + reach.pad && p.y >= y0 - reach.pad && p.y <= y1 + reach.pad
+        }
+        SECTOR => {
+            if !is_ring(a) { return false }
+            let c = t.point(Point { x: m.b[0], y: m.b[1] })
+            let (r0, r1) = grown(a[0], a[1], reach.at_least)
+            let half = (a[3] - a[2]).abs() * 0.5
+            if !(half > 0.0) { return false }
+            let (dx, dy) = (p.x - c.x, p.y - c.y)
+            let radius = dx.hypot(dy)
+            let turn = sys.maths.C.atan2(dy, dx) - (a[2] + a[3]) * 0.5
+            let off = turn - std.f32.TAU * (turn / std.f32.TAU).round()
+            let d = (r0 - radius).max(radius - r1).max((off.abs() - half) * radius + m.b[2] * 0.5)
+            return d <= reach.pad
+        }
+        _ => return false
+    }
+}
+priv fn in_box(b: Rect, radius: f32, corners: u8, t: Transform, reach: Reach, p: Point) -> bool {
+    let (x0, x1) = extended(b.x0, b.x1, reach.at_least, spanned_x(t, reach))
+    let (y0, y1) = extended(b.y0, b.y1, reach.at_least, spanned_y(t, reach))
+    let round = if reach.span_x is .Some(_) || reach.span_y is .Some(_) { 0.0 } else { radius }
+    x1 + reach.pad > x0 - reach.pad && y1 + reach.pad > y0 - reach.pad && rounded_box(p, Rect { x0, y0, x1, y1 }, round, corners) <= reach.pad
+}
+
+priv fn is_box(b: Rect) -> bool { b.is_finite() && b.x1 >= b.x0 && b.y1 >= b.y0 }
+/// The box around a mark as it is drawn.
+priv fn extent(m: Mark, t: Transform, fraction: f32, laid: Option<Rect>) -> Option<Rect> needs { sys.maths.C } {
+    let a = posed(m, fraction)
+    let b = Rect {}
+    match m.kind {
+        RECT | ART | GLASS | HATCH => b = corner_box(t, a)
+        GLYPH => {
+            let .Some(held) = laid else { return .None }
+            b = text_box(t, a, m.flags, held)
+        }
+        CAPSULE => b = corner_box(t, a).inset(-m.b[0])
+        TRAPEZOID => {
+            let (xa, xb) = (screen_x(t, a[0]), screen_x(t, a[1]))
+            let (ya, yb, yc) = (screen_y(t, a[2]), screen_y(t, a[3]), screen_y(t, m.b[0]))
+            b = Rect { x0: xa.min(xb), y0: std.f32.INFINITY.min(ya).min(yb).min(yc), x1: xa.max(xb), y1: std.f32.NEG_INFINITY.max(ya).max(yb).max(yc) }
+        }
+        BAND => {
+            let (xa, xb) = (screen_x(t, m.b[0]), screen_x(t, m.b[1]))
+            let y = [screen_y(t, a[0]), screen_y(t, a[1]), screen_y(t, a[2]), screen_y(t, a[3])]
+            b = Rect { x0: xa.min(xb), y0: std.f32.INFINITY.min(y[0]).min(y[1]).min(y[2]).min(y[3]), x1: xa.max(xb), y1: std.f32.NEG_INFINITY.max(y[0]).max(y[1]).max(y[2]).max(y[3]) }
+        }
+        SECTOR => {
+            if !is_ring(a) { return .None }
+            b = arc_extent(t.point(Point { x: m.b[0], y: m.b[1] }), a[0], a[1], a[2].min(a[3]), a[2].max(a[3]))
+        }
+        _ => return .None
+    }
+    if is_box(b) { .Some(b) } else { .None }
+}
+priv fn grow_reach(b: Rect, t: Transform, reach: Reach) -> Rect {
+    let (x0, x1) = extended(b.x0, b.x1, reach.at_least, spanned_x(t, reach))
+    let (y0, y1) = extended(b.y0, b.y1, reach.at_least, spanned_y(t, reach))
+    Rect { x0: x0 - reach.pad, y0: y0 - reach.pad, x1: x1 + reach.pad, y1: y1 + reach.pad }
+}
+priv fn reach_extent(m: Mark, t: Transform, fraction: f32, laid: Option<Rect>, reach: Reach) -> Option<Rect> needs { sys.maths.C } {
+    let .Some(b) = extent(m, t, fraction, laid) else { return .None }
+    .Some(grow_reach(b, t, if m.kind == SECTOR { Reach { span_x: .None, span_y: .None, ..reach } } else { reach }))
+}
+/// The box around a piece of a ring.
+pub fn arc_extent(c: Point, r0: f32, r1: f32, low: f32, high: f32) -> Rect needs { sys.maths.C } {
+    if !(r1 > r0 && high > low) { return Rect { x0: c.x, y0: c.y, x1: c.x, y1: c.y } }
+    if high - low >= std.f32.TAU { return Rect { x0: c.x - r1, y0: c.y - r1, x1: c.x + r1, y1: c.y + r1 } }
+    let from = low.rem_euclid(std.f32.TAU)
+    let to = from + (high - low)
+    let out = Rect { x0: std.f32.INFINITY, y0: std.f32.INFINITY, x1: std.f32.NEG_INFINITY, y1: std.f32.NEG_INFINITY }
+    for a in [from, to] {
+        out = with_ring_point(out, c, a, r0.max(0.0))
+        out = with_ring_point(out, c, a, r1)
+    }
+    // The outermost points between the ends lie at whole quarters.
+    let first = (from / std.f32.HALF_PI).ceil().to_i32()
+    for k in first..=first + 4 {
+        let a = k.to_f32() * std.f32.HALF_PI
+        if a >= to { break }
+        out = with_ring_point(out, c, a, r1)
+    }
+    out
+}
+priv fn with_ring_point(b: Rect, c: Point, a: f32, r: f32) -> Rect needs { sys.maths.C } {
+    let (x, y) = (c.x + r * sys.maths.C.cos(a), c.y + r * sys.maths.C.sin(a))
+    Rect { x0: b.x0.min(x), y0: b.y0.min(y), x1: b.x1.max(x), y1: b.y1.max(y) }
+}
+priv fn sector_bounds(c: Point, r0: f32, r1: f32, low: f32, high: f32, pad: f32) -> Option<Rect> needs { sys.maths.C } {
+    if !(high > low) { return .None }
+    let most = r1 + pad
+    if !(most >= 0.0) { return .None }
+    let least = (r0 - pad).max(0.0)
+    let b = if most > least { arc_extent(c, least, most, low, high) } else { Rect { x0: c.x - most, y0: c.y - most, x1: c.x + most, y1: c.y + most } }
+    .Some(if pad > 0.0 { b.inset(-pad) } else { b })
+}
+/// A box around everywhere a mark can be hit when it stands at `a`.
+priv fn bounds_at(m: Mark, t: Transform, a: [f32; 4], laid: Option<Rect>, reach: Reach) -> Option<Rect> needs { sys.maths.C } {
+    let b = Rect {}
+    match m.kind {
+        RECT | ART | GLASS | HATCH => b = grow_reach(corner_box(t, a), t, reach)
+        GLYPH => {
+            let .Some(held) = laid else { return .None }
+            b = grow_reach(text_box(t, a, m.flags, held), t, reach)
+        }
+        CAPSULE => {
+            let around = corner_box(t, a)
+            b = if reach.span_x is .Some(_) || reach.span_y is .Some(_) { grow_reach(around.inset(-m.b[0]), t, reach) } else { around.inset(-(m.b[0].max(reach.at_least * 0.5) + reach.pad)) }
+        }
+        TRAPEZOID => {
+            let (x0, x1) = extended(screen_x(t, a[0]), screen_x(t, a[1]), reach.at_least, spanned_x(t, reach))
+            let (bottom, span) = (screen_y(t, m.b[0]), spanned_y(t, reach))
+            let (ya0, ya1) = extended(screen_y(t, a[2]), bottom, reach.at_least, span)
+            let (yb0, yb1) = extended(screen_y(t, a[3]), bottom, reach.at_least, span)
+            b = Rect { x0: x0 - reach.pad, y0: ya0.min(yb0) - reach.pad, x1: x1 + reach.pad, y1: ya1.max(yb1) + reach.pad }
+        }
+        BAND => {
+            let (x0, x1) = extended(screen_x(t, m.b[0]), screen_x(t, m.b[1]), reach.at_least, spanned_x(t, reach))
+            let span = spanned_y(t, reach)
+            let (ya0, ya1) = extended(screen_y(t, a[0]), screen_y(t, a[1]), reach.at_least, span)
+            let (yb0, yb1) = extended(screen_y(t, a[2]), screen_y(t, a[3]), reach.at_least, span)
+            b = Rect { x0: x0 - reach.pad, y0: ya0.min(yb0) - reach.pad, x1: x1 + reach.pad, y1: ya1.max(yb1) + reach.pad }
+        }
+        SECTOR => {
+            if !is_ring(a) { return .None }
+            let (r0, r1) = grown(a[0], a[1], reach.at_least)
+            let .Some(around) = sector_bounds(t.point(Point { x: m.b[0], y: m.b[1] }), r0, r1, a[2].min(a[3]), a[2].max(a[3]), reach.pad) else { return .None }
+            b = around
+        }
+        _ => return .None
+    }
+    if is_box(b) { .Some(b) } else { .None }
+}
+/// The same wherever the mark is on its way, or at one fraction of it.
+priv fn bounds(m: Mark, t: Transform, fraction: Option<f32>, laid: Option<Rect>, reach: Reach) -> Option<Rect> needs { sys.maths.C } {
+    if m.flags & TWO_STATE == 0 { return bounds_at(m, t, m.a, laid, reach) }
+    if fraction is .Some(f) { return bounds_at(m, t, posed(m, f), laid, reach) }
+    if m.kind == SECTOR {
+        if !(is_ring(m.f) && is_ring(m.a)) { return .None }
+        let (ra0, ra1) = grown(m.f[0], m.f[1], reach.at_least)
+        let (rb0, rb1) = grown(m.a[0], m.a[1], reach.at_least)
+        let low = m.f[2].min(m.f[3]).min(m.a[2]).min(m.a[3])
+        let high = m.f[2].max(m.f[3]).max(m.a[2]).max(m.a[3])
+        let .Some(b) = sector_bounds(t.point(Point { x: m.b[0], y: m.b[1] }), ra0.min(rb0), ra1.max(rb1), low, high, reach.pad) else { return .None }
+        return if is_box(b) { .Some(b) } else { .None }
+    }
+    let .Some(from) = bounds_at(m, t, m.f, laid, reach) else { return .None }
+    let .Some(to) = bounds_at(m, t, m.a, laid, reach) else { return .None }
+    let both = from.union(to)
+    .Some(if m.kind == GLYPH { both.inset(-1.0) } else { both })
+}
+
+/// Letters of one line are hit as one box, so only the first of them is looked at.
+@derive(Copy, Eq)
+priv struct LineOf { slot: u16, clip: u16, flags: u8, x: u32, y: u32, fx: u32, fy: u32 }
+priv fn is_same_line(m: Mark, mut last: Option<LineOf>) -> bool {
+    if m.kind != GLYPH { return false }
+    let line = LineOf { slot: m.slot, clip: m.clip, flags: m.flags & (TWO_STATE | HORIZONTAL_SUBPIXEL), x: m.a[0].to_bits(), y: m.a[1].to_bits(), fx: m.f[0].to_bits(), fy: m.f[1].to_bits() }
+    if last == .Some(line) { return true }
+    last = .Some(line)
+    false
+}
+
+priv fn Sheet.list_regions(mut sheet: Sheet) {
+    if sheet.regions.is_built { return }
+    sheet.regions.list.clear()
+    for s in sheet.seq {
+        let i = s.to_u64()
+        if sheet.states[i].owner is .Some(owner) {
+            let count = sheet.states[i].pool.len() - sheet.numbers.leaving(sheet.states[i].key)
+            sheet.regions.list.push(Region { key: owner.key, act: owner.act.clone(), reach: owner.reach, laid: sheet.states[i].laid, state: s, count, bounds: .None })
+        }
+    }
+    sheet.regions.is_built = true
+    sheet.regions.has_bounds = false
+}
+/// Works the bounds out again when slots, clips or, outside the way from 0 to 1, the fraction moved.
+priv fn Sheet.bound_regions(mut sheet: Sheet) needs { sys.maths.C } {
+    let swept = sheet.fraction >= 0.0 && sheet.fraction <= 1.0
+    let fraction = sheet.fraction.to_bits()
+    if sheet.regions.has_bounds && sheet.regions.is_swept == swept && (swept || sheet.regions.fraction == fraction) { return }
+    let at: Option<f32> = if swept { .None } else { .Some(sheet.fraction) }
+    for r in 0..sheet.regions.list.len() {
+        let b = sheet.region_bounds(r, at)
+        sheet.regions.list[r].bounds = b
+    }
+    sheet.regions.has_bounds = true
+    sheet.regions.is_swept = swept
+    sheet.regions.fraction = fraction
+}
+priv fn Sheet.region_bounds(sheet: Sheet, r: u64, fraction: Option<f32>) -> Option<Rect> needs { sys.maths.C } {
+    let owned = sheet.regions.list[r]
+    let out: Option<Rect> = .None
+    let last: Option<LineOf> = .None
+    for j in 0..owned.count {
+        let m = sheet.marks[sheet.states[owned.state.to_u64()].pool[j].to_u64()]
+        if is_same_line(m, mut last) { continue }
+        let .Some(b) = bounds(m, placed(sheet, m.slot), fraction, owned.laid, owned.reach) else { continue }
+        let clip = clip_rect_of(sheet, m.clip)
+        if clip is .Some(c) && (c.x1 <= c.x0 || c.y1 <= c.y0) { continue }
+        let shown = b.clipped(clip)
+        if shown.x1 >= shown.x0 && shown.y1 >= shown.y0 { out = .Some(if out is .Some(held) { held.union(shown) } else { shown }) }
+    }
+    out
+}
+/// Where a slot puts things, its parent's place included.
+priv fn placed(sheet: Sheet, slot: u16) -> Transform {
+    let i = slot.to_u64()
+    if i >= sheet.slots.len() || !sheet.slots[i].is_live { return Transform {} }
+    let s = sheet.slots[i]
+    let up = s.parent.to_u64()
+    if up == 0 || up >= sheet.slots.len() || !sheet.slots[up].is_live { return s.base }
+    let (c, p) = (s.base, sheet.slots[up].base)
+    Transform { translate: Point { x: c.translate.x * p.scale.x + p.translate.x, y: c.translate.y * p.scale.y + p.translate.y }, scale: Point { x: c.scale.x * p.scale.x, y: c.scale.y * p.scale.y }, opacity: c.opacity * p.opacity }
+}
+priv fn clip_rect_of(sheet: Sheet, clip: u16) -> Option<Rect> { if clip > 0 && clip.to_u64() <= sheet.clips.len() { .Some(sheet.clips[clip.to_u64() - 1]) } else { .None } }
+/// Something that has faded more than half away can not be hit.
+priv fn Sheet.takes_input(sheet: Sheet, slot: u16) -> bool {
+    let i = slot.to_u64()
+    i >= sheet.slots.len() || !sheet.slots[i].is_live || sheet.slots[i].fade >= 0.5
+}
+
+/// What is at `p`, the highest first.
+pub fn Sheet.pick(mut sheet: Sheet, p: Point) -> Option<Hit> needs { sys.maths.C } {
+    if !(p.x.is_finite() && p.y.is_finite()) { return .None }
+    sheet.list_regions()
+    if sheet.fraction.is_finite() {
+        sheet.bound_regions()
+        for back in 0..sheet.regions.list.len() {
+            let r = sheet.regions.list.len() - 1 - back
+            let .Some(b) = sheet.regions.list[r].bounds else { continue }
+            if p.x < b.x0 - 1.0 || p.x > b.x1 + 1.0 || p.y < b.y0 - 1.0 || p.y > b.y1 + 1.0 { continue }
+            if sheet.region_holding(r, p) is .Some(t) {
+                let key = sheet.regions.list[r].key
+                let rect = sheet.owned_extent(key) ?? Rect { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
+                return .Some(Hit { key, act: sheet.regions.list[r].act.clone(), rect, local: t.local(p) })
+            }
+        }
+    }
+    let (above, next) = (sheet.items.len(), sheet.fading.len())
+    loop {
+        while next > 0 && sheet.fading[next - 1].above.to_u64() == above {
+            next -= 1
+            if sheet.box_holding(sheet.fading[next].hit, sheet.fading[next].clip, p) is .Some(hit) { return .Some(hit.clone()) }
+        }
+        if above == 0 { return .None }
+        above -= 1
+        let count = sheet.items[above].hits.len()
+        for back in 0..count {
+            let h = count - 1 - back
+            let clip = clip_rect_of(sheet, sheet.items[above].hits[h].clip)
+            if sheet.box_holding(sheet.items[above].hits[h], clip, p) is .Some(hit) { return .Some(hit.clone()) }
+        }
+    }
+}
+/// The place of the slot in which the region is at `p`.
+priv fn Sheet.region_holding(sheet: Sheet, r: u64, p: Point) -> Option<Transform> needs { sys.maths.C } {
+    let owned = sheet.regions.list[r]
+    let last: Option<LineOf> = .None
+    for j in 0..owned.count {
+        let m = sheet.marks[sheet.states[owned.state.to_u64()].pool[j].to_u64()]
+        if is_same_line(m, mut last) || !sheet.takes_input(m.slot) { continue }
+        if clip_rect_of(sheet, m.clip) is .Some(c) && !c.contains(p) { continue }
+        let t = placed(sheet, m.slot)
+        if holds(m, t, sheet.fraction, owned.laid, owned.reach, p) { return .Some(t) }
+    }
+    .None
+}
+/// The box around everything that can be seen of a key's marks.
+priv fn Sheet.owned_extent(sheet: Sheet, key: Key) -> Option<Rect> needs { sys.maths.C } {
+    let out: Option<Rect> = .None
+    for owned in sheet.regions.list {
+        if owned.key != key { continue }
+        let last: Option<LineOf> = .None
+        for j in 0..owned.count {
+            let m = sheet.marks[sheet.states[owned.state.to_u64()].pool[j].to_u64()]
+            if is_same_line(m, mut last) || !sheet.takes_input(m.slot) { continue }
+            let t = placed(sheet, m.slot)
+            let .Some(b) = reach_extent(m, t, sheet.fraction, owned.laid, owned.reach) else { continue }
+            let clip = clip_rect_of(sheet, m.clip)
+            let shown = b.clipped(clip)
+            if shown.is_empty() { continue }
+            if clip is .Some(c) && !meets(m, t, sheet.fraction, c) { continue }
+            out = .Some(if out is .Some(held) { held.union(shown) } else { shown })
+        }
+    }
+    out
+}
+priv fn hit_box(h: BuiltHit, t: Transform, f: f32) -> Rect {
+    let (a, b) = (h.rect.from, h.rect.to)
+    t.box(Rect { x0: lerp(a.x0, b.x0, f), y0: lerp(a.y0, b.y0, f), x1: lerp(a.x1, b.x1, f), y1: lerp(a.y1, b.y1, f) })
+}
+priv fn Sheet.box_holding(sheet: Sheet, h: BuiltHit, clip: Option<Rect>, p: Point) -> Option<Hit> {
+    if !sheet.takes_input(h.slot) { return .None }
+    if clip is .Some(c) && !c.contains(p) { return .None }
+    let t = placed(sheet, h.slot)
+    let rect = hit_box(h, t, sheet.fraction)
+    if !rect.contains(p) { return .None }
+    let local = t.local(p)
+    if !(local.x.is_finite() && local.y.is_finite()) { return .None }
+    .Some(Hit { key: h.key, act: h.act.clone(), rect: rect.clipped(clip), local })
+}
+/// The box on the screen of everything that can be hit under a key, the marks before the boxes.
+pub fn Sheet.extent(mut sheet: Sheet, key: Key) -> Option<Rect> needs { sys.maths.C } {
+    sheet.list_regions()
+    if sheet.owned_extent(key) is .Some(rect) { return .Some(rect) }
+    let (above, next) = (sheet.items.len(), sheet.fading.len())
+    loop {
+        while next > 0 && sheet.fading[next - 1].above.to_u64() == above {
+            next -= 1
+            if sheet.fading[next].hit.key == key && sheet.box_extent(sheet.fading[next].hit, sheet.fading[next].clip) is .Some(rect) { return .Some(rect) }
+        }
+        if above == 0 { return .None }
+        above -= 1
+        let count = sheet.items[above].hits.len()
+        for back in 0..count {
+            let h = count - 1 - back
+            if sheet.items[above].hits[h].key != key { continue }
+            if sheet.box_extent(sheet.items[above].hits[h], clip_rect_of(sheet, sheet.items[above].hits[h].clip)) is .Some(rect) { return .Some(rect) }
+        }
+    }
+}
+priv fn Sheet.box_extent(sheet: Sheet, h: BuiltHit, clip: Option<Rect>) -> Option<Rect> {
+    if !sheet.takes_input(h.slot) { return .None }
+    let rect = hit_box(h, placed(sheet, h.slot), sheet.fraction).clipped(clip)
+    if rect.is_empty() { .None } else { .Some(rect) }
+}
+/// Every key that can be hit, from the lowest to the highest, some more than once.
+pub fn Sheet.hit_keys(mut sheet: Sheet) -> Vec<Key> {
+    sheet.list_regions()
+    let out: Vec<Key> = []
+    for owned in sheet.regions.list { out.push(owned.key) }
+    for item in sheet.items { for h in item.hits { out.push(h.key) } }
+    for f in sheet.fading { out.push(f.hit.key) }
+    out
+}
+
+// Where a round shape and a clip meet. Their boxes may touch where they do not.
+
+priv fn meets(m: Mark, t: Transform, fraction: f32, clip: Rect) -> bool needs { sys.maths.C } {
+    let a = posed(m, fraction)
+    match m.kind {
+        SECTOR => sector_meets(t.point(Point { x: m.b[0], y: m.b[1] }), a[0], a[1], a[2].min(a[3]), (a[3] - a[2]).abs(), clip)
+        BAND => band_meets(m.b[0], m.b[1], a, m.b[2], t, clip)
+        _ => true
+    }
+}
+priv fn band_meets(from: f32, to: f32, a: [f32; 4], curvature: f32, t: Transform, clip: Rect) -> bool {
+    let (x0, x1) = (from * t.scale.x + t.translate.x, to * t.scale.x + t.translate.x)
+    let (ox0, ox1) = (x0.min(x1).max(clip.x0), x0.max(x1).min(clip.x1))
+    if !(ox0 < ox1) { return false }
+    let (ea, eb) = (band_ease((ox0 - x0) / (x1 - x0), curvature), band_ease((ox1 - x0) / (x1 - x0), curvature))
+    let (a0, a1) = (a[0] * t.scale.y + t.translate.y, a[1] * t.scale.y + t.translate.y)
+    let (b0, b1) = (a[2] * t.scale.y + t.translate.y, a[3] * t.scale.y + t.translate.y)
+    let is_upright = a0 <= a1 && b0 <= b1
+    let (upper, lower) = if is_upright { ((a0, b0 - a0), (a1, b1 - a1)) } else { ((a1, b1 - a1), (a0, b0 - a0)) }
+    affine_positive_somewhere(ea.min(eb), ea.max(eb), [(clip.y1 - upper.0, -upper.1), (lower.0 - clip.y0, lower.1), (lower.0 - upper.0, lower.1 - upper.1)])
+}
+/// Whether `p + q * x` is above 0 for all of the terms at one `x` between the ends.
+priv fn affine_positive_somewhere(from: f32, to: f32, terms: [(f32, f32); 3]) -> bool {
+    let (low, high) = (from, to)
+    let (low_open, high_open) = (false, false)
+    for term in terms {
+        let (p, q) = term
+        if q == 0.0 {
+            if p <= 0.0 { return false }
+            continue
+        }
+        let root = -p / q
+        if q > 0.0 && root >= low {
+            low = root
+            low_open = true
+        } else if q < 0.0 && root <= high {
+            high = root
+            high_open = true
+        }
+    }
+    low < high || low == high && !low_open && !high_open
+}
+priv fn is_between(v: f32, low: f32, high: f32) -> bool { v >= low && v <= high }
+priv fn is_in_turn(dx: f32, dy: f32, low: f32, span: f32) -> bool needs { sys.maths.C } { (sys.maths.C.atan2(dy, dx) - low).rem_euclid(std.f32.TAU) <= span }
+priv fn sector_meets(c: Point, inner: f32, r1: f32, from: f32, span: f32, clip: Rect) -> bool needs { sys.maths.C } {
+    let r0 = inner.max(0.0)
+    if !(r1 > r0 && span > 0.0 && clip.x0 < clip.x1 && clip.y0 < clip.y1) { return false }
+    let near = Point { x: (clip.x0 - c.x).max(0.0).max(c.x - clip.x1), y: (clip.y0 - c.y).max(0.0).max(c.y - clip.y1) }
+    let far = Point { x: (c.x - clip.x0).abs().max((clip.x1 - c.x).abs()), y: (c.y - clip.y0).abs().max((clip.y1 - c.y).abs()) }
+    if near.x.hypot(near.y) > r1 || far.x.hypot(far.y) <= r0 { return false }
+    if span >= std.f32.TAU { return true }
+    let low = from.rem_euclid(std.f32.TAU)
+    let high = low + span
+    for corner in [Point { x: clip.x0, y: clip.y0 }, Point { x: clip.x1, y: clip.y0 }, Point { x: clip.x1, y: clip.y1 }, Point { x: clip.x0, y: clip.y1 }] {
+        let (dx, dy) = (corner.x - c.x, corner.y - c.y)
+        let r = dx.hypot(dy)
+        if r >= r0 && r <= r1 && is_in_turn(dx, dy, low, span) { return true }
+    }
+    for a in [low, high] {
+        let (cos, sin) = (sys.maths.C.cos(a), sys.maths.C.sin(a))
+        let (p, q) = (Point { x: c.x + r0 * cos, y: c.y + r0 * sin }, Point { x: c.x + r1 * cos, y: c.y + r1 * sin })
+        if is_inside(p, clip) || is_inside(q, clip) || segment_meets(p, q, clip) { return true }
+    }
+    for r in [r0, r1] {
+        if !(r > 0.0) { continue }
+        for x in [clip.x0, clip.x1] {
+            let h = r * r - (x - c.x) * (x - c.x)
+            if h >= 0.0 { for s in [h.sqrt(), -h.sqrt()] { if is_between(c.y + s, clip.y0, clip.y1) && is_in_turn(x - c.x, s, low, span) { return true } } }
+        }
+        for y in [clip.y0, clip.y1] {
+            let h = r * r - (y - c.y) * (y - c.y)
+            if h >= 0.0 { for s in [h.sqrt(), -h.sqrt()] { if is_between(c.x + s, clip.x0, clip.x1) && is_in_turn(s, y - c.y, low, span) { return true } } }
+        }
+    }
+    false
+}
+priv fn is_inside(p: Point, clip: Rect) -> bool { is_between(p.x, clip.x0, clip.x1) && is_between(p.y, clip.y0, clip.y1) }
+priv fn segment_meets(p: Point, q: Point, clip: Rect) -> bool {
+    let (dx, dy) = (q.x - p.x, q.y - p.y)
+    let (t0, t1): (f32, f32) = (0.0, 1.0)
+    for side in [(-dx, p.x - clip.x0), (dx, clip.x1 - p.x), (-dy, p.y - clip.y0), (dy, clip.y1 - p.y)] {
+        let (step, room) = side
+        if step == 0.0 {
+            if room < 0.0 { return false }
+        } else if step < 0.0 { t0 = t0.max(room / step) } else { t1 = t1.min(room / step) }
+    }
+    t0 <= t1
+}
+
+// What a probe of the colours asks.
+
+/// The two inks of one record of a mark.
+@derive(Copy, Eq)
+pub struct Painted { pub key: Key, pub at: u32, pub inks: [u32; 2] }
+/// Every ink on the sheet but those of ramps.
+pub fn Sheet.painted(sheet: Sheet) -> Vec<Painted> {
+    let out: Vec<Painted> = []
+    for s in sheet.seq {
+        let i = s.to_u64()
+        if sheet.states[i].exiting { continue }
+        for at in 0..sheet.states[i].pool.len() {
+            let m = sheet.marks[sheet.states[i].pool[at].to_u64()]
+            if m.flags & RAMP != 0 { continue }
+            out.push(Painted { key: sheet.states[i].key, at: at.to_u32(), inks: [m.color, if m.kind == RECT && m.b[1] <= 0.0 { 0 } else { m.color2 }] })
+        }
+    }
+    out
+}
+/// The keys whose inks differ between two sheets of the same marks, in order.
+pub fn repainted(live: [Painted], probe: [Painted]) -> Vec<Key> {
+    let held: Map<(Key, u32), [u32; 2]> = Map.new()
+    for p in live { held.insert((p.key, p.at), p.inks) }
+    let keys: Vec<Key> = []
+    for p in probe { if held.lookup((p.key, p.at)) is .Some(inks) && inks != p.inks { keys.push(p.key) } }
+    keys.sort_by { a, b => a.bits.cmp(b.bits) }
+    keys.dedup()
+    keys
+}
+/// The box of a mark on the screen and the radius of its first box.
+pub fn Sheet.painted_bounds(sheet: Sheet, key: Key) -> Option<(Rect, f32)> needs { sys.maths.C } {
+    let .Some(s) = sheet.state_at.lookup(key) else { return .None }
+    let i = s.to_u64()
+    if sheet.states[i].exiting { return .None }
+    let whole: Option<Rect> = .None
+    let radius: f32 = 0.0
+    for p in sheet.states[i].pool {
+        let m = sheet.marks[p.to_u64()]
+        let .Some(b) = bounds(m, placed(sheet, m.slot), .Some(sheet.fraction), sheet.states[i].laid, Reach.EXACT) else { continue }
+        let rect = b.clipped(clip_rect_of(sheet, m.clip))
+        if rect.is_empty() { continue }
+        if whole is .Some(held) { whole = .Some(held.union(rect)) } else {
+            if m.kind == RECT { radius = m.b[0] }
+            whole = .Some(rect)
+        }
+    }
+    let .Some(rect) = whole else { return .None }
+    .Some((rect, radius))
+}

@@ -1,0 +1,274 @@
+/// How a place on the axes moves the points of a glyph (the table `gvar`).
+namespace glyph.outline
+
+/// One set of moves that applies at a place, by `share` in 16.16. `points` is `.None` when it moves every point.
+priv struct Moves { share: i32, points: Option<Points>, at: u64, end: u64 }
+/// Points by number, rising. `count` is what the font promises; a damaged list may hold fewer.
+priv struct Points { count: u64, list: Vec<u32> }
+
+/// The sets that apply, in the font's order. A damaged one ends the list, as in the Rust app.
+priv fn Font.moves(font: Font, glyph: u32, place: [i16]) -> Vec<Moves> fails { Broken } {
+    let gvar = font.gvar
+    let axes = u16_at(gvar, 4)?.to_u64()
+    let shared = u32_at(gvar, 8)?.to_u64()
+    if shared == 0 { fail Broken {} }
+    if glyph > u16_at(gvar, 12)?.to_u32() { fail Broken {} }
+    let long = u16_at(gvar, 14)? & 1 != 0
+    let base = u32_at(gvar, 16)?.to_u64()
+    let i = glyph.to_u64()
+    let (from, to) = if long { (u32_at(gvar, 20 + i * 4)?.to_u64(), u32_at(gvar, 24 + i * 4)?.to_u64()) } else { (u16_at(gvar, 20 + i * 2)?.to_u64() * 2, u16_at(gvar, 22 + i * 2)?.to_u64() * 2) }
+    if to <= from { fail Broken {} }
+    let start = base + from
+    let data = part(gvar, start, to - from)?
+    let count = u16_at(data, 0)?
+    let body = u16_at(data, 2)?.to_u64()
+    if body == 0 || body > data.len() { fail Broken {} }
+    let shared_points: Option<Points> = .None
+    if count & 0x8000 != 0 {
+        let points = read_point_list(data, mut body)
+        shared_points = .Some(move points)
+    }
+    let found: Vec<Moves> = []
+    let header: u64 = 4
+    for _ in 0..(count & 0x0fff) {
+        let size = u16_at(data, header) ?? { break }
+        let kind = u16_at(data, header + 2) ?? { break }
+        let own_peak = kind & 0x8000 != 0
+        let between = kind & 0x4000 != 0
+        let tuples = part(data, header + 4, (if own_peak { axes * 2 } else { 0 }) + (if between { axes * 4 } else { 0 })) ?? { break }
+        header += 4 + tuples.len()
+        let from = body
+        body += size.to_u64()
+        let peak = if own_peak { tuples[0..axes * 2] } else { part(gvar, shared + (kind & 0x0fff).to_u64() * axes * 2, axes * 2) ?? { continue } }
+        let share = in_tuple(peak, if between { tuples[tuples.len() - axes * 4..] } else { tuples[0..0] }, place)
+        if share == 0 { continue }
+        if body > data.len() { break }
+        let at = from
+        let points: Option<Points> = .None
+        if kind & 0x2000 != 0 {
+            let own = read_point_list(data[0..body], mut at)
+            if own.count > 0 { points = .Some(move own) }
+        } else if shared_points is .Some(shared_list) {
+            if shared_list.count > 0 { points = .Some(shared_list.clone()) }
+        } else {
+            // No list of points at all moves none.
+            points = .Some(Points { count: 0, list: [] })
+        }
+        found.push(Moves { share, points: move points, at: start + at, end: start + body })
+    }
+    found
+}
+
+@overflow(wrap)
+priv fn in_tuple(peak: [u8], between: [u8], place: [i16]) -> i32 {
+    let share = ONE
+    let axes = peak.len() / 2
+    for i in 0..axes {
+        let top = i16_at(peak, i * 2) ?? 0
+        if top == 0 { continue }
+        let here = if i < place.len() { place[i] } else { 0 }
+        if here == 0 { return 0 }
+        if here == top { continue }
+        if between.len() > 0 {
+            let start = i16_at(between, i * 2) ?? 0
+            let end = i16_at(between, (axes + i) * 2) ?? 0
+            if here <= start || here >= end { return 0 }
+            share = if here < top { mul_div(share, from_f2dot14(here) - from_f2dot14(start), from_f2dot14(top) - from_f2dot14(start)) }
+                else { mul_div(share, from_f2dot14(end) - from_f2dot14(here), from_f2dot14(end) - from_f2dot14(top)) }
+        } else {
+            if here < std.num.min(top, 0) || here > std.num.max(top, 0) { return 0 }
+            share = mul_div(share, from_f2dot14(here), from_f2dot14(top))
+        }
+    }
+    share
+}
+
+/// Reads a packed list of point numbers and moves `at` behind it.
+priv fn read_point_list(data: [u8], mut at: u64) -> Points {
+    let first = u8_at(data, at) ?? 0
+    let count = first.to_u64()
+    at += 1
+    if first >= 0x80 {
+        count = ((first & 0x7f).to_u64() << 8) | (u8_at(data, at) ?? 0).to_u64()
+        at += 1
+    }
+    let list: Vec<u32> = []
+    let last: u32 = 0
+    let seen: u64 = 0
+    let whole_list = true
+    while seen < count {
+        let control = u8_at(data, at) ?? { break }
+        at += 1
+        let run = (control & 0x7f).to_u64() + 1
+        let size: u64 = if control & 0x80 != 0 { 2 } else { 1 }
+        for i in 0..run {
+            if !whole_list || seen + i >= count { break }
+            let step = (if size == 2 { u16_at(data, at + i * 2) ?? { whole_list = false; break } } else { (u8_at(data, at + i) ?? { whole_list = false; break }).to_u16() })
+            last += step.to_u32()
+            if last > 0xffff { whole_list = false } else { list.push(last) }
+        }
+        at += run * size
+        seen += run
+    }
+    Points { count, list }
+}
+
+/// Packed moves, one after the other.
+priv struct MoveReader { at: u64, end: u64 }
+
+/// Reads runs until `wanted` moves are there and hands each one over with its number. A run may not pass `wanted` when `whole`.
+priv fn MoveReader.each(mut reader: MoveReader, data: [u8], wanted: u64, whole: bool, take: (u64, i32) -> () from { take } fails E) fails { Broken, E } {
+    let done: u64 = 0
+    while done < wanted {
+        if reader.at >= reader.end { fail Broken {} }
+        let control = u8_at(data, reader.at)?
+        reader.at += 1
+        let run = (control & 0x3f).to_u64() + 1
+        if whole && done + run > wanted { fail Broken {} }
+        let size: u64 = if control & 0xc0 == 0xc0 { 4 } else if control & 0x80 != 0 { 0 } else if control & 0x40 != 0 { 2 } else { 1 }
+        if run * size > reader.end - reader.at { fail Broken {} }
+        for i in 0..run {
+            let at = reader.at + i * size
+            let value: i32 = if size == 0 { 0 } else if size == 1 { data[at].to_i8().to_i32() } else if size == 2 { i16_at(data, at)?.to_i32() } else { u32_at(data, at)?.to_i32() }
+            take(done + i, value)?
+        }
+        reader.at += run * size
+        done += run
+    }
+}
+
+@inline @overflow(wrap)
+priv fn shared_move(value: i32, share: i32) -> i32 { fixed_mul(value << 16, share) }
+
+/// The moves of a simple glyph's points in 16.16; the last four are the phantom points. Points without a move of their own
+/// follow their neighbours on the contour. `points` are in font units.
+@overflow(wrap)
+priv fn point_moves(font: Font, glyph: u32, place: [i16], xs: [i32], ys: [i32], ends: [u16]) -> (Vec<i32>, Vec<i32>) fails { Broken } {
+    let count = xs.len()
+    let dx: Vec<i32> = [0 for _ in 0..count]
+    let dy: Vec<i32> = [0 for _ in 0..count]
+    let sets = font.moves(glyph, place) catch { Broken {} => return (dx, dy) }
+    for set in sets {
+        let reader = MoveReader { at: set.at, end: set.end }
+        let share = set.share
+        if set.points is .Some(points) {
+            let there_x = [x << 16 for x in xs]
+            let there_y = [y << 16 for y in ys]
+            let moved: Vec<bool> = [false for _ in 0..count]
+            let numbers = points.list.view_of()
+            reader.each(font.gvar, points.count, false) { i, value =>
+                if i < numbers.len() {
+                    let at = numbers[i].to_u64()
+                    if at < count {
+                        there_x[at] += shared_move(value, share)
+                        moved[at] = true
+                    }
+                }
+            }?
+            reader.each(font.gvar, points.count, false) { i, value =>
+                if i < numbers.len() && numbers[i].to_u64() < count { there_y[numbers[i].to_u64()] += shared_move(value, share) }
+            }?
+            follow_neighbours(xs, ys, ends, moved, mut there_x, mut there_y)?
+            for i in 0..count {
+                dx[i] += there_x[i] - (xs[i] << 16)
+                dy[i] += there_y[i] - (ys[i] << 16)
+            }
+        } else {
+            reader.each(font.gvar, count, true) { i, value => { dx[i] += shared_move(value, share) } }?
+            reader.each(font.gvar, count, true) { i, value => { dy[i] += shared_move(value, share) } }?
+        }
+    }
+    (dx, dy)
+}
+
+/// The moves of a composite glyph's parts, and of its phantom points behind them.
+@overflow(wrap)
+priv fn part_moves(font: Font, glyph: u32, place: [i16], count: u64) -> (Vec<i32>, Vec<i32>) {
+    let dx: Vec<i32> = [0 for _ in 0..count]
+    let dy: Vec<i32> = [0 for _ in 0..count]
+    let sets = font.moves(glyph, place) catch { Broken {} => return (dx, dy) }
+    for set in sets {
+        let reader = MoveReader { at: set.at, end: set.end }
+        let share = set.share
+        if set.points is .Some(points) {
+            let numbers = points.list.view_of()
+            for turn in 0..2u8 {
+                let _ = try reader.each(font.gvar, points.count, false, { i, value =>
+                    if i < numbers.len() && numbers[i].to_u64() < count {
+                        let at = numbers[i].to_u64()
+                        if turn == 0 { dx[at] += shared_move(value, share) } else { dy[at] += shared_move(value, share) }
+                    }
+                })
+            }
+        } else {
+            let _ = try reader.each(font.gvar, count, true, { i, value => dx[i] += shared_move(value, share) })
+            let _ = try reader.each(font.gvar, count, true, { i, value => dy[i] += shared_move(value, share) })
+        }
+    }
+    (dx, dy)
+}
+
+/// How the place moves the two points that stand for a glyph's start and its advance, where the font has no table for it.
+priv fn phantom_moves(font: Font, glyph: u32, place: [i16]) -> (i32, i32) {
+    if place.len() == 0 { return (0, 0) }
+    let (own, count) = metrics_glyph(font, glyph, 0) catch { Broken {} => return (0, 0) }
+    let (dx, _dy) = part_moves(font, own, place, count + 4)
+    (dx[count], dx[count + 1])
+}
+
+/// Points that no move names go along with the named ones beside them.
+priv fn follow_neighbours(xs: [i32], ys: [i32], ends: [u16], moved: [bool], mut there_x: Vec<i32>, mut there_y: Vec<i32>) fails { Broken } {
+    let start: u64 = 0
+    for end in ends {
+        let end = end.to_u64()
+        if end < start { continue }
+        if end >= xs.len() { fail Broken {} }
+        let first = start
+        while first <= end && !moved[first] { first += 1 }
+        if first <= end {
+            let last = first
+            for next in first + 1..end + 1 {
+                if moved[next] {
+                    between(xs, mut there_x, last + 1, next, last, next)
+                    between(ys, mut there_y, last + 1, next, last, next)
+                    last = next
+                }
+            }
+            if last == first {
+                shift(xs, mut there_x, start, end + 1, first)
+                shift(ys, mut there_y, start, end + 1, first)
+            } else {
+                between(xs, mut there_x, last + 1, end + 1, last, first)
+                between(ys, mut there_y, last + 1, end + 1, last, first)
+                between(xs, mut there_x, start, first, last, first)
+                between(ys, mut there_y, start, first, last, first)
+            }
+        }
+        start = end + 1
+    }
+}
+
+@overflow(wrap)
+priv fn shift(from: [i32], mut there: Vec<i32>, start: u64, end: u64, named: u64) {
+    let step = there[named] - (from[named] << 16)
+    for i in start..end { if i != named { there[i] += step } }
+}
+
+/// Moves the points `start..end` by what the two named points did: in between by share, outside like the nearer one.
+@overflow(wrap)
+priv fn between(from: [i32], mut there: Vec<i32>, start: u64, end: u64, one: u64, other: u64) {
+    if start >= end { return }
+    let (low, high) = if from[one] > from[other] { (other, one) } else { (one, other) }
+    let from_low = from[low] << 16
+    let from_high = from[high] << 16
+    let to_low = there[low]
+    let to_high = there[high]
+    if from_low == from_high && to_low != to_high { return }
+    let scale = if from_low != from_high { fixed_div(to_high - to_low, from_high - from_low) } else { 0 }
+    for i in start..end {
+        let here = from[i] << 16
+        there[i] = if here <= from_low { here + (to_low - from_low) }
+            else if here >= from_high { here + (to_high - from_high) }
+            else { to_low + fixed_mul(here - from_low, scale) }
+    }
+}

@@ -1,0 +1,145 @@
+/// Lines of text for whoever lays them out. A build function names `Measure` in its `needs` and so reads nothing but it:
+/// where letters come from is known only where the layers are put together.
+///
+/// provide { draw.text.Plain.Glyphs(text, choice), draw.text.Measure.Pilled(look) } { .. }
+///
+/// Sheets are built on one thread, so these two do not cross into workers: Blood lets no lent `glyph.Text` stand behind a
+/// service that does.
+namespace draw.text
+
+/// How a "not recorded" word looks.
+@derive(Copy, Eq)
+pub struct PillLook { pub ink: draw.marks.Rgba, pub plate: draw.marks.Rgba, pub pad: f32, pub radius: f32 }
+pub fn PillLook.of(tokens: draw.style.Tokens) -> PillLook {
+    PillLook { ink: draw.marks.Rgba.from_colour(tokens.colour.get(.Missing)), plate: draw.marks.Rgba.from_colour(tokens.colour.get(.MissingFill)), pad: tokens.space.get(.Xs), radius: tokens.radius.get(.Chip) }
+}
+
+pub service Measure {
+    /// One line. With `max_width` a longer one loses its end and gets three dots.
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Line from {}
+    fn width(words: str, style: glyph.TypeStyle) -> f32 from {}
+    /// The width of the widest, 0 for none.
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 from {}
+}
+
+/// Text without pills, straight from the fonts.
+pub service Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText from {}
+    fn width(words: str, style: glyph.TypeStyle) -> f32 from {}
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 from {}
+}
+pub layer Plain.Glyphs(text: view glyph.Text, choice: glyph.Choice): Plain needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { text.shape(choice, words, style, max_width) }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { text.width(choice, words, style) }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { text.widest(choice, words, style) }
+}
+
+pub layer Measure.Pilled(look: PillLook): Measure needs { Plain } {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Line { shape_line(look, words, style, max_width) }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { line_width(look, words, style) }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let plain: Vec<str> = []
+        let most: f32 = 0.0
+        for text in words { if holds_unrecorded(text) { most = most.max(line_width(look, text, style)) } else { plain.push(text.clone()) } }
+        Plain.widest(plain, style).max(most)
+    }
+}
+
+priv fn line_of(move shaped: glyph.ShapedText) -> Line { Line { glyphs: move shaped.glyphs, width: shaped.width, ascent: shaped.ascent, descent: shaped.descent, truncated: shaped.truncated } }
+
+priv fn shape_line(look: PillLook, words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Line needs { Plain } {
+    if !holds_unrecorded(words) {
+        let line = line_of(Plain.shape(words, style, max_width))
+        line.is_number = style.tabular && !line.truncated && has_digit(words)
+        if line.is_number { line.digits = rolling_digits(line, words, style) }
+        return line
+    }
+    let whole = lay_parts(look, words, style)
+    let .Some(most) = max_width else { return whole }
+    if !(whole.width > most) { return whole }
+    let ends = cuts(words)
+    // The last cut that fits, by halves.
+    let (base, size): (u64, u64) = (0, ends.len())
+    while size > 1 {
+        let half = size / 2
+        if line_width(look, "${words[..ends[base + half]]}…", style) <= most { base += half }
+        size -= half
+    }
+    if ends.is_empty() || !(line_width(look, "${words[..ends[base]]}…", style) <= most) { return Line { ascent: whole.ascent, descent: whole.descent, truncated: true } }
+    let cut = lay_parts(look, "${words[..ends[base]]}…", style)
+    cut.truncated = true
+    cut
+}
+priv fn line_width(look: PillLook, words: str, style: glyph.TypeStyle) -> f32 needs { Plain } {
+    if !holds_unrecorded(words) { return Plain.width(words, style) }
+    // Rust adds up from -0.
+    let sum: f32 = -0.0
+    for part in parts(words) {
+        if part.sign is .Some(kind) {
+            let word = Plain.width(kind.word(), style)
+            sum += word + look.pad + look.pad
+        } else {
+            let plain = Plain.width("${words[part.from..part.to]}", style)
+            sum += plain
+        }
+    }
+    sum
+}
+/// The stretches one after the other, each sign as its word on a pill.
+priv fn lay_parts(look: PillLook, words: str, style: glyph.TypeStyle) -> Line needs { Plain } {
+    let out = Line {}
+    let pen: f32 = 0.0
+    for part in parts(words) {
+        let pad: f32 = if part.sign is .Some(_) { look.pad } else { 0.0 }
+        let said = if part.sign is .Some(kind) { kind.word() } else { "${words[part.from..part.to]}" }
+        let shaped = Plain.shape(said, style, .None)
+        out.ascent = out.ascent.max(shaped.ascent)
+        out.descent = out.descent.max(shaped.descent)
+        let first = out.glyphs.len()
+        let by = (pen + pad).round().to_i32()
+        for g in shaped.glyphs { out.glyphs.push(glyph.PlacedGlyph { x: g.x + by, ..g }) }
+        if pad > 0.0 && first < out.glyphs.len() {
+            out.pills.push(Pill { first: first.to_u32(), end: out.glyphs.len().to_u32(), lead: pen - out.glyphs[first].x.to_f32(), width: shaped.width + pad + pad, radius: look.radius, ink: look.ink, plate: look.plate })
+        }
+        pen += shaped.width + pad + pad
+    }
+    let round = (out.ascent + out.descent) * 0.5
+    for pill in mut out.pills { pill.radius = pill.radius.min(round) }
+    out.width = pen
+    out
+}
+
+priv fn has_digit(words: str) -> bool {
+    for i in 0..words.len() { if words.byte(i) >= '0' && words.byte(i) <= '9' { return true } }
+    false
+}
+/// The letters 0 to 9 of a line that is one plain number, so that it can roll to another.
+priv fn rolling_digits(line: Line, words: str, style: glyph.TypeStyle) -> Option<Box<[glyph.GlyphId; 10]>> needs { Plain } {
+    let trimmed = words.trim()
+    let (from, to): (u64, u64) = (0, trimmed.len())
+    loop {
+        if from < to && (trimmed.byte(from) == '+' || trimmed.byte(from) == '-') { from += 1; continue }
+        if trimmed[from..to].starts_with("−") { from += "−".len(); continue }
+        break
+    }
+    while to > from && is_unit(trimmed.byte(to - 1)) { to -= 1 }
+    let points: u32 = 0
+    for i in from..to {
+        let c = trimmed.byte(i)
+        if c == '.' { points += 1 } else if !(c >= '0' && c <= '9' || c == ',') { return .None }
+    }
+    let letters: u64 = 0
+    for _ in words.chars() { letters += 1 }
+    if points > 1 || line.glyphs.len() != letters { return .None }
+    let shaped = Plain.shape("0123456789", style, .None)
+    if shaped.glyphs.len() != 10 { return .None }
+    let digits: [glyph.GlyphId; 10] = [shaped.glyphs[0].id; 10]
+    for i in 0..10 { digits[i] = shaped.glyphs[i].id }
+    let at: u64 = 0
+    for c in words.chars() {
+        if c >= '0' && c <= '9' && digits[(c - '0').to_u64()] != line.glyphs[at].id { return .None }
+        at += 1
+    }
+    .Some(Box.new(digits))
+}
+priv fn is_unit(c: u8) -> bool { c == '%' || c == 'K' || c == 'M' || c == 'B' || c == 'T' }

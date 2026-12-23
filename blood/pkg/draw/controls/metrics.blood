@@ -1,0 +1,163 @@
+/// How large controls are: on pages and dialogs, and closer together in a widget's own menu.
+namespace draw.controls
+
+@derive(Copy, Eq, Hash)
+pub enum Density { Regular, Menu }
+@derive(Copy, Eq)
+pub enum ButtonSize { Regular, Small }
+
+@derive(Copy, Eq)
+pub struct SwitchSize { pub width: f32, pub height: f32, pub knob: f32, pub inset: f32 }
+@derive(Copy, Eq)
+pub struct ControlSize { pub height: f32, pub pad_x: f32 }
+@derive(Copy, Eq)
+pub struct SegmentSize { pub face: f32, pub pad_x: f32, pub track_pad: f32, pub gap: f32 }
+pub fn SegmentSize.track(size: SegmentSize) -> f32 { size.face + size.track_pad + size.track_pad }
+@derive(Copy, Eq)
+pub struct IconButtonSize { pub hit: f32, pub glyph: f32 }
+@derive(Copy, Eq)
+pub struct RowSize { pub height: f32, pub tight: f32, pub pad_x: f32, pub pad_y: f32, pub gap: f32, pub label: draw.style.TypeRole }
+@derive(Copy, Eq)
+pub struct SliderSize { pub width: f32, pub height: f32, pub thumb: f32, pub track: f32, pub readout: f32 }
+@derive(Copy, Eq)
+pub struct KeycapSize { pub height: f32, pub min_width: f32, pub pad_x: f32, pub gap: f32, pub alternative_gap: f32, pub field_width: f32, pub font: draw.style.TypeRole, pub arrow_font: draw.style.TypeRole }
+@derive(Copy, Eq)
+pub struct MenuSize {
+    pub row_height: f32
+    pub pad_x: f32
+    pub pad_y: f32
+    pub gap: f32
+    pub icon: f32
+    pub pad: f32
+    pub popover_pad: f32
+    pub compact_pad: f32
+    pub picker_pad: f32
+    pub picker_row_height: f32
+    pub heading_height: f32
+}
+
+pub fn menu_size(c: draw.style.ChromeStyle, density: Density) -> MenuSize {
+    match density {
+        .Regular => MenuSize {
+            row_height: c.menu_row_min_height, pad_x: c.menu_row_pad_x, pad_y: c.menu_row_pad_y, gap: c.menu_row_gap, icon: c.menu_icon_size, pad: c.menu_pad, popover_pad: c.popover_pad,
+            compact_pad: c.popover_compact_pad, picker_pad: c.picker_pad, picker_row_height: c.picker_row_height, heading_height: c.popover_heading_height,
+        }
+        .Menu => MenuSize {
+            row_height: c.widget_menu_row_height, pad_x: c.widget_menu_row_pad_x, pad_y: c.widget_menu_row_pad_y, gap: c.widget_menu_row_gap, icon: c.widget_menu_icon_size, pad: c.widget_menu_pad, popover_pad: c.widget_menu_pad,
+            compact_pad: c.widget_menu_pad, picker_pad: c.widget_menu_pad, picker_row_height: c.widget_menu_row_height, heading_height: c.widget_heading_height,
+        }
+    }
+}
+pub fn switch_size(c: draw.style.ChromeStyle) -> SwitchSize { SwitchSize { width: c.switch_width, height: c.switch_height, knob: c.switch_knob_size, inset: c.switch_knob_inset } }
+pub fn field_size(c: draw.style.ChromeStyle, density: Density) -> ControlSize {
+    match density { .Regular => ControlSize { height: c.field_height, pad_x: c.field_pad_x }, .Menu => ControlSize { height: c.widget_control_height, pad_x: c.widget_control_pad_x } }
+}
+pub fn button_size(c: draw.style.ChromeStyle, density: Density, size: ButtonSize) -> ControlSize {
+    if size is .Regular { return ControlSize { height: c.button_height, pad_x: c.button_pad_x } }
+    match density { .Regular => ControlSize { height: c.button_small_height, pad_x: c.button_small_pad_x }, .Menu => ControlSize { height: c.widget_control_height, pad_x: c.widget_control_pad_x } }
+}
+pub fn segment_size(c: draw.style.ChromeStyle, density: Density) -> SegmentSize {
+    match density {
+        .Regular => SegmentSize { face: c.segment_height, pad_x: c.tab_pad_x, track_pad: c.segment_track_pad, gap: c.tab_gap }
+        .Menu => SegmentSize { face: c.widget_tab_height, pad_x: c.widget_tab_pad_x, track_pad: c.widget_tab_track_pad, gap: c.tab_gap }
+    }
+}
+pub fn icon_button_size(c: draw.style.ChromeStyle, density: Density) -> IconButtonSize {
+    match density { .Regular => IconButtonSize { hit: c.popover_action_size, glyph: c.popover_small_icon_size }, .Menu => IconButtonSize { hit: c.widget_action_size, glyph: c.widget_menu_icon_size } }
+}
+/// The timeline's zoom buttons, the window's own buttons, and the round ones in the sidebar.
+pub fn zoom_size(c: draw.style.ChromeStyle) -> IconButtonSize { IconButtonSize { hit: c.line_zoom_button_size, glyph: c.line_zoom_glyph_size } }
+pub fn caption_size(c: draw.style.ChromeStyle) -> IconButtonSize { IconButtonSize { hit: c.caption_width, glyph: c.caption_glyph_size } }
+pub fn shell_icon_button_size(c: draw.style.ChromeStyle) -> IconButtonSize { IconButtonSize { hit: c.gear_size, glyph: c.gear_glyph_size } }
+pub fn row_size(c: draw.style.ChromeStyle, density: Density) -> RowSize {
+    match density {
+        .Regular => RowSize { height: c.settings_row_min_height, tight: c.settings_row_tight_height, pad_x: c.settings_row_pad_x, pad_y: c.settings_row_pad_y, gap: c.menu_row_gap, label: c.row_label_font }
+        .Menu => RowSize { height: c.widget_settings_row_height, tight: c.widget_settings_row_height, pad_x: c.widget_menu_row_pad_x, pad_y: 0.0, gap: c.widget_menu_row_gap, label: c.widget_row_label_font }
+    }
+}
+pub fn slider_size(c: draw.style.ChromeStyle, density: Density) -> SliderSize {
+    SliderSize { width: match density { .Regular => c.settings_slider_width, .Menu => c.widget_slider_width }, height: c.switch_height, thumb: c.slider_thumb_size, track: c.slider_track_height, readout: c.settings_readout_width }
+}
+pub fn keycap_size(c: draw.style.ChromeStyle, density: Density) -> KeycapSize {
+    let regular = KeycapSize { height: c.keycap_height, min_width: c.keycap_min_width, pad_x: c.keycap_pad_x, gap: c.keycap_gap, alternative_gap: c.keycap_alternative_gap, field_width: c.keycap_field_width, font: c.keycap_font, arrow_font: c.keycap_arrow_font }
+    match density { .Regular => regular, .Menu => KeycapSize { height: c.keycap_menu_height, min_width: c.keycap_menu_min_width, font: c.keycap_menu_font, arrow_font: c.keycap_menu_font, ..regular } }
+}
+/// The type of one key's word: arrows have a larger one.
+pub fn keycap_font(c: draw.style.ChromeStyle, density: Density, part: str) -> draw.style.TypeRole {
+    let size = keycap_size(c, density)
+    if part == "↑" || part == "↓" || part == "←" || part == "→" { size.arrow_font } else { size.font }
+}
+
+/// The chip of the bars and the one on a widget: a flag, a glyph, a word and a chevron on a plate.
+@derive(Copy, Eq)
+pub struct ChipSize {
+    pub height: f32
+    pub radius: f32
+    pub pad_left: f32
+    pub pad_right: f32
+    pub gap: f32
+    pub font: draw.style.TypeRole
+    pub flag: (f32, f32)
+    pub glyph: f32
+    pub chevron: f32
+    pub chevron_ink: draw.style.ColourRole
+    pub ink: draw.style.ColourRole
+    pub lifted_ink: draw.style.ColourRole
+    pub held_ink: draw.style.ColourRole
+    pub resting_plate: bool
+}
+pub fn shell_chip(c: draw.style.ChromeStyle) -> ChipSize {
+    ChipSize {
+        height: c.bar_chip_height, radius: c.bar_chip_radius, pad_left: c.bar_chip_pad_left, pad_right: c.bar_chip_pad_right, gap: c.bar_chip_gap, font: c.bar_chip_font, flag: (c.side_flag_width, c.side_flag_height),
+        glyph: c.bar_icon_size, chevron: c.side_chev_size, chevron_ink: c.shell_faint_ink, ink: c.shell_ink, lifted_ink: c.shell_ink, held_ink: c.shell_quiet_ink, resting_plate: true,
+    }
+}
+pub fn widget_chip(tokens: draw.style.Tokens, f: draw.style.FrameStyle) -> ChipSize {
+    ChipSize {
+        height: f.control_height, radius: tokens.radius.get(f.chip_radius), pad_left: f.view_menu_pad_left, pad_right: f.view_menu_pad_right, gap: f.view_menu_gap, font: .Ui, flag: (f.chip_flag_w, f.chip_flag_h),
+        glyph: f.chip_icon_size, chevron: f.chevron_size, chevron_ink: f.chevron_mark, ink: f.chip_ink, lifted_ink: f.chip_lifted_ink, held_ink: f.chip_held_ink, resting_plate: f.show_resting_chip_plate,
+    }
+}
+pub fn ChipSize.label_ink(chip: ChipSize, lifted: bool, held: bool) -> draw.style.ColourRole { if held { chip.held_ink } else if lifted { chip.lifted_ink } else { chip.ink } }
+pub fn ChipSize.is_plated(chip: ChipSize, lifted: bool) -> bool { lifted || chip.resting_plate }
+
+/// A tip, unless it says no more than what is shown already.
+pub fn tip_that_adds(shown: Option<str>, tip: str) -> Option<str> {
+    let said = tip.trim()
+    if said.is_empty() { return .None }
+    if shown is .Some(text) && text.trim().eq_ignore_ascii_case(said) { return .None }
+    .Some(tip.clone())
+}
+/// Shortcuts as they are read out.
+pub fn spoken_chords(chords: Vec<str>) -> str { std.text.join(chords, " or ") }
+
+/// The chrome's look for bars and buttons that float over the page.
+pub fn floating_chrome(c: draw.style.ChromeStyle) -> draw.style.ChromeStyle {
+    draw.style.ChromeStyle { button_band: c.menu_control_band, tab_selected_band: c.menu_selected_band, control_line: c.menu_control_line, switch_band: c.menu_switch_band, switch_line: c.menu_switch_line, ..c }
+}
+
+/// The times and distances the pages scroll and turn by.
+@derive(Copy, Eq)
+pub struct PageMeasures {
+    pub page_turn: f32
+    pub page_turn_hold: f32
+    pub wheel_gesture_ms: u64
+    pub frame_states: [f64; 3]
+    pub usage_refresh: f64
+    pub battle_line: f32
+    pub dossier_line: f32
+    pub detail_row: f32
+    pub detail_scroll_pad: f32
+    pub table_row: f32
+    pub page_line: f32
+    pub header: f32
+}
+pub fn PageMeasures.of(tokens: draw.style.Tokens, styles: draw.style.FamilyStyles) -> PageMeasures {
+    let c = styles.chrome
+    let f = styles.frame
+    PageMeasures {
+        page_turn: tokens.motion.page.seconds(), page_turn_hold: (c.page_turn_hold_ms.to_f64() / 1000.0).to_f32(), wheel_gesture_ms: c.wheel_gesture_ms.to_u64(),
+        frame_states: [f.loading_label_delay_ms.to_f64() / 1000.0, f.held_badge_delay_ms.to_f64() / 1000.0, f.held_dim_ms.to_f64() / 1000.0], usage_refresh: c.usage_refresh_ms.to_f64() / 1000.0,
+        battle_line: c.battle_scroll_step, dossier_line: c.dossier_scroll_step, detail_row: c.detail_row_height, detail_scroll_pad: f.rail_gap, table_row: styles.table.row_height.normal, page_line: tokens.space.get(.Xxl), header: f.header_height,
+    }
+}

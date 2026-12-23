@@ -1,0 +1,68 @@
+/// Keys, axes and ticks.
+namespace parity_d1
+
+priv fn put_line(mut out: str, words: [str], count: u64, answer: str) {
+    for i in 0..count { out.push(words[i]); out.push("\t") }
+    out.push(answer)
+    out.push("\n")
+}
+
+pub fn key_answers(cases: str, mut out: str) {
+    for line in cases.lines() {
+        let words = line.split("\t")
+        let answer = ""
+        match words[0] {
+            "text" => {
+                let text = words[1].clone()
+                answer = "${draw.marks.Key.of(text).bits} ${draw.marks.Key { bits: 5 }.child(text).bits}"
+                put_line(mut out, words, 2, answer)
+            }
+            "pair" => {
+                let text = words[1].clone()
+                let n = number(words[2]).to_u32()
+                let child = draw.marks.Key { bits: n.to_u64() }.child((text.clone(), n.to_u64()))
+                answer = "${draw.marks.Key.of((text.clone(), n)).bits} ${child.bits} ${draw.marks.Key.of((n.to_i32(), text.clone(), n.to_u8(), true)).bits}"
+                put_line(mut out, words, 3, answer)
+            }
+            _ => {
+                let n = number(words[1])
+                let some: Option<u64> = .Some(n)
+                let none: Option<u32> = .None
+                let list: Vec<u32> = [n.to_u32(), 3]
+                answer = "${draw.marks.Key.of(n).bits} ${draw.marks.Key { bits: n }.child(n.to_u16()).bits} ${draw.marks.Key.of(some).bits} ${draw.marks.Key.of((none, list)).bits}"
+                put_line(mut out, words, 2, answer)
+            }
+        }
+    }
+}
+
+pub fn motion_answers(cases: str, mut out: str) needs { sys.maths.C64 } {
+    let follower = draw.marks.DomainFollower.standing(0.0, 0.0)
+    for line in cases.lines() {
+        let words = line.split("\t")
+        let w = Words.of(words[words.len() - 2])
+        match words[0] {
+            "start" => {
+                let low = w.f()
+                follower = draw.marks.DomainFollower.standing(low, w.f())
+                put_line(mut out, words, 3, "")
+            }
+            "axis" => {
+                let v = [w.f() for _ in 0..9]
+                let rules = draw.marks.AxisRules { settle: v[0], grow: v[1], shrink_ratio: v[2], shrink_delay: v[3], spring: draw.style.SPRING_OMEGA_SETTLE }
+                let ends = follower.step((v[4], v[5]), (v[6], v[7]), rules, v[8])
+                put_line(mut out, words, 3, "${bits(ends.0)} ${bits(ends.1)}")
+            }
+            _ => {
+                let w = Words.of(words[1])
+                let low = std.f64.from_bits(hex(w.word()))
+                let high = std.f64.from_bits(hex(w.word()))
+                let count = w.n().to_u32()
+                let whole = w.word() == "true"
+                let shown = ["${d.units}/${d.scale}=${bits64(d.to_f64())}" for d in draw.marks.ticks(low, high, count, whole)]
+                put_line(mut out, words, 2, "${bits64(draw.marks.nice_ceiling(high, count, whole))} ${std.text.join(shown, " ")}")
+            }
+        }
+    }
+}
+priv fn bits64(x: f64) -> str { "${word_text((x.to_bits() >> 32).to_u32())}${word_text(x.to_bits().to_u32())}" }

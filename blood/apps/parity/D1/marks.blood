@@ -1,0 +1,571 @@
+/// The scripts of `draw.marks`: lines that build, change and leave sheets, and what our sheets make of them.
+namespace parity_d1
+
+/// The words of one line, read one after the other.
+pub struct Words { pub list: Vec<str>, pub at: u64 }
+pub fn Words.of(line: str) -> Words { Words { list: [word.clone() for word in line.split(" ") if !word.is_empty()], at: 0 } }
+pub fn Words.word(mut w: Words) -> str {
+    w.at += 1
+    w.list[w.at - 1].clone()
+}
+pub fn Words.f(mut w: Words) -> f32 { std.f32.from_bits(hex(w.word()).to_u32()) }
+pub fn Words.n(mut w: Words) -> u64 { number(w.word()) }
+pub fn Words.i(mut w: Words) -> i32 { (std.num.parse_i64(w.word()) ?? 0).to_i32() }
+pub fn Words.yes(mut w: Words) -> bool { w.word() == "1" }
+pub fn Words.key(mut w: Words) -> draw.marks.Key { draw.marks.Key { bits: w.n() } }
+pub fn Words.color(mut w: Words) -> draw.marks.Rgba { draw.marks.Rgba { bits: hex(w.word()).to_u32() } }
+pub fn Words.point(mut w: Words) -> draw.marks.Point {
+    let x = w.f()
+    let y = w.f()
+    draw.marks.Point { x, y }
+}
+pub fn Words.pair(mut w: Words) -> (f32, f32) {
+    let a = w.f()
+    let b = w.f()
+    (a, b)
+}
+pub fn Words.rect(mut w: Words) -> draw.marks.Rect {
+    let a = w.point()
+    let b = w.point()
+    draw.marks.Rect { x0: a.x, y0: a.y, x1: b.x, y1: b.y }
+}
+pub fn Words.rects(mut w: Words) -> draw.marks.Tween<draw.marks.Rect> {
+    let from = w.rect()
+    let to = w.rect()
+    draw.marks.Tween { from, to }
+}
+pub fn Words.points(mut w: Words) -> draw.marks.Tween<draw.marks.Point> {
+    let from = w.point()
+    let to = w.point()
+    draw.marks.Tween { from, to }
+}
+pub fn Words.ends(mut w: Words) -> draw.marks.Tween<(draw.marks.Point, draw.marks.Point)> {
+    let from = w.points()
+    let to = w.points()
+    draw.marks.Tween { from: (from.from, from.to), to: (to.from, to.to) }
+}
+pub fn Words.corners(mut w: Words) -> draw.marks.Corners { match w.n() { 0 => .Round, 1 => .Square, 2 => .RoundRight, 3 => .RoundLeft, _ => .RoundTop } }
+pub fn Words.transform(mut w: Words) -> draw.marks.Transform {
+    let translate = w.point()
+    let scale = w.point()
+    let opacity = w.f()
+    draw.marks.Transform { translate, scale, opacity }
+}
+pub fn Words.fades(mut w: Words) -> draw.marks.Fades {
+    let enter = w.f()
+    let exit = w.f()
+    draw.marks.Fades { enter, exit }
+}
+pub fn Words.hatch(mut w: Words) -> draw.marks.Hatch {
+    let pitch = w.f()
+    let width = w.f()
+    let radius = w.f()
+    let line = w.color()
+    let ground = w.color()
+    draw.marks.Hatch { pitch, width, radius, line, ground }
+}
+pub fn Words.reach(mut w: Words) -> draw.marks.Reach {
+    let pad = w.f()
+    let at_least = w.f()
+    let reach = draw.marks.Reach.EXACT.padded(pad).no_less(at_least)
+    if w.yes() {
+        let span = w.pair()
+        reach.span_x = .Some(span)
+    }
+    if w.yes() {
+        let span = w.pair()
+        reach = reach.spanning_y(span.0, span.1)
+    }
+    reach
+}
+pub fn Words.text(mut w: Words) -> draw.text.Line {
+    let width = w.f()
+    let ascent = w.f()
+    let descent = w.f()
+    let is_number = w.yes()
+    let line = draw.text.Line { width, ascent, descent, is_number }
+    if w.yes() {
+        let first = w.n().to_u32()
+        let digits: [glyph.GlyphId; 10] = [glyph.GlyphId { number: first }; 10]
+        for i in 0..10 { digits[i] = glyph.GlyphId { number: first + i.to_u32() } }
+        line.digits = .Some(Box.new(digits))
+    }
+    for _ in 0..w.n() {
+        let id = glyph.GlyphId { number: w.n().to_u32() }
+        let x = w.i()
+        let y = w.i()
+        line.glyphs.push(glyph.PlacedGlyph { id, x, y })
+    }
+    for _ in 0..w.n() {
+        let first = w.n().to_u32()
+        let end = w.n().to_u32()
+        let lead = w.f()
+        let pill = w.f()
+        let radius = w.f()
+        let ink = w.color()
+        let plate = w.color()
+        line.pills.push(draw.text.Pill { first, end, lead, width: pill, radius, ink, plate })
+    }
+    line
+}
+
+/// The handles a script has been given, by number.
+pub struct Handles { pub slots: [draw.marks.SlotId; 8], pub clips: [draw.marks.ClipId; 8], pub nodes: Vec<draw.marks.NodeId> }
+
+/// Obeys the lines of a build until its `end`, and leaves `at` behind it. Parts hold joined marks, and those hold lines.
+priv fn obey(mut out: draw.marks.Out, lines: [str], mut at: u64, mut held: Handles) needs { sys.maths.C } {
+    while lines[at] != "end" {
+        if !lines[at].starts_with("part ") { obey_joined(mut out, lines, mut at, mut held); continue }
+        let w = Words.of(lines[at])
+        at += 1
+        let _ = w.word()
+        let key = w.key()
+        // As the Rust side makes it: any number is a stamp.
+        let stamp = draw.marks.Stamp { bits: w.n() }
+        let was_built = false
+        let next = at
+        out.part(key, stamp) { out =>
+            was_built = true
+            while lines[next] != "end" { obey_joined(mut out, lines, mut next, mut held) }
+            next += 1
+        }
+        at = if was_built { next } else { end_of(lines, at) }
+    }
+    at += 1
+}
+/// Obeys one line, or a whole joined mark.
+priv fn obey_joined(mut out: draw.marks.Out, lines: [str], mut at: u64, mut held: Handles) needs { sys.maths.C } {
+    let line = Words.of(lines[at])
+    at += 1
+    if line.list[0] != "joined" { obey_line(mut out, mut line, mut held); return }
+    let _ = line.word()
+    let next = at
+    out.joined(line.key()) { out =>
+        while lines[next] != "end" {
+            let w = Words.of(lines[next])
+            next += 1
+            obey_line(mut out, mut w, mut held)
+        }
+        next += 1
+    }
+    at = next
+}
+priv fn obey_line(mut out: draw.marks.Out, mut w: Words, mut held: Handles) needs { sys.maths.C } {
+    let what = w.word()
+    match what {
+        "slot" => {
+            let i = w.n()
+            let key = w.key()
+            held.slots[i] = out.slot(key, w.transform())
+        }
+        "ride" => {
+            let key = w.key()
+            let parent = w.key()
+            let _ = out.ride(key, parent, w.transform())
+        }
+        "pace" => {
+            let key = w.key()
+            out.pace(key, w.fades())
+        }
+        "clip" => { let i = w.n(); held.clips[i] = out.clip(w.rect()) }
+        "moving_clip" => { let i = w.n(); held.clips[i] = out.moving_clip(w.rect()) }
+        "set_slot" => out.set_slot(held.slots[w.n()])
+        "select_slot" => { let _ = out.select_slot(w.key()) }
+        "set_clip" => out.set_clip(held.clips[w.n()])
+        "set_parent" => {
+            let i = w.i()
+            out.set_parent(if i >= 0 { .Some(held.nodes[i.to_u64()]) } else { .None })
+        }
+        "own" => {
+            let owner: Option<draw.marks.Owner> = .None
+            if w.yes() {
+                let key = w.key()
+                owner = .Some(draw.marks.Owner { key, reach: w.reach() })
+            }
+            let _ = out.own(move owner)
+        }
+        "clock" => out.clock(w.i())
+        _ => put_shape(mut out, what, mut w, mut held)
+    }
+}
+/// The line behind the `end` of a part that was not built.
+priv fn end_of(lines: [str], from: u64) -> u64 {
+    let at = from
+    let depth: u64 = 1
+    while depth > 0 {
+        if lines[at].starts_with("part ") || lines[at].starts_with("joined ") { depth += 1 } else if lines[at] == "end" { depth -= 1 }
+        at += 1
+    }
+    at
+}
+
+priv fn put_shape(mut out: draw.marks.Out, what: str, mut w: Words, mut held: Handles) needs { sys.maths.C } {
+    let key = w.key()
+    match what {
+        "rect" => {
+            let rect = w.rects()
+            let fill: draw.marks.Paint = .Solid(draw.marks.Rgba.TRANSPARENT)
+            if w.yes() {
+                let ramp = draw.marks.RampId { number: w.n().to_u8() }
+                let t = w.pair()
+                let alpha = w.f()
+                fill = .Ramp { ramp, t: draw.marks.Tween { from: t.0, to: t.1 }, alpha }
+            } else { fill = .Solid(w.color()) }
+            let radius = w.f()
+            let corners = w.corners()
+            let style = draw.marks.RectStyle.painted(fill).with_radius(radius).with_corners(corners)
+            if w.yes() {
+                let width = w.f()
+                style = style.with_stroke(width, w.color())
+            }
+            if rect.from == rect.to { out.rect(key, rect.to, style) } else { out.moving_rect(key, rect, style) }
+        }
+        "gradient" => {
+            let rect = w.rects()
+            let from = w.color()
+            let to = w.color()
+            let horizontal = w.yes()
+            let radius = w.f()
+            out.moving_gradient(key, rect, draw.marks.GradientStyle { from, to, horizontal, radius, corners: w.corners() })
+        }
+        "radial" => {
+            let rect = w.rect()
+            let from = w.color()
+            let to = w.color()
+            let centre = w.pair()
+            let reach = w.f()
+            let middle = w.pair()
+            let blur = w.f()
+            let radius = w.f()
+            let style = draw.marks.RadialStyle.around(from, to, [centre.0, centre.1], reach).with_middle(middle.0, middle.1).with_blur(blur)
+            style.radius = radius
+            out.radial(key, rect, style)
+        }
+        "text" => {
+            let origin = w.points()
+            let color = w.color()
+            let line = w.text()
+            if origin.from == origin.to { out.text(key, origin.to, line, color) } else { out.moving_text(key, origin, line, color) }
+        }
+        "sliding_text" => {
+            let origin = w.point()
+            let color = w.color()
+            out.sliding_text(key, origin, w.text(), color)
+        }
+        "art" => {
+            let rect = w.rect()
+            let art = draw.marks.ArtId { number: w.n().to_u32() }
+            let radius = w.f()
+            let tint = w.color()
+            let lift = w.f()
+            let grey = w.f()
+            out.art(key, rect, art, radius, tint, lift, grey)
+        }
+        "line" => {
+            let ends = w.ends()
+            let width = w.f()
+            out.moving_line(key, ends, width, w.color())
+        }
+        "dashed" => {
+            let ends = w.ends()
+            let width = w.f()
+            let color = w.color()
+            let dash = w.pair()
+            out.moving_dashed(key, ends, width, color, dash, w.f())
+        }
+        "area" => {
+            let from = area(mut w)
+            let to = area(mut w)
+            let paint: draw.marks.AreaPaint = .Solid(draw.marks.Rgba.TRANSPARENT)
+            if w.yes() {
+                let top = w.color()
+                let bottom = w.color()
+                let ends = w.pair()
+                paint = .Gradient { top, bottom, y_top: ends.0, y_bottom: ends.1 }
+            } else { paint = .Solid(w.color()) }
+            out.moving_area(key, draw.marks.Tween { from, to }, paint, w.yes())
+        }
+        "band" => {
+            let x = w.pair()
+            let from = edges(mut w)
+            let to = edges(mut w)
+            let paint: draw.marks.BandPaint = .Solid(draw.marks.Rgba.TRANSPARENT)
+            if w.yes() { paint = .Hatch(w.hatch()) } else { paint = .Solid(w.color()) }
+            let curvature = w.f()
+            out.moving_band(key, x, draw.marks.Tween { from, to }, draw.marks.BandStyle { paint, curvature, tiled: w.yes() })
+        }
+        "sector" => {
+            let centre = w.point()
+            let radii = w.pair()
+            let from = w.pair()
+            let to = w.pair()
+            let gap = w.f()
+            out.moving_sector(key, centre, radii, draw.marks.Tween { from, to }, gap, w.color())
+        }
+        "turning_arc" => {
+            let centre = w.point()
+            let radii = w.pair()
+            let sweep = w.f()
+            let turn = w.f()
+            out.turning_arc(key, centre, radii, sweep, turn, w.color())
+        }
+        "hatch" => {
+            let rect = w.rects()
+            out.moving_hatch(key, rect, w.hatch())
+        }
+        "shadow" => {
+            let rect = w.rect()
+            let radius = w.f()
+            let by = w.pair()
+            let blur = w.f()
+            let spread = w.f()
+            out.shadow(key, rect, radius, draw.marks.Shadow { dx: by.0, dy: by.1, blur, spread, color: w.color() })
+        }
+        "glass" => {
+            let rect = w.rect()
+            let radius = w.f()
+            let tint = w.color()
+            let flat_tint = w.color()
+            let highlight = w.color()
+            let edge = w.color()
+            let edge_width = w.f()
+            let blur = w.f()
+            out.glass(key, rect, radius, draw.marks.Glass { tint, flat_tint, highlight, edge, edge_width, blur, source: if w.yes() { .Live } else { .Backdrop } })
+        }
+        "hit" => out.moving_hit(key, w.rects(), .Named)
+        "say" | "say_below" | "say_in" => {
+            let role: draw.acts.Role = match w.n() { 0 => .Table, 1 => .Row, 2 => .Cell, 3 => .Button, _ => .Alert }
+            let bounds = w.rect()
+            let said = draw.acts.Said { key, role, bounds, name: w.word() }
+            if w.yes() { said.label = .Some(w.word()) }
+            if w.yes() {
+                let printed = w.word()
+                said.value = .Some(draw.acts.SpokenValue { printed, spoken: w.word() })
+            }
+            match w.n() {
+                1 => said.hour = .At(w.i())
+                2 => said.hour = .Clock
+                _ => {}
+            }
+            if w.yes() { said.pressed = .Some(w.yes()) }
+            let i = w.n()
+            held.nodes[i] = match what {
+                "say_in" => out.say_in(move said, w.key())
+                "say_below" => out.say_below(move said, held.nodes[w.n()])
+                _ => out.say(move said)
+            }
+        }
+        _ => assert false
+    }
+}
+priv fn area(mut w: Words) -> draw.marks.Area {
+    let x = w.pair()
+    let top = w.pair()
+    draw.marks.Area { x0: x.0, x1: x.1, top0: top.0, top1: top.1, bottom: w.f() }
+}
+priv fn edges(mut w: Words) -> draw.marks.BandEdges {
+    let a = w.pair()
+    let b = w.pair()
+    draw.marks.BandEdges { a0: a.0, a1: a.1, b0: b.0, b1: b.1 }
+}
+
+pub fn marks_answers(script: str, mut out: str) needs { sys.maths.C, sys.maths.C64 } {
+    let lines = script.lines()
+    let sheet = draw.marks.Sheet.new()
+    let changes = draw.marks.Changes {}
+    let held = Handles { slots: [draw.marks.SlotId.NONE; 8], clips: [draw.marks.ClipId.SHEET; 8], nodes: [] }
+    let mirror = Mirror { marks: [], order: [], slots: [] }
+    // Where the records of a sheet with fading numbers lie is a matter of the Rust hash map, so it is not compared.
+    let fading = false
+    let at: u64 = 0
+    while at < lines.len() {
+        let w = Words.of(lines[at])
+        at += 1
+        match w.word() {
+            "sheet" => {
+                sheet = draw.marks.Sheet.new()
+                held = Handles { slots: [draw.marks.SlotId.NONE; 8], clips: [draw.marks.ClipId.SHEET; 8], nodes: [] }
+                out.push("sheet ${w.word()}\n")
+                fading = w.yes()
+                mirror = Mirror { marks: [], order: [], slots: [] }
+            }
+            "build" => {
+                if held.nodes.is_empty() {
+                    let node = sheet.out.say(draw.acts.Said { key: draw.marks.Key { bits: 1u64 << 40 }, role: .Group, bounds: draw.marks.Rect {} })
+                    held.nodes = Vec.filled(8, node)
+                }
+                obey(mut sheet.out, lines, mut at, mut held)
+            }
+            "settle" => sheet.settle(w.fades())
+            "forget" => sheet.out.forget()
+            "advance" => sheet.advance(w.f())
+            "finish" => sheet.finish_fades()
+            "numbers" => {
+                let dt = w.f()
+                let motion: Option<draw.style.Motion> = match w.n() {
+                    0 => .None
+                    1 => .Some(draw.style.Motion { duration_ms: 180, easing: .CubicBezier(draw.style.CubicBezier { x1: 0.2f32, y1: 0.0f32, x2: 0.0f32, y2: 1.0f32 }) })
+                    _ => .Some(draw.style.Motion { duration_ms: 300, easing: .Spring(draw.style.SPRING_OMEGA_SETTLE) })
+                }
+                let moves = sheet.play_numbers(dt, motion, w.yes())
+                out.push("numbers $moves\n")
+            }
+            "hold" => { let held = sheet.hold_exit(w.key()); out.push("hold $held\n") }
+            "end_exits" => {
+                let a = w.key()
+                sheet.end_exits([a, w.key()])
+            }
+            "clip_bounds" => {
+                let clip = held.clips[w.n()]
+                sheet.set_clip_bounds(clip, w.rect())
+            }
+            "transform" => {
+                let key = w.key()
+                let found = sheet.set_transform(key, w.transform())
+                out.push("transform $found\n")
+            }
+            "nudge" => {
+                let key = w.key()
+                let by = w.rect().to_list()
+                let shade = w.f()
+                let tint = w.pair()
+                let found = sheet.set_nudge(key, draw.marks.Nudge { by, shade, tint: [tint.0, tint.1, w.f()] })
+                out.push("nudge $found\n")
+            }
+            "wave" => {
+                let key = w.key()
+                let wave: Option<draw.marks.Wave> = .None
+                if w.yes() {
+                    let ends = w.pair()
+                    let period = w.f()
+                    wave = .Some(draw.marks.Wave.dimming(ends.0, ends.1, period).phased(w.f()))
+                }
+                let found = sheet.set_wave(key, wave)
+                out.push("wave $found\n")
+            }
+            "fraction" => sheet.set_fraction(w.f())
+            "opacity" => sheet.set_opacity(w.f())
+            "hour" => sheet.set_hour(w.i())
+            "resend" => sheet.resend()
+            "changes" => {
+                sheet.take_changes(mut changes)
+                mirror.apply(sheet, changes)
+                if fading {
+                    out.push("changes ")
+                    put_length(mut out, changes.slots_len)
+                    out.push(" ${changes.clips} ${changes.look}\n")
+                } else { put_changes(mut out, sheet, changes) }
+            }
+            "list" => { for item in sheet.draw_list() { out.push(" d "); put_mark(mut out, item.0); out.push(" "); put_slot(mut out, item.1); out.push("\n") } }
+            "state" => put_state(mut out, mut sheet)
+            "spoken" => put_spoken(mut out, sheet)
+            "pick" => {
+                if sheet.pick(w.point()) is .Some(hit) { out.push("pick ${hit.key.bits} ${rect_text(hit.rect)} ${bits(hit.local.x)} ${bits(hit.local.y)}\n") } else { out.push("pick none\n") }
+            }
+            "extent" => { let rect = sheet.extent(w.key()); out.push("extent ${maybe_rect(rect)}\n") }
+            "painted" => {
+                let all = ["${p.key.bits} ${p.at} [${p.inks[0]}, ${p.inks[1]}]" for p in sheet.painted()]
+                all.sort()
+                out.push("painted ${std.text.join(all, ", ")}\n")
+                if sheet.painted_bounds(w.key()) is .Some(held) { out.push("bounds ${rect_text(held.0)} ${bits(held.1)}\n") } else { out.push("bounds none\n") }
+            }
+            _ => assert false
+        }
+    }
+}
+priv fn rect_text(r: draw.marks.Rect) -> str { "${bits(r.x0)} ${bits(r.y0)} ${bits(r.x1)} ${bits(r.y1)}" }
+priv fn maybe_rect(r: Option<draw.marks.Rect>) -> str { if r is .Some(rect) { rect_text(rect) } else { "none".clone() } }
+/// `count` bytes of a number, the lowest first, as they lie in memory.
+priv fn put_bytes(mut out: str, value: u64, count: u32) {
+    let digits = "0123456789abcdef"
+    for i in 0..count {
+        let byte = value >> (8 * i).to_u64() & 0xff
+        out.push(digits[byte >> 4..(byte >> 4) + 1])
+        out.push(digits[byte & 15..(byte & 15) + 1])
+    }
+}
+priv fn put_floats(mut out: str, list: [f32]) { for x in list { put_bytes(mut out, x.to_bits().to_u64(), 4) } }
+priv fn put_mark(mut out: str, m: draw.marks.Mark) {
+    put_floats(mut out, m.a)
+    put_floats(mut out, m.f)
+    put_floats(mut out, m.b)
+    put_bytes(mut out, m.color.to_u64(), 4)
+    put_bytes(mut out, m.color2.to_u64(), 4)
+    put_bytes(mut out, m.kind.to_u64(), 1)
+    put_bytes(mut out, m.flags.to_u64(), 1)
+    put_bytes(mut out, m.slot.to_u64(), 2)
+    put_bytes(mut out, m.clip.to_u64(), 2)
+    put_bytes(mut out, m.widget.to_u64(), 2)
+}
+priv fn put_slot(mut out: str, s: draw.marks.Slot) {
+    put_floats(mut out, s.translate)
+    put_floats(mut out, s.scale)
+    put_floats(mut out, [s.opacity])
+    put_floats(mut out, s.wave)
+    put_floats(mut out, [s.phase])
+    put_floats(mut out, s.nudge)
+    put_floats(mut out, [s.shade])
+    put_floats(mut out, s.tint)
+    put_bytes(mut out, s.parent.to_u64(), 4)
+    for word in s.pad { put_bytes(mut out, word.to_u64(), 4) }
+}
+priv fn put_length(mut out: str, len: Option<u32>) { if len is .Some(n) { out.push("Some($n)") } else { out.push("None") } }
+priv fn runs_text(runs: [draw.marks.Run]) -> str { std.text.join(["${run.first}+${run.count}" for run in runs], " ") }
+priv fn put_changes(mut out: str, sheet: draw.marks.Sheet, c: draw.marks.Changes) {
+    out.push("changes ")
+    put_length(mut out, c.marks_len)
+    out.push(" ")
+    put_length(mut out, c.order_len)
+    out.push(" ")
+    put_length(mut out, c.slots_len)
+    out.push(" ${c.clips} ${c.look}\n marks ${runs_text(c.marks)}\n order ${runs_text(c.order)}\n slots ${runs_text(c.slots)}\n")
+    for run in c.marks { for i in run.first..run.first + run.count { out.push(" m "); put_mark(mut out, sheet.marks()[i.to_u64()]); out.push("\n") } }
+    let order: Vec<str> = []
+    for run in c.order { for i in run.first..run.first + run.count { order.push("${sheet.order()[i.to_u64()]}") } }
+    out.push(" o [${std.text.join(order, ", ")}]\n")
+    for run in c.slots { for i in run.first..run.first + run.count { out.push(" s "); put_slot(mut out, sheet.slot(i.to_u64())); out.push("\n") } }
+    if c.clips { for clip in sheet.clips() { out.push(" c ${rect_text(clip)}\n") } }
+    if c.look { out.push(" look ${bits(sheet.fraction())} ${bits(sheet.opacity())}\n") }
+}
+priv fn put_state(mut out: str, mut sheet: draw.marks.Sheet) {
+    out.push("state ${sheet.mark_count()} ${sheet.is_settled()} ${draw.marks.faults_text(sheet.faults())}\n")
+    for i in 0..12 {
+        let key = draw.marks.Key { bits: i }
+        if sheet.shown(key) is .Some(t) { out.push(" shown $i ${bits(t.translate.x)} ${bits(t.translate.y)} ${bits(t.scale.x)} ${bits(t.scale.y)} ${bits(t.opacity)} ${sheet.wave(key).is_some()}\n") }
+    }
+    out.push(" keys ${std.text.join(["${key.bits}" for key in sheet.hit_keys()], " ")}\n")
+}
+priv fn debug_text(text: Option<str>) -> str { if text is .Some(held) { "Some(\"$held\")" } else { "None".clone() } }
+priv fn put_spoken(mut out: str, sheet: draw.marks.Sheet) {
+    for node in sheet.spoken() {
+        let role = match node.said.role { .Table => "Table", .Row => "Row", .Cell => "Cell", .Button => "Button", .Alert => "Alert", _ => "Group" }
+        let value = if node.said.value is .Some(v) { "Some((\"${v.printed}\", \"${v.spoken}\"))" } else { "None".clone() }
+        let hour = if node.hour is .Some(h) { "Some($h)" } else { "None".clone() }
+        let pressed = if node.said.pressed is .Some(p) { "Some($p)" } else { "None".clone() }
+        let parent = if node.parent is .Some(p) { "Some($p)" } else { "None".clone() }
+        out.push(" n ${node.said.key.bits} $role ${rect_text(node.said.bounds)} \"${node.said.name}\" ${debug_text(node.said.label)} $value $hour $pressed $parent\n")
+    }
+}
+
+/// What a card would hold after the changes it was told.
+struct Mirror { marks: Vec<draw.marks.Mark>, order: Vec<u32>, slots: Vec<draw.marks.Slot> }
+priv fn Mirror.apply(mut mirror: Mirror, sheet: draw.marks.Sheet, c: draw.marks.Changes) {
+    if c.marks_len is .Some(len) { resize(mut mirror.marks, len.to_u64(), draw.marks.Mark {}) }
+    if c.order_len is .Some(len) { resize(mut mirror.order, len.to_u64(), 0) }
+    if c.slots_len is .Some(len) { resize(mut mirror.slots, len.to_u64(), draw.marks.Slot {}) }
+    for run in c.marks { for i in run.first.to_u64()..(run.first + run.count).to_u64() { mirror.marks[i] = sheet.marks()[i] } }
+    for run in c.order { for i in run.first.to_u64()..(run.first + run.count).to_u64() { mirror.order[i] = sheet.order()[i] } }
+    for run in c.slots { for i in run.first.to_u64()..(run.first + run.count).to_u64() { mirror.slots[i] = sheet.slot(i) } }
+    // The card draws what the sheet holds.
+    assert mirror.order.view_of() == sheet.order()
+    for i in mirror.order {
+        if i == draw.marks.BLANK { continue }
+        assert mirror.marks[i.to_u64()] == sheet.marks()[i.to_u64()]
+        let slot = mirror.marks[i.to_u64()].slot.to_u64()
+        assert mirror.slots[slot] == sheet.slot(slot)
+    }
+}
+priv fn resize<T: std.Copy>(mut list: Vec<T>, len: u64, fill: T) {
+    list.truncate(len)
+    while list.len() < len { list.push(fill.clone()) }
+}

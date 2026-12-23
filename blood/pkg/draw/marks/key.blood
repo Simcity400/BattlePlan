@@ -1,0 +1,110 @@
+/// Names of what is drawn. A key says which thing a mark, a part or a slot is, the same in every frame, and never by its
+/// row. The digest and the way values go into it are the Rust app's, so keys that a script or a file names stay the same.
+namespace draw.marks
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Key { pub bits: u64 = 0 }
+pub fn Key.of<T: Keyed>(value: T) -> Key {
+    let digest = Digest.keyed(0x243f_6a88_85a3_08d3, 0x1319_8a2e_0370_7344)
+    Keyed.feed(value, mut digest)
+    Key { bits: digest.finish() }
+}
+/// The key of a part of this thing.
+pub fn Key.child<T: Keyed>(key: Key, value: T) -> Key {
+    let digest = Digest.keyed(0xa409_3822_299f_31d0, 0x082e_fa98_ec4e_6c89)
+    digest.u64(key.bits)
+    Keyed.feed(value, mut digest)
+    Key { bits: digest.finish() }
+}
+
+/// A digest of everything a part shows and of the box it is shown in. A part whose stamp is equal is not built again,
+/// so whatever its build reads has to be in here.
+@derive(Copy, Eq, Hash)
+pub struct Stamp { pub bits: u64 }
+pub fn Stamp.of<T: Keyed>(value: T) -> Stamp {
+    let digest = Digest.new()
+    Keyed.feed(value, mut digest)
+    digest.stamp()
+}
+
+/// What can go into a key or a stamp.
+pub trait Keyed { fn feed(value: Self, mut into: Digest) }
+impl Keyed for str { fn feed(value: str, mut into: Digest) { into.text(value) } }
+impl Keyed for bool { fn feed(value: bool, mut into: Digest) { into.u8(if value { 1 } else { 0 }) } }
+impl Keyed for u8 { fn feed(value: u8, mut into: Digest) { into.u8(value) } }
+impl Keyed for u16 { fn feed(value: u16, mut into: Digest) { into.u16(value) } }
+impl Keyed for u32 { fn feed(value: u32, mut into: Digest) { into.u32(value) } }
+impl Keyed for u64 { fn feed(value: u64, mut into: Digest) { into.u64(value) } }
+impl Keyed for i32 { fn feed(value: i32, mut into: Digest) { into.u32(value.to_u32()) } }
+impl Keyed for i64 { fn feed(value: i64, mut into: Digest) { into.u64(value.to_u64()) } }
+/// By its bits.
+impl Keyed for f32 { fn feed(value: f32, mut into: Digest) { into.u32(value.to_bits()) } }
+impl Keyed for f64 { fn feed(value: f64, mut into: Digest) { into.u64(value.to_bits()) } }
+impl Keyed for Key { fn feed(value: Key, mut into: Digest) { into.u64(value.bits) } }
+impl Keyed for Rgba { fn feed(value: Rgba, mut into: Digest) { into.u32(value.bits) } }
+impl Keyed for Rect { fn feed(value: Rect, mut into: Digest) { Keyed.feed(value.x0, mut into); Keyed.feed(value.y0, mut into); Keyed.feed(value.x1, mut into); Keyed.feed(value.y1, mut into) } }
+impl<T: Keyed> Keyed for Option<T> {
+    fn feed(value: Option<T>, mut into: Digest) {
+        if value is .Some(held) { into.u64(1); Keyed.feed(held, mut into) } else { into.u64(0) }
+    }
+}
+impl<T: Keyed> Keyed for Vec<T> { fn feed(value: Vec<T>, mut into: Digest) { into.u64(value.len()); for item in value { Keyed.feed(item, mut into) } } }
+impl<A: Keyed, B: Keyed> Keyed for (A, B) { fn feed(value: (A, B), mut into: Digest) { Keyed.feed(value.0, mut into); Keyed.feed(value.1, mut into) } }
+impl<A: Keyed, B: Keyed, C: Keyed> Keyed for (A, B, C) { fn feed(value: (A, B, C), mut into: Digest) { Keyed.feed(value.0, mut into); Keyed.feed(value.1, mut into); Keyed.feed(value.2, mut into) } }
+impl<A: Keyed, B: Keyed, C: Keyed, D: Keyed> Keyed for (A, B, C, D) { fn feed(value: (A, B, C, D), mut into: Digest) { Keyed.feed(value.0, mut into); Keyed.feed(value.1, mut into); Keyed.feed(value.2, mut into); Keyed.feed(value.3, mut into) } }
+
+/// SipHash-2-4 with keys of its own, over whole numbers in little-endian order.
+@derive(Copy)
+pub struct Digest { priv v0: u64, priv v1: u64, priv v2: u64, priv v3: u64, priv tail: u64, priv held: u32, priv length: u64 }
+pub fn Digest.new() -> Digest { Digest.keyed(0x243f_6a88_85a3_08d3, 0x1319_8a2e_0370_7344) }
+pub fn Digest.keyed(k0: u64, k1: u64) -> Digest {
+    Digest { v0: 0x736f_6d65_7073_6575 ^ k0, v1: 0x646f_7261_6e64_6f6d ^ k1, v2: 0x6c79_6765_6e65_7261 ^ k0, v3: 0x7465_6462_7974_6573 ^ k1, tail: 0, held: 0, length: 0 }
+}
+/// The lowest `count` bytes of `value`.
+priv fn Digest.push(mut d: Digest, value: u64, count: u32) {
+    d.length = d.length.wrapping_add(count.to_u64())
+    d.tail |= value << (d.held * 8).to_u64()
+    if d.held + count < 8 { d.held += count; return }
+    let used = 8 - d.held
+    d.compress(d.tail)
+    d.held = count - used
+    d.tail = if d.held == 0 { 0 } else { value >> (used * 8).to_u64() }
+}
+priv fn Digest.compress(mut d: Digest, word: u64) {
+    d.v3 ^= word
+    d.round()
+    d.round()
+    d.v0 ^= word
+}
+priv fn Digest.round(mut d: Digest) {
+    d.v0 = d.v0.wrapping_add(d.v1)
+    d.v1 = d.v1.rotate_left(13) ^ d.v0
+    d.v0 = d.v0.rotate_left(32)
+    d.v2 = d.v2.wrapping_add(d.v3)
+    d.v3 = d.v3.rotate_left(16) ^ d.v2
+    d.v0 = d.v0.wrapping_add(d.v3)
+    d.v3 = d.v3.rotate_left(21) ^ d.v0
+    d.v2 = d.v2.wrapping_add(d.v1)
+    d.v1 = d.v1.rotate_left(17) ^ d.v2
+    d.v2 = d.v2.rotate_left(32)
+}
+pub fn Digest.u8(mut d: Digest, value: u8) { d.push(value.to_u64(), 1) }
+pub fn Digest.u16(mut d: Digest, value: u16) { d.push(value.to_u64(), 2) }
+pub fn Digest.u32(mut d: Digest, value: u32) { d.push(value.to_u64(), 4) }
+pub fn Digest.u64(mut d: Digest, value: u64) { d.push(value, 8) }
+pub fn Digest.f32(mut d: Digest, value: f32) { d.push(value.to_bits().to_u64(), 4) }
+pub fn Digest.bytes(mut d: Digest, value: [u8]) { for byte in value { d.push(byte.to_u64(), 1) } }
+/// A text and its end, so that two texts one after the other cannot be taken for another two.
+pub fn Digest.text(mut d: Digest, value: str) {
+    for i in 0..value.len() { d.push(value.byte(i).to_u64(), 1) }
+    d.push(0xff, 1)
+}
+pub fn Digest.finish(d: Digest) -> u64 {
+    let last = d
+    let word = last.tail | (last.length & 0xff) << 56
+    last.compress(word)
+    last.v2 ^= 0xff
+    for _ in 0..4 { last.round() }
+    last.v0 ^ last.v1 ^ last.v2 ^ last.v3
+}
+pub fn Digest.stamp(d: Digest) -> Stamp { Stamp { bits: d.finish() } }

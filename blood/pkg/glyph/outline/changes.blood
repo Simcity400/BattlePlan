@@ -1,0 +1,80 @@
+/// Numbers that change with the place on the axes, kept by region (OpenType's item variation store).
+namespace glyph.outline
+
+/// Which entry of the store belongs to an item: the list in the upper 16 bits, the row in the lower.
+priv fn change_index(map: [u8], item: u32) -> u32 fails { Broken } {
+    let form = u8_at(map, 1)?
+    let wide = u8_at(map, 0)? == 1
+    let count = if wide { u32_at(map, 2)? } else { u16_at(map, 2)?.to_u32() }
+    if count == 0 { return item }
+    let list: u64 = if wide { 6 } else { 4 }
+    let size = ((form & 0x30) >> 4).to_u64() + 1
+    let bits = (form & 0x0f).to_u32() + 1
+    let entry: u32 = 0
+    for i in 0..size { entry = (entry << 8) | u8_at(map, list + std.num.min(item, count - 1).to_u64() * size + i)?.to_u32() }
+    ((entry >> bits) << 16) | ((entry & ((1u32 << bits) - 1)) & 0xffff)
+}
+
+/// The change of one item in 48.16.
+@overflow(wrap)
+priv fn change_at(store: [u8], index: u32, place: [i16]) -> i64 fails { Broken } {
+    if place.len() == 0 || index == 0xffff_ffff { return 0 }
+    let outer = (index >> 16).to_u64()
+    if outer >= u16_at(store, 6)?.to_u64() { return 0 }
+    let at = u32_at(store, 8 + outer * 4)?.to_u64()
+    if at == 0 { return 0 }
+    let regions = rest(store, u32_at(store, 2)?.to_u64())?
+    let axes = u16_at(regions, 0)?.to_u64()
+    let list = rest(store, at)?
+    let words = u16_at(list, 2)?
+    let count = u16_at(list, 4)?.to_u64()
+    let long = words & 0x8000 != 0
+    let wide = std.num.min((words & 0x7fff).to_u64(), count)
+    let size: u64 = if long { 2 } else { 1 }
+    let row = 6 + count * 2 + (index & 0xffff).to_u64() * (wide * 2 + (count - wide)) * size
+    let sum: i64 = 0
+    for i in 0..count {
+        let here = if i < wide { row + i * 2 * size } else { row + (wide * 2 + (i - wide)) * size }
+        // A row past the end of the list has no changes.
+        let raw = (try raw_change(list, here, i < wide, long)).ok() ?? { break }
+        let area = u16_at(list, 6 + i * 2)?.to_u64()
+        if area >= u16_at(regions, 2)?.to_u64() { fail Broken {} }
+        sum += in_region(part(regions, 4 + area * axes * 6, axes * 6)?, place).to_i64() * raw.to_i64()
+    }
+    sum
+}
+
+priv fn raw_change(list: [u8], at: u64, wide: bool, long: bool) -> i32 fails { Broken } {
+    if wide && long { u32_at(list, at)?.to_i32() }
+    else if wide || long { i16_at(list, at)?.to_i32() }
+    else { u8_at(list, at)?.to_i8().to_i32() }
+}
+
+/// How much of a region's change applies at a place, 0 to 1 in 16.16.
+@overflow(wrap)
+priv fn in_region(axes: [u8], place: [i16]) -> i32 {
+    let share = ONE
+    for i in 0..axes.len() / 6 {
+        let peak = i16_at(axes, i * 6 + 2) ?? 0
+        if peak == 0 { continue }
+        let here = if i < place.len() { place[i] } else { 0 }
+        if here == peak { continue }
+        let start = i16_at(axes, i * 6) ?? 0
+        let end = i16_at(axes, i * 6 + 4) ?? 0
+        if start > peak || peak > end || (start < 0 && end > 0) { continue }
+        if here < start || here > end { return 0 }
+        share = if here < peak { mul_div(share, from_f2dot14(here) - from_f2dot14(start), from_f2dot14(peak) - from_f2dot14(start)) }
+            else { mul_div(share, from_f2dot14(end) - from_f2dot14(here), from_f2dot14(end) - from_f2dot14(peak)) }
+    }
+    share
+}
+
+/// How the place changes a glyph's advance, in whole font units.
+priv fn advance_change(font: Font, glyph: u32, place: [i16]) -> i32 {
+    if place.len() == 0 { return 0 }
+    let store = rest(font.hvar, (u32_at(font.hvar, 4) ?? 0).to_u64()) ?? { return 0 }
+    let map = (u32_at(font.hvar, 8) ?? 0).to_u64()
+    let index = if map == 0 { glyph & 0xffff } else { change_index(rest(font.hvar, map) ?? { return 0 }, glyph) ?? { return 0 } }
+    let change = change_at(store, index, place) ?? 0
+    (change.wrapping_add(0x8000) >> 16).to_i32()
+}
