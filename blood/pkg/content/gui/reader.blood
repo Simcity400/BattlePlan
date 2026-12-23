@@ -1,0 +1,69 @@
+/// Reads the interface's files token by token, as the game does.
+namespace content.gui.reader
+
+pub struct Reader {
+    pub native: content.script.native.Reader
+    pub words: view content.script.Vocabulary
+    /// Whether the last token was one, or the end of the file.
+    pub read_ok: bool
+    /// Keys of which nobody knows whether the game takes them, each once, and why.
+    pub unknown: Vec<(str, str)>
+}
+pub fn Reader.new(words: content.script.Vocabulary, move lexed: content.script.native.Lexed) -> Reader from { words } {
+    Reader { native: content.script.native.Reader.new(lexed.tokens), words, read_ok: true, unknown: [] }
+}
+
+pub fn read_string(text: [u8]) -> Vec<u8> { content.parser.read_string(text) }
+/// A token as a message shows it.
+pub fn display(token: content.script.native.Token) -> str {
+    let text = std.text.from_utf8_lossy(token.text)
+    match token.kind { .End => "the end of the file", .Quoted | .Code => "\"$text\"", .Bare => text, _ => "'$text'" }
+}
+
+/// Whether the next token ends the block. The token stays the next one.
+pub fn Reader.ends_block(mut reader: Reader) -> bool { reader.native.peek_ends_block() }
+pub fn Reader.peek(mut reader: Reader) -> content.script.native.Token {
+    let _ = reader.native.peek_ends_block()
+    reader.native.current.clone()
+}
+pub fn Reader.read(mut reader: Reader) -> content.script.native.Token {
+    reader.read_ok = reader.native.advance()
+    reader.native.current.clone()
+}
+/// The next token, or the value of the variable it names.
+pub fn Reader.take(mut reader: Reader) -> content.script.native.Token {
+    reader.read_ok = reader.native.advance()
+    reader.native.settle_current()
+    reader.native.current.clone()
+}
+/// The game passes over what it does not expect.
+pub fn Reader.unexpected(mut reader: Reader) { reader.native.skip_reported() }
+
+/// The game's own word for a token, or nothing for one it does not know.
+pub fn Reader.word_of(mut reader: Reader, token: content.script.native.Token) -> str {
+    let .Some(text) = token.lookup() else { return "" }
+    match reader.words.keywords {
+        .Ok(tables) => if tables.static_keyword(text) is .Some(found) { found.1.clone() } else { "" }
+        .Err(withheld) => {
+            let note = (display(token), "whether this key is one the game's reader takes is unknown, so it is not read: $withheld")
+            if !reader.unknown.contains(note) { reader.unknown.push(note) }
+            ""
+        }
+    }
+}
+/// The word of the key that `next_key` has read.
+pub fn Reader.word(mut reader: Reader) -> str {
+    let key = reader.native.key.clone()
+    reader.word_of(key)
+}
+/// The texts up to the end of the block.
+pub fn Reader.string_list(mut reader: Reader) -> Vec<Vec<u8>> {
+    let list: Vec<Vec<u8>> = []
+    loop {
+        if reader.ends_block() {
+            let _ = reader.read()
+            return list
+        }
+        list.push(read_string(reader.take().text))
+    }
+}

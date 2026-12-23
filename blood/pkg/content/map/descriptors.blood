@@ -144,7 +144,7 @@ pub struct InheritedEntity {
     pub states: std.BTreeMap<str, Vec<view EntityState>>
     pub get_state_from_parent: Option<bool>
     pub locators: std.BTreeMap<str, view Locator>
-    pub game_data: Option<view Result<EntityGameData, str>>
+    pub game_data: Option<Result<EntityGameData, str>>
     pub sources: Vec<view Vec<u8>>
 }
 
@@ -232,7 +232,7 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
         if out.unbound_mesh is .None && own.unbound_mesh is .Some(mesh) { out.unbound_mesh = .Some(mesh) }
         if out.scale is .None { out.scale = own.scale }
         if own.clone is .None { out.cull_radius = own.cull_radius }
-        if out.game_data is .None && own.game_data is .Some(data) { out.game_data = .Some(data) }
+        if out.game_data is .None { out.game_data = own.game_data.to_owned() }
         if out.default_state is .None && own.default_state is .Some(state) { out.default_state = .Some(state) }
         if out.get_state_from_parent is .None { out.get_state_from_parent = own.get_state_from_parent }
         for at in 0..own.locators.len() {
@@ -242,12 +242,18 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
             }
         }
         // A state the clone declares replaces all of that name it would have from its parent.
-        let fresh: Map<str, Vec<view EntityState>> = Map.new()
-        for at in 0..own.states.len() {
-            let state: view EntityState = own.states[at]
-            if !out.states.contains(state.name) { fresh.push_entry(state.name.clone(), state) }
+        let fresh: Vec<str> = []
+        for state in own.states { if !out.states.contains(state.name) && !fresh.contains(state.name) { fresh.push(state.name.clone()) } }
+        for name in fresh {
+            let variants: Vec<view EntityState> = []
+            for at in 0..own.states.len() {
+                if own.states[at].name == name {
+                    let state: view EntityState = own.states[at]
+                    variants.push(state)
+                }
+            }
+            out.states.insert(name.clone(), variants)
         }
-        for (name, variants) in move fresh.into_entries() { out.states.insert(name, variants) }
     }
     let link = chain.len()
     while link > 0 {

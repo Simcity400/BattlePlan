@@ -311,7 +311,7 @@ impl Value {
     }
     fn argument(&self) -> Argument<'_> { match self.kind { 0 => Argument::Text(&self.text), 1 => Argument::Int32(self.number as i32), 2 => Argument::Float32(self.number as u32), _ => Argument::Fixed5(self.number) } }
 }
-fn format(random: &mut Random) -> String { (0..random.below(6)).map(|_| char::from(b"%*+-0123456789=U^_l~RGYbwH"[random.below(27)])).collect() }
+fn format(random: &mut Random) -> String { (0..random.below(6)).map(|_| char::from(b"%*+-0123456789=U^_l~RGYbwH"[random.below(26)])).collect() }
 
 fn told_texts(stack: &ResolvedLayers, out: &mut String) {
     let mut random = Random(4242);

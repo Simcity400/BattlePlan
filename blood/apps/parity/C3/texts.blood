@@ -28,7 +28,7 @@ fn made_format(mut random: Random) -> str {
     let letters: [u8] = "%*+-0123456789=U^_l~RGYbwH"
     let out: Vec<u8> = []
     let count = random.below(6)
-    for _ in 0..count { out.push(letters[random.below(27)]) }
+    for _ in 0..count { out.push(letters[random.below(26)]) }
     std.text.from_utf8_lossy(out)
 }
 fn told_notes(mut d: Dump, notes: Vec<str>) { for note in notes { d.text(note) } }

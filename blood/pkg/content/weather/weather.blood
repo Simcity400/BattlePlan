@@ -289,7 +289,7 @@ priv fn entity_particles(name: str, entities: content.map.mesh.descriptors.Descr
     for _ in 0..=entities.entity_count() {
         let .Some(entity) = entities.entity(link) else { fail refuse(name, "missing entity $link") }
         let .Some(parent) = entity.clone else { break }
-        link = parent.to_owned()
+        link = parent.clone()
     }
     let .Some(entity) = entities.inherit(name) else { fail refuse(name, "missing") }
     if entity.mesh is .Some(_) || !entity.attachments.is_empty() { fail refuse(name, "has a mesh or attachments") }
