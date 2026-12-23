@@ -11,34 +11,34 @@ use recorder::controller::Trouble;
 use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
 use widget_core::date::{format_date, format_date_time, short_month};
 
-pub const AUTO_RECORD_ON: &str = "Auto Record On";
+pub(crate) const AUTO_RECORD_ON: &str = "Auto Record On";
 pub const CLOSE: &str = "Close";
 pub const MINIMISE: &str = "Minimise";
-pub const AUTO_RECORD_OFF: &str = "Auto Record Off";
-pub const AUTO_RECORD_HINT: &str = "Records each campaign when it loads";
-pub const AUTO_SAVE_HINT: &str = "Saves when another campaign loads or the game closes";
-pub const NAMED_ON_SAVE: &str = "Named When The Game Is Saved";
-pub const SIZE_ON_DISK: &str = "Size On Disk";
-pub const SHARED_WITH_BATTLEPLAN: &str = "Shared With BattlePlan";
-pub const TEMPORARY_TAIL: &str = "(Recording)";
+pub(crate) const AUTO_RECORD_OFF: &str = "Auto Record Off";
+pub(crate) const AUTO_RECORD_HINT: &str = "Records each campaign when it loads";
+pub(crate) const AUTO_SAVE_HINT: &str = "Saves when another campaign loads or the game closes";
+pub(crate) const NAMED_ON_SAVE: &str = "Named When The Game Is Saved";
+pub(crate) const SIZE_ON_DISK: &str = "Size On Disk";
+pub(crate) const SHARED_WITH_BATTLEPLAN: &str = "Shared With BattlePlan";
+pub(crate) const TEMPORARY_TAIL: &str = "(Recording)";
 
 pub const STOPPED_EARLY: &str = "Recording Stopped Early";
 pub const NOT_SAVED: &str = "Recording Not Saved";
-pub const HOURS_NOT_RECORDED: &str = "Hours Not Recorded";
-pub const LOADS_NOT_RECORDED: &str = "Loads Not Recorded";
-pub const FOLDER_UNWRITABLE: &str = "Recordings Folder Unwritable";
-pub const DISK_FULL: &str = "Disk Full";
-pub const NOT_CONNECTED: &str = "Couldn\u{2019}t Connect To The Game";
-pub const ANOTHER_RECORDER: &str = "Another Recorder Is Connected";
-pub const NOTHING_RECORDED: &str = "Nothing Recorded";
-pub const NAME_NOT_APPLIED: &str = "Name Not Applied";
-pub const FOLDERS_UNREADABLE: &str = "Folders Unreadable";
-pub const RECORDING_WITH_GAPS: &str = "Recording With Gaps";
-pub const LAST_SESSION: &str = "Last Session";
-pub const NO_RECORDINGS_YET: &str = "No Recordings Yet";
-pub const FALLING_BEHIND: &str = "Falling Behind";
-pub const FALLING_BEHIND_REASON: &str = "The newest hours aren\u{2019}t written yet. Nothing is lost unless this keeps growing. Slow the game to let it catch up.";
-pub const UNRECOGNISED_BUILD: &str = "Unrecognised Game Build";
+pub(crate) const HOURS_NOT_RECORDED: &str = "Hours Not Recorded";
+pub(crate) const LOADS_NOT_RECORDED: &str = "Loads Not Recorded";
+pub(crate) const FOLDER_UNWRITABLE: &str = "Recordings Folder Unwritable";
+pub(crate) const DISK_FULL: &str = "Disk Full";
+pub(crate) const NOT_CONNECTED: &str = "Couldn\u{2019}t Connect To The Game";
+pub(crate) const ANOTHER_RECORDER: &str = "Another Recorder Is Connected";
+pub(crate) const NOTHING_RECORDED: &str = "Nothing Recorded";
+pub(crate) const NAME_NOT_APPLIED: &str = "Name Not Applied";
+pub(crate) const FOLDERS_UNREADABLE: &str = "Folders Unreadable";
+pub(crate) const RECORDING_WITH_GAPS: &str = "Recording With Gaps";
+pub(crate) const LAST_SESSION: &str = "Last Session";
+pub(crate) const NO_RECORDINGS_YET: &str = "No Recordings Yet";
+pub(crate) const FALLING_BEHIND: &str = "Falling Behind";
+pub(crate) const FALLING_BEHIND_REASON: &str = "The newest hours aren\u{2019}t written yet. Nothing is lost unless this keeps growing. Slow the game to let it catch up.";
+pub(crate) const UNRECOGNISED_BUILD: &str = "Unrecognised Game Build";
 
 pub fn saved_in(folder: &str) -> String {
     format!("Recordings are saved in {}.", folder_name(folder))
@@ -65,7 +65,7 @@ pub fn size(bytes: u64) -> String {
     format!("{shown:.decimals$} GB")
 }
 
-pub fn hours_text(hours: u64) -> String {
+pub(crate) fn hours_text(hours: u64) -> String {
     widget_core::format::counted(hours, "Hour", "Hours")
 }
 
@@ -77,7 +77,7 @@ pub fn date_text(hour: Option<i32>) -> Option<String> {
     hour.and_then(game_date).map(format_date)
 }
 
-pub fn game_clock_text(hour: Option<i32>) -> Option<String> {
+pub(crate) fn game_clock_text(hour: Option<i32>) -> Option<String> {
     hour.filter(|hour| game_date(*hour).is_some()).map(format_date_time)
 }
 
@@ -101,7 +101,7 @@ pub fn omitted(omitted: Option<&OmittedLoads>) -> Option<Notice> {
     })
 }
 
-pub fn dropped_hours(dropped: u64, stalled: u64, details: &str) -> Notice {
+pub(crate) fn dropped_hours(dropped: u64, stalled: u64, details: &str) -> Notice {
     let notice = Notice::failed(HOURS_NOT_RECORDED).problem(Problem::HoursNotRecorded).quantity(hours_text(dropped)).details(details);
     if stalled >= dropped {
         notice.reason("The recorder fell behind.")
@@ -112,7 +112,7 @@ pub fn dropped_hours(dropped: u64, stalled: u64, details: &str) -> Notice {
     }
 }
 
-pub fn stopped_early(details: &str) -> Notice {
+pub(crate) fn stopped_early(details: &str) -> Notice {
     Notice::failed(STOPPED_EARLY).problem(Problem::StoppedEarly).reason("Recovering the captured part.").details(details).fix(Fix::ShowFiles)
 }
 
@@ -143,24 +143,24 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
     notice.details(error)
 }
 
-pub fn several_games(count: usize, said: &str) -> Notice {
+pub(crate) fn several_games(count: usize, said: &str) -> Notice {
     let close = if count == 2 { "Close one to record." } else { "Close all but one to record." };
     Notice::failed("Several Games Running").quantity(format!("{count} Games")).reason(close).details(said)
 }
 
-pub fn failure_report_kept(report: &std::path::Path) -> Notice {
+pub(crate) fn failure_report_kept(report: &std::path::Path) -> Notice {
     Notice::warning("Failure Report Kept").reason("The capture had failed, so nothing of the session was kept.").details(format!("The failure report holds only its diagnostics: {}", report.display()))
 }
 
-pub fn name_not_updated(files: &[String]) -> Notice {
+pub(crate) fn name_not_updated(files: &[String]) -> Notice {
     Notice::warning(NAME_NOT_APPLIED).reason("It\u{2019}s named at the next game save.").details(files.join("\n"))
 }
 
-pub fn nothing_discarded(cause: &str, why: &str) -> Notice {
+pub(crate) fn nothing_discarded(cause: &str, why: &str) -> Notice {
     Notice::failed("Nothing Discarded").reason(why).details(cause)
 }
 
-pub fn finished_with_warning() -> Notice {
+pub(crate) fn finished_with_warning() -> Notice {
     Notice::warning("Finished With A Warning")
 }
 
@@ -173,7 +173,7 @@ pub fn unreadable(unreadable: &Unreadable) -> Notice {
     Notice::failed(title).details(&unreadable.detail).fix(Fix::Again)
 }
 
-pub fn folders_unreadable(error: &str) -> Notice {
+pub(crate) fn folders_unreadable(error: &str) -> Notice {
     Notice::new(Tone::Quiet, FOLDERS_UNREADABLE).details(error)
 }
 
@@ -196,7 +196,7 @@ fn year_token(word: &str) -> bool {
     year(years.next()) && years.all(|part| year(Some(part)))
 }
 
-pub fn name_parts(name: &str) -> (&str, &str) {
+pub(crate) fn name_parts(name: &str) -> (&str, &str) {
     let mut rest = name.trim_end();
     if rest.ends_with(')')
         && let Some(open) = rest.rfind(" (")
@@ -209,7 +209,7 @@ pub fn name_parts(name: &str) -> (&str, &str) {
     }
 }
 
-pub fn fitted_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
+pub(crate) fn fitted_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
     if fits(name) {
         return name.to_owned();
     }
@@ -252,7 +252,7 @@ pub struct Card {
     pub size: Option<u64>,
 }
 
-pub fn card_size(snapshot: &Snapshot) -> Option<u64> {
+pub(crate) fn card_size(snapshot: &Snapshot) -> Option<u64> {
     match snapshot.phase {
         Phase::Recording | Phase::Unsaved => snapshot.size_bytes,
         Phase::Saved | Phase::NotRecording => snapshot.size_bytes.or(snapshot.saved_bytes),
@@ -275,7 +275,7 @@ pub fn save_label(quitting: bool, answering: Option<Answering>) -> &'static str 
     }
 }
 
-pub fn discard_label(answering: Option<Answering>) -> &'static str {
+pub(crate) fn discard_label(answering: Option<Answering>) -> &'static str {
     if answering == Some(Answering::Discarding) { "Discarding\u{2026}" } else { "Discard" }
 }
 
@@ -305,7 +305,7 @@ pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>
     Some(Card { flag: snapshot.flag.clone(), temporary: temporary(&name), name, dot, state, when, action, size })
 }
 
-pub fn phase_name(phase: Phase) -> &'static str {
+pub(crate) fn phase_name(phase: Phase) -> &'static str {
     match phase {
         Phase::NoGame => "Game Not Running",
         Phase::NotRecording => "Not Recording",
@@ -319,13 +319,13 @@ pub fn phase_name(phase: Phase) -> &'static str {
     }
 }
 
-pub struct GameLine {
+pub(crate) struct GameLine {
     pub dot: Dot,
     pub title: &'static str,
     pub hint: Option<&'static str>,
 }
 
-pub fn game_line(snapshot: &Snapshot) -> GameLine {
+pub(crate) fn game_line(snapshot: &Snapshot) -> GameLine {
     let line = |dot, title, hint| GameLine { dot, title, hint };
     match snapshot.phase {
         Phase::NoGame if snapshot.automatic => line(Dot::Grey, phase_name(Phase::NoGame), Some("Recording starts when a campaign loads.")),
@@ -340,7 +340,7 @@ pub fn game_line(snapshot: &Snapshot) -> GameLine {
     }
 }
 
-pub fn session_length(started_at: Option<u64>, now: u64) -> String {
+pub(crate) fn session_length(started_at: Option<u64>, now: u64) -> String {
     let minutes = started_at.map_or(0, |started| now.saturating_sub(started) / 60_000);
     let (hours, rest) = (minutes / 60, minutes % 60);
     match (hours, rest) {
@@ -355,15 +355,15 @@ pub fn until_next_minute(started_at: Option<u64>, now: u64) -> u64 {
     60_000 - elapsed % 60_000
 }
 
-pub fn discard_consequence(continued: bool) -> &'static str {
+pub(crate) fn discard_consequence(continued: bool) -> &'static str {
     if continued { "The earlier recording in this file is kept." } else { "This can\u{2019}t be undone." }
 }
 
-pub fn waiting_discard_question(continued: bool) -> &'static str {
+pub(crate) fn waiting_discard_question(continued: bool) -> &'static str {
     if continued { "Discard these hours? The earlier recording in this file is kept." } else { "Discard this recording? This can\u{2019}t be undone." }
 }
 
-pub fn prompt_title(quitting: bool, discarding: bool, continued: bool) -> &'static str {
+pub(crate) fn prompt_title(quitting: bool, discarding: bool, continued: bool) -> &'static str {
     match (discarding, quitting) {
         (true, true) => "Discard And Quit?",
         (true, false) if continued => "Discard This Session?",
@@ -374,7 +374,7 @@ pub fn prompt_title(quitting: bool, discarding: bool, continued: bool) -> &'stat
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EscapeStep {
+pub(crate) enum EscapeStep {
     RowMenu,
     Update,
     Waiting,
@@ -396,7 +396,7 @@ pub struct Screen {
     pub up: bool,
 }
 
-pub fn escape_step(screen: Screen) -> EscapeStep {
+pub(crate) fn escape_step(screen: Screen) -> EscapeStep {
     if screen.row_menu {
         EscapeStep::RowMenu
     } else if screen.update_asked {
@@ -418,7 +418,7 @@ pub fn escape_step(screen: Screen) -> EscapeStep {
     }
 }
 
-pub fn stop_prompt_visible(asking: bool, snapshot: &Snapshot) -> bool {
+pub(crate) fn stop_prompt_visible(asking: bool, snapshot: &Snapshot) -> bool {
     asking && snapshot.phase == Phase::Recording && !snapshot.stopping
 }
 
@@ -435,7 +435,7 @@ impl From<Prompt> for Asked {
     }
 }
 
-pub fn asked_prompt(snapshot: &Snapshot, opened: Option<u64>) -> Option<Asked> {
+pub(crate) fn asked_prompt(snapshot: &Snapshot, opened: Option<u64>) -> Option<Asked> {
     let session_key = snapshot.session_key.filter(|_| snapshot.phase == Phase::Recording && !snapshot.stopping)?;
     if let Some(prompt) = snapshot.prompt {
         return Some(prompt.into());
@@ -443,19 +443,19 @@ pub fn asked_prompt(snapshot: &Snapshot, opened: Option<u64>) -> Option<Asked> {
     (opened == Some(session_key)).then_some(Asked { quitting: false, discarding: false, session_key })
 }
 
-pub fn prompt_discards(asked: Option<Asked>, stepped: Option<u64>) -> bool {
+pub(crate) fn prompt_discards(asked: Option<Asked>, stepped: Option<u64>) -> bool {
     asked.is_some_and(|asked| asked.discarding || stepped == Some(asked.session_key))
 }
 
-pub fn stop_confirmed(asked: Option<Asked>, stepped: Option<u64>, discard: bool, session_key: u64) -> bool {
+pub(crate) fn stop_confirmed(asked: Option<Asked>, stepped: Option<u64>, discard: bool, session_key: u64) -> bool {
     asked.is_some_and(|known| known.session_key == session_key) && prompt_discards(asked, stepped) == discard
 }
 
-pub fn records_automatically(settings: &RecorderSettings, campaign: &str) -> bool {
+pub(crate) fn records_automatically(settings: &RecorderSettings, campaign: &str) -> bool {
     settings.campaigns.get(campaign).and_then(|choice| choice.record).unwrap_or(settings.record_every_campaign)
 }
 
-pub fn next_load(settings: &RecorderSettings, campaign: &str) -> NextLoad {
+pub(crate) fn next_load(settings: &RecorderSettings, campaign: &str) -> NextLoad {
     settings.campaigns.get(campaign).map(|choice| choice.next).unwrap_or_default()
 }
 
@@ -464,20 +464,20 @@ pub fn folder_name(path: &str) -> String {
     trimmed.rsplit(['\\', '/']).next().filter(|name| !name.is_empty()).unwrap_or(path).to_owned()
 }
 
-pub fn unsaved_meta(row: &Unsaved) -> String {
+pub(crate) fn unsaved_meta(row: &Unsaved) -> String {
     let when = if row.status == Row::Recording { date_text(row.last_hour) } else { span_text(row.first_hour, row.last_hour) };
     joined(&[when, row.spool_bytes.map(size)]).unwrap_or_default()
 }
 
-pub fn waiting_count(unsaved: &[Unsaved]) -> usize {
+pub(crate) fn waiting_count(unsaved: &[Unsaved]) -> usize {
     unsaved.iter().filter(|row| row.status != Row::Recording).count()
 }
 
-pub fn saved_meta(row: &Saved) -> String {
+pub(crate) fn saved_meta(row: &Saved) -> String {
     joined(&[span_text(row.first_hour, row.last_hour), Some(size(row.bytes))]).unwrap_or_default()
 }
 
-pub fn recording_display_name(path: &str) -> String {
+pub(crate) fn recording_display_name(path: &str) -> String {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
     let cut = name.len().checked_sub(".battleplan".len()).filter(|&at| name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".battleplan"));
     cut.map_or(name, |at| &name[..at]).to_owned()
@@ -497,7 +497,7 @@ fn tail(segments: &[&str], count: usize) -> String {
     segments[segments.len().saturating_sub(count)..].join("\\")
 }
 
-pub fn distinguishing_folders(paths: &[String]) -> Vec<Option<String>> {
+pub(crate) fn distinguishing_folders(paths: &[String]) -> Vec<Option<String>> {
     let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for path in paths {
@@ -538,12 +538,12 @@ pub fn distinguishing_folders(paths: &[String]) -> Vec<Option<String>> {
     paths.iter().map(|path| qualifiers.get(&path_key(path)).cloned()).collect()
 }
 
-pub fn qualified_name(folder: Option<&str>, path: &str) -> String {
+pub(crate) fn qualified_name(folder: Option<&str>, path: &str) -> String {
     let name = recording_display_name(path);
     folder.map_or_else(|| name.clone(), |folder| format!("{name} in {folder}"))
 }
 
-pub fn update_action(state: Option<&UpdateState>) -> Option<Action> {
+pub(crate) fn update_action(state: Option<&UpdateState>) -> Option<Action> {
     let state = state.filter(|state| state.enabled && !matches!(state.status, Status::Checking | Status::Downloading))?;
     Some(if state.downloaded_version.is_some() {
         Action::Install
@@ -554,7 +554,7 @@ pub fn update_action(state: Option<&UpdateState>) -> Option<Action> {
     })
 }
 
-pub fn update_disabled(state: Option<&UpdateState>) -> bool {
+pub(crate) fn update_disabled(state: Option<&UpdateState>) -> bool {
     match update_action(state) {
         None => true,
         Some(Action::Install) => state.is_some_and(|state| state.install_blocked.is_some()),
@@ -563,14 +563,14 @@ pub fn update_disabled(state: Option<&UpdateState>) -> bool {
 }
 
 pub const UPDATE_CHECK_FAILED: &str = "Update Check Failed";
-pub const UPDATES_OFF: &str = "Updates Off";
-pub const UPDATES_UNAVAILABLE: &str = "Updates Unavailable";
+pub(crate) const UPDATES_OFF: &str = "Updates Off";
+pub(crate) const UPDATES_UNAVAILABLE: &str = "Updates Unavailable";
 
 fn offer_title(state: &UpdateState) -> &'static str {
     if state.downgrade { "Version" } else { "Update" }
 }
 
-pub fn update_failure(state: Option<&UpdateState>) -> Option<Notice> {
+pub(crate) fn update_failure(state: Option<&UpdateState>) -> Option<Notice> {
     let state = state.filter(|state| state.enabled && !matches!(state.status, Status::Checking | Status::Downloading))?;
     let fault = Fault::from(state.message.clone().unwrap_or_default());
     let failed = |title: String| Notice::of(title, &fault).fix(Fix::Again);
@@ -586,7 +586,7 @@ pub fn update_failure(state: Option<&UpdateState>) -> Option<Notice> {
     state.message.as_ref().map(|_| Notice::of("Update Channel Unreadable", &fault))
 }
 
-pub fn updates_unavailable(error: &str) -> Notice {
+pub(crate) fn updates_unavailable(error: &str) -> Notice {
     Notice::of(UPDATES_UNAVAILABLE, &Fault::from(error.to_owned())).fix(Fix::Again)
 }
 
@@ -595,7 +595,7 @@ pub fn blocked_reason(state: Option<&UpdateState>) -> Option<String> {
     Some(Fault::from(blocked.to_owned()).reason().unwrap_or("Restart isn\u{2019}t possible yet.").to_owned())
 }
 
-pub fn restart_label(state: Option<&UpdateState>) -> &'static str {
+pub(crate) fn restart_label(state: Option<&UpdateState>) -> &'static str {
     if state.is_some_and(|state| state.downgrade) { "Restart To Switch" } else { "Restart To Update" }
 }
 
@@ -636,7 +636,7 @@ pub fn version(state: Option<&UpdateState>, pending: bool) -> Version {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdatePill {
+pub(crate) struct UpdatePill {
     pub glyph: chrome_controls::update::Glyph,
     pub name: String,
     pub tip: Option<String>,
@@ -644,7 +644,7 @@ pub struct UpdatePill {
     pub failed: bool,
 }
 
-pub fn update_pill(state: Option<&UpdateState>, pending: bool) -> Option<UpdatePill> {
+pub(crate) fn update_pill(state: Option<&UpdateState>, pending: bool) -> Option<UpdatePill> {
     use chrome_controls::update::Glyph;
     let state = state.filter(|state| state.enabled)?;
     let pill = |glyph, name: String| UpdatePill { glyph, name, tip: None, enabled: !pending, failed: false };
@@ -677,7 +677,7 @@ pub fn update_pill(state: Option<&UpdateState>, pending: bool) -> Option<UpdateP
     })
 }
 
-pub fn update_line(state: Option<&UpdateState>, pending: bool) -> Option<Notice> {
+pub(crate) fn update_line(state: Option<&UpdateState>, pending: bool) -> Option<Notice> {
     let state = state.filter(|state| state.enabled && !matches!(state.status, Status::Checking | Status::Downloading))?;
     let offered = |fix: Fix| (!pending).then_some(fix);
     if let Some(failure) = update_failure(Some(state)) {
@@ -695,10 +695,10 @@ pub fn update_line(state: Option<&UpdateState>, pending: bool) -> Option<Notice>
     Some(Notice::new(Tone::Quiet, format!("{} {version} Available", offer_title(state))).fix(offered(Fix::Download)))
 }
 
-pub fn restart_question(version: &str, downgrade: bool) -> String {
+pub(crate) fn restart_question(version: &str, downgrade: bool) -> String {
     if downgrade { format!("Restart To Switch To {version}?") } else { format!("Restart To Update To {version}?") }
 }
 
-pub fn confirm_install(version: &str, downgrade: bool) -> String {
+pub(crate) fn confirm_install(version: &str, downgrade: bool) -> String {
     if downgrade { format!("BattlePlan and BattlePlan Recorder close, switch to {version} and reopen.") } else { "BattlePlan and BattlePlan Recorder close, update and reopen.".to_owned() }
 }

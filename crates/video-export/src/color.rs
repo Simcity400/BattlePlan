@@ -29,12 +29,12 @@ impl ColorSignal {
     }
 }
 
-pub fn rgb_to_y_bt709(r: u8, g: u8, b: u8) -> u8 {
+pub(crate) fn rgb_to_y_bt709(r: u8, g: u8, b: u8) -> u8 {
     let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
     (16 + ((11_966 * r + 40_254 * g + 4_064 * b + 32_768) >> 16)).clamp(16, 235) as u8
 }
 
-pub fn rgb_to_cbcr_bt709(r: i32, g: i32, b: i32) -> (u8, u8) {
+pub(crate) fn rgb_to_cbcr_bt709(r: i32, g: i32, b: i32) -> (u8, u8) {
     let cb = 128 + ((-6_596 * r - 22_179 * g + 28_775 * b + 32_768) >> 16);
     let cr = 128 + ((28_775 * r - 26_149 * g - 2_626 * b + 32_768) >> 16);
     (cb.clamp(16, 240) as u8, cr.clamp(16, 240) as u8)
@@ -76,7 +76,7 @@ pub fn rgba_to_nv12_bt709_strided(rgba: &[u8], width: usize, height: usize, stri
     }
 }
 
-pub fn nv12_planes_tight(width: usize, height: usize) -> io::Result<usize> {
+pub(crate) fn nv12_planes_tight(width: usize, height: usize) -> io::Result<usize> {
     width
         .checked_mul(height)
         .and_then(|y| y.checked_add(y / 2))

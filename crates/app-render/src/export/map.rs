@@ -17,8 +17,8 @@ use app_base::draw_pass::PixelClip;
 use crate::map::{Folders, Host, MapView};
 
 pub const MAP: PlacementKey = PlacementKey(0);
-pub const CLOSING_SECONDS: f64 = 1.0;
-pub const FINE_PIXELS: u64 = 2560 * 1440;
+pub(crate) const CLOSING_SECONDS: f64 = 1.0;
+pub(crate) const FINE_PIXELS: u64 = 2560 * 1440;
 
 pub fn graphics(size: [u32; 2], chosen: dashboard_core::protocol::MapGraphics) -> dashboard_core::protocol::MapGraphics {
     if u64::from(size[0]) * u64::from(size[1]) > FINE_PIXELS {
@@ -29,7 +29,7 @@ pub fn graphics(size: [u32; 2], chosen: dashboard_core::protocol::MapGraphics) -
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct CameraPath {
+pub(crate) struct CameraPath {
     framings: Vec<video_export::camera::Framing>,
     closing: Option<f64>,
 }
@@ -60,7 +60,7 @@ impl CameraPath {
 }
 
 pub const FOLLOW_MARGIN: f32 = 0.12;
-pub const FOLLOW_SMOOTH_SECONDS: f64 = 0.5;
+pub(crate) const FOLLOW_SMOOTH_SECONDS: f64 = 0.5;
 
 pub(super) struct FollowCamera {
     spec: app_state::export::CameraSpec,
@@ -144,8 +144,8 @@ fn position(frame: &PlannedFrame) -> Option<f64> {
         _ => None,
     }
 }
-pub const MAP_STALLED: &str = "The map stopped making progress before its picture was ready";
-pub const QUIET_TURNS: u32 = 1200;
+pub(crate) const MAP_STALLED: &str = "The map stopped making progress before its picture was ready";
+pub(crate) const QUIET_TURNS: u32 = 1200;
 
 #[derive(Default)]
 struct Woken {
@@ -312,6 +312,14 @@ impl Surface {
     }
 }
 
+fn opening_crop(job: &app_state::export::Job) -> viewer::video_export::CropRect {
+    if job.framed.camera.mode == app_state::export::CameraMode::Scripted {
+        return viewer::video_export::CropRect::default();
+    }
+    let crop = job.config.crop;
+    viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height }
+}
+
 impl Map {
     pub(super) fn notes(&self) -> Vec<String> {
         self.surface.notes()
@@ -332,8 +340,7 @@ impl Map {
             Some(loaded) => loaded.again(run, rect, &tokens, &styles),
             None => Surface::new(run, MAP, rect, &tokens, &styles)?,
         };
-        let crop = job.config.crop;
-        surface.map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
+        surface.map.crop(job.source(), opening_crop(job));
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::gpu::unstarted(&error))?;
         card.set_backdrop(inputs.backdrop.spec(&tokens, 1.0));
@@ -360,8 +367,7 @@ impl Map {
             .pending
             .filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted)
             .map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
-        let crop = job.config.crop;
-        self.surface.map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
+        self.surface.map.crop(job.source(), opening_crop(job));
         if job.framed.camera.mode == app_state::export::CameraMode::Fixed
             && let Some(place) = job.framed.place
         {

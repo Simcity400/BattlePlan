@@ -2,7 +2,7 @@ use content_reader_map::map::ProvinceKind;
 use viewer_map_modes::map_mode::{MapMode, Stock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Ground {
+pub enum Ground {
     AirRegion(u32),
     NavalRegion(u32),
     State(u32),
@@ -102,11 +102,10 @@ impl super::Viewer {
     pub(super) fn select_province(
         &mut self,
         document: &crate::document::Document,
-        frame: Option<&replay_frame::frame::DecodedFrame>,
         province: u32,
         ctx: &eframe::egui::Context,
     ) {
         let mode = self.shown_mode().clone();
-        self.click(document, super::held_clicks::Click::Province { province, mode }, frame, ctx);
+        self.click(document, super::held_clicks::Click::Province { province, mode }, ctx);
     }
 }

@@ -51,7 +51,7 @@ struct Definition {
     curves: BTreeMap<String, Curve>,
 }
 #[derive(Default)]
-pub struct Lights {
+pub(crate) struct Lights {
     definitions: BTreeMap<String, Definition>,
 }
 impl Lights {

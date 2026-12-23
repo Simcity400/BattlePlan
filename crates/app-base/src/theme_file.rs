@@ -10,7 +10,7 @@ use crate::publish::{Published, publish};
 pub const NOT_A_THEME: &str = "This isn’t a BattlePlan theme: a BattlePlan theme has a dark or a light variant, each with canvas, accent and glow as #rrggbb colours";
 pub const NOT_A_PNG: &str = "This file isn’t a PNG image BattlePlan can read";
 pub const IMAGES: &str = "images";
-pub const THEME_BYTES: u64 = 512 << 10;
+pub(crate) const THEME_BYTES: u64 = 512 << 10;
 pub const TOO_LARGE: &str = "This theme is larger than 512 KiB, far more than a theme needs, so it wasn’t read";
 pub const NOT_DRAWABLE: &str = "This image is larger than this computer’s graphics can draw";
 pub const ALREADY_SAVED: &str = "This theme is already saved as";
@@ -289,7 +289,7 @@ fn checked(theme: &Theme) -> Result<(), String> {
     Ok(())
 }
 
-pub fn jsonc(text: &str) -> String {
+pub(crate) fn jsonc(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let bytes = &chars;
     let mut out = String::with_capacity(text.len());

@@ -15,29 +15,29 @@ const LAST_MONTH: u8 = MONTH_NAMES.len() as u8;
 const LAST_HOUR: u8 = HOURS_PER_DAY as u8;
 const ENDS: &[End] = &[End::From, End::To];
 
-pub const NO_CALENDAR_DATE: &str = "This part of the recording has no calendar date.";
-pub const INVALID_DATE: &str = "Invalid Date";
-pub const OUTSIDE_RECORDING: &str = "Outside Recording";
-pub const IN_RECORDING_GAP: &str = "In A Recording Gap";
-pub const RANGE_REVERSED: &str = "Range Ends Before It Starts";
-pub const NO_DATE_HERE: &str = "No Calendar Date";
-pub const DATE_EXAMPLE: &str = "Use a date like 1 Sep 1939.";
-pub const TIME_EXAMPLE: &str = "Use a time like 14:00.";
+pub(crate) const NO_CALENDAR_DATE: &str = "This part of the recording has no calendar date.";
+pub(crate) const INVALID_DATE: &str = "Invalid Date";
+pub(crate) const OUTSIDE_RECORDING: &str = "Outside Recording";
+pub(crate) const IN_RECORDING_GAP: &str = "In A Recording Gap";
+pub(crate) const RANGE_REVERSED: &str = "Range Ends Before It Starts";
+pub(crate) const NO_DATE_HERE: &str = "No Calendar Date";
+pub(crate) const DATE_EXAMPLE: &str = "Use a date like 1 Sep 1939.";
+pub(crate) const TIME_EXAMPLE: &str = "Use a time like 14:00.";
 pub const NO_CAMPAIGN: &str = "No campaign";
-pub const HEADER_DATE: &str = "header date picker";
-pub const GO_TO_DATE: &str = "Go To Date";
-pub const APPLY: &str = "Apply";
-pub const FIRST_DATE: &str = "First Date";
-pub const LAST_DATE: &str = "Last Date";
+pub(crate) const HEADER_DATE: &str = "header date picker";
+pub(crate) const GO_TO_DATE: &str = "Go To Date";
+pub(crate) const APPLY: &str = "Apply";
+pub(crate) const FIRST_DATE: &str = "First Date";
+pub(crate) const LAST_DATE: &str = "Last Date";
 pub const WHOLE_CAMPAIGN: &str = "Whole Campaign";
-pub const LOADED_A_SAVE: &str = "Loaded A Save";
+pub(crate) const LOADED_A_SAVE: &str = "Loaded A Save";
 pub const FROM: &str = "From";
 pub const TO: &str = "To";
-pub const DATE_AND_TIME: &str = "Date And Time";
-pub const PREVIOUS_MONTH: &str = "Previous Month";
-pub const NEXT_MONTH: &str = "Next Month";
-pub const CHOOSE_MONTH: &str = "Choose Month And Year";
-pub const CALENDAR: &str = "Calendar";
+pub(crate) const DATE_AND_TIME: &str = "Date And Time";
+pub(crate) const PREVIOUS_MONTH: &str = "Previous Month";
+pub(crate) const NEXT_MONTH: &str = "Next Month";
+pub(crate) const CHOOSE_MONTH: &str = "Choose Month And Year";
+pub(crate) const CALENDAR: &str = "Calendar";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CalendarBounds {
@@ -48,7 +48,7 @@ pub struct CalendarBounds {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DayState {
+pub(crate) enum DayState {
     Outside,
     Recorded,
     PartialGap((i32, i32)),
@@ -94,7 +94,7 @@ pub fn month_index(date: GameDate) -> i32 {
     date.year * MONTHS_PER_YEAR + i32::from(date.month) - 1
 }
 
-pub fn month_at(index: i32) -> (i32, u8) {
+pub(crate) fn month_at(index: i32) -> (i32, u8) {
     (index.div_euclid(MONTHS_PER_YEAR), (index.rem_euclid(MONTHS_PER_YEAR) + 1) as u8)
 }
 
@@ -103,7 +103,7 @@ fn day_start(year: i32, month: u8, day: u8) -> Option<i32> {
 }
 
 impl CalendarBounds {
-    pub fn from_branch(branch: &Branch) -> Self {
+    pub(crate) fn from_branch(branch: &Branch) -> Self {
         Self {
             first: branch.extent.first,
             last: branch.extent.last,
@@ -112,11 +112,11 @@ impl CalendarBounds {
         }
     }
 
-    pub fn from_extent(extent: Extent, gaps: &[(i32, i32)]) -> Self {
+    pub(crate) fn from_extent(extent: Extent, gaps: &[(i32, i32)]) -> Self {
         Self { first: extent.first, last: extent.last, gaps: gaps.to_vec(), loads: Vec::new() }
     }
 
-    pub fn with_loads(self, loads: impl IntoIterator<Item = i32>) -> Self {
+    pub(crate) fn with_loads(self, loads: impl IntoIterator<Item = i32>) -> Self {
         Self { loads: loads.into_iter().collect(), ..self }
     }
 
@@ -128,22 +128,22 @@ impl CalendarBounds {
         self.gaps.iter().copied().find(|&(a, b)| (a..=b).contains(&hour))
     }
 
-    pub fn gaps_in_range(&self, from: i32, to: i32) -> Vec<(i32, i32)> {
+    pub(crate) fn gaps_in_range(&self, from: i32, to: i32) -> Vec<(i32, i32)> {
         if from > to {
             return Vec::new();
         }
         self.gaps.iter().copied().filter(|&(a, b)| a <= to && b >= from).collect()
     }
 
-    pub fn loaded_on(&self, year: i32, month: u8, day: u8) -> bool {
+    pub(crate) fn loaded_on(&self, year: i32, month: u8, day: u8) -> bool {
         day_start(year, month, day).is_some_and(|start| self.loads.iter().any(|&hour| (start..start + HOURS_PER_DAY).contains(&hour)))
     }
 
-    pub fn loaded_in_month(&self, index: i32) -> bool {
+    pub(crate) fn loaded_in_month(&self, index: i32) -> bool {
         self.loads.iter().filter_map(|&hour| game_date(hour)).any(|date| month_index(date) == index)
     }
 
-    pub fn first_month(&self) -> Option<i32> {
+    pub(crate) fn first_month(&self) -> Option<i32> {
         if self.first > self.last {
             return None;
         }
@@ -157,15 +157,15 @@ impl CalendarBounds {
         game_date(self.last).map(month_index)
     }
 
-    pub fn has_calendar(&self) -> bool {
+    pub(crate) fn has_calendar(&self) -> bool {
         self.first_month().is_some() && self.last_month().is_some()
     }
 
-    pub fn month_open(&self, index: i32) -> bool {
+    pub(crate) fn month_open(&self, index: i32) -> bool {
         self.first_month().zip(self.last_month()).is_some_and(|(first, last)| (first..=last).contains(&index))
     }
 
-    pub fn first_recorded_hour(&self) -> Option<i32> {
+    pub(crate) fn first_recorded_hour(&self) -> Option<i32> {
         let mut cursor = self.first.max(HOUR_EPOCH);
         while cursor <= self.last {
             match self.gap_at(cursor) {
@@ -192,7 +192,7 @@ impl CalendarBounds {
         None
     }
 
-    pub fn day_state(&self, year: i32, month: u8, day: u8) -> DayState {
+    pub(crate) fn day_state(&self, year: i32, month: u8, day: u8) -> DayState {
         let Some(start) = day_start(year, month, day) else {
             return DayState::Outside;
         };
@@ -221,7 +221,7 @@ impl CalendarBounds {
         }
     }
 
-    pub fn pick_hour_on_day(&self, year: i32, month: u8, day: u8, preferred_hour: u8) -> Result<i32, DateError> {
+    pub(crate) fn pick_hour_on_day(&self, year: i32, month: u8, day: u8, preferred_hour: u8) -> Result<i32, DateError> {
         let Some(day_start) = day_start(year, month, day) else {
             return Err(DateError::NoCalendar);
         };
@@ -249,7 +249,7 @@ impl CalendarBounds {
     }
 }
 
-pub fn validate_hour(bounds: &CalendarBounds, hour: i32) -> Result<i32, DateError> {
+pub(crate) fn validate_hour(bounds: &CalendarBounds, hour: i32) -> Result<i32, DateError> {
     if !bounds.contains(hour) {
         return Err(DateError::OutsideRecording {
             date: format_date_time(hour),
@@ -333,7 +333,7 @@ fn build_game_hour(year: i32, month: u8, day: u8, hour: u8) -> Result<i32, DateE
     engine_hour(GameDate { year, month, day, hour }).ok_or_else(|| DateError::InvalidFormat(format!("Year {year} isn’t representable in the game calendar.")))
 }
 
-pub fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError> {
+pub(crate) fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(DateError::InvalidFormat(DATE_EXAMPLE.to_owned()));
@@ -504,13 +504,13 @@ pub fn open_one(ctx: &egui::Context, id: Id, anchor: Id, value: Option<i32>, bou
     ctx.data_mut(|data| data.insert_temp(memory_key(id), memory));
 }
 
-pub fn open_range(ctx: &egui::Context, id: Id, anchor: Id, from: i32, to: i32, end: End, bounds: &CalendarBounds) {
+pub(crate) fn open_range(ctx: &egui::Context, id: Id, anchor: Id, from: i32, to: i32, end: End, bounds: &CalendarBounds) {
     let range = Range { from, to, end };
     let memory = Memory { range: Some(range), ..Memory::starting(anchor, Some(range.of(end)), bounds) };
     ctx.data_mut(|data| data.insert_temp(memory_key(id), memory));
 }
 
-pub fn chip_picker(ui: &mut Ui, kit: &Kit, trigger: &Response, value: Option<i32>, bounds: Option<&CalendarBounds>) -> Option<i32> {
+pub(crate) fn chip_picker(ui: &mut Ui, kit: &Kit, trigger: &Response, value: Option<i32>, bounds: Option<&CalendarBounds>) -> Option<i32> {
     let ctx = ui.ctx().clone();
     let id = Id::new(HEADER_DATE);
     let Some(bounds) = bounds.filter(|bounds| bounds.has_calendar()) else {
@@ -554,7 +554,7 @@ pub fn trigger(m: &mut Menu<'_>, id: Id, label: &str, text: &str, width: Option<
     response
 }
 
-pub fn calendar_in(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, playhead: Option<i32>, commit: &str) -> Option<Picked> {
+pub(crate) fn calendar_in(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, playhead: Option<i32>, commit: &str) -> Option<Picked> {
     let ctx = m.ctx();
     let anchor = ctx.data(|data| data.get_temp::<Memory>(memory_key(id))).map(|memory| memory.anchor)?;
     let rect = m.prev_rect(anchor).unwrap_or_else(|| egui::Rect::from_min_size(m.ui.min_rect().min, Vec2::ZERO));

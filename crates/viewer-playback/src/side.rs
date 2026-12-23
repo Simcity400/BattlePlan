@@ -929,7 +929,7 @@ fn wait<'a>(shared: &'a Shared, turn: MutexGuard<'a, Turn>) -> MutexGuard<'a, Tu
     waiting(shared, turn, IDLE)
 }
 
-pub fn composed_head(at: Head, clock: impl FnOnce() -> Hour, ahead: impl FnOnce(Hour) -> Option<Hour>) -> (Hour, Option<Hour>) {
+pub(crate) fn composed_head(at: Head, clock: impl FnOnce() -> Hour, ahead: impl FnOnce(Hour) -> Option<Hour>) -> (Hour, Option<Hour>) {
     let asked = match at {
         Head::Clock => clock(),
         Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) | Head::Sample(hour, _) => hour,
@@ -1042,7 +1042,7 @@ impl LayIns {
     }
 
     #[expect(clippy::too_many_arguments, reason = "the icon state, view, host, camera, viewport, scale and viewer country")]
-    pub fn lay_icons(
+    pub(crate) fn lay_icons(
         &self,
         laid_icons: &mut crate::document::LaidIcons,
         view: &crate::map_views::CounterView,

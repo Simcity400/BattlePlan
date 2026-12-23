@@ -165,7 +165,7 @@ impl PopoverScope {
         Self { just_opened, expand_in_place: false, keyboard, autofocused: false, offered: Vec::new(), escape_consumed: false, close_requested: false, keep_open: false }
     }
 
-    pub fn autofocus(&mut self, response: &Response) {
+    pub(crate) fn autofocus(&mut self, response: &Response) {
         let typed = egui::text_edit::TextEditState::load(&response.ctx, response.id).is_some();
         if self.just_opened && !self.autofocused && (self.keyboard || typed) {
             chrome_controls::focus::focus_quietly(response);
@@ -189,7 +189,7 @@ impl PopoverScope {
         }
     }
 
-    pub fn consume_escape(&mut self) {
+    pub(crate) fn consume_escape(&mut self) {
         self.escape_consumed = true;
     }
 
@@ -319,7 +319,7 @@ impl<'a> MenuItem<'a> {
         self
     }
 
-    pub fn reserve_icon_slot(mut self, reserve: bool) -> Self {
+    pub(crate) fn reserve_icon_slot(mut self, reserve: bool) -> Self {
         self.reserve_icon_slot = reserve;
         self
     }
@@ -331,14 +331,14 @@ impl<'a> MenuItem<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ContextMenuOutcome {
+pub(crate) struct ContextMenuOutcome {
     pub chosen: Option<usize>,
     pub closed: bool,
 }
 
 const ACTIVE_POPOVERS_KEY: &str = "battleplan active popovers";
 const OPEN_POPOVERS_KEY: &str = "battleplan open popovers";
-pub const FOCUS_DELETE: &str = "battleplan focus popover delete";
+pub(crate) const FOCUS_DELETE: &str = "battleplan focus popover delete";
 
 #[derive(Clone, Copy, Debug)]
 struct ManagedPopover {
@@ -447,7 +447,7 @@ impl Kit {
 
 pub use chrome_controls::focus::{keyboard_led, note_input};
 
-pub fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewport: egui::Rect, align: PopoverAlign) -> egui::Pos2 {
+pub(crate) fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewport: egui::Rect, align: PopoverAlign) -> egui::Pos2 {
     let below = anchor.rect.bottom() + c.popover_gap;
     let fits_below = below + size.y <= viewport.bottom() - c.popover_edge;
     let beside = !fits_below && anchor.aside.is_some();
@@ -487,7 +487,7 @@ struct Active {
     overlay: Overlay,
 }
 
-pub fn record_active_popover(ctx: &egui::Context, id: egui::Id, active: bool) {
+pub(crate) fn record_active_popover(ctx: &egui::Context, id: egui::Id, active: bool) {
     record_active(ctx, id, active.then_some(Overlay::Popover));
 }
 
@@ -530,11 +530,11 @@ fn set_managed(ctx: &egui::Context, id: egui::Id, next: Option<ManagedPopover>) 
     });
 }
 
-pub fn popover_is_open(ctx: &egui::Context, id: egui::Id) -> bool {
+pub(crate) fn popover_is_open(ctx: &egui::Context, id: egui::Id) -> bool {
     managed_map(ctx).into_iter().any(|(entry, state)| entry == id && state.open)
 }
 
-pub fn popover_open(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>) {
+pub(crate) fn popover_open(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>) {
     let now = ctx.input(|input| input.time);
     let opener = opener.or_else(|| ctx.memory(|memory| memory.focused()));
     ctx.data_mut(|data| {
@@ -552,7 +552,7 @@ pub fn popover_open(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>)
     record_active_popover(ctx, id, true);
 }
 
-pub fn popover_close(ctx: &egui::Context, id: egui::Id, restore_focus: bool) {
+pub(crate) fn popover_close(ctx: &egui::Context, id: egui::Id, restore_focus: bool) {
     let now = ctx.input(|input| input.time);
     let existing = managed_map(ctx).into_iter().find(|(entry, _)| *entry == id).map(|(_, state)| state);
     if let Some(state) = existing {
@@ -573,7 +573,7 @@ pub(crate) fn forget_opener(ctx: &egui::Context, id: egui::Id) {
     }
 }
 
-pub fn popover_toggle(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>) -> bool {
+pub(crate) fn popover_toggle(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>) -> bool {
     if popover_is_open(ctx, id) {
         popover_close(ctx, id, true);
         false
@@ -583,7 +583,7 @@ pub fn popover_toggle(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id
     }
 }
 
-pub fn popover_opener(ctx: &egui::Context, id: egui::Id) -> Option<egui::Id> {
+pub(crate) fn popover_opener(ctx: &egui::Context, id: egui::Id) -> Option<egui::Id> {
     managed_map(ctx).into_iter().find(|(entry, _)| *entry == id).and_then(|(_, state)| state.opener)
 }
 
@@ -595,7 +595,7 @@ pub(crate) fn any_popover_except(ctx: &egui::Context, except: Option<egui::Id>) 
     active(ctx).iter().any(|entry| Some(entry.id) != except) || managed_map(ctx).into_iter().any(|(id, state)| state.open && Some(id) != except)
 }
 
-pub fn menu_keys(ctx: &egui::Context, enabled_ids: &[egui::Id]) {
+pub(crate) fn menu_keys(ctx: &egui::Context, enabled_ids: &[egui::Id]) {
     if enabled_ids.is_empty() {
         return;
     }
@@ -642,7 +642,7 @@ struct ContextConfirmState {
     back_to: Option<usize>,
 }
 
-pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: AnchorRect, label: &str, items: &[MenuItem<'_>]) -> ContextMenuOutcome {
+pub(crate) fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: AnchorRect, label: &str, items: &[MenuItem<'_>]) -> ContextMenuOutcome {
     if items.is_empty() {
         return ContextMenuOutcome { chosen: None, closed: true };
     }
@@ -741,7 +741,7 @@ fn tip_top(c: &ChromeStyle, anchor: egui::Rect, height: f32, viewport: egui::Rec
     }
 }
 
-pub fn tooltip_origin(c: &ChromeStyle, anchor: egui::Rect, surface: Option<egui::Rect>, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
+pub(crate) fn tooltip_origin(c: &ChromeStyle, anchor: egui::Rect, surface: Option<egui::Rect>, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
     let edge = c.text_tooltip_edge;
     if let Some(surface) = surface {
         let top = (anchor.center().y - f32::midpoint(size.y, 0.0)).clamp(viewport.top() + edge, (viewport.bottom() - size.y - edge).max(viewport.top() + edge));
@@ -758,18 +758,18 @@ pub fn tooltip_origin(c: &ChromeStyle, anchor: egui::Rect, surface: Option<egui:
     egui::pos2(left, tip_top(c, anchor, size.y, viewport, viewport.top() + edge, true))
 }
 
-pub fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anchor: egui::Rect, compact: bool) {
+pub(crate) fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anchor: egui::Rect, compact: bool) {
     text_tooltip_in(ctx, kit, id, text, anchor, None, compact);
 }
 
-pub fn title_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, title: egui::Rect) {
+pub(crate) fn title_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, title: egui::Rect) {
     let c = &kit.c;
     let viewport = ctx.content_rect();
     let place = |size: Vec2| egui::pos2(tip_left(c, title.left(), size.x, viewport), tip_top(c, title, size.y, viewport, viewport.top() + c.text_tooltip_edge, true));
     text_tooltip_placed(ctx, kit, id, text, false, place);
 }
 
-pub fn header_reading(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, chip: egui::Rect) {
+pub(crate) fn header_reading(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, chip: egui::Rect) {
     let c = &kit.c;
     let viewport = ctx.content_rect();
     let place = |size: Vec2| egui::pos2(tip_left(c, chip.left() - c.popover_gap - size.x, size.x, viewport), (chip.center().y - f32::midpoint(size.y, 0.0)).max(viewport.top() + c.text_tooltip_edge));
@@ -815,7 +815,7 @@ struct HoverSession {
     pressed: bool,
 }
 
-pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool) -> Response {
+pub(crate) fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool) -> Response {
     on_hover_tooltip_in(response, kit, text, compact, None)
 }
 
@@ -848,7 +848,7 @@ pub(crate) fn on_hover_tooltip_in(response: Response, kit: &Kit, text: &str, com
 
 pub use chrome_controls::status::{DETAILS, Layout as StatusLayout, Press, Status, Tone as StatusTone};
 
-pub fn reason_tip(response: Response, kit: &Kit, text: &str) -> Response {
+pub(crate) fn reason_tip(response: Response, kit: &Kit, text: &str) -> Response {
     if response.has_focus() && keyboard_led(&response.ctx) {
         let surface = popover_surface(&response.ctx, response.layer_id);
         text_tooltip_in(&response.ctx, kit, response.id.with("reason tip"), text, response.rect, surface, false);
@@ -864,7 +864,7 @@ pub fn status(ui: &mut Ui, kit: &Kit, id: egui::Id, shown: &Status<'_>, layout: 
     chrome_controls::status::status(ui, chrome_controls::status::Theme { chrome: &kit.c, frame: &kit.frame, tokens: &kit.tokens }, id, shown, layout, &hooks)
 }
 
-pub fn status_act(press: Option<Press>, shown: &Status<'_>, action: impl FnOnce() -> Option<crate::chrome::Act>) -> Option<crate::chrome::Act> {
+pub(crate) fn status_act(press: Option<Press>, shown: &Status<'_>, action: impl FnOnce() -> Option<crate::chrome::Act>) -> Option<crate::chrome::Act> {
     match press? {
         Press::Action => action(),
         Press::Details => crate::chrome::FailureDetail::of(shown).map(crate::chrome::Act::ShowDetail),
@@ -876,7 +876,7 @@ pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, label: &str) -> Re
     chrome_controls::button(ui, &kit.c, &kit.tokens, kind, size, label)
 }
 
-pub fn button_with_icon(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, icon: Icon, label: &str) -> Response {
+pub(crate) fn button_with_icon(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, icon: Icon, label: &str) -> Response {
     chrome_controls::press(ui, &kit.c, &kit.tokens, kit.density, &chrome_controls::Button::new(kind, size, label).leading(icon))
 }
 
@@ -1003,7 +1003,7 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
     pressed
 }
 
-pub fn status_over(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, shown: Option<&Status<'_>>) -> Option<Press> {
+pub(crate) fn status_over(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, shown: Option<&Status<'_>>) -> Option<Press> {
     let shown = shown.filter(|_| area.is_positive())?;
     let opacity = crate::menu::host::opening(ctx, kit, id);
     let bounds = area.translate(Vec2::new(0.0, kit.c.empty_rise_offset * (1.0 - opacity)));
@@ -1038,12 +1038,12 @@ fn turning_arc(ui: &Ui, kit: &Kit, rect: egui::Rect) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EmptyPress {
+pub(crate) enum EmptyPress {
     Primary,
     Secondary,
 }
 
-pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: &EmptyState<'_>, hint: Option<&str>, secondary: Option<(Option<Icon>, &str)>) -> Option<EmptyPress> {
+pub(crate) fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: &EmptyState<'_>, hint: Option<&str>, secondary: Option<(Option<Icon>, &str)>) -> Option<EmptyPress> {
     use scene_style::SpaceRole;
     let c = &kit.c;
     let ctx = ui.ctx().clone();
@@ -1212,7 +1212,7 @@ fn beside_widget(c: &ChromeStyle, anchor: egui::Rect, within: egui::Rect, size: 
     }
 }
 
-pub fn card_origin(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect, band: f32, size: Vec2, viewport: egui::Rect, beside: bool) -> egui::Pos2 {
+pub(crate) fn card_origin(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect, band: f32, size: Vec2, viewport: egui::Rect, beside: bool) -> egui::Pos2 {
     use scene_style::ChromeTooltipAlign;
     let edge = c.text_tooltip_edge;
     let header = anchor.top() < (within.top() + band).min(within.bottom());

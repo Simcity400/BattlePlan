@@ -103,10 +103,6 @@ impl SubUnitNeeds {
         DesignerNeeds::read(layers, database).map(|read| read.requirements)
     }
 
-    pub fn from_documents(documents: &[(String, Document)], archetype: impl Fn(&str) -> Option<io::Result<String>>) -> io::Result<Self> {
-        DesignerNeeds::from_documents(documents, archetype).map(|read| read.requirements)
-    }
-
     pub fn get(&self, key: &str) -> Option<&[(String, i64)]> {
         self.needs.get(&fold_token(key)).map(Vec::as_slice)
     }

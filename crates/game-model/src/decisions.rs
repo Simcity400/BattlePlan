@@ -14,12 +14,12 @@ pub const DECISION_INSTANCE_MISMATCH: &str = "decision card edges belong to diff
 pub const DECISION_NO_MISSION_LIFECYCLE: &str = "decision has no mission lifecycle state";
 
 pub const NO_SELECTION_COST: &str = "No selection cost";
-pub const NO_PP_COST: &str = "No political power cost";
-pub const NO_CP_COST: &str = "No command power cost";
-pub const PP_COST_NOT_RECORDED: &str = "Political power cost was not recorded";
-pub const CP_COST_NOT_RECORDED: &str = "Command power cost was not recorded";
-pub const PARTIAL_PP_COST: &str = "Part of the political power cost was not recorded";
-pub const PARTIAL_CP_COST: &str = "Part of the command power cost was not recorded";
+pub(crate) const NO_PP_COST: &str = "No political power cost";
+pub(crate) const NO_CP_COST: &str = "No command power cost";
+pub(crate) const PP_COST_NOT_RECORDED: &str = "Political power cost was not recorded";
+pub(crate) const CP_COST_NOT_RECORDED: &str = "Command power cost was not recorded";
+pub(crate) const PARTIAL_PP_COST: &str = "Part of the political power cost was not recorded";
+pub(crate) const PARTIAL_CP_COST: &str = "Part of the command power cost was not recorded";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lifecycle {
@@ -40,7 +40,7 @@ impl Lifecycle {
     }
 }
 
-pub fn decode_lifecycle(container: u8, lifecycle: i32, observed_hour: i32) -> Lifecycle {
+pub(crate) fn decode_lifecycle(container: u8, lifecycle: i32, observed_hour: i32) -> Lifecycle {
     match container {
         TIMED => match lifecycle {
             0 => Lifecycle::Active,

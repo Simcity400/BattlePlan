@@ -186,11 +186,11 @@ impl Identities {
         }
     }
 
-    pub fn country_from(&self, tag: &str, first: i32, last: i32) -> Option<i32> {
+    pub(crate) fn country_from(&self, tag: &str, first: i32, last: i32) -> Option<i32> {
         self.first_country(tag, None, first, last)
     }
 
-    pub fn country_from_slot(&self, tag: &str, slot: u32, first: i32, last: i32) -> Option<i32> {
+    pub(crate) fn country_from_slot(&self, tag: &str, slot: u32, first: i32, last: i32) -> Option<i32> {
         self.first_country(tag, Some(slot), first, last)
     }
 

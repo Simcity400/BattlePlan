@@ -301,7 +301,7 @@ impl Captured {
             let _reads = crate::read_accounting::table(TABLES[0]);
             let started = qpc();
             let walk = match store.as_deref_mut() {
-                Some(store) if crate::local_subunit_changes::CARRY => local_store::capture(
+                Some(store) => local_store::capture(
                     memory,
                     base,
                     game_state,
@@ -403,7 +403,7 @@ impl Captured {
             let _reads = crate::read_accounting::table(TABLES[3]);
             let started = qpc();
             let walk = match store {
-                Some(store) if crate::local_subunit_changes::CARRY => local_store::capture_designs(
+                Some(store) => local_store::capture_designs(
                     memory,
                     base,
                     game_state,

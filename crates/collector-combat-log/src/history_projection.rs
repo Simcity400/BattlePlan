@@ -74,7 +74,7 @@ impl Held {
             edits: 0,
         }
     }
-    pub fn clear_touched(&mut self) {
+    pub(crate) fn clear_touched(&mut self) {
         for set in &mut self.touched {
             set.clear();
         }
@@ -354,7 +354,7 @@ impl Held {
         }
         self.views.clone()
     }
-    pub fn clear_views(&mut self) {
+    pub(crate) fn clear_views(&mut self) {
         self.views = [const { Err("combat log conversion baseline unavailable") }; N];
         self.dirty = [true; N];
     }
@@ -367,7 +367,7 @@ impl Held {
         }
         Ok(out.map(|item| item.expect("filled combat log input")))
     }
-    pub fn incremental_inputs(&mut self, tokens: [BaselineToken; N]) -> Result<[TableInput; N], &'static str> {
+    pub(crate) fn incremental_inputs(&mut self, tokens: [BaselineToken; N]) -> Result<[TableInput; N], &'static str> {
         self.clear_views();
         let mut out: [Option<TableInput>; N] = std::array::from_fn(|_| None);
         for (index, slot) in out.iter_mut().enumerate() {

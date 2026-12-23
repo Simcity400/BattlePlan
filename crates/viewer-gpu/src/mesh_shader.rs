@@ -313,7 +313,7 @@ pub struct SkinVertex {
 }
 
 impl SkinVertex {
-    pub fn from_authored(indices: [i32; 4], weights: [f32; 4]) -> Self {
+    pub(crate) fn from_authored(indices: [i32; 4], weights: [f32; 4]) -> Self {
         Self {
             indices: indices.map(|index| if index < 0 { 0 } else { index as u8 }),
             weights: std::array::from_fn(|i| if indices[i] < 0 { 0.0 } else { weights[i] }),

@@ -1,7 +1,7 @@
 
 use super::{Fallback, KeyReader, ValueReader};
 #[derive(Clone, Copy)]
-pub(crate) enum Helper {
+pub enum Helper {
     Advisor,
     BorderWarSide,
     CharacterTemplate,

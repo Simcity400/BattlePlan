@@ -6,12 +6,12 @@ use replay_data::rows::{CountryGameScoreRow, TableId};
 
 pub const ABSENT: &str = "Game scores were not recorded for this country at this hour";
 
-pub const PART_TOTAL: u32 = 0;
-pub const PART_ARMY: u32 = 1;
-pub const PART_NAVY: u32 = 2;
-pub const PART_AIR: u32 = 3;
-pub const PART_INDUSTRY: u32 = 4;
-pub const PART_LAND: u32 = 5;
+pub(crate) const PART_TOTAL: u32 = 0;
+pub(crate) const PART_ARMY: u32 = 1;
+pub(crate) const PART_NAVY: u32 = 2;
+pub(crate) const PART_AIR: u32 = 3;
+pub(crate) const PART_INDUSTRY: u32 = 4;
+pub(crate) const PART_LAND: u32 = 5;
 
 const fn part_col(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec {
     ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("Points").decimals(5)

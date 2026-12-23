@@ -173,7 +173,7 @@ pub fn compare(a: SortKey, b: SortKey, coarse: bool) -> i32 {
     0
 }
 
-pub fn allegiance_break(
+pub(crate) fn allegiance_break(
     first: (u32, Option<Allegiance>),
     next: (u32, Option<Allegiance>),
     first_selected: bool,
@@ -194,7 +194,7 @@ pub fn allegiance_break(
     }
 }
 
-pub fn sort_own(
+pub(crate) fn sort_own(
     units: &mut [NavalUnit<'_>],
     selected_units: &BTreeSet<Unit>,
     context: &NavalContext<'_>,
@@ -698,7 +698,7 @@ pub fn prepare<'a>(
 }
 
 #[expect(clippy::too_many_arguments, reason = "the region, the window's root and layout, its placement, the resources, the layer and the report")]
-pub fn control_hovers(
+pub(crate) fn control_hovers(
     region: u32,
     data: Option<&Region>,
     root: &native::Element,

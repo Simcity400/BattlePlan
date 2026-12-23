@@ -80,7 +80,7 @@ fn named(state: u32) -> Option<Stage> {
     names.get(state.checked_sub(NAMED)? as usize).copied()
 }
 
-pub fn stage_intro(state: u32) -> Option<&'static str> {
+pub(crate) fn stage_intro(state: u32) -> Option<&'static str> {
     named(state).and_then(|(_, intro)| intro)
 }
 
@@ -122,7 +122,7 @@ pub struct Node {
     pub locators: BTreeMap<String, (Transform, Option<String>)>,
 }
 
-pub fn joint_event_local(joint: &Transform, mesh_scale: f32) -> Transform {
+pub(crate) fn joint_event_local(joint: &Transform, mesh_scale: f32) -> Transform {
     joint.compose(&Transform::from_trs(
         [0.0; 3],
         [0.0, 0.0, 0.0, 1.0],
@@ -130,7 +130,7 @@ pub fn joint_event_local(joint: &Transform, mesh_scale: f32) -> Transform {
     ))
 }
 
-pub fn locator_local(locator: &Transform, joint: Option<&Transform>) -> Transform {
+pub(crate) fn locator_local(locator: &Transform, joint: Option<&Transform>) -> Transform {
     joint.map_or(*locator, |joint| joint.compose(locator))
 }
 #[derive(Debug, Clone, Default)]
@@ -528,7 +528,7 @@ impl Player {
         }
     }
 
-    pub fn native_choice(rig: &Rig) -> Self {
+    pub(crate) fn native_choice(rig: &Rig) -> Self {
         Self {
             native_choice: true,
             ..Self::new(rig)
@@ -553,7 +553,7 @@ impl Player {
     }
 
 
-    pub fn event_refusals(&self) -> &BTreeMap<String, usize> {
+    pub(crate) fn event_refusals(&self) -> &BTreeMap<String, usize> {
         &self.event_refusals
     }
 
@@ -841,7 +841,7 @@ impl Player {
         held.actors = Arc::clone(actors);
     }
 
-    pub fn native_locals(
+    pub(crate) fn native_locals(
         &self,
         rig: &Rig,
         index: usize,
@@ -1670,7 +1670,7 @@ pub struct StateTiming {
 }
 
 impl StateTiming {
-    pub fn reads_at_least(self, threshold: f32) -> Option<(f32, Option<f32>)> {
+    pub(crate) fn reads_at_least(self, threshold: f32) -> Option<(f32, Option<f32>)> {
         let completes = (self.speed > 0.0 && !self.looping && self.length > 0.0)
             .then(|| self.length / self.speed);
         let until = completes.filter(|_| threshold > self.length);

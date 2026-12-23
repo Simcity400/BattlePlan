@@ -19,7 +19,7 @@ pub const NUMBER: u16 = 0;
 pub const MARK: u16 = 1;
 pub const EXACT: i64 = 0;
 
-pub fn series_spec(table: TableId) -> TableSpec {
+pub(crate) fn series_spec(table: TableId) -> TableSpec {
     TableSpec::state(table, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Rare)])
 }
 
@@ -36,7 +36,7 @@ pub fn standing(tables: &mut FormTables<'_>, light: &Light) -> Option<Standing> 
     }
 }
 
-pub fn reading_cells(tables: &mut FormTables<'_>, reading: &Reading) -> [FileCell<'static>; 2] {
+pub(crate) fn reading_cells(tables: &mut FormTables<'_>, reading: &Reading) -> [FileCell<'static>; 2] {
     match reading {
         Reading::Value(value) => [FileCell::number(*value), FileCell::number(EXACT)],
         Reading::AtLeast(value, why) => [FileCell::number(*value), FileCell::Missing(tables.intern(why))],
@@ -101,7 +101,7 @@ struct Inherit {
     baseline: Option<BTreeMap<u64, Reading>>,
 }
 
-pub(crate) struct SeriesWriter {
+pub struct SeriesWriter {
     table: u32,
     decoder: Decoder,
     replay: SeriesReplay,
@@ -237,7 +237,7 @@ impl SeriesWriter {
     }
 }
 
-pub(crate) struct HistoryWriter {
+pub struct HistoryWriter {
     table: u32,
     decoder: Decoder,
     declared: Declared,

@@ -15,14 +15,14 @@ use crate::places::{STATE_COLUMNS, partial, state_name};
 pub const HELD: &str = "held";
 pub const NAME: &str = "name";
 pub const TARGET: &str = "target";
-pub const TARGET_ART: &str = "target-art";
+pub(crate) const TARGET_ART: &str = "target-art";
 pub const PLACE: &str = "place";
 pub const EXPIRES: &str = "expires";
 pub const AVAILABLE: &str = "available";
 pub const AT_WAR: &str = "at-war";
 pub const PROGRESS: &str = "progress";
 pub const COST: &str = "cost";
-pub const COMPLETION: &str = "completion";
+pub(crate) const COMPLETION: &str = "completion";
 pub const PAUSED: &str = "paused";
 
 const POINTS: u8 = 5;
@@ -87,16 +87,16 @@ pub static DATASET: Dataset = Dataset {
 
 pub const UNPLACED: &str = "Some war goals are not shown because their country is not known at this hour";
 pub const TARGET_UNHELD: &str = "The target country is not known at this hour";
-pub const KIND_NOT_RECORDED: &str = "The war goal's kind was not recorded at this hour";
-pub const KIND_UNSPELLED: &str = "This war goal's kind was not recorded";
-pub const ACTOR_UNHELD: &str = "This war goal's name needs its owner's name, which is not known at this hour, so its game name is shown";
-pub const TARGET_UNNAMED: &str = "This war goal's name needs its target's name, which is not known at this hour, so its game name is shown";
-pub const TARGETS_INCOMPLETE: &str = "The war goal's target list is incomplete at this hour";
-pub const NO_EXPIRY: &str = "The war goal's expiry was not recorded";
-pub const NEVER_EXPIRES: &str = "Never expires: the game expires only a war goal with an expiry date, and this one has none";
-pub const NO_COMPLETION: &str = "The game holds neither an end date nor a daily cost for this justification, so it sets no completion";
-pub const POWER_NOT_RECORDED: &str = "The country's political power is not recorded at this hour";
-pub const ROW_NOT_RECORDED: &str = "This war goal was not recorded in full at this hour";
+pub(crate) const KIND_NOT_RECORDED: &str = "The war goal's kind was not recorded at this hour";
+pub(crate) const KIND_UNSPELLED: &str = "This war goal's kind was not recorded";
+pub(crate) const ACTOR_UNHELD: &str = "This war goal's name needs its owner's name, which is not known at this hour, so its game name is shown";
+pub(crate) const TARGET_UNNAMED: &str = "This war goal's name needs its target's name, which is not known at this hour, so its game name is shown";
+pub(crate) const TARGETS_INCOMPLETE: &str = "The war goal's target list is incomplete at this hour";
+pub(crate) const NO_EXPIRY: &str = "The war goal's expiry was not recorded";
+pub(crate) const NEVER_EXPIRES: &str = "Never expires: the game expires only a war goal with an expiry date, and this one has none";
+pub(crate) const NO_COMPLETION: &str = "The game holds neither an end date nor a daily cost for this justification, so it sets no completion";
+pub(crate) const POWER_NOT_RECORDED: &str = "The country's political power is not recorded at this hour";
+pub(crate) const ROW_NOT_RECORDED: &str = "This war goal was not recorded in full at this hour";
 
 pub fn table_columns() -> Vec<Column> {
     WAR_GOALS
@@ -159,7 +159,7 @@ struct Justification {
     row: WargoalJustificationRow,
 }
 
-pub struct WarGoals {
+pub(crate) struct WarGoals {
     shown: Shown<Key>,
     fields: Fields,
     names: Arc<Names>,

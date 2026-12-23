@@ -549,7 +549,7 @@ pub fn inside(inputs: &CounterInputs<'_>, point: [i32; 2], size: [i32; 2]) -> bo
     )
 }
 
-pub const GROWTH_FRAME: &str = "the frame the pool's growth completes is not recorded";
+pub(crate) const GROWTH_FRAME: &str = "the frame the pool's growth completes is not recorded";
 
 struct UpdateLaps(Option<std::time::Instant>);
 
@@ -1803,7 +1803,7 @@ fn combat_resolves(pass: &CombatPass, combat: u64) -> Option<bool> {
     }
 }
 
-pub const TRANSITION: &str = "the window's fade and movement";
+pub(crate) const TRANSITION: &str = "the window's fade and movement";
 
 #[derive(Debug)]
 struct Settling {
@@ -3428,7 +3428,7 @@ fn draw_combats(
 }
 
 #[expect(clippy::too_many_arguments, reason = "the windows, the region and slot, the window's layout and placement, the resources and the report")]
-pub fn compose_mission_grids(
+pub(crate) fn compose_mission_grids(
     windows: &Windows,
     region: u32,
     slot: SlotId,

@@ -100,7 +100,7 @@ fn regimental(before: &TemplateGrid, after: &TemplateGrid, price: &dyn Price, de
     Ok(after_total.max(before_total).wrapping_sub(kept))
 }
 
-pub fn of_kind(kind: u8, recorded: &TemplateLayout, edited: &TemplateLayout, price: &dyn Price, defines: &Defines) -> Result<i64, String> {
+pub(crate) fn of_kind(kind: u8, recorded: &TemplateLayout, edited: &TemplateLayout, price: &dyn Price, defines: &Defines) -> Result<i64, String> {
     match kind {
         LINE => brigade(&recorded.regiments, &edited.regiments, price, defines),
         SUPPORT => support(&recorded.support, &edited.support, price, defines),

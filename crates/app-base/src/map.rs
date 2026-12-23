@@ -1,9 +1,9 @@
 pub const IN_POPOUT: &str = "In The Pop-Out Window";
-pub const IN_BATTLE: &str = "In The Battle Window";
+pub(crate) const IN_BATTLE: &str = "In The Battle Window";
 pub const IN_TILE: &str = "In Another Tile";
 pub const BRING_BACK: &str = "Bring Map Back";
 pub const LOADING_MAP: &str = "Loading Map";
-pub const PANE_CUT: &str = "The open game window doesn’t fit here";
+pub(crate) const PANE_CUT: &str = "The open game window doesn’t fit here";
 pub const EXPAND_TO_INSPECT: &str = "Expand To Inspect";
 
 pub fn cut_note(name: &str) -> String {
@@ -19,7 +19,7 @@ pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "Map Couldn’t Open";
 pub const OPEN_FOLDER_SETTINGS: &str = "Open Folder Settings";
 pub const SET_UP_MAP: &str = "Set up map";
-pub const BATTLE_MAP_FAILED: &str = "The campaign map couldn’t open, so the battle window can’t show the game";
+pub(crate) const BATTLE_MAP_FAILED: &str = "The campaign map couldn’t open, so the battle window can’t show the game";
 pub const DEVICE_LOST: &str = "The graphics device was reset, so the map closed.";
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";

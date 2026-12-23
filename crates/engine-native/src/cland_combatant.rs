@@ -10,7 +10,7 @@ pub const COUNTRIES: usize = 0x38;
 pub const SECONDARY_COUNTRIES: usize = 0x50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CountryMembership {
+pub(crate) enum CountryMembership {
     Absent,
     Exact {
         raw: u32,
@@ -23,12 +23,12 @@ pub enum CountryMembership {
 }
 
 impl CountryMembership {
-    pub const fn contains_country(self) -> bool {
+    pub(crate) const fn contains_country(self) -> bool {
         !matches!(self, Self::Absent)
     }
 }
 
-pub fn capture_country_membership(
+pub(crate) fn capture_country_membership(
     memory: &impl engine_native_memory::Memory,
     base: usize,
     state: usize,
@@ -79,7 +79,7 @@ pub fn capture_country_membership(
 }
 
 #[cfg(test)]
-pub fn contains_country(
+pub(crate) fn contains_country(
     memory: &impl engine_native_memory::Memory,
     base: usize,
     state: usize,
@@ -93,9 +93,9 @@ pub const COMMITTED: usize = 0xe8;
 pub const RESERVES: usize = 0x100;
 pub const TACTIC: usize = 0x130;
 pub const AIR_SUPPORT: usize = 0x140;
-pub const BORDER_MODIFIER: usize = 0x4f8;
-pub const BORDER_DIG_IN_FACTOR: usize = 0x560;
-pub const BORDER_TERRAIN_FACTOR: usize = 0x568;
+pub(crate) const BORDER_MODIFIER: usize = 0x4f8;
+pub(crate) const BORDER_DIG_IN_FACTOR: usize = 0x560;
+pub(crate) const BORDER_TERRAIN_FACTOR: usize = 0x568;
 pub const ANTI_AIR_ATTACK: usize = 0x158;
 pub const AIR_KILLS: usize = 0x160;
 pub const AIR_STRENGTH_DAMAGE: usize = 0x168;

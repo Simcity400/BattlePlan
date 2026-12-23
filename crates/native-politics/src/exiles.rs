@@ -7,7 +7,7 @@ use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 
-pub static EXILES: Descriptor = Descriptor {
+pub(crate) static EXILES: Descriptor = Descriptor {
     name: "politics.exiles",
     version: 1,
     title: "Governments in exile",
@@ -125,7 +125,7 @@ fn host_cells(host_id: u32, holders: &Holders) -> (Cell, Cell, Cell) {
     (Cell::Text(text), Cell::Empty, Cell::Empty)
 }
 
-pub struct Exiles {
+pub(crate) struct Exiles {
     shown: Shown<u32>,
     stability: HashMap<u32, StabilityReading>,
     deployed_air: HashMap<u32, Option<i32>>,

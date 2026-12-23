@@ -276,7 +276,7 @@ pub fn say(text: &str) -> Result<(), String> {
     writeln!(out, "{text}").and_then(|()| out.flush()).map_err(|error| error.to_string())
 }
 
-pub fn wait_input() -> Result<(), String> {
+pub(crate) fn wait_input() -> Result<(), String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map(drop).map_err(|error| error.to_string())
 }

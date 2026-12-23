@@ -80,7 +80,7 @@ fn bit(bits: &[u64], at: u32) -> bool {
     bits.get(at as usize / 64).is_some_and(|word| word & (1 << (at % 64)) != 0)
 }
 
-fn set(bits: &mut Vec<u64>, at: u32) -> bool {
+pub(crate) fn set(bits: &mut Vec<u64>, at: u32) -> bool {
     let word = at as usize / 64;
     if bits.len() <= word {
         bits.resize(word + 1, 0);

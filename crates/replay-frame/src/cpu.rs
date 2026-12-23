@@ -42,12 +42,7 @@ thread_local! {
     static FRAME_LOG: RefCell<HashMap<&'static str, [u64; 2]>> = RefCell::new(HashMap::new());
 }
 
-#[cfg(feature = "test-support")]
-pub fn frame_log_counts() -> HashMap<&'static str, [u64; 2]> {
-    FRAME_LOG.with(|counts| counts.borrow().clone())
-}
-
-pub(crate) fn logged(kind: &'static str, rows: usize) {
+pub fn logged(kind: &'static str, rows: usize) {
     #[cfg(feature = "test-support")]
     FRAME_LOG.with(|counts| {
         let mut counts = counts.borrow_mut();
@@ -68,11 +63,6 @@ pub(crate) fn logged(kind: &'static str, rows: usize) {
     value[1] += rows as u64;
 }
 
-#[cfg(feature = "test-support")]
-pub fn delta_copies() -> [[u64; 2]; TABLE_COUNT] {
-    DELTA_COPIES.with(|counts| *counts.borrow())
-}
-
 pub(crate) fn copied(table: TableId, rows: usize, started: u64) {
     #[cfg(feature = "test-support")]
     DELTA_COPIES.with(|counts| {
@@ -81,11 +71,6 @@ pub(crate) fn copied(table: TableId, rows: usize, started: u64) {
         values[table.index()][1] += rows as u64;
     });
     charge(&COPIES, table, rows, started);
-}
-
-#[cfg(feature = "test-support")]
-pub fn delta_reuses() -> [[u64; 2]; TABLE_COUNT] {
-    DELTA_REUSES.with(|counts| *counts.borrow())
 }
 
 pub(crate) fn reused(table: TableId, rows: usize, started: u64) {
@@ -138,11 +123,6 @@ pub fn enable() {
     });
 }
 
-pub fn enable_blocks() {
-    enable();
-    BLOCKS.store(true, Ordering::Release);
-}
-
 #[must_use]
 pub struct BlockScope(Option<Option<usize>>);
 
@@ -165,13 +145,6 @@ pub fn block(ordinal: Option<usize>) -> BlockScope {
         acc.charge(sampled_cycles());
         std::mem::replace(&mut acc.block, ordinal)
     }))
-}
-
-pub fn current_block() -> Option<usize> {
-    if !BLOCKS.load(Ordering::Relaxed) {
-        return None;
-    }
-    with_local(|acc| acc.block).flatten()
 }
 
 pub fn process_cpu_ns() -> Option<u64> {
@@ -212,56 +185,6 @@ fn block_label(block: Option<usize>, stack: &[Label]) -> Option<BlockLabel> {
     } else {
         Some((block, category, owner(stack), phase(stack)))
     }
-}
-
-pub fn block_snapshot() -> Value {
-    let mut totals = BLOCK_TOTALS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-        .unwrap_or_default();
-    let registry = REGISTRY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    for acc in registry {
-        let acc = acc.lock().unwrap_or_else(PoisonError::into_inner);
-        for (label, value) in &acc.blocks {
-            let into = totals.entry(*label).or_default();
-            into[0] += value[0];
-            into[1] += value[1];
-        }
-        if let Some(label) = block_label(acc.block, &acc.stack) {
-            totals.entry(label).or_default()[0] += cycles_between(acc.last, acc.handle.cycles());
-        }
-    }
-    let hz = *TSC_HZ.get_or_init(calibrate);
-    let mut rows: Vec<_> = totals.into_iter().collect();
-    rows.sort_unstable_by_key(|(key, _)| *key);
-    json!(
-        rows.into_iter()
-            .map(|((block, category, family, phase), value)| json!({
-                "block":block, "category":category, "family":family, "phase":phase,
-                "ns": (value[0] as f64 / hz * 1e9).round() as u64, "calls":value[1]
-            }))
-            .collect::<Vec<_>>()
-    )
-}
-
-pub fn set_hours(first: i32, last: i32) {
-    if last < first {
-        return;
-    }
-    let count = (i64::from(last) - i64::from(first) + 1) as usize;
-    let words = count.div_ceil(64);
-    let _ = HOURS.set(HourBits {
-        first,
-        count,
-        words,
-        bits: (0..words * TABLE_COUNT)
-            .map(|_| AtomicU64::new(0))
-            .collect(),
-    });
 }
 
 #[must_use]
@@ -335,14 +258,6 @@ pub fn reader(phase: &'static str, table: TableId) -> ReaderScope {
         active,
         _table: replay_data::measurement::table(table),
     }
-}
-
-pub fn scope_named(category: &'static str, family: &str) -> Scope {
-    if !enabled() {
-        return Scope(false);
-    }
-    let family = intern(family);
-    Scope(with_local(|acc| acc.push(category, Some(family))).is_some())
 }
 
 #[derive(Clone, Default)]
@@ -448,12 +363,6 @@ pub fn note(category: &'static str, family: &'static str, started: Option<u64>) 
     entry[1] += 1;
 }
 
-pub fn note_named(category: &'static str, family: &str, started: Option<u64>) {
-    if enabled() {
-        note(category, intern(family), started);
-    }
-}
-
 pub fn decoded(branch: u64, block_first_hour: i32, table: TableId, cycles: u64) {
     if !enabled() {
         return;
@@ -520,7 +429,7 @@ pub fn reconstructed(hour: i32, tables: &[(usize, u64)]) {
     });
 }
 
-pub struct OwnLabel {
+pub(crate) struct OwnLabel {
     pub category: &'static str,
     pub family: &'static str,
     pub ns: u64,
@@ -528,7 +437,7 @@ pub struct OwnLabel {
     pub calls: u64,
 }
 
-pub fn own_labels() -> Vec<OwnLabel> {
+pub(crate) fn own_labels() -> Vec<OwnLabel> {
     if !enabled() {
         return Vec::new();
     }
@@ -1188,20 +1097,4 @@ fn process_ns() -> Option<u64> {
 thread_local! {
     static READER_CALLS: RefCell<Option<HashMap<(&'static str, TableId), u64>>> =
         const { RefCell::new(None) };
-}
-
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub fn capture_reader_calls<T>(
-    work: impl FnOnce() -> T,
-) -> (T, HashMap<(&'static str, TableId), u64>) {
-    struct Restore(Option<HashMap<(&'static str, TableId), u64>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            READER_CALLS.set(self.0.take());
-        }
-    }
-    let _restore = Restore(READER_CALLS.replace(Some(HashMap::new())));
-    let result = work();
-    (result, READER_CALLS.take().unwrap())
 }

@@ -895,7 +895,7 @@ pub struct CaptureOutcome {
     pub failure_report: Option<PathBuf>,
 }
 
-pub type AdmitLoad<'a> = dyn Fn(&str, bool) -> Result<(), Refusal> + 'a;
+pub(crate) type AdmitLoad<'a> = dyn Fn(&str, bool) -> Result<(), Refusal> + 'a;
 
 use crate::replay_io::write_json;
 
@@ -4559,7 +4559,7 @@ fn discarded_end(
     (completed, Ok(result))
 }
 
-pub const FAILURE_REPORTS: &str = "failure-reports";
+pub(crate) const FAILURE_REPORTS: &str = "failure-reports";
 
 const FAILURE_REPORTS_KEPT: usize = 5;
 
@@ -5641,7 +5641,7 @@ impl WaitingNames {
         self.prediction(session, campaign).name
     }
 
-    pub fn prediction(&mut self, session: &Path, campaign: &str) -> WaitingName {
+    pub(crate) fn prediction(&mut self, session: &Path, campaign: &str) -> WaitingName {
         let mut retry = true;
         let name = (|| {
             let target = waiting_target(session, campaign).ok()?;

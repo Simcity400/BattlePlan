@@ -11,10 +11,6 @@ doctest = false
 test = false
 bench = false
 
-[features]
-sparse-inserts = []
-memory-labels = ["engine-allocation/memory-labels"]
-
 [dependencies]
 blake3.workspace = true
 engine-allocation = { workspace = true, features = ["zstd"] }

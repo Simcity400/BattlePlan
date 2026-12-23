@@ -40,7 +40,7 @@ fn sides(cells: &[Cell]) -> Vec<Who> {
     who(&cells[peace_log::WINNER], &cells[peace_log::WINNER_ART]).into_iter().chain(who(&cells[peace_log::LOSER], &cells[peace_log::LOSER_ART])).collect()
 }
 
-pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let kind = t.text("kind", "Kind").keep().id();

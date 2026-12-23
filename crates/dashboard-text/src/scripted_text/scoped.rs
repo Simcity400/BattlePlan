@@ -23,7 +23,7 @@ pub enum Scope<'a> {
 }
 
 impl Scope<'_> {
-    pub fn root_and_scopes(self) -> (u32, EventScopes) {
+    pub(crate) fn root_and_scopes(self) -> (u32, EventScopes) {
         let (root_id, object) = match self {
             Self::Empty | Self::Tag(_) | Self::Faction(_) => return (0, EventScopes::new(Vec::new())),
             Self::Occurrence(scopes) => return (occurrence_root(scopes), scopes.clone()),

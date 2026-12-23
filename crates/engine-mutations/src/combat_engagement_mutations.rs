@@ -11,7 +11,6 @@ pub const COMBAT_MANAGER_HOURLY_UPDATE_RVA: Rva = Rva(0xc0_c660);
 pub const COMBAT_MANAGER_VTABLE_RVA: Rva = Rva(0x29c_d318);
 
 pub const CHANGE_CONTROLLER_TARGET: usize = 0x28;
-pub const COMBAT_MANAGER_COUNT: usize = 0x14;
 pub const COMBAT_MANAGER_CACHED_VIEWER: usize = 0x20;
 
 pub const MUTATIONS: [MutationSite; 6] = [

@@ -206,23 +206,14 @@ impl NativeReferenceMemo {
     pub fn raw_capacity(&self) -> usize {
         self.raw.borrow().capacity
     }
-    pub fn raw_used(&self) -> usize {
-        self.raw.borrow().used
-    }
     pub fn raw_required(&self) -> usize {
         self.raw.borrow().required
-    }
-    pub fn raw_required_is_lower_bound(&self) -> bool {
-        self.raw.borrow().short
     }
     pub fn canonical_used(&self) -> usize {
         self.canonical.borrow().used
     }
     pub fn link_capacity(&self) -> usize {
         self.links.borrow().len()
-    }
-    pub fn link_used(&self) -> usize {
-        self.link_used.get()
     }
     pub fn link_required(&self) -> usize {
         self.link_required.get()

@@ -388,7 +388,7 @@ pub fn boundary(invalidate: bool) {
     WATCHES.registry.boundary(invalidate);
 }
 
-pub fn offer_scopes(scopes: usize) {
+pub(crate) fn offer_scopes(scopes: usize) {
     SCOPES.fetch_max(scopes, Ordering::Relaxed);
     presize();
 }
@@ -555,8 +555,7 @@ impl Hooks {
             script_variable_mutations::TLS_INDEX_RVA,
         };
         let mut hooks = Vec::new();
-        if cfg!(feature = "variable_changes")
-            && let Ok(tls_index) = engine_sites::resolve(base, TLS_INDEX_RVA)
+        if let Ok(tls_index) = engine_sites::resolve(base, TLS_INDEX_RVA)
             && let Some(index) = engine_native_memory::read::<u32>(memory, tls_index)
             && let Ok(clear) = engine_sites::resolve(base, CLEAR_RVA)
             && let Ok(end_context) = engine_sites::resolve(base, END_CONTEXT_RVA)
@@ -602,7 +601,7 @@ impl Hooks {
                 hooks.push(hook);
             }
         }
-        if cfg!(feature = "variable_changes") && hooks.is_empty() {
+        if hooks.is_empty() {
             crate::hook::installation::refused(
                 crate::hook::installation::Kind::Construction,
                 None,

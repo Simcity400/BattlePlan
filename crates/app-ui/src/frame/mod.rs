@@ -200,7 +200,7 @@ impl Side {
         self.float != Float::Docked
     }
 
-    pub fn same_layout(&self, other: &Self) -> bool {
+    pub(crate) fn same_layout(&self, other: &Self) -> bool {
         self.width == other.width
             && self.range == other.range
             && self.shown == other.shown
@@ -241,7 +241,7 @@ pub struct Transport {
 }
 
 impl Transport {
-    pub fn play_label(&self) -> &'static str {
+    pub(crate) fn play_label(&self) -> &'static str {
         match (self.playing, self.replays) {
             (true, _) => crate::chrome::PAUSE,
             (false, true) => crate::chrome::REPLAY,
@@ -261,7 +261,7 @@ pub struct Steps {
 
 pub const STEPS: u8 = app_state::speeds::LEVELS as u8;
 
-pub fn speed_parts(label: &str) -> (&str, &str) {
+pub(crate) fn speed_parts(label: &str) -> (&str, &str) {
     label.split_once(' ').unwrap_or((label, ""))
 }
 
@@ -387,7 +387,7 @@ impl Tools {
     }
 }
 
-pub fn action_word(bar: &Bar, ctl: Ctl) -> &'static str {
+pub(crate) fn action_word(bar: &Bar, ctl: Ctl) -> &'static str {
     let tools = bar.tools.as_ref();
     match ctl {
         Ctl::Edit => crate::arrange::EDIT,
@@ -401,7 +401,7 @@ pub fn action_word(bar: &Bar, ctl: Ctl) -> &'static str {
     }
 }
 
-pub fn tool_icon(tool: Tool) -> Icon {
+pub(crate) fn tool_icon(tool: Tool) -> Icon {
     match tool {
         Tool::Settings => Icon::Settings,
         Tool::PopOut => Icon::External,
@@ -438,7 +438,7 @@ impl Model {
         }
     }
 
-    pub fn same_layout(&self, other: &Self) -> bool {
+    pub(crate) fn same_layout(&self, other: &Self) -> bool {
         let same_side = match (&self.side, &other.side) {
             (Some(a), Some(b)) => a.same_layout(b),
             (None, None) => true,
@@ -467,11 +467,11 @@ pub struct Look {
 }
 
 impl Look {
-    pub fn glow_of(&self, ctl: Ctl) -> f32 {
+    pub(crate) fn glow_of(&self, ctl: Ctl) -> f32 {
         self.glow.iter().find(|(at, _)| *at == ctl).map_or(if self.hovered == Some(ctl) { 1.0 } else { 0.0 }, |(_, amount)| *amount)
     }
 
-    pub fn step_glow(&mut self, glowing: &[Ctl], rate: f32) -> bool {
+    pub(crate) fn step_glow(&mut self, glowing: &[Ctl], rate: f32) -> bool {
         let mut next: Vec<(Ctl, f32)> = Vec::new();
         for &ctl in glowing.iter().chain(self.glow.iter().map(|(ctl, _)| ctl)) {
             if next.iter().any(|(at, _)| *at == ctl) {

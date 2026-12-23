@@ -233,6 +233,22 @@ fn eager_deferred_read<T: Send + Sync + 'static>(
     }
 }
 
+fn trace_borders(
+    map: &map::MapData,
+    regions: &std::collections::BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
+    heightmap: &content_reader_image::IndexedImage,
+    states: &std::collections::BTreeMap<u32, content_reader_states::states::StateDefinition>,
+    adjacencies: &[content_reader_map::adjacencies::Adjacency],
+    width: f32,
+) -> io::Result<(Vec<StraitVertex>, borders::BorderMeshes)> {
+    let heights = HeightField { width: heightmap.width, height: heightmap.height, values: &heightmap.indices };
+    let topology = Topology::new(map, states, regions, adjacencies)?;
+    let straits = strait_quads(adjacencies, map, &|province| !topology.is_water(province))?;
+    let provinces = ProvinceMap { width: map.width, height: map.height, ids: &map.province_ids };
+    let meshes = borders::build(&provinces, &|a, b| topology.trace_class(a, b), &|province| topology.is_water(province), &heights, width)?;
+    Ok((straits, meshes))
+}
+
 fn load_sprawl(
     layers: &content_reader_layers::ResolvedLayers,
     decode: content_reader_image::native::Decode,
@@ -677,7 +693,7 @@ pub struct Still {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MadeBy {
+pub(crate) enum MadeBy {
     Today,
     Left,
     Layer(u64),
@@ -793,7 +809,7 @@ impl DumpOverlay<'_> {
         Ok(count)
     }
 
-    pub fn refuse_settlement(&mut self, retries: Vec<Retry>) {
+    pub(crate) fn refuse_settlement(&mut self, retries: Vec<Retry>) {
         self.settlement_warnings = retries.iter().map(Retry::warning).collect();
     }
 
@@ -915,7 +931,7 @@ pub trait IconHost {
     ) -> viewer_map_icons::occupation_icons::PreparedOccupationIcons;
 }
 
-pub struct LaidIcons {
+pub(crate) struct LaidIcons {
     pub(crate) resource_icons: viewer_map_icons::resource_icons::PreparedResourceIcons,
     pub(crate) occupation_icons: viewer_map_icons::occupation_icons::PreparedOccupationIcons,
     pub(crate) resource_icons_by: MadeBy,
@@ -934,16 +950,16 @@ impl Default for LaidIcons {
 }
 
 impl LaidIcons {
-    pub fn resource_icons_by(&self) -> MadeBy {
+    pub(crate) fn resource_icons_by(&self) -> MadeBy {
         self.resource_icons_by
     }
 
-    pub fn occupation_icons_by(&self) -> MadeBy {
+    pub(crate) fn occupation_icons_by(&self) -> MadeBy {
         self.occupation_icons_by
     }
 
     #[expect(clippy::too_many_arguments, reason = "the camera, view and layer product")]
-    pub fn replace_resource_icons(
+    pub(crate) fn replace_resource_icons(
         &mut self,
         hour: &impl IconHost,
         camera: Camera,
@@ -958,7 +974,7 @@ impl LaidIcons {
     }
 
     #[expect(clippy::too_many_arguments, reason = "the camera, viewing country, mode and layer product")]
-    pub fn replace_occupation_icons(
+    pub(crate) fn replace_occupation_icons(
         &mut self,
         hour: &impl IconHost,
         camera: Camera,
@@ -1489,23 +1505,6 @@ impl PreparedOverlay {
         )
     }
 
-    pub fn resource_icons_by(&self) -> MadeBy {
-        self.laid_icons.resource_icons_by()
-    }
-
-    pub fn occupation_icons_by(&self) -> MadeBy {
-        self.laid_icons.occupation_icons_by()
-    }
-
-    pub fn replace_resource_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, icons: &viewer_map_icons::resource_icons::HourIcons, version: u64) {
-        self.laid_icons.replace_resource_icons(hour, camera, viewport, ui_scale, self.counter_view.visibility, icons, version);
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the camera, the viewing country and the layer's product")]
-    pub fn replace_occupation_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, country: u32, marks: &viewer_map_icons::occupation_icons::Marks, version: u64) {
-        self.laid_icons.replace_occupation_icons(hour, camera, viewport, ui_scale, self.counter_view.occupation, country, marks, version);
-    }
-
     pub(crate) fn counter_view(&self) -> &CounterView {
         &self.counter_view
     }
@@ -1634,7 +1633,7 @@ impl Content {
         self.audio.get().as_ref()
     }
 
-    pub fn deferred_audio_content(
+    pub(crate) fn deferred_audio_content(
         &self,
     ) -> Option<Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>> {
         Some(Arc::clone(&self.audio_content))
@@ -1805,7 +1804,8 @@ impl Document {
                         *resolved.borrow_mut() = Arc::clone(&current);
                     }
                     let settles = mounts < MOUNTS_PER_LOAD;
-                    let _generation = if settles { current.layers.enter_load() } else { current.layers.enter_load_as_it_stands() };
+                    let mut loading = current.as_ref().clone();
+                    let _load = if settles { loading.layers.enter_load() } else { loading.layers.enter_load_as_it_stands() };
                     let options = &if settles { options.clone() } else { ResolveOptions { cache_dir: std::path::PathBuf::new(), ..options.clone() } };
                     let _stage = viewer_runtime::load_record::stage("document");
                     let document = Self::load_shared_once(
@@ -1814,7 +1814,7 @@ impl Document {
                         allow_unverified,
                         initial,
                         opening,
-                        Arc::clone(&current),
+                        Arc::new(loading),
                         visual_mods,
                         texture_quality,
                         visual_fallback,
@@ -2058,7 +2058,6 @@ impl Document {
             let settings = content_reader_settings::settings::read_keys(&options.user_dir)?;
             let decode = settings.texture_decode();
             let map_cache = crate::derived_cache::MapCache::new(
-                &options.cache_dir,
                 &content.layers,
                 &game_version,
                 &recorded_language,
@@ -2089,7 +2088,7 @@ impl Document {
                     let (map, regions) = map_and_regions?;
                     product_loader
                         .reads
-                        .operand_bytes(b"cached/map", &map_cache.recorded_key().0);
+                        .operand_bytes(b"cached/map", map_cache.recorded_key().bytes());
                     Ok(((Arc::new(map), regions), terrain?, Arc::new(defines?)))
                 })?;
             for reason in &terrain.skipped {
@@ -2631,7 +2630,7 @@ impl Document {
                     })?;
                     product_loader
                         .reads
-                        .operand_bytes(b"cached/movement", &map_cache.recorded_key().0);
+                        .operand_bytes(b"cached/movement", map_cache.recorded_key().bytes());
                     let movement_defines =
                         content_reader_map::movement::MovementDefines::read(defines)?;
                     Ok(std::sync::Mutex::new(Some(
@@ -2735,7 +2734,7 @@ impl Document {
                 })
             };
             let h_borders = {
-                let (map, regions) = (&*map, &*regions);
+                let (map, regions) = (&map, &regions);
                 let map_cache = &map_cache;
                 let h_bitmaps = h_bitmaps.clone();
                 let h_borders_in = h_borders_in.clone();
@@ -2745,34 +2744,19 @@ impl Document {
                     let started = Instant::now();
                     let (straits, border_meshes) =
                         map_cache.borders(map_defines.border_width, || {
-                            let heights = HeightField {
-                                width: heightmap.width,
-                                height: heightmap.height,
-                                values: &heightmap.indices,
-                            };
                             let (_, (states, _), adjacencies) = h_borders_in.read()?;
-                            let topology =
-                                Topology::new(map, states.definitions(), regions, &adjacencies)?;
-                            let straits = strait_quads(&adjacencies, map, &|province| {
-                                !topology.is_water(province)
-                            })?;
-                            let border_meshes = borders::build(
-                                &ProvinceMap {
-                                    width: map.width,
-                                    height: map.height,
-                                    ids: &map.province_ids,
-                                },
-                                &|a, b| topology.trace_class(a, b),
-                                &|province| topology.is_water(province),
-                                &heights,
-                                map_defines.border_width,
-                            )?;
-                            Ok((straits, border_meshes))
+                            trace_borders(map, regions, heightmap, states.definitions(), &adjacencies, map_defines.border_width)
                         })?;
                     let border_width = map_defines.border_width;
-                    let border_meshes = if map_cache.dir().is_some() {
+                    let border_meshes = if map_cache.saves() {
+                        let (_, (states, _), adjacencies) = h_borders_in.read()?;
+                        let (definitions, adjacencies) = (states.definitions().clone(), adjacencies.clone());
+                        let (map, regions, heightmap) = (Arc::clone(map), Arc::clone(regions), Arc::clone(heightmap));
                         let reload_cache = map_cache.clone();
-                        border_meshes.with_reload(move || reload_cache.borders_from_disk(border_width))
+                        border_meshes.with_reload(move || {
+                            let traced = |_| trace_borders(&map, &regions, &heightmap, &definitions, &adjacencies, border_width).map(|(_, meshes)| meshes);
+                            reload_cache.borders_from_disk(border_width).or_else(traced)
+                        })
                     } else {
                         border_meshes
                     };
@@ -3814,11 +3798,6 @@ impl Document {
                 let _s = viewer_runtime::load_record::stage("rest.seal");
                 products.seal_bindings()?;
             }
-            {
-                let _s = viewer_runtime::load_record::stage("rest.admit");
-                let _validation = crate::perf_log::StartupSpan::new("generation_validation");
-                content.layers.end_load()?;
-            }
             let loading = content.layers.loading();
             if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {
                 let counts = serde_json::json!({
@@ -3826,6 +3805,11 @@ impl Document {
                     "graph": content.layers.content_counts(),
                 });
                 std::fs::write(path, serde_json::to_vec(&counts).map_err(io::Error::other)?)?;
+            }
+            {
+                let _s = viewer_runtime::load_record::stage("rest.admit");
+                let _validation = crate::perf_log::StartupSpan::new("generation_validation");
+                content.layers.end_load()?;
             }
             let content = Content {
                 scene: SceneContent {
@@ -4128,7 +4112,7 @@ impl OverlayAir {
 }
 
 impl OverlayTables {
-    pub fn warm_counter_flags(&self, assets: &counters::CounterAssets) {
+    pub(crate) fn warm_counter_flags(&self, assets: &counters::CounterAssets) {
         self.counters.warm_flags(assets);
     }
 
@@ -4170,7 +4154,7 @@ impl OverlayTables {
         &self.vision
     }
 
-    pub fn set_labels(&mut self, labels: &Arc<map_display_data::landscape::Labels>, ours: u32) -> bool {
+    pub(crate) fn set_labels(&mut self, labels: &Arc<map_display_data::landscape::Labels>, ours: u32) -> bool {
         if Arc::ptr_eq(&self.labels, labels) || ours != self.built_for.2 {
             return false;
         }
@@ -4178,7 +4162,7 @@ impl OverlayTables {
         true
     }
 
-    pub fn set_intel(&mut self, intel: &Arc<intel_icons::IntelIcons>) -> bool {
+    pub(crate) fn set_intel(&mut self, intel: &Arc<intel_icons::IntelIcons>) -> bool {
         if matches!(&self.intel, IntelPart::Made(held) if Arc::ptr_eq(held, intel)) || intel.built_for.is_some_and(|(_, _, ours)| ours != self.built_for.2) {
             return false;
         }
@@ -4253,7 +4237,7 @@ impl<'a> Hour<'a> {
         self.air_ranges_from(self.frame, viewer, selected)
     }
 
-    pub fn air_ranges_from(
+    pub(crate) fn air_ranges_from(
         &self,
         frame: &DecodedFrame,
         viewer: u32,
@@ -4340,7 +4324,7 @@ impl<'a> Hour<'a> {
         self.product_hour.labels(ours)
     }
 
-    pub fn rail_product(&self) -> io::Result<Arc<map_products::landscape::RailProduct>> {
+    pub(crate) fn rail_product(&self) -> io::Result<Arc<map_products::landscape::RailProduct>> {
         self.product_hour
             .rails(self.rail_geometry.try_load()?, self.bridges.try_load()?)
     }
@@ -4478,7 +4462,7 @@ impl<'a> Hour<'a> {
         )
     }
 
-    pub fn orders_and_convoys(
+    pub(crate) fn orders_and_convoys(
         &self,
         perspective: &perspective::Choice,
         show_allied: bool,
@@ -4489,7 +4473,7 @@ impl<'a> Hour<'a> {
         self.orders_and_convoys_with(perspective, show_allied, false, false)
     }
 
-    pub fn orders_and_convoys_with(
+    pub(crate) fn orders_and_convoys_with(
         &self,
         perspective: &perspective::Choice,
         show_allied: bool,
@@ -4567,7 +4551,7 @@ impl<'a> Hour<'a> {
         self.air_orders_from(self.frame, viewer, selected, selected_wings)
     }
 
-    pub fn air_orders_from(
+    pub(crate) fn air_orders_from(
         &self,
         frame: &DecodedFrame,
         viewer: u32,
@@ -4736,7 +4720,7 @@ impl<'a> Hour<'a> {
         )
     }
 
-    pub fn prepare_unit_models(
+    pub(crate) fn prepare_unit_models(
         &self,
         perspective: &perspective::Choice,
     ) -> io::Result<viewer_unit_models::unit_models::PreparedModels> {
@@ -4746,7 +4730,7 @@ impl<'a> Hour<'a> {
         })
     }
 
-    pub fn prepare_unit_models_without_land(
+    pub(crate) fn prepare_unit_models_without_land(
         &self,
         perspective: &perspective::Choice,
         naval: bool,
@@ -5059,7 +5043,7 @@ impl<'a> Hour<'a> {
         }
     }
 
-    pub fn hour_tables(
+    pub(crate) fn hour_tables(
         &self,
         perspective: &perspective::Choice,
         engaged: Option<&crate::engaged_index::EngagedIndex>,
@@ -5073,7 +5057,7 @@ impl<'a> Hour<'a> {
         raids::icons(&self.icons.raids, self.frame, ours, &paths)
     }
 
-    pub fn hour_tables_with_raids(
+    pub(crate) fn hour_tables_with_raids(
         &self,
         perspective: &perspective::Choice,
         raids: Arc<raids::RaidIcons>,
@@ -5085,7 +5069,7 @@ impl<'a> Hour<'a> {
         self.hour_tables_layered(perspective, raids, engaged, left_out, false, spans, radar)
     }
 
-    pub fn hour_tables_layered(
+    pub(crate) fn hour_tables_layered(
         &self,
         perspective: &perspective::Choice,
         raids: Arc<raids::RaidIcons>,

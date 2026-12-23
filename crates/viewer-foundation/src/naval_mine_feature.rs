@@ -1,7 +1,7 @@
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
 
-pub const FEATURE: u32 = 1 << 4;
+pub(crate) const FEATURE: u32 = 1 << 4;
 
 pub fn enabled(frame: &DecodedFrame) -> Result<bool, String> {
     match frame.complete::<tables::SimulationFeatures>() {

@@ -5,7 +5,7 @@ use replay_data::{rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
 use std::io;
 
-pub struct NavalSides;
+pub(crate) struct NavalSides;
 
 impl engaged::Sides for NavalSides {
     fn tables(&self) -> &'static [TableId] {

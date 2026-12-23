@@ -876,11 +876,6 @@ pub unsafe fn release() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
-    CONSERVATION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .examples
-        .fill(None);
 }
 #[inline(always)]
 #[expect(clippy::too_many_arguments, reason = "one power change records every field of its row")]
@@ -3157,74 +3152,6 @@ pub fn decision_hook_calls() -> impl serde::Serialize {
     ].into_iter())
 }
 
-
-
-
-
-#[derive(Clone, Copy)]
-struct ConservationExample {
-    country: u32,
-    hour: i32,
-    currency: PowerCurrency,
-    amount: i128,
-}
-#[derive(Clone, Copy, Default)]
-struct Conservation {
-    counts: [u64; 2],
-    amounts: [i128; 2],
-    absolute_amounts: [u128; 2],
-    examples: [Option<ConservationExample>; 16],
-}
-static CONSERVATION: Mutex<Conservation> = Mutex::new(Conservation {
-    counts: [0; 2],
-    amounts: [0; 2],
-    absolute_amounts: [0; 2],
-    examples: [None; 16],
-});
-pub(crate) fn mismatch(country: u32, hour: i32, currency: PowerCurrency, amount: i128) {
-    let mut metrics = CONSERVATION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let index = currency as usize;
-    metrics.counts[index] += 1;
-    metrics.amounts[index] += amount;
-    metrics.absolute_amounts[index] += amount.unsigned_abs();
-    if metrics
-        .examples
-        .iter()
-        .flatten()
-        .filter(|example| example.currency == currency)
-        .count()
-        < 8
-        && let Some(example) = metrics
-            .examples
-            .iter_mut()
-            .find(|example| example.is_none())
-    {
-        *example = Some(ConservationExample {
-            country,
-            hour,
-            currency,
-            amount,
-        });
-    }
-}
-pub fn conservation_status() -> impl serde::Serialize {
-    use crate::status::{DebugValue, DisplayValue, sequence, status};
-    let metrics = *CONSERVATION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    status!({
-        "pp_mismatches": metrics.counts[0], "cp_mismatches": metrics.counts[1],
-        "pp_amount_raw": DisplayValue(metrics.amounts[0]), "cp_amount_raw": DisplayValue(metrics.amounts[1]),
-        "pp_absolute_amount_raw": DisplayValue(metrics.absolute_amounts[0]), "cp_absolute_amount_raw": DisplayValue(metrics.absolute_amounts[1]),
-        "examples": sequence(metrics.examples.into_iter().flatten().map(|example| status!({
-            "country": example.country, "hour": example.hour,
-            "currency": DebugValue(example.currency), "amount_raw": DisplayValue(example.amount),
-        }))),
-    })
-}
-
 pub struct Hooks {
     entries: Vec<Hook>,
     taps: Vec<Tap>,
@@ -3238,13 +3165,6 @@ impl Hooks {
         RUNTIME_ENABLED.store(runtime_enabled, Ordering::Relaxed);
         if !runtime_enabled {
             let _ = UNHOOKED.set("politics_capture disabled by attach config".into());
-            return Self {
-                entries: Vec::new(),
-                taps: Vec::new(),
-            };
-        }
-        if !cfg!(feature = "politics_capture") {
-            let _ = UNHOOKED.set("politics_capture feature disabled".into());
             return Self {
                 entries: Vec::new(),
                 taps: Vec::new(),
@@ -3366,13 +3286,13 @@ impl Hooks {
     }
 }
 
-pub fn short_handoff() {
+pub(crate) fn short_handoff() {
     COUNTERS[6].fetch_add(1, Ordering::Relaxed);
 }
-pub fn daily_failure() {
+pub(crate) fn daily_failure() {
     COUNTERS[7].fetch_add(1, Ordering::Relaxed);
 }
-pub fn government_mismatch() {
+pub(crate) fn government_mismatch() {
     COUNTERS[5].fetch_add(1, Ordering::Relaxed);
 }
 
@@ -3437,24 +3357,6 @@ pub fn stage_fixture(events: &[Event], memory: &impl Memory) -> (Drained, Vec<Ev
     let drain = drain_from(&log, &mut output, &mut bytes).unwrap();
     bytes.truncate(drain.bytes);
     (drain, output, bytes)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn fixture_identities(receiver: usize, kind: usize) -> (Identity, Identity) {
-    match kind {
-        0..=3 => (
-            relation_identity_with(&memory(), receiver),
-            relation_identity(receiver),
-        ),
-        4..=5 => (
-            mio_identity_with(&memory(), receiver),
-            mio_identity(receiver),
-        ),
-        _ => (
-            upkeep_identity_with(&memory(), receiver),
-            upkeep_identity(receiver),
-        ),
-    }
 }
 
 #[cfg(test)]

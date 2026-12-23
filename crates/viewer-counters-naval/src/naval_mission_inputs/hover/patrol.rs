@@ -117,7 +117,7 @@ pub fn combined_detection(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
     ))
 }
 
-pub fn carrier_fraction(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
+pub(crate) fn carrier_fraction(hour: &Hour<'_>, handle: u64) -> Fact<i64> {
     let models = whole_rows::<tables::ShipModels>(hour.frame)?;
     let mut sum = 0_i64;
     for ship in hour.ships(handle)? {

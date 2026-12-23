@@ -16,14 +16,14 @@ pub const NONE: &str = "No War Goals";
 pub const WAR_UNREAD: &str = "Whether the two countries are at war was not recorded";
 pub const COST_NOT_RECORDED: &str = "The justification cost was not recorded";
 pub const PROGRESS_UNREAD: &str = "Justification progress was not recorded";
-pub const PAUSE_UNREAD: &str = "Whether the justification is paused was not recorded";
-pub const NEVER_EXPIRES: &str = "Never expires";
-pub const NO_COMPLETION_DATE: &str = "No completion date";
+pub(crate) const PAUSE_UNREAD: &str = "Whether the justification is paused was not recorded";
+pub(crate) const NEVER_EXPIRES: &str = "Never expires";
+pub(crate) const NO_COMPLETION_DATE: &str = "No completion date";
 
-pub const HELD_SECTION: &str = "held";
-pub const JUSTIFYING_SECTION: &str = "justifying";
-pub const USED_SECTION: &str = "used";
-pub const EXPIRED_SECTION: &str = "expired";
+pub(crate) const HELD_SECTION: &str = "held";
+pub(crate) const JUSTIFYING_SECTION: &str = "justifying";
+pub(crate) const USED_SECTION: &str = "used";
+pub(crate) const EXPIRED_SECTION: &str = "expired";
 
 fn section_of(shown: GoalState) -> (u8, &'static str, &'static str) {
     match shown {

@@ -111,9 +111,9 @@ fn name_key(
         .unwrap_or_else(|| base.to_owned())
 }
 
-pub type DecisionNameKeys = std::collections::HashMap<[String; 4], String>;
+pub(crate) type DecisionNameKeys = std::collections::HashMap<[String; 4], String>;
 
-pub fn decision_name_key_at<'f>(
+pub(crate) fn decision_name_key_at<'f>(
     frame: impl Into<HourFrame<'f>>,
     recorded: &crate::scope::RecordedScopes<'_>,
     localisation: &Localisation,

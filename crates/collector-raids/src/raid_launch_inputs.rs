@@ -50,10 +50,6 @@ impl Capacities {
         raise(&mut self.reservations, rows(words, 1));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn holds_reservations(&self, words: usize) -> bool {
-        self.reservations >= words
-    }
 }
 
 impl Capacities {

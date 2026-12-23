@@ -123,3 +123,22 @@ fn a_picture_of_the_map_names_the_city_sprawl_it_could_not_read_and_says_nothing
     assert!(matches!(&unread[..], [only] if only.contains("map/default.map")), "one warning names the file that is no bitmap: {unread:#?}");
     assert_eq!(undrawn_city_sprawl("city-sprawl-read", "map/trees.bmp"), [""; 0], "the same picture with a bitmap there has no such warning");
 }
+
+#[test]
+fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_whole_map() {
+    let session = common::map::Session::new("map-film");
+    let recording = session.folder.join("map.battleplan");
+    let game = common::map::world(&recording);
+    let profile = session.profile(&game);
+    let film = |name: &str, camera: &[&str]| {
+        let out = session.folder.join(name);
+        let film = ["export", recording.to_str().unwrap(), "--target", "map", "--from", "0", "--to", "1", "--fps", "10", "--speed", "1", "--size", "320x180", "--date-stamp", "off", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
+        session.ok(&[&film[..], camera].concat());
+        std::fs::read(&out).unwrap()
+    };
+    let fixed = film("fixed.gif", &["--camera", "16,16,60"]);
+    assert!(fixed != film("whole.gif", &["--camera", "32,32,120"]), "the camera decides what the film shows");
+    let scripted = film("scripted.gif", &["--framing", "0:16,16,60"]);
+    assert!(fixed == scripted, "one framing is a camera that stands still, from the first frame on");
+    assert!(scripted == film("scripted-crop.gif", &["--framing", "0:16,16,60", "--crop", "0.25,0.25,0.5,0.5"]), "a crop belongs to a fixed camera and does not move a scripted one in its first frame");
+}

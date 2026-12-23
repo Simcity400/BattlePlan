@@ -21,8 +21,8 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
 
 pub const RATIO: OptionSpec = views::chart::RATIO;
 
-pub const NO_AIR_ACTIVITY: &str = "No Air Activity";
-pub const REGION_HEAD: &str = "Region";
+pub(crate) const NO_AIR_ACTIVITY: &str = "No Air Activity";
+pub(crate) const REGION_HEAD: &str = "Region";
 pub const READS: &[Read] = &[
     Read { dataset: &STATISTICS, params: &[] },
     LABELS,

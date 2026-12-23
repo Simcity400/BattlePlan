@@ -149,7 +149,7 @@ impl Mounted {
     }
 }
 
-pub(crate) struct Content {
+pub struct Content {
     pack: FactSlice,
     unread: Mutex<BTreeSet<String>>,
     identity: Identity,

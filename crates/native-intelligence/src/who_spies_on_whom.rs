@@ -34,7 +34,7 @@ fn pairs(options: &Options, state: &State, population: &Population, _: &Beside<'
     widget_models::bars::project_population(&bind(), &chosen(options, state), population, hour).map_err(views::not_built)
 }
 
-pub static PAIRS_VIEW: View = View {
+pub(crate) static PAIRS_VIEW: View = View {
     kind: "who-spies-on-whom",
     view: "pairs",
     title: "Who Spies On Whom",

@@ -12,13 +12,13 @@ use crate::losses_months::{ABSENT, LOSSES_MONTHS};
 
 pub const PROMPT: &str = "Choose a country to see its army losses.";
 
-pub const MANPOWER_STACK: OptionSpec = OptionSpec {
+pub(crate) const MANPOWER_STACK: OptionSpec = OptionSpec {
     name: STACK.name,
     label: "Stack",
     kind: OptionKind::Choice { choices: &[("source", "By Cause"), ("army-group", "By Army Group")], default: "source" },
 };
 
-pub const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
+pub(crate) const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
 const WINDOW: OptionSpec = views::chart::WINDOW;
 const COLUMNS: OptionSpec = views::chart::COLUMNS;
 
@@ -57,7 +57,7 @@ pub const LEDGER: OptionSpec = OptionSpec {
     },
 };
 
-pub const EQUIPMENT_STACK: OptionSpec = OptionSpec {
+pub(crate) const EQUIPMENT_STACK: OptionSpec = OptionSpec {
     name: EQUIPMENT_STACK_PARAM.name,
     label: "Stack",
     kind: OptionKind::Choice { choices: &[("type", "By Equipment Type"), ("army-group", "By Army Group")], default: "type" },

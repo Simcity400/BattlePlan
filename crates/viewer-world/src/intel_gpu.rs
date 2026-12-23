@@ -68,7 +68,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-pub struct IntelGpu {
+pub(crate) struct IntelGpu {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     params_buf: wgpu::Buffer,
@@ -84,7 +84,7 @@ pub struct IntelGpu {
     padded: Vec<u8>,
 }
 
-fn params_bytes(words: [u32; 8]) -> [u8; 32] {
+pub(crate) fn params_bytes(words: [u32; 8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     for (dst, word) in out.chunks_exact_mut(4).zip(words) {
         dst.copy_from_slice(&word.to_le_bytes());

@@ -90,7 +90,7 @@ impl Orders {
             + self.successors.allocated_bytes()
             + self.parts_allocated_bytes()
     }
-    pub fn parts_allocated_bytes(&self) -> usize {
+    pub(crate) fn parts_allocated_bytes(&self) -> usize {
         self.parts
             .iter()
             .flatten()

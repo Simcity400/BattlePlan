@@ -4,7 +4,7 @@ pub const VTABLE_RVA: Rva = Rva(0x2a4ba28);
 pub const PERSISTENT_SUBOBJECT: usize = 0x18;
 pub const PERSISTENT_VTABLE_RVA: Rva = Rva(0x2a4ba60);
 #[cfg(test)]
-pub const GROUPS_DATA: usize = 0x20;
+pub(crate) const GROUPS_DATA: usize = 0x20;
 pub const GROUPS_COUNT: usize = 0x2c;
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::{Buffer, Outcome}};

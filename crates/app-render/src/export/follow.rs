@@ -20,8 +20,8 @@ pub const TABLES: [TableId; 8] = [
 ];
 
 pub const NO_COUNTRY: &str = app_state::export::CHOOSE_A_COUNTRY;
-pub const NEVER_SEEN: &str = "The followed target is not in the recording anywhere in this range";
-pub const NO_PROVINCES: &str = "The map's province links did not load, so Follow cannot frame its target";
+pub(crate) const NEVER_SEEN: &str = "The followed target is not in the recording anywhere in this range";
+pub(crate) const NO_PROVINCES: &str = "The map's province links did not load, so Follow cannot frame its target";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Followed {
@@ -172,8 +172,8 @@ pub fn followed(frames: &Frames, branch: u64, hours: &[i32], camera: &CameraSpec
     Ok(Followed { targets: held.targets, held: stretches, fronts })
 }
 
-pub const UNIT_TABLES: [TableId; 7] = [TableId::CountryLinks, TableId::Countries, TableId::Divisions, TableId::DivisionStatus, TableId::OrdersGroups, TableId::UnitLeaders, TableId::Characters];
-pub const UNIT_SAMPLES: i32 = 160;
+pub(crate) const UNIT_TABLES: [TableId; 7] = [TableId::CountryLinks, TableId::Countries, TableId::Divisions, TableId::DivisionStatus, TableId::OrdersGroups, TableId::UnitLeaders, TableId::Characters];
+pub(crate) const UNIT_SAMPLES: i32 = 160;
 
 fn text(name: &replay_data::rows::Recorded<Option<Vec<u8>>>) -> Option<String> {
     match name {
@@ -182,7 +182,7 @@ fn text(name: &replay_data::rows::Recorded<Option<Vec<u8>>>) -> Option<String> {
     }
 }
 
-pub fn unit_hours(from: i32, to: i32) -> Vec<i32> {
+pub(crate) fn unit_hours(from: i32, to: i32) -> Vec<i32> {
     let step = ((to - from) / UNIT_SAMPLES).max(1);
     let mut hours: Vec<i32> = (from..to).step_by(step as usize).collect();
     hours.push(to);

@@ -35,7 +35,7 @@ use viewer_native_gui::native_text::COLOR;
 use viewer_native_gui::native_windows::NativeWindows;
 use viewer_gpu::province_schedule::{Schedule, Update};
 
-pub const MISSION_SPRITES: [(u32, &str); 8] = [
+pub(crate) const MISSION_SPRITES: [(u32, &str); 8] = [
     (1, "GFX_mapicon_naval_mission_patrol"),
     (2, "GFX_mapicon_naval_mission_strike_force"),
     (3, "GFX_mapicon_naval_mission_convoy_raid"),
@@ -48,8 +48,8 @@ pub const MISSION_SPRITES: [(u32, &str); 8] = [
 
 const UNCOUNTED: [u32; 3] = [0, 8, 10];
 
-pub const MISSION_ENTRY_WINDOW: &str = "naval_mission_mapicon_entry";
-pub const MISSION_WINDOW: &str = "naval_mission_mapicon";
+pub(crate) const MISSION_ENTRY_WINDOW: &str = "naval_mission_mapicon_entry";
+pub(crate) const MISSION_WINDOW: &str = "naval_mission_mapicon";
 const CONTENT_WINDOW: &str = "content";
 const MISSIONS_LIST: &str = "missions_list";
 
@@ -66,7 +66,7 @@ const PRIDE_SHIP_UNRECORDED: &str = "a registered task force's country has no re
      the fleet";
 const PRIDE_SHIPS_INCOMPLETE: &str =
     "the pride of the fleet is absent from an incomplete Ships census";
-pub const ENGAGEMENT_UNKNOWN: &str =
+pub(crate) const ENGAGEMENT_UNKNOWN: &str =
     "a registered task force has no TaskForceCounterInputs engagement rule";
 
 const PRIDE: &str = "its pride marker";
@@ -941,7 +941,7 @@ impl MissionView {
         }
     }
 
-    pub fn take_grid_held(&mut self) -> Vec<(SlotId, Vec<Held>)> {
+    pub(crate) fn take_grid_held(&mut self) -> Vec<(SlotId, Vec<Held>)> {
         self.icons
             .iter_mut()
             .filter_map(|(&slot, icon)| {
@@ -950,7 +950,7 @@ impl MissionView {
             .collect()
     }
 
-    pub fn take_unsettled(&mut self) -> Vec<(MissionWindow, String)> {
+    pub(crate) fn take_unsettled(&mut self) -> Vec<(MissionWindow, String)> {
         std::mem::take(&mut self.unsettled)
     }
 

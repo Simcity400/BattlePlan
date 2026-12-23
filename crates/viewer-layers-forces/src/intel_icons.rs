@@ -204,7 +204,7 @@ impl Icons {
         self.icons.as_ref().map(|installed| (&*installed.shown.0, installed.shown.1))
     }
 
-    pub fn landed_icons(&self) -> Option<viewer_runtime::landed::Landed<Arc<IntelIcons>>> {
+    pub(crate) fn landed_icons(&self) -> Option<viewer_runtime::landed::Landed<Arc<IntelIcons>>> {
         self.icons.as_ref().map(|installed| installed.shown.0.clone())
     }
 

@@ -20,7 +20,7 @@ pub const PEAK: &str = "Peak";
 pub const SHIPS_AT: &str = "Ships At";
 pub const OWN: &str = "Own";
 pub const SEPARATOR: &str = " · ";
-pub const VERSUS: &str = " : ";
+pub(crate) const VERSUS: &str = " : ";
 
 static WHOLE: Format = Format::Integer;
 
@@ -44,7 +44,7 @@ pub fn leading(score: &Score) -> Option<(&'static str, String)> {
     Some((side, widget_core::format::format_share_ratio(share.numerator(), share.denominator()).ok()?))
 }
 
-pub fn state_and_share(state: &str, score: &Score) -> Option<String> {
+pub(crate) fn state_and_share(state: &str, score: &Score) -> Option<String> {
     let (side, share) = leading(score)?;
     Some(if state == side { format!("{state}{SEPARATOR}{SHARE} {share}") } else { format!("{state}{SEPARATOR}{side} {share}") })
 }

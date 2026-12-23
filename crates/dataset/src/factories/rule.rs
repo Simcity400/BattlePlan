@@ -37,7 +37,7 @@ pub fn kept(group: Group) -> Result<i64, Unknown> {
     kept.checked_sub(sum([read(group.to_overlord), read(group.to_others)])?).ok_or(Unknown::NotWhole)
 }
 
-pub fn civilian_available(civilian: Group, withheld: [Option<i64>; 5]) -> Result<i64, Unknown> {
+pub(crate) fn civilian_available(civilian: Group, withheld: [Option<i64>; 5]) -> Result<i64, Unknown> {
     kept(civilian)?.checked_sub(sum(withheld.map(read))?).ok_or(Unknown::NotWhole)
 }
 

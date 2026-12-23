@@ -725,7 +725,7 @@ impl<'a, M: Memory> Reader<'a, M> {
         )
     }
 
-    pub fn timed_ideas_buffer(
+    pub(crate) fn timed_ideas_buffer(
         &self,
         country: u32,
         output: engine_native_memory::walk::Buffer<'_, TimedIdeaRow>,
@@ -856,7 +856,7 @@ fn timed_ideas_from_array(
     Ok(finish(len, unread_rows, bytes_len, required_bytes))
 }
 
-pub fn count_timed_ideas(memory: &impl Memory, base: usize, state: usize) -> TokenWalk {
+pub(crate) fn count_timed_ideas(memory: &impl Memory, base: usize, state: usize) -> TokenWalk {
     walk_timed_ideas_buffer(memory, base, state, engine_native_memory::walk::Buffer::Count, engine_native_memory::walk::Buffer::Count)
 }
 
@@ -876,7 +876,7 @@ pub fn walk_timed_ideas(
     )
 }
 
-pub fn walk_timed_ideas_buffer(
+pub(crate) fn walk_timed_ideas_buffer(
     memory: &impl Memory,
     base: usize,
     state: usize,

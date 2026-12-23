@@ -2,17 +2,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub type Identity = (u32, u32);
 
-pub const OBSERVATION_RECORDED: u8 = 0;
-pub const OBSERVATION_NOT_RECORDED: u8 = 1;
-pub const OBSERVATION_UNKNOWN: u8 = 2;
-pub const CHANGE_TRANSFER: u8 = 0;
-pub const CHANGE_NEW_SUBJECT: u8 = 1;
-pub const CHANGE_GOVERNMENT: u8 = 2;
-pub const CHANGE_RELEASED: u8 = 3;
-pub const COMPARISON_WAITING: u8 = 0;
-pub const COMPARISON_COMPARED: u8 = 1;
-pub const COMPARISON_NO_BEFORE: u8 = 2;
-pub const COMPARISON_OVERLAPPED: u8 = 3;
+pub(crate) const OBSERVATION_RECORDED: u8 = 0;
+pub(crate) const OBSERVATION_NOT_RECORDED: u8 = 1;
+pub(crate) const CHANGE_TRANSFER: u8 = 0;
+pub(crate) const CHANGE_NEW_SUBJECT: u8 = 1;
+pub(crate) const CHANGE_GOVERNMENT: u8 = 2;
+pub(crate) const CHANGE_RELEASED: u8 = 3;
+pub(crate) const COMPARISON_COMPARED: u8 = 1;
+pub(crate) const COMPARISON_NO_BEFORE: u8 = 2;
+pub(crate) const COMPARISON_OVERLAPPED: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeaceDates {
@@ -264,7 +262,7 @@ fn raw_country(joins: &dyn Joins, raw: u32, hour: i32) -> Option<PeaceTransferCo
     joins.raw(raw, hour).map(|((slot, id), tag)| PeaceTransferCountry { slot, country_id: id, tag: tag.to_owned(), hour })
 }
 
-pub fn deal_hour(deal: &PeaceDeal) -> i32 {
+pub(crate) fn deal_hour(deal: &PeaceDeal) -> i32 {
     if let Some(captured) = &deal.captured {
         return captured.hour;
     }
@@ -272,7 +270,7 @@ pub fn deal_hour(deal: &PeaceDeal) -> i32 {
     deal.items.iter().fold(base, |hour, item| hour.max(item.dates.after_hour))
 }
 
-pub fn deal_known_at(deal: &PeaceDeal) -> i32 {
+pub(crate) fn deal_known_at(deal: &PeaceDeal) -> i32 {
     let hour = deal_hour(deal).max(deal.capture_observed_hour.unwrap_or(i32::MIN));
     match (&deal.captured, deal.end_hour) {
         (Some(captured), _) => hour.max(captured.publication_hour),

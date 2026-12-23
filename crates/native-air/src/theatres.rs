@@ -27,7 +27,7 @@ pub static THEATRES: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while AirTheatres is not complete; a theatre whose name is blank or not text is not named",
 };
 
-pub static THEATRE_REGIONS: Descriptor = Descriptor {
+pub(crate) static THEATRE_REGIONS: Descriptor = Descriptor {
     name: "air.theatre-regions",
     version: 1,
     title: "Strategic regions of the air theatres",
@@ -40,7 +40,7 @@ pub static THEATRE_REGIONS: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while AirTheatreGroups or AirTheatreMembers is not complete, while AirWings is not complete and a theatre holds a wing, or while a member's group or wing is not recorded",
 };
 
-pub static THEATRES_DATASET: Dataset = Dataset {
+pub(crate) static THEATRES_DATASET: Dataset = Dataset {
     descriptor: &THEATRES,
     inputs: &[Input { table: TableId::AirTheatres, columns: &["name"], keyed: false }],
     stored: Stored::Nothing,
@@ -49,7 +49,7 @@ pub static THEATRES_DATASET: Dataset = Dataset {
     open: |_, _| Box::new(Theatres::new()),
 };
 
-pub static REGIONS_DATASET: Dataset = Dataset {
+pub(crate) static REGIONS_DATASET: Dataset = Dataset {
     descriptor: &THEATRE_REGIONS,
     inputs: &[
         Input { table: TableId::AirTheatreGroups, columns: &["theatre"], keyed: false },
@@ -62,14 +62,14 @@ pub static REGIONS_DATASET: Dataset = Dataset {
     open: |_, _| Box::new(TheatreRegions::new()),
 };
 
-pub static THEATRE_CHOICES: Choices = Choices { dataset: &THEATRES, key: "", label: "name", art: None, group: None, choose: "Choose Air Theatres", find: "Find An Air Theatre", every: None, unset: Unset::Every };
+pub(crate) static THEATRE_CHOICES: Choices = Choices { dataset: &THEATRES, key: "", label: "name", art: None, group: None, choose: "Choose Air Theatres", find: "Find An Air Theatre", every: None, unset: Unset::Every };
 
-pub const THEATRES_OPTION: OptionSpec = OptionSpec { name: "theatres", label: "Air Theatres", kind: OptionKind::Rows(&THEATRE_CHOICES) };
+pub(crate) const THEATRES_OPTION: OptionSpec = OptionSpec { name: "theatres", label: "Air Theatres", kind: OptionKind::Rows(&THEATRE_CHOICES) };
 
 const UNNAMED: &str = "The air theatre's name is not recorded";
 const NO_THEATRE_REGIONS: &str = "This view reads no regions of the air theatres (air.theatre-regions).";
 
-pub fn regions_of_chosen(options: &Options, beside: &Beside<'_>) -> Result<Option<BTreeSet<u32>>, widget_data::missing::Missing> {
+pub(crate) fn regions_of_chosen(options: &Options, beside: &Beside<'_>) -> Result<Option<BTreeSet<u32>>, widget_data::missing::Missing> {
     let chosen: BTreeSet<u64> = options.rows(THEATRES_OPTION.name).iter().filter_map(|key| key.parse::<u64>().ok()).collect();
     if chosen.is_empty() {
         return Ok(None);
@@ -169,7 +169,7 @@ impl Fold for Theatres {
     }
 }
 
-pub struct TheatreRegions {
+pub(crate) struct TheatreRegions {
     shown: Shown<u128>,
     theatre_field: usize,
     region_field: usize,

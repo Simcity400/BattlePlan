@@ -158,9 +158,14 @@ impl Session {
         reply["result"].clone()
     }
 
-    pub fn start(&self, game: &synthetic_game::Built) {
+    pub fn profile(&self, game: &synthetic_game::Built) -> PathBuf {
         let profile = self.folder.join("profile");
         super::save_folders(&profile, &game.game_dir, &game.user_dir);
+        profile
+    }
+
+    pub fn start(&self, game: &synthetic_game::Built) {
+        let profile = self.profile(game);
         self.ok(&["session", "start", self.name, "--size", FRAME, "--scale", "1", "--idle", "30", "--from-profile", "--data", profile.to_str().unwrap()]);
     }
 

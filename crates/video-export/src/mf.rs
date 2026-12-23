@@ -618,7 +618,7 @@ enum MfCommand {
     Abort,
 }
 
-pub struct MfSink {
+pub(crate) struct MfSink {
     tx: Option<std::sync::mpsc::SyncSender<MfCommand>>,
     handle: Option<std::thread::JoinHandle<()>>,
     width: u32,

@@ -131,7 +131,7 @@ pub struct Groups {
 }
 
 pub const GROUP_NAME_MISSING: &str = "This unit group's name is not in this recording.";
-pub const SUPPORT_UNKNOWN: &str = "this sub-unit is not in this recording's content";
+pub(crate) const SUPPORT_UNKNOWN: &str = "this sub-unit is not in this recording's content";
 const UNIT_GROUP_NOT_RECORDED: &str = "Unit group not recorded";
 
 impl PartialEq for Groups {
