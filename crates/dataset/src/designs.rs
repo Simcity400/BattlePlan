@@ -97,6 +97,7 @@ fn suffixed(base: TextValue, suffix: &str) -> TextValue {
     }
 }
 
+#[derive(Default)]
 pub struct Changed {
     pub all: bool,
     pub variants: Vec<u64>,

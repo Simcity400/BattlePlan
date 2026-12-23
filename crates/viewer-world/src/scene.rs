@@ -3393,6 +3393,7 @@ impl Scene {
         submit_pending.finish();
         let _cost = replay_frame::cpu::scope("viewer", Some("render-submit"));
         shader_pipeline::gpu::stats::mark_window_thread();
+        let _waits = shader_pipeline::gpu::wait_for_builds(self.settled_builds);
         let mut timer = self.pass_timer.take();
         if timer.is_none() && viewer_gpu::gpu_passes::recorded() {
             PassTimer::unavailable();
@@ -3839,7 +3840,7 @@ impl Scene {
                 );
                 if !self.settled_builds && streams_materials {
                     if !pass.make_live_field_resident(device, queue, &mut model_uploads_left)? {
-                        arena.request_frame();
+                        arena.draw_waited(|| format!("textures of {}", residency_lap.trim_start_matches("poses_")));
                     }
                 } else {
                     pass.make_field_resident(device, queue)?;
@@ -5698,6 +5699,10 @@ impl Scene {
     pub fn track_paused_motion(&mut self, hour: Option<i32>) {
         self.interaction_hour = hour;
         self.arena.track_motion(hour.is_some());
+    }
+
+    pub fn waiting_draw(&self) -> Option<String> {
+        self.arena.waiting_draw()
     }
 
     pub fn needs_frame(&self) -> bool {

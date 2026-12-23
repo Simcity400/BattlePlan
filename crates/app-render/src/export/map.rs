@@ -314,7 +314,8 @@ impl Surface {
                     {
                         return Err(control.stopped(why));
                     }
-                    let rung = control.spent.time(super::Part::Waiting, || self.bell.wait());
+                    let draw_waits = waiting.iter().any(|item| matches!(item.on, video_plan::readiness::Wait::Draw { .. }));
+                    let rung = control.spent.time(super::Part::Waiting, || self.bell.wait()) && !draw_waits;
                     if quiet.turn(rung, waiting) {
                         return Err(control.stopped(format!("{MAP_STALLED}: {:?}", quiet.last)));
                     }

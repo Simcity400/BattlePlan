@@ -715,6 +715,7 @@ pub struct Viewer {
     full_paced_skips: u8,
     full_rendered: Option<FullRenderedKey>,
     overlay_painted_at: Option<viewer_gpu::icon_tracks::Head>,
+    overlay_owed: Option<String>,
     pub(crate) chrome_hidden: bool,
     pub(crate) exported: Option<(f64, video_plan::frame_plan::MotionIntent)>,
     overlay_lookups: Option<(usize, u64, u64)>,
@@ -1467,6 +1468,7 @@ impl Viewer {
             full_paced_skips: 0,
             full_rendered: None,
             overlay_painted_at: None,
+            overlay_owed: None,
             chrome_hidden: false,
             exported: None,
             overlay_lookups: None,
@@ -2336,6 +2338,7 @@ impl Viewer {
         self.overlay_placed_view = Some((placed_pixels, placed_ui_scale.to_bits()));
         self.overlay_fraction = None;
         self.overlay_unpainted = true;
+        (self.overlay_painted_at, self.overlay_owed) = (None, None);
         self.overlay_installed += 1;
         viewer_runtime::redraws::note("made.laid", 1);
     }
@@ -2346,7 +2349,7 @@ impl Viewer {
         self.overlay_fraction = None;
         self.overlay_explicit_redraw = true;
         self.overlay_drawn_fraction = None;
-        self.overlay_painted_at = None;
+        (self.overlay_painted_at, self.overlay_owed) = (None, None);
         self.overlay_paced_skips = 0;
         self.overlay_loading
             .push(format!("the overlay is withheld: {why}"));
@@ -2625,7 +2628,7 @@ impl Viewer {
         self.overlay_shifts.clear();
         self.overlay_placed_view = None;
         (self.overlay_shown, self.overlay_view, self.overlay_hour, self.overlay_drawn_fraction, self.overlay_lookups) = (None, None, None, None, None);
-        self.overlay_painted_at = None;
+        (self.overlay_painted_at, self.overlay_owed) = (None, None);
         self.overlay_paced_skips = 0;
         self.overlay_generation = None;
         self.overlay_clock_unavailable = false;
@@ -2893,7 +2896,7 @@ impl Viewer {
     }
 
     pub(crate) fn undrawn_parts(&self) -> Vec<String> {
-        self.scene_part_refusals.clone()
+        self.scene_part_refusals.iter().chain(self.scene.iter().flat_map(|scene| scene.shader_refusals().keys())).cloned().collect()
     }
 
     pub(crate) fn visual_mod_notes(&self) -> Option<Vec<String>> {
@@ -3055,6 +3058,10 @@ impl Viewer {
         if let Some(view) = self.last_view.as_mut().or(self.opening_view.as_mut()) {
             view.camera = placement.on(MapSize::of(&document.map), defines);
         }
+    }
+
+    pub(crate) fn waiting_draw(&self) -> Option<String> {
+        self.overlay_owed.clone().or_else(|| self.scene.as_ref().and_then(Scene::waiting_draw))
     }
 
     pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
@@ -6589,6 +6596,7 @@ impl Viewer {
                     let mut settles = 0;
                     let mut art_place_failed = false;
                     let art_moved = std::mem::take(&mut self.overlay_art_moved);
+                    let mut owed = None;
                     loop {
                         let (Some(rows), Some(tables)) = (self.overlay_frame.clone(), self.overlay_tables.clone()) else {
                             break;
@@ -6641,7 +6649,7 @@ impl Viewer {
                         if !Arc::ptr_eq(&prev_report, &self.counter_report) {
                             self.retire(prev_report);
                         }
-                        if self.rendered.is_some() && !art_moved {
+                        if self.rendered.is_some() && !art_moved && !for_export {
                             break;
                         }
                         if self.playing && !saved && self.shown_whole {
@@ -6656,6 +6664,7 @@ impl Viewer {
                         if rounds.next(&pending) {
                             continue;
                         }
+                        owed = pending.first().map(|retry| format!("{} {} windows", retry.requests, retry.name));
                         if !pending.is_empty() {
                             viewer_runtime::redraws::note("made.icons_pending", pending.iter().map(|retry| retry.requests as u64).sum());
                         }
@@ -6666,6 +6675,7 @@ impl Viewer {
                             } else {
                                 document.icons.lazy.settle_on_frame();
                                 if !prepared.is_stale(&held) && (document.icons.counters.gui.loading_window_art() || document.icons.combat.gui.loading_window_art()) {
+                                    owed = owed.or_else(|| Some("the artwork of the map's windows".to_owned()));
                                     break;
                                 }
                             }
@@ -6695,7 +6705,10 @@ impl Viewer {
                                 }
                                 break;
                             }
-                            Err(_) => break,
+                            Err(why) => {
+                                owed = Some(why);
+                                break;
+                            }
                         };
                         self.install_overlay(made.into_inner(), &document.playback.recording().gaps());
                         installed = true;
@@ -6748,6 +6761,10 @@ impl Viewer {
                                 Ok(true)
                             },
                         )?;
+                        self.overlay_owed = owed.filter(|_| for_export && withheld.is_none());
+                        if self.overlay_owed.is_some() {
+                            self.overlay_fraction = None;
+                        }
                         if let Some(why) = withheld
                             && self.saves_a_frame()
                         {
