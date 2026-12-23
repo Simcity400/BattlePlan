@@ -1,0 +1,6 @@
+namespace parity.b1
+pub fn air(mut r: Draws, mut o: str) {}
+pub fn model(mut r: Draws, mut o: str) {}
+pub fn battles(mut r: Draws, mut o: str) {}
+pub fn wars(mut r: Draws, mut o: str) {}
+pub fn peace(mut r: Draws, mut o: str) {}
