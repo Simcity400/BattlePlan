@@ -257,13 +257,13 @@ priv fn queue_ships(task: u64, task_id: u64, mut census: Census, mut ships: Vec<
 }
 
 /// The crew of a ship: the men it has and those it wants.
-priv const SHIP_CREW: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: Ship.ACQUIRED_MANPOWER.offset }
+priv const SHIP_CREW: engine.memory.Moved<Ship, u64> = engine.memory.Moved { original: Ship.ACQUIRED_MANPOWER.original }
 /// The fields of a `ShipRow`, with those that lead to the name and the crew if they are wanted.
 priv fn ship_shape(wants_names: bool) -> engine.memory.Shape<Ship> needs { engine.memory.Game } {
     let parts = [
-        SHIP_TABLE.part(), Ship.HANDLE.part(), behind_strength(Ship.STRENGTH).part(), behind_strength(Ship.ORGANISATION).part(), behind_strength(Ship.EXPERIENCE).part()
-        Ship.CATEGORY.part(), Ship.SUNK_CONVOYS.part(), Ship.CLASS_DATABASE_ID.part(), behind_strength(Ship.TASK_FORCE).part()
-        behind_strength(SHIP_CREW).part(), behind_strength(Ship.NAME_MEMBER).part()
+        SHIP_TABLE.part(), Ship.HANDLE.part(), Ship.STRENGTH.now().part(), Ship.ORGANISATION.now().part(), Ship.EXPERIENCE.now().part()
+        Ship.CATEGORY.part(), Ship.SUNK_CONVOYS.part(), Ship.CLASS_DATABASE_ID.part(), Ship.TASK_FORCE.now().part()
+        SHIP_CREW.now().part(), Ship.NAME_MEMBER.now().part()
     ]
     engine.memory.Shape.new(if wants_names { parts[..] } else { parts[..9] })
 }
@@ -298,7 +298,7 @@ priv fn flush_ships(mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mu
                         kept.roster_ordinal = ordinal
                         if wants_names {
                             // A crew that the game changed meanwhile is read once more, ship by ship.
-                            let crew = if is_quiet { rows.get(row, behind_strength(SHIP_CREW)) } else { Option<u64>.None }
+                            let crew = if is_quiet { rows.get(row, SHIP_CREW.now()) } else { Option<u64>.None }
                             if crew.is_none() && before.is_some() { crew = quiet_crew(ship, quiet) }
                             if crew is .Some(men) {
                                 kept.acquired_manpower = .Some(men.to_u32().to_i32())
@@ -324,7 +324,7 @@ priv fn flush_ships(mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mu
 priv fn ship_member(rows: engine.memory.Gathered<Ship>, row: u64) -> u64 needs { engine.memory.Game } {
     let handle = rows.read(row, Ship.HANDLE) ?? 0
     if exe.sites.at(Ship.VTABLE_RVA).is_none() || rows.read(row, SHIP_TABLE) != exe.sites.at(Ship.VTABLE_RVA) || handle.to_u32() != Ship.HANDLE_TYPE { return 0 }
-    rows.read(row, behind_strength(Ship.NAME_MEMBER)) ?? 0
+    rows.read(row, Ship.NAME_MEMBER.now()) ?? 0
 }
 
 /// The numbers of a fleet's mission regions, in rising order.

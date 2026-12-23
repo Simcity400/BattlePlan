@@ -92,7 +92,7 @@ priv fn push_ship(mut out: str, tag: str, row: engine.ship.ShipRow, names: [u8],
     out.push("\n")
 }
 
-priv fn task_of(ship: u64) -> u64 needs { engine.memory.Game } { engine.memory.read<u64>(ship.wrapping_add(exe.sites.after_strength(engine.ship.Ship.TASK_FORCE.offset))) ?? 0 }
+priv fn task_of(ship: u64) -> u64 needs { engine.memory.Game } { engine.memory.read<u64>(ship.wrapping_add(engine.ship.Ship.TASK_FORCE.now().offset)) ?? 0 }
 
 priv fn push_models(seen: [(u64, engine.ship.ShipRow)], mut kept: Kept, mut out: str) needs { engine.memory.Game } {
     let fields = engine.ship.ShipFields.new()

@@ -22,20 +22,19 @@ pub const Ship.BASE_ORGANISATION: engine.memory.Field<Ship, i64> = engine.memory
 pub const Ship.MAXIMUM_STRENGTH: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x308 }
 pub const Ship.HANDLE_TYPE: u32 = 51
 pub const Ship.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d4888 }
-/// Postern 1.20.2 moved these: read them through `behind_strength`.
-pub const Ship.SUBUNIT_INDEX: engine.memory.Field<Ship, u32> = engine.memory.Field { offset: 0x60c }
-pub const Ship.FORMATION_FLAGS: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x628 }
-pub const Ship.STRENGTH: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x6f8 }
-pub const Ship.ORGANISATION: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x700 }
-pub const Ship.EXPERIENCE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x708 }
-pub const Ship.TASK_FORCE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x728 }
-pub const Ship.CARRIER_AIR_BASE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x730 }
-pub const Ship.MODIFIER: engine.memory.Field<Ship, engine.memory.Place> = engine.memory.Field { offset: 0x740 }
-pub const Ship.ACQUIRED_MANPOWER: engine.memory.Field<Ship, i32> = engine.memory.Field { offset: 0x808 }
-pub const Ship.MODEL_NUMBER: engine.memory.Field<Ship, i32> = engine.memory.Field { offset: 0x810 }
-pub const Ship.NAME_MEMBER: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x818 }
-pub const Ship.EXPERIENCE_OBJECT: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x8f8 }
-pub const Ship.CRITICALS: engine.memory.Field<Ship, engine.memory.List> = engine.memory.Field { offset: 0x918 }
+pub const Ship.SUBUNIT_INDEX: engine.memory.Moved<Ship, u32> = engine.memory.Moved { original: 0x60c }
+pub const Ship.FORMATION_FLAGS: engine.memory.Moved<Ship, u64> = engine.memory.Moved { original: 0x628 }
+pub const Ship.STRENGTH: engine.memory.Moved<Ship, i64> = engine.memory.Moved { original: 0x6f8 }
+pub const Ship.ORGANISATION: engine.memory.Moved<Ship, i64> = engine.memory.Moved { original: 0x700 }
+pub const Ship.EXPERIENCE: engine.memory.Moved<Ship, i64> = engine.memory.Moved { original: 0x708 }
+pub const Ship.TASK_FORCE: engine.memory.Moved<Ship, u64> = engine.memory.Moved { original: 0x728 }
+pub const Ship.CARRIER_AIR_BASE: engine.memory.Moved<Ship, u64> = engine.memory.Moved { original: 0x730 }
+pub const Ship.MODIFIER: engine.memory.Moved<Ship, engine.memory.Place> = engine.memory.Moved { original: 0x740 }
+pub const Ship.ACQUIRED_MANPOWER: engine.memory.Moved<Ship, i32> = engine.memory.Moved { original: 0x808 }
+pub const Ship.MODEL_NUMBER: engine.memory.Moved<Ship, i32> = engine.memory.Moved { original: 0x810 }
+pub const Ship.NAME_MEMBER: engine.memory.Moved<Ship, u64> = engine.memory.Moved { original: 0x818 }
+pub const Ship.EXPERIENCE_OBJECT: engine.memory.Moved<Ship, u64> = engine.memory.Moved { original: 0x8f8 }
+pub const Ship.CRITICALS: engine.memory.Moved<Ship, engine.memory.List> = engine.memory.Moved { original: 0x918 }
 
 /// `name` and `naming` lie in the lists of a walk that asked for them.
 @derive(Eq)
@@ -62,13 +61,13 @@ priv fn ship_row(rows: engine.memory.Gathered<Ship>, row: u64, task_pointer: u64
     if rows.read(row, SHIP_TABLE) != .Some(expected) { fail engine.memory.Refused { why: "ship vtable mismatch" } }
     let unreadable = engine.memory.Refused { why: "ship fields unreadable" }
     let .Some(id) = rows.read(row, Ship.HANDLE) else { fail unreadable }
-    let .Some(strength) = rows.read(row, behind_strength(Ship.STRENGTH)) else { fail unreadable }
-    let .Some(organisation) = rows.read(row, behind_strength(Ship.ORGANISATION)) else { fail unreadable }
-    let .Some(experience) = rows.read(row, behind_strength(Ship.EXPERIENCE)) else { fail unreadable }
+    let .Some(strength) = rows.read(row, Ship.STRENGTH.now()) else { fail unreadable }
+    let .Some(organisation) = rows.read(row, Ship.ORGANISATION.now()) else { fail unreadable }
+    let .Some(experience) = rows.read(row, Ship.EXPERIENCE.now()) else { fail unreadable }
     let .Some(category) = rows.read(row, Ship.CATEGORY) else { fail unreadable }
     let .Some(sunk_convoys) = rows.read(row, Ship.SUNK_CONVOYS) else { fail unreadable }
     let .Some(class) = rows.read(row, Ship.CLASS_DATABASE_ID) else { fail unreadable }
-    let .Some(parent) = rows.read(row, behind_strength(Ship.TASK_FORCE)) else { fail unreadable }
+    let .Some(parent) = rows.read(row, Ship.TASK_FORCE.now()) else { fail unreadable }
     if id == 0 { fail engine.memory.Refused { why: "non-null ship has null handle" } }
     if parent != task_pointer { fail engine.memory.Refused { why: "ship parent differs from task force roster" } }
     ShipRow { id, task_force, strength, organisation, experience, category, sunk_convoys, class_id: class.to_i32() }
@@ -81,7 +80,7 @@ priv fn name_member(pointer: u64, handle: u64) -> u64 needs { engine.memory.Game
     let identity: [u8; 16] = [0; 16]
     if !engine.memory.read_bytes(pointer, mut identity) { fail engine.memory.Refused { why: "ship cached name identity unreadable" } }
     if std.bytes.load_u64_le(identity, 0) != expected || std.bytes.load_u64_le(identity, 8) != handle { fail engine.memory.Refused { why: "ship cached name identity differs from reference" } }
-    let member = the<Ship>(pointer).read(behind_strength(Ship.NAME_MEMBER)) ?? 0
+    let member = the<Ship>(pointer).read(Ship.NAME_MEMBER.now()) ?? 0
     if member == 0 { fail engine.memory.Refused { why: "ship cached name member pointer unreadable or null" } }
     member
 }
