@@ -1,10 +1,10 @@
+/// The equipment and the nuclear bombs that a raid took along.
 namespace engine.air
 
 @derive(Copy)
 pub struct RaidEquipment {}
 
-pub struct RaidEquipmentArenas { pub variants: Vec<u64>, pub amounts: Vec<i64>, pub archetype_tokens: Vec<u32>, pub archetype_amounts: Vec<i64> }
-
+/// `items_len` designs from `items_start` on, with their amounts, and the same for the sums by kind of equipment.
 @derive(Copy, Eq)
 pub struct RaidEquipmentRow {
     pub reference_type: u32
@@ -17,15 +17,51 @@ pub struct RaidEquipmentRow {
     pub archetypes_len: u64
     pub nukes: i32
 }
+pub fn RaidEquipmentRow.key(row: RaidEquipmentRow) -> u64 { (row.id.to_u64() << 32) | row.reference_type.to_u64() }
 
-pub struct RaidEquipmentWalk {
-    pub outcome: engine.memory.Outcome
-    pub items_len: u64
-    pub required_items: u64
-    pub archetypes_len: u64
-    pub required_archetypes: u64
+pub struct RaidEquipmentArenas { pub variants: Vec<u64> = [], pub amounts: Vec<i64> = [], pub archetype_tokens: Vec<u32> = [], pub archetype_amounts: Vec<i64> = [] }
+
+/// Whether the equipment of a raid is recorded in this hour: while it is prepared, and as long as it moves.
+pub fn RaidEquipment.recorded(raid: RaidSpeedInputsRaid, hour: i32) -> bool {
+    (raid.phase >= game.values.raids.PHASE_ASSEMBLING && raid.phase <= game.values.raids.PHASE_PREPARED) || RaidSpeedInputs.live(raid.phase, raid.outcome, raid.end_hour, hour)
 }
 
-pub fn RaidEquipment.recorded(raid: RaidSpeedInputsRaid, hour: i32) -> bool { sys.missing() }
-pub fn RaidEquipment.walk(game_state: u64, mut rows: Vec<RaidEquipmentRow>, mut arenas: RaidEquipmentArenas) -> RaidEquipmentWalk needs { engine.memory.Game } { sys.missing() }
-pub fn RaidEquipmentRow.key(row: RaidEquipmentRow) -> u64 { sys.missing() }
+pub fn RaidEquipment.walk(game_state: u64, mut rows: Vec<RaidEquipmentRow>, mut arenas: RaidEquipmentArenas) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    each_raid(game_state) { hour, raid => if RaidEquipment.recorded(raid, hour) { rows.push(equipment_row(raid, mut arenas)?) } }?
+}
+
+priv fn equipment_row(live: RaidSpeedInputsRaid, mut arenas: RaidEquipmentArenas) -> RaidEquipmentRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kind_table = site(engine.equipment.EquipmentType.VTABLE_RVA, "module address overflow")?
+    let raid: engine.memory.Object<RaidInstance> = engine.memory.Object { address: live.pointer }
+    let pool = raid.address_of(RaidInstance.EQUIPMENT)
+    let headers: [[u8; 16]; 2] = [[0; 16]; 2]
+    let places = [engine.equipment.EquipmentVariantPool.ITEMS.offset, engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset]
+    for i in 0..2u64 { if !engine.memory.read_bytes(pool.wrapping_add(places[i]), mut headers[i]) { return refused("raid pool headers unreadable")? } }
+    let items = need(engine.memory.List.from_header(headers[0], engine.equipment.EquipmentEntry.STRIDE), "raid pool header invalid")?
+    let totals = need(engine.memory.List.from_header(headers[1], engine.equipment.AllocationEquipmentRow.STRIDE), "raid pool archetype header invalid")?
+    let nukes: i32 = field(raid, RaidInstance.NUKES, "raid nuke count unreadable")?
+    let items_start = arenas.variants.len()
+    let archetypes_start = arenas.archetype_tokens.len()
+    for index in 0..items.count {
+        let (design, amount) = pool_entry(items, index)?
+        arenas.variants.push(if design == 0 { 0u64 } else { engine.equipment.EquipmentVariantIdentity.identity(design)? })
+        arenas.amounts.push(amount)
+    }
+    for index in 0..totals.count {
+        let unreadable = "raid pool archetype total unreadable"
+        let at = need(totals.element(index, engine.equipment.AllocationEquipmentRow.STRIDE), unreadable)?
+        let kind: engine.memory.Object<engine.equipment.EquipmentType> = need(engine.memory.read(at + engine.equipment.AllocationEquipmentRow.ARCHETYPE.offset), unreadable)?
+        let amount = need(engine.memory.read<i64>(at + engine.equipment.AllocationEquipmentRow.AMOUNT.offset), unreadable)?
+        let missing = "raid pool archetype null or unreadable"
+        if kind.address == 0 { return refused(missing)? }
+        let table = need(engine.memory.read<u64>(kind.address), missing)?
+        let token = kind.expect(engine.equipment.EquipmentType.TOKEN, missing)?
+        if table != kind_table { return refused("raid pool archetype vtable mismatch")? }
+        arenas.archetype_tokens.push(token)
+        arenas.archetype_amounts.push(amount)
+    }
+    RaidEquipmentRow {
+        reference_type: live.reference_type, id: live.id, phase: live.phase, end_hour: live.end_hour
+        items_start, items_len: items.count.to_u64(), archetypes_start, archetypes_len: totals.count.to_u64(), nukes
+    }
+}

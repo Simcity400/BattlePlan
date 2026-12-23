@@ -115,13 +115,13 @@ priv fn read_missions<C: AirRegionalMissionCarry>(roots: Vec<engine.world.Strate
     for i in 0..rows.len() {
         let root = AirRegionalMissionRoot { address: roots[i].address, canonical_slot: roots[i].canonical_slot, headers: [0; 64] }
         if rows.bytes(i, engine.world.StrategicAir.REGIONAL_MISSIONS.offset, 64) is .Some(bytes) { sys.bytes.copy(mut root.headers, bytes) }
-        let (token, is_held) = carry.plan(root)
-        if is_held && carry_missions(countries, root.canonical_slot, carry.held(token), wings, mut output) {
-            carry.carried(token)
+        let (token, is_held) = AirRegionalMissionCarry.plan(mut carry, root)
+        if is_held && carry_missions(countries, root.canonical_slot, AirRegionalMissionCarry.held(carry, token), wings, mut output) {
+            AirRegionalMissionCarry.carried(mut carry, token)
             continue
         }
         read_country(countries, root, wings, mut output, mut carry, token, mut place)?
-        carry.read(token)
+        AirRegionalMissionCarry.read(mut carry, token)
         place = MissionPlace {}
     }
 }
@@ -165,7 +165,7 @@ priv fn read_country<C: AirRegionalMissionCarry>(countries: engine.country.Count
                     let wing = wings[need(wing_of_mission(wings, page[i]), "registered mission missing from AirWings")?]
                     if wing.area != .Some(area) || countries.link(wing.owner)? != .Some(root.canonical_slot) { return refused("registered mission owner or region differs from AirWings")? }
                     let ordinal = from + i.to_u32()
-                    carry.record(token, AirRegionalMissionRegistration { area, ordinal, pointer: page[i] })
+                    AirRegionalMissionCarry.record(mut carry, token, AirRegionalMissionRegistration { area, ordinal, pointer: page[i] })
                     output.push(AirRegionalMissionRow { wing: wing.wing, ordinal })
                 }
                 from += page.len().to_u32()

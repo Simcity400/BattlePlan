@@ -109,12 +109,8 @@ priv fn definition_header(definition: engine.memory.Object<engine.army.SubUnitDe
 }
 
 /// The name of the ship that a base belongs to, put behind `names`. An empty one when the ship is gone.
-fn host_name(source: AirBaseRow, mut references: engine.equipment.ScopedResolver, mut names: Vec<u8>) -> Option<engine.memory.Span> needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn host_name(source: AirBaseRow, mut references: engine.equipment.ScopedResolver, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
     if source.state.is_some() { return refused("carrier host-name query reached a state base")? }
-    let .Some(ship) = references.resolve(source.host)? else { return .Some(engine.memory.Span { start: names.len(), length: 0 }) }
-    let arena = engine.army.NameGroupMemberNames { len: names.len(), required: 0, bytes: std.mem.take(mut names) }
-    let name = try engine.ship.Ship.cached_name(ship, source.host, mut arena)
-    names = std.mem.take(mut arena.bytes)
-    let .Some((start, length)) = name? else { return .None }
-    .Some(engine.memory.Span { start, length })
+    let .Some(ship) = references.resolve(source.host)? else { return engine.memory.Span { start: names.len(), length: 0 } }
+    engine.ship.Ship.cached_name(ship, source.host, mut names)?
 }

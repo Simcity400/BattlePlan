@@ -5,7 +5,7 @@ namespace engine.air
 
 /// `countries` and `host_name` say where the lists of `CarrierRows` have this base's part.
 @derive(Eq)
-pub struct CarrierBase { pub base: u64, pub countries: Result<engine.memory.Span, engine.memory.Refused>, pub host_name: Result<Option<engine.memory.Span>, engine.memory.Refused> }
+pub struct CarrierBase { pub base: u64, pub countries: Result<engine.memory.Span, engine.memory.Refused>, pub host_name: Result<engine.memory.Span, engine.memory.Refused> }
 
 /// The planes of one country at a base, and where its pools are.
 @derive(Eq)

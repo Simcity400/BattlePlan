@@ -160,7 +160,7 @@ pub fn AirWing.walk_scored(
     let has_ended = if roster is .Ok(over) { over } else { false }
     if !has_ended {
         let rest = try replay(shape, mut walk, mut output, { mut source, fields => visit(mut source, fields) }, { wing, leaf => score(wing, leaf) }, { slot, entry => owner(slot, entry) })
-        let failure = if rest is .Err(refused) { .Some(refused.why.clone()) } else if rest is .Ok(over) && over { Option<str>.None } else if roster is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        let failure: Option<str> = if rest is .Err(refused) { .Some(refused.why.clone()) } else if rest is .Ok(over) && over { .None } else if roster is .Err(refused) { .Some(refused.why.clone()) } else { .None }
         if rest is .Ok(over) { has_ended = over }
         if failure is .Some(why) {
             walk.fail_rows(why)
@@ -221,7 +221,7 @@ priv fn walk_country(address: u64, slot: u32, countries: engine.country.CountryR
     let owner = air.expect(engine.world.StrategicAir.COUNTRY, NO_WING_FIELD)?
     let pools = list_of(air, engine.world.StrategicAir.POOLS, 8, NO_WING_LIST)?
     let country = if slot == 0 && walk.is_scored {
-        let nobody = need(reserved_owner(countries.arrays()[0])?, "strategic air slot zero owner has no catalogue object")?
+        let nobody = need(engine.equipment.GameScoreCountry.read_slot_zero(countries.arrays()[0])?, "strategic air slot zero owner has no catalogue object")?
         if nobody.id != owner { return refused("strategic air slot zero owner differs from catalogue object")? }
         nobody
     } else { countries.resolve(owner)? }
@@ -345,8 +345,8 @@ priv fn WingWalk.read_row(mut walk: WingWalk, rows: engine.memory.Gathered<engin
     let base_range_raw = need(rows.read(at, wing_field<u64, i64>(engine.parts.AirWing.BASE_RANGE, 0)), why)?
     let ace = need(rows.read(at, engine.parts.AirWing.ACE_REFERENCE), why)?
     let group = need(rows.read(at, wing_field<u64, u64>(engine.parts.AirWing.ATTACHED_ORDERS_GROUP, 0)), why)?
-    let mission_region = if area == 0 { Option<u32>.None } else { .Some(walk.area_id(area)?) }
-    let attached_orders_group = if mission_mask & TACTICAL_MISSION == 0 { Option<u64>.None } else if group == 0 { .Some(0) } else { walk.group_handle(group) }
+    let mission_region: Option<u32> = if area == 0 { .None } else { .Some(walk.area_id(area)?) }
+    let attached_orders_group: Option<u64> = if mission_mask & TACTICAL_MISSION == 0 { .None } else if group == 0 { .Some(0) } else { walk.group_handle(group) }
     let is_bomber = mission_mask & 8 != 0 && mission_mask & 0x202 == 0
     AirWingRow {
         id, owner: place.owner, owner_pointer: place.owner_pointer, owner_slot: place.owner_slot, pool_ordinal: place.ordinal
@@ -375,7 +375,8 @@ priv fn WingWalk.area_id(mut walk: WingWalk, address: u64) -> u32 needs { engine
 priv fn WingWalk.group_handle(mut walk: WingWalk, group: u64) -> Option<u64> needs { engine.memory.Game } {
     if walk.groups.lookup(group) is .Some(known) { return known }
     let found: Option<u64> = .None
-    if try engine.army.OrdersGroup.plan_pointer_handle(group) is .Ok(handle) {
+    let named = try engine.army.OrdersGroup.plan_pointer_handle(group)
+    if named is .Ok(handle) {
         if (try walk.references.resolve(handle)).ok() == .Some(.Some(group)) { found = .Some(handle) }
     }
     walk.groups.insert(group, found)

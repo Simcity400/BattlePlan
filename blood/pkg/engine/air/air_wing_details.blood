@@ -88,7 +88,10 @@ pub fn AirWing.fuel_inputs(wing: u64, row: AirWingRow, words: AirWingFuelWords, 
     let trains = row.mission_mask & engine.parts.AirMission.TRAINING_MASK != 0 && row.eligibility_veto == 0 && row.eligibility_counter <= row.eligibility_limit && row.planes > 0
     if !trains { return inputs }
     if row.base_override == 0 { inputs.override_resolved = .Some(false) }
-    else if try references.resolve(row.base_override) is .Ok(found) { inputs.override_resolved = .Some(found.is_some()) }
+    else {
+        let away = try references.resolve(row.base_override)
+        if away is .Ok(found) { inputs.override_resolved = .Some(found.is_some()) }
+    }
     if inputs.override_resolved == .Some(false) && known_or(words.wing_backlink, mission.address_of(engine.parts.AirMission.WING)) == .Some(wing) {
         inputs.capacity_class = known_or(words.capacity_class, mission.address_of(engine.parts.AirMission.CAPACITY_CLASS))
         inputs.context_mode = known_or(words.context_mode, mode_at)

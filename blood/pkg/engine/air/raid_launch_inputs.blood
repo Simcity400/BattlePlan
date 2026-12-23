@@ -1,22 +1,44 @@
+/// What decides whether a country may start a raid: its command power, its equipment, its air sites and its aces.
 namespace engine.air
 
 @derive(Copy)
 pub struct RaidLaunchInputs {}
 
+/// The modifiers of a country that count, in the order of `RaidLaunchInputsCountryRow.modifiers`.
+pub const RaidLaunchInputs.MODIFIER_KEYS: [u32; 6] = [
+    game.values.modifier_keys.AIR_RANGE_FACTOR
+    game.values.modifier_keys.NAVAL_COMMANDO_RAID_DISTANCE
+    game.values.modifier_keys.AIR_ACE_BONUSES_FACTOR
+    game.values.modifier_keys.MAX_COMMAND_POWER
+    game.values.modifier_keys.MAX_COMMAND_POWER_MULT
+    game.values.modifier_keys.ACE_EFFECTIVENESS_FACTOR
+]
+
+/// `autonomous` is missing for a country that no player can have. `reservations_len` numbers from
+/// `reservations_start` on are pairs of what the country's convoys are reserved for and how many.
+@derive(Copy, Eq)
+pub struct RaidLaunchInputsCountryRow {
+    pub canonical_slot: u32
+    pub volunteer_stockpile_planes: Option<i32>
+    pub modifiers: [i64; 6]
+    pub autonomous: Option<u32>
+    pub reservations_start: u64
+    pub reservations_len: u64
+}
+
+@derive(Copy, Eq)
+pub struct CommandPowerRow { pub canonical_slot: u32, pub allocated_raw: i64, pub maximum: i64, pub maximum_factor: i64, pub ace_effectiveness: i64, pub ace_bonuses: i64 }
+
+/// Whole pieces of a kind of equipment that a raid needs, no more than the most that any raid wants.
 @derive(Copy, Eq)
 pub struct ArchetypeRow { pub canonical_slot: u32, pub archetype: u32, pub units: i32 }
 
-@derive(Eq)
-pub struct CommandPowerRow {
-    pub canonical_slot: u32
-    pub allocated_raw: i64
-    pub maximum: Option<i64>
-    pub maximum_factor: Option<i64>
-    pub ace_effectiveness: Option<i64>
-    pub ace_bonuses: Option<i64>
-}
+/// `list` is 0 for the country's own air sites and 1 for those it may use.
+@derive(Copy, Eq)
+pub struct SiteRow { pub canonical_slot: u32, pub ordinal: u32, pub list: u8, pub base: u64, pub container_capacity_raw: Option<i64> }
 
-@derive(Eq)
+/// The three lists of modifiers are missing for a dead ace. In them, one that the ace lacks is `.None`.
+@derive(Copy, Eq)
 pub struct RaidLaunchInputsAceRow {
     pub ace: u64
     pub canonical_slot: u32
@@ -31,51 +53,370 @@ pub struct RaidLaunchInputsAceRow {
     pub type_combat_flags: u8
 }
 
-pub struct RaidLaunchInputsBuffers {
-    pub memo: engine.world.DefinitionMemo
-    pub keys: RaidLaunchInputsKeys
-    pub essentials: Vec<RaidLaunchInputsEssential>
-    pub countries: Vec<RaidLaunchInputsCountryRow>
-    pub command_power: Vec<CommandPowerRow>
-    pub reservations: Vec<u32>
-    pub archetypes: Vec<ArchetypeRow>
-    pub sites: Vec<SiteRow>
-    pub aces: Vec<RaidLaunchInputsAceRow>
+pub struct RaidLaunchInputsRows {
+    pub countries: Vec<RaidLaunchInputsCountryRow> = []
+    pub command_power: Vec<CommandPowerRow> = []
+    pub reservations: Vec<u32> = []
+    pub archetypes: Vec<ArchetypeRow> = []
+    pub sites: Vec<SiteRow> = []
+    pub aces: Vec<RaidLaunchInputsAceRow> = []
 }
 
 @derive(Eq)
-pub struct RaidLaunchInputsCountryRow {
-    pub canonical_slot: u32
-    pub volunteer_stockpile_planes: Option<i32>
-    pub modifiers: [Option<i64>; 6]
-    pub autonomous: Option<u32>
-    pub reservations_start: u64
-    pub reservations_len: u64
+pub struct RaidLaunchInputsWalk { pub countries: engine.memory.Outcome, pub command_power: engine.memory.Outcome, pub archetypes: engine.memory.Outcome, pub sites: engine.memory.Outcome, pub aces: engine.memory.Outcome }
+
+/// Fills `rows` anew. The air sites of a country are read only when `selected`. `air` counts the planes in the
+/// stockpiles of those that may send volunteers.
+pub fn RaidLaunchInputs.walk(game_state: u64, memo: engine.world.DefinitionMemo, selected: (u32) -> bool, mut rows: RaidLaunchInputsRows, mut air: VolunteerAir) -> RaidLaunchInputsWalk needs { engine.memory.Game } {
+    memo.clear()
+    rows = RaidLaunchInputsRows {}
+    let stock: Result<(), engine.memory.Refused> = try walk_stockpiles(game_state, mut rows.archetypes, mut air)
+    let rest = try walk_launch_countries(game_state, memo, { slot => selected(slot) }, mut rows)
+    let archetypes = engine.memory.Outcome.of(stock, mut rows.archetypes, 0)
+    if rest is .Err(refused) {
+        rows = RaidLaunchInputsRows { archetypes: std.mem.take(mut rows.archetypes) }
+        let failed: engine.memory.Outcome = .Unavailable(refused.why.clone())
+        return RaidLaunchInputsWalk { countries: failed.clone(), command_power: failed.clone(), archetypes, sites: failed.clone(), aces: failed }
+    }
+    if stock.is_ok() { for row in mut rows.countries { row.volunteer_stockpile_planes = air.total(row.canonical_slot) } }
+    RaidLaunchInputsWalk { countries: .Rows(rows.countries.len()), command_power: .Rows(rows.command_power.len()), archetypes, sites: .Rows(rows.sites.len()), aces: .Rows(rows.aces.len()) }
 }
 
-@derive(Copy, Eq)
-pub struct RaidLaunchInputsEssential { pub archetype: u64, pub token: u32, pub cap: i32 }
+// ---- equipment
 
-@derive(Copy, Eq)
-pub struct RaidLaunchInputsKeys { pub keys: [Option<u32>; 6] }
+/// A kind of equipment that some raid needs, and the most that one needs.
+priv struct EssentialEquipment { archetype: u64, token: u32, cap: i32 }
 
-@derive(Eq)
-pub struct RaidLaunchInputsWalk {
-    pub countries: engine.memory.Outcome
-    pub command_power: engine.memory.Outcome
-    pub archetypes: engine.memory.Outcome
-    pub sites: engine.memory.Outcome
-    pub aces: engine.memory.Outcome
-    pub reservations_len: u64
-    pub required_reservations: u64
+priv fn essential_equipment() -> Vec<EssentialEquipment> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let no_database = "raid definition database unreadable"
+    let database: engine.memory.Object<engine.world.RaidDatabase> = need(engine.memory.read(site(engine.world.RaidDatabase.SINGLETON_RVA, no_database)?), no_database)?
+    let types = list_of(database, engine.world.RaidDatabase.DEFINITIONS, 8, "raid definitions header invalid")?
+    let found: Vec<EssentialEquipment> = []
+    types.pointers("raid definition unreadable") { _, address =>
+        let mismatch = "raid definition vtable mismatch"
+        let raid: engine.memory.Object<engine.world.RaidDatabase> = engine.memory.Object { address }
+        expect_table(raid, engine.world.RaidDatabase.TYPE_VTABLE_RVA, mismatch, mismatch)?
+        engine.world.RaidDatabase.equipment_map(raid.address_of(engine.world.RaidDatabase.ESSENTIAL_EQUIPMENT), "essential equipment unreadable", { _count => () }, { node => add_essential(engine.memory.Object { address: node }, mut found)? })?
+    }?
+    found
+}
+priv fn add_essential(node: engine.memory.Object<engine.world.RaidDatabase>, mut found: Vec<EssentialEquipment>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kind: engine.memory.Object<engine.equipment.EquipmentType> = field(node, engine.world.RaidDatabase.NODE_EQUIPMENT, "essential equipment unreadable")?
+    let mismatch = "essential equipment vtable mismatch"
+    expect_table(kind, engine.equipment.EquipmentType.VTABLE_RVA, mismatch, mismatch)?
+    let amount = node.expect(engine.world.RaidDatabase.NODE_AMOUNT, "essential equipment amount unreadable")?
+    let unreadable = "essential archetype unreadable"
+    let archetype: engine.memory.Object<engine.equipment.EquipmentType> = need(engine.memory.read(kind.address.wrapping_add(exe.sites.after_strength(engine.equipment.EquipmentType.ARCHETYPE.offset))), unreadable)?
+    for i in 0..found.len() {
+        if found[i].archetype != archetype.address { continue }
+        found[i].cap = std.num.max(found[i].cap, amount)
+        return
+    }
+    let wrong = "essential archetype vtable mismatch"
+    expect_table(archetype, engine.equipment.EquipmentType.VTABLE_RVA, wrong, wrong)?
+    found.push(EssentialEquipment { archetype: archetype.address, token: archetype.expect(engine.equipment.EquipmentType.TOKEN, unreadable)?, cap: amount })
 }
 
-@derive(Copy, Eq)
-pub struct SiteRow { pub canonical_slot: u32, pub ordinal: u32, pub list: u8, pub base: u64, pub container_capacity_raw: Option<i64> }
+priv const NO_LAUNCH_SITE: str = "raid launch site withheld"
 
-@derive(Copy, Eq)
-pub struct StorageDemand { pub countries: u64, pub archetypes: u64, pub sites: u64, pub aces: u64, pub reservations: u64 }
+priv fn walk_stockpiles(game_state: u64, mut output: Vec<ArchetypeRow>, mut air: VolunteerAir) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let essentials = essential_equipment()?
+    let production_table = site(engine.equipment.ProductionStatus.VTABLE_RVA, NO_LAUNCH_SITE)?
+    let pool_table = site(engine.equipment.EquipmentVariantPool.VTABLE_RVA, NO_LAUNCH_SITE)?
+    let slot: u32 = 1
+    while slot < countries.count() {
+        let batch: Vec<engine.memory.Country> = []
+        while slot < countries.count() && batch.len() < PAGE.to_u64() {
+            if countries.at(slot)? is .Some(country) { batch.push(country) }
+            slot += 1
+        }
+        for country in batch {
+            let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+            let manager: engine.memory.Object<engine.equipment.ProductionStatus> = engine.memory.Object { address: owner.read(engine.country.Country.PRODUCTION_STATUS) ?? 0 }
+            if manager.address == 0 { return refused("production status pointer unreadable or null")? }
+            if engine.memory.read<u64>(manager.address) != .Some(production_table) { return refused("production status vtable mismatch")? }
+            if manager.read(engine.equipment.ProductionStatus.COUNTRY) != .Some(country.pointer) { return refused("production status country mismatch")? }
+            let pool: engine.memory.Object<engine.equipment.EquipmentVariantPool> = engine.memory.Object { address: manager.address_of(engine.equipment.ProductionStatus.STOCKPILE_POOL) }
+            if need(engine.memory.read<u64>(pool.address), "equipment pool vtable unreadable")? != pool_table { return refused("equipment pool vtable mismatch")? }
+            let stock = list_of(pool, engine.equipment.EquipmentVariantPool.ALLOCATIONS, engine.equipment.AllocationEquipmentRow.STRIDE, "equipment pool array invalid or unreadable")?
+            air.begin(country)
+            read_stock(stock, country.canonical_slot, essentials, mut output, mut air)?
+        }
+    }
+}
 
-pub fn RaidLaunchInputs.required_reservations(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RaidLaunchInputs.storage_demand(state: u64) -> StorageDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RaidLaunchInputs.walk_with_volunteer_air(game_state: u64, mut buffers: RaidLaunchInputsBuffers, selected: (u32) -> bool, mut volunteer_air: Option<VolunteerAir>) -> RaidLaunchInputsWalk needs { engine.memory.Game } { sys.missing() }
+/// Entries of a stockpile that are copied at once.
+priv const STOCK_PAGE: u32 = 1024
+priv fn read_stock(stock: engine.memory.List, slot: u32, essentials: Vec<EssentialEquipment>, mut output: Vec<ArchetypeRow>, mut air: VolunteerAir) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stride = engine.equipment.AllocationEquipmentRow.STRIDE
+    let first: u32 = 0
+    while first < stock.count {
+        let count = std.num.min(stock.count - first, STOCK_PAGE).to_u64()
+        let bytes = Vec.zeroed_u8(count * stride)
+        if !engine.memory.read_bytes(stock.data + first.to_u64() * stride, mut bytes[..]) { return refused("equipment allocation unreadable")? }
+        for i in 0..count {
+            let archetype = std.bytes.load_u64_le(bytes, i * stride + engine.equipment.AllocationEquipmentRow.ARCHETYPE.offset)
+            let units = (std.bytes.load_i64_le(bytes, i * stride + engine.equipment.AllocationEquipmentRow.AMOUNT.offset) / 100_000).to_i32()
+            air.add(archetype, units)
+            for essential in essentials {
+                if essential.archetype != archetype { continue }
+                output.push(ArchetypeRow { canonical_slot: slot, archetype: essential.token, units: std.num.min(units, essential.cap) })
+                break
+            }
+        }
+        first += count.to_u32()
+    }
+}
+
+/// How many planes lie in the stockpiles of the countries that may send volunteers to somebody.
+pub struct VolunteerAir {
+    priv is_asked: bool
+    priv categories: engine.equipment.CategoryCache
+    priv totals: Map<u32, Option<i32>>
+    /// The country at hand, as long as its sum is known.
+    priv slot: Option<u32>
+    priv sum: i32
+}
+pub fn VolunteerAir.new() -> VolunteerAir { VolunteerAir { is_asked: false, categories: std.Default.default(), totals: Map.new(), slot: .None, sum: 0 } }
+
+/// Before each walk. `certificate` is the state of the game's kinds of equipment; without one nothing is counted.
+pub fn VolunteerAir.prepare(mut air: VolunteerAir, certificate: Option<(u64, u64, u64)>) {
+    air.categories.prepare(certificate)
+    air.is_asked = certificate.is_some()
+    air.totals.clear()
+    air.slot = .None
+}
+priv fn VolunteerAir.begin(mut air: VolunteerAir, country: engine.memory.Country) needs { engine.memory.Game } {
+    air.slot = .None
+    air.sum = 0
+    let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+    if !air.is_asked || (owner.read(engine.country.Country.VOLUNTEER_HOSTS_COUNT) ?? 0) <= 0 { return }
+    air.slot = .Some(country.canonical_slot)
+    air.totals.insert(country.canonical_slot, .Some(0))
+}
+priv fn VolunteerAir.add(mut air: VolunteerAir, kind: u64, units: i32) needs { engine.memory.Game } {
+    let .Some(slot) = air.slot else { return }
+    let is_plane = try air.categories.classify(kind, game.values.native.equipment_type.PLANE_MASK)
+    match is_plane {
+        .Ok(yes) => { if yes { air.sum = air.sum.wrapping_add(units) } }
+        .Err(_) => { air.slot = .None }
+    }
+    air.totals.insert(slot, if air.slot.is_some() { .Some(air.sum) } else { .None })
+}
+priv fn VolunteerAir.total(air: VolunteerAir, slot: u32) -> Option<i32> { air.totals.lookup(slot) ?? .None }
+
+// ---- countries, air sites and aces
+
+/// What the kind of an ace adds.
+@derive(Copy)
+priv struct AceTypeTerms { range: i64, speed: Option<i64>, flags: u8 }
+
+priv const FIRST_SITES: engine.memory.Field<engine.world.StrategicAir, engine.memory.List> = engine.memory.Field { offset: engine.world.StrategicAir.FIRST_AIR_SITES }
+priv const SECOND_SITES: engine.memory.Field<engine.world.StrategicAir, engine.memory.List> = engine.memory.Field { offset: engine.world.StrategicAir.SECOND_AIR_SITES }
+priv const CONVOY_RESERVATIONS: engine.memory.Field<engine.country.Country, engine.memory.List> = engine.memory.Field { offset: engine.country.Country.CONVOY_STATE.offset + engine.parts.Convoys.RESERVATIONS.offset }
+
+priv fn walk_launch_countries(game_state: u64, memo: engine.world.DefinitionMemo, selected: (u32) -> bool, mut rows: RaidLaunchInputsRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let site_table = site(engine.parts.AirBase.VTABLE_RVA, NO_LAUNCH_SITE)?
+    let container_table = site(engine.parts.CountryAirContainer.VTABLE_RVA, NO_LAUNCH_SITE)?
+    let ace_table = site(engine.parts.Ace.VTABLE_RVA, NO_LAUNCH_SITE)?
+    let air_table = site(engine.world.StrategicAir.VTABLE_RVA, NO_LAUNCH_SITE)?
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let humans = list_of(state, engine.world.GameState.HUMAN_STATUS, 1, "human-controller counts invalid")?
+    let autonomous = list_of(state, engine.world.GameState.AUTONOMOUS_STATUS, 1, "autonomous flags invalid")?
+    let manager: engine.memory.Object<engine.parts.StrategicAirManager> = field(state, engine.world.GameState.STRATEGIC_AIR_MANAGER, "strategic air manager unreadable")?
+    let mismatch = "strategic air manager vtable mismatch"
+    expect_table(manager, engine.parts.StrategicAirManager.VTABLE_RVA, mismatch, mismatch)?
+    let airs = list_of(manager, engine.parts.StrategicAirManager.COUNTRY_AIR, 8, "strategic air country table invalid")?
+    let columns: Vec<(u32, u64)> = [(RaidLaunchInputs.MODIFIER_KEYS[i], i) for i in 0..RaidLaunchInputs.MODIFIER_KEYS.len()]
+    columns.sort_by { a, b => a.0.cmp(b.0) }
+    let sorted = [columns[i].0 for i in 0..columns.len()]
+    let types: Map<u64, AceTypeTerms> = Map.new()
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+        let found: [engine.memory.ModifierValue; 6] = [engine.memory.ModifierValue { raw: 0, present: false }; 6]
+        find_modifiers(country.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), sorted, mut found)?
+        let modifiers: [i64; 6] = [0; 6]
+        for i in 0..columns.len() {
+            if found[i].present { modifiers[columns[i].1] = engine.world.ModifierDefinition.effective_memo(columns[i].0, found[i].raw, memo)? }
+        }
+        let allocated_raw = need(engine.memory.read<i64>(owner.address_of(engine.country.Country.ALLOCATED_COMMAND_POWER)), "allocated command power unreadable")?
+        rows.command_power.push(CommandPowerRow { canonical_slot: slot, allocated_raw, maximum: modifiers[3], maximum_factor: modifiers[4], ace_effectiveness: modifiers[5], ace_bonuses: modifiers[2] })
+        let flag: Option<u32> = .None
+        if slot < humans.count {
+            let unreadable = "autonomous flag unreadable"
+            flag = .Some(need(engine.memory.read<u8>(need(autonomous.element(slot, 1), unreadable)?), unreadable)?.to_u32())
+        }
+        let reservations_start = rows.reservations.len()
+        list_of(owner, CONVOY_RESERVATIONS, 8, "convoy reservations invalid")?.pointers("convoy reservation unreadable") { _, address =>
+            let missing = "convoy reservation unreadable or null"
+            if address == 0 { return refused(missing)? }
+            let pair = need(engine.memory.read<u64>(address), missing)?
+            rows.reservations.push(pair.to_u32())
+            rows.reservations.push((pair >> 32).to_u32())
+        }?
+        rows.countries.push(RaidLaunchInputsCountryRow { canonical_slot: slot, volunteer_stockpile_planes: .None, modifiers, autonomous: flag, reservations_start, reservations_len: rows.reservations.len() - reservations_start })
+        push_aces(list_of(owner, engine.country.Country.ACES, 8, "ace roster invalid")?, slot, ace_table, memo, mut types, mut rows.aces)?
+        if !selected(slot) || slot >= airs.count { continue }
+        let unreadable = "strategic air country unreadable"
+        let air: engine.memory.Object<engine.world.StrategicAir> = need(engine.memory.read(need(airs.element(slot, 8), unreadable)?), unreadable)?
+        if air.address == 0 { continue }
+        if engine.memory.read<u64>(air.address) != .Some(air_table) { return refused("strategic air country vtable mismatch")? }
+        let ordinal: u32 = 0
+        for (list, sites) in [(0u8, FIRST_SITES), (1, SECOND_SITES)] { push_sites(list_of(air, sites, 8, "air site list invalid")?, slot, list, site_table, container_table, mut ordinal, mut rows.sites)? }
+    }
+}
+
+/// Finds the keys, which rise, as the game does: by halving. A list of ordinary length is copied whole.
+priv fn find_modifiers(address: u64, sorted: [u32], mut found: [engine.memory.ModifierValue; 6]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stride = engine.parts.ModifierEntry.STRIDE
+    let list = need(engine.memory.List.read(address, stride), "modifier accumulator header unreadable or invalid")?
+    let unreadable = "modifier accumulator entry unreadable"
+    let count = list.count.to_u64()
+    let whole = count <= 1024
+    let bytes: Vec<u8> = []
+    if whole { engine.memory.push_bytes(list.data, count * stride, mut bytes, unreadable)? }
+    let lower: u64 = 0
+    for i in 0..sorted.len() {
+        let remaining = count - lower
+        let nearest: Option<(u32, i64)> = .None
+        while remaining > 0 {
+            let half = remaining / 2
+            let at = (lower + half) * stride
+            let entry = if whole { (std.bytes.load_u32_le(bytes, at), std.bytes.load_i64_le(bytes, at + 8)) }
+                else { (need(engine.memory.read<u32>(list.data + at), unreadable)?, need(engine.memory.read<i64>(list.data + at + 8), unreadable)?) }
+            if entry.0 < sorted[i] {
+                lower += half + 1
+                remaining -= half + 1
+            } else {
+                nearest = .Some(entry)
+                remaining = half
+            }
+        }
+        if nearest is .Some(entry) && entry.0 == sorted[i] { found[i] = engine.memory.ModifierValue { raw: entry.1, present: true } }
+    }
+}
+
+priv const LAUNCH_SITE: engine.memory.Shape<engine.parts.AirBase> = engine.memory.Shape.new([TABLE, part(engine.parts.AirBase.HANDLE, 8), part(engine.parts.AirBase.COUNTRY_CONTAINERS, 16)])
+priv const LAUNCH_CONTAINER: engine.memory.Shape<engine.parts.CountryAirContainer> = engine.memory.Shape.new([TABLE, part(engine.parts.CountryAirContainer.CAPACITY_RAW, 8)])
+
+priv fn push_sites(sites: engine.memory.List, slot: u32, list: u8, site_table: u64, container_table: u64, mut ordinal: u32, mut output: Vec<SiteRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u32 = 0
+    while first < sites.count {
+        let page = pointers_at(sites, first, std.num.min(sites.count - first, PAGE), "air site unreadable")?
+        first += page.len().to_u32()
+        let bases = engine.memory.gather(move page, LAUNCH_SITE)
+        let start = output.len()
+        let present: Vec<u64> = []
+        for i in 0..bases.len() {
+            if bases.object(i).address == 0 || bases.read(i, engine.memory.Field<engine.parts.AirBase, u64> { offset: 0 }) != .Some(site_table) { return refused("air site vtable mismatch")? }
+            let containers = need(list_in(bases, i, engine.parts.AirBase.COUNTRY_CONTAINERS, 8), "air site containers invalid")?
+            let container: u64 = 0
+            if containers.element(slot, 8) is .Some(at) { container = need(engine.memory.read<u64>(at), "air site container unreadable")? }
+            if container != 0 { present.push(container) }
+            output.push(SiteRow { canonical_slot: slot, ordinal, list, base: bases.get(i, engine.parts.AirBase.HANDLE) ?? 0, container_capacity_raw: if container == 0 { .None } else { .Some(0) } })
+            ordinal += 1
+        }
+        let capacities = gather_all(present, LAUNCH_CONTAINER, "air site container capacity unreadable")?
+        let next: u64 = 0
+        for i in start..output.len() {
+            if output[i].container_capacity_raw.is_none() { continue }
+            if table_of(capacities, next) != .Some(container_table) { return refused("air site container vtable mismatch")? }
+            output[i].container_capacity_raw = capacities.get(next, engine.parts.CountryAirContainer.CAPACITY_RAW)
+            next += 1
+        }
+    }
+}
+
+priv const LAUNCH_ACE: engine.memory.Shape<engine.parts.Ace> = engine.memory.Shape.new([
+    TABLE
+    part(engine.parts.Ace.REFERENCE, 8)
+    part(engine.parts.Ace.ASSIGNED_WING_REFERENCE, 8)
+    part(engine.parts.Ace.ALIVE, 1)
+    part(engine.parts.Ace.TYPE_DEFINITION, 8)
+])
+/// The modifiers of a kind of ace lie in its definition.
+const ACE_TYPE_MODIFIERS: u64 = 0x48
+
+priv fn push_aces(roster: engine.memory.List, slot: u32, ace_table: u64, memo: engine.world.DefinitionMemo, mut types: Map<u64, AceTypeTerms>, mut output: Vec<RaidLaunchInputsAceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u32 = 0
+    while first < roster.count {
+        let unreadable = "ace unreadable"
+        let page = full_page(roster, first, unreadable)?
+        first += page.len().to_u32()
+        let aces = engine.memory.gather(move page, LAUNCH_ACE)
+        for i in 0..aces.len() {
+            if aces.read(i, engine.memory.Field<engine.parts.Ace, u64> { offset: 0 }) != .Some(ace_table) { return refused("ace vtable mismatch")? }
+            if !aces.is_whole(i) { return refused("ace fields unreadable")? }
+            let alive = aces.get(i, engine.parts.Ace.ALIVE) ?? 0
+            let definition = aces.get(i, typed<engine.parts.Ace, engine.memory.Place, u64>(engine.parts.Ace.TYPE_DEFINITION)) ?? 0
+            let of_type = AceTypeTerms { range: 0, speed: .None, flags: 1 }
+            if definition != 0 {
+                if types.lookup(definition) is .Some(known) { of_type = known } else {
+                    of_type = ace_type_terms(definition.wrapping_add(ACE_TYPE_MODIFIERS), memo)?
+                    types.insert(definition, of_type)
+                }
+            }
+            let row = RaidLaunchInputsAceRow {
+                ace: aces.get(i, engine.parts.Ace.REFERENCE) ?? 0
+                canonical_slot: slot
+                wing: aces.get(i, engine.parts.Ace.ASSIGNED_WING_REFERENCE) ?? 0
+                alive
+                range: 0
+                type_range: of_type.range
+                normalization: .None, fuel_modifier: .None, combat_modifiers: .None
+                type_speed_modifier_raw: if alive != 0 { of_type.speed } else { .None }
+                type_combat_flags: if alive != 0 { of_type.flags } else { 0 }
+            }
+            let modifiers = aces.object(i).address_of(engine.parts.Ace.MODIFIERS)
+            if alive == 0 {
+                let value = engine.world.ModifierAccumulator.lookup_at(modifiers, game.values.modifier_keys.AIR_RANGE_FACTOR)?
+                row.range = effective_or_zero(game.values.modifier_keys.AIR_RANGE_FACTOR, value, memo)?
+            } else {
+                let normalization: [Option<i64>; 2] = [.None; 2]
+                let fuel: [Option<i64>; 1] = [.None; 1]
+                let combat: [Option<i64>; 3] = [.None; 3]
+                row.range = range_and(modifiers, memo) { key, raw =>
+                    if key == 0x105 { normalization[0] = .Some(raw) }
+                    if key == 0x106 { normalization[1] = .Some(raw) }
+                    if key == game.values.modifier_keys.AIR_FUEL_CONSUMPTION_FACTOR { fuel[0] = .Some(raw) }
+                    if combat_column(key) is .Some(column) { combat[column] = .Some(raw) }
+                }?
+                row.normalization = .Some(normalization)
+                row.fuel_modifier = .Some(fuel)
+                row.combat_modifiers = .Some(combat)
+            }
+            output.push(row)
+        }
+    }
+}
+/// Speed, attack and defence.
+priv fn combat_column(key: u32) -> Option<u64> {
+    if key == game.values.modifier_keys.AIR_MAXIMUM_SPEED_FACTOR { .Some(0) }
+    else if key == game.values.modifier_keys.AIR_ATTACK_FACTOR { .Some(1) }
+    else if key == game.values.modifier_keys.AIR_DEFENCE_FACTOR { .Some(2) }
+    else { .None }
+}
+priv fn ace_type_terms(modifiers: u64, memo: engine.world.DefinitionMemo) -> AceTypeTerms needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let combat: [Option<i64>; 3] = [.None; 3]
+    let range = range_and(modifiers, memo) { key, raw => if combat_column(key) is .Some(column) { combat[column] = .Some(raw) } }?
+    let flags: u8 = 1
+    if (combat[1] ?? 0) > 0 { flags |= 2 }
+    if (combat[2] ?? 0) > 0 { flags |= 4 }
+    AceTypeTerms { range, speed: combat[0], flags }
+}
+/// What a list of modifiers adds to the range. `each` gets every modifier that is read on the way.
+priv fn range_and(modifiers: u64, memo: engine.world.DefinitionMemo, each: (u32, i64) -> ()) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let key = game.values.modifier_keys.AIR_RANGE_FACTOR
+    let range: [engine.memory.ModifierValue; 1] = [engine.memory.ModifierValue { raw: 0, present: false }]
+    let stride = engine.parts.ModifierEntry.STRIDE
+    engine.world.ModifierAccumulator.lookup_many_at_keeping(modifiers, [key], mut range) { bytes =>
+        for i in 0..bytes.len() / stride { each(std.bytes.load_u32_le(bytes, i * stride), std.bytes.load_i64_le(bytes, i * stride + 8)) }
+    }?
+    effective_or_zero(key, range[0], memo)?
+}
+fn effective_or_zero(key: u32, value: engine.memory.ModifierValue, memo: engine.world.DefinitionMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if value.present { engine.world.ModifierDefinition.effective_memo(key, value.raw, memo)? } else { 0 }
+}
