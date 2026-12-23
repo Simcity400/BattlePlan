@@ -139,7 +139,8 @@ impl Hangar<'_> {
             let Some(&(most, _)) = planes.iter().max_by_key(|(_, amount)| *amount) else { continue };
             for raids in [deck.map(|_| None), sent.map(Some)].into_iter().flatten() {
                 let sent = raids.is_some();
-                let reaching = works.as_ref().zip(interceptions).and_then(|(works, interceptions)| interceptions.getting_through(&works.parts.1, wing.id, raids.map_or(*start, |joins| *start + joins)));
+                let leaves = interceptions.filter(|_| sent).and_then(|interceptions| interceptions.stands_down(wing.id));
+                let reaching = works.as_ref().zip(interceptions).and_then(|(works, interceptions)| interceptions.getting_through(&works.parts.1, wing.id, raids.map_or(*start, |joins| *start + joins), leaves));
                 let fighter = !sent && most.classifier_flags & AIR_MENU_FIGHTER_FLAGS != 0;
                 let all: i64 = planes.iter().map(|(_, amount)| amount).sum();
                 let mut stats = [0; 9];
@@ -167,6 +168,7 @@ impl Hangar<'_> {
                 let name = recorded(&wing.name).and_then(|name| text(&name)).or_else(|| held.design_name(most));
                 flown.entry(slot).or_default().push(AirGroup {
                     name: name.unwrap_or_else(|| "Unnamed air wing".into()),
+                    identity: Some(wing.id),
                     planes: wing.planes,
                     fighter,
                     carrier: !sent,
@@ -184,8 +186,9 @@ impl Hangar<'_> {
                     night_penalty,
                     ace: ace.clone(),
                     joins: raids,
-                    leaves: interceptions.filter(|_| sent).and_then(|interceptions| Some(interceptions.stands_down(wing.id)? - *start)),
-                    getting_through: if fighter { SCALE } else { reaching.unwrap_or(SCALE) },
+                    leaves: leaves.map(|hour| hour - *start),
+                    getting_through: reaching.filter(|_| !fighter).map_or(SCALE, |[_, striking]| striking),
+                    let_in: reaching.filter(|_| sent).map(|[joining, _]| joining),
                 });
             }
         }

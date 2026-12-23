@@ -107,6 +107,7 @@ pub fn layers<'a>(
 
 pub enum Pane<'a> {
     Rows(scene_render::WidgetId, app_kit::draw_pass::PixelClip),
+    Tip(&'a mut dyn app_kit::draw_pass::PreparedPass, app_kit::draw_pass::PixelClip),
     Layered {
         widget: scene_render::WidgetId,
         clip: app_kit::draw_pass::PixelClip,
@@ -144,6 +145,7 @@ pub fn stacked<'a>(
     for pane in panes {
         match pane {
             Pane::Rows(widget, clip) => layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) }),
+            Pane::Tip(pass, clip) => layers.push(Layer::Sprite { pass, clip: Some(clip) }),
             Pane::Battle { widget, clip, map, game } => {
                 layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) });
                 if let Some((pass, clip)) = map {

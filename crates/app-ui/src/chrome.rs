@@ -1263,12 +1263,15 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         self.model.as_ref().and_then(|model| model.side.as_ref()).and_then(|side| side.campaign.as_ref()).and_then(|campaign| campaign.flag.clone())
     }
 
-    fn stage(&self) -> Option<(scene_marks::Rect, scene_marks::Rect)> {
+    fn stage(&self) -> Option<app_base::ui_types::StagePlace> {
         let sheet = self.menus.iter().find(|sheet| sheet.page)?;
         let key = crate::simulator::stage();
         let (rect, seen) = (sheet.laid.get(key)?.rect, sheet.laid.shown(key)?);
         let (x, y) = sheet.origin;
-        Some((rect.translate(x, y), seen.translate(x, y)))
+        let response = self.context().read_response(key);
+        let pressed = response.as_ref().is_some_and(egui::Response::is_pointer_button_down_on);
+        let pointer = response.and_then(|response| response.hover_pos());
+        Some(app_base::ui_types::StagePlace { rect: rect.translate(x, y), seen: seen.translate(x, y), pointer, pressed })
     }
 
     fn drawn_bounds(&self) -> Option<scene_marks::Rect> {

@@ -11,7 +11,8 @@ use std::sync::atomic::AtomicBool;
 use viewer_native_gui::naval_window::{self, NavalLayout};
 use viewer_native_gui::native_text::Glyphs;
 use viewer_native_gui::native_gui::{self, Assets, Layout, Resources, lifecycle::Instance};
-use viewer_window_host::naval_battle::{Admiral, Column, Figures, Picture, Planes, Ships, Shown};
+use viewer_window_host::{GameWindowRegion, GameWindowTooltip, LitPicture};
+use viewer_window_host::naval_battle::{Admiral, Column, DISENGAGE, Figures, Flag, Hover, Picture, Planes, Ships, Shown};
 
 pub const WINDOW: &str = "navalcombatview";
 const MODIFIER: &str = "naval_region_modifier_entry";
@@ -38,6 +39,8 @@ const UNUSED: [&str; 6] = [
     "flag_attacker",
     "flag_defender",
 ];
+
+const HOVERED: [&str; 7] = ["icon", "icon_hidden", "bar_str", "bar_org", "escape_progress", "escape_icon_left", "escape_icon_right"];
 
 const PARTS: [&str; 7] = ["icon_hidden", "escape_progress", "escape_icon_left", "escape_icon_right", "pride", "bar_str", "bar_org"];
 
@@ -66,7 +69,7 @@ fn grid(column: Column, wnd: &str) -> String {
 }
 
 fn skies(shown: &Shown) -> Vec<String> {
-    let weather = SKIES.iter().find(|(name, _)| shown.weather.iter().any(|held| held == name)).map_or("", |(_, suffix)| suffix);
+    let weather = SKIES.iter().find(|(name, _)| shown.weather.iter().any(|(held, _)| held == name)).map_or("", |(_, suffix)| suffix);
     [true, false].into_iter().flat_map(|fought| naval_window::picture_names(Some(&shown.terrain), shown.night, weather, fought)).collect()
 }
 
@@ -107,12 +110,12 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                         aloft.insert(planes.icons.clone(), icon);
                     }
                 }
-                for name in side.admiral.iter().flat_map(|admiral| &admiral.traits) {
+                for (name, _) in side.admiral.iter().flat_map(|admiral| &admiral.traits) {
                     let icon = format!("GFX_trait_{name}");
                     icons.insert(name.clone(), if known(&icon) { icon } else { UNKNOWN_TRAIT.to_owned() });
                 }
             }
-            for name in &shown.weather {
+            for (name, _) in &shown.weather {
                 let key = format!("{}_icon", name.trim_start_matches(WEATHER));
                 if let Some(icon) = shared.localisation.get(&key).filter(|text| known(text.split(':').next().unwrap_or_default())) {
                     icons.insert(name.clone(), icon.to_owned());
@@ -128,7 +131,14 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             });
             Ok(Prepared { assets, state: Drawn { sky, icons, planes: aloft, pride: pride.transpose()? }, fingerprint: None })
         },
-        |root, _, _, words, instance, _, drawn| header(root, instance, shown, drawn, words.get(NO_LEADER).unwrap_or_default()),
+        |root, _, _, words, instance, tooltips, drawn| {
+            header(root, instance, shown, drawn, words.get(NO_LEADER).unwrap_or_default());
+            for (name, hover) in &shown.hovers {
+                if let Some(element) = find_direct(root, name) {
+                    tooltips.extend(tooltip(hover).map(|tip| (element.path.clone(), tip)));
+                }
+            }
+        },
         |plan, layout, root, guis, resources, _, drawn| Rows { layout, root, guis, resources, drawn }.lay(plan, shown),
     )
 }
@@ -143,6 +153,11 @@ fn header(root: &Element, instance: &mut Instance, shown: &Shown, drawn: &Drawn,
         None => hide_by_name(instance, root, "header_container/terrain_background"),
     }
     progress(instance, root, "header_container/progress_attacker", shown.balance);
+    if let Some(element) = find_direct(root, DISENGAGE)
+        && let Ok(bound) = instance.control(root, element)
+    {
+        bound.enabled = Some(!shown.fleeing);
+    }
     for (side, (who, wnd)) in shown.sides.iter().zip(SIDES) {
         tint(instance, root, &format!("header_container/carrier_penalty_{who}"), [1.0, 1.0, 1.0, if side.crowded { 1.0 } else { FAINT }]);
         if side.admiral.as_ref().is_none_or(|admiral| admiral.portrait.is_none()) {
@@ -177,6 +192,15 @@ fn figures(instance: &mut Instance, root: &Element, wnd: &str, held: &Figures) {
     set_text_by_name(instance, root, &format!("{wnd}_wnd_carrier_screening_efficiency"), held.carrier_screening.clone());
 }
 
+fn tooltip(hover: &Hover) -> Option<GameWindowTooltip> {
+    let said = |text: &String| !text.is_empty();
+    (said(&hover.text) || said(&hover.delayed)).then(|| GameWindowTooltip { title: hover.text.clone(), body: said(&hover.delayed).then(|| hover.delayed.clone()), detail: None, missing: Vec::new() })
+}
+
+fn hovers<'h>(template: &Element, parts: impl IntoIterator<Item = (&'static str, &'h Hover)>) -> BTreeMap<String, GameWindowTooltip> {
+    parts.into_iter().filter_map(|(name, hover)| Some((template.path_named(name)?.path.clone(), tooltip(hover)?))).collect()
+}
+
 fn progress(instance: &mut Instance, root: &Element, name: &str, percent: i32) {
     if let Some(element) = find_direct(root, name)
         && let Ok(bound) = instance.control(root, element)
@@ -209,6 +233,7 @@ struct Entry<'a> {
     ships: Option<&'a Ships>,
     flag: Option<&'a Picture>,
     title: &'a str,
+    hover: &'a Hover,
 }
 
 struct Rows<'a> {
@@ -222,11 +247,12 @@ struct Rows<'a> {
 impl<'a> Rows<'a> {
     fn lay(&self, plan: &mut ComposedPlan, shown: &'a Shown) -> Result<(), GameWindowError> {
         plan.title = Some(shown.title.clone());
+        plan.tooltip_flags = shown.tags.iter().map(|(tag, picture)| (tag.clone(), texture(picture))).collect();
         for (at, side) in shown.sides.iter().enumerate() {
             let (who, wnd) = SIDES[at];
             let portrait = side.admiral.as_ref().and_then(|admiral| admiral.portrait.as_ref());
             self.picture(plan, &format!("header_container/leader_{who}"), portrait);
-            self.picture(plan, &format!("header_container/flag_{who}"), side.flag.as_ref());
+            self.flag_button(plan, &format!("header_container/flag_{who}"), side.flag.as_ref(), shown);
             self.traits(plan, &format!("header_container/traits_grid_{who}"), side.admiral.as_ref())?;
             let mut groups: BTreeMap<Column, Vec<Entry<'_>>> = BTreeMap::new();
             for planes in &side.planes {
@@ -236,10 +262,32 @@ impl<'a> Rows<'a> {
                 groups.entry(ships.column).or_default().push(self.ships(at, ships));
             }
             for (column, entries) in groups {
-                self.grid(plan, &grid(column, wnd), column, &entries)?;
+                self.grid(plan, &grid(column, wnd), column, &entries, &shown.pride)?;
             }
         }
+        plan.lit_buttons.extend(find_direct(self.root, DISENGAGE).map(|button| button.path.clone()));
         self.weather(plan, &shown.weather)
+    }
+
+    fn flag_button(&self, plan: &mut ComposedPlan, name: &str, flag: Option<&Flag>, shown: &Shown) {
+        let Some((flag, rect)) = flag.zip(self.place(name)) else { return };
+        plan.lit_pictures.push(LitPicture { path: name.to_owned(), illustration: plan.illustrations.len(), over: texture(&flag.over), down: texture(&flag.down) });
+        plan.illustrations.push((rect, texture(&flag.plain)));
+        plan.extra_regions.push(GameWindowRegion {
+            label: None,
+            path: name.to_owned(),
+            rect,
+            clip: None,
+            disabled: false,
+            close: false,
+            passthrough: false,
+            view: None,
+            preview: None,
+            modified_views: Vec::new(),
+            tooltip: shown.hovers.iter().find(|(held, _)| held == name).and_then(|(_, hover)| tooltip(hover)),
+            alpha_mask: None,
+            scroll: None,
+        });
     }
 
     fn picture(&self, plan: &mut ComposedPlan, name: &str, picture: Option<&Picture>) {
@@ -278,6 +326,7 @@ impl<'a> Rows<'a> {
             ships: Some(ships),
             flag: ships.flag.as_ref().filter(|_| !ships.unknown),
             title: &ships.title,
+            hover: &ships.hover,
         }
     }
 
@@ -295,6 +344,7 @@ impl<'a> Rows<'a> {
             ships: None,
             flag: planes.flag.as_ref(),
             title: &planes.title,
+            hover: &planes.hover,
         }
     }
 
@@ -368,7 +418,7 @@ impl<'a> Rows<'a> {
         Some([x, text.position[1] + FLAG_DROP])
     }
 
-    fn grid(&self, plan: &mut ComposedPlan, name: &str, column: Column, entries: &[Entry<'_>]) -> Result<(), GameWindowError> {
+    fn grid(&self, plan: &mut ComposedPlan, name: &str, column: Column, entries: &[Entry<'_>], pride: &Hover) -> Result<(), GameWindowError> {
         let Some(grid) = find_direct(self.root, name) else { return Ok(()) };
         let Some(holder) = self.layout.holders.iter().find(|holder| holder.path == grid.path) else { return Ok(()) };
         let template = self.template(naval_window::TEMPLATE)?;
@@ -394,12 +444,12 @@ impl<'a> Rows<'a> {
                 views: BTreeMap::new(),
                 before_part: holder.before,
                 parts: holder.place(place, &layout),
-                regions: Vec::new(),
+                regions: holder.place_regions(place, &layout.regions),
                 diagnostics: layout.diagnostics,
                 root_window: naval_window::TEMPLATE.to_owned(),
                 path_prefix: format!("{name}:{at}/"),
                 close_paths: Vec::new(),
-                tooltip_overrides: BTreeMap::new(),
+                tooltip_overrides: hovers(template, HOVERED.map(|part| (part, entry.hover)).into_iter().chain([("pride", pride)])),
             });
         }
         Ok(())
@@ -409,7 +459,7 @@ impl<'a> Rows<'a> {
         self.guis.template(name.as_bytes()).ok_or_else(|| GameWindowError::refused(missing_window_refusal(name)))
     }
 
-    fn icons(&self, plan: &mut ComposedPlan, name: &str, template: &str, sprite: &str, icons: &[(&str, i32)], shown: Option<i32>) -> Result<(), GameWindowError> {
+    fn icons(&self, plan: &mut ComposedPlan, name: &str, template: &str, sprite: &'static str, icons: &[(&str, i32, &Hover)], shown: Option<i32>) -> Result<(), GameWindowError> {
         let Some(grid) = find_direct(self.root, name) else { return Ok(()) };
         let Some(holder) = self.layout.holders.iter().find(|holder| holder.path == grid.path) else { return Ok(()) };
         let Some(entry) = self.guis.template(template.as_bytes()) else { return Ok(()) };
@@ -418,35 +468,39 @@ impl<'a> Rows<'a> {
         if let Some(shown) = shown {
             native_gui::overlap_trait_row(grid, holder.content, &mut placed, shown).map_err(failed)?;
         }
-        for (at, ((icon, frame), place)) in icons.iter().zip(placed.places()).enumerate() {
+        for (at, ((icon, frame, hover), place)) in icons.iter().zip(placed.places()).enumerate() {
             let layout = layout_window(entry, self.resources, viewport, |instance| {
-                set_sprite_by_name(instance, entry, sprite, icon);
-                set_frame_by_name(instance, entry, sprite, *frame);
+                if let Some(element) = entry.path_named(sprite)
+                    && let Ok(bound) = instance.control(entry, element)
+                {
+                    bound.sprite = Some(icon.as_bytes().to_vec());
+                    let _ = instance.set_frame(entry, element, *frame);
+                }
             })?;
             plan.sub_windows.push(ComposedSubWindow {
                 labels: BTreeMap::new(),
                 views: BTreeMap::new(),
                 before_part: holder.before,
                 parts: holder.place(place, &layout),
-                regions: Vec::new(),
+                regions: holder.place_regions(place, &layout.regions),
                 diagnostics: layout.diagnostics,
                 root_window: template.to_owned(),
                 path_prefix: format!("{name}:{at}/"),
                 close_paths: Vec::new(),
-                tooltip_overrides: BTreeMap::new(),
+                tooltip_overrides: hovers(entry, [(sprite, *hover)]),
             });
         }
         Ok(())
     }
 
     fn traits(&self, plan: &mut ComposedPlan, name: &str, admiral: Option<&Admiral>) -> Result<(), GameWindowError> {
-        let icons: Vec<(&str, i32)> = admiral.into_iter().flat_map(|held| &held.traits).filter_map(|held| Some((self.drawn.icons.get(held)?.as_str(), 1))).collect();
+        let icons: Vec<(&str, i32, &Hover)> = admiral.into_iter().flat_map(|held| &held.traits).filter_map(|(held, hover)| Some((self.drawn.icons.get(held)?.as_str(), 1, hover))).collect();
         self.icons(plan, name, TRAIT, "Background", &icons, Some(TRAITS_SHOWN))
     }
 
-    fn weather(&self, plan: &mut ComposedPlan, weather: &[String]) -> Result<(), GameWindowError> {
-        let icons = weather.iter().filter_map(|key| self.drawn.icons.get(key));
-        let icons: Vec<(&str, i32)> = icons.filter_map(|text| text.split_once(':').map_or(Some((text.as_str(), 1)), |(name, frame)| Some((name, frame.trim().parse().ok()?)))).collect();
+    fn weather(&self, plan: &mut ComposedPlan, weather: &[(String, Hover)]) -> Result<(), GameWindowError> {
+        let icons = weather.iter().filter_map(|(key, hover)| Some((self.drawn.icons.get(key)?, hover)));
+        let icons: Vec<(&str, i32, &Hover)> = icons.filter_map(|(text, hover)| text.split_once(':').map_or(Some((text.as_str(), 1, hover)), |(name, frame)| Some((name, frame.trim().parse().ok()?, hover)))).collect();
         self.icons(plan, "header_container/modifier_grid", MODIFIER, "icon", &icons, None)
     }
 }

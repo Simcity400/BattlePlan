@@ -46,7 +46,7 @@ pub struct Plan {
 }
 
 impl Plan {
-    fn weather_change(&self, hours: i32) -> Option<&Factors> {
+    pub(crate) fn weather_change(&self, hours: i32) -> Option<&Factors> {
         self.weather_changes.iter().take_while(|(from, _)| *from <= hours).last().map(|(_, change)| change)
     }
 }
@@ -135,6 +135,7 @@ pub struct Member {
     pub dealt: [i64; 6],
     pub received: [i64; 6],
     pub criticals: u32,
+    pub shot_down: Vec<(usize, i32)>,
     pub sunk_by: Option<(Cause, Option<usize>)>,
     pub sunk_hour: Option<i32>,
     charge: [i64; 3],
@@ -154,6 +155,15 @@ impl Member {
         let effect = SCALE + self.now[Factor::CriticalEffect];
         self.now.add_scaled(&self.harm, effect);
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Escape {
+    pub base: i64,
+    pub duration: i64,
+    pub ship_speed: i64,
+    pub unseen: i64,
+    pub total: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -239,6 +249,7 @@ fn member(rules: &Rules, ship: &Ship) -> Member {
         dealt: [0; 6],
         received: [0; 6],
         criticals: 0,
+        shot_down: Vec::new(),
         sunk_by: None,
         sunk_hour: None,
         charge: [0; 3],
@@ -428,6 +439,10 @@ impl<'a> Battle<'a> {
                 };
             }
         }
+    }
+
+    pub fn skills(&self, side: usize) -> [usize; 4] {
+        self.admirals[side].skills
     }
 
     pub fn darkness(&self) -> i64 {
@@ -720,9 +735,14 @@ impl<'a> Battle<'a> {
     }
 
     pub(crate) fn escape_speed(&self, side: usize, at: usize) -> i64 {
+        self.escapes(side, at).total
+    }
+
+    pub(crate) fn escapes(&self, side: usize, at: usize) -> Escape {
         let (rules, ship, member) = (self.rules, self.ship(side, at), &self.members[side][at]);
         let lasted = ratio(scaled(i64::from(self.hours) * SCALE, rules.escape_per_day), 24 * SCALE);
-        let mut speed = rules.base_escape_speed + lasted.min(rules.escape_from_duration);
+        let (base, duration) = (rules.base_escape_speed, lasted.min(rules.escape_from_duration));
+        let mut speed = base + duration;
         let knots = if ship.role == Role::Convoy {
             speed += self.value(side, at, Factor::ConvoyRetreatSpeed);
             ship.stats.speed
@@ -737,13 +757,13 @@ impl<'a> Battle<'a> {
             }
             ship.speed(rules, &member.stats, &member.now)
         };
-        speed += scaled(knots, rules.speed_to_escape) / 100;
-        speed += match member.revealed {
+        let ship_speed = scaled(knots, rules.speed_to_escape) / 100;
+        let unseen = match member.revealed {
             Some(0) => rules.escape_hidden_submarine,
             Some(_) => rules.escape_submarine,
             None => 0,
         };
-        speed.max(0)
+        Escape { base, duration, ship_speed, unseen, total: (speed + ship_speed + unseen).max(0) }
     }
 
     fn sink(&mut self, side: usize, at: usize, cause: Cause, by: Option<usize>) {

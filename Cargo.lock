@@ -513,6 +513,7 @@ dependencies = [
  "libc",
  "native-land",
  "native-naval",
+ "naval-hovers",
  "naval-lab",
  "naval-record",
  "naval-setup",
@@ -7226,6 +7227,27 @@ dependencies = [
  "views",
  "widget-data",
  "widget-models",
+]
+
+[[package]]
+name = "naval-hovers"
+version = "0.1.0"
+dependencies = [
+ "content-reader-defines",
+ "content-reader-key-names",
+ "content-reader-layers",
+ "content-reader-localisation",
+ "content-reader-map",
+ "content-reader-naval-combat-defines",
+ "content-reader-politics",
+ "content-reader-script",
+ "engine-executable",
+ "naval-lab",
+ "naval-setup",
+ "replay-data",
+ "viewer-combat",
+ "viewer-foundation",
+ "viewer-window-host",
 ]
 
 [[package]]

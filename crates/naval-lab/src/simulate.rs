@@ -1,4 +1,6 @@
 use crate::Lab;
+use content_reader_key_names::unit_leader::sub_units;
+use content_reader_layers::ResolvedLayers;
 use game_base::fixed5::SCALE;
 use game_naval::battle::{Cause as Killer, Phase};
 use game_naval::encounter::{self, Choice, Mission, Prey};
@@ -10,8 +12,8 @@ use game_naval::targeting::Role as Station;
 use naval_loadout::assemble::{Assembled, Class, Source, assemble};
 use naval_setup::catalogue::Role;
 use naval_setup::report::{
-    Cause, ClassReport, Firepower, Flying, Hour, Meeting, Reason, Report, Setting, SideHour, SideReport, Sinking, Standing, StatLine, Term,
-    Token, WingReport,
+    Cause, ClassReport, Firepower, Flight, Flying, Hour, Kite, Meeting, Reason, Report, Roll, Setting, SideHour, SideReport, Sighting, Sinking, Standing, StatLine, Term,
+    Token, Vessel, Watch, WingReport,
 };
 use naval_setup::setup::{AirGroup, Nation, Setup};
 use naval_loadout::content::Content;
@@ -20,6 +22,7 @@ use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const FIRST_ROUND: u32 = 256;
@@ -107,7 +110,8 @@ pub(crate) struct Prepared {
     pub(crate) assembled: Assembled,
     owners: [Vec<Option<usize>>; 2],
     aloft: [Aloft; 2],
-    convoy: String,
+    convoy: [String; 2],
+    rolls: [Roll; 2],
 }
 
 fn wing_icons(content: &Content, nation: &Nation, group: &AirGroup) -> Vec<String> {
@@ -116,6 +120,63 @@ fn wing_icons(content: &Content, nation: &Nation, group: &AirGroup) -> Vec<Strin
     let frame = plane.archetype.and_then(|at| database.equipment.get(at)).unwrap_or(plane);
     let [frame, sprite] = [&frame.name, &plane.sprite].map(|name| String::from_utf8_lossy(name));
     [format!("{}_{frame}", nation.tag), frame.into_owned(), sprite.into_owned()].map(|name| format!("GFX_navalcombat_air_icon_{name}")).to_vec()
+}
+
+const PLANES: u64 = 0x1_0036_fc00;
+
+const WEAPONS: [Killer; 5] = [Killer::LightGuns, Killer::HeavyGuns, Killer::Torpedoes, Killer::DepthCharges, Killer::Aircraft];
+
+fn wing_units(content: &Content, layers: &ResolvedLayers) -> io::Result<BTreeMap<(String, bool), String>> {
+    let (units, equipment) = (sub_units(layers)?, &content.equipment);
+    let mut found = BTreeMap::new();
+    for unit in units.in_content_order() {
+        let Some(required) = units.air_wing(unit).ok().and_then(|wing| wing.first_requirement.as_ref()) else { continue };
+        let Some(held) = equipment.named(required) else { continue };
+        let frame = held.archetype.and_then(|at| equipment.equipment.get(at)).unwrap_or(held);
+        let key = (String::from_utf8_lossy(&frame.name).to_ascii_lowercase(), held.carrier_capable);
+        found.entry(key).or_insert_with(|| String::from_utf8_lossy(unit).into_owned());
+    }
+    Ok(found)
+}
+
+fn rolls(content: &Content, layers: &ResolvedLayers, setup: &Setup, held: &Prepared) -> io::Result<[Roll; 2]> {
+    let Prepared { assembled, aloft, convoy, .. } = held;
+    let units = wing_units(content, layers)?;
+    Ok([0, 1].map(|side: usize| {
+        let nations = &setup.sides[side].nations;
+        let ships = assembled.operation.plan.sides[side].ships.iter().zip(&assembled.berths[side]).map(|(ship, berth)| {
+            let berth = berth.as_ref();
+            let class = berth.and_then(|berth| assembled.classes[side].iter().position(|class| class.nation == berth.nation && class.design == berth.design));
+            Vessel {
+                name: berth.map_or_else(String::new, |_| ship.name.clone()),
+                hull: berth.map_or_else(|| convoy[1].clone(), |berth| nations[berth.nation].designs[berth.design].hull.clone()),
+                unit: class.map_or_else(|| "convoy".to_owned(), |class| assembled.classes[side][class].unit.clone()),
+                nation: berth.map_or(0, |berth| berth.nation),
+                class,
+            }
+        });
+        let squadrons = assembled.wings.sides[side].iter().zip(&aloft[side].lines).map(|(wing, &line)| {
+            let nation = wing.country as usize;
+            let plane = nations[nation].planes[wing.design as usize].equipment.as_deref().and_then(|name| content.equipment.named(name));
+            let frame = plane.map(|plane| plane.archetype.and_then(|at| content.equipment.equipment.get(at)).unwrap_or(plane));
+            let unit = frame.and_then(|frame| {
+                let name = String::from_utf8_lossy(&frame.name).to_ascii_lowercase();
+                [true, false].iter().find_map(|&carried| units.get(&(name.clone(), carried)))
+            });
+            Kite {
+                line,
+                name: wing.name.clone(),
+                unit: unit.cloned().unwrap_or_default(),
+                nation,
+                category: plane.map_or(0, |plane| content.equipment.category(plane) & PLANES),
+                from: wing.base,
+                fighter: wing.fighter,
+                planes: wing.planes,
+                joins: wing.joins,
+            }
+        });
+        Roll { ships: ships.collect(), squadrons: squadrons.collect() }
+    }))
 }
 
 #[derive(Default)]
@@ -151,7 +212,7 @@ fn aloft(content: &Content, setup: &Setup, assembled: &Assembled) -> [Aloft; 2] 
 }
 
 impl Prepared {
-    pub(crate) fn new(assembled: Assembled, aloft: [Aloft; 2], convoy: String) -> Self {
+    pub(crate) fn new(assembled: Assembled, aloft: [Aloft; 2], convoy: [String; 2]) -> Self {
         let owners = [0, 1].map(|side: usize| {
             assembled.berths[side]
                 .iter()
@@ -161,7 +222,7 @@ impl Prepared {
                 })
                 .collect()
         });
-        Self { assembled, owners, aloft, convoy }
+        Self { assembled, owners, aloft, convoy, rolls: Default::default() }
     }
 
     fn trial(&self) -> Trial<'_> {
@@ -376,7 +437,7 @@ impl Prepared {
             let at = &frame.standing[side];
             let ships = &self.assembled.operation.plan.sides[side].ships;
             let mut tokens: Vec<(Token, i64, i64)> = Vec::new();
-            for (last, ((sight, ship), &class)) in frame.ships[side].iter().zip(ships).zip(&self.owners[side]).enumerate() {
+            for (index, ((sight, ship), &class)) in frame.ships[side].iter().zip(ships).zip(&self.owners[side]).enumerate() {
                 let Some(standing) = standing(sight.phase) else { continue };
                 let stats: Stats = ship.stats;
                 let full = (stats.strength.max(100), ship.maximum_organisation(&stats, &ship.factors));
@@ -387,13 +448,13 @@ impl Prepared {
                 let slot = match found {
                     Some(slot) => slot,
                     None => {
-                        let token = Token { class, count: 0, standing, hidden: sight.hidden, damaged, pride: false, strength: 0.0, organisation: 0.0, escape: 0.0, last };
+                        let token = Token { class, count: 0, standing, hidden: sight.hidden, damaged, pride: false, strength: 0.0, organisation: 0.0, escape: 0.0, ships: Vec::new() };
                         tokens.push((token, 0, 0));
                         tokens.last_mut().unwrap_or_else(|| unreachable!("a token was just added"))
                     }
                 };
                 slot.0.count += 1;
-                slot.0.last = last;
+                slot.0.ships.push(index);
                 slot.0.pride |= ship.pride;
                 slot.0.escape += plain(sight.escape);
                 slot.0.strength += sight.strength as f64;
@@ -422,19 +483,92 @@ impl Prepared {
                     anti_air: plain(frame.firepower[side].anti_air),
                 },
                 planes: self.flying(side, frame),
-                crowded: frame.crowded[side],
+                crowded: frame.rooms[side].0 < SCALE,
+                watch: Arc::new(self.watch(side, frame)),
+                skills: frame.skills[side].map(|skill| i32::try_from(skill).unwrap_or(0)),
                 tokens,
             }
         });
         Hour { hour: frame.hour, clock: frame.clock, night: frame.darkness > SCALE / 2, balance: plain(frame.balance), sides }
     }
 
+    fn watch(&self, side: usize, frame: &Frame) -> Watch {
+        let (at, foe) = (&frame.standing[side], 1 - side);
+        let share = |held: i64, full: i64| if full > 0 { held * SCALE / full } else { SCALE };
+        let plan = &self.assembled.operation.plan.sides;
+        let ships = frame.ships[side].iter().map(|sight| Sighting {
+            standing: standing(sight.phase),
+            hidden: sight.hidden,
+            strength: share(sight.strength, sight.maximum_strength.max(100)),
+            organisation: share(sight.organisation, sight.maximum_organisation),
+            arrives: if let Phase::Arriving(hours) = sight.phase { hours } else { 0 },
+            escape: sight.escape,
+            escapes: [sight.escapes.base, sight.escapes.duration, sight.escapes.ship_speed, sight.escapes.unseen, sight.escapes.total],
+            criticals: sight.criticals,
+            received: WEAPONS.map(|weapon| sight.received[weapon as usize]),
+            sunk_by: sight.sunk_by.and_then(|(_, by)| by),
+            shot_down: sight.shot_down.clone(),
+        });
+        let mut history = [[0; 6]; 6];
+        let mut by_unit: Vec<(String, i64)> = Vec::new();
+        for ((sight, ship), vessel) in frame.ships[side].iter().zip(&plan[side].ships).zip(&self.rolls[side].ships) {
+            let row = match ship.role {
+                Station::Screen => 0,
+                Station::Capital | Station::Support => 1,
+                Station::Carrier => 2,
+                Station::Convoy => 3,
+                Station::Submarine => 4,
+            };
+            let mut dealt = 0;
+            for (lane, weapon) in WEAPONS.into_iter().enumerate().take(4) {
+                history[row][lane] += sight.dealt[weapon as usize];
+                dealt += sight.dealt[weapon as usize];
+            }
+            if dealt > 0 {
+                match by_unit.iter_mut().find(|(unit, _)| *unit == vessel.unit) {
+                    Some((_, sum)) => *sum += dealt,
+                    None => by_unit.push((vessel.unit.clone(), dealt)),
+                }
+            }
+        }
+        history[5][4] = frame.ships[foe].iter().map(|sight| sight.received[Killer::Aircraft as usize]).sum();
+        let logs = frame.squadrons[side].iter().zip(&frame.logs[side]);
+        let enemies = frame.ships[foe].iter();
+        Watch {
+            ships: ships.collect(),
+            flights: logs
+                .map(|(squadron, log)| Flight {
+                    aloft: squadron.aloft,
+                    now: squadron.planes,
+                    lost: log.lost,
+                    kills: log.kills.clone(),
+                    hits: log.hits.iter().map(|&(target, lost, last)| (target, share(lost, frame.ships[foe][target].maximum_strength.max(100)), last)).collect(),
+                    sortie: {
+                        let held = squadron.sortie;
+                        [held.base, held.bonus, held.fighter_bonus, held.crowding, held.weather, held.night, held.organisation, held.flown]
+                    },
+                })
+                .collect(),
+            history,
+            by_unit,
+            enemy_health: enemies.filter(|sight| sight.phase != Phase::Away).map(|sight| sight.maximum_strength).sum(),
+            census: [at.fleet.screens, at.fleet.capitals, at.fleet.carriers, at.fleet.convoys, at.fleet.submarines],
+            cover: [at.cover.capitals, at.cover.rear],
+            position: {
+                let held = at.position;
+                [held.value, held.base, held.command, held.initial_defence, held.escort, held.detection, held.larger_fleet, held.carrier_air, held.late_arrivals]
+            },
+            room: [frame.rooms[side].0, frame.rooms[side].1],
+            darkness: frame.darkness,
+            settled: self.assembled.rules.initial_hours < frame.hour,
+        }
+    }
+
     fn flying(&self, side: usize, frame: &Frame) -> Vec<Flying> {
         let held = &self.aloft[side];
         let mut out = vec![Flying::default(); held.wings.len()];
-        let here = |ship: usize| frame.ships[side].get(ship).is_some_and(|sight| sight.phase.fighting());
         for ((wing, &line), squadron) in self.assembled.wings.sides[side].iter().zip(&held.lines).zip(&frame.squadrons[side]) {
-            if wing.carrier.is_none_or(here) {
+            if squadron.aloft {
                 let [now, full] = [squadron.planes, wing.planes].map(|planes| u32::try_from(planes).unwrap_or(0));
                 let line = &mut out[line];
                 line.now += now;
@@ -521,7 +655,8 @@ impl Prepared {
             least_screening: plain(held.least_screening) / fought,
             first_positioning: plain(held.positioning) / fought,
             wings: self.aloft[side].wings.clone(),
-            convoy: self.convoy.clone(),
+            convoy: self.convoy[0].clone(),
+            roll: self.rolls[side].clone(),
         }
     }
 
@@ -681,14 +816,16 @@ impl Lab {
         self.reading(|| {
             let assembled = assemble(&self.content, setup)?;
             let aloft = aloft(&self.content, setup, &assembled);
-            let convoy = convoy(&self.content).map_err(io::Error::other)?.map(|hull| String::from_utf8_lossy(&hull.sprite).into_owned());
-            Ok(Prepared::new(assembled, aloft, convoy.unwrap_or_default()))
+            let hull = convoy(&self.content).map_err(io::Error::other)?;
+            let convoy = [hull.map(|hull| &hull.sprite), hull.map(|hull| &hull.name)].map(|held| held.map(|held| String::from_utf8_lossy(held).into_owned()).unwrap_or_default());
+            Ok(Prepared::new(assembled, aloft, convoy))
         })
     }
 
     pub fn simulate(&self, setup: &Setup, most: u32, stop: &AtomicBool, mut shown: impl FnMut(Report)) -> io::Result<()> {
         let most = most.max(1);
-        let prepared = self.prepare(setup)?;
+        let mut prepared = self.prepare(setup)?;
+        prepared.rolls = self.reading(|| rolls(&self.content, &self.layers, setup, &prepared))?;
         let mut tally = prepared.empty();
         let mut next = FIRST_ROUND.min(most);
         loop {

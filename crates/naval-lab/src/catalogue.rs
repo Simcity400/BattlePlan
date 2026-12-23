@@ -171,6 +171,7 @@ impl Shelves<'_> {
         known.extend(self.content.dynamics.definitions.keys().map(|name| name.to_ascii_lowercase()));
         known.extend(self.content.officials.iter().map(|held| held.role.idea_token.to_ascii_lowercase()));
         known.extend(self.content.leaders.traits.iter().map(|held| held.name.to_ascii_lowercase()));
+        known.extend(self.content.medals.keys().chain(self.content.aces.keys()).map(|name| name.to_ascii_lowercase()));
         known
     }
 
@@ -478,7 +479,7 @@ impl Shelves<'_> {
     }
 
     fn medals(&self) -> Vec<Named> {
-        let medals = self.content.medals.iter();
+        let medals = self.content.medals.iter().filter(|(_, medal)| gathered(&medal.ship) != Factors::default());
         let mut medals: Vec<Named> =
             medals.map(|(name, medal)| self.wording.named(name, None, self.wording.modifiers(&medal.ship), medal.icon.as_deref().and_then(sprite))).collect();
         medals.sort_by(|a, b| a.name.cmp(&b.name));
@@ -486,7 +487,7 @@ impl Shelves<'_> {
     }
 
     fn aces(&self) -> Vec<Ace> {
-        let aces = self.content.aces.iter();
+        let aces = self.content.aces.iter().filter(|(_, effect)| gathered(effect) != Factors::default());
         let mut aces: Vec<Ace> = aces
             .map(|(name, effect)| Ace { item: self.wording.named(name, None, self.wording.modifiers(effect), None), fighter: gathered(effect)[Factor::AceSpeed] != 0 })
             .collect();

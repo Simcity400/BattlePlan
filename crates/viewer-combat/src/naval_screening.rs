@@ -8,14 +8,14 @@ use replay_data::{
 const ONE: i64 = 100_000;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Screening {
+pub struct Screening {
     pub capital: i64,
     pub carrier: i64,
     pub country_bonus_applied: bool,
 }
 
 #[derive(Default)]
-pub(super) struct Census {
+pub struct Census {
     pub capitals: i64,
     pub screens: i64,
     pub carriers: i64,

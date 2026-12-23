@@ -162,7 +162,7 @@ pub struct Catalogue {
     pub subdoctrines: Vec<Subdoctrine>,
     pub spirits: Vec<Spirit>,
     pub traits: Vec<Named>,
-    #[serde(default)]
+    #[serde(skip)]
     pub unseen_traits: BTreeSet<String>,
     pub terrains: Vec<Named>,
     #[serde(default)]
@@ -228,7 +228,9 @@ impl Catalogue {
         for nation in setup.sides.iter().flat_map(|side| &side.nations) {
             let doctrine = nation.doctrine.grand.iter().chain(nation.doctrine.tracks.values().map(|track| &track.subdoctrine));
             let bonuses = nation.bonuses.keys().filter(|key| *key != OWN_BONUSES);
-            missing.extend(nation.technologies.iter().chain(&nation.ideas).chain(bonuses).chain(doctrine).filter(unknown).cloned());
+            let medals = nation.forces.iter().flat_map(|force| &force.ships).flat_map(|group| &group.medals);
+            let aces = nation.planes.iter().filter_map(|group| group.ace.as_ref());
+            missing.extend(nation.technologies.iter().chain(&nation.ideas).chain(bonuses).chain(doctrine).chain(medals).chain(aces).filter(unknown).cloned());
             for design in &nation.designs {
                 if self.hull(&design.hull).is_none() {
                     missing.push(design.hull.clone());

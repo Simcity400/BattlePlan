@@ -1854,14 +1854,7 @@ fn terrain_hover(
     viewing_tag: Result<&str, &str>,
     dropped: &mut Vec<String>,
 ) -> Result<String, String> {
-    let mut output = terrain.prefix(
-        &context.terrain_name,
-        definitions,
-        icons,
-        loc,
-        viewing_tag,
-        dropped,
-    )?;
+    let prefix = terrain.prefix(&context.terrain_name, definitions, icons, loc, viewing_tag, dropped)?;
     let block = |scope| -> Result<Block, String> {
         let source = context
             .sources
@@ -1877,20 +1870,24 @@ fn terrain_hover(
             ..Block::default()
         })
     };
-    let region = block(6)?
-        .describe(definitions, icons, loc, ONE, "  - ", 1)
-        .map_err(|reason| reason.to_string())?;
-    let province = block(7)?
-        .describe(definitions, icons, loc, ONE, "  - ", 1)
-        .map_err(|reason| reason.to_string())?;
-    let active: Result<Vec<_>, _> = active_weather_events(weather)
-        .map(|(_, name, _)| token(icons, loc, name.as_bytes()))
-        .collect();
-    let active = active?;
+    let active: Vec<&str> = active_weather_events(weather).map(|(_, name, _)| name).collect();
+    sky_text(prefix, [&block(6)?, &block(7)?], &active, definitions, icons, loc)
+}
+
+pub fn sky_text(
+    mut output: String,
+    [weather, night]: [&Block; 2],
+    active: &[&str],
+    definitions: &Definitions<'_>,
+    icons: &dyn TextIcons,
+    loc: &Localisation,
+) -> Result<String, String> {
+    let described = |block: &Block| block.describe(definitions, icons, loc, ONE, "  - ", 1).map_err(|reason| reason.to_string());
+    let (region, province) = (described(weather)?, described(night)?);
     let weather_name = if active.is_empty() {
         token(icons, loc, WEATHER_NONE.as_bytes())?
     } else {
-        active.join(", ")
+        active.iter().map(|name| token(icons, loc, name.as_bytes())).collect::<Result<Vec<_>, _>>()?.join(", ")
     };
     ensure_newlines(&mut output, 2);
     let heading = builtin(
@@ -2508,7 +2505,7 @@ fn weather_icon_text(text: &str) -> Result<Option<(&str, u32)>, String> {
     Ok(Some((sprite, frame - 1)))
 }
 
-fn weather_tooltip(
+pub fn weather_tooltip(
     name: &str,
     block: &Block,
     definitions: &Definitions<'_>,

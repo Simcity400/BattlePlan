@@ -49,7 +49,7 @@ pub trait Loader: Send + Sync {
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable>;
 
-    fn shield(&self, handle: &str, place: FlagPlace) -> Result<Image, Unavailable>;
+    fn shield(&self, handle: &str, place: FlagPlace, light: i8) -> Result<Image, Unavailable>;
 
     fn take_caches(&self) -> Option<Arc<dyn Send + Sync>> {
         None
@@ -281,12 +281,12 @@ impl Loader for Installed {
         self.unit(unit, edge).map_err(|missing| unavailable(format!("interface/*.gfx declares no sprite {sprite}, so the priority unit is drawn instead, and it is unavailable: {}", missing.reason)))
     }
 
-    fn shield(&self, handle: &str, place: FlagPlace) -> Result<Image, Unavailable> {
+    fn shield(&self, handle: &str, place: FlagPlace, light: i8) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
         let flags = self.flags.as_ref().map_err(|why| unavailable(why.clone()))?;
         let caches = self.caches();
         let style = caches.shields[place as usize].get_or_init(|| self.in_scope(|| crate::shield_flag::style(&catalogue, place))).as_ref().map_err(|why| unavailable(why.clone()))?;
-        self.in_scope(|| crate::shield_flag::compose(style, &catalogue.content.layers, flags, handle))
+        self.in_scope(|| crate::shield_flag::compose(style, &catalogue.content.layers, flags, handle, light))
     }
 
     fn take_caches(&self) -> Option<Arc<dyn Send + Sync>> {

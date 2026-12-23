@@ -63,6 +63,7 @@ pub struct ClassReport {
     pub design: usize,
     pub name: String,
     pub sprite: String,
+    #[serde(skip)]
     pub rank: [i32; 2],
     pub role: Role,
     pub count: u32,
@@ -91,6 +92,76 @@ pub struct SideReport {
     pub first_positioning: f64,
     pub wings: Vec<WingReport>,
     pub convoy: String,
+    #[serde(skip)]
+    pub roll: Roll,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Roll {
+    pub ships: Vec<Vessel>,
+    pub squadrons: Vec<Kite>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Vessel {
+    pub name: String,
+    pub hull: String,
+    pub unit: String,
+    pub nation: usize,
+    pub class: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kite {
+    pub line: usize,
+    pub name: String,
+    pub unit: String,
+    pub nation: usize,
+    pub category: u64,
+    pub from: Option<usize>,
+    pub fighter: bool,
+    pub planes: i32,
+    pub joins: Option<i32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Watch {
+    pub ships: Vec<Sighting>,
+    pub flights: Vec<Flight>,
+    pub history: [[i64; 6]; 6],
+    pub by_unit: Vec<(String, i64)>,
+    pub enemy_health: i64,
+    pub census: [u32; 5],
+    pub cover: [i64; 2],
+    pub position: [i64; 9],
+    pub room: [i64; 2],
+    pub darkness: i64,
+    pub settled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sighting {
+    pub standing: Option<Standing>,
+    pub hidden: bool,
+    pub strength: i64,
+    pub organisation: i64,
+    pub arrives: i32,
+    pub escape: i64,
+    pub escapes: [i64; 5],
+    pub criticals: u32,
+    pub received: [i64; 5],
+    pub sunk_by: Option<usize>,
+    pub shot_down: Vec<(usize, i32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flight {
+    pub aloft: bool,
+    pub now: i32,
+    pub lost: i32,
+    pub kills: Vec<(usize, i32)>,
+    pub hits: Vec<(usize, i64, bool)>,
+    pub sortie: [i64; 8],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +195,8 @@ pub struct Token {
     pub strength: f64,
     pub organisation: f64,
     pub escape: f64,
-    pub last: usize,
+    #[serde(skip)]
+    pub ships: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +216,9 @@ pub struct SideHour {
     pub firepower: Firepower,
     pub planes: Vec<Flying>,
     pub crowded: bool,
+    pub skills: [i32; 4],
+    #[serde(skip)]
+    pub watch: std::sync::Arc<Watch>,
     pub tokens: Vec<Token>,
 }
 

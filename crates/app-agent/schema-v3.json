@@ -1838,10 +1838,14 @@
                           },
                           "name": {
                             "type": "string"
+                          },
+                          "nation": {
+                            "type": "integer"
                           }
                         },
                         "required": [
                           "name",
+                          "nation",
                           "icons"
                         ],
                         "type": "object"
@@ -2401,6 +2405,10 @@
       "positional": [],
       "result": {
         "properties": {
+          "aces": {
+            "items": {},
+            "type": "array"
+          },
           "bonuses": {
             "items": {
               "type": "string"
@@ -2431,6 +2439,10 @@
             "type": "array"
           },
           "labels": {},
+          "medals": {
+            "items": {},
+            "type": "array"
+          },
           "modules": {},
           "notes": {
             "items": {

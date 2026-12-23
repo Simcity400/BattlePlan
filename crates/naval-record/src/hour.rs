@@ -93,6 +93,8 @@ pub(crate) const JOINING: &[Table] = &[
     Table::VariantModules,
     Table::VariantUpgrades,
     Table::VariantStats,
+    Table::IndustrialOrganisations,
+    Table::IndustrialOrganisationDetails,
     Table::LexicalTokens,
     Table::AirBases,
     Table::AirWings,

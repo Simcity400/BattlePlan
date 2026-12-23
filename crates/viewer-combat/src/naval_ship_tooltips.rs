@@ -199,28 +199,32 @@ fn group_tooltip(
     context: Option<&VariantContext<'_>>,
     recorded_language: Option<&str>,
 ) -> Result<String, Vec<String>> {
-    let mut text = if slots
+    let hidden = slots
         .first()
         .and_then(|slot| ships.get(&(side, *slot)))
-        .is_some_and(|row| super::naval_details::column(row, 0) == Some("hidden"))
-    {
+        .is_some_and(|row| super::naval_details::column(row, 0) == Some("hidden"));
+    let members = slots.iter().map(|slot| {
+        let row = ships
+            .get(&(side, *slot))
+            .ok_or_else(|| format!("NavalCombatShips side {side} slot {slot} is absent"))?;
+        let country = countries
+            .get(&row.owner)
+            .ok_or_else(|| format!("country {} has no Countries row", row.owner))?;
+        let tag = std::str::from_utf8(&country.tag)
+            .map_err(|_| format!("country {} tag is not UTF-8", row.owner))?;
+        member_tooltip(row, tag, variants, icons, loc, context, recorded_language)
+    });
+    group_text(hidden, members, icons, loc)
+}
+
+pub fn group_text(hidden: bool, members: impl Iterator<Item = Result<String, String>>, icons: &dyn TextIcons, loc: &Localisation) -> Result<String, Vec<String>> {
+    let mut text = if hidden {
         builtin(icons, loc, NAVAL_COMBAT_HIDDEN_SUBS, &[]).map_err(|reason| vec![reason])?
     } else {
         String::new()
     };
     let mut refusals = Vec::new();
-    for (index, slot) in slots.iter().enumerate() {
-        let part = (|| {
-            let row = ships
-                .get(&(side, *slot))
-                .ok_or_else(|| format!("NavalCombatShips side {side} slot {slot} is absent"))?;
-            let country = countries
-                .get(&row.owner)
-                .ok_or_else(|| format!("country {} has no Countries row", row.owner))?;
-            let tag = std::str::from_utf8(&country.tag)
-                .map_err(|_| format!("country {} tag is not UTF-8", row.owner))?;
-            member_tooltip(row, tag, variants, icons, loc, context, recorded_language)
-        })();
+    for (index, part) in members.enumerate() {
         match part {
             Ok(part) => {
                 if index != 0 {
@@ -238,11 +242,7 @@ fn group_tooltip(
             Err(reason) => refusals.push(reason),
         }
     }
-    if refusals.is_empty() {
-        Ok(text)
-    } else {
-        Err(refusals)
-    }
+    if refusals.is_empty() { Ok(text) } else { Err(refusals) }
 }
 
 fn variant_name(
@@ -261,6 +261,71 @@ fn variant_name(
     )
 }
 
+pub struct Member<'a> {
+    pub tag: &'a str,
+    pub name: &'a str,
+    pub kind: &'a str,
+    pub state: u32,
+    pub gone: bool,
+    pub strength: i64,
+    pub organisation: i64,
+    pub arrival_hours: i32,
+    pub escape: &'a str,
+    pub sunk_by: &'a str,
+    pub criticals: i32,
+    pub received: [i64; 5],
+    pub evacuation: &'a str,
+    pub shot_down: &'a [Vec<(i32, String)>],
+}
+
+pub fn member_text(member: &Member<'_>, icons: &dyn TextIcons, loc: &Localisation) -> Result<String, String> {
+    let title = builtin(icons, loc, SHIP_AND_TYPE, &[("SHIP", Argument::Text(member.name)), ("TYPE", Argument::Text(member.kind))])?;
+    let flag = format!("{INLINE_FLAG}{}", member.tag);
+    let state_key = match member.state {
+        0 => FEX_STATE_UNINITIALIZED,
+        1 => FEX_STATE_WAITING,
+        2 => FEX_STATE_FIGHTING,
+        4 => FEX_STATE_ON_THE_WAY,
+        8 => FEX_STATE_ESCAPING,
+        16 => FEX_STATE_RUN_AWAY,
+        32 => FEX_STATE_SUNK,
+        state => return Err(format!("{} has unsupported state {state}", member.name)),
+    };
+    let mut text;
+    if member.gone {
+        text = format!("{flag} \u{11}G{title}\u{11}!\n");
+        text.push_str(&if member.sunk_by.is_empty() {
+            builtin(icons, loc, FEX_STATE_SUNK, &[])?
+        } else {
+            builtin(icons, loc, SHIP_SUNK_BY, &[("NAME", Argument::Text(member.sunk_by))])?
+        });
+    } else {
+        let status = builtin(icons, loc, state_key, &[])?;
+        text = builtin(
+            icons,
+            loc,
+            NAVAL_COMBAT_SHIP_TOOLTIP,
+            &[("FLAG", Argument::Text(&flag)), ("NAME", Argument::Text(&title)), ("STATUS", Argument::Text(&status))],
+        )?;
+        let strength = builtin(icons, loc, NAVAL_COMBAT_SHIP_STRENGTH, &[("STR", Argument::Fixed5(member.strength))])?;
+        let colour = match member.strength {
+            ..33_001 => 'R',
+            33_001..66_001 => 'Y',
+            _ => 'W',
+        };
+        text.push_str(&format!("\u{11}{colour}{strength}\u{11}!"));
+        text.push_str(&builtin(icons, loc, NAVAL_COMBAT_SHIP_ORGANIZATION_FACTOR, &[("ORG", Argument::Fixed5(member.organisation))])?);
+        if member.state == 4 {
+            text.push_str(&builtin(icons, loc, NAVAL_COMBAT_HOURS_TO_ARRIVE, &[("NUM", Argument::Int32(member.arrival_hours))])?);
+        }
+        text.push_str(member.escape);
+    }
+    criticals_and_damage(&mut text, member, icons, loc)?;
+    text.push_str(member.evacuation);
+    air_hits(&mut text, member.shot_down, icons, loc)?;
+    Ok(text)
+}
+
 fn member_tooltip(
     row: &NavalCombatShipRow,
     tag: &str,
@@ -270,202 +335,67 @@ fn member_tooltip(
     context: Option<&VariantContext<'_>>,
     recorded_language: Option<&str>,
 ) -> Result<String, String> {
+    let place = format!("side {} slot {}", row.side, row.battle_slot);
+    let stored = |bytes: &[u8], field: &str| {
+        let language = recorded_language.ok_or_else(|| format!("{place} has no recording language for its {field}"))?;
+        dashboard_text::scripted_text::stored_text(loc, language, bytes, &format!("{place} combat member {field}"))
+    };
+    let named = |variant: u64| {
+        let variant = variants.get(&variant).ok_or_else(|| format!("{place} variant {variant} has no VariantDefinitions row"))?;
+        variant_name(variant, icons, loc, context, recorded_language)
+    };
     let (name, kind) = if row.ship != 0 || row.live_ship != 0 {
-        let language = recorded_language.ok_or_else(|| {
-            format!(
-                "side {} slot {} has no recording language for cached ship text",
-                row.side, row.battle_slot
-            )
-        })?;
-        let label = |bytes: &[u8], field: &str| {
-            dashboard_text::scripted_text::stored_text(
-                loc,
-                language,
-                bytes,
-                &format!(
-                    "side {} slot {} combat member {field}",
-                    row.side, row.battle_slot
-                ),
-            )
-        };
-        (label(&row.name, "name")?, label(&row.type_name, "type")?)
+        (stored(&row.name, "name")?, stored(&row.type_name, "type")?)
     } else {
-        let variant = variants.get(&row.variant).ok_or_else(|| {
-            format!(
-                "side {} slot {} variant {} has no VariantDefinitions row",
-                row.side, row.battle_slot, row.variant
-            )
-        })?;
-        (
-            String::new(),
-            variant_name(variant, icons, loc, context, recorded_language)?,
-        )
+        (String::new(), named(row.variant)?)
     };
-    let title = builtin(
-        icons,
-        loc,
-        SHIP_AND_TYPE,
-        &[
-            ("SHIP", Argument::Text(&name)),
-            ("TYPE", Argument::Text(&kind)),
-        ],
-    )?;
-    let flag = format!("{INLINE_FLAG}{tag}");
-    if row.state == 32 && row.live_ship == 0 && row.live_convoy == 0 {
-        let mut text = format!("{flag} \u{11}G{title}\u{11}!\n");
-        if row.sunk_by.is_empty() {
-            text.push_str(&builtin(icons, loc, FEX_STATE_SUNK, &[])?);
-        } else {
-            let language = recorded_language.ok_or_else(|| {
-                format!(
-                    "side {} slot {} has no recording language for sinking attribution",
-                    row.side, row.battle_slot
-                )
-            })?;
-            let sinking = dashboard_text::scripted_text::stored_text(
-                loc,
-                language,
-                &row.sunk_by,
-                &format!(
-                    "side {} slot {} combat member sinking attribution",
-                    row.side, row.battle_slot
-                ),
-            )?;
-            text.push_str(&builtin(
-                icons,
-                loc,
-                SHIP_SUNK_BY,
-                &[("NAME", Argument::Text(&sinking))],
-            )?);
+    let gone = row.state == 32 && row.live_ship == 0 && row.live_convoy == 0;
+    if !gone && row.live_convoy == 0 && row.live_ship == 0 {
+        return Err(format!("{place} has no live convoy for state {}", row.state));
+    }
+    let known = || context.ok_or_else(|| format!("{place} has no naval tooltip context"));
+    let (mut strength, mut organisation, mut escape, mut sunk_by, mut evacuation) = (0, 0, String::new(), String::new(), String::new());
+    if gone {
+        if !row.sunk_by.is_empty() {
+            sunk_by = stored(&row.sunk_by, "sinking attribution")?;
         }
-        criticals_and_damage(&mut text, row, icons, loc)?;
         if row.evacuation_state == -1 {
-            text.push('\n');
-            text.push_str(&builtin(
-                icons,
-                loc,
-                CARRIER_PLANES_EVAC_STATUS_DESTROYED,
-                &[],
-            )?);
+            evacuation = format!("\n{}", builtin(icons, loc, CARRIER_PLANES_EVAC_STATUS_DESTROYED, &[])?);
         } else if row.evacuation_state > 0 {
-            let context = context.ok_or_else(|| {
-                format!(
-                    "side {} slot {} has no context to name evacuation state {}",
-                    row.side, row.battle_slot, row.evacuation_state
-                )
-            })?;
-            let (state, country) = evacuation_names(
-                context.static_content,
-                context.frame,
-                row.evacuation_state as u32,
-                icons,
-                loc,
-            )?;
-            text.push('\n');
-            text.push_str(&builtin(
-                icons,
-                loc,
-                CARRUER_PLANES_EVAC_STATUS_STATE,
-                &[
-                    ("STATE", Argument::Text(&state)),
-                    ("COUNTRY", Argument::Text(&country)),
-                ],
-            )?);
+            let context = known()?;
+            let (state, country) = evacuation_names(context.static_content, context.frame, row.evacuation_state as u32, icons, loc)?;
+            let arguments = [("STATE", Argument::Text(&state)), ("COUNTRY", Argument::Text(&country))];
+            evacuation = format!("\n{}", builtin(icons, loc, CARRUER_PLANES_EVAC_STATUS_STATE, &arguments)?);
         }
-        air_hits(
-            &mut text,
-            row,
-            variants,
-            icons,
-            loc,
-            context,
-            recorded_language,
-        )?;
-        return Ok(text);
-    }
-    if row.live_convoy == 0 && row.live_ship == 0 {
-        return Err(format!(
-            "side {} slot {} has no live convoy for state {}",
-            row.side, row.battle_slot, row.state
-        ));
-    }
-    let state_key = match row.state {
-        0 => FEX_STATE_UNINITIALIZED,
-        1 => FEX_STATE_WAITING,
-        2 => FEX_STATE_FIGHTING,
-        4 => FEX_STATE_ON_THE_WAY,
-        8 => FEX_STATE_ESCAPING,
-        16 => FEX_STATE_RUN_AWAY,
-        32 => FEX_STATE_SUNK,
-        _ => {
-            return Err(format!(
-                "side {} slot {} has unsupported state {}",
-                row.side, row.battle_slot, row.state
-            ));
-        }
-    };
-    let status = builtin(icons, loc, state_key, &[])?;
-    let mut text = builtin(
-        icons,
-        loc,
-        NAVAL_COMBAT_SHIP_TOOLTIP,
-        &[
-            ("FLAG", Argument::Text(&flag)),
-            ("NAME", Argument::Text(&title)),
-            ("STATUS", Argument::Text(&status)),
-        ],
-    )?;
-    let strength = ratio(row.strength, row.maximum_hit_points.max(100))?;
-    let strength_text = builtin(
-        icons,
-        loc,
-        NAVAL_COMBAT_SHIP_STRENGTH,
-        &[("STR", Argument::Fixed5(strength))],
-    )?;
-    let colour = if strength < 33_001 {
-        'R'
-    } else if strength < 66_001 {
-        'Y'
     } else {
-        'W'
+        strength = ratio(row.strength, row.maximum_hit_points.max(100))?;
+        organisation = ratio(row.organisation, super::naval_details::organisation_maximum(row)?)?;
+        if row.state == 8 {
+            escape = escape_description(row, icons, loc, known()?)?;
+        }
+    }
+    let shot_down = row
+        .air_hits
+        .iter()
+        .map(|hits| hits.iter().map(|hit| Ok((hit.count, named(hit.variant)?))).collect::<Result<Vec<_>, String>>())
+        .collect::<Result<Vec<_>, String>>()?;
+    let member = Member {
+        tag,
+        name: &name,
+        kind: &kind,
+        state: row.state,
+        gone,
+        strength,
+        organisation,
+        arrival_hours: row.arrival_hours,
+        escape: &escape,
+        sunk_by: &sunk_by,
+        criticals: row.received_criticals,
+        received: std::array::from_fn(|weapon| row.received_damage[weapon]),
+        evacuation: &evacuation,
+        shot_down: &shot_down,
     };
-    text.push_str(&format!("\u{11}{colour}{strength_text}\u{11}!"));
-    let maximum = super::naval_details::organisation_maximum(row)?;
-    let organisation = ratio(row.organisation, maximum)?;
-    text.push_str(&builtin(
-        icons,
-        loc,
-        NAVAL_COMBAT_SHIP_ORGANIZATION_FACTOR,
-        &[("ORG", Argument::Fixed5(organisation))],
-    )?);
-    if row.state == 4 {
-        text.push_str(&builtin(
-            icons,
-            loc,
-            NAVAL_COMBAT_HOURS_TO_ARRIVE,
-            &[("NUM", Argument::Int32(row.arrival_hours))],
-        )?);
-    }
-    if row.state == 8 {
-        let context = context.ok_or_else(|| {
-            format!(
-                "side {} slot {} has no naval escape tooltip context",
-                row.side, row.battle_slot,
-            )
-        })?;
-        text.push_str(&escape_description(row, icons, loc, context)?);
-    }
-    criticals_and_damage(&mut text, row, icons, loc)?;
-    air_hits(
-        &mut text,
-        row,
-        variants,
-        icons,
-        loc,
-        context,
-        recorded_language,
-    )?;
-    Ok(text)
+    member_text(&member, icons, loc)
 }
 
 fn escape_description(
@@ -569,70 +499,54 @@ fn escape_text(
     };
     let parts =
         super::naval_escape::chance(row, combat.duration, modifiers, speed_modifier, defines);
-    let mut out = String::new();
-    out.push('\n');
-    out.push_str(&builtin(
-        icons,
-        loc,
-        ESCAPE_PROGRESS,
-        &[("NUM", Argument::Fixed5(row.escape_progress))],
-    )?);
-    out.push('\n');
-    out.push_str(&builtin(
-        icons,
-        loc,
-        CHANCE_TO_ESCAPE,
-        &[("NUM", Argument::Fixed5(parts.total))],
-    )?);
-    out.push('\n');
-    let line = |key, value| builtin(icons, loc, key, &[("NUM", Argument::Fixed5(value))]);
-    if parts.base != 0 {
-        out.push_str("  ");
-        out.push_str(&line(BASE_ESCAPE_SPEED, parts.base)?);
-        out.push('\n');
-    }
-    if parts.duration != 0 {
-        out.push_str("  ");
-        out.push_str(&line(ESCAPE_SPEED_COMBAT_DURATION, parts.duration)?);
-        out.push('\n');
-    }
+    let mut lines = String::new();
     for &(key, screening) in &by_key {
         if row.live_ship != 0 {
-            sources.ship(row, key, "  ", &mut out, icons, loc)?;
+            sources.ship(row, key, "  ", &mut lines, icons, loc)?;
         } else {
-            sources.side(
-                combat.combat,
-                side,
-                opposing,
-                key,
-                "  ",
-                &mut out,
-                icons,
-                loc,
-            )?;
+            sources.side(combat.combat, side, opposing, key, "  ", &mut lines, icons, loc)?;
         }
         if screening != 0 {
-            out.push_str("  ");
-            out.push_str(&line(SCREENING_VALUE, screening)?);
-            out.push('\n');
+            lines.push_str(&escape_line(SCREENING_VALUE, screening, icons, loc)?);
         }
     }
+    let hidden = row.detection_state == 0;
+    let submarine = (hidden || (row.live_ship != 0 && row.formation_flags & (1 << 7) != 0)).then_some(hidden);
+    escape_lines(row.escape_progress, &parts, &lines, submarine, icons, loc)
+}
+
+fn escape_line(key: &str, value: i64, icons: &dyn TextIcons, loc: &Localisation) -> Result<String, String> {
+    Ok(format!("  {}\n", builtin(icons, loc, key, &[("NUM", Argument::Fixed5(value))])?))
+}
+
+pub fn escape_lines(
+    progress: i64,
+    parts: &super::naval_escape::Parts,
+    modifiers: &str,
+    submarine: Option<bool>,
+    icons: &dyn TextIcons,
+    loc: &Localisation,
+) -> Result<String, String> {
+    let mut out = String::from("\n");
+    for (key, value) in [(ESCAPE_PROGRESS, progress), (CHANCE_TO_ESCAPE, parts.total)] {
+        out.push_str(&builtin(icons, loc, key, &[("NUM", Argument::Fixed5(value))])?);
+        out.push('\n');
+    }
+    for (key, value) in [(BASE_ESCAPE_SPEED, parts.base), (ESCAPE_SPEED_COMBAT_DURATION, parts.duration)] {
+        if value != 0 {
+            out.push_str(&escape_line(key, value, icons, loc)?);
+        }
+    }
+    out.push_str(modifiers);
     if parts.ship_speed != 0 {
         if !out.ends_with('\n') {
             out.push('\n');
         }
-        out.push_str("  ");
-        out.push_str(&line(ESCAPE_SPEED_FROM_SHIP_SPEED, parts.ship_speed)?);
-        out.push('\n');
+        out.push_str(&escape_line(ESCAPE_SPEED_FROM_SHIP_SPEED, parts.ship_speed, icons, loc)?);
     }
-    if row.detection_state == 0 {
-        out.push_str("  ");
-        out.push_str(&line(HIDDEN_SUBS_ESCAPE_BONUS, parts.detection)?);
-        out.push('\n');
-    } else if row.live_ship != 0 && row.formation_flags & (1 << 7) != 0 {
-        out.push_str("  ");
-        out.push_str(&line(SUBS_ESCAPE_BONUS, parts.detection)?);
-        out.push('\n');
+    if let Some(hidden) = submarine {
+        let key = if hidden { HIDDEN_SUBS_ESCAPE_BONUS } else { SUBS_ESCAPE_BONUS };
+        out.push_str(&escape_line(key, parts.detection, icons, loc)?);
     }
     Ok(out)
 }
@@ -686,21 +600,21 @@ fn ratio(value: i64, maximum: i64) -> Result<i64, String> {
 
 fn criticals_and_damage(
     text: &mut String,
-    row: &NavalCombatShipRow,
+    member: &Member<'_>,
     icons: &dyn TextIcons,
     loc: &Localisation,
 ) -> Result<(), String> {
-    if row.received_criticals > 0 {
+    if member.criticals > 0 {
         text.push('\n');
         text.push_str(&builtin(
             icons,
             loc,
             NAVAL_COMBAT_RECEIVED_CRITICALS,
-            &[("NUM", Argument::Int32(row.received_criticals))],
+            &[("NUM", Argument::Int32(member.criticals))],
         )?);
     }
-    let total = row
-        .received_damage
+    let total = member
+        .received
         .iter()
         .fold(0_i64, |sum, value| sum.wrapping_add(*value));
     if total <= 0 {
@@ -719,7 +633,7 @@ fn criticals_and_damage(
         DAMAGE_DEALT_DEPTH_CHARGES,
         DAMAGE_DEALT_AIR,
     ];
-    for (value, key) in row.received_damage.iter().zip(KEYS) {
+    for (value, key) in member.received.iter().zip(KEYS) {
         if *value <= 0 {
             continue;
         }
@@ -741,42 +655,12 @@ fn criticals_and_damage(
     Ok(())
 }
 
-fn air_hits(
-    text: &mut String,
-    row: &NavalCombatShipRow,
-    variants: &BTreeMap<u64, &VariantDefinitionRow>,
-    icons: &dyn TextIcons,
-    loc: &Localisation,
-    context: Option<&VariantContext<'_>>,
-    recorded_language: Option<&str>,
-) -> Result<(), String> {
-    for vector in &row.air_hits {
-        if vector.is_empty() {
-            continue;
-        }
-        text.push_str(&builtin(
-            icons,
-            loc,
-            NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN,
-            &[],
-        )?);
-        for hit in vector {
-            let variant = variants.get(&hit.variant).ok_or_else(|| {
-                format!(
-                    "air-hit variant {} has no VariantDefinitions row",
-                    hit.variant
-                )
-            })?;
-            let name = variant_name(variant, icons, loc, context, recorded_language)?;
-            text.push_str(&builtin(
-                icons,
-                loc,
-                NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN_ENTRY,
-                &[
-                    ("NUM", Argument::Int32(hit.count)),
-                    ("MOD", Argument::Text(&name)),
-                ],
-            )?);
+fn air_hits(text: &mut String, shot_down: &[Vec<(i32, String)>], icons: &dyn TextIcons, loc: &Localisation) -> Result<(), String> {
+    for hits in shot_down.iter().filter(|hits| !hits.is_empty()) {
+        text.push_str(&builtin(icons, loc, NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN, &[])?);
+        for (count, name) in hits {
+            let arguments = [("NUM", Argument::Int32(*count)), ("MOD", Argument::Text(name))];
+            text.push_str(&builtin(icons, loc, NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN_ENTRY, &arguments)?);
         }
     }
     Ok(())

@@ -87,13 +87,17 @@ fn index_names(frame: &DecodedFrame) -> io::Result<NameIndex> {
     Ok(Ok(names))
 }
 
-pub(super) struct Definitions<'frame> {
+pub struct Definitions<'frame> {
     rows: &'frame [ModifierDefinitionRow],
     names: Arc<NameIndex>,
     features: Option<u32>,
 }
 
 impl<'frame> Definitions<'frame> {
+    pub fn listed(rows: &'frame [ModifierDefinitionRow], names: Arc<NameIndex>) -> Self {
+        Self { rows, names, features: Some(u32::MAX) }
+    }
+
     pub(super) fn read(
         frame: &'frame DecodedFrame,
         cache: &NameIndexCache,
@@ -186,15 +190,15 @@ impl<'frame> Definitions<'frame> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Block {
-    pub(super) values: BTreeMap<u32, i64>,
+pub struct Block {
+    pub values: BTreeMap<u32, i64>,
     pub(super) hidden: BTreeSet<u32>,
     pub(super) custom_tooltips: Vec<Vec<u8>>,
     pub(super) added: bool,
 }
 
 impl Block {
-    pub(super) fn build(
+    pub fn build(
         definitions: &Definitions<'_>,
         authored: &content_reader_script::modifiers::Modifiers,
     ) -> Result<(Self, Vec<String>), Refusal> {
@@ -260,7 +264,7 @@ impl Block {
         Ok(false)
     }
 
-    pub(super) fn describe(
+    pub fn describe(
         &self,
         definitions: &Definitions<'_>,
         icons: &dyn TextIcons,
@@ -349,7 +353,7 @@ fn name(
     token_with(icons, loc, key.as_bytes(), arguments).map_err(Refusal::Localisation)
 }
 
-pub(crate) fn value_text(
+pub fn value_text(
     row: &ModifierDefinitionRow,
     value: i64,
     precision: i32,

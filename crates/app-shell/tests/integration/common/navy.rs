@@ -799,10 +799,13 @@ const NAMES: &[(&str, &str)] = &[
     ("zz_sea_wolf", "Grey Gull"),
     ("zz_deeps", "Zed Deeps"),
     ("ocean", "Zed Ocean"),
+    ("DISENGAGE_FROM_COMBAT", "Break Off"),
+    ("DISENGAGE_FROM_COMBAT_DONE", "Breaking Off"),
 ];
 
 const PICTURE: &str = "gfx/interface/zz_counter.dds";
 pub const GUN_MOD: &str = "zz_guns";
+pub const DISENGAGE_AT: i32 = 400;
 
 pub struct World {
     pub game: synthetic_game::Built,
@@ -821,11 +824,12 @@ fn window() -> String {
     ];
     let label = |name: &str| format!("instantTextboxType = {{ name = \"{name}\" {} font = \"zz_font\" maxWidth = 90 maxHeight = 14 }}", at(0, 0));
     let icon = |name: &str, sprite: &str| format!("iconType = {{ name = \"{name}\" {} spriteType = \"{sprite}\" }}", at(0, 0));
+    let disengage = format!("buttonType = {{ name = \"disengage\" {} spriteType = \"GFX_zz_counter\" pdx_tooltip = \"DISENGAGE_FROM_COMBAT\" }}", at(DISENGAGE_AT, 0));
     let entry = [icon("icon", "GFX_navalcombat_ship_icon_zz_battleship"), label("desc_left"), label("desc_right")].concat();
     format!(
         "guiTypes = {{\ncontainerWindowType = {{ name = \"navalcombatview\" {} size = {{ width = 640 height = 480 }} background = {{ name = \"Background\" spriteType = \"GFX_zz_counter\" }}\n{}containerWindowType = {{ name = \"battle_window\" {} size = {{ width = 640 height = 270 }}\n{} }}\n{} }}\ncontainerWindowType = {{ name = \"navalcombat_ship_entry\" {} size = {{ width = 1 height = 3 }} {entry} }}\ncontainerWindowType = {{ name = \"naval_region_modifier_entry\" {} size = {{ width = 20 height = 20 }} {} }}\n}}\n",
         at(0, 0),
-        holder("header_container", 0, &[label("naval_battle_title"), icon("carrier_penalty_attacker", "GFX_navalcombat_ship_icon_zz_battleship"), icon("carrier_penalty_defender", "GFX_navalcombat_ship_icon_zz_battleship"), grid("modifier_grid", 540)].concat()),
+        holder("header_container", 0, &[label("naval_battle_title"), icon("carrier_penalty_attacker", "GFX_navalcombat_ship_icon_zz_battleship"), icon("carrier_penalty_defender", "GFX_navalcombat_ship_icon_zz_battleship"), grid("modifier_grid", 540), disengage].concat()),
         at(0, 90),
         battle.concat(),
         holder("bottom_wnd", 380, &sides(&|x| grid("grid", x))),

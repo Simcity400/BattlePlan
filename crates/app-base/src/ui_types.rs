@@ -274,11 +274,19 @@ pub struct MapGearInputs<'a> {
     pub visual_notes: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct StagePlace {
+    pub rect: scene_marks::Rect,
+    pub seen: scene_marks::Rect,
+    pub pointer: Option<egui::Pos2>,
+    pub pressed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
     Setting,
     Failed(String),
-    Shown { size: [f32; 2], said: String },
+    Shown { size: [f32; 2], said: String, tip: Option<String>, disengages: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

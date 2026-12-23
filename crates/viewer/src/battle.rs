@@ -534,7 +534,7 @@ impl Reader {
         let mut drawn = None;
         if redraw {
             let settling = || pointer::Input { place: self.hovered.map(pointer::Place::new), buttons: Vec::new(), held: false };
-            let input = input.or_else(|| animating.then(settling));
+            let input = input.or_else(|| (animating || self.hovered.is_some()).then(settling));
             let (missing, clicked, made) = self.draw(prepared, body, scale, time, input, modifiers)?;
             self.drew = (!clicked).then_some((extent, version));
             self.animated = self.window.gui_active().then(Instant::now);

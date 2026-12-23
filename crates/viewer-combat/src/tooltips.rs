@@ -1056,7 +1056,7 @@ fn naval_anti_air_hovers(
     }
 }
 
-fn carrier_penalty_text(
+pub fn carrier_penalty_text(
     icons: &dyn TextIcons,
     loc: &Localisation,
     multiplier: i64,
@@ -1173,12 +1173,18 @@ fn naval_flag_hovers(
         let delayed = (|| {
             let tokens = tokens.as_ref().map_err(ToString::to_string)?;
             let sub_units = sub_units.map_err(str::to_owned)?;
+            let named = |source: u32| {
+                let token = if source == 0 {
+                    content_reader_parser::tokens::Token::Rejected
+                } else {
+                    content_reader_parser::tokens::Token::register(tokens.name(source).map_err(|error| error.to_string())?.as_bytes())
+                };
+                viewer_foundation::tooltip_text::country_localised(&static_content.localisation, viewing_tag, sub_units.token_name(&token)?)
+            };
             super::naval_summary_tooltips::flag_description(
                 &detail.sides[side],
                 &detail.sides[1 - side],
-                tokens,
-                sub_units,
-                viewing_tag,
+                &named,
                 static_content.assets.as_ref(),
                 &static_content.localisation,
             )

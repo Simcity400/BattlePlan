@@ -1,5 +1,5 @@
-use crate::air::{Air, Squadron, Wings};
-use crate::battle::{Battle, Cause, Firepower, Phase, Standing};
+use crate::air::{Air, Log, Squadron, Wings};
+use crate::battle::{Battle, Cause, Escape, Firepower, Phase, Standing};
 use crate::dice::Dice;
 use crate::encounter::{Contact, Hunt};
 use crate::operation::{Opening, Operation};
@@ -34,13 +34,21 @@ pub struct Outcome {
     pub first_position: [i64; 2],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sight {
     pub phase: Phase,
     pub strength: i64,
+    pub maximum_strength: i64,
     pub organisation: i64,
+    pub maximum_organisation: i64,
     pub escape: i64,
+    pub escapes: Escape,
     pub hidden: bool,
+    pub criticals: u32,
+    pub dealt: [i64; 6],
+    pub received: [i64; 6],
+    pub shot_down: Vec<(usize, i32)>,
+    pub sunk_by: Option<(Cause, Option<usize>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +60,9 @@ pub struct Frame {
     pub standing: [Standing; 2],
     pub ships: [Vec<Sight>; 2],
     pub squadrons: [Vec<Squadron>; 2],
-    pub crowded: [bool; 2],
+    pub logs: [Vec<Log>; 2],
+    pub rooms: [(i64, i64); 2],
+    pub skills: [[usize; 4]; 2],
     pub firepower: [Firepower; 2],
 }
 
@@ -66,17 +76,28 @@ fn frame(battle: &Battle<'_>) -> Frame {
         ships: [0, 1].map(|side: usize| {
             battle.members[side]
                 .iter()
-                .map(|member| Sight {
+                .enumerate()
+                .map(|(at, member)| Sight {
                     phase: member.phase,
                     strength: member.hull.strength,
+                    maximum_strength: member.hull.maximum_strength,
                     organisation: member.hull.organisation,
+                    maximum_organisation: member.hull.maximum_organisation,
                     escape: member.escape,
+                    escapes: if member.phase == Phase::Escaping { battle.escapes(side, at) } else { Escape::default() },
                     hidden: member.revealed == Some(0),
+                    criticals: member.criticals,
+                    dealt: member.dealt,
+                    received: member.received,
+                    shot_down: member.shot_down.clone(),
+                    sunk_by: member.sunk_by,
                 })
                 .collect()
         }),
         squadrons: [0, 1].map(|side: usize| battle.squadrons(side)),
-        crowded: [0, 1].map(|side: usize| battle.room(side) < SCALE),
+        logs: battle.air.logs.clone(),
+        rooms: [0, 1].map(|side: usize| battle.room(side)),
+        skills: [0, 1].map(|side: usize| battle.skills(side)),
         firepower: [0, 1].map(|side: usize| battle.firepower(side)),
     }
 }
