@@ -58,7 +58,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
             if made == "" {
                 out.push("hour ${step.hour}\n")
                 provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                    push_hour(state, step.hour, mut kept, mut out)
+                    push_hour(state, step.hour, true, mut kept, mut out)
                 }
             }
             if done < captures { continue }
@@ -69,7 +69,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                 for seed in 1..=seeds {
                     out.push("seed $seed\n")
                     provide { Damaged(seed, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                        push_hour(state, step.hour, mut kept, mut out)
+                        push_hour(state, step.hour, true, mut kept, mut out)
                     }
                 }
             }
@@ -80,7 +80,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                     for seed in 0..=seeds {
                         out.push("graft $nth seed $seed\n")
                         provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, rate, MADE_START, MADE_END, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                            push_hour(state, step.hour, mut kept, mut out)
+                            push_hour(state, step.hour, seed == 0, mut kept, mut out)
                         }
                     }
                 }
@@ -96,11 +96,25 @@ priv fn commands_of(game: [u8]) -> exe.commands.CommandTables needs { std.tasks.
     exe.commands.CommandTables.decode(program) catch { exe.Invalid { why } => fail Failure { text: why.clone() } }
 }
 
-fn push_hour(state: u64, hour: i32, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+/// Without `is_whole` only what a graft changes is read.
+fn push_hour(state: u64, hour: i32, is_whole: bool, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    if !is_whole {
+        let some = push_wings(state, false, mut kept.operands, mut out)
+        push_wing_details(some, mut out)
+        push_missions(state, some, mut kept.missions, mut out)
+        let places = push_histories(state, mut kept.menus, mut out)
+        push_losses(state, some, places, mut out)
+        push_fights(state, hour, mut kept.fights, mut out)
+        push_raids(state, mut out)
+        push_launches(state, 1, mut kept.volunteers, mut out)
+        push_aces(state, mut out)
+        push_orders(state, kept.orders, kept.commands, kept.base, mut out)
+        return
+    }
     let bases = push_bases(state, mut out)
     push_registrations(state, bases, mut kept.reuse, mut out)
     push_state_orders(state, bases, mut out)
-    let wings = push_wings(state, mut kept.operands, mut out)
+    let wings = push_wings(state, true, mut kept.operands, mut out)
     push_wing_details(wings, mut out)
     push_missions(state, wings, mut kept.missions, mut out)
     let found = push_histories(state, mut kept.menus, mut out)
@@ -108,7 +122,7 @@ fn push_hour(state: u64, hour: i32, mut kept: Kept, mut out: str) needs { engine
     push_participants(state, mut out)
     push_fights(state, hour, mut kept.fights, mut out)
     push_raids(state, mut out)
-    push_launches(state, mut kept.volunteers, mut out)
+    push_launches(state, 4, mut kept.volunteers, mut out)
     push_score(state, mut out)
     push_aces(state, mut out)
     push_commands(state, mut out)

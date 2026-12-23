@@ -534,11 +534,11 @@ pub fn Ship.read_maximum_organisation_memo(ship: u64, mut memo: OrganisationMemo
     memo.own = .None
     check_source(ship, Ship.VTABLE_RVA)?
     let vessel = the<Ship>(ship)
-    let terms = terms_of(naval(vessel, behind_strength(Ship.TASK_FORCE))?, mut memo)?
+    let terms = terms_of(naval(vessel, Ship.TASK_FORCE.now())?, mut memo)?
     let handle: [u8; 8] = [0; 8]
     naval_bytes(vessel, Ship.HANDLE, mut handle)?
-    let experience = naval(vessel, behind_strength(Ship.EXPERIENCE_OBJECT))?
-    let own = contribution(ship.wrapping_add(behind_strength(Ship.MODIFIER).offset + ACCUMULATOR), memo.definitions)?
+    let experience = naval(vessel, Ship.EXPERIENCE_OBJECT.now())?
+    let own = contribution(ship.wrapping_add(Ship.MODIFIER.now().offset + ACCUMULATOR), memo.definitions)?
     let medals = contribution(organisation_part(experience, MEDALS_MODIFIER + ACCUMULATOR)?, memo.definitions)?
     let class: Option<u32> = .None
     let weather_factor: Option<i64> = .None
@@ -547,8 +547,8 @@ pub fn Ship.read_maximum_organisation_memo(ship: u64, mut memo: OrganisationMemo
         weather_factor = .Some(naval(vessel, Ship.WEATHER_FACTOR)?)
     }
     let subunit: Option<u32> = .None
-    if terms.leader().is_some() { subunit = .Some(naval(vessel, behind_strength(Ship.SUBUNIT_INDEX))?) }
-    let .Some(criticals) = vessel.list(behind_strength(Ship.CRITICALS), CRITICAL_STRIDE) else { fail engine.memory.Refused { why: NO_ORGANISATION_LIST } }
+    if terms.leader().is_some() { subunit = .Some(naval(vessel, Ship.SUBUNIT_INDEX.now())?) }
+    let .Some(criticals) = vessel.list(Ship.CRITICALS.now(), CRITICAL_STRIDE) else { fail engine.memory.Refused { why: NO_ORGANISATION_LIST } }
     let operands = OrganisationOperands {
         ship, handle, class, subunit, weather_factor, base_organisation: naval(vessel, Ship.BASE_ORGANISATION)?
         modifiers: [own.raw, medals.raw], criticals, modifier_guard: own.guard | medals.guard

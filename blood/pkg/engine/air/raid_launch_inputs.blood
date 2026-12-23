@@ -106,7 +106,7 @@ priv fn add_essential(node: engine.memory.Object<engine.world.RaidDatabase>, mut
     expect_table(kind, engine.equipment.EquipmentType.VTABLE_RVA, mismatch, mismatch)?
     let amount = node.expect(engine.world.RaidDatabase.NODE_AMOUNT, "essential equipment amount unreadable")?
     let unreadable = "essential archetype unreadable"
-    let archetype: engine.memory.Object<engine.equipment.EquipmentType> = need(engine.memory.read(kind.address.wrapping_add(exe.sites.after_strength(engine.equipment.EquipmentType.ARCHETYPE.offset))), unreadable)?
+    let archetype: engine.memory.Object<engine.equipment.EquipmentType> = need(engine.memory.read(kind.address.wrapping_add(engine.equipment.EquipmentType.ARCHETYPE.now().offset)), unreadable)?
     for i in 0..found.len() {
         if found[i].archetype != archetype.address { continue }
         found[i].cap = std.num.max(found[i].cap, amount)
@@ -368,7 +368,7 @@ priv fn push_aces(roster: engine.memory.List, slot: u32, ace_table: u64, memo: e
         first += page.len().to_u32()
         let aces = engine.memory.gather(move page, LAUNCH_ACE)
         for i in 0..aces.len() {
-            if aces.read(i, engine.memory.Field<engine.parts.Ace, u64> { offset: 0 }) != .Some(ace_table) { return refused("ace vtable mismatch")? }
+            if aces.read(i, engine.parts.Ace.REFERENCE).is_none() || aces.read(i, engine.memory.Field<engine.parts.Ace, u64> { offset: 0 }) != .Some(ace_table) { return refused("ace vtable mismatch")? }
             if !aces.is_whole(i) { return refused("ace fields unreadable")? }
             let alive = aces.get(i, engine.parts.Ace.ALIVE) ?? 0
             let definition = aces.get(i, engine.parts.Ace.TYPE_DEFINITION) ?? 0

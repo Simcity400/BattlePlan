@@ -126,20 +126,20 @@ priv fn most_factories(kind: u8, variant: u64, mut defines: LineDefines) -> i32 
     if kind == game.values.native.production_line.KIND_RAILWAY_GUN { return line_limit(mut defines, LIMIT_RAILWAY_GUN)? }
     let is_military = kind == game.values.native.production_line.KIND_MILITARY
     // A limit is an amount, and behind it whether it is there. The one for shipyards follows the other.
-    let own = if is_military { 0u64 } else { EquipmentType.MAX_NAV_FACTORIES.offset - EquipmentType.MAX_MIL_FACTORIES.offset }
+    let own = if is_military { 0u64 } else { EquipmentType.MAX_NAV_FACTORIES.original - EquipmentType.MAX_MIL_FACTORIES.original }
     let expected = need(exe.sites.at(EquipmentType.VTABLE_RVA), "production line equipment type module overflow")?
     let design: engine.memory.Object<EquipmentVariant> = engine.memory.Object { address: variant }
     let undefined = "production line variant type or classifier unreadable"
-    let equipment = design.expect(moved(EquipmentVariant.DEFINITION), undefined)?
-    let flags = design.expect(moved(EquipmentVariant.CLASSIFIER_FLAGS), undefined)?
+    let equipment = design.expect(EquipmentVariant.DEFINITION.now(), undefined)?
+    let flags = design.expect(EquipmentVariant.CLASSIFIER_FLAGS.now(), undefined)?
     for is_archetype in [false, true] {
         let lost = if is_archetype { "production line equipment archetype unreadable or null" } else { "production line equipment type unreadable or null" }
         let type_at: engine.memory.Object<EquipmentType> = engine.memory.Object { address: equipment }
         if equipment == 0 { return refuse(lost)? }
         let table = need(engine.memory.read<u64>(equipment), lost)?
         let limits: [u8; 16] = [0; 16]
-        fill(type_at.address_of(moved(EquipmentType.MAX_MIL_FACTORIES)), mut limits, lost)?
-        let next = if is_archetype { 0 } else { type_at.expect(moved(EquipmentType.ARCHETYPE), lost)? }
+        fill(type_at.address_of(EquipmentType.MAX_MIL_FACTORIES.now()), mut limits, lost)?
+        let next = if is_archetype { 0 } else { type_at.expect(EquipmentType.ARCHETYPE.now(), lost)? }
         if table != expected { return refuse("production line equipment type vtable mismatch")? }
         if limits[own + 4] != 0 { return std.bytes.load_i32_le(limits, own) }
         equipment = next

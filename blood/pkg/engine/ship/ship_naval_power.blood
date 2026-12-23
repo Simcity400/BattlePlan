@@ -8,15 +8,15 @@ priv const HEAVY_ATTACK: engine.memory.Field<engine.equipment.EquipmentVariant, 
 /// The range lies behind the speed.
 priv const NAVAL_SPEED: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x208 }
 priv const NAVAL_RANGE: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x210 }
-priv const CARRIER_SIZE: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x340 }
+priv const CARRIER_SIZE: engine.memory.Moved<engine.equipment.EquipmentVariant, i64> = engine.memory.Moved { original: 0x340 }
 /// A design with this flag keeps another carrier size, 8 bytes behind the first.
 priv const OTHER_CARRIER_SIZE: u64 = 1 << 7
-priv const DOMINANCE_WEIGHT: engine.memory.Field<engine.equipment.EquipmentType, i64> = engine.memory.Field { offset: 0x450 }
+priv const DOMINANCE_WEIGHT: engine.memory.Moved<engine.equipment.EquipmentType, i64> = engine.memory.Moved { original: 0x450 }
 /// The categories of equipment that are ships.
 priv const SHIP_CATEGORIES: u64 = game.values.native.equipment_type.SHIP_MASK
 
 priv fn carrier_size(flags: u64) -> engine.memory.Field<engine.equipment.EquipmentVariant, i64> needs { engine.memory.Game } {
-    let first = behind_strength(CARRIER_SIZE)
+    let first = CARRIER_SIZE.now()
     if flags & OTHER_CARRIER_SIZE == 0 { first } else { engine.memory.Field { offset: first.offset + 8 } }
 }
 
@@ -44,7 +44,7 @@ priv fn weight_of(mut cache: NavalPowerCache, definition: u64) -> Option<i64> ne
     if cache.weights.lookup(definition) is .Some(known) { return known }
     let is_ship = try cache.categories.classify(definition, SHIP_CATEGORIES)
     let weight: Option<i64> = match is_ship {
-        .Ok(ship) => if ship { the<engine.equipment.EquipmentType>(definition).read(behind_strength(DOMINANCE_WEIGHT)) } else { .Some(0) }
+        .Ok(ship) => if ship { the<engine.equipment.EquipmentType>(definition).read(DOMINANCE_WEIGHT.now()) } else { .Some(0) }
         .Err(_) => .None
     }
     cache.weights.insert(definition, weight)
@@ -59,6 +59,6 @@ pub fn ShipNavalPower.read_naval_power(source: SelectedModelVariant, mut cache: 
     let speed = variant.read(NAVAL_SPEED)?
     let range = variant.read(NAVAL_RANGE)?
     let attack = variant.read(HEAVY_ATTACK)?
-    let flags = variant.read(behind_strength(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS))?
+    let flags = variant.read(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.now())?
     .Some([weight, range, speed, variant.read(carrier_size(flags))?, attack])
 }

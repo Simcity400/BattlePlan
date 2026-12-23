@@ -14,7 +14,7 @@ pub fn AllocationEquipmentRow.read(address: u64, source_ordinal: u32) -> Allocat
     let archetype = std.bytes.load_u64_le(row, AllocationEquipmentRow.ARCHETYPE.offset)
     let expected = need(exe.sites.at(EquipmentType.VTABLE_RVA), "equipment archetype vtable address overflow")?
     if need(engine.memory.read<u64>(archetype), "equipment archetype vtable unreadable")? != expected { return refuse("equipment archetype vtable mismatch")? }
-    let id = moved(EquipmentType.ARCHETYPE_ID)
+    let id = EquipmentType.ARCHETYPE_ID.now()
     let _ = need(plus(archetype, id.offset), "equipment archetype id address overflow")?
     AllocationEquipmentRow {
         source_ordinal

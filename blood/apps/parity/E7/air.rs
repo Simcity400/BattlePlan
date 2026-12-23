@@ -226,16 +226,29 @@ impl Kept {
     fn new() -> Self { Self { registrations: vec![Default::default(); 40_000], wings: vec![0; 100_000], resolved: vec![None; 1 << 17], ..Self::default() } }
 }
 
-fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &mut Kept, out: &mut String) {
+/// Without `whole` only what a graft changes is read.
+fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, whole: bool, kept: &mut Kept, out: &mut String) {
+    if !whole {
+        let sources = wings(memory, base, state, false, kept, out);
+        regional(memory, base, state, &sources, kept, out);
+        let found = histories(memory, base, state, kept, out);
+        losses(memory, base, state, &sources, &found, out);
+        damages(memory, base, state, hour, kept, out);
+        raids(memory, base, state, out);
+        launches(memory, base, state, 1, kept, out);
+        aces(memory, base, state, out);
+        return orders(memory, base, state, &kept.orders, out);
+    }
     let bases = bases(memory, base, state, kept, out);
     registrations(memory, base, state, &bases, kept, out);
-    let sources = wings(memory, base, state, kept, out);
+    let sources = wings(memory, base, state, true, kept, out);
     regional(memory, base, state, &sources, kept, out);
     let found = histories(memory, base, state, kept, out);
     losses(memory, base, state, &sources, &found, out);
     donors(memory, base, state, out);
     damages(memory, base, state, hour, kept, out);
-    raids(memory, base, state, kept, out);
+    raids(memory, base, state, out);
+    launches(memory, base, state, 4, kept, out);
     scores(memory, base, state, out);
     aces(memory, base, state, out);
     commands(memory, base, state, out);
@@ -320,10 +333,11 @@ fn number(memory: &impl Memory, address: usize) -> Option<i32> { engine_native_m
 
 // ---- wings and their missions ----
 
-fn wings<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) -> Vec<cair_wing::Source> {
+fn wings<M: Memory>(memory: &M, base: usize, state: usize, every: bool, kept: &mut Kept, out: &mut String) -> Vec<cair_wing::Source> {
     let mut all = Vec::new();
     for (scored, slots) in [(true, 0..u32::MAX), (false, 0..u32::MAX), (false, 2..9), (true, 9..40)] {
         let whole = scored && slots.start == 0;
+        if !whole && !every { continue }
         let mut transport = cair_wing::transport_operands::Pass::new(base, 1 << 15, &mut kept.transport);
         let _ = transport.ensure_capacity(1 << 15);
         let mut references = ScopedResolver::new(base);
@@ -544,7 +558,7 @@ fn damages<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &m
 
 // ---- raids ----
 
-fn raids<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
+fn raids<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let (mut parents, mut type_tokens, mut instances, mut show_for, mut cooldowns) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut type_memo = ccountry_raid_status::TypeTokens::empty();
     let walk = craid_system::walk(memory, base, state, craid_system::Buffers { parents: &mut parents, type_tokens: &mut type_tokens, instances: &mut instances, show_for: &mut show_for, cooldowns: &mut cooldowns, type_memo: &mut type_memo });
@@ -556,7 +570,7 @@ fn raids<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out:
         for one in &show_for[r.show_for_start..r.show_for_start + r.show_for_len] { line!(out, "raid shown for", one) }
     }
     all(out, "raid rest", walk.cooldowns, &cooldowns);
-    if !matches!(walk.parents, Outcome::Unavailable { .. }) { for token in &type_tokens[..walk.type_tokens_len] { line!(out, "raid kind", token) } }
+    if !matches!(walk.parents, Outcome::Unavailable { .. }) { out.push_str("raid kinds"); type_tokens[..walk.type_tokens_len].iter().for_each(|token| token.put(out)); out.push('\n') }
 
     for quiet in [false, true] {
         let memo = DefinitionMemo::try_with_capacity(64).unwrap();
@@ -580,7 +594,10 @@ fn raids<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out:
     let outcome = tooltip::walk(memory, base, state, &mut rows);
     all(out, "raid operand", outcome, &rows);
 
-    for (nth, certificate) in [None, Some((1, 2, 3)), Some((1, 2, 3)), Some((1, 2, 4))].into_iter().enumerate() {
+}
+
+fn launches<M: Memory>(memory: &M, base: usize, state: usize, times: usize, kept: &mut Kept, out: &mut String) {
+    for (nth, certificate) in [None, Some((1, 2, 3)), Some((1, 2, 3)), Some((1, 2, 4))].into_iter().enumerate().take(times) {
         let memo = DefinitionMemo::try_with_capacity(4096).unwrap();
         let (mut essentials, mut countries, mut power, mut reservations, mut archetypes, mut sites, mut aces) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let buffers = launch::Buffers {
@@ -676,12 +693,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mut kept = Kept::new();
             replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
                 let mut text = format!("hour {at}\n");
-                hour(&Damaged { inner: memory, seed: 0, rate, within: 0..usize::MAX }, base, state, at, &mut kept, &mut text);
+                hour(&Damaged { inner: memory, seed: 0, rate, within: 0..usize::MAX }, base, state, at, true, &mut kept, &mut text);
                 to.write_all(text.as_bytes())?;
                 let holes = std::mem::take(&mut memory.told.borrow_mut().holes);
                 for seed in 1..=if is_last { seeds } else { 0 } {
                     let mut text = format!("seed {seed}\n");
-                    hour(&Damaged { inner: memory, seed, rate, within: 0..usize::MAX }, base, state, at, &mut kept, &mut text);
+                    hour(&Damaged { inner: memory, seed, rate, within: 0..usize::MAX }, base, state, at, true, &mut kept, &mut text);
                     to.write_all(text.as_bytes())?;
                 }
                 memory.told.borrow_mut().holes = holes;
@@ -701,7 +718,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     kept.orders = graft.orders.clone();
                     for seed in 0..=seeds {
                         let mut text = format!("graft {nth} seed {seed}\n");
-                        hour(&Damaged { inner: &graft.memory, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate, within: grafts::AREA }, base, state, at, &mut kept, &mut text);
+                        hour(&Damaged { inner: &graft.memory, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate, within: grafts::AREA }, base, state, at, seed == 0, &mut kept, &mut text);
                         to.write_all(text.as_bytes())?;
                     }
                 }

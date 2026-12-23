@@ -38,14 +38,14 @@ priv fn CategoryCache.classified(mut cache: CategoryCache, pointer: u64, mask: u
     let table = need(engine.memory.read<u64>(pointer), "equipment category identity unreadable")?
     if exe.sites.which(table, [EquipmentType.VTABLE_RVA, EquipmentType.NULL_VTABLE_RVA]).is_none() { return refuse("equipment category identity mismatch")? }
     let kind: engine.memory.Object<EquipmentType> = engine.memory.Object { address: pointer }
-    let archetype = kind.expect(moved(EquipmentType.ARCHETYPE), "equipment category archetype unreadable")?
+    let archetype = kind.expect(EquipmentType.ARCHETYPE.now(), "equipment category archetype unreadable")?
     cache.path.push(pointer)
     let answer = archetype != pointer && cache.classified(archetype, mask)?
     if !answer {
         let flags: [u8; 16] = [0; 16]
-        fill(kind.address_of(moved(EquipmentType.PRIMARY_CATEGORY_FLAGS)), mut flags, "equipment category flags unreadable")?
+        fill(kind.address_of(EquipmentType.PRIMARY_CATEGORY_FLAGS.now()), mut flags, "equipment category flags unreadable")?
         let primary = std.bytes.load_u64_le(flags, 0)
-        if primary == 0 { primary = engine.memory.Object<EquipmentType> { address: archetype }.expect(moved(EquipmentType.PRIMARY_CATEGORY_FLAGS), "equipment archetype category unreadable")? }
+        if primary == 0 { primary = engine.memory.Object<EquipmentType> { address: archetype }.expect(EquipmentType.PRIMARY_CATEGORY_FLAGS.now(), "equipment archetype category unreadable")? }
         answer = normalized(primary | std.bytes.load_u64_le(flags, 8)) & mask != 0
     }
     let _ = cache.path.try_pop()

@@ -132,7 +132,7 @@ priv fn war_made() -> Made {
     made.short(WAR_BUILDING + engine.world.Building.LEVEL.offset, 3)
     made.room(WAR_TEMPLATE, 0x320)
     made.word(WAR_TEMPLATE, engine.parts.BuildingTemplate.VTABLE_RVA.at)
-    made.half(WAR_TEMPLATE + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[3], 1)
+    made.half(WAR_TEMPLATE + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[3].offset, 1)
     made.room(0x7_3000, 8)
     made.word(0x7_3000, WAR_BUILDING)
     for status in [0x7_0000 + engine.world.State.BUILDING_STATUS.offset, 0x7_1000 + engine.world.State.BUILDING_STATUS.offset, 0x7_2000] {
@@ -163,9 +163,9 @@ test "the war overview counts its own core states, an empty one as what lies in 
     made.short(WAR_BUILDING + engine.world.Building.LEVEL.offset, -3)
     assert war_factories(made).ok() == .Some(-9)
     // The kind's four numbers are added up as the game does it: this sum is below 0.
-    made.number(WAR_TEMPLATE + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0], std.i32.MAX)
+    made.number(WAR_TEMPLATE + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0].offset, std.i32.MAX)
     assert war_factories(made).ok() == .Some(0)
-    made.number(WAR_TEMPLATE + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0], 0)
+    made.number(WAR_TEMPLATE + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0].offset, 0)
     made.list(country_at(1) + engine.country.Country.WAR_OVERVIEW_CORE_STATES.offset, 0, 0)
     let many: Vec<u64> = Vec.filled(65_539, WAR_BUILDING)
     made.links(0x7_2000 + engine.world.ProvinceBuildings.ACTIVE_BUILDINGS.offset, 0x100_0000, many)
