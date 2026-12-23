@@ -7,6 +7,7 @@ namespace parity_r3
 priv enum Way {
     /// In one go up to 256 KiB, and through the library's buffers above.
     BySize
+    InOneGo
     /// In steps through the library's buffers.
     InSteps
 }
@@ -22,7 +23,7 @@ const WAYS: [(str, codec.zstd.Effort, Way); 11] = [
     ("format 6, settled", codec.zstd.Effort { level: 12, window_log: 22, long_distance: false }, Way.BySize),
     ("format 6, long settled sections", codec.zstd.Effort { level: 12, window_log: 24, long_distance: true }, Way.BySize),
     ("format 6, while recording", codec.zstd.Effort { level: 6, window_log: 22, long_distance: false }, Way.BySize),
-    ("format 6, settled in the background", codec.zstd.Effort { level: 19, window_log: 22, long_distance: false }, Way.BySize),
+    ("format 6, settled in the background", codec.zstd.Effort { level: 19, window_log: 22, long_distance: false }, Way.InOneGo),
 ]
 
 const ONE_GO: u64 = 262_144
@@ -98,6 +99,7 @@ priv fn pack_as(effort: codec.zstd.Effort, way: Way, raw: [u8], mut out: Vec<u8>
     defer packer.close()
     let done = match way {
         .BySize => if raw.len() > ONE_GO { try packer.pack_long(raw, mut out) } else { try packer.pack(raw, mut out) }
+        .InOneGo => try packer.pack(raw, mut out)
         .InSteps => try { let _ = packer.pack_on([], raw, mut out) { => true }? }
     }
     if done is .Err(codec.zstd.Refused { why }) { fail unpacked(why) }

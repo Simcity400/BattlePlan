@@ -104,6 +104,68 @@ test "a file cut anywhere opens at a whole revision or says that there is none" 
     assert whole < file.len()
 }
 
+/// Where the revision that opens ends and how many damaged ones lie behind it, or why none opens. `verify` must name damage
+/// behind the revision that opens, and find a file whole that was only cut.
+priv fn opened_at(move file: Vec<u8>, only_cut: bool) -> str needs { Reading, std.test.Asserts } fails { std.sys.IoError } {
+    std.sys.Fs.write("r", file)?
+    try {
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let verified = try container.verify(mut unpacker)
+        if container.damaged_roots > 0 {
+            assert verified is .Err(why) && why.text() == "The recording is damaged: the latest revision failed its integrity check"
+        }
+        if only_cut { assert verified is .Ok(_) }
+        "${container.length} ${container.damaged_roots}"
+    } catch { refused => refused.text() }
+}
+
+/// revisions.recording was committed five times. Each line of revisions.answers is what the Rust app's reader says when one
+/// of these places is damaged (blood/parity/R3/vectors.rs).
+test "damaged revisions are passed over and counted as in the Rust app" {
+    let (file, told) = provide { std.sys.Host } { (vector("revisions")?, std.sys.Fs.read_text("pkg/record/vectors/revisions.answers")?) }
+    let first: u64 = 286
+    let cases: u64 = 0
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        for line in told.split("\n") {
+            if line.is_empty() { continue }
+            let fields = line.split("\t")
+            for at in std.num.parse_u64(fields[1])?..std.num.parse_u64(fields[2])? + 1 {
+                let hurt = file.clone()
+                match fields[0] {
+                    "cut" => hurt.truncate(at)
+                    "flip" => hurt[at] ^= 0x20
+                    "flip-another" => {
+                        hurt[file.len() - 1] ^= 0x20
+                        hurt[at] ^= 0x20
+                    }
+                    "flip-first" => {
+                        hurt.truncate(first)
+                        hurt[at] ^= 0x20
+                    }
+                    _ => {
+                        hurt[file.len() - FOOTER_BYTES - 4 + at] ^= 0x20
+                        hurt.resize_u8(file.len() + 65_535, 0)
+                    }
+                }
+                assert opened_at(move hurt, fields[0] == "cut")? == fields[3]
+                cases += 1
+            }
+        }
+        // Bytes that only look like the end of a revision are no damaged one.
+        let start = file.len()
+        file.push_bytes(b"\x01payload with footer magic")
+        file.push_u64_le(start)
+        file.push_u64_le(std.u64.MAX)
+        for _ in 0u64..2 { file.push_u64_le(0) }
+        file.push_u64_le(FOOTER_MAGIC)
+        assert opened_at(file, true)? == "$start 0"
+    }
+    assert cases > 3_000
+}
+
 test "the entry the recorder goes on from is checked, and told in the app's words" {
     let format = "is of format 2; this build takes up format 1"
     let cases = [

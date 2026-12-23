@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
 LINUX = os.name != "nt"
 AT_ONCE = 4
+HEADER_BYTES = 12
 SHORT = ["fixture8", "fixture6", "open8", "loads8"]
 MADE = ["made/made-packed", "made/made-lz4", "made/made-zstd", "made/made-tight"]
 CLOSING = b'{"command":"dev sizes","ok":true,'
@@ -131,7 +132,7 @@ class Proof:
             told = sum(self.pool.map(lambda item: self.damaged(Path(scratch), *item), by_recording.items()), [])
         self.say_all("damaged and cut files answer as the real program does", len(cases), [name for name, answered, _ in told if not answered])
         hidden = [(name, named) for name, _, named in told if named is not None]
-        self.say_all("a flipped byte that does not show in the answer is named by verify", len(hidden), [name for name, named in hidden if not named])
+        self.say_all("a flipped byte that the answer does not call damage is named by verify", len(hidden), [name for name, named in hidden if not named])
 
     def damaged(self, scratch, recording, cases):
         """Damages one copy of a recording one place at a time and puts it back in order after each question."""
@@ -153,7 +154,7 @@ class Proof:
             wanted = (self.expected / "damage" / f"{name}.txt").read_bytes().replace(b"work/damage/", json_text(f"{scratch}{os.sep}"))
             answered = answer.stdout == wanted and answer.returncode == int((self.expected / "damage" / f"{name}.exit").read_text())
             named = None
-            if where.isdigit() and answer.returncode == 0 and b"recording is damaged" not in answer.stdout:
+            if where.isdigit() and int(where) >= HEADER_BYTES and b"recording is damaged" not in answer.stdout:
                 verified = self.run(self.r3, "verify", path)
                 named = verified.returncode == 1 and verified.stdout.startswith(b"The recording is damaged: ")
             told.append((name, answered, named))
@@ -176,8 +177,10 @@ class Proof:
                      answer.returncode == 0 and told and 0 < int(told[2]) < int(told[1]), f"exit {answer.returncode} {answer.stderr[-200:]!r}")
 
     def repack(self):
-        names = [*SHORT, "made/made-zstd", "made/made-tight"]
-        for name, answer in zip(names, self.pool.map(lambda name: self.run(self.r3, "repack", self.recording(name), 1), names)):
+        """Every section of the short recordings. Of the long ones a sample that holds sections of several MiB, whose bytes
+        depend on the room the library is given."""
+        cases = [(name, 1) for name in [*SHORT, "made/made-zstd", "made/made-tight"]] + ([] if self.short else [("long8", 10), ("long6", 3)])
+        for (name, every), answer in zip(cases, self.pool.map(lambda case: self.run(self.r3, "repack", self.recording(case[0]), case[1]), cases)):
             told = re.search(rb"(\d+) of (\d+) zstd sections packed to the same bytes.*", answer.stdout)
             self.say(f"our zstd gives the Rust app's bytes, {name}: {told[0].decode() if told else answer.stdout[:200]}", told and told[1] == told[2] != b"0")
 
