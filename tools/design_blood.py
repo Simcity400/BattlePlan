@@ -91,7 +91,7 @@ class Blood:
     def table(self, name, enum, fields, kind, doc):
         cases = list(self.gen.enums[enum].values())
         self.w(f"/// {doc}")
-        self.w("@derive(Copy, Eq)")
+        self.w("@derive(Copy)" if kind == "glyph.TypeStyle" else "@derive(Copy, Eq)")
         self.w(f"pub struct {name} {{ {', '.join(f'pub {field}: {kind}' for field in fields)} }}")
         self.w(f"pub fn {name}.get(table: {name}, role: {enum}) -> {kind} {{")
         self.w("    match role {")
@@ -108,7 +108,7 @@ class Blood:
         entries = self.t["colour"]
         self.enum("ColourRole", "What a colour is for. No part of the interface names a colour in any other way.", (("GROUPS", [e.get("group", "") for e in entries]), ("USAGES", [e.get("use", "") for e in entries])))
         self.enum("TypeRole", "What a text is for.")
-        self.table("TypeScale", "TypeRole", self.names("type", "type-"), "TypeStyle", "The type style of every role at one scale.")
+        self.table("TypeScale", "TypeRole", self.names("type", "type-"), "glyph.TypeStyle", "The type style of every role at one scale.")
         for enum, struct, key, prefix, doc in (
             ("SpaceRole", "Space", "space", "space-", "Distances."),
             ("RadiusRole", "Radii", "radius", "radius-", "Corner radii."),
@@ -469,7 +469,7 @@ class Blood:
                 if words:
                     self.w("@derive(Copy, Eq, Hash, std.arena.Ordinal)")
                     self.w(f"pub enum {kind} {{ {', '.join(d.pascal(word) for word in words)} }}")
-            self.w("@derive(Copy, Eq)")
+            self.w("@derive(Copy)")
             self.w(f"pub struct {struct} {{")
             for name, kind, *_ in fields:
                 self.w(f"    pub {name}: {kind}")
@@ -489,7 +489,7 @@ class Blood:
             self.w("}")
             self.w()
         self.w("/// The sizes, inks and rules of every kind of widget and of the app's own bars and menus.")
-        self.w("@derive(Copy, Eq)")
+        self.w("@derive(Copy)")
         self.w(f"pub struct FamilyStyles {{ {', '.join(f'pub {name}: {struct}' for name, struct, _ in structs)} }}")
         self.w("pub const FamilyStyles.DESIGN: FamilyStyles = FamilyStyles {")
         for name, struct, _ in structs:

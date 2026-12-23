@@ -45,8 +45,8 @@ pub fn Design.built_in() -> Design needs { sys.maths.C64 } {
         grid: GRID, control_density: CONTROL_DENSITY_SCALE, focus_ring: FOCUS_RING, glass: GLASS_SPECS, glass_finish: GLASS_FINISH, lens: LENS, themes: [theme.clone() for theme in BUILT_IN_THEMES],
         families: FamilyStyles.DESIGN, appearance: Appearance.of(BUILT_IN_THEMES[0].style, .Smooth), built: [],
     }
-    let dark = Theme.custom(design, DARK_INPUTS) catch { ThemeError { .. } => { assert false; return design } }
-    let light = Theme.custom(design, LIGHT_INPUTS) catch { ThemeError { .. } => { assert false; return design } }
+    let dark = Theme.custom(design, DARK_INPUTS) catch { _ => { assert false; return design } }
+    let light = Theme.custom(design, LIGHT_INPUTS) catch { _ => { assert false; return design } }
     design.built = [move dark, move light]
     design
 }
@@ -76,7 +76,7 @@ pub fn Design.reference_value(design: Design, mode: u64, role: ColourRole) -> Co
 priv fn dependencies(source: Source) -> Vec<ColourRole> {
     let out: Vec<ColourRole> = []
     if anchored_on(source) is .Some(on) { out.push(on) }
-    let floor = match source { .Floored { floor, .. } => Option.Some(floor), .Literal { rule, .. } => rule.floor, _ => .None }
+    let floor: Option<Floor> = match source { .Floored { floor, .. } => .Some(floor), .Literal { rule, .. } => rule.floor, _ => .None }
     if floor is .Some(held) {
         match held.on {
             .Role(on) => out.push(on)

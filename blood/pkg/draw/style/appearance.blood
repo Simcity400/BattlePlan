@@ -36,15 +36,15 @@ priv fn chrome_follows(glass: f32) -> f32 {
     let (g, c) = (GLASS_SETTING, CHROME_GLASS_SETTING)
     if glass <= g.reference { c.min + (glass - g.min) * (c.reference - c.min) / (g.reference - g.min) } else { c.reference + (glass - g.reference) * (c.max - c.reference) / (g.max - g.reference) }
 }
-priv fn within(value: f32, reference: f32, low: f32, high: f32) -> f32 { if value.is_nan() { reference } else { value.clamp(low, high) } }
+priv fn held_between(value: f32, reference: f32, low: f32, high: f32) -> f32 { if value.is_nan() { reference } else { value.clamp(low, high) } }
 /// Every setting inside its range.
 pub fn Appearance.within(a: Appearance) -> Appearance {
     let opacity = a.opacity
-    for i in 0..4 { opacity[i] = opacity[i].clamp(Appearance.OPACITY_MIN, Appearance.OPACITY_MAX) }
+    for i in 0..4 { opacity[i] = std.num.clamp(opacity[i], Appearance.OPACITY_MIN, Appearance.OPACITY_MAX) }
     Appearance {
-        glass: within(a.glass, GLASS_SETTING.reference, GLASS_SETTING.min, GLASS_SETTING.max),
-        chrome_glass: within(a.chrome_glass, CHROME_GLASS_SETTING.reference, CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max),
-        opacity, corners: a.corners.within(), saturation: within(a.saturation, 1.0, Appearance.SATURATION_MIN, Appearance.SATURATION_MAX), ..a
+        glass: held_between(a.glass, GLASS_SETTING.reference, GLASS_SETTING.min, GLASS_SETTING.max),
+        chrome_glass: held_between(a.chrome_glass, CHROME_GLASS_SETTING.reference, CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max),
+        opacity, corners: a.corners.within(), saturation: held_between(a.saturation, 1.0, Appearance.SATURATION_MIN, Appearance.SATURATION_MAX), ..a
     }
 }
 pub fn Appearance.motions(a: Appearance, base: Motions) -> Motions {
@@ -87,7 +87,7 @@ pub struct ChartMotionSetting { pub snappy_ms: u32, pub smooth_ms: u32, pub cine
 priv fn ChartMotionSetting.ms(setting: ChartMotionSetting, choice: ChartMotion, ms: u32) -> u32 {
     let feel = match choice { .Snappy => setting.snappy_ms, .Smooth => return ms, .Cinematic => setting.cinematic_ms }
     let smooth = setting.smooth_ms.to_u64()
-    ((ms.to_u64() * feel.to_u64() + smooth / 2) / smooth).min(std.u32.MAX.to_u64()).to_u32()
+    std.num.min((ms.to_u64() * feel.to_u64() + smooth / 2) / smooth, std.u32.MAX.to_u64()).to_u32()
 }
 
 /// The theme's colours with the tints of every glass as clear as the settings ask.

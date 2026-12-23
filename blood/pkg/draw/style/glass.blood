@@ -180,7 +180,7 @@ pub fn LensDesign.resolved(design: LensDesign, mode: Mode, scale: Scale, colours
     }
 }
 
-/// The least and the most light a glass may let through for its inks to stay legible.
+// The least and the most light a glass may let through for its inks to stay legible.
 
 priv const LEGIBLE_MARGIN: f64 = 1.03
 priv const FACE_SAMPLES: u64 = 9
@@ -208,7 +208,7 @@ priv fn tinted(rgb: [f64; 3], tint: Colour) -> [f64; 3] { over_encoded(tint.srgb
 priv fn cube_sides() -> Vec<[f64; 3]> {
     let out: Vec<[f64; 3]> = []
     for axis in 0..3 {
-        for side in [0.0, 1.0] {
+        for side in [0.0f64, 1.0] {
             for i in 0..FACE_SAMPLES {
                 for j in 0..FACE_SAMPLES {
                     let c: [f64; 3] = [0.0, 0.0, 0.0]
@@ -244,8 +244,8 @@ priv fn darkest_through(samples: [[f64; 3]], tint: Colour, window: [f64; 2]) -> 
     if floor > 0.0 {
         for channel in 0..3 {
             let (a, b) = ((channel + 1) % 3, (channel + 2) % 3)
-            for x in [0.0, 1.0] {
-                for y in [0.0, 1.0] {
+            for x in [0.0f64, 1.0] {
+                for y in [0.0f64, 1.0] {
                     let value = (floor - x * LUMA[a] - y * LUMA[b]) / LUMA[channel]
                     if value >= 0.0 && value <= 1.0 {
                         let rgb: [f64; 3] = [0.0, 0.0, 0.0]
@@ -261,20 +261,20 @@ priv fn darkest_through(samples: [[f64; 3]], tint: Colour, window: [f64; 2]) -> 
     least
 }
 priv fn solve_window(samples: [[f64; 3]], tint: Colour, brightest: f64, darkest: f64) -> Option<[f64; 2]> needs { sys.maths.C64 } {
-    let high = 1.0
+    let high: f64 = 1.0
     if brightest_through(samples, tint, [0.0, 1.0]) > brightest {
         if brightest_through(samples, tint, [0.0, 0.0]) > brightest { return .None }
-        let (ok, bad) = (0.0, 1.0)
+        let (ok, bad): (f64, f64) = (0.0, 1.0)
         for _ in 0..BISECTIONS {
             let middle = 0.5 * (ok + bad)
             if brightest_through(samples, tint, [0.0, middle]) <= brightest { ok = middle } else { bad = middle }
         }
         high = ok
     }
-    let low = 0.0
+    let low: f64 = 0.0
     if darkest_through(samples, tint, [0.0, high]) < darkest {
         if darkest_through(samples, tint, [high, high]) < darkest { return .None }
-        let (bad, ok) = (0.0, high)
+        let (bad, ok): (f64, f64) = (0.0, high)
         for _ in 0..BISECTIONS {
             let middle = 0.5 * (ok + bad)
             if darkest_through(samples, tint, [middle, high]) >= darkest { ok = middle } else { bad = middle }

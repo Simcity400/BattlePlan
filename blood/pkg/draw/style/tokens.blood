@@ -17,7 +17,6 @@ priv const PROBE_ALTERNATE: Srgb8 = Srgb8 { r: 0xfe, g: 0x01, b: 0xa7 }
 @derive(Eq)
 pub struct Partner { pub series: Palette, pub marks: MarkGround }
 
-@derive(Eq)
 pub struct Tokens {
     pub mode: Mode
     pub scale: Scale

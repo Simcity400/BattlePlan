@@ -355,9 +355,9 @@ pub fn TypeRole.at(role: TypeRole) -> u64 { std.arena.Ordinal.index(role) }
 pub fn TypeRole.name(role: TypeRole) -> str { TypeRole.NAMES[role.at()].clone() }
 
 /// The type style of every role at one scale.
-@derive(Copy, Eq)
-pub struct TypeScale { pub figure_hero: TypeStyle, pub figure_total: TypeStyle, pub figure_large: TypeStyle, pub title: TypeStyle, pub ui: TypeStyle, pub body: TypeStyle, pub body_strong: TypeStyle, pub figure: TypeStyle, pub figure_strong: TypeStyle, pub data: TypeStyle, pub data_strong: TypeStyle, pub label: TypeStyle, pub label_strong: TypeStyle, pub label_figure: TypeStyle, pub micro: TypeStyle, pub key: TypeStyle, pub rank: TypeStyle, pub shell_brand: TypeStyle, pub shell_campaign: TypeStyle, pub shell_caption: TypeStyle, pub shell_section: TypeStyle, pub shell_nav: TypeStyle, pub shell_nav_current: TypeStyle, pub shell_nav_child: TypeStyle, pub shell_nav_child_current: TypeStyle, pub shell_pill: TypeStyle, pub shell_chip: TypeStyle, pub shell_speed: TypeStyle, pub shell_tick: TypeStyle, pub shell_tick_major: TypeStyle, pub shell_day: TypeStyle, pub shell_year: TypeStyle }
-pub fn TypeScale.get(table: TypeScale, role: TypeRole) -> TypeStyle {
+@derive(Copy)
+pub struct TypeScale { pub figure_hero: glyph.TypeStyle, pub figure_total: glyph.TypeStyle, pub figure_large: glyph.TypeStyle, pub title: glyph.TypeStyle, pub ui: glyph.TypeStyle, pub body: glyph.TypeStyle, pub body_strong: glyph.TypeStyle, pub figure: glyph.TypeStyle, pub figure_strong: glyph.TypeStyle, pub data: glyph.TypeStyle, pub data_strong: glyph.TypeStyle, pub label: glyph.TypeStyle, pub label_strong: glyph.TypeStyle, pub label_figure: glyph.TypeStyle, pub micro: glyph.TypeStyle, pub key: glyph.TypeStyle, pub rank: glyph.TypeStyle, pub shell_brand: glyph.TypeStyle, pub shell_campaign: glyph.TypeStyle, pub shell_caption: glyph.TypeStyle, pub shell_section: glyph.TypeStyle, pub shell_nav: glyph.TypeStyle, pub shell_nav_current: glyph.TypeStyle, pub shell_nav_child: glyph.TypeStyle, pub shell_nav_child_current: glyph.TypeStyle, pub shell_pill: glyph.TypeStyle, pub shell_chip: glyph.TypeStyle, pub shell_speed: glyph.TypeStyle, pub shell_tick: glyph.TypeStyle, pub shell_tick_major: glyph.TypeStyle, pub shell_day: glyph.TypeStyle, pub shell_year: glyph.TypeStyle }
+pub fn TypeScale.get(table: TypeScale, role: TypeRole) -> glyph.TypeStyle {
     match role {
         .FigureHero => table.figure_hero,
         .FigureTotal => table.figure_total,
@@ -393,7 +393,7 @@ pub fn TypeScale.get(table: TypeScale, role: TypeRole) -> TypeStyle {
         .ShellYear => table.shell_year,
     }
 }
-pub fn TypeScale.from_roles(value: TypeRole -> TypeStyle) -> TypeScale {
+pub fn TypeScale.from_roles(value: TypeRole -> glyph.TypeStyle) -> TypeScale {
     TypeScale { figure_hero: value(.FigureHero), figure_total: value(.FigureTotal), figure_large: value(.FigureLarge), title: value(.Title), ui: value(.Ui), body: value(.Body), body_strong: value(.BodyStrong), figure: value(.Figure), figure_strong: value(.FigureStrong), data: value(.Data), data_strong: value(.DataStrong), label: value(.Label), label_strong: value(.LabelStrong), label_figure: value(.LabelFigure), micro: value(.Micro), key: value(.Key), rank: value(.Rank), shell_brand: value(.ShellBrand), shell_campaign: value(.ShellCampaign), shell_caption: value(.ShellCaption), shell_section: value(.ShellSection), shell_nav: value(.ShellNav), shell_nav_current: value(.ShellNavCurrent), shell_nav_child: value(.ShellNavChild), shell_nav_child_current: value(.ShellNavChildCurrent), shell_pill: value(.ShellPill), shell_chip: value(.ShellChip), shell_speed: value(.ShellSpeed), shell_tick: value(.ShellTick), shell_tick_major: value(.ShellTickMajor), shell_day: value(.ShellDay), shell_year: value(.ShellYear) }
 }
 

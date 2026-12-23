@@ -570,9 +570,9 @@ pub const MOTIONS: Motions = Motions {
     layout: Motion { duration_ms: 220, easing: .CubicBezier(CubicBezier { x1: 0.25f32, y1: 0.65f32, x2: 0.2f32, y2: 1.0f32 }) },
     widen: Motion { duration_ms: 200, easing: .CubicBezier(CubicBezier { x1: 0.33f32, y1: 1.0f32, x2: 0.68f32, y2: 1.0f32 }) },
     split: Motion { duration_ms: 160, easing: .CubicBezier(CubicBezier { x1: 0.33f32, y1: 1.0f32, x2: 0.68f32, y2: 1.0f32 }) },
-    axis: Motion { duration_ms: 320, easing: .Spring },
-    slide: Motion { duration_ms: 220, easing: .Spring },
-    fold: Motion { duration_ms: 270, easing: .Spring },
+    axis: Motion { duration_ms: 320, easing: .Spring(SPRING_OMEGA_SETTLE) },
+    slide: Motion { duration_ms: 220, easing: .Spring(SPRING_OMEGA_SETTLE) },
+    fold: Motion { duration_ms: 270, easing: .Spring(SPRING_OMEGA_SETTLE) },
     scroll: Motion { duration_ms: 48, easing: .CubicBezier(CubicBezier { x1: 0.2f32, y1: 0.0f32, x2: 0.0f32, y2: 1.0f32 }) },
 }
 /// How far a critically damped spring has come after its duration: 1 - (1 + w) * exp(-w).

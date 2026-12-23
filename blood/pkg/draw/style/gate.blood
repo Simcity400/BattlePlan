@@ -17,7 +17,7 @@ pub enum PairingInk { Role(ColourRole), Series }
 /// A ground with bands of colour laid over it, each at an opacity.
 @derive(Eq)
 pub struct Laid { pub ground: Ground, pub bands: Vec<(ColourRole, f32)> }
-priv fn Laid.colours(laid: Laid, roles: ColourRoles) -> Vec<Colour> { [faded_role(roles, band.0, band.1) for band in laid.bands] }
+pub fn Laid.colours(laid: Laid, roles: ColourRoles) -> Vec<Colour> { [faded_role(roles, band.0, band.1) for band in laid.bands] }
 priv fn faded_role(roles: ColourRoles, role: ColourRole, opacity: f32) -> Colour {
     let c = roles.get(role)
     c.with_alpha(c.alpha * opacity)
@@ -126,8 +126,8 @@ priv fn Span.under(span: Span, tint: Colour) -> Span { Span { low: laid_over(tin
 
 /// A ground with bands laid over it.
 @derive(Copy)
-priv struct Layered { every: [Span; 3], calm: Span }
-priv fn PanelSurfaces.under(surfaces: PanelSurfaces, bands: [Colour]) -> Layered {
+pub struct Layered { every: [Span; 3], calm: Span }
+pub fn PanelSurfaces.under(surfaces: PanelSurfaces, bands: [Colour]) -> Layered {
     let every = surfaces.every
     let calm = Span { low: surfaces.calm, high: surfaces.calm }
     for band in bands {
@@ -138,12 +138,12 @@ priv fn PanelSurfaces.under(surfaces: PanelSurfaces, bands: [Colour]) -> Layered
 }
 
 /// The surfaces of each ground, measured when first asked for.
-priv struct Grounds { panels: [Panel; 5], measured: [Option<PanelSurfaces>; 5] }
-priv fn Grounds.of(design: GateDesign, roles: ColourRoles) -> Grounds {
+pub struct Grounds { panels: [Panel; 5], measured: [Option<PanelSurfaces>; 5] }
+pub fn Grounds.of(design: GateDesign, roles: ColourRoles) -> Grounds {
     let panels = [Panel.on(design, .Glass(.Panel), roles), Panel.on(design, .Glass(.Chrome), roles), Panel.on(design, .Glass(.Overlay), roles), Panel.on(design, .Glass(.Window), roles), Panel.on(design, .Backdrop, roles)]
     Grounds { panels, measured: [.None; 5] }
 }
-priv fn Grounds.at(mut grounds: Grounds, ground: Ground) -> PanelSurfaces fails { ThemeError } {
+pub fn Grounds.at(mut grounds: Grounds, ground: Ground) -> PanelSurfaces fails { ThemeError } {
     let i = ground.at()
     if grounds.measured[i] is .Some(held) { return held }
     let surfaces = PanelSurfaces.over(grounds.panels[i])?
@@ -155,7 +155,8 @@ priv fn Grounds.at(mut grounds: Grounds, ground: Ground) -> PanelSurfaces fails 
 @derive(Copy, Eq)
 pub struct MarkGround { priv every: Option<[Span; 3]>, priv floor: f64, priv lighter: bool, priv band: (f64, f64), priv apart: f64 }
 pub fn MarkGround.on(design: GateDesign, mode: Mode, roles: ColourRoles) -> MarkGround {
-    let every = match try PanelSurfaces.over(Panel.on(design, Ground.PANEL, roles)) { .Ok(surfaces) => Option.Some(surfaces.every), .Err(_) => .None }
+    let measured = (try PanelSurfaces.over(Panel.on(design, Ground.PANEL, roles))).ok()
+    let every: Option<[Span; 3]> = if measured is .Some(surfaces) { .Some(surfaces.every) } else { .None }
     MarkGround { every, floor: design.marks, lighter: mode is .Dark, band: design.lightness_band[mode.index()], apart: design.series_apart }
 }
 /// The colour, moved as little as it takes to be seen; itself where nothing helps.
@@ -213,10 +214,10 @@ pub struct PaletteReport { pub adjacent_cvd: f32, pub adjacent_normal: f32, pub 
 @derive(Eq)
 pub struct GateReport { pub surfaces: SurfaceColours, pub text: Vec<InkContrast>, pub marks: MarkContrast, pub palette: PaletteReport, pub pending: Vec<PendingFigure> }
 
-priv struct Ink { name: str, colour: Colour, on: Vec<(Ground, Vec<Colour>)>, slot: Option<u64> }
-priv struct Gate { grounds: Grounds, text: Vec<Ink>, marks: Vec<Ink>, series: Vec<Colour>, text_floor: f64, mark_floor: f64, pending: Vec<(str, f64)>, fill_inks: [Colour; 2], lightness: (f64, f64), cvd_target: f64, normal_floor: f64, chroma_floor: f64 }
+pub struct Ink { name: str, colour: Colour, on: Vec<(Ground, Vec<Colour>)>, slot: Option<u64> }
+pub struct Gate { grounds: Grounds, text: Vec<Ink>, marks: Vec<Ink>, series: Vec<Colour>, text_floor: f64, mark_floor: f64, pending: Vec<(str, f64)>, fill_inks: [Colour; 2], lightness: (f64, f64), cvd_target: f64, normal_floor: f64, chroma_floor: f64 }
 
-priv fn Gate.of(design: GateDesign, roles: ColourRoles, series: [Colour], mode: Mode) -> Gate {
+pub fn Gate.of(design: GateDesign, roles: ColourRoles, series: [Colour], mode: Mode) -> Gate {
     let text: Vec<Ink> = []
     let marks: Vec<Ink> = []
     for i in 0..series.len() { marks.push(Ink { name: "", colour: series[i], on: [(Ground.PANEL, [])], slot: .Some(i) }) }
@@ -238,7 +239,7 @@ priv fn Gate.of(design: GateDesign, roles: ColourRoles, series: [Colour], mode: 
 }
 
 /// The least contrast of an ink where it is drawn: on every tier, without the saturated one, and with no light at all.
-priv fn Gate.measure(mut gate: Gate, ink: Ink) -> (f64, f64, f64) needs { sys.maths.C64 } fails { ThemeError } {
+pub fn Gate.measure(mut gate: Gate, ink: Ink) -> (f64, f64, f64) needs { sys.maths.C64 } fails { ThemeError } {
     let (all, unsaturated, calm) = (std.f64.MAX, std.f64.MAX, std.f64.MAX)
     for laid in ink.on {
         let layers = gate.grounds.at(laid.0)?.under(laid.1)
@@ -249,7 +250,7 @@ priv fn Gate.measure(mut gate: Gate, ink: Ink) -> (f64, f64, f64) needs { sys.ma
     (all, unsaturated, calm)
 }
 /// Whether the ink is a pending one; it may not have got worse.
-priv fn Gate.is_pending(gate: Gate, name: str, w: f64, floor: f64) -> bool fails { ThemeError } {
+pub fn Gate.is_pending(gate: Gate, name: str, w: f64, floor: f64) -> bool fails { ThemeError } {
     for item in gate.pending {
         if item.0 != name { continue }
         if w < item.1 { fail .PendingBelowRecord { name: name.clone(), ratio: w.to_f32(), at: item.1.to_f32(), min: floor.to_f32() } }
@@ -266,7 +267,7 @@ pub fn fill_inks_contrast(inks: [Colour; 2], floor: f64) -> f64 needs { sys.math
     least
 }
 
-priv fn check_gate(move gate: Gate) -> GateReport needs { sys.maths.C64 } fails { ThemeError } {
+pub fn check_gate(mut gate: Gate) -> GateReport needs { sys.maths.C64 } fails { ThemeError } {
     let surfaces = gate.grounds.at(Ground.PANEL)?
     // A ground that cannot be measured is refused before any ink on it.
     for i in 0..gate.text.len() { for laid in gate.text[i].on { let _ = gate.grounds.at(laid.0)? } }
@@ -359,7 +360,7 @@ priv fn closest_pair(series: [Colour], pairs: [(u64, u64)], visions: [Vision]) -
 }
 /// How many slots from the first can lie side by side in any order.
 pub fn touching_safe(series: [Colour], cvd_target: f64, normal_floor: f64) -> u64 needs { sys.maths.C64 } {
-    let safe = series.len().min(1)
+    let safe = std.num.min(series.len(), 1)
     for next in 1..series.len() {
         for i in 0..next {
             let (a, b) = (series[i].srgb, series[next].srgb)

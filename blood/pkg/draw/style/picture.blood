@@ -27,10 +27,10 @@ priv const CONTENT_ALPHA: u8 = 8
 /// The part of a picture that is not empty, as left, top, right and bottom in pixels; the whole picture if all of it is.
 pub fn art_content(size: [u32; 2], rgba: [u8]) -> [u32; 4] {
     let (width, height) = (size[0].to_u64(), size[1].to_u64())
-    let row = (width * 4).max(4)
+    let row = std.num.max(width * 4, 4)
     let found = false
     let (left, top, right, bottom): (u32, u32, u32, u32) = (0, 0, 0, 0)
-    for y in 0..(rgba.len() / row).min(height) {
+    for y in 0..std.num.min(rgba.len() / row, height) {
         for x in 0..row / 4 {
             if rgba[y * row + x * 4 + 3] > CONTENT_ALPHA {
                 let (column, line) = (x.to_u32(), y.to_u32())
@@ -41,10 +41,10 @@ pub fn art_content(size: [u32; 2], rgba: [u8]) -> [u32; 4] {
                     right = column + 1
                     bottom = line + 1
                 } else {
-                    left = left.min(column)
-                    top = top.min(line)
-                    right = right.max(column + 1)
-                    bottom = bottom.max(line + 1)
+                    left = std.num.min(left, column)
+                    top = std.num.min(top, line)
+                    right = std.num.max(right, column + 1)
+                    bottom = std.num.max(bottom, line + 1)
                 }
             }
         }

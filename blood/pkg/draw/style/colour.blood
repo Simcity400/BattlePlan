@@ -37,7 +37,7 @@ pub fn Srgb8.to_hex(srgb: Srgb8) -> str {
         out.push(digits.byte((byte >> 4).to_u64()))
         out.push(digits.byte((byte & 15).to_u64()))
     }
-    std.text.from_utf8(move out) ?? ""
+    std.text.from_utf8(out) ?? ""
 }
 pub fn Srgb8.mixed(srgb: Srgb8, other: Srgb8, amount: f32) -> Srgb8 needs { sys.maths.C64 } {
     let lab = srgb.oklab().mix(other.oklab(), amount.clamp(0.0, 1.0).to_f64())
@@ -69,8 +69,8 @@ priv fn is_shown(lch: Oklch) -> bool needs { sys.maths.C64 } {
     true
 }
 pub fn Srgb8.linear(srgb: Srgb8) -> [f32; 3] needs { sys.maths.C64 } {
-    let [r, g, b] = srgb.linear64()
-    [r.to_f32(), g.to_f32(), b.to_f32()]
+    let c = srgb.linear64()
+    [c[0].to_f32(), c[1].to_f32(), c[2].to_f32()]
 }
 /// The channels from 0 to 1, still encoded.
 pub fn Srgb8.encoded(srgb: Srgb8) -> [f64; 3] { [srgb.r.to_f64() / 255.0, srgb.g.to_f64() / 255.0, srgb.b.to_f64() / 255.0] }
@@ -94,8 +94,8 @@ pub fn Colour.over(colour: Colour, bottom: Colour) -> Colour {
     Colour { srgb, alpha: alpha.to_f32() }
 }
 pub fn Colour.oklab(colour: Colour) -> [f32; 3] needs { sys.maths.C64 } {
-    let [r, g, b] = colour.linear()
-    let lab = Oklab.from_linear([r.to_f64(), g.to_f64(), b.to_f64()])
+    let c = colour.linear()
+    let lab = Oklab.from_linear([c[0].to_f64(), c[1].to_f64(), c[2].to_f64()])
     [lab.l.to_f32(), lab.a.to_f32(), lab.b.to_f32()]
 }
 pub fn Colour.from_oklab(lab: Oklab, alpha: f32) -> Colour needs { sys.maths.C64 } { Colour { srgb: quantise(within_unit(lab.linear())), alpha } }
@@ -105,7 +105,6 @@ priv fn stored(channel: u64 -> f64) -> Srgb8 {
     let bytes = each({ i => (channel(i) * 255.0).round().clamp(0.0, 255.0) })
     Srgb8 { r: bytes[0].to_u8(), g: bytes[1].to_u8(), b: bytes[2].to_u8() }
 }
-@inline
 pub fn each(channel: u64 -> f64) -> [f64; 3] { [channel(0), channel(1), channel(2)] }
 
 /// `t` of the way from one colour to another, each weighed by how much it covers.
@@ -130,8 +129,8 @@ pub fn encoded(rgb: [f64; 3]) -> [f64; 3] needs { sys.maths.C64 } { [encode(rgb[
 pub fn within_unit(rgb: [f64; 3]) -> [f64; 3] { each({ i => rgb[i].clamp(0.0, 1.0) }) }
 /// Linear light as the nearest stored colour.
 pub fn quantise(linear: [f64; 3]) -> Srgb8 needs { sys.maths.C64 } {
-    let [r, g, b] = encoded(linear)
-    Srgb8 { r: (r * 255.0).round().to_u8(), g: (g * 255.0).round().to_u8(), b: (b * 255.0).round().to_u8() }
+    let c = encoded(linear)
+    Srgb8 { r: (c[0] * 255.0).round().to_u8(), g: (c[1] * 255.0).round().to_u8(), b: (c[2] * 255.0).round().to_u8() }
 }
 
 /// An alpha as the byte that is drawn.
@@ -170,7 +169,7 @@ pub struct Oklab { pub l: f64, pub a: f64, pub b: f64 }
 pub struct Oklch { pub l: f64, pub c: f64, pub h: f64 }
 
 pub fn Oklab.from_linear(rgb: [f64; 3]) -> Oklab needs { sys.maths.C64 } {
-    let [r, g, b] = rgb
+    let (r, g, b) = (rgb[0], rgb[1], rgb[2])
     let l = sys.maths.C64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
     let m = sys.maths.C64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
     let s = sys.maths.C64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
@@ -191,7 +190,7 @@ pub fn Oklab.linear(lab: Oklab) -> [f64; 3] {
     ]
 }
 pub fn Oklab.lch(lab: Oklab) -> Oklch needs { sys.maths.C64 } {
-    let degrees = sys.maths.C64.atan2(lab.b, lab.a) * (180.0 / std.f64.PI)
+    let degrees = sys.maths.to_degrees_f64(sys.maths.C64.atan2(lab.b, lab.a))
     Oklch { l: lab.l, c: sys.maths.C64.hypot(lab.a, lab.b), h: degrees.rem_euclid(360.0) }
 }
 pub fn Oklab.mix(lab: Oklab, other: Oklab, amount: f64) -> Oklab {
@@ -202,7 +201,7 @@ pub fn Oklab.distance(lab: Oklab, other: Oklab) -> f64 needs { sys.maths.C64 } {
     sys.maths.C64.hypot(plane, lab.b - other.b)
 }
 pub fn Oklch.lab(lch: Oklch) -> Oklab needs { sys.maths.C64 } {
-    let h = lch.h * (std.f64.PI / 180.0)
+    let h = sys.maths.to_radians_f64(lch.h)
     Oklab { l: lch.l, a: lch.c * sys.maths.C64.cos(h), b: lch.c * sys.maths.C64.sin(h) }
 }
 pub fn Oklch.srgb(lch: Oklch) -> Srgb8 needs { sys.maths.C64 } { quantise(within_unit(lch.lab().linear())) }

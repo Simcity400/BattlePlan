@@ -57,7 +57,7 @@ pub fn Typography.factor(typography: Typography, family: glyph.TypeFamily) -> f3
 pub fn Typography.applied(typography: Typography, scale: TypeScale) -> TypeScale {
     TypeScale.from_roles { role =>
         let style = scale.get(role)
-        let family = if style.tabular && family_of(role) is .Interface { .Figures } else { family_of(role) }
+        let family: glyph.TypeFamily = if style.tabular && family_of(role) is .Interface { .Figures } else { family_of(role) }
         scaled_type(glyph.TypeStyle { family, ..style }, typography.factor(family))
     }
 }

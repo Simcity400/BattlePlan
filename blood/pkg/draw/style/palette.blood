@@ -57,7 +57,7 @@ pub fn Palette.set_slot(mut palette: Palette, index: u64, colour: Colour) needs 
     palette.slots[index] = colour
     palette = Palette.from_slots(std.mem.take(mut palette.slots))
 }
-pub fn Palette.distance(palette: Palette, i: u64, j: u64, vision: Vision) -> f64 needs { sys.maths.C64 } { distance(palette.slots[i].srgb, palette.slots[j].srgb, vision) }
+pub fn Palette.distance(palette: Palette, i: u64, j: u64, vision: Vision) -> f64 needs { sys.maths.C64 } { draw.style.distance(palette.slots[i].srgb, palette.slots[j].srgb, vision) }
 pub fn Palette.delta_e(palette: Palette, i: u64, j: u64, vision: Vision) -> f32 needs { sys.maths.C64 } { palette.distance(i, j, vision).to_f32() }
 pub fn Palette.apart(palette: Palette, i: u64, j: u64) -> bool { palette.apart[i * palette.slots.len() + j] }
 pub fn Palette.apart_from(palette: Palette, i: u64, colour: Seen) -> bool needs { sys.maths.C64 } { palette.seen[i].apart(colour) }
@@ -83,6 +83,6 @@ pub fn Ramp.at(ramp: Ramp, t: f32) -> Colour needs { sys.maths.C64 } {
     let last = ramp.steps.len() - 1
     let within: f32 = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) }
     let x = within.to_f64() * last.to_f64()
-    let i = x.floor().to_u64().min(last - 1)
+    let i = std.num.min(x.floor().to_u64(), last - 1)
     Colour.from_oklab(ramp.lab[i].mix(ramp.lab[i + 1], x - i.to_f64()), 1.0)
 }

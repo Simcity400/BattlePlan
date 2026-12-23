@@ -123,7 +123,8 @@ pub fn Theme.overridden(design: Design, inputs: ThemeInputs, overrides: Override
     theme
 }
 pub fn Theme.gate_report(theme: Theme, design: Design) -> GateReport needs { sys.maths.C64 } fails { ThemeError } {
-    check_gate(Gate.of(design.gate, theme.colour, theme.series.colours(), theme.mode()))?
+    let gate = Gate.of(design.gate, theme.colour, theme.series.colours(), theme.mode())
+    check_gate(mut gate)?
 }
 pub fn Theme.with_appearance(theme: Theme, design: Design, appearance: Appearance) -> Theme {
     let within = appearance.within()
@@ -307,7 +308,7 @@ priv fn Derivation.reach(mut d: Derivation, start: Srgb8, ratio: f64, lighter: b
     if d.short is .None { d.short = .Some(short) }
     let lch = start.oklch()
     let clearest = start
-    for l in [0.0, 1.0] {
+    for l in [0.0f64, 1.0] {
         let end = Oklch { l, ..lch }.srgb()
         if contrast(end) > contrast(clearest) { clearest = end }
     }
