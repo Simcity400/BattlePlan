@@ -625,6 +625,15 @@ fn packs(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { 
         if told is .Err(failure) { out.push_str("refused ${failure.why}\n") }
     }
 }
+fn unhex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for at in 0..text.len() / 2 {
+        let value: u8 = 0
+        for place in at * 2..at * 2 + 2 { value = value * 16 + (if text.byte(place) >= 'a' { text.byte(place) - 'a' + 10 } else { text.byte(place) - '0' }) }
+        out.push(value)
+    }
+    out
+}
 fn one_pack(path: str, length: u64, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
     let pack = content.layers.Pack.open(.At { path: path.clone(), offset: 0 }, length)?
     out.push_str("pack ${pack.language} ${hex(pack.exe_hash)} ${hex(pack.vanilla_hash)} ${pack.install_backed} ${pack.count()}\n")
@@ -642,13 +651,14 @@ fn one_pack(path: str, length: u64, mut out: std.bytes.Bytes) needs { content.Re
     for line in asked.lines() {
         let parts = line.split("\t")
         let layer = std.num.parse_u64(parts[0]) ?? 0
-        let text: str = if pack.layers[layer].find(parts[1]) is .Some((_, file)) {
+        let path = unhex(parts[1])
+        let text: str = if pack.layers[layer].find(path) is .Some((_, file)) {
             let read = try pack.read(file)
             match read { .Ok(bytes) => sha16(bytes), .Err(failure) => "!${failure.why}" }
         } else {
             "none"
         }
-        out.push_str("file $layer ${parts[1]} | $text\n")
+        out.push_str("file $layer ${std.text.from_utf8_lossy(path)} | $text\n")
     }
     pack.close()
 }
