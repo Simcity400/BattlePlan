@@ -200,7 +200,7 @@ static void trap_for_good() {
     unsigned long long session = 0, hours = 0, lost = 0;
     const char *id = strstr(status.c_str(), "\"session\":"), *counts = strstr(status.c_str(), "\"hours\":");
     bool counted = id && counts && sscanf(id, "\"session\":%llu", &session) == 1 && sscanf(counts, "\"hours\":%llu,\"hours_lost\":%llu", &hours, &lost) == 2;
-    check(counted && session == all.sessions[0].id && lost > 0 && hours >= v.frames + lost, "the hours after it are lost by count: %llu of %llu", lost, hours);
+    check(counted && session == all.sessions[0].id && hours == v.frames + lost, "each of %llu hours until its end is a frame or lost by count (%llu)", hours, lost);
     check_game();
 }
 
