@@ -1,18 +1,23 @@
 //! What the Rust readers of equipment and the rest of the crate engine-native make of a recorded run of the game: designs,
 //! production, orders, characters, advisors, variables, division templates, the registry, the lexer and small things.
 //! usage: equipment GAME_EXE TRACE CAPTURES SEEDS RATE OUT
+//!        equipment made GAMES SEEDS RATE OUT
 //! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
 //! again SEEDS times from the last hour's memory with one word in RATE changed or taken away.
+//! With `made` the same goes for GAMES made-up games, which are written to `games` beside OUT.
 //! Standard error names every read that the trace cannot answer: in which hour from 0, where, and how many bytes.
 //! `mod pages` and `mod trace` are those of the crate trace-replay.
+#[macro_use]
+mod line;
+mod made;
 mod pages;
 mod rows;
 mod trace;
 
 use engine_native::{
     cadvisor, ccharacter, ccountry, cequipment_type, cequipment_variant as designs, cflag_manager, cgame_state, cintelligence_agency_root as agency, corder_instance as orders,
-    corders_group, cpdx_lexer as lexer, cproduction_status as production, creference_registry as registry, creferenced_division_template as templates, cscientist, cstate, cvariables,
-    equipment_entry, game_score_country, nproject_cprogram_status as program_status, nproject_cproject_pool as project_pool,
+    cpdx_lexer as lexer, cproduction_status as production, creference_registry as registry, creferenced_division_template as templates, cscientist, cstate, cvariables,
+    equipment_entry, fixed_layout, game_score_country, nproject_cprogram_status as program_status, nproject_cproject_pool as project_pool,
 };
 use engine_native_memory::{Memory, memory::{RecordLayout, RecordSources}, country_identity::Country, cpdx_array::Array, read, walk::{Buffer, Outcome}};
 use engine_trace::format::Kind;
@@ -45,7 +50,6 @@ impl Put for Outcome {
         }
     }
 }
-macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.push_str($tag); $($value.put($out);)* $out.push('\n'); }} }
 
 fn count_of(outcome: Outcome) -> usize { match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 } }
 /// A length that a walk gives, 0 after a failure: what it has counted until then matters to nobody.
@@ -55,7 +59,7 @@ fn done(result: Result<(), &'static str>) -> Result<u8, &'static str> { result.m
 // ---- memory with damage ----
 
 /// The memory of `inner` in which some words have changed or are gone, always the same ones for a seed.
-struct Damaged<'a> { inner: &'a Replayed, seed: u64, rate: u64 }
+struct Damaged<'a, M: Memory> { inner: &'a M, seed: u64, rate: u64 }
 
 fn mixed(word: u64, seed: u64) -> u64 {
     let mut h = word ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -64,7 +68,7 @@ fn mixed(word: u64, seed: u64) -> u64 {
     h ^ (h >> 31)
 }
 
-impl Memory for Damaged<'_> {
+impl<M: Memory> Memory for Damaged<'_, M> {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
         if to.is_empty() { return true }
         let (from, end) = (address as u64, (address as u64).wrapping_add(to.len() as u64));
@@ -117,7 +121,7 @@ impl Memory for Damaged<'_> {
     }
 }
 
-impl Damaged<'_> {
+impl<M: Memory> Damaged<'_, M> {
     fn ask(&self, sources: RecordSources<'_>, layout: &RecordLayout<'_>, from: usize) {
         let rows: Vec<usize> = match sources {
             RecordSources::Strided { base, stride, count } => (from..count.max(from + 1_024)).filter_map(|row| row.checked_mul(stride)?.checked_add(base)).collect(),
@@ -591,6 +595,16 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
         }
     }
 
+    let mut buffer = vec![0; fixed_layout::longest_name()];
+    match fixed_layout::check(memory, base, &mut buffer) {
+        Err(why) => line!(out, "fixed", Err::<u8, _>(why)),
+        Ok(report) => {
+            line!(out, "fixed", report.static_token_maximum, report.is_verified(), done(report.gap), report.modifiers.len(), report.modifiers.iter().filter(|row| row.is_err()).count());
+            for token in report.tokens { line!(out, "fixed word", done(token)) }
+            for failure in report.failures().take(200) { line!(out, "fixed fault", Text(failure.to_string().as_bytes())) }
+        }
+    }
+
     let Ok(reader) = ccountry::Reader::new(memory, base, state) else { return };
     line!(out, "slot zero", game_score_country::read_slot_zero(memory, base, reader.arrays()[0]));
     for &country in &every {
@@ -614,8 +628,32 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
 
 // ---- the run ----
 
+/// The made-up games go to the other side as numbers: how many, and for each the places of its objects and its stretches.
+fn made_games(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn Error>> {
+    let (mut text, mut file) = (String::new(), games.to_le_bytes().to_vec());
+    for game in 0..games {
+        let (made, places) = made::game(game + 1);
+        file.extend((places.all.len() as u64).to_le_bytes());
+        for place in &places.all { file.extend(place.to_le_bytes()) }
+        file.extend((made.stretches.len() as u64).to_le_bytes());
+        for (at, bytes) in &made.stretches {
+            file.extend((*at as u64).to_le_bytes());
+            file.extend((bytes.len() as u64).to_le_bytes());
+            file.extend(bytes);
+        }
+        for seed in 0..=seeds {
+            line!(&mut text, if seed == 0 { "hour" } else { "seed" }, if seed == 0 { game } else { game * 1000 + seed });
+            made::objects(&Damaged { inner: &made, seed: if seed == 0 { 0 } else { game * 1000 + seed }, rate }, &places, &mut text);
+        }
+    }
+    std::fs::write(std::path::Path::new(out).with_file_name("games"), file)?;
+    std::fs::write(out, text)?;
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, games, seeds, rate, out] = &args[..] && what == "made" { return made_games(games.parse()?, seeds.parse()?, rate.parse()?, out) }
     let [exe, trace, captures, seeds, rate, out] = &args[..] else { return Err("usage: equipment GAME_EXE TRACE CAPTURES SEEDS RATE OUT".into()) };
     let (captures, seeds, rate): (u32, u64, u64) = (captures.parse()?, seeds.parse()?, rate.parse()?);
     let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
@@ -625,6 +663,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let game = std::fs::read(exe)?;
     let build = engine_executable::build::hash_executable(game.as_slice())?;
     engine_sites::install_file(&game, &build.sha256, base, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
+    engine_executable::executable_tables::enter(Some(engine_executable::executable_tables::initialize_executable(std::path::Path::new(exe))?));
     let mut memory = Replayed::default();
     let mut kept = Kept { modules: Default::default(), entries: Vec::new(), classes: Default::default(), tables: Default::default(), hours: 0 };
     let (mut captured, mut holes) = (0, std::collections::BTreeSet::new());
