@@ -100,21 +100,22 @@ priv fn exfiltrates() -> engine.memory.Field<SubUnitDefinition, u8> needs { exe.
 pub fn SubUnitDefinition.stage_division_maxima(pointers: [u64], mut out: Vec<Result<DivisionMaxima, engine.memory.Refused>>) needs { engine.memory.Game } {
     let shape: view engine.memory.Shape<SubUnitDefinition> = if exe.sites.Sites.is_postern_1_20_2() { MAXIMA_POSTERN } else { MAXIMA }
     let rows = engine.memory.gather(pointers.to_vec(), shape)
-    for i in 0..pointers.len() {
-        out.push(try maxima_of(pointers[i], rows.read(i, SubUnitDefinition.VTABLE_FIELD), rows.read(i, SubUnitDefinition.MAXIMUM_ORGANISATION), rows.read(i, SubUnitDefinition.MAXIMUM_STRENGTH), rows.read(i, exfiltrates())))
-    }
+    for i in 0..pointers.len() { out.push(try maxima_in(rows, i)) }
+}
+priv fn maxima_in(rows: engine.memory.Gathered<SubUnitDefinition>, row: u64) -> DivisionMaxima needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = exe.sites.at(SubUnitDefinition.VTABLE_RVA)
+    let pointer = rows.object(row).address
+    if pointer == 0 || expected.is_none() || rows.read(row, SubUnitDefinition.VTABLE_FIELD) != expected { return refused("division stat block identity mismatch")? }
+    let .Some(organisation) = rows.read(row, SubUnitDefinition.MAXIMUM_ORGANISATION) else { return refused("division maxima unreadable")? }
+    let .Some(strength) = rows.read(row, SubUnitDefinition.MAXIMUM_STRENGTH) else { return refused("division maxima unreadable")? }
+    let .Some(can_exfiltrate_from_coast) = rows.read(row, exfiltrates()) else { return refused("division maxima unreadable")? }
+    DivisionMaxima { pointer, organisation, strength, can_exfiltrate_from_coast }
 }
 pub fn SubUnitDefinition.division_maxima(stats: u64) -> DivisionMaxima needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let block = object<SubUnitDefinition>(stats)
-    maxima_of(stats, block.read(SubUnitDefinition.VTABLE_FIELD), block.read(SubUnitDefinition.MAXIMUM_ORGANISATION), block.read(SubUnitDefinition.MAXIMUM_STRENGTH), block.read(exfiltrates()))?
-}
-priv fn maxima_of(stats: u64, vtable: Option<u64>, organisation: Option<i64>, strength: Option<i64>, exfiltrates: Option<u8>) -> DivisionMaxima needs { exe.sites.Sites } fails { engine.memory.Refused } {
-    let expected = exe.sites.at(SubUnitDefinition.VTABLE_RVA)
-    if stats == 0 || expected.is_none() || vtable != expected { return refused("division stat block identity mismatch")? }
-    let .Some(organisation) = organisation else { return refused("division maxima unreadable")? }
-    let .Some(strength) = strength else { return refused("division maxima unreadable")? }
-    let .Some(can_exfiltrate_from_coast) = exfiltrates else { return refused("division maxima unreadable")? }
-    DivisionMaxima { pointer: stats, organisation, strength, can_exfiltrate_from_coast }
+    let answers: Vec<Result<DivisionMaxima, engine.memory.Refused>> = []
+    let one = [stats]
+    SubUnitDefinition.stage_division_maxima(one, mut answers)
+    answers[0].clone()?
 }
 
 /// A division's defense, soft attack and hard attack.

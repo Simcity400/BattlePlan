@@ -78,7 +78,7 @@ pub fn Army.walk(game_state: u64, mut output: Vec<ArmyRow>, visit: (u64, ArmyRow
     if provinces.count < 2 { return refused("province table has no province slots")? }
     let tables = ArmyTables { countries, links, provinces }
     let has_country = false
-    let theatres = engine.world.UnitTheatres {}
+    let theatres = engine.world.UnitTheatres.new()
     for slot in 1..countries.count {
         let pointer = tables.country(slot)?
         if pointer == 0 { continue }

@@ -1,0 +1,593 @@
+/// What is read of an hour. `armies.rs` reads the same in the same order.
+namespace parity_e2
+
+fn push_hour(state: u64, hour: i32, mut out: str) needs { engine.memory.Game, engine.army.MembershipSignals, engine.army.SelectionCarry } {
+    let seeds = divisions(state, mut out)
+    names(seeds, mut out)
+    status(state, seeds, mut out)
+    movement(state, seeds, mut out)
+    let leaders = orders(state, seeds, mut out)
+    for seed in seeds { if seed.selected is .Some(selected) { if selected.leader is .Some(.Ok(leader)) { if leader != 0 { leaders.push(leader) } } } }
+    if (try engine.equipment.CharacterManagerRoster.read(state)) is .Ok(roster) {
+        for index in 0..roster.count() {
+            if index % 7 != (hour % 7).to_u32() { continue }
+            let found = try roster.pointer(index)
+            if found is .Ok((character, _, _)) {
+                let leader = engine.memory.read<u64>(character.wrapping_add(engine.equipment.Character.UNIT_LEADER.offset)) ?? 0
+                if leader != 0 { leaders.push(leader) }
+            }
+        }
+    }
+    leaders.sort()
+    leaders.dedup()
+    for leader in leaders { commander(leader, mut out) }
+    battles(state, mut out)
+    units(seeds, mut out)
+    nations(state, mut out)
+}
+
+priv fn outcome_of(read: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome {
+    match read {
+        .Ok(_) => .Rows(rows)
+        .Err(refused) => .Unavailable(refused.why.clone())
+    }
+}
+
+priv fn divisions(state: u64, mut out: str) -> Vec<engine.army.DivisionSeed> needs { engine.memory.Game, engine.army.SelectionCarry } {
+    let rows: Vec<engine.army.ArmyRow> = []
+    let met: Vec<u64> = []
+    let end = try engine.army.Army.walk(state, mut rows) { pointer, _ => met.push(pointer) }
+    say(mut out, "divisions", outcome_of(end, rows.len()))
+    for i in 0..met.len() { say_two(mut out, "division", met[i], rows[i]) }
+    let seeds: Vec<engine.army.DivisionSeed> = [engine.army.DivisionSeed.of(met[i], rows[i].id) for i in 0..met.len()]
+    engine.army.DivisionSeed.capture(mut seeds)
+    for seed in seeds { say(mut out, "seed", seed) }
+    let counts = engine.army.ArmyLeader.capture_selections(mut seeds)
+    all_counts(mut out, counts)
+    for seed in seeds { say_two(mut out, "selected", seed.pointer, seed.selected) }
+    let movers = [engine.army.DivisionSeed { movement_numerator: .None, location: .None, ..seed.clone() } for seed in seeds]
+    engine.army.DivisionSeed.capture_movers(mut movers)
+    for seed in movers { say(mut out, "mover", seed) }
+
+    let registry = engine.equipment.HeaderResolver {}
+    let memo = engine.army.LeaderMemo.new()
+    let digging = engine.army.DigInMemo.new()
+    let templates: Set<u64> = Set.new()
+    let keys: Vec<u32> = []
+    for i in 0..met.len() {
+        let pointer = met[i]
+        let seed = seeds[i].clone()
+        let source = engine.equipment.DivisionSource { pointer, division: rows[i].id, template: rows[i].template, country: rows[i].roster_owner }
+        let bare_icon = try engine.army.Army.read_icon_inputs(source, .None)
+        let icon = try engine.army.Army.read_icon_inputs(source, .Some(seed))
+        say_two(mut out, "icon", bare_icon, icon)
+        say(mut out, "pending", try engine.army.Army.pending_template(pointer))
+        let block = try engine.army.ArmyLeader.movement_block(pointer)
+        let bare = engine.army.DivisionSeed { selected: .None, ..seed.clone() }
+        let fresh = engine.army.LeaderMemo.new()
+        let seeded = try fresh.block(seed)
+        say_two(mut out, "commander", accumulator_of(block), accumulator_of(seeded))
+        let known = try memo.block(seed)
+        let unknown = try memo.block(bare)
+        say_two(mut out, "block", known, unknown)
+        say(mut out, "hq", try engine.army.ArmyLeader.separate_hq_order(pointer))
+        let once = engine.army.DigInMemo.new()
+        let dug = try once.factor(seed) { root => try engine.army.ArmyLeader.entrenchment(root) }
+        let again = try digging.factor(seed) { root => try engine.army.ArmyLeader.entrenchment(root) }
+        let factor: Result<i64, engine.memory.Refused> = match dug {
+            .Ok(found) => .Ok(found.0)
+            .Err(refused) => .Err(refused.clone())
+        }
+        say_two(mut out, "dig in", factor, again)
+        let identity = try engine.army.Unit.counter_identity(pointer, mut registry)
+        let withdrawal = engine.army.Unit.read_withdrawal(pointer)
+        say_three(mut out, "identity", identity, withdrawal, try engine.army.Army.movement_attacking(state, pointer))
+        let definition = try engine.army.Army.movement_definition(seed.location ?? 0)
+        say_two(mut out, "place", definition, try engine.army.Army.movement_destination_controller(seed.location ?? 0))
+        if seed.ordinary_route is .Some(header) { if engine.memory.List.from_header(header, 4) is .Some(route) { say(mut out, "route", try engine.army.Army.movement_route_province(state, route, 0)) } }
+        if seed.standard_template is .Some(template) {
+            if templates.contains(template) { continue }
+            templates.insert(template)
+            keys.truncate(1)
+            let priority = try engine.army.Army.movement_priority_unit(template)
+            say_three(mut out, "template", template, priority, try engine.army.Army.movement_speed_keys(template, mut keys))
+            say(mut out, "keys", keys.clone())
+        }
+    }
+    let provinces = try engine.army.Army.movement_province_array(state)
+    say(mut out, "provinces", provinces.clone())
+    if provinces is .Ok(list) { for id in [0u32, 1, 2, 500, 13_000, 1_000_000] { say(mut out, "destination", try engine.army.Army.movement_route_destination(list, id)) } }
+    say(mut out, "counters", engine.army.SaveAllocationCounters.read_counters(state))
+    seeds
+}
+priv fn accumulator_of(block: Result<Option<engine.army.MovementBlock>, engine.memory.Refused>) -> Result<Option<u64>, engine.memory.Refused> {
+    match block {
+        .Ok(.Some(found)) => .Ok(.Some(found.accumulator))
+        .Ok(.None) => .Ok(.None)
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+priv fn all_counts(mut out: str, counts: engine.army.SelectionCounts) {
+    out.push("selections")
+    all(mut out, [counts.groups, counts.carried_groups, counts.leaders, counts.carried])
+    out.push("\n")
+}
+
+priv fn names(seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game } {
+    let groups = engine.army.GroupKeys.new()
+    let bytes: Vec<u8> = []
+    for seed in seeds {
+        let pointer = seed.name_member ?? 0
+        if pointer == 0 { continue }
+        let member = try engine.army.NameGroupMember.member(pointer)
+        let order = try engine.army.NameGroupMember.order(pointer)
+        let custom = try engine.army.NameGroupMember.custom(pointer)
+        let shown: Result<((u64, u64), u8, u8), engine.memory.Refused> = match custom {
+            .Ok((source, length, first, second)) => .Ok(((source, length), first, second))
+            .Err(refused) => .Err(refused.clone())
+        }
+        say_two(mut out, "name", order, shown)
+        let cached = try engine.army.NameGroupMember.cached_name(pointer, mut bytes)
+        say(mut out, "cached", text_of(bytes, cached))
+        let known = match member {
+            .Ok(known) => known
+            .Err(refused) => {
+                say(mut out, "member !", hollow(refused.why))
+                continue
+            }
+        }
+        say(mut out, "group", try engine.army.NameGroupMember.operative_group_is_null(pointer, known))
+        let again = try engine.army.NameGroupMember.cached_name_of(known, mut bytes)
+        say(mut out, "again", text_of(bytes, again))
+        let inputs = try engine.army.NameGroupMember.inputs_of(pointer, known, mut groups, mut bytes)
+        if inputs is .Ok(row) {
+            out.push("inputs")
+            row.cells(mut out)
+            engine.army.NameGroupMember.custom_copied(row).cells(mut out)
+            text_at(bytes, row.custom).cells(mut out)
+            text_at(bytes, row.group).cells(mut out)
+            out.push("\n")
+            say(mut out, "of template", try groups.of_template(row.template, mut bytes))
+        } else { say(mut out, "inputs", inputs) }
+    }
+    say(mut out, "names", bytes.len())
+}
+/// The words of a refusal, in place of a value.
+@derive(Eq)
+priv struct Words { why: str }
+impl Cells for Words { fn cells(value: Words, mut out: str) { out.push(value.why) } }
+priv fn hollow(why: str) -> Words { Words { why: why.clone() } }
+priv fn text_of(bytes: [u8], place: Result<engine.memory.Span, engine.memory.Refused>) -> Result<Hex, engine.memory.Refused> {
+    match place {
+        .Ok(found) => .Ok(text_at(bytes, found))
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+priv fn status(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game, engine.army.MembershipSignals } {
+    let source: engine.memory.Outcome = .Rows(seeds.len())
+    let experience: Vec<Option<i64>> = []
+    for i in 0..seeds.len() { experience.push(if i % 2 == 0 { seeds[i].experience } else { .None }) }
+    let held: Vec<Option<engine.army.DivisionMaxima>> = []
+    let planned = try engine.army.StatusPlan.read(state, seeds, source, held)
+    if planned is .Ok(plan) {
+        let half = seeds.len() / 2
+        let first = engine.army.StatusPart.new()
+        first.capture(state, seeds, 0, half, plan, experience, .None)
+        let second = engine.army.StatusPart.new()
+        second.capture(state, seeds, half, seeds.len(), plan, experience, .None)
+        let refused = first.organisation_refused + second.organisation_refused
+        let parts: Vec<engine.army.StatusPart> = [move first, move second]
+        let joined = try engine.army.DivisionStatus.join(plan, parts)
+        match joined {
+            .Ok(whole) => {
+                say_two(mut out, "status", whole.rows.len(), refused)
+                let demanded: Vec<u64> = []
+                for i in 0..seeds.len() { if i % 41 == 0 { demanded.push(seeds[i].division) } }
+                let filled = whole.clone()
+                let border = try filled.capture_border_stats(demanded)
+                let end = outcome_of(border, filled.rows.len())
+                say(mut out, "border", end)
+                if end is .Rows(_) {
+                    for row in filled.rows {
+                        say(mut out, "state", row)
+                        if filled.supply_origins(row) is .Some(origins) { say(mut out, "origins", origins.to_vec()) }
+                    }
+                    for i in 0..seeds.len() { say(mut out, "maxima", plan.maxima(i)) }
+                }
+            }
+            .Err(why) => say_two(mut out, "status", Result<u8, engine.memory.Refused>.Err(why.clone()), refused)
+        }
+    } else if planned is .Err(why) { say_two(mut out, "status", Result<u8, engine.memory.Refused>.Err(why.clone()), 0u8) }
+    let nothing: Vec<Option<i64>> = []
+    let whole = try engine.army.DivisionStatus.capture(state, seeds, source, held, nothing)
+    say(mut out, "whole", match whole {
+        .Ok(found) => engine.memory.Outcome.Rows(found.rows.len())
+        .Err(why) => engine.memory.Outcome.Unavailable(why.why.clone())
+    })
+
+    for nobody in [false, true] {
+        let bans: Vec<engine.army.RetreatBanRow> = []
+        try {
+            let commanders = engine.army.Commanders.capture(seeds, source, { owner => owner_of(owner, nobody) }, mut bans, { _ => .None })?
+            say(mut out, "bans", bans.len())
+            for row in bans { say(mut out, "ban", row) }
+            for held in commanders.bans() { say(mut out, "held", held) }
+            for i in 0..seeds.len() {
+                out.push("terms")
+                for block in [engine.army.CommanderBlock.Nobody, .Ordinary, .SeparateHq] {
+                    if commanders.movement(i, seeds[i].division, block) is .Some(terms) { all(mut out, terms) } else { out.push(" -") }
+                }
+                out.push("\n")
+            }
+        } catch {
+            engine.memory.Refused { why } => say(mut out, "bans !", hollow(why))
+            engine.army.OwnersUnknown { divisions } => say(mut out, "bans unknown", divisions)
+        }
+    }
+
+    let models: Vec<engine.army.ModelInputsRow> = []
+    let training = try engine.army.ModelInputsRow.capture(state, seeds, source, mut models)
+    match training {
+        .Ok(count) => {
+            say_two(mut out, "models", models.len(), count)
+            for row in models { say(mut out, "model", row) }
+        }
+        .Err(why) => say_two(mut out, "models", Result<u8, engine.memory.Refused>.Err(why.clone()), 0u8)
+    }
+
+    let captured: Vec<engine.army.UnitSupplyCapture> = []
+    let origins: Vec<engine.army.UnitSupplyInputsOrigin> = []
+    let pointers = [seed.pointer for seed in seeds]
+    engine.army.UnitSupplyInputs.capture_units(pointers, mut captured, mut origins)
+    for unit in captured {
+        let length: u64 = 0
+        if unit.inputs is .Ok(inputs) { length = inputs.origins_len.ok() ?? 0 }
+        say_two(mut out, "supply", unit.inputs, origins.view_of()[unit.origins_start..unit.origins_start + length].to_vec())
+    }
+    for i in 0..seeds.len() {
+        if i % 7 != 0 { continue }
+        origins.clear()
+        let one = try engine.army.UnitSupplyInputs.capture(seeds[i].pointer, mut origins)
+        say_two(mut out, "supplied", one, try engine.army.UnitSupplyInputs.origin_demand(seeds[i].pointer))
+    }
+}
+priv fn owner_of(owner: u32, nobody: bool) -> Result<Option<u32>, engine.memory.Refused> {
+    if owner == 4 { return .Err(engine.memory.Refused { why: "nobody knows" }) }
+    if nobody || owner % 5 != 0 { .Ok(.Some(owner)) } else { .Ok(.None) }
+}
+
+priv fn movement(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game } {
+    let geometry = engine.world.GeometryPacket.vacant()
+    say(mut out, "geometry", try geometry.begin(state))
+    let captured = try engine.army.DivisionMovement.capture(state, seeds, .Rows(seeds.len()), mut geometry, true)
+    match captured {
+        .Ok(found) => {
+            say(mut out, "movements", found.rows.len())
+            for r in found.rows {
+                out.push("movement")
+                all(mut out, [r.division])
+                all(mut out, [r.source, r.target])
+                r.numerator.cells(mut out)
+                all(mut out, [r.retreat, r.strategic_redeployment])
+                r.strategic_action.cells(mut out)
+                r.naval_transfer.cells(mut out)
+                r.combat_count.cells(mut out)
+                r.combat_role.cells(mut out)
+                r.combat_province.cells(mut out)
+                r.map_entity.cells(mut out)
+                found.paths.view_of()[r.path_start..r.path_start + r.path_len].to_vec().cells(mut out)
+                found.paths.view_of()[r.alternate_start..r.alternate_start + r.alternate_len].to_vec().cells(mut out)
+                r.withdrawal.cells(mut out)
+                r.movement_priority.cells(mut out)
+                r.base_speed.cells(mut out)
+                r.fuel.cells(mut out)
+                r.queued_actions.cells(mut out)
+                out.push("\n")
+                match r.combat_references {
+                    .None => out.push("in battles -\n")
+                    .Some(.Ok(place)) => say(mut out, "in battles", found.combat_references.view_of()[place.start..place.start + place.length].to_vec())
+                    .Some(.Err(why)) => say(mut out, "in battles !", hollow(why.why))
+                }
+            }
+        }
+        .Err(why) => say(mut out, "movements !", hollow(why.why))
+    }
+
+    let combats = engine.army.FirstCombatMemo.new()
+    let registry = engine.equipment.HeaderResolver {}
+    let .Ok(provinces) = try engine.army.Army.movement_province_array(state) else { return }
+    for seed in seeds {
+        say(mut out, "registered", try engine.army.Unit.registered_province(provinces, seed.location ?? 0))
+        let read = try engine.army.Unit.read_map_motion(state, provinces, seed.pointer, seed.roster_owner ?? 0, mut combats)
+        match read {
+            .Ok(motion) => {
+                let references: Vec<engine.army.MapCombatReference> = []
+                let count = try motion.push_combat_references(mut registry, mut references)
+                let paths: Vec<u32> = []
+                let copied = try motion.push_paths(mut paths)
+                if copied.is_err() { paths = [0u32 for _ in 0..motion.ordinary.count + motion.alternate.count] }
+                out.push("motion ${motion.target} ${motion.combat_role} ${motion.combat_province} ${motion.combat_count}")
+                motion.attacking.cells(mut out)
+                motion.ordinary.cells(mut out)
+                motion.alternate.cells(mut out)
+                copied.cells(mut out)
+                out.push("\nmotion in")
+                match count {
+                    .Ok(_) => references.cells(mut out)
+                    .Err(why) => out.push(" !${why.why}")
+                }
+                say(mut out, "", paths)
+            }
+            .Err(why) => say(mut out, "motion !", hollow(why.why))
+        }
+    }
+}
+
+priv fn orders(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) -> Vec<u64> needs { engine.memory.Game } {
+    let none: Vec<u64> = []
+    let roots: Vec<engine.army.OrdersGroupRoot> = []
+    let end = outcome_of(try engine.army.OrdersGroup.walk_roots(mut roots), roots.len())
+    say(mut out, "roots", end)
+    if end is .Unavailable(_) { return none }
+    for root in roots { say_two(mut out, "root", root, try engine.army.OrdersGroup.plan_pointer_handle(root.pointer)) }
+
+    let walked = try engine.army.OrdersGroup.walk_order_of_battle(roots)
+    match walked {
+        .Ok(battle) => {
+            say_three(mut out, "order of battle", battle.groups.len(), battle.members.len(), battle.children.len())
+            for r in battle.groups {
+                out.push("group ${r.handle} ${r.country} ${r.is_army_group} ${r.motorization_level} ${r.theatre}")
+                r.theatre_ordinal.cells(mut out)
+                all(mut out, [r.theater_group, r.parent, r.leader, r.hq_provider, r.pointer])
+                let bytes: Vec<u8> = []
+                let name = try engine.army.OrdersGroup.copy_name(r.pointer, mut bytes)
+                say(mut out, "\ngroup name", text_of(bytes, name))
+            }
+            for row in battle.members { say(mut out, "in group", row) }
+            for row in battle.children { say(mut out, "below", row) }
+            let theatres: Vec<(u64, u64)> = []
+            for seed in seeds { if (seed.theatre ?? 0) != 0 { theatres.push((seed.theatre ?? 0, engine.memory.read<u64>((seed.theatre ?? 0).wrapping_add(8)) ?? 0)) } }
+            theatres.sort()
+            theatres.dedup()
+            for (theatre, handle) in theatres { for wanted in [handle, 1] { say_two(mut out, "theatre", theatre, try battle.has_theatre(theatre, wanted)) } }
+        }
+        .Err(why) => {
+            let words = hollow(why.why)
+            say(mut out, "order of battle !", words)
+        }
+    }
+
+    let counters: Vec<engine.army.CounterInputsRow> = []
+    let counted = try engine.army.OrdersGroup.walk_counter_inputs(state, roots, end, mut counters)
+    let is_counted = counted.is_ok()
+    say(mut out, "group counters", outcome_of(counted, counters.len()))
+    if is_counted { for row in counters { say(mut out, "counter", row) } }
+
+    let listed: Vec<engine.equipment.OrderInstanceRow> = []
+    let geometry: Vec<u32> = []
+    let again: Vec<engine.army.OrdersGroupRoot> = []
+    let visits: Vec<engine.equipment.OrderInstanceVisit> = []
+    let lists = engine.equipment.SuccessorLists {}
+    let census = engine.equipment.OrderInstance.walk_listing_successors(mut listed, mut geometry, mut again, mut visits, mut lists)
+    say(mut out, "orders", census.outcome)
+    let plans: Vec<engine.army.PlanRow> = []
+    let numbers: Vec<u32> = []
+    let bytes: Vec<u8> = []
+    let planned = try engine.army.OrdersGroup.walk_plans(roots, end, visits, census.outcome, mut plans, mut numbers, mut bytes)
+    let is_planned = planned.is_ok()
+    say(mut out, "plans", outcome_of(planned, plans.len()))
+    if is_planned {
+        say_two(mut out, "plan lists", numbers, hex(bytes))
+        for row in plans { say(mut out, "plan", row) }
+    }
+
+    let sources: Vec<(u64, u64)> = []
+    let portraits: Vec<engine.army.PortraitRow> = []
+    let walk = engine.army.UnitLeader.walk_hq_portraits(roots, mut sources, mut portraits)
+    say_two(mut out, "portraits", walk.outcome, walk.sources)
+    if walk.outcome is .Rows(_) {
+        for r in portraits {
+            out.push("portrait ${r.leader} ${r.character}")
+            for text in r.strings { hex(text).cells(mut out) }
+            out.push("\n")
+        }
+    }
+    let .Rows(_) = walk.sources else { return none }
+    for (leader, pointer) in sources { say_two(mut out, "portrait of", leader, pointer) }
+    let paths: Vec<engine.army.PortraitPathRow> = []
+    let pathed = try engine.army.UnitLeader.walk_portrait_paths(state, sources, mut paths)
+    let is_pathed = pathed.is_ok()
+    say(mut out, "portrait paths", outcome_of(pathed, paths.len()))
+    if is_pathed { for r in paths { say(mut out, "portrait path ${r.leader} ${r.country} ${r.tag_reference}", hex(r.tag)) } }
+    for (_, pointer) in sources { if pointer != 0 { none.push(pointer) } }
+    none
+}
+
+priv fn commander(pointer: u64, mut out: str) needs { engine.memory.Game } {
+    let character = engine.memory.read<u32>(pointer.wrapping_add(engine.army.UnitLeader.CHARACTER_ID.offset)) ?? 0
+    let identity = try engine.army.UnitLeader.identity(pointer)
+    out.push("leader $pointer")
+    identity.cells(mut out)
+    (try engine.army.UnitLeader.handle(pointer)).cells(mut out)
+    (try engine.army.UnitLeader.read(pointer, character)).cells(mut out)
+    say(mut out, "", try engine.army.UnitLeader.read(pointer, character ^ 1))
+    let bytes: Vec<u8> = []
+    let texts = try engine.army.UnitLeader.read_text(pointer, mut bytes)
+    match texts {
+        .Ok(text) => say_two(mut out, "text", hex(bytes.view_of()[..text.name_len]), hex(bytes.view_of()[text.name_len..text.name_len + text.token_len]))
+        .Err(why) => say(mut out, "text !", hollow(why.why))
+    }
+    let name: Vec<u8> = []
+    let called = try engine.army.UnitLeader.read_name(pointer, mut name)
+    say(mut out, "called", text_of(name, called))
+    name.clear()
+    let codename = try engine.army.UnitLeader.read_codename(pointer, mut name)
+    match codename {
+        .Ok(row) => say_three(mut out, "codename", row, text_at(name, row.custom), text_at(name, row.group))
+        .Err(why) => say(mut out, "codename !", hollow(why.why))
+    }
+    let kind: u8 = 0
+    let id: u32 = 7
+    if identity is .Ok(found) {
+        kind = found.0
+        id = found.1
+    }
+    let rows: Vec<engine.army.TraitRow> = []
+    let tokens: Vec<u8> = []
+    let walked = try engine.army.UnitLeader.walk_traits(pointer, id, mut rows, mut tokens)
+    let is_walked = walked.is_ok()
+    say(mut out, "traits", outcome_of(walked, rows.len()))
+    if is_walked { for r in rows { say_two(mut out, "trait", r, hex(tokens.view_of()[r.token_start..r.token_start + r.token_len])) } }
+    let met: Vec<(i32, i32, i64)> = []
+    let count = try engine.army.UnitLeader.visit_trait_progress(pointer) { token, definition, value => met.push((token, definition, value)) }
+    say_two(mut out, "progress", count, met)
+    met.clear()
+    let factors = try engine.army.UnitLeader.visit_trait_factors(pointer) { token, definition, value => met.push((token, definition, value)) }
+    say_two(mut out, "factors", factors, met)
+    if engine.memory.List.read(pointer.wrapping_add(engine.army.UnitLeader.TIMED_TRAIT_DATA.offset), engine.army.UnitLeader.TIMED_TRAIT_STRIDE) is .Some(list) {
+        let timed: Vec<engine.army.TimedTrait> = []
+        let read = try engine.army.UnitLeader.read_timed_traits(list) { row => timed.push(row) }
+        say_two(mut out, "timed", read, timed)
+    }
+    for category in 0i32..3 {
+        let formation = try engine.army.UnitLeader.read_formation_reference(pointer, kind, category)
+        say_two(mut out, "formation", formation, try engine.army.UnitLeader.read_deployment_command_power(pointer, kind, category))
+    }
+    say(mut out, "attack", try engine.army.ArmyLeader.attack_stats(pointer))
+}
+
+priv struct Met { source: engine.army.LandCombatSource, pointers: Vec<u64>, handles: Vec<u64>, attackers: u64 }
+
+priv fn battles(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.army.LandCombatRow> = []
+    let participants: Vec<u64> = []
+    let pointers: Vec<u64> = []
+    let met: Vec<Met> = []
+    let end = try engine.army.LandCombat.walk_members(state, mut rows, mut participants, mut pointers) { source, members => met.push(Met { source, pointers: members.pointers.to_vec(), handles: members.handles.to_vec(), attackers: members.attackers }) }
+    let is_whole = end.is_ok()
+    say(mut out, "battles", outcome_of(end, rows.len()))
+    if is_whole {
+        for row in rows { say(mut out, "battle", row) }
+        say(mut out, "fighting", participants)
+    }
+    rows.clear()
+    participants.clear()
+    let classes: Vec<u32> = []
+    let count: u64 = 0
+    let again = try engine.army.LandCombat.walk_units(state, mut rows, mut participants, mut classes) { _ => count += 1 }
+    let is_again = again.is_ok()
+    say_two(mut out, "battles again", outcome_of(again, rows.len()), count)
+    if is_again {
+        for row in rows { say(mut out, "battle", row) }
+        say_two(mut out, "classes", participants, classes)
+    }
+    let demand = try engine.army.LandCombat.core_demand(state)
+    match demand {
+        .Ok(found) => say_two(mut out, "demand", found.rows, found.participants)
+        .Err(why) => say(mut out, "demand !", hollow(why.why))
+    }
+    let sides: Vec<(u64, u64)> = []
+    let seen: Result<(), engine.memory.Refused> = try engine.army.LandCombat.visit_sides(state) { pair =>
+        sides.push((pair[0], pair[1]))
+        if sides.len() == 40 { fail engine.memory.Refused { why: "forty" } }
+    }
+    say_two(mut out, "sides", seen, sides)
+    for found in met {
+        let source = found.source
+        let members = engine.army.LandCombatMembers { pointers: found.pointers.view_of(), handles: found.handles.view_of(), attackers: found.attackers }
+        out.push("source")
+        source.cells(mut out)
+        found.pointers.cells(mut out)
+        say_two(mut out, "", found.handles, found.attackers)
+        for is_known in [true, false] {
+            let taking: Vec<((u8, u32), u64, (u64, u32, u8))> = []
+            let end = try engine.army.LandCombat.visit_units(source, if is_known { .Some(members) } else { .None }) { side, ordinal, pointer, handle, province, role => taking.push(((side, ordinal), pointer, (handle, province, role))) }
+            say_two(mut out, "taking part", end, taking)
+        }
+        say(mut out, "context", try engine.army.LandCombat.read_modifiers_context(source))
+        for limit in [500u64, 1] {
+            let tags: Vec<u32> = []
+            let sets = try engine.army.LandCombatCountrySets.read(source, limit, mut tags)
+            match sets {
+                .Ok(row) => say_two(mut out, "countries", row, tags)
+                .Err(why) => say(mut out, "countries !", hollow(why.why))
+            }
+        }
+        let attacking: Vec<u64> = []
+        let side = try engine.army.LandCombat.movement_combat_side(source.pointer, mut attacking)
+        say_two(mut out, "attacking", side, attacking)
+        for land in [false, true] { say(mut out, "speed", try engine.army.LandCombat.movement_combat_word(source.pointer, land)) }
+    }
+}
+
+priv fn units(seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game } {
+    let sums: Vec<u64> = []
+    for seed in seeds { if seed.stat_block is .Some(sum) { sums.push(sum) } }
+    sums.sort()
+    sums.dedup()
+    sums.push(0)
+    let maxima: Vec<Result<engine.army.DivisionMaxima, engine.memory.Refused>> = []
+    engine.army.SubUnitDefinition.stage_division_maxima(sums, mut maxima)
+    for i in 0..sums.len() {
+        out.push("sums ${sums[i]}")
+        maxima[i].cells(mut out)
+        say_two(mut out, "", effective_of(try engine.army.SubUnitDefinition.division_maxima(sums[i])), effective_of(maxima[i].clone()))
+        for held in [Option<engine.army.DivisionMaxima>.None, maxima[i].clone().ok()] { say(mut out, "strength", try engine.army.SubUnitDefinition.capture_attack_stats(sums[i], held)) }
+    }
+    let read = try engine.army.SubUnitDefinitionDatabase.read()
+    let database = match read {
+        .Ok(database) => database
+        .Err(why) => {
+            say(mut out, "kinds !", hollow(why.why))
+            return
+        }
+    }
+    say(mut out, "kinds", database.vector())
+    for index in -1..database.vector().count.to_i32() + 1 {
+        let entry = try database.entry(index)
+        say_two(mut out, "kind", index, entry.clone())
+        let .Ok(definition) = entry else { continue }
+        let needs_list = try engine.army.SubUnitDefinition.requirements(definition)
+        say(mut out, "needs", needs_list.clone())
+        let .Ok(list) = needs_list else { continue }
+        for place in 0..std.num.min(list.count, 200) { say(mut out, "need", try engine.army.SubUnitDefinition.requirement(list, place)) }
+    }
+}
+priv fn effective_of(maxima: Result<engine.army.DivisionMaxima, engine.memory.Refused>) -> Result<(i64, i64), engine.memory.Refused> {
+    match maxima {
+        .Ok(found) => .Ok(found.effective())
+        .Err(why) => .Err(why.clone())
+    }
+}
+
+priv fn nations(state: u64, mut out: str) needs { engine.memory.Game } {
+    let land: Vec<u64> = []
+    let end = try engine.army.Unit.viewer_land_units(state, mut land)
+    let is_whole = end.is_ok()
+    say(mut out, "viewer", outcome_of(end, land.len()))
+    if is_whole { say(mut out, "viewer units", land) }
+    let read = try engine.army.WeightContext.read()
+    match read {
+        .Ok(context) => say(mut out, "context", context.country_factor_raw)
+        .Err(why) => say(mut out, "context !", hollow(why.why))
+    }
+    let .Ok(countries) = try engine.country.CountryReader.new(state) else { return }
+    for slot in 1..countries.count() {
+        let .Ok(.Some(country)) = try countries.at(slot) else { continue }
+        let token: Vec<u8> = []
+        let bare = engine.army.CombatTactic.preferred_identity(country.pointer, country.id)
+        let found = engine.army.CombatTactic.preferred(country.pointer, country.id, mut token)
+        out.push("tactic")
+        bare.outcome.cells(mut out)
+        bare.row.cells(mut out)
+        bare.pointer.cells(mut out)
+        found.outcome.cells(mut out)
+        found.row.cells(mut out)
+        say_two(mut out, "", found.pointer, hex(token))
+        if read is .Ok(context) {
+            let weight = try engine.army.CombatTactic.weight(country.pointer, found, context)
+            say_two(mut out, "weight", weight, try engine.army.CombatTactic.weight(country.pointer, bare, context))
+        }
+    }
+}
