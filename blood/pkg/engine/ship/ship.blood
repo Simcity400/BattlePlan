@@ -1,55 +1,47 @@
+/// A ship, as the game holds it.
 namespace engine.ship
 
 @derive(Copy)
 pub struct Ship {}
 
-pub const Ship.ACQUIRED_MANPOWER: engine.memory.Field<Ship, engine.memory.Place> = engine.memory.Field { offset: 0x808 }
-pub const Ship.CARRIER_AIR_BASE: engine.memory.Field<Ship, engine.memory.Place> = engine.memory.Field { offset: 0x730 }
-pub const Ship.EQUIPMENT_POOL: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x40 }
-pub const Ship.FORMATION_FLAGS: engine.memory.Field<Ship, u8> = engine.memory.Field { offset: 0x628 }
 pub const Ship.HANDLE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x8 }
+pub const Ship.SUNK_CONVOYS: engine.memory.Field<Ship, i32> = engine.memory.Field { offset: 0x3c }
+pub const Ship.EQUIPMENT_POOL: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x40 }
+pub const Ship.SUBUNIT_DEFINITION: engine.memory.Field<Ship, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
+pub const Ship.CLASS_DATABASE_ID: engine.memory.Field<Ship, u32> = engine.memory.Field { offset: 0x88 }
+pub const Ship.DEFINITION_VALID: engine.memory.Field<Ship, u8> = engine.memory.Field { offset: 0x90 }
+pub const Ship.DEFINITION: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x98 }
+pub const Ship.CATEGORY: engine.memory.Field<Ship, u32> = engine.memory.Field { offset: 0xe0 }
+pub const Ship.FALLBACK_SPRITE: engine.memory.Field<Ship, engine.memory.Text> = engine.memory.Field { offset: 0xe8 }
+pub const Ship.DETECTION_BASE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x1b8 }
+pub const Ship.AIR_DETECTION_BASE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x1e0 }
+pub const Ship.ANTI_AIR_BASE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x218 }
+pub const Ship.ESCAPE_SPEED_BASE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x228 }
+pub const Ship.WEATHER_FACTOR: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x270 }
+pub const Ship.BASE_ORGANISATION: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x300 }
+pub const Ship.MAXIMUM_STRENGTH: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x308 }
 pub const Ship.HANDLE_TYPE: u32 = 51
-pub const Ship.NAME_MEMBER: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x818 }
-pub const Ship.TASK_FORCE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x728 }
 pub const Ship.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d4888 }
+/// Postern 1.20.2 moved these: read them through `behind_strength`.
+pub const Ship.SUBUNIT_INDEX: engine.memory.Field<Ship, u32> = engine.memory.Field { offset: 0x60c }
+pub const Ship.FORMATION_FLAGS: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x628 }
+pub const Ship.STRENGTH: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x6f8 }
+pub const Ship.ORGANISATION: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x700 }
+pub const Ship.EXPERIENCE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x708 }
+pub const Ship.TASK_FORCE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x728 }
+pub const Ship.CARRIER_AIR_BASE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x730 }
+pub const Ship.MODIFIER: engine.memory.Field<Ship, engine.memory.Place> = engine.memory.Field { offset: 0x740 }
+pub const Ship.ACQUIRED_MANPOWER: engine.memory.Field<Ship, i32> = engine.memory.Field { offset: 0x808 }
+pub const Ship.MODEL_NUMBER: engine.memory.Field<Ship, i32> = engine.memory.Field { offset: 0x810 }
+pub const Ship.NAME_MEMBER: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x818 }
+pub const Ship.EXPERIENCE_OBJECT: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x8f8 }
+pub const Ship.CRITICALS: engine.memory.Field<Ship, engine.memory.List> = engine.memory.Field { offset: 0x918 }
 
-pub struct ModelMemo {}
-
-pub struct ModelRow {
-    pub ship: u64
-    pub variant: u64
-    pub hull_sprite: ModelText
-    pub fallback_sprite: ModelText
-    pub model_number: i32
-    pub formation_flags: u64
-    pub roster_ordinal: u32
-    pub definition_valid: u8
-    pub carrier_air_base: u64
-    pub maximum_strength: i64
-    pub anti_air_base: i64
-    pub maximum_organisation: i64
-    pub has_criticals: Option<u32>
-    pub air_capacity_kind: Option<u32>
-    pub positive_equipment_flags: u64
-    pub subunit_index: Option<i32>
-    pub hull_variant: Option<HullVariantInputs>
-    pub naval_power: Option<[i64; 5]>
-}
-
-pub struct ModelText { pub bytes: [u8; 64], pub len: u64 }
-
-pub struct OrganisationMemo {}
-
-pub struct OrganisationOperands {}
-
-pub struct OrganisationWeather {}
-
-pub struct SelectedModelVariant {}
-
+/// `name` and `naming` lie in the lists of a walk that asked for them.
 @derive(Eq)
 pub struct ShipRow {
-    pub name: Option<(u64, u64)>
-    pub naming: Option<NamingOperands>
+    pub name: Option<engine.memory.Span> = .None
+    pub naming: Option<NamingOperands> = .None
     pub id: u64
     pub task_force: u64
     pub strength: i64
@@ -58,51 +50,42 @@ pub struct ShipRow {
     pub category: u32
     pub sunk_convoys: i32
     pub class_id: i32
-    pub acquired_manpower: Option<i32>
-    pub required_manpower: Option<i32>
-    pub roster_ordinal: u32
+    pub acquired_manpower: Option<i32> = .None
+    pub required_manpower: Option<i32> = .None
+    pub roster_ordinal: u32 = 0
 }
 
-pub struct TaskTerms {}
+priv const SHIP_TABLE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0 }
+/// The row of a ship that a task force lists.
+priv fn ship_row(rows: engine.memory.Gathered<Ship>, row: u64, task_pointer: u64, task_force: u64) -> ShipRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(Ship.VTABLE_RVA, "module address overflow")?
+    if rows.read(row, SHIP_TABLE) != .Some(expected) { fail engine.memory.Refused { why: "ship vtable mismatch" } }
+    let unreadable = engine.memory.Refused { why: "ship fields unreadable" }
+    let .Some(id) = rows.read(row, Ship.HANDLE) else { fail unreadable }
+    let .Some(strength) = rows.read(row, behind_strength(Ship.STRENGTH)) else { fail unreadable }
+    let .Some(organisation) = rows.read(row, behind_strength(Ship.ORGANISATION)) else { fail unreadable }
+    let .Some(experience) = rows.read(row, behind_strength(Ship.EXPERIENCE)) else { fail unreadable }
+    let .Some(category) = rows.read(row, Ship.CATEGORY) else { fail unreadable }
+    let .Some(sunk_convoys) = rows.read(row, Ship.SUNK_CONVOYS) else { fail unreadable }
+    let .Some(class) = rows.read(row, Ship.CLASS_DATABASE_ID) else { fail unreadable }
+    let .Some(parent) = rows.read(row, behind_strength(Ship.TASK_FORCE)) else { fail unreadable }
+    if id == 0 { fail engine.memory.Refused { why: "non-null ship has null handle" } }
+    if parent != task_pointer { fail engine.memory.Refused { why: "ship parent differs from task force roster" } }
+    ShipRow { id, task_force, strength, organisation, experience, category, sunk_convoys, class_id: class.to_i32() }
+}
 
-pub fn Ship.cached_name(pointer: u64, handle: u64, mut names: engine.army.NameGroupMemberNames) -> Option<(u64, u64)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Ship.cached_name_demand(pointer: u64, handle: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Ship.cached_name_growing(pointer: u64, handle: u64, mut bytes: Vec<u8>, mut len: u64, mut required: u64) -> Option<(u64, u64)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Ship.organisation_modifier_guard_matches(guard: u16, mut memo: OrganisationMemo) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Ship.read_maximum_organisation_from_terms(ship: u64, operands: OrganisationOperands, terms: TaskTerms, mut memo: OrganisationMemo) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Ship.read_maximum_organisation_memo(ship: u64, mut memo: OrganisationMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Ship.read_model_subunit_index(pointer: u64, source: ShipRow) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Ship.read_model_with_selection(pointer: u64, source: ShipRow, mut memo: ModelMemo) -> (ModelRow, Option<SelectedModelVariant>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Ship.read_task_terms(task: TaskForceFields, mut memo: OrganisationMemo) -> Option<TaskTerms> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModelMemo.reset(mut memo: ModelMemo) { sys.missing() }
-pub fn ModelMemo.allocated_bytes(memo: ModelMemo) -> u64 { sys.missing() }
-pub fn OrganisationMemo.reset_hour(mut memo: OrganisationMemo) { sys.missing() }
-pub fn OrganisationMemo.organisation_operands(memo: OrganisationMemo, ship: u64) -> Option<OrganisationOperands> { sys.missing() }
-pub fn OrganisationMemo.hold_doctrine(mut memo: OrganisationMemo, task: u64, contribution: [i64; 4]) { sys.missing() }
-pub fn OrganisationMemo.hold_country(mut memo: OrganisationMemo, country: u64, terms: [i64; 4]) { sys.missing() }
-pub fn OrganisationMemo.country_terms(memo: OrganisationMemo) -> Option<(u64, [i64; 4])> { sys.missing() }
-pub fn OrganisationMemo.doctrine(memo: OrganisationMemo, task: u64) -> Option<[i64; 4]> { sys.missing() }
-pub fn OrganisationMemo.hold_weather(mut memo: OrganisationMemo, move weather: OrganisationWeather) { sys.missing() }
-pub fn OrganisationMemo.weather(memo: OrganisationMemo) -> Option<OrganisationWeather> { sys.missing() }
-pub fn OrganisationMemo.hold_location(mut memo: OrganisationMemo, location: u64, definition: u64, terrain: u64) { sys.missing() }
-pub fn OrganisationMemo.location_source(memo: OrganisationMemo, location: u64) -> Option<(u64, u64)> { sys.missing() }
-pub fn OrganisationMemo.hold_fleet(mut memo: OrganisationMemo, fleet: u64, leader: Option<u64>, terms: [i64; 4]) { sys.missing() }
-pub fn OrganisationMemo.fleet_source(memo: OrganisationMemo, fleet: u64) -> Option<(Option<u64>, [i64; 4])> { sys.missing() }
-pub fn OrganisationMemo.task_terms(memo: OrganisationMemo, task: TaskForceFields) -> Option<TaskTerms> { sys.missing() }
-pub fn OrganisationMemo.hold_owner(mut memo: OrganisationMemo, owner: (u64, u32, u64)) { sys.missing() }
-pub fn OrganisationMemo.hold_support(mut memo: OrganisationMemo, task: u64, support: [i64; 4]) { sys.missing() }
-pub fn OrganisationMemo.read_pride(mut memo: OrganisationMemo, country: u64) -> Option<[u8; 8]> needs { engine.memory.Game } { sys.missing() }
-pub fn OrganisationMemo.country(memo: OrganisationMemo) -> Option<u64> { sys.missing() }
-pub fn OrganisationOperands.has_criticals(operands: OrganisationOperands) -> bool { sys.missing() }
-pub fn OrganisationOperands.modifier_guard(operands: OrganisationOperands) -> u16 { sys.missing() }
-pub fn OrganisationWeather.task(weather: OrganisationWeather) -> u64 { sys.missing() }
-pub fn OrganisationWeather.area(weather: OrganisationWeather) -> u64 { sys.missing() }
-pub fn OrganisationWeather.night_factor(weather: OrganisationWeather) -> u64 { sys.missing() }
-pub fn OrganisationWeather.province_weather_unchanged(weather: OrganisationWeather, memo: OrganisationMemo) -> bool needs { engine.memory.Game } { sys.missing() }
-pub fn ShipRow.key(row: ShipRow) -> uint.U128 { sys.missing() }
-pub fn ShipRow.allocated_bytes(row: ShipRow) -> u64 { sys.missing() }
-pub fn TaskTerms.owner(terms: TaskTerms) -> (u64, u32, u64) { sys.missing() }
-pub fn TaskTerms.pride(terms: TaskTerms) -> [u8; 8] { sys.missing() }
-pub fn TaskTerms.support(terms: TaskTerms) -> [i64; 4] { sys.missing() }
-pub fn TaskTerms.leader(terms: TaskTerms) -> Option<u64> { sys.missing() }
-pub fn TaskTerms.differences(terms: TaskTerms, other: TaskTerms) -> u8 { sys.missing() }
+/// Where the ship's member of its group of names lies.
+priv fn name_member(pointer: u64, handle: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if handle.to_u32() != Ship.HANDLE_TYPE { fail engine.memory.Refused { why: "ship cached name reference invalid" } }
+    let expected = site(Ship.VTABLE_RVA, "ship cached name module address overflow")?
+    let identity: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(pointer, mut identity) { fail engine.memory.Refused { why: "ship cached name identity unreadable" } }
+    if std.bytes.load_u64_le(identity, 0) != expected || std.bytes.load_u64_le(identity, 8) != handle { fail engine.memory.Refused { why: "ship cached name identity differs from reference" } }
+    let member = the<Ship>(pointer).read(behind_strength(Ship.NAME_MEMBER)) ?? 0
+    if member == 0 { fail engine.memory.Refused { why: "ship cached name member pointer unreadable or null" } }
+    member
+}
+/// Pushes the name of a ship as the game last worked it out.
+pub fn Ship.cached_name(pointer: u64, handle: u64, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.army.NameGroupMember.cached_name(name_member(pointer, handle)?, mut names)?
+}

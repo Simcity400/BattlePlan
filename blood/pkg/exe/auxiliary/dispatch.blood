@@ -30,7 +30,7 @@ priv fn put_instruction(mut dispatch: Dispatch, instruction: x86.Instruction) {
     let at = dispatch.code.len()
     while at > 0 && dispatch.code[at - 1].ip() >= instruction.ip() { at -= 1 }
     if at < dispatch.code.len() && dispatch.code[at].ip() == instruction.ip() { dispatch.code[at] = instruction }
-    else { dispatch.code.insert(at, instruction) catch { NotFound {} => {} } }
+    else { assert (try dispatch.code.insert(at, instruction)).is_ok() }
 }
 priv fn instruction_of(program: exe.program.Program, mut dispatch: Dispatch, ip: u64) -> x86.Instruction fails { exe.Invalid } {
     if index_of(dispatch.code, ip) is .Some(at) { return dispatch.code[at] }

@@ -219,7 +219,7 @@ priv fn steps(mut r: Draws, mut o: str) {
         let healthy = r.below(8).to_i16() - 1
         let health = game.values.railways.RailwayBuildingHealth { level, healthy, partial: r.maybe({ mut r => r.long() }) }
         let state: Option<game.values.railways.RailwayBuildingState> = .None
-        if !r.one_in(4) { state = .Some(game.values.railways.RailwayBuildingState { building: r.maybe({ mut r => health }) }) }
+        if !r.one_in(4) { state = .Some(game.values.railways.RailwayBuildingState { building: r.maybe({ mut _r => health }) }) }
         let first = r.next().to_i16()
         let whole = try game.values.railways.level_efficiency(first, r.next().to_i16(), a)
         let cooldown = r.below(3).to_i32() - 1

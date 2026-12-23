@@ -16,7 +16,8 @@ pub struct Collecting { priv last: Option<u64> }
 pub fn Collecting.new() -> Collecting { Collecting { last: .None } }
 pub fn Collecting.collect(mut collecting: Collecting) needs { Native, std.sys.Clock } {
     let now = std.sys.Clock.now()
-    if collecting.last is .Some(last) && now < last + 250_000_000 { return }
+    let held = if collecting.last is .Some(last) { now < last + 250_000_000 } else { false }
+    if held { return }
     collecting.last = .Some(now)
     return_freed()
 }

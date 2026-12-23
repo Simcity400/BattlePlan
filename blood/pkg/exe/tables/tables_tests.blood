@@ -1,6 +1,6 @@
 namespace exe.tables
 
-priv fn made_up(folding: exe.Part<exe.folding.FoldingTable>, cursors: exe.Part<exe.cursors.CursorTable>) -> Tables {
+priv fn made_up(folding: exe.Part<exe.folding.Table>, cursors: exe.Part<exe.cursors.CursorTable>) -> Tables {
     let sha256 = [3u8; 32]
     Tables { folding: folding.clone(), cursors: cursors.clone(), ..Tables.without(exe.build.Identity { size: 7, sha256 }, "synthetic") }
 }
@@ -18,7 +18,7 @@ test "recorded words are proven by their own spelling" {
 }
 
 test "folding and cursors come back as they were" {
-    let folding = exe.folding.FoldingTable.from_pairs([(0x100, 0x61), (0x1e9e, 0x53)])?
+    let folding = exe.folding.Table.from_pairs([(0x100, 0x61), (0x1e9e, 0x53)])?
     let found = [exe.cursors.CursorSlot.validated("gfx/cursors/alpha.cur"), exe.cursors.CursorSlot.validated(""), exe.cursors.CursorSlot.validated("gfx/alt/beta.ani")]
     let cursors = exe.cursors.CursorTable.from_found(found, 3, [(exe.cursors.CursorAction.Normal, 0u32), (.NoMove, 1), (.DragSelect, 2)])
     let encoded = made_up(exe.Part.of(folding.clone()), exe.Part.of(cursors.clone())).encode()

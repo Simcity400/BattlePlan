@@ -7,8 +7,8 @@ priv fn numbers_text(numbers: [u64]) -> str {
     "[${std.text.join(shown, ", ")}]"
 }
 /// As Rust prints an `Option<&str>` of plain text.
-priv fn maybe_text(value: Option<str>) -> str { if value is .Some(value) { "Some(${game.text.quoted(value)})" } else { "None" } }
-priv fn maybe_number(value: Option<u32>) -> str { if value is .Some(value) { "Some($value)" } else { "None" } }
+priv fn maybe_text(value: Option<str>) -> str { if value is .Some(text) { "Some(${game.text.quoted(text)})" } else { "None" } }
+priv fn maybe_number(value: Option<u32>) -> str { if value is .Some(number) { "Some($number)" } else { "None" } }
 
 /// The text of `executable-tables-check`, without its times and folder.
 priv fn check(mut out: str, tables: exe.tables.Tables) {
@@ -57,7 +57,7 @@ priv fn everything(mut out: str, tables: exe.tables.Tables) {
     verified(mut out, "cursors", tables.cursors) { mut out, table =>
         for slot in table.slots { match slot { .Path(path) => { out.push("path $path\n") }, .Unusable(why) => { out.push("unusable $why\n") } } }
         for number in 0u8..12 {
-            let .Some(action) = exe.cursors.CursorAction.of_u8(number) else { continue }
+            let .Some(action) = exe.cursors.CursorAction.from_u8(number) else { continue }
             let binding = "none"
             for bound in table.bindings { if bound.action == action { binding = match bound.slot { .Ok(slot) => "$slot", .Err(why) => why.clone() } } }
             let path = match (try table.path_for(action)) { .Ok(path) => path.clone(), .Err(refusal) => "! ${refusal.why}" }
@@ -81,7 +81,7 @@ priv fn keyword_rows(mut out: str, table: exe.keywords.KeywordTables) {
     }
     out.push("${maybe_text(owned(table.by_id(0)))} ${maybe_text(owned(table.by_id(std.u32.MAX)))}\n")
 }
-priv fn owned(value: Option<view str>) -> Option<str> { if value is .Some(value) { .Some(value.to_owned()) } else { .None } }
+priv fn owned(value: Option<view str>) -> Option<str> { if value is .Some(text) { .Some(text.to_owned()) } else { .None } }
 
 priv fn registry_rows(mut out: str, table: exe.registries.RegistryTables) {
     for i in 0..table.triggers.len() {
@@ -144,9 +144,9 @@ priv fn command_rows(mut out: str, table: exe.commands.CommandTables) {
 }
 
 priv fn named_numbers(mut out: str, name: str, part: exe.Part<Vec<(str, u32)>>) {
-    verified(mut out, name, part) { mut out, rows => for (name, value) in rows.view_of() { out.push("$name $value\n") } }
+    verified(mut out, name, part) { mut out, rows => for (word, value) in rows.view_of() { out.push("$word $value\n") } }
 }
-priv fn auxiliary_rows(mut out: str, table: exe.auxiliary.AuxiliaryTables) {
+priv fn auxiliary_rows(mut out: str, table: exe.auxiliary.Tables) {
     verified(mut out, "equipment categories", table.equipment_categories) { mut out, rows => for (id, mask, name) in rows.view_of() { out.push("$id ${hexadecimal(mask)} $name\n") } }
     verified(mut out, "category names", table.category_names) { mut out, rows => for (name, mask) in rows.view_of() { out.push("$name ${hexadecimal(mask)}\n") } }
     verified(mut out, "stats", table.stat_metadata) { mut out, rows => for (name, label, flag) in rows.view_of() { out.push("$name $label $flag\n") } }

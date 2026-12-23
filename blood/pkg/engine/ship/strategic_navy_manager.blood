@@ -1,3 +1,4 @@
+/// The game's list of navies, one for each country.
 namespace engine.ship
 
 @derive(Copy)
@@ -5,8 +6,42 @@ pub struct StrategicNavyManager {}
 
 pub const StrategicNavyManager.NAVIES: engine.memory.Field<StrategicNavyManager, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const StrategicNavyManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ef9d0 }
+priv const StrategicNavyManager.LIST: engine.memory.Field<StrategicNavyManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
 
-pub fn StrategicNavyManager.authenticate(state: u64, country: engine.memory.Country) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicNavyManager.navies(state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicNavyManager.navy(state: u64, country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicNavyManager.regional_operand(state: u64, country: engine.memory.Country, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The navies by the country's place in the game's list, with the words for what can go wrong.
+priv fn navies_of(state: u64, absent: str, no_table: str, invalid: str) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let game: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: state }
+    let manager = game.read(engine.world.GameState.STRATEGIC_NAVY_MANAGER) ?? 0
+    if manager == 0 { fail engine.memory.Refused { why: absent.clone() } }
+    let table = site(StrategicNavyManager.VTABLE_RVA, no_table)?
+    if engine.memory.read<u64>(manager) != .Some(table) { fail engine.memory.Refused { why: "navy manager identity mismatch" } }
+    let object: engine.memory.Object<StrategicNavyManager> = engine.memory.Object { address: manager }
+    let .Some(navies) = object.list(StrategicNavyManager.LIST, 8) else { fail engine.memory.Refused { why: invalid.clone() } }
+    navies
+}
+
+pub fn StrategicNavyManager.navies(state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    navies_of(state, "navy manager absent or unreadable", "navy manager vtable overflow", "navy manager array invalid")?
+}
+
+/// Where the navy of a country lies. It is not checked yet.
+priv fn navy_of(state: u64, country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let navies = StrategicNavyManager.navies(state)?
+    let .Some(slot) = navies.element(country.canonical_slot, 8) else { fail engine.memory.Refused { why: "navy manager country outside array" } }
+    let navy = engine.memory.read<u64>(slot) ?? 0
+    if navy == 0 { fail engine.memory.Refused { why: "country navy absent or unreadable" } }
+    navy
+}
+
+pub fn StrategicNavyManager.authenticate(state: u64, country: engine.memory.Country) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let _ = StrategicNavyManager.navy(state, country)?
+}
+pub fn StrategicNavyManager.navy(state: u64, country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let navy = navy_of(state, country)?
+    StrategicNavy.authenticate(navy)?
+    navy
+}
+pub fn StrategicNavyManager.regional_operand(state: u64, country: engine.memory.Country, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let navy = navy_of(state, country)?
+    StrategicNavy.regional_operand(navy, area)?
+}

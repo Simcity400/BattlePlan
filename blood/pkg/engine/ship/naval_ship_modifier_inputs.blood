@@ -1,3 +1,4 @@
+/// Everything that changes how a ship fights, source by source, as the game adds it up.
 namespace engine.ship
 
 @derive(Copy)
@@ -5,47 +6,498 @@ pub struct NavalShipModifierInputs {}
 
 @derive(Eq)
 pub struct ContextRow {
-    pub task_force: u64
-    pub country: u32
-    pub commander: u64
-    pub ship_class: u32
-    pub subunit: u32
-    pub weapon_bases: [i64; 5]
-    pub weather_factor: i64
-    pub fuel: [i64; 2]
-    pub night: i64
-    pub formation_flags: u64
-    pub detection_base: i64
-    pub air_base: u64
-    pub air_base_maximum: i32
-    pub air_detection_base: i64
-    pub terrain_name: Vec<u8>
-    pub sources: [u64; 2]
+    pub task_force: u64 = 0
+    pub country: u32 = 0
+    pub commander: u64 = 0
+    pub ship_class: u32 = 0
+    pub subunit: u32 = 0
+    pub weapon_bases: [i64; 5] = [0, 0, 0, 0, 0]
+    pub weather_factor: i64 = 0
+    pub fuel: [i64; 2] = [0, 0]
+    pub night: i64 = 0
+    pub formation_flags: u64 = 0
+    pub detection_base: i64 = 0
+    pub air_base: u64 = 0
+    pub air_base_maximum: i32 = 0
+    pub air_detection_base: i64 = 0
+    pub terrain_name: Vec<u8> = []
+    /// The first of its rows among the sources, and how many it has.
+    pub sources: [u64; 2] = [0, 0]
 }
 
-pub struct InfluenceBuffers { pub sources: Vec<SourceRow>, pub terms: Vec<ModifierTerm>, pub lengths: [u64; 2], pub required: [u64; 2] }
+/// The sources of many ships and the terms that they add. Sources with the same terms share them.
+pub struct InfluenceBuffers { pub sources: Vec<SourceRow>, pub terms: Vec<ModifierTerm> }
 
 @derive(Copy, Eq)
 pub struct ModifierTerm { pub key: u32, pub raw: i64, pub metadata_flags: u32, pub feature_selector: u32 }
 
-pub struct SourceMemo {}
-
 @derive(Eq)
 pub struct SourceRow {
     pub scope: u8
-    pub index: u32
-    pub selector: u32
-    pub reference: u64
-    pub weights: [i64; 2]
-    pub movement: i64
-    pub dynamic_keys: [u32; 2]
-    pub terms: [u64; 2]
-    pub accumulator: u64
+    pub index: u32 = 0
+    pub selector: u32 = 0
+    pub reference: u64 = 0
+    pub weights: [i64; 2] = [0, 0]
+    pub movement: i64 = 0
+    pub dynamic_keys: [u32; 2] = [0, 0]
+    /// The first of its terms, and how many it has.
+    pub terms: [u64; 2] = [0, 0]
+    pub accumulator: u64 = 0
+}
+/// A source before its terms are read.
+priv struct Source { row: SourceRow, accumulator: Option<u64> = .None }
+
+/// What was read for other ships of the same capture. It must not outlive the capture.
+priv struct SourceMemo {
+    doctrines: DoctrineKeys
+    terms: TermMemo
+    task_doctrines: Map<u64, Vec<Source>>
+    task_influences: Map<u64, Vec<Source>>
+    leaders: Map<u64, u64>
+    classes: Map<(u64, u32, bool), u64>
+    countries: Map<u32, engine.memory.Country>
+    locations: Map<(u64, u64), KeptLocation>
+    terrain_classes: Map<(u64, u32), TerrainTerms>
+    globals: Option<[SourceRow; 2]>
+    ocean: Option<u64>
+}
+/// What the game says of the modifiers that were met.
+priv struct TermMemo { metadata: Map<u32, (u32, u32)>, definitions: Option<engine.memory.List> }
+priv fn new_terms() -> TermMemo { TermMemo { metadata: Map.new(), definitions: .None } }
+priv fn new_memo() -> SourceMemo {
+    SourceMemo {
+        doctrines: DoctrineKeys { known: Map.new() }, terms: new_terms(), task_doctrines: Map.new(), task_influences: Map.new()
+        leaders: Map.new(), classes: Map.new(), countries: Map.new(), locations: Map.new(), terrain_classes: Map.new(), globals: .None, ocean: .None
+    }
+}
+/// What a task force finds at its place.
+priv struct KeptLocation { relation: Option<Source>, terrain: u64, terrain_name: Vec<u8>, area: u64, record: u64, night: i64 }
+@derive(Copy)
+priv struct TerrainTerms { modifier: u64, weights: [i64; 2], movement: i64 }
+
+/// What an officer attached to a task force adds, the terms at `definition + 0xe0`.
+@derive(Copy)
+priv struct AttachedOfficer {}
+priv const OFFICER_INFLUENCE: engine.memory.Field<AttachedOfficer, u64> = engine.memory.Field { offset: 0x40 }
+@derive(Copy)
+priv struct Influence {}
+priv const INFLUENCE_CHARACTER: engine.memory.Field<Influence, u64> = engine.memory.Field { offset: 0x8 }
+priv const NAVY_LEADER: i32 = 2
+
+/// The sources that an officer adds when he is an admiral.
+priv fn influence_sources(wrapper: u64, index: u32, mut to: Vec<Source>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let influence = naval(the<AttachedOfficer>(wrapper), OFFICER_INFLUENCE)?
+    if influence == 0 { return }
+    let reference = naval(the<Influence>(influence), INFLUENCE_CHARACTER)?
+    let .Some(found) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return }
+    let character = the<TaskForceMission>(found)
+    let leader = naval(character, TaskForceMission.CHARACTER_UNIT_LEADER)?
+    if leader == 0 { leader = engine.equipment.ReferenceRegistry.resolve(naval(character, TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE)?)? ?? 0 }
+    if leader == 0 || naval(the<TaskForceMission>(leader), TaskForceMission.UNIT_LEADER_KIND)? != NAVY_LEADER { return }
+    let scope: u8 = 12
+    for offset in TaskForceMission.UNIT_LEADER_SOURCES {
+        let field: engine.memory.Field<TaskForceMission, u64> = engine.memory.Field { offset }
+        let definition = naval(the<TaskForceMission>(leader), field)?
+        let accumulator = weapon_part(definition, TaskForceMission.SOURCE_MODIFIERS.offset)?
+        to.push(Source { row: SourceRow { scope, index, reference }, accumulator: .Some(accumulator) })
+        scope += 1
+    }
 }
 
-pub struct TermMetadata {}
+/// Pushes what an officer adds and answers where his rows lie.
+pub fn NavalShipModifierInputs.capture_influence(wrapper: u64, index: u32, mut buffers: InfluenceBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = buffers.sources.len()
+    let terms = new_terms()
+    let sources: Vec<Source> = []
+    influence_sources(wrapper, index, mut sources)?
+    for source in sources { push_source(source, mut buffers, mut terms)? }
+    [start, buffers.sources.len() - start]
+}
 
-pub fn NavalShipModifierInputs.capture_influence(wrapper: u64, index: u32, mut buffers: InfluenceBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalShipModifierInputs.influence_demand(wrapper: u64) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalShipModifierInputs.visit_sources(game: u64, ship: u64, side: u64, mut doctrine_keys: engine.memory.Recent<u32, [u32; 2]>, mut memo: Option<SourceMemo>, emit: (SourceRow, Option<u64>) -> () fails E) -> ContextRow needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn TermMetadata.unkept() -> TermMetadata { sys.missing() }
+priv const TERM: u64 = 16
+priv const SHARED_WITHIN: u64 = 64
+
+/// Pushes a source with its terms. One of the last 64 sources with the same accumulator lends its terms.
+priv fn push_source(source: Source, mut to: InfluenceBuffers, mut memo: TermMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = source.row.clone()
+    row.terms = [to.terms.len(), 0]
+    if source.accumulator is .Some(accumulator) {
+        row.accumulator = accumulator
+        let oldest = to.sources.len().saturating_sub(SHARED_WITHIN)
+        let at = to.sources.len()
+        while at > oldest {
+            at -= 1
+            if to.sources[at].accumulator == accumulator {
+                row.terms = to.sources[at].terms
+                to.sources.push(move row)
+                return
+            }
+        }
+        let entries = naval_list(the<NavalObject>(accumulator), FIRST_WORD, TERM, NO_LIST)?
+        push_terms(entries, mut to.terms, mut memo)?
+        row.terms[1] = entries.count.to_u64()
+    }
+    to.sources.push(move row)
+}
+
+/// The terms of an accumulator, 16 bytes each with rising keys, and what the game says of each modifier.
+priv fn push_terms(entries: engine.memory.List, mut terms: Vec<ModifierTerm>, mut memo: TermMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.definitions.is_none() { memo.definitions = .Some(engine.world.ModifierDefinition.table()?) }
+    let .Some(definitions) = memo.definitions else { return }
+    let before: u32 = 0
+    let bytes: [u8; 1024] = [0; 1024]
+    let first: u32 = 0
+    while first < entries.count {
+        let some = std.num.min((entries.count - first).to_u64(), 1024 / TERM)
+        if !engine.memory.read_bytes(element_or(entries, first, TERM, NO_ELEMENT)?, mut bytes[..some * TERM]) { fail engine.memory.Refused { why: "naval weapon modifier bytes unreadable" } }
+        for i in 0..some {
+            let key = std.bytes.load_u32_le(bytes, i * TERM)
+            if key <= before { fail engine.memory.Refused { why: "naval weapon modifier keys invalid" } }
+            before = key
+            let definition = element_or(definitions, key, engine.world.ModifierDefinition.STRIDE, "naval weapon modifier key outside definition table")?
+            let (metadata_flags, feature_selector) = modifier_metadata(definition, key, mut memo)?
+            terms.push(ModifierTerm { key, raw: std.bytes.load_u64_le(bytes, i * TERM + 8).to_i64(), metadata_flags, feature_selector })
+        }
+        first += some.to_u32()
+    }
+}
+priv fn modifier_metadata(definition: u64, key: u32, mut memo: TermMemo) -> (u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.metadata.lookup(key) is .Some(found) { return found }
+    let bytes: [u8; 12] = [0; 12]
+    naval_bytes(the<engine.world.ModifierDefinition>(definition), engine.world.ModifierDefinition.FLAGS, mut bytes)?
+    let found = (std.bytes.load_u32_le(bytes, 0), std.bytes.load_u32_le(bytes, 8))
+    let _ = memo.metadata.insert(key, found)
+    found
+}
+
+/// The game's modifier object holds its accumulator 16 bytes behind its start.
+priv const ACCUMULATOR: u64 = 0x10
+priv fn modifier_source(scope: u8, modifier: u64) -> Source fails { engine.memory.Refused } {
+    Source { row: SourceRow { scope }, accumulator: .Some(weapon_part(modifier, ACCUMULATOR)?) }
+}
+
+/// A doctrine's modifier in a task force's tree: how many of its ships it is for, and of how many.
+@derive(Copy)
+priv struct DoctrineNode {}
+priv const DOCTRINE_SELECTOR: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x20 }
+priv const DOCTRINE_WHOLE: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x28 }
+priv const DOCTRINE_PART: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x2c }
+priv const DOCTRINE_MODIFIER: engine.memory.Field<DoctrineNode, u64> = engine.memory.Field { offset: 0x30 }
+
+priv fn doctrine_sources(task: u64, mut keys: DoctrineKeys, mut to: Vec<Source>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read = try engine.memory.TreeCursor.read(task.wrapping_add(TaskForce.DOCTRINES.offset))
+    let .Ok(tree) = read else { fail engine.memory.Refused { why: "naval doctrine tree header invalid" } }
+    let cursor = tree
+    let before: Option<i32> = .None
+    let index: u32 = 0
+    loop {
+        let stepped = try cursor.advance()
+        let .Ok(next) = stepped else { fail engine.memory.Refused { why: "naval doctrine tree links or count invalid" } }
+        let .Some(address) = next else { return }
+        let node = the<DoctrineNode>(address)
+        let selector = naval(node, DOCTRINE_SELECTOR)?
+        if before is .Some(last) && last >= selector { fail engine.memory.Refused { why: "naval doctrine order invalid" } }
+        before = .Some(selector)
+        let modifier = naval(node, DOCTRINE_MODIFIER)?
+        let dynamic_keys = keys_of(mut keys, selector.to_u32())?
+        let part = naval(node, DOCTRINE_PART)?.to_i64()
+        let weights = [part, naval(node, DOCTRINE_WHOLE)?.to_i64()]
+        let accumulator = weapon_part(modifier, ACCUMULATOR)?
+        to.push(Source { row: SourceRow { scope: 4, index, selector: selector.to_u32(), dynamic_keys, weights }, accumulator: .Some(accumulator) })
+        index += 1
+    }
+}
+
+priv fn class_of(leader: u64, subunit: u32, is_modifier: bool, mut memo: SourceMemo) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let key = (leader, subunit, is_modifier)
+    if memo.classes.lookup(key) is .Some(found) { return found }
+    let found = leader_class(leader, subunit, if is_modifier { LEADER_MODIFIERS } else { LEADER_ADJUSTERS })?
+    let _ = memo.classes.insert(key, found)
+    found
+}
+
+/// Pushes what the terrain adds for the class, and how it weighs a ship of that class. A task force of many classes has
+/// a weight for each of its ships.
+priv fn push_terrain(task: u64, terrain: u64, class: u32, mut to: InfluenceBuffers, mut memo: SourceMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kept = memo.terrain_classes.lookup((terrain, class))
+    if kept is .Some(terms) {
+        push_source(modifier_source(5, terms.modifier)?, mut to, mut memo.terms)?
+        push_source(Source { row: SourceRow { scope: 20, selector: class, weights: terms.weights, movement: terms.movement } }, mut to, mut memo.terms)?
+    } else {
+        let (modifier, adjuster) = terrain_class(terrain, class)?
+        push_source(modifier_source(5, modifier)?, mut to, mut memo.terms)?
+        let weights = adjuster_weights(adjuster)?
+        let movement = adjuster_movement(adjuster)?
+        let _ = memo.terrain_classes.insert((terrain, class), TerrainTerms { modifier, weights, movement })
+        push_source(Source { row: SourceRow { scope: 20, selector: class, weights, movement } }, mut to, mut memo.terms)?
+    }
+    if class.to_i32() >= 0 { return }
+    let ships = naval_list(the<TaskForce>(task), TaskForce.SHIPS, 8, NO_LIST)?
+    for index in 0..ships.count {
+        let pointer = naval(the<NavalObject>(element_or(ships, index, 8, NO_ELEMENT)?), FIRST_WORD)?
+        check_table(pointer, Ship.VTABLE_RVA, WEAPON)?
+        let ship = the<Ship>(pointer)
+        let selector = naval(ship, Ship.CLASS_DATABASE_ID)?
+        let (_, adjuster) = terrain_class(terrain, selector)?
+        let reference = naval(ship, Ship.HANDLE)?
+        let weights = adjuster_weights(adjuster)?
+        push_source(Source { row: SourceRow { scope: 25, index, selector, reference, weights, movement: adjuster_movement(adjuster)? } }, mut to, mut memo.terms)?
+    }
+}
+
+/// Weather of a strategic region and of a province, as the game's weather manager keeps them.
+priv const WEATHER_AREAS: engine.memory.Field<engine.world.WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+priv const WEATHER_AREA_STRIDE: u64 = 0x160
+priv const WEATHER_AREA_MODIFIER: u64 = 0x48
+priv const WEATHER_PROVINCES: engine.memory.Field<engine.world.WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x370 }
+priv const WEATHER_PROVINCE_STRIDE: u64 = 0x330
+priv const WEATHER_PROVINCE_MODIFIER: u64 = 0x270
+@derive(Copy)
+priv struct ProvinceWeather {}
+priv const ProvinceWeather.NIGHT: engine.memory.Field<ProvinceWeather, i64> = engine.memory.Field { offset: 0x240 }
+
+/// The relation of the task force's owner with the one who controls the province.
+priv fn relation_source(game: u64, task: u64, location: engine.memory.Object<engine.world.Province>, country: u32) -> Option<Source> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expeditionary = naval(the<engine.army.Unit>(task), engine.army.Unit.EXPEDITIONARY_OWNER)?
+    let owner = if expeditionary.to_i32() > 0 { expeditionary } else { country }
+    let countries = engine.country.CountryReader.new(game)?
+    let holder = countries.resolve(owner)?
+    let target = naval(location, engine.world.Province.CONTROLLER)?
+    let slot = if target == 0 { 0 } else { countries.resolve(target)?.canonical_slot }
+    let diplomacy = naval(the<engine.country.Country>(holder.pointer), engine.country.Country.DIPLOMACY_STATUS)?
+    check_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA, WEAPON)?
+    let relations = naval_list(the<engine.parts.DiplomacyStatus>(diplomacy), engine.parts.DiplomacyStatus.RELATIONS, 8, NO_LIST)?
+    let relation = naval(the<NavalObject>(element_or(relations, slot, 8, NO_ELEMENT)?), FIRST_WORD)?
+    if relation == 0 { return .None }
+    check_table(relation, engine.country.RelationStatus.VTABLE_RVA, WEAPON)?
+    if naval(the<engine.country.RelationStatus>(relation), engine.country.RelationStatus.DIPLOMACY_STATUS)? != diplomacy {
+        fail engine.memory.Refused { why: "naval weapon relation owner mismatch" }
+    }
+    let accumulator = weapon_part(relation, engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset)?
+    .Some(Source { row: SourceRow { scope: 16, index: owner, selector: target }, accumulator: .Some(accumulator) })
+}
+
+priv fn read_location(game: u64, task: u64, location: u64, country: u32, mut ocean: Option<u64>) -> KeptLocation needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_table(location, engine.world.Province.VTABLE_RVA, WEAPON)?
+    let place = the<engine.world.Province>(location)
+    let province = naval(place, engine.world.Province.ID)?
+    let relation = relation_source(game, task, place, country)?
+    let definition = naval(place, engine.world.Province.STRATEGIC_REGION)?
+    let terrain = terrain_kept(definition, mut ocean)?
+    let terrain_name = text_or(weapon_part(terrain, engine.parts.TerrainType.NAME.offset)?, "naval selected terrain name invalid")?
+    let weather = naval(the<engine.world.GameState>(game), engine.world.GameState.WEATHER_MANAGER)?
+    check_table(weather, engine.world.WeatherManager.VTABLE_RVA, WEAPON)?
+    let manager = the<engine.world.WeatherManager>(weather)
+    let number = naval(the<engine.world.StrategicRegion>(definition), engine.world.StrategicRegion.ID)?
+    let areas = naval_list(manager, WEATHER_AREAS, WEATHER_AREA_STRIDE, NO_LIST)?
+    let area = weapon_part(element_or(areas, number, WEATHER_AREA_STRIDE, NO_ELEMENT)?, WEATHER_AREA_MODIFIER)?
+    let provinces = naval_list(manager, WEATHER_PROVINCES, WEATHER_PROVINCE_STRIDE, NO_LIST)?
+    let record = element_or(provinces, province, WEATHER_PROVINCE_STRIDE, NO_ELEMENT)?
+    KeptLocation { relation, terrain, terrain_name, area, record, night: naval(the<ProvinceWeather>(record), ProvinceWeather.NIGHT)? }
+}
+
+/// The weights of the game's defines, then which features are on and whether they limit any modifier.
+priv const WEAPON_WEIGHTS: [exe.Rva; 2] = [exe.Rva { at: 0x33dfa90 }, exe.Rva { at: 0x33dfb30 }]
+priv fn global_sources() -> [SourceRow; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let weights = [naval(weapon_global(WEAPON_WEIGHTS[0])?, FIRST_WORD)?.to_i64(), naval(weapon_global(WEAPON_WEIGHTS[1])?, FIRST_WORD)?.to_i64()]
+    let (limits, features) = modifier_features(WEAPON.withheld, "naval weapon modifier callback unsupported")?
+    [SourceRow { scope: 24, weights }, SourceRow { scope: 26, weights: [features.to_i64(), limits.to_i64()] }]
+}
+/// Whether the game asks a function which modifiers count, 1 if it is the one we know, and the features it asks for.
+priv fn modifier_features(withheld: str, unsupported: str) -> (u8, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let callback = naval(the<NavalObject>(site(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, withheld)?), FIRST_WORD)?
+    let limits: u8 = 0
+    if callback != 0 {
+        if callback != site(engine.world.ModifierDefinition.ELIGIBILITY_FLAGS_GETTER_RVA, withheld)? { fail engine.memory.Refused { why: unsupported.clone() } }
+        limits = 1
+    }
+    (limits, naval(the<NavalObject>(site(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, withheld)?), FIRST_HALF)?)
+}
+
+/// The modifiers of a navy, of a country's pride and of a ship's experience.
+priv const COUNTRY_MODIFIER: u64 = 0x5a8
+priv const PRIDE_OF_THE_FLEET: engine.memory.Field<engine.country.Country, u64> = engine.memory.Field { offset: 0x250 }
+priv const PRIDE_ROOT: exe.Rva = exe.Rva { at: 0x33de590 }
+@derive(Copy)
+priv struct PrideRoot {}
+priv const PRIDE_MODIFIER: engine.memory.Field<PrideRoot, u64> = engine.memory.Field { offset: 0xb0 }
+priv const MEDALS_MODIFIER: u64 = 0x1a0
+/// The admiral of a side or of a fleet.
+priv const ADMIRAL_HANDLE: engine.memory.Field<engine.parts.NavyLeader, u64> = engine.memory.Field { offset: 0x8 }
+priv const ADMIRAL_MODIFIER: u64 = 0x408
+priv const ADMIRAL_TERRAINS: engine.memory.Field<engine.parts.NavyLeader, engine.memory.List> = engine.memory.Field { offset: 0x248 }
+priv const ADMIRAL_TERRAIN_STRIDE: u64 = 0x28
+priv const ADMIRAL_ATTACK: engine.memory.Field<engine.parts.NavyLeader, i64> = engine.memory.Field { offset: 0x270 }
+priv const ADMIRAL_DEFENCE: engine.memory.Field<engine.parts.NavyLeader, i64> = engine.memory.Field { offset: 0x278 }
+/// An equipment variant of a ship and how many it holds of it.
+@derive(Copy)
+priv struct HeldEquipment {}
+priv const HeldEquipment.VARIANT: engine.memory.Field<HeldEquipment, u64> = engine.memory.Field { offset: 0 }
+priv const HeldEquipment.AMOUNT: engine.memory.Field<HeldEquipment, i64> = engine.memory.Field { offset: 0x8 }
+priv const VARIANT_HANDLE: engine.memory.Field<engine.equipment.EquipmentVariant, u64> = engine.memory.Field { offset: 0x8 }
+/// A critical hit on a ship: what it is, and how often it happened.
+@derive(Copy)
+priv struct CriticalHit {}
+priv const CRITICAL_DEFINITION: engine.memory.Field<CriticalHit, u64> = engine.memory.Field { offset: 0 }
+priv const CRITICAL_COUNT: engine.memory.Field<CriticalHit, i32> = engine.memory.Field { offset: 0x8 }
+priv const CRITICAL_STRIDE: u64 = 16
+priv const CRITICAL_ACCUMULATOR: u64 = 0x98
+
+/// What a ship of a side brings into the battle. Pushes its sources, the same for each ship as long as the game stands.
+priv fn weapon_context(game: u64, ship: u64, side: u64, mut to: InfluenceBuffers, mut memo: SourceMemo) -> ContextRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = to.sources.len()
+    check_table(ship, Ship.VTABLE_RVA, WEAPON)?
+    let vessel = the<Ship>(ship)
+    let task = naval(vessel, behind_strength(Ship.TASK_FORCE))?
+    check_table(task, TaskForce.VTABLE_RVA, WEAPON)?
+    let force = the<TaskForce>(task)
+    let unit = the<engine.army.Unit>(task)
+    let row = ContextRow { task_force: naval(unit, engine.army.Unit.HANDLE)?, country: naval(unit, engine.army.Unit.ROSTER_OWNER)? }
+    let country = country_of(game, row.country, mut memo)?
+    let fleet_leader = leader_of(naval(force, TaskForce.FLEET)?, mut memo)?
+    let leader = naval(the<NavalCombatant>(side), NavalCombatant.COMMANDER)?
+    if leader == 0 { leader = fleet_leader }
+    if leader != 0 {
+        check_table(leader, engine.parts.NavyLeader.VTABLE_RVA, WEAPON)?
+        row.commander = naval(the<engine.parts.NavyLeader>(leader), ADMIRAL_HANDLE)?
+    }
+    read_vessel(vessel, force, mut row)?
+    push_equipment(ship, mut to, mut memo.terms)?
+    push_source(modifier_source(0, weapon_part(country, COUNTRY_MODIFIER)?)?, mut to, mut memo.terms)?
+    if naval(the<engine.country.Country>(country), PRIDE_OF_THE_FLEET)? == naval(vessel, Ship.HANDLE)? {
+        let root = naval(weapon_global(PRIDE_ROOT)?, FIRST_WORD)?
+        push_source(modifier_source(1, naval(the<PrideRoot>(root), PRIDE_MODIFIER)?)?, mut to, mut memo.terms)?
+    }
+    push_source(modifier_source(2, weapon_part(ship, behind_strength(Ship.MODIFIER).offset)?)?, mut to, mut memo.terms)?
+    let experience = naval(vessel, behind_strength(Ship.EXPERIENCE_OBJECT))?
+    push_source(modifier_source(3, weapon_part(experience, MEDALS_MODIFIER)?)?, mut to, mut memo.terms)?
+    if !memo.task_doctrines.contains(task) {
+        let sources: Vec<Source> = []
+        doctrine_sources(task, mut memo.doctrines, mut sources)?
+        let _ = memo.task_doctrines.insert(task, move sources)
+    }
+    if memo.task_doctrines.get_view(task) is .Some(sources) { for i in 0..sources.len() { push_source(sources[i], mut to, mut memo.terms)? } }
+    let location = naval(unit, engine.army.Unit.LOCATION)?
+    let terrain: Option<u64> = .None
+    if location != 0 { terrain = .Some(push_location(game, task, location, mut row, mut to, mut memo)?) }
+    if leader != 0 { push_admiral(leader, terrain, row.subunit, mut to, mut memo)? }
+    if fleet_leader != 0 { push_fleet_admiral(fleet_leader, row.subunit, mut to, mut memo)? }
+    let criticals = naval_list(vessel, behind_strength(Ship.CRITICALS), CRITICAL_STRIDE, NO_LIST)?
+    for index in 0..criticals.count {
+        let hit = the<CriticalHit>(element_or(criticals, index, CRITICAL_STRIDE, NO_ELEMENT)?)
+        let definition = naval(hit, CRITICAL_DEFINITION)?
+        let count = naval(hit, CRITICAL_COUNT)?.to_i64()
+        push_source(Source { row: SourceRow { scope: 11, index, weights: [count, 0] }, accumulator: .Some(weapon_part(definition, CRITICAL_ACCUMULATOR)?) }, mut to, mut memo.terms)?
+    }
+    if !memo.task_influences.contains(task) {
+        let sources: Vec<Source> = []
+        let officers = naval_list(force, TaskForce.INFLUENCES, 8, NO_LIST)?
+        for index in 0..officers.count {
+            influence_sources(naval(the<NavalObject>(element_or(officers, index, 8, NO_ELEMENT)?), FIRST_WORD)?, index, mut sources)?
+        }
+        let _ = memo.task_influences.insert(task, move sources)
+    }
+    if memo.task_influences.get_view(task) is .Some(sources) { for i in 0..sources.len() { push_source(sources[i], mut to, mut memo.terms)? } }
+    if memo.globals.is_none() { memo.globals = .Some(global_sources()?) }
+    if memo.globals is .Some(globals) { for global in globals { to.sources.push(SourceRow { terms: [to.terms.len(), 0], ..global.clone() }) } }
+    row.sources = [start, to.sources.len() - start]
+    row
+}
+
+priv fn country_of(game: u64, id: u32, mut memo: SourceMemo) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.countries.lookup(id) is .Some(country) { return country.pointer }
+    let country = engine.country.CountryReader.new(game)?.resolve(id)?
+    let _ = memo.countries.insert(id, country)
+    country.pointer
+}
+
+/// The admiral of a fleet, or 0.
+priv fn leader_of(fleet: u64, mut memo: SourceMemo) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if fleet == 0 { return 0 }
+    if memo.leaders.lookup(fleet) is .Some(leader) { return leader }
+    let leader = engine.equipment.ReferenceRegistry.resolve(naval(the<Fleet>(fleet), Fleet.LEADER)?)? ?? 0
+    let _ = memo.leaders.insert(fleet, leader)
+    leader
+}
+
+/// The numbers of the ship itself.
+priv fn read_vessel(vessel: engine.memory.Object<Ship>, force: engine.memory.Object<TaskForce>, mut row: ContextRow) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    row.ship_class = naval(vessel, Ship.CLASS_DATABASE_ID)?
+    row.subunit = naval(vessel, behind_strength(Ship.SUBUNIT_INDEX))?
+    row.weather_factor = naval(vessel, Ship.WEATHER_FACTOR)?
+    row.fuel = [naval(force, TaskForce.FUEL)?, naval(force, TaskForce.CURRENT_FUEL_USAGE)?]
+    row.formation_flags = naval(vessel, behind_strength(Ship.FORMATION_FLAGS))?
+    row.detection_base = naval(vessel, Ship.DETECTION_BASE)?
+    row.air_detection_base = naval(vessel, Ship.AIR_DETECTION_BASE)?
+    let bases = [0x1e8u64, 0x1f8, 0x210, 0x208, exe.sites.after_strength(0x318)]
+    for lane in 0u64..5 {
+        let field: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: bases[lane] }
+        row.weapon_bases[lane] = naval(vessel, field)?
+    }
+    let carried = naval(vessel, behind_strength(Ship.CARRIER_AIR_BASE))?
+    if carried == 0 { return }
+    check_table(carried, engine.parts.AirBase.VTABLE_RVA, WEAPON)?
+    let base = the<engine.parts.AirBase>(carried)
+    row.air_base = naval(base, engine.parts.AirBase.HANDLE)?
+    row.air_base_maximum = naval(base, engine.parts.AirBase.CAPACITY)?
+}
+
+priv fn push_equipment(ship: u64, mut to: InfluenceBuffers, mut terms: TermMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let variants = engine.equipment.EquipmentVariantPool.entries(weapon_part(ship, Ship.EQUIPMENT_POOL.offset)?)?
+    for index in 0..variants.count {
+        let entry = the<HeldEquipment>(element_or(variants, index, 16, NO_ELEMENT)?)
+        let pointer = naval(entry, HeldEquipment.VARIANT)?
+        check_table(pointer, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, WEAPON)?
+        let variant = the<engine.equipment.EquipmentVariant>(pointer)
+        let reference = naval(variant, VARIANT_HANDLE)?
+        let amount = naval(entry, HeldEquipment.AMOUNT)?
+        let flags = naval(variant, behind_strength(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS))?
+        push_source(Source { row: SourceRow { scope: 27, index, reference, weights: [amount, flags.to_i64()] } }, mut to, mut terms)?
+    }
+}
+
+/// Pushes what the place adds, and answers its terrain.
+priv fn push_location(game: u64, task: u64, location: u64, mut row: ContextRow, mut to: InfluenceBuffers, mut memo: SourceMemo) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !memo.locations.contains((task, location)) {
+        let kept = read_location(game, task, location, row.country, mut memo.ocean)?
+        let _ = memo.locations.insert((task, location), move kept)
+    }
+    let .Some(place) = memo.locations.get_view((task, location)) else { return 0 }
+    if place.relation is .Some(relation) { push_source(relation, mut to, mut memo.terms)? }
+    row.terrain_name = place.terrain_name.clone()
+    row.night = place.night
+    let (terrain, area, record) = (place.terrain, place.area, place.record)
+    push_terrain(task, terrain, row.ship_class, mut to, mut memo)?
+    push_source(modifier_source(6, area)?, mut to, mut memo.terms)?
+    push_source(modifier_source(7, weapon_part(record, WEATHER_PROVINCE_MODIFIER)?)?, mut to, mut memo.terms)?
+    push_source(modifier_source(8, weapon_part(task, TaskForce.MODIFIER.offset)?)?, mut to, mut memo.terms)?
+    terrain
+}
+
+/// What the admiral of the side adds: for the terrain, for himself, and for the kind of ship.
+priv fn push_admiral(leader: u64, terrain: Option<u64>, subunit: u32, mut to: InfluenceBuffers, mut memo: SourceMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let admiral = the<engine.parts.NavyLeader>(leader)
+    if terrain is .Some(at) {
+        let terrains = naval_list(admiral, ADMIRAL_TERRAINS, ADMIRAL_TERRAIN_STRIDE, NO_LIST)?
+        let number = naval(the<engine.parts.TerrainType>(at), engine.parts.TerrainType.DATABASE_INDEX)?
+        let index: u32 = if number >= 0 && number.to_u32() < terrains.count { number.to_u32() } else { 0 }
+        let weights = adjuster_weights(element_or(terrains, index, ADMIRAL_TERRAIN_STRIDE, NO_ELEMENT)?)?
+        push_source(Source { row: SourceRow { scope: 21, selector: number.to_u32(), weights } }, mut to, mut memo.terms)?
+    }
+    push_source(modifier_source(9, weapon_part(leader, ADMIRAL_MODIFIER)?)?, mut to, mut memo.terms)?
+    let class = class_of(leader, subunit, true, mut memo)?
+    push_source(modifier_source(10, class)?, mut to, mut memo.terms)?
+    let adjuster = class_of(leader, subunit, false, mut memo)?
+    push_source(Source { row: SourceRow { scope: 22, selector: subunit, weights: adjuster_weights(adjuster)? } }, mut to, mut memo.terms)?
+    let attack = naval(admiral, ADMIRAL_ATTACK)?
+    push_source(Source { row: SourceRow { scope: 23, weights: [attack, naval(admiral, ADMIRAL_DEFENCE)?] } }, mut to, mut memo.terms)?
+}
+
+/// What the fleet's own admiral adds, also when another one leads the side.
+priv fn push_fleet_admiral(leader: u64, subunit: u32, mut to: InfluenceBuffers, mut memo: SourceMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_table(leader, engine.parts.NavyLeader.VTABLE_RVA, WEAPON)?
+    let reference = naval(the<engine.parts.NavyLeader>(leader), ADMIRAL_HANDLE)?
+    push_source(Source { row: SourceRow { scope: 31, reference }, accumulator: .Some(weapon_part(leader, ADMIRAL_MODIFIER + ACCUMULATOR)?) }, mut to, mut memo.terms)?
+    let class = class_of(leader, subunit, true, mut memo)?
+    push_source(Source { row: SourceRow { scope: 32, reference, selector: subunit }, accumulator: .Some(weapon_part(class, ACCUMULATOR)?) }, mut to, mut memo.terms)?
+}
