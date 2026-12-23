@@ -2740,7 +2740,7 @@ impl Viewer {
 
     fn finish_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, railway_cutoff: f32, art_busy: bool, overlay_fresh: bool) -> bool {
         let loaded = self.load_complete(art_busy, overlay_fresh);
-        if self.dashboard_map || self.tile_map || loaded {
+        if self.dashboard_map || self.tile_map && (self.capture.is_some() || self.for_export()) || loaded {
             self.complete_first_picture(playback, railway_cutoff);
         }
         loaded && (self.dashboard_map || self.shown_whole)
@@ -4699,7 +4699,8 @@ impl Viewer {
         let _other_cost = replay_frame::cpu::scope("frame.refresh", Some("other"));
         let initial_load = !self.shown_whole && !self.dashboard_map;
         let whole = self.options.window_dump || self.for_export() || self.capture.as_ref().is_some_and(|capture| !capture.paced);
-        let _art = (whole || initial_load).then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
+        let loads_itself = whole || !initial_load || self.capture.is_some();
+        let _art = (whole || initial_load && loads_itself).then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
         let _budget = viewer_runtime::frame_budget::begin(!(whole || initial_load));
         let map_timer = Instant::now();
         let apply = |scene: &mut Scene, input: SceneInput<'_>| scene.apply(&state.device, &state.queue, input).map_err(|error| error.to_string());
@@ -6483,6 +6484,8 @@ impl Viewer {
                             let _s = initial_load.then(|| viewer_runtime::load_record::stage("overlay1.settle"));
                             if self.capture.as_ref().is_some_and(|capture| !capture.paced) {
                                 document.icons.lazy.settle();
+                            } else if !loads_itself {
+                                break;
                             } else {
                                 document.icons.lazy.settle_on_frame();
                                 if !prepared.is_stale(&held) && (document.icons.counters.gui.loading_window_art() || document.icons.combat.gui.loading_window_art()) {
@@ -7057,26 +7060,14 @@ impl Viewer {
             && !saved_frame
             && pinned.is_none()
             && !self.for_export()
-            && let Some((textures, pages)) = self.scene.as_ref().and_then(Scene::cold_static_sprite_pages)
+            && let Some(scene) = self.scene.as_ref()
         {
-            if self.worker_pool().is_ok_and(|pool| {
-                pool.try_submit(
-                    Box::new(move || {
-                        for chunk in pages.chunks(4) {
-                            let Some(textures) = textures.upgrade() else {
-                                break;
-                            };
-                            if textures.failure().is_some() {
-                                break;
-                            }
-                            textures.warm_pages(chunk);
-                        }
-                    }),
-                    || {},
-                )
-            }) {
-                self.static_sprites_warmed = true;
-            }
+            self.static_sprites_warmed = crate::document::Content::load_ahead(&document.content, crate::document::Ahead {
+                pages: scene.cold_static_sprite_pages(),
+                rows: self.overlay_frame.clone().filter(|_| !self.dashboard_map),
+                device: state.device.clone(),
+                pipelines: scene.sprite_pipelines(),
+            });
         }
         let scene = self.scene.as_mut().unwrap();
         scene.suspend_map_buildings(suspend_buildings);

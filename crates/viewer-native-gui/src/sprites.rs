@@ -1321,6 +1321,10 @@ impl SpritePass {
         self.changed_dynamic.clear();
     }
 
+    pub fn pipeline_target(&self) -> PipelineTarget {
+        PipelineTarget { format: self.native_format, alpha: frame_alpha(self.layer) }
+    }
+
     pub fn defer_builds(&mut self, defer: bool) {
         let builds = defer.then(|| self.builds.clone());
         for stream in [
@@ -1345,7 +1349,8 @@ impl SpritePass {
                 unique.push(effect);
             }
         }
-        let (format, alpha) = (self.native_format, frame_alpha(self.layer));
+        let target = self.pipeline_target();
+        let format = target.format;
         let Self {
             native,
             fade_stream,
@@ -1408,21 +1413,53 @@ impl SpritePass {
                 }
             });
             for selection in selections_ref {
-                for (topology, default_blend) in [TriangleStrip, TriangleList]
-                    .into_iter()
-                    .flat_map(|topology| [(topology, false), (topology, true)])
-                {
-                    native.warm(
-                        device,
-                        selection,
-                        (default_blend, alpha),
-                        (format, 1, topology),
-                    );
-                }
+                target.warm(native, device, selection);
             }
             content_reader_layers::parallel::join(h_fade);
             content_reader_layers::parallel::join(h_bake);
         });
+    }
+
+    fn put_on_card(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: usize, entry: &super::lazy_icons::Resident) {
+        let texture = match GuiTexture::upload(
+            device,
+            queue,
+            &format!("lazy icon {}", id - DYNAMIC_BASE),
+            &entry.texture,
+            &self.unpack,
+        ) {
+            Ok(texture) => texture,
+            Err(error) => {
+                if self.failed.insert(id, entry.revision).is_none() {
+                    eprintln!("Warning: an icon texture is not drawn: {error}");
+                }
+                if self.dynamic.remove(&id).is_some() {
+                    self.changed_dynamic.insert(id);
+                }
+                return;
+            }
+        };
+        self.failed.remove(&id);
+        let group = shader_pipeline::gpu::stats::create_bind_group(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("lazy icon"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                }],
+            },
+        );
+        self.changed_dynamic.insert(id);
+        self.dynamic.insert(
+            id,
+            DynamicPage {
+                revision: entry.revision,
+                texture,
+                group,
+            },
+        );
     }
 
     pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
@@ -1465,45 +1502,10 @@ impl SpritePass {
                 self.failed.remove(&id);
                 continue;
             }
-            let texture = match GuiTexture::upload(
-                device,
-                queue,
-                &format!("lazy icon {}", id - DYNAMIC_BASE),
-                &entry.texture,
-                &self.unpack,
-            ) {
-                Ok(texture) => texture,
-                Err(error) => {
-                    if self.failed.insert(id, entry.revision).is_none() {
-                        eprintln!("Warning: an icon texture is not drawn: {error}");
-                    }
-                    if self.dynamic.remove(&id).is_some() {
-                        self.changed_dynamic.insert(id);
-                    }
-                    continue;
-                }
-            };
             self.failed.remove(&id);
-            let group = shader_pipeline::gpu::stats::create_bind_group(
-                &device,
-                &wgpu::BindGroupDescriptor {
-                    label: Some("lazy icon"),
-                    layout: &self.layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&texture.view),
-                    }],
-                },
-            );
-            self.changed_dynamic.insert(id);
-            self.dynamic.insert(
-                id,
-                DynamicPage {
-                    revision: entry.revision,
-                    texture,
-                    group,
-                },
-            );
+            if self.dynamic.contains_key(&id) {
+                self.put_on_card(device, queue, id, &entry);
+            }
         }
         self.synced = Some(version);
     }
@@ -1615,6 +1617,13 @@ impl SpritePass {
             self.drawn_dynamic.sort_unstable();
             self.drawn_dynamic.dedup();
             self.drawn_dynamic_valid = true;
+        }
+        if self.drawn_dynamic.iter().any(|id| !self.dynamic.contains_key(id) && !self.failed.contains_key(id)) {
+            for (id, entry) in self.lazy.snapshot() {
+                if self.drawn_dynamic.binary_search(&id).is_ok() && !self.dynamic.contains_key(&id) && !self.failed.contains_key(&id) {
+                    self.put_on_card(device, queue, id, &entry);
+                }
+            }
         }
         self.lazy.mark_drawn(self.drawn_dynamic.iter().copied());
         let moved = (!same && !reordered && current)
@@ -3014,6 +3023,27 @@ fn stream_self_contained(batch: &Batch) -> bool {
 }
 
 type View = Result<Option<shader_pipeline::gpu::TextureBinding>, String>;
+
+#[derive(Clone, Copy)]
+pub struct PipelineTarget {
+    format: wgpu::TextureFormat,
+    alpha: Alpha,
+}
+
+impl PipelineTarget {
+    fn warm(self, stream: &mut shader_pipeline::stream::Stream, device: &wgpu::Device, selection: &shader_pipeline::library::Selection) {
+        use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
+        for (topology, default_blend) in [(TriangleStrip, false), (TriangleStrip, true), (TriangleList, false), (TriangleList, true)] {
+            stream.warm(device, selection, (default_blend, self.alpha), (self.format, 1, topology));
+        }
+    }
+
+    pub(crate) fn build(self, stream: &mut shader_pipeline::stream::Stream, device: &wgpu::Device, effect: &Arc<shader_pipeline::library::Effect>) {
+        for index in 0..effect.source.techniques.len() {
+            self.warm(stream, device, &shader_pipeline::library::Selection { effect: Arc::clone(effect), index });
+        }
+    }
+}
 
 fn frame_alpha(layer: bool) -> Alpha {
     if layer { Alpha::Accumulate } else { Alpha::Cover }

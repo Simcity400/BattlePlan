@@ -13,6 +13,10 @@ pub fn initial_small_flag_keys(frame: &DecodedFrame) -> io::Result<Vec<String>> 
     Ok(countries(frame)?.small_flag_keys())
 }
 
+pub fn flags_by_country(frame: &DecodedFrame) -> io::Result<Vec<Vec<String>>> {
+    Ok(countries(frame)?.flags_by_country())
+}
+
 fn countries(frame: &DecodedFrame) -> io::Result<Countries> {
     let index = Arc::new(CountryIndex::read(frame)?);
     let source = core::<tables::Countries>(frame)?;

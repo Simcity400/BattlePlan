@@ -330,6 +330,7 @@ impl SceneContent {
 pub struct Content {
     loading: content_reader_layers::content::Loading,
     first_frame_reported: std::sync::atomic::AtomicBool,
+    loading_ahead: std::sync::atomic::AtomicBool,
     prebuilt_scene: std::sync::Mutex<
         Option<std::sync::mpsc::Receiver<io::Result<viewer_world::scene::PrebuiltScene>>>,
     >,
@@ -446,6 +447,58 @@ fn camera_law(
                 })?,
         },
     ))
+}
+
+pub struct Ahead {
+    pub pages: Option<(std::sync::Weak<viewer_native_gui::sprites::IconTextures>, Vec<usize>)>,
+    pub rows: Option<Arc<DecodedFrame>>,
+    pub device: wgpu::Device,
+    pub pipelines: viewer_native_gui::sprites::PipelineTarget,
+}
+
+impl Ahead {
+    fn load(self, content: &std::sync::Weak<Content>) {
+        let Self { pages, rows, device, pipelines } = self;
+        if let Some((textures, pages)) = pages {
+            for page in pages {
+                let Some(textures) = textures.upgrade().filter(|textures| textures.failure().is_none()) else { break };
+                textures.warm_pages(&[page]);
+            }
+        }
+        let Some(rows) = rows else { return };
+        let countries = counters::initial_flags::flags_by_country(&rows).unwrap_or_default();
+        drop(rows);
+        let sizes: [fn(&counters::CounterAssets) -> &Arc<viewer_native_gui::lazy_icons::LazyFlags>; 3] = [|counters| &counters.flags, |counters| &counters.medium_flags, |counters| &counters.large_flags];
+        for size in sizes {
+            for keys in &countries {
+                let Some(content) = content.upgrade() else { return };
+                let flags = size(&content.icons.counters);
+                flags.warm(keys.iter().find(|key| flags.contains(key)).map(String::as_str));
+            }
+        }
+        while content.upgrade().is_some_and(|content| [&content.icons.combat.gui, &content.icons.counters.gui].into_iter().any(|gui| gui.load_window_art_ahead(&device, pipelines))) {}
+    }
+}
+
+impl Content {
+    pub fn load_ahead(content: &Arc<Self>, ahead: Ahead) -> bool {
+        use std::sync::atomic::Ordering;
+        if content.loading_ahead.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let held = Arc::downgrade(content);
+        let started = std::thread::Builder::new().name("map pictures ahead".into()).spawn(move || {
+            viewer_runtime::worker_priority::background_priority();
+            let _ = viewer_runtime::errors::caught(|| ahead.load(&held));
+            if let Some(content) = held.upgrade() {
+                content.loading_ahead.store(false, Ordering::Release);
+            }
+        });
+        if started.is_err() {
+            content.loading_ahead.store(false, Ordering::Release);
+        }
+        started.is_ok()
+    }
 }
 
 impl std::ops::Deref for Content {
@@ -3828,6 +3881,7 @@ impl Document {
                 },
                 loading,
                 first_frame_reported: std::sync::atomic::AtomicBool::new(false),
+                loading_ahead: std::sync::atomic::AtomicBool::new(false),
                 prebuilt_scene: std::sync::Mutex::new(prebuilt_scene),
                 late,
                 resource_icons,

@@ -3225,6 +3225,10 @@ impl Scene {
         self.graphics.samples
     }
 
+    pub fn sprite_pipelines(&self) -> viewer_native_gui::sprites::PipelineTarget {
+        self.sprite_pass.pipeline_target()
+    }
+
     pub fn enable_deferred_sprite_builds(&mut self) {
         self.sprite_pass.defer_builds(true);
     }

@@ -193,6 +193,28 @@ pub struct Context<'a, R> {
     pub time: Option<f32>,
 }
 
+impl Prepared {
+    fn effects(&self) -> impl Iterator<Item = Arc<shader_pipeline::library::Effect>> {
+        let own = self.info.effect.as_ref().ok().and_then(|effect| effect.compiled.clone());
+        own.into_iter().chain(self.animated_effect())
+    }
+
+    fn animated_effect(&self) -> Option<Arc<shader_pipeline::library::Effect>> {
+        if self.animations.is_empty() {
+            return None;
+        }
+        let effect = self.info.effect.as_ref().ok()?.compiled.as_ref()?;
+        let mut defines: Vec<String> = effect
+            .caller()
+            .iter()
+            .filter(|d| *d != "MASKING" && *d != "ANIMATED" && !d.starts_with("NUM_ANIMATIONS_"))
+            .cloned()
+            .collect();
+        defines.extend(["ANIMATED".into(), format!("NUM_ANIMATIONS_{}", self.animations.len())]);
+        Some(effect.variant(defines))
+    }
+}
+
 impl GuiResources {
     pub fn new(
         registry: impl Into<Arc<Registry>>,
@@ -244,12 +266,19 @@ impl GuiResources {
         self.registry = registry.into();
     }
 
-    pub fn defer_window_art(&mut self, layers: &ResolvedLayers, assets: &Assets, textures: &Arc<LazyTextures>) {
-        let mut reader = Self::unloaded(Arc::clone(&self.registry), &self.language, self.globals.clone(), self.decode);
-        reader.recorded_registry.clone_from(&self.recorded_registry);
-        reader.effects.clone_from(&self.effects);
-        reader.uploads = Some(Arc::clone(textures));
-        self.window = Some(WindowArt::new(reader, layers.clone(), assets, textures));
+    pub fn defer_window_art(&mut self, layers: &ResolvedLayers, assets: &Assets, ahead: Assets, textures: &Arc<LazyTextures>) {
+        let reader = || {
+            let mut reader = Self::unloaded(Arc::clone(&self.registry), &self.language, self.globals.clone(), self.decode);
+            reader.recorded_registry.clone_from(&self.recorded_registry);
+            reader.effects.clone_from(&self.effects);
+            reader.uploads = Some(Arc::clone(textures));
+            reader
+        };
+        self.window = Some(WindowArt::new(reader, layers.clone(), assets, ahead, textures));
+    }
+
+    pub fn load_window_art_ahead(&self, device: &wgpu::Device, target: crate::sprites::PipelineTarget) -> bool {
+        self.window.as_ref().is_some_and(|art| art.load_next_ahead(device, target))
     }
 
     pub fn window_warnings(&self) -> Vec<String> {
@@ -390,25 +419,7 @@ impl GuiResources {
             .iter()
             .flat_map(BTreeMap::values)
             .filter_map(|(effect, _)| effect.as_ref().ok()?.compiled.clone());
-        let animated = self.sprites.values().filter_map(|prepared| {
-            if prepared.animations.is_empty() {
-                return None;
-            }
-            let effect = prepared.info.effect.as_ref().ok()?.compiled.as_ref()?;
-            let mut defines: Vec<String> = effect
-                .caller()
-                .iter()
-                .filter(|d| {
-                    *d != "MASKING" && *d != "ANIMATED" && !d.starts_with("NUM_ANIMATIONS_")
-                })
-                .cloned()
-                .collect();
-            defines.extend([
-                "ANIMATED".into(),
-                format!("NUM_ANIMATIONS_{}", prepared.animations.len()),
-            ]);
-            Some(effect.variant(defines))
-        });
+        let animated = self.sprites.values().filter_map(Prepared::animated_effect);
         let mut effects: Vec<_> = loaded.chain(animated).collect();
         effects.sort_by_key(|effect| Arc::as_ptr(effect));
         effects.dedup_by_key(|effect| Arc::as_ptr(effect));

@@ -234,6 +234,7 @@ impl LazyTextures {
                 }
             });
         if spawned.is_err() {
+            this.settle_all();
             this.running.store(false, Ordering::Release);
         }
     }

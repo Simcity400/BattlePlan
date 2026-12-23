@@ -2429,13 +2429,15 @@ impl CounterAssets {
         tooltip_assets: Assets,
         textures: &Arc<LazyTextures>,
     ) -> Vec<String> {
-        let assets = gui_assets(
+        let ahead = gui_assets(
             &self.windows,
             self.gui.registry(),
             localisation,
-            tooltip_assets,
+            Assets::default(),
         );
-        self.gui.defer_window_art(layers, &assets, textures);
+        let mut assets = ahead.clone();
+        assets.extend(tooltip_assets);
+        self.gui.defer_window_art(layers, &assets, ahead, textures);
         self.gui_assets = assets;
         self.gui.missing_textures().into_iter().map(|(texture, why)| {
             format!("{texture} does not load for the map-icon windows ({why}); what shows it draws nothing, as the game draws nothing.")

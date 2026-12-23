@@ -522,7 +522,9 @@ impl Assets {
         extra: &native_gui::Assets,
         textures: &Arc<LazyTextures>,
     ) -> Vec<String> {
-        let mut assets = native_window_assets(&self.native_windows, localisation);
+        let mut ahead = native_window_assets(&self.native_windows, localisation);
+        let mut assets = ahead.clone();
+        ahead.sprites.retain(|name| !self.gui.has_lazy_plain(name));
         assets.extend(extra.clone());
         self.window_sprites.extend(assets.sprites.iter().cloned());
         assets.sprites.retain(|name| !self.gui.has_lazy_plain(name));
@@ -533,7 +535,7 @@ impl Assets {
                 warnings.push(format!("Combat UI: sprite {} is unavailable (1 missing_sprite).", String::from_utf8_lossy(&name)));
             }
         }
-        self.gui.defer_window_art(layers, &assets, textures);
+        self.gui.defer_window_art(layers, &assets, ahead, textures);
         warnings
     }
 
