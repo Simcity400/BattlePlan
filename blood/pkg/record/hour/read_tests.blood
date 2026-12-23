@@ -136,3 +136,19 @@ test "a step is refused where the table stands differently, and for rows that ar
         for place in 0..fresh[0].len() { assert there[0].columns[0].same_cell(place, fresh[0].columns[0], place) }
     }
 }
+
+test "a cell that an epoch opens with and the one before did not end with is a change" {
+    let before = record.file.Plane.with_capacity(.Number, 3)
+    for number in [5i64, 6, 7] { before.put_number(before.len(), number) }
+    let after = before.clone()
+    after.put_number(1, 60)
+    after.put_number(3, 8)
+    after.clear(2, .Missing, 9)
+    let heard = Collector { after: 10, listed: .None, first_row: 0, ended: .None, steps: [], heap: [], refused: .None }
+    heard.opened(before, 10)
+    assert heard.steps.is_empty()
+    heard.ended = .Some(before)
+    heard.opened(after, 20)
+    assert [(step.hour, step.place, step.number) for step in heard.steps] == [(20i32, 1u32, 60i64), (20, 2, 9), (20, 3, 8)]
+    assert heard.steps[1].state == .Missing
+}

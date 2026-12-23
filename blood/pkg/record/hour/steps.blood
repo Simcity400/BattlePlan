@@ -48,7 +48,7 @@ pub struct StandingFrom {
 }
 
 /// Collects the changes of one column, epoch by epoch.
-priv struct Collector {
+struct Collector {
     /// Only changes after this hour count.
     after: i32
     /// The rows that are wanted, or none for all, and the row at the first place of what is decoded.
@@ -88,7 +88,8 @@ priv fn Collector.push(mut collector: Collector, row: u64, hour: i32, state: rec
 impl record.file.Watcher for Collector {
     fn hears(watcher: Collector) -> bool { let _ = watcher; true }
     fn opened(mut watcher: Collector, plane: record.file.Plane, hour: i32) {
-        // An epoch opens with whole cells. Only the ones that are not as the epoch before left them are changes.
+        // An epoch opens with whole cells. The recorder writes the ones that the epoch before ended with, so this finds no
+        // change in any recording at hand; if there is one, a step must not pass over it.
         let ended = std.mem.replace(mut watcher.ended, .None)
         let .Some(before) = move ended else { return }
         for row in 0..std.num.max(plane.len(), before.len()) {
