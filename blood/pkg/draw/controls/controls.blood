@@ -1,0 +1,289 @@
+/// What the app's controls look like: buttons, switches, sliders, rows. They only draw; hits, focus and text are the caller's.
+namespace draw.controls
+
+@derive(Copy, Eq)
+pub enum Kind { Primary, Secondary, Quiet, Danger, Link }
+pub fn ink(c: draw.style.ChromeStyle, kind: Kind) -> draw.style.ColourRole {
+    match kind { .Primary => c.primary_ink, .Secondary => c.button_ink, .Quiet => c.quiet_ink, .Danger => c.danger_ink, .Link => .AccentInk }
+}
+
+/// Whether a control can be used now; one that is held says why.
+@derive(Eq)
+pub enum Availability { Open, Held(str) }
+pub fn Availability.held_if(held: bool, reason: str) -> Availability { if held { .Held(reason.clone()) } else { .Open } }
+pub fn Availability.is_open(a: Availability) -> bool { a is .Open }
+pub fn Availability.reason(a: Availability) -> Option<str> { if a is .Held(reason) { .Some(reason.clone()) } else { .None } }
+
+@derive(Copy, Eq)
+pub enum Toggle { On, Off, Unknown }
+pub fn Toggle.from_bool(on: bool) -> Toggle { if on { .On } else { .Off } }
+pub fn Toggle.from_option(on: Option<bool>) -> Toggle { if on is .Some(value) { Toggle.from_bool(value) } else { .Unknown } }
+pub fn Toggle.is_on(t: Toggle) -> Option<bool> { match t { .On => .Some(true), .Off => .Some(false), .Unknown => .None } }
+/// What a press makes of it.
+pub fn Toggle.flipped(t: Toggle) -> bool { if t is .On { false } else { true } }
+
+/// What controls are drawn with. `scale` is for sizes that are not in screen pixels yet; it is 1 for styles that were scaled.
+@derive(Copy)
+pub struct Paint { pub c: view draw.style.ChromeStyle, pub tokens: view draw.style.Tokens, pub scale: f32 = 1.0f32, pub opacity: f32 = 1.0f32 }
+
+/// How a control is being used. `hover_amount` is how far its hover has come, where that is animated.
+@derive(Copy, Eq)
+pub struct Live { pub hovered: bool = false, pub hover_amount: Option<f32> = .None, pub pressed: bool = false, pub ring: bool = false, pub held: bool = false }
+priv fn Live.is_active(live: Live) -> bool { !live.held && (live.hovered || live.ring) }
+pub fn Live.intensity(live: Live) -> f32 { if live.held { 0.0 } else if live.pressed || live.ring { 1.0 } else { live.hover_amount ?? (if live.hovered { 1.0f32 } else { 0.0f32 }) } }
+priv fn Live.feedback(live: Live, c: draw.style.ChromeStyle) -> f32 { if live.held { 0.0 } else if live.pressed { c.button_press_opacity } else { c.button_hover_opacity * live.intensity() } }
+
+/// The roles whose colour is one of two inks, for finding what is drawn in them.
+pub fn roles_drawing(tokens: draw.style.Tokens, inks: [u32; 2]) -> Vec<draw.style.ColourRole> {
+    let out: Vec<draw.style.ColourRole> = []
+    for bits in inks {
+        if bits >> 24 == 0 { continue }
+        for role in draw.style.ColourRole.ALL { if draw.marks.Rgba.from_colour(tokens.colour.get(role)).bits == bits && !out.contains(role) { out.push(role) } }
+    }
+    out
+}
+
+pub fn Paint.ink(p: Paint, role: draw.style.ColourRole) -> draw.marks.Rgba { draw.marks.Rgba.from_colour(p.tokens.colour.get(role)).faded(p.opacity) }
+/// `amount` of the way from one role's colour to another's.
+pub fn Paint.mix(p: Paint, idle: draw.style.ColourRole, active: draw.style.ColourRole, amount: f32) -> draw.marks.Rgba {
+    draw.marks.Rgba.from_colour(p.tokens.colour.get(idle).mixed(p.tokens.colour.get(active), amount)).faded(p.opacity)
+}
+priv fn Paint.dimmed(p: Paint, live: Live) -> Paint { if live.held { Paint { opacity: p.opacity * p.c.disabled_opacity, ..p } } else { p } }
+priv fn Paint.chip(p: Paint) -> f32 { p.tokens.radius.get(p.c.chip_radius) }
+priv fn Paint.line(p: Paint) -> f32 { p.c.control_stroke * p.scale }
+priv fn Paint.filled(p: Paint, role: draw.style.ColourRole) -> draw.marks.RectStyle { draw.marks.RectStyle.filled(p.ink(role)) }
+priv fn Paint.shadow(p: Paint, mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, radius: f32) {
+    let layer = control_shadow(p.tokens)
+    out.shadow(key.child("shadow"), rect, radius, draw.marks.Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: draw.marks.Rgba.from_colour(layer.colour).faded(p.opacity) })
+}
+pub fn control_shadow(tokens: draw.style.Tokens) -> draw.style.ShadowLayer { tokens.lens.face(.Plain).shadow[0] }
+
+/// A menu, a hover card, a popup or a dialog. At an opacity below 1 its glass clears up along with it.
+pub fn floating_surface(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, surface: draw.style.FloatingSurface, radius: f32, elevation: Option<draw.style.ElevationRole>) {
+    let m = p.tokens.floating_material(surface)
+    m.radius = radius
+    m.edge = p.tokens.colour.get(p.c.overlay_edge)
+    m.highlight = p.tokens.colour.get(p.c.overlay_highlight)
+    if elevation is .Some(role) { m.shadow = p.tokens.elevation.get(role) }
+    if p.opacity < 1.0 {
+        let o = p.opacity
+        m.tint.alpha *= o
+        m.flat_tint.alpha *= o
+        m.edge.alpha *= o
+        m.highlight.alpha *= o
+        m.blur *= o
+        m.saturation = 1.0 + (m.saturation - 1.0) * o
+        m.window = [0.0 + (m.window[0] - 0.0) * o, 1.0 + (m.window[1] - 1.0) * o]
+        m.grain *= o
+        m.rim *= o
+        for i in 0..m.shadow.len() { m.shadow[i].colour.alpha *= o }
+    }
+    out.glass_surface(key, rect, m, .Live)
+}
+
+/// A filled control's colour under the pointer: a little lighter below dark ink, a little darker below light ink.
+priv fn solid(tokens: draw.style.Tokens, fill: draw.style.ColourRole, ink: draw.style.ColourRole, amount: f32) -> draw.style.Colour needs { sys.maths.C64 } {
+    let base = tokens.colour.get(fill)
+    if amount == 0.0 { return base }
+    let light_ink = draw.style.relative_luminance(tokens.colour.get(ink).srgb) > draw.style.relative_luminance(base.srgb)
+    tokens.colour.get(if light_ink { draw.style.ColourRole.FillShade } else { draw.style.ColourRole.FillTint }).with_alpha(amount).over(base)
+}
+
+@derive(Copy, Eq)
+pub struct RingBand { pub rect: draw.marks.Rect, pub radius: f32, pub width: f32, pub colour: draw.style.ColourRole }
+/// The two bands of a focus ring, the gap first. `inset` keeps it inside the box.
+pub fn ring_bands(tokens: draw.style.Tokens, rect: draw.marks.Rect, radius: f32, scale: f32, inset: bool) -> [RingBand; 2] {
+    let f = tokens.focus_ring
+    let width = f.width * scale
+    let outer: f32 = if inset { 0.0 } else { f.offset * scale + width }
+    let inner = outer - width
+    [
+        RingBand { rect: rect.inset(-inner), radius: (radius + inner).max(0.0), width: f.gap * scale, colour: f.gap_colour },
+        RingBand { rect: rect.inset(-outer), radius: (radius + outer).max(0.0), width, colour: f.colour },
+    ]
+}
+pub fn ring(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, radius: f32, inset: bool) {
+    let bands = ring_bands(p.tokens, rect, radius, 1.0, inset)
+    for n in 0..bands.len() {
+        let band = bands[n]
+        out.rect(key.child(("focus", n)), band.rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(band.radius).with_stroke(band.width, p.ink(band.colour)))
+    }
+}
+
+pub fn switch_fill(c: draw.style.ChromeStyle, tokens: draw.style.Tokens, value: Toggle, live: Live) -> draw.style.Colour needs { sys.maths.C64 } {
+    if value is .On { return solid(tokens, c.switch_on_band, c.primary_ink, live.feedback(c)) }
+    let base = tokens.colour.get(c.switch_band)
+    base.mixed(tokens.colour.get(c.row_hover_band).over(base), live.intensity())
+}
+pub fn switch_knob(c: draw.style.ChromeStyle, tokens: draw.style.Tokens, value: Toggle) -> draw.style.ColourRole { if value is .On { c.primary_ink } else if tokens.mode is .Dark { c.quiet_ink } else { c.switch_knob_tint } }
+/// `position` is where the knob is on its way, from 0 for off to 1 for on.
+pub fn switch(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, value: Toggle, position: f32, live: Live) needs { sys.maths.C64 } {
+    let shown = p.dimmed(live)
+    let round = rect.height() * 0.5
+    let on: f32 = if value is .Unknown { 0.0 } else { position }
+    let fill = switch_fill(p.c, p.tokens, .Off, live).mixed(switch_fill(p.c, p.tokens, .On, live), on)
+    let style = draw.marks.RectStyle.filled(draw.marks.Rgba.from_colour(fill).faded(shown.opacity)).with_radius(round)
+    if !(on >= 1.0) { style = style.with_stroke(p.line(), shown.ink(p.c.switch_line).faded(1.0 - on)) }
+    out.rect(key, rect, style)
+    let knob = p.c.switch_knob_size * 0.5 * p.scale
+    let inset = p.c.switch_knob_inset * p.scale
+    let start = rect.x0 + inset + knob
+    let end = rect.x1 - inset - knob
+    let face = square_around(start + (end - start) * position, draw.marks.midpoint(rect.y0, rect.y1), knob)
+    if !live.held { p.shadow(mut out, key, face, knob) }
+    out.rect(key.child("knob"), face, draw.marks.RectStyle.filled(shown.mix(switch_knob(p.c, p.tokens, .Off), switch_knob(p.c, p.tokens, .On), on)).with_radius(knob))
+    if live.ring { ring(mut out, p, key, rect, round, false) }
+}
+priv fn square_around(x: f32, y: f32, half: f32) -> draw.marks.Rect { draw.marks.Rect.of(x - half, y - half, x + half, y + half) }
+
+/// `at` is the thumb's place, from 0 to 1.
+pub fn slider(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, at: f32, live: Live) {
+    let shown = p.dimmed(live)
+    let thumb = p.c.slider_thumb_size * p.scale * 0.5
+    let x = rect.x0 + thumb + (rect.width() - thumb - thumb) * at.clamp(0.0, 1.0)
+    let y = draw.marks.midpoint(rect.y0, rect.y1)
+    let track = p.c.slider_track_height * p.scale * 0.5
+    let fill = if live.held { p.c.quiet_ink } else { p.c.switch_on_band }
+    out.rect(key.child("track"), draw.marks.Rect.of(rect.x0, y - track, rect.x1, y + track), shown.filled(p.c.shell_track).with_radius(track))
+    out.rect(key.child("fill"), draw.marks.Rect.of(rect.x0, y - track, x, y + track), shown.filled(fill).with_radius(track))
+    let face = square_around(x, y, thumb)
+    if !live.held && !live.pressed { p.shadow(mut out, key, face, thumb) }
+    let edge = shown.mix(p.c.control_line, p.c.focus_line, live.intensity())
+    out.rect(key.child("thumb"), face, shown.filled(p.c.switch_knob_tint).with_radius(thumb).with_stroke(if live.pressed { p.c.focus_stroke * p.scale } else { p.line() }, edge))
+    if live.ring { ring(mut out, p, key, rect, rect.height() * 0.5, false) }
+}
+
+pub fn segment_ink(c: draw.style.ChromeStyle, selected: bool, live: Live) -> draw.style.ColourRole { if selected || live.is_active() { c.tab_selected_ink } else { c.tab_ink } }
+/// One face of a segmented control.
+pub fn segment(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, selected: bool, live: Live) {
+    if selected {
+        let shown = p.dimmed(live)
+        out.rect(key, rect, shown.filled(p.c.tab_selected_band).with_radius(p.chip()).with_stroke(p.line(), shown.ink(p.c.tab_selected_line)))
+    } else if live.intensity() > 0.0 { out.rect(key, rect, draw.marks.RectStyle.filled(p.ink(p.c.row_hover_band).faded(live.intensity())).with_radius(p.chip())) }
+    if live.ring { ring(mut out, p, key, rect, p.chip(), false) }
+}
+/// What its faces lie in.
+pub fn track(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect) {
+    out.rect(key, rect, p.filled(p.c.tab_track_band).with_radius(p.tokens.radius.get(p.c.control_radius)).with_stroke(p.line(), p.ink(p.c.control_line)))
+}
+pub fn tab(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, selected: bool, live: Live) {
+    if !selected && !live.is_active() { out.rect(key, rect, p.filled(p.c.tab_track_band).with_radius(p.chip())) } else { segment(mut out, p, key, rect, selected, live) }
+}
+
+pub fn button_ink(c: draw.style.ChromeStyle, kind: Kind, live: Live) -> draw.style.ColourRole { if kind is .Quiet && live.is_active() { c.button_ink } else { ink(c, kind) } }
+/// `.None` for a quiet button that nobody points at.
+pub fn button_fill(c: draw.style.ChromeStyle, tokens: draw.style.Tokens, kind: Kind, live: Live) -> Option<draw.style.Colour> needs { sys.maths.C64 } {
+    if kind is .Primary { return .Some(solid(tokens, c.primary_band, c.primary_ink, live.feedback(c))) }
+    if kind is .Danger {
+        let fill = tokens.colour.get(c.danger_band)
+        return .Some(fill.with_alpha(fill.alpha * (c.danger_opacity + live.feedback(c)).min(1.0)))
+    }
+    if live.pressed && !live.held { return .Some(tokens.colour.get(c.button_press_band)) }
+    if kind is .Secondary { return .Some(tokens.colour.get(c.button_band).mixed(tokens.colour.get(c.button_hover_band), live.intensity())) }
+    if !(live.intensity() > 0.0) { return .None }
+    let hover = tokens.colour.get(c.button_hover_band)
+    .Some(hover.with_alpha(hover.alpha * live.intensity()))
+}
+pub fn button(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, kind: Kind, live: Live) needs { sys.maths.C64 } { button_face(mut out, p, key, rect, p.tokens.radius.get(p.c.control_radius), kind, live) }
+pub fn button_face(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, radius: f32, kind: Kind, live: Live) needs { sys.maths.C64 } {
+    let shown = p.dimmed(live)
+    if button_fill(p.c, p.tokens, kind, live) is .Some(fill) {
+        if kind is .Primary | .Secondary && !live.held && !live.pressed { p.shadow(mut out, key, rect, radius) }
+        let style = draw.marks.RectStyle.filled(draw.marks.Rgba.from_colour(fill).faded(shown.opacity)).with_radius(radius)
+        if kind is .Secondary { style = style.with_stroke(p.line(), shown.ink(p.c.control_line)) }
+        out.rect(key, rect, style)
+    }
+    if live.ring { ring(mut out, p, key, rect, radius, false) }
+}
+pub fn icon_button(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, danger: bool, live: Live) { icon_face(mut out, p, key, rect, p.chip(), danger, live) }
+pub fn icon_face(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, radius: f32, danger: bool, live: Live) {
+    if live.intensity() > 0.0 {
+        let fill = if danger { p.ink(p.c.danger_band).faded(p.c.danger_opacity) } else { p.ink(if live.pressed { p.c.button_press_band } else { p.c.row_hover_band }) }
+        out.rect(key, rect, draw.marks.RectStyle.filled(fill.faded(live.intensity())).with_radius(radius))
+    }
+    if live.ring { ring(mut out, p, key, rect, radius, false) }
+}
+pub fn icon_ink(c: draw.style.ChromeStyle, danger: bool, live: Live) -> draw.style.ColourRole { if !live.is_active() { c.overlay_quiet_ink } else if danger { c.negative_ink } else { c.overlay_ink } }
+
+pub fn row_font(selected: bool) -> draw.style.TypeRole { if selected { .BodyStrong } else { .Body } }
+/// A row of a menu or a list.
+pub fn row(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, selected: bool, danger: bool, live: Live) {
+    let gap = p.c.menu_item_gap * p.scale * 0.5
+    let band = draw.marks.Rect.of(rect.x0, rect.y0 + gap, rect.x1, rect.y1 - gap)
+    let radius = p.tokens.radius.get(p.c.control_radius)
+    if selected || live.intensity() > 0.0 {
+        let base = if selected { p.tokens.colour.get(p.c.row_selected_band) } else { draw.style.Colour.TRANSPARENT }
+        let hover = p.tokens.colour.get(if danger { p.c.danger_band } else { p.c.row_hover_band })
+        if danger { hover.alpha *= p.c.danger_opacity }
+        out.rect(key, band, draw.marks.RectStyle.filled(draw.marks.Rgba.from_colour(base.mixed(hover.over(base), live.intensity())).faded(p.opacity)).with_radius(radius))
+    }
+    if live.ring && !live.held { ring(mut out, p, key, band, radius, true) }
+}
+/// The box of a text field.
+pub fn field(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, refused: bool, focused: bool, hover: f32) {
+    let (width, line) = if refused { (p.c.focus_stroke, p.c.negative_ink) } else if focused { (p.c.focus_stroke, p.c.focus_line) } else { (p.c.control_stroke, p.c.control_line) }
+    let band = p.mix(p.c.button_band, p.c.button_hover_band, if focused { 0.0 } else { hover })
+    out.rect(key, rect, draw.marks.RectStyle.filled(band).with_radius(p.tokens.radius.get(p.c.control_radius)).with_stroke(width * p.scale, p.ink(line)))
+}
+/// The search field of the widget catalogue; `holding` while something is typed in it.
+pub fn search(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, holding: bool, live: Live) {
+    let radius = p.tokens.radius.get(p.c.control_radius)
+    if holding {
+        let halo = p.c.catalogue_search_halo * p.scale
+        out.rect(key.child("halo"), rect.inset(-halo), p.filled(p.c.placeholder_band).with_radius(radius + halo))
+        out.rect(key, rect, p.filled(p.c.overlay_plate).with_radius(radius).with_stroke(p.line(), p.ink(p.c.guide_line)))
+    } else if live.intensity() > 0.0 { out.rect(key, rect, draw.marks.RectStyle.filled(p.ink(p.c.row_hover_band).faded(live.intensity())).with_radius(radius)) }
+    if live.ring && !holding { ring(mut out, p, key, rect, radius, true) }
+}
+/// A page in the sidebar.
+pub fn nav(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, current: bool, live: Live) { nav_face(mut out, p, key, rect, p.chip(), if current { .Some(p.c.shell_press_ground) } else { .None }, p.c.shell_hover_ground, live) }
+/// A page in the settings.
+pub fn nav_item(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, current: bool, live: Live) { nav_face(mut out, p, key, rect, p.c.nav_item_radius, if current { .Some(p.c.shell_tint_band) } else { .None }, p.c.side_hover_band, live) }
+priv fn nav_face(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, radius: f32, current: Option<draw.style.ColourRole>, hover: draw.style.ColourRole, live: Live) {
+    if current is .Some(band) { out.rect(key, rect, p.filled(band).with_radius(radius)) } else if live.intensity() > 0.0 { out.rect(key, rect, draw.marks.RectStyle.filled(p.ink(hover).faded(live.intensity())).with_radius(radius)) }
+    if live.ring { ring(mut out, p, key, rect, radius, true) }
+}
+
+/// A colour to choose; hatched when there is none, and on a chequered ground when it lets light through.
+pub fn swatch(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, colour: Option<draw.marks.Rgba>, radius: f32, live: Live) {
+    let rim = p.line()
+    out.rect(key, rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(radius).with_stroke(rim, p.mix(p.c.control_line, p.c.overlay_quiet_ink, live.intensity())))
+    let inner = rect.inset(rim + rim)
+    let round = (radius - rim - rim).max(0.0)
+    if colour is .Some(sample) {
+        if sample.a() < 255 {
+            let (mx, my) = (draw.marks.midpoint(inner.x0, inner.x1), draw.marks.midpoint(inner.y0, inner.y1))
+            out.rect(key.child("checker ground"), inner, p.filled(p.c.button_band).with_radius(round))
+            out.rect(key.child(("checker", 0i32)), draw.marks.Rect.of(mx, inner.y0, inner.x1, my), p.filled(p.c.divider_line))
+            out.rect(key.child(("checker", 1i32)), draw.marks.Rect.of(inner.x0, my, mx, inner.y1), p.filled(p.c.divider_line))
+        }
+        out.rect(key.child("sample"), inner, draw.marks.RectStyle.filled(sample.faded(p.opacity)).with_radius(round))
+    } else { out.hatch(key.child("missing"), inner, draw.marks.Hatch { pitch: p.c.picker_hatch_pitch * p.scale, width: p.c.picker_hatch_stroke * p.scale, radius: round, line: p.ink(.MissingHatch), ground: p.ink(.MissingFill) }) }
+    if live.ring { ring(mut out, p, key, rect, radius, false) }
+}
+/// Several colours side by side in one box.
+pub fn samples(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, colours: [draw.marks.Rgba], radius: f32) {
+    let rim = p.line()
+    out.rect(key, rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(radius).with_stroke(rim, p.ink(p.c.control_line)))
+    let inner = rect.inset(rim)
+    let width = inner.width() / std.num.max(colours.len(), 1).to_f32()
+    for at in 0..colours.len() {
+        let x0 = inner.x0 + width * at.to_f32()
+        out.rect(key.child(("sample", at)), draw.marks.Rect.of(x0, inner.y0, x0 + width, inner.y1), draw.marks.RectStyle.filled(colours[at].faded(p.opacity)))
+    }
+}
+
+/// One key of a shortcut.
+pub fn keycap_face(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, lit: bool) {
+    let corner = p.tokens.radius.get(.Mark)
+    let line = p.line()
+    out.rect(key, rect, p.filled(if lit { p.c.button_hover_band } else { p.c.button_band }).with_radius(corner).with_stroke(line, p.ink(p.c.control_line)))
+    let inset = corner.min(rect.width() * 0.5)
+    out.rect(key.child("lip"), draw.marks.Rect.of(rect.x0 + inset, rect.y1 - line - line, rect.x1 - inset, rect.y1 - line), p.filled(p.c.control_line))
+}
+/// The ring around a whole shortcut.
+pub fn keycap_group(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, live: Live) { if live.ring { ring(mut out, p, key, rect, p.chip(), false) } }
+/// The box that waits for a new shortcut.
+pub fn keycap_field(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, rect: draw.marks.Rect, refused: bool) {
+    out.rect(key, rect, p.filled(p.c.button_band).with_radius(p.chip()).with_stroke(p.c.focus_stroke * p.scale, p.ink(if refused { p.c.negative_ink } else { p.c.focus_line })))
+}

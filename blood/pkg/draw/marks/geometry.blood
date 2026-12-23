@@ -93,6 +93,8 @@ pub fn still<T: std.Copy>(at: T) -> Tween<T> { Tween { from: at.clone(), to: at.
 pub fn between(from: f32, to: f32, fraction: f32) -> f32 { from + (to - from) * fraction }
 /// The same, but exactly `to` at 1.
 pub fn lerp(a: f32, b: f32, f: f32) -> f32 { if f == 1.0 && a.is_finite() { b } else { a + (b - a) * f } }
+/// Rounded once, as Rust's `midpoint` is.
+pub fn midpoint(a: f32, b: f32) -> f32 { ((a.to_f64() + b.to_f64()) / 2.0).to_f32() }
 pub fn smoothstep(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
 /// Moves the ends of bars and lines on their way to a new value without building them again: four lanes, a shade and a tint.
