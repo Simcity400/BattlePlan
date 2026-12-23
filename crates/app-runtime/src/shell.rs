@@ -5076,7 +5076,6 @@ impl Shell {
         }
         if let Some(next) = self.battles.loading(&self.tokens) {
             self.due_for("battle loading", next);
-            self.redraw = true;
         }
         for (id, rect) in self.leaders.take_resizes() {
             self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
