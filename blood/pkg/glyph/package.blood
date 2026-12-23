@@ -4,11 +4,11 @@ Package {
     caps: [.Env, .Fs, .Scheduler]
     deps: [Dep { name: "sys", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["hb_*"]
+        symbols: ["hb_*", "glyph_*"]
         common: Link {
-            c_sources: ["native/shaper.cc"]
+            c_sources: ["native/shaper.cc", "native/processor.c"]
             include_dirs: ["native/harfbuzz/src"]
-            c_flags: ["-std=c++17", "-w"]
+            c_flags: ["-w"]
         }
         linux: Link { libs: ["stdc++"] }
     }

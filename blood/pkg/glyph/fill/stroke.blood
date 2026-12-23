@@ -51,11 +51,12 @@ priv fn stroke(steps: [glyph.outline.Step], width: f64, tolerance: f64) -> Vec<g
                 s.last_tangent = tan1
             }
             .Close => {
-                if from != s.start {
-                    let tangent = minus(s.start, from)
+                let start = s.start
+                if from != start {
+                    let tangent = minus(start, from)
                     s.join(tangent)
                     s.last_tangent = tangent
-                    s.line(tangent, s.start)
+                    s.line(tangent, start)
                 }
                 s.close()
             }
@@ -83,7 +84,8 @@ priv fn Stroker.finish(mut s: Stroker) needs { sys.maths.C64 } {
 }
 priv fn Stroker.close(mut s: Stroker) needs { sys.maths.C64 } {
     if s.ahead.len() == 0 { return }
-    s.join(s.start_tangent)
+    let first = s.start_tangent
+    s.join(first)
     for step in s.ahead { s.out.push(step) }
     s.out.push(.Close)
     s.out.push(.Move(end_of(s.back[s.back.len() - 1])))

@@ -3,7 +3,7 @@ namespace parity_x3
 struct Fault { why: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, sys.maths.C, sys.maths.C64 } {
+    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fill.Processor, sys.maths.C, sys.maths.C64 } {
         let words = std.os.args()
         try { run(words)? } catch {
             Fault { why } => {
@@ -19,11 +19,13 @@ pub fn main() -> u8 {
     }
 }
 
-fn run(words: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+fn run(words: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
     let command: str = if words.len() > 0 { words[0].clone() } else { "" }
     match command {
         "face" if words.len() == 4 => face(words[1], number(words[2])?, words[3])?
         "outlines" if words.len() == 6 => outlines(words[1], number(words[2])?, number(words[3])?, number(words[4])?, words[5])?
+        "masks" if words.len() == 7 => masks(words[1], number(words[2])?, words[3], words[4], words[5], words[6])?
+        "mask" if words.len() == 8 => mask(words[1], number(words[2])?, words[3], number(words[4])?, number(words[5])?, number(words[6])?, number(words[7])?)?
         _ => fail Fault { why: "unknown command $command" }
     }
 }
@@ -122,4 +124,82 @@ fn Digest.number(mut digest: Digest, n: u32) { for i in 0..4u32 { digest.byte((n
 fn Digest.show(digest: Digest, mut out: std.bytes.Bytes) {
     hex32(mut out, (digest.state >> 32).to_u32())
     hex32(mut out, digest.state.to_u32())
+}
+
+/// `900,1200` or `576..3072/16`.
+fn numbers(list: str) -> Vec<u32> fails { Fault } {
+    if list.contains("..") {
+        let dots = list.find("..") ?? 0
+        let slash = list.find("/") ?? list.len()
+        let found: Vec<u32> = []
+        let next = number(list[..dots])?
+        let end = number(list[dots + 2..slash])?
+        let step = number(list[slash + 1..])?
+        while next <= end {
+            found.push(next)
+            next += step
+        }
+        return found
+    }
+    [number(one)? for one in list.split(",")]
+}
+
+@derive(Copy) struct Job { size: u32, weight: u32, ink: glyph.Ink }
+
+fn is_fused(level: str) -> bool fails { Fault } { if level == "fused" { true } else if level == "plain" { false } else { fail Fault { why: "the level is `fused` or `plain`" } } }
+
+/// One digest over all glyphs of a face for each size, weight and ink.
+fn masks(path: str, index: u32, level: str, sizes: str, weights: str, to: str) needs { std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let font = open(file, index)?
+    let fused = is_fused(level)?
+    let jobs: Vec<Job> = []
+    for size in numbers(sizes)? { for weight in numbers(weights)? {
+        jobs.push(Job { size, weight, ink: .Dark })
+        jobs.push(Job { size, weight, ink: .Light })
+    } }
+    let digests = std.tasks.par_map(jobs) { job => digest_of(font, job, fused) }
+    let out = std.bytes.Bytes.new()
+    for i in 0..jobs.len() {
+        let job = jobs[i]
+        let ink: u32 = if job.ink is .Light { 1 } else { 0 }
+        out.push_str("${job.size} ${job.weight} $ink ")
+        digests[i].show(mut out)
+        out.push_byte('\n')
+    }
+    std.sys.Fs.write(to, out.into_vec())?
+}
+fn digest_of(font: glyph.outline.Font, job: Job, fused: bool) -> Digest needs { sys.maths.C, sys.maths.C64 } {
+    let place = font.place(job.weight.to_f32())
+    let size = job.size.to_f32() / 64.0
+    let digest = Digest.new()
+    let path = glyph.outline.Path.new()
+    for id in 0..font.glyphs {
+        font.outline(id, size, place, mut path)
+        let mask = glyph.fill.draw(path, size, job.ink, fused)
+        digest.number(mask.width)
+        digest.number(mask.height)
+        digest.number(mask.left.to_u32())
+        digest.number(mask.top.to_u32())
+        digest.bytes(mask.coverage)
+    }
+    digest
+}
+
+fn mask(path: str, index: u32, level: str, size: u32, weight: u32, ink: u32, id: u32) needs { std.sys.Fs, std.sys.Stdio, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let font = open(file, index)?
+    let outline = glyph.outline.Path.new()
+    font.outline(id, size.to_f32() / 64.0, font.place(weight.to_f32()), mut outline)
+    let mask = glyph.fill.draw(outline, size.to_f32() / 64.0, if ink == 1 { .Light } else { .Dark }, is_fused(level)?)
+    let out = std.bytes.Bytes.new()
+    out.push_str("${mask.width} ${mask.height} ${mask.left} ${mask.top}\n")
+    for i in 0..mask.coverage.len() {
+        let n = mask.coverage[i]
+        if n < 100 { out.push_byte(' ') }
+        if n < 10 { out.push_byte(' ') }
+        out.push_str("$n")
+        out.push_byte(if (i + 1) % mask.width.to_u64() == 0 { '\n' } else { ' ' })
+    }
+    std.sys.Stdio.write_out(out)?
 }

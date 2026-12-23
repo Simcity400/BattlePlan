@@ -253,7 +253,7 @@ priv fn bends_of(c: Cubic) -> Roots {
     let d = minus(minus(c.d, c.a), times(minus(c.c, c.b), 3.0))
     let roots = quadratic_roots(cross(a, b), cross(a, d), cross(b, d))
     let found = NO_ROOTS
-    for i in 0..roots.count.to_u64() { if roots.all[i] >= 0.0 && roots.all[i] <= 1.0 { found.push(roots.all[i]) } }
+    for i in 0..roots.count.to_u64() { if roots.all[i] >= 0.0 && roots.all[i] <= 1.0 { add_root(mut found, roots.all[i]) } }
     found
 }
 

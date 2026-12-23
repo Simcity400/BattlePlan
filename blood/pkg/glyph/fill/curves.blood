@@ -66,7 +66,7 @@ priv fn from_line(a: glyph.outline.Point, b: glyph.outline.Point, p: glyph.outli
 /// Up to three roots.
 @derive(Copy) priv struct Roots { count: u32, all: [f64; 3] }
 priv const NO_ROOTS: Roots = Roots { count: 0, all: [0.0, 0.0, 0.0] }
-priv fn Roots.push(mut roots: Roots, root: f64) {
+priv fn add_root(mut roots: Roots, root: f64) {
     roots.all[roots.count.to_u64()] = root
     roots.count += 1
 }
@@ -79,7 +79,7 @@ priv fn quadratic_roots(a: f64, b: f64, c: f64) -> Roots {
     let sb = b * over
     if !sa.is_finite() || !sb.is_finite() {
         let root = -a / b
-        if root.is_finite() { roots.push(root) } else if a == 0.0 && b == 0.0 { roots.push(0.0) }
+        if root.is_finite() { add_root(mut roots, root) } else if a == 0.0 && b == 0.0 { add_root(mut roots, 0.0) }
         return roots
     }
     let under = sb * sb - 4.0 * sa
@@ -87,19 +87,19 @@ priv fn quadratic_roots(a: f64, b: f64, c: f64) -> Roots {
     if under.is_finite() {
         if under < 0.0 { return roots }
         if under == 0.0 {
-            roots.push(-0.5 * sb)
+            add_root(mut roots, -0.5 * sb)
             return roots
         }
         first = -0.5 * (sb + under.sqrt().copysign(sb))
     }
     let second = sa / first
-    if !second.is_finite() { roots.push(first) }
+    if !second.is_finite() { add_root(mut roots, first) }
     else if second > first {
-        roots.push(first)
-        roots.push(second)
+        add_root(mut roots, first)
+        add_root(mut roots, second)
     } else {
-        roots.push(second)
-        roots.push(first)
+        add_root(mut roots, second)
+        add_root(mut roots, first)
     }
     roots
 }
@@ -120,20 +120,20 @@ priv fn cubic_roots(a: f64, b: f64, c: f64, d: f64) -> Roots needs { sys.maths.C
     if under < 0.0 {
         let sq = (-0.25 * under).sqrt()
         let r = -0.5 * de
-        roots.push(sys.maths.C64.cbrt(r + sq) + sys.maths.C64.cbrt(r - sq) - sc)
+        add_root(mut roots, sys.maths.C64.cbrt(r + sq) + sys.maths.C64.cbrt(r - sq) - sc)
     } else if under == 0.0 {
         let t = (-d0).sqrt().copysign(de)
-        roots.push(t - sc)
-        roots.push(-2.0 * t - sc)
+        add_root(mut roots, t - sc)
+        add_root(mut roots, -2.0 * t - sc)
     } else {
         let angle = sys.maths.C64.atan2(under.sqrt(), -de) * third
         let sin = sys.maths.C64.sin(angle)
         let cos = sys.maths.C64.cos(angle)
         let wide = sin * (3.0f64).sqrt()
         let t = 2.0 * (-d0).sqrt()
-        roots.push(std.f64.fma(t, cos, -sc))
-        roots.push(std.f64.fma(t, 0.5 * (-cos + wide), -sc))
-        roots.push(std.f64.fma(t, 0.5 * (-cos - wide), -sc))
+        add_root(mut roots, std.f64.fma(t, cos, -sc))
+        add_root(mut roots, std.f64.fma(t, 0.5 * (-cos + wide), -sc))
+        add_root(mut roots, std.f64.fma(t, 0.5 * (-cos - wide), -sc))
     }
     roots
 }

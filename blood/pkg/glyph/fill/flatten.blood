@@ -43,7 +43,7 @@ priv fn Flattener.line32(mut f: Flattener, x: f32, y: f32) {
 }
 
 /// Flattens `steps`, moved by whole pixels, into `f.lines`. A path with a number that is none draws nothing.
-priv fn Flattener.run(mut f: Flattener, steps: [glyph.outline.Step], by_x: f64, by_y: f64) {
+priv fn flatten(mut f: Flattener, steps: [glyph.outline.Step], by_x: f64, by_y: f64) {
     f.lines.clear()
     f.broken = false
     if steps.len() == 0 { return }
