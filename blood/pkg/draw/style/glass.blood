@@ -1,0 +1,296 @@
+/// The glass surfaces are made of, their shadows, and the lens buttons.
+namespace draw.style
+
+/// How much of the glass a graphics card can draw.
+@derive(Copy, Eq, Hash)
+pub enum GlassTier { Full, Flat, Lite, Solid }
+pub fn GlassTier.blurs(tier: GlassTier) -> bool { tier is .Full | .Lite }
+
+/// What floats over the page.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum FloatingSurface { Menu, Hover, Popup, Dialog }
+pub const FloatingSurface.ALL: [FloatingSurface; 4] = [.Menu, .Hover, .Popup, .Dialog]
+pub fn FloatingSurface.at(kind: FloatingSurface) -> u64 { std.arena.Ordinal.index(kind) }
+pub fn FloatingSurface.surface(kind: FloatingSurface) -> GlassSurface { match kind { .Menu | .Hover | .Popup => .Overlay, .Dialog => .Window } }
+
+@derive(Copy, Eq)
+pub struct ShadowLayer { pub x: f32, pub y: f32, pub blur: f32, pub spread: f32, pub colour: Colour }
+@derive(Copy, Eq)
+pub enum ShadowInk { Literal(Colour), Role { role: ColourRole, alpha: Option<f32> } }
+@derive(Copy, Eq)
+pub struct ShadowSpec { pub x: f32, pub y: f32, pub blur: f32, pub spread: f32, pub ink: ShadowInk }
+priv fn ShadowSpec.at(spec: ShadowSpec, scale: Scale, colours: ColourRoles) -> ShadowLayer {
+    let colour = match spec.ink {
+        .Literal(ink) => ink
+        .Role { role, alpha } => {
+            let c = colours.get(role)
+            c.with_alpha(alpha ?? c.alpha)
+        }
+    }
+    ShadowLayer { x: scale.px(spec.x), y: scale.px(spec.y), blur: scale.px(spec.blur), spread: scale.px(spec.spread), colour }
+}
+pub fn Elevations.at(design: Design, mode: Mode, scale: Scale, colours: ColourRoles) -> Elevations {
+    Elevations.from_roles { role =>
+        let layers = design.elevations[mode.index()][role.at()]
+        [layers[0].at(scale, colours), layers[1].at(scale, colours)]
+    }
+}
+
+@derive(Copy, Eq)
+pub struct GlassSpec { pub tint: ColourRole, pub flat_tint: ColourRole, pub blur: BlurRole, pub saturation: [f32; 2], pub rim: f32, pub solid: bool, pub radius: RadiusRole, pub elevation: ElevationRole }
+@derive(Copy, Eq)
+pub struct GlassFinish { pub highlight: ColourRole, pub edge: ColourRole, pub edge_width: StrokeRole, pub grain: f32 }
+
+/// How one glass is drawn on one tier.
+@derive(Copy, Eq)
+pub struct GlassRecipe { pub tier: GlassTier, pub tint: Colour, pub blur: f32, pub saturation: f32, pub highlight: Colour, pub edge: Colour, pub edge_width: f32, pub radius: f32, pub shadow: [ShadowLayer; 2] }
+/// What lies behind the page: a canvas, two lights and a pattern.
+@derive(Copy, Eq)
+pub struct Backdrop { pub canvas: Colour, pub lights: [Colour; 2], pub bake_blur: f32, pub pattern: Pattern, pub pattern_ink: Colour, pub scale: f32 }
+
+@derive(Copy, Eq)
+pub struct Material {
+    pub surface: GlassSurface
+    pub solid: bool
+    pub tint: Colour
+    pub flat_tint: Colour
+    pub blur: f32
+    pub saturation: f32
+    /// The least and the most light the glass lets through, so that text on it stays legible.
+    pub window: [f32; 2]
+    pub rim: f32
+    pub grain: f32
+    pub highlight: Colour
+    pub edge: Colour
+    pub edge_width: f32
+    pub radius: f32
+    pub shadow: [ShadowLayer; 2]
+}
+pub fn Material.inner_radius(material: Material, inset: f32) -> f32 { (material.radius - inset).max(0.0) }
+/// The encoded colour that shows where `backdrop` lies behind the glass.
+pub fn Material.composite(material: Material, backdrop: [f64; 3]) -> [f64; 3] needs { sys.maths.C64 } {
+    let held = held_in(saturated(backdrop, material.saturation.to_f64()), [material.window[0].to_f64(), material.window[1].to_f64()])
+    tinted(held, material.tint)
+}
+
+@derive(Copy, Eq)
+pub struct Ellipse { pub centre: [f32; 2], pub radii: [f32; 2] }
+@derive(Copy, Eq)
+pub struct LensSpecular { pub offset: f32, pub spread: f32, pub blur: f32, pub ring: f32, pub glow: f32 }
+@derive(Copy, Eq)
+pub struct Bevel { pub fraction: f32, pub min: f32 }
+@derive(Copy, Eq)
+pub struct Refraction { pub fraction: f32, pub min: f32, pub max: f32 }
+@derive(Copy, Eq)
+pub struct Frost { pub blur: f32, pub saturation: f32, pub brightness: f32 }
+@derive(Copy, Eq)
+pub struct LensFace { pub fill: Colour, pub fill_edge: Colour, pub lit: Colour, pub shade: Colour, pub ring: Colour, pub glow: Colour, pub sheen: Colour, pub ink: Colour, pub shadow: [ShadowLayer; 2] }
+@derive(Copy, Eq)
+pub struct LensHover { pub glow: Colour, pub lift: f32, pub shadow: [ShadowLayer; 2], pub press_scale: f32, pub press_lift: f32 }
+@derive(Copy, Eq)
+pub struct Veil { pub fill: Colour, pub frost: Frost, pub fade: f32, pub reach: f32 }
+/// The buttons that bend and brighten what lies behind them.
+@derive(Copy, Eq)
+pub struct LiquidGlass {
+    pub fill: Ellipse
+    pub fill_stops: [f32; 2]
+    pub sheen: Ellipse
+    pub sheen_reach: f32
+    pub specular: LensSpecular
+    pub bevel: Bevel
+    pub refraction: Refraction
+    pub frost: Frost
+    pub faces: [LensFace; 4]
+    pub hover: LensHover
+    pub veil: Veil
+    pub flat: Colour
+}
+pub fn LiquidGlass.face(lens: LiquidGlass, role: LensFaceRole) -> LensFace { lens.faces[role.at()] }
+/// The fill at a place of the button, from 0 to 1 each way.
+pub fn LiquidGlass.fill_at(lens: LiquidGlass, role: LensFaceRole, uv: [f32; 2]) -> Colour {
+    let face = lens.faces[role.at()]
+    let (e, stops) = (lens.fill, lens.fill_stops)
+    let t = ((uv[0] - e.centre[0]) / e.radii[0]).hypot((uv[1] - e.centre[1]) / e.radii[1])
+    let k = ((t - stops[0]) / (stops[1] - stops[0]).max(1e-3f32)).clamp(0.0, 1.0).to_f64()
+    let (ai, ao) = (packed_alpha(face.fill.alpha), packed_alpha(face.fill_edge.alpha))
+    let (inner, outer) = (face.fill.srgb.encoded(), face.fill_edge.srgb.encoded())
+    let alpha = ai + (ao - ai) * k
+    if alpha <= 0.0 { return face.fill.with_alpha(0.0) }
+    let srgb = stored({ i => (inner[i] * ai + (outer[i] * ao - inner[i] * ai) * k) / alpha })
+    Colour { srgb, alpha: alpha.to_f32() }
+}
+
+@derive(Copy, Eq)
+pub struct FrostDesign { pub blur: f32, pub saturation: [f32; 2], pub brightness: [f32; 2] }
+@derive(Copy, Eq)
+pub struct FaceDesign {
+    pub fill: ColourRole
+    pub fill_edge: ColourRole
+    pub opacity: f32
+    pub lit: Option<ColourRole>
+    pub shade: Option<ColourRole>
+    pub ring: Option<ColourRole>
+    pub glow: Option<ColourRole>
+    pub sheen: Option<ColourRole>
+    pub ink: ColourRole
+    pub shadow: ElevationRole
+}
+@derive(Copy, Eq)
+pub struct HoverDesign { pub glow: ColourRole, pub lift: [f32; 2], pub shadow: ElevationRole, pub press_scale: f32, pub press_lift: f32 }
+@derive(Copy, Eq)
+pub struct VeilDesign { pub fill: ColourRole, pub blur: f32, pub saturation: f32, pub brightness: f32, pub fade: f32, pub reach: f32 }
+@derive(Copy, Eq)
+pub struct LensDesign {
+    pub fill: Ellipse
+    pub fill_stops: [f32; 2]
+    pub sheen: Ellipse
+    pub sheen_reach: f32
+    pub specular: LensSpecular
+    pub bevel: Bevel
+    pub refraction: Refraction
+    pub frost: FrostDesign
+    pub faces: [FaceDesign; 4]
+    pub hover: HoverDesign
+    pub veil: VeilDesign
+    pub flat: ColourRole
+}
+priv fn FaceDesign.resolved(f: FaceDesign, colours: ColourRoles, elevations: Elevations) -> LensFace {
+    let (fill, edge) = (colours.get(f.fill), colours.get(f.fill_edge))
+    LensFace {
+        fill: fill.with_alpha(fill.alpha * f.opacity), fill_edge: edge.with_alpha(edge.alpha * f.opacity),
+        lit: layer_colour(colours, f.lit), shade: layer_colour(colours, f.shade), ring: layer_colour(colours, f.ring), glow: layer_colour(colours, f.glow), sheen: layer_colour(colours, f.sheen),
+        ink: colours.get(f.ink), shadow: elevations.get(f.shadow),
+    }
+}
+priv fn layer_colour(colours: ColourRoles, role: Option<ColourRole>) -> Colour { if role is .Some(held) { colours.get(held) } else { Colour.TRANSPARENT } }
+pub fn LensDesign.resolved(design: LensDesign, mode: Mode, scale: Scale, colours: ColourRoles, elevations: Elevations) -> LiquidGlass {
+    let m = mode.index()
+    let (s, h, v) = (design.specular, design.hover, design.veil)
+    let f = design.faces
+    LiquidGlass {
+        fill: design.fill, fill_stops: design.fill_stops, sheen: design.sheen, sheen_reach: design.sheen_reach,
+        specular: LensSpecular { offset: scale.px(s.offset), spread: scale.px(s.spread), blur: scale.px(s.blur), ring: scale.px(s.ring), glow: scale.px(s.glow) },
+        bevel: Bevel { fraction: design.bevel.fraction, min: scale.px(design.bevel.min) },
+        refraction: Refraction { fraction: design.refraction.fraction, min: scale.px(design.refraction.min), max: scale.px(design.refraction.max) },
+        frost: Frost { blur: scale.px(design.frost.blur), saturation: design.frost.saturation[m], brightness: design.frost.brightness[m] },
+        faces: [f[0].resolved(colours, elevations), f[1].resolved(colours, elevations), f[2].resolved(colours, elevations), f[3].resolved(colours, elevations)],
+        hover: LensHover { glow: colours.get(h.glow), lift: h.lift[m], shadow: elevations.get(h.shadow), press_scale: h.press_scale, press_lift: h.press_lift },
+        veil: Veil { fill: colours.get(v.fill), frost: Frost { blur: scale.px(v.blur), saturation: v.saturation, brightness: v.brightness }, fade: v.fade, reach: scale.px(v.reach) },
+        flat: colours.get(design.flat),
+    }
+}
+
+/// The least and the most light a glass may let through for its inks to stay legible.
+
+priv const LEGIBLE_MARGIN: f64 = 1.03
+priv const FACE_SAMPLES: u64 = 9
+priv const BISECTIONS: u32 = 18
+
+priv fn saturated(rgb: [f64; 3], amount: f64) -> [f64; 3] {
+    let luma = luminance_linear(rgb)
+    each({ i => (luma + (rgb[i] - luma) * amount).clamp(0.0, 1.0) })
+}
+/// The colour with its light held between two luminances.
+priv fn held_in(rgb: [f64; 3], window: [f64; 2]) -> [f64; 3] needs { sys.maths.C64 } {
+    let linear = decoded(rgb)
+    let y = luminance_linear(linear)
+    let (low, high) = (window[0], window[1])
+    if y > high && y > 0.0 { return encoded(each({ i => linear[i] * high / y })) }
+    if y < low && y < 1.0 {
+        let t = (low - y) / (1.0 - y)
+        return encoded(each({ i => linear[i] + (1.0 - linear[i]) * t }))
+    }
+    encoded(linear)
+}
+priv fn tinted(rgb: [f64; 3], tint: Colour) -> [f64; 3] { over_encoded(tint.srgb.encoded(), packed_alpha(tint.alpha), rgb) }
+
+/// Points on the six sides of the colour cube: whatever shines through a glass lies between them.
+priv fn cube_sides() -> Vec<[f64; 3]> {
+    let out: Vec<[f64; 3]> = []
+    for axis in 0..3 {
+        for side in [0.0, 1.0] {
+            for i in 0..FACE_SAMPLES {
+                for j in 0..FACE_SAMPLES {
+                    let c: [f64; 3] = [0.0, 0.0, 0.0]
+                    c[axis] = side
+                    c[(axis + 1) % 3] = i.to_f64() / (FACE_SAMPLES - 1).to_f64()
+                    c[(axis + 2) % 3] = j.to_f64() / (FACE_SAMPLES - 1).to_f64()
+                    out.push(c)
+                }
+            }
+        }
+    }
+    out
+}
+/// The brightest and the darkest a tint may look for every ink to keep its contrast.
+priv fn legible_bounds(tint: Colour, inks: [Colour], target: f64) -> (f64, f64) needs { sys.maths.C64 } {
+    let ground = luminance_encoded(tint.srgb.encoded())
+    let (brightest, darkest) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
+    for ink in inks {
+        let l = luminance_encoded(ink.srgb.encoded())
+        if l > ground { brightest = brightest.min((l + 0.05) / target - 0.05) } else { darkest = darkest.max(target * (l + 0.05) - 0.05) }
+    }
+    (brightest, darkest)
+}
+priv fn brightest_through(samples: [[f64; 3]], tint: Colour, window: [f64; 2]) -> f64 needs { sys.maths.C64 } {
+    let most = std.f64.NEG_INFINITY
+    for sample in samples { most = most.max(luminance_encoded(tinted(held_in(sample, window), tint))) }
+    most
+}
+priv fn darkest_through(samples: [[f64; 3]], tint: Colour, window: [f64; 2]) -> f64 needs { sys.maths.C64 } {
+    let least = std.f64.INFINITY
+    for sample in samples { least = least.min(luminance_encoded(tinted(held_in(sample, window), tint))) }
+    let floor = window[0]
+    if floor > 0.0 {
+        for channel in 0..3 {
+            let (a, b) = ((channel + 1) % 3, (channel + 2) % 3)
+            for x in [0.0, 1.0] {
+                for y in [0.0, 1.0] {
+                    let value = (floor - x * LUMA[a] - y * LUMA[b]) / LUMA[channel]
+                    if value >= 0.0 && value <= 1.0 {
+                        let rgb: [f64; 3] = [0.0, 0.0, 0.0]
+                        rgb[a] = x
+                        rgb[b] = y
+                        rgb[channel] = encode(value)
+                        least = least.min(luminance_encoded(tinted(rgb, tint)))
+                    }
+                }
+            }
+        }
+    }
+    least
+}
+priv fn solve_window(samples: [[f64; 3]], tint: Colour, brightest: f64, darkest: f64) -> Option<[f64; 2]> needs { sys.maths.C64 } {
+    let high = 1.0
+    if brightest_through(samples, tint, [0.0, 1.0]) > brightest {
+        if brightest_through(samples, tint, [0.0, 0.0]) > brightest { return .None }
+        let (ok, bad) = (0.0, 1.0)
+        for _ in 0..BISECTIONS {
+            let middle = 0.5 * (ok + bad)
+            if brightest_through(samples, tint, [0.0, middle]) <= brightest { ok = middle } else { bad = middle }
+        }
+        high = ok
+    }
+    let low = 0.0
+    if darkest_through(samples, tint, [0.0, high]) < darkest {
+        if darkest_through(samples, tint, [high, high]) < darkest { return .None }
+        let (bad, ok) = (0.0, high)
+        for _ in 0..BISECTIONS {
+            let middle = 0.5 * (ok + bad)
+            if darkest_through(samples, tint, [middle, high]) >= darkest { ok = middle } else { bad = middle }
+        }
+        low = ok
+    }
+    .Some([(low * 255.0).ceil() / 255.0, (high * 255.0).floor() / 255.0])
+}
+/// The window in which every ink keeps `ratio` on the tint, and whether there is one.
+pub fn legible_window(tint: Colour, inks: [Colour], ratio: f64) -> ([f32; 2], bool) needs { sys.maths.C64 } {
+    let samples = cube_sides()
+    let exact = legible_bounds(tint, inks, ratio)
+    let safe = legible_bounds(tint, inks, ratio * LEGIBLE_MARGIN)
+    let found = solve_window(samples, tint, safe.0, safe.1)
+    if found is .None { found = solve_window(samples, tint, exact.0, exact.1) }
+    let .Some(window) = found else { return ([0.0, 1.0], false) }
+    let legible = window[0] <= window[1] && brightest_through(samples, tint, window) <= exact.0 && darkest_through(samples, tint, window) >= exact.1
+    ([window[0].to_f32(), window[1].to_f32()], legible)
+}

@@ -1,0 +1,7 @@
+/// The drawing base: the look of the design, marks and sheets, text on them, icons, controls and the marks on the card.
+Package {
+    name: "draw"
+    caps: []
+    test_caps: [.Fs, .Env, .Scheduler]
+    deps: [Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "glyph" }]
+}

@@ -1,0 +1,443 @@
+/// A theme: every colour worked out from a canvas, an accent, a glow and a contrast.
+namespace draw.style
+
+@derive(Copy, Eq, Hash)
+pub enum Mode { Dark, Light }
+/// Its place in every pair of the design: dark, then light.
+pub fn Mode.index(mode: Mode) -> u64 { match mode { .Dark => 0, .Light => 1 } }
+pub fn Mode.other(mode: Mode) -> Mode { match mode { .Dark => .Light, .Light => .Dark } }
+
+@derive(Copy, Eq)
+pub struct ThemeInputs { pub mode: Mode, pub canvas: Srgb8, pub accent: Srgb8, pub glow: Srgb8, pub contrast: f32 }
+@derive(Copy, Eq)
+pub enum Input { Canvas, Accent, Glow }
+pub fn ThemeInputs.input(inputs: ThemeInputs, input: Input) -> Srgb8 { match input { .Canvas => inputs.canvas, .Accent => inputs.accent, .Glow => inputs.glow } }
+
+/// What a role's colour keeps its distance from when the inputs change.
+@derive(Copy, Eq)
+pub enum Anchor { Input(Input), Neutral, Role(ColourRole) }
+@derive(Copy, Eq)
+pub enum Keep { Fixed, Offset(Anchor), Hue(Anchor) }
+@derive(Copy, Eq)
+pub enum FloorOn { Calm, Panels, Role(ColourRole) }
+/// The least contrast a role has, and against what.
+@derive(Copy, Eq)
+pub struct Floor { pub ratio: f64, pub on: FloorOn }
+/// A role's colour at the lowest and the highest contrast.
+@derive(Copy, Eq)
+pub struct Ends { pub soft: Colour, pub strong: Colour }
+@derive(Copy, Eq)
+pub struct Rule { pub keep: Keep, pub floor: Option<Floor>, pub contrast: Option<Ends> }
+@derive(Copy, Eq)
+pub enum Source {
+    Literal { srgb: Srgb8, alpha: f32, rule: Rule }
+    Input { input: Input, alpha: Option<f32> }
+    Role { role: ColourRole, alpha: Option<f32> }
+    Floored { role: ColourRole, alpha: Option<f32>, floor: Floor }
+    Ramp { ramp: RampKind, step: u64 }
+}
+
+@derive(Copy, Eq)
+pub struct ColourRoles { priv colours: [Colour; 97] }
+pub fn ColourRoles.get(roles: ColourRoles, role: ColourRole) -> Colour { roles.colours[role.at()] }
+pub fn ColourRoles.set(mut roles: ColourRoles, role: ColourRole, colour: Colour) { roles.colours[role.at()] = colour }
+pub fn ColourRoles.from_list(colours: [Colour; 97]) -> ColourRoles { ColourRoles { colours } }
+
+@derive(Copy, Eq)
+pub enum FloorTarget { CalmPanel, EveryPanel, Role(ColourRole) }
+/// Why a theme is refused.
+@derive(Eq)
+pub enum ThemeError {
+    ContrastOutOfRange { contrast: f32, min: f64, max: f64 }
+    FloorUnreachable { role: ColourRole, ratio: f32, on: FloorTarget }
+    TextBelowGate { name: str, ratio: f32, min: f32 }
+    MarkBelowGate { slot: u64, ratio: f32, min: f32 }
+    MarkRoleBelowGate { name: str, ratio: f32, min: f32 }
+    FillBelowGate { ratio: f32, min: f32 }
+    FillInkTranslucent { alpha: f32 }
+    FillInksBelowGate { ratio: f32, min: f32 }
+    PendingBelowRecord { name: str, ratio: f32, at: f32, min: f32 }
+    CanvasTranslucent { alpha: f32 }
+    AlphaOutOfRange { colour: str, alpha: f32 }
+    FloorOnTranslucent { role: ColourRole, on: ColourRole, alpha: f32 }
+    SeriesOutsideBand { slot: u64, lightness: f32 }
+    SeriesBelowChroma { slot: u64, chroma: f32 }
+    SeriesTooClose { slots: (u64, u64), vision: Vision, delta_e: f32, min: f32 }
+    NoSeriesSlot { slot: u64, slots: u64 }
+}
+pub fn ThemeError.text(error: ThemeError) -> str {
+    match error {
+        .ContrastOutOfRange { contrast, min, max } => "contrast ${shown(contrast)} is outside ${shown_f64(min)} to ${shown_f64(max)}"
+        .FloorUnreachable { role, ratio, on } => {
+            let place = match on { .CalmPanel => "the calm panel".clone(), .EveryPanel => "every panel surface".clone(), .Role(held) => held.name() }
+            "${role.name()} cannot reach ${shown(ratio)}:1 on $place from these inputs"
+        }
+        .TextBelowGate { name, ratio, min } => "$name is ${two(ratio)}:1 at its worst where it is drawn, below ${shown(min)}:1 for text"
+        .MarkBelowGate { slot, ratio, min } => "series slot ${slot + 1} is ${two(ratio)}:1 at its worst on glass, below ${shown(min)}:1"
+        .MarkRoleBelowGate { name, ratio, min } => "$name is ${two(ratio)}:1 at its worst where it is drawn, below ${shown(min)}:1 for a mark"
+        .PendingBelowRecord { name, ratio, at, min } => "$name is ${two(ratio)}:1 at its worst where it is drawn, below ${shown(min)}:1; it is held at ${shown(at)}:1 until it reaches that and may not get worse"
+        .FillBelowGate { ratio, min } => "the fill is ${two(ratio)}:1 at its worst on glass, below ${shown(min)}:1 for a mark"
+        .FillInkTranslucent { alpha } => "a label ink on a data fill has alpha ${shown(alpha)}; both are opaque, so the better of them is known on every fill"
+        .FillInksBelowGate { ratio, min } => "on the fill where the two label inks read alike, the better is ${two(ratio)}:1, below ${shown(min)}:1 for text"
+        .CanvasTranslucent { alpha } => "the backdrop canvas has alpha ${shown(alpha)}; the panel is measured over an opaque canvas"
+        .AlphaOutOfRange { colour, alpha } => "$colour has alpha ${shown(alpha)}; an alpha is a number from 0 to 1"
+        .FloorOnTranslucent { role, on, alpha } => "${role.name()}'s floor is measured on ${on.name()}, which has alpha ${shown(alpha)}; a floor is measured on an opaque colour"
+        .SeriesOutsideBand { slot, lightness } => "series slot ${slot + 1} has lightness ${game.text.fixed_f32(lightness, 3)}, outside the band"
+        .SeriesBelowChroma { slot, chroma } => "series slot ${slot + 1} has chroma ${game.text.fixed_f32(chroma, 3)}, below the floor and reads grey"
+        .NoSeriesSlot { slot, slots } => "series slot ${slot + 1} is past the last of the $slots slots"
+        .SeriesTooClose { slots, vision, delta_e, min } => {
+            let eyes = match vision { .Normal => "Normal", .Protan => "Protan", .Deutan => "Deutan" }
+            "series slots ${slots.0 + 1} and ${slots.1 + 1} are ${game.text.fixed_f32(delta_e, 1)} apart under $eyes vision, below ${shown(min)}"
+        }
+    }
+}
+priv fn shown(x: f32) -> str { let out = ""; game.text.push_display_f32(mut out, x); out }
+priv fn shown_f64(x: f64) -> str { let out = ""; game.text.push_display(mut out, x); out }
+priv fn two(x: f32) -> str { game.text.fixed_f32(x, 2) }
+
+/// Its colours are the inputs' alone; `appearance` holds what the user set on top.
+@derive(Eq)
+pub struct Theme {
+    pub inputs: ThemeInputs
+    pub colour: ColourRoles
+    pub series: Palette
+    pub sequential: Ramp
+    pub diverging: Ramp
+    pub appearance: Appearance
+    /// The alphas of each glass's tint and flat tint, before the glass setting changed them.
+    pub tints: [[f32; 2]; 4]
+}
+pub fn Theme.mode(theme: Theme) -> Mode { theme.inputs.mode }
+pub fn Theme.ramp(theme: Theme, kind: RampKind) -> view Ramp { match kind { .Sequential => theme.sequential, .Diverging => theme.diverging } }
+
+/// A theme from inputs of the user's own. It is refused by name when anything drawn in it could not be read.
+pub fn Theme.custom(design: Design, inputs: ThemeInputs) -> Theme needs { sys.maths.C64 } fails { ThemeError } {
+    let (theme, short) = derived(design, inputs, Overrides { colours: [], series: [] })?
+    if short is .Some(error) { fail error.clone() }
+    let _ = theme.gate_report(design)?
+    theme
+}
+/// A theme with colours of its own on top. What falls short of a floor is drawn as near to it as it gets.
+pub fn Theme.overridden(design: Design, inputs: ThemeInputs, overrides: Overrides) -> Theme needs { sys.maths.C64 } fails { ThemeError } {
+    let (theme, _) = derived(design, inputs, overrides)?
+    theme
+}
+pub fn Theme.gate_report(theme: Theme, design: Design) -> GateReport needs { sys.maths.C64 } fails { ThemeError } {
+    check_gate(Gate.of(design.gate, theme.colour, theme.series.colours(), theme.mode()))?
+}
+pub fn Theme.with_appearance(theme: Theme, design: Design, appearance: Appearance) -> Theme {
+    let within = appearance.within()
+    let colour = if within.same_glass(theme.appearance) { theme.colour } else { glazed(design, theme.colour, theme.tints, within) }
+    Theme { colour, appearance: within, ..theme.clone() }
+}
+
+priv fn derived(design: Design, inputs: ThemeInputs, overrides: Overrides) -> (Theme, Option<ThemeError>) needs { sys.maths.C64 } fails { ThemeError } {
+    let (min, max) = CONTRAST_RANGE
+    let contrast = inputs.contrast.to_f64()
+    if !(contrast >= min && contrast <= max) { fail .ContrastOutOfRange { contrast: inputs.contrast, min, max } }
+    let slots = design.series[inputs.mode.index()].len()
+    for item in overrides.series { if item.0 >= slots { fail .NoSeriesSlot { slot: item.0, slots } } }
+    let derivation = Derivation.begin(design, inputs, overrides)
+    derivation.run(design)?
+}
+
+/// A theme being worked out: each role after those it depends on.
+priv struct Derivation {
+    inputs: ThemeInputs
+    reference: ThemeInputs
+    mode: u64
+    colours: [Colour; 97]
+    resolved: [bool; 97]
+    overrides: [Option<Colour>; 97]
+    /// Roles whose colour an override changed, itself or through another role.
+    touched: [bool; 97]
+    series: Vec<Srgb8>
+    sequential: Ramp
+    /// The first floor that could not be reached.
+    short: Option<ThemeError>
+}
+
+priv fn Derivation.begin(design: Design, inputs: ThemeInputs, overrides: Overrides) -> Derivation needs { sys.maths.C64 } {
+    let mode = inputs.mode.index()
+    let own: [Option<Colour>; 97] = [.None; 97]
+    for role in ColourRole.ALL {
+        if overrides.colour(role) is .Some(colour) { own[role.at()] = .Some(if role == design.gate.canvas { Colour.opaque(colour.srgb) } else { colour }) }
+    }
+    let series = design.series[mode].clone()
+    for item in overrides.series { series[item.0] = item.1 }
+    let derivation = Derivation {
+        inputs, reference: design.inputs[mode], mode, colours: [Colour.TRANSPARENT; 97], resolved: [false; 97], overrides: own, touched: [false; 97], series: move series,
+        sequential: Ramp.from_steps(design.sequential[mode]), short: .None,
+    }
+    let steps: Vec<Srgb8> = []
+    for step in design.sequential[mode] { steps.push(derivation.keep(design, step, design.sequential_keep)) }
+    derivation.sequential = Ramp.from_steps(steps)
+    derivation
+}
+
+priv fn Derivation.is_own(d: Derivation, role: ColourRole) -> bool { d.overrides[role.at()] is .Some(_) }
+priv fn Derivation.get(d: Derivation, role: ColourRole) -> Colour {
+    assert d.resolved[role.at()]
+    d.colours[role.at()]
+}
+/// The role this one's colour is made from.
+priv fn anchored_on(source: Source) -> Option<ColourRole> {
+    match source {
+        .Role { role, .. } => .Some(role)
+        .Floored { role, .. } => .Some(role)
+        .Literal { rule, .. } => match rule.keep {
+            .Offset(.Role(on)) => .Some(on)
+            .Hue(.Role(on)) => .Some(on)
+            _ => .None
+        }
+        _ => .None
+    }
+}
+
+priv fn Derivation.run(mut d: Derivation, design: Design) -> (Theme, Option<ThemeError>) needs { sys.maths.C64 } fails { ThemeError } {
+    let mode = d.mode
+    for role in design.order[mode] {
+        let colour = d.resolve(design, role)?
+        d.colours[role.at()] = colour
+        d.resolved[role.at()] = true
+        let follows = if anchored_on(design.sources[mode][role.at()]) is .Some(on) { d.touched[on.at()] } else { false }
+        d.touched[role.at()] = d.is_own(role) || follows
+    }
+    let roles = d.finish(design)?
+    let tints: [[f32; 2]; 4] = [[0.0, 0.0]; 4]
+    for i in 0..4 { tints[i] = [roles.get(design.gate.glass[i].0).alpha, roles.get(design.gate.glass[i].1).alpha] }
+    let theme = Theme {
+        inputs: d.inputs, colour: roles, series: Palette.from_slots([Colour.opaque(srgb) for srgb in d.series]), sequential: d.sequential.clone(),
+        diverging: Ramp.from_steps(design.diverging[mode]), appearance: design.appearance, tints,
+    }
+    (theme, d.short.clone())
+}
+
+priv fn Derivation.resolve(mut d: Derivation, design: Design, role: ColourRole) -> Colour needs { sys.maths.C64 } fails { ThemeError } {
+    if d.overrides[role.at()] is .Some(colour) { return colour }
+    match design.sources[d.mode][role.at()] {
+        .Input { input, alpha } => Colour { srgb: d.inputs.input(input), alpha: alpha ?? 1.0f32 }
+        .Role { role: from, alpha } => {
+            let c = d.get(from)
+            c.with_alpha(alpha ?? c.alpha)
+        }
+        .Floored { role: from, alpha, floor } => {
+            let c = d.get(from)
+            let a = alpha ?? c.alpha
+            let roles = ColourRoles { colours: d.colours }
+            Colour { srgb: d.solve_on(design, role, c.srgb, a, floor, roles)?, alpha: a }
+        }
+        .Ramp { ramp, step } => match ramp {
+            .Sequential => d.sequential.steps()[step]
+            .Diverging => Colour.opaque(design.diverging[d.mode][step])
+        }
+        .Literal { srgb, alpha, rule } => {
+            let kept = d.keep(design, srgb, rule.keep)
+            let .Some(floor) = rule.floor else { return Colour { srgb: kept, alpha } }
+            let roles = ColourRoles { colours: d.colours }
+            Colour { srgb: d.solve_on(design, role, kept, alpha, floor, roles)?, alpha }
+        }
+    }
+}
+
+/// `literal` moved along with its anchor from the design's inputs to these.
+priv fn Derivation.keep(d: Derivation, design: Design, literal: Srgb8, keep: Keep) -> Srgb8 needs { sys.maths.C64 } {
+    let (anchor, only_hue) = match keep {
+        .Fixed => return literal
+        .Offset(anchor) => (anchor, false)
+        .Hue(anchor) => (anchor, true)
+    }
+    let now = d.anchor(design, anchor, true)
+    let then = d.anchor(design, anchor, false)
+    if now == then { return literal }
+    let lit = literal.oklch()
+    let turned = (now.h + lit.h - then.h).rem_euclid(360.0)
+    let lch = if only_hue { Oklch { l: lit.l, c: lit.c, h: turned } } else { Oklch { l: (now.l + lit.l - then.l).clamp(0.0, 1.0), c: (now.c + lit.c - then.c).max(0.0), h: turned } }
+    lch.srgb()
+}
+priv fn Derivation.anchor(d: Derivation, design: Design, anchor: Anchor, now: bool) -> Oklch needs { sys.maths.C64 } {
+    let inputs = if now { d.inputs } else { d.reference }
+    match anchor {
+        .Input(input) => inputs.input(input).oklch()
+        .Neutral => {
+            let canvas = inputs.canvas.oklch()
+            let hue = if canvas.c < NEUTRAL_CHROMA_MIN { inputs.accent.oklch().h } else { canvas.h }
+            Oklch { h: hue, ..canvas }
+        }
+        .Role(role) => {
+            if inputs == d.reference && !(now && d.touched[role.at()]) { design.reference_value(d.mode, role).srgb.oklch() } else { d.get(role).srgb.oklch() }
+        }
+    }
+}
+
+/// `start`, made lighter or darker until it reaches its floor against what `roles` put below it.
+priv fn Derivation.solve_on(mut d: Derivation, design: Design, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor, roles: ColourRoles) -> Srgb8 needs { sys.maths.C64 } fails { ThemeError } {
+    let dark = d.inputs.mode is .Dark
+    match floor.on {
+        .Calm => {
+            let calm = calm_panel(design.gate, roles)
+            d.reach_one(role, start, alpha, floor, [Span { low: calm, high: calm }], dark, .CalmPanel)
+        }
+        .Panels => {
+            let panels = PanelSurfaces.over(Panel.on(design.gate, Ground.PANEL, roles))?
+            d.reach_one(role, start, alpha, floor, panels.every, dark, .EveryPanel)
+        }
+        .Role(on) => {
+            let held = roles.get(on)
+            let below = d.under(design, role, on, held).encoded()
+            let lighter = held.srgb.oklch().l < start.oklch().l
+            d.reach_one(role, start, alpha, floor, [Span { low: below, high: below }], lighter, .Role(on))
+        }
+    }
+}
+priv fn Derivation.reach_one(mut d: Derivation, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor, against: [Span], lighter: bool, on: FloorTarget) -> Srgb8 needs { sys.maths.C64 } {
+    d.reach(start, floor.ratio, lighter, .FloorUnreachable { role, ratio: floor.ratio.to_f32(), on }) { c => worst(against, Colour { srgb: c, alpha }) }
+}
+
+/// The colour a floor is measured on, laid over the canvas when it lets light through.
+priv fn Derivation.under(mut d: Derivation, design: Design, role: ColourRole, on: ColourRole, target: Colour) -> Srgb8 {
+    if target.alpha == 1.0 { return target.srgb }
+    let canvas = d.overrides[design.gate.canvas.at()] ?? Colour.opaque(d.inputs.canvas)
+    if d.short is .None { d.short = .Some(.FloorOnTranslucent { role, on, alpha: target.alpha }) }
+    target.over(canvas).srgb
+}
+
+priv fn Derivation.reach(mut d: Derivation, start: Srgb8, ratio: f64, lighter: bool, move short: ThemeError, contrast: Srgb8 -> f64) -> Srgb8 needs { sys.maths.C64 } {
+    if (solve_in(start, ratio, lighter, 48) { c => contrast(c) }) is .Some(solved) { return solved }
+    if d.short is .None { d.short = .Some(short) }
+    let lch = start.oklch()
+    let clearest = start
+    for l in [0.0, 1.0] {
+        let end = Oklch { l, ..lch }.srgb()
+        if contrast(end) > contrast(clearest) { clearest = end }
+    }
+    clearest
+}
+
+/// The contrast setting, then every floor once more with all colours known.
+priv fn Derivation.finish(mut d: Derivation, design: Design) -> ColourRoles needs { sys.maths.C64 } fails { ThemeError } {
+    let roles = ColourRoles { colours: d.colours }
+    let sources = design.sources[d.mode]
+    let order = design.order[d.mode]
+    let (at, reference) = (position(d.inputs.contrast, CONTRAST_RANGE), position(d.reference.contrast, CONTRAST_RANGE))
+    let away = at != reference
+    if away {
+        for role in order {
+            if d.is_own(role) { continue }
+            if sources[role.at()] is .Literal { rule, .. } && rule.floor is .None && rule.contrast is .Some(ends) {
+                let moved = d.along(design, ends, rule.keep, roles.get(role), at, reference)
+                roles.set(role, moved)
+            }
+        }
+        d.realias(design, mut roles)
+    }
+    for role in order {
+        if d.is_own(role) { continue }
+        let c = roles.get(role)
+        let ends: Option<(Ends, Keep)> = .None
+        let floor = match sources[role.at()] {
+            .Literal { rule, .. } => {
+                let .Some(floor) = rule.floor else { continue }
+                if rule.contrast is .Some(held) { ends = .Some((held, rule.keep)) }
+                floor
+            }
+            .Floored { role: from, alpha, floor } => {
+                if away {
+                    let base = roles.get(from)
+                    c = base.with_alpha(alpha ?? base.alpha)
+                }
+                floor
+            }
+            _ => continue
+        }
+        let start = if !away { c } else if ends is .Some(held) { d.along(design, held.0, held.1, c, at, reference) } else { Colour { srgb: d.solve_on(design, role, c.srgb, c.alpha, floor, roles)?, ..c } }
+        let solved = d.refloor(design, role, start, floor, roles)?
+        roles.set(role, Colour { srgb: solved, ..start })
+        d.realias(design, mut roles)
+    }
+    roles
+}
+/// Between the design's colour and its colour at the lowest or the highest contrast.
+priv fn Derivation.along(d: Derivation, design: Design, ends: Ends, keep: Keep, middle: Colour, at: f64, reference: f64) -> Colour needs { sys.maths.C64 } {
+    if at < reference {
+        blend(Colour { srgb: d.keep(design, ends.soft.srgb, keep), ..ends.soft }, middle, at / reference)
+    } else {
+        blend(middle, Colour { srgb: d.keep(design, ends.strong.srgb, keep), ..ends.strong }, (at - reference) / (1.0 - reference))
+    }
+}
+/// Gives every role that is another role's colour that colour again.
+priv fn Derivation.realias(d: Derivation, design: Design, mut roles: ColourRoles) {
+    for role in design.order[d.mode] {
+        if d.is_own(role) { continue }
+        if design.sources[d.mode][role.at()] is .Role { role: from, alpha } {
+            let c = roles.get(from)
+            roles.set(role, c.with_alpha(alpha ?? c.alpha))
+        }
+    }
+}
+/// The alpha at which `ink` is drawn when it is `role`'s colour, itself or through other roles.
+priv fn Derivation.drawn_as(d: Derivation, design: Design, ink: ColourRole, role: ColourRole, alpha: f32) -> Option<f32> {
+    let at = ink
+    let own: Option<f32> = .None
+    while at != role {
+        let .Role { role: from, alpha: given } = design.sources[d.mode][at.at()] else { return .None }
+        if own is .None { own = given }
+        at = from
+    }
+    .Some(own ?? alpha)
+}
+
+priv struct Drawn { alpha: f32, floor: f64, ground: Ground, bands: Vec<Colour> }
+
+/// `start` until it reaches its floor and those of every text drawn in it, on each ground it is drawn on.
+priv fn Derivation.refloor(mut d: Derivation, design: Design, role: ColourRole, start: Colour, floor: Floor, roles: ColourRoles) -> Srgb8 needs { sys.maths.C64 } fails { ThemeError } {
+    if floor.on is .Role(on) {
+        let target = d.under(design, role, on, roles.get(on))
+        let below = target.encoded()
+        return d.reach_one(role, start.srgb, start.alpha, floor, [Span { low: below, high: below }], target.oklch().l < start.srgb.oklch().l, .Role(on))
+    }
+    let text = design.gate.text
+    let drawn: Vec<Drawn> = [Drawn { alpha: start.alpha, floor: text, ground: Ground.PANEL, bands: [] }]
+    for p in design.gate.pairings {
+        if !p.text { continue }
+        let .Role(ink) = p.ink else { continue }
+        let .Some(alpha) = d.drawn_as(design, ink, role, start.alpha) else { continue }
+        let least = text
+        for item in design.gate.pending { if item.0 == p.name { least = item.1; break } }
+        for laid in p.on { drawn.push(Drawn { alpha: alpha * p.opacity, floor: least, ground: laid.ground, bands: laid.colours(roles) }) }
+    }
+    let grounds = Grounds.of(design.gate, roles)
+    let layers: Vec<[Span; 3]> = []
+    for item in drawn { layers.push(grounds.at(item.ground)?.under(item.bands).every) }
+    d.reach(start.srgb, 1.0, d.inputs.mode is .Dark, .FloorUnreachable { role, ratio: text.to_f32(), on: .EveryPanel }) { c =>
+        let least = std.f64.MAX
+        for i in 0..drawn.len() { least = least.min(worst(layers[i], Colour { srgb: c, alpha: drawn[i].alpha }) / drawn[i].floor) }
+        least
+    }
+}
+
+pub fn position(contrast: f32, range: (f64, f64)) -> f64 {
+    if range.1 > range.0 { ((contrast.to_f64() - range.0) / (range.1 - range.0)).clamp(0.0, 1.0) } else { 1.0 }
+}
+
+/// The nearest colour of the same hue and chroma whose contrast reaches `ratio`, first towards the light or the dark
+/// end and then towards the other; `.None` when neither end reaches it.
+pub fn solve_in(start: Srgb8, ratio: f64, lighter: bool, steps: u32, contrast: Srgb8 -> f64) -> Option<Srgb8> needs { sys.maths.C64 } {
+    if contrast(start) >= ratio { return .Some(start) }
+    let lch = start.oklch()
+    for up in [lighter, !lighter] {
+        let short = lch.l
+        let enough: f64 = if up { 1.0 } else { 0.0 }
+        if contrast(Oklch { l: enough, ..lch }.srgb()) < ratio { continue }
+        for _ in 0..steps {
+            let middle = (short + enough) / 2.0
+            if contrast(Oklch { l: middle, ..lch }.srgb()) >= ratio { enough = middle } else { short = middle }
+        }
+        return .Some(Oklch { l: enough, ..lch }.srgb())
+    }
+    .None
+}
+/// Few steps, because marks are solved for every colour of every chart.
+pub fn solve_mark(start: Srgb8, against: [Span], ratio: f64, lighter: bool) -> Option<Srgb8> needs { sys.maths.C64 } {
+    solve_in(start, ratio, lighter, 12) { c => worst(against, Colour.opaque(c)) }
+}

@@ -1,0 +1,104 @@
+/// What the user sets on top of a theme: how clear the glass is, how round the corners, how fast the charts.
+namespace draw.style
+
+@derive(Copy, Eq, Hash)
+pub enum ChartMotion { Snappy, Smooth, Cinematic }
+
+@derive(Copy, Eq)
+pub struct Appearance {
+    pub glass: f32
+    pub chrome_glass: f32
+    /// Per cent, in the order of `FloatingSurface`.
+    pub opacity: [u8; 4]
+    pub corners: Corners
+    pub panels: PanelStyle
+    pub backdrop: BackdropStyle
+    pub pattern: Pattern
+    pub chart_motion: ChartMotion
+    pub smooth_numbers: bool
+    pub raw_recorded: bool
+    pub centred: bool
+    pub saturation: f32
+}
+pub const Appearance.OPACITY_MIN: u8 = 50
+pub const Appearance.OPACITY_MAX: u8 = 100
+pub const Appearance.SATURATION_MIN: f32 = 0.5f32
+pub const Appearance.SATURATION_MAX: f32 = 2.0f32
+
+pub fn Appearance.of(style: ThemeStyle, chart_motion: ChartMotion) -> Appearance {
+    Appearance {
+        glass: style.glass, chrome_glass: chrome_follows(style.glass), opacity: FLOATING_OPACITY, corners: style.corners, panels: style.panels, backdrop: style.backdrop, pattern: style.pattern,
+        chart_motion, smooth_numbers: true, raw_recorded: false, centred: true, saturation: 1.0,
+    }
+}
+/// The bars' glass at the same place of its range as the panels' glass in theirs.
+priv fn chrome_follows(glass: f32) -> f32 {
+    let (g, c) = (GLASS_SETTING, CHROME_GLASS_SETTING)
+    if glass <= g.reference { c.min + (glass - g.min) * (c.reference - c.min) / (g.reference - g.min) } else { c.reference + (glass - g.reference) * (c.max - c.reference) / (g.max - g.reference) }
+}
+priv fn within(value: f32, reference: f32, low: f32, high: f32) -> f32 { if value.is_nan() { reference } else { value.clamp(low, high) } }
+/// Every setting inside its range.
+pub fn Appearance.within(a: Appearance) -> Appearance {
+    let opacity = a.opacity
+    for i in 0..4 { opacity[i] = opacity[i].clamp(Appearance.OPACITY_MIN, Appearance.OPACITY_MAX) }
+    Appearance {
+        glass: within(a.glass, GLASS_SETTING.reference, GLASS_SETTING.min, GLASS_SETTING.max),
+        chrome_glass: within(a.chrome_glass, CHROME_GLASS_SETTING.reference, CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max),
+        opacity, corners: a.corners.within(), saturation: within(a.saturation, 1.0, Appearance.SATURATION_MIN, Appearance.SATURATION_MAX), ..a
+    }
+}
+pub fn Appearance.motions(a: Appearance, base: Motions) -> Motions {
+    Motions.from_roles { role =>
+        let motion = base.get(role)
+        if CHART_MOTION_SETTING.roles.contains(role) { Motion { duration_ms: CHART_MOTION_SETTING.ms(a.chart_motion, motion.duration_ms), ..motion } } else { motion }
+    }
+}
+pub fn Appearance.followers(a: Appearance, base: Followers) -> Followers { base.timed { ms => CHART_MOTION_SETTING.ms(a.chart_motion, ms) } }
+pub fn Appearance.blurs(a: Appearance, design: Design, base: Blurs) -> Blurs {
+    Blurs.from_roles { role =>
+        let blur = base.get(role)
+        for surface in GlassSurface.ALL {
+            if design.glass[surface.at()].blur == role && glass_setting(a, surface) is .Some(set) { return set.0.blur(blur, set.1) }
+        }
+        blur
+    }
+}
+pub fn Appearance.same_glass(a: Appearance, other: Appearance) -> bool { a.glass == other.glass && a.chrome_glass == other.chrome_glass }
+
+/// The range of a glass setting and the surfaces that follow it.
+@derive(Eq)
+pub struct GlassSetting { pub reference: f32, pub min: f32, pub max: f32, pub blur_offset: f32, pub surfaces: Vec<GlassSurface> }
+priv fn GlassSetting.alpha(setting: GlassSetting, design: f32, value: f32) -> f32 {
+    if value >= setting.max { 1.0 } else if value <= setting.reference { design * (value / setting.reference) } else { design + (1.0 - design) * ((value - setting.reference) / (setting.max - setting.reference)) }
+}
+priv fn GlassSetting.blur(setting: GlassSetting, design: f32, value: f32) -> f32 {
+    if value >= setting.max { return 0.0 }
+    design * ((setting.blur_offset + (setting.max - value)) / (setting.blur_offset + (setting.max - setting.reference)))
+}
+/// The setting a surface follows, and what the user set it to.
+priv fn glass_setting(a: Appearance, surface: GlassSurface) -> Option<(GlassSetting, f32)> {
+    if GLASS_SETTING.surfaces.contains(surface) { return .Some((GLASS_SETTING, a.glass)) }
+    if CHROME_GLASS_SETTING.surfaces.contains(surface) { return .Some((CHROME_GLASS_SETTING, a.chrome_glass)) }
+    .None
+}
+
+@derive(Eq)
+pub struct ChartMotionSetting { pub snappy_ms: u32, pub smooth_ms: u32, pub cinematic_ms: u32, pub roles: Vec<MotionRole> }
+priv fn ChartMotionSetting.ms(setting: ChartMotionSetting, choice: ChartMotion, ms: u32) -> u32 {
+    let feel = match choice { .Snappy => setting.snappy_ms, .Smooth => return ms, .Cinematic => setting.cinematic_ms }
+    let smooth = setting.smooth_ms.to_u64()
+    ((ms.to_u64() * feel.to_u64() + smooth / 2) / smooth).min(std.u32.MAX.to_u64()).to_u32()
+}
+
+/// The theme's colours with the tints of every glass as clear as the settings ask.
+priv fn glazed(design: Design, colours: ColourRoles, tints: [[f32; 2]; 4], a: Appearance) -> ColourRoles {
+    let out = colours
+    for surface in GlassSurface.ALL {
+        let .Some(set) = glass_setting(a, surface) else { continue }
+        let i = surface.at()
+        let (tint, flat) = design.gate.glass[i]
+        out.set(tint, out.get(tint).with_alpha(set.0.alpha(tints[i][0], set.1)))
+        out.set(flat, out.get(flat).with_alpha(set.0.alpha(tints[i][1], set.1)))
+    }
+    out
+}

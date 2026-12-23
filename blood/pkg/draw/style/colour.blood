@@ -1,0 +1,238 @@
+/// Colours as the design stores, measures and mixes them. The sums run in f64 with the C runtime's
+/// powers and roots, so every colour a theme works out keeps its bits.
+namespace draw.style
+
+@derive(Copy, Eq, Hash)
+pub struct Srgb8 { pub r: u8, pub g: u8, pub b: u8 }
+
+/// A colour and how much of it covers what lies below, from 0 to 1.
+@derive(Copy, Eq)
+pub struct Colour { pub srgb: Srgb8, pub alpha: f32 }
+pub const Colour.TRANSPARENT: Colour = Colour { srgb: Srgb8 { r: 0, g: 0, b: 0 }, alpha: 0.0f32 }
+
+/// The text is not a colour written as `#rrggbb`.
+@derive(Copy, Eq)
+pub struct NotAColour {}
+
+pub fn Srgb8.from_hex(text: str) -> Srgb8 fails { NotAColour } {
+    let digits: view str = if text.starts_with("#") { text[1..] } else { text[..] }
+    if digits.len() != 6 { fail NotAColour {} }
+    let value: u32 = 0
+    for i in 0..6 {
+        let .Some(digit) = hex_digit(digits.byte(i)) else { fail NotAColour {} }
+        value = value * 16 + digit
+    }
+    Srgb8 { r: (value >> 16).to_u8(), g: (value >> 8).to_u8(), b: value.to_u8() }
+}
+priv fn hex_digit(byte: u8) -> Option<u32> {
+    if byte >= '0' && byte <= '9' { return .Some((byte - '0').to_u32()) }
+    if byte >= 'a' && byte <= 'f' { return .Some((byte - 'a').to_u32() + 10) }
+    if byte >= 'A' && byte <= 'F' { return .Some((byte - 'A').to_u32() + 10) }
+    .None
+}
+pub fn Srgb8.to_hex(srgb: Srgb8) -> str {
+    let digits = "0123456789abcdef"
+    let out: Vec<u8> = ['#']
+    for byte in [srgb.r, srgb.g, srgb.b] {
+        out.push(digits.byte((byte >> 4).to_u64()))
+        out.push(digits.byte((byte & 15).to_u64()))
+    }
+    std.text.from_utf8(move out) ?? ""
+}
+pub fn Srgb8.mixed(srgb: Srgb8, other: Srgb8, amount: f32) -> Srgb8 needs { sys.maths.C64 } {
+    let lab = srgb.oklab().mix(other.oklab(), amount.clamp(0.0, 1.0).to_f64())
+    quantise(within_unit(lab.linear()))
+}
+/// Whether the colour reads as a grey, which has no hue to follow.
+pub fn Srgb8.is_neutral(srgb: Srgb8) -> bool needs { sys.maths.C64 } { srgb.oklch().c < NEUTRAL_CHROMA_MIN }
+pub fn Srgb8.with_hue_of(srgb: Srgb8, other: Srgb8) -> Srgb8 needs { sys.maths.C64 } {
+    if other.is_neutral() { return srgb }
+    Oklch { h: other.oklch().h, ..srgb.oklch() }.srgb()
+}
+/// The same lightness and hue with `scale` times the chroma, or as much of it as sRGB can show.
+pub fn Srgb8.with_chroma(srgb: Srgb8, scale: f32) -> Srgb8 needs { sys.maths.C64 } {
+    if scale == 1.0 { return srgb }
+    let lch = srgb.oklch()
+    let wanted = lch.c * scale.max(0.0).to_f64()
+    if is_shown(Oklch { c: wanted, ..lch }) { return Oklch { c: wanted, ..lch }.srgb() }
+    let low: f64 = if wanted > lch.c { lch.c } else { 0.0 }
+    let high = wanted
+    for _ in 0..24 {
+        let middle = (low + high) / 2.0
+        if is_shown(Oklch { c: middle, ..lch }) { low = middle } else { high = middle }
+    }
+    Oklch { c: low, ..lch }.srgb()
+}
+priv fn is_shown(lch: Oklch) -> bool needs { sys.maths.C64 } {
+    let linear = lch.lab().linear()
+    for v in linear { if !(v >= -1e-4 && v <= 1.0 + 1e-4) { return false } }
+    true
+}
+pub fn Srgb8.linear(srgb: Srgb8) -> [f32; 3] needs { sys.maths.C64 } {
+    let [r, g, b] = srgb.linear64()
+    [r.to_f32(), g.to_f32(), b.to_f32()]
+}
+/// The channels from 0 to 1, still encoded.
+pub fn Srgb8.encoded(srgb: Srgb8) -> [f64; 3] { [srgb.r.to_f64() / 255.0, srgb.g.to_f64() / 255.0, srgb.b.to_f64() / 255.0] }
+pub fn Srgb8.linear64(srgb: Srgb8) -> [f64; 3] needs { sys.maths.C64 } { decoded(srgb.encoded()) }
+pub fn Srgb8.oklab(srgb: Srgb8) -> Oklab needs { sys.maths.C64 } { Oklab.from_linear(srgb.linear64()) }
+pub fn Srgb8.oklch(srgb: Srgb8) -> Oklch needs { sys.maths.C64 } { srgb.oklab().lch() }
+
+pub fn Colour.opaque(srgb: Srgb8) -> Colour { Colour { srgb, alpha: 1.0 } }
+pub fn Colour.with_alpha(colour: Colour, alpha: f32) -> Colour { Colour { alpha, ..colour } }
+pub fn Colour.linear(colour: Colour) -> [f32; 3] needs { sys.maths.C64 } { colour.srgb.linear() }
+pub fn Colour.mixed(colour: Colour, to: Colour, amount: f32) -> Colour {
+    if amount <= 0.0 { colour } else if amount >= 1.0 { to } else { blend(colour, to, amount.to_f64()) }
+}
+/// This colour laid over `bottom`.
+pub fn Colour.over(colour: Colour, bottom: Colour) -> Colour {
+    let (a, b) = (colour.alpha.to_f64(), bottom.alpha.to_f64())
+    let alpha = a + b * (1.0 - a)
+    if alpha <= 0.0 { return colour.with_alpha(0.0) }
+    let (top, under) = (colour.srgb.encoded(), bottom.srgb.encoded())
+    let srgb = stored({ i => (top[i] * a + under[i] * b * (1.0 - a)) / alpha })
+    Colour { srgb, alpha: alpha.to_f32() }
+}
+pub fn Colour.oklab(colour: Colour) -> [f32; 3] needs { sys.maths.C64 } {
+    let [r, g, b] = colour.linear()
+    let lab = Oklab.from_linear([r.to_f64(), g.to_f64(), b.to_f64()])
+    [lab.l.to_f32(), lab.a.to_f32(), lab.b.to_f32()]
+}
+pub fn Colour.from_oklab(lab: Oklab, alpha: f32) -> Colour needs { sys.maths.C64 } { Colour { srgb: quantise(within_unit(lab.linear())), alpha } }
+
+/// Three encoded channels from 0 to 1 as bytes.
+priv fn stored(channel: u64 -> f64) -> Srgb8 {
+    let bytes = each({ i => (channel(i) * 255.0).round().clamp(0.0, 255.0) })
+    Srgb8 { r: bytes[0].to_u8(), g: bytes[1].to_u8(), b: bytes[2].to_u8() }
+}
+@inline
+pub fn each(channel: u64 -> f64) -> [f64; 3] { [channel(0), channel(1), channel(2)] }
+
+/// `t` of the way from one colour to another, each weighed by how much it covers.
+pub fn blend(from: Colour, to: Colour, t: f64) -> Colour {
+    let (a, b) = (from.alpha.to_f64(), to.alpha.to_f64())
+    let alpha = a + (b - a) * t
+    if alpha <= 0.0 { return Colour { srgb: to.srgb, alpha: 0.0 } }
+    let (x, y) = (from.srgb.encoded(), to.srgb.encoded())
+    let srgb = stored({ i => (x[i] * a * (1.0 - t) + y[i] * b * t) / alpha })
+    Colour { srgb, alpha: alpha.to_f32() }
+}
+
+pub const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722]
+
+pub fn decode(v: f64) -> f64 needs { sys.maths.C64 } { if v <= 0.04045 { v / 12.92 } else { sys.maths.C64.pow((v + 0.055) / 1.055, 2.4) } }
+pub fn encode(v: f64) -> f64 needs { sys.maths.C64 } {
+    let v = v.clamp(0.0, 1.0)
+    if v <= 0.0031308 { 12.92 * v } else { 1.055 * sys.maths.C64.pow(v, 1.0 / 2.4) - 0.055 }
+}
+pub fn decoded(rgb: [f64; 3]) -> [f64; 3] needs { sys.maths.C64 } { [decode(rgb[0]), decode(rgb[1]), decode(rgb[2])] }
+pub fn encoded(rgb: [f64; 3]) -> [f64; 3] needs { sys.maths.C64 } { [encode(rgb[0]), encode(rgb[1]), encode(rgb[2])] }
+pub fn within_unit(rgb: [f64; 3]) -> [f64; 3] { each({ i => rgb[i].clamp(0.0, 1.0) }) }
+/// Linear light as the nearest stored colour.
+pub fn quantise(linear: [f64; 3]) -> Srgb8 needs { sys.maths.C64 } {
+    let [r, g, b] = encoded(linear)
+    Srgb8 { r: (r * 255.0).round().to_u8(), g: (g * 255.0).round().to_u8(), b: (b * 255.0).round().to_u8() }
+}
+
+/// An alpha as the byte that is drawn.
+pub fn pack_alpha(alpha: f32) -> u8 { (alpha.clamp(0.0, 1.0) * 255.0).round().to_u8() }
+/// The alpha that is really drawn.
+pub fn packed_alpha(alpha: f32) -> f64 { pack_alpha(alpha).to_f64() / 255.0 }
+
+pub fn luminance_encoded(rgb: [f64; 3]) -> f64 needs { sys.maths.C64 } { luminance_linear(decoded(rgb)) }
+@inline
+pub fn luminance_linear(rgb: [f64; 3]) -> f64 { LUMA[0] * rgb[0] + LUMA[1] * rgb[1] + LUMA[2] * rgb[2] }
+pub fn ratio_encoded(a: [f64; 3], b: [f64; 3]) -> f64 needs { sys.maths.C64 } {
+    let (x, y) = (luminance_encoded(a), luminance_encoded(b))
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+pub fn relative_luminance(colour: Srgb8) -> f32 needs { sys.maths.C64 } { luminance_encoded(colour.encoded()).to_f32() }
+pub fn contrast_ratio(a: Srgb8, b: Srgb8) -> f32 needs { sys.maths.C64 } { ratio_encoded(a.encoded(), b.encoded()).to_f32() }
+/// The contrast a mark, and a text, needs against its ground.
+pub fn mark_floor() -> f32 { GATE.marks.to_f32() }
+pub fn text_floor() -> f32 { GATE.text.to_f32() }
+
+pub fn over_encoded(top: [f64; 3], alpha: f64, bottom: [f64; 3]) -> [f64; 3] { each({ i => top[i] * alpha + bottom[i] * (1.0 - alpha) }) }
+pub fn saturation_rows(s: f64) -> [[f64; 3]; 3] {
+    [each({ i => saturation_at(0, i, s) }), each({ i => saturation_at(1, i, s) }), each({ i => saturation_at(2, i, s) })]
+}
+priv fn saturation_at(row: u64, column: u64, s: f64) -> f64 { LUMA[column] * (1.0 - s) + (if row == column { s } else { 0.0 }) }
+pub fn saturate(rgb: [f64; 3], amount: f64) -> [f64; 3] {
+    let rows = saturation_rows(amount)
+    each({ i => (rows[i][0] * rgb[0] + rows[i][1] * rgb[1] + rows[i][2] * rgb[2]).clamp(0.0, 1.0) })
+}
+
+/// Björn Ottosson's Oklab, in which equal steps look equal.
+@derive(Copy, Eq)
+pub struct Oklab { pub l: f64, pub a: f64, pub b: f64 }
+/// The same as lightness, chroma and hue in degrees.
+@derive(Copy, Eq)
+pub struct Oklch { pub l: f64, pub c: f64, pub h: f64 }
+
+pub fn Oklab.from_linear(rgb: [f64; 3]) -> Oklab needs { sys.maths.C64 } {
+    let [r, g, b] = rgb
+    let l = sys.maths.C64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = sys.maths.C64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = sys.maths.C64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    Oklab {
+        l: 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+        a: 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+        b: 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+    }
+}
+pub fn Oklab.linear(lab: Oklab) -> [f64; 3] {
+    let l = sys.maths.powi_f64(lab.l + 0.3963377774 * lab.a + 0.2158037573 * lab.b, 3)
+    let m = sys.maths.powi_f64(lab.l - 0.1055613458 * lab.a - 0.0638541728 * lab.b, 3)
+    let s = sys.maths.powi_f64(lab.l - 0.0894841775 * lab.a - 1.291485548 * lab.b, 3)
+    [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+    ]
+}
+pub fn Oklab.lch(lab: Oklab) -> Oklch needs { sys.maths.C64 } {
+    let degrees = sys.maths.C64.atan2(lab.b, lab.a) * (180.0 / std.f64.PI)
+    Oklch { l: lab.l, c: sys.maths.C64.hypot(lab.a, lab.b), h: degrees.rem_euclid(360.0) }
+}
+pub fn Oklab.mix(lab: Oklab, other: Oklab, amount: f64) -> Oklab {
+    Oklab { l: lab.l + (other.l - lab.l) * amount, a: lab.a + (other.a - lab.a) * amount, b: lab.b + (other.b - lab.b) * amount }
+}
+pub fn Oklab.distance(lab: Oklab, other: Oklab) -> f64 needs { sys.maths.C64 } {
+    let plane = sys.maths.C64.hypot(lab.l - other.l, lab.a - other.a)
+    sys.maths.C64.hypot(plane, lab.b - other.b)
+}
+pub fn Oklch.lab(lch: Oklch) -> Oklab needs { sys.maths.C64 } {
+    let h = lch.h * (std.f64.PI / 180.0)
+    Oklab { l: lch.l, a: lch.c * sys.maths.C64.cos(h), b: lch.c * sys.maths.C64.sin(h) }
+}
+pub fn Oklch.srgb(lch: Oklch) -> Srgb8 needs { sys.maths.C64 } { quantise(within_unit(lch.lab().linear())) }
+
+/// Hue, saturation and value from 0 to 1, as the colour picker shows them.
+@derive(Copy, Eq)
+pub struct Hsv { pub h: f32, pub s: f32, pub v: f32 }
+pub const Hsv.SECTORS: f32 = 6.0f32
+
+pub fn Hsv.of(srgb: Srgb8) -> Hsv {
+    let (r, g, b) = (srgb.r.to_f32() / 255.0, srgb.g.to_f32() / 255.0, srgb.b.to_f32() / 255.0)
+    let most = r.max(g).max(b)
+    let delta = most - r.min(g).min(b)
+    let sector: f32 = if delta == 0.0 { 0.0 } else if most == r { ((g - b) / delta).rem_euclid(Hsv.SECTORS) } else if most == g { (b - r) / delta + 2.0 } else { (r - g) / delta + 4.0 }
+    Hsv { h: sector / Hsv.SECTORS, s: if most == 0.0 { 0.0 } else { delta / most }, v: most }
+}
+pub fn Hsv.srgb(hsv: Hsv) -> Srgb8 {
+    let h = hsv.h.rem_euclid(1.0) * Hsv.SECTORS
+    let (s, v) = (hsv.s.clamp(0.0, 1.0), hsv.v.clamp(0.0, 1.0))
+    let c = v * s
+    let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs())
+    let (r, g, b): (f32, f32, f32) = match h.to_u32() {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    }
+    let m = v - c
+    Srgb8 { r: hsv_byte(r + m), g: hsv_byte(g + m), b: hsv_byte(b + m) }
+}
+priv fn hsv_byte(channel: f32) -> u8 { (channel * 255.0).round().clamp(0.0, 255.0).to_u8() }
