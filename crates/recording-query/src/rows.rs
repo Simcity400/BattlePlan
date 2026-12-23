@@ -4,7 +4,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use replay_columnar::store::Value;
 use replay_frame::frame::{DecodedFrame, Metrics, OperandStatus, Rowset, SharedView, TableView, Tables, not_selected};
-use crate::columns::{check_table_field, rows_of_fields, value_field};
+use crate::columns::{Unsayable, check_table_field, rows_of_fields, value_field};
 use replay_frame::rows::{Field as RowField, TableSchema};
 
 use crate::batch::{Ctx, Needs, Placed, has_values, plane};
@@ -14,6 +14,7 @@ use crate::{At, Field, Kind, Refusal, RunId, Standing, TableId};
 #[derive(Clone, Debug)]
 pub struct HourRows {
     frame: DecodedFrame,
+    failed: [bool; replay_frame::rows::TABLE_COUNT],
 }
 
 impl HourRows {
@@ -25,6 +26,12 @@ impl HourRows {
         self.frame
     }
 
+    pub fn failure(&self, table: replay_frame::rows::TableId) -> Option<&str> {
+        match &*self.frame.tables[table.index()] {
+            TableView::Unavailable { reason } if self.failed[table.index()] => Some(reason),
+            _ => None,
+        }
+    }
 }
 
 impl Tables for HourRows {
@@ -165,6 +172,23 @@ fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: 
     })
 }
 
+pub(crate) struct Made {
+    view: TableView,
+    failed: bool,
+}
+
+impl From<TableView> for Made {
+    fn from(view: TableView) -> Self {
+        Self { view, failed: false }
+    }
+}
+
+impl From<io::Error> for Made {
+    fn from(error: io::Error) -> Self {
+        Self { view: TableView::Unavailable { reason: error.to_string() }, failed: Unsayable::of(&error).is_none() }
+    }
+}
+
 fn table_view(
     ctx: &Ctx<'_>,
     at: &At,
@@ -172,11 +196,11 @@ fn table_view(
     planned: &Planned,
     planes: &[Result<Arc<Plane>, Refusal>],
     since: Option<crate::Hour>,
-) -> Result<Option<TableView>, Refusal> {
+) -> Result<Option<Made>, Refusal> {
     Ok(Some(match &planned.standing {
-        Err(reason) => TableView::Unavailable { reason: reason.clone() },
-        Ok(Standing::Unavailable(reason) | Standing::Withheld(reason)) => TableView::Unavailable { reason: reason.to_string() },
-        Ok(Standing::NotRecorded(_)) => TableView::NotRecorded { mode: planned.capture },
+        Err(reason) => TableView::Unavailable { reason: reason.clone() }.into(),
+        Ok(Standing::Unavailable(reason) | Standing::Withheld(reason)) => TableView::Unavailable { reason: reason.to_string() }.into(),
+        Ok(Standing::NotRecorded(_)) => TableView::NotRecorded { mode: planned.capture }.into(),
         Ok(standing) if planned.log => {
             let (_, info) = ctx.table(run, planned.table)?;
             crate::logs::view(ctx, at, planned.table, planned.recorded, &info.kinds, standing)?
@@ -201,7 +225,7 @@ fn table_view(
                 return Ok(None);
             }
             let keys = ctx.keys(run, planned.table)?;
-            view(planned, &keys, &alive, &columns, read.as_deref(), standing).unwrap_or_else(|error| TableView::Unavailable { reason: error.to_string() })
+            view(planned, &keys, &alive, &columns, read.as_deref(), standing).map_or_else(Made::from, Made::from)
         }
     }))
 }
@@ -219,22 +243,23 @@ pub(crate) fn answer(
         prev <= at.hour && ctx.place(&At { hour: prev, ..*at }).ok().is_some_and(|before| before.stretch.run == run)
     });
     let mut views: [SharedView; replay_frame::rows::TABLE_COUNT] = std::array::from_fn(|_| not_selected());
-    let build_one = |planned: &Planned| -> Result<(usize, Option<SharedView>), Refusal> {
-        let made = match table_view(ctx, at, run, planned, planes, same_run_since) {
+    let mut failures = [false; replay_frame::rows::TABLE_COUNT];
+    let build_one = |planned: &Planned| -> Result<(usize, Option<(SharedView, bool)>), Refusal> {
+        let Made { view, failed } = match table_view(ctx, at, run, planned, planes, same_run_since) {
             Ok(Some(made)) => made,
             Ok(None) => return Ok((planned.recorded.index(), None)),
-            Err(Refusal::Refused { name, detail }) => TableView::Unavailable { reason: format!("{name}: {detail}") },
+            Err(Refusal::Refused { name, detail }) => Made { view: TableView::Unavailable { reason: format!("{name}: {detail}") }, failed: true },
             Err(refusal) => return Err(refusal),
         };
-        let complete = matches!(made, TableView::Complete(_));
-        let mut shared = SharedView::from(made);
+        let complete = matches!(view, TableView::Complete(_));
+        let mut shared = SharedView::from(view);
         if complete {
             let sampled = ctx.table(run, planned.table).ok().and_then(|(_, info)| crate::reads::last_read(ctx, run, info, at.hour, placed.readings_from()));
             shared = shared.with_sampled_at(sampled);
         }
-        Ok((planned.recorded.index(), Some(shared)))
+        Ok((planned.recorded.index(), Some((shared, failed))))
     };
-    let built: Vec<Result<(usize, Option<SharedView>), Refusal>> = if ctx.inner.threads.spread(tables.len(), 6) {
+    let built: Vec<Result<(usize, Option<(SharedView, bool)>), Refusal>> = if ctx.inner.threads.spread(tables.len(), 6) {
         ctx.inner.threads.run(|| {
             tables
                 .par_iter()
@@ -247,9 +272,10 @@ pub(crate) fn answer(
     };
     for item in built {
         let (index, made) = item?;
-        if let Some(shared) = made {
+        if let Some((shared, failed)) = made {
             views[index] = shared;
+            failures[index] = failed;
         }
     }
-    Ok(HourRows { frame: DecodedFrame { branch: placed.line.branch, hour: at.hour, tables: views, metrics: Metrics::default() } })
+    Ok(HourRows { frame: DecodedFrame { branch: placed.line.branch, hour: at.hour, tables: views, metrics: Metrics::default() }, failed: failures })
 }

@@ -190,7 +190,7 @@ enum RefreshOutcome {
     Kept(Views),
 }
 
-fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, already_cached: Option<BTreeSet<String>>, lacking: Option<Lacking>, primary: Option<Arc<RecordingSource>>) -> CacheBuildOptions {
+fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, already_cached: BTreeSet<String>, lacking: Option<Lacking>, primary: Option<Arc<RecordingSource>>) -> CacheBuildOptions {
     CacheBuildOptions {
         wanted_groups,
         codec: Some(Codec::Lz4),
@@ -247,25 +247,28 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<Arc<Recorde
     };
     let primary = opened.and_then(|opened| opened.reader().primary_file()).filter(|primary| primary.recording_file().revision() == src.revision());
     let lacking = facts.definitions.lacking();
-    let already = match lacking {
-        None => complete,
-        Some(lacking) => local_cache::cached_groups_on_disk_in(&root, src, &[lacking]),
-    };
+    let mut already = complete;
+    let mut kept = lacking.map(|lacking| local_cache::kept_without(&root, src, &lacking)).unwrap_or_default();
+    kept.sort_by_cached_key(|(_, groups)| (!control.demand.awaits(groups), std::cmp::Reverse(groups.len())));
+    kept.retain(|(_, groups)| groups.iter().fold(false, |new, group| already.insert(group.clone()) || new));
     if wanted.is_subset(&already) {
         return Ok(RefreshOutcome::Ready(lacking.into_iter().collect()));
     }
-    let options = cache_options_from(control, wanted, Some(already), lacking, primary);
+    if let Some(show) = &control.on_shard_ready {
+        kept.into_iter().for_each(|(path, groups)| show(path, groups));
+    }
+    let options = cache_options_from(control, wanted, already, lacking, primary);
     let result = rebuild::build_groups_to_cache(src, &facts, &options);
     src.clear_bundle_cache();
     recording_format::codec::release_encoder();
     engine_allocation::collect();
     match result {
-        Ok(report) => {
+        Ok(unsettled) => {
             check_cancelled(control.cancel.as_deref())?;
             if !source.still_same(path) {
                 return Ok(RefreshOutcome::Kept(Views::NotUpdated(CHANGED_WHILE_UPDATING.to_owned())));
             }
-            Ok(RefreshOutcome::Ready(lacking.into_iter().chain(report.unsettled).collect()))
+            Ok(RefreshOutcome::Ready(lacking.into_iter().chain(unsettled).collect()))
         }
         Err(error) if is_cancelled(&error) => Err(error),
         Err(error) => Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),

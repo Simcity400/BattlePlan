@@ -477,18 +477,18 @@ fn prewarm_analytics(
                     let wanted_w = wanted.clone();
                     scope.spawn(move || {
                         if pass == 0 {
-                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver(&win_asks, &wanted_w))
+                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver_ahead(&win_asks, &wanted_w))
                         } else {
-                            live_w.deliver(&win_asks, &wanted_w)
+                            live_w.deliver_ahead(&win_asks, &wanted_w)
                         }
                     })
                 });
                 let tbl_out = if tbl_asks.is_empty() {
                     Vec::new()
                 } else if pass == 0 {
-                    dashboard_base::stamps::span("prewarm: tables", || live.deliver(&tbl_asks, &wanted))
+                    dashboard_base::stamps::span("prewarm: tables", || live.deliver_ahead(&tbl_asks, &wanted))
                 } else {
-                    live.deliver(&tbl_asks, &wanted)
+                    live.deliver_ahead(&tbl_asks, &wanted)
                 };
                 let win_out = t_win.and_then(|t| t.join().ok()).unwrap_or_default();
                 for delivery in tbl_out.into_iter().chain(win_out) {
@@ -608,7 +608,7 @@ struct ChromeInputs {
     header: Option<crate::chrome::HeaderShown>,
     grid_height: f32,
     inset: f32,
-    tooltips: Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)>,
+    tooltips: Vec<(widget_core::Tooltip, app_base::chrome_host::CardPlace)>,
     row_choices: Option<crate::arrange::RowChoices>,
     export_choices: Option<crate::arrange::RowChoices>,
     diagnostics: Option<String>,
@@ -1237,7 +1237,6 @@ pub struct Shell {
         app_state::keys::Keymap,
     )>,
     pub(crate) copied: Option<String>,
-    draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: BTreeMap<Role, CountryScope>,
@@ -1274,6 +1273,7 @@ pub struct Shell {
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
     pub(crate) details: crate::details::Host,
+    texts: crate::details::game_text::Texts,
     aircraft: crate::details::aircraft::AircraftPicker,
     battles: crate::details::battle::Battles,
     naval_hover: app_state::details::Reads<game_model::naval_battle::NavalBattleDetail>,
@@ -2225,10 +2225,6 @@ impl Shell {
         if self.look == look || (self.first_frame_drawn && scene_text::Catalogue::system_ready().is_none() && !scene_text::Catalogue::bundles(&look.families)) {
             return;
         }
-        self.draft_refused = match self.app.theme() {
-            app_state::settings::ThemeEditor::Editing { .. } => crate::settings_page::DraftRefused { dark: crate::style::theme(&settings, scene_style::Mode::Dark).err(), light: crate::style::theme(&settings, scene_style::Mode::Light).err() },
-            _ => crate::settings_page::DraftRefused::default(),
-        };
         let grounds = |theme: &app_state::settings::Theme| (theme.style.backdrop.clone(), theme.style.main.as_ref().map(|main| main.backdrop.clone()));
         if grounds(&self.look.theme) != grounds(&look.theme) {
             let clear = About::Fact(BACKDROP_CLEAR.into());
@@ -2421,7 +2417,6 @@ impl Shell {
             map_still: self.map_still.as_ref().map(|held| &held.shown),
             header: header.as_ref(),
             diagnostics: diagnostics.as_deref(),
-            draft_refused: &self.draft_refused,
             detail: self.detail_modal.as_ref(),
             icon_menu: self.icon_menu.as_ref(),
             uses: &self.usage.uses,
@@ -3095,7 +3090,7 @@ impl Shell {
         Some((tip, lines))
     }
 
-    fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)> {
+    fn tooltips(&self) -> Vec<(widget_core::Tooltip, app_base::chrome_host::CardPlace)> {
         self.dashboard
             .tooltips()
             .into_iter()
@@ -3106,9 +3101,11 @@ impl Shell {
                 {
                     tip.rows.extend(crate::details::naval_battle::hover_tooltip_rows(read, key.hours.0));
                 }
-                let anchor = self.points(self.dashboard.scrolled(tip.anchor));
-                let within = self.dashboard.widgets().get(at).map_or(anchor, |w| self.points(self.dashboard.scrolled(w.rect)));
-                (tip, anchor, within)
+                let shown = |rect| self.points(self.dashboard.scrolled(rect));
+                let anchor = shown(tip.anchor);
+                let within = self.dashboard.widgets().get(at).map_or(anchor, |w| shown(w.rect));
+                let place = app_base::chrome_host::CardPlace { anchor, within, hole: tip.hole.map(shown), label: tip.label.map(shown) };
+                (tip, place)
             })
             .collect()
     }
@@ -4523,8 +4520,9 @@ impl Shell {
                 match self.map.battle(chosen, format, move || wake()) {
                     Ok(view) => held.view = Some(view),
                     Err(why) => {
-                        held.failed = matches!(self.app.map().state(), app_state::map::MapView::Failed { .. });
-                        held.note = Some(app_base::map::battle_unavailable(self.app.map().state(), why));
+                        let map = self.app.map().state();
+                        held.failed = matches!(map, app_state::map::MapView::Failed { .. });
+                        held.note = Some(if why == embed::BATTLE_WAITS && !held.failed { crate::details::battle::MAP_WAITS.to_owned() } else { app_base::map::battle_unavailable(map, why) });
                         continue;
                     }
                 }
@@ -5076,6 +5074,10 @@ impl Shell {
             self.due_for("battle motion", 1.0 / 60.0);
             self.redraw = true;
         }
+        if let Some(next) = self.battles.loading(&self.tokens) {
+            self.due_for("battle loading", next);
+            self.redraw = true;
+        }
         for (id, rect) in self.leaders.take_resizes() {
             self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
             self.redraw = true;
@@ -5145,11 +5147,13 @@ impl Shell {
     }
 
     fn reader_windows_pass(&mut self) {
+        self.texts.keep(self.readers.values());
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let branch = branch.id;
-        for job in self.reader_windows.follow(self.app.details()) {
+        for mut job in self.reader_windows.follow(self.app.details()) {
+            job.owner = crate::details::projects::kind(&job.endpoint).map(|_| self.texts.of(&reader));
             let reader = Arc::clone(&reader);
             let (id, ticket, hour) = (job.id, job.ticket, job.hour);
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
@@ -6999,6 +7003,7 @@ impl Shell {
 
     fn rebind_reader_caches(&mut self, role: Role, outgoing: Option<&Arc<Reader>>, new_reader: &Arc<Reader>) {
         let Some(outgoing) = outgoing else { return };
+        self.texts.rebind(outgoing, new_reader);
         let old_weak = Arc::downgrade(outgoing);
         let new_weak = Arc::downgrade(new_reader);
         if let Some((scope, _)) = self.countries.get_mut(&role)

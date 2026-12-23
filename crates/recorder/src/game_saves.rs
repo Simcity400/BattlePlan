@@ -44,7 +44,7 @@ pub(crate) struct SaveProbe<'a> {
 
 impl<'a> SaveProbe<'a> {
     pub(crate) fn open(process: &'a Process) -> Result<Self, String> {
-        let base = crate::game_sites::module_base(process, process.pid)?;
+        let base = process.image_base()?;
         crate::game_sites::locate(&process.path, base)?;
         let memory = ProcessMemory(&process.handle);
         cgame_state::state_transfer_done(&memory, base)?;

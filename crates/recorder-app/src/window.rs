@@ -20,6 +20,7 @@ struct Gpu {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     renderer: egui_wgpu::Renderer,
+    freed: Vec<egui::TextureId>,
 }
 
 impl Gpu {
@@ -49,7 +50,7 @@ impl Gpu {
         let config = wgpu::SurfaceConfiguration { format, present_mode: wgpu::PresentMode::AutoNoVsync, desired_maximum_frame_latency: 1, view_formats: Vec::new(), ..config };
         surface.configure(&device, &config);
         let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
-        Ok(Self { surface, device, queue, config, renderer })
+        Ok(Self { surface, device, queue, config, renderer, freed: Vec::new() })
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -61,21 +62,28 @@ impl Gpu {
         self.surface.configure(&self.device, &self.config);
     }
 
-    fn paint(&mut self, window: &Window, ctx: &egui::Context, mut output: egui::FullOutput, background: egui::Color32) -> bool {
-        for (id, deltas) in &output.textures_delta.set {
+    fn paint(&mut self, window: &Window, ctx: &egui::Context, mut output: egui::FullOutput, background: egui::Color32) {
+        for id in self.freed.drain(..) {
+            self.renderer.free_texture(&id);
+        }
+        for (id, deltas) in output.textures_delta.set.drain() {
             for delta in deltas {
-                self.renderer.update_texture(&self.device, &self.queue, *id, delta);
+                self.renderer.update_texture(&self.device, &self.queue, id, &delta);
             }
         }
-        let freed = std::mem::take(&mut output.textures_delta.free);
-        output.textures_delta.clear();
+        self.freed.extend(output.textures_delta.free.drain());
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                return false;
+                window.request_redraw();
+                return;
             }
-            _ => return false,
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                window.request_redraw();
+                return;
+            }
+            _ => return,
         };
         let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: output.pixels_per_point };
@@ -102,10 +110,6 @@ impl Gpu {
         self.queue.submit(extra.into_iter().chain([encoder.finish()]));
         window.pre_present_notify();
         self.queue.present(frame);
-        for id in &freed {
-            self.renderer.free_texture(id);
-        }
-        true
     }
 }
 
@@ -194,7 +198,7 @@ impl PanelWindow {
             self.gpu.resize(*size);
         }
         let response = self.state.on_window_event(&self.window, event);
-        if response.repaint {
+        if response.repaint && !matches!(event, WindowEvent::RedrawRequested) {
             self.window.request_redraw();
         }
         response.consumed
@@ -203,12 +207,15 @@ impl PanelWindow {
     pub fn access(&mut self, event: egui_winit::accesskit_winit::WindowEvent) {
         use egui_winit::accesskit_winit::WindowEvent as Access;
         match event {
-            Access::InitialTreeRequested => self.window.request_redraw(),
+            Access::InitialTreeRequested => {
+                self.ctx.enable_accesskit();
+                self.window.request_redraw();
+            }
             Access::ActionRequested(request) => {
                 self.state.on_accesskit_action_request(request);
                 self.window.request_redraw();
             }
-            Access::AccessibilityDeactivated => {}
+            Access::AccessibilityDeactivated => self.ctx.disable_accesskit(),
         }
     }
 
@@ -230,12 +237,12 @@ impl PanelWindow {
         let delay = output.viewport_output.get(&egui::ViewportId::ROOT).map(|viewport| viewport.repaint_delay);
         self.state.handle_platform_output(&self.window, output.platform_output.clone());
         let background = self.kit.background();
-        let painted = self.gpu.paint(&self.window, &self.ctx, output, background);
+        self.gpu.paint(&self.window, &self.ctx, output, background);
         let resized = ((used - self.height).abs() >= 1.0).then(|| {
             self.height = used;
             used
         });
-        (out, resized, if painted { delay } else { Some(std::time::Duration::ZERO) })
+        (out, resized, delay)
     }
 
     pub fn place(&self, placement: Option<Placement>) {

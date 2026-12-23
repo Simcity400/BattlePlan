@@ -150,7 +150,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
     let trailing = view.program.trailing(options)?;
     let px = match instance.descriptor.shape {
         Shape::History | Shape::Log => 0,
-        Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
+        Shape::Series | Shape::Table | Shape::Countries(_) => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
     let log = view.program.log().map(|program| views::LogAsk {
         offset: 0,
@@ -208,7 +208,7 @@ fn sides_bound<'a>(time: TimeBind, starts: &'a [bool], campaigns: &'a [bool]) ->
 
 fn side_scope(instance: &Instance, options: &Options) -> Option<Scope> {
     match instance.descriptor.shape {
-        Shape::Table | Shape::Series => None,
+        Shape::Table | Shape::Countries(_) | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
         Shape::Log => {
             if instance.descriptor.name == "production.construction-log" {

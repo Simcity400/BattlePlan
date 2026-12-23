@@ -546,7 +546,7 @@ pub fn lay(paint: &Paint<'_>, size: (f32, f32), tokens: &Tokens, styles: &Family
     let header_hints = pen.hints.len();
     let body = Rect::new(0.0, head.height, w, h);
     pen.hits.push((body, Hit::Body));
-    let clip = pen.b.clip(body);
+    let clip = pen.b.clip(Rect::new(body.x0, body.y0, body.x1, (body.y1 - styles.frame.body_pad_bottom).max(body.y0)));
     pen.b.set_clip(clip);
     let pad = c.dossier_pad;
     let x0 = pad;

@@ -22,8 +22,8 @@ pub const REFUSED_LABEL: u8 = 13;
 pub const STABILITY: u8 = 0;
 pub const WAR_SUPPORT: u8 = 1;
 
-pub(crate) const SPIRIT_PREFIX: &str = "National spirit";
-pub(crate) const LEADER_PREFIX: &str = "Country leader";
+pub(crate) const SPIRIT_PREFIX: &str = "National Spirit";
+pub(crate) const LEADER_PREFIX: &str = "Country Leader";
 pub(crate) const IDEOLOGY_PREFIX: &str = "Ideology";
 pub(crate) const CLAMP_LABEL: &str = "Range Limit";
 pub(crate) const REMAINDER_LABEL: &str = "Other";
@@ -38,17 +38,17 @@ pub const NOT_UTF8: &str = "This name could not be read from the recording";
 pub(crate) const UNKNOWN_KIND: &str = "The line's kind is not one the old app named";
 
 const TERMS: [&[(&str, &str)]; 2] = [
-    &[("base", "Base value"), ("popularity", "Party popularity"), ("war", "At war"), ("propaganda", "Enemy propaganda"), ("coastalProtection", "Coastal protection"), ("stabilityFactor", "Modifiers")],
+    &[("base", "Base Value"), ("popularity", "Party Popularity"), ("war", "At War"), ("propaganda", "Enemy Propaganda"), ("coastalProtection", "Coastal Protection"), ("stabilityFactor", "Modifiers")],
     &[
-        ("base", "Base value"),
-        ("tension", "World tension"),
-        ("offensiveWar", "Offensive war"),
-        ("defensiveWar", "Defensive war"),
-        ("bombing", "Enemy bombing"),
-        ("interception", "Air interception"),
-        ("heroes", "Heroes killed"),
-        ("convoys", "Convoys sunk"),
-        ("propaganda", "Enemy propaganda"),
+        ("base", "Base Value"),
+        ("tension", "World Tension"),
+        ("offensiveWar", "Offensive War"),
+        ("defensiveWar", "Defensive War"),
+        ("bombing", "Enemy Bombing"),
+        ("interception", "Air Interception"),
+        ("heroes", "Heroes Killed"),
+        ("convoys", "Convoys Sunk"),
+        ("propaganda", "Enemy Propaganda"),
         ("warSupportFactor", "Modifiers"),
     ],
 ];

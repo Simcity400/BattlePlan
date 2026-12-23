@@ -98,7 +98,8 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
         width: (r0 + r0) * st.hole_fill_ratio,
         drilled: c.level.depth > c.state.root && c.state.path.len() > c.state.root,
     };
-    layout.centre_back = hub.drilled.then(|| rect.centred(r0 + r0, r0 + r0));
+    layout.hole = Some(rect.centred(r0 + r0, r0 + r0));
+    layout.centre_back = layout.hole.filter(|_| hub.drilled);
     let inner = spans(&parts, c.level.base, START, START + TAU);
     let mut arc_labels = Vec::new();
     let mut slices = Vec::new();
@@ -172,8 +173,10 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
     if let Some(h) = hover.and_then(|h| layout.shown(h)) {
         if (c.state.every || room.is_some()) && let Some(seen) = focus_text(c, layout, h, &hub, marks) {
             layout.centre_seen = Some((h.piece.clone(), seen));
-        } else if let Some(text) = layout::share_drawn(h) {
-            hole_text(c, &hub, &text, None, &h.full, marks);
+        } else if let Some(text) = layout::share_drawn(h)
+            && hole_text(c, &hub, &text, None, &h.full, marks).is_some()
+        {
+            layout.centre_seen = Some((h.piece.clone(), Seen::new().with(Of::name(), h.full.clone()).with(family::share_of(family::drawn_over(c.model, layout, h)), text)));
         }
     } else if size >= st.ring_medium {
         let spec = &c.model.spec.0;
@@ -226,44 +229,17 @@ fn focus_text(c: &Cx<'_, '_>, layout: &BreakdownLayout, s: &Shown, hub: &Hub, ma
     let centre = hub.centre;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
-    let accent = widget_core::ctx::readable_on(layout::ground(cx), layout::resolve(s.colour, cx), ink.primary);
+    let accent = layout::accent_of(s, cx);
     let value = c.amount_in(s, false).drawn;
     let amount = c.model.spec.0.unit.as_deref().map_or_else(|| value.clone(), |unit| format!("{value} {unit}"));
     let fonts = [st.hole_figure_font, TypeRole::FigureLarge, TypeRole::FigureStrong, st.value_font];
-    let figure = fonts.into_iter().find_map(|font| cx.fit_entire(&amount, font, hub.width))?;
-    let mut seen = Seen::new().with(Of::field(family::FACT_AMOUNT), value);
-    let mut lines = Vec::new();
-    let mut add = |label: &str, font, colour| {
-        let wrapped = caption(c, label, font, hub.width)?;
-        lines.extend(wrapped.into_iter().map(|line| (line, cx.ty(font).line_height, colour)));
-        Some(lines.len())
+    let wrapped = |label: &str, font, colour| -> Option<Vec<(ShapedText, f32, scene_marks::Color)>> {
+        Some(caption(c, label, font, hub.width)?.into_iter().map(|line| (line, cx.ty(font).line_height, colour)).collect())
     };
-    let title = add(&s.full, st.open_name_font, ink.primary)?;
-    seen.shows(Of::name(), &s.full);
-    let quantities = family::quantities(c.model, s);
-    if let Some(units) = quantities.first()
-        && let Some(count) = units.figure()
-    {
-        let text = facts::quantity_caption(count, &units.label, quantities.get(1).and_then(|row| row.figure()));
-        if add(&text, st.hole_name_font, ink.primary).is_some() {
-            for row in &quantities {
-                if let (Some(of), Some(value)) = (&row.of, row.figure()) {
-                    seen.shows(of.clone(), value);
-                }
-            }
-        }
-    }
-    for share in family::shares(c.model, layout, s) {
-        let text = facts::share_caption(&share.figure, share.name.as_deref());
-        if add(&text, st.hole_name_font, ink.secondary).is_some() {
-            seen.shows(share.of, share.figure);
-        }
-    }
-    let figure_h = figure.ascent + figure.descent;
     let gap = st.art_gap;
-    lines.insert(title, (figure, figure_h + gap + gap, accent));
-    let height = lines.iter().map(|(_, h, _)| h).sum::<f32>();
-    let fits = |extra: f32| {
+    let mut seen = Seen::new().with(Of::field(family::FACT_AMOUNT), value).with(Of::name(), s.full.clone());
+    let fits = |lines: &[(ShapedText, f32, scene_marks::Color)], extra: f32| {
+        let height = lines.iter().map(|(_, h, _)| h).sum::<f32>();
         let mut y = hub.top(height + extra) + extra;
         lines.iter().all(|(line, step, _)| {
             let top = y;
@@ -271,13 +247,35 @@ fn focus_text(c: &Cx<'_, '_>, layout: &BreakdownLayout, s: &Shown, hub: &Hub, ma
             hub.fits(top, *step, line.width)
         })
     };
-    if !fits(0.0) {
-        return None;
+    let titles = [st.open_name_font, st.hole_name_font].into_iter().filter_map(|font| wrapped(&s.full, font, ink.primary));
+    let (figure_h, mut lines) = titles.flat_map(|title| fonts.map(|font| (title.clone(), font))).find_map(|(mut lines, font)| {
+        let figure = cx.fit_entire(&amount, font, hub.width)?;
+        let figure_h = figure.ascent + figure.descent;
+        lines.push((figure, figure_h + gap + gap, accent));
+        fits(&lines, 0.0).then_some((figure_h, lines))
+    })?;
+    let quantities = family::quantities(c.model, s);
+    let counted = quantities.first().and_then(|units| {
+        let text = facts::quantity_caption(units.figure()?, &units.label, quantities.get(1).and_then(|row| row.figure()));
+        let said = quantities.iter().filter_map(|row| Some((row.of.clone()?, row.figure()?.to_owned()))).collect::<Vec<_>>();
+        Some((text, ink.primary, said))
+    });
+    let shares = family::shares(c.model, layout, s).into_iter().map(|share| (facts::share_caption(&share.figure, share.name.as_deref()), ink.secondary, vec![(share.of, share.figure)]));
+    for (text, colour, said) in counted.into_iter().chain(shares) {
+        let Some(more) = wrapped(&text, st.hole_name_font, colour) else { continue };
+        let kept = lines.len();
+        lines.extend(more);
+        if fits(&lines, 0.0) {
+            said.into_iter().for_each(|(of, value)| seen.shows(of, value));
+        } else {
+            lines.truncate(kept);
+        }
     }
+    let height = lines.iter().map(|(_, h, _)| h).sum::<f32>();
     let art = layout::row_art(c, s).and_then(|(art, w, h)| {
         let edge = [w + w, figure_h, w].into_iter().find(|&e| {
             let art_h = e * h / w;
-            hub.fits(hub.top(height + art_h + gap), art_h, e) && fits(art_h + gap)
+            hub.fits(hub.top(height + art_h + gap), art_h, e) && fits(&lines, art_h + gap)
         })?;
         Some((art, edge, edge * h / w))
     });

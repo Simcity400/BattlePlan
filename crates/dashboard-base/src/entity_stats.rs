@@ -309,8 +309,8 @@ pub fn entity_stats(catalogue: &catalogue::Catalogue, kind: EntityKind, token: &
     let read = (|| -> Result<(), String> {
         let effects = catalogue.scripted_content()?.effects()?;
         let view = effects.view(None);
-        let technologies = || view.doctrines.and_then(|doctrines| doctrines.technologies.as_ref()).ok_or_else(|| "The recorded technology content was not read".to_owned());
-        let equipment = || view.equipment.ok_or_else(|| "The recorded equipment content was not read".to_owned());
+        let technologies = || view.doctrines().and_then(|doctrines| doctrines.technologies.as_ref()).ok_or_else(|| "The recorded technology content was not read".to_owned());
+        let equipment = || view.equipment().ok_or_else(|| "The recorded equipment content was not read".to_owned());
         match kind {
             EntityKind::Equipment => {
                 let metadata = stat_metadata()?;
@@ -338,7 +338,7 @@ pub fn entity_stats(catalogue: &catalogue::Catalogue, kind: EntityKind, token: &
                 sheet.sub_unit(stat_metadata()?, &unit.sheet);
             }
             EntityKind::Building => {
-                let buildings = view.buildings.ok_or("The recorded building content was not read")?;
+                let buildings = view.buildings().ok_or("The recorded building content was not read")?;
                 let building = buildings.by_token(token).map_err(|why| why.to_string())?.ok_or_else(|| format!("Building {token} is not in the recorded content"))?;
                 sheet.building(building, catalogue.defines()?);
             }
