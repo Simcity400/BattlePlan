@@ -1,0 +1,106 @@
+/// Where a weight lies on the axes of a font that varies.
+namespace glyph.outline
+
+priv const WEIGHT_AXIS: u32 = 0x7767_6874
+
+priv fn Font.axes(font: Font) -> (u64, u64, u64) fails { Broken } {
+    let list = u16_at(font.fvar, 4)?.to_u64()
+    let count = u16_at(font.fvar, 8)?.to_u64()
+    let size = u16_at(font.fvar, 10)?.to_u64()
+    let _ = part(font.fvar, list, count * size)?
+    (list, count, size)
+}
+
+pub fn Font.has_weights(font: Font) -> bool {
+    let (list, count, size) = font.axes() catch { Broken {} => return false }
+    for i in 0..count { if (u32_at(font.fvar, list + i * size) ?? 0) == WEIGHT_AXIS { return true } }
+    false
+}
+
+/// The place of a weight in 2.14, one number for each axis. Empty where it changes nothing.
+pub fn Font.place(font: Font, weight: f32) -> Vec<i16> {
+    let (list, count, size) = font.axes() catch { Broken {} => return [] }
+    if !font.has_weights() { return [] }
+    let wanted = (weight.to_f64() * 65536.0 + (if weight < 0.0 { -0.5 } else { 0.5 })).to_i32()
+    let places: Vec<i32> = [0 for _ in 0..count]
+    for i in 0..count {
+        let at = list + i * size
+        if (u32_at(font.fvar, at) ?? 0) == WEIGHT_AXIS {
+            places[i] = on_axis((u32_at(font.fvar, at + 4) ?? 0).to_i32(), (u32_at(font.fvar, at + 8) ?? 0).to_i32(), (u32_at(font.fvar, at + 12) ?? 0).to_i32(), wanted)
+        }
+    }
+    let after = bend(font.avar, mut places)
+    if (u16_at(font.avar, 0) ?? 0) == 2 { bend_together(font.avar, after, mut places) }
+    let place = [to_f2dot14(at) for at in places]
+    for at in place { if at != 0 { return place } }
+    []
+}
+
+@overflow(wrap)
+priv fn on_axis(least: i32, usual: i32, most: i32, wanted: i32) -> i32 {
+    let most = std.num.max(most, least)
+    let value = std.num.clamp(wanted, least, most)
+    let place = if value < usual { 0 - fixed_div(usual.saturating_sub(value), usual.saturating_sub(least)) }
+        else if value > usual { fixed_div(value.saturating_sub(usual), most.saturating_sub(usual)) }
+        else { 0 }
+    std.num.clamp(place, -ONE, ONE)
+}
+
+/// The font's own curve for each axis. Returns where the list of curves ends.
+priv fn bend(avar: [u8], mut places: Vec<i32>) -> u64 {
+    if avar.len() == 0 { return 0 }
+    let at: u64 = 8
+    for i in 0..(u16_at(avar, 6) ?? 0).to_u64() {
+        let count = (u16_at(avar, at) ?? 0).to_u64()
+        let curve = part(avar, at + 2, count * 4) ?? { return at }
+        if i < places.len() { places[i] = bent(curve, places[i]) }
+        at += 2 + count * 4
+    }
+    at
+}
+
+@inline priv fn curve_from(curve: [u8], i: u64) -> i32 { from_f2dot14(i16_at(curve, i * 4) ?? 0) }
+@inline priv fn curve_to(curve: [u8], i: u64) -> i32 { from_f2dot14(i16_at(curve, i * 4 + 2) ?? 0) }
+
+@overflow(wrap)
+priv fn bent(curve: [u8], place: i32) -> i32 {
+    let end = curve.len() / 4
+    if end == 0 { return place }
+    if end == 1 { return place - curve_from(curve, 0) + curve_to(curve, 0) }
+    let start: u64 = 0
+    // Fonts in the wild repeat their ends.
+    if curve_from(curve, 0) == -ONE && curve_to(curve, 0) == -ONE && curve_from(curve, 1) == -ONE { start = 1 }
+    if curve_from(curve, end - 1) == ONE && curve_to(curve, end - 1) == ONE && curve_from(curve, end - 2) == ONE { end -= 1 }
+    for first in start..end {
+        if curve_from(curve, first) != place { continue }
+        let last = first
+        while last + 1 < end && curve_from(curve, last + 1) == place { last += 1 }
+        if first == last { return curve_to(curve, first) }
+        if first + 2 == last { return curve_to(curve, first + 1) }
+        if place < 0 { return curve_to(curve, last) }
+        if place > 0 { return curve_to(curve, first) }
+        let (low, high) = (curve_to(curve, first), curve_to(curve, last))
+        return if low.unsigned_abs() < high.unsigned_abs() { low } else { high }
+    }
+    let next = start
+    while next < end && place >= curve_from(curve, next) { next += 1 }
+    if next == start { return place - curve_from(curve, start) + curve_to(curve, start) }
+    if next == end { return place - curve_from(curve, end - 1) + curve_to(curve, end - 1) }
+    let (from, to) = (curve_from(curve, next - 1), curve_to(curve, next - 1))
+    to + mul_div(curve_to(curve, next) - to, place - from, curve_from(curve, next) - from)
+}
+
+/// The second version of that table: every axis can move every other.
+priv fn bend_together(avar: [u8], at: u64, mut places: Vec<i32>) {
+    let place = [to_f2dot14(one) for one in places]
+    let map = (u32_at(avar, at) ?? 0).to_u64()
+    let store = (u32_at(avar, at + 4) ?? 0).to_u64()
+    if store == 0 { return }
+    let changes = rest(avar, store) ?? { return }
+    for i in 0..places.len() {
+        let index = if map == 0 { i.to_u32() } else { change_index(rest(avar, map) ?? avar[0..0], i.to_u32()) ?? { continue } }
+        let change = (change_at(changes, index, place) ?? { continue }).to_f64() / 65536.0 * 4.0
+        let step = (if change >= 0.0 { change + 0.5 } else { change - 0.5 }).to_i32()
+        places[i] = std.num.clamp(wrapping(places[i], step), -ONE, ONE)
+    }
+}
