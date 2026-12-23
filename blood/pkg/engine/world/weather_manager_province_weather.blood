@@ -1,35 +1,108 @@
+/// The weather of a province.
 namespace engine.world
 
 @derive(Copy)
 pub struct WeatherManagerProvinceWeather {}
 
-pub fn WeatherManagerProvinceWeather.clock_fields() -> [engine.memory.Part; 1] { sys.missing() }
-pub const WeatherManagerProvinceWeather.CLOCK_RECORD_BYTES: u64 = 36
-pub const WeatherManagerProvinceWeather.CLOCK_STRIDE: u64 = 0x330
-pub fn WeatherManagerProvinceWeather.fields() -> [engine.memory.Part; 8] { sys.missing() }
-pub const WeatherManagerProvinceWeather.ID: engine.memory.Field<WeatherManagerProvinceWeather, u32> = engine.memory.Field { offset: 0x8 }
-pub const WeatherManagerProvinceWeather.MODIFIERS: engine.memory.Field<WeatherManagerProvinceWeather, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
-pub const WeatherManagerProvinceWeather.RECORD_BYTES: u64 = 61
-pub const WeatherManagerProvinceWeather.STRIDE: u64 = 0x180
 pub const WeatherManagerProvinceWeather.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f4098 }
+pub const WeatherManagerProvinceWeather.STRIDE: u64 = 0x180
+pub const WeatherManagerProvinceWeather.ID: engine.memory.Field<WeatherManagerProvinceWeather, u32> = engine.memory.Field { offset: 0x8 }
+priv const WeatherManagerProvinceWeather.PERMANENT_SNOW: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x30 }
+priv const WeatherManagerProvinceWeather.SNOW: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x40 }
+pub const WeatherManagerProvinceWeather.MODIFIERS: engine.memory.Field<WeatherManagerProvinceWeather, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+priv const WeatherManagerProvinceWeather.TEMPERATURE: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x118 }
+priv const WeatherManagerProvinceWeather.DRIFT: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x128 }
+priv const WeatherManagerProvinceWeather.RAW_MUD: engine.memory.Field<WeatherManagerProvinceWeather, u8> = engine.memory.Field { offset: 0x130 }
+pub const WeatherManagerProvinceWeather.STATIC_MODIFIERS: engine.memory.Field<WeatherManagerProvinceWeather, engine.memory.List> = engine.memory.Field { offset: 0x148 }
+priv const WeatherManagerProvinceWeather.STAGED_TEMPERATURE: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x160 }
+priv const WeatherManagerProvinceWeather.WORKING_DRIFT: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x170 }
+priv const STATIC_MODIFIER_STRIDE: u64 = 0x10
+priv const STATIC_MODIFIER_DAYS: u64 = 0x8
 
-@derive(Eq)
+/// The parts of a record, and its length.
+pub fn WeatherManagerProvinceWeather.fields() -> [engine.memory.Part; 8] {
+    [
+        engine.memory.Part { from: 0, length: 12 }
+        WeatherManagerProvinceWeather.SNOW.part()
+        WeatherManagerProvinceWeather.PERMANENT_SNOW.part()
+        WeatherManagerProvinceWeather.TEMPERATURE.part()
+        WeatherManagerProvinceWeather.RAW_MUD.part()
+        WeatherManagerProvinceWeather.DRIFT.part()
+        WeatherManagerProvinceWeather.STAGED_TEMPERATURE.part()
+        WeatherManagerProvinceWeather.WORKING_DRIFT.part()
+    ]
+}
+pub const WeatherManagerProvinceWeather.RECORD_BYTES: u64 = 61
+
+/// The clock of a province: how dark its night is, and further on its hour.
+pub const WeatherManagerProvinceWeather.CLOCK_STRIDE: u64 = 0x330
+priv const CLOCK_NIGHT_FACTOR: u64 = 0x240
+priv const CLOCK_LOCAL_HOUR: u64 = 0x260
+pub const WeatherManagerProvinceWeather.CLOCK_RECORD_BYTES: u64 = 36
+pub fn WeatherManagerProvinceWeather.clock_fields() -> [engine.memory.Part; 1] { [engine.memory.Part { from: CLOCK_NIGHT_FACTOR, length: WeatherManagerProvinceWeather.CLOCK_RECORD_BYTES }] }
+
+@derive(Copy, Eq)
 pub struct WeatherManagerProvinceWeatherRow {
     pub id: u32
     pub snow: i64
     pub permanent_snow: i64
-    pub display_snow: u8
-    pub display_mud: u8
+    pub display_snow: u8 = 0
+    pub display_mud: u8 = 0
     pub raw_mud: u8
     pub temperature: i64
     pub drift: i64
     pub staged_temperature: i64
     pub working_drift: i64
-    pub local_hour: i32
-    pub night_factor: i64
+    pub local_hour: i32 = 0
+    pub night_factor: i64 = 0
 }
 
-pub fn WeatherManagerProvinceWeather.decode_record(index: u32, record: [u8], copied: u64, vtable: u64) -> WeatherManagerProvinceWeatherRow fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerProvinceWeather.fill_clock_record(record: [u8], copied: u64, mut row: WeatherManagerProvinceWeatherRow) fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerProvinceWeather.read_static_modifiers(list: engine.memory.List, definition_vtable: u64, mut out: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerProvinceWeather.static_modifier_list(header: [u8; 16]) -> Option<engine.memory.List> { sys.missing() }
+/// The province in place `index`, from a record of which `copied` parts were read.
+pub fn WeatherManagerProvinceWeather.decode_record(index: u32, record: [u8], copied: u64, vtable: u64) -> WeatherManagerProvinceWeatherRow fails { engine.memory.Refused } {
+    let unreadable = "weather province fields unreadable"
+    if record.len() < WeatherManagerProvinceWeather.RECORD_BYTES { return refused(unreadable)? }
+    if copied == 0 { fail engine.memory.Refused { why: "weather province identity unreadable" } }
+    if std.bytes.load_u64_le(record, 0) != vtable { fail engine.memory.Refused { why: "weather province vtable mismatch" } }
+    if std.bytes.load_u32_le(record, 8) != index { fail engine.memory.Refused { why: "weather province id differs from slot" } }
+    if copied < 8 { return refused(unreadable)? }
+    WeatherManagerProvinceWeatherRow {
+        id: index
+        snow: std.bytes.load_u64_le(record, 12).to_i64()
+        permanent_snow: std.bytes.load_u64_le(record, 20).to_i64()
+        temperature: std.bytes.load_u64_le(record, 28).to_i64()
+        raw_mud: record[36]
+        drift: std.bytes.load_u64_le(record, 37).to_i64()
+        staged_temperature: std.bytes.load_u64_le(record, 45).to_i64()
+        working_drift: std.bytes.load_u64_le(record, 53).to_i64()
+    }
+}
+/// Adds the clock of a province to its row.
+pub fn WeatherManagerProvinceWeather.fill_clock_record(record: [u8], copied: u64, mut row: WeatherManagerProvinceWeatherRow) fails { engine.memory.Refused } {
+    if record.len() < WeatherManagerProvinceWeather.CLOCK_RECORD_BYTES || copied < 1 { fail engine.memory.Refused { why: "weather clock fields unreadable" } }
+    row.night_factor = std.bytes.load_u64_le(record, 0).to_i64()
+    row.local_hour = std.bytes.load_u32_le(record, CLOCK_LOCAL_HOUR - CLOCK_NIGHT_FACTOR).to_i32()
+}
+
+/// The modifiers that a script put on the weather of a province, from the header of their list.
+pub fn WeatherManagerProvinceWeather.static_modifier_list(header: [u8; 16]) -> Option<engine.memory.List> { engine.memory.List.from_header(header, STATIC_MODIFIER_STRIDE) }
+/// Pushes for each of them the days it lasts and the length of its name, four bytes each, and the name.
+pub fn WeatherManagerProvinceWeather.read_static_modifiers(list: engine.memory.List, definition_vtable: u64, mut out: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries: Vec<u8> = []
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, 16)
+        entries.clear()
+        engine.memory.push_bytes(some(list.element(first, STATIC_MODIFIER_STRIDE), "static modifier list address overflow")?, count.to_u64() * STATIC_MODIFIER_STRIDE, mut entries, "static modifier list unreadable")?
+        for i in 0..count.to_u64() {
+            let definition = std.bytes.load_u64_le(entries, i * STATIC_MODIFIER_STRIDE)
+            let days = std.bytes.load_u32_le(entries, i * STATIC_MODIFIER_STRIDE + STATIC_MODIFIER_DAYS)
+            if engine.memory.read<u64>(definition) != .Some(definition_vtable) { fail engine.memory.Refused { why: "static modifier definition vtable mismatch" } }
+            let name: Vec<u8> = []
+            let _ = engine.memory.append_text(definition.wrapping_add(engine.parts.StaticModifier.NAME.offset), mut name)?
+            out.push_u32_le(days)
+            out.push_u32_le(name.len().to_u32())
+            out.push_bytes(name)
+        }
+        first += count
+    }
+}

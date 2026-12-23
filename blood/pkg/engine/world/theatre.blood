@@ -1,41 +1,126 @@
+/// The theatres of the countries, `CTheatre`, with their groups, and the theatres of their air forces.
 namespace engine.world
 
 @derive(Copy)
 pub struct Theatre {}
 
-pub const Theatre.ARMY_GROUP_DATA: engine.memory.Field<Theatre, engine.memory.Place> = engine.memory.Field { offset: 0x98 }
-pub const Theatre.ORDERS_GROUP_DATA: engine.memory.Field<Theatre, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
-pub const Theatre.OWNER: engine.memory.Field<Theatre, u32> = engine.memory.Field { offset: 0x48 }
-pub const Theatre.REFERENCE_TYPE: u32 = 67
-pub const Theatre.VOLUNTEERS_THEATRE: engine.memory.Field<Theatre, i32> = engine.memory.Field { offset: 0x110 }
 pub const Theatre.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f22b8 }
-
-@derive(Copy, Eq)
-pub struct OrdersMembership { pub orders_group: u64, pub theater_group: u64 }
-
-pub struct ReservedLandWalk {
-    pub len: Result<u64, engine.memory.Refused>
-    pub native_count: Option<u32>
-    pub required_rows: u64
-    pub capacity_short: bool
-}
-
-pub struct StationedStorage {
-    pub areas_active: bool
-    pub areas: Vec<engine.parts.ControllerAreaRow>
-    pub area_provinces: Vec<u32>
-    pub units: Vec<StationedUnitRow>
-}
-
-@derive(Copy, Eq)
-pub struct StationedUnitRow { pub theatre: u64, pub ordinal: u32, pub unit: u64 }
-
-@derive(Eq)
-pub struct StationedWalk { pub areas: engine.memory.Outcome, pub units: engine.memory.Outcome, pub provinces_len: u64, pub required_provinces: u64 }
+pub const Theatre.REFERENCE_TYPE: u32 = 67
+priv const Theatre.CONTROLLER_AREAS: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+pub const Theatre.OWNER: engine.memory.Field<Theatre, u32> = engine.memory.Field { offset: 0x48 }
+priv const Theatre.STATIONED_UNITS: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x68 }
+pub const Theatre.ORDERS_GROUP_DATA: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x80 }
+pub const Theatre.ARMY_GROUP_DATA: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0x98 }
+priv const Theatre.THEATER_GROUPS: engine.memory.Field<Theatre, engine.memory.List> = engine.memory.Field { offset: 0xc8 }
+pub const Theatre.VOLUNTEERS_THEATRE: engine.memory.Field<Theatre, i32> = engine.memory.Field { offset: 0x110 }
 
 @derive(Copy, Eq)
 pub struct TheatreRow { pub id: u64, pub owner: u32, pub volunteers_theatre: i32, pub ordinal: u32 }
 
+priv const NO_THEATRE_FIELD: str = "theatre field unreadable or address overflow"
+
+priv fn theatre_list(object: u64, offset: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.List.read(object.wrapping_add(offset), 8), "theatre vector unreadable or invalid")? }
+priv fn theatre_pointer(list: engine.memory.List, index: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { target(engine.memory.read<u64>(list.element(index, 8) ?? 0), "theatre vector pointer unreadable or null")? }
+/// The handle of an object that has to be of a class and of a kind of reference.
+priv fn theatre_identity(pointer: u64, own_table: exe.Rva, kind: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(pointer, mut header) { fail engine.memory.Refused { why: "theatre identity unreadable" } }
+    checked_identity(header, own_table, kind)?
+}
+priv fn checked_identity(header: [u8; 16], own_table: exe.Rva, kind: u32) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(header, 0) != site(own_table, NO_TABLE)? { fail engine.memory.Refused { why: "theatre object vtable mismatch" } }
+    let handle = std.bytes.load_u64_le(header, 8)
+    if handle.to_u32() != kind { fail engine.memory.Refused { why: "theatre object reference type mismatch" } }
+    handle
+}
+priv fn theatre_handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { theatre_identity(pointer, Theatre.VTABLE_RVA, Theatre.REFERENCE_TYPE)? }
+
+/// The theatres of the country that stands for nobody. `native_count` says how many the game has.
+pub struct ReservedLandWalk { pub len: Result<u64, engine.memory.Refused>, pub native_count: Option<u32> }
+
+/// Pushes the theatres of the reserved country. `validate_rosters` hears the address and the handle of each.
+pub fn Theatre.walk_reserved_land_headers(root: Result<engine.memory.Country, engine.memory.Refused>, mut output: Vec<TheatreRow>, validate_rosters: (u64, u64) -> Result<(), engine.memory.Refused>) -> ReservedLandWalk needs { engine.memory.Game } {
+    let before = output.len()
+    let native_count: Option<u32> = .None
+    let read = try push_reserved_theatres(root, mut output, mut native_count) { theatre, handle => validate_rosters(theatre, handle) }
+    if read is .Err(refusal) {
+        output.truncate(before)
+        return ReservedLandWalk { len: .Err(refusal), native_count }
+    }
+    ReservedLandWalk { len: .Ok(output.len() - before), native_count }
+}
+priv fn push_reserved_theatres(root: Result<engine.memory.Country, engine.memory.Refused>, mut output: Vec<TheatreRow>, mut native_count: Option<u32>, validate_rosters: (u64, u64) -> Result<(), engine.memory.Refused>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if root is .Err(refusal) { return refused(refusal.why)? }
+    let .Ok(country) = root else { return }
+    if country.pointer == 0 || country.id != 0 || country.canonical_slot != 0 { fail engine.memory.Refused { why: "reserved land root is not authenticated Country0" } }
+    let theatres = theatre_list(country.pointer, engine.country.Country.THEATRES.offset)?
+    native_count = .Some(theatres.count)
+    for ordinal in 0..theatres.count {
+        let pointer = theatre_pointer(theatres, ordinal)?
+        let theatre = engine.memory.Object<Theatre> { address: pointer }
+        let header: [u8; 16] = [0; 16]
+        let is_read = engine.memory.read_bytes(pointer, mut header)
+        let owner = theatre.read(Theatre.OWNER)
+        let volunteers = theatre.read(Theatre.VOLUNTEERS_THEATRE)
+        if !is_read || owner.is_none() || volunteers.is_none() { fail engine.memory.Refused { why: "reserved land theatre header unreadable" } }
+        let id = checked_identity(header, Theatre.VTABLE_RVA, Theatre.REFERENCE_TYPE)?
+        if id >> 32 == 0 { fail engine.memory.Refused { why: "reserved land theatre reference id is zero" } }
+        if owner != .Some(0) { fail engine.memory.Refused { why: "reserved land theatre owner is not zero" } }
+        if validate_rosters(pointer, id) is .Err(refusal) { return refused(refusal.why)? }
+        output.push(TheatreRow { id, owner: 0, volunteers_theatre: volunteers ?? 0, ordinal })
+    }
+}
+
+@derive(Copy, Eq)
+pub struct OrdersMembership { pub orders_group: u64, pub theater_group: u64 }
+
+/// Which group of a theatre an army belongs to, 0 for none.
+pub fn Theatre.read_orders_membership(root: engine.army.OrdersGroupRoot) -> OrdersMembership needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let parent = engine.memory.Object<engine.army.OrdersGroup> { address: root.pointer }.expect(engine.army.OrdersGroup.THEATER_GROUP, NO_THEATRE_FIELD)?
+    OrdersMembership { orders_group: root.handle, theater_group: if parent == 0 { 0 } else { theatre_identity(parent, engine.parts.TheaterGroup.VTABLE_RVA, engine.parts.TheaterGroup.REFERENCE_TYPE)? } }
+}
+
+priv const NOT_ROSTER_THEATRE: str = "unit theatre is not one of its roster country's theatres"
+
+/// The handle of the theatre that a unit of `country` points at, 0 for the null pointer.
+pub fn Theatre.unit_theatre(country: u64, theatre: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let theatres = UnitTheatres.new()
+    theatres.handle(country, theatre)?
+}
+
+/// The theatres of the country that was asked for last.
+pub struct UnitTheatres { priv country: u64, priv is_read: bool, priv refusal: Option<str>, priv theatres: Vec<(u64, u64)> }
+
+pub fn UnitTheatres.new() -> UnitTheatres { UnitTheatres { country: 0, is_read: false, refusal: .None, theatres: [] } }
+pub fn UnitTheatres.clear(mut theatres: UnitTheatres) {
+    theatres.country = 0
+    theatres.is_read = false
+    theatres.refusal = .None
+    theatres.theatres.clear()
+}
+/// The same as `Theatre.unit_theatre`, for many units.
+pub fn UnitTheatres.handle(mut theatres: UnitTheatres, country: u64, theatre: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if theatre == 0 { return 0 }
+    if !theatres.is_read || theatres.country != country {
+        theatres.clear()
+        theatres.country = country
+        theatres.is_read = true
+        let read = try push_theatres(country, mut theatres.theatres)
+        if read is .Err(refusal) { theatres.refusal = .Some(refusal.why.clone()) }
+    }
+    if theatres.refusal is .Some(why) { return refused(why)? }
+    for held in theatres.theatres { if held.0 == theatre { return held.1 } }
+    refused(NOT_ROSTER_THEATRE)?
+}
+priv fn push_theatres(country: u64, mut theatres: Vec<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = theatre_list(country, engine.country.Country.THEATRES.offset)?
+    for ordinal in 0..list.count {
+        let pointer = theatre_pointer(list, ordinal)?
+        theatres.push((pointer, theatre_handle(pointer)?))
+    }
+}
+
+/// The lists of a walk over all theatres.
 pub struct TheatreStorage {
     pub land: Vec<TheatreRow>
     pub land_groups: Vec<engine.parts.TheaterGroupRow>
@@ -43,7 +128,18 @@ pub struct TheatreStorage {
     pub air: Vec<engine.parts.AirTheatreRow>
     pub air_groups: Vec<engine.parts.AirGroupRow>
     pub air_members: Vec<engine.parts.AirGroupMemberRow>
+    /// The names of the rows, one behind the other.
     pub names: Vec<u8>
+}
+pub fn TheatreStorage.new() -> TheatreStorage { TheatreStorage { land: [], land_groups: [], land_members: [], air: [], air_groups: [], air_members: [], names: [] } }
+pub fn TheatreStorage.clear(mut storage: TheatreStorage) {
+    storage.land.clear()
+    storage.land_groups.clear()
+    storage.land_members.clear()
+    storage.air.clear()
+    storage.air_groups.clear()
+    storage.air_members.clear()
+    storage.names.clear()
 }
 
 @derive(Eq)
@@ -58,14 +154,137 @@ pub struct TheatreWalk {
     pub names_required: u64
 }
 
-pub struct UnitTheatres {}
+/// Why a table ends, as far as it got.
+priv fn end_of<T>(failure: Option<str>, mut rows: Vec<T>) -> engine.memory.Outcome {
+    if failure is .Some(why) {
+        rows.clear()
+        return .Unavailable(why.clone())
+    }
+    .Rows(rows.len())
+}
 
-pub fn Theatre.count_stationed(game_state: u64, areas_active: bool) -> StationedWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Theatre.read_orders_membership(root: engine.army.OrdersGroupRoot) -> OrdersMembership needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Theatre.unit_theatre(country: u64, theatre: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Theatre.walk_buffers(game_state: u64, details_active: bool, mut buffers: TheatreStorage) -> TheatreWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Theatre.walk_reserved_land_headers_buffer(root: Result<engine.memory.Country, engine.memory.Refused>, mut output: Vec<TheatreRow>, validate_rosters: (u64, u64) -> () fails E) -> ReservedLandWalk needs { engine.memory.Game } fails { E } { sys.missing() }
-pub fn Theatre.walk_stationed_buffers(game_state: u64, mut buffers: StationedStorage) -> StationedWalk needs { engine.memory.Game } { sys.missing() }
-pub fn UnitTheatres.clear(mut theatres: UnitTheatres) { sys.missing() }
-pub fn UnitTheatres.allocated_bytes(theatres: UnitTheatres) -> u64 { sys.missing() }
-pub fn UnitTheatres.handle(mut theatres: UnitTheatres, country: u64, theatre: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Reads the theatres of all countries, in place of what was there. Without `details_active` only the theatres on land.
+/// A fault in the groups does not hide the theatres, and one on land does not hide those in the air.
+pub fn Theatre.walk_buffers(game_state: u64, details_active: bool, mut buffers: TheatreStorage) -> TheatreWalk needs { engine.memory.Game } {
+    buffers.clear()
+    let land_failure: Option<str> = .None
+    let detail_failure: Option<str> = .None
+    let air_failure: Option<str> = .None
+    let walked = try walk_theatres(game_state, details_active, mut buffers, mut land_failure, mut detail_failure, mut air_failure)
+    if walked is .Err(refusal) {
+        land_failure = .Some(refusal.why.clone())
+        air_failure = .Some(refusal.why.clone())
+    }
+    if detail_failure.is_none() && land_failure is .Some(why) { detail_failure = .Some(why.clone()) }
+    let names = buffers.names.len()
+    TheatreWalk {
+        land: end_of(land_failure, mut buffers.land)
+        land_groups: end_of(detail_failure, mut buffers.land_groups)
+        land_members: end_of(detail_failure, mut buffers.land_members)
+        air: end_of(air_failure, mut buffers.air)
+        air_groups: end_of(air_failure, mut buffers.air_groups)
+        air_members: end_of(air_failure, mut buffers.air_members)
+        names_len: names
+        names_required: names
+    }
+}
+priv fn walk_theatres(game_state: u64, details_active: bool, mut buffers: TheatreStorage, mut land_failure: Option<str>, mut detail_failure: Option<str>, mut air_failure: Option<str>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        if land_failure.is_none() {
+            let read = try land_theatres(country, countries, details_active, mut buffers, mut detail_failure)
+            if read is .Err(refusal) { land_failure = .Some(refusal.why.clone()) }
+        }
+        if details_active && air_failure.is_none() {
+            let read = try air_theatres(country, countries, mut buffers)
+            if read is .Err(refusal) { air_failure = .Some(refusal.why.clone()) }
+        }
+    }
+}
+
+priv fn land_theatres(country: engine.memory.Country, countries: engine.country.CountryReader, details_active: bool, mut buffers: TheatreStorage, mut detail_failure: Option<str>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let theatres = theatre_list(country.pointer, engine.country.Country.THEATRES.offset)?
+    for ordinal in 0..theatres.count {
+        let pointer = theatre_pointer(theatres, ordinal)?
+        let theatre = engine.memory.Object<Theatre> { address: pointer }
+        let id = theatre_handle(pointer)?
+        let owner = theatre.expect(Theatre.OWNER, NO_THEATRE_FIELD)?
+        let volunteers_theatre = theatre.expect(Theatre.VOLUNTEERS_THEATRE, NO_THEATRE_FIELD)?
+        if countries.resolve(owner)?.pointer != country.pointer { fail engine.memory.Refused { why: "land theatre owner differs from country roster" } }
+        buffers.land.push(TheatreRow { id, owner, volunteers_theatre, ordinal })
+        if !details_active || detail_failure.is_some() { continue }
+        let read = try land_groups(pointer, id, mut buffers)
+        if read is .Err(refusal) { detail_failure = .Some(refusal.why.clone()) }
+    }
+}
+priv fn land_groups(theatre: u64, id: u64, mut buffers: TheatreStorage) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let groups = theatre_list(theatre, Theatre.THEATER_GROUPS.offset)?
+    for ordinal in 0..groups.count {
+        let pointer = theatre_pointer(groups, ordinal)?
+        let group = engine.memory.Object<engine.parts.TheaterGroup> { address: pointer }
+        let group_id = theatre_identity(pointer, engine.parts.TheaterGroup.VTABLE_RVA, engine.parts.TheaterGroup.REFERENCE_TYPE)?
+        if group.expect(engine.parts.TheaterGroup.THEATRE, NO_THEATRE_FIELD)? != theatre { fail engine.memory.Refused { why: "land group parent differs from theatre roster" } }
+        let (name_start, name_len) = push_theatre_name(group.address_of(engine.parts.TheaterGroup.NAME), mut buffers.names)?
+        let priority = group.expect(engine.parts.TheaterGroup.PRIORITY, NO_THEATRE_FIELD)?
+        buffers.land_groups.push(engine.parts.TheaterGroupRow { id: group_id, theatre: id, ordinal, priority, name_start, name_len })
+        let members = theatre_list(pointer, engine.parts.TheaterGroup.ORDERS_GROUP_DATA.offset)?
+        for place in 0..members.count {
+            let member = theatre_pointer(members, place)?
+            let orders_group = member_identity(member, pointer, theatre)?
+            buffers.land_members.push(engine.parts.TheaterGroupMemberRow { orders_group, theater_group: group_id, ordinal: place })
+        }
+    }
+}
+/// The handle of an army or an army group that has to name this group and this theatre as its own.
+priv fn member_identity(member: u64, group: u64, theatre: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = some(engine.memory.read<u64>(member), NO_THEATRE_FIELD)?
+    let is_army = own == site(engine.army.OrdersGroup.VTABLE_RVA, NO_TABLE)?
+    if !is_army && own != site(engine.parts.ArmyGroup.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "theatre member is not an orders group" } }
+    let handle = theatre_identity(member, if is_army { engine.army.OrdersGroup.VTABLE_RVA } else { engine.parts.ArmyGroup.VTABLE_RVA }, game.values.native.orders_group.REFERENCE_TYPE)?
+    let object = engine.memory.Object<engine.army.OrdersGroup> { address: member }
+    if object.expect(engine.army.OrdersGroup.THEATER_GROUP, NO_THEATRE_FIELD)? != group || object.expect(engine.army.OrdersGroup.THEATRE, NO_THEATRE_FIELD)? != theatre { fail engine.memory.Refused { why: "orders group parents differ from theatre membership" } }
+    handle
+}
+
+priv fn air_theatres(country: engine.memory.Country, countries: engine.country.CountryReader, mut buffers: TheatreStorage) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let theatres = theatre_list(country.pointer, engine.country.Country.AIR_THEATRES.offset)?
+    for ordinal in 0..theatres.count {
+        let pointer = theatre_pointer(theatres, ordinal)?
+        let theatre = engine.memory.Object<engine.parts.AirTheatre> { address: pointer }
+        let id = theatre_identity(pointer, engine.parts.AirTheatre.VTABLE_RVA, engine.parts.AirTheatre.TYPE)?
+        let owner = theatre.expect(engine.parts.AirTheatre.COUNTRY, NO_THEATRE_FIELD)?
+        if countries.resolve(owner)?.pointer != country.pointer { fail engine.memory.Refused { why: "air theatre owner differs from country roster" } }
+        let (name_start, name_len) = push_theatre_name(theatre.address_of(engine.parts.AirTheatre.NAME), mut buffers.names)?
+        buffers.air.push(engine.parts.AirTheatreRow { id, owner, ordinal, name_start, name_len })
+        let groups = theatre_list(pointer, engine.parts.AirTheatre.GROUPS.offset)?
+        for place in 0..groups.count { push_air_group(theatre_pointer(groups, place)?, id, place, mut buffers)? }
+    }
+}
+priv fn push_air_group(pointer: u64, theatre: u64, ordinal: u32, mut buffers: TheatreStorage) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let group = engine.memory.Object<engine.parts.AirGroup> { address: pointer }
+    let id = theatre_identity(pointer, engine.parts.AirGroup.VTABLE_RVA, engine.parts.AirGroup.TYPE)?
+    if group.expect(engine.parts.AirGroup.THEATRE_HANDLE, NO_THEATRE_FIELD)? != theatre { fail engine.memory.Refused { why: "air group parent differs from theatre roster" } }
+    let (name_start, name_len) = push_theatre_name(group.address_of(engine.parts.AirGroup.NAME), mut buffers.names)?
+    buffers.air_groups.push(engine.parts.AirGroupRow { id, theatre, ordinal, name_start, name_len })
+    let wings = theatre_list(pointer, engine.parts.AirGroup.WINGS.offset)?
+    for place in 0..wings.count {
+        let wing = some(engine.memory.read<u64>(wings.element(place, 8) ?? 0), "air wing reference unreadable")?
+        if wing.to_u32() != engine.parts.AirWing.TYPE { fail engine.memory.Refused { why: "air group member reference is not an air wing" } }
+        buffers.air_members.push(engine.parts.AirGroupMemberRow { wing, group: id, ordinal: place })
+    }
+}
+
+/// Pushes a name, and answers where it begins and its length.
+priv fn push_theatre_name(address: u64, mut names: Vec<u8>) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(address, mut header) { fail engine.memory.Refused { why: "theatre name header unreadable" } }
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { fail engine.memory.Refused { why: "theatre name header invalid" } }
+    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { target(.Some(std.bytes.load_u64_le(header, 0)), "theatre name pointer null or overflow")? }
+    if engine.memory.read<u8>(source.wrapping_add(length)) != .Some(0) { fail engine.memory.Refused { why: "theatre name terminator unreadable or invalid" } }
+    let start = names.len()
+    engine.memory.push_bytes(source, length, mut names, "theatre name bytes unreadable")?
+    (start, length)
+}
