@@ -617,10 +617,12 @@ impl<M: Memory> Hour<'_, M> {
                 *joined = Some(collected!(self, pending, ShipModelDetails));
             }
         }
-        for (request, report) in parts.into_iter().flatten() {
-            self.frame
-                .extended
-                .restore_ship_model_part(request, report);
+        for joined in &mut parts {
+            if let Some((request, report)) = joined.take() {
+                self.frame
+                    .extended
+                    .restore_ship_model_part(request, report);
+            }
         }
         self.frame.extended.finish_ship_model_parts();
     }

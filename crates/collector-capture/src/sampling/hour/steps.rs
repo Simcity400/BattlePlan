@@ -701,7 +701,9 @@ impl<M: Memory> Hour<'_, M> {
                     .extended
                     .air_wing_pilot()
                     .install_owned_mission_identities(&mut request.payload);
+                self.batch.hold();
                 self.queue_air_missions();
+                self.batch.release();
             }
             if failure.is_none() {
                 let began = qpc();
@@ -742,7 +744,9 @@ impl<M: Memory> Hour<'_, M> {
                 .extended
                 .air_wing_pilot()
                 .install_owned_mission_identities(wings);
+            self.batch.hold();
             self.queue_air_missions();
+            self.batch.release();
         }
         self.done.wings = true;
     }
