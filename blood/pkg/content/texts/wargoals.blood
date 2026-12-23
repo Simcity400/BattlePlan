@@ -171,5 +171,6 @@ priv fn Names.add(mut names: Names, name: [u8], prefix: Result<str, str>) {
 }
 pub fn Names.prefix(names: Names, token: str) -> view str from { names } fails { content.Refused } {
     let .Some(held) = names.names.get_view(content.parser.Token.c_str(token)) else { fail content.Refused { why: "war goal type ${game.text.quoted(token)} is absent from the recorded content" } }
-    match held { .Ok(prefix) => prefix, .Err(why) => fail content.Refused { why: why.clone() } }
+    known(held)?
 }
+priv fn known(prefix: Result<str, str>) -> view str from { prefix } fails { content.Refused } { match prefix { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } } }

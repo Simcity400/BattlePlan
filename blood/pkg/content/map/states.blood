@@ -120,7 +120,7 @@ priv fn command(context: Context, field: content.script.native.Field) -> content
         "buildings" => if field.opens() { .Object(.Buildings) } else { .Skip }
         _ => {
             let shape = try content.script.effect_keys.shaped(context.words, .Some(context.names), field)
-            match move shape { .Ok(own) => own.over(Node.History), .Err(refused) => withheld(field, refused.why) }
+            match move shape { .Ok(own) => own.map({ _ => Node.History }), .Err(refused) => withheld(field, refused.why) }
         }
     }
 }

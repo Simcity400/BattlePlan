@@ -1,3 +1,4 @@
+/// The game's shader files: the samplers, buffers and code of each, and its render states.
 namespace content.gui.pdxshader
 
 @derive(Copy, Eq)
@@ -18,6 +19,7 @@ pub struct Stage {
     pub code: Vec<u8>
 }
 
+/// Numbers stand for the states in the order Direct3D 11 counts them, from 0.
 @derive(Eq)
 pub struct BlendState {
     pub enable: bool
@@ -125,6 +127,347 @@ pub struct Technique {
     pub defines: Vec<Vec<u8>>
 }
 
-pub fn load(layers: content.layers.Layers, effect: [u8]) -> Option<Effect> needs { content.Reading } { sys.missing() }
-pub fn Effect.technique(effect: Effect, name: [u8]) -> Option<view Technique> from { effect, name } { sys.missing() }
-pub fn Effect.blend(effect: Effect, technique: Technique) -> BlendState { sys.missing() }
+/// A file by itself, without what it includes.
+@derive(Eq)
+pub struct File {
+    pub includes: Vec<Vec<u8>>
+    /// What both shaders share, the vertex shader's and the pixel shader's.
+    pub stages: [Stage; 3]
+    pub techniques: Vec<Technique>
+    pub blend_states: Vec<(Vec<u8>, BlendState)>
+    pub depth_stencil_states: Vec<(Vec<u8>, DepthStencilState)>
+    pub rasterizer_states: Vec<(Vec<u8>, RasterizerState)>
+}
+
+pub fn BlendState.new() -> BlendState { BlendState { enable: false, alpha_test: false, source: 1, dest: 0, op: 0, source_alpha: 1, dest_alpha: 0, op_alpha: 0, write_mask: 15 } }
+pub fn DepthStencilState.new() -> DepthStencilState { DepthStencilState { depth_enable: true, depth_write_mask: 1, depth_function: 3, stencil_enable: false, stencil_read_mask: std.u32.MAX, stencil_write_mask: std.u32.MAX, front_fail: 0, front_depth_fail: 0, front_pass: 0, front_function: 7, stencil_ref: 0 } }
+pub fn RasterizerState.new() -> RasterizerState { RasterizerState { fill_mode: 2, cull_mode: 2, front_ccw: false, depth_bias: 0, depth_bias_clamp: 0.0, slope_scaled_depth_bias: 0.0, scissor: false, multisample: false } }
+priv fn Stage.new() -> Stage { Stage { samplers: [], constant_buffers: [], vertex_structs: [], main_code: [], code: [] } }
+priv fn Stage.add(mut stage: Stage, other: Stage) {
+    for own in other.samplers { stage.samplers.push(own.clone()) }
+    for own in other.constant_buffers { stage.constant_buffers.push(own.clone()) }
+    for own in other.vertex_structs { stage.vertex_structs.push(own.clone()) }
+    for own in other.main_code { stage.main_code.push(own.clone()) }
+    stage.code.push_bytes(other.code)
+}
+
+pub fn Effect.technique(effect: Effect, name: [u8]) -> Option<view Technique> from { effect } {
+    for at in 0..effect.techniques.len() { if content.parser.same_word(effect.techniques[at].name, name) { return .Some(effect.techniques[at]) } }
+    .None
+}
+pub fn Effect.blend(effect: Effect, technique: Technique) -> BlendState {
+    for (name, state) in effect.blend_states { if content.parser.same_word(name, technique.blend_state) { return state.clone() } }
+    BlendState.new()
+}
+/// The sampler of each slot, later declarations over earlier ones.
+pub fn Effect.sampler_slots(effect: Effect) -> Vec<Option<view SamplerRow>> from { effect } fails { content.Refused } {
+    let slots: Vec<Option<view SamplerRow>> = []
+    for stage in [0u64, 2] {
+        for at in 0..effect.stages[stage].samplers.len() {
+            let row: view SamplerRow = effect.stages[stage].samplers[at]
+            if row.index >= 0x7fff_ffff { fail content.Refused { why: "${effect.path} declares sampler ${game.text.quoted(std.text.from_utf8_lossy(row.name))} at index ${row.index}, which writes out of bounds" } }
+            while slots.len() <= row.index.to_u64() { slots.push(.None) }
+            slots[row.index.to_u64()] = .Some(row)
+        }
+    }
+    slots
+}
+
+/// The shader file of an effect that a script names with the ending `.lua`.
+pub fn effect_path(effect: [u8]) -> Vec<u8> {
+    let name = content.parser.c_string(effect)
+    let ending: [u8] = ".lua"
+    for at in 0..name.len() {
+        if at + 4 <= name.len() && name[at..at + 4] == ending {
+            let path = name[..at].to_vec()
+            path.push_str(".shader")
+            path.push_bytes(name[at + 4..])
+            return path
+        }
+    }
+    name.to_vec()
+}
+
+/// An include that is being read, with the place of the next of its own includes.
+priv struct Open { name: Vec<u8>, next: u64, file: File, path: str, identity: Option<[u8; 32]> }
+/// The effect with everything it includes, or nothing if its file is not there or cannot be read.
+pub fn load(layers: content.layers.Layers, effect: [u8]) -> Option<Effect> needs { content.Reading } {
+    let own = effect_path(effect)
+    let bytes = layers.read_uncovered(own) catch { content.Failure { .. } => return .None }
+    let root = parse(layers.words(), bytes) catch { content.Refused { .. } => return .None }
+    let includes: Vec<(str, Option<[u8; 32]>)> = []
+    let stages = [Stage.new(), Stage.new(), Stage.new()]
+    let visited: Set<Vec<u8>> = Set.new()
+    // An include comes after its own includes, and each once.
+    for include in root.includes {
+        let stack: Vec<Open> = []
+        let wanted: Option<Vec<u8>> = .Some(include.clone())
+        loop {
+            if wanted is .Some(name) {
+                let fresh = visited.insert(name.clone())
+                if fresh {
+                    let path: Vec<u8> = std.bytes.of_str("gfx/FX/")
+                    path.push_bytes(name)
+                    let shown = std.text.from_utf8_lossy(path)
+                    let read = try layers.read_uncovered(path)
+                    let opened = Open { name: name.clone(), next: 0, file: File.new(), path: shown, identity: .None }
+                    if read is .Ok(held) {
+                        opened.identity = .Some(std.crypto.sha256(held))
+                        opened.file = parse(layers.words(), held) catch { content.Refused { .. } => return .None }
+                    }
+                    stack.push(opened)
+                }
+            }
+            if stack.is_empty() { break }
+            let top = stack.len() - 1
+            let next = stack[top].next
+            if next < stack[top].file.includes.len() {
+                wanted = .Some(stack[top].file.includes[next].clone())
+                stack[top].next = next + 1
+                continue
+            }
+            wanted = .None
+            includes.push((stack[top].path.clone(), stack[top].identity))
+            for stage in 0u64..3 { stages[stage].add(stack[top].file.stages[stage]) }
+            stack.truncate(top)
+        }
+    }
+    for stage in 0u64..3 { stages[stage].add(root.stages[stage]) }
+    .Some(Effect { path: std.text.from_utf8_lossy(own), identity: std.crypto.sha256(bytes), includes, stages, techniques: root.techniques.clone(), blend_states: root.blend_states.clone(), depth_stencil_states: root.depth_stencil_states.clone(), rasterizer_states: root.rasterizer_states.clone() })
+}
+pub fn File.new() -> File { File { includes: [], stages: [Stage.new(), Stage.new(), Stage.new()], techniques: [], blend_states: [], depth_stencil_states: [], rasterizer_states: [] } }
+
+priv fn in_stage(word: str) -> bool { word is "samplers" | "vertexstruct" | "constantbuffer" | "maincode" | "code" }
+pub fn parse(words: content.script.Vocabulary, bytes: [u8]) -> File fails { content.Refused } {
+    let _ = words.keyword_table() catch { content.Refused { why } => fail content.Refused { why: "the shader file grammar is read through the game's keyword table: $why" } }
+    let reader = content.gui.reader.Reader.new(words, content.script.native.lex_effect(bytes, .KeepMark))
+    let file = File.new()
+    while reader.native.next_key() {
+        let word = reader.word()
+        if in_stage(word) {
+            read_stage(mut reader, word, mut file.stages[0])
+            continue
+        }
+        match word {
+            "includes" => for name in reader.string_list() { file.includes.push(name.clone()) }
+            "vertexshader" => read_shader(mut reader, mut file.stages[1])
+            "pixelshader" => read_shader(mut reader, mut file.stages[2])
+            "effect" => {
+                let name = read_name(mut reader)
+                file.techniques.push(read_technique(mut reader, name))
+            }
+            "blendstate" => {
+                let name = read_name(mut reader)
+                file.blend_states.push((name, read_blend(mut reader)))
+            }
+            "depthstencilstate" => {
+                let name = read_name(mut reader)
+                file.depth_stencil_states.push((name, read_depth_stencil(mut reader)))
+            }
+            "rasterizerstate" => {
+                let name = read_name(mut reader)
+                file.rasterizer_states.push((name, read_rasterizer(mut reader)))
+            }
+            _ => reader.unexpected()
+        }
+    }
+    file
+}
+priv fn read_shader(mut reader: content.gui.reader.Reader, mut stage: Stage) {
+    while reader.native.next_key() {
+        let word = reader.word()
+        if in_stage(word) { read_stage(mut reader, word, mut stage) } else { reader.unexpected() }
+    }
+}
+/// The name that stands between a key and its block.
+priv fn read_name(mut reader: content.gui.reader.Reader) -> Vec<u8> {
+    let name = reader.native.current.c_str().to_vec()
+    let _ = reader.take()
+    name
+}
+priv fn read_code(reader: content.gui.reader.Reader) -> Vec<u8> { if reader.native.current.kind == .Code { reader.native.current.text.clone() } else { [] } }
+priv fn read_stage(mut reader: content.gui.reader.Reader, word: str, mut stage: Stage) {
+    match word {
+        "samplers" => while reader.native.next_key() {
+            let name = reader.native.key.c_str().to_vec()
+            stage.samplers.push(read_sampler(mut reader, name))
+        }
+        "vertexstruct" => stage.vertex_structs.push(read_vertex_struct(mut reader))
+        "constantbuffer" => stage.constant_buffers.push(read_constant_buffer(mut reader))
+        "maincode" => {
+            let name = read_name(mut reader)
+            stage.main_code.push((name, read_code(reader)))
+        }
+        _ => stage.code.push_bytes(read_code(reader))
+    }
+}
+
+/// The place of a word in a list, in any case.
+priv fn place(text: [u8], names: [str]) -> Option<u32> {
+    let word = content.parser.c_string(text)
+    for at in 0..names.len() { if content.parser.same_word(word, names[at]) { return .Some(at.to_u32()) } }
+    .None
+}
+priv fn filter(text: [u8]) -> Option<Filter> { match place(text, ["none", "point", "linear", "anisotropic"]) ?? 9 { 0 => .Some(.None), 1 => .Some(.Point), 2 => .Some(.Linear), 3 => .Some(.Anisotropic), _ => .None } }
+priv fn address(text: [u8]) -> Option<Address> { match place(text, ["wrap", "mirror", "clamp", "border", "mirror_once"]) ?? 9 { 0 => .Some(.Wrap), 1 => .Some(.Mirror), 2 => .Some(.Clamp), 3 => .Some(.Border), 4 => .Some(.MirrorOnce), _ => .None } }
+priv fn read_sampler(mut reader: content.gui.reader.Reader, move name: Vec<u8>) -> SamplerRow {
+    let row = SamplerRow { name, kind: 0, index: 0, lod_bias: 0.0, min_lod: 0, max_lod: 1024, max_anisotropy: -1, mag: .Linear, min: .Linear, mip: .Linear, address_u: .Wrap, address_v: .Wrap }
+    while reader.native.next_key() {
+        let word = reader.word()
+        let text = reader.native.value.text.clone()
+        match word {
+            "index" => row.index = content.parser.scan_u32(text).stored() ?? row.index
+            "type" => row.kind = place(text, ["2d", "cube", "3d"]) ?? (if place(text, ["shadow"]) is .Some(_) { 0 } else { row.kind })
+            "magfilter" => row.mag = filter(text) ?? row.mag
+            "minfilter" => row.min = filter(text) ?? row.min
+            "mipfilter" => row.mip = filter(text) ?? row.mip
+            "addressu" => row.address_u = address(text) ?? row.address_u
+            "addressv" => row.address_v = address(text) ?? row.address_v
+            "mipmaplodbias" => row.lod_bias = content.parser.scan_f32(text) ?? row.lod_bias
+            "mipmapmaxlod" => row.max_lod = content.parser.scan_i32(text).stored() ?? row.max_lod
+            "mipmapminlod" => row.min_lod = content.parser.scan_i32(text).stored() ?? row.min_lod
+            "maxanisotropy" => row.max_anisotropy = content.parser.scan_i32(text).stored() ?? row.max_anisotropy
+            _ => reader.unexpected()
+        }
+    }
+    row
+}
+priv fn read_vertex_struct(mut reader: content.gui.reader.Reader) -> VertexStruct {
+    let out = VertexStruct { name: read_name(mut reader), members: [] }
+    loop {
+        if reader.ends_block() {
+            let _ = reader.take()
+            return out
+        }
+        let kind = content.parser.c_string(reader.take().text).to_vec()
+        let member = Member { directive: [], kind: [], name: [], semantic: [] }
+        if std.bytes.starts_with(kind, b"@") {
+            if std.bytes.starts_with(kind, b"@ifdef") {
+                let name = reader.take()
+                member.directive.push_str("#ifdef ")
+                member.directive.push_bytes(content.parser.c_string(name.text))
+            } else if std.bytes.starts_with(kind, b"@endif") {
+                member.directive.push_str("#endif")
+            } else if std.bytes.starts_with(kind, b"@else") {
+                member.directive.push_str("#else")
+            }
+        } else {
+            member.kind = kind
+            member.name = content.parser.c_string(reader.take().text).to_vec()
+            let _ = reader.take()
+            member.semantic = content.parser.c_string(reader.take().text).to_vec()
+        }
+        out.members.push(member)
+    }
+}
+priv fn read_constant_buffer(mut reader: content.gui.reader.Reader) -> ConstantBuffer {
+    let first = content.parser.scan_u32(reader.take().text).stored() ?? 0
+    let _ = reader.take()
+    let second = content.parser.scan_u32(reader.take().text).stored() ?? 0
+    let _ = reader.take()
+    let _ = reader.take()
+    let out = ConstantBuffer { arguments: [first, second], members: [] }
+    loop {
+        if reader.ends_block() {
+            let _ = reader.take()
+            return out
+        }
+        let kind = content.parser.c_string(reader.take().text).to_vec()
+        let name = content.parser.c_string(reader.take().text).to_vec()
+        let bracket = std.bytes.find_byte(name, 0, name.len(), '[')
+        let count: i32 = if bracket < name.len() { content.parser.scan_i32(name.view_of()[bracket + 1..]).stored() ?? 0 } else { 0 }
+        out.members.push((kind, name.view_of()[..bracket].to_vec(), count))
+    }
+}
+priv fn read_technique(mut reader: content.gui.reader.Reader, move name: Vec<u8>) -> Technique {
+    let out = Technique { name, vertex_shader: [], pixel_shader: [], blend_state: std.bytes.of_str("BlendState"), depth_stencil_state: std.bytes.of_str("DepthStencilState"), rasterizer_state: std.bytes.of_str("RasterizerState"), defines: [] }
+    while reader.native.next_key() {
+        let word = reader.word()
+        let text = content.gui.reader.read_string(reader.native.value.text)
+        match word {
+            "vertexshader" => out.vertex_shader = text
+            "pixelshader" => out.pixel_shader = text
+            "blendstate" => out.blend_state = text
+            "depthstencilstate" => out.depth_stencil_state = text
+            "rasterizerstate" => out.rasterizer_state = text
+            "defines" => for define in reader.string_list() { out.defines.push(define.clone()) }
+            _ => reader.unexpected()
+        }
+    }
+    out
+}
+
+priv fn factor(text: [u8]) -> Option<u32> { place(text, ["zero", "one", "src_color", "inv_src_color", "src_alpha", "inv_src_alpha", "dest_alpha", "inv_dest_alpha", "dest_color", "inv_dest_color", "src_alpha_sat", "blend_factor", "inv_blend_factor", "src1_color", "inv_src1_color", "src1_alpha", "inv_src1_alpha"]) }
+priv fn operation(text: [u8]) -> Option<u32> { place(text, ["blend_op_add", "blend_op_subtract", "blend_op_rev_subtract", "blend_op_min", "blend_op_max"]) }
+priv fn comparison(text: [u8]) -> Option<u32> { place(text, ["comparison_never", "comparison_less", "comparison_equal", "comparison_less_equal", "comparison_greater", "comparison_not_equal", "comparison_greater_equal", "comparison_always"]) }
+priv fn stencil(text: [u8]) -> Option<u32> { place(text, ["stencil_op_keep", "stencil_op_zero", "stencil_op_replace", "stencil_op_incr_sat", "stencil_op_decr_sat", "stencil_op_invert", "stencil_op_incr", "stencil_op_decr"]) }
+priv fn said(text: [u8], before: bool) -> bool { content.parser.read_bool(text) ?? before }
+/// A whole number with its sign lost, as the game stores it.
+priv fn raw(text: [u8], before: u32) -> u32 { if content.parser.scan_i32(text).stored() is .Some(own) { own.to_u32() } else { before } }
+priv fn write_mask(text: [u8]) -> u32 {
+    let word = std.text.from_utf8_lossy(content.parser.c_string(text))
+    let has = [content.map.mentions(word, "ALL"), content.map.mentions(word, "RED"), content.map.mentions(word, "GREEN"), content.map.mentions(word, "BLUE"), content.map.mentions(word, "ALPHA")]
+    if has[0] { return 15 }
+    (if has[1] { 1u32 } else { 0 }) | (if has[2] { 2u32 } else { 0 }) | (if has[3] { 4u32 } else { 0 }) | (if has[4] { 8u32 } else { 0 })
+}
+priv fn read_blend(mut reader: content.gui.reader.Reader) -> BlendState {
+    let state = BlendState.new()
+    while reader.native.next_key() {
+        let word = reader.word()
+        let text = reader.native.value.text.clone()
+        match word {
+            "blendenable" => state.enable = said(text, state.enable)
+            "alphatest" | "alphatocoverage" => state.alpha_test = said(text, state.alpha_test)
+            "sourceblend" => state.source = factor(text) ?? state.source
+            "destblend" => state.dest = factor(text) ?? state.dest
+            "blendop" => state.op = operation(text) ?? state.op
+            "sourcealpha" => state.source_alpha = factor(text) ?? state.source_alpha
+            "destalpha" => state.dest_alpha = factor(text) ?? state.dest_alpha
+            "blendopalpha" => state.op_alpha = operation(text) ?? state.op_alpha
+            "writemask" => state.write_mask = write_mask(text)
+            _ => reader.unexpected()
+        }
+    }
+    state
+}
+priv fn read_depth_stencil(mut reader: content.gui.reader.Reader) -> DepthStencilState {
+    let state = DepthStencilState.new()
+    while reader.native.next_key() {
+        let word = reader.word()
+        let text = reader.native.value.text.clone()
+        match word {
+            "depthenable" => state.depth_enable = said(text, state.depth_enable)
+            "depthwritemask" => state.depth_write_mask = place(text, ["depth_write_zero", "depth_write_all"]) ?? state.depth_write_mask
+            "depthfunction" => state.depth_function = comparison(text) ?? state.depth_function
+            "stencilenable" => state.stencil_enable = said(text, state.stencil_enable)
+            "stencilreadmask" => state.stencil_read_mask = raw(text, state.stencil_read_mask)
+            "stencilwritemask" => state.stencil_write_mask = raw(text, state.stencil_write_mask)
+            "frontstencilfailop" => state.front_fail = stencil(text) ?? state.front_fail
+            "frontstencildepthfailop" => state.front_depth_fail = stencil(text) ?? state.front_depth_fail
+            "frontstencilpassop" => state.front_pass = stencil(text) ?? state.front_pass
+            "frontstencilfunc" => state.front_function = comparison(text) ?? state.front_function
+            "stencilref" => state.stencil_ref = raw(text, state.stencil_ref)
+            _ => reader.unexpected()
+        }
+    }
+    state
+}
+priv fn read_rasterizer(mut reader: content.gui.reader.Reader) -> RasterizerState {
+    let state = RasterizerState.new()
+    while reader.native.next_key() {
+        let word = reader.word()
+        let text = reader.native.value.text.clone()
+        match word {
+            "fillmode" => if place(text, ["fill_wireframe", "fill_solid"]) is .Some(own) { state.fill_mode = own + 1 }
+            "cullmode" => state.cull_mode = place(text, ["cull_none", "cull_front", "cull_back"]) ?? place(text, ["none", "front", "back"]) ?? state.cull_mode
+            "frontccw" => state.front_ccw = said(text, state.front_ccw)
+            "depthbias" => state.depth_bias = content.parser.scan_i32(text).stored() ?? state.depth_bias
+            "depthbiasclamp" => state.depth_bias_clamp = content.parser.scan_f32(text) ?? state.depth_bias_clamp
+            "slopescaledepthbias" => state.slope_scaled_depth_bias = content.parser.scan_f32(text) ?? state.slope_scaled_depth_bias
+            "scissor" => state.scissor = said(text, state.scissor)
+            "multisample" => state.multisample = said(text, state.multisample)
+            _ => reader.unexpected()
+        }
+    }
+    state
+}
