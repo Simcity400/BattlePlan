@@ -134,7 +134,3 @@ priv fn economy(mut r: Draws, mut o: str) {
         o.push("subjects ${p([(start.hour, start.subject, start.overlord) for start in starts])}\n")
     }
 }
-
-pub fn battles(mut r: Draws, mut o: str) {}
-pub fn wars(mut r: Draws, mut o: str) {}
-pub fn peace(mut r: Draws, mut o: str) {}
