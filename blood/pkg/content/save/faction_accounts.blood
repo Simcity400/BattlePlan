@@ -18,3 +18,58 @@ pub struct Account {
     pub upgrades: Vec<Vec<u8>>
     pub completed: Vec<Vec<u8>>
 }
+
+/// A list the game keeps with gaps: how long it is, then the places that hold something, each with its index.
+priv fn sparse_count(items: content.save.Fields) -> u32 fails { content.Failure } {
+    if items.len() == 0 { fail content.save.invalid("faction sparse array has no size") }
+    items.unnamed(0, "faction sparse array size is keyed")?
+    items.int_at(0)?
+}
+/// The index and the data of the entry at a place.
+priv fn sparse_entry(items: content.save.Fields, at: u64, count: u32) -> (u32, view content.parser.Value) from { items } fails { content.Failure } {
+    items.unnamed(at, "faction sparse array entry is keyed")?
+    let fields = items.inside(at)?
+    let index: u32 = fields.required_int("index")?
+    if index >= count { fail content.save.invalid("faction sparse array index outside size") }
+    let .Some(data) = fields.value("data")? else { fail content.save.invalid("faction sparse entry lacks data") }
+    (index, data)
+}
+priv const TWICE: str = "duplicate faction sparse array index"
+
+priv fn number(items: content.save.Fields, key: str) -> content.parser.Decimal fails { content.Failure } { items.decimal(key)? ?? content.save.zero() }
+priv fn account(fields: content.save.Fields) -> Account fails { content.Failure } {
+    let influence: std.BTreeMap<u32, content.parser.Decimal> = std.BTreeMap.new()
+    let influence_count: u32 = 0
+    if fields.block("influence_status")? is .Some(status) {
+        influence_count = sparse_count(status)?
+        for at in 1..status.len() {
+            let (index, data) = sparse_entry(status, at, influence_count)?
+            content.save.insert_unique(mut influence, index, content.save.decimal_of(data)?, TWICE)?
+        }
+    }
+    let gain: Vec<content.parser.Decimal> = []
+    if fields.block("contribution_gain")? is .Some(inside) { for at in 0..inside.len() { gain.push(inside.decimal_at(at)?) } }
+    Account {
+        influence_count
+        influence
+        initiative: number(fields, "initiative")?
+        contribution: number(fields, "contribution")?
+        gain
+        previous_score: number(fields, "war_score_breakdown")?
+        upgrades: fields.words("member_upgrades", "faction account token occurrence is keyed")? ?? []
+        completed: fields.words("completed_faction_goals", "faction account token occurrence is keyed")? ?? []
+    }
+}
+pub fn parse(root: content.save.Fields) -> Option<Accounts> fails { content.Failure } {
+    let .Some(system) = root.block("faction_system")? else { return .None }
+    let extracted: Option<Vec<(Vec<u8>, content.parser.Decimal)>> = .None
+    if system.block("extracted")? is .Some(pool) { extracted = .Some(content.save.faction_companions.parse_pool(pool)?) }
+    let .Some(countries) = system.block("countries")? else { return .None }
+    let count = sparse_count(countries)?
+    let entries: std.BTreeMap<u32, Account> = std.BTreeMap.new()
+    for at in 1..countries.len() {
+        let (index, data) = sparse_entry(countries, at, count)?
+        content.save.insert_unique(mut entries, index, account(content.save.block_of(data)?)?, TWICE)?
+    }
+    .Some(Accounts { extracted, count, entries })
+}

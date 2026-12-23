@@ -16,3 +16,35 @@ pub struct Status {
     pub extra_slots: std.BTreeMap<Vec<u8>, i32>
     pub term_dates: Vec<i32>
 }
+
+pub fn parse(items: content.save.Fields) -> Status fails { content.Failure } {
+    let status = Status { manifest: .None, goals: [], completed: [], cancelled: [], extra_slots: std.BTreeMap.new(), term_dates: [] }
+    let .Some(fields) = items.block("goal_status")? else { return status }
+    status.manifest = fields.bytes("manifest")?
+    status.completed = fields.words("completed_goals", "faction goal history must be an ordinary list")? ?? []
+    status.cancelled = fields.words("canceled_goals", "faction goal history must be an ordinary list")? ?? []
+    if fields.block("goals")? is .Some(goals) {
+        for at in 0..goals.len() {
+            goals.unnamed(at, "faction goals must be anonymous blocks")?
+            let goal = goals.inside(at)?
+            let token = content.save.needed(goal.bytes("goal")?, "faction goal has no definition")?
+            let state = content.save.needed(goal.bytes("status")?, "faction goal has no status")?
+            let date = content.save.needed(goal.saved_date("game_data")?, "faction goal has no date")?
+            status.goals.push(Goal { token, status: state, date: date.engine_hour()? })
+        }
+    }
+    if fields.block("extra_goal_slots")? is .Some(slots) {
+        for at in 0..slots.len() {
+            let term = slots.key_at(at, "faction goal slot has no term")?.to_vec()
+            let count: i32 = slots.int_at(at)?
+            content.save.insert_unique(mut status.extra_slots, term, count, "duplicate faction goal slot term")?
+        }
+    }
+    if fields.block("game_data")? is .Some(dates) {
+        for at in 0..dates.len() {
+            dates.unnamed(at, "faction goal dates must be an ordinary list")?
+            status.term_dates.push(content.parser.SavedDate.parse(dates.scalar_at(at)?)?.engine_hour()?)
+        }
+    }
+    status
+}

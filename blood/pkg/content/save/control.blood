@@ -24,5 +24,60 @@ pub struct ProvinceControl {
     pub controller_explicit: bool
 }
 
-pub fn Save.state_control_emissions(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<StateControlEmission> fails { content.Failure } { sys.missing() }
-pub fn Save.province_control(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<ProvinceControl> fails { content.Failure } { sys.missing() }
+/// The states that the game's files define, those it could not read whole included.
+priv fn check_states(save: content.save.Save, membership: content.save.PartialMapMembership) fails { content.Failure } {
+    let stray: Option<u32> = .None
+    save.states.for_each { id, _ => if stray is .None && !membership.known_states.contains(id) && !membership.excluded_states.contains(id) { stray = .Some(id) } }
+    if stray is .Some(id) { fail content.save.invalid("save state $id has no membership in the verified content") }
+}
+
+pub fn Save.state_control_emissions(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<StateControlEmission> fails { content.Failure } {
+    check_states(save, membership)?
+    let ids: std.BTreeSet<u32> = std.BTreeSet.new()
+    membership.known_states.for_each { id => let _ = ids.insert(id) }
+    membership.excluded_states.for_each { id, _ => let _ = ids.insert(id) }
+    let found: Vec<StateControlEmission> = []
+    for id in ids.to_vec() { found.push(emission(save, id)?) }
+    found
+}
+priv fn emission(save: content.save.Save, id: u32) -> StateControlEmission fails { content.Failure } {
+    let .Some(state) = save.states.get_view(id) else { fail content.save.invalid("save lacks state $id") }
+    let .Some(owner) = state.owner else {
+        if state.controller is .Some(_) { fail content.save.invalid("save state $id has controller without a positive owner") }
+        return .NonPositiveOwner { id }
+    }
+    let controller = if state.controller is .Some(controller) { controller.clone() } else { owner.clone() }
+    for tag in [owner.clone(), controller.clone()] {
+        if !save.countries.contains(tag) { fail content.save.invalid("state $id references unknown saved country ${std.text.from_utf8_lossy(tag)}") }
+    }
+    .Positive(StateControl { id, owner: owner.clone(), controller, controller_explicit: state.controller is .Some(_) })
+}
+
+pub fn Save.province_control(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<ProvinceControl> fails { content.Failure } {
+    check_states(save, membership)?
+    let stray: Option<u32> = .None
+    save.provinces.for_each { id, _ => if stray is .None && (id == 0 || !membership.provinces.contains(id)) { stray = .Some(id) } }
+    if stray is .Some(id) { fail content.save.invalid("save province $id is absent from the verified map or is its sentinel") }
+    let ids: Vec<u32> = []
+    membership.provinces.for_each { id, _ => if id != 0 { ids.push(id) } }
+    let rows: Vec<ProvinceControl> = []
+    for id in ids {
+        let (state, membership_known): (Option<u32>, bool) = if membership.provinces.get_view(id) is .Some(assigned) && assigned is .Known(state) { (state, true) } else { (.None, false) }
+        let owner: Option<Vec<u8>> = .None
+        if state is .Some(state_id) {
+            let .Some(held) = save.states.get_view(state_id) else { fail content.save.invalid("save lacks state $state_id, required by province $id") }
+            owner = held.owner.clone()
+        }
+        let explicit: Option<Vec<u8>> = .None
+        if save.provinces.get_view(id) is .Some(own) {
+            if own.owner is .Some(_) { fail content.save.invalid("save province $id has an unsupported per-province owner field") }
+            explicit = own.controller.clone()
+        }
+        let controller = if explicit is .Some(_) { explicit.clone() } else { owner.clone() }
+        for tag in [owner.clone(), controller.clone()] {
+            if tag is .Some(tag) && !save.countries.contains(tag) { fail content.save.invalid("province $id references unknown saved country ${std.text.from_utf8_lossy(tag)}") }
+        }
+        rows.push(ProvinceControl { id, membership_known, state, owner, controller, controller_explicit: explicit is .Some(_) })
+    }
+    rows
+}

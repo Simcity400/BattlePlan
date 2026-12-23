@@ -12,7 +12,13 @@ pub struct SavedCountryEmission {
     pub intel_present: bool
 }
 
-pub struct SaveDocument {}
+/// A text save, read as a tree.
+pub struct SaveDocument {
+    priv document: content.parser.Document
+    priv date: content.parser.GameDate
+    priv campaign_id: Vec<u8>
+    priv version: Vec<u8>
+}
 
 @derive(Eq)
 pub struct CountryEmissionIdentity {
@@ -22,22 +28,164 @@ pub struct CountryEmissionIdentity {
     pub tag: Vec<u8>
 }
 
-pub struct CountryProjection {}
+/// A save whose countries are told apart by the game's own table: the game writes a country once for each of its places
+/// there.
+pub struct CountryProjection {
+    priv document: view SaveDocument
+    priv layout: [CountryEmissionIdentity]
+    priv representatives: Vec<u64>
+}
 
-pub fn SaveDocument.read(input: [u8]) -> SaveDocument fails { content.Failure } { sys.missing() }
-pub fn SaveDocument.date(save_document: SaveDocument) -> content.parser.GameDate { sys.missing() }
-pub fn SaveDocument.campaign_id(save_document: SaveDocument) -> [u8] from { save_document } { sys.missing() }
-pub fn SaveDocument.version(save_document: SaveDocument) -> [u8] from { save_document } { sys.missing() }
-pub fn SaveDocument.items(save_document: SaveDocument) -> [content.parser.Item] from { save_document } { sys.missing() }
-pub fn SaveDocument.original_country_items(save_document: SaveDocument) -> [content.parser.Item] from { save_document } fails { content.Failure } { sys.missing() }
-pub fn SaveDocument.representative_country_items(save_document: SaveDocument, layout: [CountryEmissionIdentity]) -> Vec<view content.parser.Item> from { save_document, layout } fails { content.Failure } { sys.missing() }
-pub fn SaveDocument.parse(save_document: SaveDocument) -> content.save.Save fails { content.Failure } { sys.missing() }
-pub fn SaveDocument.mission_raiding_grid(save_document: SaveDocument, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, content.save.naval_missions.raiding_grid.RaidingGridFields> fails { content.Failure } { sys.missing() }
-pub fn SaveDocument.mission_patrol_inputs(save_document: SaveDocument, keys: [Vec<u8>; 3]) -> std.BTreeMap<u64, content.save.naval_missions.patrol_inputs.PatrolMissionFields> fails { content.Failure } { sys.missing() }
-pub fn SaveDocument.mission_spotting_caches(save_document: SaveDocument, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, [Option<content.parser.Decimal>; 2]> from { save_document } fails { content.Failure } { sys.missing() }
-pub fn SaveDocument.has_repeated_country_tags(save_document: SaveDocument) -> bool fails { content.Failure } { sys.missing() }
-pub fn SaveDocument.project(save_document: SaveDocument, layout: [CountryEmissionIdentity]) -> CountryProjection fails { content.Failure } { sys.missing() }
-pub fn CountryProjection.mission_patrol_inputs(country_projection: CountryProjection, keys: [Vec<u8>; 3]) -> std.BTreeMap<u64, content.save.naval_missions.patrol_inputs.PatrolMissionFields> fails { content.Failure } { sys.missing() }
-pub fn CountryProjection.mission_raiding_grid(country_projection: CountryProjection, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, content.save.naval_missions.raiding_grid.RaidingGridFields> fails { content.Failure } { sys.missing() }
-pub fn CountryProjection.mission_spotting_caches(country_projection: CountryProjection, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, [Option<content.parser.Decimal>; 2]> from { country_projection } fails { content.Failure } { sys.missing() }
-pub fn CountryProjection.parse(country_projection: CountryProjection) -> content.save.Save fails { content.Failure } { sys.missing() }
+/// The countries of a save, or the first of each if some stand there several times.
+@derive(Copy)
+pub struct CountriesView {
+    /// Where the entry `countries` stands in the save.
+    priv root: Option<u64>
+    priv items: Option<[content.parser.Item]>
+    priv selected: Option<[u64]>
+}
+pub fn CountriesView.from_root(root: content.save.Fields) -> CountriesView from { root } fails { content.Failure } {
+    let inside = root.block("countries")?
+    let at: Option<u64> = .None
+    for place in 0..root.items.len() { if at is .None && root.items[place].has_key(b"countries") { at = .Some(place) } }
+    CountriesView { root: at, items: if inside is .Some(inside) { .Some(inside.items) } else { .None }, selected: .None }
+}
+priv fn CountriesView.only(countries: CountriesView, selected: [u64]) -> CountriesView from { countries, selected } { CountriesView { root: countries.root, items: countries.items, selected: .Some(selected) } }
+pub fn CountriesView.is_present(countries: CountriesView) -> bool { countries.items is .Some(_) }
+/// Whether the save's entry at this place is the one that holds the countries.
+pub fn CountriesView.is_root(countries: CountriesView, place: u64) -> bool { countries.root is .Some(root) && root == place }
+pub fn CountriesView.len(countries: CountriesView) -> u64 {
+    if countries.selected is .Some(selected) { return selected.len() }
+    if countries.items is .Some(items) { items.len() } else { 0 }
+}
+pub fn CountriesView.at(countries: CountriesView, index: u64) -> view content.parser.Item from { countries } {
+    let items: [content.parser.Item] = if countries.items is .Some(items) { items } else { [] }
+    if countries.selected is .Some(selected) { items[selected[index]] } else { items[index] }
+}
+pub fn CountriesView.require(countries: CountriesView) fails { content.Failure } { if !countries.is_present() { fail content.save.invalid("save lacks countries") } }
+
+pub fn SaveDocument.read(input: [u8]) -> SaveDocument fails { content.Failure } {
+    let text = if std.bytes.starts_with(input, b"\xef\xbb\xbf") { input[3..] } else { input }
+    if std.bytes.starts_with(text, b"HOI4bin") { fail content.save.invalid("binary the game saves cannot be compared; set save_as_binary=no in settings.txt, then create a fresh save") }
+    if !std.bytes.starts_with(text, b"HOI4txt") || text.len() < 8 || !(text[7] is ' ' | '\t' | '\n' | '\r' | 12) {
+        fail content.save.invalid("expected a HOI4txt save header; set save_as_binary=no in settings.txt and create a fresh save")
+    }
+    let document = content.parser.parse_save(text)?
+    let root = content.save.Fields { items: document.items }
+    let date = root.required_date("date")?
+    let campaign_id = root.required("game_unique_id")?
+    let version = root.required("version")?
+    SaveDocument { document, date, campaign_id, version }
+}
+pub fn SaveDocument.date(save_document: SaveDocument) -> content.parser.GameDate { save_document.date }
+pub fn SaveDocument.campaign_id(save_document: SaveDocument) -> [u8] from { save_document } { save_document.campaign_id }
+pub fn SaveDocument.version(save_document: SaveDocument) -> [u8] from { save_document } { save_document.version }
+pub fn SaveDocument.items(save_document: SaveDocument) -> [content.parser.Item] from { save_document } { save_document.document.items }
+priv fn SaveDocument.root(save_document: SaveDocument) -> content.save.Fields from { save_document } { content.save.Fields { items: save_document.document.items } }
+priv fn SaveDocument.countries(save_document: SaveDocument) -> CountriesView from { save_document } fails { content.Failure } { CountriesView.from_root(save_document.root())? }
+pub fn SaveDocument.original_country_items(save_document: SaveDocument) -> [content.parser.Item] from { save_document } fails { content.Failure } { save_document.root().required_block("countries")?.items }
+pub fn SaveDocument.representative_country_items(save_document: SaveDocument, layout: [CountryEmissionIdentity]) -> Vec<view content.parser.Item> from { save_document, layout } fails { content.Failure } {
+    let projection = save_document.project(layout)?
+    let items = save_document.original_country_items()?
+    let found: Vec<view content.parser.Item> = []
+    for at in projection.representatives {
+        let item: view content.parser.Item = items[at]
+        found.push(item)
+    }
+    found
+}
+pub fn SaveDocument.parse(save_document: SaveDocument) -> content.save.Save fails { content.Failure } { content.save.parse_items(save_document.root(), save_document.countries()?)? }
+
+priv fn SaveDocument.told_apart(save_document: SaveDocument, what: str) fails { content.Failure } {
+    if save_document.has_repeated_country_tags()? { fail content.save.invalid("repeated country tags require authenticated physical projection for $what") }
+}
+pub fn SaveDocument.mission_raiding_grid(save_document: SaveDocument, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, content.save.naval_missions.raiding_grid.RaidingGridFields> fails { content.Failure } {
+    save_document.told_apart("raiding grid")?
+    content.save.naval_missions.raiding_grid.read(save_document.countries()?, keys)?
+}
+pub fn SaveDocument.mission_patrol_inputs(save_document: SaveDocument, keys: [Vec<u8>; 3]) -> std.BTreeMap<u64, content.save.naval_missions.patrol_inputs.PatrolMissionFields> fails { content.Failure } {
+    save_document.told_apart("patrol missions")?
+    content.save.naval_missions.patrol_inputs.read(save_document.countries()?, keys)?
+}
+pub fn SaveDocument.mission_spotting_caches(save_document: SaveDocument, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, [Option<content.parser.Decimal>; 2]> fails { content.Failure } {
+    save_document.told_apart("mission spotting")?
+    content.save.naval_missions.spotting_caches(save_document.countries()?, keys)?
+}
+
+priv fn country_tag(item: content.parser.Item) -> [u8] from { item } fails { content.Failure } { content.save.filled_key(item, "country has no tag")? }
+
+pub fn SaveDocument.has_repeated_country_tags(save_document: SaveDocument) -> bool fails { content.Failure } {
+    let seen: Set<Vec<u8>> = Set.new()
+    for item in save_document.original_country_items()? {
+        let tag = country_tag(item)?.to_vec()
+        let _ = content.save.block_of(item.value)?
+        if !seen.insert(tag) { return true }
+    }
+    false
+}
+/// Sets the countries of the save beside the game's own table of them, `layout`.
+pub fn SaveDocument.project(save_document: SaveDocument, layout: [CountryEmissionIdentity]) -> CountryProjection from { save_document, layout } fails { content.Failure } {
+    let items = save_document.original_country_items()?
+    if items.len() != layout.len() { fail content.save.invalid("saved country emission count ${items.len()} differs from physical census ${layout.len()}") }
+    let by_actual: std.BTreeMap<ActualCountry, u64> = std.BTreeMap.new()
+    let tag_owners: std.BTreeMap<Vec<u8>, ActualCountry> = std.BTreeMap.new()
+    let representatives: Vec<u64> = []
+    for ordinal in 0..items.len() {
+        if ordinal + 1 > std.u32.MAX.to_u64() { fail content.save.invalid("saved country emission count exceeds u32") }
+        let slot = ordinal.to_u32() + 1
+        let identity = layout[ordinal]
+        if identity.physical_slot != slot { fail content.save.invalid("country emission layout is not full physical-slot order") }
+        let agrees = match identity.actual { .Reserved => identity.own_id == 0, .Canonical(own) => own != 0 && identity.own_id != 0 }
+        if !agrees { fail content.save.invalid("country emission layout has inconsistent actual identity") }
+        let tag = country_tag(items[ordinal])?
+        let _ = content.save.block_of(items[ordinal].value)?
+        if tag != identity.tag.view_of() { fail content.save.invalid("country emission $ordinal at physical slot $slot has a different tag") }
+        let owner = tag.to_vec()
+        if tag_owners.get_view(owner) is .Some(previous) && previous != identity.actual { fail content.save.invalid("distinct actual countries have the same saved tag") }
+        tag_owners.insert(owner, identity.actual)
+        if by_actual.get_view(identity.actual) is .Some(first) {
+            if items[first] != items[ordinal] {
+                fail content.save.invalid("country emissions $first and $ordinal at physical slots ${layout[first].physical_slot} and $slot differ at ${first_difference(items[first], items[ordinal])}")
+            }
+        } else {
+            by_actual.insert(identity.actual, ordinal)
+            representatives.push(ordinal)
+        }
+    }
+    CountryProjection { document: save_document, layout, representatives }
+}
+priv fn first_difference(first: content.parser.Item, next: content.parser.Item) -> str {
+    if first.key != next.key { return "country.key" }
+    if first.key_quoted != next.key_quoted { return "country.key_quoted" }
+    if first.operator != next.operator { return "country.operator" }
+    if first.kind != next.kind { return "country.kind" }
+    if first.value is .Block(a) && next.value is .Block(b) {
+        for at in 0..std.num.min(a.len(), b.len()) { if a[at] != b[at] { return "country[$at].${first_difference(a[at], b[at])}" } }
+        return "country.value.length"
+    }
+    "country.value"
+}
+
+priv fn CountryProjection.countries(country_projection: CountryProjection) -> CountriesView from { country_projection } fails { content.Failure } {
+    country_projection.document.countries()?.only(country_projection.representatives)
+}
+pub fn CountryProjection.mission_patrol_inputs(country_projection: CountryProjection, keys: [Vec<u8>; 3]) -> std.BTreeMap<u64, content.save.naval_missions.patrol_inputs.PatrolMissionFields> fails { content.Failure } {
+    content.save.naval_missions.patrol_inputs.read(country_projection.countries()?, keys)?
+}
+pub fn CountryProjection.mission_raiding_grid(country_projection: CountryProjection, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, content.save.naval_missions.raiding_grid.RaidingGridFields> fails { content.Failure } {
+    content.save.naval_missions.raiding_grid.read(country_projection.countries()?, keys)?
+}
+pub fn CountryProjection.mission_spotting_caches(country_projection: CountryProjection, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, [Option<content.parser.Decimal>; 2]> fails { content.Failure } {
+    content.save.naval_missions.spotting_caches(country_projection.countries()?, keys)?
+}
+pub fn CountryProjection.parse(country_projection: CountryProjection) -> content.save.Save fails { content.Failure } {
+    let save = content.save.parse_items(country_projection.document.root(), country_projection.countries()?)?
+    let items = country_projection.document.original_country_items()?
+    let emissions: Vec<SavedCountryEmission> = []
+    for at in 0..std.num.min(items.len(), country_projection.layout.len()) {
+        let intel = content.save.block_of(items[at].value)?.value("intel")?
+        emissions.push(SavedCountryEmission { identity: country_projection.layout[at].clone(), intel_present: intel is .Some(_) })
+    }
+    save.country_emissions = .Some(emissions)
+    save
+}

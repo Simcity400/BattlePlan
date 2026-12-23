@@ -31,3 +31,69 @@ pub struct Modifier {
     pub name: Vec<u8>
     pub entries: Vec<(Vec<u8>, content.parser.Decimal)>
 }
+
+priv fn modifier(items: Option<content.save.Fields>) -> Modifier fails { content.Failure } {
+    let read = Modifier { name: [], entries: [] }
+    let .Some(items) = items else { return read }
+    for at in 0..items.len() {
+        let name = items.key_at(at, "unkeyed faction slot modifier")?
+        if name == b"name" { read.name = items.scalar_at(at)?.to_vec() } else { read.entries.push((name.to_vec(), items.decimal_at(at)?)) }
+    }
+    read
+}
+pub fn parse_pool(items: content.save.Fields) -> Vec<(Vec<u8>, content.parser.Decimal)> fails { content.Failure } {
+    let pool: Vec<(Vec<u8>, content.parser.Decimal)> = []
+    for at in 0..items.len() {
+        let key = items.key_at(at, "faction resource amount is unkeyed")?.to_vec()
+        pool.push((key, items.decimal_at(at)?))
+    }
+    pool
+}
+priv const KEYED: str = "faction sharing list item is keyed"
+
+pub fn parse(items: content.save.Fields) -> Snapshot fails { content.Failure } {
+    let extracted: Option<Vec<(Vec<u8>, content.parser.Decimal)>> = .None
+    if items.block("extracted")? is .Some(pool) { extracted = .Some(parse_pool(pool)?) }
+    let projection_effects = items.decimal("power_projection_from_effects")?
+    let variables: Option<content.save.intel.Variables> = .None
+    if items.block("variables")? is .Some(inside) { variables = .Some(content.save.intel.parse_variables(inside)?) }
+    let research = items.boolean("research")?
+    let manpower_unlocked = items.boolean("manpower")?
+    let rules: Vec<Vec<u8>> = []
+    if items.block("rule_status")? is .Some(status) { rules = status.words("rules", "faction rules must be an ordinary token list")? ?? [] }
+    let programmes: Vec<u64> = []
+    if items.block("faction_programs")? is .Some(status) && status.block("faction_programs")? is .Some(list) {
+        for at in 0..list.len() {
+            list.unnamed(at, "faction programme references must be an ordinary list")?
+            programmes.push(content.save.null_permitted_handle(list.items[at].value)?)
+        }
+    }
+    let sharing_countries: Vec<Vec<u8>> = []
+    let sharing_bonuses: Vec<content.parser.Decimal> = []
+    let advisor_slots: Vec<AdvisorSlot> = []
+    let minimum_upgrades: Vec<Vec<u8>> = []
+    let doctrine_folders: Vec<Vec<u8>> = []
+    if items.block("upgrades")? is .Some(upgrades) {
+        if upgrades.block("tech_sharing_group")? is .Some(sharing) {
+            sharing_countries = sharing.words("countries", KEYED)? ?? []
+            sharing_bonuses = sharing.decimals("bonuses", KEYED)? ?? []
+        }
+        if upgrades.block("slots")? is .Some(slots) {
+            for at in 0..slots.len() {
+                slots.unnamed(at, "keyed faction advisor slot")?
+                let fields = slots.inside(at)?
+                let owner = fields.bytes("owner")?
+                let advisor = fields.bytes("advisor")?
+                let date: Option<i32> = .None
+                if fields.saved_date("spymaster_change_date")? is .Some(changed) { date = .Some(changed.engine_hour()?) }
+                let own = modifier(fields.block("modifier")?)?
+                advisor_slots.push(AdvisorSlot { owner, advisor, date, modifier: own, spymaster: modifier(fields.block("spymaster")?)? })
+            }
+        }
+        minimum_upgrades = upgrades.words("member_upgrades", KEYED)? ?? []
+        if upgrades.block("doctrine")? is .Some(doctrine) { doctrine_folders = doctrine.words("folder", KEYED)? ?? [] }
+    }
+    let manpower: Vec<content.save.construction.Manpower> = []
+    for at in items.places("manpower_pool") { content.save.construction.append_manpower(items.inside(at)?, mut manpower)? }
+    Snapshot { advisor_slots, extracted, projection_effects, minimum_upgrades, doctrine_folders, sharing_countries, sharing_bonuses, variables, research, manpower_unlocked, rules, programmes, manpower }
+}

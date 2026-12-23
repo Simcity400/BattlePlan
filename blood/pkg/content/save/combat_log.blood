@@ -109,4 +109,159 @@ pub struct ObserverDamage {
     pub value: content.parser.Decimal
 }
 
-pub fn parse(items: [content.parser.Item]) -> Pack fails { content.Failure } { sys.missing() }
+pub fn parse(items: [content.parser.Item]) -> Pack fails { content.Failure } {
+    let root = content.save.Fields { items }
+    let countries: Vec<CountryLog> = []
+    for at in root.places("combat_log") { countries.push(country_log(root.inside(at)?)?) }
+    let battles: Vec<Battle> = []
+    for at in root.places("combat_data_entry") {
+        let values = root.inside(at)?
+        let data = values.required_block("combat_data")?
+        battles.push(Battle {
+            id: values.required_int("id")?
+            ref_count: values.required_int("ref_count")?
+            date: data.required_hour("date")?
+            province: data.int("province")?
+            defensive_victory: data.boolean("defensive_victory")?
+            snow: data.boolean("snow")?
+            overrun: data.boolean("overrun")?
+            player_is_attacker: data.needed_flag("player_is_attacker", "combat data lacks player side")?
+            attacker: parse_battle_side(data.required_block("attacker")?)?
+            defender: parse_battle_side(data.required_block("defender")?)?
+        })
+    }
+    Pack { countries, battles }
+}
+
+pub fn parse_battle_side(items: content.save.Fields) -> BattleSide fails { content.Failure } {
+    let modifiers: Vec<(i32, i32)> = []
+    if items.block("modifier_hours")? is .Some(hours) {
+        for at in 0..hours.len() {
+            hours.unnamed(at, "combat modifier hours has a named entry")?
+            let fields = hours.inside(at)?
+            let modifier: i32 = fields.required_int("modifier")?
+            let time: i32 = fields.required_int("time")?
+            modifiers.push((modifier, time))
+        }
+    }
+    let tags = items.words("tags", "combat data country tag is named")? ?? []
+    BattleSide {
+        manpower: items.int("manpower_lost")?
+        air_factor: items.decimal("manpower_lost_air_factor")?
+        equipment: content.save.production.pool(items, "equipment_lost")?
+        captured_by_enemy: content.save.production.pool(items, "equipment_captured_by_enemy")?
+        recovered: content.save.production.pool(items, "equipment_recovered")?
+        modifiers
+        tags
+        leader: items.handle("leader")?
+    }
+}
+
+priv fn country_log(items: content.save.Fields) -> CountryLog fails { content.Failure } {
+    let tag = items.required("tag")?
+    let groups: Vec<GroupLog> = []
+    for at in items.places("log") { groups.push(group_log(items.inside(at)?)?) }
+    CountryLog { tag, groups }
+}
+priv fn group_log(items: content.save.Fields) -> GroupLog fails { content.Failure } {
+    let log = GroupLog { group: items.required_handle("group", "saved combat log lacks its group")?, losses: [], recovered: [], enemy: [], manpower: [], templates: [], battles: [] }
+    for at in 0..items.len() {
+        let item = items.items[at]
+        if item.has_key(b"equipment") {
+            log.losses.push(month(items.inside(at)?)?)
+        } else if item.has_key(b"equipment_recovered") {
+            log.recovered.push(month(items.inside(at)?)?)
+        } else if item.has_key(b"enemy_equipment") {
+            log.enemy.push(month(items.inside(at)?)?)
+        } else if item.has_key(b"manpower") {
+            log.manpower.push(manpower_month(items.inside(at)?)?)
+        } else if item.has_key(b"division_template") {
+            let values = items.inside(at)?
+            log.templates.push(TemplateMonth {
+                template: values.required_handle("division", "combat log template reference missing")?
+                date: values.required_hour("date")?
+                wins: values.required_int("win")?
+                total: values.required_int("total")?
+            })
+        } else if item.has_key(b"combat_data_index") {
+            let values = items.inside(at)?
+            log.battles.push(BattleReference { id: values.required_int("id")?, attacker: values.needed_flag("attacker", "combat log battle side missing")? })
+        }
+    }
+    log
+}
+priv fn manpower_month(values: content.save.Fields) -> ManpowerMonth fails { content.Failure } {
+    let counters = values.required_block("mp_losses")?
+    let losses: Vec<i32> = []
+    for at in 0..counters.len() {
+        counters.unnamed(at, "combat log manpower has a named counter")?
+        losses.push(counters.int_at(at)?)
+    }
+    let reason: i32 = values.required_int("reason")?
+    let date = values.required_hour("date")?
+    if losses.len() != 3 { fail content.save.invalid("combat log manpower needs three counters") }
+    ManpowerMonth { reason, date, losses: [losses[0], losses[1], losses[2]] }
+}
+priv fn month(items: content.save.Fields) -> Month fails { content.Failure } {
+    Month { reason: items.required_int("reason")?, date: items.required_hour("date")?, pool: content.save.production.parse_pool(items.required_block("equipment")?)? }
+}
+
+priv const NAMED: str = "combat observer array entry is named"
+priv fn anonymous_handles(items: content.save.Fields, key: str) -> Vec<u64> fails { content.Failure } {
+    let list: Vec<u64> = []
+    let .Some(inside) = items.block(key)? else { return list }
+    for at in 0..inside.len() {
+        inside.unnamed(at, NAMED)?
+        list.push(inside.handle_at(at)?)
+    }
+    list
+}
+pub fn parse_observer(items: content.save.Fields) -> Observer fails { content.Failure } {
+    let activities: Vec<Activity> = []
+    let leaders: Vec<(u64, i32)> = []
+    let damage: Vec<ObserverDamage> = []
+    for at in 0..items.len() {
+        let item = items.items[at]
+        if item.has_key(b"group") {
+            let fields = items.inside(at)?
+            let activity = Activity {
+                group: fields.required_handle("group", "activity lacks group")?
+                templates: anonymous_handles(fields, "division_template")?
+                units: anonymous_handles(fields, "enemy_dmg_units")?
+                strength: fields.decimals("enemy_dmg_str", NAMED)? ?? []
+                equipment: content.save.production.pool(fields, "damaged_equipment")?
+                dealer: fields.bytes("damage_dealer")?
+                taker: fields.bytes("damage_taker")?
+            }
+            if activity.units.len() != activity.strength.len() { fail content.save.invalid("activity damage arrays differ") }
+            activities.push(activity)
+        } else if item.has_key(b"leader_hours") {
+            let fields = items.inside(at)?
+            let leader = fields.required_handle("leader", "observer lacks leader")?
+            let time: i32 = fields.required_int("time")?
+            leaders.push((leader, time))
+        } else if item.has_key(b"damage") {
+            let fields = items.inside(at)?
+            damage.push(ObserverDamage { from: fields.required("from")?, receiver: fields.required("receiver")?, to: fields.required("to")?, value: fields.required_decimal("value")? })
+        }
+    }
+    let counters: Vec<i32> = []
+    if items.block("modifier_hours")? is .Some(hours) {
+        for at in 0..hours.len() {
+            hours.unnamed(at, NAMED)?
+            counters.push(hours.int_at(at)?)
+        }
+    }
+    if counters.len() != 30 { fail content.save.invalid("observer modifier counter count differs") }
+    Observer {
+        side: parse_battle_side(items.required_block("combat_side_data")?)?
+        activities
+        leaders
+        damage
+        total_damage: items.decimal("total_damage")?
+        progress: items.decimal("progress")?
+        counters
+        snow: items.boolean("snow")?
+        victory: items.boolean("win")?
+    }
+}

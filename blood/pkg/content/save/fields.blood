@@ -1,0 +1,225 @@
+/// How the fields of a save's blocks are read. A field that stands twice in its block is refused.
+namespace content.save
+
+/// The entries of one block.
+@derive(Copy)
+pub struct Fields { pub items: [content.parser.Item] }
+
+pub fn invalid(move why: str) -> content.Failure { content.Failure.invalid(why) }
+/// The value, or the refusal `why`.
+pub fn needed<T>(move found: Option<T>, why: str) -> T fails { content.Failure } {
+    if move found is .Some(value) { value } else { fail invalid(why.clone()) }
+}
+
+/// Whole numbers as Rust's `parse` takes them.
+pub trait Whole { fn whole(text: str) -> Self fails { std.Malformed, std.Overflow } }
+impl Whole for i8 { fn whole(text: str) -> i8 fails { std.Malformed, std.Overflow } { std.num.parse_i8(text)? } }
+impl Whole for u8 { fn whole(text: str) -> u8 fails { std.Malformed, std.Overflow } { std.num.parse_u8(text)? } }
+impl Whole for i32 { fn whole(text: str) -> i32 fails { std.Malformed, std.Overflow } { std.num.parse_i32(text)? } }
+impl Whole for u32 { fn whole(text: str) -> u32 fails { std.Malformed, std.Overflow } { std.num.parse_u32(text)? } }
+impl Whole for i64 { fn whole(text: str) -> i64 fails { std.Malformed, std.Overflow } { std.num.parse_i64(text)? } }
+impl Whole for u64 { fn whole(text: str) -> u64 fails { std.Malformed, std.Overflow } { std.num.parse_u64(text)? } }
+
+pub fn integer<T: Whole>(bytes: [u8]) -> T fails { content.Failure } {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail invalid("save integer \"${content.escape_ascii(bytes)}\" is not ASCII") }
+    Whole.whole(text) catch { std.Malformed {} | std.Overflow {} => {
+        let quoted = ""
+        content.push_quoted(mut quoted, text)
+        fail invalid("save integer $quoted is out of range or malformed")
+    } }
+}
+
+pub fn scalar(value: content.parser.Value) -> [u8] from { value } fails { content.Failure } {
+    let .Some(bytes) = value.scalar() else { fail invalid("expected a save scalar") }
+    bytes
+}
+pub fn block_of(value: content.parser.Value) -> Fields from { value } fails { content.Failure } {
+    match value { .Block(items) => Fields { items }, _ => fail invalid("expected an ordinary save block") }
+}
+pub fn boolean_of(value: content.parser.Value) -> bool fails { content.Failure } {
+    let bytes = scalar(value)?
+    if bytes == b"yes" { true } else if bytes == b"no" { false } else { fail invalid("save boolean must be yes or no") }
+}
+pub fn decimal_of(value: content.parser.Value) -> content.parser.Decimal fails { content.Failure } { content.parser.Decimal.parse(scalar(value)?)? }
+
+pub fn null_permitted_handle(value: content.parser.Value) -> u64 fails { content.Failure } {
+    let fields = block_of(value)?
+    let id: u32 = fields.required_int("id")?
+    let kind: u32 = fields.required_int("type")?
+    id.to_u64() << 32 | kind.to_u64()
+}
+pub fn typed_handle(value: content.parser.Value) -> u64 fails { content.Failure } {
+    let handle = null_permitted_handle(value)?
+    if handle == 0 { fail invalid("serialized object has a null typed handle; refusing to confuse an unregistered object with an omitted pointer") }
+    handle
+}
+
+pub fn Fields.len(fields: Fields) -> u64 { fields.items.len() }
+/// The entries with this key, by their place.
+pub fn Fields.places(fields: Fields, key: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for at in 0..fields.items.len() { if fields.items[at].has_key(key) { found.push(at) } }
+    found
+}
+pub fn Fields.value(fields: Fields, key: str) -> Option<view content.parser.Value> from { fields } fails { content.Failure } {
+    let found: Option<u64> = .None
+    for at in 0..fields.items.len() {
+        if fields.items[at].has_key(key) {
+            if found is .Some(_) { fail invalid("duplicate save field $key") }
+            found = .Some(at)
+        }
+    }
+    if found is .Some(at) { .Some(fields.items[at].value) } else { .None }
+}
+pub fn Fields.block(fields: Fields, key: str) -> Option<Fields> from { fields } fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(block_of(value)?) } else { .None }
+}
+pub fn Fields.required_block(fields: Fields, key: str) -> Fields from { fields } fails { content.Failure } {
+    let .Some(value) = fields.value(key)? else { fail invalid("save lacks $key") }
+    block_of(value)?
+}
+pub fn Fields.bytes(fields: Fields, key: str) -> Option<Vec<u8>> fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(scalar(value)?.to_vec()) } else { .None }
+}
+priv fn Fields.filled(fields: Fields, key: str) -> [u8] from { fields } fails { content.Failure } {
+    if fields.value(key)? is .Some(value) {
+        let bytes = scalar(value)?
+        if bytes.len() > 0 { return bytes }
+    }
+    fail invalid("save lacks $key")
+}
+pub fn Fields.required(fields: Fields, key: str) -> Vec<u8> fails { content.Failure } { fields.filled(key)?.to_vec() }
+pub fn Fields.int<T: Whole>(fields: Fields, key: str) -> Option<T> fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(integer(scalar(value)?)?) } else { .None }
+}
+pub fn Fields.required_int<T: Whole>(fields: Fields, key: str) -> T fails { content.Failure } { integer(fields.filled(key)?)? }
+pub fn Fields.decimal(fields: Fields, key: str) -> Option<content.parser.Decimal> fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(decimal_of(value)?) } else { .None }
+}
+pub fn Fields.required_decimal(fields: Fields, key: str) -> content.parser.Decimal fails { content.Failure } { content.parser.Decimal.parse(fields.filled(key)?)? }
+pub fn Fields.boolean(fields: Fields, key: str) -> Option<bool> fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(boolean_of(value)?) } else { .None }
+}
+pub fn Fields.flag(fields: Fields, key: str) -> bool fails { content.Failure } { fields.boolean(key)? ?? false }
+pub fn Fields.required_boolean(fields: Fields, key: str) -> bool fails { content.Failure } {
+    let .Some(value) = fields.value(key)? else { fail invalid("save lacks $key") }
+    boolean_of(value)?
+}
+pub fn Fields.handle(fields: Fields, key: str) -> Option<u64> fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(typed_handle(value)?) } else { .None }
+}
+pub fn Fields.required_handle(fields: Fields, key: str, why: str) -> u64 fails { content.Failure } {
+    let .Some(value) = fields.value(key)? else { fail invalid(why.clone()) }
+    typed_handle(value)?
+}
+pub fn Fields.game_date(fields: Fields, key: str) -> Option<content.parser.GameDate> fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(content.parser.GameDate.parse(scalar(value)?)?) } else { .None }
+}
+pub fn Fields.required_date(fields: Fields, key: str) -> content.parser.GameDate fails { content.Failure } { content.parser.GameDate.parse(fields.filled(key)?)? }
+pub fn Fields.required_hour(fields: Fields, key: str) -> i32 fails { content.Failure } { content.parser.SavedDate.parse(fields.filled(key)?)?.engine_hour()? }
+
+/// The handle of the object itself, which its writer may repeat.
+pub fn Fields.own_handle(fields: Fields, twice: str, lacks: str) -> u64 fails { content.Failure } {
+    let id: Option<u64> = .None
+    for at in fields.places("id") {
+        let handle = typed_handle(fields.items[at].value)?
+        if id is .Some(previous) && previous != handle { fail invalid(twice.clone()) }
+        id = .Some(handle)
+    }
+    needed(id, lacks)?
+}
+pub fn Fields.object_id(fields: Fields) -> u64 fails { content.Failure } { fields.own_handle("object has conflicting repeated typed ids", "saved object lacks typed id")? }
+
+/// A list of whole numbers; negative ones wrap, as in the game.
+pub fn Fields.integers(fields: Fields, key: str) -> Vec<u32> fails { content.Failure } {
+    let list: Vec<u32> = []
+    let .Some(inside) = fields.block(key)? else { return list }
+    for item in inside.items {
+        if item.key is .Some(_) { fail invalid("saved integer list has keyed entry") }
+        let number: i32 = integer(scalar(item.value)?)?
+        list.push(number.to_u32())
+    }
+    list
+}
+priv fn Fields.names(fields: Fields, key: str, why: str) -> Vec<Vec<u8>> fails { content.Failure } {
+    let list: Vec<Vec<u8>> = []
+    let .Some(inside) = fields.block(key)? else { return list }
+    for item in inside.items {
+        let name = scalar(item.value)?
+        if item.key is .Some(_) || name.len() == 0 { fail invalid(why.clone()) }
+        list.push(name.to_vec())
+    }
+    list
+}
+pub fn Fields.tags(fields: Fields, key: str) -> Vec<Vec<u8>> fails { content.Failure } { fields.names(key, "saved country tag list has a keyed or empty entry")? }
+pub fn Fields.tokens(fields: Fields, key: str) -> Vec<Vec<u8>> fails { content.Failure } { fields.names(key, "saved token list has a keyed or empty entry")? }
+
+/// The key, if the entry has one that is not empty.
+pub fn filled_key(item: content.parser.Item, why: str) -> [u8] from { item } fails { content.Failure } {
+    if item.key is .Some(key) && key.len() > 0 { return key }
+    fail invalid(why.clone())
+}
+/// The key, which may be empty.
+pub fn any_key(item: content.parser.Item, why: str) -> [u8] from { item } fails { content.Failure } {
+    let .Some(key) = item.key else { fail invalid(why.clone()) }
+    key
+}
+
+pub fn insert_unique<K: std.Ord + std.Clone, V: std.Clone>(mut map: std.BTreeMap<K, V>, move key: K, move value: V, why: str) fails { content.Failure } {
+    if map.contains(key) { fail invalid(why.clone()) }
+    map.insert(key, value)
+}
+/// A failure of one part of a save, with the part's name before it.
+pub fn within(part: str, failure: content.Failure) -> content.Failure { content.Failure { cause: failure.cause, why: "$part: ${failure.why}" } }
+
+/// The entry at a place, read as one kind of value.
+pub fn Fields.inside(fields: Fields, at: u64) -> Fields from { fields } fails { content.Failure } { block_of(fields.items[at].value)? }
+pub fn Fields.scalar_at(fields: Fields, at: u64) -> [u8] from { fields } fails { content.Failure } { scalar(fields.items[at].value)? }
+pub fn Fields.int_at<T: Whole>(fields: Fields, at: u64) -> T fails { content.Failure } { integer(scalar(fields.items[at].value)?)? }
+pub fn Fields.decimal_at(fields: Fields, at: u64) -> content.parser.Decimal fails { content.Failure } { decimal_of(fields.items[at].value)? }
+pub fn Fields.handle_at(fields: Fields, at: u64) -> u64 fails { content.Failure } { typed_handle(fields.items[at].value)? }
+/// Refuses an entry that has a key.
+pub fn Fields.unnamed(fields: Fields, at: u64, why: str) fails { content.Failure } { if fields.items[at].key is .Some(_) { fail invalid(why.clone()) } }
+/// The key of an entry that must have one, which may be empty.
+pub fn Fields.key_at(fields: Fields, at: u64, why: str) -> [u8] from { fields } fails { content.Failure } { any_key(fields.items[at], why)? }
+/// The key of an entry that must have one that is not empty.
+pub fn Fields.filled_key_at(fields: Fields, at: u64, why: str) -> [u8] from { fields } fails { content.Failure } { filled_key(fields.items[at], why)? }
+
+/// A list of words, `why` refuses one that has a key.
+pub fn Fields.words(fields: Fields, key: str, why: str) -> Option<Vec<Vec<u8>>> fails { content.Failure } {
+    let .Some(inside) = fields.block(key)? else { return .None }
+    let list: Vec<Vec<u8>> = []
+    for at in 0..inside.len() {
+        inside.unnamed(at, why)?
+        list.push(inside.scalar_at(at)?.to_vec())
+    }
+    .Some(list)
+}
+pub fn Fields.decimals(fields: Fields, key: str, why: str) -> Option<Vec<content.parser.Decimal>> fails { content.Failure } {
+    let .Some(inside) = fields.block(key)? else { return .None }
+    let list: Vec<content.parser.Decimal> = []
+    for at in 0..inside.len() {
+        inside.unnamed(at, why)?
+        list.push(inside.decimal_at(at)?)
+    }
+    .Some(list)
+}
+/// Every entry with this key as the handle of an object.
+pub fn Fields.handles(fields: Fields, key: str) -> Vec<u64> fails { content.Failure } {
+    let list: Vec<u64> = []
+    for at in fields.places(key) { list.push(fields.handle_at(at)?) }
+    list
+}
+/// Yes or no, or the refusal `why` if the field is not there.
+pub fn Fields.needed_flag(fields: Fields, key: str, why: str) -> bool fails { content.Failure } { needed(fields.boolean(key)?, why)? }
+
+pub fn Fields.saved_date(fields: Fields, key: str) -> Option<content.parser.SavedDate> fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(content.parser.SavedDate.parse(scalar(value)?)?) } else { .None }
+}
+/// A place in a list as the 32 bits the game has for it.
+pub fn ordinal(at: u64, why: str) -> u32 fails { content.Failure } {
+    if at > std.u32.MAX.to_u64() { fail invalid(why.clone()) }
+    at.to_u32()
+}
+/// The number zero as a save writes it.
+pub fn zero() -> content.parser.Decimal { content.parser.Decimal { raw: 0, fractional_digits: 0, lexeme: b"0" } }

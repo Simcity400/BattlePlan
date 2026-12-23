@@ -25,6 +25,7 @@ pub struct NavalDetails {
     pub original_health: [Option<content.parser.Decimal>; 2]
     pub total_damage: [Option<content.parser.Decimal>; 2]
     pub damage_history: [Option<Vec<content.parser.Decimal>>; 2]
+    pub damage_by_type: [Option<Vec<(Vec<u8>, content.parser.Decimal)>>; 2]
 }
 
 @derive(Eq, Default)
@@ -136,4 +137,269 @@ pub struct ResultPlane {
     pub name: Vec<u8>
     pub naval_hits: Vec<NavalHit>
     pub air_hits: Vec<AirHit>
+}
+
+priv const NAMED: str = "combat scalar array contains a named entry"
+
+priv fn land_side(items: content.save.Fields, border_war: bool) -> LandSide fails { content.Failure } {
+    let damage: [Option<content.parser.Decimal>; 6] = [
+        items.decimal("air_damage_str")?
+        items.decimal("air_damage_org")?
+        items.decimal("ground_damage_str")?
+        items.decimal("ground_damage_org")?
+        items.decimal("prevented_damage_str")?
+        items.decimal("prevented_damage_org")?
+    ]
+    let log: Option<content.save.combat_log.Observer> = .None
+    if items.block("log")? is .Some(inside) { log = .Some(content.save.combat_log.parse_observer(inside)?) }
+    let committed = items.handles("front")?
+    let reserves = items.handles("reserves")?
+    let tactic: Option<i32> = items.int("tactic")?
+    let air_counts: Vec<i32> = []
+    for at in items.places("air_plane") { air_counts.push(items.inside(at)?.required_int("amount")?) }
+    LandSide {
+        log
+        committed
+        reserves
+        tactic
+        air_counts
+        anti_air: items.decimal("anti_air_attack")?
+        air_kills: items.int("air_kills")?
+        damage
+        organisation_loss: items.decimals("org_loss_summary", NAMED)?
+        organisation_loss_index: items.int("org_loss_summary_index")?
+        organisation_loss_count: items.int("num_org_losses")?
+        border_country: if border_war { items.bytes("tag")? } else { .None }
+        border_state: if border_war { items.int("state")? } else { .None }
+        border_win_event: if border_war { items.bytes("on_win")? } else { .None }
+        border_lose_event: if border_war { items.bytes("on_lose")? } else { .None }
+    }
+}
+pub fn land(items: content.save.Fields, border_war: bool) -> LandDetails fails { content.Failure } {
+    let terrain = items.bytes("terrain")?
+    let combat_width: Option<content.parser.Decimal> = if border_war { items.decimal("combat_width")? } else { .None }
+    let transfer_state: Option<bool> = .None
+    if items.bytes("change_state_after_war")? is .Some(said) {
+        let known = said.view_of() == b"yes" || said.view_of() == b"no"
+        if !known { fail content.save.invalid("invalid border-war state-transfer boolean") }
+        transfer_state = .Some(said.view_of() == b"yes")
+    }
+    let attacker = land_side(items.required_block("attacker")?, border_war)?
+    let defender = land_side(items.required_block("defender")?, border_war)?
+    LandDetails { border_war, terrain, sides: [attacker, defender], transfer_state, combat_width }
+}
+
+/// What a naval combat saves for one side.
+priv struct NavalSide {
+    leader: Option<u64>
+    recent_join_penalty: Option<content.parser.Decimal>
+    escort_bonus: Option<content.parser.Decimal>
+    planes: Vec<NavalPlane>
+    group_count: u32
+    member_positions: std.BTreeMap<u32, [u32; 3]>
+    retired: Vec<content.save.units.NavalCombatParticipant>
+    retreating: Option<bool>
+    original_health: Option<content.parser.Decimal>
+    total_damage: Option<content.parser.Decimal>
+    damage_history: Option<Vec<content.parser.Decimal>>
+    damage_by_type: Option<Vec<(Vec<u8>, content.parser.Decimal)>>
+}
+priv fn named_decimals(items: content.save.Fields, key: str) -> Option<Vec<(Vec<u8>, content.parser.Decimal)>> fails { content.Failure } {
+    let .Some(inside) = items.block(key)? else { return .None }
+    let list: Vec<(Vec<u8>, content.parser.Decimal)> = []
+    for at in 0..inside.len() {
+        let name = inside.key_at(at, "naval damage token map has an unnamed entry")?.to_vec()
+        list.push((name, inside.decimal_at(at)?))
+    }
+    .Some(list)
+}
+priv fn naval_side(items: content.save.Fields, side: content.save.Fields, index: u8) -> NavalSide fails { content.Failure } {
+    let leader = side.handle("last_leader")?
+    let original_health = side.decimal("total_initial_strength")?
+    let total_damage = side.decimal("total_damage_dealt")?
+    let damage_history = side.decimals("damage_dealt_by_gun_types", NAMED)?
+    let damage_by_type = named_decimals(side, "damage_dealt_by_ship_types")?
+    let recent_join_penalty = side.decimal("new_ships_positioning_penalty")?
+    let escort_bonus = side.decimal("positioning_dominance_bonus")?
+    let planes: Vec<NavalPlane> = []
+    let group_count: u32 = 0
+    let member_positions: std.BTreeMap<u32, [u32; 3]> = std.BTreeMap.new()
+    let retired: Vec<content.save.units.NavalCombatParticipant> = []
+    for place in side.places("group") {
+        let group_index = group_count
+        group_count += 1
+        let member_indices: [u32; 2] = [0, 0]
+        let plane_indices: [u32; 2] = [0, 0]
+        let group = side.inside(place)?
+        for at in 0..group.len() {
+            let (gone_plane, gone_member) = (group.items[at].has_key(b"airs_to_delete"), group.items[at].has_key(b"members_to_delete"))
+            if gone_plane || group.items[at].has_key(b"air") {
+                let source: u64 = if gone_plane { 1 } else { 0 }
+                planes.push(naval_plane(group.inside(at)?, source.to_u8(), group_index, plane_indices[source])?)
+                plane_indices[source] += 1
+            } else if gone_member || group.items[at].has_key(b"member") {
+                let source: u64 = if gone_member { 1 } else { 0 }
+                let inside = group.inside(at)?
+                let member = naval_participant(inside, items.object_id()?, index)?
+                if member_positions.contains(member.battle_slot) { fail content.save.invalid("duplicate live/retired saved battle slot") }
+                member_positions.insert(member.battle_slot, [source.to_u32(), group_index, member_indices[source]])
+                member_indices[source] += 1
+                if gone_member { retired.push(member) }
+            }
+        }
+    }
+    let retreating = side.boolean("disengage")?
+    NavalSide { leader, recent_join_penalty, escort_bonus, planes, group_count, member_positions, retired, retreating, original_health, total_damage, damage_history, damage_by_type }
+}
+pub fn naval(items: content.save.Fields) -> NavalDetails fails { content.Failure } {
+    let attacker = items.required_block("attacker")?
+    let defender = items.required_block("defender")?
+    let day: Option<i32> = items.int("day")?
+    let duration: Option<i32> = items.int("duration")?
+    let progress = items.decimal("progress")?
+    let a = naval_side(items, attacker, 0)?
+    let b = naval_side(items, defender, 1)?
+    NavalDetails {
+        day
+        duration
+        progress
+        leaders: [a.leader, b.leader]
+        recent_join_penalty: [a.recent_join_penalty, b.recent_join_penalty]
+        escort_bonus: [a.escort_bonus, b.escort_bonus]
+        planes: [a.planes, b.planes]
+        group_counts: [a.group_count, b.group_count]
+        member_positions: [a.member_positions, b.member_positions]
+        retired: [a.retired, b.retired]
+        retreating: [a.retreating, b.retreating]
+        original_health: [a.original_health, b.original_health]
+        total_damage: [a.total_damage, b.total_damage]
+        damage_history: [a.damage_history, b.damage_history]
+        damage_by_type: [a.damage_by_type, b.damage_by_type]
+    }
+}
+
+priv fn air_hits(items: content.save.Fields) -> Vec<AirHit> fails { content.Failure } {
+    let hits: Vec<AirHit> = []
+    for at in items.places("air_hit") {
+        let hit = items.inside(at)?
+        hits.push(AirHit { variant: hit.handle("equipment_variant_index")?, country: hit.required("tag")?, count: hit.required_int("count")? })
+    }
+    hits
+}
+priv fn naval_hits(items: content.save.Fields) -> Vec<NavalHit> fails { content.Failure } {
+    let hits: Vec<NavalHit> = []
+    for at in items.places("naval_hit") {
+        let hit = items.inside(at)?
+        let target: i32 = hit.required_int("target")?
+        hits.push(NavalHit {
+            target: target.to_u32()
+            name: hit.required("name")?
+            convoy: hit.needed_flag("convoy", "naval hit lacks convoy flag")?
+            damage: hit.required_decimal("damage")?
+            strength: hit.required_decimal("strength")?
+            last_hit: hit.needed_flag("last_hit", "naval hit lacks last_hit flag")?
+        })
+    }
+    hits
+}
+
+pub fn naval_member(items: content.save.Fields) -> NavalMemberDetails fails { content.Failure } {
+    let cached = items.required_block("cached_info")?
+    let hits = naval_hits(items)?
+    let damage_entries: Vec<NavalDamage> = []
+    if items.block("damage_received")? is .Some(list) {
+        for at in 0..list.len() {
+            list.unnamed(at, "naval damage list contains named entry")?
+            let damage = list.inside(at)?
+            let .Some(ship) = damage.value("ship")? else { fail content.save.invalid("naval damage lacks source ship") }
+            damage_entries.push(NavalDamage { ship: content.save.null_permitted_handle(ship)?, country: damage.required("tag")?, damage: damage.required_decimal("damage")? })
+        }
+    }
+    let arrival_hours: Option<i32> = items.int("hours_to_arrive")?
+    let last_target: Option<(bool, i32)> = .None
+    if items.block("last_target")? is .Some(target) {
+        let convoy = target.needed_flag("convoy", "combat flag missing")?
+        let size: i32 = target.required_int("size")?
+        last_target = .Some((convoy, size))
+    }
+    NavalMemberDetails {
+        arrival_hours
+        last_target
+        criticals: items.int("critical_hits_received")?
+        evacuation: items.int("evacuated")?
+        build_cost_ic: cached.decimal("build_cost_ic")?
+        cached_strength: cached.decimal("strength")?
+        pride: cached.boolean("pride_of_the_fleet")?
+        sunk_by: cached.bytes("sunk_by")?
+        detection_state: items.int("hidden")?
+        escape_progress: items.decimal("escape_progress")?
+        received_damage: items.decimals("damage_received_by_gun_types", NAMED)?
+        subunit_index: cached.int("index")?
+        formation_type: cached.int("type")?
+        name: cached.bytes("ship")?
+        type_name: cached.bytes("equipment_variant")?
+        sprite: cached.bytes("sprite")?
+        variant: cached.handle("highest_eq_variant")?
+        convoy_client: cached.handle("convoy_id")?
+        convoy_index: cached.int("convoy_index")?
+        owner: cached.bytes("tag")?
+        is_convoy: cached.boolean("convoy")?
+        hits
+        damage_entries
+        air_hits: air_hits(items)?
+    }
+}
+pub fn naval_participant(items: content.save.Fields, combat: u64, side: u8) -> content.save.units.NavalCombatParticipant fails { content.Failure } {
+    let slot: i32 = items.required_int("unique_id")?
+    let ship = items.handle("ship")?
+    let convoy = items.handle("convoy")?
+    let owner = items.required_block("cached_info")?.required("tag")?
+    let state: i32 = items.required_int("state")?
+    content.save.units.NavalCombatParticipant { combat, side, battle_slot: slot.to_u32(), ship, convoy, owner, state: state.to_u32(), details: naval_member(items)? }
+}
+
+priv fn naval_plane(items: content.save.Fields, source: u8, group_index: u32, index: u32) -> NavalPlane fails { content.Failure } {
+    let names = items.words("names", "plane names contains keyed entry")? ?? []
+    let carrier: Option<i32> = items.int("carrier")?
+    let air_base = items.handle("air_base")?
+    let strikes = items.handles("naval_strike")?
+    let wings = items.handles("air_wing")?
+    NavalPlane {
+        source
+        group_index
+        index
+        names
+        carrier
+        air_base
+        wings: [strikes, wings]
+        initial: items.required_int("max")?
+        current: items.required_int("alive")?
+        casualties: items.required_int("casualties")?
+        time_duration: items.required_int("time_duration")?
+        country: items.required("tag")?
+        date: content.parser.SavedDate.parse(items.required("last_external_wave_date")?)?
+        flags: [items.needed_flag("external_wave_complete", "combat flag missing")?, items.needed_flag("external", "combat flag missing")?]
+        name: items.required("name")?
+        damage_mult: items.required_decimal("damage_mult")?
+        naval_hits: naval_hits(items)?
+        air_hits: air_hits(items)?
+    }
+}
+pub fn result_side(items: content.save.Fields) -> ResultSideDetails fails { content.Failure } {
+    let leader = items.handle("last_leader")?
+    let planes: Vec<ResultPlane> = []
+    for at in items.places("air_wing") {
+        let wing = items.inside(at)?
+        planes.push(ResultPlane {
+            initial: wing.required_int("max")?
+            current: wing.required_int("alive")?
+            lost: wing.int("killed")?
+            country: wing.required("tag")?
+            variant: wing.required_handle("equipment_variant_index", "result plane lacks variant")?
+            name: wing.required("air_base")?
+            naval_hits: naval_hits(wing)?
+            air_hits: air_hits(wing)?
+        })
+    }
+    ResultSideDetails { leader, planes }
 }

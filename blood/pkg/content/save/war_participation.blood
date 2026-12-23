@@ -26,4 +26,41 @@ pub struct DeliveryHistory {
     pub fuel_received: i64
 }
 
-pub fn parse(items: [content.parser.Item]) -> Ledger fails { content.Failure } { sys.missing() }
+pub fn parse_delivery_history(owner: [u8], target: [u8], items: content.save.Fields) -> DeliveryHistory fails { content.Failure } {
+    DeliveryHistory {
+        owner: owner.to_vec()
+        target: target.to_vec()
+        industry_sent: items.required_decimal("ic_given")?.raw
+        fuel_sent: items.required_decimal("fuel_given")?.raw
+        industry_received: items.required_decimal("ic_received")?.raw
+        fuel_received: items.required_decimal("fuel_received")?.raw
+    }
+}
+
+pub fn parse(items: [content.parser.Item]) -> Ledger fails { content.Failure } {
+    let items = content.save.Fields { items }
+    let captured_provinces: Vec<i32> = []
+    if items.block("captured_provinces")? is .Some(entries) {
+        if entries.len() == 0 { fail content.save.invalid("war participation emits captured provinces only for a nonempty set") }
+        for at in 0..entries.len() {
+            entries.unnamed(at, "war captured-province set has a keyed entry")?
+            let province: i32 = entries.int_at(at)?
+            if at > 0 && captured_provinces[at - 1] >= province { fail content.save.invalid("war captured-province set is not in signed key order") }
+            captured_provinces.push(province)
+        }
+    }
+    Ledger {
+        first: items.required("first")?
+        second: items.required("second")?
+        equipment_damage: items.required_decimal("equipment_damage")?.raw
+        province_capture: items.required_decimal("province_capture")?.raw
+        air_damage: items.required_decimal("air_damage_str")?.raw
+        strategic_bombing: items.required_decimal("strategic_air")?.raw
+        sunk_ships: items.required_decimal("sunk_ship")?.raw
+        sunk_convoys: items.required_decimal("convoy_attack")?.raw
+        casualties: items.required_decimal("casualties")?.raw
+        lend_lease_sent: items.required_decimal("lend_lease_sent")?.raw
+        lend_lease_received: items.required_decimal("lend_lease_received")?.raw
+        captured_provinces
+    }
+}
