@@ -101,7 +101,7 @@ priv fn Hand.carry_out(mut hand: Hand, move ask: window.Ask) needs { window.Syst
         .Place { window: id, at: place } => {
             if hand.find(id) is .Some(at) {
                 if window.desk.wayland() { hand.refuse("Place", "Wayland lets no program place its windows") }
-                let _ = window.sdl.Sdl.set_position(hand.windows[at].handle, place.x, place.y)
+                else { let _ = window.sdl.Sdl.set_position(hand.windows[at].handle, place.x, place.y) }
             }
         }
         .Minimise(id) => { if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.minimize(hand.windows[at].handle) } }

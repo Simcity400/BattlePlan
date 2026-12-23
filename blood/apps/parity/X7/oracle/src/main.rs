@@ -382,6 +382,9 @@ impl ApplicationHandler<Ask> for Main {
                 for step in STEPS {
                     std::thread::sleep(Duration::from_millis(400));
                     let _ = proxy.send_event(Ask::Do(step));
+                    // linux.py looks at the window and then lets it go on.
+                    #[cfg(not(windows))]
+                    let _ = std::io::stdin().read_line(&mut String::new());
                 }
                 std::thread::sleep(Duration::from_millis(400));
                 let _ = proxy.send_event(Ask::Leave);

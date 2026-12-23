@@ -98,7 +98,7 @@ def run(*command):
 
 def begin(command):
     """The program, the lines it prints, an event for its first `ready`, and the thread that listens."""
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     lines, ready = [], threading.Event()
 
     def listen():
@@ -175,9 +175,10 @@ def shapes(program):
         steps = [line for line in list(lines) if line.startswith("-- ")]
         if len(steps) > seen:
             seen += 1
-            time.sleep(0.25)
+            time.sleep(0.35)
             at = window()
             state = held(at) if at else "no window"
+            print(file=process.stdin, flush=True)
             if steps[seen - 1] in ("-- show", "-- resize"):
                 # winit forgets where a window is to open; ours opens there.
                 state = state.partition(" ")[2]
