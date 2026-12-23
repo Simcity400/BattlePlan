@@ -96,5 +96,4 @@ uint64_t sys_heap_committed(void) {
     Summary summary = {.cb = sizeof summary};
     return summarise && summarise(GetProcessHeap(), 0, &summary) ? summary.committed : 0;
 }
-int32_t sys_heap_compact(void) { return HeapCompact(GetProcessHeap(), 0) != 0; }
 int32_t sys_heap_segmented(void) { return *(const uint32_t *)((const uint8_t *)GetProcessHeap() + 16) == 0xddeeddee; }
