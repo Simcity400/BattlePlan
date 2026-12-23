@@ -4658,9 +4658,9 @@ impl Shell {
             self.naval_hover_key = None;
             return;
         }
-        let hovered = self.dashboard.tooltips().into_iter().find_map(|(at, _)| {
-            let detail = self.dashboard.hovered_detail(at)?;
-            (detail.detail.as_ref() == crate::details::battle::NAVAL).then_some(detail)
+        let hovered = (0..self.dashboard.widgets().len()).find_map(|at| {
+            let detail = self.dashboard.hovered_detail(at).filter(|hovered| hovered.detail.as_ref() == crate::details::battle::NAVAL)?;
+            self.dashboard.tooltip(at).map(|_| detail)
         });
         let Some(hovered) = hovered else {
             self.naval_hover.hover(None);
