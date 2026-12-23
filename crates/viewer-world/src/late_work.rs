@@ -17,25 +17,39 @@ pub struct Seen {
     pub awaited: bool,
 }
 
-struct Gate {
-    held: bool,
-    seen: Seen,
+pub struct Gate {
+    state: Mutex<(bool, Seen)>,
+    let_go: Condvar,
 }
 
-static GATE: Mutex<Gate> = Mutex::new(Gate { held: false, seen: Seen { reached: false, stopped: false, awaited: false } });
-static LET_GO: Condvar = Condvar::new();
+pub static TRAINS: Gate = Gate::open();
+pub static LAYERS: Gate = Gate::open();
 
-pub fn hold(held: bool) {
-    let mut gate = lock(&GATE);
-    gate.held = held;
-    if held {
-        gate.seen = Seen::default();
+impl Gate {
+    const fn open() -> Self {
+        Self { state: Mutex::new((false, Seen { reached: false, stopped: false, awaited: false })), let_go: Condvar::new() }
     }
-    LET_GO.notify_all();
-}
 
-pub fn seen() -> Seen {
-    lock(&GATE).seen
+    pub fn hold(&self, held: bool) {
+        let mut state = lock(&self.state);
+        state.0 = held;
+        if held {
+            state.1 = Seen::default();
+        }
+        self.let_go.notify_all();
+    }
+
+    pub fn seen(&self) -> Seen {
+        lock(&self.state).1
+    }
+
+    pub fn wait_while_held(&self, look: impl Fn() -> Seen) {
+        let mut state = lock(&self.state);
+        while state.0 {
+            state.1 = look();
+            state = self.let_go.wait_timeout(state, LOOK_AGAIN).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
 }
 
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -112,12 +126,8 @@ impl LateWork {
         self.0.release.finish();
     }
 
-    pub(crate) fn wait_while_held(&self) {
-        let mut gate = lock(&GATE);
-        while gate.held {
-            gate.seen = Seen { reached: true, stopped: self.stopped(), awaited: self.0.awaited.load(Ordering::Acquire) };
-            gate = LET_GO.wait_timeout(gate, LOOK_AGAIN).unwrap_or_else(PoisonError::into_inner).0;
-        }
+    pub(crate) fn seen(&self) -> Seen {
+        Seen { reached: true, stopped: self.stopped(), awaited: self.0.awaited.load(Ordering::Acquire) }
     }
 }
 

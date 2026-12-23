@@ -251,6 +251,7 @@ pub struct ReaderFeed {
     ahead: Option<LookAhead>,
     jump_target: Option<Hour>,
     deferred_cooldown: u8,
+    pictured: bool,
     blocking: bool,
     strict: bool,
     late: u64,
@@ -280,6 +281,7 @@ impl ReaderFeed {
             ahead: None,
             jump_target: None,
             deferred_cooldown: 0,
+            pictured: false,
             blocking: false,
             strict: false,
             late: 0,
@@ -344,6 +346,14 @@ impl ReaderFeed {
 
     pub(crate) fn late_run(&self) -> u32 {
         self.late_run
+    }
+
+    pub(crate) fn set_pictured(&mut self, pictured: bool) {
+        self.pictured = pictured;
+    }
+
+    pub(crate) fn pictured(&self) -> bool {
+        self.pictured
     }
 
     pub(crate) fn set_blocking(&mut self, blocking: bool) -> bool {
@@ -541,7 +551,7 @@ impl ReaderFeed {
             }
             stride
         };
-        let deadline = (!self.blocking && !self.strict && shown.is_some_and(|shown| playing || shown != head))
+        let deadline = (self.pictured && !self.blocking && !self.strict && shown.is_some_and(|shown| playing || shown != head))
             .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let moving_list = moving_columns(moving);
         if !sought && shown == Some(head) {

@@ -596,7 +596,7 @@ impl ApplicationHandler<Back> for Main {
                         WindowAsk::Resize(direction) => drop(window.drag_resize_window(direction)),
                         WindowAsk::FullScreen(on) => {
                             window.set_fullscreen(on.then(|| winit::window::Fullscreen::Borderless(window.current_monitor())));
-                            self.full_screen(event_loop, &window, on.then_some(target));
+                            self.full_screen(event_loop, &window, target, on);
                         }
                     }
                     if let Some(sender) = &self.sender {
@@ -731,9 +731,9 @@ fn mark_keypad(event: &WindowEvent, events: &mut [egui::Event]) {
 }
 
 impl Main {
-    fn full_screen(&mut self, event_loop: &ActiveEventLoop, window: &Arc<Winit>, at: Option<crate::shell::FullScreen>) {
+    fn full_screen(&mut self, event_loop: &ActiveEventLoop, window: &Arc<Winit>, which: FullScreen, on: bool) {
         self.overlay = None;
-        if at.is_some() && crate::overlay_window::NATIVE {
+        if on && crate::overlay_window::NATIVE {
             match crate::overlay_window::OverlayWindow::make(event_loop, window) {
                 Ok(overlay) => {
                     let state = egui_winit::State::new(egui::Context::default(), egui::ViewportId::from_hash_of("full-screen controls"), event_loop, Some(overlay.window.scale_factor() as f32), overlay.window.theme(), None);
@@ -743,7 +743,11 @@ impl Main {
             }
         }
         if let Some(sender) = &self.sender {
-            drop(sender.send(Message::FullScreen(at.filter(|_| window.fullscreen().is_some()))));
+            let at = (on && window.fullscreen().is_some()).then_some(which);
+            if at.is_none() {
+                drop(sender.send(Message::Window(which, window_state(window, false))));
+            }
+            drop(sender.send(Message::FullScreen(at)));
         }
         window.focus_window();
     }
