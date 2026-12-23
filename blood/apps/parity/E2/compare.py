@@ -71,8 +71,12 @@ def agree():
         name = re.match(rb"[a-z ]*?(?= [-!x0-9]|$)", line).group().decode()
         kinds[name] = kinds.get(name, 0) + 1
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
+    if len(want) == len(got):
+        wrong, i, j = [(at, [a], [b]) for at, (a, b) in enumerate(zip(want, got)) if a != b], len(want), len(got)
+    else:
+        wrong, i, j = [], 0, 0
     # Where one side has a line more, the next lines that are the same again are looked for close by.
-    wrong, i, j, near = [], 0, 0, 400
+    near = 60
     while i < len(want) or j < len(got):
         if want[i:i + 1] == got[j:j + 1]:
             i, j = i + 1, j + 1

@@ -1,0 +1,95 @@
+namespace engine.army
+
+const LAND_PLACE: u8 = game.values.native.province.LAND_FLAG
+const LAKE_PLACE: u8 = game.values.native.province.LAKE_FLAG
+
+/// Four provinces in a row: land, sea, land, land. The last one belongs to country 2, which is at war with country 3.
+fn march_world() -> Scene {
+    let scene = ready_world()
+    scene.definitions(0x3_0000)
+    scene.global(LOW_ORGANISATION_FOR_ATTACK_RVA, [50_000])
+    scene.list(WORLD + 0x2b0, PROVINCE_LIST, 5)
+    for (id, province, definition, flags) in [(1u32, P1, DEFINITION_1, LAND_PLACE), (2, 0x1_8200u64, 0x1_8600u64, 0u8), (3, 0x1_8400, 0x1_8700, LAND_PLACE), (4, 0x2_e000, 0x2_e200, LAND_PLACE)] {
+        scene.u64(PROVINCE_LIST + id.to_u64() * 8, province)
+        scene.table(province, engine.world.Province.VTABLE_RVA)
+        scene.u32(province + 0xa4, id)
+        scene.u64(province + 0xb8, definition)
+        scene.u32(definition + 0xc4, id)
+        scene.u8(definition + 0xd2, flags)
+    }
+    scene.u32(0x2_e000 + 0x188, 2)
+    scene.u32(A1 + 0x1e0, 3)
+    let diplomacy: u64 = 0x2_d000
+    scene.u64(SECOND_LAND + 0xf88, diplomacy)
+    scene.table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    scene.u64(diplomacy + 0x2d0, SECOND_LAND)
+    scene.list(diplomacy + 8, 0x2_d800, 4)
+    let relation: u64 = 0x2_d900
+    scene.u64(0x2_d808, relation)
+    scene.table(relation, engine.country.RelationStatus.VTABLE_RVA)
+    scene.u64(relation + 0x1f0, diplomacy)
+    scene.u32(relation + 0x50, 3)
+    scene.u64(relation + 0x2e8, 0x2_dd00)
+    scene.table(0x2_dd00, engine.country.WarRelation.VTABLE_RVA)
+    scene.u32(0x2_dd00 + 8, game.values.fixed_tokens.FixedToken.WarRelation.id())
+    scene.list(A1 + 0x200, WAY, 3)
+    for i in 0..3 { scene.u32(WAY + i * 4, i.to_u32() + 2) }
+    scene
+}
+/// The organisation of A1 on this march, and how many provinces were refused.
+fn march(scene: Scene, seed: DivisionSeed) -> (Option<Option<[i64; 2]>>, u64) {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let part = StatusPart.new()
+        part.rows.push(StatusRow { division: seed.division, maximum_organisation: 1_000_000, ..blank_row() })
+        let seeds: Vec<DivisionSeed> = [seed.clone()]
+        read_movement_organisation(WORLD, seeds, mut part)
+        (part.rows[0].movement_organisation, part.organisation_refused)
+    }
+}
+fn blank_row() -> StatusRow {
+    StatusRow {
+        division: 0, maximum_hit_points: 0, maximum_organisation: 0, movement_organisation: .None, entrenchment: 0, entrenchment_cap: 0, supply_ratio: 0, supply_grace_maximum: 0
+        supply_grace_remaining: 0, attrition_value: 0, attrition_threshold: 0, attrition: 0, exercising: 0, has_order: 0, invalid_orders: 0, invalid_orders_reason: .None, strength_factor: 0
+        model_number: 0, camouflage: .None, weather_factor: .None, move_flags: 0, out_of_supply_days: .None, border_combat_stats: .None, supply: .None, supply_origins_start: 0, supply_failure: .None
+    }
+}
+
+test "a march over land into an enemy's province is slowed, wherever on the way it is" {
+    let scene = march_world()
+    let header = first_seed(scene).ordinary_route
+    let seed = DivisionSeed { ordinary_route: header, location: .Some(P1), naval_transfer_membership: .Some(0), strategic_redeployment: .Some(0), organisation: .Some(0), roster_owner: .Some(3), ..DivisionSeed.of(A1, 1) }
+    let slowed: Option<Option<[i64; 2]>> = .Some(.Some([0, 1_000_000]))
+    let free: Option<Option<[i64; 2]>> = .Some(.None)
+    assert march(scene, seed) == (slowed, 0)
+    let lake = scene.clone()
+    lake.u8(DEFINITION_1 + 0xd2, LAKE_PLACE)
+    lake.u8(0x1_8600 + 0xd2, LAND_PLACE)
+    assert march(lake, seed) == (slowed, 0)
+    // A province that is not there is passed over and counted.
+    let lost = scene.clone()
+    lost.u32(WAY, 99)
+    assert march(lost, seed) == (slowed, 1)
+    // A transport is not slowed, whatever else is unknown of it.
+    assert march(scene, DivisionSeed { naval_transfer_membership: .Some(1), organisation: .None, location: .None, ..seed.clone() }) == (free, 0)
+    let sea = scene.clone()
+    sea.u8(DEFINITION_1 + 0xd2, 0)
+    sea.list(A1 + 0x200, WAY, 1)
+    let sailing = DivisionSeed { ordinary_route: first_seed(sea).ordinary_route, naval_transfer_membership: .None, organisation: .None, ..seed.clone() }
+    assert march(sea, sailing) == (free, 0)
+}
+
+fn land(id: u32) -> Result<RoutePlace, engine.memory.Refused> { .Ok(RoutePlace { id, flags: LAND_PLACE }) }
+fn lost() -> Result<RoutePlace, engine.memory.Refused> { .Err(engine.memory.Refused { why: "lost" }) }
+fn sea(id: u32) -> Result<RoutePlace, engine.memory.Refused> { .Ok(RoutePlace { id, flags: 0 }) }
+fn find(start: Result<RoutePlace, engine.memory.Refused>, way: [Result<RoutePlace, engine.memory.Refused>]) -> LandSteps {
+    LandSteps.find(start, way.len().to_u32()) { i => way[i.to_u64()].clone() }
+}
+test "a step over land is looked for only as far as needed, and faults on the way are counted" {
+    assert find(land(1), []) == LandSteps { has_one: .Ok(false), refused: 0 }
+    assert find(land(1), [land(1)]) == LandSteps { has_one: .Ok(true), refused: 0 }
+    assert find(land(1), [sea(2), land(3), land(3)]) == LandSteps { has_one: .Ok(false), refused: 0 }
+    assert find(land(1), [lost(), land(3), land(4)]) == LandSteps { has_one: .Ok(true), refused: 1 }
+    assert find(land(1), [sea(2), lost(), lost()]) == LandSteps { has_one: .Err(engine.memory.Refused { why: "lost" }), refused: 2 }
+    assert find(sea(1), [land(2), land(3)]) == LandSteps { has_one: .Ok(false), refused: 0 }
+    assert find(lost(), [land(2)]).has_one.is_err()
+}

@@ -57,8 +57,8 @@ pub fn ArmyLeader.capture_selections(mut seeds: [DivisionSeed]) -> SelectionCoun
     groups.for_each { _, group => if group.leader is .Ok(leader) { leaders.push(leader) } }
     let handles = read_leaders(distinct(leaders), mut counts)
     let memo = LeaderMemo.new()
-    for i in 0..seeds.len() {
-        let group = seeds[i].orders_group ?? 0
+    for seed in mut seeds {
+        let group = seed.orders_group ?? 0
         let found = groups.get_view(group)
         let selected = ArmyLeaderSelected { leader: .None, handle: .None, block: .Ok(.None), training: .None }
         if found is .Some(army) {
@@ -73,8 +73,8 @@ pub fn ArmyLeader.capture_selections(mut seeds: [DivisionSeed]) -> SelectionCoun
             selected.leader = .Some(move leader)
             selected.training = .Some(army.training.clone())
         }
-        selected.block = try memo.block(seeds[i])
-        seeds[i].selected = .Some(move selected)
+        selected.block = try memo.block(seed)
+        seed.selected = .Some(move selected)
     }
     counts
 }

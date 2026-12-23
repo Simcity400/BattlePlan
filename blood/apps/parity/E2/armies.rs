@@ -111,7 +111,8 @@ struct Damaged<'a> { inner: &'a Replayed, seed: u64, rate: u64, made: &'a HashMa
 impl Damaged<'_> {
     fn read(&self, address: usize, to: &mut [u8]) -> bool {
         if !self.inner.copy(address, to) {
-            if self.seed % 4 != 0 || self.seed == 0 || address < 0x1_0000 || address >= 0x7fff_ffff_0000 { return false }
+            if self.seed == 0 || address < 0x1_0000 || address >= 0x7fff_ffff_0000 { return false }
+            if self.seed % 4 != 0 && !(address as u64 / 8..=(address + to.len() - 1) as u64 / 8).all(|word| self.made.contains_key(&word)) { return false }
             for (at, byte) in to.iter_mut().enumerate() { let mut one = [0]; *byte = if self.inner.copy(address + at, &mut one) { one[0] } else { 0 }; }
         }
         for word in address as u64 / 8..=(address + to.len() - 1) as u64 / 8 {
@@ -214,7 +215,7 @@ fn commanders(memory: &Replayed, base: usize, state: usize, seed: u64) -> HashMa
             put(&mut made, memory, leader + text + len, &[0]);
             put(&mut made, memory, leader + text + 16, &[len as u64, 15].map(u64::to_le_bytes).concat());
         }
-        for at in (0xfb8..0x1038).step_by(8) { put(&mut made, memory, leader + at, &draw(1 << 40).to_le_bytes()) }
+        for at in (0xfb8..0x1038).step_by(8).chain([0x268, 0x270, 0x278]) { put(&mut made, memory, leader + at, &draw(1 << 40).to_le_bytes()) }
     }
     let mut seeds: Vec<DivisionSeed> = Vec::new();
     let _ = carmy::walk_with(memory, base, state, &mut vec![carmy::Row::default(); 30_000], |pointer, row| seeds.push(DivisionSeed { pointer, division: row.id, ..Default::default() }));
@@ -242,7 +243,20 @@ fn commanders(memory: &Replayed, base: usize, state: usize, seed: u64) -> HashMa
             }
             put_list(&mut made, memory, &mut room, root.pointer + corders_group::PRIMARY_ORDER_DATA, 8, &found);
         }
-        for pointer in mine { if draw(200) != 0 { put(&mut made, memory, pointer + corders_group_member::HOST_OFFSET + corders_group_member::ORDER_CACHE_DIRTY, &[1]) } }
+        for pointer in mine { if seed % 16 != 4 || draw(200) != 0 { put(&mut made, memory, pointer + corders_group_member::HOST_OFFSET + corders_group_member::ORDER_CACHE_DIRTY, &[1]) } }
+    }
+    // Some divisions move, withdraw, are in exile, short of supply or badly organised.
+    for division in &seeds {
+        let pointer = division.pointer;
+        if draw(3) != 0 { continue }
+        for (at, below) in [(0x2e, 2), (0x24c, 2), (0x24d, 3), (0x24e, 2), (0x2ae, 2), (0x2af, 4), (0x630, 3)] { let byte = draw(below); put(&mut made, memory, pointer + at, &[(byte == 1) as u8]) }
+        for (at, below) in [(0x248, 9), (0x2a8, 12), (0x2cc, 5), (0x498, 40), (0x4b0, 700)] { let value = draw(below) as i32 - 1; put(&mut made, memory, pointer + at, &value.to_le_bytes()) }
+        for (at, below) in [(0x40, 200_000), (0x58, 90_000), (0x240, 400_000), (0x428, 9_000_000), (0x430, 90_000_000), (0x438, 2_000), (0x458, 900_000), (0x600, 9_000), (0x620, 7_000)] { let value = draw(below) as i64 - below as i64 / 8; put(&mut made, memory, pointer + at, &value.to_le_bytes()) }
+        for at in [0x200, 0x220] {
+            let near = draw(9_000) as u32 + 1;
+            let way: Vec<Vec<u8>> = (0..draw(6)).map(|_| (near + draw(40) as u32).to_le_bytes().to_vec()).collect();
+            if way.is_empty() { put(&mut made, memory, pointer + at, &[0; 16]) } else { put_list(&mut made, memory, &mut room, pointer + at, 4, &way) }
+        }
     }
     let rule = |rva| engine_sites::at(base, rva).unwrap_or(0);
     let steps: Vec<Vec<u8>> = [10_000_i64, 30_000, 75_000, 90_000].map(|step| step.to_le_bytes().to_vec()).to_vec();

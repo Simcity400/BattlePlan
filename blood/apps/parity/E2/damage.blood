@@ -102,7 +102,8 @@ priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64, holes: Ho
 priv fn read_made(address: u64, mut to: [u8], seed: u64, made: Made) -> bool needs { engine.memory.Memory } {
     let length = to.len()
     if !engine.memory.Memory.copy(address, mut to) {
-        if seed % 4 != 0 || address < 0x1_0000 || address >= 0x7fff_ffff_0000 { return false }
+        if address < 0x1_0000 || address >= 0x7fff_ffff_0000 { return false }
+        for word in address / 8..=(address + length - 1) / 8 { if seed % 4 != 0 && !made.words.contains(word) { return false } }
         for i in 0..length { if !engine.memory.Memory.copy(address + i, mut to[i..i + 1]) { to[i] = 0 } }
     }
     for word in address / 8..=(address + length - 1) / 8 {

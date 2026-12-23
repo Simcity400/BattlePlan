@@ -1,0 +1,173 @@
+namespace engine.army
+
+const HQ: u64 = 0x2000
+const HIS_ARMY: u64 = 0x3000
+const GENERAL: u64 = 0x4000
+const HIS_ORDER: u64 = 0x6000
+const HIS_ORDERS: u64 = 0x7000
+const ASSIGNED: u64 = 0x8000
+const ABOVE: u64 = 0xa000
+/// A division of the army whose headquarters another one carries.
+const FIELD_DIVISION: u64 = 0x1000
+
+fn commanded_scene() -> Scene {
+    let scene = Scene.new(0x1000, 0xb000)
+    scene.u64(FIELD_DIVISION + 0xc0, HIS_ARMY)
+    scene.table(HQ, Army.VTABLE_RVA)
+    scene.table(HQ + 0x10, Army.SECONDARY_VTABLE_RVA)
+    scene.u64(HQ + 0x18, 1)
+    scene.u64(HQ + 0xc0, HIS_ARMY)
+    scene.table(HIS_ARMY, OrdersGroup.VTABLE_RVA)
+    scene.u64(HIS_ARMY + 8, 53)
+    scene.u64(HIS_ARMY + 0x88, GENERAL)
+    scene.u64(HIS_ARMY + 0x68, HQ + 0xb8)
+    scene.table(GENERAL, ArmyLeader.VTABLE_RVA)
+    scene.u64(GENERAL + UnitLeader.TYPE.offset, UnitLeader.REFERENCE_TYPE.to_u64())
+    scene.features(1 << 17)
+    scene
+}
+fn Scene.features(mut scene: Scene, flags: u64) { scene.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, [flags]) }
+/// One order in one of the lists of `owner`, with one division assigned.
+fn Scene.order(mut scene: Scene, owner: u64, list: u64, unit: u64) {
+    scene.list(owner + list, HIS_ORDERS, 1)
+    scene.u64(HIS_ORDERS, HIS_ORDER)
+    scene.table(HIS_ORDER, engine.equipment.OrderInstance.VTABLE_RVA)
+    scene.u64(HIS_ORDER + 0x38, owner)
+    scene.list(HIS_ORDER + 0x210, ASSIGNED, 1)
+    scene.u64(ASSIGNED, unit + 0xb8)
+}
+fn Scene.dirty(mut scene: Scene, unit: u64, dirty: u8) { scene.u8(unit + 0xb8 + 0x28, dirty) }
+
+fn block_in(scene: Scene) -> Result<Option<MovementBlock>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try ArmyLeader.movement_block(FIELD_DIVISION) }
+}
+const ORDINARY_SET: Result<Option<MovementBlock>, engine.memory.Refused> = .Ok(.Some(MovementBlock { accumulator: 0x4418, is_separate_hq: false }))
+const OTHER_SET: Result<Option<MovementBlock>, engine.memory.Refused> = .Ok(.Some(MovementBlock { accumulator: 0x44d8, is_separate_hq: true }))
+
+test "without the feature, for a transport or without a leader the headquarters are not looked at" {
+    let scene = commanded_scene()
+    assert block_in(scene) == ORDINARY_SET
+    scene.u64(HIS_ARMY + 0x68, 1)
+    scene.features(0)
+    assert block_in(scene) == ORDINARY_SET
+    scene.features(1 << 17)
+    scene.u64(FIELD_DIVISION + 8, 1)
+    assert block_in(scene) == ORDINARY_SET
+    scene.u64(HIS_ARMY + 0x88, 0)
+    assert block_in(scene) == .Ok(.None)
+    scene.u64(FIELD_DIVISION + 0xc0, 0)
+    assert block_in(scene) == .Ok(.None)
+}
+
+test "another order than the headquarters' chooses the other set, and a stale order is a fault" {
+    let scene = commanded_scene()
+    scene.order(HIS_ARMY, 0x98, FIELD_DIVISION)
+    assert why(block_in(scene)) == "movement primary root clean cache is stale"
+    scene.dirty(FIELD_DIVISION, 1)
+    assert block_in(scene) == OTHER_SET
+    scene.dirty(FIELD_DIVISION, 0)
+    scene.u64(FIELD_DIVISION + 0xb8 + 0x20, HIS_ORDER)
+    assert block_in(scene) == OTHER_SET
+    scene.list(HIS_ORDER + 0x210, ASSIGNED, 2)
+    scene.u64(ASSIGNED + 8, HQ + 0xb8)
+    scene.u64(HQ + 0xb8 + 0x20, HIS_ORDER)
+    assert block_in(scene) == ORDINARY_SET
+}
+
+fn is_separate_in(scene: Scene) -> bool fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { ArmyLeader.separate_hq_order(FIELD_DIVISION)? }
+}
+test "whether the order is another one is the same choice" {
+    let scene = commanded_scene()
+    scene.order(HIS_ARMY, 0x98, FIELD_DIVISION)
+    scene.dirty(FIELD_DIVISION, 1)
+    assert is_separate_in(scene)?
+    scene.features(0)
+    assert !is_separate_in(scene)?
+    scene.features(1 << 17)
+    scene.u64(FIELD_DIVISION + 8, 1)
+    assert !is_separate_in(scene)?
+    scene.u64(FIELD_DIVISION + 8, 0)
+    assert is_separate_in(scene)?
+    scene.u64(HIS_ARMY + 0x88, 0)
+    assert !is_separate_in(scene)?
+}
+
+test "only first orders count, those of the army and of the one above it" {
+    let scene = commanded_scene()
+    scene.order(HIS_ARMY, 0xb0, FIELD_DIVISION)
+    assert block_in(scene) == ORDINARY_SET
+    scene.u64(HIS_ARMY + 0x1b8, ABOVE)
+    scene.table(ABOVE, engine.parts.ArmyGroup.VTABLE_RVA)
+    scene.u64(ABOVE + 8, 53)
+    scene.order(ABOVE, 0x98, FIELD_DIVISION)
+    scene.dirty(FIELD_DIVISION, 1)
+    assert block_in(scene) == OTHER_SET
+    scene.u64(HIS_ORDER + 0x38, HIS_ARMY)
+    assert block_in(scene) is .Err(_)
+}
+
+test "a memo answers as the reader does, twice and after a fault" {
+    let scene = commanded_scene()
+    scene.order(HIS_ARMY, 0x98, FIELD_DIVISION)
+    scene.dirty(FIELD_DIVISION, 1)
+    let seeds: Vec<DivisionSeed> = [DivisionSeed { orders_group: .Some(HIS_ARMY), class: .Some(class), ..DivisionSeed.of(pointer, 1) } for (pointer, class) in [(FIELD_DIVISION, 0u32), (HQ, 0), (FIELD_DIVISION, 1)]]
+    let none: Vec<u64> = []
+    for holes in [none, [HIS_ARMY], [HIS_ARMY + 0x68], [ASSIGNED]] {
+        provide { engine.memory.Memory.Recorded(scene.torn(holes)), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+            let kept = LeaderMemo.new()
+            for _ in 0..2 {
+                kept.clear()
+                for seed in seeds {
+                    let alone = LeaderMemo.new()
+                    let expected = try alone.block(seed)
+                    let found = try kept.block(seed)
+                    assert found == expected
+                    if holes.len() == 0 { assert found == (if seed.pointer == FIELD_DIVISION && seed.class == .Some(0) { OTHER_SET } else { ORDINARY_SET }) }
+                }
+            }
+        }
+    }
+    let memo = LeaderMemo.new()
+    memo.know(HIS_ARMY, .Err(engine.memory.Refused { why: "later group fault" }), .None)
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        for _ in 0..2 { assert why(try memo.block(seeds[2])) == "later group fault" }
+    }
+}
+
+test "how fast a division digs in is 100,000 and the commander's part, past the largest number" {
+    let scene = commanded_scene()
+    scene.features(0)
+    scene.definitions(0x3000_0000)
+    let seed = DivisionSeed { orders_group: .Some(0), class: .Some(0), ..DivisionSeed.of(FIELD_DIVISION, 1) }
+    for (group, modifier) in [(0u64, 0i64), (HIS_ARMY, -150_000), (HIS_ARMY, 17), (HIS_ARMY, std.i64.MAX)] {
+        scene.modifiers(GENERAL + 0x418, ASSIGNED, [(game.values.modifier_keys.COMBAT_ENTRENCHMENT, modifier)])
+        let image = scene.image_with(engine.memory.Stretch { address: 0x3000_0000, bytes: Vec.zeroed_u8(0x4_0000) })
+        provide { engine.memory.Memory.Recorded(image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+            let memo = DigInMemo.new()
+            let found = memo.factor(DivisionSeed { orders_group: .Some(group), ..seed.clone() }) { root => try ArmyLeader.entrenchment(root) }?
+            assert found.0 == (100_000i64).wrapping_add(modifier)
+            assert found.1 == (if group == 0 { CommanderBlock.Nobody } else { .Ordinary })
+        }
+    }
+}
+
+fn stats_in(scene: Scene) -> Result<ArmyLeaderAttackStats, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try ArmyLeader.attack_stats(GENERAL) }
+}
+test "what a commander adds to an attack keeps its places, and an empty list still has its first terrain" {
+    let scene = commanded_scene()
+    scene.u64(GENERAL + UnitLeader.TYPE.offset, reference(3, UnitLeader.REFERENCE_TYPE))
+    let list = ASSIGNED
+    scene.list(GENERAL + 0x248, list, 2)
+    for (at, value) in [(0x10u64, -7i64), (0x20, 11), (0x38, std.i64.MAX), (0x48, -13)] { scene.i64(list + at, value) }
+    for (at, value) in [(0xfb8u64, 21i64), (0xfe0, -22), (0x1030, 23), (0x270, -24)] { scene.i64(GENERAL + at, value) }
+    let both = ArmyLeaderAttackStats { leader: reference(3, UnitLeader.REFERENCE_TYPE), terrain: [-7, std.i64.MAX], fort: 21, river: -22, snow: 23, night: -24, movement_terrain: [11, -13] }
+    assert stats_in(scene) == .Ok(both.clone())
+    scene.list(GENERAL + 0x248, list, 0)
+    assert stats_in(scene) == .Ok(ArmyLeaderAttackStats { terrain: [-7], movement_terrain: [11], ..both.clone() })
+    scene.u64(GENERAL + 0x248, 0)
+    assert stats_in(scene) == .Ok(ArmyLeaderAttackStats { terrain: [], movement_terrain: [], ..both.clone() })
+    scene.table(GENERAL, Army.VTABLE_RVA)
+    assert stats_in(scene) is .Err(_)
+}

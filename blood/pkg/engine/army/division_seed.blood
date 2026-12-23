@@ -159,12 +159,12 @@ priv fn list_of(header: Option<[u8; 16]>, stride: u64) -> Option<engine.memory.L
 
 /// Fills in the first province of every route, and where the division stands.
 pub fn DivisionSeed.capture_movers(mut seeds: [DivisionSeed]) needs { engine.memory.Game } {
-    for i in 0..seeds.len() {
-        let route = list_of(seeds[i].ordinary_route, 4)
+    for seed in mut seeds {
+        let route = list_of(seed.ordinary_route, 4)
         if route is .Some(list) && list.count != 0 {
-            seeds[i].route_head = .Some(engine.memory.read<u32>(list.data))
-            let place = seeds[i].location ?? 0
-            seeds[i].location_id = .Some(if place == 0 { .None } else { object<engine.world.Province>(place).read(engine.world.Province.ID) })
+            seed.route_head = .Some(engine.memory.read<u32>(list.data))
+            let place = seed.location ?? 0
+            seed.location_id = .Some(if place == 0 { .None } else { object<engine.world.Province>(place).read(engine.world.Province.ID) })
         }
     }
 }
