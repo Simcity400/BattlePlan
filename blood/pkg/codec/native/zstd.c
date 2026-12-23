@@ -1,5 +1,3 @@
-// libzstd as one source file, the way its own build/single_file_libs puts it together: without threads, traces and
-// the formats from before 1.0, as the Rust app builds it.
 #define DEBUGLEVEL 0
 #define MEM_MODULE
 #define XXH_NAMESPACE ZSTD_

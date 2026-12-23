@@ -68,12 +68,10 @@ class Proof:
         path.write_bytes(self.run(self.r3, *arguments, **environment).stdout)
         return path
 
-    # What the command line answers.
 
     def questions(self):
         def differs(line):
             name, recording, needle, hour, branch = line.split("|")
-            # The path stands in the messages, so it has to be the one the real program was given.
             answer = subprocess.run([self.cli, "dev", "inspect", f"recordings/{recording}.battleplan", "--characters", needle, "--hour", hour, "--branch", branch],
                                     capture_output=True, timeout=120, cwd=self.recordings.parent)
             same = answer.stdout == self.words(f"{name}.txt") and answer.returncode == self.code(name)
@@ -105,7 +103,6 @@ class Proof:
         first = self.run(self.cli, "dev", "sizes", self.recording("old1"))
         self.say("format 1, which the Rust app refuses, opens", first.returncode == 0 and CLOSING in first.stdout, first.stdout[:200].decode())
 
-    # Every cell, and damage.
 
     def cells(self):
         def differs(case):
@@ -184,7 +181,6 @@ class Proof:
             told = re.search(rb"(\d+) of (\d+) zstd sections packed to the same bytes.*", answer.stdout)
             self.say(f"our zstd gives the Rust app's bytes, {name}: {told[0].decode() if told else answer.stdout[:200]}", told and told[1] == told[2] != b"0")
 
-    # Every change of every cell.
 
     def equal(self, what, answer, name):
         wanted = gzip.decompress((self.digests / f"{name}.txt.gz").read_bytes())
@@ -201,7 +197,6 @@ class Proof:
         self.say_all("Blood's own zstd decoder reads the same", len(names),
                      [name for name, answer in zip(names, kept) if answer.read_bytes() != (self.work / f"digests-{Path(name).name}.txt").read_bytes()])
 
-    # The campaign in format 1.
 
     def campaign(self):
         jobs = {"spain-written": ["--as-written"], "spain-today": [], "run3": ["--run", 3], "spoiled1": ["--run", 3, "--spoil", 3, 151, 0, 1234],
