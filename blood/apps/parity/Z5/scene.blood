@@ -1,0 +1,253 @@
+/// What a frame is made of: passes, pipelines, bindings and the bytes they read. The words are
+/// WebGPU's own. The capturing Rust viewer writes one of these as `scene.json`.
+namespace z5
+
+@derive(std.Json, Eq)
+pub struct Scene {
+    passes: Vec<Pass>
+    pipelines: Vec<Pipeline>
+    groups: Vec<Group>
+    samplers: Vec<SamplerState>
+    views: Vec<View>
+    textures: Vec<Image>
+    buffers: Vec<Block>
+    modules: Vec<str>
+}
+
+@derive(std.Json, Eq)
+pub struct Pass {
+    label: str
+    size: Vec<u32>
+    color: Vec<ColorTarget>
+    depth: Vec<DepthTarget>
+    commands: Vec<Command>
+}
+
+@derive(std.Json, Eq)
+pub struct ColorTarget {
+    view: u64
+    load: str
+    clear: Vec<f64>
+    store: str
+    samples: u32
+}
+
+@derive(std.Json, Eq)
+pub struct DepthTarget {
+    view: u64
+    depth_load: str
+    depth_clear: f32
+    depth_store: str
+    stencil_load: str
+    stencil_clear: u32
+    stencil_store: str
+}
+
+/// One step of a pass; `kind` says which of the other fields it uses.
+@derive(std.Json, Eq)
+pub struct Command {
+    kind: str
+    at: u64 = 0
+    slot: u32 = 0
+    offsets: Vec<u32> = []
+    offset: u64 = 0
+    size: u64 = 0
+    format: str = ""
+    first: u32 = 0
+    count: u32 = 0
+    base: i32 = 0
+    first_instance: u32 = 0
+    instances: u32 = 0
+    color: Vec<f64> = [0.0, 0.0, 0.0, 0.0]
+    reference: u32 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct Pipeline {
+    label: str
+    layout: Vec<Vec<Slot>>
+    vertex_module: u64
+    vertex_entry: str
+    buffers: Vec<VertexBuffer>
+    fragment_module: u64
+    fragment_entry: str
+    targets: Vec<PipelineTarget>
+    topology: str
+    strip: str
+    front_face: str
+    cull: str
+    polygon: str
+    unclipped_depth: bool
+    conservative: bool
+    depth: Vec<Depth>
+    samples: u32
+    sample_mask: u32
+    alpha_to_coverage: bool
+    constants: u32
+}
+
+@derive(std.Json, Eq)
+pub struct Slot {
+    binding: u32
+    visibility: u64
+    kind: str
+    dynamic: bool
+    size: u64
+    dimension: str
+    detail: str
+}
+
+@derive(std.Json, Eq)
+pub struct VertexBuffer {
+    stride: u64
+    step: str
+    attributes: Vec<Attribute>
+}
+
+@derive(std.Json, Eq)
+pub struct Attribute {
+    format: str
+    offset: u64
+    location: u32
+}
+
+@derive(std.Json, Eq)
+pub struct PipelineTarget {
+    format: str
+    mask: u64
+    blend: Vec<Blend>
+}
+
+@derive(std.Json, Eq)
+pub struct Blend {
+    color: BlendPart
+    alpha: BlendPart
+}
+
+@derive(std.Json, Eq)
+pub struct BlendPart {
+    source: str
+    destination: str
+    operation: str
+}
+
+@derive(std.Json, Eq)
+pub struct Depth {
+    format: str
+    write: bool
+    compare: str
+    front: Stencil
+    back: Stencil
+    read_mask: u32
+    write_mask: u32
+    bias: i32
+    bias_slope: f32
+    bias_clamp: f32
+}
+
+@derive(std.Json, Eq)
+pub struct Stencil {
+    compare: str
+    fail: str
+    depth_fail: str
+    pass: str
+}
+
+@derive(std.Json, Eq)
+pub struct Group {
+    layout: Vec<Slot>
+    entries: Vec<Entry>
+}
+
+/// A binding: `at` counts in the scene's buffers, samplers or views, as `kind` says.
+@derive(std.Json, Eq)
+pub struct Entry {
+    binding: u32
+    kind: str
+    at: u64
+    offset: u64
+    size: u64
+}
+
+@derive(std.Json, Eq)
+pub struct SamplerState {
+    label: str
+    address: Vec<str>
+    mag: str
+    min: str
+    mip: str
+    lod_min: f32
+    lod_max: f32
+    anisotropy: u16
+    compare: str
+    border: str
+}
+
+@derive(std.Json, Eq)
+pub struct View {
+    texture: u64
+    format: str
+    dimension: str
+    base_mip: u32
+    mips: u32
+    base_layer: u32
+    layers: u32
+    aspect: str
+}
+
+/// A texture's shape and the file of its texels: mips in order, layers inside a mip, rows without padding.
+/// The texels of a `drawn` one are what the Rust viewer drew. A depth texture has no file.
+@derive(std.Json, Eq)
+pub struct Image {
+    file: str
+    drawn: bool
+    size: Vec<u32>
+    mips: u32
+    samples: u32
+    dimension: str
+    format: str
+    usage: u64
+}
+
+@derive(std.Json, Eq)
+pub struct Block {
+    file: str
+    size: u64
+    usage: u64
+}
+
+/// A pass the Rust viewer ran for the frame, captured or not. `into_picture` says that it draws into a texture the captured passes draw.
+@derive(std.Json)
+pub struct Ran {
+    label: str
+    commands: u64
+    into_picture: bool
+}
+
+pub fn passes_ran(folder: str) -> Vec<Ran> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Vec<Ran>>(std.sys.Fs.read_text(std.path.join(folder, "passes.json"))?)?
+}
+
+pub enum ShaderText {
+    Wgsl(str)
+    Spirv(Vec<u8>)
+}
+
+/// A scene with the bytes its files hold.
+pub struct Frame {
+    scene: Scene
+    buffers: Vec<Vec<u8>>
+    textures: Vec<Vec<u8>>
+    modules: Vec<ShaderText>
+}
+
+pub fn Frame.load(folder: str) -> Frame needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let scene = std.json.decode<Scene>(std.sys.Fs.read_text(std.path.join(folder, "scene.json"))?)?
+    let frame = Frame { scene, buffers: [], textures: [], modules: [] }
+    for block in frame.scene.buffers { frame.buffers.push(std.sys.Fs.read(std.path.join(folder, block.file))?) }
+    for image in frame.scene.textures {
+        frame.textures.push(if image.file.is_empty() { [] } else { std.sys.Fs.read(std.path.join(folder, image.file))? })
+    }
+    for module in frame.scene.modules { frame.modules.push(.Wgsl(std.sys.Fs.read_text(std.path.join(folder, module))?)) }
+    frame
+}
