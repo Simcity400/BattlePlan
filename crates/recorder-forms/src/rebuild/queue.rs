@@ -37,6 +37,11 @@ impl Demand {
         }
     }
 
+    pub(crate) fn awaits(&self, names: &[String]) -> bool {
+        let wanted = self.now();
+        names.iter().any(|name| wanted.holds(name))
+    }
+
     fn now(&self) -> Wanted {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }

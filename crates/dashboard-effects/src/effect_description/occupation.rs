@@ -43,7 +43,7 @@ pub fn occupation_modifier_description(
     }
     let modifiers = (|| {
         let mut modifiers = content_reader_script::modifiers::values(&definition.state_modifier);
-        filter_registered(&mut modifiers, context.content.key_names)?;
+        filter_registered(&mut modifiers, context.content.key_names())?;
         Ok::<_, String>(modifiers)
     })();
     match modifiers.and_then(|modifiers| {

@@ -278,6 +278,39 @@ fn campaign_clock_and_changes_follow_the_selected_history_across_a_reload() {
     assert_eq!(changes[1][3], 10);
 }
 
+fn read_from(root: &Dir, cache: &str, args: &[&str]) -> Value {
+    let output = root.command().env(recorder_forms::local_cache::FORM_CACHE_ENV, root.path.join(cache)).args(args).output().expect("the program starts");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|why| panic!("{args:?} replies with one JSON envelope: {why}\n{}", String::from_utf8_lossy(&output.stderr)))
+}
+
+fn damage(path: &std::path::Path, table: replay_data::rows::TableId) {
+    use recording_format::{Extent, TableId};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let file = replay::campaign::file::open_reading(path).unwrap();
+    let mut parts: BTreeMap<u64, (usize, BTreeSet<TableId>)> = BTreeMap::new();
+    for entry in file.runs() {
+        let run = file.run_dir(entry.run).unwrap();
+        for (index, table) in run.tables.iter().enumerate() {
+            let mut hold = |extent: Extent| _ = parts.entry(extent.offset).or_insert_with(|| (extent.stored as usize, BTreeSet::new())).1.insert(table.spec.table);
+            table.log_blocks.iter().map(|block| block.extent).chain(table.key_blocks.iter().map(|block| block.extent)).for_each(&mut hold);
+            for column in 0..table.columns.len() {
+                for hour in run.start.first..=run.through {
+                    file.epoch_entry(&run, index, column, hour).unwrap().iter().flat_map(|epoch| &epoch.parts).for_each(|part| hold(part.extent));
+                }
+            }
+        }
+    }
+    drop(file);
+    parts.retain(|_, (_, tables)| tables.iter().eq([&TableId::Recorded(table as u16)]));
+    assert!(!parts.is_empty(), "{table:?} has parts of its own");
+    let mut bytes = std::fs::read(path).unwrap();
+    for (offset, (length, _)) in parts {
+        bytes[offset as usize..offset as usize + length].iter_mut().for_each(|byte| *byte ^= 0xff);
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
 #[test]
 fn reloaded_totals_need_evidence_for_each_measurement() {
     use replay_data::rows::{
@@ -512,17 +545,63 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
         let model = models["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == design).unwrap();
         let entries = game_model::production_detail::decode_design_rows(model[11].as_str().unwrap()).unwrap();
         assert_eq!(entries.iter().map(|entry| entry.units).sum::<i64>(), 10);
+
+        if matched && !carried && extra_ic == 0 {
+            let whole = std::fs::read(&path).unwrap();
+            let losses = || read_from(&root, "damaged", &["data", "read", path.to_str().unwrap(), "production.losses", "--branch", "1", "--limit", "0", "--hour", "14"]);
+            damage(&path, TableId::SunkConvoys);
+            let damaged = losses();
+            assert!(damaged["ok"] == false && damaged.to_string().contains("SunkConvoys could not be read"), "damage only the check reads is said: {damaged}");
+            std::fs::write(&path, whole).unwrap();
+            let repaired = losses();
+            let country = repaired["result"]["readings"][0]["rows"].as_array().unwrap().iter().find(|row| row[0] == "ZZA#7").unwrap_or_else(|| panic!("{repaired}"));
+            assert_eq!(country[7], 2, "and nothing made from it was kept: {repaired}");
+        }
     }
 }
 
-#[test]
-fn power_spending_checks_the_saved_hour_and_the_pause_independently() {
+fn reloaded_power_spending(path: &std::path::Path, end: i32, balance: i64, epoch: u64, log_complete: bool) {
     use replay_data::rows::{
         ClockRow, CountryPowerChangeRow, PoliticsCaptureCoverageRow as Coverage, PowerCause, PowerCurrency, PowerOperation,
         PowerSite, TableId, TableRows, tables,
     };
     use replay_frame::frame::TableView;
 
+    dashboard_base::test_fixtures::fixture_loads_with(path, b"rewind-power", &[(0..end, 0), (10..15, 1)], &|hour, frame| {
+        let child = frame.complete::<tables::CountryFactories>().unwrap()[0].military_total_raw == 600_000;
+        let first = hour == if child { 10 } else { 0 };
+        let mut countries = frame.complete::<tables::Countries>().unwrap().to_vec();
+        let (start, payment, cost) = if child { (balance, 11, 3) } else { (105, 7, 5) };
+        let paid = if hour >= payment { cost } else { 0 };
+        countries[0].political_power_raw = Some((start - paid) * 100_000);
+        countries[1].political_power_raw = Some(0);
+        let change = CountryPowerChangeRow {
+            country: 701, instance: 1, sequence: 1, epoch: if child { epoch } else { 1 }, hour,
+            currency: PowerCurrency::Political, operation: PowerOperation::Add, cause: PowerCause::Decision,
+            site: PowerSite::AddPoliticalPower, balance_before_raw: start * 100_000,
+            requested_delta_raw: Some(-cost * 100_000), realized_delta_raw: (-cost * 100_000).into(),
+            ..Default::default()
+        };
+        let coverage = countries.iter().map(|row| Coverage {
+            country: row.id, instance: 1, epoch: if child { epoch } else { 1 },
+            since_hour: if first { hour } else { hour - 1 }, through_hour: hour,
+            streams: if first { 0 } else { Coverage::ALL_STREAMS },
+        }).collect();
+        let mut put = |id: TableId, rows| frame.tables[id.index()] = TableView::Complete(rows).into();
+        put(TableId::Countries, TableRows::Countries(countries));
+        put(TableId::Clock, TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }]));
+        put(TableId::PoliticsCaptureCoverage, TableRows::PoliticsCaptureCoverage(coverage));
+        put(TableId::CountryPowerChanges, TableRows::CountryPowerChanges((hour == payment).then_some(change).into_iter().collect()));
+        put(TableId::CountryPowerDaily, TableRows::CountryPowerDaily(vec![]));
+        put(TableId::CountryPowerDailyCosts, TableRows::CountryPowerDailyCosts(vec![]));
+        if child && first && !log_complete {
+            frame.tables[TableId::CountryPowerChanges.index()] = TableView::Unavailable { reason: "politics observation restarted".into() }.into();
+        }
+    });
+}
+
+#[test]
+fn power_spending_checks_the_saved_hour_and_the_pause_independently() {
     let _guard = common::recording_readers();
     let root = state_only("reload-power");
     for (end, balance, epoch, log_complete, exact) in [
@@ -533,37 +612,7 @@ fn power_spending_checks_the_saved_hour_and_the_pause_independently() {
         (13, 100, 2, false, false),
     ] {
         let path = root.path.join(format!("power-{end}-{balance}-{epoch}-{log_complete}.battleplan"));
-        dashboard_base::test_fixtures::fixture_loads_with(&path, b"rewind-power", &[(0..end, 0), (10..15, 1)], &|hour, frame| {
-            let child = frame.complete::<tables::CountryFactories>().unwrap()[0].military_total_raw == 600_000;
-            let first = hour == if child { 10 } else { 0 };
-            let mut countries = frame.complete::<tables::Countries>().unwrap().to_vec();
-            let (start, payment, cost) = if child { (balance, 11, 3) } else { (105, 7, 5) };
-            let paid = if hour >= payment { cost } else { 0 };
-            countries[0].political_power_raw = Some((start - paid) * 100_000);
-            countries[1].political_power_raw = Some(0);
-            let change = CountryPowerChangeRow {
-                country: 701, instance: 1, sequence: 1, epoch: if child { epoch } else { 1 }, hour,
-                currency: PowerCurrency::Political, operation: PowerOperation::Add, cause: PowerCause::Decision,
-                site: PowerSite::AddPoliticalPower, balance_before_raw: start * 100_000,
-                requested_delta_raw: Some(-cost * 100_000), realized_delta_raw: (-cost * 100_000).into(),
-                ..Default::default()
-            };
-            let coverage = countries.iter().map(|row| Coverage {
-                country: row.id, instance: 1, epoch: if child { epoch } else { 1 },
-                since_hour: if first { hour } else { hour - 1 }, through_hour: hour,
-                streams: if first { 0 } else { Coverage::ALL_STREAMS },
-            }).collect();
-            let mut put = |id: TableId, rows| frame.tables[id.index()] = TableView::Complete(rows).into();
-            put(TableId::Countries, TableRows::Countries(countries));
-            put(TableId::Clock, TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }]));
-            put(TableId::PoliticsCaptureCoverage, TableRows::PoliticsCaptureCoverage(coverage));
-            put(TableId::CountryPowerChanges, TableRows::CountryPowerChanges((hour == payment).then_some(change).into_iter().collect()));
-            put(TableId::CountryPowerDaily, TableRows::CountryPowerDaily(vec![]));
-            put(TableId::CountryPowerDailyCosts, TableRows::CountryPowerDailyCosts(vec![]));
-            if child && first && !log_complete {
-                frame.tables[TableId::CountryPowerChanges.index()] = TableView::Unavailable { reason: "politics observation restarted".into() }.into();
-            }
-        });
+        reloaded_power_spending(&path, end, balance, epoch, log_complete);
         let power = ok(&root, &["data", "read", path.to_str().unwrap(), "politics.power-spending", "--branch", "1", "--hour", "14"]);
         let spent = &power["readings"][0]["rows"][0][7];
         if exact {
@@ -572,6 +621,135 @@ fn power_spending_checks_the_saved_hour_and_the_pause_independently() {
             assert_eq!(spent["atLeast"], 8, "{power}");
         }
     }
+}
+
+#[test]
+fn a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back() {
+    use replay_data::rows::{
+        ClockRow, CountryPowerChangeRow as Change, CountryPowerDailyCostRow, CountryPowerDailyRow, FocusRow, PoliticsCaptureCoverageRow as Coverage,
+        PowerCause, PowerCurrency, PowerDailyCostKind, PowerIdentity, PowerOperation, PowerOriginKind, PowerSite, TableId, TableRows, tables,
+    };
+    use replay_frame::frame::TableView;
+
+    const POINT: i64 = 100_000;
+    const GROSS: i64 = 4 * POINT;
+    const OTHER_COST: i64 = POINT / 2;
+    const FOCUS_COST: i64 = 2 * POINT;
+    const FIRST: i32 = 5;
+    const DROPPED: i32 = 78;
+    const SECOND: i32 = 101;
+    const END: i32 = 150;
+    let focus = |hour: i32| match hour {
+        FIRST..=77 => Some("ZZ_first"),
+        SECOND.. => Some("ZZ_second"),
+        _ => None,
+    };
+    let cost = |day: i32| OTHER_COST + if focus(day - 1).is_some() { FOCUS_COST } else { 0 };
+    let events = |hour: i32| {
+        let change = |sequence: i32, cause, operation, amount: i64, token: &str| Change {
+            country: 701, instance: 1, sequence: sequence as u64, epoch: 1, hour, currency: PowerCurrency::Political, operation, cause, site: PowerSite::AddPoliticalPower,
+            requested_delta_raw: Some(amount), realized_delta_raw: amount.into(),
+            identity: PowerIdentity {
+                item_key: token.into(), origin_key: token.into(),
+                origin_kind: if token.is_empty() { PowerOriginKind::None } else { PowerOriginKind::Focus },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        match hour {
+            FIRST => vec![change(hour, PowerCause::Focus, PowerOperation::Add, -3 * POINT, "ZZ_first")],
+            DROPPED => vec![change(hour, PowerCause::FocusRefund, PowerOperation::Refund, 7 * POINT, "ZZ_first")],
+            SECOND => vec![change(hour, PowerCause::Focus, PowerOperation::Add, -9 * POINT, "ZZ_second")],
+            _ if hour > 0 && hour % 24 == 0 => vec![change(hour, PowerCause::DailyGain, PowerOperation::Add, GROSS - cost(hour), "")],
+            _ => Vec::new(),
+        }
+    };
+    let balance = |hour: i32| 50 * POINT + (0..=hour).flat_map(events).map(|event| event.requested_delta_raw.unwrap()).sum::<i64>();
+
+    let _guard = common::recording_readers();
+    let root = state_only("focus-power");
+    let path = root.path.join("focus.battleplan");
+    let files = [("common/modifiers/00_static_modifiers.txt", "gain_focus = { political_power_cost = 2 }")];
+    dashboard_base::test_fixtures::fixture_loads_with_files(&path, b"focus-power", &[(0..END, 0)], &files, &|hour, frame| {
+        let day = hour / 24 * 24;
+        let mut countries = frame.complete::<tables::Countries>().unwrap().to_vec();
+        countries[0].political_power_raw = Some(balance(hour));
+        countries[1].political_power_raw = Some(0);
+        let coverage = countries.iter().map(|row| Coverage {
+            country: row.id, instance: 1, epoch: 1, since_hour: (hour - 1).max(0), through_hour: hour,
+            streams: if hour == 0 { 0 } else { Coverage::ALL_STREAMS },
+        }).collect();
+        let changes = events(hour).into_iter().map(|event| Change { balance_before_raw: balance(hour - 1), ..event }).collect();
+        let daily = (day > 0).then(|| CountryPowerDailyRow {
+            country: 701, instance: 1, epoch: 1, day_hour: day, pp_gross_gain_raw: Some(GROSS), pp_cost_raw: Some(cost(day)),
+            pp_net_gain_raw: Some(GROSS - cost(day)), pp_realized_delta_raw: Some(GROSS - cost(day)), pp_sequence: Some(day as u64), ..Default::default()
+        });
+        let costs = (day > 0).then(|| CountryPowerDailyCostRow {
+            country: 701, instance: 1, epoch: 1, day_hour: day, pp_sequence: day as u64, component: PowerDailyCostKind::PoliticalPowerCostModifier,
+            cost_raw: cost(day), cause: PowerCause::DailyGain, ..Default::default()
+        });
+        let mut put = |id: TableId, rows| frame.tables[id.index()] = TableView::Complete(rows).into();
+        put(TableId::Countries, TableRows::Countries(countries));
+        put(TableId::Clock, TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }]));
+        put(TableId::Focus, TableRows::Focus(vec![FocusRow { country: 701, current: focus(hour).map(Into::into), ..Default::default() }]));
+        put(TableId::PoliticsCaptureCoverage, TableRows::PoliticsCaptureCoverage(coverage));
+        put(TableId::CountryPowerChanges, TableRows::CountryPowerChanges(changes));
+        put(TableId::CountryPowerDaily, TableRows::CountryPowerDaily(daily.into_iter().collect()));
+        put(TableId::CountryPowerDailyCosts, TableRows::CountryPowerDailyCosts(costs.into_iter().collect()));
+    });
+    let spent = |hour: i32| {
+        let read = ok(&root, &["data", "read", path.to_str().unwrap(), "politics.power-spending", "--hour", &hour.to_string(), "--columns", "value,gained"]);
+        let rows = read["readings"][0]["rows"].as_array().unwrap().clone();
+        let value = |name: &str| rows.iter().find(|row| row[1] == name).map(|row| row[2].clone()).unwrap_or(Value::Null);
+        let gained = rows.iter().find(|row| row[0].as_str().unwrap().split('/').count() == 1 && !row[3].is_null()).map(|row| row[3].clone()).unwrap();
+        (value("National Focus"), value("While Running"), value("Saved Days"), value("Daily Costs"), rows[0][2].clone(), gained)
+    };
+    assert_eq!(spent(DROPPED - 1), (json!(7), json!(4), json!(3), json!(1), json!(8), json!(8)), "two days at the mod's price beside the other daily cost, and the days saved up before the pick");
+    assert_eq!(spent(DROPPED), (json!(0), json!(0), json!(0), json!(1), json!(1), json!(8)), "what the game gives back for a dropped focus is neither spent nor gained");
+    assert_eq!(spent(END - 1), (json!(13), json!(4), json!(9), json!(2.5), json!(15.5), json!(20)), "the next focus pays for its own days");
+}
+
+#[test]
+fn a_reload_is_checked_again_after_packing_and_damage_only_that_check_reads_is_never_taken_for_an_answer() {
+    use recorder_forms::recorded::{OpenControl, Refreshed, Views, open_immediate, refresh};
+    use replay::campaign::recorded::{Recorded, Threads};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    let _guard = common::recording_readers();
+    let root = state_only("reload-damaged");
+    let path = root.path.join("power.battleplan");
+    reloaded_power_spending(&path, 13, 100, 2, true);
+    let wanted: BTreeSet<String> = recorder_forms::cache::groups_for_dataset("politics.power-spending").into_iter().collect();
+    let derive = |cache: &str, opened: Option<Arc<Recorded>>| {
+        let control = OpenControl { wanted_groups: Some(wanted.clone()), cache_root: Some(root.path.join(cache)), ..OpenControl::default() };
+        refresh(&path, Threads::Global, &control, || {}, opened).unwrap()
+    };
+
+    let whole = std::fs::read(&path).unwrap();
+    let first = replay::campaign::file::open_reading(&path).unwrap().revision();
+    damage(&path, replay_data::rows::TableId::PoliticsCaptureCoverage);
+    let Refreshed::Kept(Views::NotUpdated(why)) = derive("damaged", None) else { panic!("a check that could not read its table has no answer") };
+    assert!(why.contains("PoliticsCaptureCoverage"), "{why}");
+    let kept = || recorder_forms::local_cache::cached_groups_on_disk_in(&root.path.join("damaged"), &replay::campaign::file::open_reading(&path).unwrap(), &[]);
+    assert!(kept().is_disjoint(&wanted), "and nothing made from it is kept");
+    std::fs::write(&path, &whole).unwrap();
+    assert!(matches!(derive("damaged", None), Refreshed::Updated { .. }));
+    assert!(kept().is_superset(&wanted));
+
+    let opened = Arc::new(open_immediate(&path, Threads::Global, Some(&root.path.join("packed"))).unwrap().recorded);
+    let packed = replay::campaign::tighten::tighten(&path, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    assert!(matches!(packed, replay::campaign::tighten::Outcome::Done { .. }), "{packed:?}");
+    assert_ne!(replay::campaign::file::open_reading(&path).unwrap().revision(), first, "the open campaign's file was packed again");
+    assert!(matches!(derive("packed", Some(opened)), Refreshed::Updated { .. }), "the reload is checked in the packed file");
+    let stored = || {
+        let forms = common::files_in(&root.path.join("packed")).into_iter().filter(|file| file.extension().is_some_and(|kind| kind == "form"));
+        forms.map(|file| (file.metadata().unwrap().modified().unwrap(), file)).collect::<Vec<_>>()
+    };
+    let made = stored();
+    let power = read_from(&root, "packed", &["data", "read", path.to_str().unwrap(), "politics.power-spending", "--branch", "1", "--hour", "14"]);
+    assert_eq!(power["result"]["readings"][0]["rows"][0][7], 8, "{power}");
+    assert!(!made.is_empty() && stored() == made, "that is what was derived then, not worked out again for the reading");
 }
 
 #[test]
@@ -1004,11 +1182,14 @@ fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
         assert_eq!(ui["size"], json!([1280.0, 720.0]));
         let nodes = ui["nodes"].as_array().unwrap();
         let widget = nodes.iter().find(|node| node["name"] == "Factions").unwrap();
-        let physical_size = |node: &Value| {
-            let bounds = node["box"].as_array().unwrap().iter().map(|point| (point.as_f64().unwrap() * pixels_per_point).round() as u32).collect::<Vec<_>>();
-            json!([bounds[2] - bounds[0], bounds[3] - bounds[1]])
+        let pictured = |shot: &Value, node: &Value| {
+            let edge = |at: usize| (node["box"][at].as_f64().unwrap() * pixels_per_point).round();
+            for (side, whole) in [edge(2) - edge(0), edge(3) - edge(1)].into_iter().enumerate() {
+                let size = shot["size"][side].as_f64().unwrap();
+                assert!((size - whole).abs() <= 1.0, "a box written to a tenth of a point is at most a pixel off: {} and {node}", shot["size"]);
+            }
         };
-        assert_eq!(shot["size"], physical_size(widget));
+        pictured(&shot, widget);
         let country = || {
             let ui = ok(&root, &["app", "ui", "--within", "Factions", "--role", "list-item", "--limit", "0", "--all", "--session", "scaled"]);
             let rows: Vec<_> = ui["nodes"].as_array().unwrap().iter().filter(|node| node["name"] == "Zedland").collect();
@@ -1018,7 +1199,7 @@ fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
         let target = |row: &Value| format!("ref:{}", row["ref"].as_str().unwrap());
         let before = country();
         let row = ok(&root, &["app", "shot", "--target", &target(&before), "--session", "scaled"]);
-        assert_eq!(row["size"], physical_size(&before));
+        pictured(&row, &before);
         let after = country();
         assert_eq!(after["box"], before["box"]);
         let clicked = ok(&root, &["app", "click", &target(&after), "--state", "--session", "scaled"]);

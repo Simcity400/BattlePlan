@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use app_shell::chrome::{Act, Chrome, FailureDetail, Shown};
 use app_shell::input::{Routed, code, key_released, route};
 use app_shell::map_controls::{CAMERA, CAMERA_OVERLAYS, FLY, MAP, OVERLAYS, WALK};
-use app_shell::settings_page::DraftRefused;
 use app_state::app::{App, AppEffect, AppEvent, Location, Start};
 use app_state::input::{Delivery, InputEffect, InputEvent, Surface};
 use app_state::layout::GridMetrics;
@@ -121,7 +120,6 @@ fn bundled_text() -> &'static scene_text::TextSystem {
 fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>, full_screen: bool, map_loading: Option<String>, map_refused: Option<&str>) -> app_shell::chrome::Out {
     let map = (!app.map().closed()).then(|| app.map().state().clone());
     let empty_unavailable = BTreeMap::new();
-    let draft_refused = DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
     let text = bundled_text();
@@ -148,7 +146,6 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         map_still: None,
         header: None,
         diagnostics: None,
-        draft_refused: &draft_refused,
         detail,
         announcement: None,
         map_access: None,

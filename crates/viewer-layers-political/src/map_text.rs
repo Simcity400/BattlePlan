@@ -218,6 +218,7 @@ impl MapText {
                 continue;
             }
             if !needs_relations
+                && !(needs_viewer && table == TableId::Countries)
                 && matches!(
                     table,
                     TableId::Countries

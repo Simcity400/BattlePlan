@@ -167,9 +167,7 @@ impl Family for Breakdown {
 
     fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
         let tip = tooltip(model, layout, target)?;
-        let anchor = posed.unwrap_or(tip.anchor);
-        let anchor = layout.dial.filter(|d| d.contains(anchor.centre())).unwrap_or(anchor);
-        Some(Tooltip { anchor, ..tip }.shown_at(model.hour))
+        Some(Tooltip { anchor: posed.unwrap_or(tip.anchor), hole: layout.hole, label: label(layout, target), ..tip }.shown_at(model.hour))
     }
 
 
@@ -338,7 +336,7 @@ const FACT_PART_SHARE: &str = "part share";
 const OVER_WHOLE: &str = "whole";
 const OVER_LEVEL: &str = "level";
 
-fn share_of(over: impl Into<std::sync::Arc<str>>) -> widget_core::tooltip::Of {
+pub(super) fn share_of(over: impl Into<std::sync::Arc<str>>) -> widget_core::tooltip::Of {
     widget_core::tooltip::Of::field(FACT_SHARE).part(over)
 }
 
@@ -348,7 +346,7 @@ fn over_level(model: &BreakdownModel, layout: &BreakdownLayout) -> std::sync::Ar
     std::sync::Arc::from(if top || whole { OVER_WHOLE } else { OVER_LEVEL })
 }
 
-fn drawn_over(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> std::sync::Arc<str> {
+pub(super) fn drawn_over(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> std::sync::Arc<str> {
     match (layout.level.base, parent_of(layout, &s.piece)) {
         (None, Some(parent)) => piece_id(&parent.piece),
         _ => over_level(model, layout),
@@ -411,6 +409,11 @@ fn row_seen(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> widg
     seen
 }
 
+fn label(layout: &BreakdownLayout, target: &Piece) -> Option<Rect> {
+    let part = layout.level.parts.iter().find(|part| part.own.iter().any(|own| own.piece == *target)).map(|part| &part.piece);
+    [Some(target), part].into_iter().flatten().find_map(|piece| layout.anchors.get(&layout::label_of(piece)).copied())
+}
+
 pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
     let anchor = layout.anchor(target);
     let hour = Some(model.hour);
@@ -442,9 +445,6 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             let mut own: Vec<&Shown> = s.own.iter().filter(|o| o.amount.is_some()).collect();
             own.sort_by(|a, b| b.amount.unwrap_or(0.0).total_cmp(&a.amount.unwrap_or(0.0)));
-            let rest: Vec<String> = own.iter().skip(layout.tip_parts)
-                .filter(|o| !seen.has(&Of::name().part(piece_id(&o.piece)), &o.name))
-                .map(|o| o.name.clone()).collect();
             if let Some(mut at) = s.row {
                 let tree = Tree::of(&model.rows);
                 while let Some(k) = level::sole(model, &tree, at) {
@@ -455,15 +455,12 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                     }
                 }
             }
-            for (n, o) in own.into_iter().take(layout.tip_parts).enumerate() {
+            for (n, o) in own.into_iter().enumerate() {
                 let f = facts::figure(&o.value, &model.spec.0.format, false);
                 let mut row = TipRow::of(o.name.clone(), &f).about(widget_core::tooltip::Of::field(FACT_AMOUNT).part(piece_id(&o.piece)));
                 row.indent = true;
                 row.divider = n == 0;
                 rows.push(row);
-            }
-            if !rest.is_empty() {
-                rows.push(TipRow { indent: true, ..TipRow::new("", TipValue::List(widget_core::tooltip::Listed::of(rest))) });
             }
             let art = layout::art_of_row(model, s);
             Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).beyond(&seen))

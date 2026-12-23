@@ -74,10 +74,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let built =
             identity::built_template_in(character, frame.complete::<tables::LexicalTokens>(0).ok());
         let template = self
-            .character_content()?
-            .catalogue
-            .as_ref()
-            .map_err(Clone::clone)?
+            .sources()?
+            .characters()?
             .held_advisor(token, built.as_ref().map_err(String::as_str))?
             .ok_or_else(|| {
                 format!("advisor {token} research template is absent from recorded content")

@@ -34,7 +34,7 @@ use viewer_gpu::profiling::sweep as profiling_sweep;
 use viewer_runtime::retirement::Dropper;
 use viewer_foundation::tooltip_text::Tooltip;
 use viewer_runtime::unit_handle::Unit;
-use viewer_world::scene::Scene;
+use viewer_world::scene::{Clock, Scene};
 use viewer_layer_core::playhead_host::lock;
 use viewer_world::scene::parts::Part;
 use crate::{Config, Options, document::{Document, InitialHour}, render};
@@ -54,6 +54,7 @@ use map_display_data::landscape::Placements;
 use viewer_native_gui::sprites::Batch;
 use viewer_map_icons::labels::LabelReport;
 use viewer_map_text::name_pass::{LayerFade, StrategicNames};
+use viewer_unit_models::trade_routes::ConvoyStart;
 use viewer_world::scene::{Overlay, Request};
 
 mod air_orders;
@@ -410,7 +411,6 @@ struct Capture {
     frames: u32,
     index: u32,
     paced: bool,
-    video: Option<Box<crate::video_export::VideoSession>>,
 }
 
 struct LoadedReplay {
@@ -572,7 +572,7 @@ pub struct Viewer {
     camera_manual: bool,
     before_battle: Option<(Option<Placement>, bool)>,
     settled_poses: bool,
-    settled_capture: bool,
+    settled_capture: (bool, bool),
     held_view: Option<HeldView>,
     zoom: Motion,
     camera_mode: CameraMode,
@@ -607,6 +607,7 @@ pub struct Viewer {
     pub(crate) corner: f32,
     pub(crate) text_scale: combat::TextScale,
     revealed_at: Option<f64>,
+    revealing: bool,
     apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
@@ -676,6 +677,8 @@ pub struct Viewer {
     convoy_refused: BTreeMap<String, usize>,
     placements: Option<Arc<Placements>>,
     fade: Option<LayerFade>,
+    film_fade: Option<(f64, LayerFade)>,
+    pub(crate) film_starts: bool,
     hovered_name_region: Option<u32>,
     last_frame: Instant,
     camera_step: Option<f32>,
@@ -711,6 +714,7 @@ pub struct Viewer {
     full_paced_skips: u8,
     full_rendered: Option<FullRenderedKey>,
     overlay_painted_at: Option<viewer_gpu::icon_tracks::Head>,
+    overlay_owed: Option<String>,
     pub(crate) chrome_hidden: bool,
     pub(crate) exported: Option<(f64, video_plan::frame_plan::MotionIntent)>,
     overlay_lookups: Option<(usize, u64, u64)>,
@@ -768,7 +772,7 @@ pub struct Viewer {
     private_playhead: bool,
     export_projection: Option<viewer_gpu::camera::Projection>,
     zoom_moving: bool,
-    pub(crate) video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
+    pub(crate) opening_crop: Option<([u32; 2], crate::crop::CropRect)>,
     video_preload: Option<(
         Arc<viewer_playback::on_reader::OnReader>,
         String,
@@ -1167,31 +1171,9 @@ impl Viewer {
         self.harness_map.clone()
     }
 
-    #[expect(clippy::too_many_arguments, reason = "extends Viewer::new with verified video export replay and settings before initial load")]
-    pub(crate) fn new_for_video_export(
-        ctx: &egui::Context,
-        render_state: Option<&eframe::egui_wgpu::RenderState>,
-        config: Config,
-        options: Options,
-        failure: Arc<Mutex<Option<String>>>,
-        reader: Arc<viewer_playback::on_reader::OnReader>,
-        revision: String,
-        settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
-    ) -> Self {
-        Self::new_with_video_source(
-            ctx,
-            render_state,
-            config,
-            options,
-            None,
-            failure,
-            Some((reader, revision, settings)),
-        )
-    }
-
     pub(crate) fn new_with_video_source(
         ctx: &egui::Context,
-        render_state: Option<&eframe::egui_wgpu::RenderState>,
+        render_state: &eframe::egui_wgpu::RenderState,
         config: Config,
         options: Options,
         error: Option<String>,
@@ -1208,13 +1190,10 @@ impl Viewer {
             options,
             error,
             failure,
-            render_state.map(|state| (state.device.clone(), state.queue.clone())),
+            Some((render_state.device.clone(), render_state.queue.clone())),
         );
         if let Some((replay, revision, settings)) = video_source {
             viewer.configure_video_source(replay, revision, settings);
-        }
-        if let Some(path) = viewer.options.replay.clone() {
-            viewer.open(path, ctx, None);
         }
         viewer
     }
@@ -1247,7 +1226,6 @@ impl Viewer {
             frames: options.window_frames.max(1),
             index: 0,
             paced: false,
-            video: None,
         });
         let perspective = options.perspective.clone();
         let map_mode = options.map_mode.clone();
@@ -1299,7 +1277,7 @@ impl Viewer {
             camera: options.camera,
             camera_manual: options.camera.is_some(),
             before_battle: None,
-            settled_capture: false,
+            settled_capture: (false, false),
             settled_poses: false,
             held_view: None,
             zoom: Motion::default(),
@@ -1341,6 +1319,7 @@ impl Viewer {
             corner: 0.0,
             text_scale: combat::TextScale::default(),
             revealed_at: None,
+            revealing: false,
             apart_shapes: Vec::new(),
             flying: None,
             fly_clock: None,
@@ -1424,6 +1403,8 @@ impl Viewer {
             convoy_refused: BTreeMap::new(),
             placements: None,
             fade: None,
+            film_fade: None,
+            film_starts: true,
             hovered_name_region: None,
             last_frame: Instant::now(),
             camera_step: None,
@@ -1460,6 +1441,7 @@ impl Viewer {
             full_paced_skips: 0,
             full_rendered: None,
             overlay_painted_at: None,
+            overlay_owed: None,
             chrome_hidden: false,
             exported: None,
             overlay_lookups: None,
@@ -1518,7 +1500,7 @@ impl Viewer {
             private_playhead: false,
             export_projection: None,
             zoom_moving: false,
-            video_crop: None,
+            opening_crop: None,
             video_preload: None,
             failure,
             gpu,
@@ -1656,8 +1638,7 @@ impl Viewer {
     }
 
     fn frame_day_night(&self, hour: i32, speeds: &Result<GameSpeeds, String>) -> DayNight {
-        let playing = self.playing || self.capture.as_ref().is_some_and(|c| c.video.is_some());
-        self.lit(DayNight::at_hour(hour), playing, self.speed, speeds)
+        self.lit(DayNight::at_hour(hour), self.playing, self.speed, speeds)
     }
 
     fn lit(&self, light: DayNight, playing: bool, speed: f64, speeds: &Result<GameSpeeds, String>) -> DayNight {
@@ -1672,55 +1653,6 @@ impl Viewer {
         }
         let target = self.frame_day_night(hour, speeds);
         (target, self.day_night.update(hour, target, time, 1.0 / self.speed))
-    }
-
-    pub(crate) fn configure_video_export(
-        &mut self,
-        session: crate::video_export::VideoSession,
-        speed: f64,
-        source_viewport: Option<[u32; 2]>,
-        crop: crate::video_export::CropRect,
-    ) {
-        self.private_playhead = true;
-        self.speed = speed;
-        self.video_crop = (!crop.is_full()).then_some((source_viewport, crop));
-        let size = session.size;
-        let first_time = session
-            .current()
-            .map_or(0.0, |f| f.presentation_time as f32);
-        let step = 1.0 / session.fps() as f32;
-        self.capture = Some(Capture {
-            path: PathBuf::from("video-export"),
-            remaining: 1,
-            pinned: Some((size, self.camera)),
-            exit: true,
-            time: Some(first_time),
-            step,
-            frames: 1,
-            index: 0,
-            paced: false,
-            video: Some(Box::new(session)),
-        });
-    }
-
-    pub(crate) fn cancel_video_export(&mut self) {
-        if let Some(mut capture) = self.end_capture()
-            && let Some(mut session) = capture.video.take()
-        {
-            session.finish_cancelled();
-        }
-    }
-
-    pub(crate) fn fail_video_export(&mut self, error: String) {
-        if let Some(mut capture) = self.end_capture()
-            && let Some(mut session) = capture.video.take()
-        {
-            session.finish_render_failure(error);
-        }
-    }
-
-    pub(crate) fn video_export_idle(&self) -> bool {
-        self.capture.is_none()
     }
 
     pub(crate) fn set_embedded_graphics(
@@ -1903,6 +1835,24 @@ impl Viewer {
 
     fn for_export(&self) -> bool {
         self.export_projection.is_some() || self.exported.is_some()
+    }
+
+    pub(crate) fn drew(&self) -> bool {
+        self.rendered.is_some()
+    }
+
+    pub(crate) fn settling(&self) -> Option<&'static str> {
+        if self.zoom_moving || self.mode_transition.is_some() || self.picker.find.going() {
+            Some("The map is still moving to its place.")
+        } else if self.revealing {
+            Some("The map is still fading in.")
+        } else if !self.picker.hidden && self.picker.find.reading() {
+            Some("The map's search is still opening, or reading the names at this hour.")
+        } else if self.map_keys.stops_changed {
+            Some("The map's buttons are still changing.")
+        } else {
+            None
+        }
     }
 
     pub(crate) fn typing(&self) -> bool {
@@ -2321,7 +2271,7 @@ impl Viewer {
         self.overlay_fraction = None;
         self.overlay_explicit_redraw = true;
         self.overlay_drawn_fraction = None;
-        self.overlay_painted_at = None;
+        (self.overlay_painted_at, self.overlay_owed) = (None, None);
         self.overlay_paced_skips = 0;
         self.overlay_loading
             .push(format!("the overlay is withheld: {why}"));
@@ -2600,7 +2550,7 @@ impl Viewer {
         self.overlay_shifts.clear();
         self.overlay_placed_view = None;
         (self.overlay_shown, self.overlay_view, self.overlay_hour, self.overlay_drawn_fraction, self.overlay_lookups) = (None, None, None, None, None);
-        self.overlay_painted_at = None;
+        (self.overlay_painted_at, self.overlay_owed) = (None, None);
         self.overlay_paced_skips = 0;
         self.overlay_generation = None;
         self.overlay_clock_unavailable = false;
@@ -2868,7 +2818,7 @@ impl Viewer {
     }
 
     pub(crate) fn undrawn_parts(&self) -> Vec<String> {
-        self.scene_part_refusals.clone()
+        self.scene_part_refusals.iter().chain(self.scene.iter().flat_map(|scene| scene.shader_refusals().keys())).cloned().collect()
     }
 
     pub(crate) fn visual_mod_notes(&self) -> Option<Vec<String>> {
@@ -2974,13 +2924,13 @@ impl Viewer {
         Some(camera.placement())
     }
 
-    pub(crate) fn crop_camera(&self, reference: Placement, view: [u32; 2], crop: crate::video_export::CropRect, projection_scale: Option<f32>) -> Option<Placement> {
+    pub(crate) fn crop_camera(&self, reference: Placement, view: [u32; 2], crop: crate::crop::CropRect, projection_scale: Option<f32>) -> Option<Placement> {
         let document = self.document.as_ref()?;
         let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), self.defines_with_scale(document, projection_scale));
-        Some(crate::video_export::cropped_placement(&camera, view, crop))
+        Some(crate::crop::cropped_placement(&camera, view, crop))
     }
 
-    pub(crate) fn camera_crop(&self, reference: Placement, view: [u32; 2], framing: Placement, output: [u32; 2], projection_scale: Option<f32>) -> Option<crate::video_export::CropRect> {
+    pub(crate) fn camera_crop(&self, reference: Placement, view: [u32; 2], framing: Placement, output: [u32; 2], projection_scale: Option<f32>) -> Option<crate::crop::CropRect> {
         let document = self.document.as_ref()?;
         let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), self.defines_with_scale(document, projection_scale));
         let [sx, sy] = camera.project([framing.center[0], 0.0, framing.center[1]], view)?;
@@ -2988,7 +2938,7 @@ impl Viewer {
         let aspect = (output[0].max(1) as f32 / output[1].max(1) as f32) * (view[1].max(1) as f32 / view[0].max(1) as f32);
         let width = height * aspect;
         let (cx, cy) = (sx / view[0].max(1) as f32, sy / view[1].max(1) as f32);
-        Some(crate::video_export::CropRect { x: cx - width * 0.5, y: cy - height * 0.5, width, height })
+        Some(crate::crop::CropRect { x: cx - width * 0.5, y: cy - height * 0.5, width, height })
     }
 
     pub(crate) fn camera_limits(&self) -> Option<[f32; 2]> {
@@ -3030,6 +2980,10 @@ impl Viewer {
         if let Some(view) = self.last_view.as_mut().or(self.opening_view.as_mut()) {
             view.camera = placement.on(MapSize::of(&document.map), defines);
         }
+    }
+
+    pub(crate) fn waiting_draw(&self) -> Option<String> {
+        self.overlay_owed.clone().or_else(|| self.scene.as_ref().and_then(Scene::waiting_draw))
     }
 
     pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
@@ -3643,11 +3597,9 @@ impl Viewer {
     }
 
     fn refused(&mut self, error: &str) -> Option<bool> {
-        let mut capture = self.end_capture()?;
+        let capture = self.end_capture()?;
         let message = format!("Capture {} failed: {error}", capture.path.display());
-        if let Some(mut session) = capture.video.take() {
-            session.finish_render_failure(error.to_owned());
-        } else if capture.exit {
+        if capture.exit {
             *self
                 .failure
                 .lock()
@@ -3709,28 +3661,14 @@ impl Viewer {
                 self.shown_whole = false;
                 self.opening_hour = None;
                 self.revealed_at = None;
-                if let Some((source_viewport, crop)) = self.video_crop.take() {
-                    let map_size = MapSize::of(&document.map);
-                    let crop_defines = self.defines_with_scale(&document, None);
-                    let base_vp = source_viewport.unwrap_or(self.options.size);
+                if let Some((source_viewport, crop)) = self.opening_crop.take() {
+                    let defines = self.defines_with_scale(&document, None);
                     let base = match self.camera {
-                        Some(placement) => placement,
-                        None => self.opening_camera(&document, crop_defines, base_vp).placement(),
+                        Some(placement) => placement.on(MapSize::of(&document.map), defines),
+                        None => self.opening_camera(&document, defines, source_viewport),
                     };
-                    let cropped = crate::video_export::apply_crop_to_placement(
-                        base,
-                        map_size,
-                        crop_defines,
-                        source_viewport,
-                        crop,
-                    );
-                    self.camera = Some(cropped);
+                    self.camera = Some(crate::crop::cropped_placement(&base, source_viewport, crop));
                     self.camera_manual = true;
-                    if let Some(capture) = self.capture.as_mut()
-                        && let Some((_, pinned_cam)) = capture.pinned.as_mut()
-                    {
-                        *pinned_cam = Some(cropped);
-                    }
                 }
                 self.close_playhead();
                 self.scene_error = None;
@@ -3933,103 +3871,7 @@ impl Viewer {
             Some(_) => {}
             None => return,
         }
-        let mut capture = self.end_capture().expect("matched above");
-        if let Some(mut session) = capture.video.take() {
-            let scene = self.scene.as_ref().expect("a frame was drawn");
-            let unverified = document
-                .warnings
-                .iter()
-                .filter(|warning| warning.starts_with("UNVERIFIED CONTENT"))
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("; ");
-            let unverified_ref = (!unverified.is_empty()).then_some(unverified.as_str());
-            session.ensure_mixer(document);
-            match session.drain_non_recorded(&state.device, &state.queue) {
-                Ok(true) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    session.finish_render_failure(error);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-            }
-            let audio_frame = if session.audio_enabled {
-                build_audio_frame(
-                    document,
-                    scene,
-                    &camera,
-                    AudioInputs {
-                        volumes: self.volumes,
-                        muted: false,
-                        reset: std::mem::take(&mut self.audio_reset),
-                        music: self
-                            .playhead_map
-                            .as_ref()
-                            .and_then(|side| side.products().music.as_deref().cloned())
-                            .or_else(|| self.music.clone()),
-                        battles: self.battles.clone(),
-                        interface: std::mem::take(&mut self.interface_sounds),
-                        interface_key: &mut self.interface_key,
-                    },
-                )
-            } else {
-                None
-            };
-            let done = match session.consume_recorded(
-                &state.device,
-                &state.queue,
-                scene,
-                document,
-                &camera,
-                audio_frame,
-                unverified_ref,
-            ) {
-                Ok(done) => done,
-                Err(error) => {
-                    session.finish_render_failure(error);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-            };
-            if done {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                return;
-            }
-            if let Some(next) = session.current().cloned()
-                && let video_export::schedule::FrameKind::Recorded {
-                    hour,
-                    fraction,
-                    reset_continuity,
-                    ..
-                } = next.kind
-            {
-                let branch = self
-                    .playhead
-                    .map_or_else(|| document.playback.branch(), |head| head.branch);
-                self.playhead = Some(Playhead {
-                    branch,
-                    hour,
-                    fraction,
-                });
-                if reset_continuity {
-                    self.audio_reset = true;
-                    self.presented.last = None;
-                }
-                capture.time = Some(next.presentation_time as f32);
-                capture.remaining = 0;
-                capture.video = Some(session);
-                self.capture = Some(capture);
-                ctx.request_repaint();
-            } else {
-                let _ = session.finish_complete();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            return;
-        }
+        let capture = self.end_capture().expect("matched above");
         let output = if capture.frames > 1 || capture.index > 0 {
             let stem = capture
                 .path
@@ -4856,7 +4698,7 @@ impl Viewer {
     ) -> Result<Shown<'static>, String> {
         let _other_cost = replay_frame::cpu::scope("frame.refresh", Some("other"));
         let initial_load = !self.shown_whole && !self.dashboard_map;
-        let whole = self.options.window_dump || self.capture.as_ref().is_some_and(|capture| !capture.paced);
+        let whole = self.options.window_dump || self.for_export() || self.capture.as_ref().is_some_and(|capture| !capture.paced);
         let _art = (whole || initial_load).then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
         let _budget = viewer_runtime::frame_budget::begin(!(whole || initial_load));
         let map_timer = Instant::now();
@@ -5400,11 +5242,19 @@ impl Viewer {
         self.escape_kept |= escape && (held_pointer || self.start_pick.choosing());
         self.escape_find |= escape && find_visible;
         let paused_motion = self.paused_motion();
+        let film_time = self.for_export().then(|| ctx.input(|input| input.time));
+        let film_clock = match film_time {
+            None => Clock::Live,
+            Some(_) if self.film_starts => Clock::FilmStart,
+            Some(_) => Clock::Film,
+        };
         let presentation_time = self
             .capture
             .as_ref()
             .and_then(|capture| capture.time)
-            .map_or_else(|| self.started.elapsed().as_secs_f64(), f64::from);
+            .map(f64::from)
+            .or(film_time)
+            .unwrap_or_else(|| self.started.elapsed().as_secs_f64());
         let animation_time = presentation_time as f32;
         let ambient_time = self.ambient_time_at(presentation_time);
         let prepared = self.combat_prepared().map_err(|error| error.to_string())?;
@@ -5675,7 +5525,7 @@ impl Viewer {
         }
         let frame_delta = self
             .camera_step
-            .unwrap_or_else(|| self.last_frame.elapsed().as_secs_f32().min(1.0 / 20.0));
+            .unwrap_or_else(|| if film_time.is_some() { 0.0 } else { self.last_frame.elapsed().as_secs_f32().min(1.0 / 20.0) });
         self.last_frame = Instant::now();
         let owner = egui::Id::new(MAP_INPUT_OWNER);
         if slot.pressed_on {
@@ -5993,17 +5843,22 @@ impl Viewer {
         laps.lap("panel_camera");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.movers", Some("other"));
+        let for_export = self.for_export();
         let scene = self.scene.as_mut().expect("created above");
         let saving = self.options.window_dump
             || self
                 .capture
                 .as_ref()
                 .is_some_and(|capture| capture.remaining == 0);
-        if saving != self.settled_capture {
-            scene.settle_builds(saving);
-            self.settled_capture = saving;
+        let whole = saving || for_export;
+        let grown = saving || film_clock == Clock::FilmStart;
+        if (whole, grown) != self.settled_capture {
+            scene.settle_builds(whole);
+            scene.settle_growth(grown);
+            self.settled_capture = (whole, grown);
         }
-        let stopped = saving
+        scene.set_clock(film_clock);
+        let stopped = whole
             || (!self.playing
                 && !self.zoom_moving
                 && self.mode_transition.is_none()
@@ -6047,7 +5902,8 @@ impl Viewer {
                 let heights = document.content.heights();
                 let mut units = prepared.raid_units(unit_models, Some((&heights, tick)));
                 self.convoy_refused.clear();
-                units.extend(prepared.convoy_units(
+                units.extend(prepared.convoy_units_from(
+                    if film_time.is_some() { ConvoyStart::Repeatable } else { ConvoyStart::Fresh },
                     unit_models,
                     ambient_time,
                     &|x, z| heights.surface_height(x, z),
@@ -6062,10 +5918,15 @@ impl Viewer {
         laps.lap("movers_place");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.selection", Some("other"));
-        let fade = self
-            .fade
-            .get_or_insert_with(|| LayerFade::instant(camera))
-            .step(camera, frame_delta);
+        let aimed = LayerFade::instant(camera);
+        let fade = match film_time {
+            None => self.fade.unwrap_or(aimed).step(camera, frame_delta),
+            Some(now) => match (self.film_fade.replace((now, aimed)), self.fade) {
+                (Some((last, _)), Some(fade)) if now > last => fade.step(camera, (now - last) as f32),
+                (Some((last, held)), Some(fade)) if now == last && held == aimed => fade,
+                _ => aimed,
+            },
+        };
         self.fade = Some(fade);
         laps.lap("names_fade");
         let seen = self.shown_vision().ok();
@@ -6479,6 +6340,8 @@ impl Viewer {
                                 clock_speed,
                                 speeds: document.content.counters.defines.movement_speeds,
                                 steady: self.options.window_dump,
+                                film: film_time.is_some(),
+                                starts: film_clock == Clock::FilmStart,
                             },
                             schedule.in_view_set(),
                             schedule.in_view_version(),
@@ -6543,6 +6406,8 @@ impl Viewer {
                     let mut settles = 0;
                     let mut art_place_failed = false;
                     let art_moved = std::mem::take(&mut self.overlay_art_moved);
+                    let for_export = self.for_export();
+                    let mut owed = None;
                     loop {
                         let (Some(rows), Some(tables)) = (self.overlay_frame.clone(), self.overlay_tables.clone()) else {
                             break;
@@ -6595,7 +6460,7 @@ impl Viewer {
                         if !Arc::ptr_eq(&prev_report, &self.counter_report) {
                             self.retire(prev_report);
                         }
-                        if self.rendered.is_some() && !art_moved {
+                        if self.rendered.is_some() && !art_moved && !for_export {
                             break;
                         }
                         if self.playing && !saved && self.shown_whole {
@@ -6610,6 +6475,7 @@ impl Viewer {
                         if rounds.next(&pending) {
                             continue;
                         }
+                        owed = pending.first().map(|retry| format!("{} {} windows", retry.requests, retry.name));
                         if !pending.is_empty() {
                             viewer_runtime::redraws::note("made.icons_pending", pending.iter().map(|retry| retry.requests as u64).sum());
                         }
@@ -6620,6 +6486,7 @@ impl Viewer {
                             } else {
                                 document.icons.lazy.settle_on_frame();
                                 if !prepared.is_stale(&held) && (document.icons.counters.gui.loading_window_art() || document.icons.combat.gui.loading_window_art()) {
+                                    owed = owed.or_else(|| Some("the artwork of the map's windows".to_owned()));
                                     break;
                                 }
                             }
@@ -6649,7 +6516,10 @@ impl Viewer {
                                 }
                                 break;
                             }
-                            Err(_) => break,
+                            Err(why) => {
+                                owed = Some(why);
+                                break;
+                            }
                         };
                         self.install_overlay(made.into_inner(), &document.playback.recording().gaps());
                         installed = true;
@@ -6702,6 +6572,10 @@ impl Viewer {
                                 Ok(true)
                             },
                         )?;
+                        self.overlay_owed = owed.filter(|_| for_export);
+                        if self.overlay_owed.is_some() {
+                            self.overlay_fraction = None;
+                        }
                         if let Some(why) = withheld
                             && self.saves_a_frame()
                         {
@@ -7209,6 +7083,9 @@ impl Viewer {
         scene.track_paused_motion((paused_motion == PausedMotion::Live).then_some(shown_hour));
         if let Some(field) = layered_radar.as_deref().or(self.prepared_overlay.as_ref().map(|prepared| &*prepared.radar)) {
             apply(scene, SceneInput::SetRadar { field, shown: self.picker.radar, hovered: hovered_radar })?;
+            if film_time.is_some() {
+                scene.repeat_radars();
+            }
         }
         let (plan, raids, routes) = layered.as_ref().map_or((None, None, None), |layered| (layered.plan.clone(), layered.raids.clone(), layered.routes));
         let mut air = None;
@@ -7787,7 +7664,9 @@ impl Viewer {
         };
         let art_busy = document.icons.lazy.busy();
         if self.finish_first_picture(&mut document.playback, document.content.map_defines.railway_cutoff, art_busy, overlay_fresh) {
-            if let Some(scene) = &mut self.scene {
+            if !self.for_export()
+                && let Some(scene) = &mut self.scene
+            {
                 scene.enable_deferred_sprite_builds();
             }
             document.content.finish_loading();
@@ -7809,6 +7688,7 @@ impl Viewer {
                 ctx.request_repaint();
             }
         }
+        self.revealing = matches!(frame.cover, Some(Cover::Revealing { .. }));
         frame.picture = Some(Picture::Map(texture));
         if first_picture {
             self.place_picture();

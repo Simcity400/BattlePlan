@@ -91,10 +91,8 @@ impl Renderer<'_, '_, '_> {
                 Some(template) => template,
                 None => {
                     let database = self
-                        .politics_content()?
-                        .triggers
-                        .as_ref()
-                        .map_err(Clone::clone)?;
+                        .sources()?
+                        .scripted_triggers()?;
                     match database.lookup(name.as_bytes()) {
                         content_reader_script::scripted_trigger_grammar::Lookup::Template(template) => template,
                         content_reader_script::scripted_trigger_grammar::Lookup::Missing => {
@@ -153,7 +151,7 @@ impl Renderer<'_, '_, '_> {
             let names = self
                 .context
                 .content
-                .key_names
+                .key_names()
                 .ok_or_else(|| self.content_gap("effect key names"))?;
             specified = names.countries.contains(operand)
                 || names.aliases.contains(&operand.to_ascii_lowercase());
@@ -351,11 +349,9 @@ impl Renderer<'_, '_, '_> {
         }
         if item.keyword_is("is_on_continent") {
             let operand = item.value.c_str().map_err(|why| why.to_string())?;
-            let content = self.politics_content()?;
+            let content = self.sources()?;
             let continent = content
-                .continents
-                .as_ref()
-                .map_err(Clone::clone)?
+                .continents()?
                 .iter()
                 .find(|name| name.eq_ignore_ascii_case(operand))
                 .ok_or_else(|| {

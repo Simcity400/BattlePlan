@@ -264,7 +264,7 @@ impl ConvoyFleet {
     pub fn new(
         lines: &[ConvoyLine],
         defines: &ConvoyDefines,
-        counter: &dyn Fn() -> u32,
+        counter: &dyn Fn(&ConvoyLine) -> u32,
         radius: &dyn Fn(&str) -> Option<f32>,
         height: &dyn Fn(f32, f32) -> f32,
     ) -> Self {
@@ -276,7 +276,7 @@ impl ConvoyFleet {
                 width: line.map_width,
                 points,
                 lengths,
-                random: viewer_models::entity_animation::Random::from_counter(counter()),
+                random: viewer_models::entity_animation::Random::from_counter(counter(line)),
             });
             let Some(radius) = radius(&line.entity) else {
                 continue;
@@ -408,7 +408,22 @@ pub(crate) fn convoy_instances(
     out
 }
 
-pub(crate) fn presentation_counter() -> u32 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvoyStart {
+    Fresh,
+    Repeatable,
+}
+
+impl ConvoyStart {
+    pub(crate) fn counter(self, line: &ConvoyLine, time: f32) -> u32 {
+        match self {
+            Self::Fresh => presentation_counter(),
+            Self::Repeatable => line.seed.wrapping_mul(0x9e37_79b9) ^ time.to_bits(),
+        }
+    }
+}
+
+fn presentation_counter() -> u32 {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]

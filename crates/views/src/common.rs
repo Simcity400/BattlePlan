@@ -110,7 +110,11 @@ pub struct Contenders {
     pub missing: Vec<Arc<str>>,
 }
 
-pub fn contenders(options: &Options, table: &Table) -> Contenders {
+fn holds_nothing(table: &Table, row: usize, figures: &[usize]) -> bool {
+    !figures.is_empty() && figures.iter().all(|&column| table.cell(row, column).value().is_some_and(Value::is_zero))
+}
+
+pub fn contenders(options: &Options, table: &Table, figures: &[usize]) -> Contenders {
     let only = options.countries(COUNTRIES.name);
     let mut requested: Vec<Arc<str>> = only.to_vec();
     requested.extend(options.country(FOLLOW.name).map(Arc::from).filter(|tag| !only.contains(tag)));
@@ -123,7 +127,8 @@ pub fn contenders(options: &Options, table: &Table) -> Contenders {
         }
     }
     if only.is_empty() {
-        rows = (0..table.len()).collect();
+        let asked = std::mem::take(&mut rows);
+        rows = (0..table.len()).filter(|at| asked.contains(at) || !holds_nothing(table, *at, figures)).collect();
     } else {
         rows.sort_unstable();
         rows.dedup();

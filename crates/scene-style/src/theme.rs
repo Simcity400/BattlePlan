@@ -1,7 +1,8 @@
+use std::cell::OnceCell;
 use std::fmt;
 use std::sync::LazyLock;
 
-use crate::appearance::{Appearance, glaze};
+use crate::appearance::{Appearance, glazed};
 use crate::colour::{Colour, Oklch, Srgb8, blend};
 use crate::gate::{self, Against, Gate, GateDesign, GateReport, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
@@ -221,9 +222,6 @@ pub struct Theme {
     series: Palette,
     sequential: Ramp,
     diverging: Ramp,
-    report: GateReport,
-    panel: Panel,
-    mark_floor: f64,
     appearance: Appearance,
     tints: [[f32; 2]; GlassSurface::COUNT],
 }
@@ -307,14 +305,18 @@ impl Theme {
     }
 
     pub fn overridden(inputs: ThemeInputs, overrides: &Overrides) -> Result<Theme, ThemeError> {
-        Self::derive_with(inputs, overrides, &ModeDesign::live(inputs.mode))
+        Self::derive_with(inputs, overrides, &ModeDesign::live(inputs.mode)).map(|(theme, _)| theme)
     }
 
     pub(crate) fn derive(inputs: ThemeInputs, design: &ModeDesign) -> Result<Theme, ThemeError> {
-        Self::derive_with(inputs, &Overrides::default(), design)
+        let (theme, short) = Self::derive_with(inputs, &Overrides::default(), design)?;
+        match short {
+            Some(short) => Err(short),
+            None => theme.gated(design).map(|_| theme),
+        }
     }
 
-    fn derive_with(inputs: ThemeInputs, overrides: &Overrides, design: &ModeDesign) -> Result<Theme, ThemeError> {
+    fn derive_with(inputs: ThemeInputs, overrides: &Overrides, design: &ModeDesign) -> Result<(Theme, Option<ThemeError>), ThemeError> {
         let (min, max) = design.contrast_range;
         let contrast = f64::from(inputs.contrast);
         if !(contrast >= min && contrast <= max) {
@@ -323,9 +325,11 @@ impl Theme {
         if let Some(&(slot, _)) = overrides.series.iter().find(|(slot, _)| *slot >= design.series.len()) {
             return Err(ThemeError::NoSeriesSlot { slot, slots: design.series.len() });
         }
-        let derived = Derivation::new(inputs, design).overriding(overrides).run(design.order)?;
-        let report = gate::check(&Gate::of(design.gate, &derived.colour, derived.series.colours(), inputs.mode))?;
-        Ok(Theme { inputs, report, ..derived })
+        Derivation::new(inputs, design).overriding(overrides).run(design.order)
+    }
+
+    fn gated(&self, design: &ModeDesign) -> Result<GateReport, ThemeError> {
+        gate::check(&Gate::of(design.gate, &self.colour, self.series.colours(), self.mode()))
     }
 
     pub fn inputs(&self) -> &ThemeInputs {
@@ -359,8 +363,8 @@ impl Theme {
         }
     }
 
-    pub fn gate_report(&self) -> &GateReport {
-        &self.report
+    pub fn gate_report(&self) -> Result<GateReport, ThemeError> {
+        self.gated(&ModeDesign::live(self.mode()))
     }
 
     pub fn appearance(&self) -> &Appearance {
@@ -396,24 +400,10 @@ impl Theme {
     }
 
     pub(crate) fn with_appearance_in(&self, view: &ModeDesign, appearance: &Appearance) -> Theme {
-        let wanted = appearance.within();
-        let mut theme = Theme { appearance: wanted, ..self.clone() };
-        if wanted.same_glass(&self.appearance) {
-            theme.appearance = Appearance { glass: self.appearance.glass, chrome_glass: self.appearance.chrome_glass, ..wanted };
-            return theme;
-        }
-        match glaze(view, &self.colour, &self.tints, &self.series, &wanted) {
-            Some(glazed) => {
-                theme.panel = Panel::of(view.gate, |role| glazed.colour.get(role));
-                theme.colour = glazed.colour;
-                theme.report = glazed.report;
-                theme.appearance = glazed.appearance;
-            }
-            None => theme.appearance = Appearance { glass: self.appearance.glass, chrome_glass: self.appearance.chrome_glass, ..wanted },
-        }
-        theme
+        let appearance = appearance.within();
+        let colour = if appearance.same_glass(&self.appearance) { self.colour } else { glazed(view, &self.colour, &self.tints, &appearance) };
+        Theme { colour, appearance, ..self.clone() }
     }
-
 }
 
 pub(crate) struct Derivation<'a> {
@@ -424,11 +414,12 @@ pub(crate) struct Derivation<'a> {
     overrides: [Option<Colour>; ColourRole::COUNT],
     touched: [bool; ColourRole::COUNT],
     series: Vec<Srgb8>,
+    short: OnceCell<ThemeError>,
 }
 
 impl<'a> Derivation<'a> {
     pub(crate) fn new(inputs: ThemeInputs, design: &'a ModeDesign<'a>) -> Self {
-        let mut this = Self { inputs, design, resolved: [None; ColourRole::COUNT], sequential: Ramp::new(design.sequential), overrides: [None; ColourRole::COUNT], touched: [false; ColourRole::COUNT], series: design.series.to_vec() };
+        let mut this = Self { inputs, design, resolved: [None; ColourRole::COUNT], sequential: Ramp::new(design.sequential), overrides: [None; ColourRole::COUNT], touched: [false; ColourRole::COUNT], series: design.series.to_vec(), short: OnceCell::new() };
         let steps: Vec<Srgb8> = design.sequential.iter().map(|&step| this.keep(step, design.sequential_keep)).collect();
         this.sequential = Ramp::new(&steps);
         this
@@ -436,7 +427,7 @@ impl<'a> Derivation<'a> {
 
     pub(crate) fn overriding(mut self, overrides: &Overrides) -> Self {
         for role in ColourRole::ALL {
-            self.overrides[role as usize] = overrides.colour(role);
+            self.overrides[role as usize] = overrides.colour(role).map(|colour| if role == self.design.gate.canvas { Colour::opaque(colour.srgb) } else { colour });
         }
         for &(slot, colour) in &overrides.series {
             self.series[slot] = colour;
@@ -456,7 +447,7 @@ impl<'a> Derivation<'a> {
         }
     }
 
-    pub(crate) fn run(mut self, order: &[ColourRole]) -> Result<Theme, ThemeError> {
+    pub(crate) fn run(mut self, order: &[ColourRole]) -> Result<(Theme, Option<ThemeError>), ThemeError> {
         for &role in order {
             let colour = self.resolve(role)?;
             self.resolved[role as usize] = Some(colour);
@@ -464,23 +455,16 @@ impl<'a> Derivation<'a> {
         }
         let mut colours = self.resolved.map(|c| c.expect("every role resolves in order"));
         self.finish(order, &mut colours)?;
-        for role in ColourRole::ALL {
-            if let Source::Literal { rule: Rule { floor: Some(Floor { on: FloorOn::Role(on), .. }), .. }, .. } = self.design.sources[role as usize] {
-                opaque_target(role, on, colours[on as usize])?;
-            }
-        }
-        Ok(Theme {
+        let theme = Theme {
             inputs: self.inputs,
             colour: ColourRoles::from_array(colours),
             series: Palette::new(self.series.iter().map(|&s| Colour::opaque(s)).collect()),
             sequential: self.sequential,
             diverging: Ramp::new(self.design.diverging),
-            report: GateReport::default(),
-            panel: Panel::of(self.design.gate, |role| colours[role as usize]),
-            mark_floor: self.design.gate.marks,
             appearance: self.design.appearance,
             tints: self.design.gate.glass.map(|(tint, flat)| [colours[tint as usize].alpha, colours[flat as usize].alpha]),
-        })
+        };
+        Ok((theme, self.short.into_inner()))
     }
 
     fn get(&self, role: ColourRole) -> Colour {
@@ -570,8 +554,7 @@ impl<'a> Derivation<'a> {
                 (panels.all(), FloorTarget::EveryPanel)
             }
             FloorOn::Role(on) => {
-                opaque_target(role, on, get(on))?;
-                point = [[get(on).srgb.encoded(); 2]];
+                point = [[self.under(role, on, get(on)).encoded(); 2]];
                 (Against::new(&point), FloorTarget::Role(on))
             }
         };
@@ -579,10 +562,24 @@ impl<'a> Derivation<'a> {
             FloorOn::Role(on) => get(on).srgb.oklch().l < start.oklch().l,
             _ => self.inputs.mode == Mode::Dark,
         };
-        solve_lightness(start, alpha, against, floor.ratio, lighter).ok_or(ThemeError::FloorUnreachable {
-            role,
-            ratio: floor.ratio as f32,
-            on: target,
+        Ok(self.reach(start, |c| against.worst(Colour::new(c, alpha)), (floor.ratio, lighter), ThemeError::FloorUnreachable { role, ratio: floor.ratio as f32, on: target }))
+    }
+
+    fn under(&self, role: ColourRole, on: ColourRole, target: Colour) -> Srgb8 {
+        if target.alpha == 1.0 {
+            return target.srgb;
+        }
+        let canvas = self.overrides[self.design.gate.canvas as usize].unwrap_or(Colour::opaque(self.inputs.canvas));
+        self.short.get_or_init(|| ThemeError::FloorOnTranslucent { role, on, alpha: target.alpha });
+        target.over(canvas).srgb
+    }
+
+    fn reach(&self, start: Srgb8, worst: impl Fn(Srgb8) -> f64, (ratio, lighter): (f64, bool), short: ThemeError) -> Srgb8 {
+        solve_by(start, &worst, ratio, lighter).unwrap_or_else(|| {
+            self.short.get_or_init(|| short);
+            let lch = start.oklch();
+            let clearest = |a: Srgb8, b: Srgb8| if worst(b) > worst(a) { b } else { a };
+            [0.0, 1.0].into_iter().map(|l| Oklch { l, ..lch }.srgb()).fold(start, clearest)
         })
     }
 
@@ -651,15 +648,11 @@ impl<'a> Derivation<'a> {
 
     fn refloor(&self, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor, colours: &[Colour; ColourRole::COUNT]) -> Result<Srgb8, ThemeError> {
         if let FloorOn::Role(on) = floor.on {
-            let target = colours[on as usize];
-            opaque_target(role, on, target)?;
-            let point = [[target.srgb.encoded(); 2]];
-            let lighter = target.srgb.oklch().l < start.oklch().l;
-            return solve_lightness(start, alpha, Against::new(&point), floor.ratio, lighter).ok_or(ThemeError::FloorUnreachable {
-                role,
-                ratio: floor.ratio as f32,
-                on: FloorTarget::Role(on),
-            });
+            let target = self.under(role, on, colours[on as usize]);
+            let point = [[target.encoded(); 2]];
+            let against = Against::new(&point);
+            let lighter = target.oklch().l < start.oklch().l;
+            return Ok(self.reach(start, |c| against.worst(Colour::new(c, alpha)), (floor.ratio, lighter), ThemeError::FloorUnreachable { role, ratio: floor.ratio as f32, on: FloorTarget::Role(on) }));
         }
         let panels = gate::Ground::all().map(|ground| Panel::on(self.design.gate, ground, |r| colours[r as usize]));
         let text = self.design.gate.text;
@@ -676,24 +669,12 @@ impl<'a> Derivation<'a> {
         let grounds = gate::Grounds::over(&panels, measured.iter().map(|&(_, _, ground, _)| ground))?;
         let layered: Vec<(f32, f64, gate::Layered)> = measured.iter().map(|(a, floor, ground, bands)| (*a, *floor, grounds.get(*ground).under(bands))).collect();
         let cleared = |c: Srgb8| layered.iter().map(|(a, floor, l)| l.all().worst(Colour::new(c, *a)) / floor).fold(f64::MAX, f64::min);
-        solve_by(start, cleared, 1.0, self.inputs.mode == Mode::Dark).ok_or(ThemeError::FloorUnreachable {
-            role,
-            ratio: self.design.gate.text as f32,
-            on: FloorTarget::EveryPanel,
-        })
+        Ok(self.reach(start, cleared, (1.0, self.inputs.mode == Mode::Dark), ThemeError::FloorUnreachable { role, ratio: self.design.gate.text as f32, on: FloorTarget::EveryPanel }))
     }
 }
 
 pub(crate) fn position(contrast: f32, (lo, hi): (f64, f64)) -> f64 {
     if hi > lo { ((f64::from(contrast) - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 1.0 }
-}
-
-fn opaque_target(role: ColourRole, on: ColourRole, target: Colour) -> Result<(), ThemeError> {
-    if target.alpha == 1.0 { Ok(()) } else { Err(ThemeError::FloorOnTranslucent { role, on, alpha: target.alpha }) }
-}
-
-pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: Against, ratio: f64, lighter: bool) -> Option<Srgb8> {
-    solve_by(start, |c: Srgb8| against.worst(Colour::new(c, alpha)), ratio, lighter)
 }
 
 pub(crate) const MARK_STEPS: u32 = 12;

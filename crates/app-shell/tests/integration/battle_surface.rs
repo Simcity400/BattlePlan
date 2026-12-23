@@ -177,7 +177,7 @@ fn two_battle_windows_play_their_own_clocks_and_neither_moves_the_other_or_the_c
     let campaign = bench.details.clone();
     bench.battles.get_mut(first).unwrap().clock.as_mut().unwrap().play();
     bench.battles.get_mut(second).unwrap().clock.as_mut().unwrap().seek(120.0);
-    assert!(bench.battles.advance(2.0));
+    assert!(bench.battles.advance(2.0, false));
     let [a, b] = [first, second].map(|id| bench.battles.get(id).unwrap().clock.clone().unwrap());
     assert_eq!((a.rate(), a.hour()), (31.0 / 12.0, 105), "the playing window plays its 31 hours in twelve seconds, whatever the campaign speed");
     assert_eq!((b.hour(), b.playing()), (120, false), "the paused window stayed where it was sought");

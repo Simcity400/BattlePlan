@@ -8,6 +8,7 @@ reach!(_: enum crate::model::Act {
     CancelDiscard => Inside("the panel asks before it discards; `record stop` says which it means"),
     Stop => Command("record stop", "discard"),
     Record => Command("record start", ""),
+    StopTrying => Inside("only the user says that a campaign goes unrecorded"),
     Open => Command("app open", "recording"),
     ShowFiles => Inside("shows a folder in the user's own Explorer"),
     UserFolder => Command("record settings", "set"),

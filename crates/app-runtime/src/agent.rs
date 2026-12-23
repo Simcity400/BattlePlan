@@ -920,8 +920,8 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
             None => (output.path, output.protected),
         };
         let argv = export_argv(request, &out)?;
-        let name = if render { crate::args::RENDER } else { crate::args::EXPORT_VIDEO };
-        let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage("options.invalid", why.lines().next().unwrap_or_default().to_owned()))?;
+        let name = if render { crate::args::RENDER } else { crate::args::EXPORT };
+        let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage("options.invalid", why))?;
         if profile.is_none() {
             let detected = crate::detect::detect_folders(platform::Folders::from_env().config().ok().as_deref());
             (parsed.game, parsed.user) = (detected.game, detected.user);

@@ -10,7 +10,7 @@ use scene_style::{FamilyStyles, SpaceRole, Tokens, TypeRole};
 
 use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
 use crate::missing::RECORDING_GAP;
-use widget_core::date::{format_date_time, game_date};
+use widget_core::date::game_date;
 
 pub const SEARCH: &str = "Find A Campaign";
 pub(crate) const SEARCH_SHORT: &str = "Find";
@@ -19,7 +19,7 @@ pub(crate) fn search_hint(room: f32, width_of: impl Fn(&str) -> f32) -> &'static
     if width_of(SEARCH) <= room { SEARCH } else { SEARCH_SHORT }
 }
 pub const TIMELINE: &str = "Campaign Timeline";
-pub const NO_CAMPAIGN: &str = "Welcome to BattlePlan";
+pub const NO_CAMPAIGN: &str = "Welcome To BattlePlan";
 pub(crate) const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
 pub(crate) const UPGRADING_SAVE_FORMAT: &str = "Upgrading save format";
@@ -30,7 +30,7 @@ pub const NOTICES: &str = "Notices";
 pub const NO_LIBRARY: &str = NO_LIBRARY_FOLDER;
 pub const OPEN_REPLAY: &str = "Open A Replay";
 #[cfg(windows)]
-pub const RECORD_CAMPAIGN: &str = "Record my campaign";
+pub const RECORD_CAMPAIGN: &str = "Record Campaign";
 pub(crate) const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PLAY: &str = "Play";
 pub const REPLAY: &str = "Play From Start";
@@ -176,6 +176,7 @@ pub struct Chrome {
     page_scroll: std::collections::HashMap<app_state::layout::PageId, widget_core::list::SmoothScroll>,
     page_scrolling: bool,
     page_scrolled: bool,
+    menus_moving: bool,
     kit: Kit,
     mirror: crate::kept::Mirror,
     published: crate::access::Published,
@@ -238,6 +239,7 @@ impl Chrome {
             page_scroll: std::collections::HashMap::new(),
             page_scrolling: false,
             page_scrolled: false,
+            menus_moving: false,
             kit: Kit::new(tokens, styles, reduced),
             mirror: Default::default(),
             published: Default::default(),
@@ -699,8 +701,8 @@ impl Chrome {
                             crate::popovers::about_tooltip(&ctx, &kit, app, shown.spots, shown.pointer.filter(over_page));
                         }
                     }
-                    for (at, (tip, anchor, within)) in shown.tooltips.iter().enumerate() {
-                        kit_ui::tooltip(&ctx, &kit, app_base::chrome_host::tooltip_id(at), tip, *anchor, *within, shown.pointer);
+                    for (at, (tip, place)) in shown.tooltips.iter().enumerate() {
+                        kit_ui::tooltip(&ctx, &kit, app_base::chrome_host::tooltip_id(at), tip, *place, shown.pointer);
                     }
                 }
             } else {
@@ -732,7 +734,7 @@ impl Chrome {
                 Location::Map | Location::Analytics | Location::Simulator => crate::settings_page::closed(&ctx),
             }
             crate::welcome::settle(app, &mut acts);
-            crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
+            crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
             crate::icon_style::popover(&ctx, &kit, app.settings().value(), &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
             if let Some(detail) = shown.detail {
@@ -750,6 +752,7 @@ impl Chrome {
             base_shapes = crate::kept::base_shapes(&ctx);
         });
         self.model = Some(model);
+        self.menus_moving = crate::menu::take_moving(&self.ctx);
         self.spotlight = crate::menu::host::spotted(&self.ctx);
         (self.usage, self.inspect, self.editor) = crate::theme_editor::asks(&self.ctx);
         let typing = match self.ctx.memory(|memory| memory.focused()) {
@@ -1203,7 +1206,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
     }
 
     fn moving(&self) -> bool {
-        self.frame.motion.moving()
+        self.frame.motion.moving() || self.menus_moving
     }
 
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, scale: (f32, f32), focused: bool) -> Out {
@@ -2145,7 +2148,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             let current = other.id == branch.id;
             let name = labels.get(&other.id).cloned().unwrap_or_default();
             let span = history_span(other, app.history_destination(other));
-            let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.menu.gap) };
+            let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.space(scene_style::SpaceRole::Lg)) };
             let state = crate::menu::build::RowState::choice(current);
             let (response, ()) = m.menu_row(branch_ids[at], &state, style, |m, _| {
                 m.boxed(grow(column(0.0)), |m| {
@@ -2227,10 +2230,10 @@ fn history_keys(ctx: &egui::Context, list: egui::Id, branches: &[egui::Id], choi
 
 fn history_span(branch: &Branch, destination: Option<i32>) -> String {
     use widget_core::date::format_day;
-    let extent = branch.extent;
-    match destination {
-        Some(hour) => format!("{} – {}  →  {}", format_day(extent.first), format_day(extent.last), format_day(hour)),
-        None => format!("{} to {}", format_date_time(extent.first), format_date_time(extent.last)),
+    let (first, last) = (format_day(branch.extent.first), format_day(branch.extent.last));
+    match destination.map(format_day).filter(|day| *day != last) {
+        Some(day) => format!("{first} – {last}  →  {day}"),
+        None => format!("{first} – {last}"),
     }
 }
 
@@ -2338,7 +2341,7 @@ fn unheld_reason(group: &unheld::Group) -> String {
 pub fn shown_names(names: &[String], limit: usize) -> Vec<String> {
     let mut shown: Vec<String> = names.iter().take(limit).cloned().collect();
     if names.len() > limit {
-        shown.push(format!("+{}", names.len() - limit));
+        shown.push(widget_core::tooltip::more(names.len() - limit));
     }
     shown
 }
@@ -2386,7 +2389,7 @@ pub(crate) fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -
 
 pub const GAME: &str = "Game";
 pub const FORMAT: &str = "Format";
-pub const RECORDER: &str = "BattlePlan Recorder";
+pub const RECORDER: &str = "Recorder";
 pub(crate) const RECORDER_HOVER: &str = "The BattlePlan Recorder build that wrote this recording";
 pub const DLC: &str = "DLC";
 
@@ -2917,14 +2920,16 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::Close)));
             }
             m.space_x(c.button_gap);
-            if button(m, "minimise", crate::icons::Icon::WindowMinimise, crate::frame::input::MINIMISE) {
+            let size = chrome_controls::metrics::IconButton { glyph: c.caption_glyph_size, ..m.kit.icon_button() };
+            let caption = |m: &mut crate::menu::Menu<'_>, key: &str, icon: crate::icons::Icon, label: &str, close: bool| m.icon_button_sized(egui::Id::new(("pop-out bar", key)), icon, label, size, close, chrome_controls::Availability::Open).clicked();
+            if caption(m, "minimise", crate::icons::Icon::WindowMinimise, crate::frame::input::MINIMISE, false) {
                 acts.push(Act::Window(WindowAsk::Minimise));
             }
             let (icon, label, ask) = if shown.maximised { (crate::icons::Icon::WindowRestore, crate::frame::input::RESTORE, WindowAsk::Restore) } else { (crate::icons::Icon::WindowMaximise, crate::frame::input::MAXIMISE, WindowAsk::Maximise) };
-            if button(m, "maximise", icon, label) {
+            if caption(m, "maximise", icon, label, false) {
                 acts.push(Act::Window(ask));
             }
-            if m.icon_button(egui::Id::new(("pop-out bar", "close")), crate::icons::Icon::Close, crate::frame::input::CLOSE_WINDOW, true, chrome_controls::Availability::Open).clicked() {
+            if caption(m, "close", crate::icons::Icon::Close, crate::frame::input::CLOSE_WINDOW, true) {
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::Close)));
             }
         });
