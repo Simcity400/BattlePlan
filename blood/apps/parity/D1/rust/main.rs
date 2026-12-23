@@ -36,7 +36,8 @@ impl Cases {
         self.0.push('\n');
     }
 }
-pub fn bits(v: f32) -> String { format!("{:08x}", v.to_bits()) }
+/// Neither language promises which NaN comes out, so there is one.
+pub fn bits(v: f32) -> String { format!("{:08x}", if v.is_nan() { 0x7fc0_0000 } else { v.to_bits() }) }
 
 fn main() {
     let folder = PathBuf::from(env::args().nth(1).expect("the folder to write to"));

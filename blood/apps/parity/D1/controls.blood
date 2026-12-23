@@ -84,6 +84,35 @@ priv fn answer_control(design: draw.style.Design, looks: [Look], drawings: draw.
             }
             answer.push("]")
         }
+        "toggle" => {
+            let toggle: draw.controls.Toggle = if out.contains("toggle\tOff") { .On } else if out.contains("toggle\tUnknown") { .Off } else { .Unknown }
+            answer = "${match toggle { .On => "On", .Off => "Off", .Unknown => "Unknown" }} "
+            put_option_bool(mut answer, toggle.is_on())
+            answer.push(" ${toggle.flipped()}")
+        }
+        "row" => {
+            put_typerole(mut answer, draw.controls.row_font(true))
+            answer.push(" ")
+            put_typerole(mut answer, draw.controls.row_font(false))
+        }
+        "handle" => {
+            let handle = "${words[0]["handle ".len()..]}"
+            let art = draw.icons.Art { handle: handle.clone(), short: "words" }
+            let icon = draw.icons.Icon.from_handle(handle)
+            let name: Option<str> = if icon is .Some(found) { .Some(found.name()) } else { .None }
+            put_option_str(mut answer, name)
+            answer.push(" ${art.is_flag()} ")
+            put_option_str(mut answer, art.why_missing())
+        }
+        "apart" => {
+            let i = w.n()
+            let list = ["${looks[0].tokens.series.apart_from(i, draw.style.Seen.of(draw.style.Srgb8 { r: (n * 4).to_u8(), g: 120, b: (255 - n * 3).to_u8() }))}" for n in 0..60]
+            answer = "[${std.text.join(list, ", ")}]"
+        }
+        "repainted" => {
+            let keys = ["${key.bits}" for key in draw.marks.repainted(painted(1), painted(2))]
+            answer = "[${std.text.join(keys, ", ")}]"
+        }
         "grid" => answer = "${bits(drawings.grid)} ${bits(drawings.stroke)}"
         "art" => {
             let rect = w.rect()
@@ -99,6 +128,7 @@ priv fn answer_control(design: draw.style.Design, looks: [Look], drawings: draw.
     true
 }
 
+priv fn painted(ink: u32) -> Vec<draw.marks.Painted> { [draw.marks.Painted { key: draw.marks.Key { bits: 90 - k % 4 }, at: (k / 4).to_u32(), inks: [if k % 3 == 0 { ink } else { 5 }, 7] } for k in 0..9] }
 priv fn kind_of(n: u64) -> draw.controls.Kind { match n % 5 { 0 => .Primary, 1 => .Secondary, 2 => .Quiet, 3 => .Danger, _ => .Link } }
 priv fn put_control(looks: [Look], mut w: Words, case: u64, mut out: str) needs { sys.maths.C64 } {
     let what = w.n()

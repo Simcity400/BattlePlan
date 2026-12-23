@@ -10,6 +10,49 @@ priv fn put_u16(mut out: str, x: u16) { out.push("$x") }
 priv fn put_u32(mut out: str, x: u32) { out.push("$x") }
 priv fn put_u64(mut out: str, x: u64) { out.push("$x") }
 priv fn put_i32(mut out: str, x: i32) { out.push("$x") }
+pub fn put_typerole(mut out: str, x: draw.style.TypeRole) {
+    match x {
+        .FigureHero => out.push("FigureHero")
+        .FigureTotal => out.push("FigureTotal")
+        .FigureLarge => out.push("FigureLarge")
+        .Title => out.push("Title")
+        .Ui => out.push("Ui")
+        .Body => out.push("Body")
+        .BodyStrong => out.push("BodyStrong")
+        .Figure => out.push("Figure")
+        .FigureStrong => out.push("FigureStrong")
+        .Data => out.push("Data")
+        .DataStrong => out.push("DataStrong")
+        .Label => out.push("Label")
+        .LabelStrong => out.push("LabelStrong")
+        .LabelFigure => out.push("LabelFigure")
+        .Micro => out.push("Micro")
+        .Key => out.push("Key")
+        .Rank => out.push("Rank")
+        .ShellBrand => out.push("ShellBrand")
+        .ShellCampaign => out.push("ShellCampaign")
+        .ShellCaption => out.push("ShellCaption")
+        .ShellSection => out.push("ShellSection")
+        .ShellNav => out.push("ShellNav")
+        .ShellNavCurrent => out.push("ShellNavCurrent")
+        .ShellNavChild => out.push("ShellNavChild")
+        .ShellNavChildCurrent => out.push("ShellNavChildCurrent")
+        .ShellPill => out.push("ShellPill")
+        .ShellChip => out.push("ShellChip")
+        .ShellSpeed => out.push("ShellSpeed")
+        .ShellTick => out.push("ShellTick")
+        .ShellTickMajor => out.push("ShellTickMajor")
+        .ShellDay => out.push("ShellDay")
+        .ShellYear => out.push("ShellYear")
+    }
+}
+pub fn put_option_bool(mut out: str, x: Option<bool>) {
+    if x is .Some(held) {
+        out.push("Some(")
+        put_bool(mut out, held)
+        out.push(")")
+    } else { out.push("None") }
+}
 pub fn put_themekind(mut out: str, x: draw.style.ThemeKind) {
     match x {
         .BuiltIn => out.push("BuiltIn")
@@ -334,42 +377,6 @@ pub fn put_iconbuttonsize(mut out: str, x: draw.controls.IconButtonSize) {
     out.push(", glyph: ")
     put_f32(mut out, x.glyph)
     out.push(" }")
-}
-pub fn put_typerole(mut out: str, x: draw.style.TypeRole) {
-    match x {
-        .FigureHero => out.push("FigureHero")
-        .FigureTotal => out.push("FigureTotal")
-        .FigureLarge => out.push("FigureLarge")
-        .Title => out.push("Title")
-        .Ui => out.push("Ui")
-        .Body => out.push("Body")
-        .BodyStrong => out.push("BodyStrong")
-        .Figure => out.push("Figure")
-        .FigureStrong => out.push("FigureStrong")
-        .Data => out.push("Data")
-        .DataStrong => out.push("DataStrong")
-        .Label => out.push("Label")
-        .LabelStrong => out.push("LabelStrong")
-        .LabelFigure => out.push("LabelFigure")
-        .Micro => out.push("Micro")
-        .Key => out.push("Key")
-        .Rank => out.push("Rank")
-        .ShellBrand => out.push("ShellBrand")
-        .ShellCampaign => out.push("ShellCampaign")
-        .ShellCaption => out.push("ShellCaption")
-        .ShellSection => out.push("ShellSection")
-        .ShellNav => out.push("ShellNav")
-        .ShellNavCurrent => out.push("ShellNavCurrent")
-        .ShellNavChild => out.push("ShellNavChild")
-        .ShellNavChildCurrent => out.push("ShellNavChildCurrent")
-        .ShellPill => out.push("ShellPill")
-        .ShellChip => out.push("ShellChip")
-        .ShellSpeed => out.push("ShellSpeed")
-        .ShellTick => out.push("ShellTick")
-        .ShellTickMajor => out.push("ShellTickMajor")
-        .ShellDay => out.push("ShellDay")
-        .ShellYear => out.push("ShellYear")
-    }
 }
 pub fn put_rowsize(mut out: str, x: draw.controls.RowSize) {
     out.push("Row { ")

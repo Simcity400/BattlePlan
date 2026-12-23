@@ -41,7 +41,6 @@ pub enum Source {
 pub struct ColourRoles { priv colours: [Colour; 97] }
 pub fn ColourRoles.get(roles: ColourRoles, role: ColourRole) -> Colour { roles.colours[role.at()] }
 pub fn ColourRoles.set(mut roles: ColourRoles, role: ColourRole, colour: Colour) { roles.colours[role.at()] = colour }
-pub fn ColourRoles.from_list(colours: [Colour; 97]) -> ColourRoles { ColourRoles { colours } }
 
 @derive(Copy, Eq)
 pub enum FloorTarget { CalmPanel, EveryPanel, Role(ColourRole) }

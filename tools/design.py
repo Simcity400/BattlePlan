@@ -56,6 +56,7 @@ from decimal import Context, Decimal, InvalidOperation, localcontext
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import design_blood
 
@@ -1644,7 +1645,7 @@ def outputs(root=ROOT):
     gen = generator(root)
     out = {OUTPUT: gen.generate()}
     if (root / design_blood.FOLDER).is_dir():
-        for name, text in design_blood.Blood(gen, sys.modules[__name__]).files().items():
+        for name, text in design_blood.Blood(gen, SimpleNamespace(**globals())).files().items():
             out[design_blood.FOLDER / name] = text
     return out
 

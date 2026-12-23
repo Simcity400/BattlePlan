@@ -66,7 +66,6 @@ pub struct Material {
     pub radius: f32
     pub shadow: [ShadowLayer; 2]
 }
-pub fn Material.inner_radius(material: Material, inset: f32) -> f32 { (material.radius - inset).max(0.0) }
 @derive(Copy, Eq)
 pub struct Ellipse { pub centre: [f32; 2], pub radii: [f32; 2] }
 @derive(Copy, Eq)

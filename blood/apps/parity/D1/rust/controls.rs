@@ -79,6 +79,16 @@ pub fn cases() -> String {
         let text = |r: Rect| r.to_array().map(bits).join(" ");
         writeln!(out, "art {} {} {}\t{} | {} | {} | {:?}", text(rect), size.map(|n| n.to_string()).join(" "), content.map(|n| n.to_string()).join(" "), text(art::contained(rect, size)), text(art::trimmed(rect, &look)), text(art::snapped(rect)), art::pixels(rect)).unwrap();
     }
+    for value in [None, Some(false), Some(true)] { let t = Toggle::from(value); writeln!(out, "toggle\t{:?} {:?} {}", t, t.on(), t.flipped()).unwrap(); }
+    writeln!(out, "row font\t{:?} {:?}", paint::row_font(true), paint::row_font(false)).unwrap();
+    for handle in ["icon:plane", "icon:nothing", "plane", "missing/1/Flag Not Recorded", "missing/1/why", "x flag-chain/1/GER", ""] {
+        let art = art::Art::new(handle, "words");
+        writeln!(out, "handle {handle}\t{:?} {} {:?}", icons::Icon::from_handle(handle).map(|i| i.name()), art.is_flag(), art.why_missing()).unwrap();
+    }
+    let palette = &looks[0].0.series;
+    for i in 0..palette.len() { writeln!(out, "apart {i}\t{:?}", (0..60).map(|n| palette.apart_from(i, Seen::of(Srgb8::new((n * 4) as u8, 120, (255 - n * 3) as u8)))).collect::<Vec<_>>()).unwrap(); }
+    let painted = |ink: u32| -> Vec<Painted> { (0..9u64).map(|k| Painted { key: Key(90 - k % 4), at: (k / 4) as u32, inks: [if k % 3 == 0 { ink } else { 5 }, 7] }).collect() };
+    writeln!(out, "repainted\t{:?}", repainted(&painted(1), &painted(2)).iter().map(|k| k.0).collect::<Vec<_>>()).unwrap();
     out + &lines(r, &looks[0].0)
 }
 
