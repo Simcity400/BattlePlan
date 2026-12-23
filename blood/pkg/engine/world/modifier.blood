@@ -1,11 +1,12 @@
+/// A named list of modifiers, `CModifier`.
 namespace engine.world
 
 @derive(Copy)
 pub struct Modifier {}
 
+pub const Modifier.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27965d8 }
 pub const Modifier.ACCUMULATOR: engine.memory.Field<Modifier, engine.memory.List> = engine.memory.Field { offset: 0x10 }
 pub const Modifier.DISPLAY_NAME: engine.memory.Field<Modifier, engine.memory.Text> = engine.memory.Field { offset: 0x58 }
-pub const Modifier.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27965d8 }
 
 @derive(Copy, Eq)
 pub struct ModifierEntry { pub key: u32, pub raw: i64 }
@@ -13,4 +14,22 @@ pub struct ModifierEntry { pub key: u32, pub raw: i64 }
 @derive(Eq)
 pub struct ModifierSnapshot { pub name: Vec<u8>, pub entries: Vec<ModifierEntry> }
 
-pub fn Modifier.read_into(modifier: u64, mut output: ModifierSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Reads a modifier of a faction into `output`, in place of what was there.
+pub fn Modifier.read_into(modifier: u64, mut output: ModifierSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let object = engine.memory.Object<Modifier> { address: modifier }
+    if engine.memory.read<u64>(modifier) != .Some(table(Modifier.VTABLE_RVA, "faction modifier vtable address overflow")?) {
+        fail engine.memory.Refused { why: "faction slot modifier vtable mismatch" }
+    }
+    let source = some(object.list(Modifier.ACCUMULATOR, engine.parts.ModifierEntry.STRIDE), "faction slot modifier entries unreadable or invalid")?
+    output.entries.clear()
+    for i in 0..source.count {
+        let entry = engine.memory.Object<engine.parts.ModifierEntry> { address: some(source.element(i, engine.parts.ModifierEntry.STRIDE), "faction slot modifier address overflow")? }
+        output.entries.push(ModifierEntry {
+            key: entry.expect(engine.parts.ModifierEntry.KEY, "faction slot modifier key unreadable")?
+            raw: entry.expect(engine.parts.ModifierEntry.VALUE, "faction slot modifier value unreadable")?
+        })
+    }
+    let name = engine.memory.TextAt.read(object.address_of(Modifier.DISPLAY_NAME))?
+    output.name.clear()
+    name.push_onto(mut output.name)?
+}
