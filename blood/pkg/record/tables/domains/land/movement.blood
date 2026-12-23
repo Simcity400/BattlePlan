@@ -622,7 +622,7 @@ pub fn SupplyNodeRow.is_vertex(row: SupplyNodeRow) -> bool { row.index & SupplyN
 /// The byte at `index`. None behind the end.
 pub fn SparseBytes.get(sparse: SparseBytes, index: u32) -> Option<u8> {
     if index >= sparse.len { return .None }
-    let after = sparse.runs.partition_point { run => run.start <= index }
+    let after = sparse.runs.view_of().partition_point { run => run.start <= index }
     if after == 0 { return .Some(0) }
     let place = (index - sparse.runs[after - 1].start).to_u64()
     if place < sparse.runs[after - 1].bytes.len() { .Some(sparse.runs[after - 1].bytes[place]) } else { .Some(0) }
@@ -832,7 +832,7 @@ pub fn DivisionSupplyFooter.inputs(footer: DivisionSupplyFooter) -> record.table
 }
 
 /// The value of an optional column, where "not recorded" and "none" are the same to the caller.
-priv fn known<T: std.Copy>(cell: record.rows.Recorded<Option<T>>) -> Option<T> { if cell is .Value(value) { value } else { .None } }
+priv fn known<T: std.Copy>(cell: record.rows.Recorded<Option<T>>) -> Option<T> { if cell is .Value(value) { value.clone() } else { .None } }
 
 pub fn DivisionStatusRow.known_officer_experience(row: DivisionStatusRow) -> Option<i64> { known(row.officer_experience) }
 pub fn DivisionStatusRow.casualties_taken(row: DivisionStatusRow) -> Option<i32> { known(row.career_counter) }

@@ -17,6 +17,16 @@ pub const EQUIPMENT_DESTRUCTION_PARTIAL_REASON: str = "equipment destruction fir
 @record.rows.Cell(kind: .U8, refusal: "unsupported equipment destruction coverage")
 pub enum EquipmentDestructionCoverage { Complete, SupplementalUnavailable, PartialInterval }
 
+/// The name of each cause, in the order of its numbers. Tables show it.
+priv const CAUSE_NAMES: [str; 27] = [
+    "unknown", "land_combat", "naval_transport", "immediate", "attrition", "garrison", "air_nuclear", "air_accident", "air_strategic", "air_mission_aa",
+    "air_land_combat_cas", "air_raid", "air_naval_aa", "division_destroyed", "division_overrun", "division_deleted", "division_disbanded", "division_capitulation",
+    "division_scripted", "division_template_removed", "paradrop_disruption", "division_merged", "exile_equipment", "volunteer_return_equipment",
+    "capitulation_escape_equipment", "scripted_equipment_fraction", "scripted_stockpile_fraction",
+]
+
+pub fn cause_name(cause: game.values.equipment_destruction.Cause) -> str { CAUSE_NAMES[std.arena.Ordinal.index(cause)].clone() }
+
 /// What became of the equipment of a division that is gone.
 @derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell)
 @record.rows.Cell(kind: .U8, refusal: "unsupported division deletion disposition")
@@ -37,15 +47,15 @@ pub fn DivisionDeletionDisposition.as_str(disposition: DivisionDeletionDispositi
 
 /// A lost division has a cause that can end one, any other has none.
 pub fn DivisionEquipmentDeletionRow.valid_disposition(row: DivisionEquipmentDeletionRow) -> bool {
-    match row.cause.cause {
-        .Some(cause) => row.disposition == .Loss && cause.is_division_deletion()
+    match row.cause {
+        .Some(cause) => row.disposition == .Loss && record.tables.base.is_division_deletion(cause)
         .None => row.disposition != .Loss
     }
 }
 
 pub fn DivisionEquipmentDeletionRow.event_name(row: DivisionEquipmentDeletionRow) -> str {
-    match row.cause.cause {
-        .Some(cause) => cause.as_str()
+    match row.cause {
+        .Some(cause) => cause_name(cause)
         .None => row.disposition.as_str()
     }
 }
@@ -53,4 +63,9 @@ pub fn DivisionEquipmentDeletionRow.event_name(row: DivisionEquipmentDeletionRow
 priv fn check_division_equipment_deletion(row: DivisionEquipmentDeletionRow) fails { record.Invalid } {
     if row.division_handle >> 32 == 0 { fail record.Invalid { why: "deleted division handle has a null id" } }
     if !row.valid_disposition() { fail record.Invalid { why: "invalid division deletion disposition" } }
+}
+
+impl record.rows.KeyPart for game.values.equipment_destruction.Cause {
+    fn bits(x: game.values.equipment_destruction.Cause) -> uint.U128 { uint.U128.from_u64(std.arena.Ordinal.index(x)) }
+    fn from_bits(bits: uint.U128) -> game.values.equipment_destruction.Cause { std.arena.Ordinal.of(bits.low_u64()) }
 }

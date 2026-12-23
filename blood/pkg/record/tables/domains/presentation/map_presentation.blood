@@ -534,7 +534,7 @@ pub fn portrait_entry(portraits: [CharacterPortrait], category: u32, size: u32) 
 pub fn CountryCounterInputRow.air_combat_modifier(row: CountryCounterInputRow, key: u32) -> Option<i64> fails { game.Refused } {
     if key == game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR || key == game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR {
         let .Value(.Some(values)) = row.air_modifiers else { fail game.Refused { why: "country Air modifier census is unavailable" } }
-        return values[if key == game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR { 2 } else { 3 }]
+        return values[if key == game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR { 2u64 } else { 3u64 }]
     }
     if row.air_combat_modifiers_known != .Value(true) { fail game.Refused { why: "country Air combat modifier census is unavailable" } }
     let cell = match key {

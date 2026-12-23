@@ -33,7 +33,7 @@ priv enum Shift { By(i64), Refused(u32) }
 @derive(Copy)
 priv struct Reciprocal { factor: u64, shift: u64 }
 
-priv fn Reciprocal.of(count: u32) -> Reciprocal {
+fn Reciprocal.of(count: u32) -> Reciprocal {
     if count == 0 { return Reciprocal { factor: 0, shift: 0 } }
     let shift: u64 = 31
     while (1u64 << (shift - 31)) < count.to_u64() { shift += 1 }
@@ -88,7 +88,7 @@ priv fn terrain_shift(modifiers: [TerrainModifier], terrain: Option<i32>) -> i64
 pub fn Plan.len(plan: Plan) -> u64 { plan.slots.len() }
 
 /// The least and the greatest temperature that the season allows a province. None when it has no season.
-priv fn Plan.bounds(plan: Plan, slot: u64, date: i32) -> Option<(i64, i64)> fails { game.Refused } {
+fn Plan.bounds(plan: Plan, slot: u64, date: i32) -> Option<(i64, i64)> fails { game.Refused } {
     let .Some(place) = plan.slots[slot].periods else { return .None }
     match plan.periods[place.to_u64()] {
         .Err(why) => fail game.Refused { why: "weather province $slot: $why" }

@@ -395,21 +395,24 @@ priv fn fits(idents: [u64]) -> bool {
 
 /// Whether the lists of a read can be rows of their own.
 pub fn FuelDemandRead.splittable(read: FuelDemandRead) -> bool {
-    fits([unit.reference for unit in read.divisions]) && fits([group.reference for group in read.groups]) && fits([fleet.reference for fleet in read.fleets])
-        && fits([unit.reference for unit in read.task_forces]) && fits([(site.list.to_u64() << 32) | site.ordinal.to_u64() for site in read.sites])
-        && fits([context.area.to_u64() for context in read.contexts])
+    let divisions = [unit.reference for unit in read.divisions]
+    let groups = [group.reference for group in read.groups]
+    let fleets = [fleet.reference for fleet in read.fleets]
+    let task_forces = [unit.reference for unit in read.task_forces]
+    let sites = [(site.list.to_u64() << 32) | site.ordinal.to_u64() for site in read.sites]
+    let contexts = [context.area.to_u64() for context in read.contexts]
+    fits(divisions) && fits(groups) && fits(fleets) && fits(task_forces) && fits(sites) && fits(contexts)
 }
 
 /// The read without its lists, and these as rows in key order.
 pub fn FuelDemandRead.split(move read: FuelDemandRead, country: u32) -> (FuelDemandRead, Vec<FuelDemandPartRow>) fails { record.Invalid } {
-    let lists: [Vec<FuelDemandPart>; 6] = [
-        [FuelDemandPart.Division(unit) for unit in std.mem.take(mut read.divisions)],
-        [FuelDemandPart.Group(group) for group in std.mem.take(mut read.groups)],
-        [FuelDemandPart.Fleet(fleet) for fleet in std.mem.take(mut read.fleets)],
-        [FuelDemandPart.TaskForce(unit) for unit in std.mem.take(mut read.task_forces)],
-        [FuelDemandPart.Site(site) for site in std.mem.take(mut read.sites)],
-        [FuelDemandPart.Context(context) for context in std.mem.take(mut read.contexts)],
-    ]
+    let lists: [Vec<FuelDemandPart>; 6] = [[], [], [], [], [], []]
+    for unit in read.divisions { lists[0].push(.Division(unit.clone())) }
+    for group in read.groups { lists[1].push(.Group(group.clone())) }
+    for fleet in read.fleets { lists[2].push(.Fleet(fleet.clone())) }
+    for unit in read.task_forces { lists[3].push(.TaskForce(unit.clone())) }
+    for site in read.sites { lists[4].push(.Site(site.clone())) }
+    for context in read.contexts { lists[5].push(.Context(context.clone())) }
     let rows: Vec<FuelDemandPartRow> = []
     for list in lists {
         let seen: Map<u64, u32> = Map.new()
@@ -422,7 +425,14 @@ pub fn FuelDemandRead.split(move read: FuelDemandRead, country: u32) -> (FuelDem
         }
     }
     record.tables.domains.sort_rows(mut rows)
-    (read, rows)
+    let rest = read
+    rest.divisions = []
+    rest.groups = []
+    rest.fleets = []
+    rest.task_forces = []
+    rest.sites = []
+    rest.contexts = []
+    (rest, rows)
 }
 
 priv fn holds_lists(read: FuelDemandRead) -> bool {

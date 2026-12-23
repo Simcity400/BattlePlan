@@ -21,7 +21,7 @@ priv const REFUSED: i64 = 0xffff_ffff
 priv fn average(sum: i64, active: i32) -> i64 {
     let denominator = active.to_i64().wrapping_mul(SCALE)
     if denominator == 0 || sum.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd { return REFUSED }
-    sum.wrapping_mul(SCALE).wrapping_div(denominator)
+    sum.wrapping_mul(SCALE) / denominator
 }
 
 priv fn average_by(sum: i64, active: i32, divisor: Reciprocal) -> i64 {
