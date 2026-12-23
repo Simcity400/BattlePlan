@@ -165,7 +165,7 @@ pub(super) fn prepare(
                     io::Guard(
                         crate::publish::Protection::of(vec![path.clone()], &app.in_use(), app.session())
                             .asking(app.asked_folders(), app.session(), &folders.roots)
-                            .knowing(&answers),
+                            .keeping_own(&folders.roots),
                     )
                 });
                 let (wanted, content_answers, cache) = (effective_folders.clone(), answers.clone(), folders.content_cache.clone());

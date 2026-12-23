@@ -17,40 +17,36 @@ pub(crate) enum NetworkFolders {
     CheckedLater,
 }
 
-fn given_inside(own: &crate::publish::Own, folder: &std::path::Path) -> Result<(), String> {
-    use crate::folder_answers::{ANSWERS_WITHIN, unanswered};
-    if let Some(why) = own.named_inside(folder) {
-        return Err(why);
-    }
+fn given_inside(roots: &[std::path::PathBuf], folder: &std::path::Path) -> Result<(), String> {
+    use crate::folder_answers::{ANSWERS_WITHIN, Answer, FOLDER_CHECK, holds_own_data, look, unanswered};
     if !platform::network::over_network(folder) {
-        return own.inside(folder).map_or(Ok(()), Err);
+        return holds_own_data(roots, folder).map_or(Ok(()), Err);
     }
-    let (answered, answer) = std::sync::mpsc::channel();
-    let asked = folder.to_owned();
-    let check = std::thread::Builder::new()
-        .name("battleplan folder check".into())
-        .spawn(move || drop(answered.send(platform::network::identity(&asked))))
-        .map_err(|error| error.to_string())?;
-    let Ok(Ok(found)) = answer.recv_timeout(ANSWERS_WITHIN) else {
+    let (told, answer) = std::sync::mpsc::channel();
+    let (own, asked) = (roots.to_vec(), folder.to_owned());
+    let check = std::thread::Builder::new().name(FOLDER_CHECK.into()).spawn(move || drop(told.send(look(&own, &asked)))).map_err(|error| error.to_string())?;
+    let answer = answer.recv_timeout(ANSWERS_WITHIN).unwrap_or(Answer::Waiting);
+    if matches!(answer, Answer::Waiting | Answer::Unreached) {
         return Err(format!("{} Connect its drive, or start BattlePlan without this folder.", unanswered(folder)));
-    };
+    }
     check.join().map_err(|_| "The folder check stopped unexpectedly.".to_owned())?;
-    found.and_then(|found| own.holding(found)).map_or(Ok(()), Err)
+    if let Answer::HoldsOwnData(why) = answer { Err(why) } else { Ok(()) }
 }
 
 fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::shared_folders::Store, network: NetworkFolders) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
+    use crate::folder_answers::{holds_own_data, named_over_own_data};
     use app_state::settings::Folders;
     let config = chosen.config().map_err(|error| error.to_string())?;
     let roots = vec![chosen.cache().map_err(|error| error.to_string())?, chosen.data().map_err(|error| error.to_string())?, config.clone()];
-    let own = crate::publish::Own::of(&roots);
     for given in [&args.game, &args.user, &args.library].into_iter().flatten() {
-        given_inside(&own, given)?;
+        given_inside(&roots, given)?;
     }
     let game = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten().and_then(|settings| settings.folders.game);
     let shared = shared.peek().unwrap_or_default();
     let aside = |folder: Option<std::path::PathBuf>| {
         folder.filter(|folder| {
-            if network == NetworkFolders::CheckedLater && platform::network::over_network(folder) { own.named_inside(folder) } else { own.inside(folder) }.is_some()
+            let later = network == NetworkFolders::CheckedLater && platform::network::over_network(folder);
+            if later { named_over_own_data(&roots, folder) } else { holds_own_data(&roots, folder) }.is_some()
         })
     };
     let set_aside = Folders { game: aside(game), user: aside(shared.user), recordings: aside(shared.recordings) };

@@ -220,8 +220,9 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             shell.lists_run(token, folder);
         }
         AppEffect::Edits(app_state::library::EditsEffect::Run { token, job }) => {
-            let (settings, answers) = (shell.folders.recorder_settings.clone(), shell.answers.clone());
-            shell.saves.run_named(job.named().to_owned(), move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings, &answers, crate::native::campaign_held) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
+            let (settings, roots) = (shell.folders.recorder_settings.clone(), shell.folders.roots.clone());
+            let unchecked = shell.app.folders().recordings.filter(|folder| platform::network::over_network(folder));
+            shell.saves.run_named(job.named().to_owned(), move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings, &roots, unchecked.as_deref(), crate::native::campaign_held) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
         }
         AppEffect::Layouts(SaveEffect::Write { token, document }) => shell.write(Doc::Layouts, token, *document, None),
         AppEffect::Settings(SaveEffect::Write { token, document }) => {
@@ -236,7 +237,6 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             queue.push_back(AppEvent::Notice(NoticeEvent::Dismiss(About::Fact(FLAGS.into()))));
         }
         AppEffect::CheckFolders { token, folders } => {
-            shell.ask_folders(true);
             shell.check_folders(token, folders);
         }
         AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document, None),

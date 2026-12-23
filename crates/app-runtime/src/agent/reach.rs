@@ -52,7 +52,7 @@ reach!(APP: enum app_state::app::AppEvent {
     Leaving => In("app_state::leaving::LeavingEvent"),
     Settings => Command("app settings", "set"),
     MapChoice => In("app_state::map_settings::MapChange"),
-    FoldersChecked => Inside(ANSWER),
+    FolderChecked => Inside(ANSWER),
     FoldersShared => Inside("the recorder changed the shared folders"),
     FolderAside => Inside("a saved folder on a network drive turned out to hold the app's own data"),
     SettingsWrite => Inside(ANSWER),

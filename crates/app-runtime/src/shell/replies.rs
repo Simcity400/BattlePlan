@@ -32,7 +32,6 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 reader.reload_content();
                 (prewarmed, art_loader) = (None, None);
             }
-            shell.answers.ask([reader.path()], false);
             let followed = shell.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(following), .. } if following.token == token));
             let previous = shell.readers.insert(role, Arc::clone(&reader));
             shell.readers_rev = shell.readers_rev.wrapping_add(1);
@@ -343,8 +342,8 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             let about = About::Fact(format!("folder that doesn’t answer {}", folder.display()));
             match answer {
                 Answer::Waiting => {}
-                Answer::HoldsOwnData(_) => shell.step(AppEvent::FolderAside(folder.clone()), &mut queue).map_or((), drop),
-                Answer::Reached(_) => {
+                Answer::HoldsOwnData(_) => shell.step(AppEvent::FolderAside(folder), &mut queue).map_or((), drop),
+                Answer::Reached => {
                     queue.push_back(AppEvent::Notice(NoticeEvent::End(about)));
                     queue.push_back(AppEvent::Notice(NoticeEvent::Dismiss(About::Fact(FLAGS.into()))));
                     shell.follow_install();
@@ -356,10 +355,6 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                         shell.post(about, format!("{} What BattlePlan reads from it stays missing. It is asked again when you open a campaign.", unanswered(&folder)), Dismissal::ByUser);
                     }
                 }
-            }
-            let asked = shell.app.folders_asked().zip(shell.app.asked_folders().cloned());
-            if let Some((token, asked)) = asked.filter(|(_, asked)| [&asked.game, &asked.user, &asked.recordings].contains(&&Some(folder))) {
-                shell.check_folders(token, asked);
             }
         }
         Done::Levels { role, content_gen, revision, levels } => {

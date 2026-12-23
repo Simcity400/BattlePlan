@@ -4845,13 +4845,13 @@ fn a_folder_reached_over_the_network_that_holds_the_data_is_refused_when_chosen_
         eprintln!("this computer does not share its own drives, so {} cannot be asked", alias.display());
         return;
     }
-    let answered = || vec![frames(2), json!({ "wait": 500 }), frames(2), json!("settle"), frames(2)];
-    let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Recordings Folder", &alias.to_string_lossy()), answered()]), &[]);
+    let answered = |at: &str, is: Value| vec![frames(2), json!({ "until-snapshot": { "at": at, "is": is, "seconds": 60.0 } }), json!("settle"), frames(2)];
+    let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Recordings Folder", &alias.to_string_lossy()), answered("/app/awaiting", json!([]))]), &[]);
     assert_ne!(end["app"]["settings"]["folders"]["recordings"], json!(alias), "the folder is not taken: {:#}", end["app"]["settings"]["folders"]);
     assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
 
     share_folders(&run, Some(&alias), None);
-    let end = run.play(script([answered()]), &[]);
+    let end = run.play(script([answered("/app/library/state", json!("no-folder"))]), &[]);
     assert!(notices(&end).iter().any(|text| text.contains(app_state::app::SET_ASIDE)), "the same folder, saved earlier, is set aside: {:?}", notices(&end));
     assert_eq!((&end["app"]["library"]["state"], &end["library"]["watching"]), (&json!("no-folder"), &Value::Null), "and nothing is read from it");
     assert_eq!(shared(&run).recordings, Some(alias), "the saved setting itself is left as it was");
@@ -4872,6 +4872,24 @@ fn a_saved_folder_found_to_hold_the_data_after_the_start_is_set_aside_then() {
     assert!(set_aside.len() == 1 && set_aside[0].contains("recordings folder") && set_aside[0].contains(&*library.to_string_lossy()), "the notice says which saved folder was set aside: {:?}", notices(&end));
     assert_eq!((&end["app"]["library"]["state"], &end["library"]["watching"]), (&json!("no-folder"), &Value::Null), "nothing more is read from it");
     assert_eq!(shared(&run).recordings, Some(library), "the saved setting itself is left as it was");
+}
+
+#[test]
+fn a_chosen_folder_that_is_refused_does_not_take_another_one_with_it() {
+    app_shell::install();
+    let run = Run::new("two-folders");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let end = run.play(script([
+        past_first_run(),
+        vec![json!({ "press": "Settings" }), frames(2), json!("hold-saves")],
+        type_folder("Paradox User Folder", &run.dir.to_string_lossy()),
+        type_folder("Recordings Folder", &library.to_string_lossy()),
+        vec![frames(2), json!("release-saves"), frames(1), json!("settle"), frames(2)],
+    ]), &[]);
+    let folders = &end["app"]["settings"]["folders"];
+    assert_eq!((&folders["user"], &folders["recordings"]), (&Value::Null, &json!(library)), "only the folder that holds the data is refused: {:?}", notices(&end));
+    assert!(notices(&end).iter().any(|text| text.starts_with(&*run.dir.to_string_lossy()) && text.contains(app_shell::publish::DATA_INSIDE)), "and the notice names it: {:?}", notices(&end));
 }
 
 #[test]
