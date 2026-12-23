@@ -1,0 +1,84 @@
+
+
+/// The set in which the game keeps the fields of research of its special projects. It lists them in the order in
+/// which they lie in it.
+namespace content.military.special_projects
+
+/// `distance` 0 is a free slot.
+@derive(Copy, Default)
+priv struct Slot { token: u32, distance: u8 }
+priv struct TokenSet { slots: Vec<Slot>, count: u64, mask: u64, maximum: u8 }
+
+@overflow(wrap)
+priv fn hash(token: u32) -> u32 {
+    let mixed = (token ^ (token >> 16)) * 0x045d_9f3bu32
+    mixed = (mixed ^ (mixed >> 16)) * 0x045d_9f3bu32
+    mixed ^ (mixed >> 16)
+}
+
+priv fn TokenSet.grow(mut set: TokenSet) {
+    let buckets: u64 = if set.mask <= 3 { 8 } else { (set.mask + 1) * 2 }
+    let places = buckets.trailing_zeros()
+    let old = std.mem.replace(mut set.slots, [])
+    for _ in 0..buckets + places + 3 { set.slots.push(Slot { token: 0, distance: 0 }) }
+    set.mask = buckets - 1
+    set.maximum = places.to_u8() + 2
+    set.count = 0
+    for slot in old { if slot.distance != 0 { set.insert(slot.token) } }
+}
+priv fn TokenSet.insert(mut set: TokenSet, token: u32) {
+    if set.slots.is_empty() { set.slots.push(Slot { token: 0, distance: 0 }) }
+    let position = hash(token).to_u64() & set.mask
+    let distance: u8 = 1
+    while set.slots[position].distance != 0 {
+        if set.slots[position].token == token { return }
+        position += 1
+        distance += 1
+        if distance > set.slots[position].distance { break }
+    }
+    if distance > set.maximum || (set.count + 1).to_f32() / set.mask.to_f32() > 0.9f32 {
+        set.grow()
+        set.insert(token)
+        return
+    }
+    if set.slots[position].distance == 0 {
+        set.slots[position] = Slot { token, distance }
+        set.count += 1
+        return
+    }
+    // The one that lies nearer to its place makes room.
+    let carried = set.slots[position]
+    set.slots[position] = Slot { token, distance }
+    carried.distance += 1
+    let at = position + 1
+    loop {
+        let here = set.slots[at]
+        if here.distance == 0 {
+            set.slots[at] = carried
+            set.count += 1
+            return
+        }
+        if carried.distance > here.distance {
+            set.slots[at] = carried
+            carried = here
+        }
+        carried.distance += 1
+        if carried.distance > set.maximum {
+            let first = set.slots[position]
+            set.slots[position] = carried
+            set.grow()
+            set.insert(first.token)
+            return
+        }
+        at += 1
+    }
+}
+
+/// The numbers of the fields of research in the order in which the game lists them.
+pub fn specialization_order(tokens: [u32]) -> Vec<u32> {
+    let set = TokenSet { slots: [], count: 0, mask: 0, maximum: 0 }
+    for token in tokens { set.insert(token) }
+    let order: Vec<u32> = []
+    for slot in set.slots { if slot.distance != 0 { order.push(slot.token) } }
+    order
+}

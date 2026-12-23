@@ -1,9 +1,18 @@
+/// The templates of industrial organisations as they are written, without what one takes over from another.
 namespace content.military.industrial_organisations
 
+@derive(Default)
 pub struct Database {
+    /// By the name in small letters.
     pub templates: std.BTreeMap<Vec<u8>, Template>
     pub policies: content.military.industrial_organisations.policies.Catalog
     pub notes: Vec<str>
+    /// Why a template that is defined cannot be shown.
+    priv refusals: std.BTreeMap<Vec<u8>, str>
+    /// Why files could not be read to their end.
+    priv unread: Vec<str>
+    /// The place of each template in the order the game creates them.
+    priv created: std.BTreeMap<Vec<u8>, u64>
 }
 
 @derive(Default)
@@ -19,5 +28,153 @@ pub struct Template {
     pub delete_initial_name: bool
 }
 
-pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.template(database: Database, token: [u8]) -> view Template from { database, token } fails { content.Refused } { sys.missing() }
+/// The name of an organisation and that of its first trait, as text keys.
+@derive(Eq)
+pub struct DisplayFields { pub name: Vec<u8>, pub initial_trait_name: Option<Vec<u8>> }
+
+@derive(Copy)
+priv enum Node { File, Template, InitialTrait }
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database.default()
+    for path in content.politics.text_files(layers, "common/military_industrial_organization/organizations/")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        let before = database.notes.len()
+        if (try database.read_file(layers.words(), bytes, names)) is .Err(refused) { database.notes.push(refused.why) }
+        for at in before..database.notes.len() { database.notes[at] = "$shown: ${database.notes[at]}" }
+    }
+    database.policies = content.military.industrial_organisations.policies.read(layers, names, mut database.notes)?
+    database
+}
+
+/// Adds the templates of a file that no file has defined before it.
+pub fn Database.read_file(mut database: Database, words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) fails { content.Refused } {
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    database.templates.for_each { name, _ => let _ = seen.insert(name.clone()) }
+    database.refusals.for_each { name, _ => let _ = seen.insert(name.clone()) }
+    let current: Option<Vec<u8>> = .None
+    let duplicates: Vec<str> = []
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .Persistent(.File), .Some(names), { node, field =>
+        match node {
+            .File => {
+                let name = content.parser.lower(field.key.c_str())
+                if seen.insert(name.clone()) {
+                    current = .Some(name)
+                    .Object(Node.Template)
+                } else {
+                    current = .None
+                    duplicates.push("industrial organisation template ${content.politics.shown(name)} at line ${field.key.line}: duplicate definition skipped (count: 1)")
+                    .Skip
+                }
+            }
+            .Template => match keyword_of(field) {
+                "visible" => .Trigger
+                "include" | "name" => .One
+                "delete_included_values" => .List
+                "initial_trait" => .Object(Node.InitialTrait)
+                _ => .SkipIfOpen
+            }
+            .InitialTrait => match keyword_of(field) {
+                "name" => .One
+                "delete_included_values" => .List
+                _ => .SkipIfOpen
+            }
+        }
+    })
+    for duplicate in duplicates { database.notes.push(duplicate.clone()) }
+    for at in 0..read.items.len() { database.add(read.items[at], read.item_misreads[at]) }
+    for note in read.unattributed_misreads { database.notes.push(note.text()) }
+    if read.unsettled is .Some(cause) {
+        let why = cause.text()
+        if current is .Some(name) {
+            let _ = database.templates.remove(name)
+            database.create(name)
+            database.refusals.insert(name.clone(), why.clone())
+        }
+        database.unread.push(why.clone())
+        fail content.Refused { why }
+    }
+}
+/// The key's word as the game's token table has it.
+priv fn keyword_of(field: content.script.native.Field) -> str { if field.key.lookup() is .Some(key) { content.script.native.fold_word(key) } else { "" } }
+priv fn Database.create(mut database: Database, name: [u8]) {
+    let name = name.to_vec()
+    let next = database.created.len()
+    if !database.created.contains(name) { database.created.insert(name, next) }
+}
+priv fn Database.add(mut database: Database, item: content.parser.Item, misreads: [content.script.native.Misread]) {
+    let token = content.parser.c_string(content.politics.key_of(item)).to_vec()
+    let name = content.parser.lower(token)
+    if database.templates.contains(name) || database.refusals.contains(name) { return }
+    database.create(name)
+    let reasons = content.politics.texts(misreads)
+    for why in database.unread { reasons.push(why.clone()) }
+    if reasons.len() > 0 { database.refusals.insert(name, std.text.join(reasons, "; ")) } else { database.templates.insert(name, template_of(token, item.value)) }
+}
+/// Whether a list of words has this one, in any letters.
+priv fn lists(value: content.parser.Value, word: str) -> bool {
+    for item in content.politics.entries(value) { if item.value.scalar() is .Some(text) && content.parser.same_word(content.parser.c_string(text), word) { return true } }
+    false
+}
+priv fn template_of(token: Vec<u8>, value: content.parser.Value) -> Template {
+    let template = Template { token: token.clone(), ..Template.default() }
+    for field in content.politics.entries(value) {
+        match content.politics.word(field) {
+            "name" => { template.name = field.value.read_string() ?? [] }
+            "initial_trait" => {
+                let name: Vec<u8> = []
+                template.delete_initial_name = false
+                for own in content.politics.entries(field.value) {
+                    if own.keyword_is("name") { name = own.value.read_string() ?? [] } else if own.keyword_is("delete_included_values") && lists(own.value, "name") { template.delete_initial_name = true }
+                }
+                template.initial_trait_name = .Some(name)
+            }
+            "include" => { template.include = .Some(content.parser.lower(content.politics.written(field.value))) }
+            "visible" => content.politics.append(mut template.visible, field.value)
+            "delete_included_values" => {
+                if lists(field.value, "name") { template.delete_name = true }
+                if lists(field.value, "initial_trait") { template.delete_initial_trait = true }
+                if lists(field.value, "visible") { template.delete_visible = true }
+            }
+            _ => ()
+        }
+    }
+    template
+}
+
+pub fn Database.template(database: Database, token: [u8]) -> view Template from { database } fails { content.Refused } {
+    let name = content.parser.lower(token)
+    if database.refusals.get_cloned(name) is .Some(why) { fail content.Refused { why: "industrial organisation template ${content.politics.shown(token)}: $why" } }
+    if database.templates.get_view(name) is .Some(template) { return template }
+    let unread = if database.unread.is_empty() { "" } else { ": ${std.text.join(database.unread, "; ")}" }
+    fail content.Refused { why: "industrial organisation template ${content.politics.shown(token)} is not defined$unread" }
+}
+/// The names after what the organisation takes over from the one it includes. One that the game creates later has
+/// taken nothing over yet itself.
+pub fn Database.display_fields(database: Database, token: [u8]) -> DisplayFields fails { content.Refused } {
+    let name = content.parser.lower(token)
+    let template = database.template(name)?
+    let own = DisplayFields { name: template.name.clone(), initial_trait_name: template.initial_trait_name.clone() }
+    let .Some(include) = template.include else { return own }
+    if include == name { fail content.Refused { why: "MIO ${content.politics.shown(token)} includes itself (count: 1)" } }
+    let parent = match (try database.template(include)) {
+        .Ok(parent) => if database.created_before(include, name) { database.display_fields(include)? } else { DisplayFields { name: parent.name.clone(), initial_trait_name: parent.initial_trait_name.clone() } }
+        .Err(refused) => {
+            if database.unread.is_empty() && !database.refusals.contains(include) { return own }
+            fail refused
+        }
+    }
+    if own.name.is_empty() && !template.delete_name { own.name = parent.name.clone() }
+    if !template.delete_initial_trait && parent.initial_trait_name is .Some(inherited) {
+        let takes = if own.initial_trait_name is .Some(kept) { kept.is_empty() && !template.delete_initial_name } else { true }
+        if takes { own.initial_trait_name = .Some(inherited.clone()) }
+    }
+    own
+}
+priv fn Database.created_before(database: Database, one: Vec<u8>, other: Vec<u8>) -> bool {
+    match database.created.get_cloned(one) {
+        .Some(a) => if database.created.get_cloned(other) is .Some(b) { a < b } else { false }
+        .None => database.created.contains(other)
+    }
+}

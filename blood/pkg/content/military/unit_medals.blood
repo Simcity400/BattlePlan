@@ -1,6 +1,5 @@
 namespace content.military.unit_medals
 
-@derive(Default)
 pub struct Medals {
     pub definitions: Vec<Medal>
     pub refusals: Vec<str>
@@ -19,5 +18,76 @@ pub struct Medal {
     pub refusals: Vec<str>
 }
 
-pub fn Medals.load(layers: content.layers.Layers, registry: ([u8]) -> Option<bool>) -> Medals needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Medals.get(medals: Medals, ordinal: i32, name: [u8]) -> view Medal from { medals, name } fails { content.Refused } { sys.missing() }
+@derive(Copy)
+priv enum Node { Top, Entries, Medal, Modifier(content.script.modifiers.Node) }
+
+priv fn medal_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "unit_modifiers" | "leader_modifiers" | "ship_modifiers" => .Object(Node.Modifier(.Modifier))
+        "available" => .Trigger
+        "one_time_effect" => .EffectIn(content.script.scopes.ScopeKind.Unit.bit())
+        "officer_xp" => .Expression
+        "icon" | "frame" | "cost" => .One
+        _ => .Skip
+    }
+}
+/// `registry` says whether a name is that of a modifier.
+pub fn Medals.load(layers: content.layers.Layers, names: content.script.key_names.KeyNames, registry: ([u8]) -> Option<bool>) -> Medals needs { content.Reading } fails { content.Failure } {
+    let medals = Medals { definitions: [], refusals: [] }
+    for path in content.politics.text_files(layers, "common/unit_medals/")? {
+        let bytes = layers.read(path)?
+        medals.read(layers.words(), content.politics.shown(path), bytes, names, registry)
+    }
+    medals
+}
+priv fn Medals.read(mut medals: Medals, words: content.script.Vocabulary, path: str, bytes: [u8], names: content.script.key_names.KeyNames, registry: ([u8]) -> Option<bool>) {
+    let unresolved: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(.Top), .Some(names), { node, field =>
+        match node {
+            .Top => if field.keyword_is("unit_medals") { .Object(Node.Entries) } else { .Skip }
+            .Entries => .Object(Node.Medal)
+            .Medal => medal_field(field)
+            .Modifier(own) => content.script.modifiers.shape(own, field, registry, mut unresolved).map({ own => Node.Modifier(own) })
+        }
+    })
+    if read.unsettled is .Some(gap) { medals.refusals.push("$path line ${gap.line}: ${gap.what}") }
+    for why in unresolved { medals.refusals.push("$path: ${why.text()}") }
+    for root in read.items {
+        if !root.keyword_is("unit_medals") { continue }
+        for entry in content.politics.entries(root.value) { if entry.key is .Some(name) { medals.definitions.push(medal_of(path, name, entry.value)) } }
+    }
+}
+priv fn number(text: str) -> Option<u32> {
+    let number: Option<u32> = try std.num.parse_u32(text)
+    number
+}
+priv fn medal_of(path: str, name: [u8], value: content.parser.Value) -> Medal {
+    let medal = Medal {
+        name: content.parser.c_string(name).to_vec(), source: path.clone(),
+        unit: content.script.modifiers.Modifiers.default(), leader: content.script.modifiers.Modifiers.default(), ship: content.script.modifiers.Modifiers.default(),
+        officer_xp: .None, icon: .None, frame: .None, on_grant: [], refusals: []
+    }
+    for item in content.politics.entries(value) {
+        match content.politics.word(item) {
+            "unit_modifiers" => medal.unit.read_all(content.politics.entries(item.value))
+            "leader_modifiers" => medal.leader.read_all(content.politics.entries(item.value))
+            "ship_modifiers" => medal.ship.read_all(content.politics.entries(item.value))
+            "one_time_effect" => content.politics.append(mut medal.on_grant, item.value)
+            "officer_xp" => { medal.officer_xp = .Some(item.value.clone()) }
+            "icon" => { medal.icon = if item.value.scalar() is .Some(icon) { .Some(content.parser.c_string(icon).to_vec()) } else { .None } }
+            "frame" => { medal.frame = number(content.politics.shown(content.politics.written(item.value))) }
+            _ => ()
+        }
+    }
+    let shown = content.politics.shown(medal.name)
+    if medal.unit.unheld.cause() is .Some(why) { medal.refusals.push("$shown: $why") }
+    if medal.leader.unheld.cause() is .Some(why) { medal.refusals.push("$shown: $why") }
+    if medal.ship.unheld.cause() is .Some(why) { medal.refusals.push("$shown: $why") }
+    medal
+}
+/// `ordinal` counts from 1.
+pub fn Medals.get(medals: Medals, ordinal: i32, name: [u8]) -> view Medal from { medals } fails { content.Refused } {
+    if medals.refusals.len() > 0 { fail content.Refused { why: medals.refusals[0].clone() } }
+    if ordinal >= 1 && ordinal.to_u64() <= medals.definitions.len() && content.parser.same_word(medals.definitions[ordinal.to_u64() - 1].name, content.parser.c_string(name)) { return medals.definitions[ordinal.to_u64() - 1] }
+    fail content.Refused { why: "medal ${content.politics.shown(name)} definition $ordinal is absent from recorded content" }
+}

@@ -1,8 +1,8 @@
 namespace content.military.scientist_traits
 
-pub struct ScientistTraits {}
+pub struct ScientistTraits { priv definitions: std.BTreeMap<content.parser.Token, ScientistTrait>, priv coverage: content.parser.Coverage }
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct ScientistTrait {
     pub token: str
     pub name: Option<str>
@@ -11,5 +11,111 @@ pub struct ScientistTrait {
     pub refusal: Option<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> (ScientistTraits, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn ScientistTraits.get(scientist_traits: ScientistTraits, token: str) -> Option<view ScientistTrait> from { scientist_traits, token } fails { content.Refused } { sys.missing() }
+/// The text key of its name.
+pub fn ScientistTrait.display_key(found: ScientistTrait) -> str fails { content.Refused } {
+    if found.name_refusal is .Some(why) { fail content.Refused { why: why.clone() } }
+    if found.name is .Some(name) && !name.is_empty() { name.clone() } else { found.token.clone() }
+}
+/// The trait, unless a file that could not be read may define it earlier.
+pub fn ScientistTraits.get(traits: ScientistTraits, token: str) -> Option<view ScientistTrait> from { traits } fails { content.Refused } {
+    let token = content.parser.Token.c_str(token)
+    if traits.coverage.before_first(token.key()) is .Some(gap) { fail content.Refused { why: gap.text() } }
+    traits.definitions.get_view(token)
+}
+
+@derive(Copy)
+priv enum Node { File, Trait, Modifier(content.script.modifiers.Node) }
+priv struct TraitFile { traits: Vec<ScientistTrait>, notes: Vec<content.parser.Diagnostic>, gap: Option<str> }
+/// The trait at which the reading of a file had to stop, and why.
+priv struct Stop { at: u64, why: str }
+
+priv fn parse(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames, earlier: std.BTreeSet<content.parser.Token>) -> TraitFile {
+    let seen = earlier.clone()
+    let entries: u64 = 0
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let stop: Option<Stop> = .None
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .Persistent(.File), .Some(names), { node, field =>
+        let shape: content.script.native.Shape<Node> = match node {
+            .File => if seen.insert(content.parser.Token.c_str(field.key.c_str())) {
+                entries += 1
+                .Object(Node.Trait)
+            } else {
+                .Skip
+            }
+            .Trait => match field.word() {
+                "name" | "icon" => .One
+                "specialization" => .List
+                "modifier" => .Object(Node.Modifier(.Modifier))
+                "available" => .Trigger
+                _ => .Skip
+            }
+            .Modifier(own) => content.script.modifiers.shape(own, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => Node.Modifier(own) })
+        }
+        if stop is .None && undecided.len() > 0 { stop = .Some(Stop { at: entries - std.num.min(entries, 1), why: undecided[0].text() }) }
+        shape
+    })
+    if stop is .None && read.unsettled is .Some(cause) { stop = .Some(Stop { at: entries - std.num.min(entries, 1), why: cause.text() }) }
+    let file = TraitFile { traits: [], notes: [content.parser.Diagnostic { kind: note.kind, text: note.text() } for note in read.misreads], gap: .None }
+    let projected = earlier.clone()
+    for item in read.items {
+        let .Some(fields) = item.value.items() else { continue }
+        let token = item.key_str() catch { refused => {
+            file.gap = .Some("scientist trait token: ${refused.why()}")
+            break
+        } }
+        if !projected.insert(content.parser.Token.c_str(token)) { continue }
+        let found = trait_of(token, fields)
+        if stop is .Some(stop) && stop.at == file.traits.len() {
+            if found.name_refusal is .None { found.name_refusal = .Some(stop.why.clone()) }
+            if found.refusal is .None { found.refusal = .Some(stop.why.clone()) }
+        }
+        let refused = found.refusal.clone()
+        file.traits.push(found)
+        if refused is .Some(why) {
+            file.gap = .Some(why.clone())
+            break
+        }
+    }
+    file
+}
+priv fn trait_of(token: str, fields: [content.parser.Item]) -> ScientistTrait {
+    let found = ScientistTrait { token: token.clone(), ..ScientistTrait.default() }
+    let unheld = content.parser.Unheld.default()
+    for field in fields {
+        if field.keyword_is("name") {
+            found.name = unheld.keep("scientist trait name", try field.value.read_str())
+        } else if field.keyword_is("modifier") {
+            found.modifiers.read_all(content.politics.entries(field.value))
+        }
+    }
+    found.name_refusal = cause_of(unheld)
+    unheld.absorb(found.modifiers.unheld)
+    found.refusal = cause_of(unheld)
+    found
+}
+priv fn cause_of(unheld: content.parser.Unheld) -> Option<str> { if unheld.cause() is .Some(cause) { .Some(cause.to_owned()) } else { .None } }
+
+/// The traits, and what a person should know about the files.
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (ScientistTraits, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let traits = ScientistTraits { definitions: std.BTreeMap.new(), coverage: content.parser.Coverage.default() }
+    let notes: Vec<content.parser.Diagnostic> = []
+    let earlier: std.BTreeSet<content.parser.Token> = std.BTreeSet.new()
+    for path in content.politics.text_files(layers, "common/scientist_traits/")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        traits.coverage.next_file()
+        let file = parse(layers.words(), bytes, names, earlier)
+        for note in file.notes { notes.push(content.parser.Diagnostic { kind: note.kind, text: "Scientist traits in $shown: ${note.text}" }) }
+        for found in file.traits {
+            let token = content.parser.Token.c_str(found.token)
+            traits.coverage.add(token.key())
+            let _ = earlier.insert(token.clone())
+            if !traits.definitions.contains(token) { traits.definitions.insert(token, found.clone()) }
+        }
+        if file.gap is .Some(why) {
+            traits.coverage.gap(shown, why.clone())
+            notes.push(content.parser.Diagnostic { kind: .Unsettled, text: "Scientist traits in $shown: $why; unread definitions are unknown" })
+        }
+    }
+    (traits, notes)
+}

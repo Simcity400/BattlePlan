@@ -19,5 +19,150 @@ pub struct Tactic {
     pub unproven: Option<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn resolve_phase_triggers(phases: [Vec<u8>], mut items: Vec<content.parser.Item>) { sys.missing() }
+pub const UNKNOWN_PHASE: i32 = -1
+pub const NO_PHASE: i32 = -2
+
+/// The number of a phase in the file's list; `no` is a phase of its own.
+priv fn phase_id(phases: [Vec<u8>], name: [u8]) -> i32 {
+    if name == std.bytes.of_str("no") { return NO_PHASE }
+    for at in 0..phases.len() { if phases[at].view_of() == name { return at.to_i32() } }
+    UNKNOWN_PHASE
+}
+priv fn phase_of(phases: [Vec<u8>], value: content.parser.Value) -> i32 {
+    if value.scalar() is .Some(text) { phase_id(phases, content.parser.c_string(text)) } else { UNKNOWN_PHASE }
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read("common/combat_tactics.txt")?
+    parse(layers.words(), bytes, names)
+}
+
+pub fn parse(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) -> Database {
+    let shaper = content.script.trigger_grammar.Shaper.new(words, .Some(names))
+    let read = content.script.native.read<content.script.trigger_grammar.Node>(words, bytes, .KeepMark, .File(.Top), .Some(names), { node, field => shaper.shape(node, field) })
+    let database = Database.default()
+    for misread in read.misreads { database.logged.push("combat_tactics.txt ${misread.text()}; read as the game reads it") }
+    for item in read.items {
+        let token = content.parser.c_string(content.politics.key_of(item)).to_vec()
+        if token == std.bytes.of_str("phases") {
+            for entry in content.politics.entries(item.value) { if entry.value.read_string() is .Some(phase) { database.phases.push(phase) } }
+            continue
+        }
+        let tactic = tactic_of(token, item, mut database)
+        database.tactics.push(tactic)
+    }
+    if read.unsettled is .Some(unsettled) {
+        let reason = "combat_tactics.txt ${unsettled.text()}"
+        database.unsupported.push(reason.clone())
+        let count = database.tactics.len()
+        if count > 0 { database.tactics[count - 1].unproven = .Some(reason) }
+    }
+    database
+}
+priv fn tactic_of(token: Vec<u8>, item: content.parser.Item, mut database: Database) -> Tactic {
+    let name = content.politics.shown(token)
+    let all = content.politics.entries(item.value)
+    let fields: Vec<content.parser.Item> = []
+    for at in 0..all.len() { if keep(name, mut all[at], mut database.logged) { fields.push(all[at].clone()) } }
+    let phase = UNKNOWN_PHASE
+    let display_phase = UNKNOWN_PHASE
+    for field in mut fields {
+        match content.politics.word(field) {
+            "phase" => { phase = phase_of(database.phases, field.value) }
+            "display_phase" => { display_phase = phase_of(database.phases, field.value) }
+            "trigger" => settle_block(database.phases, "tactic $name's trigger", mut field, mut database.logged)
+            "base" => {
+                if std.mem.replace(mut field.value, .Block([])) is .Block(items) {
+                    for modifier in mut items {
+                        if modifier.keyword_is("modifier") && modifier.value is .Block(_) { settle_groups("tactic $name's base's modifier", mut modifier, mut database.logged) }
+                    }
+                    resolve_phase_triggers(database.phases, mut items)
+                    field.value = .Block(items)
+                }
+            }
+            _ => ()
+        }
+    }
+    let effects = effects_of(name, fields, mut database.logged)
+    Tactic { id: database.tactics.len().to_i32() + 1, token: token.clone(), fields, phase, display_phase, effects, unproven: .None }
+}
+/// `field` holds a block; its groups that are written as one value become empty.
+priv fn settle_groups(place: str, mut field: content.parser.Item, mut logged: Vec<str>) {
+    if std.mem.replace(mut field.value, .Block([])) is .Block(items) {
+        content.script.trigger_grammar.empty_scalar_groups(place, mut items, mut logged)
+        field.value = .Block(items)
+    }
+}
+priv fn settle_block(phases: [Vec<u8>], place: str, mut field: content.parser.Item, mut logged: Vec<str>) {
+    if !(field.value is .Block(_)) { return }
+    settle_groups(place, mut field, mut logged)
+    if std.mem.replace(mut field.value, .Block([])) is .Block(items) {
+        resolve_phase_triggers(phases, mut items)
+        field.value = .Block(items)
+    }
+}
+
+/// Whether the game keeps the field. Modifiers of the weight that are no blocks become empty ones.
+priv fn keep(tactic: str, mut field: content.parser.Item, mut logged: Vec<str>) -> bool {
+    let key = content.politics.shown(content.politics.key_of(field))
+    let word = content.politics.word(field)
+    if word == "trigger" && field.value is .Scalar(text) {
+        logged.push("tactic $tactic's $key = ${content.politics.shown(text)} is not a block: the trigger reader reports an error and reads no condition from it")
+        return false
+    }
+    if word != "base" || !(field.value is .Block(_)) { return true }
+    if std.mem.replace(mut field.value, .Block([])) is .Block(entries) {
+        for entry in mut entries {
+            let name = content.politics.shown(content.politics.key_of(entry))
+            match content.politics.word(entry) {
+                "modifier" => {
+                    if content.politics.owned_scalar(entry.value) is .Some(text) {
+                        logged.push("tactic $tactic's $key's $name = ${content.politics.shown(text)} is not a block: the modifier reader reports an error and keeps a modifier with no condition, factor 1 and add 0")
+                        entry.value = .Block([])
+                    }
+                }
+                "factor" | "base" | "days" | "months" | "years" => ()
+                _ => logged.push("tactic $tactic's $key's $name = ${shown(entry.value)}: the weight reader reports an unknown command and reads on")
+            }
+        }
+        field.value = .Block(entries)
+    }
+    true
+}
+priv fn shown(value: content.parser.Value) -> str { if value is .Scalar(text) { content.politics.shown(text) } else { "{ ... }" } }
+
+priv fn effects_of(tactic: str, fields: [content.parser.Item], mut logged: Vec<str>) -> [i64; 6] {
+    let values: [i64; 6] = [0; 6]
+    for field in fields {
+        let .Some(slot) = content.script.trigger_grammar.effect_slot(content.politics.word(field)) else { continue }
+        let key = content.politics.shown(content.politics.key_of(field))
+        let value = content.politics.scalar_or_empty(field.value)
+        let text = content.politics.shown(value)
+        if slot == 1 {
+            if content.parser.script_fixed5(value) is .Some(read) { values[slot] = read } else { logged.push("tactic $tactic's $key = $text does not scan: the game reports it and the field keeps its previous value") }
+        } else {
+            values[slot] = content.parser.decimal_fixed5(value)
+        }
+        if !field.quoted() && value.len() > 0 && value[0] == '@' {
+            logged.push("tactic $tactic's $key names the variable $text, which is not defined before it, so the game reads that text as the value")
+        }
+    }
+    values
+}
+
+/// Puts the numbers of the phases in the place of their names, at any depth.
+pub fn resolve_phase_triggers(phases: [Vec<u8>], mut items: Vec<content.parser.Item>) {
+    for item in mut items {
+        let is_phase = item.keyword_is("phase")
+        match std.mem.replace(mut item.value, .Block([])) {
+            .Scalar(operand) => {
+                item.value = if is_phase { .Scalar(std.bytes.of_str("${std.num.max(phase_id(phases, content.parser.c_string(operand)), UNKNOWN_PHASE)}")) } else { .Scalar(operand) }
+            }
+            .Block(children) => {
+                resolve_phase_triggers(phases, mut children)
+                item.value = .Block(children)
+            }
+            .Tagged { tag, items } => { item.value = .Tagged { tag, items } }
+        }
+    }
+}

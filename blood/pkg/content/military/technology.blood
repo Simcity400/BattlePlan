@@ -1,7 +1,9 @@
+/// The technologies: what stands on the research screen, and which of them allow which equipment.
 namespace content.military.technology
 
 pub struct Database {
     pub definitions: Vec<Template>
+    /// The names in the order of the files, each once, also those of files that could not be read to their end.
     pub tokens: Vec<str>
     pub equipment_warnings: Vec<content.parser.Diagnostic>
     pub inventory_warnings: Vec<content.parser.Diagnostic>
@@ -19,10 +21,12 @@ pub struct Enabler {
     pub parent: Result<Option<str>, str>
 }
 
+/// By the name of an equipment in small letters: which technologies allow it.
 @derive(Eq, Default)
 pub struct Enablers {
     pub plain: std.BTreeMap<str, Vec<Enabler>>
     pub uncertain: std.BTreeMap<str, std.BTreeSet<str>>
+    /// Technologies that may allow anything, with what they allow for sure.
     pub any: Vec<(str, std.BTreeSet<str>)>
     pub refused: Vec<str>
     pub unverified: Vec<str>
@@ -30,15 +34,20 @@ pub struct Enablers {
 
 pub struct Template {
     pub token: str
+    /// Its place in the game's table, from 1, if every file before it could be read.
     pub database_index: Option<u32>
     pub presentation: Result<PresentationName, str>
     pub parent: Result<Option<str>, str>
     pub equipment: Option<str>
     pub folders: Vec<str>
+    enablers: Vec<NativeEnabler>
 }
+/// `unresolved`: a variable stands in the place of the name.
+struct NativeEnabler { candidate: EquipmentName, unresolved: bool }
 
 pub struct UnreadFile {
     pub why: str
+    /// The names it defines, if the reading reached its end.
     pub tokens: Option<std.BTreeSet<str>>
 }
 
@@ -55,18 +64,312 @@ pub struct PresentationName {
     pub force_small: bool
 }
 
+/// A piece of equipment, and the conditions under which the technology allows it.
 @derive(Eq)
 pub struct EquipmentName {
     pub name: str
     pub limits: Vec<Vec<content.parser.Item>>
 }
 
-pub fn read_folders(layers: content.layers.Layers) -> Folders needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_equipment(layers: content.layers.Layers) -> (std.BTreeMap<str, str>, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_enablers(layers: content.layers.Layers, evaluate: ([content.parser.Item]) -> bool fails E) -> Enablers needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn Database.read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.equipment(database: Database) -> std.BTreeMap<str, str> { sys.missing() }
-pub fn FolderDefinition.shown(folder_definition: FolderDefinition, dlcs: std.BTreeSet<str>) -> Option<bool> { sys.missing() }
-pub fn Enablers.single(enablers: Enablers, key: str) -> Option<view Enabler> from { enablers, key } fails { content.Refused } { sys.missing() }
-pub fn PresentationName.name(presentation_name: PresentationName, evaluate: ([content.parser.Item]) -> bool fails E, resolve: (str) -> Option<str> fails E) -> str fails { content.Refused, E } { sys.missing() }
-pub fn PresentationName.children(presentation_name: PresentationName, evaluate: ([content.parser.Item]) -> bool fails E, resolve: (str) -> Option<str> fails E) -> Vec<str> fails { content.Refused, E } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Technologies, Technology, Path, Folder, Scalars, Building, Mtth, Uniform, Effect, Unit(content.military.technology.units.Node), Modifier(content.script.modifiers.Node) }
+
+/// A file of technologies as the game reads it.
+pub struct Templates {
+    pub read: content.script.native.Read
+    /// The names of its technologies, also of those behind a place where the reading stopped.
+    pub tokens: Vec<str>
+    pub undecided: Vec<content.script.modifiers.Undecided>
+    pub refused: Vec<str>
+}
+pub fn read_templates(layers: content.layers.Layers, path: [u8], registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames) -> Templates needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    templates_of(layers.words(), bytes, registry, names)
+}
+priv fn templates_of(words: content.script.Vocabulary, input: [u8], registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames) -> Templates {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let refused: Vec<str> = []
+    let tokens: Vec<str> = []
+    let leading_limit = true
+    let read = content.script.native.read_in_effect_scope<Node>(words, input, .KeepMark, .File(.File), .Some(names), content.script.scopes.ScopeKind.Country.bit(), { node, field =>
+        match node {
+            .File => match field.word() {
+                "technologies" => .Object(Node.Technologies)
+                "technology_categories" => .RawList
+                "technology_folders" => {
+                    refused.push("technology_folders: unsupported folder database reader")
+                    .Skip
+                }
+                _ => .Skip
+            }
+            .Technologies => {
+                let token = utf8(field.key.c_str())
+                if token is .Some(token) { tokens.push(token) } else { refused.push("technology token is not UTF-8") }
+                .Object(Node.Technology)
+            }
+            .Technology => {
+                if field.keyword_is("enable_subunits") { leading_limit = true }
+                technology_field(words, field, registry, names, mut undecided)
+            }
+            .Uniform => {
+                if leading_limit && field.keyword_is("limit") {
+                    .Trigger
+                } else {
+                    if field.key.text.len() == 0 { leading_limit = false }
+                    if registry.units.contains(content.parser.lower(field.value.c_str())) { .One } else { .Skip }
+                }
+            }
+            .Effect => content.script.effect_keys.shape(words, .Some(names), field).map({ _ => Node.Effect })
+            .Path => if field.word() is "leads_to_tech" | "research_cost_coeff" | "ignore_for_layout" { .One } else { .Skip }
+            .Folder => if field.keyword_is("name") { .One } else if field.keyword_is("position") && field.opens() { .RawList } else { .Skip }
+            .Scalars => .One
+            .Building => .One
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Modifier(own) => modifier_shape(words, own, field, names, mut undecided)
+            .Unit(own) => registry.shape(words, own, field, mut undecided, mut refused).map({ own => Node.Unit(own) })
+        }
+    })
+    Templates { read, tokens, undecided, refused }
+}
+priv fn modifier_shape(words: content.script.Vocabulary, node: content.script.modifiers.Node, field: content.script.native.Field, names: content.script.key_names.KeyNames, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<Node> {
+    content.script.modifiers.shape(node, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => Node.Modifier(own) })
+}
+priv fn technology_field(words: content.script.Vocabulary, field: content.script.native.Field, registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<Node> {
+    let word = field.word()
+    match word {
+        "allow" | "unlock" | "allow_branch" | "on_research_complete_limit" => .Trigger
+        "ai_will_do" => .Object(Node.Mtth)
+        "modifier" => .Object(Node.Modifier(.Modifier))
+        "path" => .Object(Node.Path)
+        "folder" => .Object(Node.Folder)
+        "dependencies" | "ai_research_weights" => .Object(Node.Scalars)
+        "enable_building" => .Object(Node.Building)
+        "categories" | "xor" | "sub_technologies" | "enable_equipment_modules" | "special_project_specialization" => .RawList
+        "enable_equipments" => .TechnologyEquipment
+        "enable_subunits" => if field.opens() { .Statements(Node.Uniform) } else { .One }
+        "on_research_complete" => .LimitedBody(Node.Effect)
+        "parent" | "enable_tactic" => .Current
+        "is_special_project_tech" | "desc" | "research_cost" | "hidden" | "start_year" | "max_level" | "xp_research_bonus" | "doctrine" | "show_equipment_icon" | "show_effect_as_desc" | "force_use_small_tech_layout" | "xp_research_cost" | "xp_research_type" | "doctrine_name" | "sub_tech_index" | "xp_unlock_cost" | "xp_boost_cost" => .One
+        _ => if registry.names_unit(word) { .Object(Node.Unit(.Stats)) } else { modifier_shape(words, .Modifier, field, names, mut undecided) }
+    }
+}
+priv fn utf8(bytes: [u8]) -> Option<str> {
+    let text: Option<str> = try std.text.from_utf8_slice(bytes)
+    text
+}
+
+/// Why a file gives no technologies. `stopped`: the reading did not reach its end.
+priv struct ParseError { kind: content.parser.DiagnosticKind, why: str, stopped: bool }
+priv fn refused(kind: content.parser.DiagnosticKind, why: str) -> ParseError { ParseError { kind, why: why.clone(), stopped: false } }
+
+priv fn definitions_of(templates: Templates) -> (Vec<Template>, Vec<content.parser.Diagnostic>) fails { ParseError } {
+    if templates.read.unsettled is .Some(cause) { fail ParseError { kind: cause.kind, why: "technology: ${cause.text()}", stopped: true } }
+    if templates.refused.len() > 0 { fail refused(.Refused, templates.refused[0]) }
+    if templates.undecided.len() > 0 { fail refused(.Unsettled, "technology: ${templates.undecided[0].text()}") }
+    let definitions: Vec<Template> = []
+    let notes: Vec<content.parser.Diagnostic> = [content.parser.Diagnostic { kind: note.kind, text: note.text() } for note in templates.read.misreads]
+    for root in templates.read.items {
+        if !root.keyword_is("technologies") { continue }
+        for technology in content.politics.entries(root.value) { definitions.push(definition_of(technology, mut notes)?) }
+    }
+    (definitions, notes)
+}
+priv fn definition_of(technology: content.parser.Item, mut notes: Vec<content.parser.Diagnostic>) -> Template fails { ParseError } {
+    let token = utf8(content.parser.c_string(content.politics.key_of(technology)))
+    let .Some(token) = token else { fail refused(.Refused, "technology token is not UTF-8") }
+    let fields = content.politics.entries(technology.value)
+    let parent: Result<Option<str>, str> = .Ok(.None)
+    let folders: Vec<str> = []
+    let unlocks: Vec<str> = []
+    let conditional = false
+    let enablers: Vec<NativeEnabler> = []
+    for field in fields {
+        match content.politics.word(field) {
+            "parent" => { parent = match (try field.value.c_str()) { .Ok(name) => .Ok(.Some(name)), .Err(why) => .Err("technology $token parent: ${why.why()}") } }
+            "folder" => read_folder(token, field.value, mut folders, mut notes)?
+            "enable_equipments" => {
+                let limits: Vec<Vec<content.parser.Item>> = []
+                for equipment in content.politics.entries(field.value) {
+                    if equipment.keyword_is("limit") {
+                        conditional = true
+                        limits.push(content.politics.entries(equipment.value))
+                        continue
+                    }
+                    if equipment.value_keyword() == .Some("limit") || equipment.kind is .Open | .Equals {
+                        fail refused(.Unsupported, "technology $token enable_equipments: unsupported conditional or nested unlock")
+                    }
+                    let name = equipment.value.read_str() catch { why => fail refused(.Refused, "technology $token enable_equipments: ${why.why()}") }
+                    if !names_equipment(unlocks, name) { unlocks.push(name.clone()) }
+                    enablers.push(NativeEnabler { unresolved: !equipment.quoted() && name.starts_with("@"), candidate: EquipmentName { name, limits: limits.clone() } })
+                }
+            }
+            _ => ()
+        }
+    }
+    let presentation: Result<PresentationName, str> = match parent {
+        .Ok(name) => {
+            let template = if name is .Some(name) && !name.is_empty() { name.clone() } else { token.clone() }
+            .Ok(PresentationName { template, equipment: [enabler.candidate.clone() for enabler in enablers], force_small: content.parser.read_bool_field(fields, "force_use_small_tech_layout", false) })
+        }
+        .Err(why) => .Err(why.clone())
+    }
+    let equipment: Option<str> = if !conditional && unlocks.len() == 1 { .Some(unlocks[0].clone()) } else { .None }
+    Template { token, database_index: .None, presentation, parent, equipment, folders, enablers }
+}
+priv fn names_equipment(known: [str], name: str) -> bool {
+    for own in known { if content.parser.same_word(own, name) { return true } }
+    false
+}
+/// The folder of the screen in which the technology stands.
+priv fn read_folder(token: str, value: content.parser.Value, mut folders: Vec<str>, mut notes: Vec<content.parser.Diagnostic>) fails { ParseError } {
+    let entries = content.politics.entries(value)
+    let name: Option<u64> = .None
+    for at in 0..entries.len() { if entries[at].keyword_is("name") { name = .Some(at) } }
+    if name is .Some(at) {
+        match (try entries[at].value.read_str()) {
+            .Ok(name) => if !folders.contains(name) { folders.push(name) }
+            .Err(why) => notes.push(content.parser.Diagnostic { kind: .Refused, text: "technology $token folder name: ${why.why()}" })
+        }
+    }
+    for entry in entries {
+        if entry.keyword_is("position") && !is_point(content.politics.entries(entry.value)) { fail refused(.Unsupported, "technology $token folder position: unsupported vector form") }
+    }
+}
+/// `{ 1 2 }` or `{ x = 1 y = 2 }`.
+priv fn is_point(values: [content.parser.Item]) -> bool {
+    if values.len() == 2 { return values[0].number() && values[1].number() }
+    values.len() == 6 && values[0].value_keyword() == .Some("x") && is_equals(values[1]) && values[2].number() && values[3].value_keyword() == .Some("y") && is_equals(values[4]) && values[5].number()
+}
+priv fn is_equals(item: content.parser.Item) -> bool { item.value.scalar() is .Some(text) && text == std.bytes.of_str("=") }
+
+/// `equipment` is the equipment of the same content.
+pub fn Database.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database) -> Database needs { content.Reading } fails { content.Failure } {
+    let registry = content.military.technology.units.read(layers, equipment)?
+    let database = Database { definitions: [], tokens: [], equipment_warnings: [], inventory_warnings: [], unread: [] }
+    let known: std.BTreeSet<str> = std.BTreeSet.new()
+    let placed = true
+    let paths = layers.directory_files("common/technologies", ".txt")?
+    let parsed = std.tasks.par_map(paths) { path => try read_definitions(layers, path, registry, names) }
+    let at: u64 = 0
+    for file in move parsed {
+        let shown = content.politics.shown(paths[at])
+        at += 1
+        match move file {
+            .Ok(file) => {
+                for token in file.tokens { if known.insert(token.clone()) { database.tokens.push(token.clone()) } }
+                database.add_file(shown, file, mut placed)
+            }
+            .Err(failure) => fail failure
+        }
+    }
+    database
+}
+priv struct ReadFile { tokens: Vec<str>, definitions: Result<(Vec<Template>, Vec<content.parser.Diagnostic>), ParseError> }
+priv fn read_definitions(layers: content.layers.Layers, path: [u8], registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames) -> ReadFile needs { content.Reading } fails { content.Failure } {
+    let templates = read_templates(layers, path, registry, names)?
+    ReadFile { tokens: templates.tokens.clone(), definitions: try definitions_of(templates) }
+}
+/// `placed`: whether every technology so far has its place in the game's table.
+priv fn Database.add_file(mut database: Database, shown: str, move file: ReadFile, mut placed: bool) {
+    let ReadFile { tokens, definitions } = move file
+    match move definitions {
+        .Ok(found) => {
+            let (read, notes) = move found
+            if read.len() != tokens.len() { placed = false }
+            for definition in move read {
+                definition.database_index = if placed { .Some(database.definitions.len().to_u32() + 1) } else { .None }
+                database.definitions.push(definition)
+            }
+            for note in notes {
+                database.equipment_warnings.push(content.parser.Diagnostic { kind: note.kind, text: "$shown: ${note.text}" })
+                database.inventory_warnings.push(content.parser.Diagnostic { kind: note.kind, text: "$shown: ${note.text}" })
+            }
+        }
+        .Err(error) => {
+            placed = false
+            let lost: std.BTreeSet<str> = std.BTreeSet.new()
+            for token in tokens { let _ = lost.insert(std.text.ascii_lower_str(token)) }
+            database.unread.push(UnreadFile { why: "$shown: ${error.why}", tokens: if error.stopped { .None } else { .Some(lost) } })
+            database.equipment_warnings.push(content.parser.Diagnostic { kind: error.kind, text: "Technology equipment links unavailable in $shown: ${error.why}" })
+            database.inventory_warnings.push(content.parser.Diagnostic { kind: error.kind, text: "$shown: technology inventory may be incomplete: ${error.why}" })
+        }
+    }
+}
+/// For each technology that allows one piece of equipment and no other: which. The first definition of a name counts.
+pub fn Database.equipment(database: Database) -> std.BTreeMap<str, str> {
+    let links: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for definition in database.definitions {
+        if seen.insert(std.text.ascii_lower_str(definition.token)) && definition.equipment is .Some(equipment) { links.insert(definition.token.clone(), equipment.clone()) }
+    }
+    links
+}
+pub fn read_equipment(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database) -> (std.BTreeMap<str, str>, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let database = Database.read(layers, names, equipment)?
+    (database.equipment(), database.equipment_warnings)
+}
+
+@derive(Copy)
+priv enum Tag { File, Folders, Folder }
+
+/// The folders of the research screen.
+pub fn read_folders(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Folders needs { content.Reading } fails { content.Failure } {
+    let folders = Folders.default()
+    for path in layers.directory_files("common/technology_tags", ".txt")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        let parsed = try parse_folders(layers.words(), bytes, names)
+        match move parsed {
+            .Ok(found) => {
+                let (list, notes) = move found
+                for note in notes { folders.warnings.push(content.parser.Diagnostic { kind: note.kind, text: "$shown: ${note.text}" }) }
+                for folder in move list {
+                    if has_folder(folders.folders, folder.key) {
+                        folders.warnings.push(content.parser.Diagnostic { kind: .Refused, text: "$shown: research folder ${folder.key} is defined again; its first definition is used" })
+                    } else {
+                        folders.folders.push(folder)
+                    }
+                }
+            }
+            .Err(failure) => folders.warnings.push(content.parser.Diagnostic { kind: .Unsettled, text: "$shown: research folders unavailable: ${failure.why}" })
+        }
+    }
+    folders
+}
+priv fn has_folder(folders: [FolderDefinition], key: str) -> bool {
+    for folder in folders { if folder.key == key { return true } }
+    false
+}
+priv fn parse_folders(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> (Vec<FolderDefinition>, Vec<content.parser.Diagnostic>) fails { content.Failure } {
+    let read = content.script.native.read_in_effect_scope<Tag>(words, input, .KeepMark, .File(.File), .Some(names), content.script.scopes.ScopeKind.Country.bit(), { node, field =>
+        match node {
+            .File => match field.word() { "technology_folders" => .Object(Tag.Folders), "technology_categories" => .RawList, _ => .Skip }
+            .Folders => .Object(Tag.Folder)
+            .Folder => match field.word() { "available" => .Trigger, "ledger" => .One, _ => .Skip }
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("technology folders: ${cause.text()}") }
+    let folders: Vec<FolderDefinition> = []
+    let notes: Vec<content.parser.Diagnostic> = [content.parser.Diagnostic { kind: note.kind, text: note.text() } for note in read.misreads]
+    for root in read.items {
+        if !root.keyword_is("technology_folders") { continue }
+        for folder in content.politics.entries(root.value) {
+            let key = utf8(content.parser.c_string(content.politics.key_of(folder)))
+            let .Some(key) = key else {
+                notes.push(content.parser.Diagnostic { kind: .Refused, text: "research folder key is not UTF-8" })
+                continue
+            }
+            if key.is_empty() { continue }
+            if has_folder(folders, key) {
+                notes.push(content.parser.Diagnostic { kind: .Refused, text: "research folder $key is defined again; its first definition is used" })
+                continue
+            }
+            let available: Option<Vec<content.parser.Item>> = .None
+            for field in content.politics.entries(folder.value) { if field.keyword_is("available") { available = .Some(content.politics.entries(field.value)) } }
+            folders.push(FolderDefinition { key, available })
+        }
+    }
+    (folders, notes)
+}
+/// Whether the folder is shown with these DLCs, if they decide it.
+pub fn FolderDefinition.shown(folder: FolderDefinition, dlcs: std.BTreeSet<str>) -> Option<bool> { if folder.available is .Some(items) { content.script.triggers.dlc_decided(items, dlcs) } else { .Some(true) } }

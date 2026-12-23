@@ -1,6 +1,6 @@
 namespace content.military.leader_traits
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct LeaderTrait {
     pub token: str
     pub modifiers: content.script.modifiers.Modifiers
@@ -9,11 +9,195 @@ pub struct LeaderTrait {
     pub targeted: Vec<content.script.modifiers.TargetedModifier>
 }
 
-@derive(Eq)
-pub struct LeaderTraits {}
+/// What a file defines before the reading had to stop, and why it stopped.
+@derive(Eq, Default)
+pub struct TraitFile {
+    pub traits: Vec<LeaderTrait>
+    pub refused: Option<str>
+    pub refused_tokens: Vec<str>
+    pub notes: Vec<str>
+}
 
-pub fn read(layers: content.layers.Layers) -> (LeaderTraits, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn LeaderTraits.get(leader_traits: LeaderTraits, token: str) -> Option<view LeaderTrait> from { leader_traits, token } fails { content.parser.Gap } { sys.missing() }
-pub fn LeaderTraits.first_ordinal(leader_traits: LeaderTraits, token: str) -> Option<u32> fails { content.parser.Gap } { sys.missing() }
-pub fn LeaderTraits.by_ordinal(leader_traits: LeaderTraits, ordinal: u32) -> Option<view LeaderTrait> from { leader_traits } { sys.missing() }
-pub fn LeaderTraits.by_token(leader_traits: LeaderTraits, token: content.parser.Token) -> Option<view LeaderTrait> from { leader_traits, token } fails { content.parser.Gap } { sys.missing() }
+@derive(Eq, Default)
+pub struct LeaderTraits {
+    priv definitions: Vec<(content.parser.Token, LeaderTrait)>
+    /// For each definition its file.
+    priv files: Vec<u64>
+    /// The first definition of a name in small letters.
+    priv traits: std.BTreeMap<str, u64>
+    priv coverage: content.parser.Coverage
+    priv tokens: content.parser.Coverage
+}
+
+@derive(Copy)
+priv enum Node { Top, Table, Trait, Strategy, Mtth, Modifier(content.script.modifiers.Node) }
+/// The trait at which the reading of a file had to stop, and why.
+priv struct Stop { at: u64, why: str }
+
+pub fn parse(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> TraitFile {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let entries: u64 = 0
+    let stop: Option<Stop> = .None
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.Top), .Some(names), { node, field =>
+        let shape: content.script.native.Shape<Node> = match node {
+            .Top => if field.keyword_is("leader_traits") { .Object(Node.Table) } else { .Skip }
+            .Table => {
+                entries += 1
+                .Object(Node.Trait)
+            }
+            .Trait => match field.word() {
+                "equipment_bonus" => .Object(Node.Modifier(.EquipmentBonuses))
+                "sprite" | "random" | "command_power" | "command_cap_increase" | "command_cap_cost" => .One
+                "ai_will_do" => .Object(Node.Mtth)
+                "available" => .Trigger
+                "ai_strategy" => .Object(Node.Strategy)
+                "targeted_modifier" => .Object(Node.Modifier(.Targeted))
+                _ => content.script.modifiers.shape(.Modifier, field, { _ => .None }, mut undecided).map({ own => Node.Modifier(own) })
+            }
+            .Strategy => if field.word() is "id" | "target" | "type" | "value" | "target_country" { .One } else {
+                undecided.push(content.script.modifiers.Undecided.untraced(field, "the strategy type's own reader"))
+                .Skip
+            }
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Modifier(own) => content.script.modifiers.shape(own, field, { _ => .None }, mut undecided).map({ own => Node.Modifier(own) })
+        }
+        if stop is .None && undecided.len() > 0 { stop = .Some(Stop { at: entries - std.num.min(entries, 1), why: undecided[0].text() }) }
+        shape
+    })
+    if stop is .None && read.unsettled is .Some(cause) { stop = .Some(Stop { at: entries - std.num.min(entries, 1), why: "${cause.text()}; any trait the rest of the file defines is unknown" }) }
+    let file = TraitFile { notes: content.politics.texts(read.misreads), ..TraitFile.default() }
+    let scans = content.script.modifiers.ScanFailures.new()
+    let tokens: Vec<str> = []
+    let found: Vec<Option<LeaderTrait>> = []
+    for item in read.items {
+        if !item.keyword_is("leader_traits") { continue }
+        for entry in content.politics.entries(item.value) {
+            let at = tokens.len()
+            let token = entry.key_str() catch { _ => content.escape_ascii(content.politics.key_of(entry)) }
+            match (try read_trait(entry)) {
+                .Ok(own) => {
+                    scans.modifiers(token, own.modifiers)
+                    for group in own.targeted { scans.modifiers(token, group.modifiers) }
+                    for bonus in own.equipment_bonuses { scans.scan(token, bonus.values) }
+                    found.push(.Some(own.clone()))
+                }
+                .Err(refused) => {
+                    let earlier = if stop is .Some(stop) { at < stop.at } else { true }
+                    if earlier { stop = .Some(Stop { at, why: refused.why.clone() }) }
+                    found.push(.None)
+                }
+            }
+            tokens.push(token)
+        }
+    }
+    for at in 0..tokens.len() {
+        if stop is .Some(stop) && at >= stop.at { file.refused_tokens.push(tokens[at].clone()) } else if found[at] is .Some(own) { file.traits.push(own.clone()) }
+    }
+    if scans.warning() is .Some(warning) { file.notes.push(warning) }
+    if stop is .Some(stop) { file.refused = .Some(stop.why.clone()) }
+    file
+}
+
+priv fn read_trait(entry: content.parser.Item) -> LeaderTrait fails { content.Refused } {
+    let unheld = content.parser.Unheld.default()
+    let found = LeaderTrait.default()
+    found.token = unheld.keep("a trait's token", try entry.key_str()) ?? ""
+    for field in content.politics.entries(entry.value) {
+        let word = content.politics.word(field)
+        match word {
+            "equipment_bonus" => {
+                let bonuses = content.script.modifiers.equipment_bonuses(content.politics.entries(field.value), mut unheld)
+                for bonus in move bonuses { found.equipment_bonuses.push(bonus) }
+            }
+            "targeted_modifier" => {
+                let targeted = content.script.modifiers.targeted(content.politics.entries(field.value))
+                unheld.absorb(targeted.modifiers.unheld)
+                found.targeted.push(targeted)
+            }
+            "available" | "ai_will_do" | "ai_strategy" | "random" | "sprite" => ()
+            "command_power" | "command_cap_increase" | "command_cap_cost" => command(field, word, mut unheld, mut found.command)
+            _ => found.modifiers.read(field)
+        }
+    }
+    unheld.absorb(found.modifiers.unheld)
+    if unheld.cause() is .Some(cause) { fail content.Refused { why: "trait ${found.token}: $cause" } }
+    found
+}
+/// A later value of the same field takes the place of the earlier one, at the end of the list.
+priv fn command(field: content.parser.Item, name: str, mut unheld: content.parser.Unheld, mut list: Vec<content.script.modifiers.Modifier>) {
+    let .Some(value) = content.script.modifiers.read_fixed5(field) else { return }
+    let key = unheld.keep("a command field's key", try field.key_str())
+    let text = unheld.keep("a command field's value", try content.parser.text(content.politics.scalar_or_empty(field.value)))
+    if key is .Some(key) && text is .Some(text) {
+        list.retain { entry => entry.name != name }
+        list.push(content.script.modifiers.Modifier { key: key.clone(), name: name.clone(), text: text.clone(), value })
+    }
+}
+
+/// The trait, unless a file that could not be read may define it earlier.
+pub fn LeaderTraits.get(traits: LeaderTraits, token: str) -> Option<view LeaderTrait> from { traits } fails { content.parser.Gap } {
+    if traits.place(token)? is .Some(at) { .Some(traits.definitions[at].1) } else { .None }
+}
+priv fn LeaderTraits.place(traits: LeaderTraits, token: str) -> Option<u64> fails { content.parser.Gap } {
+    let name = std.text.ascii_lower_str(token)
+    if traits.coverage.before_first(name) is .Some(gap) { fail gap.to_owned() }
+    traits.traits.get_cloned(name)
+}
+/// Its number among all definitions, from 1.
+pub fn LeaderTraits.first_ordinal(traits: LeaderTraits, token: str) -> Option<u32> fails { content.parser.Gap } {
+    if traits.place(token)? is .Some(at) { .Some(at.to_u32() + 1) } else { .None }
+}
+pub fn LeaderTraits.by_ordinal(traits: LeaderTraits, ordinal: u32) -> Option<view LeaderTrait> from { traits } {
+    if ordinal == 0 || ordinal.to_u64() > traits.definitions.len() { return .None }
+    let at = ordinal.to_u64() - 1
+    if traits.coverage.gap_before(traits.files[at]) is .Some(_) { return .None }
+    .Some(traits.definitions[at].1)
+}
+pub fn LeaderTraits.by_token(traits: LeaderTraits, token: content.parser.Token) -> Option<view LeaderTrait> from { traits } fails { content.parser.Gap } {
+    if traits.tokens.before_first(token.key()) is .Some(gap) { fail gap.to_owned() }
+    for at in 0..traits.definitions.len() { if traits.definitions[at].0 == token { return .Some(traits.definitions[at].1) } }
+    .None
+}
+
+/// The traits, and what a person should know about the files.
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (LeaderTraits, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let warnings: Vec<content.parser.Diagnostic> = []
+    let traits = LeaderTraits.default()
+    let paths = content.politics.text_files(layers, "common/country_leader/")?
+    let parsed = std.tasks.par_map(paths) { path => try read_file(layers, path, names) }
+    let at: u64 = 0
+    for file in move parsed {
+        let shown = content.politics.shown(paths[at])
+        at += 1
+        match move file {
+            .Ok(file) => traits.add_file(shown, file, mut warnings)
+            .Err(failure) => fail failure
+        }
+    }
+    (traits, warnings)
+}
+priv fn read_file(layers: content.layers.Layers, path: [u8], names: content.script.key_names.KeyNames) -> TraitFile needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    parse(layers.words(), bytes, names)
+}
+priv fn LeaderTraits.add_file(mut traits: LeaderTraits, shown: str, move file: TraitFile, mut warnings: Vec<content.parser.Diagnostic>) {
+    traits.coverage.next_file()
+    traits.tokens.next_file()
+    let TraitFile { traits: found, refused, refused_tokens, notes } = move file
+    for note in notes { warnings.push(content.parser.Diagnostic { kind: .Misread, text: "Leader traits in $shown: $note." }) }
+    for own in move found {
+        let token = content.parser.Token.c_str(own.token)
+        let name = std.text.ascii_lower_str(own.token)
+        traits.coverage.add(name)
+        traits.tokens.add(token.key())
+        if !traits.traits.contains(name) { traits.traits.insert(name, traits.definitions.len()) }
+        traits.definitions.push((token, own))
+        traits.files.push(traits.coverage.file())
+    }
+    if refused is .Some(reason) {
+        traits.coverage.gap(shown, reason.clone())
+        traits.tokens.gap(shown, reason.clone())
+        let lost = if refused_tokens.is_empty() { "none" } else { std.text.join(refused_tokens, ", ") }
+        warnings.push(content.parser.Diagnostic { kind: .Unsettled, text: "Leader traits unavailable in $shown: $reason, so the rest of the file cannot be determined; refused traits: $lost" })
+    }
+}

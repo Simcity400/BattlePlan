@@ -1,3 +1,4 @@
+/// Special projects, their fields of research and the rewards of their prototypes.
 namespace content.military.special_projects
 
 @derive(Eq, Default)
@@ -16,32 +17,320 @@ pub struct PrototypeOption {
     pub output: content.military.special_projects.output.Output
 }
 
+@derive(Default)
 pub struct Catalog {
     pub projects: std.BTreeMap<str, Project>
     pub rewards: std.BTreeMap<content.parser.Token, PrototypeReward>
     pub specializations: std.BTreeSet<str>
+    priv specialization_tokens: std.BTreeMap<content.parser.Token, str>
+    /// In the order the game registers them.
+    priv specialization_order: Vec<str>
     pub warnings: Vec<str>
     pub unsettled: Option<str>
 }
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct Project {
     pub specialization: Option<str>
     pub name: Option<str>
     pub icon: Option<str>
     pub refusal: Option<str>
+    prototype_time: Vec<content.parser.Item>
+    complexity: Vec<content.parser.Item>
     pub output: content.military.special_projects.output.Output
     pub reward_order: Vec<RewardOccurrence>
 }
 
 @derive(Eq)
 pub enum RewardOccurrence {
+    /// A reward that the project defines itself.
     Inline(PrototypeReward)
+    /// One of `Catalog.rewards`.
     Reference(content.parser.Token)
 }
 
-pub fn Catalog.reward_named(catalog: Catalog, project: str, token: str) -> view PrototypeReward from { catalog, project, token } fails { content.Refused } { sys.missing() }
-pub fn Catalog.reward_at(catalog: Catalog, project: str, ordinal: u32, token: str) -> view PrototypeReward from { catalog, project, token } fails { content.Refused } { sys.missing() }
-pub fn Catalog.specializations_in_order(catalog: Catalog) -> [str] from { catalog } fails { content.Refused } { sys.missing() }
-pub fn Catalog.specialization(catalog: Catalog, token: content.parser.Token) -> Option<view str> from { catalog, token } fails { content.Refused } { sys.missing() }
-pub fn Catalog.read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
+@derive(Copy)
+priv enum Node { Projects, Project, Narrative, Specializations, Specialization, Body, Complexity, Mtth, Costs, Uniform, Reward, Option, Output, DlcList, EquipmentBonus, EquipmentStats }
+
+priv fn project_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "specialization" | "icon" | "blueprint_image" | "prototype_time" => .One
+        "narrative" => .Object(Node.Narrative)
+        "special_project_parent" | "project_tags" => .ListIfOpen
+        "visible" | "allowed" | "available" => .Trigger
+        "complexity" => .ObjectIfOpen(Node.Complexity)
+        "project_output" => .Object(Node.Output)
+        "ai_will_do" | "empty_reward_weight" => .Object(Node.Mtth)
+        "resource_cost" => .Object(Node.Body)
+        "breakthrough_cost" => .Object(Node.Costs)
+        "unique_prototype_rewards" | "generic_prototype_rewards" => .Statements(Node.Uniform)
+        _ => .Skip
+    }
+}
+priv fn reward_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "option" => .Object(Node.Option)
+        "threshold" => .Object(Node.Complexity)
+        "weight" => .Object(Node.Mtth)
+        "narrative" => .Object(Node.Narrative)
+        "allowed" => .Trigger
+        "icon" | "fire_only_once" | "force_reward_if_available" => .One
+        _ => .Skip
+    }
+}
+priv fn option_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "narrative" => .Object(Node.Narrative)
+        "iteration_output" => .Object(Node.Output)
+        "ai_will_do" => .Object(Node.Mtth)
+        "default" | "token" => .One
+        _ => .Skip
+    }
+}
+priv fn output_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "country_effects" => .EffectIn(content.script.scopes.ScopeKind.Country.bit())
+        "scientist_effects" => .EffectIn(content.script.scopes.ScopeKind.Character.bit())
+        "facility_state_effects" => .EffectIn(content.script.scopes.ScopeKind.State.bit())
+        "enable_equipments" | "enable_equipment_modules" | "enable_subunits" => .Statements(Node.DlcList)
+        "equipment_bonus" => .Statements(Node.EquipmentBonus)
+        "sub_unit_bonus" => .Object(Node.Body)
+        _ => .Skip
+    }
+}
+priv fn stat_field(words: content.script.Vocabulary, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    if field.keyword_is("instant") { return .One }
+    let .Some(key) = field.keyword() else { return .Skip }
+    match (try content.script.equipment_stats.stat_index(words, key)) {
+        .Ok(stat) => if stat is .Some(_) { .One } else { .Skip }
+        .Err(refused) => .Unsettled(refused.why)
+    }
+}
+
+/// The definitions of a file. Of the fields of research only those are read whose name is new in the file.
+priv fn definitions(words: content.script.Vocabulary, bytes: [u8], top: content.script.native.Top<Node>, names: content.script.key_names.KeyNames, earlier: std.BTreeSet<content.parser.Token>) -> Vec<content.parser.Item> fails { content.Failure } {
+    let registered = earlier.clone()
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, top, .Some(names), { node, field =>
+        match node {
+            .Projects => .Object(Node.Project)
+            .Specializations => if registered.insert(content.parser.Token.c_str(field.key.c_str())) { .Object(Node.Specialization) } else { .Skip }
+            .Project => project_field(field)
+            .Narrative => if field.word() is "name" | "desc" { .One } else { .Skip }
+            .Specialization => if field.keyword_is("color") { .Color } else { .One }
+            .Complexity => if field.word() is "min" | "max" { .One } else { .Skip }
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Costs => .ObjectIfOpen(Node.Mtth)
+            .Uniform => if field.opens() { .Object(Node.Reward) } else { .One }
+            .Reward => reward_field(field)
+            .Option => option_field(field)
+            .Output => output_field(field)
+            .DlcList => if field.keyword_is("limit") { .Trigger } else { .One }
+            .EquipmentBonus => .Object(Node.EquipmentStats)
+            .EquipmentStats => stat_field(words, field)
+            .Body => .ByKey
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("special projects: ${cause.text()}") }
+    read.items
+}
+priv fn string(value: content.parser.Value) -> str fails { content.Failure } {
+    let .Some(bytes) = value.read_string() else { fail content.Failure.content("special project string is not a scalar") }
+    std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Failure.content("special project string: ${content.script.utf8_error(bytes)}") }
+}
+
+pub fn Catalog.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Catalog needs { content.Reading } fails { content.Failure } {
+    let catalog = Catalog.default()
+    let none: std.BTreeSet<content.parser.Token> = std.BTreeSet.new()
+    for path in content.politics.text_files(layers, "common/special_projects/prototype_rewards/")? {
+        let bytes = layers.read(path)?
+        let read = try definitions(layers.words(), bytes, .File(.Uniform), names, none)
+        match move read {
+            .Ok(items) => { for item in items { catalog.add_reward(item)? } }
+            .Err(failure) => catalog.refuse("Prototype rewards: refused 1 file ${content.politics.shown(path)}: ${failure.why}")
+        }
+    }
+    let registered: std.BTreeSet<content.parser.Token> = std.BTreeSet.new()
+    for path in content.politics.text_files(layers, "common/special_projects/specialization/")? {
+        let bytes = layers.read(path)?
+        let read = try definitions(layers.words(), bytes, .Persistent(.Specializations), names, registered)
+        match move read {
+            .Ok(items) => { for item in items { if catalog.token_of(path, item) is .Some(token) { catalog.add_specialization(token, mut registered) } } }
+            .Err(failure) => catalog.refuse_file(path, failure.why)
+        }
+    }
+    let paths = content.politics.text_files(layers, "common/special_projects/projects/")?
+    let parsed = std.tasks.par_map(paths) { path => try read_projects(layers, path, names) }
+    // How the first definition of a project writes its name.
+    let spellings: std.BTreeMap<content.parser.Token, str> = std.BTreeMap.new()
+    let at: u64 = 0
+    for read in move parsed {
+        let path = paths[at].clone()
+        at += 1
+        match move read {
+            .Ok(file) => match move file {
+                .Ok(items) => { for item in items { if catalog.token_of(path, item) is .Some(token) { catalog.add_project(path, token, item, mut spellings)? } } }
+                .Err(refused) => catalog.refuse_file(path, refused.why)
+            }
+            .Err(failure) => fail failure
+        }
+    }
+    catalog
+}
+/// The outer failure is that of the file itself, the inner one that of its text.
+priv fn read_projects(layers: content.layers.Layers, path: [u8], names: content.script.key_names.KeyNames) -> Result<Vec<content.parser.Item>, content.Refused> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    let none: std.BTreeSet<content.parser.Token> = std.BTreeSet.new()
+    match (try definitions(layers.words(), bytes, .File(.Projects), names, none)) { .Ok(items) => .Ok(items), .Err(failure) => .Err(content.Refused { why: failure.why }) }
+}
+priv fn Catalog.refuse(mut catalog: Catalog, reason: str) {
+    catalog.unsettled = .Some(reason.clone())
+    catalog.warnings.push(reason.clone())
+}
+priv fn Catalog.refuse_file(mut catalog: Catalog, path: [u8], why: str) { catalog.refuse("Special projects: refused 1 file ${content.politics.shown(path)}: $why") }
+priv fn Catalog.token_of(mut catalog: Catalog, path: [u8], item: content.parser.Item) -> Option<str> {
+    match (try item.key_str()) {
+        .Ok(token) => .Some(token)
+        .Err(refused) => {
+            catalog.warnings.push("Special projects: refused 1 definition in ${content.politics.shown(path)}: ${refused.why()}")
+            .None
+        }
+    }
+}
+priv fn Catalog.add_specialization(mut catalog: Catalog, token: str, mut registered: std.BTreeSet<content.parser.Token>) {
+    let identity = content.parser.Token.c_str(token)
+    let _ = registered.insert(identity.clone())
+    if !catalog.specialization_tokens.contains(identity) {
+        catalog.specialization_order.push(token.clone())
+        catalog.specialization_tokens.insert(identity, token.clone())
+    }
+    let _ = catalog.specializations.insert(token.clone())
+}
+priv fn Catalog.add_reward(mut catalog: Catalog, item: content.parser.Item) fails { content.Failure } {
+    let token = item.key_str() catch { refused => fail content.Failure.content(refused.why()) }
+    let identity = content.parser.Token.c_str(token)
+    let reward = catalog.rewards.get_cloned(identity) ?? PrototypeReward { token, ..PrototypeReward.default() }
+    read_reward(mut reward, item.value)?
+    catalog.rewards.insert(identity, reward)
+}
+priv fn read_reward(mut reward: PrototypeReward, value: content.parser.Value) fails { content.Failure } {
+    for field in content.politics.entries(value) {
+        if field.keyword_is("narrative") {
+            read_narrative(field.value, mut reward.name, mut reward.description)?
+        } else if field.keyword_is("option") {
+            let option = PrototypeOption.default()
+            for entry in content.politics.entries(field.value) {
+                match content.politics.word(entry) {
+                    "token" => { option.token = string(entry.value)? }
+                    "iteration_output" => option.output.read(entry.value)
+                    "narrative" => read_narrative(entry.value, mut option.name, mut option.description)?
+                    _ => ()
+                }
+            }
+            reward.options.push(option)
+        }
+    }
+}
+priv fn read_narrative(value: content.parser.Value, mut name: Option<str>, mut description: Option<str>) fails { content.Failure } {
+    for entry in content.politics.entries(value) {
+        if entry.keyword_is("name") { name = .Some(string(entry.value)?) }
+        if entry.keyword_is("desc") { description = .Some(string(entry.value)?) }
+    }
+}
+
+priv fn Catalog.add_project(mut catalog: Catalog, path: [u8], token: str, item: content.parser.Item, mut spellings: std.BTreeMap<content.parser.Token, str>) fails { content.Failure } {
+    let identity = content.parser.Token.c_str(token)
+    let spelling = spellings.get_cloned(identity) ?? token.clone()
+    if !spellings.contains(identity) { spellings.insert(identity, spelling.clone()) }
+    let project = catalog.projects.get_cloned(spelling) ?? Project.default()
+    let place = "${content.politics.shown(path)}: $token"
+    for field in content.politics.entries(item.value) {
+        let word = content.politics.word(field)
+        match word {
+            "prototype_time" => project.prototype_time.push(field.clone())
+            "complexity" => project.complexity.push(field.clone())
+            "project_output" => project.output.read(field.value)
+            "unique_prototype_rewards" | "generic_prototype_rewards" => catalog.add_occurrences(field.value, mut project.reward_order)?
+            "specialization" | "icon" => match (try string(field.value)) {
+                .Ok(value) => { if word == "icon" { project.icon = .Some(value) } else { project.specialization = .Some(value) } }
+                .Err(failure) => catalog.refuse_field("$place: refused 1 ${field.key_str() ?? "field"}: ${failure.why}", mut project)
+            }
+            "narrative" => {
+                for entry in content.politics.entries(field.value) {
+                    if !entry.keyword_is("name") { continue }
+                    match (try string(entry.value)) {
+                        .Ok(value) => { project.name = .Some(value) }
+                        .Err(failure) => catalog.refuse_field("$place: refused 1 narrative.name: ${failure.why}", mut project)
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    catalog.projects.insert(spelling, project)
+}
+priv fn Catalog.refuse_field(mut catalog: Catalog, reason: str, mut project: Project) {
+    project.refusal = .Some(reason.clone())
+    catalog.warnings.push(reason.clone())
+}
+/// Rewards that the project defines, and names of common ones; an unknown name is no reward.
+priv fn Catalog.add_occurrences(catalog: Catalog, value: content.parser.Value, mut order: Vec<RewardOccurrence>) fails { content.Failure } {
+    for reward in content.politics.entries(value) {
+        let written: Option<Vec<u8>> = if reward.key is .Some(key) { .Some(key.clone()) } else { reward.value.read_string() }
+        let .Some(token) = written else { fail content.Failure.content("Prototype reward reference has no token") }
+        if reward.value.items() is .Some(_) {
+            let name = content.parser.c_string(token).to_vec()
+            let occurrence = PrototypeReward.default()
+            occurrence.token = std.text.from_utf8_slice(name) catch { std.Malformed {} => fail content.Failure.content(content.script.utf8_error(name)) }
+            read_reward(mut occurrence, reward.value)?
+            order.push(.Inline(occurrence))
+        } else {
+            let identity = content.parser.Token.c_str(token)
+            if catalog.rewards.contains(identity) { order.push(.Reference(identity)) }
+        }
+    }
+}
+
+/// The place of the project's reward in `reward_order`, or a refusal.
+priv fn Catalog.project_named(catalog: Catalog, project: str) -> view Project from { catalog } fails { content.Refused } {
+    if catalog.unsettled is .Some(reason) { fail content.Refused { why: reason.clone() } }
+    for name in move catalog.projects.keys_cloned() { if content.parser.same_word(name, project) && catalog.projects.get_view(name) is .Some(found) { return found } }
+    fail content.Refused { why: "Special project definition is unavailable" }
+}
+priv fn Catalog.reward_of(catalog: Catalog, occurrence: RewardOccurrence) -> Option<view PrototypeReward> from { catalog, occurrence } {
+    match occurrence { .Inline(reward) => .Some(reward), .Reference(identity) => catalog.rewards.get_view(identity) }
+}
+/// The reward of the project that has this token, if only one has it.
+pub fn Catalog.reward_named(catalog: Catalog, project: str, token: str) -> view PrototypeReward from { catalog } fails { content.Refused } {
+    let found = catalog.project_named(project)?
+    let token = content.parser.Token.c_str(token)
+    let first: Option<u64> = .None
+    for at in 0..found.reward_order.len() {
+        if catalog.reward_of(found.reward_order[at]) is .Some(reward) && content.parser.Token.c_str(reward.token) == token {
+            if first is .Some(first) {
+                // The same common reward may be named twice.
+                let same = found.reward_order[first] is .Reference(one) && found.reward_order[at] is .Reference(other) && one == other
+                if !same { fail content.Refused { why: "Several reward occurrences share this recorded token" } }
+            } else {
+                first = .Some(at)
+            }
+        }
+    }
+    if first is .Some(at) && catalog.reward_of(found.reward_order[at]) is .Some(reward) { return reward }
+    fail content.Refused { why: "Chosen reward is absent from recorded content" }
+}
+/// The reward at a place in the project's list, if its token is the recorded one.
+pub fn Catalog.reward_at(catalog: Catalog, project: str, ordinal: u32, token: str) -> view PrototypeReward from { catalog } fails { content.Refused } {
+    let found = catalog.project_named(project)?
+    if ordinal.to_u64() >= found.reward_order.len() { fail content.Refused { why: "Pending reward occurrence is absent from recorded content" } }
+    let .Some(reward) = catalog.reward_of(found.reward_order[ordinal.to_u64()]) else { fail content.Refused { why: "Pending global reward is absent from recorded content" } }
+    if content.parser.Token.c_str(reward.token) != content.parser.Token.c_str(token) { fail content.Refused { why: "Pending reward occurrence disagrees with its recorded token" } }
+    reward
+}
+pub fn Catalog.specializations_in_order(catalog: Catalog) -> [str] from { catalog } fails { content.Refused } {
+    if catalog.unsettled is .Some(why) { fail content.Refused { why: why.clone() } }
+    catalog.specialization_order
+}
+pub fn Catalog.specialization(catalog: Catalog, token: content.parser.Token) -> Option<view str> from { catalog } fails { content.Refused } {
+    if catalog.unsettled is .Some(why) { fail content.Refused { why: why.clone() } }
+    catalog.specialization_tokens.get_view(token)
+}

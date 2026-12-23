@@ -1,6 +1,7 @@
+/// Military industrial organisations with their trees of traits, after what one takes over from another.
 namespace content.military.mio_traits
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct TraitName {
     pub token: str
     pub name: str
@@ -11,20 +12,29 @@ pub struct TraitName {
     pub mutually_exclusive: Vec<str>
     pub equipment_types: Vec<Vec<u8>>
     pub special_background: bool
+    priv available: Vec<content.parser.Item>
+    priv visible: Vec<content.parser.Item>
+    priv inherited_available: Vec<content.parser.Item>
+    priv inherited_visible: Vec<content.parser.Item>
+    /// The values of the organisation it includes that it does not take over.
+    priv deleted: Vec<content.parser.Token>
     pub bonuses: Vec<Bonus>
     pub organisation_modifiers: content.script.modifiers.Modifiers
+    /// The modifiers it takes over where its own show nothing, the nearest organisation first.
+    priv inherited_modifiers: Vec<content.script.modifiers.Modifiers>
 }
 
+/// An organisation as the game shows it.
 pub struct Tree {
-    pub available: Vec<content.parser.Item>
-    pub visible: Vec<content.parser.Item>
-    pub equipment_types: Vec<Vec<u8>>
-    pub research_categories: Vec<Vec<u8>>
-    pub background: Option<str>
-    pub icon: Option<str>
-    pub tree_header_texts: Vec<TreeHeaderText>
-    pub initial: Option<TraitName>
-    pub traits: Vec<TraitName>
+    pub available: [content.parser.Item]
+    pub visible: [content.parser.Item]
+    pub equipment_types: [Vec<u8>]
+    pub research_categories: [Vec<u8>]
+    pub background: Option<view str>
+    pub icon: Option<view str>
+    pub tree_header_texts: [TreeHeaderText]
+    pub initial: Option<view TraitName>
+    pub traits: [TraitName]
 }
 
 @derive(Eq)
@@ -34,6 +44,7 @@ pub struct Bonus {
 }
 
 pub struct Catalog {
+    priv organisations: Vec<Organisation>
     pub refusals: Vec<str>
     pub warnings: Vec<str>
 }
@@ -50,12 +61,449 @@ pub struct TreeHeaderText {
     pub x: i32
 }
 
-pub fn is_production_stat(name: str) -> bool { sys.missing() }
-pub fn read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn TraitName.resolved_organisation_modifiers(trait_name: TraitName, eligible: (str) -> bool fails E) -> content.script.modifiers.Modifiers fails { content.Refused, E } { sys.missing() }
-pub fn TraitName.available(trait_name: TraitName) -> [content.parser.Item] from { trait_name } { sys.missing() }
-pub fn TraitName.visible(trait_name: TraitName) -> [content.parser.Item] from { trait_name } { sys.missing() }
-pub fn TraitName.name_candidates(trait_name: TraitName, organisation: str, trait_token: str, owner: Option<str>) -> Vec<str> { sys.missing() }
-pub fn Catalog.tree(catalog: Catalog, organisation: str) -> Option<Tree> fails { content.Refused } { sys.missing() }
-pub fn Catalog.position(catalog: Catalog, organisation: str, token: str) -> Option<[i32; 2]> from { catalog, organisation, token } fails { content.Refused } { sys.missing() }
-pub fn Catalog.trait_definition(catalog: Catalog, organisation: str, token: str) -> Option<view TraitName> from { catalog, organisation, token } fails { content.Refused } { sys.missing() }
+@derive(Default)
+struct Organisation {
+    token: str
+    include: Option<str>
+    background: Option<str>
+    icon: Option<str>
+    tree_header_texts: Vec<TreeHeaderText>
+    available: Vec<content.parser.Item>
+    visible: Vec<content.parser.Item>
+    inherited_available: Vec<content.parser.Item>
+    inherited_visible: Vec<content.parser.Item>
+    equipment_types: Vec<Vec<u8>>
+    research_categories: Vec<Vec<u8>>
+    deleted: Vec<content.parser.Token>
+    traits: Vec<TraitName>
+    /// Its first trait, if it has one.
+    initial: Vec<TraitName>
+    delete_initial: bool
+    overrides: Vec<TraitName>
+    removed: Vec<content.parser.Token>
+}
+
+pub fn is_production_stat(name: str) -> bool {
+    name is "production_cost_factor" | "production_capacity_factor" | "production_efficiency_cap_factor" | "production_efficiency_gain_factor" | "production_resource_need_factor" | "production_resource_penalty_factor" | "production_conversion_speed_factor"
+}
+priv fn is_equipment_stat(words: content.script.Vocabulary, name: str) -> bool { (try content.script.equipment_stats.stat_index(words, name)) is .Ok(.Some(_)) }
+
+/// How the value of a bonus is read: the game skips what is neither a stat of equipment nor one of production.
+pub fn bonus_shape<S>(words: content.script.Vocabulary, field: content.script.native.Field) -> content.script.native.Shape<S> {
+    let .Some(name) = field.keyword() else { return .Skip }
+    match (try content.script.equipment_stats.stat_index(words, name)) {
+        .Ok(stat) => if stat is .Some(_) || is_production_stat(content.politics.shown(name)) { .One } else { .Skip }
+        .Err(refused) => .Unsettled(refused.why)
+    }
+}
+/// The bonuses of a block. The first value of a stat counts.
+pub fn bonuses_of(words: content.script.Vocabulary, value: content.parser.Value) -> Vec<Bonus> fails { content.Refused } {
+    let bonuses: Vec<Bonus> = []
+    for item in content.politics.entries(value) {
+        let name = content.politics.word(item)
+        if name.is_empty() { continue }
+        if content.script.equipment_stats.stat_index(words, name)? is .None && !is_production_stat(name) { continue }
+        if !holds(bonuses, name) { bonuses.push(Bonus { name, value: content.script.modifiers.stored(item) }) }
+    }
+    bonuses
+}
+priv fn holds(bonuses: [Bonus], name: str) -> bool {
+    for bonus in bonuses { if bonus.name == name { return true } }
+    false
+}
+@overflow(wrap)
+priv fn wrapped_sum(a: i64, b: i64) -> i64 { a + b }
+@overflow(wrap)
+priv fn wrapped_offset(a: i32, b: i32) -> i32 { a + b }
+priv fn combine(mut into: Vec<Bonus>, bonuses: [Bonus]) {
+    for bonus in bonuses {
+        let known = false
+        for own in mut into {
+            if own.name == bonus.name {
+                own.value = wrapped_sum(own.value, bonus.value)
+                known = true
+                break
+            }
+        }
+        if !known { into.push(bonus.clone()) }
+    }
+}
+priv fn deletes(deleted: [content.parser.Token], name: str) -> bool {
+    let token = content.parser.Token.c_str(name)
+    for own in deleted { if own == token { return true } }
+    false
+}
+priv fn has_token(tokens: [content.parser.Token], token: content.parser.Token) -> bool {
+    for own in tokens { if own == token { return true } }
+    false
+}
+
+/// The modifiers for its organisation: its own, or if the player would see nothing of them, those it takes over.
+/// `eligible` says whether a name counts.
+pub fn TraitName.resolved_organisation_modifiers(own: TraitName, eligible: (str) -> bool fails E) -> content.script.modifiers.Modifiers fails { content.Refused, E } {
+    if own.inherited_modifiers.is_empty() || !own.organisation_modifiers.effectively_empty(eligible)? { return own.organisation_modifiers.clone() }
+    let at: u64 = 0
+    while at + 1 < own.inherited_modifiers.len() && own.inherited_modifiers[at].effectively_empty(eligible)? { at += 1 }
+    // Every trait on the way copies what it takes over.
+    let modifiers = own.inherited_modifiers[at].copied()
+    for _ in 0..at { modifiers = modifiers.copied() }
+    modifiers
+}
+pub fn TraitName.available(own: TraitName) -> [content.parser.Item] from { own } { if own.available.is_empty() { own.inherited_available } else { own.available } }
+pub fn TraitName.visible(own: TraitName) -> [content.parser.Item] from { own } { if own.visible.is_empty() { own.inherited_visible } else { own.visible } }
+priv fn TraitName.local_position(own: TraitName) -> [i32; 2] { own.position ?? [-1, -1] }
+/// The text keys under which its name may stand, the owner's first.
+pub fn TraitName.name_candidates(own: TraitName, organisation: str, trait_token: str, owner: Option<str>) -> Vec<str> {
+    let base = if own.name.is_empty() { "${organisation}_$trait_token" } else { own.name.clone() }
+    let names: Vec<str> = []
+    if owner is .Some(owner) { names.push("${owner}_$base") }
+    names.push(base)
+    names
+}
+
+/// The modifiers of a trait and those behind them, as one that includes it takes them over.
+priv fn TraitName.modifier_line(own: TraitName) -> Vec<content.script.modifiers.Modifiers> {
+    let line: Vec<content.script.modifiers.Modifiers> = [own.organisation_modifiers.clone()]
+    for behind in own.inherited_modifiers { line.push(behind.clone()) }
+    line
+}
+priv fn TraitName.inherit(mut own: TraitName, parent: TraitName, words: content.script.Vocabulary) {
+    if own.name.is_empty() && !deletes(own.deleted, "name") { own.name = parent.name.clone() }
+    if own.icon.is_empty() && !deletes(own.deleted, "icon") { own.icon = parent.icon.clone() }
+    if !own.special_background && !deletes(own.deleted, "special_trait_background") { own.special_background = parent.special_background }
+    if own.equipment_types.is_empty() && !deletes(own.deleted, "limit_to_equipment_type") { own.equipment_types = parent.equipment_types.clone() }
+    if own.available.is_empty() && !deletes(own.deleted, "available") { own.inherited_available = parent.available.clone() }
+    if own.visible.is_empty() && !deletes(own.deleted, "visible") { own.inherited_visible = parent.visible.clone() }
+    if own.parents.is_empty() && !deletes(own.deleted, "parent") { own.parents = parent.parents.clone() }
+    if own.mutually_exclusive.is_empty() && !deletes(own.deleted, "mutually_exclusive") { own.mutually_exclusive = parent.mutually_exclusive.clone() }
+    if own.local_position() == [-1, -1] && !deletes(own.deleted, "position") { own.position = parent.position }
+    if own.relative_position is .None && !deletes(own.deleted, "relative_position_id") { own.relative_position = parent.relative_position.clone() }
+    let equipment = deletes(own.deleted, "equipment_bonus")
+    let production = deletes(own.deleted, "production_bonus")
+    for bonus in own.bonuses { if is_equipment_stat(words, bonus.name) { equipment = true } else { production = true } }
+    let taken: Vec<Bonus> = []
+    for bonus in parent.bonuses {
+        let has_own = if is_equipment_stat(words, bonus.name) { equipment } else { production }
+        if !has_own { taken.push(bonus.clone()) }
+    }
+    combine(mut own.bonuses, taken)
+    if !deletes(own.deleted, "organization_modifier") { own.inherited_modifiers = parent.modifier_line() }
+}
+/// A trait that the organisation takes over whole.
+priv fn TraitName.taken_over(parent: TraitName) -> TraitName {
+    let own = parent.clone()
+    own.inherited_modifiers = parent.modifier_line()
+    own.organisation_modifiers = content.script.modifiers.Modifiers.default()
+    own.deleted = []
+    own
+}
+
+pub fn Catalog.tree(catalog: Catalog, organisation: str) -> Option<Tree> from { catalog } fails { content.Refused } {
+    if catalog.refusals.len() > 0 { fail content.Refused { why: std.text.join(catalog.refusals, "; ") } }
+    let .Some(at) = catalog.place(content.parser.Token.c_str(organisation)) else { return .None }
+    let row: view Organisation = catalog.organisations[at]
+    .Some(Tree {
+        available: if row.available.is_empty() { row.inherited_available } else { row.available },
+        visible: if row.visible.is_empty() { row.inherited_visible } else { row.visible },
+        equipment_types: row.equipment_types,
+        research_categories: row.research_categories,
+        background: if row.background is .Some(background) { .Some(background) } else { .None },
+        icon: if row.icon is .Some(icon) { .Some(icon) } else { .None },
+        tree_header_texts: row.tree_header_texts,
+        initial: row.first_trait(),
+        traits: row.traits
+    })
+}
+priv fn Organisation.first_trait(row: Organisation) -> Option<view TraitName> from { row } { if row.initial.is_empty() { .None } else { .Some(row.initial[0]) } }
+priv fn Catalog.place(catalog: Catalog, token: content.parser.Token) -> Option<u64> {
+    for at in 0..catalog.organisations.len() { if content.parser.Token.c_str(catalog.organisations[at].token) == token { return .Some(at) } }
+    .None
+}
+priv fn Organisation.named(row: Organisation, token: content.parser.Token) -> Option<view TraitName> from { row } { if trait_place(row.traits, token) is .Some(at) { .Some(row.traits[at]) } else { .None } }
+priv fn trait_place(traits: [TraitName], token: content.parser.Token) -> Option<u64> {
+    for at in 0..traits.len() { if content.parser.Token.c_str(traits[at].token) == token { return .Some(at) } }
+    .None
+}
+/// Where a trait stands in the tree, after the traits that its position counts from.
+pub fn Catalog.position(catalog: Catalog, organisation: str, token: str) -> Option<[i32; 2]> fails { content.Refused } {
+    let .Some(tree) = catalog.tree(organisation)? else { return .None }
+    let .Some(index) = trait_place(tree.traits, content.parser.Token.c_str(token)) else { return .None }
+    let visited: Vec<u64> = []
+    let offsets: Vec<[i32; 2]> = []
+    let result: [i32; 2] = [0, 0]
+    loop {
+        if visited.contains(index) { fail content.Refused { why: "MIO $organisation trait $token: relative-position cycle (count: 1)" } }
+        visited.push(index)
+        let own = tree.traits[index].local_position()
+        if tree.traits[index].relative_position is .Some(anchor) {
+            let .Some(next) = trait_place(tree.traits, content.parser.Token.c_str(anchor)) else { break }
+            offsets.push(own)
+            index = next
+        } else {
+            result = own
+            break
+        }
+    }
+    let at = offsets.len()
+    while at > 0 {
+        at -= 1
+        result = [wrapped_offset(result[0], offsets[at][0]), wrapped_offset(result[1], offsets[at][1])]
+    }
+    .Some(result)
+}
+pub fn Catalog.trait_definition(catalog: Catalog, organisation: str, token: str) -> Option<view TraitName> from { catalog } fails { content.Refused } {
+    if catalog.refusals.len() > 0 { fail content.Refused { why: "MIO trait $organisation/$token: ${std.text.join(catalog.refusals, "; ")}" } }
+    let .Some(at) = catalog.place(content.parser.Token.c_str(organisation)) else { return .None }
+    catalog.organisations[at].named(content.parser.Token.c_str(token))
+}
+
+/// Lets each organisation take over what it includes, in the order of the files.
+priv fn Catalog.finalize(mut catalog: Catalog, words: content.script.Vocabulary) {
+    for at in 0..catalog.organisations.len() {
+        let include = catalog.organisations[at].include.clone()
+        let .Some(include) = include else { continue }
+        let .Some(parent) = catalog.place(content.parser.Token.c_str(include)) else {
+            catalog.warnings.push("MIO ${catalog.organisations[at].token} includes missing $include")
+            continue
+        }
+        if parent == at {
+            catalog.refusals.push("MIO $include includes itself (count: 1)")
+            continue
+        }
+        let from = catalog.organisations[parent].clone()
+        catalog.organisations[at].take_over(from, words)
+    }
+}
+priv fn Organisation.take_over(mut child: Organisation, from: Organisation, words: content.script.Vocabulary) {
+    if child.available.is_empty() && !deletes(child.deleted, "available") { child.inherited_available = from.available.clone() }
+    if child.visible.is_empty() && !deletes(child.deleted, "visible") { child.inherited_visible = from.visible.clone() }
+    if child.equipment_types.is_empty() && !deletes(child.deleted, "equipment_type") { child.equipment_types = from.equipment_types.clone() }
+    if child.research_categories.is_empty() && !deletes(child.deleted, "research_categories") { child.research_categories = from.research_categories.clone() }
+    if child.background is .None && !deletes(child.deleted, "background") { child.background = from.background.clone() }
+    if child.icon is .None && !deletes(child.deleted, "icon") { child.icon = from.icon.clone() }
+    if child.tree_header_texts.is_empty() && !deletes(child.deleted, "tree_header_text") { child.tree_header_texts = from.tree_header_texts.clone() }
+    if !child.delete_initial && from.initial.len() > 0 {
+        if child.initial.is_empty() { child.initial.push(from.initial[0].taken_over()) } else { child.initial[0].inherit(from.initial[0], words) }
+    }
+    for inherited in from.traits {
+        let token = content.parser.Token.c_str(inherited.token)
+        if has_token(child.removed, token) { continue }
+        if trait_place(child.overrides, token) is .Some(place) {
+            let row = child.overrides[place].clone()
+            row.inherit(inherited, words)
+            child.traits.push(row)
+            let _ = try child.overrides.remove(place)
+        } else if trait_place(child.traits, token) is .Some(place) {
+            child.traits[place].inherit(inherited, words)
+        } else {
+            let row = inherited.taken_over()
+            row.inherited_available = std.mem.replace(mut row.available, [])
+            row.inherited_visible = std.mem.replace(mut row.visible, [])
+            child.traits.push(row)
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Node { File, Organisation, Trait, Parent, Flavor, Mtth, Bonus, Modifier(content.script.modifiers.Node) }
+
+priv fn checked_text(bytes: [u8]) -> str fails { content.Failure } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Failure.content("MIO name or token: ${content.script.utf8_error(bytes)} (count: 1)") }
+}
+/// A name, whose text key may be written with a format.
+priv fn name_of(item: content.parser.Item) -> str fails { content.Failure } {
+    let .Some(text) = item.value.read_string() else { fail content.Failure.content("MIO name or token is not a scalar (count: 1)") }
+    checked_text(text)?
+}
+priv fn token_of(item: content.parser.Item) -> str fails { content.Failure } {
+    let .Some(text) = item.value.scalar() else { fail content.Failure.content("MIO name or token is not a scalar (count: 1)") }
+    checked_text(content.parser.c_string(text))?
+}
+priv fn push_tokens(value: content.parser.Value, mut list: Vec<str>) fails { content.Failure } { for item in content.politics.entries(value) { list.push(token_of(item)?) } }
+priv fn raw_tokens(value: content.parser.Value) -> Vec<Vec<u8>> {
+    let tokens: Vec<Vec<u8>> = []
+    for item in content.politics.entries(value) { if item.value.scalar() is .Some(text) { tokens.push(content.parser.c_string(text).to_vec()) } }
+    tokens
+}
+priv fn push_deleted(value: content.parser.Value, mut list: Vec<content.parser.Token>) { for item in content.politics.entries(value) { if item.value.scalar() is .Some(text) { list.push(content.parser.Token.c_str(text)) } } }
+priv fn integer_of(value: content.parser.Value) -> Option<i32> { if value.scalar() is .Some(text) { content.parser.scan_i32(text).stored() } else { .None } }
+
+priv fn trait_of(words: content.script.Vocabulary, value: content.parser.Value) -> TraitName fails { content.Failure } {
+    let result = TraitName.default()
+    for field in content.politics.entries(value) {
+        let word = content.politics.word(field)
+        match word {
+            "token" => { result.token = token_of(field)? }
+            "name" => { result.name = name_of(field)? }
+            "icon" => { result.icon = name_of(field)? }
+            "relative_position_id" => { result.relative_position = .Some(token_of(field)?) }
+            "special_trait_background" => { result.special_background = content.fields.boolean(field.value, "MIO trait background")? }
+            "limit_to_equipment_type" => {
+                let types: Vec<Vec<u8>> = []
+                for item in content.politics.entries(field.value) {
+                    let .Some(text) = item.value.scalar() else { fail content.Failure.content("MIO equipment filter is not a scalar (count: 1)") }
+                    types.push(content.parser.c_string(text).to_vec())
+                }
+                result.equipment_types = types
+            }
+            "mutually_exclusive" => push_tokens(field.value, mut result.mutually_exclusive)?
+            "parent" => result.parents.push(parent_group(field.value)?)
+            "any_parent" | "all_parents" => {
+                let traits: Vec<str> = []
+                push_tokens(field.value, mut traits)?
+                let required = if word == "all_parents" { traits.len().to_i32() } else { 1 }
+                result.parents.push(ParentGroup { traits, required })
+            }
+            "delete_included_values" => push_deleted(field.value, mut result.deleted)
+            "available" => content.politics.append(mut result.available, field.value)
+            "visible" => content.politics.append(mut result.visible, field.value)
+            "organization_modifier" => result.organisation_modifiers.read_all(content.politics.entries(field.value))
+            "equipment_bonus" | "production_bonus" => {
+                let bonuses = bonuses_of(words, field.value) catch { content.Refused { why } => fail content.Failure.content(why) }
+                let fitting = true
+                for bonus in bonuses { if is_equipment_stat(words, bonus.name) != (word == "equipment_bonus") { fitting = false } }
+                if fitting { combine(mut result.bonuses, bonuses) }
+            }
+            "position" => { result.position = .Some(position_of(field.value)?) }
+            _ => ()
+        }
+    }
+    result
+}
+priv fn parent_group(value: content.parser.Value) -> ParentGroup fails { content.Failure } {
+    let group = ParentGroup { traits: [], required: 1 }
+    for entry in content.politics.entries(value) {
+        if entry.keyword_is("traits") {
+            push_tokens(entry.value, mut group.traits)?
+        } else if entry.keyword_is("num_parents_needed") && integer_of(entry.value) is .Some(count) {
+            group.required = count
+        }
+    }
+    group
+}
+priv fn is_word(item: content.parser.Item, word: str) -> bool { item.value.scalar() is .Some(text) && content.parser.same_word(content.parser.c_string(text), word) }
+priv fn is_equals(item: content.parser.Item) -> bool { item.value.scalar_str() == .Some("=") }
+/// `x = 1 y = 2`, as the list of its words.
+priv fn position_of(value: content.parser.Value) -> [i32; 2] fails { content.Failure } {
+    let parts = content.politics.entries(value)
+    let valid = parts.len() == 6 && is_word(parts[0], "x") && is_equals(parts[1]) && parts[2].number() && is_word(parts[3], "y") && is_equals(parts[4]) && parts[5].number()
+    if !valid { fail content.Failure.content("MIO trait position: unsupported integer-point token recovery (count: 1)") }
+    [integer_of(parts[2].value) ?? -1, integer_of(parts[5].value) ?? -1]
+}
+
+priv fn organisation_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "name" | "background" | "icon" | "include" | "research_bonus" | "task_capacity" | "xp_research_type" => .One
+        "equipment_type" | "research_categories" => .RawList
+        "remove_trait" | "delete_included_values" => .List
+        "trait" | "add_trait" | "override_trait" | "initial_trait" => .Object(Node.Trait)
+        "tree_header_text" => .Object(Node.Flavor)
+        "allowed" | "available" | "visible" => .Trigger
+        "on_design_team_assigned_to_tech" | "on_design_team_assigned_to_variant" | "on_industrial_manufacturer_assigned" | "on_tech_research_cancelled" | "on_tech_research_completed" | "on_industrial_manufacturer_unassigned" => .EffectIn(content.script.scopes.ScopeKind.IndustrialOrganisation.bit())
+        "ai_will_do" => .Object(Node.Mtth)
+        _ => .Skip
+    }
+}
+priv fn trait_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "name" | "icon" | "relative_position_id" | "special_trait_background" | "token" => .One
+        "position" | "limit_to_equipment_type" => .RawList
+        "parent" => .ObjectOrSkip(Node.Parent)
+        "any_parent" | "all_parents" | "mutually_exclusive" | "delete_included_values" => .List
+        "equipment_bonus" | "production_bonus" => .Object(Node.Bonus)
+        "organization_modifier" => .Object(Node.Modifier(.Modifier))
+        "available" | "visible" => .Trigger
+        "on_complete" => .EffectIn(content.script.scopes.ScopeKind.IndustrialOrganisation.bit())
+        "ai_will_do" => .Object(Node.Mtth)
+        _ => .Skip
+    }
+}
+
+/// The organisations of a file, without those in `seen`, which grows by the file's.
+priv fn parse(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames, mut seen: std.BTreeSet<content.parser.Token>) -> (Vec<Organisation>, Vec<str>) fails { content.Failure } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let earlier = seen.clone()
+    let duplicates: Vec<str> = []
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .Persistent(.File), .Some(names), { node, field =>
+        match node {
+            .File => if seen.insert(content.parser.Token.c_str(field.key.c_str())) { .Object(Node.Organisation) } else {
+                duplicates.push("MIO ${content.politics.shown(field.key.c_str())} at line ${field.key.line}: duplicate definition skipped (count: 1)")
+                .Skip
+            }
+            .Organisation => organisation_field(field)
+            .Trait => trait_field(field)
+            .Parent => match field.word() { "traits" => .List, "num_parents_needed" => .One, _ => .Skip }
+            .Flavor => .One
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Bonus => bonus_shape(words, field)
+            .Modifier(own) => content.script.modifiers.shape(own, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => Node.Modifier(own) })
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("MIO definitions: ${cause.text()} (count: 1)") }
+    if undecided.len() > 0 { fail content.Failure.content("MIO definitions: ${undecided[0].text()} (count: 1)") }
+    let rows: Vec<Organisation> = []
+    let kept = earlier
+    for item in read.items { if kept.insert(content.parser.Token.c_str(content.politics.key_of(item))) { rows.push(organisation_of(words, item)?) } }
+    let notes = content.politics.texts(read.misreads)
+    for duplicate in duplicates { notes.push(duplicate.clone()) }
+    (rows, notes)
+}
+priv fn organisation_of(words: content.script.Vocabulary, item: content.parser.Item) -> Organisation fails { content.Failure } {
+    let key = content.politics.key_of(item)
+    let token = content.parser.c_string(key)
+    let row = Organisation.default()
+    row.token = std.text.from_utf8_slice(token) catch { std.Malformed {} => fail content.Failure.content(content.script.utf8_error(token)) }
+    for field in content.politics.entries(item.value) {
+        match content.politics.word(field) {
+            "available" => content.politics.append(mut row.available, field.value)
+            "visible" => content.politics.append(mut row.visible, field.value)
+            "equipment_type" => { row.equipment_types = raw_tokens(field.value) }
+            "research_categories" => { for category in raw_tokens(field.value) { row.research_categories.push(category.clone()) } }
+            "include" => { row.include = .Some(token_of(field)?) }
+            "background" => { row.background = .Some(name_of(field)?) }
+            "icon" => { row.icon = .Some(name_of(field)?) }
+            "tree_header_text" => {
+                let header = TreeHeaderText { text: "", x: 0 }
+                for entry in content.politics.entries(field.value) {
+                    if entry.keyword_is("text") { header.text = name_of(entry)? } else if entry.keyword_is("x") && integer_of(entry.value) is .Some(x) { header.x = x }
+                }
+                if !header.text.is_empty() { row.tree_header_texts.push(header) }
+            }
+            "trait" | "add_trait" => row.traits.push(trait_of(words, field.value)?)
+            "override_trait" => row.overrides.push(trait_of(words, field.value)?)
+            "initial_trait" => {
+                let initial = trait_of(words, field.value)?
+                initial.token = "initial_trait"
+                row.initial = [initial]
+            }
+            "delete_included_values" => {
+                push_deleted(field.value, mut row.deleted)
+                for entry in content.politics.entries(field.value) { if is_word(entry, "initial_trait") { row.delete_initial = true } }
+            }
+            "remove_trait" => push_deleted(field.value, mut row.removed)
+            _ => ()
+        }
+    }
+    row
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Catalog needs { content.Reading } fails { content.Failure } {
+    let catalog = Catalog { organisations: [], refusals: [], warnings: [] }
+    let seen: std.BTreeSet<content.parser.Token> = std.BTreeSet.new()
+    for path in content.politics.text_files(layers, "common/military_industrial_organization/organizations/")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        let parsed = try parse(layers.words(), bytes, names, mut seen)
+        match move parsed {
+            .Ok(found) => {
+                let (rows, warnings) = move found
+                for why in warnings { catalog.warnings.push("$shown: $why") }
+                for row in move rows { if catalog.place(content.parser.Token.c_str(row.token)) is .None { catalog.organisations.push(row) } }
+            }
+            .Err(failure) => catalog.refusals.push("$shown: ${failure.why}")
+        }
+    }
+    catalog.finalize(layers.words())
+    for why in catalog.refusals { catalog.warnings.push(why.clone()) }
+    catalog
+}

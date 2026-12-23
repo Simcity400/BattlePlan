@@ -63,15 +63,325 @@ pub struct AgencyUpgrade {
     pub levels: u64
 }
 
-pub fn read(layers: content.layers.Layers) -> Intelligence needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_operation_tokens(layers: content.layers.Layers) -> OperationTokens needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_operation_phases(layers: content.layers.Layers) -> OperationPhases needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_agency_upgrades(layers: content.layers.Layers) -> AgencyUpgrades needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Intelligence.operation(intelligence: Intelligence, token: str) -> Option<view Operation> from { intelligence, token } fails { content.Refused } { sys.missing() }
-pub fn OperationTokens.token(operation_tokens: OperationTokens, token: str) -> Option<view OperationToken> from { operation_tokens, token } fails { content.Refused } { sys.missing() }
-pub fn OperationPhase.map_sprite(operation_phase: OperationPhase) -> view str from { operation_phase } { sys.missing() }
-pub fn OperationPhases.phase(operation_phases: OperationPhases, token: str) -> Option<view OperationPhase> from { operation_phases, token } fails { content.Refused } { sys.missing() }
-pub fn AgencyUpgrades.upgrade(agency_upgrades: AgencyUpgrades, token: str) -> Option<view AgencyUpgrade> from { agency_upgrades, token } fails { content.Refused } { sys.missing() }
-pub fn AgencyUpgrades.branch_upgrade(agency_upgrades: AgencyUpgrades, branch: str, token: str) -> Option<view AgencyUpgrade> from { agency_upgrades, branch, token } fails { content.Refused } { sys.missing() }
-pub fn AgencyUpgrades.global_upgrade(agency_upgrades: AgencyUpgrades, token: str) -> Option<view AgencyUpgrade> from { agency_upgrades, token } fails { content.Refused } { sys.missing() }
-pub fn AgencyUpgrades.upgrade_branches(agency_upgrades: AgencyUpgrades, token: str) -> Vec<view AgencyUpgrade> from { agency_upgrades, token } fails { content.Refused } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Operation, Phases, Mtth, Targets, Resources, Civilian }
+
+/// The value as a text, or a refusal that names the field.
+priv fn string(item: content.parser.Item) -> str fails { content.Failure } {
+    item.value.read_str() catch { refused => fail content.Failure.content("${content.politics.shown(content.politics.key_of(item))}: ${refused.why()} (count: 1)") }
+}
+priv fn token_of(item: content.parser.Item) -> str fails { content.Failure } {
+    item.key_str() catch { refused => fail content.Failure.content("intelligence definition name: ${refused.why()} (count: 1)") }
+}
+/// The name of a definition in small letters, by which the game finds it.
+priv fn folded(field: content.script.native.Field) -> str { std.text.ascii_lower_str(content.politics.shown(field.key.c_str())) }
+
+priv fn targets(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "targets" => .List
+        "target_array" => .Unsettled("script targets target_array at line ${field.key.line}: the variable-array reader is not ported here")
+        "state" | "country" | "targets_dynamic" | "target_non_existing" | "state_target" => .One
+        "target_trigger" | "target_root_trigger" => .Trigger
+        _ => .Skip
+    }
+}
+priv fn operation_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "name" | "desc" | "icon" | "map_icon" | "difficulty" | "priority" | "days" | "experience" | "operatives" | "network_strength" | "cost_multiplier" | "time_multiplier" | "danger_level" | "will_lead_to_war_with" | "is_staged_coup" | "is_captured_cipher" | "prevent_captured_operative_to_die" | "return_on_complete" | "risk_chance" | "outcome_chance" | "outcome_extra_chance" | "target_type" | "scale_cost_independent_of_target" => .One
+        "allowed" | "available" | "visible" | "requirements" | "optional" => .Trigger
+        "ai_will_do" | "target_weight" => .Object(Node.Mtth)
+        "phases" => .Object(Node.Phases)
+        "equipment" => .Object(Node.Resources)
+        "required_tokens" | "awarded_tokens" | "cost_modifiers" | "risk_modifiers" | "outcome_modifiers" => .List
+        "on_start" | "outcome_potential" | "outcome_execute" | "outcome_extra_execute" => .EffectIn(content.script.scopes.ScopeKind.Operation.bit())
+        "operation_target" | "selection_target" => .Object(Node.Targets)
+        "selection_target_state" => .Trigger
+        _ => .Skip
+    }
+}
+
+/// The operations of a file, without those that `earlier` has already. What the game reads otherwise than it is
+/// written, and why the file could not be read, goes into `notes`.
+pub fn parse_operations(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames, earlier: std.BTreeSet<str>, mut notes: Vec<content.parser.Diagnostic>) -> (Vec<Operation>, Vec<str>) fails { content.Failure } {
+    let seen = earlier.clone()
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .Persistent(.File), .Some(names), { node, field =>
+        match node {
+            .File => if seen.insert(folded(field)) { .Object(Node.Operation) } else { .Skip }
+            .Operation => operation_field(field)
+            .Phases => .Object(Node.Mtth)
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Targets => targets(field)
+            .Resources => if field.keyword_is("civilian_factories") { .Object(Node.Civilian) } else { .One }
+            .Civilian => if field.word() is "amount" | "days" { .One } else { .Skip }
+        }
+    })
+    for note in read.misreads { notes.push(content.parser.Diagnostic { kind: note.kind, text: note.text() }) }
+    if read.unsettled is .Some(cause) {
+        let reason = "operation definitions: ${cause.text()}"
+        notes.push(content.parser.Diagnostic { kind: .Unsettled, text: reason.clone() })
+        fail content.Failure.content(reason)
+    }
+    let operations = operations_of(read.items, earlier) catch { content.Failure { cause, why } => {
+        notes.push(content.parser.Diagnostic { kind: .Refused, text: why.clone() })
+        fail content.Failure { cause, why }
+    } }
+    (operations, content.politics.texts(read.misreads))
+}
+priv fn operations_of(items: [content.parser.Item], earlier: std.BTreeSet<str>) -> Vec<Operation> fails { content.Failure } {
+    let known = earlier.clone()
+    let operations: Vec<Operation> = []
+    for item in items {
+        let .Some(fields) = item.value.items() else { continue }
+        let token = token_of(item)?
+        if !known.insert(std.text.ascii_lower_str(token)) { continue }
+        let operation = Operation { token, ..Operation.default() }
+        for field in fields {
+            match content.politics.word(field) {
+                "name" => { operation.name = string(field)? }
+                "desc" => { operation.description = string(field)? }
+                "icon" => { operation.sprite = string(field)? }
+                "map_icon" => { operation.map_icon = string(field)? }
+                _ => ()
+            }
+        }
+        operations.push(operation)
+    }
+    operations
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Intelligence needs { content.Reading } fails { content.Failure } {
+    let result = Intelligence { operations: std.BTreeMap.new(), operation_refusals: [], notes: [], warnings: [] }
+    let earlier: std.BTreeSet<str> = std.BTreeSet.new()
+    for path in content.politics.text_files(layers, "common/operations/")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        let notes: Vec<content.parser.Diagnostic> = []
+        let parsed = try parse_operations(layers.words(), bytes, names, earlier, mut notes)
+        match move parsed {
+            .Ok(found) => {
+                for why in found.1 { result.warnings.push("$shown: $why") }
+                for operation in found.0 {
+                    let key = std.text.ascii_lower_str(operation.token)
+                    let _ = earlier.insert(key.clone())
+                    if !result.operations.contains(key) { result.operations.insert(key, operation.clone()) }
+                }
+            }
+            .Err(failure) => result.operation_refusals.push("$shown: ${failure.why}")
+        }
+        for note in notes { result.notes.push(content.parser.Diagnostic { kind: note.kind, text: "$shown: ${note.text}" }) }
+    }
+    for why in result.operation_refusals { result.warnings.push(why.clone()) }
+    result
+}
+pub fn Intelligence.operation(intelligence: Intelligence, token: str) -> Option<view Operation> from { intelligence } fails { content.Refused } {
+    settled("operation", token, intelligence.operation_refusals)?
+    intelligence.operations.get_view(std.text.ascii_lower_str(token))
+}
+/// A definition is only sure if every file could be read.
+priv fn settled(what: str, token: str, refusals: Vec<str>) fails { content.Refused } {
+    if refusals.len() > 0 { fail content.Refused { why: "$what $token: ${std.text.join(refusals, "; ")}" } }
+}
+
+@derive(Copy)
+priv enum Entry { File, Definition }
+
+pub fn parse_operation_tokens(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames, earlier: std.BTreeSet<str>) -> (Vec<OperationToken>, Vec<str>) fails { content.Failure } {
+    let seen = earlier.clone()
+    let read = content.script.native.read<Entry>(words, input, .KeepMark, .Persistent(.File), .Some(names), { node, field =>
+        match node {
+            .File => if seen.insert(folded(field)) { .Object(Entry.Definition) } else { .Skip }
+            .Definition => match field.word() {
+                "name" | "desc" | "icon" | "text_icon" | "intel_source" | "intel_gain" => .One
+                "targeted_modifier" => if field.skips_block() { .Unsettled("operation token targeted_modifier at line ${field.key.line}: block consumption depends on the static-modifier lookup (count: 1)") } else { .One }
+                _ => .Skip
+            }
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("operation token definitions: ${cause.text()}") }
+    let known = earlier.clone()
+    let tokens: Vec<OperationToken> = []
+    for item in read.items {
+        let .Some(fields) = item.value.items() else { continue }
+        let token = token_of(item)?
+        if !known.insert(std.text.ascii_lower_str(token)) { continue }
+        let definition = OperationToken { token, ..OperationToken.default() }
+        for field in fields {
+            if field.keyword_is("name") { definition.name = string(field)? } else if field.keyword_is("text_icon") { definition.icon = string(field)? }
+        }
+        tokens.push(definition)
+    }
+    (tokens, content.politics.texts(read.misreads))
+}
+pub fn read_operation_tokens(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> OperationTokens needs { content.Reading } fails { content.Failure } {
+    let result = OperationTokens { definitions: std.BTreeMap.new(), refusals: [], warnings: [] }
+    let earlier: std.BTreeSet<str> = std.BTreeSet.new()
+    for path in content.politics.text_files(layers, "common/operation_tokens/")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        let parsed = try parse_operation_tokens(layers.words(), bytes, names, earlier)
+        match move parsed {
+            .Ok(found) => {
+                for why in found.1 { result.warnings.push("$shown: $why") }
+                for definition in found.0 {
+                    let key = std.text.ascii_lower_str(definition.token)
+                    let _ = earlier.insert(key.clone())
+                    if !result.definitions.contains(key) { result.definitions.insert(key, definition.clone()) }
+                }
+            }
+            .Err(failure) => result.refusals.push("$shown: ${failure.why}")
+        }
+    }
+    for why in result.refusals { result.warnings.push(why.clone()) }
+    result
+}
+pub fn OperationTokens.token(tokens: OperationTokens, token: str) -> Option<view OperationToken> from { tokens } fails { content.Refused } {
+    settled("operation token", token, tokens.refusals)?
+    tokens.definitions.get_view(std.text.ascii_lower_str(token))
+}
+
+pub fn parse_operation_phases(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames, earlier: std.BTreeSet<str>) -> (Vec<OperationPhase>, Vec<str>) fails { content.Failure } {
+    let seen = earlier.clone()
+    let read = content.script.native.read<Entry>(words, input, .KeepMark, .Persistent(.File), .Some(names), { node, field =>
+        match node {
+            .File => if seen.insert(folded(field)) { .Object(Entry.Definition) } else { .Skip }
+            .Definition => if field.word() is "icon" | "map_icon" { .One } else { .SkipIfOpen }
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("operation phase definitions: ${cause.text()}") }
+    let known = earlier.clone()
+    let phases: Vec<OperationPhase> = []
+    for item in read.items {
+        let .Some(fields) = item.value.items() else { continue }
+        let token = token_of(item)?
+        if !known.insert(std.text.ascii_lower_str(token)) { continue }
+        let definition = OperationPhase { token, ..OperationPhase.default() }
+        for field in fields {
+            if field.keyword_is("icon") { definition.icon = string(field)? } else if field.keyword_is("map_icon") { definition.map_icon = string(field)? }
+        }
+        phases.push(definition)
+    }
+    (phases, content.politics.texts(read.misreads))
+}
+pub fn read_operation_phases(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> OperationPhases needs { content.Reading } fails { content.Failure } {
+    let result = OperationPhases { definitions: std.BTreeMap.new(), refusals: [], warnings: [] }
+    let earlier: std.BTreeSet<str> = std.BTreeSet.new()
+    for path in content.politics.text_files(layers, "common/operation_phases/")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        let parsed = try parse_operation_phases(layers.words(), bytes, names, earlier)
+        match move parsed {
+            .Ok(found) => {
+                for why in found.1 { result.warnings.push("$shown: $why") }
+                for definition in found.0 {
+                    let key = std.text.ascii_lower_str(definition.token)
+                    let _ = earlier.insert(key.clone())
+                    if !result.definitions.contains(key) { result.definitions.insert(key, definition.clone()) }
+                }
+            }
+            .Err(failure) => result.refusals.push("$shown: ${failure.why}")
+        }
+    }
+    for why in result.refusals { result.warnings.push(why.clone()) }
+    result
+}
+pub fn OperationPhases.phase(phases: OperationPhases, token: str) -> Option<view OperationPhase> from { phases } fails { content.Refused } {
+    settled("operation phase", token, phases.refusals)?
+    phases.definitions.get_view(std.text.ascii_lower_str(token))
+}
+/// The picture on the map; without one of its own, the phase's picture.
+pub fn OperationPhase.map_sprite(phase: OperationPhase) -> view str from { phase } { if phase.map_icon.is_empty() { phase.icon } else { phase.map_icon } }
+
+@derive(Copy)
+priv enum UpgradeNode { File, Branch, Upgrade, Level, Mtth, Modifier(content.script.modifiers.Node) }
+
+/// The branches of a file with their upgrades.
+priv fn parse_agency_upgrades(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> (Vec<(str, Vec<AgencyUpgrade>)>, Vec<str>) fails { content.Failure } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<UpgradeNode>(words, input, .KeepMark, .File(.File), .Some(names), { node, field =>
+        match node {
+            .File => .Object(UpgradeNode.Branch)
+            .Branch => .Object(UpgradeNode.Upgrade)
+            .Upgrade => match field.word() {
+                "frame" | "picture" | "sound" => .One
+                "available" | "visible" => .Trigger
+                "ai_will_do" => .Object(UpgradeNode.Mtth)
+                "modifiers_during_progress" => .Object(UpgradeNode.Modifier(.Modifier))
+                "level" => .Object(UpgradeNode.Level)
+                _ => .Skip
+            }
+            .Level => match field.word() {
+                "modifier" => .Object(UpgradeNode.Modifier(.Modifier))
+                "complete_effect" => .EffectIn(content.script.scopes.ScopeKind.Country.bit())
+                _ => .Skip
+            }
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Modifier(own) => content.script.modifiers.shape(own, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => UpgradeNode.Modifier(own) })
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("agency upgrade definitions: ${cause.text()} (count: 1)") }
+    if undecided.len() > 0 { fail content.Failure.content("agency upgrade definitions: ${std.text.join(content.politics.undecided_texts(undecided), "; ")} (count: ${undecided.len()})") }
+    let branches: Vec<(str, Vec<AgencyUpgrade>)> = []
+    for item in read.items {
+        let .Some(fields) = item.value.items() else { continue }
+        let branch = token_of(item)?
+        let upgrades: Vec<AgencyUpgrade> = []
+        for field in fields {
+            let token = token_of(field)?
+            let upgrade = AgencyUpgrade { name: token.clone(), token, branch: branch.clone(), ..AgencyUpgrade.default() }
+            for member in content.politics.entries(field.value) {
+                if member.keyword_is("picture") { upgrade.sprite = string(member)? } else if member.keyword_is("level") { upgrade.levels += 1 }
+            }
+            upgrades.push(upgrade)
+        }
+        branches.push((branch, upgrades))
+    }
+    (branches, content.politics.texts(read.misreads))
+}
+pub fn read_agency_upgrades(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> AgencyUpgrades needs { content.Reading } fails { content.Failure } {
+    let result = AgencyUpgrades { branches: [], definitions: std.BTreeMap.new(), branch_definitions: std.BTreeMap.new(), refusals: [], warnings: [] }
+    // For each upgrade the branch that named it first.
+    let owners: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for path in content.politics.text_files(layers, "common/intelligence_agency_upgrades/")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        let parsed = try parse_agency_upgrades(layers.words(), bytes, names)
+        match move parsed {
+            .Ok(found) => {
+                for why in found.1 { result.warnings.push("$shown: $why") }
+                for branch in found.0 { result.add(std.text.ascii_lower_str(branch.0), branch.1, mut owners) }
+            }
+            .Err(failure) => result.refusals.push("$shown: ${failure.why}")
+        }
+    }
+    for why in result.refusals { result.warnings.push(why.clone()) }
+    result
+}
+priv fn AgencyUpgrades.add(mut all: AgencyUpgrades, branch: str, upgrades: [AgencyUpgrade], mut owners: std.BTreeMap<str, str>) {
+    let at = all.branches.len()
+    for known in 0..all.branches.len() { if all.branches[known].0 == branch { at = known } }
+    if at == all.branches.len() { all.branches.push((branch.clone(), [])) }
+    for upgrade in upgrades {
+        let key = std.text.ascii_lower_str(upgrade.token)
+        if !all.branches[at].1.contains(key) { all.branches[at].1.push(key.clone()) }
+        if !owners.contains(key) { owners.insert(key.clone(), branch.clone()) }
+        all.branch_definitions.insert((branch.clone(), key.clone()), upgrade.clone())
+        if owners.get_cloned(key) == .Some(branch.clone()) { all.definitions.insert(key, upgrade.clone()) }
+    }
+}
+pub fn AgencyUpgrades.upgrade(upgrades: AgencyUpgrades, token: str) -> Option<view AgencyUpgrade> from { upgrades } fails { content.Refused } {
+    settled("agency upgrade", token, upgrades.refusals)?
+    upgrades.definitions.get_view(std.text.ascii_lower_str(token))
+}
+pub fn AgencyUpgrades.branch_upgrade(upgrades: AgencyUpgrades, branch: str, token: str) -> Option<view AgencyUpgrade> from { upgrades } fails { content.Refused } {
+    settled("agency upgrade", token, upgrades.refusals)?
+    upgrades.branch_definitions.get_view((std.text.ascii_lower_str(branch), std.text.ascii_lower_str(token)))
+}
+pub fn AgencyUpgrades.global_upgrade(upgrades: AgencyUpgrades, token: str) -> Option<view AgencyUpgrade> from { upgrades } fails { content.Refused } { upgrades.upgrade(token)? }
+/// The upgrade as every branch that has it defines it, by the names of the branches.
+pub fn AgencyUpgrades.upgrade_branches(upgrades: AgencyUpgrades, token: str) -> Vec<AgencyUpgrade> fails { content.Refused } {
+    settled("agency upgrade", token, upgrades.refusals)?
+    let token = std.text.ascii_lower_str(token)
+    let found: Vec<AgencyUpgrade> = []
+    upgrades.branch_definitions.for_each { key, definition => if key.1 == token { found.push(definition.clone()) } }
+    found
+}

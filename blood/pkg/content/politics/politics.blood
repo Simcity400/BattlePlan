@@ -39,3 +39,8 @@ pub fn icon_of(bytes: [u8], text: ([u8]) -> str fails E) -> (Option<str>, Option
     let sprite = text(bytes[..colon])?
     (.Some(sprite), if colon < bytes.len() { .Some(content.parser.decimal_i32(bytes[colon + 1..])) } else { .None })
 }
+/// Whether a field of a definition is one of its modifiers.
+pub fn is_modifier(words: content.script.Vocabulary, field: content.parser.Item, names: content.script.key_names.KeyNames) -> bool {
+    if field.keyword_is("custom_modifier_tooltip") || field.keyword_is("hidden_modifier") || field.keyword_is("added_modifier") { return true }
+    if field.key is .Some(key) { content.script.modifiers.registered(words, key, .Some(names)) == .Some(true) } else { false }
+}

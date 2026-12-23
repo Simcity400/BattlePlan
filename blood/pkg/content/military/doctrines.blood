@@ -1,6 +1,9 @@
+/// The doctrines: their folders on the screen, their names and what they give.
 namespace content.military.doctrines
 
+@derive(Default)
 pub struct Database {
+    /// The folders by their names in small letters.
     pub entries: std.BTreeMap<Vec<u8>, Folder>
     pub grand: std.BTreeMap<content.parser.Token, content.military.doctrines.names.Name>
     pub sub: std.BTreeMap<content.parser.Token, content.military.doctrines.names.Name>
@@ -11,8 +14,10 @@ pub struct Database {
     pub grand_presentations: std.BTreeMap<content.parser.Token, Presentation>
     pub sub_presentations: std.BTreeMap<content.parser.Token, Presentation>
     pub track_presentations: std.BTreeMap<content.parser.Token, Presentation>
-    pub technologies: Option<content.military.mio_traits.Catalog>
+    pub technologies: Option<content.military.technology.descriptions.Catalog>
     pub notes: Vec<str>
+    /// Why the files could not be read to their end.
+    unread: Option<str>
 }
 
 @derive(Eq, Default)
@@ -28,9 +33,110 @@ pub struct Presentation {
     pub folder: Option<content.parser.Token>
 }
 
-pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.presentation(database: Database, kind: u8, token: [u8]) -> Option<view Presentation> from { database, token } fails { content.Refused } { sys.missing() }
-pub fn Database.folder_presentation(database: Database, token: [u8]) -> Option<view Presentation> from { database, token } fails { content.Refused } { sys.missing() }
-pub fn Database.name(database: Database, kind: u8, token: [u8]) -> Option<view content.military.doctrines.names.Name> from { database, token } fails { content.Refused } { sys.missing() }
-pub fn Database.folder_exact(database: Database, token: [u8]) -> Option<view Folder> from { database, token } fails { content.Refused } { sys.missing() }
-pub fn Database.folder(database: Database, token: [u8]) -> Option<view Folder> from { database, token } fails { content.Refused } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Folder }
+
+/// `equipment` is the equipment of the same content.
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database.default()
+    for path in layers.directory_files("common/doctrines/folders", ".txt")? {
+        let bytes = layers.read(path)?
+        database.add_folders(layers.words(), bytes, content.politics.shown(path), names)
+    }
+    content.military.doctrines.names.read(layers, names, mut database)?
+    match (try content.military.technology.descriptions.Catalog.read(layers, names, equipment)) {
+        .Ok(catalog) => {
+            for note in catalog.notes { database.notes.push(note.clone()) }
+            database.technologies = .Some(catalog)
+        }
+        .Err(failure) => database.notes.push("Technology description catalogue unavailable: ${failure.why}")
+    }
+    database
+}
+
+priv fn Database.add_folders(mut database: Database, words: content.script.Vocabulary, bytes: [u8], source: str, names: content.script.key_names.KeyNames) {
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(.File), .Some(names), { node, field =>
+        match node {
+            .File => .Object(Node.Folder)
+            .Folder => match field.word() {
+                "name" => content.script.effect_keys.bound_localization_shape<Node>(field)
+                "allowed" => .Trigger
+                "sound" | "ledger" | "ledger_gfx" | "tab_gfx" | "color_frame" => .One
+                _ => .Skip
+            }
+        }
+    })
+    for misread in read.misreads { database.notes.push("$source: ${misread.text()}") }
+    if read.unsettled is .Some(cause) { database.unread = .Some("$source: unread doctrine folders: ${cause.text()}") }
+    for at in 0..read.items.len() { database.add_folder(read.items[at], source, blockers(read.item_misreads[at], read.unattributed_misreads)) }
+}
+/// The misreadings after which the folder's name is not sure.
+priv fn blockers(own: [content.script.native.Misread], unattributed: [content.script.native.Misread]) -> Vec<str> {
+    let reasons: Vec<str> = []
+    for misread in own { if misread.kind is .Unsupported | .Unsettled | .Refused { reasons.push(misread.text()) } }
+    for misread in unattributed { if misread.kind is .Unsupported | .Unsettled | .Refused { reasons.push(misread.text()) } }
+    reasons
+}
+priv fn Database.add_folder(mut database: Database, item: content.parser.Item, source: str, blockers: Vec<str>) {
+    let key = content.politics.key_of(item)
+    let identity = content.parser.Token.c_str(key)
+    let .Name(token) = identity.clone() else {
+        database.unread = .Some("$source: doctrine folder token cannot be represented")
+        return
+    }
+    if !database.folder_presentations.contains(identity) { database.folder_order.push(identity.clone()) }
+    let presentation = database.folder_presentations.get_cloned(identity) ?? Presentation { token: content.parser.c_string(key).to_vec(), icon: [], folder: .None }
+    let folder = database.entries.get_cloned(token) ?? Folder.default()
+    for field in content.politics.entries(item.value) {
+        if field.keyword_is("tab_gfx") && field.value.read_string() is .Some(icon) { presentation.icon = icon }
+        if field.keyword_is("name") {
+            if field.value.scalar() is .Some(value) {
+                folder.name = content.parser.c_string(value).to_vec()
+                let plain = content.script.localization_binding.FormattedLocalization.parse(folder.name) is .Key(_)
+                folder.refused = if plain { .None } else { .Some("$source: doctrine folder ${content.politics.shown(key)} formatted name is not ported") }
+            } else {
+                folder.refused = .Some("$source: doctrine folder ${content.politics.shown(key)} bound name requires a description formatter")
+            }
+        }
+    }
+    if blockers.len() > 0 { folder.refused = .Some("$source: ${std.text.join(blockers, "; ")}") }
+    database.folder_presentations.insert(identity, presentation)
+    database.entries.insert(token, folder)
+}
+
+priv fn Database.settled(database: Database) fails { content.Refused } { if database.unread is .Some(why) { fail content.Refused { why: why.clone() } } }
+/// `kind`: 0 a grand doctrine, 1 a subdoctrine, otherwise a track.
+pub fn Database.presentation(database: Database, kind: u8, token: [u8]) -> Option<view Presentation> from { database } fails { content.Refused } {
+    database.settled()?
+    let token = content.parser.Token.c_str(token)
+    match kind {
+        0 => database.grand_presentations.get_view(token)
+        1 => database.sub_presentations.get_view(token)
+        _ => database.track_presentations.get_view(token)
+    }
+}
+pub fn Database.folder_presentation(database: Database, token: [u8]) -> Option<view Presentation> from { database } fails { content.Refused } {
+    database.settled()?
+    database.folder_presentations.get_view(content.parser.Token.c_str(token))
+}
+/// `kind` as in `presentation`.
+pub fn Database.name(database: Database, kind: u8, token: [u8]) -> Option<view content.military.doctrines.names.Name> from { database } fails { content.Refused } {
+    database.settled()?
+    let token = content.parser.Token.c_str(token)
+    let name = match kind { 0 => database.grand.get_view(token), 1 => database.sub.get_view(token), _ => database.tracks.get_view(token) }
+    if name is .Some(name) && name.refusal is .Some(why) { fail content.Refused { why: why.clone() } }
+    name
+}
+pub fn Database.folder_exact(database: Database, token: [u8]) -> Option<view Folder> from { database } fails { content.Refused } { database.lookup(content.parser.lower(content.parser.c_string(token)), false)? }
+/// The folder of this name, or of the name without `_doctrine` at its end.
+pub fn Database.folder(database: Database, token: [u8]) -> Option<view Folder> from { database } fails { content.Refused } {
+    let token = content.parser.c_string(token)
+    database.lookup(content.parser.lower(token), std.bytes.ends_with(token, "_doctrine"))?
+}
+priv fn Database.lookup(database: Database, name: Vec<u8>, without_ending: bool) -> Option<view Folder> from { database } fails { content.Refused } {
+    database.settled()?
+    let known = if without_ending && !database.entries.contains(name) { name[..name.len() - "_doctrine".len()].to_vec() } else { name.clone() }
+    let folder = database.entries.get_view(known)
+    if folder is .Some(folder) && folder.refused is .Some(why) { fail content.Refused { why: why.clone() } }
+    folder
+}

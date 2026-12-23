@@ -1,0 +1,132 @@
+/// How the blocks of units are read in the files of units and of technologies.
+namespace content.military.technology.units
+
+/// The names, in small letters, that decide how a unit's block is read.
+@derive(Eq, Default)
+pub struct Registry {
+    pub units: std.BTreeSet<Vec<u8>>
+    pub categories: std.BTreeSet<Vec<u8>>
+    pub terrains: std.BTreeSet<Vec<u8>>
+    pub equipment: std.BTreeSet<Vec<u8>>
+}
+@derive(Copy)
+pub enum Node { File, Units, Unit, Parts, Part, Stats, Adjuster, Pool, Battalion, Modules, ModuleAmounts, Modifier(content.script.modifiers.Node) }
+
+/// What the names of the content already say.
+pub fn Registry.from_names(names: content.script.key_names.KeyNames) -> Registry {
+    let registry = Registry { units: std.BTreeSet.new(), categories: std.BTreeSet.new(), terrains: names.effects.terrains.clone(), equipment: names.effects.equipment.clone() }
+    if names.sub_units is .Some(sub_units) {
+        for name in sub_units.registered() { let _ = registry.units.insert(content.parser.lower(name)) }
+        registry.categories = sub_units.categories().to_owned()
+    }
+    registry
+}
+/// Whether the word, in small letters, is a unit's or that of a category of units.
+pub fn Registry.names_unit(registry: Registry, word: str) -> bool {
+    let word = std.bytes.of_str(word)
+    registry.units.contains(word) || registry.categories.contains(word)
+}
+
+/// The names in the content's files of units.
+pub fn read(layers: content.layers.Layers, equipment: content.names.equipment.Database) -> Registry needs { content.Reading } fails { content.Failure } {
+    equipment.complete()?
+    let registry = Registry { units: std.BTreeSet.new(), categories: std.BTreeSet.new(), terrains: std.BTreeSet.new(), equipment: content.names.equipment.equipment_pool_roster(equipment) }
+    for kind in content.map.terrain.read_definitions(layers)?.categories { let _ = registry.terrains.insert(content.parser.lower(kind.name)) }
+    let paths: Vec<Vec<u8>> = []
+    for folder in ["common/unit_tags", "common/units/critical_parts", "common/units"] { for path in layers.directory_files(folder, ".txt")? { paths.push(path.clone()) } }
+    let parsed = layers.scan_paths(paths, false, { _, bytes => try registry.parse(layers.words(), bytes) })?
+    for at in 0..parsed.len() {
+        match parsed[at] {
+            .Ok(found) => {
+                for unit in found.units { let _ = registry.units.insert(unit.clone()) }
+                for category in found.categories { let _ = registry.categories.insert(category.clone()) }
+            }
+            .Err(failure) => fail content.Failure.content("${content.politics.shown(paths[at])}: ${failure.why}")
+        }
+    }
+    registry
+}
+priv struct FileNames { units: Vec<Vec<u8>>, categories: Vec<Vec<u8>> }
+priv fn Registry.parse(registry: Registry, words: content.script.Vocabulary, bytes: [u8]) -> FileNames fails { content.Failure } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let refused: Vec<str> = []
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(.File), .None, { node, field => registry.shape(words, node, field, mut undecided, mut refused) })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("technology unit registry: ${cause.text()}") }
+    if undecided.len() > 0 { fail content.Failure.content("technology unit registry: ${undecided[0].text()}") }
+    if refused.len() > 0 { fail content.Failure.content(refused[0].clone()) }
+    let found = FileNames { units: [], categories: [] }
+    for root in read.items {
+        if root.keyword_is("sub_units") {
+            for unit in content.politics.entries(root.value) {
+                let key = content.politics.key_of(unit)
+                if unit.key is .Some(_) { found.units.push(content.parser.lower(content.parser.c_string(key))) }
+                for field in content.politics.entries(unit.value) {
+                    if field.keyword_is("type") && field.value.items() is .Some(types) && types.len() == 0 { fail content.Failure.content("subunit ${content.politics.shown(key)}: unsupported empty type list") }
+                }
+            }
+        } else if root.keyword_is("sub_unit_categories") {
+            for item in content.politics.entries(root.value) {
+                let .Some(name) = item.value.read_string() else { fail content.Failure.content("subunit category is not scalar") }
+                found.categories.push(content.parser.lower(name))
+            }
+        }
+    }
+    found
+}
+
+priv fn scalar(field: content.script.native.Field, mut refused: Vec<str>) -> content.script.native.Shape<Node> {
+    if field.skips_block() { refused.push("unit field ${content.politics.shown(field.key.text)}: unsupported block-valued scalar/stat") }
+    .One
+}
+/// How a field of a unit's block is read. What cannot be decided goes into `undecided`, what the port does not read
+/// into `refused`.
+pub fn Registry.shape(registry: Registry, words: content.script.Vocabulary, node: Node, field: content.script.native.Field, mut undecided: Vec<content.script.modifiers.Undecided>, mut refused: Vec<str>) -> content.script.native.Shape<Node> {
+    let key = field.word()
+    match node {
+        .File => match key {
+            "sub_units" => .Object(Node.Units)
+            "critical_parts" => .Object(Node.Parts)
+            "sub_unit_categories" => .RawList
+            "sub_unit_modifiers" => .List
+            _ => .Skip
+        }
+        .Units => .Object(Node.Unit)
+        .Parts => .Object(Node.Part)
+        .Unit => match key {
+            "type" => if field.opens() { .RawList } else { .Current }
+            "categories" | "essential" | "allowed_battalion_groups" => .RawList
+            "required_dlc" | "enable_ability" | "critical_parts" => .List
+            "need_equipment_modules" => .Object(Node.Modules)
+            "deployed_leader_modifiers" => .Object(Node.Modifier(.Modifier))
+            _ => registry.stat(words, field, false, mut refused)
+        }
+        .Part => match key {
+            "modifier" => .Object(Node.Modifier(.Modifier))
+            "stat_penalties" => .Object(Node.Modifier(.EquipmentBonus))
+            "icon" | "frame" | "chance" | "str_damage" | "org_damage" | "str_damage_multiplier" | "org_damage_multiplier" | "damage_instance_per_added_module" | "base_damage_instance" | "max_damage_instance" => .One
+            _ => .Skip
+        }
+        .Modules => if key == "any" { .Object(Node.ModuleAmounts) } else { scalar(field, mut refused) }
+        .ModuleAmounts => scalar(field, mut refused)
+        .Stats => registry.stat(words, field, true, mut refused)
+        .Adjuster => if key is "attack" | "defence" | "movement" { .One } else { .Skip }
+        .Pool => content.script.unit_stats.equipment_pool_shape(field, .Some(content.script.unit_stats.Roster { names: registry.equipment, gap: .None }))
+        .Battalion => scalar(field, mut refused)
+        .Modifier(own) => content.script.modifiers.shape(own, field, { _ => .None }, mut undecided).map({ own => Node.Modifier(own) })
+    }
+}
+/// `bonus`: a block of changes, in which the game passes over what is no stat.
+priv fn Registry.stat(registry: Registry, words: content.script.Vocabulary, field: content.script.native.Field, bonus: bool, mut refused: Vec<str>) -> content.script.native.Shape<Node> {
+    match content.script.unit_stats.stat_key(words, field.keyword() ?? [], registry.terrains) {
+        .Scalar => .One
+        .Transport => {
+            if field.skips_block() { refused.push("unit transport: unsupported block-valued equipment lookup") }
+            .Current
+        }
+        .Adjuster => .Object(Node.Adjuster)
+        .Pool => .Object(Node.Pool)
+        .Battalion => .Object(Node.Battalion)
+        .Unknown => if bonus { .Skip } else { scalar(field, mut refused) }
+        .Withheld(why) => .Unsettled(why)
+    }
+}

@@ -1,0 +1,272 @@
+/// Under which name the research screen shows a technology, and which technologies allow a piece of equipment.
+namespace content.military.technology
+
+/// Whether all conditions hold, or why nobody knows.
+pub fn EquipmentName.admitted(equipment: EquipmentName, evaluate: ([content.parser.Item]) -> Result<bool, content.Refused>) -> bool fails { content.Refused } {
+    for limit in equipment.limits {
+        match evaluate(limit) {
+            .Ok(holds) => { if !holds { return false } }
+            .Err(refused) => fail content.Refused { why: limit_unknown(equipment.name, refused.why) }
+        }
+    }
+    true
+}
+priv fn limit_unknown(name: str, why: str) -> str { "enable_equipments limit for $name at content load: $why" }
+
+/// A piece of equipment that the technology may show. `waits` are the conditions nobody could decide.
+priv struct Entry { folded: str, spelling: str, waits: std.BTreeSet<u64> }
+/// The entries of one name, by their numbers.
+priv struct Named { places: Vec<u64>, first: Vec<u64>, absent: bool }
+
+/// The text key of its name: that of its only child, otherwise its own.
+pub fn PresentationName.name(own: PresentationName, evaluate: ([content.parser.Item]) -> Result<bool, content.Refused>, resolve: (str) -> Result<Option<str>, content.Refused>) -> str fails { content.Refused } {
+    let children = own.children(evaluate, resolve)?
+    if children.len() == 1 { children[0].clone() } else { own.template.clone() }
+}
+/// The equipment that the game shows as the technology's own, as `resolve` names it. Conditions that nobody can
+/// decide are let pass as long as every outcome shows the same; otherwise the first of them is the refusal.
+pub fn PresentationName.children(own: PresentationName, evaluate: ([content.parser.Item]) -> Result<bool, content.Refused>, resolve: (str) -> Result<Option<str>, content.Refused>) -> Vec<str> fails { content.Refused } {
+    if own.force_small { return [] }
+    let undecided: Vec<str> = []
+    let entries = own.entries(evaluate, mut undecided)
+    let names = named(entries)
+    let swaps = swapped(entries, names)
+    let resolved: std.BTreeMap<str, Option<str>> = std.BTreeMap.new()
+    let settled = swaps.is_empty()
+    for name in names {
+        if name.absent { settled = false }
+        for at in name.first { if entries[at].spelling != entries[name.first[0]].spelling { settled = false } }
+    }
+    let shown: Vec<Option<str>> = []
+    if !settled {
+        let variables: std.BTreeSet<u64> = std.BTreeSet.new()
+        for entry in entries { for variable in entry.waits.to_vec_cloned() { let _ = variables.insert(variable) } }
+        if variables.len() == 1 {
+            let without = outcome(entries, false, resolve, mut resolved)?
+            let with = outcome(entries, true, resolve, mut resolved)?
+            if without == with { return with }
+            fail content.Refused { why: undecided[variables.to_vec_cloned()[0]].clone() }
+        }
+        for name in names {
+            let values: Vec<Option<str>> = []
+            if name.absent { values.push(.None) }
+            for at in name.first {
+                let value = lookup(entries[at].spelling, resolve, mut resolved)?
+                if !values.contains(value) { values.push(value) }
+            }
+            if values.len() > 1 { fail content.Refused { why: first_wait(entries, name.places, undecided) } }
+            shown.push(if values.is_empty() { .None } else { values[0].clone() })
+        }
+        for swap in swaps {
+            if shown[swap.0] is .Some(_) && shown[swap.1] is .Some(_) && shown[swap.0] != shown[swap.1] {
+                let places = names[swap.0].places.clone()
+                for at in names[swap.1].places { places.push(at) }
+                fail content.Refused { why: first_wait(entries, places, undecided) }
+            }
+        }
+    }
+    let children: Vec<str> = []
+    // In the order in which each name stands for sure for the first time.
+    for at in 0..entries.len() {
+        for own in 0..names.len() {
+            if first_certain(entries, names[own].places) != .Some(at) { continue }
+            let value = if settled { answer(resolve(entries[at].spelling))? } else { shown[own].clone() }
+            if value is .Some(child) { children.push(child.clone()) }
+        }
+    }
+    children
+}
+priv fn answer(move value: Result<Option<str>, content.Refused>) -> Option<str> fails { content.Refused } { match move value { .Ok(value) => value, .Err(refused) => fail refused } }
+/// Each condition is asked once.
+priv fn PresentationName.entries(own: PresentationName, evaluate: ([content.parser.Item]) -> Result<bool, content.Refused>, mut undecided: Vec<str>) -> Vec<Entry> {
+    let decided: Vec<(Vec<content.parser.Item>, Result<bool, u64>)> = []
+    let entries: Vec<Entry> = []
+    for candidate in own.equipment {
+        let waits: std.BTreeSet<u64> = std.BTreeSet.new()
+        let admitted = true
+        for limit in candidate.limits {
+            let known: Option<Result<bool, u64>> = .None
+            for one in decided { if known is .None && one.0 == limit { known = .Some(one.1.clone()) } }
+            let verdict: Result<bool, u64> = match known {
+                .Some(known) => known
+                .None => {
+                    let asked: Result<bool, u64> = match evaluate(limit) {
+                        .Ok(holds) => .Ok(holds)
+                        .Err(refused) => {
+                            undecided.push(limit_unknown(candidate.name, refused.why))
+                            .Err(undecided.len() - 1)
+                        }
+                    }
+                    decided.push((limit.clone(), asked.clone()))
+                    asked
+                }
+            }
+            match verdict {
+                .Ok(holds) => { if !holds { admitted = false } }
+                .Err(variable) => { let _ = waits.insert(variable) }
+            }
+            if !admitted { break }
+        }
+        if admitted { entries.push(Entry { folded: std.text.ascii_lower_str(candidate.name), spelling: candidate.name.clone(), waits }) }
+    }
+    entries
+}
+/// The entries by name, in the order in which the names come.
+priv fn named(entries: [Entry]) -> Vec<Named> {
+    let names: Vec<Named> = []
+    let place: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for at in 0..entries.len() {
+        if place.get_cloned(entries[at].folded) is .Some(own) {
+            names[own].places.push(at)
+        } else {
+            place.insert(entries[at].folded.clone(), names.len())
+            names.push(Named { places: [at], first: [], absent: false })
+        }
+    }
+    for name in mut names {
+        let first: Vec<u64> = []
+        let absent = true
+        for index in 0..name.places.len() {
+            let at = name.places[index]
+            if entries[at].waits.is_empty() { absent = false }
+            let hidden = false
+            for earlier in name.places[..index] { if within(entries[earlier].waits, entries[at].waits) { hidden = true } }
+            if !hidden { first.push(at) }
+        }
+        name.first = first
+        name.absent = absent
+    }
+    names
+}
+priv fn within(part: std.BTreeSet<u64>, whole: std.BTreeSet<u64>) -> bool {
+    for variable in part.to_vec_cloned() { if !whole.contains(variable) { return false } }
+    true
+}
+/// Pairs of names of which either may come first.
+priv fn swapped(entries: [Entry], names: [Named]) -> Vec<(u64, u64)> {
+    let swaps: Vec<(u64, u64)> = []
+    for a in 0..names.len() {
+        for b in a + 1..names.len() { if can_precede(entries, names[a].places, names[b].places) && can_precede(entries, names[b].places, names[a].places) { swaps.push((a, b)) } }
+    }
+    swaps
+}
+priv fn can_precede(entries: [Entry], later: [u64], first: [u64]) -> bool {
+    for at in later {
+        let free = true
+        for earlier in first { if earlier < at && within(entries[earlier].waits, entries[at].waits) { free = false } }
+        if free { return true }
+    }
+    false
+}
+/// What is shown if every open condition holds, or none does.
+priv fn outcome(entries: [Entry], holds: bool, resolve: (str) -> Result<Option<str>, content.Refused>, mut resolved: std.BTreeMap<str, Option<str>>) -> Vec<str> fails { content.Refused } {
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let shown: Vec<str> = []
+    for entry in entries {
+        if !holds && !entry.waits.is_empty() || !seen.insert(entry.folded.clone()) { continue }
+        if lookup(entry.spelling, resolve, mut resolved)? is .Some(value) { shown.push(value) }
+    }
+    shown
+}
+/// Each spelling is asked once.
+priv fn lookup(spelling: str, resolve: (str) -> Result<Option<str>, content.Refused>, mut resolved: std.BTreeMap<str, Option<str>>) -> Option<str> fails { content.Refused } {
+    if resolved.get_cloned(spelling) is .Some(known) { return known }
+    let value = answer(resolve(spelling))?
+    resolved.insert(spelling.clone(), value.clone())
+    value
+}
+priv fn first_certain(entries: [Entry], places: [u64]) -> Option<u64> {
+    for at in places { if entries[at].waits.is_empty() { return .Some(at) } }
+    .None
+}
+/// The reason of the condition that was asked first.
+priv fn first_wait(entries: [Entry], places: [u64], undecided: [str]) -> str {
+    let least: Option<u64> = .None
+    for at in places {
+        for variable in entries[at].waits.to_vec_cloned() { if least is .Some(known) && known <= variable { () } else { least = .Some(variable) } }
+    }
+    if least is .Some(variable) { undecided[variable].clone() } else { "" }
+}
+
+/// Which technologies allow which equipment. `evaluate` decides a condition or says why it cannot. `equipment` is the
+/// equipment of the same content.
+pub fn read_enablers(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, evaluate: ([content.parser.Item]) -> Result<bool, content.Refused>) -> Enablers needs { content.Reading } fails { content.Failure } {
+    let enablers = Enablers.default()
+    let paths = layers.directory_files("common/technologies", ".txt")?
+    if paths.is_empty() { return enablers }
+    let registry = content.military.technology.units.read(layers, equipment) catch { failure => {
+        if failure.cause == .Stopped { fail failure }
+        enablers.unverified.push("native technology unit registry unavailable: ${failure.why}")
+        return enablers
+    } }
+    let parsed = std.tasks.par_map(paths) { path => try read_definitions(layers, path, registry, names) }
+    let at: u64 = 0
+    for file in move parsed {
+        let shown = content.politics.shown(paths[at])
+        at += 1
+        match move file {
+            .Ok(file) => match file.definitions {
+                .Ok(found) => { for definition in found.0 { enablers.add(shown, definition, evaluate) } }
+                .Err(error) => enablers.unverified.push("$shown: ${error.why}")
+            }
+            .Err(failure) => {
+                if failure.cause == .Stopped { fail failure }
+                enablers.unverified.push("$shown: ${failure.why}")
+            }
+        }
+    }
+    enablers
+}
+priv fn Enablers.add(mut enablers: Enablers, source: str, definition: Template, evaluate: ([content.parser.Item]) -> Result<bool, content.Refused>) {
+    // What it allows for sure, first without a condition, then under one that holds.
+    let certain: Vec<str> = []
+    // What it may allow, and whether it may allow anything.
+    let open: Vec<str> = []
+    let any = false
+    for own in definition.enablers {
+        if own.unresolved {
+            if own.candidate.limits.is_empty() || (try own.candidate.admitted(evaluate)) != .Ok(false) { any = true }
+        } else if own.candidate.limits.is_empty() {
+            certain.push(own.candidate.name.clone())
+        }
+    }
+    for own in definition.enablers {
+        if own.unresolved || own.candidate.limits.is_empty() { continue }
+        match (try own.candidate.admitted(evaluate)) {
+            .Ok(holds) => { if holds { certain.push(own.candidate.name.clone()) } }
+            .Err(_) => open.push(own.candidate.name.clone())
+        }
+    }
+    let known: std.BTreeSet<str> = std.BTreeSet.new()
+    for name in certain {
+        let key = content.parser.fold_token(name)
+        if known.insert(key.clone()) {
+            let list = enablers.plain.get_cloned(key) ?? []
+            list.push(Enabler { id: definition.token.clone(), parent: definition.parent.clone() })
+            enablers.plain.insert(key, list)
+        }
+    }
+    let unknown = any
+    for name in open {
+        let key = content.parser.fold_token(name)
+        if !known.contains(key) {
+            let ids = enablers.uncertain.get_cloned(key) ?? std.BTreeSet.new()
+            let _ = ids.insert(definition.token.clone())
+            enablers.uncertain.insert(key, ids)
+            unknown = true
+        }
+    }
+    if any { enablers.any.push((definition.token.clone(), known)) }
+    if unknown { enablers.refused.push("$source: ${definition.token}") }
+}
+/// The one technology that allows the equipment; none if several do.
+pub fn Enablers.single(enablers: Enablers, key: str) -> Option<Enabler> fails { content.Refused } {
+    let key = content.parser.fold_token(key)
+    let plain = enablers.plain.get_cloned(key) ?? []
+    if plain.len() > 1 { return .None }
+    if enablers.unverified.len() > 0 { fail content.Refused { why: "technology enablers for $key are withheld because native technology reading failed: ${std.text.join(enablers.unverified, "; ")}" } }
+    let uncertain: Vec<str> = if enablers.uncertain.get_cloned(key) is .Some(ids) { ids.to_vec_cloned() } else { [] }
+    for any in enablers.any { if !any.1.contains(key) { uncertain.push(any.0.clone()) } }
+    if uncertain.len() > 0 { fail content.Refused { why: "technology ${std.text.join(uncertain, ", ")} may enable $key through a script, which is not supported" } }
+    if plain.is_empty() { .None } else { .Some(plain[0].clone()) }
+}
