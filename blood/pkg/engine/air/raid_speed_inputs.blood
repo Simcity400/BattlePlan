@@ -91,7 +91,7 @@ priv fn speed_row<A: engine.equipment.StatWitness>(live: RaidSpeedInputsRaid, co
     if army is .Some(address) {
         let unit: engine.memory.Object<engine.army.Unit> = engine.memory.Object { address }
         let stats = unit.expect(engine.army.Unit.STAT_BLOCK, NO_SPEED)?
-        row.army_max_speed = .Some(need(engine.memory.read<i64>(stats.wrapping_add(behind_strength(engine.army.SubUnitDefinition.MAXIMUM_SPEED).offset)), NO_SPEED)?)
+        row.army_max_speed = .Some(need(engine.memory.read<i64>(stats.wrapping_add(engine.army.SubUnitDefinition.MAXIMUM_SPEED.now().offset)), NO_SPEED)?)
     }
     row.transport_start = speeds.len()
     push_transports(raid.address_of(RaidInstance.EQUIPMENT), mut speeds, witness)?
