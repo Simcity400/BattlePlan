@@ -11,7 +11,6 @@ priv const HEAP: u64 = 0x300000
 priv const STRING_OBJECT: u64 = 32
 
 /// The functions that the builder calls, and where a row and its fields lie.
-@derive(Copy)
 priv struct RuleLayout {
     construct: u32 = 0
     copy: u32 = 0
@@ -198,9 +197,8 @@ priv struct Rules {
     has_called: bool
 }
 priv fn rules_with(layout: RuleLayout) -> Rules {
-    let run = Rules { layout, registers: exe.machine.Registers.new(), vectors: exe.machine.Vectors.new(), memory: exe.machine.Memory.new(), strings: [], rows: std.BTreeMap.new(), next_heap: HEAP, has_called: false }
-    let _ = try run.registers.set(.RSP, STACK)
-    let _ = try run.registers.set(.RBP, FRAME)
+    let run = Rules { layout: layout.clone(), registers: exe.machine.Registers.new(), vectors: exe.machine.Vectors.new(), memory: exe.machine.Memory.new(), strings: [], rows: std.BTreeMap.new(), next_heap: HEAP, has_called: false }
+    assert (try run.registers.set(.RSP, STACK)).is_ok() && (try run.registers.set(.RBP, FRAME)).is_ok()
     run
 }
 @overflow(wrap)
@@ -309,7 +307,7 @@ priv fn rule_sum(program: exe.program.Program, mut run: Rules, i: x86.Instructio
     } else if i.op0_kind() == .Memory {
         let address = run.registers.address(i) ?? fail invalid("rules: an update's address is unknown")
         if (try rule_number(program, run, address, width)) is .Ok(value) && by is .Some(by) {
-            let sum = exe.machine.Chunk.of_number(if is_difference { value - by } else { value + by }, 8)
+            let sum = exe.machine.Chunk.from_number(if is_difference { value - by } else { value + by }, 8)
             store(program, mut run, address, sum.bytes[..width])?
         } else { forget(program, mut run, address, width)? }
     } else { fail invalid("rules: unsupported arithmetic destination") }
@@ -333,7 +331,7 @@ priv fn build_rule(program: exe.program.Program, mut run: Rules, i: x86.Instruct
         if i.op0_register() == .RBP { return }
         if run.registers.address(i) is .Some(address) { set(mut run.registers, i.op0_register(), address)? } else { run.registers.remove(i.op0_register()) }
     } else if mnemonic == .Xor && clears { set(mut run.registers, i.op0_register(), 0)? }
-    else if mnemonic == .Xorps && clears { run.vectors.set(i.op0_register(), exe.machine.Chunk.of_number(0, 16)) }
+    else if mnemonic == .Xorps && clears { run.vectors.set(i.op0_register(), exe.machine.Chunk.from_number(0, 16)) }
     else if mnemonic == .Call {
         if !(i.op0_kind() is .NearBranch64 | .NearBranch32) { fail invalid("rules: indirect construction call") }
         let target = program.rva_of(i.near_branch_target())?

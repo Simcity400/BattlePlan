@@ -23,7 +23,7 @@ priv fn run(arguments: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, st
         for path in arguments[3..] { std.sys.Stdio.write_out(sites(std.sys.Fs.read(path)?, keys, plan)?)? }
     } else if arguments.len() == 3 && arguments[0] == "tables" {
         let plan = hexadecimal_rows(arguments[1])?
-        let installed = exe.tables.Tables.of_game(arguments[2])?
+        let installed = exe.tables.Tables.from_game(arguments[2])?
         let documentation: Result<str, str> = if (try installed.tables.variables.get_view()) is .Err(withheld) { .Err(withheld.reason.clone()) } else { .Ok(exe.variables.documentation(arguments[2])?) }
         std.sys.Stdio.write_out(tables(plan, std.sys.Fs.read(std.path.join(arguments[2], "hoi4.exe"))?, documentation)?)?
     } else if arguments.len() == 2 && arguments[0] == "pin" { std.sys.Stdio.write_out(pin(std.sys.Fs.read(arguments[1])?)?)? }

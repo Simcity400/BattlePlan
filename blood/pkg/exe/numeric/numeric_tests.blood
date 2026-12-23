@@ -75,7 +75,7 @@ priv fn registering(ordinals: [u32]) -> exe.program.Program needs { std.tasks.Ta
         image.function(code)
         image.words(TEXTS + index * 0x20, "synthetic_property_$i")
         image.pointer(descriptor, TEXTS + index * 0x20)
-        image.put_u64(descriptor + 8, ordinals[i].to_u64())
+        image.put_u64_le(descriptor + 8, ordinals[i].to_u64())
     }
     initializer.ret()
     image.function(initializer)
@@ -115,11 +115,11 @@ test "a callback's name is followed by its class" {
         let program = callbacks(true)?
         let tables: Vec<u32> = [TABLES, TABLES + 0x40]
         let (start, end) = program.function_at(CALLBACK_CODE)?
-        let found: Vec<NumericProperty> = []
+        let found: Vec<Property> = []
         decode_callbacks(program, start, end, tables, mut found)?
         assert found.len() == 2 && found[1].name == "synthetic_callback_1"
         assert found[1].identity == .Callback { vtable_rva: TABLES + 0x40, value_reader_rva: READER, input_reader_rva: READER }
-        let none: Vec<NumericProperty> = []
+        let none: Vec<Property> = []
         let refused = try decode_callbacks(program, start, end, tables.view_of()[..1], mut none)
         assert (if refused is .Err(refusal) { refusal.why.contains("not one callback type") } else { false })
         let unnamed = try decode_callbacks(callbacks(false)?, start, end - 7, tables, mut none)

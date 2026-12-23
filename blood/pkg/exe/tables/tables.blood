@@ -17,11 +17,11 @@ pub struct Tables {
     pub version: exe.Part<str>
     pub keywords: exe.Part<exe.keywords.KeywordTables>
     pub registries: exe.Part<exe.registries.RegistryTables>
-    pub auxiliary: exe.Part<exe.auxiliary.AuxiliaryTables>
+    pub auxiliary: exe.Part<exe.auxiliary.Tables>
     pub variables: exe.Part<exe.variables.VariableTables>
-    pub numeric: exe.Part<exe.numeric.NumericTables>
+    pub numeric: exe.Part<exe.numeric.Tables>
     pub commands: exe.Part<exe.commands.CommandTables>
-    pub folding: exe.Part<exe.folding.FoldingTable>
+    pub folding: exe.Part<exe.folding.Table>
     pub cursors: exe.Part<exe.cursors.CursorTable>
 }
 
@@ -60,14 +60,14 @@ priv fn variables_of(documentation: Result<str, str>, identity: exe.build.Identi
 priv fn decode_program(program: exe.program.Program, identity: exe.build.Identity, move variables: exe.Part<exe.variables.VariableTables>) -> Tables needs { std.tasks.Tasks } {
     let (commands, numeric, folding, cursors, version, keywords) = all {
         try exe.commands.CommandTables.decode(program)
-        try exe.numeric.NumericTables.decode(program)
-        try exe.folding.FoldingTable.decode(program)
+        try exe.numeric.Tables.decode(program)
+        try exe.folding.Table.decode(program)
         try exe.cursors.CursorTable.decode(program, identity)
         try version_of(program)
         try exe.keywords.KeywordTables.decode(program, identity)
     }
     let registries: exe.Part<exe.registries.RegistryTables> = missing(REGISTRIES, "")
-    let auxiliary: exe.Part<exe.auxiliary.AuxiliaryTables> = missing(AUXILIARY, "")
+    let auxiliary: exe.Part<exe.auxiliary.Tables> = missing(AUXILIARY, "")
     match keywords {
         .Err(refusal) => {
             let withheld = exe.Withheld { part: KEYWORDS, reason: refusal.why.clone() }
@@ -75,7 +75,7 @@ priv fn decode_program(program: exe.program.Program, identity: exe.build.Identit
             auxiliary = exe.Part.without(withheld.for_part(AUXILIARY))
         }
         .Ok(words) => {
-            let (found, others) = all { try registries_of(program, words, identity), exe.auxiliary.AuxiliaryTables.decode(program, words, identity) }
+            let (found, others) = all { try registries_of(program, words, identity), exe.auxiliary.Tables.decode(program, words, identity) }
             registries = exe.Part.decoded(REGISTRIES, move found)
             auxiliary = exe.Part.of(move others)
         }
@@ -151,13 +151,12 @@ pub struct Installed {
     /// False if a file was there and could not be read, so that another try may bring more.
     pub read_whole: bool
 }
-pub fn Tables.of_game(game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn Tables.from_game(game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     of_files(std.path.join(game_dir, "hoi4.exe"), game_dir)?
 }
 /// The same for an executable of any name, with its documentation beside it.
-pub fn Tables.of_executable(path: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    let folder = std.path.parent(path) catch { NotFound {} => "" }
-    of_files(path, folder)?
+pub fn Tables.from_executable(path: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    of_files(path, std.path.parent(path) ?? "")?
 }
 priv fn of_files(path: str, game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(path)?

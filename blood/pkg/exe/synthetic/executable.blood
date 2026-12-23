@@ -21,7 +21,7 @@ pub struct Executable {
     priv is_pinned: bool
     priv unproven: Vec<game.values.fixed_tokens.FixedToken>
     priv registries: exe.registries.RegistryTables
-    priv auxiliary: exe.auxiliary.AuxiliaryTables
+    priv auxiliary: exe.auxiliary.Tables
     priv variables: exe.variables.VariableTables
     priv commands: Vec<exe.commands.Kind>
     priv folding: Vec<(u32, u32)>
@@ -40,7 +40,7 @@ pub fn Executable.empty() -> Executable {
         is_pinned: false
         unproven: []
         registries: exe.registries.RegistryTables.empty()
-        auxiliary: exe.auxiliary.AuxiliaryTables.empty()
+        auxiliary: exe.auxiliary.Tables.empty()
         variables: exe.variables.VariableTables.empty()
         commands: []
         folding: []
@@ -141,7 +141,7 @@ priv fn Executable.put_trigger(mut made: Executable, id: u32, scopes: u32, reade
     put_at(mut made.registries.trigger_classes, at, (id, scopes, reader))
     put_at(mut made.registries.trigger_key_readers, at, (id, key_reader))
 }
-priv fn put_at<T>(mut rows: Vec<T>, at: u64, move row: T) { rows.insert(at, move row) catch { NotFound {} => {} } }
+priv fn put_at<T>(mut rows: Vec<T>, at: u64, move row: T) { assert (try rows.insert(at, move row)).is_ok() }
 
 pub fn Executable.effect(move made: Executable, name: str, value_reader: u64, key_reader: u64, class: u64) -> Executable {
     let id = made.id_of(name)
@@ -173,7 +173,7 @@ priv fn Executable.put_effect(mut made: Executable, id: u32, value_reader: u64, 
     put_at(mut made.registries.effect_identities, at, (id, class_name.clone(), class))
 }
 
-pub fn Executable.auxiliary(move made: Executable, change: (mut exe.auxiliary.AuxiliaryTables) -> ()) -> Executable {
+pub fn Executable.auxiliary(move made: Executable, change: (mut exe.auxiliary.Tables) -> ()) -> Executable {
     change(mut made.auxiliary)
     made
 }
@@ -212,7 +212,7 @@ pub fn Executable.build(move made: Executable) -> exe.tables.Tables {
         registries: exe.Part.of(move registries)
         auxiliary: exe.Part.of(move auxiliary)
         variables: exe.Part.of(move variables)
-        numeric: exe.Part.of(exe.numeric.NumericTables { properties: [] })
+        numeric: exe.Part.of(exe.numeric.Tables { properties: [] })
         commands: exe.Part.of(exe.commands.CommandTables { kinds: move commands, objects: [] })
         folding: exe.Part.of(folding_of(folding))
         cursors: exe.Part.of(exe.cursors.CursorTable.from_slots(move cursors, []))
@@ -239,8 +239,8 @@ pub fn Executable.build(move made: Executable) -> exe.tables.Tables {
     tables
 }
 /// The pairs must be letters that the game's own table could hold.
-priv fn folding_of(pairs: [(u32, u32)]) -> exe.folding.FoldingTable {
-    if (try exe.folding.FoldingTable.from_pairs(pairs)) is .Ok(table) { return table }
+priv fn folding_of(pairs: [(u32, u32)]) -> exe.folding.Table {
+    if (try exe.folding.Table.from_pairs(pairs)) is .Ok(table) { return table }
     assert false
-    exe.folding.FoldingTable { letters: [] }
+    exe.folding.Table { letters: [] }
 }

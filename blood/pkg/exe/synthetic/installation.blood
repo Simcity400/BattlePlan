@@ -105,7 +105,7 @@ pub fn Installation.build(made: Installation) -> Built needs { std.sys.Env, std.
     for (path, contents) in made.files() {
         assert is_inside(path)
         let full = std.path.join(root, path)
-        std.sys.Fs.make_dir_all(std.path.parent(full) catch { NotFound {} => root.clone() })?
+        std.sys.Fs.make_dir_all(std.path.parent(full) ?? "")?
         std.sys.Fs.write(full, contents)?
     }
     Built { root }
@@ -124,5 +124,5 @@ pub fn Built.cache_dir(built: Built) -> str { std.path.join(built.root, "cache")
 /// A folder that cannot be removed stays; it is one for temporary files.
 pub fn Built.remove(move built: Built) needs { std.sys.Fs } {
     let Built { root } = move built
-    let _ = try std.sys.Fs.remove_tree(root)
+    std.sys.Fs.remove_tree(root) ?? ()
 }
