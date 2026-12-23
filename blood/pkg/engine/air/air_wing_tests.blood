@@ -1,0 +1,388 @@
+namespace engine.air
+
+priv const WING_POOLS: u64 = 0x40_0000
+priv const WING_POOL: u64 = 0x41_0000
+priv const WING_LIST: u64 = 0x42_0000
+priv const WING_A: u64 = 0x43_0000
+priv const WING_B: u64 = 0x44_0000
+priv const WING_AREA: u64 = 0x45_0000
+priv const WING_SIZE: u64 = 0xa40
+priv const WING_BASE: u64 = 0xfeed_beef_0000_0041
+
+/// A wing of a pool, with nothing in it.
+priv fn Made.wing(mut made: Made, wing: u64, pool: u64, id: u64) {
+    made.zeros(wing, WING_SIZE)
+    made.table(wing, engine.parts.AirWing.VTABLE_RVA)
+    made.table(wing + engine.parts.AirWing.SECONDARY.offset, engine.parts.AirWing.SECONDARY_VTABLE_RVA)
+    made.u64(wing + engine.parts.AirWing.REFERENCE_TYPE.offset, id)
+    made.u64(wing + engine.parts.AirWing.POOL.offset, pool)
+    made.u64(wing + engine.parts.AirWing.NAME.offset + 24, 15)
+}
+priv fn Made.wing_pool(mut made: Made, pool: u64, base: u64, list: u64, wings: [u64]) {
+    made.zeros(pool, 0x48)
+    made.table(pool, engine.parts.AirWingPool.VTABLE_RVA)
+    made.u64(pool + engine.parts.AirWingPool.AIR_BASE_REFERENCE.offset, base)
+    made.u64(pool + engine.parts.AirWingPool.OWNER.offset, air_at(1))
+    made.list(pool + engine.parts.AirWingPool.WINGS.offset, list, wings.len().to_u32())
+    for i in 0..wings.len() { made.u64(list + i * 8, wings[i]) }
+}
+/// Country 3 lies in slot 1 and has a pool with two wings. The first flies over the region with the highest number.
+fn wing_game() -> Made {
+    let made = Made.new()
+    made.countries(2, 2)
+    made.air_wars(2)
+    made.u32(country_at(1) + engine.country.Country.ID.offset, 3)
+    made.u32(air_at(1) + engine.world.StrategicAir.COUNTRY.offset, 3)
+    made.list(air_at(1) + engine.world.StrategicAir.POOLS.offset, WING_POOLS, 1)
+    made.u64(WING_POOLS, WING_POOL)
+    made.wing_pool(WING_POOL, WING_BASE, WING_LIST, [WING_A, WING_B])
+    for (wing, id) in [(WING_A, std.u64.MAX), (WING_B, 69)] {
+        made.wing(wing, WING_POOL, id)
+        made.i32(wing + engine.parts.AirWing.PLANE_COUNT.offset, std.i32.MIN)
+        made.u32(wing + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.ENABLED_MASK.offset, 0x8000_0800)
+        made.i32(wing + engine.parts.AirWing.COUNTRY_OVERRIDE.offset, std.i32.MIN)
+    }
+    made.u64(WING_A + engine.parts.AirWing.BASE_OVERRIDE.offset, 0xffff_ffff_0000_0041)
+    made.u64(WING_A + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.REGION.offset, WING_AREA)
+    made.zeros(WING_AREA, 0x100)
+    made.table(WING_AREA, engine.world.StrategicRegion.VTABLE_RVA)
+    made.table(WING_AREA + 8, engine.world.StrategicRegion.SECONDARY_VTABLE_RVA)
+    made.u32(WING_AREA + engine.world.StrategicRegion.ID.offset, std.u32.MAX)
+    made
+}
+priv fn wings_of(made: Made) -> Vec<AirWingSource> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let rows: Vec<AirWingSource> = []
+        AirWing.walk(GAME, mut rows)?
+        rows
+    }
+}
+
+/// Everything that a walk with figures says, in its order.
+@derive(Eq)
+priv struct WingCensus { walk: AirWingWalk, rows: Vec<AirWingSource>, seen: Vec<u64>, planes: Vec<(u64, u64, Result<i32, engine.memory.Refused>)>, owners: Vec<(u32, Option<u64>)> }
+priv fn wing_census(made: Made, first: u32, end: u32, is_scored: bool) -> WingCensus {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let rows: Vec<AirWingSource> = []
+        let seen: Vec<u64> = []
+        let planes: Vec<(u64, u64, Result<i32, engine.memory.Refused>)> = []
+        let owners: Vec<(u32, Option<u64>)> = []
+        let walk = AirWing.walk_scored(GAME, first, end, is_scored, mut rows
+            { mut source, _fields => seen.push(source.pointer) }
+            { wing, leaf => planes.push((wing, leaf.id, leaf.planes.clone())) }
+            { slot, entry => owners.push((slot, entry)) })
+        WingCensus { walk, rows, seen, planes, owners }
+    }
+}
+
+test "wings keep their references, signs and the country that they fly for" {
+    let made = wing_game()
+    made.i32(WING_A + engine.parts.AirWing.ELIGIBILITY_COUNTER.offset, std.i32.MIN)
+    made.i32(WING_A + engine.parts.AirWing.ELIGIBILITY_LIMIT, std.i32.MAX)
+    made.u8(WING_A + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.ACTIVE.offset, 1)
+    made.u8(WING_B + engine.parts.AirWing.ELIGIBILITY_VETO.offset, 1)
+    let wings = wings_of(made)?
+    assert wings.len() == 2 && wings[0].pointer == WING_A && wings[0].pool == WING_POOL
+    assert wings[0].row == AirWingRow {
+        id: std.u64.MAX, owner: 3, owner_pointer: country_at(1), owner_slot: 1, country_override: std.i32.MIN
+        air_base: WING_BASE, base_override: 0xffff_ffff_0000_0041, planes: std.i32.MIN
+        mission_mask: 0x8000_0800, mission_region: .Some(std.u32.MAX), region_pointer: WING_AREA, mission_active: 1
+        eligibility_counter: std.i32.MIN, eligibility_limit: std.i32.MAX
+    }
+    let second = wings[1].row
+    assert second.id == 69 && second.pool_ordinal == 1 && second.mission_active == 0 && second.eligibility_veto == 1 && second.mission_region.is_none()
+    // Region 0 is a region. An attached group is asked for only on a tactical mission.
+    made.u32(WING_AREA + engine.world.StrategicRegion.ID.offset, 0)
+    made.u32(WING_A + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.ENABLED_MASK.offset, engine.parts.AirWing.TACTICAL_MISSION)
+    let again = wings_of(made)?
+    assert again[0].row.mission_region == Option.Some(0) && again[0].row.attached_orders_group == Option.Some(0)
+    made.u64(WING_A + engine.parts.AirWing.ATTACHED_ORDERS_GROUP.offset, WING_AREA)
+    assert wings_of(made)?[0].row.attached_orders_group.is_none()
+}
+
+test "a wing or a list that is not sound refuses them all" {
+    for (address, value, words) in [
+        (WING_A, 0u64, "air wing primary vtable mismatch")
+        (WING_A + 0x18, 0, "non-null air wing has null handle")
+        (WING_A + 0x38, 1, "air wing pool differs from roster")
+        (WING_POOL + 0x40, 1, "air wing pool owner differs from roster")
+        (WING_AREA + 8, 0, "air wing mission region secondary vtable mismatch")
+        (GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, 0, "strategic air manager absent")
+    ] {
+        let made = wing_game()
+        made.u64(address, value)
+        assert why(try wings_of(made)) == words
+    }
+    for address in [WING_LIST + 8, WING_POOL + engine.parts.AirWingPool.WINGS.offset + 12, WING_POOL + engine.parts.AirWingPool.OWNER.offset, GAME + 0x9008] {
+        let made = wing_game()
+        made.forget(address)
+        let census = wing_census(made, 0, std.u32.MAX, true)
+        assert census.rows.len() == 0 && census.walk.has_ended && census.walk.rows is .Unavailable(_) && census.walk.rows == census.walk.score
+    }
+    let slots = GAME + 0x9000
+    let manager = GAME + 0x8000 + engine.parts.StrategicAirManager.COUNTRY_AIR.offset
+    let made = wing_game()
+    made.list(manager, slots, 4)
+    made.zeros(slots, 32)
+    made.u64(slots + 24, air_at(1))
+    assert why(try wings_of(made)) == "strategic air owner differs from canonical country slot"
+    made.u64(slots + 24, 0)
+    assert wings_of(made)?.len() == 0
+    made.list(manager, slots, 0)
+    assert why(try wings_of(made)) == "strategic air manager has no country slots"
+}
+
+test "wings are numbered through all pools of a country" {
+    let made = wing_game()
+    let pool: u64 = 0x46_0000
+    let wing: u64 = 0x47_0000
+    made.list(air_at(1) + engine.world.StrategicAir.POOLS.offset, WING_POOLS, 2)
+    made.u64(WING_POOLS, pool)
+    made.u64(WING_POOLS + 8, WING_POOL)
+    made.wing_pool(pool, WING_BASE + 1, 0x48_0000, [wing])
+    made.wing(wing, pool, 5)
+    let found = wings_of(made)?
+    let seen = [(source.row.id, source.row.air_base, source.row.pool_ordinal) for source in found]
+    assert seen == [(5u64, WING_BASE + 1, 0u32), (std.u64.MAX, WING_BASE, 1), (69, WING_BASE, 2)]
+}
+
+test "parts of the slots give together what the whole walk gives" {
+    let made = wing_game()
+    let whole = wing_census(made, 0, std.u32.MAX, true)
+    assert !whole.walk.has_ended && whole.walk.rows == engine.memory.Outcome.Rows(2) && whole.seen == [WING_A, WING_B]
+    assert whole.owners == [(0u32, Option.None), (1, Option.Some(air_at(1)))]
+    let rows: Vec<AirWingSource> = []
+    let owners: Vec<(u32, Option<u64>)> = []
+    for (first, end) in [(0u32, 1u32), (1, 2), (2, std.u32.MAX)] {
+        let part = wing_census(made, first, end, true)
+        assert !part.walk.has_ended
+        for source in part.rows { rows.push(source) }
+        for owner in part.owners { owners.push(owner) }
+    }
+    assert rows == whole.rows && owners == whole.owners
+    // The part that has the damage ends, the others do not hear of it.
+    made.u64(WING_POOL, 0)
+    assert wing_census(made, 1, 2, true).walk == wing_census(made, 0, std.u32.MAX, true).walk
+    assert !wing_census(made, 0, 1, true).walk.has_ended
+    // Without a manager the first part names every slot.
+    made.u64(GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, 0)
+    assert wing_census(made, 0, 1, true).owners == [(0u32, Option<u64>.None), (1, .None)]
+    let later = wing_census(made, 1, std.u32.MAX, true)
+    assert later.walk.has_ended && later.owners.len() == 0
+}
+
+test "the figures of the wings go on when their rows are lost" {
+    let made = wing_game()
+    made.u64(WING_AREA + 8, 0)
+    let census = wing_census(made, 0, std.u32.MAX, true)
+    assert census.walk.rows == engine.memory.Outcome.Unavailable("air wing mission region secondary vtable mismatch") && census.walk.score == engine.memory.Outcome.Rows(2)
+    assert census.planes.len() == 2 && census.planes[1] == (WING_B, 69u64, .Ok(std.i32.MIN))
+    made.forget(WING_A + engine.parts.AirWing.PLANE_COUNT.offset)
+    let again = wing_census(made, 0, std.u32.MAX, true)
+    assert again.planes[0].2 == .Err(engine.memory.Refused { why: "game score air-wing plane count unreadable" }) && again.planes[1].2 == .Ok(std.i32.MIN)
+}
+
+test "nobody's wings count for the score, by the object that the game lists for nobody" {
+    let made = wing_game()
+    let slots = GAME + 0x9000
+    made.u64(slots, air_at(1))
+    made.u64(slots + 8, 0)
+    made.u32(air_at(1) + engine.world.StrategicAir.COUNTRY.offset, 0)
+    let nobody: u64 = 0x48_0000
+    made.u64(GAME + 0x1000, nobody)
+    made.table(nobody, engine.country.Country.VTABLE_RVA)
+    made.u32(nobody + engine.country.Country.ID.offset, 0)
+    let scored = wing_census(made, 0, std.u32.MAX, true)
+    assert scored.rows.len() == 2 && scored.rows[0].row.owner == 0 && scored.rows[0].row.owner_slot == 0 && scored.rows[0].row.owner_pointer == nobody
+    made.u32(nobody + engine.country.Country.ID.offset, 4)
+    assert wing_census(made, 0, std.u32.MAX, true).walk.rows is .Unavailable(_)
+}
+
+test "wings are read together without losing one that is listed twice" {
+    let made = wing_game()
+    let wings: Vec<u64> = []
+    for i in 0..67u64 {
+        // The 64th and the 65th are the same: one ends a batch, the other begins the next.
+        let wing = 0x100_0000 * 6 + (if i == 64 { 63u64 } else { i }) * 0x1000
+        if i != 64 { made.wing(wing, WING_POOL, (i << 32) | 69) }
+        wings.push(wing)
+    }
+    made.wing_pool(WING_POOL, WING_BASE, WING_LIST, wings)
+    let census = wing_census(made, 0, std.u32.MAX, true)
+    assert census.seen == wings && census.rows.len() == 67 && census.planes.len() == 67
+    assert census.rows[63].row.id == census.rows[64].row.id && census.rows[63].row.pool_ordinal == 63 && census.rows[64].row.pool_ordinal == 64
+}
+
+test "a wing's losses and experience keep their width" {
+    let made = wing_game()
+    made.i32(WING_A + engine.parts.AirWing.AIR_ACCIDENTS.offset, std.i32.MIN)
+    made.i64(WING_A + engine.parts.AirWing.EXPERIENCE.offset, std.i64.MAX)
+    let row = AirWingRow { id: std.u64.MAX }
+    let image = made.image()
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        assert AirWing.read_cumulative(WING_A, row)? == CumulativeRow { id: std.u64.MAX, accidents: std.i32.MIN, experience: std.i64.MAX }
+        assert (try AirWing.read_cumulative(std.u64.MAX - 8, row)).is_err()
+    }
+}
+
+/// The figure for bombing buildings of the first wing, when its mission's figures are those with this number.
+priv fn bombing_of(made: Made, index: u8) -> Option<i64> fails { engine.memory.Refused } {
+    let changed = Made { bytes: made.bytes.clone() }
+    changed.u8(WING_A + engine.parts.AirWing.MISSION_STATS.offset + engine.parts.AirWing.MISSION_STAT_INDEXES.offset + 3, index)
+    wings_of(changed)?[0].row.strategic_bombing_raw
+}
+test "a wing on a bombing mission has that mission's figure, or its own" {
+    let made = wing_game()
+    let figures: u64 = 0x48_0000
+    made.u32(WING_A + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.ENABLED_MASK.offset, 8)
+    made.zeros(figures, 3 * engine.parts.AirWing.MISSION_STAT_STRIDE)
+    made.list(WING_A + engine.parts.AirWing.MISSION_STATS.offset, figures, 3)
+    made.i64(WING_A + engine.parts.AirWing.DEFAULT_STATS.offset + 0x32 * 8, 765_432)
+    made.i64(figures + 2 * engine.parts.AirWing.MISSION_STAT_STRIDE + 0x32 * 8, std.i64.MIN)
+    assert bombing_of(made, 2)? == Option.Some(std.i64.MIN) && bombing_of(made, 0xff)? == Option.Some(765_432)
+    assert bombing_of(made, 0xfe)?.is_none() && bombing_of(made, 3)?.is_none()
+    assert wings_of(made)?[1].row.strategic_bombing_raw.is_none()
+    // A figure that cannot be read leaves the rest of the wing.
+    made.forget(figures + 2 * engine.parts.AirWing.MISSION_STAT_STRIDE + 0x32 * 8)
+    assert bombing_of(made, 2)?.is_none()
+}
+
+test "a wing's name is read byte by byte, and its loss is its own" {
+    let long = Vec.filled(4097, 0x78u8)
+    let texts: [Vec<u8>; 4] = [[], std.bytes.of_str("Player %d"), [0xff, 0, 0x58], long]
+    for text in texts {
+        let made = wing_game()
+        let at = WING_A + engine.parts.AirWing.NAME.offset
+        if text.len() <= 15 { made.put(at, text) } else { made.put(0x48_0000, text) }
+        if text.len() > 15 { made.u8(0x48_0000 + text.len(), 0) }
+        if text.len() > 15 { made.u64(at, 0x48_0000) }
+        made.u64(at + 16, text.len())
+        made.u64(at + 24, std.num.max(text.len(), 15))
+        let image = made.image()
+        provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+            let names: Vec<u8> = []
+            let place = AirWing.push_name(WING_A, .None, mut names) catch { _ => { assert false; engine.memory.Span { start: 0, length: 0 } } }
+            assert place == engine.memory.Span { start: 0, length: text.len() } && names == text
+        }
+        made.forget(at + 16)
+        let broken = made.image()
+        provide { engine.memory.Memory.Recorded(move broken), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+            let names: Vec<u8> = []
+            assert (try AirWing.push_name(WING_A, .None, mut names)).is_err()
+            assert (try AirWing.push_name(WING_B, .None, mut names)).is_ok()
+        }
+    }
+}
+
+// ---- what a wing burns, and what it carries
+
+priv fn fuel_words(made: Made, row: AirWingRow, words: AirWingFuelWords) -> engine.equipment.AirWingFuelInputs {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let references = engine.equipment.ScopedResolver.new()
+        AirWing.fuel_inputs(WING_A, row, words, mut references)
+    }
+}
+priv const WING_MISSION: u64 = WING_A + engine.parts.AirWing.MISSION.offset
+priv fn fuel_wing(current: u32) -> Made {
+    let made = wing_game()
+    made.table(WING_MISSION, engine.parts.AirMission.VTABLE_RVA)
+    made.i64(WING_A + engine.parts.AirWing.BASE_FUEL.offset, 123_456)
+    made.u32(WING_MISSION + engine.parts.AirMission.CURRENT_TYPE.offset, current)
+    made.u64(WING_MISSION + engine.parts.AirMission.WING.offset, WING_A)
+    made
+}
+
+test "a wing that rests tells its fuel and nothing that the game left behind" {
+    let made = fuel_wing(0)
+    let found = fuel_words(made, AirWingRow {}, AirWingFuelWords {})
+    assert found.base_fuel == Option.Some(123_456) && found.current_type == Option.Some(0)
+    assert found.effective_aircraft.is_none() && found.context_mode.is_none() && found.capacity_class.is_none()
+}
+
+test "a wing that flies or trains tells what counts for it" {
+    let flying = fuel_wing(4)
+    flying.forget(WING_MISSION + engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset)
+    let found = fuel_words(flying, AirWingRow {}, AirWingFuelWords {})
+    assert found.current_type == Option.Some(4) && found.effective_aircraft.is_none() && found.context_mode == Option.Some(0) && found.capacity_class.is_none()
+    let trainee = AirWingRow { mission_mask: engine.parts.AirMission.TRAINING_MASK, planes: 1 }
+    let training = fuel_words(fuel_wing(0), trainee, AirWingFuelWords {})
+    assert training.capacity_class == Option.Some(0) && training.effective_aircraft.is_none()
+    assert fuel_words(fuel_wing(0), AirWingRow { eligibility_veto: 1, ..trainee }, AirWingFuelWords {}).capacity_class.is_none()
+}
+
+test "words that were copied with a wing count like those in the game" {
+    for (current, mask, planes, veto, backlink) in [
+        (0u32, 0u32, 10i32, 0u8, WING_A), (4, 1, 10, 0, WING_A), (0, engine.parts.AirMission.TRAINING_MASK, 1, 0, WING_A)
+        (0, engine.parts.AirMission.TRAINING_MASK, 1, 0, 0), (0, engine.parts.AirMission.TRAINING_MASK, 1, 1, WING_A)
+    ] {
+        let made = fuel_wing(current)
+        made.i32(WING_MISSION + engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset, 42)
+        made.u8(WING_MISSION + engine.parts.AirMission.CONTEXT_MODE.offset, 3)
+        made.u64(WING_MISSION + engine.parts.AirMission.WING.offset, backlink)
+        made.i32(WING_MISSION + engine.parts.AirMission.CAPACITY_CLASS.offset, 7)
+        let row = AirWingRow { mission_mask: mask, planes, eligibility_veto: veto }
+        let copied = AirWingFuelWords {
+            base_fuel: .Some(123_456), mission_table: .Some(BASE + engine.parts.AirMission.VTABLE_RVA.at), current_type: .Some(current.to_i32())
+            effective_aircraft: .Some(42), context_mode: .Some(3), wing_backlink: .Some(backlink), capacity_class: .Some(7)
+        }
+        assert fuel_words(made, row, copied) == fuel_words(made, row, AirWingFuelWords {})
+    }
+}
+
+priv const PLANE_KIND: u64 = 0x49_0000
+priv const RAID_OF_WING: u64 = 0x4a_0000
+priv const RAID_REFERENCE_WORD: u64 = (7u64 << 32) | RaidInstance.TYPE.to_u64()
+/// The first wing's pool has transports, and the wing waits for a raid.
+priv fn transport_game() -> Made {
+    let made = wing_game()
+    made.u64(WING_POOL + engine.parts.AirWingPool.DEFINITION.offset, PLANE_KIND)
+    made.zeros(PLANE_KIND, 0x600)
+    made.table(PLANE_KIND, engine.army.SubUnitDefinition.VTABLE_RVA)
+    made.u32(PLANE_KIND + engine.army.SubUnitDefinition.TOKEN.offset, 900)
+    made.u8(PLANE_KIND + engine.army.SubUnitDefinition.IS_REAL.offset, 1)
+    made.i32(PLANE_KIND + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, 1)
+    made.u64(PLANE_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.offset, 0x10_0000)
+    made.u64(BASE + engine.army.SubUnitDefinitionDatabase.RVA.at, 0x4b_0000)
+    made.list(0x4b_0000 + engine.army.SubUnitDefinitionDatabase.ENTRIES, 0x4b_1000, 2)
+    made.u64(0x4b_1000, 0)
+    made.u64(0x4b_1008, PLANE_KIND)
+    made.u64(WING_A + engine.parts.AirWing.RAID_REFERENCE.offset, RAID_REFERENCE_WORD)
+    made.table(RAID_OF_WING, RaidInstance.VTABLE_RVA)
+    made.u64(RAID_OF_WING + RaidInstance.HANDLE.offset, RAID_REFERENCE_WORD)
+    made.references([(RAID_REFERENCE_WORD, RAID_OF_WING)])
+    made
+}
+priv fn carried(made: Made) -> (Option<u32>, Option<RaidReference>, Option<u64>, u64) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let operands = AirWingOperands.new()
+        operands.begin()
+        let row = AirWingRow {}
+        let raid = operands.capture(WING_A, WING_POOL, AirWingFields {}, mut row)
+        (row.pool_subunit, row.raid_reference, raid, operands.failures)
+    }
+}
+
+test "a transport wing that waits names its raid" {
+    assert carried(transport_game()) == (Option.Some(1u32), Option.Some(RaidReference { raw: RAID_REFERENCE_WORD, resolves: true }), Option.Some(RAID_OF_WING), 0u64)
+    let none = transport_game()
+    none.u64(WING_A + engine.parts.AirWing.RAID_REFERENCE.offset, 0)
+    none.forget(BASE + engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + RaidInstance.TYPE.to_u64() * 8)
+    assert carried(none) == (Option.Some(1u32), Option.Some(RaidReference { raw: 0, resolves: false }), Option.Some(0u64), 0u64)
+    let fighter = transport_game()
+    fighter.u64(PLANE_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.offset, 0)
+    assert carried(fighter) == (Option.Some(1u32), Option<RaidReference>.None, Option<u64>.None, 0u64)
+    let other = transport_game()
+    other.u64(RAID_OF_WING + RaidInstance.HANDLE.offset, RAID_REFERENCE_WORD ^ (1u64 << 32))
+    assert carried(other) == (Option.Some(1u32), Option<RaidReference>.None, Option<u64>.None, 1u64)
+}
+
+test "the kind of plane that stands for none has the number 0, if it is that one" {
+    let made = transport_game()
+    made.table(PLANE_KIND, engine.army.SubUnitDefinition.NULL_VTABLE_RVA)
+    made.u8(PLANE_KIND + engine.army.SubUnitDefinition.IS_REAL.offset, 0)
+    made.u32(PLANE_KIND + engine.army.SubUnitDefinition.TOKEN.offset, game.values.fixed_tokens.FixedToken.NullDefinition.id())
+    made.forget(BASE + engine.army.SubUnitDefinitionDatabase.RVA.at)
+    assert carried(made) == (Option.Some(0u32), Option<RaidReference>.None, Option<u64>.None, 0u64)
+    made.u32(PLANE_KIND + engine.army.SubUnitDefinition.TOKEN.offset, 0)
+    assert carried(made).0.is_none()
+}
