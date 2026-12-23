@@ -1,8 +1,15 @@
+/// Where the game changes what it remembers of the air war. The collector watches these to know when to read again.
 namespace engine.air
+
+/// A function of the game that a hook watches, and the hook's name.
+pub struct MutationSite { pub name: str, pub rva: exe.Rva }
 
 @derive(Copy)
 pub struct AirHistoryMutations {}
+pub fn AirHistoryMutations.mutations() -> [MutationSite; 2] {
+    [MutationSite { name: "region_history", rva: exe.Rva { at: 0x00ca_d2d0 } }, MutationSite { name: "advance_window", rva: exe.Rva { at: 0x015b_2820 } }]
+}
 
-pub fn AirHistoryMutations.mutations() -> [AirHistoryMutationsMutationSite; 2] { sys.missing() }
-
-pub struct AirHistoryMutationsMutationSite { pub name: str, pub rva: exe.Rva }
+@derive(Copy)
+pub struct AirRecordMutations {}
+pub fn AirRecordMutations.mutations() -> [MutationSite; 1] { [MutationSite { name: "update_record", rva: AirRegionCombatData.UPDATE_RECORD_RVA }] }
