@@ -40,15 +40,8 @@ pub struct FleetRow {
     pub name_known: bool
 }
 
-pub struct FleetShipNaming {
-    pub ship_names: Vec<u8>
-    pub name_len: u64
-    pub name_required: u64
-    pub ship_overrides: Vec<u8>
-    pub override_len: u64
-    pub override_required: u64
-    pub quiet: fn() -> Option<(u64, u64)>
-}
+/// The names of ships and the names that players gave them, one behind the other.
+pub struct FleetShipNaming { pub ship_names: Vec<u8> = [], pub ship_overrides: Vec<u8> = [], priv designs: Map<u64, u64> = Map.new() }
 
 @derive(Eq)
 pub struct FleetTimedCapture { pub capture: FleetCapture, pub read_ticks: [u64; 3] }
