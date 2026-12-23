@@ -1090,11 +1090,14 @@ fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
         assert_eq!(ui["size"], json!([1280.0, 720.0]));
         let nodes = ui["nodes"].as_array().unwrap();
         let widget = nodes.iter().find(|node| node["name"] == "Factions").unwrap();
-        let physical_size = |node: &Value| {
-            let bounds = node["box"].as_array().unwrap().iter().map(|point| (point.as_f64().unwrap() * pixels_per_point).round() as u32).collect::<Vec<_>>();
-            json!([bounds[2] - bounds[0], bounds[3] - bounds[1]])
+        let pictured = |shot: &Value, node: &Value| {
+            let edge = |at: usize| (node["box"][at].as_f64().unwrap() * pixels_per_point).round();
+            for (side, whole) in [edge(2) - edge(0), edge(3) - edge(1)].into_iter().enumerate() {
+                let size = shot["size"][side].as_f64().unwrap();
+                assert!((size - whole).abs() <= 1.0, "a box written to a tenth of a point is at most a pixel off: {} and {node}", shot["size"]);
+            }
         };
-        assert_eq!(shot["size"], physical_size(widget));
+        pictured(&shot, widget);
         let country = || {
             let ui = ok(&root, &["app", "ui", "--within", "Factions", "--role", "list-item", "--limit", "0", "--all", "--session", "scaled"]);
             let rows: Vec<_> = ui["nodes"].as_array().unwrap().iter().filter(|node| node["name"] == "Zedland").collect();
@@ -1104,7 +1107,7 @@ fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
         let target = |row: &Value| format!("ref:{}", row["ref"].as_str().unwrap());
         let before = country();
         let row = ok(&root, &["app", "shot", "--target", &target(&before), "--session", "scaled"]);
-        assert_eq!(row["size"], physical_size(&before));
+        pictured(&row, &before);
         let after = country();
         assert_eq!(after["box"], before["box"]);
         let clicked = ok(&root, &["app", "click", &target(&after), "--state", "--session", "scaled"]);

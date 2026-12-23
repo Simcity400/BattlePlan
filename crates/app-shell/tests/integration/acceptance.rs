@@ -869,7 +869,7 @@ fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before
     let over = |window: u64, at: [f64; 4]| [vec![app(json!({ "Details": { "Resize": { "id": window, "rect": { "x": at[0] - 200.0, "y": at[1] - 60.0, "w": 700.0, "h": 160.0 } } } }))], rest()].concat();
     let press = |at: [f64; 4]| [vec![json!({ "click": { "x": middle(at)[0], "y": middle(at)[1] } })], rest()].concat();
     let steps = script([
-        [opened(&recording), vec![app(json!({ "Go": "Map" })), a_window(&known)], rest(), over(1, row), seen("window")].concat(),
+        [opened(&recording), vec![app(json!({ "Go": "Map" })), a_battle(&known)], rest(), over(1, row), seen("window")].concat(),
         [menu(), seen("menu"), escape(), seen("escaped"), menu(), press(row), seen("pressed"), escape()].concat(),
         [vec![app(json!({ "PopOut": "Open" }))], rest(), over(1, button), menu(), seen("covering"), press(button), seen("beside")].concat(),
     ]);
