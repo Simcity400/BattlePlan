@@ -1,0 +1,64 @@
+/// The steps that every reader of this folder is made of.
+namespace engine.intel
+
+priv const NO_MODULE: str = "module address overflow"
+priv const NO_COUNTRIES: str = "country table has no readable countries"
+/// The longest text the game can hold.
+priv const TEXT_MAX_LENGTH: u64 = 0x7fff_ffff_ffff_ffff
+
+/// Ends a reader.
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What was found, or the end of the reader.
+priv fn need<T>(move found: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(value) = move found else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+
+/// The game object of a class at an address.
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// The bytes at an address, or the end of the reader.
+priv fn fill(address: u64, mut to: [u8], why: str) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: why.clone() } }
+}
+
+/// The value at an address, or the end of the reader.
+priv fn value_at<T: engine.memory.Raw>(address: u64, why: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { need(engine.memory.read<T>(address), why)? }
+
+/// Refuses an object whose method table is not the one at `table`, or cannot be read. `unknown` is for a build without
+/// that table.
+priv fn expect_table(address: u64, table: exe.Rva, unknown: str, why: str) needs { engine.memory.Memory, exe.sites.Sites } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(address) != .Some(need(exe.sites.at(table), unknown)?) { fail engine.memory.Refused { why: why.clone() } }
+}
+
+/// The pointer in a list, which must not be null.
+priv fn element_pointer(list: engine.memory.List, index: u32, why: str) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let pointer = engine.memory.read<u64>(need(list.element(index, 8), why)?) ?? 0
+    if pointer == 0 { fail engine.memory.Refused { why: why.clone() } }
+    pointer
+}
+
+/// The 32 bytes of a text in a longer copy.
+priv fn text_header(bytes: [u8], at: u64) -> [u8; 32] {
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, bytes[at..at + 32])
+    header
+}
+
+/// A country with its intelligence agency.
+@derive(Copy)
+priv struct AgencyOf { country: engine.memory.Country, agency: engine.memory.Object<engine.parts.IntelligenceAgency> }
+
+/// The agencies of all countries that have one, in the order of the game's table.
+priv fn agencies(countries: engine.country.CountryReader) -> Vec<AgencyOf> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found: Vec<AgencyOf> = []
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let agency = engine.equipment.IntelligenceAgencyRoot.agency_link(country, .None)?
+        if agency == 0 { continue }
+        engine.memory.Memory.hint(agency, engine.parts.IntelligenceAgency.DEFENSE.offset + 8)
+        found.push(AgencyOf { country, agency: object(agency) })
+    }
+    found
+}

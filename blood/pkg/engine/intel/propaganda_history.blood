@@ -1,3 +1,4 @@
+/// What propaganda did to a country's stability and support for war, day by day.
 namespace engine.intel
 
 @derive(Copy)
@@ -5,17 +6,51 @@ pub struct PropagandaHistory {}
 
 pub const PropagandaHistory.DAILY_UPDATE_RVA: exe.Rva = exe.Rva { at: 0x128ece0 }
 pub const PropagandaHistory.RESET_RVA: exe.Rva = exe.Rva { at: 0x128cf40 }
+priv const HISTORY: u64 = 0xb8
+priv const WEEKLY_DRIFT: u64 = 0x130
+priv const EFFORT_STRIDE: u64 = 0x28
 
 @derive(Copy, Eq)
 pub struct PropagandaHistoryEffort { pub stability: i64, pub war_support: i64 }
+/// The game's own sums wrap.
+pub fn PropagandaHistoryEffort.wrapping_add(effort: PropagandaHistoryEffort, other: PropagandaHistoryEffort) -> PropagandaHistoryEffort {
+    PropagandaHistoryEffort { stability: effort.stability.wrapping_add(other.stability), war_support: effort.war_support.wrapping_add(other.war_support) }
+}
 
+/// The days, a ring of `capacity` places of which those from `begin` up to `end` are in use.
 @derive(Copy, Eq)
 pub struct PropagandaHistoryRing { pub data: u64, pub capacity: u32, pub begin: u32, pub end: u32 }
 
-pub fn PropagandaHistory.weekly_drift(object: u64) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PropagandaHistoryEffort.wrapping_add(effort: PropagandaHistoryEffort, other: PropagandaHistoryEffort) -> PropagandaHistoryEffort { sys.missing() }
-pub fn PropagandaHistoryRing.read(object: u64) -> PropagandaHistoryRing needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PropagandaHistoryRing.len(ring: PropagandaHistoryRing) -> u32 { sys.missing() }
-pub fn PropagandaHistoryRing.is_empty(ring: PropagandaHistoryRing) -> bool { sys.missing() }
-pub fn PropagandaHistoryRing.effort(ring: PropagandaHistoryRing, ordinal: u32) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PropagandaHistoryRing.newest(ring: PropagandaHistoryRing) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PropagandaHistoryRing.read(address: u64) -> PropagandaHistoryRing needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 20] = [0; 20]
+    fill(address.wrapping_add(HISTORY), mut header, "propaganda history header unreadable")?
+    let data = std.bytes.load_u64_le(header, 0)
+    let capacity = std.bytes.load_u32_le(header, 8).to_i32()
+    let begin = std.bytes.load_u32_le(header, 12).to_i32()
+    let end = std.bytes.load_u32_le(header, 16).to_i32()
+    if capacity < 1 || begin < 0 || end < 0 || begin >= capacity || end >= capacity { return refused("propaganda history ring indices invalid")? }
+    if data == 0 || capacity.to_u64() * EFFORT_STRIDE > std.u64.MAX - data { return refused("propaganda history ring span invalid")? }
+    PropagandaHistoryRing { data, capacity: capacity.to_u32(), begin: begin.to_u32(), end: end.to_u32() }
+}
+pub fn PropagandaHistoryRing.len(ring: PropagandaHistoryRing) -> u32 { if ring.end >= ring.begin { ring.end - ring.begin } else { ring.capacity - ring.begin + ring.end } }
+pub fn PropagandaHistoryRing.is_empty(ring: PropagandaHistoryRing) -> bool { ring.begin == ring.end }
+
+/// A day, counted from the oldest.
+pub fn PropagandaHistoryRing.effort(ring: PropagandaHistoryRing, ordinal: u32) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if ordinal >= ring.len() { return refused("propaganda history ordinal outside logical ring")? }
+    let index = (ring.begin.to_u64() + ordinal.to_u64()) % ring.capacity.to_u64()
+    read_effort(ring.data.wrapping_add(index * EFFORT_STRIDE))?
+}
+pub fn PropagandaHistoryRing.newest(ring: PropagandaHistoryRing) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if ring.is_empty() { return refused("propaganda daily append left an empty history")? }
+    ring.effort(ring.len() - 1)?
+}
+
+/// What the days add up to for a week.
+pub fn PropagandaHistory.weekly_drift(address: u64) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } { read_effort(address.wrapping_add(WEEKLY_DRIFT))? }
+
+priv fn read_effort(address: u64) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 16] = [0; 16]
+    fill(address, mut bytes, "propaganda effort unreadable")?
+    PropagandaHistoryEffort { stability: std.bytes.load_u64_le(bytes, 0).to_i64(), war_support: std.bytes.load_u64_le(bytes, 8).to_i64() }
+}

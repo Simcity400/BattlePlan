@@ -1,26 +1,84 @@
+/// The upgrades of the intelligence agencies: which each has, how far, and what the next one costs.
+///
+/// An agency points at the definition of an upgrade. That pointer is only believed when the game's own database lists the
+/// definition in one of its branches; a row whose pointer is not says why.
 namespace engine.intel
 
 @derive(Copy)
 pub struct AgencyUpgradeLevels {}
 
 pub const AgencyUpgradeLevels.STATUS_COUNT: u64 = 15
+pub const AgencyUpgradeLevels.AUTHENTICATED: u8 = 0
+pub const AgencyUpgradeLevels.NULL_DEFINITION: u8 = 1
+pub const AgencyUpgradeLevels.DATABASE_UNAVAILABLE: u8 = 2
+priv const DATABASE_UNSUPPORTED: u8 = 3
+pub const AgencyUpgradeLevels.DEFINITION_NOT_REGISTERED: u8 = 5
+priv const DEFINITION_VTABLE_MISMATCH: u8 = 6
+priv const DEFINITION_INVALID: u8 = 7
+priv const DEFINITION_UNREADABLE: u8 = 8
+priv const BRANCH_UNAVAILABLE: u8 = 9
+priv const BRANCH_OWNER_MISMATCH: u8 = 10
+priv const UPGRADE_TOKEN_UNAVAILABLE: u8 = 11
+priv const BRANCH_TOKEN_UNAVAILABLE: u8 = 12
+const AgencyUpgradeLevels.LEXER_CHANGED: u8 = 13
+priv const DUPLICATE_MEMBERSHIP: u8 = 14
 
-pub struct AgencyUpgradeLevelsCatalog {}
-
-@derive(Eq)
-pub struct AgencyUpgradeLevelsCurrent {
-    pub upgrade_token: Option<u32>
-    pub branch_token: Option<u32>
-    pub level: Option<i32>
-    pub identity_status: u8
-    pub time_modifier_raw: Option<i64>
-    pub factory_use_raw: Option<i64>
-    pub factories_available: Option<i32>
-    pub shared_slots: Option<i32>
+/// What a status means. Number 4 is that of older recordings, whose list of definitions could be full.
+pub fn AgencyUpgradeLevels.status_name(status: u8) -> str {
+    let names = [
+        "authenticated agency upgrade branch membership"
+        "agency upgrade definition pointer is null"
+        "agency upgrade database unreadable or invalid"
+        "agency upgrade database form unsupported"
+        "agency upgrade identity catalog capacity exceeded"
+        "agency upgrade definition not registered in a database branch"
+        "agency upgrade definition vtable unsupported"
+        "agency upgrade definition valid byte is zero"
+        "agency upgrade definition fields unreadable"
+        "agency upgrade database branch identity unavailable"
+        "agency upgrade stored owner differs from database member branch"
+        "agency upgrade lexical token unavailable"
+        "agency upgrade branch lexical token unavailable"
+        "agency upgrade lexical dictionary changed during read"
+        "agency upgrade definition pointer repeated in database branch membership"
+    ]
+    if status.to_u64() < names.len() { names[status.to_u64()].clone() } else { "unknown agency upgrade identity status" }
 }
 
+/// Where the upgrades of an agency lie: the address of a definition, then the level, 32 bits.
+priv const ACQUIRED: engine.memory.Field<engine.parts.IntelligenceAgency, engine.memory.List> = engine.memory.Field { offset: 0x60 }
+priv const ACQUIRED_STRIDE: u64 = 16
+
+@derive(Copy)
+priv struct UpgradeDatabase {}
+priv const UpgradeDatabase.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33dd200 }
+priv const UpgradeDatabase.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x285ccb0 }
+priv const UpgradeDatabase.DEFINITIONS: engine.memory.Field<UpgradeDatabase, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+priv const UpgradeDatabase.BRANCHES: engine.memory.Field<UpgradeDatabase, engine.memory.List> = engine.memory.Field { offset: 0x70 }
+
+/// A branch and an upgrade in it begin alike.
+@derive(Copy)
+priv struct UpgradeDefinition {}
+priv const UpgradeDefinition.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x285cbe0 }
+priv const UpgradeDefinition.BRANCH_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x285cc30 }
+priv const UpgradeDefinition.TOKEN: engine.memory.Field<UpgradeDefinition, u32> = engine.memory.Field { offset: 0x08 }
+priv const UpgradeDefinition.VALID: engine.memory.Field<UpgradeDefinition, u8> = engine.memory.Field { offset: 0x10 }
+/// The upgrades of a branch, and the branch of an upgrade.
+priv const UpgradeDefinition.BRANCH_UPGRADES: engine.memory.Field<UpgradeDefinition, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+priv const UpgradeDefinition.BRANCH: engine.memory.Field<UpgradeDefinition, u64> = engine.memory.Field { offset: 0x260 }
+
+/// The upgrade that an agency works on. `level` is the one it will have then.
 @derive(Copy, Eq)
-pub struct AgencyUpgradeLevelsDemand { pub rows: u64, pub catalog: u64 }
+pub struct AgencyUpgradeLevelsCurrent {
+    pub upgrade_token: Option<u32> = .None
+    pub branch_token: Option<u32> = .None
+    pub level: Option<i32> = .None
+    pub identity_status: u8 = 1
+    pub time_modifier_raw: Option<i64> = .None
+    pub factory_use_raw: Option<i64> = .None
+    pub factories_available: Option<i32> = .None
+    pub shared_slots: Option<i32> = .None
+}
 
 @derive(Copy, Eq)
 pub struct AgencyUpgradeLevelsRefusal {
@@ -44,20 +102,281 @@ pub struct AgencyUpgradeLevelsRow {
     pub level: i32
     pub identity_status: u8
 }
+priv fn refusal_of(row: AgencyUpgradeLevelsRow) -> AgencyUpgradeLevelsRefusal {
+    AgencyUpgradeLevelsRefusal { country: row.country, ordinal: row.ordinal, definition_pointer: row.definition_pointer, branch_pointer: row.branch_pointer, upgrade_token: row.upgrade_token, branch_token: row.branch_token, identity_status: row.identity_status }
+}
 
+/// The end of the upgrades. A refused row is in the table all the same, with its status.
 pub struct AgencyUpgradeLevelsWalk {
     pub outcome: engine.memory.Outcome
-    pub required_rows: u64
     pub refused_rows: u32
-    pub omitted_rows: u32
     pub first_refused: Option<AgencyUpgradeLevelsRefusal>
     pub refusal_counts: [u32; 15]
 }
 
-pub fn AgencyUpgradeLevels.native_demand(state: u64) -> AgencyUpgradeLevelsDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AgencyUpgradeLevels.status_name(status: u8) -> str { sys.missing() }
-pub fn AgencyUpgradeLevelsCatalog.new(definition_capacity: u64) -> AgencyUpgradeLevelsCatalog { sys.missing() }
-pub fn AgencyUpgradeLevelsCatalog.capacity(catalog: AgencyUpgradeLevelsCatalog) -> u64 { sys.missing() }
-pub fn AgencyUpgradeLevelsCatalog.required_capacity(catalog: AgencyUpgradeLevelsCatalog) -> u64 { sys.missing() }
-pub fn AgencyUpgradeLevelsCatalog.allocated_bytes(catalog: AgencyUpgradeLevelsCatalog) -> u64 { sys.missing() }
-pub fn AgencyUpgradeLevelsCatalog.resize(mut catalog: AgencyUpgradeLevelsCatalog, definition_capacity: u64) { sys.missing() }
+@derive(Copy)
+priv struct UpgradeIdentity { pointer: u64 = 0, branch_pointer: u64 = 0, upgrade_token: Option<u32> = .None, branch_token: Option<u32> = .None, status: u8 = 0 }
+
+/// The definitions of the database, read once for each walk and only when an agency has an upgrade.
+pub struct AgencyUpgradeLevelsCatalog {
+    priv definitions: Vec<UpgradeIdentity>
+    priv is_prepared: bool
+    priv unavailable: Option<u8>
+    priv witness: Option<engine.equipment.PreparedWitness>
+    priv upgrade_time: engine.world.NamedKey
+    priv factory_use: engine.world.NamedKey
+}
+pub fn AgencyUpgradeLevelsCatalog.new() -> AgencyUpgradeLevelsCatalog {
+    AgencyUpgradeLevelsCatalog { definitions: [], is_prepared: false, unavailable: .None, witness: .None, upgrade_time: engine.world.NamedKey.new(std.bytes.of_str("agency_upgrade_time")), factory_use: engine.world.NamedKey.new(std.bytes.of_str("civilian_factory_use")) }
+}
+fn AgencyUpgradeLevelsCatalog.reset(mut catalog: AgencyUpgradeLevelsCatalog) {
+    catalog.definitions.clear()
+    catalog.is_prepared = false
+    catalog.unavailable = .None
+    catalog.witness = .None
+}
+fn AgencyUpgradeLevelsCatalog.has_lexer_changed(catalog: AgencyUpgradeLevelsCatalog) -> bool needs { engine.memory.Game } {
+    if catalog.witness is .Some(witness) { (try engine.equipment.PdxLexer.unchanged(witness)).is_err() } else { false }
+}
+priv fn AgencyUpgradeLevelsCatalog.prepare(mut catalog: AgencyUpgradeLevelsCatalog) needs { engine.memory.Game } {
+    if catalog.is_prepared { return }
+    catalog.is_prepared = true
+    let result = try read_catalog(mut catalog)
+    if result is .Err(fault) { catalog.unavailable = .Some(fault.status) }
+}
+
+/// Why the definitions are not known, as a status.
+priv struct CatalogFault { status: u8 }
+
+priv const DATABASE_TABLE: str = "agency upgrade database vtable mismatch"
+priv const DATABASE_EMPTY: str = "agency upgrade database has no native null object slot"
+
+priv fn read_catalog(mut catalog: AgencyUpgradeLevelsCatalog) needs { engine.memory.Game } fails { CatalogFault } {
+    let (globals, branches) = upgrade_database() catch {
+        engine.memory.Refused { why } => fail CatalogFault { status: if why == DATABASE_TABLE || why == DATABASE_EMPTY { DATABASE_UNSUPPORTED } else { AgencyUpgradeLevels.DATABASE_UNAVAILABLE } }
+    }
+    let (tokens, witness) = engine.equipment.TokenNames.witnessed() catch { engine.memory.Refused { .. } => fail CatalogFault { status: UPGRADE_TOKEN_UNAVAILABLE } }
+    catalog.witness = .Some(witness)
+    push_definitions(branches, tokens, mut catalog.definitions) catch { engine.memory.Refused { .. } => fail CatalogFault { status: BRANCH_UNAVAILABLE } }
+    catalog.definitions.sort_by_key { definition => definition.pointer }
+    for i in 1..catalog.definitions.len() {
+        if catalog.definitions[i - 1].pointer != catalog.definitions[i].pointer { continue }
+        catalog.definitions[i - 1].status = DUPLICATE_MEMBERSHIP
+        catalog.definitions[i].status = DUPLICATE_MEMBERSHIP
+    }
+    expect_registered(globals, catalog.definitions) catch { engine.memory.Refused { .. } => fail CatalogFault { status: DATABASE_UNSUPPORTED } }
+}
+
+/// The list of all definitions, and that of the branches. Slot 0 of each holds no object.
+priv fn upgrade_database() -> (engine.memory.List, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let site = need(exe.sites.at(UpgradeDatabase.SINGLETON_RVA), UPGRADE_OVERFLOW)?
+    let database = object<UpgradeDatabase>(engine.memory.read<u64>(site) ?? 0)
+    if database.address == 0 { return refused("agency upgrade database pointer unreadable or null")? }
+    expect_table(database.address, UpgradeDatabase.VTABLE_RVA, UPGRADE_OVERFLOW, DATABASE_TABLE)?
+    let globals = need(database.list(UpgradeDatabase.DEFINITIONS, 8), UPGRADE_LIST)?
+    let branches = need(database.list(UpgradeDatabase.BRANCHES, 8), UPGRADE_LIST)?
+    if globals.count == 0 || branches.count == 0 { return refused(DATABASE_EMPTY)? }
+    (globals, branches)
+}
+priv const UPGRADE_OVERFLOW: str = "agency upgrade address overflow"
+priv const UPGRADE_LIST: str = "agency upgrade array header unreadable or invalid"
+
+priv fn push_definitions(branches: engine.memory.List, tokens: engine.equipment.TokenNames, mut definitions: Vec<UpgradeIdentity>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    branches.window(1, branches.count - 1, 8)?.pointers("agency upgrade database branch pointer unreadable") { _, pointer =>
+        let branch = object<UpgradeDefinition>(pointer)
+        let mismatch = "agency upgrade database branch vtable mismatch"
+        if pointer == 0 { return refused(mismatch)? }
+        expect_table(pointer, UpgradeDefinition.BRANCH_VTABLE_RVA, UPGRADE_OVERFLOW, mismatch)?
+        if (branch.read(UpgradeDefinition.VALID) ?? 0) == 0 { return refused("agency upgrade database branch valid byte mismatch")? }
+        let members = need(branch.list(UpgradeDefinition.BRANCH_UPGRADES, 8), UPGRADE_LIST)?
+        let branch_token = (try upgrade_token(tokens, branch)).ok()
+        members.pointers("agency upgrade branch member unreadable") { _, member => definitions.push(upgrade_identity(tokens, member, pointer, branch_token)) }?
+    }?
+}
+
+/// Refuses a definition that stands in the list of all but in no branch.
+priv fn expect_registered(globals: engine.memory.List, definitions: [UpgradeIdentity]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    globals.window(1, globals.count - 1, 8)?.pointers("agency upgrade global pointer unreadable") { _, pointer =>
+        if find_definition(definitions, pointer).is_none() { return refused("agency upgrade global definition has no branch membership")? }
+    }?
+}
+/// The definition at an address, the last one when there are several.
+priv fn find_definition(definitions: [UpgradeIdentity], pointer: u64) -> Option<UpgradeIdentity> {
+    let end = std.slice.partition_point(definitions) { definition => definition.pointer <= pointer }
+    if end == 0 || definitions[end - 1].pointer != pointer { return .None }
+    .Some(definitions[end - 1])
+}
+
+priv fn upgrade_identity(tokens: engine.equipment.TokenNames, pointer: u64, branch: u64, branch_token: Option<u32>) -> UpgradeIdentity needs { engine.memory.Game } {
+    let identity = UpgradeIdentity { pointer, status: AgencyUpgradeLevels.NULL_DEFINITION }
+    if pointer == 0 { return identity }
+    let definition = object<UpgradeDefinition>(pointer)
+    identity.status = DEFINITION_UNREADABLE
+    let .Some(table) = engine.memory.read<u64>(pointer) else { return identity }
+    if exe.sites.at(UpgradeDefinition.VTABLE_RVA) != .Some(table) {
+        identity.status = DEFINITION_VTABLE_MISMATCH
+        return identity
+    }
+    let .Some(valid) = definition.read(UpgradeDefinition.VALID) else { return identity }
+    if valid == 0 {
+        identity.status = DEFINITION_INVALID
+        return identity
+    }
+    let .Some(own_branch) = definition.read(UpgradeDefinition.BRANCH) else { return identity }
+    identity.branch_pointer = own_branch
+    if own_branch != branch {
+        identity.status = BRANCH_OWNER_MISMATCH
+        return identity
+    }
+    identity.upgrade_token = (try upgrade_token(tokens, definition)).ok()
+    if identity.upgrade_token.is_none() {
+        identity.status = UPGRADE_TOKEN_UNAVAILABLE
+        return identity
+    }
+    identity.branch_token = branch_token
+    identity.status = if branch_token.is_none() { BRANCH_TOKEN_UNAVAILABLE } else { AgencyUpgradeLevels.AUTHENTICATED }
+    identity
+}
+/// The name of an upgrade or a branch as the game's word. A word without a text is refused.
+priv fn upgrade_token(tokens: engine.equipment.TokenNames, definition: engine.memory.Object<UpgradeDefinition>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let token = definition.expect(UpgradeDefinition.TOKEN, "agency upgrade lexical token unreadable")?
+    if tokens.text(token)?.is_empty() { return refused("agency upgrade lexical token is empty")? }
+    token
+}
+
+priv fn AgencyUpgradeLevelsCatalog.resolve(catalog: AgencyUpgradeLevelsCatalog, pointer: u64) -> UpgradeIdentity {
+    if pointer == 0 { return UpgradeIdentity { pointer, status: AgencyUpgradeLevels.NULL_DEFINITION } }
+    if catalog.unavailable is .Some(status) { return UpgradeIdentity { pointer, status } }
+    find_definition(catalog.definitions, pointer) ?? UpgradeIdentity { pointer, status: AgencyUpgradeLevels.DEFINITION_NOT_REGISTERED }
+}
+
+/// The upgrades of a walk over all agencies, as far as it is. After a failure no more are read.
+struct UpgradeCapture { failure: Option<str>, refused_rows: u32, refusal_counts: [u32; 15], first_refused: Option<AgencyUpgradeLevelsRefusal> }
+fn UpgradeCapture.new() -> UpgradeCapture { UpgradeCapture { failure: .None, refused_rows: 0, refusal_counts: [0; 15], first_refused: .None } }
+
+/// Pushes the upgrades of an agency, and answers what is known of the one at `current`.
+fn UpgradeCapture.take_agency(mut capture: UpgradeCapture, countries: engine.country.CountryReader, found: AgencyOf, current: u64, mut rows: Vec<AgencyUpgradeLevelsRow>, mut catalog: AgencyUpgradeLevelsCatalog) -> AgencyUpgradeLevelsCurrent needs { engine.memory.Game } {
+    // The level that the agency has, `.Some(.None)` when it has none and `.None` when that is not known.
+    let held: Option<Option<i32>> = .None
+    if capture.failure.is_none() {
+        match (try capture.push_acquired(found, current, mut rows, mut catalog)) {
+            .Ok(level) => { held = .Some(level) }
+            .Err(refusal) => { capture.failure = .Some(refusal.why.clone()) }
+        }
+    }
+    if current == 0 { return AgencyUpgradeLevelsCurrent {} }
+    catalog.prepare()
+    let identity = catalog.resolve(current)
+    let answer = AgencyUpgradeLevelsCurrent { upgrade_token: identity.upgrade_token, branch_token: identity.branch_token, identity_status: identity.status }
+    answer.time_modifier_raw = (try country_modifier(found.country, mut catalog.upgrade_time)).ok()
+    answer.factory_use_raw = (try country_modifier(found.country, mut catalog.factory_use)).ok()
+    answer.factories_available = (try factories_available(found.country)).ok()
+    if held is .Some(level) {
+        answer.level = .Some(if level is .Some(level) { level.saturating_add(1) } else { 1 })
+        answer.shared_slots = (try shared_slots(countries, found.country, current, level ?? 0)).ok()
+    }
+    answer
+}
+priv fn country_modifier(country: engine.memory.Country, mut key: engine.world.NamedKey) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found = need(key.get()?, "agency upgrade modifier is not registered")?
+    engine.world.ModifierAccumulator.lookup_effective_at(country.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), found)?.effective
+}
+
+priv fn UpgradeCapture.push_acquired(mut capture: UpgradeCapture, found: AgencyOf, current: u64, mut rows: Vec<AgencyUpgradeLevelsRow>, mut catalog: AgencyUpgradeLevelsCatalog) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let held: Option<i32> = .None
+    let acquired = need(found.agency.list(ACQUIRED, ACQUIRED_STRIDE), UPGRADE_LIST)?
+    if acquired.count != 0 { catalog.prepare() }
+    for ordinal in 0..acquired.count {
+        let (pointer, level) = acquired_entry(acquired, ordinal)?
+        if held.is_none() && current != 0 && pointer == current { held = .Some(level) }
+        let identity = catalog.resolve(pointer)
+        let row = AgencyUpgradeLevelsRow { country: found.country.id, ordinal, definition_pointer: pointer, branch_pointer: identity.branch_pointer, upgrade_token: identity.upgrade_token, branch_token: identity.branch_token, level, identity_status: identity.status }
+        rows.push(row)
+        if row.identity_status == AgencyUpgradeLevels.AUTHENTICATED { continue }
+        capture.refused_rows += 1
+        capture.refusal_counts[row.identity_status.to_u64()] += 1
+        if capture.first_refused.is_none() { capture.first_refused = .Some(refusal_of(row)) }
+    }
+    held
+}
+priv fn acquired_entry(acquired: engine.memory.List, ordinal: u32) -> (u64, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entry: [u8; 16] = [0; 16]
+    fill(need(acquired.element(ordinal, ACQUIRED_STRIDE), "agency upgrade entry address overflow")?, mut entry, "agency upgrade acquired entry unreadable")?
+    (std.bytes.load_u64_le(entry, 0), std.bytes.load_u32_le(entry, 8).to_i32())
+}
+
+/// Ends the walk. When the game's words changed meanwhile, no row may name one.
+fn UpgradeCapture.finish(capture: UpgradeCapture, mut rows: Vec<AgencyUpgradeLevelsRow>, before: u64, has_lexer_changed: bool) -> AgencyUpgradeLevelsWalk {
+    let walk = AgencyUpgradeLevelsWalk { outcome: .Rows(rows.len() - before), refused_rows: capture.refused_rows, first_refused: capture.first_refused, refusal_counts: capture.refusal_counts }
+    if has_lexer_changed {
+        for i in before..rows.len() {
+            rows[i].identity_status = AgencyUpgradeLevels.LEXER_CHANGED
+            rows[i].upgrade_token = .None
+            rows[i].branch_token = .None
+        }
+        walk.refused_rows = (rows.len() - before).to_u32()
+        walk.first_refused = if rows.len() > before { .Some(refusal_of(rows[before])) } else { .None }
+        walk.refusal_counts = [0; 15]
+        walk.refusal_counts[AgencyUpgradeLevels.LEXER_CHANGED.to_u64()] = walk.refused_rows
+    }
+    if capture.failure is .Some(why) {
+        rows.truncate(before)
+        walk.outcome = .Unavailable(why.clone())
+    }
+    walk
+}
+
+/// How many civilian factories an agency's country can give to its upgrade.
+priv fn factories_available(country: engine.memory.Country) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = engine.equipment.ProductionStatus.manager(country)?
+    let consumer = object<engine.parts.IvFactoryConsumer>(status.wrapping_add(engine.equipment.ProductionStatus.SPECIAL_PROJECTS.offset))
+    expect_table(consumer.address, engine.parts.IvFactoryConsumer.SPECIAL_PROJECTS_VTABLE_RVA, UPGRADE_OVERFLOW, "projects factory consumer vtable mismatch")?
+    consumer.expect(engine.parts.IvFactoryConsumer.AVAILABLE, "projects factory consumer unreadable")?
+}
+
+priv const SHARING: str = "agency upgrade sharing pointer unreadable"
+
+/// How many seats of its faction's advisors are taken, if a member of the faction has the upgrade at a higher level and
+/// so makes it cheaper. 0 otherwise.
+priv fn shared_slots(countries: engine.country.CountryReader, country: engine.memory.Country, current: u64, held: i32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = object<engine.parts.DiplomacyStatus>(object<engine.country.Country>(country.pointer).expect(engine.country.Country.DIPLOMACY_STATUS, SHARING)?)
+    let table = need(exe.sites.at(engine.parts.DiplomacyStatus.VTABLE_RVA), UPGRADE_OVERFLOW)?
+    let wrong = "agency upgrade sharing diplomacy unauthenticated"
+    if diplomacy.address == 0 || engine.memory.read<u64>(diplomacy.address) != .Some(table) { return refused(wrong)? }
+    if diplomacy.expect(engine.parts.DiplomacyStatus.COUNTRY, SHARING)? != country.pointer { return refused(wrong)? }
+    let faction = sharing_faction(diplomacy.address_of(engine.parts.DiplomacyStatus.FACTION))?
+    if faction.address == 0 { return 0 }
+    let slots = need(engine.memory.List.read(faction.address.wrapping_add(engine.country.Faction.ADVISOR_SLOTS), engine.country.Faction.ADVISOR_SLOT_STRIDE), "agency upgrade sharing slots unreadable or invalid")?
+    let taken: i32 = 0
+    for ordinal in 0..slots.count {
+        let slot = need(slots.element(ordinal, engine.country.Faction.ADVISOR_SLOT_STRIDE), "agency upgrade sharing slot address overflow")?
+        if value_at<i32>(slot.wrapping_add(engine.country.Faction.ADVISOR_SLOT_COUNTRY.offset), "agency upgrade sharing slot unreadable")? > 0 { taken += 1 }
+    }
+    if taken == 0 { return 0 }
+    let owner = sharing_faction(faction.address_of(engine.country.Faction.UPGRADE_STATUS_FACTION))?
+    if owner.address == 0 { return refused("agency upgrade sharing status has no faction")? }
+    let members = need(owner.list(engine.country.Faction.MEMBERS, 8), "agency upgrade sharing members unreadable or invalid")?
+    for ordinal in 0..members.count {
+        let address = need(members.element(ordinal, 8), "agency upgrade sharing member address overflow")?
+        let member = countries.of_pointer(value_at<u64>(address, SHARING)?)?
+        if member.id == country.id || (member.id != 0 && country.id != 0 && member.canonical_slot == country.canonical_slot) { continue }
+        let level: i32 = 0
+        if engine.equipment.IntelligenceAgencyRoot.root(member)? is .Some(agency) { level = held_level(object(agency), current)? }
+        if level > held { return taken }
+    }
+    0
+}
+/// The faction whose address lies at `address`, 0 for none.
+priv fn sharing_faction(address: u64) -> engine.memory.Object<engine.country.Faction> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let faction = value_at<u64>(address, SHARING)?
+    if faction != 0 { expect_table(faction, engine.country.Faction.VTABLE_RVA, UPGRADE_OVERFLOW, "agency upgrade sharing faction vtable mismatch")? }
+    object(faction)
+}
+priv fn held_level(agency: engine.memory.Object<engine.parts.IntelligenceAgency>, current: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let acquired = need(agency.list(ACQUIRED, ACQUIRED_STRIDE), UPGRADE_LIST)?
+    for ordinal in 0..acquired.count {
+        let (pointer, level) = acquired_entry(acquired, ordinal)?
+        if pointer == current { return level }
+    }
+    0
+}

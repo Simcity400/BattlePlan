@@ -1,14 +1,28 @@
+/// The operatives: those in the service of an agency, and those it could hire.
 namespace engine.intel
 
 @derive(Copy)
 pub struct OperativeLeader {}
 
-pub fn OperativeLeader.assignment_literals() -> [game.values.fixed_tokens.FixedToken; 6] { sys.missing() }
+/// The words of the save file for what an operative does, by the number that the game keeps.
+pub fn OperativeLeader.assignment_literals() -> [game.values.fixed_tokens.FixedToken; 6] {
+    [.OperativeIdleAssignment, .OperativeTrainingAssignment, .OperativeHidingAssignment, .OperativeMissionAssignment, .OperativeOperationAssignment, .OperativeCapturedAssignment]
+}
 
+/// The part of an agency that hires operatives.
+@derive(Copy)
+priv struct Recruitment {}
+priv const Recruitment.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a52608 }
+/// Its lists: a pool, those who can be hired, and those who don't go to a spymaster.
+priv const Recruitment.LISTS: [engine.memory.Field<Recruitment, engine.memory.List>; 3] = [engine.memory.Field { offset: 0x10 }, engine.memory.Field { offset: 0x28 }, engine.memory.Field { offset: 0x40 }]
+
+/// An operative that was left out, and why.
 @derive(Eq)
 pub struct OperativeLeaderRefusal { pub id: u64, pub roster_country: u32, pub roster_kind: u8, pub reason: str }
 
-@derive(Eq)
+/// `roster_kind` says in which list of the country's agency the operative stands: 0 for those in service, then the lists
+/// of the recruitment.
+@derive(Copy, Eq)
 pub struct OperativeLeaderRow {
     pub id: u64
     pub owner_country: u32
@@ -29,14 +43,216 @@ pub struct OperativeLeaderRow {
     pub cooldown_end_hour: Option<i32>
 }
 
+/// `failed_membership` names the operative at which the walk failed: its handle, the country and the list.
 pub struct OperativeLeaderWalk {
     pub outcome: engine.memory.Outcome
-    pub bytes_len: u64
-    pub required_bytes: u64
     pub failed_membership: Option<(u64, u32, u8)>
     pub refused_rows: u32
     pub first_refused: Option<OperativeLeaderRefusal>
 }
 
-pub fn OperativeLeader.count(game_state: u64) -> OperativeLeaderWalk needs { engine.memory.Game } { sys.missing() }
-pub fn OperativeLeader.walk(game_state: u64, mut output: Vec<OperativeLeaderRow>, mut names: Vec<u8>) -> OperativeLeaderWalk needs { engine.memory.Game } { sys.missing() }
+/// Pushes the operatives of all countries with their names. One whose operation is gone is left out, and the outcome says
+/// so.
+pub fn OperativeLeader.walk(game_state: u64, mut output: Vec<OperativeLeaderRow>, mut names: Vec<u8>) -> OperativeLeaderWalk needs { engine.memory.Game } {
+    let rows_before = output.len()
+    let names_before = names.len()
+    let walk = OperativeLeaderWalk { outcome: .Rows(0), failed_membership: .None, refused_rows: 0, first_refused: .None }
+    let result = try push_operatives(game_state, mut output, mut names, mut walk)
+    if result is .Err(refusal) {
+        output.truncate(rows_before)
+        names.truncate(names_before)
+        walk.outcome = .Unavailable(refusal.why.clone())
+    } else { walk.outcome = engine.memory.Outcome.counted(output.len() - rows_before, walk.refused_rows) }
+    walk
+}
+
+priv const OPERATIVE_FIELD: str = "operative field unreadable"
+priv const OPERATIVE_LIST: str = "operative roster unreadable or invalid"
+
+priv fn push_operatives(game_state: u64, mut output: Vec<OperativeLeaderRow>, mut names: Vec<u8>, mut walk: OperativeLeaderWalk) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let missions = MissionTables.new()
+    for found in agencies(countries)? {
+        let _ = engine.equipment.IntelligenceAgencyRoot.authenticate(found.country, found.agency.address)?
+        let recruitment = object<Recruitment>(found.agency.address_of(engine.parts.IntelligenceAgency.RECRUITMENT))
+        expect_table(recruitment.address, Recruitment.VTABLE_RVA, "operative recruitment vtable overflow", "operative recruitment vtable mismatch")?
+        push_roster(countries, found.country.id, 0, found.agency.list(engine.parts.IntelligenceAgency.OPERATIVES, 8), mut missions, mut output, mut names, mut walk)?
+        for i in 0..Recruitment.LISTS.len() { push_roster(countries, found.country.id, i.to_u8() + 1, recruitment.list(Recruitment.LISTS[i], 8), mut missions, mut output, mut names, mut walk)? }
+    }
+}
+
+/// Pushes the operatives of one list of a country.
+priv fn push_roster(
+    countries: engine.country.CountryReader, country: u32, kind: u8, found: Option<engine.memory.List>, mut missions: MissionTables, mut output: Vec<OperativeLeaderRow>, mut names: Vec<u8>, mut walk: OperativeLeaderWalk
+) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = need(found, OPERATIVE_LIST)?
+    let from = output.len()
+    for ordinal in 0..roster.count {
+        let operative = checked_operative(roster, ordinal)?
+        let id = operative_handle(operative)?
+        walk.failed_membership = .Some((id, country, kind))
+        let name = operative_text(operative.address_of(engine.parts.OperativeLeader.NAME), NAME_WORDS)?
+        match read_operative(countries, operative, id, mut missions)? {
+            .Refused(reason) => {
+                walk.refused_rows += 1
+                if walk.first_refused.is_none() { walk.first_refused = .Some(OperativeLeaderRefusal { id, roster_country: country, roster_kind: kind, reason: reason.clone() }) }
+            }
+            .Row(read) => {
+                if output[from..].any({ row => row.id == id }) { return refused("duplicate operative handle within holding vector")? }
+                let row = read
+                row.roster_country = country
+                row.roster_kind = kind
+                row.ordinal = ordinal
+                row.name = push_operative_text(name, mut names, "operative saved name bytes unreadable")?
+                output.push(row)
+            }
+        }
+        walk.failed_membership = .None
+    }
+}
+
+/// The operative at a place of a list.
+priv fn checked_operative(roster: engine.memory.List, ordinal: u32) -> engine.memory.Object<engine.parts.OperativeLeader> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = element_pointer(roster, ordinal, "operative roster pointer unreadable or null")?
+    expect_table(pointer, engine.parts.OperativeLeader.VTABLE_RVA, "operative vtable address overflow", "operative vtable mismatch")?
+    object(pointer)
+}
+priv fn operative_handle(operative: engine.memory.Object<engine.parts.OperativeLeader>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let id = operative.expect(engine.parts.OperativeLeader.IDENTITY, OPERATIVE_FIELD)?
+    if id == 0 { return refused("operative has a null handle")? }
+    id
+}
+
+/// How the faults of a text are called: its header, its length, its form and its end.
+priv struct TextWords { header: str, length: str, form: str, end: str }
+priv const NAME_WORDS: TextWords = TextWords {
+    header: "operative saved name header unreadable"
+    length: "operative saved name exceeds native string maximum"
+    form: "operative saved name unreadable or invalid"
+    end: "operative saved name terminator unreadable or invalid"
+}
+priv fn operative_text(address: u64, words: TextWords) -> engine.memory.Literal needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    fill(address, mut header, words.header)?
+    if std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset) > TEXT_MAX_LENGTH || std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset) > TEXT_MAX_LENGTH { return refused(words.length)? }
+    let text = engine.memory.Literal.from_header(address, header) catch { engine.memory.Refused { .. } => refused(words.form)? }
+    engine.memory.Literal.check([text]) catch { engine.memory.Refused { .. } => refused<()>(words.end)? }
+    text
+}
+priv fn push_operative_text(text: engine.memory.Literal, mut to: Vec<u8>, why: str) -> engine.country.RelationSubjectName needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = to.len()
+    engine.memory.Literal.push_all([text], mut to) catch { engine.memory.Refused { .. } => refused<()>(why)? }
+    engine.country.RelationSubjectName { start, len: text.length }
+}
+
+/// While an operative is hidden: why, since when and until when.
+@derive(Copy)
+priv struct Cooldown { kind: Option<u32> = .None, start_hour: Option<i32> = .None, end_hour: Option<i32> = .None }
+priv fn read_cooldown(operative: engine.memory.Object<engine.parts.OperativeLeader>, assignment: u32) -> Cooldown needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if assignment != engine.parts.OperativeLeader.COOLDOWN_ASSIGNMENT { return Cooldown {} }
+    Cooldown {
+        kind: .Some(value_at<u32>(operative.address_of(engine.parts.OperativeLeader.COOLDOWN_KIND), OPERATIVE_FIELD)?)
+        start_hour: .Some(value_at<i32>(operative.address_of(engine.parts.OperativeLeader.COOLDOWN_START_HOUR), OPERATIVE_FIELD)?)
+        end_hour: .Some(value_at<i32>(operative.address_of(engine.parts.OperativeLeader.COOLDOWN_END_HOUR), OPERATIVE_FIELD)?)
+    }
+}
+
+/// What an operative does now, or `.None`.
+priv fn mission_of(operative: engine.memory.Object<engine.parts.OperativeLeader>) -> engine.memory.Object<engine.equipment.OperativeAction> { object(operative.address_of(engine.parts.OperativeLeader.ACTION)) }
+priv fn mission_variant(operative: engine.memory.Object<engine.parts.OperativeLeader>) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let variant = mission_of(operative).expect(engine.equipment.OperativeAction.VARIANT, OPERATIVE_FIELD)?
+    if variant == 0 { .None } else { .Some(variant) }
+}
+
+/// An operative, or why its state makes no sense.
+priv enum OperativeRead { Row(OperativeLeaderRow), Refused(str) }
+
+/// The caller fills in the list, the place in it and the name.
+priv fn read_operative(countries: engine.country.CountryReader, operative: engine.memory.Object<engine.parts.OperativeLeader>, id: u64, mut missions: MissionTables) -> OperativeRead needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner_country = operative.expect(engine.parts.OperativeLeader.OWNER_COUNTRY, OPERATIVE_FIELD)?
+    let capturer_country = operative.expect(engine.parts.OperativeLeader.CAPTURER_COUNTRY, OPERATIVE_FIELD)?
+    for raw in [owner_country, capturer_country] { if raw != 0 { let _ = countries.resolve(raw)? } }
+    let assignment = operative.expect(engine.parts.OperativeLeader.ASSIGNMENT, OPERATIVE_FIELD)?
+    let cooldown = read_cooldown(operative, assignment)?
+    let action_variant = mission_variant(operative)?
+    let mission_country: Option<u32> = .None
+    if action_variant is .Some(variant) { mission_country = .Some(mission_target_country(missions.implementation(mission_of(operative), variant)?)?) }
+    let handle = operative.expect(engine.parts.OperativeLeader.OPERATION_REFERENCE, OPERATIVE_FIELD)?
+    let operation: Option<u64> = if handle == 0 { .None } else { .Some(handle) }
+    let target: u32 = 0
+    if assignment == engine.parts.OperativeLeader.MISSION_ASSIGNMENT { target = mission_country ?? 0 }
+    if assignment == engine.parts.OperativeLeader.OPERATION_ASSIGNMENT {
+        if handle == 0 { return .Refused("active operative operation reference is null") }
+        let .Some(pointer) = engine.equipment.ReferenceRegistry.resolve(handle)? else { return .Refused("active operative operation reference is stale") }
+        let instance = object<engine.equipment.OperationInstance>(pointer)
+        if value_at<u64>(pointer, OPERATIVE_FIELD)? != need(exe.sites.at(engine.equipment.OperationInstance.VTABLE_RVA), "operative operation vtable overflow")? { return refused("operative operation instance vtable mismatch")? }
+        if instance.expect(engine.equipment.OperationInstance.HANDLE, OPERATIVE_FIELD)? != handle { return refused("operative operation instance identity mismatch")? }
+        target = instance.expect(engine.equipment.OperationInstance.TARGET_COUNTRY_ID, OPERATIVE_FIELD)?
+    }
+    if target != 0 { let _ = countries.resolve(target)? }
+    let skill = operative_skill(operative)?
+    .Row(OperativeLeaderRow {
+        id
+        owner_country
+        roster_country: 0
+        roster_kind: 0
+        ordinal: 0
+        assignment
+        experience_raw: value_at<i64>(operative.address_of(engine.parts.OperativeLeader.EXPERIENCE), OPERATIVE_FIELD)?
+        skill
+        capturer_country
+        captured_hour: value_at<i32>(operative.address_of(engine.parts.OperativeLeader.CAPTURE_HOUR), OPERATIVE_FIELD)?
+        action_variant
+        target_country: if target == 0 { .None } else { .Some(target) }
+        operation
+        name: engine.country.RelationSubjectName { start: 0, len: 0 }
+        cooldown_kind: cooldown.kind
+        cooldown_start_hour: cooldown.start_hour
+        cooldown_end_hour: cooldown.end_hour
+    })
+}
+priv fn operative_skill(operative: engine.memory.Object<engine.parts.OperativeLeader>) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let skill = object<engine.parts.UnitLeaderSkill>(operative.expect(engine.parts.OperativeLeader.SKILL_OBJECT, OPERATIVE_FIELD)?)
+    if skill.address == 0 { return .None }
+    let table = value_at<u64>(skill.address, OPERATIVE_FIELD)?
+    let regular = need(exe.sites.at(engine.parts.UnitLeaderSkill.VTABLE_RVA), "operative skill vtable overflow")?
+    let null = need(exe.sites.at(engine.parts.NullUnitLeaderSkill.VTABLE_RVA), "operative null skill vtable overflow")?
+    if table != regular && table != null { return refused("operative skill vtable mismatch")? }
+    if skill.expect(engine.parts.UnitLeaderSkill.VALID, OPERATIVE_FIELD)? == 0 { return .None }
+    .Some(skill.expect(engine.parts.UnitLeaderSkill.LEVEL, OPERATIVE_FIELD)?)
+}
+
+// ---- what a mission points at ----
+
+/// The method tables of the kinds of mission, by their number less 1.
+priv const MISSION_TABLES: [exe.Rva; 8] = [
+    exe.Rva { at: 0x2a98bd8 }, exe.Rva { at: 0x2a992b8 }, exe.Rva { at: 0x2a98f90 }, exe.Rva { at: 0x2a99440 },
+    exe.Rva { at: 0x2a98940 }, exe.Rva { at: 0x2a98df0 }, exe.Rva { at: 0x2a990f0 }, exe.Rva { at: 0x2aa22e0 }
+]
+/// The function that answers a mission's country, and its place in those tables. Only with this one does the country lie
+/// where it is read.
+priv const COUNTRY_GETTER_SLOT: u64 = 0x50
+priv const COUNTRY_GETTER_RVA: exe.Rva = exe.Rva { at: 0x1ac42f0 }
+
+/// Which of the tables were looked at in a walk.
+struct MissionTables { checked: [bool; 8] }
+fn MissionTables.new() -> MissionTables { MissionTables { checked: [false; 8] } }
+
+/// The part of a mission that belongs to its kind.
+fn MissionTables.implementation(mut tables: MissionTables, mission: engine.memory.Object<engine.equipment.OperativeAction>, variant: u32) -> engine.memory.Object<engine.parts.OperativeActionImplementation> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if variant == 0 || variant.to_u64() > MISSION_TABLES.len() { return refused("unsupported operative mission variant")? }
+    let index = variant.to_u64() - 1
+    let pointer = mission.read(engine.equipment.OperativeAction.IMPLEMENTATION) ?? 0
+    if pointer == 0 { return refused("operative mission implementation unreadable or null")? }
+    let table = need(exe.sites.at(MISSION_TABLES[index]), "operative mission vtable withheld")?
+    if engine.memory.read<u64>(pointer) != .Some(table) { return refused("unsupported operative mission implementation vtable")? }
+    if !tables.checked[index] {
+        let getter = need(exe.sites.at(COUNTRY_GETTER_RVA), "operative mission getter withheld")?
+        if engine.memory.read<u64>(table.wrapping_add(COUNTRY_GETTER_SLOT)) != .Some(getter) { return refused("unsupported operative mission country getter")? }
+        tables.checked[index] = true
+    }
+    object(pointer)
+}
+fn mission_target_country(implementation: engine.memory.Object<engine.parts.OperativeActionImplementation>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    implementation.expect(engine.parts.OperativeActionImplementation.TARGET_COUNTRY, "operative mission target country unreadable")?
+}

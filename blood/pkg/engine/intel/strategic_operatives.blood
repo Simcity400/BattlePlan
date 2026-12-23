@@ -1,12 +1,19 @@
+/// What foreign operatives do to each country: how much of its trade they turn, how much they press its diplomats, and
+/// who is on such a mission.
 namespace engine.intel
 
 @derive(Copy)
 pub struct StrategicOperatives {}
 
+/// The operatives on each kind of mission, by the number of the mission: 3, 5, 8, 6 and 7.
+priv const MISSION_LISTS: [u64; 5] = [0x28, 0x58, 0x70, 0x88, 0xa0]
+
+/// First what the countries of `trade_len` turned, then those of `pressure_len` with the tension they made, then the
+/// operatives of each mission by their handles, 0 for one that no longer exists.
 @derive(Copy, Eq)
 pub struct StrategicOperativesEntry { pub operative: u64, pub owner: u32, pub value: i64, pub tension: i64 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct StrategicOperativesRow {
     pub mission_counts: [u64; 5]
     pub native_pointer: u64
@@ -19,15 +26,146 @@ pub struct StrategicOperativesRow {
     pub pressure_len: u64
 }
 
-@derive(Eq)
-pub struct StrategicOperativesWalk {
-    pub outcome: engine.memory.Outcome
-    pub objects: Option<engine.memory.List>
-    pub entries_len: u64
-    pub required_entries: u64
+priv const INFLUENCE_FIELD: str = "strategic operative field unreadable"
+priv const INFLUENCE_SITE: str = "strategic operative address overflow"
+
+/// Pushes a row for each country, and answers the game's list of them. `.None` when the game has none.
+pub fn StrategicOperatives.walk(game_state: u64, mut output: Vec<StrategicOperativesRow>, mut entries: Vec<StrategicOperativesEntry>) -> Option<engine.memory.List> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let manager = object<engine.parts.StrategicOperativeManager>(object<engine.world.GameState>(game_state).expect(engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER, INFLUENCE_FIELD)?)
+    if manager.address == 0 { return .None }
+    let objects = need(manager.list(engine.parts.StrategicOperativeManager.OPERATIVES_DATA, engine.parts.StrategicOperativeManager.OPERATIVE_STRIDE), "strategic operative vector unreadable or invalid")?
+    let resolver = engine.equipment.ScopedResolver.new()
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let lost = "strategic operative slot unreadable or outside the vector"
+        let own = object<engine.parts.StrategicOperative>(value_at<u64>(need(objects.element(slot, engine.parts.StrategicOperativeManager.OPERATIVE_STRIDE), lost)?, lost)?)
+        if own.address == 0 { continue }
+        expect_table(own.address, engine.parts.StrategicOperative.VTABLE_RVA, "strategic operative vtable address overflow", "strategic operative vtable mismatch")?
+        let owner = own.expect(engine.parts.StrategicOperative.OWNER, INFLUENCE_FIELD)?
+        if countries.resolve(owner)?.pointer != country.pointer { return refused("strategic operative owner does not match its country slot")? }
+        let mission_activity = own.expect(engine.parts.StrategicOperative.MISSION_ACTIVITY, INFLUENCE_FIELD)?
+        let operation_activity = own.expect(engine.parts.StrategicOperative.OPERATION_ACTIVITY, INFLUENCE_FIELD)?
+        let trade = influence_map(own.address_of(engine.parts.StrategicOperative.TRADE_INFLUENCE), TRADE_STRIDE)?
+        let pressure = influence_map(own.address_of(engine.parts.StrategicOperative.DIPLOMATIC_PRESSURE), PRESSURE_STRIDE)?
+        let missions = mission_lists(own)?
+        let row = StrategicOperativesRow { mission_counts: [0; 5], native_pointer: own.address, country: owner, slot, mission_activity, operation_activity, entries_start: entries.len(), trade_len: trade.count.to_u64(), pressure_len: pressure.count.to_u64() }
+        trade.visit(countries) { owner, place => entries.push(StrategicOperativesEntry { operative: 0, owner, value: std.bytes.load_u64_le(place, INFLUENCE_VALUE).to_i64(), tension: 0 }) }?
+        pressure.visit(countries) { owner, place => entries.push(StrategicOperativesEntry { operative: 0, owner, value: std.bytes.load_u64_le(place, INFLUENCE_VALUE).to_i64(), tension: std.bytes.load_u64_le(place, PRESSURE_TENSION).to_i64() }) }?
+        for i in 0..MISSION_LISTS.len() {
+            row.mission_counts[i] = missions[i].count.to_u64()
+            push_mission(missions[i], mut resolver, mut entries)?
+        }
+        if mission_lists(own)? != missions { return refused("strategic operative mission roster changed during capture")? }
+        output.push(row)
+    }
+    .Some(objects)
 }
 
-pub fn StrategicOperatives.count(game_state: u64) -> StrategicOperativesWalk needs { engine.memory.Game } { sys.missing() }
-pub fn StrategicOperatives.trade_influence(game: u64, countries: engine.country.CountryReader, target: u32, owner: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicOperatives.walk(game_state: u64, mut output: Vec<StrategicOperativesRow>, mut entries: Vec<StrategicOperativesEntry>) -> StrategicOperativesWalk needs { engine.memory.Game } { sys.missing() }
-pub fn StrategicOperativesEntry.key(entry: StrategicOperativesEntry) -> (u8, u32, u64) { sys.missing() }
+priv fn mission_lists(own: engine.memory.Object<engine.parts.StrategicOperative>) -> [engine.memory.List; 5] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lists: [engine.memory.List; 5] = [engine.memory.List {}; 5]
+    for i in 0..MISSION_LISTS.len() { lists[i] = need(engine.memory.List.read(own.address.wrapping_add(MISSION_LISTS[i]), 8), "strategic operative mission roster invalid")? }
+    lists
+}
+/// Pushes the operatives on one kind of mission.
+priv fn push_mission(list: engine.memory.List, mut resolver: engine.equipment.ScopedResolver, mut entries: Vec<StrategicOperativesEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(exe.sites.at(engine.parts.OperativeLeader.VTABLE_RVA), "strategic operative mission vtable overflow")?
+    list.pointers("strategic operative mission reference unreadable") { _, handle =>
+        let entry = StrategicOperativesEntry { operative: 0, owner: 0, value: 0, tension: 0 }
+        if resolver.resolve(handle)? is .Some(pointer) {
+            if value_at<u64>(pointer, INFLUENCE_FIELD)? != table || object<engine.parts.OperativeLeader>(pointer).expect(engine.parts.OperativeLeader.IDENTITY, INFLUENCE_FIELD)? != handle { return refused("strategic operative mission identity mismatch")? }
+            entry.operative = handle
+        }
+        entries.push(entry)
+    }?
+}
+
+/// A table by country. A place says how far its entry stands from where it belongs, plus one.
+@derive(Copy)
+priv struct InfluenceMap { data: u64, count: u32, slots: u64, mask: u32, overflow: u8, stride: u64 }
+priv const TRADE_STRIDE: u64 = 0x18
+priv const PRESSURE_STRIDE: u64 = 0x28
+priv const INFLUENCE_VALUE: u64 = 0x10
+priv const PRESSURE_TENSION: u64 = 0x18
+/// Where the table's own numbers begin.
+priv const INFLUENCE_TABLE: u64 = 0x08
+
+priv fn influence_map(address: u64, stride: u64) -> InfluenceMap needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 17] = [0; 17]
+    fill(address.wrapping_add(INFLUENCE_TABLE), mut header, "strategic operative map header unreadable")?
+    let data = std.bytes.load_u64_le(header, 0)
+    let count = std.bytes.load_u32_le(header, 8)
+    let mask = std.bytes.load_u32_le(header, 12)
+    let overflow = header[16]
+    if count.to_i32() < 0 { return refused("strategic operative map count negative")? }
+    if mask == 0 && overflow == 0 {
+        if count != 0 { return refused("strategic operative static map has live entries")? }
+        return InfluenceMap { data, count, slots: 0, mask, overflow, stride }
+    }
+    if mask == std.u32.MAX { return refused("strategic operative map mask overflow")? }
+    if !is_table_size(mask, overflow, count) { return refused("strategic operative map geometry invalid")? }
+    let slots = mask.to_u64() + 1 + overflow.to_u64()
+    if data == 0 { return refused("strategic operative map storage null")? }
+    if slots * stride + 4 > std.u64.MAX - data { return refused("strategic operative map extent overflow")? }
+    if engine.memory.read<u8>(data + slots * stride + 4) != .Some(255) { return refused("strategic operative map end sentinel invalid or unreadable")? }
+    InfluenceMap { data, count, slots, mask, overflow, stride }
+}
+
+/// Calls `each` with the country and the bytes of every entry.
+priv fn InfluenceMap.visit(map: InfluenceMap, countries: engine.country.CountryReader, each: (u32, [u8]) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let miscounted = "strategic operative map census differs from count"
+    let bytes = Vec.zeroed_u8(64 * map.stride)
+    let found: u32 = 0
+    let first: u64 = 0
+    while first < map.slots {
+        let count = std.num.min(map.slots - first, 64)
+        fill(map.data + first * map.stride, mut bytes[..count * map.stride], "strategic operative map slot unreadable")?
+        for i in 0..count {
+            let place = bytes[i * map.stride..(i + 1) * map.stride]
+            let distance = place[4]
+            if distance == 0 { continue }
+            if distance == 255 { return refused("strategic operative map sentinel inside census")? }
+            let home = (std.bytes.load_u32_le(place, 0) & map.mask).to_u64()
+            if distance > map.overflow || home + distance.to_u64() - 1 != first + i { return refused("strategic operative map probe distance invalid")? }
+            found += 1
+            if found > map.count { return refused(miscounted)? }
+            let country = std.bytes.load_u32_le(place, 8)
+            if country != 0 { let _ = countries.resolve(country)? }
+            each(country, place)
+        }
+        first += count
+    }
+    if found != map.count { return refused(miscounted)? }
+}
+
+/// How much of the trade of `target` the operatives of `owner` turn.
+pub fn StrategicOperatives.trade_influence(game: u64, countries: engine.country.CountryReader, target: u32, owner: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let against = countries.resolve(target)?
+    let by = countries.resolve(owner)?
+    let manager = object<engine.parts.StrategicOperativeManager>(object<engine.world.GameState>(game).expect(engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER, INFLUENCE_FIELD)?)
+    if manager.address == 0 { return 0 }
+    let objects = need(manager.list(engine.parts.StrategicOperativeManager.OPERATIVES_DATA, 8), "strategic operative membership invalid")?
+    let lost = "strategic operative target unreadable"
+    let own = object<engine.parts.StrategicOperative>(value_at<u64>(need(objects.element(against.canonical_slot, 8), lost)?, lost)?)
+    if own.address == 0 { return 0 }
+    let mismatch = "strategic operative target identity mismatch"
+    if value_at<u64>(own.address, INFLUENCE_FIELD)? != need(exe.sites.at(engine.parts.StrategicOperative.VTABLE_RVA), INFLUENCE_SITE)? { return refused(mismatch)? }
+    if countries.resolve(own.expect(engine.parts.StrategicOperative.OWNER, INFLUENCE_FIELD)?)?.canonical_slot != against.canonical_slot { return refused(mismatch)? }
+    let at = own.address_of(engine.parts.StrategicOperative.TRADE_INFLUENCE)
+    let before: [u8; 25] = [0; 25]
+    fill(at, mut before, "strategic operative trade header unreadable")?
+    let found: Option<i64> = .None
+    let is_repeated = false
+    let map = influence_map(at, TRADE_STRIDE)?
+    map.visit(countries) { raw, place =>
+        let is_theirs = raw == by.id
+        if !is_theirs && raw != 0 && (try countries.resolve(raw)) is .Ok(country) { is_theirs = country.canonical_slot == by.canonical_slot }
+        if is_theirs {
+            is_repeated = is_repeated || found.is_some()
+            found = .Some(std.bytes.load_u64_le(place, INFLUENCE_VALUE).to_i64())
+        }
+    }?
+    let after: [u8; 25] = [0; 25]
+    if is_repeated || !engine.memory.read_bytes(at, mut after) || before[..] != after[..] { return refused("strategic operative trade map changed")? }
+    found ?? 0
+}

@@ -1,10 +1,21 @@
+/// How near a country is to giving up: what it still holds, its modifiers, and how far its enemy has won its people over.
+///
+/// The game's own code says how these are used, so each is only read when that code was found where it is expected.
 namespace engine.intel
 
-pub struct ModifierKeys {}
+/// Three numbers stand in the code as operands of these instructions, behind two bytes: the keys of the modifiers.
+priv const LIMIT_OPERANDS: [exe.Rva; 3] = [exe.Rva { at: 0x721c8d }, exe.Rva { at: 0x721d68 }, exe.Rva { at: 0x721cc3 }]
+priv const CACHED_WEIGHT_READ: exe.Rva = exe.Rva { at: 0x721da3 }
+priv const SELECTED_COLLABORATION_READ: exe.Rva = exe.Rva { at: 0x1490d90 }
 
-pub struct SurrenderHour {}
+/// What a country's provinces weigh: its core ones and all, held and in total.
+priv const HELD_CORE: engine.memory.Field<engine.country.Country, i32> = engine.memory.Field { offset: 0x1338 }
+priv const HELD_TERRITORY: engine.memory.Field<engine.country.Country, i32> = engine.memory.Field { offset: 0x133c }
+priv const TOTAL_CORE: engine.memory.Field<engine.country.Country, i32> = engine.memory.Field { offset: 0x1340 }
+priv const TOTAL_TERRITORY: engine.memory.Field<engine.country.Country, i32> = engine.memory.Field { offset: 0x1344 }
 
-@derive(Eq)
+/// Each value is missing by itself. The modifiers are the limit, the forced limit and the largest offset.
+@derive(Copy, Eq)
 pub struct SurrenderInputs {
     pub held_core: Option<i32>
     pub total_core: Option<i32>
@@ -14,6 +25,72 @@ pub struct SurrenderInputs {
     pub collaboration: Option<i64>
 }
 
-pub fn SurrenderHour.new(mut keys: ModifierKeys) -> SurrenderHour needs { engine.memory.Game } { sys.missing() }
-pub fn SurrenderHour.country(hour: SurrenderHour, countries: Option<view engine.country.CountryReader>, owner: engine.memory.Country) -> SurrenderInputs needs { engine.memory.Game } { sys.missing() }
-pub fn ModifierKeys.resolve(mut keys: ModifierKeys) -> [Option<u32>; 3] needs { engine.memory.Game } { sys.missing() }
+/// The keys of the modifiers, kept as long as the game has the same table of them.
+pub struct ModifierKeys { priv held: Option<([Option<u32>; 3], engine.memory.List)> }
+pub fn ModifierKeys.new() -> ModifierKeys { ModifierKeys { held: .None } }
+
+/// A key is only known when the table and the game's code agree on it.
+pub fn ModifierKeys.resolve(mut keys: ModifierKeys) -> [Option<u32>; 3] needs { engine.memory.Game } {
+    let table = (try engine.world.ModifierDefinition.table()).ok()
+    if keys.held is .Some((known, before)) && table == .Some(before) { return known }
+    keys.held = .None
+    let none: [Option<u32>; 3] = [.None; 3]
+    if table.is_none() { return none }
+    let names = [std.bytes.of_str("surrender_limit"), std.bytes.of_str("forced_surrender_limit"), std.bytes.of_str("max_surrender_limit_offset")]
+    let .Some((found, list)) = (try engine.world.ModifierDefinition.keys_by_names_at(names)).ok() else { return none }
+    let known = none
+    for i in 0..known.len() { if found[i] == operand_of(LIMIT_OPERANDS[i]) { known[i] = found[i] } }
+    keys.held = .Some((known, list))
+    known
+}
+priv fn operand_of(site: exe.Rva) -> Option<u32> needs { exe.sites.Sites } {
+    let code = (try exe.sites.Sites.code(site)).ok()?
+    let bytes = (try code.original(6)).ok()?
+    .Some(std.bytes.load_u32_le(bytes, 2))
+}
+
+/// What is the same for all countries of an hour.
+pub struct SurrenderHour { priv has_weights: bool, priv has_collaboration: bool, priv keys: [Option<u32>; 3], priv definitions: engine.world.DefinitionMemo }
+pub fn SurrenderHour.new(mut keys: ModifierKeys) -> SurrenderHour needs { engine.memory.Game } {
+    SurrenderHour {
+        has_weights: (try exe.sites.require([CACHED_WEIGHT_READ])).is_ok()
+        has_collaboration: (try exe.sites.require([LIMIT_OPERANDS[2], SELECTED_COLLABORATION_READ])).is_ok()
+        keys: keys.resolve()
+        definitions: engine.world.DefinitionMemo.try_with_capacity(3)
+    }
+}
+
+pub fn SurrenderHour.country(hour: SurrenderHour, countries: Option<view engine.country.CountryReader>, owner: engine.memory.Country) -> SurrenderInputs needs { engine.memory.Game } {
+    let country = object<engine.country.Country>(owner.pointer)
+    let inputs = SurrenderInputs { held_core: .None, total_core: .None, held_territory: .None, total_territory: .None, modifiers: [.None; 3], collaboration: .None }
+    if hour.has_weights {
+        inputs.held_core = country.read(HELD_CORE)
+        inputs.total_core = country.read(TOTAL_CORE)
+        inputs.held_territory = country.read(HELD_TERRITORY)
+        inputs.total_territory = country.read(TOTAL_TERRITORY)
+    }
+    for i in 0..hour.keys.len() { if hour.keys[i] is .Some(key) { inputs.modifiers[i] = (try surrender_modifier(owner, key, hour.definitions)).ok() } }
+    if hour.has_collaboration && country.read(engine.country.Country.SURRENDER_TARGET) is .Some(target) {
+        if target.to_i32() <= 0 { inputs.collaboration = .Some(0) }
+        else if countries is .Some(countries) { inputs.collaboration = (try won_over(countries, owner, target)).ok() }
+    }
+    inputs
+}
+priv fn surrender_modifier(owner: engine.memory.Country, key: u32, definitions: engine.world.DefinitionMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found = engine.world.ModifierAccumulator.lookup_requested_at(owner.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), key)?
+    if found.present { engine.world.ModifierDefinition.effective_memo(key, found.raw, definitions)? } else { 0 }
+}
+
+/// How far `owner` has come with the people of the country to which it would surrender. The reasons are heard by nobody.
+priv fn won_over(countries: engine.country.CountryReader, owner: engine.memory.Country, target: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let against = countries.resolve(target)?
+    let wrong = "collaboration of a surrendering country unavailable"
+    let status = object<CountryCollaborationStatus>(object<engine.country.Country>(owner.pointer).expect(engine.country.Country.COLLABORATION_STATUS, wrong)?)
+    if status.address == 0 { return refused(wrong)? }
+    expect_table(status.address, CountryCollaborationStatus.VTABLE_RVA, wrong, wrong)?
+    if status.expect(CountryCollaborationStatus.OWNER, wrong)? != owner.pointer { return refused(wrong)? }
+    let .Some(found) = engine.memory.HashTable.find(status.address_of(CountryCollaborationStatus.BY_TARGET), against.canonical_slot)? else { return 0 }
+    let row = collaboration_row(found.value, owner.id)?
+    if countries.resolve(row.target)?.canonical_slot != against.canonical_slot { return refused(wrong)? }
+    row.progress
+}

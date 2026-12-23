@@ -1,12 +1,15 @@
+/// What the operatives in service do, what they are about to do, and what makes them good at it.
 namespace engine.intel
 
 @derive(Copy)
 pub struct OperativeMissions {}
 
+/// Where the modifiers of a mission's effect come from: the keys, and the lists of the owner, of the operative and of its
+/// nationality. A list that does not count has the address 0.
 @derive(Copy)
 pub struct EffectRoots { pub keys: [u32; 2], pub key_count: u64, pub roots: [u64; 3], pub owned_states: i32, pub network_gain_scale: i32 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct OperativeMissionsRow {
     pub native_pointer: u64
     pub map_selected: Option<u8>
@@ -33,14 +36,239 @@ pub struct OperativeMissionsRow {
     pub root_out_nationality: Option<u8>
 }
 
-pub struct OperativeMissionsWalk {
-    pub outcome: engine.memory.Outcome
-    pub bytes_len: u64
-    pub required_bytes: u64
-    pub failed_operative: Option<(u64, u32)>
+/// `failed_operative` names the operative at which the walk failed: its handle and the country.
+pub struct OperativeMissionsWalk { pub outcome: engine.memory.Outcome, pub failed_operative: Option<(u64, u32)> }
+
+/// Whether the map shows the operative as selected.
+priv const MAP_SELECTED: engine.memory.Field<engine.parts.OperativeLeader, u8> = engine.memory.Field { offset: 0xf64 }
+/// The part of the map that has the operatives, and in it the handles of those it warns about.
+priv const OPERATIVE_CONTROLLER: engine.memory.Field<engine.parts.InGameIdler, u64> = engine.memory.Field { offset: 0xa48 }
+priv const WARNING_HANDLES: u64 = 0x1b8
+
+@derive(Copy)
+priv struct Resistance {}
+priv const Resistance.COUNTRY: engine.memory.Field<Resistance, u32> = engine.memory.Field { offset: 0x50 }
+priv const Resistance.ACTIVE: engine.memory.Field<Resistance, u8> = engine.memory.Field { offset: 0x208 }
+
+priv const STATIC_DATABASE_RVA: exe.Rva = exe.Rva { at: 0x33de590 }
+priv const NATIONALITY_MODIFIER: u64 = 0x130
+priv const NETWORK_GAIN_CHEAT_RVA: exe.Rva = exe.Rva { at: 0x33dda94 }
+/// The country that this computer plays, and the one it looks at when it plays none.
+priv const CLIENT_COUNTRIES: [engine.memory.Field<engine.world.GameState, u32>; 2] = [engine.memory.Field { offset: 0x520 }, engine.memory.Field { offset: 0x524 }]
+
+/// The modifier of rooting out resistance. The caller keeps it from hour to hour.
+pub fn OperativeMissions.root_out_key() -> engine.world.NamedKey { engine.world.NamedKey.new(std.bytes.of_str("root_out_resistance_effectiveness_factor")) }
+priv fn root_out_number(mut key: engine.world.NamedKey) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { need(key.get()?, "root out resistance factor modifier is not registered")? }
+
+/// The operatives that the map warns about, in rising order.
+priv fn warning_handles() -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let idler = object<engine.parts.InGameIdler>(value_at<u64>(need(exe.sites.at(engine.parts.InGameIdler.SINGLETON_A_RVA), OPERATIVE_SITE)?, OPERATIVE_FIELD)?)
+    let table = exe.sites.at(engine.parts.InGameIdler.VTABLE_RVA)
+    let own: Option<u64> = if idler.address == 0 { .None } else { engine.memory.read<u64>(idler.address) }
+    if idler.address == 0 || own != table { return refused("operative map idler unavailable")? }
+    let controller = idler.expect(OPERATIVE_CONTROLLER, OPERATIVE_FIELD)?
+    if controller == 0 { return [] }
+    let list = need(engine.memory.List.read(controller.wrapping_add(WARNING_HANDLES), 8), "operative warning roster invalid")?
+    let handles: Vec<u64> = []
+    list.pointers("operative warning handle unreadable") { _, handle => handles.push(handle) }?
+    if engine.memory.List.read(controller.wrapping_add(WARNING_HANDLES), 8) != .Some(list) || idler.expect(OPERATIVE_CONTROLLER, OPERATIVE_FIELD)? != controller { return refused("operative warning roster changed during capture")? }
+    handles.sort()
+    handles
+}
+priv const OPERATIVE_SITE: str = "operative site withheld"
+
+/// Pushes the operatives in service of all countries. `bytes` gets the names of ideologies and portraits.
+pub fn OperativeMissions.walk(game_state: u64, mut output: Vec<OperativeMissionsRow>, mut bytes: Vec<u8>, mut root_out: engine.world.NamedKey) -> OperativeMissionsWalk needs { engine.memory.Game } {
+    let rows_before = output.len()
+    let bytes_before = bytes.len()
+    let failed_operative: Option<(u64, u32)> = .None
+    let result = try push_missions(game_state, mut output, mut bytes, mut root_out, mut failed_operative)
+    if result.is_err() { bytes.truncate(bytes_before) }
+    OperativeMissionsWalk { outcome: engine.memory.Outcome.of(result, mut output, rows_before), failed_operative }
 }
 
-pub fn OperativeMissions.effect_roots(game: u64, countries: engine.country.CountryReader, row: OperativeMissionsRow, pending: bool, mut root_out: engine.world.NamedKey) -> Option<EffectRoots> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn OperativeMissions.root_out_key() -> engine.world.NamedKey { sys.missing() }
-pub fn OperativeMissions.walk(game_state: u64, mut output: Vec<OperativeMissionsRow>, mut bytes: Vec<u8>, mut root_out: engine.world.NamedKey) -> OperativeMissionsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn OperativeMissions.walk_buffer(game_state: u64, mut output: Vec<OperativeMissionsRow>, mut bytes: Vec<u8>, mut root_out: engine.world.NamedKey) -> OperativeMissionsWalk needs { engine.memory.Game } { sys.missing() }
+priv const PORTRAIT_WORDS: TextWords = TextWords {
+    header: "operative portrait header unreadable"
+    length: "operative portrait exceeds native string maximum"
+    form: "operative portrait unreadable or invalid"
+    end: "operative portrait terminator unreadable or invalid"
+}
+priv const IDEOLOGY_WORDS: TextWords = TextWords {
+    header: "operative mission ideology header unreadable"
+    length: "operative mission ideology exceeds native string maximum"
+    form: "operative mission ideology unreadable or invalid"
+    end: "operative mission ideology terminator unreadable or invalid"
+}
+
+priv fn push_missions(game_state: u64, mut output: Vec<OperativeMissionsRow>, mut bytes: Vec<u8>, mut root_out: engine.world.NamedKey, mut failed: Option<(u64, u32)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let missions = MissionTables.new()
+    let warnings = (try warning_handles()).ok()
+    for found in agencies(countries)? {
+        let _ = engine.equipment.IntelligenceAgencyRoot.authenticate(found.country, found.agency.address)?
+        let roster = need(found.agency.list(engine.parts.IntelligenceAgency.OPERATIVES, 8), OPERATIVE_LIST)?
+        let from = output.len()
+        for ordinal in 0..roster.count {
+            let operative = checked_operative(roster, ordinal)?
+            let id = operative_handle(operative)?
+            failed = .Some((id, found.country.id))
+            let portrait = operative_text(operative.address_of(engine.parts.OperativeLeader.PORTRAIT_GFX), PORTRAIT_WORDS)?
+            let (row, active, pending) = read_mission(countries, operative, mut missions, mut root_out)?
+            row.id = id
+            row.roster_country = found.country.id
+            row.ordinal = ordinal
+            if operative.read(MAP_SELECTED) is .Some(flag) { row.map_selected = .Some(if flag != 0 { 1 } else { 0 }) }
+            if row.map_selected == .Some(1) { row.map_warning = .Some(0) } else if warnings is .Some(handles) { row.map_warning = .Some(if handles.contains(id) { 1 } else { 0 }) }
+            if output[from..].any({ earlier => earlier.id == id }) { return refused("duplicate operative handle within active roster")? }
+            let lost = "operative mission string bytes unreadable"
+            if active is .Some(text) { row.ideology = push_operative_text(text, mut bytes, lost)? }
+            if pending is .Some(text) { row.pending_ideology = push_operative_text(text, mut bytes, lost)? }
+            row.portrait = push_operative_text(portrait, mut bytes, lost)?
+            output.push(row)
+            failed = .None
+        }
+    }
+}
+
+priv fn mission_ideology(group: u64) -> Option<engine.memory.Literal> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if group == 0 { return .None }
+    expect_table(group, engine.parts.IdeologyGroup.VTABLE_RVA, "operative mission ideology vtable withheld", "operative mission ideology vtable mismatch")?
+    .Some(operative_text(object<engine.parts.IdeologyGroup>(group).address_of(engine.parts.IdeologyGroup.TOKEN), IDEOLOGY_WORDS)?)
+}
+priv fn mission_state(state: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(state, engine.world.State.VTABLE_RVA, "operative mission state vtable withheld", "operative mission state vtable mismatch")?
+    object<engine.world.State>(state).expect(engine.world.State.ID, OPERATIVE_FIELD)?.to_i32()
+}
+
+/// A row without what only the caller knows, and the ideologies of the mission and of the one that comes next.
+priv fn read_mission(countries: engine.country.CountryReader, operative: engine.memory.Object<engine.parts.OperativeLeader>, mut missions: MissionTables, mut root_out: engine.world.NamedKey) -> (OperativeMissionsRow, Option<engine.memory.Literal>, Option<engine.memory.Literal>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let none = engine.country.RelationSubjectName { start: 0, len: 0 }
+    let owner_country = operative.expect(engine.parts.OperativeLeader.OWNER_COUNTRY, OPERATIVE_FIELD)?
+    let assignment = operative.expect(engine.parts.OperativeLeader.ASSIGNMENT, OPERATIVE_FIELD)?
+    let cooldown = read_cooldown(operative, assignment)?
+    let row = OperativeMissionsRow {
+        native_pointer: operative.address, map_selected: .None, map_warning: .None, roster_country: 0, id: 0, ordinal: 0, owner_country, assignment
+        cooldown_kind: cooldown.kind, cooldown_start_hour: cooldown.start_hour, cooldown_end_hour: cooldown.end_hour, variant: mission_variant(operative)?
+        target_country: .None, target_state: .None, ideology: none, pending_variant: .None, pending_country: .None, pending_state: .None, pending_ideology: none, portrait: none
+        root_out_country_factor: .None, root_out_operative_factor: .None, root_out_nationality: .None
+    }
+    let active: Option<engine.memory.Literal> = .None
+    if row.variant is .Some(variant) {
+        let own = missions.implementation(mission_of(operative), variant)?
+        let country = mission_target_country(own)?
+        let state: u64 = 0
+        if engine.equipment.OperativeAction.targets_state(variant) { state = own.expect(engine.parts.OperativeActionImplementation.TARGET_POINTER, "operative mission target state unreadable")? }
+        row.target_country = .Some(country)
+        if state != 0 { row.target_state = .Some(mission_state(state)?) }
+        if variant == engine.equipment.OperativeAction.ROOT_OUT_RESISTANCE {
+            let key = root_out_number(mut root_out)?
+            let owner = countries.resolve(owner_country)?
+            row.root_out_country_factor = .Some(engine.world.ModifierAccumulator.lookup_effective_at(owner.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), key)?.effective)
+            row.root_out_operative_factor = .Some(engine.world.ModifierAccumulator.lookup_effective_at(operative.address_of(engine.parts.OperativeLeader.MODIFIER_ACCUMULATOR), key)?.effective)
+            let against = if state == 0 { country } else { resisting_country(state, country)? }
+            row.root_out_nationality = .Some(if has_nationality(countries, operative, against)? { 1 } else { 0 })
+        }
+        if variant == engine.equipment.OperativeAction.BOOST_IDEOLOGY { active = mission_ideology(value_at<u64>(own.address_of(engine.parts.OperativeActionImplementation.BOOST_IDEOLOGY), OPERATIVE_FIELD)?)? }
+    }
+    let pending: Option<engine.memory.Literal> = .None
+    if operative.expect(engine.parts.OperativeLeader.PENDING_MISSION_PRESENT, OPERATIVE_FIELD)? != 0 {
+        let next = object<engine.equipment.OperativeAction>(operative.address_of(engine.parts.OperativeLeader.PENDING_MISSION))
+        let state = next.expect(engine.equipment.OperativeAction.PENDING_TARGET_STATE, OPERATIVE_FIELD)?
+        row.pending_variant = .Some(next.expect(engine.equipment.OperativeAction.PENDING_VARIANT, OPERATIVE_FIELD)?)
+        row.pending_country = .Some(next.expect(engine.equipment.OperativeAction.PENDING_TARGET_COUNTRY, OPERATIVE_FIELD)?)
+        if state != 0 { row.pending_state = .Some(mission_state(state)?) }
+        pending = mission_ideology(next.expect(engine.equipment.OperativeAction.PENDING_IDEOLOGY, OPERATIVE_FIELD)?)?
+    }
+    (row, active, pending)
+}
+
+/// The country whose people resist in a state, or `otherwise` when none do.
+priv fn resisting_country(state: u64, otherwise: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let resistance = object<Resistance>(object<engine.world.State>(state).address_of(engine.world.State.RESISTANCE))
+    let active = resistance.expect(Resistance.ACTIVE, OPERATIVE_FIELD)?
+    let country = resistance.expect(Resistance.COUNTRY, OPERATIVE_FIELD)?
+    if active != 0 && country.to_i32() > 0 { country } else { otherwise }
+}
+
+/// Whether an operative has the nationality of a country. The list is sorted by the slots of the countries, and this
+/// takes the same steps through it as the game.
+priv fn has_nationality(countries: engine.country.CountryReader, operative: engine.memory.Object<engine.parts.OperativeLeader>, raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values = need(operative.list(engine.parts.OperativeLeader.NATIONALITIES, 4), "operative nationalities unreadable or invalid")?
+    if values.count == 0 { return false }
+    let target = nationality_slot(countries, raw)?
+    let first: u32 = 0
+    let count = values.count
+    while count != 0 {
+        let half = count / 2
+        let id = nationality_at(values, first + half)?
+        if id != raw && nationality_slot(countries, id)? < target { first += half + count % 2 }
+        count = half
+    }
+    if first >= values.count { return false }
+    let id = nationality_at(values, first)?
+    id == raw || nationality_slot(countries, id)? <= target
+}
+priv fn nationality_slot(countries: engine.country.CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { if raw == 0 { 0 } else { countries.resolve(raw)?.canonical_slot } }
+priv fn nationality_at(values: engine.memory.List, index: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lost = "operative nationality unreadable"
+    value_at<u32>(need(values.element(index, 4), lost)?, lost)?
+}
+
+/// Where the effect of a mission, or of the one that comes next, gets its modifiers from. `.None` for a mission without
+/// such an effect.
+pub fn OperativeMissions.effect_roots(game: u64, countries: engine.country.CountryReader, row: OperativeMissionsRow, pending: bool, mut root_out: engine.world.NamedKey) -> Option<EffectRoots> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mission = if pending { row.pending_variant } else { row.variant }
+    let target = if pending { row.pending_country } else { row.target_country }
+    let state = (if pending { row.pending_state } else { row.target_state }) ?? 0
+    let .Some(variant) = mission else { return .None }
+    if variant == engine.equipment.OperativeAction.QUIET_NETWORK { return .None }
+    let keys: [u32; 2] = [0; 2]
+    let key_count: u64 = 1
+    if variant == engine.equipment.OperativeAction.BUILD_NETWORK {
+        keys = [0x212, 0x213]
+        key_count = 2
+    }
+    else if variant == engine.equipment.OperativeAction.COUNTER_INTELLIGENCE { keys[0] = 0x1ff }
+    else if variant == engine.equipment.OperativeAction.ROOT_OUT_RESISTANCE { keys[0] = root_out_number(mut root_out)? }
+    else if variant == engine.equipment.OperativeAction.BOOST_IDEOLOGY { keys[0] = 0x20e }
+    else if variant == engine.equipment.OperativeAction.CONTROL_TRADE { keys[0] = 0x20b }
+    else if variant == engine.equipment.OperativeAction.DIPLOMATIC_PRESSURE { keys[0] = 0x20c }
+    else if variant == engine.equipment.OperativeAction.PROPAGANDA { keys[0] = 0x20d }
+    else { return refused("operative effect variant unsupported")? }
+    let operative = object<engine.parts.OperativeLeader>(row.native_pointer)
+    if operative.expect(engine.parts.OperativeLeader.IDENTITY, OPERATIVE_FIELD)? != row.id || operative.expect(engine.parts.OperativeLeader.OWNER_COUNTRY, OPERATIVE_FIELD)? != row.owner_country { return refused("operative effect identity changed")? }
+    let country = need(target, "operative effect target absent")?
+    let against = country
+    if variant == engine.equipment.OperativeAction.ROOT_OUT_RESISTANCE && state > 0 {
+        let states = need(object<engine.world.GameState>(game).list(engine.world.GameState.STATES, 8), "operative effect states invalid")?
+        let pointer = element_pointer(states, state.to_u32(), "operative effect state unreadable")?
+        if mission_state(pointer)? != state { return refused("operative effect state identity mismatch")? }
+        against = resisting_country(pointer, country)?
+    }
+    let roots: [u64; 3] = [0; 3]
+    if variant != engine.equipment.OperativeAction.COUNTER_INTELLIGENCE { roots[0] = countries.resolve(row.owner_country)?.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset) }
+    roots[1] = operative.address_of(engine.parts.OperativeLeader.MODIFIER_ACCUMULATOR)
+    if has_nationality(countries, operative, against)? { roots[2] = nationality_modifier()? }
+    let owned_states: i32 = 0
+    if country.to_i32() > 0 { owned_states = object<engine.country.Country>(countries.resolve(country)?.pointer).expect(engine.country.Country.OWNED_STATE_COUNT, OPERATIVE_FIELD)? }
+    let network_gain_scale: i32 = 1
+    if variant == engine.equipment.OperativeAction.BUILD_NETWORK && is_gain_cheated(game, countries, row.owner_country)? { network_gain_scale = 100 }
+    .Some(EffectRoots { keys, key_count, roots, owned_states, network_gain_scale })
+}
+/// The modifier of an operative who works against its own people, 0 when the game has none.
+priv fn nationality_modifier() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database = value_at<u64>(need(exe.sites.at(STATIC_DATABASE_RVA), OPERATIVE_SITE)?, OPERATIVE_FIELD)?
+    if database == 0 { return 0 }
+    let modifier = value_at<u64>(database.wrapping_add(NATIONALITY_MODIFIER), OPERATIVE_FIELD)?
+    if modifier == 0 { return 0 }
+    if value_at<u64>(modifier, OPERATIVE_FIELD)? != need(exe.sites.at(engine.parts.StaticModifier.VTABLE_RVA), OPERATIVE_SITE)? { return refused("operative nationality modifier identity mismatch")? }
+    modifier.wrapping_add(engine.parts.StaticModifier.ACCUMULATOR.offset)
+}
+/// Whether the player of this computer has switched on faster networks, and the operative is theirs.
+priv fn is_gain_cheated(game: u64, countries: engine.country.CountryReader, owner: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if value_at<u8>(need(exe.sites.at(NETWORK_GAIN_CHEAT_RVA), OPERATIVE_SITE)?, OPERATIVE_FIELD)? == 0 { return false }
+    let state = object<engine.world.GameState>(game)
+    let client = state.expect(CLIENT_COUNTRIES[0], OPERATIVE_FIELD)?
+    if client.to_i32() <= 0 { client = state.expect(CLIENT_COUNTRIES[1], OPERATIVE_FIELD)? }
+    client == owner || (client != 0 && countries.resolve(client)?.canonical_slot == countries.resolve(owner)?.canonical_slot)
+}

@@ -1,20 +1,78 @@
+/// The operations under way, with who takes part in them.
 namespace engine.intel
 
 @derive(Copy)
 pub struct CountryOperationManager {}
 
-@derive(Copy, Eq)
-pub struct CountryOperationManagerDemand { pub rows: u64, pub assignments: u64, pub description_bytes: u64, pub parts: u64 }
+/// The country it belongs to, then the list of its operations.
+priv const CountryOperationManager.HEAD: engine.memory.Field<CountryOperationManager, engine.memory.Place> = engine.memory.Field { offset: 0x08 }
 
+/// The operatives of the operations end by themselves: a fault there leaves the operations whole.
 @derive(Eq)
-pub struct CountryOperationManagerWalk {
-    pub outcome: engine.memory.Outcome
-    pub assignments: engine.memory.Outcome
-    pub bytes_len: u64
-    pub required_bytes: u64
-    pub parts_len: u64
-    pub required_parts: u64
+pub struct CountryOperationManagerWalk { pub outcome: engine.memory.Outcome, pub assignments: engine.memory.Outcome }
+
+/// Pushes the operations of all countries, sorted by their handles, with their parts and the descriptions of their
+/// effects, and who is assigned to them.
+pub fn CountryOperationManager.walk(
+    game_state: u64, mut output: Vec<engine.equipment.OperationInstanceRow>, mut assigned: Vec<engine.equipment.OperationAssignedOperativeRow>, mut descriptions: Vec<u8>, mut parts: Vec<engine.equipment.OperationInstancePart>
+) -> CountryOperationManagerWalk needs { engine.memory.Game } {
+    let descriptions_before = descriptions.len()
+    let parts_before = parts.len()
+    let rows: Vec<engine.equipment.OperationInstanceRow> = []
+    let operatives: Vec<engine.equipment.OperationAssignedOperativeRow> = []
+    let failure: Option<str> = .None
+    if (try push_operations(game_state, mut rows, mut operatives, mut descriptions, mut parts, mut failure)) is .Err(refusal) {
+        descriptions.truncate(descriptions_before)
+        parts.truncate(parts_before)
+        return CountryOperationManagerWalk { outcome: .Unavailable(refusal.why.clone()), assignments: .Unavailable(refusal.why.clone()) }
+    }
+    let count = rows.len()
+    for row in rows { output.push(row.clone()) }
+    if failure is .Some(why) { return CountryOperationManagerWalk { outcome: .Rows(count), assignments: .Unavailable(why.clone()) } }
+    // Handles are unique by now, so no two rows have the same operation and place.
+    operatives.sort_by_key { row => (row.operation, row.ordinal) }
+    for row in operatives { assigned.push(row) }
+    CountryOperationManagerWalk { outcome: .Rows(count), assignments: .Rows(operatives.len()) }
 }
 
-pub fn CountryOperationManager.demand(game_state: u64) -> CountryOperationManagerDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryOperationManager.walk(game_state: u64, mut output: Vec<engine.equipment.OperationInstanceRow>, mut assigned: Vec<engine.equipment.OperationAssignedOperativeRow>, mut descriptions: Vec<u8>, mut parts: Vec<engine.equipment.OperationInstancePart>) -> CountryOperationManagerWalk needs { engine.memory.Game } { sys.missing() }
+priv fn push_operations(
+    game_state: u64, mut output: Vec<engine.equipment.OperationInstanceRow>, mut assigned: Vec<engine.equipment.OperationAssignedOperativeRow>, mut descriptions: Vec<u8>, mut parts: Vec<engine.equipment.OperationInstancePart>, mut failure: Option<str>
+) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        let manager = object<CountryOperationManager>(object<engine.country.Country>(country.pointer).read(engine.country.Country.OPERATION_MANAGER) ?? 0)
+        if manager.address == 0 { return refused("country operation manager unreadable or null")? }
+        let head: [u8; 24] = [0; 24]
+        fill(manager.address_of(CountryOperationManager.HEAD), mut head, "operation manager header unreadable")?
+        if std.bytes.load_u64_le(head, 0) != country.pointer { return refused("operation manager owner mismatch")? }
+        let roster = need(engine.memory.List.from_header(head[8..], 8), "operation roster unreadable or invalid")?
+        for index in 0..roster.count {
+            let operation = engine.equipment.OperationInstance.instance(element_pointer(roster, index, "operation roster pointer unreadable or null")?)?
+            if operation.owner_pointer != country.pointer { return refused("operation instance owner mismatch")? }
+            if operation.row.target != 0 { let _ = countries.resolve(operation.row.target)? }
+            let row = operation.row.clone()
+            row.owner = country.id
+            row.parts_start = parts.len()
+            operation.parts() { part => parts.push(part) }?
+            let start = descriptions.len()
+            engine.memory.Literal.push_all([operation.effect_description], mut descriptions) catch { engine.memory.Refused { .. } => refused<()>("operation effect description bytes unreadable")? }
+            row.effect_description = engine.country.RelationSubjectName { start, len: operation.effect_description.length }
+            if failure.is_none() && (try push_assigned(operation.assigned, row.id, mut assigned)) is .Err(refusal) { failure = .Some(refusal.why.clone()) }
+            output.push(row)
+        }
+    }
+    if !has_country { return refused(NO_COUNTRIES)? }
+    output.sort_by_key { row => row.id }
+    for i in 1..output.len() { if output[i - 1].id == output[i].id { return refused("duplicate operation identity")? } }
+}
+priv fn push_assigned(list: engine.memory.List, operation: u64, mut assigned: Vec<engine.equipment.OperationAssignedOperativeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lost = "operation assigned slot unreadable"
+    for ordinal in 0..list.count {
+        let bytes: [u8; 12] = [0; 12]
+        fill(need(list.element(ordinal, engine.equipment.OperationAssignedOperative.STRIDE), lost)?, mut bytes, lost)?
+        assigned.push(engine.equipment.OperationAssignedOperativeRow { operation, ordinal, operative: std.bytes.load_u64_le(bytes, 0), selection: std.bytes.load_u32_le(bytes, 8) })
+    }
+}

@@ -1,3 +1,4 @@
+/// The tokens that operations have won against other countries.
 namespace engine.intel
 
 @derive(Copy)
@@ -5,11 +6,92 @@ pub struct CountryOperationTokenManager {}
 
 pub const CountryOperationTokenManager.COUNTRY: engine.memory.Field<CountryOperationTokenManager, u64> = engine.memory.Field { offset: 0x8 }
 pub const CountryOperationTokenManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a39558 }
+priv const TARGETS: engine.memory.Field<CountryOperationTokenManager, OperationTokenMap> = engine.memory.Field { offset: 0x28 }
 
+/// The tokens that a country has won against another.
 @derive(Copy, Eq)
 pub struct CountryOperationTokenManagerRow { pub owner: u32, pub target: u32, pub tokens_start: u64, pub tokens_len: u64 }
 
-@derive(Eq)
-pub struct CountryOperationTokenManagerWalk { pub outcome: engine.memory.Outcome, pub tokens_len: u64, pub required_tokens: u64 }
+/// The game's table by the hash of a country. A place says how far its entry stands from where it belongs, plus one.
+@derive(Copy)
+priv struct OperationTokenMap {}
+priv const EMPTY_STORAGE_RVA: exe.Rva = exe.Rva { at: 0x312b8c0 }
+priv const TOKEN_STRIDE: u64 = 0x28
+/// What was read and checked of such a table.
+@derive(Copy)
+priv struct TokenTable { data: u64, count: u32, slots: u64, mask: u32, overflow: u8 }
 
-pub fn CountryOperationTokenManager.walk(game_state: u64, mut output: Vec<CountryOperationTokenManagerRow>, mut tokens: Vec<u32>) -> CountryOperationTokenManagerWalk needs { engine.memory.Game } { sys.missing() }
+priv fn token_table(address: u64) -> TokenTable needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 25] = [0; 25]
+    fill(address, mut header, "operation token map header unreadable")?
+    let data = std.bytes.load_u64_le(header, 0x08)
+    let count = std.bytes.load_u32_le(header, 0x10)
+    let mask = std.bytes.load_u32_le(header, 0x14)
+    let overflow = header[0x18]
+    if count.to_i32() < 0 { return refused("operation token map count or stride invalid")? }
+    if mask == 0 && overflow == 0 {
+        if count != 0 || data != need(exe.sites.at(EMPTY_STORAGE_RVA), "operation token empty storage address overflow")? { return refused("operation token static map has live entries")? }
+        return TokenTable { data, count: 0, slots: 0, mask, overflow }
+    }
+    if mask == std.u32.MAX { return refused("operation token map mask overflow")? }
+    if !is_table_size(mask, overflow, count) { return refused("operation token map geometry invalid")? }
+    let slots = mask.to_u64() + 1 + overflow.to_u64()
+    if data == 0 { return refused("operation token map storage null")? }
+    if slots * TOKEN_STRIDE > std.u64.MAX - data { return refused("operation token map address overflow")? }
+    if engine.memory.read<u8>((data + slots * TOKEN_STRIDE).wrapping_add(4)) != .Some(255) { return refused("operation token map end sentinel invalid or unreadable")? }
+    TokenTable { data, count, slots, mask, overflow }
+}
+/// Whether a table of the game can have this size: a power of two, and as many more places as belong to it.
+priv fn is_table_size(mask: u32, overflow: u8, count: u32) -> bool {
+    let buckets = mask + 1
+    if buckets.popcount() != 1 || buckets < 2 || buckets > 1u32 << 30 { return false }
+    let exponent: u32 = 0
+    while (1u32 << exponent) < buckets { exponent += 1 }
+    overflow.to_u32() == exponent + 2 && count <= buckets
+}
+
+/// Pushes what every country has won, sorted by the two countries.
+pub fn CountryOperationTokenManager.walk(game_state: u64, mut output: Vec<CountryOperationTokenManagerRow>, mut tokens: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let table = need(exe.sites.at(CountryOperationTokenManager.VTABLE_RVA), "operation token vtable address overflow")?
+    let has_country = false
+    let rows: Vec<CountryOperationTokenManagerRow> = []
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        let manager = object<CountryOperationTokenManager>(object<engine.country.Country>(country.pointer).read(engine.country.Country.OPERATION_TOKEN_MANAGER) ?? 0)
+        if manager.address == 0 { return refused("country operation token manager unreadable or null")? }
+        let identity: [u8; 16] = [0; 16]
+        fill(manager.address, mut identity, "operation token manager identity unreadable")?
+        if std.bytes.load_u64_le(identity, 0) != table { return refused("operation token manager vtable mismatch")? }
+        if std.bytes.load_u64_le(identity, CountryOperationTokenManager.COUNTRY.offset) != country.pointer { return refused("operation token manager owner mismatch")? }
+        push_tokens(countries, country.id, token_table(manager.address_of(TARGETS))?, mut rows, mut tokens)?
+    }
+    if !has_country { return refused(NO_COUNTRIES)? }
+    rows.sort_by_key { row => (row.owner, row.target) }
+    for i in 1..rows.len() { if rows[i - 1].owner == rows[i].owner && rows[i - 1].target == rows[i].target { return refused("duplicate operation token target identity")? } }
+    for row in rows { output.push(row) }
+}
+
+priv fn push_tokens(countries: engine.country.CountryReader, owner: u32, map: TokenTable, mut rows: Vec<CountryOperationTokenManagerRow>, mut tokens: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let miscounted = "operation token map census differs from count"
+    let found: u32 = 0
+    for index in 0..map.slots {
+        let entry: [u8; 32] = [0; 32]
+        fill(map.data + index * TOKEN_STRIDE, mut entry, "operation token map slot unreadable")?
+        let distance = entry[4]
+        if distance == 0 { continue }
+        if distance == 255 { return refused("operation token map sentinel inside census")? }
+        let target = std.bytes.load_u32_le(entry, 0x08)
+        let own = need(engine.memory.List.from_header(entry[0x10..], 4), "operation token vector unreadable or invalid")?
+        let home = (std.bytes.load_u32_le(entry, 0) & map.mask).to_u64()
+        if distance > map.overflow || home + distance.to_u64() - 1 != index { return refused("operation token map probe distance invalid")? }
+        found += 1
+        if found > map.count { return refused(miscounted)? }
+        if target != 0 { let _ = countries.resolve(target)? }
+        let tokens_start = tokens.len()
+        own.push_numbers(mut tokens, "operation token vector payload unreadable")?
+        rows.push(CountryOperationTokenManagerRow { owner, target, tokens_start, tokens_len: own.count.to_u64() })
+    }
+    if found != map.count { return refused(miscounted)? }
+}

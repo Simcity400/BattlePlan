@@ -1,12 +1,14 @@
+/// The intelligence agencies: their names, their upgrades, and the foreign operatives that they hold.
 namespace engine.intel
 
 @derive(Copy)
 pub struct IntelligenceAgency {}
 
+/// `owner` is missing when the operative no longer exists.
 @derive(Copy, Eq)
 pub struct CapturedOperativeRow { pub country: u32, pub ordinal: u32, pub operative: u64, pub owner: Option<u32> }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct IntelligenceAgencyRow {
     pub country: u32
     pub upgrade_progress_raw: i64
@@ -19,9 +21,91 @@ pub struct IntelligenceAgencyRow {
     pub upgrade: AgencyUpgradeLevelsCurrent
 }
 
-pub struct UpgradeWalk { pub agencies: engine.country.RelationSubjectNameWalk, pub upgrades: AgencyUpgradeLevelsWalk }
+/// The agencies and their upgrades end by themselves: a fault in the upgrades leaves the agencies whole.
+pub struct UpgradeWalk { pub agencies: engine.memory.Outcome, pub upgrades: AgencyUpgradeLevelsWalk }
 
-pub fn IntelligenceAgency.captured_operative_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IntelligenceAgency.count(game_state: u64) -> engine.country.RelationSubjectNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn IntelligenceAgency.walk_captured_operatives(game_state: u64, mut output: Vec<CapturedOperativeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IntelligenceAgency.walk_with_upgrades(game_state: u64, mut output: Vec<IntelligenceAgencyRow>, mut names: Vec<u8>, mut upgrades: Vec<AgencyUpgradeLevelsRow>, mut catalog: AgencyUpgradeLevelsCatalog) -> UpgradeWalk needs { engine.memory.Game } { sys.missing() }
+/// Pushes the agencies with their names, and every upgrade that they have.
+pub fn IntelligenceAgency.walk_with_upgrades(game_state: u64, mut output: Vec<IntelligenceAgencyRow>, mut names: Vec<u8>, mut upgrades: Vec<AgencyUpgradeLevelsRow>, mut catalog: AgencyUpgradeLevelsCatalog) -> UpgradeWalk needs { engine.memory.Game } {
+    let rows_before = output.len()
+    let names_before = names.len()
+    let upgrades_before = upgrades.len()
+    let capture = UpgradeCapture.new()
+    catalog.reset()
+    let result = try push_agencies(game_state, mut output, mut names, mut upgrades, mut catalog, mut capture)
+    if result is .Err(refusal) {
+        names.truncate(names_before)
+        if capture.failure.is_none() { capture.failure = .Some(refusal.why.clone()) }
+    }
+    let agencies = engine.memory.Outcome.of(result, mut output, rows_before)
+    let has_changed = catalog.has_lexer_changed()
+    if has_changed {
+        for i in rows_before..output.len() {
+            if output[i].upgrade.identity_status == AgencyUpgradeLevels.NULL_DEFINITION { continue }
+            output[i].upgrade.identity_status = AgencyUpgradeLevels.LEXER_CHANGED
+            output[i].upgrade.upgrade_token = .None
+            output[i].upgrade.branch_token = .None
+        }
+    }
+    UpgradeWalk { agencies, upgrades: capture.finish(mut upgrades, upgrades_before, has_changed) }
+}
+
+priv const AGENCY_FIELD: str = "agency field unreadable"
+
+priv fn push_agencies(game_state: u64, mut output: Vec<IntelligenceAgencyRow>, mut names: Vec<u8>, mut upgrades: Vec<AgencyUpgradeLevelsRow>, mut catalog: AgencyUpgradeLevelsCatalog, mut capture: UpgradeCapture) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    for found in agencies(countries)? {
+        let agency = found.agency
+        let _ = engine.equipment.IntelligenceAgencyRoot.authenticate(found.country, agency.address)?
+        let current = agency.expect(engine.parts.IntelligenceAgency.CURRENT_UPGRADE, AGENCY_FIELD)?
+        let upgrade = capture.take_agency(countries, found, current, mut upgrades, mut catalog)
+        let name = engine.memory.Literal.read(agency.address_of(engine.parts.IntelligenceAgency.NAME))?
+        engine.memory.Literal.check([name])?
+        let active = need(agency.list(engine.parts.IntelligenceAgency.OPERATIVES, 8), "agency active roster unreadable or invalid")?
+        let start = names.len()
+        engine.memory.Literal.push_all([name], mut names)?
+        output.push(IntelligenceAgencyRow {
+            country: found.country.id
+            upgrade_progress_raw: agency.expect(engine.parts.IntelligenceAgency.UPGRADE_PROGRESS, AGENCY_FIELD)?
+            defense_raw: agency.expect(engine.parts.IntelligenceAgency.DEFENSE, AGENCY_FIELD)?
+            active_count: active.count.to_i32()
+            admission_ceiling: agency.expect(engine.parts.IntelligenceAgency.OPERATIVE_ADMISSION_CEILING, AGENCY_FIELD)?
+            unknown_f0: agency.expect(engine.parts.IntelligenceAgency.UNKNOWN_F0, AGENCY_FIELD)?
+            created: agency.expect(engine.parts.IntelligenceAgency.CREATED, AGENCY_FIELD)?
+            name: engine.country.RelationSubjectName { start, len: name.length }
+            upgrade
+        })
+    }
+}
+
+/// An operative that a country has caught, by its handle.
+@derive(Copy)
+priv struct CapturedOperative {}
+priv const CapturedOperative.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29fe4a0 }
+priv const CapturedOperative.STRIDE: u64 = 0x38
+priv const CapturedOperative.HANDLE: u64 = 0x0c
+
+/// Pushes the operatives that each country has caught.
+pub fn IntelligenceAgency.walk_captured_operatives(game_state: u64, mut output: Vec<CapturedOperativeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    for found in agencies(countries)? {
+        let _ = engine.equipment.IntelligenceAgencyRoot.authenticate(found.country, found.agency.address)?
+        let captured = need(found.agency.list(engine.parts.IntelligenceAgency.CAPTURED_OPERATIVE_REFERENCES, CapturedOperative.STRIDE), "captured operative roster unreadable or invalid")?
+        for ordinal in 0..captured.count {
+            let entry = need(captured.element(ordinal, CapturedOperative.STRIDE), "captured operative entry address overflow")?
+            let head: [u8; 20] = [0; 20]
+            fill(entry, mut head, "captured operative entry unreadable")?
+            if std.bytes.load_u64_le(head, 0) != need(exe.sites.at(CapturedOperative.VTABLE_RVA), NO_MODULE)? { return refused("captured operative entry vtable mismatch")? }
+            let operative = std.bytes.load_u64_le(head, CapturedOperative.HANDLE)
+            output.push(CapturedOperativeRow { country: found.country.id, ordinal, operative, owner: captured_owner(operative)? })
+        }
+    }
+}
+/// The country that an operative works for.
+priv fn captured_owner(operative: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(pointer) = engine.equipment.ReferenceRegistry.resolve(operative)? else { return .None }
+    let identity: [u8; 16] = [0; 16]
+    fill(pointer, mut identity, "captured operative referent unreadable")?
+    let table = need(exe.sites.at(engine.parts.OperativeLeader.VTABLE_RVA), NO_MODULE)?
+    if std.bytes.load_u64_le(identity, 0) != table || std.bytes.load_u64_le(identity, engine.parts.OperativeLeader.IDENTITY.offset) != operative { return refused("captured operative referent identity mismatch")? }
+    .Some(object<engine.parts.OperativeLeader>(pointer).expect(engine.parts.OperativeLeader.OWNER_COUNTRY, "captured operative owner unreadable")?)
+}

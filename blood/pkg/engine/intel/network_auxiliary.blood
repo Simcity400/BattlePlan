@@ -1,29 +1,177 @@
+/// The inside of an intelligence network, which only the check of a recording against a save needs: its graph, its
+/// operatives and what each of its subnetworks covers.
 namespace engine.intel
 
 @derive(Copy)
 pub struct NetworkAuxiliary {}
 
+/// The subnetwork of what belongs to the whole network.
 pub const NetworkAuxiliary.NATIONAL: u32 = 4294967295
-pub fn NetworkAuxiliary.sites() -> [NetworkAuxiliarySite; 7] { sys.missing() }
 
+pub struct NetworkAuxiliarySite { pub name: str, pub rva: exe.Rva }
+/// The functions of the game that change a network.
+pub fn NetworkAuxiliary.sites() -> [NetworkAuxiliarySite; 7] {
+    [
+        NetworkAuxiliarySite { name: "national rebuild", rva: exe.Rva { at: 0x12638d0 } }
+        NetworkAuxiliarySite { name: "national token load", rva: exe.Rva { at: 0x1263400 } }
+        NetworkAuxiliarySite { name: "network construction", rva: exe.Rva { at: 0x125ccf0 } }
+        NetworkAuxiliarySite { name: "empty network construction", rva: exe.Rva { at: 0x125cda0 } }
+        NetworkAuxiliarySite { name: "network destruction", rva: exe.Rva { at: 0x125dff0 } }
+        NetworkAuxiliarySite { name: "local token load", rva: exe.Rva { at: 0x1251e10 } }
+        NetworkAuxiliarySite { name: "subnetwork preparation", rva: exe.Rva { at: 0x125e790 } }
+    ]
+}
+
+/// One number or a few of a network. `kind` is one of `NetworkAuxiliaryKind` and says what they are.
 @derive(Copy, Eq)
 pub struct NetworkAuxiliaryEntry {
     pub kind: u8
     pub subnetwork: u32
-    pub ordinal: u64
-    pub country: u32
-    pub count_a: i32
-    pub count_b: i32
-    pub count_c: i32
-    pub first: i64
-    pub second: i64
-    pub third: i64
+    pub ordinal: u64 = 0
+    pub country: u32 = 0
+    pub count_a: i32 = 0
+    pub count_b: i32 = 0
+    pub count_c: i32 = 0
+    pub first: i64 = 0
+    pub second: i64 = 0
+    pub third: i64 = 0
 }
+pub fn NetworkAuxiliaryEntry.key(entry: NetworkAuxiliaryEntry) -> (u8, u32, u64) { (entry.kind, entry.subnetwork, entry.ordinal) }
 
-pub struct NetworkAuxiliarySite { pub name: str, pub rva: exe.Rva }
-
+/// A state of the network, as `CountryIntelNetwork.walk` found it.
 @derive(Copy)
 pub struct NetworkAuxiliaryState { pub ordinal: u32, pub state: i32, pub selector: i32 }
 
-pub fn NetworkAuxiliary.acquire(seed: CountryIntelNetworkSummary, states: [NetworkAuxiliaryState], mut out: Vec<NetworkAuxiliaryEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NetworkAuxiliaryEntry.key(entry: NetworkAuxiliaryEntry) -> (u8, u32, u64) { sys.missing() }
+priv const LOCAL_SUBNETWORK_COUNT: u64 = 0x10
+priv const LOCAL_PREVIOUS_MAX_DEPTH: u64 = 0x30
+priv const LOCAL_PREVIOUS_SOURCES: u64 = 0x38
+/// The edges of the graph are a ring of nodes that begins and ends at its head.
+priv const GRAPH_EDGES: u64 = 0x00
+priv const GRAPH_EDGE_COUNT: u64 = 0x08
+priv const EDGE_NEXT: u64 = 0x00
+priv const EDGE_FROM: u64 = 0x10
+priv const EDGE_TO: u64 = 0x18
+priv const ROW_DEPTH: u64 = 0x20
+priv const NETWORK_OPERATIVES: u64 = 0x60
+priv const NETWORK_RECORDS: u64 = 0x90
+priv const SUB_MODIFIERS: u64 = 0x10
+priv const SUB_SUMS: u64 = 0x28
+priv const SUB_COVERAGE: u64 = 0x5c
+priv const SUB_COVERABLE: u64 = 0x68
+priv const SUB_RECORDS: u64 = 0x78
+priv const SUB_STATES: u64 = 0x90
+priv const SUB_CORE_STATES: u64 = 0xa8
+priv const SUB_OPERATIVES: u64 = 0xc0
+
+priv const AUXILIARY_FIELD: str = "network auxiliary field unreadable"
+priv fn aux<T: engine.memory.Raw>(address: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { value_at<T>(address.wrapping_add(offset), AUXILIARY_FIELD)? }
+priv fn aux_list(address: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.List.read(address.wrapping_add(offset), stride), "network auxiliary list header invalid")? }
+
+/// Pushes an entry for each element of a list. `read` gets the address of the element and fills in the entry.
+priv fn push_list(mut out: Vec<NetworkAuxiliaryEntry>, list: engine.memory.List, stride: u64, kind: u8, subnetwork: u32, read: (u64, mut NetworkAuxiliaryEntry) -> () fails E) fails { engine.memory.Refused, E } {
+    for i in 0..list.count {
+        let entry = NetworkAuxiliaryEntry { kind, subnetwork, ordinal: i.to_u64() }
+        read(need(list.element(i, stride), "network auxiliary occurrence address overflow")?, mut entry)?
+        out.push(entry)
+    }
+}
+
+/// Fills `out` with everything inside a network, sorted by the entries' keys. `states` are all its states, sorted by
+/// their subnetworks.
+pub fn NetworkAuxiliary.acquire(seed: CountryIntelNetworkSummary, states: [NetworkAuxiliaryState], mut out: Vec<NetworkAuxiliaryEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let network = object<CountryIntelNetwork>(seed.native_pointer)
+    let wrong = "network auxiliary holder authentication failed"
+    if aux<u64>(network.address, 0)? != need(exe.sites.at(CountryIntelNetwork.VTABLE_RVA), wrong)? || network.expect(CountryIntelNetwork.TARGET, AUXILIARY_FIELD)? != seed.target_country { return refused(wrong)? }
+    out.clear()
+    let local = network.part(CountryIntelNetwork.LOCAL_NETWORK)
+    let wrong_local = "network auxiliary local holder authentication failed"
+    if aux<u64>(local.address, 0)? != need(exe.sites.at(LocalNetwork.VTABLE_RVA), wrong_local)? { return refused(wrong_local)? }
+    let graph = object<NetworkGraph>(local.expect(LocalNetwork.GRAPH, AUXILIARY_FIELD)?)
+    if graph.address == 0 { return refused("network auxiliary graph absent")? }
+    let begin = graph.expect(NetworkGraph.ROWS_BEGIN, AUXILIARY_FIELD)?
+    let end = graph.expect(NetworkGraph.ROWS_END, AUXILIARY_FIELD)?
+    if end < begin || (end - begin) % GraphRow.STRIDE != 0 { return refused("network auxiliary row range invalid")? }
+    let rows = (end - begin) / GraphRow.STRIDE
+    if rows > 0x7fff_ffff { return refused("network auxiliary native row count invalid")? }
+    if rows != 0 && begin == 0 { return refused("network auxiliary rows absent")? }
+    let subnetworks = aux_list(network.address, CountryIntelNetwork.SUBNETWORKS.offset, Subnetwork.STRIDE)?
+    let depth = if rows == 0 { 0 } else { aux<i32>(local.address, LOCAL_PREVIOUS_MAX_DEPTH)? }
+    out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.NETWORK, subnetwork: NetworkAuxiliary.NATIONAL, count_a: subnetworks.count.to_i32(), count_b: depth, count_c: rows.to_i32() })
+    if rows != 0 { push_graph(local, graph, begin, rows, states, mut out)? }
+    push_list(mut out, aux_list(network.address, NETWORK_OPERATIVES, 12)?, 12, NetworkAuxiliaryKind.OPERATIVE, NetworkAuxiliary.NATIONAL) { at, mut entry =>
+        entry.first = aux<i64>(at, 0)?
+        entry.count_a = aux<i32>(at, 8)?
+    }?
+    push_list(mut out, aux_list(network.address, NETWORK_RECORDS, 40)?, 40, NetworkAuxiliaryKind.RECORD, NetworkAuxiliary.NATIONAL) { at, mut entry =>
+        entry.country = aux<u32>(at, 0)?
+        entry.count_a = aux<i32>(at, 0x08)?
+        entry.count_b = aux<i32>(at, 0x0c)?
+        entry.first = aux<i64>(at, 0x10)?
+        entry.second = aux<i64>(at, 0x18)?
+        entry.third = aux<i64>(at, 0x20)?
+    }?
+    for i in 0..subnetworks.count { push_subnetwork(object(need(subnetworks.element(i, Subnetwork.STRIDE), "network auxiliary subnetwork address overflow")?), i, states, mut out)? }
+    out.sort_by_key { entry => entry.key() }
+}
+
+/// The depth of each state, the edges between them, and what the game kept of the day before.
+priv fn push_graph(local: engine.memory.Object<LocalNetwork>, graph: engine.memory.Object<NetworkGraph>, begin: u64, rows: u64, states: [NetworkAuxiliaryState], mut out: Vec<NetworkAuxiliaryEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let whole = NetworkAuxiliary.NATIONAL
+    out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.NETWORK, subnetwork: whole, ordinal: 1, count_a: aux<i32>(local.address, LOCAL_SUBNETWORK_COUNT)? })
+    if states.len() != rows { return refused("network auxiliary vertices lack matching acquired state census")? }
+    for state in states {
+        if state.ordinal.to_u64() >= rows { return refused("network auxiliary cached vertex ordinal out of bounds")? }
+        out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.VERTEX, subnetwork: whole, ordinal: state.ordinal.to_u64(), count_a: state.state, count_b: aux<i32>(begin.wrapping_add(state.ordinal.to_u64() * GraphRow.STRIDE), ROW_DEPTH)? })
+    }
+    let head = aux<u64>(graph.address, GRAPH_EDGES)?
+    let count = aux<u64>(graph.address, GRAPH_EDGE_COUNT)?
+    let node = aux<u64>(head, EDGE_NEXT)?
+    for ordinal in 0..count {
+        if node == head || node == 0 { return refused("network auxiliary edge list shorter than count")? }
+        out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.EDGE, subnetwork: whole, ordinal, first: aux<i64>(node, EDGE_FROM)?, second: aux<i64>(node, EDGE_TO)? })
+        node = aux<u64>(node, EDGE_NEXT)?
+    }
+    if node != head { return refused("network auxiliary edge list exceeds count")? }
+    push_list(mut out, aux_list(local.address, LOCAL_PREVIOUS_SOURCES, 4)?, 4, NetworkAuxiliaryKind.PREVIOUS_SOURCE, whole) { at, mut entry => entry.count_a = aux<i32>(at, 0)? }?
+    push_list(mut out, aux_list(local.address, LocalNetwork.QUIET.offset, 1)?, 1, NetworkAuxiliaryKind.QUIET, whole) { at, mut entry => entry.count_a = aux<u8>(at, 0)?.to_i32() }?
+}
+
+priv fn push_subnetwork(own: engine.memory.Object<Subnetwork>, subnetwork: u32, states: [NetworkAuxiliaryState], mut out: Vec<NetworkAuxiliaryEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let wrong = "network auxiliary subnetwork authentication failed"
+    if aux<u64>(own.address, 0)? != need(exe.sites.at(Subnetwork.VTABLE_RVA), wrong)? { return refused(wrong)? }
+    out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.SUBNETWORK, subnetwork })
+    for (offset, kind) in [(SUB_COVERAGE, NetworkAuxiliaryKind.COVERAGE), (SUB_COVERABLE, NetworkAuxiliaryKind.COVERABLE)] {
+        let counts: [u8; 12] = [0; 12]
+        fill(own.address.wrapping_add(offset), mut counts, AUXILIARY_FIELD)?
+        out.push(NetworkAuxiliaryEntry { kind, subnetwork, count_a: std.bytes.load_u32_le(counts, 0).to_i32(), count_b: std.bytes.load_u32_le(counts, 4).to_i32(), count_c: std.bytes.load_u32_le(counts, 8).to_i32() })
+    }
+    let sums: [u8; 24] = [0; 24]
+    fill(own.address.wrapping_add(SUB_SUMS), mut sums, AUXILIARY_FIELD)?
+    out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.AGGREGATES, subnetwork, first: std.bytes.load_u64_le(sums, 0).to_i64(), second: std.bytes.load_u64_le(sums, 8).to_i64(), third: std.bytes.load_u64_le(sums, 16).to_i64() })
+    let modifiers: [u8; 16] = [0; 16]
+    fill(own.address.wrapping_add(SUB_MODIFIERS), mut modifiers, AUXILIARY_FIELD)?
+    out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.MODIFIERS, subnetwork, first: std.bytes.load_u64_le(modifiers, 8).to_i64(), second: std.bytes.load_u64_le(modifiers, 0).to_i64() })
+    push_list(mut out, aux_list(own.address, SUB_RECORDS, 12)?, 12, NetworkAuxiliaryKind.RECORD, subnetwork) { at, mut entry =>
+        entry.country = aux<u32>(at, 0)?
+        entry.count_a = aux<i32>(at, 4)?
+        entry.count_b = aux<i32>(at, 8)?
+    }?
+    push_list(mut out, aux_list(own.address, SUB_OPERATIVES, 8)?, 8, NetworkAuxiliaryKind.OPERATIVE, subnetwork) { at, mut entry => entry.first = aux<i64>(at, 0)? }?
+    push_list(mut out, aux_list(own.address, SUB_STATES, 16)?, 16, NetworkAuxiliaryKind.STATE, subnetwork) { at, mut entry =>
+        entry.count_a = referenced_state(at)?
+        entry.first = aux<i64>(at, 8)?
+    }?
+    push_list(mut out, aux_list(own.address, SUB_CORE_STATES, 8)?, 8, NetworkAuxiliaryKind.CORE_STATE, subnetwork) { at, mut entry => entry.count_a = referenced_state(at)? }?
+    // The rows of the states have the values of their own subnetwork. Only one without a state still lacks them.
+    let at = std.slice.partition_point(states) { state => state.selector < subnetwork.to_i32() }
+    if at < states.len() && states[at].selector == subnetwork.to_i32() { return }
+    out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.UNSELECTED_STRENGTH, subnetwork, first: own.expect(Subnetwork.STRENGTH, AUXILIARY_FIELD)?, second: own.expect(Subnetwork.GAIN_FACTOR, AUXILIARY_FIELD)?, third: own.expect(Subnetwork.STRENGTH_TARGET, AUXILIARY_FIELD)? })
+    out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.UNSELECTED_TARGET, subnetwork, first: own.expect(Subnetwork.TARGET_FROM_OPERATIVES, AUXILIARY_FIELD)?, second: own.expect(Subnetwork.TARGET_FROM_COUNTERINTELLIGENCE, AUXILIARY_FIELD)? })
+    out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.UNSELECTED_QUIET, subnetwork, count_a: own.expect(Subnetwork.QUIET, AUXILIARY_FIELD)?.to_i32() })
+}
+/// The number of the state whose address lies at `at`.
+priv fn referenced_state(at: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = aux<u64>(at, 0)?
+    if state == 0 { return refused("network auxiliary state reference null")? }
+    object<engine.world.State>(state).expect(engine.world.State.ID, AUXILIARY_FIELD)?.to_i32()
+}

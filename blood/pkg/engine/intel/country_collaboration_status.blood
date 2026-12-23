@@ -1,6 +1,67 @@
+/// All collaborations between countries. Each stands with both: the one that works on it has the progress, and the other
+/// has the number of the first.
 namespace engine.intel
 
 @derive(Copy)
 pub struct CountryCollaborationStatus {}
 
-pub fn CountryCollaborationStatus.walk_buffer(game_state: u64, mut output: Vec<CountryCollaborationDataRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+const CountryCollaborationStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a37748 }
+/// The same collaborations as `OUTGOING`, in a table by the slot of the other country.
+const CountryCollaborationStatus.BY_TARGET: engine.memory.Field<CountryCollaborationStatus, engine.memory.HashTable> = engine.memory.Field { offset: 0x10 }
+const CountryCollaborationStatus.OWNER: engine.memory.Field<CountryCollaborationStatus, u64> = engine.memory.Field { offset: 0x40 }
+priv const CountryCollaborationStatus.OUTGOING: engine.memory.Field<CountryCollaborationStatus, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+priv const CountryCollaborationStatus.INCOMING: engine.memory.Field<CountryCollaborationStatus, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+
+/// The two lists of a country.
+@derive(Copy)
+priv struct Collaborations { outgoing: engine.memory.List, incoming: engine.memory.List }
+
+priv fn collaborations(country: engine.memory.Country) -> Collaborations needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<CountryCollaborationStatus>(object<engine.country.Country>(country.pointer).read(engine.country.Country.COLLABORATION_STATUS) ?? 0)
+    if status.address == 0 { return refused("collaboration status pointer unreadable or null")? }
+    expect_table(status.address, CountryCollaborationStatus.VTABLE_RVA, NO_MODULE, "collaboration status vtable mismatch or unreadable")?
+    if status.read(CountryCollaborationStatus.OWNER) != .Some(country.pointer) { return refused("collaboration status owner mismatch or unreadable")? }
+    Collaborations {
+        outgoing: need(status.list(CountryCollaborationStatus.OUTGOING, 8), "collaboration outgoing array unreadable or invalid")?
+        incoming: need(status.list(CountryCollaborationStatus.INCOMING, 4), "collaboration incoming array unreadable or invalid")?
+    }
+}
+priv fn outgoing_row(list: engine.memory.List, index: u32, source: u32) -> CountryCollaborationDataRow needs { engine.memory.Game } fails { engine.memory.Refused } { collaboration_row(element_pointer(list, index, "collaboration relation pointer unreadable or null")?, source)? }
+priv fn incoming_country(countries: engine.country.CountryReader, list: engine.memory.List, index: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lost = "collaboration incoming country unreadable"
+    countries.resolve(value_at<u32>(need(list.element(index, 4), lost)?, lost)?)?
+}
+
+/// Pushes every collaboration, sorted by the two countries.
+pub fn CountryCollaborationStatus.walk_buffer(game_state: u64, mut output: Vec<CountryCollaborationDataRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    let rows: Vec<CountryCollaborationDataRow> = []
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        let own = collaborations(country)?
+        for index in 0..own.outgoing.count {
+            let row = outgoing_row(own.outgoing, index, country.id)?
+            let target = countries.resolve(row.target)?
+            if target.canonical_slot == country.canonical_slot { return refused("collaboration relation targets its source country")? }
+            let theirs = collaborations(target)?
+            let matches: u32 = 0
+            for i in 0..theirs.incoming.count { if incoming_country(countries, theirs.incoming, i)?.canonical_slot == country.canonical_slot { matches += 1 } }
+            if matches != 1 { return refused("collaboration outgoing relation lacks unique reciprocal incoming link")? }
+            rows.push(row)
+        }
+        for index in 0..own.incoming.count {
+            let source = incoming_country(countries, own.incoming, index)?
+            if source.canonical_slot == country.canonical_slot { return refused("collaboration incoming link targets its own country")? }
+            let theirs = collaborations(source)?
+            let matches: u32 = 0
+            for i in 0..theirs.outgoing.count { if countries.resolve(outgoing_row(theirs.outgoing, i, source.id)?.target)?.canonical_slot == country.canonical_slot { matches += 1 } }
+            if matches != 1 { return refused("collaboration incoming link lacks unique reciprocal outgoing relation")? }
+        }
+    }
+    if !has_country { return refused("collaboration country table has no readable countries")? }
+    rows.sort_by_key { row => (row.source, row.target) }
+    for i in 1..rows.len() { if rows[i - 1].source == rows[i].source && rows[i - 1].target == rows[i].target { return refused("duplicate collaboration source and target")? } }
+    for row in rows { output.push(row) }
+}

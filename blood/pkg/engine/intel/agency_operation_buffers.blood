@@ -1,8 +1,17 @@
+/// The lists of operations that the game's window of the agency shows to the player of this computer.
 namespace engine.intel
 
 @derive(Copy)
 pub struct AgencyOperationBuffers {}
 
+priv const BUFFER_RVA: exe.Rva = exe.Rva { at: 0x33eb190 }
+/// The lists: four of operations by their handles, and one of those on offer.
+priv const BUCKETS: [u64; 5] = [0x00, 0x48, 0x18, 0x30, 0x60]
+priv const OFFERS: u64 = 4
+priv const REVISION: u64 = 0xa8
+
+/// A place in one of the lists. An operation on offer has a definition, a country and how many days it would take; the
+/// others have a handle. `state` is where the operation takes place, 0 for nowhere, and missing when it is gone.
 @derive(Copy, Eq)
 pub struct AgencyOperationBuffersEntry {
     pub definition: u32
@@ -12,12 +21,202 @@ pub struct AgencyOperationBuffersEntry {
     pub state: Option<u32>
 }
 
+/// How many places each list has, one behind the other from `entries_start` on.
 @derive(Copy, Eq)
 pub struct AgencyOperationBuffersRow { pub entries_start: u64, pub counts: [u64; 5] }
 
-@derive(Eq)
-pub struct AgencyOperationBuffersWalk { pub outcome: engine.memory.Outcome, pub entries_len: u64, pub required_entries: u64 }
+/// The modifier of how fast operations are. The caller keeps it from hour to hour.
+pub fn AgencyOperationBuffers.speed_key() -> engine.world.NamedKey { engine.world.NamedKey.new(std.bytes.of_str("intelligence_operation_speed")) }
 
-pub fn AgencyOperationBuffers.speed_key() -> engine.world.NamedKey { sys.missing() }
-pub fn AgencyOperationBuffers.walk(state: u64, mut rows: Vec<AgencyOperationBuffersRow>, mut entries: Vec<AgencyOperationBuffersEntry>, mut speed: engine.world.NamedKey) -> AgencyOperationBuffersWalk needs { engine.memory.Game } { sys.missing() }
-pub fn AgencyOperationBuffersEntry.key(entry: AgencyOperationBuffersEntry) -> (u8, u32, u64) { sys.missing() }
+priv const BUFFER_FIELD: str = "agency operation buffer field unreadable"
+priv const BUFFER_OBJECT: str = "agency operation buffer object vtable mismatch"
+priv fn global_at<T: engine.memory.Raw>(site: exe.Rva) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { value_at<T>(need(exe.sites.at(site), BUFFER_FIELD)?, BUFFER_FIELD)? }
+priv fn bucket_list(buffer: u64, bucket: u64) -> Option<engine.memory.List> needs { engine.memory.Game } { engine.memory.List.read(buffer.wrapping_add(BUCKETS[bucket]), if bucket == OFFERS { 16 } else { 8 }) }
+
+/// Pushes one row and the places of its lists.
+pub fn AgencyOperationBuffers.walk(state: u64, mut rows: Vec<AgencyOperationBuffersRow>, mut entries: Vec<AgencyOperationBuffersEntry>, mut speed: engine.world.NamedKey) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    let player = engine.world.GameState.local_player(state)?
+    let viewer = if player[0].to_i32() > 0 { player[0] } else { player[1] }
+    if viewer != 0 { let _ = countries.resolve(viewer)? }
+    let buffer = need(exe.sites.at(BUFFER_RVA), "agency operation buffer root overflow")?
+    let revision = value_at<u32>(buffer.wrapping_add(REVISION), BUFFER_FIELD)?
+    let lists: [engine.memory.List; 5] = [engine.memory.List {}; 5]
+    let row = AgencyOperationBuffersRow { entries_start: entries.len(), counts: [0; 5] }
+    for bucket in 0..BUCKETS.len() {
+        lists[bucket] = need(bucket_list(buffer, bucket), "agency operation bucket header invalid")?
+        row.counts[bucket] = lists[bucket].count.to_u64()
+    }
+    let resolver = engine.equipment.ScopedResolver.new()
+    for bucket in 0..BUCKETS.len() {
+        let list = lists[bucket]
+        for ordinal in 0..list.count {
+            if bucket == OFFERS { entries.push(offer_entry(state, countries, viewer, need(list.element(ordinal, 16), "agency operation offer address overflow")?, mut speed)?) }
+            else {
+                let lost = "agency operation buffer reference unreadable"
+                entries.push(operation_entry(state, countries, value_at<u64>(need(list.element(ordinal, 8), lost)?, lost)?, mut resolver)?)
+            }
+        }
+    }
+    if value_at<u32>(buffer.wrapping_add(REVISION), BUFFER_FIELD)? != revision || engine.world.GameState.local_player(state)? != player { return refused("agency operation buffer changed during capture")? }
+    for bucket in 0..BUCKETS.len() { if bucket_list(buffer, bucket) != .Some(lists[bucket]) { return refused("agency operation bucket changed during capture")? } }
+    rows.push(row)
+}
+
+priv fn operation_entry(state: u64, countries: engine.country.CountryReader, handle: u64, mut resolver: engine.equipment.ScopedResolver) -> AgencyOperationBuffersEntry needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entry = AgencyOperationBuffersEntry { definition: 0, country: 0, duration: .None, operation: handle, state: .None }
+    let .Some(pointer) = resolver.resolve(handle)? else { return entry }
+    expect_table(pointer, engine.equipment.OperationInstance.VTABLE_RVA, BUFFER_OBJECT, BUFFER_OBJECT)?
+    let operation = object<engine.equipment.OperationInstance>(pointer)
+    if operation.expect(engine.equipment.OperationInstance.HANDLE, BUFFER_FIELD)? != handle { return refused("agency operation buffer handle mismatch")? }
+    entry.state = .Some(target_state(state, countries, operation)?)
+    entry
+}
+/// The state in which an operation takes place: that of its province, or the capital of its country.
+priv fn target_state(state: u64, countries: engine.country.CountryReader, operation: engine.memory.Object<engine.equipment.OperationInstance>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let province = object<engine.world.Province>(operation.expect(engine.equipment.OperationInstance.TARGET_PROVINCE, BUFFER_FIELD)?)
+    let states = need(object<engine.world.GameState>(state).list(engine.world.GameState.STATES, 8), "agency operation state roster invalid")?
+    let pointer: u64 = 0
+    if province.address != 0 {
+        expect_table(province.address, engine.world.Province.VTABLE_RVA, BUFFER_OBJECT, BUFFER_OBJECT)?
+        pointer = province.expect(engine.world.Province.STATE, BUFFER_FIELD)?
+    } else {
+        let target = operation.expect(engine.equipment.OperationInstance.TARGET_COUNTRY_ID, BUFFER_FIELD)?
+        if target == 0 { return 0 }
+        let country = countries.resolve(target)?
+        let capital = object<engine.country.Country>(country.pointer).expect(engine.country.Country.CAPITAL, BUFFER_FIELD)?
+        if capital <= 0 || capital.to_u32() >= states.count { return 0 }
+        let lost = "agency operation capital state unreadable"
+        pointer = value_at<u64>(need(states.element(capital.to_u32(), 8), lost)?, lost)?
+    }
+    if pointer == 0 { return 0 }
+    expect_table(pointer, engine.world.State.VTABLE_RVA, BUFFER_OBJECT, BUFFER_OBJECT)?
+    let id = object<engine.world.State>(pointer).expect(engine.world.State.ID, BUFFER_FIELD)?
+    let listed: Option<u64> = if states.element(id, 8) is .Some(slot) { engine.memory.read<u64>(slot) } else { .None }
+    if listed != .Some(pointer) { return refused("agency operation target state identity mismatch")? }
+    id
+}
+
+priv fn offer_entry(state: u64, countries: engine.country.CountryReader, viewer: u32, address: u64, mut speed: engine.world.NamedKey) -> AgencyOperationBuffersEntry needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = value_at<u64>(address, BUFFER_FIELD)?
+    let definition = engine.equipment.Operation.definition(pointer)?
+    let country = value_at<u32>(address.wrapping_add(8), BUFFER_FIELD)?
+    let place = offer_state(state, countries, country)?
+    let duration = (try offer_duration(countries, viewer, pointer, definition, country, mut speed)).ok()
+    AgencyOperationBuffersEntry { definition, country, duration, operation: 0, state: .Some(place) }
+}
+/// The capital of a country, 0 when it has none.
+priv fn offer_state(state: u64, countries: engine.country.CountryReader, country: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let target = countries.resolve(country)?
+    let capital = object<engine.country.Country>(target.pointer).expect(engine.country.Country.CAPITAL, BUFFER_FIELD)?
+    let states = need(object<engine.world.GameState>(state).list(engine.world.GameState.STATES, 8), "agency offer state roster invalid")?
+    if capital <= 0 || capital.to_u32() >= states.count { return 0 }
+    let lost = "agency offer capital unreadable"
+    let pointer = value_at<u64>(need(states.element(capital.to_u32(), 8), lost)?, lost)?
+    if pointer == 0 { return 0 }
+    expect_table(pointer, engine.world.State.VTABLE_RVA, BUFFER_OBJECT, BUFFER_OBJECT)?
+    if object<engine.world.State>(pointer).expect(engine.world.State.ID, BUFFER_FIELD)? != capital.to_u32() { return refused("agency offer capital identity mismatch")? }
+    capital.to_u32()
+}
+
+/// What an operation's definition says about its length.
+priv const OPERATION_DAYS: u64 = 0x148
+priv const TIME_MULTIPLIER: u64 = 0x500
+priv const HAS_TIME_MULTIPLIER: u64 = 0x508
+priv const SCALES_WITH_ALL_TARGETS: u64 = 0x7c9
+priv const DEFAULT_TIME_MULTIPLIER_RVA: exe.Rva = exe.Rva { at: 0x33e04f0 }
+priv const DEFENSE_COST_FACTOR_RVA: exe.Rva = exe.Rva { at: 0x33e0120 }
+priv const OPERATION_MANAGER_OWNER: u64 = 8
+priv const WHOLE: i64 = 100_000
+
+/// How many days an operation would take, by the game's own sums, which wrap: longer against a guarded country and each
+/// time that it is done again, shorter with a faster agency.
+priv fn offer_duration(countries: engine.country.CountryReader, viewer: u32, definition: u64, token: u32, target: u32, mut speed: engine.world.NamedKey) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let key = need(speed.get()?, "operation speed modifier absent")?
+    let owner = countries.resolve(viewer)?
+    let faster = engine.world.ModifierAccumulator.lookup_effective_at(owner.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), key)?.effective
+    let has_own = value_at<u8>(definition.wrapping_add(HAS_TIME_MULTIPLIER), BUFFER_FIELD)? != 0
+    let multiplier = if has_own { value_at<i64>(definition.wrapping_add(TIME_MULTIPLIER), BUFFER_FIELD)? } else { global_at<i64>(DEFAULT_TIME_MULTIPLIER_RVA)? }
+    let repeated: i64 = 0
+    if multiplier != 0 {
+        let manager = object<engine.country.Country>(owner.pointer).expect(engine.country.Country.OPERATION_MANAGER, BUFFER_FIELD)?
+        let mismatch = "operation manager owner mismatch"
+        if manager == 0 { return refused(mismatch)? }
+        if value_at<u64>(manager.wrapping_add(OPERATION_MANAGER_OWNER), BUFFER_FIELD)? != owner.pointer { return refused(mismatch)? }
+        repeated = completed_count(countries, manager, definition, token, target)?.to_i64().wrapping_mul(multiplier)
+    }
+    let guarded = countries.resolve(target)?
+    let agency = object<engine.parts.IntelligenceAgency>(need(engine.equipment.IntelligenceAgencyRoot.root(guarded)?, "operation target agency unavailable")?)
+    let defense = agency.expect(engine.parts.IntelligenceAgency.DEFENSE, BUFFER_FIELD)?.wrapping_mul(global_at<i64>(DEFENSE_COST_FACTOR_RVA)?) / WHOLE
+    let slower = defense.wrapping_add(WHOLE).wrapping_mul(repeated.wrapping_add(WHOLE)) / WHOLE
+    let factor = slower.wrapping_mul(WHOLE.wrapping_sub(faster)) / WHOLE
+    (factor.wrapping_mul(value_at<i32>(definition.wrapping_add(OPERATION_DAYS), BUFFER_FIELD)?.to_i64()) / WHOLE).to_i32()
+}
+
+/// What a country has done before: a table by operation, and in each place one by target.
+priv const DONE_DATA: u64 = 0x38
+priv const DONE_MASK: u64 = 0x44
+priv const DONE_OVERFLOW: u64 = 0x48
+priv const DONE_STRIDE: u64 = 0x30
+priv const DONE_PROBE: u64 = 4
+priv const DONE_OPERATION: u64 = 8
+priv const DONE_TARGETS: u64 = 0x10
+priv const TARGETS_DATA: u64 = 8
+priv const TARGETS_MASK: u64 = 0x14
+priv const TARGETS_OVERFLOW: u64 = 0x18
+priv const TARGETS_STRIDE: u64 = 12
+priv const TARGETS_COUNTRY: u64 = 4
+priv const TARGETS_COUNT: u64 = 8
+
+/// How often a country has finished an operation: against `country`, or against all when the operation counts them so.
+priv fn completed_count(countries: engine.country.CountryReader, manager: u64, definition: u64, token: u32, country: u32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let data = value_at<u64>(manager.wrapping_add(DONE_DATA), BUFFER_FIELD)?
+    let mask = value_at<u32>(manager.wrapping_add(DONE_MASK), BUFFER_FIELD)?
+    let slots = history_slots(mask, value_at<u8>(manager.wrapping_add(DONE_OVERFLOW), BUFFER_FIELD)?)?
+    let hash = ((token >> 16) ^ token).wrapping_mul(0x45d_9f3b)
+    hash = ((hash >> 16) ^ hash).wrapping_mul(0x45d_9f3b)
+    let slot = (((hash >> 16) ^ hash) & mask).to_u64()
+    let distance: u8 = 1
+    let targets: u64 = 0
+    loop {
+        if slot >= slots { return refused("operation history probe exceeds storage")? }
+        let entry = data.wrapping_add(slot * DONE_STRIDE)
+        let probe = value_at<u8>(entry.wrapping_add(DONE_PROBE), BUFFER_FIELD)?
+        if probe == 255 || probe < distance { return 0 }
+        if value_at<u32>(entry.wrapping_add(DONE_OPERATION), BUFFER_FIELD)? == token {
+            targets = entry.wrapping_add(DONE_TARGETS)
+            break
+        }
+        // A place further away than 254 cannot be: its distance would be that of the end.
+        distance += 1
+        slot += 1
+    }
+    let own = value_at<u64>(targets.wrapping_add(TARGETS_DATA), BUFFER_FIELD)?
+    let own_mask = value_at<u32>(targets.wrapping_add(TARGETS_MASK), BUFFER_FIELD)?
+    let own_slots = history_slots(own_mask, value_at<u8>(targets.wrapping_add(TARGETS_OVERFLOW), BUFFER_FIELD)?)?
+    if value_at<u8>(definition.wrapping_add(SCALES_WITH_ALL_TARGETS), BUFFER_FIELD)? != 0 {
+        let total: i32 = 0
+        for i in 0..own_slots {
+            let entry = own.wrapping_add(i * TARGETS_STRIDE)
+            if value_at<u8>(entry, BUFFER_FIELD)? != 0 { total = total.wrapping_add(value_at<i32>(entry.wrapping_add(TARGETS_COUNT), BUFFER_FIELD)?) }
+        }
+        return total
+    }
+    let wanted = nationality_slot(countries, country)?
+    let place = (wanted & own_mask).to_u64()
+    let far: u8 = 1
+    loop {
+        if place >= own_slots { return refused("operation target history probe exceeds storage")? }
+        let entry = own.wrapping_add(place * TARGETS_STRIDE)
+        let probe = value_at<u8>(entry, BUFFER_FIELD)?
+        if probe == 255 || probe < far { return 0 }
+        if nationality_slot(countries, value_at<u32>(entry.wrapping_add(TARGETS_COUNTRY), BUFFER_FIELD)?)? == wanted { return value_at<i32>(entry.wrapping_add(TARGETS_COUNT), BUFFER_FIELD)? }
+        far += 1
+        place += 1
+    }
+}
+priv fn history_slots(mask: u32, overflow: u8) -> u64 fails { engine.memory.Refused } {
+    if mask == std.u32.MAX { return refused("operation history mask overflow")? }
+    if (mask + 1).popcount() != 1 { return refused("operation history mask invalid")? }
+    mask.to_u64() + 1 + overflow.to_u64()
+}
