@@ -231,7 +231,7 @@ fn battles(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
         if recorded.battles.is_empty() {
             m.note(NO_BATTLES);
         }
-        for gap in &recorded.gaps[1] {
+        for gap in &recorded.battle_gaps {
             m.note(gap);
         }
         let fleets: Vec<usize> = (0..recorded.battles.len()).filter(|&at| recorded.battles[at].ships.iter().all(|ships| *ships > 0)).collect();

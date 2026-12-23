@@ -207,7 +207,7 @@ fn recorded_fleets(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, id: Id, a
     if held.is_empty() {
         m.note("No task forces at this hour.");
     }
-    for gap in &recorded.gaps[0] {
+    for gap in &recorded.fleet_gaps {
         m.note(gap);
     }
     let row_height = m.kit.c.simulator_row_height;

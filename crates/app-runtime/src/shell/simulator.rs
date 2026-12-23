@@ -88,7 +88,7 @@ pub fn from_recording<T>(reader: Option<&Reader>, branch: u64, read: impl FnOnce
 
 pub fn listed(source: &Source<'_>, branch: u64, hour: i32) -> (Recorded, Vec<NavalBattleKey>) {
     let (fleets, battles) = (naval_record::fleets(source, hour), naval_record::battles(source));
-    let gaps = [fleets.notes, battles.notes];
+    let (fleet_gaps, battle_gaps) = (fleets.notes, battles.notes);
     let keys = battles.value.iter().map(|battle| battle.id.clone()).collect();
     let fleets = fleets.value.into_iter().map(|held| FleetLine {
         id: held.id,
@@ -108,7 +108,7 @@ pub fn listed(source: &Source<'_>, branch: u64, hour: i32) -> (Recorded, Vec<Nav
         sunk: held.sunk,
         convoys: held.convoys,
     });
-    (Recorded { branch, hour, fleets: fleets.collect(), battles: battles.collect(), gaps }, keys)
+    (Recorded { branch, hour, fleets: fleets.collect(), battles: battles.collect(), fleet_gaps, battle_gaps }, keys)
 }
 
 impl Host {
