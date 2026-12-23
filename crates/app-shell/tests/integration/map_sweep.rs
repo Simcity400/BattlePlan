@@ -318,13 +318,17 @@ fn leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_a
     assert_eq!(destroyed, opened, "unloading the recording ends the map parked behind the dashboard");
 }
 
-struct Scripted {
-    folder: std::path::PathBuf,
+pub(crate) struct Scripted {
+    pub(crate) folder: std::path::PathBuf,
     said: String,
 }
 
 impl Scripted {
     fn run(name: &str, steps: impl FnOnce(&Path) -> Vec<Value>) -> Self {
+        Self::run_with(name, &common::map::Variant::default(), steps)
+    }
+
+    pub(crate) fn run_with(name: &str, variant: &common::map::Variant<'_>, steps: impl FnOnce(&Path) -> Vec<Value>) -> Self {
         use serde_json::json;
 
         let folder = std::env::temp_dir().join(format!("battleplan-{name}-{}", std::process::id()));
@@ -332,7 +336,7 @@ impl Scripted {
         let elsewhere = folder.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         let recording = folder.join("map.battleplan");
-        let game = common::map::world(&recording);
+        let game = common::map::world_with(&recording, variant);
         let mut script = vec![json!({ "scratch": folder.to_string_lossy() }), json!({ "app": { "Load": recording.to_string_lossy() } })];
         script.extend(steps(&folder));
         let script_path = folder.join("script.json");
@@ -356,7 +360,7 @@ impl Scripted {
         serde_json::from_slice(&std::fs::read(self.folder.join(name)).unwrap()).unwrap()
     }
 
-    fn told(&self) -> String {
+    pub(crate) fn told(&self) -> String {
         let end: Value = std::fs::read(self.folder.join("end.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         format!("The map at the end: {:#}\nIts state in the app: {:#}\nPlayback at the end: {:#}\nThe program said:\n{}", end["map"], end["app"]["map"], end["app"]["playback"], self.said)
     }

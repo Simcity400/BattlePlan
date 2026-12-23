@@ -169,6 +169,7 @@ const TOWN_FILES: [(&str, &str); 6] = [
     ("gfx/entities/zz_town.asset", "entity = {\n\tname = \"building_zz_town\"\n\tpdxmesh = \"zz_town_mesh\"\n\tscale = 1.0\n}\n"),
     ("common/defines/zz_town.lua", "NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = 500\n"),
 ];
+const TOWN_MODEL: &str = "gfx/models/zz_town.mesh";
 const TOWNS_IN_MAGENTA: common::map::Drawn<'static> = common::map::Drawn {
     constants: "ConstantBuffer( 0, 0 )\n{\n\tfloat4x4 ZZ_ViewProjection;\n};\n\nConstantBuffer( 1, 32 )\n{\n\tfloat4x4 ZZ_World;\n};\n\n",
     inputs: "\tfloat3 vPosition : POSITION;\n",
@@ -220,14 +221,36 @@ fn flat_roof(side: f32) -> Vec<u8> {
     out
 }
 
+struct Town {
+    shaders: [String; 2],
+    roof: Vec<u8>,
+}
+
+impl Town {
+    fn new() -> Self {
+        Self { shaders: [TOWNS_IN_MAGENTA.shader(), common::map::THE_SCENE_AS_IT_IS.shader()], roof: flat_roof(6.0) }
+    }
+
+    fn files(&self) -> Vec<(&str, &str)> {
+        let [town, scene] = &self.shaders;
+        [&TOWN_FILES[..], &[("gfx/FX/pdxmesh.shader", town.as_str()), ("gfx/FX/restorescene.shader", scene.as_str())]].concat()
+    }
+
+    fn pixels(rgba: &[u8]) -> usize {
+        rgba.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180).count()
+    }
+
+    fn pictured(path: &std::path::Path) -> usize {
+        Self::pixels(&app_capture::Shot::read_png(path).unwrap().rgba)
+    }
+}
+
 #[test]
 fn a_town_stands_full_size_in_a_single_picture_and_from_a_films_first_frame_on() {
     let session = common::map::Session::new("map-town");
     let recording = session.folder.join("map.battleplan");
-    let shaders = [TOWNS_IN_MAGENTA.shader(), common::map::THE_SCENE_AS_IT_IS.shader()];
-    let files = [&TOWN_FILES[..], &[("gfx/FX/pdxmesh.shader", shaders[0].as_str()), ("gfx/FX/restorescene.shader", shaders[1].as_str())]].concat();
-    let roof = flat_roof(6.0);
-    let game = common::map::world_with(&recording, &common::map::Variant { files: &files, models: &[("gfx/models/zz_town.mesh", &roof)], town: Some("zz_town"), ..Default::default() });
+    let town = Town::new();
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &town.files(), models: &[(TOWN_MODEL, &town.roof)], town: Some("zz_town"), ..Default::default() });
     let profile = session.profile(&game);
     let made = |command: &str, name: &str, at: &[&str]| {
         let out = session.folder.join(name);
@@ -235,12 +258,41 @@ fn a_town_stands_full_size_in_a_single_picture_and_from_a_films_first_frame_on()
         session.ok(&[&[command, recording.to_str().unwrap(), "--target", "map"][..], at, &view[..]].concat());
         out
     };
-    let town = |rgba: &[u8]| rgba.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180).count();
     let film = std::fs::read(made("export", "town.webp", &["--from", "0", "--to", "3", "--speed", "2", "--fps", "10"])).unwrap();
-    let frames: Vec<usize> = webp_animation::Decoder::new(&film).unwrap().into_iter().map(|frame| town(frame.data())).collect();
+    let frames: Vec<usize> = webp_animation::Decoder::new(&film).unwrap().into_iter().map(|frame| Town::pixels(frame.data())).collect();
     let grown = frames.iter().copied().max().unwrap();
     assert!(grown > 100, "the town is in the film: {frames:?}");
     assert!(frames[0] * 10 >= grown * 9, "a film starts with the town as it stands, not with bare ground it grows out of: {frames:?}");
-    let still = town(&app_capture::Shot::read_png(&made("render", "town.png", &["--hour", "0"])).unwrap().rgba);
+    let still = Town::pictured(&made("render", "town.png", &["--hour", "0"]));
     assert!(still * 10 >= grown * 9, "a single picture shows the town full size: {still} pixels of {grown}");
+}
+
+#[test]
+fn the_export_preview_zooms_with_the_crop_once_its_map_is_open() {
+    use app_state::export::{Crop, ExportConfig, Output};
+    use serde_json::json;
+
+    let town = Town::new();
+    let (files, models) = (town.files(), [(TOWN_MODEL, town.roof.as_slice())]);
+    let variant = common::map::Variant { files: &files, models: &models, town: Some("zz_town"), ..Default::default() };
+    let whole = ExportConfig { output: Output::Picture, at: 0.0, width: 640, height: 360, date_stamp: false, crop: Crop::FULL, ..ExportConfig::new(playback_clock::Extent { first: 0, last: common::map::HOURS - 1 }) };
+    let near = ExportConfig { crop: Crop { x: 0.15, y: 0.15, width: 0.7, height: 0.7 }, ..whole };
+    let run = crate::map_sweep::Scripted::run_with("preview-crop", &variant, |folder| {
+        let export = |event: serde_json::Value| json!({ "app": { "Export": event } });
+        let frames = || json!({ "frames": { "count": 10, "dt": 0.1 } });
+        let pictured = |name: &str| vec![frames(), json!("settle"), frames(), json!("settle"), json!({ "shot": folder.join(name).to_string_lossy() })];
+        let open = vec![
+            json!("settle"),
+            json!({ "measure": { "name": "map" } }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-pictured": { "name": "map", "seconds": 60.0 } }),
+            json!({ "app": { "ExportOf": "Map" } }),
+            export(json!({ "Edit": whole })),
+            export(json!({ "Refix": { "x": 12.0, "z": 28.0, "height": 120.0 } })),
+        ];
+        [open, pictured("whole.png"), vec![export(json!({ "Edit": near }))], pictured("near.png")].concat()
+    });
+    let [whole, near] = ["whole.png", "near.png"].map(|name| Town::pictured(&run.folder.join(name)));
+    assert!(whole > 100, "the preview shows the town: {whole} pixels\n{}", run.told());
+    assert!(near * 2 > whole * 3, "seven tenths of the picture show the town twice as large: {whole} pixels before, {near} after\n{}", run.told());
 }
