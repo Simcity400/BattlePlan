@@ -6344,13 +6344,14 @@ impl Shell {
                         && let Some(widget) = self.dashboard.widgets().get(index)
                         && let Some(entry) = self.app.pages().placement(placement)
                     {
+                        let shown = self.dashboard.showing(index).filter(|showing| !showing.answered).map(|showing| showing.placement.view);
                         let rect = self.points(self.dashboard.shown_rect(widget));
                         let anchor = egui::pos2(rect.min.x + x as f32 / self.pixels_per_point, rect.min.y + y as f32 / self.pixels_per_point);
                         self.icon_menu = Some(crate::popovers::IconMenu {
                             placement,
                             anchor,
-                            title: widget.title.clone(),
-                            view: entry.view.clone(),
+                            title: self.dashboard.titles(index).0.into_owned(),
+                            view: shown.map_or_else(|| entry.view.clone(), |view| app_state::layout::ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }),
                         });
                         self.redraw = true;
                     }

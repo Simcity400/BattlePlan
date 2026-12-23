@@ -550,7 +550,8 @@ fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
 }
 
 fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Option<String> {
-    if let Some(placement) = app.pages().placement(spot.placement)
+    if spot.answered
+        && let Some(placement) = app.pages().placement(spot.placement)
         && let Some(entry) = app.pages().catalogue().view(&placement.view)
         && let Some(option) = entry.options.iter().find(|opt| opt.kind == OptionKind::Countries)
         && let Some(OptionValue::Countries(tags)) = placement.options.get(&option.name)
@@ -564,7 +565,15 @@ fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChoo
     spot.controls.country_label.clone()
 }
 
+pub fn drawn_reading(controls: &app_base::ui_types::SpotControls, answered: bool) -> Option<String> {
+    let drawn = [&controls.measure_label, &controls.country_label, &controls.time_label];
+    (!answered).then(|| drawn.into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join(" · "))
+}
+
 fn time_reading(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> String {
+    if let Some(drawn) = drawn_reading(&spot.controls, spot.answered) {
+        return drawn;
+    }
     let measure = app.pages().placement(spot.placement).and_then(|placement| crate::catalogue::measure_label(&placement.view, &placement.options));
     let scope = country_tooltip_text(kit, app, spot, chooser).or_else(|| folded_country(app, spot, chooser));
     let time = time_tooltip_text(app, spot);

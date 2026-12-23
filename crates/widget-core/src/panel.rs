@@ -451,14 +451,12 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn successor(&self) -> Self {
-        let mut next = Self::new(FrameContent { time: None, busy: false, ..self.frame.clone() }, Subject { loading_label: None, ..self.subject.clone() }, self.size);
-        next.state.clone_from(&self.state);
-        next.drilling.clone_from(&self.drilling);
-        next.back_pick.clone_from(&self.back_pick);
-        (next.zoom, next.names, next.footers, next.opened) = (self.zoom, self.names, self.footers, self.opened);
-        (next.offering, next.plate, next.below, next.focused) = (self.offering, self.plate, self.below, self.focused);
-        next
+    pub fn carry_on(&mut self, old: &Self) {
+        self.state.clone_from(&old.state);
+        self.drilling.clone_from(&old.drilling);
+        self.back_pick.clone_from(&old.back_pick);
+        (self.offering, self.plate, self.below) = (old.offering, old.plate, old.below);
+        (self.opened, self.focused) = (old.opened, old.focused);
     }
 
     pub fn stand_at(&mut self, hour: i32) {

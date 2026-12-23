@@ -173,8 +173,6 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
-    fn restyle(&mut self, presentation: &Presentation);
-
     fn showing(&self, time: TimeBind) -> Showing<'_>;
 
     fn leave(self: Box<Self>, time: TimeBind, now: i32) -> Option<Box<dyn Hosted>>;
@@ -184,6 +182,16 @@ pub trait Hosted: Send {
     fn succeed(&mut self, old: &dyn Hosted);
 
     fn clock(&mut self, now: i32);
+
+    fn stand(&mut self);
+
+    fn stands(&self) -> bool;
+
+    fn whole(&self) -> bool;
+
+    fn bare(&self) -> bool;
+
+    fn release(&mut self, together: bool);
 
     fn set_analytics_updating(&mut self, updating: Option<(Option<String>, String)>);
 

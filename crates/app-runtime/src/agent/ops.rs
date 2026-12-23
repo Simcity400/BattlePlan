@@ -1427,6 +1427,9 @@ impl Operator<'_> {
                 if let Value::Object(more) = settled {
                     read.extend(more);
                 }
+                if self.frames.view().dashboard.showing(at).is_some_and(|showing| !showing.answered) {
+                    read.insert("settled".into(), json!(false));
+                }
                 return Ok(Value::Object(read));
             }
             "app map" => {

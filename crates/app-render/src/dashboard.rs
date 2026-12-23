@@ -487,6 +487,10 @@ pub fn stack_owner(placement: PlacementId) -> Option<PlacementId> {
     app_base::stack::owner_of(placement).map(|(owner, _)| owner)
 }
 
+fn stack_of(placement: PlacementId) -> PlacementId {
+    stack_owner(placement).unwrap_or(placement)
+}
+
 pub(crate) fn stack_bands(rects: &BTreeMap<PlacementId, Rect>) -> BTreeMap<PlacementId, f32> {
     let mut below: BTreeMap<PlacementId, f32> = BTreeMap::new();
     for (placement, rect) in rects {
@@ -929,11 +933,37 @@ impl Dashboard {
     pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
         let turning = self.same_base(&content) && self.content.as_ref().is_some_and(|held| held.page != content.page);
         let shown = self.show_content(content, rects, area, height, renderer);
+        self.bind_shown();
         self.restack(rects);
         if turning {
             self.page.iter_mut().chain(self.parts.iter_mut().map(|part| &mut part.page)).for_each(Page::snap);
         }
         shown
+    }
+
+    fn bind_shown(&mut self) {
+        let Some(content) = self.content.as_ref() else { return };
+        let mut stacks: BTreeMap<(Option<usize>, PlacementId), Vec<usize>> = BTreeMap::new();
+        for widget in &self.widgets {
+            let at = match widget.drawn {
+                Drawn::Engine(index) => (None, index),
+                Drawn::Part(part, index) => (Some(part), index),
+                Drawn::Alone(_) => continue,
+            };
+            stacks.entry((at.0, stack_of(widget.placement))).or_default().push(at.1);
+            if content.waiting.contains(&widget.placement)
+                && let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn)
+            {
+                page.stand(index);
+            }
+        }
+        let of = |held: Option<usize>| stacks.iter().filter(|((part, _), stack)| *part == held && stack.len() > 1).map(|(_, stack)| stack.clone()).collect();
+        if let Some(page) = self.page.as_mut() {
+            page.set_stacks(of(None));
+        }
+        for (at, part) in self.parts.iter_mut().enumerate() {
+            part.page.set_stacks(of(Some(at)));
+        }
     }
 
     fn show_content(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
@@ -1174,11 +1204,15 @@ impl Dashboard {
         for widget in &mut self.widgets {
             let rect = Rect::new(widget.rect.x0, widget.rect.y0 - offset, widget.rect.x1, widget.rect.y1 - offset);
             widget.hidden = widget.excluded || (!is_preview(widget.placement) && !rect.intersects(&area));
+        }
+        let on_screen: std::collections::BTreeSet<PlacementId> = self.widgets.iter().filter(|widget| !widget.hidden).map(|widget| stack_of(widget.placement)).collect();
+        for widget in &self.widgets {
+            let shown = on_screen.contains(&stack_of(widget.placement));
             match widget.drawn {
-                Drawn::Engine(index) => main_updates.push((index, !widget.hidden)),
+                Drawn::Engine(index) => main_updates.push((index, shown)),
                 Drawn::Part(part, index) => {
                     if let Some(updates) = part_updates.get_mut(part) {
-                        updates.push((index, !widget.hidden));
+                        updates.push((index, shown));
                     }
                 }
                 Drawn::Alone(_) => {}
@@ -1561,9 +1595,7 @@ impl Dashboard {
     pub fn showing(&self, at: usize) -> Option<dashboard_engine::Showing<'_>> {
         let widget = self.widgets.get(at)?;
         let (page, index) = self.page_of(&widget.drawn)?;
-        let showing = page.showing(index);
-        let pending = self.content.as_ref().is_some_and(|content| content.waiting.contains(&widget.placement));
-        Some(dashboard_engine::Showing { answered: showing.answered && !pending, ..showing })
+        Some(page.showing(index))
     }
 
     pub fn showing_of(&self, placement: PlacementId) -> Option<dashboard_engine::Showing<'_>> {
@@ -1660,7 +1692,7 @@ impl Dashboard {
 
     fn saved_as(&self, at: usize) -> Option<PlacementId> {
         let placement = self.widgets.get(at)?.placement;
-        Some(stack_owner(placement).unwrap_or(placement))
+        Some(stack_of(placement))
     }
 
     fn table_saved(&self, at: usize) -> Option<(PlacementId, widget_models::table::Saved)> {

@@ -337,6 +337,8 @@ pub struct Widget<P: Projection> {
     not_up_to_date_reason: Option<String>,
     before: Option<Box<dyn Hosted>>,
     left: Option<(TimeBind, i32)>,
+    idle: bool,
+    tied: bool,
 }
 
 fn undrilled<T>(before: &mut dyn Hosted, act: impl FnOnce(&mut dyn Hosted) -> T) -> T {
@@ -516,6 +518,8 @@ where
             not_up_to_date_reason: None,
             before: None,
             left: None,
+            idle: false,
+            tied: false,
         })
     }
 
@@ -763,7 +767,7 @@ where
     }
 
     fn retire_before(&mut self) {
-        if self.before.is_some() && !self.panel.loading() {
+        if self.before.is_some() && !self.tied && !self.panel.loading() {
             retire::drop_bg(self.before.take());
             self.cut = true;
         }
@@ -1068,8 +1072,7 @@ where
 
     fn succeed(&mut self, old: &dyn Hosted) {
         if let Some(panel) = old.own_panel().downcast_ref::<Panel<P::Family>>() {
-            self.presentation = old.presentation().clone();
-            self.panel = panel.successor();
+            self.panel.carry_on(panel);
             self.sync_drill();
         }
     }
@@ -1082,6 +1085,27 @@ where
         {
             self.panel.stand_at(since);
         }
+    }
+
+    fn stand(&mut self) {
+        self.idle = true;
+    }
+
+    fn stands(&self) -> bool {
+        self.idle
+    }
+
+    fn whole(&self) -> bool {
+        self.before.is_none() || !self.panel.loading()
+    }
+
+    fn bare(&self) -> bool {
+        self.before.is_none() && self.panel.loading()
+    }
+
+    fn release(&mut self, together: bool) {
+        self.tied = !together;
+        self.retire_before();
     }
 
     fn sides(&self) -> &[SourceId] {
@@ -1126,15 +1150,16 @@ where
         &self.presentation
     }
 
-    fn restyle(&mut self, presentation: &Presentation) {
-        let Presentation { zoom, editing, footers, expand, expand_key, pane, .. } = presentation.clone();
-        self.set_presentation(Presentation { zoom, editing, footers, expand, expand_key, pane, ..self.presentation.clone() });
-    }
-
     fn set_presentation(&mut self, presentation: Presentation) {
         if let Some(before) = self.before.as_mut() {
-            before.restyle(&presentation);
+            before.set_presentation(presentation.clone());
         }
+        let presentation = if self.left.is_some() {
+            let Presentation { zoom, editing, footers, expand, expand_key, pane, .. } = presentation;
+            Presentation { zoom, editing, footers, expand, expand_key, pane, ..self.presentation.clone() }
+        } else {
+            presentation
+        };
         if self.presentation != presentation {
             hosted::controls().present(&mut self.panel, &self.presentation, &presentation);
             self.panel.set_zoom(presentation.zoom_scale());
@@ -1250,7 +1275,7 @@ where
 
     fn takes(&self, reading: &Reading) -> bool {
         let better = self.kept.as_ref().is_none_or(|k| reading.generation > k.generation || reading.generation == k.generation && reading.rank() > k.rank);
-        better && self.placement.view.unbound(&self.placement.options).is_none()
+        better && !self.idle && self.placement.view.unbound(&self.placement.options).is_none()
     }
 
     fn set_spawn(&mut self, spawn: Option<Spawn>) {
@@ -1323,6 +1348,9 @@ where
     }
 
     fn apply(&mut self, decision: Decision) -> bool {
+        if self.idle {
+            return false;
+        }
         let landed = self.landed();
         if !std::mem::take(&mut self.offered) && !landed && self.decision.as_ref().is_some_and(|held| self.unmoved(held, &decision)) {
             self.decision = Some(decision);
@@ -1422,7 +1450,7 @@ where
     }
 
     fn settled(&self, decision: &Decision) -> bool {
-        !self.offered && !self.landed() && self.decision.as_ref().is_some_and(|held| self.unmoved(held, decision))
+        self.idle || !self.offered && !self.landed() && self.decision.as_ref().is_some_and(|held| self.unmoved(held, decision))
     }
 
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
@@ -1459,6 +1487,11 @@ where
 
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled {
         if let Some(before) = self.before.as_mut() {
+            match input {
+                Input::Opened(control) => self.panel.set_opened(control),
+                Input::Focus(on) => drop(self.panel.focus(cx, on)),
+                _ => {}
+            }
             return undrilled(before.as_mut(), |before| before.input(cx, input));
         }
         let cx = &self.input_context(cx);

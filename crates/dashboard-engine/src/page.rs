@@ -123,6 +123,7 @@ pub struct Page {
     refilter_all: bool,
     budget: u64,
     now: i32,
+    stacks: Vec<Vec<usize>>,
     frames: u64,
     pending: Vec<(u64, u64)>,
     snapping: Vec<u64>,
@@ -307,7 +308,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, now: 0, frames: 0, pending: Vec::new(), snapping: Vec::new(), costs: Vec::new(), admitted_at: Vec::new(), spawn: None, measure: None, analytics_updating: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, now: 0, stacks: Vec::new(), frames: 0, pending: Vec::new(), snapping: Vec::new(), costs: Vec::new(), admitted_at: Vec::new(), spawn: None, measure: None, analytics_updating: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -315,6 +316,7 @@ impl Page {
     pub fn arrange(&mut self, placements: Vec<Placement>) -> Result<(), ViewError> {
         let sources = placements.iter().map(source_of).collect::<Result<Vec<_>, _>>()?;
         let old_times = std::mem::take(&mut self.times);
+        self.stacks.clear();
         let mut old: Vec<Option<(Box<dyn Hosted>, TimeBind)>> = std::mem::take(&mut self.widgets).into_iter().zip(old_times).map(Some).collect();
         for (placement, (instance, scope, beside)) in placements.into_iter().zip(sources) {
             let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|(w, _)| w.placement().key == placement.key)).and_then(Option::take);
@@ -322,7 +324,7 @@ impl Page {
             let carried = same.as_ref().filter(|(w, _)| switched(w)).map(|(w, _)| w.drilling()).filter(|d| !d.is_rooted() && !d.steps.is_empty());
             let back = back_pick(&placement, same.as_ref().map(|(w, _)| w.as_ref()));
             let (kept, left) = match same {
-                Some((w, time)) if std::ptr::eq(w.placement().view, placement.view) && w.placement().options.same_but(&placement.options, widget_core::legend_toggle::OPTION) => (Some((w, time)), None),
+                Some((w, time)) if std::ptr::eq(w.placement().view, placement.view) && w.placement().options.same_but(&placement.options, widget_core::legend_toggle::OPTION) && !w.stands() => (Some((w, time)), None),
                 Some((w, time)) if w.placement().view.kind == placement.view.kind => (None, w.leave(time, self.now)),
                 _ => (None, None),
             };
@@ -446,15 +448,11 @@ impl Page {
                 self.engine.source_bound(inst, scope, bind(at))
             })
             .collect();
-        let &Placement { key, view, ref options, rect } = self.widgets[widget].placement();
-        let mut next = self.host(Placement { key, view, options: options.clone(), rect }, next_source);
-        next.succeed(&*self.widgets[widget]);
-        next.set_sides(next_sides);
-        if let Some(reading) = self.engine.held(next_source).filter(|_| !self.hidden.contains(&key)) {
+        let mut next = self.host_again(widget, next_source, next_sides);
+        if let Some(reading) = self.engine.held(next_source).filter(|_| !self.hidden.contains(&next.placement().key)) {
             next.offer(reading);
         }
-        let left = std::mem::replace(&mut self.widgets[widget], next).leave(old_time, self.now);
-        self.widgets[widget].follow(left);
+        self.succeed(widget, next, old_time);
         self.refilter_all = true;
         self.settle();
     }
@@ -465,6 +463,44 @@ impl Page {
         widget.set_measure(self.measure.clone());
         widget.set_analytics_updating(self.analytics_updating.clone());
         widget
+    }
+
+    fn host_again(&self, widget: usize, source: SourceId, sides: Vec<SourceId>) -> Box<dyn Hosted> {
+        let old = &*self.widgets[widget];
+        let &Placement { key, view, ref options, rect } = old.placement();
+        let mut next = self.host(Placement { key, view, options: options.clone(), rect }, source);
+        next.set_presentation(old.presentation().clone());
+        next.succeed(old);
+        next.set_sides(sides);
+        next
+    }
+
+    fn succeed(&mut self, widget: usize, next: Box<dyn Hosted>, time: TimeBind) {
+        let left = std::mem::replace(&mut self.widgets[widget], next).leave(time, self.now);
+        self.widgets[widget].follow(left);
+    }
+
+    pub fn stand(&mut self, widget: usize) {
+        let old = &self.widgets[widget];
+        if old.stands() {
+            return;
+        }
+        let mut next = self.host_again(widget, old.source(), old.sides().to_vec());
+        next.stand();
+        self.succeed(widget, next, self.times[widget]);
+    }
+
+    pub fn set_stacks(&mut self, stacks: Vec<Vec<usize>>) {
+        for (at, widget) in self.widgets.iter_mut().enumerate() {
+            if !stacks.iter().flatten().any(|held| *held == at) {
+                widget.release(true);
+            }
+        }
+        self.stacks = stacks;
+    }
+
+    fn answered_together(&self, stack: &[usize]) -> bool {
+        stack.iter().all(|&at| self.widgets[at].whole())
     }
 
     pub fn showing(&self, widget: usize) -> crate::hosted::Showing<'_> {
@@ -582,7 +618,8 @@ impl Page {
     }
 
     pub fn due(&self) -> Option<f32> {
-        self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.view().due()).reduce(f32::min)
+        let handing_over = self.stacks.iter().any(|stack| self.answered_together(stack) && stack.iter().any(|&at| !self.showing(at).answered));
+        self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.view().due()).chain(handing_over.then_some(0.0)).reduce(f32::min)
     }
 
     pub fn scrolling(&self) -> bool {
@@ -1252,6 +1289,15 @@ impl Page {
         stats.refilter_moves = refilter_moves;
         let frame = self.frames;
         self.frames += 1;
+        for stack in &self.stacks {
+            if stack.first().is_some_and(|&top| self.widgets[top].bare()) {
+                stack.iter().for_each(|&at| self.widgets[at].follow(None));
+            }
+            let together = self.answered_together(stack);
+            for &at in stack {
+                self.widgets[at].release(together);
+            }
+        }
         let mut tasks = Vec::with_capacity(self.widgets.len());
         for (index, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
