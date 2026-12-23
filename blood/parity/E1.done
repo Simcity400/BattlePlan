@@ -14,10 +14,10 @@ python blood/apps/parity/E1/compare.py OUT --ship --trace TRACE ...
     deploy-day: 1 lines, 0 differ
 After the last merge of the joined branch without --ship and with one trace, the same.
 
-wrong values: 19, one at a time, all found: 6 types (fields), 7 in memory/{rows, object}, memory/{list, text, tree, hash_table,
-plan}, parts/air_base, deploy/{content, mounts}. On the declarations before the review fields.py reports 102 faults.
-python tools/blood.py test pkg/engine: 56 passed; guarded, scrubbed and with BLOOD_CPU=generic --release 52 passed, before four
-tests of Z6's folder came with a merge.
+wrong values: 18, one at a time, all found: 6 types and moved fields (by fields.py), 4 in memory/{rows, object}, 1 each in
+memory/{list, text, tree, hash_table, plan}, parts/air_base, deploy/{content, mounts}. On the declarations before the review
+fields.py reports 102 faults.
+python tools/blood.py test pkg/engine: 56 passed; the same with --guard, with BLOOD_RT_SCRUB=1 and with BLOOD_CPU=generic --release.
 Linux: 55 tests passed, 1 is for Windows only; constants and vectors equal. The real trace was not read there.
 reached by unit tests only: Memory.Live, Counted, Traced and Ahead, Known, Certified, Recent, SlotSet, Object.is_at,
 MovedShape.both, Shape.parts, mount_folder, mount_difference.
