@@ -10,7 +10,8 @@ namespace facts.sweep
 pub trait Sweep {
     /// Every column it looks at.
     fn reads(sweep: Self) -> Vec<facts.kit.Field>
-    /// The first hour of the run, each hour in which something moved that some sweep reads, and the hours it asked for.
+    /// The first and the last hour of the run, each hour in which something moved that some sweep reads, and the hours it
+    /// asked for.
     fn hour(mut sweep: Self, mut past: Past)
     /// The next hour it has to see even if nothing moves in it, or the largest number there is.
     fn wake(sweep: Self) -> i32
@@ -42,7 +43,7 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
         read_year(recording.container, run, tables, year, mut walks, mut unpacker)?
         let end = if year == years { through } else { (first.to_i64() + (year.to_i64() + 1) * record.file.HOURS_A_YEAR.to_i64() - 1).to_i32() }
         while hour <= end {
-            past.begin(hour, hour == first)
+            past.begin(hour, hour == first, hour == through)
             while next_standing < standings.len() && standings[next_standing].0 <= hour {
                 past.stand(standings[next_standing].1, standings[next_standing].2)
                 next_standing += 1
@@ -58,6 +59,7 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
             }
             past.forget(remembered)
             for walk in walks { next = std.num.min(next, walk.changes.hour()) }
+            if hour < through { next = std.num.min(next, through) }
             hour = std.num.min(next, end.saturating_add(1))
         }
     }

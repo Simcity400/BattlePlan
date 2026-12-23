@@ -1,0 +1,131 @@
+/// What our side can say about itself: that an answer holds as long as it says, and how much a question touches.
+namespace parity_z10
+
+@derive(Copy)
+priv struct Checked { hours: u64, ends: u64, wrong: u64 }
+
+/// Asks each hour, then the first and the last hour in which the answer says it holds. All three must show the same.
+fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let datasets = datasets_of(asked.only)
+    let hours = read_hours(asked.hours)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let checked = Checked { hours: 0, ends: 0, wrong: 0 }
+    for line in 0..opened.lines.len() {
+        for dataset in datasets {
+            let told = std.tasks.par_map(hours) { hour => ends_agree(opened, line, dataset, hour) }
+            for (ends, wrong) in told {
+                checked.hours += 1
+                checked.ends += ends
+                checked.wrong += wrong
+            }
+        }
+    }
+    std.sys.Stdio.write_out("${asked.only}: ${checked.hours} hours, ${checked.ends} other hours in which the answer holds, ${checked.wrong} of them wrong\n") catch { _ => () }
+    if checked.wrong > 0 { fail Failed { message: "an answer does not hold as long as it says" } }
+}
+priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32)) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let (run, hour) = asked
+    if !campaign.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { return (0, 0) }
+    let given: Vec<facts.kit.Answer> = []
+    campaign.answers(line, hour, [dataset], mut given) catch { _ => return (0, 1) }
+    let (ends, wrong) = (0u64, 0u64)
+    for other in [given[0].held.from, given[0].held.until.saturating_sub(1)] {
+        if other == hour { continue }
+        let alone: Vec<facts.kit.Answer> = []
+        campaign.answers(line, other, [dataset], mut alone) catch { _ => return (ends, wrong + 1) }
+        ends += 1
+        if !alone[0].shows_the_same(given[0]) { wrong += 1 }
+    }
+    (ends, wrong)
+}
+
+/// Stored and unpacked bytes of sections, each counted once.
+@derive(Copy)
+priv struct Weight { sections: u64, stored: u64, raw: u64 }
+priv fn weight_of(extents: Vec<record.file.Extent>) -> Weight {
+    let sorted = extents.clone()
+    sorted.sort_by_key { extent => extent.offset }
+    let weight = Weight { sections: 0, stored: 0, raw: 0 }
+    let last: u64 = 0
+    for extent in sorted {
+        if extent.offset == last { continue }
+        last = extent.offset
+        weight.sections += 1
+        weight.stored += extent.stored.to_u64()
+        weight.raw += extent.raw.to_u64()
+    }
+    weight
+}
+priv fn Weight.told(weight: Weight, what: str) -> str { "$what: ${weight.sections} sections, ${weight.stored} bytes stored, ${weight.raw} unpacked\n" }
+
+fn weigh(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let datasets = datasets_of(asked.only)
+    let hours = read_hours(asked.hours)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(asked.recording, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer recording.close()
+    let directories: Vec<record.file.Extent> = []
+    for run in recording.container.runs {
+        if run.directory is .Some(extent) { directories.push(extent) }
+        if run.page is .Some(extent) { directories.push(extent) }
+    }
+    for run in recording.runs {
+        for extent in run.directory.lexicon { directories.push(extent) }
+        for table in run.directory.tables { for column in table.columns { for year in column.years { if year is .Some(extent) { directories.push(extent) } } } }
+    }
+    let said: str = weight_of(directories).told("opening, run directories, words and year pages")
+    recording.hold_epochs()
+    let (figures, names) = (facts.kit.wanted(datasets[0].reads()), facts.kit.wanted(datasets[0].name_reads()))
+    said.push(weight_of(all_sections(recording, figures)).told("a sweep or a kept page, the figures' columns in all runs"))
+    said.push(weight_of(all_sections(recording, names)).told("the names' columns in all runs"))
+    for (what, tables) in [("the figures", figures), ("the names", names)] {
+        let stored: Vec<u64> = []
+        let raw: Vec<u64> = []
+        for (run, hour) in hours {
+            let one = weight_of(hour_sections(recording, tables, run, hour, mut unpacker))
+            stored.push(one.stored)
+            raw.push(one.raw)
+        }
+        stored.sort()
+        raw.sort()
+        let (middle, high) = (raw.len() / 2, raw.len() * 95 / 100)
+        said.push("one hour, $what: ${stored[middle]} bytes stored in the middle, ${stored[high]} at the 95th; unpacked ${raw[middle]} and ${raw[high]}\n")
+    }
+    std.sys.Stdio.write_out(said) catch { _ => () }
+}
+priv fn all_sections(recording: record.file.Recording, tables: [facts.kit.Wanted]) -> Vec<record.file.Extent> {
+    let extents: Vec<record.file.Extent> = []
+    for run in recording.runs {
+        for wanted in tables {
+            let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+            for block in table.key_blocks { extents.push(block.section.extent) }
+            for column in table.columns { if is_wanted(wanted, column.field) { column.sections(mut extents) } }
+        }
+    }
+    extents
+}
+priv fn is_wanted(wanted: facts.kit.Wanted, field: record.file.Field) -> bool {
+    match field {
+        .Alive => true
+        .Value(number) => wanted.fields.any({ held => held.column == number })
+        _ => false
+    }
+}
+priv fn hour_sections(recording: record.file.Recording, tables: [facts.kit.Wanted], run: u32, hour: i32, mut unpacker: record.file.Unpacker) -> Vec<record.file.Extent> needs { record.file.Reading } {
+    let extents: Vec<record.file.Extent> = []
+    let .Some(held) = recording.run(run) else { return extents }
+    for wanted in tables {
+        let .Some(table) = held.directory.table(.Recorded(wanted.table)) else { continue }
+        for block in table.key_blocks { extents.push(block.section.extent) }
+        for column in table.columns {
+            if !is_wanted(wanted, column.field) { continue }
+            let found = try recording.container.epoch_at(column, held.directory.first, hour, mut unpacker)
+            if found is .Ok(.Some(epoch)) { for part in record.file.parts_due(epoch.parts, hour) { extents.push(part.section.extent) } }
+        }
+    }
+    extents
+}

@@ -51,6 +51,9 @@ pub fn losses(tables: facts.kit.Tables, at: record.file.RunHour, found: Equipmen
     if refused_at(tables, ledger) is .Some(why) { return facts.kit.Answer.refused(at, DECIMALS, why) }
     let totals = losses_go_on(tables, at, found, entry, ledger, stack)
     let answer = facts.kit.Answer.new(at, DECIMALS)
+    // A month ends without anything in the tables moving.
+    let month = game.time.month_index(at.hour)
+    answer.held = record.hour.Held { from: game.time.month_first_hour(month), until: game.time.month_last_hour(month).saturating_add(1) }
     let archetypes: Map<str, Option<str>> = Map.new()
     totals.shown.for_each { key, shown => push_month(mut answer, mut archetypes, key, shown, stack) }
     answer
@@ -67,8 +70,13 @@ priv fn refused_at(tables: facts.kit.Tables, ledger: Ledger) -> Option<value.mis
     if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are")) }
 }
 
-/// What the line shows at an hour of a run: from here the next run goes on.
-pub fn losses_go_on(tables: facts.kit.Tables, at: record.file.RunHour, found: EquipmentLosses, entry: LossEntry, ledger: Ledger, stack: Stack) -> LossTotals needs { facts.kit.Content } {
+/// What the line shows when it leaves a run at the hour of the tables: from here the next run goes on.
+pub fn losses_handed_on(tables: facts.kit.Tables, at: record.file.RunHour, found: EquipmentLosses, entry: LossEntry, ledger: Ledger, stack: Stack) -> LossTotals needs { facts.kit.Content } {
+    let totals = losses_go_on(tables, at, found, entry, ledger, stack)
+    totals.memory.learn(tables)
+    totals
+}
+priv fn losses_go_on(tables: facts.kit.Tables, at: record.file.RunHour, found: EquipmentLosses, entry: LossEntry, ledger: Ledger, stack: Stack) -> LossTotals needs { facts.kit.Content } {
     let side: view FoundSide = found.sides[side_number(ledger, stack)]
     let judge = Judge { start: facts.kit.campaign_start(tables), retention: retention() }
     let before: view LossTotals = entry.before

@@ -11,6 +11,17 @@ const ARMY_READS: [facts.kit.Field; 3] = [IS_GROUP, PARENT, ORDERS_NAME]
 struct ArmyMemory { groups: Map<u64, u64>, names: Map<u64, Option<str>> }
 fn ArmyMemory.nothing() -> ArmyMemory { ArmyMemory { groups: Map.new(), names: Map.new() } }
 
+/// Remembers every army and every group of an hour, for a run that goes on from it.
+fn ArmyMemory.learn(mut memory: ArmyMemory, tables: facts.kit.Tables) {
+    let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)
+    let rows = orders.rows()
+    for row in rows { if is_group(orders, row) { memory.names.insert(orders.key(row).low, orders_name(orders, row)) } }
+    for row in rows {
+        if is_group(orders, row) { continue }
+        if memory.standing_parent(orders, row) is .Some(group) { memory.groups.insert(orders.key(row).low, group) }
+    }
+}
+
 /// The part that the army's losses go to at the hour of the tables.
 fn ArmyMemory.part_of(memory: ArmyMemory, tables: facts.kit.Tables, army: u64) -> Part {
     let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)

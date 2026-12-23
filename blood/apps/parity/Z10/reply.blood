@@ -86,7 +86,7 @@ fn reply(dataset: facts.all.Dataset, branch: u64, hour: i32, told: Keyed) -> std
     out.push_str(",\"quality\":\"exact\",\"rows\":[")
     out.push_bytes(rows)
     out.push_str("],\"shownDate\":")
-    push_text(mut out, value.date.format_date_time(hour))
+    if game.time.game_date(hour) is .Some(_) { push_text(mut out, value.date.format_date_time(hour)) } else { out.push_str("null") }
     out.push_str(",\"shows\":$hour}],\"columns\":[")
     push_columns(mut out, descriptor)
     out.push_str("],\"reasons\":[")

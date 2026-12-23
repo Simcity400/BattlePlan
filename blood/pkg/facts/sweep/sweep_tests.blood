@@ -6,7 +6,7 @@ const TEXT: facts.kit.Field = facts.kit.TAG_HOLDERS.field("tag")
 priv fn change(hour: i32, row: u32, number: i64) -> Change { Change { hour, row, state: .Value, number, from: 0, length: 0 } }
 priv fn two_tables() -> Past {
     let past = Past.new([facts.kit.made_table([NUMBER], .Complete, [(facts.kit.key(0, 5), [.Number(1)]), (facts.kit.key(0, 6), [.Number(2)])]), facts.kit.made_table([TEXT], .Complete, [(facts.kit.key(0, 7), [facts.kit.text("GER")])])])
-    past.begin(100, false)
+    past.begin(100, false, false)
     past
 }
 
@@ -52,7 +52,7 @@ test "what is left of one year comes before the next year's changes" {
 test "a sweep goes back over several hours, and what nobody needs is dropped" {
     let past = two_tables()
     for hour in 100..104i32 {
-        if hour > 100 { past.begin(hour, false) }
+        if hour > 100 { past.begin(hour, false, false) }
         past.change(0, 0, change(hour, 0, hour.to_i64()), [])
         past.settle()
     }

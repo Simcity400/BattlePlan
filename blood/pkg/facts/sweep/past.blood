@@ -27,6 +27,8 @@ pub struct Past {
     pub hour: i32
     /// The first hour of the run: everything is new.
     pub whole: bool
+    /// The last hour of the run, which is always passed.
+    pub last: bool
     pub tables: facts.kit.Tables
     /// By the place of the table in `tables`.
     moves: Vec<Moves>
@@ -39,7 +41,7 @@ pub struct Past {
 
 fn Past.new(move tables: Vec<facts.kit.TableAt>) -> Past {
     let moves: Vec<Moves> = [Moves { touched: [], died: [], stood: false } for _ in tables]
-    Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, stands: [], stands_done: 0 }
+    Past { hour: 0, whole: true, last: false, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, stands: [], stands_done: 0 }
 }
 pub fn Past.at(past: Past, table: facts.kit.Table) -> view facts.kit.TableAt from { past } { past.tables.at(table) }
 pub fn Past.moves(past: Past, table: facts.kit.Table) -> view Moves from { past } { past.moves[past.tables.place(table.id)] }
@@ -106,11 +108,12 @@ priv fn put(mut plane: record.file.Plane, row: u64, state: record.file.State, nu
 }
 
 /// Goes to `hour`, in which nothing has moved yet.
-fn Past.begin(mut past: Past, hour: i32, whole: bool) {
+fn Past.begin(mut past: Past, hour: i32, whole: bool, last: bool) {
     assert past.done == past.others.len()
     past.hour = hour
     past.tables.hour = hour
     past.whole = whole
+    past.last = last
     for moves in mut past.moves {
         moves.touched.clear()
         moves.died.clear()

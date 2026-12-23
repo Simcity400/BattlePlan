@@ -125,7 +125,7 @@ priv fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset
             let at = record.file.RunHour { run: before.run, hour: before.last }
             let (tables, _) = facts.kit.read_tables(campaign.recording, campaign.kept, facts.kit.wanted(facts.land.losses_reads()), at)
             let .Some(found) = facts.all.losses_of(campaign.found, before.run) else { return .Losses(facts.land.LossEntry.first(first)) }
-            let totals = facts.land.losses_go_on(tables, at, found, earlier, ledger, stack)
+            let totals = facts.land.losses_handed_on(tables, at, found, earlier, ledger, stack)
             let through = if held.joins.find_index({ join => join.child == held.stretches[stretch].run && join.carried }) is .Some(join) { std.num.min(held.joins[join].hour.saturating_sub(1), campaign.through(before.run)) } else { before.last }
             .Losses(facts.land.LossEntry { from: first, before: totals, joined: through.to_i64() + 1 >= first.to_i64() })
         }
@@ -154,19 +154,22 @@ priv fn Campaign.line_totals(campaign: Campaign, line: record.hour.Line, stretch
     .Some(before.handed_on(earlier, false, seam))
 }
 
-/// The answers of several datasets at one hour of a line, or why no run answers for it.
-pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, datasets: [facts.all.Dataset]) -> Vec<facts.kit.Answer> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.hour.Gap } {
+/// The answers of several datasets at one hour of a line, or why no run answers for it. `out`: what the same datasets gave
+/// for the line before, or nothing yet.
+pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, datasets: [facts.all.Dataset], mut out: Vec<facts.kit.Answer>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.hour.Gap } {
     let held: view record.hour.Line = campaign.lines[line]
-    match held.place(hour) {
-        .At(at) => {
-            let stretch = held.stretch_at(hour) ?? 0
-            let asks: Vec<facts.all.Ask> = [facts.all.Ask { dataset, at, entry: campaign.entry(held.id, stretch, dataset) } for dataset in datasets]
-            facts.all.answers(campaign.recording, campaign.kept, campaign.found, asks)
-        }
-        .Gap(gap) => fail gap
+    let at = match held.place(hour) {
+        .At(place) => place
+        .Gap(gap) => fail gap.clone()
         .Outside { first, last } => fail record.hour.Gap { first, last, reason: "outside the history" }
         .Beyond { through } => fail record.hour.Gap { first: through, last: through, reason: "not recorded yet" }
     }
+    let stretch = held.stretch_at(hour) ?? 0
+    let asks: Vec<facts.all.Ask> = [facts.all.Ask { dataset, at, entry: campaign.entry(held.id, stretch, dataset) } for dataset in datasets]
+    facts.all.answers(campaign.recording, campaign.kept, campaign.found, asks, mut out)
+    // Another run answers behind the end of the stretch.
+    let own = record.hour.Held { from: held.stretches[stretch].first, until: held.stretches[stretch].last.saturating_add(1) }
+    for answer in mut out { answer.held = answer.held.and(own) }
 }
 pub fn Campaign.names(campaign: Campaign, dataset: facts.all.Dataset, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     facts.all.names(campaign.recording, campaign.kept, dataset, answer, rows)

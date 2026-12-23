@@ -5,15 +5,25 @@ namespace parity_z10
 
 struct Failed { message: str }
 
+const USAGE: str = "answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on]
+held RECORDING --hours FILE --only DATASET --image DIR\n    whether an answer is the same at both ends of the hours that it says it holds for
+weigh RECORDING --hours FILE --only DATASET --image DIR\n    the bytes that opening the recording and one question touch"
+
 struct Asked { recording: str, hours: str, only: str, image: str, out: str, full: bool }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     let done = try {
-        if args.len() < 2 || args[0] != "answers" { fail Failed { message: "answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on]" } }
+        if args.len() < 2 || !["answers", "held", "weigh"].any({ word => word == args[0] }) { fail Failed { message: USAGE } }
         let asked = asked_of(args)?
         let image = std.sys.Fs.read_text("${asked.image}/image.txt") catch { _ => fail Failed { message: "${asked.image} holds no image.txt" } }
-        provide { std.tasks.PoolTasks, codec.zstd.Library, Pictured(move Image.read(image)) } { answers(asked)? }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, Pictured(move Image.read(image)) } {
+            match args[0] {
+                "held" => check_held(asked)?
+                "weigh" => weigh(asked)?
+                _ => answers(asked)?
+            }
+        }
     }
     if done is .Err(Failed { message }) {
         std.sys.Stdio.eprintln(message)
@@ -129,7 +139,8 @@ priv fn write(asked: Asked, name: str, bytes: Vec<u8>) needs { std.sys.Fs } fail
 
 priv fn reply_to(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, job: Job) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let branch = campaign.lines[job.line].branch.id
-    let given = campaign.answers(job.line, job.hour, [dataset]) catch { gap => return std.bytes.of_str(gap.reason) }
+    let given: Vec<facts.kit.Answer> = []
+    campaign.answers(job.line, job.hour, [dataset], mut given) catch { gap => return std.bytes.of_str(gap.reason) }
     let answer = given[0].clone()
     let rows: Vec<u32> = [row.to_u32() for row in 0..answer.keys.len()]
     let names = campaign.names(dataset, answer, rows)

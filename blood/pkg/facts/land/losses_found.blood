@@ -241,7 +241,7 @@ priv fn Watch.note_moved(mut watch: Watch, slots: Option<Vec<u32>>) {
 priv fn Watch.looks(watch: Watch, past: facts.sweep.Past, first: i32) -> bool {
     let hour = past.hour
     let month = game.time.month_index(hour)
-    if hour <= first.saturating_add(1) || hour == game.time.month_first_hour(month) || hour == game.time.month_last_hour(month) { return true }
+    if past.last || hour <= first.saturating_add(1) || hour == game.time.month_first_hour(month) || hour == game.time.month_last_hour(month) { return true }
     for table in PLAYER_TABLES { if past.moved(table) { return true } }
     (watch.stack == .ArmyGroup && past.moved(facts.kit.ORDERS_GROUPS)) || !watch.whole
 }

@@ -15,6 +15,7 @@ pub enum Remark { Partial, AtLeast, NotRecorded, NotApplicable, Pending }
 pub struct Saying { pub remark: Remark, pub reason: value.Reason }
 
 /// One column of figures. Each is `units` divided by ten `decimals` times.
+@derive(Eq)
 pub struct Figures {
     pub decimals: u8
     pub units: Vec<i64>
@@ -26,6 +27,9 @@ pub struct Answer {
     pub at: record.file.RunHour
     /// The hours in which nothing in this answer changes.
     pub held: record.hour.Held
+    /// Goes up whenever the rows of an answer that is asked again are others than before. Two answers of one version show the
+    /// same.
+    pub version: u64
     /// Why there is nothing to show at this hour.
     pub missing: Option<value.missing.Missing>
     pub population: value.missing.Population
@@ -45,9 +49,14 @@ pub enum NameId { Nothing, Number(u64), Word(u32), Said(u16) }
 
 pub fn Answer.new(at: record.file.RunHour, decimals: [u8]) -> Answer {
     Answer {
-        at, held: record.hour.Held.at(at.hour), missing: .None, population: value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
+        at, held: record.hour.Held.EVER, version: 1, missing: .None, population: value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
         keys: [], figures: [Figures { decimals: places, units: [], said: [] } for places in decimals], sayings: [], ids: [], words: []
     }
+}
+/// Whether two answers show the same rows with the same figures.
+pub fn Answer.shows_the_same(answer: Answer, other: Answer) -> bool {
+    answer.keys == other.keys && answer.figures == other.figures && answer.ids == other.ids && answer.words == other.words
+        && answer.sayings == other.sayings && answer.missing == other.missing && answer.population == other.population
 }
 /// An answer that only says why there is none.
 pub fn Answer.refused(at: record.file.RunHour, decimals: [u8], move missing: value.missing.Missing) -> Answer {
