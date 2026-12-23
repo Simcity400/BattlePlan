@@ -104,7 +104,7 @@ test "a look with a text that is not one, or of another country, is refused" {
     made.put(0xb000, Vec.filled(256, 0xffu8))
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } { assert first_look()?.cosmetic_tag == Vec.filled(256, 0xffu8) }
     for (changed, reason) in [
-        (made.with_32(0xb100, 1), tag)
+        (made.with_32(0xb100, 1), tag.clone())
         (made.with_64(text + 24, 255), tag)
         (made.with_32(0x3000 + Country.ID.offset, 2), "country appearance identity changed")
         (made.with_64(0x3000, 0), "country appearance identity changed")

@@ -42,7 +42,7 @@ priv fn goals() -> Made {
     for (i, hour) in [(0u64, engine.parts.GameDate.NULL_RAW_HOUR), (1, 8), (2, -1)] { put_date(mut made, DATES + i * 0x18, hour) }
     made
 }
-priv fn read_goals() -> FactionGoalStatusSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_faction_goals() -> FactionGoalStatusSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } {
     let output: FactionGoalStatusSnapshot = std.Default.default()
     FactionGoalStatus.read_structure_into(FACTION_AT, mut output)?
     for i in 0..output.goals.len() { FactionGoalStatus.read_progress_into(output.goal_addresses[i], mut output.goals[i], mut output.active_sections[i])? }
@@ -54,7 +54,7 @@ test "a faction's goals keep their state, their dates and the order of what is d
     made.put_list(GOALS_AT + FactionGoalStatus.GOAL_PROGRESS_STATUS.offset, 0x6600, 3)
     for (i, value) in [(0u64, std.u32.MAX), (1, 7), (2, 3)] { made.put_32(0x6600 + i * 4, value) }
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } {
-        assert read_goals()? == FactionGoalStatusSnapshot {
+        assert read_faction_goals()? == FactionGoalStatusSnapshot {
             manifest: .Some(991)
             goals: [FactionGoalStatusGoal { token: 991, status: 3, progress_raw: 12345, date: -123 }, FactionGoalStatusGoal { token: 1234, status: 4, progress_raw: 12346, date: -122 }]
             goal_addresses: [GOALS_AT, GOALS_AT + FactionGoalStatus.GOAL_STRIDE]
@@ -70,18 +70,18 @@ test "a faction's goals keep their state, their dates and the order of what is d
 test "goals that cannot be read or belong to another faction are refused" {
     let made = goals()
     for address in [STATUS_AT, STATUS_AT + FactionGoalStatus.OWNER.offset, DEFINITIONS, GOALS_AT + FactionGoalStatus.GOAL_STATUS.offset, GOALS_AT + FactionGoalStatus.GOAL_DATE.offset, HISTORY, EXTRA, DATES + engine.parts.GameDate.PERSISTENT_BASE.offset] {
-        provide { engine.memory.Memory.Recorded(made.without(address, 1).image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } { assert why(try read_goals()) != "" }
+        provide { engine.memory.Memory.Recorded(made.without(address, 1).image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } { assert why(try read_faction_goals()) != "" }
     }
     let date = GOALS_AT + FactionGoalStatus.GOAL_DATE.offset
     for address in [STATUS_AT + FactionGoalStatus.OWNER.offset, date, date + engine.parts.GameDate.PERSISTENT_BASE.offset] {
-        provide { engine.memory.Memory.Recorded(made.with_64(address, 7).image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } { assert why(try read_goals()) != "" }
+        provide { engine.memory.Memory.Recorded(made.with_64(address, 7).image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } { assert why(try read_faction_goals()) != "" }
     }
 }
 
 test "a faction without goals has empty lists" {
     let made = goals().with_64(STATUS_AT + FactionGoalStatus.MANIFEST.offset, 0)
     for list in [FactionGoalStatus.GOALS, FactionGoalStatus.COMPLETED, FactionGoalStatus.CANCELLED, FactionGoalStatus.EXTRA_SLOTS, FactionGoalStatus.TERM_DATES] { made.put_list(STATUS_AT + list.offset, std.u64.MAX, 0) }
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } { assert read_goals()? == std.Default.default() }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } { assert read_faction_goals()? == std.Default.default() }
 }
 
 priv const ACCOUNT_AT: u64 = 0x1000

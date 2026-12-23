@@ -1,13 +1,40 @@
+/// Where the game changes war goals and justifications, for the hooks that notice it.
 namespace engine.country
 
 @derive(Copy)
 pub struct WarRelationGoalsMutations {}
 
-pub fn WarRelationGoalsMutations.sites() -> [WarRelationGoalsMutationsSite; 16] { sys.missing() }
-
+/// What the function gets as its object.
 @derive(Copy)
 pub enum WarRelationGoalsMutationsReceiver { Diplomacy, ConsumedGoal, Goal, Politics, ActivityInsert, ActivityPrune, Activity }
+/// Which half of `WarRelationGoalsInventoryInputs.read_parts` changes: 0 the goals, 1 the justifications.
+pub fn WarRelationGoalsMutationsReceiver.part(receiver: WarRelationGoalsMutationsReceiver) -> u64 {
+    match receiver {
+        .Politics | .ActivityInsert | .ActivityPrune | .Activity => 1
+        .Diplomacy | .ConsumedGoal | .Goal => 0
+    }
+}
 
 pub struct WarRelationGoalsMutationsSite { pub name: str, pub rva: exe.Rva, pub receiver: WarRelationGoalsMutationsReceiver }
 
-pub fn WarRelationGoalsMutationsReceiver.part(receiver: WarRelationGoalsMutationsReceiver) -> u64 { sys.missing() }
+priv fn site(name: str, at: u64, receiver: WarRelationGoalsMutationsReceiver) -> WarRelationGoalsMutationsSite { WarRelationGoalsMutationsSite { name: name.clone(), rva: exe.Rva { at }, receiver } }
+pub fn WarRelationGoalsMutations.sites() -> [WarRelationGoalsMutationsSite; 16] {
+    [
+        site("grant_goal", 0xda3eb0, .Diplomacy)
+        site("remove_country_goals", 0xd9e770, .Diplomacy)
+        site("invalidate_goals", 0xda8ab0, .Diplomacy)
+        site("remove_goals", 0xda90b0, .Diplomacy)
+        site("consume_goal", 0xd7b330, .ConsumedGoal)
+        site("destroy_goal", 0x1679290, .Goal)
+        site("read_goal", 0x167b710, .Goal)
+        site("insert_activity", 0xbfa910, .ActivityInsert)
+        site("cancel_activity", 0xc018f0, .Politics)
+        site("advance_activity", 0xb2f8c0, .Activity)
+        site("read_activity", 0xb2ee20, .Activity)
+        site("read_justification", 0xb2f3c0, .Activity)
+        site("destroy_justification", 0xb2a380, .Activity)
+        site("delete_justification", 0xb2a630, .Activity)
+        site("delete_goal", 0x1679340, .Goal)
+        site("prune_activities", 0xc01840, .ActivityPrune)
+    ]
+}

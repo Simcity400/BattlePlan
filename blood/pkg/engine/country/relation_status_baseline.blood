@@ -1,8 +1,32 @@
+/// The opinions of the last walk, kept for the next one. A hook marks each opinion that the game changes, so a country
+/// whose own lists are where they were needs only its marked opinions read again.
 namespace engine.country
 
-pub struct RelationStatusBaseline {}
-
+/// An opinion in the matrix of its owner, by the slot of the other country.
 @derive(Copy, Eq)
+priv struct HeldOpinion { slot: u32, target: u32, opinion: i32 }
+
+pub struct RelationStatusBaseline {
+    priv game_state: u64
+    /// The hook's numbers at the end of the last walk. Nothing stands without them.
+    priv token: Option<(u64, u64)>
+    priv census: u32
+    /// By slot: the country whose opinions are known, those opinions, and the marks since they were read.
+    priv owners: Vec<Option<OwnerIdentity>>
+    priv rows: Vec<Vec<HeldOpinion>>
+    priv pending: Vec<Vec<u64>>
+    /// The slots of the known countries by the address of their diplomacy, in rising order.
+    priv by_diplomacy: Vec<(u64, u32)>
+    /// The marked opinions of this walk by the slot of their owner, in rising order of both slots.
+    priv updates: Vec<(u32, HeldOpinion)>
+    priv next_update: u64
+    /// The opinions of the country that was replayed or recorded last.
+    priv current: Vec<HeldOpinion>
+    priv is_recording: bool
+    priv counts: RelationStatusBaselineCounts
+}
+
+@derive(Copy, Eq, Default)
 pub struct RelationStatusBaselineCounts {
     pub full_walks: u64
     pub incremental_walks: u64
@@ -13,17 +37,187 @@ pub struct RelationStatusBaselineCounts {
     pub invalidated_owners: u64
 }
 
+/// An opinion that the game has changed: where it lies, and the diplomacy it belongs to.
 @derive(Copy, Eq)
 pub struct RelationStatusBaselineMark { pub status: u64, pub diplomacy: u64 }
 
+/// What the hook saw since the walk that ended with `token`. `.None` marks when it may have missed something.
 pub struct RelationStatusBaselineObservation { pub token: (u64, u64), pub marks: Option<Vec<RelationStatusBaselineMark>> }
 
-pub fn RelationStatusBaseline.record(mut baseline: RelationStatusBaseline, slot: u32, target: u32, opinion: i32) { sys.missing() }
-pub fn RelationStatusBaseline.reserve_marks(mut baseline: RelationStatusBaseline, marks: u64) { sys.missing() }
-pub fn RelationStatusBaseline.clear(mut baseline: RelationStatusBaseline) { sys.missing() }
-pub fn RelationStatusBaseline.token(baseline: RelationStatusBaseline) -> Option<(u64, u64)> { sys.missing() }
-pub fn RelationStatusBaseline.counts(baseline: RelationStatusBaseline) -> RelationStatusBaselineCounts { sys.missing() }
-pub fn RelationStatusBaseline.owner(baseline: RelationStatusBaseline, diplomacy: u64) -> Option<u32> { sys.missing() }
-pub fn RelationStatusBaseline.rows(baseline: RelationStatusBaseline) -> u64 { sys.missing() }
-pub fn RelationStatusBaseline.grow(mut baseline: RelationStatusBaseline) { sys.missing() }
-pub fn RelationStatusBaseline.allocated_bytes(baseline: RelationStatusBaseline) -> u64 { sys.missing() }
+pub fn RelationStatusBaseline.new() -> RelationStatusBaseline {
+    RelationStatusBaseline {
+        game_state: 0, token: .None, census: 0, owners: [], rows: [], pending: [], by_diplomacy: [], updates: [], next_update: 0, current: [], is_recording: false
+        counts: std.Default.default()
+    }
+}
+pub fn RelationStatusBaseline.clear(mut baseline: RelationStatusBaseline) {
+    baseline.token = .None
+    baseline.forget()
+}
+pub fn RelationStatusBaseline.token(baseline: RelationStatusBaseline) -> Option<(u64, u64)> { baseline.token }
+pub fn RelationStatusBaseline.counts(baseline: RelationStatusBaseline) -> RelationStatusBaselineCounts { baseline.counts }
+pub fn RelationStatusBaseline.rows(baseline: RelationStatusBaseline) -> u64 {
+    let total: u64 = 0
+    for rows in baseline.rows { total += rows.len() }
+    total
+}
+/// The number of the country that a diplomacy belongs to, if its opinions are known.
+pub fn RelationStatusBaseline.owner(baseline: RelationStatusBaseline, diplomacy: u64) -> Option<u32> { .Some(baseline.owners[baseline.slot_of(diplomacy)?]?.id) }
+priv fn RelationStatusBaseline.slot_of(baseline: RelationStatusBaseline, diplomacy: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = baseline.by_diplomacy.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if baseline.by_diplomacy[middle].0 < diplomacy { low = middle + 1 } else { high = middle }
+    }
+    if low < baseline.by_diplomacy.len() && baseline.by_diplomacy[low].0 == diplomacy { .Some(baseline.by_diplomacy[low].1.to_u64()) } else { .None }
+}
+
+priv fn RelationStatusBaseline.forget(mut baseline: RelationStatusBaseline) {
+    for i in 0..baseline.owners.len() { baseline.drop_owner(i) }
+    baseline.by_diplomacy.clear()
+}
+priv fn RelationStatusBaseline.drop_owner(mut baseline: RelationStatusBaseline, slot: u64) {
+    baseline.owners[slot] = .None
+    baseline.rows[slot].clear()
+    baseline.pending[slot].clear()
+}
+priv fn RelationStatusBaseline.invalidate(mut baseline: RelationStatusBaseline, slot: u64) {
+    if baseline.owners[slot].is_some() { baseline.counts.invalidated_owners += 1 }
+    baseline.drop_owner(slot)
+}
+
+/// Takes in what the hook saw, and reads the marked opinions of the countries that `select` takes. Answers whether
+/// countries may be replayed.
+pub fn RelationStatusBaseline.prepare(mut baseline: RelationStatusBaseline, game_state: u64, countries: CountryReader, observed: Option<RelationStatusBaselineObservation>, select: (u32) -> bool) -> bool needs { engine.memory.Game } {
+    baseline.updates.clear()
+    baseline.next_update = 0
+    let token = std.mem.replace(mut baseline.token, .None)
+    let .Some(seen) = observed else {
+        baseline.forget()
+        baseline.counts.full_walks += 1
+        return false
+    }
+    baseline.counts.incremental_walks += 1
+    let continues = token == .Some(seen.token) && baseline.game_state == game_state && baseline.census == countries.count()
+    if !continues {
+        baseline.forget()
+        return true
+    }
+    let is_read = if seen.marks is .Some(marks) {
+        baseline.note(marks)
+        (try baseline.read_marks(countries, select)).is_ok()
+    } else { false }
+    if !is_read {
+        baseline.counts.refused_observations += 1
+        baseline.updates.clear()
+        baseline.forget()
+    }
+    true
+}
+/// Keeps each mark with its country until that country is read. More marks than it has opinions are not worth keeping.
+priv fn RelationStatusBaseline.note(mut baseline: RelationStatusBaseline, marks: Vec<RelationStatusBaselineMark>) {
+    for mark in marks {
+        let .Some(slot) = baseline.slot_of(mark.diplomacy) else { continue }
+        let .Some(owner) = baseline.owners[slot] else { continue }
+        if baseline.pending[slot].len() >= owner.matrix.count.to_u64() { baseline.invalidate(slot) } else { baseline.pending[slot].push(mark.status) }
+    }
+}
+priv const MARK_SHAPE: engine.memory.Shape<RelationStatus> = engine.memory.Shape.new([STATUS_TABLE.part(), RelationStatus.DIPLOMACY_STATUS.part(), RelationStatus.TARGET_COUNTRY.part(), RelationStatus.OPINION.part()])
+priv const BAD_MARK: str = "marked relation status is not its owner's"
+priv fn RelationStatusBaseline.read_marks(mut baseline: RelationStatusBaseline, countries: CountryReader, select: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let statuses: Vec<u64> = []
+    let owners: Vec<u32> = []
+    for slot in 0..baseline.owners.len() {
+        let .Some(owner) = baseline.owners[slot] else { continue }
+        if !select(owner.id) { continue }
+        for status in baseline.pending[slot] {
+            statuses.push(status)
+            owners.push(slot.to_u32())
+        }
+        baseline.pending[slot].clear()
+    }
+    let .Some(table) = exe.sites.at(RelationStatus.VTABLE_RVA) else { return refused(NO_MODULE)? }
+    let rows = engine.memory.gather(move statuses, MARK_SHAPE)
+    for i in 0..rows.len() {
+        let .Some(owner) = baseline.owners[owners[i].to_u64()] else { return refused(BAD_MARK)? }
+        if rows.get(i, STATUS_TABLE) != .Some(table) || rows.get(i, RelationStatus.DIPLOMACY_STATUS) != .Some(owner.diplomacy) { return refused(BAD_MARK)? }
+        let target = rows.get(i, RelationStatus.TARGET_COUNTRY) ?? 0
+        let slot = countries.resolve(target)?.canonical_slot
+        if slot == 0 || pointer_word(owner.matrix, slot, BAD_MARK)? != rows.object(i).address { return refused(BAD_MARK)? }
+        baseline.updates.push((owners[i], HeldOpinion { slot, target, opinion: rows.get(i, RelationStatus.OPINION) ?? 0 }))
+    }
+    baseline.updates.sort_by { a, b => a.0.cmp(b.0).then(a.1.slot.cmp(b.1.slot)) }
+    baseline.updates.dedup_by { a, b => a.0 == b.0 && a.1.slot == b.1.slot }
+    baseline.counts.marks += owners.len()
+}
+
+/// Starts a walk over `census` slots. Without `is_recording` it leaves nothing behind.
+pub fn RelationStatusBaseline.begin(mut baseline: RelationStatusBaseline, game_state: u64, is_recording: bool, census: u32) {
+    if baseline.game_state != game_state {
+        baseline.clear()
+        baseline.game_state = game_state
+    }
+    while baseline.owners.len() < census.to_u64() {
+        baseline.owners.push(.None)
+        baseline.rows.push([])
+        baseline.pending.push([])
+    }
+    baseline.census = census
+    baseline.is_recording = is_recording
+}
+pub fn RelationStatusBaseline.identity_of(baseline: RelationStatusBaseline, slot: u32) -> Option<OwnerIdentity> { baseline.owners[slot.to_u64()] }
+/// The slot has no country.
+pub fn RelationStatusBaseline.empty(mut baseline: RelationStatusBaseline, slot: u32) { if baseline.is_recording { baseline.invalidate(slot.to_u64()) } }
+/// The country at this slot is not read in this walk.
+pub fn RelationStatusBaseline.carry(mut baseline: RelationStatusBaseline, slot: u32, country: u64) {
+    if baseline.is_recording && baseline.owners[slot.to_u64()] is .Some(owner) && owner.country != country { baseline.invalidate(slot.to_u64()) }
+}
+
+/// Puts the marked opinions of a country over those that are known.
+pub fn RelationStatusBaseline.replay(mut baseline: RelationStatusBaseline, slot: u32, identity: OwnerIdentity) {
+    baseline.counts.reused_owners += 1
+    while baseline.next_update < baseline.updates.len() && baseline.updates[baseline.next_update].0 < slot { baseline.next_update += 1 }
+    baseline.current.clear()
+    let old: u64 = 0
+    let count = baseline.rows[slot.to_u64()].len()
+    loop {
+        let recorded: Option<HeldOpinion> = if old < count { .Some(baseline.rows[slot.to_u64()][old]) } else { .None }
+        let marked: Option<HeldOpinion> = if baseline.next_update < baseline.updates.len() && baseline.updates[baseline.next_update].0 == slot { .Some(baseline.updates[baseline.next_update].1) } else { .None }
+        let recorded_slot = if recorded is .Some(row) { row.slot } else { std.u32.MAX }
+        let marked_slot = if marked is .Some(row) { row.slot } else { std.u32.MAX }
+        let .Some(next) = (if marked.is_some() && marked_slot <= recorded_slot { marked } else { recorded }) else { break }
+        if recorded.is_some() && recorded_slot <= marked_slot { old += 1 }
+        if marked.is_some() && marked_slot <= recorded_slot { baseline.next_update += 1 }
+        if next.opinion != 0 { baseline.current.push(next) }
+    }
+    baseline.keep(slot, identity)
+}
+/// Takes the opinions of a country as they were read.
+pub fn RelationStatusBaseline.record(mut baseline: RelationStatusBaseline, slot: u32, identity: OwnerIdentity, opinions: [HeldOpinion]) {
+    if baseline.is_recording { baseline.counts.read_owners += 1 }
+    baseline.current.clear()
+    for held in opinions { baseline.current.push(held) }
+    baseline.keep(slot, identity)
+}
+priv fn RelationStatusBaseline.keep(mut baseline: RelationStatusBaseline, slot: u32, identity: OwnerIdentity) {
+    if !baseline.is_recording { return }
+    baseline.rows[slot.to_u64()].clear()
+    for held in baseline.current { baseline.rows[slot.to_u64()].push(held) }
+    baseline.owners[slot.to_u64()] = .Some(identity)
+}
+pub fn RelationStatusBaseline.recorded(baseline: RelationStatusBaseline) -> [HeldOpinion] { baseline.current.view_of() }
+
+/// Ends a walk. What it read stands if it was whole, until the hook's numbers are others than `observed`.
+pub fn RelationStatusBaseline.finish(mut baseline: RelationStatusBaseline, is_whole: bool, observed: Option<(u64, u64)>) {
+    let is_kept = is_whole && baseline.is_recording && observed.is_some()
+    baseline.is_recording = false
+    if !is_kept {
+        baseline.clear()
+        return
+    }
+    baseline.token = observed
+    baseline.by_diplomacy.clear()
+    for slot in 1..baseline.census.to_u64() { if baseline.owners[slot] is .Some(owner) { baseline.by_diplomacy.push((owner.diplomacy, slot.to_u32())) } }
+    baseline.by_diplomacy.sort()
+}

@@ -1,17 +1,159 @@
+/// What each side has done in a war, as the game counts it for the peace, and what countries have sent each other.
 namespace engine.country
 
 @derive(Copy)
 pub struct WarRelationParticipation {}
 
-pub const WarRelationParticipation.DELIVERY_FIELDS: [u64; 4] = [0x240, 0x248, 0x250, 0x258]
+/// Where the two ledgers lie in a war: that of the first country, then that of the second.
 pub const WarRelationParticipation.DIRECTIONAL_LEDGERS: [u64; 2] = [0x70, 0xe0]
+/// Where the four numbers of a `DeliveryHistory` lie in a `RelationStatus`.
+pub const WarRelationParticipation.DELIVERY_FIELDS: [u64; 4] = [0x240, 0x248, 0x250, 0x258]
+pub const WarRelationParticipation.LEDGER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dcaa8 }
+
+/// Ten scores of 64 bits stand from here on, in the order of the fields of `Scores`.
+priv const FIRST_SCORE: u64 = 0x10
+priv const SCORES: u64 = 10
+/// The game's sorted set of provinces: the address of its head node, then how many there are.
+priv const CAPTURED_PROVINCES: u64 = 0x60
+
+@derive(Eq)
+pub struct WarRelationParticipationLedger { pub scores: game.values.war_participation.Scores, pub captured_provinces: Vec<i32> }
+pub fn WarRelationParticipationLedger.blank() -> WarRelationParticipationLedger { WarRelationParticipationLedger { scores: std.Default.default(), captured_provinces: [] } }
+
+/// Reads a whole ledger, instead of what `output` held.
+pub fn WarRelationParticipation.read_into(ledger: u64, mut output: WarRelationParticipationLedger) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes = Vec.zeroed_u8(CAPTURED_PROVINCES)
+    if !engine.memory.read_bytes(ledger, mut bytes) { return refused("war participation ledger unreadable")? }
+    let .Some(table) = exe.sites.at(WarRelationParticipation.LEDGER_VTABLE_RVA) else { return refused("war participation vtable withheld")? }
+    if std.bytes.load_u64_le(bytes, 0) != table { return refused("war participation ledger vtable mismatch")? }
+    output.scores.first = std.bytes.load_u32_le(bytes, 8)
+    output.scores.second = std.bytes.load_u32_le(bytes, 12)
+    for i in 0..SCORES { set_score(mut output.scores, i, std.bytes.load_u64_le(bytes, FIRST_SCORE + i * 8).to_i64()) }
+    let set: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(ledger.wrapping_add(CAPTURED_PROVINCES), mut set) { return refused("war captured-province header unreadable")? }
+    read_province_set(std.bytes.load_u64_le(set, 0), std.bytes.load_u64_le(set, 8), mut output.captured_provinces)?
+}
+priv fn set_score(mut scores: game.values.war_participation.Scores, index: u64, value: i64) {
+    match index {
+        0 => { scores.equipment_damage = value }
+        1 => { scores.province_capture = value }
+        2 => { scores.air_damage = value }
+        3 => { scores.strategic_bombing = value }
+        4 => { scores.sunk_ships = value }
+        5 => { scores.sunk_convoys = value }
+        6 => { scores.casualties = value }
+        7 => { scores.unknown_casualties = value }
+        8 => { scores.lend_lease_sent = value }
+        _ => { scores.lend_lease_received = value }
+    }
+}
+
+/// Reads the scores whose bit is set in `changed`, bit 0 for the first one. After a failure `output` is as it was.
+pub fn WarRelationParticipation.read_changed_scores(ledger: u64, changed: u16, mut output: game.values.war_participation.Scores) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if changed >> SCORES.to_u16() != 0 { return refused("war participation change mask has unknown columns")? }
+    let scores = output
+    for i in 0..SCORES {
+        if changed & (1u16 << i.to_u16()) == 0 { continue }
+        let .Some(value) = engine.memory.read<i64>(ledger.wrapping_add(FIRST_SCORE + i * 8)) else { return refused("changed war participation score unreadable")? }
+        set_score(mut scores, i, value)
+    }
+    output = scores
+}
+
+/// A node of the set: links to three others, then whether it is the head, then the province.
+@derive(Copy)
+priv struct ProvinceNode { left: u64, parent: u64, right: u64, is_head: bool, province: i32 }
+priv fn province_node(address: u64) -> ProvinceNode needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if address == 0 { return refused("war captured-province tree has a null link")? }
+    let bytes: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(address, mut bytes) { return refused("war captured-province tree node unreadable")? }
+    ProvinceNode {
+        left: std.bytes.load_u64_le(bytes, engine.memory.TreeNode.LEFT.offset)
+        parent: std.bytes.load_u64_le(bytes, engine.memory.TreeNode.PARENT.offset)
+        right: std.bytes.load_u64_le(bytes, engine.memory.TreeNode.RIGHT.offset)
+        is_head: bytes[engine.memory.TreeNode.NIL.offset] != 0
+        province: std.bytes.load_u32_le(bytes, 0x1c).to_i32()
+    }
+}
+/// Each step takes one from the budget, so that a set whose links run in a circle ends as well.
+priv fn next_node(address: u64, mut budget: u64) -> ProvinceNode needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if budget == 0 { return refused("war captured-province tree cycle")? }
+    budget -= 1
+    province_node(address)?
+}
+/// The provinces of a set of `size`, in rising order.
+priv fn read_province_set(head: u64, size: u64, mut output: Vec<i32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let sentinel = province_node(head)?
+    if !sentinel.is_head { return refused("war captured-province tree sentinel invalid")? }
+    output.clear()
+    if size > (std.u64.MAX - 16) / 8 { return refused("war captured-province tree size overflow")? }
+    let budget = size * 8 + 16
+    let current = sentinel.left
+    while current != head {
+        if output.len() == size { return refused("war captured-province tree has excess nodes")? }
+        let node = next_node(current, mut budget)?
+        if node.is_head { return refused("war captured-province tree foreign sentinel")? }
+        if !output.is_empty() && output[output.len() - 1] >= node.province { return refused("war captured-province tree key order invalid")? }
+        output.push(node.province)
+        let below = next_node(node.right, mut budget)?
+        if !below.is_head {
+            current = node.right
+            loop {
+                let left = below.left
+                below = next_node(left, mut budget)?
+                if below.is_head { break }
+                current = left
+            }
+            continue
+        }
+        let from = current
+        current = node.parent
+        loop {
+            let above = next_node(current, mut budget)?
+            if above.is_head || above.right != from { break }
+            from = current
+            current = above.parent
+        }
+    }
+    if output.len() != size { return refused("war captured-province tree has missing nodes")? }
+}
 
 @derive(Copy, Eq)
 pub struct DeliverySeedWork { pub matrix_entries: u64, pub status_entries: u64, pub nonzero_histories: u64 }
 
-@derive(Eq)
-pub struct WarRelationParticipationLedger { pub scores: game.values.war_participation.Scores, pub captured_provinces: Vec<i32> }
+priv const DELIVERY_SHAPE: engine.memory.Shape<RelationStatus> = engine.memory.Shape.new([STATUS_TABLE.part(), RelationStatus.TARGET_COUNTRY.part(), RelationStatus.DIPLOMACY_STATUS.part(), engine.memory.Part { from: WarRelationParticipation.DELIVERY_FIELDS[0], length: 32 }])
 
-pub fn WarRelationParticipation.read_changed_scores(ledger: u64, changed: u16, mut output: game.values.war_participation.Scores) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WarRelationParticipation.read_into(ledger: u64, mut output: WarRelationParticipationLedger) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WarRelationParticipation.walk_delivery_histories(diplomacy: u64, target_matches: (u32, u32) -> bool, visit: (u64, u32, game.values.war_participation.DeliveryHistory) -> () fails E) -> DeliverySeedWork needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+/// Calls `visit` for each other country that this one has sent something to or got something from, with the address of
+/// what it holds against that country, and its number. `target_matches` says whether that number belongs to the slot.
+pub fn WarRelationParticipation.walk_delivery_histories(diplomacy: u64, target_matches: (u32, u32) -> bool, visit: (u64, u32, game.values.war_participation.DeliveryHistory) -> () fails E) -> DeliverySeedWork needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let matrix = relation_matrix(diplomacy, "war lend-lease relation matrix unreadable")?
+    let .Some(table) = exe.sites.at(RelationStatus.VTABLE_RVA) else { return refused("war lend-lease vtable withheld")? }
+    let statuses: Vec<u64> = []
+    let slots: Vec<u32> = []
+    matrix.pointers("war delivery matrix entries unreadable") { slot, pointer =>
+        if pointer != 0 {
+            statuses.push(pointer)
+            slots.push(slot)
+        }
+    }?
+    let work = DeliverySeedWork { matrix_entries: matrix.count.to_u64(), status_entries: statuses.len(), nonzero_histories: 0 }
+    let rows = engine.memory.gather(move statuses, DELIVERY_SHAPE)
+    for i in 0..rows.len() {
+        let unreadable = "war delivery status batch unreadable"
+        let .Some(actual) = rows.get(i, STATUS_TABLE) else { return refused(unreadable)? }
+        if actual != table || rows.get(i, RelationStatus.DIPLOMACY_STATUS) != .Some(diplomacy) { return refused("war delivery status authentication mismatch")? }
+        let history = game.values.war_participation.DeliveryHistory {
+            industry_sent: rows.get(i, delivery_field(0)) ?? 0
+            fuel_sent: rows.get(i, delivery_field(1)) ?? 0
+            industry_received: rows.get(i, delivery_field(2)) ?? 0
+            fuel_received: rows.get(i, delivery_field(3)) ?? 0
+        }
+        if history == std.Default.default() { continue }
+        let target = rows.get(i, RelationStatus.TARGET_COUNTRY) ?? 0
+        if !target_matches(target, slots[i]) { return refused("war delivery target disagrees with matrix slot")? }
+        visit(rows.object(i).address, target, history)?
+        work.nonzero_histories += 1
+    }
+    work
+}
+priv fn delivery_field(index: u64) -> engine.memory.Field<RelationStatus, i64> { engine.memory.Field { offset: WarRelationParticipation.DELIVERY_FIELDS[index] } }
