@@ -770,6 +770,7 @@ impl Layer for BuildingsFed {
     }
 
     fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+        let whole = settling.waits();
         self.exchange(false)?;
         let applied = self.products.applied_hour();
         let mut steps = Vec::new();
@@ -797,7 +798,7 @@ impl Layer for BuildingsFed {
         if seek_changed || declared.is_some() || !steps.is_empty() || seeing.is_some() || given.is_some() {
             self.send_frame(declared, steps, seeing, given, None);
         }
-        self.exchange(settling.strict() || (settling.waits() && !self.policy.may_lag()))
+        self.exchange(whole)
     }
 
     fn uploaded(&self) -> bool {
